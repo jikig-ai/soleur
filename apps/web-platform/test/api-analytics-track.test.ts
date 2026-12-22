@@ -575,7 +575,7 @@ describe("POST /api/analytics/track", () => {
       const res = await POST(
         makeRequest("https://app.soleur.ai/api/analytics/track", {
           origin: "https://app.soleur.ai",
-          cfConnectingIp: `198.51.${Math.floor(i / 250)}.${(i % 250) + 1}`,
+          cfConnectingIp: `10.0.${Math.floor(i / 250)}.${(i % 250) + 1}`,
           body: { goal: "connect.funnel.apply" },
         }),
       );

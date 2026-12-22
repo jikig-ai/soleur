@@ -101,7 +101,7 @@ export type RepoConnectRoute =
 
 // Literal Sentry feature/op per route. `caller-write-indeterminate` is the op
 // for every binding check; `caller-create-indeterminate` for Start Fresh.
-type IndeterminateReportRoute = Exclude<RepoConnectRoute, "eligibility">;
+export type IndeterminateReportRoute = Exclude<RepoConnectRoute, "eligibility">;
 
 const INDETERMINATE_REPORT: Record<
   IndeterminateReportRoute,

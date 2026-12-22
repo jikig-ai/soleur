@@ -19,23 +19,17 @@ const GOAL_BY_STAGE: Readonly<Record<ConnectFunnelStage, ConnectFunnelGoal>> = {
   abandonment: "connect.funnel.abandonment",
 };
 
-const STAGE_BY_GOAL: ReadonlyMap<string, ConnectFunnelStage> = new Map<
-  string,
-  ConnectFunnelStage
->([
-  ["connect.funnel.apply", "apply"],
-  ["connect.funnel.install", "install"],
-  ["connect.funnel.refusal", "refusal"],
-  ["connect.funnel.abandonment", "abandonment"],
-]);
+const STAGE_GOAL_ENTRIES = Object.entries(GOAL_BY_STAGE) as ReadonlyArray<
+  readonly [ConnectFunnelStage, ConnectFunnelGoal]
+>;
+
+const STAGE_BY_GOAL: ReadonlyMap<string, ConnectFunnelStage> = new Map(
+  STAGE_GOAL_ENTRIES.map(([stage, goal]) => [goal, stage]),
+);
 
 /** Ordered list of canonical connect-funnel Plausible goal names. */
-export const CONNECT_FUNNEL_GOALS: readonly ConnectFunnelGoal[] = [
-  "connect.funnel.apply",
-  "connect.funnel.install",
-  "connect.funnel.refusal",
-  "connect.funnel.abandonment",
-] as const;
+export const CONNECT_FUNNEL_GOALS: readonly ConnectFunnelGoal[] =
+  STAGE_GOAL_ENTRIES.map(([, goal]) => goal);
 
 /** Return the canonical Plausible goal name for a connect-funnel stage. */
 export function connectFunnelGoal(stage: ConnectFunnelStage): ConnectFunnelGoal {

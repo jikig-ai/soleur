@@ -27,7 +27,7 @@ import {
 } from "./github/customer-bindings";
 import { isInstallationNotBoundError } from "./github/installation-errors";
 import { isRetryable, delay, MAX_RETRIES, BASE_DELAY_MS } from "./github-retry";
-import { githubEgressUrl } from "./github-url";
+import { assertGithubApiAbsoluteUrl, githubEgressUrl } from "./github-url";
 import { INSTALLATION_NOT_BOUND_ERROR } from "@/lib/repo-connect-codes";
 
 const log = createChildLogger("github-app");
@@ -234,13 +234,25 @@ const GITHUB_GENERATE_TIMEOUT_MS = 30_000;
 // are GitHub-controlled but we don't trust upstream regressions.
 const GITHUB_LOGIN_RE = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38})$/;
 
+/**
+ * Login shape accepted by the authorization helpers: letters, digits, hyphen
+ * and underscore, up to 100 characters (managed-user logins contain `_`).
+ * GITHUB_LOGIN_RE above is intentionally unchanged.
+ */
+const HELPER_LOGIN_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/;
+
+// GitHub's GET /app/installations returns `SimpleUser | Enterprise | null` for
+// `account` (EMU logins may contain `_` and Enterprise accounts omit `login`/
+// `type`). Keep `login`/`type` nullable+optional here so an unrelated third-
+// party EMU or Enterprise installation cannot poison the whole page, while
+// rejecting malformed shapes (e.g. numeric `login`, null array elements).
 const AppInstallationSummarySchema = z.object({
   id: z.int().positive(),
   account: z
     .object({
       id: z.int().positive().optional(),
-      login: z.string().regex(GITHUB_LOGIN_RE),
-      type: z.string().min(1),
+      login: z.string().regex(HELPER_LOGIN_RE).nullable().optional(),
+      type: z.string().min(1).nullable().optional(),
     })
     .nullable(),
   suspended_at: z.string().nullable().optional(),
@@ -701,24 +713,16 @@ function parseNextLinkUrl(linkHeader: string | null): ParsedNextLink {
     if (!/(?:^|;)\s*rel\s*=\s*(?:"[^"]*\bnext\b[^"]*"|next(?:\s*;|\s*$))/i.test(params)) {
       continue;
     }
-    if (rawUrl.includes("\\")) return { status: "invalid" };
-    // Reject raw dot-segments before URL normalization collapses them.
-    const rawWithoutQueryOrHash = rawUrl.split(/[?#]/, 1)[0];
-    if (/(?:^|\/)\.\.?(?:\/|$)/.test(rawWithoutQueryOrHash)) {
-      return { status: "invalid" };
-    }
     try {
-      const parsed = new URL(rawUrl);
-      if (
-        parsed.origin !== GITHUB_API ||
-        parsed.username !== "" ||
-        parsed.password !== "" ||
-        parsed.hash !== "" ||
-        parsed.pathname !== "/app/installations"
-      ) {
+      // Delegate origin, userinfo, backslash, fragment, control-char, and
+      // literal/percent-encoded dot-segment checks to the shared egress guard
+      // so hostile Link headers fail cleanly without Sentry url-refused noise.
+      const canonicalHref = assertGithubApiAbsoluteUrl(rawUrl);
+      const parsed = new URL(canonicalHref);
+      if (parsed.pathname !== "/app/installations") {
         return { status: "invalid" };
       }
-      return { status: "next", url: parsed.href };
+      return { status: "next", url: canonicalHref };
     } catch {
       return { status: "invalid" };
     }
@@ -854,7 +858,7 @@ async function findOrgInstallationForUser(
 
   let degraded = list.degraded || list.truncated;
   for (const inst of orgInstallations) {
-    if (!inst.account) continue;
+    if (!inst.account?.login) continue;
     // Past the caller's deadline the remaining orgs are unchecked, not absent.
     if (signal?.aborted) {
       degraded = true;
@@ -979,7 +983,11 @@ export async function checkCustomerPreRedirectEligibility(
         coveredAccountIds.add(account.id);
       }
       // Early-exit immediately when a bound active personal account already matches.
-      if (account?.type === "User" && account.login.toLowerCase() === targetLogin) {
+      if (
+        account?.type === "User" &&
+        typeof account.login === "string" &&
+        account.login.toLowerCase() === targetLogin
+      ) {
         return true;
       }
     }
@@ -1002,7 +1010,7 @@ export async function checkCustomerPreRedirectEligibility(
 
   for (const inst of eligibleInstallations) {
     const account = inst.account;
-    if (!account) {
+    if (!account || typeof account.login !== "string" || typeof account.type !== "string") {
       probeDegraded = true;
       continue;
     }
@@ -1047,10 +1055,12 @@ export async function checkCustomerPreRedirectEligibility(
             });
           } catch (err) {
             if (!matched) {
-              log.warn(
-                { err, installationId: org.id },
-                "Failed to generate installation token for pre-redirect eligibility check",
-              );
+              if (!probeSignal.aborted) {
+                log.warn(
+                  { err, installationId: org.id },
+                  "Failed to generate installation token for pre-redirect eligibility check",
+                );
+              }
               probeDegraded = true;
             }
             continue;
@@ -1334,6 +1344,10 @@ export async function generateInstallationToken(
                   ? signal.reason
                   : new DOMException("Aborted", "AbortError"),
               );
+            if (signal.aborted) {
+              onAbort();
+              return;
+            }
             signal.addEventListener("abort", onAbort, { once: true });
           }),
         ]);
@@ -1475,13 +1489,6 @@ export async function generateInstallationToken(
 // A future typed "not bound" error must be re-thrown by these catches, never
 // mapped to `indeterminate`.
 // ---------------------------------------------------------------------------
-
-/**
- * Login shape accepted by the authorization helpers: letters, digits, hyphen
- * and underscore, up to 100 characters (managed-user logins contain `_`).
- * GITHUB_LOGIN_RE above is intentionally unchanged.
- */
-const HELPER_LOGIN_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/;
 
 /** `delay` that resolves early once `signal` aborts. */
 function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {

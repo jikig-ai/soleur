@@ -241,6 +241,14 @@ describe("usePendingAction", () => {
     await act(async () => action.current.run());
     expect(action.current.pending).toBe(true);
 
+    // Non-bfcache pageshow (persisted: false) leaves a latched action pending
+    const nonPersistedEvent = new Event("pageshow");
+    Object.defineProperty(nonPersistedEvent, "persisted", { value: false });
+    act(() => {
+      window.dispatchEvent(nonPersistedEvent);
+    });
+    expect(action.current.pending).toBe(true);
+
     const persistedEvent = new Event("pageshow");
     Object.defineProperty(persistedEvent, "persisted", { value: true });
     act(() => {

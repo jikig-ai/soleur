@@ -480,4 +480,97 @@ describe("ConnectRepoPage pre-redirect eligibility & funnel telemetry", () => {
     expect(callsTo("/api/repo/install")).toHaveLength(1);
     expect(emittedFunnelGoals()).toEqual(["connect.funnel.refusal"]);
   });
+
+  test("post-await abandonment race drops late eligibility refusal after pagehide", async () => {
+    let resolveEligibility!: (res: Response) => void;
+    setupFetchMock({
+      "/api/repo/eligibility": () =>
+        new Promise<Response>((resolve) => {
+          resolveEligibility = resolve;
+        }),
+    });
+
+    render(<ConnectRepoPage />);
+    await screen.findByRole("button", { name: "Connect Project" });
+    fireEvent.click(screen.getByRole("button", { name: "Connect Project" }));
+    await waitFor(() => expect(callsTo("/api/repo/eligibility")).toHaveLength(1));
+
+    // User leaves before eligibility settles -> abandonment emitted, epoch advances
+    act(() => {
+      window.dispatchEvent(new Event("pagehide"));
+    });
+    expect(emittedFunnelGoals()).toEqual(["connect.funnel.abandonment"]);
+
+    // Late refusal response must be ignored (no refusal event, no FailedState)
+    await act(async () => {
+      resolveEligibility(
+        new Response(
+          JSON.stringify({ eligible: false, code: CONNECT_NOT_ELIGIBLE_CODE }),
+          { status: 200 },
+        ),
+      );
+    });
+    expect(emittedFunnelGoals()).toEqual(["connect.funnel.abandonment"]);
+    expect(screen.queryByRole("heading", { name: FRAME_A_HEADLINE })).toBeNull();
+    expect(assignMock).not.toHaveBeenCalled();
+  });
+
+  test("bfcache pageshow restore after Skip re-enables Connect Project without bricking eligibility", async () => {
+    setupFetchMock({
+      "/api/repo/eligibility": () => jsonResponse({ eligible: true }),
+    });
+
+    render(<ConnectRepoPage />);
+    const skipBtn = await screen.findByRole("button", { name: "Skip this step" });
+    await userEvent.click(skipBtn);
+    expect(emittedFunnelGoals()).toEqual(["connect.funnel.abandonment"]);
+    expect(assignMock).toHaveBeenCalledWith("/dashboard");
+
+    // Simulate browser Back into bfcache-restored /connect-repo
+    const pageshowEvent = new Event("pageshow");
+    Object.defineProperty(pageshowEvent, "persisted", { value: true });
+    act(() => {
+      window.dispatchEvent(pageshowEvent);
+    });
+
+    const connectBtn = screen.getByRole("button", { name: "Connect Project" });
+    expect(connectBtn).not.toBeDisabled();
+    await userEvent.click(connectBtn);
+
+    expect(
+      await screen.findByRole("button", { name: "Continue to GitHub" }),
+    ).toBeInTheDocument();
+  });
+
+  test("non-owner failed screen stays abandonment-exempt across bfcache pageshow restore", async () => {
+    setupFetchMock({
+      "/api/repo/eligibility": () =>
+        jsonResponse(
+          {
+            error: "Only the workspace owner can connect a repository.",
+            code: WORKSPACE_OWNER_REQUIRED_CODE,
+          },
+          403,
+        ),
+    });
+
+    render(<ConnectRepoPage />);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Connect Project" }),
+    );
+    expect(
+      await screen.findByRole("heading", {
+        name: "Only the workspace owner can connect a repository",
+      }),
+    ).toBeInTheDocument();
+
+    const pageshowEvent = new Event("pageshow");
+    Object.defineProperty(pageshowEvent, "persisted", { value: true });
+    act(() => {
+      window.dispatchEvent(pageshowEvent);
+      window.dispatchEvent(new Event("pagehide"));
+    });
+
+    expect(emittedFunnelGoals()).toEqual([]);
+  });
 });

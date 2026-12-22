@@ -23,6 +23,7 @@ interface FailedStateProps {
   onSkip?: () => void;
   onApply?: () => void;
   onTerminalNav?: () => void;
+  navPending?: boolean;
   errorMessage?: string | null;
   errorCode?: GitErrorCode | string | null;
   // feat-repo-connect-block-offer-join: present ONLY for the switch state
@@ -226,6 +227,7 @@ export function FailedState({
   onSkip,
   onApply,
   onTerminalNav,
+  navPending = false,
   errorMessage,
   errorCode,
   existingWorkspaceId,
@@ -411,7 +413,13 @@ export function FailedState({
           </Button>
         )}
         {copy?.secondaryCta && (
-          <Button variant="ghost" type="button" onClick={onSkip ?? onRetry}>
+          <Button
+            variant={copy.primaryCta ? "ghost" : "gold"}
+            type="button"
+            onClick={onSkip ?? onRetry}
+            disabled={navPending}
+            loading={!copy.primaryCta && navPending}
+          >
             {copy.secondaryCta.label}
           </Button>
         )}

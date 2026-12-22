@@ -133,10 +133,15 @@ export default function ConnectRepoPage() {
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const stepTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const stateRef = useRef<State>(state);
+  const setupErrorCodeRef = useRef<string | null>(setupErrorCode);
   const loadingRef = useRef(false);
   const detectAttemptedRef = useRef(false);
   const installCallbackAttemptedRef = useRef(false);
   const eligibilityInFlightRef = useRef(false);
+  // Monotonic epoch incremented on navigation/leave/bfcache/reset so stale
+  // in-flight eligibility responses are dropped without bricking future clicks
+  // after bfcache restore.
+  const eligibilityEpochRef = useRef(0);
   // Strictly in-memory funnel state (zero cookies / localStorage / sessionStorage
   // for analytics per ePrivacy Art. 5(3) and CTO T4).
   const emittedFunnelStagesRef = useRef<Set<ConnectFunnelStage>>(new Set());
@@ -152,6 +157,7 @@ export default function ConnectRepoPage() {
     return (
       emittedFunnelStagesRef.current.has("refusal") ||
       emittedFunnelStagesRef.current.has("apply") ||
+      setupErrorCodeRef.current === WORKSPACE_OWNER_REQUIRED_CODE ||
       stateRef.current === "ready" ||
       stateRef.current === "setting_up"
     );
@@ -234,12 +240,14 @@ export default function ConnectRepoPage() {
   const applyPreRedirectDecision = useCallback(
     (
       decision: PreRedirectDecision,
+      expectedEpoch: number,
       refusalCode: string = CONNECT_NOT_ELIGIBLE_CODE,
     ): boolean => {
-      // Guard against late eligibility responses landing after Skip/pagehide.
+      // Drop stale in-flight responses superseded by Skip, pagehide, reset, or
+      // bfcache restore without blocking new clicks after bfcache recovery.
       if (
-        suppressAbandonmentRef.current ||
-        emittedFunnelStagesRef.current.has("abandonment")
+        expectedEpoch !== eligibilityEpochRef.current ||
+        suppressAbandonmentRef.current
       ) {
         return false;
       }
@@ -256,6 +264,7 @@ export default function ConnectRepoPage() {
         case "non_owner":
           clearPendingCreateFlow();
           suppressAbandonmentRef.current = true;
+          setupErrorCodeRef.current = WORKSPACE_OWNER_REQUIRED_CODE;
           setSetupError(null);
           setSetupErrorCode(WORKSPACE_OWNER_REQUIRED_CODE);
           setExistingWorkspaceId(null);
@@ -465,14 +474,19 @@ export default function ConnectRepoPage() {
     };
   }, []);
 
-  // Keep stateRef in sync for use in event listeners
+  // Keep stateRef and setupErrorCodeRef in sync for use in event listeners
   useEffect(() => {
     stateRef.current = state;
   }, [state]);
 
+  useEffect(() => {
+    setupErrorCodeRef.current = setupErrorCode;
+  }, [setupErrorCode]);
+
   // Funnel abandonment on pagehide + bfcache pageshow suppression reset (CTO T4).
   useEffect(() => {
     function handlePageHide() {
+      eligibilityEpochRef.current += 1;
       if (suppressAbandonmentRef.current || isAbandonmentExempt()) {
         return;
       }
@@ -480,8 +494,11 @@ export default function ConnectRepoPage() {
     }
 
     function handlePageShow(event: PageTransitionEvent) {
-      if (event.persisted && !isAbandonmentExempt()) {
-        suppressAbandonmentRef.current = false;
+      if (event.persisted) {
+        eligibilityEpochRef.current += 1;
+        if (!isAbandonmentExempt()) {
+          suppressAbandonmentRef.current = false;
+        }
       }
     }
 
@@ -743,8 +760,9 @@ export default function ConnectRepoPage() {
       }
 
       // 3. Not installed — check pre-redirect eligibility before GitHub redirect
+      const eligibilityEpoch = eligibilityEpochRef.current;
       const decision = await runPreRedirectEligibility();
-      if (!applyPreRedirectDecision(decision)) return;
+      if (!applyPreRedirectDecision(decision, eligibilityEpoch)) return;
       setState("github_redirect");
     } finally {
       loadingRef.current = false;
@@ -778,6 +796,7 @@ export default function ConnectRepoPage() {
   const navPending = hardNav.pending;
 
   function handleSkip() {
+    eligibilityEpochRef.current += 1;
     if (!suppressAbandonmentRef.current && !isAbandonmentExempt()) {
       emitConnectFunnel("abandonment");
     }
@@ -885,8 +904,9 @@ export default function ConnectRepoPage() {
     } catch {
       // Network error — fall back to pre-redirect eligibility check
     }
+    const eligibilityEpoch = eligibilityEpochRef.current;
     const decision = await runPreRedirectEligibility();
-    if (!applyPreRedirectDecision(decision)) return;
+    if (!applyPreRedirectDecision(decision, eligibilityEpoch)) return;
     setPendingCreate({ name, isPrivate });
     setState("github_redirect");
   }
@@ -927,7 +947,9 @@ export default function ConnectRepoPage() {
   function handleRetry() {
     // Back to the choice screen: a finished or refused create flow must not
     // keep suppressing auto-detect or resurrect stale create intent.
+    eligibilityEpochRef.current += 1;
     clearCreateIntent();
+    setupErrorCodeRef.current = null;
     setSetupError(null);
     setSetupErrorCode(null);
     setExistingWorkspaceId(null);
@@ -936,6 +958,7 @@ export default function ConnectRepoPage() {
 
   async function handleResume() {
     if (eligibilityInFlightRef.current || navPending) return;
+    const eligibilityEpoch = eligibilityEpochRef.current;
     eligibilityInFlightRef.current = true;
     setEligibilityPending(true);
     let decision: PreRedirectDecision = "allow";
@@ -948,11 +971,12 @@ export default function ConnectRepoPage() {
     const refusalCode = searchParams.get("installation_id")
       ? INSTALLATION_NOT_BOUND_CODE
       : CONNECT_NOT_ELIGIBLE_CODE;
-    if (!applyPreRedirectDecision(decision, refusalCode)) return;
+    if (!applyPreRedirectDecision(decision, eligibilityEpoch, refusalCode)) return;
     redirectToGitHubInstall();
   }
 
   function handleStartOver() {
+    eligibilityEpochRef.current += 1;
     clearCreateIntent();
     setPendingCreate(null);
     setState("choose");
@@ -1061,6 +1085,7 @@ export default function ConnectRepoPage() {
             onSkip={handleSkip}
             onApply={handleApplyBeta}
             onTerminalNav={handleTerminalNav}
+            navPending={navPending}
             errorMessage={setupError}
             errorCode={setupErrorCode}
             existingWorkspaceId={existingWorkspaceId}

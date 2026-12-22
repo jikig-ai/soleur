@@ -77,7 +77,7 @@ function logEligibilityCheck(
  * - `429` (`Retry-After: 60`) — per-user rate limit (`5 req/min`).
  */
 export async function POST(request: Request): Promise<Response> {
-  const startedAt = Date.now();
+  const startedAt = performance.now();
   const { valid, origin } = validateOrigin(request);
   if (!valid) return rejectCsrf("api/repo/eligibility", origin);
 
@@ -140,10 +140,14 @@ export async function POST(request: Request): Promise<Response> {
       return githubIdentityRequired({ route: "eligibility", userId });
     }
 
-    const remainingMs = Math.max(
-      1,
-      PRE_REDIRECT_ELIGIBILITY_DEADLINE_MS - (Date.now() - startedAt),
+    const remainingMs = Math.min(
+      PRE_REDIRECT_ELIGIBILITY_DEADLINE_MS,
+      Math.ceil(PRE_REDIRECT_ELIGIBILITY_DEADLINE_MS - (performance.now() - startedAt)),
     );
+    if (remainingMs <= 0 || request.signal?.aborted) {
+      logEligibilityCheck("indeterminate", "installations_fetch_failed");
+      return NextResponse.json({ eligible: true });
+    }
     const timeoutSignal = AbortSignal.timeout(remainingMs);
     const signal = request.signal
       ? AbortSignal.any([request.signal, timeoutSignal])

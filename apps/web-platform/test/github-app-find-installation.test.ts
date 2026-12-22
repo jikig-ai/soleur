@@ -438,30 +438,207 @@ describe("checkCustomerPreRedirectEligibility & paginated listAppInstallations",
     });
   });
 
-  test("stops pagination early on page 1 once every allowed account is covered", async () => {
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      status: 200,
-      headers: new Headers({
-        link: '<https://api.github.com/app/installations?per_page=100&page=2>; rel="next"',
-      }),
-      json: async () => [
-        {
-          id: 5010,
-          account: {
-            id: DOGFOOD_ACCOUNT_IDS[0],
-            login: "founder-personal",
-            type: "User",
+  test("accepts EMU underscore logins and Enterprise accounts without login/type on the same page without poisoning bound installations", async () => {
+    mockFetch
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        json: async () => [
+          {
+            id: 5008,
+            account: { id: 999991, login: "jane_acme_emu", type: "User" },
+            suspended_at: null,
           },
-          suspended_at: null,
-        },
-      ],
-    });
+          {
+            id: 5009,
+            account: { id: 999992 },
+            suspended_at: null,
+          },
+          {
+            id: 5010,
+            account: {
+              id: DOGFOOD_ACCOUNT_IDS[0],
+              login: "founder_emu",
+              type: "User",
+            },
+            suspended_at: null,
+          },
+        ],
+      });
 
     await expect(
-      checkCustomerPreRedirectEligibility("customer", "Founder-Personal"),
+      checkCustomerPreRedirectEligibility("customer", "founder_emu"),
     ).resolves.toEqual({ status: "eligible" });
-    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  test("stops pagination early on page 1 on personal-account match even when other allowed accounts remain uncovered", async () => {
+    const prevBindings = process.env.CUSTOMER_GITHUB_APP_BINDINGS;
+    try {
+      process.env.CUSTOMER_GITHUB_APP_BINDINGS = JSON.stringify({
+        "DPA-2026-001": { account_id: 770001 },
+      });
+      vi.resetModules();
+      vi.doMock("../server/github/gate-a-binding-records.json", () => ({
+        default: ["DPA-2026-001"],
+      }));
+      vi.doMock("@/server/github/gate-a-binding-records.json", () => ({
+        default: ["DPA-2026-001"],
+      }));
+      const { checkCustomerPreRedirectEligibility: checkMod } = await import(
+        "../server/github-app"
+      );
+
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: new Headers({
+          link: '<https://api.github.com/app/installations?per_page=100&page=2>; rel="next"',
+        }),
+        json: async () => [
+          {
+            id: 5010,
+            account: {
+              id: DOGFOOD_ACCOUNT_IDS[0],
+              login: "founder-personal",
+              type: "User",
+            },
+            suspended_at: null,
+          },
+        ],
+      });
+
+      await expect(checkMod("customer", "Founder-Personal")).resolves.toEqual({
+        status: "eligible",
+      });
+      // Only DOGFOOD_ACCOUNT_IDS[0] was covered (770001 still uncovered), yet
+      // personal-login early-exit stopped before requesting page 2.
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.doUnmock("../server/github/gate-a-binding-records.json");
+      vi.doUnmock("@/server/github/gate-a-binding-records.json");
+      vi.resetModules();
+      if (prevBindings === undefined) delete process.env.CUSTOMER_GITHUB_APP_BINDINGS;
+      else process.env.CUSTOMER_GITHUB_APP_BINDINGS = prevBindings;
+    }
+  });
+
+  test("caps concurrent org probes at 5 and aborts sibling in-flight probes on first match", async () => {
+    const prevBindings = process.env.CUSTOMER_GITHUB_APP_BINDINGS;
+    try {
+      const bindings: Record<string, { account_id: number }> = {};
+      const records: string[] = [];
+      for (let i = 1; i <= 6; i += 1) {
+        const key = `DPA-2026-00${i}`;
+        records.push(key);
+        bindings[key] = { account_id: 770100 + i };
+      }
+      process.env.CUSTOMER_GITHUB_APP_BINDINGS = JSON.stringify(bindings);
+      vi.resetModules();
+      vi.doMock("../server/github/gate-a-binding-records.json", () => ({
+        default: records,
+      }));
+      vi.doMock("@/server/github/gate-a-binding-records.json", () => ({
+        default: records,
+      }));
+      const { checkCustomerPreRedirectEligibility: checkMod } = await import(
+        "../server/github-app"
+      );
+
+      const allAccounts = [
+        { instId: 6000, accountId: DOGFOOD_ACCOUNT_IDS[0], login: "org-0" },
+        ...records.map((_, idx) => ({
+          instId: 6001 + idx,
+          accountId: 770101 + idx,
+          login: `org-${idx + 1}`,
+        })),
+      ];
+
+      let activeProbes = 0;
+      let peakActiveProbes = 0;
+      const startedOrgs = new Set<string>();
+      const abortedSignals: AbortSignal[] = [];
+
+      mockFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+        if (url.includes("/app/installations?per_page=100")) {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () =>
+              allAccounts.map((a) => ({
+                id: a.instId,
+                account: { id: a.accountId, login: a.login, type: "Organization" },
+                suspended_at: null,
+              })),
+          };
+        }
+        const instMatch = /\/app\/installations\/(\d+)$/.exec(url);
+        if (instMatch) {
+          const found = allAccounts.find((a) => a.instId === Number(instMatch[1]))!;
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              id: found.instId,
+              account: { id: found.accountId, login: found.login, type: "Organization" },
+              suspended_at: null,
+            }),
+          };
+        }
+        if (url.endsWith("/access_tokens")) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ...loadGithubFixture<{ token: string; expires_at: string }>(
+                "installation-access-token",
+              ),
+              expires_at: new Date(Date.now() + 3600000).toISOString(),
+            }),
+          };
+        }
+        const memberMatch = /\/orgs\/(org-\d+)\/members\//.exec(url);
+        if (memberMatch) {
+          const orgLogin = memberMatch[1];
+          startedOrgs.add(orgLogin);
+          activeProbes += 1;
+          peakActiveProbes = Math.max(peakActiveProbes, activeProbes);
+          if (orgLogin === "org-2") {
+            // Yield once so all 5 initial workers reach the probe stage, then confirm match.
+            await new Promise((r) => setTimeout(r, 15));
+            activeProbes -= 1;
+            return { status: 204 };
+          }
+          // Sibling probes hang until aborted by matchController.abort()
+          return await new Promise((_resolve, reject) => {
+            const sig = init?.signal;
+            if (sig) {
+              abortedSignals.push(sig);
+              sig.addEventListener("abort", () => {
+                activeProbes -= 1;
+                reject(new DOMException("Aborted", "AbortError"));
+              });
+            }
+          });
+        }
+        return { ok: false, status: 404, text: async () => "" };
+      });
+
+      await expect(checkMod("customer", "partner-member")).resolves.toEqual({
+        status: "eligible",
+      });
+      expect(peakActiveProbes).toBeLessThanOrEqual(5);
+      expect(startedOrgs.size).toBeLessThanOrEqual(5);
+      expect(abortedSignals.length).toBeGreaterThan(0);
+      expect(abortedSignals.every((s) => s.aborted)).toBe(true);
+    } finally {
+      vi.doUnmock("../server/github/gate-a-binding-records.json");
+      vi.doUnmock("@/server/github/gate-a-binding-records.json");
+      vi.resetModules();
+      if (prevBindings === undefined) delete process.env.CUSTOMER_GITHUB_APP_BINDINGS;
+      else process.env.CUSTOMER_GITHUB_APP_BINDINGS = prevBindings;
+    }
   });
 
   test("returns not_eligible when all allowed accounts are covered and user is not a member", async () => {
@@ -541,31 +718,46 @@ describe("checkCustomerPreRedirectEligibility & paginated listAppInstallations",
     });
   });
 
-  test("returns membership_probe_failed when an org token mint fails or caller signal is aborted", async () => {
-    const controller = new AbortController();
-    controller.abort();
-    mockFetch.mockResolvedValueOnce({
-      ok: true,
-      status: 200,
-      headers: new Headers(),
-      json: async () => [
-        {
-          id: 5026,
-          account: {
-            id: DOGFOOD_ACCOUNT_IDS[0],
-            login: "bound-org",
-            type: "Organization",
-          },
-          suspended_at: null,
-        },
-      ],
-    });
-    // Pre-aborted signal aborts during listAppInstallations
+  test("returns installations_fetch_failed when pre-aborted, and membership_probe_failed when aborted mid-probe or token mint fails", async () => {
+    const preAborted = new AbortController();
+    preAborted.abort();
     await expect(
-      checkCustomerPreRedirectEligibility("customer", "member-a", controller.signal),
+      checkCustomerPreRedirectEligibility("customer", "member-a", preAborted.signal),
     ).resolves.toEqual({
       status: "indeterminate",
       reason: "installations_fetch_failed",
+    });
+    expect(mockFetch).not.toHaveBeenCalled();
+
+    // Mid-probe abort during assertCustomerInstallationBound -> membership_probe_failed
+    const midAbort = new AbortController();
+    mockFetch
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        json: async () => [
+          {
+            id: 5026,
+            account: {
+              id: DOGFOOD_ACCOUNT_IDS[0],
+              login: "bound-org",
+              type: "Organization",
+            },
+            suspended_at: null,
+          },
+        ],
+      })
+      .mockImplementationOnce(async () => {
+        midAbort.abort();
+        return await new Promise(() => {});
+      });
+
+    await expect(
+      checkCustomerPreRedirectEligibility("customer", "member-a", midAbort.signal),
+    ).resolves.toEqual({
+      status: "indeterminate",
+      reason: "membership_probe_failed",
     });
 
     // Token mint failure during org probe -> membership_probe_failed
@@ -780,11 +972,19 @@ describe("checkCustomerPreRedirectEligibility & paginated listAppInstallations",
     }
   });
 
+  test("cancels response body and degrades with installations_fetch_failed on 3xx redirect", async () => {
+    const cancel = vi.fn().mockResolvedValue(undefined);
+    mockFetch.mockResolvedValueOnce({ ok: false, status: 302, body: { cancel } });
+    await expect(
+      checkCustomerPreRedirectEligibility("customer", "user-a"),
+    ).resolves.toEqual({
+      status: "indeterminate",
+      reason: "installations_fetch_failed",
+    });
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
   test.each([
-    [
-      "3xx redirect",
-      { ok: false, status: 302, body: { cancel: vi.fn().mockResolvedValue(undefined) } },
-    ],
     [
       "cycle in Link header",
       {
@@ -819,12 +1019,78 @@ describe("checkCustomerPreRedirectEligibility & paginated listAppInstallations",
       },
     ],
     [
-      "userinfo or port in Link header",
+      "userinfo in Link header",
       {
         ok: true,
         status: 200,
         headers: new Headers({
-          link: '<https://user@api.github.com:8443/app/installations?page=2>; rel="next"',
+          link: '<https://user@api.github.com/app/installations?page=2>; rel="next"',
+        }),
+        json: async () => [],
+      },
+    ],
+    [
+      "port in Link header",
+      {
+        ok: true,
+        status: 200,
+        headers: new Headers({
+          link: '<https://api.github.com:8443/app/installations?page=2>; rel="next"',
+        }),
+        json: async () => [],
+      },
+    ],
+    [
+      "backslash in Link header",
+      {
+        ok: true,
+        status: 200,
+        headers: new Headers({
+          link: '<https://api.github.com\\app/installations?page=2>; rel="next"',
+        }),
+        json: async () => [],
+      },
+    ],
+    [
+      "raw dot-segment in Link header",
+      {
+        ok: true,
+        status: 200,
+        headers: new Headers({
+          link: '<https://api.github.com/foo/../app/installations?page=2>; rel="next"',
+        }),
+        json: async () => [],
+      },
+    ],
+    [
+      "percent-encoded dot-segment in Link header",
+      {
+        ok: true,
+        status: 200,
+        headers: new Headers({
+          link: '<https://api.github.com/app/x/%2e%2e/installations?page=2>; rel="next"',
+        }),
+        json: async () => [],
+      },
+    ],
+    [
+      "fragment in Link header",
+      {
+        ok: true,
+        status: 200,
+        headers: new Headers({
+          link: '<https://api.github.com/app/installations?page=2#frag>; rel="next"',
+        }),
+        json: async () => [],
+      },
+    ],
+    [
+      "trailing empty hash in Link header",
+      {
+        ok: true,
+        status: 200,
+        headers: new Headers({
+          link: '<https://api.github.com/app/installations?page=2#>; rel="next"',
         }),
         json: async () => [],
       },
