@@ -191,15 +191,24 @@ EOF
 }
 mk_timeline_fixture indD 0.4
 mk_timeline_fixture indE 0.4
-mk_rel_fixture holdT  0.05 rel.indA2 none 20   # holds token T until indA2 has STARTED (or 2 s elapse)
+# The four holders below keep their token for HOLD_TAIL_S after the release, and give up waiting after
+# HOLD_CAP_TENTHS. Both are margins for a loaded host, not part of what is measured (#14535): the
+# backfill rows assert that independents launched AFTER indA2 (indB, indC) also start before the hold
+# ends, and with a 0.05 s tail and a 2 s cap a host at load ~1x its cores missed that on main and on
+# branches alike. A longer hold cannot hide a regression: a scheduler that serialises independents
+# behind the held token starts them after the hold ends however long it lasts. The cost is the tail
+# per backfill arm, plus the cap on the FIFO-knob arms, where indA2 cannot start until the hold ends.
+HOLD_TAIL_S=1
+HOLD_CAP_TENTHS=50
+mk_rel_fixture holdT  "$HOLD_TAIL_S" rel.indA2 none "$HOLD_CAP_TENTHS"   # holds token T until indA2 has STARTED (or the cap elapses)
 mk_rel_fixture headT  0.2  -        none
 mk_rel_fixture headY  0.3  -        none
 mk_rel_fixture xU     0.3  -        none
 mk_rel_fixture indA2  0.4  -        start      # independent that releases holdT/holdQ when it starts
-mk_rel_fixture holdQ  0.05 rel.indA2 none 20   # holds T for the parked-star arms; released by indA2 starting
+mk_rel_fixture holdQ  "$HOLD_TAIL_S" rel.indA2 none "$HOLD_CAP_TENTHS"   # holds T for the parked-star arms; released by indA2 starting
 mk_rel_fixture holdD  0.3  -        none       # holds T for 0.3 s without waiting on anyone (drain-order and torn star arms)
-mk_rel_fixture holdX  0.05 rel.indA2 none 20   # accumulation arm: live holder of X
-mk_rel_fixture holdY  0.05 rel.indA2 none 20   # accumulation arm: live holder of Y
+mk_rel_fixture holdX  "$HOLD_TAIL_S" rel.indA2 none "$HOLD_CAP_TENTHS"   # accumulation arm: live holder of X
+mk_rel_fixture holdY  "$HOLD_TAIL_S" rel.indA2 none "$HOLD_CAP_TENTHS"   # accumulation arm: live holder of Y
 mk_rel_fixture qA     0.3  -        none
 mk_rel_fixture qB     0.3  -        none
 mk_rel_fixture s1     0.3  -        none
@@ -1086,7 +1095,12 @@ fi
 # The knob: SOLEUR_PJ_FIFO=1 reproduces strict FIFO exactly - independents wait behind the blocked head, and the
 # launch order equals the frozen order recorded from main.
 ARM_FIFO=1 run_arm bf1 4 || true
-if [[ "$ARM_RC" == "0" ]] && tl_check "S:indA2>=E:holdT" "S:indB>=S:headT"; then
+# `S:indB>=E:holdT`, not `S:indB>=S:headT`: under FIFO headT and indB are launched in the same fill,
+# milliseconds apart, and each writes its own start stamp, so their order is process-start jitter
+# (measured: indB 3.4 ms first at load 8.6/16, #14535). Idling behind the blocked head means not
+# starting before the hold ends, which backfill violates and FIFO cannot; the launch ORDER itself is
+# pinned by the frozen-order row below, from the scheduler's own output rather than child stamps.
+if [[ "$ARM_RC" == "0" ]] && tl_check "S:indA2>=E:holdT" "S:indB>=E:holdT"; then
   pass "A10 — SOLEUR_PJ_FIFO=1 restores strict FIFO (independents idle behind the blocked head)"
 else
   fail "A10 — FIFO knob did not reproduce strict FIFO"; dump "$(cat "$FIXTURES/timeline.log")"

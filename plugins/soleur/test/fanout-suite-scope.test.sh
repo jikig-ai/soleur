@@ -103,6 +103,19 @@ for call in ('tc_acquire "test-all"\n',):
     assert s.count(call) == 1, f"expected exactly one {call!r}, found {s.count(call)}"
     s = s.replace(call, ':\n')
 
+# Skip the two whole-repository probes, as test-all-infra-coverage-notice.test.sh does for the same
+# reason: the recorder runs no suite, so nothing can write to the repository or orphan a process, and
+# both probes read the CALLER's checkout. The boundary snapshots every ref and worktree twice and diffs
+# them in bash, so on a checkout with ~100 worktrees and ~10k refs it cost ~24 s per arm (this suite:
+# 282 s locally against 25 s on CI). Returning 1 takes the runner's documented degrade-open path; no
+# arm here asserts on the boundary or the reaper.
+old = 'source "$_RWB_LIB"\n'
+assert s.count(old) == 1, f"expected exactly one {old.strip()!r}, found {s.count(old)}"
+s = s.replace(old, old + '_repo_state() { return 1; }  # sandbox: recorder runs no suite\n')
+old = 'timeout 10 bash scripts/orphan-process-reaper.sh report'
+assert s.count(old) == 1, f"expected exactly one {old!r}, found {s.count(old)}"
+s = s.replace(old, 'true  # sandbox: recorder runs no suite')
+
 open(path, 'w').write(s)
 PY
 }
