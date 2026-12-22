@@ -550,7 +550,7 @@ core_cases() {
   # pass: probe verified -> exactly one ok ping, AFTER the probe returned
   run_case "$sut" "$lib"
   ok_if "pass: verdict=pass" "[[ \"\$(field verdict)\" == pass ]]"
-  ok_if "pass: the probe's own reason is journaled as detail" "grep -qE 'verdict=pass reason=ok .* elapsed_s=[0-9]+ detail=ok evidence=in_sandbox' <<<\"\$JOURNAL\""
+  ok_if "pass: the probe's own reason is journaled as detail" "grep -qE 'verdict=pass reason=ok .* elapsed_s=[0-9]+ container=0123456789ab detail=ok evidence=in_sandbox' <<<\"\$JOURNAL\""
   ok_if "pass: exactly one ok ping and no fail ping" "[[ \"\$(pings_ok)\" -eq 1 && \"\$(pings_fail)\" -eq 0 ]]"
   ok_if "pass: the ping comes AFTER the probe returned (PROBE_DONE precedes PING ok)" "[[ \"\$(printf '%s\n' \"\$PINGS\" | tr '\n' ' ')\" == 'PROBE_DONE PING ok ' ]]"
   ok_if "pass: curl is reached only through the ping seam (no direct call)" "[[ \"\$(curl_calls_n)\" -eq 0 ]]"
@@ -564,7 +564,7 @@ core_cases() {
   ok_if "nonce missing: one /fail ping, no ok ping, curl only through the seam" "[[ \"\$(pings_fail)\" -eq 1 && \"\$(pings_ok)\" -eq 0 && \"\$(curl_calls_n)\" -eq 0 ]]"
   ok_if "nonce missing: exit 3 (the unit shows failed)" "[[ '$EC' -eq 3 ]]"
 
-  # Bash works but ran without the shim: the probe's own result line (pinned to its output by test/sdk-bash-probe-parity.test.ts)
+  # At least one Bash call ran without isolation: the probe's own result line (pinned to its output by test/sdk-bash-probe-parity.test.ts)
   reset_case_env
   MOCK_RESULT='{"verdict":"sdk_bash_smoke_failed","reason":"shim_bypassed userns_denied=0 proc_pid_count=7","coverage":"replay_only"}' run_case "$sut" "$lib"
   ok_if "shim bypassed: verdict=fail, exit 3" "[[ \"\$(field verdict)\" == fail && '$EC' -eq 3 ]]"

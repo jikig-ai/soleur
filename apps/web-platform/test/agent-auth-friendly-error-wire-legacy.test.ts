@@ -219,13 +219,21 @@ const stream = (text: string) => [
 ];
 
 /** Payloads of every `conversations` update from here on. */
-function recordConversationUpdates(): unknown[] {
-  const writes: unknown[] = [];
+function recordConversationUpdates(): { payload: unknown; onlyIf: unknown }[] {
+  const writes: { payload: unknown; onlyIf: unknown }[] = [];
   const base = mockFrom.getMockImplementation()!;
   mockFrom.mockImplementation((table: string) => {
     const chain = base(table);
     if (table !== "conversations") return chain;
-    return { ...chain, update: (payload: unknown) => (writes.push(payload), chain.update(payload)) };
+    const update = (payload: unknown) => {
+      const write = { payload, onlyIf: undefined as unknown };
+      writes.push(write);
+      const query = chain.update(payload);
+      const guard = query.in.getMockImplementation() ?? (() => query);
+      query.in.mockImplementation((column: string, values: unknown) => ((write.onlyIf = [column, values]), guard(column, values)));
+      return query;
+    };
+    return { ...chain, update };
   });
   return writes;
 }
@@ -370,7 +378,8 @@ describe("legacy runner — friendly CLI auth-failure reply (#11086)", () => {
       { type: "error", message: "error" },
     ]);
     // The user can send again: the conversation is closed as failed and its concurrency slot is free.
-    expect(statusWrites.at(-1)).toMatchObject({ status: "failed" });
+    // Only if no other writer has moved it on.
+    expect(statusWrites.at(-1)).toMatchObject({ payload: { status: "failed" }, onlyIf: ["status", ["active"]] });
     expect(mockRpc.mock.calls.filter(([name]) => name === "release_conversation_slot")).toEqual([
       ["release_conversation_slot", { p_user_id: USER, p_conversation_id: "conv-paused" }],
     ]);

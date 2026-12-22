@@ -903,5 +903,6 @@ web-bash-synthetic.timer` line is reached (so no `|| soleur-boot-emit` was added
 - `pass` now carries `reason="ok evidence=in_sandbox"`. The two coverage literals are unchanged, because host scripts treat them as closed sets.
 - Any unhardened field gives `sdk_bash_smoke_failed` with `reason="shim_bypassed userns_denied=… proc_pid_count=…"`. It is decided before the replay-only hold and pages, and it does not block the deploy yet. Blocking on this one reason comes with the pin bump, after a deploy has recorded a pass with the new evidence.
 - Evidence that could not be measured is `smoke_infra_error` / `shim_evidence_missing`, never a pass.
+- The ledger stamp changes from `sdk-bash-smoke` to `sdk-bash-smoke-shim`. The foreign-ledger guard then restarts the #10548 soak: the passes recorded so far never measured the shim. Until the first smoke after the change, deploy-status shows `foreign_ledger_stamp`.
 
 **Proof.** `infra/sandbox-masked-proc-docker.test.sh` (settings arms) runs the smoke through the real SDK under the production posture. Its controls remove the file, point it at the system `bwrap`, and break each evidence field and the second call alone. Measured on 2026-12-22 on the current pins: 74 of 74 assertions, locally with AppArmor unconfined; CI runs the AppArmor half.

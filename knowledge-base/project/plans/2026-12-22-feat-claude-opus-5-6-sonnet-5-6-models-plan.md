@@ -143,7 +143,7 @@ None. 200 open code-review issues were searched for 15 of the planned files.
 
 **Brand-survival threshold:** single-user incident
 
-**Not covered:** support chat shows its own generic fallback text during a pause, and is left as it is. A first analysis skipped during a pause does not run later by itself and the page does not say so; the `agent-sessions-paused-gate` rows with `feature=repo-setup` name the affected users. A pause for a bypass shows the maintenance text, which promises "a few minutes".
+**Not covered:** support chat shows its own generic fallback text during a pause, and is left as it is. A first analysis skipped during a pause does not run later by itself and the page does not say so; the `agent-sessions-paused-gate` rows with `feature=repo-setup` name the affected users of a shim refusal. A pause by flag logs its skips below the shipped level, so those users are not listed anywhere. A pause for a bypass shows the maintenance text, which promises "a few minutes".
 
 CPO sign-off is recorded under Domain Review. `soleur:engineering:review:user-impact-reviewer` runs at review.
 
@@ -177,7 +177,7 @@ Containment rule for every probe in all three PRs: no external network, dummy ke
   - Descriptor arm: `bwrapPath` names a planter that opens fd 7 and runs the shim (must read closed) or the system `bwrap` (must read open).
   - Extract the Dockerfile's assertion and run it once green, then red for wrong content, owner, mode, a writable directory and an extra directory.
   - Raise `MIN_ASSERTIONS`. (A check in `infra/sandbox-hardening-contract.sh` was removed in review, CS-2: the `Dockerfile` assertion covers it.)
-- **1a.7 Alerts and records.** Add a Sentry alert for `op=shim-not-enforced` that fires on the first event, with a contract test that reads the emitted constant and a real-logger test. Extend `incident_cause` of the Better Stack alert `faithful_canary_sandbox_broken` and the runbook: `shim_bypassed` means Bash works but isolation is off, so roll back.
+- **1a.7 Alerts and records.** Add a Sentry alert for `op=shim-not-enforced` that fires on the first event, with a contract test that reads the emitted constant and a real-logger test. Extend `incident_cause` of the Better Stack alert `faithful_canary_sandbox_broken` and the runbook: `shim_bypassed` means at least one Bash call ran without isolation; the runbook's rollback section says what to do.
   - Amend ADR-075 and ADR-079. File the tracking issues for PR 1b, PR 2 and F10 (resumed sessions never see updated context; measured on a mock only).
 - **1a.8 Image build.** Build the runner target from the `apps/web-platform` context once before merge, because CI never builds it.
 ## Implementation Phases: PR 1b

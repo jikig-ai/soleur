@@ -1070,7 +1070,8 @@ SDK_BASH_SMOKE_STATE_FILE="${SDK_BASH_SMOKE_STATE_FILE:-/mnt/data/ci-deploy-sdk-
 # The ledger identity stamp of the smoke (the write_sandbox_canary_state $6 argument). ONE variable for every use in this file;
 # cat-deploy-state.sh keeps its own literal (it is a separate script on the host) and ci-deploy.test.sh pins the two equal.
 # Changed from `sdk-bash-smoke` when a pass began to need in-sandbox shim evidence: the foreign-ledger guard then restarts the
-# promotion soak, so passes that never measured the shim do not count.
+# promotion soak, so the passes recorded before that do not count. An older image deployed by this script can still add a bare `ok`;
+# the #10548 follow-through asks for the evidence on the latest pass.
 readonly SDK_BASH_SMOKE_LEDGER_STAMP="sdk-bash-smoke-shim"
 # The probe baked into the image (Dockerfile `COPY --from=builder /app/infra/lib/sdk-bash-probe.mjs`). An image that predates
 # it is `smoke_infra_error reason=probe_absent`; test/sdk-bash-probe-parity.test.ts pins this path to the Dockerfile COPY.

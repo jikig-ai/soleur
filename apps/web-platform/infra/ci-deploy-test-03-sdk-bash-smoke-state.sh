@@ -101,7 +101,7 @@ assert_sdk_bash_smoke() {
   pg=$({ grep -n 'SANDBOX_CANARY_FAIL:' "$d/logger.txt" || true; } | head -n 1 | cut -d: -f1); dg=$({ grep -n 'SOLEUR_CANARY_SANDBOX_DIAG:' "$d/logger.txt" || true; } | head -n 1 | cut -d: -f1)
   sbs_check "SBS-2d" "the bounded DIAG bundle follows the page (every row carries trigger=sdk_smoke)" \
     "$([[ -n "$pg" && -n "$dg" && "$pg" -lt "$dg" && "$(grep -F 'SOLEUR_CANARY_SANDBOX_DIAG:' "$d/logger.txt" | grep -vc 'trigger=sdk_smoke' || true)" == 0 ]] && echo 0 || echo 1)" "page=$pg diag=$dg"
-  # SBS-2e/2f: Bash works but ran without the shim. The line is the probe's own (pinned to its output by
+  # SBS-2e/2f: at least one Bash call ran without isolation. The line is the probe's own (pinned to its output by
   # test/sdk-bash-probe-parity.test.ts); it takes the same page and soak reset, and still does not block the deploy.
   local d2s
   d2s=$(mktemp -d)

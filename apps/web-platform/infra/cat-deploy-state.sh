@@ -328,7 +328,8 @@ cron_drain_json() {
 # when the file is absent because a deploy never ran the arm.
 # $2 (optional): expected `ledger` stamp. A file whose stamp is PRESENT but
 # names a different mechanism (an env-alias misconfig interleaving two
-# ledgers' verdict vocabularies) reads as the sentinel — foreign `pass`
+# ledgers' verdict vocabularies, or a stamp changed on purpose to restart a
+# soak) reads as the sentinel — foreign `pass`
 # verdicts must never count toward this arm's soak. An ABSENT stamp is a
 # pre-stamp-era file and is read normally (rolling deploys must not blind
 # the existing soak histories).

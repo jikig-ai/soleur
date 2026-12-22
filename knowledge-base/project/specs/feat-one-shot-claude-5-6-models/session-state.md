@@ -56,3 +56,17 @@ run_health_dir: .soleur/runs/feat-one-shot-claude-5-6-models-20261222T102531Z
 | R1-PR-5 | dated ADR records keep their wording; the 2026-12-22 addenda supersede them |
 
 - Found by the pre-push lane, not by a seat: three unguarded fixture writes in `sandbox-masked-proc-docker.test.sh` (`fixture-relative-assert`); guarded.
+
+### Fix round 2 (range 67f84c0668..be582a5915)
+- 12 of 12 seats, 0 P1. The lasting cause: the runbook told a wrong image from a changed container by signals its rows do not carry (seven seats). Fixed at the source: the synthetic's row now has `container=`, and both runbook sections decide by a case table over that field and the `CRON_DRAIN: waited` swap row.
+- "Save the logs before a redeploy" is removed: Better Stack keeps those rows for 90 days, and the command saved nothing the redeploy destroys (R2-CS-5, R2-SS-4, R2-AN-7, R2-OC-4).
+- All findings are fixed in the round-2 commit except:
+
+| finding | outcome |
+|---|---|
+| R2-DI-1 R2-CQ-2 | comment corrected; a bare `ok` from an older image can still add to the count. The follow-through asks for the evidence on the latest pass, and 1b.9 on the record |
+| R2-CS-6 | kept, now with a test: the catch guards the clone status, although the gate throws nothing else today |
+| R2-UI-2 | named in the plan: a pause by flag logs its skipped analyses below the shipped level |
+| R2-CQ-4 | the two script comments keep one cause as the example; the runbook row has both |
+
+- cto_spawns=2 (used). No finding contradicts a ruling.

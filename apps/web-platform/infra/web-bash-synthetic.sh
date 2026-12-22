@@ -90,7 +90,7 @@ INSPECT_TIMEOUT=20
 STATS_TIMEOUT=30
 RESOLVER_HOST_TIMEOUT=30
 
-SEL="-"; COV="-"; MASKS="-"; MCREATED="-"; MNOTE="-"
+SEL="-"; COV="-"; MASKS="-"; MCREATED="-"; MNOTE="-"; CID="-"
 mkdir -p "$STATE_DIR" 2>/dev/null || true
 ERRF="$STATE_DIR/.docker-err"
 [ -w "$STATE_DIR" ] || ERRF=/dev/null
@@ -168,7 +168,7 @@ finish() {  # <pass|fail|no_ping> <reason> [detail]
   # stray `08` is a number, not an invalid octal that aborts the run before it journals anything.
   if [ "$verdict" = no_ping ]; then n=$((10#$prev + 1)); fi
   if [ -w "$STATE_DIR" ]; then printf '%s\n' "$n" | tee "$cnt" >/dev/null 2>&1 || true; fi
-  echo "SOLEUR_WEB_BASH_SYNTHETIC verdict=$verdict reason=$reason selector=$SEL coverage=$COV masks_missing=$MASKS masks_created=$MCREATED masks_note=$MNOTE consecutive_no_ping=$n elapsed_s=${_elapsed:--} detail=${detail:--}" >&2
+  echo "SOLEUR_WEB_BASH_SYNTHETIC verdict=$verdict reason=$reason selector=$SEL coverage=$COV masks_missing=$MASKS masks_created=$MCREATED masks_note=$MNOTE consecutive_no_ping=$n elapsed_s=${_elapsed:--} container=$CID detail=${detail:--}" >&2
   case "$verdict" in
     pass) ping_heartbeat ok ;;
     fail) ping_heartbeat fail ;;
@@ -285,6 +285,8 @@ case "$C_ID" in ''|*[!0-9a-f]*) finish no_ping infra_error "container id unreada
 [ "${#C_ID}" -eq 64 ] || finish no_ping infra_error "container id unreadable"
 [ -n "$C_START" ] || finish no_ping infra_error "container start time unreadable"
 BASE_ID="$C_ID"; BASE_START="$C_START"
+# In the row so a reader can tell a new container (a deploy) from the same one that changed.
+CID="${C_ID:0:12}"
 
 # --- 3. memory pressure (host and container) ------------------------------------------------------------------------------------
 _mem_gate "start"

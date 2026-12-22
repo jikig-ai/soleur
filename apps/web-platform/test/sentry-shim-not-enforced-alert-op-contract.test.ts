@@ -38,7 +38,9 @@ function ruleProblems(hcl: string): string[] {
     .match(/^\s*conditions\s*=\s*\[([\s\S]*?)^\s*\]/m)?.[1]
     .replace(/\{\s*tagged_event\s*=\s*\{[^{}]*\}\s*\}/g, "")
     .replace(/[\s,]/g, "");
-  if (rest !== "" || conditions.join("|") !== `feature eq ${FEATURE}|op eq ${SHIM_NOT_ENFORCED_OP}`) bad.push("conditions");
+  // Counted by name too: a tagged_event written in another shape is in neither list.
+  const tagged = block.match(/tagged_event\s*=/g)?.length;
+  if (tagged !== 2 || rest !== "" || conditions.join("|") !== `feature eq ${FEATURE}|op eq ${SHIM_NOT_ENFORCED_OP}`) bad.push("conditions");
   if (!/^\s*logic_type\s*=\s*"all"/m.test(block)) bad.push("logic_type");
   if (!/^\s*enabled\s*=\s*true/m.test(block)) bad.push("enabled");
   // Sentry refuses a written frequency trigger; the empty group fires on every event (sentry-destroy Guard 5).
@@ -75,6 +77,7 @@ describe("shim-not-enforced alert", () => {
     ["no op condition", (s) => s.replace(/\n[^\n]*key = "op"[^\n]*/, ""), "conditions"],
     ["a third condition of another type", (s) => s.replace(/(\n[^\n]*key = "op"[^\n]*)/, '$1\n        { level = { match = "eq", level = "fatal" } },'), "conditions"],
     ["a third condition on the same line", (s) => s.replace(/(\n[^\n]*key = "op"[^\n]*)/, '$1 { level = { match = "eq", level = "fatal" } },'), "conditions"],
+    ["a third tagged_event with its fields reordered", (s) => s.replace(/(\n[^\n]*key = "op"[^\n]*)/, '$1\n        { tagged_event = { value = "x", key = "check", match = "eq" } },'), "conditions"],
     ["any instead of all", (s) => s.replace('"all"', '"any-short"'), "logic_type"],
     ["disabled", (s) => s.replace(/enabled(\s*)= true/, "enabled$1= false"), "enabled"],
     ["a frequency trigger, which Sentry refuses", (s) => s.replace("trigger_conditions = []", 'trigger_conditions = [{ event_frequency_count = { interval = "1h", value = 0 } }]'), "trigger"],

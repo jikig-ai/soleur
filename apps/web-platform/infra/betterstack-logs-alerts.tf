@@ -2115,7 +2115,8 @@ resource "logtail_exploration_alert" "agent_sandbox_bash_denial" {
 # WHAT IT DETECTS. ci-deploy.sh `run_sdk_bash_smoke` (non-blocking, ADR-079 addendum 2026-10-19) execs the baked
 # `infra/lib/sdk-bash-probe.mjs` in the CANARY container and runs TWO real Bash calls through the real Agent SDK, the
 # shipped shim and the production sandbox config. When the probe's verdict is `sdk_bash_smoke_failed` (Bash was dispatched
-# and the per-run nonce did not come back, or the call hung, or the tool_result carries a sandbox error) the script writes
+# and the per-run nonce did not come back, or the call hung, or the tool_result carries a sandbox error,
+# or a call ran without the shim: `shim_bypassed`) the script writes
 # exactly one journald row under `logger -t ci-deploy` through `sandbox_canary_sentry_event`, whose message STARTS with
 #   SANDBOX_CANARY_FAIL: verdict=sandbox_broken reason=sdk_bash_smoke_failed: <detail> sdk= (op=sandbox-canary; report-only canary, never gated)
 # This is the #10445 shape the faithful canary was blind to (its replay ends in `-- true` and never runs the command-side
@@ -2134,7 +2135,7 @@ resource "logtail_exploration_alert" "agent_sandbox_bash_denial" {
 # signal belongs to every deploy host and a host conjunct would silence web-2.
 #
 # Paging semantics are bwrap_probe_rollback's (ADR-218): one matching row in the 5-min window alerts, treat_as_zero so the
-# open incident observes recovery; on the free tier the channel is team email only. ONE row per failed deploy, so the alert
+# open incident observes recovery; on the free tier the channel is team email only. ONE row per failed deploy and host, so the alert
 # cannot flap. The drift guard (test/infra/faithful-canary-sandbox-alert.test.sh) reads all three needles FROM ci-deploy.sh.
 # Both -target= lines are enforced only by that guard (see header step 4).
 locals {
