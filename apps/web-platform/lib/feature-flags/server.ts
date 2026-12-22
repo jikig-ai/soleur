@@ -490,3 +490,18 @@ export function __resetFeatureFlagsForTests(): void {
   const maxEntries = parseInt(process.env.FLAGSMITH_CACHE_MAX_ENTRIES || "1000");
   _roleCache = new LRUCache<string, RuntimeSnapshot>(maxEntries, CACHE_TTL_MS);
 }
+
+/**
+ * #14404 Stage-2 PR C (W16): fail-closed rollout gate for OpenRouter customer-BYOK
+ * hosted OpenCode enablement. Default OFF (returns false unless explicitly armed via
+ * FLAG_OPENCODE_OPENROUTER_BYOK=1 AND the runtime opencode-engine flag is enabled).
+ */
+export async function isOpencodeOpenRouterByokEnabled(
+  identity: Identity = ANON_IDENTITY,
+): Promise<boolean> {
+  if (process.env.FLAG_OPENCODE_OPENROUTER_BYOK !== "1") {
+    return false;
+  }
+  const snap = await getRuntimeSnapshot(identity.role, identity.orgId);
+  return snap["opencode-engine"] === true;
+}

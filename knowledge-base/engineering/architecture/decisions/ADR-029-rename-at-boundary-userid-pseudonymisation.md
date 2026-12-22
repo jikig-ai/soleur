@@ -105,3 +105,7 @@ When adding a new pseudonymisation boundary:
 - Pino Node types: `apps/web-platform/node_modules/pino/pino.d.ts:642-663`
 - Pino source (formatters→redact ordering): `apps/web-platform/node_modules/pino/lib/tools.js:161-200`
 - Sentry init (server, `beforeSend` wired): `apps/web-platform/sentry.server.config.ts:12-16`
+
+## Addendum 2026-12-22 (#14404, Stage-2 PR C / W17)
+
+Hosted OpenCode observability extends boundary pseudonymisation in `apps/web-platform/server/sentry-scrub.ts` to cover `actorUserId` and `credentialOwnerUserId` alongside `userId` / `workspaceId`, and registers `OPENROUTER_API_KEY`, `OPENCODE_BROKER_ENCRYPTION_KEY`, `capabilityId`, `capabilityToken`, `rawKey`, `plaintext`, `ciphertext`, and `encrypted_key` in `apps/web-platform/server/sensitive-keys.ts` plus `REDACTED_OPENROUTER_KEY` (`sk-or-`) in `apps/web-platform/server/pii-redact.ts`. All host-local outbox events (`apps/web-platform/server/opencode-telemetry-outbox.ts`) strip C0/DEL and Unicode line separators (`\x00-\x1f\x7f\u2028\u2029`) before `fsync`.

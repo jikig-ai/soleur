@@ -116,6 +116,15 @@ export const SENSITIVE_KEY_NAMES = [
   // account UUIDs in `data.ids`, and the Inngest sentry-correlation middleware ships the whole
   // event_data to every Sentry event of the run. Redact the list (and any pino `ids` / `*.ids` field).
   "ids",
+  // Hosted OpenCode sibling broker & credential lifecycle (#14404 Stage-2 PR C, Security MECH-2):
+  "OPENROUTER_API_KEY",
+  "OPENCODE_BROKER_ENCRYPTION_KEY",
+  "capabilityId",
+  "capabilityToken",
+  "rawKey",
+  "plaintext",
+  "ciphertext",
+  "encrypted_key",
   // HTTP transport
   "cookie",
   "x-nonce",

@@ -195,10 +195,121 @@ export function buildOpencodeEnvironment(
     XDG_STATE_HOME: roots.stateHome,
     PATH: "/usr/local/bin:/usr/bin:/bin",
     OPENCODE_DISABLE_AUTOUPDATE: "1",
+    // W12 G4: keep OpenCode strictly offline against ModelsDev; OPENCODE_MODELS_URL is never exported.
+    OPENCODE_DISABLE_MODELS_FETCH: "1",
   };
   env[route.credentialEnvVar] =
     route.credentialShape === "proxy" ? OPENCODE_PROXY_PLACEHOLDER : lease.accessToken;
   return env;
+}
+
+export interface OpencodeBwrapWrapOptions {
+  readonly roots: OpencodeTenantRoots;
+  readonly workspacePath: string;
+  readonly brokerAttemptSocketPath?: string;
+  readonly pluginPath?: string;
+  readonly pluginShaPath?: string;
+  readonly opencodeBinaryPath?: string;
+  readonly opencodeArgs: readonly string[];
+}
+
+/**
+ * Single-level minimal-allowlist `bwrap` argv builder for hosted OpenCode
+ * (W12 G1/G3/G4/G6/G7).
+ *
+ * Excludes `/app`, `/opt/soleur`, `/home/soleur`, and `roots.tenantBase` by
+ * construction (never `--ro-bind / /`), enforces `--unshare-user --unshare-pid
+ * --unshare-net --die-with-parent --cap-drop ALL`, binds Debian 13 merged-`/usr`
+ * symlinks, mounts only the pinned broker plugin + `.sha256` and active
+ * `opencode.json` read-only, and optionally binds ONLY the single per-attempt
+ * broker UDS (never the control UDS directory).
+ */
+export function buildOpencodeBwrapArgs(
+  opts: OpencodeBwrapWrapOptions,
+): string[] {
+  const pluginPath =
+    opts.pluginPath ?? "/usr/local/share/soleur/opencode-broker-plugin.mjs";
+  const pluginShaPath =
+    opts.pluginShaPath ?? "/usr/local/share/soleur/opencode-broker-plugin.sha256";
+  const binaryPath = opts.opencodeBinaryPath ?? OPENCODE_BINARY_PATH;
+  const configJsonPath = join(opts.roots.configDir, "opencode.json");
+
+  const args: string[] = [
+    "--unshare-user",
+    "--unshare-pid",
+    "--unshare-net",
+    "--die-with-parent",
+    "--cap-drop",
+    "ALL",
+    "--ro-bind",
+    "/usr",
+    "/usr",
+    "--symlink",
+    "usr/lib",
+    "/lib",
+    "--symlink",
+    "usr/lib64",
+    "/lib64",
+    "--symlink",
+    "usr/bin",
+    "/bin",
+    "--symlink",
+    "usr/sbin",
+    "/sbin",
+    "--dev",
+    "/dev",
+    "--tmpfs",
+    "/tmp",
+    "--tmpfs",
+    "/proc",
+    "--ro-bind",
+    "/etc/ssl",
+    "/etc/ssl",
+    "--ro-bind",
+    "/etc/ld.so.cache",
+    "/etc/ld.so.cache",
+    "--ro-bind",
+    "/etc/passwd",
+    "/etc/passwd",
+    "--ro-bind",
+    "/etc/nsswitch.conf",
+    "/etc/nsswitch.conf",
+    "--ro-bind",
+    pluginPath,
+    pluginPath,
+    "--ro-bind",
+    pluginShaPath,
+    pluginShaPath,
+    "--ro-bind",
+    configJsonPath,
+    configJsonPath,
+    "--bind",
+    opts.roots.home,
+    opts.roots.home,
+    "--bind",
+    opts.roots.dataDir,
+    opts.roots.dataDir,
+    "--bind",
+    opts.roots.cacheHome,
+    opts.roots.cacheHome,
+    "--bind",
+    opts.roots.stateHome,
+    opts.roots.stateHome,
+    "--bind",
+    opts.workspacePath,
+    opts.workspacePath,
+  ];
+
+  if (opts.brokerAttemptSocketPath) {
+    args.push(
+      "--bind",
+      opts.brokerAttemptSocketPath,
+      opts.brokerAttemptSocketPath,
+    );
+  }
+
+  args.push("--", binaryPath, ...opts.opencodeArgs);
+  return args;
 }
 
 /**

@@ -15,6 +15,10 @@
 // rejoined.
 
 export const REDACTED_EMAIL = "[redacted-email]";
+export const REDACTED_OPENROUTER_KEY = "[redacted-openrouter-key]";
+
+// OpenRouter API key value pattern (Security MECH-2, #14404 Stage-2 PR C).
+const OPENROUTER_KEY_RE = /\bsk-or-(?:v1-)?[A-Za-z0-9_-]{8,}\b/g;
 
 // Characters that may appear in an address local part. Deliberately wide
 // (unicode letters, `'`, `%`, `+`, `!#$`…) so a real recipient is not missed;
@@ -46,7 +50,9 @@ export function redactEmailAddresses(text: string): string {
     text.length > MAX_REDACT_INPUT
       ? `${text.slice(0, MAX_REDACT_INPUT)}…[truncated ${text.length - MAX_REDACT_INPUT} chars]`
       : text;
-  return bounded.replace(EMAIL_ADDRESS_RE, REDACTED_EMAIL);
+  return bounded
+    .replace(OPENROUTER_KEY_RE, REDACTED_OPENROUTER_KEY)
+    .replace(EMAIL_ADDRESS_RE, REDACTED_EMAIL);
 }
 
 // Past this depth a nested value is replaced, never forwarded — Sentry walks

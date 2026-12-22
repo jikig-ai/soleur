@@ -80,27 +80,17 @@ export interface OpencodeAuthBoundary {
   logout(): Promise<void>;
 }
 
-function isOpencodeAuthRecoveryError(error: unknown): boolean {
-  const code = (error as { code?: unknown } | null)?.code;
-  return code === "opencode_credential_expired"
-    || code === "opencode_credentials_revoked"
-    || code === "unauthorized"
-    || code === "invalid_grant"
-    || code === "revoked";
-}
-
+/**
+ * ARCH-02 / DS-02 (#14404 Stage-2 PR C): Automatic auth refresh + upstream
+ * re-execution loops are forbidden. Acquire once and execute strictly once;
+ * auth or upstream errors propagate cleanly for original-attempt read-back.
+ */
 export async function runWithOpencodeRecovery<T>(
   auth: OpencodeAuthBoundary,
   operation: (lease: OpencodeCredentialLease) => Promise<T>,
 ): Promise<T> {
-  let lease = await auth.acquire();
-  try {
-    return await operation(lease);
-  } catch (error) {
-    if (!isOpencodeAuthRecoveryError(error)) throw error;
-    lease = await auth.refresh();
-    return operation(lease);
-  }
+  const lease = await auth.acquire();
+  return operation(lease);
 }
 
 function normalizeAuthError(error: unknown): Error {
@@ -559,7 +549,7 @@ export function createOpencodeRunTransportForTest(
   return createOpencodeRunTransportInternal(rest, launcherFor);
 }
 
-/** Neutral adapter wrapper (codex wrapper mirror): lease, validate, refresh-once. */
+/** Neutral adapter wrapper (ARCH-02 / DS-02): single-attempt lease, zero auto-replay, no-lease safe lifecycle. */
 export function createOpencodeCodeAdapter(
   transport: OpencodeCodeAdapterTransport,
   auth: OpencodeAuthBoundary,
@@ -570,48 +560,36 @@ export function createOpencodeCodeAdapter(
       warnSilentFallback(error, { feature: "opencode-harness", op: "lease-acquire", extra: { runId } });
       throw sanitizeOpencodeError(error);
     }
-    let refreshed = false;
     let lastSequence = 0;
-    while (true) {
-      try {
-        for await (const event of await load(lease)) {
-          const validated = validateOpencodeEvent(event, runId);
-          if (validated.sequence <= lastSequence) {
-            throw opencodeError("OpenCode event sequence is stale or duplicated", "opencode_event_sequence_invalid");
-          }
-          lastSequence = validated.sequence;
-          yield validated;
+    try {
+      for await (const event of await load(lease)) {
+        const validated = validateOpencodeEvent(event, runId);
+        if (validated.sequence <= lastSequence) {
+          throw opencodeError("OpenCode event sequence is stale or duplicated", "opencode_event_sequence_invalid");
         }
-        return;
-      } catch (error) {
-        if (!refreshed && lastSequence === 0 && isOpencodeAuthRecoveryError(error)) {
-          try { lease = await auth.refresh(); } catch (refreshError) { throw sanitizeOpencodeError(refreshError); }
-          refreshed = true;
-          continue;
-        }
-        throw sanitizeOpencodeError(error);
+        lastSequence = validated.sequence;
+        yield validated;
       }
+    } catch (error) {
+      // ARCH-02 / DS-02: never call auth.refresh() or replay load(lease) on error.
+      throw sanitizeOpencodeError(error);
     }
   }
-  const call = async <T>(operation: (lease: OpencodeCredentialLease) => Promise<T>): Promise<T> => {
+  const safeLifecycleCall = async <T>(operation: () => Promise<T>): Promise<T> => {
     try {
-      return await runWithOpencodeRecovery(auth, operation);
+      return await operation();
     } catch (error) { throw sanitizeOpencodeError(error); }
   };
+  const noLeasePlaceholder = undefined as unknown as OpencodeCredentialLease;
   const adapter: OpencodeCodeAdapter = {
     start: (context, input) => stream(async (lease) => transport.start(context, input, lease), context.runId),
     continue: (context, session, input) => stream(async (lease) => transport.continue(context, session, input, lease), context.runId),
-    cancel: async (context, session) => call((lease) => transport.cancel(context, session, lease)),
-    reconcile: async (context, session) => call((lease) => transport.reconcile(context, session, lease)),
+    // ARCH-02 / W15: cancel, reconcile, respondToApproval, and erase NEVER acquire an inference lease.
+    cancel: async (context, session) => safeLifecycleCall(() => transport.cancel(context, session, noLeasePlaceholder)),
+    reconcile: async (context, session) => safeLifecycleCall(() => transport.reconcile(context, session, noLeasePlaceholder)),
     resumeFromCursor: (context, cursor) => stream(async (lease) => transport.resumeFromCursor(context, cursor, lease), context.runId),
-    respondToApproval: async (context, requestId, decision) => call((lease) => transport.respondToApproval(context, requestId, decision, lease)),
-    // No lease acquisition (#14178): erasure must proceed when the
-    // credential was revoked/deleted — the very state erase exists for.
-    erase: async (context, session) => {
-      try {
-        return await transport.erase(context, session);
-      } catch (error) { throw sanitizeOpencodeError(error); }
-    },
+    respondToApproval: async (context, requestId, decision) => safeLifecycleCall(() => transport.respondToApproval(context, requestId, decision, noLeasePlaceholder)),
+    erase: async (context, session) => safeLifecycleCall(() => transport.erase(context, session)),
     dispose: () => transport.dispose(),
   };
   brandOpencodeCodeAdapter(adapter);

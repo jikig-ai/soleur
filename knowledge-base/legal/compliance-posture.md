@@ -1,6 +1,8 @@
 ---
-last_updated: 2026-12-21
+last_updated: 2026-12-22
 ---
+
+<!-- 2026-12-22: #14404 Stage-2 PR C (Ref; draft PR #14403 — conditioned on merge; void if unmerged; strictly dark at merge with FLAG_OPENCODE_OPENROUTER_BYOK=0, FLAG_OPENCODE_ENGINE=0, zero customer UI, zero live OpenRouter calls, zero real credentials, zero customer rows, $0.00 external spend) — Lands topological migrations 207–211 (`api_key_versions`, `api_key_leases`, `api_key_lifecycle_events`, `opencode_residency_policies`, `opencode_residency_events`, `customer_authorization_grants`, `customer_authorization_events`, `customer_authorization_receipts`, `agent_engine_runs`/`agent_engine_events` v2 provenance, `opencode_budget_policies`, `opencode_cap_reservations`, `opencode_cap_events`, `opencode_usage_events`), Art. 17 reverse-FK `anonymise_opencode_*` cascade in `server/account-delete.ts`, and DSAR non-ciphertext metadata allowlist (`api_key_versions` 20 non-ciphertext columns only; 11 dark RPC-only tables excluded in `server/dsar-export-allowlist.ts`). Paired dark-at-merge legal lockstep note recorded across `docs/legal/{privacy-policy,gdpr-policy,data-protection-disclosure}.md`, their Eleventy mirrors, and `LEGAL_DOC_SHAS` (`TC_VERSION` unchanged at `2.6.2`; zero claim that OpenRouter or hosted OpenCode is live; no new sub-processor or international transfer). Stage-3 PR D customer enablement remains hard-blocked on post-2027-01-10 CLO live public OpenRouter DPA verification and OD-08/OD-09/OD-10/OD-12/OD-13 clearances. Draft material for counsel review, not legal advice. -->
 
 <!-- 2026-12-21: #14422 Gate-A customer installation binding path (Ref #13980; PR #14517 — conditioned on merge of PR #14517; void if unmerged) — Implements the inert split-record Gate-A binding mechanism (`apps/web-platform/server/github/gate-a-binding-records.json` initialized to `[]`, exported as `GATE_A_CUSTOMER_BINDING_RECORD_IDS`, intersected lazily with unset `CUSTOMER_GITHUB_APP_BINDINGS`, enforced by `scripts/customer-dpa-register-guard.sh` against `knowledge-base/legal/customer-dpa-register.md` and `scripts/bootstrap-customer-github-app.sh --stage verify-binding`) without widening `DOGFOOD_ACCOUNT_IDS` and without assuming the outcome of open `#14380`. Per CLO Rulings L1 and L2 (2026-12-21), at 0 enrolled partners this PR introduces zero live partner processing, zero new sub-processors, and zero new transfers; `docs/legal/*`, Eleventy mirrors, `LEGAL_DOC_SHAS`, `TC_VERSION`, `article-30-register.md`, `article-30-2-register.md` (`P-4` reserved), and `## Vendor DPA Status` (`GitHub Inc` `PENDING`, `Doppler Inc` `AUTO` verification pending) remain untouched. `Organization` is the default account type; any future `account.type === "User"` enrollment requires verified B2B Order Block, non-waivable `Doppler Inc` Art. 28(3) DPA + Chapter V + secret-version-history verification and `sub-processors.md` / Schedule 2 alignment before writing any `User` `account_id` to Doppler, Selected-repositories scope, branch-protection/Environment feasibility, and Art. 28(3)(g)/Art. 17 offboarding pruning of both committed and Doppler records. Brand-survival threshold: single-user incident. Draft material for counsel review, not legal advice. -->
 <!-- 2026-12-20: Wave 3B PR 2 (Ref #13980; PR #14324 — conditioned on merge of PR #14324; void if unmerged) — Widens the `GitHub Inc` Vendor DPA Status scope note to record the dual-App runtime split (`soleur-customer` gated to `DOGFOOD_ACCOUNT_IDS`, with the Gate-A partner binding path tracked in `#14422`), keeps GitHub DPA status `PENDING`, cites `https://github.com/customer-terms/github-data-protection-agreement` and `EU-US DPF and/or EU SCCs (Module 2 or Module 3, as applicable)` without asserting unverified role, DPA acceptance, DPF coverage, or applicable SCC module, updates `docs/legal/sub-processors.md` and its Eleventy mirror + `LEGAL_DOC_SHAS["sub-processors"]`, updates `data-processing-agreement-template.md` Schedule 2 to remove unverified customer-direct contracting claims, and appends the customer-App amendment to `article-30-register.md`. Gate A signature and `P-4` remain blocked pending legal verification. Draft material for counsel review, not legal advice. -->
@@ -386,16 +388,27 @@ Contract (mirrors plugins/soleur/skills/gdpr-gate/SKILL.md §"Critical-finding e
 
 > **Superseded 2026-10-08 (#9776): the git-backed recovery mitigation in the autonomous command execution disclosure row above is superseded in part; force-push over the default branch and infrastructure teardown are now disclosed (TC_VERSION 2.6.0) and the consent ack was reset. See `knowledge-base/legal/audits/2026-10-counsel-review-9776.md`.**
 
-### Agent-engine processing (migration 138 / PR #8082)
+### Agent-engine processing (migration 138 / PR #8082; Stage-2 PR C dark schema migrations 207–211 / PR #14403)
 
 The Web Platform now records workspace engine defaults, immutable conversation and routine run
 bindings, and bounded lifecycle events for continuity and audit. These records are included in
 the DSAR export where they identify the requesting user and are anonymised or cascaded during
 account erasure. Codex customer-content execution remains disabled until both authentication
 modes have reviewed vendor/DPA, transfer-geography, retention/erasure, and CLO evidence; no Codex
-transfer is permitted while that qualification gate is closed. This is an amendment to the
-existing Web Platform processing activity and introduces no new sub-processor. The release
-checklist is `knowledge-base/project/specs/feat-pluggable-web-agent-engines/migration-checklist.md`.
+transfer is permitted while that qualification gate is closed. Stage-2 PR C (PR #14403, Ref #14404,
+**dark at merge**: `FLAG_OPENCODE_OPENROUTER_BYOK=0`, `FLAG_OPENCODE_ENGINE=0`, zero customer UI,
+zero live OpenRouter calls, zero rows written) adds topological migrations `207`–`211` for hosted
+OpenCode credential-version custody (`api_key_versions`, non-ciphertext metadata allowlisted for
+Article 15 DSAR export with column-level `service_role` SELECT excluding ciphertext), residency
+policy (`opencode_residency_policies`, default `eu_eligible = false`), customer authorization grants
+and receipts (`customer_authorization_*`), binding provenance v2, and micro-USD request-cap/usage
+ledgers (`opencode_budget_policies`, `opencode_cap_*`, `opencode_usage_events`), all wired into
+Article 17 account erasure (`anonymise_opencode_*` RPCs in `server/account-delete.ts`). No customer
+OpenRouter processing, new sub-processor, or international transfer is enabled by Stage-2 PR C;
+Stage-3 PR D remains hard-blocked on CLO post-`2027-01-10` live OpenRouter DPA verification. This
+is an amendment to the existing Web Platform processing activity and introduces no new
+sub-processor. The release checklist is
+`knowledge-base/project/specs/feat-pluggable-web-agent-engines/migration-checklist.md`.
 
 ## How to Update This Document
 

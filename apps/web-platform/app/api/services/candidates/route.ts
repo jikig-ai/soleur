@@ -1,0 +1,143 @@
+import { NextResponse } from "next/server";
+import { validateOrigin, rejectCsrf } from "@/lib/auth/validate-origin";
+import { verifiedUserId } from "@/server/request-auth";
+import {
+  deriveOpencodeContentScope,
+  getDefaultCustomerAuthorizationService,
+  type OpencodeContentScopeInput,
+} from "@/server/customer-authorization";
+import { getDefaultOpencodeCredentialLifecycleService } from "@/server/opencode-credential-lifecycle";
+
+export const dynamic = "force-dynamic";
+
+function noStoreJson(body: unknown, status: number) {
+  return NextResponse.json(body, {
+    status,
+    headers: { "Cache-Control": "no-store" },
+  });
+}
+
+export async function POST(request: Request) {
+  const { valid: originValid, origin } = validateOrigin(request);
+  if (!originValid) return rejectCsrf("api/services/candidates", origin);
+
+  const actorUserId = await verifiedUserId(request);
+  if (!actorUserId) {
+    return noStoreJson({ error: "Unauthorized" }, 401);
+  }
+
+  const body = (await request.json().catch(() => null)) as Record<
+    string,
+    unknown
+  > | null;
+  if (!body || typeof body !== "object") {
+    return noStoreJson({ error: "Invalid request payload" }, 400);
+  }
+
+  // FR2 / ARCH-03: Candidate mint NEVER accepts raw keys or client-authoritative version/tenant fields.
+  if (
+    "token" in body ||
+    "rawKey" in body ||
+    "apiKey" in body ||
+    "credentialVersion" in body ||
+    "encryptionEnvelopeVersion" in body
+  ) {
+    return noStoreJson(
+      {
+        error:
+          "Candidate mint accepts no raw credential material or client-supplied version fields",
+        code: "invalid_candidate_mint_payload",
+      },
+      400,
+    );
+  }
+
+  if (body.provider !== "openrouter") {
+    return noStoreJson({ error: "Unsupported candidate provider" }, 400);
+  }
+
+  // Flag-off default in PR C: customer-BYOK candidate minting remains closed until PR D enablement.
+  if (process.env.FLAG_OPENCODE_OPENROUTER_BYOK !== "1") {
+    return noStoreJson(
+      {
+        error: "OpenRouter hosted OpenCode onboarding is not enabled",
+        code: "provider_rollout_hidden",
+      },
+      403,
+    );
+  }
+
+  const organizationId =
+    typeof body.organizationId === "string" ? body.organizationId : "";
+  const workspaceId =
+    typeof body.workspaceId === "string" ? body.workspaceId : "";
+  const credentialId =
+    typeof body.credentialId === "string" ? body.credentialId : null;
+  const idempotencyKey =
+    typeof body.idempotencyKey === "string" ? body.idempotencyKey : "";
+  const scopeInput = body.scope as OpencodeContentScopeInput | undefined;
+
+  if (!organizationId || !workspaceId || !idempotencyKey || !scopeInput) {
+    return noStoreJson({ error: "Missing required candidate scope fields" }, 400);
+  }
+
+  const scope = deriveOpencodeContentScope(scopeInput);
+  if (!scope.ok) {
+    return noStoreJson({ error: "Invalid content scope", code: scope.code }, 400);
+  }
+
+  const authz = getDefaultCustomerAuthorizationService();
+  const membership = await authz.readFreshMembershipRole(
+    actorUserId,
+    workspaceId,
+  );
+  if (!membership.ok) {
+    return noStoreJson(
+      { error: "Workspace membership could not be verified", code: membership.code },
+      403,
+    );
+  }
+
+  const lifecycle = getDefaultOpencodeCredentialLifecycleService();
+  const minted = await lifecycle.mintCandidate({
+    organizationId,
+    workspaceId,
+    actorUserId,
+    credentialId,
+    keyPurpose: "byok_inference",
+    contentScopeId: scope.contentScopeId,
+  });
+  if (!minted.ok) {
+    return noStoreJson({ error: "Candidate mint failed", code: minted.code }, 409);
+  }
+
+  const grantRes = await authz.issueValidationGrant({
+    organizationId,
+    workspaceId,
+    actorUserId,
+    apiKeyVersionId: minted.version.id,
+    residencyPolicyId: null,
+    contentScopeId: scope.contentScopeId,
+    idempotencyKey,
+  });
+  if (!grantRes.ok) {
+    return noStoreJson(
+      { error: "Validation grant issuance failed", code: grantRes.code },
+      403,
+    );
+  }
+
+  return noStoreJson(
+    {
+      apiKeyVersionId: minted.version.id,
+      credentialId: minted.version.credentialId,
+      credentialVersion: minted.version.credentialVersion,
+      encryptionEnvelopeVersion: minted.version.encryptionEnvelopeVersion,
+      contentScopeId: minted.version.contentScopeId,
+      status: minted.version.status,
+      validationGrantId: grantRes.grant.id,
+      validationGrantExpiresAt: grantRes.grant.expires_at,
+    },
+    201,
+  );
+}

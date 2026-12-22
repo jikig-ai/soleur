@@ -50,6 +50,8 @@ RUN ./node_modules/.bin/esbuild server/resolve-sandbox-selector-cli.ts --bundle 
 # metafile inputs must sit on a path-keyed allowlist: no Sentry, logger, service-role, Flagsmith or token module). Every
 # package is inlined, so the runner needs no devDependency to run it.
 RUN node scripts/build-egress-bundles.mjs
+# OpenCode sibling broker & pinned native plugin bundles (Stage-2 PR C, #14404, CTO T43).
+RUN npm run build:opencode-broker
 
 # Egress credential injector bake (PR-3b2 of #11637, CTO R17, CLO L13; ADR-325). Two stages, then ONE COPY into
 # `runner` at the constant spawn path /app/bin/egress-injector (root-owned, 0755: the uid-1001 app cannot replace it).
@@ -383,6 +385,14 @@ COPY --from=builder /app/infra/egress-forwarder.mjs ./infra/egress-forwarder.mjs
 # process.cwd()/infra/egress-hook.mjs only for a session whose chain the B-1 seam admits (none until PR-3c).
 COPY --from=builder /app/infra/egress-hook.mjs ./infra/egress-hook.mjs
 
+# OpenCode sibling broker supervisor/sidecar & pinned native plugin bundles (Stage-2 PR C, #14404, CTO T43).
+# Supervisor/sidecar run exclusively inside sibling container `soleur-opencode-broker` (UID/GID 1002:1002);
+# plugin + .sha256 live under /usr/local/share/soleur (inside bwrap's /usr ro-bind).
+COPY --from=builder --chown=0:0 --chmod=0555 /app/infra/opencode-broker-supervisor.mjs /app/infra/opencode-broker-supervisor.mjs
+COPY --from=builder --chown=0:0 --chmod=0555 /app/infra/opencode-broker-sidecar.mjs /app/infra/opencode-broker-sidecar.mjs
+COPY --from=builder --chown=0:0 --chmod=0444 /app/infra/opencode-broker-plugin.mjs /usr/local/share/soleur/opencode-broker-plugin.mjs
+COPY --from=builder --chown=0:0 --chmod=0444 /app/infra/opencode-broker-plugin.sha256 /usr/local/share/soleur/opencode-broker-plugin.sha256
+
 # The egress credential injector binary (PR-3b2 of #11637, CTO R17), sha256-checked twice (the fetch script before
 # the build, the egress-injector-verified stage inside it). The hook spawns it by this absolute constant only.
 COPY --from=egress-injector-verified --chown=0:0 --chmod=0755 /out/egress-injector /app/bin/egress-injector
@@ -564,7 +574,8 @@ RUN set -e; \
 # /home/soleur/.claude and /home/soleur/.claude/projects ensures local/dev runs stay writable and private
 # while keeping /var/lib/soleur root-owned (egress-token mount). git-data-flag-precheck.sh gates the flip
 # on the exact mkdir/chown commands for /var/lib/soleur/worktrees.
-RUN useradd --no-log-init --uid 1001 -m soleur \
+RUN useradd --no-log-init --uid 1002 --system --shell /usr/sbin/nologin soleur-broker \
+    && useradd --no-log-init --uid 1001 -m soleur \
     && chown -R soleur:soleur .next \
     && mkdir -p /var/lib/soleur/worktrees \
     && chown 1001:1001 /var/lib/soleur/worktrees \

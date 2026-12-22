@@ -1621,6 +1621,45 @@
 "kind": "component",
 "id": "platform.engine.opencodeEngine.opencodeModelConfig"
 },
+"platform.engine.opencodeEngine.opencodeBroker": {
+"notation": "Component",
+"style": {
+"shape": "component"
+},
+"technology": "Sibling container UID/GID 1002:1002 + binary UDS (Stage-2 PR C, flag-off)",
+"description": {
+"txt": "Isolated inference broker (soleur-opencode-broker, CTO T43): sole holder of OPENCODE_BROKER_ENCRYPTION_KEY, esbuild-bundled supervisor/sidecar/plugin, per-attempt binary UDS framing (0x01-0x08), single-use capabilityToken, decrypt+zeroize in finally, single upstream attempt, zero same-attempt respawn. Web container fails closed at boot if broker key is present. Dark at merge (FLAG_OPENCODE_OPENROUTER_BYOK=0)."
+},
+"title": "OpenCode Sibling Broker",
+"kind": "component",
+"id": "platform.engine.opencodeEngine.opencodeBroker"
+},
+"platform.engine.opencodeEngine.opencodeControlPlane": {
+"notation": "Component",
+"style": {
+"shape": "component"
+},
+"technology": "Supabase migrations 207-211 + RFC 8785 canonicalizer (Stage-2 PR C, flag-off)",
+"description": {
+"txt": "Topological schema and server stores: api_key_versions sole store (T44/T45, SBYK v1 envelope + tuple AAD), opencode_residency_policies (default eu_eligible=false), W42 customer authorization grants/hash-chained events/receipts, canonical binding provenance v2, and micro-USD request-cap reservation/usage ledger with CFO variance SQL CHECKs and Art-17 anonymisation RPCs. Dark at merge."
+},
+"title": "OpenCode Custody, Auth, Residency & Cap Ledger",
+"kind": "component",
+"id": "platform.engine.opencodeEngine.opencodeControlPlane"
+},
+"platform.engine.opencodeEngine.opencodeOutbox": {
+"notation": "Component",
+"style": {
+"shape": "component"
+},
+"technology": "Synchronous fsync JSONL outbox + workflow_dispatch monitors (Stage-2 PR C, $0)",
+"description": {
+"txt": "Crash-safe host-local JSONL outbox (64 MiB fail-closed cap, escape-only control/Unicode separator scrubbing), sole synthetic telemetry producer (W41), and unarmed workflow_dispatch deadman/quota monitors (W18). Zero external spend while flag-off."
+},
+"title": "OpenCode Host-Local Outbox & Born-Paused Monitors",
+"kind": "component",
+"id": "platform.engine.opencodeEngine.opencodeOutbox"
+},
 "platform.engine.opencodeEngine.opencodeTenantRoots": {
 "notation": "Component",
 "style": {
@@ -2004,6 +2043,17 @@
 },
 "id": "1f45o0vvszkj9",
 "title": "Parallel review agent"
+},
+"1ffbi4rusrvsb": {
+"technology": "Binary UDS (0x01-0x08)",
+"source": {
+"model": "platform.engine.opencodeEngine.opencodeLauncher"
+},
+"target": {
+"model": "platform.engine.opencodeEngine.opencodeBroker"
+},
+"id": "1ffbi4rusrvsb",
+"title": "Mounts per-attempt UDS socket and single-use capabilityToken; broker decrypts SBYK v1 key and executes at most one upstream attempt (flag-off)"
 },
 "1fon4941kkcvm": {
 "technology": "doppler CLI (project-scoped read service token, delivered as a main-only GitHub environment secret)",
@@ -3540,6 +3590,17 @@
 "id": "3h3onvei382c5",
 "title": "Binds runs before dispatch and persists events"
 },
+"3h8puqvha224z": {
+"technology": "TypeScript + Supabase RPC",
+"source": {
+"model": "platform.engine.opencodeEngine.opencodeAdapter"
+},
+"target": {
+"model": "platform.engine.opencodeEngine.opencodeControlPlane"
+},
+"id": "3h8puqvha224z",
+"title": "Checks residency, W42 customer authorization grant, canonical binding digest, and micro-USD request-cap reservation before spawn (flag-off)"
+},
 "3idpj0g67ih89": {
 "technology": "HTTPS (Better Stack Uptime API GET → gh issue create/comment)",
 "source": {
@@ -4274,6 +4335,17 @@
 },
 "id": "p7pp0wffu42k",
 "title": "Injects the web-host boot credential. The LUKS-at-rest passphrase (WORKSPACES_LUKS_KEY, ADR-119) is deliberately scoped to a DEDICATED prd_workspaces_luks config read by a read-only host token — NOT the shared soleur/prd config. Rationale is host-vs-CONTAINER, not host-vs-host (web-1 already carries full-prd, so there is no host blast radius left to buy): cloud-init runs `doppler secrets download --config prd` into the TMPENV that feeds `docker run --env-file`, so a key in shared prd would be readable via /proc/self/environ by the very agent code whose data it encrypts (CWE-522). The #6649 header-escrow R2 S3 creds (WORKSPACES_HEADER_R2_ACCESS_KEY_ID/_SECRET_ACCESS_KEY) + bucket name + endpoint are delivered via the SAME prd_workspaces_luks scoped read for web-1; never on the cutover's sudo argv. Web-class hosts born after #9397 read the separate prd_workspaces_luks_web config instead, so their token does not read web-1's escrow pair (the pre-split token still exists and still reads it until it is retired). Since #9123 the scoped read also runs on EVERY BOOT (workspaces-luks-reopen.service fetches WORKSPACES_LUKS_KEY via `doppler secrets get --plain --config prd_workspaces_luks` and pipes it to `cryptsetup luksOpen --key-file -`), which makes this Doppler read a STORE-AVAILABILITY dependency of every web-1 boot (and, once a fresh host has been converted to the guest-side LUKS path of ADR-263, of every boot of that host too) — the same trade #8210 accepted for git-data: a Doppler outage at boot leaves the mapper closed, the nofail boot proceeds degraded with docker held by RequiresMountsFor (site down, data-safe), and an exhausted restart ladder reports once, off-host, at level:fatal via op=workspaces-luks-drift (success is journald-only — an emit on the healthy path would page on every boot). SINCE #8609 (ADR-241 D10) the web host also reads a SECOND, ISOLATED project: the soleur-ai runtime App key (GITHUB_APP_PRIVATE_KEY) lives in the Doppler project soleur-github-app (config prd), NOT in soleur/prd, read by a DEDICATED read-only service token (web-host-github-app-read) that rides one conditional line (GITHUB_APP_DOPPLER_TOKEN) of the existing /etc/default/soleur-doppler-token render. ci-deploy.sh and the boot path download prd as before, then overlay GITHUB_APP_PRIVATE_KEY (and, when provisioned under ADR-350, optional CUSTOMER_GITHUB_APP_PRIVATE_KEY for the dedicated least-privilege customer GitHub App) from the isolated project, and only for a cosign-verified @sha256 image; the canary proves GitHub accepts the key (GET /app, slug soleur-ai) before promotion. A project, not a prd_* branch config, so no prd/prd_* reader can see the key; until the runbook's R6 evicts it, prd still holds the old key as the fallback. Sequence: infra-credential-tiers-8209.md, section Runtime App key (#8609). A FRESH web host (web-2) gets its own scoped read-only token for the separate prd_workspaces_luks_web config (doppler_service_token.workspaces_luks_fresh_boot_web, ADR-263 D4 as amended by D7; the superseded workspaces_luks_fresh_boot token, scoped to prd_workspaces_luks, is unreferenced and awaiting an acknowledged destroy) delivered in user_data and written to /etc/default/luks-monitor, never co-rotated with web-1's token (its rotation IS a host replacement). Like every prd_* branch-config token it resolves about 116 prd secrets, so the passphrase is isolated from the container env file but not from a holder of this token, and it cannot be revoked after first boot because the reopen unit reads it on every boot; containers are default-drop firewalled from the metadata endpoint, host-side docker-group users are root-equivalent. Since PR #9448 (Ref #9377, merged 2026-10-04) the key exists: a manual dispatch of apply-web-platform-infra.yml (now disabled_manually) created it and the escrow bucket at 14:35 UTC on 2026-10-04. The single-use escrow-create workflow that once planned against them is retired, so a create of the web-class passphrase (random_password.workspaces_luks_web) is refused by the apply HALT with no replacement route (#9372); the push-apply can still create the Doppler key copy, the config, the bucket and the name secrets, and a create there is not halted. The web-2 volume rebirth (#9372) was a dispatch-only, single-use workflow (web2-luks-rebirth.yml, run on 2026-10-06 and deleted 2026-10-12): it deleted web-2's plaintext volume (judged empty on a size bound) through the Hetzner API and replaced the host so the provisioner formats a raw volume LUKS at first boot. The two R2 credential names (the operator mint) were still absent that day, and the readiness preflight refuses a birth until they exist. A web-class host born after that reads its OWN WORKSPACES_LUKS_KEY from prd_workspaces_luks_web, defined independent of web-1's, so its token will no longer read web-1's passphrase; this is narrowed, not proven isolated (one Doppler project, one Terraform state, one provider token), and the pre-split token still reads web-1's passphrase until it is retired (ADR-263 addendum 2026-10-03)"
+},
+"po6drxqu1thp": {
+"technology": "Sync fsync JSONL",
+"source": {
+"model": "platform.engine.opencodeEngine.opencodeBroker"
+},
+"target": {
+"model": "platform.engine.opencodeEngine.opencodeOutbox"
+},
+"id": "po6drxqu1thp",
+"title": "Appends fsync-durable scrubbed operational telemetry events"
 },
 "qa6sjef5jz50": {
 "source": {
@@ -39866,8 +39938,8 @@
 "bounds": {
 "x": 0,
 "y": 0,
-"width": 2212,
-"height": 1105
+"width": 3153,
+"height": 1417
 },
 "nodes": [
 {
@@ -39879,7 +39951,10 @@
 "platform.engine.opencodeEngine.opencodeModelConfig",
 "platform.engine.opencodeEngine.opencodeLauncher",
 "platform.engine.opencodeEngine.opencodeRouteConfig",
-"platform.engine.opencodeEngine.opencodeTenantRoots"
+"platform.engine.opencodeEngine.opencodeControlPlane",
+"platform.engine.opencodeEngine.opencodeBroker",
+"platform.engine.opencodeEngine.opencodeTenantRoots",
+"platform.engine.opencodeEngine.opencodeOutbox"
 ],
 "inEdges": [],
 "outEdges": [],
@@ -39901,8 +39976,8 @@
 "depth": 1,
 "x": 60,
 "y": 229,
-"width": 2144,
-"height": 868,
+"width": 3085,
+"height": 1180,
 "labelBBox": {
 "x": 6,
 "y": 0,
@@ -39918,7 +39993,8 @@
 "inEdges": [],
 "outEdges": [
 "pqmv13",
-"1b6ci7i"
+"1b6ci7i",
+"1qz7tpo"
 ],
 "title": "OpenCode Adapter",
 "modelRef": "platform.engine.opencodeEngine.opencodeAdapter",
@@ -39936,7 +40012,7 @@
 "technology": "EngineAdapter over run --format json",
 "kind": "component",
 "x": 101,
-"y": 736,
+"y": 899,
 "width": 396,
 "height": 180,
 "labelBBox": {
@@ -39990,6 +40066,7 @@
 "pqmv13"
 ],
 "outEdges": [
+"1r2mwmb",
 "dav6tt"
 ],
 "title": "OpenCode Launcher",
@@ -40007,8 +40084,8 @@
 "notation": "Component",
 "technology": "Subprocess spawn, minimal lease env",
 "kind": "component",
-"x": 973,
-"y": 877,
+"x": 1007,
+"y": 1189,
 "width": 405,
 "height": 180,
 "labelBBox": {
@@ -40042,14 +40119,86 @@
 "notation": "Component",
 "technology": "Default-deny route resolution",
 "kind": "component",
-"x": 986,
-"y": 587,
+"x": 1020,
+"y": 899,
 "width": 380,
 "height": 180,
 "labelBBox": {
 "x": 38,
 "y": 19,
 "width": 305,
+"height": 139
+}
+},
+{
+"id": "platform.engine.opencodeEngine.opencodeControlPlane",
+"parent": "platform.engine.opencodeEngine",
+"level": 1,
+"children": [],
+"inEdges": [
+"1qz7tpo"
+],
+"outEdges": [],
+"title": "OpenCode Custody, Auth, Residency & Cap Ledger",
+"modelRef": "platform.engine.opencodeEngine.opencodeControlPlane",
+"shape": "component",
+"color": "primary",
+"style": {
+"opacity": 15,
+"size": "md"
+},
+"description": {
+"txt": "Topological schema and server stores: api_key_versions sole store (T44/T45, SBYK v1 envelope + tuple AAD), opencode_residency_policies (default eu_eligible=false), W42 customer authorization grants/hash-chained events/receipts, canonical binding provenance v2, and micro-USD request-cap reservation/usage ledger with CFO variance SQL CHECKs and Art-17 anonymisation RPCs. Dark at merge."
+},
+"tags": [],
+"notation": "Component",
+"technology": "Supabase migrations 207-211 + RFC 8785 canonicalizer (Stage-2 PR C, flag-off)",
+"kind": "component",
+"x": 973,
+"y": 587,
+"width": 473,
+"height": 201,
+"labelBBox": {
+"x": 38,
+"y": 18,
+"width": 398,
+"height": 163
+}
+},
+{
+"id": "platform.engine.opencodeEngine.opencodeBroker",
+"parent": "platform.engine.opencodeEngine",
+"level": 1,
+"children": [],
+"inEdges": [
+"1r2mwmb"
+],
+"outEdges": [
+"9bbumq"
+],
+"title": "OpenCode Sibling Broker",
+"modelRef": "platform.engine.opencodeEngine.opencodeBroker",
+"shape": "component",
+"color": "primary",
+"style": {
+"opacity": 15,
+"size": "md"
+},
+"description": {
+"txt": "Isolated inference broker (soleur-opencode-broker, CTO T43): sole holder of OPENCODE_BROKER_ENCRYPTION_KEY, esbuild-bundled supervisor/sidecar/plugin, per-attempt binary UDS framing (0x01-0x08), single-use capabilityToken, decrypt+zeroize in finally, single upstream attempt, zero same-attempt respawn. Web container fails closed at boot if broker key is present. Dark at merge (FLAG_OPENCODE_OPENROUTER_BYOK=0)."
+},
+"tags": [],
+"notation": "Component",
+"technology": "Sibling container UID/GID 1002:1002 + binary UDS (Stage-2 PR C, flag-off)",
+"kind": "component",
+"x": 1836,
+"y": 1169,
+"width": 449,
+"height": 180,
+"labelBBox": {
+"x": 38,
+"y": 19,
+"width": 373,
 "height": 139
 }
 },
@@ -40078,8 +40227,8 @@
 "notation": "Component",
 "technology": "HOME + XDG config/data/cache/state (0700)",
 "kind": "component",
-"x": 1768,
-"y": 445,
+"x": 1863,
+"y": 591,
 "width": 396,
 "height": 180,
 "labelBBox": {
@@ -40087,6 +40236,41 @@
 "y": 19,
 "width": 320,
 "height": 139
+}
+},
+{
+"id": "platform.engine.opencodeEngine.opencodeOutbox",
+"parent": "platform.engine.opencodeEngine",
+"level": 1,
+"children": [],
+"inEdges": [
+"9bbumq"
+],
+"outEdges": [],
+"title": "OpenCode Host-Local Outbox & Born-Paused Monitors",
+"modelRef": "platform.engine.opencodeEngine.opencodeOutbox",
+"shape": "component",
+"color": "primary",
+"style": {
+"opacity": 15,
+"size": "md"
+},
+"description": {
+"txt": "Crash-safe host-local JSONL outbox (64 MiB fail-closed cap, escape-only control/Unicode separator scrubbing), sole synthetic telemetry producer (W41), and unarmed workflow_dispatch deadman/quota monitors (W18). Zero external spend while flag-off."
+},
+"tags": [],
+"notation": "Component",
+"technology": "Synchronous fsync JSONL outbox + workflow_dispatch monitors (Stage-2 PR C, $0)",
+"kind": "component",
+"x": 2615,
+"y": 1158,
+"width": 489,
+"height": 201,
+"labelBBox": {
+"x": 39,
+"y": 18,
+"width": 413,
+"height": 163
 }
 },
 {
@@ -40132,36 +40316,24 @@
 "points": [
 [
 497,
-877
+1052
 ],
 [
-549,
-890
+645,
+1099
 ],
 [
-605,
-902
+847,
+1163
 ],
 [
-658,
-911
-],
-[
-758,
-928
-],
-[
-869,
-941
-],
-[
-963,
-950
+998,
+1212
 ]
 ],
 "labelBBox": {
 "x": 662,
-"y": 872,
+"y": 1069,
 "width": 246,
 "height": 35
 },
@@ -40181,24 +40353,24 @@
 "points": [
 [
 497,
-792
+989
 ],
 [
-640,
-768
+649,
+989
 ],
 [
-832,
-735
+857,
+989
 ],
 [
-976,
-711
+1010,
+989
 ]
 ],
 "labelBBox": {
 "x": 659,
-"y": 636,
+"y": 900,
 "width": 254,
 "height": 85
 },
@@ -40211,31 +40383,157 @@
 "head": "normal"
 },
 {
+"id": "1r2mwmb",
+"source": "platform.engine.opencodeEngine.opencodeLauncher",
+"target": "platform.engine.opencodeEngine.opencodeBroker",
+"label": "Mounts per-attempt UDS socket and \nsingle-use capabilityToken; broker \ndecrypts SBYK v1 key and executes at \nmost one upstream attempt (flag-off)",
+"points": [
+[
+1413,
+1274
+],
+[
+1537,
+1271
+],
+[
+1696,
+1268
+],
+[
+1826,
+1265
+]
+],
+"labelBBox": {
+"x": 1519,
+"y": 1173,
+"width": 245,
+"height": 90
+},
+"parent": "platform.engine.opencodeEngine",
+"relations": [
+"1ffbi4rusrvsb"
+],
+"color": "gray",
+"line": "dashed",
+"head": "normal",
+"technology": "Binary UDS (0x01-0x08)"
+},
+{
+"id": "1qz7tpo",
+"source": "platform.engine.opencodeEngine.opencodeAdapter",
+"target": "platform.engine.opencodeEngine.opencodeControlPlane",
+"label": "Checks residency, W42 customer \nauthorization grant, canonical binding \ndigest, and micro-USD request-cap \nreservation before spawn (flag-off)",
+"points": [
+[
+497,
+924
+],
+[
+634,
+878
+],
+[
+818,
+818
+],
+[
+964,
+769
+]
+],
+"labelBBox": {
+"x": 667,
+"y": 701,
+"width": 236,
+"height": 90
+},
+"parent": "platform.engine.opencodeEngine",
+"relations": [
+"3h8puqvha224z"
+],
+"color": "gray",
+"line": "dashed",
+"head": "normal",
+"technology": "TypeScript + Supabase RPC"
+},
+{
+"id": "9bbumq",
+"source": "platform.engine.opencodeEngine.opencodeBroker",
+"target": "platform.engine.opencodeEngine.opencodeOutbox",
+"label": "Appends fsync-durable scrubbed \noperational telemetry events",
+"points": [
+[
+2285,
+1259
+],
+[
+2385,
+1259
+],
+[
+2503,
+1259
+],
+[
+2606,
+1259
+]
+],
+"labelBBox": {
+"x": 2346,
+"y": 1200,
+"width": 209,
+"height": 56
+},
+"parent": "platform.engine.opencodeEngine",
+"relations": [
+"po6drxqu1thp"
+],
+"color": "gray",
+"line": "dashed",
+"head": "normal",
+"technology": "Sync fsync JSONL"
+},
+{
 "id": "dav6tt",
 "source": "platform.engine.opencodeEngine.opencodeLauncher",
 "target": "platform.engine.opencodeEngine.opencodeTenantRoots",
 "label": "Per-tenant HOME/XDG roots: session DB, \nlogs, config",
 "points": [
 [
-1341,
-877
+1362,
+1189
 ],
 [
-1473,
-805
+1390,
+1171
 ],
 [
-1658,
-704
+1420,
+1152
 ],
 [
-1792,
-630
+1447,
+1134
+],
+[
+1620,
+1017
+],
+[
+1814,
+871
+],
+[
+1936,
+777
 ]
 ],
 "labelBBox": {
-"x": 1440,
-"y": 628,
+"x": 1508,
+"y": 845,
 "width": 267,
 "height": 56
 },
@@ -40256,24 +40554,36 @@
 "points": [
 [
 497,
-398
+400
 ],
 [
-814,
-428
+726,
+424
 ],
 [
-1434,
-486
+1116,
+470
 ],
 [
-1758,
-516
+1447,
+532
+],
+[
+1583,
+558
+],
+[
+1735,
+594
+],
+[
+1853,
+625
 ]
 ],
 "labelBBox": {
-"x": 1049,
-"y": 369,
+"x": 1083,
+"y": 382,
 "width": 255,
 "height": 72
 },

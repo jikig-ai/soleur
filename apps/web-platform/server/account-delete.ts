@@ -1716,6 +1716,54 @@ export async function deleteAccount(
     };
   }
 
+  // 3.9997 Anonymise hosted OpenCode cap ledger, customer authorization, residency policy,
+  //        and credential lifecycle records in reverse topological FK order (migrations 211->209->208->207,
+  //        #14404 Stage-2 PR C, Data MF-5). Preserves immutable ARCH-06 tombstones and WORM audit rows
+  //        while NULLing ciphertext and user identities before auth-delete.
+  const opencodeAnonymiseRpcs = [
+    { rpc: "anonymise_opencode_cap_ledger", op: "anonymise-opencode-cap-ledger" },
+    { rpc: "anonymise_opencode_customer_authorization", op: "anonymise-opencode-customer-authorization" },
+    { rpc: "anonymise_opencode_residency_policy", op: "anonymise-opencode-residency-policy" },
+    { rpc: "anonymise_opencode_credential_lifecycle", op: "anonymise-opencode-credential-lifecycle" },
+  ] as const;
+
+  for (const step of opencodeAnonymiseRpcs) {
+    try {
+      const { error: stepErr } = await service.rpc(step.rpc, {
+        p_user_id: userId,
+      });
+      if (stepErr) {
+        reportSilentFallback(null, {
+          feature: "account-delete",
+          op: step.op,
+          extra: {
+            workspaceIdHashPrefix,
+            code: typeof stepErr.code === "string" ? stepErr.code : undefined,
+          },
+          message: `${step.rpc} failed — aborting deletion (Art. 17)`,
+        });
+        return {
+          success: false,
+          error: `Account deletion failed at ${step.op}. Please try again.`,
+        };
+      }
+    } catch (err) {
+      reportSilentFallback(null, {
+        feature: "account-delete",
+        op: step.op,
+        extra: {
+          workspaceIdHashPrefix,
+          errName: err instanceof Error ? err.name : typeof err,
+        },
+        message: `${step.rpc} threw — aborting deletion (Art. 17)`,
+      });
+      return {
+        success: false,
+        error: `Account deletion failed at ${step.op}. Please try again.`,
+      };
+    }
+  }
+
   // 4. Delete auth record — FK cascade handles public.users and all children
   //    IMPORTANT: auth deletion runs LAST among destructive steps. If it
   //    fails, the preceding steps are idempotent (anonymise re-runs as a

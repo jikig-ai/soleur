@@ -1669,6 +1669,30 @@ export async function exportSqlTable(
     });
   }
 
+  // -- api_key_versions (migration 207, #14404, CTO T44 — non-ciphertext metadata only)
+  {
+    const { data, error, status, statusText } = await service
+      .from("api_key_versions")
+      .select(
+        "id, credential_id, credential_version, organization_id, workspace_id, credential_owner_user_id, provider, key_purpose, content_scope_id, encryption_envelope_version, status, local_state, provider_state, key_fingerprint_sha256, candidate_expires_at, validated_at, promoted_at, ciphertext_nulled_at, created_at, updated_at",
+      )
+      .eq("credential_owner_user_id", expectedUserId);
+    if (signal.aborted) throw new Error("aborted");
+    if (error)
+      throw new Error(
+        `api_key_versions read failed: ${describeDbError(error, status, statusText)}`,
+      );
+    const rows = (data ?? []) as Record<string, unknown>[];
+    assertReadScope(rows, expectedUserId, "api_key_versions", {
+      ownerField: "credential_owner_user_id",
+    });
+    results.push({
+      table: "api_key_versions",
+      spec: DSAR_TABLE_ALLOWLIST.api_key_versions,
+      rows,
+    });
+  }
+
   return results;
 }
 

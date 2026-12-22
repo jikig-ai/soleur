@@ -2,16 +2,17 @@
 feature: feat-openrouter-hosted-opencode
 issue: 14404
 pr: 14403
-stage: stage-1-pr-b
+stage: stage-2-pr-c
 created: 2026-12-22
+updated: 2026-12-22
 plan: knowledge-base/project/plans/2026-12-18-feat-openrouter-onboarding-for-hosted-opencode-plan.md
 spec: knowledge-base/project/specs/feat-openrouter-hosted-opencode/spec.md
 wbs: knowledge-base/project/specs/feat-openrouter-hosted-opencode/wbs-estimate.md
 ---
 
-# Tasks: OpenRouter Onboarding for Hosted OpenCode — Stage-1 PR B
+# Tasks: OpenRouter Onboarding for Hosted OpenCode — Stage-1 PR B (Done) & Stage-2 PR C (Authorized)
 
-> **Stage boundary (CTO `OD-01-tech`, founder-confirmed 2026-12-22):** This checklist authorizes **Stage-1 PR B only** (`W01`–`W06` + `T46` pure-leaf `rolloutHidden` UI filter; flag-off synthetic-only, `$0.00` external spend, zero real/test credentials, zero live OpenRouter/Mistral calls per `#14491`/D10, zero migrations `207`–`211`, zero operative `W42` writer, zero customer OpenRouter UI). Stage-2 PR C, Stage-3 PR D, and Stage-4 (`D9`/`D10-RQ`/`D10-IMP`/`W45-NNNN`) remain **HELD** pending `§PR B` actuals recalibration, `D6` vendor replies (`L1`/`L3`/`L4`), `#14514` (`OD-08`), and downstream gates.
+> **Stage boundary (founder-authorized 2026-12-22):** Stage-1 PR B (`W01`–`W06` + `T46`) is complete and verified. Stage-2 PR C (`W07`–`W26`, `W41`–`W44` — shared production enablement, strictly flag-off, born-paused monitors, `$0.00` external spend, zero real/test credentials, zero customer data, zero customer OpenRouter UI, zero live OpenRouter API calls, zero live-host infrastructure mutations, zero `W45` artifacts/hours) is authorized. Stage-3 PR D (`W27`–`W40`) and Stage-4 (`D9`/`D10-RQ`/`D10-IMP`/`W45-NNNN`) remain **HELD**.
 
 ## Phase 1: Stage-1 PR B Setup & Actuals Shell
 
@@ -57,8 +58,35 @@ wbs: knowledge-base/project/specs/feat-openrouter-hosted-opencode/wbs-estimate.m
 - [x] 7.2 Commit & push Stage-1 PR B to `origin/feat-openrouter-hosted-opencode`, run independent `soleur:review` and fix findings inline, run `soleur:compound`, and update `session-state.md`
 - [x] 7.3 Emit end-of-work Resume Prompt with PR B actuals summary and held PR C/D/vendor-outreach gates
 
+## Stage-2 PR C: Shared Production Enablement (Authorized 2026-12-22 — Flag-Off, Born-Paused, `$0.00` Spend)
+
+### Wave C1: Canonicalization, Topological Migrations 207–211 (`W44`), Custody (`W43`), Residency (`W11`), Customer Authorization (`W42`), & Cap Ledger (`W09`)
+
+- [x] C1.1 **RED→GREEN (`W07` canonicalizer):** Create `apps/web-platform/server/opencode-canonicalization.ts`, synthesized vectors in `apps/web-platform/test/fixtures/opencode-canonicalization/`, and `apps/web-platform/test/opencode-canonicalization.test.ts` (RFC 8785 + SHA-256 + duplicate-key rejection)
+- [x] C1.2 **RED→GREEN (`W44`):** Author topological migrations `207`–`211` (up, down with `SET LOCAL lock_timeout` + hottest-table-last + exposure/history refusal, verify sentinels, and `test/supabase-migrations/207..211-*.test.ts`), register authenticated-callable `SECURITY DEFINER` RPCs in `test/rls-fuzz/rpc-cases.ts`, wire Art-17 `anonymise_*` RPCs in `server/account-delete.ts` + `test/account-delete.test.ts`, wire DSAR metadata allowlist/exclusions in `server/dsar-export-allowlist.ts` + `server/dsar-export.ts`, and create `evidence/rollout-matrix.md`
+- [x] C1.3 **RED→GREEN (`W43` custody & lifecycle):** Extend `server/byok.ts` (`encryptOpencodeBrokerKey` / `decryptOpencodeBrokerKey` unconditional `"SBYK"` + canonical tuple AAD + `{ authTagLength: 16 }` under `OPENCODE_BROKER_ENCRYPTION_KEY`) + `test/byok.test.ts`; implement `server/opencode-credential-lifecycle.ts` + `test/opencode-credential-lifecycle.test.ts` (T44 sole `api_key_versions`, T45 15m/24h TTLs, single-live-candidate supersession, immediate ciphertext NULLing on promotion, no automated rollback without `credential_lifecycle`)
+- [x] C1.4 **RED→GREEN (`W11` residency):** Implement `server/opencode-residency-policy.ts`, `app/api/admin/opencode-residency/route.ts`, and `test/opencode-residency-policy.test.ts` (missing/malformed = `UNKNOWN`, `euEligible = false`, expected-version locking)
+- [x] C1.5 **RED→GREEN (`W42` customer authorization):** Implement `server/customer-authorization.ts`, `app/api/services/candidates/route.ts`, `app/api/services/candidates/[credentialId]/route.ts` (pre-body `credential_validation`), `app/api/services/candidates/[credentialId]/inference-authorization/route.ts`, `app/api/services/grants/[grantId]/withdraw/route.ts`, update `app/api/services/route.ts`, write `test/customer-authorization.test.ts` + `test/api-services-candidates.test.ts`, and record genuine evidence in `evidence/w42-authorization.md`
+- [x] C1.6 **RED→GREEN (`W09` cap ledger & budget):** Implement `server/opencode-cap-ledger.ts`, `app/api/admin/opencode-budget/route.ts`, `test/opencode-cap-ledger.test.ts` (CFO equation `A`, `A−R`, headroom `R−A = −(A−R)`, T29 transition matrix, operation-scoped idempotency, post-dispatch unknown exposure hold)
+
+### Wave C2: Sibling Broker (`W08`) & Runtime Binding, Dispatch, Projections (`W07`, `W14`, `W15`, `W16`, `W19`, `W20`)
+
+- [x] C2.1 **RED→GREEN (`W08` sibling broker & plugin):** Implement `server/opencode-broker-contract.ts` (binary UDS codec `0x01`–`0x08`, ARCH-04 union + `credential_lifecycle_required`), `server/opencode-broker-client.ts`, `server/opencode-broker-supervisor.ts`, `server/opencode-broker-sidecar.ts`, `server/opencode-broker-plugin.ts`, `server/opencode-inference-broker.ts` (wiring-only 6 exports), `scripts/build-opencode-broker-bundles.mjs`, `package.json` (`build:opencode-broker`, zero dep changes), `Dockerfile` (`1002:1002` + bundles/plugin), `server/index.ts` (fail-closed if `OPENCODE_BROKER_ENCRYPTION_KEY` present), and all 6 broker suites
+- [x] C2.2 **RED→GREEN (`W07`, `W14`, `W15`, `W16`, `W19`, `W20`):** Update `agent-engine-binding.ts`, `opencode-launcher.ts`, `opencode-code-adapter.ts` (remove replay loops), `lib/feature-flags/server.ts` (`isOpencodeOpenRouterByokEnabled()` default-off), `.env.example`, `lib/types.ts`, `lib/ws-zod-schemas.ts`, plus `test/opencode-usage-provenance.test.ts` & legacy consumer parity tests
+
+### Wave C3: Observability, Host-Local Outbox, Born-Paused Monitors & Independent Telemetry (`W17`, `W18`, `W41`)
+
+- [x] C3.1 **RED→GREEN (`W17` outbox & scrubbing):** Update `sentry-scrub.ts`, `pii-redact.ts`, `sensitive-keys.ts`, `lib/routes.ts` (narrow `PUBLIC_PATHS`); implement `server/opencode-telemetry-outbox.ts` + `test/opencode-production-observability.test.ts` + `test/opencode-observability-op-contract.test.ts`
+- [x] C3.2 **RED→GREEN (`W41` & `W18` born-paused):** Implement `server/opencode-telemetry-synthetic-writer.ts`, `app/api/internal/opencode-telemetry-synthetic/route.ts`, unarmed `workflow_dispatch`-only `.github/workflows/scheduled-opencode-telemetry-{deadman,quota}.yml` (`$0.00`), `scripts/opencode-telemetry-{deadman-writer,deadman-reader,deadman-alert,quota-monitor}.sh` + `.test.sh` (passing shell & fixture ratchets), 7 runbooks (`opencode-{cap-reconciliation,telemetry-outbox,telemetry-deadman,telemetry-quota,production-observability,capacity,scratch-rehearsal}.md`), and genuine `evidence/{w41-outage-matrix,telemetry-quota}.md`
+
+### Wave C4: Sandbox Closures/Qualification (`W12`/`W13`), Capacity Benchmark (`W10`), Delivery Probes (`W21`/`W22`/`W23`), Docs & Verification (`W24`/`W25`/`W26`)
+
+- [x] C4.1 **RED→GREEN (`W12`/`W13`):** Close exact-image gaps `G1`/`G3`/`G4`/`G6` in `opencode-launcher.ts` (single-level minimal-allowlist bwrap + `OPENCODE_DISABLE_MODELS_FETCH=1`; `apparmor-soleur-bwrap.profile` intentionally held out of PR C to avoid live-host `server.tf:3034` provisioner mutation) and record genuine results in `evidence/shared-sandbox-equivalent.md`
+- [x] C4.2 **RED→GREEN (`W10`):** Implement `apps/web-platform/scripts/opencode-capacity-measure.mts` + `test/opencode-cap-ledger-capacity.test.ts` and record genuine `--mode=host-local` benchmark results in `evidence/w10-capacity-results.md` (`--mode=supabase-ebs` fail-closed exit `3` when unset)
+- [x] C4.3 **RED→GREEN (`W21`/`W22`/`W23`):** Add CTO `T47c` generic `time_namelookup`/`time_connect=0` discrimination to `cron-egress-enforce-probe.sh` + 6 behavioral negative tests in `.test.sh` (115/115 pass), update `runbooks/cron-egress-blocked.md`, and verify `fresh-host-boot-trail.test.sh` (86/86 pass; zero `W45` artifacts)
+- [x] C4.4 **GREEN (`W24`/`W25`/`W26`):** Update `ADR-349`, `ADR-272`, `ADR-029`, `ADR-030`, `ADR-041`, `model.c4`, `views.c4`, regenerate `model.likec4.json`, `nfr-register.md`, `security-sentinel.md`, dark-at-merge legal lockstep (`docs/legal/`, Eleventy mirrors, `compliance-posture.md`, `legal-doc-shas.ts`); pass full verification (`tsc --noEmit`, ESLint, `constraint-gates.sh`, 50 Vitest suites, `gdpr-gate`, shell/fixture/infra/secret ratchets, 3 byte-identical `.pen` hashes); append genuine `§PR C` actuals to `evidence/actuals.md`; commit, push draft PR, run independent multi-seat `soleur:review`, fix findings, verify CI, and emit Resume Prompt
+
 ## Held Downstream Stages (NOT Authorized in This Task Run)
 
-- [ ] **HOLD — Stage-2 PR C (`W07`–`W26`, `W41`–`W44`):** Blocked on `§PR B` actuals recalibration, `W10` measurement protocol, `W12` exact-image measured-gap census, `W18` ongoing ops unit rate, and operator/CTO production envelope
-- [ ] **HOLD — Stage-3 PR D (`W27`–`W40`):** Blocked on CLO `L1`–`L3` external `D6` replies (2027-01-03 keep-vs-swap gate / 2027-01-10 OpenRouter DPA), `#14491`/D10, `#14514` (`OD-08`), `§PR B`/`§PR C` recalibration, live-browser WCAG 2.2 AA QA (`UX-A11Y`), Supabase/Hetzner backup verification (`OD-12`), and COO/CFO `OD-09`/`OD-10`/`OD-13` clearances
-- [ ] **HOLD — Stage-4 (`D9`, `D10-RQ`, `D10-IMP`, future `W45-NNNN`):** Separately gated per `OD-03` and `Q05C`
+- [ ] **HOLD — Stage-3 PR D (`W27`–`W40`):** Blocked on internal CLO post-`2027-01-10` live public OpenRouter DPA check, internal `#14491` owner classification (if Jikigai-owned test key used), `#14514` (`OD-08`), `§PR B`/`§PR C` recalibration, `W10` capacity PASS on Supabase EBS-backed compute, live-browser WCAG 2.2 AA QA (`UX-A11Y`), Supabase/Hetzner backup verification (`OD-12`), and COO/CFO `OD-09`/`OD-10`/`OD-13` clearances
+- [ ] **HOLD — Stage-4 (`D9`, `D10-RQ`, `D10-IMP`, future `W45-NNNN`):** Separately gated per `OD-03` and `Q05C` (zero `W45` artifacts/hours in PR C)

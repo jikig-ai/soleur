@@ -67,11 +67,24 @@ export const ATTACK_SQL: Record<string, (c: RpcCtx) => string> = {
   set_workspace_default_engine: (c) => `select set_workspace_default_engine('${c.wsA}','claude-code','managed')`,
   bind_agent_engine_run: (c) =>
     `select bind_agent_engine_run('${c.wsA}','conversation','${c.convA}',NULL,NULL,'${c.userB}')`,
+  // Stage-2 PR C (mig 210, #14404): v2 canonical binding RPC — tenant B attempting to bind tenant A's workspace/conversation must be denied (42501).
+  bind_agent_engine_run_v2: (c) =>
+    `select bind_agent_engine_run_v2('${c.wsA}','conversation','${c.convA}',NULL,NULL,'${c.userB}','opencode','byok','opencode-v1','{"bindingSchemaVersion":"v1"}'::jsonb,'v1','${"0".repeat(64)}',NULL,NULL)`,
   // Event append is authenticated-callable, but the run id is still tenant-
   // scoped: use an existing tenant-A run and a valid envelope so authorization,
   // not schema validation or a missing foreign key, decides the attack.
   append_agent_engine_event: (c) =>
     `select append_agent_engine_event('${c.engineRunA}','engine-event-1',1,'{"type":"lifecycle","source_type":"text"}'::jsonb)`,
+  // Stage-2 PR C (mig 210, #14404): v2 projection append RPC — tenant B appending to tenant A's run must be denied (42501).
+  append_agent_engine_event_v2: (c) =>
+    `select append_agent_engine_event_v2('${c.engineRunA}','engine-event-v2-1',2,'{"type":"lifecycle","source_type":"usage"}'::jsonb,'att-1',NULL,NULL,'opencode.projection.v1','${"0".repeat(64)}')`,
+  // Stage-2 PR C (mig 209, #14404): customer authorization RPCs — tenant B acting on tenant A's workspace/grant must be denied (42501).
+  issue_customer_authorization_grant: (c) =>
+    `select issue_customer_authorization_grant('${c.wsA}','${c.wsA}','${c.userB}','${"a".repeat(64)}','00000000-0000-4000-8000-000000000001',NULL,'credential_validation','scope:repo:org/repo',ARRAY['content_read'],'v1','${"b".repeat(64)}','idem-attack-1','${"c".repeat(64)}','${"d".repeat(64)}',now() + interval '15 minutes')`,
+  record_customer_inference_instruction: (c) =>
+    `select record_customer_inference_instruction('00000000-0000-4000-8000-000000000001','${c.userB}','${"a".repeat(64)}','${"c".repeat(64)}','${"d".repeat(64)}')`,
+  withdraw_customer_authorization_grant: (c) =>
+    `select withdraw_customer_authorization_grant('00000000-0000-4000-8000-000000000001','${c.userB}','${"a".repeat(64)}','${"c".repeat(64)}','${"d".repeat(64)}')`,
   is_email_triage_workspace_owner: (c) => `select is_email_triage_workspace_owner('${c.wsA}', auth.uid())`,
   list_workspace_member_actions: (c) => `select count(*) from list_workspace_member_actions('${c.wsA}',10,null,null)`,
   invite_workspace_member: (c) =>

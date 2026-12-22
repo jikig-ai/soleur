@@ -133,6 +133,19 @@ function scrubRecursive(
       continue;
     }
 
+    // #14404 Stage-2 PR C (Security MECH-2, ADR-029): pseudonymize OpenCode actor/owner user IDs.
+    if (keyLower === "actoruserid" || keyLower === "actor_user_id") {
+      out["actorUserIdHash"] = hashUserIdValue(v);
+      continue;
+    }
+    if (
+      keyLower === "credentialowneruserid" ||
+      keyLower === "credential_owner_user_id"
+    ) {
+      out["credentialOwnerUserIdHash"] = hashUserIdValue(v);
+      continue;
+    }
+
     if (SENSITIVE_LOWER.has(keyLower)) {
       out[k] = REDACTED;
     } else {

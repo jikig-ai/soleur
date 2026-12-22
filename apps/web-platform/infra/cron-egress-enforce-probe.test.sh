@@ -93,7 +93,7 @@ assert_grep "positive probe retries transient failures (--retry, avoids destruct
 # exit (DNS/refused/docker-infra) as "dropped" → false enforcing pass on an inert ruleset
 # coincident with a transient failure (security-sentinel P2).
 assert_grep "negative probe captures curl exit code (errexit-safe)" \
-  'docker exec "\$CONTAINER" curl .* https://example\.com \|\| neg_rc=' "$PROBE"
+  'docker exec "\$CONTAINER" curl .* https://example\.com\)? \|\| neg_rc=' "$PROBE"
 assert_grep "negative probe treats reachable (exit 0) as INERT" 'neg_rc" -eq 0' "$PROBE"
 assert_grep "negative probe treats non-timeout (!= 28) as INCONCLUSIVE → fail-closed" 'neg_rc" -ne 28' "$PROBE"
 # Negative probe MUST stay single-shot (a --retry on it would mask a real open path).
@@ -240,7 +240,7 @@ mk_stub docker "$LOGLINE
 case \"\$1\" in
   ps) if [ -n \"\${STUB_PS_NAMES+x}\" ]; then printf '%s\n' \"\$STUB_PS_NAMES\"; else printf '%s\n' soleur-web-platform soleur-egress-gw; fi ;;
   inspect) echo '172.18.0.9' ;;
-  exec) case \"\$*\" in *169.254.169.254*) exit \"\${STUB_GW_DENY_RC:-7}\" ;; *api.github.com*) case \"\$*\" in *--proxy*) _argv=\"\$*\"; _p=\"\${_argv##*--proxy http://}\"; _p=\"\${_p%%@*}\"; _u=\"\${_p%%:*}\"; _t=\"\${_p#*:}\"; if [ -f \"\$EGRESS_GW_TOKEN_DIR/\$_t\" ] && [ \"\$(cat \"\$EGRESS_GW_TOKEN_DIR/\$_t\")\" = \"\$_u\" ]; then printf 'gw-auth user=%s verdict=ok\n' \"\$_u\" >> \"\$STUB_CALLS\"; printf '%s' \"\${STUB_GW_ALLOW_CODE:-200}\"; else printf 'gw-auth user=%s verdict=407\n' \"\$_u\" >> \"\$STUB_CALLS\"; printf '%s' '407'; fi ;; esac; exit 0 ;; *example.com*) exit 28 ;; esac; echo \"REFUSED docker \$*\" >> \"\$STUB_CALLS\"; exit 64 ;;
+  exec) case \"\$*\" in *169.254.169.254*) exit \"\${STUB_GW_DENY_RC:-7}\" ;; *api.github.com*) case \"\$*\" in *--proxy*) _argv=\"\$*\"; _p=\"\${_argv##*--proxy http://}\"; _p=\"\${_p%%@*}\"; _u=\"\${_p%%:*}\"; _t=\"\${_p#*:}\"; if [ -f \"\$EGRESS_GW_TOKEN_DIR/\$_t\" ] && [ \"\$(cat \"\$EGRESS_GW_TOKEN_DIR/\$_t\")\" = \"\$_u\" ]; then printf 'gw-auth user=%s verdict=ok\n' \"\$_u\" >> \"\$STUB_CALLS\"; printf '%s' \"\${STUB_GW_ALLOW_CODE:-200}\"; else printf 'gw-auth user=%s verdict=407\n' \"\$_u\" >> \"\$STUB_CALLS\"; printf '%s' '407'; fi ;; esac; exit 0 ;; *example.com*) if [ -n \"\${STUB_NEG_RAW+x}\" ]; then printf '%s' \"\$STUB_NEG_RAW\"; else printf '%s:%s' \"\${STUB_NEG_DNS:-0.012000}\" \"\${STUB_NEG_CONNECT:-0.000000}\"; fi; exit \"\${STUB_NEG_RC:-28}\" ;; esac; echo \"REFUSED docker \$*\" >> \"\$STUB_CALLS\"; exit 64 ;;
   *) echo \"REFUSED docker \$*\" >> \"\$STUB_CALLS\"; exit 64 ;;
 esac"
 mk_stub nft "$LOGLINE
@@ -546,6 +546,28 @@ FIX
 check "F7 must-pass: the canonical fixed-shape block satisfies emit-first AND rc-detail (the helpers are not fail-always)" \
   'f7_emit_first "$F7D/fixed-shape.yml" && f7_rc_detail "$F7D/fixed-shape.yml"'
 
+echo "-- T47c (W22): negative probe time_connect=0 and drop-vs-DNS/refusal discrimination --"
+run_probe STUB_NEG_RC=0 STUB_NEG_DNS=0.012000 STUB_NEG_CONNECT=0.035000 --
+check "T47c-1 negative probe rc=0 (reachable) fails named as inert: rc 1 and egress-probe-negative" \
+  '[[ "$RC" -eq 1 && "$OUT" == *"ASSERT-FAILED: egress-probe-negative ("* ]]'
+for bad_rc in 6 7 125; do
+  run_probe "STUB_NEG_RC=$bad_rc" --
+  check "T47c-2[$bad_rc] negative probe rc=$bad_rc (DNS/refused/docker-exec) fails closed as inconclusive" \
+    '[[ "$RC" -eq 1 && "$OUT" == *"ASSERT-FAILED: egress-probe-negative-inconclusive"* ]]'
+done
+run_probe STUB_NEG_RC=28 STUB_NEG_DNS=0.015000 STUB_NEG_CONNECT=0.042000 --
+check "T47c-3 negative probe rc=28 with time_connect>0 fails as INERT (TCP connected before timeout)" \
+  '[[ "$RC" -eq 1 && "$OUT" == *"ASSERT-FAILED: egress-probe-negative (ruleset INERT — TCP connect succeeded time_connect=0.042000"* ]]'
+run_probe STUB_NEG_RC=28 STUB_NEG_DNS=0.000000 STUB_NEG_CONNECT=0.000000 --
+check "T47c-4 negative probe rc=28 with time_namelookup=0 fails closed as inconclusive (DNS timeout, not DROP)" \
+  '[[ "$RC" -eq 1 && "$OUT" == *"ASSERT-FAILED: egress-probe-negative-inconclusive (DNS timeout"* ]]'
+run_probe STUB_NEG_RC=28 STUB_NEG_RAW= --
+check "T47c-5 negative probe rc=28 with empty/malformed timing metadata fails closed as inconclusive" \
+  '[[ "$RC" -eq 1 && "$OUT" == *"ASSERT-FAILED: egress-probe-negative-inconclusive (malformed curl timing"* ]]'
+run_probe STUB_NEG_RC=28 STUB_NEG_DNS=0.012000 STUB_NEG_CONNECT=0.000000 --
+check "T47c-6 positive control: rc=28 with time_namelookup>0 and time_connect=0 passes egress-probe-negative-ok" \
+  '[[ "$RC" -eq 0 && "$OUT" == *egress-probe-negative-ok* && "$OUT" == *egress-enforce-ok* ]]'
+
 echo "-- drawdown (#7797): not grandfathered in the credential-refusal baseline --"
 check "P-L the probe's repo path is absent from the A/B/C baseline" \
   '[[ "$(grep -cxF "apps/web-platform/infra/cron-egress-enforce-probe.sh" "$REPO_ROOT/scripts/lint-shell-trace-credential-refusal.baseline.txt")" -eq 0 ]]'
@@ -557,7 +579,7 @@ if [[ $((PASS + FAIL)) -ne "$CASES" ]]; then
   printf '\n[FATAL] accounting identity: PASS(%d) + FAIL(%d) != CASES(%d). A call site recorded no verdict or more than one.\n' "$PASS" "$FAIL" "$CASES" >&2
   exit 1
 fi
-MIN_CASES=107
+MIN_CASES=115
 if [[ "$CASES" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] anti-vacuity floor: only %d assertions ran; floor is %d\n' "$CASES" "$MIN_CASES" >&2
   exit 1

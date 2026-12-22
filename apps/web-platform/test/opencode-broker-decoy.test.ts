@@ -109,12 +109,12 @@ describe("opencode-broker-decoy (Stage-1 PR B W01 synthetic validation port)", (
     expect(validateTokenSpy).not.toHaveBeenCalled();
   });
 
-  it("PR B boundary: production composition root does not exist, decoy never imports token-validators, and token-validators.ts stays unchanged for openrouter", () => {
+  it("Stage-2 PR C boundary: decoy remains isolated from broker composition root and token-validators, and token-validators.ts stays unchanged for openrouter", () => {
     const serverDir = join(__dirname, "..", "server");
-    expect(existsSync(join(serverDir, "opencode-inference-broker.ts"))).toBe(false);
+    expect(existsSync(join(serverDir, "opencode-inference-broker.ts"))).toBe(true);
     const decoySrc = readFileSync(join(serverDir, "opencode-broker-decoy.ts"), "utf8");
     const decoyCode = decoySrc.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
-    expect(decoyCode).not.toMatch(/token-validators|validateToken|\bfetch\s*\(/);
+    expect(decoyCode).not.toMatch(/token-validators|validateToken|opencode-inference-broker|\bfetch\s*\(/);
     const validatorsSrc = readFileSync(join(serverDir, "token-validators.ts"), "utf8");
     expect(validatorsSrc).not.toMatch(/\bopenrouter\b/i);
   });
