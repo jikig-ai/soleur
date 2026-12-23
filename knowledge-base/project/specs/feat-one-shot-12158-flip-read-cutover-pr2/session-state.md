@@ -125,7 +125,7 @@ class=cq-assert-anchor-not-bare-token round=0 class-fix=landed run-time-binding=
 
 13 of 13 seats returned: no P1. Scan gate: `ok engine=mixed files=7 rules=220 findings=20 scanned=6 unscannable=0`; `git blame` puts all 20 rows on lines older than the range. The first canary went to a general-purpose agent, which the guard does not cover, and printed; repeated with a review seat it was denied, and only then were the seats sent.
 
-dedup: 34 raw → 18 unique. Written before the round's fixes were committed.
+dedup: 39 finding headings in 12 seat files → 17 rows (corrected 2026-12-23; first written as 34 → 18). Written before the round's fixes were committed.
 
 | Raw finding | Defect key | Seats | Disposition |
 |---|---|---|---|
@@ -149,3 +149,30 @@ dedup: 34 raw → 18 unique. Written before the round's fixes were committed.
 
 class=sibling shapes round=1 class-fix=landed run-time-binding=no, a token made in the same apply is unknown in the plan and another root's plan lacks these resources (C25, Terraform behaviour not tested)
 class=cq-assert-anchor-not-bare-token round=1 class-fix=landed run-time-binding=n/a (m35 is a counting defect in the harness)
+
+### Fix round 2 (the last targeted round), on `7faf4840b4..80d9dffb6f`, 2026-12-23
+
+13 of 13 seats returned: no P1. The code-simplicity and pattern seats replied without a findings file. Scan gate: `ok engine=mixed files=4 rules=225 findings=2 scanned=3 unscannable=0`; both rows are on one older line. Every round-1 finding is closed, except the wording leftover CQ3-2 below. No seat contradicts a ruling. Written before the round's fixes were committed.
+
+| Raw finding | Defect key | Seats | Disposition |
+|---|---|---|---|
+| DIG-3, DIG-4, SEC-S1, SEC-S3, AS3-1, AN-14, UI2-4, CS3-4, CS3-5, CQ3-4, PAT3-1, PAT3-2 | restore-from-state-then-replace | data-integrity, security, architecture, agent-native, user-impact, simplicity, code-quality, pattern | fixed: one stop, "Before any host replace after a restore from state", used by Route B, the "Doppler secret deleted" row and `names-luks-key`; it says no comparison is built and names the two false proofs. The false "drift plan covers that" is corrected in the runbook and ADR-282 |
+| CS3-1, AN-11, CQ3-3 | dead-token-matches-wait-for-Doppler | simplicity, agent-native, code-quality | fixed: the list is keyed on the text in the brackets |
+| AN-12, CQ3-1, UI2-1 | redelivery-recipe-wrong-App-and-no-deadline | agent-native, code-quality, user-impact | fixed: customer App, 3 days (GitHub docs), stop before the PATCH; recipe, outage step 5 and plan |
+| UI2-2, SEC-S2 | who-reads-soleur-prd | user-impact, security | fixed, ADR-241 and plan |
+| CS3-2, CS3-3, AN-13, AN-15 | revert-rule-order | simplicity, agent-native | fixed: code-only revert first, name check second with the full command and its own go, dead token after the revert |
+| SE3-1, R3-TDR-1 | brace-in-a-comment-read-as-a-block | structural, test-design | fixed: regression from a93dee2a69; rows m39 and m40; the same 632 blocks on 137 files |
+| R3-TDR-2 | put-back-check-silent-on-a-read-error | test-design | fixed: decided on the output |
+| SE3-2, SE3-3 | residual list incomplete | structural | listed in the suite header, no new shapes (C25) |
+| SE3-4 | state and direct Doppler reads | structural | recorded already (#14331, #13790) |
+| DIG-5, UI2-3 | header-damage and notice conditions | data-integrity, user-impact | fixed |
+| UI2-5 | approvals after an outage | user-impact | fixed: outage step 5 names the replay check |
+| AS3-2, CQ3-6, PAT3-3 | ADR-282 markers | architecture, code-quality, pattern | fixed; the addendum lists every edit |
+| CQ3-2, CQ3-5, CQ3-7, CS3-6 | wording and counts | code-quality, simplicity | fixed |
+| CQ3-8 | task 4.6 ticked without a record | code-quality | the comments exist: #14335 (issuecomment-7990128205), #14331 (issuecomment-7990128887) |
+| CQ3-9 | "only opener" in two `.tf` comments | code-quality | assigned to the arm-token PR (CTO ruling on #12158) |
+| PAT3-4 | rollback and resume "consume" the arm token | pattern | fixed |
+| PAT3-5 | three replace commands without the server id | pattern | fixed |
+
+class=restore-from-state-then-replace round=2 class-fix=landed run-time-binding=no, the text is a stop for a person; nothing reads the value
+class=cq-assert-anchor-not-bare-token round=2 class-fix=landed run-time-binding=n/a (the block reader is a source scan)

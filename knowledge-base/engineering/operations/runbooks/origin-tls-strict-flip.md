@@ -847,6 +847,11 @@ certificate). Browser-to-edge TLS is unaffected.
 delivery with a non-2xx status inside the window). Those endpoints (`GET /app/hook/deliveries`, `POST /app/hook/deliveries/{id}/attempts`) accept only a GitHub App
 JWT, not the CLI user token (a plain `gh api` gets 401): mint one with the inline Option B recipe in `github-app-provisioning.md` (no helper script exists yet),
 then call both with `-H "Authorization: Bearer <jwt>"`. The dashboard Advanced tab is the fallback.
+**Three limits (2026-12-23, #12158).** (1) The list holds only the deliveries of the App that signed the JWT, and there are two Apps. Customer events, repository
+pushes included, arrive on the customer App (`/api/webhooks/github-customer`): mint its JWT from `CUSTOMER_GITHUB_APP_ID` (`soleur/prd`) and
+`CUSTOMER_GITHUB_APP_PRIVATE_KEY` (`soleur-github-app/prd`), not from the ops App's pair that Option B reads. The ops App's route has only acknowledged and
+dropped events since #14324. (2) Run only the JWT part of Option B: its later step rewrites the live webhook secret. (3) GitHub lists and redelivers only the
+deliveries of the past 3 days (GitHub docs, "Redelivering webhooks", read 2026-12-23); after that the event is lost.
 
 ## Break-glass (OWNER ONLY; not agent-runnable)
 

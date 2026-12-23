@@ -28,7 +28,7 @@ The first fix then added a new fault. The runbook row for "both copies lost" sai
 
 ## Solution
 
-- Swept the subject (`INNGEST_REDIS_LUKS_KEY`, `inngest-boot`), not the wording, and marked each stale claim with a dated correction, except the two C4 descriptions, which were rewritten in place. Terraform comments with the same claim went to #12158, because editing those files starts an apply on merge.
+- Swept the subject (`INNGEST_REDIS_LUKS_KEY`, `inngest-boot`), not the wording, and marked most stale claims with a dated correction. The two C4 descriptions and two sentences in the LUKS runbook were rewritten in place. Terraform comments with the same claim went to #12158, because editing those files starts an apply on merge.
 - Rewrote the recovery row: no replace, reboot or stop; the store stays readable while the volume is open; a missing, stale or `indeterminate` probe row says nothing; total loss only once the volume is closed and no copy opens it.
 
 ## Key Insight

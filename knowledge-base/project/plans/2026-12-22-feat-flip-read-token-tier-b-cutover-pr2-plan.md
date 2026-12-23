@@ -423,7 +423,8 @@ json conflicts by regenerating.
 While the scheduler is down, an action the user approves is not carried out (`503 enqueue_unavailable`): the user must approve it again, and
 an approval older than 23 hours is abandoned. Armed reminders, queued runs and pending erasure requests wait. A new reminder can fail and
 must be set again. Inbound email and failed-payment events are retried by their provider for a limited, unmeasured time. **A repository
-push is lost until its webhook is redelivered** (recipe in `origin-tls-strict-flip.md`, named in step 5 of the outage order). On resume each
+push is lost unless its delivery to the customer GitHub App is redelivered within 3 days** (step 5 of the outage order; recipe in
+`origin-tls-strict-flip.md`). On resume each
 missed cron tick fires once. A step that was in flight may run twice: an accepted, unmeasured residual of any host replace. Each repair step
 needs an owner go, so the owner's response time adds to the outage. A host that is gone from Hetzner is rebuilt by
 `apply_target=inngest-host`, which does not read this token; it needs `op=resume` too. No running service is affected by the merge itself.
@@ -438,8 +439,8 @@ addresses. G4 (the plan shows exactly one destroy) and G6 (nothing else queued i
 `INNGEST_SIGNING_KEY` and `INNGEST_EVENT_KEY`. This PR removes one route by which any pushed branch can read those keys. **It reduces
 the exposure and does not close it.** A pushed branch can still reach them through Terraform state, which holds the generated key values
 themselves, this token and four sibling tokens (#14331), and through the read/write repo secret `DOPPLER_TOKEN_INNGEST_ARM` (#12158
-steps 4 and 5). The signing and event keys are also in `soleur/prd`, which the repo secret `DOPPLER_TOKEN_PRD` reads; neither #14331 nor the
-arm token's revoke closes that.
+steps 4 and 5). The signing and event keys are also in `soleur/prd`, which `DOPPLER_TOKEN_PRD` and every repo-secret token on a
+`prd_*` branch config read, `DOPPLER_TOKEN` (`prd_terraform`) included; neither #14331 nor the arm token's revoke closes that.
 The token is not rotated here, so a copy taken since 2026-11-05 still works; rotation waits for #14331.
 
 **Brand-survival threshold:** single-user incident

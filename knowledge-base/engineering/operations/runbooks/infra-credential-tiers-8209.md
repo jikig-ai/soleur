@@ -1496,8 +1496,11 @@ of the outage.
    token itself is dead, do repair 2 in `inngest-server.md` (§The inherited-done preflight) first; that
    section says how to tell a dead token from a stale copy or a Doppler fault. If the relay refuses with
    `d1_list_at_limit` and the outage cannot wait, the fallback is the revert of PR 2 (Revert rule below),
-   which makes the token readable from any pushed branch again. After that revert skip step 2, and in step 3
-   expect only the green inherited-done step, not `delivered`.
+   which makes the token readable from any pushed branch again. Do steps 1 and 2 of that rule only. Then skip `verify`
+   (step 2 of this order), and in step 3 expect only the green inherited-done step, not `delivered`. If that rehearsal
+   fails with `names list exit <N>`, the token is dead: do repair 2 in `inngest-server.md` with a second
+   `-target=github_actions_secret.doppler_token_inngest_flip_read`, because Terraform carries the key to that secret
+   again, and leave out repair 1. Step 6 waits until PR 2 is back and the relay has run.
 2. Run `verify`. `tierb_copy=equal` with evidence `confirmed` or `pending` is enough to go on. Any
    other evidence follows its own remedy above first.
 3. Dispatch the plan-only rehearsal, which applies nothing. It must show
@@ -1507,9 +1510,11 @@ of the outage.
    `expected_inngest_server_id` the dispatch is refused.
 5. If `INNGEST_CUTOVER_FLIP` was `done`, the new host does not start the scheduler. Dispatch
    `gh workflow run cutover-inngest.yml --repo jikig-ai/soleur --ref main -f op=resume`, get the `inngest-cutover` environment
-   approval, and confirm that the scheduler runs. The outage is not over before this step. Then redeliver the
-   GitHub webhooks that failed during it (`origin-tls-strict-flip.md`, redelivery recipe): GitHub does not retry.
-   Do not re-fire missed cron ticks by hand; each fires once on resume.
+   approval, and confirm that the scheduler runs. The outage is not over before this step. Then, on the owner's go,
+   redeliver the failed GitHub deliveries of the **customer** App (recipe in `origin-tls-strict-flip.md`). GitHub does not
+   retry, and allows a redelivery for 3 days only; after that the push is lost. The ops App's list proves nothing here,
+   because its route drops events and answers 200. Then run the replay check in `inngest-server.md`, "Window controls":
+   an approval can be sent again for 23 hours only. Do not re-fire missed cron ticks by hand; each fires once on resume.
 6. Run `verify` again after the next ordinary Tier-B run, until it reports `confirmed`.
 
 `equal` proves that two copies match, not that the token works. The rehearsal is that proof.
@@ -1545,14 +1550,16 @@ that does not opt in. It needs a typed owner go, because its apply publishes a b
 secret again. Undoing PR 1 as well has a fixed order (it replaces the 2026-12-17 rule, which was
 written before the cutover):
 
-1. Revert PR 2, and wait for its apply. If the follow-up PR that drops the secret's `-target` line has
-   merged, the revert must also restore that line, or the create is never planned. Dispatch no host
-   replace until step 2 passes: the reverted job reads an empty secret, and a newer pending run can
-   displace the apply. If that apply failed or was displaced, do step 2 first: a newer apply may already have
-   created the secret. If the name is absent, dispatch `apply_target=manual-rerun` from `main`; a create needs no
-   ack. Do not re-run the old run: it would apply an older tree over a newer one.
-2. Confirm that the repo secret exists again:
-   `gh secret list --repo jikig-ai/soleur | grep -c '^DOPPLER_TOKEN_INNGEST_FLIP_READ'` prints `1`.
+1. Revert the code of PR 2 only and keep its documentation changes, or this order goes with the revert. Wait for the
+   apply. If the follow-up PR that drops the secret's `-target` line has merged, the revert must also restore that
+   line, or the create is never planned.
+2. Confirm that the repo secret exists again, whatever the apply's result was (a newer run can displace it, or can
+   already have created the secret):
+   `gh secret list --repo jikig-ai/soleur | grep -c '^DOPPLER_TOKEN_INNGEST_FLIP_READ'` prints `1`. Dispatch no host
+   replace before it does: the reverted job would read an empty secret. If it prints `0`, dispatch the whole per-merge
+   plan from `main`, on its own owner go; a create needs no ack:
+   `gh workflow run apply-web-platform-infra.yml --repo jikig-ai/soleur --ref main -f apply_target=manual-rerun -f reason='recreate the flip-read repo secret after the PR 2 revert'`.
+   Do not re-run the old run: it would apply an older tree over a newer one.
 3. Delete the Tier-B key with the command below, then confirm with a names-only read that the name is absent.
 4. Revert PR 1.
 
@@ -1563,7 +1570,6 @@ doppler secrets delete DOPPLER_TOKEN_INNGEST_FLIP_READ -p soleur-infra-privilege
 ```
 
 The delete is an owner-gated production write. The rule also lives in ADR-241's 2026-12-22 entry.
-Revert the code of PR 2 only and keep its documentation changes, or this order goes with the revert.
 
 **After PR 2's destroy, never re-run an apply run or a host-replace run from before PR 2's merge**, and never
 run `break-glass-apply.sh` from an older checkout. An old apply creates the repo secret again, and a create

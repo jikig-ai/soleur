@@ -17,7 +17,8 @@
 #   `.key` (no `self.`, provisioner or connection either), and in no other .tf or .tf.json file of the repository does
 #   the secret's name or the output's name appear (another root can read an output through terraform_remote_state).
 #   The sibling rule: no `github_actions_*` resource may directly name a token or generated key value declared in the web
-#   root's .tf files with `project = doppler_project.inngest.*`; the arm secret may name only the arm token. Whole-line comments are dropped first; .tf.json is read as it is.
+#   root's .tf files with `project = doppler_project.inngest.*`; the arm secret may name only the arm token.
+#   Whole-line comments are dropped first; .tf.json is read as it is.
 #
 # SCOPE (read before trusting a green): the wiring and scan checks name the SPELLINGS this repo can produce today
 # (a -replace of hcloud_server.inngest in a workflow/action file, a literal or bracket secrets reference, the
@@ -35,7 +36,9 @@
 # a `/* */` comment is not seen. Nor is an upload inside a local composite, or a plain file that a step writes.
 # Not seen for the sibling rule: a value passed through `locals`, a module or another root's output; a literal
 # "soleur-inngest" project; a token declared in .tf.json; a secret type other than github_actions_*; a `}` in column 0
-# inside a heredoc; an inngest-arm-write-token.tf in another folder.
+# inside a heredoc; an inngest-arm-write-token.tf in another folder; a `data "doppler_secrets"` read of the carrier; a
+# project written as a quoted template. Top-level .claude, .soleur and .worktrees folders are not scanned at all.
+# Not seen by the "sets a GitHub secret" check: folded YAML, the environment-secrets REST path, a pipe before the name.
 #
 # Harness conventions: code-edit rows run as MUTANTS (copy, sed the copy, assert the edit LANDED on the
 # expected diff-line count, require the NAMED violation); the unmutated control runs first and must be clean;
@@ -349,7 +352,8 @@ scan_viol() {
   [ -z "$f" ] || printf 'VIOL:flip-read-secret-readers\n'
   # No workflow or action puts it back either (`gh secret set NAME`, or a REST write to actions/secrets/NAME).
   # Continued lines are joined first, so a wrapped `gh secret set` is read whole.
-  if grep -rhI '' "$gh" 2>/dev/null | sed -e ':a' -e '/\\$/{N;s/\\\n/ /;ba' -e '}' | grep -Ei 'gh[[:space:]]+secret[[:space:]]+set[^|;&]*doppler_token_inngest_flip_read|actions/secrets/doppler_token_inngest_flip_read' >/dev/null; then printf 'VIOL:flip-read-secret-set\n'; fi
+  # Decided on the output, not the exit status: under pipefail one unreadable file would hide a match.
+  [ -z "$(grep -rhI '' "$gh" 2>/dev/null | sed -e ':a' -e '/\\$/{N;s/\\\n/ /;ba' -e '}' | grep -Ei 'gh[[:space:]]+secret[[:space:]]+set[^|;&]*doppler_token_inngest_flip_read|actions/secrets/doppler_token_inngest_flip_read')" ] || printf 'VIOL:flip-read-secret-set\n'
   # Dynamic whole-context spellings reach either secret without naming it; no workflow uses them today.
   n="$(grep -rIiEh 'tojson\(secrets\)|join\(secrets|secrets\[[[:space:]]*format\(' "$gh/workflows" "$gh/actions" 2>/dev/null | grep -vcE '^[[:space:]]*#')"
   [ "$n" = "0" ] || printf 'VIOL:dynamic-secrets\n'
@@ -398,7 +402,8 @@ if any(secret in t.lower() for t in others.values()): v("secret-name-elsewhere")
 # The sibling rule (header): the openers are the tokens and generated key values declared in the web root's .tf files
 # with `project = doppler_project.inngest.*`. The set is derived, so a new one declared that way joins by existing.
 hcl = "\n".join(t for p, t in sorted(files.items()) if not p.endswith(".json"))
-BLOCK = re.compile(r'(?ms)^resource\s+"(\w+)"\s+"([\w-]+)"\s*\{([^\n]*\}[ \t]*$|.*?^\})')
+# A one-line resource ends in `}` outside strings and comments; a trailing comment may follow it.
+BLOCK = re.compile(r'(?ms)^resource\s+"(\w+)"\s+"([\w-]+)"\s*\{((?:[^\n"#/]|"(?:[^"\\\n]|\\.)*"|/(?![/*]))*\}[ \t]*(?:(?:#|//)[^\n]*)?$|.*?^\})')
 ARM = "doppler_service_token.inngest_arm_write"
 openers = set()
 for typ, nm, body in BLOCK.findall(hcl):
@@ -868,6 +873,19 @@ resource "github_actions_secret" "zz" {
   plaintext_value = doppler_service_token.inngest_cutover_write.key
 }
 EOF
+  im_row apps/web-platform/infra/zz-note.tf 'VIOL:opener-published' "G3 m39: a one-line resource with a trailing comment does not hide the next block -> RED" <<'EOF'
+resource "terraform_data" "zz" {} # note
+resource "github_actions_secret" "zz" {
+  secret_name     = "ZZ"
+  plaintext_value = doppler_service_token.inngest_cutover_write.key
+}
+EOF
+  im_row apps/web-platform/infra/zz-brace.tf 'VIOL:opener-published' "G3 m40: an opening line whose comment ends in a brace is not a one-line block -> RED" <<'EOF'
+resource "github_actions_secret" "zz" { # see {x}
+  secret_name     = "ZZ"
+  plaintext_value = doppler_service_token.inngest_cutover_write.key
+}
+EOF
   im_row apps/zz/.claude/main.tf 'VIOL:output-name-refs' "G3 m37: a Terraform root under a nested .claude folder is scanned -> RED" <<'EOF'
 output "zz" {
   value = data.terraform_remote_state.web.outputs.inngest_flip_read_token
@@ -903,12 +921,12 @@ TOTAL=$((passes + fails))
 printf '\n== %d passed, %d failed (%d assertions, %d stubbed executions in the control, %d mutants)\n' "$passes" "$fails" "$TOTAL" "$CONTROL_ROWS" "$MUTANTS_RUN"
 # Anti-vacuity floors, reported with printf + exit so a neutered pass()/fail() cannot hide them.
 # Measured 2026-12-23 (#12158 PR 2). Raise both in the edit that adds a row.
-MIN_ASSERTIONS=117
+MIN_ASSERTIONS=119
 if [ "$passes" -lt "$MIN_ASSERTIONS" ]; then
   printf 'FAIL: assertion floor: only %d assertions passed, floor %d\n' "$passes" "$MIN_ASSERTIONS" >&2
   exit 1
 fi
-MIN_MUTANTS=107
+MIN_MUTANTS=109
 if [ "$fails" -eq 0 ] && [ "$MUTANTS_RUN" -lt "$MIN_MUTANTS" ]; then
   printf 'FAIL: assertion floor: only %d mutants ran, floor %d\n' "$MUTANTS_RUN" "$MIN_MUTANTS" >&2
   exit 1

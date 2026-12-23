@@ -202,8 +202,8 @@ that the recovery is known BEFORE the outage rather than after.
 `inngest-ci-flip-read` (`access = "read"`, project `soleur-inngest`, config `prd`; Terraform:
 `doppler_service_token.inngest_flip_read` in `apps/web-platform/infra/inngest-flip-read-token.tf`).
 The job gets it as `DOPPLER_TOKEN_INNGEST_FLIP_READ` from its step `Load infra credentials (tiered)`,
-which reads the Tier-B key of that name in `soleur-infra-privileged/prd` (#12158 PR 2). It is no
-longer a repo secret. Before #9927 item 8 the same read
+which reads the Tier-B key of that name in `soleur-infra-privileged/prd` (#12158 PR 2). It stops
+being a repo secret when PR 2's merge apply logs the destroy. Before #9927 item 8 the same read
 used the read/write arm token and silently skipped when that secret was empty. A read token still
 reaches the WHOLE config (`INNGEST_REDIS_LUKS_KEY`, `INNGEST_TLS_KEY`, `INNGEST_SIGNING_KEY` and
 `INNGEST_EVENT_KEY` live there), so the token bounds writes, not reads.
@@ -265,13 +265,16 @@ Find the case first:
 - `inngest_flip_read_token_absent` with "does not hold it": the copy is missing. Do repair 1. For any other reason
   text (for example "ran on the legacy Tier-A arm", which means `DOPPLER_TOKEN_INFRA_PRIVILEGED` is empty in the job)
   or any other `inngest_flip_read_token_*` verdict, use the refusal list in `infra-credential-tiers-8209.md`.
-- `inngest_flip_read_token=delivered`, then `names list exit 124`, any exit during a Doppler incident, or any other
-  `no verdict could be formed` text (an empty list, a list that is not JSON, a failed read of `INNGEST_CUTOVER_FLIP`):
+- `inngest_flip_read_token=delivered`, then a `no verdict could be formed (...)` line. Every failure of the check starts
+  that way, a dead token included, so read the text in the brackets. `names list exit 124`, any exit during a Doppler
+  incident, `names list empty`, `names list is not a non-empty JSON object`, or `read of INNGEST_CUTOVER_FLIP exit <N>`:
   the read failed, which says nothing about the token. Dispatch the rehearsal (step 3) again before any repair. If it
-  fails the same way again, wait for Doppler to recover; do not rotate.
+  fails the same way again, wait for Doppler to recover; do not rotate. A missing or failing `jq`, or a missing
+  `doppler`, is a runner fault: dispatch the rehearsal again.
 - `DOPPLER_TOKEN_INNGEST_FLIP_READ is empty`: read the loader step's verdict and use the first bullet. A run on a
   commit from before PR 2 has no such verdict: dispatch a fresh run from `main`.
-- `inngest_flip_read_token=delivered`, then any other `names list exit <N>`: the copy is stale or the token is dead.
+- `inngest_flip_read_token=delivered`, then any other `names list exit <N>` in the brackets: the copy is stale or the
+  token is dead.
   Run the relay's `verify` stage to tell them apart. `tierb_copy=unequal`: the copy is stale, do repair 1.
   `tierb_copy=equal` and the rehearsal fails again: the token is dead, do repair 2. Do not rotate on the exit code
   alone: rotating a live token kills the copy that was working. If `verify` refuses before it prints `tierb_copy=`,
@@ -331,11 +334,11 @@ They were deleted from `.github/workflows/cutover-inngest.yml` and `scripts/cuto
 `op` input. Their flags are terminal (`INNGEST_CUTOVER_FLIP=done` and `INNGEST_LUKS_CUTOVER=done`
 at the time of retirement). **Still in force:** `op=rollback` and `op=resume` stay, because
 `op=resume`'s G1 accepts `done` only (so it is the recovery for every inherited-`done` host
-replace, above) and `op=rollback` is the only documented re-enable of the web scheduler. They still
-consume the read/write arm token (repo secret `DOPPLER_TOKEN_INNGEST_ARM`,
-`doppler_service_token.inngest_arm_write`), so **that token is not revoked and its revoke is not part
-of this retirement**; it remains an owner-reserved act, now additionally blocked on retiring those
-two verbs after a replacement write-credential design exists.
+replace, above) and `op=rollback` is the only documented re-enable of the web scheduler. Since #9927
+step D2-2 both write with `DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE`. The workflow still exports the
+read/write arm token (repo secret `DOPPLER_TOKEN_INNGEST_ARM`, `doppler_service_token.inngest_arm_write`)
+to them, but nothing reads it any longer. **That token is not revoked, and its revoke is not part of this
+retirement**: it remains an owner-reserved act, tracked in #12229.
 
 **A re-cutover, or a deliberate second FLUSHALL, now needs a reviewed re-introduction of the
 verb**, that is a revert of the #9927 item 8 retirement PR (and with it the G1 to G6 gate sequences
@@ -2982,7 +2985,7 @@ plan-derived scope refusal the rehearsal carried to its report). The annotations
 | `scope-ledger-unreadable` | the ledger row is missing, duplicated, or carries zero or two scope sentences, or one that does not read exactly `Hop 1 is verified for Inngest vX.Y.Z linux <arch> only` (a negated or hedged form) | repair the ledger row |
 | `foreign-secret-name` | `soleur-inngest/prd` holds a name the boot isolation check rejects (names only, never values) | remove the name from the config, or admit it in the `CHKEOF` check in `cloud-init-inngest.yml` |
 | `names-floor` | fewer than six admitted names | restore the missing admitted secrets |
-| `names-luks-key` | the config holds no `INNGEST_REDIS_LUKS_KEY`; the new host would stop at boot because it cannot open the Redis volume | never read, copy or type the value: this check reads names only, so a wrong value passes it and the new host still cannot open the volume. Follow `inngest-luks-cutover-6894.md` §5c, row "Doppler secret deleted": a `manual-rerun` of the per-merge apply, on the owner's go, puts back the value held in state. If that plan would also create `random_password.inngest_redis_luks`, stop: state lost it too |
+| `names-luks-key` | the config holds no `INNGEST_REDIS_LUKS_KEY`; the new host would stop at boot because it cannot open the Redis volume | never read, copy or type the value: this check reads names only, so a wrong value passes it and the new host still cannot open the volume. Follow `inngest-luks-cutover-6894.md` §5c, row "Doppler secret deleted": a `manual-rerun` of the per-merge apply, on the owner's go, puts back the value held in state. If that plan would also create `random_password.inngest_redis_luks`, stop: state lost it too. The restored name clears this refusal and proves nothing about the value: before you dispatch the replace again, read "Before any host replace" at the end of Route B in that section |
 | `id-pin-missing` / `id-pin-mismatch` | the pin is absent, malformed, `none`, or disagrees with state, the live read, or the apply-time re-read (id, name or `app` label) | rehearse again, read the live id from its `[inngest-rehearsal]` line, approve the new printed command; no destroy happened. A `id-pin-mismatch` line's `api_ids=` carries the live ids |
 | `id-pin-unreadable` | the Hetzner server read failed or is not a server list (an instrument fault, never zero servers) | re-run; if it persists, check the Hetzner API status and `HCLOUD_TOKEN` in `prd_terraform` |
 | `instrument-fault` | a read failed (Doppler, crane, the ledger, the plan); never a pass, never downgraded, and a rehearsal stops on it too | re-run; if it persists, the `stage=` in the line says which read (`scope-read`, `scope-plan`, `image-read`, `image-config`, `image-digest`, `priv`, `crane-install`, `crane-login`, `names-token`, `names-read`, `names-extract`, `names-shape`, `names-exec`, `names-output`). `crane-install` and `crane-login` need github.com and GHCR: during their outage there is no fallback, and no destroy happens |
