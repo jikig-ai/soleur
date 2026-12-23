@@ -540,13 +540,11 @@ describe("POST /api/repo/detect-installation — installation verification refus
     });
     expect((await POST(makeRequest())).status).toBe(429);
 
-    // 4. Write-boundary InstallationNotBoundError (write path)
+    // 4. Write-boundary InstallationNotBoundError (write path — workspace already has repo_url)
     _resetRepoBindRateLimitsForTesting();
     for (let i = 0; i < 9; i += 1) recordRepoConnectRefusal("user-123");
-    setupTableRoutes({
-      users: { select: { github_username: "synthetic-caller" } },
-      workspaces: { select: { repo_url: "https://github.com/synthetic-caller/my-repo" } },
-    });
+    workspaceRepoUrls = { "user-123": "https://github.com/synthetic-caller/my-repo" };
+    mockCheckBindingAuthority.mockClear();
     mockVerifyInstallationOwnership.mockResolvedValueOnce({ verified: true });
     mockCheckBindingAuthority.mockResolvedValueOnce({ outcome: "owned", installId: 1234 });
     mockWriteRepoColsToWorkspace.mockRejectedValueOnce(new InstallationNotBoundError(1234));
@@ -554,9 +552,17 @@ describe("POST /api/repo/detect-installation — installation verification refus
       installed: false,
       reason: INSTALLATION_NOT_BOUND_CODE,
     });
+    expect(mockCheckBindingAuthority).toHaveBeenCalledTimes(1);
+    expect(mockWriteRepoColsToWorkspace).toHaveBeenLastCalledWith(
+      expect.anything(),
+      "user-123",
+      { github_installation_id: 1234 },
+      { match: { repo_url: "https://github.com/synthetic-caller/my-repo" } },
+    );
     expect((await POST(makeRequest())).status).toBe(429);
 
     // 5. All reachable installations unbound
+    workspaceRepoUrls = {};
     _resetRepoBindRateLimitsForTesting();
     for (let i = 0; i < 9; i += 1) recordRepoConnectRefusal("user-123");
     mockFindInstallationForLogin.mockResolvedValueOnce(null);
@@ -614,9 +620,11 @@ describe("POST /api/repo/detect-installation — installation verification refus
   test("blocks with 429 before any workspace/DB/GitHub work once the cross-route refusal budget is exhausted (#14373)", async () => {
     for (let i = 0; i < 10; i += 1) recordRepoConnectRefusal("user-123");
 
-    const res = await POST(makeRequest());
-    expect(res.status).toBe(429);
-    expect(Number(res.headers.get("Retry-After"))).toBeGreaterThanOrEqual(1);
+    for (let i = 0; i < 6; i += 1) {
+      const res = await POST(makeRequest());
+      expect(res.status).toBe(429);
+      expect(Number(res.headers.get("Retry-After"))).toBeGreaterThan(60);
+    }
     expect(mockResolveActiveWorkspace).not.toHaveBeenCalled();
     expect(mockCreateServiceClient).not.toHaveBeenCalled();
     expect(mockFindInstallationForLogin).not.toHaveBeenCalled();

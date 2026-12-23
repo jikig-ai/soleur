@@ -225,6 +225,18 @@ describe("Guard 1 — the re-check script performs zero writes", () => {
       "@/server/userid-pseudonymize",
       "@/lib/supabase/service",
     ]);
+    expect(Object.keys(MODULE_IMPORT_ALLOWLIST)).toEqual([
+      "server/github-login.ts",
+      "server/reachable-installations.ts",
+    ]);
+    expect(MODULE_IMPORT_ALLOWLIST["server/reachable-installations.ts"]["@/server/github-app"]).toEqual([
+      "awaitWithSignal",
+      "checkCallerRepoWriteAccess",
+      "findInstallationForLoginDetailed",
+      "findRepoInstallation",
+      "probeOrgMembership",
+      "generateInstallationToken",
+    ]);
     expect(DENIED_NAMES.length).toBeGreaterThan(0);
     expect(SCRIPT_ONLY_DENIED_NAMES.length).toBeGreaterThan(0);
     expect(Object.keys(SCRIPT_IMPORT_ALLOWLIST).length).toBeGreaterThan(0);
@@ -286,6 +298,12 @@ describe("Guard 1 — the re-check script performs zero writes", () => {
   test("mutation 16: importing a write helper into a scanned module goes red", () => {
     const path = SCANNED_MODULES[1];
     const copy = `import { writeRepoColsToWorkspace } from "@/server/workspace-repo-mirror";\n${readFileSync(path, "utf8")}\nvoid writeRepoColsToWorkspace;\n`;
+    expect(scanModule(copy, path).length).toBeGreaterThan(0);
+  });
+
+  test("mutation 17: importing a mutating export (createRepo) from an allowlisted module goes red", () => {
+    const path = SCANNED_MODULES[1];
+    const copy = `import { createRepo } from "@/server/github-app";\n${readFileSync(path, "utf8")}\nvoid createRepo;\n`;
     expect(scanModule(copy, path).length).toBeGreaterThan(0);
   });
 });

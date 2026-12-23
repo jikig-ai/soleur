@@ -106,7 +106,8 @@ export class SlidingWindowCounter {
   }
 
   /**
-   * Seconds until enough active entries expire to drop below `maxRequests`,
+   * Seconds until enough active entries expire to drop below `maxRequests`
+   * (or until the oldest active entry expires when already below `maxRequests`),
    * clamped to `[1, ceil(windowMs / 1000)]`. Returns `1` when no active entry exists.
    */
   retryAfterSeconds(key: string): number {
@@ -315,11 +316,16 @@ export function logRateLimitRejection(
   extra: Record<string, unknown> = {},
 ): void {
   log.warn({ sec: true, layer, key, ...extra }, `Rate limited: ${layer}`);
+  // Never forward raw client IP into category:"rate-limit" Sentry breadcrumbs;
+  // callers may pass structured non-PII context (e.g., route, userIdHash, retryAfterSeconds).
+  const breadcrumbData = Object.fromEntries(
+    Object.entries(extra).filter(([k]) => k !== "ip"),
+  );
   Sentry.addBreadcrumb({
     category: "rate-limit",
     message: `Layer ${layer} triggered for ${key}`,
     level: "warning",
-    ...(Object.keys(extra).length > 0 ? { data: extra } : {}),
+    ...(Object.keys(breadcrumbData).length > 0 ? { data: breadcrumbData } : {}),
   });
 }
 

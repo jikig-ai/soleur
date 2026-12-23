@@ -440,6 +440,7 @@ describe("Phase 2: Skip redirect via on-click fetch", () => {
     render(<ConnectRepoPage />);
     await userEvent.click(await screen.findByText("Connect Project"));
     expect(await screen.findByRole("button", { name: "Try Again" })).toBeInTheDocument();
+    expect(screen.queryByText(/bad-gateway|\[object Object\]/i)).not.toBeInTheDocument();
   });
 
   test("pending create callback 429 renders retryable FailedState instead of create-failed copy (#14373)", async () => {

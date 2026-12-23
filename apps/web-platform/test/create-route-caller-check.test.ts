@@ -283,6 +283,7 @@ describe("POST /api/repo/create — caller check", () => {
 
     calls.length = 0;
     expect((await POST(makeRequest())).status).toBe(429);
+    expect(calls).toEqual([]);
 
     // 2. customerBindingErrorCode charges refusal cap
     _resetRepoBindRateLimitsForTesting();

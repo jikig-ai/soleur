@@ -637,7 +637,13 @@ export default function ConnectRepoPage() {
             setState("github_resolve");
             return;
           }
-          setSetupError(data?.error ?? "Failed to start project setup");
+          if (res.status === 429) {
+            showRetryableError(retryableErrorMessage(res, data?.error));
+            return;
+          }
+          setSetupError(
+            typeof data?.error === "string" ? data.error : "Failed to start project setup",
+          );
           // Connect-time block (409): `code` selects the switch/decline copy in
           // FailedState; `existingWorkspaceId` (switch only) drives its CTA.
           setSetupErrorCode(data?.code ?? null);

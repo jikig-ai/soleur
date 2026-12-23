@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { stripComments } from "./helpers/strip-comments";
@@ -132,9 +132,15 @@ describe("repo bind rate limit", () => {
     expect(repoBindRateLimited("install", "user-1")).toBe(true);
   });
 
-  it("anchors limiter state on globalThis via Symbol.for to survive chunk splits / HMR", () => {
+  it("anchors limiter state on globalThis via Symbol.for and shares state across module re-evaluations", async () => {
     const key = Symbol.for("soleur.repoBindRateLimit.v1");
     expect((globalThis as Record<symbol, unknown>)[key]).toBeDefined();
+    const userId = "user-shared-across-chunks";
+    for (let i = 0; i < 10; i += 1) recordRepoConnectRefusal(userId);
+    vi.resetModules();
+    const reloaded = await import("@/server/repo-bind-rate-limit");
+    expect(reloaded.repoRefusalRateLimited("setup", userId)).toBe(true);
+    reloaded._resetRepoBindRateLimitsForTesting();
   });
 
   it("enforces cross-route 10 refusals / 15 min per user without charging checks and hashes userId in logs", () => {
@@ -183,11 +189,30 @@ describe("repo bind rate limit", () => {
 describe("Guard 3 — repo-connect route refusal rate-limit wiring census (#14373)", () => {
   const APP_ROOT = resolve(__dirname, "..");
   const GATED_ROUTES = [
-    "app/api/repo/setup/route.ts",
-    "app/api/repo/install/route.ts",
-    "app/api/repo/detect-installation/route.ts",
     "app/api/repo/create/route.ts",
+    "app/api/repo/detect-installation/route.ts",
+    "app/api/repo/install/route.ts",
+    "app/api/repo/setup/route.ts",
   ] as const;
+  // Explicitly non-refusal routes under app/api/repo/** (read-only / disconnect / fail-open eligibility).
+  const NON_GATED_ROUTES = [
+    "app/api/repo/app-info/route.ts",
+    "app/api/repo/disconnect/route.ts",
+    "app/api/repo/eligibility/route.ts",
+    "app/api/repo/repos/route.ts",
+    "app/api/repo/status/route.ts",
+  ] as const;
+
+  it("partitions every route under app/api/repo/** into gated or explicitly non-gated", () => {
+    const entries = readdirSync(join(APP_ROOT, "app/api/repo"), {
+      recursive: true,
+    }) as string[];
+    const actualRoutes = entries
+      .filter((rel) => rel.endsWith("route.ts"))
+      .map((rel) => `app/api/repo/${rel.replaceAll("\\", "/")}`)
+      .sort();
+    expect(actualRoutes).toEqual([...GATED_ROUTES, ...NON_GATED_ROUTES].sort());
+  });
 
   it.each(GATED_ROUTES)(
     "%s checks repoRefusalRateLimited before repoBindRateLimited and calls recordRepoConnectRefusal",
@@ -203,7 +228,8 @@ describe("Guard 3 — repo-connect route refusal rate-limit wiring census (#1437
       expect(bindIdx).toBeGreaterThan(-1);
       expect(responseIdx).toBeGreaterThan(-1);
       expect(recordIdx).toBeGreaterThan(-1);
-      expect(refusalIdx).toBeLessThan(bindIdx);
+      expect(refusalIdx).toBeLessThan(responseIdx);
+      expect(responseIdx).toBeLessThan(bindIdx);
     },
   );
 });

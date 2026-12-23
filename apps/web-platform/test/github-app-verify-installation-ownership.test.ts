@@ -312,22 +312,39 @@ describe("verifyInstallationOwnership", () => {
 
     const ok = await settle(verifyInstallationOwnership("ops", id, "synthetic-caller", ac.signal));
     expect(ok).toEqual({ verified: true });
-    expect(seenSignals.length).toBeGreaterThanOrEqual(3);
-    for (const s of seenSignals) {
-      expect(s.signal).toBeDefined();
+    // Filter out the shared ops-binding cache lookup (which is raced via awaitWithSignal
+    // rather than aborted per-caller); the 3 verify fetches (details, token mint, members)
+    // must all link directly to caller signal `ac.signal` via AbortSignal.any.
+    const detailsCalls = seenSignals.filter((s) => isDetails(id)(s.url));
+    const mintCalls = seenSignals.filter((s) => isMint(id)(s.url));
+    const memberCalls = seenSignals.filter((s) => isMembers(s.url));
+    expect(detailsCalls.length).toBeGreaterThanOrEqual(2); // 1 shared ops-binding lookup + 1 getInstallationDetails
+    expect(mintCalls.length).toBe(1);
+    expect(memberCalls.length).toBe(1);
+    const linked = [detailsCalls[detailsCalls.length - 1], mintCalls[0], memberCalls[0]];
+    for (const s of linked) {
+      expect(s.signal?.aborted).toBe(false);
+    }
+    ac.abort();
+    for (const s of linked) {
+      expect(s.signal?.aborted).toBe(true);
     }
 
-    // Mid-flight abort during org-membership probe returns 502 fault cleanly with zero PII
+    // Mid-flight abort during org-membership probe returns 502 fault cleanly with zero PII;
+    // capture state in outer variables so verifyInstallationOwnership cannot swallow assertions.
     const id2 = uid();
     const ac2 = new AbortController();
+    let memberVisited = false;
+    let memberSignalAborted: boolean | undefined;
     routes.length = 0;
     route(isDetails(id2), details(id2, ORG));
     route(isMint(id2), tokenOk());
     mockFetch.mockImplementation(async (input: unknown, init?: RequestInit) => {
       const url = String(input);
       if (isMembers(url)) {
+        memberVisited = true;
         ac2.abort();
-        expect(init?.signal?.aborted).toBe(true);
+        memberSignalAborted = init?.signal?.aborted;
         throw new DOMException("aborted", "AbortError");
       }
       const r = routes.find((x) => x.match(url));
@@ -337,6 +354,8 @@ describe("verifyInstallationOwnership", () => {
     });
 
     const aborted = await settle(verifyInstallationOwnership("ops", id2, "synthetic-caller", ac2.signal));
+    expect(memberVisited).toBe(true);
+    expect(memberSignalAborted).toBe(true);
     expect(aborted).toEqual(FAULT);
     const logged = JSON.stringify([...mockLog.warn.mock.calls, ...mockLog.error.mock.calls]);
     expect(logged).not.toContain("synthetic-caller");
