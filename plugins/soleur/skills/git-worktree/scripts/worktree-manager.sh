@@ -867,7 +867,7 @@ _emit_root_unresolved() {
   echo "SOLEUR_WORKTREE_ROOT_UNRESOLVED reason=$reason_safe verb=$verb_safe mode=$mode"
   case "$reason" in
     mainworktree-unpinned)
-      echo "Remedy: non-bare linked worktree has no pinned main checkout (common after upgrade or raw git worktree add / EnterWorktree); run 'git config soleur.mainworktree <abs-path-to-main-checkout>', run worktree-manager create once from the main checkout, or if .git/config is masked/read-only run commands from the main checkout."
+      echo "Remedy: non-bare linked worktree has no pinned main checkout (common after upgrade or raw git worktree add / external worktree creation); run 'git config soleur.mainworktree <abs-path-to-main-checkout>', run worktree-manager create once from the main checkout, or if .git/config is masked/read-only run commands from the main checkout."
       ;;
     mainworktree-pin-invalid)
       echo "Remedy: soleur.mainworktree in shared git config does not point to this repository's main checkout; update it with 'git config soleur.mainworktree <abs-path-to-main-checkout>'."
@@ -1371,6 +1371,17 @@ if [[ "$SHARED_ROOT_STATE" != "resolved" && ( "${BASH_SOURCE[0]}" == "${0}" || "
     list|ls|help|space-report|"")
       if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
         _emit_root_unresolved "$_INIT_CLI_VERB" degraded
+      fi
+      ;;
+    draft-pr)
+      # draft-pr operates strictly on LOCAL_ROOT (current branch + remote/gh); it never reads or
+      # writes SHARED_ROOT, .worktrees/, .gitignore, or .env*. Allow it on unpinned/invalid-pin
+      # linked worktrees when LOCAL_ROOT is valid, while still failing closed on git-discovery faults.
+      if [[ "$IS_IN_WORKTREE" != "true" || -z "$LOCAL_ROOT" || "$SHARED_ROOT_REASON" != mainworktree-* ]]; then
+        if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+          _emit_root_unresolved "$_INIT_CLI_VERB" refused
+        fi
+        exit 1
       fi
       ;;
     *)
@@ -4879,13 +4890,11 @@ docker_builder_prune() {
 # report prints on every early return (lock contended, fetch failure). The inner function is called
 # bare on purpose: an `||`/`if` would switch errexit off inside it. So an inner FAILURE aborts the
 # script under `set -e` exactly as it did when the dispatch called it directly — the Docker step and
-# the report are skipped on that path; the explicit `_cm_rc` check below guards non-errexit callers.
+# the report are skipped on that path, and no status read follows the call (it could never run).
 cleanup_merged_run() {
   _SOLEUR_CLEANED_COUNT=0
   space_begin || true
   cleanup_merged_worktrees
-  local _cm_rc=$?
-  (( _cm_rc == 0 )) || return "$_cm_rc"
   docker_builder_prune || headless_or_stderr warn "cleanup-merged: docker builder prune step failed; continuing"
   report_cleanup_space || headless_or_stderr warn "cleanup-merged: space report failed; continuing"
   return 0
@@ -5090,7 +5099,9 @@ cleanup_runaway_processes() {
 # Idempotent: skips if a PR already exists
 # All push/PR failures warn but do not block (returns 0)
 create_draft_pr() {
-  _require_resolved_shared_root draft-pr || return 1
+  if [[ "$SHARED_ROOT_STATE" != "resolved" && "$SHARED_ROOT_REASON" != mainworktree-* ]]; then
+    _require_resolved_shared_root draft-pr || return 1
+  fi
   require_working_tree
 
   local branch

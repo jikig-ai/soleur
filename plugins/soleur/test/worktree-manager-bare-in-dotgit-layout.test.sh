@@ -1540,14 +1540,14 @@ else
 fi
 CASES=$((CASES + 1))
 if (( C34_DASH1_RC != 0 && C34_DASH2_RC != 0 )) \
-   && printf '%s' "$C34_DASH1" | grep -qF "cannot start with '-'" \
-   && printf '%s' "$C34_DASH2" | grep -qF "cannot start with '-'"; then
+   && grep -qF "cannot start with '-'" <<<"$C34_DASH1" \
+   && grep -qF "cannot start with '-'" <<<"$C34_DASH2"; then
   echo "  PASS: T-C7 leading-dash branch/feature names refused with explicit guard message"; PASS=$((PASS + 1))
 else
   echo "  FAIL: T-C7 leading-dash branch names not refused by guard (rc=$C34_DASH1_RC/$C34_DASH2_RC)"; FAIL=$((FAIL + 1))
 fi
 CASES=$((CASES + 1))
-if (( C34_FROM_DASH_RC != 0 )) && printf '%s' "$C34_FROM_DASH" | grep -qF 'Base branch name is invalid'; then
+if (( C34_FROM_DASH_RC != 0 )) && grep -qF 'Base branch name is invalid' <<<"$C34_FROM_DASH"; then
   echo "  PASS: T-C7 leading-dash from_branch (--upload-pack=evil) refused before git fetch"; PASS=$((PASS + 1))
 else
   echo "  FAIL: T-C7 leading-dash from_branch not refused (rc=$C34_FROM_DASH_RC)"; FAIL=$((FAIL + 1))
@@ -1560,7 +1560,7 @@ C34_CRLF_OUT="$(run_cli "$C34_CRLF" --yes create $'bad\nSOLEUR_FAKE=1' main 2>&1
 C34_CRLF_RC=$?
 set -e
 CASES=$((CASES + 1))
-if (( C34_CRLF_RC != 0 )) && printf '%s' "$C34_CRLF_OUT" | grep -qF 'SOLEUR_WORKTREE_CONTAINMENT_REFUSED' \
+if (( C34_CRLF_RC != 0 )) && grep -qF 'SOLEUR_WORKTREE_CONTAINMENT_REFUSED' <<<"$C34_CRLF_OUT" \
    && [[ ! -e "$C34_CRLF/.worktrees" && ! -e "$C34_CRLF/.gitignore" ]]; then
   echo "  PASS: T-C7 CR/LF branch name refused by containment before creating .worktrees or .gitignore"; PASS=$((PASS + 1))
 else
@@ -1664,8 +1664,8 @@ C36_HOSTILE_RC=$?
 set -e
 CASES=$((CASES + 1))
 if (( C36_HOSTILE_RC != 0 )) \
-   && ! printf '%s\n' "$C36_HOSTILE" | grep -qE '^SOLEUR_FORGED=' \
-   && printf '%s\n' "$C36_HOSTILE" | grep -qF 'SOLEUR_WORKTREE_ROOT_UNRESOLVED reason=mainworktree-unpinned verb=bad_SOLEUR_FORGED_1 mode=refused'; then
+   && ! grep -qE '^SOLEUR_FORGED=' <<<"$C36_HOSTILE" \
+   && grep -qF 'SOLEUR_WORKTREE_ROOT_UNRESOLVED reason=mainworktree-unpinned verb=bad_SOLEUR_FORGED_1 mode=refused' <<<"$C36_HOSTILE"; then
   echo "  PASS: T-D2 hostile newline verb sanitized to single-line marker with zero forged lines"; PASS=$((PASS + 1))
 else
   echo "  FAIL: T-D2 hostile newline verb was not sanitized cleanly (rc=$C36_HOSTILE_RC)"
@@ -1685,12 +1685,12 @@ C37_NO_WT_RC=$?
 set -e
 CASES=$((CASES + 1))
 if (( C37_NO_WT_RC == 0 )) \
-   && printf '%s\n' "$C37_NO_WT" | grep -qF "Main repository:" \
-   && printf '%s\n' "$C37_NO_WT" | grep -qF "Branch: main" \
-   && printf '%s\n' "$C37_NO_WT" | grep -qF "Path: $C37" \
-   && printf '%s\n' "$C37_NO_WT" | grep -qF "Current worktree:" \
-   && printf '%s\n' "$C37_NO_WT" | grep -qF "Branch: feat-x" \
-   && printf '%s\n' "$C37_NO_WT" | grep -qF "Path: $TMP/c37-ext-wt"; then
+   && grep -qF "Main repository:" <<<"$C37_NO_WT" \
+   && grep -qF "Branch: main" <<<"$C37_NO_WT" \
+   && grep -qF "Path: $C37" <<<"$C37_NO_WT" \
+   && grep -qF "Current worktree:" <<<"$C37_NO_WT" \
+   && grep -qF "Branch: feat-x" <<<"$C37_NO_WT" \
+   && grep -qF "Path: $TMP/c37-ext-wt" <<<"$C37_NO_WT"; then
   echo "  PASS: T-O1 list prints Main repository + Current worktree even when .worktrees/ does not exist"; PASS=$((PASS + 1))
 else
   echo "  FAIL: T-O1 list without .worktrees/ missing Main or Current block (rc=$C37_NO_WT_RC)"
@@ -1705,11 +1705,11 @@ C37_WITH_WT_RC=$?
 set -e
 CASES=$((CASES + 1))
 if (( C37_WITH_WT_RC == 0 )) \
-   && printf '%s\n' "$C37_WITH_WT" | grep -qF "Branch: main" \
-   && printf '%s\n' "$C37_WITH_WT" | grep -qF "Path: $C37" \
-   && printf '%s\n' "$C37_WITH_WT" | grep -qF "Current worktree:" \
-   && printf '%s\n' "$C37_WITH_WT" | grep -qF "Branch: feat-y" \
-   && printf '%s\n' "$C37_WITH_WT" | grep -qF "(current)"; then
+   && grep -qF "Branch: main" <<<"$C37_WITH_WT" \
+   && grep -qF "Path: $C37" <<<"$C37_WITH_WT" \
+   && grep -qF "Current worktree:" <<<"$C37_WITH_WT" \
+   && grep -qF "Branch: feat-y" <<<"$C37_WITH_WT" \
+   && grep -qF "(current)" <<<"$C37_WITH_WT"; then
   echo "  PASS: T-O1 list with .worktrees/ labels Main, Current, and (current) accurately"; PASS=$((PASS + 1))
 else
   echo "  FAIL: T-O1 list with .worktrees/ mislabeled ownership (rc=$C37_WITH_WT_RC)"
@@ -1725,7 +1725,7 @@ THIS_SUITE="$TEST_SUITE_FILE"
 
 # M1: Deleting Case 23 drives the exact anti-vacuity floor RED (while unmutated baseline passes)
 C38_SELF_ASSERTIONS=7
-C38_ORIG_FLOOR="$(grep -oP '^MIN_ASSERTIONS=\K[0-9]+' "$THIS_SUITE")"
+C38_ORIG_FLOOR="$(grep -oP '^MIN_ASSERTIONS=\K[0-9]+' "$THIS_SUITE" || true)"
 C38_INNER_FLOOR=$((C38_ORIG_FLOOR - C38_SELF_ASSERTIONS))
 C38_ORIG_TEST_DIR="$(dirname -- "$THIS_SUITE")"
 sed '/^# CASE38-START$/,/^# CASE38-END$/d' "$THIS_SUITE" \
