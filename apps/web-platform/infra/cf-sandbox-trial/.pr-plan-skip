@@ -1,0 +1,10 @@
+This root is excluded from the infra-validation `plan` matrix.
+
+`apps/web-platform/infra/cf-sandbox-trial` is the #9859 Arm D (ADR-325) synthetic
+Cloudflare Sandbox trial root. It targets the main Soleur account
+(`66d4f93f7397f196544e9fe84c3557c2`) R2 state endpoint and requires a dedicated
+Workers + Containers scoped token that is absent from the Tier-A `prd_terraform`
+PR-plan credential set.
+
+Offline `validate` (`terraform fmt`, `terraform validate`, `terraform test`, and
+`main.test.sh`) runs on every PR that touches this directory.

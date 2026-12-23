@@ -1,0 +1,50 @@
+{
+  // #9859 Arm D (ADR-325): synthetic Cloudflare Sandbox trial Worker.
+  // CLO/CPO guardrails pinned by main.test.sh and worker/test/trial.test.mjs:
+  // - No public route (workers_dev=false, preview_urls=false, no routes array).
+  // - No production zone, Pages, R2, or Logpush bindings.
+  // - invocation_logs=false so headers/bodies are never logged.
+  "name": "soleur-cf-sandbox-trial",
+  "main": "src/index.mjs",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat", "fetch_redirect_error"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": false
+    }
+  },
+  "containers": [
+    {
+      "class_name": "TrialSandbox",
+      "scheduling_policy": "durable_object",
+      "instance_type": "basic",
+      "max_instances": 2,
+      "images": {
+        "trial": {
+          "dockerfile": "./Dockerfile"
+        }
+      },
+      "ssh": {
+        "enabled": false
+      }
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "TRIAL_SANDBOX",
+        "class_name": "TrialSandbox"
+      }
+    ]
+  },
+  "exports": {
+    "TrialSandbox": {
+      "type": "durable-object",
+      "storage": "sqlite"
+    }
+  }
+}
