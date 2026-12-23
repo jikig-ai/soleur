@@ -459,7 +459,9 @@ assert_fail "RB-6b: apex fallback pointing to old web-1 IPv4 rejected" "does not
 
 echo "=== 7. Terraform HCL constant parity check ==="
 CASES=$((CASES + 1))
-if grep -q 'bastion_private_ip *= *"10.0.1.70"' "$REPO_ROOT/apps/web-platform/infra/bastion.tf" \
+if [[ "$WMFG_PRIMARY_PRIVATE_IP" =~ ^10\.0\.1\.[0-9]{1,3}$ ]] \
+   && [[ "$WMFG_WEB1_DEPLOY_SERVICE" == "https://${WMFG_PRIMARY_PRIVATE_IP}:9443" ]] \
+   && grep -q 'bastion_private_ip *= *"10.0.1.70"' "$REPO_ROOT/apps/web-platform/infra/bastion.tf" \
    && grep -q 'private_ip *= *"10.0.1.11"' "$REPO_ROOT/apps/web-platform/infra/variables.tf" \
    && grep -q 'registry_private_ip *= *"10.0.1.30"' "$REPO_ROOT/apps/web-platform/infra/zot-registry.tf" \
    && grep -q '/etc/soleur/webhook-tls-ca.pem' "$REPO_ROOT/apps/web-platform/infra/tunnel.tf"; then

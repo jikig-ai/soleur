@@ -357,7 +357,7 @@ jobs:
               if [[ "$PHASE" == "MGMT_SSH" ]]; then
                 gate_out="$(web1_mgmt_failover_gate_ssh "${PLAN_DIR}/tfplan.json" "${PLAN_DIR}/live-tunnel-cfg.json")" || gate_rc=$?
               else
-                gate_out="$(web1_mgmt_failover_gate_deploy "${PLAN_DIR}/tfplan.json" "$WMFG_WEB2_PRIVATE_IP" "${PLAN_DIR}/live-tunnel-cfg.json")" || gate_rc=$?
+                gate_out="$(web1_mgmt_failover_gate_deploy "${PLAN_DIR}/tfplan.json" "" "${PLAN_DIR}/live-tunnel-cfg.json")" || gate_rc=$?
               fi
               printf '%s\n' "$gate_out"
               (( gate_rc == 0 )) || exit "$gate_rc"
@@ -371,7 +371,7 @@ jobs:
                 echo "::error::MGMT_FALLBACK manifest missing non-empty command.inputs.target_ipv4. Nothing applied."
                 exit 1
               fi
-              export WMFG_CF_ZONE_ID
+              cf_zone_id="$(web1_mgmt_cf_zone_id)"
               dns_code="$(doppler run --preserve-env -p soleur -c prd_terraform -- \
                 bash -c '
                   case "$-" in *x*) exit 78 ;; esac
@@ -379,9 +379,9 @@ jobs:
                   _bearer_ok() { local LC_ALL=C; case "${1:-}" in ""|*[!A-Za-z0-9._~+/=-]*) return 1 ;; esac; }
                   _bearer_ok "${CF_API_TOKEN:-}" || exit 121
                   curl --disable --noproxy "*" -sS --max-time 20 -o "$1" -w "%{http_code}" --config - \
-                    "https://api.cloudflare.com/client/v4/zones/${WMFG_CF_ZONE_ID}/dns_records?type=A&name=app.soleur.ai" \
+                    "https://api.cloudflare.com/client/v4/zones/${2}/dns_records?type=A&name=app.soleur.ai" \
                     < <(printf "header = \"Authorization: Bearer %s\"\n" "$CF_API_TOKEN")
-                ' _ "${PLAN_DIR}/live-dns-list.json")" || dns_code="000"
+                ' _ "${PLAN_DIR}/live-dns-list.json" "$cf_zone_id")" || dns_code="000"
               if [[ "$dns_code" == "200" ]] && jq -e '.success == true and (.result | type == "array") and (.result | length == 1)' "${PLAN_DIR}/live-dns-list.json" >/dev/null 2>&1; then
                 jq '{success: true, result: .result[0]}' "${PLAN_DIR}/live-dns-list.json" > "${PLAN_DIR}/live-apex-rec.json"
                 chmod 600 "${PLAN_DIR}/live-apex-rec.json"
@@ -453,10 +453,11 @@ jobs:
               "${GITHUB_WORKSPACE}/scripts/lib/tunnel-config-read.sh" \
               "${PLAN_DIR}/post-apply-tunnel-cfg.json"
             chmod 600 "${PLAN_DIR}/post-apply-tunnel-cfg.json"
+            want_ssh="$(web1_mgmt_bastion_ssh_service)"
             want_dep="$(jq -r '[.resource_changes[] | select(.address == "cloudflare_zero_trust_tunnel_cloudflared_config.web") | .change.after.config[0].ingress_rule[]? | select((.hostname // "") == "deploy.soleur.ai")][0].service' "${PLAN_DIR}/tfplan.json")"
-            web1_mgmt_verify_tunnel_readback "${PLAN_DIR}/post-apply-tunnel-cfg.json" "$WMFG_BASTION_SSH_SERVICE" "$want_dep"
+            web1_mgmt_verify_tunnel_readback "${PLAN_DIR}/post-apply-tunnel-cfg.json" "$want_ssh" "$want_dep"
           elif [[ "$PHASE" == "MGMT_FALLBACK" ]]; then
-            export WMFG_CF_ZONE_ID
+            cf_zone_id="$(web1_mgmt_cf_zone_id)"
             post_dns_code="$(doppler run --preserve-env -p soleur -c prd_terraform -- \
               bash -c '
                 case "$-" in *x*) exit 78 ;; esac
@@ -464,9 +465,9 @@ jobs:
                 _bearer_ok() { local LC_ALL=C; case "${1:-}" in ""|*[!A-Za-z0-9._~+/=-]*) return 1 ;; esac; }
                 _bearer_ok "${CF_API_TOKEN:-}" || exit 121
                 curl --disable --noproxy "*" -sS --max-time 20 -o "$1" -w "%{http_code}" --config - \
-                  "https://api.cloudflare.com/client/v4/zones/${WMFG_CF_ZONE_ID}/dns_records?type=A&name=app.soleur.ai" \
+                  "https://api.cloudflare.com/client/v4/zones/${2}/dns_records?type=A&name=app.soleur.ai" \
                   < <(printf "header = \"Authorization: Bearer %s\"\n" "$CF_API_TOKEN")
-              ' _ "${PLAN_DIR}/post-apply-dns-list.json")" || post_dns_code="000"
+              ' _ "${PLAN_DIR}/post-apply-dns-list.json" "$cf_zone_id")" || post_dns_code="000"
             if [[ "$post_dns_code" != "200" ]] || ! jq -e '.success == true and (.result | type == "array") and (.result | length == 1)' "${PLAN_DIR}/post-apply-dns-list.json" >/dev/null 2>&1; then
               echo "::error::web1-mgmt-failover MGMT_FALLBACK post-apply Cloudflare DNS readback failed (http=${post_dns_code})."
               exit 1

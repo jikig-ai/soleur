@@ -26,9 +26,19 @@ fi
 # 10.0.1.20 is soleur-git-data (git-data.tf), NEVER web-2 (10.0.1.11) — CTO ruling 2026-12-23 Item 1.
 WMFG_BASTION_SSH_SERVICE="ssh://10.0.1.70:22"
 # Derive the current primary web-host private IP from apps/web-platform/infra/variables.tf
-# rather than duplicating the literal IP (#12910 web-hosts-generic ratchet).
-WMFG_PRIMARY_PRIVATE_IP="$(sed -nE '/luks_monitor_profile[[:space:]]*=[[:space:]]*"primary"/s/.*private_ip[[:space:]]*=[[:space:]]*"([0-9.]+)".*/\1/p' "${_WMFG_REPO_ROOT}/apps/web-platform/infra/variables.tf" 2>/dev/null | head -n 1)"
-WMFG_WEB1_DEPLOY_SERVICE="https://${WMFG_PRIMARY_PRIVATE_IP}:9443"
+# rather than duplicating the literal IP (#12910 web-hosts-generic ratchet). Skip comments,
+# quit on first match (no SIGPIPE under pipefail), and clear on missing/malformed so gates
+# fail closed rather than matching "https://:9443".
+WMFG_PRIMARY_PRIVATE_IP="$(sed -nE '/^[[:space:]]*#/d; /luks_monitor_profile[[:space:]]*=[[:space:]]*"primary"/{s/.*private_ip[[:space:]]*=[[:space:]]*"([0-9.]+)".*/\1/p;q}' "${_WMFG_REPO_ROOT}/apps/web-platform/infra/variables.tf" 2>/dev/null || true)"
+if [[ "$WMFG_PRIMARY_PRIVATE_IP" =~ ^10\.0\.1\.[0-9]{1,3}$ ]]; then
+  WMFG_WEB1_DEPLOY_SERVICE="https://${WMFG_PRIMARY_PRIVATE_IP}:9443"
+else
+  WMFG_PRIMARY_PRIVATE_IP=""
+  WMFG_WEB1_DEPLOY_SERVICE=""
+fi
+
+web1_mgmt_cf_zone_id() { printf '%s\n' "$WMFG_CF_ZONE_ID"; }
+web1_mgmt_bastion_ssh_service() { printf '%s\n' "$WMFG_BASTION_SSH_SERVICE"; }
 WMFG_WEB2_PRIVATE_IP="10.0.1.11"
 WMFG_WEB2_DEPLOY_SERVICE="https://10.0.1.11:9443"
 WMFG_DEPLOY_CA_POOL="/etc/soleur/webhook-tls-ca.pem"
@@ -244,7 +254,11 @@ web1_mgmt_failover_gate_ssh() {
   _wmfg_check_tunnel_plan_common_rules "$gate" "$plan_json" || return 1
 
   # Cross-route immutability: MGMT_SSH may NEVER repoint deploy. to an unauthorized host (e.g., 10.0.1.20 git-data)
-  # or mutate deploy. away from its prior service.
+  # or mutate deploy. away from its prior service. Fail closed if primary host IP derivation failed.
+  if [[ -z "$WMFG_WEB1_DEPLOY_SERVICE" ]]; then
+    echo "::error::${gate}: ABORT — could not derive primary web-host private_ip from apps/web-platform/infra/variables.tf. NOTHING applied."
+    return 1
+  fi
   dep_svc=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_zero_trust_tunnel_cloudflared_config.web") | .change.after.config[0].ingress_rule[]? | select((.hostname // "") == "deploy.soleur.ai")][0].service // ""' < "$plan_json" 2>/dev/null || echo "")
   if [[ "$dep_svc" != "$WMFG_WEB1_DEPLOY_SERVICE" && "$dep_svc" != "$WMFG_WEB2_DEPLOY_SERVICE" ]]; then
     echo "::error::${gate}: ABORT — deploy. service '${dep_svc}' outside allowed {${WMFG_WEB1_DEPLOY_SERVICE}, ${WMFG_WEB2_DEPLOY_SERVICE}}. NOTHING applied."
