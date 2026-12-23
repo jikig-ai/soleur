@@ -52,3 +52,21 @@ FAIL: follow URL: a query with a quote
 Passed: 383
 Failed: 46
 ```
+
+## Mutation matrix (plan Phase 3)
+
+Run 2026-12-23 on scratch copies of a cut-down suite: the static pins, the stub, the `clean`, `ctl-iii` and `follow-*` scenarios and the Location table. The unmutated control passed 114 of 114. Row 3 (never follow, old 302 arm) is the RED run above. The full suite passes 429 of 429 on the fixed script.
+
+| Row | Mutation | Failed rows |
+|---|---|---|
+| 1 | accept any codeload URL | 6 |
+| 2 | take the last Location when several | 2 |
+| 4 | keep the old token 302 arm beside the follow | 1 |
+| 5 | follow with the token | 11 |
+| 6 | URL back on argv | 1 |
+| 7 | read the rate limit after the follow | 5 |
+| 8 | stub answers 404 at the API again | 13 |
+| 9 | refuse every Location | 23 |
+| 10 | ignore a non-zero curl exit | 2 |
+| 11 | the Location local keeps an inherited export | 3 |
+| 12 | `REPLY` not emptied before the next child | 2 |

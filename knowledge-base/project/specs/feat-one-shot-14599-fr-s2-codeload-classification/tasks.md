@@ -15,15 +15,15 @@ Plan: `knowledge-base/project/plans/2026-12-23-fix-fr-s2-probe-codeload-token-30
 
 ## 2. Fix (plan Phase 2 and Design)
 
-- [ ] 2.1 `anon_get`, replacing the inline anonymous call
-- [ ] 2.2 `fr_s2_follow_url`
-- [ ] 2.3 `http_attempt` hop, old 302 arm deleted, `http_leg` passes the repo and prints `follow=` and `grant=`
-- [ ] 2.4 Header: the redirect sentence and the T5 note
+- [x] 2.1 `anon_get`, replacing the inline anonymous call
+- [x] 2.2 `fr_s2_follow_url`
+- [x] 2.3 `http_attempt` hop, old 302 arm deleted, `http_leg` passes the repo and prints `follow=` and `grant=`
+- [x] 2.4 Header: the redirect sentence and the T5 note
 
 ## 3. Checks (plan Phase 3)
 
 - [ ] 3.1 In one tool call, after a load check: the probe suite, shellcheck, `fixture-relative-assert.test.sh`, `grep-q-pipe-guard.test.sh`, the affected gate
-- [ ] 3.2 Mutation matrix, every row seen RED (at most three suite copies at a time)
+- [x] 3.2 Mutation matrix, every row seen RED (at most three suite copies at a time)
 - [ ] 3.3 CI's required `test` check on the pushed head
 
 ## 4. Ship (plan Phase 4)
