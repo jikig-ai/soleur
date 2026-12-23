@@ -465,6 +465,8 @@ Also: four held and an approved re-ask parked before `submit`; the fifth slot fi
 | Role-read bound | `boundedViewerRole` in `vend-card-emit.ts`: 5 s, member on timeout, `cause: "timeout"` | Uses `boundedByAbort`, because the gate must also stop on abort. `vend-card-emit.ts` imports from `gate-flow.ts`, so the gate cannot import back |
 | Slot reservation | No precedent in `server/approval/`; the pattern is new | An in-process counter; JavaScript runs `reserveSlot` without interruption, so no lock is needed |
 
+<!-- no-test-scenarios: server-only change; the guard cases and the acceptance criteria below are covered by the test suites -->
+
 ## Acceptance Criteria
 
 ### Pre-merge (PR 1)

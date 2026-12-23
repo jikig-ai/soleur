@@ -18,11 +18,17 @@ run_health_dir: .soleur/runs/feat-one-shot-11534-approval-queue-hardening-202612
 - PR 1 (this branch) is code only; PR 2 (per-requester cap migration) is separate and held for the operator typed go.
 - The issue 12657 session-slot race is folded in and closed by PR 1. Issue 11534 stays open.
 - PR 0 (issue 13931) is not started: the operator asked for one PR at a time, and ruling R19 allows PR 1 to hand-edit the battery literals.
-- Flag state is unverified; records show ON for every production workspace on 2026-11-09. U1 and U2 are owed before merge.
+- Flag state: listed read-only on 2026-12-23T12:38Z (row U1 in decision-challenges.md). U1 and U2 are owed before merge.
 
 ### Components Invoked
 
 - soleur:plan, soleur:plan-review, soleur:deepen-plan, soleur:gdpr-gate, CTO, CLO and CPO agents, review seats
+
+## Review Phase
+
+- Panel 16 of 16 on `fab7c41187`; fix round 1 (11 seats), fix round 2 (9), verification pass (1). No P1 or P2 open.
+- QA skipped: the plan has no test scenarios. Compound: one learning.
+- Four P3 nits are left for the follow-up PR and go on the #11534 table: the database code of a failed viewer-role read is not asserted (`gate-deps.test.ts`); the order named in the `overCapField` comment (`permission-callback.ts`); `APPROVAL_CONSUME_REJECTED_DENY` forbids only a changed retry; the word "generous" in `session-slot-reservation.test.ts`.
 
 ## Operator Constraints
 
