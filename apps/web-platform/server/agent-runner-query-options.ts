@@ -36,6 +36,7 @@ import { AGENT_DEFAULT_MODEL } from "./agent-model-defaults";
 import { buildAgentEnv, type AgentCredential } from "./agent-env";
 import { agentSessionTmpDir } from "./agent-session-tmp";
 import { makeSandboxedSpawn, outerWrapEnabled } from "./agent-outer-wrap";
+import { assertShimEnforced } from "./agent-shim-enforcement";
 import { resolveWorkspaceMode, type WorkspaceMode } from "./workspace-mode";
 import { assertTrustedPluginPath, getPluginPath } from "./plugin-path";
 import { mirrorWarnWithDebounce, warnSilentFallback } from "./observability";
@@ -345,6 +346,9 @@ export function buildAgentQueryOptions(
   args: AgentQueryOptionsArgs,
   // biome-ignore lint/suspicious/noExplicitAny: SDK Options has many optional fields not all present in our subset
 ): SDKOptions & Record<string, any> {
+  // First, and on the one path every session shares: none starts in production unless the CLI is made to use the bwrap shim
+  // (agent-shim-enforcement.ts). The callers check earlier too, to save the setup work.
+  assertShimEnforced();
   // #11303 — before any side effect (temp dirs, env): a pre-approval that would skip canUseTool fails the session start.
   assertAllowedToolsPreApprovalSafe(args);
   const subagentOverride = args.subagentStartPayloadOverride;

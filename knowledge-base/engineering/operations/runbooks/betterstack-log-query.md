@@ -357,7 +357,8 @@ Live standing alarms over this source:
   the real Agent SDK, the shim and the production sandbox config failed in the canary image: the #10445 shape the faithful
   canary's replay cannot see. The `reason=` needle is mandatory (the inner canary's `bwrap_*` rows and the standing
   outer-wrap rows share the `verdict=sandbox_broken` prefix) and the `;` terminator keeps `op=sandbox-canary-outer-wrap`
-  out. `smoke_infra_error` does NOT page by email: three in a row are recorded in journald and Sentry as `SDK_BASH_SMOKE_STALE` and
+  out. A reason that starts with `shim_bypassed` means Bash ran without its isolation: go to
+  [Rollback for a bypassed shim](./canary-probe-set.md#rollback-for-a-bypassed-shim) first. `smoke_infra_error` does NOT page by email: three in a row are recorded in journald and Sentry as `SDK_BASH_SMOKE_STALE` and
   flagged on the #10548 tracker by the follow-through (exit 1 at `consecutive_infra_error >= 3`), not emailed; the sweeper does not run
   that script before the directive's `earliest=2026-10-26T00:00:00Z`, so for the first ~7 days a blind probe is visible only in
   journald and Sentry. The deploy is NOT rolled back (report-only until #10548 promotes it) and this build IS promoted to

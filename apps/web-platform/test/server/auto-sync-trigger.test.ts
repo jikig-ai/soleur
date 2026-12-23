@@ -19,9 +19,15 @@ import { describe, test, expect, vi, beforeEach, afterEach } from "vitest";
 // Mocking strategy mirrors account-delete-sentry-mirror.test.ts: mock
 // `@/server/observability` directly and assert on helper input args.
 
-const { mockReportSilentFallback } = vi.hoisted(() => ({
+const { mockReportSilentFallback, mockLogWarn } = vi.hoisted(() => ({
   mockReportSilentFallback: vi.fn(),
+  mockLogWarn: vi.fn(),
 }));
+
+vi.mock("@/server/logger", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/server/logger")>();
+  return { ...actual, default: Object.assign(Object.create(actual.default), { warn: mockLogWarn }) };
+});
 
 // Override only `reportSilentFallback`; keep the rest (notably `hashUserId`,
 // which `userid-pseudonymize` re-imports for the Sentry user-scope hash).
@@ -30,10 +36,15 @@ vi.mock("@/server/observability", async (importOriginal) => ({
   reportSilentFallback: mockReportSilentFallback,
 }));
 
+// Real by default; one row makes the gate throw something it is not written to throw.
+vi.mock("@/server/agent-shim-enforcement", { spy: true });
+
 // The error classes the retry must catch. Import the REAL classes so the
 // `instanceof` discrimination in the helper is exercised, not a stub shape.
 import { RuntimeAuthError } from "@/lib/supabase/tenant";
 import { ByokLeaseError } from "@/server/byok-lease";
+import { assertShimEnforced } from "@/server/agent-shim-enforcement";
+import { hashUserIdValue } from "@/server/userid-pseudonymize";
 import {
   triggerHeadlessSync,
   type TriggerHeadlessSyncSeams,
@@ -326,6 +337,43 @@ describe("triggerHeadlessSync — quiet-window kill-switch (#8211, CTO ruling: r
     expect(outcome).toBe("started");
     expect(inserts).toHaveLength(1);
     expect(startAgentSession).toHaveBeenCalledTimes(1);
+  });
+
+  test("shim not enforced: refused in production without the settings file, with no key read, no INSERT and no session", async () => {
+    const start = vi.fn().mockResolvedValue(undefined);
+    const outside = baseSeams(start);
+    expect(await triggerHeadlessSync(USER_ID, REPO_URL, outside.seams)).toBe("started");
+    vi.stubEnv("NODE_ENV", "production");
+    try {
+      const inside = baseSeams(start);
+      expect(await triggerHeadlessSync(USER_ID, REPO_URL, inside.seams)).toBe("skipped-sessions-paused");
+      expect(inside.inserts).toHaveLength(0);
+      expect(inside.seams.userHasEffectiveByokKey).not.toHaveBeenCalled();
+      expect(start).toHaveBeenCalledTimes(1); // the control above
+      // The only per-user trace of a skipped sync (the setup route ignores the outcome); no raw user id in it.
+      const rows = mockLogWarn.mock.calls.filter(([o]) => (o as { op?: string })?.op === "agent-sessions-paused-gate");
+      expect(rows).toHaveLength(1);
+      expect(rows[0][0]).toMatchObject({ feature: "repo-setup", check: "unreadable", userIdHash: hashUserIdValue(USER_ID) });
+      expect(mockReportSilentFallback.mock.calls.filter(([, o]) => o.feature === "repo-setup")).toEqual([]); // the gate already alerts
+      expect(JSON.stringify(rows[0])).not.toContain(USER_ID);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  test("an unexpected error from the shim gate: reported, failed, no INSERT and no session, never rethrown", async () => {
+    const start = vi.fn().mockResolvedValue(undefined);
+    const { inserts, seams } = baseSeams(start);
+    const boom = new TypeError("boom");
+    vi.mocked(assertShimEnforced).mockImplementationOnce(() => {
+      throw boom;
+    });
+    expect(await triggerHeadlessSync(USER_ID, REPO_URL, seams)).toBe("failed");
+    expect(inserts).toHaveLength(0);
+    expect(start).not.toHaveBeenCalled();
+    expect(mockReportSilentFallback.mock.calls).toEqual([
+      [boom, expect.objectContaining({ feature: "repo-setup", op: "auto-sync-shim-gate" })],
+    ]);
   });
 
   test("keyless user stays distinct from quiet-window: skipped-keyless", async () => {

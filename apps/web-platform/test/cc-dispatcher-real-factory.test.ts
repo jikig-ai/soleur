@@ -768,6 +768,21 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
     expect(callArg.options.model).toBe("claude-sonnet-5-5");
   });
 
+  it("a production session without the enforced bwrap shim is refused before the key is read", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    try {
+      await expect(realSdkQueryFactory(makeArgs())).rejects.toMatchObject({ name: "AgentSessionsPausedError" });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(mockGetUserApiKey).not.toHaveBeenCalled();
+    expect(mockQuery).not.toHaveBeenCalled();
+    // Control: the same call outside production reads the key and starts.
+    await realSdkQueryFactory(makeArgs());
+    expect(mockGetUserApiKey).toHaveBeenCalled();
+    expect(mockQuery).toHaveBeenCalledOnce();
+  });
+
   // -------------------------------------------------------------------------
   // T2: factory options omit / empty mcpServers (V1; V2-13 widens)
   // -------------------------------------------------------------------------

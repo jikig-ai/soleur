@@ -37,6 +37,7 @@ import {
 } from "./notifications";
 import * as Sentry from "@sentry/nextjs";
 import { sanitizeErrorForClient } from "./error-sanitizer";
+import { AgentSessionsPausedError, assertShimEnforced } from "./agent-shim-enforcement";
 import { SDK_STALE_RESUME_SESSION_ID } from "./claude-error-signatures";
 import {
   ERR_ATTACHMENT_NOT_FOUND,
@@ -1113,6 +1114,8 @@ async function startAgentSessionInner(
   }> = [];
 
   try {
+    // Before the key lease and the session setup, so a refused session costs neither. The catch below answers it.
+    assertShimEnforced();
     // PR-B §1.5.3 (#3244): wrap session body in runWithByokLease.
     // The lease zeroizes the plaintext-key buffer in `finally`, even if
     // the inner body throws or the controller aborts. `lease.getApiKey()`
@@ -2978,6 +2981,25 @@ are the requirements to implement.`;
         "session binding gate: refused legacy session (installation not bound)",
       );
       sendToClient(userId, { type: "error", message: INSTALLATION_NOT_BOUND_SESSION_MESSAGE });
+      await releaseSlot(userId, conversationId);
+    } else if (err instanceof AgentSessionsPausedError) {
+      // The gate already sent its own tagged event (op shim-not-enforced); WARN without `err` is not a second one.
+      log.warn(
+        {
+          feature: "agent-runner",
+          op: "agent-sessions-paused-gate",
+          check: err.fault,
+          userIdHash: hashUserId(userId),
+          conversationId,
+          leaderId,
+        },
+        "agent sessions paused: refused session",
+      );
+      // No errorCode yet: a tab opened before this release drops a frame whose code it does not know (lib/types.ts, #14551).
+      sendToClient(userId, { type: "error", message: sanitizeErrorForClient(err) });
+      await updateConversationStatusIfActive(userId, conversationId, "failed").catch((statusErr) => {
+        log.error({ err: statusErr, conversationId }, "Failed to mark conversation as failed");
+      });
       await releaseSlot(userId, conversationId);
     } else if (
       resumeSessionId &&
