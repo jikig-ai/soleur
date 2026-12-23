@@ -234,6 +234,8 @@ tc_build_inuse_map() {
   TC_INUSE_MAP=()
   _TC_MAP_BASES=("$@")
   tc_proc_usable || return 1   # sentinel stays unset → per-candidate fallback
+  # The reads below need /dev/fd. Without it they fail and leave an empty map, which would prove everything dead.
+  { : < <(:); } 2>/dev/null || return 1
   local -a _tc_bases=("$@")
   local target tok
 

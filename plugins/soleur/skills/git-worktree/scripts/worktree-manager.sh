@@ -717,7 +717,8 @@ _path_has_crlf() {
 }
 
 # _read_output ARRAY DELIM cmd args…: run the command and put its output into ARRAY, one element per record
-# (DELIM is $'\n' or '' for NUL). Returns the command's status; ARRAY is filled even then.
+# (DELIM is $'\n' or '' for NUL). Returns the command's status; ARRAY is filled even then. ARRAY must not be
+# named like a local of this function (`__…`), and job control (`set -m`) must be off.
 # Use this and never `< <(…)`: that form opens /dev/fd/N, which a hosted session's sandbox does not have (its
 # /proc is empty), so `create` died there on its first worktree listing. No temporary file on purpose:
 # `cleanup-merged` has to work on a full /tmp.
@@ -730,6 +731,10 @@ _read_output() {
   $__lastpipe
   return "$__rc"
 }
+
+# Can this shell see running processes? Not in a hosted session's sandbox: its /proc is empty, so every
+# session and every owner would look finished, this one too.
+_proc_lists_processes() { compgen -G '/proc/[0-9]*' >/dev/null; }
 
 # Resolve an existing absolute directory to its physical canonical path.
 # Uses a subshell with CDPATH="" and a trailing sentinel to preserve exact bytes
@@ -3713,6 +3718,8 @@ sweep_orphan_scratch_dirs() {
     return 0
   fi
 
+  tc_proc_usable || echo "SOLEUR_TMP_SWEEP note: /proc lists no process, so every directory counts as in use"
+
   local lockdir="${XDG_STATE_HOME:-${HOME:-/nonexistent}/.local/state}/soleur"
   local lock="$lockdir/tmp-guard.lock" sweep_fd=""
   mkdir -p "$lockdir" 2>/dev/null || {
@@ -4922,13 +4929,19 @@ cleanup_claude_tmp() {
     return 0
   fi
 
-  # Without process entries in /proc (a hosted session's sandbox) every session looks finished, this one too.
-  compgen -G '/proc/[0-9]*' >/dev/null || return 0
+  if ! _proc_lists_processes; then
+    echo "SOLEUR_CLAUDE_TMP skipped reason=no-process-list — cannot tell which sessions are running"
+    return 0
+  fi
 
   # Collect session IDs from running Claude processes (--resume <id> or conversation ID)
   local active_sessions=()
   local -a _claude_pids=()
-  _read_output _claude_pids $'\n' pgrep -u "$uid" -x claude 2>/dev/null || true
+  # pgrep: 1 = no match, anything above = it did not run, and then every session would look finished.
+  _read_output _claude_pids $'\n' pgrep -u "$uid" -x claude 2>/dev/null || (( $? == 1 )) || {
+    echo "SOLEUR_CLAUDE_TMP skipped reason=pgrep-failed — cannot tell which sessions are running"
+    return 0
+  }
   for pid in "${_claude_pids[@]}"; do
     # Read /proc/<pid>/cmdline -- args are NUL-separated
     local cmdline
@@ -5042,9 +5055,10 @@ cleanup_stale_sandbox_tmp() {
     fi
   done
 
-  # 2) Non-empty sandbox artifacts older than the stale floor, matched by signature.
+  # 2) Non-empty sandbox artifacts older than the stale floor, matched by signature. Not without a process
+  # list: there the directory may be this very session's.
   local -a _stale_dirs=()
-  _read_output _stale_dirs $'\n' find "$tmp_root" -mindepth 1 -maxdepth 1 -type d -uid "$uid" \
+  _proc_lists_processes && _read_output _stale_dirs $'\n' find "$tmp_root" -mindepth 1 -maxdepth 1 -type d -uid "$uid" \
              -mmin +"$stale_age" -regextype posix-extended \
              -regex "$tmp_root/[A-Za-z0-9_-]{15,}" 2>/dev/null || true
   for d in "${_stale_dirs[@]}"; do

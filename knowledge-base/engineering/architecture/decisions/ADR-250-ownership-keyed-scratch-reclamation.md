@@ -428,7 +428,8 @@ worktree under a temp base, were judged safe to move or remove.
 
 Decision: `tc_proc_usable` (at least one process entry under `TC_PROC`) replaces those checks. Without it the
 classifier builds no in-use map and answers "alive" for every owner, tree and file. The merged-worktree
-cleanup and the sweep of stale empty sandbox directories need no `/proc` and still run there.
+cleanup and the sweep of stale empty sandbox directories need no `/proc` and still run there. The age-only
+sweep of non-empty sandbox directories does not: there the directory may belong to the running session.
 
 ## Alternatives Considered
 

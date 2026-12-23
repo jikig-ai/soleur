@@ -29,11 +29,13 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 echo "=== worktree-manager.sh with an empty /proc ==="
 
 # --- T1: no process substitution in the script's code ------------------------
-psub_lines() { grep -nE '[<>]\(|/dev/(fd|stdin)|/proc/self' "$1" | grep -vE '^[0-9]+:[[:space:]]*#' || true; }
+psub_lines() { grep -nE '[<>]\(|/dev/(fd|std)|/proc/self' "$1" | grep -vE '^[0-9]+:[[:space:]]*#' || true; }
 assert_fixture_dir "$TEST_DIR"
 printf '%s\n' '# prose: < <(x)' 'done < <(ls)' 'cat <(ls)' 'ls > >(cat)' 'cat<(ls)' 'cat /dev/stdin' > "$TEST_DIR/control.sh"
 assert_eq "5" "$(psub_lines "$TEST_DIR/control.sh" | wc -l)" "T1 control: the pattern finds each form and skips comments"
 assert_eq "" "$(psub_lines "$SCRIPT")" "T1: worktree-manager.sh opens no /dev/fd path"
+assert_eq "" "$(grep -nE 'exec \{[a-z_]+\}[^;]*2>/dev/null' "$SCRIPT" || true)" \
+  "T1: no bare exec silences the script's own error output"
 
 # --- T2: with no process entries in /proc the classifier proves nothing dead ---
 CLASSIFIER="$SCRIPT_DIR/../scripts/lib/tmp-classify.sh"
@@ -55,7 +57,7 @@ if ! no_proc test -r "$SCRIPT" 2>/dev/null; then
   echo "  SKIP: T3 to T9 (no private mount namespace here, or this checkout lies under /tmp)"
   SKIPPED=$((SKIPPED + 1))
   # CI turns the namespaces on; without them there this suite would be green and check almost nothing.
-  assert_eq "" "${CI:-}" "T3 to T9 run in CI"
+  assert_eq "" "${CI:-}" "a CI run does not skip T3 to T9"
   print_results
   exit
 fi
@@ -63,6 +65,9 @@ fi
 control_rc=0
 no_proc bash -c 'cat <(echo x)' > "$TEST_DIR/control.out" 2>&1 || control_rc=$?
 assert_eq "1" "$control_rc" "T3 control: process substitution fails with an empty /proc"
+# shellcheck disable=SC2016 # expanded by the inner shell
+NO_DEV_FD='mount -t tmpfs none /dev && source "$1" && if tc_build_inuse_map /var/tmp; then echo built; else echo refused; fi'
+assert_eq "refused" "$(unshare -rm bash -c "$NO_DEV_FD" _ "$CLASSIFIER" 2>&1)" "T3: the classifier builds no map without /dev/fd"
 
 REPO="$TEST_DIR/repo"
 git init -q -b main "$REPO"
@@ -93,25 +98,44 @@ rc=0; run_wm list || rc=$?
 assert_eq "0" "$rc" "T5: list exits 0"
 assert_eq "yes" "$(grep -q 'feat-x' "$TEST_DIR/out" && echo yes)" "T5: list names the worktree"
 
-# A three-day-old run directory of a live process (this one), and a stale empty sandbox directory.
-LIVE="$SWEEP/soleur-run.$$.live"
+# Three days old: a run directory of a live process (this one; the suffix needs eight characters), a sandbox
+# directory with content, and an empty one.
+LIVE="$SWEEP/soleur-run.$$.live0001"
+FILLED="$SWEEP/FiLlEdGhIjKlMnOpQr"
 STALE="$SWEEP/AbCdEfGhIjKlMnOpQr"
-mkdir -p "$LIVE" "$STALE"
+mkdir -p "$LIVE" "$FILLED/ssr" "$STALE"
 echo x > "$LIVE/f"
-touch -d '3 days ago' "$LIVE/f" "$LIVE" "$STALE"
+touch -d '3 days ago' "$LIVE/f" "$LIVE" "$FILLED/ssr" "$FILLED" "$STALE"
 rc=0; run_wm cleanup-merged || rc=$?
 assert_eq "0" "$rc" "T6: cleanup-merged exits 0"
 assert_eq "0" "$(grep -c '/dev/fd' "$TEST_DIR/out" || true)" "T6: cleanup-merged reports no /dev/fd error"
 assert_eq "README.md" "$(ls "$REPO/.worktrees/feat-x")" "T6: cleanup-merged keeps the unmerged worktree"
 assert_eq "x" "$(cat "$LIVE/f" 2>/dev/null || true)" "T7: cleanup-merged keeps a live process's run directory"
+assert_eq "ssr" "$(ls "$FILLED" 2>/dev/null || true)" "T7: cleanup-merged keeps a sandbox directory that may be in use"
 assert_eq "gone" "$([[ -d "$STALE" ]] || echo gone)" "T7: cleanup-merged still removes a stale empty directory"
 
+# T8: task output of session $2 in a private /tmp. "--resume <id>" in this shell's own command line makes it
+# that session's process, and the pgrep stand-in answers with it, or fails.
+SESSION=00000000-0000-4000-8000-000000000000
+mkdir -p "$TEST_DIR/pgrep-ok" "$TEST_DIR/pgrep-broken"
+# shellcheck disable=SC2016 # expanded by the stand-in
+printf '#!/usr/bin/env bash\necho "$SESSION_PID"\n' > "$TEST_DIR/pgrep-ok/pgrep"
+printf '#!/usr/bin/env bash\nexit 3\n' > "$TEST_DIR/pgrep-broken/pgrep"
+chmod +x "$TEST_DIR/pgrep-ok/pgrep" "$TEST_DIR/pgrep-broken/pgrep"
 # shellcheck disable=SC2016 # expanded by the inner shell
-CLEAN_TMP='out=/tmp/claude-0/project/session/tasks/x.output
-  mkdir -p "${out%/*}" && truncate -s 2M "$out" && bash "$1" cleanup-tmp >/dev/null && ls "$out"'
-assert_eq "/tmp/claude-0/project/session/tasks/x.output" \
-  "$(cd "$REPO" && no_proc bash -c "$CLEAN_TMP" _ "$SCRIPT" 2>&1 || true)" \
-  "T8: cleanup-tmp keeps task output when it cannot see which sessions run"
+CLEAN_TMP='out=/tmp/claude-0/project/$2/tasks/x.output; export SESSION_PID=$$
+  mkdir -p "${out%/*}" && truncate -s 2M "$out" && bash "$1" cleanup-tmp >/dev/null || echo "failed $?"
+  if [[ -e "$out" ]]; then echo kept; else echo removed; fi'
+clean_tmp() { # $1 = mounts, $2 = directory put first on PATH, $3 = session that owns the output
+  (cd "$REPO" && PATH="$2:$PATH" unshare -rm bash -c "$1"' && exec "$@"' _ \
+    bash -c "$CLEAN_TMP" _ "$SCRIPT" "$3" --resume "$SESSION" 2>&1) || true
+}
+PRIVATE_TMP='mount -t tmpfs none /tmp'
+OK="$TEST_DIR/pgrep-ok"
+assert_eq "removed" "$(clean_tmp "$PRIVATE_TMP" "$OK" finished)" "T8 control: cleanup-tmp removes a finished session's task output"
+assert_eq "kept" "$(clean_tmp "$PRIVATE_TMP" "$OK" "$SESSION")" "T8: it keeps a running session's"
+assert_eq "kept" "$(clean_tmp "$PRIVATE_TMP" "$TEST_DIR/pgrep-broken" finished)" "T8: it keeps everything when pgrep fails"
+assert_eq "kept" "$(clean_tmp "mount -t tmpfs none /proc && $PRIVATE_TMP" "$OK" finished)" "T8: it keeps everything when /proc is empty"
 
 # A `git worktree list` that dies half way: the records it printed look like the whole registry.
 mkdir -p "$TEST_DIR/bin"
