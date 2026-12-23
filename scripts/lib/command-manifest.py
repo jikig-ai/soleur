@@ -350,6 +350,22 @@ def _parse_iso_utc(val: Any, label: str) -> datetime.datetime:
     return datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
 
 
+def _check_inputs_recursive(val: Any, path: str) -> None:
+    if type(val) is dict:
+        for k, v in val.items():
+            if k.lower() in FORBIDDEN_INPUT_KEYS:
+                raise ManifestError("forbidden_input_key", f"forbidden input key {path}.{k!r}")
+            _check_inputs_recursive(v, f"{path}.{k}")
+    elif type(val) is list:
+        for idx, item in enumerate(val):
+            _check_inputs_recursive(item, f"{path}[{idx}]")
+    elif type(val) is str:
+        if FORBIDDEN_DIRECT_TOKENS_RE.search(val):
+            raise ManifestError("forbidden_direct_argv", f"forbidden direct command token in {path}")
+    elif type(val) is float:
+        raise ManifestError("must_be_safe_int", f"float not permitted in {path}")
+
+
 def validate_manifest(obj: Any) -> dict[str, Any]:
     if type(obj) is not dict:
         raise ManifestError("invalid_type", "manifest must be an object")
@@ -405,26 +421,17 @@ def validate_manifest(obj: Any) -> dict[str, Any]:
 
     if type(cmd["inputs"]) is not dict:
         raise ManifestError("invalid_type", "command.inputs must be an object")
-    for k, v in cmd["inputs"].items():
-        if k.lower() in FORBIDDEN_INPUT_KEYS:
-            raise ManifestError("forbidden_input_key", f"forbidden input key {k!r}")
-        if type(v) is str and FORBIDDEN_DIRECT_TOKENS_RE.search(v):
-            raise ManifestError("forbidden_direct_argv", f"forbidden direct command token in inputs.{k}")
-        if type(v) is float:
-            raise ManifestError("must_be_safe_int", f"float not permitted in command.inputs.{k}")
+    _check_inputs_recursive(cmd["inputs"], "command.inputs")
 
     if type(cmd["targets"]) is not list or not all(type(t) is str and t for t in cmd["targets"]):
         raise ManifestError("invalid_targets", "command.targets must be a list of non-empty strings")
-    if cmd["kind"] == "terraform_saved_plan_apply":
-        if not cmd["targets"]:
-            raise ManifestError("invalid_targets", "terraform_saved_plan_apply requires non-empty targets")
-        _require_regex(
-            cmd["saved_plan_sha256"], HEX64_RE, "invalid_saved_plan_sha256", "command.saved_plan_sha256"
-        )
-    else:
-        _require_nullable_regex(
-            cmd["saved_plan_sha256"], HEX64_RE, "invalid_saved_plan_sha256", "command.saved_plan_sha256"
-        )
+    if cmd["kind"] == "terraform_saved_plan_apply" and not cmd["targets"]:
+        raise ManifestError("invalid_targets", "terraform_saved_plan_apply requires non-empty targets")
+    # saved_plan_sha256 is required as a key (null permitted for in-job fresh-plan dispatches;
+    # non-null 64-hex binds pre-baked saved-plan bytes in grade).
+    _require_nullable_regex(
+        cmd["saved_plan_sha256"], HEX64_RE, "invalid_saved_plan_sha256", "command.saved_plan_sha256"
+    )
 
     if type(cmd["secret_refs"]) is not list:
         raise ManifestError("invalid_secret_ref", "command.secret_refs must be a list")
@@ -670,6 +677,11 @@ def check_semantic_allowlist(manifest: dict[str, Any]) -> None:
             ipaddress.IPv4Address(inputs["target_ipv4"])
         except Exception as exc:
             raise ManifestError("semantic_allowlist", "MGMT_FALLBACK target_ipv4 is not a valid IPv4") from exc
+    else:
+        raise ManifestError(
+            "semantic_allowlist",
+            f"no semantic allowlist registered for phase {phase!r} (fail closed)",
+        )
 
 
 def _read_bytes(path: str) -> bytes:
@@ -700,6 +712,8 @@ def main(argv: list[str]) -> int:
     p_gr.add_argument("file")
     p_gr.add_argument("--expected-sha256", default=None)
     p_gr.add_argument("--phase", default=None)
+    p_gr.add_argument("--commit-sha", default=None)
+    p_gr.add_argument("--workflow-sha256", default=None)
     p_gr.add_argument("--graded-plan-sha256", default=None)
     p_gr.add_argument("--applied-plan-sha256", default=None)
     p_gr.add_argument("--now", default=None)
@@ -761,6 +775,19 @@ def main(argv: list[str]) -> int:
                     f"current time {now_dt.isoformat()} >= valid_until {valid_until.isoformat()}",
                 )
 
+            if args.commit_sha is not None:
+                if not HEX40_RE.match(args.commit_sha) or manifest["command"]["commit_sha"] != args.commit_sha:
+                    raise ManifestError(
+                        "commit_sha_mismatch",
+                        f"manifest commit_sha {manifest['command']['commit_sha']!r} != runtime {args.commit_sha!r}",
+                    )
+            if args.workflow_sha256 is not None:
+                if not HEX64_RE.match(args.workflow_sha256) or manifest["identity"]["workflow_sha256"] != args.workflow_sha256:
+                    raise ManifestError(
+                        "workflow_sha256_mismatch",
+                        f"manifest workflow_sha256 {manifest['identity']['workflow_sha256']!r} != runtime {args.workflow_sha256!r}",
+                    )
+
             if args.graded_plan_sha256 is not None or args.applied_plan_sha256 is not None:
                 if not args.graded_plan_sha256 or not args.applied_plan_sha256:
                     raise ManifestError(
@@ -772,7 +799,7 @@ def main(argv: list[str]) -> int:
                     not HEX64_RE.match(args.graded_plan_sha256)
                     or not HEX64_RE.match(args.applied_plan_sha256)
                     or args.graded_plan_sha256 != args.applied_plan_sha256
-                    or args.graded_plan_sha256 != saved
+                    or (saved is not None and args.graded_plan_sha256 != saved)
                 ):
                     raise ManifestError(
                         "plan_hash_mismatch",

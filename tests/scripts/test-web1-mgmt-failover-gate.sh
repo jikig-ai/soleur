@@ -40,7 +40,7 @@ _wmfg_floor() {
   local rc="${_wmfg_rc:-0}"
   assert_fixture_dir "$TMPD"
   rm -rf -- "$TMPD"
-  MIN_CASES=48
+  MIN_CASES=50
   if [[ "$rc" -eq 0 && $((PASS + FAIL)) -lt "$MIN_CASES" ]]; then
     printf 'test-web1-mgmt-failover-gate: FAIL (only %d assertions ran; floor %d)\n' "$((PASS + FAIL))" "$MIN_CASES" >&2
     exit 1
@@ -220,8 +220,33 @@ assert_fail "DEP-2g: forbidden origin_server_name override rejected" "origin_req
 echo "=== 4. Pre-Q MGMT_FALLBACK saved-plan gate + web-2 eligibility ==="
 make_fallback_plan "$TMPD/fb_ok.json" '["update"]' "$WEB2_IP" true "$WEB1_IP" "$WEB2_IP"
 make_fallback_plan "$TMPD/fb_alt.json" '["update"]' "$WEB2_ALT_IP" true "$WEB1_IP" "$WEB2_ALT_IP"
-assert_ok "FB-1a: proxied cloudflare_record.app -> eligible web-2 IPv4 passes" "PASS route=MGMT_FALLBACK" web1_mgmt_failover_gate_fallback "$TMPD/fb_ok.json" "$TMPD/elig_ok.json"
-assert_ok "FB-1b (must-PASS non-canonical): alternative RFC 5737 web-2 IPv4 passes" "ipv4=${WEB2_ALT_IP}" web1_mgmt_failover_gate_fallback "$TMPD/fb_alt.json" "$TMPD/elig_ok.json"
+assert_ok "FB-1a: proxied cloudflare_record.app -> eligible web-2 IPv4 passes" "PASS route=MGMT_FALLBACK" web1_mgmt_failover_gate_fallback "$TMPD/fb_ok.json" "$TMPD/elig_ok.json" "$WEB2_IP"
+assert_ok "FB-1b (must-PASS non-canonical): alternative RFC 5737 web-2 IPv4 passes" "ipv4=${WEB2_ALT_IP}" web1_mgmt_failover_gate_fallback "$TMPD/fb_alt.json" "$TMPD/elig_ok.json" "$WEB2_ALT_IP"
+
+# Real -target=cloudflare_record.app shape: web-1/web-2 live ONLY in .prior_state, absent from .resource_changes
+jq -nc --arg w1 "$WEB1_IP" --arg w2 "$WEB2_IP" '{
+  prior_state: {
+    values: {
+      root_module: {
+        resources: [
+          {address: "hcloud_server.web[\"web-1\"]", values: {ipv4_address: $w1}},
+          {address: "hcloud_server.web[\"web-2\"]", values: {ipv4_address: $w2}}
+        ]
+      }
+    }
+  },
+  resource_changes: [
+    {
+      address: "cloudflare_record.app",
+      change: {
+        actions: ["update"],
+        after: {zone_id: "951ce525552201ec6c696b24251abed7", name: "app", type: "A", proxied: true, content: $w2}
+      }
+    }
+  ]
+}' > "$TMPD/fb_prior_state.json"
+assert_ok "FB-1c (real -target shape): resolves web-1/web-2 IPv4 from prior_state when absent from resource_changes" "PASS route=MGMT_FALLBACK" web1_mgmt_failover_gate_fallback "$TMPD/fb_prior_state.json" "$TMPD/elig_ok.json" "$WEB2_IP"
+assert_fail "FB-1d: manifest target_ipv4 mismatch against plan content rejected" "manifest target_ipv4" web1_mgmt_failover_gate_fallback "$TMPD/fb_prior_state.json" "$TMPD/elig_ok.json" "$WEB2_ALT_IP"
 
 jq '.workspace_read_correctness_pass = false' "$TMPD/elig_ok.json" > "$TMPD/elig_bad_ws.json"
 assert_fail "FB-2a: workspace_read_correctness_pass=false rejected" "eligibility" web1_mgmt_failover_gate_fallback "$TMPD/fb_ok.json" "$TMPD/elig_bad_ws.json"

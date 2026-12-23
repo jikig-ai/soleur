@@ -284,12 +284,15 @@ web1_mgmt_verify_web2_eligibility() {
   return 0
 }
 
-# web1_mgmt_failover_gate_fallback <plan_json> <eligibility_json>
+# web1_mgmt_failover_gate_fallback <plan_json> <eligibility_json> [expected_ipv4]
 # Grades pre-Q MGMT_FALLBACK saved plan (proxied cloudflare_record.app -> eligible web-2 IPv4).
+# Resolves web-1/web-2 IPv4s from .prior_state.values.root_module.resources[] first (for
+# -target=cloudflare_record.app plans where non-targeted hosts are absent from .resource_changes[]),
+# falling back to .resource_changes[] no-op rows for minimal unit fixtures.
 web1_mgmt_failover_gate_fallback() {
   _wmfg_refuse_xtrace || return $?
   local gate="web1_mgmt_failover_gate_fallback"
-  local plan_json="${1:-}" elig_json="${2:-}"
+  local plan_json="${1:-}" elig_json="${2:-}" expected_ipv4="${3:-}"
 
   web1_mgmt_verify_web2_eligibility "$elig_json" >/dev/null || {
     echo "::error::${gate}: ABORT — pre-Q web-2 eligibility gate failed. NOTHING applied."
@@ -319,10 +322,16 @@ web1_mgmt_failover_gate_fallback() {
   fi
 
   local web1_ip web2_ip rec_name rec_type rec_proxied rec_content rec_zone
-  web1_ip=$(jq -r '[.resource_changes[] | select(.address == "hcloud_server.web[\"web-1\"]" and .change.actions == ["no-op"])][0].change.after.ipv4_address // ""' < "$plan_json" 2>/dev/null || echo "")
-  web2_ip=$(jq -r '[.resource_changes[] | select(.address == "hcloud_server.web[\"web-2\"]" and .change.actions == ["no-op"])][0].change.after.ipv4_address // ""' < "$plan_json" 2>/dev/null || echo "")
+  web1_ip=$(jq -r '
+    ([.prior_state.values.root_module.resources[]? | select(.address == "hcloud_server.web[\"web-1\"]")][0].values.ipv4_address)
+    // ([.resource_changes[] | select(.address == "hcloud_server.web[\"web-1\"]" and .change.actions == ["no-op"])][0].change.after.ipv4_address)
+    // ""' < "$plan_json" 2>/dev/null || echo "")
+  web2_ip=$(jq -r '
+    ([.prior_state.values.root_module.resources[]? | select(.address == "hcloud_server.web[\"web-2\"]")][0].values.ipv4_address)
+    // ([.resource_changes[] | select(.address == "hcloud_server.web[\"web-2\"]" and .change.actions == ["no-op"])][0].change.after.ipv4_address)
+    // ""' < "$plan_json" 2>/dev/null || echo "")
   if ! _wmfg_is_ipv4 "$web1_ip" || ! _wmfg_is_ipv4 "$web2_ip" || [[ "$web1_ip" == "$web2_ip" ]]; then
-    echo "::error::${gate}: ABORT — could not resolve distinct web-1/web-2 IPv4s from no-op plan rows (web1='${web1_ip}' web2='${web2_ip}'). NOTHING applied."
+    echo "::error::${gate}: ABORT — could not resolve distinct web-1/web-2 IPv4s from prior_state or no-op plan rows (web1='${web1_ip}' web2='${web2_ip}'). NOTHING applied."
     return 1
   fi
 
@@ -342,6 +351,10 @@ web1_mgmt_failover_gate_fallback() {
   fi
   if [[ "$rec_content" != "$web2_ip" || "$rec_content" == "$web1_ip" ]]; then
     echo "::error::${gate}: ABORT — cloudflare_record.app content '${rec_content}' does not match web-2 IPv4 '${web2_ip}'. NOTHING applied."
+    return 1
+  fi
+  if [[ -n "$expected_ipv4" && "$rec_content" != "$expected_ipv4" ]]; then
+    echo "::error::${gate}: ABORT — cloudflare_record.app content '${rec_content}' != manifest target_ipv4 '${expected_ipv4}'. NOTHING applied."
     return 1
   fi
 
@@ -376,9 +389,6 @@ web1_mgmt_failover_classify_routes() {
     then
       "INVALID"
     else
-      (["ssh","deploy","fallback"] | map(select(. as $k | $ARGS.positional | length == 0) | .) | . ) as $rk |
-      ([ "ssh", "deploy", "fallback" ] | map(select(. as $r | $r | .)) ) as $_ |
-      ( [ "ssh", "deploy", "fallback" ] | map(select(. as $r | ($r | .) and true)) ) as $__ |
       .routes as $rt | .checks as $ck |
       ([ "ssh", "deploy", "fallback" ] | map(select($rt[.].state == "new" and $rt[.].readback == "pass"))) as $moved |
       ([ "ssh", "deploy", "fallback" ] | map(select($rt[.].state == "old"))) as $unmoved |

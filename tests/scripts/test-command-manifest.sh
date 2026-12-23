@@ -41,7 +41,7 @@ _cm_floor() {
   local rc="${_cm_rc:-0}"
   assert_fixture_dir "$TMPD"
   rm -rf -- "$TMPD"
-  MIN_CASES=51
+  MIN_CASES=57
   if [[ "$rc" -eq 0 && $((PASS + FAIL)) -lt "$MIN_CASES" ]]; then
     printf 'test-command-manifest: FAIL (only %d assertions ran; floor %d)\n' "$((PASS + FAIL))" "$MIN_CASES" >&2
     exit 1
@@ -299,6 +299,37 @@ assert_cm_reject "CM-3j: digest mismatch rejected" "digest_mismatch" \
 assert_cm_reject "CM-3k: post-grade plan-byte substitution (graded != applied) rejected" "plan_hash_mismatch" \
   grade "$TMPD/manifest_deploy.json" --expected-sha256 "$d1" --phase MGMT_DEPLOY \
   --graded-plan-sha256 "$PLAN_SHA" --applied-plan-sha256 "$PLAN_SHA_ALT" --now "$NOW_FRESH"
+
+# Fresh-plan dispatch mode (saved_plan_sha256: null) enforces graded == applied without pre-plan deadlock
+jq '.command.saved_plan_sha256 = null' "$TMPD/manifest_deploy.json" > "$TMPD/m_fresh_plan.json"
+d_fp=$(python3 -I "$CM_PY" digest "$TMPD/m_fresh_plan.json")
+rc=0
+out=$(python3 -I "$CM_PY" grade "$TMPD/m_fresh_plan.json" --expected-sha256 "$d_fp" --phase MGMT_DEPLOY \
+  --commit-sha "$COMMIT_SHA" --workflow-sha256 "$WF_SHA" \
+  --graded-plan-sha256 "$PLAN_SHA_ALT" --applied-plan-sha256 "$PLAN_SHA_ALT" --now "$NOW_FRESH" 2>&1) || rc=$?
+if [[ "$rc" -eq 0 ]]; then pass "CM-3l: fresh-plan dispatch (saved_plan_sha256=null) passes when graded==applied and commit/workflow pins match"; else fail "CM-3l: rc=$rc out='$out'"; fi
+
+assert_cm_reject "CM-3m: fresh-plan dispatch rejects graded != applied" "plan_hash_mismatch" \
+  grade "$TMPD/m_fresh_plan.json" --expected-sha256 "$d_fp" --phase MGMT_DEPLOY \
+  --graded-plan-sha256 "$PLAN_SHA" --applied-plan-sha256 "$PLAN_SHA_ALT" --now "$NOW_FRESH"
+
+assert_cm_reject "CM-3n: runtime commit_sha mismatch rejected" "commit_sha_mismatch" \
+  grade "$TMPD/m_fresh_plan.json" --expected-sha256 "$d_fp" --phase MGMT_DEPLOY \
+  --commit-sha "0000000000000000000000000000000000000000" --now "$NOW_FRESH"
+
+assert_cm_reject "CM-3o: runtime workflow_sha256 mismatch rejected" "workflow_sha256_mismatch" \
+  grade "$TMPD/m_fresh_plan.json" --expected-sha256 "$d_fp" --phase MGMT_DEPLOY \
+  --workflow-sha256 "$PLAN_SHA_ALT" --now "$NOW_FRESH"
+
+# Fail-closed semantic allowlist on non-MGMT phases in CANONICAL_PHASES
+d_r=$(python3 -I "$CM_PY" digest "$TMPD/manifest_r_pre.json")
+assert_cm_reject "CM-3p: unconfigured phase R fails closed in grade semantic allowlist" "semantic_allowlist" \
+  grade "$TMPD/manifest_r_pre.json" --expected-sha256 "$d_r" --phase R --now "$NOW_FRESH"
+
+# Recursive forbidden input check inside nested object
+jq '.command.inputs.nested = {"argv": ["ssh", "root@10.0.1.10"]}' "$TMPD/manifest_deploy.json" > "$TMPD/m_nested_argv.json"
+assert_cm_reject "CM-3q: nested forbidden argv key rejected recursively" "forbidden_input_key" \
+  validate-manifest "$TMPD/m_nested_argv.json"
 
 echo "=== 4. soleur.identity_attestation.v1 read-only schema ==="
 

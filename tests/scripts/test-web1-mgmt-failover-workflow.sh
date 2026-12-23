@@ -122,9 +122,20 @@ for needle, label in (
     ("tf_redact_random_ids", "tf_redact_random_ids redactor"),
     ("doppler run --preserve-env", "doppler run --preserve-env (ADR-241 D6)"),
     ("umask 077", "umask 077 plan protection"),
+    ("--commit-sha", "runtime commit_sha pin"),
+    ("--workflow-sha256", "runtime workflow_sha256 pin"),
+    ("ssh_key_path=", "ephemeral ssh_key_path terraform var"),
+    ("tunnel_config_read", "live tunnel readback for MGMT_SSH #14397 convergence"),
+    ("ALREADY_CONVERGED", "ALREADY_CONVERGED handling for MGMT_SSH"),
 ):
     if needle not in all_act_runs:
         sys.exit(f"actuate missing required {label} ({needle})")
+
+# Both plan and apply steps must bind DOPPLER_TOKEN in env:
+for sid in ("plan", "apply"):
+    st = next((s for s in steps if s.get("id") == sid), None)
+    if st is None or "DOPPLER_TOKEN" not in (st.get("env") or {}):
+        sys.exit(f"actuate step {sid!r} must bind DOPPLER_TOKEN in env:")
 
 # Exactly ONE terraform apply step and exact two-line pre-apply pin (F8 + C2)
 apply_steps = [s for s in steps if re.search(r"\bterraform\s+apply\b", str(s.get("run", "")))]
