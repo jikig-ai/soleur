@@ -1506,7 +1506,9 @@ of the outage.
    again, and leave out repair 1. Step 6 waits until PR 2 is back and the relay has run.
 2. Run `verify`. `tierb_copy=equal` with evidence `confirmed` or `pending` is enough to go on. Any
    other evidence follows its own remedy above first.
-3. Dispatch the plan-only rehearsal, which applies nothing. It must show
+3. First check that no issue titled "Inngest host replace on hold" is open; if one is, stop and escalate to the owner,
+   because the replace can destroy the last working volume key (`inngest-luks-cutover-6894.md`, "Before any host replace
+   after a restore from state"). Then dispatch the plan-only rehearsal, which applies nothing. It must show
    `inngest_flip_read_token=delivered` and a green inherited-done step, and it prints the server id
    the real replace needs: `gh workflow run apply-web-platform-infra.yml -f apply_target=inngest-host-replace -f confirm=REPLACE-INNGEST-HOST -f plan_only=true -f reason="rehearsal: Tier-B delivery of the flip-read token"`.
 4. Dispatch the real replace with the command the rehearsal printed. It carries the server id; without
@@ -1517,7 +1519,8 @@ of the outage.
    `write_token_stale`, a Doppler fault prints that too: dispatch it again before any repair (`inngest-server.md`, dated
    note of 2026-11-13). Then, in this order, because the first limit is the shorter one:
    - Run the replay check in `inngest-server.md`, "Window controls". Only the user can send an approval again, by
-     clicking it again within 23 hours of the first click, so give the owner the list of affected users at once.
+     clicking it again within 23 hours of the first click, so give the owner the list of affected users at once. An
+     older approval is lost: a click after that archives the draft.
    - On the owner's go, redeliver the failed GitHub deliveries of the **customer** App, all event types
      (`origin-tls-strict-flip.md`, "After any 525/526 window"). GitHub does not retry, and allows a redelivery for 3 days
      only; after that the event is lost.

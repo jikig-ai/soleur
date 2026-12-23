@@ -329,9 +329,9 @@ remaining action, done by the owner (the App private key is needed; an agent nev
 1. Update the GitHub App webhook secret with the new value of `GITHUB_APP_WEBHOOK_SECRET`, following
    [github-app-provisioning.md](./github-app-provisioning.md) Step 4 (the command block there reads the private key from the isolated
    project `soleur-github-app`, config `prd`).
-2. Redeliver the failed deliveries from the App's Advanced settings, starting at the timestamp of the first container swap in the run.
-   GitHub does not retry on its own, and lists and redelivers only the deliveries of the past 3 days (GitHub docs, "Redelivering
-   webhooks", read 2026-12-23).
+2. Redeliver nothing. The ops App's route has only acknowledged and dropped events since #14324, so a failed delivery loses nothing.
+   (Corrected 2026-12-23, #12158. The issue text of `scripts/key-rotate.sh` still asks for a redelivery: skip that part. The
+   customer App is different, see its own section below.)
 3. Close the `owner_step_pending` issue. A second `github_webhook_secret` rotate is refused (`owner_step_open`) while that issue is open.
 
 If the redeploy failed instead (`rotated_redeploy_failed`), do NOT update the App secret yet: re-dispatch the rotate first. The one

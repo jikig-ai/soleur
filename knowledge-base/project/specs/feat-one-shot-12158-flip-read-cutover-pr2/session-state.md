@@ -217,3 +217,20 @@ class=cq-assert-anchor-not-bare-token round=3 class-fix=not (covered by the stat
 
 class=recovery-step-makes-it-worse round=4 class-fix=landed (one text per procedure, callers only point) run-time-binding=no, the text is for a person
 class=cq-assert-anchor-not-bare-token round=4 class-fix=landed (the claim is narrowed, not the list extended) run-time-binding=no (C25)
+
+### Escalated round 2 on `fd62ded534..1e58d794fa`, 2026-12-23
+
+13 of 13 seats, no P1, three distinct P2, the rest P3. All fixes are text. This was the last full panel (`fix-round-cap: capped escalations=2 cap=2 source=tally shas=eaabafbe0f,3ed9c57e5e post_cap=0`); the fix gets one verification seat.
+
+| Finding | Defect | Disposition |
+|---|---|---|
+| OBS5-1 (P2); AS5-3, CQ6-2 | the `instrument-fault` row led a `names-read` failure to a rotation of a live token | fixed: do not rotate; the fault is in the check's environment; `names-token` points to the "is empty" case |
+| UI4-1 (P2); DIG-9, CS4-3, AN-21, PAT5-3, AS5-1 | the "on hold" issue was looked for on one replace route only | fixed in the outage order, the state to dispatch matrix, and the two smaller runbooks |
+| PERF-7 (P2); CS4-1, PERF-9 | the `write_token_stale` order depends on a relay script that cannot find the repository from its archived folder, and then allowed a replace | fixed: one order, how to run the script, and no replace while the relay itself fails |
+| SEC5-1, SEC5-2, SEC5-3, CS4-2 | leaked key: "revoke the old slug" could hit the new token; the readable keys were not named | fixed in repair 2, ADR-241 N5 and the `.tf` header |
+| TS6-1, CQ6-1 | the rehearsal was named without `confirm` and `reason` | fixed at the three places |
+| AN-22, UI4-2, PERF-8, SEC5-4, PAT5-1, AS5-4, SE5-1, CQ6-3 | `key-rotation.md` still ordered a redelivery for the ops App | fixed; the issue text in `scripts/key-rotate.sh` goes to the arm-token PR, and the runbook says to skip it |
+| PAT5-2, AS5-2, SE5-2 | ADR-241 "Carrier" cites the old order | dated marker; the same sentence in `inngest-arm-write-token.tf` goes to the arm-token PR |
+| OBS5-2, AN-20, UI4-3 | no text for an unrun step, no query for the replay check, an expired approval | fixed |
+
+class=recovery-step-makes-it-worse round=5 class-fix=landed (the replace is gated on proof that the token is dead, at each route) run-time-binding=no, the text is for a person
