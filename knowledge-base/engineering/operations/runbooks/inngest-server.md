@@ -1967,8 +1967,8 @@ Built and merged but NOT delivered to any host until the owner-gated A1-class `a
 
   | State after a partial failure | Plan shape | Route that passes | Who |
   |---|---|---|---|
-  | Aborted before any destroy (budget step, preflight, gate) | unchanged | Re-dispatch `inngest-host-replace` (with `-f confirm=REPLACE-INNGEST-HOST`) | Owner go |
-  | Attachment or network destroyed, server still present (or the server tainted in state, same plan shape) | server `-/+`, dependents `create` | Re-dispatch `inngest-host-replace` (with `-f confirm=REPLACE-INNGEST-HOST`) | Owner go |
+  | Aborted before any destroy (budget step, preflight, gate) | unchanged | Re-dispatch `inngest-host-replace` (with `-f confirm=REPLACE-INNGEST-HOST -f expected_inngest_server_id=<id the rehearsal printed>`) | Owner go |
+  | Attachment or network destroyed, server still present (or the server tainted in state, same plan shape) | server `-/+`, dependents `create` | Re-dispatch `inngest-host-replace` (with `-f confirm=REPLACE-INNGEST-HOST -f expected_inngest_server_id=<id the rehearsal printed>`) | Owner go |
   | Server destroyed, boot-token delete failed (Doppler error) or the apply interrupted or cancelled after the server destroy | boot token `-/+`, server `create` | Neither dispatch (`inngest-host` aborts `doppler_touched`; `inngest-host-replace` aborts `server_not_replaced`). Run the owner-run token apply, then follow the row below | Owner-run only |
   | Token(s) partly created (boot absent or flip absent), server absent | token `create`, server `create` | Dispatch `inngest-host` | Owner go |
   | Both tokens in state (`no-op`), server absent (stock, cap or Hetzner error) | server `create` | Dispatch `inngest-host` (`inngest-host-replace` refuses with `server_not_replaced`) | Owner go |
@@ -2881,7 +2881,7 @@ measured 2026-11-19 with doppler CLI on `prd_terraform`: both arrive set, exit 0
 
 | Tag | What it means | What to do |
 |---|---|---|
-| `confirm` | The replace was dispatched without the exact token. | Re-dispatch with `-f confirm=REPLACE-INNGEST-HOST`. |
+| `confirm` | The replace was dispatched without the exact token. | Re-dispatch with `-f confirm=REPLACE-INNGEST-HOST`, and `-f expected_inngest_server_id=<id the rehearsal printed>` for a real replace. |
 | `ruleset-id`, `no-match`, `all-disabled`, `last-not-strict`, `trailing-weak` | Cloudflare's live posture fails the predicate (or the read hit the wrong zone or token). | Do not re-dispatch. Read `config-entrypoint` with the pair above, fix the posture through terraform (`apps/web-platform/infra/seo-config-rules.tf`), then dispatch again. |
 | `strict-not-host-wide` | The last strict app rule's expression is not exactly the host-literal shape, so it may not cover every request. | Do not re-dispatch. Compare the rule in `apps/web-platform/infra/seo-config-rules.tf` with the pair's output. If the `.tf` holds exactly `(http.host eq "app.soleur.ai")` (or the `in {...}` form) and the projection still shows `host_literal_only` false, Cloudflare normalised the stored text: open a fix PR to the judge (`hostlit` in `plugins/soleur/scripts/cloudflare-readonly.sh`). Otherwise fix the rule through terraform, then dispatch again. |
 | `wrapper-unverified` (`upstream-error`) | Cloudflare or the network failed the read. | Re-dispatch once. If it repeats, stop and record it. |
@@ -3618,7 +3618,7 @@ setting).
 > reviewed re-introduction (a revert of the retirement PR), see
 > [§ Retired cutover verbs](#retired-cutover-verbs-and-the-re-cutover--second-flushall-path-9927-item-8).
 > **Still live:** `op=execute`, `op=quiesce-web`, `op=rearm`, `op=verify`, `op=rollback` and
-> `op=resume` (the last two still consume the arm token, which is therefore not revoked).
+> `op=resume`. The last two no longer read the arm token (corrected 2026-12-23, #12158; same section).
 
 > **This is the ADR-100 dedicated-host extraction cutover** (move Inngest off the
 > co-located web host onto the singleton `hcloud_server.inngest` at `10.0.1.40`),
@@ -4085,6 +4085,9 @@ ADR-100, amendment 2026-09-14.
    > so revoking it now would break the inherited-`done` recovery and the web
    > scheduler re-enable (a `-replace` rotation propagates a new key to the repo secret in the same apply, but orphans the old key until it is revoked by slug). The revoke stays an owner-reserved act, blocked on a replacement
    > write-credential design for those two verbs. The recipe below is the historical one.
+   > **Superseded 2026-12-23 (#12158), as to what those two verbs consume:** since #9927 step D2-2 both write with
+   > `DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE`, so that design exists and a revoke no longer breaks them. The revoke is
+   > still owner-reserved (#12229).
 
    Once `op=verify` confirms exactly-once on the dedicated host, `DOPPLER_TOKEN_INNGEST_ARM` is a
    **standing read+write handle to the now-armed prod `INNGEST_POSTGRES_URI`** on

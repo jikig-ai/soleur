@@ -1498,7 +1498,9 @@ of the outage.
    `d1_list_at_limit` and the outage cannot wait, the fallback is the revert of PR 2 (Revert rule below),
    which makes the token readable from any pushed branch again. Do steps 1 and 2 of that rule only. Then skip `verify`
    (step 2 of this order), and in step 3 expect only the green inherited-done step, not `delivered`. If that rehearsal
-   fails with `names list exit <N>`, the token is dead: do repair 2 in `inngest-server.md` with a second
+   fails, use the case list in `inngest-server.md`: a timeout (`names list exit 124`) or a Doppler incident says nothing
+   about the token, so do not rotate. Only if it fails with another `names list exit <N>` twice while Doppler is healthy
+   is the token dead: then do repair 2 there with a second
    `-target=github_actions_secret.doppler_token_inngest_flip_read`, because Terraform carries the key to that secret
    again, and leave out repair 1. Step 6 waits until PR 2 is back and the relay has run.
 2. Run `verify`. `tierb_copy=equal` with evidence `confirmed` or `pending` is enough to go on. Any
@@ -1511,7 +1513,7 @@ of the outage.
 5. If `INNGEST_CUTOVER_FLIP` was `done`, the new host does not start the scheduler. Dispatch
    `gh workflow run cutover-inngest.yml --repo jikig-ai/soleur --ref main -f op=resume`, get the `inngest-cutover` environment
    approval, and confirm that the scheduler runs. The outage is not over before this step. Then, on the owner's go,
-   redeliver the failed GitHub deliveries of the **customer** App (recipe in `origin-tls-strict-flip.md`). GitHub does not
+   redeliver the failed GitHub deliveries of the **customer** App (its Advanced settings; see `origin-tls-strict-flip.md`). GitHub does not
    retry, and allows a redelivery for 3 days only; after that the push is lost. The ops App's list proves nothing here,
    because its route drops events and answers 200. Then run the replay check in `inngest-server.md`, "Window controls":
    an approval can be sent again for 23 hours only. Do not re-fire missed cron ticks by hand; each fires once on resume.

@@ -176,3 +176,18 @@ class=cq-assert-anchor-not-bare-token round=1 class-fix=landed run-time-binding=
 
 class=restore-from-state-then-replace round=2 class-fix=landed run-time-binding=no, the text is a stop for a person; nothing reads the value
 class=cq-assert-anchor-not-bare-token round=2 class-fix=landed run-time-binding=n/a (the block reader is a source scan)
+
+### Verification pass on `27e1fb4b6c`, and the fixes after it, 2026-12-23
+
+One seat, no P1, 2 P2, 3 P3. Fixing them after the verification pass makes this a third round, so it goes to the full class panel.
+
+| Finding | Defect | Disposition |
+|---|---|---|
+| V-1 (P2) | the redelivery recipe cannot read the customer App's key, and leaves it in `/tmp` | fixed: the recipe is cut; the text sends the reader to the customer App's Advanced settings, as `key-rotation.md` does, and says why Option B must not be reused |
+| V-2 (P2) | the outage order called every `names list exit <N>` a dead token | fixed: it defers to the case list in `inngest-server.md`; a timeout or a Doppler incident means do not rotate |
+| V-3 (P3) | two more sentences said rollback and resume consume the arm token | fixed at both, checked against `scripts/cutover-inngest.sh` |
+| V-4 (P3) | replace instructions without the server id | fixed at the four places named, and at two siblings in `zot-registry-revert.md` and `vector-redeliver.md` |
+| V-5 (P3) | a one-line resource with a quoted `#` or `//` inside `${...}` | listed as a residual in the suite header, no new shape (C25) |
+
+class=recovery-step-makes-it-worse round=3 class-fix=landed (V-1 cut to facts, V-2 points to the one case list) run-time-binding=no, the text is for a person
+class=cq-assert-anchor-not-bare-token round=3 class-fix=not (covered by the stated residual) run-time-binding=no (C25)

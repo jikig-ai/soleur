@@ -423,7 +423,7 @@ json conflicts by regenerating.
 While the scheduler is down, an action the user approves is not carried out (`503 enqueue_unavailable`): the user must approve it again, and
 an approval older than 23 hours is abandoned. Armed reminders, queued runs and pending erasure requests wait. A new reminder can fail and
 must be set again. Inbound email and failed-payment events are retried by their provider for a limited, unmeasured time. **A repository
-push is lost unless its delivery to the customer GitHub App is redelivered within 3 days** (step 5 of the outage order; recipe in
+push is lost unless its delivery to the customer GitHub App is redelivered within 3 days** (step 5 of the outage order; limits in
 `origin-tls-strict-flip.md`). On resume each
 missed cron tick fires once. A step that was in flight may run twice: an accepted, unmeasured residual of any host replace. Each repair step
 needs an owner go, so the owner's response time adds to the outage. A host that is gone from Hetzner is rebuilt by
