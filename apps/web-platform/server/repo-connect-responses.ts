@@ -1,7 +1,7 @@
 // Shared responses and the shared binding decision for the repo-connect routes
-// (POST /api/repo/setup, /api/repo/create, /api/repo/install and
-// /api/repo/detect-installation) — authorization hardening on the repo-setup
-// path.
+// (POST /api/repo/setup, /api/repo/create, /api/repo/install,
+// /api/repo/detect-installation, and /api/repo/eligibility) — authorization
+// hardening on the repo-setup path.
 //
 // Every refusal of these routes is built here so the bodies stay identical
 // across refusal reasons (no-write and not-visible share one body), and every
@@ -43,6 +43,13 @@ import {
 
 /** One deadline shared by every GitHub check of a single request (R3). */
 export const REPO_ACCESS_CHECK_DEADLINE_MS = 20_000;
+/**
+ * Tighter deadline for the interactive pre-redirect eligibility check.
+ * Paired with `CLIENT_ELIGIBILITY_TIMEOUT_MS` (6_000 ms) in
+ * `app/(auth)/connect-repo/page.tsx` so the server finishes before the client
+ * fails open.
+ */
+export const PRE_REDIRECT_ELIGIBILITY_DEADLINE_MS = 5_000;
 /** `Retry-After` (seconds) on every inconclusive 503. */
 export const REPO_ACCESS_RETRY_AFTER_SECONDS = "30";
 
@@ -85,12 +92,19 @@ export function installationNotBoundRefusal(): NextResponse {
 }
 
 /** The route a repo-connect response or report belongs to. */
-export type RepoConnectRoute = "connect" | "create" | "install" | "detect";
+export type RepoConnectRoute =
+  | "connect"
+  | "create"
+  | "install"
+  | "detect"
+  | "eligibility";
 
 // Literal Sentry feature/op per route. `caller-write-indeterminate` is the op
 // for every binding check; `caller-create-indeterminate` for Start Fresh.
+export type IndeterminateReportRoute = Exclude<RepoConnectRoute, "eligibility">;
+
 const INDETERMINATE_REPORT: Record<
-  RepoConnectRoute,
+  IndeterminateReportRoute,
   { feature: string; op: string }
 > = {
   connect: { feature: "repo-setup", op: "caller-write-indeterminate" },
@@ -132,7 +146,7 @@ export function logRepoConnectRefusal(args: {
  * first argument keeps the feature/op/stage tags on the Sentry event).
  */
 export function reportRepoAccessIndeterminate(
-  route: RepoConnectRoute,
+  route: IndeterminateReportRoute,
   stage: string,
 ): void {
   const { feature, op } = INDETERMINATE_REPORT[route];

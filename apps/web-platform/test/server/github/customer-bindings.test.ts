@@ -14,6 +14,7 @@ import {
   _resetCustomerBindingStateForTesting,
   assertCustomerInstallationBound,
   filterBoundInstallationIds,
+  getAllowedCustomerAccountSnapshot,
   isAllowedCustomerInstallationAccount,
   isCustomerInstallationBound,
   parseGateABindings,
@@ -742,6 +743,48 @@ describe("Gate-A runtime integration with mocked committed records (T1–T3, Gua
     "AC1: rejects invalid committed gate-a-binding-records.json (%s)",
     async (_label, badRecords, expectedMessage) => {
       await expect(loadWithRecords(badRecords)).rejects.toThrow(expectedMessage);
+    },
+  );
+
+  it("getAllowedCustomerAccountSnapshot returns dogfood baseline when Gate-A records are empty", () => {
+    const snapshot = getAllowedCustomerAccountSnapshot();
+    expect([...snapshot.accountIds]).toEqual([...DOGFOOD_ACCOUNT_IDS]);
+    expect(snapshot.configDegraded).toBe(false);
+    expect(mockReportSilentFallback).not.toHaveBeenCalled();
+  });
+
+  it("getAllowedCustomerAccountSnapshot merges valid Gate-A records and ignores uncommitted_doppler_keys as non-degrading", async () => {
+    process.env.CUSTOMER_GITHUB_APP_BINDINGS = JSON.stringify({
+      "DPA-2026-001": { account_id: 770001 },
+      "DPA-2026-999": { account_id: 770999 },
+    });
+    const mod = await loadWithRecords(["DPA-2026-001"]);
+    const snapshot = mod.getAllowedCustomerAccountSnapshot();
+    expect([...snapshot.accountIds].sort((a, b) => a - b)).toEqual(
+      [770001, ...DOGFOOD_ACCOUNT_IDS].sort((a, b) => a - b),
+    );
+    expect(snapshot.configDegraded).toBe(false);
+  });
+
+  it.each([
+    ["malformed JSON", "{bad-json"],
+    ["missing env", undefined],
+    [
+      "dogfood collision",
+      JSON.stringify({ "DPA-2026-001": { account_id: DOGFOOD_ACCOUNT_IDS[0] } }),
+    ],
+  ])(
+    "getAllowedCustomerAccountSnapshot flags configDegraded on %s while preserving dogfood",
+    async (_label, rawEnv) => {
+      if (rawEnv === undefined) {
+        delete process.env.CUSTOMER_GITHUB_APP_BINDINGS;
+      } else {
+        process.env.CUSTOMER_GITHUB_APP_BINDINGS = rawEnv;
+      }
+      const mod = await loadWithRecords(["DPA-2026-001"]);
+      const snap = mod.getAllowedCustomerAccountSnapshot();
+      expect([...snap.accountIds]).toEqual([...DOGFOOD_ACCOUNT_IDS]);
+      expect(snap.configDegraded).toBe(true);
     },
   );
 });
