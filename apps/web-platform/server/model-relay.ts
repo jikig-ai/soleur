@@ -137,10 +137,12 @@ export function startModelRelay(opts: { upstream?: string } = {}): Promise<void>
 
 /** Boot call. Never rejects. The server does not wait for it to accept requests: until the relay listens, and if it cannot,
  *  production sessions are refused. */
-export function startModelRelayAtBoot(): Promise<void> {
-  return startModelRelay().catch((err) =>
-    reportSilentFallback(null, { ...RELAY_DOWN, extra: { phase: "boot", err: String(err) } }),
-  );
+export async function startModelRelayAtBoot(): Promise<void> {
+  try {
+    await startModelRelay();
+  } catch (err) {
+    reportSilentFallback(null, { ...RELAY_DOWN, extra: { phase: "boot", err: String(err) } });
+  }
 }
 
 export async function stopModelRelay(): Promise<void> {

@@ -387,6 +387,20 @@ describe("applyModelRelay", () => {
     );
   });
 
+  it("reports a start that throws before it listens, and does not throw either", async () => {
+    const create = vi.spyOn(NetServer.prototype, "on").mockImplementation(() => {
+      throw new Error("no listener");
+    });
+    let started: Promise<void> | undefined;
+    try {
+      started = startModelRelayAtBoot();
+    } finally {
+      create.mockRestore();
+    }
+    await started;
+    expect(obs.reportSilentFallback).toHaveBeenCalledWith(null, expect.objectContaining({ extra: { phase: "boot", err: "Error: no listener" } }));
+  });
+
   it("is started once by the server's boot block, and the outer-wrap probe waits for it", () => {
     const src = stripComments(readFileSync(path.join(__dirname, "../server/index.ts"), "utf8"), "server/index.ts");
     expect(src.match(/^ {2}const relayStarted = startModelRelayAtBoot\(\);$/gm)).toHaveLength(1);
