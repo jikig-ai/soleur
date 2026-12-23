@@ -12,6 +12,7 @@ const {
   mockReportSilentFallback,
   mockAssertCustomerInstallationBound,
   mockAssertOpsInstallationAllowed,
+  mockResolveGithubLoginForUser,
 } = vi.hoisted(() => ({
   mockFindInstallationForLoginDetailed: vi.fn(),
   mockFindRepoInstallation: vi.fn(),
@@ -22,6 +23,7 @@ const {
   mockReportSilentFallback: vi.fn(),
   mockAssertCustomerInstallationBound: vi.fn(),
   mockAssertOpsInstallationAllowed: vi.fn(),
+  mockResolveGithubLoginForUser: vi.fn(),
 }));
 
 vi.mock("@/server/github-app", () => ({
@@ -64,9 +66,15 @@ vi.mock("@/server/github/customer-bindings", () => ({
 vi.mock("@/server/github/ops-bindings", () => ({
   assertOpsInstallationAllowed: mockAssertOpsInstallationAllowed,
 }));
+vi.mock("@/server/github-login", () => ({
+  resolveGithubLoginForUser: mockResolveGithubLoginForUser,
+}));
 
 
 import {
+  BINDING_AUTHORITY_DEADLINE_MS,
+  checkBindingAuthority,
+  resolveMembershipInstallationIdsDetailed,
   resolveReachableInstallationIds,
   resolveReachableInstallationIdsDetailed,
   resolveOwningInstallationForRepoDetailed,
@@ -134,6 +142,9 @@ beforeEach(() => {
   vi.clearAllMocks();
   mockAssertCustomerInstallationBound.mockReset();
   mockAssertOpsInstallationAllowed.mockReset();
+  mockCheckRepoAccess.mockReset();
+  mockResolveGithubLoginForUser.mockReset();
+  mockResolveGithubLoginForUser.mockResolvedValue({ ok: true, login: "synthetic-user" });
   mockFindInstallationForLoginDetailed.mockResolvedValue({ installationId: null, degraded: false });
   mockGenerateInstallationToken.mockResolvedValue("ghs_<<synthetic>>");
 });
@@ -536,5 +547,240 @@ describe("resolveOwningInstallationForRepoDetailed", () => {
     mockCheckCallerRepoWriteAccess.mockResolvedValue("write");
     await resolveOwningInstallationForRepoDetailed("customer", { ...base, reachable: reachable({ ids: [926] }) });
     expect(mockCheckRepoAccess).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Membership-only helper & checkBindingAuthority (#14374)
+// ---------------------------------------------------------------------------
+
+describe("resolveMembershipInstallationIdsDetailed", () => {
+  test("customer reads workspace_members scoped by user_id and never calls findInstallationForLoginDetailed", async () => {
+    const eqSpy = vi.fn();
+    const set = await resolveMembershipInstallationIdsDetailed(
+      "customer",
+      makeService({
+        memberships: [
+          { workspaces: { github_installation_id: 940 } },
+          { workspaces: [{ github_installation_id: 941 }, { github_installation_id: 940 }] },
+        ],
+        eqSpy,
+      }),
+      USER_ID,
+    );
+    expect(eqSpy).toHaveBeenCalledWith("user_id", USER_ID);
+    expect([...set.membershipIds].sort()).toEqual([940, 941]);
+    expect(set.membershipDegraded).toBe(false);
+    expect(mockFindInstallationForLoginDetailed).not.toHaveBeenCalled();
+  });
+
+  test("ops returns empty clean membership set with zero DB queries", async () => {
+    const eqSpy = vi.fn();
+    const set = await resolveMembershipInstallationIdsDetailed(
+      "ops",
+      makeService({ memberships: [{ workspaces: { github_installation_id: 942 } }], eqSpy }),
+      USER_ID,
+    );
+    expect(set).toEqual({ membershipIds: [], membershipDegraded: false });
+    expect(eqSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("checkBindingAuthority", () => {
+  test("exports the shared 20s deadline constant", () => {
+    expect(BINDING_AUTHORITY_DEADLINE_MS).toBe(20_000);
+  });
+
+  test("returns owned using membership-only lookup (never calls findInstallationForLoginDetailed) and lowercases owner/repo", async () => {
+    const eqSpy = vi.fn();
+    mockFindRepoInstallation.mockResolvedValue(
+      found(950, { login: "Synthetic-Org", type: "Organization" }),
+    );
+    mockCheckCallerRepoWriteAccess.mockResolvedValue("write");
+
+    const r = await checkBindingAuthority("customer", {
+      service: makeService({
+        memberships: [{ workspaces: { github_installation_id: 950 } }],
+        eqSpy,
+      }),
+      userId: USER_ID,
+      owner: "Synthetic-Org",
+      repo: "Synthetic-Repo",
+      feature: "repo-setup",
+    });
+
+    expect(r).toEqual({ outcome: "owned", installId: 950 });
+    expect(eqSpy).toHaveBeenCalledWith("user_id", USER_ID);
+    expect(mockFindInstallationForLoginDetailed).not.toHaveBeenCalled();
+    expect(mockFindRepoInstallation).toHaveBeenCalledWith(
+      "customer",
+      expect.objectContaining({ owner: "synthetic-org", repo: "synthetic-repo" }),
+    );
+    expect(mockCheckCallerRepoWriteAccess).toHaveBeenCalledWith(
+      "customer",
+      expect.objectContaining({
+        installationId: 950,
+        owner: "synthetic-org",
+        repo: "synthetic-repo",
+        login: "synthetic-user",
+      }),
+    );
+  });
+
+  test("returns identity-unavailable when resolveGithubLoginForUser returns ok:false with zero membership or GitHub calls", async () => {
+    const eqSpy = vi.fn();
+    mockResolveGithubLoginForUser.mockResolvedValue({ ok: false });
+
+    const r = await checkBindingAuthority("customer", {
+      service: makeService({ memberships: [], eqSpy }),
+      userId: USER_ID,
+      owner: "synthetic-org",
+      repo: "synthetic-repo",
+      feature: "repo-setup",
+    });
+
+    expect(r).toEqual({ outcome: "identity-unavailable" });
+    expect(eqSpy).not.toHaveBeenCalled();
+    expect(mockFindRepoInstallation).not.toHaveBeenCalled();
+  });
+
+  test("returns identity-required when resolveGithubLoginForUser returns login:null with zero membership or GitHub calls", async () => {
+    const eqSpy = vi.fn();
+    mockResolveGithubLoginForUser.mockResolvedValue({ ok: true, login: null });
+
+    const r = await checkBindingAuthority("customer", {
+      service: makeService({ memberships: [], eqSpy }),
+      userId: USER_ID,
+      owner: "synthetic-org",
+      repo: "synthetic-repo",
+      feature: "repo-setup",
+    });
+
+    expect(r).toEqual({ outcome: "identity-required" });
+    expect(eqSpy).not.toHaveBeenCalled();
+    expect(mockFindRepoInstallation).not.toHaveBeenCalled();
+  });
+
+  test("reuses pre-resolved identity without calling resolveGithubLoginForUser again", async () => {
+    mockFindRepoInstallation.mockResolvedValue(
+      found(951, { login: "pre-resolved-user", type: "User" }),
+    );
+    mockCheckCallerRepoWriteAccess.mockResolvedValue("write");
+
+    const r = await checkBindingAuthority("customer", {
+      service: makeService({ memberships: [] }),
+      userId: USER_ID,
+      owner: "pre-resolved-user",
+      repo: "app",
+      feature: "repo-install",
+      identity: { ok: true, login: "pre-resolved-user" },
+    });
+
+    expect(r).toEqual({ outcome: "owned", installId: 951 });
+    expect(mockResolveGithubLoginForUser).not.toHaveBeenCalled();
+  });
+
+  test("preserves indeterminate/covered-probe inside checkBindingAuthority", async () => {
+    mockFindRepoInstallation.mockResolvedValue(
+      found(952, { login: "synthetic-org", type: "Organization" }),
+    );
+    mockProbeOrgMembership.mockResolvedValue("indeterminate");
+
+    const r = await checkBindingAuthority("customer", {
+      service: makeService({ memberships: [] }),
+      userId: USER_ID,
+      owner: "synthetic-org",
+      repo: "synthetic-repo",
+      feature: "repo-setup",
+    });
+
+    expect(r).toEqual({ outcome: "indeterminate", stage: "covered-probe" });
+    expect(isCoveredProbeFault(r)).toBe(true);
+  });
+
+  test("returns indeterminate/deadline before membership or GitHub calls when caller signal is already aborted", async () => {
+    const ac = new AbortController();
+    ac.abort();
+    const eqSpy = vi.fn();
+
+    const r = await checkBindingAuthority("customer", {
+      service: makeService({ memberships: [], eqSpy }),
+      userId: USER_ID,
+      owner: "synthetic-org",
+      repo: "synthetic-repo",
+      feature: "repo-install",
+      signal: ac.signal,
+    });
+
+    expect(r).toEqual({ outcome: "indeterminate", stage: "deadline" });
+    expect(eqSpy).not.toHaveBeenCalled();
+    expect(mockFindRepoInstallation).not.toHaveBeenCalled();
+  });
+
+  test("threads caller-provided signal to GitHub helpers", async () => {
+    const ac = new AbortController();
+    mockFindRepoInstallation.mockResolvedValue(
+      found(953, { login: "synthetic-org", type: "Organization" }),
+    );
+    mockProbeOrgMembership.mockResolvedValue("member");
+    mockCheckCallerRepoWriteAccess.mockResolvedValue("write");
+
+    const r = await checkBindingAuthority("customer", {
+      service: makeService({ memberships: [] }),
+      userId: USER_ID,
+      owner: "synthetic-org",
+      repo: "synthetic-repo",
+      feature: "repo-install",
+      signal: ac.signal,
+    });
+
+    expect(r).toEqual({ outcome: "owned", installId: 953 });
+    expect(mockFindRepoInstallation.mock.calls[0][1].signal).toBe(ac.signal);
+    expect(mockGenerateInstallationToken).toHaveBeenCalledWith("customer", 953, { signal: ac.signal });
+    expect(mockProbeOrgMembership.mock.calls[0][3]).toBe(ac.signal);
+    expect(mockCheckCallerRepoWriteAccess.mock.calls[0][1].signal).toBe(ac.signal);
+  });
+
+  test("surfaces installation-not-bound, no-write, and not-visible outcomes cleanly", async () => {
+    mockFindRepoInstallation.mockResolvedValueOnce(
+      found(954, { login: "synthetic-org", type: "Organization" }),
+    );
+    mockAssertCustomerInstallationBound.mockRejectedValueOnce(
+      new InstallationNotBoundError(954),
+    );
+    await expect(
+      checkBindingAuthority("customer", {
+        service: makeService({ memberships: [] }),
+        userId: USER_ID,
+        owner: "synthetic-org",
+        repo: "synthetic-repo",
+        feature: "repo-setup",
+      }),
+    ).resolves.toEqual({ outcome: "installation-not-bound" });
+
+    mockFindRepoInstallation.mockResolvedValueOnce(
+      found(955, { login: "synthetic-user", type: "User" }),
+    );
+    mockCheckCallerRepoWriteAccess.mockResolvedValueOnce("no-write");
+    await expect(
+      checkBindingAuthority("customer", {
+        service: makeService({ memberships: [] }),
+        userId: USER_ID,
+        owner: "synthetic-user",
+        repo: "synthetic-repo",
+        feature: "repo-setup",
+      }),
+    ).resolves.toEqual({ outcome: "no-write" });
+
+    mockFindRepoInstallation.mockResolvedValueOnce({ status: "not-found" });
+    await expect(
+      checkBindingAuthority("customer", {
+        service: makeService({ memberships: [] }),
+        userId: USER_ID,
+        owner: "synthetic-user",
+        repo: "missing",
+        feature: "repo-setup",
+      }),
+    ).resolves.toEqual({ outcome: "not-visible" });
   });
 });
