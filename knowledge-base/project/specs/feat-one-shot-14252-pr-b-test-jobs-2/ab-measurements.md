@@ -1,0 +1,51 @@
+# A/B measurements: `test-scripts` at one vs two suites at a time (#14252 PR-B)
+
+Status: series not started. Rules: the "A/B Protocol" section of `knowledge-base/project/plans/2026-12-23-ci-flip-test-jobs-2-after-ab-plan.md`. Gate arithmetic: `ab_gates.py` in this directory. Both are frozen with the PR head at the green smoke.
+
+- **W=2 arm:** the frozen head of `feat-one-shot-14252-pr-b-test-jobs-2`.
+- **W=1 arm:** `ab-14252-w1`, the same head minus the `SOLEUR_TEST_JOBS` line.
+- **Frozen SHA:** not set yet.
+
+## Evaluator check on the December runs
+
+`ab_gates.py ratio <5 run ids>`, 2026-12-23:
+
+| Arm | Runs | Mean ratio | Plan's figure |
+|---|---|---|---|
+| W=1 | 49544933342, 49558765557, 49628716616, 49649618408, 49670146679 | 1.385 | 1.385 |
+| W=2 | 49594650291, 49616454033, 49635823743, 49658876194, 49676436587 | 1.397 | 1.397 |
+| W=4 | 49602564855, 49621844172, 49644227265, 49665163103, 49684419838 | 1.848 | 1.850 |
+
+The W=4 difference is explained. The probe reads timings through `merge_tsv` in `scripts/regenerate-shard-manifest.py`, which leaves out rows of suites that failed. Two W=4 runs have one such row each: `.claude/hooks/lib/filing-shape.test.sh` in 49621844172 and `plugins/soleur/test/cf-token-scope.test.sh` in 49684419838. With those rows counted, the same files give 1.850. It cannot affect the series, because Gate 4 refuses a run with a `FAIL` row.
+
+## Flake table
+
+Suites with a confirmed red in a serial `test-scripts` leg and an open issue. All issues were open on 2026-12-23. The probe holds the same table between its `FLAKES` markers.
+
+| Suite | Issue |
+|---|---|
+| `scripts/content-publisher` | #14572 |
+| `tests/scripts/keyward-enroll-readback` | #14559 |
+| `tests/scripts/scratch-residue` | #13330 |
+| `plugins/soleur/test/review-seat-guard-hook.test.sh` | #13964 |
+| `scripts/test-contention` | #12254 |
+| `plugins/soleur/test/cf-token-scope.test.sh` | #13380 |
+| `plugins/soleur/test/hold-gate-eval.test.sh` | #13508 |
+| `scripts/test-all-killed-classification` | #14587 |
+
+Not in the table: `plugins/soleur/skills/mastra/test/privacy-check.test.sh`. Its red (run 48522972247) was #13892, fixed and closed on 2026-12-10, so a new red would be a new defect.
+
+## Run ledger
+
+A row is added when the run is dispatched and completed when it ends. Discarded runs stay listed.
+
+| # | Arm | Pair | Run | headSha | Dispatched (UTC) | Result | Slowest leg (s) | Ratio | Red legs | merge_group runs active |
+|---|---|---|---|---|---|---|---|---|---|---|
+
+## Gate table
+
+Not evaluated yet.
+
+## Serial baseline for the AC4 probe
+
+Not computed yet.

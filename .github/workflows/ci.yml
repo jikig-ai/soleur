@@ -2003,7 +2003,9 @@ jobs:
     #
     # Leg membership is NOT positional: `scripts/suite-shard-legs.tsv` pins each
     # label to a leg via the duration-aware sticky-LPT generator, packed from
-    # the MEDIAN of the last N green runs' `suite-timings-*` artifacts (#9232).
+    # the MEDIAN of N SERIAL runs' `suite-timings-*` artifacts (#9232). This job
+    # runs two suites at a time, so its own artifacts are not a price source:
+    # price from main-health-monitor.yml, which stays serial (#14252).
     # Untabled labels (added since the last regen) hash-fallback at runtime;
     # untimed-but-registered labels table at the floor weight. Before touching
     # K, simulate the pack offline instead of re-deriving round-robin by hand:
@@ -2188,6 +2190,9 @@ jobs:
         run: bash scripts/test-all.sh scripts
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Two suites at a time (#14252, ADR-238). A fixed width, never `auto`. To go
+          # back to serial, delete the next line; nothing else depends on it.
+          SOLEUR_TEST_JOBS: "2"
           # PER-SUITE TIMINGS, COLLECTED BUT NOT YET CONSUMED (#7931 part 3).
           #
           # `run_suite` in scripts/test-all.sh already appends `label <TAB> elapsed_ms`

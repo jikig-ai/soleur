@@ -4,23 +4,23 @@ Plan: `knowledge-base/project/plans/2026-12-23-ci-flip-test-jobs-2-after-ab-plan
 
 ## 1. Probe, tests first
 
-- [ ] 1.1 Write `scripts/followthroughs/w2-rollout-drift-14252.test.sh`, one named case per Guard Contract row plus H1 to H3. See it fail.
-- [ ] 1.2 Write `scripts/followthroughs/w2-rollout-drift-14252.sh`: verdict mode and `--measure`. Both files mode 100755.
+- [x] 1.1 Write `scripts/followthroughs/w2-rollout-drift-14252.test.sh`, one named case per Guard Contract row plus H1 to H3. See it fail.
+- [x] 1.2 Write `scripts/followthroughs/w2-rollout-drift-14252.sh`: verdict mode and `--measure`. Both files mode 100755.
 
 ## 2. Registration and retirement (before the smoke)
 
-- [ ] 2.1 Delete `serial-source-ready-14252.sh`, its test, `run_suite` line, affected-paths array and census row.
-- [ ] 2.2 Register the new suite and its affected-paths array. Add a census row (`exclude`, `named-file:`) only if the check asks.
-- [ ] 2.3 Run `python3 scripts/regenerate-shard-manifest.py --incremental --write`. Keep one row out and one in per TSV.
+- [x] 2.1 Delete `serial-source-ready-14252.sh`, its test, `run_suite` line, affected-paths array and census row.
+- [x] 2.2 Register the new suite and its affected-paths array. Add a census row (`exclude`, `named-file:`) only if the check asks.
+- [x] 2.3 Run `python3 scripts/regenerate-shard-manifest.py --incremental --write`. Keep one row out and one in per TSV.
 - [ ] 2.4 Run the kb-consumers, fixture-relative-assert and census checks.
-- [ ] 2.5 Reword the three "precondition probe" comments.
+- [x] 2.5 Reword the three "precondition probe" comments.
 
 ## 3. Flip and evaluator
 
-- [ ] 3.1 Add `SOLEUR_TEST_JOBS: "2"` to ci.yml's `test-scripts` runner step `env:`, and correct that job's packing comment in the same commit.
-- [ ] 3.2 Write `ab_gates.py` and check its ratio on the December artifacts before 2026-12-29.
-- [ ] 3.3 Create `ab-measurements.md` with the rules, the flake table and an empty ledger.
-- [ ] 3.4 Fill the flake table: check #13380 and #13508, search or file issues for `scripts/test-all-killed-classification` and `plugins/soleur/skills/mastra/test/privacy-check.test.sh`.
+- [x] 3.1 Add `SOLEUR_TEST_JOBS: "2"` to ci.yml's `test-scripts` runner step `env:`, and correct that job's packing comment in the same commit.
+- [x] 3.2 Write `ab_gates.py` and check its ratio on the December artifacts before 2026-12-29.
+- [x] 3.3 Create `ab-measurements.md` with the rules, the flake table and an empty ledger.
+- [x] 3.4 Fill the flake table: check #13380 and #13508, search or file issues for `scripts/test-all-killed-classification` and `plugins/soleur/skills/mastra/test/privacy-check.test.sh`.
 - [ ] 3.5 Run the affected gate, the secret scan, then push. Wait for the pull_request run to finish.
 
 ## 4. Series
