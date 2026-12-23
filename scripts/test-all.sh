@@ -7707,6 +7707,11 @@ if want_scripts; then
   run_suite "scripts/followthroughs/debug-probe-residue-budget-13882" bash scripts/followthroughs/debug-probe-residue-budget-13882.test.sh
   # #14041: required-check latency decomposition instrument (epic #11556).
   run_suite "scripts/decompose-check-latency-14041" bash scripts/decompose-check-latency-14041.test.sh
+  # #14404 Stage-2 PR C (W41 + W18): independent telemetry dead-man scripts and external-sink
+  # quota monitor. Explicit run_suite — scripts/*.test.sh is not auto-globbed here; seated at
+  # the block tail just above the final `python3 -I` line so downstream ordinals do not shift.
+  run_suite "scripts/opencode-telemetry-deadman" bash scripts/opencode-telemetry-deadman.test.sh
+  run_suite "scripts/opencode-telemetry-quota-monitor" bash scripts/opencode-telemetry-quota-monitor.test.sh
   run_suite "scripts/lint-cve-safe-status-live" python3 -I scripts/lint-cve-safe-status.py
   
 fi

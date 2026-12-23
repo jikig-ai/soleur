@@ -4,6 +4,7 @@ import {
   hkdfSync,
   randomBytes,
 } from "node:crypto";
+import { hashOpencodeCanonicalPayload } from "./opencode-canonicalization";
 
 const ALGORITHM = "aes-256-gcm";
 const IV_LENGTH = 12;
@@ -323,5 +324,161 @@ export function decryptKeyLegacy(
 export function zeroize(buf: Buffer): void {
   if (buf.length === 0) return;
   buf.fill(0);
+}
+
+/**
+ * Canonical identity tuple bound as AES-256-GCM AAD for OpenCode broker
+ * `api_key_versions` ciphertext (CTO T43/T44, Security REG-4).
+ *
+ * Every field is non-empty and immutable for a given `api_key_versions` row;
+ * swapping ciphertext across organizations, workspaces, owners, logical
+ * credentials, versions, purposes, providers, or content scopes fails GCM auth.
+ */
+export interface OpencodeBrokerEnvelopeAad {
+  readonly organizationId: string;
+  readonly workspaceId: string;
+  readonly credentialOwnerUserId: string;
+  readonly credentialId: string;
+  readonly credentialVersion: number;
+  readonly keyPurpose: "byok_inference" | "credential_validation" | "managed_model1";
+  readonly provider: "openrouter";
+  readonly contentScopeId: string;
+  readonly encryptionEnvelopeVersion: number;
+}
+
+function getOpencodeBrokerEncryptionKey(): Buffer {
+  const raw = process.env.OPENCODE_BROKER_ENCRYPTION_KEY;
+  if (!raw) {
+    throw new Error(
+      "OPENCODE_BROKER_ENCRYPTION_KEY is required for OpenCode broker envelope operations",
+    );
+  }
+  if (!/^[0-9a-fA-F]{64}$/.test(raw)) {
+    throw new Error(
+      "OPENCODE_BROKER_ENCRYPTION_KEY must be a 64-character hex string (32 bytes)",
+    );
+  }
+  return Buffer.from(raw, "hex");
+}
+
+function buildOpencodeBrokerAadBytes(
+  header: Buffer,
+  aad: OpencodeBrokerEnvelopeAad,
+): Buffer {
+  if (
+    !aad.organizationId ||
+    !aad.workspaceId ||
+    !aad.credentialOwnerUserId ||
+    !aad.credentialId ||
+    !aad.contentScopeId ||
+    !Number.isInteger(aad.credentialVersion) ||
+    aad.credentialVersion < 1 ||
+    !Number.isInteger(aad.encryptionEnvelopeVersion) ||
+    aad.encryptionEnvelopeVersion !== BYOK_ENVELOPE_VERSION
+  ) {
+    throw new Error("Invalid OpenCode broker envelope AAD tuple");
+  }
+  const digest = hashOpencodeCanonicalPayload("opencode.aad.v1", {
+    organizationId: aad.organizationId,
+    workspaceId: aad.workspaceId,
+    credentialOwnerUserId: aad.credentialOwnerUserId,
+    credentialId: aad.credentialId,
+    credentialVersion: aad.credentialVersion,
+    keyPurpose: aad.keyPurpose,
+    provider: aad.provider,
+    contentScopeId: aad.contentScopeId,
+    encryptionEnvelopeVersion: aad.encryptionEnvelopeVersion,
+  });
+  return Buffer.concat([header, Buffer.from(digest.sha256Hex, "ascii")]);
+}
+
+function deriveOpencodeBrokerRowKey(
+  masterKey: Buffer,
+  aad: OpencodeBrokerEnvelopeAad,
+): Buffer {
+  const info = `soleur:opencode-broker:v1:${aad.organizationId}:${aad.workspaceId}:${aad.credentialOwnerUserId}:${aad.credentialId}:v${aad.credentialVersion}`;
+  try {
+    return Buffer.from(hkdfSync("sha256", masterKey, Buffer.alloc(0), info, 32));
+  } finally {
+    zeroize(masterKey);
+  }
+}
+
+/**
+ * Encrypt an OpenRouter credential under the sibling-broker-exclusive
+ * `OPENCODE_BROKER_ENCRYPTION_KEY` using unconditional `"SBYK"` v1 framing,
+ * per-row HKDF-SHA256 derivation, AES-256-GCM with pinned `authTagLength: 16`,
+ * and canonical tuple AAD (CTO T43/T44, Security REG-4).
+ */
+export function encryptOpencodeBrokerKey(
+  plaintext: string,
+  aad: OpencodeBrokerEnvelopeAad,
+): {
+  encrypted: Buffer;
+  iv: Buffer;
+  tag: Buffer;
+  envelopeVersion: number;
+} {
+  const header = BYOK_ENVELOPE_V1_ALG1_HEADER;
+  const aadBytes = buildOpencodeBrokerAadBytes(header, aad);
+  const key = deriveOpencodeBrokerRowKey(getOpencodeBrokerEncryptionKey(), aad);
+  try {
+    const iv = randomBytes(IV_LENGTH);
+    const cipher = createCipheriv(ALGORITHM, key, iv, { authTagLength: 16 });
+    cipher.setAAD(aadBytes);
+    const encrypted = Buffer.concat([
+      header,
+      cipher.update(plaintext, "utf8"),
+      cipher.final(),
+    ]);
+    const tag = cipher.getAuthTag();
+    return {
+      encrypted,
+      iv,
+      tag,
+      envelopeVersion: BYOK_ENVELOPE_VERSION,
+    };
+  } finally {
+    zeroize(key);
+  }
+}
+
+/**
+ * Decrypt an OpenCode broker `"SBYK"` v1 envelope using the exclusive
+ * `OPENCODE_BROKER_ENCRYPTION_KEY` and canonical tuple AAD. Fails closed on
+ * unprefixed ciphertext, non-12-byte IV, non-16-byte tag, or any tuple mismatch.
+ */
+export function decryptOpencodeBrokerKey(
+  encrypted: Buffer,
+  iv: Buffer,
+  tag: Buffer,
+  aad: OpencodeBrokerEnvelopeAad,
+): Buffer {
+  const metadata = inspectByokEnvelope(encrypted);
+  if (metadata === null) {
+    throw new Error(
+      "OpenCode broker ciphertext must carry an SBYK versioned envelope header",
+    );
+  }
+  if (iv.length !== IV_LENGTH) {
+    throw new Error("Malformed OpenCode broker envelope: invalid IV length");
+  }
+  if (tag.length !== 16) {
+    throw new Error("Malformed OpenCode broker envelope: invalid auth tag length");
+  }
+  const header = encrypted.subarray(0, BYOK_ENVELOPE_HEADER_LENGTH);
+  const ciphertext = encrypted.subarray(BYOK_ENVELOPE_HEADER_LENGTH);
+  const aadBytes = buildOpencodeBrokerAadBytes(header, aad);
+  const key = deriveOpencodeBrokerRowKey(getOpencodeBrokerEncryptionKey(), aad);
+  try {
+    const decipher = createDecipheriv(ALGORITHM, key, iv, {
+      authTagLength: 16,
+    });
+    decipher.setAAD(aadBytes);
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  } finally {
+    zeroize(key);
+  }
 }
 

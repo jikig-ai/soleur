@@ -8,14 +8,35 @@ import {
 } from "@/server/github-app";
 import { reportSilentFallback } from "@/server/observability";
 import { COVERED_PROBE_STAGE } from "@/server/covered-probe";
+import {
+  resolveGithubLoginForUser,
+  type GithubLoginForUserResult,
+} from "@/server/github-login";
 import type { AppKind } from "@/server/github/app-private-key";
 import { assertCustomerInstallationBound } from "@/server/github/customer-bindings";
 import { isInstallationBindingRefusalError } from "@/server/github/installation-errors";
 import { assertOpsInstallationAllowed } from "@/server/github/ops-bindings";
 
+/** One deadline shared by every GitHub check of a single binding check (#14374). */
+export const BINDING_AUTHORITY_DEADLINE_MS = 20_000;
+
 interface ServiceClientLike {
   from: (table: string) => unknown; // PostgREST chain
 }
+
+type BindingAuthorityServiceLike = Parameters<typeof resolveGithubLoginForUser>[0];
+
+/**
+ * Membership-only installation ids for a user (branch (b) of ReachableSet).
+ * Binding authority checks need only workspace-membership installs — never the
+ * per-org `findInstallationForLoginDetailed` scan — because the resolver
+ * checks personal and org reachability directly on the installation GitHub
+ * names for the repository.
+ */
+export type MembershipInstallationSet = {
+  membershipIds: number[];
+  membershipDegraded: boolean;
+};
 
 /**
  * The installation ids a user can legitimately reach, with the faults that
@@ -44,38 +65,21 @@ export type ReachableSet = {
   loginLookupDegraded: boolean;
 };
 
-export async function resolveReachableInstallationIdsDetailed(
+/**
+ * Enumerates workspace-membership installation IDs for `userId` (customer App
+ * only; `ops` returns an empty set). Never scans GitHub org memberships by
+ * login, keeping binding-authority checks free of per-org GitHub scans.
+ */
+export async function resolveMembershipInstallationIdsDetailed(
   kind: AppKind,
   service: ServiceClientLike,
   userId: string,
-  login: string | null,
-  signal?: AbortSignal,
-): Promise<ReachableSet> {
-  const ids = new Set<number>();
+): Promise<MembershipInstallationSet> {
   const membershipIds = new Set<number>();
   let membershipDegraded = false;
-  let loginLookupDegraded = false;
 
-  // (a) login-matched install (personal account or GitHub-reported org member)
-  if (login) {
-    try {
-      const found = await findInstallationForLoginDetailed(kind, login, signal);
-      if (found.installationId) ids.add(found.installationId);
-      if (found.degraded) loginLookupDegraded = true;
-    } catch (err) {
-      loginLookupDegraded = true;
-      reportSilentFallback(null, {
-        feature: "reachable-installations",
-        op: "login-install",
-        extra: { userId, errName: (err as Error)?.name },
-        message:
-          "findInstallationForLoginDetailed failed during reachable-install resolution",
-      });
-    }
-  }
-
-  // (b) workspace-membership installs (service-role, user-scoped; customer App only —
-  //     workspaces.github_installation_id stores customer App bindings, never ops installs)
+  // Workspace-membership installs (service-role, user-scoped; customer App only —
+  // workspaces.github_installation_id stores customer App bindings, never ops installs)
   switch (kind) {
     case "customer": {
       type MembershipChain = {
@@ -117,7 +121,7 @@ export async function resolveReachableInstallationIdsDetailed(
         reportSilentFallback(null, {
           feature: "reachable-installations",
           op: "membership-installs",
-          extra: { userId, errName: (err as Error)?.name },
+          extra: { userId, errName: err instanceof Error ? err.name : undefined },
           message: "workspace_members install enumeration threw",
         });
       }
@@ -131,10 +135,51 @@ export async function resolveReachableInstallationIdsDetailed(
     }
   }
 
+  return {
+    membershipIds: [...membershipIds],
+    membershipDegraded,
+  };
+}
+
+export async function resolveReachableInstallationIdsDetailed(
+  kind: AppKind,
+  service: ServiceClientLike,
+  userId: string,
+  login: string | null,
+  signal?: AbortSignal,
+): Promise<ReachableSet> {
+  const ids = new Set<number>();
+  let loginLookupDegraded = false;
+
+  // Run the login-matched GitHub scan and workspace-membership DB read concurrently.
+  const loginTask = login
+    ? findInstallationForLoginDetailed(kind, login, signal).catch((err) => {
+        loginLookupDegraded = true;
+        reportSilentFallback(null, {
+          feature: "reachable-installations",
+          op: "login-install",
+          extra: { userId, errName: err instanceof Error ? err.name : undefined },
+          message:
+            "findInstallationForLoginDetailed failed during reachable-install resolution",
+        });
+        return null;
+      })
+    : Promise.resolve(null);
+
+  const [found, { membershipIds, membershipDegraded }] = await Promise.all([
+    loginTask,
+    resolveMembershipInstallationIdsDetailed(kind, service, userId),
+  ]);
+
+  if (found) {
+    if (found.installationId) ids.add(found.installationId);
+    if (found.degraded) loginLookupDegraded = true;
+  }
+
   for (const id of membershipIds) ids.add(id);
   return {
     ids: [...ids],
-    membershipIds: [...membershipIds],
+    membershipIds,
     membershipDegraded,
     loginLookupDegraded,
   };
@@ -159,7 +204,6 @@ export async function resolveReachableInstallationIds(
 export type IndeterminateStage =
   | "membership-degraded"
   | "lookup"
-  | "reachability"
   | typeof COVERED_PROBE_STAGE
   | "write-check"
   | "deadline";
@@ -181,7 +225,7 @@ type Reachability = "reachable" | "not-reachable" | "fault";
  */
 async function checkFoundInstallationReachable(
   kind: AppKind,
-  reachable: ReachableSet,
+  reachable: MembershipInstallationSet,
   found: { installationId: number; account: { login: string; type: string } },
   callerLogin: string,
   signal?: AbortSignal,
@@ -246,7 +290,7 @@ async function checkFoundInstallationReachable(
  * authorized — never another id from the reachable set.
  */
 export async function resolveOwningInstallationForRepoDetailed(kind: AppKind, args: {
-  reachable: ReachableSet;
+  reachable: MembershipInstallationSet;
   owner: string;
   repo: string;
   callerLogin: string;
@@ -352,4 +396,60 @@ export async function resolveOwningInstallationForRepoDetailed(kind: AppKind, ar
       return unreachable;
     }
   }
+}
+
+/**
+ * Closed outcome union for the shared binding-authority sequence (#14374).
+ * Preserves `indeterminate/covered-probe` so caller-facing routes collapse it
+ * to uniform 403 while non-caller consumers (cron backfill, re-check script)
+ * treat it as transient.
+ */
+export type BindingAuthorityOutcome =
+  | OwningInstallationOutcome
+  | { outcome: "identity-required" }
+  | { outcome: "identity-unavailable" };
+
+/**
+ * Single binding-authority helper shared across setup,
+ * decideInstallationWriteForWorkspace, cron-workspace-sync-health, and
+ * recheck-repo-bindings (#14374). Resolves caller identity (unless pre-resolved),
+ * reads only workspace-membership installation ids (no per-org login scan),
+ * and runs resolveOwningInstallationForRepoDetailed on one shared deadline.
+ */
+export async function checkBindingAuthority(
+  kind: AppKind,
+  args: {
+    service: BindingAuthorityServiceLike;
+    userId: string;
+    owner: string;
+    repo: string;
+    feature: string;
+    identity?: GithubLoginForUserResult;
+    signal?: AbortSignal;
+  },
+): Promise<BindingAuthorityOutcome> {
+  const { service, userId, owner, repo, feature } = args;
+  const deadline = args.signal ?? AbortSignal.timeout(BINDING_AUTHORITY_DEADLINE_MS);
+  if (deadline.aborted) return { outcome: "indeterminate", stage: "deadline" };
+
+  const identity =
+    args.identity ?? (await resolveGithubLoginForUser(service, userId, feature));
+  if (!identity.ok) return { outcome: "identity-unavailable" };
+  if (!identity.login) return { outcome: "identity-required" };
+  if (deadline.aborted) return { outcome: "indeterminate", stage: "deadline" };
+
+  const membership = await resolveMembershipInstallationIdsDetailed(
+    kind,
+    service,
+    userId,
+  );
+  if (deadline.aborted) return { outcome: "indeterminate", stage: "deadline" };
+
+  return resolveOwningInstallationForRepoDetailed(kind, {
+    reachable: membership,
+    owner: owner.toLowerCase(),
+    repo: repo.toLowerCase(),
+    callerLogin: identity.login,
+    signal: deadline,
+  });
 }

@@ -254,4 +254,47 @@ describe("OpenCode Web runtime composition (Guard 1)", () => {
       routeTable: [route({ euEligible: false })], euTenant: false,
     }).opencode).toBeTypeOf("function");
   });
+
+  it("Stage-1 PR B W03/W06: OpenRouter BYOK synthetic fixture fails closed on EU/customer data and allows non-EU synthetic proxy fixture only", () => {
+    const openrouterRoute = route({
+      routeId: "fixture-openrouter-byok",
+      providerId: "openrouter",
+      modelId: "openrouter/deepseek/deepseek-v4.1-flash",
+      billingModel: "byok",
+      euEligible: false,
+      credentialEnvVar: "OPENROUTER_API_KEY",
+      credentialShape: "proxy",
+      proxyBaseUrl: "http://127.0.0.1:4010/v1",
+      egressHosts: ["127.0.0.1"],
+    });
+    const orProvider = {
+      ...providerFor("byok"),
+      acquire: vi.fn(async () => ({
+        accessToken: "decoy-openrouter-tok",
+        expiresAt: Date.now() + 60_000,
+        credentialSource: "byok" as const,
+        providerId: "openrouter",
+      })),
+    };
+    const orBase = {
+      ...base,
+      providerId: "openrouter",
+      modelId: "openrouter/deepseek/deepseek-v4.1-flash",
+      authMode: "byok" as const,
+      byokProvider: orProvider,
+      routeTable: [openrouterRoute],
+    };
+
+    expect(() =>
+      createOpencodeWebEngineFactoriesForTest({ ...orBase, euTenant: true }),
+    ).toThrowError(expect.objectContaining({ code: "opencode_route_unavailable", reason: "residency" }));
+
+    expect(() =>
+      createOpencodeWebEngineFactoriesForTest({ ...orBase, euTenant: false, dataClass: "customer" }),
+    ).toThrowError(expect.objectContaining({ code: "opencode_route_unavailable", reason: "qualification_unavailable" }));
+
+    expect(
+      createOpencodeWebEngineFactoriesForTest({ ...orBase, euTenant: false }).opencode,
+    ).toBeTypeOf("function");
+  });
 });

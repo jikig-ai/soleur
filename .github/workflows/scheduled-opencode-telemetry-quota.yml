@@ -1,0 +1,35 @@
+name: OpenCode External-Sink Telemetry Quota Monitor (Born-Paused, W18)
+
+# Born-paused in Stage-2 PR C ($0.00/mo spend; armed ceiling $1.56-$3.00/mo
+# gated on CFO + OD-09 approval). Measures external sinks ONLY (Better Stack + Sentry).
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: opencode-telemetry-quota
+  cancel-in-progress: false
+
+jobs:
+  quota-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    if: ${{ vars.OPENCODE_TELEMETRY_QUOTA_ARMED == 'true' || github.event_name == 'workflow_dispatch' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Verify born-paused posture and run external-sink quota evaluation
+        env:
+          QUOTA_ARMED: ${{ vars.OPENCODE_TELEMETRY_QUOTA_ARMED }}
+        run: |
+          set -euo pipefail
+          if [[ "${QUOTA_ARMED:-false}" != "true" ]]; then
+            echo "QUOTA_MONITOR_BORN_PAUSED=true (unarmed pending CFO + OD-09)"
+            exit 0
+          fi
+          bash scripts/opencode-telemetry-quota-monitor.sh
