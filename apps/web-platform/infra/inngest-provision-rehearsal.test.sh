@@ -175,7 +175,7 @@ _inng_check_image_parity() {
   printf '%s\n' "$_p"
 }
 cases=$((cases + 1))
-_inng_err_dir="$(mktemp -d "${TMPDIR:-/tmp}/inng-img.XXXXXX")"
+_inng_err_dir="$(mktemp -d -t inngimg.XXXXXXXX)" || exit 2
 _inng_p_rc=0; _inng_p="$(python3 "$_INNG_HCL_HELPER" --check-dir "$DIR" --file "$DIR/inngest-host.tf" --resource inngest 2>"$_inng_err_dir/prod.err")" || _inng_p_rc=$?
 _inng_r_rc=0; _inng_r="$(python3 "$_INNG_HCL_HELPER" --check-dir "$REH" --file "$REH/rehearsal.tf" --resource rehearsal 2>"$_inng_err_dir/reh.err")" || _inng_r_rc=$?
 if [[ "$_inng_p_rc" -eq 0 && "$_inng_r_rc" -eq 0 && -n "$_inng_p" && "$_inng_p" == "$_inng_r" && "$_inng_p" == "ubuntu-26.04" ]]; then
@@ -217,7 +217,7 @@ else
   fail "image parity mutant 3 (comment + nested labels string-brace decoy) was not rejected"
 fi
 cases=$((cases + 1))
-_inng_ovr_tmp="$(mktemp -d "${TMPDIR:-/tmp}/inng-ovr.XXXXXX")"
+_inng_ovr_tmp="$(mktemp -d -t inngovr.XXXXXXXX)" || exit 2
 printf '{"resource": {"hcloud_server": {"rehearsal": {"image": "ubuntu-24.04"}}}}\n' > "$_inng_ovr_tmp/override.tf.json"
 _inng_ovr_err="$(python3 "$_INNG_HCL_HELPER" --check-dir "$_inng_ovr_tmp" --file "$REH/rehearsal.tf" --resource rehearsal 2>&1 >/dev/null)"; _inng_ovr_rc=$?
 if [[ "$_inng_ovr_rc" -eq 1 && "$_inng_ovr_err" == *"override/json tf files present"* ]]; then

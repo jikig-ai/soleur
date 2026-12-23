@@ -508,7 +508,7 @@ _gdr2_check_image_parity() {
   printf '%s\n' "$_p_img"
 }
 cases=$((cases + 1))
-_gdr2_err_dir="$(mktemp -d "${TMPDIR:-/tmp}/gdr2-img.XXXXXX")"
+_gdr2_err_dir="$(mktemp -d -t gdr2img.XXXXXXXX)" || exit 2
 _prod_rc=0; _prod_img="$(python3 "$_HCL_IMG_HELPER" --check-dir "$DIR" --file "$DIR/git-data.tf" --resource git_data 2>"$_gdr2_err_dir/prod.err")" || _prod_rc=$?
 _reh_rc=0; _reh_img="$(python3 "$_HCL_IMG_HELPER" --check-dir "$REH" --file "$REH/rehearsal.tf" --resource rehearsal 2>"$_gdr2_err_dir/reh.err")" || _reh_rc=$?
 if [[ "$_prod_rc" -eq 0 && "$_reh_rc" -eq 0 && -n "$_prod_img" && "$_prod_img" == "$_reh_img" && "$_prod_img" == "ubuntu-26.04" ]]; then
@@ -579,7 +579,7 @@ else
 fi
 # Guard 3 Mutation 3d (override.tf.json refusal): a planted override.tf.json in the root must fail.
 cases=$((cases + 1))
-_ovr_tmp="$(mktemp -d "${TMPDIR:-/tmp}/gdr2-ovr.XXXXXX")"
+_ovr_tmp="$(mktemp -d -t gdr2ovr.XXXXXXXX)" || exit 2
 printf '{"resource": {"hcloud_server": {"rehearsal": {"image": "ubuntu-24.04"}}}}\n' > "$_ovr_tmp/override.tf.json"
 _ovr_err="$(python3 "$_HCL_IMG_HELPER" --check-dir "$_ovr_tmp" --file "$REH/rehearsal.tf" --resource rehearsal 2>&1 >/dev/null)"; _ovr_rc=$?
 if [[ "$_ovr_rc" -eq 1 && "$_ovr_err" == *"override/json tf files present"* ]]; then
