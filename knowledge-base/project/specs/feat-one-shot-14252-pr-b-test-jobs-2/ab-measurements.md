@@ -1,11 +1,11 @@
 # A/B measurements: `test-scripts` at one vs two suites at a time (#14252 PR-B)
 
-Status: series running. Rules: the "A/B Protocol" section of `knowledge-base/project/plans/2026-12-23-ci-flip-test-jobs-2-after-ab-plan.md`. Gate arithmetic: `ab_gates.py` in this directory. Both are frozen with the PR head at the green smoke.
+Status: series 1 passed all four gates and is superseded by the P11 re-measurement; series 2 pending. Rules: the "A/B Protocol" section of `knowledge-base/project/plans/2026-12-23-ci-flip-test-jobs-2-after-ab-plan.md`. Gate arithmetic: `ab_gates.py` in this directory. Both are frozen with the PR head at the green smoke.
 
 - **W=2 arm:** the frozen head of `feat-one-shot-14252-pr-b-test-jobs-2`.
 - **W=1 arm:** `ab-14252-w1`, the same head minus the `SOLEUR_TEST_JOBS` line.
-- **Frozen SHA (W=2 head):** `6fa9b2581015aa44b1a7ded22e33a0163a89073a`, set 2026-12-23 after the green smoke 51336842630.
-- **W=1 tip:** `d57873e871f7c5e9f67af74236a1c93737df59b0`; `git diff --numstat` against the frozen SHA prints `0 1 .github/workflows/ci.yml`.
+- **Series 1 frozen SHA (W=2 head):** `6fa9b2581015aa44b1a7ded22e33a0163a89073a`, set 2026-12-23 after the green smoke 51336842630.
+- **Series 1 W=1 tip:** `d57873e871f7c5e9f67af74236a1c93737df59b0`; `git diff --numstat` against the frozen SHA prints `0 1 .github/workflows/ci.yml`.
 
 ## Evaluator check on the December runs
 
@@ -52,9 +52,38 @@ A row is added when the run is dispatched and completed when it ends. Discarded 
 | 6 | W2 | 3 | 51390157868 | 6fa9b2581015aa44b1a7ded22e33a0163a89073a | 2026-12-23T17:07:12Z | ok | 1388 | 1.557 | none | 1 |
 | 7 | W1 | 4 | 51414784483 | d57873e871f7c5e9f67af74236a1c93737df59b0 | 2026-12-23T19:07:19Z | ok | 2353 | 1.555 | none | 1 |
 | 8 | W2 | 4 | 51422914508 | 6fa9b2581015aa44b1a7ded22e33a0163a89073a | 2026-12-23T19:47:39Z | ok | 1694 | 1.928 | none | 2 |
-| 9 | W1 | 5 | 51429060637 | d57873e871f7c5e9f67af74236a1c93737df59b0 | 2026-12-23T20:18:50Z | running | | | | |
+| 9 | W1 | 5 | 51429060637 | d57873e871f7c5e9f67af74236a1c93737df59b0 | 2026-12-23T20:18:50Z | ok | 2783 | 1.773 | none | 1 |
+| 10 | W2 | 5 | 51438463220 | 6fa9b2581015aa44b1a7ded22e33a0163a89073a | 2026-12-23T21:08:09Z | ok | 1715 | 1.824 | none | 0 |
 
 ## Gate table
+
+### Series 1 (ledger rows 1 to 10): PASS, superseded
+
+`ab_gates.py gates`, 2026-12-23 21:39 UTC, exit 0. `ab_gates.py` was unchanged since the freeze.
+
+| Gate | Result | Measured |
+|---|---|---|
+| 1 speed | PASS | n=5, median cut 0.384, 5 of 5 positive, r = [0.420, 0.302, 0.410, 0.280, 0.384] |
+| 2 reliability | PASS | 0 discarded runs, 0 of 2 retries used |
+| 3 balance | PASS | mean ratio 1.615 -> 1.668, change +0.053 (limit 0.15); new price-drift labels: none |
+| 4 completeness | PASS | 10 runs, 12 complete files each, stamped with their arm's width |
+
+Information only, Q2 window ratio: 1.569 -> 1.641.
+
+**Why it does not decide PR-B.** After the freeze, main came into real conflict with this branch in `scripts/workflow-consumer-census.tsv` (#14583), so main has to be merged. #14350 had also moved 8 suites present in both shard tables off leg 7. The plan's re-measurement rule (R4 as amended by P11) then requires both arms again:
+
+| Suite | Leg before | Leg after |
+|---|---|---|
+| `plugins/soleur/skills/launch-check/test/render.test.sh` | 7 | 5 |
+| `plugins/soleur/test/preflight-check10-suite-integrity.test.sh` | 7 | 8 |
+| `scripts/egress-gw-probe-silent-12180` | 7 | 6 |
+| `scripts/guard-vacuity-floor` | 7 | 1 |
+| `scripts/jobs1-stopgap-7432` | 7 | 11 |
+| `scripts/lint-gh-argv-arg-live` | 7 | 10 |
+| `scripts/lint-shell-capture-exit-live` | 7 | 12 |
+| `tests/scripts/scratch-session` | 7 | 4 |
+
+### Series 2
 
 Not evaluated yet.
 
