@@ -1,11 +1,13 @@
 # A/B measurements: `test-scripts` at one vs two suites at a time (#14252 PR-B)
 
-Status: series 1 passed all four gates and is superseded by the P11 re-measurement; series 2 pending. Rules: the "A/B Protocol" section of `knowledge-base/project/plans/2026-12-23-ci-flip-test-jobs-2-after-ab-plan.md`. Gate arithmetic: `ab_gates.py` in this directory. Both are frozen with the PR head at the green smoke.
+Status: series 1 passed all four gates and is superseded by the P11 re-measurement; series 2 running. Rules: the "A/B Protocol" section of `knowledge-base/project/plans/2026-12-23-ci-flip-test-jobs-2-after-ab-plan.md`. Gate arithmetic: `ab_gates.py` in this directory. Both are frozen with the PR head at the green smoke.
 
 - **W=2 arm:** the frozen head of `feat-one-shot-14252-pr-b-test-jobs-2`.
 - **W=1 arm:** `ab-14252-w1`, the same head minus the `SOLEUR_TEST_JOBS` line.
 - **Series 1 frozen SHA (W=2 head):** `6fa9b2581015aa44b1a7ded22e33a0163a89073a`, set 2026-12-23 after the green smoke 51336842630.
 - **Series 1 W=1 tip:** `d57873e871f7c5e9f67af74236a1c93737df59b0`; `git diff --numstat` against the frozen SHA prints `0 1 .github/workflows/ci.yml`.
+- **Series 2 frozen SHA (W=2 head):** `2f1821774bedd4d817e10571e2057aafa0c837ba`, set 2026-12-23 after the green smoke 51445563232. It is series 1's head plus the merge of main at `93d737c650`.
+- **Series 2 W=1 tip:** `92f2b1b638feb360bc7a7b5859a0c1223bbf52fa`; `git diff --numstat` against that SHA prints `0 1 .github/workflows/ci.yml`.
 
 ## Evaluator check on the December runs
 
@@ -54,7 +56,8 @@ A row is added when the run is dispatched and completed when it ends. Discarded 
 | 8 | W2 | 4 | 51422914508 | 6fa9b2581015aa44b1a7ded22e33a0163a89073a | 2026-12-23T19:47:39Z | ok | 1694 | 1.928 | none | 2 |
 | 9 | W1 | 5 | 51429060637 | d57873e871f7c5e9f67af74236a1c93737df59b0 | 2026-12-23T20:18:50Z | ok | 2783 | 1.773 | none | 1 |
 | 10 | W2 | 5 | 51438463220 | 6fa9b2581015aa44b1a7ded22e33a0163a89073a | 2026-12-23T21:08:09Z | ok | 1715 | 1.824 | none | 0 |
-| 11 | W2 | S2 smoke | 51445563232 | 2f1821774bedd4d817e10571e2057aafa0c837ba | 2026-12-23T21:45:53Z | running | | | | |
+| 11 | W2 | S2 smoke | 51445563232 | 2f1821774bedd4d817e10571e2057aafa0c837ba | 2026-12-23T21:45:53Z | green, not counted | 1647 | 1.885 | none | 1 |
+| 12 | W1 | S2-1 | 51451002399 | 92f2b1b638feb360bc7a7b5859a0c1223bbf52fa | 2026-12-23T22:15:20Z | running | | | | |
 
 ## Gate table
 
