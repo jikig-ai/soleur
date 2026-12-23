@@ -446,9 +446,9 @@ app.prepare().then(() => {
       // #5863: the outer-wrap interpose is installed ONLY when the rollout
       // flag is on — a flag-on-but-unwired build would silently run the CLI
       // unwrapped (the file-tool tier exposed). Same report-only fork.
-      // It builds real session options, so it waits for the relay.
+      // It builds real session options, which need the relay; one that did not start has reported itself.
       void relayStarted
-        .then(verifyOuterWrapInterpose)
+        .then((up) => (up ? verifyOuterWrapInterpose() : undefined))
         .catch((err) =>
           reportSilentFallback(null, {
             feature: "agent-sandbox",

@@ -1,5 +1,6 @@
 // Sentry instruments every HTTP request in the server process: it adds trace headers to outgoing ones and attaches the headers of an
 // incoming one to any event captured while it is handled. The relay opts out of both. Real SDK, no network: events stay in memory.
+import { once } from "node:events";
 import { createServer, request, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import * as Sentry from "@sentry/nextjs";
@@ -26,7 +27,7 @@ async function listen(handler: Parameters<typeof createServer>[1]): Promise<stri
 }
 
 /** Sends one POST from outside Sentry's instrumentation, as the CLI (another process) does. */
-const post = (url: string, headers: Record<string, string>) =>
+const post = (url: string, headers: Record<string, string>, body = "{}") =>
   Sentry.suppressTracing(
     () =>
       new Promise<void>((resolve, reject) => {
@@ -35,7 +36,7 @@ const post = (url: string, headers: Record<string, string>) =>
           res.on("end", resolve);
         });
         req.on("error", reject);
-        req.end("{}");
+        req.end(body);
       }),
   );
 
@@ -90,6 +91,31 @@ it("the relay forwards the caller's headers and adds none", async () => {
   seen.length = 0;
   await post(`${relayUrl()}/v1/messages`, { "x-api-key": "dummy", "anthropic-beta": "a", "content-length": "2" });
   expect(Object.keys(seen[0]).sort()).toEqual(["anthropic-beta", "connection", "content-length", "host", "x-api-key"]);
+});
+
+it("an event captured when a forwarded request has been read carries none of its headers or body", async () => {
+  const headers = { "x-session-marker": "marker-value", "content-type": "application/json" };
+  const body = JSON.stringify({ prompt: "body-marker" });
+  events.length = 0;
+  const plain = await listen((req, res) => {
+    req.on("data", () => {}); // Sentry records what such a listener sees; the relay's pipe adds one too
+    // A promise, so the capture runs in this request's own context and after Sentry's listener for "end", which stores the body.
+    void once(req, "end").then(() => {
+      Sentry.captureMessage("in a plain server");
+      res.end();
+    });
+  });
+  await post(plain, headers, body);
+  // An upstream that dies once it has the body: the relay logs that from inside its own request.
+  await stopModelRelay();
+  const dying = await listen((req) => void req.resume().on("end", () => req.socket.destroy()));
+  await startModelRelay({ upstream: dying });
+  logger.warn.mockImplementationOnce(() => void Sentry.captureMessage("in the relay"));
+  await post(`${relayUrl()}/v1/messages`, headers, body);
+  await Sentry.flush(500);
+  expect(events.map((e) => e.message)).toEqual(["in a plain server", "in the relay"]);
+  expect(JSON.stringify(events[0])).toContain("body-marker"); // control
+  expect(JSON.stringify(events[1])).not.toMatch(/body-marker|marker-value/);
 });
 
 it("an event captured while the relay handles a request carries nothing of that request", async () => {

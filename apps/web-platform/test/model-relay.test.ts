@@ -1,4 +1,4 @@
-import { createServer, request, type IncomingHttpHeaders, type Server } from "node:http";
+import { Agent, createServer, request, type IncomingHttpHeaders, type Server } from "node:http";
 import { readFileSync } from "node:fs";
 import { createServer as createNetServer, Server as NetServer, type AddressInfo } from "node:net";
 import path from "node:path";
@@ -218,7 +218,7 @@ describe("model relay", () => {
     await upstreamClosed;
   });
 
-  it("releases the upstream request when the client leaves after an early answer, with its upload unfinished", async () => {
+  it("releases the upstream request after an early answer, with the upload unfinished", async () => {
     let released: () => void;
     const upstreamReleased = new Promise<void>((r) => (released = r));
     const srv = createServer((req, res) => {
@@ -244,6 +244,54 @@ describe("model relay", () => {
       req.write("{");
     });
     await upstreamReleased;
+  });
+
+  it.each([
+    ["answers before the body has arrived", 413],
+    ["cannot be reached", 502],
+  ])("still reads the rest of an upload when the upstream %s, so the client's connection is usable again", async (_name, status) => {
+    const srv = createNetServer((socket) => {
+      socket.on("error", () => {});
+      socket.once("data", () => {
+        socket.pause(); // and reads no more of the upload
+        socket.write("HTTP/1.1 413 Too Large\r\ncontent-length: 2\r\n\r\n{}");
+      });
+    });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    const url = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+    if (status === 502) await new Promise((r) => srv.close(r));
+    await startModelRelay({ upstream: url });
+    const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+    const post = (body: Buffer) =>
+      new Promise<number>((resolve, reject) => {
+        const req = request(`${base()}/v1/messages`, { method: "POST", agent }, (res) => {
+          res.resume();
+          res.on("end", () => resolve(res.statusCode ?? 0));
+        });
+        req.on("error", reject);
+        req.end(body);
+      });
+    try {
+      // More than the socket buffers hold, so the second request waits until the first upload has been read.
+      expect(await Promise.all([post(Buffer.alloc(8_000_000)), post(Buffer.from("{}"))])).toEqual([status, status]);
+    } finally {
+      agent.destroy();
+      srv.close();
+    }
+  });
+
+  it("answers 502 when the upstream closes without a usable reply", async () => {
+    const raw = createNetServer((socket) => {
+      socket.on("error", () => {});
+      socket.once("data", () => socket.write("HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: x\r\n\r\n"));
+    });
+    await new Promise<void>((r) => raw.listen(0, "127.0.0.1", r));
+    try {
+      await startModelRelay({ upstream: `http://127.0.0.1:${(raw.address() as AddressInfo).port}` });
+      expect((await send("/v1/messages", { body: "{}" })).status).toBe(502);
+    } finally {
+      raw.close();
+    }
   });
 
   it("answers 502 to a status no HTTP reply may carry, and keeps running", async () => {
@@ -296,6 +344,15 @@ describe("starting and stopping", () => {
     await starting;
     vi.stubEnv("NODE_ENV", "production");
     expect(() => applyModelRelay({})).toThrow(AgentSessionsPausedError);
+  });
+
+  it("a start during a stop leaves the relay running", async () => {
+    await startModelRelay({ upstream: "http://127.0.0.1:9" });
+    const stopping = stopModelRelay();
+    await startModelRelay({ upstream: "http://127.0.0.1:9" });
+    await stopping;
+    vi.stubEnv("NODE_ENV", "production");
+    expect(() => applyModelRelay({})).not.toThrow();
   });
 
   it("can start after a failed start", async () => {
@@ -378,7 +435,7 @@ describe("applyModelRelay", () => {
       queueMicrotask(() => this.emit("error", new Error("EMFILE")));
       return this;
     });
-    await startModelRelayAtBoot();
+    expect(await startModelRelayAtBoot()).toBe(false);
     listen.mockRestore();
     expect(obs.reportSilentFallback).toHaveBeenCalledTimes(1);
     expect(obs.reportSilentFallback).toHaveBeenCalledWith(
@@ -391,19 +448,19 @@ describe("applyModelRelay", () => {
     const create = vi.spyOn(NetServer.prototype, "on").mockImplementation(() => {
       throw new Error("no listener");
     });
-    let started: Promise<void> | undefined;
+    let started: Promise<boolean> | undefined;
     try {
       started = startModelRelayAtBoot();
     } finally {
       create.mockRestore();
     }
-    await started;
+    expect(await started).toBe(false);
     expect(obs.reportSilentFallback).toHaveBeenCalledWith(null, expect.objectContaining({ extra: { phase: "boot", err: "Error: no listener" } }));
   });
 
-  it("is started once by the server's boot block, and the outer-wrap probe waits for it", () => {
+  it("is started once by the server's boot block, and the outer-wrap probe runs only once it is up", () => {
     const src = stripComments(readFileSync(path.join(__dirname, "../server/index.ts"), "utf8"), "server/index.ts");
     expect(src.match(/^ {2}const relayStarted = startModelRelayAtBoot\(\);$/gm)).toHaveLength(1);
-    expect(src.match(/^ {6}void relayStarted\n {8}\.then\(verifyOuterWrapInterpose\)$/gm)).toHaveLength(1);
+    expect(src.match(/^ {6}void relayStarted\n {8}\.then\(\(up\) => \(up \? verifyOuterWrapInterpose\(\) : undefined\)\)$/gm)).toHaveLength(1);
   });
 });

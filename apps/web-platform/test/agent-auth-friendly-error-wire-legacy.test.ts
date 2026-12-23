@@ -154,6 +154,8 @@ vi.mock("../server/agent-prefill-guard", () => ({
   applyPrefillGuard: mockApplyPrefillGuard,
 }));
 // The diagnostic's authMode resolver pulls the Supabase graph; stub it (the real resolver has its own test).
+// Real; one row lets it pass in production to reach the relay check behind it.
+vi.mock("../server/agent-shim-enforcement", { spy: true });
 vi.mock("../server/agent-auth-mode", () => ({ makeAuthModeResolver: mockMakeAuthModeResolver }));
 // #11591: these cases pin the subscription (oauth_token) copy and scheme, so the lease's mode resolver is
 // pinned to the managed path here; the selection itself is driven through the REAL lease and the REAL binding
@@ -168,7 +170,7 @@ import { startAgentSession } from "../server/agent-runner";
 import { reportSilentFallback } from "../server/observability";
 import * as Sentry from "@sentry/nextjs";
 import { ByokLeaseError } from "../server/byok-lease";
-import { AgentSessionsPausedError } from "../server/agent-shim-enforcement";
+import { AgentSessionsPausedError, assertShimEnforced } from "../server/agent-shim-enforcement";
 import { authFailureCopy, authModeUnresolvedFrame } from "../server/agent-auth-user-message";
 import {
   PROBE_UNAVAILABLE_WARNING,
@@ -408,6 +410,22 @@ describe("legacy runner — friendly CLI auth-failure reply (#11086)", () => {
     await startAgentSession(USER, "conv-early-control", "cpo", "session-s");
     expect(mockMakeConversationAuthModeResolver).toHaveBeenCalled();
     expect(mockQuery).toHaveBeenCalled();
+  });
+
+  test("in production a relay that is down refuses at the same point", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.mocked(assertShimEnforced).mockImplementationOnce(() => {});
+    try {
+      await startAgentSession(USER, "conv-relay", "cpo", "session-s");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(mockLogWarn).toHaveBeenCalledWith(
+      expect.objectContaining({ op: "agent-sessions-paused-gate", check: "model_relay" }),
+      expect.any(String),
+    );
+    expect(mockMakeConversationAuthModeResolver).not.toHaveBeenCalled();
+    expect(mockQuery).not.toHaveBeenCalled();
   });
 
   test("positive control for the skip: a non-lease error in the same harness IS captured and logged", async () => {

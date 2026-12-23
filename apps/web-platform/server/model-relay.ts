@@ -2,8 +2,8 @@
 // the two model endpoints to one fixed host and refuses every other path. The CLI is pointed at it with ANTHROPIC_BASE_URL.
 //
 // It adds nothing and keeps nothing: the caller's credential passes through in its own headers, and no header or body is logged or
-// attached to a Sentry event. There is no direct mode for model calls. In production a session is refused while the relay is down (AgentSessionsPausedError), like a session
-// without the sandbox shim.
+// attached to a Sentry event. There is no direct mode for model calls. In production a session is refused while the relay is down
+// (AgentSessionsPausedError), like a session without the sandbox shim.
 import { createServer, request as httpRequest, type IncomingHttpHeaders, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
 import type { AddressInfo } from "node:net";
@@ -88,6 +88,13 @@ function relay(upstream: URL, agent: HttpsAgent, req: IncomingMessage, res: Serv
     });
     reply.pipe(res);
   });
+  out.on("close", () => {
+    // Closed with the upload unfinished: read the rest, or the client's connection stays stuck behind it.
+    req.unpipe(out);
+    req.resume();
+    // Closed with neither an error nor a reply this relay passes on, as after a protocol switch.
+    if (!res.headersSent && !res.destroyed) refuse(res, 502, "api_error", "The model API closed without a reply");
+  });
   out.on("error", (err) => {
     if (res.destroyed) return; // the client left first; this is our own abort
     log.warn({ code: (err as NodeJS.ErrnoException).code }, "model-relay: upstream request failed");
@@ -95,7 +102,7 @@ function relay(upstream: URL, agent: HttpsAgent, req: IncomingMessage, res: Serv
     else refuse(res, 502, "api_error", "The model API could not be reached");
   });
   res.on("close", () => {
-    // The second half: the upstream answered early and the client left with its upload unfinished.
+    // The second half: the upstream answered early, with the upload unfinished.
     if (!res.writableFinished || !out.writableFinished) out.destroy();
   });
   req.on("error", () => out.destroy());
@@ -109,8 +116,12 @@ export function startModelRelay(opts: { upstream?: string } = {}): Promise<void>
   const upstream = new URL(opts.upstream ?? MODEL_RELAY_UPSTREAM);
   const agent = new HttpsAgent({ keepAlive: true });
   const server = createServer((req, res) => {
-    // Sentry keeps the headers of the request being handled, to attach them to any event captured meanwhile.
-    Sentry.getIsolationScope().setSDKProcessingMetadata({ normalizedRequest: undefined });
+    // Sentry keeps the headers of the request being handled, and its body once it has been read, to attach them to any event
+    // captured meanwhile.
+    const scope = Sentry.getIsolationScope();
+    const forgetRequest = () => void scope.setSDKProcessingMetadata({ normalizedRequest: undefined });
+    forgetRequest();
+    req.on("end", forgetRequest);
     relay(upstream, agent, req, res);
   });
   // Longer than a client keeps an idle connection, so the relay is not the side that closes one about to be reused.
@@ -135,19 +146,22 @@ export function startModelRelay(opts: { upstream?: string } = {}): Promise<void>
   return listening;
 }
 
-/** Boot call. Never rejects. The server does not wait for it to accept requests: until the relay listens, and if it cannot,
- *  production sessions are refused. */
-export async function startModelRelayAtBoot(): Promise<void> {
+/** Boot call: whether the relay listens. Never rejects. The server does not wait for it to accept requests: until the relay
+ *  listens, and if it cannot, production sessions are refused. */
+export async function startModelRelayAtBoot(): Promise<boolean> {
   try {
     await startModelRelay();
+    return true;
   } catch (err) {
     reportSilentFallback(null, { ...RELAY_DOWN, extra: { phase: "boot", err: String(err) } });
+    return false;
   }
 }
 
 export async function stopModelRelay(): Promise<void> {
   const state = store[STATE_KEY];
   if (!state) return;
+  store[STATE_KEY] = undefined; // at once, so a start during the stop opens a new relay
   await state.listening.catch(() => {});
   if (!state.server.listening) return;
   const closed = new Promise<void>((resolve) => state.server.close(() => resolve()));
