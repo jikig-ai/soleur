@@ -82,6 +82,9 @@ PR 1 spends **$0**, provisions zero live cloud resources, touches zero customer 
 - `apps/web-platform/infra/cf-sandbox-trial/worker/src/index.mjs` — `TrialSandbox` DO + `OutboundEgressBridge` + token-gated internal probe routes.
 - `apps/web-platform/infra/cf-sandbox-trial/worker/test/trial.test.mjs` — offline Node/Bun test suite verifying all guardrails and adapter invariants.
 - `.github/workflows/cf-sandbox-trial.yml` — `workflow_dispatch`-only runner (`dry_run: true` default, `teardown_only`, `confirm: RUN-CF-SANDBOX-TRIAL`, `contents: read`, disjoint `cf-sandbox-trial-state` concurrency group).
+- `apps/web-platform/server/egress-adapters/cloudflare/{types,translate,handler}.ts` — transport-neutral Cloudflare outbound HTTPS adapter over `@/server/credential-broker/intercept`.
+- `apps/web-platform/test/egress-adapters/cloudflare/handler.test.ts` — adapter unit tests covering capabilities, bounded memoized body read, `Host` synthesis, header stripping, and CTO T3 git-protocol fault replies.
+- `apps/web-platform/test/credential-broker/conformance/harness-cloudflare.ts` — shared credential-broker conformance harness for the Cloudflare WHATWG Fetch carrier (`connect: false, sni: true, duplicateHeaders: false`, plus `emptyHeaderKeys` table-only capability for row `12k`).
 
 ## Files to Edit
 

@@ -258,8 +258,12 @@ const ISOLATION_TREES = [...PRODUCTION_TREES, "test"];
 const ISOLATION_FILES = [...PRODUCTION_FILES];
 // PR-3b2 (#11637, CTO R7, a Guard 8 amendment): the dispatcher's chain module, and only it, may name the adapter (it spawns
 // the hook bundle built from server/egress-adapters/iron-proxy/main.ts and renders the injector config).
-const ADMITTED_IMPORTERS: readonly string[] = ["test/credential-broker/conformance/harness-iron-proxy.ts", "server/egress-chain.ts"];
-const ADMITTED_TEST = /^test\/egress-adapters\/iron-proxy\/[^/]+\.test\.ts$/;
+const ADMITTED_IMPORTERS: readonly string[] = [
+  "test/credential-broker/conformance/harness-cloudflare.ts",
+  "test/credential-broker/conformance/harness-iron-proxy.ts",
+  "server/egress-chain.ts",
+];
+const ADMITTED_TEST = /^test\/egress-adapters\/(?:cloudflare|iron-proxy)\/[^/]+\.test\.ts$/;
 
 /** Every JS escape a string literal or identifier can hold, cooked (`\x2d`, `\u002d`, `\u{2d}`, an identity escape, a line continuation). */
 const ESCAPE = /\\(?:x([0-9a-fA-F]{2})|u\{([0-9a-fA-F]{1,6})\}|u([0-9a-fA-F]{4})|(\r\n|[\n\r\u2028\u2029])|([\s\S]))/g;

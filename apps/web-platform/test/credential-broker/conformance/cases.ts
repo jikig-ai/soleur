@@ -464,7 +464,7 @@ const ROWS: ConformanceRow[] = [
   row("12j", "an empty request.host and no Host header: nothing synthesized (G8)", [], one(apiRead({ host: "", hostHeader: null, connectTarget: `${API}:443`, sni: API })), [
     deny("invalid-action", "host-mismatch", { host: "", bodyRead: 0 }),
   ]),
-  row("12k", "a host key with no values counts as present: nothing synthesized (G8)", [], one(apiRead({ hostHeader: null, emptyHeaderNames: ["Host"] })), [
+  row("12k", "a host key with no values counts as present: nothing synthesized (G8)", ["emptyHeaderKeys"], one(apiRead({ hostHeader: null, emptyHeaderNames: ["Host"] })), [
     deny("invalid-action", "host-mismatch", { bodyRead: 0 }),
   ]),
 
