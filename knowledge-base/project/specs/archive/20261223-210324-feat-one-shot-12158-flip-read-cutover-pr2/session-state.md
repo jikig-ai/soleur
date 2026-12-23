@@ -4,7 +4,7 @@ run_health_dir: .soleur/runs/feat-one-shot-12158-flip-read-cutover-pr2-20261222T
 
 ## Plan Phase
 
-- Plan file: /data/git-repositories/jikig-ai/soleur/.worktrees/feat-one-shot-12158-flip-read-cutover-pr2/knowledge-base/project/plans/2026-12-22-feat-flip-read-token-tier-b-cutover-pr2-plan.md
+- Plan file: /data/git-repositories/jikig-ai/soleur/.worktrees/feat-one-shot-12158-flip-read-cutover-pr2/knowledge-base/project/plans/archive/20261223-210324-2026-12-22-feat-flip-read-token-tier-b-cutover-pr2-plan.md
 - Status: complete
 - Plan artifact: complete
 - Scope check: only plans/ and specs/ paths changed (helper rc 0)

@@ -1,6 +1,6 @@
 ---
 lane: cross-domain
-plan: knowledge-base/project/plans/2026-12-22-feat-flip-read-token-tier-b-cutover-pr2-plan.md
+plan: knowledge-base/project/plans/archive/20261223-210324-2026-12-22-feat-flip-read-token-tier-b-cutover-pr2-plan.md
 issue: 12158
 ---
 

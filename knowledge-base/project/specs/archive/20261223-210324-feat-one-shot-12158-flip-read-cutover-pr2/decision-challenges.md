@@ -1,7 +1,7 @@
 # Decision Challenges: #12158 D2-3 PR 2, flip-read token cutover to Tier B (Ref #12158)
 
 Branch `feat-one-shot-12158-flip-read-cutover-pr2`. Written during planning, 2026-12-22.
-Plan: `knowledge-base/project/plans/2026-12-22-feat-flip-read-token-tier-b-cutover-pr2-plan.md`.
+Plan: `knowledge-base/project/plans/archive/20261223-210324-2026-12-22-feat-flip-read-token-tier-b-cutover-pr2-plan.md`.
 
 ## Decision Classes
 
