@@ -385,8 +385,8 @@ ruling on the stage's tracking issue before the next command.
   failure the server may be off or removed, and it does not start by itself. If the script says that nothing was applied,
   fix the cause, then re-plan and apply the same set again. Or the owner authorizes powering the server on (Hetzner API
   `POST /v1/servers/<id>/actions/poweron`; the `quiesce:` line names the id).
-- **The heartbeat.** If the script said that the heartbeat is paused, it stays paused. Re-arm it only once a host's
-  heartbeat is `ok`, with the command that the script printed.
+- **The heartbeat.** If the script said that the heartbeat is paused, or was asked to pause, treat it as paused: nothing
+  re-arms it. Re-arm it only once a host's heartbeat is `ok`, with the command that the script printed.
 - **The minted read token.** The script revokes it by itself only while the apply has not started. After that it keeps
   the token and prints its slug, because a server that this run created reads its secrets with it. Never run
   `--revoke-others` after a failed apply: a host that still runs may use one of the other tokens. Revoke the printed slug
@@ -412,11 +412,15 @@ ruling on the stage's tracking issue before the next command.
 Ctrl-C also reaches Terraform, which then stops early. The script says which of the two happened: `COMPLETED`, or
 `did not complete`, which you treat as a failed apply.
 
+**Run time.** An `--apply` that creates the server can take about 30 minutes, because it waits up to 20 minutes for the
+first boot. Run every `--apply` in the background, so that no time limit of a tool stops it, and wait for its exit code.
+
 **A killed run.** A run that ends without its cleanup leaves its plan directories. The next `--apply` of that plan refuses
 and names the minted slug if it can read one. Terraform can outlive the script, and the state has no lock: first make sure
-that no `runner-apply.sh` and no `terraform` process of that run is left. Read `apply.log` in the plan directories, but do
-not copy its resource ids: one of them is the tunnel secret. Then follow "After a failed apply" above, and remove the
-directories last, because they hold credentials.
+that no `runner-apply.sh` and no `terraform` process of that run is left. Read `apply.log` in every
+`$XDG_RUNTIME_DIR/factory-runner-apply/plan.*` directory. For a set that creates the server, it is not in the directory of
+the reviewed plan but in a second one, which no message names. Do not copy its resource ids: one of them is the tunnel
+secret. Then follow "After a failed apply" above, and remove the directories last, because they hold credentials.
 
 **`errored.tfstate`.** If a failed apply could not upload its state, Terraform leaves it in
 `apps/factory-orchestrator/infra/errored.tfstate`. That file can be the only record of what the apply created, and it

@@ -604,7 +604,7 @@ PLANFILE="$(sed -n 's/.*reviewed plan saved: \([^ ]*plan\.tfplan\).*/\1/p' "$T/s
 reset_state; pf_routes 1 tunnel; : >"$T/state/apply.fail"
 upd_plan >"$T/tf/show.json"
 rc=0; out="$("${apply_env[@]}" bash "$APPLY" rollback-host-to-access --apply "$PLANFILE" 2>&1)" || rc=$?
-check "apply: a failed apply after the heartbeat pause prints that it is paused and the re-arm step (CQ-05b)" "[ $rc -eq 1 ] && grep -q '^PATCH ' '$T/state/requests.log' && grep -q 'terraform apply failed' <<<\"\$out\" && grep -q 'is PAUSED and set rollback-host-to-access did not complete' <<<\"\$out\" && grep -q 'arm-heartbeats.sh --arm-one' <<<\"\$out\""
+check "apply: a failed apply after the heartbeat pause prints that it is paused and the re-arm step (CQ-05b)" "[ $rc -eq 1 ] && grep -q '^PATCH ' '$T/state/requests.log' && grep -q 'terraform apply failed' <<<\"\$out\" && grep -q 'is PAUSED, or was asked to pause, and set rollback-host-to-access did not complete' <<<\"\$out\" && grep -q 'arm-heartbeats.sh --arm-one' <<<\"\$out\""
 check "apply: a set that never stopped the host does not say that it did" "! grep -qE 'shut down|will not start by itself' <<<\"\$out\""
 cp "$T/sets.orig.json" "$SB/runner-expected-sets.json"
 git_commit_push sets-restore
@@ -942,8 +942,12 @@ check "tree: a Worker bundle edited during the quiesce is refused, nothing appli
   "refused 'differs from origin/main' && grep -q 'actions/shutdown' '$T/state/requests.log' && [ ! -f '$T/state/applied.log' ] && grep -q 'is PAUSED' <<<\"\$out\""
 check "quiesce: a refusal after the shutdown request says the server will not start by itself" "said '$STOPPED; nothing was applied'"
 sb_restore
-make_plan rollback-host-to-access; pv_fixture rollback-host-to-access .; quiesce_routes : running
+# since_ok <mark file> <line needle>: every --since on the output lines with that needle is at or after the marked time.
+now_mark() { printf '%s' "sleep 1.1; date -u +%Y-%m-%dT%H:%M:%SZ >'$T/state/$1'"; }
+since_ok() { grep -F -- "$2" <<<"$out" | grep -oE -- '--since [0-9TZ:-]+' | awk -v m="$(cat "$T/state/$1")" '{ n++; if ($2 < m) bad = 1 } END { exit !(m != "" && n && !bad) }'; }
+make_plan rollback-host-to-access; pv_fixture rollback-host-to-access .; quiesce_routes "$(now_mark shutdown.at)" running
 run_apply rollback-host-to-access --apply "$PLANFILE"
+check "quiesce: after a failed stop, the re-arm step counts no heartbeat sent before the shutdown request" "[ $rc -eq 1 ] && since_ok shutdown.at 're-arm it with'"
 check "quiesce: a server that does not reach off in time stops the run and says the same" \
   "refused 'did not reach status off within the bound; no apply was started' && said '$STOPPED; nothing was applied' && ! grep -q '^apply' '$T/state/order.log'"
 make_plan rollback-host-to-access; pv_fixture rollback-host-to-access .; quiesce_routes : off running 500
@@ -954,6 +958,11 @@ make_plan rollback-host-to-access; pv_fixture rollback-host-to-access .; quiesce
 run_apply rollback-host-to-access --apply "$PLANFILE"
 check "quiesce: a server that is already off gets no second shutdown request, and the set is applied" \
   "[ $rc -eq 0 ] && said 'server 777 is already off' && ! grep -q 'actions/shutdown' '$T/state/requests.log' && [ -f '$T/state/applied.log' ]"
+make_plan rollback-host-to-access; pv_fixture rollback-host-to-access .
+sed -i "s|\"PATCH https://uptime.betterstack.com/api/v2/heartbeats/4242\") |&kill -TERM \"\$(cat '$T/state/wrapper.pid')\"; sleep 0.3; |" "$T/routes.sh"
+run_apply rollback-host-to-access --apply "$PLANFILE"
+check "signals: TERM during the heartbeat pause still says that it may be paused and prints the re-arm step" \
+  "[ $rc -eq 143 ] && grep -q '^PATCH ' '$T/state/requests.log' && said 'is PAUSED, or was asked to pause' && said 'arm-heartbeats.sh --arm-one' && ! grep -qE 'actions/shutdown|^TF apply' '$T/state/requests.log'"
 make_plan rollback-host-to-access; pv_fixture rollback-host-to-access .; echo "echo '# edit' >>'$SB/worker.tf'" >"$T/state/on-show"
 run_apply rollback-host-to-access --apply "$PLANFILE"
 check "tree: an edit during the --apply show is refused before the pause" "refused 'differs from origin/main' && grep -q '^show' '$T/state/order.log' && no_write && ! said 'asked to shut down'"
@@ -1042,6 +1051,11 @@ make_minted . 'map(select(.address != "hcloud_firewall.factory_runner[0]"))'
 sed -i "s|'DELETE https://api.doppler.com/v3/configs/config/tokens/token') |&kill -INT \"\$(cat '$T/state/wrapper.pid')\"; sleep 0.3; exit 1; |" "$T/routes.sh"
 run_apply host --apply "$PLANFILE"
 check "signals: a second signal during a failing revoke does not hide the slug that is left" "[ $rc -eq 1 ] && said 'could not revoke the just-minted slug $SYN_SLUG'"
+# During the re-plan stderr goes to the plan log: cleanup must point it at the terminal again.
+make_minted; echo "kill -TERM \"\$(cat '$T/state/wrapper.pid')\"; sleep 0.3" >"$T/state/on-plan"
+sed -i "s|'DELETE https://api.doppler.com/v3/configs/config/tokens/token') |&exit 1; |" "$T/routes.sh"
+run_apply host --apply "$PLANFILE"
+check "signals: TERM during the minted re-plan with a failing revoke still names the slug that is left" "[ $rc -eq 143 ] && said 'could not revoke the just-minted slug $SYN_SLUG'"
 # A killed run leaves its logs beside the plan: its token may be the only key of a server it created.
 make_minted; echo "mint-runner-read-token: minted slug=$SYN_SLUG name=x" >"${PLANFILE%/*}/mint.err"
 run_apply host --apply "$PLANFILE"
@@ -1061,6 +1075,14 @@ printf '%s\n' "[ \"\$1\" = apply ] || exit 0" "echo 'random_id.runner_tunnel_sec
   "echo '      - b64_url = \"SYNTHETICtunnelSecret\" -> null'" "printf 'random_id.runner_tunnel_secret[0]: Creation complete [id=SYNTHETICtunnel'; exit 1" >"$T/state/on-apply"
 run_apply host --apply "$PLANFILE"
 check "apply failure: the end of a log without an error is printed without resource ids" "[ $rc -eq 1 ] && said 'random_id.runner_tunnel_secret[0]: Refreshing state... [id=withheld]' && said 'Creation complete [id=withheld]' && ! said SYNTHETICtunnel"
+# AP-027: a heartbeat of the replaced host must not count as the new host's.
+make_plan host-replace; quiesce_routes "$(now_mark shutdown.at)"; now_mark apply.at >"$T/state/on-apply"
+sed -i "s|{\"tokens\":\[|&{\"slug\":\"$SYN_OLD_SLUG\"},|" "$T/routes.sh" # the old host's token is still live
+replace_plan | jq ". + $PRIOR" >"$T/tf/show.1.json"; replace_plan "$SYN_READ_TOKEN" | jq ". + $PRIOR" >"$T/tf/show.2.json"
+run_apply host-replace --apply "$PLANFILE"
+check "apply: the checks after a host replace count no heartbeat sent before the old host was off" \
+  "[ $rc -eq 0 ] && said 'server 777 is off' && said 'pending revoke' && ! revoked && since_ok shutdown.at '--event factory-runner-heartbeat'"
+check "apply: the re-arm step counts only heartbeats sent after the apply" "since_ok apply.at 're-arm: once the new host'"
 # What each child script receives: a copy of the wrapper beside shims that log the credential names and run the real script.
 make_plan host-replace; replace_plan >"$T/tf/show.1.json"; replace_plan "$SYN_READ_TOKEN" >"$T/tf/show.2.json"
 mkdir -p "$SB/.terraform/lib"; cp "$SB/scripts/runner-apply.sh" "$SB/scripts/runner-plan-shape.sh" "$SB/.terraform/"; cp "$SB/scripts/lib/runner-http.sh" "$SB/.terraform/lib/"
@@ -2130,7 +2152,7 @@ check "affected paths: this suite is selected by every *.tf of apps/web-platform
 
 # Case-count floor (TD-10): the measured count; an early return or a skipped block that drops rows goes red here.
 # Raise with every added row (slack is attack budget). 262 -> 288: the two F23 heartbeat rows and their 24 fixture rows (#14504).
-RS_MIN_CASES=487
+RS_MIN_CASES=492
 if [ $((pass + fail)) -lt "$RS_MIN_CASES" ]; then
   printf 'GUARD FAIL: runner-scripts.test.sh ran %d cases, expected >= %d\n' "$((pass + fail))" "$RS_MIN_CASES" >&2
   exit 1

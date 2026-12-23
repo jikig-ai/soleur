@@ -467,20 +467,24 @@ HOST_STOPPED=0 # set by quiesce: the server is off or was asked to shut down, an
 SIGNALLED=0 # the exit code of a signal that arrived during terraform apply
 APPLIED=0
 APPLY_STARTED=0 # set right before terraform apply: from then on a new server may hold the minted token
-HOST_REMOVED=0 # set by pause_heartbeat: a delete, replace or rebooting in-place update of the host paused it
+HOST_REMOVED=0 # set by pause_heartbeat: a delete, replace or rebooting in-place update of the host pauses it
+START="" # set right before terraform apply, when a host that this set replaces is off and sends no more heartbeats
+utc_now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 pause_heartbeat() {
   need BETTERSTACK_API_TOKEN
+  HOST_REMOVED=1 # before the call: a signal, or a lost answer, can leave the heartbeat paused
   BETTERSTACK_API_TOKEN="$BETTERSTACK_API_TOKEN" /bin/bash "$BSS" --pause >&2 || die 1 'refused: the heartbeat could not be paused before removing the host; nothing applied'
-  HOST_REMOVED=1
   say 'heartbeat soleur-factory-runner-stg paused before the host change'
 }
 creates_server() { "$JQ" -e --arg s "$SERVER_ADDR" '[.resource_changes[]? | select(.address == $s and (.change.actions | index("create")))] | length > 0' "$1" >/dev/null; }
-rearm_note() { # $1 plan.json
+rearm_note() { # $1 plan.json. Only a heartbeat from now on counts: a host updated in place also sent some before it rebooted.
+  local since
   [ "$HOST_REMOVED" -eq 1 ] || return 0
+  since="$(utc_now)"
   if updates_server "$1"; then
-    say "re-arm: once the host's heartbeat is ok again after the in-place update ($PROBE_FORM --event factory-runner-heartbeat=event=runner_heartbeat --since $START), re-arm soleur-factory-runner-stg with $REARM_FORM"
+    say "re-arm: once the host's heartbeat is ok again after the in-place update ($PROBE_FORM --event factory-runner-heartbeat=event=runner_heartbeat --since $since), re-arm soleur-factory-runner-stg with $REARM_FORM"
   elif creates_server "$1"; then
-    say "re-arm: once the new host's heartbeat is ok ($PROBE_FORM --event factory-runner-heartbeat=event=runner_heartbeat --since $START), re-arm soleur-factory-runner-stg with $REARM_FORM"
+    say "re-arm: once the new host's heartbeat is ok ($PROBE_FORM --event factory-runner-heartbeat=event=runner_heartbeat --since $since), re-arm soleur-factory-runner-stg with $REARM_FORM"
   else
     say 'heartbeat stays paused: this set removed the host and created none'
   fi
@@ -517,6 +521,7 @@ apply_saved() { # $1 plan directory
   # still gets a Ctrl-C and then stops early.
   trap 'SIGNALLED=130' INT
   trap 'SIGNALLED=143' TERM
+  START="$(utc_now)"
   APPLY_STARTED=1
   if factory_tf apply -input=false -no-color "$1/plan.tfplan" >"$1/apply.log" 2>&1; then
     # After a signal, exit code 0 alone does not prove that nothing was skipped.
@@ -651,7 +656,6 @@ fi
 [[ "${REVIEW_DIR##*/}" =~ ^plan\.$APP_TREE\.[A-Za-z0-9]{6}$ ]] || die 1 "refused: this plan was not made on the $APP tree that origin/main holds now; re-plan, then remove $REVIEW_DIR (it holds credentials)"
 [ -f "$APPLY_PLAN" ] || die 1 'refused: the named plan does not exist'
 assert_fixture_dir "$REVIEW_DIR"
-START="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 NEW_SLUG=""
 exec 9>&2
 cleanup() {
@@ -678,15 +682,15 @@ cleanup() {
       say "the apply of set $SET did not complete: stop, and follow \"After a failed apply\" in runbook section 3.0"
       if [ -n "$server" ]; then say 'what this apply reported about the server:'; printf '%s\n' "$server" >&2; fi
     fi
-    # A failed apply or quiesce after the pause leaves the heartbeat paused: say so, with the re-arm step (CQ-05b).
+    # A failed pause, quiesce or apply can leave the heartbeat paused: say so, with the re-arm step (CQ-05b).
     if [ "$HOST_REMOVED" -eq 1 ]; then
-      say "heartbeat soleur-factory-runner-stg is PAUSED and set $SET did not complete"
+      say "heartbeat soleur-factory-runner-stg is PAUSED, or was asked to pause, and set $SET did not complete"
       if [ "$HOST_STOPPED" -eq 1 ] && [ "$APPLY_STARTED" -eq 0 ]; then
         say 'the server is off or was asked to shut down, and will not start by itself; nothing was applied: fix the cause, then re-plan and apply the set again, or have the owner authorize powering it on'
       elif [ "$HOST_STOPPED" -eq 1 ]; then
         say 'the server was shut down before the apply: it may be off or removed, and will not start by itself'
       fi
-      say "only once a host's heartbeat is ok ($PROBE_FORM --event factory-runner-heartbeat=event=runner_heartbeat --since $START), re-arm it with $REARM_FORM"
+      say "only once a host's heartbeat is ok ($PROBE_FORM --event factory-runner-heartbeat=event=runner_heartbeat --since $(utc_now)), re-arm it with $REARM_FORM"
     fi
     if [ -n "$NEW_SLUG" ] && [ "$APPLY_STARTED" -eq 1 ]; then
       say "the minted read token (slug $NEW_SLUG) was NOT revoked: a server this apply created reads its secrets with it. Do not run --revoke-others. Push infra/errored.tfstate first if it exists; then, only if the state and the lines above show no server from this run, run $MINT_FORM --revoke-slug $NEW_SLUG"

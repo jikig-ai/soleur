@@ -83,3 +83,13 @@ Round-1 findings: all closed, except PR-8 and PR-10 (partly, closed by this roun
 - The lead's own acceptance check then found a regression that no seat saw: the new killed-run row in `runner-scripts.test.sh` moved and removed a path through unguarded variables, so `fixture-relative-assert.test.sh` was red (61/2). The round-2 fix commit had not re-run that ratchet. class=test fixture path round=3 class-fix=landed run-time-binding=n/a
 - `fix-round-cap: escalate escalations=0 cap=2 source=tally shas= post_cap=0`: the fix for both goes to an escalated class panel over `40dc65a8fc..HEAD`.
 - `scripts/test-affected-kb-consumers.test.sh` timed out once at 570 s with no output (machine load about 40); re-run with a longer limit.
+
+### Escalated round 1 (range `40dc65a8fc..3135a90316`, 11 of 11 seats, P1/P2/P3 0/1/5)
+
+- SE-1, SEC-H1 (P2, two seats): the time from which a heartbeat counts was taken before the mint and the shutdown, so a heartbeat of the replaced host could count as the new host's and release `--revoke-others` (AP-027). It is now taken right before the apply, and the re-arm texts count from the moment they are printed. The early stamp is older than this PR. class=stale time anchor round=4 class-fix=landed run-time-binding=n/a
+- CQE-1: a signal during the heartbeat pause hid that the heartbeat may be paused. The flag is set before the call. class=lost result round=4 class-fix=landed run-time-binding=n/a
+- TDE-1: no row covered the stderr redirect in `cleanup`. AS-17 and AS-18: the runbook names the directory of the second `apply.log` and the run time of an `--apply`. PR-15: PR body. All fixed.
+- Correction to the round-1 ledger above (git-history L1): signal recording, the killed-run refusal and the already-off check landed in `c80349aa64`, not in `b556b1d96e`. The "9 mutants" line covers only what `b556b1d96e` held.
+- Mutants for these fixes: one copy with all five edits reverted; each of the five new rows is red on it.
+- `scripts/test-affected-kb-consumers.test.sh` re-run: 32 passed, 0 failed.
+- `fix-round-cap: escalate escalations=1 cap=2 source=tally shas=750e45dfba post_cap=0`
