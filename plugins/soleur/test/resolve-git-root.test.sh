@@ -134,13 +134,107 @@ assert_eq "$ROOT" "$COMMON" "GIT_COMMON_ROOT equals GIT_ROOT in bare repo"
 rm -rf "$TEST_DIR"
 echo ""
 
-# Test 11: _resolve_common_dir is not leaked into caller namespace
-echo "Test 11: _resolve_common_dir is not leaked"
+# Test 11: _resolve_* internals are not leaked into caller namespace (rc=0 and rc=1)
+echo "Test 11: _resolve_* vars/functions are not leaked"
 TEST_DIR=$(mktemp -d -p "$SUITE_TMP")
 assert_fixture_dir "$TEST_DIR"
 git -C "$TEST_DIR" init -q
-LEAKED=$(cd "$TEST_DIR" && source "$HELPER" && [[ -v _resolve_common_dir ]] && echo "leaked" || echo "clean")
-assert_eq "clean" "$LEAKED" "_resolve_common_dir not leaked into caller"
+LEAKED=$(cd "$TEST_DIR" && source "$HELPER" && { compgen -v _resolve_; compgen -A function _resolve_; } || true)
+assert_eq "" "$LEAKED" "zero _resolve_* vars or functions leaked on rc=0"
+TEST_NOGIT=$(mktemp -d -p "$SUITE_TMP")
+assert_fixture_dir "$TEST_NOGIT"
+LEAKED_ERR=$(cd "$TEST_NOGIT" && { source "$HELPER" 2>/dev/null || true; } && { compgen -v _resolve_; compgen -A function _resolve_; } || true)
+assert_eq "" "$LEAKED_ERR" "zero _resolve_* vars or functions leaked on rc=1"
+rm -rf "$TEST_DIR" "$TEST_NOGIT"
+echo ""
+
+# Test 12: --separate-git-dir ending in /.git (main + linked before/after pinning)
+echo "Test 12: --separate-git-dir ending in /.git (main + linked pinned)"
+TEST_DIR=$(mktemp -d -p "$SUITE_TMP")
+assert_fixture_dir "$TEST_DIR"
+mkdir -p "$TEST_DIR/decoy" "$TEST_DIR/real"
+git init -q -b main --separate-git-dir "$TEST_DIR/decoy/.git" "$TEST_DIR/real"
+git -C "$TEST_DIR/real" config user.email "test@test.local"
+git -C "$TEST_DIR/real" config user.name "Test"
+git -C "$TEST_DIR/real" config commit.gpgsign false
+git -C "$TEST_DIR/real" commit -q --allow-empty -m "init"
+MAIN_RES=$(cd "$TEST_DIR/real" && source "$HELPER" && echo "ROOT=$GIT_ROOT COMMON=$GIT_COMMON_ROOT BARE=$IS_BARE")
+assert_eq "ROOT=$TEST_DIR/real COMMON=$TEST_DIR/real BARE=false" "$MAIN_RES" "separate-git-dir main checkout resolves to real checkout, not decoy"
+git -C "$TEST_DIR/real" worktree add -q "$TEST_DIR/real/.worktrees/wt1" -b wt1
+git config --file "$TEST_DIR/decoy/.git/config" soleur.mainworktree "$TEST_DIR/real"
+WT_PINNED=$(cd "$TEST_DIR/real/.worktrees/wt1" && source "$HELPER" && echo "ROOT=$GIT_ROOT COMMON=$GIT_COMMON_ROOT BARE=$IS_BARE")
+assert_eq "ROOT=$TEST_DIR/real/.worktrees/wt1 COMMON=$TEST_DIR/real BARE=false" "$WT_PINNED" "pinned separate-git-dir linked worktree resolves GIT_COMMON_ROOT to real checkout"
+# Invalid pins (unrelated repo, non-git dir, linked worktree itself, relative path) must fail closed
+mkdir -p "$TEST_DIR/other-repo" "$TEST_DIR/non-git"
+git -C "$TEST_DIR/other-repo" init -q -b main
+for bad_pin in "$TEST_DIR/other-repo" "$TEST_DIR/non-git" "$TEST_DIR/real/.worktrees/wt1" "../real"; do
+  git config --file "$TEST_DIR/decoy/.git/config" soleur.mainworktree "$bad_pin"
+  BAD_RC=0
+  (cd "$TEST_DIR/real/.worktrees/wt1" && source "$HELPER") >/dev/null 2>&1 || BAD_RC=$?
+  assert_eq "1" "$BAD_RC" "invalid soleur.mainworktree pin ($bad_pin) fails closed with return 1"
+done
+rm -rf "$TEST_DIR"
+echo ""
+
+# Test 13: --separate-git-dir NOT ending in /.git (main works, unpinned linked fails closed, pinned succeeds)
+echo "Test 13: --separate-git-dir NOT ending in /.git"
+TEST_DIR=$(mktemp -d -p "$SUITE_TMP")
+assert_fixture_dir "$TEST_DIR"
+mkdir -p "$TEST_DIR/real2"
+git init -q -b main --separate-git-dir "$TEST_DIR/admin-dir" "$TEST_DIR/real2"
+git -C "$TEST_DIR/real2" config user.email "test@test.local"
+git -C "$TEST_DIR/real2" config user.name "Test"
+git -C "$TEST_DIR/real2" config commit.gpgsign false
+git -C "$TEST_DIR/real2" commit -q --allow-empty -m "init"
+MAIN2=$(cd "$TEST_DIR/real2" && source "$HELPER" && echo "ROOT=$GIT_ROOT COMMON=$GIT_COMMON_ROOT")
+assert_eq "ROOT=$TEST_DIR/real2 COMMON=$TEST_DIR/real2" "$MAIN2" "non-/.git separate-git-dir main resolves to real2"
+git -C "$TEST_DIR/real2" worktree add -q "$TEST_DIR/real2/.worktrees/wt2" -b wt2
+UNPIN_RC=0
+(cd "$TEST_DIR/real2/.worktrees/wt2" && source "$HELPER") >/dev/null 2>&1 || UNPIN_RC=$?
+assert_eq "1" "$UNPIN_RC" "unpinned non-/.git separate-git-dir linked worktree fails closed"
+# Pin pointing at admin-dir itself must fail closed
+git config --file "$TEST_DIR/admin-dir/config" soleur.mainworktree "$TEST_DIR/admin-dir"
+ADMIN_PIN_RC=0
+(cd "$TEST_DIR/real2/.worktrees/wt2" && source "$HELPER") >/dev/null 2>&1 || ADMIN_PIN_RC=$?
+assert_eq "1" "$ADMIN_PIN_RC" "pin pointing at separate admin-dir fails closed with return 1"
+git config --file "$TEST_DIR/admin-dir/config" soleur.mainworktree "$TEST_DIR/real2"
+PIN2=$(cd "$TEST_DIR/real2/.worktrees/wt2" && source "$HELPER" && echo "ROOT=$GIT_ROOT COMMON=$GIT_COMMON_ROOT")
+assert_eq "ROOT=$TEST_DIR/real2/.worktrees/wt2 COMMON=$TEST_DIR/real2" "$PIN2" "pinned non-/.git separate-git-dir linked worktree resolves to real2"
+rm -rf "$TEST_DIR"
+echo ""
+
+# Test 14: Linked worktree of genuine bare repo & bare-in-.git repo
+echo "Test 14: Linked worktree of genuine bare & bare-in-.git repos"
+TEST_DIR=$(mktemp -d -p "$SUITE_TMP")
+assert_fixture_dir "$TEST_DIR"
+git init -q -b main "$TEST_DIR/seed"
+git -C "$TEST_DIR/seed" config user.email "test@test.local"
+git -C "$TEST_DIR/seed" config user.name "Test"
+git -C "$TEST_DIR/seed" config commit.gpgsign false
+git -C "$TEST_DIR/seed" commit -q --allow-empty -m "init"
+git clone -q --bare "$TEST_DIR/seed" "$TEST_DIR/gen.git"
+git -C "$TEST_DIR/gen.git" worktree add -q "$TEST_DIR/gen.git/.worktrees/wt-g" -b wt-g main
+GEN_WT=$(cd "$TEST_DIR/gen.git/.worktrees/wt-g" && source "$HELPER" && echo "ROOT=$GIT_ROOT COMMON=$GIT_COMMON_ROOT BARE=$IS_BARE")
+assert_eq "ROOT=$TEST_DIR/gen.git/.worktrees/wt-g COMMON=$TEST_DIR/gen.git BARE=false" "$GEN_WT" "linked worktree of genuine bare repo sets GIT_COMMON_ROOT to bare dir"
+mkdir -p "$TEST_DIR/bdot"
+git clone -q --bare "$TEST_DIR/seed" "$TEST_DIR/bdot/.git"
+git -C "$TEST_DIR/bdot" worktree add -q "$TEST_DIR/bdot/.worktrees/wt-b" -b wt-b main
+BDOT_ROOT=$(cd "$TEST_DIR/bdot" && source "$HELPER" && echo "ROOT=$GIT_ROOT COMMON=$GIT_COMMON_ROOT BARE=$IS_BARE")
+assert_eq "ROOT=$TEST_DIR/bdot COMMON=$TEST_DIR/bdot BARE=true" "$BDOT_ROOT" "bare-in-.git root resolves above .git with IS_BARE=true"
+BDOT_WT=$(cd "$TEST_DIR/bdot/.worktrees/wt-b" && source "$HELPER" && echo "ROOT=$GIT_ROOT COMMON=$GIT_COMMON_ROOT BARE=$IS_BARE")
+assert_eq "ROOT=$TEST_DIR/bdot/.worktrees/wt-b COMMON=$TEST_DIR/bdot BARE=false" "$BDOT_WT" "linked worktree of bare-in-.git sets GIT_COMMON_ROOT to bare-in-.git root"
+rm -rf "$TEST_DIR"
+echo ""
+
+# Test 15: Symlinked parent canonicalized via pwd -P and caller set -euo pipefail preserved
+echo "Test 15: Symlink canonicalization and strict caller shell options"
+TEST_DIR=$(mktemp -d -p "$SUITE_TMP")
+assert_fixture_dir "$TEST_DIR"
+mkdir -p "$TEST_DIR/real-parent/repo"
+git -C "$TEST_DIR/real-parent/repo" init -q
+ln -s "$TEST_DIR/real-parent" "$TEST_DIR/link-parent"
+SYM_RES=$(set -euo pipefail; cd "$TEST_DIR/link-parent/repo" && source "$HELPER" && echo "ROOT=$GIT_ROOT COMMON=$GIT_COMMON_ROOT")
+assert_eq "ROOT=$TEST_DIR/real-parent/repo COMMON=$TEST_DIR/real-parent/repo" "$SYM_RES" "symlinked parent canonicalized to physical path under set -euo pipefail"
 rm -rf "$TEST_DIR"
 echo ""
 

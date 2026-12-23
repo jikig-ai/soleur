@@ -285,6 +285,49 @@ describe("extractGitLockMarkers", () => {
     }
   });
 
+  test("SOLEUR_WORKTREE_ROOT_UNRESOLVED is outcome-discriminated: mode=refused is wedged, mode=degraded is mirrored-not-paged (#14419)", () => {
+    const refused =
+      "SOLEUR_WORKTREE_ROOT_UNRESOLVED reason=mainworktree-unpinned verb=create mode=refused";
+    const [mRefused] = extractGitLockMarkers(refused);
+    expect(mRefused?.line).toBe(refused);
+    expect(mRefused?.wedged).toBe(true);
+
+    const refusedPrefixed = `[error] ${refused}`;
+    const [mRefusedPrefixed] = extractGitLockMarkers(refusedPrefixed);
+    expect(mRefusedPrefixed?.line).toBe(refusedPrefixed);
+    expect(mRefusedPrefixed?.wedged).toBe(true);
+
+    const degraded =
+      "SOLEUR_WORKTREE_ROOT_UNRESOLVED reason=mainworktree-unpinned verb=list mode=degraded";
+    const [mDegraded] = extractGitLockMarkers(degraded);
+    expect(mDegraded?.line).toBe(degraded);
+    expect(mDegraded?.wedged).toBe(false);
+
+    const degradedPrefixed = `[warn] ${degraded}`;
+    const [mDegradedPrefixed] = extractGitLockMarkers(degradedPrefixed);
+    expect(mDegradedPrefixed?.line).toBe(degradedPrefixed);
+    expect(mDegradedPrefixed?.wedged).toBe(false);
+  });
+
+  test("SOLEUR_WORKTREE_CONTAINMENT_REFUSED is wedged (including prefixed forms) and SOLEUR_WORKTREE_GITIGNORE_SKIPPED is mirrored-not-paged (#14419)", () => {
+    const containment =
+      "SOLEUR_WORKTREE_CONTAINMENT_REFUSED reason=candidate-symlink op=orphan-reap";
+    const [mContainment] = extractGitLockMarkers(containment);
+    expect(mContainment?.line).toBe(containment);
+    expect(mContainment?.wedged).toBe(true);
+
+    const containmentPrefixed = `[error] ${containment}`;
+    const [mContainmentPrefixed] = extractGitLockMarkers(containmentPrefixed);
+    expect(mContainmentPrefixed?.line).toBe(containmentPrefixed);
+    expect(mContainmentPrefixed?.wedged).toBe(true);
+
+    const gitignoreSkipped =
+      "SOLEUR_WORKTREE_GITIGNORE_SKIPPED reason=genuine-bare-admin-dir";
+    const [mSkipped] = extractGitLockMarkers(gitignoreSkipped);
+    expect(mSkipped?.line).toBe(gitignoreSkipped);
+    expect(mSkipped?.wedged).toBe(false);
+  });
+
   test("returns [] for output with no markers, and for empty input", () => {
     expect(extractGitLockMarkers("just some normal git output\nProsuming worktree")).toEqual([]);
     expect(extractGitLockMarkers("")).toEqual([]);
