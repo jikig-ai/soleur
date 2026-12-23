@@ -47,15 +47,17 @@ if [ "$(grep -cxF "    env = {b\"PATH\": b\"$LAUNCH_PATH\"}" "$SWEEPER")" != 1 ]
 fi
 
 # Helper: run a probe with a given UTC date override (or unset) under sweeper-like env -i.
+# Output always lands in "$D/out" and "$D/err" (anchored on absolute mktemp root $D).
 run_probe() {
-  local p="$1" override="$2" out_f="$3" err_f="$4" rc=0
+  local p="$1" override="$2" rc=0
+  assert_fixture_dir "$D"
   if [ "$override" = "__UNSET__" ]; then
     env -i PATH="$LAUNCH_PATH" HOME="${HOME:-/nonexistent}" SOLEUR_FT_EARLIEST=2027-01-03T00:00:00Z \
-      timeout -k 2 10 "$p" >"$out_f" 2>"$err_f" </dev/null || rc=$?
+      timeout -k 2 10 "$p" >"$D/out" 2>"$D/err" </dev/null || rc=$?
   else
     env -i PATH="$LAUNCH_PATH" HOME="${HOME:-/nonexistent}" SOLEUR_FT_EARLIEST=2027-01-03T00:00:00Z \
       OPENROUTER_DPA_NOW_UTC="$override" \
-      timeout -k 2 10 "$p" >"$out_f" 2>"$err_f" </dev/null || rc=$?
+      timeout -k 2 10 "$p" >"$D/out" 2>"$D/err" </dev/null || rc=$?
   fi
   return "$rc"
 }
@@ -95,35 +97,35 @@ verdict() {
   fi
 
   # 2. Pre-2027-01-03 exact boundary (2027-01-02 and ISO-8601 2027-01-02T23:59:59Z) -> exit 2 (NOT YET).
-  rc=0; run_probe "$p" "2027-01-02" "$out_f" "$err_f" || rc=$?
+  rc=0; run_probe "$p" "2027-01-02" || rc=$?
   [ "$rc" -eq 2 ] || { printf 'pre-m1 rc %s (want 2)' "$rc"; return; }
   h="$(check_public_hygiene "$out_f" "$err_f")"; [ -z "$h" ] || { printf 'pre-m1 %s' "$h"; return; }
   grep -qF 'NOT YET:' "$out_f" || { printf 'pre-m1 missing NOT YET'; return; }
 
-  rc=0; run_probe "$p" "2027-01-02T23:59:59Z" "$out_f" "$err_f" || rc=$?
+  rc=0; run_probe "$p" "2027-01-02T23:59:59Z" || rc=$?
   [ "$rc" -eq 2 ] || { printf 'pre-m1-iso rc %s (want 2)' "$rc"; return; }
   h="$(check_public_hygiene "$out_f" "$err_f")"; [ -z "$h" ] || { printf 'pre-m1-iso %s' "$h"; return; }
 
   # 3. Milestone 1 (2027-01-03 and ISO-8601 2027-01-03T00:00:00Z) -> exit 5 (ACTION REQUIRED).
-  rc=0; run_probe "$p" "2027-01-03" "$out_f" "$err_f" || rc=$?
+  rc=0; run_probe "$p" "2027-01-03" || rc=$?
   [ "$rc" -eq 5 ] || { printf 'm1 rc %s (want 5)' "$rc"; return; }
   h="$(check_public_hygiene "$out_f" "$err_f")"; [ -z "$h" ] || { printf 'm1 %s' "$h"; return; }
   grep -qF 'ACTION REQUIRED:' "$out_f" || { printf 'm1 missing ACTION REQUIRED'; return; }
   grep -qF '2027-01-03' "$out_f" || { printf 'm1 missing 2027-01-03'; return; }
   grep -qF 'follow-through' "$out_f" || { printf 'm1 missing label-removal note'; return; }
 
-  rc=0; run_probe "$p" "2027-01-03T00:00:00Z" "$out_f" "$err_f" || rc=$?
+  rc=0; run_probe "$p" "2027-01-03T00:00:00Z" || rc=$?
   [ "$rc" -eq 5 ] || { printf 'm1-iso rc %s (want 5)' "$rc"; return; }
   h="$(check_public_hygiene "$out_f" "$err_f")"; [ -z "$h" ] || { printf 'm1-iso %s' "$h"; return; }
 
   # 4. Milestone 1 upper bound (2027-01-09) -> exit 5 (still Milestone 1, not Milestone 2).
-  rc=0; run_probe "$p" "2027-01-09" "$out_f" "$err_f" || rc=$?
+  rc=0; run_probe "$p" "2027-01-09" || rc=$?
   [ "$rc" -eq 5 ] || { printf 'm1-end rc %s (want 5)' "$rc"; return; }
   h="$(check_public_hygiene "$out_f" "$err_f")"; [ -z "$h" ] || { printf 'm1-end %s' "$h"; return; }
   grep -qF 'Milestone 1' "$out_f" || { printf 'm1-end missing Milestone 1'; return; }
 
   # 5. Milestone 2 (2027-01-10) -> exit 5 (ACTION REQUIRED, standalone DPA live public read-back).
-  rc=0; run_probe "$p" "2027-01-10" "$out_f" "$err_f" || rc=$?
+  rc=0; run_probe "$p" "2027-01-10" || rc=$?
   [ "$rc" -eq 5 ] || { printf 'm2 rc %s (want 5)' "$rc"; return; }
   h="$(check_public_hygiene "$out_f" "$err_f")"; [ -z "$h" ] || { printf 'm2 %s' "$h"; return; }
   grep -qF 'ACTION REQUIRED:' "$out_f" || { printf 'm2 missing ACTION REQUIRED'; return; }
@@ -132,16 +134,16 @@ verdict() {
   grep -qF 'follow-through' "$out_f" || { printf 'm2 missing label-removal note'; return; }
 
   # 6. Malformed clock override (incl. invalid ISO hour T25:00:00Z) -> exit 3 (CANNOT ESTABLISH).
-  rc=0; run_probe "$p" "not-a-date" "$out_f" "$err_f" || rc=$?
+  rc=0; run_probe "$p" "not-a-date" || rc=$?
   [ "$rc" -eq 3 ] || { printf 'bad-date rc %s (want 3)' "$rc"; return; }
   h="$(check_public_hygiene "$out_f" "$err_f")"; [ -z "$h" ] || { printf 'bad-date %s' "$h"; return; }
   grep -qF 'CANNOT ESTABLISH:' "$out_f" || { printf 'bad-date missing CANNOT ESTABLISH'; return; }
 
-  rc=0; run_probe "$p" "2027-02-31" "$out_f" "$err_f" || rc=$?
+  rc=0; run_probe "$p" "2027-02-31" || rc=$?
   [ "$rc" -eq 3 ] || { printf 'impossible-date rc %s (want 3)' "$rc"; return; }
   h="$(check_public_hygiene "$out_f" "$err_f")"; [ -z "$h" ] || { printf 'impossible-date %s' "$h"; return; }
 
-  rc=0; run_probe "$p" "2027-01-03T25:00:00Z" "$out_f" "$err_f" || rc=$?
+  rc=0; run_probe "$p" "2027-01-03T25:00:00Z" || rc=$?
   [ "$rc" -eq 3 ] || { printf 'impossible-iso-time rc %s (want 3)' "$rc"; return; }
   h="$(check_public_hygiene "$out_f" "$err_f")"; [ -z "$h" ] || { printf 'impossible-iso-time %s' "$h"; return; }
 
@@ -156,11 +158,11 @@ verdict() {
 
   # 8. SIGPIPE-ignored subshell -> exit 5 cleanly.
   rc=0
-  ( trap '' PIPE; run_probe "$p" "2027-01-10" "$out_f" "$err_f" ) || rc=$?
+  ( trap '' PIPE; run_probe "$p" "2027-01-10" ) || rc=$?
   [ "$rc" -eq 5 ] || { printf 'sigpipe rc %s (want 5)' "$rc"; return; }
 
   # 9. Unset override runs real system clock and never exits 0 or 1.
-  rc=0; run_probe "$p" "__UNSET__" "$out_f" "$err_f" || rc=$?
+  rc=0; run_probe "$p" "__UNSET__" || rc=$?
   case "$rc" in
     2|5) ;;
     *) printf 'live-clock rc %s (want 2 or 5)' "$rc"; return ;;
@@ -193,11 +195,11 @@ if [ -z "$v" ]; then ok 'probe: all branches, never 0/1, xtrace 78, EXIT trap, S
 for bad_rc in 0 1; do
   mp="$D/trap-remap-${bad_rc}.sh"
   sed -E "s/^exit 5$/exit ${bad_rc}/" "$PROBE" > "$mp"; chmod +x "$mp"
-  rc=0; run_probe "$mp" "2027-01-10" "$D/tr-out" "$D/tr-err" || rc=$?
-  if [ "$rc" -eq 3 ] && grep -qF "CANNOT ESTABLISH: unexpected exit status ${bad_rc}" "$D/tr-out"; then
+  rc=0; run_probe "$mp" "2027-01-10" || rc=$?
+  if [ "$rc" -eq 3 ] && grep -qF "CANNOT ESTABLISH: unexpected exit status ${bad_rc}" "$D/out"; then
     ok "EXIT trap remaps stray exit ${bad_rc} -> exit 3 (never ${bad_rc})"
   else
-    bad "EXIT trap remap for ${bad_rc}: got rc=${rc} out=$(cat "$D/tr-out")"
+    bad "EXIT trap remap for ${bad_rc}: got rc=${rc} out=$(cat "$D/out")"
   fi
 done
 
