@@ -28,8 +28,8 @@ fail=0
 ok() { pass=$((pass + 1)); printf 'ok   %s\n' "$*"; }
 bad() { fail=$((fail + 1)); printf 'FAIL %s\n' "$*"; }
 
-# --- 1. Required files & .pr-plan-skip sentinel ------------------------------
-for f in main.tf variables.tf outputs.tf .pr-plan-skip tests/trial-guardrails.tftest.hcl worker/wrangler.jsonc worker/Dockerfile worker/src/index.mjs worker/src/inventory.mjs worker/src/egress-adapter.mjs worker/src/spend-guard.mjs; do
+# --- 1. Required files --------------------------------------------------------
+for f in main.tf variables.tf outputs.tf tests/trial-guardrails.tftest.hcl worker/wrangler.jsonc worker/Dockerfile worker/src/index.mjs worker/src/inventory.mjs worker/src/egress-adapter.mjs worker/src/spend-guard.mjs; do
   if [[ -f "$INFRA_DIR/$f" && -s "$INFRA_DIR/$f" ]]; then
     ok "file present and non-empty: $f"
   else

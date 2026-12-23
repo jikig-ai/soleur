@@ -1,7 +1,0 @@
-# (#9859 Arm D, ADR-325) Disjoint synthetic Cloudflare Sandbox trial Terraform root.
-#
-# Never runs in PR speculative `terraform plan` against live R2 state. Offline validation
-# (`terraform validate` + `main.test.sh` + `terraform test`) runs in the explicit
-# `Terraform validate and test the cf-sandbox-trial root` step of `infra-validation.yml`.
-# Live runs execute only via manual `workflow_dispatch` on `.github/workflows/cf-sandbox-trial.yml`
-# with `dry_run: false`, `confirm: RUN-CF-SANDBOX-TRIAL`, and `web-platform-infra-apply` approval.
