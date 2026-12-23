@@ -12,6 +12,15 @@ brand_survival_threshold: single-user incident
 requires_cpo_signoff: true
 ---
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-23, after plan review. The parent plan was already deep, so this pass used three targeted checks (security, observability, claims against the tree) instead of every available agent.
+
+1. The capture beside a real API key no longer relies on the recorder alone.
+2. The alert email is true whether the gate is armed or not.
+3. The checks after merge are commands that were run once today and returned both hosts.
+4. The lockfile proof adds signatures, and the image's second CLI install is tied to the lockfile copy.
+
 ## Overview
 
 Second of three steps in #14551 (`Ref #14551`, never `Closes`). The two runtime pins move to the first release that knows the 5.6 model ids, together with guards that can still read the new binaries. Model ids stay on 5.5. The id swap, effort, the new stop reason and the comparison are PR 2.
@@ -44,7 +53,7 @@ This plan re-uses the measurements and rulings of the first plan, called "the pa
 | Parent plan | Current tree | Response |
 |---|---|---|
 | Lists the network-cache files, but not that a re-measurement is owed | `sandbox-network-access-runtime.test.ts` requires the installed SDK to equal `MEASURED_BASELINE`. `MOVE_RULE` allows that value to move only with a verdict from `remeasure-sdk-sandbox-network-cache.sh` and an ADR-278 addendum. The script refuses versions younger than 3 days. | 1b.8b and the merge date above |
-| "Seven `PATH`-shim harnesses" that need a dispatcher | Ten real-SDK files, and every shimmed one ends in the same shim | Fixed wrapper and a census (J1) |
+| "Seven `PATH`-shim harnesses" that need a dispatcher | More files start the real SDK, and every shimmed one ends in the same shim | Fixed wrapper and a census (J1) |
 | Delete the scanners | The Bun floor, the `apply-seccomp` census and the helper-selection lines still work | Kept (H6) |
 | 1b.9 blocks the canary in this PR | The restarted soak cannot complete before 2026-12-26 02:14 UTC, and the operator kept that condition | Gate ships disarmed (H1) |
 | Revert the pin and keep the rest | The repository squash-merges, and later commits move values tied to the pin | Revert the whole squash commit (J6) |
@@ -133,7 +142,7 @@ Files are listed per group under "Files to Edit". Each has one owner, so groups 
 - **Old-pin CI run (J3).** A draft pull request skips the `test-webplat` job, and a skipped suite is not green. After B to F, push and run `gh workflow run ci.yml --ref feat-one-shot-claude-cli-sdk-2-1-354-pins`. Record the run's URL and commit. G starts only when it is green. Also dispatch `main-health-monitor.yml` once with `dry_run=true`: nothing else exercises its change before merge.
 - **Cut line (J7).** That commit is also where the PR could be cut if the pins get stuck.
 - **Between G and H** the branch is expected to be red: H moves the values that are tied to the installed version.
-- **D keeps every export of `vendored-bwrap-tail.ts` that C's test imports.** It deletes only the tail, mount-table and bridge readers.
+- **D keeps every export of `vendored-bwrap-tail.ts` that C's test imports.** It deletes only the builder-tail extraction, the mount-table readers and the bridge readers; the comparators for a captured tail stay.
 
 ### Group A
 
@@ -219,28 +228,31 @@ A valid "no" needs the positive control to pass in the same run. A failed contro
 
 - **Wrapper.** `test/helpers/bwrap-test-wrapper.sh`, root-owned and off `PATH`, always runs the checkout's `infra/bwrap-shim/bwrap`. A CI-only `/etc/claude-code/managed-settings.json` names the wrapper, never `/usr/local/bin/bwrap`.
   - The installer writes in the repository's filter path as the default for `SOLEUR_BWRAP_SECCOMP_BPF`, because `/app/infra/…` does not exist on a runner. `ci.yml` (`test-webplat`) and `main-health-monitor.yml` both call it.
-  - `SOLEUR_TEST_BWRAP_LOG` names a directory; each call writes its own file with the argv and whether the filter variable was set.
+  - `SOLEUR_TEST_BWRAP_LOG` names a directory; each call writes its own file with the argv and whether the filter variable was set. `--setenv` entries keep the name only. The directory is 0700, is deleted after the suite and is never uploaded; a failed assertion prints counts, not argv. The same rule holds for 1b.3's recorder and the evidence file.
   - Each harness must find a record that contains its own scripted command. A log that is only non-empty proves nothing: a bare `--version` call fills it.
-- **Local runner.** Never install the wrapper on a developer machine: the admin file would redirect that person's own Claude Code. A small script starts the suites in a private namespace (`unshare -rm`, a read-only overlay on `/etc`, then the caller's uid) with files from the same installer. 1b.3 and the network-cache harness use the same overlay. Without wrapper or runner, the suites skip with a printed reason, and throw under `C4_BWRAP_REQUIRED=1`.
+- **Local runner.** Never install the wrapper on a developer machine: the admin file would redirect that person's own Claude Code. A small script starts the suites in a private namespace (`unshare -rm`, a read-only overlay on `/etc`, then the caller's uid) with files from the same installer. The network-cache harness uses the same overlay. 1b.3 runs at the same time as this group, so it builds its own. Without wrapper or runner, the suites skip with a printed reason, and throw under `C4_BWRAP_REQUIRED=1`.
 - **Harnesses.** Move every real-SDK site:
 
 | Site | Change |
 |---|---|
 | `sandbox-proc-mask-runtime`, `agent-sandbox-credential-deny-behavioural`, `sandbox-wrapped-command-runtime` | wrapper and record assertion |
 | Two-tenant test in `sandbox-wrapped-command-runtime` | one log directory per session through `tenantEnv`; assert each |
-| `sandbox-credential-deny-runtime`, control arm | one closed switch, `SOLEUR_TEST_BWRAP_UNSHIMMED=1`, runs `/usr/bin/bwrap` and is logged as such; a test pins that only this file sets it |
+| `sandbox-credential-deny-runtime`, control arm | one closed switch, `SOLEUR_TEST_BWRAP_UNSHIMMED=1`, runs `/usr/bin/bwrap` and is logged as such; a test pins that only this file sets it, workflows included |
 | `sandbox-credential-deny-argv` | wrapper, then shim, then `SOLEUR_BWRAP_REAL` set to a recorder that exits 0 |
 | `broker-mechanism-spike` | add the log variable to its hand-built `childEnv` |
-| `sandbox-isolation`, `query()` tiers | wrapper and record assertion; the PR body says these tiers need an API key and do not run in CI |
+| `sandbox-isolation`, `query()` tiers | wrapper and record assertion, with the log helper imported dynamically inside these tiers, because this file ships in the image and runs there at deploy time; the PR body says these tiers need an API key and do not run in CI |
 | `sandbox-canary.mjs` and the plugin-root probe, which run beside a real key | the container's own admin file names the recorder directly, with every path written in, never taken from the environment |
-| `test/infra/egress-chain/sdk-sandbox-driver.mts` | unshimmed today, unchanged; listed as such |
+| `test/infra/egress-chain/sdk-sandbox-driver.mts`, `test/canusertool-caching.test.ts`, `scripts/dev-probe-destroy-ask.ts`, `scripts/dev-probe-approval-gate.ts`, `scripts/spike/cache-control-forwarding.ts` | unshimmed today, unchanged; listed as such in the census |
 
-- **Census.** A test lists every file under `test/` and `scripts/` that imports the SDK's real `query`, each marked "wrapper", "own admin file" or "unshimmed, with reason". An unlisted file fails.
+- **Census.** A test lists every file under `test/` and `scripts/` that imports the SDK's real `query`, `doCapture` or the network-cache harness, each marked "wrapper", "own admin file" or "unshimmed, with reason". An unlisted file fails.
 - **Plugin-root probe.** "No sandbox spawn captured" becomes a failure instead of an infra skip whenever the model did issue a Bash call.
 - **Capture (J4).** Record every invocation in a new file, `test/fixtures/sandbox-captured-calls.json`: the vendor argv and the argv the shim passes on, with and without web access. `infra/sandbox-canary-argv.json` and its schema stay as they are, because production replays it.
-  - The recorder runs the production shim with `SOLEUR_BWRAP_REAL` set to a second recorder that exits 0, so no command ever runs. `doCapture` gets an `allowWebEgress` parameter and no longer stops at the first call.
+  - The recorder runs the production shim with `SOLEUR_BWRAP_REAL` set to a second recorder that exits 0, so no command runs. `doCapture` gets an `allowWebEgress` parameter and no longer stops at the first call.
+  - **Beside a real key, the recorder must not be the only barrier.** Today both harnesses auto-allow Bash and approve any input, and a real `bwrap` is installed in the container. In `sandbox-canary.mjs` and the plugin-root probe: set `tools: ["Bash"]`, drop `allowedTools`, and let `canUseTool` allow only the exact scripted command. Before any model turn, remove `/usr/bin/bwrap` from the container, check that it is gone, and compare the admin file byte for byte. The first recorder exits non-zero unless the second is an absolute, executable path; the shim's default would be the real `bwrap`.
+  - The in-image shell scripts write the admin file. `sandbox-canary.mjs` ships in the production image, so it only reads and compares that file.
   - Any `--args` fails the capture. The old pin uses none, and a refusal cannot miss a mount. If 1b.3 sees one on 0.3.354, save each payload and re-emit it on a new descriptor instead.
-  - The new file goes through the existing secret scrub and path normalisation. `--verify` compares it too, and its path joins the trigger list of the capture gate in `ci.yml`.
+  - The new file stores the command tail only as ordered markers (bridge 3128, bridge 1080, user command), never as text. The existing secret scrub and path normalisation apply, and the scrub also rejects any URL with user information and any non-empty value of a dropped `--setenv`.
+  `--verify` compares it too, and its path joins both trigger lists: the step condition in `ci.yml` and the pattern in `scripts/sdk-bump-sandbox-gate.sh`. In only one of them, an edit to this file alone would be skipped.
   - D captures it on 0.3.321; H captures both files again on 0.3.354.
 - **Scanners.** Delete each one in the same commit as its replacement:
 
@@ -255,7 +267,7 @@ A valid "no" needs the positive control to pass in the same run. A failed contro
 - **Network-cache harness (J2).** `netns-egress-harness.mts` supplies an admin file inside its own mount namespace that names the production shim. Remove the shim from `PATH`. The re-measure script itself does not change.
   - Fill the overlay's upper directory under `spec.scratch` and mount it before the three existing `/etc` binds; an overlay mounted later hides the `/etc/hosts` mapping. Step 0 fails unless `/etc/hosts` and the admin file both read back as written.
   - Every command in every arm prints the in-sandbox evidence line. A new classifier precondition `shim-ran` needs it on both sides; missing evidence is INCONCLUSIVE. Each side has a control that names `/usr/bin/bwrap` and must fail it.
-  - Rehearse the whole script on 0.3.353 from a separate clean worktree at D's commit, because the script aborts when the tree changes under it. That version is past the floor and also ignores `PATH`. The rehearsal is an early warning, not the required record.
+  - Rehearse the whole script on 0.3.353 from a separate clean worktree at D's commit, because the script aborts when `package.json`, the lockfile or the installed SDK changes under it, and records `scriptDirty` for other edits. That version is past the floor and also ignores `PATH`. The rehearsal is an early warning, not the required record.
 
 ### Group E
 
@@ -265,14 +277,15 @@ A valid "no" needs the positive control to pass in the same run. A failed contro
 - Keep the existing call line. Set the global to 0 before the aliased-ledger early return, compute it in the function before the page is sent, and read it on a new line after the call. The source pins on the call line stay valid.
 - When armed: `CANARY_HEALTHY=false` and `CANARY_FAIL_REASON=canary_shim_bypassed`. The existing rollback branch keeps the old container.
 - Log `gate_armed=<0|1> would_block=<0|1>` on the existing `SDK_BASH_SMOKE` row, between `coverage=` and `image_tag=`. An aliased ledger, or a smoke skipped because the canary already failed, writes no row.
-- `sandbox_canary_sentry_event` gets an optional fifth argument for the outcome wording; its default is today's text, which the other two callers and test CWI-5 rely on. Apply it to the journald line too. The page is then true in both states.
+- `sandbox_canary_sentry_event` gets an optional fifth argument for the outcome wording; its default is today's text, which the other two callers and test CWI-5 rely on. Apply it to the journald line too.
+- The email is a fixed text in `betterstack-logs-alerts.tf` (`incident_cause` of `faithful_canary_sandbox_broken`) and says the deploy was not rolled back. Reword it, and the failure text of the #10548 script, so that both are true in either state: "`gate_armed=0` on the `SDK_BASH_SMOKE` row: this build went to production. `gate_armed=1 would_block=1`: the deploy was blocked and the old container still serves." Arming then stays a one-line change (J5).
 - Do not change the ledger stamp `sdk-bash-smoke-shim`: that would restart the soak.
 - Tests: armed and disarmed for each verdict class, a bypass with a failed ledger write, and an aliased ledger. Add the new reason, marked "only when armed", to `plugins/soleur/skills/postmerge/references/deploy-status-debugging.md`.
-- Extend `infra/sandbox-hardening-contract.sh`: the gate constant exists, the smoke row carries `would_block=`, and the `Dockerfile` does not contain the test wrapper. Show that it fails before the change.
+- Extend `infra/sandbox-hardening-contract.sh`: the gate constant exists, the smoke row carries `would_block=`, and neither the wrapper's file names nor `SOLEUR_TEST_BWRAP_` occur in the `Dockerfile`, `.dockerignore`, `server/` or `infra/` (except in this check). Show that it fails before the change.
 - Correct the sentence in ADR-079 that says blocking "comes with the pin bump".
 - Edit the body of #10548 and the completion text of `scripts/followthroughs/sdk-bash-smoke-verdict-10548.sh`: step 1 arms `shim_bypassed` only; step 2 promotes every failure, with the memory evidence the issue already asks for, and only then removes the alert. Keep the follow-through directive line byte-identical.
 
-**Arming conditions (follow-up PR, `Ref #10548`).** The soak is complete on both hosts; each host has a pass with evidence on 0.3.354 and `gate_armed=0 would_block=0`; no `shim_bypassed` since the stamp changed. The first armed deploy waits until `ci_deploy_sha256` matches the merged file on both hosts.
+**Arming conditions (follow-up PR, `Ref #10548`).** The soak is complete on both hosts; each host has a pass with evidence on 0.3.354 and `gate_armed=0 would_block=0`; no `shim_bypassed` since the stamp changed. web-2's soak is read from `.peers["<ip>"].sdk_bash_smoke`; a missing or error slot is not a pass, and the follow-through script reads web-1 only, so its text must say so. Arming is proven only by a `gate_armed=1` row from each host.
 
 **1b.11, runbook and alert notes.** In `knowledge-base/engineering/operations/runbooks/canary-probe-set.md`:
 
@@ -303,12 +316,13 @@ A valid "no" needs the positive control to pass in the same run. A failed contro
 
 **1b.7 Pins, one commit.** Only after 1b.1 is finished and the old-pin CI run is green.
 
-1. Set 2.1.354 and 0.3.354 in `package.json`, the `Dockerfile`, `.github/workflows/scheduled-marketplace-drift.yml` (`CLI_VERSION`) and the pen-cli `package.json`.
-2. Regenerate both lockfiles, following `plugins/soleur/skills/model-launch-review/SKILL.md`: `npx --yes npm@11 install --package-lock-only --min-release-age=0` in each directory. Never delete a lockfile first: every dependency would then resolve without the floor. After 2026-12-24 18:30:01 UTC, when the last CLI platform package passes the floor, leave the override out. No `.npmrc` changes.
-3. Prove it in the evidence file: the list of changed packages (expected 18 and 9, all Claude), publish times, each integrity against `npm view <pkg>@<version> dist.integrity`, and CI's own regeneration with the floor on, which must change nothing. Any other package in the diff stops the task.
+1. Set 2.1.354 and 0.3.354 in `package.json`, the `Dockerfile` (`npm install -g`), `.github/workflows/scheduled-marketplace-drift.yml` (`CLI_VERSION`) and the pen-cli `package.json`.
+2. Regenerate both lockfiles, following `plugins/soleur/skills/model-launch-review/SKILL.md`: `npx --yes npm@11.21.1 install --package-lock-only --min-release-age=0` in each directory (the npm version `ci.yml` pins). Never delete a lockfile first: every dependency would then resolve without the floor. After 2026-12-24 18:30:01 UTC, when the last CLI platform package passes the floor, leave the override out. No `.npmrc` changes.
+3. Prove it in the evidence file: the list of changed packages (expected 18 and 9, all Claude), publish times, each integrity against `npm view <pkg>@<version> dist.integrity`, every `resolved` host is `registry.npmjs.org`, `hasInstallScript` and dependency fields compared with the old entries, and CI's own regeneration with the floor on, which must change nothing. Any other package in the diff stops the task.
 4. Move the version-bound literals: alias targets (opus and sonnet to 5.6), the 5.6 ids in the probed set, `claude-pin-lockstep`, `adhoc-npm-install-pin-table`, and the measured versions in the remaining scanners.
 5. Go through `git grep -nE '2\.1\.321|0\.3\.321' -- ':!knowledge-base/project'`. Live pins and current statements move, including `plugin-delivery-recovery.md`, `betterstack-log-query.md`, `canary-probe-set.md` and ADR-053. Dated measurements stay, marked as history where they read as current. `claude-cli-fable-bump-12514.sh` keeps its floor: its tracker is closed.
-6. Install with `npm ci` in both directories before group H, so results come from the installed packages.
+6. Install in both directories before group H, so results come from the installed packages: `npm ci --ignore-scripts`, then `npm audit signatures`, then `npm rebuild @anthropic-ai/claude-code`. An invalid signature on a Claude package stops the task. Integrity against `npm view` alone only compares the registry with itself. Record whether signatures and attestations exist, and which platform packages were not installed and so not verified.
+7. The image installs the CLI a second time, globally and without a lockfile. After `RUN npm ci --omit=dev`, add a build step that fails unless the global `claude` and `/app/node_modules/.bin/claude` have the same sha256, and a test that pins the step.
 
 ### Group H
 
@@ -316,12 +330,12 @@ A valid "no" needs the positive control to pass in the same run. A failed contro
 
 | Check | Pass |
 |---|---|
-| Sandbox suites with `C4_BWRAP_REQUIRED=1`, in the local runner and in a dispatched `ci.yml` run | green, none skipped; in the first dispatched run only the network-cache baseline may be red |
+| Sandbox suites with `C4_BWRAP_REQUIRED=1`, in the local runner and in a dispatched `ci.yml` run | green, none skipped; in the first dispatched run only the network-cache baseline and the SDK-bump gate (its trailer comes in 1b.8c) may be red |
 | `infra/sandbox-masked-proc-docker.test.sh`, read from `infra-validation.yml` | green; "file removed" reports `shim_bypassed` |
 | Argv fixture and captured-calls file, re-captured in the image (`SANDBOX_CANARY_MODE=capture`) | diff reviewed line by line |
 | Cron hook denial probe, admin file present, both pins | the command is in `permission_denials[]` on both |
 | Cron-spawn-isolation Phase 0 probe | same result as the record; then move the literal |
-| `broker-mechanism-spike.test.ts` | green; ADR-311 addendum; then move the literal |
+| `broker-mechanism-spike.test.ts` | move its version literal first, because the test compares it with the installed SDK; then green; ADR-311 addendum |
 | `agent-auth-cli-contract.test.ts` | dropped-credential table unchanged, no arm skipped |
 | One sandboxed Bash turn, then host git on that workspace | host git works (#13347) |
 | `fable` alias, one authenticated turn (the offline result comes from 1b.5) | `claude-fable-5-2` |
@@ -356,16 +370,22 @@ On `CACHES`, and only after the run, because the script uses the old value as it
 
 ### Merge and after
 
-The merge needs an attended window: see "Operator Holds". Then, without SSH:
+The merge needs an attended window: see "Operator Holds". Then, without SSH (all three commands were run on 2026-12-23 and returned both hosts):
 
-1. Confirm that `ci_deploy_sha256` equals the merged file on both hosts. The script and the image arrive through different workflows, so the first deploy can still run the old script. If it did, redeploy `main` once.
-2. Read the smoke rows:
+1. After both hosts have deployed, check from a checkout of the merge commit that each host ran the merged script. The script and the image arrive through different workflows, so the first deploy can still run the old one. On `DRIFT(bs)`, or a smoke row without `gate_armed=`, redeploy `main` once.
 
    ```bash
-   doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 3h --grep 'SDK_BASH_SMOKE: verdict='
+   doppler run -p soleur -c prd_terraform -- bash scripts/check-deploy-script-parity.sh --bs-only --since 6h
    ```
 
-3. Read the runtime rows the same way with `--grep 'SOLEUR_WEB_BASH_SYNTHETIC '`. The deploy smoke always tests the unix-deny filter; only this row shows the filter live sessions use.
+2. Read the smoke rows of both hosts (`soleur-web-platform` is web-1, `soleur-web-2` is web-2):
+
+   ```bash
+   doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 6h --grep 'SDK_BASH_SMOKE: verdict=' \
+     | jq -r '.dt as $t | .raw | fromjson | select(.SYSLOG_IDENTIFIER=="ci-deploy") | "\($t) \(.host_name) \(.message)"'
+   ```
+
+3. Read the runtime rows the same way with `--grep 'SOLEUR_WEB_BASH_SYNTHETIC '` and `web-bash-synthetic` as the identifier. The deploy smoke always tests the unix-deny filter; only this row shows the filter live sessions use. If a host has no passing row on its new container within 60 minutes, start the rollback.
 4. No row, or `smoke_infra_error`, on either host is not a pass. Read the deploy status, look again after the next deploy, and leave the criterion open on #14551.
 5. `shim_bypassed` starts "Rollback for a bypassed shim".
 
@@ -383,11 +403,11 @@ The merge needs an attended window: see "Operator Holds". Then, without SSH:
 Under `apps/web-platform/` unless noted.
 
 - **Stub commit and C:** `test/helpers/anthropic-stub.ts`, `test/server/inngest/claude-cli-pin-knows-models.test.ts`, `test/server/inngest/model-tiers.test.ts`, `plugins/soleur/skills/model-launch-review/SKILL.md`, `plugins/soleur/skills/model-launch-review/scripts/audit-models.sh`, `plugins/soleur/test/model-launch-review.test.ts`
-- **D:** `test/sandbox-proc-mask-runtime.test.ts`, `test/sandbox-credential-deny-runtime.test.ts`, `test/sandbox-credential-deny-argv.test.ts`, `test/sandbox-wrapped-command-runtime.test.ts`, `test/agent-sandbox-credential-deny-behavioural.test.ts`, `test/broker-mechanism-spike.test.ts`, `test/sandbox-isolation.test.ts`, `test/helpers/netns-egress-harness.mts`, `test/sandbox-network-access-runtime.test.ts`, `test/helpers/vendored-bwrap-tail.ts`, `test/sandbox-vendored-argv-tail.test.ts`, `test/sandbox-startup-classifier.test.ts`, `test/sandbox-canary.test.ts`, `test/c4-render-argv-fixture.test.ts` (counts `"bwrap"` literals per script), `test/repo-wide-suites.ts` (lists tests that read outside the app), `scripts/sandbox-canary.mjs`, `scripts/sandbox-canary-verify-in-image.sh`, `scripts/plugin-root-propagation-verify-in-image.sh`, `scripts/plugin-root-sandbox-propagation-probe.mjs`, `scripts/lib/sandbox-network-cache-verdict.ts`, `test/sandbox-network-cache-verdict.test.ts`, `infra/sandbox-masked-proc-docker.test.sh`, `.github/workflows/ci.yml`, `.github/workflows/main-health-monitor.yml`
+- **D:** `test/sandbox-proc-mask-runtime.test.ts`, `test/sandbox-credential-deny-runtime.test.ts`, `test/sandbox-credential-deny-argv.test.ts`, `test/sandbox-wrapped-command-runtime.test.ts`, `test/agent-sandbox-credential-deny-behavioural.test.ts`, `test/broker-mechanism-spike.test.ts`, `test/sandbox-isolation.test.ts`, `test/helpers/netns-egress-harness.mts`, `test/sandbox-network-access-runtime.test.ts`, `test/helpers/vendored-bwrap-tail.ts`, `test/sandbox-vendored-argv-tail.test.ts`, `test/sandbox-startup-classifier.test.ts`, `test/sandbox-canary.test.ts`, `test/c4-render-argv-fixture.test.ts` (counts `"bwrap"` literals per script), `test/repo-wide-suites.ts` (lists tests that read outside the app), `scripts/sandbox-canary.mjs`, `scripts/sandbox-canary-verify-in-image.sh`, `scripts/plugin-root-propagation-verify-in-image.sh`, `scripts/plugin-root-sandbox-propagation-probe.mjs`, `scripts/lib/sandbox-network-cache-verdict.ts`, `test/sandbox-network-cache-verdict.test.ts`, `test/remeasure-sdk-sandbox-network-cache.test.sh` (its records need the new evidence line), `scripts/sdk-bump-sandbox-gate.sh` (repository root), `infra/sandbox-masked-proc-docker.test.sh`, `.github/workflows/ci.yml`, `.github/workflows/main-health-monitor.yml`
 - **E:** `infra/ci-deploy.sh`, `infra/ci-deploy-test-02-core-deploy-canary.sh`, `infra/ci-deploy-test-03-sdk-bash-smoke-state.sh`, `infra/ci-deploy-test-07-relay-hostkey-footer.sh`, `test/infra/faithful-canary-sandbox-alert.test.sh`, `infra/sandbox-hardening-contract.sh`, `infra/betterstack-logs-alerts.tf`, `scripts/followthroughs/sdk-bash-smoke-verdict-10548.sh` and its `.test.sh` (repository root), `plugins/soleur/skills/postmerge/references/deploy-status-debugging.md`, `knowledge-base/engineering/operations/runbooks/canary-probe-set.md`, `knowledge-base/engineering/operations/runbooks/betterstack-log-query.md`, ADR-079
 - **F:** `server/agent-runner.ts`, `server/cc-dispatcher.ts`, `server/quiet-window.ts`, `lib/types.ts`, `test/agent-auth-friendly-error-wire-legacy.test.ts`, `test/cc-dispatcher-repo-gate.test.ts`, `infra/web-bash-synthetic.test.sh`, `infra/sentry/issue-alerts.tf`, `plugins/soleur/lib/heartbeat-manifest.ts`, the three archived notes
 - **G:** `package.json`, `package-lock.json`, `Dockerfile`, `.github/workflows/scheduled-marketplace-drift.yml`, `plugins/soleur/skills/pencil-setup/scripts/pen-cli/package.json` and `package-lock.json`, `test/claude-pin-lockstep.test.ts`, `test/adhoc-npm-install-pin-table.test.ts`, comments in `server/` that state the current pin, `knowledge-base/engineering/operations/runbooks/plugin-delivery-recovery.md`, ADR-053
-- **H:** `infra/sandbox-canary-argv.json`, `test/server/inngest/cron-spawn-isolation.test.ts`, `test/remeasure-sdk-sandbox-network-cache.test.sh`, `plugins/soleur/AGENTS.md`, `knowledge-base/engineering/operations/references/pencil-engine-probe-transcript.md`, ADR-075, ADR-083, ADR-182, ADR-191, ADR-278, ADR-284, ADR-311
+- **H:** `infra/sandbox-canary-argv.json`, `test/server/inngest/cron-spawn-isolation.test.ts`, `plugins/soleur/AGENTS.md`, `knowledge-base/engineering/operations/references/pencil-engine-probe-transcript.md`, ADR-075, ADR-083, ADR-182, ADR-191, ADR-278, ADR-284, ADR-311
 
 Groups G and H also edit literals in files that C, D and E own, but only after those groups are finished.
 
@@ -395,17 +415,17 @@ Groups G and H also edit literals in files that C, D and E own, but only after t
 
 ### Terraform changes
 
-`infra/betterstack-logs-alerts.tf` and `infra/sentry/issue-alerts.tf`. No new resource, provider, variable or secret. The live `incident_cause` text already says "report-only", which stays true while the gate is disarmed, so it does not change.
+`infra/betterstack-logs-alerts.tf` and `infra/sentry/issue-alerts.tf`. No new resource, provider, variable or secret. One alert text changes in place: `incident_cause` of `faithful_canary_sandbox_broken` (1b.9).
 
 ### Apply path
 
-Four workflows run on merge. Say so in the first lines of the PR body.
+Four deploy and apply workflows change production on merge. Say so in the first lines of the PR body. Validation, docs and marketplace workflows run too, and so does `scheduled-real-sdk-ask-probe.yml`.
 
 | Workflow | Expected effect |
 |---|---|
 | Release and canary deploy | new image on both hosts, no extra downtime |
 | `apply-deploy-pipeline-fix.yml` | new `ci-deploy.sh` on both hosts |
-| `apply-web-platform-infra.yml` | no change, or one alert text updated in place |
+| `apply-web-platform-infra.yml` | one alert text updated in place, nothing else |
 | `apply-sentry-infra.yml` | no change |
 
 ### Distinctness / drift safeguards
@@ -440,15 +460,18 @@ liveness_signal:
   alert_target: Better Stack email (log alert faithful_canary_sandbox_broken, heartbeat web_bash_synthetic)
   configured_in: apps/web-platform/infra/ci-deploy.sh
 error_reporting:
-  destination: Sentry web-platform, feature=agent-sandbox op=shim-not-enforced
-  fail_loud: a bypass pages; a session whose admin file is wrong is refused with a plain message
+  destination: Sentry web-platform, feature=agent-sandbox op=sandbox-canary (deploy smoke, recorded without a rule) and op=shim-not-enforced (settings file or shim binary, emails)
+  fail_loud: a bypass pages through Better Stack, not Sentry; a session whose admin file is wrong is refused with a plain message
 failure_modes:
   - mode: the new CLI starts a bwrap other than the shim
     detection: in-sandbox probe reports userns_denied and proc_pid_count under reason shim_bypassed, and the SDK_BASH_SMOKE row says would_block=1
     alert_route: Better Stack faithful_canary_sandbox_broken (deploy smoke), heartbeat /fail (runtime synthetic)
   - mode: the probe could not measure
     detection: smoke_infra_error with reason shim_evidence_missing, would_block=0
-    alert_route: SDK_BASH_SMOKE_STALE in journald and Sentry after three in a row
+    alert_route: runtime synthetic by email after about 45 minutes without a heartbeat; deploy smoke does not page, SDK_BASH_SMOKE_STALE after three in a row, read in "Merge and after" step 4
+  - mode: no smoke row at all (aliased ledger, or the canary had already failed)
+    detection: the per-host criterion after merge
+    alert_route: not paged for the alias; a failed canary already fails the release
   - mode: the pinned CLI does not know a model id
     detection: claude-cli-pin-knows-models.test.ts sees 32000 tokens in the request body for a tier id
     alert_route: required CI check
@@ -460,7 +483,7 @@ logs:
   retention: Better Stack 90 days; Sentry project default
 discoverability_test:
   command: bash apps/web-platform/infra/sandbox-hardening-contract.sh
-  expected_output: "sandbox-hardening-contract:ok" # extended in 1b.9; it fails on the tree before that change
+  expected_output: "sandbox-hardening-contract:ok"
 ```
 
 ## Architecture Decision (ADR/C4)
@@ -530,7 +553,10 @@ Threat model: accidental drift in Guards 1 to 3. Guard 4 covers a faulty image, 
 | 6 | Add `--cap-add CAP_SYS_ADMIN` in the second call only | RED |
 | 7 | Start the user command before the second socat bridge | RED |
 | 8 | Edit only the new capture file, so the capture gate must still run | RED |
-| 9 | Harness, must pass: different temporary paths and descriptor numbers | GREEN |
+| 9 | Admin file absent beside a real key: the run stops before a model turn | RED |
+| 10 | The model asks for another command or tool: denied, nothing runs | RED |
+| 11 | A URL with user information in any call | RED |
+| 12 | Harness, must pass: different temporary paths and descriptor numbers | GREEN |
 
 **Anchor.** Both files are re-captured inside the pinned base image by `sandbox-canary-verify-in-image.sh`, which CI runs again on a same-repository PR.
 
@@ -609,6 +635,8 @@ Threat model: accidental drift in Guards 1 to 3. Guard 4 covers a faulty image, 
 | `main-health-monitor.yml` | — | inferred — justification: it runs the same suites and would fail without the wrapper |
 | `quiet-window.ts` text | — | inferred — justification: the CPO's sign-off depends on it; during a rollback the current text tells users to retry within minutes |
 | Attended merge window | — | inferred — justification: the CPO's sign-off depends on it, because the gate is disarmed on this deploy and alerts are email only |
+| Image hash check for the global CLI | — | inferred — justification: the floor is waived for a package that the image installs outside any lockfile, so its integrity would otherwise be unproven |
+| Tool and command limits in the capture harnesses | — | inferred — justification: from 2.1.346 a missing admin file would run the model's command beside a real key |
 | Local runner, census | — | inferred — justification: without the runner the moved suites cannot run on a workstation; without the census a new harness can test the system `bwrap` unseen |
 | #10548 body and script text | — | inferred — justification: both tell the reader to promote every failure, which contradicts the gate this PR ships |
 | `heartbeat-manifest.ts` comment | — | inferred — justification: PR #14533 left it out only because that PR did not release the plugin; this one does |
@@ -616,7 +644,7 @@ Threat model: accidental drift in Guards 1 to 3. Guard 4 covers a faulty image, 
 ### Split Assessment
 
 - Subsystems touched: 5 — `apps/web-platform`, `plugins/soleur`, `.github`, `scripts`, `knowledge-base`
-- Planned files: about 75 | Estimated changed lines: about 1,500
+- Planned files: about 90 | Estimated changed lines: about 1,500
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
 - Recommendation: single PR — it is already one of three (G6). The CTO reconsidered a split after plan review (J7): a guard PR would add a review round and a release, and the soak ends no earlier. If 1b.1 is not finished or the re-measure is not `CACHES`, the CTO would recommend landing groups C to F alone; that changes scope, so the operator decides.
 
@@ -632,11 +660,12 @@ Threat model: accidental drift in Guards 1 to 3. Guard 4 covers a faulty image, 
 - [ ] Aliases resolve to opus 5.6, sonnet 5.6, haiku 5.5 and fable 5.2.
 - [ ] No test reads model rows, alias tables or builder text from a binary. Every harness in the "wrapper" class fails if its own command is not in its log, and the census lists every real-SDK file.
 - [ ] A dispatched `ci.yml` run on the last commit before the pins is green, and one `main-health-monitor.yml` dispatch with `dry_run=true` is green. Both URLs are in the PR body.
+- [ ] Beside a real key, a missing admin file stops the capture before a model turn, and any command other than the scripted one is denied. A test shows both.
 - [ ] The cron hook denial probe refuses a non-allowlisted command on both pins with the admin file present.
 - [ ] No read-only command newly opens an approval card, or the CPO accepted it. No command that asked or was denied on 0.3.321 runs without asking on 0.3.354.
 - [ ] The compaction bounds per warm turn and per cold resume are stated. If a cold resume exceeds half of the $2 cap, the CPO's decision is recorded.
 - [ ] Every changelog hit has a measured result or a one-line reason, and each reader's hits equal its rows.
-- [ ] Lockfiles resolve 2.1.354 and 0.3.354. Only Claude packages changed, every integrity equals npm's, and regenerating with the 3-day floor on gives no difference. `git diff origin/main...HEAD --name-only` lists no `.npmrc`.
+- [ ] Lockfiles resolve 2.1.354 and 0.3.354. Only Claude packages changed, every integrity equals npm's, and regenerating with the 3-day floor on gives no difference. `npm audit signatures` reports no invalid signature on them. `git diff origin/main...HEAD --name-only` lists no `.npmrc`.
 - [ ] The re-measure script, with its release-age floor unmodified, recorded `verdict=CACHES` for 0.3.354. `MEASURED_BASELINE` moved with it, and ADR-278 has the addendum.
 - [ ] The two refusal frames carry `agent_sessions_paused` and pass the client schema. The pause text no longer promises "a few minutes".
 - [ ] All eleven notes from #14551 are done, at the places listed above.

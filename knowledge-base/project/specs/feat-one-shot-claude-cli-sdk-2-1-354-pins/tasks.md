@@ -33,14 +33,15 @@ The plan holds the detail and the pass conditions. `Ref #14551`, never `Closes`.
 - [ ] 5.1 Wrapper, installer, local runner, wrapper test with census, both workflows
 - [ ] 5.2 Move the harness sites in the plan's table; each finds its own command in its log
 - [ ] 5.3 Plugin-root probe fails when it captured nothing
-- [ ] 5.4 New capture file with two recorders; capture on 0.3.321; add its path to the capture gate
-- [ ] 5.5 Delete the tail, mount and bridge scanners, each with its replacement
-- [ ] 5.6 Network-cache harness: overlay first, `shim-ran`, two controls; rehearse on 0.3.353 from a clean worktree
+- [ ] 5.4 Limit the capture harnesses to the scripted command and remove the real `bwrap` before a model turn
+- [ ] 5.5 New capture file with two recorders; capture on 0.3.321; add its path to both trigger lists
+- [ ] 5.6 Delete the builder-tail, mount and bridge scanners, each with its replacement
+- [ ] 5.7 Network-cache harness: overlay first, `shim-ran`, two controls; rehearse on 0.3.353 from a clean worktree
 
 ## 6. Group E, deploy gate and runbook
 
 - [ ] 6.1 (1b.9) Tests for armed and disarmed, each verdict class, aliased ledger, failed ledger write
-- [ ] 6.2 (1b.9) Gate code, two fields on the smoke row, page text, contract script, ADR-079
+- [ ] 6.2 (1b.9) Gate code, two fields on the smoke row, page and email text, contract script, `deploy-status-debugging.md`, ADR-079
 - [ ] 6.3 (1b.9) Body of #10548 and the text of its script
 - [ ] 6.4 (1b.11) `canary-probe-set.md`, `betterstack-log-query.md`, `betterstack-logs-alerts.tf`
 
@@ -56,7 +57,7 @@ The plan holds the detail and the pass conditions. `Ref #14551`, never `Closes`.
 
 ## 9. Group G, pins (one commit; only when 1.1 is finished and 8.1 is green)
 
-- [ ] 9.1 (1b.7) Four manifests, both lockfiles, lockfile proof
+- [ ] 9.1 (1b.7) Four manifests, both lockfiles, lockfile proof with signatures, image hash check
 - [ ] 9.2 (1b.7) Version-bound literals and the sweep; `npm ci` in both directories
 
 ## 10. Group H, re-measure
