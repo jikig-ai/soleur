@@ -8,8 +8,9 @@
 # WHAT IT DOES. doppler_service_token.inngest_flip_read (Doppler token name inngest-ci-flip-read,
 # read-only on soleur-inngest/prd) is what the Inngest host replace reads before it destroys the
 # host. This script copies its key from the sensitive Terraform output `inngest_flip_read_token`
-# into DOPPLER_TOKEN_INNGEST_FLIP_READ in soleur-infra-privileged/prd (Tier B), read only by
-# main-only `infra-privileged` jobs through .github/actions/infra-credentials. That loader
+# into DOPPLER_TOKEN_INNGEST_FLIP_READ in soleur-infra-privileged/prd (Tier B). Who can
+# read that config: runbook infra-credential-tiers-8209.md, finding A6. Jobs get it through
+# .github/actions/infra-credentials. That loader
 # withholds every key whose name carries the stem INNGEST_FLIP_READ and delivers the exact name
 # only to a job that sets `inngest-flip-read-token: true`: inngest_host_replace, since #12158 PR 2.
 # This copy is the one that job reads. The repo secret of the same name is gone once PR 2's merge
@@ -38,8 +39,8 @@
 # verify-tls are checked before the first Doppler call that carries a secret.
 #
 # AFTER ANY KEY CHANGE (rotation waits for #14331; a state-loss `-replace`): re-run the write stage
-# and then verify. Until both have run, the Inngest host replace is blocked: its preflight reads
-# this copy and fails closed when it is missing or no longer accepted by Doppler.
+# and then verify, before you revoke an orphaned old key. The Inngest host replace is blocked as soon
+# as this copy is missing or Doppler no longer accepts it: its preflight fails closed.
 #
 # Usage (an AGENT runs one stage at a time with no terminal; ADR-264):
 #   bash relay-inngest-flip-read-token.sh --list
@@ -1031,7 +1032,7 @@ read_verify() {
   TF_VALUE_SHA=""
   case "$TIERB_TARGET" in
     equal) printf 'SOLEUR_RELAY_VERIFY tierb_copy=equal\n' ;;
-    unequal) printf 'SOLEUR_RELAY_VERIFY tierb_copy=unequal\n'; soleur_op_red "  The Tier-B copy differs from the Terraform output. Until they match, the Inngest host replace is blocked: its preflight reads this copy and stops on a key that Doppler no longer accepts. Plan the write with ${seed_cmd}, run the apply command it prints on the owner's go, then run verify again."; ok=1 ;;
+    unequal) printf 'SOLEUR_RELAY_VERIFY tierb_copy=unequal\n'; soleur_op_red "  The Tier-B copy differs from the Terraform output. The Inngest host replace is blocked as soon as Doppler no longer accepts the copy, so do not revoke an old key before they match. Plan the write with ${seed_cmd}, run the apply command it prints on the owner's go, then run verify again."; ok=1 ;;
     *) printf 'SOLEUR_RELAY_VERIFY tierb_copy=absent\n'; soleur_op_red "  ${TIERB_SECRET} is not in ${TIERB_PROJECT}/${TIERB_CONFIG}, so the Inngest host replace is blocked: its loader step stops with verdict=inngest_flip_read_token_absent. Plan the write with ${seed_cmd}, run the apply command it prints on the owner's go, then run verify again."; ok=1 ;;
   esac
   printf 'SOLEUR_RELAY_VERIFY evidence=%s\n' "$EVIDENCE"

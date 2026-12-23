@@ -6370,6 +6370,11 @@ describe("inngest dispatch surfaces after the backstop retirement (#8285 PR B)",
     const inherited = j.steps.findIndex((s) => String(s.name).startsWith("Preflight - inherited-done check"));
     expect(inherited, "inherited-done step").toBeGreaterThan(0);
     expect(bi, "bundle immediately follows the inherited-done check").toBe(inherited + 1);
+    // Also pinned by the host-replace preflight suite, but infra-validation.yml does not block a merge and `test` does.
+    const li = j.steps.findIndex((s) => s.uses === "./.github/actions/infra-credentials");
+    expect(li, "loader step").toBeGreaterThan(-1);
+    expect(li, "the loader precedes the inherited-done check").toBeLessThan(inherited);
+    expect(Object.keys(j.steps[inherited].env ?? {}), "no binding shadows the loader's token").not.toContain("DOPPLER_TOKEN_INNGEST_FLIP_READ");
     const b = j.steps[bi];
     for (const k of NO_GATE_KEYS) expect(k in b, `bundle step key ${k}`).toBe(false);
     expect(b.env).toEqual({

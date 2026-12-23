@@ -15,9 +15,9 @@
 # Guard 3 - inngest-flip-read-token.tf: `access = "read"`, by-reference project/config, outside the token-drift map
 #   and the config inventory, and never published: the only reference to the token resource is the sensitive output's
 #   `.key` (no `self.`, provisioner or connection either), and in no other .tf or .tf.json file of the repository does
-#   the secret's name or the output's name appear (another root can read an output through terraform_remote_state). Of
-#   everything that opens soleur-inngest/prd (its service tokens, the generated values of its keys), only the arm token
-#   may be a GitHub secret, until its revoke. Whole-line comments are dropped first; .tf.json is read as it is.
+#   the secret's name or the output's name appear (another root can read an output through terraform_remote_state).
+#   The sibling rule: no `github_actions_*` resource may directly name a token or generated key value declared in the web
+#   root's .tf files with `project = doppler_project.inngest.*`; the arm secret may name only the arm token. Whole-line comments are dropped first; .tf.json is read as it is.
 #
 # SCOPE (read before trusting a green): the wiring and scan checks name the SPELLINGS this repo can produce today
 # (a -replace of hcloud_server.inngest in a workflow/action file, a literal or bracket secrets reference, the
@@ -32,7 +32,10 @@
 # Accepted residual of the delivery pins (#12158 PR 2): a script that a step calls, a step that dumps its whole
 # environment, or a name built at run time can still overwrite, read or publish the token (an empty value fails closed).
 # Terraform that passes a whole remote-state `outputs` object on, builds a name at run time, or splits a reference with
-# a `/* */` comment is not seen.
+# a `/* */` comment is not seen. Nor is an upload inside a local composite, or a plain file that a step writes.
+# Not seen for the sibling rule: a value passed through `locals`, a module or another root's output; a literal
+# "soleur-inngest" project; a token declared in .tf.json; a secret type other than github_actions_*; a `}` in column 0
+# inside a heredoc; an inngest-arm-write-token.tf in another folder.
 #
 # Harness conventions: code-edit rows run as MUTANTS (copy, sed the copy, assert the edit LANDED on the
 # expected diff-line count, require the NAMED violation); the unmutated control runs first and must be clean;
@@ -345,7 +348,8 @@ scan_viol() {
   # Zero readers, comments included: the repo secret is gone. The arm row above proves this same grep can find one.
   [ -z "$f" ] || printf 'VIOL:flip-read-secret-readers\n'
   # No workflow or action puts it back either (`gh secret set NAME`, or a REST write to actions/secrets/NAME).
-  if grep -rIqEi 'gh[[:space:]]+secret[[:space:]]+set[^|;&]*doppler_token_inngest_flip_read|actions/secrets/doppler_token_inngest_flip_read' "$gh" 2>/dev/null; then printf 'VIOL:flip-read-secret-set\n'; fi
+  # Continued lines are joined first, so a wrapped `gh secret set` is read whole.
+  if grep -rhI '' "$gh" 2>/dev/null | sed -e ':a' -e '/\\$/{N;s/\\\n/ /;ba' -e '}' | grep -Ei 'gh[[:space:]]+secret[[:space:]]+set[^|;&]*doppler_token_inngest_flip_read|actions/secrets/doppler_token_inngest_flip_read' >/dev/null; then printf 'VIOL:flip-read-secret-set\n'; fi
   # Dynamic whole-context spellings reach either secret without naming it; no workflow uses them today.
   n="$(grep -rIiEh 'tojson\(secrets\)|join\(secrets|secrets\[[[:space:]]*format\(' "$gh/workflows" "$gh/actions" 2>/dev/null | grep -vcE '^[[:space:]]*#')"
   [ "$n" = "0" ] || printf 'VIOL:dynamic-secrets\n'
@@ -364,14 +368,14 @@ import os, re, sys
 tf, infra, tree, secret = sys.argv[1:5]
 infra, tree, secret = os.path.realpath(infra), os.path.realpath(tree), secret.lower()
 OWN = os.path.join(infra, "inngest-flip-read-token.tf")
-PRUNE = {".git", ".terraform", "node_modules", ".worktrees", ".claude", ".soleur"}
+PRUNE, TOP_PRUNE = {".git", ".terraform", "node_modules"}, {".worktrees", ".claude", ".soleur"}  # the second set at the tree root only
 def read(p):
     t = open(tf if p == OWN else p, encoding="utf-8").read()
     return t if p.endswith(".json") else re.sub(r"(?m)^[ \t]*(?:#|//)(?!.*[$%]\{).*$", "", t)
 wide = {OWN: read(OWN)}
 for top in (tree, infra):
     for dp, dns, fns in os.walk(top):
-        dns[:] = [x for x in dns if x not in PRUNE]
+        dns[:] = [x for x in dns if x not in PRUNE and not (dp == tree and x in TOP_PRUNE)]
         for p in (os.path.join(dp, f) for f in fns if f.endswith((".tf", ".tf.json"))):
             if p not in wide: wide[p] = read(p)
 files = {p: t for p, t in wide.items() if p.startswith(infra + os.sep)}
@@ -391,10 +395,11 @@ if not re.search(r"(?m)^\s*sensitive\s*=\s*true\s*$", blk): v("output-not-sensit
 if sum(len(NAME.findall(t)) for t in wide.values()) != 1: v("output-name-refs")
 if secret in own.lower(): v("secret-name")
 if any(secret in t.lower() for t in others.values()): v("secret-name-elsewhere")
-# Everything that opens soleur-inngest/prd: its service tokens, and what its doppler_secret values are generated from.
-# Both sets are derived, so a new token or key joins by existing. Only the arm token may be a GitHub secret (#12158).
+# The sibling rule (header): the openers are the tokens and generated key values declared in the web root's .tf files
+# with `project = doppler_project.inngest.*`. The set is derived, so a new one declared that way joins by existing.
 hcl = "\n".join(t for p, t in sorted(files.items()) if not p.endswith(".json"))
-BLOCK = re.compile(r'(?ms)^resource\s+"(\w+)"\s+"([\w-]+)"\s*\{(.*?)^\}')
+BLOCK = re.compile(r'(?ms)^resource\s+"(\w+)"\s+"([\w-]+)"\s*\{([^\n]*\}[ \t]*$|.*?^\})')
+ARM = "doppler_service_token.inngest_arm_write"
 openers = set()
 for typ, nm, body in BLOCK.findall(hcl):
     if not re.search(r"\bproject\s*=\s*doppler_project\.inngest\.", body): continue
@@ -408,7 +413,7 @@ for p, t in sorted(wide.items()):
         if "github_actions_" in t and names(t): v("opener-published")
         continue
     for typ, nm, body in BLOCK.findall(t):
-        if typ.startswith("github_actions_") and names(body) and (typ, nm) != ("github_actions_secret", "doppler_token_inngest_arm"): v("opener-published")
+        if typ.startswith("github_actions_") and names(body) - ({ARM} if (typ, nm) == ("github_actions_secret", "doppler_token_inngest_arm") else set()): v("opener-published")
 arm = re.compile(r"doppler_service_token\s*\.\s*inngest_arm_write(?![\w-])")
 if any(arm.search(t) for p, t in wide.items() if os.path.basename(p) != "inngest-arm-write-token.tf"): v("arm-key-elsewhere")
 PYT
@@ -715,6 +720,10 @@ PYM
   rm -f "$ghm/workflows/zz-flip.yml"
   printf 'name: zz\non: workflow_dispatch\njobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n      - run: gh secret set DOPPLER_TOKEN_INNGEST_FLIP_READ --body "$X"\n' > "$ghm/workflows/zz-set.yml"
   MUTANTS_RUN=$((MUTANTS_RUN + 1)); need_only "$(scan_viol "$ghm")" 'VIOL:flip-read-secret-set' "G1 d7b: a workflow putting the repo secret back with gh secret set -> RED"
+  printf 'name: zz\non: workflow_dispatch\njobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          gh secret set \\\n            DOPPLER_TOKEN_INNGEST_FLIP_READ --body "$X"\n' > "$ghm/workflows/zz-set.yml"
+  MUTANTS_RUN=$((MUTANTS_RUN + 1)); need_only "$(scan_viol "$ghm")" 'VIOL:flip-read-secret-set' "G1 d7c: the same command wrapped over two lines -> RED"
+  printf 'name: zz\non: workflow_dispatch\njobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n      - run: gh api -X PUT repos/o/r/actions/secrets/DOPPLER_TOKEN_INNGEST_FLIP_READ --input b.json\n' > "$ghm/workflows/zz-set.yml"
+  MUTANTS_RUN=$((MUTANTS_RUN + 1)); need_only "$(scan_viol "$ghm")" 'VIOL:flip-read-secret-set' "G1 d7d: the same write through the REST API -> RED"
   rm -f "$ghm/workflows/zz-set.yml"
   printf 'name: zz\non: workflow_dispatch\njobs:\n  j:\n    runs-on: ubuntu-latest\n    env:\n      ALL: ${{ toJSON(secrets) }}\n    steps:\n      - run: "true"\n' > "$ghm/workflows/zz-dyn.yml"
   MUTANTS_RUN=$((MUTANTS_RUN + 1)); need "$(scan_viol "$ghm")" 'VIOL:dynamic-secrets' "G1 m26: a workflow handing the whole secrets context to a job -> RED"
@@ -851,7 +860,25 @@ resource "github_actions_secret" "luks" {
   plaintext_value = random_password.inngest_redis_luks.result
 }
 EOF
-  printf '\377\376 not utf-8\n' | im_row apps/web-platform/infra/zz-bin.tf 'VIOL:tf-scan-failed' "G3 m35: a .tf file the scan cannot read -> RED, not silently clean"
+  im_row apps/web-platform/infra/zz-one.tf 'VIOL:opener-published' "G3 m36: a one-line resource above the publishing block does not hide it -> RED" <<'EOF'
+resource "terraform_data" "zz" {}
+resource "github_actions_secret" "zz" {
+  repository      = "soleur"
+  secret_name     = "ZZ"
+  plaintext_value = doppler_service_token.inngest_cutover_write.key
+}
+EOF
+  im_row apps/zz/.claude/main.tf 'VIOL:output-name-refs' "G3 m37: a Terraform root under a nested .claude folder is scanned -> RED" <<'EOF'
+output "zz" {
+  value = data.terraform_remote_state.web.outputs.inngest_flip_read_token
+}
+EOF
+  cp "$im/inngest-arm-write-token.tf" "$SANDBOX/arm.keep"
+  sed -i 's/^\( *plaintext_value *= *\)doppler_service_token.inngest_arm_write.key$/\1"${doppler_service_token.inngest_arm_write.key}${random_password.inngest_redis_luks.result}"/' "$im/inngest-arm-write-token.tf"
+  if cmp -s "$im/inngest-arm-write-token.tf" "$SANDBOX/arm.keep"; then fail "G3 m38: the edit did not land"; fi
+  MUTANTS_RUN=$((MUTANTS_RUN + 1)); need_only "$(im_viol)" 'VIOL:opener-published' "G3 m38: the arm secret also carrying the disk passphrase -> RED"
+  cp "$SANDBOX/arm.keep" "$im/inngest-arm-write-token.tf"
+  im_row apps/web-platform/infra/zz-bin.tf 'VIOL:tf-scan-failed' "G3 m35: a .tf file the scan cannot read -> RED, not silently clean" < <(printf '\377\376 not utf-8\n')
   im_row apps/web-platform/infra/zz-prose.tf '' "G3 harness: comments naming the token, the output and the secret stay GREEN" <<'EOF'
 # doppler_service_token.inngest_flip_read is read by the relay through inngest_flip_read_token,
   // never published as DOPPLER_TOKEN_INNGEST_FLIP_READ
@@ -876,12 +903,12 @@ TOTAL=$((passes + fails))
 printf '\n== %d passed, %d failed (%d assertions, %d stubbed executions in the control, %d mutants)\n' "$passes" "$fails" "$TOTAL" "$CONTROL_ROWS" "$MUTANTS_RUN"
 # Anti-vacuity floors, reported with printf + exit so a neutered pass()/fail() cannot hide them.
 # Measured 2026-12-23 (#12158 PR 2). Raise both in the edit that adds a row.
-MIN_ASSERTIONS=111
+MIN_ASSERTIONS=117
 if [ "$passes" -lt "$MIN_ASSERTIONS" ]; then
   printf 'FAIL: assertion floor: only %d assertions passed, floor %d\n' "$passes" "$MIN_ASSERTIONS" >&2
   exit 1
 fi
-MIN_MUTANTS=101
+MIN_MUTANTS=107
 if [ "$fails" -eq 0 ] && [ "$MUTANTS_RUN" -lt "$MIN_MUTANTS" ]; then
   printf 'FAIL: assertion floor: only %d mutants ran, floor %d\n' "$MUTANTS_RUN" "$MIN_MUTANTS" >&2
   exit 1

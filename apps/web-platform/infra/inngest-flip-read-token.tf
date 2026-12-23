@@ -42,7 +42,7 @@
 # so it burns nothing (CTO ruling G1); rotate together with the move out of state. The command for a dead
 # token, and how to tell one from a stale copy, are in the runbook inngest-server.md, inherited-done section
 # (repair 2). Terraform does not carry a new key to Tier B. After ANY apply that creates or replaces this
-# token (a rotation, a state-loss recovery, or a merge apply that finds it revoked), run the relay's write
+# token (a rotation, a state-loss recovery, or a merge apply that re-creates it), run the relay's write
 # stage, then its verify stage (`equal`), and only then revoke an orphaned old key by slug. Never `-replace`
 # on a PARTIAL apply: that orphans a live key. State holds `.key` and it cannot be re-read from Doppler.
 #
