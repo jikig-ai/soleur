@@ -1549,4 +1549,10 @@ describe("committed fixture sdkVersion equals the claude-agent-sdk pin (#12514)"
     expect(fixture.status, "the committed fixture is a real capture").toBe("captured");
     expect(fixtureSdkPinViolation(fixture, pkg)).toBeNull();
   });
+
+  it("test/fixtures/sandbox-captured-calls.json carries the same pin", () => {
+    const calls = JSON.parse(readFileSync(fileURLToPath(new URL("./fixtures/sandbox-captured-calls.json", import.meta.url)), "utf8"));
+    const pkg = JSON.parse(readFileSync(fileURLToPath(new URL("../package.json", import.meta.url)), "utf8"));
+    expect(fixtureSdkPinViolation(calls, pkg)).toBeNull();
+  });
 });

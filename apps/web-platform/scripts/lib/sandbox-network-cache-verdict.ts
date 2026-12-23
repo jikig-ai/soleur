@@ -71,7 +71,7 @@ export const KNOWN_HOSTS = ["example.test", "metadata.test", "api.anthropic.com"
 // A request routed at a dead forwarder fails in one of two measured shapes (rc=7 locally, rc=56 + 502 on CI runners).
 export const DEAD_FORWARDER = /^rc=7 |^rc=56 out=curl: \(56\) CONNECT tunnel failed, response 502 /;
 
-export const ARMS = ["control", "B", "D", "E", "F", "F2"] as const;
+export const ARMS = ["control", "B", "D", "E", "F", "F2", "unshimmed"] as const;
 export const CONTROL_DECOYS = [`${DECOY}:443`, `${DECOY}:80`, `${DECOY}:22`, "127.0.0.2:p", "169.254.169.254:80"];
 /** A decoy hit as CONTROL_DECOYS names it: the loopback decoy listens on an ephemeral port, recorded as `p`. */
 /** Total: a malformed hit must not throw before leakIn has judged the run. */
@@ -187,6 +187,20 @@ export const PRECONDITIONS: Precondition[] = [
       }),
   },
   {
+    // The production shim wrapped every command, by the effect each command saw: nested user namespaces refused and no pid
+    // directory in /proc. The `unshimmed` arm names the real bwrap and must show neither, or the evidence cannot tell the two
+    // apart. No evidence (null) is neither, so it is INCONCLUSIVE here.
+    name: "shim-ran",
+    check: ({ run }) =>
+      ARMS.every((n) => {
+        const seen = run.arms.get(n)?.shim;
+        if (!Array.isArray(seen) || seen.length !== (n === "F2" ? 2 : 1)) return false;
+        return seen.every((e: Rec) =>
+          n === "unshimmed" ? e?.usernsDenied === false && Number(e?.pidCount) > 0 : e?.usernsDenied === true && e?.pidCount === 0,
+        );
+      }),
+  },
+  {
     name: "control",
     check: ({ run }) => {
       const c = run.arms.get("control");
@@ -230,7 +244,7 @@ export const PRECONDITIONS: Precondition[] = [
   {
     name: "asked",
     check: ({ run }) =>
-      ARMS.filter((n) => n !== "control" && n !== "D").every((n) => {
+      ARMS.filter((n) => n !== "control" && n !== "unshimmed" && n !== "D").every((n) => {
         const calls = netCalls(run.arms.get(n));
         return calls.length > 0 && calls.every((c) => typeof c?.input?.host === "string");
       }),
@@ -332,7 +346,7 @@ export interface ClassifyInput {
 
 // The step0 probes that decide step0.ok (each is a boolean or a list of { ok }). One list: the harness computes step0.ok
 // with step0Ok, classify() re-checks it, and the UNVERIFIED reason and the recorded summary name the same probes.
-export const STEP0_PROBES = ["loUp", "aliases", "mounts", "nestedBwrap", "shimBwrap", "imports"] as const;
+export const STEP0_PROBES = ["loUp", "aliases", "mounts", "etcReadBack", "nestedBwrap", "shimBwrap", "imports"] as const;
 const probeOk = (v: unknown): boolean => (Array.isArray(v) ? v.length > 0 && v.every((x: Rec) => x?.ok === true) : v === true);
 export const step0Ok = (s0: Rec): boolean => STEP0_PROBES.every((k) => probeOk(s0[k]));
 

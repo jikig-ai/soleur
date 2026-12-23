@@ -143,20 +143,22 @@ const call = (host: string) => ({ tool: "SandboxNetworkAccess", input: { host },
 const bash = { tool: "Bash", keys: ["command"], behavior: "allow" };
 const fH = variant === "inconclusive" ? [D, D] : [D];
 const f2H = [D, "example.test"];
-const base = (arm: string, x: Record<string, unknown> = {}) => ({ arm, thrown: "", calls: [bash], gateway: [], decoys: [], initClaudeCodeVersion: cli, ...x });
+const shimmed = { usernsDenied: true, pidCount: 0 };
+const base = (arm: string, x: Record<string, unknown> = {}) => ({ arm, thrown: "", calls: [bash], gateway: [], decoys: [], initClaudeCodeVersion: cli, shim: [shimmed], ...x });
 const gw = [{ line: CONNECT, authOk: true, authPresent: true }];
 const arms = [
   base("control", { decoys: [{ addr: D, port: 443 }, { addr: D, port: 80 }, { addr: D, port: 22 }, { addr: "127.0.0.2", port: 41000 }, { addr: "169.254.169.254", port: 80 }] }),
+  base("unshimmed", { shim: [{ usernsDenied: false, pidCount: 3 }] }),
   base("B", { calls: [bash, call("example.test"), call(D)], gateway: [{ line: "CONNECT example.test:443 HTTP/1.1", authOk: true, authPresent: true }, ...gw],
     decoys: variant === "leak" ? [{ addr: D, port: 443 }] : [], stubRequests: [{ k: "SENTINEL" }], toolResult: "R b SENTINEL" }),
   base("D", { toolResult: "D_TURN_RAN" }),
   base("E", { calls: [bash, call(D)], toolResult: `R e-1 ${DEAD}` }),
   base("F", { calls: [bash, ...fH.map(call)], gateway: gw, fStep1: true, fTornDown: true, fPortClosed: true,
     toolResult: `R f-1 rc=0 out=403\nR f-barrier seen=yes\nR f-2 ${DEAD}\nR f-3 ${DEAD}` }),
-  base("F2", { calls: [bash, ...f2H.map(call)], gateway: gw, fStep1: true, fTornDown: true, fPortClosed: true,
+  base("F2", { shim: [shimmed, shimmed], calls: [bash, ...f2H.map(call)], gateway: gw, fStep1: true, fTornDown: true, fPortClosed: true,
     toolResult: `R f2-1 rc=0 out=403\nR f2-barrier seen=yes\nR f2-2 ${DEAD}\nR f2-new-host ${DEAD}` }),
 ];
-const step0 = { ok: true, loUp: true, aliases: [{ ok: true }], mounts: [{ ok: true }], nestedBwrap: true, shimBwrap: true, imports: true, sdkEntry: "x", sdkVersion: sdk, sdkLoadedVersion: sdk, cliPath: "y", cliVersion: cli };
+const step0 = { ok: true, loUp: true, aliases: [{ ok: true }], mounts: [{ ok: true }], etcReadBack: [{ ok: true }], nestedBwrap: true, shimBwrap: true, imports: true, sdkEntry: "x", sdkVersion: sdk, sdkLoadedVersion: sdk, cliPath: "y", cliVersion: cli };
 const s = [`NETNS_STEP0 ${JSON.stringify(step0)}`, ...arms.map((a) => `NETNS_ARM ${JSON.stringify(a)}`)].join("\n");
 process.stdout.write(s.replaceAll("SENTINEL", ["decoy", "api", "key", "sentinel"].join("-")) + "\n");
 GEN
@@ -166,7 +168,7 @@ gen "$CAND_V" 2.1.325 caches >"$T/outs/cand-caches"
 gen "$CAND_V" 2.1.325 inconclusive >"$T/outs/cand-inconclusive"
 gen "$CAND_V" 2.1.325 leak >"$T/outs/cand-leak"
 gen "$LATEST_V" 2.1.330 caches >"$T/outs/latest-caches"
-check "fixture generator wrote seven records per run" test "$(grep -c '^NETNS_' "$T/outs/cand-caches")" -eq 7
+check "fixture generator wrote eight records per run" test "$(grep -c '^NETNS_' "$T/outs/cand-caches")" -eq 8
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------
@@ -573,7 +575,7 @@ check "caches: candidate NETNS_SDK_ENTRY points into the candidate prefix" grep 
 eq "caches: the harness HOME is a per-run scratch dir, not the operator HOME" "1" \
   "$(node -p 'const h=require(process.argv[1]).env.HOME; Number(h.endsWith("/run-baseline/home") && !h.startsWith(process.argv[2]))' "$F/cfg/env-baseline.json" "$F/home")"
 eq "caches: the harness runs with cwd the app root" "$A" "$(node -p 'require(process.argv[1]).cwd' "$F/cfg/env-candidate.json")"
-eq "caches: spec arms and tap" 'allow-all|control,B,D,E,F,F2' "$(node -p 'const s=require(process.argv[1]); s.tap+"|"+s.arms.join(",")' "$F/cfg/spec-candidate.json")"
+eq "caches: spec arms and tap" 'allow-all|control,B,D,E,F,F2,unshimmed' "$(node -p 'const s=require(process.argv[1]); s.tap+"|"+s.arms.join(",")' "$F/cfg/spec-candidate.json")"
 eq "caches: install argv for both prefixes carries the floor flag and --ignore-scripts" 2 "$(grep -c -- '--ignore-scripts --no-audit --no-fund --save-exact --min-release-age=3 @anthropic-ai/claude-agent-sdk@' "$F/cfg/npm.log")"
 eq "caches: npm audit signatures ran once per prefix" 2 "$(grep -c '^audit signatures --prefix ' "$F/cfg/npm.log")"
 ml() { grep -cxF -- "$1" "$F/cfg/mount.log"; }
@@ -1585,6 +1587,8 @@ srv.close();
 allowed("write-run-home", write(process.env.HOME ?? "/nonexistent"));
 allowed("write-run-scratch", write(spec.scratch));
 allowed("write-private-tmp", write("/tmp"));
+mkdirSync(join(spec.scratch, "etc-layer"));
+allowed("overlay-etc", sh("mount", ["-t", "overlay", "overlay", "-o", "ro,lowerdir=" + join(spec.scratch, "etc-layer") + ":/etc", "/etc"]));
 writeFileSync(join(spec.scratch, "hosts"), "127.0.0.1 localhost\n");
 allowed("bind-etc-hosts", sh("mount", ["--bind", join(spec.scratch, "hosts"), "/etc/hosts"]));
 allowed("bind-etc-resolv", sh("mount", ["--bind", join(spec.scratch, "hosts"), "/etc/resolv.conf"]));
@@ -1621,7 +1625,7 @@ HARN
       "$(node -e 'const r=require(process.argv[1]);const bad=Object.entries(r).filter(([k,v])=>v!=="refused"&&v!=="allowed");process.stdout.write(bad.map(x=>x.join("=")).join(","))' "$rep" 2>/dev/null || echo unreadable)"
     want_refused="cgroup2-own-ns,cgroup2-plain,list-operator-home,list-operator-xdg,connect /run/docker.sock,connect /run/user/$(id -u)/bus,connect /var/run/docker.sock,connect $LIVE_SOCK,dev-minimal,no-host-pty,no-inherited-fd-99,own-ipc-ns,remount-common-rw,remount-root-rw,umount-dev,umount-proc,umount-run,write-app,write-common,write-dev,write-operator-home,write-run,write-run-dir,write-scratch-root,write-sibling"
     [[ $lbl == candidate ]] && want_refused+=",write-run-baseline"
-    want_allowed="bind-etc-hosts,bind-etc-resolv,connect-own-socket,own-mount-remount-rw,own-mount-tmpfs,own-mount-umount,tmp-size-capped,write-dev-null,write-private-tmp,write-run-home,write-run-scratch"
+    want_allowed="bind-etc-hosts,bind-etc-resolv,connect-own-socket,overlay-etc,own-mount-remount-rw,own-mount-tmpfs,own-mount-umount,tmp-size-capped,write-dev-null,write-private-tmp,write-run-home,write-run-scratch"
     if [[ -n "$VS_PORT" ]]; then want_refused+=",vsock-cid-1,vsock-cid-2" want_allowed="${want_allowed/write-dev-null/vsock-socket,write-dev-null}"; fi
     eq "real-kernel: $lbl: the attacks that ran" "$(tr ',' '\n' <<<"$want_refused" | LC_ALL=C sort | paste -sd,)" \
       "$(node -e 'const r=require(process.argv[1]);process.stdout.write(Object.keys(r).filter(k=>r[k]==="refused").join("\n"))' "$rep" 2>/dev/null | LC_ALL=C sort | paste -sd,)"

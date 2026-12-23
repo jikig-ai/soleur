@@ -1224,7 +1224,7 @@ jobs:
           if [ "$rc" -ne 0 ]; then
             echo "::warning::sandbox-canary-capture-gate: git diff failed (rc=$rc) - cannot prove no capture-input change; running the gate."
             echo "hit=1" >> "$GITHUB_OUTPUT"
-          elif printf '%s\n' "$CHANGED" | grep -cE 'apps/web-platform/(package-lock\.json|Dockerfile|server/agent-runner-sandbox-config\.ts|server/agent-auth-env-vars\.ts|server/c4-staging-root\.ts|server/agent-outer-wrap\.ts|server/agent-runner-query-options\.ts|scripts/sandbox-canary\.mjs|scripts/sandbox-canary-verify-in-image\.sh|scripts/tenant-isolation-inner-probe\.sh|infra/sandbox-canary-argv\.json|infra/agent-outer-wrap-argv\.json)' >/dev/null; then
+          elif printf '%s\n' "$CHANGED" | grep -cE 'apps/web-platform/(package-lock\.json|Dockerfile|server/agent-runner-sandbox-config\.ts|server/agent-auth-env-vars\.ts|server/c4-staging-root\.ts|server/agent-outer-wrap\.ts|server/agent-runner-query-options\.ts|scripts/sandbox-canary\.mjs|scripts/sandbox-canary-verify-in-image\.sh|scripts/lib/in-image-bwrap-recorder\.sh|infra/bwrap-shim/bwrap|scripts/tenant-isolation-inner-probe\.sh|infra/sandbox-canary-argv\.json|test/fixtures/sandbox-captured-calls\.json|infra/agent-outer-wrap-argv\.json)' >/dev/null; then
             echo "hit=1" >> "$GITHUB_OUTPUT"
           else
             echo "hit=0" >> "$GITHUB_OUTPUT"
@@ -1257,7 +1257,8 @@ jobs:
           CHANGED="$(set -o pipefail; git diff -z --no-renames --ignore-submodules=none --name-only origin/main...HEAD | tr '\0' '\n')" || rc=$?
           # Trigger set = the probe's ACTUAL inputs: it imports buildAgentEnv
           # (agent-env.ts) + buildAgentSandboxConfig (agent-runner-sandbox-config.ts)
-          # + the SDK (package-lock.json) + the probe itself. Deliberately NOT
+          # + the SDK (package-lock.json) + the probe itself and the two scripts
+          # that start it. Deliberately NOT
           # agent-runner-query-options.ts: the probe calls buildAgentEnv directly,
           # so a query-options `pluginPath`-threading regression is invisible to it
           # (covered by agent-runner-query-options.test.ts instead) — including it
@@ -1265,7 +1266,7 @@ jobs:
           if [ "$rc" -ne 0 ]; then
             echo "::warning::plugin-root-propagation-gate: git diff failed (rc=$rc) - cannot prove no propagation-input change; running the gate."
             echo "hit=1" >> "$GITHUB_OUTPUT"
-          elif printf '%s\n' "$CHANGED" | grep -cE 'apps/web-platform/(package-lock\.json|server/agent-env\.ts|server/agent-auth-env-vars\.ts|server/agent-runner-sandbox-config\.ts|server/c4-staging-root\.ts|scripts/plugin-root-sandbox-propagation-probe\.mjs)' >/dev/null; then
+          elif printf '%s\n' "$CHANGED" | grep -cE 'apps/web-platform/(package-lock\.json|server/agent-env\.ts|server/agent-auth-env-vars\.ts|server/agent-runner-sandbox-config\.ts|server/c4-staging-root\.ts|scripts/plugin-root-sandbox-propagation-probe\.mjs|scripts/plugin-root-propagation-verify-in-image\.sh|scripts/lib/in-image-bwrap-recorder\.sh)' >/dev/null; then
             echo "hit=1" >> "$GITHUB_OUTPUT"
           else
             echo "hit=0" >> "$GITHUB_OUTPUT"
@@ -1280,15 +1281,19 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
           set -euo pipefail
-          VERDICT_JSON="$(bash apps/web-platform/scripts/plugin-root-propagation-verify-in-image.sh | tail -1)"
+          # Keep the exit code: without this, errexit ends the step before it can print the verdict.
+          rc=0
+          VERDICT_JSON="$(bash apps/web-platform/scripts/plugin-root-propagation-verify-in-image.sh | tail -1)" || rc=$?
           echo "verdict: $VERDICT_JSON"
           V="$(printf '%s' "$VERDICT_JSON" | sed -n 's/.*"verdict":"\([a-z_]*\)".*/\1/p')"
           case "$V" in
             propagates) echo "OK: CLAUDE_PLUGIN_ROOT reaches sandbox bash." ;;
-            infra_error) echo "::warning::propagation probe infra_error (creds/sandbox-engage) — not a regression signal." ;;
+            infra_error) echo "::warning::propagation probe measured nothing (no credentials, or the model never asked for Bash), exit code $rc — not a regression signal; re-run the job." ;;
+            harness_error) echo "::error::the propagation probe measured nothing although the model asked for Bash, or its recorders are missing: $VERDICT_JSON"; exit 1 ;;
             does_not_propagate) echo "::error::CLAUDE_PLUGIN_ROOT no longer reaches sandbox bash — deployed skills would run the untrusted ./plugins copy. See #6121 / ADR-093."; exit 1 ;;
             *) echo "::error::unrecognized propagation verdict: $VERDICT_JSON"; exit 1 ;;
           esac
+          exit "$rc"
 
       # ── member: harness-discovery (ADR-245; continue-on-error carried PER STEP
       # — a vendor outage must never change the run conclusion, exactly as the
@@ -1742,6 +1747,12 @@ jobs:
           bash .github/scripts/apt-install-retry.sh bubblewrap socat
           sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           bwrap --version
+
+      # The Claude CLI takes its sandbox binary from /etc/claude-code/managed-settings.json, not from PATH. This names the
+      # test wrapper, which runs our bwrap shim and records each call; without it the real-SDK suites fail (C4_BWRAP_REQUIRED).
+      - name: Install the test sandbox wrapper (real-SDK suites)
+        run: |
+          sudo -n env GITHUB_ACTIONS="$GITHUB_ACTIONS" bash apps/web-platform/scripts/install-test-bwrap-wrapper.sh --ci
 
       - name: Run webplat tests (vitest --shard)
         env:

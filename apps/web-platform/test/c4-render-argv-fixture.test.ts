@@ -180,8 +180,10 @@ type Site = { role: "spawn" | "noise" | "operator-tool"; kinds: Partial<Kinds> }
 const EXPECTED_SITES: Record<string, Site> = {
   "server/agent-outer-wrap.ts": { role: "spawn", kinds: { BWRAP_PATH: 3, literal: 1 } },
   "server/c4-render.ts": { role: "spawn", kinds: { BWRAP_BIN: 3, literal: 1 } },
-  "scripts/sandbox-canary.mjs": { role: "spawn", kinds: { literal: 2, bare: 4 } },
-  "scripts/plugin-root-sandbox-propagation-probe.mjs": { role: "noise", kinds: { bare: 1 } },
+  // bare: two of the five are captureRecorder() looking for a bwrap that must not exist and for its own recorder.
+  "scripts/sandbox-canary.mjs": { role: "spawn", kinds: { literal: 2, bare: 5 } },
+  // Deletes bwrap in a capture container; starts none.
+  "scripts/lib/in-image-bwrap-recorder.sh": { role: "noise", kinds: { literal: 1 } },
   "scripts/agent-outer-wrap-debug.sh": { role: "operator-tool", kinds: { BWRAP_PATH: 1, literal: 1 } },
   "scripts/bwrap-userns-seccomp-probe.sh": { role: "operator-tool", kinds: { literal: 1 } },
   "scripts/remeasure-sdk-sandbox-network-cache.sh": { role: "operator-tool", kinds: { literal: 1 } },

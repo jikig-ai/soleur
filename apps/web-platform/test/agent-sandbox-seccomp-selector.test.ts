@@ -411,11 +411,13 @@ describe("call-site census", () => {
       "infra/c4-render-sandbox-argv.json",
       "infra/lib/sdk-bash-probe.mjs",
       "scripts/bwrap-userns-seccomp-probe.sh",
+      "scripts/install-test-bwrap-wrapper.sh",
+      "scripts/lib/in-image-bwrap-recorder.sh",
       "scripts/sandbox-canary.mjs",
       "server/agent-sandbox-seccomp.ts",
       "server/c4-render.ts",
     ]);
-    expect(f.length).toBe(7); // floor: an empty grep must not pass
+    expect(f.length).toBe(9); // floor: an empty grep must not pass
   });
 });
 

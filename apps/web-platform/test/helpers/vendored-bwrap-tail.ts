@@ -1,28 +1,17 @@
-// Reads the vendored bwrap BUILDER's literal `.push(...)` calls straight out of the Claude Code
-// platform binaries (`@anthropic-ai/claude-agent-sdk-linux-x64`, `@anthropic-ai/claude-code-linux-x64`),
-// creds-free, so a fixture of the SDK's setup argv tail can be pinned to the builder that emits it
-// (#10065 Guard 2). The binaries are pinned by package-lock.json integrity; nothing here reads git
-// state or the sdk-bump ack trailer.
+// Two things about the sandbox of the vendored Claude CLI, creds-free:
 //
-// Shape of the code being read (minified JS inside a ~250 MB Bun single-file executable):
+// 1. The argv TAIL of a sandbox call (from its last `--dev`), normalized so that a live spawn, a captured call and the committed
+//    fixture infra/sandbox-canary-argv.json can be compared (`assertTailMatchesFixture`).
+// 2. String literals in the platform binaries (`@anthropic-ai/claude-agent-sdk-linux-x64`, `@anthropic-ai/claude-code-linux-x64`,
+//    pinned by package-lock.json integrity): the helper-selection log lines, the `apply-seccomp` step strings, the embedded Bun.
 //
-//   X.push("--dev","/dev"),X.push("--unshare-pid"); ... ;
-//   if(X.push("--unshare-user",...CAPS({...})),!weaker)X.push("--proc","/proc");
-//   else X.push("--bind","/proc","/proc"); ... ; X.push("--",SHELL,"-c") ...
-//
-// `extractBuilderTail` anchors on the literal `.push("--dev","/dev"),`, takes a window of at most
-// 4 KiB, and collects the consecutive string-literal arguments of every `.push(` call in it up to
-// the `.push("--",` terminator. A spread / identifier argument ends a call's literal run and marks it
-// `opaque` (the `...CAPS(...)` segment is covered by the cap-segment rules and the live-spawn row).
-// No regex is applied to anything unbounded: the 243 MB file is only ever scanned with
-// `Buffer.indexOf` over bounded chunks, and the parser sees a window of at most 4096 bytes.
+// The CLI's own CODE cannot be read this way: from 2.1.354 the bundle is bytecode. What the builder does is therefore read from the
+// calls it makes (test/sandbox-captured-calls.test.ts), never from the binary. A binary is only ever scanned with `Buffer.indexOf`
+// over bounded chunks. Nothing here reads git state or the sdk-bump ack trailer.
 
 import { closeSync, fstatSync, openSync, readFileSync, readSync } from "node:fs";
 import { join } from "node:path";
 
-export const TAIL_ANCHOR = '.push("--dev","/dev"),';
-export const TAIL_WINDOW_BYTES = 4096;
-const HOOK_LOOKBEHIND_BYTES = 2048;
 const DEFAULT_CHUNK_BYTES = 8 * 1024 * 1024;
 const DEFAULT_OVERLAP_BYTES = 64 * 1024;
 
@@ -149,163 +138,33 @@ export function scanNeedles(
 }
 
 // ---------------------------------------------------------------------------------------------
-// Builder tail extraction.
-
-export interface TailCall {
-  args: string[];
-  /** True when a non-literal argument (a spread, an identifier) followed the literal run. */
-  opaque: boolean;
-}
-export interface BuilderTail {
-  offset: number;
-  calls: TailCall[];
-  /** True when the `.push("--",` terminator was found inside the window. */
-  terminated: boolean;
-}
-
-/**
- * `[--dev /dev] [--unshare-pid] [--unshare-user ...caps] then the two exclusive proc branches, then
- * `--unsetenv <var>` and the conditional `--disable-userns` (added in claude-code 2.1.311 / SDK 0.3.311; unchanged at 2.1.321 /
- * 0.3.321, re-measured 2026-11-10). Both new calls sit AFTER
- * the proc branch: the mask is still the last mount the builder emits. `--unsetenv` takes an identifier (opaque);
- * `--disable-userns` is pushed only when no seccomp helper is in use AND nested user namespaces are not allowed AND the
- * bubblewrap it probes supports it (>= 0.8.0, not setuid). Measured 2026-11-04: ABSENT from the production-image capture and
- * from a live spawn through our shim, present in the builder, so a spawn may legitimately omit it (see `normalizeSpawnTail`).
- */
-export const EXPECTED_TAIL_CALLS: readonly TailCall[] = [
-  { args: ["--dev", "/dev"], opaque: false },
-  { args: ["--unshare-pid"], opaque: false },
-  { args: ["--unshare-user"], opaque: true },
-  { args: ["--proc", "/proc"], opaque: false },
-  { args: ["--bind", "/proc", "/proc"], opaque: false },
-  { args: ["--unsetenv"], opaque: true },
-  { args: ["--disable-userns"], opaque: false },
-];
+// Tail normalization: the cap segment first, then the trailing flags.
 
 export const CAP_SEGMENT = "<CAP_SEGMENT>";
-/** Stands for the env var name the builder passes to `--unsetenv` (an identifier in the binary, a literal in a spawn). */
+/** Stands for the env var name that follows `--unsetenv`. */
 export const UNSETENV_VAR = "<UNSETENV_VAR>";
 
-function parseCalls(win: string): { calls: TailCall[]; terminated: boolean } {
-  const calls: TailCall[] = [];
-  let i = 0;
-  for (;;) {
-    const p = win.indexOf(".push(", i);
-    if (p < 0) return { calls, terminated: false };
-    let j = p + ".push(".length;
-    const args: string[] = [];
-    let opaque = false;
-    for (;;) {
-      if (win[j] !== '"') {
-        opaque = j < win.length && win[j] !== ")";
-        break;
-      }
-      let k = j + 1;
-      while (k < win.length && win[k] !== '"') k += win[k] === "\\" ? 2 : 1;
-      if (k >= win.length) {
-        opaque = true; // literal cut off by the window end
-        j = win.length;
-        break;
-      }
-      args.push(win.slice(j + 1, k));
-      j = k + 1;
-      if (win[j] === ",") {
-        j += 1;
-        continue;
-      }
-      opaque = j < win.length && win[j] !== ")";
-      break;
-    }
-    i = Math.max(j, p + 1);
-    if (args[0] === "--") return { calls, terminated: true };
-    calls.push({ args, opaque });
-  }
-}
-
-/** The one supported way to refresh the committed canary fixture, and what to do without credentials. */
+/** The one supported way to refresh the committed canary fixtures, and what to do without credentials. */
 export const FIXTURE_REGEN_HINT =
-  "To refresh infra/sandbox-canary-argv.json run, from the repo root with docker and ANTHROPIC_API_KEY set, " +
+  "To refresh infra/sandbox-canary-argv.json and test/fixtures/sandbox-captured-calls.json run, from the repo root with docker and ANTHROPIC_API_KEY set, " +
   "`SANDBOX_CANARY_MODE=capture bash apps/web-platform/scripts/sandbox-canary-verify-in-image.sh` (it captures INSIDE the " +
   "deploy base image; a bare `sandbox-canary.mjs --capture` on a dev host bakes in host-conditional tokens and is the wrong " +
   "fixture for production). The SDK-bump CI gate runs the same script. Without credentials, stop and report this failure: " +
-  "never hand-edit the fixture and never re-pin to turn the check green. After a capture, check that the verdict is not " +
-  "canary_infra_error and that the fixture file actually changed (the capture is a paid Haiku call).";
+  "never hand-edit a fixture and never re-pin to turn the check green. After a capture, check that the verdict is not " +
+  "canary_infra_error and that a fixture file actually changed (the capture makes two paid Haiku calls).";
 
-export function extractBuilderTailFrom(src: ByteSource): BuilderTail {
-  const hits = scanNeedles(src, { anchor: Buffer.from(TAIL_ANCHOR, "latin1") }).anchor;
-  if (hits.length !== 1) {
-    throw new Error(
-      `TAIL_ANCHOR found ${hits.length} (want exactly 1 occurrence of ${TAIL_ANCHOR}). The vendored ` +
-        "builder changed shape (refactor or minifier change): inspect the new builder in the platform " +
-        "binary (`/usr/bin/grep -abo -F '<needle>' apps/web-platform/node_modules/@anthropic-ai/{claude-agent-sdk,claude-code}-linux-x64/claude` prints each offset), " +
-        "decide whether the new shape still ends in the /proc mask, and only then update the anchor and EXPECTED_TAIL_CALLS in " +
-        "test/helpers/vendored-bwrap-tail.ts (a re-pin is a security decision, not a way to turn this green).",
-    );
-  }
-  const offset = hits[0];
-  const win = src.read(offset, TAIL_WINDOW_BYTES).toString("latin1");
-  return { offset, ...parseCalls(win) };
-}
-
-export function extractBuilderTail(buf: Buffer): BuilderTail {
-  return extractBuilderTailFrom(bufferSource(buf));
-}
-
-export function assertBuilderTail(tail: BuilderTail, label = "binary"): void {
-  const same =
-    tail.terminated &&
-    tail.calls.length === EXPECTED_TAIL_CALLS.length &&
-    tail.calls.every(
-      (c, i) =>
-        c.opaque === EXPECTED_TAIL_CALLS[i].opaque &&
-        c.args.length === EXPECTED_TAIL_CALLS[i].args.length &&
-        c.args.every((a, k) => a === EXPECTED_TAIL_CALLS[i].args[k]),
-    );
-  if (same) return;
-  throw new Error(
-    `TAIL_LITERALS [${label}]: the builder's literal push sequence from ${TAIL_ANCHOR} to .push("--", ` +
-      `changed (terminator found within ${TAIL_WINDOW_BYTES} bytes: ${tail.terminated}). ` +
-      `want ${JSON.stringify(EXPECTED_TAIL_CALLS)} got ${JSON.stringify(tail.calls)}. ` +
-      "Inspect the new builder first (an added mount after the proc branches can re-cover or re-expose /proc), " +
-      "then update EXPECTED_TAIL_CALLS ONLY if the new sequence still ends in the mask (a re-pin is a security decision, " +
-      "not a way to turn this green). " + FIXTURE_REGEN_HINT,
-  );
-}
-
-/** Flat literal tokens of the tail with the exclusive proc alternation resolved to `branch`. */
-export function builderTailTokens(tail: BuilderTail, branch: "proc" | "bind"): string[] {
-  assertBuilderTail(tail, "tokens");
-  const out: string[] = [];
-  const isProcBranch = (c: { args: string[] }) => c.args[0] === "--proc";
-  const isBindBranch = (c: { args: string[] }) => c.args[0] === "--bind" && c.args[1] === "/proc";
-  const branchStart = tail.calls.findIndex((c) => isProcBranch(c) || isBindBranch(c));
-  tail.calls.forEach((c, i) => {
-    if (i >= branchStart && branchStart >= 0 && (isProcBranch(c) || isBindBranch(c))) {
-      if (branch === "proc" ? !isProcBranch(c) : !isBindBranch(c)) return;
-    }
-    out.push(...c.args);
-    if (c.opaque) out.push(c.args[0] === "--unsetenv" ? UNSETENV_VAR : CAP_SEGMENT);
-  });
-  return out;
-}
-
-// ---------------------------------------------------------------------------------------------
-// Cap segment + spawn-tail normalization.
-
-/** Normalizes a spawn or builder tail for comparison: cap segment first, then the trailing flags. */
+/** Normalizes a tail for comparison. */
 export function normalizeSpawnTail(tokens: readonly string[]): string[] {
   return normalizeTrailingFlags(normalizeCapSegment(tokens));
 }
 
 /**
- * The two flags the builder appends AFTER the proc branch. `--unsetenv <var>`: the name is an identifier in the binary
- * and a literal in a spawn, so both sides collapse to one marker AFTER checking it is a plausible env var name (an
- * `--unsetenv` with no operand, or one that swallowed a flag, is `UNSETENV_SHAPE`). `--disable-userns` is host-conditional
- * (see EXPECTED_TAIL_CALLS), so it is dropped from BOTH sides before comparison; its presence and position in the builder
- * are pinned by `EXPECTED_TAIL_CALLS`. Dropping it hides a MOUNT from nothing (whatever follows it is still compared), but it
- * does hide the flag itself: the builder emits it only when no seccomp helper is used, enableWeakerNestedSandbox is off and
- * bwrap lists it, which our production config never reaches, and on the production bwrap 0.8.0 it is the flag recorded as
- * breaking. The production-config live spawn therefore asserts its ABSENCE separately (sandbox-proc-mask-runtime.test.ts).
+ * The two flags the CLI appends AFTER the proc mount. `--unsetenv <var>`: the name collapses to one marker AFTER checking it is a
+ * plausible env var name (an `--unsetenv` with no operand, or one that swallowed a flag, is `UNSETENV_SHAPE`). `--disable-userns`
+ * is host-conditional (only when no seccomp helper is used, nested user namespaces are not allowed and bwrap lists it), so it is
+ * dropped from BOTH sides. That hides no MOUNT (whatever follows it is still compared), but it does hide the flag itself: our
+ * production config never reaches it, and on the production bwrap 0.8.0 it is the flag recorded as breaking. The production-config
+ * live spawn therefore asserts its ABSENCE separately (sandbox-proc-mask-runtime.test.ts).
  */
 function normalizeTrailingFlags(tokens: readonly string[]): string[] {
   const out: string[] = [];
@@ -393,160 +252,16 @@ export function assertTailMatchesFixture(
   if (a.length === f.length && a.every((t, i) => t === f[i])) return;
   throw new Error(
     `TAIL_DRIFT [${label}]: the argv tail differs from the committed fixture infra/sandbox-canary-argv.json ` +
-      `(tokens from its last --dev, cap segment normalized, proc alternation resolved). ` +
-      `fixture: ${f.join(" ")} | actual: ${a.join(" ")}. Inspect the new vendored builder first. ` + FIXTURE_REGEN_HINT,
+      `(tokens from its last --dev, cap segment normalized). ` +
+      `fixture: ${f.join(" ")} | actual: ${a.join(" ")}. Find out what the new CLI does first. ` + FIXTURE_REGEN_HINT,
   );
-}
-
-// ---------------------------------------------------------------------------------------------
-// Literal census (procfs-mount sites, namespace/root binds, cap flags, hook-sandbox anchor).
-
-export interface LiteralPins {
-  /** `"--proc","/proc"` literals (every builder). */
-  procSites: number;
-  /** Of those, sites with the `/run/claude-hook` literal within 2 KiB before (the hook sandbox). */
-  hookProcSites: number;
-  /** `"--bind","/proc","/proc"` literals. */
-  bindProcSites: number;
-  /** `"--unshare-pid"` literals. */
-  unsharePid: number;
-  /** `"--ro-bind","/","/"` literals. */
-  rootBind: number;
-  /** `"--cap-drop","ALL"` literals, and every `"--cap-drop"` literal. */
-  capDropAll: number;
-  capDropTotal: number;
-  /** `"--cap-add","CAP_SETFCAP"` literals, and every `"--cap-add"` literal. */
-  capAddSetfcap: number;
-  capAddTotal: number;
-  /** `/run/claude-hook` literals. */
-  hookAnchors: number;
-}
-
-export interface LiteralCensus {
-  counts: LiteralPins;
-  /** Mount-table literal counts (see MOUNT_TABLE_NEEDLES), read in the same pass. */
-  mountTable: MountTablePins;
-  offsets: Record<string, number[]>;
-}
-
-/**
- * The pre-`--dev` mount table is built by code the tail parser never reads (an opaque spread), so a new `--tmpfs` / `--bind` /
- * `--ro-bind` / `--dev-bind` site added there passes every tail pin. These raw literal counts (all callers in the binary, the hook
- * sandbox and the capability probes included) make such an addition a reviewed re-pin instead of a silent one. Measured, not derived.
- */
-export const MOUNT_TABLE_NEEDLES = {
-  tmpfs: '"--tmpfs"',
-  bind: '"--bind"',
-  roBind: '"--ro-bind"',
-  devBind: '"--dev-bind"',
-} as const;
-export type MountTablePins = Record<keyof typeof MOUNT_TABLE_NEEDLES, number>;
-
-const CENSUS_NEEDLES = {
-  procSites: '"--proc","/proc"',
-  bindProcSites: '"--bind","/proc","/proc"',
-  unsharePid: '"--unshare-pid"',
-  rootBind: '"--ro-bind","/","/"',
-  capDropAll: '"--cap-drop","ALL"',
-  capDropTotal: '"--cap-drop"',
-  capAddSetfcap: '"--cap-add","CAP_SETFCAP"',
-  capAddTotal: '"--cap-add"',
-  hookAnchors: "/run/claude-hook",
-} as const;
-
-export function scanLiterals(src: ByteSource, opts: ScanOptions = {}): LiteralCensus {
-  const needles: Record<string, Buffer> = {};
-  for (const [k, v] of Object.entries(CENSUS_NEEDLES)) needles[k] = Buffer.from(v, "latin1");
-  for (const [k, v] of Object.entries(MOUNT_TABLE_NEEDLES)) needles[`mount:${k}`] = Buffer.from(v, "latin1");
-  const offsets = scanNeedles(src, needles, opts);
-  const hook = Buffer.from(CENSUS_NEEDLES.hookAnchors, "latin1");
-  let hookProcSites = 0;
-  for (const off of offsets.procSites) {
-    const start = Math.max(0, off - HOOK_LOOKBEHIND_BYTES);
-    if (src.read(start, off - start).includes(hook)) hookProcSites += 1;
-  }
-  const c = (k: keyof typeof CENSUS_NEEDLES) => offsets[k].length;
-  return {
-    counts: {
-      procSites: c("procSites"),
-      hookProcSites,
-      bindProcSites: c("bindProcSites"),
-      unsharePid: c("unsharePid"),
-      rootBind: c("rootBind"),
-      capDropAll: c("capDropAll"),
-      capDropTotal: c("capDropTotal"),
-      capAddSetfcap: c("capAddSetfcap"),
-      capAddTotal: c("capAddTotal"),
-      hookAnchors: c("hookAnchors"),
-    },
-    mountTable: {
-      tmpfs: offsets["mount:tmpfs"].length,
-      bind: offsets["mount:bind"].length,
-      roBind: offsets["mount:roBind"].length,
-      devBind: offsets["mount:devBind"].length,
-    },
-    offsets,
-  };
-}
-
-/** Throws MOUNT_TABLE_COUNT naming every mount flag whose literal count moved from the pin. */
-export function assertMountTable(census: LiteralCensus, pins: MountTablePins, label: string, context: string): void {
-  const lines = (Object.keys(MOUNT_TABLE_NEEDLES) as (keyof MountTablePins)[])
-    .filter((k) => census.mountTable[k] !== pins[k])
-    .map((k) => `MOUNT_TABLE_COUNT want ${pins[k]} got ${census.mountTable[k]} (${MOUNT_TABLE_NEEDLES[k]} literals)`);
-  if (lines.length === 0) return;
-  throw new Error(
-    `[${label}] (${context}) ${lines.join("; ")}. A mount flag count moved in the vendored binary: inspect the new site ` +
-      "(`/usr/bin/grep -abo -F '<needle>' apps/web-platform/node_modules/@anthropic-ai/{claude-agent-sdk,claude-code}-linux-x64/claude` prints each offset) and decide whether it mounts anything a tenant can read " +
-      "before re-pinning MEASURED_MOUNT_TABLE in apps/web-platform/test/sandbox-vendored-argv-tail.test.ts; a re-pin is a security decision, not a way to turn this green.",
-  );
-}
-
-/** Throws one error listing every deviation, each line starting with its failure code. */
-export function assertLiteralCensus(
-  census: LiteralCensus,
-  pins: LiteralPins,
-  label: string,
-  context: string,
-): void {
-  const g = census.counts;
-  const lines: string[] = [];
-  const check = (code: string, what: keyof LiteralPins, desc: string) => {
-    if (g[what] !== pins[what]) lines.push(`${code} want ${pins[what]} got ${g[what]} (${desc})`);
-  };
-  check("PROC_SITE_COUNT", "procSites", '"--proc","/proc" literals');
-  check("PROC_SITE_COUNT", "hookProcSites", '"--proc","/proc" literals inside the /run/claude-hook sandbox function');
-  check("PROC_SITE_COUNT", "bindProcSites", '"--bind","/proc","/proc" literals');
-  check("NS_SITE_COUNT", "unsharePid", '"--unshare-pid" literals');
-  check("ROOT_SITE_COUNT", "rootBind", '"--ro-bind","/","/" literals');
-  check("HOOK_SITE_COUNT", "hookAnchors", "/run/claude-hook literals");
-  check("CAP_BARRIER", "capDropAll", '"--cap-drop","ALL" literals (inferred to be the barrier to the container procfs on an unelevated bwrap; ADR-075 addendum 2026-10-12)');
-  check("CAP_BARRIER", "capDropTotal", 'every "--cap-drop" literal (a different drop value is a different barrier)');
-  check("CAP_BARRIER", "capAddSetfcap", '"--cap-add","CAP_SETFCAP" literals (the only permitted --cap-add)');
-  check("CAP_BARRIER", "capAddTotal", 'every "--cap-add" literal (any other capability is CAP_BARRIER)');
-  if (lines.length === 0) return;
-  const siteProblem = lines.some((l) => /^(PROC_SITE_COUNT|NS_SITE_COUNT|ROOT_SITE_COUNT|HOOK_SITE_COUNT)\b/.test(l));
-  const capProblem = lines.some((l) => l.startsWith("CAP_BARRIER"));
-  const steps =
-    (siteProblem
-      ? " A site count moved in the vendored builder: (1) inspect the new site in the platform binary " +
-        "(`/usr/bin/grep -abo -F '<needle>' apps/web-platform/node_modules/@anthropic-ai/{claude-agent-sdk,claude-code}-linux-x64/claude` prints each offset) and " +
-        "decide whether tenant input can reach it and whether the bwrap shim drops its --proc/--bind /proc, " +
-        "(2) only then update PINS in apps/web-platform/test/sandbox-vendored-argv-tail.test.ts with the re-measured " +
-        "counts and the measured version; a re-pin is a security decision, not a way to turn this green."
-      : "") +
-    (capProblem
-      ? " The cap segment moved: inspect it in the platform binary, then update PINS only if the barrier is unchanged " +
-        "(exactly one --cap-drop ALL; only CAP_SETFCAP may ever be added)."
-      : "");
-  throw new Error(`[${label}] (${context}) ${lines.join("; ")}.${steps}`);
 }
 
 // ---------------------------------------------------------------------------------------------
 // #10445 — helper-selection condition. The SDK wraps every Bash command in an `apply-seccomp`
 // helper UNLESS `sandbox.network.allowAllUnixSockets` is set; our config sets it so the helper
 // (whose first call, unshare(CLONE_NEWUSER), our shim filter denies) is never engaged. These
-// literals are the three log lines of that selection plus the settings->builder mapping; if a
+// literals are the three log lines of that selection plus the setting's dotted path; if a
 // bump removes or reshapes any of them the "knob skips the helper" premise is unproven and the
 // fix must be re-measured through the real SDK path (infra/sandbox-masked-proc-docker.test.sh
 // wrapped-command arm).
@@ -558,17 +273,13 @@ export const HELPER_SELECTION_NEEDLES: Readonly<Record<string, string>> = Object
 });
 
 /**
- * The settings -> builder mapping. The pre-0.3.311 optional-chain source form (`sandbox?.network?.allowAllUnixSockets`)
- * is gone from the bundle: the knob is now read through a settings resolver that can also drop it under a managed policy
- * (`network.allowAllUnixSockets` in the policy-controlled key list). A minified identifier or an optional chain is NOT a stable
- * anchor, so these are content anchors only: the property key as written in the settings schema / config literals, and
- * the dotted setting path the managed-policy key list names. DRIFT TRIPWIRE ONLY, never the proof: that
+ * The dotted setting path that the CLI's managed-policy key list names. DRIFT TRIPWIRE ONLY, never the proof: that
  * `network.allowAllUnixSockets: true` still skips the `apply-seccomp` wrapper under OUR config is shown by the
  * wrapped-command arm (test/sandbox-wrapped-command-runtime.test.ts and infra/sandbox-masked-proc-docker.test.sh), which
- * has its own negative control (knob off, helper present).
+ * has its own negative control (knob off, helper present). The property key itself is no anchor: a bytecode bundle does not
+ * hold it as source text.
  */
 export const SETTINGS_MAPPING_NEEDLES: Readonly<Record<string, string>> = Object.freeze({
-  propertyKey: "allowAllUnixSockets:",
   settingPath: "network.allowAllUnixSockets",
 });
 
@@ -604,7 +315,7 @@ export function assertHelperSelection(
       lines.push(`HELPER_SELECTION ${k} want ${pins[k]} got ${counts[k]} (${JSON.stringify(HELPER_SELECTION_NEEDLES[k])})`);
     }
   }
-  // At least one hit per mapping anchor (a tripwire, not a census: the key also appears in the settings schema, destructures and the managed-policy list, so its count moves with unrelated edits; measured 12 and 4 hits at 2.1.311, and again 12 and 4 at 2.1.321 on 2026-11-10).
+  // At least one hit per mapping anchor (a tripwire, not a census: its count moves with unrelated edits; 4 hits at 2.1.311 and at 2.1.321).
   const mappingKeys = Object.keys(SETTINGS_MAPPING_NEEDLES);
   if (mappingKeys.length === 0) lines.push("HELPER_SELECTION settingsMapping has no anchors (a tripwire over zero needles cannot fire)");
   for (const k of mappingKeys) {
@@ -686,78 +397,6 @@ export function assertHelperStepCensus(found: readonly string[], pins: HelperSte
       "step runs before the tenant command (can show the platform notice) or after it, then update HELPER_STEPS / " +
       "HELPER_STEPS_PRE_COMMAND / HELPER_STEPS_POST_COMMAND in server/sandbox-startup-classifier.ts and " +
       "HELPER_NON_STEP_LINES in test/helpers/vendored-bwrap-tail.ts (#10455 e).",
-  );
-}
-
-// ---------------------------------------------------------------------------------------------
-// Proxy-bridge structure (#10455 a).
-//
-// The AF_UNIX-deny seccomp variant is safe for NO-EGRESS sessions only because of how the builder lays out the per-command
-// network: with a restricted network it `--unshare-net`s, binds the two bridge sockets, and wraps EVERY command in a shell
-// that starts the `socat TCP6-LISTEN:3128/1080 ... UNIX-CONNECT:<sock>` bridges BEFORE the user command (the bridges are
-// what an egress session reaches its proxy through; under the variant they fail to open their AF_UNIX client and the
-// no-egress session simply has no working proxy, which it must not have anyway). The source-form of both functions is
-// embedded in the binary (minified names differ per release), so they are matched with name-agnostic regexes.
-// Measured 2026-11-04 on claude-agent-sdk 0.3.311 and claude-code 2.1.311 (one byte-identical binary): one source-form occurrence;
-// re-measured 2026-11-10 on 0.3.321 / 2.1.321 (one byte-identical binary): still one.
-// (0.3.284 / 2.1.293 anchored on `TCP-LISTEN:3128,fork,reuseaddr UNIX-CONNECT:${`, which the IPv6-first rewrite removed.)
-
-export const BRIDGE_WRAPPER_ANCHOR = "TCP6-LISTEN:${";
-export const BRIDGE_NET_ANCHOR = '.push("--unshare-net"),';
-const BRIDGE_WINDOW_BYTES = 1600;
-
-export const BRIDGE_PINS = Object.freeze({ wrapperHits: 1, netHits: 1 });
-
-// `[bridge-3128, _srt_http=$!, bridge-1080, _srt_socks=$!, trap, ...watchdog]` is built first (the array `I`), then the user
-// command is appended AFTER it (`[...I, D]`, or `[...I, eval <cmd>]` when there is no hook site). The bridge itself is now a
-// `{ socat TCP6-LISTEN:<port>,ipv6only=0,... || exec socat TCP4-LISTEN:<port>,... ; } &` group. Identifiers are minified and
-// change per release, so each is `[\w$]+`; every other byte is a content anchor.
-const BRIDGE_WRAPPER_RE =
-  /^TCP6-LISTEN:\$\{[\w$]+\},ipv6only=0,fork,reuseaddr,backlog=4096 UNIX-CONNECT:\$\{[\w$]+\} \|\| exec \$\{[\w$]+\} TCP4-LISTEN:\$\{[\w$]+\},fork,reuseaddr,backlog=4096 UNIX-CONNECT:\$\{[\w$]+\}; \} >\/dev\/null 2>&1 &`,[\w$]+=\[[\w$]+\(3128,[\w$]+\),"_srt_http=\$!",[\w$]+\(1080,[\w$]+\),"_srt_socks=\$!","trap 'rc=\$\?; kill %1 %2 2>\/dev\/null; exit \$rc' EXIT",\.\.\.[\w$]+\];if\([\w$]+\)\{let [\w$]+=[\w$]+\+[\w$]+\(\[[\w$]+,"-c",[\w$]+\]\),[\w$]+=\[\.\.\.[\w$]+,[\w$]+\]\.join\(/;
-// The no-hook-site branch of the same function appends `eval <cmd>` after the same array.
-const BRIDGE_ELSE_RE = /\}else\{let [\w$]+=\[\.\.\.[\w$]+,`eval \$\{[\w$]+\(\[[\w$]+\]\)\}`\]\.join\(/;
-// `--unshare-net` first, then (when both bridge sockets exist) the two bridge binds.
-const BRIDGE_NET_RE =
-  /^\.push\("--unshare-net"\),\w+&&\w+\)\{if\(!\w+\.existsSync\(\w+\)\)throw Error\(`Linux HTTP bridge socket does not exist[^`]*`\);if\(!\w+\.existsSync\(\w+\)\)throw Error\(`Linux SOCKS bridge socket does not exist[^`]*`\);if\(\w+\.push\("--bind",\w+,\w+\),\w+!==\w+\)\w+\.push\("--bind",\w+,\w+\);/;
-
-export interface BridgeScan {
-  wrapperHits: number;
-  netHits: number;
-  wrapperWindow: string;
-  netWindow: string;
-}
-
-export function scanBridgeStructure(src: ByteSource): BridgeScan {
-  const hits = scanNeedles(src, {
-    wrapper: Buffer.from(BRIDGE_WRAPPER_ANCHOR, "latin1"),
-    net: Buffer.from(BRIDGE_NET_ANCHOR, "latin1"),
-  });
-  const win = (offs: number[]): string => (offs.length === 1 ? src.read(offs[0], BRIDGE_WINDOW_BYTES).toString("latin1") : "");
-  return {
-    wrapperHits: hits.wrapper.length,
-    netHits: hits.net.length,
-    wrapperWindow: win(hits.wrapper),
-    netWindow: win(hits.net),
-  };
-}
-
-export function assertBridgeStructure(scan: BridgeScan, label: string): void {
-  const problems: string[] = [];
-  if (scan.wrapperHits !== BRIDGE_PINS.wrapperHits) {
-    problems.push(`bridge wrapper anchor ${JSON.stringify(BRIDGE_WRAPPER_ANCHOR)} found ${scan.wrapperHits}, want ${BRIDGE_PINS.wrapperHits}`);
-  } else if (!BRIDGE_WRAPPER_RE.test(scan.wrapperWindow) || !BRIDGE_ELSE_RE.test(scan.wrapperWindow)) {
-    problems.push("BRIDGE_ORDER: the wrapper no longer builds [bridge 3128, bridge 1080, trap, ...] and then appends the user command (both branches)");
-  }
-  if (scan.netHits !== BRIDGE_PINS.netHits) {
-    problems.push(`net anchor ${JSON.stringify(BRIDGE_NET_ANCHOR)} found ${scan.netHits}, want ${BRIDGE_PINS.netHits}`);
-  } else if (!BRIDGE_NET_RE.test(scan.netWindow)) {
-    problems.push("BRIDGE_NET: --unshare-net is no longer followed by the bridge-socket checks and the two bridge binds");
-  }
-  if (problems.length === 0) return;
-  throw new Error(
-    `[${label}] ${problems.join("; ")}. The unixdeny variant assumes the vendored builder starts the socat proxy bridges before ` +
-      "the user command inside an unshared net namespace. Re-measure through the real SDK (test/sandbox-wrapped-command-runtime.test.ts, " +
-      "the AF_UNIX-deny variant block) before updating the pins; a no-egress session's Bash must still start under the variant (ADR-075 addendum 2026-10-19).",
   );
 }
 

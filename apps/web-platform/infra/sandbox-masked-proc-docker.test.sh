@@ -47,7 +47,7 @@
 # attribution to the vendor's `--cap-drop ALL` is INFERRED, not measured, and holds only for an unelevated bwrap, and no
 # positive control exists). The recorder arm is the only discriminator, and it measures the shim's contract, "no
 # argv-requested procfs mount", not a kernel-level absence. The vendor's `--cap-drop ALL` is pinned by
-# test/sandbox-vendored-argv-tail.test.ts, and the app container tuples keep their posture (infra/lib/docker-run-tuple.py).
+# test/sandbox-captured-calls.test.ts, and the app container tuples keep their posture (infra/lib/docker-run-tuple.py).
 #
 # NOT COVERED HERE. The outer-wrap spawn (agent-outer-wrap.ts, /usr/bin/bwrap): its table carries the outer-wrap
 # elevation expectation, which the suite image's plain Debian bubblewrap does not meet, so `sandbox-canary.mjs --replay-outer` here

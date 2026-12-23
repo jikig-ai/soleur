@@ -19,8 +19,10 @@
 # that file: the /src contract is "a directory carrying its own copy tool at
 # scripts/lib/in-image-copy-src.sh", not "any directory".
 #
-# Auth: the capture drives one real (paid) Haiku turn; ANTHROPIC_API_KEY must be
-# exported (the gate only reaches here when creds are present). permissionMode is
+# Auth: the capture drives two real (paid) Haiku turns, one without web access and one with;
+# ANTHROPIC_API_KEY must be exported (the gate only reaches here when creds are present). Beside that
+# key no command can run: scripts/lib/in-image-bwrap-recorder.sh removes the real bwrap and puts two
+# recorders in its place, sandbox-canary.mjs checks that before a turn and refuses any other command. permissionMode is
 # "default" (NOT bypassPermissions, which claude.exe refuses under the container's
 # root) — see sandbox-canary.mjs.
 set -euo pipefail
@@ -45,9 +47,10 @@ if [[ -z "${ANTHROPIC_API_KEY:-}" ]]; then
   exit 0
 fi
 
-# Run the whole verify inside the base image. `--verify` re-captures (bwrap is
-# replaced by an in-process PATH shim, so no real bubblewrap is needed here) and
-# byte-diffs the committed fixture the branch carries. stdout carries the verdict.
+# Run the whole verify inside the base image. `--verify` re-captures and byte-diffs
+# the two committed fixtures the branch carries (infra/sandbox-canary-argv.json, which the
+# deploy replays, and test/fixtures/sandbox-captured-calls.json, which only tests read).
+# stdout carries the verdict.
 # The in-image bun is the CI-pinned one (.bun-version, consumed by setup-bun in
 # ci.yml): bun.sh/install takes a `bun-v<version>` argument, so the canary runs on
 # the same runtime as every other bun surface instead of whatever bun.sh serves.
@@ -56,12 +59,12 @@ BUN_VERSION="$(tr -d '[:space:]' < .bun-version)"
 export BUN_VERSION # `docker run -e NAME` reads the client ENVIRONMENT, not shell variables
 
 # SANDBOX_CANARY_MODE=capture (#8623; ADR-079 amendment) re-captures the
-# committed fixture INSIDE the same image instead of verifying it, and copies it
-# out through a writable /out mount. Default stays `verify` (the CI gate).
+# committed fixtures INSIDE the same image instead of verifying them, and copies them
+# out through writable mounts. Default stays `verify` (the CI gate).
 MODE="${SANDBOX_CANARY_MODE:-verify}"
 case "$MODE" in
   verify) OUT_MOUNT=() ;;
-  capture) OUT_MOUNT=(-v "$PWD/$APP_DIR/infra:/out") ;;
+  capture) OUT_MOUNT=(-v "$PWD/$APP_DIR/infra:/out" -v "$PWD/$APP_DIR/test/fixtures:/out-calls") ;;
   *) printf 'sandbox-canary-verify-in-image: unknown SANDBOX_CANARY_MODE %s\n' "$MODE" >&2; exit 2 ;;
 esac
 export SANDBOX_CANARY_MODE="$MODE"
@@ -71,6 +74,7 @@ docker run --rm \
   -e BUN_VERSION \
   -e SANDBOX_CANARY_MODE \
   -e SANDBOX_CANARY_CAPTURE=1 \
+  -e SOLEUR_CAPTURE_CONTAINER=1 \
   -v "$PWD/$APP_DIR:/src:ro" \
   "${OUT_MOUNT[@]}" \
   "$IMG" bash -c '
@@ -107,12 +111,18 @@ docker run --rm \
       printf '%s\n' "$SMOKE_OUT"
       exit 0
     fi
+    # The smoke above needed the real bwrap; from here on none may exist.
+    if ! bash scripts/lib/in-image-bwrap-recorder.sh /build; then
+      printf "{\"verdict\":\"canary_infra_error\",\"reason\":\"recorder_install_failed\"}\n"
+      exit 0
+    fi
     if [ "$SANDBOX_CANARY_MODE" = capture ]; then
       if ! bun scripts/sandbox-canary.mjs --capture infra/sandbox-canary-argv.json; then
         printf "{\"verdict\":\"canary_infra_error\",\"reason\":\"capture_exit_nonzero\"}\n"
         exit 0
       fi
       cp infra/sandbox-canary-argv.json /out/sandbox-canary-argv.json
+      cp test/fixtures/sandbox-captured-calls.json /out-calls/sandbox-captured-calls.json
     else
       # The gate reads tail -1 only. Capture stdout so a crash cannot leave the
       # gate parsing an apt/npm progress line — but NEVER mask a verdict the

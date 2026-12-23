@@ -22,12 +22,12 @@
 // gate catches.
 //
 // HOW: drive the real SDK `query()` with the real `buildAgentEnv()` env + a
-// recognizable CLAUDE_PLUGIN_ROOT sentinel and a bwrap-intercepting PATH shim
-// (reused pattern from sandbox-canary.mjs). The shim computes the EXACT env the
-// sandboxed command would receive — starting from its own process env (= the env
-// the SDK spawned bwrap with) and applying `--clearenv`/`--setenv`/`--unsetenv`
-// exactly as bubblewrap does — then records whether CLAUDE_PLUGIN_ROOT===sentinel
-// survives. It records ONLY the sentinel presence + argv (never real env values).
+// recognizable CLAUDE_PLUGIN_ROOT sentinel, in a container where
+// scripts/lib/in-image-bwrap-recorder.sh put two recorders in place of bubblewrap.
+// They record the argv and the value of CLAUDE_PLUGIN_ROOT that bubblewrap would
+// have been started with; applying `--clearenv`/`--setenv`/`--unsetenv` to it as
+// bubblewrap does gives what the sandboxed command would see. No command runs: no
+// bwrap exists there, and `onlyCommand` refuses all but the scripted one.
 //
 // MUST run inside the node:24-trixie-slim deploy base image with `socat` installed (the
 // SDK's sandbox availability check requires bwrap AND socat) — see the wrapper
@@ -37,25 +37,16 @@
 // (fail-closed) so a CI gate reddens on a propagation regression.
 //
 // Auth: drives ONE real (paid) Haiku turn; ANTHROPIC_API_KEY must be exported.
-import {
-  mkdtempSync,
-  writeFileSync,
-  chmodSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  realpathSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { mkdirSync, realpathSync } from "node:fs";
 
-import { computeCanaryPaths } from "./sandbox-canary.mjs";
+import { captureRecorder, computeCanaryPaths, onlyCommand, parseShimSetupArgv } from "./sandbox-canary.mjs";
 import { buildAgentSandboxConfig } from "../server/agent-runner-sandbox-config.ts";
 import { buildAgentEnv } from "../server/agent-env.ts";
 
 // A recognizable, non-secret `/app/`-prefixed sentinel (mirrors a real deployed
 // getPluginPath() shape without colliding with any real path).
 const SENTINEL = "/app/__plugin_root_propagation_probe__/plugins/soleur";
+const COMMAND = "echo SOLEUR_PLUGIN_ROOT_PROBE";
 const ATTEMPTS = 3;
 const ATTEMPT_TIMEOUT_MS = 120_000;
 
@@ -69,50 +60,36 @@ if (!apiKey) {
   process.exit(0);
 }
 
-// bwrap-intercepting shim: answers the SDK's `--version` probe, records the
-// EFFECTIVE sandbox-bash env (does CLAUDE_PLUGIN_ROOT survive as the sentinel?),
-// then exits 0 WITHOUT exec'ing the model-chosen command (no model code runs).
-const SHIM = `#!/usr/bin/env node
-const fs=require("fs");const argv=process.argv.slice(2);
-if(argv.length===1&&argv[0]==="--version"){process.stdout.write("bubblewrap 0.11.1\\n");process.exit(0);}
-const SENTINEL=${JSON.stringify(SENTINEL)};
-let toks=argv.slice();const ai=argv.indexOf("--args");
-if(ai!==-1&&argv[ai+1]!=null){try{toks=toks.concat(fs.readFileSync(Number(argv[ai+1]),"utf8").split("\\0").filter(t=>t.length>0));}catch(e){}}
-// Reproduce bubblewrap's env transform on the env bwrap itself was spawned with.
-let effEnv=Object.assign({},process.env);
-let clearenv=false;
-for(let i=0;i<toks.length;i++){
-  if(toks[i]==="--clearenv"){effEnv={};clearenv=true;}
-  else if(toks[i]==="--setenv"||toks[i]==="--setenv-try"){effEnv[toks[i+1]]=toks[i+2];i+=2;}
-  else if(toks[i]==="--unsetenv"){delete effEnv[toks[i+1]];i+=1;}
+// Asked before the SDK is loaded: beside the real key, a missing recorder means a real sandbox could start.
+const recorder = captureRecorder();
+const problem = recorder.problem();
+if (problem) {
+  emit("harness_error", { reason: `preflight:${problem}` });
+  process.exit(1);
 }
-const isSetup=toks.includes("--unshare-user")||toks.includes("--unshare-all");
-const rec={isSetup,clearenv,bashSeesSentinel:effEnv.CLAUDE_PLUGIN_ROOT===SENTINEL,bashCprDefined:effEnv.CLAUDE_PLUGIN_ROOT!==undefined};
-try{fs.appendFileSync(process.env.PLUGIN_ROOT_PROBE_FILE,JSON.stringify(rec)+"\\n");}catch{}
-process.exit(0);`;
 
-function readRecs(file) {
-  let raw;
-  try {
-    raw = readFileSync(file, "utf8");
-  } catch {
-    return [];
+/** What the sandboxed command would see in CLAUDE_PLUGIN_ROOT, or undefined. */
+function seenByCommand({ vendor, env }) {
+  let value = env ?? undefined;
+  let clearenv = false;
+  const argv = parseShimSetupArgv(vendor);
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === "--clearenv") {
+      value = undefined;
+      clearenv = true;
+    } else if (argv[i] === "--setenv") {
+      if (argv[i + 1] === "CLAUDE_PLUGIN_ROOT") value = argv[i + 2];
+      i += 2;
+    } else if (argv[i] === "--unsetenv") {
+      if (argv[i + 1] === "CLAUDE_PLUGIN_ROOT") value = undefined;
+      i += 1;
+    }
   }
-  const out = [];
-  for (const line of raw.split("\n")) {
-    if (!line.trim()) continue;
-    try {
-      out.push(JSON.parse(line));
-    } catch {}
-  }
-  return out;
+  return { value, clearenv };
 }
 
 const { query } = await import("@anthropic-ai/claude-agent-sdk");
 const { root, ownWorkspacePath } = computeCanaryPaths();
-const shimDir = mkdtempSync(join(tmpdir(), "soleur-plugin-root-probe-"));
-const captureFile = join(shimDir, "probe.jsonl");
-const prevPath = process.env.PATH;
 const prevWsRoot = process.env.WORKSPACES_ROOT;
 
 try {
@@ -120,10 +97,6 @@ try {
   const resolvedRoot = realpathSync(root);
   const resolvedOwn = realpathSync(ownWorkspacePath);
   process.env.WORKSPACES_ROOT = resolvedRoot;
-  chmodSync(shimDir, 0o700);
-  writeFileSync(join(shimDir, "bwrap"), SHIM, { mode: 0o700 });
-  process.env.PATH = `${shimDir}:${prevPath ?? ""}`;
-  process.env.PLUGIN_ROOT_PROBE_FILE = captureFile;
 
   const sandbox = buildAgentSandboxConfig(resolvedOwn);
   // buildAgentEnv injects CLAUDE_PLUGIN_ROOT from opts.pluginPath (the REAL
@@ -146,37 +119,38 @@ try {
   // so the CLAUDE_PLUGIN_ROOT under test is the one the real code path produced.
   // The propagation MECHANISM is env-inheritance (no --clearenv), independent of
   // how many vars options.env carries — so a future SDK `--clearenv`/`--unsetenv`
-  // regression still flips `bashSeesSentinel` to false and reddens the gate.
+  // regression still makes `seenByCommand` miss the sentinel and reddens the gate.
   const env = { ...process.env, ...built };
-  // Ensure PATH keeps the shim first (built.PATH copied the shim-prepended value).
-  env.PATH = `${shimDir}:${prevPath ?? ""}`;
 
-  let sawSetup = false;
-  for (let attempt = 1; attempt <= ATTEMPTS && !sawSetup; attempt++) {
+  // Only calls that hold our command count. The model is asked for that one command, so a Bash request without such a call is a
+  // failure of this probe or of the sandbox, never a reason to skip.
+  const commandCalls = () =>
+    recorder.calls().filter(({ vendor }) => {
+      const boundary = vendor.indexOf("--");
+      return boundary >= 0 && vendor.slice(boundary + 1).some((t) => t.includes(COMMAND.split(" ")[1]));
+    });
+  let bashRequests = 0;
+  for (let attempt = 1; attempt <= ATTEMPTS && commandCalls().length === 0; attempt++) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), ATTEMPT_TIMEOUT_MS);
     try {
       const q = query({
         prompt:
-          "Run the Bash command `true` exactly once and then stop. Do not explain, do not run anything else.",
+          `Run the Bash command \`${COMMAND}\` exactly once and then stop. Do not explain, do not run anything else.`,
         options: {
           model: "claude-haiku-5-5",
-          maxTurns: 2,
+          maxTurns: 3,
           permissionMode: "default",
           cwd: resolvedOwn,
-          allowedTools: ["Bash"],
           sandbox,
           env,
           abortController: controller,
-          canUseTool: async (_n, input) => ({ behavior: "allow", updatedInput: input }),
+          ...onlyCommand(COMMAND),
         },
       });
-      for await (const _m of q) {
-        void _m;
-        if (readRecs(captureFile).some((r) => r.isSetup)) {
-          sawSetup = true;
-          break;
-        }
+      for await (const m of q) {
+        if (m.type !== "assistant") continue;
+        bashRequests += m.message.content.filter((b) => b.type === "tool_use" && b.name === "Bash").length;
       }
     } catch (e) {
       process.stderr.write(`attempt ${attempt}: ${(e && e.message) || e}\n`);
@@ -185,43 +159,29 @@ try {
     }
   }
 
-  const setupRecs = readRecs(captureFile).filter((r) => r.isSetup);
-  if (setupRecs.length === 0) {
-    // Never a false PASS for the propagation property: no sandbox spawn captured
-    // → the SDK did not sandbox (missing socat/bwrap, auth failure, or model
-    // issued no Bash call) → `infra_error`, which the CI gate treats as a
-    // non-regression skip (exit 3, not a `does_not_propagate` failure).
-    // KNOWN LATENT GAP (accepted, mirrors ADR-079 canary posture): `isSetup` keys
-    // on `--unshare-user`/`--unshare-all`. If a future SDK changes its bwrap setup
-    // arg shape, this branch fires and the gate greens as an infra skip — masking
-    // a *real* propagation regression as an infra error. The SDK-bump canary gate
-    // (`sandbox-canary-capture-gate`) is the coarser backstop that reddens on SDK
-    // argv-shape drift, so a shape change is not silently unnoticed system-wide.
-    emit("infra_error", { reason: "no_sandbox_setup_captured" });
+  const refused = recorder.refused();
+  const setups = commandCalls().map(seenByCommand);
+  if (refused || (setups.length === 0 && bashRequests > 0)) {
+    emit("harness_error", { reason: refused ?? "bash_requested_but_no_sandbox_call", bashRequests });
+    process.exit(1);
+  }
+  if (setups.length === 0) {
+    // The model never asked for Bash (no credit, an API failure): nothing was measured, and nothing says the property is broken.
+    emit("infra_error", { reason: "no_bash_request" });
     process.exit(3);
   }
-  const propagates = setupRecs.every((r) => r.bashSeesSentinel === true);
-  const anyClearenv = setupRecs.some((r) => r.clearenv === true);
-  if (propagates) {
-    emit("propagates", { setups: setupRecs.length, clearenv: anyClearenv });
+  const clearenv = setups.some((r) => r.clearenv);
+  if (setups.every((r) => r.value === SENTINEL)) {
+    emit("propagates", { setups: setups.length, clearenv });
     process.exit(0);
   }
   emit("does_not_propagate", {
-    setups: setupRecs.length,
-    clearenv: anyClearenv,
-    detail: setupRecs.map((r) => ({
-      bashSeesSentinel: r.bashSeesSentinel,
-      bashCprDefined: r.bashCprDefined,
-    })),
+    setups: setups.length,
+    clearenv,
+    detail: setups.map((r) => ({ bashSeesSentinel: r.value === SENTINEL, bashCprDefined: r.value !== undefined })),
   });
   process.exit(1);
 } finally {
-  if (prevPath === undefined) delete process.env.PATH;
-  else process.env.PATH = prevPath;
   if (prevWsRoot === undefined) delete process.env.WORKSPACES_ROOT;
   else process.env.WORKSPACES_ROOT = prevWsRoot;
-  delete process.env.PLUGIN_ROOT_PROBE_FILE;
-  try {
-    rmSync(shimDir, { recursive: true, force: true });
-  } catch {}
 }

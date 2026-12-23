@@ -16,8 +16,7 @@
 // but the probe never ran (a loud skip, never a silent one).
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,15 +25,14 @@ import { query } from "@anthropic-ai/claude-agent-sdk";
 
 import { buildAgentSandboxConfig } from "@/server/agent-runner-sandbox-config";
 import { startAnthropicStub, type AnthropicStub } from "./helpers/anthropic-stub";
+import { BwrapLog, realSandboxReady } from "./helpers/bwrap-log";
 import { pointCliAtStub, scrubAmbientCliEnv } from "./helpers/hermetic-cli-env";
 
 const APP_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const BWRAP_SHIM = join(APP_ROOT, "infra", "bwrap-shim", "bwrap");
 const BWRAP_BPF = join(APP_ROOT, "infra", "bwrap-userns-clone3-deny.bpf");
 const SDK_VERSION = (
   JSON.parse(readFileSync(join(APP_ROOT, "node_modules", "@anthropic-ai", "claude-agent-sdk", "package.json"), "utf8")) as { version: string }
 ).version;
-const savedPath = process.env.PATH;
 
 // A per-run decoy: nothing here is a real credential and nothing is keyed to a canonical value.
 const RND = Math.random().toString(36).slice(2, 10);
@@ -42,21 +40,7 @@ const GH_DECOY = `decoy-gh-token-${RND}`;
 const API_DECOY = `decoy-api-key-${RND}`;
 const COMMAND = "echo START; printenv GH_TOKEN; echo END";
 
-const BWRAP_OK =
-  process.platform === "linux" &&
-  spawnSync("bwrap", ["--unshare-user", "--unshare-pid", "--ro-bind", "/", "/", "--", "true"], { stdio: "ignore", timeout: 15_000 }).status === 0;
-const SOCAT_OK = process.platform === "linux" && spawnSync("sh", ["-c", "command -v socat"], { stdio: "ignore" }).status === 0;
-const SANDBOX_OK = BWRAP_OK && SOCAT_OK;
-if (process.platform === "linux" && !SANDBOX_OK && process.env.C4_BWRAP_REQUIRED) {
-  throw new Error(
-    `C4_BWRAP_REQUIRED is set but the sandbox cannot run here (bwrap usable: ${BWRAP_OK}, socat on PATH: ${SOCAT_OK}). ` +
-      "apt-get install bubblewrap socat && sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 (Ubuntu)",
-  );
-}
-if (!SANDBOX_OK) {
-  // Loud, never silent: a skipped behavioural probe is a gap in the diagnosis, and CI annotations make it visible.
-  console.warn(`::warning::agent-sandbox-credential-deny-behavioural SKIPPED (bwrap usable: ${BWRAP_OK}, socat on PATH: ${SOCAT_OK}); the GH_TOKEN deny was NOT observed behaviourally on this runner`);
-}
+const SANDBOX_OK = realSandboxReady("agent-sandbox-credential-deny-behavioural");
 
 interface Seen {
   /** Both sentinels were printed: the sandboxed shell actually ran the whole command. */
@@ -72,15 +56,14 @@ describe.skipIf(!SANDBOX_OK)("GH_TOKEN as seen from inside the real sandbox, Age
   let root: string;
   let own: string;
   let home: string;
-  let shimDir: string;
+  let log: BwrapLog;
 
   beforeAll(async () => {
     root = realpathSync(mkdtempSync(join(tmpdir(), "sbx-gh-deny-")));
     own = join(root, "00000000-0000-0000-0000-000000000001");
     mkdirSync(own);
     home = realpathSync(mkdtempSync(join(tmpdir(), "sbx-gh-deny-home-")));
-    shimDir = realpathSync(mkdtempSync(join(tmpdir(), "sbx-gh-deny-shim-")));
-    writeFileSync(join(shimDir, "bwrap"), `#!/usr/bin/env bash\nexec ${JSON.stringify(BWRAP_SHIM)} "$@"\n`, { mode: 0o755 });
+    log = new BwrapLog();
     stub = await startAnthropicStub(COMMAND);
     scrubAmbientCliEnv();
     pointCliAtStub(stub.port, home, API_DECOY);
@@ -88,7 +71,7 @@ describe.skipIf(!SANDBOX_OK)("GH_TOKEN as seen from inside the real sandbox, Age
     vi.stubEnv("C4_RENDER_STAGING_ROOT", `${root}-c4-staging`);
     vi.stubEnv("SOLEUR_BWRAP_REAL", "/usr/bin/bwrap");
     vi.stubEnv("SOLEUR_BWRAP_SECCOMP_BPF", BWRAP_BPF);
-    vi.stubEnv("PATH", `${shimDir}:${savedPath ?? "/usr/bin:/bin"}`);
+    vi.stubEnv("SOLEUR_TEST_BWRAP_LOG", log.dir);
     // The production shape: the minted token lives in the CLI process env, and the sandbox config decides what a sandboxed
     // command may see of it. Identical for both arms.
     vi.stubEnv("GH_TOKEN", GH_DECOY);
@@ -97,7 +80,8 @@ describe.skipIf(!SANDBOX_OK)("GH_TOKEN as seen from inside the real sandbox, Age
   afterAll(async () => {
     vi.unstubAllEnvs();
     await stub?.close();
-    for (const dir of [root, root && `${root}-c4-staging`, home, shimDir]) {
+    log?.dispose();
+    for (const dir of [root, root && `${root}-c4-staging`, home]) {
       if (!dir) continue;
       try {
         rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
@@ -112,6 +96,7 @@ describe.skipIf(!SANDBOX_OK)("GH_TOKEN as seen from inside the real sandbox, Age
 
   async function observe(allowWebEgress: boolean): Promise<Seen> {
     probeRuns += 1;
+    log.clear();
     const sandbox = buildAgentSandboxConfig(own, { allowWebEgress });
     let flat = "";
     const controller = new AbortController();
@@ -135,6 +120,7 @@ describe.skipIf(!SANDBOX_OK)("GH_TOKEN as seen from inside the real sandbox, Age
     } finally {
       controller.abort();
     }
+    log.expectRan("printenv GH_TOKEN");
     // The tool result is JSON-encoded, so newlines arrive as the two characters `\n`.
     const m = /START\\n([\s\S]*?)END/.exec(flat);
     return { ran: m !== null, value: (m?.[1] ?? "").replace(/\\n/g, "").trim() };

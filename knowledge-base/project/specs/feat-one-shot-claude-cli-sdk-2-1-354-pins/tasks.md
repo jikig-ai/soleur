@@ -30,12 +30,12 @@ The plan holds the detail and the pass conditions. `Ref #14551`, never `Closes`.
 
 ## 5. Group D, harnesses and capture
 
-- [ ] 5.1 Wrapper, installer, local runner, wrapper test with census, both workflows
-- [ ] 5.2 Move the harness sites in the plan's table; each finds its own command in its log
-- [ ] 5.3 Plugin-root probe fails when it captured nothing
-- [ ] 5.4 Limit the capture harnesses to the scripted command and remove the real `bwrap` before a model turn
-- [ ] 5.5 New capture file with two recorders; capture on 0.3.321; add its path to both trigger lists
-- [ ] 5.6 Delete the builder-tail, mount and bridge scanners, each with its replacement
+- [x] 5.1 Wrapper, installer, local runner, wrapper test with census, both workflows
+- [x] 5.2 Move the harness sites in the plan's table; each finds its own command in its log
+- [x] 5.3 Plugin-root probe fails when it captured nothing
+- [x] 5.4 Limit the capture harnesses to the scripted command and remove the real `bwrap` before a model turn
+- [x] 5.5 New capture file with two recorders; capture on 0.3.321; add its path to both trigger lists
+- [x] 5.6 Delete the builder-tail, mount and bridge scanners, each with its replacement
 - [ ] 5.7 Network-cache harness: overlay first, `shim-ran`, two controls; rehearse on 0.3.353 from a clean worktree
 
 ## 6. Group E, deploy gate and runbook

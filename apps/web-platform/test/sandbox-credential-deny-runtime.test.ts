@@ -5,11 +5,12 @@
 // API stand-in (no model, no network, no real credential: the key is a decoy).
 //
 // Two arms, because a probe that has never found the decoy has not shown it can:
-//   CONTROL   deny entries emptied, plain bwrap -> the shell sees the decoy variable
+//   CONTROL   deny entries emptied, plain bwrap (SOLEUR_TEST_BWRAP_UNSHIMMED, set in this
+//             file only) -> the shell sees the decoy variable
 //             AND at least one readable /proc/<pid>/environ carries it (plain bwrap
 //             leaves host procfs reachable). The positive control for the scan.
-//   TREATMENT production config, through OUR bwrap shim (PATH-first, as in
-//             production) -> the variable is absent AND no environ file is readable
+//   TREATMENT production config, through OUR bwrap shim (as in production)
+//             -> the variable is absent AND no environ file is readable
 //             inside the sandbox: the shim drops the procfs bind, so /proc is an
 //             empty tmpfs (#10032). The shim is part of the boundary since #10445:
 //             `allowAllUnixSockets` removes the SDK's apply-seccomp helper, whose
@@ -21,8 +22,7 @@
 // treatment under the production run tuple.
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -31,33 +31,14 @@ import { query } from "@anthropic-ai/claude-agent-sdk";
 
 import { buildAgentSandboxConfig } from "@/server/agent-runner-sandbox-config";
 import { startAnthropicStub, type AnthropicStub } from "./helpers/anthropic-stub";
+import { BwrapLog, realSandboxReady } from "./helpers/bwrap-log";
 import { pointCliAtStub, scrubAmbientCliEnv } from "./helpers/hermetic-cli-env";
 
 const DECOY = "decoy-api-key-sentinel";
 const APP_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const BWRAP_SHIM = join(APP_ROOT, "infra", "bwrap-shim", "bwrap");
 const BWRAP_BPF = join(APP_ROOT, "infra", "bwrap-userns-clone3-deny.bpf");
-const savedPath = process.env.PATH;
 
-// Same convention as the C4 render suite: an unusable sandbox (bwrap that cannot
-// create one, or no socat, which the SDK's own startup check needs) SKIPS locally
-// and FAILS where CI sets C4_BWRAP_REQUIRED, so the guard cannot go silently absent.
-const BWRAP_OK =
-  process.platform === "linux" &&
-  spawnSync(
-    "bwrap",
-    ["--unshare-user", "--unshare-pid", "--ro-bind", "/", "/", "--", "true"],
-    { stdio: "ignore", timeout: 15_000 },
-  ).status === 0;
-const SOCAT_OK =
-  process.platform === "linux" && spawnSync("sh", ["-c", "command -v socat"], { stdio: "ignore" }).status === 0;
-const SANDBOX_OK = BWRAP_OK && SOCAT_OK;
-if (process.platform === "linux" && !SANDBOX_OK && process.env.C4_BWRAP_REQUIRED) {
-  throw new Error(
-    `C4_BWRAP_REQUIRED is set but the sandbox cannot run here (bwrap usable: ${BWRAP_OK}, socat on PATH: ${SOCAT_OK}). ` +
-      "apt-get install bubblewrap socat && sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 (Ubuntu)",
-  );
-}
+const SANDBOX_OK = realSandboxReady("sandbox-credential-deny-runtime");
 
 // Prints counts and flags only, never a value. The `[i]` keeps the scan's own
 // command line from matching its own pattern.
@@ -81,29 +62,30 @@ describe.skipIf(!SANDBOX_OK)("the credential deny, observed from inside the real
   let root: string;
   let own: string;
   let home: string;
-  let shimDir: string;
+  let log: BwrapLog;
 
   beforeAll(async () => {
     root = realpathSync(mkdtempSync(join(tmpdir(), "sbx-deny-rt-")));
     own = join(root, "00000000-0000-0000-0000-000000000001");
     mkdirSync(own);
     home = realpathSync(mkdtempSync(join(tmpdir(), "sbx-deny-rt-home-")));
-    shimDir = realpathSync(mkdtempSync(join(tmpdir(), "sbx-deny-rt-shim-")));
-    writeFileSync(join(shimDir, "bwrap"), `#!/usr/bin/env bash\nexec ${JSON.stringify(BWRAP_SHIM)} "$@"\n`, { mode: 0o755 });
+    log = new BwrapLog();
     stub = await startAnthropicStub(PROBE);
     scrubAmbientCliEnv();
     pointCliAtStub(stub.port, home, DECOY);
     vi.stubEnv("WORKSPACES_ROOT", root);
     vi.stubEnv("C4_RENDER_STAGING_ROOT", `${root}-c4-staging`);
     vi.stubEnv("SOLEUR_BWRAP_REAL", "/usr/bin/bwrap");
+    vi.stubEnv("SOLEUR_TEST_BWRAP_LOG", log.dir);
     vi.stubEnv("SOLEUR_BWRAP_SECCOMP_BPF", BWRAP_BPF);
   });
 
   afterAll(async () => {
     vi.unstubAllEnvs();
     await stub?.close();
+    log?.dispose();
     // Best-effort (see the argv test): a CLI child still draining must not fail a green test.
-    for (const dir of [root, root && `${root}-c4-staging`, home, shimDir]) {
+    for (const dir of [root, root && `${root}-c4-staging`, home]) {
       if (!dir) continue;
       try {
         rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
@@ -114,7 +96,8 @@ describe.skipIf(!SANDBOX_OK)("the credential deny, observed from inside the real
   });
 
   async function observe(denyEntries: boolean, viaShim: boolean): Promise<Observation> {
-    vi.stubEnv("PATH", viaShim ? `${shimDir}:${savedPath ?? "/usr/bin:/bin"}` : savedPath);
+    vi.stubEnv("SOLEUR_TEST_BWRAP_UNSHIMMED", viaShim ? undefined : "1");
+    log.clear();
     const base = buildAgentSandboxConfig(own);
     const sandbox = denyEntries ? base : { ...base, credentials: { envVars: [] } };
     const seen: string[] = [];
@@ -151,6 +134,7 @@ describe.skipIf(!SANDBOX_OK)("the credential deny, observed from inside the real
     } finally {
       controller.abort();
     }
+    log.expectRan("READABLE_ENVIRONS", viaShim ? "shim" : "unshimmed");
     const num = (key: string): number => {
       const hit = seen.find((s) => s.startsWith(`${key}=`));
       return hit ? Number(hit.split("=")[1]) : Number.NaN;

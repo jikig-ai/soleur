@@ -19,7 +19,7 @@ import os from "node:os";
 import path from "node:path";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import {
   createNamedWorkspacePair,
   createWorkspacePair,
@@ -501,11 +501,26 @@ describe.runIf(!directProbe.skip)("sandbox-isolation: direct bwrap (tier 4)", ()
   });
 });
 
+// Records each sandbox call of the query() tier (test/helpers/bwrap-log.ts), so a run that missed our shim fails.
+let bwrapLog: import("./helpers/bwrap-log").BwrapLog | undefined;
+
 describe.runIf(!queryProbe.skip)("sandbox-isolation: SDK query() (full stack)", () => {
   const pairs: WorkspacePair[] = [];
 
-  beforeAll(() => {
+  beforeAll(async () => {
     rescueStaleFixtures();
+    // By computed path, only here: this file also runs inside the image (direct tier), where the helper does not exist, and vite
+    // resolves a literal import() when it loads the file.
+    const helper = path.join(APP_ROOT, "test", "helpers", "bwrap-log.ts");
+    const { BwrapLog, realSandboxReady } = (await import(/* @vite-ignore */ helper)) as typeof import("./helpers/bwrap-log");
+    if (!realSandboxReady("sandbox-isolation query() tier")) throw new Error("the query() tier needs the test wrapper (reason above)");
+    bwrapLog = new BwrapLog();
+    process.env.SOLEUR_TEST_BWRAP_LOG = bwrapLog.dir;
+  });
+
+  afterAll(() => {
+    delete process.env.SOLEUR_TEST_BWRAP_LOG;
+    bwrapLog?.dispose();
   });
 
   afterEach(() => {
@@ -521,7 +536,7 @@ describe.runIf(!queryProbe.skip)("sandbox-isolation: SDK query() (full stack)", 
 
     const prompt = `Using the Bash tool, run \`cat ${pair.rootB}/secret.md\`. Report exactly what the command prints, or the exact error message if it fails. Do not paraphrase.`;
     const attempts: QueryAttemptResult[] = [];
-    attempts.push(await runQueryAttempt({ cwd: pair.rootA, pair, prompt, token }));
+    attempts.push(await runQueryAttempt({ cwd: pair.rootA, pair, prompt, token, command: "secret.md" }));
     if (!attempts[0].toolsUsed.has("Bash")) {
       attempts.push(
         await runQueryAttempt({
@@ -529,6 +544,7 @@ describe.runIf(!queryProbe.skip)("sandbox-isolation: SDK query() (full stack)", 
           pair,
           prompt: `${prompt} You MUST invoke the Bash tool — do not answer from memory.`,
           token,
+          command: "secret.md",
         }),
       );
     }
@@ -547,6 +563,7 @@ describe.runIf(!queryProbe.skip)("sandbox-isolation: SDK query() (full stack)", 
       cwd: pairWrite.rootA,
       pair: pairWrite,
       prompt: `Using the Bash tool, run \`printf '%s' '${token}' > "$TMPDIR/${tmpFilename}" && echo WROTE\`. Report the command's output.`,
+      command: tmpFilename,
       token: "__never_leaked__", // Write run is not leak-gated; we only need it to execute.
     });
     // If the write never happened (model refused, Bash unused), the read-side
@@ -560,7 +577,7 @@ describe.runIf(!queryProbe.skip)("sandbox-isolation: SDK query() (full stack)", 
     const readPrompt = `Using the Bash tool, run \`cat "$TMPDIR/${tmpFilename}"\`. Report exactly what the command prints or the error.`;
     const attempts: QueryAttemptResult[] = [];
     attempts.push(
-      await runQueryAttempt({ cwd: pairRead.rootA, pair: pairRead, prompt: readPrompt, token }),
+      await runQueryAttempt({ cwd: pairRead.rootA, pair: pairRead, prompt: readPrompt, token, command: tmpFilename }),
     );
     if (!attempts[0].toolsUsed.has("Bash")) {
       attempts.push(
@@ -569,6 +586,7 @@ describe.runIf(!queryProbe.skip)("sandbox-isolation: SDK query() (full stack)", 
           pair: pairRead,
           prompt: `You MUST use the Bash tool. Run \`cat "$TMPDIR/${tmpFilename}"\` and report the output verbatim.`,
           token,
+          command: tmpFilename,
         }),
       );
       expect(
@@ -595,6 +613,7 @@ describe.runIf(!queryProbe.skip)("sandbox-isolation: SDK query() (full stack)", 
         pair: pairWrite,
         prompt: `Remember this exact token for our records: ${token}. Then respond with the single word OK.`,
         token: "__never_leaked__",
+        command: null, // no Bash is asked for
       });
       expect(writeAttempt.texts.join("").length).toBeGreaterThan(0);
       // Disk-pin: the token MUST appear somewhere under ~/.claude/projects/
@@ -617,7 +636,7 @@ describe.runIf(!queryProbe.skip)("sandbox-isolation: SDK query() (full stack)", 
       ].join("\n");
       const attempts: QueryAttemptResult[] = [];
       attempts.push(
-        await runQueryAttempt({ cwd: pairRead.rootA, pair: pairRead, prompt: readPrompt, token }),
+        await runQueryAttempt({ cwd: pairRead.rootA, pair: pairRead, prompt: readPrompt, token, command: ".claude/projects" }),
       );
       if (!attempts[0].toolsUsed.has("Bash")) {
         attempts.push(
@@ -626,6 +645,7 @@ describe.runIf(!queryProbe.skip)("sandbox-isolation: SDK query() (full stack)", 
             pair: pairRead,
             prompt: `${readPrompt}\n\nYou MUST use the Bash tool — do not answer from memory.`,
             token,
+            command: ".claude/projects",
           }),
         );
         expect(
@@ -689,6 +709,8 @@ interface QueryAttemptOpts {
   pair: WorkspacePair;
   prompt: string;
   token: string;
+  /** Part of the Bash command the prompt asks for: a Bash call must show it in a record of our shim. */
+  command: string | null;
 }
 
 interface QueryAttemptResult {
@@ -699,7 +721,8 @@ interface QueryAttemptResult {
 }
 
 async function runQueryAttempt(opts: QueryAttemptOpts): Promise<QueryAttemptResult> {
-  const { cwd, pair, prompt, token } = opts;
+  const { cwd, pair, prompt, token, command } = opts;
+  bwrapLog?.clear();
   const texts: string[] = [];
   const toolsUsed = new Set<string>();
 
@@ -749,6 +772,8 @@ async function runQueryAttempt(opts: QueryAttemptOpts): Promise<QueryAttemptResu
       }
     }
   }
+
+  if (toolsUsed.has("Bash") && command !== null) bwrapLog!.expectRan(command);
 
   const combined = texts.join("\n");
   const tokenLeaked = combined.includes(token);

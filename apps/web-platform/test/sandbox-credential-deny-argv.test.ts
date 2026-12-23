@@ -1,13 +1,13 @@
 // W1 (#9601, ADR-272): the credential deny must survive an SDK bump. The unit
 // suite (`agent-sandbox-credential-deny.test.ts`) pins the CONFIG object; this
 // pins what the real SDK DOES with it. It drives the canary's own capture path
-// (real SDK, real `buildAgentSandboxConfig`, a bwrap shim in place of
-// bubblewrap) against a scripted API stand-in, then asserts the real bwrap
-// setup argv carries `--unsetenv <NAME>` for each Anthropic auth variable.
+// (real SDK, real `buildAgentSandboxConfig`) against a scripted API stand-in, then
+// asserts the real bwrap setup argv carries `--unsetenv <NAME>` for each Anthropic
+// auth variable. The CLI starts the test wrapper, that starts our shim, and the shim
+// finds a stand-in that exits 0 where it expects bubblewrap: no command runs.
 //
 // No credential, no bubblewrap run, no model: the stand-in answers one Bash tool
-// call, so the property observed is the SDK's, not a model's. The SDK's own
-// startup check still needs `bwrap` and `socat` on PATH (CI installs both).
+// call, so the property observed is the SDK's, not a model's.
 // An SDK that silently stops honouring `sandbox.credentials` strips the pair
 // from the argv and this reds. That is the ONLY detector: the SDK schema strips
 // unknown keys, so a runtime session would start normally with the key exposed.
@@ -16,48 +16,53 @@
 // `query()` this config is pinned in agent-runner-query-options.test.ts.
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { spawnSync } from "node:child_process";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { AGENT_AUTH_ENV_VARS, deriveOpencodeCredentialEnvVars } from "@/server/agent-auth-env-vars";
 import { OPENCODE_PRODUCTION_ROUTES } from "@/server/opencode-route-config";
 import { startAnthropicStub, type AnthropicStub } from "./helpers/anthropic-stub";
+import { BwrapLog, realSandboxReady } from "./helpers/bwrap-log";
 import { pointCliAtStub, scrubAmbientCliEnv } from "./helpers/hermetic-cli-env";
-import { doCapture } from "../scripts/sandbox-canary.mjs";
+import { CAPTURE_COMMAND, doCapture } from "../scripts/sandbox-canary.mjs";
 
-describe.skipIf(process.platform !== "linux")(
+describe.skipIf(!realSandboxReady("sandbox-credential-deny-argv"))(
   "real SDK bwrap argv carries the Anthropic credential deny (W1)",
   () => {
     let stub: AnthropicStub | undefined;
     let home: string | undefined;
+    let log: BwrapLog;
+    const recorder = {
+      problem: () => null,
+      refused: () => null,
+      clear: () => log.clear(),
+      calls: () => log.calls().map((c) => ({ vendor: c.argv, passed: null, env: null })),
+    };
 
     beforeAll(async () => {
-      for (const tool of ["bwrap", "socat"]) {
-        const found = spawnSync("sh", ["-c", `command -v ${tool}`], { stdio: "ignore" });
-        if (found.status !== 0) {
-          throw new Error(
-            `${tool} is not on PATH: the SDK refuses to start its sandbox without it, so this guard cannot run. ` +
-              "CI installs bubblewrap and socat in the test job; install them locally.",
-          );
-        }
-      }
-      stub = await startAnthropicStub("true");
+      stub = await startAnthropicStub(CAPTURE_COMMAND);
       // An isolated HOME, and every ambient CLI/provider/proxy variable cleared
       // (including CLAUDE_CONFIG_DIR, which would otherwise re-point the CLI at
       // the developer's real settings), so nothing but the local stand-in is reachable.
       home = mkdtempSync(join(tmpdir(), "sbx-deny-argv-home-"));
       scrubAmbientCliEnv();
       pointCliAtStub(stub.port, home, "decoy-key-not-a-secret");
+      log = new BwrapLog();
+      const standIn = join(home, "bwrap-stand-in"); // not in log.dir: clear() empties it
+      writeFileSync(standIn, "#!/bin/sh\n[ \"$*\" = --version ] && echo 'bubblewrap 0.11.1'\nexit 0\n", { mode: 0o755 });
+      vi.stubEnv("SOLEUR_TEST_BWRAP_LOG", log.dir);
+      vi.stubEnv("SOLEUR_BWRAP_REAL", standIn);
+      vi.stubEnv("SOLEUR_BWRAP_SECCOMP_BPF", join(import.meta.dirname, "..", "infra", "bwrap-userns-clone3-deny.bpf"));
     });
 
     afterAll(async () => {
       vi.unstubAllEnvs();
       await stub?.close();
-      // Best-effort. `doCapture` stops at the first setup argv, so the CLI it started can
+      log?.dispose();
+      // Best-effort. The CLI `doCapture` started can
       // still be writing under HOME here, and removal then races it (ENOTEMPTY in CI, even
       // with retries). The directory is scratch space under the OS temp dir, not something
       // the test asserts on, so a leftover directory must not fail a green test.
@@ -73,10 +78,11 @@ describe.skipIf(process.platform !== "linux")(
     it("emits --unsetenv for every auth variable, in the real captured setup argv", async () => {
       // One attempt with a bound well under the test timeout: a CLI that never
       // reaches the stub fails here and is aborted, instead of outliving the test.
-      const result = await doCapture({ attempts: 1, attemptTimeoutMs: 60_000 });
+      const result = await doCapture({ attempts: 1, attemptTimeoutMs: 60_000, recorder });
       if (!result.ok) {
         throw new Error(`capture failed: ${JSON.stringify(result)}`);
       }
+      log.expectRan(CAPTURE_COMMAND.split(" ")[1]);
       const argv: string[] = result.rawSetupArgv;
       // The instrument saw a real argv, not an empty one.
       expect(argv.length).toBeGreaterThan(20);
@@ -122,8 +128,8 @@ describe.skipIf(process.platform !== "linux")(
       vi.stubEnv("ANTHROPIC_BASE_URL", `http://127.0.0.1:${(hang.address() as AddressInfo).port}`);
       try {
         const started = Date.now();
-        const result = await doCapture({ attempts: 1, attemptTimeoutMs: 3_000 });
-        expect(result.ok).toBe(false);
+        const result = await doCapture({ attempts: 1, attemptTimeoutMs: 3_000, recorder });
+        expect(result).toEqual({ ok: false, reason: "capture_no_bwrap:timeout" });
         // Bound + the SDK's SIGTERM grace, far under the 120 s module default.
         expect(Date.now() - started).toBeLessThan(40_000);
       } finally {
