@@ -408,7 +408,7 @@ Design and rulings: the ADR-327 addendum of 2026-12-07 (J-a). This section holds
 below comes from a run's log or summary, a gate run from a session that can read `prd_terraform`, or the Cloudflare API.
 
 **What it is.** `local.jump_holder` in `apps/web-platform/infra/tunnel.tf` names the host that CI's `ssh.` ingress
-lands on: a `var.web_hosts` key or `bastion`. It is `web-1` until J-b. It is a local, not a variable, so only a merged
+lands on: a `var.web_hosts` key or `bastion`. It is `bastion` since J-d (#14397). It is a local, not a variable, so only a merged
 edit of that line moves it; there is no `TF_VAR_` override (CTO ruling 2026-12-08, D2). A value that is not a role-map
 key fails every plan at `local.jump_role_private_ips[local.jump_holder]`. Each merge that changes it needs the owner's
 typed go.
@@ -430,12 +430,15 @@ typed go.
   is `live-unreadable`, never `clear`.
 - In a run: every bridge caller logs `jump_up attempt=<n> reason=<ok|hostkey_mismatch|kex_closed|unreachable> holder=<h> kex=<alg|unknown>`.
   Done is `reason=ok` with `holder=` the committed holder (`bastion` since J-d). `jump_hostkey_mismatch` means `ssh.`
-  lands on a host other than the holder: stop and do not re-dispatch the probe. First check the run's commit: the bridge
-  reads the holder from its own checkout, so a run (or a re-run) of a commit from before the last holder change reports
-  this with nothing wrong. Then, while the holder is a web host, read
-  `jump_holder_verdict`. While it is the bastion that reader prints `bastion-committed` before any live read, so read
-  the "Terraform apply" step of the push-apply that carried the flip instead: if the tunnel write did not land, one
-  `manual-rerun` apply; if it did, merge the standby and open breach triage. Each is the owner's typed go.
+  lands on a host other than the holder: stop, do not re-dispatch, and treat it as a possible breach (ADR-237,
+  [breach-access-log-investigation.md](breach-access-log-investigation.md)) until a cause below is confirmed.
+  - The bridge reads the holder from its own checkout, so a run (or a re-run) of a commit from before the last holder
+    change is a likely cause, not a proven one: the log does not show the key that was offered. It is confirmed only
+    when a bridge run of `main`'s tip logs `jump_up ... reason=ok`.
+  - While the holder is a web host, read `jump_holder_verdict`. While it is the bastion, that reader prints
+    `bastion-committed` before any live read, so read the "Terraform apply" step of the push-apply that carried the flip:
+    if the tunnel write did not land, one `manual-rerun` apply; if it did, merge the standby and keep the triage open.
+    Each is the owner's typed go.
 
 ### Capturing the bastion pin, and a birth
 
@@ -588,7 +591,8 @@ host comes before it: `target=jump banner=n/a hostkey=ok kex=<alg|unknown|skippe
 - **`verdict=FAIL`.** Read the per-host lines. `hostkey=mismatch` on a target: stop, breach triage. `hostkey=jump_refused`
   on a target is a failure of the jump hop, not of the target. `skipped` means the jump did not pass, so the targets
   were not tried. `unreachable` on a target: dispatch the probe once more after 10 minutes (one typed go). A second
-  `FAIL` is a revert trigger ("Returning the jump to web-1" below).
+  `FAIL` is a revert trigger ("Returning the jump to web-1" below), except `hostkey=mismatch` on any host other than
+  `jump`, which is breach triage and never a revert.
 
 `workspaces-luks-verify.yml` also runs on a daily cron (04:41 UTC), which no hold can stop. Dispatch the probe right
 after the push-apply of a holder change is green, before the next 04:41 UTC cron run (a merge between 00:00 and 04:41
@@ -642,8 +646,9 @@ by "Returning the jump to web-1" below.
 While the holder is the bastion, one open, non-draft PR stands ready to set `local.jump_holder` back to `web-1`: J-e,
 #14398, branch `feat-12867-jump-e-drain`. `jump-drain-keeper.yml` finds it by that branch name.
 
-**Rebuild it right after the flip's squash.** Until then its merge base already names `web-1`, so it merges cleanly and
-leaves the holder on the bastion.
+**Rebuild it at the flip's squash,** while the push-apply is still running, so a green way back exists as early as
+possible (a full CI run takes over half an hour). Until it is rebuilt its merge base already names `web-1`, so merging it
+leaves the holder on the bastion or conflicts. Run this in the standby's own worktree:
 
 ```bash
 git fetch origin main
@@ -653,35 +658,54 @@ gh pr edit 14398 --base main
 gh pr diff 14398 | grep -E '^\+  jump_holder +='
 ```
 
-Ready means that last line sets web-1, the checks are green, and `jump-flip-preflight.sh --act post-flip` reads `jc_green`
-ok. Never merge it before that. If the rebase conflicts, rebuild the same branch from `main` by reverting the flip's
-squash in its four code files only (`tunnel.tf`, `jump-holder-role.tftest.hcl`, `web-hosts-generic.test.sh`,
-`scripts/lib/jump-holder.test.sh`).
+Ready means that last line sets web-1, the checks are green, and `jc_green` reads ok in
+`jump-flip-preflight.sh --act post-flip --jb2-pr <flip PR> --jc-pr 14398` (without both flags it is always unverified).
+Never merge it before that. `jc_green` also needs the branch level with `main`, so any other merge to `main` restarts its
+checks. If the rebase conflicts, rebuild the same branch from `main` by reverting the flip's squash in its four code files
+only (`tunnel.tf`, `jump-holder-role.tftest.hcl`, `web-hosts-generic.test.sh`, `scripts/lib/jump-holder.test.sh`).
 
-**When to merge it** (the owner's typed go, `gh pr merge 14398 --squash`, then one push-apply). The tunnel write comes
-before the SSH stage, so the return lands even when every SSH dial fails. Do not debug forward while `main` is frozen.
+**Never on a target's host key.** `target_hostkey_mismatch`, or a probe line with `hostkey=mismatch` on any host other
+than `jump`, is breach triage, never a revert: the standby would dial the same target again. This overrides every trigger
+below. A mismatch on `jump` itself is trigger 3.
+
+**When to merge it** (the owner's typed go, `gh pr merge 14398 --squash`, then one push-apply). First check that no
+`git-data-cutover` or `workspaces-luks-cutover` run is in progress: moving the jump can cut its SSH and leave git-data
+frozen. If one is running, take it to the owner before merging. The tunnel write comes before the SSH stage, so the return
+lands even when every SSH dial fails. Do not debug forward while `main` is frozen.
 
 1. The first push-apply carrying the flip did not run its bridge stage to success with `jump_up ... reason=ok
-   holder=bastion`, except the two cases below.
+   holder=bastion`, except the cases below.
 2. "Verify tunnel ingress origins are live and origin-relative" is red: that config also carries `deploy.` and `registry.`.
 3. `jump_hostkey_mismatch` after the tunnel write landed, on a run whose commit contains the flip. Open a breach triage
-   as well.
+   as well, with a jump-log read (`scripts/bastion-jump-log-read.sh`).
 4. No `SOLEUR_JUMP_DIAL v=1 holder=bastion verdict=PASS` within 1 h of that push-apply's pass.
 5. A replication or fallback read (UF-a, UF-c) goes red after the flip and the control read attributes it to the flip.
-6. In steady state: the `soleur-bastion-prd` heartbeat is down, the jump log stops, the bastion is lost, the keeper is
-   red, or a bastion replace is about to start.
+6. In steady state: the `soleur-bastion-prd` heartbeat is down, the jump log stops, the bastion is lost, or a bastion
+   replace is about to start.
 
-One `manual-rerun` apply (typed go) comes first when the push-apply failed before "Terraform apply", so the live tunnel
-still names web-1, or when the tunnel was written but the SSH stage was skipped. Red again means merge the standby.
+A red `jump-drain-keeper.yml` is not a reason to merge the standby: it means the standby itself needs repair. Until it
+is green again, no other #12867 merge and no dispatch that uses the SSH bridge, except a `manual-rerun` or probe on the
+owner's typed go.
+
+Cases that are not a trigger by themselves:
+
+- **Failed before "Terraform apply",** so the live tunnel still names web-1; or the tunnel was written but the SSH stage
+  was skipped: one `manual-rerun` apply (typed go). Red again means merge the standby.
+- **Evicted** by a later push: read the run on the `main` commit that applied the flip.
+- **Hung in the SSH stage:** the standby's push-apply queues behind it. Cancelling the hung run is the owner's act, and
+  safe only after its "Terraform apply" step completed.
 
 **Proof of both connectors.** A dial reaches the bastion through its own connector (`src=10.0.1.70`) or web-2's
 (`src=10.0.1.11`), and a green probe does not say which. `scripts/bastion-jump-log-read.sh --since <merge>` must show an
 `event=accept` from each; any CI jump counts. A missing source is an unproven path, not a revert trigger: keep the flip
-and the cutover hold, and take it to the CTO if it is still missing after 7 days.
+and the hold on cutovers, and take it to the CTO if it is still missing after 7 days.
 
-**Hold.** From the `jb2-merge` read until `post-flip-after` reads GO, dispatch no `git-data-cutover`,
-`workspaces-luks-cutover` or `apply-web-platform-infra` run, except a `manual-rerun` on the owner's typed go. They share
-no lock with the push-apply, and a cutover that loses SSH midway can leave git-data frozen.
+**Hold.** From the `jb2-merge` read until `post-flip-after` reads GO and both connectors are proven, dispatch no
+`git-data-cutover` or `workspaces-luks-cutover`: they share no lock with the push-apply, and a cutover that loses SSH
+midway can leave git-data frozen. Until `post-flip-after` reads GO, dispatch no `apply-web-platform-infra` either, except a
+`manual-rerun` on the owner's typed go. `post-flip-after` can read GO only from 1 h to 4 h after the push-apply's pass. If
+that window is missed the hold stays, and the CTO rules what replaces the read. If the standby is merged instead, both
+holds end when its push-apply logs `jump_up ... reason=ok holder=web-1`.
 
 ### Reverting J-a
 
