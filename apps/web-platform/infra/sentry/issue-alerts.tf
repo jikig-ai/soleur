@@ -1876,7 +1876,7 @@ resource "sentry_alert" "masked_dir_precreate_failed" {
 
 # server/agent-shim-enforcement.ts refuses a production agent session when /etc/claude-code/managed-settings.json is not exactly the
 # root-owned file the image bakes, because the Claude CLI could then start the system bwrap (that module says why). Every session on that container is refused until it is
-# fixed (check `shim_binary` refuses none, but Bash may then run without isolation), so every event may notify: an empty trigger group always fires, throttled by frequency_minutes per issue (Guard 5, #13559). The emit has
+# fixed, except that check `shim_binary` refuses none (Bash may then run without isolation), so every event may notify: an empty trigger group always fires, throttled by frequency_minutes per issue (Guard 5, #13559). The emit has
 # feature "agent-sandbox", op "shim-not-enforced" and tag `check`, once at boot and then at most once per fault and 5
 # minutes; the literal `null` keeps it on the MESSAGE path (#8629, see masked_dir_precreate_failed).
 # `check` names the failed property: content | owner | mode | extra_dir | unreadable, or shim_binary (boot only: the settings are right

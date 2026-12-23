@@ -1,7 +1,7 @@
 # Tasks: Claude Opus 5.6 and Sonnet 5.6
 
 lane: cross-domain
-Plan: `knowledge-base/project/plans/2026-12-22-feat-claude-opus-5-6-sonnet-5-6-models-plan.md` (details, acceptance criteria and guard matrices are there)
+Plan: `knowledge-base/project/plans/archive/20261222-221819-2026-12-22-feat-claude-opus-5-6-sonnet-5-6-models-plan.md` (details, acceptance criteria and guard matrices are there)
 
 ## Phase 1a: this branch
 

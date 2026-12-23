@@ -375,7 +375,7 @@ describe("legacy runner — friendly CLI auth-failure reply (#11086)", () => {
     await startAgentSession(USER, "conv-paused", "cpo", "session-s");
     // "error" is this harness's mocked sanitizer; the real copy is pinned in agent-shim-enforcement.test.ts.
     expect(sent().filter((f) => f.type === "error")).toEqual([
-      { type: "error", message: "error" },
+      { type: "error", message: "error", errorCode: "agent_sessions_paused" },
     ]);
     // The user can send again: the conversation is closed as failed and its concurrency slot is free.
     // Only if no other writer has moved it on.
@@ -399,7 +399,7 @@ describe("legacy runner — friendly CLI auth-failure reply (#11086)", () => {
       vi.unstubAllEnvs();
     }
     expect(sent().filter((f) => f.type === "error")).toEqual([
-      { type: "error", message: "error" },
+      { type: "error", message: "error", errorCode: "agent_sessions_paused" },
     ]);
     expect(mockMakeConversationAuthModeResolver).not.toHaveBeenCalled();
     expect(mockQuery).not.toHaveBeenCalled();

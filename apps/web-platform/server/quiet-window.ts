@@ -60,7 +60,7 @@ const sharedState = (quietWindowGlobals[QUIET_WINDOW_STATE_KEY] ??= {
 
 /** Shown to the user whose NEW session was refused. No ids, no internals. */
 export const QUIET_WINDOW_MESSAGE =
-  "Soleur is in a short maintenance window and is not starting new sessions right now. Your existing work is safe, but this message was not sent. Please try again in a few minutes.";
+  "Soleur is not starting new sessions right now. Your existing work is safe, but this message was not sent. Please try again later.";
 
 // Synthetic exemption is disabled (Vehicle #3, CTO conflict ruling item 2).
 // If QUIET_WINDOW_EXEMPT_USER_ID is still set in the environment, warn once per

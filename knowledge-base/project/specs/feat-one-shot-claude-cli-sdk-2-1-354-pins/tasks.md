@@ -14,7 +14,7 @@ The plan holds the detail and the pass conditions. `Ref #14551`, never `Closes`.
 
 ## 2. Stub commit
 
-- [ ] 2.1 `anthropic-stub.ts`: record method, path and body; configurable token usage. Move the `model-tiers.test.ts` regex with it.
+- [x] 2.1 `anthropic-stub.ts`: record method, path and body; configurable token usage. Move the `model-tiers.test.ts` regex with it.
 
 ## 3. Group B, measurements (parallel after 3.1; results go to `pr-evidence.md`)
 
@@ -47,8 +47,8 @@ The plan holds the detail and the pass conditions. `Ref #14551`, never `Closes`.
 
 ## 7. Group F, small changes
 
-- [ ] 7.1 (1b.10) Pause code on two frames; pause text; schema test
-- [ ] 7.2 (1b.11) `web-bash-synthetic.test.sh`, `issue-alerts.tf`, `heartbeat-manifest.ts`, archived notes
+- [x] 7.1 (1b.10) Pause code on two frames; pause text; schema test
+- [x] 7.2 (1b.11) `web-bash-synthetic.test.sh`, `issue-alerts.tf`, `heartbeat-manifest.ts`, archived notes
 
 ## 8. Evidence on the old pins
 

@@ -569,6 +569,7 @@ core_cases() {
   MOCK_RESULT='{"verdict":"sdk_bash_smoke_failed","reason":"shim_bypassed userns_denied=0 proc_pid_count=7","coverage":"replay_only"}' run_case "$sut" "$lib"
   ok_if "shim bypassed: verdict=fail, exit 3" "[[ \"\$(field verdict)\" == fail && '$EC' -eq 3 ]]"
   ok_if "shim bypassed: one /fail ping, no ok ping" "[[ \"\$(pings_fail)\" -eq 1 && \"\$(pings_ok)\" -eq 0 ]]"
+  ok_if "shim bypassed: the journal line names the container" "grep -qE 'verdict=fail .* container=0123456789ab ' <<<\"\$JOURNAL\""
   ok_if "shim bypassed: the journal line carries the reason with both fields" "[[ \"\$(detail_text)\" == 'shim_bypassed userns_denied=0 proc_pid_count=7' ]]"
 
   # a container swapped mid-run is a skip even when the probe says fail
