@@ -300,8 +300,9 @@ jobs:
           printf 'TUNNEL_ACCOUNT_ID=%s\nTUNNEL_ID=%s\n' "$TUNNEL_ACCOUNT_ID" "$TUNNEL_ID" >> "$GITHUB_ENV"
 
           conn_code="$(doppler run --preserve-env -p soleur -c prd_terraform -- \
-            bash -euo pipefail -c '
+            bash -c '
               case "$-" in *x*) exit 78 ;; esac
+              set -euo pipefail
               curl --disable --noproxy "*" -sS --max-time 20 -o "$1" -w "%{http_code}" --config - \
                 "https://api.cloudflare.com/client/v4/accounts/${TUNNEL_ACCOUNT_ID}/cfd_tunnel/${TUNNEL_ID}/connections" \
                 < <(printf "header = \"Authorization: Bearer %s\"\n" "$CF_API_TOKEN")
@@ -333,7 +334,7 @@ jobs:
           case "$PHASE" in
             MGMT_SSH|MGMT_DEPLOY)
               doppler run --preserve-env -p soleur -c prd_terraform -- \
-                bash -euo pipefail -c 'source "$1"; tunnel_config_read "$2"' _ \
+                bash -c 'set -euo pipefail; source "$1"; tunnel_config_read "$2"' _ \
                 "${GITHUB_WORKSPACE}/scripts/lib/tunnel-config-read.sh" \
                 "${PLAN_DIR}/live-tunnel-cfg.json"
               chmod 600 "${PLAN_DIR}/live-tunnel-cfg.json"
@@ -407,7 +408,7 @@ jobs:
           # Post-apply live Cloudflare readback (fail closed on post-apply drift).
           if [[ "$PHASE" == "MGMT_SSH" || "$PHASE" == "MGMT_DEPLOY" ]]; then
             doppler run --preserve-env -p soleur -c prd_terraform -- \
-              bash -euo pipefail -c 'source "$1"; tunnel_config_read "$2"' _ \
+              bash -c 'set -euo pipefail; source "$1"; tunnel_config_read "$2"' _ \
               "${GITHUB_WORKSPACE}/scripts/lib/tunnel-config-read.sh" \
               "${PLAN_DIR}/post-apply-tunnel-cfg.json"
             chmod 600 "${PLAN_DIR}/post-apply-tunnel-cfg.json"
