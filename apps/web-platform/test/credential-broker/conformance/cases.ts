@@ -461,7 +461,7 @@ const ROWS: ConformanceRow[] = [
     adapterOnly: true,
   },
   row("12i", "a lower-case host header is kept as sent, never duplicated (G8)", [], one(apiRead({ hostHeader: null, headers: [["host", API]] })), [ROW_1]),
-  row("12j", "an empty request.host and no Host header: nothing synthesized (G8)", [], one(apiRead({ host: "", hostHeader: null, connectTarget: `${API}:443`, sni: API })), [
+  row("12j", "an empty request.host and no Host header: nothing synthesized (G8)", ["rawAuthority"], one(apiRead({ host: "", hostHeader: null, connectTarget: `${API}:443`, sni: API })), [
     deny("invalid-action", "host-mismatch", { host: "", bodyRead: 0 }),
   ]),
   row("12k", "a host key with no values counts as present: nothing synthesized (G8)", ["emptyHeaderKeys"], one(apiRead({ hostHeader: null, emptyHeaderNames: ["Host"] })), [

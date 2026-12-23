@@ -467,6 +467,7 @@ describe("the table and its registry (Guard 9)", () => {
       }
     }
     expect(checked).toContain("iron-proxy:12g"); // anti-vacuity: the check ran on the row R3 names
+    expect(checked).toContain("cloudflare:12j"); // anti-vacuity: WHATWG https URL cannot represent empty authority
     expect(checked).toContain("cloudflare:12k"); // anti-vacuity: WHATWG Fetch cannot express valueless header keys
   });
 

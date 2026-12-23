@@ -232,8 +232,8 @@ function oneNormalizer(routeSrc: string, interceptSrc: string): string[] {
  * Review of #13848 (architecture #3, F-g2): one header-name normalizer. handler.ts imports `normalizeHeaderName` from
  * intercept.ts and defines none of its own; intercept.ts re-exports classify.ts's, the one every core check folds names with.
  */
-function oneHeaderNormalizer(handlerSrc: string, interceptSrc: string): string[] {
-  const H = "server/egress-adapters/iron-proxy/handler.ts";
+function oneHeaderNormalizer(handlerSrc: string, interceptSrc: string, handlerPath = "server/egress-adapters/iron-proxy/handler.ts"): string[] {
+  const H = handlerPath;
   const problems: string[] = [];
   const h = censusSource(handlerSrc, H, "normalizeHeaderName", ["server/credential-broker/intercept"]);
   if (!h.some((x) => x.kind === "edge" && x.role === "import") || !h.some((x) => x.kind === "id" && x.role === "import")) problems.push("handler.ts does not import normalizeHeaderName from intercept");
@@ -375,7 +375,8 @@ describe("Guard 8: transport boundary", () => {
   });
 
   it("row 9b: handler.ts and the core share one header-name normalizer (architecture #3)", () => {
-    expect(oneHeaderNormalizer(read("server/egress-adapters/iron-proxy/handler.ts"), read(ENTRY))).toEqual([]);
+    expect(oneHeaderNormalizer(read("server/egress-adapters/iron-proxy/handler.ts"), read(ENTRY), "server/egress-adapters/iron-proxy/handler.ts")).toEqual([]);
+    expect(oneHeaderNormalizer(read("server/egress-adapters/cloudflare/handler.ts"), read(ENTRY), "server/egress-adapters/cloudflare/handler.ts")).toEqual([]);
   });
 });
 
@@ -386,8 +387,14 @@ describe("Guard 8 must-PASS rows", () => {
   });
 
   it("every adapter file that reaches the core imports @/server/credential-broker/intercept (the SANCTIONED directory key)", () => {
-    for (const f of ["handler.ts", "route.ts", "translate.ts"]) {
-      const file = `server/egress-adapters/iron-proxy/${f}`;
+    for (const file of [
+      "server/egress-adapters/iron-proxy/handler.ts",
+      "server/egress-adapters/iron-proxy/route.ts",
+      "server/egress-adapters/iron-proxy/translate.ts",
+      "server/egress-adapters/cloudflare/handler.ts",
+      "server/egress-adapters/cloudflare/translate.ts",
+      "server/egress-adapters/cloudflare/types.ts",
+    ]) {
       const specs = moduleEdges(read(file), file).map((e) => e.spec).filter((s) => s?.includes("credential-broker"));
       expect(specs.length, file).toBeGreaterThan(0);
       expect(new Set(specs), file).toEqual(new Set(["@/server/credential-broker/intercept"]));

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # apps/web-platform/infra/cf-sandbox-trial gate (#9859 Arm D, ADR-325):
 # Offline validation of Terraform fmt/validate/test, CLO zero-public-route guards,
-# negated push-apply exclusion in apply-web-platform-infra.yml, and worker unit tests.
+# negated push-apply exclusion in apply-web-platform-infra.yml, workflow safety guards,
+# and worker unit tests.
 #
 # Usage: bash main.test.sh [--guard-only]
 set -euo pipefail
@@ -16,6 +17,11 @@ esac
 INFRA_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$INFRA_DIR/../../../.." && pwd)"
 cd "$INFRA_DIR"
+
+# Keep Terraform plugin/init state completely outside the git checkout.
+TF_TMP_DIR="$(mktemp -d)"
+cleanup() { rm -rf -- "$TF_TMP_DIR"; }
+trap cleanup EXIT
 
 pass=0
 fail=0
@@ -34,17 +40,17 @@ done
 # --- 2. Terraform fmt + validate + test (offline, scrubbed env) --------------
 if [[ "$GUARD_ONLY" -eq 0 ]]; then
   if command -v terraform >/dev/null 2>&1; then
-    if (unset "${!TF_CLI_ARGS@}" "${!TF_LOG@}"; terraform fmt -check -recursive .) >/dev/null; then
+    if (unset "${!TF_CLI_ARGS@}" "${!TF_LOG@}"; TF_DATA_DIR="$TF_TMP_DIR" terraform fmt -check -recursive .) >/dev/null; then
       ok "terraform fmt -check -recursive"
     else
       bad "terraform fmt -check -recursive"
     fi
-    if (unset "${!TF_VAR_@}" "${!TF_CLI_ARGS@}" "${!TF_LOG@}" "${!CLOUDFLARE_@}" "${!DOPPLER_@}" "${!AWS_@}"; terraform init -backend=false -input=false) >/dev/null; then
+    if (unset "${!TF_VAR_@}" "${!TF_CLI_ARGS@}" "${!TF_LOG@}" "${!CLOUDFLARE_@}" "${!DOPPLER_@}" "${!AWS_@}"; TF_DATA_DIR="$TF_TMP_DIR" terraform init -backend=false -input=false) >/dev/null; then
       ok "terraform init -backend=false"
     else
       bad "terraform init -backend=false"
     fi
-    if (unset "${!TF_VAR_@}" "${!TF_CLI_ARGS@}" "${!TF_LOG@}" "${!CLOUDFLARE_@}" "${!DOPPLER_@}" "${!AWS_@}"; terraform validate -no-color) >/dev/null; then
+    if (unset "${!TF_VAR_@}" "${!TF_CLI_ARGS@}" "${!TF_LOG@}" "${!CLOUDFLARE_@}" "${!DOPPLER_@}" "${!AWS_@}"; TF_DATA_DIR="$TF_TMP_DIR" terraform validate -no-color) >/dev/null; then
       ok "terraform validate"
     else
       bad "terraform validate"
@@ -53,7 +59,7 @@ if [[ "$GUARD_ONLY" -eq 0 ]]; then
     TF_TEST_OUT="$(
       (
         unset "${!TF_VAR_@}" "${!TF_CLI_ARGS@}" "${!TF_LOG@}" "${!CLOUDFLARE_@}" "${!DOPPLER_@}" "${!AWS_@}"
-        terraform test -no-color
+        TF_DATA_DIR="$TF_TMP_DIR" terraform test -no-color
       ) 2>&1
     )" || TF_TEST_RC=$?
     if [[ "$TF_TEST_RC" -eq 0 ]] && grep -qE '^Success![[:space:]]+[1-9][0-9]*[[:space:]]+passed,[[:space:]]+0[[:space:]]+failed\.$' <<<"$TF_TEST_OUT"; then
@@ -74,28 +80,39 @@ else
 fi
 
 APPLY_WF="$REPO_ROOT/.github/workflows/apply-web-platform-infra.yml"
-if grep -qF '"!apps/web-platform/infra/cf-sandbox-trial/**"' "$APPLY_WF"; then
-  ok "apply-web-platform-infra.yml excludes cf-sandbox-trial/**"
+PUSH_PATHS="$(awk '/^on:$/{o=1;next} o&&/^[a-z]/{exit} o&&/^  push:$/{p=1;next} o&&p&&/^  [a-z_]+:/{exit} p{print}' "$APPLY_WF")"
+INC_LINE="$(grep -nFx '      - "apps/web-platform/infra/**"' <<<"$PUSH_PATHS" | head -n1 | cut -d: -f1 || true)"
+EXC_LINE="$(grep -nFx '      - "!apps/web-platform/infra/cf-sandbox-trial/**"' <<<"$PUSH_PATHS" | head -n1 | cut -d: -f1 || true)"
+if [[ -n "$INC_LINE" && -n "$EXC_LINE" && "$EXC_LINE" -gt "$INC_LINE" ]]; then
+  ok "apply-web-platform-infra.yml excludes cf-sandbox-trial/** after apps/web-platform/infra/** in on.push.paths"
 else
-  bad "apply-web-platform-infra.yml missing negated glob for cf-sandbox-trial/**"
+  bad "apply-web-platform-infra.yml missing ordered negated glob for cf-sandbox-trial/** in on.push.paths"
 fi
 
 TRIAL_WF="$REPO_ROOT/.github/workflows/cf-sandbox-trial.yml"
+ON_BLOCK="$(awk '/^on:$/{o=1;next} o&&/^[a-z]/{exit} o{print}' "$TRIAL_WF")"
 if [[ -f "$TRIAL_WF" ]] \
-   && grep -qE '^[[:space:]]*workflow_dispatch:' "$TRIAL_WF" \
-   && ! grep -qE '^[[:space:]]*(pull_request|push):' "$TRIAL_WF" \
+   && grep -qE '^  workflow_dispatch:$' <<<"$ON_BLOCK" \
+   && ! grep -qE '^  (pull_request|pull_request_target|push|schedule|workflow_call|merge_group):' <<<"$ON_BLOCK" \
    && grep -qE '^[[:space:]]*contents:[[:space:]]*read[[:space:]]*$' "$TRIAL_WF" \
-   && grep -qF 'RUN-CF-SANDBOX-TRIAL' "$TRIAL_WF"; then
-  ok "cf-sandbox-trial.yml is workflow_dispatch-only, contents:read, confirm-gated"
+   && ! grep -qE '^[[:space:]]*[a-z-]+:[[:space:]]*write[[:space:]]*$' "$TRIAL_WF" \
+   && grep -qF 'RUN-CF-SANDBOX-TRIAL' "$TRIAL_WF" \
+   && grep -qE '^[[:space:]]*group:[[:space:]]*cf-sandbox-trial-state[[:space:]]*$' "$TRIAL_WF" \
+   && grep -qE '^[[:space:]]*cancel-in-progress:[[:space:]]*false[[:space:]]*$' "$TRIAL_WF" \
+   && grep -qE '^[[:space:]]*environment:[[:space:]]*web-platform-infra-apply[[:space:]]*$' "$TRIAL_WF" \
+   && awk '/^      dry_run:$/{d=1;next} d&&/^      [a-z_]+:$/{exit} d&&/^        default:[[:space:]]*true$/{ok=1} END{exit(ok?0:1)}' "$TRIAL_WF"; then
+  ok "cf-sandbox-trial.yml is workflow_dispatch-only, read-only permissions, dry_run=true default, confirm/env/concurrency gated"
 else
   bad "cf-sandbox-trial.yml missing required safety guards"
 fi
 
 # --- 4. CLO zero-public-route & zero-PII static guards -----------------------
-if grep -qiE 'workers_dev.*true|preview_urls.*true|"routes"[[:space:]]*:|"r2_buckets"[[:space:]]*:|"logpush"[[:space:]]*:' "$INFRA_DIR/worker/wrangler.jsonc"; then
-  bad "wrangler.jsonc violates #9859 zero-public-route / no-R2 / no-Logpush guardrail"
+if grep -qE '"workers_dev"[[:space:]]*:[[:space:]]*false' "$INFRA_DIR/worker/wrangler.jsonc" \
+   && grep -qE '"preview_urls"[[:space:]]*:[[:space:]]*false' "$INFRA_DIR/worker/wrangler.jsonc" \
+   && ! grep -qiE 'workers_dev.*true|preview_urls.*true|"routes?"[[:space:]]*:|"env"[[:space:]]*:|"r2_buckets"[[:space:]]*:|"kv_namespaces"[[:space:]]*:|"d1_databases"[[:space:]]*:|"queues"[[:space:]]*:|"services"[[:space:]]*:|"logpush"[[:space:]]*:|"tail_consumers"[[:space:]]*:' "$INFRA_DIR/worker/wrangler.jsonc"; then
+  ok "wrangler.jsonc zero-public-route / no-prod-bindings / no-Logpush guard"
 else
-  ok "wrangler.jsonc zero-public-route / no-R2 / no-Logpush guard"
+  bad "wrangler.jsonc violates #9859 zero-public-route / no-prod-bindings / no-Logpush guardrail"
 fi
 
 if grep -qiE '@soleur\.ai|@jikigai\.com|@operai\.sh' "$INFRA_DIR/main.tf" "$INFRA_DIR/variables.tf" "$INFRA_DIR/worker/wrangler.jsonc" "$INFRA_DIR/worker/src/"*.mjs; then

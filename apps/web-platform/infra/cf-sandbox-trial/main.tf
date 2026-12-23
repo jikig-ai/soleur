@@ -34,7 +34,7 @@ terraform {
 locals {
   # Conservative upper-bound hourly compute + memory + disk rates per container instance
   # (USD/instance-hour) used solely to prove worst-case 100%-busy ceiling <= $50 over 336h.
-  # Mirror of worker/src/spend-guard.mjs (tested in parity by main.test.sh).
+  # Mirror of worker/src/spend-guard.mjs (tested in parity by worker/test/trial.test.mjs).
   instance_hourly_usd = {
     "lite"       = 0.015
     "basic"      = 0.040
@@ -57,10 +57,15 @@ locals {
     + local.safety_buffer_usd
   )
 
-  worker_dir        = "${path.module}/worker"
-  wrangler_config   = "${local.worker_dir}/wrangler.jsonc"
-  inventory_script  = "${local.worker_dir}/src/inventory.mjs"
-  worker_bundle_sha = filesha256("${local.worker_dir}/src/index.mjs")
+  worker_dir       = "${path.module}/worker"
+  wrangler_config  = "${local.worker_dir}/wrangler.jsonc"
+  inventory_script = "${local.worker_dir}/src/inventory.mjs"
+  worker_bundle_sha = sha256(join("\n", [
+    filesha256("${local.worker_dir}/src/index.mjs"),
+    filesha256("${local.worker_dir}/src/egress-adapter.mjs"),
+    filesha256("${local.worker_dir}/src/inventory.mjs"),
+    filesha256("${local.worker_dir}/src/spend-guard.mjs"),
+  ]))
 }
 
 check "spend_ceiling" {
@@ -86,9 +91,11 @@ resource "terraform_data" "trial_worker" {
   }
 
   triggers_replace = [
+    tostring(var.enable_live_deploy),
     var.worker_name,
     var.instance_type,
     tostring(var.max_instances),
+    tostring(var.trial_duration_hours),
     var.sleep_after,
     var.jurisdiction,
     local.worker_bundle_sha,
@@ -117,6 +124,9 @@ resource "terraform_data" "trial_worker" {
       ENABLE_LIVE_DEPLOY    = tostring(var.enable_live_deploy)
       WRANGLER_CONFIG       = local.wrangler_config
       TRIAL_WORKER_NAME     = var.worker_name
+      TRIAL_INSTANCE_TYPE   = var.instance_type
+      TRIAL_MAX_INSTANCES   = tostring(var.max_instances)
+      TRIAL_DURATION_HOURS  = tostring(var.trial_duration_hours)
       TRIAL_JURISDICTION    = var.jurisdiction
       TRIAL_SLEEP_AFTER     = var.sleep_after
     }
@@ -125,13 +135,32 @@ resource "terraform_data" "trial_worker" {
         echo "cf-sandbox-trial: enable_live_deploy=false (dry/offline mode; zero cloud resources created)"
         exit 0
       fi
-      npx --yes wrangler@4.141.0 deploy \
-        --config "$WRANGLER_CONFIG" \
+      WRANGLER_PREFIX="$(mktemp -d)"
+      RENDERED_CFG="$(dirname "$WRANGLER_CONFIG")/.wrangler.rendered.$$.json"
+      cleanup() { rm -rf -- "$WRANGLER_PREFIX" "$RENDERED_CFG"; }
+      trap cleanup EXIT
+      npm install --no-save --ignore-scripts --no-audit --no-fund --prefix "$WRANGLER_PREFIX" wrangler@4.141.0 >/dev/null
+      WRANGLER_BIN="$WRANGLER_PREFIX/node_modules/.bin/wrangler"
+      TRIAL_EXPIRES_AT="$(node -e 'const h = Number(process.env.TRIAL_DURATION_HOURS); console.log(Date.now() + h * 3600 * 1000);')"
+      node -e '
+        const fs = require("node:fs");
+        const raw = fs.readFileSync(process.env.WRANGLER_CONFIG, "utf8").replace(/^\s*\/\/.*$/gm, "");
+        const cfg = JSON.parse(raw);
+        cfg.name = process.env.TRIAL_WORKER_NAME;
+        cfg.containers[0].instance_type = process.env.TRIAL_INSTANCE_TYPE;
+        cfg.containers[0].max_instances = Number(process.env.TRIAL_MAX_INSTANCES);
+        fs.writeFileSync(process.argv[1], JSON.stringify(cfg, null, 2));
+      ' "$RENDERED_CFG"
+      "$WRANGLER_BIN" deploy \
+        --config "$RENDERED_CFG" \
         --name "$TRIAL_WORKER_NAME" \
+        --var "TRIAL_WORKER_NAME:$TRIAL_WORKER_NAME" \
+        --var "TRIAL_INSTANCE_TYPE:$TRIAL_INSTANCE_TYPE" \
+        --var "TRIAL_EXPIRES_AT:$TRIAL_EXPIRES_AT" \
         --var "TRIAL_JURISDICTION:$TRIAL_JURISDICTION" \
         --var "TRIAL_SLEEP_AFTER:$TRIAL_SLEEP_AFTER"
-      printf '%s' "$TRIAL_CONTROL_TOKEN" | npx --yes wrangler@4.141.0 secret put TRIAL_CONTROL_TOKEN \
-        --config "$WRANGLER_CONFIG" \
+      printf '%s' "$TRIAL_CONTROL_TOKEN" | "$WRANGLER_BIN" secret put TRIAL_CONTROL_TOKEN \
+        --config "$RENDERED_CFG" \
         --name "$TRIAL_WORKER_NAME"
     EOT
   }
@@ -151,12 +180,27 @@ resource "terraform_data" "trial_worker" {
         echo "cf-sandbox-trial: enable_live_deploy=false (nothing to destroy)"
         exit 0
       fi
-      npx --yes wrangler@4.141.0 delete \
-        --config "$WRANGLER_CONFIG" \
-        --name "$TRIAL_WORKER_NAME" \
-        --force
+      if [[ -z "$${CLOUDFLARE_API_TOKEN:-}" ]]; then
+        echo "cf-sandbox-trial: CLOUDFLARE_API_TOKEN is required in the environment for destroy" >&2
+        exit 1
+      fi
+      WRANGLER_PREFIX="$(mktemp -d)"
+      cleanup() { rm -rf -- "$WRANGLER_PREFIX"; }
+      trap cleanup EXIT
+      npm install --no-save --ignore-scripts --no-audit --no-fund --prefix "$WRANGLER_PREFIX" wrangler@4.141.0 >/dev/null
+      WRANGLER_BIN="$WRANGLER_PREFIX/node_modules/.bin/wrangler"
+      DEL_OUT=""
+      if ! DEL_OUT="$("$WRANGLER_BIN" delete --config "$WRANGLER_CONFIG" --name "$TRIAL_WORKER_NAME" --force 2>&1)"; then
+        if grep -qiE '10007|not found|does not exist' <<<"$DEL_OUT"; then
+          echo "cf-sandbox-trial: worker already absent (continuing to inventory verification)"
+        else
+          printf '%s\n' "$DEL_OUT" >&2
+          exit 1
+        fi
+      fi
       # Verify zero active container instances remain (reused cloudflare-soleur inventory pattern).
       node "$INVENTORY_SCRIPT" --verify-clean \
+        --wait-seconds 60 \
         --account "$CLOUDFLARE_ACCOUNT_ID" \
         --prefix "$TRIAL_WORKER_NAME"
     EOT

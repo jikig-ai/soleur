@@ -5,15 +5,17 @@
  * four adapter obligations from `intercept-contract.ts`:
  *   1. Bounded body read (`VEND_BODY_CAP_BYTES + 1`) via `fromCloudflareOutboundRequest`.
  *   2. Memoized `body()` bytes forwarded identically on `inject`.
- *   3. Credential attachment happens ONLY in the caller's secrets stage on `action === "inject"`.
+ *   3. Credential attachment happens ONLY in the caller's secrets stage on `action === "inject"`,
+ *      and only after verifying HTTPS scheme without userinfo and complete bounded body.
  *   4. `stripHeaders` removed using `normalizeHeaderName` from `@/server/credential-broker/intercept`.
  *
- * Fail-closed: any rejected/thrown `decide()` or unknown verdict returns the core's `internalReply`
- * (preserving CTO R1 git-protocol replies on git POST legs).
+ * Fail-closed: any rejected/thrown `decide()`, unsafe inject target/body, or unknown verdict
+ * returns the core's `internalReply` (preserving CTO R1 git-protocol replies on git POST legs).
  */
 import {
   internalReply,
   normalizeHeaderName,
+  VEND_BODY_CAP_BYTES,
   type BrokerReply,
   type CarrierCapabilities,
   type Interceptor,
@@ -44,16 +46,35 @@ function reportFault(sink: CloudflareOutboundFaultSink, op: CloudflareOutboundFa
   }
 }
 
+function safeMethodOf(input: CloudflareOutboundInput): string | null {
+  try {
+    const method = input?.request?.method;
+    return typeof method === "string" && method !== "" ? method : null;
+  } catch {
+    return null;
+  }
+}
+
 function rawFieldsOf(input: CloudflareOutboundInput): { host: string | null; method: string | null; requestTarget: string | null } {
+  const method = safeMethodOf(input);
   try {
     const url = new URL(input.request.url);
     return {
       host: url.host || null,
-      method: input.request.method || null,
+      method,
       requestTarget: `${url.pathname}${url.search}` || null,
     };
   } catch {
-    return { host: null, method: input?.request?.method ?? null, requestTarget: null };
+    return { host: null, method, requestTarget: null };
+  }
+}
+
+function isSafeHttpsInjectUrl(rawUrl: string): boolean {
+  try {
+    const url = new URL(rawUrl);
+    return url.protocol === "https:" && url.username === "" && url.password === "";
+  } catch {
+    return false;
   }
 }
 
@@ -68,28 +89,21 @@ export function cloudflareReplyToResponse(reply: Readonly<BrokerReply>): Respons
   });
 }
 
-function buildInjectedRequest(
-  original: Request,
-  stripHeaders: readonly string[],
-  forwardedBody: Uint8Array,
-): { request: Request; headers: ReadonlyArray<readonly [string, string]> } {
+function buildInjectedRequest(original: Request, stripHeaders: readonly string[], forwardedBody: Uint8Array): Request {
   const stripSet = new Set(stripHeaders.map(normalizeHeaderName));
   const outHeaders = new Headers();
-  const keptPairs: Array<readonly [string, string]> = [];
-  original.headers.forEach((value, name) => {
-    if (stripSet.has(normalizeHeaderName(name))) return;
+  for (const [name, value] of original.headers.entries()) {
+    if (stripSet.has(normalizeHeaderName(name))) continue;
     outHeaders.append(name, value);
-    keptPairs.push(Object.freeze([name, value] as const));
-  });
+  }
   const method = original.method.toUpperCase();
   const hasBody = method !== "GET" && method !== "HEAD" && forwardedBody.byteLength > 0;
-  const request = new Request(original.url, {
+  return new Request(original.url, {
     method: original.method,
     headers: outHeaders,
     body: hasBody ? new Uint8Array(forwardedBody) : undefined,
     redirect: "error",
   });
-  return { request, headers: Object.freeze(keptPairs) };
 }
 
 export async function handleCloudflareOutboundRequest(
@@ -104,16 +118,23 @@ export async function handleCloudflareOutboundRequest(
       case "passthrough":
         return { action: "passthrough", request: input.request };
       case "inject": {
+        if (!isSafeHttpsInjectUrl(input.request.url)) {
+          reportFault(fault, "unsafe-inject");
+          return { action: "reject", outcome: "deny", response: cloudflareReplyToResponse(internalReply(rawFieldsOf(input))) };
+        }
+        const read = await req.body();
         const method = req.method.toUpperCase();
-        const forwardedBody = method === "GET" || method === "HEAD" ? new Uint8Array(0) : (await req.body()).bytes;
-        const { request, headers } = buildInjectedRequest(input.request, verdict.stripHeaders ?? [], forwardedBody);
+        const hasBodyOnBodylessMethod = (method === "GET" || method === "HEAD") && read.bytes.byteLength > 0;
+        if (!read.complete || read.bytes.byteLength > VEND_BODY_CAP_BYTES || hasBodyOnBodylessMethod) {
+          reportFault(fault, "unsafe-inject");
+          return { action: "reject", outcome: "deny", response: cloudflareReplyToResponse(internalReply(rawFieldsOf(input))) };
+        }
+        const request = buildInjectedRequest(input.request, verdict.stripHeaders ?? [], read.bytes);
         return {
           action: "inject",
           class: verdict.class,
           approvalId: verdict.approvalId,
           request,
-          forwardedBody,
-          forwardedHeaders: headers,
         };
       }
       case "deny":
@@ -121,18 +142,15 @@ export async function handleCloudflareOutboundRequest(
         return {
           action: "reject",
           outcome: verdict.outcome,
-          reply: verdict.reply,
           response: cloudflareReplyToResponse(verdict.reply),
         };
       default: {
         reportFault(fault, "unsupported-outcome");
-        const reply = internalReply(rawFieldsOf(input));
-        return { action: "reject", outcome: "deny", reply, response: cloudflareReplyToResponse(reply) };
+        return { action: "reject", outcome: "deny", response: cloudflareReplyToResponse(internalReply(rawFieldsOf(input))) };
       }
     }
   } catch {
     reportFault(fault, "handler-catch");
-    const reply = internalReply(rawFieldsOf(input));
-    return { action: "reject", outcome: "deny", reply, response: cloudflareReplyToResponse(reply) };
+    return { action: "reject", outcome: "deny", response: cloudflareReplyToResponse(internalReply(rawFieldsOf(input))) };
   }
 }

@@ -20,8 +20,8 @@ run "default_config_within_budget_and_pinned" {
   }
 
   assert {
-    condition     = output.worst_case_total_usd <= 50.0
-    error_message = "Default worst_case_total_usd must stay <= $50.00."
+    condition     = output.worst_case_total_usd > 36.87 && output.worst_case_total_usd < 36.89 && output.worst_case_total_usd <= 50.0
+    error_message = "Default worst_case_total_usd must equal $36.88 (0.04 * 2 * 336 + 5 + 5) and stay <= $50.00."
   }
 }
 
@@ -37,6 +37,42 @@ run "reject_non_soleur_account" {
   ]
 }
 
+run "reject_invalid_worker_name" {
+  command = plan
+
+  variables {
+    worker_name = "other-worker-name"
+  }
+
+  expect_failures = [
+    var.worker_name,
+  ]
+}
+
+run "reject_invalid_instance_type" {
+  command = plan
+
+  variables {
+    instance_type = "standard-4"
+  }
+
+  expect_failures = [
+    var.instance_type,
+  ]
+}
+
+run "reject_zero_instances" {
+  command = plan
+
+  variables {
+    max_instances = 0
+  }
+
+  expect_failures = [
+    var.max_instances,
+  ]
+}
+
 run "reject_excess_instances" {
   command = plan
 
@@ -46,6 +82,30 @@ run "reject_excess_instances" {
 
   expect_failures = [
     var.max_instances,
+  ]
+}
+
+run "reject_invalid_sleep_after" {
+  command = plan
+
+  variables {
+    sleep_after = "60m"
+  }
+
+  expect_failures = [
+    var.sleep_after,
+  ]
+}
+
+run "reject_invalid_jurisdiction" {
+  command = plan
+
+  variables {
+    jurisdiction = "fedramp"
+  }
+
+  expect_failures = [
+    var.jurisdiction,
   ]
 }
 
@@ -81,6 +141,32 @@ run "reject_live_deploy_without_tokens" {
 
   variables {
     enable_live_deploy = true
+  }
+
+  expect_failures = [
+    terraform_data.trial_worker,
+  ]
+}
+
+run "reject_live_deploy_missing_control_token" {
+  command = plan
+
+  variables {
+    enable_live_deploy = true
+    cf_api_token       = "synthetic-cf-token"
+  }
+
+  expect_failures = [
+    terraform_data.trial_worker,
+  ]
+}
+
+run "reject_live_deploy_missing_cf_token" {
+  command = plan
+
+  variables {
+    enable_live_deploy  = true
+    trial_control_token = "synthetic-control-token"
   }
 
   expect_failures = [

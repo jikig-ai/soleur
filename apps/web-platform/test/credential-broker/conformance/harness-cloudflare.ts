@@ -9,12 +9,24 @@
  *     outbound Workers intercept TLS/HTTPS per host rather than an HTTP CONNECT proxy, and WHATWG
  *     `Headers` folds duplicates).
  *   - `expresses`: `{ rawTarget: false, rawMethod: false, rawAuthority: false, rawHeaderNames: false,
- *     connectRoutesBySni: true }` (WHATWG `URL`/`Request`/`Headers` canonicalizes targets, methods,
- *     authorities, and rejects invalid header names).
+ *     connectRoutesBySni: true, emptyHeaderKeys: false }`.
+ *
+ * Mirrors `harness-iron-proxy.ts`:
+ *   - No test-only body override on the adapter: attaches a counting `request.body` getter that
+ *     streams wire bytes cut at `VEND_BODY_CAP_BYTES + 1` (so `readBoundedStream` runs on every row,
+ *     passthrough asserts 0 body reads, and row 46 tests F98 single-read memoization).
+ *   - On `inject`, reads method/url/headers/body/redirect directly from `decision.request`.
+ *   - On `reject`, decodes status/content-type/cache-control/body directly from `decision.response`.
  *
  * Imports no row expectation: only the world, the core's public module, and the Cloudflare adapter.
  */
-import { createInterceptor, type BrokerVerdict, type Interceptor } from "@/server/credential-broker/intercept";
+import {
+  createInterceptor,
+  VEND_BODY_CAP_BYTES,
+  type BrokerReply,
+  type BrokerVerdict,
+  type Interceptor,
+} from "@/server/credential-broker/intercept";
 import { CLOUDFLARE_CAPABILITIES, handleCloudflareOutboundRequest } from "@/server/egress-adapters/cloudflare/handler";
 
 import {
@@ -39,20 +51,69 @@ const CLOUDFLARE_EXPRESSES: Harness["expresses"] = Object.freeze({
   emptyHeaderKeys: false,
 });
 
-function buildFetchRequest(spec: RequestSpec): Request {
+/** Wire bytes delivered to workerd: at most cap + 1 bytes; an incomplete body is cut at cap + 1 (F71). */
+function wireBytes(bytes: Uint8Array, complete: boolean): Uint8Array {
+  const cut = VEND_BODY_CAP_BYTES + 1;
+  if (bytes.length >= cut) return bytes.slice(0, cut);
+  if (complete) return bytes;
+  const out = new Uint8Array(cut);
+  out.set(bytes);
+  return out;
+}
+
+function streamOf(bytes: Uint8Array): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      if (bytes.byteLength > 0) controller.enqueue(bytes);
+      controller.close();
+    },
+  });
+}
+
+function buildFetchRequest(spec: RequestSpec, world: World): Request {
+  if (spec.host === "") {
+    throw new Error("cloudflare harness: empty authority cannot be represented as a WHATWG https URL");
+  }
   const url = `https://${spec.host}${spec.requestTarget}`;
   const headers = new Headers();
   for (const [name, value] of spec.headers) {
     headers.append(name, value);
   }
-  const method = spec.method;
-  const upper = method.toUpperCase();
-  const hasBody = upper !== "GET" && upper !== "HEAD" && spec.body.byteLength > 0;
-  return new Request(url, {
-    method,
-    headers,
-    body: hasBody ? new Uint8Array(spec.body) : undefined,
+  const request = new Request(url, { method: spec.method, headers });
+  const upper = spec.method.toUpperCase();
+  const isBodylessEmpty = (upper === "GET" || upper === "HEAD") && spec.body.byteLength === 0 && spec.complete;
+  const delivered = wireBytes(spec.body, spec.complete);
+  const count = world.bodySource(spec);
+  let reads = 0;
+
+  Object.defineProperty(request, "body", {
+    enumerable: true,
+    configurable: true,
+    get() {
+      reads++;
+      void count();
+      if (isBodylessEmpty) return null;
+      return streamOf(reads > 1 && spec.secondBody ? new Uint8Array(spec.secondBody) : delivered);
+    },
   });
+
+  return request;
+}
+
+async function decodeRejectResponse(response: Response): Promise<BrokerReply> {
+  if (response.headers.get("cache-control") !== "no-store") {
+    throw new Error(`cloudflare harness: REJECT missing cache-control: no-store (got ${String(response.headers.get("cache-control"))})`);
+  }
+  const contentType = response.headers.get("content-type");
+  const status = response.status;
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (contentType === "application/json" || contentType === "text/plain") {
+    return { status, contentType, body: Buffer.from(bytes).toString("utf8") };
+  }
+  if (contentType === "application/x-git-receive-pack-result" || contentType === "application/x-git-upload-pack-result") {
+    return { status, contentType, body: bytes };
+  }
+  throw new Error(`cloudflare harness: REJECT with unexpected content-type ${String(contentType)}`);
 }
 
 function cloudflareCarrier(world: World): Carrier {
@@ -68,33 +129,40 @@ function cloudflareCarrier(world: World): Carrier {
         },
       };
 
-      const request = buildFetchRequest(spec);
-      const readSource = world.bodySource(spec);
+      const request = buildFetchRequest(spec, world);
       const decision = await handleCloudflareOutboundRequest(recording, {
         request,
         sni: spec.sni,
-        readBody: readSource,
       });
 
-      const parsedUrl = new URL(request.url);
-      const forwardedBase = {
-        method: request.method,
-        host: parsedUrl.host,
-        requestTarget: `${parsedUrl.pathname}${parsedUrl.search}`,
-      };
-
       if (decision.action === "passthrough") {
+        const parsedUrl = new URL(decision.request.url);
         const headers: Array<readonly [string, string]> = [];
-        request.headers.forEach((value, name) => headers.push([name, value] as const));
-        fakeUpstream({ ...forwardedBase, headers, body: world.rawBody(spec) });
+        for (const [name, value] of decision.request.headers.entries()) headers.push([name, value] as const);
+        fakeUpstream({
+          method: decision.request.method,
+          host: parsedUrl.host,
+          requestTarget: `${parsedUrl.pathname}${parsedUrl.search}`,
+          headers,
+          body: world.rawBody(spec),
+        });
         return summarize({ outcome: "passthrough" });
       }
 
       if (decision.action === "inject") {
+        if (decision.request.redirect !== "error") {
+          throw new Error(`cloudflare harness: INJECT request redirect must be "error" (got ${decision.request.redirect})`);
+        }
+        const parsedUrl = new URL(decision.request.url);
+        const headers: Array<readonly [string, string]> = [];
+        for (const [name, value] of decision.request.headers.entries()) headers.push([name, value] as const);
+        const bodyBytes = new Uint8Array(await decision.request.arrayBuffer());
         const forwarded = {
-          ...forwardedBase,
-          headers: decision.forwardedHeaders,
-          body: decision.forwardedBody,
+          method: decision.request.method,
+          host: parsedUrl.host,
+          requestTarget: `${parsedUrl.pathname}${parsedUrl.search}`,
+          headers,
+          body: bodyBytes,
         };
         fakeUpstream(fakeSecrets(forwarded, { continued: true }));
         return {
@@ -107,22 +175,12 @@ function cloudflareCarrier(world: World): Carrier {
         };
       }
 
-      // Reject: surface the verdict reason/subreason if decide() produced one, else internal refusal.
+      const reply = await decodeRejectResponse(decision.response);
       const lastVerdict = recorded.verdict;
       if (lastVerdict && (lastVerdict.outcome === "deny" || lastVerdict.outcome === "pending")) {
-        return {
-          ...summarize(lastVerdict),
-          reply: decision.reply,
-        };
+        return { ...summarize(lastVerdict), reply };
       }
-      return {
-        outcome: "deny",
-        reason: "internal",
-        subreason: null,
-        class: null,
-        approvalId: null,
-        reply: decision.reply,
-      };
+      return { outcome: "deny", reason: "internal", subreason: null, class: null, approvalId: null, reply };
     },
   };
 }

@@ -32,7 +32,7 @@ async function readBoundedStream(stream: ReadableStream<Uint8Array> | null, capB
     for (;;) {
       const { value, done } = await reader.read();
       if (done) break;
-      if (total + value.byteLength > limit) {
+      if (total + value.byteLength >= limit) {
         const take = limit - total;
         if (take > 0) chunks.push(value.subarray(0, take));
         total = limit;
@@ -58,10 +58,10 @@ async function readBoundedStream(stream: ReadableStream<Uint8Array> | null, capB
 function headerEntriesWithHost(headers: Headers, host: string): ReadonlyArray<readonly [string, string]> {
   const pairs: Array<readonly [string, string]> = [];
   let hasHost = false;
-  headers.forEach((value, name) => {
+  for (const [name, value] of headers.entries()) {
     if (name.toLowerCase() === "host") hasHost = true;
     pairs.push(Object.freeze([name, value] as const));
-  });
+  }
   // WHATWG Fetch omits `Host` from `request.headers`; synthesize when absent and host is non-empty (G8).
   if (!hasHost && host !== "") pairs.push(Object.freeze(["Host", host] as const));
   return Object.freeze(pairs);
@@ -82,7 +82,7 @@ export function fromCloudflareOutboundRequest(input: CloudflareOutboundInput): I
     headers: headerEntriesWithHost(input.request.headers, host),
     body(): Promise<InterceptedBody> {
       if (memo === null) {
-        memo = input.readBody ? input.readBody() : readBoundedStream(input.request.body, VEND_BODY_CAP_BYTES);
+        memo = readBoundedStream(input.request.body, VEND_BODY_CAP_BYTES);
       }
       return memo;
     },

@@ -1,15 +1,18 @@
 // Cloudflare Containers Inventory v2 orphan verifier for #9859 Arm D.
 // Lifted and adapted from soleur-ai/cloudflare-soleur/src/preview-inventory.js:
-// - Paginates /containers/applications and /instances-v2 with cycle detection.
+// - Paginates /containers/applications and /instances-v2 with cycle detection and page cap.
 // - Fail-closed: unknown/missing instance states count as active (never assume stopped).
-// - Scoped strictly to the trial worker prefix (never deletes or touches other apps).
+// - Scoped strictly to the trial worker prefix (exact match or hyphen-delimited suffix).
 
+import { realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 const ACCOUNT_RE = /^[a-f0-9]{32}$/;
 const APP_ID_RE = /^(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/;
 const INSTANCE_ID_RE = /^[a-f0-9]{64}$/;
 const INACTIVE_STATES = new Set(["stopped", "failed", "inactive"]);
+const TRANSIENT_STOP_STATES = new Set(["stopping"]);
+const MAX_PAGES = 100;
 
 async function listPaginated(accountId, token, path, fetchImpl = fetch) {
   if (!ACCOUNT_RE.test(accountId) || !token) {
@@ -19,13 +22,16 @@ async function listPaginated(accountId, token, path, fetchImpl = fetch) {
   const rows = [];
   const seenPages = new Set();
 
-  for (;;) {
+  for (let page = 0; page < MAX_PAGES; page++) {
     const response = await fetchImpl(url.href, {
       headers: { Authorization: `Bearer ${token}` },
       redirect: "manual",
       signal: AbortSignal.timeout(10_000),
     });
-    if (!response.ok) throw new Error("inventory_read");
+    if (!response.ok) {
+      await response.body?.cancel?.().catch(() => {});
+      throw new Error("inventory_read");
+    }
     const body = await response.json();
     if (
       body?.success !== true ||
@@ -45,6 +51,11 @@ async function listPaginated(accountId, token, path, fetchImpl = fetch) {
     seenPages.add(next);
     url.searchParams.set("page_token", next);
   }
+  throw new Error("inventory_pagination");
+}
+
+function matchesPrefix(name, prefix) {
+  return name === prefix || name.startsWith(`${prefix}-`);
 }
 
 export async function listTrialApplications({ accountId, token, prefix = "soleur-cf-sandbox-trial" }, fetchImpl = fetch) {
@@ -53,7 +64,7 @@ export async function listTrialApplications({ accountId, token, prefix = "soleur
   }
   const apps = await listPaginated(accountId, token, "", fetchImpl);
   return apps
-    .filter((app) => typeof app?.name === "string" && app.name.startsWith(prefix))
+    .filter((app) => typeof app?.name === "string" && matchesPrefix(app.name, prefix))
     .map((app) => {
       if (!APP_ID_RE.test(app.id)) throw new Error("inventory_application");
       return { id: app.id, name: app.name };
@@ -77,27 +88,50 @@ export async function listActiveTrialInstances({ accountId, token, prefix = "sol
   return { applications: apps, active };
 }
 
-export async function verifyTrialClean(opts, fetchImpl = fetch) {
-  const result = await listActiveTrialInstances(opts, fetchImpl);
-  if (result.active.length > 0) {
-    const err = new Error(`cleanup_incomplete: ${result.active.length} active trial instance(s) remaining`);
-    err.active = result.active;
-    throw err;
+export async function verifyTrialClean(
+  { accountId, token, prefix = "soleur-cf-sandbox-trial", waitSeconds = 0, pollIntervalMs = 5_000 } = {},
+  fetchImpl = fetch,
+  sleepImpl = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+) {
+  const deadline = Date.now() + Math.max(0, Number(waitSeconds) || 0) * 1000;
+  for (;;) {
+    const result = await listActiveTrialInstances({ accountId, token, prefix }, fetchImpl);
+    if (result.active.length === 0) {
+      return { clean: true, applicationsChecked: result.applications.length, activeCount: 0 };
+    }
+    const onlyStopping = result.active.every((inst) => TRANSIENT_STOP_STATES.has(inst.state));
+    if (!onlyStopping || Date.now() >= deadline) {
+      const err = new Error(`cleanup_incomplete: ${result.active.length} active trial instance(s) remaining`);
+      err.active = result.active;
+      throw err;
+    }
+    await sleepImpl(Math.min(pollIntervalMs, Math.max(1, deadline - Date.now())));
   }
-  return { clean: true, applicationsChecked: result.applications.length, activeCount: 0 };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+function isDirectCliExecution() {
+  if (!process.argv[1]) return false;
+  try {
+    return import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;
+  } catch {
+    return import.meta.url === pathToFileURL(process.argv[1]).href;
+  }
+}
+
+if (isDirectCliExecution()) {
   const args = process.argv.slice(2);
   const flag = (name) => {
     const idx = args.indexOf(name);
     return idx >= 0 ? args[idx + 1] : undefined;
   };
-  if (args.includes("--verify-clean")) {
-    const accountId = flag("--account") ?? process.env.CLOUDFLARE_ACCOUNT_ID ?? "";
-    const prefix = flag("--prefix") ?? "soleur-cf-sandbox-trial";
-    const token = process.env.CLOUDFLARE_API_TOKEN ?? "";
-    const summary = await verifyTrialClean({ accountId, token, prefix });
-    console.log(JSON.stringify({ event: "cf_trial.inventory_clean", ...summary }));
+  if (!args.includes("--verify-clean")) {
+    console.error("usage: node inventory.mjs --verify-clean [--account <id>] [--prefix <name>] [--wait-seconds <n>]");
+    process.exit(2);
   }
+  const accountId = flag("--account") ?? process.env.CLOUDFLARE_ACCOUNT_ID ?? "";
+  const prefix = flag("--prefix") ?? "soleur-cf-sandbox-trial";
+  const waitSeconds = Number(flag("--wait-seconds") ?? "0");
+  const token = process.env.CLOUDFLARE_API_TOKEN ?? "";
+  const summary = await verifyTrialClean({ accountId, token, prefix, waitSeconds });
+  console.log(JSON.stringify({ event: "cf_trial.inventory_clean", ...summary }));
 }

@@ -104,8 +104,8 @@ After the Workers/Containers-scoped token exists in Doppler and live deploy auth
 
 ## Operator Holds
 
-- Hold: Operator-reserved: Mint a Cloudflare API token scoped strictly to Workers Scripts, Containers Write, and Containers Read on the Soleur account (`66d4f93f7397f196544e9fe84c3557c2`) and store it in Doppler (PR 2 prerequisite; not needed for PR 1).
-- Hold: Operator-authorizes: Live deploy of `apps/web-platform/infra/cf-sandbox-trial/` starting the 14-day / USD 50 synthetic trial clock (PR 2 only).
+- Hold: Operator-reserved: Configure three scoped environment secrets on `web-platform-infra-apply` before live dispatch (PR 2 prerequisite; not needed for PR 1): `CF_SANDBOX_TRIAL_TOKEN` (Cloudflare API token scoped strictly to Workers Scripts, Containers Write, and Containers Read on account `66d4f93f7397f196544e9fe84c3557c2`; zero DNS/Zones/R2/Pages permissions) plus `SOLEUR_R2_STATE_ACCESS_KEY_ID` and `SOLEUR_R2_STATE_SECRET_ACCESS_KEY` for the disjoint R2 state key `web-platform/cf-sandbox-trial/terraform.tfstate`.
+- Hold: Operator-authorizes: Live deploy (`dry_run: false`, `confirm: RUN-CF-SANDBOX-TRIAL`) of `apps/web-platform/infra/cf-sandbox-trial/` starting the 14-day / USD 50 synthetic trial clock (PR 2 only).
 
 ## Acceptance Criteria
 
