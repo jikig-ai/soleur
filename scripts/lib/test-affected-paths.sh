@@ -6409,6 +6409,10 @@ AFFECTED_TESTS_SCRIPTS_WEB1_MGMT_FAILOVER_GATE_PATHS=(
   "scripts/lib/tunnel-config-read.sh"
   "scripts/tunnel-connector-census.sh"
   "apps/web-platform/infra/tunnel-connector-holders.lock"
+  "apps/web-platform/infra/bastion.tf"
+  "apps/web-platform/infra/variables.tf"
+  "apps/web-platform/infra/zot-registry.tf"
+  "apps/web-platform/infra/tunnel.tf"
   "tests/scripts/test-web1-mgmt-failover-gate.sh"
   "scripts/lib/test-affected-paths.sh"
 )

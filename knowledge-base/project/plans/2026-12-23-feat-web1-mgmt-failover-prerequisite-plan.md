@@ -132,7 +132,7 @@ Single zero-dependency Python 3 module + CLI (`python3 -I scripts/lib/command-ma
   - `digest <manifest-file>` — strict pre-parse + `soleur.command_manifest.v1` schema validation + RFC 8785 canonicalization + prints 64-hex lowercase `command_manifest_sha256`.
   - `validate-manifest <manifest-file>` — strict pre-parse + `soleur.command_manifest.v1` schema check.
   - `validate-attestation <attestation-file>` — strict pre-parse + `soleur.identity_attestation.v1` read-only schema check.
-  - `grade <manifest-file> [--expected-sha256 <hex>] [--phase <PHASE>] [--graded-plan-sha256 <hex>] [--applied-plan-sha256 <hex>] [--now <iso-utc>]` — full pre-parse + schema + digest equality + per-command semantic allowlist + freshness + plan-byte equality check (`SHA256(graded) == SHA256(applied)`).
+  - `grade <manifest-file> [--expected-sha256 <hex>] [--phase <PHASE>] [--expected-kind <kind>] [--commit-sha <hex40>] [--workflow-sha256 <hex64>] [--eligibility-file <json>] [--graded-plan-sha256 <hex>] [--applied-plan-sha256 <hex>] [--now <iso-utc>]` — full pre-parse + schema + digest equality + per-command semantic allowlist + freshness + optional commit/workflow/eligibility pins + plan-byte equality check (`SHA256(graded) == SHA256(applied)`).
 - **Strict pre-parse validator (runs on raw bytes before schema validation):**
   - Reject UTF-8 BOM (`b"\xef\xbb\xbf"`) and any invalid UTF-8 byte sequence (`decode("utf-8", errors="strict")`).
   - Raw JSON string-escape scanner rejecting lone UTF-16 surrogates (`\uD800`–`\uDBFF` not immediately paired with `\uDC00`–`\uDFFF`, or bare `\uDC00`–`\uDFFF`) AND raw surrogate codepoints.
@@ -157,7 +157,7 @@ Single zero-dependency Python 3 module + CLI (`python3 -I scripts/lib/command-ma
     - For `MGMT_SSH`: `workflow == ".github/workflows/web1-mgmt-failover.yml"`, `targets == ["cloudflare_zero_trust_tunnel_cloudflared_config.web"]`, `inputs.route == "ssh"`, `inputs.target_service == "ssh://10.0.1.70:22"`.
     - For `MGMT_DEPLOY`: `workflow == ".github/workflows/web1-mgmt-failover.yml"`, `targets == ["cloudflare_zero_trust_tunnel_cloudflared_config.web"]`, `inputs.route == "deploy"`, `inputs.target_service == "https://10.0.1.11:9443"`, `inputs.ca_pool == "/etc/soleur/webhook-tls-ca.pem"`, `inputs.no_tls_verify == false`. Explicitly rejects `10.0.1.20` (`git-data`) and `10.0.1.10` (`web-1`).
     - For `MGMT_FALLBACK`: `workflow == ".github/workflows/web1-mgmt-failover.yml"`, `targets == ["cloudflare_record.app"]`, `inputs.route == "fallback"`, `inputs.proxied == true`, `inputs.record_type == "A"`, `inputs.target_host == "web-2"`, non-empty valid IPv4 `inputs.target_ipv4`.
-    - Plan-byte equality: when `--graded-plan-sha256` and `--applied-plan-sha256` are supplied, requires `graded == applied == manifest.command.saved_plan_sha256` (catches post-grade plan substitution).
+    - Plan-byte equality: when `--graded-plan-sha256` and `--applied-plan-sha256` are supplied, requires `command.kind == "terraform_saved_plan_apply"`, `graded == applied`, and (when `manifest.command.saved_plan_sha256` is non-null) `graded == manifest.command.saved_plan_sha256` (catches post-grade plan substitution).
 
 ### 3. Management Failover Gate & Readback Library (`tests/scripts/lib/web1-mgmt-failover-gate.sh`)
 
@@ -175,11 +175,11 @@ Sourced bash library following `tests/scripts/lib/plan-gate-preamble.sh` (using 
      - Transition mode: exactly 1 change = `update` on `cloudflare_zero_trust_tunnel_cloudflared_config.web`; `ssh.*` rule in `.change.after` is `ssh://10.0.1.70:22` (exactly 1 `ssh.*` rule); zero `localhost`/`127.0.0.1` rules anywhere; `deploy.*` and `registry.*` preserved intact with no TLS downgrade (`ca_pool` intact, `no_tls_verify == false`).
      - Already-bastion coordination (`#14397`): 0 changes + `cloudflare_zero_trust_tunnel_cloudflared_config.web` present as `["no-op"]` with `ssh.* == ssh://10.0.1.70:22` (and intact `deploy.`/`registry.` pins) **AND** a provided live tunnel config readback (`live_cfg_json`) confirming `ssh.* == ssh://10.0.1.70:22` → prints `ALREADY_CONVERGED route=MGMT_SSH service=ssh://10.0.1.70:22` and returns `0`. If `live_cfg_json` is omitted, unreadable, or contradicts `ssh://10.0.1.70:22` on the 0-change no-op branch, fail closed (return `1`) per CTO ruling Item 4.
      - Refuses: any delete/replace/create/forget, any other resource address, wrong IP (`10.0.1.10`, `10.0.1.11`, `10.0.1.20`), duplicate `ssh.*` rule, or missing tunnel entry.
-  2. `web1_mgmt_failover_gate_deploy <plan_json> [expected_web2_ip]`
+  2. `web1_mgmt_failover_gate_deploy <plan_json> [expected_web2_ip] [live_cfg_json]`
      - Default `expected_web2_ip="${2:-$WMFG_WEB2_PRIVATE_IP}"`; refuses unless `expected_web2_ip == "10.0.1.11"` (rejects `10.0.1.20` `git-data`, `10.0.1.10` `web-1`, `10.0.1.70` `bastion`).
      - Exactly 1 change = `update` on `cloudflare_zero_trust_tunnel_cloudflared_config.web` (or converged `["no-op"]` already at `https://10.0.1.11:9443` with pinned TLS options).
      - After-state `deploy.*` rule: exactly 1 `deploy.*` rule, `service == "https://10.0.1.11:9443"`, `origin_request[0].ca_pool == "/etc/soleur/webhook-tls-ca.pem"`, `origin_request[0].no_tls_verify === false` (JSON boolean `false`, never `"false"`, `true`, or absent), no `origin_server_name` / `http_host_header` / `bastion_mode` / `proxy_type`, first-match ordering (no wildcard/case/path/catch-all ahead of `deploy.*`), zero `localhost`/`127.0.0.1` rules, `registry.* == tcp://10.0.1.30:5000`.
-  3. `web1_mgmt_failover_gate_fallback <plan_json> <eligibility_json>`
+  3. `web1_mgmt_failover_gate_fallback <plan_json> <eligibility_json> [expected_ipv4] [live_record_json]`
      - Calls `web1_mgmt_verify_web2_eligibility "$eligibility_json"` FIRST (fail-closed): requires every serve-gate chain field strictly JSON boolean `true` (`legal_audit_pass`, `lb_weight_gate_marker_pass`, `relay_bind_probe_pass`, `per_instance_soak_pass`, `git_data_luks_prereq_pass`, `deep_workspace_ready`, `workspace_read_correctness_pass`, `freshness_ok`), `root_disk_fallback === false`, `holder_health_verdict == "PASS"`, non-empty `lease_generation` and `mapper_device == "/dev/mapper/workspaces"`.
      - Grades `plan_json`: only change is `update` on `cloudflare_record.app` (or converged `["no-op"]` already at `web-2` IPv4); extracts `web-1` and `web-2` IPv4s from plan no-op `hcloud_server.web["web-1"]` and `hcloud_server.web["web-2"]` (refuses if missing or equal); asserts `cloudflare_record.app` after-state `name == "app"`, `type == "A"`, `proxied === true`, `content == web2_ipv4` (`!= web1_ipv4`), `zone_id == "951ce525552201ec6c696b24251abed7"` when present; refuses any delete/replace/create or LB/tunnel/server/volume change.
 - **Route-specific partial-failure classifier:**
@@ -198,7 +198,7 @@ Sourced bash library following `tests/scripts/lib/plan-gate-preamble.sh` (using 
 ### 4. Sanctioned Manual-Only Workflow (`.github/workflows/web1-mgmt-failover.yml`)
 
 - **Trigger:** `on: workflow_dispatch:` ONLY (zero `push`, `schedule`, `pull_request`, `pull_request_target`, `workflow_run`).
-- **Concurrency:** `group: terraform-apply-web-platform-host`, `cancel-in-progress: false`.
+- **Concurrency:** Job-level (`preview`: per-run `web1-mgmt-failover-preview-${{ github.run_id }}`, `cancel-in-progress: false`; `actuate`: shared R2 serializer `terraform-apply-web-platform-host`, `cancel-in-progress: false`; no workflow-level concurrency so read-only previews never evict or queue on infra applies).
 - **Top-level:** `permissions: { contents: read }`; `env:` carries ONLY the closed set (`TERRAFORM_VERSION: "1.10.5"`, `TF_VAR_terraform_version: "1.10.5"`, `INFRA_DIR: apps/web-platform/infra`); NO workflow-level `defaults:` (`#13854`).
 - **Inputs:**
   - `phase` (choice: `MGMT_SSH`, `MGMT_DEPLOY`, `MGMT_FALLBACK`)

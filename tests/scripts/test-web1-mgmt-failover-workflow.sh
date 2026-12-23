@@ -21,18 +21,18 @@ assert_fixture_dir() {
 PASS=0
 FAIL=0
 CASES=0
-pass() { PASS=$((PASS + 1)); CASES=$((CASES + 1)); echo "  PASS: $1"; }
-fail() { FAIL=$((FAIL + 1)); CASES=$((CASES + 1)); echo "  FAIL: $1"; }
+pass() { PASS=$((PASS + 1)); echo "  PASS: $1"; }
+fail() { FAIL=$((FAIL + 1)); echo "  FAIL: $1"; }
 
 # Instrument self-test (ADR-193)
-_st_p=$PASS; _st_f=$FAIL; _st_c=$CASES
+_st_p=$PASS; _st_f=$FAIL
 pass "self-test pass" >/dev/null
 fail "self-test fail" >/dev/null
-if [[ $((PASS - _st_p)) -ne 1 || $((FAIL - _st_f)) -ne 1 || $((CASES - _st_c)) -ne 2 ]]; then
+if [[ $((PASS - _st_p)) -ne 1 || $((FAIL - _st_f)) -ne 1 ]]; then
   printf 'test-web1-mgmt-failover-workflow: FAIL (instrument self-test failed)\n' >&2
   exit 1
 fi
-PASS=$_st_p; FAIL=$_st_f; CASES=$_st_c
+PASS=$_st_p; FAIL=$_st_f
 
 TMPD="$(mktemp -d)"
 assert_fixture_dir "$TMPD"
@@ -40,7 +40,7 @@ _wmfw_floor() {
   local rc="${_wmfw_rc:-0}"
   assert_fixture_dir "$TMPD"
   rm -rf -- "$TMPD"
-  MIN_CASES=22
+  MIN_CASES=26
   if [[ "$rc" -eq 0 && $((PASS + FAIL)) -ne "$CASES" ]]; then
     printf 'test-web1-mgmt-failover-workflow: FAIL (counter conservation violated: PASS=%d FAIL=%d CASES=%d)\n' "$PASS" "$FAIL" "$CASES" >&2
     exit 1
@@ -125,6 +125,7 @@ require_code_patterns(
     (
         (r"command-manifest\.py\s+digest\b", "manifest digest computation"),
         (r"command-manifest\.py\s+grade\b", "manifest grade computation"),
+        (r"--expected-kind\s+terraform_saved_plan_apply\b", "apply-kind pin in preview"),
         (r"--commit-sha\s+\"\$GITHUB_SHA\"", "commit_sha pin in preview"),
         (r"--workflow-sha256\s+\"\$wf_sha\"", "workflow_sha256 pin in preview"),
         (r"--eligibility-file\b", "eligibility binding in preview"),
@@ -159,6 +160,7 @@ require_code_patterns(
         (r'"\$CRED_SOURCE"\s*!=\s*"tier_b"', "Tier-B CRED_SOURCE guard"),
         (r'CONFIRM_MANIFEST_SHA256.*PREVIEW_MANIFEST_SHA256', "verbatim confirm_manifest_sha256 == preview binding"),
         (r"command-manifest\.py\s+grade\b", "independent command-manifest.py grade"),
+        (r"--expected-kind\s+terraform_saved_plan_apply\b", "apply-kind pin in verify_approval"),
         (r"--commit-sha\b", "runtime commit_sha pin"),
         (r"--workflow-sha256\b", "runtime workflow_sha256 pin"),
         (r"--eligibility-file\b", "eligibility file binding"),
@@ -170,15 +172,21 @@ require_code_patterns(
 plan_step = step_by_id(actuate, "plan")
 if "DOPPLER_TOKEN" not in (plan_step.get("env") or {}):
     sys.exit("actuate step 'plan' must bind DOPPLER_TOKEN in env:")
+plan_lines = code_lines(plan_step.get("run", ""))
+if any(re.search(r"-target(?:=|\s+)[\"']?\$", ln) for ln in plan_lines):
+    sys.exit("actuate.plan must use literal -target= addresses, never a variable ($target)")
 require_code_patterns(
-    code_lines(plan_step.get("run", "")),
+    plan_lines,
     "actuate.plan",
     (
         (r"^umask\s+077$", "umask 077"),
+        (r"\b_bearer_ok\b", "stdin-bearer _bearer_ok validation in plan"),
         (r"\bweb1_mgmt_verify_connector_census\b", "live strict connector census before planning"),
         (r"\bshred\s+-u\b.*ci_ssh_key", "immediate shred of ephemeral private SSH key"),
         (r"doppler\s+run\s+--preserve-env\b", "doppler run --preserve-env (ADR-241 D6)"),
         (r"\bterraform\s+plan\b.*-var=\"ssh_key_path=", "ephemeral ssh_key_path terraform var"),
+        (r'-target="cloudflare_zero_trust_tunnel_cloudflared_config\.web"', "literal tunnel -target"),
+        (r'-target="cloudflare_record\.app"', "literal fallback -target"),
         (r"\|\s*tf_redact_random_ids\b", "tf_redact_random_ids redactor on plan"),
         (r"\btunnel_config_read\b", "live tunnel readback for convergence"),
         (r"\bweb1_mgmt_failover_gate_ssh\b", "MGMT_SSH saved-plan gate"),
@@ -189,7 +197,7 @@ require_code_patterns(
     ),
 )
 
-# Step-scoped verification on apply: exactly ONE terraform apply step + exact two-line pre-apply pin (F8 + C2)
+# Step-scoped verification on apply: exactly ONE terraform apply step + single terraform apply line + exact two-line pre-apply pin (F8 + C2)
 apply_steps = [s for s in steps if any(re.search(r"\bterraform\s+apply\b", ln) for ln in code_lines(s.get("run", "")))]
 if len(apply_steps) != 1 or apply_steps[0].get("id") != "apply":
     sys.exit(f"actuate must have exactly 1 terraform apply step (id=apply), got {[s.get('id') for s in apply_steps]!r}")
@@ -202,14 +210,20 @@ require_code_patterns(
     "actuate.apply",
     (
         (r"^umask\s+077$", "umask 077"),
+        (r"--expected-kind\s+terraform_saved_plan_apply\b", "apply-kind pin in apply"),
         (r"--graded-plan-sha256\b", "graded plan sha256 binding"),
         (r"--applied-plan-sha256\b", "applied plan sha256 binding"),
         (r"doppler\s+run\s+--preserve-env\b", "doppler run --preserve-env (ADR-241 D6)"),
         (r"\|\s*tf_redact_random_ids\b", "tf_redact_random_ids redactor on apply"),
+        (r"\b_bearer_ok\b", "stdin-bearer _bearer_ok validation in apply"),
         (r"\bweb1_mgmt_verify_tunnel_readback\b", "post-apply live tunnel readback"),
+        (r"\bweb1_mgmt_verify_apex_fallback_readback\b", "post-apply live apex fallback readback"),
     ),
 )
-apply_idx = next(i for i, ln in enumerate(apply_lines) if re.search(r"\bterraform\s+apply\b", ln))
+apply_idxs = [i for i, ln in enumerate(apply_lines) if re.search(r"\bterraform\s+apply\b", ln)]
+if len(apply_idxs) != 1:
+    sys.exit(f"actuate.apply must contain exactly 1 terraform apply line, got {len(apply_idxs)}")
+apply_idx = apply_idxs[0]
 cmd_idx = apply_idx
 while cmd_idx > 0 and apply_lines[cmd_idx - 1].endswith("\\"):
     cmd_idx -= 1
@@ -243,6 +257,7 @@ PY
 echo "=== 1. Live workflow structural contract ==="
 rc=0
 out=$(python3 -I "$TMPD/check_wf.py" "$WF" 2>&1) || rc=$?
+CASES=$((CASES + 1))
 if [[ "$rc" -eq 0 && "$out" == "OK" ]]; then
   pass "WF-1a: web1-mgmt-failover.yml passes all AP-024, trigger, concurrency, step-scoped, and pre-apply invariants"
 else
@@ -251,6 +266,7 @@ fi
 
 run_wf_mutant() {
   local label="$1" mut_file="$2" want_err="$3"
+  CASES=$((CASES + 1))
   if [[ ! -f "$WF" ]]; then
     fail "$label: workflow file missing"
     return
@@ -387,6 +403,22 @@ yaml.safe_dump(d, open(sys.argv[2], "w"), sort_keys=False)
   sed 's/web1_mgmt_failover_gate_fallback/true/' "$WF" > "$TMPD/m_no_fb_gate.yml"
   run_wf_mutant "WF-M20: dropping MGMT_FALLBACK gate call rejected" "$TMPD/m_no_fb_gate.yml" "MGMT_FALLBACK saved-plan gate"
 
+  # M21: dropping --expected-kind terraform_saved_plan_apply pin rejected
+  sed 's/--expected-kind terraform_saved_plan_apply //g' "$WF" > "$TMPD/m_no_kind.yml"
+  run_wf_mutant "WF-M21: dropping --expected-kind terraform_saved_plan_apply rejected" "$TMPD/m_no_kind.yml" "apply-kind pin"
+
+  # M22: dropping _bearer_ok guard rejected
+  sed 's/_bearer_ok/true/g' "$WF" > "$TMPD/m_no_bearer.yml"
+  run_wf_mutant "WF-M22: dropping _bearer_ok stdin-bearer guard rejected" "$TMPD/m_no_bearer.yml" "_bearer_ok"
+
+  # M23: dropping post-apply MGMT_FALLBACK apex readback rejected
+  sed 's/web1_mgmt_verify_apex_fallback_readback/true/' "$WF" > "$TMPD/m_no_apex_rb.yml"
+  run_wf_mutant "WF-M23: dropping post-apply apex fallback readback rejected" "$TMPD/m_no_apex_rb.yml" "post-apply live apex fallback readback"
+
+  # M24: replacing literal -target with variable -target="$target" rejected
+  sed 's/-target="cloudflare_record\.app"/-target="$target"/' "$WF" > "$TMPD/m_var_target.yml"
+  run_wf_mutant "WF-M24: non-literal -target=\$target variable rejected" "$TMPD/m_var_target.yml" "literal -target="
+
   # Must-PASS non-canonical: adding a benign read-only diagnostic echo step in preview still passes
   python3 -I -c '
 import sys, yaml
@@ -396,6 +428,7 @@ yaml.safe_dump(d, open(sys.argv[2], "w"), sort_keys=False)
 ' "$WF" "$TMPD/m_benign.yml"
   brc=0
   bout=$(python3 -I "$TMPD/check_wf.py" "$TMPD/m_benign.yml" 2>&1) || brc=$?
+  CASES=$((CASES + 1))
   if [[ "$brc" -eq 0 && "$bout" == "OK" ]]; then
     pass "WF-MP1 (must-PASS non-canonical): benign read-only step in preview passes"
   else

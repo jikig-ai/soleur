@@ -22,18 +22,18 @@ assert_fixture_dir() {
 PASS=0
 FAIL=0
 CASES=0
-pass() { PASS=$((PASS + 1)); CASES=$((CASES + 1)); echo "  PASS: $1"; }
-fail() { FAIL=$((FAIL + 1)); CASES=$((CASES + 1)); echo "  FAIL: $1"; }
+pass() { PASS=$((PASS + 1)); echo "  PASS: $1"; }
+fail() { FAIL=$((FAIL + 1)); echo "  FAIL: $1"; }
 
 # Instrument self-test (ADR-193)
-_st_p=$PASS; _st_f=$FAIL; _st_c=$CASES
+_st_p=$PASS; _st_f=$FAIL
 pass "self-test pass" >/dev/null
 fail "self-test fail" >/dev/null
-if [[ $((PASS - _st_p)) -ne 1 || $((FAIL - _st_f)) -ne 1 || $((CASES - _st_c)) -ne 2 ]]; then
+if [[ $((PASS - _st_p)) -ne 1 || $((FAIL - _st_f)) -ne 1 ]]; then
   printf 'test-web1-mgmt-failover-gate: FAIL (instrument self-test failed)\n' >&2
   exit 1
 fi
-PASS=$_st_p; FAIL=$_st_f; CASES=$_st_c
+PASS=$_st_p; FAIL=$_st_f
 
 TMPD="$(mktemp -d)"
 assert_fixture_dir "$TMPD"
@@ -41,7 +41,7 @@ _wmfg_floor() {
   local rc="${_wmfg_rc:-0}"
   assert_fixture_dir "$TMPD"
   rm -rf -- "$TMPD"
-  MIN_CASES=70
+  MIN_CASES=80
   if [[ "$rc" -eq 0 && $((PASS + FAIL)) -ne "$CASES" ]]; then
     printf 'test-web1-mgmt-failover-gate: FAIL (counter conservation violated: PASS=%d FAIL=%d CASES=%d)\n' "$PASS" "$FAIL" "$CASES" >&2
     exit 1
@@ -59,6 +59,7 @@ source "$GATE_LIB"
 assert_ok() {
   local label="$1" want="$2"
   shift 2
+  CASES=$((CASES + 1))
   local rc=0 out=""
   out=$("$@" 2>&1) || rc=$?
   if [[ "$rc" -eq 0 && "$out" == *"$want"* ]]; then
@@ -71,6 +72,7 @@ assert_ok() {
 assert_fail() {
   local label="$1" want="$2"
   shift 2
+  CASES=$((CASES + 1))
   local rc=0 out=""
   out=$("$@" 2>&1) || rc=$?
   if [[ "$rc" -ne 0 && "$out" == *"$want"* ]]; then
@@ -209,6 +211,22 @@ assert_fail "SSH-2e: second config[1] block in tunnel plan rejected" "exactly 1 
 jq '.resource_changes[0].change.after_unknown = {"config": true}' "$TMPD/ssh_update.json" > "$TMPD/ssh_unk.json"
 assert_fail "SSH-2f: after_unknown.config=true in tunnel plan rejected" "after_unknown" web1_mgmt_failover_gate_ssh "$TMPD/ssh_unk.json"
 
+# P1 regression: real Terraform 1.10 shape-mirrored after_unknown.config skeleton with zero true leaves MUST PASS
+jq '.resource_changes[0].change.after_unknown = {"config":[{"ingress_rule":[{"origin_request":[{}]},{},{},{}],"origin_request":[]}]}' "$TMPD/ssh_update.json" > "$TMPD/ssh_tf110_skel.json"
+assert_ok "SSH-1e (must-PASS TF 1.10 real shape): nested empty after_unknown.config skeleton passes" "PASS route=MGMT_SSH" web1_mgmt_failover_gate_ssh "$TMPD/ssh_tf110_skel.json"
+
+jq '.resource_changes[0].change.after_unknown = {"config":[{"ingress_rule":[{"service":true},{},{},{}]}]}' "$TMPD/ssh_update.json" > "$TMPD/ssh_unk_leaf.json"
+assert_fail "SSH-2h: nested after_unknown leaf service=true rejected" "after_unknown" web1_mgmt_failover_gate_ssh "$TMPD/ssh_unk_leaf.json"
+
+jq '.resource_changes[0].change.after_unknown = {"tunnel_id": true}' "$TMPD/ssh_update.json" > "$TMPD/ssh_unk_tid.json"
+assert_fail "SSH-2i: after_unknown.tunnel_id=true rejected" "after_unknown" web1_mgmt_failover_gate_ssh "$TMPD/ssh_unk_tid.json"
+
+jq '.resource_changes[0].change.after_unknown = []' "$TMPD/ssh_update.json" > "$TMPD/ssh_unk_arr.json"
+assert_fail "SSH-2j: non-object after_unknown=[] rejected" "after_unknown" web1_mgmt_failover_gate_ssh "$TMPD/ssh_unk_arr.json"
+
+jq '.resource_changes[0].change.after.config[0].ingress_rule[1].path = "/break"' "$TMPD/ssh_update.json" > "$TMPD/ssh_path.json"
+assert_fail "SSH-2k: path-scoped ssh.soleur.ai rule rejected in MGMT_SSH" "closed 4-rule" web1_mgmt_failover_gate_ssh "$TMPD/ssh_path.json"
+
 jq '.resource_changes[0].change.after.config[0].ingress_rule = [{hostname:"rogue.soleur.ai",service:"http://10.0.1.10:8080"}] + .resource_changes[0].change.after.config[0].ingress_rule' "$TMPD/ssh_update.json" > "$TMPD/ssh_extra_rule.json"
 assert_fail "SSH-2g: 5th rogue ingress rule rejected by closed 4-rule inventory" "closed 4-rule" web1_mgmt_failover_gate_ssh "$TMPD/ssh_extra_rule.json"
 
@@ -286,6 +304,12 @@ assert_fail "FB-2a: workspace_read_correctness_pass=false rejected" "eligibility
 jq '.root_disk_fallback = true' "$TMPD/elig_ok.json" > "$TMPD/elig_root_fb.json"
 assert_fail "FB-2b: root_disk_fallback=true rejected" "eligibility" web1_mgmt_failover_gate_fallback "$TMPD/fb_ok.json" "$TMPD/elig_root_fb.json"
 
+jq '. + {"collected_at":"2026-12-23T14:00:00Z\n","valid_until":"2026-12-23T16:00:00Z"}' "$TMPD/elig_ok.json" > "$TMPD/elig_nl_ts.json"
+assert_fail "FB-2j: trailing-newline timestamp in eligibility rejected" "timestamp_freshness" web1_mgmt_verify_web2_eligibility "$TMPD/elig_nl_ts.json" "2026-12-23T15:00:00Z"
+
+jq '. + {"collected_at":"2026-12-23T14:00:00Z","valid_until":"9999-99-99T99:99:99Z"}' "$TMPD/elig_ok.json" > "$TMPD/elig_bad_cal.json"
+assert_fail "FB-2k: impossible calendar timestamp 9999-99-99 in eligibility rejected" "timestamp_freshness" web1_mgmt_verify_web2_eligibility "$TMPD/elig_bad_cal.json" "2026-12-23T15:00:00Z"
+
 make_fallback_plan "$TMPD/fb_unproxied.json" '["update"]' "$WEB2_IP" false "$WEB1_IP" "$WEB2_IP"
 assert_fail "FB-2c: proxied=false rejected" "proxied" web1_mgmt_failover_gate_fallback "$TMPD/fb_unproxied.json" "$TMPD/elig_ok.json"
 
@@ -361,6 +385,18 @@ jq '.result.config.originRequest = "not-an-object"' "$TMPD/live_all_ok.json" > "
 assert_fail "RB-1c: non-object config.originRequest fails closed in tunnel readback" "config originRequest read failed" \
   web1_mgmt_verify_tunnel_readback "$TMPD/live_bad_or.json" "ssh://10.0.1.70:22" "https://10.0.1.11:9443"
 
+jq '.result.config.ingress[1].path = "/break"' "$TMPD/live_all_ok.json" > "$TMPD/live_ssh_path.json"
+assert_fail "RB-1d: path-scoped live ssh.soleur.ai rejected in tunnel readback" "closed 4-rule" \
+  web1_mgmt_verify_tunnel_readback "$TMPD/live_ssh_path.json" "ssh://10.0.1.70:22" "https://10.0.1.11:9443"
+
+jq '.result.config.ingress = [{hostname:"*.soleur.ai",service:"ssh://10.0.1.10:22"}] + .result.config.ingress' "$TMPD/live_all_ok.json" > "$TMPD/live_shadow.json"
+assert_fail "RB-1e: extra/shadowing live ingress rule rejected in tunnel readback" "closed 4-rule" \
+  web1_mgmt_verify_tunnel_readback "$TMPD/live_shadow.json" "ssh://10.0.1.70:22" "https://10.0.1.11:9443"
+
+jq '.result.config.ingress = [.result.config.ingress[0], {hostname:"SSH.soleur.ai",service:"ssh://10.0.1.10:22"}, .result.config.ingress[2], .result.config.ingress[3]]' "$TMPD/live_all_ok.json" > "$TMPD/live_case_ssh.json"
+assert_fail "RB-1f: case-variant SSH.soleur.ai rejected in tunnel readback" "closed 4-rule" \
+  web1_mgmt_verify_tunnel_readback "$TMPD/live_case_ssh.json" "ssh://10.0.1.70:22" "https://10.0.1.11:9443"
+
 CONN_OK=$(jq -nc --arg a "$UUID_A" --arg b "$UUID_B" '{success:true,result:[{id:"c1",features:["postquantum"],conns:[{id:"x1",colo_name:"hel01",client_version:"2026.10.4",client_id:$a}]},{id:"c2",features:["postquantum"],conns:[{id:"x2",colo_name:"fra01",client_version:"2026.10.4",client_id:$b}]}]}')
 assert_ok "RB-2a: connector census readback passes against committed lockfile" "PASS live=2" \
   web1_mgmt_verify_connector_census 200 "$CONN_OK" "$LOCK_FILE" "${UUID_A},${UUID_B}"
@@ -422,6 +458,7 @@ assert_fail "RB-6b: apex fallback pointing to old web-1 IPv4 rejected" "does not
   web1_mgmt_verify_apex_fallback_readback "$TMPD/apex_w1.json" "$WEB2_IP" "$WEB1_IP" "$TMPD/elig_ok.json"
 
 echo "=== 7. Terraform HCL constant parity check ==="
+CASES=$((CASES + 1))
 if grep -q 'bastion_private_ip *= *"10.0.1.70"' "$REPO_ROOT/apps/web-platform/infra/bastion.tf" \
    && grep -q 'private_ip *= *"10.0.1.11"' "$REPO_ROOT/apps/web-platform/infra/variables.tf" \
    && grep -q 'registry_private_ip *= *"10.0.1.30"' "$REPO_ROOT/apps/web-platform/infra/zot-registry.tf" \
@@ -433,6 +470,7 @@ fi
 
 echo "=== 8. Library-copy mutation controls (cmp-verified) ==="
 sed 's/WMFG_WEB2_PRIVATE_IP="10.0.1.11"/WMFG_WEB2_PRIVATE_IP="10.0.1.20"/' "$GATE_LIB" > "$TMPD/mut_lib_ip.sh"
+CASES=$((CASES + 1))
 if ! cmp -s "$GATE_LIB" "$TMPD/mut_lib_ip.sh"; then
   mut_rc=0
   mut_out=""
@@ -447,6 +485,7 @@ else
 fi
 
 sed 's/implicit_failback=FORBIDDEN/implicit_failback=ALLOWED/' "$GATE_LIB" > "$TMPD/mut_lib_fb.sh"
+CASES=$((CASES + 1))
 if ! cmp -s "$GATE_LIB" "$TMPD/mut_lib_fb.sh"; then
   mut_rc=0
   mut_out=""

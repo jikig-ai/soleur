@@ -367,9 +367,9 @@ def _require_public_or_test_ipv4(val: Any, reason: str, label: str) -> str:
         addr = ipaddress.IPv4Address(val)
     except Exception as exc:
         raise ManifestError(reason, f"{label} is not a valid IPv4") from exc
-    if addr.is_global or any(addr in net for net in RFC5737_TEST_NETS):
+    if (addr.is_global and not addr.is_multicast) or any(addr in net for net in RFC5737_TEST_NETS):
         return val
-    raise ManifestError(reason, f"{label} must be a global public (or RFC 5737 test) IPv4, got {val!r}")
+    raise ManifestError(reason, f"{label} must be a global unicast public (or RFC 5737 test) IPv4, got {val!r}")
 
 
 def _require_nullable_regex(
@@ -772,6 +772,7 @@ def main(argv: list[str]) -> int:
     p_gr.add_argument("file")
     p_gr.add_argument("--expected-sha256", default=None)
     p_gr.add_argument("--phase", default=None)
+    p_gr.add_argument("--expected-kind", default=None)
     p_gr.add_argument("--commit-sha", default=None)
     p_gr.add_argument("--workflow-sha256", default=None)
     p_gr.add_argument("--eligibility-file", default=None)
@@ -814,6 +815,12 @@ def main(argv: list[str]) -> int:
                     "phase_mismatch",
                     f"manifest phase {manifest['phase']!r} != requested {args.phase!r}",
                 )
+            if args.expected_kind is not None:
+                if args.expected_kind not in SANCTIONED_COMMAND_KINDS or manifest["command"]["kind"] != args.expected_kind:
+                    raise ManifestError(
+                        "command_kind_mismatch",
+                        f"manifest command.kind {manifest['command']['kind']!r} != expected {args.expected_kind!r}",
+                    )
             if args.expected_sha256 is not None:
                 if not HEX64_RE.fullmatch(args.expected_sha256) or digest != args.expected_sha256:
                     raise ManifestError(
@@ -867,6 +874,11 @@ def main(argv: list[str]) -> int:
                     )
 
             if args.graded_plan_sha256 is not None or args.applied_plan_sha256 is not None:
+                if manifest["command"]["kind"] != "terraform_saved_plan_apply":
+                    raise ManifestError(
+                        "command_kind_mismatch",
+                        f"plan-hash binding requires command.kind == 'terraform_saved_plan_apply', got {manifest['command']['kind']!r}",
+                    )
                 if not args.graded_plan_sha256 or not args.applied_plan_sha256:
                     raise ManifestError(
                         "plan_hash_mismatch",
@@ -890,6 +902,9 @@ def main(argv: list[str]) -> int:
             )
             return 0
 
+    except RecursionError:
+        print("HOLD reason=nesting_too_deep detail=JSON nesting depth exceeded", file=sys.stderr)
+        return 1
     except ManifestError as exc:
         print(f"HOLD reason={exc.reason} detail={exc.detail}", file=sys.stderr)
         return 1

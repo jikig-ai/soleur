@@ -80,8 +80,9 @@ _wmfg_check_tunnel_plan_common_rules() {
   local unknown_bad cfg_len rule_cnt bad_local reg_ok dep_tls_ok dep_ov_bad cfg_ov_bad catchall_ok
   unknown_bad=$(jq -r '
     [.resource_changes[] | select(.address == "cloudflare_zero_trust_tunnel_cloudflared_config.web")
-     | .change.after_unknown // {}
-     | select((. == true) or ((type == "object") and ((.config // false) != false)))] | length' < "$plan_json" 2>/dev/null || echo "")
+     | (.change.after_unknown // {})
+     | select((type != "object")
+              or ([(.config // {}), (.tunnel_id // false), (.account_id // false) | .. | select(. == true)] | length > 0))] | length' < "$plan_json" 2>/dev/null || echo "")
   cfg_len=$(jq -r '
     [.resource_changes[] | select(.address == "cloudflare_zero_trust_tunnel_cloudflared_config.web")][0]
     | (.change.after.config // []) | length' < "$plan_json" 2>/dev/null || echo "")
@@ -144,6 +145,7 @@ _wmfg_check_tunnel_plan_common_rules() {
          and (($r[3].hostname // "") == "")
          and (($r[3].path // "") == "")
          and ($r[3].service == "http_status:404")
+         and all($r[0:3][]; (.path // "") == "")
          and (([$r[0:3][] | (.hostname // "")] | sort) == ["deploy.soleur.ai", "registry.soleur.ai", "ssh.soleur.ai"])
       then "1" else "0" end' < "$plan_json" 2>/dev/null || echo "")
 
@@ -422,10 +424,13 @@ web1_mgmt_verify_web2_eligibility() {
         (if .mapper_device == "/dev/mapper/workspaces" then empty else "mapper_device" end),
         (if (has("collected_at") or has("valid_until")) then
            if ((.collected_at | type) == "string" and (.valid_until | type) == "string"
-               and (.collected_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))
-               and (.valid_until  | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))
-               and (.collected_at < .valid_until)
-               and ($now < .valid_until))
+               and (.collected_at | test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\\z"))
+               and (.valid_until  | test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\\z"))
+               and (($now | test("\\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\\z")))
+               and ((.collected_at | fromdateiso8601? // null) as $ca
+                    | (.valid_until | fromdateiso8601? // null) as $vu
+                    | ($now | fromdateiso8601? // null) as $nw
+                    | ($ca != null and $vu != null and $nw != null and $ca < $vu and $nw < $vu)))
            then empty else "timestamp_freshness" end
          else empty end)
       ] | join(",")
@@ -462,10 +467,9 @@ web1_mgmt_failover_gate_fallback() {
   app_present=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_record.app")] | length' < "$plan_json" 2>/dev/null || echo "")
   unknown_bad=$(jq -r '
     [.resource_changes[] | select(.address == "cloudflare_record.app")
-     | .change.after_unknown // {}
-     | select((. == true) or ((type == "object") and (
-         (.zone_id // false) != false or (.name // false) != false or (.type // false) != false
-         or (.proxied // false) != false or (.content // false) != false)))] | length' < "$plan_json" 2>/dev/null || echo "")
+     | (.change.after_unknown // {})
+     | select((type != "object")
+              or ([(.zone_id // false), (.name // false), (.type // false), (.proxied // false), (.content // false) | .. | select(. == true)] | length > 0))] | length' < "$plan_json" 2>/dev/null || echo "")
 
   plan_gate_assert_numeric "$gate" \
     "total_changes=${total_changes}" "out_of_scope=${out_of_scope}" \
@@ -626,7 +630,20 @@ web1_mgmt_verify_tunnel_readback() {
     echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — malformed tunnel config response."
     return 1
   fi
-  local ssh_c ssh_s dep_c dep_s reg_c reg_s dep_ca dep_ntv cfg_ntv fm bad_local bad_ov
+  local ssh_c ssh_s dep_c dep_s reg_c reg_s dep_ca dep_ntv cfg_ntv fm_dep fm_ssh fm_reg inv_ok bad_local bad_ov
+  inv_ok=$(jq -r '
+    (.result.config.ingress // []) as $r
+    | if ($r | length) == 4
+         and (($r[3].hostname // "") == "")
+         and (($r[3].path // "") == "")
+         and ($r[3].service == "http_status:404")
+         and all($r[0:3][]; (.path // "") == "")
+         and (([$r[0:3][] | (.hostname // "")] | sort) == ["deploy.soleur.ai", "registry.soleur.ai", "ssh.soleur.ai"])
+      then "1" else "0" end' < "$cfg_json" 2>/dev/null || echo "0")
+  if [[ "$inv_ok" != "1" ]]; then
+    echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — live tunnel ingress inventory must be exact closed 4-rule set {deploy,ssh,registry,http_status:404} with empty paths."
+    return 1
+  fi
   ssh_c=$(tunnel_config_route_count "$cfg_json" "ssh") || { echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — ssh count read failed."; return 1; }
   ssh_s=$(tunnel_config_route_services "$cfg_json" "ssh") || { echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — ssh service read failed."; return 1; }
   dep_c=$(tunnel_config_route_count "$cfg_json" "deploy") || { echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — deploy count read failed."; return 1; }
@@ -636,7 +653,9 @@ web1_mgmt_verify_tunnel_readback() {
   dep_ca=$(tunnel_config_route_origin_request "$cfg_json" "deploy" "caPool") || { echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — deploy caPool read failed."; return 1; }
   dep_ntv=$(tunnel_config_route_origin_request "$cfg_json" "deploy" "noTLSVerify") || { echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — deploy noTLSVerify read failed."; return 1; }
   cfg_ntv=$(tunnel_config_origin_request "$cfg_json" "noTLSVerify") || { echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — config originRequest read failed."; return 1; }
-  fm=$(tunnel_config_first_match "$cfg_json" "deploy.soleur.ai") || { echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — first-match read failed."; return 1; }
+  fm_dep=$(tunnel_config_first_match "$cfg_json" "deploy.soleur.ai") || { echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — deploy first-match read failed."; return 1; }
+  fm_ssh=$(tunnel_config_first_match "$cfg_json" "ssh.soleur.ai") || { echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — ssh first-match read failed."; return 1; }
+  fm_reg=$(tunnel_config_first_match "$cfg_json" "registry.soleur.ai") || { echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — registry first-match read failed."; return 1; }
   bad_local=$(jq -r '[.result.config.ingress[]? | select((.service // "") | test("(localhost|127\\.|0\\.0\\.0\\.0|::1|::ffff:127\\.)"; "i"))] | length' < "$cfg_json" 2>/dev/null || echo "1")
   bad_ov=0
   local ov_k ov_v
@@ -667,8 +686,16 @@ web1_mgmt_verify_tunnel_readback() {
     echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — deploy. TLS originRequest pin failed (caPool=${dep_ca} noTLSVerify=${dep_ntv} cfgNoTLSVerify=${cfg_ntv} bad_ov=${bad_ov})."
     return 1
   fi
-  if ! jq -e '.hostname == "deploy.soleur.ai" and (.path // "") == ""' <<<"${fm#* }" >/dev/null 2>&1; then
-    echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — deploy.soleur.ai is not first-match or has non-empty path (${fm})."
+  if ! jq -e --arg svc "$want_deploy" '.hostname == "deploy.soleur.ai" and (.path // "") == "" and .service == $svc' <<<"${fm_dep#* }" >/dev/null 2>&1; then
+    echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — deploy.soleur.ai first-match mismatch (${fm_dep})."
+    return 1
+  fi
+  if ! jq -e --arg svc "$want_ssh" '.hostname == "ssh.soleur.ai" and (.path // "") == "" and .service == $svc' <<<"${fm_ssh#* }" >/dev/null 2>&1; then
+    echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — ssh.soleur.ai first-match mismatch (${fm_ssh})."
+    return 1
+  fi
+  if ! jq -e --arg svc "$want_reg" '.hostname == "registry.soleur.ai" and (.path // "") == "" and .service == $svc' <<<"${fm_reg#* }" >/dev/null 2>&1; then
+    echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — registry.soleur.ai first-match mismatch (${fm_reg})."
     return 1
   fi
   echo "PASS tunnel_readback ssh=${ssh_s} deploy=${dep_s} registry=${reg_s}"

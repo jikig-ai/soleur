@@ -23,18 +23,18 @@ assert_fixture_dir() {
 PASS=0
 FAIL=0
 CASES=0
-pass() { PASS=$((PASS + 1)); CASES=$((CASES + 1)); echo "  PASS: $1"; }
-fail() { FAIL=$((FAIL + 1)); CASES=$((CASES + 1)); echo "  FAIL: $1"; }
+pass() { PASS=$((PASS + 1)); echo "  PASS: $1"; }
+fail() { FAIL=$((FAIL + 1)); echo "  FAIL: $1"; }
 
 # Instrument self-test (ADR-193)
-_st_p=$PASS; _st_f=$FAIL; _st_c=$CASES
+_st_p=$PASS; _st_f=$FAIL
 pass "self-test pass" >/dev/null
 fail "self-test fail" >/dev/null
-if [[ $((PASS - _st_p)) -ne 1 || $((FAIL - _st_f)) -ne 1 || $((CASES - _st_c)) -ne 2 ]]; then
+if [[ $((PASS - _st_p)) -ne 1 || $((FAIL - _st_f)) -ne 1 ]]; then
   printf 'test-command-manifest: FAIL (instrument self-test failed)\n' >&2
   exit 1
 fi
-PASS=$_st_p; FAIL=$_st_f; CASES=$_st_c
+PASS=$_st_p; FAIL=$_st_f
 
 TMPD="$(mktemp -d)"
 assert_fixture_dir "$TMPD"
@@ -42,7 +42,7 @@ _cm_floor() {
   local rc="${_cm_rc:-0}"
   assert_fixture_dir "$TMPD"
   rm -rf -- "$TMPD"
-  MIN_CASES=77
+  MIN_CASES=81
   if [[ "$rc" -eq 0 && $((PASS + FAIL)) -ne "$CASES" ]]; then
     printf 'test-command-manifest: FAIL (counter conservation violated: PASS=%d FAIL=%d CASES=%d)\n' "$PASS" "$FAIL" "$CASES" >&2
     exit 1
@@ -68,6 +68,7 @@ fi
 echo "=== 1. RFC 8785 (JCS) valid vectors + cross-implementation $JS_RT parity ==="
 
 valid_count=$(jq '.jcs_valid_vectors | length' "$VECTORS")
+CASES=$((CASES + 1))
 if [[ "$valid_count" -ge 8 ]]; then
   pass "VEC-0: vector fixture carries $valid_count valid vectors (>= 8)"
 else
@@ -98,6 +99,7 @@ for ((i = 0; i < valid_count; i++)); do
   js_rc=0
   "$JS_RT" "$TMPD/jcs_oracle.mjs" "$TMPD/in_${i}.json" > "$TMPD/js_${i}.bin" 2>"$TMPD/js_${i}.err" || js_rc=$?
 
+  CASES=$((CASES + 1))
   if [[ "$py_rc" -eq 0 && "$js_rc" -eq 0 ]] && cmp -s "$TMPD/py_${i}.bin" "$TMPD/exp_${i}.bin" && cmp -s "$TMPD/py_${i}.bin" "$TMPD/js_${i}.bin"; then
     pass "JCS-VALID[$vid]: Python == $JS_RT oracle == expected bytes"
   else
@@ -116,6 +118,7 @@ for ((i = 0; i < inv_count; i++)); do
 
   rc=0
   out=$(python3 -I "$CM_PY" canonicalize "$TMPD/inv_${i}.bin" 2>&1) || rc=$?
+  CASES=$((CASES + 1))
   if [[ "$rc" -ne 0 && "$out" == *"$want"* ]]; then
     pass "JCS-INV[$iid]: rejected with '$want'"
   else
@@ -183,6 +186,7 @@ d1=$(python3 -I "$CM_PY" digest "$TMPD/manifest_deploy.json")
 jq '{prior_attestation_sha256, prior_run_id, parent_run_id, evidence_bundle, identity, command, command_index, phase, schema_version}' \
   "$TMPD/manifest_deploy.json" > "$TMPD/manifest_deploy_reordered.json"
 d2=$(python3 -I "$CM_PY" digest "$TMPD/manifest_deploy_reordered.json")
+CASES=$((CASES + 1))
 if [[ "$d1" =~ ^[0-9a-f]{64}$ && "$d1" == "$d2" ]]; then
   pass "CM-1a: MGMT_DEPLOY digest is 64-hex and invariant under key-order permutation"
 else
@@ -195,6 +199,7 @@ out=$(python3 -I "$CM_PY" grade "$TMPD/manifest_deploy.json" \
   --expected-sha256 "$d1" --phase MGMT_DEPLOY \
   --graded-plan-sha256 "$PLAN_SHA" --applied-plan-sha256 "$PLAN_SHA" \
   --now "$NOW_FRESH" 2>&1) || rc=$?
+CASES=$((CASES + 1))
 if [[ "$rc" -eq 0 && "$out" == *"PASS"* ]]; then
   pass "CM-1b: MGMT_DEPLOY full grade passes on canonical 10.0.1.11:9443"
 else
@@ -207,6 +212,7 @@ jq '.phase = "MGMT_SSH" | .command_index = 1 | .command.inputs = {"route":"ssh",
 d_ssh=$(python3 -I "$CM_PY" digest "$TMPD/manifest_ssh.json")
 rc=0
 out=$(python3 -I "$CM_PY" grade "$TMPD/manifest_ssh.json" --expected-sha256 "$d_ssh" --phase MGMT_SSH --now "$NOW_FRESH" 2>&1) || rc=$?
+CASES=$((CASES + 1))
 if [[ "$rc" -eq 0 ]]; then pass "CM-1c: MGMT_SSH full grade passes on ssh://10.0.1.70:22"; else fail "CM-1c: rc=$rc out='$out'"; fi
 
 jq '.phase = "MGMT_FALLBACK" | .command_index = 3 | .command.targets = ["cloudflare_record.app"] | .command.inputs = {"route":"fallback","proxied":true,"record_type":"A","target_host":"web-2","target_ipv4":"198.51.100.22"}' \
@@ -214,6 +220,7 @@ jq '.phase = "MGMT_FALLBACK" | .command_index = 3 | .command.targets = ["cloudfl
 d_fb=$(python3 -I "$CM_PY" digest "$TMPD/manifest_fallback.json")
 rc=0
 out=$(python3 -I "$CM_PY" grade "$TMPD/manifest_fallback.json" --expected-sha256 "$d_fb" --phase MGMT_FALLBACK --now "$NOW_FRESH" 2>&1) || rc=$?
+CASES=$((CASES + 1))
 if [[ "$rc" -eq 0 ]]; then pass "CM-1d (must-PASS non-canonical): MGMT_FALLBACK passes with RFC 5737 test IPv4"; else fail "CM-1d: rc=$rc out='$out'"; fi
 
 # Pre-create null semantics (phase R)
@@ -221,11 +228,13 @@ jq '.phase = "R" | .command_index = 10 | .command.workflow = ".github/workflows/
   "$TMPD/manifest_deploy.json" > "$TMPD/manifest_r_pre.json"
 rc=0
 out=$(python3 -I "$CM_PY" validate-manifest "$TMPD/manifest_r_pre.json" 2>&1) || rc=$?
+CASES=$((CASES + 1))
 if [[ "$rc" -eq 0 ]]; then pass "CM-2a: pre_create manifest with new_server_id=null and computed_server_ref passes"; else fail "CM-2a: rc=$rc out='$out'"; fi
 
 assert_cm_reject() {
   local label="$1" want="$2"
   shift 2
+  CASES=$((CASES + 1))
   local rc=0 out=""
   out=$(python3 -I "$CM_PY" "$@" 2>&1) || rc=$?
   if [[ "$rc" -ne 0 && "$out" == *"$want"* ]]; then
@@ -312,6 +321,7 @@ rc=0
 out=$(python3 -I "$CM_PY" grade "$TMPD/m_fresh_plan.json" --expected-sha256 "$d_fp" --phase MGMT_DEPLOY \
   --commit-sha "$COMMIT_SHA" --workflow-sha256 "$WF_SHA" \
   --graded-plan-sha256 "$PLAN_SHA_ALT" --applied-plan-sha256 "$PLAN_SHA_ALT" --now "$NOW_FRESH" 2>&1) || rc=$?
+CASES=$((CASES + 1))
 if [[ "$rc" -eq 0 ]]; then pass "CM-3l: fresh-plan dispatch (saved_plan_sha256=null) passes when graded==applied and commit/workflow pins match"; else fail "CM-3l: rc=$rc out='$out'"; fi
 
 assert_cm_reject "CM-3m: fresh-plan dispatch rejects graded != applied" "plan_hash_mismatch" \
@@ -403,6 +413,7 @@ d_fbb=$(python3 -I "$CM_PY" digest "$TMPD/m_fb_bound.json")
 rc=0
 out=$(python3 -I "$CM_PY" grade "$TMPD/m_fb_bound.json" --expected-sha256 "$d_fbb" --phase MGMT_FALLBACK \
   --eligibility-file "$TMPD/elig_sample.json" --now "$NOW_FRESH" 2>&1) || rc=$?
+CASES=$((CASES + 1))
 if [[ "$rc" -eq 0 ]]; then pass "CM-4e: --eligibility-file matches evidence_bundle.bundle_sha256"; else fail "CM-4e: rc=$rc out='$out'"; fi
 
 printf '{"holder_health_verdict":"PASS","lease_generation":"gen-tampered"}\n' > "$TMPD/elig_tampered.json"
@@ -416,12 +427,32 @@ jq '.command.kind = "readback_verify" | .command.targets = [] | .command.saved_p
 d_rbo=$(python3 -I "$CM_PY" digest "$TMPD/m_rb_ok.json")
 rc=0
 out=$(python3 -I "$CM_PY" grade "$TMPD/m_rb_ok.json" --expected-sha256 "$d_rbo" --phase MGMT_DEPLOY --now "$NOW_FRESH" 2>&1) || rc=$?
+CASES=$((CASES + 1))
 if [[ "$rc" -eq 0 ]]; then pass "CM-4g: readback_verify kind passes for MGMT_DEPLOY with empty targets and null saved_plan_sha256"; else fail "CM-4g: rc=$rc out='$out'"; fi
 
 jq '.command.inputs = {"route":"ssh"}' "$TMPD/m_rb_ok.json" > "$TMPD/m_rb_wrong_route.json"
 d_rbw=$(python3 -I "$CM_PY" digest "$TMPD/m_rb_wrong_route.json")
 assert_cm_reject "CM-4h: readback_verify with mismatched route rejected" "semantic_allowlist" \
   grade "$TMPD/m_rb_wrong_route.json" --expected-sha256 "$d_rbw" --phase MGMT_DEPLOY --now "$NOW_FRESH"
+
+# P1 regression: readback_verify must NEVER pass apply-kind pin or plan-hash binding
+assert_cm_reject "CM-4i: readback_verify rejected when --expected-kind terraform_saved_plan_apply" "command_kind_mismatch" \
+  grade "$TMPD/m_rb_ok.json" --expected-sha256 "$d_rbo" --phase MGMT_DEPLOY \
+  --expected-kind terraform_saved_plan_apply --now "$NOW_FRESH"
+
+assert_cm_reject "CM-4j: readback_verify rejected when plan hashes are supplied" "command_kind_mismatch" \
+  grade "$TMPD/m_rb_ok.json" --expected-sha256 "$d_rbo" --phase MGMT_DEPLOY \
+  --graded-plan-sha256 "$PLAN_SHA" --applied-plan-sha256 "$PLAN_SHA" --now "$NOW_FRESH"
+
+# Multicast IPv4 rejected + deeply nested JSON handled cleanly (no raw RecursionError traceback)
+jq '.command.inputs.target_ipv4 = "224.0.0.1"' "$TMPD/manifest_fallback.json" > "$TMPD/m_fb_mcast.json"
+d_fbm=$(python3 -I "$CM_PY" digest "$TMPD/m_fb_mcast.json")
+assert_cm_reject "CM-4k: MGMT_FALLBACK multicast IPv4 224.0.0.1 rejected" "semantic_allowlist" \
+  grade "$TMPD/m_fb_mcast.json" --expected-sha256 "$d_fbm" --phase MGMT_FALLBACK --now "$NOW_FRESH"
+
+python3 -I -c 'import sys; open(sys.argv[1], "w").write("[" * 500 + "1" + "]" * 500)' "$TMPD/deep_nest.json"
+assert_cm_reject "CM-4l: deeply nested JSON returns structured HOLD reason=nesting_too_deep" "nesting_too_deep" \
+  canonicalize "$TMPD/deep_nest.json"
 
 echo "=== 4. soleur.identity_attestation.v1 read-only schema ==="
 
@@ -471,6 +502,7 @@ EOF
 
 rc=0
 out=$(python3 -I "$CM_PY" validate-attestation "$TMPD/attestation.json" 2>&1) || rc=$?
+CASES=$((CASES + 1))
 if [[ "$rc" -eq 0 ]]; then pass "ATT-1a: valid read-only soleur.identity_attestation.v1 passes"; else fail "ATT-1a: rc=$rc out='$out'"; fi
 
 jq '.authorizes_mutation = true' "$TMPD/attestation.json" > "$TMPD/att_mut.json"
@@ -485,35 +517,43 @@ jq '.primary_render.volume_id = "400000099"' "$TMPD/attestation.json" > "$TMPD/a
 assert_cm_reject "ATT-1e: primary_render.volume_id != volume_id rejected" "volume_id_mismatch" validate-attestation "$TMPD/att_vol_mm.json"
 
 echo "=== 5. Script-copy mutation controls (cmp-verified) ==="
-# M1: break UTF-16 key sort back to Python code-point sort — must diverge on astral vs BMP vector
+# M1: break UTF-16 key sort back to Python code-point sort — must diverge cleanly (exit 0, non-empty output) on astral vs BMP vector
 sed 's/key=lambda kv: kv\[0\]\.encode("utf-16-be")/key=lambda kv: kv[0]/' "$CM_PY" > "$TMPD/mut_sort.py"
+CASES=$((CASES + 1))
 if cmp -s "$CM_PY" "$TMPD/mut_sort.py"; then
   fail "CM-MUT1: sort mutant did not alter command-manifest.py"
 else
   mut_div=0
+  mut_crashed=0
   for ((i = 0; i < valid_count; i++)); do
-    python3 -I "$TMPD/mut_sort.py" canonicalize "$TMPD/in_${i}.json" > "$TMPD/mpy_${i}.bin" 2>/dev/null || true
+    mrc=0
+    python3 -I "$TMPD/mut_sort.py" canonicalize "$TMPD/in_${i}.json" > "$TMPD/mpy_${i}.bin" 2>"$TMPD/mpy_${i}.err" || mrc=$?
+    if [[ "$mrc" -ne 0 || ! -s "$TMPD/mpy_${i}.bin" ]]; then
+      mut_crashed=1
+      break
+    fi
     if ! cmp -s "$TMPD/mpy_${i}.bin" "$TMPD/exp_${i}.bin"; then
       mut_div=1
       break
     fi
   done
-  if [[ "$mut_div" -eq 1 ]]; then
-    pass "CM-MUT1: cmp-verified mutant breaking UTF-16 sort caught by JCS vectors"
+  if [[ "$mut_crashed" -eq 0 && "$mut_div" -eq 1 ]]; then
+    pass "CM-MUT1: cmp-verified mutant breaking UTF-16 sort caught cleanly by JCS vectors"
   else
-    fail "CM-MUT1: sort mutant was not caught by JCS vectors"
+    fail "CM-MUT1: sort mutant failed oracle (crashed=$mut_crashed div=$mut_div)"
   fi
 fi
 
-# M2: weaken semantic allowlist to accept git-data 10.0.1.20 — canonical 10.0.1.11 manifest must now fail
+# M2: weaken semantic allowlist to accept git-data 10.0.1.20 — canonical 10.0.1.11 manifest must now fail with exact 10.0.1.20 mismatch
 sed 's|CANONICAL_WEB2_DEPLOY_SERVICE = "https://10.0.1.11:9443"|CANONICAL_WEB2_DEPLOY_SERVICE = "https://10.0.1.20:9443"|' "$CM_PY" > "$TMPD/mut_ip.py"
+CASES=$((CASES + 1))
 if cmp -s "$CM_PY" "$TMPD/mut_ip.py"; then
   fail "CM-MUT2: IP mutant did not alter command-manifest.py"
 else
   mut_rc=0
   mut_out=$(python3 -I "$TMPD/mut_ip.py" grade "$TMPD/manifest_deploy.json" --expected-sha256 "$d1" --phase MGMT_DEPLOY --now "$NOW_FRESH" 2>&1) || mut_rc=$?
-  if [[ "$mut_rc" -ne 0 && "$mut_out" == *"semantic_allowlist"* ]]; then
-    pass "CM-MUT2: cmp-verified mutant flipping CANONICAL_WEB2_DEPLOY_SERVICE to 10.0.1.20 caught"
+  if [[ "$mut_rc" -eq 1 && "$mut_out" == *"semantic_allowlist"* && "$mut_out" == *"https://10.0.1.20:9443"* ]]; then
+    pass "CM-MUT2: cmp-verified mutant flipping CANONICAL_WEB2_DEPLOY_SERVICE to 10.0.1.20 caught with exact mismatch"
   else
     fail "CM-MUT2: IP mutant was not caught (rc=$mut_rc out='$mut_out')"
   fi
