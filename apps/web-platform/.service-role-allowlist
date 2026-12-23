@@ -459,3 +459,11 @@ apps/web-platform/server/workspace-tree-orphan-sweep.ts
 # or `ws-handler.ts`.
 apps/web-platform/server/credential-broker/b1-store.ts
 apps/web-platform/server/credential-broker/channel-deps.ts
+
+# 2026-12-22 (#14404 Stage-2 PR C, CTO T44/T47a) — Hosted OpenCode shared production enablement stores
+# (migrations 207-211, dark behind feature flag). Each module calls strictly SECURITY DEFINER RPCs or
+# non-ciphertext column-level SELECT on api_key_versions and fresh workspace_members role checks.
+apps/web-platform/server/opencode-credential-lifecycle.ts
+apps/web-platform/server/opencode-residency-policy.ts
+apps/web-platform/server/customer-authorization.ts
+apps/web-platform/server/opencode-cap-ledger.ts

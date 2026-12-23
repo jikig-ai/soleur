@@ -676,6 +676,8 @@ scripts/measure-plan-sharp-edges-turns	3
 scripts/merge-bypass-audit	2
 scripts/monitor-streak-state	1
 scripts/no-dangling-committed-symlinks	5
+scripts/opencode-telemetry-deadman	8
+scripts/opencode-telemetry-quota-monitor	8
 scripts/orphan-process-reaper	4
 scripts/orphan-process-reaper-mutations	8
 scripts/plugin-delivery-canary	7

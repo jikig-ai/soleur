@@ -21,7 +21,7 @@ import { join } from "path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { buildAgentEnv, type AgentCredential } from "@/server/agent-env";
+import { ALLOWED_SERVICE_ENV_VARS, buildAgentEnv, type AgentCredential } from "@/server/agent-env";
 import { API_KEY_ENV_VAR, AGENT_AUTH_ENV_VARS, deriveOpencodeCredentialEnvVars } from "@/server/agent-auth-env-vars";
 import { OPENCODE_PRODUCTION_ROUTES } from "@/server/opencode-route-config";
 import { buildAgentSandboxConfig } from "@/server/agent-runner-sandbox-config";
@@ -154,6 +154,11 @@ describe("buildAgentSandboxConfig — Anthropic credential deny (W1)", () => {
     for (const v of serviceVars) expect(names.has(v)).toBe(false);
     expect(names.has("GH_TOKEN")).toBe(false);
     expect(names.has("GIT_INSTALLATION_TOKEN")).toBe(false);
+  });
+
+  it("CTO T1 / W02: splits injection allowlist from tool deny census (OPENROUTER_API_KEY excluded from injection, explicitly denied to tools)", () => {
+    expect(ALLOWED_SERVICE_ENV_VARS.has("OPENROUTER_API_KEY")).toBe(false);
+    expect(denied()).toContainEqual({ name: "OPENROUTER_API_KEY", mode: "deny" });
   });
 
   it("keeps the credentials block on the read-only (support persona) and egress configs too", () => {
