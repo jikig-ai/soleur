@@ -111,12 +111,19 @@ count_dirs() { find "$1" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | t
 claimed_count() { grep -oE 'Cleaned [0-9]+ orphan' <<<"$1" | grep -oE '[0-9]+' || echo "none"; }
 
 mk_stuck() { mkdir -p "$1/inner"; : > "$1/inner/f"; chmod 500 "$1/inner"; }
+reset_wt_dir() {
+  chmod -R u+rwX "$LOCAL/.worktrees" 2>/dev/null || true
+  rm -rf "$LOCAL/.worktrees"
+  git -C "$LOCAL" worktree prune >/dev/null 2>&1 || true
+  mkdir -p "$LOCAL/.worktrees"
+  WORKTREE_DIR="$LOCAL/.worktrees"
+}
 
 # ---------------------------------------------------------------------------
 # Case 1 — the happy path still discriminates correctly.
 # ---------------------------------------------------------------------------
 echo "Case 1: discriminates orphan vs registered vs has-.git"
-WORKTREE_DIR="$TMP/wt1"; mkdir -p "$WORKTREE_DIR"
+reset_wt_dir
 mkdir -p "$WORKTREE_DIR/plain-orphan/nested"; : > "$WORKTREE_DIR/plain-orphan/nested/f"
 git -C "$LOCAL" worktree add "$WORKTREE_DIR/registered" -b c1 main >/dev/null 2>&1
 mkdir -p "$WORKTREE_DIR/has-git-file"; echo "gitdir: /nowhere" > "$WORKTREE_DIR/has-git-file/.git"
@@ -157,7 +164,7 @@ out1=$(cleanup_orphan_worktree_dirs true 2>&1 | strip_ansi)
 # Case 2 — an UNREMOVABLE orphan must not be counted or announced.
 # ---------------------------------------------------------------------------
 echo "Case 2: unremovable orphan is reported honestly"
-WORKTREE_DIR="$TMP/wt2"; mkdir -p "$WORKTREE_DIR"; mk_stuck "$WORKTREE_DIR/stuck"
+reset_wt_dir; mk_stuck "$WORKTREE_DIR/stuck"
 
 out2=$(cleanup_orphan_worktree_dirs false 2>/dev/null | strip_ansi)
 err2=$(cleanup_orphan_worktree_dirs false 2>&1 >/dev/null | strip_ansi)
@@ -214,7 +221,7 @@ grep -q "Removed orphan directory: stuck" <<<"$outv" \
 # assignment are all indistinguishable from correct).
 # ---------------------------------------------------------------------------
 echo "Case 3: claimed count equals the find-verified delta, with N>1 failures"
-WORKTREE_DIR="$TMP/wt3"; mkdir -p "$WORKTREE_DIR"
+reset_wt_dir
 mkdir -p "$WORKTREE_DIR/gone-a" "$WORKTREE_DIR/gone-b"
 mk_stuck "$WORKTREE_DIR/stuck3a"; mk_stuck "$WORKTREE_DIR/stuck3b"
 
@@ -256,25 +263,25 @@ grep -q 'cleaned=2' <<<"$out3" \
 # Case 4 — the function must return 0 on every path.
 # ---------------------------------------------------------------------------
 echo "Case 4: returns 0 on every path (defect 3)"
-WORKTREE_DIR="$TMP/wt4a"; mkdir -p "$WORKTREE_DIR/orphan-a"
+reset_wt_dir; mkdir -p "$WORKTREE_DIR/orphan-a"
 cleanup_orphan_worktree_dirs false >/dev/null 2>&1; rc4a=$?
 [[ "$rc4a" -eq 0 ]] \
   && pass "rc=0 for (cleaned>=1, verbose=false)" \
   || fail "rc=$rc4a for (cleaned>=1, verbose=false) — aborts its caller under set -e"
 
-WORKTREE_DIR="$TMP/wt4b"; mkdir -p "$WORKTREE_DIR/orphan-b"
+reset_wt_dir; mkdir -p "$WORKTREE_DIR/orphan-b"
 cleanup_orphan_worktree_dirs true >/dev/null 2>&1; rc4b=$?
 [[ "$rc4b" -eq 0 ]] \
   && pass "rc=0 for (cleaned>=1, verbose=true)" \
   || fail "rc=$rc4b for (cleaned>=1, verbose=true)"
 
-WORKTREE_DIR="$TMP/wt4c"; mkdir -p "$WORKTREE_DIR"; mk_stuck "$WORKTREE_DIR/stuck4"
+reset_wt_dir; mk_stuck "$WORKTREE_DIR/stuck4"
 cleanup_orphan_worktree_dirs false >/dev/null 2>&1; rc4c=$?
 [[ "$rc4c" -eq 0 ]] \
   && pass "rc=0 for (failed removal, verbose=false)" \
   || fail "rc=$rc4c for (failed removal, verbose=false)"
 
-WORKTREE_DIR="$TMP/wt4d"; mkdir -p "$WORKTREE_DIR"
+reset_wt_dir
 cleanup_orphan_worktree_dirs false >/dev/null 2>&1; rc4d=$?
 [[ "$rc4d" -eq 0 ]] \
   && pass "rc=0 for (nothing to clean)" \
@@ -288,8 +295,9 @@ cleanup_orphan_worktree_dirs false >/dev/null 2>&1; rc4d=$?
 # default path that session-start, work Phase 0 and ship Phase 7 all execute.
 # ---------------------------------------------------------------------------
 echo "Case 5: silent on a fully clean run (no false failure surfaces)"
+left5_false=99
 for v in false true; do
-  WORKTREE_DIR="$TMP/wt5-$v"; mkdir -p "$WORKTREE_DIR"/{ok-a,ok-b,ok-c}
+  reset_wt_dir; mkdir -p "$WORKTREE_DIR"/{ok-a,ok-b,ok-c}
   # ONE invocation, both streams captured. The reaper is destructive: a second
   # call runs against an already-emptied directory, so it would assert the
   # nothing-to-do path while claiming to cover the reaped-three path.
@@ -307,10 +315,13 @@ for v in false true; do
   [[ "$rc5" -eq 0 ]] \
     && pass "verbose=$v: clean run returns 0 (silence is not a crash)" \
     || fail "verbose=$v: clean run returned rc=$rc5"
+  if [[ "$v" == "false" ]]; then
+    left5_false="$(count_dirs "$WORKTREE_DIR")"
+  fi
 done
-[[ "$(count_dirs "$TMP/wt5-false")" == "0" ]] \
+[[ "$left5_false" == "0" ]] \
   && pass "clean run actually removed all three orphans" \
-  || fail "clean-run fixture did not reap: $(count_dirs "$TMP/wt5-false") left"
+  || fail "clean-run fixture did not reap: $left5_false left"
 
 # ---------------------------------------------------------------------------
 # Case 6 — the registry must FAIL CLOSED. `git worktree list` can fail wholesale
@@ -319,7 +330,7 @@ done
 # deletes the entire tree including live worktrees.
 # ---------------------------------------------------------------------------
 echo "Case 6: fails closed when the worktree registry is unavailable"
-WORKTREE_DIR="$TMP/wt6"; mkdir -p "$WORKTREE_DIR/precious/nested"
+reset_wt_dir; mkdir -p "$WORKTREE_DIR/precious/nested"
 : > "$WORKTREE_DIR/precious/nested/data.txt"
 # Make `git worktree list` fail for real rather than shadowing `git` with a
 # shell function: a function named `git` is visible to every earlier call in
@@ -348,7 +359,7 @@ grep -q 'SOLEUR_ORPHAN_REGISTRY_UNAVAILABLE' <<<"$out6" \
 # them, but any process can mkdir a name embedding a newline.
 # ---------------------------------------------------------------------------
 echo "Case 7: a hostile directory name cannot forge a marker line"
-WORKTREE_DIR="$TMP/wt7"; mkdir -p "$WORKTREE_DIR"
+reset_wt_dir
 EVIL=$'evil\nworktree wedge: forged'
 mk_stuck "$WORKTREE_DIR/$EVIL"
 out7=$(cleanup_orphan_worktree_dirs false 2>/dev/null | strip_ansi)
