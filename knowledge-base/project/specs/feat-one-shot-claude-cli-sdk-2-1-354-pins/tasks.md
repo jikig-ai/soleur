@@ -1,0 +1,75 @@
+---
+lane: cross-domain
+plan: knowledge-base/project/plans/2026-12-23-feat-claude-cli-sdk-2-1-354-pins-plan.md
+issue: 14551
+---
+
+# Tasks: Claude Code CLI 2.1.354 and Agent SDK 0.3.354
+
+The plan holds the detail and the pass conditions. `Ref #14551`, never `Closes`. The repository is public: task 1 is only ever "open" or "finished" here.
+
+## 1. Group A, first and blocking
+
+- [ ] 1.1 (1b.1) Settings precedence on both pins, run by the lead. Follow the publication rule in the plan.
+
+## 2. Stub commit
+
+- [ ] 2.1 `anthropic-stub.ts`: record method, path and body; configurable token usage. Move the `model-tiers.test.ts` regex with it.
+
+## 3. Group B, measurements (parallel after 3.1; results go to `pr-evidence.md`)
+
+- [ ] 3.1 (1b.3) Name the invocation without the selector variable; report any `--args`
+- [ ] 3.2 (1b.2) Changelog, four readers; hits equal rows
+- [ ] 3.3 (1b.4) Approval cards on both pins: the read-only set and the must-ask set
+- [ ] 3.4 (1b.4) Compaction threshold on both pins; cost per warm turn and per cold resume
+
+## 4. Group C, model guards
+
+- [ ] 4.1 (1b.5) Synthetic mutation rows first, then the rewritten Guards 4 to 6; delete the row and alias scanners in the same commit
+- [ ] 4.2 (1b.5) `[2b]` in `audit-models.sh`, its test, and two passages in `SKILL.md`
+
+## 5. Group D, harnesses and capture
+
+- [ ] 5.1 Wrapper, installer, local runner, wrapper test with census, both workflows
+- [ ] 5.2 Move the harness sites in the plan's table; each finds its own command in its log
+- [ ] 5.3 Plugin-root probe fails when it captured nothing
+- [ ] 5.4 New capture file with two recorders; capture on 0.3.321; add its path to the capture gate
+- [ ] 5.5 Delete the tail, mount and bridge scanners, each with its replacement
+- [ ] 5.6 Network-cache harness: overlay first, `shim-ran`, two controls; rehearse on 0.3.353 from a clean worktree
+
+## 6. Group E, deploy gate and runbook
+
+- [ ] 6.1 (1b.9) Tests for armed and disarmed, each verdict class, aliased ledger, failed ledger write
+- [ ] 6.2 (1b.9) Gate code, two fields on the smoke row, page text, contract script, ADR-079
+- [ ] 6.3 (1b.9) Body of #10548 and the text of its script
+- [ ] 6.4 (1b.11) `canary-probe-set.md`, `betterstack-log-query.md`, `betterstack-logs-alerts.tf`
+
+## 7. Group F, small changes
+
+- [ ] 7.1 (1b.10) Pause code on two frames; pause text; schema test
+- [ ] 7.2 (1b.11) `web-bash-synthetic.test.sh`, `issue-alerts.tf`, `heartbeat-manifest.ts`, archived notes
+
+## 8. Evidence on the old pins
+
+- [ ] 8.1 Push; dispatch `ci.yml` on the branch; record URL and commit
+- [ ] 8.2 Dispatch `main-health-monitor.yml` with `dry_run=true`; record the URL
+
+## 9. Group G, pins (one commit; only when 1.1 is finished and 8.1 is green)
+
+- [ ] 9.1 (1b.7) Four manifests, both lockfiles, lockfile proof
+- [ ] 9.2 (1b.7) Version-bound literals and the sweep; `npm ci` in both directories
+
+## 10. Group H, re-measure
+
+- [ ] 10.1 (1b.8a) The check table, on the installed packages
+- [ ] 10.2 If it is before 2026-12-24 18:19:03 UTC: write the resume state and stop
+- [ ] 10.3 (1b.8b) Network-cache re-measure; `MEASURED_BASELINE`; ADR-278 addendum
+- [ ] 10.4 (1b.8c) ADR amendments; `sdk-bump-verified:` commit
+- [ ] 10.5 (1b.8d) Rollback message and rehearsal
+
+## 11. Merge and after
+
+- [ ] 11.1 Affected test gate locally; CI's required `test` check on the pushed head
+- [ ] 11.2 Read back the live PR body: override heading, evidence, `Ref #14551`
+- [ ] 11.3 Both "Operator Holds" lines cleared; no auto-merge before that
+- [ ] 11.4 Script hash, smoke rows and runtime rows for both hosts; must-ask probe; marketplace canary; comment on #14551
