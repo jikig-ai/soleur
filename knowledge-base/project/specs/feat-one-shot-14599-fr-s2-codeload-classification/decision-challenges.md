@@ -16,3 +16,8 @@ All five were ruled in one CTO spawn during planning. The plan's Design section 
 ## Review notes
 
 The advisor consult asked for a redacted fingerprint of a refused Location and one retry on a codeload 5xx. Neither was applied: T3 closes the printed vocabulary and T2 rules out a new retry. The simplicity seat asked to merge the three `location_*` words and drop `200_not_gzip`. Not applied, for the same reason (T3).
+
+> **Correction, 2026-12-23 (verifier seat).** Two sentences written with the T5 amendment say too much; the ruling and the code are unchanged.
+>
+> - "it still exits 1": before the amendment that case exited 2, and a run still exits 2 when another shape reads `token_delta`.
+> - The plan's outcome table says codeload prints `token_delta` only with `grant=present`. A direct API 200 with a gzip body has no `grant=` field and can also read `token_delta`. Read it as "never with `grant=none`".

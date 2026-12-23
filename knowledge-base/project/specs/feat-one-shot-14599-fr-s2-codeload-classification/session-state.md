@@ -60,3 +60,16 @@ SE-1 to SE-8, TD-1 to TD-5, F1, F2, CQ-1, S1 to S4, GH-2 closed or narrowed to t
 | SF-3, CQ-2, CQ-3, R1, R2 | P3 | structural-enum, code-quality, simplicity | `follow_pins` regex and f-string, docstring, duplicate sweep | fix |
 | SF-3 rest | P3 | structural-enum | `$1`, `REPLY`, `hdr` untracked; scratch scan covers RUNNER_TEMP only | accepted residual: the pinned line, the output sweep and the per-call scan cover today's uses |
 | GH-3 | P3 | git-history | the first T5 row is not marked superseded | fix |
+
+### Verification pass (ef54e7740f, one fresh seat, 0/0/3)
+
+| ID | Sev | Finding | Disposition |
+|---|---|---|---|
+| V-1, V-2 | P3 | two sentences about T5 say too much | corrected by the dated note in decision-challenges.md |
+| V-3 | P3 | test comments: "no second way out" omits `$1`, `REPLY`, `hdr`; "every" means 16 chosen rows; the pinned line does not fix what `CURL_API` holds | accepted: comments only, the residuals are stated here and above |
+
+Pin tests, class ledger: `class=stand-in reader round=1 class-fix=landed run-time-binding=no, the real curl would need live GitHub answers`. Threat model: accidental regression.
+
+Local checks on ef54e7740f: probe suite 451 passed, 0 failed (337 s); `fixture-relative-assert` and `grep-q-pipe-guard` rc 0; `shellcheck -S warning` rc 0.
+
+Affected gate on ef54e7740f: NOT passed. It hit its 2400 s budget on a loaded host (rc 1, `failed-before-budget`) with 118 of 323 selected suites green. The one red, `scratch-residue`, was a timeout of its `sh-ship-unpushed` leaf; that suite alone passes (279 of 279). The rest is unmeasured and is owed to a full CI run on the final head.
