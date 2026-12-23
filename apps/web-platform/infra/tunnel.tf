@@ -113,7 +113,7 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "web" {
     ingress_rule {
       hostname = "ssh.${var.app_domain_base}"
       # The jump holder's address (#12867 J-a): local.jump_holder through local.jump_role_private_ips, so a web host key
-      # or the bastion. web-1 today, which renders the same ssh://<web-1 private ip>:22 as before J-a.
+      # or the bastion.
       service = local.tunnel_origin_ssh
     }
     # #6122 (ADR-096) — registry PUSH ingress. A web-host cloudflared connector proxies to
@@ -284,7 +284,7 @@ resource "cloudflare_zero_trust_access_policy" "deploy_service_token" {
 # carrying TUNNEL_SERVICE_TOKEN_ID + TUNNEL_SERVICE_TOKEN_SECRET. CF Access
 # validates the headers and bridges the raw TCP forward into the tunnel,
 # where the answering cloudflared connector delivers to the jump holder's sshd
-# (local.jump_holder, web-1 today) — origin-relative since #6594, so the
+# (local.jump_holder) — origin-relative since #6594, so the
 # bridge lands on the jump host no matter which connector replica CF selects.
 
 resource "cloudflare_zero_trust_access_application" "ssh" {
