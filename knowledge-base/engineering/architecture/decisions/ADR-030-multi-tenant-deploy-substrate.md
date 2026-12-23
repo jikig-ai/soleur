@@ -153,6 +153,10 @@ Adopted per CTO ruling DC-2 (`knowledge-base/project/specs/archive/20261214-1824
 
 Boundaries (from the draft, unchanged): this addendum does not relax the tenant-cloud-credential constraint in any part; BYOK (Model 2) needs no addendum; a vendor that cannot issue per-tenant-scoped keys keeps its Model 1 route disabled until it can (or a proxy/broker pattern provides equivalent per-tenant attribution).
 
+## Addendum 2026-12-22 — Hosted OpenCode BYOK credential lifecycle custody (Stage-2 PR C / `#14404`)
+
+For hosted OpenCode Model-2 BYOK (flag-off in Stage-2 PR C, zero customer traffic), migrations `207` and `209` isolate BYOK key material in `public.api_key_versions` (sole store with zero projection into `public.api_keys` per CTO T44), encrypted unconditionally under `"SBYK"` v1 with canonical tuple AAD (`OPENCODE_BROKER_ENCRYPTION_KEY`, held exclusively by the sibling `soleur-opencode-broker` container per CTO T43). Candidate credentials carry bounded 15-minute/24-hour TTLs, single-live-candidate supersession, immediate ciphertext NULLing on promotion (`T45`), and explicit customer authorization grants (`customer_authorization_grants`, `W42`). Tenant cloud-account credential restrictions remain untouched.
+
 ## References
 
 - Plan: `knowledge-base/project/plans/2026-05-14-feat-soleur-managed-deploy-substrate-v1-scaffolding-plan.md`

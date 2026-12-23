@@ -202,6 +202,10 @@ views {
       platform.engine.opencodeEngine.opencodeAdapter,
       platform.engine.opencodeEngine.opencodeLauncher,
       platform.engine.opencodeEngine.opencodeRouteConfig,
+      platform.engine.opencodeEngine.opencodeModelConfig,
+      platform.engine.opencodeEngine.opencodeBroker,
+      platform.engine.opencodeEngine.opencodeControlPlane,
+      platform.engine.opencodeEngine.opencodeOutbox,
       platform.engine.opencodeEngine.opencodeTenantRoots,
       platform.webapp.egressForwarder
 
