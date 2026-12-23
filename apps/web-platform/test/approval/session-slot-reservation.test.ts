@@ -203,6 +203,19 @@ describe("two calls racing for the last slot", () => {
     expect([granted(h, "race-a"), granted(h, "race-b")]).toEqual([false, false]);
   });
 
+  test("three calls racing for two slots: every call is counted, not only the first", async () => {
+    const h = setup();
+    await h.open(CAP - 2);
+    const gates = park(h, 3);
+    h.submit.mockImplementationOnce(() => never()).mockImplementationOnce(() => never());
+    const calls = ["race-a", "race-b", "race-c"].map((n) => h.share(n));
+    await vi.waitFor(() => expect(h.resolveServerDerived).toHaveBeenCalledTimes(CAP + 1));
+    for (const g of gates) g.resolve(undefined);
+    expect(await Promise.race(calls.map((c) => c.result))).toEqual(FULL);
+    await settle();
+    expect(h.submit).toHaveBeenCalledTimes(CAP);
+  });
+
   test("resumed separately with one card released between: both submit", async () => {
     const h = setup();
     const holders = await h.open(CAP - 1);

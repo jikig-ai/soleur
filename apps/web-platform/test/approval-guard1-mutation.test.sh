@@ -131,7 +131,7 @@ set -uo pipefail
 WALL_BUDGET_S=3000
 APP="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPO="$(cd "$APP/../.." && pwd)"
-DECLARED_TOTAL=432
+DECLARED_TOTAL=440
 ROWS_UNIT=rows
 # shellcheck source=scripts/lib/rows-range.sh
 source "$REPO/scripts/lib/rows-range.sh"
@@ -310,6 +310,7 @@ T_ISO = "test/git-isolated-push-dir.test.ts"
 T_WH = "test/approval/workspace-head.test.ts"
 T_CSC = "test/server/inngest/cron-safe-commit.test.ts"
 T_LPO = "test/approval/legacy-push-owner-fallback.test.ts"
+T_SLOT = "test/approval/session-slot-reservation.test.ts"
 T_CANV = "test/approval/canonical-vend.test.ts"
 T_VAUD = "test/credential-broker/vend-audit.test.ts"
 T_VDEC = "test/credential-broker/vend-decision.test.ts"
@@ -451,8 +452,12 @@ M("G1-CAP2-sql-workspace-cap-dropped", SQL, E("""    IF (SELECT count(*) FROM pu
       RAISE EXCEPTION 'approval: too many pending requests' USING ERRCODE = 'AP430';
     END IF;
 """, ""), T_MIG, [K_CAPS])
-M("G1-CAP3-service-cap-code-not-mapped", SVC, E('if (code === "AP429" || code === "AP430") throw new ApprovalCapReachedError("create_approval_request", code);\n', ""), T_SVC, ["maps the pending-cap SQLSTATEs to a typed ApprovalCapReachedError (AP429 conversation, AP430 workspace)"])
-M("G1-CAP4-gate-cap-reached-allows", GF, E('a.logDecision(a.toolName, "deny", "too many pending approval requests");\n        return deny(APPROVAL_TOO_MANY_PENDING_DENY);', 'a.logDecision(a.toolName, "deny", "too many pending approval requests");\n        return a.allow(snapshot);'), T_GF, ["pending caps AP429 -> static too-many-pending deny", "pending caps AP430 -> static too-many-pending deny"])
+M("G1-CAP3-service-cap-code-not-mapped", SVC, E('if (code === "AP429" || code === "AP430" || code === "AP432") throw new ApprovalCapReachedError("create_approval_request", code);\n', ""), T_SVC, ["maps the pending-cap SQLSTATEs to a typed ApprovalCapReachedError (AP429 conversation, AP430 workspace, AP432 requester)"])
+M("G1-CAP4-gate-cap-reached-allows", GF, E('a.logDecision(a.toolName, "deny", "too many pending approval requests");\n        return deny(APPROVAL_TOO_MANY_PENDING_DENY);', 'a.logDecision(a.toolName, "deny", "too many pending approval requests");\n        return a.allow(snapshot);'), T_GF, ["pending caps AP429 -> static too-many-pending deny", "pending caps AP430 -> static too-many-pending deny", "pending caps AP432 -> static too-many-pending deny"])
+# #12657 (#11534 Guard 1): the session slot is reserved before `submit` and given back exactly once (PC3-PC6 are the callback half).
+M("G1-CAP5-full-session-slot-ignored", GF, E("if (!a.reserveSlot()) {", "if (!a.reserveSlot() && false) {"), T_SLOT, ["resumed in one tick: one submits and the other is refused before submit"])
+M("G1-CAP6-role-read-unbounded", GF, E("        const read = await boundedByAbort(\n          async () => {\n            readRole = await a.approval.viewerRole();\n          },\n          signal,\n          a.approval.viewerRoleDeadlineMs ?? GATE_READ_DEADLINE_MS,\n        );\n", "        readRole = await a.approval.viewerRole();\n        const read = \"ok\" as \"ok\" | \"timeout\";\n"), T_SLOT, ["a role read that never settles: the card goes out read-only and the timeout is reported", "an abort during the role read denies, reports no role failure and frees the slot", "the default deadline is 5 s, and an owner answer that arrives later is ignored"])
+M("G1-CAP7-first-cap-check-ignores-reservations", PC, E("        if (openGates() >= MAX_PENDING_GATES) {\n          log.warn(", "        if (pendingGates >= MAX_PENDING_GATES) {\n          log.warn("), T_SLOT, ["four held and one parked in submit: a gated call outside the approval flow is refused with no card"])
 
 # ---- 2. Canonical object and keyed hash (the hashed bytes are the executed bytes) ----------------------------------------
 M("G1-C1-canonicalize-without-sorting", CANON, E("for (const k of Object.keys(value as object).sort())", "for (const k of Object.keys(value as object))"), T_CAN, ["sorts keys recursively and is stable across key order"])
@@ -466,8 +471,9 @@ M("G1-C8-hash-accepts-non-uuid-binding", CANON, E("if (!isUuid(input.workspaceId
 M("G1-C9-non-finite-number-hashed", CANON, E('if (!Number.isFinite(value)) throw new ApprovalCanonicalError("not_canonical");\n      return value;', "return value;"), T_CAN, ["rejects values that have no canonical form instead of coercing them"])
 M("G1-C10-reply-recipient-unbound", CANON, E("server: z.object({ recipient: nonEmpty }),", "server: null,"), T_CAN, ["email_reply binds the server-derived recipient that is absent from the model input"])
 M("G1-C11-pushed-commit-unbound", CANON, E("server: z.object({ repo: nonEmpty, headSha: sha }),", "server: z.object({ repo: nonEmpty }),"), T_CAN, ["github_push_branch is versioned and carries every input and server-derived field"])
-M("G1-C12-reply-to-field-stripped", CANON, E("      replyTo: z.string().optional(),\n", ""), T_CAN, ["email_send is versioned and carries every input and server-derived field"])
+M("G1-C12-reply-to-field-stripped", CANON, E("      replyTo: z.string().max(SEND.replyTo).optional(),\n", ""), T_CAN, ["email_send is versioned and carries every input and server-derived field"])
 M("G1-C13-hash-ignores-action-tool-mismatch", CANON, E("if (input.toolName !== input.action.tool || !isHashableAction(input.action)) {", "if (!isHashableAction(input.action)) {"), T_CAN, ["rejects a tool name that is not the action's tool"])
+M("G1-C14-canonical-cap-dropped", CANON, E("replyTo: z.string().max(SEND.replyTo).optional(),", "replyTo: z.string().optional(),"), T_CAN, ["cap + 1 is refused as invalid_input"])
 # Keyed hash (CTO ruling 5): the fail-closed key dependency. #11637 PR-3b1 (F76, F81): the pepper read, the HKDF derivation and the
 # env-default hmacActionText live in hash-key.ts; canonical.ts keeps the HMAC construction (hmacActionTextWithKey) under an injected key.
 M("G1-K1-unset-pepper-falls-back-to-unkeyed-hash", HK, [
@@ -586,6 +592,11 @@ M("G1-F6-reattach-reads-flag-without-workspace", REATT, E("isApprovalQueueEnable
 # attribution). Their detector is the small permission-callback-gated-branch.test.ts: exactly ONE of its three tests goes red on either edit.
 M("G1-PC1-gated-branch-never-calls-the-gate", PC, E("if (deps.approval && isApprovalRequiredTool(toolName)) {", "if (false && deps.approval && isApprovalRequiredTool(toolName)) {"), T_PCGB, ["the gated branch of createCanUseTool an approval-required tool with the flag on is handed to the approval gate and returns the gate's verdict"])
 M("G1-PC2-gate-verdict-discarded", PC, E("if (approvalVerdict !== null) return approvalVerdict;", ""), T_PCGB, ["the gated branch of createCanUseTool an approval-required tool with the flag on is handed to the approval gate and returns the gate's verdict"])
+# PC3-PC6 (#12657, #11534 Guard 1): one call's reserved slot, from `reserveSlot` to the held card or the `finally`.
+M("G1-PC3-slot-not-reserved", PC, E("                reservedGates += 1;\n                reserved = true;\n                return true;", "                return true;"), T_SLOT, ["resumed in one tick: one submits and the other is refused before submit"])
+M("G1-PC4-slot-leaked-on-early-exit", PC, E("          } finally {\n            releaseSlot();\n          }\n          if (approvalVerdict", "          } finally {\n          }\n          if (approvalVerdict"), T_SLOT, ["every early exit gives its slot back exactly once and allows nothing it should not"])
+M("G1-PC5-hold-keeps-the-reservation", PC, E("                releaseSlot();\n                return holdForUser(", "                return holdForUser("), T_SLOT, ["five cards opened one after another are all held, a sixth is refused, and the status is written once each way"], blast=0.9)  # 16/19 expected (15/18 measured before the three-call case): every case that holds three or more cards; = that fraction + 0.05 margin, rounded up
+M("G1-PC6-slot-released-twice", PC, E("            reserved = false;\n            reservedGates -= 1;", "            reservedGates -= 1;"), T_SLOT, ["after one of five is answered a sixth is held and a seventh is refused"])
 
 # ---- 5b. The legacy runner's Owner check (#12597) -------------------------------------------------------------------------------
 # On the legacy runner, an approval-required tool the approval flow gave no verdict for reaches the in-memory card only for a
@@ -599,7 +610,7 @@ M("G1-LO3-member-role-passes", PC, E("if (role !== \"owner\") {", "if (role === 
 M("G1-LO4-role-read-failure-allows", PC, E("} catch (err) {\n            // An abort is not a failed read; the caller handles it.", "} catch (err) {\n            return \"owner\";\n            // An abort is not a failed read; the caller handles it."), T_LPO, [": the role read fails"])  # the shared read: kills both the issue-time and the answer-time failure cases
 M("G1-LO5-role-read-deadline-removed", PC, E("    const timer = setTimeout(() => {\n      cleanup();\n      reject(Object.assign(new Error(\"viewer role read timed out\"), { code: \"role_read_timeout\" }));\n    }, ms);", "    const timer = undefined as unknown as ReturnType<typeof setTimeout>;"), T_LPO, [": a role read that never settles ends at the deadline"])
 M("G1-LO6-abort-checked-after-the-role-deny", PC, E("          // Stop pressed (or the session ended) while the role was read: no card, no notification, no status write.\n          if (options.signal?.aborted === true || ctx.controllerSignal.aborted) {\n            return gateExpiredDeny(\"platform\", toolName, \"aborted\", PLATFORM_GATE_EXPIRED_MESSAGE, {\n              delivered: false,\n              stage: \"owner-role-read\",\n            });\n          }\n          if (role !== \"owner\") {\n            log.warn(\n              {\n                sec: true,\n                tool: toolName,\n                tier,\n                decision: \"platform-gate-push-owner-required\",\n                role,\n                conversationId: ctx.conversationId,\n                repo: `${ctx.repoOwner}/${ctx.repoName}`,\n              },\n              \"Platform tool gate refused: only the workspace Owner may approve an approval-required action when the approval flow gives no verdict\",\n            );\n            logPermissionDecision(\"canUseTool-platform-gated\", toolName, \"deny\", `owner required (${role})`);\n            return { behavior: \"deny\" as const, message: APPROVAL_UNAVAILABLE_DENY };\n          }\n", "          if (role !== \"owner\") {\n            log.warn(\n              {\n                sec: true,\n                tool: toolName,\n                tier,\n                decision: \"platform-gate-push-owner-required\",\n                role,\n                conversationId: ctx.conversationId,\n                repo: `${ctx.repoOwner}/${ctx.repoName}`,\n              },\n              \"Platform tool gate refused: only the workspace Owner may approve an approval-required action when the approval flow gives no verdict\",\n            );\n            logPermissionDecision(\"canUseTool-platform-gated\", toolName, \"deny\", `owner required (${role})`);\n            return { behavior: \"deny\" as const, message: APPROVAL_UNAVAILABLE_DENY };\n          }\n          // Stop pressed (or the session ended) while the role was read: no card, no notification, no status write.\n          if (options.signal?.aborted === true || ctx.controllerSignal.aborted) {\n            return gateExpiredDeny(\"platform\", toolName, \"aborted\", PLATFORM_GATE_EXPIRED_MESSAGE, {\n              delivered: false,\n              stage: \"owner-role-read\",\n            });\n          }\n"), T_LPO, [": Stop pressed while the role is read: denied", ": the session ends while the role is read: denied"])
-M("G1-LO7-cap-not-rechecked-after-the-role-read", PC, E("            return { behavior: \"deny\" as const, message: APPROVAL_UNAVAILABLE_DENY };\n          }\n          // The role read is an await, so a call that passed the cap check above may find the cap full when it resumes (CTO\n          // F10). Nothing is awaited from here to holdForUser's increment, so this re-check is exact; keep it that way.\n          if (pendingGates >= MAX_PENDING_GATES) {\n            log.warn(\n              {\n                sec: true,\n                tool: toolName,\n                tier,\n                decision: \"platform-gate-too-many-pending\",\n                stage: \"after-role-read\",\n                conversationId: ctx.conversationId,\n                repo: `${ctx.repoOwner}/${ctx.repoName}`,\n              },\n              \"Platform tool gate refused: too many approvals are already waiting\",\n            );\n            logPermissionDecision(\"canUseTool-platform-gated\", toolName, \"deny\", \"too many pending approvals\");\n            return { behavior: \"deny\" as const, message: PLATFORM_GATE_TOO_MANY_PENDING_MESSAGE };\n          }\n", "            return { behavior: \"deny\" as const, message: APPROVAL_UNAVAILABLE_DENY };\n          }\n"), T_LPO, ["racing for the last pending slot"])
+M("G1-LO7-cap-not-rechecked-after-the-role-read", PC, E("            return { behavior: \"deny\" as const, message: APPROVAL_UNAVAILABLE_DENY };\n          }\n          // The role read is an await, so a call that passed the cap check above may find the cap full when it resumes (CTO\n          // F10). Nothing is awaited from here to holdForUser's increment, so this re-check is exact; keep it that way.\n          if (openGates() >= MAX_PENDING_GATES) {\n            log.warn(\n              {\n                sec: true,\n                tool: toolName,\n                tier,\n                decision: \"platform-gate-too-many-pending\",\n                stage: \"after-role-read\",\n                held: pendingGates,\n                reserved: reservedGates,\n                conversationId: ctx.conversationId,\n                repo: `${ctx.repoOwner}/${ctx.repoName}`,\n              },\n              \"Platform tool gate refused: too many approvals are already waiting\",\n            );\n            logPermissionDecision(\"canUseTool-platform-gated\", toolName, \"deny\", \"too many pending approvals\");\n            return { behavior: \"deny\" as const, message: APPROVAL_SESSION_FULL_DENY };\n          }\n", "            return { behavior: \"deny\" as const, message: APPROVAL_UNAVAILABLE_DENY };\n          }\n"), T_LPO, ["racing for the last pending slot"])
 M("G1-LO8-owner-check-matches-first-tool-only", PC, E("if (isApprovalRequiredTool(toolName)) {\n          let role", "if (toolName === \"mcp__soleur_platform__email_send\") {\n          let role"), T_LPO, ["mcp__soleur_platform__github_push_branch: a member gets the static deny", "mcp__soleur_platform__workspace_set_autonomous: a member gets the static deny"], blast=0.82)  # 105/138 measured (seven tools x 15 cases); = measured fraction + 0.05 margin (one more tool), rounded up
 M("G1-LO9-owner-check-widened-to-every-gated-tool", PC, E("if (isApprovalRequiredTool(toolName)) {\n          let role", "if (true) {\n          let role"), T_LPO, [": a member still gets the card and no role is read"])
 M("G1-LO10-role-not-reread-after-approve", PC, E("        // #12597 (CTO S1): the Owner may have been demoted while the card waited. Read the role again before the Approve is\n        // honoured, with the same deadline and the same fail-closed outcomes (a Reject performs nothing, so it skips this).\n        // Keyed on the tool, not on `ownerCheckedDeps` alone, so losing the issue-time assignment fails closed.\n        if (isApprovalRequiredTool(toolName)) {\n          if (!ownerCheckedDeps) {\n            // Unreachable today (the check before the card sets it for every approval-required tool): a wiring defect.\n            reportApprovalOp(\"gateFailed\", null, {\n              toolName,\n              conversationId: ctx.conversationId,\n              userId: ctx.userId,\n              extra: { stage: \"owner-deps-absent-on-answer\" },\n            });\n          }\n          const answerRole = ownerCheckedDeps ? await readOwnerRole(ownerCheckedDeps, \"denied-on-answer\") : \"unavailable\";\n          if (options.signal?.aborted === true || ctx.controllerSignal.aborted) {\n            return gateExpiredDeny(\"platform\", toolName, \"aborted\", PLATFORM_GATE_EXPIRED_MESSAGE, {\n              delivered: toolGateDelivered,\n              stage: \"owner-role-answer\",\n            });\n          }\n          if (answerRole !== \"owner\") {\n            log.warn(\n              {\n                sec: true,\n                tool: toolName,\n                tier,\n                decision: \"platform-gate-push-owner-required\",\n                role: answerRole,\n                stage: \"on-answer\",\n                conversationId: ctx.conversationId,\n                repo: `${ctx.repoOwner}/${ctx.repoName}`,\n              },\n              \"Platform tool gate refused: the approver's Owner role could not be confirmed after the Approve, so it is not honoured\",\n            );\n            logPermissionDecision(\"canUseTool-platform-gated\", toolName, \"deny\", `owner required on answer (${answerRole})`);\n            return { behavior: \"deny\" as const, message: APPROVAL_UNAVAILABLE_DENY };\n          }\n        }\n\n", ""), T_LPO, [": the Owner is demoted while the card waits"])
@@ -696,7 +707,7 @@ M("G1-GD14-factory-push-repo-is-a-constant", GD, E("return { repo: requireRepo()
 M("G1-GD15-factory-reply-recipient-is-a-constant", GD, E("return { recipient: sender };", 'return { recipient: "constant@example.test" };'), T_GD, ["email_reply: the STORED sender of the owner-scoped inbound item"])
 M("G1-GD16-factory-reply-reads-another-row", GD, E('.select("id, sender").eq("id", messageId)', '.select("id, sender").eq("id", args.userId)'), T_GD, ["email_reply: the STORED sender of the owner-scoped inbound item"])
 M("G1-GD17-factory-reply-empty-sender-accepted", GD, E('typeof sender !== "string" || sender.length === 0', 'typeof sender !== "string"'), T_GD, ["email_reply: no message id, a read error, or an empty / non-string sender throws"])
-M("G1-GD18-factory-reply-read-error-ignored", GD, E("if (error || typeof sender !==", "if (typeof sender !=="), T_GD, ["email_reply: no message id, a read error, or an empty / non-string sender throws"])
+M("G1-GD18-factory-reply-read-error-ignored", GD, E("          if (error) throw new Error(\"reply target read failed\");\n", ""), T_GD, ["email_reply: no message id, a read error, or an empty / non-string sender throws", "email_reply: a read error (with or without a row) and a failed tenant client are server faults, never invalid input"])
 M("G1-GD19-factory-pushes-again-on-a-re-ask", GD, E("if (!created || !notify) return;", "if (!notify) return;"), T_GD, ["pushes only for a NEW request the database said to notify about"])
 M("G1-GD20-factory-undelivered-push-is-silent", GD, E('if (!delivered) throw new Error("approval notification not delivered");', ""), T_GD, ["a dispatch that reaches nobody throws, so the gate reports approval-notify-failed"])
 M("G1-GD21-factory-service-client-not-memoised", GD, E("(service ??= (args.serviceClient", "(service = (args.serviceClient"), T_GD, ["the service client is created once and reused across calls"])
@@ -883,7 +894,7 @@ M("G1-CF2-live-consume-reject-says-the-agent-still-waits", GF, E("emitStatus(app
 M("G1-CF3-reproposal-consume-reject-sends-no-settle-frame", GF, E("        emitStatus(submitted.approvalId, consumeRejectedCardStatus(shown), false, consumeRejectedIsUnusable(shown));\n", ""), T_GF, ["re-proposal path (consume rejected inside submit) emits the same settle frame"])
 M("G1-CF4-expired-reject-card-keeps-claiming-approved", GF, E('    case "expired":\n      return "expired";\n    case "not_approved":', '    case "not_approved":'), T_GF, ["live path, reason expired -> approval_status expired with agentWaiting=false"])
 # Round 3: not_approved is told apart from expired by ONE best-effort read; an unusable approval is flagged on the status frame.
-M("G1-NA3-not-approved-expired-row-reported-as-denied", GF, E('return (await a.approval.readStatus(approvalId)) === "expired" ? "expired" : reason;', "return reason;"), T_GF, ["a row that expired meanwhile maps to the expired deny text and the expired card status, not 'Owner denied'"])
+M("G1-NA3-not-approved-expired-row-reported-as-denied", GF, E('return read === "ok" && (status as WaitStatus | null) === "expired" ? "expired" : reason;', "return reason;"), T_GF, ["a row that expired meanwhile maps to the expired deny text and the expired card status, not 'Owner denied'"])
 M("G1-NA4-not-approved-read-failure-changes-the-deny", GF, E('    } catch {\n      return reason;\n    }\n  };', '    } catch {\n      return "rpc_error";\n    }\n  };'), T_GF, ["a failed or empty read keeps the safe default (the denial), and the deny stays static"])
 M("G1-UN1-unusable-flag-never-sent", GF, E("        ...(unusable ? { unusable: true } : {}),\n", ""), T_GF, ["leaves the row approved but flags the status frame unusable", "the re-proposal path flags an unusable approval the same way"])
 M("G1-UN2-requester-not-member-not-flagged-unusable", GF, E('return reason === "decider_not_owner" || reason === "requester_not_member";', 'return reason === "decider_not_owner";'), T_GF, ["reason requester_not_member leaves the row approved but flags the status frame unusable"])
@@ -1227,11 +1238,11 @@ python3 "$PROBE_PY" "$CAN/commented.ts" "$CAN/commented.json" > "$CAN/commented.
 check "harness row (probe-comment): anchors that exist only in comments are reported MISSING by the static probe checker" grep -q 'MISSING probe: a case where canUseTool was never invoked is the BYPASS verdict' "$CAN/commented.log"
 
 assert_fixture_dir "$SB"
-# 432 rows today (review of #13848 added 1: G1-K10, the all-zero key; #11637 PR-3b1 added 1: G1-K9, the injected key length; before it, 430: #11534 added 8: G1-RPC1..2 and G199-1..6, the RPC adapter, migration 199 and verify/199's ordered LIKE; before it, 422:
+# 440 rows today (#11534 PR 1 added 8: G1-CAP5..CAP7, G1-C14 and G1-PC3..PC6, the session slot reservation and the input caps, and re-anchored CAP3, CAP4, C12, GD18, LO7; before it, 432: review of #13848 added 1: G1-K10, the all-zero key; #11637 PR-3b1 added 1: G1-K9, the injected key length; before it, 430: #11534 added 8: G1-RPC1..2 and G199-1..6, the RPC adapter, migration 199 and verify/199's ordered LIKE; before it, 422:
 # the test-design seat added G1-VC5 and G1-CV23; before it, 420: the review's CTO F54-F57/F60 rulings re-anchored G198-ST1, ST2, G2-2, replaced G2-3 (no tool-name argument
 # any more) and added 7: G198-ST3, ST4, PS1 and G1-VC1..VC4; before it, 413: CTO F52 retired 6: G1-CV5..CV9 and G1-CV15, with the generic REST path and query validators, and added 7:
 # G1-CV16..CV22, the VEND_REST_ENDPOINTS allowlist; before it, 412: #11637 PR-3a task 5.3 added 15: G1-CV1..G1-CV15, the vend builder, the audit validator and the RPC-code list; before it, 397: #11637 PR-3a added 23: G198-*, migration 198's functions and Guards 1-2; before it, 374: #11637 added 1: G1-7g, the credential vend name re-tiered to gated; before it, 373: #12704 fix round 4 added 2: G1-ISO78, G1-ISO79 on the isolated runner; before it, 371: #12597 added 15: G1-LO1..G1-LO15, the legacy runner's Owner check (review added LO11..LO15 and re-anchored LO4, LO7, LO10, G1-7e, G1-7f, G1-GR4, G1-GR5); before it, 356 (the 9b isolated-push change deleted 2 and added 38: G1-ISO1..ISO25, G1-WH1..WH10, G1-GD29, G1-GD30 and the ISO7b equivalent; review round 1 added 34: G1-ISO26..ISO57, G1-WH11, G1-WH12; review round 2 added 23: G1-ISO58..ISO77, G1-WH13..WH15, with G1-ISO27 and G1-HD8 re-anchored); the floor is the count. The verdict classes are pinned too (below, full run only).)
-MIN_MUTANTS=432
+MIN_MUTANTS=440
 TOTAL="$(jq 'length' "$MUTANTS")"
 if [ "$TOTAL" -lt "$MIN_MUTANTS" ]; then printf 'HALT: mutant table has %s rows, floor %s: a truncated table is vacuous\n' "$TOTAL" "$MIN_MUTANTS"; exit 1; fi
 if [ "$TOTAL" != "$DECLARED_TOTAL" ]; then printf 'HALT: mutant table has %s rows but DECLARED_TOTAL is %s — rows arms cannot tile an unaccounted table\n' "$TOTAL" "$DECLARED_TOTAL" >&2; exit 2; fi
@@ -1259,7 +1270,7 @@ if [ "$actual_eq_ids" != "$expected_eq_ids" ] || [ "$actual_resid_ids" != "$expe
   exit 2
 fi
 MUST_KILL_ROWS=$((DECLARED_TOTAL - ${#EQUIVALENT_IDS[@]} - ${#RESIDUAL_IDS[@]}))
-if [ "$MUST_KILL_ROWS" != 426 ]; then printf 'HALT: must-kill census is %s, expected 426\n' "$MUST_KILL_ROWS" >&2; exit 2; fi
+if [ "$MUST_KILL_ROWS" != 434 ]; then printf 'HALT: must-kill census is %s, expected 434\n' "$MUST_KILL_ROWS" >&2; exit 2; fi
 declare -A IS_EQUIVALENT_ROW=() IS_RESIDUAL_ROW=()
 for class_id in "${EQUIVALENT_IDS[@]}"; do IS_EQUIVALENT_ROW["$class_id"]=1; done
 for class_id in "${RESIDUAL_IDS[@]}"; do IS_RESIDUAL_ROW["$class_id"]=1; done
@@ -1274,13 +1285,14 @@ check "harness row (a-anchor): a mutant whose anchor is missing fails the apply 
 # --- Control: the unedited copy, on every distinct test file, must be GREEN with a literal floor of tests, and every test
 # name a row relies on must be among the PASSED tests (so a typo or a renamed test is a harness failure, not a silent no-op).
 declare -A FLOOR=(
-  ["test/approval/gate-flow.test.ts"]=130  # was 129; #12597 runs "a disabled and a throwing flag read behave identically" over all eight tools again (absent is now the unavailable deny)
+  ["test/approval/gate-flow.test.ts"]=133  # was 129; #12597 runs "a disabled and a throwing flag read behave identically" over all eight tools again (absent is now the unavailable deny)
   ["test/approval/legacy-push-owner-fallback.test.ts"]=138  # #12597: 1 precondition + 15 per-tool cases x 8 tools + 16 exempt-tool cases + 1 cap race (review added the 3 answer-time cases, then the hung-read abort and the answer-time session end)
+  ["test/approval/session-slot-reservation.test.ts"]=19  # #12657 (#11534 Guard 1): rows G1-CAP5..CAP7, G1-PC3..PC6
   ["test/approval/gate-flow-resolver-snapshot.test.ts"]=3
-  ["test/approval/canonical.test.ts"]=81
+  ["test/approval/canonical.test.ts"]=82
   ["test/approval/hash-key.test.ts"]=34  # #11637 PR-3b1: rows G1-K9 (the injected key's 32-byte check) and G1-K10 (the all-zero key)
-  ["test/approval/waiters.test.ts"]=19
-  ["test/approval/service.test.ts"]=26
+  ["test/approval/waiters.test.ts"]=24
+  ["test/approval/service.test.ts"]=44
   ["test/approval/migration-180-approval-request.test.ts"]=92
   ["test/approval/tools-census.test.ts"]=37  # #11637: the nine-name set, the vend tier and the vend sweep self-test
   ["test/approval/cc-approval-fail-closed.test.ts"]=47  # #11637: the vend describe (2 arms x 2 runners x 2 queue states, a must-pass and the floor)
@@ -1292,11 +1304,11 @@ declare -A FLOOR=(
   ["test/approval/migration-180-decide-closed.test.ts"]=9
   ["test/approval/gate-flow-grant-deny-paths.test.ts"]=9
   ["test/approval/execution-grant-handlers.test.ts"]=10
-  ["test/server/ws-handler-approval.test.ts"]=37
+  ["test/server/ws-handler-approval.test.ts"]=74
   ["test/build-allowed-tools-census.test.ts"]=47
   ["test/github-tools-push-grant.test.ts"]=19
   ["test/push-branch-pinned.test.ts"]=4
-  ["test/approval/gate-deps.test.ts"]=35
+  ["test/approval/gate-deps.test.ts"]=41
   ["test/approval/approval-ops-real-sink.test.ts"]=13
   ["test/approval/ops-sink.test.ts"]=39
   ["test/approval/gate-flow-payload.test.ts"]=4
@@ -1495,7 +1507,7 @@ if [ "$_seen_rows_flag" = 1 ]; then
 else
   EXPECT_EQUIV=4
   EXPECT_RESID=2
-  MIN_KILLED=426
+  MIN_KILLED=434
   if [ "$SURVIVED_EQ" != "$EXPECT_EQUIV" ] || [ "$SURVIVED_RES" != "$EXPECT_RESID" ] || [ "$KILLED" -lt "$MIN_KILLED" ]; then
     printf '[FATAL] verdict classes: killed=%s (floor %s) equivalent=%s (expected %s) residual=%s (expected %s)\n' "$KILLED" "$MIN_KILLED" "$SURVIVED_EQ" "$EXPECT_EQUIV" "$SURVIVED_RES" "$EXPECT_RESID" >&2
     exit 1
@@ -1503,8 +1515,8 @@ else
 fi
 
 # Anti-vacuity: the floor is a literal directly above its `if`, and reported by printf + exit, never through ok/bad.
-# 925 = 491 checks before the mutant loop (19 harness + 45 control files + 426 rows with a named detector + harness row b;
-# a rows arm prints it as unconditional-check-base=491) + 432 mutants + 2 after the loop
+# 942 = 500 checks before the mutant loop (19 harness + 46 control files + 434 rows with a named detector + harness row b;
+# a rows arm prints it as unconditional-check-base=500) + 440 mutants + 2 after the loop
 # (tracked-status, harness row c). Rows arms enforce the same base floor and then exact range accounting below.
 # Keep MIN_CHECKS directly above a standalone `if` inside the unflagged branch: guard-vacuity-floor slices
 # that pair into an executable mutant, while an `elif` or separated threshold is unconstructible.
@@ -1516,7 +1528,7 @@ if [ "$_seen_rows_flag" = 1 ]; then
     exit 1
   fi
 else
-  MIN_CHECKS=925
+  MIN_CHECKS=942
   if [ "$CHECKED" -lt "$MIN_CHECKS" ]; then
     printf '[FATAL] assertion floor: only %s assertions ran, floor %s: the battery is vacuous\n' "$CHECKED" "$MIN_CHECKS" >&2
     exit 1

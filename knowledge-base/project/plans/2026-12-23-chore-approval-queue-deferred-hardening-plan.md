@@ -34,6 +34,8 @@ The work ships as three PRs, in this order:
 
 **The code-only rows do not wait for the migration.** PR 1 is safe with or without PR 2: until PR 2 is applied, the database never raises `AP432`.
 
+**Update 2026-12-23T12:38Z: a read-only listing, authorised by the operator, shows the flag ON for every production workspace (U1 in the decision record). Where this plan says "unverified", cite that dated listing instead.**
+
 **The flag state is unverified, and the brief and the records disagree.** The brief says the `approval-queue` flag is uncreated and OFF. ADR-309 (2026-11-09 addendum) and the compliance-posture row record one listing, 2026-11-08 23:51 +01:00, showing it ON for every production workspace, and no later reading exists. This plan touches no flag, but it cannot promise the change is dark: PR 1 is designed and reviewed as if the queue is live (R21, U1, U2).
 
 #11534 stays open after both PRs, because deferred rows remain (R18).
