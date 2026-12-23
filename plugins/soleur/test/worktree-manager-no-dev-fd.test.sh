@@ -16,17 +16,17 @@ while IFS= read -r var; do
 done <<< "$(env | grep -oP '^GIT_\w+' || true)"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-trap '[[ -z "${TEST_DIR:-}" ]] || rm -rf "$TEST_DIR"' EXIT
+export TMPDIR="${TMPDIR:-/var/tmp}"
+TEST_DIR=$(mktemp -d)
+trap 'rm -rf "$TEST_DIR"' EXIT
 source "$SCRIPT_DIR/test-helpers.sh"
 SCRIPT="$SCRIPT_DIR/../skills/git-worktree/scripts/worktree-manager.sh"
-export TMPDIR="${TMPDIR:-/var/tmp}"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 
 echo "=== worktree-manager.sh with an empty /proc ==="
 
 # --- T1: no process substitution in the script's code ------------------------
 psub_lines() { grep -nE '(^|[[:space:]<>])[<>]\(' "$1" | grep -vE '^[0-9]+:[[:space:]]*#' || true; }
-TEST_DIR=$(mktemp -d)
 assert_fixture_dir "$TEST_DIR"
 printf '%s\n' '# prose: < <(x)' 'done < <(ls)' 'cat <(ls)' 'ls > >(cat)' 'x=$(( 1 <(2) ))' > "$TEST_DIR/control.sh"
 assert_eq "4" "$(psub_lines "$TEST_DIR/control.sh" | wc -l)" "T1 control: the pattern finds each form and skips comments"
@@ -57,7 +57,10 @@ git init -q --bare -b main "$TEST_DIR/origin.git"
 git -C "$REPO" remote add origin "$TEST_DIR/origin.git"
 git -C "$REPO" push -q origin main
 
-run_wm() { (cd "$REPO" && no_proc bash "$SCRIPT" --yes "$@") > "$TEST_DIR/out" 2>&1; }
+run_wm() {
+  assert_fixture_dir "$TEST_DIR"
+  (cd "$REPO" && no_proc bash "$SCRIPT" --yes "$@") > "$TEST_DIR/out" 2>&1
+}
 
 rc=0; run_wm --no-install create feat-x || rc=$?
 assert_eq "0" "$rc" "T3: create exits 0"
