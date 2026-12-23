@@ -646,7 +646,7 @@ if [ -e "$REVIEW_DIR/mint.err" ] || [ -e "$REVIEW_DIR/apply.log" ]; then
     s="$(slug_of "$REVIEW_DIR/mint.err")"
     if [ -n "$s" ]; then say "that run minted the read token slug $s"; else say "that run may have minted a read token; count them with $MINT_FORM --count"; fi
   fi
-  die 1 'refused: another run already used this plan and has not cleaned up: it still runs, or it was killed. Change nothing while it or its Terraform runs; then follow "A killed run" in runbook section 3.0'
+  die 1 'refused: another run already used this plan and has not cleaned up: it still runs, or it was killed. Change nothing while it or its Terraform runs. If its directory is still there after that, follow "A killed run" in runbook section 3.0'
 fi
 [[ "${REVIEW_DIR##*/}" =~ ^plan\.$APP_TREE\.[A-Za-z0-9]{6}$ ]] || die 1 "refused: this plan was not made on the $APP tree that origin/main holds now; re-plan, then remove $REVIEW_DIR (it holds credentials)"
 [ -f "$APPLY_PLAN" ] || die 1 'refused: the named plan does not exist'

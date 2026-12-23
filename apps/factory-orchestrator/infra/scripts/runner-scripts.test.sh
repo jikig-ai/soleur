@@ -1047,11 +1047,12 @@ make_minted; echo "mint-runner-read-token: minted slug=$SYN_SLUG name=x" >"${PLA
 run_apply host --apply "$PLANFILE"
 check "token: a plan that a killed run already used is refused, its slug is named and nothing is revoked" \
   "refused 'another run already used this plan and has not cleaned up' && said 'that run minted the read token slug $SYN_SLUG' && ! said 're-plan' && no_write && [ -f '$PLANFILE' ]"
-make_minted; : >"${PLANFILE%/*}/mint.err"; old="${PLANFILE%/*}"; moved="${old%/*}/plan.0000000000000000000000000000000000000000.${old##*.}"; mv "$old" "$moved"
-run_apply host --apply "$moved/plan.tfplan"
+make_minted; name="plan.0000000000000000000000000000000000000000.abcdef"; mkdir -p "$T/xdg/factory-runner-apply/$name"
+cp "$PLANFILE" "$T/xdg/factory-runner-apply/$name/plan.tfplan"; : >"$T/xdg/factory-runner-apply/$name/mint.err"
+run_apply host --apply "$T/xdg/factory-runner-apply/$name/plan.tfplan"
 check "token: a run killed during its mint is reported before the tree id, with the count command" \
   "refused 'another run already used this plan and has not cleaned up' && said 'may have minted a read token; count them with $MINT_CMD --count' && ! said 're-plan' && no_write"
-rm -rf "$moved"
+rm -rf "$T/xdg/factory-runner-apply/$name"
 make_minted; : >"${PLANFILE%/*}/apply.log"
 run_apply host --apply "$PLANFILE"
 check "plan binding: a plan whose apply was killed is refused" "refused 'another run already used this plan and has not cleaned up' && ! said 'read token' && no_write"

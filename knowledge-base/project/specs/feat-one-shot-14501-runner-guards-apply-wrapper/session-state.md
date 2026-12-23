@@ -76,3 +76,10 @@ Round-1 findings: all closed, except PR-8 and PR-10 (partly, closed by this roun
 - Shellcheck seat P2 and SEC-G3: other id formats at the end of a log. Without an error, only lines that hold no value are printed. class=log output round=2 class-fix=landed run-time-binding=n/a
 - P3, all fixed: PR-12 to PR-14, AS-16, CQG-3 to CQG-6, SEC-G2, F2, F3. The SC2086 rows are deliberate splits that predate the range.
 - One-time mutants for these fixes: 7 run, all red.
+
+### Verification pass and escalation (2026-12-23)
+
+- Verification pass on `e574b4373f`: 1 seat, 0/0/1 (V-1, the condition in the used-plan refusal). All round-2 findings closed.
+- The lead's own acceptance check then found a regression that no seat saw: the new killed-run row in `runner-scripts.test.sh` moved and removed a path through unguarded variables, so `fixture-relative-assert.test.sh` was red (61/2). The round-2 fix commit had not re-run that ratchet. class=test fixture path round=3 class-fix=landed run-time-binding=n/a
+- `fix-round-cap: escalate escalations=0 cap=2 source=tally shas= post_cap=0`: the fix for both goes to an escalated class panel over `40dc65a8fc..HEAD`.
+- `scripts/test-affected-kb-consumers.test.sh` timed out once at 570 s with no output (machine load about 40); re-run with a longer limit.
