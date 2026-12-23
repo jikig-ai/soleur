@@ -3,6 +3,7 @@ import { createServiceClient } from "@/lib/supabase/server";
 import { resolveCurrentWorkspaceId } from "@/server/workspace-resolver";
 import { userHasEffectiveByokKey as defaultUserHasEffectiveByokKey } from "@/server/byok-resolver";
 import { RuntimeAuthError } from "@/lib/supabase/tenant";
+import { AgentSessionsPausedError, assertShimEnforced } from "@/server/agent-shim-enforcement";
 import { reportSilentFallback, warnSilentFallback } from "@/server/observability";
 import * as quietWindow from "@/server/quiet-window";
 import { AgentEnginePersistenceRepository, type PersistenceClient } from "@/server/agent-engine-persistence";
@@ -81,6 +82,7 @@ export type TriggerHeadlessSyncOutcome =
   | "started"
   | "skipped-keyless"
   | "skipped-quiet-window"
+  | "skipped-sessions-paused"
   | "failed";
 
 const HEADLESS_SYNC_PROMPT = "/soleur:sync --headless";
@@ -178,6 +180,23 @@ export async function triggerHeadlessSync(
         "quiet-window: skipped the auto-sync (new-sessions-paused)",
       );
       return "skipped-quiet-window";
+    }
+
+    // Same place, for the shim gate: `startAgentSession` answers that refusal itself and resolves, which would read here as
+    // "started" and leave a failed conversation behind a page that says the analysis is running. The gate sends the alert.
+    try {
+      assertShimEnforced();
+    } catch (err) {
+      if (!(err instanceof AgentSessionsPausedError)) {
+        // Never rethrow: the setup route would record the finished clone as failed.
+        reportSilentFallback(err, { feature: "repo-setup", op: "auto-sync-shim-gate", extra: { userId } });
+        return "failed";
+      }
+      logger.warn(
+        { feature: "repo-setup", op: "agent-sessions-paused-gate", check: err.fault, userIdHash: hashUserIdValue(userId) },
+        "agent sessions paused: skipped the auto-sync",
+      );
+      return "skipped-sessions-paused";
     }
 
     const serviceClient = seams.serviceClient ?? createServiceClient();

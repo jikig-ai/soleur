@@ -15,17 +15,19 @@ import { createChildLogger } from "./logger";
 import { reportSilentFallback } from "./observability";
 import {
   APP_SLUG_LITERAL,
+  AppCredentialsMissingError,
   appCredentials,
   createAppJwt,
   type AppKind,
 } from "./github/app-private-key";
 import {
   assertCustomerInstallationBound,
+  getAllowedCustomerAccountSnapshot,
   isAllowedCustomerInstallationAccount,
 } from "./github/customer-bindings";
 import { isInstallationNotBoundError } from "./github/installation-errors";
 import { isRetryable, delay, MAX_RETRIES, BASE_DELAY_MS } from "./github-retry";
-import { githubEgressUrl } from "./github-url";
+import { assertGithubApiAbsoluteUrl, githubEgressUrl } from "./github-url";
 import { INSTALLATION_NOT_BOUND_ERROR } from "@/lib/repo-connect-codes";
 
 const log = createChildLogger("github-app");
@@ -232,11 +234,31 @@ const GITHUB_GENERATE_TIMEOUT_MS = 30_000;
 // are GitHub-controlled but we don't trust upstream regressions.
 const GITHUB_LOGIN_RE = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38})$/;
 
-interface AppInstallationSummary {
-  id: number;
-  account: { id?: number; login: string; type: string } | null;
-  suspended_at?: string | null;
-}
+/**
+ * Login shape accepted by the authorization helpers: letters, digits, hyphen
+ * and underscore, up to 100 characters (managed-user logins contain `_`).
+ * GITHUB_LOGIN_RE above is intentionally unchanged.
+ */
+const HELPER_LOGIN_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/;
+
+// GitHub's GET /app/installations returns `SimpleUser | Enterprise | null` for
+// `account` (EMU logins may contain `_` and Enterprise accounts omit `login`/
+// `type`). Keep `login`/`type` nullable+optional here so an unrelated third-
+// party EMU or Enterprise installation cannot poison the whole page, while
+// rejecting malformed shapes (e.g. numeric `login`, null array elements).
+const AppInstallationSummarySchema = z.object({
+  id: z.int().positive(),
+  account: z
+    .object({
+      id: z.int().positive().optional(),
+      login: z.string().regex(HELPER_LOGIN_RE).nullable().optional(),
+      type: z.string().min(1).nullable().optional(),
+    })
+    .nullable(),
+  suspended_at: z.string().nullable().optional(),
+});
+
+type AppInstallationSummary = z.infer<typeof AppInstallationSummarySchema>;
 
 function installationEligible(
   kind: AppKind,
@@ -672,6 +694,147 @@ export async function probeOrgMembership(
   return "indeterminate";
 }
 
+const MAX_INSTALLATIONS_PAGES = 10;
+const MAX_LINK_HEADER_CHARS = 4_096;
+const ORG_PROBE_CONCURRENCY = 5;
+
+type ParsedNextLink =
+  | { status: "none" }
+  | { status: "next"; url: string }
+  | { status: "invalid" };
+
+function parseNextLinkUrl(linkHeader: string | null): ParsedNextLink {
+  if (!linkHeader) return { status: "none" };
+  if (linkHeader.length > MAX_LINK_HEADER_CHARS) return { status: "invalid" };
+  for (const segment of linkHeader.split(",")) {
+    const match = /^\s*<([^>\s]+)>\s*;(.*)$/.exec(segment);
+    if (!match) continue;
+    const [, rawUrl, params] = match;
+    if (!/(?:^|;)\s*rel\s*=\s*(?:"[^"]*\bnext\b[^"]*"|next(?:\s*;|\s*$))/i.test(params)) {
+      continue;
+    }
+    try {
+      // Delegate origin, userinfo, backslash, fragment, control-char, and
+      // literal/percent-encoded dot-segment checks to the shared egress guard
+      // so hostile Link headers fail cleanly without Sentry url-refused noise.
+      const canonicalHref = assertGithubApiAbsoluteUrl(rawUrl);
+      const parsed = new URL(canonicalHref);
+      if (parsed.pathname !== "/app/installations") {
+        return { status: "invalid" };
+      }
+      return { status: "next", url: canonicalHref };
+    } catch {
+      return { status: "invalid" };
+    }
+  }
+  return { status: "none" };
+}
+
+async function listAppInstallations(
+  kind: AppKind,
+  jwt: string,
+  signal?: AbortSignal,
+  stopWhen?: (accumulated: readonly AppInstallationSummary[]) => boolean,
+): Promise<{
+  installations: AppInstallationSummary[];
+  degraded: boolean;
+  truncated: boolean;
+}> {
+  const installations: AppInstallationSummary[] = [];
+  const seenUrls = new Set<string>();
+  let nextUrl = `${GITHUB_API}/app/installations?per_page=100`;
+
+  for (let pageIndex = 0; pageIndex < MAX_INSTALLATIONS_PAGES; pageIndex += 1) {
+    if (signal?.aborted) {
+      return { installations, degraded: true, truncated: false };
+    }
+    if (seenUrls.has(nextUrl)) {
+      log.warn({ kind, pageIndex }, "Cycle detected in /app/installations pagination");
+      return { installations, degraded: true, truncated: false };
+    }
+    seenUrls.add(nextUrl);
+
+    let response: Response;
+    try {
+      response = await githubFetch(nextUrl, {
+        headers: { Authorization: `Bearer ${jwt}` },
+        redirect: "manual",
+        ...(signal ? { signal } : {}),
+      });
+    } catch (err) {
+      log.warn(
+        { kind, errMessage: err instanceof Error ? err.message : String(err) },
+        "Failed to list app installations",
+      );
+      return { installations, degraded: true, truncated: false };
+    }
+
+    // Check `typeof response.status === "number"` to stay compatible with
+    // legacy statusless Vitest fetch mocks while rejecting real non-200s (e.g. 3xx).
+    if (
+      !response.ok ||
+      (typeof response.status === "number" && response.status !== 200)
+    ) {
+      await response.body?.cancel().catch(() => {});
+      log.warn(
+        { kind, status: response.status },
+        "Failed to list app installations",
+      );
+      return { installations, degraded: true, truncated: false };
+    }
+
+    let rawPage: unknown;
+    try {
+      rawPage = await response.json();
+    } catch (err) {
+      log.warn(
+        { kind, errMessage: err instanceof Error ? err.message : String(err) },
+        "Malformed JSON from /app/installations",
+      );
+      return { installations, degraded: true, truncated: false };
+    }
+
+    const parsedPage = z.array(AppInstallationSummarySchema).safeParse(rawPage);
+    if (!parsedPage.success) {
+      log.warn({ kind }, "Malformed payload from /app/installations");
+      return { installations, degraded: true, truncated: false };
+    }
+
+    installations.push(...parsedPage.data);
+
+    if (stopWhen?.(installations)) {
+      return { installations, degraded: false, truncated: false };
+    }
+
+    // Guard `headers?.get` for legacy headerless Vitest fetch mocks.
+    const linkHeader =
+      typeof response.headers?.get === "function"
+        ? response.headers.get("link")
+        : null;
+    const parsedNext = parseNextLinkUrl(linkHeader);
+    switch (parsedNext.status) {
+      case "invalid":
+        log.warn({ kind, pageIndex }, "Invalid Link header from /app/installations");
+        return { installations, degraded: true, truncated: false };
+      case "none":
+        return { installations, degraded: false, truncated: false };
+      case "next":
+        nextUrl = parsedNext.url;
+        break;
+      default: {
+        const _exhaustive: never = parsedNext;
+        return _exhaustive;
+      }
+    }
+  }
+
+  log.warn(
+    { kind, maxPages: MAX_INSTALLATIONS_PAGES },
+    "/app/installations pagination cap reached",
+  );
+  return { installations, degraded: false, truncated: true };
+}
+
 /**
  * Iterate all app installations looking for org installations where the
  * given user is a member. Returns the first matching installation ID, plus a
@@ -684,27 +847,18 @@ async function findOrgInstallationForUser(
   githubLogin: string,
   signal?: AbortSignal,
 ): Promise<{ installationId: number | null; degraded: boolean }> {
-  const response = await githubFetch(
-    `${GITHUB_API}/app/installations?per_page=100`,
-    { headers: { Authorization: `Bearer ${jwt}` }, ...(signal ? { signal } : {}) },
-  );
-
-  if (!response.ok) {
-    log.warn(
-      { status: response.status },
-      "Failed to list app installations for org detection",
-    );
+  const list = await listAppInstallations(kind, jwt, signal);
+  if (list.degraded && list.installations.length === 0) {
     return { installationId: null, degraded: true };
   }
 
-  const installations = (await response.json()) as AppInstallationSummary[];
-  const orgInstallations = installations.filter(
+  const orgInstallations = list.installations.filter(
     (i) => i.account?.type === "Organization" && installationEligible(kind, i),
   );
 
-  let degraded = false;
+  let degraded = list.degraded || list.truncated;
   for (const inst of orgInstallations) {
-    if (!inst.account) continue;
+    if (!inst.account?.login) continue;
     // Past the caller's deadline the remaining orgs are unchecked, not absent.
     if (signal?.aborted) {
       degraded = true;
@@ -746,6 +900,214 @@ async function findOrgInstallationForUser(
   return { installationId: null, degraded };
 }
 
+/** Reason a pre-redirect customer eligibility check stayed fail-open. */
+export type PreRedirectIndeterminateReason =
+  | "invalid_login"
+  | "config_degraded"
+  | "credentials_unavailable"
+  | "installations_fetch_failed"
+  | "installations_truncated"
+  | "membership_probe_failed"
+  | "uninstalled_allowed_account";
+
+/** Outcome of {@link checkCustomerPreRedirectEligibility}. */
+export type CustomerPreRedirectEligibilityResult =
+  | { status: "eligible" }
+  | { status: "not_eligible" }
+  | { status: "indeterminate"; reason: PreRedirectIndeterminateReason };
+
+/**
+ * Determine whether `githubLogin` can connect via the customer GitHub App
+ * BEFORE redirecting the user to GitHub App installation.
+ *
+ * Returns `not_eligible` ONLY when:
+ *   1. `githubLogin` is well-formed and customer Gate-A config is non-degraded;
+ *   2. paginated `GET /app/installations` via the customer App JWT completes
+ *      without fault or truncation;
+ *   3. every account in `DOGFOOD_ACCOUNT_IDS ∪ activeGateA.byAccountId` already
+ *      has an active non-suspended bound customer App installation; AND
+ *   4. `githubLogin` matches none of those bound personal/org accounts (with
+ *      zero degraded membership probes).
+ *
+ * Fails open (`indeterminate`) in every other case so a first-time Gate-A
+ * partner or an upstream outage is never falsely blocked pre-redirect;
+ * `POST /api/repo/install` stays fail-closed after installation. Never falls
+ * back to `"ops"`.
+ */
+export async function checkCustomerPreRedirectEligibility(
+  kind: "customer",
+  githubLogin: string,
+  signal?: AbortSignal,
+): Promise<CustomerPreRedirectEligibilityResult> {
+  if (!HELPER_LOGIN_RE.test(githubLogin)) {
+    return { status: "indeterminate", reason: "invalid_login" };
+  }
+
+  const snapshot = getAllowedCustomerAccountSnapshot();
+  if (snapshot.configDegraded) {
+    return { status: "indeterminate", reason: "config_degraded" };
+  }
+
+  let jwt: string;
+  try {
+    jwt = createAppJwt(kind);
+  } catch (err) {
+    if (!(err instanceof AppCredentialsMissingError)) {
+      reportSilentFallback(
+        {
+          name: err instanceof Error ? err.name : typeof err,
+          message: err instanceof Error ? err.message : String(err),
+        },
+        {
+          feature: "github-app",
+          op: "app-credentials-invalid",
+          tags: { kind: "customer" },
+          message:
+            "Customer GitHub App credentials unusable during pre-redirect eligibility check",
+        },
+      );
+    }
+    return { status: "indeterminate", reason: "credentials_unavailable" };
+  }
+
+  const targetLogin = githubLogin.toLowerCase();
+  const coveredAccountIds = new Set<number>();
+  let scannedIndex = 0;
+
+  const stopWhen = (accumulated: readonly AppInstallationSummary[]): boolean => {
+    for (; scannedIndex < accumulated.length; scannedIndex += 1) {
+      const inst = accumulated[scannedIndex];
+      if (!installationEligible(kind, inst)) continue;
+      const account = inst.account;
+      if (typeof account?.id === "number" && snapshot.accountIds.has(account.id)) {
+        coveredAccountIds.add(account.id);
+      }
+      // Early-exit immediately when a bound active personal account already matches.
+      if (
+        account?.type === "User" &&
+        typeof account.login === "string" &&
+        account.login.toLowerCase() === targetLogin
+      ) {
+        return true;
+      }
+    }
+    return coveredAccountIds.size === snapshot.accountIds.size;
+  };
+
+  const list = await listAppInstallations(kind, jwt, signal, stopWhen);
+  if (list.degraded) {
+    return { status: "indeterminate", reason: "installations_fetch_failed" };
+  }
+  if (list.truncated) {
+    return { status: "indeterminate", reason: "installations_truncated" };
+  }
+
+  const eligibleInstallations = list.installations.filter((inst) =>
+    installationEligible(kind, inst),
+  );
+  const orgCandidates: Array<{ id: number; login: string }> = [];
+  let probeDegraded = false;
+
+  for (const inst of eligibleInstallations) {
+    const account = inst.account;
+    if (!account || typeof account.login !== "string" || typeof account.type !== "string") {
+      probeDegraded = true;
+      continue;
+    }
+    if (account.type === "User") {
+      if (account.login.toLowerCase() === targetLogin) {
+        return { status: "eligible" };
+      }
+      continue;
+    }
+    if (account.type === "Organization") {
+      orgCandidates.push({ id: inst.id, login: account.login });
+      continue;
+    }
+    probeDegraded = true;
+  }
+
+  if (orgCandidates.length > 0) {
+    const matchController = new AbortController();
+    const probeSignal = signal
+      ? AbortSignal.any([signal, matchController.signal])
+      : matchController.signal;
+    let matched = false;
+    let nextCandidateIndex = 0;
+
+    const workerCount = Math.min(ORG_PROBE_CONCURRENCY, orgCandidates.length);
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (!matched) {
+          const idx = nextCandidateIndex;
+          nextCandidateIndex += 1;
+          if (idx >= orgCandidates.length) return;
+          if (probeSignal.aborted) {
+            if (!matched) probeDegraded = true;
+            return;
+          }
+          const org = orgCandidates[idx];
+          let installationToken: string;
+          try {
+            installationToken = await generateInstallationToken(kind, org.id, {
+              permissions: { members: "read" },
+              signal: probeSignal,
+            });
+          } catch (err) {
+            if (!matched) {
+              if (!probeSignal.aborted) {
+                log.warn(
+                  { err, installationId: org.id },
+                  "Failed to generate installation token for pre-redirect eligibility check",
+                );
+              }
+              probeDegraded = true;
+            }
+            continue;
+          }
+          const outcome = await probeOrgMembership(
+            org.login,
+            githubLogin,
+            installationToken,
+            probeSignal,
+          );
+          switch (outcome) {
+            case "member":
+              matched = true;
+              matchController.abort();
+              return;
+            case "not-member":
+              break;
+            case "indeterminate":
+              if (!matched) probeDegraded = true;
+              break;
+            default: {
+              const _exhaustive: never = outcome;
+              return _exhaustive;
+            }
+          }
+        }
+      }),
+    );
+
+    if (matched) {
+      return { status: "eligible" };
+    }
+  }
+
+  if (probeDegraded) {
+    return { status: "indeterminate", reason: "membership_probe_failed" };
+  }
+
+  for (const allowedAccountId of snapshot.accountIds) {
+    if (!coveredAccountIds.has(allowedAccountId)) {
+      return { status: "indeterminate", reason: "uninstalled_allowed_account" };
+    }
+  }
+
+  return { status: "not_eligible" };
+}
+
 /**
  * Find the GitHub App installation whose ACCOUNT LOGIN equals `login`
  * (case-insensitive) — i.e. the installation that OWNS that account's repos.
@@ -769,10 +1131,11 @@ export async function findInstallationByAccountLogin(
   login: string,
 ): Promise<number | null> {
   const jwt = createAppJwt(kind);
-  // Single page of 100 — same cap as findOrgInstallationForUser. If the App
-  // ever exceeds 100 installations, an owner install on a later page is missed
-  // (returns null → caller keeps its installation, fail-safe). Revisit with
-  // Link-header pagination if the App scales past that.
+  // Single page of 100 (`findOrgInstallationForUser` now paginates up to 10
+  // pages via `listAppInstallations`). If the App ever exceeds 100
+  // installations, an owner install on a later page is missed (returns null →
+  // caller keeps its installation, fail-safe). Revisit with `listAppInstallations`
+  // if the App scales past that.
   const response = await githubFetch(
     `${GITHUB_API}/app/installations?per_page=100`,
     { headers: { Authorization: `Bearer ${jwt}` } },
@@ -957,11 +1320,44 @@ export async function generateInstallationToken(
     signal?: AbortSignal;
   } = {},
 ): Promise<string> {
-  if (kind === "customer") {
-    await assertCustomerInstallationBound(installationId);
-  }
   const minRemainingMs = opts.minRemainingMs ?? TOKEN_SAFETY_MARGIN_MS;
   const { permissions, repositories, signal } = opts;
+  if (kind === "customer") {
+    if (signal?.aborted) {
+      throw signal.reason instanceof Error
+        ? signal.reason
+        : new DOMException("Aborted", "AbortError");
+    }
+    if (signal) {
+      const boundPromise = assertCustomerInstallationBound(installationId);
+      // Avoid unhandled rejection if the caller signal aborts first; the
+      // shared binding lookup completes cleanly in the background for other waiters.
+      boundPromise.catch(() => {});
+      let onAbort: (() => void) | undefined;
+      try {
+        await Promise.race([
+          boundPromise,
+          new Promise<never>((_, reject) => {
+            onAbort = () =>
+              reject(
+                signal.reason instanceof Error
+                  ? signal.reason
+                  : new DOMException("Aborted", "AbortError"),
+              );
+            if (signal.aborted) {
+              onAbort();
+              return;
+            }
+            signal.addEventListener("abort", onAbort, { once: true });
+          }),
+        ]);
+      } finally {
+        if (onAbort) signal.removeEventListener("abort", onAbort);
+      }
+    } else {
+      await assertCustomerInstallationBound(installationId);
+    }
+  }
   const cacheKey = `${kind}:${installationTokenCacheKey(
     installationId,
     permissions,
@@ -1093,13 +1489,6 @@ export async function generateInstallationToken(
 // A future typed "not bound" error must be re-thrown by these catches, never
 // mapped to `indeterminate`.
 // ---------------------------------------------------------------------------
-
-/**
- * Login shape accepted by the authorization helpers: letters, digits, hyphen
- * and underscore, up to 100 characters (managed-user logins contain `_`).
- * GITHUB_LOGIN_RE above is intentionally unchanged.
- */
-const HELPER_LOGIN_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/;
 
 /** `delay` that resolves early once `signal` aborts. */
 function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {

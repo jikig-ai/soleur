@@ -428,11 +428,11 @@ app.prepare().then(() => {
             extra: { err: String(err) },
           }),
         );
-      // #8752: the Agent SDK sandbox's hardening pair (bwrap PATH shim +
+      // #8752: the Agent SDK sandbox's hardening pair (enforced bwrap shim +
       // committed nested-userns filter artifact) is measured once here —
       // report-only like the C4 probe; it never gates a deploy.
       void Promise.resolve()
-        .then(verifyAgentSandboxHardening)
+        .then(() => verifyAgentSandboxHardening())
         .catch((err) =>
           reportSilentFallback(null, {
             feature: "agent-sandbox",

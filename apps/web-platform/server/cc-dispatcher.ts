@@ -179,6 +179,7 @@ import {
   RepoNotReadyError,
   type RepoReadiness,
 } from "./repo-readiness";
+import { AgentSessionsPausedError, assertShimEnforced } from "./agent-shim-enforcement";
 import {
   assertActiveWorkspaceBound,
   isInstallationNotBoundSessionError,
@@ -2504,6 +2505,8 @@ async function readCcMergeBlockedReason(
 export const realSdkQueryFactory: QueryFactory = async (
   args: QueryFactoryArgs,
 ): Promise<Query> => {
+  // Before the key lease, the worktree lease and the egress processes, so a refused session starts none of them.
+  assertShimEnforced();
   // PR-C §2.11 (#3244): wrap body in `runWithByokLease` so the plaintext
   // Anthropic key is zeroized on exit and captured-leak attempts throw
   // `ByokLeaseError{cause:"escape"}`. Mirrors agent-runner.ts's
@@ -5137,6 +5140,19 @@ async function reportDispatchSoleurGoError(
       },
       "workspace-not-ready gate: blocked dispatch (workspace not ready)",
     );
+  } else if (err instanceof AgentSessionsPausedError) {
+    // The gate already sent its own tagged event (op shim-not-enforced). WARN without `err`: it leaves the host and ties the refusal
+    // to a conversation, and it is not a second Sentry event.
+    log.warn(
+      {
+        feature: "cc-dispatcher",
+        op: "agent-sessions-paused-gate",
+        check: err.fault,
+        userIdHash: hashUserId(ctx.userId),
+        conversationId: ctx.conversationId,
+      },
+      "agent sessions paused: refused dispatch",
+    );
   } else {
     mirrorWithDebounce(
       err,
@@ -5244,6 +5260,10 @@ async function reportDispatchSoleurGoError(
           }
         : {}),
     });
+  } else if (err instanceof AgentSessionsPausedError) {
+    // MUST sit ABOVE the generic `else`: nothing ran, so the saved session stays resumable once the fault is fixed.
+    // No errorCode yet: a tab opened before this release drops a frame whose code it does not know (lib/types.ts, #14551).
+    ctx.sendToClient(ctx.userId, { type: "error", message: err.message });
   } else {
     // #3266 R7 — stale-resume cleanup. The dispatch was attempted with
     // a persisted session_id but the runner rejected for a reason

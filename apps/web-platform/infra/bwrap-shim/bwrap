@@ -1,6 +1,8 @@
 #!/usr/bin/bash
-# bwrap PATH shim (#8752) — the Agent SDK spawns PATH-resolved `bwrap` (the
-# vendored argv builder's fd-passing contract is set in stone), so this shim
+# bwrap shim (#8752) — the Claude CLI starts this file as its sandbox binary
+# because /etc/claude-code/managed-settings.json names it (see
+# server/agent-shim-enforcement.ts); it also stands first on PATH. The vendored
+# argv builder's fd-passing contract is set in stone, so this shim
 # gives the agent sandbox what we control directly in the C4 chain:
 #
 #   1. inherited-fd hygiene — every fd above stderr that the argv does not
