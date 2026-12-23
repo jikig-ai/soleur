@@ -839,14 +839,8 @@
     "does_not_defend": "a compromised jump holder (web-1 or bastion holds the real host key); a stolen CI SSH key plus a CF Access service token (that authenticates as CI, not as the host); a wrong committed pin is caught only by the pre-merge and merge-time probes, not by this connection",
     "disclosed_as": "not-publicly-claimed",
     "min_tls_version": "ssh-2",
-    "pqc_kex": "classical-exception",
-    "pqc_evidence": "Hybrid-PQ-first KexAlgorithms committed in #13771 Wave 1.4 (.github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh filters mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com ahead of classical EC fallback via ssh -Q kex; apps/web-platform/infra/cloud-init.yml pins 01-hardening.conf for cattle web hosts while web-1 stays on stock Ubuntu 24.04 OpenSSH_9.6p1 defaults per Scope #4; scripts/lib/jump-dial.sh and apps/web-platform/infra/scripts/jump-dial-probe.sh log negotiated kex=<alg>). Remains classical-exception per ADR-343 C1 awaiting post-merge cattle replaces and live jump-dial-probe.yml verification graded by scripts/followthroughs/ssh-pq-kex-13771.sh (tracked #13989, exit 5 VERIFIED_READY_FOR_LEDGER_FLIP) before flipping to hybrid-sntrup; classical EC fallback stays enabled for Terraform Go crypto/ssh.",
-    "pqc_exception": {
-     "justification": "Hybrid-PQ-first OpenSSH KexAlgorithms are committed in Wave 1.4 (#13771), awaiting post-merge cattle host replaces and live jump-dial-probe.yml verification before promoting to hybrid-sntrup per ADR-343 C1; classical EC fallback stays enabled for Terraform Go crypto/ssh.",
-     "tracking_issue": "#13989",
-     "reevaluate_when": "scripts/followthroughs/ssh-pq-kex-13771.sh emits VERIFIED_READY_FOR_LEDGER_FLIP (exit 5) confirming live hybrid-PQ KEX on jump-dial-probe.yml post-replace (#13989 / #13771) or expires_on is reached",
-     "expires_on": "2027-03-06"
-    }
+    "pqc_kex": "hybrid-sntrup",
+    "pqc_evidence": "Verified live post-replace on 2026-12-23 (#13771 / #13989, ADR-343 C1): jump-dial-probe.yml run 51304301838 (2026-12-23T10:01:20Z, holder=web-1, verdict=PASS targets=3 ok=3) measured target=jump hostkey=ok kex=sntrup761x25519-sha512@openssh.com alongside target=web-2 and target=git-data (also sntrup761x25519-sha512@openssh.com), following web-platform-release.yml run 51237664817, bastion-host-replace run 50142777254, web-2 replace run 49906764724, and git-data-host-replace run 51278584567. Configured in .github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh (filtering mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com ahead of classical EC fallback via ssh -Q kex) and apps/web-platform/infra/cloud-init.yml (01-hardening.conf for cattle web hosts; web-1 stays on stock Ubuntu 24.04 OpenSSH_9.6p1 defaults per Scope #4); classical EC fallback stays enabled for Terraform Go crypto/ssh."
    }
   },
   {
@@ -871,14 +865,8 @@
     "does_not_defend": "a reader of main-root Terraform state (which holds the host private key, also embedded in git-data's user_data) who also holds a network position (#8209); a rooted git-data host answering falsely (a pinned key authenticates the host, not its answers)",
     "disclosed_as": "not-publicly-claimed",
     "min_tls_version": "ssh-2",
-    "pqc_kex": "classical-exception",
-    "pqc_evidence": "Hybrid-PQ-first KexAlgorithms committed in #13771 Wave 1.4 (.github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh ssh -Q kex filtering and apps/web-platform/infra/cloud-init-git-data.yml 01-hardening.conf pinning sntrup761x25519-sha512@openssh.com ahead of classical EC fallback). Remains classical-exception per ADR-343 C1 awaiting post-merge git-data-rung2-rehearsal.yml + git-data-host-replace and live jump-dial-probe.yml verification graded by scripts/followthroughs/ssh-pq-kex-13771.sh (tracked #13989, exit 5 VERIFIED_READY_FOR_LEDGER_FLIP) before flipping to hybrid-sntrup.",
-    "pqc_exception": {
-     "justification": "Hybrid-PQ-first OpenSSH KexAlgorithms for direct-tcpip sessions to git-data are committed in Wave 1.4 (#13771), awaiting post-merge git-data-host-replace and live jump-dial-probe.yml verification before promoting to hybrid-sntrup per ADR-343 C1.",
-     "tracking_issue": "#13989",
-     "reevaluate_when": "scripts/followthroughs/ssh-pq-kex-13771.sh emits VERIFIED_READY_FOR_LEDGER_FLIP (exit 5) confirming live hybrid-PQ KEX to git-data post-replace (#13989 / #13771) or expires_on is reached",
-     "expires_on": "2027-03-06"
-    }
+    "pqc_kex": "hybrid-sntrup",
+    "pqc_evidence": "Verified live post-replace on 2026-12-23 (#13771 / #13989, ADR-343 C1): following git-data-rung2-rehearsal.yml run 51169580712 (PR #14564) and git-data-host-replace run 51278584567 (2026-12-23T07:46:14Z, boot_complete, luks_mounted=yes, rotated pin reloaded), jump-dial-probe.yml run 51304301838 (2026-12-23T10:01:20Z, holder=web-1, verdict=PASS targets=3 ok=3) measured target=git-data banner=ok hostkey=ok kex=sntrup761x25519-sha512@openssh.com. Configured in .github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh (ssh -Q kex filtering) and apps/web-platform/infra/cloud-init-git-data.yml (01-hardening.conf pinning sntrup761x25519-sha512@openssh.com ahead of classical EC fallback)."
    }
   },
   {
@@ -890,14 +878,8 @@
     "does_not_defend": "a reader of main-root Terraform state (the host private key lives there and in user_data) who also holds a private-network position (#8209); a writer of Doppler prd who replaces GIT_DATA_SSH_HOST_KEY with their own key and holds a private-network position (the app then pins the impersonator; detected only after the fact by scheduled-terraform-drift.yml); a rooted web-1, which holds the transport, provision and remove keys; a rooted git-data answering falsely under its own key",
     "disclosed_as": "not-publicly-claimed",
     "min_tls_version": "ssh-2",
-    "pqc_kex": "classical-exception",
-    "pqc_evidence": "Hybrid-PQ-first KexAlgorithms committed in #13771 Wave 1.4 (apps/web-platform/server/git-auth.ts resolveSshKexAlgorithms lazily filters mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com ahead of classical EC fallback via ssh -Q kex with reportSilentFallback mirroring; apps/web-platform/infra/git-data-container-probe.sh passes static hybrid-PQ-first -o KexAlgorithms; apps/web-platform/infra/cloud-init-git-data.yml pins 01-hardening.conf). Remains classical-exception per ADR-343 C1 awaiting post-merge web-platform-release.yml deploy, git-data-host-replace, and live jump-dial-probe.yml verification graded by scripts/followthroughs/ssh-pq-kex-13771.sh (tracked #13989, exit 5 VERIFIED_READY_FOR_LEDGER_FLIP) before flipping to hybrid-sntrup (proof boundary per CTO ruling: release + git-auth client tests + live git-data KEX probe; mlkem768x25519-sha256 negotiates once git-data upgrades to Ubuntu 26.04 in W3.1 #13777).",
-    "pqc_exception": {
-     "justification": "Hybrid-PQ-first OpenSSH KexAlgorithms on the web-host container to git-data private-network SSH link are committed in Wave 1.4 (#13771), awaiting post-merge web-platform-release.yml deploy, git-data-host-replace, and live jump-dial-probe.yml verification before promoting to hybrid-sntrup per ADR-343 C1.",
-     "tracking_issue": "#13989",
-     "reevaluate_when": "scripts/followthroughs/ssh-pq-kex-13771.sh emits VERIFIED_READY_FOR_LEDGER_FLIP (exit 5) confirming post-release and post-replace live git-data hybrid-PQ KEX (#13989 / #13771) or expires_on is reached",
-     "expires_on": "2027-03-06"
-    }
+    "pqc_kex": "hybrid-sntrup",
+    "pqc_evidence": "Verified live post-replace on 2026-12-23 (#13771 / #13989, ADR-343 C1): satisfies CTO proof boundary (web-platform-release.yml run 51237664817 deploying apps/web-platform/server/git-auth.ts resolveSshKexAlgorithms + apps/web-platform/infra/git-data-container-probe.sh, git-auth client tests, git-data-host-replace run 51278584567 deploying apps/web-platform/infra/cloud-init-git-data.yml 01-hardening.conf + reloading rotated pin, and live jump-dial-probe.yml run 51304301838 on 2026-12-23T10:01:20Z measuring target=git-data banner=ok hostkey=ok kex=sntrup761x25519-sha512@openssh.com). mlkem768x25519-sha256 negotiates once git-data upgrades to Ubuntu 26.04 in W3.1 (#13777)."
    }
   },
   {
@@ -923,11 +905,11 @@
     "disclosed_as": "not-publicly-claimed",
     "min_tls_version": "ssh-2",
     "pqc_kex": "classical-exception",
-    "pqc_evidence": "Hybrid-PQ-first KexAlgorithms committed in #13771 Wave 1.4 (apps/web-platform/infra/bastion-cloud-init.yml 01-hardening.conf pinning sntrup761x25519-sha512@openssh.com ahead of classical EC fallback; apps/web-platform/infra/bastion-hostkey-proof.sh bastion_kex_proof fail-closed kex_not_pq gate enforced by ssh.service ExecStartPre). Per CTO ruling on ADR-343 C1 wire proof boundary, remains classical-exception until live jump-dial-probe.yml wire-verifies holder=bastion after J-b2 (#12867) flips local.jump_holder to bastion in apps/web-platform/infra/tunnel.tf (reversible to web-1 via J-c; tracked #13989).",
+    "pqc_evidence": "On-host bastion_kex_proof verified live on 2026-12-17 via apply-web-platform-infra.yml bastion-host-replace run 50142777254 at 17e35e35a1 (hcloud_server.bastion 181097155 -> 181384015, apps/web-platform/infra/bastion-cloud-init.yml 01-hardening.conf pinning sntrup761x25519-sha512@openssh.com ahead of classical EC fallback and apps/web-platform/infra/bastion-hostkey-proof.sh fail-closed kex_not_pq gate enforced by ssh.service ExecStartPre; #13771 / #13989). Per CTO ruling on ADR-343 C1 wire proof boundary, remains classical-exception (retargeted to #12867) until J-b2 flips local.jump_holder to bastion in apps/web-platform/infra/tunnel.tf (reversible to web-1 via J-c) and post-flip live jump-dial-probe.yml wire-verifies holder=bastion.",
     "pqc_exception": {
-     "justification": "Bastion sshd hybrid-PQ-first KexAlgorithms and bastion_kex_proof gate are committed in Wave 1.4 (#13771), and J-b2 (#12867) flips local.jump_holder to bastion in tunnel.tf (reversible to web-1 via J-c); remains classical-exception per ADR-343 C1 CTO ruling until post-flip live jump-dial-probe.yml wire-verifies holder=bastion.",
-     "tracking_issue": "#13989",
-     "reevaluate_when": "after J-b2 (#12867) merges and post-flip live jump-dial-probe.yml wire-verifies holder=bastion (#13989), or expires_on is reached",
+     "justification": "On-host bastion_kex_proof passed on bastion-host-replace run 50142777254 (#13771 / #13989), and J-b2 (#12867) flips local.jump_holder to bastion in tunnel.tf (reversible to web-1 via J-c); remains classical-exception per ADR-343 C1 CTO ruling until post-flip live jump-dial-probe.yml wire-verifies holder=bastion.",
+     "tracking_issue": "#12867",
+     "reevaluate_when": "after J-b2 (#12867) merges and post-flip live jump-dial-probe.yml wire-verifies holder=bastion, or expires_on is reached",
      "expires_on": "2027-03-06"
     }
    }
@@ -942,11 +924,11 @@
     "disclosed_as": "not-publicly-claimed",
     "min_tls_version": "ssh-2",
     "pqc_kex": "classical-exception",
-    "pqc_evidence": "OpenSSH KEXAlgorithms on the CF tunnel SSH bridge and the bastion sshd not yet pinned to hybrid mlkem768x25519-sha256 / sntrup761x25519-sha512@openssh.com (#13771)",
+    "pqc_evidence": "Hybrid-PQ-first KexAlgorithms are live on the CF tunnel SSH bridge, web-2 (run 49906764724), bastion (bastion_kex_proof run 50142777254), and git-data (run 51278584567), and jump-dial-probe.yml arm=via-web-2 run 51304443196 (2026-12-23T10:02:04Z) passed (SOLEUR_JUMP_REHEARSAL verdict=PASS hops=3 targets=3 ok=3). Remains classical-exception per ADR-343 C1 because SOLEUR_JUMP_REHEARSAL does not emit per-hop kex= telemetry; the via-web-2 rehearsal arm is temporary and retired by #12871.",
     "pqc_exception": {
-     "justification": "The rehearsal reuses the bridge's and the bastion's SSH configuration, neither of which pins hybrid PQC KEXAlgorithms yet in Wave 1.4 (#13771).",
-     "tracking_issue": "#13771",
-     "reevaluate_when": "OpenSSH hybrid PQC KEX is pinned and verified live on the web-host SSH bridge and the bastion sshd (#13771), the via-web-2 arm is removed (#12871), or expires_on is reached",
+     "justification": "Temporary via-web-2 rehearsal arm (SOLEUR_JUMP_REHEARSAL does not emit per-hop kex= telemetry); remains classical-exception per ADR-343 C1 until the via-web-2 arm is removed (#12871).",
+     "tracking_issue": "#12871",
+     "reevaluate_when": "the via-web-2 arm is removed (#12871), or expires_on is reached",
      "expires_on": "2027-03-06"
     }
    }
@@ -961,11 +943,11 @@
     "disclosed_as": "not-publicly-claimed",
     "min_tls_version": "ssh-2",
     "pqc_kex": "classical-exception",
-    "pqc_evidence": "Destination 01-hardening.conf hybrid-PQ-first KexAlgorithms committed in #13771 Wave 1.4 across apps/web-platform/infra/cloud-init.yml (cattle web hosts), apps/web-platform/infra/cloud-init-git-data.yml (git-data), and .github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh. Per CTO ruling on ADR-343 C1 wire proof boundary, remains classical-exception until live jump-dial-probe.yml wire-verifies forwarded targets through holder=bastion after J-b2 (#12867) flips local.jump_holder to bastion in apps/web-platform/infra/tunnel.tf (reversible to web-1 via J-c; tracked #13989).",
+    "pqc_evidence": "On-host bastion_kex_proof verified live on 2026-12-17 via bastion-host-replace run 50142777254, and destination hybrid-PQ-first KexAlgorithms verified live on web-2 (replace run 49906764724) and git-data (replace run 51278584567; jump-dial-probe.yml run 51304301838 on 2026-12-23T10:01:20Z measured sntrup761x25519-sha512@openssh.com under holder=web-1; #13771 / #13989). Per CTO ruling on ADR-343 C1 wire proof boundary, remains classical-exception (retargeted to #12867) until J-b2 flips local.jump_holder to bastion in apps/web-platform/infra/tunnel.tf (reversible to web-1 via J-c) and post-flip live jump-dial-probe.yml wire-verifies forwarded targets through holder=bastion.",
     "pqc_exception": {
-     "justification": "Destination web-host and git-data sshd hybrid-PQ-first KexAlgorithms are committed in Wave 1.4 (#13771), and J-b2 (#12867) flips local.jump_holder to bastion in tunnel.tf (reversible to web-1 via J-c); remains classical-exception per ADR-343 C1 CTO ruling until post-flip live jump-dial-probe.yml wire-verifies forwarded targets through holder=bastion.",
-     "tracking_issue": "#13989",
-     "reevaluate_when": "after J-b2 (#12867) merges and post-flip live jump-dial-probe.yml wire-verifies forwarded targets through holder=bastion (#13989), or expires_on is reached",
+     "justification": "On-host bastion_kex_proof (run 50142777254) and destination web-2/git-data hybrid-PQ KEX (run 51304301838 under holder=web-1) are verified (#13771 / #13989), and J-b2 (#12867) flips local.jump_holder to bastion in tunnel.tf (reversible to web-1 via J-c); remains classical-exception per ADR-343 C1 CTO ruling until post-flip live jump-dial-probe.yml wire-verifies forwarded targets through holder=bastion.",
+     "tracking_issue": "#12867",
+     "reevaluate_when": "after J-b2 (#12867) merges and post-flip live jump-dial-probe.yml wire-verifies forwarded targets through holder=bastion, or expires_on is reached",
      "expires_on": "2027-03-06"
     }
    }
