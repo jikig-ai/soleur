@@ -1,0 +1,3231 @@
+{
+  "version": "2.21",
+  "children": [
+    {
+      "type": "frame",
+      "id": "Xarvn",
+      "x": 0,
+      "y": 0,
+      "name": "01 Phase 1 - Flag-off eligibility",
+      "clip": true,
+      "width": 1440,
+      "fill": "$bg",
+      "layout": "vertical",
+      "gap": 20,
+      "padding": 40,
+      "children": [
+        {
+          "type": "text",
+          "id": "ntU6t",
+          "name": "01 Phase 1 - Flag-off eligibility Annotation",
+          "fill": "$gold",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "CURRENT STATE - FLAG OFF / GATES UNRESOLVED",
+          "lineHeight": 1.35,
+          "fontFamily": "$fontBody",
+          "fontSize": 12,
+          "fontWeight": "600"
+        },
+        {
+          "type": "text",
+          "id": "GsLTO",
+          "name": "01 Phase 1 - Flag-off eligibility Title",
+          "fill": "$textPrimary",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "Connected Services",
+          "lineHeight": 1.35,
+          "fontFamily": "$fontBody",
+          "fontSize": 28,
+          "fontWeight": "600"
+        },
+        {
+          "type": "text",
+          "id": "bS38N",
+          "name": "01 Phase 1 - Flag-off eligibility Subtitle",
+          "fill": "$textSecondary",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "Manage API tokens for third-party services.",
+          "lineHeight": 1.35,
+          "fontFamily": "$fontBody",
+          "fontSize": 14
+        },
+        {
+          "type": "text",
+          "id": "am4Bd",
+          "name": "01 Section Label",
+          "fill": "$gold",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "LLM PROVIDERS",
+          "lineHeight": 1.35,
+          "fontFamily": "$fontBody",
+          "fontSize": 12,
+          "fontWeight": "600"
+        },
+        {
+          "type": "frame",
+          "id": "fijwc",
+          "name": "01 OpenRouter Card",
+          "width": "fill_container",
+          "fill": "$surface",
+          "cornerRadius": 12,
+          "stroke": "$border",
+          "strokeWidth": 1,
+          "layout": "vertical",
+          "gap": 16,
+          "padding": 24,
+          "children": [
+            {
+              "type": "frame",
+              "id": "h6yw9",
+              "name": "01 Provider Header",
+              "width": "fill_container",
+              "gap": 16,
+              "justifyContent": "space_between",
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "svf8I",
+                  "name": "01 Provider Identity",
+                  "width": "fill_container",
+                  "gap": 12,
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "lfFDM",
+                      "name": "01 Provider Name",
+                      "fill": "$textPrimary",
+                      "textGrowth": "fixed-width",
+                      "width": 108,
+                      "content": "OpenRouter",
+                      "lineHeight": 1.35,
+                      "fontFamily": "$fontBody",
+                      "fontSize": 16,
+                      "fontWeight": "600"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "hOZBq",
+                  "name": "01 Status Pill",
+                  "fill": "$warningBg",
+                  "cornerRadius": 999,
+                  "padding": [
+                    6,
+                    10
+                  ],
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "bm7rH",
+                      "name": "01 Status Pill Label",
+                      "fill": "$warning",
+                      "textGrowth": "fixed-width",
+                      "width": 90,
+                      "content": "Unavailable",
+                      "lineHeight": 1.35,
+                      "fontFamily": "$fontBody",
+                      "fontSize": 12,
+                      "fontWeight": "600"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "id": "SAeQO",
+              "name": "01 Availability Copy",
+              "fill": "$textSecondary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "Hosted OpenCode is not enabled for customer runs.",
+              "lineHeight": 1.35,
+              "fontFamily": "$fontBody",
+              "fontSize": 14
+            },
+            {
+              "type": "frame",
+              "id": "pGPnj",
+              "name": "01 Disabled Connect",
+              "width": 220,
+              "height": 44,
+              "fill": "$surface2",
+              "cornerRadius": 8,
+              "stroke": "$border",
+              "strokeWidth": 1,
+              "padding": [
+                10,
+                18
+              ],
+              "justifyContent": "center",
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "text",
+                  "id": "nzfaF",
+                  "name": "01 Disabled Connect Label",
+                  "fill": "$textMuted",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Connect unavailable",
+                  "lineHeight": 1.35,
+                  "fontFamily": "$fontBody",
+                  "fontSize": 14,
+                  "fontWeight": "600"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "OhbWe",
+          "name": "01 Flag-off Notice",
+          "width": "fill_container",
+          "fill": "$warningBg",
+          "cornerRadius": 8,
+          "stroke": "$warningBorder",
+          "strokeWidth": 1,
+          "layout": "vertical",
+          "gap": 8,
+          "padding": 16,
+          "children": [
+            {
+              "type": "text",
+              "id": "Xj4jt",
+              "name": "01 Flag-off Notice Title",
+              "fill": "$warning",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "Do not add a real key",
+              "lineHeight": 1.35,
+              "fontFamily": "$fontBody",
+              "fontSize": 14,
+              "fontWeight": "600"
+            },
+            {
+              "type": "text",
+              "id": "nI4yg",
+              "name": "01 Flag-off Notice Body",
+              "fill": "$textSecondary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "Production checks are still unresolved. Synthetic qualification only; no customer credentials or customer data. The existing settings projection supplies this row and its blockers.",
+              "lineHeight": 1.35,
+              "fontFamily": "$fontBody",
+              "fontSize": 13
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "VOMim",
+      "x": 0,
+      "y": 597,
+      "name": "02 Phase 1 - Connect key",
+      "clip": true,
+      "width": 1440,
+      "fill": "$bg",
+      "layout": "vertical",
+      "gap": 20,
+      "padding": 40,
+      "children": [
+        {
+          "type": "text",
+          "id": "BpzBL",
+          "name": "02 Phase 1 - Connect key Annotation",
+          "fill": "$gold",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "TARGET STATE - ONLY AFTER PRODUCTION GATES PASS",
+          "lineHeight": 1.35,
+          "fontFamily": "$fontBody",
+          "fontSize": 12,
+          "fontWeight": "600"
+        },
+        {
+          "type": "text",
+          "id": "P45lOp",
+          "name": "02 Phase 1 - Connect key Title",
+          "fill": "$textPrimary",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "Connected Services",
+          "lineHeight": 1.35,
+          "fontFamily": "$fontBody",
+          "fontSize": 28,
+          "fontWeight": "600"
+        },
+        {
+          "type": "text",
+          "id": "x8AnEE",
+          "name": "02 Phase 1 - Connect key Subtitle",
+          "fill": "$textSecondary",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "Connect a customer-direct provider credential through the existing provider card.",
+          "lineHeight": 1.35,
+          "fontFamily": "$fontBody",
+          "fontSize": 14
+        },
+        {
+          "type": "frame",
+          "id": "j9W69",
+          "name": "02 Customer-direct Disclosure",
+          "width": "fill_container",
+          "fill": "$surface2",
+          "cornerRadius": 8,
+          "stroke": "$border",
+          "strokeWidth": 1,
+          "layout": "vertical",
+          "gap": 8,
+          "padding": 16,
+          "children": [
+            {
+              "type": "text",
+              "id": "sPc6g",
+              "name": "02 Customer-direct Disclosure Title",
+              "fill": "$textPrimary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "Your provider credential",
+              "lineHeight": 1.35,
+              "fontFamily": "$fontBody",
+              "fontSize": 14,
+              "fontWeight": "600"
+            },
+            {
+              "type": "text",
+              "id": "pI6gq",
+              "name": "02 Customer-direct Disclosure Body",
+              "fill": "$textSecondary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "Requests use your OpenRouter account and its retention, region, and account terms. Only connect an account you are authorized to use for the workspace data you submit.",
+              "lineHeight": 1.35,
+              "fontFamily": "$fontBody",
+              "fontSize": 13
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "NNbVC",
+          "name": "02 Connect Card",
+          "width": "fill_container",
+          "fill": "$surface",
+          "cornerRadius": 12,
+          "stroke": "$borderEmphasized",
+          "strokeWidth": 1,
+          "layout": "vertical",
+          "gap": 16,
+          "padding": 24,
+          "children": [
+            {
+              "type": "frame",
+              "id": "e0hG7t",
+              "name": "02 Provider Header",
+              "width": "fill_container",
+              "gap": 16,
+              "justifyContent": "space_between",
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "text",
+                  "id": "oK9jy",
+                  "name": "02 Provider Name",
+                  "fill": "$textPrimary",
+                  "textGrowth": "fixed-width",
+                  "width": 108,
+                  "content": "OpenRouter",
+                  "lineHeight": 1.35,
+                  "fontFamily": "$fontBody",
+                  "fontSize": 16,
+                  "fontWeight": "600"
+                },
+                {
+                  "type": "frame",
+                  "id": "t4yeV7",
+                  "name": "02 Status Pill",
+                  "fill": "$surface2",
+                  "cornerRadius": 999,
+                  "padding": [
+                    6,
+                    10
+                  ],
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "R16iB",
+                      "name": "02 Status Pill Label",
+                      "fill": "$textSecondary",
+                      "textGrowth": "fixed-width",
+                      "width": 105,
+                      "content": "Not connected",
+                      "lineHeight": 1.35,
+                      "fontFamily": "$fontBody",
+                      "fontSize": 12,
+                      "fontWeight": "600"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "H4dKQ",
+              "name": "02 Key Field",
+              "width": "fill_container",
+              "layout": "vertical",
+              "gap": 8,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "bnFQj",
+                  "name": "02 Key Field Label",
+                  "fill": "$textSecondary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "OpenRouter API key",
+                  "lineHeight": 1.35,
+                  "fontFamily": "$fontBody",
+                  "fontSize": 13,
+                  "fontWeight": "600"
+                },
+                {
+                  "type": "frame",
+                  "id": "or1nq",
+                  "name": "02 Key Field Input",
+                  "width": "fill_container",
+                  "height": 48,
+                  "fill": "$surface2",
+                  "cornerRadius": 8,
+                  "stroke": "$borderEmphasized",
+                  "strokeWidth": 1,
+                  "padding": [
+                    0,
+                    16
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "JOJfW",
+                      "name": "02 Key Field Value",
+                      "fill": "$textMuted",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "your-openrouter-key-here",
+                      "lineHeight": 1.35,
+                      "fontFamily": "$fontBody",
+                      "fontSize": 14
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "Zc4AY",
+              "name": "02 Custody Note",
+              "width": "fill_container",
+              "fill": "$surface2",
+              "cornerRadius": 8,
+              "stroke": "$border",
+              "strokeWidth": 1,
+              "layout": "vertical",
+              "gap": 8,
+              "padding": 16,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "RAna0",
+                  "name": "02 Custody Note Title",
+                  "fill": "$textPrimary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Encrypted before saving",
+                  "lineHeight": 1.35,
+                  "fontFamily": "$fontBody",
+                  "fontSize": 14,
+                  "fontWeight": "600"
+                },
+                {
+                  "type": "text",
+                  "id": "CZwfo",
+                  "name": "02 Custody Note Body",
+                  "fill": "$textSecondary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Validated before saving and encrypted at rest. Soleur never displays the saved key. It is used only for your approved fixed-model hosted OpenCode route, with no Soleur-key fallback.",
+                  "lineHeight": 1.35,
+                  "fontFamily": "$fontBody",
+                  "fontSize": 13
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "agvXD",
+              "name": "02 Region Note",
+              "width": "fill_container",
+              "fill": "$warningBg",
+              "cornerRadius": 8,
+              "stroke": "$warningBorder",
+              "strokeWidth": 1,
+              "layout": "vertical",
+              "gap": 8,
+              "padding": 16,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "YFpG7",
+                  "name": "02 Region Note Title",
+                  "fill": "$warning",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Region limitations",
+                  "lineHeight": 1.35,
+                  "fontFamily": "$fontBody",
+                  "fontSize": 14,
+                  "fontWeight": "600"
+                },
+                {
+                  "type": "text",
+                  "id": "zdk15",
+                  "name": "02 Region Note Body",
+                  "fill": "$textSecondary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "An EU endpoint alone does not make account, billing, security, operational, or upstream-routing records EU-resident. Review the approved data-location terms before connecting.",
+                  "lineHeight": 1.35,
+                  "fontFamily": "$fontBody",
+                  "fontSize": 13
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "t0cknE",
+              "name": "02 Save Key",
+              "width": 240,
+              "height": 44,
+              "fill": "$gold",
+              "cornerRadius": 8,
+              "stroke": "$gold",
+              "strokeWidth": 1,
+              "padding": [
+                10,
+                18
+              ],
+              "justifyContent": "center",
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "text",
+                  "id": "iOuai",
+                  "name": "02 Save Key Label",
+                  "fill": "$onGold",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Validate and save key",
+                  "lineHeight": 1.35,
+                  "fontFamily": "$fontBody",
+                  "fontSize": 14,
+                  "fontWeight": "600"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "f6edJ",
+      "x": 0,
+      "y": 1399,
+      "name": "03 Phase 1 - Connected and rotate",
+      "clip": true,
+      "width": 1440,
+      "fill": "$bg",
+      "layout": "vertical",
+      "gap": 20,
+      "padding": 40,
+      "children": [
+        {
+          "type": "text",
+          "id": "AZi3e",
+          "name": "03 Phase 1 - Connected and rotate Annotation",
+          "fill": "$gold",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "TARGET STATE - ONLY AFTER PRODUCTION GATES PASS",
+          "lineHeight": 1.35,
+          "fontFamily": "$fontBody",
+          "fontSize": 12,
+          "fontWeight": "600"
+        },
+        {
+          "type": "text",
+          "id": "K1pE5",
+          "name": "03 Phase 1 - Connected and rotate Title",
+          "fill": "$textPrimary",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "Connected Services",
+          "lineHeight": 1.35,
+          "fontFamily": "$fontBody",
+          "fontSize": 28,
+          "fontWeight": "600"
+        },
+        {
+          "type": "text",
+          "id": "MHxkV",
+          "name": "03 Phase 1 - Connected and rotate Subtitle",
+          "fill": "$textSecondary",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "The saved key stays hidden; rotation validates a replacement before changing custody.",
+          "lineHeight": 1.35,
+          "fontFamily": "$fontBody",
+          "fontSize": 14
+        },
+        {
+          "type": "frame",
+          "id": "z8j7yw",
+          "name": "03 Connected Card",
+          "width": "fill_container",
+          "fill": "$surface",
+          "cornerRadius": 12,
+          "stroke": "$border",
+          "strokeWidth": 1,
+          "layout": "vertical",
+          "gap": 16,
+          "padding": 24,
+          "children": [
+            {
+              "type": "frame",
+              "id": "Qw413",
+              "name": "03 Provider Header",
+              "width": "fill_container",
+              "gap": 16,
+              "justifyContent": "space_between",
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "x4JiaS",
+                  "name": "03 Provider Identity",
+                  "width": "fill_container",
+                  "gap": 12,
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "Ua5NI",
+                      "name": "03 Provider Name",
+                      "fill": "$textPrimary",
+                      "textGrowth": "fixed-width",
+                      "width": 108,
+                      "content": "OpenRouter",
+                      "lineHeight": 1.35,
+                      "fontFamily": "$fontBody",
+                      "fontSize": 16,
+                      "fontWeight": "600"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "xFzmt",
+                      "name": "03 Status Pill",
+                      "fill": "$successBg",
+                      "cornerRadius": 999,
+                      "padding": [
+                        6,
+                        10
+                      ],
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "AO2z1",
+                          "name": "03 Status Pill Label",
+                          "fill": "$success",
+                          "textGrowth": "fixed-width",
+                          "width": 75,
+                          "content": "Connected",
+                          "lineHeight": 1.35,
+                          "fontFamily": "$fontBody",
+                          "fontSize": 12,
+                          "fontWeight": "600"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "T8opY",
+                  "name": "03 Provider Actions",
+                  "gap": 8,
+                  "justifyContent": "end",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "f5wWf",
+                      "name": "03 Cancel Rotation",
+                      "width": 100,
+                      "height": 44,
+                      "fill": "$surface",
+                      "cornerRadius": 8,
+                      "stroke": "$borderEmphasized",
+                      "strokeWidth": 1,
+                      "padding": [
+                        10,
+                        18
+                      ],
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "zB0l6",
+                          "name": "03 Cancel Rotation Label",
+                          "fill": "$textPrimary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "Cancel",
+                          "lineHeight": 1.35,
+                          "fontFamily": "$fontBody",
+                          "fontSize": 14,
+                          "fontWeight": "600"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "e5vTsl",
+                      "name": "03 Remove",
+                      "width": 110,
+                      "height": 44,
+                      "fill": "$dangerBg",
+                      "cornerRadius": 8,
+                      "stroke": "$danger",
+                      "strokeWidth": 1,
+                      "padding": [
+                        10,
+                        18
+                      ],
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "G1cQ39",
+                          "name": "03 Remove Label",
+                          "fill": "$danger",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "Remove",
+                          "lineHeight": 1.35,
+                          "fontFamily": "$fontBody",
+                          "fontSize": 14,
+                          "fontWeight": "600"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "id": "mvw69",
+              "name": "03 Validation Metadata",
+              "fill": "$textSecondary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "Validated just now - synthetic status; key hidden",
+              "lineHeight": 1.35,
+              "fontFamily": "$fontBody",
+              "fontSize": 13
+            },
+            {
+              "type": "frame",
+              "id": "f8Viu",
+              "name": "03 Replacement Field",
+              "width": "fill_container",
+              "layout": "vertical",
+              "gap": 8,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "zwUzg",
+                  "name": "03 Replacement Field Label",
+                  "fill": "$textSecondary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Replacement OpenRouter API key",
+                  "lineHeight": 1.35,
+                  "fontFamily": "$fontBody",
+                  "fontSize": 13,
+                  "fontWeight": "600"
+                },
+                {
+                  "type": "frame",
+                  "id": "g8Agg",
+                  "name": "03 Replacement Field Input",
+                  "width": "fill_container",
+                  "height": 48,
+                  "fill": "$surface2",
+                  "cornerRadius": 8,
+                  "stroke": "$borderEmphasized",
+                  "strokeWidth": 1,
+                  "padding": [
+                    0,
+                    16
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "iVMRH",
+                      "name": "03 Replacement Field Value",
+                      "fill": "$textMuted",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "your-openrouter-key-here",
+                      "lineHeight": 1.35,
+                      "fontFamily": "$fontBody",
+                      "fontSize": 14
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "E61pL",
+              "name": "03 Rotation Note",
+              "width": "fill_container",
+              "fill": "$surface2",
+              "cornerRadius": 8,
+              "stroke": "$border",
+              "strokeWidth": 1,
+              "layout": "vertical",
+              "gap": 8,
+              "padding": 16,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "Ty5Ar",
+                  "name": "03 Rotation Note Title",
+                  "fill": "$textPrimary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Current key remains active",
+                  "lineHeight": 1.35,
+                  "fontFamily": "$fontBody",
+                  "fontSize": 14,
+                  "fontWeight": "600"
+                },
+                {
+                  "type": "text",
+                  "id": "cb5Zm",
+                  "name": "03 Rotation Note Body",
+                  "fill": "$textSecondary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Your current key stays active until the replacement validates. Rotation never reveals the existing key.",
+                  "lineHeight": 1.35,
+                  "fontFamily": "$fontBody",
+                  "fontSize": 13
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "pzkXD",
+              "name": "03 Fixed-route Note",
+              "width": "fill_container",
+              "fill": "$surface2",
+              "cornerRadius": 8,
+              "stroke": "$border",
+              "strokeWidth": 1,
+              "layout": "vertical",
+              "gap": 8,
+              "padding": 16,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "bipSG",
+                  "name": "03 Fixed-route Note Title",
+                  "fill": "$textPrimary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Fixed infrastructure",
+                  "lineHeight": 1.35,
+                  "fontFamily": "$fontBody",
+                  "fontSize": 14,
+                  "fontWeight": "600"
+                },
+                {
+                  "type": "text",
+                  "id": "PliQI",
+                  "name": "03 Fixed-route Note Body",
+                  "fill": "$textSecondary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "No model picker. The approved model remains fixed; no silent substitution or automatic failover.",
+                  "lineHeight": 1.35,
+                  "fontFamily": "$fontBody",
+                  "fontSize": 13
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "KaJ3Y",
+              "name": "03 Replace Key",
+              "width": 250,
+              "height": 44,
+              "fill": "$gold",
+              "cornerRadius": 8,
+              "stroke": "$gold",
+              "strokeWidth": 1,
+              "padding": [
+                10,
+                18
+              ],
+              "justifyContent": "center",
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "text",
+                  "id": "dG1Kw",
+                  "name": "03 Replace Key Label",
+                  "fill": "$onGold",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Validate and replace key",
+                  "lineHeight": 1.35,
+                  "fontFamily": "$fontBody",
+                  "fontSize": 14,
+                  "fontWeight": "600"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "oRDWQ",
+      "x": 0,
+      "y": 2154,
+      "name": "04 Phase 1 - Rotation validation error",
+      "clip": true,
+      "width": 1440,
+      "fill": "$bg",
+      "layout": "vertical",
+      "gap": 20,
+      "padding": 40,
+      "children": [
+        {
+          "type": "text",
+          "id": "NT5Rg",
+          "name": "04 Phase 1 - Rotation validation error Annotation",
+          "fill": "$gold",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "TARGET STATE - ONLY AFTER PRODUCTION GATES PASS",
+          "lineHeight": 1.35,
+          "fontFamily": "$fontBody",
+          "fontSize": 12,
+          "fontWeight": "600"
+        },
+        {
+          "type": "text",
+          "id": "QA4O4",
+          "name": "04 Phase 1 - Rotation validation error Title",
+          "fill": "$textPrimary",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "Connected Services",
+          "lineHeight": 1.35,
+          "fontFamily": "$fontBody",
+          "fontSize": 28,
+          "fontWeight": "600"
+        },
+        {
+          "type": "text",
+          "id": "RqvCK",
+          "name": "04 Phase 1 - Rotation validation error Subtitle",
+          "fill": "$textSecondary",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "A failed replacement does not damage the working connection.",
+          "lineHeight": 1.35,
+          "fontFamily": "$fontBody",
+          "fontSize": 14
+        },
+        {
+          "type": "frame",
+          "id": "DrNvR",
+          "name": "04 Rotation Error Card",
+          "width": "fill_container",
+          "fill": "$surface",
+          "cornerRadius": 12,
+          "stroke": "$dangerBorder",
+          "strokeWidth": 1,
+          "layout": "vertical",
+          "gap": 16,
+          "padding": 24,
+          "children": [
+            {
+              "type": "frame",
+              "id": "G8cEg",
+              "name": "04 Provider Header",
+              "width": "fill_container",
+              "gap": 16,
+              "justifyContent": "space_between",
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "Q5vQF9",
+                  "name": "04 Provider Identity",
+                  "width": "fill_container",
+                  "gap": 12,
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "Ka2Ge",
+                      "name": "04 Provider Name",
+                      "fill": "$textPrimary",
+                      "textGrowth": "fixed-width",
+                      "width": 108,
+                      "content": "OpenRouter",
+                      "lineHeight": 1.35,
+                      "fontFamily": "$fontBody",
+                      "fontSize": 16,
+                      "fontWeight": "600"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "cbXxJ",
+                      "name": "04 Status Pill",
+                      "fill": "$successBg",
+                      "cornerRadius": 999,
+                      "padding": [
+                        6,
+                        10
+                      ],
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "RSkj6",
+                          "name": "04 Status Pill Label",
+                          "fill": "$success",
+                          "textGrowth": "fixed-width",
+                          "width": 142,
+                          "content": "Current key active",
+                          "lineHeight": 1.35,
+                          "fontFamily": "$fontBody",
+                          "fontSize": 12,
+                          "fontWeight": "600"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "YQNdr",
+              "name": "04 Replacement Field",
+              "width": "fill_container",
+              "layout": "vertical",
+              "gap": 8,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "LTZjt",
+                  "name": "04 Replacement Field Label",
+                  "fill": "$textSecondary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Replacement OpenRouter API key",
+                  "lineHeight": 1.35,
+                  "fontFamily": "$fontBody",
+                  "fontSize": 13,
+                  "fontWeight": "600"
+                },
+                {
+                  "type": "frame",
+                  "id": "G65sH",
+                  "name": "04 Replacement Field Input",
+                  "width": "fill_container",
+                  "height": 48,
+                  "fill": "$surface2",
+                  "cornerRadius": 8,
+                  "stroke": "$danger",
+                  "strokeWidth": 1,
+                  "padding": [
+                    0,
+                    16
+                  ],
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "o6Zig",
+                      "name": "04 Replacement Field Value",
+                      "fill": "$textPrimary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "••••••••••••",
+                      "lineHeight": 1.35,
+                      "fontFamily": "$fontBody",
+                      "fontSize": 14
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "oy1or",
+              "name": "04 Validation Error",
+              "width": "fill_container",
+              "fill": "$dangerBg",
+              "cornerRadius": 8,
+              "stroke": "$dangerBorder",
+              "strokeWidth": 1,
+              "layout": "vertical",
+              "gap": 8,
+              "padding": 16,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "G9h7t",
+                  "name": "04 Validation Error Title",
+                  "fill": "$danger",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Replacement not validated",
+                  "lineHeight": 1.35,
+                  "fontFamily": "$fontBody",
+                  "fontSize": 14,
+                  "fontWeight": "600"
+                },
+                {
+                  "type": "text",
+                  "id": "K1cAu",
+                  "name": "04 Validation Error Body",
+                  "fill": "$textSecondary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "We couldn't validate the replacement key. Nothing changed. Your current key is still active.",
+                  "lineHeight": 1.35,
+                  "fontFamily": "$fontBody",
+                  "fontSize": 13
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "DTeXC",
+              "name": "04 Error Actions",
+              "width": "fill_container",
+              "gap": 8,
+              "justifyContent": "end",
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "Q2lmJD",
+                  "name": "04 Cancel",
+                  "width": 110,
+                  "height": 44,
+                  "fill": "$surface",
+                  "cornerRadius": 8,
+                  "stroke": "$borderEmphasized",
+                  "strokeWidth": 1,
+                  "padding": [
+                    10,
+                    18
+                  ],
+                  "justifyContent": "center",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "Z7CeI",
+                      "name": "04 Cancel Label",
+                      "fill": "$textPrimary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "Cancel",
+                      "lineHeight": 1.35,
+                      "fontFamily": "$fontBody",
+                      "fontSize": 14,
+                      "fontWeight": "600"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "tHijE",
+                  "name": "04 Try Again",
+                  "width": 140,
+                  "height": 44,
+                  "fill": "$gold",
+                  "cornerRadius": 8,
+                  "stroke": "$gold",
+                  "strokeWidth": 1,
+                  "padding": [
+                    10,
+                    18
+                  ],
+                  "justifyContent": "center",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "zqkaw",
+                      "name": "04 Try Again Label",
+                      "fill": "$onGold",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "Try again",
+                      "lineHeight": 1.35,
+                      "fontFamily": "$fontBody",
+                      "fontSize": 14,
+                      "fontWeight": "600"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "rQGNl",
+      "x": 0,
+      "y": 2766,
+      "name": "05 Phase 1 - Key rejected",
+      "clip": true,
+      "width": 1440,
+      "fill": "$bg",
+      "layout": "vertical",
+      "gap": 20,
+      "padding": 40,
+      "children": [
+        {
+          "type": "text",
+          "id": "k0s1Q",
+          "name": "05 Phase 1 - Key rejected Annotation",
+          "fill": "$gold",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "TARGET STATE - ONLY AFTER PRODUCTION GATES PASS",
+          "lineHeight": 1.35,
+          "fontFamily": "$fontBody",
+          "fontSize": 12,
+          "fontWeight": "600"
+        },
+        {
+          "type": "text",
+          "id": "t9R22C",
+          "name": "05 Phase 1 - Key rejected Title",
+          "fill": "$textPrimary",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "Connected Services",
+          "lineHeight": 1.35,
+          "fontFamily": "$fontBody",
+          "fontSize": 28,
+          "fontWeight": "600"
+        },
+        {
+          "type": "text",
+          "id": "V2dTL",
+          "name": "05 Phase 1 - Key rejected Subtitle",
+          "fill": "$textSecondary",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "Key health is visible; a refused run never appears to have succeeded.",
+          "lineHeight": 1.35,
+          "fontFamily": "$fontBody",
+          "fontSize": 14
+        },
+        {
+          "type": "frame",
+          "id": "RdaNH",
+          "name": "05 Rejected Card",
+          "width": "fill_container",
+          "fill": "$surface",
+          "cornerRadius": 12,
+          "stroke": "$dangerBorder",
+          "strokeWidth": 1,
+          "layout": "vertical",
+          "gap": 16,
+          "padding": 24,
+          "children": [
+            {
+              "type": "frame",
+              "id": "azRMA",
+              "name": "05 Provider Header",
+              "width": "fill_container",
+              "gap": 16,
+              "justifyContent": "space_between",
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "g74Xnb",
+                  "name": "05 Provider Identity",
+                  "width": "fill_container",
+                  "gap": 12,
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "i6Bt2",
+                      "name": "05 Provider Name",
+                      "fill": "$textPrimary",
+                      "textGrowth": "fixed-width",
+                      "width": 108,
+                      "content": "OpenRouter",
+                      "lineHeight": 1.35,
+                      "fontFamily": "$fontBody",
+                      "fontSize": 16,
+                      "fontWeight": "600"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "Ldtdf",
+                      "name": "05 Status Pill",
+                      "fill": "$dangerBg",
+                      "cornerRadius": 999,
+                      "padding": [
+                        6,
+                        10
+                      ],
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "erPCY",
+                          "name": "05 Status Pill Label",
+                          "fill": "$danger",
+                          "textGrowth": "fixed-width",
+                          "width": 120,
+                          "content": "Needs attention",
+                          "lineHeight": 1.35,
+                          "fontFamily": "$fontBody",
+                          "fontSize": 12,
+                          "fontWeight": "600"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "RUWBl",
+                  "name": "05 Provider Actions",
+                  "gap": 8,
+                  "justifyContent": "end",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "Ggtu6",
+                      "name": "05 Rotate",
+                      "width": 140,
+                      "height": 44,
+                      "fill": "$gold",
+                      "cornerRadius": 8,
+                      "stroke": "$gold",
+                      "strokeWidth": 1,
+                      "padding": [
+                        10,
+                        18
+                      ],
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "NSOAN",
+                          "name": "05 Rotate Label",
+                          "fill": "$onGold",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "Rotate key",
+                          "lineHeight": 1.35,
+                          "fontFamily": "$fontBody",
+                          "fontSize": 14,
+                          "fontWeight": "600"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "X4nbSV",
+                      "name": "05 Remove",
+                      "width": 110,
+                      "height": 44,
+                      "fill": "$dangerBg",
+                      "cornerRadius": 8,
+                      "stroke": "$danger",
+                      "strokeWidth": 1,
+                      "padding": [
+                        10,
+                        18
+                      ],
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "Sexzw",
+                          "name": "05 Remove Label",
+                          "fill": "$danger",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "Remove",
+                          "lineHeight": 1.35,
+                          "fontFamily": "$fontBody",
+                          "fontSize": 14,
+                          "fontWeight": "600"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "ghncR",
+              "name": "05 Rejection Error",
+              "width": "fill_container",
+              "fill": "$dangerBg",
+              "cornerRadius": 8,
+              "stroke": "$dangerBorder",
+              "strokeWidth": 1,
+              "layout": "vertical",
+              "gap": 8,
+              "padding": 16,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "P35g3E",
+                  "name": "05 Rejection Error Title",
+                  "fill": "$danger",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "OpenRouter rejected this key",
+                  "lineHeight": 1.35,
+                  "fontFamily": "$fontBody",
+                  "fontSize": 14,
+                  "fontWeight": "600"
+                },
+                {
+                  "type": "text",
+                  "id": "o6volN",
+                  "name": "05 Rejection Error Body",
+                  "fill": "$textSecondary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Affected hosted OpenCode runs are paused. No Soleur key or different model was substituted.",
+                  "lineHeight": 1.35,
+                  "fontFamily": "$fontBody",
+                  "fontSize": 13
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "eND17",
+              "name": "05 Run-status Note",
+              "width": "fill_container",
+              "fill": "$surface2",
+              "cornerRadius": 8,
+              "stroke": "$border",
+              "strokeWidth": 1,
+              "layout": "vertical",
+              "gap": 8,
+              "padding": 16,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "iBEnd",
+                  "name": "05 Run-status Note Title",
+                  "fill": "$textPrimary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Run refusal stays explicit",
+                  "lineHeight": 1.35,
+                  "fontFamily": "$fontBody",
+                  "fontSize": 14,
+                  "fontWeight": "600"
+                },
+                {
+                  "type": "text",
+                  "id": "apnzM",
+                  "name": "05 Run-status Note Body",
+                  "fill": "$textSecondary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Eligibility, region, cap, and credential refusals keep their own reason in the existing run/status surface; this card reports key health only.",
+                  "lineHeight": 1.35,
+                  "fontFamily": "$fontBody",
+                  "fontSize": 13
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "d3UET",
+      "x": 0,
+      "y": 3337,
+      "name": "06 Phase 1 - Remove confirmation",
+      "clip": true,
+      "width": 1440,
+      "fill": "$bg",
+      "layout": "vertical",
+      "gap": 20,
+      "padding": 40,
+      "children": [
+        {
+          "type": "text",
+          "id": "fEzup",
+          "name": "06 Phase 1 - Remove confirmation Annotation",
+          "fill": "$gold",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "TARGET STATE - ONLY AFTER PRODUCTION GATES PASS",
+          "lineHeight": 1.35,
+          "fontFamily": "$fontBody",
+          "fontSize": 12,
+          "fontWeight": "600"
+        },
+        {
+          "type": "text",
+          "id": "szrC6",
+          "name": "06 Phase 1 - Remove confirmation Title",
+          "fill": "$textPrimary",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "Connected Services",
+          "lineHeight": 1.35,
+          "fontFamily": "$fontBody",
+          "fontSize": 28,
+          "fontWeight": "600"
+        },
+        {
+          "type": "text",
+          "id": "D0KOQ",
+          "name": "06 Phase 1 - Remove confirmation Subtitle",
+          "fill": "$textSecondary",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "Confirm destructive credential deletion.",
+          "lineHeight": 1.35,
+          "fontFamily": "$fontBody",
+          "fontSize": 14
+        },
+        {
+          "type": "frame",
+          "id": "qVSvN",
+          "name": "06 Remove Dialog",
+          "width": "fill_container",
+          "fill": "$surface",
+          "cornerRadius": 12,
+          "stroke": "$dangerBorder",
+          "strokeWidth": 1,
+          "layout": "vertical",
+          "gap": 16,
+          "padding": 24,
+          "children": [
+            {
+              "type": "text",
+              "id": "d7BLD",
+              "name": "06 Dialog Title",
+              "fill": "$textPrimary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "Delete the encrypted OpenRouter key?",
+              "lineHeight": 1.35,
+              "fontFamily": "$fontBody",
+              "fontSize": 20,
+              "fontWeight": "600"
+            },
+            {
+              "type": "text",
+              "id": "E1M4Zz",
+              "name": "06 Dialog Body",
+              "fill": "$textSecondary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "This removes Soleur's encrypted copy and stops hosted OpenCode runs that require it.",
+              "lineHeight": 1.35,
+              "fontFamily": "$fontBody",
+              "fontSize": 14
+            },
+            {
+              "type": "frame",
+              "id": "WCOhf",
+              "name": "06 Revocation Warning",
+              "width": "fill_container",
+              "fill": "$warningBg",
+              "cornerRadius": 8,
+              "stroke": "$warningBorder",
+              "strokeWidth": 1,
+              "layout": "vertical",
+              "gap": 8,
+              "padding": 16,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "c9ovI",
+                  "name": "06 Revocation Warning Title",
+                  "fill": "$warning",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Provider revocation is separate",
+                  "lineHeight": 1.35,
+                  "fontFamily": "$fontBody",
+                  "fontSize": 14,
+                  "fontWeight": "600"
+                },
+                {
+                  "type": "text",
+                  "id": "t7DTeb",
+                  "name": "06 Revocation Warning Body",
+                  "fill": "$textSecondary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "This does not revoke the key at OpenRouter. Revoke it in your OpenRouter account as well.",
+                  "lineHeight": 1.35,
+                  "fontFamily": "$fontBody",
+                  "fontSize": 13
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "J2Dba",
+              "name": "06 Dialog Actions",
+              "width": "fill_container",
+              "gap": 8,
+              "justifyContent": "end",
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "l3KvYb",
+                  "name": "06 Keep Key",
+                  "width": 130,
+                  "height": 44,
+                  "fill": "$surface",
+                  "cornerRadius": 8,
+                  "stroke": "$borderEmphasized",
+                  "strokeWidth": 1,
+                  "padding": [
+                    10,
+                    18
+                  ],
+                  "justifyContent": "center",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "maRNW",
+                      "name": "06 Keep Key Label",
+                      "fill": "$textPrimary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "Keep key",
+                      "lineHeight": 1.35,
+                      "fontFamily": "$fontBody",
+                      "fontSize": 14,
+                      "fontWeight": "600"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "i6wM6D",
+                  "name": "06 Delete Key",
+                  "width": 220,
+                  "height": 44,
+                  "fill": "$dangerBg",
+                  "cornerRadius": 8,
+                  "stroke": "$danger",
+                  "strokeWidth": 1,
+                  "padding": [
+                    10,
+                    18
+                  ],
+                  "justifyContent": "center",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "mA7Pj",
+                      "name": "06 Delete Key Label",
+                      "fill": "$danger",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "Delete encrypted key",
+                      "lineHeight": 1.35,
+                      "fontFamily": "$fontBody",
+                      "fontSize": 14,
+                      "fontWeight": "600"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "aqNbo",
+      "x": 0,
+      "y": 3893,
+      "name": "07 Phase 1 - Remove failed",
+      "clip": true,
+      "width": 1440,
+      "fill": "$bg",
+      "layout": "vertical",
+      "gap": 20,
+      "padding": 40,
+      "children": [
+        {
+          "type": "text",
+          "id": "RHe0h",
+          "name": "07 Phase 1 - Remove failed Annotation",
+          "fill": "$gold",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "TARGET STATE - ONLY AFTER PRODUCTION GATES PASS",
+          "lineHeight": 1.35,
+          "fontFamily": "$fontBody",
+          "fontSize": 12,
+          "fontWeight": "600"
+        },
+        {
+          "type": "text",
+          "id": "wumH0",
+          "name": "07 Phase 1 - Remove failed Title",
+          "fill": "$textPrimary",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "Connected Services",
+          "lineHeight": 1.35,
+          "fontFamily": "$fontBody",
+          "fontSize": 28,
+          "fontWeight": "600"
+        },
+        {
+          "type": "text",
+          "id": "peBFn",
+          "name": "07 Phase 1 - Remove failed Subtitle",
+          "fill": "$textSecondary",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "A failed deletion never produces a false removed state.",
+          "lineHeight": 1.35,
+          "fontFamily": "$fontBody",
+          "fontSize": 14
+        },
+        {
+          "type": "frame",
+          "id": "uh5AJ",
+          "name": "07 Remove Error Card",
+          "width": "fill_container",
+          "fill": "$surface",
+          "cornerRadius": 12,
+          "stroke": "$dangerBorder",
+          "strokeWidth": 1,
+          "layout": "vertical",
+          "gap": 16,
+          "padding": 24,
+          "children": [
+            {
+              "type": "frame",
+              "id": "vu6J4",
+              "name": "07 Provider Header",
+              "width": "fill_container",
+              "gap": 16,
+              "justifyContent": "space_between",
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "XXYig",
+                  "name": "07 Provider Identity",
+                  "width": "fill_container",
+                  "gap": 12,
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "IGWWP",
+                      "name": "07 Provider Name",
+                      "fill": "$textPrimary",
+                      "textGrowth": "fixed-width",
+                      "width": 108,
+                      "content": "OpenRouter",
+                      "lineHeight": 1.35,
+                      "fontFamily": "$fontBody",
+                      "fontSize": 16,
+                      "fontWeight": "600"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "ZW6SL",
+                      "name": "07 Status Pill",
+                      "fill": "$successBg",
+                      "cornerRadius": 999,
+                      "padding": [
+                        6,
+                        10
+                      ],
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "rEarm",
+                          "name": "07 Status Pill Label",
+                          "fill": "$success",
+                          "textGrowth": "fixed-width",
+                          "width": 75,
+                          "content": "Connected",
+                          "lineHeight": 1.35,
+                          "fontFamily": "$fontBody",
+                          "fontSize": 12,
+                          "fontWeight": "600"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "y7Thc",
+                  "name": "07 Provider Actions",
+                  "gap": 8,
+                  "justifyContent": "end",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "kdqJh",
+                      "name": "07 Rotate",
+                      "width": 110,
+                      "height": 44,
+                      "fill": "$surface",
+                      "cornerRadius": 8,
+                      "stroke": "$borderEmphasized",
+                      "strokeWidth": 1,
+                      "padding": [
+                        10,
+                        18
+                      ],
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "DlbPW",
+                          "name": "07 Rotate Label",
+                          "fill": "$textPrimary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "Rotate",
+                          "lineHeight": 1.35,
+                          "fontFamily": "$fontBody",
+                          "fontSize": 14,
+                          "fontWeight": "600"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "EEQJ8",
+                      "name": "07 Remove",
+                      "width": 110,
+                      "height": 44,
+                      "fill": "$dangerBg",
+                      "cornerRadius": 8,
+                      "stroke": "$danger",
+                      "strokeWidth": 1,
+                      "padding": [
+                        10,
+                        18
+                      ],
+                      "justifyContent": "center",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "MzEYi",
+                          "name": "07 Remove Label",
+                          "fill": "$danger",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "Remove",
+                          "lineHeight": 1.35,
+                          "fontFamily": "$fontBody",
+                          "fontSize": 14,
+                          "fontWeight": "600"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "Y4dXk",
+              "name": "07 Remove Error",
+              "width": "fill_container",
+              "fill": "$dangerBg",
+              "cornerRadius": 8,
+              "stroke": "$dangerBorder",
+              "strokeWidth": 1,
+              "layout": "vertical",
+              "gap": 8,
+              "padding": 16,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "qrvUj",
+                  "name": "07 Remove Error Title",
+                  "fill": "$danger",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Delete failed",
+                  "lineHeight": 1.35,
+                  "fontFamily": "$fontBody",
+                  "fontSize": 14,
+                  "fontWeight": "600"
+                },
+                {
+                  "type": "text",
+                  "id": "lP5Te",
+                  "name": "07 Remove Error Body",
+                  "fill": "$textSecondary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Couldn't delete the encrypted key. It remains connected; no change was made. Try again.",
+                  "lineHeight": 1.35,
+                  "fontFamily": "$fontBody",
+                  "fontSize": 13
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "id": "QC72B",
+              "name": "07 Status Explanation",
+              "fill": "$textSecondary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "The status stays Connected because deletion failed.",
+              "lineHeight": 1.35,
+              "fontFamily": "$fontBody",
+              "fontSize": 13
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "VBuP9",
+      "x": 0,
+      "y": 4405,
+      "name": "08 Phase 1 - Deleted locally",
+      "clip": true,
+      "width": 1440,
+      "fill": "$bg",
+      "layout": "vertical",
+      "gap": 20,
+      "padding": 40,
+      "children": [
+        {
+          "type": "text",
+          "id": "MKI1z",
+          "name": "08 Phase 1 - Deleted locally Annotation",
+          "fill": "$gold",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "TARGET STATE - ONLY AFTER PRODUCTION GATES PASS",
+          "lineHeight": 1.35,
+          "fontFamily": "$fontBody",
+          "fontSize": 12,
+          "fontWeight": "600"
+        },
+        {
+          "type": "text",
+          "id": "xoaiy",
+          "name": "08 Phase 1 - Deleted locally Title",
+          "fill": "$textPrimary",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "Connected Services",
+          "lineHeight": 1.35,
+          "fontFamily": "$fontBody",
+          "fontSize": 28,
+          "fontWeight": "600"
+        },
+        {
+          "type": "text",
+          "id": "aC73L",
+          "name": "08 Phase 1 - Deleted locally Subtitle",
+          "fill": "$textSecondary",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "Local deletion is confirmed without implying provider revocation.",
+          "lineHeight": 1.35,
+          "fontFamily": "$fontBody",
+          "fontSize": 14
+        },
+        {
+          "type": "frame",
+          "id": "u28Zi",
+          "name": "08 Deleted Card",
+          "width": "fill_container",
+          "fill": "$surface",
+          "cornerRadius": 12,
+          "stroke": "$border",
+          "strokeWidth": 1,
+          "layout": "vertical",
+          "gap": 16,
+          "padding": 24,
+          "children": [
+            {
+              "type": "frame",
+              "id": "g2UWBP",
+              "name": "08 Provider Header",
+              "width": "fill_container",
+              "gap": 16,
+              "justifyContent": "space_between",
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "text",
+                  "id": "kR2Ts",
+                  "name": "08 Provider Name",
+                  "fill": "$textPrimary",
+                  "textGrowth": "fixed-width",
+                  "width": 108,
+                  "content": "OpenRouter",
+                  "lineHeight": 1.35,
+                  "fontFamily": "$fontBody",
+                  "fontSize": 16,
+                  "fontWeight": "600"
+                },
+                {
+                  "type": "frame",
+                  "id": "CcBxS",
+                  "name": "08 Status Pill",
+                  "fill": "$surface2",
+                  "cornerRadius": 999,
+                  "padding": [
+                    6,
+                    10
+                  ],
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "sfAfW",
+                      "name": "08 Status Pill Label",
+                      "fill": "$textSecondary",
+                      "textGrowth": "fixed-width",
+                      "width": 105,
+                      "content": "Not connected",
+                      "lineHeight": 1.35,
+                      "fontFamily": "$fontBody",
+                      "fontSize": 12,
+                      "fontWeight": "600"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "yYy7w",
+              "name": "08 Deleted Confirmation",
+              "width": "fill_container",
+              "fill": "$successBg",
+              "cornerRadius": 8,
+              "stroke": "$successBorder",
+              "strokeWidth": 1,
+              "layout": "vertical",
+              "gap": 8,
+              "padding": 16,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "ekQ0I",
+                  "name": "08 Deleted Confirmation Title",
+                  "fill": "$success",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Soleur copy deleted",
+                  "lineHeight": 1.35,
+                  "fontFamily": "$fontBody",
+                  "fontSize": 14,
+                  "fontWeight": "600"
+                },
+                {
+                  "type": "text",
+                  "id": "Zi1uk",
+                  "name": "08 Deleted Confirmation Body",
+                  "fill": "$textSecondary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Soleur's encrypted copy was deleted. Hosted OpenCode runs requiring this key are stopped.",
+                  "lineHeight": 1.35,
+                  "fontFamily": "$fontBody",
+                  "fontSize": 13
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "KbPTq",
+              "name": "08 Provider Revocation Reminder",
+              "width": "fill_container",
+              "fill": "$warningBg",
+              "cornerRadius": 8,
+              "stroke": "$warningBorder",
+              "strokeWidth": 1,
+              "layout": "vertical",
+              "gap": 8,
+              "padding": 16,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "NXF8G",
+                  "name": "08 Provider Revocation Reminder Title",
+                  "fill": "$warning",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Revoke at OpenRouter",
+                  "lineHeight": 1.35,
+                  "fontFamily": "$fontBody",
+                  "fontSize": 14,
+                  "fontWeight": "600"
+                },
+                {
+                  "type": "text",
+                  "id": "OyF9u",
+                  "name": "08 Provider Revocation Reminder Body",
+                  "fill": "$textSecondary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "The OpenRouter key may still be active. Revoke it in your OpenRouter account.",
+                  "lineHeight": 1.35,
+                  "fontFamily": "$fontBody",
+                  "fontSize": 13
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "N0Jbuf",
+              "name": "08 Connect Again",
+              "width": 140,
+              "height": 44,
+              "fill": "$gold",
+              "cornerRadius": 8,
+              "stroke": "$gold",
+              "strokeWidth": 1,
+              "padding": [
+                10,
+                18
+              ],
+              "justifyContent": "center",
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "text",
+                  "id": "oTw0b",
+                  "name": "08 Connect Again Label",
+                  "fill": "$onGold",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Connect",
+                  "lineHeight": 1.35,
+                  "fontFamily": "$fontBody",
+                  "fontSize": 14,
+                  "fontWeight": "600"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "id": "Te4mM",
+              "name": "08 Privacy Note",
+              "fill": "$textSecondary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "No saved key or key suffix is shown.",
+              "lineHeight": 1.35,
+              "fontFamily": "$fontBody",
+              "fontSize": 13
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "A6cj1",
+      "x": 0,
+      "y": 5054,
+      "name": "09 Phase 2 - Managed onboarding",
+      "clip": true,
+      "width": 1440,
+      "fill": "$bg",
+      "layout": "vertical",
+      "gap": 20,
+      "padding": 40,
+      "children": [
+        {
+          "type": "text",
+          "id": "t6DPxx",
+          "name": "09 Phase 2 - Managed onboarding Annotation",
+          "fill": "$gold",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "PHASE 2 DESIGN TARGET - NOT AN AVAILABILITY CLAIM",
+          "lineHeight": 1.35,
+          "fontFamily": "$fontBody",
+          "fontSize": 12,
+          "fontWeight": "600"
+        },
+        {
+          "type": "text",
+          "id": "i05eVh",
+          "name": "09 Phase 2 - Managed onboarding Title",
+          "fill": "$textPrimary",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "Managed execution, without key management",
+          "lineHeight": 1.35,
+          "fontFamily": "$fontBody",
+          "fontSize": 28,
+          "fontWeight": "600"
+        },
+        {
+          "type": "text",
+          "id": "Y10iW",
+          "name": "09 Phase 2 - Managed onboarding Subtitle",
+          "fill": "$textSecondary",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "Soleur handles the provider connection for your workspace.",
+          "lineHeight": 1.35,
+          "fontFamily": "$fontBody",
+          "fontSize": 14
+        },
+        {
+          "type": "frame",
+          "id": "dhmfV",
+          "name": "09 Managed Onboarding Card",
+          "width": "fill_container",
+          "fill": "$surface",
+          "cornerRadius": 12,
+          "stroke": "$border",
+          "strokeWidth": 1,
+          "layout": "vertical",
+          "gap": 16,
+          "padding": 24,
+          "children": [
+            {
+              "type": "frame",
+              "id": "TfpYQ",
+              "name": "09 Managed Header",
+              "width": "fill_container",
+              "gap": 16,
+              "justifyContent": "space_between",
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "text",
+                  "id": "t6reIM",
+                  "name": "09 Managed Title",
+                  "fill": "$textPrimary",
+                  "textGrowth": "fixed-width",
+                  "width": 442,
+                  "content": "No credential setup for the founder",
+                  "lineHeight": 1.35,
+                  "fontFamily": "$fontBody",
+                  "fontSize": 20,
+                  "fontWeight": "600"
+                },
+                {
+                  "type": "frame",
+                  "id": "NQnry",
+                  "name": "09 Eligibility Pill",
+                  "fill": "$warningBg",
+                  "cornerRadius": 999,
+                  "padding": [
+                    6,
+                    10
+                  ],
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "E3Md3",
+                      "name": "09 Eligibility Pill Label",
+                      "fill": "$warning",
+                      "textGrowth": "fixed-width",
+                      "width": 150,
+                      "content": "Pending eligibility",
+                      "lineHeight": 1.35,
+                      "fontFamily": "$fontBody",
+                      "fontSize": 12,
+                      "fontWeight": "600"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "rbI3l",
+              "name": "09 No-key Explanation",
+              "width": "fill_container",
+              "fill": "$surface2",
+              "cornerRadius": 8,
+              "stroke": "$border",
+              "strokeWidth": 1,
+              "layout": "vertical",
+              "gap": 8,
+              "padding": 16,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "RNJFB",
+                  "name": "09 No-key Explanation Title",
+                  "fill": "$textPrimary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "No provider account or key",
+                  "lineHeight": 1.35,
+                  "fontFamily": "$fontBody",
+                  "fontSize": 14,
+                  "fontWeight": "600"
+                },
+                {
+                  "type": "text",
+                  "id": "k0cHr",
+                  "name": "09 No-key Explanation Body",
+                  "fill": "$textSecondary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "There is no provider account or API key to create, fund, paste, rotate, or revoke.",
+                  "lineHeight": 1.35,
+                  "fontFamily": "$fontBody",
+                  "fontSize": 13
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "jCnBD",
+              "name": "09 Custody Explanation",
+              "width": "fill_container",
+              "fill": "$surface2",
+              "cornerRadius": 8,
+              "stroke": "$border",
+              "strokeWidth": 1,
+              "layout": "vertical",
+              "gap": 8,
+              "padding": 16,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "rWf0u",
+                  "name": "09 Custody Explanation Title",
+                  "fill": "$textPrimary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Soleur-managed custody",
+                  "lineHeight": 1.35,
+                  "fontFamily": "$fontBody",
+                  "fontSize": 14,
+                  "fontWeight": "600"
+                },
+                {
+                  "type": "text",
+                  "id": "jweRc",
+                  "name": "09 Custody Explanation Body",
+                  "fill": "$textSecondary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Soleur manages a dedicated workspace credential, including storage, rotation, and revocation, only after vendor, legal, sandbox, residency, and cap checks pass.",
+                  "lineHeight": 1.35,
+                  "fontFamily": "$fontBody",
+                  "fontSize": 13
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "W8wFkl",
+              "name": "09 Invisible-route Explanation",
+              "width": "fill_container",
+              "fill": "$surface2",
+              "cornerRadius": 8,
+              "stroke": "$border",
+              "strokeWidth": 1,
+              "layout": "vertical",
+              "gap": 8,
+              "padding": 16,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "nqXYT",
+                  "name": "09 Invisible-route Explanation Title",
+                  "fill": "$textPrimary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Fixed invisible infrastructure",
+                  "lineHeight": 1.35,
+                  "fontFamily": "$fontBody",
+                  "fontSize": 14,
+                  "fontWeight": "600"
+                },
+                {
+                  "type": "text",
+                  "id": "y9bi9",
+                  "name": "09 Invisible-route Explanation Body",
+                  "fill": "$textSecondary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "The provider and approved model stay hidden. No provider picker, automatic failover, or silent model substitution.",
+                  "lineHeight": 1.35,
+                  "fontFamily": "$fontBody",
+                  "fontSize": 13
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "N6NkOS",
+          "name": "09 Region Status",
+          "width": "fill_container",
+          "fill": "$warningBg",
+          "cornerRadius": 8,
+          "stroke": "$warningBorder",
+          "strokeWidth": 1,
+          "layout": "vertical",
+          "gap": 8,
+          "padding": 16,
+          "children": [
+            {
+              "type": "text",
+              "id": "gSMKL",
+              "name": "09 Region Status Title",
+              "fill": "$warning",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "Region status: not yet confirmed",
+              "lineHeight": 1.35,
+              "fontFamily": "$fontBody",
+              "fontSize": 14,
+              "fontWeight": "600"
+            },
+            {
+              "type": "text",
+              "id": "Es5fY",
+              "name": "09 Region Status Body",
+              "fill": "$textSecondary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "Managed execution stays off until data-location and upstream-routing reviews are complete. An EU endpoint alone does not regionalize every account, billing, security, or operational record.",
+              "lineHeight": 1.35,
+              "fontFamily": "$fontBody",
+              "fontSize": 13
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "Vq7lj",
+          "name": "09 Unavailable Action",
+          "width": 280,
+          "height": 44,
+          "fill": "$surface2",
+          "cornerRadius": 8,
+          "stroke": "$border",
+          "strokeWidth": 1,
+          "padding": [
+            10,
+            18
+          ],
+          "justifyContent": "center",
+          "alignItems": "center",
+          "children": [
+            {
+              "type": "text",
+              "id": "V2wgkO",
+              "name": "09 Unavailable Action Label",
+              "fill": "$textMuted",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "Unavailable until checks pass",
+              "lineHeight": 1.35,
+              "fontFamily": "$fontBody",
+              "fontSize": 14,
+              "fontWeight": "600"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "u21La0",
+      "x": 0,
+      "y": 5863,
+      "name": "10 Phase 2 - Budget and spend approval",
+      "clip": true,
+      "width": 1440,
+      "fill": "$bg",
+      "layout": "vertical",
+      "gap": 20,
+      "padding": 40,
+      "children": [
+        {
+          "type": "text",
+          "id": "i1Vxu",
+          "name": "10 Phase 2 - Budget and spend approval Annotation",
+          "fill": "$gold",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "PHASE 2 DESIGN TARGET - SYNTHETIC EXAMPLE",
+          "lineHeight": 1.35,
+          "fontFamily": "$fontBody",
+          "fontSize": 12,
+          "fontWeight": "600"
+        },
+        {
+          "type": "text",
+          "id": "uL7y1",
+          "name": "10 Phase 2 - Budget and spend approval Title",
+          "fill": "$textPrimary",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "Monthly spend budget",
+          "lineHeight": 1.35,
+          "fontFamily": "$fontBody",
+          "fontSize": 28,
+          "fontWeight": "600"
+        },
+        {
+          "type": "text",
+          "id": "S1mfdN",
+          "name": "10 Phase 2 - Budget and spend approval Subtitle",
+          "fill": "$textSecondary",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "Used spend and the hard cap are different numbers, shown in plain language.",
+          "lineHeight": 1.35,
+          "fontFamily": "$fontBody",
+          "fontSize": 14
+        },
+        {
+          "type": "frame",
+          "id": "gojXA",
+          "name": "10 Budget Card",
+          "width": "fill_container",
+          "fill": "$surface",
+          "cornerRadius": 12,
+          "stroke": "$border",
+          "strokeWidth": 1,
+          "layout": "vertical",
+          "gap": 16,
+          "padding": 24,
+          "children": [
+            {
+              "type": "text",
+              "id": "sJOxn",
+              "name": "10 Budget Headline",
+              "fill": "$textPrimary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "$42 used of $100 hard cap",
+              "lineHeight": 1.35,
+              "fontFamily": "$fontBody",
+              "fontSize": 32,
+              "fontWeight": "600"
+            },
+            {
+              "type": "frame",
+              "id": "aQ1l7",
+              "name": "10 Budget Progress",
+              "width": "fill_container",
+              "height": 12,
+              "fill": "$surface2",
+              "cornerRadius": 999,
+              "layout": "none",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "Eclko",
+                  "x": 0,
+                  "y": 0,
+                  "name": "10 Budget Progress Fill",
+                  "width": 551,
+                  "height": 12,
+                  "fill": "$gold",
+                  "cornerRadius": 999
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "id": "eXSRg",
+              "name": "10 Remaining",
+              "fill": "$textSecondary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "$58 remaining this billing cycle",
+              "lineHeight": 1.35,
+              "fontFamily": "$fontBody",
+              "fontSize": 16
+            },
+            {
+              "type": "text",
+              "id": "UJpTJ",
+              "name": "10 Budget Explanation",
+              "fill": "$textSecondary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "Used shows recorded managed-execution spend. The hard cap is the maximum for this cycle; there is no automatic overage.",
+              "lineHeight": 1.35,
+              "fontFamily": "$fontBody",
+              "fontSize": 14
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "rd5gz",
+          "name": "10 Additional Spend Card",
+          "width": "fill_container",
+          "fill": "$surface",
+          "cornerRadius": 12,
+          "stroke": "$borderEmphasized",
+          "strokeWidth": 1,
+          "layout": "vertical",
+          "gap": 16,
+          "padding": 24,
+          "children": [
+            {
+              "type": "text",
+              "id": "rBO5M",
+              "name": "10 Additional Title",
+              "fill": "$textPrimary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "Additional work beyond your plan",
+              "lineHeight": 1.35,
+              "fontFamily": "$fontBody",
+              "fontSize": 20,
+              "fontWeight": "600"
+            },
+            {
+              "type": "text",
+              "id": "dRSGu",
+              "name": "10 Estimate",
+              "fill": "$goldBright",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "Estimated additional spend: $18",
+              "lineHeight": 1.35,
+              "fontFamily": "$fontBody",
+              "fontSize": 24,
+              "fontWeight": "600"
+            },
+            {
+              "type": "text",
+              "id": "fd350",
+              "name": "10 Approval Explanation",
+              "fill": "$textSecondary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "If approved, recorded month-to-date spend would be $60 of your $100 hard cap. Work starts only after your approval.",
+              "lineHeight": 1.35,
+              "fontFamily": "$fontBody",
+              "fontSize": 14
+            },
+            {
+              "type": "frame",
+              "id": "SjmIz",
+              "name": "10 Approval Actions",
+              "width": "fill_container",
+              "gap": 8,
+              "justifyContent": "end",
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "lsKVj",
+                  "name": "10 Not Now",
+                  "width": 130,
+                  "height": 44,
+                  "fill": "$surface",
+                  "cornerRadius": 8,
+                  "stroke": "$borderEmphasized",
+                  "strokeWidth": 1,
+                  "padding": [
+                    10,
+                    18
+                  ],
+                  "justifyContent": "center",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "d1WdGj",
+                      "name": "10 Not Now Label",
+                      "fill": "$textPrimary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "Not now",
+                      "lineHeight": 1.35,
+                      "fontFamily": "$fontBody",
+                      "fontSize": 14,
+                      "fontWeight": "600"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "Z4IpA",
+                  "name": "10 Approve",
+                  "width": 230,
+                  "height": 44,
+                  "fill": "$gold",
+                  "cornerRadius": 8,
+                  "stroke": "$gold",
+                  "strokeWidth": 1,
+                  "padding": [
+                    10,
+                    18
+                  ],
+                  "justifyContent": "center",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "eujMr",
+                      "name": "10 Approve Label",
+                      "fill": "$onGold",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "Approve $18 estimate",
+                      "lineHeight": 1.35,
+                      "fontFamily": "$fontBody",
+                      "fontSize": 14,
+                      "fontWeight": "600"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "FORXP",
+          "name": "10 Enablement Gate",
+          "width": "fill_container",
+          "fill": "$warningBg",
+          "cornerRadius": 8,
+          "stroke": "$warningBorder",
+          "strokeWidth": 1,
+          "layout": "vertical",
+          "gap": 8,
+          "padding": 16,
+          "children": [
+            {
+              "type": "text",
+              "id": "laoQb",
+              "name": "10 Enablement Gate Title",
+              "fill": "$warning",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "Design gate before enablement",
+              "lineHeight": 1.35,
+              "fontFamily": "$fontBody",
+              "fontSize": 14,
+              "fontWeight": "600"
+            },
+            {
+              "type": "text",
+              "id": "Qw56o",
+              "name": "10 Enablement Gate Body",
+              "fill": "$textSecondary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "Confirm and disclose how in-flight requests are counted so the hard-cap promise remains true.",
+              "lineHeight": 1.35,
+              "fontFamily": "$fontBody",
+              "fontSize": 13
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "uPzLL",
+      "x": 0,
+      "y": 6683,
+      "name": "11 Phase 2 - Hard cap reached",
+      "clip": true,
+      "width": 1440,
+      "fill": "$bg",
+      "layout": "vertical",
+      "gap": 20,
+      "padding": 40,
+      "children": [
+        {
+          "type": "text",
+          "id": "aJdKt",
+          "name": "11 Phase 2 - Hard cap reached Annotation",
+          "fill": "$gold",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "PHASE 2 DESIGN TARGET - SYNTHETIC EXAMPLE",
+          "lineHeight": 1.35,
+          "fontFamily": "$fontBody",
+          "fontSize": 12,
+          "fontWeight": "600"
+        },
+        {
+          "type": "text",
+          "id": "aRcs2",
+          "name": "11 Phase 2 - Hard cap reached Title",
+          "fill": "$textPrimary",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "Monthly hard cap reached",
+          "lineHeight": 1.35,
+          "fontFamily": "$fontBody",
+          "fontSize": 28,
+          "fontWeight": "600"
+        },
+        {
+          "type": "text",
+          "id": "ZW1TA",
+          "name": "11 Phase 2 - Hard cap reached Subtitle",
+          "fill": "$textSecondary",
+          "textGrowth": "fixed-width",
+          "width": "fill_container",
+          "content": "The cap pauses execution; it does not trigger silent overage.",
+          "lineHeight": 1.35,
+          "fontFamily": "$fontBody",
+          "fontSize": 14
+        },
+        {
+          "type": "frame",
+          "id": "vL9Tx",
+          "name": "11 Cap Card",
+          "width": "fill_container",
+          "fill": "$surface",
+          "cornerRadius": 12,
+          "stroke": "$warningBorder",
+          "strokeWidth": 1,
+          "layout": "vertical",
+          "gap": 16,
+          "padding": 24,
+          "children": [
+            {
+              "type": "frame",
+              "id": "sXyM5",
+              "name": "11 Cap Header",
+              "width": "fill_container",
+              "gap": 16,
+              "justifyContent": "space_between",
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "text",
+                  "id": "syHcl",
+                  "name": "11 Cap Headline",
+                  "fill": "$textPrimary",
+                  "textGrowth": "fixed-width",
+                  "width": 524,
+                  "content": "$100 used of $100 hard cap",
+                  "lineHeight": 1.35,
+                  "fontFamily": "$fontBody",
+                  "fontSize": 32,
+                  "fontWeight": "600"
+                },
+                {
+                  "type": "frame",
+                  "id": "yFNjX",
+                  "name": "11 Paused Pill",
+                  "fill": "$warningBg",
+                  "cornerRadius": 999,
+                  "padding": [
+                    6,
+                    10
+                  ],
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "A3nEp",
+                      "name": "11 Paused Pill Label",
+                      "fill": "$warning",
+                      "textGrowth": "fixed-width",
+                      "width": 53,
+                      "content": "Paused",
+                      "lineHeight": 1.35,
+                      "fontFamily": "$fontBody",
+                      "fontSize": 12,
+                      "fontWeight": "600"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "ObGB2",
+              "name": "11 Cap Progress",
+              "width": "fill_container",
+              "height": 12,
+              "fill": "$surface2",
+              "cornerRadius": 999,
+              "layout": "none",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "Vpehf",
+                  "x": 0,
+                  "y": 0,
+                  "name": "11 Cap Progress Fill",
+                  "width": 1312,
+                  "height": 12,
+                  "fill": "$warning",
+                  "cornerRadius": 999
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "id": "Aepqd",
+              "name": "11 Paused Copy",
+              "fill": "$warning",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "Automated execution is paused",
+              "lineHeight": 1.35,
+              "fontFamily": "$fontBody",
+              "fontSize": 20,
+              "fontWeight": "600"
+            },
+            {
+              "type": "text",
+              "id": "GMLoJ",
+              "name": "11 Cap Explanation",
+              "fill": "$textSecondary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "No additional spend will run automatically. Wait until the next billing cycle or review a written extension.",
+              "lineHeight": 1.35,
+              "fontFamily": "$fontBody",
+              "fontSize": 14
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "vGQr5",
+          "name": "11 Extension Card",
+          "width": "fill_container",
+          "fill": "$surface",
+          "cornerRadius": 12,
+          "stroke": "$border",
+          "strokeWidth": 1,
+          "layout": "vertical",
+          "gap": 16,
+          "padding": 24,
+          "children": [
+            {
+              "type": "text",
+              "id": "YTr8o",
+              "name": "11 Extension Title",
+              "fill": "$textPrimary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "Proposed extension: +$25",
+              "lineHeight": 1.35,
+              "fontFamily": "$fontBody",
+              "fontSize": 20,
+              "fontWeight": "600"
+            },
+            {
+              "type": "text",
+              "id": "BKVdc",
+              "name": "11 Extension Explanation",
+              "fill": "$textSecondary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "New hard cap if approved: $125. Additional work still requires its own estimate and approval.",
+              "lineHeight": 1.35,
+              "fontFamily": "$fontBody",
+              "fontSize": 14
+            },
+            {
+              "type": "frame",
+              "id": "kn88p",
+              "name": "11 Extension Actions",
+              "width": "fill_container",
+              "gap": 8,
+              "justifyContent": "end",
+              "alignItems": "center",
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "iDr4N",
+                  "name": "11 View Usage",
+                  "width": 150,
+                  "height": 44,
+                  "fill": "$surface",
+                  "cornerRadius": 8,
+                  "stroke": "$borderEmphasized",
+                  "strokeWidth": 1,
+                  "padding": [
+                    10,
+                    18
+                  ],
+                  "justifyContent": "center",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "dn5i7",
+                      "name": "11 View Usage Label",
+                      "fill": "$textPrimary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "View usage",
+                      "lineHeight": 1.35,
+                      "fontFamily": "$fontBody",
+                      "fontSize": 14,
+                      "fontWeight": "600"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "dH0px",
+                  "name": "11 Review Extension",
+                  "width": 240,
+                  "height": 44,
+                  "fill": "$gold",
+                  "cornerRadius": 8,
+                  "stroke": "$gold",
+                  "strokeWidth": 1,
+                  "padding": [
+                    10,
+                    18
+                  ],
+                  "justifyContent": "center",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "m7Jjcr",
+                      "name": "11 Review Extension Label",
+                      "fill": "$onGold",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "Review written extension",
+                      "lineHeight": 1.35,
+                      "fontFamily": "$fontBody",
+                      "fontSize": 14,
+                      "fontWeight": "600"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "frame",
+          "id": "MUiXL",
+          "name": "11 In-flight Gate",
+          "width": "fill_container",
+          "fill": "$warningBg",
+          "cornerRadius": 8,
+          "stroke": "$warningBorder",
+          "strokeWidth": 1,
+          "layout": "vertical",
+          "gap": 8,
+          "padding": 16,
+          "children": [
+            {
+              "type": "text",
+              "id": "d2NEe",
+              "name": "11 In-flight Gate Title",
+              "fill": "$warning",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "Design gate before enablement",
+              "lineHeight": 1.35,
+              "fontFamily": "$fontBody",
+              "fontSize": 14,
+              "fontWeight": "600"
+            },
+            {
+              "type": "text",
+              "id": "ShCAq",
+              "name": "11 In-flight Gate Body",
+              "fill": "$textSecondary",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "Disclose any in-flight request that can finish after the cap; do not claim a hard stop until that behavior is verified.",
+              "lineHeight": 1.35,
+              "fontFamily": "$fontBody",
+              "fontSize": 13
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "variables": {
+    "bg": {
+      "type": "color",
+      "value": "#0A0A0A"
+    },
+    "surface": {
+      "type": "color",
+      "value": "#141414"
+    },
+    "surface2": {
+      "type": "color",
+      "value": "#1C1C1C"
+    },
+    "border": {
+      "type": "color",
+      "value": "#2A2A2A"
+    },
+    "borderEmphasized": {
+      "type": "color",
+      "value": "#9B8857"
+    },
+    "textPrimary": {
+      "type": "color",
+      "value": "#FFFFFF"
+    },
+    "textSecondary": {
+      "type": "color",
+      "value": "#848484"
+    },
+    "textMuted": {
+      "type": "color",
+      "value": "#6A6A6A"
+    },
+    "gold": {
+      "type": "color",
+      "value": "#C9A962"
+    },
+    "goldBright": {
+      "type": "color",
+      "value": "#D4B36A"
+    },
+    "onGold": {
+      "type": "color",
+      "value": "#1A1612"
+    },
+    "success": {
+      "type": "color",
+      "value": "#4ADE80"
+    },
+    "successBg": {
+      "type": "color",
+      "value": "#12231A"
+    },
+    "successBorder": {
+      "type": "color",
+      "value": "#166534"
+    },
+    "danger": {
+      "type": "color",
+      "value": "#F87171"
+    },
+    "dangerBg": {
+      "type": "color",
+      "value": "#2A1515"
+    },
+    "dangerBorder": {
+      "type": "color",
+      "value": "#7F1D1D"
+    },
+    "warning": {
+      "type": "color",
+      "value": "#FBBF24"
+    },
+    "warningBg": {
+      "type": "color",
+      "value": "#292314"
+    },
+    "warningBorder": {
+      "type": "color",
+      "value": "#92400E"
+    },
+    "fontBody": {
+      "type": "string",
+      "value": "Inter"
+    },
+    "fontMono": {
+      "type": "string",
+      "value": "JetBrains Mono"
+    }
+  }
+}

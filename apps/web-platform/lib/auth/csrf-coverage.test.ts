@@ -56,6 +56,12 @@ const EXEMPT_ROUTES = new Set([
   // session, so origin-validation CSRF does not apply — the token is the trust boundary.
   // Same class as the internal routes above.
   "app/api/internal/egress-audit-ingest/route.ts",
+  // #14404 (W41) — hosted OpenCode telemetry synthetic heartbeat writer is an internal
+  // dead-man cron route authenticated via a fail-closed Bearer shared secret
+  // (OPENCODE_TELEMETRY_SYNTHETIC_TOKEN, constant-time compare). No cookies / no browser
+  // session, so origin-validation CSRF does not apply — the token is the trust boundary.
+  // Same class as trigger-cron / kb-drift-ingest / egress-audit-ingest above.
+  "app/api/internal/opencode-telemetry-synthetic/route.ts",
   // #5103 — Resend Inbound email webhook uses svix signature verification
   // (resend.webhooks.verify → standardwebhooks constant-time HMAC + ±5-min
   // timestamp tolerance), not cookies. Called by Resend's servers (no browser
