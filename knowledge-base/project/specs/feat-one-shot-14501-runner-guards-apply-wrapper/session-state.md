@@ -93,3 +93,8 @@ Round-1 findings: all closed, except PR-8 and PR-10 (partly, closed by this roun
 - Mutants for these fixes: one copy with all five edits reverted; each of the five new rows is red on it.
 - `scripts/test-affected-kb-consumers.test.sh` re-run: 32 passed, 0 failed.
 - `fix-round-cap: escalate escalations=1 cap=2 source=tally shas=750e45dfba post_cap=0`
+
+### Escalated round 2 (range `40dc65a8fc..8d59332e8e`, 11 of 11 seats, P1/P2/P3 0/0/3)
+
+- All findings of escalated round 1 closed. PR-16 (PR body numbers) fixed in the PR body.
+- Carried on #14501, not fixed here (P3 after the escalation cap): AS-19 (two "pending revoke" texts print no start time) and TDE-2 (the host-replace row does not notice an empty start time; the script then fails safe).
