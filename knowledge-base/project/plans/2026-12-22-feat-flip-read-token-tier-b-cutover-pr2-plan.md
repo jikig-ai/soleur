@@ -173,12 +173,12 @@ Phases 2 and 3, by reverting one line each for a moment. Record those runs then.
 - `tf_viol`, scanning `apps/web-platform/infra/` recursively for `.tf` (comments stripped) and `.tf.json` (never stripped: a URL's
   `//` would hide the rest of a one-line file): no file but
   `inngest-flip-read-token.tf` refers to `doppler_service_token.inngest_flip_read`; that file refers to it exactly once in any
-  form, as the output's `.key`; in every `.tf` and `.tf.json` file under `apps/` and `infra/`, the bare name `inngest_flip_read_token` (comments
+  form, as the output's `.key`; in every `.tf` and `.tf.json` file in the repository (C15, was `apps/` and `infra/`), the bare name `inngest_flip_read_token` (comments
   stripped) appears once, as the output declaration (CTO ruling C14; a dotted pattern would miss `outputs["inngest_flip_read_token"]`),
   because another root can reach the value through `terraform_remote_state`, a pattern this repo already uses; no resource publishes the secret name in any case; the output is `sensitive = true`. The
   token-resource pins (`access`, project, config, name, no lifecycle) stay.
 - Existing pins that go red by design. Retire: `secret-resource`, `plaintext-count`, `plaintext-not-own-key`, `repository`,
-  `preflight-env-name`. Invert to "zero": `secret-name`, `secret-resource-count`, `secret-name-unique`.
+  `preflight-env-name`. Invert to "zero": `secret-name`, `secret-name-unique` (`secret-resource-count` was cut at review, C21).
 - The fixture copies only top-level `.tf` files; extend it, or the recursive and `.tf.json` scans are untested.
 - Mutants: re-aim g1m5, g1m20, g3m3, g3m7, g3m9, g3m12 and g3m15 at the new properties; add the Guard 1 matrix rows
   that have no mutant. Write the accepted residual into the suite header: a called script, or a name built at run time, could
@@ -349,13 +349,17 @@ the preflight, which is the safe direction.
 1. re-run the relay's `relay-tierb-secret` stage (plan, then apply with its digest);
 2. `verify`: `tierb_copy=equal` with evidence `confirmed` or `pending` is enough to go on. Any other evidence follows its own remedy first;
 3. the rehearsal shows `delivered`; it also prints the server id the replace needs;
-4. the real replace;
-5. `verify` again after the next ordinary Tier-B run, until `confirmed`.
+4. the real replace, with the command the rehearsal printed;
+5. if the flag was `done`, `cutover-inngest.yml -f op=resume` on its own go, plus the environment approval;
+6. `verify` again after the next ordinary Tier-B run, until `confirmed`.
+
+A host that is gone from Hetzner takes `apply_target=inngest-host` instead: that job does not read this token.
 
 **Undoing PR 1 as well:** revert PR 2, confirm the repo secret exists again, delete the Tier-B key (owner go), then revert PR 1.
 
 **If the merge apply does not delete the secret** (superseded, failed, or no ack): the job already reads Tier B, the old secret is still
-live, and every later infra merge fails the destroy guard until this is settled. If `main` has not moved, re-run that push run.
+live, and every later infra merge fails the destroy guard until this is settled. If the run was superseded or failed and `main` has not moved,
+re-run that push run. A re-run replays the same event, so it cannot add a missing ack.
 Otherwise open a small PR that touches one of the apply's push paths and carries `[ack-destroy]` in a commit body, on a new owner go,
 after its plan shows exactly this one address. Phase 7 cannot serve as that PR, because it removes the `-target`. A `manual-rerun` dispatch cannot carry an ack.
 
@@ -415,12 +419,23 @@ json conflicts by regenerating.
 ## User-Brand Impact
 
 **If this lands broken, the user experiences:** a longer outage of scheduled and background work. A broken delivery blocks
-`inngest_host_replace` at its preflight, so a lost Inngest host could not be replaced until the relay is re-run. No running service is affected.
+`inngest_host_replace` at its preflight, so a broken but still existing Inngest host could not be replaced until the relay is re-run.
+While the scheduler is down, an action the user approves is not carried out (`503 enqueue_unavailable`), and reminders, inbound email,
+work started by a repository push, failed-payment follow-up and pending erasure requests wait. Each repair step needs an owner go, so the
+owner's response time adds to the outage. A host that is gone from Hetzner is rebuilt by `apply_target=inngest-host`, which does not read
+this token. No running service is affected by the merge itself.
+
+**A stale copy gives no early signal.** If a merge apply re-creates the token, the Tier-B copy is dead and nothing says so until the next
+host replace. The mitigation is the runbook rule: run the relay's `verify` after any apply that creates or replaces the token.
+
+**The `[ack-destroy]` line clears every delete in the merge plan, not only this one.** The guard counts deletes and does not compare
+addresses. G4 (the plan shows exactly one destroy) and G6 (nothing else queued in the same push) are the controls.
 
 **If this leaks, the user's data is exposed via:** the token itself. It reads `INNGEST_REDIS_LUKS_KEY`, `INNGEST_TLS_KEY`,
 `INNGEST_SIGNING_KEY` and `INNGEST_EVENT_KEY`. This PR removes one route by which any pushed branch can read those keys. **It reduces
-the exposure and does not close it.** Any pushed branch can still reach them two ways: through Terraform state, which holds this
-token and four sibling tokens (#14331), and through the read/write repo secret `DOPPLER_TOKEN_INNGEST_ARM` (#12158 steps 4 and 5).
+the exposure and does not close it.** A pushed branch can still reach them through Terraform state, which holds the generated key values
+themselves, this token and four sibling tokens (#14331), and through the read/write repo secret `DOPPLER_TOKEN_INNGEST_ARM` (#12158
+steps 4 and 5).
 The token is not rotated here, so a copy taken since 2026-11-05 still works; rotation waits for #14331.
 
 **Brand-survival threshold:** single-user incident
@@ -685,7 +700,7 @@ processing, recipient or category of data; one access path to a credential is re
 | The seeded copy is unequal or unusable | G2 before the merge; G7 after it. Failure stops before any destroy of the host |
 | The ack covers another delete | G4 evidence, G6 queue read, and the exact plan line in Phase 6 |
 | The apply is superseded | G6; Rollback section, last paragraph |
-| A host is lost between the merge and G7 | The preflight fails closed; relay re-run or revert. The owner may prefer to run G7 straight after the apply |
+| A host is lost between the merge and G7 | Gone from Hetzner: `apply_target=inngest-host`, which does not read this token. Broken but present: the preflight fails closed; relay re-run or revert. The owner may prefer to run G7 straight after the apply |
 | The Tier-B key is deleted during an incident, following the old runbook | Runbook removal order and relay remedies say the host replace is blocked until the re-seed |
 | #14356: the seed-to-PR-2 window | Started 2026-12-22T21:09:20Z, closes at the logged destroy. Until the merge, if this PR stalls, the recorded advice is to delete the Tier-B key; the date is the owner's to set. After the merge that advice no longer applies, because deleting the key blocks the host replace |
 | #14331 says it lands before the next Inngest host replace | Ask the owner for its priority and date together with G5. The CPO recommends p1, dated near the arm-token work. The answer does not block this merge |

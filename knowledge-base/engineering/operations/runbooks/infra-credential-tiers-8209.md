@@ -1481,21 +1481,32 @@ The deciding run is printed as `SOLEUR_RELAY_VERIFY run=<id> workflow=<file> att
 head=<sha>`. **Re-seed** after any change to the token's key (the dead-token repair in `inngest-server.md`,
 or the #14331 rotation): the Tier-B copy is stale until the relay is re-run. **A stale or missing
 copy blocks every Inngest host replace**: the job reads this copy only, and its preflight fails
-closed. `verify` skips a run that reported `delivered` (it says nothing about the withhold on the
+closed. (After a state-loss recovery the old key stays valid until its orphan is revoked, so the stale copy
+still works until then: re-run the relay before that revoke.) `verify` skips a run that reported `delivered` (it says nothing about the withhold on the
 other jobs) and lets an older run decide.
 
 **Outage repair order (the Tier-B copy is missing, stale or dead).** This needs no revert. Each write
-or dispatch below needs its own owner go that names the command.
+or dispatch below needs its own owner go that names the command, so the owner's response time is part
+of the outage.
 
+0. Is the host gone from Hetzner? Then skip this order: dispatch `apply_target=inngest-host` (state to
+   dispatch matrix in `inngest-server.md`). That job does not read this token.
 1. Re-run the relay's `relay-tierb-secret` stage: plan, then the apply command it prints. If the
-   token itself is dead, do repair 2 in `inngest-server.md` (§The inherited-done preflight) first.
+   token itself is dead, do repair 2 in `inngest-server.md` (§The inherited-done preflight) first; that
+   section says how to tell a dead token from a stale copy or a Doppler fault. If the relay refuses with
+   `d1_list_at_limit` and the outage cannot wait, the fallback is the revert of PR 2 (Revert rule below),
+   which makes the token readable from any pushed branch again.
 2. Run `verify`. `tierb_copy=equal` with evidence `confirmed` or `pending` is enough to go on. Any
    other evidence follows its own remedy above first.
 3. Dispatch the plan-only rehearsal, which applies nothing. It must show
    `inngest_flip_read_token=delivered` and a green inherited-done step, and it prints the server id
    the real replace needs: `gh workflow run apply-web-platform-infra.yml -f apply_target=inngest-host-replace -f confirm=REPLACE-INNGEST-HOST -f plan_only=true -f reason="rehearsal: Tier-B delivery of the flip-read token"`.
-4. Dispatch the real replace.
-5. Run `verify` again after the next ordinary Tier-B run, until it reports `confirmed`.
+4. Dispatch the real replace with the command the rehearsal printed. It carries the server id; without
+   `expected_inngest_server_id` the dispatch is refused.
+5. If `INNGEST_CUTOVER_FLIP` was `done`, the replaced host does not start the scheduler. Dispatch
+   `gh workflow run cutover-inngest.yml --repo jikig-ai/soleur --ref main -f op=resume`, get the `inngest-cutover` environment
+   approval, and confirm that the scheduler runs. The outage is not over before this step.
+6. Run `verify` again after the next ordinary Tier-B run, until it reports `confirmed`.
 
 `equal` proves that two copies match, not that the token works. The rehearsal is that proof.
 
@@ -1530,7 +1541,10 @@ that does not opt in. It needs a typed owner go, because its apply publishes a b
 secret again. Undoing PR 1 as well has a fixed order (it replaces the 2026-12-17 rule, which was
 written before the cutover):
 
-1. Revert PR 2, and wait for its apply.
+1. Revert PR 2, and wait for its apply. If the follow-up PR that drops the secret's `-target` line has
+   merged, the revert must also restore that line, or the create is never planned. Dispatch no host
+   replace until step 2 passes: the reverted job reads an empty secret, and a newer pending run can
+   displace the apply. If that apply failed or was superseded, re-run it first.
 2. Confirm that the repo secret exists again:
    `gh secret list --repo jikig-ai/soleur | grep -c '^DOPPLER_TOKEN_INNGEST_FLIP_READ'` prints `1`.
 3. Delete the Tier-B key with the command below, then confirm with a names-only read that the name is absent.
@@ -1538,12 +1552,24 @@ written before the cutover):
 
 Deleting the key while PR 2 is in force blocks every Inngest host replace.
 
+**After PR 2's destroy, never re-run an apply run or a host-replace run from before PR 2's merge**, and never
+run `break-glass-apply.sh` from an older checkout. An old apply creates the repo secret again, and a create
+needs no `[ack-destroy]`. An old host-replace run reads an empty secret, and its message still advises
+re-running the apply. Dispatch a fresh run from `main` instead.
+
 ```bash
 doppler secrets delete DOPPLER_TOKEN_INNGEST_FLIP_READ -p soleur-infra-privileged -c prd --yes >/dev/null
 ```
 
 The delete is an owner-gated production write. The rule also lives in ADR-241's 2026-12-22 entry,
 which a revert of PR 1 does not remove.
+
+**If PR 2's merge apply did not delete the repo secret** (its queued run was displaced by a newer one, it failed,
+or the ack was missing): the ack is read from the commits of that one push, so no later push carries it. Every
+later infra merge then stops at the destroy guard, and the secret stays readable from any pushed branch. If the
+run was displaced or failed and `main` has not moved, re-run that run. Otherwise merge a small PR that touches one
+of the apply's push paths, with `[ack-destroy]` alone on a line of a commit body, on a new owner go, after its plan
+shows exactly this one address. A `manual-rerun` dispatch cannot carry an ack.
 
 **If a post-seed Tier-B run is red with the key named** (a refuser's `doppler_cli_env_refused`, or a
 `verify` that prints the key-removal sentence), act in this order:
@@ -1561,7 +1587,10 @@ which a revert of PR 1 does not remove.
 5. Re-run `verify` until it reports `confirmed`.
 
 **Residuals** (ADR-241, 2026-12-17). Once the key is seeded, `DOPPLER_TOKEN_INFRA_PRIVILEGED`
-reaches `soleur-inngest/prd` in one hop, so #13790 must move this key too. Owner-side whole-config
+reaches `soleur-inngest/prd` in one hop, so #13790 must move this key too. Nothing signals a stale copy
+before the next host replace: a merge apply that re-creates the token is green, and the loader notice
+says `withheld` for a live and a dead value alike. Run `verify` after any apply that creates or
+replaces `doppler_service_token.inngest_flip_read`. Owner-side whole-config
 `doppler run --name-transformer tf-var` processes carry an unused `TF_VAR_` copy. The token's `.key`
 stays in Tier-A-readable state until #14331, and the read/write arm token
 `DOPPLER_TOKEN_INNGEST_ARM` is still a repo secret.
@@ -1573,10 +1602,11 @@ names).** Each of these can read the seeded key at the Doppler level:
 |---|---|
 | Tier-B CI jobs | `DOPPLER_TOKEN_INFRA_PRIVILEGED`, an environment secret on `infra-privileged`, `web-platform-infra-apply`, `inngest-cutover` and `workspaces-luks-cutover`. All four admit `main` only. No repo, organisation or Dependabot secret has that name |
 | Holders of `DOPPLER_TOKEN_TF` | the token is workplace-wide |
-| Owner processes, with the owner's own Doppler login | `scripts/lib/doppler-read.sh tfapply`, `apps/web-platform/infra/scripts/break-glass-apply.sh`, `apps/web-platform/scripts/bootstrap-live-verify.sh`, `apps/web-platform/infra/scripts/web-probes-token-rotation-verify.sh`, `apps/cla-evidence/infra/bootstrap.sh`, the `apps/factory-orchestrator/infra/scripts/` tools, the keyward admin tool, the `infra/github/README.md` recipes and the relay |
+| Owner processes, with the owner's own Doppler login | `scripts/lib/doppler-read.sh tfapply`, `apps/web-platform/infra/scripts/break-glass-apply.sh`, `apps/web-platform/scripts/bootstrap-live-verify.sh`, `apps/web-platform/infra/scripts/web-probes-token-rotation-verify.sh`, `apps/cla-evidence/infra/bootstrap.sh`, the `apps/factory-orchestrator/infra/scripts/` tools, the keyward admin tool, `scripts/r2-p4-fence.sh`, `apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh`, the `infra/github/README.md` recipes and the relay |
 
 The service tokens that exist on the project's configs were **not** listed here. That names-only
-Doppler listing is an owner-gated step on #12158; until it is recorded there, read this table as "the
+Doppler listing is an owner-gated step on #12158 and covers every config, the branch config
+`prd_r2_move_13199` included, because a branch config resolves its root's secrets; until it is recorded there, read this table as "the
 readers the code names", not as "every reader".
 
 ## Release-job App source (#9321)

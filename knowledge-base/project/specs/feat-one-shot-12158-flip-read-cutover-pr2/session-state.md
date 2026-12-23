@@ -3,6 +3,7 @@
 run_health_dir: .soleur/runs/feat-one-shot-12158-flip-read-cutover-pr2-20261222T211144Z
 
 ## Plan Phase
+
 - Plan file: /data/git-repositories/jikig-ai/soleur/.worktrees/feat-one-shot-12158-flip-read-cutover-pr2/knowledge-base/project/plans/2026-12-22-feat-flip-read-token-tier-b-cutover-pr2-plan.md
 - Status: complete
 - Plan artifact: complete
@@ -10,15 +11,18 @@ run_health_dir: .soleur/runs/feat-one-shot-12158-flip-read-cutover-pr2-20261222T
 - cto_spawns=1 (C14, 2026-12-22)
 
 ### Errors
+
 None blocking. No full suite was run. External research and registry discovery were skipped. Whether --match-head-commit holds inside the merge queue is unverified.
 
 ### Decisions
+
 - The verify gate was met on 2026-12-22 and expires at 2026-12-23T21:24:45Z or on a voiding event; a re-run needs a new typed owner go.
 - The secret's resource block goes and its -target line stays, so the merge apply plans the delete; the merge needs an ack-destroy line in a commit body.
 - Of 30 P3 findings, 7 are fixed, 3 deferred to #14335 and #14331, 20 rejected with reasons.
 - Rollback is a revert of this PR on its own owner go.
 
 ### Components Invoked
+
 soleur:plan, soleur:deepen-plan, CTO (three rulings), CPO, terraform-architect, architecture-strategist, security-sentinel, test-design-reviewer, learnings-researcher
 
 ## Operator Constraints
@@ -30,10 +34,12 @@ soleur:plan, soleur:deepen-plan, CTO (three rulings), CPO, terraform-architect, 
 ## Work Phase (Phases 0 to 4), 2026-12-22
 
 ### Phase 0
+
 - `origin/main` merged (`6fc813642e`). Six open PRs touch a `.tf` file of the web-platform root (#14533, #14529, #14398, #14397, #13557, #11592); none adds or deletes a `resource`, `removed`, `moved` or `import` block there.
 - The loader input `inngest-flip-read-token` exists on `main`.
 
 ### Red runs, before the cutover edits
+
 | Suite | Exit | What was red, and why |
 |---|---|---|
 | `apps/web-platform/infra/inngest-host-replace-preflight.test.sh` | 1 | static: `step-keys`, `token-env-binding`, `token-overwrite`, `loader-optin`, `flip-read-secret-readers`; behaviour: the empty-token repair lacked the loader step, `relay-tierb-secret` and `verify`; Terraform: `secret-resource-count`, `token-ref-count`, `secret-name`. The mutants are skipped by design while the live tree is red |
@@ -42,17 +48,21 @@ soleur:plan, soleur:deepen-plan, CTO (three rulings), CPO, terraform-architect, 
 | `apps/web-platform/infra/scripts/relay-inngest-flip-read-token.test.sh` | 1 | 106 passed, 6 failed: w.19, v.3, v.3b, v.4, v.9, v.15 (wording and rollback pins). The four pf.13 rows (TDR2-3) and v.2b (PERF-3) were green at once: they record behaviour that the script already had |
 
 ### Guard 2 rows 4 to 6, after the cutover edits
+
 One line was reverted at a time in the live tree, then restored and compared byte for byte. Each run was cut after the live rows, so its exit code (124) is not a verdict; the FAIL line is the evidence.
+
 - Row 4, opt-in kept and the `IFR_OPTIN_EXPECTED` entry reverted: G8k red, `missing=[] extra=['workflows/apply-web-platform-infra.yml::inngest_host_replace']`.
 - Row 5, `INTENDED_DESTROYS` entry reverted: G4c red, `orphans=['apps/web-platform/infra github_actions_secret.doppler_token_inngest_flip_read']`.
 - Row 6, `-target` line deleted: G4c red with the same orphan.
 
 ### A6 reader set, the part an agent can read (names only)
+
 - Repo search: the readers in `.github` are the loader and its caller jobs; outside it they are operator tools under the owner's own Doppler login. The table is in `infra-credential-tiers-8209.md`, §Inngest flip-read token.
 - GitHub names: `DOPPLER_TOKEN_INFRA_PRIVILEGED` exists on the environments `infra-privileged`, `web-platform-infra-apply`, `inngest-cutover` and `workspaces-luks-cutover`, each with the single branch policy `main`; no repo, organisation or Dependabot secret has that name.
 - Not done: the Doppler listing (owner go) and the comment on #12158.
 
 ### Green runs, on the content of `498d178fdc`
+
 | Suite | Exit | Count |
 |---|---|---|
 | `apps/web-platform/infra/inngest-host-replace-preflight.test.sh` | 0 | 99 passed, 89 mutants |
@@ -65,4 +75,48 @@ One line was reverted at a time in the live tree, then restored and compared byt
 `actionlint` exits 1 on the workflow, on `main` too: the same 14 findings on both, none of them SC2215.
 
 ### Revert simulation
+
 In a scratch worktree, since removed: `git revert --no-commit` of this branch's six non-merge commits exited 0, and the tree was identical to the merged `origin/main`. The four suites then passed: preflight 69, parity 627, census 956, relay 106, each exit 0. This proves the code half only. The apply that would recreate the secret was not run.
+
+## Review of PR #14562 at `73c0c781be`, 2026-12-23
+
+14 of 14 seats returned (class code, tier single-user incident, design-risk no). No defect in the shipped workflow, Terraform or relay code. Scan gate: `ok engine=mixed files=5 rules=220 findings=20 scanned=4 unscannable=0`; all rows shown are older lines. The coverage consult added two leads.
+
+**Structural cause (one root for most findings):** the delivery of the token moved, but the texts and tests that describe a failure were still written for the old delivery. Repairs named one symptom per cause, warnings lived only in the plan, and the test pins matched spellings instead of the property. The fixes work at that level: one decision list for the repair, one runbook home for each rule, and derived sets in the test (every opener of `soleur-inngest/prd`, every Terraform file).
+
+dedup: 60 raw → 30 unique. This table was written after the first fixes were made in the working tree, and before any fix was committed.
+
+| Raw finding | Defect key | Seats | Disposition |
+|---|---|---|---|
+| AN-1, AN-4, AN-5, CQ-1, PAT-1 | repair-classification | agent-native, code-quality, pattern | fixed, `inngest-server.md` |
+| AN-2, AS-5 | bare-replace-command | agent-native, architecture | fixed, two-loader form in repair 2 |
+| AN-3, AN-6, U1, U2, U6 | outage-order | agent-native, user-impact | fixed, both orders and the plan |
+| AS-1, AS-2, CQ-2, U5 | revert-and-rerun-rule | architecture, code-quality, user-impact | fixed, runbook, ADR-241, plan |
+| AS-4, CQ-3, SEC-1 | remaining-routes | architecture, code-quality, security | fixed, both ADRs and the plan |
+| CS-1, SEC-2, TDR-8 | comment-stripper | simplicity, security, test-design | fixed (C16) |
+| PERF-1 | slow-yaml-loader | performance | fixed, about 260 s to 81 s wall on the loaded host |
+| TDR-1 | repair-needles | test-design | fixed, plus mutant m2r |
+| TDR-2, TDR-3, TDR-4 | relay-rows | test-design | fixed, v.2c, pf.14, v.9, v.12, v.15 |
+| TDR-5 | rows-for-new-checks | test-design | fixed for H3, H7, H8a, H8b (C21) |
+| TDR-6 | secret-put-back | test-design | fixed, `gh secret set` and every root |
+| CS-6, TDR-7, TS-1 | duplicate-I1-block | simplicity, test-design, typescript | fixed, removed |
+| PAT-2 | superseded-delete-command | pattern | fixed (C20) |
+| AS-3, PAT-3, PAT-7 | stale-c4-edges | architecture, pattern | fixed (C23) |
+| PAT-4 | census-row-comment | pattern | fixed |
+| PAT-5 | d2-deviation | pattern | fixed, ADR-282 |
+| CS-8, PAT-6 | two-dated-notes | simplicity, pattern | fixed |
+| CQ-4 | destroy-not-yet-logged | code-quality | fixed, `.tf`, relay, census |
+| CQ-5 to CQ-8 | header-and-A6-table | code-quality | fixed |
+| U3, U4, U7 | impact-section | user-impact | fixed; the silent stale copy is accepted (C19) |
+| CS-2 to CS-5, CS-7, CS-9 | cuts | simplicity | fixed (C21) |
+| P1-1, P1-2, P1-4, P1-6 | structural-paths | structural | fixed (C15) |
+| P1-3, P1-5 | structural-residuals | structural | upload ban fixed; the rest stated in the suite header (C15) |
+| SEC-3, TDR-9 | sibling-openers (older) | security, test-design | fixed (C17) |
+| DIG-1 | disk-key-name (older) | data-integrity | fixed (C18) |
+| AN-7 | replace-command-without-pin (older) | agent-native | fixed, one flag |
+| SEC-4, TS-2 | older nits | security, typescript | closed, not worth a change here |
+| PERF-2, TDR-10 | suite-weight (older) | performance, test-design | left to the regeneration script (C22) |
+| consult 1 | ack-clears-every-delete (older) | coverage consult | stated in the plan's impact section; G4 and G6 are the controls |
+| consult 2 | lost-ack-recovery | coverage consult | fixed, runbook; ten displaced push runs exist, the last on 2026-12-07 |
+
+class=cq-assert-anchor-not-bare-token round=0 class-fix=landed run-time-binding=yes, the preflight body is executed and the Terraform reader runs on the real tree
