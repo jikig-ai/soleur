@@ -1669,9 +1669,9 @@ recipient, and suppression is permanent (no un-suppress).
 Write tools pause for approval. The approval-required ones (pushing, pull
 requests, workflow runs, sending, replying to or suppressing email, sharing and
 autonomy changes) can be approved only by the workspace Owner. If a tool result
-says the action was not performed, tell the user that and do not retry it, unless
-the result tells you to correct or check something first; if it says the request
-is waiting for the Owner, say so and follow its instructions.`;
+says the action was not performed, tell the user that and follow what the result
+says about retrying; if it says nothing about retrying, do not retry on your own;
+if it says the request is waiting for the Owner, say so and follow its instructions.`;
 
     // ---------------------------------------------------------------------------
     // In-process MCP server for platform tools (PR creation, etc.)

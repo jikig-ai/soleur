@@ -65,7 +65,7 @@ export const APPROVAL_ABORTED_SPENT_DENY =
 export const APPROVAL_UNAVAILABLE_DENY =
   "Approval is unavailable right now, so the action was not performed. Do not retry in this conversation. Tell the user the action was not performed.";
 export const APPROVAL_INVALID_INPUT_DENY =
-  "The arguments for this action cannot be approved as given (a field is missing, invalid or not part of the action), so it was not performed. Correct the arguments and ask again.";
+  "The arguments for this action cannot be approved as given (a field is missing, invalid or not part of the action, or a text holds a character that cannot be saved: a null character or half of an emoji), so it was not performed. Correct only that and call this tool once more; never remove, shorten or invent a required disclosure. If it is refused again, stop and tell the user.";
 
 /**
  * Tools with no named compliance field among their inputs: the agent may correct text it wrote itself. Free text can still
@@ -160,8 +160,8 @@ export function consumeRejectedIsUnusable(reason: string): boolean {
 export const ON_REQUESTED_DEADLINE_MS = 10_000;
 
 /**
- * The two database reads the gate can make with a session slot held (the role read before the card, the status read after a
- * refused consume) wait at most this long and stop on an abort. Two WRITES made with a slot held have no such bound and end
+ * Two of the reads the gate makes with a session slot held (the role read before the card, the status read after a refused
+ * consume) wait at most this long and stop on an abort; the wait loop's reads have their own limit (waiters.ts). Two WRITES made with a slot held have no such bound and end
  * only with the network layer: `submit` (#12657), and the `waiting_for_user` write of `holdForUser` (#14602,
  * permission-callback.ts). A client deadline cannot cancel a write, and a late hold write could land after the restore.
  */

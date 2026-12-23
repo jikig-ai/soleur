@@ -189,15 +189,18 @@ describe("POST /api/approvals/[id]/decide", () => {
 
   it("every 42501 the live decide_approval raises itself starts with the prefix the refusal tag reads", () => {
     const dir = join(__dirname, "../../supabase/migrations");
-    const HEAD = /CREATE OR REPLACE FUNCTION public\.decide_approval\b/i;
+    const HEAD = /CREATE (?:OR REPLACE )?FUNCTION public\.decide_approval\b/i;
     const ups = readdirSync(dir).filter((f) => f.endsWith(".sql") && !f.endsWith(".down.sql")).sort();
     const latest = ups.filter((f) => HEAD.test(readFileSync(join(dir, f), "utf8"))).at(-1) as string;
+    // 198 drops the function and creates it anew without OR REPLACE. A later migration that replaces it belongs here.
+    expect(latest).toBe("198_approval_request_vend_surfaces.sql");
     const sql = readFileSync(join(dir, latest), "utf8");
     const from = sql.search(HEAD);
     const body = sql.slice(from, sql.indexOf("$$;", from));
     const raises = [...body.matchAll(/RAISE EXCEPTION\s+'([^']*)'[^;]*ERRCODE = '42501'/gi)].map((m) => m[1]);
     expect(raises).toHaveLength((body.match(/42501/g) ?? []).length);
     expect(raises.length).toBeGreaterThan(0);
+    expect(body).not.toMatch(/insufficient_privilege/i); // the same error by its name, which the count above cannot see
     expect(raises.filter((m) => !m.startsWith("approval: "))).toEqual([]);
   });
 

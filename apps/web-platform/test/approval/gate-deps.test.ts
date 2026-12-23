@@ -488,13 +488,13 @@ describe("createApprovalGateDeps: viewerRole", () => {
     expect(await deps.viewerRole()).toBe("member");
     for (const data of [null, undefined, "true", 1, { owner: true }]) {
       tenant.rpcAnswer = { data, error: null };
-      await expect(deps.viewerRole(), String(data)).rejects.toThrow("viewer role read failed");
+      await expect(deps.viewerRole(), String(data)).rejects.toMatchObject({ message: "viewer role read failed", code: "not_boolean" });
     }
   });
 
   it("a null tenant (a denied principal) is a failed read, never a silent member", async () => {
     const { deps } = makeDeps({ tenantClient: async () => null as never });
-    await expect(deps.viewerRole()).rejects.toThrow("viewer role read failed");
+    await expect(deps.viewerRole()).rejects.toMatchObject({ message: "viewer role read failed", code: "no_tenant" });
   });
 
   it("a read error is thrown (the gate reports it and shows the read-only card); it is never an owner", async () => {

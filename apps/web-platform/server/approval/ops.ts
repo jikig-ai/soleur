@@ -89,10 +89,11 @@ export const APPROVAL_OPS = {
     level: "warn",
   },
   /**
-   * The database refused a decision (42501): the user is not an Owner, or there is no such request; the two are one error by
-   * design and the report does not tell them apart either. Nothing was recorded. `tags.surface` is `ws` or `http`.
+   * The database refused a decision (42501): the user is not an Owner, there is no such request (one error for these two, by
+   * design), or the call itself was refused. Nothing was recorded. `tags.surface` is `ws` or `http`.
    * `tags.refusal` is `rpc_refused` (the function refused the caller) or `privilege` (the call itself was refused: the RPC
-   * lost its grant, or the client had no signed-in user's role). It is a tag, so it is in Sentry and not in the log line. A burst of `rpc_refused` proves nothing: one user can cause it with made-up ids.
+   * lost its grant, or the client had no signed-in user's role). It is a tag, so it is in
+   * Sentry and not in the log line. A burst of `rpc_refused` proves nothing: one user can cause it with made-up ids.
    */
   decideRefused: {
     op: "approval-decide-refused",

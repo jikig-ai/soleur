@@ -1720,7 +1720,8 @@ export function createCanUseTool(ctx: CanUseToolContext): CanUseTool {
               tool: toolName,
               tier,
               decision: "platform-gate-unreviewable",
-              // The field NAME when a size limit is the cause; null for a malformed address or other unshowable input.
+              // The first field over its cap, by name. A hint, not the deny reason: the card counts UTF-16 units, so it can refuse
+              // a text of many emoji that is under the cap here, and a malformed address is refused first.
               overCapField: isApprovalRequiredTool(toolName) ? (overCapField(toolName, toolInput)?.field ?? null) : null,
               conversationId: ctx.conversationId,
               repo: `${ctx.repoOwner}/${ctx.repoName}`,

@@ -121,7 +121,7 @@ Write the failing test first in every phase. Paths are under `apps/web-platform/
 1.1 In `createCanUseTool`, add `let reservedGates = 0` and `const openGates = () => pendingGates + reservedGates`. Both existing cap checks use `openGates()`, and both `platform-gate-too-many-pending` log lines gain `held` and `reserved`; the first also gains `conversationId`, which only the second carries today.
 1.2 Add a required `reserveSlot: () => boolean` to `RunApprovalGateArgs` (`server/approval/gate-flow.ts`). Call it after the `// 3. Create-or-find` comment, directly above `let submitted`, so battery row G1-5h keeps its anchor. False at the cap, otherwise it increments.
 1.3 In the gated branch, per call: `let reserved = false` and a `releaseSlot` that, only when `reserved` is set, clears it and decrements. The `hold` closure calls `releaseSlot()` and then `holdForUser`, with nothing awaited between. A `finally` around `runApprovalGate` calls it too.
-1.4 Bound the role read: run `viewerRole()` through `boundedByAbort` with `GATE_VIEWER_ROLE_DEADLINE_MS = 5_000` and a test override beside `onRequestedDeadlineMs`. The helper returns only an outcome, so the closure stores the role and it is used only on `ok`; a late answer is ignored. `combineSignals` currently runs after the role read, so move it above the `submit` switch (`consume_rejected` returns earlier). Declare the override in `gate-types.ts`. Keep the strings that battery rows `G1-R9` (`viewerRole = "member"; // read-only card is the safe default`) and `G1-PL5` (`viewerRole,`) anchor on, or re-anchor them. Timeout gives the read-only card and `viewerRoleFailed` with `extra.cause: "timeout"`; abort gives the read-only card with no report. `submit` stays unbounded: a client deadline cannot cancel the write (R3).
+1.4 Bound the role read: run `viewerRole()` through `boundedByAbort` with `GATE_VIEWER_ROLE_DEADLINE_MS = 5_000` (shipped as `GATE_READ_DEADLINE_MS`; the helper returns the value) and a test override beside `onRequestedDeadlineMs`. The helper returns only an outcome, so the closure stores the role and it is used only on `ok`; a late answer is ignored. `combineSignals` currently runs after the role read, so move it above the `submit` switch (`consume_rejected` returns earlier). Declare the override in `gate-types.ts`. Keep the strings that battery rows `G1-R9` (`viewerRole = "member"; // read-only card is the safe default`) and `G1-PL5` (`viewerRole,`) anchor on, or re-anchor them. Timeout gives the read-only card and `viewerRoleFailed` with `extra.cause: "timeout"`; abort gives the read-only card with no report. `submit` stays unbounded: a client deadline cannot cancel the write (R3).
 1.4a Bound the status read in `refineConsumeReason` the same way, at both call sites: 5 s, a closure for the value, and on timeout, abort or error keep the original reason and denial text. On the `consume_rejected` exit it runs while the slot is held (R3).
 1.5 On a refused reservation, report `capReached` with `extra.scope: "session"` and return `APPROVAL_SESSION_FULL_DENY`. Reword the `capReached` message, which says the request "was not saved".
 1.6 Tests: see Guard 1. The existing helpers do not fit: the `call` helpers in the gate-flow tests build a new gate for every call, and `setup` in `legacy-push-owner-fallback.test.ts` fixes the flag off. Write a `setup` that returns one `createCanUseTool(ctx)` and accepts overrides for `isEnabled`, the resolver, `submit` and `viewerRole`, a `waitOptions.sleep` that never resolves, and a distinct approval id per card. Park a call by deferring `resolveServerDerived`. Move `FakeDb` out of `gate-flow.test.ts` into a shared helper for the re-ask case.
@@ -184,7 +184,7 @@ A missing id never reaches this step, because `buildGateCard` refuses it first. 
 
 The five email fields that `buildGateCard` refuses first keep their card texts (`EMAIL_DENY_*`). `EMAIL_DENY_BODY` said "Shorten the body"; the CLO ruled at review that it changes in this PR.
 
-On a hit: report `invalidInput` with `extra: { stage: "cap", field }` and return the cap text. `field` is only ever a key of `TOOL_INPUT_CAPS`, never a zod issue path. Any failure under `inputs` reports just `inputs`, with the limit "25 entries or 65535 characters". Never log the value or its length.
+On a hit: report `invalidInput` with `extra: { stage: "cap", field }` and return the cap text. `field` is only ever a key of `TOOL_INPUT_CAPS`, never a zod issue path. Any failure under `inputs` reports just `inputs`, with the limit "25 entries or 65535 characters as JSON". Never log the value or its length.
 5.3 The canonical schema stays as the backstop. Leave the existing `.max(EMAIL_*)` calls in `email-triage-tools.ts`; the parity test ties them to the new values. Do not import `outbound-compliance.ts` into `canonical.ts`.
 5.4 Replace the header rule "no length cap" with: a cap refuses, never truncates, and equals the tool's own cap; string caps count code points, the `inputs` cap counts UTF-16 units, and the email card's stricter unit count applies first. Say the PR caps are our own review limits. Hashes of accepted input do not change.
 5.5 Existing tests that build over-cap input through `canonicalizeAction` will fail. In `render.test.ts` ("a 100 KB body is rendered in full", and the control-character subject case) build the oversized stored action by hand and keep both titles; that also proves a stored row above a cap still renders. In `canonical.test.ts` ("does not truncate") compare an at-cap body with its prefix, and add a named test "cap + 1 is refused as invalid_input", which is the detector of `G1-C14`.
@@ -295,8 +295,8 @@ failure_modes:
     detection: warn log decision=platform-gate-too-many-pending with reserved above 0 on repeated refusals for one conversationId, minutes apart (layer 3, Better Stack). approval-cap-reached with scope session only marks a lost race
     alert_route: Better Stack search on that decision; warn level, no paging rule
   - mode: the role read stalls
-    detection: approval-viewer-role-failed with extra.cause timeout (layer 2, Sentry)
-    alert_route: Sentry search; the card is sent read-only
+    detection: approval-viewer-role-failed with extra.code role_read_timeout (layer 2, Sentry)
+    alert_route: Sentry search; the card is sent read-only, or the action is refused on the legacy card
   - mode: the status read after a refused consume fails or is slow, so an expiry may be told as a denial
     detection: approval-wait-read-failed with extra.stage refine-consume (layer 2, Sentry)
     alert_route: Sentry search; warn level
@@ -316,7 +316,7 @@ logs:
   where: container stdout to journald, Vector to Better Stack (unchanged)
   retention: existing Better Stack retention of the web-platform source
 discoverability_test:
-  command: git grep -lF "reportApprovalOp(" -- apps/web-platform/server/ws-handler.ts "apps/web-platform/app/api/approvals/[id]/decide/route.ts"
+  command: git grep -lF 'reportApprovalOp("decideRefused"' -- apps/web-platform/server/ws-handler.ts "apps/web-platform/app/api/approvals/[id]/decide/route.ts"
   expected_output: "decide/route.ts"
 ```
 

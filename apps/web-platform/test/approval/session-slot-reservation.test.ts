@@ -174,9 +174,6 @@ function park(h: Harness, n: number) {
   return gates;
 }
 
-// A leaked slot or an unbounded read shows as a hang: fail in 3 s, not at the suite default.
-
-
 beforeEach(() => {
   vi.clearAllMocks();
   clearAllWaiters();

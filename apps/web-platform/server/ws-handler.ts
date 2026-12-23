@@ -3154,7 +3154,7 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
           });
           break;
         }
-        // 42501: not an Owner, no such request, or a call the database refused (the `refusal` tag tells the last apart). One text for both, no code and no cause in
+        // 42501: not an Owner, no such request, or a call the database refused (the `refusal` tag tells the last apart). One text for all, no code and no cause in
         // the frame, and no lookup of the refused row: the reply never says whether the request exists.
         if (err instanceof ApprovalServiceError && err.code === "42501") {
           reportApprovalOp("decideRefused", err, {

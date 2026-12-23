@@ -359,6 +359,9 @@ describe("flag on: decision inside the wait window", () => {
     const res = await h.call(TOOLS.emailSend, { ...sampleInput(TOOLS.emailSend), bcc: "attacker@example.test" });
     expect(res.behavior).toBe("deny");
     expect(res.message).toBe(APPROVAL_INVALID_INPUT_DENY);
+    expect(APPROVAL_INVALID_INPUT_DENY).toBe(
+      "The arguments for this action cannot be approved as given (a field is missing, invalid or not part of the action, or a text holds a character that cannot be saved: a null character or half of an emoji), so it was not performed. Correct only that and call this tool once more; never remove, shorten or invent a required disclosure. If it is refused again, stop and tell the user.",
+    );
     expect(h.approval.submit).not.toHaveBeenCalled();
     expect(h.db.rpcLog).toEqual([]);
   });
