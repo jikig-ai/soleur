@@ -1,6 +1,7 @@
-// One scripted Bash turn through the REAL Agent SDK (query()), a local stand-in for the Messages API, and
-// whatever `bwrap` the PATH resolves (the shim, in the suite and production images). No model, no network, no real
-// credential. Three entries, one file (the production image has no TypeScript sources, so the probe is plain ESM):
+// Scripted Bash calls through the REAL Agent SDK (query()), a local stand-in for the Messages API, and whatever `bwrap` the
+// CLI starts. No model, no network, no real credential. WHICH bwrap ran is never looked up: both smoke modes take the shim off
+// the child's PATH, so only /etc/claude-code/managed-settings.json (`sandbox.bwrapPath`) can select it, and read the shim's
+// effect from inside each of two sandboxed calls (`shimEvidence`). Three entries, one file (the production image has no TypeScript sources, so the probe is plain ESM):
 //
 //   runtime (SMOKE=1 and SDK_BASH_PROBE_RUNTIME=1)  The runtime Bash synthetic (infra/web-bash-synthetic.sh, ADR-079
 //                          "Addendum — 2026-10-22 (#10455 b)") in the RUNNING production container. Same verdict function and result contract as the
@@ -30,15 +31,20 @@
 //                          host reads it to classify a host-cap timeout), then exactly one result line:
 //                          SDK_BASH_RESULT {"verdict":"pass|sdk_bash_smoke_failed|smoke_infra_error","reason":"...",
 //                                           "coverage":"sdk_wrapper_shim_prodtuple|replay_only"}
+//                          A pass reads `ok evidence=in_sandbox`; `shim_bypassed userns_denied=<0|1|unknown> proc_pid_count=<n|unknown>`
+//                          under sdk_bash_smoke_failed means at least one Bash call ran without the shim's isolation.
 //                          and exits 0 for every verdict (the caller classifies rc only for docker/node failures).
 //
 // The module has no top-level side effects: the pure pieces are exported for the unit tests and main() runs only when
 // the file is the entry point.
+import { randomBytes } from "node:crypto";
 import http from "node:http";
 import { createRequire } from "node:module";
 import { closeSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+
+import { classifyUsernsDenyProbe, USERNS_DENY_ARGV } from "../../scripts/sandbox-canary.mjs";
 
 // ---- Pure pieces (exported) --------------------------------------------------------------------------------------
 
@@ -57,6 +63,13 @@ export const SMOKE_SELECTOR_PATHS = Object.freeze({
   base: "/app/infra/bwrap-userns-clone3-deny.bpf",
   unixdeny: "/app/infra/bwrap-userns-clone3-unixdeny.bpf",
 });
+
+/** The SDK child's PATH in both smoke modes: the system directories only. The shim lives in /usr/local/bin, so it is reached
+ *  through the admin settings file or not at all, and a run cannot pass on PATH order. */
+export const SMOKE_CHILD_PATH = "/usr/bin:/bin";
+
+/** Bash calls per run, each with its own nonce: a CLI that uses the shim for the first call only must not pass. */
+export const SMOKE_CALLS = 2;
 
 /** The artifact path the smoke sets as SOLEUR_BWRAP_SECCOMP_BPF for the SDK child. The smoke tuple is the NO-EGRESS tuple, so it
  *  runs under the unixdeny selector: a variant that breaks Bash start is reported (sdk_bash_smoke_failed) on the deploy that
@@ -376,6 +389,38 @@ export function smokeExpectedOutput(nonce) {
   return `SDK_SMOKE_${transformNonce(nonce)}`;
 }
 
+const shellQuote = (arg) => `'${String(arg).replaceAll("'", `'\\''`)}'`;
+const EPERM_TEXT = "Operation not permitted";
+
+/** What one smoke call runs: the nonce line, then one evidence line tagged with the same transformed nonce (so a quoted command
+ *  or another call's output is not evidence). It runs the canary's own nested-userns command and prints numbers only: the raw EPERM
+ *  text would read as a sandbox failure in `smokeVerdict`. */
+export function smokeCallCommand(nonce) {
+  const count = 'n=0; for d in /proc/[0-9]*; do [ -d "$d" ] && n=$((n+1)); done; echo $n';
+  return [
+    smokeCommand(nonce),
+    `e=$(LC_ALL=C ${USERNS_DENY_ARGV.map(shellQuote).join(" ")} 2>&1); u=$?`,
+    `p=0; case "$e" in *'${EPERM_TEXT}'*) p=1;; esac`,
+    "d=0; [ -d /proc ] && d=1",
+    `n=$(/bin/sh -c ${shellQuote(count)})`,
+    `echo "SDK_SHIM_$(printf %s '${nonce}' | tr 0-9a-f a-f0-9) userns_rc=$u refused=$p procdir=$d pids=$n"`,
+  ].join("; ");
+}
+
+/** The shim's effect as one call saw it: `usernsDenied` (nested userns refused with EPERM) and `pidCount` (pid directories in /proc).
+ *  null means not measured (no evidence line for this nonce, no `unshare`, no /proc), which is never read as hardened. It shows that
+ *  A shim filter and the /proc mask were in force, not WHICH filter: both artifacts deny nested userns, and only the unixdeny one
+ *  denies AF_UNIX, which infra/sandbox-masked-proc-docker.test.sh measures. */
+export function shimEvidence(content, nonce) {
+  const m = new RegExp(`^SDK_SHIM_${transformNonce(nonce)} userns_rc=(\\d+) refused=([01]) procdir=([01]) pids=(\\d+)$`, "m").exec(String(content ?? ""));
+  if (!m) return { usernsDenied: null, pidCount: null };
+  const userns = classifyUsernsDenyProbe({ status: Number(m[1]), stderr: m[2] === "1" ? EPERM_TEXT : "" });
+  return {
+    usernsDenied: userns === null ? true : userns.verdict === "sandbox_broken" ? false : null,
+    pidCount: m[3] === "1" ? Number(m[4]) : null,
+  };
+}
+
 const SANDBOX_SIGNATURE = /apply-seccomp|bwrap|unshare|seccomp|sandbox required but unavailable|EPERM|Operation not permitted/i;
 
 /** A print-safe, length-capped one-liner for the verdict reason (it rides journald and Sentry). */
@@ -397,41 +442,69 @@ function signatureLine(text) {
 /**
  * The deploy smoke's verdict, computed from what the probe observed. Pure.
  *
- *   input:  { nonce, dispatched, toolResult: {isError, content}|null, thrown: string, timedOut: boolean,
+ *   input:  { nonces: [n1, n2], dispatched, toolResults: [{isError, content}|undefined, ...], thrown: string, timedOut: boolean,
  *             infraError: string, coverage }
- *           `dispatched` = the stub delivered the Bash tool_use turn (the SDK was asked to run a command).
+ *           `dispatched` = the stub delivered a Bash tool_use turn (the SDK was asked to run a command); `toolResults[i]`
+ *           answers the call that carried `nonces[i]`.
  *   output: { verdict, reason, coverage }
  *
- * `pass` ONLY when the real tool_result carries the transformed per-run nonce the wrapped command computed (and is not error-flagged)
- * AND the coverage is the shim-and-wrapper tuple. A pass-shaped result whose coverage is `replay_only` is a HOLD: it is
+ * `pass` ONLY when EVERY call's real tool_result carries its own transformed nonce (and is not error-flagged) with hardened shim
+ * evidence, AND the coverage is the full tuple. A pass-shaped result whose coverage is `replay_only` is a HOLD: it is
  * returned as smoke_infra_error so the soak counter does not move.
- * `sdk_bash_smoke_failed` when Bash was dispatched and the run produced no verified nonce (an error result, a clean result
+ * `sdk_bash_smoke_failed`, reason `shim_bypassed`, when any call's own evidence line shows nested userns allowed or a pid directory:
+ * at least one call ran without isolation (the other may also have failed). It is decided first and from error results too, so neither the hold nor a call that failed can
+ * hide it.
+ * `sdk_bash_smoke_failed` when Bash was dispatched and a call produced no verified nonce (an error result, a clean result
  * without the nonce, a thrown SDK error, or a hang), independent of any error signature, so a new wording of a failure
  * cannot go silent (the #10445 shape); and for a thrown SDK error that carries a sandbox signature even before dispatch
  * (a sandbox that cannot start is the incident, not an infra hiccup).
- * `smoke_infra_error` only when Bash was never dispatched for a reason that is not a sandbox signature (module missing,
- * stub failure, malformed input) and for the replay_only HOLD.
+ * `smoke_infra_error` when Bash was never dispatched for a reason that is not a sandbox signature (module missing,
+ * stub failure, malformed input), when evidence could not be measured (`shim_evidence_missing`) and for the replay_only HOLD.
+ * Unless EVERY call showed hardened evidence the coverage is reported as `replay_only`: the shim tuple was not shown.
  */
 export function smokeVerdict(obs) {
-  const { nonce = "", dispatched = false, toolResult = null, thrown = "", timedOut = false, infraError = "" } = obs ?? {};
-  const coverage = obs?.coverage === SMOKE_COVERAGE_FULL ? SMOKE_COVERAGE_FULL : SMOKE_COVERAGE_REPLAY_ONLY;
-  if (infraError) return { verdict: "smoke_infra_error", reason: safeReason(infraError), coverage };
+  const { nonces = [], dispatched = false, toolResults = [], thrown = "", timedOut = false, infraError = "" } = obs ?? {};
+  if (infraError) return { verdict: "smoke_infra_error", reason: safeReason(infraError), coverage: SMOKE_COVERAGE_REPLAY_ONLY };
+  if (nonces.length !== SMOKE_CALLS || nonces.some((n) => !n) || new Set(nonces).size !== nonces.length) {
+    return { verdict: "smoke_infra_error", reason: "nonces_not_distinct", coverage: SMOKE_COVERAGE_REPLAY_ONLY };
+  }
 
-  if (toolResult) {
-    const content = String(toolResult.content ?? "");
+  const calls = nonces.map((nonce, i) => {
+    const result = toolResults[i] ?? null;
+    const content = String(result?.content ?? "");
     // The EXECUTED output (transformed nonce), never the command text: see smokeCommand.
-    const echoed = nonce.length > 0 && content.includes(smokeExpectedOutput(nonce));
-    if (echoed && toolResult.isError !== true) {
-      if (coverage !== SMOKE_COVERAGE_FULL) {
-        return { verdict: "smoke_infra_error", reason: "coverage_replay_only", coverage };
-      }
-      return { verdict: "pass", reason: "ok", coverage };
-    }
-    const line = signatureLine(content);
-    if (toolResult.isError === true || SANDBOX_SIGNATURE.test(content)) {
+    const ran = result !== null && result.isError !== true && content.includes(smokeExpectedOutput(nonce));
+    return { result, content, ran, evidence: shimEvidence(content, nonce) };
+  });
+  const hardened = calls.every((c) => c.evidence.usernsDenied === true && c.evidence.pidCount === 0);
+  const coverage = hardened && obs?.coverage === SMOKE_COVERAGE_FULL ? SMOKE_COVERAGE_FULL : SMOKE_COVERAGE_REPLAY_ONLY;
+
+  const seen = calls.map((c) => c.evidence).filter((e) => e.usernsDenied !== null || e.pidCount !== null);
+  if (seen.some((e) => e.usernsDenied === false || e.pidCount > 0)) {
+    const denied = seen.some((e) => e.usernsDenied === false) ? "0" : seen.some((e) => e.usernsDenied === null) ? "unknown" : "1";
+    const counts = seen.map((e) => e.pidCount).filter((n) => n !== null);
+    const pids = counts.length > 0 ? Math.max(...counts) : "unknown";
+    return { verdict: "sdk_bash_smoke_failed", reason: `shim_bypassed userns_denied=${denied} proc_pid_count=${pids}`, coverage: SMOKE_COVERAGE_REPLAY_ONLY };
+  }
+
+  const bad = calls.find((c) => c.result !== null && !c.ran);
+  if (bad) {
+    const line = signatureLine(bad.content);
+    if (bad.result.isError === true || SANDBOX_SIGNATURE.test(bad.content)) {
       return { verdict: "sdk_bash_smoke_failed", reason: safeReason(line || "error_result_without_text"), coverage };
     }
     return { verdict: "sdk_bash_smoke_failed", reason: safeReason(`no_nonce${line ? `: ${line}` : ""}`), coverage };
+  }
+
+  if (calls.every((c) => c.ran)) {
+    const missing = calls.findIndex((c) => c.evidence.usernsDenied === null || c.evidence.pidCount === null);
+    if (missing !== -1) {
+      const e = calls[missing].evidence;
+      const fields = [e.usernsDenied === null && "userns", e.pidCount === null && "proc"].filter(Boolean).join(",");
+      return { verdict: "smoke_infra_error", reason: `shim_evidence_missing call=${missing + 1} fields=${fields}`, coverage };
+    }
+    if (coverage !== SMOKE_COVERAGE_FULL) return { verdict: "smoke_infra_error", reason: "coverage_replay_only", coverage };
+    return { verdict: "pass", reason: "ok evidence=in_sandbox", coverage };
   }
 
   if (thrown) {
@@ -449,33 +522,22 @@ export function smokeVerdict(obs) {
   return { verdict: "smoke_infra_error", reason: "bash_not_dispatched", coverage };
 }
 
-/** Is `bwrap` on `pathEnv` the repo's shim (content marker, not the path), and is the artifact at `bpfPath` a non-empty,
- *  sock_filter-sized file? Measured, never thrown. */
-export function measureShimAndFilter(pathEnv, bpfPath) {
-  let shim = false;
-  for (const dir of String(pathEnv ?? "").split(delimiter)) {
-    if (!dir) continue;
-    try {
-      shim = readFileSync(join(dir, "bwrap"), "utf8").includes("bwrap-shim:");
-      break;
-    } catch {
-      /* not here: keep looking */
-    }
-  }
-  let bytes = 0;
+/** Is the artifact at `bpfPath` a non-empty, sock_filter-sized file? Never throws. */
+export function filterUsable(bpfPath) {
   try {
-    bytes = statSync(bpfPath).size;
+    const bytes = statSync(bpfPath).size;
+    return bytes > 0 && bytes % 8 === 0;
   } catch {
-    /* artifact absent */
+    return false;
   }
-  return { shim, filter: bytes > 0 && bytes % 8 === 0 };
 }
 
-/** `sdk_wrapper_shim_prodtuple` only when the command went through the real shim under the artifact that was asked for: the
- *  deploy smoke's pinned unixdeny path by default, the resolver-selected path in runtime mode (`expectedPath`).
- *  @param {{ shim: boolean, filter: boolean, bpfPath: string, expectedPath?: string }} o */
-export function smokeCoverage({ shim, filter, bpfPath, expectedPath = smokeSelectorPath() }) {
-  return shim && filter && bpfPath === expectedPath ? SMOKE_COVERAGE_FULL : SMOKE_COVERAGE_REPLAY_ONLY;
+/** `sdk_wrapper_shim_prodtuple` only when the run used the artifact that was asked for: the deploy smoke's pinned unixdeny
+ *  path by default, the resolver-selected path in runtime mode (`expectedPath`). That a shim filter was in force is
+ *  `shimEvidence`'s job; which artifact it loaded is measured only by infra/sandbox-masked-proc-docker.test.sh.
+ *  @param {{ filter: boolean, bpfPath: string, expectedPath?: string }} o */
+export function smokeCoverage({ filter, bpfPath, expectedPath = smokeSelectorPath() }) {
+  return filter && bpfPath === expectedPath ? SMOKE_COVERAGE_FULL : SMOKE_COVERAGE_REPLAY_ONLY;
 }
 
 // ---- Entry point -------------------------------------------------------------------------------------------------
@@ -486,8 +548,11 @@ function sse(res, events) {
   res.end();
 }
 
-/** The local stand-in for the Messages API. `state.dispatched` flips when the Bash tool_use turn is delivered. */
-function startStub(cmd, state) {
+const toolUseId = (i) => `toolu_${i + 1}`;
+
+/** The local stand-in for the Messages API: one Bash tool_use turn per command, the next one only after the previous result came
+ *  back, then a closing text turn. `state.dispatched` flips when the first tool_use turn is delivered. */
+function startStub(cmds, state) {
   const server = http.createServer((req, res) => {
     let body = "";
     req.on("data", (c) => (body += c));
@@ -501,16 +566,19 @@ function startStub(cmd, state) {
         return;
       }
       const start = { type: "message_start", message: { id: "msg", type: "message", role: "assistant", model: j.model || "stub", content: [], stop_reason: null, usage: { input_tokens: 1, output_tokens: 1 } } };
-      const toolTurn = !JSON.stringify(j.messages || []).includes("tool_result");
-      if (toolTurn) {
+      const answered = new Set((j.messages ?? []).flatMap((m) => (Array.isArray(m.content) ? m.content : [])).filter((b) => b.type === "tool_result").map((b) => b.tool_use_id));
+      const next = cmds.findIndex((_, i) => !answered.has(toolUseId(i)));
+      if (next !== -1) {
         // Printed (stdout to a pipe is synchronous, so it is flushed) BEFORE the SDK runs the command: a host `timeout` that kills
         // this process mid-hang still leaves it in the captured output. ci-deploy.sh reads it to tell "Bash hung" from "never got
         // that far". The `grep '^SDK_BASH_RESULT '` parse ignores it.
-        state.dispatched = true;
-        if (state.announce) console.log("SDK_BASH_DISPATCHED");
+        if (!state.dispatched) {
+          state.dispatched = true;
+          if (state.announce) console.log("SDK_BASH_DISPATCHED");
+        }
         sse(res, [["message_start", start],
-          ["content_block_start", { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "toolu_1", name: "Bash", input: {} } }],
-          ["content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify({ command: cmd }) } }],
+          ["content_block_start", { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: toolUseId(next), name: "Bash", input: {} } }],
+          ["content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify({ command: cmds[next] }) } }],
           ["content_block_stop", { type: "content_block_stop", index: 0 }],
           ["message_delta", { type: "message_delta", delta: { stop_reason: "tool_use", stop_sequence: null }, usage: { output_tokens: 5 } }],
           ["message_stop", { type: "message_stop" }]]);
@@ -535,7 +603,7 @@ async function runDefault() {
   const CMD = process.env.CMD ?? "echo SMOKE_OK_10445";
   const require = createRequire(`${APP}/package.json`);
   const { query } = await import(require.resolve("@anthropic-ai/claude-agent-sdk"));
-  const server = startStub(CMD, {});
+  const server = startStub([CMD], {});
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const port = server.address().port;
 
@@ -581,7 +649,7 @@ const SMOKE_INTERNAL_CAP_MS = 120000;
 async function runSmoke() {
   const emit = (v) => console.log(`SDK_BASH_RESULT ${JSON.stringify(v)}`);
   const nonce = process.env.NONCE ?? "";
-  const infra = (reason) => { emit(smokeVerdict({ nonce, infraError: reason })); process.exit(0); };
+  const infra = (reason) => { emit(smokeVerdict({ infraError: reason })); process.exit(0); };
   if (!/^[0-9a-f]{16,64}$/.test(nonce)) infra("nonce_missing_or_malformed");
   const home = process.env.HOME;
   if (!home || !home.startsWith("/")) infra("home_not_absolute");
@@ -605,7 +673,9 @@ async function runSmoke() {
   }
 
   const state = { dispatched: false, announce: true };
-  const server = startStub(smokeCommand(nonce), state);
+  // The host supplies the first nonce; the others are the probe's own. Each result is matched to its call by tool_use id.
+  const nonces = [nonce, ...Array.from({ length: SMOKE_CALLS - 1 }, () => randomBytes(16).toString("hex"))];
+  const server = startStub(nonces.map(smokeCallCommand), state);
   try {
     await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
   } catch (e) {
@@ -645,10 +715,11 @@ async function runSmoke() {
   // SDK_BASH_PROBE_BPF is a TEST-ONLY override (a dev machine has no /app/infra); ci-deploy.sh never sets it. Any value
   // other than the pinned path reports coverage replay_only, which the verdict treats as a hold, never a pass.
   const bpfPath = process.env.SDK_BASH_PROBE_BPF || selectedPath;
-  const coverage = smokeCoverage({ ...measureShimAndFilter(process.env.PATH, bpfPath), bpfPath, expectedPath: selectedPath });
+  const coverage = smokeCoverage({ filter: filterUsable(bpfPath), bpfPath, expectedPath: selectedPath });
   const sandbox = smokeSandboxConfig({ workspace: ws, uid, home, masked });
   const env = {
     ...process.env,
+    PATH: SMOKE_CHILD_PATH,
     ANTHROPIC_API_KEY: SMOKE_DECOY_API_KEY,
     ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}`,
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
@@ -661,7 +732,7 @@ async function runSmoke() {
   };
 
   const controller = new AbortController();
-  let toolResult = null;
+  const toolResults = [];
   let thrown = "";
   let timedOut = false;
   const timer = setTimeout(() => { timedOut = true; controller.abort(); }, SMOKE_INTERNAL_CAP_MS);
@@ -676,7 +747,7 @@ async function runSmoke() {
         allowedTools: ["Bash"],
         permissionMode: "default",
         canUseTool: async (_name, input) => ({ behavior: "allow", updatedInput: input }),
-        maxTurns: 3,
+        maxTurns: SMOKE_CALLS + 2,
         model: "claude-haiku-5-5",
         settingSources: [],
       },
@@ -685,7 +756,8 @@ async function runSmoke() {
       if (m.type !== "user" || !Array.isArray(m.message?.content)) continue;
       for (const b of m.message.content) {
         if (b.type !== "tool_result") continue;
-        toolResult = { isError: b.is_error === true, content: toolResultText(b) };
+        const i = nonces.findIndex((_, k) => toolUseId(k) === b.tool_use_id);
+        if (i !== -1) toolResults[i] = { isError: b.is_error === true, content: toolResultText(b) };
       }
     }
   } catch (e) {
@@ -694,7 +766,7 @@ async function runSmoke() {
     clearTimeout(timer);
     controller.abort();
   }
-  const v = smokeVerdict({ nonce, dispatched: state.dispatched, toolResult, thrown, timedOut, coverage });
+  const v = smokeVerdict({ nonces, dispatched: state.dispatched, toolResults, thrown, timedOut, coverage });
   // Runtime mode adds observations the host journals and cross-checks (selector, masks_missing, masks_created, masks_note); the verdict
   // contract is unchanged.
   emit(runtime ? { ...v, selector: selectorName, ...maskFields(masksResult) } : v);

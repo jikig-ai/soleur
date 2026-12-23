@@ -42,6 +42,8 @@ infra/
 !infra/bwrap-userns-clone3-deny.bpf
 !infra/bwrap-userns-clone3-unixdeny.bpf
 !infra/bwrap-shim/bwrap
+# The admin settings file that makes the Claude CLI start that shim (COPY → /etc/claude-code/managed-settings.json).
+!infra/claude-managed-settings.json
 # Same three-surface rule for the #10453 deploy-time SDK Bash smoke probe: the runner stage bakes
 # `infra/lib/sdk-bash-probe.mjs` (`COPY --from=builder`) so ci-deploy.sh can `docker exec` it in the canary. Exact path
 # only: a `!infra/lib/` directory bang would re-include the lib siblings (shell helpers, tests).

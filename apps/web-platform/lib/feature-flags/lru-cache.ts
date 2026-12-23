@@ -1,5 +1,5 @@
 export class LRUCache<K, V> {
-  private map = new Map<K, { value: V; at: number }>();
+  private map = new Map<K, { value: V; expiresAt: number }>();
   private readonly maxSize: number;
   private readonly ttlMs: number;
 
@@ -16,7 +16,7 @@ export class LRUCache<K, V> {
     // staleness, not a sliding window; without this, a security-verdict
     // consumer's "≤ TTL" bound stretches to token lifetime under traffic).
     // The delete/set below only reorders the Map for LRU recency.
-    if (Date.now() - entry.at >= this.ttlMs) {
+    if (Date.now() >= entry.expiresAt) {
       this.map.delete(key);
       return undefined;
     }
@@ -25,13 +25,13 @@ export class LRUCache<K, V> {
     return entry.value;
   }
 
-  set(key: K, value: V): void {
+  set(key: K, value: V, ttlMs: number = this.ttlMs): void {
     this.map.delete(key);
     if (this.map.size >= this.maxSize) {
       const oldest = this.map.keys().next().value!;
       this.map.delete(oldest);
     }
-    this.map.set(key, { value, at: Date.now() });
+    this.map.set(key, { value, expiresAt: Date.now() + ttlMs });
   }
 
   clear(): void {

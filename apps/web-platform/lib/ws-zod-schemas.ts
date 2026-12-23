@@ -638,6 +638,7 @@ const errorSchema = z.strictObject({
       // #11599 — authentication mode unresolved (deterministic) / unavailable (transient); not credential-blocked.
       "auth_mode_unresolved",
       "auth_mode_unavailable",
+      "agent_sessions_paused",
     ])
     .optional(),
   gateId: z.string().optional(),

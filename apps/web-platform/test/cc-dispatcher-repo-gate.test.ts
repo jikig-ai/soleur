@@ -16,6 +16,7 @@ const {
   mockReportSilentFallback,
   mockMirrorP0Deduped,
   mockLogInfo,
+  mockLogWarn,
   mockFetchUserWorkspacePath,
   mockMessagesInsert,
   mockUpdateConversationFor,
@@ -28,6 +29,7 @@ const {
   mockReportSilentFallback: vi.fn(),
   mockMirrorP0Deduped: vi.fn(),
   mockLogInfo: vi.fn(),
+  mockLogWarn: vi.fn(),
   mockFetchUserWorkspacePath: vi.fn(),
   mockMessagesInsert: vi.fn().mockResolvedValue({ error: null }),
   mockUpdateConversationFor: vi.fn().mockResolvedValue({ ok: true }),
@@ -110,7 +112,7 @@ vi.mock("@/server/logger", () => ({
   default: { info: mockLogInfo, error: vi.fn(), warn: vi.fn(), debug: vi.fn() },
   createChildLogger: () => ({
     info: mockLogInfo,
-    warn: vi.fn(),
+    warn: mockLogWarn,
     error: vi.fn(),
     debug: vi.fn(),
   }),
@@ -122,6 +124,7 @@ import {
   __resetDispatcherForTests,
 } from "@/server/cc-dispatcher";
 import { RepoNotReadyError } from "@/server/repo-readiness";
+import { AgentSessionsPausedError } from "@/server/agent-shim-enforcement";
 import { InstallationNotBoundSessionError } from "@/server/workspace-binding-gate";
 import { INSTALLATION_NOT_BOUND_SESSION_MESSAGE } from "@/server/github/installation-errors";
 
@@ -296,6 +299,43 @@ describe("cc-dispatcher repo-readiness gate — dispatch catch (#5394)", () => {
     // onSessionIdPersisted(null) — a transient cloning block must not nuke a
     // resumable session.
     expect(onSessionIdPersisted).not.toHaveBeenCalledWith(null);
+  });
+
+  it("a paused-sessions refusal: its own copy, the saved session survives, no second report", async () => {
+    __setCcRunnerForTests(stubRunnerThrowing(new AgentSessionsPausedError("extra_dir")));
+    const onSessionIdPersisted = vi.fn();
+    const sendToClient = vi.fn().mockReturnValue(true);
+
+    await dispatchSoleurGo({
+      persona: "command_center",
+      userId: "u-paused",
+      conversationId: "conv-1",
+      userMessage: "hi",
+      currentRouting: { kind: "soleur_go_pending" },
+      sendToClient,
+      persistActiveWorkflow: vi.fn().mockResolvedValue(undefined),
+      sessionId: "sess-123",
+      onSessionIdPersisted,
+    });
+
+    expect(errorFrames(sendToClient)).toEqual([
+      {
+        type: "error",
+        message:
+          "Agent sessions are paused because of a problem on our side. No agent ran, and your work is safe. Please try again later.",
+      },
+    ]);
+    expect(onSessionIdPersisted).not.toHaveBeenCalledWith(null);
+    expect(dispatchMirrorCalls()).toHaveLength(0);
+    // The conversation is closed as failed, and only if no other writer has moved it on.
+    expect(mockUpdateConversationFor.mock.calls.filter(([, , patch]) => (patch as { status?: string }).status === "failed")).toEqual([
+      ["u-paused", "conv-1", { status: "failed" }, expect.objectContaining({ onlyIfStatusIn: ["active"] })],
+    ]);
+    // The log row the runbook reads to count refusals (`agent-sessions-paused-gate`): the fault, and no raw user id.
+    const rows = mockLogWarn.mock.calls.filter(([o]) => (o as { op?: string })?.op === "agent-sessions-paused-gate");
+    expect(rows).toHaveLength(1);
+    expect(rows[0][0]).toMatchObject({ check: "extra_dir", conversationId: "conv-1" });
+    expect(JSON.stringify(rows[0])).not.toContain("u-paused");
   });
 
   it("negative control: a generic error DOES clear the session_id (proves survival is RepoNotReadyError-specific)", async () => {

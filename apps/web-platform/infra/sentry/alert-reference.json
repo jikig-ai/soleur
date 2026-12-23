@@ -3044,6 +3044,47 @@
     ],
     "triggerLogicType": "single"
   },
+  "shim-not-enforced": {
+    "actionFilters": [
+      {
+        "actions": [
+          {
+            "fallthroughType": "ActiveMembers",
+            "targetIdentifier": null,
+            "targetType": "issue_owners",
+            "type": "email"
+          }
+        ],
+        "conditions": [
+          {
+            "comparison": {
+              "key": "feature",
+              "match": "eq",
+              "value": "agent-sandbox"
+            },
+            "type": "tagged_event"
+          },
+          {
+            "comparison": {
+              "key": "op",
+              "match": "eq",
+              "value": "shim-not-enforced"
+            },
+            "type": "tagged_event"
+          }
+        ],
+        "logicType": "all"
+      }
+    ],
+    "detectorIds": [
+      "1213799"
+    ],
+    "enabled": true,
+    "frequency": 56,
+    "name": "shim-not-enforced",
+    "triggerConditions": [],
+    "triggerLogicType": "single"
+  },
   "spawn-agent-dead-letter": {
     "actionFilters": [
       {

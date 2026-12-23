@@ -49,7 +49,9 @@ vi.mock("@/server/observability", async (importOriginal) => ({
 const sentry = vi.hoisted(() => ({ captureMessage: vi.fn(), captureException: vi.fn() }));
 vi.mock("@sentry/nextjs", () => sentry);
 
-function fixture(): { root: string; ws: string; home: string; plugin: string } {
+const SETTINGS = path.join(__dirname, "..", "infra", "claude-managed-settings.json");
+
+function fixture(): { root: string; ws: string; home: string; plugin: string; admin: string } {
   const root = mkdtempSync(path.join(tmpdir(), "aow-"));
   const ws = path.join(root, "workspaces", "ws-aaaa");
   const sibling = path.join(root, "workspaces", "ws-bbbb");
@@ -65,7 +67,11 @@ function fixture(): { root: string; ws: string; home: string; plugin: string } {
   mkdirSync(plugin, { recursive: true });
   mkdirSync(path.join(home, ".claude", "projects"), { recursive: true });
   writeFileSync(path.join(home, ".claude", ".credentials.json"), "{}");
-  return { root, ws, home, plugin };
+  // A host without /etc/claude-code (a developer machine, CI) cannot bind the real one.
+  const admin = path.join(root, "admin-settings");
+  mkdirSync(admin);
+  writeFileSync(path.join(admin, "managed-settings.json"), readFileSync(SETTINGS));
+  return { root, ws, home, plugin, admin };
 }
 
 
@@ -173,6 +179,20 @@ describe("buildOuterWrapArgv", () => {
     // under it stay absent.
     expect(p).toContainEqual(["--dir", path.join(f.home, ".claude", "projects"), undefined]);
     expect(p.filter(([fl, s]) => fl !== "--dir" && s === path.join(f.home, ".claude", "projects"))).toEqual([]);
+  });
+
+  it("binds the admin settings directory strictly and read-only, for both personas, with no host lookup while building", () => {
+    const f = fixture();
+    for (const persona of [{ workspacePath: f.ws }, { cwd: f.plugin }]) {
+      const argv = buildOuterWrapArgv({ ...persona, home: f.home, pluginPath: f.plugin });
+      expect(pairs(argv)).toContainEqual(["--ro-bind", "/etc/claude-code", "/etc/claude-code"]);
+    }
+    const absent = path.join(f.root, "absent");
+    expect(pairs(buildOuterWrapArgv({ workspacePath: f.ws, home: f.home, adminSettingsDir: absent }))).toContainEqual([
+      "--ro-bind",
+      absent,
+      "/etc/claude-code",
+    ]);
   });
 
   it("ends with -- and chdirs to the resolved workspace", () => {
@@ -321,7 +341,7 @@ describe("makeSandboxedSpawn — fail-closed preflight (T1.4)", () => {
     const f = fixture();
     // Try-binds tolerate a missing source by design; the STRICT-bind arm the
     // preflight guards is the workspace itself.
-    const factory = makeSandboxedSpawn({ workspacePath: f.ws, home: f.home, bwrapPath: "/bin/true" });
+    const factory = makeSandboxedSpawn({ workspacePath: f.ws, home: f.home, bwrapPath: "/bin/true", adminSettingsDir: f.admin });
     rmSync(f.ws, { recursive: true, force: true }); // --bind'ed at build time; gone by spawn time
     const proc = factory({ command: "/bin/true", args: [], env: {} } as never);
     const { err, code } = await new Promise<{ err: Error; code: number | null }>(
@@ -336,6 +356,17 @@ describe("makeSandboxedSpawn — fail-closed preflight (T1.4)", () => {
     expect(classifySandboxStartupError(err).sandboxKind).toBe("missing_binary");
   });
 
+  it("no admin settings directory → refused before spawn, never a session on the system bwrap", async () => {
+    const f = fixture();
+    rmSync(f.admin, { recursive: true });
+    const { err, code } = await spawnWith(
+      { workspacePath: f.ws, home: f.home, bwrapPath: "/bin/true", adminSettingsDir: f.admin },
+      "/bin/true",
+    );
+    expect(code).toBe(127);
+    expect(err.message).toContain(`bind_source_missing:${f.admin}`);
+  });
+
   // Linux-only: the emitted argv carries a strict `--bind /proc /proc` —
   // absent on macOS, preflight fails closed there (exit 127) by design.
   it.skipIf(process.platform !== "linux")("spawn round-trip: wraps [bwrap, ...argv, command, ...args] + env verbatim/TMPDIR (T0.3)", async () => {
@@ -348,7 +379,7 @@ describe("makeSandboxedSpawn — fail-closed preflight (T1.4)", () => {
       '#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a"; done\nprintf "TMPDIR=%s\\n" "$TMPDIR"\nprintf "PROBE_SENTINEL=%s\\n" "${PROBE_SENTINEL:-<unset>}"\n',
       { mode: 0o755 },
     );
-    const factory = makeSandboxedSpawn({ workspacePath: f.ws, home: f.home, pluginPath: f.plugin, bwrapPath: dump });
+    const factory = makeSandboxedSpawn({ workspacePath: f.ws, home: f.home, pluginPath: f.plugin, bwrapPath: dump, adminSettingsDir: f.admin });
     const proc = factory({
       command: "/bin/true",
       args: ["--flag-a", "value-b"],
@@ -410,8 +441,9 @@ describe("spawn integration (real bwrap, if present)", () => {
   // assertion set the founder check and the deploy canary replay use, so a
   // green here cannot drift green while the deployed guard regresses.
   // Returns the payload's stdout; throws (test fails) on non-zero exit.
-  function runInnerProbe(f: { root: string; ws: string }) {
+  function runInnerProbe(f: { root: string; ws: string; admin: string }) {
     const argv = buildOuterWrapArgv({
+      adminSettingsDir: f.admin,
       workspacePath: f.ws,
       home: path.join(f.root, "home", "soleur"),
       pluginPath: path.join(f.root, "app", "shared", "plugins", "soleur"),
@@ -448,6 +480,15 @@ describe("spawn integration (real bwrap, if present)", () => {
     },
   );
 
+  it.skipIf(!bwrapOk)("the admin settings file is readable, identical and read-only inside the wrap", () => {
+    const f = fixture();
+    const argv = buildOuterWrapArgv({ workspacePath: f.ws, home: f.home, adminSettingsDir: f.admin });
+    const run = (script: string) =>
+      execFileSync(BWRAP_PATH, [...ELEVATION_PREFIX, ...argv, "/bin/bash", "-c", script], { stdio: "pipe" }).toString();
+    expect(run("cat /etc/claude-code/managed-settings.json")).toBe(readFileSync(SETTINGS, "utf8"));
+    expect(run("touch /etc/claude-code/x 2>/dev/null && echo written || echo refused").trim()).toBe("refused");
+  });
+
   it.skipIf(!bwrapOk)(
     "a sibling created after the argv was built stays invisible (T1.3 / AC3)",
     () => {
@@ -461,6 +502,7 @@ describe("spawn integration (real bwrap, if present)", () => {
       const argv = buildOuterWrapArgv({
         workspacePath: f.ws,
         home: path.join(f.root, "home", "soleur"),
+        adminSettingsDir: f.admin,
       });
       const out = execFileSync(
         BWRAP_PATH,
@@ -487,6 +529,7 @@ describe("spawn integration (real bwrap, if present)", () => {
       const argv = buildOuterWrapArgv({
         workspacePath: f.ws,
         home: path.join(f.root, "home", "soleur"),
+        adminSettingsDir: f.admin,
       });
       const out = execFileSync(
         BWRAP_PATH,
@@ -529,7 +572,7 @@ describe("probeRealizedIsolation", () => {
 
   it.skipIf(!bwrapOk)("builds the real wrap and reports ok", async () => {
     const { probeRealizedIsolation } = await import("@/server/agent-outer-wrap");
-    const p = probeRealizedIsolation();
+    const p = probeRealizedIsolation({ adminSettingsDir: fixture().admin });
     expect(p.ok).toBe(true);
   });
 

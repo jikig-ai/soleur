@@ -102,7 +102,11 @@ vi.mock("../server/egress-forwarder", () => ({
   hasEgressForwarder: vi.fn(() => false),
   egressForwarderWorkspaceId: vi.fn(() => undefined),
 }));
-vi.mock("../server/worktree-write-lease", () => ({ releaseAllHeldLeases: vi.fn() }));
+vi.mock("../server/worktree-write-lease", () => ({
+  releaseAllHeldLeases: vi.fn(),
+  readWorktreeLeaseCensus: vi.fn(),
+  formatWorktreeLeaseCensusLine: vi.fn(),
+}));
 vi.mock("../server/logger", () => {
   const child = () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn(), child });
   return { createChildLogger: child, default: child() };
@@ -159,12 +163,17 @@ describe("server/index.ts boot — git-data host-key pin line (#7226 AC16)", () 
     expect(h.bootStarted).toHaveBeenCalledTimes(1);
     expect(h.logPin).toHaveBeenCalledTimes(1);
 
-    // #8211 — the quiet-window reporter is armed exactly once, with both count sources.
+    // #8211 / Vehicle #3 — the quiet-window reporter is armed exactly once, with both count sources,
+    // hostBootReport, and prod-gated readLeaseCensus (undefined in test env).
     expect(h.reporterStartMock).toHaveBeenCalledTimes(1);
     const reporterDeps = h.reporterStartMock.mock.calls[0][0] as {
       readCounts: () => { ccQueries: number; legacySessions: number };
+      readLeaseCensus?: unknown;
+      hostBootReport?: { source: string; line: string };
     };
     expect(reporterDeps.readCounts()).toEqual({ ccQueries: 0, legacySessions: expect.any(Number) });
+    expect(reporterDeps.readLeaseCensus).toBeUndefined();
+    expect(reporterDeps.hostBootReport).toBeDefined();
 
     // #12289 — the hello key is loaded exactly once, before the relay listener is created.
     expect(h.order.filter((x) => x === "loadProxyHelloKeys")).toHaveLength(1);

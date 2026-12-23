@@ -3,7 +3,9 @@ import { createServiceClient } from "@/lib/supabase/server";
 import { resolveCurrentWorkspaceId } from "@/server/workspace-resolver";
 import { userHasEffectiveByokKey as defaultUserHasEffectiveByokKey } from "@/server/byok-resolver";
 import { RuntimeAuthError } from "@/lib/supabase/tenant";
-import { reportSilentFallback } from "@/server/observability";
+import { AgentSessionsPausedError, assertShimEnforced } from "@/server/agent-shim-enforcement";
+import { reportSilentFallback, warnSilentFallback } from "@/server/observability";
+import * as quietWindow from "@/server/quiet-window";
 import { AgentEnginePersistenceRepository, type PersistenceClient } from "@/server/agent-engine-persistence";
 import { assertLegacyEngineBinding } from "@/server/agent-engine-route-guard";
 import { hashUserIdValue } from "@/server/userid-pseudonymize";
@@ -68,10 +70,11 @@ export interface TriggerHeadlessSyncSeams {
     userId: string,
     opts: { onErrorReturn: boolean },
   ) => Promise<boolean>;
-  /** #8211 quiet-window: true while the kill-switch refuses NEW agent sessions.
-   *  Default reads the real flag through a dynamic import so the flag SDK graph
-   *  stays out of the `/api/repo/setup` static import graph. */
+  /** #8211 / Vehicle #3 quiet-window: true while the kill-switch refuses NEW agent
+   *  sessions. Defaults to `quietWindow.newAgentSessionsRefused`. */
   newAgentSessionsRefused?: () => Promise<boolean>;
+  /** Vehicle #3: optional in-flight start tracker seam (defaults to `trackSessionStart`). */
+  trackSessionStart?: () => () => void;
 }
 
 /** What `triggerHeadlessSync` did. "skipped-*" are NOT successes. */
@@ -79,6 +82,7 @@ export type TriggerHeadlessSyncOutcome =
   | "started"
   | "skipped-keyless"
   | "skipped-quiet-window"
+  | "skipped-sessions-paused"
   | "failed";
 
 const HEADLESS_SYNC_PROMPT = "/soleur:sync --headless";
@@ -135,155 +139,189 @@ export async function triggerHeadlessSync(
   repoUrl: string,
   seams: TriggerHeadlessSyncSeams,
 ): Promise<TriggerHeadlessSyncOutcome> {
-  // #8211 quiet-window (CTO ruling: refuse, do not exempt). The sync agent acts on
-  // the user's workspace tree, which is exactly what the window protects, and it is
-  // a convenience. FIRST statement: no BYOK read, no conversation row (an orphan
-  // "active" conversation behind the ready screen is what the header warns about),
-  // no repo_status change. Info breadcrumb with a hashed id; no Sentry, no error
-  // frame to the user. The startAgentSession gate stays as the race backstop.
-  const refused =
-    seams.newAgentSessionsRefused ??
-    (async () => (await import("@/server/quiet-window")).newAgentSessionsRefused());
-  // Fail OPEN: a rejected dynamic import or a throwing flag read must never reject the helper (the
-  // route's catch would mark repo_status='error' after a successful clone). Allowed means proceed.
-  let isRefused = false;
+  // Vehicle #3 (Ref #14081, CTO Fork T5): register in-flight start strictly BEFORE
+  // the quiet-window gate and release deterministically in `finally`.
+  const releaseStart = (seams.trackSessionStart ?? quietWindow.trackSessionStart)();
   try {
-    isRefused = await refused();
-  } catch {
-    isRefused = false;
-  }
-  if (isRefused) {
-    logger.info(
-      {
+    // #8211 / Vehicle #3 quiet-window (CTO ruling: fail-closed, refuse, do not exempt).
+    // FIRST statement inside tracked window: no BYOK read, no conversation row, no
+    // repo_status change. Emits WARN (`level >= 40`) with hashed user id only.
+    const refused =
+      seams.newAgentSessionsRefused ??
+      (() => quietWindow.newAgentSessionsRefused());
+    // Fail CLOSED: a throwing flag read must never admit a background agent
+    // session during freeze, and must never rethrow into `/api/repo/setup`.
+    let isRefused = false;
+    try {
+      isRefused = await refused();
+    } catch (err) {
+      warnSilentFallback(err, {
         feature: "quiet-window",
-        op: "auto-sync-skipped",
-        userIdHash: hashUserIdValue(userId),
-      },
-      "quiet-window: skipped the auto-sync (new-sessions-paused)",
-    );
-    return "skipped-quiet-window";
-  }
+        op: "auto-sync-gate-error",
+        message: "quiet-window gate failed in auto-sync; refusing auto-sync (fail-closed)",
+      });
+      logger.warn(
+        {
+          feature: "quiet-window",
+          op: "auto-sync-gate-error",
+          userIdHash: hashUserIdValue(userId),
+        },
+        "quiet-window: gate error; skipped the auto-sync (fail-closed)",
+      );
+      return "skipped-quiet-window";
+    }
+    if (isRefused) {
+      logger.warn(
+        {
+          feature: "quiet-window",
+          op: "auto-sync-skipped",
+          userIdHash: hashUserIdValue(userId),
+        },
+        "quiet-window: skipped the auto-sync (new-sessions-paused)",
+      );
+      return "skipped-quiet-window";
+    }
 
-  const serviceClient = seams.serviceClient ?? createServiceClient();
-  const resolveWorkspaceId = seams.resolveWorkspaceId ?? resolveCurrentWorkspaceId;
-  const userHasEffectiveByokKey =
-    seams.userHasEffectiveByokKey ?? defaultUserHasEffectiveByokKey;
+    // Same place, for the shim gate: `startAgentSession` answers that refusal itself and resolves, which would read here as
+    // "started" and leave a failed conversation behind a page that says the analysis is running. The gate sends the alert.
+    try {
+      assertShimEnforced();
+    } catch (err) {
+      if (!(err instanceof AgentSessionsPausedError)) {
+        // Never rethrow: the setup route would record the finished clone as failed.
+        reportSilentFallback(err, { feature: "repo-setup", op: "auto-sync-shim-gate", extra: { userId } });
+        return "failed";
+      }
+      logger.warn(
+        { feature: "repo-setup", op: "agent-sessions-paused-gate", check: err.fault, userIdHash: hashUserIdValue(userId) },
+        "agent sessions paused: skipped the auto-sync",
+      );
+      return "skipped-sessions-paused";
+    }
 
-  // Presence-gate: skip entirely for users without a usable key (#4642). The
-  // sync agent rejects at getUserApiKey enforcement otherwise, leaving an
-  // orphaned "active" conversation behind a "ready" screen. Fail-open
-  // (onErrorReturn:true) so keyed/delegated users are never blocked —
-  // getUserApiKey stays the authoritative backstop.
-  const hasEffectiveKey = await userHasEffectiveByokKey(userId, {
-    onErrorReturn: true,
-  });
-  if (!hasEffectiveKey) return "skipped-keyless";
+    const serviceClient = seams.serviceClient ?? createServiceClient();
+    const resolveWorkspaceId = seams.resolveWorkspaceId ?? resolveCurrentWorkspaceId;
+    const userHasEffectiveByokKey =
+      seams.userHasEffectiveByokKey ?? defaultUserHasEffectiveByokKey;
 
-  // --- Conversation INSERT: ONCE, OUTSIDE the retry boundary (P0-3) ---
-  const conversationId = crypto.randomUUID();
-  // conversations.workspace_id is NOT NULL (migration 059); resolve the active
-  // workspace (solo fallback = userId) or the INSERT 23502s and the sync
-  // conversation is never created.
-  const conversationWorkspaceId = await resolveWorkspaceId(userId, serviceClient);
-  const { error: convError } = await serviceClient.from("conversations").insert({
-    id: conversationId,
-    user_id: userId,
-    workspace_id: conversationWorkspaceId,
-    repo_url: repoUrl,
-    domain_leader: "system",
-    status: "active",
-    session_id: crypto.randomUUID(),
-  });
+    // Presence-gate: skip entirely for users without a usable key (#4642). The
+    // sync agent rejects at getUserApiKey enforcement otherwise, leaving an
+    // orphaned "active" conversation behind a "ready" screen. Fail-open
+    // (onErrorReturn:true) so keyed/delegated users are never blocked —
+    // getUserApiKey stays the authoritative backstop.
+    const hasEffectiveKey = await userHasEffectiveByokKey(userId, {
+      onErrorReturn: true,
+    });
+    if (!hasEffectiveKey) return "skipped-keyless";
 
-  if (convError) {
+    // --- Conversation INSERT: ONCE, OUTSIDE the retry boundary (P0-3) ---
+    const conversationId = crypto.randomUUID();
+    // conversations.workspace_id is NOT NULL (migration 059); resolve the active
+    // workspace (solo fallback = userId) or the INSERT 23502s and the sync
+    // conversation is never created.
+    const conversationWorkspaceId = await resolveWorkspaceId(userId, serviceClient);
+    const { error: convError } = await serviceClient.from("conversations").insert({
+      id: conversationId,
+      user_id: userId,
+      workspace_id: conversationWorkspaceId,
+      repo_url: repoUrl,
+      domain_leader: "system",
+      status: "active",
+      session_id: crypto.randomUUID(),
+    });
+
+    if (convError) {
+      Sentry.withIsolationScope(() => {
+        Sentry.getCurrentScope().setUser({ id: hashUserIdValue(userId) });
+        reportSilentFallback(convError, {
+          feature: "repo-setup",
+          op: "auto-sync-trigger",
+          message: "Failed to create sync conversation",
+          extra: { userId, repoUrl },
+        });
+      });
+      return "failed";
+    }
+
+    // Bind the engine run before dispatch (#11591). The credential lease reads the binding's auth mode and
+    // fails closed for an owner holding a subscription row when the conversation is unbound; a fresh insert
+    // has no concurrent binder, so a plain bind is enough. A failed bind is non-fatal (Sentry-mirrored): the
+    // lease still fails closed for a subscription holder and every other user is unaffected. A SUCCESSFUL
+    // bind to a non-Claude engine stops the dispatch (as ws-handler does): this headless sync always runs Claude.
+    let binding: unknown;
+    try {
+      binding = await new AgentEnginePersistenceRepository(serviceClient as unknown as PersistenceClient).bind({
+        workspaceId: conversationWorkspaceId,
+        executionKind: "conversation",
+        conversationId,
+        createdBy: userId,
+      });
+    } catch (bindErr) {
+      reportSilentFallback(bindErr, {
+        feature: "repo-setup",
+        op: "auto-sync-bind",
+        message: "Failed to bind the sync conversation's engine run",
+      });
+    }
+    if (binding !== undefined) {
+      try {
+        assertLegacyEngineBinding(binding);
+      } catch (mismatch) {
+        reportSilentFallback(mismatch, {
+          feature: "repo-setup",
+          op: "auto-sync-bind-engine",
+          message: "Sync conversation bound to an engine the headless sync cannot run",
+        });
+        return "failed";
+      }
+    }
+
+    // --- Retry wraps ONLY startAgentSession, reusing the SAME conversationId ---
+    let lastErr: unknown;
+    for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+      try {
+        await seams.startAgentSession(
+          userId,
+          conversationId,
+          undefined,
+          undefined,
+          HEADLESS_SYNC_PROMPT,
+          undefined,
+          undefined,
+          false,
+          // #11303 — nobody is present to answer a review card in background sync: gated platform tools are denied at once.
+          true,
+        );
+        return "started"; // success
+      } catch (err) {
+        lastErr = err;
+        // Only the lease/auth-unavailable classes are retried; everything else
+        // (and the final exhausted attempt) falls loud below.
+        if (attempt < MAX_RETRIES && isLeaseRetryable(err)) {
+          logger.warn(
+            { userId, attempt: attempt + 1 },
+            "Auto-sync lease/auth unavailable — backing off before retry",
+          );
+          await delay(BACKOFF_MS[attempt] ?? BACKOFF_MS[BACKOFF_MS.length - 1]);
+          continue;
+        }
+        break;
+      }
+    }
+
+    // Exhausted (or non-retryable): mirror to Sentry, never rethrow, never touch
+    // repo_status (stays "ready" — the clone succeeded; only auto-sync degraded).
     Sentry.withIsolationScope(() => {
       Sentry.getCurrentScope().setUser({ id: hashUserIdValue(userId) });
-      reportSilentFallback(convError, {
+      reportSilentFallback(lastErr, {
         feature: "repo-setup",
         op: "auto-sync-trigger",
-        message: "Failed to create sync conversation",
+        message: "Auto-triggered sync failed (lease/auth unavailable after retries)",
         extra: { userId, repoUrl },
       });
     });
     return "failed";
+  } finally {
+    releaseStart();
   }
-
-  // Bind the engine run before dispatch (#11591). The credential lease reads the binding's auth mode and
-  // fails closed for an owner holding a subscription row when the conversation is unbound; a fresh insert
-  // has no concurrent binder, so a plain bind is enough. A failed bind is non-fatal (Sentry-mirrored): the
-  // lease still fails closed for a subscription holder and every other user is unaffected. A SUCCESSFUL
-  // bind to a non-Claude engine stops the dispatch (as ws-handler does): this headless sync always runs Claude.
-  let binding: unknown;
-  try {
-    binding = await new AgentEnginePersistenceRepository(serviceClient as unknown as PersistenceClient).bind({
-      workspaceId: conversationWorkspaceId,
-      executionKind: "conversation",
-      conversationId,
-      createdBy: userId,
-    });
-  } catch (bindErr) {
-    reportSilentFallback(bindErr, {
-      feature: "repo-setup",
-      op: "auto-sync-bind",
-      message: "Failed to bind the sync conversation's engine run",
-    });
-  }
-  if (binding !== undefined) {
-    try {
-      assertLegacyEngineBinding(binding);
-    } catch (mismatch) {
-      reportSilentFallback(mismatch, {
-        feature: "repo-setup",
-        op: "auto-sync-bind-engine",
-        message: "Sync conversation bound to an engine the headless sync cannot run",
-      });
-      return "failed";
-    }
-  }
-
-  // --- Retry wraps ONLY startAgentSession, reusing the SAME conversationId ---
-  let lastErr: unknown;
-  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-    try {
-      await seams.startAgentSession(
-        userId,
-        conversationId,
-        undefined,
-        undefined,
-        HEADLESS_SYNC_PROMPT,
-        undefined,
-        undefined,
-        false,
-        // #11303 — nobody is present to answer a review card in background sync: gated platform tools are denied at once.
-        true,
-      );
-      return "started"; // success
-    } catch (err) {
-      lastErr = err;
-      // Only the lease/auth-unavailable classes are retried; everything else
-      // (and the final exhausted attempt) falls loud below.
-      if (attempt < MAX_RETRIES && isLeaseRetryable(err)) {
-        logger.warn(
-          { userId, attempt: attempt + 1 },
-          "Auto-sync lease/auth unavailable — backing off before retry",
-        );
-        await delay(BACKOFF_MS[attempt] ?? BACKOFF_MS[BACKOFF_MS.length - 1]);
-        continue;
-      }
-      break;
-    }
-  }
-
-  // Exhausted (or non-retryable): mirror to Sentry, never rethrow, never touch
-  // repo_status (stays "ready" — the clone succeeded; only auto-sync degraded).
-  Sentry.withIsolationScope(() => {
-    Sentry.getCurrentScope().setUser({ id: hashUserIdValue(userId) });
-    reportSilentFallback(lastErr, {
-      feature: "repo-setup",
-      op: "auto-sync-trigger",
-      message: "Auto-triggered sync failed (lease/auth unavailable after retries)",
-      extra: { userId, repoUrl },
-    });
-  });
-  return "failed";
 }
