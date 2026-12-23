@@ -303,10 +303,10 @@ runner_apply() {
 
 # Service tokens on the runner config: a count, and a revoke of every token that proves none is left.
 runner_tokens_count() {
-  doppler run --no-fallback -p soleur-infra-privileged -c prd -- apps/factory-orchestrator/infra/scripts/mint-runner-read-token.sh --count
+  doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets DOPPLER_TOKEN_TF -- apps/factory-orchestrator/infra/scripts/mint-runner-read-token.sh --count
 }
 runner_tokens_revoke_all() {
-  doppler run --no-fallback -p soleur-infra-privileged -c prd -- apps/factory-orchestrator/infra/scripts/mint-runner-read-token.sh --revoke-all
+  doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets DOPPLER_TOKEN_TF -- apps/factory-orchestrator/infra/scripts/mint-runner-read-token.sh --revoke-all
 }
 ```
 
@@ -408,8 +408,12 @@ ruling on the stage's tracking issue before the next command.
 - **A host without its volume attachment.** `host-replace` also replaces `hcloud_volume_attachment.factory_runner_state[0]`,
   so Guard 1 refuses it when that attachment does not exist. A host whose attachment failed needs a ruling.
 
-A signal does not cut an apply short: the script waits for the running command, and it ignores a closed terminal during
-the apply.
+**Signals.** The script waits for the running command before it cleans up, and a closed terminal does not stop an apply.
+Ctrl-C also reaches Terraform, which then stops early. The script says which of the two happened: `COMPLETED`, or
+`did not complete`, which you treat as a failed apply.
+
+**A killed run.** A run that ends without its cleanup leaves its plan directories. The next `--apply` of that plan refuses
+and names the minted slug if there is one. Treat it as a failed apply, then remove the directories; they hold credentials.
 
 **`errored.tfstate`.** If a failed apply could not upload its state, Terraform leaves it in
 `apps/factory-orchestrator/infra/errored.tfstate`. That file can be the only record of what the apply created, and it
@@ -761,7 +765,8 @@ owner names this exact command in the session.
 The secret wait: the host's `factory-runner-secrets` unit polls every 60 s and logs a `secrets_waiting` marker until
 the three names appear, then starts the runner and `cloudflared`. After the apply, the script counts the read tokens. It
 revokes none at this stage, because `tunnel_up` mints none. If more than one is live, it prints a `pending revoke` line
-with the `--revoke-others <slug>` command. The slug to keep is the one that the last host apply printed. Run that
+with the `--revoke-others <slug>` command. The slug to keep is the one in the
+`applied set` line of the last host apply that succeeded; a failed apply prints a slug too. Run that
 command once the heartbeat is `ok`; it revokes credentials, so the agent runs it only after the owner names it in the
 session. `Gate:` exactly one service token then remains on the runner config:
 
@@ -957,7 +962,10 @@ and, for §7.2 step 2, `callback-rotation`, which moves the callback secret, its
 #14327 rewrites §7.1 and §7.2 with the mode variable. §7.3 is already rewritten.**]**
 
 **[Updated 2026-12-23 (#14501):** `callback-rotation` needs `runner_stage = "tunnel_up"` committed (§3.0), not the `host`
-stage that §7.2 step 2 names. Run it before a PR lowers the stage.**]**
+stage that §7.2 step 2 names, and Guard 1 admits only its exact changes. After step 1 rotated the tunnel secret, the plan
+also updates `doppler_secret.runner_tunnel_token[0]`, so Guard 1 refuses the set. Step 2 then needs a committed set that
+holds that update too, in a reviewed PR (#14327 rewrites §7.2). Any set that replaces the host destroys its disk, so take
+the step 5 snapshot first.**]**
 
 Rollback to the sink is available only while the sink exists: never after #14327 retires it, and never after
 2027-03-06, whichever comes first. From then on the halt state is a refusing mode (#14327 scope). Rollback is always an

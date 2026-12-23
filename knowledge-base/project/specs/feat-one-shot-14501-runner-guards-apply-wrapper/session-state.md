@@ -55,3 +55,13 @@ Reports: `.soleur/runs/feat-one-shot-14501-runner-guards-apply-wrapper-20261222T
 | F-02 | a `docs` commit carries test rows | git-history | none: the PR is squashed, the body lists them |
 | F-03 | PR body section list | git-history | PR body |
 | CS-2 | the re-plan sentinel check is redundant | simplicity | kept: its message names the cause |
+
+### Fix round 1 (range `40dc65a8fc..b556b1d96e`, 7 of 7 seats, P1/P2/P3 0/4/15)
+
+First-panel findings: all closed, except SEC-4 and CQ-2 (partly, closed by this round's fixes) and F-03 (a PR-body edit).
+
+- SEC-F1, CQF-1, AS-11, PR-11: a signal during the apply hid its result. INT and TERM are recorded until the result is known. class=lost result round=1 class-fix=landed run-time-binding=n/a
+- SEC-F2: the end of a log could print the tunnel secret as a resource id. Ids are withheld from every printed log line. class=log output round=1 class-fix=landed run-time-binding=n/a
+- AS-10: runbook 7.2 step 2 named a set that Guard 1 refuses after step 1. The note states the constraints; #14327 rewrites 7.2. class=later-PR prose round=1 class-fix=landed run-time-binding=n/a
+- P3, all fixed: SEC-F3 and CQF-2 (second signal), SEC-F4 (plan used by a killed run), CQF-3, AS-12 and PR-9 (server already off), PR-7, PR-8, PR-10, N1 to N4 (missing rows).
+- One-time mutants for these fixes: 9 run, all red.

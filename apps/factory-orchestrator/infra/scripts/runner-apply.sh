@@ -267,7 +267,7 @@ backend_check() {
   { [ -n "$bucket" ] && [ -n "$key" ] && [ -n "$s3" ]; } || die 1 'refused: the committed backend block in main.tf could not be read'
   have="$("$JQ" -r '.backend | "\(.type) \(.config.bucket) \(.config.key) \(.config.endpoints.s3)"' "$saved" 2>/dev/null)" || have=""
   [ "$have" = "s3 $bucket $key $s3" ] \
-    || die 1 'refused: infra/.terraform/ is initialised for another state backend than main.tf names; run terraform init -reconfigure -lockfile=readonly (runbook section 3.0)'
+    || die 1 'refused: infra/.terraform/ is initialised for another state backend than main.tf names; run factory_tf init -reconfigure -input=false -lockfile=readonly (runbook section 3.0)'
 }
 
 # Resolves origin/main ONCE per run (other worktrees share the ref), checks the tree, then reads the committed stage.
@@ -440,7 +440,8 @@ tf_errors() { # $1 log: every error with its detail, or the end of the log when 
   local out
   out="$(awk '/^(Error|Apply)/ { n = 11 } n > 0 { print; n-- }' "$1")"
   [ -n "$out" ] || out="$(tail -n 10 "$1")"
-  printf '%s\n' "$out" | head -n 60 >&2
+  # The id of random_id.runner_tunnel_secret is the tunnel secret, and Terraform's progress lines print ids.
+  printf '%s\n' "$out" | head -n 60 | sed 's/\[id=[^]]*\]/[id=withheld]/g' >&2
 }
 show_plan() { # $1 plan directory, $2 what failed
   factory_tf show -json "$1/plan.tfplan" >"$1/plan.json" 2>"$1/show.err" || { head -n 10 "$1/show.err" >&2; die 1 "$2"; }
@@ -460,7 +461,9 @@ changes() { "$JQ" -r '.resource_changes[]? | select(.change.actions != ["no-op"]
 # --pause, F17).
 # The whole runnable command (AN-3): --arm-one resolves the id itself when exactly one monitor carries the name.
 REARM_FORM="this command; success is its last line ::notice::arm-one-result name=soleur-factory-runner-stg id=<n> outcome=armed (or already-up) rc=0: doppler run --no-fallback --only-secrets BETTERSTACK_API_TOKEN -p soleur -c prd_terraform -- env -u SHELLOPTS -u BASH_ENV -u BASHOPTS bash --noprofile --norc -c 'ARMED_UNCONFIRMED=\"\$HOME/.arm-one-books\" BS_TOKEN=\"\$BETTERSTACK_API_TOKEN\" exec bash apps/web-platform/infra/arm-heartbeats.sh --arm-one soleur-factory-runner-stg'"
-HOST_STOPPED=0 # set by quiesce: the server was asked to shut down, and nothing here starts it again
+HOST_STOPPED=0 # set by quiesce: the server is off or was asked to shut down, and nothing here starts it again
+SIGNALLED=0 # the exit code of a signal that arrived during terraform apply
+APPLIED=0
 APPLY_STARTED=0 # set right before terraform apply: from then on a new server may hold the minted token
 HOST_REMOVED=0 # set by pause_heartbeat: a delete, replace or rebooting in-place update of the host paused it
 pause_heartbeat() {
@@ -508,14 +511,21 @@ apply_saved() { # $1 plan directory
   before_host_change "$1/plan.json"
   tree_check
   trap '' HUP # a closed terminal must not kill Terraform between two resources (the child inherits this)
+  # INT and TERM are recorded, not obeyed, until the result is known: an exit here would lose it. Terraform itself
+  # still gets a Ctrl-C and then stops early.
+  trap 'SIGNALLED=130' INT
+  trap 'SIGNALLED=143' TERM
   APPLY_STARTED=1
   if factory_tf apply -input=false -no-color "$1/plan.tfplan" >"$1/apply.log" 2>&1; then
-    trap 'exit 129' HUP
+    APPLIED=1
+    exit_on_signals
     return 0
   fi
   tf_errors "$1/apply.log"
   [ ! -e "$INFRA_DIR/errored.tfstate" ] || say "$ERRORED_NOTE"
-  die 1 'terraform apply failed: do not retry or roll back; see runbook section 3.0'
+  say 'terraform apply failed: do not retry or roll back; see runbook section 3.0'
+  [ "$SIGNALLED" -eq 0 ] || exit "$SIGNALLED"
+  exit 1
 }
 creates_server_with_sentinel() { creates_server "$1" && "$JQ" -e '(.variables.runner_doppler_read_token.value // "UNMINTED") == "UNMINTED"' "$1" >/dev/null; }
 
@@ -525,6 +535,9 @@ quiesce() { # $1 plan.json
   id="$("$JQ" -r --arg s "$SERVER_ADDR" '.prior_state.values.root_module.resources[]? | select(.address == $s) | .values.id' "$1")"
   [[ "$id" =~ ^[0-9]+$ ]] || { say 'quiesce: no prior server in state; nothing to stop'; return 0; }
   HOST_STOPPED=1
+  r="$(http HCLOUD_TOKEN_FACTORY GET "https://api.hetzner.cloud/v1/servers/$id")"
+  status="$(bd "$r" | "$JQ" -r '.server.status // empty' 2>/dev/null)"
+  [ "$status" = off ] && { say "quiesce: server $id is already off"; return 0; } # a run after a stopped one
   r="$(http HCLOUD_TOKEN_FACTORY POST "https://api.hetzner.cloud/v1/servers/$id/actions/shutdown")"
   case "$(st "$r")" in 200 | 201) say "quiesce: shutdown requested for server $id" ;; *) die 1 "quiesce: shutdown answered $(st "$r")" ;; esac
   for ((i = 0; i < QUIESCE_POLLS; i++)); do
@@ -565,7 +578,7 @@ token_count_and_revoke() { # $1 new slug (may be empty), $2 apply start (ISO-860
   say "read tokens on soleur-factory-runner/stg: $count"
   [[ "$count" =~ ^[0-9]+$ ]] || { say "token count unavailable (mint-runner-read-token.sh --count printed no number); count again with $MINT_FORM --count$pending"; return 0; }
   if [ "$count" -gt 1 ] && [ -z "$1" ]; then
-    say "pending revoke: $count read tokens are live and this set minted none; once the host's heartbeat is ok (AP-027), run $MINT_FORM --revoke-others <the slug the last host apply printed>"
+    say "pending revoke: $count read tokens are live and this set minted none; once the host's heartbeat is ok (AP-027), run $MINT_FORM --revoke-others <the slug in the \"applied set\" line of the last host apply that succeeded>"
   elif [ "$count" -gt 1 ]; then
     obs_probe --event factory-runner-heartbeat=event=runner_heartbeat --since "$2"
     if [ "$OBS_RC" -eq 0 ]; then
@@ -597,9 +610,8 @@ boot_poll() { # $1 apply start
 # --- main -------------------------------------------------------------------------
 # With a trap set, bash waits for the running command before it exits, so a signal never starts the cleanup while
 # Terraform or a mint still runs.
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
+exit_on_signals() { trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM; }
+exit_on_signals
 if [ "$PREFLIGHT" -eq 1 ]; then preflight; exit 0; fi
 stage_check
 need_creds
@@ -632,8 +644,16 @@ START="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 NEW_SLUG=""
 exec 9>&2
 slug_of() { sed -n 's/.*minted slug=\([A-Za-z0-9-]*\) .*/\1/p' "$1"; }
+# Only a killed run leaves these. Its apply may have created a server that holds the token it minted, so the cleanup
+# below must not take that token for one of its own.
+if [ -e "$REVIEW_DIR/mint.err" ] || [ -e "$REVIEW_DIR/apply.log" ]; then
+  s=""
+  [ ! -e "$REVIEW_DIR/mint.err" ] || s="$(slug_of "$REVIEW_DIR/mint.err")"
+  die 1 "refused: an earlier run already used this plan and was killed${s:+ (it minted the read token slug $s)}: stop, and follow \"After a failed apply\" in runbook section 3.0; then remove the plan directories in $WORK_ROOT (they hold credentials)"
+fi
 cleanup() {
   local rc=$? d server=""
+  trap '' HUP INT TERM # a second signal must not skip the revoke or the messages (the revoke inherits this)
   exec 2>&9 # a signal lands here with stderr still redirected into a log
   # A signal can end the run between the mint and the line that reads its slug.
   if [ -z "$NEW_SLUG" ] && [ -f "$REVIEW_DIR/mint.err" ]; then
@@ -645,7 +665,12 @@ cleanup() {
     assert_fixture_dir "$d"
     rm -rf "$d"
   done
-  if [ "${APPLIED:-0}" -ne 1 ]; then
+  if [ "$APPLIED" -eq 1 ]; then
+    if [ "$rc" -gt 128 ]; then
+      say "the apply of set $SET COMPLETED; the signal stopped only the checks after it"
+      [ -z "$NEW_SLUG" ] || say "pending revoke: once the host's heartbeat is ok (AP-027), run $MINT_FORM --revoke-others $NEW_SLUG"
+    fi
+  else
     if [ "$APPLY_STARTED" -eq 1 ]; then
       say "the apply of set $SET did not complete: stop, and follow \"After a failed apply\" in runbook section 3.0"
       if [ -n "$server" ]; then say 'what this apply reported about the server:'; printf '%s\n' "$server" >&2; fi
@@ -654,7 +679,7 @@ cleanup() {
     if [ "$HOST_REMOVED" -eq 1 ]; then
       say "heartbeat soleur-factory-runner-stg is PAUSED and set $SET did not complete"
       if [ "$HOST_STOPPED" -eq 1 ] && [ "$APPLY_STARTED" -eq 0 ]; then
-        say 'the server was asked to shut down, may be off, and will not start by itself; nothing was applied: fix the cause, then re-plan and apply the set again, or have the owner authorize powering it on'
+        say 'the server is off or was asked to shut down, and will not start by itself; nothing was applied: fix the cause, then re-plan and apply the set again, or have the owner authorize powering it on'
       elif [ "$HOST_STOPPED" -eq 1 ]; then
         say 'the server was shut down before the apply: it may be off or removed, and will not start by itself'
       fi
@@ -679,6 +704,7 @@ if [ "$SERVER_CREATING" != "${SERVER_CREATING/ $SET /}" ] && creates_server "$RE
   READ_TOKEN="$(DOPPLER_TOKEN_TF="${DOPPLER_TOKEN_TF:-}" /bin/bash "$MINT" mint --fd 3 3>&1 1>/dev/null 2>"$REVIEW_DIR/mint.err")" || { cat "$REVIEW_DIR/mint.err" >&2; die 1 'mint failed'; }
   NEW_SLUG="$(slug_of "$REVIEW_DIR/mint.err")"
   { [[ "$READ_TOKEN" =~ ^dp\.st\.[A-Za-z0-9._-]{16,256}$ ]] && [ -n "$NEW_SLUG" ]; } || die 1 'minted token or slug has the wrong shape'
+  say "minted the read token slug $NEW_SLUG"
   # 2. the token can read the A1 secrets (names and presence only)
   r="$(http READ_TOKEN GET 'https://api.doppler.com/v3/configs/config/secrets/download?format=json&secrets=RUNNER_LUKS_KEY,BETTERSTACK_INGEST_TOKEN,BETTERSTACK_HEARTBEAT_URL')"
   [ "$(st "$r")" = 200 ] || die 1 "the minted token was rejected by the Doppler download API ($(st "$r"))"
@@ -695,10 +721,10 @@ if [ "$SERVER_CREATING" != "${SERVER_CREATING/ $SET /}" ] && creates_server "$RE
   creates_server_with_sentinel "$APPLY_DIR/plan.json" && die 1 'refused: the re-plan still creates the server with the UNMINTED sentinel'
   # 4. apply the saved re-plan at once
   apply_saved "$APPLY_DIR"
-  APPLIED=1
   unset READ_TOKEN
   say "applied set $SET (server created with the minted token slug $NEW_SLUG)"
   rearm_note "$APPLY_DIR/plan.json"
+  [ "$SIGNALLED" -eq 0 ] || exit "$SIGNALLED"
   # 5. boot markers, then the token count and the guarded revoke
   boot_poll "$START" || true
   token_count_and_revoke "$NEW_SLUG" "$START"
@@ -707,8 +733,8 @@ fi
 
 creates_server_with_sentinel "$REVIEW_DIR/plan.json" && die 1 'refused: this plan creates the server with the UNMINTED sentinel'
 apply_saved "$REVIEW_DIR"
-APPLIED=1
 say "applied set $SET"
 rearm_note "$REVIEW_DIR/plan.json"
+[ "$SIGNALLED" -eq 0 ] || exit "$SIGNALLED"
 case "$SET" in tunnel_up) token_count_and_revoke "" "$START" ;; esac
 exit 0

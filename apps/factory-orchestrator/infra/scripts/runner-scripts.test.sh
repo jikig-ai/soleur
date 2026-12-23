@@ -643,7 +643,7 @@ make_minted() { # [<filter of the reviewed plan>] [<filter of the minted re-plan
 }
 CRED_NAMES='CF_FACTORY_API_TOKEN|DOPPLER_TOKEN_TF|HCLOUD_TOKEN_FACTORY|CF_API_TOKEN_DNS_EDIT|TF_STATE_AWS_ACCESS_KEY_ID|TF_STATE_AWS_SECRET_ACCESS_KEY|BETTERSTACK_API_TOKEN|BETTERSTACK_QUERY_HOST|BETTERSTACK_QUERY_USERNAME|BETTERSTACK_QUERY_PASSWORD'
 MINT_CMD='doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets DOPPLER_TOKEN_TF -- apps/factory-orchestrator/infra/scripts/mint-runner-read-token.sh'
-STOPPED='the server was asked to shut down, may be off, and will not start by itself'
+STOPPED='the server is off or was asked to shut down, and will not start by itself'
 
 write_tfvars access null; git_commit_push rows-access
 # --- Guard 1: tree equality ---
@@ -913,14 +913,15 @@ run_apply access --apply "$PLANFILE"
 check "plan values: a plan holding a credential its set does not need is refused by name" "refused 'does not hold the current value of TF_VAR_cf_api_token_dns_edit' && no_write"
 
 # --- the tree is checked again on both sides of the host change ---
-quiesce_routes() { # <command the shutdown request runs> [<status the server reports, default off>]
+quiesce_routes() { # <command the shutdown request runs> [<status after it, default off>] [<status before it, default running>] [<its answer, default 201>]
   pf_routes 1 tunnel
   cat >>"$T/routes.sh" <<EOF
 eval "base_\$(declare -f route)"
 route() {
   case "\$1 \$2" in
-    'POST https://api.hetzner.cloud/v1/servers/777/actions/shutdown') $1; printf '{}\n201' ;;
-    'GET https://api.hetzner.cloud/v1/servers/777') printf '{"server":{"status":"${2:-off}"}}\n200' ;;
+    'POST https://api.hetzner.cloud/v1/servers/777/actions/shutdown') $1; : >'$T/state/shutdown.asked'; printf '{}\n${4:-201}' ;;
+    'GET https://api.hetzner.cloud/v1/servers/777')
+      if [ -e '$T/state/shutdown.asked' ]; then printf '{"server":{"status":"${2:-off}"}}\n200'; else printf '{"server":{"status":"${3:-running}"}}\n200'; fi ;;
     *) base_route "\$@" ;;
   esac
 }
@@ -940,6 +941,14 @@ make_plan rollback-host-to-access; pv_fixture rollback-host-to-access .; quiesce
 run_apply rollback-host-to-access --apply "$PLANFILE"
 check "quiesce: a server that does not reach off in time stops the run and says the same" \
   "refused 'did not reach status off within the bound; no apply was started' && said '$STOPPED; nothing was applied' && ! grep -q '^apply' '$T/state/order.log'"
+make_plan rollback-host-to-access; pv_fixture rollback-host-to-access .; quiesce_routes : off running 500
+run_apply rollback-host-to-access --apply "$PLANFILE"
+check "quiesce: a shutdown request without a clear answer stops the run and says the server may be off" \
+  "refused 'quiesce: shutdown answered 500' && said '$STOPPED; nothing was applied' && ! grep -q '^apply' '$T/state/order.log'"
+make_plan rollback-host-to-access; pv_fixture rollback-host-to-access .; quiesce_routes : off off 422
+run_apply rollback-host-to-access --apply "$PLANFILE"
+check "quiesce: a server that is already off gets no second shutdown request, and the set is applied" \
+  "[ $rc -eq 0 ] && said 'server 777 is already off' && ! grep -q 'actions/shutdown' '$T/state/requests.log' && [ -f '$T/state/applied.log' ]"
 make_plan rollback-host-to-access; pv_fixture rollback-host-to-access .; echo "echo '# edit' >>'$SB/worker.tf'" >"$T/state/on-show"
 run_apply rollback-host-to-access --apply "$PLANFILE"
 check "tree: an edit during the --apply show is refused before the pause" "refused 'differs from origin/main' && grep -q '^show' '$T/state/order.log' && no_write && ! said 'asked to shut down'"
@@ -997,14 +1006,40 @@ printf '%s\n' "echo 'hcloud_firewall.factory_runner[0]: Creating...'" "echo 'hcl
 run_apply host --apply "$PLANFILE"
 check "token: a server-creating apply that fails after it started keeps the minted token and prints the slug and the server lines of the log" \
   "refused 'terraform apply failed: do not retry or roll back' && kept && said 'hcloud_server.factory_runner[0]: Creation complete after 9s [id=777]' && ! said 'hcloud_firewall.factory_runner[0]:'"
-make_minted; echo "kill -TERM \"\$(cat '$T/state/wrapper.pid')\"; sleep 0.5; [ ! -f \"\$4\" ] || echo stub-ended >>'$T/state/order.log'" >"$T/state/on-apply"
+for sig in 'INT 130' 'TERM 143'; do
+  s="${sig% *}" code="${sig#* }"
+  on_signal="kill -$s \"\$(cat '$T/state/wrapper.pid')\"; sleep 0.5; [ ! -f \"\$4\" ] || echo stub-ended >>'$T/state/order.log'"
+  make_minted; echo "$on_signal" >"$T/state/on-apply"
+  run_apply host --apply "$PLANFILE"
+  check "signals: $s during an apply that completes waits for terraform, says COMPLETED, keeps the token and names the pending revoke" \
+    "[ $rc -eq $code ] && grep -qx stub-ended '$T/state/order.log' && [ -f '$T/state/applied.log' ] && ! revoked && said 'applied set host (server created' && said 'the apply of set host COMPLETED' && said '$MINT_CMD --revoke-others $SYN_SLUG' && ! said 'did not complete' && no_plan_left"
+  make_minted; : >"$T/state/apply.fail"; echo "$on_signal" >"$T/state/on-apply"
+  run_apply host --apply "$PLANFILE"
+  check "signals: $s during an apply that fails still prints the error's detail and keeps the token" \
+    "[ $rc -eq $code ] && grep -qx stub-ended '$T/state/order.log' && said 'synthetic detail: no capacity' && said 'terraform apply failed' && kept && no_plan_left"
+done
+for sig in 'HUP 129' 'INT 130' 'TERM 143'; do
+  s="${sig% *}" code="${sig#* }"
+  make_minted
+  sed -i "s|'POST https://api.doppler.com/v3/configs/config/tokens') |&kill -$s \"\$(cat '$T/state/wrapper.pid')\"; sleep 0.3; |" "$T/routes.sh"
+  run_apply host --apply "$PLANFILE"
+  check "signals: $s during the mint revokes the slug read from the mint's own log" "[ $rc -eq $code ] && revoked && grep -qF '$SYN_SLUG' '$T/state/body.log' && ! grep -qE '^(plan|apply)' '$T/state/order.log' && no_plan_left"
+done
+make_minted . 'map(select(.address != "hcloud_firewall.factory_runner[0]"))'
+sed -i "s|'DELETE https://api.doppler.com/v3/configs/config/tokens/token') |&kill -INT \"\$(cat '$T/state/wrapper.pid')\"; sleep 0.3; exit 1; |" "$T/routes.sh"
 run_apply host --apply "$PLANFILE"
-check "signals: TERM during the apply waits for terraform, then cleans up, keeps the token and says so on the wrapper's stderr" \
-  "[ $rc -eq 143 ] && grep -qx stub-ended '$T/state/order.log' && [ -f '$T/state/applied.log' ] && kept && no_plan_left"
-make_minted
-sed -i "s|'POST https://api.doppler.com/v3/configs/config/tokens') |&kill -TERM \"\$(cat '$T/state/wrapper.pid')\"; sleep 0.3; |" "$T/routes.sh"
+check "signals: a second signal during a failing revoke does not hide the slug that is left" "[ $rc -eq 1 ] && said 'could not revoke the just-minted slug $SYN_SLUG'"
+# A killed run leaves its logs beside the plan: its token may be the only key of a server it created.
+make_minted; echo "mint-runner-read-token: minted slug=$SYN_SLUG name=x" >"${PLANFILE%/*}/mint.err"
 run_apply host --apply "$PLANFILE"
-check "signals: TERM during the mint revokes the slug read from the mint's own log" "[ $rc -eq 143 ] && revoked && grep -qF '$SYN_SLUG' '$T/state/body.log' && ! grep -qE '^(plan|apply)' '$T/state/order.log' && no_plan_left"
+check "token: a plan that a killed run already used is refused, its slug is named and nothing is revoked" \
+  "refused 'an earlier run already used this plan and was killed (it minted the read token slug $SYN_SLUG)' && no_write && [ -f '$PLANFILE' ]"
+make_minted; : >"${PLANFILE%/*}/apply.log"
+run_apply host --apply "$PLANFILE"
+check "plan binding: a plan whose apply was killed is refused" "refused 'an earlier run already used this plan and was killed:' && no_write"
+make_minted; echo "echo 'random_id.runner_tunnel_secret[0]: Refreshing state... [id=SYNTHETICtunnelSecret]'; [ \"\$1\" != apply ] || exit 1" >"$T/state/on-apply"
+run_apply host --apply "$PLANFILE"
+check "apply failure: the end of a log without an error is printed without resource ids" "[ $rc -eq 1 ] && said 'random_id.runner_tunnel_secret[0]: Refreshing state... [id=withheld]' && ! said SYNTHETICtunnelSecret"
 # What each child script receives: a copy of the wrapper beside shims that log the credential names and run the real script.
 make_plan host-replace; replace_plan >"$T/tf/show.1.json"; replace_plan "$SYN_READ_TOKEN" >"$T/tf/show.2.json"
 mkdir -p "$SB/.terraform/lib"; cp "$SB/scripts/runner-apply.sh" "$SB/scripts/runner-plan-shape.sh" "$SB/.terraform/"; cp "$SB/scripts/lib/runner-http.sh" "$SB/.terraform/lib/"
@@ -1065,6 +1100,10 @@ check "revert-worker: preflight at stage tunnel_up requires the proxied tunnel C
 make_plan tunnel_up
 run_apply tunnel_up --apply "$PLANFILE"
 check "tunnel_up: --apply applies the reviewed plan and reports the live read tokens" "[ $rc -eq 0 ] && [ -f '$T/state/applied.log' ] && said 'read tokens on soleur-factory-runner/stg: 1'"
+for s in host-replace generation-rotation; do
+  reset_state; plan_json "$s" >"$T/tf/show.json"; run_apply "$s"
+  check "stage: set $s is accepted at tunnel_up" "[ $rc -eq 0 ] && said 'reviewed plan saved'"
+done
 make_plan callback-rotation; reset_state; plan_json callback-rotation >"$T/tf/show.json"
 run_apply callback-rotation
 check "plan arguments: callback-rotation replaces the callback secret" "[ $rc -eq 0 ] && grep -q '^terraform .* plan .*-replace=random_password.callback_hmac_secret' '$T/state/argv.log'"
@@ -2070,7 +2109,7 @@ check "affected paths: this suite is selected by every *.tf of apps/web-platform
 
 # Case-count floor (TD-10): the measured count; an early return or a skipped block that drops rows goes red here.
 # Raise with every added row (slack is attack budget). 262 -> 288: the two F23 heartbeat rows and their 24 fixture rows (#14504).
-RS_MIN_CASES=470
+RS_MIN_CASES=483
 if [ $((pass + fail)) -lt "$RS_MIN_CASES" ]; then
   printf 'GUARD FAIL: runner-scripts.test.sh ran %d cases, expected >= %d\n' "$((pass + fail))" "$RS_MIN_CASES" >&2
   exit 1

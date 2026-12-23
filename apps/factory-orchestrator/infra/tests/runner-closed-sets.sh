@@ -59,8 +59,8 @@ RCS_DIR="$INFRA_DIR/tests"
 # Case-count floors (TD-10): rows this file adds to the sourced counters, checked before the --guard-only return and at
 # the end. Measured counts; raise with every added row (slack is attack budget).
 RCS_CASES_START=$((pass + fail))
-RCS_MIN_STATIC=162
-RCS_MIN_TOTAL=217
+RCS_MIN_STATIC=163
+RCS_MIN_TOTAL=218
 # Canonical fixture-dir guard (byte-identical to every tracked copy; fixture-relative-assert P1a).
 assert_fixture_dir() {
   case "${1-}" in
@@ -1113,6 +1113,7 @@ ROOT_MUT = [
     ("R1r86_template_file_call_in_a_comment", {CLOUD_INIT_TEMPLATE: '# ${filebase64("/etc/hostname")}\n'}, "template interpolation is not exactly one allowed name"),
     ("R1r87_template_core_namespaced_file_call", {CLOUD_INIT_TEMPLATE: '# ${core::filebase64("/etc/hostname")}\n'}, "template interpolation is not exactly one allowed name"),
     ("R1r88_template_unknown_name", {CLOUD_INIT_TEMPLATE: "# ${runner_unknown_name}\n"}, "template interpolation is not exactly one allowed name"),
+    ("R1r93_template_call_with_a_brace", {CLOUD_INIT_TEMPLATE: '# ${jsonencode({a = file("/etc/hostname")})}\n'}, "template interpolation is not exactly one allowed name"),
     ("R1r89_template_directive", {CLOUD_INIT_TEMPLATE: "# %{ if true }x%{ endif }\n"}, "template directive is refused"),
     ("R1r90_template_missing", {CLOUD_INIT_TEMPLATE: None}, "template cannot be read"),
     ("R1r91_template_escapes_stay_clean", {CLOUD_INIT_TEMPLATE: "# $${x} and %%{x}\n"}, None),
