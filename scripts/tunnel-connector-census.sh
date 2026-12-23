@@ -297,3 +297,102 @@ describe_connectors() {
     | "id=\(.id[0:8] | clean) conns=\(.conns | length) colos=\([.conns[].colo_name | clean] | join(",")) client_id=\([.conns[].client_id // "ABSENT" | clean] | unique | join(","))"
   ' 2>/dev/null || true
 }
+
+# classify_connector_census_strict <http_code> <body> <expected> [required_holder_ids_csv]
+# Fail-closed gate helper for web-1 management failover (Ref #14081). Reuses the pinned
+# classifiers above without creating a parallel collector or altering existing scheduled-census
+# behavior. Every unreadable, degraded, under-expected, sole-connector (< 2), below-floor,
+# non-PQ, unreadable-client-id, or stale/missing-holder condition prints
+#   HOLD reason=<token> live=<n> expected=<exp> detail=<sanitized>
+# and returns 1 (never healthy). Only when all checks pass does it print
+#   PASS live=<n> expected=<exp> version=versions_ok pq=pq_strict client_ids=<sorted_csv>
+# and return 0.
+classify_connector_census_strict() {
+  local code="${1:-}" body="${2:-}" expected="${3:-}" required_csv="${4:-}"
+  local safe_exp
+  safe_exp=$(printf '%s' "$expected" | tr -cd 'A-Za-z0-9._-')
+  [[ -n "$safe_exp" ]] || safe_exp="unset"
+
+  local count_out verdict live
+  count_out=$(classify_connector_census "$code" "$body" "$expected")
+  read -r verdict live <<<"$count_out"
+  if [[ "$verdict" != "ok" ]]; then
+    echo "HOLD reason=${verdict} live=${live} expected=${safe_exp} detail=connector_count"
+    return 1
+  fi
+  if (( live < 2 )); then
+    echo "HOLD reason=sole_live_connector live=${live} expected=${expected} detail=min_two_required"
+    return 1
+  fi
+
+  local ver_out vverdict below unread
+  ver_out=$(classify_conn_versions "$body")
+  read -r vverdict below unread <<<"$ver_out"
+  if [[ "$vverdict" != "versions_ok" ]]; then
+    echo "HOLD reason=${vverdict} live=${live} expected=${expected} detail=below_${below}_unread_${unread}"
+    return 1
+  fi
+
+  local pq_out pqverdict pq miss pqunread
+  pq_out=$(classify_conn_pqc "$code" "$body")
+  read -r pqverdict pq miss pqunread <<<"$pq_out"
+  if [[ "$pqverdict" != "pq_strict" ]]; then
+    echo "HOLD reason=${pqverdict} live=${live} expected=${expected} detail=pq_${pq}_miss_${miss}_unread_${pqunread}"
+    return 1
+  fi
+
+  local cids cid_rc=0
+  cids=$(census_live_client_ids "$body") || cid_rc=$?
+  if [[ "$cid_rc" -ne 0 || -z "$cids" ]]; then
+    echo "HOLD reason=client_id_unreadable live=${live} expected=${expected} detail=extract_failed"
+    return 1
+  fi
+  local cid_count live_csv
+  cid_count=$(printf '%s\n' "$cids" | wc -l | tr -d '[:space:]')
+  if [[ ! "$cid_count" =~ ^[0-9]+$ ]] || (( cid_count != live )); then
+    echo "HOLD reason=client_id_unreadable live=${live} expected=${expected} detail=unique_count_${cid_count}"
+    return 1
+  fi
+  live_csv=$(printf '%s\n' "$cids" | paste -sd, -)
+
+  if [[ -n "$required_csv" ]]; then
+    local -a raw_req=()
+    local IFS=,
+    read -ra raw_req <<<"$required_csv"
+    if [[ "$required_csv" == *, || "$required_csv" == ,* || ${#raw_req[@]} -eq 0 ]]; then
+      echo "HOLD reason=holder_ids_invalid live=${live} expected=${expected} detail=empty_entry"
+      return 1
+    fi
+    local item
+    for item in "${raw_req[@]}"; do
+      if ! [[ "$item" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then
+        echo "HOLD reason=holder_ids_invalid live=${live} expected=${expected} detail=malformed_uuid"
+        return 1
+      fi
+    done
+    local req_sorted req_csv
+    req_sorted=$(printf '%s\n' "${raw_req[@]}" | LC_ALL=C sort -u)
+    req_csv=$(printf '%s\n' "$req_sorted" | paste -sd, -)
+    if [[ "$req_csv" != "$live_csv" ]]; then
+      echo "HOLD reason=stale_or_missing_holder_id live=${live} expected=${expected} detail=holder_set_mismatch"
+      return 1
+    fi
+  fi
+
+  echo "PASS live=${live} expected=${expected} version=versions_ok pq=pq_strict client_ids=${live_csv}"
+  return 0
+}
+
+# connector_census_strict_from_lock <http_code> <body> <lock_file> [required_holder_ids_csv]
+# Reads expected holder count from apps/web-platform/infra/tunnel-connector-holders.lock via
+# connector_holders_expected and fails closed to HOLD on any lock read error.
+connector_census_strict_from_lock() {
+  local code="${1:-}" body="${2:-}" lock_file="${3:-}" required_csv="${4:-}"
+  local expected exp_rc=0
+  expected=$(connector_holders_expected "$lock_file" 2>/dev/null) || exp_rc=$?
+  if [[ "$exp_rc" -ne 0 || -z "$expected" ]]; then
+    echo "HOLD reason=expected_invalid live=-1 expected=-1 detail=lock_unreadable"
+    return 1
+  fi
+  classify_connector_census_strict "$code" "$body" "$expected" "$required_csv"
+}

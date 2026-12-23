@@ -3559,6 +3559,8 @@ const MAIN_ROOT_TF_WORKFLOWS = [
   "bastion-host-replace.yml",
   // #13782 (#8385 slice 3): the reusable body of its retired workspaces_luks_recut caller job.
   "workspaces-luks-recut.yml",
+  // Ref #14081 (Vehicle 4 management failover prerequisite): manual-only AP-024 gated main-root workflow.
+  "web1-mgmt-failover.yml",
 ];
 
 describe("host-key pinning: per-PR list, merge-time probe, pin redeploy (#7226)", () => {

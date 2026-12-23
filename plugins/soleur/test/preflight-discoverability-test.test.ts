@@ -3320,7 +3320,14 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // via BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} from Doppler soleur/prd_terraform. NO SUBSTITUTE: Better Stack Logs
   // exposes no unauthenticated read surface, and no public endpoint proves host-local quiet-window reporter or
   // worktree_lease_census WARN lines without SSH; a source grep proves only that emitters exist. Genuine.
-  const BASELINE_DECLARED_PROBES = 126;
+  // 126 -> 127 on 2026-12-23 (Ref #14081, Vehicle 4 management failover prerequisite; origin/main at 126): the new
+  // entry is `2026-12-23-feat-web1-mgmt-failover-prerequisite-plan.md`. PLACEMENT: a correctly-indented child of its
+  // `discoverability_test:` sub-block, value on one line. TRUTH: the probe
+  // (`bash scripts/betterstack-query.sh --since 30m --grep SOLEUR_WEBHOOK_TLS_HEALTH --limit 5`) queries Better Stack
+  // Logs via BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} from Doppler soleur/prd_terraform. NO SUBSTITUTE: Better Stack
+  // Logs exposes no unauthenticated read surface, and no public endpoint proves live web-1/web-2 :9443 terminator
+  // health without SSH; a source grep proves only that the emitter exists. Genuine.
+  const BASELINE_DECLARED_PROBES = 127;
 
   test("G1 the number of plans declaring credentials_required equals the baseline", () => {
     const plansDir = join(import.meta.dir, "..", "..", "..", "knowledge-base", "project", "plans");

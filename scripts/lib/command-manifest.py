@@ -1,0 +1,795 @@
+#!/usr/bin/env python3
+"""RFC 8785 (JCS) canonicalizer, strict pre-parse validator, and grader for
+soleur.command_manifest.v1 and read-only soleur.identity_attestation.v1 (Ref #14081).
+
+Zero external dependencies (Python 3 stdlib only, safe under `python3 -I`).
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import hashlib
+import ipaddress
+import json
+import math
+import re
+import sys
+from typing import Any
+
+MAX_SAFE_INT = 9007199254740991  # 2^53 - 1 (I-JSON / IEEE-754 exact safe int)
+
+CANONICAL_PHASES = frozenset({
+    "MGMT_SSH",
+    "MGMT_DEPLOY",
+    "MGMT_FALLBACK",
+    "HOSTKEY_PREP",
+    "Q1",
+    "Q2",
+    "Q3",
+    "Q4",
+    "F",
+    "R",
+    "IDENTITY_ATTEST",
+    "HOSTKEY_CAPTURE",
+    "VERIFY",
+    "LB_REPOINT",
+    "APEX_UPDATE",
+    "RESTORE",
+    "DEPLOY_FAILBACK",
+    "FINAL_RELEASE",
+    "POST_RELEASE_VERIFY",
+    "UNPAUSE",
+    "LISTENER_HANDOFF",
+})
+
+SANCTIONED_COMMAND_KINDS = frozenset({
+    "terraform_saved_plan_apply",
+    "readback_verify",
+})
+
+FORBIDDEN_INPUT_KEYS = frozenset({
+    "argv",
+    "args",
+    "cmd",
+    "command",
+    "shell",
+    "ssh",
+    "ssh_cmd",
+    "exec",
+    "script",
+    "raw_argv",
+})
+
+FORBIDDEN_DIRECT_TOKENS_RE = re.compile(
+    r"(^|\s)(ssh\s+\S|docker\s+exec\b|journalctl\b|hcloud\s+\S|curl\s+-[a-zA-Z]*X\s*(POST|PUT|PATCH|DELETE)\b)",
+    re.IGNORECASE,
+)
+
+HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+HEX40_RE = re.compile(r"^[0-9a-f]{40}$")
+SHA256_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+NUM_STR_RE = re.compile(r"^[1-9][0-9]*$")
+SECRET_REF_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
+WORKFLOW_PATH_RE = re.compile(r"^\.github/workflows/[A-Za-z0-9._-]+\.ya?ml$")
+UUID_LOWER_RE = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+)
+SEMVER_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+([+-][A-Za-z0-9.-]+)?$")
+BUNDLE_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+ISO_UTC_RE = re.compile(
+    r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?Z$"
+)
+
+# Canonical management-failover infrastructure constants (CTO rulings 2026-12-23).
+CANONICAL_MGMT_WORKFLOW = ".github/workflows/web1-mgmt-failover.yml"
+CANONICAL_BASTION_SSH_SERVICE = "ssh://10.0.1.70:22"
+CANONICAL_WEB2_DEPLOY_SERVICE = "https://10.0.1.11:9443"
+CANONICAL_DEPLOY_CA_POOL = "/etc/soleur/webhook-tls-ca.pem"
+
+
+class ManifestError(Exception):
+    def __init__(self, reason: str, detail: str) -> None:
+        super().__init__(f"{reason}: {detail}")
+        self.reason = reason
+        self.detail = detail
+
+
+def _scan_strings_for_lone_surrogates(text: str) -> None:
+    """Scan raw JSON text for lone UTF-16 surrogate escape sequences or raw surrogates."""
+    i = 0
+    n = len(text)
+    in_string = False
+    while i < n:
+        ch = text[i]
+        code = ord(ch)
+        if 0xD800 <= code <= 0xDFFF:
+            raise ManifestError("lone_surrogate", f"raw surrogate codepoint at offset {i}")
+        if not in_string:
+            if ch == '"':
+                in_string = True
+            i += 1
+            continue
+        if ch == '"':
+            in_string = False
+            i += 1
+            continue
+        if ch == "\\":
+            if i + 1 >= n:
+                raise ManifestError("malformed_json", "unterminated escape")
+            nxt = text[i + 1]
+            if nxt == "u":
+                if i + 6 > n:
+                    raise ManifestError("malformed_json", "truncated \\u escape")
+                hex4 = text[i + 2 : i + 6]
+                try:
+                    uval = int(hex4, 16)
+                except ValueError as exc:
+                    raise ManifestError("malformed_json", f"invalid \\u escape {hex4!r}") from exc
+                if 0xD800 <= uval <= 0xDBFF:
+                    # Must be immediately followed by a low surrogate \uDC00..\uDFFF.
+                    if i + 12 > n or text[i + 6 : i + 8] != "\\u":
+                        raise ManifestError(
+                            "lone_surrogate", f"unpaired high surrogate \\u{hex4} at offset {i}"
+                        )
+                    low_hex = text[i + 8 : i + 12]
+                    try:
+                        low_val = int(low_hex, 16)
+                    except ValueError as exc:
+                        raise ManifestError("malformed_json", f"invalid \\u escape {low_hex!r}") from exc
+                    if not (0xDC00 <= low_val <= 0xDFFF):
+                        raise ManifestError(
+                            "lone_surrogate",
+                            f"high surrogate \\u{hex4} followed by non-low \\u{low_hex}",
+                        )
+                    i += 12
+                    continue
+                if 0xDC00 <= uval <= 0xDFFF:
+                    raise ManifestError(
+                        "lone_surrogate", f"unpaired low surrogate \\u{hex4} at offset {i}"
+                    )
+                i += 6
+                continue
+            i += 2
+            continue
+        i += 1
+
+
+def strict_parse_bytes(raw: bytes) -> Any:
+    if not raw or not raw.strip():
+        raise ManifestError("malformed_json", "empty input")
+    if raw.startswith(b"\xef\xbb\xbf"):
+        raise ManifestError("bom", "UTF-8 BOM is forbidden")
+    try:
+        text = raw.decode("utf-8", errors="strict")
+    except UnicodeDecodeError as exc:
+        raise ManifestError("invalid_utf8", str(exc)) from exc
+
+    _scan_strings_for_lone_surrogates(text)
+
+    def _no_dup_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        obj: dict[str, Any] = {}
+        for k, v in pairs:
+            if k in obj:
+                raise ManifestError("duplicate_key", f"duplicate key {k!r}")
+            obj[k] = v
+        return obj
+
+    def _reject_constant(token: str) -> Any:
+        raise ManifestError("nonfinite_number", f"forbidden JSON constant {token!r}")
+
+    def _check_ijson_int(s: str) -> int:
+        val = int(s)
+        if abs(val) > MAX_SAFE_INT:
+            raise ManifestError(
+                "non_ijson_number", f"integer {s} exceeds I-JSON safe range ±(2^53 - 1)"
+            )
+        return val
+
+    def _check_ijson_float(s: str) -> float:
+        val = float(s)
+        if not math.isfinite(val):
+            raise ManifestError("nonfinite_number", f"non-finite float {s}")
+        return val
+
+    try:
+        return json.loads(
+            text,
+            object_pairs_hook=_no_dup_pairs,
+            parse_constant=_reject_constant,
+            parse_int=_check_ijson_int,
+            parse_float=_check_ijson_float,
+        )
+    except ManifestError:
+        raise
+    except json.JSONDecodeError as exc:
+        raise ManifestError("malformed_json", str(exc)) from exc
+
+
+def _jcs_string(s: str) -> str:
+    out: list[str] = ['"']
+    for ch in s:
+        o = ord(ch)
+        if ch == '"':
+            out.append('\\"')
+        elif ch == "\\":
+            out.append("\\\\")
+        elif o == 0x08:
+            out.append("\\b")
+        elif o == 0x09:
+            out.append("\\t")
+        elif o == 0x0A:
+            out.append("\\n")
+        elif o == 0x0C:
+            out.append("\\f")
+        elif o == 0x0D:
+            out.append("\\r")
+        elif o < 0x20:
+            out.append(f"\\u{o:04x}")
+        elif 0xD800 <= o <= 0xDFFF:
+            raise ManifestError("lone_surrogate", f"surrogate in string U+{o:04X}")
+        else:
+            out.append(ch)
+    out.append('"')
+    return "".join(out)
+
+
+def _jcs_number(val: int | float) -> str:
+    if type(val) is int:
+        if abs(val) > MAX_SAFE_INT:
+            raise ManifestError("non_ijson_number", f"integer {val} outside safe range")
+        return str(val)
+    if not math.isfinite(val):
+        raise ManifestError("nonfinite_number", f"non-finite number {val}")
+    if val == 0.0:
+        return "0"
+    sign = "-" if val < 0 else ""
+    abs_val = abs(val)
+    rep = repr(abs_val)
+    if "e" in rep or "E" in rep:
+        mant, exp_s = rep.lower().split("e", 1)
+        exp = int(exp_s)
+    else:
+        mant = rep
+        exp = 0
+    if "." in mant:
+        int_part, frac_part = mant.split(".", 1)
+        digits = int_part + frac_part
+        shift = len(frac_part)
+    else:
+        digits = mant
+        shift = 0
+    # Strip leading zeros and compute n such that abs_val = 0.<digits> * 10^n
+    digits_lstrip = digits.lstrip("0")
+    if not digits_lstrip:
+        return "0"
+    digits_clean = digits_lstrip.rstrip("0")
+    trailing_stripped = len(digits_lstrip) - len(digits_clean)
+    # Value is int(digits_clean) * 10^(exp - shift + trailing_stripped)
+    scale = exp - shift + trailing_stripped
+    k = len(digits_clean)
+    n = scale + k  # decimal point position from left of digits_clean
+
+    # Exact ECMA-262 Number::toString / RFC 8785 §3.2.2.3
+    if k <= n <= 21:
+        body = digits_clean + ("0" * (n - k))
+    elif 0 < n <= 21:
+        body = digits_clean[:n] + "." + digits_clean[n:]
+    elif -6 < n <= 0:
+        body = "0." + ("0" * (-n)) + digits_clean
+    elif k == 1:
+        e = n - 1
+        e_sign = "+" if e >= 0 else "-"
+        body = f"{digits_clean}e{e_sign}{abs(e)}"
+    else:
+        e = n - 1
+        e_sign = "+" if e >= 0 else "-"
+        body = f"{digits_clean[0]}.{digits_clean[1:]}e{e_sign}{abs(e)}"
+    return sign + body
+
+
+def jcs_canonicalize(value: Any) -> bytes:
+    return _jcs_encode(value).encode("utf-8", errors="strict")
+
+
+def _jcs_encode(value: Any) -> str:
+    if value is None:
+        return "null"
+    if value is True:
+        return "true"
+    if value is False:
+        return "false"
+    if type(value) is int or type(value) is float:
+        return _jcs_number(value)
+    if type(value) is str:
+        return _jcs_string(value)
+    if type(value) is list:
+        return "[" + ",".join(_jcs_encode(item) for item in value) + "]"
+    if type(value) is dict:
+        # RFC 8785 §3.2.3: sort object keys by UTF-16 code units.
+        items = sorted(value.items(), key=lambda kv: kv[0].encode("utf-16-be"))
+        return "{" + ",".join(f"{_jcs_string(k)}:{_jcs_encode(v)}" for k, v in items) + "}"
+    raise ManifestError("unsupported_type", f"unsupported JSON type {type(value).__name__}")
+
+
+def _require_keys(obj: Any, required: set[str], label: str) -> dict[str, Any]:
+    if type(obj) is not dict:
+        raise ManifestError("invalid_type", f"{label} must be an object")
+    keys = set(obj.keys())
+    missing = sorted(required - keys)
+    if missing:
+        raise ManifestError("missing_field", f"{label} missing required field(s): {', '.join(missing)}")
+    extra = sorted(keys - required)
+    if extra:
+        raise ManifestError("unknown_field", f"{label} has unknown field(s): {', '.join(extra)}")
+    return obj
+
+
+def _require_safe_int(val: Any, label: str, minimum: int = 0) -> int:
+    if type(val) is not int or abs(val) > MAX_SAFE_INT or val < minimum:
+        raise ManifestError("must_be_safe_int", f"{label} must be an exact safe integer >= {minimum}")
+    return val
+
+
+def _require_regex(val: Any, pattern: re.Pattern[str], reason: str, label: str) -> str:
+    if type(val) is not str or not pattern.match(val):
+        raise ManifestError(reason, f"{label} failed format validation")
+    return val
+
+
+def _require_nullable_regex(
+    val: Any, pattern: re.Pattern[str], reason: str, label: str
+) -> str | None:
+    if val is None:
+        return None
+    return _require_regex(val, pattern, reason, label)
+
+
+def _parse_iso_utc(val: Any, label: str) -> datetime.datetime:
+    s = _require_regex(val, ISO_UTC_RE, "invalid_timestamp", label)
+    return datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+
+
+def validate_manifest(obj: Any) -> dict[str, Any]:
+    if type(obj) is not dict:
+        raise ManifestError("invalid_type", "manifest must be an object")
+    if obj.get("schema_version") != "soleur.command_manifest.v1":
+        raise ManifestError(
+            "invalid_schema_version",
+            f"expected soleur.command_manifest.v1, got {obj.get('schema_version')!r}",
+        )
+    top = _require_keys(
+        obj,
+        {
+            "schema_version",
+            "phase",
+            "command_index",
+            "command",
+            "identity",
+            "evidence_bundle",
+            "parent_run_id",
+            "prior_run_id",
+            "prior_attestation_sha256",
+        },
+        "manifest",
+    )
+    if top["phase"] not in CANONICAL_PHASES:
+        raise ManifestError("invalid_phase", f"unknown phase {top['phase']!r}")
+    _require_safe_int(top["command_index"], "command_index", minimum=1)
+    _require_nullable_regex(top["parent_run_id"], NUM_STR_RE, "invalid_run_id", "parent_run_id")
+    _require_nullable_regex(top["prior_run_id"], NUM_STR_RE, "invalid_run_id", "prior_run_id")
+    _require_nullable_regex(
+        top["prior_attestation_sha256"], HEX64_RE, "invalid_sha256", "prior_attestation_sha256"
+    )
+
+    cmd = _require_keys(
+        top["command"],
+        {
+            "kind",
+            "workflow",
+            "ref",
+            "commit_sha",
+            "inputs",
+            "targets",
+            "saved_plan_sha256",
+            "secret_refs",
+        },
+        "command",
+    )
+    if cmd["kind"] not in SANCTIONED_COMMAND_KINDS:
+        raise ManifestError("invalid_command_kind", f"unsupported command.kind {cmd['kind']!r}")
+    _require_regex(cmd["workflow"], WORKFLOW_PATH_RE, "invalid_workflow", "command.workflow")
+    if cmd["ref"] != "refs/heads/main":
+        raise ManifestError("invalid_ref", f"command.ref must be refs/heads/main, got {cmd['ref']!r}")
+    _require_regex(cmd["commit_sha"], HEX40_RE, "invalid_commit_sha", "command.commit_sha")
+
+    if type(cmd["inputs"]) is not dict:
+        raise ManifestError("invalid_type", "command.inputs must be an object")
+    for k, v in cmd["inputs"].items():
+        if k.lower() in FORBIDDEN_INPUT_KEYS:
+            raise ManifestError("forbidden_input_key", f"forbidden input key {k!r}")
+        if type(v) is str and FORBIDDEN_DIRECT_TOKENS_RE.search(v):
+            raise ManifestError("forbidden_direct_argv", f"forbidden direct command token in inputs.{k}")
+        if type(v) is float:
+            raise ManifestError("must_be_safe_int", f"float not permitted in command.inputs.{k}")
+
+    if type(cmd["targets"]) is not list or not all(type(t) is str and t for t in cmd["targets"]):
+        raise ManifestError("invalid_targets", "command.targets must be a list of non-empty strings")
+    if cmd["kind"] == "terraform_saved_plan_apply":
+        if not cmd["targets"]:
+            raise ManifestError("invalid_targets", "terraform_saved_plan_apply requires non-empty targets")
+        _require_regex(
+            cmd["saved_plan_sha256"], HEX64_RE, "invalid_saved_plan_sha256", "command.saved_plan_sha256"
+        )
+    else:
+        _require_nullable_regex(
+            cmd["saved_plan_sha256"], HEX64_RE, "invalid_saved_plan_sha256", "command.saved_plan_sha256"
+        )
+
+    if type(cmd["secret_refs"]) is not list:
+        raise ManifestError("invalid_secret_ref", "command.secret_refs must be a list")
+    for sref in cmd["secret_refs"]:
+        _require_regex(sref, SECRET_REF_RE, "invalid_secret_ref", "command.secret_refs[]")
+
+    ident = _require_keys(
+        top["identity"],
+        {
+            "identity_phase",
+            "old_server_id",
+            "new_server_id",
+            "computed_server_ref",
+            "config_sha",
+            "workflow_sha256",
+            "rendered_template_sha256",
+            "app_image_digest",
+            "hetzner_image_id",
+            "provider_pins",
+        },
+        "identity",
+    )
+    iphase = ident["identity_phase"]
+    if iphase not in {"existing", "pre_create", "post_create"}:
+        raise ManifestError("invalid_identity_phase", f"unknown identity_phase {iphase!r}")
+    _require_nullable_regex(ident["old_server_id"], NUM_STR_RE, "invalid_server_id", "identity.old_server_id")
+    _require_nullable_regex(ident["new_server_id"], NUM_STR_RE, "invalid_server_id", "identity.new_server_id")
+    if ident["computed_server_ref"] is not None and (
+        type(ident["computed_server_ref"]) is not str or not ident["computed_server_ref"]
+    ):
+        raise ManifestError("invalid_computed_ref", "identity.computed_server_ref must be string or null")
+    if iphase == "pre_create":
+        if ident["new_server_id"] is not None:
+            raise ManifestError(
+                "pre_create_requires_null_new_server_id",
+                "identity.new_server_id must be null in pre_create phase",
+            )
+        if not ident["computed_server_ref"]:
+            raise ManifestError(
+                "pre_create_requires_computed_ref",
+                "identity.computed_server_ref must be non-empty in pre_create phase",
+            )
+    elif iphase == "post_create":
+        if ident["new_server_id"] is None:
+            raise ManifestError(
+                "post_create_requires_new_server_id",
+                "identity.new_server_id must be a numeric string in post_create phase",
+            )
+    _require_regex(ident["config_sha"], HEX40_RE, "invalid_config_sha", "identity.config_sha")
+    _require_regex(ident["workflow_sha256"], HEX64_RE, "invalid_workflow_sha256", "identity.workflow_sha256")
+    _require_nullable_regex(
+        ident["rendered_template_sha256"], HEX64_RE, "invalid_sha256", "identity.rendered_template_sha256"
+    )
+    _require_nullable_regex(
+        ident["app_image_digest"], SHA256_DIGEST_RE, "invalid_image_digest", "identity.app_image_digest"
+    )
+    _require_nullable_regex(
+        ident["hetzner_image_id"], NUM_STR_RE, "invalid_hetzner_image_id", "identity.hetzner_image_id"
+    )
+    pins = ident["provider_pins"]
+    if type(pins) is not dict or not pins or not all(
+        type(k) is str and k and type(v) is str and v for k, v in pins.items()
+    ):
+        raise ManifestError("invalid_provider_pins", "identity.provider_pins must be a non-empty string map")
+
+    ev = _require_keys(
+        top["evidence_bundle"],
+        {"bundle_id", "bundle_sha256", "collected_at", "valid_until"},
+        "evidence_bundle",
+    )
+    _require_regex(ev["bundle_id"], BUNDLE_ID_RE, "invalid_bundle_id", "evidence_bundle.bundle_id")
+    _require_regex(ev["bundle_sha256"], HEX64_RE, "invalid_sha256", "evidence_bundle.bundle_sha256")
+    collected_at = _parse_iso_utc(ev["collected_at"], "evidence_bundle.collected_at")
+    valid_until = _parse_iso_utc(ev["valid_until"], "evidence_bundle.valid_until")
+    if valid_until <= collected_at:
+        raise ManifestError("invalid_validity_bound", "valid_until must be strictly after collected_at")
+
+    return top
+
+
+def validate_attestation(obj: Any) -> dict[str, Any]:
+    if type(obj) is not dict:
+        raise ManifestError("invalid_type", "attestation must be an object")
+    if obj.get("schema_version") != "soleur.identity_attestation.v1":
+        raise ManifestError(
+            "invalid_schema_version",
+            f"expected soleur.identity_attestation.v1, got {obj.get('schema_version')!r}",
+        )
+    att = _require_keys(
+        obj,
+        {
+            "schema_version",
+            "read_only",
+            "authorizes_mutation",
+            "new_server_id",
+            "new_hetzner_image_id",
+            "old_hetzner_image_id",
+            "config_merge_sha",
+            "source_template_sha256",
+            "rendered_template_sha256",
+            "app_image_digest",
+            "terraform_version",
+            "provider_pins",
+            "primary_render",
+            "volume_id",
+            "attachment_state",
+            "retained_root_disk",
+            "primary_ip",
+            "apply_epoch",
+            "host_name",
+            "boot_id",
+            "parent_manifest_sha256",
+            "run_id",
+        },
+        "attestation",
+    )
+    if att["read_only"] is not True or att["authorizes_mutation"] is not False:
+        raise ManifestError(
+            "attestation_must_be_readonly",
+            "soleur.identity_attestation.v1 must carry read_only=true and authorizes_mutation=false",
+        )
+    _require_regex(att["new_server_id"], NUM_STR_RE, "invalid_server_id", "new_server_id")
+    _require_regex(att["new_hetzner_image_id"], NUM_STR_RE, "invalid_hetzner_image_id", "new_hetzner_image_id")
+    _require_regex(att["old_hetzner_image_id"], NUM_STR_RE, "invalid_hetzner_image_id", "old_hetzner_image_id")
+    _require_regex(att["config_merge_sha"], HEX40_RE, "invalid_config_sha", "config_merge_sha")
+    _require_regex(att["source_template_sha256"], HEX64_RE, "invalid_sha256", "source_template_sha256")
+    _require_regex(att["rendered_template_sha256"], HEX64_RE, "invalid_sha256", "rendered_template_sha256")
+    _require_regex(att["app_image_digest"], SHA256_DIGEST_RE, "invalid_image_digest", "app_image_digest")
+    _require_regex(att["terraform_version"], SEMVER_RE, "invalid_terraform_version", "terraform_version")
+    pins = att["provider_pins"]
+    if type(pins) is not dict or not pins or not all(
+        type(k) is str and k and type(v) is str and v for k, v in pins.items()
+    ):
+        raise ManifestError("invalid_provider_pins", "provider_pins must be a non-empty string map")
+
+    pr = _require_keys(
+        att["primary_render"],
+        {"volume_id", "luks_profile", "mapper_path", "no_format"},
+        "primary_render",
+    )
+    _require_regex(pr["volume_id"], NUM_STR_RE, "invalid_volume_id", "primary_render.volume_id")
+    if pr["luks_profile"] != "primary":
+        raise ManifestError("invalid_luks_profile", "primary_render.luks_profile must be 'primary'")
+    if pr["mapper_path"] != "/dev/mapper/workspaces":
+        raise ManifestError("invalid_mapper_path", "primary_render.mapper_path must be '/dev/mapper/workspaces'")
+    if pr["no_format"] is not True:
+        raise ManifestError("no_format_required", "primary_render.no_format must be literal true")
+
+    _require_regex(att["volume_id"], NUM_STR_RE, "invalid_volume_id", "volume_id")
+    if att["attachment_state"] != "attached":
+        raise ManifestError("invalid_attachment_state", "attachment_state must be 'attached'")
+
+    disk = _require_keys(
+        att["retained_root_disk"],
+        {"id", "state", "size_gb", "image", "attachment", "purpose", "disposition"},
+        "retained_root_disk",
+    )
+    for k in ("id", "state", "image", "attachment", "purpose", "disposition"):
+        if type(disk[k]) is not str or not disk[k]:
+            raise ManifestError("invalid_retained_root_disk", f"retained_root_disk.{k} must be non-empty string")
+    _require_safe_int(disk["size_gb"], "retained_root_disk.size_gb", minimum=1)
+
+    pip = _require_keys(att["primary_ip"], {"id", "address", "attachment"}, "primary_ip")
+    _require_regex(pip["id"], NUM_STR_RE, "invalid_primary_ip", "primary_ip.id")
+    try:
+        ipaddress.IPv4Address(pip["address"])
+    except Exception as exc:
+        raise ManifestError("invalid_primary_ip", "primary_ip.address must be valid IPv4") from exc
+    if type(pip["attachment"]) is not str or not pip["attachment"]:
+        raise ManifestError("invalid_primary_ip", "primary_ip.attachment must be non-empty string")
+
+    _require_safe_int(att["apply_epoch"], "apply_epoch", minimum=1)
+    if type(att["host_name"]) is not str or not att["host_name"]:
+        raise ManifestError("invalid_host_name", "host_name must be non-empty string")
+    _require_regex(att["boot_id"], UUID_LOWER_RE, "invalid_boot_id", "boot_id")
+    _require_regex(att["parent_manifest_sha256"], HEX64_RE, "invalid_sha256", "parent_manifest_sha256")
+    _require_regex(att["run_id"], NUM_STR_RE, "invalid_run_id", "run_id")
+    return att
+
+
+def check_semantic_allowlist(manifest: dict[str, Any]) -> None:
+    phase = manifest["phase"]
+    cmd = manifest["command"]
+    inputs = cmd["inputs"]
+    targets = cmd["targets"]
+
+    if phase == "MGMT_SSH":
+        if cmd["workflow"] != CANONICAL_MGMT_WORKFLOW:
+            raise ManifestError("semantic_allowlist", f"MGMT_SSH workflow must be {CANONICAL_MGMT_WORKFLOW}")
+        if cmd["kind"] != "terraform_saved_plan_apply":
+            raise ManifestError("semantic_allowlist", "MGMT_SSH requires terraform_saved_plan_apply")
+        if targets != ["cloudflare_zero_trust_tunnel_cloudflared_config.web"]:
+            raise ManifestError("semantic_allowlist", "MGMT_SSH targets must be exactly tunnel config")
+        if set(inputs.keys()) != {"route", "target_service"}:
+            raise ManifestError("semantic_allowlist", "MGMT_SSH inputs must be exactly {route, target_service}")
+        if inputs["route"] != "ssh" or inputs["target_service"] != CANONICAL_BASTION_SSH_SERVICE:
+            raise ManifestError(
+                "semantic_allowlist",
+                f"MGMT_SSH must target {CANONICAL_BASTION_SSH_SERVICE}",
+            )
+    elif phase == "MGMT_DEPLOY":
+        if cmd["workflow"] != CANONICAL_MGMT_WORKFLOW:
+            raise ManifestError("semantic_allowlist", f"MGMT_DEPLOY workflow must be {CANONICAL_MGMT_WORKFLOW}")
+        if cmd["kind"] != "terraform_saved_plan_apply":
+            raise ManifestError("semantic_allowlist", "MGMT_DEPLOY requires terraform_saved_plan_apply")
+        if targets != ["cloudflare_zero_trust_tunnel_cloudflared_config.web"]:
+            raise ManifestError("semantic_allowlist", "MGMT_DEPLOY targets must be exactly tunnel config")
+        if set(inputs.keys()) != {"route", "target_service", "ca_pool", "no_tls_verify"}:
+            raise ManifestError(
+                "semantic_allowlist",
+                "MGMT_DEPLOY inputs must be exactly {route, target_service, ca_pool, no_tls_verify}",
+            )
+        if inputs["route"] != "deploy":
+            raise ManifestError("semantic_allowlist", "MGMT_DEPLOY route must be 'deploy'")
+        if inputs["target_service"] != CANONICAL_WEB2_DEPLOY_SERVICE:
+            raise ManifestError(
+                "semantic_allowlist",
+                f"MGMT_DEPLOY target_service must be canonical web-2 {CANONICAL_WEB2_DEPLOY_SERVICE} (got {inputs['target_service']!r})",
+            )
+        if inputs["ca_pool"] != CANONICAL_DEPLOY_CA_POOL:
+            raise ManifestError("semantic_allowlist", f"MGMT_DEPLOY ca_pool must be {CANONICAL_DEPLOY_CA_POOL}")
+        if inputs["no_tls_verify"] is not False:
+            raise ManifestError("semantic_allowlist", "MGMT_DEPLOY no_tls_verify must be literal boolean false")
+    elif phase == "MGMT_FALLBACK":
+        if cmd["workflow"] != CANONICAL_MGMT_WORKFLOW:
+            raise ManifestError("semantic_allowlist", f"MGMT_FALLBACK workflow must be {CANONICAL_MGMT_WORKFLOW}")
+        if cmd["kind"] != "terraform_saved_plan_apply":
+            raise ManifestError("semantic_allowlist", "MGMT_FALLBACK requires terraform_saved_plan_apply")
+        if targets != ["cloudflare_record.app"]:
+            raise ManifestError("semantic_allowlist", "MGMT_FALLBACK targets must be exactly ['cloudflare_record.app']")
+        if set(inputs.keys()) != {"route", "proxied", "record_type", "target_host", "target_ipv4"}:
+            raise ManifestError(
+                "semantic_allowlist",
+                "MGMT_FALLBACK inputs must be exactly {route, proxied, record_type, target_host, target_ipv4}",
+            )
+        if inputs["route"] != "fallback" or inputs["proxied"] is not True or inputs["record_type"] != "A":
+            raise ManifestError("semantic_allowlist", "MGMT_FALLBACK must be proxied A record for route 'fallback'")
+        if inputs["target_host"] != "web-2":
+            raise ManifestError("semantic_allowlist", "MGMT_FALLBACK target_host must be 'web-2'")
+        if type(inputs["target_ipv4"]) is not str:
+            raise ManifestError("semantic_allowlist", "MGMT_FALLBACK target_ipv4 must be valid IPv4 string")
+        try:
+            ipaddress.IPv4Address(inputs["target_ipv4"])
+        except Exception as exc:
+            raise ManifestError("semantic_allowlist", "MGMT_FALLBACK target_ipv4 is not a valid IPv4") from exc
+
+
+def _read_bytes(path: str) -> bytes:
+    try:
+        with open(path, "rb") as fh:
+            return fh.read()
+    except OSError as exc:
+        raise ManifestError("io_error", str(exc)) from exc
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description="RFC 8785 JCS command manifest validator and grader")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_can = sub.add_parser("canonicalize")
+    p_can.add_argument("file")
+
+    p_dig = sub.add_parser("digest")
+    p_dig.add_argument("file")
+
+    p_vm = sub.add_parser("validate-manifest")
+    p_vm.add_argument("file")
+
+    p_va = sub.add_parser("validate-attestation")
+    p_va.add_argument("file")
+
+    p_gr = sub.add_parser("grade")
+    p_gr.add_argument("file")
+    p_gr.add_argument("--expected-sha256", default=None)
+    p_gr.add_argument("--phase", default=None)
+    p_gr.add_argument("--graded-plan-sha256", default=None)
+    p_gr.add_argument("--applied-plan-sha256", default=None)
+    p_gr.add_argument("--now", default=None)
+
+    args = parser.parse_args(argv)
+    try:
+        raw = _read_bytes(args.file)
+        parsed = strict_parse_bytes(raw)
+
+        if args.cmd == "canonicalize":
+            sys.stdout.buffer.write(jcs_canonicalize(parsed))
+            return 0
+
+        if args.cmd == "validate-manifest":
+            validate_manifest(parsed)
+            print("PASS schema=soleur.command_manifest.v1")
+            return 0
+
+        if args.cmd == "validate-attestation":
+            validate_attestation(parsed)
+            print("PASS schema=soleur.identity_attestation.v1 read_only=true")
+            return 0
+
+        if args.cmd == "digest":
+            manifest = validate_manifest(parsed)
+            canon = jcs_canonicalize(manifest)
+            print(hashlib.sha256(canon).hexdigest())
+            return 0
+
+        if args.cmd == "grade":
+            manifest = validate_manifest(parsed)
+            canon = jcs_canonicalize(manifest)
+            digest = hashlib.sha256(canon).hexdigest()
+
+            if args.phase is not None and manifest["phase"] != args.phase:
+                raise ManifestError(
+                    "phase_mismatch",
+                    f"manifest phase {manifest['phase']!r} != requested {args.phase!r}",
+                )
+            if args.expected_sha256 is not None:
+                if not HEX64_RE.match(args.expected_sha256) or digest != args.expected_sha256:
+                    raise ManifestError(
+                        "digest_mismatch",
+                        f"recomputed {digest} != expected {args.expected_sha256}",
+                    )
+            check_semantic_allowlist(manifest)
+
+            now_dt = (
+                _parse_iso_utc(args.now, "--now")
+                if args.now is not None
+                else datetime.datetime.now(datetime.timezone.utc)
+            )
+            valid_until = _parse_iso_utc(
+                manifest["evidence_bundle"]["valid_until"], "evidence_bundle.valid_until"
+            )
+            if now_dt >= valid_until:
+                raise ManifestError(
+                    "evidence_bundle_expired",
+                    f"current time {now_dt.isoformat()} >= valid_until {valid_until.isoformat()}",
+                )
+
+            if args.graded_plan_sha256 is not None or args.applied_plan_sha256 is not None:
+                if not args.graded_plan_sha256 or not args.applied_plan_sha256:
+                    raise ManifestError(
+                        "plan_hash_mismatch",
+                        "both --graded-plan-sha256 and --applied-plan-sha256 must be supplied together",
+                    )
+                saved = manifest["command"]["saved_plan_sha256"]
+                if (
+                    not HEX64_RE.match(args.graded_plan_sha256)
+                    or not HEX64_RE.match(args.applied_plan_sha256)
+                    or args.graded_plan_sha256 != args.applied_plan_sha256
+                    or args.graded_plan_sha256 != saved
+                ):
+                    raise ManifestError(
+                        "plan_hash_mismatch",
+                        "SHA256(graded plan) != SHA256(applied plan) or != manifest.command.saved_plan_sha256",
+                    )
+
+            print(
+                f"PASS phase={manifest['phase']} command_index={manifest['command_index']} "
+                f"command_manifest_sha256={digest} valid_until={manifest['evidence_bundle']['valid_until']}"
+            )
+            return 0
+
+    except ManifestError as exc:
+        print(f"HOLD reason={exc.reason} detail={exc.detail}", file=sys.stderr)
+        return 1
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

@@ -6392,3 +6392,31 @@ AFFECTED_PLUGINS_SOLEUR_SKILLS_REVIEW_TEST_SEAT_GUARD_LIVE_EVIDENCE_TEST_SH_PATH
   "plugins/soleur/skills/one-shot/references/run-health-schema.md"
   "scripts/lib/test-affected-paths.sh"
 )
+
+# tests/scripts/test-command-manifest.sh (Ref #14081, Vehicle 4 management failover prerequisite)
+AFFECTED_TESTS_SCRIPTS_COMMAND_MANIFEST_PATHS=(
+  "scripts/lib/command-manifest.py"
+  "tests/scripts/fixtures/command-manifest-vectors.json"
+  "tests/scripts/test-command-manifest.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# tests/scripts/test-web1-mgmt-failover-gate.sh (Ref #14081, Vehicle 4 management failover prerequisite)
+AFFECTED_TESTS_SCRIPTS_WEB1_MGMT_FAILOVER_GATE_PATHS=(
+  "tests/scripts/lib/web1-mgmt-failover-gate.sh"
+  "tests/scripts/lib/plan-gate-preamble.sh"
+  "scripts/lib/tunnel-config-read.sh"
+  "scripts/tunnel-connector-census.sh"
+  "apps/web-platform/infra/tunnel-connector-holders.lock"
+  "tests/scripts/test-web1-mgmt-failover-gate.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# tests/scripts/test-web1-mgmt-failover-workflow.sh (Ref #14081, Vehicle 4 management failover prerequisite)
+AFFECTED_TESTS_SCRIPTS_WEB1_MGMT_FAILOVER_WORKFLOW_PATHS=(
+  ".github/workflows/web1-mgmt-failover.yml"
+  "scripts/lib/command-manifest.py"
+  "tests/scripts/lib/web1-mgmt-failover-gate.sh"
+  "tests/scripts/test-web1-mgmt-failover-workflow.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
