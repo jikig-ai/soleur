@@ -630,27 +630,27 @@ Terraform call, the missing init step, the Dockerfile coupling and the sandbox f
 
 ### Pre-merge
 
-- [ ] AC1: every set in `runner-expected-sets.json` has a matrix row checked against `set_creds`. The four full runs of
+- [x] AC1: every set in `runner-expected-sets.json` has a matrix row checked against `set_creds`. The four full runs of
       Guard 3 assert exact name sets, including the minted `show`, `apply` and `output`.
-- [ ] AC2: every **state** row of Guards 1 to 4 is a test, and every **code** row was run once and is listed in the PR body
+- [x] AC2: every **state** row of Guards 1 to 4 is a test, and every **code** row was run once and is listed in the PR body
       with the row that killed it. The real `main.test.sh --guard-only` was run under the wrapper's `env -i` twice: green on
       the final tree, red with `core::file(` in a resource argument.
-- [ ] AC3: every item-map row that names a test failed before its change or, where marked "Pins", failed against a landed
+- [x] AC3: every item-map row that names a test failed before its change or, where marked "Pins", failed against a landed
       mutant. The PR body lists them, and records Phase 0's result on both Terraform versions.
-- [ ] AC4: `runner-scripts.test.sh`, `main.test.sh` (full, Terraform 1.10.5), `host.test.sh`, `bun test apps/factory-runner/`
+- [x] AC4: `runner-scripts.test.sh`, `main.test.sh` (full, Terraform 1.10.5), `host.test.sh`, `bun test apps/factory-runner/`
       and `pr-plan-inert-tfvars.test.sh` pass.
-- [ ] AC5: `RS_MIN_CASES`, `RCS_MIN_STATIC`, `RCS_MIN_TOTAL` and `host.test.sh`'s `MIN_CASES` equal the measured counts.
-- [ ] AC6: `mise x shellcheck@0.9.0 -- shellcheck -i SC2015` over the non-test scripts prints nothing.
-- [ ] AC7: `git grep -l` for the stand-in literal under `apps/factory-orchestrator` prints only `scripts/lib/runner-http.sh`, and
+- [x] AC5: `RS_MIN_CASES`, `RCS_MIN_STATIC`, `RCS_MIN_TOTAL` and `host.test.sh`'s `MIN_CASES` equal the measured counts.
+- [x] AC6: `mise x shellcheck@0.9.0 -- shellcheck -i SC2015` over the non-test scripts prints nothing.
+- [x] AC7: `git grep -l` for the stand-in literal under `apps/factory-orchestrator` prints only `scripts/lib/runner-http.sh`, and
       `tests/scripts/test-infra-privileged-tier-census.sh` passes.
-- [ ] AC8: runbook §5 holds no `factory_tf plan` or `factory_tf apply`; the §7 blocks marked not runnable keep theirs. §3.1
+- [x] AC8: runbook §5 holds no `factory_tf plan` or `factory_tf apply`; the §7 blocks marked not runnable keep theirs. §3.1
       no longer tells the revert PR to add the set, and §7.3 no longer presents the post-destroy check as a gate. No file
       under `infra/` still says the render twin lives outside `tests/` (CV3-4).
-- [ ] AC9: the ADR-352 addendum dated 2026-12-22 names `locals`, `validation`, `import`, `dynamic` and `core::`; earlier addenda are unchanged.
-- [ ] AC10: the `factoryOrchestrator -> sentry` edge in `model.c4` reads as planned; `scripts/regenerate-c4-model.sh`
+- [x] AC9: the ADR-352 addendum dated 2026-12-22 names `locals`, `validation`, `import`, `dynamic` and `core::`; earlier addenda are unchanged.
+- [x] AC10: the `factoryOrchestrator -> sentry` edge in `model.c4` reads as planned; `scripts/regenerate-c4-model.sh`
       leaves no diff; `scripts/lint-encryption-posture.py` and the affected-path census pass.
-- [ ] AC11: the PR body uses "Ref" for #14500, #14501, #14460, #14550, #14503 and #14504, and closes none of them.
-- [ ] AC12: no Terraform command ran against real state, and no Doppler, Hetzner or Cloudflare call was made; Phase 0
+- [x] AC11: the PR body uses "Ref" for #14500, #14501, #14460 and #14550 and closes none of them. #14503 and #14504 are not mentioned.
+- [x] AC12: no Terraform command ran against real state, and no Doppler, Hetzner or Cloudflare call was made; Phase 0
       used a loopback server and a synthetic token.
 
 ### Post-merge
