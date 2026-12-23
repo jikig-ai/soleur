@@ -2757,6 +2757,7 @@ pin_argv() {
 MONW=main-health-monitor.yml
 pin_fixture
 # after=None: byte-for-byte the query regen's pricing path issued before after= existed.
+assert_fixture_dir "$FRM"
 printf '9005\n9004\n9003\n' > "$FRM/run_ids"
 pin_row "after=None (monitor) returns the newest N" "$MONW" 2 None 'IDS 9005,9004'
 pin_argv "after=None (monitor) issues the unchanged argv" \
@@ -2797,6 +2798,7 @@ pin_row "500 rows all above X: the list was cut off before the cutoff" "$MONW" 2
 mapfile -t _pin_ids < <(seq 9499 -1 9000)
 pin_list "${_pin_ids[@]}"
 pin_row "500 rows whose last id is X reach the cutoff" "$MONW" 2 9000 'IDS 9003,9002'
+assert_fixture_dir "$FRM"
 printf -- '--no-run-list-expected\n' > "$FRM/expect_argv"
 
 # Importable seam: the precondition probe (Guard 3) imports regen via
