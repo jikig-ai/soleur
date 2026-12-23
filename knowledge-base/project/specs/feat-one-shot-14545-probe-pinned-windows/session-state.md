@@ -33,3 +33,9 @@
 - constraint: leave the main checkout .mcp.json untouched
 - constraint: run the prepush secret scan (Bash timeout 400000, continue only on 0/43) before every push
 - constraint: issues need the meta/machinery label plus User-Impact, Fix-Size and Mandated-By lines, with bodies written under .soleur/runs/
+
+## Work Phase
+- Status: complete
+- Suites: probe 40/40, regen 254/254, guard-vacuity-floor 32/32, fixture ratchets 63/63 and 71/71, kb-consumers 32/32, trace and capture lints clean
+- Mutation matrix: 24 of 24 mutations red on the named row, both controls green
+- Affected gate: NO VERDICT. The host's low-memory guard stopped it at 262 of 337 suites started, no failure recorded. Not restarted; the full CI run on the ready PR is the gate

@@ -509,7 +509,7 @@ noisy_m() {
 }
 setup; assert_fixture_dir "$FX"; mk_healthy; noisy_m
 expect "row 11a: a flagged suite whose per-run ranges touch -> PASS" 0 out "PASS:"
-if grep -F "per-suite drift 'fx/suite-01'" "$FX/out.log" | grep -F "M 30000-70000 ms" | grep -qF "G 70000-70000 ms"; then
+if grep -qE "^  noise, not failed: window G vs window M .*per-suite drift 'fx/suite-01': .*M 30000-70000 ms, G 70000-70000 ms: overlapping\$" "$FX/out.log"; then
   check pass "row 11a: the overlapping suite is listed as noise with both ranges"
 else check fail "row 11a: noise line missing or without ranges: $(tr '\n' '|' < "$FX/out.log")"; fi
 
