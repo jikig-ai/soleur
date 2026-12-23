@@ -115,29 +115,6 @@ for dep in doppler curl openssl python3; do
 done
 
 # RAM tmpfs workdir (0700, non-symlink) with guaranteed shred cleanup.
-assert_fixture_dir() { case "${1-}" in /*) : ;; *) exit 2 ;; esac; }
-TMPFS_BASE=""
-if [[ -n "${RESTRICT_OPS_TMPFS_DIR:-}" ]]; then
-  if [[ "${RESTRICT_OPS_ALLOW_INSECURE_API_BASE:-}" != "1" ]]; then
-    printf 'ERROR: RESTRICT_OPS_TMPFS_DIR override refused without test seam\n' >&2
-    exit 2
-  fi
-  TMPFS_BASE="$RESTRICT_OPS_TMPFS_DIR"
-elif [[ -d /dev/shm && -w /dev/shm ]]; then
-  TMPFS_BASE="/dev/shm"
-elif [[ -n "${XDG_RUNTIME_DIR:-}" && -d "$XDG_RUNTIME_DIR" && -w "$XDG_RUNTIME_DIR" ]]; then
-  TMPFS_BASE="$XDG_RUNTIME_DIR"
-else
-  printf 'ERROR: no writable RAM tmpfs (/dev/shm or XDG_RUNTIME_DIR) available\n' >&2
-  exit 1
-fi
-
-assert_fixture_dir "$TMPFS_BASE"
-if [[ ! -d "$TMPFS_BASE" || -L "$TMPFS_BASE" || ! -w "$TMPFS_BASE" ]]; then
-  printf 'ERROR: tmpfs base directory is missing, unwritable, or a symlink\n' >&2
-  exit 2
-fi
-
 WORK_DIR=""
 cleanup() {
   if [[ -n "${WORK_DIR:-}" && -d "$WORK_DIR" && ! -L "$WORK_DIR" ]]; then
@@ -161,9 +138,35 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 umask 077
-WORK_DIR="$(mktemp -d "${TMPFS_BASE%/}/restrict-ops-gh-app.XXXXXXXX")"
+if [[ -n "${RESTRICT_OPS_TMPFS_DIR:-}" ]]; then
+  if [[ "${RESTRICT_OPS_ALLOW_INSECURE_API_BASE:-}" != "1" ]]; then
+    printf 'ERROR: RESTRICT_OPS_TMPFS_DIR override refused without test seam\n' >&2
+    exit 2
+  fi
+  case "$RESTRICT_OPS_TMPFS_DIR" in
+    /*) ;;
+    *) printf 'ERROR: tmpfs base directory must be an absolute path\n' >&2; exit 2 ;;
+  esac
+  if [[ ! -d "$RESTRICT_OPS_TMPFS_DIR" || -L "$RESTRICT_OPS_TMPFS_DIR" || ! -w "$RESTRICT_OPS_TMPFS_DIR" ]]; then
+    printf 'ERROR: tmpfs base directory is missing, unwritable, or a symlink\n' >&2
+    exit 2
+  fi
+  WORK_DIR="$(mktemp -d "${RESTRICT_OPS_TMPFS_DIR%/}/restrict-ops-gh-app.XXXXXXXX")"
+elif [[ ! -d /dev/shm || -L /dev/shm || ! -w /dev/shm ]]; then
+  if [[ -n "${XDG_RUNTIME_DIR:-}" && -d "$XDG_RUNTIME_DIR" && ! -L "$XDG_RUNTIME_DIR" && -w "$XDG_RUNTIME_DIR" ]]; then
+    case "$XDG_RUNTIME_DIR" in
+      /*) ;;
+      *) printf 'ERROR: XDG_RUNTIME_DIR must be an absolute path\n' >&2; exit 2 ;;
+    esac
+    WORK_DIR="$(mktemp -d "${XDG_RUNTIME_DIR%/}/restrict-ops-gh-app.XXXXXXXX")"
+  else
+    printf 'ERROR: no writable RAM tmpfs (/dev/shm or XDG_RUNTIME_DIR) available\n' >&2
+    exit 1
+  fi
+else
+  WORK_DIR="$(mktemp -d /dev/shm/restrict-ops-gh-app.XXXXXXXX)"
+fi
 chmod 700 "$WORK_DIR"
-assert_fixture_dir "$WORK_DIR"
 if [[ -L "$WORK_DIR" ]]; then
   printf 'ERROR: workdir is a symlink\n' >&2
   exit 1
@@ -190,7 +193,6 @@ fi
 
 RAW_PEM_FILE="$WORK_DIR/ops-raw.pem"
 PEM_FILE="$WORK_DIR/ops-app.pem"
-assert_fixture_dir "$RAW_PEM_FILE"
 doppler secrets get GITHUB_APP_PRIVATE_KEY --plain -p soleur-github-app -c prd > "$RAW_PEM_FILE"
 
 python3 -I - "$RAW_PEM_FILE" "$PEM_FILE" <<'PY'
@@ -244,9 +246,9 @@ PY
 # Sets GH_HTTP_CODE in caller scope.
 GH_HTTP_CODE=""
 gh_api() {
-  local method="$1" url="$2" out_body="$3" out_headers="$4"
-  assert_fixture_dir "$out_body"
-  assert_fixture_dir "$out_headers"
+  local method="$1" url="$2" body_name="$3" hdr_name="$4"
+  local out_body="$WORK_DIR/$body_name"
+  local out_headers="$WORK_DIR/$hdr_name"
   local attempt=0 code=""
   while true; do
     _GH_JWT="$(mint_ops_jwt)"
@@ -280,7 +282,7 @@ gh_api() {
 
 OPS_CLIENT_ID=""
 verify_ops_app_identity() {
-  gh_api "GET" "${GITHUB_API_BASE}/app" "$WORK_DIR/app.json" "$WORK_DIR/app.hdr"
+  gh_api "GET" "${GITHUB_API_BASE}/app" "app.json" "app.hdr"
   if [[ "$GH_HTTP_CODE" != "200" ]]; then
     printf 'ERROR: GET /app returned HTTP %s\n' "$GH_HTTP_CODE" >&2
     exit 1
@@ -320,12 +322,9 @@ OWNING_ORG_INSTALLED="false"
 EXTERNAL_INSTALLATIONS_PRESENT="false"
 
 list_ops_installations() {
-  assert_fixture_dir "$OWNING_IDS_FILE"
-  assert_fixture_dir "$EXTERNAL_IDS_FILE"
   : > "$OWNING_IDS_FILE"
   : > "$EXTERNAL_IDS_FILE"
   local seen_file="$WORK_DIR/seen_urls.txt"
-  assert_fixture_dir "$seen_file"
   : > "$seen_file"
   local next_url="${GITHUB_API_BASE}/app/installations?per_page=100"
   local page=0
@@ -342,7 +341,7 @@ list_ops_installations() {
     fi
     printf '%s\n' "$next_url" >> "$seen_file"
 
-    gh_api "GET" "$next_url" "$WORK_DIR/installs_page.json" "$WORK_DIR/installs_page.hdr"
+    gh_api "GET" "$next_url" "installs_page.json" "installs_page.hdr"
     if [[ "$GH_HTTP_CODE" != "200" ]]; then
       printf 'ERROR: GET /app/installations returned HTTP %s\n' "$GH_HTTP_CODE" >&2
       exit 1
@@ -532,7 +531,7 @@ collect_posture() {
   list_ops_installations
 
   # 3. Verify jikig-ai/soleur repo installation belongs to owning org 145963795 and is not suspended.
-  gh_api "GET" "${GITHUB_API_BASE}/repos/jikig-ai/soleur/installation" "$WORK_DIR/repo_inst.json" "$WORK_DIR/repo_inst.hdr"
+  gh_api "GET" "${GITHUB_API_BASE}/repos/jikig-ai/soleur/installation" "repo_inst.json" "repo_inst.hdr"
   if [[ "$GH_HTTP_CODE" == "200" ]]; then
     SOLEUR_REPO_INSTALLED="$(python3 -I - "$WORK_DIR/repo_inst.json" "$OPS_ALLOWED_ACCOUNT_ID" <<'PY'
 import json, sys
@@ -559,7 +558,6 @@ PY
 
   # 4. Unauthenticated live Supabase /auth/v1/authorize?provider=github 302 Location probe.
   local auth_hdr="$WORK_DIR/auth.hdr"
-  assert_fixture_dir "$auth_hdr"
   : > "$auth_hdr"
   local auth_code=""
   auth_code="$(unauth_curl \
@@ -684,7 +682,6 @@ case "$STAGE" in
     # --apply: double-guard before EVERY DELETE that target is neither in owning_ids nor 145963795.
     # Deduplicate installation IDs across pagination boundaries before deleting.
     DEDUP_EXT_FILE="$WORK_DIR/external_ids_dedup.txt"
-    assert_fixture_dir "$DEDUP_EXT_FILE"
     awk '!seen[$1]++' "$EXTERNAL_IDS_FILE" > "$DEDUP_EXT_FILE"
     while read -r ext_iid ext_aid; do
       [[ -n "${ext_iid:-}" ]] || continue
@@ -696,7 +693,7 @@ case "$STAGE" in
         printf 'ERROR: safety guard refused to delete owning-org installation\n' >&2
         exit 1
       fi
-      gh_api "DELETE" "${GITHUB_API_BASE}/app/installations/${ext_iid}" "$WORK_DIR/del.json" "$WORK_DIR/del.hdr"
+      gh_api "DELETE" "${GITHUB_API_BASE}/app/installations/${ext_iid}" "del.json" "del.hdr"
       if [[ "$GH_HTTP_CODE" != "204" ]]; then
         printf 'ERROR: DELETE external installation returned unexpected HTTP %s\n' "$GH_HTTP_CODE" >&2
         exit 1

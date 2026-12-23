@@ -365,12 +365,8 @@ json.dump(doppler, open(doppler_path, "w", encoding="utf-8"))
 PY
 }
 
-assert_fixture_dir() { case "${1-}" in /*) : ;; *) exit 2 ;; esac; }
-
 run_sut() {
-  local out_file="$1" err_file="$2"; shift 2
-  assert_fixture_dir "$out_file"
-  assert_fixture_dir "$err_file"
+  local out_file="$TMP/$1" err_file="$TMP/$2"; shift 2
   PATH="$MOCK_BIN:$PATH" \
     MOCK_PEM_FILE="$TMP/synth.pem" \
     MOCK_DOPPLER_STATE="$DOPPLER_STATE" \
@@ -391,7 +387,7 @@ check "T12.2: bash -x exits 78 before reading credentials" test "$T_RC" -eq 78
 
 # T12.3: --apply rejected on non-prune stages with exit 2; trailing --stage exits 2
 T_RC=0
-run_sut "$TMP/badapply.out" "$TMP/badapply.err" --stage audit --apply || T_RC=$?
+run_sut "badapply.out" "badapply.err" --stage audit --apply || T_RC=$?
 check "T12.3a: --apply on audit exits 2" bash -c "[[ '$T_RC' -eq 2 ]] && grep -qF -- '--apply is valid only with --stage prune-external' '$TMP/badapply.err'"
 
 T_RC=0
@@ -414,7 +410,7 @@ check "T12.4b: RESTRICT_OPS_TMPFS_DIR without test seam exits 2" bash -c "[[ '$T
 # T12.5: audit on coupled + public + paginated external installs prints exact 6 neutral tokens with zero leaks
 write_state "coupled_public_with_ext"
 T_RC=0
-run_sut "$TMP/audit1.out" "$TMP/audit1.err" --stage audit || T_RC=$?
+run_sut "audit1.out" "audit1.err" --stage audit || T_RC=$?
 check "T12.5: audit exits 0 and emits 6 neutral tokens without external IDs/logins" bash -c "
   [[ '$T_RC' -eq 0 ]] \
     && grep -qx 'visibility=public' '$TMP/audit1.out' \
@@ -430,7 +426,7 @@ check "T12.5: audit exits 0 and emits 6 neutral tokens without external IDs/logi
 # T12.6: prune-external dry-run issues zero DELETEs
 write_state "decoupled_public_with_ext"
 T_RC=0
-run_sut "$TMP/dry.out" "$TMP/dry.err" --stage prune-external || T_RC=$?
+run_sut "dry.out" "dry.err" --stage prune-external || T_RC=$?
 check "T12.6: prune-external dry-run exits 0 and deletes nothing" python3 -I - "$STATE_FILE" "$T_RC" "$TMP/dry.out" <<'PY'
 import json, sys
 state = json.load(open(sys.argv[1]))
@@ -444,7 +440,7 @@ PY
 # T12.7: prune-external --apply paginates Link rel=next, deletes ONLY page-2 external install, never 145963795
 write_state "decoupled_public_with_ext"
 T_RC=0
-run_sut "$TMP/apply.out" "$TMP/apply.err" --stage prune-external --apply || T_RC=$?
+run_sut "apply.out" "apply.err" --stage prune-external --apply || T_RC=$?
 check "T12.7: prune-external --apply deletes only page-2 external install, never owning org 145963795" python3 -I - "$STATE_FILE" "$T_RC" "$TMP/apply.out" "$TMP/apply.err" <<'PY'
 import json, sys
 state = json.load(open(sys.argv[1]))
@@ -459,7 +455,7 @@ PY
 # T12.8: prune-external fails closed when owning org is missing
 write_state "missing_owning_org"
 T_RC=0
-run_sut "$TMP/noown.out" "$TMP/noown.err" --stage prune-external --apply || T_RC=$?
+run_sut "noown.out" "noown.err" --stage prune-external --apply || T_RC=$?
 check "T12.8: prune-external --apply fails closed if owning org missing (zero DELETEs)" python3 -I - "$STATE_FILE" "$T_RC" <<'PY'
 import json, sys
 state = json.load(open(sys.argv[1]))
@@ -470,86 +466,86 @@ PY
 # T12.9: off-origin/malformed Link header, bool account.id, non-204 DELETE fail closed with explicit stderr
 write_state "bad_link_origin"
 T_RC=0
-run_sut "$TMP/badlink.out" "$TMP/badlink.err" --stage audit || T_RC=$?
+run_sut "badlink.out" "badlink.err" --stage audit || T_RC=$?
 check "T12.9a: off-origin Link header fails closed" bash -c "[[ '$T_RC' -ne 0 ]] && grep -qF 'Link next URL origin mismatch' '$TMP/badlink.err'"
 
 write_state "malformed_link"
 T_RC=0
-run_sut "$TMP/malformlink.out" "$TMP/malformlink.err" --stage audit || T_RC=$?
+run_sut "malformlink.out" "malformlink.err" --stage audit || T_RC=$?
 check "T12.9b: malformed Link segment fails closed" bash -c "[[ '$T_RC' -ne 0 ]] && grep -qF 'malformed Link header segment' '$TMP/malformlink.err'"
 
 write_state "bool_account_id"
 T_RC=0
-run_sut "$TMP/boolid.out" "$TMP/boolid.err" --stage audit || T_RC=$?
+run_sut "boolid.out" "boolid.err" --stage audit || T_RC=$?
 check "T12.9c: boolean account.id fails closed" bash -c "[[ '$T_RC' -ne 0 ]] && grep -qF 'malformed installation account.id' '$TMP/boolid.err'"
 
 write_state "delete_500"
 T_RC=0
-run_sut "$TMP/del500.out" "$TMP/del500.err" --stage prune-external --apply || T_RC=$?
+run_sut "del500.out" "del500.err" --stage prune-external --apply || T_RC=$?
 check "T12.9d: non-204 DELETE fails closed" bash -c "[[ '$T_RC' -ne 0 ]] && grep -qF 'unexpected HTTP 500' '$TMP/del500.err'"
 
 # T12.10: pre-private-check rejects external installs, wrong auth host, %0A newline bypass, coupled ops_client, Doppler mismatches, missing soleur repo install; passes compliant fixture
 write_state "decoupled_public_with_ext"
 T_RC=0
-run_sut "$TMP/ppc1.out" "$TMP/ppc1.err" --stage pre-private-check || T_RC=$?
+run_sut "ppc1.out" "ppc1.err" --stage pre-private-check || T_RC=$?
 check "T12.10a: pre-private-check fails when external installs remain" bash -c "[[ '$T_RC' -ne 0 ]] && grep -qx 'external_installations_present=true' '$TMP/ppc1.out' && grep -qF 'pre-private-check failed' '$TMP/ppc1.err'"
 
 write_state "bad_auth_host"
 T_RC=0
-run_sut "$TMP/ppc2.out" "$TMP/ppc2.err" --stage pre-private-check || T_RC=$?
+run_sut "ppc2.out" "ppc2.err" --stage pre-private-check || T_RC=$?
 check "T12.10b: pre-private-check fails on wrong Supabase Location host" bash -c "[[ '$T_RC' -ne 0 ]] && grep -qx 'oauth_decoupled_from_ops=false' '$TMP/ppc2.out' && grep -qF 'pre-private-check failed' '$TMP/ppc2.err'"
 
 write_state "auth_newline_bypass"
 T_RC=0
-run_sut "$TMP/ppc2b.out" "$TMP/ppc2b.err" --stage pre-private-check || T_RC=$?
+run_sut "ppc2b.out" "ppc2b.err" --stage pre-private-check || T_RC=$?
 check "T12.10c: pre-private-check rejects percent-encoded newline %0A in client_id" bash -c "[[ '$T_RC' -ne 0 ]] && grep -qx 'oauth_decoupled_from_ops=false' '$TMP/ppc2b.out' && grep -qF 'pre-private-check failed' '$TMP/ppc2b.err'"
 
 write_state "coupled_zero_ext"
 T_RC=0
-run_sut "$TMP/ppc2c.out" "$TMP/ppc2c.err" --stage pre-private-check || T_RC=$?
+run_sut "ppc2c.out" "ppc2c.err" --stage pre-private-check || T_RC=$?
 check "T12.10d: pre-private-check rejects coupled ops client_id even with 0 external installs" bash -c "[[ '$T_RC' -ne 0 ]] && grep -qx 'external_installations_present=false' '$TMP/ppc2c.out' && grep -qx 'oauth_decoupled_from_ops=false' '$TMP/ppc2c.out'"
 
 write_state "doppler_gh_client_mismatch"
 T_RC=0
-run_sut "$TMP/ppc3a.out" "$TMP/ppc3a.err" --stage pre-private-check || T_RC=$?
+run_sut "ppc3a.out" "ppc3a.err" --stage pre-private-check || T_RC=$?
 check "T12.10e: pre-private-check fails on Doppler GITHUB_CLIENT_ID mismatch" bash -c "[[ '$T_RC' -ne 0 ]] && grep -qx 'doppler_oauth_decoupled_from_ops=false' '$TMP/ppc3a.out' && grep -qF 'pre-private-check failed' '$TMP/ppc3a.err'"
 
 write_state "doppler_mismatch"
 T_RC=0
-run_sut "$TMP/ppc3b.out" "$TMP/ppc3b.err" --stage pre-private-check || T_RC=$?
+run_sut "ppc3b.out" "ppc3b.err" --stage pre-private-check || T_RC=$?
 check "T12.10f: pre-private-check fails on Doppler OAUTH_PROBE_GITHUB_CLIENT_ID mismatch" bash -c "[[ '$T_RC' -ne 0 ]] && grep -qx 'doppler_oauth_decoupled_from_ops=false' '$TMP/ppc3b.out' && grep -qF 'pre-private-check failed' '$TMP/ppc3b.err'"
 
 write_state "missing_soleur_repo_install"
 T_RC=0
-run_sut "$TMP/ppc3c.out" "$TMP/ppc3c.err" --stage pre-private-check || T_RC=$?
+run_sut "ppc3c.out" "ppc3c.err" --stage pre-private-check || T_RC=$?
 check "T12.10g: pre-private-check fails when soleur_repo_installed=false" bash -c "[[ '$T_RC' -ne 0 ]] && grep -qx 'soleur_repo_installed=false' '$TMP/ppc3c.out' && grep -qF 'pre-private-check failed' '$TMP/ppc3c.err'"
 
 write_state "pre_private_ready"
 T_RC=0
-run_sut "$TMP/ppc4.out" "$TMP/ppc4.err" --stage pre-private-check || T_RC=$?
+run_sut "ppc4.out" "ppc4.err" --stage pre-private-check || T_RC=$?
 check "T12.10h: pre-private-check must-PASS control exits 0 on compliant fixture" test "$T_RC" -eq 0
 
 # T12.11: verify-private rejects 200 and 403, passes on 404 + compliant + transient 401 retry
 write_state "pre_private_ready"
 T_RC=0
-run_sut "$TMP/vp1.out" "$TMP/vp1.err" --stage verify-private || T_RC=$?
+run_sut "vp1.out" "vp1.err" --stage verify-private || T_RC=$?
 check "T12.11a: verify-private fails when GET /apps/soleur-ai returns 200" bash -c "[[ '$T_RC' -ne 0 ]] && grep -qx 'visibility=public' '$TMP/vp1.out' && grep -qF 'verify-private failed' '$TMP/vp1.err'"
 
 write_state "visibility_403"
 T_RC=0
-run_sut "$TMP/vp2.out" "$TMP/vp2.err" --stage verify-private || T_RC=$?
+run_sut "vp2.out" "vp2.err" --stage verify-private || T_RC=$?
 check "T12.11b: verify-private fails when GET /apps/soleur-ai returns 403" bash -c "[[ '$T_RC' -ne 0 ]] && grep -qF 'unexpected HTTP 403' '$TMP/vp2.err'"
 
 write_state "private_ready"
 T_RC=0
-run_sut "$TMP/vp3.out" "$TMP/vp3.err" --stage verify-private || T_RC=$?
+run_sut "vp3.out" "vp3.err" --stage verify-private || T_RC=$?
 check "T12.11c: verify-private must-PASS control exits 0 on 404 + compliant posture" bash -c "
   [[ '$T_RC' -eq 0 ]] && grep -qx 'visibility=private' '$TMP/vp3.out' && [[ -z \"\$(ls -A '$MOCK_TMPFS')\" ]]
 "
 
 write_state "retry_401"
 T_RC=0
-run_sut "$TMP/vp4.out" "$TMP/vp4.err" --stage verify-private || T_RC=$?
+run_sut "vp4.out" "vp4.err" --stage verify-private || T_RC=$?
 check "T12.11d: transient 401 on authenticated GET retries and succeeds" test "$T_RC" -eq 0
 
 # Assertion-count floor (ADR-193: direct printf + exit 1, never through check()).
