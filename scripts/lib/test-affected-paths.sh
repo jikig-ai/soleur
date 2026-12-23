@@ -1704,6 +1704,7 @@ AFFECTED_PLUGINS_SOLEUR_PATHS=(
   ".github/workflows/workspaces-luks-recut.yml"  # plugins/soleur/test/terraform-target-parity.test.ts + web-host-escrow-preflight-census.test.ts (#13782)
   "apps/web-platform/infra/webhook-tls.tf"  # plugins/soleur/test/terraform-target-parity.test.ts BRIDGE_REACHED (#13782)
   "apps/web-platform/infra/factory-runner-heartbeat.tf"  # heartbeat-reprovision-parity / terraform-target-parity discover it over infra/*.tf (#14504)
+  ".github/workflows/web1-mgmt-failover.yml"  # plugins/soleur/test/terraform-target-parity.test.ts MAIN_ROOT_TF_WORKFLOWS (Ref #14081)
   ".github/workflows/apply-deploy-pipeline-fix.yml"  # plugins/soleur/test/ship-deploy-pipeline-fix-gate.test.ts:24
   ".github/actions/notify-ops-email/action.yml"  # plugins/soleur/scripts/admin-merge-ready.test.sh:345
   ".devin/config.json"  # plugins/soleur/skills/constraint-scaffold/test/bite-proof.test.sh:286

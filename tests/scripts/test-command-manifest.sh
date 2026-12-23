@@ -14,7 +14,7 @@ assert_fixture_dir() {
     "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
     */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
     /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
-    /|//|/.) printf 'FATAL: fixture dir %s resolves to the filesystem root; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
     /*) : ;;
     *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
   esac
@@ -22,18 +22,19 @@ assert_fixture_dir() {
 
 PASS=0
 FAIL=0
-pass() { PASS=$((PASS + 1)); echo "  PASS: $1"; }
-fail() { FAIL=$((FAIL + 1)); echo "  FAIL: $1"; }
+CASES=0
+pass() { PASS=$((PASS + 1)); CASES=$((CASES + 1)); echo "  PASS: $1"; }
+fail() { FAIL=$((FAIL + 1)); CASES=$((CASES + 1)); echo "  FAIL: $1"; }
 
 # Instrument self-test (ADR-193)
-_st_p=$PASS; _st_f=$FAIL
+_st_p=$PASS; _st_f=$FAIL; _st_c=$CASES
 pass "self-test pass" >/dev/null
 fail "self-test fail" >/dev/null
-if [[ $((PASS - _st_p)) -ne 1 || $((FAIL - _st_f)) -ne 1 ]]; then
+if [[ $((PASS - _st_p)) -ne 1 || $((FAIL - _st_f)) -ne 1 || $((CASES - _st_c)) -ne 2 ]]; then
   printf 'test-command-manifest: FAIL (instrument self-test failed)\n' >&2
   exit 1
 fi
-PASS=$_st_p; FAIL=$_st_f
+PASS=$_st_p; FAIL=$_st_f; CASES=$_st_c
 
 TMPD="$(mktemp -d)"
 assert_fixture_dir "$TMPD"
@@ -41,7 +42,11 @@ _cm_floor() {
   local rc="${_cm_rc:-0}"
   assert_fixture_dir "$TMPD"
   rm -rf -- "$TMPD"
-  MIN_CASES=57
+  MIN_CASES=77
+  if [[ "$rc" -eq 0 && $((PASS + FAIL)) -ne "$CASES" ]]; then
+    printf 'test-command-manifest: FAIL (counter conservation violated: PASS=%d FAIL=%d CASES=%d)\n' "$PASS" "$FAIL" "$CASES" >&2
+    exit 1
+  fi
   if [[ "$rc" -eq 0 && $((PASS + FAIL)) -lt "$MIN_CASES" ]]; then
     printf 'test-command-manifest: FAIL (only %d assertions ran; floor %d)\n' "$((PASS + FAIL))" "$MIN_CASES" >&2
     exit 1
@@ -71,7 +76,7 @@ fi
 
 # Independent ECMAScript RFC 8785 canonicalizer using native JSON.stringify and UTF-16 code-unit sort.
 cat > "$TMPD/jcs_oracle.mjs" <<'EOF'
-import { readFileSync } from "fs";
+import { readFileSync } from "node:fs";
 const raw = readFileSync(process.argv[2], "utf8");
 const parsed = JSON.parse(raw);
 function jcs(v) {
@@ -122,7 +127,7 @@ echo "=== 3. soleur.command_manifest.v1 schema, digest, and semantic allowlist =
 
 PLAN_SHA="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 PLAN_SHA_ALT="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-COMMIT_SHA="4e09dd722d3d7679e902dd8a3faa91a9ceb3b159"
+COMMIT_SHA="1111111111111111111111111111111111111111"
 WF_SHA="cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 BUNDLE_SHA="dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
 IMG_DIGEST="sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
@@ -151,7 +156,7 @@ cat > "$TMPD/manifest_deploy.json" <<EOF
   },
   "identity": {
     "identity_phase": "existing",
-    "old_server_id": "123931471",
+    "old_server_id": "100000001",
     "new_server_id": null,
     "computed_server_ref": null,
     "config_sha": "$COMMIT_SHA",
@@ -167,7 +172,7 @@ cat > "$TMPD/manifest_deploy.json" <<EOF
     "collected_at": "2026-12-23T14:00:00Z",
     "valid_until": "2026-12-23T16:00:00Z"
   },
-  "parent_run_id": "51338686602",
+  "parent_run_id": "50000000001",
   "prior_run_id": null,
   "prior_attestation_sha256": null
 }
@@ -331,6 +336,93 @@ jq '.command.inputs.nested = {"argv": ["ssh", "root@10.0.1.10"]}' "$TMPD/manifes
 assert_cm_reject "CM-3q: nested forbidden argv key rejected recursively" "forbidden_input_key" \
   validate-manifest "$TMPD/m_nested_argv.json"
 
+# Trailing newline smuggling in regex-validated fields (\A...\Z + fullmatch)
+jq '.command.commit_sha = "1111111111111111111111111111111111111111\n"' "$TMPD/manifest_deploy.json" > "$TMPD/m_trail_nl.json"
+assert_cm_reject "CM-3r: trailing newline in commit_sha rejected" "invalid_commit_sha" \
+  validate-manifest "$TMPD/m_trail_nl.json"
+
+# Invalid calendar date caught cleanly as ManifestError (not unhandled ValueError)
+jq '.evidence_bundle.collected_at = "2026-02-30T00:00:00Z"' "$TMPD/manifest_deploy.json" > "$TMPD/m_bad_date.json"
+assert_cm_reject "CM-3s: invalid calendar date 2026-02-30 rejected cleanly" "invalid_timestamp" \
+  validate-manifest "$TMPD/m_bad_date.json"
+
+# Forbidden direct-argv string value in allowed input field
+jq '.command.inputs.route = "ssh root@10.0.1.10"' "$TMPD/manifest_deploy.json" > "$TMPD/m_direct_val.json"
+assert_cm_reject "CM-3t: direct guest argv token in input value rejected" "forbidden_direct_argv" \
+  validate-manifest "$TMPD/m_direct_val.json"
+
+# graded == applied != saved_plan_sha256 rejected
+assert_cm_reject "CM-3u: graded==applied != manifest saved_plan_sha256 rejected" "plan_hash_mismatch" \
+  grade "$TMPD/manifest_deploy.json" --expected-sha256 "$d1" --phase MGMT_DEPLOY \
+  --graded-plan-sha256 "$PLAN_SHA_ALT" --applied-plan-sha256 "$PLAN_SHA_ALT" --now "$NOW_FRESH"
+
+# Single plan-hash flag without its pair rejected
+assert_cm_reject "CM-3v: single --graded-plan-sha256 without --applied-plan-sha256 rejected" "plan_hash_mismatch" \
+  grade "$TMPD/manifest_deploy.json" --expected-sha256 "$d1" --phase MGMT_DEPLOY \
+  --graded-plan-sha256 "$PLAN_SHA" --now "$NOW_FRESH"
+
+# Requested --phase mismatch
+assert_cm_reject "CM-3w: --phase mismatch rejected" "phase_mismatch" \
+  grade "$TMPD/manifest_deploy.json" --expected-sha256 "$d1" --phase MGMT_SSH --now "$NOW_FRESH"
+
+# Evidence TTL bounds (>24h, valid_until <= collected_at, collected_at > now + 5m)
+jq '.evidence_bundle.valid_until = "2026-12-25T14:00:01Z"' "$TMPD/manifest_deploy.json" > "$TMPD/m_ttl_over.json"
+assert_cm_reject "CM-3x: evidence_bundle TTL > 24h rejected" "invalid_validity_bound" \
+  validate-manifest "$TMPD/m_ttl_over.json"
+
+jq '.evidence_bundle.valid_until = "2026-12-23T14:00:00Z"' "$TMPD/manifest_deploy.json" > "$TMPD/m_ttl_eq.json"
+assert_cm_reject "CM-3y: evidence_bundle valid_until <= collected_at rejected" "invalid_validity_bound" \
+  validate-manifest "$TMPD/m_ttl_eq.json"
+
+assert_cm_reject "CM-3z: future collected_at beyond 5m skew rejected" "evidence_bundle_future" \
+  grade "$TMPD/manifest_deploy.json" --expected-sha256 "$d1" --phase MGMT_DEPLOY --now "2026-12-23T13:50:00Z"
+
+# identity_phase cross-field checks (existing & post_create)
+jq '.identity.old_server_id = null' "$TMPD/manifest_deploy.json" > "$TMPD/m_exist_no_old.json"
+assert_cm_reject "CM-4a: existing phase with null old_server_id rejected" "existing_requires_old_server_id" \
+  validate-manifest "$TMPD/m_exist_no_old.json"
+
+jq '.identity.new_server_id = "200000002"' "$TMPD/manifest_deploy.json" > "$TMPD/m_exist_new.json"
+assert_cm_reject "CM-4b: existing phase with non-null new_server_id rejected" "existing_requires_null_new_server_id" \
+  validate-manifest "$TMPD/m_exist_new.json"
+
+jq '.identity.identity_phase = "post_create" | .identity.new_server_id = "100000001"' "$TMPD/manifest_r_pre.json" > "$TMPD/m_post_same.json"
+assert_cm_reject "CM-4c: post_create with new_server_id == old_server_id rejected" "post_create_requires_distinct_server_id" \
+  validate-manifest "$TMPD/m_post_same.json"
+
+# MGMT_FALLBACK private/loopback target_ipv4 rejected + --eligibility-file cryptographic binding
+jq '.command.inputs.target_ipv4 = "10.0.1.11"' "$TMPD/manifest_fallback.json" > "$TMPD/m_fb_priv.json"
+d_fbp=$(python3 -I "$CM_PY" digest "$TMPD/m_fb_priv.json")
+assert_cm_reject "CM-4d: MGMT_FALLBACK private RFC1918 target_ipv4 10.0.1.11 rejected" "semantic_allowlist" \
+  grade "$TMPD/m_fb_priv.json" --expected-sha256 "$d_fbp" --phase MGMT_FALLBACK --now "$NOW_FRESH"
+
+printf '{"holder_health_verdict":"PASS","lease_generation":"gen-1"}\n' > "$TMPD/elig_sample.json"
+elig_sha=$(python3 -I "$CM_PY" canonicalize "$TMPD/elig_sample.json" | sha256sum | awk '{print $1}')
+jq --arg esha "$elig_sha" '.evidence_bundle.bundle_sha256 = $esha' "$TMPD/manifest_fallback.json" > "$TMPD/m_fb_bound.json"
+d_fbb=$(python3 -I "$CM_PY" digest "$TMPD/m_fb_bound.json")
+rc=0
+out=$(python3 -I "$CM_PY" grade "$TMPD/m_fb_bound.json" --expected-sha256 "$d_fbb" --phase MGMT_FALLBACK \
+  --eligibility-file "$TMPD/elig_sample.json" --now "$NOW_FRESH" 2>&1) || rc=$?
+if [[ "$rc" -eq 0 ]]; then pass "CM-4e: --eligibility-file matches evidence_bundle.bundle_sha256"; else fail "CM-4e: rc=$rc out='$out'"; fi
+
+printf '{"holder_health_verdict":"PASS","lease_generation":"gen-tampered"}\n' > "$TMPD/elig_tampered.json"
+assert_cm_reject "CM-4f: tampered --eligibility-file rejected against bundle_sha256" "eligibility_hash_mismatch" \
+  grade "$TMPD/m_fb_bound.json" --expected-sha256 "$d_fbb" --phase MGMT_FALLBACK \
+  --eligibility-file "$TMPD/elig_tampered.json" --now "$NOW_FRESH"
+
+# readback_verify kind allowed cleanly for MGMT_* with empty targets and saved_plan_sha256=null
+jq '.command.kind = "readback_verify" | .command.targets = [] | .command.saved_plan_sha256 = null | .command.inputs = {"route":"deploy"}' \
+  "$TMPD/manifest_deploy.json" > "$TMPD/m_rb_ok.json"
+d_rbo=$(python3 -I "$CM_PY" digest "$TMPD/m_rb_ok.json")
+rc=0
+out=$(python3 -I "$CM_PY" grade "$TMPD/m_rb_ok.json" --expected-sha256 "$d_rbo" --phase MGMT_DEPLOY --now "$NOW_FRESH" 2>&1) || rc=$?
+if [[ "$rc" -eq 0 ]]; then pass "CM-4g: readback_verify kind passes for MGMT_DEPLOY with empty targets and null saved_plan_sha256"; else fail "CM-4g: rc=$rc out='$out'"; fi
+
+jq '.command.inputs = {"route":"ssh"}' "$TMPD/m_rb_ok.json" > "$TMPD/m_rb_wrong_route.json"
+d_rbw=$(python3 -I "$CM_PY" digest "$TMPD/m_rb_wrong_route.json")
+assert_cm_reject "CM-4h: readback_verify with mismatched route rejected" "semantic_allowlist" \
+  grade "$TMPD/m_rb_wrong_route.json" --expected-sha256 "$d_rbw" --phase MGMT_DEPLOY --now "$NOW_FRESH"
+
 echo "=== 4. soleur.identity_attestation.v1 read-only schema ==="
 
 cat > "$TMPD/attestation.json" <<EOF
@@ -338,9 +430,9 @@ cat > "$TMPD/attestation.json" <<EOF
   "schema_version": "soleur.identity_attestation.v1",
   "read_only": true,
   "authorizes_mutation": false,
-  "new_server_id": "199999999",
-  "new_hetzner_image_id": "161547269",
-  "old_hetzner_image_id": "161547269",
+  "new_server_id": "200000001",
+  "new_hetzner_image_id": "300000001",
+  "old_hetzner_image_id": "300000001",
   "config_merge_sha": "$COMMIT_SHA",
   "source_template_sha256": "$WF_SHA",
   "rendered_template_sha256": "$BUNDLE_SHA",
@@ -348,15 +440,15 @@ cat > "$TMPD/attestation.json" <<EOF
   "terraform_version": "1.10.5",
   "provider_pins": {"hcloud": "1.63.0"},
   "primary_render": {
-    "volume_id": "106443278",
+    "volume_id": "400000001",
     "luks_profile": "primary",
     "mapper_path": "/dev/mapper/workspaces",
     "no_format": true
   },
-  "volume_id": "106443278",
+  "volume_id": "400000001",
   "attachment_state": "attached",
   "retained_root_disk": {
-    "id": "disk-old-123931471",
+    "id": "disk-old-100000001",
     "state": "retained",
     "size_gb": 80,
     "image": "ubuntu-24.04",
@@ -367,13 +459,13 @@ cat > "$TMPD/attestation.json" <<EOF
   "primary_ip": {
     "id": "900001",
     "address": "198.51.100.10",
-    "attachment": "199999999"
+    "attachment": "200000001"
   },
   "apply_epoch": 1766500000,
   "host_name": "soleur-web-1",
   "boot_id": "11111111-2222-4333-8444-555555555555",
   "parent_manifest_sha256": "$d1",
-  "run_id": "51338686603"
+  "run_id": "50000000002"
 }
 EOF
 
@@ -389,8 +481,46 @@ assert_cm_reject "ATT-1c: identity attestation rejected as mutation manifest" "i
 jq '.primary_render.no_format = false' "$TMPD/attestation.json" > "$TMPD/att_fmt.json"
 assert_cm_reject "ATT-1d: primary_render.no_format=false rejected" "no_format_required" validate-attestation "$TMPD/att_fmt.json"
 
+jq '.primary_render.volume_id = "400000099"' "$TMPD/attestation.json" > "$TMPD/att_vol_mm.json"
+assert_cm_reject "ATT-1e: primary_render.volume_id != volume_id rejected" "volume_id_mismatch" validate-attestation "$TMPD/att_vol_mm.json"
+
+echo "=== 5. Script-copy mutation controls (cmp-verified) ==="
+# M1: break UTF-16 key sort back to Python code-point sort — must diverge on astral vs BMP vector
+sed 's/key=lambda kv: kv\[0\]\.encode("utf-16-be")/key=lambda kv: kv[0]/' "$CM_PY" > "$TMPD/mut_sort.py"
+if cmp -s "$CM_PY" "$TMPD/mut_sort.py"; then
+  fail "CM-MUT1: sort mutant did not alter command-manifest.py"
+else
+  mut_div=0
+  for ((i = 0; i < valid_count; i++)); do
+    python3 -I "$TMPD/mut_sort.py" canonicalize "$TMPD/in_${i}.json" > "$TMPD/mpy_${i}.bin" 2>/dev/null || true
+    if ! cmp -s "$TMPD/mpy_${i}.bin" "$TMPD/exp_${i}.bin"; then
+      mut_div=1
+      break
+    fi
+  done
+  if [[ "$mut_div" -eq 1 ]]; then
+    pass "CM-MUT1: cmp-verified mutant breaking UTF-16 sort caught by JCS vectors"
+  else
+    fail "CM-MUT1: sort mutant was not caught by JCS vectors"
+  fi
+fi
+
+# M2: weaken semantic allowlist to accept git-data 10.0.1.20 — canonical 10.0.1.11 manifest must now fail
+sed 's|CANONICAL_WEB2_DEPLOY_SERVICE = "https://10.0.1.11:9443"|CANONICAL_WEB2_DEPLOY_SERVICE = "https://10.0.1.20:9443"|' "$CM_PY" > "$TMPD/mut_ip.py"
+if cmp -s "$CM_PY" "$TMPD/mut_ip.py"; then
+  fail "CM-MUT2: IP mutant did not alter command-manifest.py"
+else
+  mut_rc=0
+  mut_out=$(python3 -I "$TMPD/mut_ip.py" grade "$TMPD/manifest_deploy.json" --expected-sha256 "$d1" --phase MGMT_DEPLOY --now "$NOW_FRESH" 2>&1) || mut_rc=$?
+  if [[ "$mut_rc" -ne 0 && "$mut_out" == *"semantic_allowlist"* ]]; then
+    pass "CM-MUT2: cmp-verified mutant flipping CANONICAL_WEB2_DEPLOY_SERVICE to 10.0.1.20 caught"
+  else
+    fail "CM-MUT2: IP mutant was not caught (rc=$mut_rc out='$mut_out')"
+  fi
+fi
+
 echo ""
-echo "=== Results: PASS=$PASS FAIL=$FAIL ==="
+echo "=== Results: PASS=$PASS FAIL=$FAIL CASES=$CASES ==="
 if (( FAIL > 0 )); then
   exit 1
 fi

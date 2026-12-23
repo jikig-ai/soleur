@@ -140,6 +140,11 @@ on:
       # line naming either file as a caller.
       - ".github/workflows/apply-deploy-pipeline-fix.yml"
       - ".github/workflows/bastion-host-*.yml"
+      # (Ref #14081) Manual-only management failover workflow + its gate and workflow suites.
+      - ".github/workflows/web1-mgmt-failover.yml"
+      - "tests/scripts/lib/web1-mgmt-failover-gate.sh"
+      - "tests/scripts/test-web1-mgmt-failover-gate.sh"
+      - "tests/scripts/test-web1-mgmt-failover-workflow.sh"
       # (#11631) deadman-heartbeat-feeder.test.sh drives the feeder (scripts/deadman-heartbeat-feeder.sh) against a
       # fake tree and replays the shipping workflow's run block; neither file is under apps/*/infra/**, so a PR editing
       # only one of them would skip the suite whose job is to turn that edit red - the same defect class as the #6178

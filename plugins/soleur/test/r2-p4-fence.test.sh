@@ -1241,7 +1241,7 @@ CZ_CLASSES=(
   '.github/workflows/bastion-host-create.yml|excluded|workflow_call-only from apply-web-platform-infra.yml'
   '.github/workflows/bastion-host-replace.yml|excluded|workflow_call-only from apply-web-platform-infra.yml'
   '.github/workflows/workspaces-luks-recut.yml|excluded|exits before its init'
-  '.github/workflows/web1-mgmt-failover.yml|excluded|manual workflow_dispatch-only under environment web-platform-infra-apply and manifest gate (Ref #14081)'
+  '.github/workflows/web1-mgmt-failover.yml|excluded|added post-#13199 P4 (#14137) after apps/web-platform/infra/main.tf moved to Soleur R2 backend; workflow_dispatch-only under environment web-platform-infra-apply (Ref #14081)'
   '.github/workflows/infra-validation.yml|excluded|plan is pull_request-only, Tier-A read'
   '.github/workflows/scheduled-zot-restart-loop.yml|excluded|no terraform command, text only'
   '.github/actions/infra-credentials/action.yml|excluded|an output description names init; runs no terraform'

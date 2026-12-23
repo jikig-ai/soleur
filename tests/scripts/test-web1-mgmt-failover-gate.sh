@@ -13,7 +13,7 @@ assert_fixture_dir() {
     "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
     */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
     /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
-    /|//|/.) printf 'FATAL: fixture dir %s resolves to the filesystem root; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
     /*) : ;;
     *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
   esac
@@ -21,18 +21,19 @@ assert_fixture_dir() {
 
 PASS=0
 FAIL=0
-pass() { PASS=$((PASS + 1)); echo "  PASS: $1"; }
-fail() { FAIL=$((FAIL + 1)); echo "  FAIL: $1"; }
+CASES=0
+pass() { PASS=$((PASS + 1)); CASES=$((CASES + 1)); echo "  PASS: $1"; }
+fail() { FAIL=$((FAIL + 1)); CASES=$((CASES + 1)); echo "  FAIL: $1"; }
 
 # Instrument self-test (ADR-193)
-_st_p=$PASS; _st_f=$FAIL
+_st_p=$PASS; _st_f=$FAIL; _st_c=$CASES
 pass "self-test pass" >/dev/null
 fail "self-test fail" >/dev/null
-if [[ $((PASS - _st_p)) -ne 1 || $((FAIL - _st_f)) -ne 1 ]]; then
+if [[ $((PASS - _st_p)) -ne 1 || $((FAIL - _st_f)) -ne 1 || $((CASES - _st_c)) -ne 2 ]]; then
   printf 'test-web1-mgmt-failover-gate: FAIL (instrument self-test failed)\n' >&2
   exit 1
 fi
-PASS=$_st_p; FAIL=$_st_f
+PASS=$_st_p; FAIL=$_st_f; CASES=$_st_c
 
 TMPD="$(mktemp -d)"
 assert_fixture_dir "$TMPD"
@@ -40,7 +41,11 @@ _wmfg_floor() {
   local rc="${_wmfg_rc:-0}"
   assert_fixture_dir "$TMPD"
   rm -rf -- "$TMPD"
-  MIN_CASES=50
+  MIN_CASES=70
+  if [[ "$rc" -eq 0 && $((PASS + FAIL)) -ne "$CASES" ]]; then
+    printf 'test-web1-mgmt-failover-gate: FAIL (counter conservation violated: PASS=%d FAIL=%d CASES=%d)\n' "$PASS" "$FAIL" "$CASES" >&2
+    exit 1
+  fi
   if [[ "$rc" -eq 0 && $((PASS + FAIL)) -lt "$MIN_CASES" ]]; then
     printf 'test-web1-mgmt-failover-gate: FAIL (only %d assertions ran; floor %d)\n' "$((PASS + FAIL))" "$MIN_CASES" >&2
     exit 1
@@ -79,9 +84,9 @@ assert_fail() {
 WEB1_IP="198.51.100.10"
 WEB2_IP="198.51.100.22"
 WEB2_ALT_IP="203.0.113.44"
-BUILD_SHA="4e09dd722d3d7679e902dd8a3faa91a9ceb3b159"
-UUID_A="a9366575-0891-4b21-9270-7b3601c914ac"
-UUID_B="d2f0c18b-c476-4d94-b26b-96d1a536001a"
+BUILD_SHA="1111111111111111111111111111111111111111"
+UUID_A="11111111-2222-4333-8444-555555555555"
+UUID_B="22222222-3333-4444-8555-666666666666"
 
 make_tunnel_plan() {
   local out="$1" actions="$2" ssh_svc="$3" deploy_svc="$4" ca_pool="$5" no_tls="$6" reg_svc="$7"
@@ -194,6 +199,19 @@ assert_fail "SSH-2b: wrong ssh target 10.0.1.10 rejected" "ssh://10.0.1.70:22" w
 make_tunnel_plan "$TMPD/ssh_destroy.json" '["delete","create"]' "ssh://10.0.1.70:22" "https://10.0.1.10:9443" "/etc/soleur/webhook-tls-ca.pem" false "tcp://10.0.1.30:5000"
 assert_fail "SSH-2c: replace/destroy action on tunnel config rejected" "must be update" web1_mgmt_failover_gate_ssh "$TMPD/ssh_destroy.json"
 
+# Cross-route immutability + closed 4-rule inventory + after_unknown + config[1]
+make_tunnel_plan "$TMPD/ssh_hijack_dep.json" '["update"]' "ssh://10.0.1.70:22" "https://10.0.1.20:9443" "/etc/soleur/webhook-tls-ca.pem" false "tcp://10.0.1.30:5000"
+assert_fail "SSH-2d: MGMT_SSH repointing deploy. to 10.0.1.20 rejected" "outside allowed" web1_mgmt_failover_gate_ssh "$TMPD/ssh_hijack_dep.json"
+
+jq '.resource_changes[0].change.after.config += [.resource_changes[0].change.after.config[0]]' "$TMPD/ssh_update.json" > "$TMPD/ssh_cfg2.json"
+assert_fail "SSH-2e: second config[1] block in tunnel plan rejected" "exactly 1 config block" web1_mgmt_failover_gate_ssh "$TMPD/ssh_cfg2.json"
+
+jq '.resource_changes[0].change.after_unknown = {"config": true}' "$TMPD/ssh_update.json" > "$TMPD/ssh_unk.json"
+assert_fail "SSH-2f: after_unknown.config=true in tunnel plan rejected" "after_unknown" web1_mgmt_failover_gate_ssh "$TMPD/ssh_unk.json"
+
+jq '.resource_changes[0].change.after.config[0].ingress_rule = [{hostname:"rogue.soleur.ai",service:"http://10.0.1.10:8080"}] + .resource_changes[0].change.after.config[0].ingress_rule' "$TMPD/ssh_update.json" > "$TMPD/ssh_extra_rule.json"
+assert_fail "SSH-2g: 5th rogue ingress rule rejected by closed 4-rule inventory" "closed 4-rule" web1_mgmt_failover_gate_ssh "$TMPD/ssh_extra_rule.json"
+
 echo "=== 3. MGMT_DEPLOY saved-plan gate (canonical 10.0.1.11:9443; 10.0.1.20 RED) ==="
 make_tunnel_plan "$TMPD/dep_ok.json" '["update"]' "ssh://10.0.1.70:22" "https://10.0.1.11:9443" "/etc/soleur/webhook-tls-ca.pem" false "tcp://10.0.1.30:5000"
 assert_ok "DEP-1a: canonical web-2 https://10.0.1.11:9443 with ca_pool and no_tls_verify=false passes" "PASS route=MGMT_DEPLOY" web1_mgmt_failover_gate_deploy "$TMPD/dep_ok.json"
@@ -216,6 +234,20 @@ assert_fail "DEP-2f: wildcard rule ahead of deploy. rejected (first-match)" "fir
 
 jq '.resource_changes[0].change.after.config[0].ingress_rule[0].origin_request[0].origin_server_name = "evil.example"' "$TMPD/dep_ok.json" > "$TMPD/dep_osn.json"
 assert_fail "DEP-2g: forbidden origin_server_name override rejected" "origin_request override" web1_mgmt_failover_gate_deploy "$TMPD/dep_osn.json"
+
+# Must-PASS Terraform SDKv2 shape: unset origin_request attributes materialize as "" / false
+jq '.resource_changes[0].change.after.config[0].ingress_rule[0].origin_request[0] += {"origin_server_name":"","http_host_header":"","bastion_mode":false,"proxy_type":""}' \
+  "$TMPD/dep_ok.json" > "$TMPD/dep_sdkv2_empty.json"
+assert_ok "DEP-1b (SDKv2 realistic shape): empty-string/false origin_request defaults pass" "PASS route=MGMT_DEPLOY" web1_mgmt_failover_gate_deploy "$TMPD/dep_sdkv2_empty.json"
+
+# MGMT_DEPLOY cross-route immutability (cannot flip ssh. back to web-1) + 0-change no-op requires live readback
+make_tunnel_plan "$TMPD/dep_ssh_web1.json" '["update"]' "ssh://10.0.1.10:22" "https://10.0.1.11:9443" "/etc/soleur/webhook-tls-ca.pem" false "tcp://10.0.1.30:5000"
+assert_fail "DEP-2h: MGMT_DEPLOY with ssh. back on web-1 rejected" "requires ssh. at bastion" web1_mgmt_failover_gate_deploy "$TMPD/dep_ssh_web1.json"
+
+make_tunnel_plan "$TMPD/dep_noop.json" '["no-op"]' "ssh://10.0.1.70:22" "https://10.0.1.11:9443" "/etc/soleur/webhook-tls-ca.pem" false "tcp://10.0.1.30:5000"
+make_live_tunnel_cfg "$TMPD/live_dep_web2.json" "ssh://10.0.1.70:22" "https://10.0.1.11:9443" "/etc/soleur/webhook-tls-ca.pem" false "tcp://10.0.1.30:5000"
+assert_fail "DEP-2i: 0-change no-op MGMT_DEPLOY without live readback rejected" "requires readable live tunnel readback" web1_mgmt_failover_gate_deploy "$TMPD/dep_noop.json"
+assert_ok "DEP-1c: 0-change no-op MGMT_DEPLOY with matching live readback -> ALREADY_CONVERGED" "ALREADY_CONVERGED route=MGMT_DEPLOY" web1_mgmt_failover_gate_deploy "$TMPD/dep_noop.json" "10.0.1.11" "$TMPD/live_dep_web2.json"
 
 echo "=== 4. Pre-Q MGMT_FALLBACK saved-plan gate + web-2 eligibility ==="
 make_fallback_plan "$TMPD/fb_ok.json" '["update"]' "$WEB2_IP" true "$WEB1_IP" "$WEB2_IP"
@@ -263,6 +295,21 @@ assert_fail "FB-2d: apex content targeting web-1 IPv4 rejected" "web-2 IPv4" web
 jq '.resource_changes += [{address:"cloudflare_load_balancer.app[0]",change:{actions:["update"]}}]' "$TMPD/fb_ok.json" > "$TMPD/fb_lb.json"
 assert_fail "FB-2e: extra LB change inside MGMT_FALLBACK rejected" "out-of-scope" web1_mgmt_failover_gate_fallback "$TMPD/fb_lb.json" "$TMPD/elig_ok.json"
 
+# Strict zone_id, after_unknown, deposed prior_state, and 0-change no-op live readback on MGMT_FALLBACK
+jq 'del(.resource_changes[2].change.after.zone_id)' "$TMPD/fb_ok.json" > "$TMPD/fb_no_zone.json"
+assert_fail "FB-2f: missing zone_id on cloudflare_record.app rejected" "zone_id" web1_mgmt_failover_gate_fallback "$TMPD/fb_no_zone.json" "$TMPD/elig_ok.json"
+
+jq '.resource_changes[2].change.after_unknown = {"content": true}' "$TMPD/fb_ok.json" > "$TMPD/fb_unk.json"
+assert_fail "FB-2g: after_unknown.content=true on cloudflare_record.app rejected" "after_unknown" web1_mgmt_failover_gate_fallback "$TMPD/fb_unk.json" "$TMPD/elig_ok.json"
+
+jq '.prior_state.values.root_module.resources[1].deposed_key = "deadbeef"' "$TMPD/fb_prior_state.json" > "$TMPD/fb_deposed.json"
+assert_fail "FB-2h: deposed web-2 instance in prior_state rejected" "could not resolve" web1_mgmt_failover_gate_fallback "$TMPD/fb_deposed.json" "$TMPD/elig_ok.json" "$WEB2_IP"
+
+make_fallback_plan "$TMPD/fb_noop.json" '["no-op"]' "$WEB2_IP" true "$WEB1_IP" "$WEB2_IP"
+jq -nc --arg ip "$WEB2_IP" '{success:true,result:{zone_id:"951ce525552201ec6c696b24251abed7",name:"app.soleur.ai",type:"A",proxied:true,content:$ip}}' > "$TMPD/apex_live_ok.json"
+assert_fail "FB-2i: 0-change no-op MGMT_FALLBACK without live record readback rejected" "requires readable live Cloudflare record readback" web1_mgmt_failover_gate_fallback "$TMPD/fb_noop.json" "$TMPD/elig_ok.json" "$WEB2_IP"
+assert_ok "FB-1e: 0-change no-op MGMT_FALLBACK with matching live record readback -> ALREADY_CONVERGED" "ALREADY_CONVERGED route=MGMT_FALLBACK" web1_mgmt_failover_gate_fallback "$TMPD/fb_noop.json" "$TMPD/elig_ok.json" "$WEB2_IP" "$TMPD/apex_live_ok.json"
+
 echo "=== 5. Route-specific partial-failure classification ==="
 cat > "$TMPD/routes_all_new.json" <<'EOF'
 {
@@ -296,6 +343,12 @@ assert_fail "CLS-2d: all routes new but deploy_tls_sha_verdict=fail -> HOLD_Q re
 jq '.routes.fallback.state = "unknown"' "$TMPD/routes_all_new.json" > "$TMPD/routes_unk.json"
 assert_fail "CLS-2e: unknown route state -> HOLD_Q unknown_state" "classification=unknown_state" web1_mgmt_failover_classify_routes "$TMPD/routes_unk.json"
 
+jq '.routes.ssh.readback = "fail" | .routes.deploy.state = "old" | .routes.fallback.state = "old"' "$TMPD/routes_all_new.json" > "$TMPD/routes_moved_fail.json"
+assert_fail "CLS-2f: mutated route with failed readback still reported in moved=ssh" "moved=ssh" web1_mgmt_failover_classify_routes "$TMPD/routes_moved_fail.json"
+
+jq '.checks.connector_census = "fail"' "$TMPD/routes_old.json" > "$TMPD/routes_old_chkfail.json"
+assert_fail "CLS-2g: all old routes with failing connector_census -> readback_failed (not clean_old)" "classification=readback_failed" web1_mgmt_failover_classify_routes "$TMPD/routes_old_chkfail.json"
+
 echo "=== 6. Authenticated surviving-target readback verifiers ==="
 make_live_tunnel_cfg "$TMPD/live_all_ok.json" "ssh://10.0.1.70:22" "https://10.0.1.11:9443" "/etc/soleur/webhook-tls-ca.pem" false "tcp://10.0.1.30:5000"
 assert_ok "RB-1a: live tunnel readback passes on bastion + web-2:9443 + registry" "PASS tunnel_readback" \
@@ -303,6 +356,10 @@ assert_ok "RB-1a: live tunnel readback passes on bastion + web-2:9443 + registry
 make_live_tunnel_cfg "$TMPD/live_bad_dep.json" "ssh://10.0.1.70:22" "https://10.0.1.20:9443" "/etc/soleur/webhook-tls-ca.pem" false "tcp://10.0.1.30:5000"
 assert_fail "RB-1b: live tunnel readback rejects deploy pointing to 10.0.1.20" "deploy." \
   web1_mgmt_verify_tunnel_readback "$TMPD/live_bad_dep.json" "ssh://10.0.1.70:22" "https://10.0.1.11:9443"
+
+jq '.result.config.originRequest = "not-an-object"' "$TMPD/live_all_ok.json" > "$TMPD/live_bad_or.json"
+assert_fail "RB-1c: non-object config.originRequest fails closed in tunnel readback" "config originRequest read failed" \
+  web1_mgmt_verify_tunnel_readback "$TMPD/live_bad_or.json" "ssh://10.0.1.70:22" "https://10.0.1.11:9443"
 
 CONN_OK=$(jq -nc --arg a "$UUID_A" --arg b "$UUID_B" '{success:true,result:[{id:"c1",features:["postquantum"],conns:[{id:"x1",colo_name:"hel01",client_version:"2026.10.4",client_id:$a}]},{id:"c2",features:["postquantum"],conns:[{id:"x2",colo_name:"fra01",client_version:"2026.10.4",client_id:$b}]}]}')
 assert_ok "RB-2a: connector census readback passes against committed lockfile" "PASS live=2" \
@@ -323,6 +380,19 @@ assert_fail "RB-3b: SOLEUR_JUMP_REHEARSAL rejected as bastion SSH verdict" "SOLE
 sed 's/hostkey=ok/hostkey=mismatch/' "$TMPD/dial_ok.log" > "$TMPD/dial_mm.log"
 assert_fail "RB-3c: hostkey=mismatch rejected" "mismatch" web1_mgmt_verify_bastion_ssh_verdict "$TMPD/dial_mm.log"
 
+cat > "$TMPD/dial_gha_ok.log" <<'EOF'
+jump-dial	Run probe	2026-12-23T14:00:01.1234567Z SOLEUR_JUMP_DIAL v=1 holder=bastion target=jump host=10.0.1.70 banner=ok hostkey=ok
+jump-dial	Run probe	2026-12-23T14:00:02.1234567Z SOLEUR_JUMP_DIAL v=1 holder=bastion target=web-2 host=10.0.1.11 banner=ok hostkey=ok
+jump-dial	Run probe	2026-12-23T14:00:03.1234567Z SOLEUR_JUMP_DIAL v=1 holder=bastion verdict=PASS targets=2 ok=2
+EOF
+assert_ok "RB-3d: GHA timestamp/tab-prefixed SOLEUR_JUMP_DIAL PASS accepted" "PASS bastion_ssh" web1_mgmt_verify_bastion_ssh_verdict "$TMPD/dial_gha_ok.log"
+
+cat > "$TMPD/dial_jump_only.log" <<'EOF'
+SOLEUR_JUMP_DIAL v=1 holder=bastion target=jump host=10.0.1.70 banner=ok hostkey=ok
+SOLEUR_JUMP_DIAL v=1 holder=bastion verdict=PASS targets=1 ok=1
+EOF
+assert_fail "RB-3e: jump-only SOLEUR_JUMP_DIAL (targets=1, no downstream target) rejected" "insufficient target count" web1_mgmt_verify_bastion_ssh_verdict "$TMPD/dial_jump_only.log"
+
 printf '{"host_id":"web-2","build_sha":"%s"}\n' "$BUILD_SHA" > "$TMPD/dep_status_ok.json"
 printf '{"host_id":"web-1","build_sha":"%s"}\n' "$BUILD_SHA" > "$TMPD/dep_status_w1.json"
 printf '{"host_id":"web-2","build_sha":"0000000000000000000000000000000000000000"}\n' > "$TMPD/dep_status_badsha.json"
@@ -336,10 +406,13 @@ assert_fail "RB-4d: unauthenticated/downgraded TLS rejected" "tls13_verified" \
   web1_mgmt_verify_web2_deploy_readback 200 "$TMPD/dep_status_ok.json" "$BUILD_SHA" "web-2" "tls12_or_unverified"
 
 printf '{"repositories":["soleur-web-platform"]}\n' > "$TMPD/reg_ok.json"
+printf '{"errors":[{"code":"UNAUTHORIZED"}]}\n' > "$TMPD/reg_err.json"
 assert_ok "RB-5a: read-only registry check passes on 10.0.1.30:5000 HTTP 200" "PASS registry_readonly" \
   web1_mgmt_verify_registry_readonly 200 "$TMPD/reg_ok.json" "tcp://10.0.1.30:5000"
 assert_fail "RB-5b: registry HTTP 503 rejected" "HTTP 200" \
   web1_mgmt_verify_registry_readonly 503 "$TMPD/reg_ok.json" "tcp://10.0.1.30:5000"
+assert_fail "RB-5c: registry HTTP 200 without repositories array rejected" "repositories array" \
+  web1_mgmt_verify_registry_readonly 200 "$TMPD/reg_err.json" "tcp://10.0.1.30:5000"
 
 jq -nc --arg ip "$WEB2_IP" '{success:true,result:{name:"app.soleur.ai",type:"A",proxied:true,content:$ip}}' > "$TMPD/apex_ok.json"
 jq -nc --arg ip "$WEB1_IP" '{success:true,result:{name:"app.soleur.ai",type:"A",proxied:true,content:$ip}}' > "$TMPD/apex_w1.json"
@@ -348,15 +421,26 @@ assert_ok "RB-6a: apex fallback readback passes on proxied web-2 IPv4 + eligibil
 assert_fail "RB-6b: apex fallback pointing to old web-1 IPv4 rejected" "does not match expected web-2" \
   web1_mgmt_verify_apex_fallback_readback "$TMPD/apex_w1.json" "$WEB2_IP" "$WEB1_IP" "$TMPD/elig_ok.json"
 
-echo "=== 7. Library-copy mutation controls (cmp-verified) ==="
+echo "=== 7. Terraform HCL constant parity check ==="
+if grep -q 'bastion_private_ip *= *"10.0.1.70"' "$REPO_ROOT/apps/web-platform/infra/bastion.tf" \
+   && grep -q 'private_ip *= *"10.0.1.11"' "$REPO_ROOT/apps/web-platform/infra/variables.tf" \
+   && grep -q 'registry_private_ip *= *"10.0.1.30"' "$REPO_ROOT/apps/web-platform/infra/zot-registry.tf" \
+   && grep -q '/etc/soleur/webhook-tls-ca.pem' "$REPO_ROOT/apps/web-platform/infra/tunnel.tf"; then
+  pass "PAR-1: gate constants match apps/web-platform/infra/{bastion,variables,zot-registry,tunnel}.tf"
+else
+  fail "PAR-1: gate constants drifted from apps/web-platform/infra/*.tf"
+fi
+
+echo "=== 8. Library-copy mutation controls (cmp-verified) ==="
 sed 's/WMFG_WEB2_PRIVATE_IP="10.0.1.11"/WMFG_WEB2_PRIVATE_IP="10.0.1.20"/' "$GATE_LIB" > "$TMPD/mut_lib_ip.sh"
 if ! cmp -s "$GATE_LIB" "$TMPD/mut_lib_ip.sh"; then
   mut_rc=0
-  ( source "$TMPD/mut_lib_ip.sh"; web1_mgmt_failover_gate_deploy "$TMPD/dep_ok.json" ) >/dev/null 2>&1 || mut_rc=$?
-  if [[ "$mut_rc" -ne 0 ]]; then
-    pass "MUT-1a: library mutant flipping WMFG_WEB2_PRIVATE_IP to 10.0.1.20 causes canonical test to fail"
+  mut_out=""
+  mut_out=$( ( source "$TMPD/mut_lib_ip.sh"; web1_mgmt_failover_gate_deploy "$TMPD/dep_ok.json" ) 2>&1 ) || mut_rc=$?
+  if [[ "$mut_rc" -eq 1 && "$mut_out" == *"https://10.0.1.20:9443"* ]]; then
+    pass "MUT-1a: library mutant flipping WMFG_WEB2_PRIVATE_IP to 10.0.1.20 fails canonical test with exact 10.0.1.20 mismatch"
   else
-    fail "MUT-1a: library mutant stayed green"
+    fail "MUT-1a: expected rc=1 + 10.0.1.20 mismatch, got rc=$mut_rc out='$mut_out'"
   fi
 else
   fail "MUT-1a: mutant did not alter library"
@@ -364,19 +448,20 @@ fi
 
 sed 's/implicit_failback=FORBIDDEN/implicit_failback=ALLOWED/' "$GATE_LIB" > "$TMPD/mut_lib_fb.sh"
 if ! cmp -s "$GATE_LIB" "$TMPD/mut_lib_fb.sh"; then
+  mut_rc=0
   mut_out=""
-  mut_out=$( ( source "$TMPD/mut_lib_fb.sh"; web1_mgmt_failover_classify_routes "$TMPD/routes_split.json" ) 2>&1 || true )
-  if [[ "$mut_out" != *"implicit_failback=FORBIDDEN"* ]]; then
-    pass "MUT-1b: library mutant weakening implicit_failback=FORBIDDEN caught"
+  mut_out=$( ( source "$TMPD/mut_lib_fb.sh"; web1_mgmt_failover_classify_routes "$TMPD/routes_split.json" ) 2>&1 ) || mut_rc=$?
+  if [[ "$mut_rc" -eq 1 && "$mut_out" == *"implicit_failback=ALLOWED"* && "$mut_out" != *"implicit_failback=FORBIDDEN"* ]]; then
+    pass "MUT-1b: library mutant weakening implicit_failback=FORBIDDEN caught with exact divergence"
   else
-    fail "MUT-1b: mutant still printed FORBIDDEN"
+    fail "MUT-1b: unexpected mutant behavior (rc=$mut_rc out='$mut_out')"
   fi
 else
   fail "MUT-1b: mutant did not alter library"
 fi
 
 echo ""
-echo "=== Results: PASS=$PASS FAIL=$FAIL ==="
+echo "=== Results: PASS=$PASS FAIL=$FAIL CASES=$CASES ==="
 if (( FAIL > 0 )); then
   exit 1
 fi

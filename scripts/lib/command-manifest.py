@@ -66,19 +66,30 @@ FORBIDDEN_DIRECT_TOKENS_RE = re.compile(
     re.IGNORECASE,
 )
 
-HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
-HEX40_RE = re.compile(r"^[0-9a-f]{40}$")
-SHA256_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
-NUM_STR_RE = re.compile(r"^[1-9][0-9]*$")
-SECRET_REF_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
-WORKFLOW_PATH_RE = re.compile(r"^\.github/workflows/[A-Za-z0-9._-]+\.ya?ml$")
+HEX64_RE = re.compile(r"\A[0-9a-f]{64}\Z")
+HEX40_RE = re.compile(r"\A[0-9a-f]{40}\Z")
+SHA256_DIGEST_RE = re.compile(r"\Asha256:[0-9a-f]{64}\Z")
+NUM_STR_RE = re.compile(r"\A[1-9][0-9]*\Z")
+SECRET_REF_RE = re.compile(r"\A[A-Z][A-Z0-9_]*\Z")
+WORKFLOW_PATH_RE = re.compile(r"\A\.github/workflows/[A-Za-z0-9._-]+\.ya?ml\Z")
 UUID_LOWER_RE = re.compile(
-    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    r"\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z"
 )
-SEMVER_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+([+-][A-Za-z0-9.-]+)?$")
-BUNDLE_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+SEMVER_RE = re.compile(r"\A[0-9]+\.[0-9]+\.[0-9]+([+-][A-Za-z0-9.-]+)?\Z")
+BUNDLE_ID_RE = re.compile(r"\A[A-Za-z0-9._-]{1,128}\Z")
 ISO_UTC_RE = re.compile(
-    r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?Z$"
+    r"\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?Z\Z"
+)
+
+# Max manifest evidence validity window (24h) and clock skew allowance (5m).
+MAX_EVIDENCE_TTL = datetime.timedelta(hours=24)
+MAX_FUTURE_COLLECTED_SKEW = datetime.timedelta(minutes=5)
+
+# RFC 5737 documentation/test IPv4 ranges allowed alongside public global IPv4s.
+RFC5737_TEST_NETS = (
+    ipaddress.IPv4Network("192.0.2.0/24"),
+    ipaddress.IPv4Network("198.51.100.0/24"),
+    ipaddress.IPv4Network("203.0.113.0/24"),
 )
 
 # Canonical management-failover infrastructure constants (CTO rulings 2026-12-23).
@@ -179,15 +190,21 @@ def strict_parse_bytes(raw: bytes) -> Any:
         raise ManifestError("nonfinite_number", f"forbidden JSON constant {token!r}")
 
     def _check_ijson_int(s: str) -> int:
-        val = int(s)
+        try:
+            val = int(s)
+        except ValueError as exc:
+            raise ManifestError("non_ijson_number", f"integer {s[:32]!r} unparseable") from exc
         if abs(val) > MAX_SAFE_INT:
             raise ManifestError(
-                "non_ijson_number", f"integer {s} exceeds I-JSON safe range ±(2^53 - 1)"
+                "non_ijson_number", f"integer {s[:32]} exceeds I-JSON safe range ±(2^53 - 1)"
             )
         return val
 
     def _check_ijson_float(s: str) -> float:
-        val = float(s)
+        try:
+            val = float(s)
+        except ValueError as exc:
+            raise ManifestError("nonfinite_number", f"float {s[:32]!r} unparseable") from exc
         if not math.isfinite(val):
             raise ManifestError("nonfinite_number", f"non-finite float {s}")
         return val
@@ -202,7 +219,7 @@ def strict_parse_bytes(raw: bytes) -> Any:
         )
     except ManifestError:
         raise
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, RecursionError) as exc:
         raise ManifestError("malformed_json", str(exc)) from exc
 
 
@@ -332,9 +349,27 @@ def _require_safe_int(val: Any, label: str, minimum: int = 0) -> int:
 
 
 def _require_regex(val: Any, pattern: re.Pattern[str], reason: str, label: str) -> str:
-    if type(val) is not str or not pattern.match(val):
+    if type(val) is not str or not pattern.fullmatch(val):
         raise ManifestError(reason, f"{label} failed format validation")
     return val
+
+
+def _require_nonblank_str(val: Any, reason: str, label: str) -> str:
+    if type(val) is not str or not val.strip():
+        raise ManifestError(reason, f"{label} must be a non-blank string")
+    return val
+
+
+def _require_public_or_test_ipv4(val: Any, reason: str, label: str) -> str:
+    if type(val) is not str:
+        raise ManifestError(reason, f"{label} must be a valid IPv4 string")
+    try:
+        addr = ipaddress.IPv4Address(val)
+    except Exception as exc:
+        raise ManifestError(reason, f"{label} is not a valid IPv4") from exc
+    if addr.is_global or any(addr in net for net in RFC5737_TEST_NETS):
+        return val
+    raise ManifestError(reason, f"{label} must be a global public (or RFC 5737 test) IPv4, got {val!r}")
 
 
 def _require_nullable_regex(
@@ -347,7 +382,10 @@ def _require_nullable_regex(
 
 def _parse_iso_utc(val: Any, label: str) -> datetime.datetime:
     s = _require_regex(val, ISO_UTC_RE, "invalid_timestamp", label)
-    return datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+    try:
+        return datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ManifestError("invalid_timestamp", f"{label} is not a valid calendar timestamp") from exc
 
 
 def _check_inputs_recursive(val: Any, path: str) -> None:
@@ -463,7 +501,18 @@ def validate_manifest(obj: Any) -> dict[str, Any]:
         type(ident["computed_server_ref"]) is not str or not ident["computed_server_ref"]
     ):
         raise ManifestError("invalid_computed_ref", "identity.computed_server_ref must be string or null")
-    if iphase == "pre_create":
+    if iphase == "existing":
+        if ident["old_server_id"] is None:
+            raise ManifestError(
+                "existing_requires_old_server_id",
+                "identity.old_server_id must be a numeric string in existing phase",
+            )
+        if ident["new_server_id"] is not None:
+            raise ManifestError(
+                "existing_requires_null_new_server_id",
+                "identity.new_server_id must be null in existing phase",
+            )
+    elif iphase == "pre_create":
         if ident["new_server_id"] is not None:
             raise ManifestError(
                 "pre_create_requires_null_new_server_id",
@@ -479,6 +528,11 @@ def validate_manifest(obj: Any) -> dict[str, Any]:
             raise ManifestError(
                 "post_create_requires_new_server_id",
                 "identity.new_server_id must be a numeric string in post_create phase",
+            )
+        if ident["old_server_id"] is not None and ident["new_server_id"] == ident["old_server_id"]:
+            raise ManifestError(
+                "post_create_requires_distinct_server_id",
+                "identity.new_server_id must differ from identity.old_server_id in post_create phase",
             )
     _require_regex(ident["config_sha"], HEX40_RE, "invalid_config_sha", "identity.config_sha")
     _require_regex(ident["workflow_sha256"], HEX64_RE, "invalid_workflow_sha256", "identity.workflow_sha256")
@@ -508,6 +562,8 @@ def validate_manifest(obj: Any) -> dict[str, Any]:
     valid_until = _parse_iso_utc(ev["valid_until"], "evidence_bundle.valid_until")
     if valid_until <= collected_at:
         raise ManifestError("invalid_validity_bound", "valid_until must be strictly after collected_at")
+    if valid_until - collected_at > MAX_EVIDENCE_TTL:
+        raise ManifestError("invalid_validity_bound", "evidence_bundle TTL exceeds 24h maximum")
 
     return top
 
@@ -581,6 +637,11 @@ def validate_attestation(obj: Any) -> dict[str, Any]:
         raise ManifestError("no_format_required", "primary_render.no_format must be literal true")
 
     _require_regex(att["volume_id"], NUM_STR_RE, "invalid_volume_id", "volume_id")
+    if pr["volume_id"] != att["volume_id"]:
+        raise ManifestError(
+            "volume_id_mismatch",
+            f"primary_render.volume_id {pr['volume_id']!r} != volume_id {att['volume_id']!r}",
+        )
     if att["attachment_state"] != "attached":
         raise ManifestError("invalid_attachment_state", "attachment_state must be 'attached'")
 
@@ -590,22 +651,16 @@ def validate_attestation(obj: Any) -> dict[str, Any]:
         "retained_root_disk",
     )
     for k in ("id", "state", "image", "attachment", "purpose", "disposition"):
-        if type(disk[k]) is not str or not disk[k]:
-            raise ManifestError("invalid_retained_root_disk", f"retained_root_disk.{k} must be non-empty string")
+        _require_nonblank_str(disk[k], "invalid_retained_root_disk", f"retained_root_disk.{k}")
     _require_safe_int(disk["size_gb"], "retained_root_disk.size_gb", minimum=1)
 
     pip = _require_keys(att["primary_ip"], {"id", "address", "attachment"}, "primary_ip")
     _require_regex(pip["id"], NUM_STR_RE, "invalid_primary_ip", "primary_ip.id")
-    try:
-        ipaddress.IPv4Address(pip["address"])
-    except Exception as exc:
-        raise ManifestError("invalid_primary_ip", "primary_ip.address must be valid IPv4") from exc
-    if type(pip["attachment"]) is not str or not pip["attachment"]:
-        raise ManifestError("invalid_primary_ip", "primary_ip.attachment must be non-empty string")
+    _require_public_or_test_ipv4(pip["address"], "invalid_primary_ip", "primary_ip.address")
+    _require_nonblank_str(pip["attachment"], "invalid_primary_ip", "primary_ip.attachment")
 
     _require_safe_int(att["apply_epoch"], "apply_epoch", minimum=1)
-    if type(att["host_name"]) is not str or not att["host_name"]:
-        raise ManifestError("invalid_host_name", "host_name must be non-empty string")
+    _require_nonblank_str(att["host_name"], "invalid_host_name", "host_name")
     _require_regex(att["boot_id"], UUID_LOWER_RE, "invalid_boot_id", "boot_id")
     _require_regex(att["parent_manifest_sha256"], HEX64_RE, "invalid_sha256", "parent_manifest_sha256")
     _require_regex(att["run_id"], NUM_STR_RE, "invalid_run_id", "run_id")
@@ -615,14 +670,32 @@ def validate_attestation(obj: Any) -> dict[str, Any]:
 def check_semantic_allowlist(manifest: dict[str, Any]) -> None:
     phase = manifest["phase"]
     cmd = manifest["command"]
+    ident = manifest["identity"]
     inputs = cmd["inputs"]
     targets = cmd["targets"]
 
-    if phase == "MGMT_SSH":
+    if phase in {"MGMT_SSH", "MGMT_DEPLOY", "MGMT_FALLBACK"}:
+        if ident["identity_phase"] != "existing":
+            raise ManifestError("semantic_allowlist", f"{phase} requires identity_phase == 'existing'")
         if cmd["workflow"] != CANONICAL_MGMT_WORKFLOW:
-            raise ManifestError("semantic_allowlist", f"MGMT_SSH workflow must be {CANONICAL_MGMT_WORKFLOW}")
+            raise ManifestError("semantic_allowlist", f"{phase} workflow must be {CANONICAL_MGMT_WORKFLOW}")
+        if cmd["kind"] == "readback_verify":
+            if targets != [] or cmd["saved_plan_sha256"] is not None:
+                raise ManifestError(
+                    "semantic_allowlist",
+                    f"{phase} readback_verify requires empty targets and saved_plan_sha256=null",
+                )
+            expected_route = {"MGMT_SSH": "ssh", "MGMT_DEPLOY": "deploy", "MGMT_FALLBACK": "fallback"}[phase]
+            if set(inputs.keys()) != {"route"} or inputs["route"] != expected_route:
+                raise ManifestError(
+                    "semantic_allowlist",
+                    f"{phase} readback_verify inputs must be exactly {{route: {expected_route!r}}}",
+                )
+            return
         if cmd["kind"] != "terraform_saved_plan_apply":
-            raise ManifestError("semantic_allowlist", "MGMT_SSH requires terraform_saved_plan_apply")
+            raise ManifestError("semantic_allowlist", f"{phase} requires terraform_saved_plan_apply or readback_verify")
+
+    if phase == "MGMT_SSH":
         if targets != ["cloudflare_zero_trust_tunnel_cloudflared_config.web"]:
             raise ManifestError("semantic_allowlist", "MGMT_SSH targets must be exactly tunnel config")
         if set(inputs.keys()) != {"route", "target_service"}:
@@ -633,10 +706,6 @@ def check_semantic_allowlist(manifest: dict[str, Any]) -> None:
                 f"MGMT_SSH must target {CANONICAL_BASTION_SSH_SERVICE}",
             )
     elif phase == "MGMT_DEPLOY":
-        if cmd["workflow"] != CANONICAL_MGMT_WORKFLOW:
-            raise ManifestError("semantic_allowlist", f"MGMT_DEPLOY workflow must be {CANONICAL_MGMT_WORKFLOW}")
-        if cmd["kind"] != "terraform_saved_plan_apply":
-            raise ManifestError("semantic_allowlist", "MGMT_DEPLOY requires terraform_saved_plan_apply")
         if targets != ["cloudflare_zero_trust_tunnel_cloudflared_config.web"]:
             raise ManifestError("semantic_allowlist", "MGMT_DEPLOY targets must be exactly tunnel config")
         if set(inputs.keys()) != {"route", "target_service", "ca_pool", "no_tls_verify"}:
@@ -656,10 +725,6 @@ def check_semantic_allowlist(manifest: dict[str, Any]) -> None:
         if inputs["no_tls_verify"] is not False:
             raise ManifestError("semantic_allowlist", "MGMT_DEPLOY no_tls_verify must be literal boolean false")
     elif phase == "MGMT_FALLBACK":
-        if cmd["workflow"] != CANONICAL_MGMT_WORKFLOW:
-            raise ManifestError("semantic_allowlist", f"MGMT_FALLBACK workflow must be {CANONICAL_MGMT_WORKFLOW}")
-        if cmd["kind"] != "terraform_saved_plan_apply":
-            raise ManifestError("semantic_allowlist", "MGMT_FALLBACK requires terraform_saved_plan_apply")
         if targets != ["cloudflare_record.app"]:
             raise ManifestError("semantic_allowlist", "MGMT_FALLBACK targets must be exactly ['cloudflare_record.app']")
         if set(inputs.keys()) != {"route", "proxied", "record_type", "target_host", "target_ipv4"}:
@@ -671,12 +736,7 @@ def check_semantic_allowlist(manifest: dict[str, Any]) -> None:
             raise ManifestError("semantic_allowlist", "MGMT_FALLBACK must be proxied A record for route 'fallback'")
         if inputs["target_host"] != "web-2":
             raise ManifestError("semantic_allowlist", "MGMT_FALLBACK target_host must be 'web-2'")
-        if type(inputs["target_ipv4"]) is not str:
-            raise ManifestError("semantic_allowlist", "MGMT_FALLBACK target_ipv4 must be valid IPv4 string")
-        try:
-            ipaddress.IPv4Address(inputs["target_ipv4"])
-        except Exception as exc:
-            raise ManifestError("semantic_allowlist", "MGMT_FALLBACK target_ipv4 is not a valid IPv4") from exc
+        _require_public_or_test_ipv4(inputs["target_ipv4"], "semantic_allowlist", "MGMT_FALLBACK target_ipv4")
     else:
         raise ManifestError(
             "semantic_allowlist",
@@ -714,6 +774,7 @@ def main(argv: list[str]) -> int:
     p_gr.add_argument("--phase", default=None)
     p_gr.add_argument("--commit-sha", default=None)
     p_gr.add_argument("--workflow-sha256", default=None)
+    p_gr.add_argument("--eligibility-file", default=None)
     p_gr.add_argument("--graded-plan-sha256", default=None)
     p_gr.add_argument("--applied-plan-sha256", default=None)
     p_gr.add_argument("--now", default=None)
@@ -754,7 +815,7 @@ def main(argv: list[str]) -> int:
                     f"manifest phase {manifest['phase']!r} != requested {args.phase!r}",
                 )
             if args.expected_sha256 is not None:
-                if not HEX64_RE.match(args.expected_sha256) or digest != args.expected_sha256:
+                if not HEX64_RE.fullmatch(args.expected_sha256) or digest != args.expected_sha256:
                     raise ManifestError(
                         "digest_mismatch",
                         f"recomputed {digest} != expected {args.expected_sha256}",
@@ -766,9 +827,17 @@ def main(argv: list[str]) -> int:
                 if args.now is not None
                 else datetime.datetime.now(datetime.timezone.utc)
             )
+            collected_at = _parse_iso_utc(
+                manifest["evidence_bundle"]["collected_at"], "evidence_bundle.collected_at"
+            )
             valid_until = _parse_iso_utc(
                 manifest["evidence_bundle"]["valid_until"], "evidence_bundle.valid_until"
             )
+            if collected_at > now_dt + MAX_FUTURE_COLLECTED_SKEW:
+                raise ManifestError(
+                    "evidence_bundle_future",
+                    f"collected_at {collected_at.isoformat()} exceeds current time + 5m skew",
+                )
             if now_dt >= valid_until:
                 raise ManifestError(
                     "evidence_bundle_expired",
@@ -776,16 +845,25 @@ def main(argv: list[str]) -> int:
                 )
 
             if args.commit_sha is not None:
-                if not HEX40_RE.match(args.commit_sha) or manifest["command"]["commit_sha"] != args.commit_sha:
+                if not HEX40_RE.fullmatch(args.commit_sha) or manifest["command"]["commit_sha"] != args.commit_sha:
                     raise ManifestError(
                         "commit_sha_mismatch",
                         f"manifest commit_sha {manifest['command']['commit_sha']!r} != runtime {args.commit_sha!r}",
                     )
             if args.workflow_sha256 is not None:
-                if not HEX64_RE.match(args.workflow_sha256) or manifest["identity"]["workflow_sha256"] != args.workflow_sha256:
+                if not HEX64_RE.fullmatch(args.workflow_sha256) or manifest["identity"]["workflow_sha256"] != args.workflow_sha256:
                     raise ManifestError(
                         "workflow_sha256_mismatch",
                         f"manifest workflow_sha256 {manifest['identity']['workflow_sha256']!r} != runtime {args.workflow_sha256!r}",
+                    )
+            if args.eligibility_file is not None:
+                elig_parsed = strict_parse_bytes(_read_bytes(args.eligibility_file))
+                elig_sha = hashlib.sha256(jcs_canonicalize(elig_parsed)).hexdigest()
+                want_bundle_sha = manifest["evidence_bundle"]["bundle_sha256"]
+                if elig_sha != want_bundle_sha:
+                    raise ManifestError(
+                        "eligibility_hash_mismatch",
+                        f"sha256(jcs(eligibility)) {elig_sha} != evidence_bundle.bundle_sha256 {want_bundle_sha}",
                     )
 
             if args.graded_plan_sha256 is not None or args.applied_plan_sha256 is not None:
@@ -796,8 +874,8 @@ def main(argv: list[str]) -> int:
                     )
                 saved = manifest["command"]["saved_plan_sha256"]
                 if (
-                    not HEX64_RE.match(args.graded_plan_sha256)
-                    or not HEX64_RE.match(args.applied_plan_sha256)
+                    not HEX64_RE.fullmatch(args.graded_plan_sha256)
+                    or not HEX64_RE.fullmatch(args.applied_plan_sha256)
                     or args.graded_plan_sha256 != args.applied_plan_sha256
                     or (saved is not None and args.graded_plan_sha256 != saved)
                 ):

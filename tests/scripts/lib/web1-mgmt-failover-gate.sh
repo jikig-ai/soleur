@@ -25,8 +25,8 @@ fi
 # Canonical private IPs & tunnel pins (apps/web-platform/infra/variables.tf, bastion.tf, tunnel.tf).
 # 10.0.1.20 is soleur-git-data (git-data.tf), NEVER web-2 (10.0.1.11) — CTO ruling 2026-12-23 Item 1.
 WMFG_BASTION_SSH_SERVICE="ssh://10.0.1.70:22"
+WMFG_WEB1_DEPLOY_SERVICE="https://10.0.1.10:9443"
 WMFG_WEB2_PRIVATE_IP="10.0.1.11"
-# shellcheck disable=SC2034  # exported canonical constant for sourcing callers
 WMFG_WEB2_DEPLOY_SERVICE="https://10.0.1.11:9443"
 WMFG_DEPLOY_CA_POOL="/etc/soleur/webhook-tls-ca.pem"
 WMFG_REGISTRY_SERVICE="tcp://10.0.1.30:5000"
@@ -44,42 +44,124 @@ _wmfg_refuse_xtrace() {
   esac
 }
 
+# Strict non-octal IPv4 validator rejecting private/loopback/link-local/unspecified/multicast
+# addresses while permitting public global IPv4s and RFC 5737 TEST-NET ranges for tests.
 _wmfg_is_ipv4() {
   local ip="${1:-}"
-  [[ "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || return 1
+  [[ "$ip" =~ ^(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}$ ]] || return 1
   local a b c d
   IFS=. read -r a b c d <<<"$ip"
-  (( 10#$a <= 255 && 10#$b <= 255 && 10#$c <= 255 && 10#$d <= 255 ))
+  (( a <= 255 && b <= 255 && c <= 255 && d <= 255 )) || return 1
+  # RFC 5737 TEST-NET-1/2/3 allowed for synthesized fixtures
+  if (( (a == 192 && b == 0 && c == 2) || (a == 198 && b == 51 && c == 100) || (a == 203 && b == 0 && c == 113) )); then
+    return 0
+  fi
+  # Reject unspecified (0.0.0.0/8), RFC1918 (10/8, 172.16/12, 192.168/16), loopback (127/8),
+  # link-local (169.254/16), CGNAT (100.64/10), multicast/reserved (>=224)
+  if (( a == 0 || a == 10 || a == 127 || a >= 224 )); then return 1; fi
+  if (( a == 172 && b >= 16 && b <= 31 )); then return 1; fi
+  if (( a == 192 && b == 168 )); then return 1; fi
+  if (( a == 169 && b == 254 )); then return 1; fi
+  if (( a == 100 && b >= 64 && b <= 127 )); then return 1; fi
+  return 0
 }
 
-# Validate deploy. and registry. baseline invariants inside a tunnel plan's ingress_rule array.
+# Closed 4-rule tunnel plan invariant check:
+#  - zero after_unknown on config / ingress_rule / origin_request
+#  - config | length == 1; config-level origin_request length <= 1 with no TLS downgrade/overrides
+#  - exact 4 ingress rules: deploy.soleur.ai, ssh.soleur.ai, registry.soleur.ai (all path==""),
+#    and trailing catch-all (hostname=="", service=="http_status:404")
+#  - case-insensitive loopback/0.0.0.0/::1 rejection across all services
+#  - deploy. TLS pin (ca_pool + boolean no_tls_verify=false + origin_request length==1 + no overrides,
+#    handling Terraform Cloudflare v4 SDKv2 empty-string "" unset attributes cleanly)
+#  - registry. == tcp://10.0.1.30:5000
 _wmfg_check_tunnel_plan_common_rules() {
   local gate="$1" plan_json="$2"
-  local bad_local reg_ok dep_tls_ok
+  local unknown_bad cfg_len rule_cnt bad_local reg_ok dep_tls_ok dep_ov_bad cfg_ov_bad catchall_ok
+  unknown_bad=$(jq -r '
+    [.resource_changes[] | select(.address == "cloudflare_zero_trust_tunnel_cloudflared_config.web")
+     | .change.after_unknown // {}
+     | select((. == true) or ((type == "object") and ((.config // false) != false)))] | length' < "$plan_json" 2>/dev/null || echo "")
+  cfg_len=$(jq -r '
+    [.resource_changes[] | select(.address == "cloudflare_zero_trust_tunnel_cloudflared_config.web")][0]
+    | (.change.after.config // []) | length' < "$plan_json" 2>/dev/null || echo "")
+  rule_cnt=$(jq -r '
+    [.resource_changes[] | select(.address == "cloudflare_zero_trust_tunnel_cloudflared_config.web")][0]
+    | (.change.after.config[0].ingress_rule // []) | length' < "$plan_json" 2>/dev/null || echo "")
   bad_local=$(jq -r '
     [.resource_changes[] | select(.address == "cloudflare_zero_trust_tunnel_cloudflared_config.web")
      | .change.after.config[0].ingress_rule[]?
-     | select((.service // "") | test("(localhost|127\\.0\\.0\\.1|::1)"))] | length' < "$plan_json" 2>/dev/null || echo "")
+     | select((.service // "") | test("(localhost|127\\.|0\\.0\\.0\\.0|::1|::ffff:127\\.)"; "i"))] | length' < "$plan_json" 2>/dev/null || echo "")
   reg_ok=$(jq -r --arg reg "$WMFG_REGISTRY_SERVICE" '
     [.resource_changes[] | select(.address == "cloudflare_zero_trust_tunnel_cloudflared_config.web")
      | .change.after.config[0].ingress_rule[]?
-     | select((.hostname // "") | startswith("registry."))]
-    | if length == 1 and .[0].service == $reg then "1" else "0" end' < "$plan_json" 2>/dev/null || echo "")
+     | select(((.hostname // "") | ascii_downcase) | startswith("registry."))]
+    | if length == 1
+         and ((.[0].hostname // "") == "registry.soleur.ai")
+         and ((.[0].path // "") == "")
+         and (.[0].service == $reg)
+      then "1" else "0" end' < "$plan_json" 2>/dev/null || echo "")
   dep_tls_ok=$(jq -r --arg ca "$WMFG_DEPLOY_CA_POOL" '
     [.resource_changes[] | select(.address == "cloudflare_zero_trust_tunnel_cloudflared_config.web")
      | .change.after.config[0].ingress_rule[]?
-     | select((.hostname // "") | startswith("deploy."))]
+     | select(((.hostname // "") | ascii_downcase) | startswith("deploy."))]
     | if length == 1
+         and ((.[0].hostname // "") == "deploy.soleur.ai")
+         and ((.[0].path // "") == "")
+         and (((.[0].origin_request // []) | length) == 1)
          and ((.[0].service // "") | startswith("https://"))
          and ((.[0].origin_request[0].ca_pool // "") == $ca)
+         and ((.[0].origin_request[0].no_tls_verify | type) == "boolean")
          and (.[0].origin_request[0].no_tls_verify == false)
+      then "1" else "0" end' < "$plan_json" 2>/dev/null || echo "")
+  dep_ov_bad=$(jq -r '
+    [.resource_changes[] | select(.address == "cloudflare_zero_trust_tunnel_cloudflared_config.web")
+     | .change.after.config[0].ingress_rule[]?
+     | select(((.hostname // "") | ascii_downcase) | startswith("deploy."))][0]
+    | (.origin_request[0] // {}) as $o
+    | [($o.origin_server_name | select(. != null and . != "")),
+       ($o.http_host_header   | select(. != null and . != "")),
+       ($o.bastion_mode       | select(. != null and . != false)),
+       ($o.proxy_type         | select(. != null and . != ""))] | length' < "$plan_json" 2>/dev/null || echo "")
+  cfg_ov_bad=$(jq -r '
+    [.resource_changes[] | select(.address == "cloudflare_zero_trust_tunnel_cloudflared_config.web")][0]
+    | (.change.after.config[0].origin_request // []) as $arr
+    | if ($arr | length) > 1 then "1"
+      elif ($arr | length) == 0 then "0"
+      else
+        ($arr[0] // {}) as $o
+        | if ($o.no_tls_verify == true)
+             or (($o.origin_server_name // "") != "")
+             or (($o.http_host_header // "") != "")
+             or (($o.bastion_mode // false) != false)
+             or (($o.proxy_type // "") != "")
+          then "1" else "0" end
+      end' < "$plan_json" 2>/dev/null || echo "")
+  catchall_ok=$(jq -r '
+    [.resource_changes[] | select(.address == "cloudflare_zero_trust_tunnel_cloudflared_config.web")][0]
+    | (.change.after.config[0].ingress_rule // []) as $r
+    | if ($r | length) == 4
+         and (($r[3].hostname // "") == "")
+         and (($r[3].path // "") == "")
+         and ($r[3].service == "http_status:404")
+         and (([$r[0:3][] | (.hostname // "")] | sort) == ["deploy.soleur.ai", "registry.soleur.ai", "ssh.soleur.ai"])
       then "1" else "0" end' < "$plan_json" 2>/dev/null || echo "")
 
   plan_gate_assert_numeric "$gate" \
-    "bad_local=${bad_local}" "reg_ok=${reg_ok}" "dep_tls_ok=${dep_tls_ok}" || return 1
+    "unknown_bad=${unknown_bad}" "cfg_len=${cfg_len}" "rule_cnt=${rule_cnt}" \
+    "bad_local=${bad_local}" "reg_ok=${reg_ok}" "dep_tls_ok=${dep_tls_ok}" \
+    "dep_ov_bad=${dep_ov_bad}" "cfg_ov_bad=${cfg_ov_bad}" "catchall_ok=${catchall_ok}" || return 1
 
+  if (( unknown_bad != 0 )); then
+    echo "::error::${gate}: ABORT — tunnel config has unknown planned attributes in after_unknown. NOTHING applied."
+    return 1
+  fi
+  if (( cfg_len != 1 )); then
+    echo "::error::${gate}: ABORT — expected exactly 1 config block in tunnel plan, got ${cfg_len}. NOTHING applied."
+    return 1
+  fi
   if (( bad_local != 0 )); then
-    echo "::error::${gate}: ABORT — tunnel plan contains localhost/loopback ingress service. NOTHING applied."
+    echo "::error::${gate}: ABORT — tunnel plan contains localhost/loopback/0.0.0.0 ingress service. NOTHING applied."
     return 1
   fi
   if (( reg_ok != 1 )); then
@@ -87,7 +169,19 @@ _wmfg_check_tunnel_plan_common_rules() {
     return 1
   fi
   if (( dep_tls_ok != 1 )); then
-    echo "::error::${gate}: ABORT — deploy. TLS pin (https + ca_pool=${WMFG_DEPLOY_CA_POOL} + boolean no_tls_verify=false) missing or weakened. NOTHING applied."
+    echo "::error::${gate}: ABORT — deploy. TLS pin (https + ca_pool=${WMFG_DEPLOY_CA_POOL} + boolean no_tls_verify=false + empty path) missing or weakened. NOTHING applied."
+    return 1
+  fi
+  if (( dep_ov_bad != 0 )); then
+    echo "::error::${gate}: ABORT — forbidden origin_request override present on deploy. rule. NOTHING applied."
+    return 1
+  fi
+  if (( cfg_ov_bad != 0 )); then
+    echo "::error::${gate}: ABORT — forbidden config-level origin_request override or no_tls_verify=true present. NOTHING applied."
+    return 1
+  fi
+  if (( rule_cnt != 4 || catchall_ok != 1 )); then
+    echo "::error::${gate}: ABORT — tunnel ingress inventory must be exact closed 4-rule set {deploy,ssh,registry,http_status:404} (got count=${rule_cnt}). NOTHING applied."
     return 1
   fi
   return 0
@@ -96,7 +190,8 @@ _wmfg_check_tunnel_plan_common_rules() {
 # web1_mgmt_failover_gate_ssh <plan_json> [live_cfg_json]
 # Grades MGMT_SSH saved plan (ssh. -> bastion 10.0.1.70:22).
 # Coordinates with open jump-holder PR #14397: a 0-change no-op plan emits ALREADY_CONVERGED
-# ONLY when live_cfg_json is provided and confirms live ssh.* == ssh://10.0.1.70:22 (CTO Item 4).
+# ONLY when live_cfg_json is provided, has valid .success==true envelope, and confirms live
+# first-match ssh.soleur.ai == ssh://10.0.1.70:22 (CTO Item 4).
 web1_mgmt_failover_gate_ssh() {
   _wmfg_refuse_xtrace || return $?
   local gate="web1_mgmt_failover_gate_ssh"
@@ -105,13 +200,13 @@ web1_mgmt_failover_gate_ssh() {
   plan_gate_assert_readable "$gate" "$plan_json" || return 1
   plan_gate_assert_classifiable "$gate" "$plan_json" || return 1
 
-  local total_changes tunnel_changes out_of_scope non_update tunnel_present ssh_count ssh_svc
+  local total_changes tunnel_changes out_of_scope non_update tunnel_present ssh_count ssh_svc dep_svc before_dep_svc
   total_changes=$(jq -r "${_WMFG_CHANGES_JQ} | length" < "$plan_json" 2>/dev/null || echo "")
   tunnel_changes=$(jq -r "${_WMFG_CHANGES_JQ} | [.[] | select(.address == \"cloudflare_zero_trust_tunnel_cloudflared_config.web\")] | length" < "$plan_json" 2>/dev/null || echo "")
   out_of_scope=$(jq -r "${_WMFG_CHANGES_JQ} | [.[] | select(.address != \"cloudflare_zero_trust_tunnel_cloudflared_config.web\")] | length" < "$plan_json" 2>/dev/null || echo "")
   non_update=$(jq -r "${_WMFG_CHANGES_JQ} | [.[] | select(.change.actions != [\"update\"])] | length" < "$plan_json" 2>/dev/null || echo "")
   tunnel_present=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_zero_trust_tunnel_cloudflared_config.web")] | length' < "$plan_json" 2>/dev/null || echo "")
-  ssh_count=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_zero_trust_tunnel_cloudflared_config.web") | .change.after.config[0].ingress_rule[]? | select((.hostname // "") | startswith("ssh."))] | length' < "$plan_json" 2>/dev/null || echo "")
+  ssh_count=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_zero_trust_tunnel_cloudflared_config.web") | .change.after.config[0].ingress_rule[]? | select(((.hostname // "") | ascii_downcase) | startswith("ssh."))] | length' < "$plan_json" 2>/dev/null || echo "")
 
   plan_gate_assert_numeric "$gate" \
     "total_changes=${total_changes}" "tunnel_changes=${tunnel_changes}" \
@@ -135,7 +230,7 @@ web1_mgmt_failover_gate_ssh() {
     return 1
   fi
 
-  ssh_svc=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_zero_trust_tunnel_cloudflared_config.web") | .change.after.config[0].ingress_rule[]? | select((.hostname // "") | startswith("ssh."))][0].service // ""' < "$plan_json" 2>/dev/null || echo "")
+  ssh_svc=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_zero_trust_tunnel_cloudflared_config.web") | .change.after.config[0].ingress_rule[]? | select((.hostname // "") == "ssh.soleur.ai")][0].service // ""' < "$plan_json" 2>/dev/null || echo "")
   if [[ "$ssh_svc" != "$WMFG_BASTION_SSH_SERVICE" ]]; then
     echo "::error::${gate}: ABORT — ssh. target '${ssh_svc}' != canonical bastion '${WMFG_BASTION_SSH_SERVICE}'. NOTHING applied."
     return 1
@@ -143,15 +238,35 @@ web1_mgmt_failover_gate_ssh() {
 
   _wmfg_check_tunnel_plan_common_rules "$gate" "$plan_json" || return 1
 
+  # Cross-route immutability: MGMT_SSH may NEVER repoint deploy. to an unauthorized host (e.g., 10.0.1.20 git-data)
+  # or mutate deploy. away from its prior service.
+  dep_svc=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_zero_trust_tunnel_cloudflared_config.web") | .change.after.config[0].ingress_rule[]? | select((.hostname // "") == "deploy.soleur.ai")][0].service // ""' < "$plan_json" 2>/dev/null || echo "")
+  if [[ "$dep_svc" != "$WMFG_WEB1_DEPLOY_SERVICE" && "$dep_svc" != "$WMFG_WEB2_DEPLOY_SERVICE" ]]; then
+    echo "::error::${gate}: ABORT — deploy. service '${dep_svc}' outside allowed {${WMFG_WEB1_DEPLOY_SERVICE}, ${WMFG_WEB2_DEPLOY_SERVICE}}. NOTHING applied."
+    return 1
+  fi
+  before_dep_svc=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_zero_trust_tunnel_cloudflared_config.web") | .change.before.config[0].ingress_rule[]? | select((.hostname // "") == "deploy.soleur.ai")][0].service // ""' < "$plan_json" 2>/dev/null || echo "")
+  if [[ -n "$before_dep_svc" && "$before_dep_svc" != "$dep_svc" ]]; then
+    echo "::error::${gate}: ABORT — MGMT_SSH must not mutate deploy. service ('${before_dep_svc}' -> '${dep_svc}'). NOTHING applied."
+    return 1
+  fi
+
   if (( total_changes == 0 )); then
-    if [[ -z "$live_cfg_json" || ! -r "$live_cfg_json" ]]; then
+    if [[ -z "$live_cfg_json" || ! -f "$live_cfg_json" || ! -r "$live_cfg_json" ]]; then
       echo "::error::${gate}: ABORT — 0-change no-op plan requires readable live tunnel readback (live tunnel readback required to confirm #14397 convergence). NOTHING applied."
       return 1
     fi
-    local live_cnt live_svc
-    live_cnt=$(tunnel_config_route_count "$live_cfg_json" "ssh" 2>/dev/null || echo "")
-    live_svc=$(tunnel_config_route_services "$live_cfg_json" "ssh" 2>/dev/null || echo "")
-    if [[ "$live_cnt" != "1" || "$live_svc" != "$WMFG_BASTION_SSH_SERVICE" ]]; then
+    local env_ok live_cnt live_svc live_fm
+    env_ok=$(jq -r 'if .success == true and (.result.config.ingress | type) == "array" then "1" else "0" end' < "$live_cfg_json" 2>/dev/null || echo "0")
+    if [[ "$env_ok" != "1" ]]; then
+      echo "::error::${gate}: ABORT — malformed live tunnel config envelope on no-op check. NOTHING applied."
+      return 1
+    fi
+    live_cnt=$(tunnel_config_route_count "$live_cfg_json" "ssh" 2>/dev/null) || { echo "::error::${gate}: ABORT — tunnel_config_route_count failed."; return 1; }
+    live_svc=$(tunnel_config_route_services "$live_cfg_json" "ssh" 2>/dev/null) || { echo "::error::${gate}: ABORT — tunnel_config_route_services failed."; return 1; }
+    live_fm=$(tunnel_config_first_match "$live_cfg_json" "ssh.soleur.ai" 2>/dev/null) || { echo "::error::${gate}: ABORT — tunnel_config_first_match failed."; return 1; }
+    if [[ "$live_cnt" != "1" || "$live_svc" != "$WMFG_BASTION_SSH_SERVICE" ]] \
+       || ! jq -e --arg svc "$WMFG_BASTION_SSH_SERVICE" '.hostname == "ssh.soleur.ai" and (.path // "") == "" and .service == $svc' <<<"${live_fm#* }" >/dev/null 2>&1; then
       echo "::error::${gate}: ABORT — live ssh. route count='${live_cnt}' service='${live_svc}' contradicts ${WMFG_BASTION_SSH_SERVICE}. NOTHING applied."
       return 1
     fi
@@ -168,31 +283,32 @@ web1_mgmt_failover_gate_ssh() {
   return 0
 }
 
-# web1_mgmt_failover_gate_deploy <plan_json> [expected_web2_ip]
+# web1_mgmt_failover_gate_deploy <plan_json> [expected_web2_ip] [live_cfg_json]
 # Grades MGMT_DEPLOY saved plan (deploy. -> web-2 https://10.0.1.11:9443 with ca_pool and
-# literal boolean no_tls_verify=false). Explicitly rejects 10.0.1.20 (git-data).
+# literal boolean no_tls_verify=false). Explicitly rejects 10.0.1.20 (git-data), pins ssh.
+# to bastion (never deleted or failed back), and requires live_cfg_json on 0-change no-op.
 web1_mgmt_failover_gate_deploy() {
   _wmfg_refuse_xtrace || return $?
   local gate="web1_mgmt_failover_gate_deploy"
-  local plan_json="${1:-}" expected_ip="${2:-$WMFG_WEB2_PRIVATE_IP}"
+  local plan_json="${1:-}" expected_ip="${2:-$WMFG_WEB2_PRIVATE_IP}" live_cfg_json="${3:-}"
 
   plan_gate_assert_readable "$gate" "$plan_json" || return 1
   plan_gate_assert_classifiable "$gate" "$plan_json" || return 1
 
-  if [[ "$expected_ip" != "10.0.1.11" ]]; then
-    echo "::error::${gate}: ABORT — expected_web2_ip '${expected_ip}' must be canonical web-2 10.0.1.11 (10.0.1.20 is git-data). NOTHING applied."
+  if [[ "$expected_ip" != "$WMFG_WEB2_PRIVATE_IP" ]]; then
+    echo "::error::${gate}: ABORT — expected_web2_ip '${expected_ip}' must be canonical web-2 ${WMFG_WEB2_PRIVATE_IP} (10.0.1.20 is git-data). NOTHING applied."
     return 1
   fi
   local want_service="https://${expected_ip}:9443"
 
-  local total_changes out_of_scope non_update tunnel_present dep_count dep_svc dep_ca dep_ntv_ok dep_bad_override first_match_ok
+  local total_changes out_of_scope non_update tunnel_present dep_count dep_svc dep_ca dep_ntv_ok dep_bad_override first_match_ok ssh_svc before_ssh_svc
   total_changes=$(jq -r "${_WMFG_CHANGES_JQ} | length" < "$plan_json" 2>/dev/null || echo "")
   out_of_scope=$(jq -r "${_WMFG_CHANGES_JQ} | [.[] | select(.address != \"cloudflare_zero_trust_tunnel_cloudflared_config.web\")] | length" < "$plan_json" 2>/dev/null || echo "")
   non_update=$(jq -r "${_WMFG_CHANGES_JQ} | [.[] | select(.change.actions != [\"update\"])] | length" < "$plan_json" 2>/dev/null || echo "")
   tunnel_present=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_zero_trust_tunnel_cloudflared_config.web")] | length' < "$plan_json" 2>/dev/null || echo "")
-  dep_count=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_zero_trust_tunnel_cloudflared_config.web") | .change.after.config[0].ingress_rule[]? | select((.hostname // "") | startswith("deploy."))] | length' < "$plan_json" 2>/dev/null || echo "")
-  dep_ntv_ok=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_zero_trust_tunnel_cloudflared_config.web") | .change.after.config[0].ingress_rule[]? | select((.hostname // "") | startswith("deploy."))][0] | if (.origin_request[0].no_tls_verify | type == "boolean") and (.origin_request[0].no_tls_verify == false) then "1" else "0" end' < "$plan_json" 2>/dev/null || echo "")
-  dep_bad_override=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_zero_trust_tunnel_cloudflared_config.web") | .change.after.config[0].ingress_rule[]? | select((.hostname // "") | startswith("deploy."))][0] | (.origin_request[0] // {}) as $o | [($o.origin_server_name // empty), ($o.http_host_header // empty), ($o.bastion_mode // empty), ($o.proxy_type // empty)] | length' < "$plan_json" 2>/dev/null || echo "")
+  dep_count=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_zero_trust_tunnel_cloudflared_config.web") | .change.after.config[0].ingress_rule[]? | select(((.hostname // "") | ascii_downcase) | startswith("deploy."))] | length' < "$plan_json" 2>/dev/null || echo "")
+  dep_ntv_ok=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_zero_trust_tunnel_cloudflared_config.web") | .change.after.config[0].ingress_rule[]? | select(((.hostname // "") | ascii_downcase) | startswith("deploy."))][0] | if (.origin_request[0].no_tls_verify | type == "boolean") and (.origin_request[0].no_tls_verify == false) then "1" else "0" end' < "$plan_json" 2>/dev/null || echo "")
+  dep_bad_override=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_zero_trust_tunnel_cloudflared_config.web") | .change.after.config[0].ingress_rule[]? | select(((.hostname // "") | ascii_downcase) | startswith("deploy."))][0] | (.origin_request[0] // {}) as $o | [($o.origin_server_name | select(. != null and . != "")), ($o.http_host_header | select(. != null and . != "")), ($o.bastion_mode | select(. != null and . != false)), ($o.proxy_type | select(. != null and . != ""))] | length' < "$plan_json" 2>/dev/null || echo "")
   first_match_ok=$(jq -r '
     [.resource_changes[] | select(.address == "cloudflare_zero_trust_tunnel_cloudflared_config.web")
      | .change.after.config[0].ingress_rule // [] | to_entries[]
@@ -200,7 +316,7 @@ web1_mgmt_failover_gate_deploy() {
               | $n == "" or ($n | ascii_downcase) == "deploy.soleur.ai"
                 or (($n | startswith("*")) and ("deploy.soleur.ai" | endswith($n[1:] | ascii_downcase)))
                 or ($n | explode | any(. > 127)))]
-    | if (length > 0) and ((.[0].value.hostname // "") == "deploy.soleur.ai") then "1" else "0" end' < "$plan_json" 2>/dev/null || echo "")
+    | if (length > 0) and ((.[0].value.hostname // "") == "deploy.soleur.ai") and ((.[0].value.path // "") == "") then "1" else "0" end' < "$plan_json" 2>/dev/null || echo "")
 
   plan_gate_assert_numeric "$gate" \
     "total_changes=${total_changes}" "out_of_scope=${out_of_scope}" \
@@ -221,7 +337,7 @@ web1_mgmt_failover_gate_deploy() {
     return 1
   fi
   if (( first_match_ok != 1 )); then
-    echo "::error::${gate}: ABORT — first-match ordering violated for deploy.soleur.ai. NOTHING applied."
+    echo "::error::${gate}: ABORT — first-match ordering or empty-path violated for deploy.soleur.ai. NOTHING applied."
     return 1
   fi
   if (( dep_ntv_ok != 1 )); then
@@ -233,8 +349,8 @@ web1_mgmt_failover_gate_deploy() {
     return 1
   fi
 
-  dep_svc=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_zero_trust_tunnel_cloudflared_config.web") | .change.after.config[0].ingress_rule[]? | select((.hostname // "") | startswith("deploy."))][0].service // ""' < "$plan_json" 2>/dev/null || echo "")
-  dep_ca=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_zero_trust_tunnel_cloudflared_config.web") | .change.after.config[0].ingress_rule[]? | select((.hostname // "") | startswith("deploy."))][0].origin_request[0].ca_pool // ""' < "$plan_json" 2>/dev/null || echo "")
+  dep_svc=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_zero_trust_tunnel_cloudflared_config.web") | .change.after.config[0].ingress_rule[]? | select((.hostname // "") == "deploy.soleur.ai")][0].service // ""' < "$plan_json" 2>/dev/null || echo "")
+  dep_ca=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_zero_trust_tunnel_cloudflared_config.web") | .change.after.config[0].ingress_rule[]? | select((.hostname // "") == "deploy.soleur.ai")][0].origin_request[0].ca_pool // ""' < "$plan_json" 2>/dev/null || echo "")
 
   if [[ "$dep_svc" != "$want_service" ]]; then
     echo "::error::${gate}: ABORT — deploy. service '${dep_svc}' != canonical '${want_service}'. NOTHING applied."
@@ -247,52 +363,89 @@ web1_mgmt_failover_gate_deploy() {
 
   _wmfg_check_tunnel_plan_common_rules "$gate" "$plan_json" || return 1
 
+  # Cross-route immutability: MGMT_DEPLOY requires ssh. already at bastion and unchanged vs before.
+  ssh_svc=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_zero_trust_tunnel_cloudflared_config.web") | .change.after.config[0].ingress_rule[]? | select((.hostname // "") == "ssh.soleur.ai")][0].service // ""' < "$plan_json" 2>/dev/null || echo "")
+  if [[ "$ssh_svc" != "$WMFG_BASTION_SSH_SERVICE" ]]; then
+    echo "::error::${gate}: ABORT — MGMT_DEPLOY requires ssh. at bastion '${WMFG_BASTION_SSH_SERVICE}', got '${ssh_svc}'. NOTHING applied."
+    return 1
+  fi
+  before_ssh_svc=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_zero_trust_tunnel_cloudflared_config.web") | .change.before.config[0].ingress_rule[]? | select((.hostname // "") == "ssh.soleur.ai")][0].service // ""' < "$plan_json" 2>/dev/null || echo "")
+  if [[ -n "$before_ssh_svc" && "$before_ssh_svc" != "$ssh_svc" ]]; then
+    echo "::error::${gate}: ABORT — MGMT_DEPLOY must not mutate ssh. service ('${before_ssh_svc}' -> '${ssh_svc}'). NOTHING applied."
+    return 1
+  fi
+
+  if (( total_changes == 0 )); then
+    if [[ -z "$live_cfg_json" || ! -f "$live_cfg_json" || ! -r "$live_cfg_json" ]]; then
+      echo "::error::${gate}: ABORT — 0-change no-op MGMT_DEPLOY plan requires readable live tunnel readback. NOTHING applied."
+      return 1
+    fi
+    web1_mgmt_verify_tunnel_readback "$live_cfg_json" "$WMFG_BASTION_SSH_SERVICE" "$want_service" >/dev/null || {
+      echo "::error::${gate}: ABORT — live tunnel readback contradicted no-op MGMT_DEPLOY plan. NOTHING applied."
+      return 1
+    }
+    echo "ALREADY_CONVERGED route=MGMT_DEPLOY service=${want_service}"
+    return 0
+  fi
+
   echo "PASS route=MGMT_DEPLOY service=${want_service}"
   return 0
 }
 
-# web1_mgmt_verify_web2_eligibility <eligibility_json>
+# web1_mgmt_verify_web2_eligibility <eligibility_json> [now_utc]
 # Fail-closed verifier for the complete web-2 read-only serve-gate chain.
+# Names every failing field in `failed=<csv>`; when collected_at/valid_until are present, enforces
+# ISO-8601 UTC freshness against now_utc (default current UTC).
 web1_mgmt_verify_web2_eligibility() {
   _wmfg_refuse_xtrace || return $?
-  local elig_json="${1:-}"
-  if [[ -z "$elig_json" || ! -r "$elig_json" ]]; then
-    echo "::error::web1_mgmt_verify_web2_eligibility: ABORT — eligibility file absent or unreadable."
+  local elig_json="${1:-}" now_utc="${2:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
+  if [[ -z "$elig_json" || ! -f "$elig_json" || ! -r "$elig_json" ]]; then
+    echo "::error::web1_mgmt_verify_web2_eligibility: ABORT — eligibility file absent or unreadable (failed=file_unreadable)."
     return 1
   fi
-  local ok
-  ok=$(jq -r '
-    if (type != "object") then "0"
-    elif (.legal_audit_pass == true)
-      and (.lb_weight_gate_marker_pass == true)
-      and (.relay_bind_probe_pass == true)
-      and (.per_instance_soak_pass == true)
-      and (.git_data_luks_prereq_pass == true)
-      and (.deep_workspace_ready == true)
-      and (.workspace_read_correctness_pass == true)
-      and (.freshness_ok == true)
-      and (.root_disk_fallback == false)
-      and (.holder_health_verdict == "PASS")
-      and ((.lease_generation | type) == "string" and (.lease_generation | length) > 0)
-      and (.mapper_device == "/dev/mapper/workspaces")
-    then "1" else "0" end' < "$elig_json" 2>/dev/null || echo "0")
-  if [[ "$ok" != "1" ]]; then
-    echo "::error::web1_mgmt_verify_web2_eligibility: ABORT — web-2 eligibility chain incomplete or failed (web-2 weight stays 0; HOLD)."
+  local failed_csv
+  failed_csv=$(jq -r --arg now "$now_utc" '
+    if (type != "object") then "not_object"
+    else
+      [
+        (if .legal_audit_pass == true then empty else "legal_audit_pass" end),
+        (if .lb_weight_gate_marker_pass == true then empty else "lb_weight_gate_marker_pass" end),
+        (if .relay_bind_probe_pass == true then empty else "relay_bind_probe_pass" end),
+        (if .per_instance_soak_pass == true then empty else "per_instance_soak_pass" end),
+        (if .git_data_luks_prereq_pass == true then empty else "git_data_luks_prereq_pass" end),
+        (if .deep_workspace_ready == true then empty else "deep_workspace_ready" end),
+        (if .workspace_read_correctness_pass == true then empty else "workspace_read_correctness_pass" end),
+        (if .freshness_ok == true then empty else "freshness_ok" end),
+        (if .root_disk_fallback == false then empty else "root_disk_fallback" end),
+        (if .holder_health_verdict == "PASS" then empty else "holder_health_verdict" end),
+        (if ((.lease_generation | type) == "string" and (.lease_generation | length) > 0) then empty else "lease_generation" end),
+        (if .mapper_device == "/dev/mapper/workspaces" then empty else "mapper_device" end),
+        (if (has("collected_at") or has("valid_until")) then
+           if ((.collected_at | type) == "string" and (.valid_until | type) == "string"
+               and (.collected_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))
+               and (.valid_until  | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))
+               and (.collected_at < .valid_until)
+               and ($now < .valid_until))
+           then empty else "timestamp_freshness" end
+         else empty end)
+      ] | join(",")
+    end' < "$elig_json" 2>/dev/null || echo "invalid_json")
+  if [[ -n "$failed_csv" ]]; then
+    echo "::error::web1_mgmt_verify_web2_eligibility: ABORT — web-2 eligibility chain incomplete or failed (failed=${failed_csv}; web-2 weight stays 0; HOLD)."
     return 1
   fi
   echo "PASS web2_eligibility=complete"
   return 0
 }
 
-# web1_mgmt_failover_gate_fallback <plan_json> <eligibility_json> [expected_ipv4]
+# web1_mgmt_failover_gate_fallback <plan_json> <eligibility_json> [expected_ipv4] [live_record_json]
 # Grades pre-Q MGMT_FALLBACK saved plan (proxied cloudflare_record.app -> eligible web-2 IPv4).
-# Resolves web-1/web-2 IPv4s from .prior_state.values.root_module.resources[] first (for
-# -target=cloudflare_record.app plans where non-targeted hosts are absent from .resource_changes[]),
-# falling back to .resource_changes[] no-op rows for minimal unit fixtures.
+# Resolves web-1/web-2 IPv4s from .prior_state.values.root_module.resources[] (managed, non-deposed,
+# unique) first, falling back to .resource_changes[] no-op rows only when prior_state is absent.
 web1_mgmt_failover_gate_fallback() {
   _wmfg_refuse_xtrace || return $?
   local gate="web1_mgmt_failover_gate_fallback"
-  local plan_json="${1:-}" elig_json="${2:-}" expected_ipv4="${3:-}"
+  local plan_json="${1:-}" elig_json="${2:-}" expected_ipv4="${3:-}" live_record_json="${4:-}"
 
   web1_mgmt_verify_web2_eligibility "$elig_json" >/dev/null || {
     echo "::error::${gate}: ABORT — pre-Q web-2 eligibility gate failed. NOTHING applied."
@@ -302,16 +455,26 @@ web1_mgmt_failover_gate_fallback() {
   plan_gate_assert_readable "$gate" "$plan_json" || return 1
   plan_gate_assert_classifiable "$gate" "$plan_json" || return 1
 
-  local total_changes out_of_scope non_update app_present
+  local total_changes out_of_scope non_update app_present unknown_bad
   total_changes=$(jq -r "${_WMFG_CHANGES_JQ} | length" < "$plan_json" 2>/dev/null || echo "")
   out_of_scope=$(jq -r "${_WMFG_CHANGES_JQ} | [.[] | select(.address != \"cloudflare_record.app\")] | length" < "$plan_json" 2>/dev/null || echo "")
   non_update=$(jq -r "${_WMFG_CHANGES_JQ} | [.[] | select(.change.actions != [\"update\"])] | length" < "$plan_json" 2>/dev/null || echo "")
   app_present=$(jq -r '[.resource_changes[] | select(.address == "cloudflare_record.app")] | length' < "$plan_json" 2>/dev/null || echo "")
+  unknown_bad=$(jq -r '
+    [.resource_changes[] | select(.address == "cloudflare_record.app")
+     | .change.after_unknown // {}
+     | select((. == true) or ((type == "object") and (
+         (.zone_id // false) != false or (.name // false) != false or (.type // false) != false
+         or (.proxied // false) != false or (.content // false) != false)))] | length' < "$plan_json" 2>/dev/null || echo "")
 
   plan_gate_assert_numeric "$gate" \
     "total_changes=${total_changes}" "out_of_scope=${out_of_scope}" \
-    "non_update=${non_update}" "app_present=${app_present}" || return 1
+    "non_update=${non_update}" "app_present=${app_present}" "unknown_bad=${unknown_bad}" || return 1
 
+  if (( unknown_bad != 0 )); then
+    echo "::error::${gate}: ABORT — cloudflare_record.app has unknown planned attributes in after_unknown. NOTHING applied."
+    return 1
+  fi
   if (( out_of_scope != 0 )); then
     echo "::error::${gate}: ABORT — ${out_of_scope} out-of-scope resource change(s) in MGMT_FALLBACK plan. NOTHING applied."
     return 1
@@ -321,17 +484,23 @@ web1_mgmt_failover_gate_fallback() {
     return 1
   fi
 
-  local web1_ip web2_ip rec_name rec_type rec_proxied rec_content rec_zone
-  web1_ip=$(jq -r '
-    ([.prior_state.values.root_module.resources[]? | select(.address == "hcloud_server.web[\"web-1\"]")][0].values.ipv4_address)
-    // ([.resource_changes[] | select(.address == "hcloud_server.web[\"web-1\"]" and .change.actions == ["no-op"])][0].change.after.ipv4_address)
-    // ""' < "$plan_json" 2>/dev/null || echo "")
-  web2_ip=$(jq -r '
-    ([.prior_state.values.root_module.resources[]? | select(.address == "hcloud_server.web[\"web-2\"]")][0].values.ipv4_address)
-    // ([.resource_changes[] | select(.address == "hcloud_server.web[\"web-2\"]" and .change.actions == ["no-op"])][0].change.after.ipv4_address)
-    // ""' < "$plan_json" 2>/dev/null || echo "")
+  local has_prior web1_ip web2_ip rec_name rec_type rec_proxied rec_content rec_zone
+  has_prior=$(jq -r 'if (.prior_state.values.root_module.resources | type) == "array" then "1" else "0" end' < "$plan_json" 2>/dev/null || echo "0")
+  if [[ "$has_prior" == "1" ]]; then
+    web1_ip=$(jq -r '
+      [.prior_state.values.root_module.resources[]
+       | select(.address == "hcloud_server.web[\"web-1\"]" and ((.mode // "managed") == "managed") and ((.deposed_key // "") == ""))]
+      | if length == 1 then (.[0].values.ipv4_address // "") else "" end' < "$plan_json" 2>/dev/null || echo "")
+    web2_ip=$(jq -r '
+      [.prior_state.values.root_module.resources[]
+       | select(.address == "hcloud_server.web[\"web-2\"]" and ((.mode // "managed") == "managed") and ((.deposed_key // "") == ""))]
+      | if length == 1 then (.[0].values.ipv4_address // "") else "" end' < "$plan_json" 2>/dev/null || echo "")
+  else
+    web1_ip=$(jq -r '[.resource_changes[] | select(.address == "hcloud_server.web[\"web-1\"]" and .change.actions == ["no-op"])] | if length == 1 then (.[0].change.after.ipv4_address // "") else "" end' < "$plan_json" 2>/dev/null || echo "")
+    web2_ip=$(jq -r '[.resource_changes[] | select(.address == "hcloud_server.web[\"web-2\"]" and .change.actions == ["no-op"])] | if length == 1 then (.[0].change.after.ipv4_address // "") else "" end' < "$plan_json" 2>/dev/null || echo "")
+  fi
   if ! _wmfg_is_ipv4 "$web1_ip" || ! _wmfg_is_ipv4 "$web2_ip" || [[ "$web1_ip" == "$web2_ip" ]]; then
-    echo "::error::${gate}: ABORT — could not resolve distinct web-1/web-2 IPv4s from prior_state or no-op plan rows (web1='${web1_ip}' web2='${web2_ip}'). NOTHING applied."
+    echo "::error::${gate}: ABORT — could not resolve distinct public/test web-1/web-2 IPv4s from prior_state or no-op plan rows (web1='${web1_ip}' web2='${web2_ip}'). NOTHING applied."
     return 1
   fi
 
@@ -345,7 +514,7 @@ web1_mgmt_failover_gate_fallback() {
     echo "::error::${gate}: ABORT — cloudflare_record.app must remain proxied A record for 'app' (got name='${rec_name}' type='${rec_type}' proxied='${rec_proxied}'). NOTHING applied."
     return 1
   fi
-  if [[ -n "$rec_zone" && "$rec_zone" != "$WMFG_CF_ZONE_ID" ]]; then
+  if [[ "$rec_zone" != "$WMFG_CF_ZONE_ID" ]]; then
     echo "::error::${gate}: ABORT — cloudflare_record.app zone_id '${rec_zone}' != '${WMFG_CF_ZONE_ID}'. NOTHING applied."
     return 1
   fi
@@ -358,6 +527,19 @@ web1_mgmt_failover_gate_fallback() {
     return 1
   fi
 
+  if (( total_changes == 0 )); then
+    if [[ -z "$live_record_json" || ! -f "$live_record_json" || ! -r "$live_record_json" ]]; then
+      echo "::error::${gate}: ABORT — 0-change no-op MGMT_FALLBACK plan requires readable live Cloudflare record readback. NOTHING applied."
+      return 1
+    fi
+    web1_mgmt_verify_apex_fallback_readback "$live_record_json" "$web2_ip" "$web1_ip" "$elig_json" >/dev/null || {
+      echo "::error::${gate}: ABORT — live apex record readback contradicted no-op MGMT_FALLBACK plan. NOTHING applied."
+      return 1
+    }
+    echo "ALREADY_CONVERGED route=MGMT_FALLBACK target=web-2 ipv4=${web2_ip}"
+    return 0
+  fi
+
   echo "PASS route=MGMT_FALLBACK target=web-2 ipv4=${web2_ip}"
   return 0
 }
@@ -366,10 +548,12 @@ web1_mgmt_failover_gate_fallback() {
 # Classifies ssh., deploy., and fallback routes + authenticated readbacks; returns 0 ONLY on
 # READY_FOR_Q (all 3 new+pass and all 5 checks pass), else returns 1 with HOLD_Q and explicit
 # roll-forward/rollback criteria (implicit_failback=FORBIDDEN).
+# `$moved` tracks every route whose state == "new" (including routes whose readback failed) so
+# mutated production routes are never hidden from rollback/roll-forward planners.
 web1_mgmt_failover_classify_routes() {
   _wmfg_refuse_xtrace || return $?
   local state_json="${1:-}"
-  if [[ -z "$state_json" || ! -r "$state_json" ]]; then
+  if [[ -z "$state_json" || ! -f "$state_json" || ! -r "$state_json" ]]; then
     echo "VERDICT=HOLD_Q classification=unknown_state moved=none unmoved=none failed=state_unreadable roll_forward=capture_fresh_route_state rollback=none implicit_failback=FORBIDDEN"
     return 1
   fi
@@ -380,8 +564,8 @@ web1_mgmt_failover_classify_routes() {
     def ok_r: . == "pass" or . == "fail" or . == "unknown";
     if (type != "object") or (.routes | type != "object") or (.checks | type != "object") then
       "INVALID"
-    elif ([.routes | keys[] ] | sort) != ["deploy","fallback","ssh"]
-      or ([.checks | keys[] ] | sort) != ["bastion_ssh_verdict","connector_census","deploy_tls_sha_verdict","fallback_eligibility_verdict","registry_ro_verdict"]
+    elif ([.routes | keys[]] | sort) != ["deploy","fallback","ssh"]
+      or ([.checks | keys[]] | sort) != ["bastion_ssh_verdict","connector_census","deploy_tls_sha_verdict","fallback_eligibility_verdict","registry_ro_verdict"]
     then
       "INVALID"
     elif (all(.routes[]; (.state | ok_s) and (.readback | ok_r)) | not)
@@ -390,21 +574,24 @@ web1_mgmt_failover_classify_routes() {
       "INVALID"
     else
       .routes as $rt | .checks as $ck |
-      ([ "ssh", "deploy", "fallback" ] | map(select($rt[.].state == "new" and $rt[.].readback == "pass"))) as $moved |
-      ([ "ssh", "deploy", "fallback" ] | map(select($rt[.].state == "old"))) as $unmoved |
-      ([ "ssh", "deploy", "fallback" ] | map(select($rt[.].state == "partial" or $rt[.].state == "unknown" or $rt[.].readback != "pass"))) as $rfail |
-      ([ "connector_census", "bastion_ssh_verdict", "deploy_tls_sha_verdict", "registry_ro_verdict", "fallback_eligibility_verdict" ] | map(select($ck[.] != "pass"))) as $cfail |
+      (["ssh","deploy","fallback"] | map(select($rt[.].state == "new"))) as $moved |
+      (["ssh","deploy","fallback"] | map(select($rt[.].state == "old"))) as $unmoved |
+      (["ssh","deploy","fallback"] | map(select($rt[.].state == "partial" or $rt[.].state == "unknown" or $rt[.].readback != "pass"))) as $rfail |
+      (["connector_census","bastion_ssh_verdict","deploy_tls_sha_verdict","registry_ro_verdict","fallback_eligibility_verdict"] | map(select($ck[.] != "pass"))) as $cfail |
       ($rfail + $cfail | unique) as $failed |
-      if ($moved | length) == 3 and ($cfail | length) == 0 then
+      (if ($moved | length) > 0 then ($moved | join(",")) else "none" end) as $mstr |
+      (if ($unmoved | length) > 0 then ($unmoved | join(",")) else "none" end) as $ustr |
+      (if ($failed | length) > 0 then ($failed | join(",")) else "none" end) as $fstr |
+      if ($moved | length) == 3 and ($rfail | length) == 0 and ($cfail | length) == 0 then
         "READY_FOR_Q|all_new_verified|ssh,deploy,fallback|none|none|proceed_to_Q1|none"
       elif (any($rt[]; .state == "unknown" or .readback == "unknown") or any($ck[]; . == "unknown")) then
-        "HOLD_Q|unknown_state|\(if ($moved|length)>0 then ($moved|join(",")) else "none" end)|\(if ($unmoved|length)>0 then ($unmoved|join(",")) else "none" end)|\(if ($failed|length)>0 then ($failed|join(",")) else "none" end)|reprobe_unknown_routes_and_checks_before_new_plan|none_until_classified"
-      elif ($unmoved | length) == 3 and (all($rt[]; .state == "old")) then
-        "HOLD_Q|clean_old|none|ssh,deploy,fallback|\(if ($failed|length)>0 then ($failed|join(",")) else "none" end)|approve_and_execute_MGMT_SSH_then_MGMT_DEPLOY_then_MGMT_FALLBACK|already_on_old_baseline"
+        "HOLD_Q|unknown_state|\($mstr)|\($ustr)|\($fstr)|reprobe_unknown_routes_and_checks_before_new_plan|none_until_classified"
+      elif ($unmoved | length) == 3 and (all($rt[]; .state == "old")) and ($failed | length) == 0 then
+        "HOLD_Q|clean_old|none|ssh,deploy,fallback|none|approve_and_execute_MGMT_SSH_then_MGMT_DEPLOY_then_MGMT_FALLBACK|already_on_old_baseline"
       elif (any($rt[]; .state == "new") and any($rt[]; .state != "new")) or any($rt[]; .state == "partial") then
-        "HOLD_Q|partial_split|\(if ($moved|length)>0 then ($moved|join(",")) else "none" end)|\(if ($unmoved|length)>0 then ($unmoved|join(",")) else "none" end)|\(if ($failed|length)>0 then ($failed|join(",")) else "none" end)|complete_remaining_routes_via_new_approved_manifest|revert_moved_routes_via_new_approved_plan_only"
+        "HOLD_Q|partial_split|\($mstr)|\($ustr)|\($fstr)|complete_remaining_routes_via_new_approved_manifest|revert_moved_routes_via_new_approved_plan_only"
       else
-        "HOLD_Q|readback_failed|\(if ($moved|length)>0 then ($moved|join(",")) else "none" end)|\(if ($unmoved|length)>0 then ($unmoved|join(",")) else "none" end)|\(if ($failed|length)>0 then ($failed|join(",")) else "none" end)|remediate_failed_readbacks_and_reverify_before_Q1|revert_via_new_approved_plan_only"
+        "HOLD_Q|readback_failed|\($mstr)|\($ustr)|\($fstr)|remediate_failed_readbacks_and_reverify_before_Q1|revert_via_new_approved_plan_only"
       end
     end' < "$state_json" 2>/dev/null || echo "INVALID")
 
@@ -429,7 +616,7 @@ web1_mgmt_failover_classify_routes() {
 web1_mgmt_verify_tunnel_readback() {
   _wmfg_refuse_xtrace || return $?
   local cfg_json="${1:-}" want_ssh="${2:-}" want_deploy="${3:-}" want_reg="${4:-$WMFG_REGISTRY_SERVICE}"
-  if [[ -z "$cfg_json" || ! -r "$cfg_json" ]]; then
+  if [[ -z "$cfg_json" || ! -f "$cfg_json" || ! -r "$cfg_json" ]]; then
     echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — cfg_json absent or unreadable."
     return 1
   fi
@@ -439,18 +626,26 @@ web1_mgmt_verify_tunnel_readback() {
     echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — malformed tunnel config response."
     return 1
   fi
-  local ssh_c ssh_s dep_c dep_s reg_c reg_s dep_ca dep_ntv cfg_ntv fm bad_local
-  ssh_c=$(tunnel_config_route_count "$cfg_json" "ssh")
-  ssh_s=$(tunnel_config_route_services "$cfg_json" "ssh")
-  dep_c=$(tunnel_config_route_count "$cfg_json" "deploy")
-  dep_s=$(tunnel_config_route_services "$cfg_json" "deploy")
-  reg_c=$(tunnel_config_route_count "$cfg_json" "registry")
-  reg_s=$(tunnel_config_route_services "$cfg_json" "registry")
-  dep_ca=$(tunnel_config_route_origin_request "$cfg_json" "deploy" "caPool")
-  dep_ntv=$(tunnel_config_route_origin_request "$cfg_json" "deploy" "noTLSVerify")
-  cfg_ntv=$(tunnel_config_origin_request "$cfg_json" "noTLSVerify")
-  fm=$(tunnel_config_first_match "$cfg_json" "deploy.soleur.ai")
-  bad_local=$(jq -r '[.result.config.ingress[]? | select((.service // "") | test("(localhost|127\\.0\\.0\\.1|::1)"))] | length' < "$cfg_json" 2>/dev/null || echo "1")
+  local ssh_c ssh_s dep_c dep_s reg_c reg_s dep_ca dep_ntv cfg_ntv fm bad_local bad_ov
+  ssh_c=$(tunnel_config_route_count "$cfg_json" "ssh") || { echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — ssh count read failed."; return 1; }
+  ssh_s=$(tunnel_config_route_services "$cfg_json" "ssh") || { echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — ssh service read failed."; return 1; }
+  dep_c=$(tunnel_config_route_count "$cfg_json" "deploy") || { echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — deploy count read failed."; return 1; }
+  dep_s=$(tunnel_config_route_services "$cfg_json" "deploy") || { echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — deploy service read failed."; return 1; }
+  reg_c=$(tunnel_config_route_count "$cfg_json" "registry") || { echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — registry count read failed."; return 1; }
+  reg_s=$(tunnel_config_route_services "$cfg_json" "registry") || { echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — registry service read failed."; return 1; }
+  dep_ca=$(tunnel_config_route_origin_request "$cfg_json" "deploy" "caPool") || { echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — deploy caPool read failed."; return 1; }
+  dep_ntv=$(tunnel_config_route_origin_request "$cfg_json" "deploy" "noTLSVerify") || { echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — deploy noTLSVerify read failed."; return 1; }
+  cfg_ntv=$(tunnel_config_origin_request "$cfg_json" "noTLSVerify") || { echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — config originRequest read failed."; return 1; }
+  fm=$(tunnel_config_first_match "$cfg_json" "deploy.soleur.ai") || { echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — first-match read failed."; return 1; }
+  bad_local=$(jq -r '[.result.config.ingress[]? | select((.service // "") | test("(localhost|127\\.|0\\.0\\.0\\.0|::1|::ffff:127\\.)"; "i"))] | length' < "$cfg_json" 2>/dev/null || echo "1")
+  bad_ov=0
+  local ov_k ov_v
+  for ov_k in originServerName httpHostHeader bastionMode proxyType; do
+    ov_v=$(tunnel_config_route_origin_request "$cfg_json" "deploy" "$ov_k") || { echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — deploy ${ov_k} read failed."; return 1; }
+    if [[ "$ov_v" != "absent" && "$ov_v" != '""' && "$ov_v" != "false" ]]; then bad_ov=1; fi
+    ov_v=$(tunnel_config_origin_request "$cfg_json" "$ov_k") || { echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — config ${ov_k} read failed."; return 1; }
+    if [[ "$ov_v" != "absent" && "$ov_v" != '""' && "$ov_v" != "false" ]]; then bad_ov=1; fi
+  done
 
   if [[ "$bad_local" != "0" ]]; then
     echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — loopback/localhost rule detected."
@@ -468,12 +663,12 @@ web1_mgmt_verify_tunnel_readback() {
     echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — registry. count=${reg_c} service='${reg_s}' != '${want_reg}'."
     return 1
   fi
-  if [[ "$dep_ca" != "\"${WMFG_DEPLOY_CA_POOL}\"" || "$dep_ntv" != "false" || "$cfg_ntv" == "true" ]]; then
-    echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — deploy. TLS originRequest pin failed (caPool=${dep_ca} noTLSVerify=${dep_ntv} cfgNoTLSVerify=${cfg_ntv})."
+  if [[ "$dep_ca" != "\"${WMFG_DEPLOY_CA_POOL}\"" || "$dep_ntv" != "false" || ( "$cfg_ntv" != "absent" && "$cfg_ntv" != "false" ) || "$bad_ov" != "0" ]]; then
+    echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — deploy. TLS originRequest pin failed (caPool=${dep_ca} noTLSVerify=${dep_ntv} cfgNoTLSVerify=${cfg_ntv} bad_ov=${bad_ov})."
     return 1
   fi
-  if [[ "$fm" != *'"hostname":"deploy.soleur.ai"'* ]]; then
-    echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — deploy.soleur.ai is not first-match (${fm})."
+  if ! jq -e '.hostname == "deploy.soleur.ai" and (.path // "") == ""' <<<"${fm#* }" >/dev/null 2>&1; then
+    echo "::error::web1_mgmt_verify_tunnel_readback: ABORT — deploy.soleur.ai is not first-match or has non-empty path (${fm})."
     return 1
   fi
   echo "PASS tunnel_readback ssh=${ssh_s} deploy=${dep_s} registry=${reg_s}"
@@ -486,11 +681,13 @@ web1_mgmt_verify_connector_census() {
   connector_census_strict_from_lock "${1:-}" "${2:-}" "${3:-}" "${4:-}"
 }
 
-# 3. Authenticated pinned bastion SSH verdict (consumes SOLEUR_JUMP_DIAL v=1; rejects TOFU/rehearsal)
+# 3. Authenticated pinned bastion SSH verdict (consumes SOLEUR_JUMP_DIAL v=1; accepts optional GHA
+# timestamp/tab log prefixes; rejects rehearsal, any non-ok hostkey/banner, jump-only logs, or
+# partial target counts).
 web1_mgmt_verify_bastion_ssh_verdict() {
   _wmfg_refuse_xtrace || return $?
   local log_file="${1:-}"
-  if [[ -z "$log_file" || ! -r "$log_file" ]]; then
+  if [[ -z "$log_file" || ! -f "$log_file" || ! -r "$log_file" ]]; then
     echo "::error::web1_mgmt_verify_bastion_ssh_verdict: ABORT — jump-dial output absent or unreadable."
     return 1
   fi
@@ -498,23 +695,58 @@ web1_mgmt_verify_bastion_ssh_verdict() {
     echo "::error::web1_mgmt_verify_bastion_ssh_verdict: ABORT — SOLEUR_JUMP_REHEARSAL is not a SOLEUR_JUMP_DIAL live bastion verdict."
     return 1
   fi
-  if grep -qE 'hostkey=(mismatch|unpinned|tofu)|banner=(refused|unreachable|kex_closed|fail)|verdict=FAIL' "$log_file"; then
-    echo "::error::web1_mgmt_verify_bastion_ssh_verdict: ABORT — hostkey mismatch or dial failure detected in SOLEUR_JUMP_DIAL log."
+
+  local dial_lines _tab=$'\t'
+  dial_lines=$(sed -nE "s/^([^${_tab}]+${_tab}[^${_tab}]+${_tab})?([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z[[:space:]]+)?(SOLEUR_JUMP_DIAL[[:space:]].*)\$/\3/p" "$log_file")
+  if [[ -z "$dial_lines" ]]; then
+    echo "::error::web1_mgmt_verify_bastion_ssh_verdict: ABORT — no SOLEUR_JUMP_DIAL lines found."
     return 1
   fi
-  if ! grep -qE '^SOLEUR_JUMP_DIAL v=1 holder=bastion target=jump .*hostkey=ok' "$log_file"; then
+
+  local jump_ok=0 downstream_ok=0 verdict_ok=0 line
+  while IFS= read -r line; do
+    if [[ "$line" == *" hostkey="* ]] && ! [[ "$line" =~ [[:space:]]hostkey=ok([[:space:]]|$) ]]; then
+      echo "::error::web1_mgmt_verify_bastion_ssh_verdict: ABORT — non-ok hostkey detected (mismatch/failure): ${line}"
+      return 1
+    fi
+    if [[ "$line" == *" banner="* ]] && ! [[ "$line" =~ [[:space:]]banner=(ok|n/a)([[:space:]]|$) ]]; then
+      echo "::error::web1_mgmt_verify_bastion_ssh_verdict: ABORT — non-ok banner detected: ${line}"
+      return 1
+    fi
+    if [[ "$line" == *" verdict="* ]]; then
+      if [[ "$line" =~ ^SOLEUR_JUMP_DIAL\ v=1\ holder=bastion\ verdict=PASS\ targets=([0-9]+)\ ok=([0-9]+)([[:space:]]|$) ]]; then
+        local t_n="${BASH_REMATCH[1]}" ok_n="${BASH_REMATCH[2]}"
+        if (( t_n < 2 || t_n != ok_n )); then
+          echo "::error::web1_mgmt_verify_bastion_ssh_verdict: ABORT — partial or insufficient target count targets=${t_n} ok=${ok_n}."
+          return 1
+        fi
+        verdict_ok=1
+      else
+        echo "::error::web1_mgmt_verify_bastion_ssh_verdict: ABORT — non-PASS verdict line: ${line}"
+        return 1
+      fi
+    elif [[ "$line" =~ ^SOLEUR_JUMP_DIAL\ v=1\ holder=bastion\ target=jump\ .*hostkey=ok([[:space:]]|$) ]]; then
+      jump_ok=1
+    elif [[ "$line" =~ ^SOLEUR_JUMP_DIAL\ v=1\ holder=bastion\ target=([^[:space:]]+)\ .*banner=ok\ hostkey=ok([[:space:]]|$) ]]; then
+      if [[ "${BASH_REMATCH[1]}" != "jump" ]]; then
+        downstream_ok=$((downstream_ok + 1))
+      fi
+    fi
+  done <<<"$dial_lines"
+
+  if (( jump_ok != 1 )); then
     echo "::error::web1_mgmt_verify_bastion_ssh_verdict: ABORT — missing SOLEUR_JUMP_DIAL holder=bastion target=jump hostkey=ok line."
     return 1
   fi
-  if ! grep -qE '^SOLEUR_JUMP_DIAL v=1 holder=bastion target=[^ ]+ .*banner=ok hostkey=ok' "$log_file"; then
-    echo "::error::web1_mgmt_verify_bastion_ssh_verdict: ABORT — missing target banner=ok hostkey=ok line."
+  if (( downstream_ok < 1 )); then
+    echo "::error::web1_mgmt_verify_bastion_ssh_verdict: ABORT — missing non-jump downstream target banner=ok hostkey=ok line."
     return 1
   fi
-  if ! grep -qE '^SOLEUR_JUMP_DIAL v=1 holder=bastion verdict=PASS' "$log_file"; then
+  if (( verdict_ok != 1 )); then
     echo "::error::web1_mgmt_verify_bastion_ssh_verdict: ABORT — missing SOLEUR_JUMP_DIAL holder=bastion verdict=PASS line."
     return 1
   fi
-  echo "PASS bastion_ssh holder=bastion pinned=true"
+  echo "PASS bastion_ssh holder=bastion pinned=true downstream_targets=${downstream_ok}"
   return 0
 }
 
@@ -534,7 +766,7 @@ web1_mgmt_verify_web2_deploy_readback() {
     echo "::error::web1_mgmt_verify_web2_deploy_readback: ABORT — expected 40-hex build_sha, got '${want_sha}'."
     return 1
   fi
-  if [[ -z "$body_json" || ! -r "$body_json" ]]; then
+  if [[ -z "$body_json" || ! -f "$body_json" || ! -r "$body_json" ]]; then
     echo "::error::web1_mgmt_verify_web2_deploy_readback: ABORT — deploy_status_json absent or unreadable."
     return 1
   fi
@@ -553,7 +785,7 @@ web1_mgmt_verify_web2_deploy_readback() {
   return 0
 }
 
-# 5. Read-only registry readback verifier
+# 5. Read-only registry readback verifier (requires real /v2/_catalog repositories array)
 web1_mgmt_verify_registry_readonly() {
   _wmfg_refuse_xtrace || return $?
   local http_code="${1:-}" body_json="${2:-}" endpoint="${3:-}"
@@ -565,8 +797,9 @@ web1_mgmt_verify_registry_readonly() {
     echo "::error::web1_mgmt_verify_registry_readonly: ABORT — expected HTTP 200, got '${http_code}'."
     return 1
   fi
-  if [[ -z "$body_json" || ! -r "$body_json" ]] || ! jq -e 'type == "object"' < "$body_json" >/dev/null 2>&1; then
-    echo "::error::web1_mgmt_verify_registry_readonly: ABORT — registry response is not a valid JSON object."
+  if [[ -z "$body_json" || ! -f "$body_json" || ! -r "$body_json" ]] \
+     || ! jq -e '(type == "object") and ((.repositories | type) == "array") and ((.errors // null) == null)' < "$body_json" >/dev/null 2>&1; then
+    echo "::error::web1_mgmt_verify_registry_readonly: ABORT — registry response is not a valid /v2/_catalog object with repositories array."
     return 1
   fi
   echo "PASS registry_readonly endpoint=${endpoint}"
@@ -582,15 +815,20 @@ web1_mgmt_verify_apex_fallback_readback() {
     return 1
   fi
   web1_mgmt_verify_web2_eligibility "$elig_json" >/dev/null || return 1
-  if [[ -z "$cf_record_json" || ! -r "$cf_record_json" ]]; then
+  if [[ -z "$cf_record_json" || ! -f "$cf_record_json" || ! -r "$cf_record_json" ]]; then
     echo "::error::web1_mgmt_verify_apex_fallback_readback: ABORT — cf_record_json absent or unreadable."
     return 1
   fi
-  local ok_rec content
+  local ok_rec content zone_id
   ok_rec=$(jq -r 'if .success == true and .result.name == "app.soleur.ai" and .result.type == "A" and .result.proxied == true then "1" else "0" end' < "$cf_record_json" 2>/dev/null || echo "0")
   content=$(jq -r '.result.content // ""' < "$cf_record_json" 2>/dev/null || echo "")
+  zone_id=$(jq -r '.result.zone_id // ""' < "$cf_record_json" 2>/dev/null || echo "")
   if [[ "$ok_rec" != "1" ]]; then
     echo "::error::web1_mgmt_verify_apex_fallback_readback: ABORT — Cloudflare record must be proxied A for app.soleur.ai."
+    return 1
+  fi
+  if [[ -n "$zone_id" && "$zone_id" != "$WMFG_CF_ZONE_ID" ]]; then
+    echo "::error::web1_mgmt_verify_apex_fallback_readback: ABORT — record zone_id '${zone_id}' != '${WMFG_CF_ZONE_ID}'."
     return 1
   fi
   if [[ "$content" != "$want_web2_ip" || "$content" == "$old_web1_ip" ]]; then

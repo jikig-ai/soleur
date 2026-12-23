@@ -54,7 +54,7 @@ PASS=$_st_p; FAIL=$_st_f
 # The floor's bindings sit directly above its `if`, and the exit status is a global, so
 # guard-vacuity-floor.test.sh can cut the block out and build its neutered-counter mutant.
 _census_floor() {
-  MIN_CASES=134  # measured 2026-12-23: 110 + 24 strict fail-closed management-failover assertions (Ref #14081)
+  MIN_CASES=140  # measured 2026-12-23: 110 + 30 strict fail-closed management-failover assertions (Ref #14081)
   if [[ "${_census_rc:-0}" -eq 0 && $((PASS + FAIL)) -lt "$MIN_CASES" ]]; then
     printf 'tunnel-connector-census.test: FAIL (only %d assertions ran; floor %d)\n' "$((PASS + FAIL))" "$MIN_CASES" >&2
     exit 1
@@ -662,9 +662,9 @@ strict_conn_entry() {
     '{id:$id, features:$feat, conns:[{id:($id + "01"), colo_name:"hel01", client_version:$ver, client_id:$cid, is_pending_reconnect:false}]}'
 }
 
-STRICT_UUID_A="a9366575-0891-4b21-9270-7b3601c914ac"
-STRICT_UUID_B="d2f0c18b-c476-4d94-b26b-96d1a536001a"
-STRICT_UUID_C="33333333-3333-4333-8333-333333333333"
+STRICT_UUID_A="11111111-2222-4333-8444-555555555555"
+STRICT_UUID_B="22222222-3333-4444-8555-666666666666"
+STRICT_UUID_C="33333333-4444-4555-8666-777777777777"
 STRICT_UUID_STALE="99999999-9999-4999-8999-999999999999"
 
 STRICT_TWO_OK=$(census "[$(strict_conn_entry c1111111 "2026.10.4" "$STRICT_UUID_A" '["postquantum"]'), $(strict_conn_entry c2222222 "2026.10.4" "$STRICT_UUID_B" '["postquantum"]')]")
@@ -715,7 +715,7 @@ assert_strict_pass "STRICT-1b: 2 healthy PQ-strict connectors without required U
   200 "$STRICT_TWO_OK" 2
 
 assert_strict_pass "STRICT-1c (must-PASS non-canonical): 3 healthy PQ-strict connectors matching expected=3 and 3 UUIDs -> PASS" \
-  "PASS live=3 expected=3 version=versions_ok pq=pq_strict client_ids=${STRICT_UUID_C},${STRICT_UUID_A},${STRICT_UUID_B}" \
+  "PASS live=3 expected=3 version=versions_ok pq=pq_strict client_ids=${STRICT_UUID_A},${STRICT_UUID_B},${STRICT_UUID_C}" \
   200 "$STRICT_THREE_OK" 3 "${STRICT_UUID_A},${STRICT_UUID_C},${STRICT_UUID_B}"
 
 # Fail-closed HOLD on every unreadable/degraded/sole/mismatch condition
@@ -735,6 +735,32 @@ assert_strict_hold "STRICT-2m: duplicate client_id across 2 connectors -> HOLD r
 assert_strict_hold "STRICT-2n: stale/wrong holder UUID vs required set -> HOLD reason=stale_or_missing_holder_id" "stale_or_missing_holder_id" 200 "$STRICT_STALE_CID" 2 "${STRICT_UUID_A},${STRICT_UUID_B}"
 assert_strict_hold "STRICT-2o: missing required holder (3 required, 2 live) -> HOLD reason=stale_or_missing_holder_id" "stale_or_missing_holder_id" 200 "$STRICT_TWO_OK" 2 "${STRICT_UUID_A},${STRICT_UUID_B},${STRICT_UUID_C}"
 assert_strict_hold "STRICT-2p: malformed required holder UUID -> HOLD reason=holder_ids_invalid" "holder_ids_invalid" 200 "$STRICT_TWO_OK" 2 "${STRICT_UUID_A},NOT-A-UUID"
+assert_strict_hold "STRICT-2r: duplicate UUID in required_holder_ids_csv -> HOLD reason=holder_ids_invalid" "holder_ids_invalid" 200 "$STRICT_TWO_OK" 2 "${STRICT_UUID_A},${STRICT_UUID_A}"
+assert_strict_hold "STRICT-2s: newline in required_holder_ids_csv -> HOLD reason=holder_ids_invalid" "holder_ids_invalid" 200 "$STRICT_TWO_OK" 2 "${STRICT_UUID_A}"$'\n'"${STRICT_UUID_B}"
+assert_strict_hold "STRICT-2t: trailing comma in required_holder_ids_csv -> HOLD reason=holder_ids_invalid" "holder_ids_invalid" 200 "$STRICT_TWO_OK" 2 "${STRICT_UUID_A},${STRICT_UUID_B},"
+
+# Non-array .conns object on an active entry must fail closed (never pass PQ count parity or per-connector identity check)
+STRICT_NONARRAY_CONNS=$(census "[$(strict_conn_entry c1111111 "2026.10.4" "$STRICT_UUID_A" '["postquantum"]'), {\"id\":\"c2222222\",\"features\":[\"postquantum\"],\"conns\":{\"a\":{\"client_version\":\"2026.10.4\",\"client_id\":\"${STRICT_UUID_B}\"}}}]")
+assert_strict_hold "STRICT-2u: non-array .conns object on second connector -> HOLD reason=pq_unreadable" "pq_unreadable" 200 "$STRICT_NONARRAY_CONNS" 2
+
+# Mixed client_ids inside a single connector's .conns array must fail closed even when global unique count == live
+STRICT_MIXED_INTRA=$(census "[{\"id\":\"c1111111\",\"features\":[\"postquantum\"],\"conns\":[{\"id\":\"x1\",\"colo_name\":\"hel01\",\"client_version\":\"2026.10.4\",\"client_id\":\"${STRICT_UUID_A}\"},{\"id\":\"x2\",\"colo_name\":\"hel02\",\"client_version\":\"2026.10.4\",\"client_id\":\"${STRICT_UUID_B}\"}]}, $(strict_conn_entry c2222222 "2026.10.4" "$STRICT_UUID_B" '["postquantum"]')]")
+assert_strict_hold "STRICT-2v: mixed client_ids inside one connector -> HOLD reason=client_id_unreadable" "client_id_unreadable" 200 "$STRICT_MIXED_INTRA" 2
+
+# Copy-mutant of classify_connector_census_strict (cmp-verified): weakening sole_live_connector floor
+sed 's/if (( live < 2 )); then/if (( live < 1 )); then/' "$SCRIPT_DIR/tunnel-connector-census.sh" > "$MUT_D/mut_census.sh"
+CASES=$((CASES + 1))
+if cmp -s "$SCRIPT_DIR/tunnel-connector-census.sh" "$MUT_D/mut_census.sh"; then
+  fail "STRICT-MUT1: mutant did not alter tunnel-connector-census.sh"
+else
+  mut_rc=0
+  mut_out="$( ( source "$MUT_D/mut_census.sh"; classify_connector_census_strict 200 "$STRICT_ONE_OK" 1 ) 2>&1 )" || mut_rc=$?
+  if [[ "$mut_rc" -eq 0 && "$mut_out" == "PASS live=1 "* ]]; then
+    pass "STRICT-MUT1: cmp-verified copy-mutant weakening live<2 floor diverges from strict HOLD (rc=0 PASS live=1)"
+  else
+    fail "STRICT-MUT1: expected mutant to diverge with rc=0 PASS live=1, got rc=$mut_rc out='$mut_out'"
+  fi
+fi
 
 # version_floor_invalid in subshell so global constant is not mutated
 CASES=$((CASES + 1))

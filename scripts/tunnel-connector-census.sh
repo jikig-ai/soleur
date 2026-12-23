@@ -336,8 +336,29 @@ classify_connector_census_strict() {
   local pq_out pqverdict pq miss pqunread
   pq_out=$(classify_conn_pqc "$code" "$body")
   read -r pqverdict pq miss pqunread <<<"$pq_out"
-  if [[ "$pqverdict" != "pq_strict" ]]; then
-    echo "HOLD reason=${pqverdict} live=${live} expected=${expected} detail=pq_${pq}_miss_${miss}_unread_${pqunread}"
+  if [[ "$pqverdict" != "pq_strict" || ! "$pq" =~ ^[0-9]+$ ]] || (( pq != live )); then
+    local pq_reason="$pqverdict"
+    [[ "$pq_reason" == "pq_strict" ]] && pq_reason="pq_unreadable"
+    echo "HOLD reason=${pq_reason} live=${live} expected=${expected} detail=pq_${pq}_miss_${miss}_unread_${pqunread}"
+    return 1
+  fi
+
+  # Per-connector shape & single-UUID identity check: every active connector must have `.conns`
+  # as an array, all its conns must share one valid lowercase UUID client_id, and each active
+  # connector must have a distinct client_id (prevents non-array .conns bypass or cross-connector
+  # mixed/duplicate client_ids from matching a global unique count).
+  local per_conn_ok
+  per_conn_ok=$(printf '%s' "$body" | jq -r --argjson want "$live" '
+    [ .result[] | select((.conns | length) > 0) ] as $active
+    | if ($active | length) != $want then "0"
+      elif all($active[];
+             (.conns | type) == "array"
+             and ([.conns[] | .client_id] | all(.[]; type == "string" and test("\\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\z")))
+             and (([.conns[] | .client_id] | unique | length) == 1))
+           and ([$active[] | .conns[0].client_id] | unique | length) == $want
+      then "1" else "0" end' 2>/dev/null || echo "0")
+  if [[ "$per_conn_ok" != "1" ]]; then
+    echo "HOLD reason=client_id_unreadable live=${live} expected=${expected} detail=per_connector_identity_failed"
     return 1
   fi
 
@@ -356,10 +377,13 @@ classify_connector_census_strict() {
   live_csv=$(printf '%s\n' "$cids" | paste -sd, -)
 
   if [[ -n "$required_csv" ]]; then
+    if [[ "$required_csv" == *$'\n'* || "$required_csv" == *, || "$required_csv" == ,* ]]; then
+      echo "HOLD reason=holder_ids_invalid live=${live} expected=${expected} detail=malformed_csv"
+      return 1
+    fi
     local -a raw_req=()
-    local IFS=,
-    read -ra raw_req <<<"$required_csv"
-    if [[ "$required_csv" == *, || "$required_csv" == ,* || ${#raw_req[@]} -eq 0 ]]; then
+    IFS=, read -r -a raw_req <<<"$required_csv"
+    if [[ ${#raw_req[@]} -eq 0 ]]; then
       echo "HOLD reason=holder_ids_invalid live=${live} expected=${expected} detail=empty_entry"
       return 1
     fi
@@ -370,8 +394,13 @@ classify_connector_census_strict() {
         return 1
       fi
     done
-    local req_sorted req_csv
+    local req_sorted req_uniq_cnt req_csv
     req_sorted=$(printf '%s\n' "${raw_req[@]}" | LC_ALL=C sort -u)
+    req_uniq_cnt=$(printf '%s\n' "$req_sorted" | wc -l | tr -d '[:space:]')
+    if (( req_uniq_cnt != ${#raw_req[@]} )); then
+      echo "HOLD reason=holder_ids_invalid live=${live} expected=${expected} detail=duplicate_required_uuid"
+      return 1
+    fi
     req_csv=$(printf '%s\n' "$req_sorted" | paste -sd, -)
     if [[ "$req_csv" != "$live_csv" ]]; then
       echo "HOLD reason=stale_or_missing_holder_id live=${live} expected=${expected} detail=holder_set_mismatch"
