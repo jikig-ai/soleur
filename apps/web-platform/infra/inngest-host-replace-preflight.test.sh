@@ -37,7 +37,10 @@
 # Not seen for the sibling rule: a value passed through `locals`, a module or another root's output; a literal
 # "soleur-inngest" project; a token declared in .tf.json; a secret type other than github_actions_*; a `}` in column 0
 # inside a heredoc; an inngest-arm-write-token.tf in another folder; a `data "doppler_secrets"` read of the carrier; a
-# project written as a quoted template; a one-line resource with a quoted `#` or `//` inside `${...}`. Top-level .claude, .soleur and .worktrees folders are not scanned at all.
+# project written as a quoted template; the block after a one-line resource
+# that holds a quoted `#`, `//` or `/*` inside `${...}` or is followed by a `/*` comment; a block that is not at column 0; a
+# project given through `doppler_environment`; a `doppler_service_account_token`; a value that arrives in a `var.`. The list
+# names the known shapes and is not complete. Top-level .claude, .soleur and .worktrees folders are not scanned at all.
 # Not seen by the "sets a GitHub secret" check: folded YAML, the environment-secrets REST path, a pipe before the name.
 #
 # Harness conventions: code-edit rows run as MUTANTS (copy, sed the copy, assert the edit LANDED on the

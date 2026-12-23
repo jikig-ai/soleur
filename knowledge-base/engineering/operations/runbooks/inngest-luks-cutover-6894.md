@@ -294,7 +294,7 @@ production write and needs the operator's per-command go-ahead:
 
 | Signal | What it means now | Route |
 | --- | --- | --- |
-| Host dark / probe silent, volume intact (first read `GET /v1/servers/<id>` with the read-only token, §5b read-backs: the LUKS volume must still be attached, else stop and escalate) | Host or shipper failure, store not implicated | `gh workflow run apply-web-platform-infra.yml -f apply_target=inngest-host-replace -f confirm=REPLACE-INNGEST-HOST -f expected_inngest_server_id=<id the rehearsal printed> -f reason="<why>"` (typo-guard token and strict-SSL preflight, #12742; run the plan-only rehearsal first, without the id the dispatch is refused) (keeps the LUKS volume by omission), then `gh workflow run cutover-inngest.yml -f op=resume` (#7228) |
+| Host dark / probe silent, volume intact (if an issue titled "Inngest host replace on hold" is open, stop and escalate; then first read `GET /v1/servers/<id>` with the read-only token, §5b read-backs: the LUKS volume must still be attached, else stop and escalate) | Host or shipper failure, store not implicated | `gh workflow run apply-web-platform-infra.yml -f apply_target=inngest-host-replace -f confirm=REPLACE-INNGEST-HOST -f expected_inngest_server_id=<id the rehearsal printed> -f reason="<why>"` (typo-guard token and strict-SSL preflight, #12742; run the plan-only rehearsal first, without the id the dispatch is refused) (keeps the LUKS volume by omission), then `gh workflow run cutover-inngest.yml -f op=resume` (#7228) |
 | `data_mount_src` is not `/dev/mapper/inngest-redis`, or the wrong-volume alert fires | The store is on a device the ledger does not claim | Incident (`soleur:incident`); do NOT replace the host until the probe row says which device is mounted |
 | `op=luks-cutover` dispatched again | The verb no longer exists (deleted 2026-11-05, §5a-2): GitHub rejects the dispatch as an invalid `op` input. Before that it was refused on this host (durable pointer set, flag `done`, G1/G2) | Nothing to do |
 
@@ -322,8 +322,9 @@ refused on a set pointer plus `done`), so nothing operational is lost; what chan
 no arm-token consumer for it any more. The dated history of the verb stays in ADR-142 and in §§1-5b above.
 
 - **What stays in force:** §5c (sole-copy protection, key loss, total loss, deliberate unprotect, break-glass, revert) and the
-  `op=resume` recovery for an inherited `done` after a host replace. `op=rollback` and `op=resume` still use the arm token, so
-  `DOPPLER_TOKEN_INNGEST_ARM` is not revoked by this retirement (that revoke is a separate, owner-reserved act).
+  `op=resume` recovery for an inherited `done` after a host replace. `DOPPLER_TOKEN_INNGEST_ARM` is
+  not revoked by this retirement (that revoke is a separate, owner-reserved act, #12229). `op=rollback` and `op=resume` no longer use it
+  (corrected 2026-12-23, #12158).
 - **A second LUKS cutover** (for example onto a recreated volume) needs a reviewed re-introduction of the verb: a revert of the
   #9927 item 8 retirement PR, or a new reviewed design. Do not improvise a Doppler write of `INNGEST_LUKS_CUTOVER`; read the
   flag live first, and treat a non-terminal value as an in-flight FSM you must not race.
@@ -581,7 +582,9 @@ only the first boot of a replaced host reads Doppler. If the state value was the
 wrong, and a replace destroys the last working copy. No route that compares the restored value with the host's copy is
 built. Two things look like that proof and are not: a clean drift plan compares Doppler with state, which the restore has
 just made equal, and a probe row with `verdict=ok` tests only the host's own copy. Do not read the key off the host. If
-the old host and its disk are already gone, there is no copy left to protect and this stop does not apply.
+the old host and its disk are already gone, there is no copy left to protect and this stop does not apply. Record the stop
+where a later reader meets it: open an issue titled "Inngest host replace on hold: key restored from state", and close it only
+on the owner's decision.
 
 ### After a total loss: who tells affected users
 
@@ -677,7 +680,7 @@ The KDF bound is 30 s (measured 4.5-5 s on a loaded 16-core box; a wrong key tri
 
 | Page | What it means | Action |
 | --- | --- | --- |
-| `fail_key_absent` or `fail_passphrase` | The next reboot cannot reopen the store (key absent), or the header or keyslot no longer matches the host key. | STOP. Dispatch no host replace until the cause is established: a replace re-reads Doppler and may not open the volume. Read the 12-hour drift plan for the Doppler copy. The owner follows the existing "Per-loss-mode owner and procedure" table above (Doppler secret overwritten, state lost, header corrupted). |
+| `fail_key_absent` or `fail_passphrase` | The next reboot cannot reopen the store (key absent), or the header or keyslot no longer matches the host key. | STOP. Do not replace, reboot or stop the host until the cause is established: the store may be readable only while this host keeps the volume open, and a replace re-reads Doppler and may not open it. Read the 12-hour drift plan for the Doppler copy. The owner follows the existing "Per-loss-mode owner and procedure" table above (Doppler secret overwritten, state lost, header corrupted). |
 | `fail_header` | The device no longer reads as a LUKS volume. | ADR-282 "No recovery". While the running host still holds the volume open the store may still be readable: do not replace, reboot or stop the host; escalate to the owner. Follow "After a total loss" if the data is unreadable, and open an incident with `soleur:incident`. |
 | `indeterminate` (no page of its own) | The probe could not measure. | Read the `at=` literal from the rows (query below). A probe that keeps emitting `indeterminate` and never `ok` cannot measure (`mount`, `status`, `mem`, `shield`, `kdf`, or a repeating `died`): fix the measurement; it is not health, and until the dead-man alert ships nothing pages on it. |
 

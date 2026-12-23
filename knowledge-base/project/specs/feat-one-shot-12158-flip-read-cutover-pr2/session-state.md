@@ -191,3 +191,29 @@ One seat, no P1, 2 P2, 3 P3. Fixing them after the verification pass makes this 
 
 class=recovery-step-makes-it-worse round=3 class-fix=landed (V-1 cut to facts, V-2 points to the one case list) run-time-binding=no, the text is for a person
 class=cq-assert-anchor-not-bare-token round=3 class-fix=not (covered by the stated residual) run-time-binding=no (C25)
+
+### Escalated round 1 on `73c0c781be..fd62ded534`, 2026-12-23
+
+13 of 13 seats, no P1. The P2 findings come down to four defects; the rest is P3 wording. All fixes are text.
+
+| Finding | Seats | Disposition |
+|---|---|---|
+| CS3-1, CQ5-1, AN-16 (P2); SEC4-1, SEC4-2, AN-17, AN-18, CQ5-4, CQ5-5, PAT4-5, AS4-2, UI3-2, DIG-6, PERF-5, PAT4-6 | the redelivery text was corrected below the old recipe, not replaced; two callers still named the recipe; "shows no failure" and "no JWT recipe" were false | fixed: one text with where, who, how long, and why not the ops App or the API; both callers point to it |
+| OBS-1 (P2) | the log command for the token verdict printed the loader's script text and hid the bracket text | fixed, and measured on run 51172828583: the old command prints 45 lines with 25 `refused`, the new one the 5 rendered lines |
+| UI3-1 (P2) | the replay check for approvals (23 hours) stood after the redelivery (3 days) | fixed: the replay check is first, and the text says that only the user can send an approval again |
+| PAT4-1 (P2, older) | `write_token_stale` also covers a Doppler fault, and its recovery order starts with a replace | fixed in the dated note and in outage step 5; separate exit codes in `cutover-inngest.yml` go to the arm-token PR |
+| CS3-2, OBS-3 | the outage order pointed to a case list that does not fit the reverted state | fixed: the rule stands alone |
+| CS3-3, AN-19 | "the rehearsal" was not explained at three places, `reason` missing | fixed: each place says that the `plan_only=true` dispatch prints the full command |
+| SEC4-3, CQ5-2, AS4-1, PAT4-4 | a third arm-token sentence in `inngest-luks-cutover-6894.md`; the header of `inngest-arm-write-token.tf` | runbook fixed; the `.tf` header is assigned to the arm-token PR |
+| AS4-3, CQ5-3, PAT4-2, PAT4-3 | replace instructions without the server id, and a row that denies the id-pin | runbook rows fixed; the messages of `scripts/cutover-inngest.sh` (3) and three follow-through scripts are assigned to the arm-token PR (each is refused before any destroy) |
+| SEC4-4 | no text for a leaked token | fixed: the exception stands in repair 2 |
+| OBS-2, OBS-4 | the second reader of the token and the quick-reference row | fixed |
+| DIG-7, DIG-8 | `fail_key_absent` did not forbid a reboot; the hold after a restore was recorded nowhere | fixed |
+| PERF-6, CQ5-6, PAT4-7 | `key-rotation.md` called the redelivery limit unverified | fixed |
+| UI3-3 | only pushes were named as lost | fixed; the four event types are in `CUSTOMER_GITHUB_EVENT_TABLE` |
+| UI3-4 | no way back for a push older than 3 days | not added: unconfirmed, and the text errs on the safe side |
+| SE4-1, R5-TDR-1 | the residual list of the sibling rule is incomplete | fixed: the header and ADR-241 say that the list is not complete (C25: no new shapes) |
+| R5-TDR-2 | no row covers the put-back check's decision on the output | accepted, not fixed: the check is a control of the suite itself |
+
+class=recovery-step-makes-it-worse round=4 class-fix=landed (one text per procedure, callers only point) run-time-binding=no, the text is for a person
+class=cq-assert-anchor-not-bare-token round=4 class-fix=landed (the claim is narrowed, not the list extended) run-time-binding=no (C25)

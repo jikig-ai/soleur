@@ -330,8 +330,8 @@ remaining action, done by the owner (the App private key is needed; an agent nev
    [github-app-provisioning.md](./github-app-provisioning.md) Step 4 (the command block there reads the private key from the isolated
    project `soleur-github-app`, config `prd`).
 2. Redeliver the failed deliveries from the App's Advanced settings, starting at the timestamp of the first container swap in the run.
-   GitHub does not retry on its own. How long it keeps deliveries available for redelivery is **UNVERIFIED** here: read GitHub's
-   "Handling failed webhook deliveries" documentation before relying on any retention figure.
+   GitHub does not retry on its own, and lists and redelivers only the deliveries of the past 3 days (GitHub docs, "Redelivering
+   webhooks", read 2026-12-23).
 3. Close the `owner_step_pending` issue. A second `github_webhook_secret` rotate is refused (`owner_step_open`) while that issue is open.
 
 If the redeploy failed instead (`rotated_redeploy_failed`), do NOT update the App secret yet: re-dispatch the rotate first. The one
@@ -355,7 +355,7 @@ After a good redeploy, `customer_github_webhook_secret` also ends `owner_step_pe
 1. Run `bash scripts/bootstrap-customer-github-app.sh --stage webhook-align` to align the customer GitHub App webhook with the new
    `CUSTOMER_GITHUB_APP_WEBHOOK_SECRET` value in `soleur/prd`. Never paste the secret into argv or a log.
 2. Redeliver failed deliveries from the customer App's Advanced settings, starting at the timestamp of the first container swap in the run.
-   GitHub does not retry them on its own.
+   GitHub does not retry them on its own, and allows a redelivery for 3 days only.
 3. Close the customer `owner_step_pending` issue. A second `customer_github_webhook_secret` rotate is refused (`owner_step_open`) while
    that customer issue is open; an ops `github_webhook_secret` owner issue is independent and does not block the customer rotate.
 

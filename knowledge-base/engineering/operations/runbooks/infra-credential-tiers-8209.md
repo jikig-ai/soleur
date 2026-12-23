@@ -1498,9 +1498,10 @@ of the outage.
    `d1_list_at_limit` and the outage cannot wait, the fallback is the revert of PR 2 (Revert rule below),
    which makes the token readable from any pushed branch again. Do steps 1 and 2 of that rule only. Then skip `verify`
    (step 2 of this order), and in step 3 expect only the green inherited-done step, not `delivered`. If that rehearsal
-   fails, use the case list in `inngest-server.md`: a timeout (`names list exit 124`) or a Doppler incident says nothing
-   about the token, so do not rotate. Only if it fails with another `names list exit <N>` twice while Doppler is healthy
-   is the token dead: then do repair 2 there with a second
+   fails, decide here, not from the case list in `inngest-server.md` (its cases need `delivered` and `verify`). A timeout
+   (`names list exit 124`) or a Doppler incident says nothing about the token, so do not rotate. If the token reads empty,
+   go back to step 2 of the Revert rule. Only if it fails with another `names list exit <N>` twice while Doppler is healthy
+   is the token dead: then do repair 2 of that section, without its `verify` sentence and with a second
    `-target=github_actions_secret.doppler_token_inngest_flip_read`, because Terraform carries the key to that secret
    again, and leave out repair 1. Step 6 waits until PR 2 is back and the relay has run.
 2. Run `verify`. `tierb_copy=equal` with evidence `confirmed` or `pending` is enough to go on. Any
@@ -1512,11 +1513,16 @@ of the outage.
    `expected_inngest_server_id` the dispatch is refused.
 5. If `INNGEST_CUTOVER_FLIP` was `done`, the new host does not start the scheduler. Dispatch
    `gh workflow run cutover-inngest.yml --repo jikig-ai/soleur --ref main -f op=resume`, get the `inngest-cutover` environment
-   approval, and confirm that the scheduler runs. The outage is not over before this step. Then, on the owner's go,
-   redeliver the failed GitHub deliveries of the **customer** App (its Advanced settings; see `origin-tls-strict-flip.md`). GitHub does not
-   retry, and allows a redelivery for 3 days only; after that the push is lost. The ops App's list proves nothing here,
-   because its route drops events and answers 200. Then run the replay check in `inngest-server.md`, "Window controls":
-   an approval can be sent again for 23 hours only. Do not re-fire missed cron ticks by hand; each fires once on resume.
+   approval, and confirm that the scheduler runs. The outage is not over before this step. If it refuses with
+   `write_token_stale`, a Doppler fault prints that too: dispatch it again before any repair (`inngest-server.md`, dated
+   note of 2026-11-13). Then, in this order, because the first limit is the shorter one:
+   - Run the replay check in `inngest-server.md`, "Window controls". Only the user can send an approval again, by
+     clicking it again within 23 hours of the first click, so give the owner the list of affected users at once.
+   - On the owner's go, redeliver the failed GitHub deliveries of the **customer** App, all event types
+     (`origin-tls-strict-flip.md`, "After any 525/526 window"). GitHub does not retry, and allows a redelivery for 3 days
+     only; after that the event is lost.
+
+   Do not re-fire missed cron ticks by hand; each fires once on resume.
 6. Run `verify` again after the next ordinary Tier-B run, until it reports `confirmed`.
 
 `equal` proves that two copies match, not that the token works. The rehearsal is that proof.

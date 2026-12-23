@@ -28,7 +28,7 @@ Per ADR-030 the Inngest server runs as a single-host durable trigger layer servi
 | `inngest_pull_fatal attempt=N` / provision-unit stages after a host replace (#8562) | [§ Provision unit (#8562)](#provision-unit-8562) |
 | Flush latch stands on a `done` host | expected, the latch refuses a second FLUSHALL on purpose. `op=arm` is retired (#9927 item 8): [§ Retired cutover verbs](#retired-cutover-verbs-and-the-re-cutover--second-flushall-path-9927-item-8); history in [§ Dedicated-host cutover](#dedicated-host-cutover-phase-2-opexecute-gated-sequence--ref-6178), G3.7 post-cutover status |
 | Deliberate SECOND FLUSHALL on the same host (#7777) or a re-cutover | no dispatch: `op=reflush` and `op=arm` are retired (#9927 item 8). Needs a reviewed re-introduction (revert of the retirement PR); see [§ Retired cutover verbs and the re-cutover / second-FLUSHALL path](#retired-cutover-verbs-and-the-re-cutover--second-flushall-path-9927-item-8) |
-| `apply_target=inngest-host-replace` fails at `Load infra credentials (tiered)` with an `inngest_flip_read_token_*` verdict, or at the inherited-`done` preflight with `names list exit <N>` or an empty `DOPPLER_TOKEN_INNGEST_FLIP_READ` | [§ The inherited-`done` preflight, repair line](#the-inherited-done-preflight-how-it-reads-the-flag-and-why-8252-9927) |
+| `apply_target=inngest-host-replace` fails at `Load infra credentials (tiered)` with an `inngest_flip_read_token_*` verdict, or at the inherited-`done` preflight with `no verdict could be formed (...)` or an empty `DOPPLER_TOKEN_INNGEST_FLIP_READ` | [§ The inherited-`done` preflight, repair line](#the-inherited-done-preflight-how-it-reads-the-flag-and-why-8252-9927) |
 | First boot or reboot fails with `stage=unpointed_raw_refused`, `reopen_not_luks` or `inngest-luks-FAILED` (after the #9786 host replace) | read the stage and its `detail=` in Better Stack ([log query](betterstack-log-query.md)); meaning of each refusal: [cutover runbook, "After the host replace that carries #9786"](inngest-luks-cutover-6894.md) |
 | Choosing rollback on a `done` host | one-way on this volume — [§ Rollback sequence](#rollback-sequence-p1-13--mirrors-the-forward-gate-stop-the-dedicated-host-first), then the G3.7 post-cutover status |
 | Pre-drafted user notice after a total loss (#10664) | [notice runbook](inngest-store-total-loss-user-notice.md) — text, constraints and fill fields; send conditions are the CLO's call |
@@ -260,7 +260,7 @@ scheduler starts only after `op=resume`.
 
 **Repair line: `DOPPLER_TOKEN_INNGEST_FLIP_READ` missing, stale or dead.** Re-running the apply repairs none of
 them: the value comes from Tier B. Each write or dispatch below needs its own owner go that names the command.
-Find the case first:
+Find the case first, from the lines that the `gh run view` command in step 3 prints for the failed run:
 
 - `inngest_flip_read_token_absent` with "does not hold it": the copy is missing. Do repair 1. For any other reason
   text (for example "ran on the legacy Tier-A arm", which means `DOPPLER_TOKEN_INFRA_PRIVILEGED` is empty in the job)
@@ -302,15 +302,19 @@ Find the case first:
    **Never `-replace` the token on a partial apply**: that orphans a live key. The orphaned old key is revoked by
    slug with `doppler configs tokens revoke --project soleur-inngest --config prd --slug <slug>`, after repair 1.
    There is no CI rotation path for this token (the family-wide gap is tracked at #7263), and no standalone
-   rotation before #14331: a new key lands in the same Tier-A-readable state, so it burns nothing.
+   rotation before #14331: a new key lands in the same Tier-A-readable state, so it burns nothing. The exception is a key
+   that is known to have left state (a log, a terminal, an artifact): on the owner's go, rotate, do repair 1, then revoke
+   the old slug.
 3. Check with the plan-only rehearsal, which applies nothing:
 
    ```bash
    gh workflow run apply-web-platform-infra.yml --repo jikig-ai/soleur --ref main -f apply_target=inngest-host-replace -f confirm=REPLACE-INNGEST-HOST -f plan_only=true -f reason="rehearsal"
-   gh run view <run-id> --repo jikig-ai/soleur --log | grep -F 'inngest_flip_read_token='
+   gh run view <run-id> --repo jikig-ai/soleur --log | grep -F -e '##[notice]source=tier_b exported=' -e '##[error]'
    ```
 
-   It passes when that line says `inngest_flip_read_token=delivered` and the inherited-done step is green. A listing
+   It passes when the `source=tier_b` line says `inngest_flip_read_token=delivered` and the inherited-done step is green.
+   Do not grep for the bare token name: the log also holds the loader's script text, so a healthy run shows every
+   refusal verdict. A listing
    of the token (`doppler configs tokens`) or a relay `equal` proves existence or a match, **not that the token
    works**: a revoked token still lists.
 
@@ -362,7 +366,10 @@ staged script `knowledge-base/project/specs/archive/20261113-090857-feat-one-sho
 longer exists; a standing relay now lives beside its root, ADR-228 amendment log).
 The first credential step of both ops refuses `verdict=write_token_stale` when the secret is unset
 or no longer authenticates — a `-replace` of the token mints a new key and strands the environment
-secret, so the recovery order is **replace, then re-run the relay script, then re-dispatch**. The
+secret, so the recovery order is **replace, then re-run the relay script, then re-dispatch**.
+*Corrected 2026-12-23 (#12158):* that order is for a token that is really dead. The check does not keep the exit code, so
+a Doppler fault prints the same verdict. Dispatch again first. If it repeats while Doppler is healthy, re-run the relay
+script. Replace the token only if it still fails after that. Each step needs its own owner go. The
 arm token stays minted and exported until the step-4 revoke change; there is never a fallback to it
 inside the ops.
 
@@ -1963,7 +1970,7 @@ Built and merged but NOT delivered to any host until the owner-gated A1-class `a
   5. If the step 3 row exists, dispatch `op=resume` (a fresh owner go), then confirm a JSON row with `reason` `flushed-resume-no-reflush` and flag `done`. If neither that row nor an `unexpected-exit` row appears within 10 minutes, treat the unit as not ticking: do not re-dispatch `op=resume`; read the `SOLEUR_INNGEST_SERVER_PROBE` row (it carries `server_active` and `cutover_flag`) before choosing a route.
   6. If `unexpected-exit(from=flushed)` rows repeat, the flip write is rejected: the flag stays `flushed` and the server is already started. Do NOT re-dispatch resume (its G1 refuses `flushed`). The only route is the same owner-run rotation plus the gated replace, on the expectation (UNVERIFIED) that a replaced host re-enters `flushed` and completes to `done` (the flag lives in the Doppler config, so a replaced host inherits `flushed`). Decision rule: that replace STOPS the working scheduler for the window above (15 to 60 minutes plus approval), and the cost of waiting is that the flip FSM cannot reach `done` and the LUKS key-continuity probe stays silent (each tick fails, nothing alerts); any user-visible cost beyond that is UNKNOWN. So do not replace in a hurry: pick a low-traffic window, do the "Window controls" first, and weigh a stuck FSM that does not stop the serving scheduler against 15 to 60 minutes of none.
   7. If a single `unexpected-exit` row is followed by `noop-aborted` rows, the flag is `aborted` (the script writes it best-effort when it exits unexpectedly). That is the KNOWN DEAD END recorded in `scripts/cutover-inngest.sh` (op=resume, G1 accepts `done` only; `op=arm` was refused by G3.7 while the flush latch stands and is now retired, #9927 item 8): there is no dispatchable path forward and a replace does not obviously help, because the replaced host would inherit `aborted` from Doppler. STOP and escalate to the CTO for a flag repair; do not improvise a flag write. Whether a replace recovers `aborted` is UNVERIFIED.
-- **State to dispatch matrix (after a partial failure).** Every route below is production-mutating. "Dispatch" is `gh workflow run apply-web-platform-infra.yml -f apply_target=<x>` and needs the owner's fresh in-session go. "Owner-run" is a local apply the owner runs under their own Doppler credentials (commands below); it is not delegable. The gate outcomes come from a synthetic plan JSON, not a live plan. The recovery read for the dispatch routes is `stock_recovery_report` in the apply run's log.
+- **State to dispatch matrix (after a partial failure).** Every route below is production-mutating. "Dispatch" is `gh workflow run apply-web-platform-infra.yml -f apply_target=<x>` and needs the owner's fresh in-session go. For `inngest-host-replace`, dispatch the rehearsal first (the same command with `-f plan_only=true`): it prints the full command, server id included. "Owner-run" is a local apply the owner runs under their own Doppler credentials (commands below); it is not delegable. The gate outcomes come from a synthetic plan JSON, not a live plan. The recovery read for the dispatch routes is `stock_recovery_report` in the apply run's log.
 
   | State after a partial failure | Plan shape | Route that passes | Who |
   |---|---|---|---|
@@ -2028,7 +2035,7 @@ Measured from the repository's own records on 2026-10-18 (no estimate is used wh
   missed ticks by hand.
 - **Event sends during the window.** `sendInngestWithRetry` makes three attempts with 0.5 s then 1 s backoff, then throws
   (`apps/web-platform/server/inngest/send-with-retry.ts`). What each caller does with the throw (code read 2026-10-18):
-  GitHub-push and Resend-inbound webhooks release their dedup row and return 500 so a redelivery is processed (GitHub does not redeliver by itself, so an agent lists the failed deliveries and the operator authorizes the redelivery: recipe in `origin-tls-strict-flip.md`); `schedule-reminder` returns
+  GitHub-push and Resend-inbound webhooks release their dedup row and return 500 so a redelivery is processed (GitHub does not redeliver by itself, so the failed deliveries of the **customer** App are redelivered on the owner's go, within 3 days: `origin-tls-strict-flip.md`, "After any 525/526 window", says where and by whom); `schedule-reminder` returns
   the retryable 503 only for connection refusal today (this PR extends it to timeouts and TLS causes), and otherwise 502, so the
   caller must re-arm; the dashboard send path returns the retryable 503 `enqueue_unavailable` (`Retry-After: 5`) after a bounded retry, keeps the draft and the approval row, and a founder re-click replays the same event id (`agent-spawn-<actionSendId>`) for up to 23 hours (#10543, fixed in PR #11208); an approval older than 23 hours is archived and abandoned, and the sweeper that would re-dispatch it is tracked as #11211; the Stripe `invoice.payment_failed` route releases the dedup row and returns 500 so Stripe redelivers (`apps/web-platform/app/api/webhooks/stripe/route.ts`, `op: inngest-send-payment-failed`; #10542, closed 2026-10-20), so a failed send in the window is retried by Stripe within its retry window (not measured). The quiesce op below covers reminder arming only, so it does not stop a dashboard send; #10543 fixed was a hard precondition of any replace go, as the terminator-journal change (PR #10975) records, and a send that fails during the replace window now surfaces a 503 the founder can re-click rather than a silently archived draft.
 - **Window controls:** a low-traffic dispatch; the `cutover-inngest.yml` quiesce op; and a replay check afterwards (rows in
@@ -2296,7 +2303,7 @@ window.
 | #10541 | keep `INNGEST_TLS_KEY` out of the `inngest-server` process environment (`--only-secrets` or a split config) |
 | #10542 | Stripe `invoice.payment_failed` swallows an Inngest send failure (P1; closed 2026-10-20) |
 | #10543 | the dashboard send archives the draft on a failed enqueue |
-| #10544 | `inngest-host-replace` has no id-pin input (#10538's typed token (PR #12737) is retired; the replace now carries `confirm=REPLACE-INNGEST-HOST`, a typo-guard beside #12742's strict-SSL preflight, still not an id-pin) |
+| #10544 | `inngest-host-replace` has no id-pin input (#10538's typed token (PR #12737) is retired; the replace now carries `confirm=REPLACE-INNGEST-HOST`, a typo-guard beside #12742's strict-SSL preflight, still not an id-pin). Superseded: `expected_inngest_server_id` is required for a real replace and checked against the live server |
 | #10545 | the Inngest host's nft loader is not idempotent |
 | #10556 | a Sentry alert rule for `op=inngest-link` events (`https_to_http`, `scope_unverified`, `canary_failed`, `selfgate_failed`) |
 | #10557 | no no-SSH repair path for a non-empty or root-owned `/mnt/data/inngest-link` on a web host |
@@ -2988,7 +2995,7 @@ plan-derived scope refusal the rehearsal carried to its report). The annotations
 | `names-luks-key` | the config holds no `INNGEST_REDIS_LUKS_KEY`; the new host would stop at boot because it cannot open the Redis volume | never read, copy or type the value: this check reads names only, so a wrong value passes it and the new host still cannot open the volume. Follow `inngest-luks-cutover-6894.md` §5c, row "Doppler secret deleted": a `manual-rerun` of the per-merge apply, on the owner's go, puts back the value held in state. If that plan would also create `random_password.inngest_redis_luks`, stop: state lost it too. The restored name clears this refusal and proves nothing about the value: before you dispatch the replace again, read "Before any host replace" at the end of Route B in that section |
 | `id-pin-missing` / `id-pin-mismatch` | the pin is absent, malformed, `none`, or disagrees with state, the live read, or the apply-time re-read (id, name or `app` label) | rehearse again, read the live id from its `[inngest-rehearsal]` line, approve the new printed command; no destroy happened. A `id-pin-mismatch` line's `api_ids=` carries the live ids |
 | `id-pin-unreadable` | the Hetzner server read failed or is not a server list (an instrument fault, never zero servers) | re-run; if it persists, check the Hetzner API status and `HCLOUD_TOKEN` in `prd_terraform` |
-| `instrument-fault` | a read failed (Doppler, crane, the ledger, the plan); never a pass, never downgraded, and a rehearsal stops on it too | re-run; if it persists, the `stage=` in the line says which read (`scope-read`, `scope-plan`, `image-read`, `image-config`, `image-digest`, `priv`, `crane-install`, `crane-login`, `names-token`, `names-read`, `names-extract`, `names-shape`, `names-exec`, `names-output`). `crane-install` and `crane-login` need github.com and GHCR: during their outage there is no fallback, and no destroy happens |
+| `instrument-fault` | a read failed (Doppler, crane, the ledger, the plan); never a pass, never downgraded, and a rehearsal stops on it too | re-run; `names-token` and `names-read` use the flip-read token, so treat their `rc=<N>` as `names list exit <N>` in [the case list](#the-inherited-done-preflight-how-it-reads-the-flag-and-why-8252-9927); if another persists, the `stage=` in the line says which read (`scope-read`, `scope-plan`, `image-read`, `image-config`, `image-digest`, `priv`, `crane-install`, `crane-login`, `names-token`, `names-read`, `names-extract`, `names-shape`, `names-exec`, `names-output`). `crane-install` and `crane-login` need github.com and GHCR: during their outage there is no fallback, and no destroy happens |
 | `xtrace` / `usage` | the preflight was run under shell tracing (a credential is in scope) or with bad arguments | a workflow edit introduced it; revert it |
 
 **What the birth path runs.** `apply_target=inngest-host` runs `scope` (before terraform and on the plan) and the
@@ -4329,7 +4336,7 @@ the production scheduler host. To empty a pre-arm dark registry and re-run (all 
 2. Stop whatever dev/test backend is re-syncing functions into the dark server (typically a
    stray `--sdk-url` pointing at the dark host), so nothing re-registers after you clear it.
 3. Clear the dark registry (re-provision the dark host via the
-   `apply_target=inngest-host-replace` dispatch with `-f confirm=REPLACE-INNGEST-HOST`, which force-replaces onto the empty dark
+   `apply_target=inngest-host-replace` dispatch with `-f confirm=REPLACE-INNGEST-HOST -f expected_inngest_server_id=<id the rehearsal printed>`, which force-replaces onto the empty dark
    backend), then re-dispatch `op=execute`. The 2.0 probe must report `registry_empty:true`
    before the SEAM is reachable.
 
