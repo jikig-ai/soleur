@@ -30,4 +30,28 @@ run_health_dir: .soleur/runs/feat-one-shot-14501-runner-guards-apply-wrapper-202
 
 ## CTO Spawns
 
-cto_spawns=1
+cto_spawns=2
+
+## Review ledger (panel on 40dc65a8fc, 11 seats, 0 P1)
+
+Reports: `.soleur/runs/feat-one-shot-14501-runner-guards-apply-wrapper-20261222T210818Z/seats/`.
+
+| Raw finding | Defect key | Seats | Planned |
+|---|---|---|---|
+| CQ-1, AS-6b | a stopped host is not named after a failure | code-quality, architecture | wrapper |
+| CQ-2, CQ-4, PR-2, CQ-5, CQ-6, PR-3 | a failure's cause is discarded | code-quality, pattern | wrapper |
+| CQ-3, CQ-9 | preflight reads an error or `false` as another answer | code-quality | wrapper |
+| SEC-1, SEC-4, PR-6, CQ-12, AS-6a | the token revoke races or follows a server create | security, pattern, code-quality, architecture | wrapper, CTO ruling |
+| SEC-2 | non-Terraform children inherit every credential | security | wrapper |
+| SEC-3 | saved plans outlive a refused run | security | wrapper |
+| SE-3, SE-4 | Terraform inputs outside the tree check | structural | wrapper |
+| AS-4 | rotation sets admitted at `host` | architecture | wrapper |
+| CQ-8, PR-5, AS-7, CS-3, CS-4 | header or comment does not match the code | code-quality, pattern, architecture, simplicity | wrapper |
+| SE-1, SE-2 | static-window rules miss `dynamic "rule"` and the template | structural | static window |
+| T1 to T10, CS-1, AS-2 | the suite accepts a broken wrapper | test-design, simplicity, architecture | suite |
+| AS-1, AS-5, CQ-7, AS-3, PR-1, PR-4, SEC-5, CQ-11, AS-8, CQ-10 | runbook, ADR or README gap | architecture, pattern, security, code-quality | records |
+| AS-9 | null DNS token unproven | architecture | measured by the lead: plan rc 0 on Terraform 1.10.5, provider 5.30.0; comment corrected |
+| F-01 | `plan.` prefix check dropped | git-history | refuted: the next line requires `plan.<tree id>.XXXXXX` |
+| F-02 | a `docs` commit carries test rows | git-history | none: the PR is squashed, the body lists them |
+| F-03 | PR body section list | git-history | PR body |
+| CS-2 | the re-plan sentinel check is redundant | simplicity | kept: its message names the cause |

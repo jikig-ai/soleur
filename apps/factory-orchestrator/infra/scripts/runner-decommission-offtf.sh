@@ -12,7 +12,7 @@
 #
 # Credentials as create-betterstack-source.sh and mint-runner-read-token.sh (environment only, never argv).
 # CLOSED ENVIRONMENT as plugins/soleur/scripts/cloudflare-readonly.sh.
-# Exit: 0 ok | 1 a step failed (later steps not run) | 10 missing credential |
+# Exit: 0 ok | 1 a step failed (later steps not run) | 2 the HTTP helper could not be loaded | 10 missing credential |
 #       64 usage or a refused environment or input | 78 xtrace.
 set -uo pipefail
 

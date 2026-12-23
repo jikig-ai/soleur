@@ -39,7 +39,11 @@
 #     attribute) equal to PINNED_BLOCKS as whole comment-stripped canonical text, so an endpoint/base_url/endpoints
 #     redirect is refused; no file-reading function in FILE_FUNCS_ALL, filesha256/templatefile only as the exact
 #     measured FILE_CALL_ALLOW calls (path locals pinned by FILE_PATH_LOCAL_ALLOW), and no /proc text; no provisioner/connection/exec text, no data external/http, no module, heredoc, override or
-#     *.tf.json, no ephemeral variable or block and no *_wo/*_wo_version write-only argument.
+#     *.tf.json, no ephemeral variable or block and no *_wo/*_wo_version write-only argument. In runner-cloud-init.yml,
+#     which templatefile() evaluates whole (comments included): every ${...} is exactly one CLOUD_INIT_VARS_ALLOW name and
+#     there is no %{ directive; only the escapes $${ and %%{ are skipped; a missing or unreadable template is refused.
+#     In the runner files (R1, scan): no rule or apply_to block in the runner firewall and no network block on the runner
+#     server, the dynamic "rule", dynamic "apply_to" and dynamic "network" forms included.
 #   DELEGATED - scripts/runner-plan-shape.sh steady judges the plan: the resource-type allowlist, the deep-value
 #     refusal of runner strings, owned addresses, forget/import, plan-configuration provisioners, configuration
 #     references to runner-defined names, and unknown hostname/domain attributes.
@@ -55,8 +59,8 @@ RCS_DIR="$INFRA_DIR/tests"
 # Case-count floors (TD-10): rows this file adds to the sourced counters, checked before the --guard-only return and at
 # the end. Measured counts; raise with every added row (slack is attack budget).
 RCS_CASES_START=$((pass + fail))
-RCS_MIN_STATIC=151
-RCS_MIN_TOTAL=206
+RCS_MIN_STATIC=162
+RCS_MIN_TOTAL=217
 # Canonical fixture-dir guard (byte-identical to every tracked copy; fixture-relative-assert P1a).
 assert_fixture_dir() {
   case "${1-}" in
@@ -278,6 +282,11 @@ def attr(body, name):
     return m.group(1).strip() if m else None
 
 
+def nested_block(names, body):
+    """Whether a resource body holds a first-level block of one of the names (`a|b`), written out or as `dynamic "a"`."""
+    return re.search(r'^  (?:dynamic\s+"?)?(?:' + names + r')"?\s*\{', body, re.M) is not None
+
+
 def scan(files, tfvars_text, sets_doc, all_root_text):
     v = []
     names = set(files)
@@ -363,14 +372,14 @@ def scan(files, tfvars_text, sets_doc, all_root_text):
     for forbidden in ("ssh_keys", "placement_group_id", "rescue", "iso"):
         if attr(srv, forbidden) is not None:
             v.append(f"hcloud_server.factory_runner: {forbidden} disallowed")
-    if re.search(r'^  network\s*\{', srv, re.M):
+    if nested_block("network", srv):
         v.append("hcloud_server.factory_runner: no network block (no hcloud_network)")
     if "cloudflare_zero_trust_tunnel_cloudflared_config.factory_runner" not in srv or "cloudflare_dns_record.factory_runner" not in srv:
         v.append("hcloud_server.factory_runner: depends_on must name the tunnel config and the DNS record")
     if not re.search(r'length\(base64gzip\(local\.runner_cloud_init\)\) <= 32768', srv):
         v.append("hcloud_server.factory_runner: the 32,768-byte base64gzip precondition is missing")
     fw = body_of("hcloud_firewall.factory_runner")
-    if re.search(r'^  (rule|apply_to)\s*\{', fw, re.M):
+    if nested_block("rule|apply_to", fw):
         v.append("hcloud_firewall.factory_runner: must have zero rule and apply_to blocks")
     vol = body_of("hcloud_volume.factory_runner_state")
     if attr(vol, "format") is not None:
@@ -587,6 +596,16 @@ FILE_PATH_LOCAL_ALLOW = {
 }
 FILE_PATH_LOCAL_RE = re.compile(r"^(?:" + "|".join(sorted({re.escape(c.split(" = ", 1)[0]) for _, c in FILE_PATH_LOCAL_ALLOW}))
                                 + r") ?=")
+# The template of both renders is evaluated by templatefile(), its comments included, so a function call in it reads the
+# terraform host's files. Every `${...}` in it must hold exactly one of these names (no spaces, no expression), and every
+# `%{` is refused. The names are the keys both FILE_CALL_ALLOW renders pass; a drift row compares the constant, the
+# template and the two vars maps.
+CLOUD_INIT_TEMPLATE = "runner-cloud-init.yml"
+CLOUD_INIT_VARS_ALLOW = frozenset({"runner_commit_sha", "runner_base_image_digest", "worker_origin",
+                                   "betterstack_ingest_host", "state_volume_id", "runner_doppler_read_token"})
+# `$${` and `%%{` are the escapes (also after more `$` or `%`: measured on Terraform 1.10.5, `$$${x}` renders `$${x}`).
+# The group is None for an interpolation that holds a brace or never closes.
+TEMPLATE_SEQ_RE = re.compile(r"(?<!\$)\$\{(?:([^{}]*)\})?|(?<!%)%\{")
 PROC_RE = re.compile(r"/proc\b", re.I)
 # Ephemeral and write-only values never enter a saved plan, and scripts/runner-apply.sh gives `terraform apply` no
 # TF_VAR_*: that is sound only while the plan carries every value, so both are refused in EVERY root *.tf.
@@ -667,6 +686,24 @@ def nonrunner_surface(root_dir, listed):
     return data_t, res_p, meta
 
 
+def scan_template(root_dir):
+    """The template rule: every evaluated sequence of CLOUD_INIT_TEMPLATE is `${<allowed name>}`."""
+    try:
+        text = (root_dir / CLOUD_INIT_TEMPLATE).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        return [f"{CLOUD_INIT_TEMPLATE}: template cannot be read ({type(e).__name__}, fail-closed)"]
+    v = []
+    for m in TEMPLATE_SEQ_RE.finditer(text):
+        where = f"{CLOUD_INIT_TEMPLATE}:{text.count(chr(10), 0, m.start()) + 1}"
+        shown = text[m.start():].split("\n", 1)[0][:60]
+        if m.group(0) == "%{":
+            v.append(f"{where}: template directive is refused (templatefile evaluates it, in a comment too): {shown}")
+        elif m.group(1) not in CLOUD_INIT_VARS_ALLOW:
+            v.append(f"{where}: template interpolation is not exactly one allowed name (templatefile evaluates it, in a "
+                     f"comment too; {widen('CLOUD_INIT_VARS_ALLOW')}): {shown}")
+    return v
+
+
 def scan_root(root_dir, owned, allow_substr=None, call_allow=None, path_allow=None):
     """SA-A1/SB-1/SB-2: the runner window is EVERY *.tf of the root (derived from the directory, never
     hand-listed). Anywhere in the root: no module block, no *.tf.json and no *override.tf (unparsed or
@@ -682,12 +719,13 @@ def scan_root(root_dir, owned, allow_substr=None, call_allow=None, path_allow=No
     factory[-_.]?runner substring (flat view) except RUNNER_SUBSTR_ALLOW at its measured counts (ESC-1, CQ2-4); data
     types, resource providers and `provider =` meta-arguments confined to the measured allowlists (ESC-2). In every
     root file: terraform/provider blocks equal PINNED_BLOCKS, no FILE_FUNCS_ALL call, FILE_FUNCS_PINNED
-    calls only as FILE_CALL_ALLOW (their path locals as FILE_PATH_LOCAL_ALLOW), no /proc text (round 5). The plan-time
+    calls only as FILE_CALL_ALLOW (their path locals as FILE_PATH_LOCAL_ALLOW), no /proc text (round 5). The cloud-init
+    template those calls evaluate is judged by scan_template. The plan-time
     binding is scripts/runner-plan-shape.sh steady; this static window covers what a plan cannot see (plan-unknown values, plan-time execution, unattributable references)."""
     allow_substr = RUNNER_SUBSTR_ALLOW if allow_substr is None else allow_substr
     call_allow = FILE_CALL_ALLOW if call_allow is None else call_allow
     path_allow = FILE_PATH_LOCAL_ALLOW if path_allow is None else path_allow
-    v = []
+    v = scan_template(root_dir)
     names = sorted(os.listdir(root_dir))
     listed = [n for n in names if n.endswith(".tf") and (root_dir / n).is_file()]
     for n in names:
@@ -908,6 +946,17 @@ for allow, kw, needle in ((FILE_CALL_ALLOW, "call_allow", "file-reading function
         results.append(("OK", f"R1r allowlisted {fn} {kw[:-6]} admitted and load-bearing: {content[:48]}")
                        if not root_viol and len(dropped) == 1 and dropped[0].startswith(f"{fn}:")
                        else ("FAIL", f"R1r allowlisted {fn} {kw[:-6]} not admitted or not load-bearing: {dropped}"))
+# CLOUD_INIT_VARS_ALLOW drift: the names the template uses and the keys of each templatefile vars map equal the constant.
+tpl_path = infra / CLOUD_INIT_TEMPLATE
+tpl_text = tpl_path.read_text(encoding="utf-8", errors="replace") if tpl_path.is_file() else ""
+tpl_names = sorted({m.group(1) or "" for m in TEMPLATE_SEQ_RE.finditer(tpl_text)})
+host_ct = canon(files.get("runner-host.tf", ""))
+tpl_maps = [sorted(re.findall(r"(?<=[ {])([a-z_]+) = ", call_text(host_ct, m.start())))
+            for m in FILE_FUNC_RE.finditer(host_ct) if m.group(1) == "templatefile"]
+want_names = sorted(CLOUD_INIT_VARS_ALLOW)
+results.append(("OK", f"R1r drift: {CLOUD_INIT_TEMPLATE} names and both vars maps equal CLOUD_INIT_VARS_ALLOW ({len(want_names)})")
+               if tpl_names == want_names and tpl_maps == [want_names, want_names]
+               else ("FAIL", f"R1r drift: {CLOUD_INIT_TEMPLATE} names {tpl_names} and vars maps {tpl_maps} != CLOUD_INIT_VARS_ALLOW {want_names}"))
 # The derived runner addresses hold without runner-expected-sets.json (ESC-01: never only the owned list).
 with tempfile.TemporaryDirectory(prefix="rcs-derive-") as td:
     droot = pathlib.Path(td)
@@ -952,10 +1001,11 @@ ALLOW_BACKED = {
     "is outside the non-runner data allowlist": "NONRUNNER_DATA_TYPES",
     "not in the pinned provider set": "NONRUNNER_RESOURCE_PROVIDERS",
     "provider meta-argument": "NONRUNNER_PROVIDER_META",
+    "template interpolation is not exactly one allowed name": "CLOUD_INIT_VARS_ALLOW",
 }
 
 ROOT_MUT = [
-    # (label, {file: appended text}, expected substring or None for must-stay-clean)
+    # (label, {file: appended text, (old, new) replacement, or None to delete it}, expected substring or None for must-stay-clean)
     ("R1r1_tf_json_file", {"extra.tf.json": '{"resource": {"hcloud_volume": {"x": {"size": 10}}}}\n'}, "*.tf.json is refused"),
     ("R1r2_module_block", {"main.tf": '\nmodule "runner_extra" {\n  source = "./modules/x"\n}\n'}, "module blocks are refused"),
     ("R1r3_moved_runner_address", {"main.tf": "\nmoved {\n  from = hcloud_server.factory_runner\n  to   = hcloud_server.factory_runner_v2\n}\n"}, "moved block names a runner_owned address"),
@@ -1055,18 +1105,30 @@ ROOT_MUT = [
     ("R1r82_write_only_argument", {"access.tf": '\nresource "doppler_secret" "w" {\n  value_wo = "x"\n}\n'}, "write-only argument value_wo is refused"),
     ("R1r83_write_only_version_in_runner_file", {"runner-doppler.tf": '\nresource "doppler_secret" "w" {\n  value_wo_version = 1\n}\n'}, "write-only argument value_wo_version is refused"),
     ("R1r84_ephemeral_and_write_only_in_comments_stay_clean", {"worker.tf": '\n# ephemeral = true, ephemeral "x" "y" {}, value_wo = 1 and value_wo_version = 2 are refused here.\nresource "terraform_data" "c2" {\n  input = "value_wo = 1" # ephemeral = true\n}\n'}, None),
-    # `dynamic` is refused by main.test.sh's nested-block rule in the non-runner files only; a runner file may hold one.
+    # `dynamic` is refused by main.test.sh's nested-block rule in the non-runner files only; a runner file may hold one,
+    # except the firewall and server forms scan() refuses (R1m24 to R1m26).
     ("R1r85_dynamic_in_runner_file_stays_clean", {"runner-host.tf": '\nresource "terraform_data" "y" {\n  dynamic "x" {\n    for_each = []\n    content {}\n  }\n}\n'}, None),
     ("R1r68_comment_in_pinned_block_stays_clean", {"main.tf": ("provider \"doppler\" {\n", "provider \"doppler\" {\n  # a reviewed comment /* is not text */\n")}, None),
+    # The cloud-init template: templatefile() evaluates it whole, comments included.
+    ("R1r86_template_file_call_in_a_comment", {CLOUD_INIT_TEMPLATE: '# ${filebase64("/etc/hostname")}\n'}, "template interpolation is not exactly one allowed name"),
+    ("R1r87_template_core_namespaced_file_call", {CLOUD_INIT_TEMPLATE: '# ${core::filebase64("/etc/hostname")}\n'}, "template interpolation is not exactly one allowed name"),
+    ("R1r88_template_unknown_name", {CLOUD_INIT_TEMPLATE: "# ${runner_unknown_name}\n"}, "template interpolation is not exactly one allowed name"),
+    ("R1r89_template_directive", {CLOUD_INIT_TEMPLATE: "# %{ if true }x%{ endif }\n"}, "template directive is refused"),
+    ("R1r90_template_missing", {CLOUD_INIT_TEMPLATE: None}, "template cannot be read"),
+    ("R1r91_template_escapes_stay_clean", {CLOUD_INIT_TEMPLATE: "# $${x} and %%{x}\n"}, None),
+    ("R1r92_real_template_stays_clean", {}, None),
 ]
 named = set()
 with tempfile.TemporaryDirectory(prefix="rcs-root-") as td:
     for label, inject, expect in ROOT_MUT:
         root = pathlib.Path(td) / label
         root.mkdir()
-        for p in infra.glob("*.tf"):
+        for p in [*infra.glob("*.tf"), *infra.glob(CLOUD_INIT_TEMPLATE)]:
             shutil.copyfile(p, root / p.name)
         for n, add in inject.items():
+            if add is None:
+                (root / n).unlink(missing_ok=True)
+                continue
             if isinstance(add, tuple):  # (old, new): an in-place replacement, anchored exactly once
                 t = (root / n).read_text()
                 if t.count(add[0]) != 1:
@@ -1115,6 +1177,9 @@ MUT = [
     ("R1m16_token_variable_not_sensitive", "runner-variables.tf", '  type        = string\n  sensitive   = true\n  default     = "UNMINTED"', '  type        = string\n  default     = "UNMINTED"', 'variable "runner_doppler_read_token": sensitive must be True'),
     ("R1m22_dns_name_changed", "runner-tunnel.tf", "  name    = local.runner_hostname\n", '  name    = "x.example.invalid"\n', "cloudflare_dns_record.factory_runner: name must be local.runner_hostname"),
     ("R1m23_dns_content_off_the_tunnel", "runner-tunnel.tf", '  content = "${cloudflare_zero_trust_tunnel_cloudflared.factory_runner[0].id}.cfargotunnel.com"\n', '  content = "x.example.invalid"\n', "cloudflare_dns_record.factory_runner: content must be the runner tunnel's cfargotunnel.com name"),
+    ("R1m24_firewall_dynamic_rule", "runner-host.tf", '  name = "factory-runner-stg"\n\n  labels', '  name = "factory-runner-stg"\n\n  dynamic "rule" {\n    for_each = [1]\n    content {\n      direction = "in"\n    }\n  }\n\n  labels', "zero rule and apply_to blocks"),
+    ("R1m25_firewall_dynamic_apply_to", "runner-host.tf", '  name = "factory-runner-stg"\n\n  labels', '  name = "factory-runner-stg"\n\n  dynamic "apply_to" {\n    for_each = [1]\n    content {\n      server = 1\n    }\n  }\n\n  labels', "zero rule and apply_to blocks"),
+    ("R1m26_server_dynamic_network", "runner-host.tf", "  backups     = false\n", '  backups     = false\n  dynamic "network" {\n    for_each = [1]\n    content {\n      network_id = 1\n    }\n  }\n', "no network block"),
 ]
 for label, fname, old, new, expect in MUT:
     mf = dict(files)

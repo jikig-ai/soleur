@@ -18,7 +18,7 @@
 #     doppler run --no-fallback -p soleur-infra-privileged -c prd -- apps/factory-orchestrator/infra/scripts/create-betterstack-source.sh
 #
 # CLOSED ENVIRONMENT as plugins/soleur/scripts/cloudflare-readonly.sh.
-# Exit: 0 ok | 1 refused or api error | 10 missing credential |
+# Exit: 0 ok | 1 refused or api error | 2 the HTTP helper could not be loaded | 10 missing credential |
 #       64 usage or a refused environment or input | 78 xtrace with a credential.
 set -uo pipefail
 

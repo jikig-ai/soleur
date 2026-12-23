@@ -64,8 +64,10 @@ mkdir -p "$SB/scripts/lib" && cp "$SCRIPT_DIR/lib/runner-http.sh" "$SB/scripts/l
 check "sandbox: runner-observability-probe.sh QUERY line rewritten to the query stub" "grep -q '^QUERY=$T/query-stub.sh\$' '$SB/scripts/runner-observability-probe.sh'"
 cp "$INFRA_DIR/runner-expected-sets.json" "$SB/"
 cp "$INFRA_DIR/.gitignore" "$SB/"
+cp "$INFRA_DIR/main.tf" "$SB/" # the wrapper reads the committed state backend from it
 # The app files the tree check compares: one .tf, one Worker bundle, and a stand-in for the real suite's static window
-# (the real main.test.sh needs the whole app). It logs its environment names and exits with $T/state/window.rc.
+# (the real main.test.sh needs the whole app). It logs its environment names and exits with $T/state/window.rc; a failure
+# prints $T/state/window.out when a row wrote one.
 mkdir -p "$SB/../worker/dist"
 printf '# synthetic\n' >"$SB/worker.tf"; printf '// synthetic\n' >"$SB/../worker/dist/index.js"
 cat >"$SB/main.test.sh" <<EOF
@@ -73,7 +75,7 @@ cat >"$SB/main.test.sh" <<EOF
 [ "\$#" -eq 1 ] && [ "\$1" = --guard-only ] || exit 64
 printf 'window\t%s\n' "\$(compgen -e | grep -vxE 'PWD|OLDPWD|SHLVL|_' | LC_ALL=C sort | tr '\n' ' ')" >>"$T/state/order.log"
 rc="\$(cat "$T/state/window.rc" 2>/dev/null || echo 0)"
-[ "\$rc" -eq 0 ] || echo 'FAIL synthetic static-window row'
+[ "\$rc" -eq 0 ] || cat "$T/state/window.out" 2>/dev/null || echo 'FAIL synthetic static-window row'
 exit "\$rc"
 EOF
 for f in runner-apply.sh mint-runner-read-token.sh create-betterstack-source.sh runner-access-jwt-probe.sh runner-decommission-offtf.sh; do
@@ -124,8 +126,17 @@ for tool in curl wget; do
   printf '#!/bin/bash\n. "%s"; rec_net bare %s "$@"\necho "recorder: bare %s is not a pinned request" >&2; exit 64\n' "$T/rec-lib.sh" "$tool" "$tool" >"$T/recbin/$tool"
 done
 printf '#!/bin/bash\n. "%s"; rec_net env "$@"\nexec /usr/bin/env "$@"\n' "$T/rec-lib.sh" >"$T/recbin/env"
-# git for the wrapper: fails when $T/state/git.fail names one of its arguments (a subcommand), else the real git.
-printf '#!/bin/bash\nf="$(cat "%s/state/git.fail" 2>/dev/null)"\nfor a in "$@"; do [ -z "$f" ] || [ "$a" != "$f" ] || exit 128; done\nexec /usr/bin/git "$@"\n' "$T" >"$T/recbin/git"
+# git for the wrapper: fails when $T/state/git.fail names one of its arguments (a subcommand), else the real git. The
+# fetch is the wrapper's own direct child, so it also records the wrapper's PID and the names the wrapper exports.
+cat >"$T/recbin/git" <<EOF
+#!/bin/bash
+f="\$(cat "$T/state/git.fail" 2>/dev/null)"
+for a in "\$@"; do
+  [ -z "\$f" ] || [ "\$a" != "\$f" ] || exit 128
+  [ "\$a" != fetch ] || { echo "\$PPID" >"$T/state/wrapper.pid"; compgen -e >"$T/state/fetch.env"; export IN_FETCH=1; }
+done
+exec /usr/bin/git "\$@"
+EOF
 chmod +x "$T/recbin"/*
 
 # --- stubs ---------------------------------------------------------------------------------------------------
@@ -197,13 +208,20 @@ cat >"$STUB/terraform" <<EOF
 # terraform stub: every call logs its verb and exported names to order.log. \`plan\` stores the TF_VAR_* values it was
 # given in the plan file, and \`show\` puts them into the fixture's variables, as a real saved plan does (a variable the
 # fixture sets itself wins). $T/state/on-<verb> is sourced first: a row uses it to edit the tree during a call.
+# It refuses (64) another directory, workspace, CLI config or AWS pair, swapped Supabase values, an output name it does not
+# know, and an apply that is not given exactly one saved plan of the wrapper.
 printf 'terraform' >>"$T/state/argv.log"; printf ' %q' "\$@" >>"$T/state/argv.log"; printf '\n' >>"$T/state/argv.log"
-case "\$1" in -chdir=*) shift ;; *) exit 64 ;; esac
+[ "\$1" = "-chdir=$SB" ] || { echo "terraform stub: wrong directory" >&2; exit 64; }
+shift
+[ "\$1" = fmt ] || [ "\${TF_WORKSPACE:-}|\${TF_CLI_CONFIG_FILE:-}|\${AWS_ACCESS_KEY_ID:-}|\${AWS_SECRET_ACCESS_KEY:-}" = "default|/dev/null|SYNTHETICAKID|SYNTHETICsecretAccessKey000" ] \\
+  || { echo "terraform stub: wrong workspace, CLI config or state keys" >&2; exit 64; }
 printf '%s\t%s\n' "\$1" "\$(compgen -e | grep -vxE 'PWD|OLDPWD|SHLVL|_' | LC_ALL=C sort | tr '\n' ' ')" >>"$T/state/order.log"
 [ ! -f "$T/state/on-\$1" ] || . "$T/state/on-\$1"
 case "\$1" in
   fmt) [ "\$2|\$3" = '-check|-recursive' ] || exit 64; exit "\$(cat "$T/state/fmt.rc" 2>/dev/null || echo 0)" ;;
   plan)
+    [ "\${TF_VAR_factory_supabase_url:-}|\${TF_VAR_factory_supabase_service_role_key:-}" = "https://synthetic.supabase.invalid|synthetic-service-role" ] \\
+      || { echo "terraform stub: wrong Supabase values" >&2; exit 64; }
     printf '%s\n' "\${TF_VAR_runner_doppler_read_token:-UNMINTED}" >>"$T/state/tf-token.log"
     for a in "\$@"; do
       case "\$a" in
@@ -220,11 +238,16 @@ case "\$1" in
     f="$T/tf/show.json"; [ ! -f "$T/tf/show.\$n.json" ] || f="$T/tf/show.\$n.json"
     jq -s '.[1] + {variables: (.[0] + (.[1].variables // {}))}' "\$3" "\$f" ;;
   apply)
-    if [ -f "$T/state/apply.fail" ]; then printf 'Error: synthetic apply failure\n\n  with hcloud_server.factory_runner[0],\n'; exit 1; fi
+    [ "\$#|\$2|\$3" = '4|-input=false|-no-color' ] && [ -f "\$4" ] && [[ "\$4" == "$T/xdg/factory-runner-apply/plan."*/plan.tfplan ]] \\
+      || { echo "terraform stub: apply takes exactly one saved plan" >&2; exit 64; }
+    if [ -f "$T/state/apply.fail" ]; then
+      printf 'Error: synthetic apply failure\n\n  with hcloud_server.factory_runner[0],\n  on runner-host.tf line 1\n\nsynthetic detail: no capacity\n'; exit 1
+    fi
     echo apply >>"$T/state/applied.log"; echo 'TF apply' >>"$T/state/requests.log"; echo 'Apply complete!' ;;
   output)
     [ ! -f "$T/state/output.fail" ] || { echo 'Error: synthetic backend failure' >&2; exit 1; }
-    [ "\$2" = -raw ] && echo 00000000-0000-0000-0000-000000000001 ;;
+    [ "\$2|\$3" = '-raw|runner_tunnel_id' ] || exit 64
+    echo 00000000-0000-0000-0000-000000000001 ;;
   *) exit 64 ;;
 esac
 EOF
@@ -249,8 +272,10 @@ check "mint: xtrace with a credential set exits 78" "[ $rc -eq 78 ]"
 rc=0; env -u DOPPLER_TOKEN_TF bash "$MINT" --count >/dev/null 2>&1 || rc=$?
 check "mint: no credential exits 10" "[ $rc -eq 10 ]"
 # The infra-credentials loader's withheld DOPPLER_TOKEN_TF stand-in (#13626; census G8g) is refused by name.
-DTF_STANDIN_LIT="$(sed -n "s/^DTF_STANDIN='\(dp\.pt\.[A-Za-z0-9]*\)'\$/\1/p" "$SCRIPT_DIR/lib/runner-http.sh")"
-check "stand-in: lib/runner-http.sh holds the one DTF_STANDIN literal" "[ -n '$DTF_STANDIN_LIT' ]"
+# The expected value is read from the loader that exports it, never from the library under test.
+DTF_STANDIN_LIT="$(sed -n "s/^ *readonly DTF_STANDIN='\(dp\.pt\.[A-Za-z0-9]*\)'\$/\1/p" "$INFRA_DIR/../../../.github/actions/infra-credentials/action.yml")"
+check "stand-in: lib/runner-http.sh holds the literal the infra-credentials loader exports" \
+  "[ -n '$DTF_STANDIN_LIT' ] && [ \"\$(grep '^DTF_STANDIN=' '$SCRIPT_DIR/lib/runner-http.sh')\" = \"DTF_STANDIN='$DTF_STANDIN_LIT'\" ]"
 rc=0; err="$(DOPPLER_TOKEN_TF="$DTF_STANDIN_LIT" bash "$MINT" --count 2>&1 >/dev/null)" || rc=$?
 check "mint: the loader's withheld stand-in is refused by name (exit 10, no request)" "[ $rc -eq 10 ] && grep -q 'withheld stand-in' <<<\"\$err\" && [ ! -s '$T/state/requests.log' ]"
 rc=0; DOPPLER_TOKEN_TF="$SYN_TF_TOKEN" bash "$MINT" mint --fd 1 >/dev/null 2>&1 || rc=$?
@@ -321,12 +346,13 @@ APPLY="$SB/scripts/runner-apply.sh"
 apply_env=(env XDG_RUNTIME_DIR="$T/xdg" HOME="$T" CF_FACTORY_API_TOKEN="$SYN_CF_TOKEN" DOPPLER_TOKEN_TF="$SYN_TF_TOKEN"
   TF_STATE_AWS_ACCESS_KEY_ID=SYNTHETICAKID TF_STATE_AWS_SECRET_ACCESS_KEY=SYNTHETICsecretAccessKey000
   HCLOUD_TOKEN_FACTORY="$SYN_HCLOUD_TOKEN" CF_API_TOKEN_DNS_EDIT="$SYN_DNS_TOKEN" BETTERSTACK_API_TOKEN="$SYN_BS_TOKEN"
-  BETTERSTACK_QUERY_HOST=eu-central-1a-connect.betterstackdata.com BETTERSTACK_QUERY_USERNAME=u BETTERSTACK_QUERY_PASSWORD=SYNTHETICpw)
+  BETTERSTACK_QUERY_HOST=eu-central-1a-connect.betterstackdata.com BETTERSTACK_QUERY_USERNAME=u BETTERSTACK_QUERY_PASSWORD=SYNTHETICpw
+  TF_CLI_ARGS_plan=-synthetic-stray TF_CLI_CONFIG_FILE="$T/stray.tfrc") # the caller's own Terraform settings never reach a child
 reset_state
-rc=0; "${apply_env[@]}" TF_LOG=DEBUG bash "$APPLY" access >/dev/null 2>&1 || rc=$?
-check "apply: TF_LOG set is refused before any call" "[ $rc -eq 1 ] && [ ! -s '$T/state/argv.log' ]"
-rc=0; "${apply_env[@]}" TF_LOG_PATH=/dev/null bash "$APPLY" access >/dev/null 2>&1 || rc=$?
-check "apply: TF_LOG_PATH set is refused" "[ $rc -eq 1 ]"
+for n in TF_LOG TF_LOG_PATH; do
+  rc=0; out="$("${apply_env[@]}" "$n=/dev/null" bash "$APPLY" access 2>&1)" || rc=$?
+  check "apply: $n set is refused by name before any call (exit 64)" "[ $rc -eq 64 ] && grep -qF 'refused: $n is set' <<<\"\$out\" && [ ! -s '$T/state/argv.log' ]"
+done
 rc=0; "${apply_env[@]}" bash -x "$APPLY" access >/dev/null 2>&1 || rc=$?
 check "apply: xtrace with a credential set exits 78" "[ $rc -eq 78 ]"
 rc=0; "${apply_env[@]}" bash "$APPLY" bogus-set >/dev/null 2>&1 || rc=$?
@@ -445,12 +471,12 @@ route() {
       "GET $cf/accounts/$acct/workflows" | "GET $cf/zones/$zone/dns_records?per_page=1") printf '{"result":[]}\n200' ;;
     "POST $cf/accounts/$acct/cfd_tunnel") printf '{"result":{"id":"preflight-tunnel-1"}}\n200' ;;
     "DELETE $cf/accounts/$acct/cfd_tunnel/preflight-tunnel-1") printf '{"result":{}}\n200' ;;
-    "GET $cf/zones/$zone/dns_records?name=factory-runner-staging.soleur.ai") printf '%s\n200' "$(cat "__STATE__/dns.json")" ;;
+    "GET $cf/zones/$zone/dns_records?name=factory-runner-staging.soleur.ai") printf '%s\n%s' "$(cat "__STATE__/dns.json")" "$(cat "__STATE__/dns.st" 2>/dev/null || echo 200)" ;;
     "GET https://api.doppler.com/v3/me") printf '{"type":"personal","workplace":{"name":"Soleur"}}\n200' ;;
     "POST https://api.doppler.com/v3/projects") printf '{"project":{}}\n200' ;;
     "DELETE https://api.doppler.com/v3/projects/project") printf '{}\n200' ;;
     "GET https://api.hetzner.cloud/v1/servers?per_page=1") printf '{"meta":{"pagination":{"total_entries":0}}}\n200' ;;
-    "GET https://api.hetzner.cloud/v1/server_types?name=cx23") printf '{"server_types":[{"locations":[{"name":"hel1","available":true}]}]}\n200' ;;
+    "GET https://api.hetzner.cloud/v1/server_types?name=cx23") printf '{"server_types":[{"locations":[{"name":"hel1","available":%s}]}]}\n200' "$(cat "__STATE__/avail" 2>/dev/null || echo true)" ;;
     "GET https://uptime.betterstack.com/api/v2/heartbeats?per_page=250") printf '%s\n200' "$(cat "__STATE__/hb.json")" ;;
     "PATCH https://uptime.betterstack.com/api/v2/heartbeats/4242") printf '{}\n200' ;;
     "POST https://api.doppler.com/v3/configs/config/tokens") printf '{"token":{"key":"__READ__","slug":"__SLUG__"}}\n200' ;;
@@ -475,18 +501,17 @@ pf_routes() { # $1 heartbeat present (0|1), $2 dns: none|tunnel
     printf '%s' '{"result":[]}' >"$T/state/dns.json"
   fi
 }
-pf_env=("${apply_env[@]}")
 reset_state; pf_routes 1 none
-rc=0; out="$("${pf_env[@]}" bash "$APPLY" --preflight host 2>&1)" || rc=$?
+rc=0; out="$("${apply_env[@]}" bash "$APPLY" --preflight host 2>&1)" || rc=$?
 check "preflight host: passes before A2 with no runner DNS record yet (the record is A2's to create)" "[ $rc -eq 0 ] && grep -q 'preflight ok: no factory-runner-staging.soleur.ai record yet' <<<\"\$out\""
 reset_state; pf_routes 1 tunnel
-rc=0; out="$("${pf_env[@]}" bash "$APPLY" --preflight host 2>&1)" || rc=$?
+rc=0; out="$("${apply_env[@]}" bash "$APPLY" --preflight host 2>&1)" || rc=$?
 check "preflight host: an existing runner DNS record before A2 is a collision" "[ $rc -eq 1 ] && grep -q 'already exist before A2 creates it' <<<\"\$out\""
 reset_state; pf_routes 1 tunnel
-rc=0; out="$("${pf_env[@]}" bash "$APPLY" --preflight host-replace 2>&1)" || rc=$?
+rc=0; out="$("${apply_env[@]}" bash "$APPLY" --preflight host-replace 2>&1)" || rc=$?
 check "preflight host-replace: requires the proxied tunnel CNAME (host already deployed)" "[ $rc -eq 0 ] && grep -q 'is the proxied tunnel CNAME' <<<\"\$out\""
 reset_state; pf_routes 0 none
-rc=0; out="$("${pf_env[@]}" bash "$APPLY" --preflight host 2>&1)" || rc=$?
+rc=0; out="$("${apply_env[@]}" bash "$APPLY" --preflight host 2>&1)" || rc=$?
 check "preflight host: a missing heartbeat fails from A1 on (F23)" "[ $rc -eq 1 ] && grep -q 'preflight FAIL: heartbeat soleur-factory-runner-stg not found' <<<\"\$out\""
 
 # --- heartbeat pause before a set that replaces or removes the host --------------------------------------------
@@ -498,7 +523,7 @@ PLANFILE="$(sed -n 's/.*reviewed plan saved: \([^ ]*plan\.tfplan\).*/\1/p' "$T/s
 reset_state; pf_routes 1 tunnel
 replace_plan >"$T/tf/show.1.json"
 replace_plan "$SYN_READ_TOKEN" >"$T/tf/show.2.json"
-rc=0; out="$("${pf_env[@]}" bash "$APPLY" host-replace --apply "$PLANFILE" 2>&1)" || rc=$?
+rc=0; out="$("${apply_env[@]}" bash "$APPLY" host-replace --apply "$PLANFILE" 2>&1)" || rc=$?
 patch_line="$(grep -n '^PATCH https://uptime.betterstack.com/api/v2/heartbeats/4242$' "$T/state/requests.log" | head -n1 | cut -d: -f1)"
 apply_line="$(grep -n '^TF apply$' "$T/state/requests.log" | head -n1 | cut -d: -f1)"
 check "apply: host-replace pauses the heartbeat before the apply" "[ $rc -eq 0 ] && [ -n '$patch_line' ] && [ -n '$apply_line' ] && [ '$patch_line' -lt '$apply_line' ]"
@@ -512,16 +537,16 @@ PLANFILE="$(sed -n 's/.*reviewed plan saved: \([^ ]*plan\.tfplan\).*/\1/p' "$T/s
 reset_state; pf_routes 0 tunnel
 replace_plan >"$T/tf/show.1.json"
 replace_plan "$SYN_READ_TOKEN" >"$T/tf/show.2.json"
-rc=0; out="$("${pf_env[@]}" bash "$APPLY" host-replace --apply "$PLANFILE" 2>&1)" || rc=$?
+rc=0; out="$("${apply_env[@]}" bash "$APPLY" host-replace --apply "$PLANFILE" 2>&1)" || rc=$?
 check "apply: a heartbeat that cannot be paused stops the host replace before any apply" "[ $rc -eq 1 ] && [ ! -f '$T/state/applied.log' ] && grep -q 'could not be paused' <<<\"\$out\""
-rc=0; "${pf_env[@]}" bash "$SB/scripts/create-betterstack-source.sh" --resume >/dev/null 2>&1 || rc=$?
+rc=0; "${apply_env[@]}" bash "$SB/scripts/create-betterstack-source.sh" --resume >/dev/null 2>&1 || rc=$?
 check "betterstack: there is no off-runbook re-arm path (--resume is usage; arming is arm-heartbeats.sh)" "[ $rc -eq 64 ]"
 
 # Apply 0 (none): the heartbeat PR lands before A1, so preflight does not require it yet.
 write_tfvars none null
 git_commit_push to-none
 reset_state; pf_routes 0 none
-rc=0; out="$("${pf_env[@]}" bash "$APPLY" --preflight none 2>&1)" || rc=$?
+rc=0; out="$("${apply_env[@]}" bash "$APPLY" --preflight none 2>&1)" || rc=$?
 check "preflight none: Apply 0 passes without the heartbeat (F23: required from A1 on)" "[ $rc -eq 0 ] && grep -q 'preflight skip: heartbeat' <<<\"\$out\""
 
 # rollback-host-to-access (no server create): pauses first and leaves the heartbeat paused.
@@ -533,7 +558,7 @@ plan_json rollback-host-to-access >"$T/tf/show.json"
 PLANFILE="$(sed -n 's/.*reviewed plan saved: \([^ ]*plan\.tfplan\).*/\1/p' "$T/state/out")"
 reset_state; pf_routes 1 tunnel
 plan_json rollback-host-to-access >"$T/tf/show.json"
-rc=0; out="$("${pf_env[@]}" bash "$APPLY" rollback-host-to-access --apply "$PLANFILE" 2>&1)" || rc=$?
+rc=0; out="$("${apply_env[@]}" bash "$APPLY" rollback-host-to-access --apply "$PLANFILE" 2>&1)" || rc=$?
 patch_line="$(grep -n '^PATCH ' "$T/state/requests.log" | head -n1 | cut -d: -f1)"
 apply_line="$(grep -n '^TF apply$' "$T/state/requests.log" | head -n1 | cut -d: -f1)"
 check "apply: a rollback that deletes the host pauses the heartbeat first and keeps it paused" "[ $rc -eq 0 ] && [ -n '$patch_line' ] && [ -n '$apply_line' ] && [ '$patch_line' -lt '$apply_line' ] && grep -q 'heartbeat stays paused' <<<\"\$out\""
@@ -554,7 +579,7 @@ upd_plan >"$T/tf/show.json"
 PLANFILE="$(sed -n 's/.*reviewed plan saved: \([^ ]*plan\.tfplan\).*/\1/p' "$T/state/out")"
 reset_state; pf_routes 1 tunnel
 upd_plan >"$T/tf/show.json"
-rc=0; out="$("${pf_env[@]}" bash "$APPLY" rollback-host-to-access --apply "$PLANFILE" 2>&1)" || rc=$?
+rc=0; out="$("${apply_env[@]}" bash "$APPLY" rollback-host-to-access --apply "$PLANFILE" 2>&1)" || rc=$?
 patch_line="$(grep -n '^PATCH ' "$T/state/requests.log" | head -n1 | cut -d: -f1)"
 apply_line="$(grep -n '^TF apply$' "$T/state/requests.log" | head -n1 | cut -d: -f1)"
 check "apply: an in-place server update pauses the heartbeat first, without a quiesce shutdown, and prints the re-arm step" "[ $rc -eq 0 ] && [ -n '$patch_line' ] && [ -n '$apply_line' ] && [ '$patch_line' -lt '$apply_line' ] && ! grep -q 'actions/shutdown' '$T/state/requests.log' && grep -q 're-arm: once the host.s heartbeat is ok again after the in-place update' <<<\"\$out\" && grep -q 'arm-heartbeats.sh --arm-one' <<<\"\$out\""
@@ -567,7 +592,7 @@ for attr in labels firewall_ids; do
   PLANFILE="$(sed -n 's/.*reviewed plan saved: \([^ ]*plan\.tfplan\).*/\1/p' "$T/state/out")"
   reset_state; pf_routes 1 tunnel
   upd_plan "$attr" >"$T/tf/show.json"
-  rc=0; out="$("${pf_env[@]}" bash "$APPLY" rollback-host-to-access --apply "$PLANFILE" 2>&1)" || rc=$?
+  rc=0; out="$("${apply_env[@]}" bash "$APPLY" rollback-host-to-access --apply "$PLANFILE" 2>&1)" || rc=$?
   check "apply: an in-place $attr update of the server applies without pausing the heartbeat (CQ-05b)" "[ $rc -eq 0 ] && [ -f '$T/state/applied.log' ] && ! grep -q '^PATCH ' '$T/state/requests.log' && ! grep -q 're-arm' <<<\"\$out\""
 done
 # CQ-05b: an apply that fails after the pause prints that the heartbeat is paused and the re-arm step.
@@ -577,8 +602,9 @@ upd_plan >"$T/tf/show.json"
 PLANFILE="$(sed -n 's/.*reviewed plan saved: \([^ ]*plan\.tfplan\).*/\1/p' "$T/state/out")"
 reset_state; pf_routes 1 tunnel; : >"$T/state/apply.fail"
 upd_plan >"$T/tf/show.json"
-rc=0; out="$("${pf_env[@]}" bash "$APPLY" rollback-host-to-access --apply "$PLANFILE" 2>&1)" || rc=$?
-check "apply: a failed apply after the heartbeat pause prints that it is paused and the re-arm step (CQ-05b)" "[ $rc -eq 1 ] && grep -q '^PATCH ' '$T/state/requests.log' && grep -q 'terraform apply failed' <<<\"\$out\" && grep -q 'is PAUSED and set rollback-host-to-access did not apply' <<<\"\$out\" && grep -q 'arm-heartbeats.sh --arm-one' <<<\"\$out\""
+rc=0; out="$("${apply_env[@]}" bash "$APPLY" rollback-host-to-access --apply "$PLANFILE" 2>&1)" || rc=$?
+check "apply: a failed apply after the heartbeat pause prints that it is paused and the re-arm step (CQ-05b)" "[ $rc -eq 1 ] && grep -q '^PATCH ' '$T/state/requests.log' && grep -q 'terraform apply failed' <<<\"\$out\" && grep -q 'is PAUSED and set rollback-host-to-access did not complete' <<<\"\$out\" && grep -q 'arm-heartbeats.sh --arm-one' <<<\"\$out\""
+check "apply: a set that never stopped the host does not say that it did" "! grep -qE 'shut down|will not start by itself' <<<\"\$out\""
 cp "$T/sets.orig.json" "$SB/runner-expected-sets.json"
 git_commit_push sets-restore
 
@@ -608,7 +634,16 @@ run_apply() { # <args...>: sets rc and out
 refused() { # <needle>: the last run_apply exited 1 with that text
   [ "$rc" -eq 1 ] && grep -qF -- "$1" <<<"$out"
 }
+said() { grep -qF -- "$1" <<<"$out"; }
 no_write() { ! grep -qE '^(PATCH|POST|PUT|DELETE|TF apply)' "$T/state/requests.log"; }
+revoked() { grep -q '^DELETE https://api.doppler.com/v3/configs/config/tokens/token$' "$T/state/requests.log"; }
+make_minted() { # [<filter of the reviewed plan>] [<filter of the minted re-plan>]: a reviewed host plan, ready for --apply
+  make_plan host; host_routes 200
+  plan_json host "${1:-.}" >"$T/tf/show.1.json"; plan_json host "${2:-.}" "$SYN_READ_TOKEN" >"$T/tf/show.2.json"
+}
+CRED_NAMES='CF_FACTORY_API_TOKEN|DOPPLER_TOKEN_TF|HCLOUD_TOKEN_FACTORY|CF_API_TOKEN_DNS_EDIT|TF_STATE_AWS_ACCESS_KEY_ID|TF_STATE_AWS_SECRET_ACCESS_KEY|BETTERSTACK_API_TOKEN|BETTERSTACK_QUERY_HOST|BETTERSTACK_QUERY_USERNAME|BETTERSTACK_QUERY_PASSWORD'
+MINT_CMD='doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets DOPPLER_TOKEN_TF -- apps/factory-orchestrator/infra/scripts/mint-runner-read-token.sh'
+STOPPED='the server was asked to shut down, may be off, and will not start by itself'
 
 write_tfvars access null; git_commit_push rows-access
 # --- Guard 1: tree equality ---
@@ -632,14 +667,19 @@ for f in x.auto.tfvars override.tf crash.log; do
   tree_row "an ignored $f" 'holds untracked or ignored files'
 done
 echo x >"$SB/new.tf"; tree_row 'an untracked .tf file' 'holds untracked or ignored files'
-for sub in ls-files diff; do
-  reset_state; drop_plans; plan_json access >"$T/tf/show.json"; echo "$sub" >"$T/state/git.fail"
+for pair in 'ls-files|refused: git ls-files failed' '--others|refused: git ls-files --others failed' 'diff|refused: git diff failed' \
+  'fetch|git fetch origin main failed' 'rev-parse|origin/main does not resolve to a commit'; do
+  reset_state; drop_plans; plan_json access >"$T/tf/show.json"; echo "${pair%%|*}" >"$T/state/git.fail"
   run_apply access
-  check "tree: a failing git $sub refuses (never read as clean)" "refused 'refused: git $sub failed' && [ ! -s '$T/state/order.log' ]"
+  check "tree: a failing git ${pair%%|*} refuses (never read as clean)" "refused '${pair#*|}' && [ ! -s '$T/state/order.log' ]"
 done
-reset_state; drop_plans; plan_json access >"$T/tf/show.json"; echo rev-parse >"$T/state/git.fail"
+reset_state; drop_plans; plan_json access >"$T/tf/show.json"
+printf '#!/bin/sh\n[ -n "$IN_FETCH" ] || echo ran >>"%s"\nexit 1\n' "$T/fsm.log" >"$T/fsm.sh"; chmod +x "$T/fsm.sh"
+git -C "$REPO" config core.fsmonitor "$T/fsm.sh"; git -C "$REPO" diff --quiet; fsm_ctl="$(cat "$T/fsm.log" 2>/dev/null)"; rm -f "$T/fsm.log"
 run_apply access
-check "tree: an unresolvable origin/main refuses" "refused 'origin/main does not resolve to a commit' && [ ! -s '$T/state/order.log' ]"
+check "tree: a configured core.fsmonitor hook never answers for the comparison (a plain git diff does run it)" "[ $rc -eq 0 ] && [ -n '$fsm_ctl' ] && [ ! -e '$T/fsm.log' ]"
+git -C "$REPO" config --unset core.fsmonitor
+check "credentials: git fetch sees none of the ten credential names" "grep -qx HOME '$T/state/fetch.env' && ! grep -qxE '$CRED_NAMES' '$T/state/fetch.env'"
 echo '{}' >"$SB/errored.tfstate"; reset_state; drop_plans
 run_apply access
 check "tree: infra/errored.tfstate has its own refusal, with the push line and never advice to delete it" \
@@ -655,6 +695,25 @@ reset_state; drop_plans; plan_json access >"$T/tf/show.json"
 run_apply access
 check "tree: must pass with a file outside the app, an empty directory and infra/.terraform/ present" "[ $rc -eq 0 ] && grep -q 'reviewed plan saved' <<<\"\$out\""
 rm -f "$REPO/outside.txt"; sb_restore
+# The state backend saved in infra/.terraform/ must be the one main.tf names; the passing values come from main.tf.
+be_val() { awk '/^  backend "s3" \{$/, /^  \}$/' "$INFRA_DIR/main.tf" | grep -E "^ *$1 " | cut -d'"' -f2; }
+be_good="$(jq -n --arg b "$(be_val bucket)" --arg k "$(be_val key)" --arg s "$(be_val endpoints)" \
+  '{backend: {type: "s3", config: {bucket: $b, key: $k, endpoints: {dynamodb: null, iam: null, s3: $s}}}}')"
+while IFS='|' read -r label edit; do
+  reset_state; drop_plans; plan_json access >"$T/tf/show.json"
+  if [ "$edit" = - ]; then printf '{"backend":'; else jq "$edit" <<<"$be_good"; fi >"$SB/.terraform/terraform.tfstate"
+  run_apply access
+  if [ "$edit" = . ]; then check "backend: must pass, $label" "[ $rc -eq 0 ] && said 'reviewed plan saved'"
+  else check "backend: $label is refused before any terraform call" "refused 'is initialised for another state backend than main.tf names' && [ ! -s '$T/state/order.log' ] && no_plan_left"; fi
+done <<'EOF'
+infra/.terraform/ initialised for the committed backend|.
+another state key|.backend.config.key += ".old"
+another bucket|.backend.config.bucket = "other"
+another endpoint|.backend.config.endpoints.s3 = "https://other.invalid"
+another backend type|.backend.type = "local"
+an unreadable saved backend|-
+EOF
+rm -f "$SB/.terraform/terraform.tfstate"
 # An edit while terraform runs.
 reset_state; drop_plans; plan_json access >"$T/tf/show.json"; echo "echo '# edit' >>'$SB/worker.tf'" >"$T/state/on-plan"
 run_apply access
@@ -682,6 +741,24 @@ rm -f "$link"; mkdir -p "$link"; ln -s "$PLANFILE" "$link/plan.tfplan"
 run_apply access --apply "$link/plan.tfplan"
 check "plan binding: a symlinked plan file is refused" "refused 'the named plan is a symlink' && no_write"
 drop_plans
+# The directory name binds the tree, not the set: Guard 1 runs again on the plan --apply names.
+make_plan access; plan_json access '. + [{address: "hcloud_firewall.factory_runner[0]", mode: "managed", change: {actions: ["create"]}}]' >"$T/tf/show.json"
+run_apply access --apply "$PLANFILE"
+check "plan binding: Guard 1 refuses a named plan that is not the set's, applies nothing and removes the plan directory" "refused 'Guard 1 refused the reviewed plan for set access' && no_write && no_plan_left"
+for how in plan apply; do
+  if [ "$how" = plan ]; then reset_state; plan_json access >"$T/tf/show.json"; args=(access) needle='terraform show -json failed'
+  else make_plan access; args=(access --apply "$PLANFILE") needle='terraform show -json of the reviewed plan failed'; fi
+  echo "echo 'Error: synthetic show failure' >&2; exit 1" >"$T/state/on-show"
+  run_apply "${args[@]}"
+  check "show: a failing show on the $how path prints its stderr and leaves no plan" "refused '$needle' && said 'Error: synthetic show failure' && no_write && no_plan_left"
+done
+reset_state; plan_json access >"$T/tf/show.json"
+run_apply access --dispatch-mode hetzner_tunnel
+check "plan arguments: --dispatch-mode reaches terraform plan" "[ $rc -eq 0 ] && grep -q '^terraform .* plan .*-var factory_dispatch_mode=hetzner_tunnel' '$T/state/argv.log'"
+make_plan access; echo "kill -HUP \"\$(cat '$T/state/wrapper.pid')\" \$\$; sleep 0.3" >"$T/state/on-apply"
+run_apply access --apply "$PLANFILE"
+check "signals: HUP during the apply ends neither terraform nor the wrapper" "[ $rc -eq 0 ] && [ -f '$T/state/applied.log' ] && said 'applied set access'"
+drop_plans
 
 # --- Guard 2: the static window ---
 base_env='HOME LC_ALL PATH '
@@ -689,6 +766,9 @@ reset_state; plan_json access >"$T/tf/show.json"; echo 1 >"$T/state/window.rc"
 run_apply access
 check "window: a failing main.test.sh --guard-only stops before terraform plan and shows its failing row" \
   "refused 'the static window (main.test.sh --guard-only) failed' && grep -q 'synthetic static-window row' <<<\"\$out\" && ! grep -q '^plan' '$T/state/order.log'"
+reset_state; echo 1 >"$T/state/window.rc"; echo 'synthetic abort: unbound variable' >"$T/state/window.out"
+run_apply access
+check "window: a suite that aborts without a FAIL line shows the end of its output" "refused 'the static window (main.test.sh --guard-only) failed' && said 'synthetic abort: unbound variable'"
 reset_state; plan_json access >"$T/tf/show.json"; echo 3 >"$T/state/fmt.rc"
 run_apply access
 check "window: a failing terraform fmt -check stops before the window and the plan" "refused 'terraform fmt -check failed' && ! grep -qE '^(plan|window)' '$T/state/order.log'"
@@ -696,7 +776,7 @@ reset_state; plan_json access >"$T/tf/show.json"
 run_apply access
 check "window: the order is fmt, window, plan, show" "[ $rc -eq 0 ] && [ \"\$(cut -f1 '$T/state/order.log' | tr '\n' ' ')\" = 'fmt window plan show ' ]"
 check "window: fmt and the window see HOME, LC_ALL and PATH only" "[ \"\$(grep -E '^(fmt|window)' '$T/state/order.log' | cut -f2 | sort -u)\" = '$base_env' ]"
-check "window: the real main.test.sh accepts --guard-only" "grep -q -- '--guard-only' '$INFRA_DIR/main.test.sh'"
+check "window: the real main.test.sh accepts --guard-only" "grep -qE '^[[:space:]]*--guard-only\) GUARD_ONLY=1 ;;' '$INFRA_DIR/main.test.sh'"
 
 # --- S-03: the work directory is on a tmpfs ---
 reset_state; echo ext2/ext3 >"$T/state/fstype"
@@ -704,28 +784,30 @@ run_apply access
 check "tmpfs: XDG_RUNTIME_DIR on another filesystem is refused before any call" "refused 'is not on a tmpfs' && [ ! -s '$T/state/argv.log' ] && [ ! -s '$T/state/order.log' ]"
 
 # --- Guard 3: the credential matrix ---
-# One row per set and committed stage: <set> <stage> <enabled> <hetzner> <dns>. Every set of runner-expected-sets.json
-# needs a row, so a new set must state its credentials here and in the ADR-352 matrix.
-MATRIX='none none false - -
-access access true hetzner -
-host host true hetzner dns
-host-replace host true hetzner dns
-host-replace tunnel_up true hetzner dns
-generation-rotation host true hetzner dns
-generation-rotation tunnel_up true hetzner dns
-callback-rotation host true hetzner dns
-callback-rotation tunnel_up true hetzner dns
-tunnel_up tunnel_up true hetzner dns
-rollback-tunnel_up-to-host host true hetzner dns
-rollback-host-to-access access true hetzner dns
-rollback-access-to-none none true hetzner -
-steady none false - -
-steady access true hetzner -
-steady host true hetzner dns
-steady tunnel_up true hetzner dns
-revert-worker none false - -
-revert-worker access true hetzner -
-revert-worker tunnel_up true hetzner dns'
+# One row per set and committed stage: <set> <stage> <enabled>, then what terraform plan gets (<hetzner> <dns>), what --apply
+# also needs (<Better Stack API token> <Better Stack query login>) and what preflight wants (<DNS record> <heartbeat>).
+# Every set of runner-expected-sets.json needs a row, so a new set must state its credentials here and in set_creds.
+MATRIX='none none false - - - - absent skip
+access access true hetzner - - - absent need
+host host true hetzner dns - query absent need
+host-replace host true hetzner dns pause query tunnel need
+host-replace tunnel_up true hetzner dns pause query tunnel need
+generation-rotation tunnel_up true hetzner dns pause query tunnel need
+callback-rotation tunnel_up true hetzner dns pause query tunnel need
+tunnel_up tunnel_up true hetzner dns - - tunnel need
+rollback-tunnel_up-to-host host true hetzner dns - - tunnel need
+rollback-host-to-access access true hetzner dns pause - tunnel need
+rollback-access-to-none none true hetzner - - - absent need
+steady none false - - - - absent skip
+steady none true hetzner - - - absent skip
+steady access true hetzner - - - absent need
+steady host true hetzner dns - - tunnel need
+steady tunnel_up true hetzner dns - - tunnel need
+revert-worker none false - - - - absent skip
+revert-worker none true hetzner - - - absent skip
+revert-worker access true hetzner - - - absent need
+revert-worker host true hetzner dns - - tunnel need
+revert-worker tunnel_up true hetzner dns - - tunnel need'
 creds_of() { # <set> <stage> <enabled> <read token or empty>: set_creds alone
   SET="$1" STAGE="$2" ENABLED="$3" READ_TOKEN="$4" bash -uc 'eval "$(sed -n "/^set_creds() {/,/^}/p" "$1")"; set_creds; printf "%s " "${CREDS[@]}"' _ "$SB/scripts/runner-apply.sh"
 }
@@ -734,10 +816,42 @@ want_creds() { # <hetzner> <dns>
   [ "$1" = - ] || printf 'TF_VAR_hcloud_token_factory=HCLOUD_TOKEN_FACTORY '
   [ "$2" = - ] || printf 'TF_VAR_cf_api_token_dns_edit=CF_API_TOKEN_DNS_EDIT '
 }
-while read -r s st en h d; do
+# shellcheck disable=SC2016 # expanded by the inner shell
+rules_of() { # <set> <stage> <enabled>: the names need_creds asks for on --apply, then preflight's DNS and heartbeat rules
+  SET="$1" STAGE="$2" ENABLED="$3" bash -uc '
+    need() { printf "%s " "$@"; }
+    die() { printf "die:%s " "$2"; exit 1; }
+    eval "$(sed -n "/^SERVER_CREATING=/p; /^set_creds() {/,/^}/p; /^need_creds() {/,/^}/p" "$1")"
+    APPLY_PLAN=x READ_TOKEN=""; need_creds
+    eval "dns_rule() { $(sed -n "/^  local dns_want\$/,/^  esac\$/p" "$1")
+      printf \"%s \" \"\$dns_want\"; }"; dns_rule
+    eval "if $(sed -n "s/^  if \(\[ \"\$SET\" = none \] .*\); then\$/\1/p" "$1"); then echo skip; else echo need; fi"' _ "$SB/scripts/runner-apply.sh" 2>&1
+}
+want_rules() { # <hetzner> <dns> <pause> <query> <record> <heartbeat>
+  printf 'TF_STATE_AWS_ACCESS_KEY_ID TF_STATE_AWS_SECRET_ACCESS_KEY CF_FACTORY_API_TOKEN DOPPLER_TOKEN_TF '
+  [ "$1" = - ] || printf 'HCLOUD_TOKEN_FACTORY '
+  [ "$2" = - ] || printf 'CF_API_TOKEN_DNS_EDIT '
+  [ "$3" = - ] || printf 'BETTERSTACK_API_TOKEN '
+  [ "$4" = - ] || printf 'BETTERSTACK_QUERY_HOST BETTERSTACK_QUERY_USERNAME BETTERSTACK_QUERY_PASSWORD '
+  printf '%s %s' "$5" "$6"
+}
+while read -r s st en h d b q rec hb; do
   got="$(creds_of "$s" "$st" "$en" '')"
   check "matrix: $s at stage $st, enabled $en exports exactly its credentials [$got]" "[ '$got' = '$(want_creds "$h" "$d")' ]"
+  got="$(rules_of "$s" "$st" "$en")"
+  check "matrix: $s at stage $st, enabled $en: --apply names, DNS record and heartbeat [$got]" "[ \"\$got\" = '$(want_rules "$h" "$d" "$b" "$q" "$rec" "$hb")' ]"
 done <<<"$MATRIX"
+# A row that a set gains later must bring its credential: the need of each set is derived from its expected pairs.
+m_short="$(jq -r --arg m "$MATRIX" '.sets as $sets | $m | split("\n")[] | split(" ") as $r | $sets[$r[0]] as $rows
+  | def has(f): any($rows[]; f); def server: .address == "hcloud_server.factory_runner[0]";
+    [[3, "hetzner", has(.address | startswith("hcloud_"))], [4, "dns", has(.address | startswith("cloudflare_dns_record."))],
+     [5, "pause", has((server or (.address | startswith("hcloud_volume_attachment."))) and (.actions | index("delete") != null))],
+     [6, "query", has(server and (.actions | index("create") != null))]][]
+  | select(.[2] and $r[.[0]] != .[1]) | "\($r[0]):\($r[1]):\(.[1])"' "$INFRA_DIR/runner-expected-sets.json" 2>&1 | tr '\n' ' ')"
+check "matrix: every set whose expected pairs touch Hetzner, the DNS record or the server has that credential in each row [$m_short]" "[ -z '$m_short' ]"
+c_set="$(sed -n '/^set_creds() {/,/^}/p' "$SCRIPT_DIR/runner-apply.sh" | grep -v '^ *#' | grep -oE 'TF_VAR_[a-z_]+=' | sed 's/^TF_VAR_//; s/=$//' | LC_ALL=C sort -u | tr '\n' ' ')"
+c_judged="$(sed -n '/^check_plan_creds() {/,/^}/p' "$SCRIPT_DIR/runner-apply.sh" | sed -n 's/^  for name in \(cf_.*\); do$/\1/p' | tr ' ' '\n' | LC_ALL=C sort -u | tr '\n' ' ')"
+check "matrix: check_plan_creds judges exactly the credentials set_creds can export [$c_set| $c_judged]" "[ -n '$c_set' ] && [ '$c_set' = '$c_judged' ]"
 check "matrix: a minted read token is added" "[ '$(creds_of host host true x)' = '$(want_creds hetzner dns)TF_VAR_runner_doppler_read_token=READ_TOKEN ' ]"
 m_sets="$(cut -d' ' -f1 <<<"$MATRIX" | LC_ALL=C sort -u | tr '\n' ' ')"
 j_sets="$(jq -r '.sets | keys[]' "$INFRA_DIR/runner-expected-sets.json" | LC_ALL=C sort -u | tr '\n' ' ')"
@@ -747,12 +861,12 @@ check "matrix: every set in runner-expected-sets.json has a row, and runner-appl
   "[ -n '$j_sets' ] && [ '$w_sets' = '$j_sets' ] && [ -z '$m_missing' ]"
 
 # Exact name sets at the terraform process, in four full runs.
-aws_env='AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY HOME LC_ALL PATH TF_IN_AUTOMATION TF_WORKSPACE '
+aws_env='AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY HOME LC_ALL PATH TF_CLI_CONFIG_FILE TF_IN_AUTOMATION TF_WORKSPACE '
 names_ok() { # <verb> <names>: every call of that verb saw exactly these names, and there was one
   [ "$(grep "^$1	" "$T/state/order.log" | cut -f2 | sort -u)" = "$2" ]
 }
 plan_env() { # <hetzner|-> <dns|-> <read|->
-  printf 'AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY HOME LC_ALL PATH TF_IN_AUTOMATION '
+  printf 'AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY HOME LC_ALL PATH TF_CLI_CONFIG_FILE TF_IN_AUTOMATION '
   [ "$2" = - ] || printf 'TF_VAR_cf_api_token_dns_edit '
   printf 'TF_VAR_cf_factory_api_token TF_VAR_doppler_token_tf TF_VAR_factory_supabase_service_role_key TF_VAR_factory_supabase_url '
   [ "$1" = - ] || printf 'TF_VAR_hcloud_token_factory '
@@ -787,24 +901,26 @@ for spec in 'hcloud_token_factory|"SYNTHETIColdHetznerToken"|an old Hetzner toke
   'cf_factory_api_token|"SYNTHETIColdCfToken"|an old Cloudflare token' 'cf_api_token_dns_edit|null|no DNS token' \
   'factory_supabase_url|""|an empty Supabase URL' 'factory_supabase_service_role_key|null|no Supabase key'; do
   IFS='|' read -r v val why <<<"$spec"
+  want="does not hold the current value of TF_VAR_$v"
+  case "$v" in factory_supabase_*) want="holds no value for TF_VAR_$v" ;; esac # only checked to be there
   make_plan rollback-host-to-access; pv_fixture rollback-host-to-access ".variables.$v = {value: $val}"
   run_apply rollback-host-to-access --apply "$PLANFILE"
   check "plan values: a host-deleting plan with $why is refused by name; no pause, shutdown or apply" \
-    "refused 'does not hold the current value of TF_VAR_$v; nothing applied, re-plan' && no_write && ! grep -q SYNTHETICold <<<\"\$out\""
+    "refused '$want; nothing applied, re-plan' && no_write && ! grep -q SYNTHETICold <<<\"\$out\""
 done
 make_plan access; pv_fixture access '.variables.cf_api_token_dns_edit = {value: "SYNTHETICstray"}'
 run_apply access --apply "$PLANFILE"
 check "plan values: a plan holding a credential its set does not need is refused by name" "refused 'does not hold the current value of TF_VAR_cf_api_token_dns_edit' && no_write"
 
 # --- the tree is checked again on both sides of the host change ---
-quiesce_routes() { # <command the shutdown request runs>
+quiesce_routes() { # <command the shutdown request runs> [<status the server reports, default off>]
   pf_routes 1 tunnel
   cat >>"$T/routes.sh" <<EOF
 eval "base_\$(declare -f route)"
 route() {
   case "\$1 \$2" in
     'POST https://api.hetzner.cloud/v1/servers/777/actions/shutdown') $1; printf '{}\n201' ;;
-    'GET https://api.hetzner.cloud/v1/servers/777') printf '{"server":{"status":"off"}}\n200' ;;
+    'GET https://api.hetzner.cloud/v1/servers/777') printf '{"server":{"status":"${2:-off}"}}\n200' ;;
     *) base_route "\$@" ;;
   esac
 }
@@ -818,16 +934,22 @@ make_plan rollback-host-to-access; pv_fixture rollback-host-to-access .; quiesce
 run_apply rollback-host-to-access --apply "$PLANFILE"
 check "tree: a Worker bundle edited during the quiesce is refused, nothing applied, and the pause is reported" \
   "refused 'differs from origin/main' && grep -q 'actions/shutdown' '$T/state/requests.log' && [ ! -f '$T/state/applied.log' ] && grep -q 'is PAUSED' <<<\"\$out\""
+check "quiesce: a refusal after the shutdown request says the server will not start by itself" "said '$STOPPED; nothing was applied'"
 sb_restore
+make_plan rollback-host-to-access; pv_fixture rollback-host-to-access .; quiesce_routes : running
+run_apply rollback-host-to-access --apply "$PLANFILE"
+check "quiesce: a server that does not reach off in time stops the run and says the same" \
+  "refused 'did not reach status off within the bound; no apply was started' && said '$STOPPED; nothing was applied' && ! grep -q '^apply' '$T/state/order.log'"
 make_plan rollback-host-to-access; pv_fixture rollback-host-to-access .; echo "echo '# edit' >>'$SB/worker.tf'" >"$T/state/on-show"
 run_apply rollback-host-to-access --apply "$PLANFILE"
-check "tree: an edit during the --apply show is refused before the pause" "refused 'differs from origin/main' && grep -q '^show' '$T/state/order.log' && no_write"
+check "tree: an edit during the --apply show is refused before the pause" "refused 'differs from origin/main' && grep -q '^show' '$T/state/order.log' && no_write && ! said 'asked to shut down'"
 sb_restore
 make_plan rollback-host-to-access; pv_fixture rollback-host-to-access .; quiesce_routes :; : >"$T/state/apply.fail"
 echo "[ \"\$1\" != apply ] || echo '{}' >'$SB/errored.tfstate'" >"$T/state/on-apply"
 run_apply rollback-host-to-access --apply "$PLANFILE"
-check "apply failure: names the resource, says do not retry or roll back, and prints the errored.tfstate line" \
-  "refused 'do not retry or roll back; see runbook section 3.0' && grep -qF '  with hcloud_server.factory_runner[0],' <<<\"\$out\" && grep -q 'push it with terraform state push' <<<\"\$out\""
+check "apply failure: names the resource with the error's detail, says do not retry or roll back, and prints the errored.tfstate line" \
+  "refused 'do not retry or roll back; see runbook section 3.0' && grep -qF '  with hcloud_server.factory_runner[0],' <<<\"\$out\" && said 'synthetic detail: no capacity' && grep -q 'push it with terraform state push' <<<\"\$out\""
+check "apply failure: after a quiesce it says the server was shut down before the apply" "said 'the server was shut down before the apply: it may be off or removed' && ! said 'nothing was applied'"
 sb_restore; drop_plans
 
 # --- the minted host apply ---
@@ -860,6 +982,49 @@ sb_restore
 make_plan host; host_routes 200; plan_json host >"$T/tf/show.1.json"; plan_json host . dp.st.stg.SYNTHETICanotherToken000000000 >"$T/tf/show.2.json"
 run_apply host --apply "$PLANFILE"
 check "plan values: a minted re-plan holding another read token is refused and the new slug revoked" "refused 'does not hold the current value of TF_VAR_runner_doppler_read_token' && [ -f '$T/state/revoked' ] && [ ! -f '$T/state/applied.log' ]"
+make_minted . 'map(select(.address != "hcloud_firewall.factory_runner[0]"))'
+run_apply host --apply "$PLANFILE"
+check "token: a minted re-plan that differs from the reviewed plan is refused before the apply and the new slug is revoked" \
+  "refused 'the minted re-plan differs from the reviewed plan' && revoked && ! said 'NOT revoked' && ! grep -q '^apply' '$T/state/order.log'"
+# An import is invisible to the change list, so only Guard 1 on the re-plan can refuse it.
+make_minted . 'map(if .address == "hcloud_server.factory_runner[0]" then .change.importing = {id: "777"} else . end)'
+run_apply host --apply "$PLANFILE"
+check "plan binding: Guard 1 runs on the minted re-plan too, and the new slug is revoked" "refused 'Guard 1 refused the minted re-plan' && revoked && ! grep -q '^apply' '$T/state/order.log'"
+# From the start of the apply on, a new server may hold the token: it is kept, with the command that revokes it (D8).
+kept() { ! revoked && said "the minted read token (slug $SYN_SLUG) was NOT revoked" && said "$MINT_CMD --revoke-slug $SYN_SLUG" && said 'the apply of set host did not complete'; }
+make_minted; : >"$T/state/apply.fail"
+printf '%s\n' "echo 'hcloud_firewall.factory_runner[0]: Creating...'" "echo 'hcloud_server.factory_runner[0]: Creation complete after 9s [id=777]'" >"$T/state/on-apply"
+run_apply host --apply "$PLANFILE"
+check "token: a server-creating apply that fails after it started keeps the minted token and prints the slug and the server lines of the log" \
+  "refused 'terraform apply failed: do not retry or roll back' && kept && said 'hcloud_server.factory_runner[0]: Creation complete after 9s [id=777]' && ! said 'hcloud_firewall.factory_runner[0]:'"
+make_minted; echo "kill -TERM \"\$(cat '$T/state/wrapper.pid')\"; sleep 0.5; [ ! -f \"\$4\" ] || echo stub-ended >>'$T/state/order.log'" >"$T/state/on-apply"
+run_apply host --apply "$PLANFILE"
+check "signals: TERM during the apply waits for terraform, then cleans up, keeps the token and says so on the wrapper's stderr" \
+  "[ $rc -eq 143 ] && grep -qx stub-ended '$T/state/order.log' && [ -f '$T/state/applied.log' ] && kept && no_plan_left"
+make_minted
+sed -i "s|'POST https://api.doppler.com/v3/configs/config/tokens') |&kill -TERM \"\$(cat '$T/state/wrapper.pid')\"; sleep 0.3; |" "$T/routes.sh"
+run_apply host --apply "$PLANFILE"
+check "signals: TERM during the mint revokes the slug read from the mint's own log" "[ $rc -eq 143 ] && revoked && grep -qF '$SYN_SLUG' '$T/state/body.log' && ! grep -qE '^(plan|apply)' '$T/state/order.log' && no_plan_left"
+# What each child script receives: a copy of the wrapper beside shims that log the credential names and run the real script.
+make_plan host-replace; replace_plan >"$T/tf/show.1.json"; replace_plan "$SYN_READ_TOKEN" >"$T/tf/show.2.json"
+mkdir -p "$SB/.terraform/lib"; cp "$SB/scripts/runner-apply.sh" "$SB/scripts/runner-plan-shape.sh" "$SB/.terraform/"; cp "$SB/scripts/lib/runner-http.sh" "$SB/.terraform/lib/"
+for f in mint-runner-read-token.sh runner-observability-probe.sh create-betterstack-source.sh; do
+  cat >"$SB/.terraform/$f" <<EOF
+#!/bin/bash
+printf '%s:%s\n' "$f" "\$(compgen -e | grep -xE '$CRED_NAMES' | LC_ALL=C sort | paste -sd, -)" >>"$T/state/child.log"
+exec /bin/bash "$SB/scripts/$f" "\$@"
+EOF
+done
+rc=0; out="$("${apply_env[@]}" bash "$SB/.terraform/runner-apply.sh" host-replace --apply "$PLANFILE" 2>&1)" || rc=$?
+got="$(LC_ALL=C sort -u "$T/state/child.log" 2>/dev/null | paste -sd' ' -)"
+want='create-betterstack-source.sh:BETTERSTACK_API_TOKEN mint-runner-read-token.sh:DOPPLER_TOKEN_TF'
+want="$want runner-observability-probe.sh:BETTERSTACK_QUERY_HOST,BETTERSTACK_QUERY_PASSWORD,BETTERSTACK_QUERY_USERNAME"
+check "credentials: the mint, the pause and the probe each receive only their own [$got]" "[ $rc -eq 0 ] && [ '$got' = '$want' ]"
+rm -rf "$SB/.terraform"
+for s in generation-rotation callback-rotation; do # both update secrets that exist at tunnel_up only (D10)
+  reset_state; run_apply "$s"
+  check "stage: $s is refused while host is the committed stage" "refused 'set $s needs runner_stage = \"tunnel_up\" committed (found \"host\")' && [ ! -s '$T/state/order.log' ]"
+done
 drop_plans
 
 # --- committed stage values and the revert-worker set (ARC-1) ---
@@ -877,6 +1042,16 @@ check "matrix: preflight's terraform output sees the AWS pair only" "names_ok ou
 reset_state; pf_routes 1 none
 run_apply --preflight revert-worker
 check "revert-worker: preflight at stage host with no DNS record fails" "refused 'preflight failed' && grep -q 'is not exactly one proxied CNAME' <<<\"\$out\""
+# A failed lookup is never read as "no record", the state set host waits for.
+for pair in '503|{"result":[]}' '200|{"result":null}'; do
+  reset_state; pf_routes 1 none; echo "${pair%%|*}" >"$T/state/dns.st"; echo "${pair#*|}" >"$T/state/dns.json"
+  run_apply --preflight host
+  check "preflight host: a DNS lookup answering ${pair%%|*} with ${pair#*|} fails and says so" \
+    "refused 'preflight failed' && said 'the lookup of factory-runner-staging.soleur.ai answered ${pair%%|*} with no record list' && ! said 'record yet'"
+done
+reset_state; pf_routes 1 none; echo false >"$T/state/avail"
+run_apply --preflight host
+check "preflight host: a server type the location cannot supply prints available=false" "refused 'preflight failed' && said 'cx23 at hel1 available=false'"
 reset_state; pf_routes 1 tunnel; : >"$T/state/output.fail"
 run_apply --preflight revert-worker
 check "preflight: a failing terraform output shows its error" "refused 'preflight failed' && grep -q 'terraform output runner_tunnel_id failed' <<<\"\$out\" && grep -q 'synthetic backend failure' <<<\"\$out\""
@@ -887,6 +1062,12 @@ write_tfvars tunnel_up "$PIN"; git_commit_push rows-tunnel
 reset_state; pf_routes 1 tunnel
 run_apply --preflight revert-worker
 check "revert-worker: preflight at stage tunnel_up requires the proxied tunnel CNAME" "[ $rc -eq 0 ] && grep -q 'is the proxied tunnel CNAME' <<<\"\$out\""
+make_plan tunnel_up
+run_apply tunnel_up --apply "$PLANFILE"
+check "tunnel_up: --apply applies the reviewed plan and reports the live read tokens" "[ $rc -eq 0 ] && [ -f '$T/state/applied.log' ] && said 'read tokens on soleur-factory-runner/stg: 1'"
+make_plan callback-rotation; reset_state; plan_json callback-rotation >"$T/tf/show.json"
+run_apply callback-rotation
+check "plan arguments: callback-rotation replaces the callback secret" "[ $rc -eq 0 ] && grep -q '^terraform .* plan .*-replace=random_password.callback_hmac_secret' '$T/state/argv.log'"
 write_tfvars none null; git_commit_push rows-none2
 reset_state; pf_routes 0 none
 run_apply --preflight revert-worker
@@ -898,17 +1079,18 @@ reset_state; plan_json revert-worker 'map(select(.change.actions != ["delete"]))
 run_apply revert-worker
 check "revert-worker: a plan that keeps the purge workflow is refused" "refused 'Guard 1 refused'"
 write_tfvars access null; git_commit_push rows-access3; drop_plans
+reset_state; run_apply host-replace
+check "stage: host-replace is refused while access is the committed stage" "refused 'set host-replace needs a host stage committed' && [ ! -s '$T/state/order.log' ]"
 
 # --- what the operator is told: revoke branch and printed commands (AN2-1, AN2-2, PE2-3, CQ2-2, PR-04) ---
-tr_run() { # <probe rc> <count> <slug>: token_count_and_revoke alone, with stub probe and mint
+tr_run() { # <probe rc> <count, or fail> <slug>: token_count_and_revoke alone, with stub probe and mint
   printf '#!/bin/bash\necho "stub probe" >&2\nexit %s\n' "$1" >"$T/tr-obs.sh"
-  printf '#!/bin/bash\n[ "$1" = --count ] && { echo "%s"; exit 0; }\nprintf "minted-call %%s\\n" "$*" >&2\n' "$2" >"$T/tr-mint.sh"
+  printf '#!/bin/bash\n[ "$1" = --count ] && { echo "%s"; exit %s; }\nprintf "minted-call %%s\\n" "$*" >&2\n' "$2" "$([ "$2" = fail ] && echo 1 || echo 0)" >"$T/tr-mint.sh"
   bash -uc 'OBS="$1" MINT="$2"
     say() { printf "runner-apply: %s\n" "$*" >&2; }
     eval "$(sed -n "/^PROBE_FORM=/p; /^MINT_FORM=/p; /^obs_probe() {/,/^}/p; /^obs_cannot_answer() {/,/^}/p; /^token_count_and_revoke() {/,/^}/p" "$3")"
     token_count_and_revoke "$4" 2026-12-20T12:00:00Z' tr "$T/tr-obs.sh" "$T/tr-mint.sh" "$SB/scripts/runner-apply.sh" "$3" 2>&1
 }
-MINT_CMD='doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets DOPPLER_TOKEN_TF -- apps/factory-orchestrator/infra/scripts/mint-runner-read-token.sh'
 out="$(tr_run 0 2 "$SYN_SLUG")"
 check "revoke: a post-apply heartbeat revokes the other tokens" "grep -qF 'minted-call --revoke-others $SYN_SLUG' <<<\"\$out\" && ! grep -q 'pending revoke' <<<\"\$out\""
 out="$(tr_run 2 2 "$SYN_SLUG")"
@@ -923,6 +1105,9 @@ out="$(tr_run 0 2 '')"
 check "revoke: two live tokens after a set that minted none print a pending revoke, never a revoke" "grep -q 'pending revoke: 2 read tokens are live' <<<\"\$out\" && ! grep -q minted-call <<<\"\$out\""
 out="$(tr_run 0 garbage "$SYN_SLUG")"
 check "revoke: a count that is not a number is reported, nothing revoked" "grep -q 'printed no number' <<<\"\$out\" && ! grep -q minted-call <<<\"\$out\""
+out="$(tr_run 0 fail "$SYN_SLUG")"
+check "revoke: a failed count prints the count command and the pending revoke of the given slug, nothing revoked" \
+  "said '--count failed' && said '$MINT_CMD --revoke-others $SYN_SLUG' && ! said minted-call"
 pf_bad="$(grep -vE '^[[:space:]]*#|^(PROBE|MINT|APPLY)_FORM=|^(MINT|OBS|BSS|SHAPE)=|^usage\(\)' "$SCRIPT_DIR/runner-apply.sh" \
   | grep -nE '(runner-observability-probe|mint-runner-read-token|runner-apply)\.sh +(--(event|revoke|apply|since)|\$SET)' || :)"
 check "printed commands: every probe, mint and apply command is printed through its full-form constant [$pf_bad]" "[ -z \"\$pf_bad\" ]"
@@ -1198,10 +1383,10 @@ pin_row "decommission: DOPPLER_TOKEN_TF aimed at Better Stack Telemetry is refus
   's|http BETTERSTACK_API_TOKEN GET "$TELEMETRY|http DOPPLER_TOKEN_TF GET "$TELEMETRY|' 'DOPPLER_TOKEN_TF is never sent to telemetry.betterstack.com' https://telemetry "${bss_env[@]}" bash @M@ --confirm soleur-factory-runner-stg
 reset_state; pf_routes 1 none
 pin_row "apply: a destination off the pinned Better Stack base is refused" runner-apply.sh \
-  's|https://uptime.betterstack.com/api/v2/heartbeats?per_page=250|https://uptime.betterstack.com.evil.invalid/api/v2/heartbeats?per_page=250|' 'not a pinned API base' evil.invalid "${pf_env[@]}" bash @M@ --preflight steady
+  's|https://uptime.betterstack.com/api/v2/heartbeats?per_page=250|https://uptime.betterstack.com.evil.invalid/api/v2/heartbeats?per_page=250|' 'not a pinned API base' evil.invalid "${apply_env[@]}" bash @M@ --preflight steady
 reset_state; pf_routes 1 none
 pin_row "apply: HCLOUD_TOKEN_FACTORY aimed at Better Stack Uptime is refused" runner-apply.sh \
-  "s|http BETTERSTACK_API_TOKEN GET 'https://uptime|http HCLOUD_TOKEN_FACTORY GET 'https://uptime|" 'HCLOUD_TOKEN_FACTORY is never sent to uptime.betterstack.com' https://uptime "${pf_env[@]}" bash @M@ --preflight steady
+  "s|http BETTERSTACK_API_TOKEN GET 'https://uptime|http HCLOUD_TOKEN_FACTORY GET 'https://uptime|" 'HCLOUD_TOKEN_FACTORY is never sent to uptime.betterstack.com' https://uptime "${apply_env[@]}" bash @M@ --preflight steady
 
 # =========================== runner-plan-shape.sh: steady and the runner obligation (SA-A2) ===========================
 ps_plan() { jq -n --arg a "$1" --argjson acts "$2" '{format_version: "1.2", configuration: {root_module: {resources: []}}, resource_changes: [{address: $a, mode: "managed", type: ($a | split(".")[0]), change: {actions: $acts}}]}' >"$T/ps.json"; }
@@ -1885,7 +2070,7 @@ check "affected paths: this suite is selected by every *.tf of apps/web-platform
 
 # Case-count floor (TD-10): the measured count; an early return or a skipped block that drops rows goes red here.
 # Raise with every added row (slack is attack budget). 262 -> 288: the two F23 heartbeat rows and their 24 fixture rows (#14504).
-RS_MIN_CASES=411
+RS_MIN_CASES=470
 if [ $((pass + fail)) -lt "$RS_MIN_CASES" ]; then
   printf 'GUARD FAIL: runner-scripts.test.sh ran %d cases, expected >= %d\n' "$((pass + fail))" "$RS_MIN_CASES" >&2
   exit 1

@@ -1046,7 +1046,7 @@ The CTO ruled on 2026-12-21: option 2, amended. This addendum records that rulin
 ## Addendum — 2026-12-22 (#14501): guard corrections and the apply wrapper
 
 This addendum corrects two claims of the 2026-12-21b addendum and records what the apply wrapper now enforces. The CTO
-rulings D1 to D7 are in
+rulings D1 to D10 are in
 `knowledge-base/project/specs/feat-one-shot-14501-runner-guards-apply-wrapper/decision-challenges.md`. The threat model
 stays accidental regression.
 
@@ -1068,15 +1068,32 @@ stays accidental regression.
   `module`, heredoc and override files. The list also holds the `dynamic` refusal in non-runner files and the namespaced
   calls above. The window also refuses `ephemeral` variables and write-only (`*_wo`) arguments, because the credential
   check below reads the saved plan and a plan does not store those values.
+- **Two more window rules (D9).** In the runner file, the window refuses the `dynamic` forms of the blocks it already
+  refuses as plain blocks: the firewall's `rule` and `apply_to`, and the server's `network`. In `runner-cloud-init.yml` it
+  refuses every interpolation except the six known names: `runner_commit_sha`, `runner_base_image_digest`,
+  `worker_origin`, `betterstack_ingest_host`, `state_volume_id` and `runner_doppler_read_token`. Comments are included,
+  because `templatefile` evaluates them.
 - **The wrapper's gates.** `infra/scripts/runner-apply.sh` refuses unless `apps/factory-orchestrator` is byte for byte
   what `origin/main` holds, with no untracked or ignored file except `infra/.terraform/`. It runs the static window
   before it plans or applies. A saved plan is bound to the app tree it was made from. These are the two conditions under
   which the root split of #14500 was deferred.
+- **The state backend and the CLI configuration (D9).** The tree check lets `infra/.terraform/` through, and Terraform
+  uses the backend saved there. The check therefore compares the saved type, bucket, key and endpoint with the backend
+  block in `main.tf`, and refuses a difference. Terraform ignores `~/.terraformrc`, which could replace a locked provider.
 - **The credential rule.** One function, `set_creds` in `runner-apply.sh`, decides which credential each set hands to
   `terraform plan`. Read the matrix there. A set gets only what its committed stage needs, with one exception:
   `rollback-host-to-access` gets the DNS token at stage `access`, because it still deletes the DNS record that is in
   state. `apply`, `show` and `output` get the AWS state keys only. Before the host is touched, the wrapper checks that
-  the saved plan holds the current credential values.
+  the saved plan holds the current credential values. The two Supabase values are only checked for presence, because
+  `apply` does not read them again. After a rotation of the `soleur/dev` key, re-plan.
+- **Token revoke after a failed apply (D8).** This replaces the sentence in "A2 — D2 Isolation" that an `EXIT` trap
+  revokes the new slug on any failure before the apply succeeds. The wrapper revokes the minted read token by itself only
+  while the apply has not started. After that, a server may exist that was created with this token, and the token may be
+  the host's only key to its secrets. An unused staging read token costs less than a dead host. The wrapper then keeps
+  the token, says to stop, and names the revoke command for the case that no server from this run exists. A signal waits
+  for the running command, and HUP is ignored during the apply.
+- **Rotation sets (D10).** `generation-rotation` and `callback-rotation` are refused unless the committed stage is
+  `tunnel_up`, because they update secrets that exist only there. `host-replace` runs at `host` and `tunnel_up`.
 - **#14500.** The stage-scoped exports half is done. The root split keeps its trigger and its dissent condition.
 - **`revert-worker` (ARC-1)** is now a committed set, so the runbook's post-A1 Worker revert has a Guard 1 row and a DNS
   preflight rule. The plan-shape allowlist edits (`OBLIGATIONS`, `DEEP_ALLOW`) stay in the revert PR.

@@ -11,7 +11,7 @@
 # Prints `probe=<n> http=<code> verdict=ok|FAIL` per request and never a header value.
 # Credentials: FACTORY_RUNNER_ACCESS_CLIENT_ID and FACTORY_RUNNER_ACCESS_CLIENT_SECRET (soleur/dev_factory_staging,
 # written by Terraform). Invocation:
-#   doppler run -p soleur -c dev_factory_staging -- apps/factory-orchestrator/infra/scripts/runner-access-jwt-probe.sh
+#   doppler run --no-fallback -p soleur -c dev_factory_staging -- apps/factory-orchestrator/infra/scripts/runner-access-jwt-probe.sh
 #
 # CLOSED ENVIRONMENT as plugins/soleur/scripts/cloudflare-readonly.sh.
 # Exit: 0 both expectations met | 1 an expectation failed | 10 missing credential | 64 usage or a refused

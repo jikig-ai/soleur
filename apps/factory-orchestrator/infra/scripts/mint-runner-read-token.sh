@@ -7,7 +7,8 @@
 #                             The VALUE is written to file descriptor <n>, which the caller opened (a child
 #                             cannot set its caller's environment); the SLUG goes to stderr. Never to
 #                             captured stdout, never to argv, never to a file this script opens.
-#   --revoke-slug <slug>      revoke exactly that token (runner-apply.sh's EXIT trap after a failed apply).
+#   --revoke-slug <slug>      revoke exactly that token (runner-apply.sh runs it when it ends before its apply
+#                             started; after a failed apply it only prints the command, runbook section 3.0).
 #   --revoke-others <slug>    revoke every OTHER token on the config, then assert exactly one remains (run only
 #                             after the new host's first post-apply runner_heartbeat line, AP-027).
 #   --revoke-all              revoke every token on the config, then assert none remains (decommission only).
@@ -27,7 +28,7 @@
 # /v3/configs/config/tokens?project&config lists tokens[].slug; DELETE /v3/configs/config/tokens/token
 # {project, config, slug} revokes one.
 #
-# Exit: 0 ok | 10 no credential | 11 401/403 | 14 api or response error |
+# Exit: 0 ok | 2 the HTTP helper could not be loaded | 10 no credential | 11 401/403 | 14 api or response error |
 #       64 usage or a refused environment or input | 78 xtrace with a credential.
 set -uo pipefail
 
