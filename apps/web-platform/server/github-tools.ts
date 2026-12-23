@@ -550,7 +550,7 @@ export function buildGithubTools(opts: BuildGithubToolsOpts): BuildGithubToolsRe
     {
       workflow_id: z.number().describe("The workflow ID to trigger (from github_read_ci_status)"),
       ref: z.string().max(TOOL_INPUT_CAPS.mcp__soleur_platform__github_trigger_workflow.ref).describe("Git ref to run the workflow on (branch name or tag)"),
-      inputs: workflowInputsSchema.optional().describe(`Optional workflow_dispatch inputs (refused over ${WORKFLOW_INPUTS_LIMIT} as JSON)`),
+      inputs: workflowInputsSchema.optional().describe(`Optional workflow_dispatch inputs (refused over ${WORKFLOW_INPUTS_LIMIT})`),
     },
     async (args): Promise<ToolTextResponse> => wrapToolHandler("Error triggering workflow", () =>
       triggerWorkflow(

@@ -276,9 +276,12 @@ describe("approval_decide", () => {
   });
 
   // #11534 (R6): the database refused the decision (42501: not an Owner, or no such request). A refusal, not a fault.
-  it("a refused decision (non-owner or unknown id) wakes nothing, reports one warn-level op and tells the client in one static text", async () => {
+  it.each([
+    ["approval: not authorized", "rpc_refused"],
+    ["row echo: secret body", "privilege"],
+  ])("a refused decision (non-owner or unknown id) wakes nothing, reports one warn-level op and tells the client in one static text (%s)", async (message, refusal) => {
     const reg = registerWaiter(APPROVAL_ID);
-    h.tenantRpc.mockImplementation(async () => ({ data: null, error: { message: "row echo: secret body", code: "42501" } }));
+    h.tenantRpc.mockImplementation(async () => ({ data: null, error: { message, code: "42501" } }));
     const s = makeSession(CONVERSATION_ID);
     sessions.set(USER_ID, s);
     await send(USER_ID, decideFrame());
@@ -290,9 +293,9 @@ describe("approval_decide", () => {
     const report = refused[0][1] as { tags: Record<string, string>; extra: Record<string, unknown> };
     expect(refused[0][0]).toBeNull();
     // The user id travels only in `extra.userId`, which the emit boundary hashes; never in a tag.
-    expect(report.tags).toEqual({ approval_id: APPROVAL_ID, surface: "ws", refusal: "privilege" });
+    expect(report.tags).toEqual({ approval_id: APPROVAL_ID, surface: "ws", refusal });
     expect(report.extra).toMatchObject({ conversationId: CONVERSATION_ID, userId: USER_ID, code: "42501" });
-    expect(JSON.stringify(refused)).not.toContain("secret body");
+    expect(JSON.stringify(refused)).not.toContain(message);
     expect(h.report.mock.calls.some((c) => (c[1] as { op?: string }).op === "approval-decide-failed")).toBe(false);
     const out = frames(s);
     expect(out.some((f) => f.type === "approval_status")).toBe(false);

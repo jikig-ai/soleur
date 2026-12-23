@@ -38,6 +38,10 @@ import { clearAllWaiters, wakeWaiter } from "@/server/approval/waiters";
 import { FakeDb } from "./fake-db";
 import { CONVERSATION_ID, SAMPLES, TOOLS, USER_ID, WORKSPACE_ID } from "./fixtures";
 
+// Generous on purpose: these limits only end a hung case, so a loaded runner must not reach them.
+vi.setConfig({ testTimeout: 10_000 });
+const until = <T>(fn: () => T | Promise<T>): Promise<T> => vi.waitFor(fn, { timeout: 2_500 });
+
 const CAP = 5; // MAX_PENDING_GATES in permission-callback.ts (module-private)
 const CREATE_ISSUE = "mcp__soleur_platform__create_issue"; // gated, but not approval-required
 const FULL = { behavior: "deny", message: APPROVAL_SESSION_FULL_DENY };
@@ -142,7 +146,7 @@ function setup(over: Overrides = {}) {
     for (let i = 0; i < n; i++) {
       const before = held();
       out.push(share(`${prefix}-${i}`));
-      await vi.waitFor(() => expect(held()).toBe(before + 1));
+      await until(() => expect(held()).toBe(before + 1));
     }
     return out;
   };
@@ -171,7 +175,7 @@ function park(h: Harness, n: number) {
 }
 
 // A leaked slot or an unbounded read shows as a hang: fail in 3 s, not at the suite default.
-vi.setConfig({ testTimeout: 3_000 });
+
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -190,7 +194,7 @@ describe("two calls racing for the last slot", () => {
     // The winner stays inside submit, so nothing but the reservation can hold its slot.
     h.submit.mockImplementationOnce(() => never());
     const calls = [h.share("race-a"), h.share("race-b")];
-    await vi.waitFor(() => expect(h.resolveServerDerived).toHaveBeenCalledTimes(CAP + 1));
+    await until(() => expect(h.resolveServerDerived).toHaveBeenCalledTimes(CAP + 1));
     a.resolve(undefined);
     b.resolve(undefined);
     expect(await Promise.race([calls[0].result, calls[1].result])).toEqual(FULL);
@@ -211,7 +215,7 @@ describe("two calls racing for the last slot", () => {
     const gates = park(h, 3);
     h.submit.mockImplementationOnce(() => never()).mockImplementationOnce(() => never());
     const calls = ["race-a", "race-b", "race-c"].map((n) => h.share(n));
-    await vi.waitFor(() => expect(h.resolveServerDerived).toHaveBeenCalledTimes(CAP + 1));
+    await until(() => expect(h.resolveServerDerived).toHaveBeenCalledTimes(CAP + 1));
     for (const g of gates) g.resolve(undefined);
     expect(await Promise.race(calls.map((c) => c.result))).toEqual(FULL);
     await settle();
@@ -224,12 +228,12 @@ describe("two calls racing for the last slot", () => {
     const [a, b] = park(h, 2);
     h.share("race-a");
     h.share("race-b");
-    await vi.waitFor(() => expect(h.resolveServerDerived).toHaveBeenCalledTimes(CAP + 1));
+    await until(() => expect(h.resolveServerDerived).toHaveBeenCalledTimes(CAP + 1));
     a.resolve(undefined);
-    await vi.waitFor(() => expect(h.held()).toBe(CAP));
+    await until(() => expect(h.held()).toBe(CAP));
     await holders[0].free();
     b.resolve(undefined);
-    await vi.waitFor(() => expect(h.held()).toBe(CAP + 1));
+    await until(() => expect(h.held()).toBe(CAP + 1));
     expect(h.submit).toHaveBeenCalledTimes(CAP + 1);
     expect(opsOf(mockWarn, "approval-cap-reached")).toEqual([]);
   });
@@ -265,7 +269,7 @@ describe("every early exit gives its slot back exactly once and allows nothing i
       h.submit.mockImplementationOnce(() => gate.promise.then(result));
       if (stuckRead) h.readStatus.mockImplementationOnce(() => never());
       const early = h.share("early");
-      await vi.waitFor(() => expect(h.submit).toHaveBeenCalledTimes(CAP));
+      await until(() => expect(h.submit).toHaveBeenCalledTimes(CAP));
       if (abort) early.ctl.abort();
       gate.resolve();
       const res = await early.result;
@@ -280,12 +284,12 @@ describe("every early exit gives its slot back exactly once and allows nothing i
         expect(res).toEqual({ behavior: "deny", message });
         expect(hasGrant).toBe(false);
       }
-      const unread = opsOf(mockWarn, "approval-wait-read-failed").map((o) => [o.extra.stage, o.extra.cause]);
-      expect(unread).toEqual(stuckRead ? [["refine-consume", "timeout"]] : []);
+      const unread = opsOf(mockWarn, "approval-wait-read-failed").map((o) => [o.extra.stage, o.extra.cause, o.extra.code]);
+      expect(unread).toEqual(stuckRead ? [["refine-consume", "timeout", "read_timeout"]] : []);
       // The slot is back (the next call is held) and it came back once (the one after is refused).
       h.share("next");
-      await vi.waitFor(() => expect(h.db.rows).toHaveLength(CAP));
-      await vi.waitFor(() => expect(h.cards()).toHaveLength(CAP));
+      await until(() => expect(h.db.rows).toHaveLength(CAP));
+      await until(() => expect(h.cards()).toHaveLength(CAP));
       expect(await h.share("over").result).toEqual(FULL);
     },
   );
@@ -309,7 +313,7 @@ describe("the status read after a refused consume is bounded", () => {
   test("an abort ends it at once and is not reported as a failed read", async () => {
     const h = setup({ submit: refused, readStatus: () => never(), readDeadlineMs: 60_000 });
     const stuck = h.share("a");
-    await vi.waitFor(() => expect(h.readStatus).toHaveBeenCalledTimes(1));
+    await until(() => expect(h.readStatus).toHaveBeenCalledTimes(1));
     expect((await stuck.free()).behavior).toBe("deny");
     expect(opsOf(mockWarn, "approval-wait-read-failed")).toEqual([]);
   });
@@ -326,10 +330,12 @@ describe("a held card counts once", () => {
     const h = setup();
     await h.open(CAP - 1);
     const probes: Array<Promise<Res>> = [];
+    const heldAt: number[] = [];
     h.viewerRole.mockImplementationOnce(async () => {
       // One gated call per microtask, from the role read until well after the card is held.
       void (async () => {
         for (let i = 0; i < 60; i++) {
+          heldAt.push(h.held());
           probes.push(h.call(CREATE_ISSUE, { title: `p${i}`, body: "b" }).result);
           await null;
         }
@@ -337,11 +343,13 @@ describe("a held card counts once", () => {
       return "owner";
     });
     h.share("fifth");
-    await vi.waitFor(() => expect(h.held()).toBe(CAP));
-    await vi.waitFor(() => expect(probes).toHaveLength(60));
+    await until(() => expect(h.held()).toBe(CAP));
+    await until(() => expect(probes).toHaveLength(60));
     await settle();
     expect(h.cards("review_gate")).toEqual([]);
     expect(await Promise.all(probes)).toEqual(probes.map(() => FULL));
+    // The probes really span the hand-over: the first ran before the card was held, the last after.
+    expect([heldAt[0], heldAt.at(-1)]).toEqual([CAP - 1, CAP]);
   });
 
   test("two gated calls outside the approval flow started together at four held: one card, one refusal", async () => {
@@ -377,7 +385,7 @@ describe("a held card counts once", () => {
     const h = setup();
     const tools = [TOOLS.emailSend, TOOLS.emailReply, TOOLS.pushBranch, TOOLS.createPr, TOOLS.triggerWorkflow];
     const calls = tools.map((t) => h.call(t, structuredClone(SAMPLES[t].input)));
-    await vi.waitFor(() => expect(h.held()).toBe(CAP));
+    await until(() => expect(h.held()).toBe(CAP));
     h.decide(0, "rejected");
     expect(await Promise.race(calls.map((c) => c.result))).toEqual({ behavior: "deny", message: APPROVAL_REJECTED_DENY });
     await h.open(1, "sixth");
@@ -391,7 +399,7 @@ describe("the role read before the card is bounded", () => {
     async () => {
       const h = setup({ viewerRole: () => never(), readDeadlineMs: 20 });
       h.share("a");
-      await vi.waitFor(() => expect(h.held()).toBe(1));
+      await until(() => expect(h.held()).toBe(1));
       expect(h.cards()[0].viewerRole).toBe("member");
       const reports = opsOf(mockWarn, "approval-viewer-role-failed");
       expect(reports).toHaveLength(1);
@@ -406,19 +414,19 @@ describe("the role read before the card is bounded", () => {
       await h.open(CAP - 1);
       h.viewerRole.mockImplementationOnce(() => never());
       const stuck = h.share("stuck");
-      await vi.waitFor(() => expect(h.viewerRole).toHaveBeenCalledTimes(CAP));
+      await until(() => expect(h.viewerRole).toHaveBeenCalledTimes(CAP));
       expect(await stuck.free()).toEqual({ behavior: "deny", message: APPROVAL_ABORTED_DENY });
       expect(opsOf(mockWarn, "approval-viewer-role-failed")).toEqual([]);
       const before = h.held();
       h.share("next");
-      await vi.waitFor(() => expect(h.held()).toBe(before + 1));
+      await until(() => expect(h.held()).toBe(before + 1));
     },
   );
 
   test("a session abort during the role read denies at once", async () => {
     const h = setup({ viewerRole: () => never(), readDeadlineMs: 60_000 });
     const stuck = h.share("stuck");
-    await vi.waitFor(() => expect(h.viewerRole).toHaveBeenCalledTimes(1));
+    await until(() => expect(h.viewerRole).toHaveBeenCalledTimes(1));
     h.controller.abort();
     expect(await stuck.result).toEqual({ behavior: "deny", message: APPROVAL_ABORTED_DENY });
   });
@@ -442,7 +450,7 @@ describe("both cap checks count reservations", () => {
     await h.open(CAP - 1);
     h.submit.mockImplementationOnce(() => never());
     h.share("parked");
-    await vi.waitFor(() => expect(h.submit).toHaveBeenCalledTimes(CAP));
+    await until(() => expect(h.submit).toHaveBeenCalledTimes(CAP));
     expect(await h.call(CREATE_ISSUE, { title: "t", body: "b" }).result).toEqual(FULL);
     expect(h.cards("review_gate")).toEqual([]);
     expect(tooManyLogs()).toEqual([expect.objectContaining({ held: CAP - 1, reserved: 1, conversationId: CONVERSATION_ID })]);
@@ -451,17 +459,17 @@ describe("both cap checks count reservations", () => {
   test("a legacy card is refused after its role read when a reservation took the last slot", async () => {
     const h = setup();
     for (let i = 0; i < CAP - 1; i++) h.call(CREATE_ISSUE, { title: `t${i}`, body: "b" });
-    await vi.waitFor(() => expect(h.abortableReviewGate).toHaveBeenCalledTimes(CAP - 1));
+    await until(() => expect(h.abortableReviewGate).toHaveBeenCalledTimes(CAP - 1));
     // The first call reads the flag as off and waits in its Owner check.
     const role = deferred<"owner" | "member">();
     h.isEnabled.mockResolvedValueOnce(false);
     h.viewerRole.mockImplementationOnce(() => role.promise);
     const legacy = h.share("legacy");
-    await vi.waitFor(() => expect(h.viewerRole).toHaveBeenCalledTimes(1));
+    await until(() => expect(h.viewerRole).toHaveBeenCalledTimes(1));
     // The second reads it as on and reserves the fifth slot.
     h.submit.mockImplementationOnce(() => never());
     h.share("reserving");
-    await vi.waitFor(() => expect(h.submit).toHaveBeenCalledTimes(1));
+    await until(() => expect(h.submit).toHaveBeenCalledTimes(1));
     role.resolve("owner");
     expect(await legacy.result).toEqual(FULL);
     expect(h.cards("review_gate")).toHaveLength(CAP - 1);
@@ -477,7 +485,7 @@ test("an approved re-ask refused for a full session keeps its approval, and succ
   const holders = await h.open(CAP - 1);
   const [gate] = park(h, 1);
   const reask = h.share("approved-0");
-  await vi.waitFor(() => expect(h.resolveServerDerived).toHaveBeenCalledTimes(CAP + 1));
+  await until(() => expect(h.resolveServerDerived).toHaveBeenCalledTimes(CAP + 1));
   await h.open(1, "fifth");
   const submits = h.submit.mock.calls.length;
   const cardsBefore = h.cards().length;

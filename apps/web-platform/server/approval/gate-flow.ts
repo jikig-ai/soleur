@@ -67,7 +67,10 @@ export const APPROVAL_UNAVAILABLE_DENY =
 export const APPROVAL_INVALID_INPUT_DENY =
   "The arguments for this action cannot be approved as given (a field is missing, invalid or not part of the action), so it was not performed. Correct the arguments and ask again.";
 
-/** Tools with no legal disclosure among their inputs: the agent may correct text it wrote itself. A closed list; any other tool gets the strict text. */
+/**
+ * Tools with no named compliance field among their inputs: the agent may correct text it wrote itself. Free text can still
+ * hold a disclosure, so the text protects it. A closed list; any other tool gets the strict text.
+ */
 const SELF_CORRECTABLE_TOOLS: ReadonlySet<string> = new Set<ApprovalToolName>([
   "mcp__soleur_platform__github_push_branch",
   "mcp__soleur_platform__create_pull_request",
@@ -79,7 +82,7 @@ const SELF_CORRECTABLE_TOOLS: ReadonlySet<string> = new Set<ApprovalToolName>([
 export const approvalOverCapDeny = (tool: string, over: { field: string; limit: string }): string =>
   `The ${over.field} is over its limit of ${over.limit}, so the action was not performed. ` +
   (SELF_CORRECTABLE_TOOLS.has(tool)
-    ? "Tell the user the limit was hit. If you wrote this text yourself, correct it and ask once more. If it came from the user or names something that already exists, do not cut it: ask the user how to proceed."
+    ? "Tell the user the limit was hit. If you wrote this text yourself, correct it and call this tool once more. If it came from the user or names something that already exists, do not cut it: ask the user how to proceed. Never remove or shorten a required disclosure to make it fit."
     : "Tell the user the limit was hit and ask how to proceed. Do not cut the text on your own.");
 
 /** The model named an inbound email that cannot be replied to. One text for every cause: it never says which. */
@@ -157,10 +160,10 @@ export function consumeRejectedIsUnusable(reason: string): boolean {
 export const ON_REQUESTED_DEADLINE_MS = 10_000;
 
 /**
- * The gate's own two database reads (the role read before the card, the status read after a refused consume) wait at most
- * this long and stop on an abort, because a call can hold a session slot meanwhile. Two WRITES made with a slot held have no
- * such bound and end only with the network layer (#12657, #14602): `submit`, and the `waiting_for_user` write of `holdForUser`
- * (permission-callback.ts). A client deadline cannot cancel a write, and a late hold write could land after the restore.
+ * The two database reads the gate can make with a session slot held (the role read before the card, the status read after a
+ * refused consume) wait at most this long and stop on an abort. Two WRITES made with a slot held have no such bound and end
+ * only with the network layer: `submit` (#12657), and the `waiting_for_user` write of `holdForUser` (#14602,
+ * permission-callback.ts). A client deadline cannot cancel a write, and a late hold write could land after the restore.
  */
 export const GATE_READ_DEADLINE_MS = 5_000;
 
@@ -280,7 +283,7 @@ export async function runApprovalGate(a: RunApprovalGateArgs): Promise<Permissio
       reportApprovalOp("waitReadFailed", err, { ...op, approvalId, extra: { stage: "refine-consume", ...extra } });
     try {
       const read = await boundedByAbort(() => a.approval.readStatus(approvalId), signal, a.approval.readDeadlineMs ?? GATE_READ_DEADLINE_MS);
-      if (read.kind === "timeout") failed(null, { cause: "timeout" });
+      if (read.kind === "timeout") failed(null, { cause: "timeout", code: "read_timeout" });
       return read.kind === "ok" && read.value === "expired" ? "expired" : reason;
     } catch (err) {
       failed(err);

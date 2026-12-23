@@ -42,8 +42,8 @@ async function gitHeadSha(workspacePath: string): Promise<string> {
   return sha;
 }
 
-/** A failed reply-target read. It carries the database's error code (or a static one) for the report, never its message. */
-const replyReadFailed = (code: unknown): Error => Object.assign(new Error("reply target read failed"), { code });
+/** A failed read of the gate. It carries the database's error code (or a static one) for the report, never its message. */
+const readFailed = (what: "reply target" | "viewer role", code: unknown): Error => Object.assign(new Error(`${what} read failed`), { code });
 
 /** The slice of a tenant client the gate reads through (owner-scoped by RLS / the RPC's own check). */
 interface TenantLike {
@@ -99,10 +99,10 @@ export function createApprovalGateDeps(args: CreateApprovalGateDepsArgs): Approv
           const messageId = snapshot.messageId;
           if (!isUuid(messageId)) throw new ApprovalCanonicalError("invalid_input");
           const t = await tenant();
-          if (!t) throw replyReadFailed("no_tenant");
+          if (!t) throw readFailed("reply target", "no_tenant");
           const { data, error } = await t.from("email_triage_items").select("id, sender").eq("id", messageId).maybeSingle();
           const sender = (data as { sender?: string | null } | null)?.sender;
-          if (error) throw replyReadFailed((error as { code?: unknown }).code);
+          if (error) throw readFailed("reply target", (error as { code?: unknown }).code);
           if (typeof sender !== "string" || sender.length === 0) throw new ApprovalCanonicalError("invalid_input");
           return { recipient: sender };
         }
@@ -137,12 +137,12 @@ export function createApprovalGateDeps(args: CreateApprovalGateDepsArgs): Approv
     async viewerRole() {
       const t = await tenant();
       // A null tenant (a denied principal) is a failed role read, exactly as in the reattach closure.
-      if (!t) throw new Error("viewer role read failed");
+      if (!t) throw readFailed("viewer role", "no_tenant");
       const { data, error } = await t.rpc("is_workspace_owner", { p_workspace_id: args.workspaceId, p_user_id: args.userId });
       // A read error is thrown (the gate reports it and shows the read-only card); only a boolean answer is a role: a null /
       // undefined / garbage payload is a failed read, never a silent "member".
-      if (error) throw new Error("viewer role read failed");
-      if (typeof data !== "boolean") throw new Error("viewer role read failed");
+      if (error) throw readFailed("viewer role", (error as { code?: unknown }).code);
+      if (typeof data !== "boolean") throw readFailed("viewer role", "not_boolean");
       return data === true ? "owner" : "member";
     },
   };

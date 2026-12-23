@@ -595,7 +595,7 @@ M("G1-PC2-gate-verdict-discarded", PC, E("if (approvalVerdict !== null) return a
 # PC3-PC6 (#12657, #11534 Guard 1): one call's reserved slot, from `reserveSlot` to the held card or the `finally`.
 M("G1-PC3-slot-not-reserved", PC, E("                reservedGates += 1;\n                reserved = true;\n                return true;", "                return true;"), T_SLOT, ["resumed in one tick: one submits and the other is refused before submit"])
 M("G1-PC4-slot-leaked-on-early-exit", PC, E("          } finally {\n            releaseSlot();\n          }\n          if (approvalVerdict", "          } finally {\n          }\n          if (approvalVerdict"), T_SLOT, ["every early exit gives its slot back exactly once and allows nothing it should not"])
-M("G1-PC5-hold-keeps-the-reservation", PC, E("                releaseSlot();\n                return holdForUser(", "                return holdForUser("), T_SLOT, ["five cards opened one after another are all held, a sixth is refused, and the status is written once each way"], blast=0.9)  # 19/25 measured: every case that holds three or more cards; = that fraction + 0.05 margin, rounded up
+M("G1-PC5-hold-keeps-the-reservation", PC, E("                releaseSlot();\n                return holdForUser(", "                return holdForUser("), T_SLOT, ["five cards opened one after another are all held, a sixth is refused, and the status is written once each way"], blast=0.9)  # 18 to 19 of 25 measured: every case that holds three or more cards; = that fraction + 0.05 margin, rounded up
 M("G1-PC6-slot-released-twice", PC, E("            reserved = false;\n            reservedGates -= 1;", "            reservedGates -= 1;"), T_SLOT, ["after one of five is answered a sixth is held and a seventh is refused"])
 
 # ---- 5b. The legacy runner's Owner check (#12597) -------------------------------------------------------------------------------
@@ -697,7 +697,7 @@ M("G1-GD4-factory-flag-defaults-on", GD, E("isEnabled: args.isEnabled ?? (() => 
 M("G1-GD5-factory-flag-read-without-the-workspace", GD, E("isApprovalQueueEnabled({ userId: args.userId, workspaceId: args.workspaceId })", "isApprovalQueueEnabled({ userId: args.userId, workspaceId: args.userId })"), T_GD, ["the default isEnabled reads the REAL approval-queue flag with the user and the workspace"])
 M("G1-GD6-factory-workspace-id-is-not-the-sessions", GD, E("    workspaceId: args.workspaceId,\n    grants: args.grants,", "    workspaceId: args.userId,\n    grants: args.grants,"), T_GD, ["exposes the SAME ExecutionGrants object it was given"])
 M("G1-GD7-factory-viewer-always-owner", GD, E('return data === true ? "owner" : "member";', 'return "owner";'), T_GD, ["is 'member' for false, null and any non-true answer"])
-M("G1-GD8-factory-viewer-read-error-ignored", GD, E('if (error) throw new Error("viewer role read failed");', ""), T_GD, ["a read error is thrown (the gate reports it and shows the read-only card); it is never an owner"])
+M("G1-GD8-factory-viewer-read-error-ignored", GD, E('if (error) throw readFailed("viewer role", (error as { code?: unknown }).code);', ""), T_GD, ["a read error is thrown (the gate reports it and shows the read-only card); it is never an owner"])
 M("G1-GD9-factory-viewer-asks-about-another-user", GD, E("p_user_id: args.userId }", "p_user_id: args.workspaceId }"), T_GD, ["is 'owner' only for a clean `true`, asked of is_workspace_owner for THIS workspace and user"])
 M("G1-GD10-factory-require-repo-deleted", GD, E('if (!args.repoSlug) throw new Error("no connected repository to bind");', ""), T_GD, ["push / PR / trigger with NO connected repository throw (nothing to bind)"])
 M("G1-GD11-factory-pr-and-trigger-repo-constant", GD, E('case "mcp__soleur_platform__github_trigger_workflow":\n          return { repo: requireRepo() };', 'case "mcp__soleur_platform__github_trigger_workflow":\n          return { repo: "example/constant" };'), T_GD, ["PR and workflow trigger: the connected repository only"])
@@ -707,7 +707,7 @@ M("G1-GD14-factory-push-repo-is-a-constant", GD, E("return { repo: requireRepo()
 M("G1-GD15-factory-reply-recipient-is-a-constant", GD, E("return { recipient: sender };", 'return { recipient: "constant@example.test" };'), T_GD, ["email_reply: the STORED sender of the owner-scoped inbound item"])
 M("G1-GD16-factory-reply-reads-another-row", GD, E('.select("id, sender").eq("id", messageId)', '.select("id, sender").eq("id", args.userId)'), T_GD, ["email_reply: the STORED sender of the owner-scoped inbound item"])
 M("G1-GD17-factory-reply-empty-sender-accepted", GD, E('typeof sender !== "string" || sender.length === 0', 'typeof sender !== "string"'), T_GD, ["email_reply: no message id, a read error, or an empty / non-string sender throws"])
-M("G1-GD18-factory-reply-read-error-ignored", GD, E("          if (error) throw replyReadFailed((error as { code?: unknown }).code);\n", ""), T_GD, ["email_reply: no message id, a read error, or an empty / non-string sender throws", "email_reply: a read error (with or without a row) and a failed tenant client are server faults, never invalid input"])
+M("G1-GD18-factory-reply-read-error-ignored", GD, E("          if (error) throw readFailed(\"reply target\", (error as { code?: unknown }).code);\n", ""), T_GD, ["email_reply: no message id, a read error, or an empty / non-string sender throws", "email_reply: a read error (with or without a row) and a failed tenant client are server faults, never invalid input"])
 M("G1-GD19-factory-pushes-again-on-a-re-ask", GD, E("if (!created || !notify) return;", "if (!notify) return;"), T_GD, ["pushes only for a NEW request the database said to notify about"])
 M("G1-GD20-factory-undelivered-push-is-silent", GD, E('if (!delivered) throw new Error("approval notification not delivered");', ""), T_GD, ["a dispatch that reaches nobody throws, so the gate reports approval-notify-failed"])
 M("G1-GD21-factory-service-client-not-memoised", GD, E("(service ??= (args.serviceClient", "(service = (args.serviceClient"), T_GD, ["the service client is created once and reused across calls"])
@@ -1289,7 +1289,7 @@ declare -A FLOOR=(
   ["test/approval/legacy-push-owner-fallback.test.ts"]=138  # #12597: 1 precondition + 15 per-tool cases x 8 tools + 16 exempt-tool cases + 1 cap race (review added the 3 answer-time cases, then the hung-read abort and the answer-time session end)
   ["test/approval/session-slot-reservation.test.ts"]=25  # #12657 (#11534 Guard 1): rows G1-CAP5..CAP7, G1-PC3..PC6
   ["test/approval/gate-flow-resolver-snapshot.test.ts"]=3
-  ["test/approval/canonical.test.ts"]=82
+  ["test/approval/canonical.test.ts"]=86
   ["test/approval/hash-key.test.ts"]=34  # #11637 PR-3b1: rows G1-K9 (the injected key's 32-byte check) and G1-K10 (the all-zero key)
   ["test/approval/waiters.test.ts"]=24
   ["test/approval/service.test.ts"]=44
@@ -1304,7 +1304,7 @@ declare -A FLOOR=(
   ["test/approval/migration-180-decide-closed.test.ts"]=9
   ["test/approval/gate-flow-grant-deny-paths.test.ts"]=9
   ["test/approval/execution-grant-handlers.test.ts"]=10
-  ["test/server/ws-handler-approval.test.ts"]=74
+  ["test/server/ws-handler-approval.test.ts"]=75
   ["test/build-allowed-tools-census.test.ts"]=47
   ["test/github-tools-push-grant.test.ts"]=19
   ["test/push-branch-pinned.test.ts"]=4

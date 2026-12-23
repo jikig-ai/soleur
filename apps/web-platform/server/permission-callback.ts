@@ -1720,6 +1720,8 @@ export function createCanUseTool(ctx: CanUseToolContext): CanUseTool {
               tool: toolName,
               tier,
               decision: "platform-gate-unreviewable",
+              // The field NAME when a size limit is the cause; null for a malformed address or other unshowable input.
+              overCapField: isApprovalRequiredTool(toolName) ? (overCapField(toolName, toolInput)?.field ?? null) : null,
               conversationId: ctx.conversationId,
               repo: `${ctx.repoOwner}/${ctx.repoName}`,
             },

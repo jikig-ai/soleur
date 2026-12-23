@@ -950,6 +950,7 @@ describe("a reply target the model got wrong", () => {
       "The inbound email to reply to could not be used (the id is not valid, the item is not available to this user, or it has no sender address), so nothing was sent. Check the id once with email_triage_get. If it is not found, or the reply is refused again, stop and tell the user.",
     );
     expect(h.approval.submit).not.toHaveBeenCalled();
+    expect(mockLogDecision.mock.calls).toEqual([[expect.any(String), TOOLS.emailReply, "deny", "reply target not usable"]]);
     expect(mockReport).not.toHaveBeenCalled();
     const ops = mockWarn.mock.calls.filter((c) => (c[1] as { op?: string }).op === "approval-invalid-input");
     expect(ops).toHaveLength(1);

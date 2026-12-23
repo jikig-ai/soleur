@@ -95,7 +95,8 @@ async function decideHandler(req: Request, user: VerifiedUser): Promise<Response
       reportApprovalOp("vendUnshown", err, { approvalId: id, userId: user.id });
       return NextResponse.json({ outcome: "stale" }, { status: 409 });
     }
-    // 42501: a missing row and a non-owner collapse to the same response. Reported as a refusal (ids only), not a fault.
+    // 42501: a missing row, a non-owner and a call the database refused get the same response. Reported as a refusal (ids and
+    // the closed `refusal` tag only), not a fault.
     if (err instanceof ApprovalServiceError && err.code === "42501") {
       reportApprovalOp("decideRefused", err, {
         approvalId: id,

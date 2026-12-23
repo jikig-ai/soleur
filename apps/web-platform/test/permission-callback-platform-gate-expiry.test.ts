@@ -742,7 +742,7 @@ describe("an input over its cap is refused before any card (#11534)", () => {
   /** The tools whose text the agent may have written itself; every other tool gets the strict text (a field can be a legal disclosure). */
   const SELF_CORRECTABLE = ["github_push_branch", "create_pull_request", "github_trigger_workflow", "kb_share_create"];
   const SELF_CORRECT_TEXT =
-    "Tell the user the limit was hit. If you wrote this text yourself, correct it and ask once more. If it came from the user or names something that already exists, do not cut it: ask the user how to proceed.";
+    "Tell the user the limit was hit. If you wrote this text yourself, correct it and call this tool once more. If it came from the user or names something that already exists, do not cut it: ask the user how to proceed. Never remove or shorten a required disclosure to make it fit.";
   const STRICT_TEXT = "Tell the user the limit was hit and ask how to proceed. Do not cut the text on your own.";
   const CASES = Object.entries(TOOL_INPUT_CAPS).flatMap(([tool, caps]) =>
     Object.entries(caps).flatMap(([field, cap]) => [false, true].map((flag) => [tool.slice(P.length), field, flag, cap as number] as const)),
@@ -764,7 +764,7 @@ describe("an input over its cap is refused before any card (#11534)", () => {
     });
     const res = await callTool(ctx, tool, {}, input);
     const cardText = CARD_TEXT[`${tool}.${field}`];
-    const limit = field === "inputs" ? "25 entries or 65535 characters" : `${cap} characters`;
+    const limit = field === "inputs" ? "25 entries or 65535 characters as JSON" : `${cap} characters`;
     expect(res).toEqual({
       behavior: "deny",
       message:
@@ -779,7 +779,7 @@ describe("an input over its cap is refused before any card (#11534)", () => {
     const reports = mockWarn.mock.calls.filter((c) => (c[1] as { op?: string }).op === "approval-invalid-input");
     if (cardText) {
       expect(reports).toEqual([]);
-      expect(log.warn.mock.calls.map((c) => c[0])).toContainEqual(expect.objectContaining({ decision: "platform-gate-unreviewable", conversationId: "c" }));
+      expect(log.warn.mock.calls.map((c) => c[0])).toContainEqual(expect.objectContaining({ decision: "platform-gate-unreviewable", conversationId: "c", overCapField: field }));
     } else {
       expect(mockLogDecision.mock.calls).toEqual([["canUseTool-platform-gated", `${P}${tool}`, "deny", "input over its limit"]]);
       expect(reports).toHaveLength(1);

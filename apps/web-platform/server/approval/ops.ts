@@ -92,11 +92,11 @@ export const APPROVAL_OPS = {
    * The database refused a decision (42501): the user is not an Owner, or there is no such request; the two are one error by
    * design and the report does not tell them apart either. Nothing was recorded. `tags.surface` is `ws` or `http`.
    * `tags.refusal` is `rpc_refused` (the function refused the caller) or `privilege` (the call itself was refused: the RPC
-   * lost its grant). A burst of `rpc_refused` proves nothing: one user can cause it with made-up ids.
+   * lost its grant, or the client had no signed-in user's role). It is a tag, so it is in Sentry and not in the log line. A burst of `rpc_refused` proves nothing: one user can cause it with made-up ids.
    */
   decideRefused: {
     op: "approval-decide-refused",
-    message: "Approval gate: a decision was refused because the user may not decide that request or it does not exist",
+    message: "Approval gate: the database refused a decision; the refusal tag says whether the function or a missing privilege did",
     level: "warn",
   },
   /** A decision could not be recorded (any other RPC error on the decide path). */

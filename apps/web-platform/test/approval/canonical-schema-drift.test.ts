@@ -128,7 +128,7 @@ function walk(shape: Record<string, unknown>): Walked {
       if (n.format !== "uuid") out.strings[path] = n.maxLength ?? null;
     } else if (n.def.type === "object" && n.def.shape) {
       // A catchall takes keys the shape does not name, so nothing here can bound them.
-      if (n.def.catchall !== undefined) out.unknown.push(path);
+      if (isOpen(n.def)) out.unknown.push(path);
       for (const [k, v] of Object.entries(n.def.shape)) visit(`${path}.${k}`, v);
     } else if (n.def.type === "record") out.records.push(path);
     else if (!BOUNDED.has(n.def.type)) out.unknown.push(path);
@@ -137,11 +137,14 @@ function walk(shape: Record<string, unknown>): Walked {
   return out;
 }
 
+/** Whether an object takes keys its shape does not name (a strict object has a `never` catchall and does not). */
+const isOpen = (def: Node["def"]): boolean => def.catchall !== undefined && (def.catchall as Node).def.type !== "never";
+
 /** The canonical side: the walk of a spec's input object, whose own catchall is reported as `*`. */
 function walkSpec(input: unknown): Walked {
   const def = (input as Node).def;
   const w = walk(def.shape ?? {});
-  if (def.catchall !== undefined) w.unknown.push("*");
+  if (isOpen(def)) w.unknown.push("*");
   return w;
 }
 
@@ -230,11 +233,12 @@ describe("input caps: every free-text field is bounded, the same way on both sid
   it("a catchall is reported, on a nested object and on a spec itself", () => {
     expect(walk({ a: z.object({}).catchall(z.string()), b: z.looseObject({}) }).unknown).toEqual(["a", "b"]);
     expect(walkSpec(z.looseObject({ a: z.string().max(5) })).unknown).toEqual(["*"]);
+    expect(walkSpec(z.strictObject({ a: z.string().max(5) })).unknown).toEqual([]);
   });
 
   it("the workflow limit the refine cannot put in the schema is in the tool description, in the words of the refusal", () => {
     const inputs = shapeOf(TOOLS.triggerWorkflow).inputs as unknown as { description?: string };
-    expect(inputs.description).toContain("25 entries or 65535 characters");
+    expect(inputs.description).toContain("25 entries or 65535 characters as JSON");
   });
 
   it("TOOL_INPUT_CAPS is exactly the pinned table", () => {
@@ -283,7 +287,7 @@ describe("input caps: every free-text field is bounded, the same way on both sid
       expect([toolAccepts(tool, input), canonicalAccepts(tool, input), overCapField(tool, input)]).toEqual([
         false,
         false,
-        { field: "inputs", limit: "25 entries or 65535 characters" },
+        { field: "inputs", limit: "25 entries or 65535 characters as JSON" },
       ]);
     }
   });

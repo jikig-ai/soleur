@@ -135,6 +135,8 @@ Write the failing test first in every phase. Paths are under `apps/web-platform/
 | `APPROVAL_REPLY_TARGET_DENY` (new) | "The inbound email to reply to could not be used (the id is not valid, the item is not available to this user, or it has no sender address), so nothing was sent. Check the id once with email_triage_get. If it is not found, or the reply is refused again, stop and tell the user." |
 | Over a cap (new; `{field}` and `{limit}` come from `TOOL_INPUT_CAPS`) | "The {field} is over its limit of {limit}, so the action was not performed. Tell the user the limit was hit and ask how to proceed. Do not cut the text on your own." |
 
+**Changed at review:** the shipped session-full text, the second over-cap text for the four GitHub and share tools, and `EMAIL_DENY_BODY` differ from this table; `decision-challenges.md` ("Amendments at code review") holds the rulings and the code holds the words.
+
 The last text carries no "shorten it", because some of these fields are legal disclosures (L8).
 
 ### Phase 2 — wait loop
@@ -180,7 +182,7 @@ A missing id never reaches this step, because `buildGateCard` refuses it first. 
 - for `inputs` it counts keys first and stringifies only at 25 or fewer; a failed stringify counts as over the cap;
 - it returns null for `credential_vend` and any tool with no entry.
 
-The five email fields that `buildGateCard` refuses first keep their card texts (`EMAIL_DENY_*`). `EMAIL_DENY_BODY` says "Shorten the body"; put that sentence to the CLO in 8.2 instead of changing it here.
+The five email fields that `buildGateCard` refuses first keep their card texts (`EMAIL_DENY_*`). `EMAIL_DENY_BODY` said "Shorten the body"; the CLO ruled at review that it changes in this PR.
 
 On a hit: report `invalidInput` with `extra: { stage: "cap", field }` and return the cap text. `field` is only ever a key of `TOOL_INPUT_CAPS`, never a zod issue path. Any failure under `inputs` reports just `inputs`, with the limit "25 entries or 65535 characters". Never log the value or its length.
 5.3 The canonical schema stays as the backstop. Leave the existing `.max(EMAIL_*)` calls in `email-triage-tools.ts`; the parity test ties them to the new values. Do not import `outbound-compliance.ts` into `canonical.ts`.
@@ -246,7 +248,10 @@ No file under `apps/web-platform/supabase/`, `docs/legal/` or `lib/legal/`.
 - **If this lands broken, the user experiences:**
   - an action that runs without the Owner's approval, or differs from what they approved. This is the worst case; the test in Guard 1 row 8 exists for it;
   - an agent that says too many approvals are waiting when none are, because a slot leaked. A slot that is only reserved also counts, and the text says "or being prepared" (review UI-2);
-  - an Owner whose role read takes over 5 s gets the read-only card for that wait; the inbox row and a reload both show the usable one (review UI-3);
+  - an Owner whose role read takes over 5 s gets the read-only card for that wait; the inbox row shows the usable one, and so does a reload once the role read succeeds (review UI-3);
+  - Stop, or an Owner's answer, that seems to do nothing while the conversation write for a new card is stalled (older than this PR, #14602);
+  - an approval that expired but is told to the user as denied, when the status read fails or is slow. It is reported to us;
+  - an agent that rewrites over-limit text it wrongly takes for its own. The new action still needs its own approval card;
   - a decision made over HTTP takes effect up to about 12 s later after the first minute (R4); after a decision refused over WebSocket the card offers Approve again (see Risks); a request saved before the caps and over one can be approved but never used, and expires within 24 hours (see Risks);
   - an over-long email body whose disclosures the agent shortens to fit. The refusal no longer asks for that (CLO, 2026-12-23);
   - an Owner whose valid decision is refused with a wrong reason;
@@ -292,8 +297,11 @@ failure_modes:
   - mode: the role read stalls
     detection: approval-viewer-role-failed with extra.cause timeout (layer 2, Sentry)
     alert_route: Sentry search; the card is sent read-only
+  - mode: the status read after a refused consume fails or is slow, so an expiry may be told as a denial
+    detection: approval-wait-read-failed with extra.stage refine-consume (layer 2, Sentry)
+    alert_route: Sentry search; warn level
   - mode: the decide RPC loses its grant and every decision is refused
-    detection: a burst of approval-decide-refused with extra.code 42501 on both surface tags (layer 2, Sentry)
+    detection: approval-decide-refused with tag refusal=privilege (layer 2, Sentry only; the tag is not in the log line). A burst of rpc_refused proves nothing, one user can cause it
     alert_route: Sentry search on op approval-decide-refused; the unanswered-gate alert still pages when requests go unanswered
   - mode: a real bind fault (repository, HEAD, read error)
     detection: approval-bind-failed at error level, now without model-argument noise (layer 2, Sentry)
@@ -302,14 +310,14 @@ failure_modes:
     detection: inbox-workspace-name-lookup with cause threw or error (layer 2, Sentry)
     alert_route: Sentry search; warn level, the nudge still goes out
   - mode: a cap refuses legitimate input
-    detection: approval-invalid-input with stage cap and the field name (layer 2, Sentry); for the five email fields the card refuses first, warn log decision=platform-gate-unreviewable (layer 3, Better Stack)
+    detection: approval-invalid-input with stage cap and the field name (layer 2, Sentry); for the five email fields the card refuses first, warn log decision=platform-gate-unreviewable with overCapField (layer 3, Better Stack)
     alert_route: Sentry search on op approval-invalid-input
 logs:
   where: container stdout to journald, Vector to Better Stack (unchanged)
   retention: existing Better Stack retention of the web-platform source
 discoverability_test:
-  command: git grep -ho "decideRefused" -- apps/web-platform/server/ws-handler.ts
-  expected_output: "decideRefused"
+  command: git grep -lF "reportApprovalOp(" -- apps/web-platform/server/ws-handler.ts "apps/web-platform/app/api/approvals/[id]/decide/route.ts"
+  expected_output: "decide/route.ts"
 ```
 
 ## Encryption Posture
@@ -441,7 +449,7 @@ Also: four held and an approved re-ask parked before `submit`; the fifth slot fi
 
 ## Risks and Sharp Edges
 
-- A stalled `submit` holds its slot until the network layer gives up. It is the only unbounded wait left while a slot is held, accepted because a client deadline cannot cancel the write (R3).
+- A stalled `submit` holds its slot until the network layer gives up. So does the `waiting_for_user` write of `holdForUser` (older than this PR, #14602), which also delays Stop and an Owner's answer. Both are accepted because a client deadline cannot cancel a write (R3).
 - A wait can overrun its deadline by at most one 5 s read.
 - The database caps are approximate: the counts take no lock, so parallel sessions can overshoot slightly.
 - After a refused decision the chat card still says "Recording your decision..." for about 20 s and then offers Approve again. The new sentence tells the reader to reload; a proper fix needs a new wire outcome and a card change.

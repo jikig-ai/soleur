@@ -5,7 +5,7 @@
  * and timestamps only (never the action text).
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { APPROVAL_ID, CONVERSATION_ID, USER_ID, WORKSPACE_ID } from "../approval/fixtures";
 
@@ -184,7 +184,21 @@ describe("POST /api/approvals/[id]/decide", () => {
     const res = await POST(req({ decision: "approve" }));
     expect(res.status).toBe(500);
     expect(JSON.stringify(await res.json())).not.toContain("secret");
-    expect(h.report).toHaveBeenCalledWith("decideFailed", expect.anything(), expect.objectContaining({ approvalId: APPROVAL_ID }));
+    expect(h.report).toHaveBeenCalledWith("decideFailed", expect.anything(), expect.objectContaining({ approvalId: APPROVAL_ID, tags: { surface: "http" } }));
+  });
+
+  it("every 42501 the live decide_approval raises itself starts with the prefix the refusal tag reads", () => {
+    const dir = join(__dirname, "../../supabase/migrations");
+    const HEAD = /CREATE OR REPLACE FUNCTION public\.decide_approval\b/i;
+    const ups = readdirSync(dir).filter((f) => f.endsWith(".sql") && !f.endsWith(".down.sql")).sort();
+    const latest = ups.filter((f) => HEAD.test(readFileSync(join(dir, f), "utf8"))).at(-1) as string;
+    const sql = readFileSync(join(dir, latest), "utf8");
+    const from = sql.search(HEAD);
+    const body = sql.slice(from, sql.indexOf("$$;", from));
+    const raises = [...body.matchAll(/RAISE EXCEPTION\s+'([^']*)'[^;]*ERRCODE = '42501'/gi)].map((m) => m[1]);
+    expect(raises).toHaveLength((body.match(/42501/g) ?? []).length);
+    expect(raises.length).toBeGreaterThan(0);
+    expect(raises.filter((m) => !m.startsWith("approval: "))).toEqual([]);
   });
 
   it("validates the id and the decision before touching the database", async () => {

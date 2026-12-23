@@ -45,15 +45,18 @@ export interface ApprovalRpcClient {
   rpc(fn: string, args?: Record<string, unknown>): PromiseLike<RpcResult>;
 }
 
+/**
+ * Why a decision got a 42501, for the report only: `rpc_refused` = the function refused the caller itself, `privilege` = the
+ * database refused the call (a lost grant, or a client without a signed-in user's role).
+ */
+export type DecisionRefusal = "rpc_refused" | "privilege";
+
 export class ApprovalServiceError extends Error {
   readonly fn: string;
   readonly code?: string;
-  /**
-   * Set by `decideApproval` on a 42501 only, for the report: `rpc_refused` = the function refused the caller itself,
-   * `privilege` = the database refused the call (a lost grant). Never shown to the user.
-   */
-  readonly refusal?: "rpc_refused" | "privilege";
-  constructor(fn: string, code?: string, refusal?: "rpc_refused" | "privilege") {
+  /** Set by `decideApproval` on a 42501 only. Never shown to the user. */
+  readonly refusal?: DecisionRefusal;
+  constructor(fn: string, code?: string, refusal?: DecisionRefusal) {
     super(`approval rpc failed: ${fn}`);
     this.name = "ApprovalServiceError";
     this.fn = fn;

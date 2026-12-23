@@ -326,3 +326,30 @@ describe("handlerArgsKey (execution-grant key a tool handler can recompute)", ()
     expect(() => handlerArgsKey("mcp__soleur_platform__create_issue", {})).toThrow(ApprovalCanonicalError);
   });
 });
+
+describe("strings the database cannot store are the model's input fault (#11534, R7)", () => {
+  const P = "mcp__soleur_platform__";
+  const PR = `${P}create_pull_request`;
+  const pr = (over: Record<string, unknown>) => ({ ...structuredClone(SAMPLES[PR].input as Record<string, unknown>), ...over });
+  const run = (tool: string, input: unknown) => canonicalizeAction(tool, input, SAMPLES[tool].server);
+
+  it.each([
+    ["U+0000", "a\u0000b"],
+    ["a lone high surrogate", "a\ud83d"],
+    ["a lone low surrogate", "\ude00b"],
+  ])("%s is refused in a value, a nested value and a record key", (_name, bad) => {
+    expect(() => run(PR, pr({ body: bad }))).toThrow(expect.objectContaining({ code: "invalid_input" }));
+    const WF = `${P}github_trigger_workflow`;
+    const wf = structuredClone(SAMPLES[WF].input as Record<string, unknown>);
+    expect(() => run(WF, { ...wf, inputs: { [bad]: "v" } })).toThrow(expect.objectContaining({ code: "invalid_input" }));
+    const SEND = `${P}email_send`;
+    const send = structuredClone(SAMPLES[SEND].input as Record<string, unknown>);
+    const art14 = { ...(send.art14 as Record<string, unknown>), rights: bad };
+    expect(() => run(SEND, { ...send, art14 })).toThrow(expect.objectContaining({ code: "invalid_input" }));
+  });
+
+  it("a paired surrogate (an emoji) and other control characters are kept as they are", () => {
+    const body = "ok \ud83d\ude00\t\u0001";
+    expect(run(PR, pr({ body })).fields.body).toBe(body);
+  });
+});

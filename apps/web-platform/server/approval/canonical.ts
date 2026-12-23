@@ -160,7 +160,7 @@ function workflowInputsFit(inputs: object): boolean {
   }
 }
 /** The limit in words, for the refusals and the tool description (a refine leaves no trace in the schema the model sees). */
-export const WORKFLOW_INPUTS_LIMIT = `${WORKFLOW_INPUTS_MAX_KEYS} entries or ${TOOL_INPUT_CAPS.mcp__soleur_platform__github_trigger_workflow.inputs} characters`;
+export const WORKFLOW_INPUTS_LIMIT = `${WORKFLOW_INPUTS_MAX_KEYS} entries or ${TOOL_INPUT_CAPS.mcp__soleur_platform__github_trigger_workflow.inputs} characters as JSON`;
 /** The `inputs` schema of `github_trigger_workflow`: the tool and the canonical spec use this one object. */
 export const workflowInputsSchema = z.record(z.string(), z.string()).refine(workflowInputsFit, `inputs are over their limit of ${WORKFLOW_INPUTS_LIMIT}`);
 
@@ -303,6 +303,13 @@ function dropUndefined(o: Record<string, unknown>): { [k: string]: CanonicalValu
   return out as { [k: string]: CanonicalValue };
 }
 
+/** Whether every string (keys too) can be saved: `jsonb` holds neither U+0000 nor an unpaired surrogate. */
+function isStorable(v: unknown): boolean {
+  if (typeof v === "string") return !v.includes("\u0000") && v.isWellFormed();
+  if (typeof v !== "object" || v === null) return true;
+  return Object.entries(v).every(([k, x]) => isStorable(k) && isStorable(x));
+}
+
 /** Test-only: each spec's input object, so the drift test can walk the canonical side too. The runtime never reads it. */
 export const __test_only__ = {
   specInputs: Object.freeze(Object.fromEntries(Object.entries(SPECS).map(([tool, spec]) => [tool, spec.input]))),
@@ -315,6 +322,8 @@ export function canonicalizeAction(tool: string, input: unknown, serverDerived?:
 
   const parsedInput = spec.input.safeParse(input);
   if (!parsedInput.success) throw new ApprovalCanonicalError("invalid_input");
+  // Checked on the input alone, so a server value is never blamed on the model.
+  if (!isStorable(parsedInput.data)) throw new ApprovalCanonicalError("invalid_input");
 
   let server: Record<string, unknown> = {};
   if (spec.server) {

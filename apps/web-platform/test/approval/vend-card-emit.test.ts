@@ -230,7 +230,7 @@ describe("emitVendApprovalCardAndNotify (CPO P-3c-2)", () => {
     expect(notifyRequested).toHaveBeenCalledTimes(1);
     expect(ops.reports).toHaveLength(1);
     expect(ops.reports[0][0]).toBe("viewerRoleFailed");
-    expect(ops.reports[0][2]).toMatchObject({ extra: { cause: "timeout" } });
+    expect(ops.reports[0][2]).toMatchObject({ extra: { cause: "timeout", code: "role_read_timeout" } });
   });
 
   it("never throws when logApprovalMarker throws, and still delivers WS card and push", async () => {
