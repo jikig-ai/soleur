@@ -717,17 +717,21 @@ _path_has_crlf() {
 }
 
 # _read_output ARRAY DELIM cmd args…: run the command and put its output into ARRAY, one element per record
-# (DELIM is $'\n' or '' for NUL). Returns the command's status; ARRAY is filled even then. ARRAY must not be
-# named like a local of this function (`__…`), and job control (`set -m`) must be off.
+# (DELIM is $'\n' or '' for NUL). Returns the command's status; ARRAY is filled even then, but a last record
+# with no DELIM is dropped: the command died while writing it, and a cut path names another directory
+# (`mapfile` would keep it). ARRAY must not be named like a local of this function (`__…`), and job control
+# (`set -m`) must be off.
 # Use this and never `< <(…)`: that form opens /dev/fd/N, which a hosted session's sandbox does not have (its
 # /proc is empty), so `create` died there on its first worktree listing. No temporary file on purpose:
 # `cleanup-merged` has to work on a full /tmp.
 _read_output() {
-  local __arr="$1" __delim="$2" __rc=0 __lastpipe
+  local -n __arr="$1"
+  local __delim="$2" __rec __rc=0 __lastpipe
   shift 2
+  __arr=()
   __lastpipe="$(shopt -p lastpipe || true)"
   shopt -s lastpipe
-  "$@" | mapfile -d "$__delim" -t "$__arr" || __rc="${PIPESTATUS[0]}"
+  "$@" | while IFS= read -r -d "$__delim" __rec; do __arr+=("$__rec"); done || __rc="${PIPESTATUS[0]}"
   $__lastpipe
   return "$__rc"
 }
