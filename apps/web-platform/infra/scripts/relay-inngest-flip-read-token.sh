@@ -11,8 +11,9 @@
 # into DOPPLER_TOKEN_INNGEST_FLIP_READ in soleur-infra-privileged/prd (Tier B), read only by
 # main-only `infra-privileged` jobs through .github/actions/infra-credentials. That loader
 # withholds every key whose name carries the stem INNGEST_FLIP_READ and delivers the exact name
-# only to a job that sets `inngest-flip-read-token: true`: inngest_host_replace, since #12158 PR 2,
-# which also retired the repo secret of the same name. This copy is the one that job reads.
+# only to a job that sets `inngest-flip-read-token: true`: inngest_host_replace, since #12158 PR 2.
+# This copy is the one that job reads. The repo secret of the same name is gone once PR 2's merge
+# apply has logged its destroy.
 #
 # THE SEED ORDER (CTO ruling D1). The write stage refuses unless, measured inside the write stage
 # itself (plan run AND apply run): after `git fetch origin main`, main's loader carries the stem

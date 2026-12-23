@@ -991,8 +991,8 @@ G1J_USES = re.compile(r"^[ \t]*-?[ \t]*uses:[ \t]*\./\.github/actions/infra-cred
 # unreachable but these three are not. The name set: DOPPLER_TOKEN_WRITE and
 # DOPPLER_TOKEN_GIT_DATA_ROOT, plus DOPPLER_TOKEN_INNGEST_ARM — a third repo-scoped read/write
 # Doppler token (github_actions_secret, inngest-arm-write-token.tf). DOPPLER_TOKEN_INNGEST_FLIP_READ stays in the set
-# as a RE-ADD GUARD: #12158 PR 2 retired that repo secret (its one consumer reads the Tier-B copy), so nothing carries
-# the name today, and a workflow that reads it again must meet this rule. Case-insensitive: the
+# as a RE-ADD GUARD: #12158 PR 2 retires that repo secret (its one consumer reads the Tier-B copy; the secret is gone
+# once PR 2's merge apply has logged the destroy), and a workflow that reads it again must meet this rule. Case-insensitive: the
 # secrets context resolves `secrets.doppler_token_write` as happily as the canonical spelling.
 REPO_SCOPED_PRIV = re.compile(
     r"(?<![A-Za-z0-9_])(?:DOPPLER_TOKEN_WRITE|DOPPLER_TOKEN_GIT_DATA_ROOT|DOPPLER_TOKEN_INNGEST_ARM|DOPPLER_TOKEN_INNGEST_FLIP_READ)(?![A-Za-z0-9_])",
@@ -2540,10 +2540,12 @@ check("G6n: no workflow, action, reachable script, .tf, .tmpl or cloud-init file
 # G7e -- no Doppler cross-project reference to a narrow D11 project (`${soleur-infra-app.prd.X}`,
 # `${soleur-deploy-channel.prd.X}`): a reference resolves with the READER's permissions, which would copy
 # the value into a project a branch-reachable token reads.
-G7_XREF = re.compile(r"\$\$?\{\s*(?:%s)\." % "|".join(G7_PROJECTS))
+# The broad carrier joins this scan ONLY (#12158): G7c, G7d and G7k read G7_PROJECTS and hold narrow-project properties.
+G7E_PROJECTS = G7_PROJECTS + ("soleur-infra-privileged",)
+G7_XREF = re.compile(r"\$\$?\{\s*(?:%s)\." % "|".join(G7E_PROJECTS))
 g7_bad_e = sorted({rel for rel, t in g6_scan if G7_XREF.search(t)})
 check("G7e: no workflow, action, reachable script, .tf, .tmpl or cloud-init file carries a Doppler reference "
-      "%s [%d files scanned]" % (" or ".join("`${%s.`" % p for p in G7_PROJECTS), len(g6_scan)),
+      "%s [%d files scanned]" % (" or ".join("`${%s.`" % p for p in G7E_PROJECTS), len(g6_scan)),
       not g7_bad_e, g7_bad_e[:5])
 
 # G7k (#13623-A, ADR-241 D11) -- a narrow D11 project and its environment cannot be destroyed by a plan. Each
@@ -5606,8 +5608,8 @@ if mutate g1-2j-empty-arm-inngest-arm-token "$MUTDIR/tree/.github/workflows/tier
   fixcensus "$MUTDIR" "$T/mut/g1-2j.tsv" ""
   mutant_red g1-2j-empty-arm-inngest-arm-token wf_row "$T/mut/g1-2j.tsv" "G1j:"
 fi
-# Row 2k — DOPPLER_TOKEN_INNGEST_FLIP_READ (the repo-scoped read-only flip-flag token, #9927) is in the
-# same ban set: a job OUTSIDE the one that binds it, running on an unbound `|| ''` dispatch, must not consume it.
+# Row 2k — DOPPLER_TOKEN_INNGEST_FLIP_READ stays in the same ban set as a re-add guard (#12158 PR 2 retired the
+# repo secret): a job on an unbound `|| ''` dispatch that reads the name again must red.
 MUTDIR="$(fixcopy g1-2k)"; assert_fixture_dir "$MUTDIR"
 if mutate g1-2k-empty-arm-inngest-flip-read-token "$MUTDIR/tree/.github/workflows/tierb-conditional.yml" 4 '/- run: echo done/a\      - name: Privileged noop\n        env:\n          X: ${{ secrets.DOPPLER_TOKEN_INNGEST_FLIP_READ }}\n        run: echo x'; then
   fixcensus "$MUTDIR" "$T/mut/g1-2k.tsv" ""
@@ -8391,6 +8393,11 @@ if mutate g7e-cross-project-reference "$MUTDIR/tree/.github/workflows/tiera.yml"
   fixcensus "$MUTDIR" "$T/mut/g7e-xref.tsv" ""
   mutant_red g7e-cross-project-reference wf_row "$T/mut/g7e-xref.tsv" "G7e:"
 fi
+MUTDIR="$(fixcopy g7e-xref-broad)"; assert_fixture_dir "$MUTDIR"
+if mutate g7e-cross-project-reference-broad "$MUTDIR/tree/.github/workflows/tiera.yml" 1 '$a\          echo '"'"'K=${soleur-infra-privileged.prd.DOPPLER_TOKEN_INNGEST_FLIP_READ}'"'"' | doppler secrets upload -p soleur -c prd_terraform > /dev/null'; then
+  fixcensus "$MUTDIR" "$T/mut/g7e-xref-broad.tsv" ""
+  mutant_red g7e-cross-project-reference-broad wf_row "$T/mut/g7e-xref-broad.tsv" "G7e:"
+fi
 # Row d, second tranche -- a mint with the project QUOTED, one inside a composite action, and the three stores a one-line
 # `gh secret set --env` grep did not see (a trailing comment carrying `--env`, the library's repository-level helper, a REST PUT).
 MUTDIR="$(fixcopy g7d-quoted)"; assert_fixture_dir "$MUTDIR"
@@ -9437,7 +9444,8 @@ fi
 #   spelling verdicts stay RED by design. Measured: 376 ran.
 # 376 -> 379 (2026-12-22, #12158 PR 2): +3 landings on G8b's declared-inputs check: g8b-kelvin-sign-input (U+212A, which the
 #   retired fold-based spelling check missed), g8b-mistyped-loader-input, g8b-declared-inputs-read-empty. Measured: 379 ran.
-MUTANT_FLOOR=379
+# 379 -> 380 (2026-12-23, #12158 PR 2 review): g7e-cross-project-reference-broad (a Doppler reference to the Tier-B carrier).
+MUTANT_FLOOR=380
 if [ "$MUTANTS_RUN" -lt "$MUTANT_FLOOR" ]; then
   printf 'FAIL MUTANT FLOOR: only %s mutants executed, floor is %s — a matrix row did not land or was deleted.\n' "$MUTANTS_RUN" "$MUTANT_FLOOR" >&2
   exit 1
@@ -9561,7 +9569,8 @@ _ran=$((passes + fails))
 #   U+0131/U+017F opt-in spelling that `.lower()` missed and the `.upper()` ci_key() catches. Measured: 956 ran.
 # 956 -> 965 (2026-12-22, #12158 PR 2): 3 landings + 3 RED verdicts + 3 g8_cause checks for the G8b declared-inputs
 #   mutants. Measured: 965 ran.
-FLOOR=965
+# 965 -> 967 (2026-12-23, #12158 PR 2 review): 1 landing + 1 RED verdict for g7e-cross-project-reference-broad.
+FLOOR=967
 if [ "$_ran" -lt "$FLOOR" ]; then
   printf 'FAIL ANTI-VACUITY: only %s assertions ran, floor is %s — cases were deleted or the suite exited early.\n' "$_ran" "$FLOOR" >&2
   exit 1
