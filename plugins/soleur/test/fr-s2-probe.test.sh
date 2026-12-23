@@ -708,13 +708,18 @@ code = [l for l in code if "bearer-curl.sh" not in l]
 n = lambda rx: sum(len(re.findall(rx, l)) for l in code)
 uses = []
 for l in code:
-    rest = re.sub(r'\[\[.*\]\]', "", l)
+    rest = re.sub(r'\[\[.*?\]\]', "", l)
     rest = re.sub(r'^(local \+x )?loc(="[^"]*(?:"[^"]*"\})?"|$)|^local \+x loc$', "", rest)
     if re.search(r"\bloc\b", rest): uses.append(rest)
-print(f"curl={n(r'(?<![\w-])(curl|wget)(?![\w-])')} bc_curl={n(r'\bbc_curl\b')} anon_get={n(r'\banon_get\b')} loc={'; '.join(uses)}")
+curl, bc, anon = n(r"(?<![\w-])(curl|wget)(?![\w-])"), n(r"\bbc_curl\b"), n(r"\banon_get\b")
+print(f"curl={curl} bc_curl={bc} anon_get={anon} loc={'; '.join(uses)}")
 PY
 }
 assert_eq 'curl=1 bc_curl=6 anon_get=3 loc=REPLY="$loc"; anon_get "$loc"' "$(follow_pins "$PROBE")" "#14599: one curl call that is not bc_curl, six bc_curl calls, two anon_get callers, and loc leaves only through them"
+# The stub cannot tell every header value or second URL apart, so the one line that sends a followed Location is
+# pinned whole: the URL on stdin only, no credential, no redirect option, curl's own errors silenced.
+anon_line='  code="$(env "${CURL_ENV_SCRUB[@]}" curl --disable --noproxy '\''*'\'' "${CURL_API[@]}" -o "$STATE_DIR/body" -D "$STATE_DIR/hdr" -w '\''%{http_code}'\'' --config - 2>/dev/null < <(printf '\''url = "%s"\n'\'' "$1"))" || code=000'
+assert_eq "1" "$(grep -cxF -- "$anon_line" "$PROBE" || true)" "#14599: anon_get's request line is exactly the pinned one"
 # ARCH-9 / ARCH-10 / TD-15: the probe header is the one source of the visibility-bound mechanism list; the bootstrap
 # header carries a copy. The match runs through the credential sentence, and the item count equals the count word.
 mech_lists() { # <probe> <bootstrap> -> MECH ok | MECH bad:<reasons>
@@ -872,7 +877,7 @@ def log(*fields):
             fh.write("\t".join(str(f) for f in fields) + "\t" + env_flags() + "\n")
 
 def scratch_check():
-    """#14599: a leg wipes its header and body files before the next request, retry sleep or git call starts."""
+    """#14599: a leg wipes its header and body files before the next request or retry sleep starts."""
     for d, _, names in os.walk(os.environ.get("RUNNER_TEMP", "/nonexistent")):
         for n in names:
             try: held = b"legacy.tar.gz" in open(os.path.join(d, n), "rb").read()
@@ -1886,6 +1891,9 @@ ATT_ROWS='302 0 1 200 gz success|200|1|302
 302 0 0 404 text inconclusive|location_missing|0|302
 302 0 2 404 text inconclusive|location_repeated|0|302
 301 0 1 404 text inconclusive||0|301
+307 0 1 404 text inconclusive||0|307
+308 0 1 404 text inconclusive||0|308
+200 0 0 404 gz success||0|200
 404 0 0 200 gz deny||0|404
 404 18 0 200 gz inconclusive||0|000'
 att_n=0
@@ -2183,14 +2191,14 @@ SCEN_FLOOR=113
 assert_eq "$SCEN_FLOOR" "$SCEN_COUNT" "canary property ran over exactly ${SCEN_FLOOR} scenarios"
 unmasked="$(grep -v '^::add-mask::' "$ALL_OUT" || true)"
 leaks=""
-for v in "$CANARY_TOKEN" "$JOB_CANARY" "$PEM_CANARY_LINE" "$DOPPLER_INST_CANARY" "PRIVATE KEY-----" "$basic" "$GRANT_CANARY"; do
+for v in "$CANARY_TOKEN" "$JOB_CANARY" "$PEM_CANARY_LINE" "$DOPPLER_INST_CANARY" "PRIVATE KEY-----" "$basic"; do
   [[ "$unmasked" == *"$v"* ]] && leaks+=" ${v:0:6}"
 done
-assert_eq "" "$leaks" "no canary token, job token, PEM byte, Basic value or codeload grant in any scenario's stdout/stderr"
+assert_eq "" "$leaks" "no canary token, job token, PEM byte or Basic value in any scenario's stdout/stderr"
 # The Location is no output at all: not on a mask line (which the check above skips), and not without its query.
 assert_eq "0|0" "$(grep -cF "$GRANT_CANARY" "$ALL_OUT" || true)|$(grep -cF 'legacy.tar.gz' "$ALL_OUT" || true)" "no line of any scenario, mask lines included, holds a grant or a followed Location"
 bad_lines="$(grep -vE '^(FR_S2 |FR_S2_BOOTSTRAP |::add-mask::|::error::FR_S2 |::error::FR_S2_BOOTSTRAP |bc_curl: |SOLEUR_CREDENTIAL_REFUSED )' "$ALL_OUT" | grep -v '^+' | head -3 || true)"
 assert_eq "" "$bad_lines" "every output line of every scenario is fixed vocabulary"
 
-MIN_TESTS=447
+MIN_TESTS=451
 print_results "$MIN_TESTS"

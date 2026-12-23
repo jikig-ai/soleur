@@ -51,8 +51,9 @@
 # Credentials never ride argv: Bearer via scripts/lib/bearer-curl.sh (ADR-280, stdin config); git auth via
 # GIT_CONFIG_COUNT / GIT_CONFIG_KEY_0 / GIT_CONFIG_VALUE_0 env. No client follows a redirect by itself (no long or
 # short form; `http.followRedirects=false` for git); the one followed Location (Codeload evidence, above) goes to curl
-# on stdin, because its query can carry a grant. The fork-only proof is a FULL mirror clone plus `rev-list --all` — never a partial clone or an object-existence probe on a promisor remote, which would
-# lazily fetch through the parent's upload-pack and perform the very read being measured.
+# on stdin, because its query can carry a grant. The fork-only proof is a FULL mirror clone plus `rev-list --all`
+# — never a partial clone or an object-existence probe on a promisor remote, which would lazily fetch through the
+# parent's upload-pack and perform the very read being measured.
 #
 # Repair hints: a fixture drift that `fr-s2-fixture-bootstrap.sh` repairs prints
 # `fix="bash scripts/fr-s2-fixture-bootstrap.sh <subcommand>"`, a command to run verbatim from the repo root in

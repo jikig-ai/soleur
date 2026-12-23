@@ -96,3 +96,11 @@ Same cut-down suite, control green (158 of 158). The answer table was then moved
 | `set +a` removed | 1 |
 | the query charset admits a backslash | 1 |
 | the `grant=none` downgrade removed, or applied whatever the grant | 1 each |
+
+Fix round 1 added three answer rows and one pin on `anon_get`'s request line (control 163 of 163):
+
+| Mutation | Failed rows |
+|---|---|
+| the Location also on argv | 1 |
+| the token in the User-Agent header | 1 |
+| API 307 also followed | 1 |

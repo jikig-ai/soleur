@@ -48,3 +48,15 @@ cto_spawns=2
 | S1 to S4 | P3 | simplicity | repeated rationale, dead assignment, duplicate rows, second pin helper | fix |
 | GH-1 | P3 | git-history | the archived plan says a 302 counts as reachable | wontfix: archived plans are records; this plan states the reversal |
 | S1 (security) | P3 | security | a SIGTERM to the measure shell alone can leave a late write | wontfix: pre-existing, the `if: always()` revoke step wipes both files |
+
+### Fix round 1 (caf3c3841f, 7 of 7 seats)
+
+SE-1 to SE-8, TD-1 to TD-5, F1, F2, CQ-1, S1 to S4, GH-2 closed or narrowed to the rows below; security 0/0/0, architecture 0/0/0.
+
+| ID | Sev | Seat | Finding | Disposition |
+|---|---|---|---|---|
+| SF-1, TD-6 | P2 | structural-enum, test-design | the stub does not judge header values or a second URL | fix: `anon_get`'s request line pinned whole |
+| SF-2 | P3 | structural-enum | no row for API 307, 308 and a direct 200 | fix |
+| SF-3, CQ-2, CQ-3, R1, R2 | P3 | structural-enum, code-quality, simplicity | `follow_pins` regex and f-string, docstring, duplicate sweep | fix |
+| SF-3 rest | P3 | structural-enum | `$1`, `REPLY`, `hdr` untracked; scratch scan covers RUNNER_TEMP only | accepted residual: the pinned line, the output sweep and the per-call scan cover today's uses |
+| GH-3 | P3 | git-history | the first T5 row is not marked superseded | fix |
