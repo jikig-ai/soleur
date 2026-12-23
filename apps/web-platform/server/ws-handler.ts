@@ -2810,7 +2810,8 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
             );
           } catch (err) {
             Sentry.captureException(err);
-            log.error({ userId, err }, "chat error (deferred creation)");
+            const userIdHash = hashUserId(userId);
+            log.error({ userIdHash, err }, "chat error (deferred creation)");
             const deferredErrorCode: WSErrorCode | undefined = err instanceof ByokDelegationError
               ? `delegation_${err.reason}` as WSErrorCode
               : undefined;

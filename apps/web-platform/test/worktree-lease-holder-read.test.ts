@@ -55,13 +55,13 @@ describe("readWorktreeLeaseHolder (discriminated live | cold | error)", () => {
   test("returns live holder when heartbeat is within the liveness window", async () => {
     const heartbeat = new Date(Date.now() - 10_000).toISOString();
     stubRow({
-      data: { host_id: "web-1", lease_generation: 4, heartbeat_at: heartbeat },
+      data: { host_id: "web-3", lease_generation: 4, heartbeat_at: heartbeat },
       error: null,
     });
     const res = await readWorktreeLeaseHolder(WS, WT);
     expect(res).toEqual({
       status: "live",
-      holder: { hostId: "web-1", leaseGeneration: 4, heartbeatAt: heartbeat },
+      holder: { hostId: "web-3", leaseGeneration: 4, heartbeatAt: heartbeat },
     });
     expect(fromMock).toHaveBeenCalledWith("worktree_write_lease");
   });
@@ -77,7 +77,7 @@ describe("readWorktreeLeaseHolder (discriminated live | cold | error)", () => {
 
   test("returns cold for a valid '-infinity' tombstone written by release_worktree_lease (mig 116)", async () => {
     stubRow({
-      data: { host_id: "web-1", lease_generation: 4, heartbeat_at: "-infinity" },
+      data: { host_id: "web-3", lease_generation: 4, heartbeat_at: "-infinity" },
       error: null,
     });
     expect(await readWorktreeLeaseHolder(WS, WT)).toEqual({ status: "cold" });
@@ -125,20 +125,20 @@ describe("readWorktreeLeaseHolder (discriminated live | cold | error)", () => {
   });
 
   test.each([
-    ["malformed heartbeat_at", { host_id: "web-1", lease_generation: 4, heartbeat_at: "not-a-date" }],
-    ["positive infinity heartbeat_at", { host_id: "web-1", lease_generation: 4, heartbeat_at: "infinity" }],
-    ["non-ISO numeric heartbeat_at", { host_id: "web-1", lease_generation: 4, heartbeat_at: "1" }],
-    ["null heartbeat_at", { host_id: "web-1", lease_generation: 4, heartbeat_at: null }],
+    ["malformed heartbeat_at", { host_id: "web-3", lease_generation: 4, heartbeat_at: "not-a-date" }],
+    ["positive infinity heartbeat_at", { host_id: "web-3", lease_generation: 4, heartbeat_at: "infinity" }],
+    ["non-ISO numeric heartbeat_at", { host_id: "web-3", lease_generation: 4, heartbeat_at: "1" }],
+    ["null heartbeat_at", { host_id: "web-3", lease_generation: 4, heartbeat_at: null }],
     ["empty host_id", { host_id: "   ", lease_generation: 4, heartbeat_at: new Date().toISOString() }],
-    ["whitespace-padded host_id", { host_id: " web-1 ", lease_generation: 4, heartbeat_at: new Date().toISOString() }],
-    ["non-integer lease_generation (NaN)", { host_id: "web-1", lease_generation: Number.NaN, heartbeat_at: new Date().toISOString() }],
-    ["fractional lease_generation (1.5)", { host_id: "web-1", lease_generation: 1.5, heartbeat_at: new Date().toISOString() }],
-    ["negative lease_generation", { host_id: "web-1", lease_generation: -1, heartbeat_at: new Date().toISOString() }],
-    ["zero lease_generation", { host_id: "web-1", lease_generation: 0, heartbeat_at: new Date().toISOString() }],
-    ["null lease_generation (Number coercion trap)", { host_id: "web-1", lease_generation: null, heartbeat_at: new Date().toISOString() }],
-    ["empty string lease_generation (Number coercion trap)", { host_id: "web-1", lease_generation: "", heartbeat_at: new Date().toISOString() }],
-    ["boolean false lease_generation (Number coercion trap)", { host_id: "web-1", lease_generation: false, heartbeat_at: new Date().toISOString() }],
-    ["boolean true lease_generation (Number coercion trap)", { host_id: "web-1", lease_generation: true, heartbeat_at: new Date().toISOString() }],
+    ["whitespace-padded host_id", { host_id: " web-3 ", lease_generation: 4, heartbeat_at: new Date().toISOString() }],
+    ["non-integer lease_generation (NaN)", { host_id: "web-3", lease_generation: Number.NaN, heartbeat_at: new Date().toISOString() }],
+    ["fractional lease_generation (1.5)", { host_id: "web-3", lease_generation: 1.5, heartbeat_at: new Date().toISOString() }],
+    ["negative lease_generation", { host_id: "web-3", lease_generation: -1, heartbeat_at: new Date().toISOString() }],
+    ["zero lease_generation", { host_id: "web-3", lease_generation: 0, heartbeat_at: new Date().toISOString() }],
+    ["null lease_generation (Number coercion trap)", { host_id: "web-3", lease_generation: null, heartbeat_at: new Date().toISOString() }],
+    ["empty string lease_generation (Number coercion trap)", { host_id: "web-3", lease_generation: "", heartbeat_at: new Date().toISOString() }],
+    ["boolean false lease_generation (Number coercion trap)", { host_id: "web-3", lease_generation: false, heartbeat_at: new Date().toISOString() }],
+    ["boolean true lease_generation (Number coercion trap)", { host_id: "web-3", lease_generation: true, heartbeat_at: new Date().toISOString() }],
   ])(
     "fails CLOSED to error/malformed-row (never cold) on %s with hashed IDs only (CLO M6)",
     async (_label, badRow) => {
@@ -163,9 +163,9 @@ describe("readWorktreeLeaseCensus & formatWorktreeLeaseCensusLine (Vehicle #3, R
   const ROSTER_ENV: NodeJS.ProcessEnv = {
     NODE_ENV: "production",
     SOLEUR_HOST_ROSTER: JSON.stringify({
-      "web-1": "10.0.1.10",
       "web-2": "10.0.1.11",
       "web-3": "10.0.1.12",
+      "web-4": "10.0.1.13",
     }),
   };
 
@@ -190,14 +190,14 @@ describe("readWorktreeLeaseCensus & formatWorktreeLeaseCensusLine (Vehicle #3, R
     const liveAt = new Date(nowMs - 10_000).toISOString();
     const expiredAt = new Date(nowMs - LEASE_LIVENESS_WINDOW_MS - 1_000).toISOString();
     const rows = [
-      { host_id: "web-1", heartbeat_at: liveAt },
-      { host_id: "web-1", heartbeat_at: liveAt },
-      { host_id: "web-2", heartbeat_at: liveAt },
       { host_id: "web-3", heartbeat_at: liveAt },
+      { host_id: "web-3", heartbeat_at: liveAt },
+      { host_id: "web-2", heartbeat_at: liveAt },
+      { host_id: "web-4", heartbeat_at: liveAt },
       { host_id: "hetzner-123931471", heartbeat_at: liveAt },
       { host_id: "machine-0123456789ab", heartbeat_at: liveAt },
       { host_id: "raw-unrecognized-host-secret", heartbeat_at: liveAt },
-      { host_id: "web-1", heartbeat_at: expiredAt },
+      { host_id: "web-3", heartbeat_at: expiredAt },
       { host_id: "web-2", heartbeat_at: "-infinity" },
     ];
     const { selectMock } = stubCensusQuery({ data: rows, error: null, count: rows.length });
@@ -209,9 +209,8 @@ describe("readWorktreeLeaseCensus & formatWorktreeLeaseCensusLine (Vehicle #3, R
     expect(census).toEqual({
       status: "ok",
       counts: {
-        web1: 2,
-        web2: 1,
-        otherRoster: 1,
+        rosterHosts: { "web-2": 1, "web-3": 2, "web-4": 1 },
+        rosterTotal: 4,
         fallbackHetzner: 1,
         fallbackMachine: 1,
         unrecognized: 1,
@@ -221,7 +220,7 @@ describe("readWorktreeLeaseCensus & formatWorktreeLeaseCensusLine (Vehicle #3, R
 
     const line = formatWorktreeLeaseCensusLine(census, BOOT_REPORT);
     expect(line).toBe(
-      "worktree_lease_census status=ok web1=2 web2=1 other_roster=1 fallback_hetzner=1 fallback_machine=1 unrecognized=1 live_total=7 host_source=web-host-key boot_id=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee server_id=123931471",
+      "worktree_lease_census status=ok roster_hosts=web-2:1,web-3:2,web-4:1 roster_total=4 fallback_hetzner=1 fallback_machine=1 unrecognized=1 live_total=7 host_source=web-host-key boot_id=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee server_id=123931471",
     );
     expect(line).not.toContain("raw-unrecognized-host-secret");
   });
@@ -229,7 +228,7 @@ describe("readWorktreeLeaseCensus & formatWorktreeLeaseCensusLine (Vehicle #3, R
   test("PostgREST truncation (exact count > returned rows) fails CLOSED to status=unknown reason=truncated", async () => {
     const liveAt = new Date().toISOString();
     stubCensusQuery({
-      data: [{ host_id: "web-1", heartbeat_at: liveAt }],
+      data: [{ host_id: "web-3", heartbeat_at: liveAt }],
       error: null,
       count: 1005,
     });
@@ -248,7 +247,7 @@ describe("readWorktreeLeaseCensus & formatWorktreeLeaseCensusLine (Vehicle #3, R
     const censusErr = await readWorktreeLeaseCensus({ env: ROSTER_ENV });
     expect(censusErr).toEqual({ status: "unknown", reason: "db-error" });
     expect(formatWorktreeLeaseCensusLine(censusErr, BOOT_REPORT)).toBe(
-      "worktree_lease_census status=unknown reason=db-error web1=unknown web2=unknown other_roster=unknown fallback_hetzner=unknown fallback_machine=unknown unrecognized=unknown live_total=unknown host_source=web-host-key boot_id=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee server_id=123931471",
+      "worktree_lease_census status=unknown reason=db-error roster_hosts=unknown roster_total=unknown fallback_hetzner=unknown fallback_machine=unknown unrecognized=unknown live_total=unknown host_source=web-host-key boot_id=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee server_id=123931471",
     );
 
     stubCensusQuery({ data: null, error: null });
@@ -269,10 +268,10 @@ describe("readWorktreeLeaseCensus & formatWorktreeLeaseCensusLine (Vehicle #3, R
   });
 
   test.each([
-    ["malformed heartbeat_at", [{ host_id: "web-1", heartbeat_at: "not-a-timestamp" }]],
-    ["positive infinity heartbeat_at", [{ host_id: "web-1", heartbeat_at: "infinity" }]],
-    ["non-ISO heartbeat_at", [{ host_id: "web-1", heartbeat_at: "1" }]],
-    ["whitespace host_id", [{ host_id: " web-1 ", heartbeat_at: new Date().toISOString() }]],
+    ["malformed heartbeat_at", [{ host_id: "web-3", heartbeat_at: "not-a-timestamp" }]],
+    ["positive infinity heartbeat_at", [{ host_id: "web-3", heartbeat_at: "infinity" }]],
+    ["non-ISO heartbeat_at", [{ host_id: "web-3", heartbeat_at: "1" }]],
+    ["whitespace host_id", [{ host_id: " web-3 ", heartbeat_at: new Date().toISOString() }]],
     ["empty host_id", [{ host_id: "", heartbeat_at: new Date().toISOString() }]],
   ])("malformed row (%s) in census fails CLOSED to status=unknown reason=malformed-row", async (_label, rows) => {
     stubCensusQuery({ data: rows, error: null, count: rows.length });
@@ -315,9 +314,8 @@ describe("readWorktreeLeaseCensus & formatWorktreeLeaseCensusLine (Vehicle #3, R
       {
         status: "ok",
         counts: {
-          web1: 0,
-          web2: 0,
-          otherRoster: 0,
+          rosterHosts: {},
+          rosterTotal: 0,
           fallbackHetzner: 0,
           fallbackMachine: 0,
           unrecognized: 0,

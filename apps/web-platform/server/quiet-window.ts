@@ -337,9 +337,14 @@ function defaultFormatLeaseCensusLine(
   switch (census.status) {
     case "ok": {
       const c = census.counts;
+      const rosterEntries = Object.keys(c.rosterHosts)
+        .filter((k) => /^[a-z0-9][a-z0-9-]{0,31}$/.test(k))
+        .sort()
+        .map((k) => `${k}:${c.rosterHosts[k]}`);
+      const rosterSummary = rosterEntries.length > 0 ? rosterEntries.join(",") : "none";
       return (
         `worktree_lease_census status=ok ` +
-        `web1=${c.web1} web2=${c.web2} other_roster=${c.otherRoster} ` +
+        `roster_hosts=${rosterSummary} roster_total=${c.rosterTotal} ` +
         `fallback_hetzner=${c.fallbackHetzner} fallback_machine=${c.fallbackMachine} ` +
         `unrecognized=${c.unrecognized} live_total=${c.liveTotal} ${bootSuffix}`
       );
@@ -347,7 +352,7 @@ function defaultFormatLeaseCensusLine(
     case "unknown":
       return (
         `worktree_lease_census status=unknown reason=${census.reason} ` +
-        `web1=unknown web2=unknown other_roster=unknown ` +
+        `roster_hosts=unknown roster_total=unknown ` +
         `fallback_hetzner=unknown fallback_machine=unknown ` +
         `unrecognized=unknown live_total=unknown ${bootSuffix}`
       );

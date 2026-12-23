@@ -205,7 +205,7 @@ describe("ws-handler applyInboundSessionRoute — fail-closed routing (Ref #1408
       ws,
       userId: "user-1",
       workspaceId: "ws-1",
-      myHostId: "web-1",
+      myHostId: "web-3",
       onTeardown,
     });
 
@@ -235,7 +235,7 @@ describe("ws-handler applyInboundSessionRoute — fail-closed routing (Ref #1408
       ws,
       userId: "user-1",
       workspaceId: "ws-1",
-      myHostId: "web-1",
+      myHostId: "web-3",
       onTeardown,
     });
 
@@ -273,7 +273,7 @@ describe("ws-handler applyInboundSessionRoute — fail-closed routing (Ref #1408
         ws,
         userId: "user-1",
         workspaceId: "ws-1",
-        myHostId: "web-1",
+        myHostId: "web-3",
         onTeardown,
       });
 
@@ -306,7 +306,7 @@ describe("ws-handler applyInboundSessionRoute — fail-closed routing (Ref #1408
       ws,
       userId: "user-1",
       workspaceId: "ws-1",
-      myHostId: "web-1",
+      myHostId: "web-3",
       onTeardown,
     });
 
@@ -341,7 +341,7 @@ describe("ws-handler applyInboundSessionRoute — fail-closed routing (Ref #1408
       ws,
       userId: "user-1",
       workspaceId: "ws-1",
-      myHostId: "web-1",
+      myHostId: "web-3",
       onTeardown,
     });
     await Promise.resolve();
@@ -403,7 +403,7 @@ describe("ws-handler applyInboundSessionRoute — fail-closed routing (Ref #1408
       ws,
       userId: "user-1",
       workspaceId: "ws-1",
-      myHostId: "web-1",
+      myHostId: "web-3",
       onTeardown: vi.fn(),
     });
 

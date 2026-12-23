@@ -301,7 +301,7 @@ describe("readKernelBootId & parseNumericServerId (Vehicle #3, Ref #14081)", () 
     expect(parseNumericServerId("  hetzner-181190882  ")).toBe("181190882");
     expect(parseNumericServerId("123931471")).toBe("123931471");
     expect(parseNumericServerId("machine-0123456789ab")).toBeNull();
-    expect(parseNumericServerId("web-1")).toBeNull();
+    expect(parseNumericServerId("web-3")).toBeNull();
     expect(parseNumericServerId("")).toBeNull();
     expect(parseNumericServerId(undefined)).toBeNull();
   });

@@ -514,9 +514,8 @@ describe("startQuietWindowReporter — optional worktree_lease_census tick (Vehi
     const readLeaseCensus = vi.fn().mockResolvedValue({
       status: "ok",
       counts: {
-        web1: 1,
-        web2: 0,
-        otherRoster: 0,
+        rosterHosts: { "web-3": 1, "web-2": 0 },
+        rosterTotal: 1,
         fallbackHetzner: 0,
         fallbackMachine: 0,
         unrecognized: 0,
@@ -536,9 +535,8 @@ describe("startQuietWindowReporter — optional worktree_lease_census tick (Vehi
       feature: "quiet-window",
       op: "lease-census",
       status: "ok",
-      web1: 1,
-      web2: 0,
-      otherRoster: 0,
+      rosterHosts: { "web-3": 1, "web-2": 0 },
+      rosterTotal: 1,
       fallbackHetzner: 0,
       fallbackMachine: 0,
       unrecognized: 0,
@@ -548,7 +546,7 @@ describe("startQuietWindowReporter — optional worktree_lease_census tick (Vehi
       serverId: "123931471",
     });
     expect(String(mockLogWarn.mock.calls[1][1])).toBe(
-      "worktree_lease_census status=ok web1=1 web2=0 other_roster=0 fallback_hetzner=0 fallback_machine=0 unrecognized=0 live_total=1 host_source=web-host-key boot_id=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee server_id=123931471",
+      "worktree_lease_census status=ok roster_hosts=web-2:0,web-3:1 roster_total=1 fallback_hetzner=0 fallback_machine=0 unrecognized=0 live_total=1 host_source=web-host-key boot_id=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee server_id=123931471",
     );
     clearInterval(timer);
   });

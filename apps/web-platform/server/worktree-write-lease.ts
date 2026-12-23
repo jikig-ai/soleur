@@ -680,11 +680,11 @@ export async function acquireAndHoldWorktreeLease(
   };
 }
 
-/** Counts-only, PII-free lease census across verified web-host keys and fallback host IDs. */
+/** Counts-only, PII-free lease census across verified web-host roster keys and fallback host IDs. */
 export interface WorktreeLeaseCensusCounts {
-  readonly web1: number;
-  readonly web2: number;
-  readonly otherRoster: number;
+  /** Per-roster-key live lease counts keyed by verified `SOLEUR_HOST_ROSTER` keys (generic per #9421). */
+  readonly rosterHosts: Readonly<Record<string, number>>;
+  readonly rosterTotal: number;
   readonly fallbackHetzner: number;
   readonly fallbackMachine: number;
   readonly unrecognized: number;
@@ -697,10 +697,9 @@ export type WorktreeLeaseCensusResult =
   | { readonly status: "unknown"; readonly reason: "db-error" | "malformed-row" | "truncated" };
 
 /**
- * Census live `worktree_write_lease` rows across verified `SOLEUR_HOST_ROSTER`
- * web-host keys (`"web-1"`, `"web-2"`, other roster keys) and fallback
- * `SOLEUR_HOST_ID` values (`"hetzner-<id>"`, `"machine-<hex>"`), plus any
- * `unrecognized` host IDs.
+ * Census live `worktree_write_lease` rows across all verified `SOLEUR_HOST_ROSTER`
+ * web-host keys (`var.web_hosts`) and fallback `SOLEUR_HOST_ID` values
+ * (`"hetzner-<id>"`, `"machine-<hex>"`), plus any `unrecognized` host IDs.
  *
  * PII-free by construction: selects ONLY `host_id, heartbeat_at` (with
  * `{ count: "exact" }` so PostgREST `max_rows` truncation fails closed) and
@@ -759,11 +758,17 @@ export async function readWorktreeLeaseCensus(opts?: {
     return { status: "unknown", reason: "truncated" };
   }
 
-  const rosterKeys = new Set(Object.keys(loadHostRoster(opts?.env ?? process.env)));
+  const sortedRosterKeys = Object.keys(loadHostRoster(opts?.env ?? process.env))
+    .filter((k) => HOST_KEY_RE.test(k))
+    .sort();
+  const rosterKeys = new Set(sortedRosterKeys);
+  const rosterHosts: Record<string, number> = Object.create(null);
+  for (const key of sortedRosterKeys) {
+    rosterHosts[key] = 0;
+  }
   const counts = {
-    web1: 0,
-    web2: 0,
-    otherRoster: 0,
+    rosterHosts,
+    rosterTotal: 0,
     fallbackHetzner: 0,
     fallbackMachine: 0,
     unrecognized: 0,
@@ -817,9 +822,8 @@ export async function readWorktreeLeaseCensus(opts?: {
     if (nowMs - heartbeatMs > LEASE_LIVENESS_WINDOW_MS) continue;
     counts.liveTotal += 1;
     if (rosterKeys.has(hostId)) {
-      if (hostId === "web-1") counts.web1 += 1;
-      else if (hostId === "web-2") counts.web2 += 1;
-      else counts.otherRoster += 1;
+      counts.rosterHosts[hostId] = (counts.rosterHosts[hostId] ?? 0) + 1;
+      counts.rosterTotal += 1;
     } else if (FALLBACK_HETZNER_HOST_RE.test(hostId)) {
       counts.fallbackHetzner += 1;
     } else if (FALLBACK_MACHINE_HOST_RE.test(hostId)) {
@@ -848,9 +852,14 @@ export function formatWorktreeLeaseCensusLine(
   switch (census.status) {
     case "ok": {
       const c = census.counts;
+      const rosterEntries = Object.keys(c.rosterHosts)
+        .filter((k) => HOST_KEY_RE.test(k))
+        .sort()
+        .map((k) => `${k}:${c.rosterHosts[k]}`);
+      const rosterSummary = rosterEntries.length > 0 ? rosterEntries.join(",") : "none";
       return (
         `worktree_lease_census status=ok ` +
-        `web1=${c.web1} web2=${c.web2} other_roster=${c.otherRoster} ` +
+        `roster_hosts=${rosterSummary} roster_total=${c.rosterTotal} ` +
         `fallback_hetzner=${c.fallbackHetzner} fallback_machine=${c.fallbackMachine} ` +
         `unrecognized=${c.unrecognized} live_total=${c.liveTotal} ${bootSuffix}`
       );
@@ -858,7 +867,7 @@ export function formatWorktreeLeaseCensusLine(
     case "unknown":
       return (
         `worktree_lease_census status=unknown reason=${census.reason} ` +
-        `web1=unknown web2=unknown other_roster=unknown ` +
+        `roster_hosts=unknown roster_total=unknown ` +
         `fallback_hetzner=unknown fallback_machine=unknown ` +
         `unrecognized=unknown live_total=unknown ${bootSuffix}`
       );

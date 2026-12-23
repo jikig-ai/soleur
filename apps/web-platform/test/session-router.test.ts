@@ -87,14 +87,14 @@ describe("resolveSessionRoute — fail-closed user-sticky placement", () => {
 
   test("holder is a PEER in the roster with distinct local private IP -> PROXY to peer IP", async () => {
     vi.stubEnv("SOLEUR_HOST_ROSTER", JSON.stringify({ [HOST_2]: "10.0.1.12" }));
-    vi.stubEnv("SOLEUR_HOST_PRIVATE_IP", "10.0.1.10");
+    vi.stubEnv("SOLEUR_HOST_PRIVATE_IP", "10.0.1.13");
     readHolderMock.mockResolvedValue(liveHolder(HOST_2));
     const r = await resolveSessionRoute({ workspaceId: WS, userId: USER_A, myHostId: HOST_1 });
     expect(r).toEqual({ decision: "proxy", ownerHostId: HOST_2, ownerAddress: "10.0.1.12" });
   });
 
   test("holder is a PEER NOT in the roster -> owner-unresolved (fail-loud to Sentry)", async () => {
-    vi.stubEnv("SOLEUR_HOST_PRIVATE_IP", "10.0.1.10");
+    vi.stubEnv("SOLEUR_HOST_PRIVATE_IP", "10.0.1.13");
     readHolderMock.mockResolvedValue(liveHolder(HOST_2));
     const r = await resolveSessionRoute({ workspaceId: WS, userId: USER_A, myHostId: HOST_1 });
     expect(r).toEqual({ decision: "owner-unresolved", ownerHostId: HOST_2 });
@@ -174,7 +174,7 @@ describe("resolveSessionRoute — fail-closed user-sticky placement", () => {
 
   test("sticky + deterministic: the same (workspace,user) always resolves to the same owner", async () => {
     vi.stubEnv("SOLEUR_HOST_ROSTER", JSON.stringify({ [HOST_2]: "10.0.1.12" }));
-    vi.stubEnv("SOLEUR_HOST_PRIVATE_IP", "10.0.1.10");
+    vi.stubEnv("SOLEUR_HOST_PRIVATE_IP", "10.0.1.13");
     readHolderMock.mockResolvedValue(liveHolder(HOST_2));
     const a = await resolveSessionRoute({ workspaceId: WS, userId: USER_A, myHostId: HOST_1 });
     const b = await resolveSessionRoute({ workspaceId: WS, userId: USER_A, myHostId: HOST_1 });
@@ -210,7 +210,7 @@ describe("production roster shape (#12910: keyed by var.web_hosts key)", () => {
 
   test("a web-2 holder seen from web-1 proxies to web-2's private IP", async () => {
     vi.stubEnv("SOLEUR_HOST_ROSTER", PROD_ROSTER);
-    vi.stubEnv("SOLEUR_HOST_PRIVATE_IP", "10.0.1.10");
+    vi.stubEnv("SOLEUR_HOST_PRIVATE_IP", "10.0.1.13");
     readHolderMock.mockResolvedValue(liveHolder("web-2"));
     const r = await resolveSessionRoute({ workspaceId: WS, userId: USER_A, myHostId: WEB_1 });
     expect(r).toEqual({ decision: "proxy", ownerHostId: "web-2", ownerAddress: "10.0.1.11" });
@@ -218,7 +218,7 @@ describe("production roster shape (#12910: keyed by var.web_hosts key)", () => {
 
   test("an instance-id holder is not in a key-shaped roster (owner-unresolved)", async () => {
     vi.stubEnv("SOLEUR_HOST_ROSTER", PROD_ROSTER);
-    vi.stubEnv("SOLEUR_HOST_PRIVATE_IP", "10.0.1.10");
+    vi.stubEnv("SOLEUR_HOST_PRIVATE_IP", "10.0.1.13");
     readHolderMock.mockResolvedValue(liveHolder("hetzner-176328334"));
     const r = await resolveSessionRoute({ workspaceId: WS, userId: USER_A, myHostId: WEB_1 });
     expect(r).toEqual({ decision: "owner-unresolved", ownerHostId: "hetzner-176328334" });
