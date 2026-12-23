@@ -558,6 +558,7 @@
 1	scripts/followthroughs/t5-skip-persistence-bound-7510.test.sh
 1	scripts/followthroughs/web2-luks-live-6931.test.sh
 2	scripts/followthroughs/zot-soak-6122.test.sh
+5	scripts/fr-s2-probe.sh
 1	scripts/generate-article-30-register.sh
 6	scripts/generate-kb-index.sh
 1	scripts/grok-fidelity-bootstrap.sh
