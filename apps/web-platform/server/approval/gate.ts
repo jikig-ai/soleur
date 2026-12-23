@@ -42,6 +42,9 @@ async function gitHeadSha(workspacePath: string): Promise<string> {
   return sha;
 }
 
+/** A failed reply-target read. It carries the database's error code (or a static one) for the report, never its message. */
+const replyReadFailed = (code: unknown): Error => Object.assign(new Error("reply target read failed"), { code });
+
 /** The slice of a tenant client the gate reads through (owner-scoped by RLS / the RPC's own check). */
 interface TenantLike {
   rpc(fn: string, args?: Record<string, unknown>): PromiseLike<{ data: unknown; error: unknown }>;
@@ -64,7 +67,7 @@ export interface CreateApprovalGateDepsArgs {
   /** Test seams. */
   isEnabled?: () => Promise<boolean>;
   serviceClient?: () => ApprovalRpcClient;
-  tenantClient?: () => Promise<TenantLike>;
+  tenantClient?: () => Promise<TenantLike | null>;
   headSha?: (workspacePath: string) => Promise<string>;
   /** Push/email dispatch for a newly created request; false = nothing reached the Owner. */
   notifyRequested?: (approvalId: string, workspaceId: string, expiresAt: string | null) => Promise<boolean>;
@@ -73,8 +76,8 @@ export interface CreateApprovalGateDepsArgs {
 export function createApprovalGateDeps(args: CreateApprovalGateDepsArgs): ApprovalGateDeps {
   let service: ApprovalRpcClient | null = null;
   const svc = (): ApprovalRpcClient => (service ??= (args.serviceClient ?? (() => toApprovalRpcClient(createServiceClient())))());
-  const tenant = (): Promise<TenantLike> =>
-    args.tenantClient ? args.tenantClient() : (getFreshTenantClient(args.userId) as unknown as Promise<TenantLike>);
+  const tenant = (): Promise<TenantLike | null> =>
+    args.tenantClient ? args.tenantClient() : (getFreshTenantClient(args.userId) as unknown as Promise<TenantLike | null>);
   const headSha = args.headSha ?? gitHeadSha;
   const requireRepo = (): string => {
     if (!args.repoSlug) throw new Error("no connected repository to bind");
@@ -96,10 +99,10 @@ export function createApprovalGateDeps(args: CreateApprovalGateDepsArgs): Approv
           const messageId = snapshot.messageId;
           if (!isUuid(messageId)) throw new ApprovalCanonicalError("invalid_input");
           const t = await tenant();
-          if (!t) throw new Error("reply target read failed");
+          if (!t) throw replyReadFailed("no_tenant");
           const { data, error } = await t.from("email_triage_items").select("id, sender").eq("id", messageId).maybeSingle();
           const sender = (data as { sender?: string | null } | null)?.sender;
-          if (error) throw new Error("reply target read failed");
+          if (error) throw replyReadFailed((error as { code?: unknown }).code);
           if (typeof sender !== "string" || sender.length === 0) throw new ApprovalCanonicalError("invalid_input");
           return { recipient: sender };
         }

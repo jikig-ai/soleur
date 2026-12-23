@@ -456,7 +456,7 @@ M("G1-CAP3-service-cap-code-not-mapped", SVC, E('if (code === "AP429" || code ==
 M("G1-CAP4-gate-cap-reached-allows", GF, E('a.logDecision(a.toolName, "deny", "too many pending approval requests");\n        return deny(APPROVAL_TOO_MANY_PENDING_DENY);', 'a.logDecision(a.toolName, "deny", "too many pending approval requests");\n        return a.allow(snapshot);'), T_GF, ["pending caps AP429 -> static too-many-pending deny", "pending caps AP430 -> static too-many-pending deny", "pending caps AP432 -> static too-many-pending deny"])
 # #12657 (#11534 Guard 1): the session slot is reserved before `submit` and given back exactly once (PC3-PC6 are the callback half).
 M("G1-CAP5-full-session-slot-ignored", GF, E("if (!a.reserveSlot()) {", "if (!a.reserveSlot() && false) {"), T_SLOT, ["resumed in one tick: one submits and the other is refused before submit"])
-M("G1-CAP6-role-read-unbounded", GF, E("        const read = await boundedByAbort(\n          async () => {\n            readRole = await a.approval.viewerRole();\n          },\n          signal,\n          a.approval.viewerRoleDeadlineMs ?? GATE_READ_DEADLINE_MS,\n        );\n", "        readRole = await a.approval.viewerRole();\n        const read = \"ok\" as \"ok\" | \"timeout\";\n"), T_SLOT, ["a role read that never settles: the card goes out read-only and the timeout is reported", "an abort during the role read denies, reports no role failure and frees the slot", "the default deadline is 5 s, and an owner answer that arrives later is ignored"])
+M("G1-CAP6-role-read-unbounded", GF, E("const read = await boundedByAbort(() => a.approval.viewerRole(), signal, a.approval.readDeadlineMs ?? GATE_READ_DEADLINE_MS);", "const read = { kind: \"ok\", value: await a.approval.viewerRole() } as Bounded<\"owner\" | \"member\">;"), T_SLOT, ["a role read that never settles: the card goes out read-only and the timeout is reported", "an abort during the role read denies, reports no role failure and frees the slot", "the role read before the card is bounded the default deadline is 5 s"])
 M("G1-CAP7-first-cap-check-ignores-reservations", PC, E("        if (openGates() >= MAX_PENDING_GATES) {\n          log.warn(", "        if (pendingGates >= MAX_PENDING_GATES) {\n          log.warn("), T_SLOT, ["four held and one parked in submit: a gated call outside the approval flow is refused with no card"])
 
 # ---- 2. Canonical object and keyed hash (the hashed bytes are the executed bytes) ----------------------------------------
@@ -556,7 +556,7 @@ M("G1-R5-allow-on-rejected-reproposal-consume", GF, E('a.logDecision(a.toolName,
 M("G1-R6-allow-on-not-waitable", GF, E('a.logDecision(a.toolName, "deny", "approval request not waitable");\n        return deny(APPROVAL_UNAVAILABLE_DENY);', 'a.logDecision(a.toolName, "deny", "approval request not waitable");\n        return a.allow(snapshot);'), T_GF, ["a request that is neither pending nor approved is not waitable: deny"])
 M("G1-R7-allow-when-request-not-created", GF, E('a.logDecision(a.toolName, "deny", "approval request not created");\n      return deny(APPROVAL_UNAVAILABLE_DENY);', 'a.logDecision(a.toolName, "deny", "approval request not created");\n      return a.allow(snapshot);'), T_GF, ["the request cannot be created: deny, approval-create-failed, no card, no hold, static text only"])
 M("G1-R8-allow-when-bind-fails", GF, E('a.logDecision(a.toolName, "deny", "approval bind failed");\n      return deny(APPROVAL_UNAVAILABLE_DENY);\n    }\n\n    // 2.', 'a.logDecision(a.toolName, "deny", "approval bind failed");\n      return a.allow(snapshot);\n    }\n\n    // 2.'), T_GF, ["server-derived fields that cannot be resolved: deny, approval-bind-failed, nothing requested"])
-M("G1-R9-card-viewer-falls-back-to-owner", GF, E('viewerRole = "member"; // read-only card is the safe default', 'viewerRole = "owner"; // read-only card is the safe default'), T_GF, ["a viewer-role read failure is reported once and the card falls back to the read-only member view"])
+M("G1-R9-card-viewer-falls-back-to-owner", GF, E('"owner" | "member" = "member"; // read-only card is the safe default', '"owner" | "member" = "owner"; // read-only card is the safe default'), T_GF, ["a viewer-role read failure is reported once and the card falls back to the read-only member view"])
 # Principal re-check text mapping (CTO ruling 3)
 M("G1-PR1-decider-not-owner-has-no-own-text", GF, E('    case "decider_not_owner":\n    case "requester_not_member":\n      return APPROVAL_PRINCIPAL_CHANGED_DENY;\n', '    case "requester_not_member":\n      return APPROVAL_PRINCIPAL_CHANGED_DENY;\n'), T_GF, ["consume reasons map to their own static text decider_not_owner", "a live consume rejected because the decider is no longer an Owner denies with the principal-changed text"])
 M("G1-PR2-requester-not-member-has-no-own-text", GF, E('    case "decider_not_owner":\n    case "requester_not_member":\n      return APPROVAL_PRINCIPAL_CHANGED_DENY;\n', '    case "decider_not_owner":\n      return APPROVAL_PRINCIPAL_CHANGED_DENY;\n'), T_GF, ["consume reasons map to their own static text requester_not_member"])
@@ -595,7 +595,7 @@ M("G1-PC2-gate-verdict-discarded", PC, E("if (approvalVerdict !== null) return a
 # PC3-PC6 (#12657, #11534 Guard 1): one call's reserved slot, from `reserveSlot` to the held card or the `finally`.
 M("G1-PC3-slot-not-reserved", PC, E("                reservedGates += 1;\n                reserved = true;\n                return true;", "                return true;"), T_SLOT, ["resumed in one tick: one submits and the other is refused before submit"])
 M("G1-PC4-slot-leaked-on-early-exit", PC, E("          } finally {\n            releaseSlot();\n          }\n          if (approvalVerdict", "          } finally {\n          }\n          if (approvalVerdict"), T_SLOT, ["every early exit gives its slot back exactly once and allows nothing it should not"])
-M("G1-PC5-hold-keeps-the-reservation", PC, E("                releaseSlot();\n                return holdForUser(", "                return holdForUser("), T_SLOT, ["five cards opened one after another are all held, a sixth is refused, and the status is written once each way"], blast=0.9)  # 16/19 expected (15/18 measured before the three-call case): every case that holds three or more cards; = that fraction + 0.05 margin, rounded up
+M("G1-PC5-hold-keeps-the-reservation", PC, E("                releaseSlot();\n                return holdForUser(", "                return holdForUser("), T_SLOT, ["five cards opened one after another are all held, a sixth is refused, and the status is written once each way"], blast=0.9)  # 19/25 measured: every case that holds three or more cards; = that fraction + 0.05 margin, rounded up
 M("G1-PC6-slot-released-twice", PC, E("            reserved = false;\n            reservedGates -= 1;", "            reservedGates -= 1;"), T_SLOT, ["after one of five is answered a sixth is held and a seventh is refused"])
 
 # ---- 5b. The legacy runner's Owner check (#12597) -------------------------------------------------------------------------------
@@ -635,7 +635,7 @@ M("G1-W1-transient-read-error-decides-approved", WAIT, E("          readErrors +
 M("G1-W2-abort-not-checked-first", WAIT, E('      if (deps.signal.aborted) return { kind: "aborted", readErrors, lastReadError };\n\n      if (reads < MAX_POLL_READS)', "      if (reads < MAX_POLL_READS)"), T_WAIT, ["waitForDecision checks the signal first: an already aborted signal does not read at all"])
 M("G1-W3-timeout-reads-as-approved", WAIT, E('if (remaining <= 0 || reads >= MAX_POLL_READS) return { kind: "timeout", readErrors, lastReadError };', 'if (remaining <= 0 || reads >= MAX_POLL_READS) return { kind: "decided", status: "approved" };'), T_WAIT, ["waitForDecision times out undecided after the deadline and leaves the verdict to the caller (row stays pending)"])
 M("G1-W4-wake-is-a-verdict", WAIT, E('if (r === "woken") wake = undefined;', 'if (r === "woken") return { kind: "decided", status: "approved" };'), T_WAIT, ["waitForDecision an in-memory wake on this host short-circuits the sleep and is confirmed by one database read"])
-M("G1-W5-pending-read-counts-as-decided", WAIT, E('if (s && s !== "pending") return { kind: "decided", status: s };', 'if (s) return { kind: "decided", status: s as never };'), T_WAIT, ["waitForDecision times out undecided after the deadline and leaves the verdict to the caller (row stays pending)", "waitForDecision the wake is a hint only: a woken 'approved' with a database row still pending is not an allow"])
+M("G1-W5-pending-read-counts-as-decided", WAIT, E('if (s && s !== "pending") return { kind: "decided", status: s, readErrors, lastReadError };', 'if (s) return { kind: "decided", status: s as never, readErrors, lastReadError };'), T_WAIT, ["waitForDecision times out undecided after the deadline and leaves the verdict to the caller (row stays pending)", "waitForDecision the wake is a hint only: a woken 'approved' with a database row still pending is not an allow"])
 M("G1-W6-abort-during-sleep-not-honoured", WAIT, E('if (r === "aborted" || deps.signal.aborted) return { kind: "aborted", readErrors, lastReadError };', 'if (false) return { kind: "aborted", readErrors, lastReadError };'), T_WAIT, equivalent="the next loop iteration begins with the signal check before any read, so dropping the post-race abort check only adds one no-op iteration; surveyed abort points: before the loop, during a read, during the sleep, after the wake; each ends in the same aborted result with no extra read")
 
 # ---- 8. Tool set and census (matrix row 7; Guard 2 rows) --------------------------------------------------------------------------
@@ -707,7 +707,7 @@ M("G1-GD14-factory-push-repo-is-a-constant", GD, E("return { repo: requireRepo()
 M("G1-GD15-factory-reply-recipient-is-a-constant", GD, E("return { recipient: sender };", 'return { recipient: "constant@example.test" };'), T_GD, ["email_reply: the STORED sender of the owner-scoped inbound item"])
 M("G1-GD16-factory-reply-reads-another-row", GD, E('.select("id, sender").eq("id", messageId)', '.select("id, sender").eq("id", args.userId)'), T_GD, ["email_reply: the STORED sender of the owner-scoped inbound item"])
 M("G1-GD17-factory-reply-empty-sender-accepted", GD, E('typeof sender !== "string" || sender.length === 0', 'typeof sender !== "string"'), T_GD, ["email_reply: no message id, a read error, or an empty / non-string sender throws"])
-M("G1-GD18-factory-reply-read-error-ignored", GD, E("          if (error) throw new Error(\"reply target read failed\");\n", ""), T_GD, ["email_reply: no message id, a read error, or an empty / non-string sender throws", "email_reply: a read error (with or without a row) and a failed tenant client are server faults, never invalid input"])
+M("G1-GD18-factory-reply-read-error-ignored", GD, E("          if (error) throw replyReadFailed((error as { code?: unknown }).code);\n", ""), T_GD, ["email_reply: no message id, a read error, or an empty / non-string sender throws", "email_reply: a read error (with or without a row) and a failed tenant client are server faults, never invalid input"])
 M("G1-GD19-factory-pushes-again-on-a-re-ask", GD, E("if (!created || !notify) return;", "if (!notify) return;"), T_GD, ["pushes only for a NEW request the database said to notify about"])
 M("G1-GD20-factory-undelivered-push-is-silent", GD, E('if (!delivered) throw new Error("approval notification not delivered");', ""), T_GD, ["a dispatch that reaches nobody throws, so the gate reports approval-notify-failed"])
 M("G1-GD21-factory-service-client-not-memoised", GD, E("(service ??= (args.serviceClient", "(service = (args.serviceClient"), T_GD, ["the service client is created once and reused across calls"])
@@ -894,8 +894,8 @@ M("G1-CF2-live-consume-reject-says-the-agent-still-waits", GF, E("emitStatus(app
 M("G1-CF3-reproposal-consume-reject-sends-no-settle-frame", GF, E("        emitStatus(submitted.approvalId, consumeRejectedCardStatus(shown), false, consumeRejectedIsUnusable(shown));\n", ""), T_GF, ["re-proposal path (consume rejected inside submit) emits the same settle frame"])
 M("G1-CF4-expired-reject-card-keeps-claiming-approved", GF, E('    case "expired":\n      return "expired";\n    case "not_approved":', '    case "not_approved":'), T_GF, ["live path, reason expired -> approval_status expired with agentWaiting=false"])
 # Round 3: not_approved is told apart from expired by ONE best-effort read; an unusable approval is flagged on the status frame.
-M("G1-NA3-not-approved-expired-row-reported-as-denied", GF, E('return read === "ok" && (status as WaitStatus | null) === "expired" ? "expired" : reason;', "return reason;"), T_GF, ["a row that expired meanwhile maps to the expired deny text and the expired card status, not 'Owner denied'"])
-M("G1-NA4-not-approved-read-failure-changes-the-deny", GF, E('    } catch {\n      return reason;\n    }\n  };', '    } catch {\n      return "rpc_error";\n    }\n  };'), T_GF, ["a failed or empty read keeps the safe default (the denial), and the deny stays static"])
+M("G1-NA3-not-approved-expired-row-reported-as-denied", GF, E('return read.kind === "ok" && read.value === "expired" ? "expired" : reason;', "return reason;"), T_GF, ["a row that expired meanwhile maps to the expired deny text and the expired card status, not 'Owner denied'"])
+M("G1-NA4-not-approved-read-failure-changes-the-deny", GF, E('      failed(err);\n      return reason;\n    }\n  };', '      failed(err);\n      return "rpc_error";\n    }\n  };'), T_GF, ["a failed or empty read keeps the safe default (the denial), and the deny stays static"])
 M("G1-UN1-unusable-flag-never-sent", GF, E("        ...(unusable ? { unusable: true } : {}),\n", ""), T_GF, ["leaves the row approved but flags the status frame unusable", "the re-proposal path flags an unusable approval the same way"])
 M("G1-UN2-requester-not-member-not-flagged-unusable", GF, E('return reason === "decider_not_owner" || reason === "requester_not_member";', 'return reason === "decider_not_owner";'), T_GF, ["reason requester_not_member leaves the row approved but flags the status frame unusable"])
 
@@ -1285,9 +1285,9 @@ check "harness row (a-anchor): a mutant whose anchor is missing fails the apply 
 # --- Control: the unedited copy, on every distinct test file, must be GREEN with a literal floor of tests, and every test
 # name a row relies on must be among the PASSED tests (so a typo or a renamed test is a harness failure, not a silent no-op).
 declare -A FLOOR=(
-  ["test/approval/gate-flow.test.ts"]=133  # was 129; #12597 runs "a disabled and a throwing flag read behave identically" over all eight tools again (absent is now the unavailable deny)
+  ["test/approval/gate-flow.test.ts"]=134  # 129 until #12597 (a disabled and a throwing flag read over all eight tools), 133 at #11534 PR 1, +1 from its review (read errors before a decision)
   ["test/approval/legacy-push-owner-fallback.test.ts"]=138  # #12597: 1 precondition + 15 per-tool cases x 8 tools + 16 exempt-tool cases + 1 cap race (review added the 3 answer-time cases, then the hung-read abort and the answer-time session end)
-  ["test/approval/session-slot-reservation.test.ts"]=19  # #12657 (#11534 Guard 1): rows G1-CAP5..CAP7, G1-PC3..PC6
+  ["test/approval/session-slot-reservation.test.ts"]=25  # #12657 (#11534 Guard 1): rows G1-CAP5..CAP7, G1-PC3..PC6
   ["test/approval/gate-flow-resolver-snapshot.test.ts"]=3
   ["test/approval/canonical.test.ts"]=82
   ["test/approval/hash-key.test.ts"]=34  # #11637 PR-3b1: rows G1-K9 (the injected key's 32-byte check) and G1-K10 (the all-zero key)
@@ -1308,7 +1308,7 @@ declare -A FLOOR=(
   ["test/build-allowed-tools-census.test.ts"]=47
   ["test/github-tools-push-grant.test.ts"]=19
   ["test/push-branch-pinned.test.ts"]=4
-  ["test/approval/gate-deps.test.ts"]=41
+  ["test/approval/gate-deps.test.ts"]=42
   ["test/approval/approval-ops-real-sink.test.ts"]=13
   ["test/approval/ops-sink.test.ts"]=39
   ["test/approval/gate-flow-payload.test.ts"]=4
@@ -1398,7 +1398,7 @@ RANGE_MUST_KILL_EXPECT=$((RANGE_SELECTED_EXPECT - RANGE_EQUIV_EXPECT - RANGE_RES
 if [ "$ROWS_HI" = 0 ]; then EXPECTED_ROWS=$DECLARED_TOTAL; else EXPECTED_ROWS=$((ROWS_HI - ROWS_LO + 1)); fi
 if [ "$RANGE_SELECTED_EXPECT" != "$EXPECTED_ROWS" ]; then printf 'HALT: parsed rows bounds expect %s rows but ordinal intersection found %s\n' "$EXPECTED_ROWS" "$RANGE_SELECTED_EXPECT" >&2; exit 2; fi
 CHECKS_BEFORE_MUTANTS=$CHECKED
-MIN_UNCONDITIONAL_CHECKS=425
+MIN_UNCONDITIONAL_CHECKS=500
 if [ "$CHECKS_BEFORE_MUTANTS" -lt "$MIN_UNCONDITIONAL_CHECKS" ]; then
   printf '[FATAL] unconditional assertion base: only %s checks ran before the mutant loop, floor %s: the control base is vacuous\n' "$CHECKS_BEFORE_MUTANTS" "$MIN_UNCONDITIONAL_CHECKS" >&2
   exit 1
@@ -1517,7 +1517,7 @@ fi
 # Anti-vacuity: the floor is a literal directly above its `if`, and reported by printf + exit, never through ok/bad.
 # 942 = 500 checks before the mutant loop (19 harness + 46 control files + 434 rows with a named detector + harness row b;
 # a rows arm prints it as unconditional-check-base=500) + 440 mutants + 2 after the loop
-# (tracked-status, harness row c). Rows arms enforce the same base floor and then exact range accounting below.
+# (tracked-status, harness row c). Rows arms enforce that base as MIN_UNCONDITIONAL_CHECKS and then exact range accounting below.
 # Keep MIN_CHECKS directly above a standalone `if` inside the unflagged branch: guard-vacuity-floor slices
 # that pair into an executable mutant, while an `elif` or separated threshold is unconstructible.
 if [ "$_seen_rows_flag" = 1 ]; then

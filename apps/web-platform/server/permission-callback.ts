@@ -1715,7 +1715,14 @@ export function createCanUseTool(ctx: CanUseToolContext): CanUseTool {
         const gateCard = buildGateCard(toolName, toolInput);
         if ("deny" in gateCard) {
           log.warn(
-            { sec: true, tool: toolName, tier, decision: "platform-gate-unreviewable", repo: `${ctx.repoOwner}/${ctx.repoName}` },
+            {
+              sec: true,
+              tool: toolName,
+              tier,
+              decision: "platform-gate-unreviewable",
+              conversationId: ctx.conversationId,
+              repo: `${ctx.repoOwner}/${ctx.repoName}`,
+            },
             "Platform tool gate refused: the input could not be shown in full for review",
           );
           logPermissionDecision("canUseTool-platform-gated", toolName, "deny", "input not reviewable");
@@ -1734,7 +1741,7 @@ export function createCanUseTool(ctx: CanUseToolContext): CanUseTool {
             extra: { stage: "cap", field: overCap.field },
           });
           logPermissionDecision("canUseTool-platform-gated", toolName, "deny", "input over its limit");
-          return { behavior: "deny" as const, message: approvalOverCapDeny(overCap) };
+          return { behavior: "deny" as const, message: approvalOverCapDeny(toolName, overCap) };
         }
 
         // Stacked cards are bounded: Bash and platform gates count together, and so do reserved slots.
@@ -1779,7 +1786,23 @@ export function createCanUseTool(ctx: CanUseToolContext): CanUseTool {
               approval: deps.approval,
               sendToClient: deps.sendToClient,
               reserveSlot: () => {
-                if (openGates() >= MAX_PENDING_GATES) return false;
+                if (openGates() >= MAX_PENDING_GATES) {
+                  log.warn(
+                    {
+                      sec: true,
+                      tool: toolName,
+                      tier,
+                      decision: "platform-gate-too-many-pending",
+                      stage: "reserve",
+                      held: pendingGates,
+                      reserved: reservedGates,
+                      conversationId: ctx.conversationId,
+                      repo: `${ctx.repoOwner}/${ctx.repoName}`,
+                    },
+                    "Platform tool gate refused: too many approvals are already waiting",
+                  );
+                  return false;
+                }
                 reservedGates += 1;
                 reserved = true;
                 return true;

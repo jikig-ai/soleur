@@ -28,7 +28,7 @@ import { checkGrant, grantRefusalResponse, reportGrantRefused, type ExecutionGra
 import { validateBranchFormat } from "./branch-validation";
 import { untrustedRowsResponse, type UntrustedSource } from "./untrusted-content";
 import { GITHUB_PUSH_BRANCH_TOOL } from "./approval/tools";
-import { TOOL_INPUT_CAPS, workflowInputsSchema } from "./approval/canonical";
+import { TOOL_INPUT_CAPS, WORKFLOW_INPUTS_LIMIT, workflowInputsSchema } from "./approval/canonical";
 
 const PR_CAPS = TOOL_INPUT_CAPS.mcp__soleur_platform__create_pull_request;
 
@@ -550,7 +550,7 @@ export function buildGithubTools(opts: BuildGithubToolsOpts): BuildGithubToolsRe
     {
       workflow_id: z.number().describe("The workflow ID to trigger (from github_read_ci_status)"),
       ref: z.string().max(TOOL_INPUT_CAPS.mcp__soleur_platform__github_trigger_workflow.ref).describe("Git ref to run the workflow on (branch name or tag)"),
-      inputs: workflowInputsSchema.optional().describe("Optional workflow_dispatch inputs"),
+      inputs: workflowInputsSchema.optional().describe(`Optional workflow_dispatch inputs (refused over ${WORKFLOW_INPUTS_LIMIT} as JSON)`),
     },
     async (args): Promise<ToolTextResponse> => wrapToolHandler("Error triggering workflow", () =>
       triggerWorkflow(

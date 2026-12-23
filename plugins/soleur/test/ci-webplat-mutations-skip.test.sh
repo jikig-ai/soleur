@@ -350,7 +350,7 @@ else
   fail "mechanical census found live or unclassified allowlisted-markdown reach"
 fi
 for needle in \
-  'MIN_UNCONDITIONAL_CHECKS=425' \
+  'MIN_UNCONDITIONAL_CHECKS=500' \
   'if [ "$CHECKS_BEFORE_MUTANTS" -lt "$MIN_UNCONDITIONAL_CHECKS" ]; then' \
   'unconditional assertion base: only %s checks ran before the mutant loop'; do
   if grep -qF "$needle" "$APPROVAL_BATTERY"; then

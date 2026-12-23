@@ -946,6 +946,9 @@ describe("a reply target the model got wrong", () => {
     const h = makeHarness({ serverDerived: () => Promise.reject(new ApprovalCanonicalError("invalid_input")) });
     const res = await h.call(TOOLS.emailReply, sampleInput(TOOLS.emailReply));
     expect(res).toEqual({ behavior: "deny", message: APPROVAL_REPLY_TARGET_DENY });
+    expect(APPROVAL_REPLY_TARGET_DENY).toBe(
+      "The inbound email to reply to could not be used (the id is not valid, the item is not available to this user, or it has no sender address), so nothing was sent. Check the id once with email_triage_get. If it is not found, or the reply is refused again, stop and tell the user.",
+    );
     expect(h.approval.submit).not.toHaveBeenCalled();
     expect(mockReport).not.toHaveBeenCalled();
     const ops = mockWarn.mock.calls.filter((c) => (c[1] as { op?: string }).op === "approval-invalid-input");
@@ -986,7 +989,9 @@ describe("pending caps", () => {
     expect((ops[0][1] as { extra: Record<string, unknown> }).extra.scope).toBe(scope);
     // Not the generic create failure.
     expect(mockReport.mock.calls.some((c) => (c[1] as { op?: string }).op === "approval-create-failed")).toBe(false);
-    expect(APPROVAL_TOO_MANY_PENDING_DENY).toMatch(/must approve or decline waiting requests in the inbox, or wait for them to expire/);
+    expect(APPROVAL_TOO_MANY_PENDING_DENY).toBe(
+      "Too many approval requests are already waiting for a workspace Owner, so this one was not saved and the action was not performed. Do not retry on your own. Tell the user that a workspace Owner must approve or decline waiting requests in the inbox, or wait for them to expire (within 24 hours), then ask how they want to proceed.",
+    );
   });
 });
 
@@ -1120,6 +1125,21 @@ describe("silent paths are now observable", () => {
     expect(n).toBeGreaterThan(1);
     const timeout = mockWarn.mock.calls.find((c) => (c[1] as { op?: string }).op === "approval-wait-timeout");
     expect((timeout![1] as { extra: { readErrors: number } }).extra.readErrors).toBe(n);
+  });
+
+  test("read errors before a decision are reported too, once with the count", async () => {
+    const db = new FakeDb();
+    db.failRead = true;
+    const h = makeHarness({ db, deadlineMs: 2000 });
+    const pending = h.call(TOOLS.emailSend, sampleInput(TOOLS.emailSend));
+    await vi.waitFor(() => expect(requestFrame(h.frames)).toBeTruthy());
+    await new Promise((r) => setTimeout(r, 20));
+    db.failRead = false;
+    await decideWhenCardArrives(h, "approved");
+    expect((await pending).behavior).toBe("allow");
+    const ops = mockWarn.mock.calls.filter((c) => (c[1] as { op?: string }).op === "approval-wait-read-failed");
+    expect(ops).toHaveLength(1);
+    expect((ops[0][1] as { extra: { readErrors: number } }).extra.readErrors).toBeGreaterThan(0);
   });
 
   test("a clean wait reports no read-failure op", async () => {

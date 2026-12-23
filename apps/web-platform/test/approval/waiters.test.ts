@@ -87,18 +87,18 @@ describe("waitForDecision", () => {
   it("returns the decided status as soon as a read shows it", async () => {
     const reads = ["pending", "pending", "approved"] as WaitStatus[];
     const { p } = run({ read: async () => reads.shift() ?? "approved" });
-    expect(await p).toEqual({ kind: "decided", status: "approved" });
+    expect(await p).toEqual({ kind: "decided", status: "approved", readErrors: 0 });
   });
 
   it("a rejected row is returned as rejected, never as approved", async () => {
     const { p } = run({ read: async () => "rejected" });
-    expect(await p).toEqual({ kind: "decided", status: "rejected" });
+    expect(await p).toEqual({ kind: "decided", status: "rejected", readErrors: 0 });
   });
 
   it("an expired or consumed row ends the wait without an allow", async () => {
     for (const s of ["expired", "consumed"] as WaitStatus[]) {
       const { p } = run({ read: async () => s });
-      expect(await p).toEqual({ kind: "decided", status: s });
+      expect(await p).toEqual({ kind: "decided", status: s, readErrors: 0 });
     }
   });
 
@@ -167,7 +167,7 @@ describe("waitForDecision", () => {
         return "approved";
       },
     });
-    expect(await p).toEqual({ kind: "decided", status: "approved" });
+    expect(await p).toEqual({ kind: "decided", status: "approved", readErrors: 1, lastReadError: new Error("blip") });
   });
 
   it("checks the signal first: an already aborted signal does not read at all", async () => {
@@ -201,7 +201,7 @@ describe("waitForDecision", () => {
       sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     });
     setTimeout(() => wakeWaiter(APPROVAL_ID, "approved"), 5);
-    expect(await p).toEqual({ kind: "decided", status: "approved" });
+    expect(await p).toEqual({ kind: "decided", status: "approved", readErrors: 0 });
     expect(read).toHaveBeenCalledTimes(2);
   });
 

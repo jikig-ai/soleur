@@ -48,11 +48,17 @@ export interface ApprovalRpcClient {
 export class ApprovalServiceError extends Error {
   readonly fn: string;
   readonly code?: string;
-  constructor(fn: string, code?: string) {
+  /**
+   * Set by `decideApproval` on a 42501 only, for the report: `rpc_refused` = the function refused the caller itself,
+   * `privilege` = the database refused the call (a lost grant). Never shown to the user.
+   */
+  readonly refusal?: "rpc_refused" | "privilege";
+  constructor(fn: string, code?: string, refusal?: "rpc_refused" | "privilege") {
     super(`approval rpc failed: ${fn}`);
     this.name = "ApprovalServiceError";
     this.fn = fn;
     this.code = code;
+    this.refusal = refusal;
   }
 }
 
@@ -135,7 +141,8 @@ export interface CreateApprovalResult {
 
 /**
  * SQLSTATEs `create_approval_request` and `create_vend_approval_request` raise when a pending cap is hit: 5 per
- * conversation, 20 per workspace, each counted within the request's class (mig 198, CTO F7).
+ * conversation, 20 per workspace, each counted within the request's class (mig 198, CTO F7). `AP432` is accepted ahead of its
+ * migration: neither function raises it yet (see `ApprovalCapReachedError`).
  */
 export const APPROVAL_CAP_CODES = { AP429: "conversation", AP430: "workspace", AP432: "requester" } as const;
 export type ApprovalCapScope = (typeof APPROVAL_CAP_CODES)[keyof typeof APPROVAL_CAP_CODES];

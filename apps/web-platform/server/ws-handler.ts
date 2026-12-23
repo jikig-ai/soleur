@@ -3161,7 +3161,7 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
             approvalId: msg.approvalId,
             conversationId: session.conversationId,
             userId,
-            tags: { surface: "ws" },
+            tags: { surface: "ws", ...(err.refusal ? { refusal: err.refusal } : {}) },
           });
           sendToClient(userId, {
             type: "error",
@@ -3170,7 +3170,12 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
           });
           break;
         }
-        reportApprovalOp("decideFailed", err, { approvalId: msg.approvalId, conversationId: session.conversationId, userId });
+        reportApprovalOp("decideFailed", err, {
+          approvalId: msg.approvalId,
+          conversationId: session.conversationId,
+          userId,
+          tags: { surface: "ws" },
+        });
         sendToClient(userId, { type: "error", message: "Could not record your decision. Please try again." });
       }
       break;

@@ -134,9 +134,9 @@ const COMPLIANCE_CAPS = {
 } as const;
 
 /**
- * The one table of input caps (#11534), read by the canonical specs below and by the tools' own schemas, so the two sides
- * cannot disagree. The email address, subject and body values equal `EMAIL_*` in email-triage/outbound-compliance.ts
- * (canonical-schema-drift.test.ts compares them; this module does not import that one). `inputs` is the length of its JSON.
+ * The one table of input caps (#11534), read by the canonical specs below and by the tools' own schemas. The email tools
+ * still read `EMAIL_*` (email-triage/outbound-compliance.ts) for the address, subject and body, so there the two sides are kept
+ * equal by canonical-schema-drift.test.ts, not by construction (this module does not import that one). `inputs` is the length of its JSON.
  */
 export const TOOL_INPUT_CAPS = {
   mcp__soleur_platform__email_send: { to: 320, subject: 200, body: 4_000, replyTo: 320, ...COMPLIANCE_CAPS },
@@ -150,7 +150,7 @@ export const TOOL_INPUT_CAPS = {
 } as const satisfies Record<ApprovalToolName, Record<string, number>>;
 export const WORKFLOW_INPUTS_MAX_KEYS = 25;
 
-/** Whether a workflow's `inputs` fit: keys are counted first, so a huge record is never stringified. */
+/** Whether a workflow's `inputs` fit: keys are counted first, so a record with very many entries is never stringified. */
 function workflowInputsFit(inputs: object): boolean {
   if (Object.keys(inputs).length > WORKFLOW_INPUTS_MAX_KEYS) return false;
   try {
@@ -159,8 +159,10 @@ function workflowInputsFit(inputs: object): boolean {
     return false;
   }
 }
+/** The limit in words, for the refusals and the tool description (a refine leaves no trace in the schema the model sees). */
+export const WORKFLOW_INPUTS_LIMIT = `${WORKFLOW_INPUTS_MAX_KEYS} entries or ${TOOL_INPUT_CAPS.mcp__soleur_platform__github_trigger_workflow.inputs} characters`;
 /** The `inputs` schema of `github_trigger_workflow`: the tool and the canonical spec use this one object. */
-export const workflowInputsSchema = z.record(z.string(), z.string()).refine(workflowInputsFit, "inputs are over their limit");
+export const workflowInputsSchema = z.record(z.string(), z.string()).refine(workflowInputsFit, `inputs are over their limit of ${WORKFLOW_INPUTS_LIMIT}`);
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -181,7 +183,7 @@ export function overCapField(tool: string, input: unknown): { field: string; lim
     const [head, tail] = field.split(".");
     const top = input[head];
     if (field === "inputs") {
-      if (isPlainObject(top) && !workflowInputsFit(top)) return { field, limit: `${WORKFLOW_INPUTS_MAX_KEYS} entries or ${cap} characters` };
+      if (isPlainObject(top) && !workflowInputsFit(top)) return { field, limit: WORKFLOW_INPUTS_LIMIT };
       continue;
     }
     const value = tail === undefined ? top : isPlainObject(top) ? top[tail] : undefined;
@@ -300,6 +302,11 @@ function dropUndefined(o: Record<string, unknown>): { [k: string]: CanonicalValu
   }
   return out as { [k: string]: CanonicalValue };
 }
+
+/** Test-only: each spec's input object, so the drift test can walk the canonical side too. The runtime never reads it. */
+export const __test_only__ = {
+  specInputs: Object.freeze(Object.fromEntries(Object.entries(SPECS).map(([tool, spec]) => [tool, spec.input]))),
+};
 
 export function canonicalizeAction(tool: string, input: unknown, serverDerived?: unknown): CanonicalAction {
   // The eight tool-call names only: the vend name is never canonicalized from a tool input (`canonicalizeVendAction`).

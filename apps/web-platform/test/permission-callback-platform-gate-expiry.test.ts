@@ -42,7 +42,7 @@ const EXPIRED_DENY = `The approval request expired before it was answered, so th
 const REJECTED_DENY = `User rejected the action. Do not retry unless the user asks. ${TELL_USER}`;
 const NON_INTERACTIVE_DENY = "This action needs interactive approval and is not available in background sync. Do not retry.";
 const TOO_MANY_DENY =
-  "Too many approvals are already waiting in this session, so this action was not performed. Tell the user that the waiting ones must be answered or declined first (some can only be decided by a workspace Owner), then ask whether to retry. Do not retry on your own. If a workspace Owner already approved this exact action, that approval stays valid until it expires and is used when the action is repeated with identical arguments (for a push, also the same commit).";
+  "Too many approvals are already waiting or being prepared in this session, so this action was not performed. Do not retry on your own. Tell the user that a place opens when one of them is answered, declined, times out or ends without a card (some can only be decided by a workspace Owner), then ask whether to retry. If a workspace Owner already approved this exact action, this refusal did not use that approval: until it expires or is withdrawn, it applies when the action is repeated with identical arguments (for a push, also the same commit).";
 /** A gate that never settles: the card stays open until the test releases it some other way (or never). */
 const HANG = () => new Promise<string>(() => {});
 
@@ -739,6 +739,11 @@ describe("an input over its cap is refused before any card (#11534)", () => {
     "email_reply.body": EMAIL_DENY_BODY,
     "email_suppress.recipient": EMAIL_DENY_SUPPRESS,
   };
+  /** The tools whose text the agent may have written itself; every other tool gets the strict text (a field can be a legal disclosure). */
+  const SELF_CORRECTABLE = ["github_push_branch", "create_pull_request", "github_trigger_workflow", "kb_share_create"];
+  const SELF_CORRECT_TEXT =
+    "Tell the user the limit was hit. If you wrote this text yourself, correct it and ask once more. If it came from the user or names something that already exists, do not cut it: ask the user how to proceed.";
+  const STRICT_TEXT = "Tell the user the limit was hit and ask how to proceed. Do not cut the text on your own.";
   const CASES = Object.entries(TOOL_INPUT_CAPS).flatMap(([tool, caps]) =>
     Object.entries(caps).flatMap(([field, cap]) => [false, true].map((flag) => [tool.slice(P.length), field, flag, cap as number] as const)),
   );
@@ -764,7 +769,7 @@ describe("an input over its cap is refused before any card (#11534)", () => {
       behavior: "deny",
       message:
         cardText ??
-        `The ${field} is over its limit of ${limit}, so the action was not performed. Tell the user the limit was hit and ask how to proceed. Do not cut the text on your own.`,
+        `The ${field} is over its limit of ${limit}, so the action was not performed. ${SELF_CORRECTABLE.includes(tool) ? SELF_CORRECT_TEXT : STRICT_TEXT}`,
     });
     expect(deps.abortableReviewGate).not.toHaveBeenCalled();
     expect(deps.sendToClient).not.toHaveBeenCalled();
@@ -772,8 +777,11 @@ describe("an input over its cap is refused before any card (#11534)", () => {
     expect(statuses(deps)).toEqual([]);
     expect(submit).not.toHaveBeenCalled();
     const reports = mockWarn.mock.calls.filter((c) => (c[1] as { op?: string }).op === "approval-invalid-input");
-    if (cardText) expect(reports).toEqual([]);
-    else {
+    if (cardText) {
+      expect(reports).toEqual([]);
+      expect(log.warn.mock.calls.map((c) => c[0])).toContainEqual(expect.objectContaining({ decision: "platform-gate-unreviewable", conversationId: "c" }));
+    } else {
+      expect(mockLogDecision.mock.calls).toEqual([["canUseTool-platform-gated", `${P}${tool}`, "deny", "input over its limit"]]);
       expect(reports).toHaveLength(1);
       expect((reports[0][1] as { extra: unknown }).extra).toEqual({
         tool: `${P}${tool}`,

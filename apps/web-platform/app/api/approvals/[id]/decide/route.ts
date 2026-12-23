@@ -97,10 +97,14 @@ async function decideHandler(req: Request, user: VerifiedUser): Promise<Response
     }
     // 42501: a missing row and a non-owner collapse to the same response. Reported as a refusal (ids only), not a fault.
     if (err instanceof ApprovalServiceError && err.code === "42501") {
-      reportApprovalOp("decideRefused", err, { approvalId: id, userId: user.id, tags: { surface: "http" } });
+      reportApprovalOp("decideRefused", err, {
+        approvalId: id,
+        userId: user.id,
+        tags: { surface: "http", ...(err.refusal ? { refusal: err.refusal } : {}) },
+      });
       return NextResponse.json({ error: "Not found" }, { status: 404 });
     }
-    reportApprovalOp("decideFailed", err, { approvalId: id, userId: user.id });
+    reportApprovalOp("decideFailed", err, { approvalId: id, userId: user.id, tags: { surface: "http" } });
     return NextResponse.json({ error: "Internal error" }, { status: 500 });
   }
 }

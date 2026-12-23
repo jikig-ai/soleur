@@ -305,17 +305,25 @@ describe("createApprovalGateDeps: resolveServerDerived", () => {
     expect(tenant.fromCalls).toHaveLength(senderRow ? 1 : 0);
   });
 
+  it("email_reply: a malformed id is refused before the tenant client is opened, so a denied client cannot change the outcome", async () => {
+    const tenantClient = vi.fn(() => Promise.reject(new Error("denied")));
+    const { deps } = makeDeps({ tenantClient });
+    await expect(deps.resolveServerDerived(TOOLS.emailReply, { messageId: "not-a-uuid" })).rejects.toMatchObject({ code: "invalid_input" });
+    expect(tenantClient).not.toHaveBeenCalled();
+  });
+
   it("email_reply: a read error (with or without a row) and a failed tenant client are server faults, never invalid input", async () => {
     const plain = (e: unknown) => e instanceof Error && !(e instanceof ApprovalCanonicalError);
+    const withCode = (code: string) => (e: unknown) => plain(e) && (e as { code?: unknown }).code === code;
     const { deps, tenant } = makeDeps();
     for (const data of [null, { sender: "ok@example.test" }]) {
       tenant.senderRow = { data, error: { code: "XX000" } };
-      await expect(deps.resolveServerDerived(TOOLS.emailReply, { messageId: MESSAGE_ID })).rejects.toSatisfy(plain);
+      await expect(deps.resolveServerDerived(TOOLS.emailReply, { messageId: MESSAGE_ID })).rejects.toSatisfy(withCode("XX000"));
     }
     const denied = makeDeps({ tenantClient: () => Promise.reject(new Error("denied")) });
     await expect(denied.deps.resolveServerDerived(TOOLS.emailReply, { messageId: MESSAGE_ID })).rejects.toSatisfy(plain);
-    const none = makeDeps({ tenantClient: async () => null as never });
-    await expect(none.deps.resolveServerDerived(TOOLS.emailReply, { messageId: MESSAGE_ID })).rejects.toSatisfy(plain);
+    const none = makeDeps({ tenantClient: async () => null });
+    await expect(none.deps.resolveServerDerived(TOOLS.emailReply, { messageId: MESSAGE_ID })).rejects.toSatisfy(withCode("no_tenant"));
   });
 
   it("push: the connected repository and the workspace HEAD resolved FROM THE WORKSPACE PATH", async () => {

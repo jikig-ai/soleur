@@ -11,13 +11,14 @@
  */
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-const { log, mockWarn, mockReport } = vi.hoisted(() => ({
+const { log, mockWarn, mockReport, mockLogDecision } = vi.hoisted(() => ({
   log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
   mockWarn: vi.fn(),
   mockReport: vi.fn(),
+  mockLogDecision: vi.fn(),
 }));
 vi.mock("@/server/logger", () => ({ createChildLogger: () => log, default: log }));
-vi.mock("@/server/permission-log", () => ({ logPermissionDecision: vi.fn() }));
+vi.mock("@/server/permission-log", () => ({ logPermissionDecision: mockLogDecision }));
 vi.mock("@/server/observability", () => ({ warnSilentFallback: mockWarn, reportSilentFallback: mockReport }));
 
 import { createCanUseTool, type CanUseToolContext, type StatusGuard } from "@/server/permission-callback";
@@ -56,7 +57,7 @@ const never = <T,>() => new Promise<T>(() => {});
 const settle = () => new Promise((r) => setTimeout(r, 10));
 
 type Overrides = Partial<
-  Pick<ApprovalGateDeps, "isEnabled" | "resolveServerDerived" | "submit" | "readStatus" | "viewerRole" | "viewerRoleDeadlineMs" | "statusReadDeadlineMs">
+  Pick<ApprovalGateDeps, "isEnabled" | "resolveServerDerived" | "submit" | "readStatus" | "viewerRole" | "readDeadlineMs">
 >;
 
 function setup(over: Overrides = {}) {
@@ -91,8 +92,7 @@ function setup(over: Overrides = {}) {
     readStatus,
     consume: (p) => consumeApproval(db.client, p),
     viewerRole,
-    viewerRoleDeadlineMs: over.viewerRoleDeadlineMs,
-    statusReadDeadlineMs: over.statusReadDeadlineMs,
+    readDeadlineMs: over.readDeadlineMs,
     waitOptions: { sleep: () => never() },
   };
   const abortableReviewGate = vi.fn(
@@ -200,6 +200,8 @@ describe("two calls racing for the last slot", () => {
     const reports = opsOf(mockWarn, "approval-cap-reached");
     expect(reports).toHaveLength(1);
     expect(reports[0].extra.scope).toBe("session");
+    expect(tooManyLogs()).toEqual([expect.objectContaining({ stage: "reserve", held: CAP - 1, reserved: 1, conversationId: CONVERSATION_ID })]);
+    expect(mockLogDecision.mock.calls).toEqual([["canUseTool-platform-gated", TOOLS.kbShareCreate, "deny", "too many approvals waiting in this session"]]);
     expect([granted(h, "race-a"), granted(h, "race-b")]).toEqual([false, false]);
   });
 
@@ -257,7 +259,7 @@ describe("every early exit gives its slot back exactly once and allows nothing i
   test.each(CASES)(
     "$name",
     async ({ result, message, abort, stuckRead }) => {
-      const h = setup({ statusReadDeadlineMs: 20 });
+      const h = setup({ readDeadlineMs: 20 });
       await h.open(CAP - 1);
       const gate = deferred<void>();
       h.submit.mockImplementationOnce(() => gate.promise.then(result));
@@ -278,6 +280,8 @@ describe("every early exit gives its slot back exactly once and allows nothing i
         expect(res).toEqual({ behavior: "deny", message });
         expect(hasGrant).toBe(false);
       }
+      const unread = opsOf(mockWarn, "approval-wait-read-failed").map((o) => [o.extra.stage, o.extra.cause]);
+      expect(unread).toEqual(stuckRead ? [["refine-consume", "timeout"]] : []);
       // The slot is back (the next call is held) and it came back once (the one after is refused).
       h.share("next");
       await vi.waitFor(() => expect(h.db.rows).toHaveLength(CAP));
@@ -287,7 +291,68 @@ describe("every early exit gives its slot back exactly once and allows nothing i
   );
 });
 
+describe("the status read after a refused consume is bounded", () => {
+  const refused = async (): Promise<SubmitResult> => ({ kind: "consume_rejected", approvalId: "00000000-0000-4000-8000-0000000000aa", reason: "not_approved" });
+
+  test("the default deadline is 5 s", async () => {
+    vi.useFakeTimers();
+    const h = setup({ submit: refused, readStatus: () => never() });
+    const done = vi.fn();
+    void h.share("a").result.then(done);
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(h.readStatus).toHaveBeenCalledTimes(1);
+    expect(done).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(done.mock.calls).toEqual([[{ behavior: "deny", message: APPROVAL_REJECTED_DENY }]]);
+  });
+
+  test("an abort ends it at once and is not reported as a failed read", async () => {
+    const h = setup({ submit: refused, readStatus: () => never(), readDeadlineMs: 60_000 });
+    const stuck = h.share("a");
+    await vi.waitFor(() => expect(h.readStatus).toHaveBeenCalledTimes(1));
+    expect((await stuck.free()).behavior).toBe("deny");
+    expect(opsOf(mockWarn, "approval-wait-read-failed")).toEqual([]);
+  });
+
+  test("a read that throws keeps the denial text and is reported", async () => {
+    const h = setup({ submit: refused, readStatus: () => Promise.reject(Object.assign(new Error("secret"), { code: "XX000" })) });
+    expect(await h.share("a").result).toEqual({ behavior: "deny", message: APPROVAL_REJECTED_DENY });
+    expect(opsOf(mockWarn, "approval-wait-read-failed").map((o) => [o.extra.stage, o.extra.code])).toEqual([["refine-consume", "XX000"]]);
+  });
+});
+
 describe("a held card counts once", () => {
+  test("a call made at any step of the hand-over from the reserved slot to the held card is refused", async () => {
+    const h = setup();
+    await h.open(CAP - 1);
+    const probes: Array<Promise<Res>> = [];
+    h.viewerRole.mockImplementationOnce(async () => {
+      // One gated call per microtask, from the role read until well after the card is held.
+      void (async () => {
+        for (let i = 0; i < 60; i++) {
+          probes.push(h.call(CREATE_ISSUE, { title: `p${i}`, body: "b" }).result);
+          await null;
+        }
+      })();
+      return "owner";
+    });
+    h.share("fifth");
+    await vi.waitFor(() => expect(h.held()).toBe(CAP));
+    await vi.waitFor(() => expect(probes).toHaveLength(60));
+    await settle();
+    expect(h.cards("review_gate")).toEqual([]);
+    expect(await Promise.all(probes)).toEqual(probes.map(() => FULL));
+  });
+
+  test("two gated calls outside the approval flow started together at four held: one card, one refusal", async () => {
+    const h = setup();
+    await h.open(CAP - 1);
+    const calls = ["a", "b"].map((title) => h.call(CREATE_ISSUE, { title, body: "b" }));
+    await settle();
+    expect(h.cards("review_gate")).toHaveLength(1);
+    expect(await Promise.race(calls.map((c) => c.result))).toEqual(FULL);
+  });
+
   test("five cards opened one after another are all held, a sixth is refused, and the status is written once each way", async () => {
     const h = setup();
     const holders = await h.open(CAP);
@@ -324,20 +389,20 @@ describe("the role read before the card is bounded", () => {
   test(
     "a role read that never settles: the card goes out read-only and the timeout is reported",
     async () => {
-      const h = setup({ viewerRole: () => never(), viewerRoleDeadlineMs: 20 });
+      const h = setup({ viewerRole: () => never(), readDeadlineMs: 20 });
       h.share("a");
       await vi.waitFor(() => expect(h.held()).toBe(1));
       expect(h.cards()[0].viewerRole).toBe("member");
       const reports = opsOf(mockWarn, "approval-viewer-role-failed");
       expect(reports).toHaveLength(1);
-      expect(reports[0].extra.cause).toBe("timeout");
+      expect(reports[0].extra).toMatchObject({ cause: "timeout", code: "role_read_timeout" });
     },
   );
 
   test(
     "an abort during the role read denies, reports no role failure and frees the slot",
     async () => {
-      const h = setup({ viewerRoleDeadlineMs: 60_000 });
+      const h = setup({ readDeadlineMs: 60_000 });
       await h.open(CAP - 1);
       h.viewerRole.mockImplementationOnce(() => never());
       const stuck = h.share("stuck");
@@ -350,18 +415,23 @@ describe("the role read before the card is bounded", () => {
     },
   );
 
-  test("the default deadline is 5 s, and an owner answer that arrives later is ignored", async () => {
+  test("a session abort during the role read denies at once", async () => {
+    const h = setup({ viewerRole: () => never(), readDeadlineMs: 60_000 });
+    const stuck = h.share("stuck");
+    await vi.waitFor(() => expect(h.viewerRole).toHaveBeenCalledTimes(1));
+    h.controller.abort();
+    expect(await stuck.result).toEqual({ behavior: "deny", message: APPROVAL_ABORTED_DENY });
+  });
+
+  test("the default deadline is 5 s", async () => {
     vi.useFakeTimers();
     expect(GATE_READ_DEADLINE_MS).toBe(5_000);
-    const role = deferred<"owner" | "member">();
-    const h = setup({ viewerRole: () => role.promise });
+    const h = setup({ viewerRole: () => never() });
     h.share("a");
     await vi.advanceTimersByTimeAsync(4_999);
     expect(h.viewerRole).toHaveBeenCalledTimes(1);
     expect(h.cards()).toHaveLength(0);
     await vi.advanceTimersByTimeAsync(1);
-    role.resolve("owner");
-    await vi.advanceTimersByTimeAsync(0);
     expect(h.cards().map((c) => c.viewerRole)).toEqual(["member"]);
   });
 });

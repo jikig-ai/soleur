@@ -290,7 +290,7 @@ describe("approval_decide", () => {
     const report = refused[0][1] as { tags: Record<string, string>; extra: Record<string, unknown> };
     expect(refused[0][0]).toBeNull();
     // The user id travels only in `extra.userId`, which the emit boundary hashes; never in a tag.
-    expect(report.tags).toEqual({ approval_id: APPROVAL_ID, surface: "ws" });
+    expect(report.tags).toEqual({ approval_id: APPROVAL_ID, surface: "ws", refusal: "privilege" });
     expect(report.extra).toMatchObject({ conversationId: CONVERSATION_ID, userId: USER_ID, code: "42501" });
     expect(JSON.stringify(refused)).not.toContain("secret body");
     expect(h.report.mock.calls.some((c) => (c[1] as { op?: string }).op === "approval-decide-failed")).toBe(false);
@@ -315,7 +315,8 @@ describe("approval_decide", () => {
 
     const woken = await Promise.race([reg.woken, new Promise((r) => setTimeout(() => r("not woken"), 20))]);
     expect(woken).toBe("not woken");
-    expect(h.report.mock.calls.some((c) => (c[1] as { op?: string }).op === "approval-decide-failed")).toBe(true);
+    const failed = h.report.mock.calls.filter((c) => (c[1] as { op?: string }).op === "approval-decide-failed");
+    expect(failed.map((c) => (c[1] as { tags: unknown }).tags)).toEqual([{ approval_id: APPROVAL_ID, surface: "ws" }]);
     expect(h.warn.mock.calls.some((c) => (c[1] as { op?: string }).op === "approval-decide-refused")).toBe(false);
     const out = frames(s);
     expect(out.some((f) => f.type === "approval_status")).toBe(false);

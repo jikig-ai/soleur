@@ -90,8 +90,9 @@ export const APPROVAL_OPS = {
   },
   /**
    * The database refused a decision (42501): the user is not an Owner, or there is no such request; the two are one error by
-   * design and the report does not tell them apart either. Nothing was recorded. `tags.surface` is `ws` or `http`. A burst on
-   * both surfaces means the RPC lost its grant.
+   * design and the report does not tell them apart either. Nothing was recorded. `tags.surface` is `ws` or `http`.
+   * `tags.refusal` is `rpc_refused` (the function refused the caller) or `privilege` (the call itself was refused: the RPC
+   * lost its grant). A burst of `rpc_refused` proves nothing: one user can cause it with made-up ids.
    */
   decideRefused: {
     op: "approval-decide-refused",
@@ -187,10 +188,13 @@ export const APPROVAL_OPS = {
     message: "Approval gate: the approval was spent but the session ended before the action ran",
     level: "warn",
   },
-  /** Status reads failed during a wait; ONE event per wait with the count (not one per poll). */
+  /**
+   * A status read failed. During a wait: ONE event per wait with the count (not one per poll), however the wait ended. After a
+   * refused consume: `extra.stage` is `refine-consume`, and the "Owner denied" the agent was told may really be an expiry.
+   */
   waitReadFailed: {
     op: "approval-wait-read-failed",
-    message: "Approval gate: status reads failed while waiting for the Owner",
+    message: "Approval gate: the status of a request could not be read",
     level: "warn",
   },
   /**

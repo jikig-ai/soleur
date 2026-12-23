@@ -245,7 +245,10 @@ No file under `apps/web-platform/supabase/`, `docs/legal/` or `lib/legal/`.
 
 - **If this lands broken, the user experiences:**
   - an action that runs without the Owner's approval, or differs from what they approved. This is the worst case; the test in Guard 1 row 8 exists for it;
-  - an agent that says too many approvals are waiting when none are, because a slot leaked;
+  - an agent that says too many approvals are waiting when none are, because a slot leaked. A slot that is only reserved also counts, and the text says "or being prepared" (review UI-2);
+  - an Owner whose role read takes over 5 s gets the read-only card for that wait; the inbox row and a reload both show the usable one (review UI-3);
+  - a decision made over HTTP takes effect up to about 12 s later after the first minute (R4); after a decision refused over WebSocket the card offers Approve again (see Risks); a request saved before the caps and over one can be approved but never used, and expires within 24 hours (see Risks);
+  - an over-long email body whose disclosures the agent shortens to fit. The refusal no longer asks for that (CLO, 2026-12-23);
   - an Owner whose valid decision is refused with a wrong reason;
   - legitimate work refused by a new limit that nobody names;
   - a member told to clear a queue that only an Owner can clear.
@@ -257,7 +260,7 @@ CPO sign-off: given 2026-12-23 with conditions (see Domain Review). `soleur:engi
 ## Architecture Decision (ADR/C4)
 
 ### ADR
-Amend ADR-309 with a dated addendum in PR 1. It records: the bound per `createCanUseTool` instance and how the reservation works, superseding the overshoot sentence in invariant 9 and "tracked in #12657"; `submit` as the only unbounded residual; caps refuse and never truncate, plus a new step in "Adding a gated tool" (cap every string and record field on both sides); the poll schedule, superseding "about every 5 s, at most 60 reads"; the refused-decide op; each #11534 trigger evaluated; and that #12668 stays open. It describes `AP432` as adopting, true only once PR 2 is applied. It repeats that the flag state is unverified. No new ADR.
+Amend ADR-309 with a dated addendum in PR 1. It records: the bound per `createCanUseTool` instance and how the reservation works, superseding the overshoot sentence in invariant 9 and "tracked in #12657"; `submit` and the `waiting_for_user` hold write as the two unbounded residuals (the second added at review); caps refuse and never truncate, plus a new step in "Adding a gated tool" (cap every string and record field on both sides); the poll schedule, superseding "about every 5 s, at most 60 reads"; the refused-decide op; each #11534 trigger evaluated; and that #12668 stays open. It describes `AP432` as adopting, true only once PR 2 is applied. It repeats that the flag state is unverified. No new ADR.
 
 ### C4 views
 No C4 change. Read for this: `spec.c4` in full, the context and containers views in `views.c4`, and in `model.c4` the full element list plus every element and edge that mentions approvals. Checked:
@@ -305,8 +308,8 @@ logs:
   where: container stdout to journald, Vector to Better Stack (unchanged)
   retention: existing Better Stack retention of the web-platform source
 discoverability_test:
-  command: git grep -ho "approval-decide-refused" -- apps/web-platform/server/approval/ops.ts
-  expected_output: "approval-decide-refused"
+  command: git grep -ho "decideRefused" -- apps/web-platform/server/ws-handler.ts
+  expected_output: "decideRefused"
 ```
 
 ## Encryption Posture
@@ -466,7 +469,7 @@ Also: four held and an approved re-ask parked before `submit`; the fifth slot fi
 - [ ] AC6 42501 on decide reports `approval-decide-refused` at warn on both surfaces, with no recipient, name, database text or raw user id; HTTP returns the same 404 body; other codes still report `approval-decide-failed` at error.
 - [ ] AC7 A thrown and a returned workspace-name error each produce one `inbox-workspace-name-lookup` event with no workspace id and no database text, and the nudge is still sent.
 - [ ] AC8 Every Guard 2 case passes; the hash of a fixed sample equals its value on `main`; a hand-built stored row above a cap still renders.
-- [ ] AC9 With the flag on and with it off, every capped field that the email card does not already refuse (compliance fields, branches, PR title and body, `ref`, `inputs`, `documentPath`) is refused over its cap before any card, with the field and limit named and neither the value nor its length in any log or event. The five email card texts are unchanged.
+- [ ] AC9 With the flag on and with it off, every capped field that the email card does not already refuse (compliance fields, branches, PR title and body, `ref`, `inputs`, `documentPath`) is refused over its cap before any card, with the field and limit named and neither the value nor its length in any log or event. Four of the five email card texts are unchanged; `EMAIL_DENY_BODY` is changed by CLO ruling (2026-12-23).
 - [ ] AC10 `AP432` maps to `cap_reached` with scope `requester`.
 - [ ] AC11 `--check-anchors` passes; the CI battery arms report 440 rows, 434 killed, 4 equivalent and 2 residual.
 - [ ] AC12 The `tenant-integration` job executed, not skipped, on the final head.

@@ -46,7 +46,7 @@ Standing limits: no migration, no flag change, no prod apply, no workflow dispat
 
 ## 8. Records and issues
 - [x] 8.1 ADR-309 addendum
-- [ ] 8.2 CLO record at ship against the final head; pointer in the #4672 audit; posture row
+- [ ] 8.2 CLO record at ship against the final head (records the `EMAIL_DENY_BODY` change of 2026-12-23, the kept subject text, and #14598 as a known earlier gap); pointer in the #4672 audit; posture row
 - [x] 8.3 File three issues (ref-sha pinning, limb (iii), 9b(a)) and the outbound compliance-text issue, after a duplicate check (#14595, #14596, #14597, #14598)
 - [ ] 8.4 Rewrite the #11534 table; it stays open. Reopen #12606 for U1
 - [x] 8.5 PR body: changed texts, flag ON per the 2026-12-23 listing, #12668 stays open, `Ref #11534`, `Closes #12657`

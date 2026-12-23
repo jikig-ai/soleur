@@ -40,6 +40,7 @@ import {
   ApprovalCanonicalError,
   TOOL_INPUT_CAPS,
   WORKFLOW_INPUTS_MAX_KEYS,
+  __test_only__,
   canonicalizeAction,
   computeActionHashWithKey,
   overCapField,
@@ -110,7 +111,7 @@ interface Walked {
 }
 
 interface Node {
-  def: { type: string; innerType?: Node; shape?: Record<string, Node> };
+  def: { type: string; innerType?: Node; shape?: Record<string, Node>; catchall?: unknown };
   format?: string | null;
   maxLength?: number | null;
 }
@@ -126,12 +127,22 @@ function walk(shape: Record<string, unknown>): Walked {
     if (n.def.type === "string") {
       if (n.format !== "uuid") out.strings[path] = n.maxLength ?? null;
     } else if (n.def.type === "object" && n.def.shape) {
+      // A catchall takes keys the shape does not name, so nothing here can bound them.
+      if (n.def.catchall !== undefined) out.unknown.push(path);
       for (const [k, v] of Object.entries(n.def.shape)) visit(`${path}.${k}`, v);
     } else if (n.def.type === "record") out.records.push(path);
     else if (!BOUNDED.has(n.def.type)) out.unknown.push(path);
   };
   for (const [k, v] of Object.entries(shape)) visit(k, v as Node);
   return out;
+}
+
+/** The canonical side: the walk of a spec's input object, whose own catchall is reported as `*`. */
+function walkSpec(input: unknown): Walked {
+  const def = (input as Node).def;
+  const w = walk(def.shape ?? {});
+  if (def.catchall !== undefined) w.unknown.push("*");
+  return w;
 }
 
 const COMPLIANCE_CAPS = {
@@ -202,6 +213,28 @@ describe("input caps: every free-text field is bounded, the same way on both sid
       expect(w.strings, tool).toEqual(strings);
       expect(w.records, tool).toEqual(inputs === undefined ? [] : ["inputs"]);
     }
+  });
+
+  it("every canonical spec has the same keys and the same pinned caps as the registered schema, and nothing the walk cannot bound", () => {
+    expect(Object.keys(__test_only__.specInputs).sort()).toEqual([...TOOL_NAMES].sort());
+    for (const tool of TOOL_NAMES) {
+      const w = walkSpec(__test_only__.specInputs[tool]);
+      const { inputs, ...strings } = PINNED[tool];
+      expect([...w.keys].sort(), tool).toEqual([...FIELD_LISTS[tool].input].sort());
+      expect(w.strings, tool).toEqual(strings);
+      expect(w.records, tool).toEqual(inputs === undefined ? [] : ["inputs"]);
+      expect(w.unknown, tool).toEqual([]);
+    }
+  });
+
+  it("a catchall is reported, on a nested object and on a spec itself", () => {
+    expect(walk({ a: z.object({}).catchall(z.string()), b: z.looseObject({}) }).unknown).toEqual(["a", "b"]);
+    expect(walkSpec(z.looseObject({ a: z.string().max(5) })).unknown).toEqual(["*"]);
+  });
+
+  it("the workflow limit the refine cannot put in the schema is in the tool description, in the words of the refusal", () => {
+    const inputs = shapeOf(TOOLS.triggerWorkflow).inputs as unknown as { description?: string };
+    expect(inputs.description).toContain("25 entries or 65535 characters");
   });
 
   it("TOOL_INPUT_CAPS is exactly the pinned table", () => {

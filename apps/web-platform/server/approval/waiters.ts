@@ -2,8 +2,8 @@
  * In-memory waiter registry and the bounded wait loop for the gated branch (#4672).
  *
  * Correctness never depends on the in-memory wake: the loop re-reads the approval row (one indexed read by id, at most
- * `MAX_POLL_READS`), so a decision made on ANOTHER host over HTTP is seen within one poll interval (about 5 s in the first
- * minute, then about 10 s and at most 12 s). The registry only shortens the latency when the decide lands on this process: the wake is a
+ * `MAX_POLL_READS`), so a decision made on ANOTHER host over HTTP is seen within one poll interval (the constants below). The
+ * registry only shortens the latency when the decide lands on this process: the wake is a
  * HINT that triggers one database read, never a verdict (a wake that the row does not confirm is not an allow).
  *
  * The registry is keyed by approval id and is a separate namespace from `review-gate.ts` waiters: a
@@ -18,7 +18,7 @@
 
 import type { ApprovalStatus } from "./service";
 
-/** The row statuses, from their one owner (#11534): a status added there is a compile error in every switch here. */
+/** The row statuses, from their one owner (#11534): a status added there is a compile error in the exhaustive switch of gate-flow.ts. */
 export type WaitStatus = ApprovalStatus;
 
 export const DEFAULT_WAIT_MS = 5 * 60 * 1000;
@@ -29,6 +29,7 @@ export const POLL_FAST_READS = 12;
 export const POLL_SLOW_INTERVAL_MS = 10_000;
 /** One status read waits at most this long (real time, independent of the injected clock and sleep). */
 export const POLL_READ_DEADLINE_MS = 5_000;
+/** A backstop: the default schedule ends at its deadline after about 45 reads at most. */
 export const MAX_POLL_READS = 60;
 const JITTER = 0.2;
 
@@ -87,14 +88,15 @@ export function clearAllWaiters(): void {
   waiters.clear();
 }
 
-export type WaitOutcome =
+/**
+ * `readErrors` = status reads that failed during the wait, however it ended (each one kept waiting; never an allow).
+ * `lastReadError` is the most recent failure, so the one per-wait report can carry its code (the caller never reads its message).
+ */
+export type WaitOutcome = { readErrors: number; lastReadError?: unknown } & (
   | { kind: "decided"; status: Exclude<WaitStatus, "pending"> }
-  /**
-   * `readErrors` = status reads that failed during the wait (each one kept waiting; never an allow). `lastReadError` is
-   * the most recent failure, so the one per-wait report can carry its code (the caller never reads its message).
-   */
-  | { kind: "timeout"; readErrors: number; lastReadError?: unknown }
-  | { kind: "aborted"; readErrors: number; lastReadError?: unknown };
+  | { kind: "timeout" }
+  | { kind: "aborted" }
+);
 
 export interface WaitDeps {
   approvalId: string;
@@ -157,7 +159,7 @@ export async function waitForDecision(deps: WaitDeps): Promise<WaitOutcome> {
         try {
           const s = await boundedRead(deps.read, aborted);
           if (s === "aborted") return { kind: "aborted", readErrors, lastReadError };
-          if (s && s !== "pending") return { kind: "decided", status: s };
+          if (s && s !== "pending") return { kind: "decided", status: s, readErrors, lastReadError };
         } catch (err) {
           // Transient read error: keep waiting until the deadline. Never an allow. Counted, and reported once per wait
           // (with the last error, so its code is not lost).
