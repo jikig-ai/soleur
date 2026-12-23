@@ -66,6 +66,10 @@ export const APPROVAL_UNAVAILABLE_DENY =
 export const APPROVAL_INVALID_INPUT_DENY =
   "The arguments for this action cannot be approved as given (a field is missing, invalid or not part of the action), so it was not performed. Correct the arguments and ask again.";
 
+/** A field over its cap (`overCapField`). No "shorten it": some of these fields are legal disclosures (#11534, CLO L8). */
+export const approvalOverCapDeny = (over: { field: string; limit: string }): string =>
+  `The ${over.field} is over its limit of ${over.limit}, so the action was not performed. Tell the user the limit was hit and ask how to proceed. Do not cut the text on your own.`;
+
 /** The model named an inbound email that cannot be replied to. One text for every cause: it never says which. */
 export const APPROVAL_REPLY_TARGET_DENY =
   "The inbound email to reply to could not be used (the id is not valid, the item is not available to this user, or it has no sender address), so nothing was sent. Check the id once with email_triage_get. If it is not found, or the reply is refused again, stop and tell the user.";

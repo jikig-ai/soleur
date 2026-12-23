@@ -28,6 +28,9 @@ import { checkGrant, grantRefusalResponse, reportGrantRefused, type ExecutionGra
 import { validateBranchFormat } from "./branch-validation";
 import { untrustedRowsResponse, type UntrustedSource } from "./untrusted-content";
 import { GITHUB_PUSH_BRANCH_TOOL } from "./approval/tools";
+import { TOOL_INPUT_CAPS, workflowInputsSchema } from "./approval/canonical";
+
+const PR_CAPS = TOOL_INPUT_CAPS.mcp__soleur_platform__create_pull_request;
 
 interface BuildGithubToolsOpts {
   installationId: number;
@@ -138,7 +141,7 @@ export function buildGithubPushBranchTool(opts: BuildGithubPushBranchToolOpts): 
       "Requires the workspace Owner's approval. Force-push and push to " +
       "main/master are blocked unconditionally.",
     {
-      branch: z.string().describe("Target branch name (must not be main, master, or default branch)"),
+      branch: z.string().max(TOOL_INPUT_CAPS[GITHUB_PUSH_BRANCH_TOOL].branch).describe("Target branch name (must not be main, master, or default branch)"),
       force: z.boolean().default(false).describe("Force-push (always rejected — included for explicit error messaging)"),
     },
     async (args): Promise<ToolTextResponse> => {
@@ -494,10 +497,10 @@ export function buildGithubTools(opts: BuildGithubToolsOpts): BuildGithubToolsRe
       "The head branch must already exist on the remote (push it first with `github_push_branch`). " +
       "Requires the workspace Owner's approval.",
     {
-      head: z.string().describe("Branch name containing changes (just the name, not owner:branch)"),
-      base: z.string().default("main").describe("Target branch to merge into"),
-      title: z.string().describe("PR title"),
-      body: z.string().optional().describe("PR description body (markdown)"),
+      head: z.string().max(PR_CAPS.head).describe("Branch name containing changes (just the name, not owner:branch)"),
+      base: z.string().max(PR_CAPS.base).default("main").describe("Target branch to merge into"),
+      title: z.string().max(PR_CAPS.title).describe("PR title"),
+      body: z.string().max(PR_CAPS.body).optional().describe("PR description body (markdown)"),
     },
     async (args): Promise<ToolTextResponse> => wrapToolHandler("Error creating PR", async () => {
       validateBranchFormat(args.head);
@@ -546,8 +549,8 @@ export function buildGithubTools(opts: BuildGithubToolsOpts): BuildGithubToolsRe
       "Use github_read_ci_status first to find workflow IDs.",
     {
       workflow_id: z.number().describe("The workflow ID to trigger (from github_read_ci_status)"),
-      ref: z.string().describe("Git ref to run the workflow on (branch name or tag)"),
-      inputs: z.record(z.string(), z.string()).optional().describe("Optional workflow_dispatch inputs"),
+      ref: z.string().max(TOOL_INPUT_CAPS.mcp__soleur_platform__github_trigger_workflow.ref).describe("Git ref to run the workflow on (branch name or tag)"),
+      inputs: workflowInputsSchema.optional().describe("Optional workflow_dispatch inputs"),
     },
     async (args): Promise<ToolTextResponse> => wrapToolHandler("Error triggering workflow", () =>
       triggerWorkflow(

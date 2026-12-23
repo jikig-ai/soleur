@@ -31,7 +31,9 @@ vi.mock("../server/observability", () => ({ warnSilentFallback: mockWarn, report
 
 import { createCanUseTool, gateStatusWriteOp, type CanUseToolContext, type StatusGuard } from "../server/permission-callback";
 import { abortableReviewGate, REVIEW_GATE_TIMEOUT_MS } from "../server/review-gate";
-import { EMAIL_DENY_BODY, EMAIL_DENY_RECIPIENT } from "../server/tool-tiers";
+import { EMAIL_DENY_BODY, EMAIL_DENY_RECIPIENT, EMAIL_DENY_REPLY_TO, EMAIL_DENY_SUBJECT, EMAIL_DENY_SUPPRESS } from "../server/tool-tiers";
+import { TOOL_INPUT_CAPS } from "../server/approval/canonical";
+import { SAMPLES } from "./approval/fixtures";
 import { ACTIVE_STATUSES_FOR_FINALIZE } from "../server/conversation-finalize-statuses";
 
 const P = "mcp__soleur_platform__";
@@ -724,4 +726,72 @@ describe("Bash class follows the same deterministic status rule", () => {
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+describe("an input over its cap is refused before any card (#11534)", () => {
+  /** The five fields the email card refuses first, with its own text. */
+  const CARD_TEXT: Record<string, string> = {
+    "email_send.to": EMAIL_DENY_RECIPIENT,
+    "email_send.replyTo": EMAIL_DENY_REPLY_TO,
+    "email_send.subject": EMAIL_DENY_SUBJECT,
+    "email_send.body": EMAIL_DENY_BODY,
+    "email_reply.subject": EMAIL_DENY_SUBJECT,
+    "email_reply.body": EMAIL_DENY_BODY,
+    "email_suppress.recipient": EMAIL_DENY_SUPPRESS,
+  };
+  const CASES = Object.entries(TOOL_INPUT_CAPS).flatMap(([tool, caps]) =>
+    Object.entries(caps).flatMap(([field, cap]) => [false, true].map((flag) => [tool.slice(P.length), field, flag, cap as number] as const)),
+  );
+
+  test.each(CASES)("%s %s (flag on: %s): no card, the text names the field and the limit, the value is never logged", async (tool, field, flag, cap) => {
+    const input = structuredClone(SAMPLES[`${P}${tool}`].input);
+    const [head, tail] = field.split(".");
+    const marker = "z".repeat(cap + 1);
+    if (field === "inputs") input.inputs = { k: marker };
+    else if (tail) (input[head] as Record<string, unknown>)[tail] = marker;
+    else input[head] = marker;
+    const submit = vi.fn();
+    const { ctx, deps } = makeCtx(() => Promise.resolve("Approve"), {
+      ctxExtra: { platformToolNames: Object.keys(TOOL_INPUT_CAPS) },
+      extra: {
+        approval: { isEnabled: vi.fn(async () => flag), viewerRole: vi.fn(async () => "owner"), grants: new ExecutionGrants(), workspaceId: "ws", submit },
+      },
+    });
+    const res = await callTool(ctx, tool, {}, input);
+    const cardText = CARD_TEXT[`${tool}.${field}`];
+    const limit = field === "inputs" ? "25 entries or 65535 characters" : `${cap} characters`;
+    expect(res).toEqual({
+      behavior: "deny",
+      message:
+        cardText ??
+        `The ${field} is over its limit of ${limit}, so the action was not performed. Tell the user the limit was hit and ask how to proceed. Do not cut the text on your own.`,
+    });
+    expect(deps.abortableReviewGate).not.toHaveBeenCalled();
+    expect(deps.sendToClient).not.toHaveBeenCalled();
+    expect(deps.notifyOfflineUser).not.toHaveBeenCalled();
+    expect(statuses(deps)).toEqual([]);
+    expect(submit).not.toHaveBeenCalled();
+    const reports = mockWarn.mock.calls.filter((c) => (c[1] as { op?: string }).op === "approval-invalid-input");
+    if (cardText) expect(reports).toEqual([]);
+    else {
+      expect(reports).toHaveLength(1);
+      expect((reports[0][1] as { extra: unknown }).extra).toEqual({
+        tool: `${P}${tool}`,
+        conversationId: "c",
+        workspaceId: "ws",
+        userId: "u",
+        stage: "cap",
+        field,
+      });
+    }
+    const logged = JSON.stringify([mockWarn.mock.calls, log.warn.mock.calls, mockLogDecision.mock.calls]);
+    expect(logged).not.toContain("zzzz");
+    expect(logged).not.toContain(String(cap + 1));
+  });
+
+  test("a tool with no caps of its own is not checked here", async () => {
+    const { ctx, deps } = makeCtx(() => Promise.resolve("Approve"));
+    expect((await callTool(ctx, "crm_note_append", {}, { body: "z".repeat(100_000) })).behavior).toBe("allow");
+    expect(deps.abortableReviewGate).toHaveBeenCalledTimes(1);
+  });
 });

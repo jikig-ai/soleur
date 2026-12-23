@@ -36,7 +36,8 @@ import {
 } from "./review-gate";
 import { getToolTier, buildGateCard, buildOfflineGateMessage, pluginToolPrefix, type ToolTier } from "./tool-tiers";
 import { isApprovalRequiredTool } from "./approval/tools";
-import { APPROVAL_SESSION_FULL_DENY, APPROVAL_UNAVAILABLE_DENY, runApprovalGate } from "./approval/gate-flow";
+import { APPROVAL_SESSION_FULL_DENY, APPROVAL_UNAVAILABLE_DENY, approvalOverCapDeny, runApprovalGate } from "./approval/gate-flow";
+import { overCapField } from "./approval/canonical";
 import { reportApprovalOp } from "./approval/ops";
 import type { ApprovalGateDeps } from "./approval/gate-types";
 import {
@@ -1719,6 +1720,21 @@ export function createCanUseTool(ctx: CanUseToolContext): CanUseTool {
           );
           logPermissionDecision("canUseTool-platform-gated", toolName, "deny", "input not reviewable");
           return { behavior: "deny" as const, message: gateCard.deny };
+        }
+
+        // #11534: an input over its cap is refused before a card exists, with the approval queue on or off, so nobody approves
+        // a card the tool would then refuse. The report names the field, never the value or its length.
+        const overCap = isApprovalRequiredTool(toolName) ? overCapField(toolName, toolInput) : null;
+        if (overCap) {
+          reportApprovalOp("invalidInput", null, {
+            toolName,
+            conversationId: ctx.conversationId,
+            workspaceId: deps.approval?.workspaceId,
+            userId: ctx.userId,
+            extra: { stage: "cap", field: overCap.field },
+          });
+          logPermissionDecision("canUseTool-platform-gated", toolName, "deny", "input over its limit");
+          return { behavior: "deny" as const, message: approvalOverCapDeny(overCap) };
         }
 
         // Stacked cards are bounded: Bash and platform gates count together, and so do reserved slots.
