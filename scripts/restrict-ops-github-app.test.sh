@@ -22,15 +22,20 @@ check() {
   fi
 }
 
-# Instrument self-test (ADR-193): verify check() moves both PASS and FAIL.
-_self_pass=0
-_self_fail=0
-if true; then _self_pass=1; fi
-if ! false; then _self_fail=1; fi
-if [[ "$_self_pass" -ne 1 || "$_self_fail" -ne 1 ]]; then
-  printf 'FATAL: test instrument self-test failed\n' >&2
+# Instrument self-test (ADR-193): invoke check() directly and prove it moves PASS, FAIL, and TOTAL, then reset.
+check "self-pass" true >/dev/null
+if [[ "$PASS" -ne 1 || "$FAIL" -ne 0 || "$TOTAL" -ne 1 ]]; then
+  printf 'FATAL: test instrument self-test (pass) failed\n' >&2
   exit 1
 fi
+check "self-fail" false >/dev/null
+if [[ "$PASS" -ne 1 || "$FAIL" -ne 1 || "$TOTAL" -ne 2 ]]; then
+  printf 'FATAL: test instrument self-test (fail) failed\n' >&2
+  exit 1
+fi
+PASS=0
+FAIL=0
+TOTAL=0
 
 echo "=== restrict-ops-github-app.test.sh ==="
 
@@ -103,6 +108,7 @@ chmod +x "$MOCK_BIN/doppler"
 cat > "$TMP/mock_server.py" <<'EOF'
 import http.server
 import json
+import os
 import sys
 import urllib.parse
 
@@ -219,8 +225,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
-with open(PORT_PATH, "w", encoding="utf-8") as f:
+tmp_port = PORT_PATH + ".tmp"
+with open(tmp_port, "w", encoding="utf-8") as f:
     f.write(str(server.server_address[1]))
+os.replace(tmp_port, PORT_PATH)
 server.serve_forever()
 EOF
 
@@ -228,8 +236,16 @@ python3 -I "$TMP/mock_server.py" "$STATE_FILE" "$LOG_FILE" "$PORT_FILE" &
 SERVER_PID=$!
 for _ in $(seq 1 50); do
   [[ -s "$PORT_FILE" ]] && break
+  if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+    printf 'FATAL: mock server exited prematurely\n' >&2
+    exit 1
+  fi
   sleep 0.05
 done
+if [[ ! -s "$PORT_FILE" ]]; then
+  printf 'FATAL: mock server failed to write port file\n' >&2
+  exit 1
+fi
 PORT="$(cat "$PORT_FILE")"
 API_BASE="http://127.0.0.1:${PORT}"
 AUTH_URL="http://127.0.0.1:${PORT}/auth/v1/authorize?provider=github"
@@ -284,6 +300,8 @@ elif mode == "missing_owning_org":
     state["next_links"] = {}
 elif mode == "bad_link_origin":
     state["next_links"] = {"1": '<https://evil.example/app/installations?page=2>; rel="next"'}
+elif mode == "malformed_link":
+    state["next_links"] = {"1": 'not-a-valid-link-segment, <https://api.github.com/app/installations?page=2>; rel="next"'}
 elif mode == "bool_account_id":
     state["installations_pages"] = {"1": [{"id": 111001, "account": {"id": True, "login": "bad", "type": "Organization"}}]}
     state["next_links"] = {}
@@ -293,10 +311,35 @@ elif mode == "bad_auth_host":
     doppler["soleur/prd/OAUTH_PROBE_GITHUB_CLIENT_ID"] = cust_client
     state["installations_pages"] = {"1": state["installations_pages"]["1"]}
     state["next_links"] = {}
+elif mode == "auth_newline_bypass":
+    state["auth_location"] = f"https://github.com/login/oauth/authorize?client_id={ops_client}%0A"
+    doppler["soleur/prd/GITHUB_CLIENT_ID"] = ops_client
+    doppler["soleur/prd/OAUTH_PROBE_GITHUB_CLIENT_ID"] = ops_client
+    state["installations_pages"] = {"1": state["installations_pages"]["1"]}
+    state["next_links"] = {}
+elif mode == "coupled_zero_ext":
+    state["auth_location"] = f"https://github.com/login/oauth/authorize?client_id={ops_client}"
+    doppler["soleur/prd/GITHUB_CLIENT_ID"] = ops_client
+    doppler["soleur/prd/OAUTH_PROBE_GITHUB_CLIENT_ID"] = ops_client
+    state["installations_pages"] = {"1": state["installations_pages"]["1"]}
+    state["next_links"] = {}
+elif mode == "doppler_gh_client_mismatch":
+    state["auth_location"] = f"https://github.com/login/oauth/authorize?client_id={cust_client}"
+    doppler["soleur/prd/GITHUB_CLIENT_ID"] = ops_client
+    doppler["soleur/prd/OAUTH_PROBE_GITHUB_CLIENT_ID"] = cust_client
+    state["installations_pages"] = {"1": state["installations_pages"]["1"]}
+    state["next_links"] = {}
 elif mode == "doppler_mismatch":
     state["auth_location"] = f"https://github.com/login/oauth/authorize?client_id={cust_client}"
     doppler["soleur/prd/GITHUB_CLIENT_ID"] = cust_client
     doppler["soleur/prd/OAUTH_PROBE_GITHUB_CLIENT_ID"] = ops_client
+    state["installations_pages"] = {"1": state["installations_pages"]["1"]}
+    state["next_links"] = {}
+elif mode == "missing_soleur_repo_install":
+    state["repo_installation"] = None
+    state["auth_location"] = f"https://github.com/login/oauth/authorize?client_id={cust_client}"
+    doppler["soleur/prd/GITHUB_CLIENT_ID"] = cust_client
+    doppler["soleur/prd/OAUTH_PROBE_GITHUB_CLIENT_ID"] = cust_client
     state["installations_pages"] = {"1": state["installations_pages"]["1"]}
     state["next_links"] = {}
 elif mode == "visibility_403":
@@ -346,18 +389,27 @@ T_RC=0
 bash -x "$SUT" --stage audit >"$TMP/xtrace.out" 2>"$TMP/xtrace.err" || T_RC=$?
 check "T12.2: bash -x exits 78 before reading credentials" test "$T_RC" -eq 78
 
-# T12.3: --apply rejected on non-prune stages with exit 2
+# T12.3: --apply rejected on non-prune stages with exit 2; trailing --stage exits 2
 T_RC=0
 run_sut "$TMP/badapply.out" "$TMP/badapply.err" --stage audit --apply || T_RC=$?
-check "T12.3: --apply on audit exits 2" test "$T_RC" -eq 2
+check "T12.3a: --apply on audit exits 2" bash -c "[[ '$T_RC' -eq 2 ]] && grep -qF -- '--apply is valid only with --stage prune-external' '$TMP/badapply.err'"
 
-# T12.4: non-loopback test seam override rejected with exit 2
+T_RC=0
+bash "$SUT" --stage >"$TMP/nostage.out" 2>"$TMP/nostage.err" || T_RC=$?
+check "T12.3b: trailing --stage without value exits 2" bash -c "[[ '$T_RC' -eq 2 ]] && grep -qF -- '--stage requires a value' '$TMP/nostage.err'"
+
+# T12.4: non-loopback test seam override and ungated RESTRICT_OPS_TMPFS_DIR rejected with exit 2
 T_RC=0
 PATH="$MOCK_BIN:$PATH" MOCK_PEM_FILE="$TMP/synth.pem" MOCK_DOPPLER_STATE="$DOPPLER_STATE" \
   RESTRICT_OPS_TMPFS_DIR="$MOCK_TMPFS" RESTRICT_OPS_ALLOW_INSECURE_API_BASE=1 \
   RESTRICT_OPS_GITHUB_API_BASE="https://evil.example" \
   bash "$SUT" --stage audit >"$TMP/badhost.out" 2>"$TMP/badhost.err" || T_RC=$?
-check "T12.4: non-loopback override exits 2" test "$T_RC" -eq 2
+check "T12.4a: non-loopback override exits 2" bash -c "[[ '$T_RC' -eq 2 ]] && grep -qF 'test seam requires loopback' '$TMP/badhost.err'"
+
+T_RC=0
+PATH="$MOCK_BIN:$PATH" RESTRICT_OPS_TMPFS_DIR="$MOCK_TMPFS" \
+  bash "$SUT" --stage audit >"$TMP/badtmpfs.out" 2>"$TMP/badtmpfs.err" || T_RC=$?
+check "T12.4b: RESTRICT_OPS_TMPFS_DIR without test seam exits 2" bash -c "[[ '$T_RC' -eq 2 ]] && grep -qF 'RESTRICT_OPS_TMPFS_DIR override refused' '$TMP/badtmpfs.err'"
 
 # T12.5: audit on coupled + public + paginated external installs prints exact 6 neutral tokens with zero leaks
 write_state "coupled_public_with_ext"
@@ -415,53 +467,78 @@ assert int(sys.argv[2]) != 0
 assert state["deleted_ids"] == []
 PY
 
-# T12.9: off-origin Link header and bool account.id both fail closed
+# T12.9: off-origin/malformed Link header, bool account.id, non-204 DELETE fail closed with explicit stderr
 write_state "bad_link_origin"
 T_RC=0
 run_sut "$TMP/badlink.out" "$TMP/badlink.err" --stage audit || T_RC=$?
-check "T12.9a: off-origin Link header fails closed" test "$T_RC" -ne 0
+check "T12.9a: off-origin Link header fails closed" bash -c "[[ '$T_RC' -ne 0 ]] && grep -qF 'Link next URL origin mismatch' '$TMP/badlink.err'"
+
+write_state "malformed_link"
+T_RC=0
+run_sut "$TMP/malformlink.out" "$TMP/malformlink.err" --stage audit || T_RC=$?
+check "T12.9b: malformed Link segment fails closed" bash -c "[[ '$T_RC' -ne 0 ]] && grep -qF 'malformed Link header segment' '$TMP/malformlink.err'"
 
 write_state "bool_account_id"
 T_RC=0
 run_sut "$TMP/boolid.out" "$TMP/boolid.err" --stage audit || T_RC=$?
-check "T12.9b: boolean account.id fails closed" test "$T_RC" -ne 0
+check "T12.9c: boolean account.id fails closed" bash -c "[[ '$T_RC' -ne 0 ]] && grep -qF 'malformed installation account.id' '$TMP/boolid.err'"
 
 write_state "delete_500"
 T_RC=0
 run_sut "$TMP/del500.out" "$TMP/del500.err" --stage prune-external --apply || T_RC=$?
-check "T12.9c: non-204 DELETE fails closed" test "$T_RC" -ne 0
+check "T12.9d: non-204 DELETE fails closed" bash -c "[[ '$T_RC' -ne 0 ]] && grep -qF 'unexpected HTTP 500' '$TMP/del500.err'"
 
-# T12.10: pre-private-check rejects external installs, wrong auth host, Doppler mismatch; passes compliant fixture
+# T12.10: pre-private-check rejects external installs, wrong auth host, %0A newline bypass, coupled ops_client, Doppler mismatches, missing soleur repo install; passes compliant fixture
 write_state "decoupled_public_with_ext"
 T_RC=0
 run_sut "$TMP/ppc1.out" "$TMP/ppc1.err" --stage pre-private-check || T_RC=$?
-check "T12.10a: pre-private-check fails when external installs remain" test "$T_RC" -ne 0
+check "T12.10a: pre-private-check fails when external installs remain" bash -c "[[ '$T_RC' -ne 0 ]] && grep -qx 'external_installations_present=true' '$TMP/ppc1.out' && grep -qF 'pre-private-check failed' '$TMP/ppc1.err'"
 
 write_state "bad_auth_host"
 T_RC=0
 run_sut "$TMP/ppc2.out" "$TMP/ppc2.err" --stage pre-private-check || T_RC=$?
-check "T12.10b: pre-private-check fails on wrong Supabase Location host" test "$T_RC" -ne 0
+check "T12.10b: pre-private-check fails on wrong Supabase Location host" bash -c "[[ '$T_RC' -ne 0 ]] && grep -qx 'oauth_decoupled_from_ops=false' '$TMP/ppc2.out' && grep -qF 'pre-private-check failed' '$TMP/ppc2.err'"
+
+write_state "auth_newline_bypass"
+T_RC=0
+run_sut "$TMP/ppc2b.out" "$TMP/ppc2b.err" --stage pre-private-check || T_RC=$?
+check "T12.10c: pre-private-check rejects percent-encoded newline %0A in client_id" bash -c "[[ '$T_RC' -ne 0 ]] && grep -qx 'oauth_decoupled_from_ops=false' '$TMP/ppc2b.out' && grep -qF 'pre-private-check failed' '$TMP/ppc2b.err'"
+
+write_state "coupled_zero_ext"
+T_RC=0
+run_sut "$TMP/ppc2c.out" "$TMP/ppc2c.err" --stage pre-private-check || T_RC=$?
+check "T12.10d: pre-private-check rejects coupled ops client_id even with 0 external installs" bash -c "[[ '$T_RC' -ne 0 ]] && grep -qx 'external_installations_present=false' '$TMP/ppc2c.out' && grep -qx 'oauth_decoupled_from_ops=false' '$TMP/ppc2c.out'"
+
+write_state "doppler_gh_client_mismatch"
+T_RC=0
+run_sut "$TMP/ppc3a.out" "$TMP/ppc3a.err" --stage pre-private-check || T_RC=$?
+check "T12.10e: pre-private-check fails on Doppler GITHUB_CLIENT_ID mismatch" bash -c "[[ '$T_RC' -ne 0 ]] && grep -qx 'doppler_oauth_decoupled_from_ops=false' '$TMP/ppc3a.out' && grep -qF 'pre-private-check failed' '$TMP/ppc3a.err'"
 
 write_state "doppler_mismatch"
 T_RC=0
-run_sut "$TMP/ppc3.out" "$TMP/ppc3.err" --stage pre-private-check || T_RC=$?
-check "T12.10c: pre-private-check fails on Doppler OAuth mismatch" test "$T_RC" -ne 0
+run_sut "$TMP/ppc3b.out" "$TMP/ppc3b.err" --stage pre-private-check || T_RC=$?
+check "T12.10f: pre-private-check fails on Doppler OAUTH_PROBE_GITHUB_CLIENT_ID mismatch" bash -c "[[ '$T_RC' -ne 0 ]] && grep -qx 'doppler_oauth_decoupled_from_ops=false' '$TMP/ppc3b.out' && grep -qF 'pre-private-check failed' '$TMP/ppc3b.err'"
+
+write_state "missing_soleur_repo_install"
+T_RC=0
+run_sut "$TMP/ppc3c.out" "$TMP/ppc3c.err" --stage pre-private-check || T_RC=$?
+check "T12.10g: pre-private-check fails when soleur_repo_installed=false" bash -c "[[ '$T_RC' -ne 0 ]] && grep -qx 'soleur_repo_installed=false' '$TMP/ppc3c.out' && grep -qF 'pre-private-check failed' '$TMP/ppc3c.err'"
 
 write_state "pre_private_ready"
 T_RC=0
 run_sut "$TMP/ppc4.out" "$TMP/ppc4.err" --stage pre-private-check || T_RC=$?
-check "T12.10d: pre-private-check must-PASS control exits 0 on compliant fixture" test "$T_RC" -eq 0
+check "T12.10h: pre-private-check must-PASS control exits 0 on compliant fixture" test "$T_RC" -eq 0
 
 # T12.11: verify-private rejects 200 and 403, passes on 404 + compliant + transient 401 retry
 write_state "pre_private_ready"
 T_RC=0
 run_sut "$TMP/vp1.out" "$TMP/vp1.err" --stage verify-private || T_RC=$?
-check "T12.11a: verify-private fails when GET /apps/soleur-ai returns 200" test "$T_RC" -ne 0
+check "T12.11a: verify-private fails when GET /apps/soleur-ai returns 200" bash -c "[[ '$T_RC' -ne 0 ]] && grep -qx 'visibility=public' '$TMP/vp1.out' && grep -qF 'verify-private failed' '$TMP/vp1.err'"
 
 write_state "visibility_403"
 T_RC=0
 run_sut "$TMP/vp2.out" "$TMP/vp2.err" --stage verify-private || T_RC=$?
-check "T12.11b: verify-private fails when GET /apps/soleur-ai returns 403" test "$T_RC" -ne 0
+check "T12.11b: verify-private fails when GET /apps/soleur-ai returns 403" bash -c "[[ '$T_RC' -ne 0 ]] && grep -qF 'unexpected HTTP 403' '$TMP/vp2.err'"
 
 write_state "private_ready"
 T_RC=0
@@ -476,7 +553,7 @@ run_sut "$TMP/vp4.out" "$TMP/vp4.err" --stage verify-private || T_RC=$?
 check "T12.11d: transient 401 on authenticated GET retries and succeeds" test "$T_RC" -eq 0
 
 # Assertion-count floor (ADR-193: direct printf + exit 1, never through check()).
-MIN_TOTAL=19
+MIN_TOTAL=26
 if [[ "$TOTAL" -lt "$MIN_TOTAL" ]]; then
   printf 'FATAL: assertion floor violated (%d < %d)\n' "$TOTAL" "$MIN_TOTAL" >&2
   exit 1

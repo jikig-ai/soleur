@@ -162,9 +162,18 @@ describe("ops-bindings", () => {
     );
     expect(fetchMock).toHaveBeenCalledTimes(4);
 
-    // Telemetry deduped per (installationId:state) and strictly omits installationId
-    expect(reportSilentFallback).toHaveBeenCalledTimes(3);
-    for (const [errArg, meta] of reportSilentFallback.mock.calls) {
+    // 42001 & 42002 are authoritative disallowed; 42003 (id_mismatch) emits
+    // neutral installation-parse + ops-installation-binding (uncached unknown).
+    const bindingEvents = reportSilentFallback.mock.calls.filter(
+      ([, meta]) => meta.op === "ops-installation-binding",
+    );
+    const parseEvents = reportSilentFallback.mock.calls.filter(
+      ([, meta]) => meta.op === "installation-parse",
+    );
+    expect(bindingEvents).toHaveLength(3);
+    expect(parseEvents).toHaveLength(1);
+    expect(parseEvents[0][1].tags).toMatchObject({ kind: "ops", reason: "id_mismatch" });
+    for (const [errArg, meta] of bindingEvents) {
       expect(errArg).toEqual({
         name: "OpsInstallationNotAllowedError",
         message: "Ops GitHub App installation is not allowed",
@@ -172,8 +181,8 @@ describe("ops-bindings", () => {
       expect(meta).toMatchObject({
         feature: "github-app",
         op: "ops-installation-binding",
-        tags: { state: "disallowed", reason: expect.any(String) },
-        extra: { state: "disallowed", reason: expect.any(String) },
+        tags: { state: expect.stringMatching(/^(disallowed|unknown)$/), reason: expect.any(String) },
+        extra: { state: expect.stringMatching(/^(disallowed|unknown)$/), reason: expect.any(String) },
       });
       expect(meta.extra).not.toHaveProperty("installationId");
       expect(JSON.stringify(meta)).not.toContain("42001");
@@ -183,17 +192,29 @@ describe("ops-bindings", () => {
   });
 
   it("T3a: retries transient 401 with fresh App JWT and 503/network errors with 500ms/1000ms backoff", async () => {
+    vi.setSystemTime(new Date("2026-12-23T08:00:00.600Z"));
+    const seenIats: number[] = [];
     const fetchMock = vi
       .fn()
-      .mockResolvedValueOnce(new Response("bad jwt", { status: 401 }))
-      .mockResolvedValueOnce(new Response("upstream", { status: 503 }))
-      .mockResolvedValueOnce(
-        installationResponse(43001, {
+      .mockImplementationOnce(async (_url: unknown, init?: RequestInit) => {
+        const auth = String((init?.headers as Record<string, string>)?.Authorization ?? "");
+        seenIats.push(JSON.parse(Buffer.from(auth.slice(7).split(".")[1], "base64url").toString()).iat);
+        return new Response("bad jwt", { status: 401 });
+      })
+      .mockImplementationOnce(async (_url: unknown, init?: RequestInit) => {
+        const auth = String((init?.headers as Record<string, string>)?.Authorization ?? "");
+        seenIats.push(JSON.parse(Buffer.from(auth.slice(7).split(".")[1], "base64url").toString()).iat);
+        return new Response("upstream", { status: 503 });
+      })
+      .mockImplementationOnce(async (_url: unknown, init?: RequestInit) => {
+        const auth = String((init?.headers as Record<string, string>)?.Authorization ?? "");
+        seenIats.push(JSON.parse(Buffer.from(auth.slice(7).split(".")[1], "base64url").toString()).iat);
+        return installationResponse(43001, {
           id: 145963795,
           login: "jikig-ai",
           type: "Organization",
-        }),
-      );
+        });
+      });
     vi.stubGlobal("fetch", fetchMock);
 
     const promise = assertOpsInstallationAllowed(43001);
@@ -205,6 +226,64 @@ describe("ops-bindings", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     await vi.advanceTimersByTimeAsync(1);
     await expect(promise).resolves.toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(seenIats[1]).toBeGreaterThan(seenIats[0]);
+    expect(seenIats[2]).toBeGreaterThan(seenIats[1]);
+  });
+
+  it("T3d: retries transient HTTP 200 body-read errors without poisoning the 60s disallowed cache", async () => {
+    const bodyErr = new TypeError("fetch failed");
+    const brokenBodyResponse = {
+      status: 200,
+      json: () => Promise.reject(bodyErr),
+      body: null,
+    } as unknown as Response;
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(brokenBodyResponse)
+      .mockResolvedValueOnce(
+        installationResponse(43010, {
+          id: 145963795,
+          login: "jikig-ai",
+          type: "Organization",
+        }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const p = assertOpsInstallationAllowed(43010);
+    await vi.advanceTimersByTimeAsync(500);
+    await expect(p).resolves.toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("coalesces concurrent in-flight lookups and leaves account:null uncached", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockImplementationOnce(async () =>
+        installationResponse(43011, {
+          id: 145963795,
+          login: "jikig-ai",
+          type: "Organization",
+        }),
+      )
+      .mockResolvedValueOnce(installationResponse(43012, null))
+      .mockResolvedValueOnce(
+        installationResponse(43012, {
+          id: 145963795,
+          login: "jikig-ai",
+          type: "Organization",
+        }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await Promise.all([
+      assertOpsInstallationAllowed(43011),
+      assertOpsInstallationAllowed(43011),
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await expect(isOpsInstallationAllowed(43012)).resolves.toBe("unknown");
+    await expect(isOpsInstallationAllowed(43012)).resolves.toBe("allowed");
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 

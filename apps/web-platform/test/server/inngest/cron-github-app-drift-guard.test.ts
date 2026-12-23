@@ -1639,16 +1639,6 @@ describe("cronGithubAppDriftGuardHandler — dual-App customer target (ADR-350)"
   it("T9: customer probe fails loud on missing_expected_client_id and client_id_mismatch", async () => {
     process.env.CUSTOMER_GITHUB_APP_ID = "54321";
     process.env.CUSTOMER_GITHUB_APP_PRIVATE_KEY = "dummy-customer-key";
-    delete process.env.OAUTH_PROBE_GITHUB_CLIENT_ID;
-    const { cronGithubAppDriftGuardHandler } = await importHandler();
-    const outMissing = await cronGithubAppDriftGuardHandler({
-      step: makeStep(),
-      logger,
-    });
-    expect(outMissing.failureMode).toBe("missing_expected_client_id");
-    expect(outMissing.failureLabel).toBe("ci/guard-broken");
-
-    process.env.OAUTH_PROBE_GITHUB_CLIENT_ID = "Iv23ExpectedOther001";
     createAppJwtOctokitSpy.mockImplementation(
       async (opts?: { appIdEnv?: string }) => ({
         octokit: {
@@ -1666,6 +1656,16 @@ describe("cronGithubAppDriftGuardHandler — dual-App customer target (ADR-350)"
         },
       }),
     );
+    delete process.env.OAUTH_PROBE_GITHUB_CLIENT_ID;
+    const { cronGithubAppDriftGuardHandler } = await importHandler();
+    const outMissing = await cronGithubAppDriftGuardHandler({
+      step: makeStep(),
+      logger,
+    });
+    expect(outMissing.failureMode).toBe("missing_expected_client_id");
+    expect(outMissing.failureLabel).toBe("ci/guard-broken");
+
+    process.env.OAUTH_PROBE_GITHUB_CLIENT_ID = "Iv23ExpectedOther001";
     const outMismatch = await cronGithubAppDriftGuardHandler({
       step: makeStep(),
       logger,
@@ -1799,8 +1799,25 @@ describe("cronGithubAppDriftGuardHandler — ops restriction posture (#14428)", 
   it("T8: errorCarriesLeak rethrows from GET /app, GET /app/installations, and visibility probe catches across step boundary", async () => {
     const syntheticJwt = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiIxMjM0NSJ9.signature";
     const leakErr = Object.assign(new Error("transport failed"), {
+      status: 401,
       request: { headers: { authorization: `Bearer ${syntheticJwt}` } },
     });
+
+    // 0. GET /app catch
+    octokitRequestSpy.mockImplementation(async (route: string) => {
+      if (route === "GET /app") throw leakErr;
+      return { data: { items: [] } };
+    });
+    const { cronGithubAppDriftGuardHandler } = await importHandler();
+    const memo0: StepMemo = new Map();
+    const res0 = await runLikeInngest(
+      ({ step, attempt, maxAttempts }) =>
+        cronGithubAppDriftGuardHandler({ step, logger, attempt, maxAttempts }),
+      { memo: memo0, maxAttempts: 2 },
+    );
+    expect((res0.value as { failureMode: string }).failureMode).toBe("leak_tripwire_fired");
+    expect((res0.value as { failureLabel: string }).failureLabel).toBe("security/leak-suspected");
+    expect(JSON.stringify([...memo0.values()])).not.toContain(syntheticJwt);
 
     // 1. GET /app/installations catch
     octokitRequestSpy.mockImplementation(async (route: string) => {
@@ -1808,7 +1825,6 @@ describe("cronGithubAppDriftGuardHandler — ops restriction posture (#14428)", 
       if (route === "GET /app/installations") throw leakErr;
       return { data: { items: [] } };
     });
-    const { cronGithubAppDriftGuardHandler } = await importHandler();
     const memo1: StepMemo = new Map();
     const res1 = await runLikeInngest(
       ({ step, attempt, maxAttempts }) =>
@@ -1847,5 +1863,68 @@ describe("cronGithubAppDriftGuardHandler — ops restriction posture (#14428)", 
     );
     expect((res2.value as { failureMode: string }).failureMode).toBe("leak_tripwire_fired");
     expect((res2.value as { failureLabel: string }).failureLabel).toBe("security/leak-suspected");
+  });
+
+  it("T9b: unquoted Link rel=next, triggers installation_list_truncated and pre-O1 customer client_id_mismatch does not blind permission_unexpected_grant", async () => {
+    // Unquoted rel=next before comma in Link header
+    octokitRequestSpy.mockImplementation(async (route: string) => {
+      if (route === "GET /app") return { status: 200, data: healthyAppResponse, headers: {} };
+      if (route === "GET /app/installations") {
+        return {
+          status: 200,
+          data: healthyInstallationsResponse.data,
+          headers: { link: "<https://api.github.com/app/installations?page=2>; rel=next, <https://api.github.com/app/installations?page=3>; rel=last" },
+        };
+      }
+      return { data: { items: [] } };
+    });
+    const { cronGithubAppDriftGuardHandler } = await importHandler();
+    const outTrunc = await cronGithubAppDriftGuardHandler({ step: makeStep(), logger });
+    expect(outTrunc.failureMode).toBe("installation_list_truncated");
+
+    // Pre-O1 customer client_id_mismatch must NOT mask CLO C3 unexpected permission grant
+    process.env.CUSTOMER_GITHUB_APP_ID = "6267529";
+    process.env.CUSTOMER_GITHUB_APP_PRIVATE_KEY = "-----BEGIN PRIVATE KEY-----\nTEST\n-----END PRIVATE KEY-----";
+    process.env.OAUTH_PROBE_GITHUB_CLIENT_ID = "Iv23li9p88M5ZxYv1b7V"; // pre-O1 ops client_id
+    existsSpyValue.value = true;
+    readFileSpy.mockImplementation(async (p: string) => {
+      if (typeof p === "string" && p.includes("MANIFEST_DRIFT_SUPPRESS_UNTIL")) return "";
+      if (typeof p === "string" && p.includes("customer-manifest")) {
+        return JSON.stringify({
+          default_permissions: { contents: "write", metadata: "read" },
+          default_events: [],
+        });
+      }
+      return DEFAULT_MANIFEST;
+    });
+    let appCall = 0;
+    octokitRequestSpy.mockImplementation(async (route: string) => {
+      if (route === "GET /app") {
+        appCall += 1;
+        if (appCall === 1) return { status: 200, data: healthyAppResponse, headers: {} };
+        return {
+          status: 200,
+          data: {
+            id: 6267529,
+            slug: "soleur-customer",
+            client_id: "Iv23lifGzTlhd7BKUF8c",
+            permissions: { contents: "write", metadata: "read", secrets: "write" },
+            events: [],
+          },
+          headers: {},
+        };
+      }
+      if (route === "GET /app/installations") {
+        return {
+          status: 200,
+          data: healthyInstallationsResponse.data,
+          headers: { link: "" },
+        };
+      }
+      return { data: { items: [] } };
+    });
+    const outCust = await cronGithubAppDriftGuardHandler({ step: makeStep(), logger });
+    expect(outCust.failureMode).toBe("permission_unexpected_grant");
+    expect(outCust.failureLabel).toBe("ci/auth-broken");
   });
 });

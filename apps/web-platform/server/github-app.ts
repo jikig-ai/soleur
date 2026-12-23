@@ -264,7 +264,7 @@ const AppInstallationSummarySchema = z.object({
 
 type AppInstallationSummary = z.infer<typeof AppInstallationSummarySchema>;
 
-function assertInstallationKindAllowed(
+export function assertInstallationKindAllowed(
   kind: AppKind,
   installationId: number,
 ): Promise<void> {
@@ -280,27 +280,28 @@ function assertInstallationKindAllowed(
   }
 }
 
-async function awaitWithSignal(
+export async function awaitWithSignal(
   promise: Promise<void>,
   signal?: AbortSignal,
 ): Promise<void> {
+  const safePromise = Promise.resolve(promise);
   if (!signal) {
-    await promise;
+    await safePromise;
     return;
   }
   if (signal.aborted) {
-    promise.catch(() => {});
+    void safePromise.catch(() => {});
     throw signal.reason instanceof Error
       ? signal.reason
       : new DOMException("Aborted", "AbortError");
   }
   // Avoid unhandled rejection if the caller signal aborts first; the
   // shared binding lookup completes cleanly in the background for other waiters.
-  promise.catch(() => {});
+  void safePromise.catch(() => {});
   let onAbort: (() => void) | undefined;
   try {
     await Promise.race([
-      promise,
+      safePromise,
       new Promise<never>((_, reject) => {
         onAbort = () =>
           reject(
@@ -308,10 +309,6 @@ async function awaitWithSignal(
               ? signal.reason
               : new DOMException("Aborted", "AbortError"),
           );
-        if (signal.aborted) {
-          onAbort();
-          return;
-        }
         signal.addEventListener("abort", onAbort, { once: true });
       }),
     ]);
@@ -476,6 +473,17 @@ export async function getInstallationAccount(
   kind: AppKind,
   installationId: number,
 ): Promise<InstallationAccount> {
+  switch (kind) {
+    case "ops":
+      await assertOpsInstallationAllowed(installationId);
+      break;
+    case "customer":
+      break;
+    default: {
+      const unreachable: never = kind;
+      return unreachable;
+    }
+  }
   return (await getInstallationDetails(kind, installationId)).account;
 }
 
@@ -516,12 +524,25 @@ export async function verifyInstallationOwnership(
 ): Promise<VerifyResult> {
   const refuse = (reason: VerifyRefusalReason): VerifyResult => {
     log.warn({ installationId, reason }, "Installation ownership refused");
-    return {
-      verified: false,
-      status: 403,
-      error: INSTALLATION_REFUSAL_ERROR,
-      ...(kind === "customer" ? { code: "installation_not_bound" as const } : {}),
-    };
+    switch (kind) {
+      case "customer":
+        return {
+          verified: false,
+          status: 403,
+          error: INSTALLATION_REFUSAL_ERROR,
+          code: "installation_not_bound",
+        };
+      case "ops":
+        return {
+          verified: false,
+          status: 403,
+          error: INSTALLATION_REFUSAL_ERROR,
+        };
+      default: {
+        const unreachable: never = kind;
+        return unreachable;
+      }
+    }
   };
   const fault = (reason: VerifyFaultReason, err?: unknown): VerifyResult => {
     log.error(
@@ -1682,13 +1703,22 @@ export async function findRepoInstallation(kind: AppKind, args: {
     if (response.status === 200) {
       const body = await readBody(response, RepoInstallationLookupSchema);
       if (!body) return { status: "indeterminate" };
-      if (
-        kind === "ops" &&
-        (body.suspended_at != null ||
-          typeof body.account.id !== "number" ||
-          !isAllowedOpsInstallationAccount(body.account.id))
-      ) {
-        return { status: "not-found" };
+      switch (kind) {
+        case "ops":
+          if (
+            body.suspended_at != null ||
+            typeof body.account.id !== "number" ||
+            !isAllowedOpsInstallationAccount(body.account.id)
+          ) {
+            return { status: "not-found" };
+          }
+          break;
+        case "customer":
+          break;
+        default: {
+          const unreachable: never = kind;
+          return unreachable;
+        }
       }
       return {
         status: "found",
@@ -1811,8 +1841,16 @@ export async function checkCallerCanCreateRepoUnder(kind: AppKind, args: {
   if (signal?.aborted) return result("indeterminate", "aborted");
 
   try {
-    if (kind === "ops") {
-      await awaitWithSignal(assertOpsInstallationAllowed(installationId), signal);
+    switch (kind) {
+      case "ops":
+        await awaitWithSignal(assertOpsInstallationAllowed(installationId), signal);
+        break;
+      case "customer":
+        break;
+      default: {
+        const unreachable: never = kind;
+        return unreachable;
+      }
     }
     let details: InstallationDetails;
     try {

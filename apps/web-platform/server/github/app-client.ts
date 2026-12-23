@@ -48,7 +48,8 @@ import { assertOpsInstallationAllowed } from "./ops-bindings";
  *   - Reads only the requested `AppKind` credentials via `appCredentials(kind)`
  *     on every call (Next.js worker boots may surface different envs
  *     across deploys).
- *   - Customer kind enforces `assertCustomerInstallationBound` before any mint.
+ *   - Customer kind enforces `assertCustomerInstallationBound` before any mint;
+ *     ops kind enforces `assertOpsInstallationAllowed` before any mint.
  *   - Auto-refreshing installation token is the responsibility of
  *     `@octokit/auth-app` internally; do NOT layer a manual cache.
  *   - PR-H+1: every response (success or error) writes one audit row
@@ -63,6 +64,7 @@ import { assertOpsInstallationAllowed } from "./ops-bindings";
  *   `audit_github_token_use.founder_id` column; a client-controlled
  *   value would let an attacker forge cross-tenant audit attribution.
  *
+ * @param kind           — GitHub App credential lane (`"customer"` or `"ops"`)
  * @param installationId — GitHub App installation id (per repo or per org)
  * @param founderId      — Soleur founder UUID derived from a session-validated
  *                          source. Audit rows attribute here.

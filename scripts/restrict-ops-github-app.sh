@@ -21,7 +21,11 @@ esac
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/lib/bearer-curl.sh
-source "$SCRIPT_DIR/lib/bearer-curl.sh"
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/lib/bearer-curl.sh" || {
+  printf 'ERROR: failed to load %s/lib/bearer-curl.sh\n' "$SCRIPT_DIR" >&2
+  exit 1
+}
 
 # Hardcoded owning-org account ID — never env-overridable.
 readonly OPS_ALLOWED_ACCOUNT_ID=145963795
@@ -36,7 +40,8 @@ APPLY=false
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --stage)
-      STAGE="${2:-}"
+      [[ $# -ge 2 ]] || { printf 'ERROR: --stage requires a value\n' >&2; exit 2; }
+      STAGE="$2"
       shift 2
       ;;
     --apply)
@@ -110,8 +115,13 @@ for dep in doppler curl openssl python3; do
 done
 
 # RAM tmpfs workdir (0700, non-symlink) with guaranteed shred cleanup.
+assert_fixture_dir() { case "${1-}" in /*) : ;; *) exit 2 ;; esac; }
 TMPFS_BASE=""
 if [[ -n "${RESTRICT_OPS_TMPFS_DIR:-}" ]]; then
+  if [[ "${RESTRICT_OPS_ALLOW_INSECURE_API_BASE:-}" != "1" ]]; then
+    printf 'ERROR: RESTRICT_OPS_TMPFS_DIR override refused without test seam\n' >&2
+    exit 2
+  fi
   TMPFS_BASE="$RESTRICT_OPS_TMPFS_DIR"
 elif [[ -d /dev/shm && -w /dev/shm ]]; then
   TMPFS_BASE="/dev/shm"
@@ -122,16 +132,13 @@ else
   exit 1
 fi
 
-umask 077
-WORK_DIR="$(mktemp -d "${TMPFS_BASE%/}/restrict-ops-gh-app.XXXXXXXX")"
-chmod 700 "$WORK_DIR"
-assert_fixture_dir() { case "${1-}" in /*) : ;; *) exit 2 ;; esac; }
-assert_fixture_dir "$WORK_DIR"
-if [[ -L "$WORK_DIR" ]]; then
-  printf 'ERROR: workdir is a symlink\n' >&2
-  exit 1
+assert_fixture_dir "$TMPFS_BASE"
+if [[ ! -d "$TMPFS_BASE" || -L "$TMPFS_BASE" || ! -w "$TMPFS_BASE" ]]; then
+  printf 'ERROR: tmpfs base directory is missing, unwritable, or a symlink\n' >&2
+  exit 2
 fi
 
+WORK_DIR=""
 cleanup() {
   if [[ -n "${WORK_DIR:-}" && -d "$WORK_DIR" && ! -L "$WORK_DIR" ]]; then
     shopt -s nullglob dotglob
@@ -153,9 +160,24 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+umask 077
+WORK_DIR="$(mktemp -d "${TMPFS_BASE%/}/restrict-ops-gh-app.XXXXXXXX")"
+chmod 700 "$WORK_DIR"
+assert_fixture_dir "$WORK_DIR"
+if [[ -L "$WORK_DIR" ]]; then
+  printf 'ERROR: workdir is a symlink\n' >&2
+  exit 1
+fi
+
 # Separate unauthenticated curl helper — NEVER uses bc_curl or attaches Authorization.
 unauth_curl() {
-  curl --disable --noproxy '*' --silent --show-error \
+  local -a proto_args=()
+  if [[ "${RESTRICT_OPS_ALLOW_INSECURE_API_BASE:-}" != "1" ]]; then
+    proto_args=(--proto '=https')
+  fi
+  env -u SSLKEYLOGFILE -u CURL_CA_BUNDLE -u SSL_CERT_FILE -u SSL_CERT_DIR -u CURL_HOME \
+    -u OPENSSL_CONF -u OPENSSL_MODULES -u LD_PRELOAD -u LD_AUDIT -u LD_LIBRARY_PATH -u HOSTALIASES -u LOCALDOMAIN -u RES_OPTIONS \
+    curl --disable --noproxy '*' --globoff "${proto_args[@]}" --silent --show-error \
     --connect-timeout 10 --max-time 30 --max-redirs 0 "$@"
 }
 
@@ -232,7 +254,7 @@ gh_api() {
     : > "$out_headers"
     local rc=0
     code="$(bc_curl restrict-ops-github-app 'Authorization:Bearer :_GH_JWT' -- \
-      -sS --connect-timeout 10 --max-time 30 \
+      -sS --globoff --connect-timeout 10 --max-time 30 \
       -X "$method" \
       -H "Accept: application/vnd.github+json" \
       -H "X-GitHub-Api-Version: 2022-11-28" \
@@ -265,7 +287,11 @@ verify_ops_app_identity() {
   fi
   OPS_CLIENT_ID="$(python3 -I - "$WORK_DIR/app.json" "$OPS_APP_ID" "$OPS_APP_SLUG" <<'PY'
 import json, re, sys
-data = json.load(open(sys.argv[1], "r", encoding="utf-8"))
+try:
+    data = json.load(open(sys.argv[1], "r", encoding="utf-8"))
+except (json.JSONDecodeError, ValueError):
+    sys.stderr.write("ERROR: GET /app returned invalid JSON\n")
+    sys.exit(1)
 expected_id = int(sys.argv[2])
 expected_slug = sys.argv[3]
 if not isinstance(data, dict):
@@ -279,7 +305,7 @@ if data.get("slug") != expected_slug:
     sys.stderr.write("ERROR: GET /app slug mismatch\n")
     sys.exit(1)
 cid = data.get("client_id")
-if not isinstance(cid, str) or not re.match(r"^Iv23[A-Za-z0-9]{16}$", cid):
+if not isinstance(cid, str) or not re.fullmatch(r"Iv23[A-Za-z0-9]{16}", cid):
     sys.stderr.write("ERROR: GET /app client_id missing or invalid\n")
     sys.exit(1)
 sys.stdout.write(cid)
@@ -329,7 +355,11 @@ import json, re, sys, urllib.parse
 body_path, hdr_path, api_base, allowed_acct_str, owning_path, external_path = sys.argv[1:7]
 allowed_acct = int(allowed_acct_str)
 
-items = json.load(open(body_path, "r", encoding="utf-8"))
+try:
+    items = json.load(open(body_path, "r", encoding="utf-8"))
+except (json.JSONDecodeError, ValueError):
+    sys.stderr.write("ERROR: /app/installations returned invalid JSON\n")
+    sys.exit(1)
 if not isinstance(items, list):
     sys.stderr.write("ERROR: /app/installations response is not a list\n")
     sys.exit(1)
@@ -376,23 +406,72 @@ for line in open(hdr_path, "r", encoding="utf-8", errors="replace"):
     if k.strip().lower() == "link":
         link_values.append(v.strip())
 
+def split_link_segments(header_val: str):
+    segs = []
+    buf = []
+    in_quotes = False
+    in_angle = False
+    escaped = False
+    for ch in header_val:
+        if escaped:
+            buf.append(ch)
+            escaped = False
+            continue
+        if in_quotes:
+            buf.append(ch)
+            if ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_quotes = False
+            continue
+        if in_angle:
+            buf.append(ch)
+            if ch == ">":
+                in_angle = False
+            continue
+        if ch == '"':
+            in_quotes = True
+            buf.append(ch)
+        elif ch == "<":
+            in_angle = True
+            buf.append(ch)
+        elif ch == ",":
+            segs.append("".join(buf))
+            buf = []
+        else:
+            buf.append(ch)
+    if in_quotes or in_angle or escaped:
+        sys.stderr.write("ERROR: malformed Link header syntax\n")
+        sys.exit(1)
+    segs.append("".join(buf))
+    return segs
+
 next_target = ""
 for header_val in link_values:
-    for seg in header_val.split(","):
-        m = re.match(r'^\s*<([^>\s]+)>\s*;(.*)$', seg)
+    if not header_val:
+        continue
+    for seg in split_link_segments(header_val):
+        m = re.match(r'^\s*<([^>\s]+)>\s*(?:;(.*))?$', seg)
         if not m:
-            continue
-        raw_u, params = m.group(1), m.group(2)
+            sys.stderr.write("ERROR: malformed Link header segment\n")
+            sys.exit(1)
+        raw_u, params = m.group(1), (m.group(2) or "")
         if not re.search(r'(?:^|;)\s*rel\s*=\s*(?:"[^"]*\bnext\b[^"]*"|next(?:\s*;|\s*$))', params, re.IGNORECASE):
             continue
         if any(ord(c) < 0x20 or ord(c) == 0x7f for c in raw_u) or "\\" in raw_u:
             sys.stderr.write("ERROR: Link next URL contains forbidden bytes\n")
             sys.exit(1)
-        p = urllib.parse.urlsplit(raw_u)
+        try:
+            p = urllib.parse.urlsplit(raw_u)
+            p_port = p.port
+            base_port = base_parsed.port
+        except ValueError:
+            sys.stderr.write("ERROR: Link next URL unparseable\n")
+            sys.exit(1)
         if p.username is not None or p.password is not None or p.fragment:
             sys.stderr.write("ERROR: Link next URL contains userinfo or fragment\n")
             sys.exit(1)
-        if (p.scheme, p.hostname, p.port) != (base_parsed.scheme, base_parsed.hostname, base_parsed.port):
+        if (p.scheme, p.hostname, p_port) != (base_parsed.scheme, base_parsed.hostname, base_port):
             sys.stderr.write("ERROR: Link next URL origin mismatch\n")
             sys.exit(1)
         lower_path = p.path.lower()
@@ -457,7 +536,11 @@ collect_posture() {
   if [[ "$GH_HTTP_CODE" == "200" ]]; then
     SOLEUR_REPO_INSTALLED="$(python3 -I - "$WORK_DIR/repo_inst.json" "$OPS_ALLOWED_ACCOUNT_ID" <<'PY'
 import json, sys
-data = json.load(open(sys.argv[1], "r", encoding="utf-8"))
+try:
+    data = json.load(open(sys.argv[1], "r", encoding="utf-8"))
+except (json.JSONDecodeError, ValueError):
+    sys.stdout.write("false")
+    sys.exit(0)
 allowed = int(sys.argv[2])
 ok = (
     isinstance(data, dict)
@@ -507,9 +590,17 @@ loc = locations[0]
 if any(ord(c) < 0x20 or ord(c) == 0x7f for c in loc) or "\\" in loc:
     sys.exit(0)
 
-p = urllib.parse.urlsplit(loc)
-exp = urllib.parse.urlsplit(expected_base)
-if (p.scheme, p.hostname, p.port, p.path) != (exp.scheme, exp.hostname, exp.port, exp.path):
+try:
+    p = urllib.parse.urlsplit(loc)
+    exp = urllib.parse.urlsplit(expected_base)
+    p_port = p.port
+    exp_port = exp.port
+except ValueError:
+    sys.exit(0)
+
+if p.username is not None or p.password is not None or p.fragment:
+    sys.exit(0)
+if (p.scheme, p.hostname, p_port, p.path) != (exp.scheme, exp.hostname, exp_port, exp.path):
     sys.exit(0)
 
 qs = urllib.parse.parse_qs(p.query, keep_blank_values=True)
@@ -517,7 +608,7 @@ cids = qs.get("client_id", [])
 if len(cids) != 1:
     sys.exit(0)
 cid = cids[0]
-if not re.match(r"^Iv23[A-Za-z0-9]{16}$", cid):
+if not re.fullmatch(r"Iv23[A-Za-z0-9]{16}", cid):
     sys.exit(0)
 if cid == ops_client_id:
     sys.exit(0)
@@ -526,7 +617,7 @@ PY
 )"
   fi
 
-  if [[ -n "$live_oauth_client_id" ]]; then
+  if [[ -n "$live_oauth_client_id" && "$live_oauth_client_id" != "$OPS_CLIENT_ID" ]]; then
     OAUTH_DECOUPLED_FROM_OPS="true"
   else
     OAUTH_DECOUPLED_FROM_OPS="false"
@@ -534,8 +625,16 @@ PY
 
   # 5. Doppler soleur/prd OAuth client IDs match live decoupled client_id and != ops_client_id.
   local doppler_gh_cid="" doppler_probe_cid=""
-  doppler_gh_cid="$(doppler secrets get GITHUB_CLIENT_ID --plain -p soleur -c prd 2>/dev/null | tr -d '\r\n' || true)"
-  doppler_probe_cid="$(doppler secrets get OAUTH_PROBE_GITHUB_CLIENT_ID --plain -p soleur -c prd 2>/dev/null | tr -d '\r\n' || true)"
+  if ! doppler_gh_cid="$(doppler secrets get GITHUB_CLIENT_ID --plain -p soleur -c prd)"; then
+    printf 'ERROR: failed to read GITHUB_CLIENT_ID from Doppler soleur/prd\n' >&2
+    exit 1
+  fi
+  if ! doppler_probe_cid="$(doppler secrets get OAUTH_PROBE_GITHUB_CLIENT_ID --plain -p soleur -c prd)"; then
+    printf 'ERROR: failed to read OAUTH_PROBE_GITHUB_CLIENT_ID from Doppler soleur/prd\n' >&2
+    exit 1
+  fi
+  doppler_gh_cid="$(printf '%s' "$doppler_gh_cid" | tr -d '\r\n')"
+  doppler_probe_cid="$(printf '%s' "$doppler_probe_cid" | tr -d '\r\n')"
 
   if [[ "$OAUTH_DECOUPLED_FROM_OPS" == "true" && \
         "$doppler_gh_cid" == "$live_oauth_client_id" && \
@@ -583,6 +682,10 @@ case "$STAGE" in
     fi
 
     # --apply: double-guard before EVERY DELETE that target is neither in owning_ids nor 145963795.
+    # Deduplicate installation IDs across pagination boundaries before deleting.
+    DEDUP_EXT_FILE="$WORK_DIR/external_ids_dedup.txt"
+    assert_fixture_dir "$DEDUP_EXT_FILE"
+    awk '!seen[$1]++' "$EXTERNAL_IDS_FILE" > "$DEDUP_EXT_FILE"
     while read -r ext_iid ext_aid; do
       [[ -n "${ext_iid:-}" ]] || continue
       if [[ ! "$ext_iid" =~ ^[1-9][0-9]*$ || ! "$ext_aid" =~ ^[1-9][0-9]*$ ]]; then
@@ -598,7 +701,7 @@ case "$STAGE" in
         printf 'ERROR: DELETE external installation returned unexpected HTTP %s\n' "$GH_HTTP_CODE" >&2
         exit 1
       fi
-    done < "$EXTERNAL_IDS_FILE"
+    done < "$DEDUP_EXT_FILE"
 
     # Post-prune readback verification.
     list_ops_installations

@@ -1,4 +1,5 @@
 import {
+  awaitWithSignal,
   findInstallationForLoginDetailed,
   findRepoInstallation,
   checkCallerRepoWriteAccess,
@@ -73,49 +74,61 @@ export async function resolveReachableInstallationIdsDetailed(
     }
   }
 
-  // (b) workspace-membership installs (service-role, user-scoped)
-  type MembershipChain = {
-    select: (cols: string) => {
-      eq: (
-        col: string,
-        val: string,
-      ) => Promise<{ data: unknown[] | null; error: unknown }>;
-    };
-  };
-  try {
-    const { data, error } = await (
-      service.from("workspace_members") as MembershipChain
-    )
-      .select("workspaces!inner(github_installation_id)")
-      .eq("user_id", userId);
-    if (error) {
-      membershipDegraded = true;
-      reportSilentFallback(null, {
-        feature: "reachable-installations",
-        op: "membership-installs",
-        extra: { userId },
-        message: "workspace_members install enumeration failed",
-      });
-    } else {
-      for (const row of data ?? []) {
-        // PostgREST embed may be object or array depending on cardinality
-        const ws = (row as { workspaces: unknown }).workspaces;
-        const list = Array.isArray(ws) ? ws : ws ? [ws] : [];
-        for (const w of list) {
-          const id = (w as { github_installation_id: number | null })
-            .github_installation_id;
-          if (typeof id === "number" && id > 0) membershipIds.add(id);
+  // (b) workspace-membership installs (service-role, user-scoped; customer App only —
+  //     workspaces.github_installation_id stores customer App bindings, never ops installs)
+  switch (kind) {
+    case "customer": {
+      type MembershipChain = {
+        select: (cols: string) => {
+          eq: (
+            col: string,
+            val: string,
+          ) => Promise<{ data: unknown[] | null; error: unknown }>;
+        };
+      };
+      try {
+        const { data, error } = await (
+          service.from("workspace_members") as MembershipChain
+        )
+          .select("workspaces!inner(github_installation_id)")
+          .eq("user_id", userId);
+        if (error) {
+          membershipDegraded = true;
+          reportSilentFallback(null, {
+            feature: "reachable-installations",
+            op: "membership-installs",
+            extra: { userId },
+            message: "workspace_members install enumeration failed",
+          });
+        } else {
+          for (const row of data ?? []) {
+            // PostgREST embed may be object or array depending on cardinality
+            const ws = (row as { workspaces: unknown }).workspaces;
+            const list = Array.isArray(ws) ? ws : ws ? [ws] : [];
+            for (const w of list) {
+              const id = (w as { github_installation_id: number | null })
+                .github_installation_id;
+              if (typeof id === "number" && id > 0) membershipIds.add(id);
+            }
+          }
         }
+      } catch (err) {
+        membershipDegraded = true;
+        reportSilentFallback(null, {
+          feature: "reachable-installations",
+          op: "membership-installs",
+          extra: { userId, errName: (err as Error)?.name },
+          message: "workspace_members install enumeration threw",
+        });
       }
+      break;
     }
-  } catch (err) {
-    membershipDegraded = true;
-    reportSilentFallback(null, {
-      feature: "reachable-installations",
-      op: "membership-installs",
-      extra: { userId, errName: (err as Error)?.name },
-      message: "workspace_members install enumeration threw",
-    });
+    case "ops":
+      break;
+    default: {
+      const unreachable: never = kind;
+      return unreachable;
+    }
   }
 
   for (const id of membershipIds) ids.add(id);
@@ -265,10 +278,16 @@ export async function resolveOwningInstallationForRepoDetailed(kind: AppKind, ar
   try {
     switch (kind) {
       case "customer":
-        await assertCustomerInstallationBound(lookup.installationId);
+        await awaitWithSignal(
+          assertCustomerInstallationBound(lookup.installationId),
+          signal,
+        );
         break;
       case "ops":
-        await assertOpsInstallationAllowed(lookup.installationId);
+        await awaitWithSignal(
+          assertOpsInstallationAllowed(lookup.installationId),
+          signal,
+        );
         break;
       default: {
         const unreachable: never = kind;
@@ -276,11 +295,13 @@ export async function resolveOwningInstallationForRepoDetailed(kind: AppKind, ar
       }
     }
   } catch (err) {
+    if (signal?.aborted) return deadline;
     if (isInstallationBindingRefusalError(err)) {
       return { outcome: "installation-not-bound" };
     }
     throw err;
   }
+  if (signal?.aborted) return deadline;
 
   let reach: Awaited<ReturnType<typeof checkFoundInstallationReachable>>;
   try {

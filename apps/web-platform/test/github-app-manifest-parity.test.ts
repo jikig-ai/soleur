@@ -16,7 +16,8 @@ import {
 // Asserts:
 //   1. apps/web-platform/infra/github-app-manifest.json exists and parses.
 //   2. hook_attributes.url template references /api/webhooks/github.
-//   3. callback_urls is an array with >= 3 entries (per
+//   3. ops callback_urls is [] (the 3 canonical OAuth callback URLs moved to
+//      github-app-customer-manifest.json under #14428 / ADR-350; per
 //      knowledge-base/project/learnings/integration-issues/2026-05-04-github-app-callback-url-three-entries.md).
 //   4. default_permissions.administration === "write".
 //   5. public === false.
@@ -522,6 +523,59 @@ describe("github-app-customer-manifest.json least-privilege parity (ADR-350)", (
         `COPY --from=builder /app/infra/${file} ./infra/${file}`,
       );
       expect(driftGuard).toContain(`"infra/${file}"`);
+    }
+  });
+
+  test("cross-file ops restriction & OAuth decoupling constants stay in parity (#14428)", () => {
+    const opsBindingsSrc = readFileSync(
+      path.join(REPO_ROOT, "apps/web-platform/server/github/ops-bindings.ts"),
+      "utf-8",
+    );
+    const restrictScriptSrc = readFileSync(
+      path.join(REPO_ROOT, "scripts/restrict-ops-github-app.sh"),
+      "utf-8",
+    );
+    const spikeSrc = readFileSync(
+      path.join(REPO_ROOT, "apps/web-platform/scripts/spike/reproduce-gh-403.ts"),
+      "utf-8",
+    );
+    const configureAuthSrc = readFileSync(
+      path.join(REPO_ROOT, "apps/web-platform/supabase/scripts/configure-auth.sh"),
+      "utf-8",
+    );
+    const oauthProbeSrc = readFileSync(
+      path.join(
+        REPO_ROOT,
+        "apps/web-platform/server/inngest/functions/cron-oauth-probe.ts",
+      ),
+      "utf-8",
+    );
+    const appPrivKeySrc = readFileSync(
+      path.join(REPO_ROOT, "apps/web-platform/server/github/app-private-key.ts"),
+      "utf-8",
+    );
+    const customerManifest = JSON.parse(
+      readFileSync(CUSTOMER_MANIFEST_PATH, "utf-8"),
+    ) as Manifest;
+
+    // Owning-org account ID parity (145963795) across TS runtime, Tier-B script, and spike
+    expect(opsBindingsSrc).toContain("OPS_ALLOWED_ACCOUNT_IDS = [145963795] as const");
+    expect(restrictScriptSrc).toContain("readonly OPS_ALLOWED_ACCOUNT_ID=145963795");
+    expect(spikeSrc).toContain("const OPS_ALLOWED_ACCOUNT_ID = 145963795;");
+
+    // Ops App slug parity (soleur-ai)
+    expect(appPrivKeySrc).toContain('ops: "soleur-ai"');
+    expect(restrictScriptSrc).toContain('readonly OPS_APP_SLUG="soleur-ai"');
+
+    // Iv23 client_id regex parity across TS, bash, and Python (fullmatch — never $ which matches trailing \n)
+    expect(oauthProbeSrc).toContain("const GITHUB_APP_CLIENT_ID_RE = /^Iv23[A-Za-z0-9]{16}$/;");
+    expect(configureAuthSrc).toContain("=~ ^Iv23[A-Za-z0-9]{16}$");
+    expect(restrictScriptSrc).toContain('re.fullmatch(r"Iv23[A-Za-z0-9]{16}", cid)');
+    expect(restrictScriptSrc).not.toContain('re.match(r"^Iv23[A-Za-z0-9]{16}$"');
+
+    // Canonical 3 callback URLs parity between customer manifest and cron-oauth-probe.ts
+    for (const cbUrl of customerManifest.callback_urls ?? []) {
+      expect(oauthProbeSrc).toContain(cbUrl);
     }
   });
 });

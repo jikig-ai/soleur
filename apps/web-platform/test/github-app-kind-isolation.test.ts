@@ -25,6 +25,7 @@ import {
   _resetTokenCacheForTesting,
   generateInstallationToken,
   getAppSlug,
+  getInstallationAccount,
   mintScopedInstallationToken,
 } from "@/server/github-app";
 
@@ -205,6 +206,24 @@ describe("App-kind token-cache isolation", () => {
       OpsInstallationNotAllowedError,
     );
     expect(calls.filter((url) => url.endsWith("/access_tokens"))).toHaveLength(1);
+  });
+
+  it("refuses getInstallationAccount('ops', externalId) outside Guard 1", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          id: 9104,
+          account: { id: 999999999, login: "external", type: "Organization" },
+          suspended_at: null,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(getInstallationAccount("ops", 9104)).rejects.toBeInstanceOf(
+      OpsInstallationNotAllowedError,
+    );
   });
   it("refuses an unbound installation before serving its cached customer token", async () => {
     vi.useFakeTimers();

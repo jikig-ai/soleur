@@ -203,6 +203,7 @@ const SANCTIONED_OTHER_FILES: Record<string, string> = {
 const MINT_BUT_OTHER_LANE_FILES = [
   "server/inngest/functions/cron-bug-fixer.ts",
   "server/inngest/functions/cron-gh-pages-cert-reissue.ts",
+  // #14428: App JWT -> Octokit lane; its unauthenticated visibility fetch targets api.github.com via githubEgressUrl, and its Resend fetch targets api.resend.com.
   "server/inngest/functions/cron-github-app-drift-guard.ts",
   // #13620: contents:read token -> Octokit only; its one fetch( is the Cloudflare API with a CF token.
   "server/inngest/functions/cron-keyward-deploy-watch.ts",

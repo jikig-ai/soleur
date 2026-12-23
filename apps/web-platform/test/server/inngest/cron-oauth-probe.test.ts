@@ -91,7 +91,9 @@ function defaultFetch(input: RequestInfo | URL): Promise<Response> {
     return Promise.resolve(healthyRedirect302("https://accounts.google.com/o/oauth2/auth?..."));
   if (url.includes("/auth/v1/authorize?provider=github"))
     return Promise.resolve(
-      healthyRedirect302("https://github.com/login/oauth/authorize?client_id=abc"),
+      healthyRedirect302(
+        "https://github.com/login/oauth/authorize?client_id=Iv23lifGzTlhd7BKUF8c",
+      ),
     );
   if (url.includes("/callback?error=access_denied"))
     return Promise.resolve(healthyCallbackPassthrough());
@@ -340,6 +342,24 @@ describe("cronOauthProbeHandler — failure modes", () => {
     expect(out.failureMode).toBe("github_app_suspended");
   });
 
+  it("github_oauth_supabase_client_id_mismatch → ?status=error when Supabase 302 client_id disagrees with OAUTH_PROBE_GITHUB_CLIENT_ID", async () => {
+    stubFetchSequence((url) =>
+      url.includes("/auth/v1/authorize?provider=github")
+        ? new Response("", {
+            status: 302,
+            headers: {
+              location:
+                "https://github.com/login/oauth/authorize?client_id=Iv23li9p88M5ZxYv1b7V",
+            },
+          })
+        : null,
+    );
+    const { cronOauthProbeHandler } = await importHandler();
+    const step = makeStep();
+    const out = await cronOauthProbeHandler({ step, logger });
+    expect(out.failureMode).toBe("github_oauth_supabase_client_id_mismatch");
+  });
+
   it("supabase_project_ref_drift → ?status=error when CNAME ref differs from env", async () => {
     resolveSupabaseRefSpy.mockResolvedValue("differentref99999999");
     const { cronOauthProbeHandler } = await importHandler();
@@ -543,6 +563,20 @@ describe("cronOauthProbeHandler — issue-filing branch", () => {
     expect(body).toContain("`Iv23lifGzTlhd7BKUF8c`");
     expect(body).not.toContain("not-valid-id");
     expect(body).not.toContain("soleur-ai");
+  });
+
+  it("buildIssueBody pins soleur-customer client_id and adds mismatch note when OAUTH_PROBE_GITHUB_CLIENT_ID differs", async () => {
+    process.env.OAUTH_PROBE_GITHUB_CLIENT_ID = "Iv23li9p88M5ZxYv1b7V";
+    const { __TESTING__ } = await importHandler();
+    const body = __TESTING__.buildIssueBody({
+      failureMode: "github_oauth_github_resolve_unregistered",
+      failureDetail: "test detail",
+      detectedAtIso: "2026-12-23T08:00:00.000Z",
+      runUrl: "https://example/run/3",
+      runbookUrl: "https://example/runbook",
+    });
+    expect(body).toContain("The App `soleur-customer` (client_id `Iv23lifGzTlhd7BKUF8c`)");
+    expect(body).toContain("`OAUTH_PROBE_GITHUB_CLIENT_ID` is currently `Iv23li9p88M5ZxYv1b7V`");
   });
 
   it("buildIssueBody omits the callback URL block on non-callback failures", async () => {

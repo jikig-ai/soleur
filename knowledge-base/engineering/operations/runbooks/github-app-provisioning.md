@@ -118,8 +118,9 @@ Procedure:
    (#4179). Any open tracking issue labeled `ci/auth-broken` titled
    "GitHub App drift-guard..." will auto-close once the run is green
    (existing auto-close-stale logic in the handler). To force immediate
-   verification instead of waiting up to an hour:
-   `inngest send cron/github-app-drift-guard.manual-trigger --data '{}'`.
+   verification without SSH instead of waiting up to an hour, trigger
+   `cron/github-app-drift-guard.manual-trigger` via
+   `POST https://app.soleur.ai/api/internal/trigger-cron` (`soleur:trigger-cron`).
 
    To confirm auto-close fired:
 

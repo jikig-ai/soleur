@@ -74,6 +74,7 @@ function ghHeaders(auth: string): HeadersInit {
 interface AppInstallation {
   id: number;
   account: { id?: number; login: string; type: string } | null;
+  suspended_at?: string | null;
 }
 
 const OPS_ALLOWED_ACCOUNT_ID = 145963795;
@@ -112,7 +113,7 @@ async function main(): Promise<void> {
   // 2. For each allowed ops installation: mint a token, capture
   //    repository_selection + permission keys, then read-probe the target repo.
   for (const inst of installations) {
-    if (inst.account?.id !== OPS_ALLOWED_ACCOUNT_ID) {
+    if (inst.account?.id !== OPS_ALLOWED_ACCOUNT_ID || inst.suspended_at != null) {
       continue;
     }
     const acct = `${inst.account.login} (${inst.account.type})`;

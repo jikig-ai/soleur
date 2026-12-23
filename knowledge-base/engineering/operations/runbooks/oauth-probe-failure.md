@@ -227,7 +227,7 @@ gh issue view <ISSUE_NUM> --json body --jq .body | grep -E 'GitHub rejected redi
 # Capture the GitHub App's current callback list verbatim (manual — App
 # settings are not REST-mutable; Playwright MCP can navigate but operator
 # must click Update)
-xdg-open 'https://github.com/organizations/jikig-ai/settings/apps/soleur-ai'
+xdg-open 'https://github.com/organizations/jikig-ai/settings/apps/soleur-customer'
 ```
 
 Remediation:
@@ -501,10 +501,12 @@ doppler run -p soleur -c prd -- node --input-type=module -e '
 # 401 "could not be decoded" ⇒ key does NOT match the App → re-mint the key.
 ```
 
-Confirm the App ID points at the right App (the true numeric ID is PUBLIC, no auth):
+Confirm the App ID points at the right App (authenticated via App JWT, since
+`soleur-ai` returns HTTP `404` on unauthenticated `GET /apps/soleur-ai` once
+restricted to Private under `#14428`):
 
 ```bash
-curl -s -H "Accept: application/vnd.github+json" https://api.github.com/apps/soleur-ai | jq '.id'   # ⇒ 3261325
+scripts/restrict-ops-github-app.sh --stage audit
 ```
 
 **STEP 3 — Remediate per verdict.** Key mismatch (oracle 401): re-download a fresh

@@ -116,9 +116,14 @@ authorization (OAuth) during installation" is checked. Click **Update**
 
 ### 4. Verify via probe
 
+Trigger the Inngest manual-retry event over HTTP (no SSH — see `soleur:trigger-cron`):
+
 ```bash
-# Trigger the Inngest manual-retry event.
-inngest send cron/oauth-probe.manual-trigger
+TOKEN=$(doppler secrets get INNGEST_MANUAL_TRIGGER_SECRET -p soleur -c prd --plain)
+curl -sS -X POST https://app.soleur.ai/api/internal/trigger-cron \
+  -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"event":"cron/oauth-probe.manual-trigger"}' -w '\n%{http_code}\n'
+unset TOKEN
 
 # Watch the Sentry monitor for the resulting heartbeat (≤2 min).
 curl -s -H "Authorization: Bearer $SENTRY_AUTH_TOKEN" \
@@ -167,10 +172,10 @@ forensic snapshot, click Update, re-run probe."
 
 ## Zero-downtime OAuth decoupling & ops App Make-private sequence (`#14428`, O1)
 
-1. In `soleur-customer` settings (GitHub sudo-mode 2FA, no REST API), register all three canonical callback URLs above, match Account permission **Email addresses: Read-only**, generate an OAuth client secret, and spot-check the `Soleur Customer` authorize screen.
-2. Update Doppler `soleur/prd` (`GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `OAUTH_PROBE_GITHUB_CLIENT_ID`), run `apps/web-platform/supabase/scripts/configure-auth.sh --github-oauth-only`, trigger `cron-oauth-probe`, and confirm a live private-email GitHub login succeeds.
+1. In `soleur-customer` settings (GitHub sudo-mode 2FA, no REST API), register all three canonical callback URLs above, verify Account permission **Email addresses** matches `soleur-ai`'s live setting (without granting extra keys that diverge from `apps/web-platform/infra/github-app-customer-manifest.json`), generate an OAuth client secret, and spot-check the `Soleur Customer` authorize screen.
+2. Update Doppler `soleur/prd` (`GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `OAUTH_PROBE_GITHUB_CLIENT_ID`), apply the Supabase Auth GitHub provider update via `doppler run -p soleur -c prd -- env PROJECT_REF=ifsccnjhymdmidffkzhl apps/web-platform/supabase/scripts/configure-auth.sh --github-oauth-only`, redeploy/restart `web-platform` via the standard CI deploy workflow (no SSH) so Flow B (`/api/auth/github-resolve`) and `cron-oauth-probe` load the updated env vars, trigger BOTH `cron/oauth-probe.manual-trigger` and `cron/github-app-drift-guard.manual-trigger` via `POST https://app.soleur.ai/api/internal/trigger-cron` (`soleur:trigger-cron`), confirm both monitors report green (`client_id_mismatch` and `github_oauth_supabase_client_id_mismatch` cleared), and confirm live Flow A (private-email GitHub login) and Flow B (`/api/auth/github-resolve`) succeed.
 3. Run `scripts/restrict-ops-github-app.sh --stage audit`, then with explicit authorization run `--stage prune-external --apply`, followed by `--stage pre-private-check` (must exit `0` before proceeding).
-4. In `soleur-ai` Advanced settings (GitHub sudo-mode 2FA), select **Make private** ("Only on this account"), then run `scripts/restrict-ops-github-app.sh --stage verify-private` (must exit `0`) and trigger both `cron-github-app-drift-guard` and `cron-oauth-probe`.
+4. In `soleur-ai` Advanced settings (GitHub sudo-mode 2FA), select **Make private** ("Only on this account"), then run `scripts/restrict-ops-github-app.sh --stage verify-private` (must exit `0`) and trigger both `cron/github-app-drift-guard.manual-trigger` and `cron/oauth-probe.manual-trigger` via `POST https://app.soleur.ai/api/internal/trigger-cron` (`soleur:trigger-cron`).
 
 ## Cross-references
 

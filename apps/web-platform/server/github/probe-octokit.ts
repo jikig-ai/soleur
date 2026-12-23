@@ -27,7 +27,7 @@ import { warnSilentFallback } from "@/server/observability";
 import { isRetryableGithubError } from "@/server/github-retry";
 import { normalizeAppPrivateKey, readAppId } from "./app-private-key";
 import { OpsInstallationNotAllowedError } from "./installation-errors";
-import { isAllowedOpsInstallationAccount } from "./ops-bindings";
+import { validateOpsInstallationPayload } from "./ops-bindings";
 import { getSoleurRepoOwner } from "./soleur-repo-owner";
 
 const log = createChildLogger("probe-octokit");
@@ -135,22 +135,11 @@ export async function createProbeOctokit(opts?: { signal?: AbortSignal }) {
         ...(opts?.signal ? { request: { signal: opts.signal } } : {}),
       },
     );
-    const inst = installation as {
-      id?: unknown;
-      account?: { id?: unknown } | null;
-      suspended_at?: string | null;
-    };
-    if (
-      typeof inst?.id !== "number" ||
-      !Number.isSafeInteger(inst.id) ||
-      inst.id <= 0 ||
-      typeof inst.account?.id !== "number" ||
-      !isAllowedOpsInstallationAccount(inst.account.id) ||
-      inst.suspended_at != null
-    ) {
+    const validated = validateOpsInstallationPayload(installation);
+    if (!validated.ok) {
       throw new OpsInstallationNotAllowedError();
     }
-    return app.getInstallationOctokit(inst.id);
+    return app.getInstallationOctokit(validated.installationId);
   }
 
   // Diagnostic-capture-then-rethrow. `warnSilentFallback` (warning level, not

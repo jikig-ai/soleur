@@ -116,7 +116,7 @@ configure_provider() {
     } + $extra' > "$BODY_FILE"
 
   local resp
-  resp=$(mgmt_curl -s --connect-timeout 10 --max-time 30 -w "\n%{http_code}" -X PATCH \
+  resp=$(mgmt_curl -sS --connect-timeout 10 --max-time 30 -w "\n%{http_code}" -X PATCH \
     "https://api.supabase.com/v1/projects/$PROJECT_REF/config/auth" \
     -H "Content-Type: application/json" \
     --data-binary @"$BODY_FILE")

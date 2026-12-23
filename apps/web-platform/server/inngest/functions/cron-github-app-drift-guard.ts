@@ -4,12 +4,14 @@
 // (deleted in the same PR per TR9 I-13 hygiene). Carry-forward of PR-1 /
 // PR-2 / PR-3 substrate; ADR-030 + ADR-033 invariants apply.
 //
-// FAILURE MODE TAXONOMY (12+ modes preserved verbatim from the GHA bash):
+// FAILURE MODE TAXONOMY (preserved verbatim from GHA bash + #14428 ops posture modes):
 //   missing_app_id, app_id_not_numeric, missing_expected_client_id,
 //   missing_private_key, pem_b64_decode_failed, pem_shape_invalid,
 //   jwt_mint_failed, jwt_mint_empty, github_api_network, github_app_401,
 //   github_api_http, github_api_invalid_json, github_api_missing_fields,
-//   app_id_mismatch, client_id_mismatch, customer_slug_mismatch, permission_drift,
+//   app_id_mismatch, client_id_mismatch, ops_slug_mismatch,
+//   ops_external_installation, ops_app_public, ops_visibility_probe_failed,
+//   customer_slug_mismatch, permission_drift,
 //   permission_unexpected_grant, response_shape_unparseable,
 //   manifest_diff_unknown_mode, manifest_unparseable,
 //   installation_api_http, installation_list_truncated,
@@ -19,10 +21,12 @@
 //
 // ROUTING TABLE (mode → label):
 //   ci/auth-broken (drift detected, user-impacting):
-//     github_app_401, app_id_mismatch, client_id_mismatch, customer_slug_mismatch,
-//     permission_drift, installation_permission_drift
+//     github_app_401, app_id_mismatch, client_id_mismatch,
+//     ops_slug_mismatch, ops_external_installation, ops_app_public,
+//     customer_slug_mismatch, permission_drift, installation_permission_drift
+//     (and permission_unexpected_grant / installation_unexpected_grant on customer App)
 //   ci/guard-broken (guard malfunctioned):
-//     all other modes
+//     all other modes (including ops_visibility_probe_failed)
 //   security/leak-suspected (set ONLY by tripwire branch):
 //     LeakDetectedError caught INSIDE the step that raised it, and returned
 //     from that step as `{ leakDetected: true }` (#8726 — a thrown class does
@@ -340,10 +344,26 @@ async function readSuppression(now: Date): Promise<SuppressOutcome> {
 // Probe — env guards + /app + manifest-diff + installation-diff (AC2, AC3, AC10)
 // =============================================================================
 
-// Case-insensitive RFC 8288 Link header `rel=next` detector.
-const LINK_NEXT_REL_RE = /(?:^|;)\s*rel\s*=\s*(?:"[^"]*\bnext\b[^"]*"|next(?:\s*;|\s*$))/i;
-// Codebase-canonical log/detail control-char sanitizer (\uXXXX per cq-regex-unicode-separators-escape-only).
-const CONTROL_CHARS_RE = /[\x00-\x1f\x7f\u2028\u2029]/g;
+// Case-insensitive RFC 8288 Link header `rel=next` detector (handles quoted and unquoted rel=next, including comma-delimited entries).
+const LINK_NEXT_REL_RE = /(?:^|;)\s*rel\s*=\s*(?:"[^"]*\bnext\b[^"]*"|next(?:\s*[;,]|\s*$))/i;
+// Log/detail control-char sanitizer without regex control-char literals (avoids no-control-regex warnings).
+function stripControlChars(input: string): string {
+  let out = "";
+  for (let i = 0; i < input.length; i += 1) {
+    const code = input.charCodeAt(i);
+    if (
+      code <= 0x1f ||
+      code === 0x7f ||
+      code === 0x2028 ||
+      code === 0x2029
+    ) {
+      out += " ";
+    } else {
+      out += input[i];
+    }
+  }
+  return out;
+}
 const OPS_EXTERNAL_INSTALL_DETAIL =
   "Privileged ops GitHub App has one or more installations outside the owning ops account; run scripts/restrict-ops-github-app.sh --stage audit and prune external installations.";
 
@@ -452,7 +472,7 @@ async function probeDriftGuard(args: {
   // Unsuppressible ops App slug check (#14428).
   const actualSlug =
     typeof appData.slug === "string"
-      ? appData.slug.replace(CONTROL_CHARS_RE, " ").slice(0, 64)
+      ? stripControlChars(appData.slug).slice(0, 64)
       : "";
   if (actualSlug !== APP_SLUG_LITERAL.ops) {
     return makeFailure(
@@ -494,23 +514,36 @@ async function probeDriftGuard(args: {
     );
   }
 
-  type OpsInstallItem = {
+  type ValidOpsInstallItem = {
     id?: number;
-    account?: { id?: unknown } | null;
+    account: { id: number };
     permissions?: Record<string, string>;
     events?: string[];
   };
-  const validOpsInstalls: Array<OpsInstallItem & { account: { id: number } }> = [];
+  const validOpsInstalls: ValidOpsInstallItem[] = [];
   let sawMalformedInstall = false;
   let sawExternalInstall = false;
 
   for (const rawInstall of installRes.data) {
-    if (typeof rawInstall !== "object" || rawInstall === null) {
+    if (
+      typeof rawInstall !== "object" ||
+      rawInstall === null ||
+      Array.isArray(rawInstall)
+    ) {
       sawMalformedInstall = true;
       continue;
     }
-    const install = rawInstall as OpsInstallItem;
-    const accountId = install.account?.id;
+    const rec: Record<string, unknown> = rawInstall;
+    const rawAccount = rec.account;
+    if (
+      typeof rawAccount !== "object" ||
+      rawAccount === null ||
+      Array.isArray(rawAccount)
+    ) {
+      sawMalformedInstall = true;
+      continue;
+    }
+    const accountId = (rawAccount as Record<string, unknown>).id;
     if (
       typeof accountId !== "number" ||
       !Number.isSafeInteger(accountId) ||
@@ -523,7 +556,19 @@ async function probeDriftGuard(args: {
       sawExternalInstall = true;
       continue;
     }
-    validOpsInstalls.push(install as OpsInstallItem & { account: { id: number } });
+    validOpsInstalls.push({
+      id: typeof rec.id === "number" ? rec.id : undefined,
+      account: { id: accountId },
+      permissions:
+        typeof rec.permissions === "object" &&
+        rec.permissions !== null &&
+        !Array.isArray(rec.permissions)
+          ? (rec.permissions as Record<string, string>)
+          : undefined,
+      events: Array.isArray(rec.events)
+        ? rec.events.filter((e): e is string => typeof e === "string")
+        : undefined,
+    });
   }
 
   // External installation always escalates as ci/auth-broken ahead of malformed siblings,
@@ -585,16 +630,18 @@ async function probeDriftGuard(args: {
     if (visRes.status !== 404) {
       const rawRemaining = visRes.headers.get("x-ratelimit-remaining") ?? "";
       const remaining = /^\d+$/.test(rawRemaining) ? rawRemaining : "unknown";
+      const rawReset = visRes.headers.get("x-ratelimit-reset") ?? "";
+      const reset = /^\d+$/.test(rawReset) ? rawReset : "unknown";
       return makeFailure(
         "ops_visibility_probe_failed",
-        `Unauthenticated ops App visibility probe returned HTTP ${visRes.status} (x-ratelimit-remaining=${remaining}).`,
+        `Unauthenticated ops App visibility probe returned HTTP ${visRes.status} (x-ratelimit-remaining=${remaining}, x-ratelimit-reset=${reset}).`,
         "ci/guard-broken",
       );
     }
   } catch (err) {
     if (err instanceof LeakDetectedError || errorCarriesLeak(err)) throw err;
     const cleanErr = redactedError(err);
-    const safeMsg = cleanErr.message.replace(CONTROL_CHARS_RE, " ").slice(0, 200);
+    const safeMsg = stripControlChars(cleanErr.message).slice(0, 200);
     return makeFailure(
       "ops_visibility_probe_failed",
       `Unauthenticated ops App visibility probe failed: ${cleanErr.name}: ${safeMsg}`,
@@ -707,16 +754,6 @@ async function probeCustomerDriftGuard(args: {
     };
   }
   const expectedClientId = (process.env.OAUTH_PROBE_GITHUB_CLIENT_ID ?? "").trim();
-  if (!expectedClientId) {
-    return {
-      status: "failed",
-      result: makeFailure(
-        "missing_expected_client_id",
-        "OAUTH_PROBE_GITHUB_CLIENT_ID secret is not set",
-        "ci/guard-broken",
-      ),
-    };
-  }
 
   const { octokit } = await createAppJwtOctokit({
     appIdEnv: "CUSTOMER_GITHUB_APP_ID",
@@ -783,7 +820,9 @@ async function probeCustomerDriftGuard(args: {
   const actualId =
     appData.id === undefined || appData.id === null ? "" : String(appData.id);
   const actualClientId =
-    typeof appData.client_id === "string" ? appData.client_id : "";
+    typeof appData.client_id === "string"
+      ? stripControlChars(appData.client_id).slice(0, 64)
+      : "";
   if (!actualId || !actualClientId) {
     return {
       status: "failed",
@@ -804,17 +843,10 @@ async function probeCustomerDriftGuard(args: {
       ),
     };
   }
-  if (actualClientId !== expectedClientId) {
-    return {
-      status: "failed",
-      result: makeFailure(
-        "client_id_mismatch",
-        `Customer GitHub App client_id drift: expected ${expectedClientId}, got ${actualClientId}`,
-        "ci/auth-broken",
-      ),
-    };
-  }
-  const actualSlug = typeof appData.slug === "string" ? appData.slug : "";
+  const actualSlug =
+    typeof appData.slug === "string"
+      ? stripControlChars(appData.slug).slice(0, 64)
+      : "";
   if (actualSlug !== APP_SLUG_LITERAL.customer) {
     return {
       status: "failed",
@@ -826,116 +858,157 @@ async function probeCustomerDriftGuard(args: {
     };
   }
 
+  // Evaluate OAuth client_id parity AFTER slug + CLO C3 manifest/installation
+  // privilege-escalation checks so pre-O1 client_id_mismatch never blinds
+  // unexpected permission grants on soleur-customer, while remaining unsuppressible
+  // when MANIFEST_DRIFT_SUPPRESS_UNTIL is active.
+  const oauthClientIdFailure: DriftResult | null = !expectedClientId
+    ? makeFailure(
+        "missing_expected_client_id",
+        "OAUTH_PROBE_GITHUB_CLIENT_ID secret is not set",
+        "ci/guard-broken",
+      )
+    : actualClientId !== expectedClientId
+      ? makeFailure(
+          "client_id_mismatch",
+          `Customer GitHub App client_id drift: expected ${stripControlChars(expectedClientId).slice(0, 64)}, got ${actualClientId}`,
+          "ci/auth-broken",
+        )
+      : null;
+
   const suppress = await readSuppression(new Date());
-  if (suppress.active) {
-    return { status: "ok", result: EMPTY_RESULT };
-  }
-  const manifestPath = resolveManifestPath(
-    CUSTOMER_MANIFEST_FILE,
-    CUSTOMER_MANIFEST_FILE_RUNNER,
-  );
-  if (!manifestPath) {
-    return {
-      status: "failed",
-      result: makeFailure(
-        "manifest_unparseable",
-        `Customer manifest missing at ${CUSTOMER_MANIFEST_FILE} and ${CUSTOMER_MANIFEST_FILE_RUNNER}`,
-        "ci/guard-broken",
-      ),
-    };
-  }
-
-  let manifest: AppManifest;
-  try {
-    manifest = JSON.parse(await readFile(manifestPath, "utf-8")) as AppManifest;
-  } catch (err) {
-    const e = err as Error;
-    return {
-      status: "failed",
-      result: makeFailure(
-        "manifest_unparseable",
-        `Could not read/parse ${manifestPath}: ${e.name}: ${e.message}`,
-        "ci/guard-broken",
-      ),
-    };
-  }
-
-  // On the least-privilege Customer App (ADR-350 / CLO C3), ANY unexpected permission grant
-  // (e.g. secrets:write, administration:write) is a high-priority privilege-escalation alarm
-  // routed to ci/auth-broken rather than low-priority ci/guard-broken.
-  const appDiff = routeDiffResult(
-    diffGithubAppManifest(manifest, {
-      permissions: appData.permissions,
-      events: appData.events,
-    }),
-    "",
-    undefined,
-    "ci/auth-broken",
-  );
-  if (appDiff) return { status: "failed", result: appDiff };
-
-  let installRes: {
-    data: unknown;
-    headers: Record<string, string | undefined>;
-  };
-  try {
-    const r = await withGithubRetry(() =>
-      (octokit as unknown as Octokit).request("GET /app/installations", {
-        per_page: 100,
-      }),
+  if (!suppress.active) {
+    const manifestPath = resolveManifestPath(
+      CUSTOMER_MANIFEST_FILE,
+      CUSTOMER_MANIFEST_FILE_RUNNER,
     );
-    installRes = {
-      data: r.data,
-      headers: (r.headers ?? {}) as Record<string, string | undefined>,
-    };
-  } catch (err) {
-    if (err instanceof LeakDetectedError || errorCarriesLeak(err)) throw err;
-    const e = err as Error & { status?: number };
-    return {
-      status: "failed",
-      result: makeFailure(
-        "installation_api_http",
-        `Customer GET /app/installations -> HTTP ${e.status ?? "network_error"}`,
-        "ci/guard-broken",
-      ),
-    };
-  }
-  if ((installRes.headers.link ?? "").includes('rel="next"')) {
-    return {
-      status: "failed",
-      result: makeFailure(
-        "installation_list_truncated",
-        "Customer GET /app/installations returned paginated response",
-        "ci/guard-broken",
-      ),
-    };
-  }
-  if (!Array.isArray(installRes.data)) {
-    return {
-      status: "failed",
-      result: makeFailure(
-        "installation_list_shape_unparseable",
-        "Customer GET /app/installations response root is not an array",
-        "ci/guard-broken",
-      ),
-    };
-  }
-  for (const install of installRes.data as Array<{
-    id?: number;
-    permissions?: Record<string, string>;
-    events?: string[];
-  }>) {
-    const installId = install.id ? String(install.id) : "unknown";
-    const routed = routeDiffResult(
+    if (!manifestPath) {
+      return {
+        status: "failed",
+        result: makeFailure(
+          "manifest_unparseable",
+          `Customer manifest missing at ${CUSTOMER_MANIFEST_FILE} and ${CUSTOMER_MANIFEST_FILE_RUNNER}`,
+          "ci/guard-broken",
+        ),
+      };
+    }
+
+    let manifest: AppManifest;
+    try {
+      manifest = JSON.parse(await readFile(manifestPath, "utf-8")) as AppManifest;
+    } catch (err) {
+      const e = err as Error;
+      return {
+        status: "failed",
+        result: makeFailure(
+          "manifest_unparseable",
+          `Could not read/parse ${manifestPath}: ${e.name}: ${e.message}`,
+          "ci/guard-broken",
+        ),
+      };
+    }
+
+    // On the least-privilege Customer App (ADR-350 / CLO C3), ANY unexpected permission grant
+    // (e.g. secrets:write, administration:write) is a high-priority privilege-escalation alarm
+    // routed to ci/auth-broken rather than low-priority ci/guard-broken.
+    const appDiff = routeDiffResult(
       diffGithubAppManifest(manifest, {
-        permissions: install.permissions ?? {},
-        events: install.events ?? [],
+        permissions: appData.permissions,
+        events: appData.events,
       }),
-      "installation_",
-      installId,
+      "",
+      undefined,
       "ci/auth-broken",
     );
-    if (routed) return { status: "failed", result: routed };
+    if (appDiff) return { status: "failed", result: appDiff };
+
+    let installRes: {
+      data: unknown;
+      headers: Record<string, string | undefined>;
+    };
+    try {
+      const r = await withGithubRetry(() =>
+        (octokit as unknown as Octokit).request("GET /app/installations", {
+          per_page: 100,
+        }),
+      );
+      installRes = {
+        data: r.data,
+        headers: (r.headers ?? {}) as Record<string, string | undefined>,
+      };
+    } catch (err) {
+      if (err instanceof LeakDetectedError || errorCarriesLeak(err)) throw err;
+      const e = err as Error & { status?: number };
+      return {
+        status: "failed",
+        result: makeFailure(
+          "installation_api_http",
+          `Customer GET /app/installations -> HTTP ${e.status ?? "network_error"}`,
+          "ci/guard-broken",
+        ),
+      };
+    }
+    if (LINK_NEXT_REL_RE.test(installRes.headers.link ?? "")) {
+      return {
+        status: "failed",
+        result: makeFailure(
+          "installation_list_truncated",
+          "Customer GET /app/installations returned paginated response",
+          "ci/guard-broken",
+        ),
+      };
+    }
+    if (!Array.isArray(installRes.data)) {
+      return {
+        status: "failed",
+        result: makeFailure(
+          "installation_list_shape_unparseable",
+          "Customer GET /app/installations response root is not an array",
+          "ci/guard-broken",
+        ),
+      };
+    }
+    for (const rawInstall of installRes.data) {
+      if (
+        typeof rawInstall !== "object" ||
+        rawInstall === null ||
+        Array.isArray(rawInstall)
+      ) {
+        return {
+          status: "failed",
+          result: makeFailure(
+            "installation_list_shape_unparseable",
+            "Customer GET /app/installations contained a malformed entry",
+            "ci/guard-broken",
+          ),
+        };
+      }
+      const rec: Record<string, unknown> = rawInstall;
+      const permissions =
+        typeof rec.permissions === "object" &&
+        rec.permissions !== null &&
+        !Array.isArray(rec.permissions)
+          ? (rec.permissions as Record<string, string>)
+          : {};
+      const events = Array.isArray(rec.events)
+        ? rec.events.filter((e): e is string => typeof e === "string")
+        : [];
+      // Keep public issue detail neutral: omit raw customer installation IDs.
+      const routed = routeDiffResult(
+        diffGithubAppManifest(manifest, {
+          permissions,
+          events,
+        }),
+        "installation_",
+        undefined,
+        "ci/auth-broken",
+      );
+      if (routed) return { status: "failed", result: routed };
+    }
+  }
+
+  if (oauthClientIdFailure) {
+    return { status: "failed", result: oauthClientIdFailure };
   }
 
   logger.info(
@@ -1406,6 +1479,11 @@ export async function cronGithubAppDriftGuardHandler({
     try {
       octokit = (await createProbeOctokit()) as unknown as Octokit;
     } catch (err) {
+      if (err instanceof LeakDetectedError || errorCarriesLeak(err)) {
+        leak = true;
+        reportLeakTripwire("issue-handling");
+        return { leakDetected: leak };
+      }
       reportIssueWriteError(
         err,
         result.failureMode !== "" ? result.failureMode : customerResult.failureMode,
@@ -1446,7 +1524,7 @@ export async function cronGithubAppDriftGuardHandler({
           guardBrokenTitle: t.guardBrokenTitle,
         });
       } catch (err) {
-        if (err instanceof LeakDetectedError) {
+        if (err instanceof LeakDetectedError || errorCarriesLeak(err)) {
           leak = true;
           reportLeakTripwire("issue-handling");
           try {
@@ -1478,7 +1556,7 @@ export async function cronGithubAppDriftGuardHandler({
         try {
           await notifyOpsEmail({ result: res, leakDetected: isLeak, runUrl, target });
         } catch (err) {
-          if (err instanceof LeakDetectedError) {
+          if (err instanceof LeakDetectedError || errorCarriesLeak(err)) {
             leak = true;
             reportLeakTripwire("notify-ops-email");
           } else {
