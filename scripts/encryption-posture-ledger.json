@@ -866,7 +866,7 @@
     "disclosed_as": "not-publicly-claimed",
     "min_tls_version": "ssh-2",
     "pqc_kex": "hybrid-sntrup",
-    "pqc_evidence": "Verified live post-replace on 2026-12-23 (#13771 / #13989, ADR-343 C1): following git-data-rung2-rehearsal.yml run 51169580712 (PR #14564) and git-data-host-replace run 51278584567 (2026-12-23T07:46:14Z, served_repos=4, luks_mounted=yes, rotated pin reloaded), jump-dial-probe.yml run 51304301838 (2026-12-23T10:01:20Z, holder=web-1, verdict=PASS targets=3 ok=3) measured target=git-data banner=ok hostkey=ok kex=sntrup761x25519-sha512@openssh.com. Configured in .github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh (ssh -Q kex filtering) and apps/web-platform/infra/cloud-init-git-data.yml (01-hardening.conf pinning sntrup761x25519-sha512@openssh.com ahead of classical EC fallback)."
+    "pqc_evidence": "Verified live post-replace on 2026-12-23 (#13771 / #13989, ADR-343 C1): following git-data-rung2-rehearsal.yml run 51169580712 (PR #14564) and git-data-host-replace run 51278584567 (2026-12-23T07:46:14Z, boot_complete, luks_mounted=yes, rotated pin reloaded), jump-dial-probe.yml run 51304301838 (2026-12-23T10:01:20Z, holder=web-1, verdict=PASS targets=3 ok=3) measured target=git-data banner=ok hostkey=ok kex=sntrup761x25519-sha512@openssh.com. Configured in .github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh (ssh -Q kex filtering) and apps/web-platform/infra/cloud-init-git-data.yml (01-hardening.conf pinning sntrup761x25519-sha512@openssh.com ahead of classical EC fallback)."
    }
   },
   {
