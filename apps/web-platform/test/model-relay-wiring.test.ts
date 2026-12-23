@@ -6,9 +6,17 @@ vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => ({
   query: sdk.query,
 }));
 
+const obs = vi.hoisted(() => ({ mirrorWithDebounce: vi.fn(), reportSilentFallback: vi.fn() }));
+vi.mock("@/server/observability", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/observability")>()),
+  ...obs,
+}));
+
 import { buildAgentQueryOptions } from "@/server/agent-runner-query-options";
 import { startModelRelay, stopModelRelay } from "@/server/model-relay";
+import { brokerSessionNoProxy } from "@/server/credential-broker/b1-seam";
 import { selectChapter } from "@/server/pdf-chapter-router";
+import { noProxyMatches, WEB_EGRESS_NO_PROXY } from "@/server/sandbox-network-access";
 import { resolveWorkspaceMode } from "@/server/workspace-mode";
 
 const RELAY = /^http:\/\/127\.0\.0\.1:\d+$/;
@@ -18,6 +26,7 @@ afterEach(async () => {
   await stopModelRelay();
   vi.unstubAllEnvs();
   sdk.query.mockReset();
+  vi.clearAllMocks();
 });
 
 describe("every SDK launch uses the model relay", () => {
@@ -61,5 +70,15 @@ describe("every SDK launch uses the model relay", () => {
     } as unknown as Parameters<typeof selectChapter>[0]);
     expect(out.kind).toBe("router-error");
     expect(sdk.query).not.toHaveBeenCalled();
+    // The refusal reports itself; the router must not send a second event.
+    expect(obs.mirrorWithDebounce).toHaveBeenCalledTimes(1);
+    expect(obs.reportSilentFallback).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a web-egress session", WEB_EGRESS_NO_PROXY],
+    ["a broker session", brokerSessionNoProxy()],
+  ])("%s reaches the relay directly, not through its egress proxy", (_name, noProxy) => {
+    expect(noProxyMatches("127.0.0.1", noProxy)).toBe("127.0.0.1");
   });
 });

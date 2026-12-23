@@ -846,7 +846,7 @@ All other steps apply in both cases.
 
 ## Sentry rule `shim-not-enforced`: agent sessions are paused
 
-**What it means.** The production server refuses every Claude agent session on a container whose `/etc/claude-code/managed-settings.json` is not exactly the root-owned file the image bakes (`server/agent-shim-enforcement.ts`). Users read "Agent sessions are paused because of a problem on our side. No agent ran, and your work is safe. Please try again later." Background syncs are skipped and do not run later by themselves. NOT refused: OpenCode sessions, which do not use the Claude CLI, and the scheduled jobs and PDF chapter router, which run without the tenant sandbox.
+**What it means.** The production server refuses every Claude agent session on a container whose `/etc/claude-code/managed-settings.json` is not exactly the root-owned file the image bakes (`server/agent-shim-enforcement.ts`). Users read "Agent sessions are paused because of a problem on our side. No agent ran, and your work is safe. Please try again later." Background syncs are skipped and do not run later by themselves. NOT refused: OpenCode sessions, which do not use the Claude CLI, and the scheduled jobs and PDF chapter router, which run without the tenant sandbox. The check value `model_relay` is a different fault with the same effect: the relay that carries model traffic (`server/model-relay.ts`, ADR-353) is not listening. It also stops the PDF chapter router.
 
 **Read it.** The event has `feature=agent-sandbox`, `op=shim-not-enforced`, and `extra.phase` = `boot` or `refusal` (at most one refusal event per fault and 5 minutes, so the event count is not the number of refused users). A `boot` event can come from a canary container that never served anyone. Each fault is its own Sentry issue, and the tag `check` names it:
 
@@ -863,8 +863,11 @@ doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 1
 | `mode` | the file is not a regular read-only file (a symbolic link counts), the directory is a symbolic link or writable by its group or others, or the server's own user can write either |
 | `extra_dir` | `/etc/claude-code/managed-settings.d` exists, whose files would override ours |
 | `shim_binary` | boot only, and sessions are NOT refused. Either no executable file is at `/usr/local/bin/bwrap`, and Bash calls fail; or one is there that is not our shim, and **Bash runs without isolation**. Until you know which, follow [Rollback for a bypassed shim](#rollback-for-a-bypassed-shim) |
+| `model_relay` | the server process has no listener for model traffic on `127.0.0.1`. On a `boot` event `extra.err` says why |
 
 **`shim_binary`:** follow its row above; the rest of this section is for the other values.
+
+**`model_relay`:** the table under "Where did it start?" does not apply, because no file is involved. The relay starts once, with the server process. A `refusal` within seconds of a container start, with no `boot` event, is a session that arrived before the listener was up; it heals by itself. With a `boot` event, redeploy `main` as in step 3 above (owner's approval). If it returns after that, revert the change as in step 3.
 
 **Where did it start?** List both kinds of row, for a window that reaches back past the host's last deploy:
 

@@ -1,12 +1,13 @@
 // Every Agent SDK session started by this server reaches the model API through this relay: a listener on 127.0.0.1 that forwards
 // the two model endpoints to one fixed host and refuses every other path. The CLI is pointed at it with ANTHROPIC_BASE_URL.
 //
-// It adds nothing and keeps nothing: the caller's credential passes through in its own headers, and no header or body is logged.
-// There is no direct mode. In production a session is refused while the relay is down (AgentSessionsPausedError), like a session
+// It adds nothing and keeps nothing: the caller's credential passes through in its own headers, and no header or body is logged or
+// attached to a Sentry event. There is no direct mode for model calls. In production a session is refused while the relay is down (AgentSessionsPausedError), like a session
 // without the sandbox shim.
 import { createServer, request as httpRequest, type IncomingHttpHeaders, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
 import type { AddressInfo } from "node:net";
+import * as Sentry from "@sentry/nextjs";
 
 import { AgentSessionsPausedError, SHIM_NOT_ENFORCED_OP } from "./agent-shim-enforcement";
 import { createChildLogger } from "./logger";
@@ -34,7 +35,7 @@ const HOP_BY_HOP: ReadonlySet<string> = new Set([
 // Next bundles route handlers apart from the custom server, so one module can be loaded twice in the process. The running relay is
 // kept on globalThis, or a session started from a route would not see it.
 const STATE_KEY = Symbol.for("soleur.model-relay");
-type State = { server: Server; port: number };
+type State = { server: Server; listening: Promise<void> };
 const store = globalThis as unknown as Record<symbol, State | undefined>;
 
 function forwardable(headers: IncomingHttpHeaders): IncomingHttpHeaders {
@@ -59,16 +60,26 @@ function relay(upstream: URL, agent: HttpsAgent, req: IncomingMessage, res: Serv
   }
 
   const secure = upstream.protocol === "https:";
-  const out = (secure ? httpsRequest : httpRequest)({
-    hostname: upstream.hostname,
-    port: upstream.port || (secure ? 443 : 80),
-    method: "POST",
-    path: target,
-    headers: { ...forwardable(req.headers), host: upstream.host },
-    ...(secure ? { agent } : {}),
-  });
+  // Suppressed, or Sentry adds its trace headers to the request (test/model-relay-sentry.test.ts).
+  const out = Sentry.suppressTracing(() =>
+    (secure ? httpsRequest : httpRequest)({
+      hostname: upstream.hostname,
+      port: upstream.port || (secure ? 443 : 80),
+      method: "POST",
+      path: target,
+      headers: { ...forwardable(req.headers), host: upstream.host },
+      ...(secure ? { agent } : {}),
+    }),
+  );
   out.on("response", (reply) => {
-    res.writeHead(reply.statusCode ?? 502, forwardable(reply.headers));
+    try {
+      res.writeHead(reply.statusCode ?? 502, forwardable(reply.headers));
+    } catch {
+      // A status or header Node will not write. Thrown out of this handler it would end the server process.
+      out.destroy();
+      if (!res.headersSent) refuse(res, 502, "api_error", "The model API sent an invalid reply");
+      return;
+    }
     res.flushHeaders();
     reply.on("error", () => res.destroy());
     // A reply cut short must break the client's stream too: ending it cleanly would pass a partial answer off as a whole one.
@@ -84,57 +95,90 @@ function relay(upstream: URL, agent: HttpsAgent, req: IncomingMessage, res: Serv
     else refuse(res, 502, "api_error", "The model API could not be reached");
   });
   res.on("close", () => {
-    if (!res.writableFinished) out.destroy();
+    // The second half: the upstream answered early and the client left with its upload unfinished.
+    if (!res.writableFinished || !out.writableFinished) out.destroy();
   });
   req.on("error", () => out.destroy());
   req.pipe(out);
 }
 
-/** Starts the relay on a free loopback port. A second call while one runs does nothing. `upstream` is for tests. */
-export async function startModelRelay(opts: { upstream?: string } = {}): Promise<void> {
-  if (store[STATE_KEY]) return;
+/** Starts the relay on a free loopback port. Called again, it returns the first start's result. `upstream` is for tests. */
+export function startModelRelay(opts: { upstream?: string } = {}): Promise<void> {
+  const running = store[STATE_KEY];
+  if (running) return running.listening;
   const upstream = new URL(opts.upstream ?? MODEL_RELAY_UPSTREAM);
   const agent = new HttpsAgent({ keepAlive: true });
-  const server = createServer((req, res) => relay(upstream, agent, req, res));
+  const server = createServer((req, res) => {
+    // Sentry keeps the headers of the request being handled, to attach them to any event captured meanwhile.
+    Sentry.getIsolationScope().setSDKProcessingMetadata({ normalizedRequest: undefined });
+    relay(upstream, agent, req, res);
+  });
   // Longer than a client keeps an idle connection, so the relay is not the side that closes one about to be reused.
   server.keepAliveTimeout = 120_000;
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
-  server.on("error", (err) => log.error({ code: (err as NodeJS.ErrnoException).code }, "model-relay: listener error"));
-  server.on("close", () => {
+  const forget = () => {
     agent.destroy();
     if (store[STATE_KEY]?.server === server) store[STATE_KEY] = undefined;
+  };
+  server.on("close", forget);
+  const listening = new Promise<void>((resolve, reject) => {
+    server.on("error", (err) => {
+      log.error({ code: (err as NodeJS.ErrnoException).code }, "model-relay: listener error");
+      if (!server.listening) forget();
+      reject(err); // does nothing once the relay listens
+    });
+    server.listen(0, "127.0.0.1", () => {
+      log.info({ port: (server.address() as AddressInfo).port }, "SOLEUR_MODEL_RELAY state=listening");
+      resolve();
+    });
   });
-  const { port } = server.address() as AddressInfo;
-  store[STATE_KEY] = { server, port };
-  log.info({ port }, "SOLEUR_MODEL_RELAY state=listening");
+  store[STATE_KEY] = { server, listening };
+  return listening;
 }
 
-/** Boot call. Never throws and is not awaited: until the relay listens, and if it cannot, production sessions are refused. */
-export function startModelRelayAtBoot(): void {
-  void startModelRelay().catch((err) => reportSilentFallback(null, { ...RELAY_DOWN, extra: { err: String(err) } }));
+/** Boot call. Never rejects. The server does not wait for it to accept requests: until the relay listens, and if it cannot,
+ *  production sessions are refused. */
+export function startModelRelayAtBoot(): Promise<void> {
+  return startModelRelay().catch((err) =>
+    reportSilentFallback(null, { ...RELAY_DOWN, extra: { phase: "boot", err: String(err) } }),
+  );
 }
 
 export async function stopModelRelay(): Promise<void> {
   const state = store[STATE_KEY];
   if (!state) return;
+  await state.listening.catch(() => {});
+  if (!state.server.listening) return;
+  const closed = new Promise<void>((resolve) => state.server.close(() => resolve()));
   state.server.closeAllConnections();
-  await new Promise<void>((resolve) => state.server.close(() => resolve()));
+  await closed;
 }
 
-/** Points a session's environment at the relay, replacing any address already there. Throws in production when it is not running;
- *  outside production a process without a relay (a unit test, a script) keeps its environment. */
-export function applyModelRelay(env: Record<string, string | undefined>): void {
-  const state = store[STATE_KEY];
-  if (state) {
-    env.ANTHROPIC_BASE_URL = `http://127.0.0.1:${state.port}`;
-    // Off by default for a custom address; without it a long file write streams nothing and can look like a stalled turn.
-    env.CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING = "1";
-    return;
-  }
-  if (process.env.NODE_ENV !== "production") return;
-  mirrorWithDebounce(null, RELAY_DOWN, SHIM_NOT_ENFORCED_OP, `${SHIM_NOT_ENFORCED_OP}:model_relay`);
+/** Variables that make the CLI choose another endpoint than ANTHROPIC_BASE_URL. */
+const OTHER_ENDPOINT_ENV = [
+  "ANTHROPIC_UNIX_SOCKET", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL",
+];
+
+/** The relay's port, or null outside production when none runs (a unit test, a script). Throws in production when it is down. */
+export function requireModelRelay(): number | null {
+  const server = store[STATE_KEY]?.server;
+  if (server?.listening) return (server.address() as AddressInfo).port;
+  if (process.env.NODE_ENV !== "production") return null;
+  mirrorWithDebounce(
+    null,
+    { ...RELAY_DOWN, extra: { phase: "refusal" } },
+    SHIM_NOT_ENFORCED_OP,
+    `${SHIM_NOT_ENFORCED_OP}:model_relay`,
+  );
   throw new AgentSessionsPausedError("model_relay");
+}
+
+/** Points a session's environment at the relay, replacing any address already there. Without a relay it throws in production and
+ *  leaves the environment alone elsewhere. */
+export function applyModelRelay(env: Record<string, string | undefined>): void {
+  const port = requireModelRelay();
+  if (port === null) return;
+  for (const name of OTHER_ENDPOINT_ENV) delete env[name];
+  env.ANTHROPIC_BASE_URL = `http://127.0.0.1:${port}`;
+  // Off by default for a custom address; without it a long file write streams nothing and can look like a stalled turn.
+  env.CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING = "1";
 }

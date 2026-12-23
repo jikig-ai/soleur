@@ -1,10 +1,15 @@
 import { createServer, request, type IncomingHttpHeaders, type Server } from "node:http";
 import { readFileSync } from "node:fs";
-import { Server as NetServer, type AddressInfo } from "node:net";
+import { createServer as createNetServer, Server as NetServer, type AddressInfo } from "node:net";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const obs = vi.hoisted(() => ({ mirrorWithDebounce: vi.fn(), reportSilentFallback: vi.fn() }));
+const logger = vi.hoisted(() => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }));
+vi.mock("@/server/logger", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/logger")>()),
+  createChildLogger: () => logger,
+}));
 vi.mock("@/server/observability", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/server/observability")>()),
   ...obs,
@@ -69,8 +74,44 @@ describe("model relay", () => {
   });
 
   it("listens on loopback only", async () => {
+    const listen = vi.spyOn(NetServer.prototype, "listen");
     await startModelRelay({ upstream: "http://127.0.0.1:9" });
-    expect(base()).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+    const bound = (listen.mock.contexts[0] as NetServer).address() as AddressInfo;
+    listen.mockRestore();
+    expect(bound.address).toBe("127.0.0.1");
+    expect(base()).toBe(`http://127.0.0.1:${bound.port}`);
+  });
+
+  it("logs no header, query string or body, on a served, a refused and a failed request", async () => {
+    const up = await upstream((_s, res) => res.end("{}"));
+    await startModelRelay({ upstream: up.url });
+    const opts = { headers: { "x-api-key": "dummy-secret", authorization: "Bearer dummy-secret" }, body: '{"m":"dummy-secret"}' };
+    expect((await send("/v1/messages", opts)).status).toBe(200);
+    expect((await send("/v1/models?k=dummy-secret", opts)).status).toBe(404);
+    const srv = open.pop()!;
+    srv.closeAllConnections();
+    await new Promise((r) => srv.close(r));
+    expect((await send("/v1/messages", opts)).status).toBe(502);
+    const logged = JSON.stringify([logger.debug, logger.info, logger.warn, logger.error].map((f) => f.mock.calls));
+    expect(logged).toContain("refused a request"); // the refusal and the failure did log something
+    expect(logged).toContain("upstream request failed");
+    expect(logged).not.toContain("dummy-secret");
+  });
+
+  it("does not forward per-connection headers, or the ones `Connection` names, in either direction", async () => {
+    const up = await upstream((_s, res) => {
+      res.writeHead(200, { connection: "x-hop-reply", "x-hop-reply": "1", "x-kept-reply": "1" });
+      res.end("{}");
+    });
+    await startModelRelay({ upstream: up.url });
+    const out = await send("/v1/messages", {
+      headers: { connection: "x-hop", "x-hop": "1", te: "trailers", "proxy-authorization": "dummy", "x-kept": "1" },
+      body: "{}",
+    });
+    expect(up.seen[0].headers).toMatchObject({ "x-kept": "1" });
+    for (const h of ["x-hop", "te", "proxy-authorization"]) expect(up.seen[0].headers, h).not.toHaveProperty(h);
+    expect(out.headers).toMatchObject({ "x-kept-reply": "1" });
+    expect(out.headers).not.toHaveProperty("x-hop-reply");
   });
 
   it.each(["/v1/messages", "/v1/messages?beta=true", "/v1/messages/count_tokens?beta=true"])(
@@ -177,6 +218,49 @@ describe("model relay", () => {
     await upstreamClosed;
   });
 
+  it("releases the upstream request when the client leaves after an early answer, with its upload unfinished", async () => {
+    let released: () => void;
+    const upstreamReleased = new Promise<void>((r) => (released = r));
+    const srv = createServer((req, res) => {
+      req.on("error", () => {});
+      req.socket.on("close", () => released());
+      res.writeHead(413);
+      res.end("{}"); // before the body has arrived
+    });
+    srv.keepAliveTimeout = 0; // or this server would close the idle socket itself, and the test would pass without the relay's help
+    open.push(srv);
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    await startModelRelay({ upstream: `http://127.0.0.1:${(srv.address() as AddressInfo).port}` });
+    await new Promise<void>((resolve) => {
+      const req = request(`${base()}/v1/messages`, { method: "POST", headers: { "content-length": "1000" } }, (res) => {
+        res.on("error", () => {});
+        res.resume();
+        res.on("end", () => {
+          req.destroy();
+          resolve();
+        });
+      });
+      req.on("error", () => {});
+      req.write("{");
+    });
+    await upstreamReleased;
+  });
+
+  it("answers 502 to a status no HTTP reply may carry, and keeps running", async () => {
+    const raw = createNetServer((socket) => {
+      socket.on("error", () => {});
+      socket.once("data", () => socket.end("HTTP/1.1 099 Odd\r\ncontent-length: 0\r\n\r\n"));
+    });
+    await new Promise<void>((r) => raw.listen(0, "127.0.0.1", r));
+    try {
+      await startModelRelay({ upstream: `http://127.0.0.1:${(raw.address() as AddressInfo).port}` });
+      expect((await send("/v1/messages", { body: "{}" })).status).toBe(502);
+      expect((await send("/v1/models")).status).toBe(404);
+    } finally {
+      raw.close();
+    }
+  });
+
   it("answers 502 when the upstream cannot be reached", async () => {
     const up = await upstream(() => {});
     const dead = open.pop()!;
@@ -197,7 +281,59 @@ describe("model relay", () => {
   });
 });
 
+describe("starting and stopping", () => {
+  it("two starts at once open one listener", async () => {
+    const listen = vi.spyOn(NetServer.prototype, "listen");
+    await Promise.all([startModelRelay({ upstream: "http://127.0.0.1:9" }), startModelRelay({ upstream: "http://127.0.0.1:9" })]);
+    const calls = listen.mock.calls.length;
+    listen.mockRestore();
+    expect(calls).toBe(1);
+  });
+
+  it("a stop during a start leaves nothing running", async () => {
+    const starting = startModelRelay({ upstream: "http://127.0.0.1:9" });
+    await stopModelRelay();
+    await starting;
+    vi.stubEnv("NODE_ENV", "production");
+    expect(() => applyModelRelay({})).toThrow(AgentSessionsPausedError);
+  });
+
+  it("can start after a failed start", async () => {
+    const listen = vi.spyOn(NetServer.prototype, "listen").mockImplementationOnce(function (this: NetServer) {
+      queueMicrotask(() => this.emit("error", new Error("EMFILE")));
+      return this;
+    });
+    await expect(startModelRelay({ upstream: "http://127.0.0.1:9" })).rejects.toThrow("EMFILE");
+    listen.mockRestore();
+    await startModelRelay({ upstream: "http://127.0.0.1:9" });
+    expect(base()).toMatch(/^http:/);
+  });
+
+  it("is visible to a second copy of the module in the same process, as in a Next route bundle", async () => {
+    await startModelRelay({ upstream: "http://127.0.0.1:9" });
+    vi.resetModules();
+    const second = await import("@/server/model-relay");
+    expect(second.applyModelRelay).not.toBe(applyModelRelay);
+    const env: Record<string, string> = {};
+    second.applyModelRelay(env);
+    expect(env.ANTHROPIC_BASE_URL).toBe(base());
+  });
+});
+
 describe("applyModelRelay", () => {
+  it("removes the variables that would make the CLI ignore the address", async () => {
+    await startModelRelay({ upstream: "http://127.0.0.1:9" });
+    const env: Record<string, string> = {
+      ANTHROPIC_UNIX_SOCKET: "/x",
+      CLAUDE_CODE_USE_BEDROCK: "1",
+      CLAUDE_CODE_USE_VERTEX: "1",
+      _CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL: "1",
+      PATH: "/usr/bin",
+    };
+    applyModelRelay(env);
+    expect(Object.keys(env).sort()).toEqual(["ANTHROPIC_BASE_URL", "CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING", "PATH"]);
+  });
+
   it("overrides any address already in the environment", async () => {
     await startModelRelay({ upstream: "http://127.0.0.1:9" });
     const env = { ANTHROPIC_BASE_URL: "https://elsewhere.invalid" };
@@ -217,7 +353,7 @@ describe("applyModelRelay", () => {
     expect(() => applyModelRelay({})).toThrow(AgentSessionsPausedError);
     expect(obs.mirrorWithDebounce).toHaveBeenCalledWith(
       null,
-      expect.objectContaining({ feature: "agent-sandbox", tags: { check: "model_relay" } }),
+      expect.objectContaining({ feature: "agent-sandbox", tags: { check: "model_relay" }, extra: { phase: "refusal" } }),
       expect.any(String),
       expect.any(String),
     );
@@ -242,17 +378,18 @@ describe("applyModelRelay", () => {
       queueMicrotask(() => this.emit("error", new Error("EMFILE")));
       return this;
     });
-    startModelRelayAtBoot();
-    await vi.waitFor(() => expect(obs.reportSilentFallback).toHaveBeenCalledTimes(1));
+    await startModelRelayAtBoot();
     listen.mockRestore();
+    expect(obs.reportSilentFallback).toHaveBeenCalledTimes(1);
     expect(obs.reportSilentFallback).toHaveBeenCalledWith(
       null,
-      expect.objectContaining({ op: "shim-not-enforced", tags: { check: "model_relay" }, extra: { err: "Error: EMFILE" } }),
+      expect.objectContaining({ op: "shim-not-enforced", tags: { check: "model_relay" }, extra: { phase: "boot", err: "Error: EMFILE" } }),
     );
   });
 
-  it("is started once by the server's boot block", () => {
+  it("is started once by the server's boot block, and the outer-wrap probe waits for it", () => {
     const src = stripComments(readFileSync(path.join(__dirname, "../server/index.ts"), "utf8"), "server/index.ts");
-    expect(src.match(/^ {2}startModelRelayAtBoot\(\);$/gm)).toHaveLength(1);
+    expect(src.match(/^ {2}const relayStarted = startModelRelayAtBoot\(\);$/gm)).toHaveLength(1);
+    expect(src.match(/^ {6}void relayStarted\n {8}\.then\(verifyOuterWrapInterpose\)$/gm)).toHaveLength(1);
   });
 });

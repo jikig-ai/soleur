@@ -40,6 +40,7 @@ import type {
 } from "@anthropic-ai/claude-agent-sdk";
 
 import { PDF_ROUTING_MODEL } from "./agent-model-defaults";
+import { AgentSessionsPausedError } from "./agent-shim-enforcement";
 import { applyModelRelay } from "./model-relay";
 import { reportSilentFallback } from "./observability";
 import type { ChapterIndex } from "./pdf-text-extract";
@@ -183,10 +184,13 @@ export async function selectChapter(
       }
     }
   } catch (err) {
-    reportSilentFallback(err, {
-      feature: "pdf-chapter-router",
-      op: "selectChapter",
-    });
+    // A refusal has already sent its own event.
+    if (!(err instanceof AgentSessionsPausedError)) {
+      reportSilentFallback(err, {
+        feature: "pdf-chapter-router",
+        op: "selectChapter",
+      });
+    }
     return {
       kind: "router-error",
       reason: err instanceof Error ? err.message : String(err),

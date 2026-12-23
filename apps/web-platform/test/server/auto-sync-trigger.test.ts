@@ -385,6 +385,21 @@ describe("triggerHeadlessSync — quiet-window kill-switch (#8211, Vehicle #3 Re
     expect(startAgentSession).toHaveBeenCalledTimes(1);
   });
 
+  test("model relay down: refused in production even when the shim gate passes, with no INSERT and no session", async () => {
+    const start = vi.fn().mockResolvedValue(undefined);
+    vi.mocked(assertShimEnforced).mockClear().mockImplementationOnce(() => {});
+    vi.stubEnv("NODE_ENV", "production");
+    try {
+      const { inserts, seams } = baseSeams(start);
+      expect(await triggerHeadlessSync(USER_ID, REPO_URL, seams)).toBe("skipped-sessions-paused");
+      expect(assertShimEnforced).toHaveBeenCalledTimes(1);
+      expect(inserts).toHaveLength(0);
+      expect(start).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   test("shim not enforced: refused in production without the settings file, with no key read, no INSERT and no session", async () => {
     const start = vi.fn().mockResolvedValue(undefined);
     const outside = baseSeams(start);

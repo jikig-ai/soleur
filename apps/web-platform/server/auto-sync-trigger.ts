@@ -4,6 +4,7 @@ import { resolveCurrentWorkspaceId } from "@/server/workspace-resolver";
 import { userHasEffectiveByokKey as defaultUserHasEffectiveByokKey } from "@/server/byok-resolver";
 import { RuntimeAuthError } from "@/lib/supabase/tenant";
 import { AgentSessionsPausedError, assertShimEnforced } from "@/server/agent-shim-enforcement";
+import { requireModelRelay } from "@/server/model-relay";
 import { reportSilentFallback, warnSilentFallback } from "@/server/observability";
 import * as quietWindow from "@/server/quiet-window";
 import { AgentEnginePersistenceRepository, type PersistenceClient } from "@/server/agent-engine-persistence";
@@ -182,10 +183,11 @@ export async function triggerHeadlessSync(
       return "skipped-quiet-window";
     }
 
-    // Same place, for the shim gate: `startAgentSession` answers that refusal itself and resolves, which would read here as
-    // "started" and leave a failed conversation behind a page that says the analysis is running. The gate sends the alert.
+    // Same place, for the shim gate and the model relay: `startAgentSession` answers that refusal itself and resolves, which would
+    // read here as "started" and leave a failed conversation behind a page that says the analysis is running. The gate sends the alert.
     try {
       assertShimEnforced();
+      requireModelRelay();
     } catch (err) {
       if (!(err instanceof AgentSessionsPausedError)) {
         // Never rethrow: the setup route would record the finished clone as failed.
