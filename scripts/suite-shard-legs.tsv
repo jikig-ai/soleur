@@ -168,7 +168,7 @@ plugins/soleur/skills/launch-check/test/identity.test.sh	1
 plugins/soleur/skills/launch-check/test/issues-guards.test.sh	11
 plugins/soleur/skills/launch-check/test/issues-resume.test.sh	7
 plugins/soleur/skills/launch-check/test/redact-gate.test.sh	7
-plugins/soleur/skills/launch-check/test/render.test.sh	7
+plugins/soleur/skills/launch-check/test/render.test.sh	5
 plugins/soleur/skills/launch-check/test/safe-walk-parity.test.sh	1
 plugins/soleur/skills/launch-check/test/scan.test.sh	1
 plugins/soleur/skills/launch-check/test/wording.test.sh	9
@@ -269,6 +269,7 @@ plugins/soleur/test/flagsmith-stdin-config.test.sh	1
 plugins/soleur/test/flip-credential-broker-org-mirror.test.sh	6
 plugins/soleur/test/flip-flag-map-parity.test.sh	12
 plugins/soleur/test/flip-update-existing-override.test.sh	1
+plugins/soleur/test/fr-s2-probe.test.sh	7
 plugins/soleur/test/gdpr-gate-glob-liveness.test.sh	1
 plugins/soleur/test/gdpr-gate-self-test.test.sh	6
 plugins/soleur/test/generate-kb-index.test.sh	6
@@ -340,7 +341,7 @@ plugins/soleur/test/postmerge-inngest-family.test.sh	2
 plugins/soleur/test/pqc-provider-probe.test.sh	2
 plugins/soleur/test/pr-fanout-ledger.test.sh	2
 plugins/soleur/test/pr-overlap-preflight.test.sh	5
-plugins/soleur/test/preflight-check10-suite-integrity.test.sh	7
+plugins/soleur/test/preflight-check10-suite-integrity.test.sh	8
 plugins/soleur/test/proc.test.sh	10
 plugins/soleur/test/r2-cla-evidence-move.test.sh	6
 plugins/soleur/test/r2-luks-header-move.test.sh	1
@@ -497,7 +498,7 @@ scripts/dogfood/grok-gpu-bootstrap	4
 scripts/dogfood/grok-measure	7
 scripts/domain-model-drift	4
 scripts/egress-audit-retention-check	6
-scripts/egress-gw-probe-silent-12180	7
+scripts/egress-gw-probe-silent-12180	6
 scripts/ensure-doppler	8
 scripts/ensure-kb-index	11
 scripts/expenses-verify-by-check	3
@@ -538,7 +539,7 @@ scripts/git-data-boot-poll-8178	4
 scripts/git-data-reboot-evidence-landed-8210	6
 scripts/git-data-rehearsal-evidence-8211	1
 scripts/git-data-replication-signal-11704	3
-scripts/guard-vacuity-floor	7
+scripts/guard-vacuity-floor	1
 scripts/host-kernel-cadence-12008	9
 scripts/host-tcp-exposure	7
 scripts/hosted-destroy-ask-window-9776	8
@@ -568,7 +569,7 @@ scripts/inngest-tls-soak-10136	1
 scripts/inngest-write-token-revisit-12738	9
 scripts/inngest-zot-boot-7462	12
 scripts/inngest-zot-client-authz-6500	3
-scripts/jobs1-stopgap-7432	7
+scripts/jobs1-stopgap-7432	11
 scripts/jump-drain-keeper	1
 scripts/learning-retrieval-bench	11
 scripts/legacy-cf-final-charge-13198	12
@@ -619,7 +620,7 @@ scripts/lint-encryption-posture	2
 scripts/lint-feature-map-coverage-battery	9
 scripts/lint-feature-map-coverage-live	11
 scripts/lint-gh-argv-arg	1
-scripts/lint-gh-argv-arg-live	7
+scripts/lint-gh-argv-arg-live	10
 scripts/lint-gh-dedupe-shape	4
 scripts/lint-gh-dedupe-shape-live	5
 scripts/lint-guard-contract	7
@@ -644,7 +645,7 @@ scripts/lint-ratchet-ruff-live	12
 scripts/lint-rule-bodies-live	7
 scripts/lint-rule-ids-live	6
 scripts/lint-shell-capture-exit	8
-scripts/lint-shell-capture-exit-live	7
+scripts/lint-shell-capture-exit-live	12
 scripts/lint-shell-trace-credential-refusal	6
 scripts/lint-shell-trace-credential-refusal-repo	2
 scripts/lint-skill-body-budget	4
@@ -854,7 +855,7 @@ tests/scripts/rundevoo-destroy-gate-verdict	3
 tests/scripts/rundevoo-dns-set-equality	8
 tests/scripts/rundevoo-squash-ack-detect	7
 tests/scripts/scratch-residue	6
-tests/scripts/scratch-session	7
+tests/scripts/scratch-session	4
 tests/scripts/sentry-ac17-derived-counts	1
 tests/scripts/sentry-alert-adoption-guards	2
 tests/scripts/sentry-alert-drift-workflow	5
