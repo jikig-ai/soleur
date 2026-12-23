@@ -92,6 +92,7 @@ UUID_B="22222222-3333-4444-8555-666666666666"
 
 make_tunnel_plan() {
   local out="$1" actions="$2" ssh_svc="$3" deploy_svc="$4" ca_pool="$5" no_tls="$6" reg_svc="$7"
+  assert_fixture_dir "$out"
   jq -nc --argjson act "$actions" --arg ssh "$ssh_svc" --arg dep "$deploy_svc" \
     --arg ca "$ca_pool" --argjson ntv "$no_tls" --arg reg "$reg_svc" '{
     resource_changes: [
@@ -117,6 +118,7 @@ make_tunnel_plan() {
 
 make_live_tunnel_cfg() {
   local out="$1" ssh_svc="$2" deploy_svc="$3" ca_pool="$4" no_tls="$5" reg_svc="$6"
+  assert_fixture_dir "$out"
   jq -nc --arg ssh "$ssh_svc" --arg dep "$deploy_svc" \
     --arg ca "$ca_pool" --argjson ntv "$no_tls" --arg reg "$reg_svc" '{
     success: true,
@@ -152,6 +154,7 @@ EOF
 
 make_fallback_plan() {
   local out="$1" actions="$2" content="$3" proxied="$4" w1_ip="$5" w2_ip="$6"
+  assert_fixture_dir "$out"
   jq -nc --argjson act "$actions" --arg c "$content" --argjson pr "$proxied" \
     --arg w1 "$w1_ip" --arg w2 "$w2_ip" '{
     resource_changes: [
