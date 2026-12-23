@@ -716,6 +716,25 @@ _path_has_crlf() {
   [[ "$1" == *$'\n'* || "$1" == *$'\r'* ]]
 }
 
+# Run "$2"… to the end and open its output for reading on a new descriptor, whose number goes into the
+# variable named by $1. Returns the command's status; the descriptor is open even then, so a read loop just
+# ends. Use this and never `< <(…)`: that form opens /dev/fd/N, which a hosted session's sandbox does not
+# have (its /proc is empty), so `create` died there on its first worktree listing.
+_open_output() {
+  local __var="$1" __tmp="" __fd="" __rc=0
+  shift
+  if __tmp="$(mktemp)"; then
+    "$@" > "$__tmp" || __rc=$?
+    exec {__fd}< "$__tmp"
+    rm -f -- "$__tmp"
+  else
+    __rc=1
+    exec {__fd}< /dev/null
+  fi
+  printf -v "$__var" '%s' "$__fd"
+  return "$__rc"
+}
+
 # Resolve an existing absolute directory to its physical canonical path.
 # Uses a subshell with CDPATH="" and a trailing sentinel to preserve exact bytes
 # (falls back to `realpath -e` when `cd` fails on a `chmod 000` dir lacking +x).
@@ -1093,10 +1112,9 @@ _resolve_worktree_roots() {
   _common_dir="$common_phys"
 
   # Parse `git worktree list --porcelain -z` with explicit exit status capture.
-  local pfd="" pid="" _porcelain_rc=0 _rec="" _cur_wt="" _cur_bare=false
+  local pfd="" _porcelain_rc=0 _rec="" _cur_wt="" _cur_bare=false
   local _wt_count=0 _bare_wt_raw=""
-  exec {pfd}< <(git worktree list --porcelain -z 2>/dev/null)
-  pid=$!
+  _open_output pfd git worktree list --porcelain -z 2>/dev/null || _porcelain_rc=$?
   while IFS= read -r -d '' _rec <&"$pfd" || [[ -n "$_rec" ]]; do
     if [[ -z "$_rec" ]]; then
       if [[ -n "$_cur_wt" && "$_cur_bare" == "true" && -z "$_bare_wt_raw" ]]; then
@@ -1114,7 +1132,6 @@ _resolve_worktree_roots() {
     fi
   done
   exec {pfd}<&-
-  wait "$pid" || _porcelain_rc=$?
   if [[ -n "$_cur_wt" && "$_cur_bare" == "true" && -z "$_bare_wt_raw" ]]; then
     _bare_wt_raw="$_cur_wt"
   fi
@@ -1163,10 +1180,9 @@ _resolve_worktree_roots() {
   # worktree's `core.bare=false` and omits `bare` from the main record. Re-querying
   # `-C "$common_phys"` evaluates the main record against the shared bare config.
   if [[ "$common_is_bare" == "true" && -z "$_bare_wt_raw" ]]; then
-    local _cpfd="" _cpid="" _cprc=0 _crec="" _ccur_wt="" _ccur_bare=false
-    exec {_cpfd}< <(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
-      git -C "$common_phys" worktree list --porcelain -z 2>/dev/null)
-    _cpid=$!
+    local _cpfd="" _cprc=0 _crec="" _ccur_wt="" _ccur_bare=false
+    _open_output _cpfd env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
+      git -C "$common_phys" worktree list --porcelain -z 2>/dev/null || _cprc=$?
     while IFS= read -r -d '' _crec <&"$_cpfd" || [[ -n "$_crec" ]]; do
       if [[ -z "$_crec" ]]; then
         if [[ -n "$_ccur_wt" && "$_ccur_bare" == "true" && -z "$_bare_wt_raw" ]]; then
@@ -1183,7 +1199,6 @@ _resolve_worktree_roots() {
       fi
     done
     exec {_cpfd}<&-
-    wait "$_cpid" || _cprc=$?
     if [[ -n "$_ccur_wt" && "$_ccur_bare" == "true" && -z "$_bare_wt_raw" ]]; then
       _bare_wt_raw="$_ccur_wt"
     fi
@@ -3528,10 +3543,9 @@ cleanup_orphan_worktree_dirs() {
 
   # Build list of registered worktree paths from CWD-scoped porcelain -z (fail closed).
   local -a registered_paths=()
-  local pfd="" pid="" _porcelain_rc=0 _rec="" _r_phys=""
+  local pfd="" _porcelain_rc=0 _rec="" _r_phys=""
   local registered_count=0
-  exec {pfd}< <(git worktree list --porcelain -z 2>/dev/null)
-  pid=$!
+  _open_output pfd git worktree list --porcelain -z 2>/dev/null || _porcelain_rc=$?
   while IFS= read -r -d '' _rec <&"$pfd" || [[ -n "$_rec" ]]; do
     if [[ "$_rec" == "worktree "* ]]; then
       _r_phys="${_rec#worktree }"
@@ -3544,7 +3558,6 @@ cleanup_orphan_worktree_dirs() {
     fi
   done
   exec {pfd}<&-
-  wait "$pid" || _porcelain_rc=$?
   if (( _porcelain_rc != 0 )); then
     echo "SOLEUR_ORPHAN_REGISTRY_UNAVAILABLE reason=git-worktree-list-failed errno=OTHER hint=\"refusing to reap; every dir would read as unregistered — see git-worktree SKILL.md §Sharp Edges\""
     headless_or_stderr warn "cleanup_orphan_worktree_dirs: 'git worktree list' failed; skipping orphan reap (fail-closed)"
@@ -3758,6 +3771,8 @@ sweep_orphan_scratch_dirs() {
     # into a multi-minute session-start stall (measured: 12s for ONE procfs
     # walk; per-entry subprocesses are the same cost class). -print0 keeps
     # newline-named entries from splitting into cwd-relative fake candidates.
+    local _scratch_fd=""
+    _open_output _scratch_fd find "$base" -mindepth 1 -maxdepth 1 -type d -user "$uid" -print0 2>/dev/null || true
     while IFS= read -r -d '' d; do
       name="${d##*/}"
       [[ "$name" == *$'\n'* || "$name" == *$'\t'* ]] && { retained=$((retained + 1)); continue; }
@@ -3872,7 +3887,8 @@ sweep_orphan_scratch_dirs() {
           retained=$((retained + 1))
         fi
       fi
-    done < <(find "$base" -mindepth 1 -maxdepth 1 -type d -user "$uid" -print0 2>/dev/null)
+    done <&"$_scratch_fd"
+    exec {_scratch_fd}<&-
   done
 
   # Opt-in session-start drain of EXPIRED quarantine entries (#9677). It runs here, BEFORE the
@@ -4165,9 +4181,8 @@ cleanup_merged_worktrees() {
   # or whose merged head is not present locally, fails closed (kept).
   local gh_merged_branches=""
   local _wt_branch _tip _heads _h _gh_rc _pinned
-  local _pfd1="" _pid1="" _prc1=0 _wt1_count=0 _line=""
-  exec {_pfd1}< <(git worktree list --porcelain -z 2>/dev/null)
-  _pid1=$!
+  local _pfd1="" _prc1=0 _wt1_count=0 _line=""
+  _open_output _pfd1 git worktree list --porcelain -z 2>/dev/null || _prc1=$?
   while IFS= read -r -d '' _line <&"$_pfd1" || [[ -n "$_line" ]]; do
     if [[ "$_line" == "worktree "* ]]; then
       _wt1_count=$((_wt1_count + 1))
@@ -4198,7 +4213,6 @@ cleanup_merged_worktrees() {
     fi
   done
   exec {_pfd1}<&-
-  wait "$_pid1" || _prc1=$?
   if (( _prc1 != 0 || _wt1_count == 0 )); then
     SHARED_ROOT_REASON="porcelain-query-failed"
     _emit_root_unresolved cleanup-merged refused
@@ -4220,9 +4234,8 @@ cleanup_merged_worktrees() {
   # Build a map of branch -> actual worktree path using git's NUL-delimited porcelain output.
   local -A branch_to_worktree
   local current_wt_path="" current_wt_branch=""
-  local _pfd2="" _pid2="" _prc2=0 _wt2_count=0 line=""
-  exec {_pfd2}< <(git worktree list --porcelain -z 2>/dev/null)
-  _pid2=$!
+  local _pfd2="" _prc2=0 _wt2_count=0 line=""
+  _open_output _pfd2 git worktree list --porcelain -z 2>/dev/null || _prc2=$?
   while IFS= read -r -d '' line <&"$_pfd2" || [[ -n "$line" ]]; do
     if [[ "$line" == "worktree "* ]]; then
       current_wt_path="${line#worktree }"
@@ -4236,7 +4249,6 @@ cleanup_merged_worktrees() {
     fi
   done
   exec {_pfd2}<&-
-  wait "$_pid2" || _prc2=$?
   if (( _prc2 != 0 || _wt2_count == 0 )); then
     SHARED_ROOT_REASON="porcelain-query-failed"
     _emit_root_unresolved cleanup-merged refused
@@ -4916,6 +4928,8 @@ cleanup_claude_tmp() {
 
   # Collect session IDs from running Claude processes (--resume <id> or conversation ID)
   local active_sessions=()
+  local _pg_fd=""
+  _open_output _pg_fd pgrep -u "$uid" -x claude 2>/dev/null || true
   while IFS= read -r pid; do
     # Read /proc/<pid>/cmdline -- args are NUL-separated
     local cmdline
@@ -4926,7 +4940,8 @@ cleanup_claude_tmp() {
     if [[ -n "$session_id" ]]; then
       active_sessions+=("$session_id")
     fi
-  done < <(pgrep -u "$uid" -x claude 2>/dev/null || true)
+  done <&"$_pg_fd"
+  exec {_pg_fd}<&-
 
   local total_freed=0
   local files_removed=0
@@ -5019,15 +5034,22 @@ cleanup_stale_sandbox_tmp() {
   local removed_empty=0 removed_stale=0 d
 
   # 1) Empty temp-pattern dirs (the dirent driver). `-empty -type d` = empty dirs.
+  local _empty_fd=""
+  _open_output _empty_fd find "$tmp_root" -mindepth 1 -maxdepth 1 -type d -empty -uid "$uid" \
+             -mmin +"$empty_age" -regextype posix-extended \
+             -regex "$tmp_root/[A-Za-z0-9_-]{15,}" 2>/dev/null || true
   while IFS= read -r d; do
     if rmdir "$d" 2>/dev/null; then
       removed_empty=$((removed_empty + 1))
     fi
-  done < <(find "$tmp_root" -mindepth 1 -maxdepth 1 -type d -empty -uid "$uid" \
-             -mmin +"$empty_age" -regextype posix-extended \
-             -regex "$tmp_root/[A-Za-z0-9_-]{15,}" 2>/dev/null)
+  done <&"$_empty_fd"
+  exec {_empty_fd}<&-
 
   # 2) Non-empty sandbox artifacts older than the stale floor, matched by signature.
+  local _stale_fd=""
+  _open_output _stale_fd find "$tmp_root" -mindepth 1 -maxdepth 1 -type d -uid "$uid" \
+             -mmin +"$stale_age" -regextype posix-extended \
+             -regex "$tmp_root/[A-Za-z0-9_-]{15,}" 2>/dev/null || true
   while IFS= read -r d; do
     # Ownership-keyed dirs are the session sweep's jurisdiction — a declared
     # owner must be judged by the dead-owner conjuncts, not name+signature.
@@ -5043,9 +5065,8 @@ cleanup_stale_sandbox_tmp() {
     if find "$d" -delete 2>/dev/null; then
       removed_stale=$((removed_stale + 1))
     fi
-  done < <(find "$tmp_root" -mindepth 1 -maxdepth 1 -type d -uid "$uid" \
-             -mmin +"$stale_age" -regextype posix-extended \
-             -regex "$tmp_root/[A-Za-z0-9_-]{15,}" 2>/dev/null)
+  done <&"$_stale_fd"
+  exec {_stale_fd}<&-
 
   if [[ $removed_empty -gt 0 || $removed_stale -gt 0 ]]; then
     echo -e "${GREEN}Reaped ${removed_empty} empty + ${removed_stale} stale sandbox temp dir(s) from ${tmp_root}${NC}"
@@ -5063,8 +5084,10 @@ cleanup_runaway_processes() {
   local killed=0
 
   # gst-plugin-scanner: kill instances using >5 min of CPU time
+  local _ps_fd=""
+  _open_output _ps_fd ps -u "$(id -u)" -o pid=,cputime=,comm= 2>/dev/null || true
   while IFS= read -r line; do
-    [[ -z "$line" ]] && continue
+    [[ "$line" == *gst-plugin-scan* ]] || continue
     local pid cputime
     pid=$(echo "$line" | awk '{print $1}')
     cputime=$(echo "$line" | awk '{print $2}')
@@ -5084,7 +5107,8 @@ cleanup_runaway_processes() {
     if [[ $minutes -ge 5 ]]; then
       kill "$pid" 2>/dev/null && killed=$((killed + 1))
     fi
-  done < <(ps -u "$(id -u)" -o pid=,cputime=,comm= 2>/dev/null | grep 'gst-plugin-scan' || true)
+  done <&"$_ps_fd"
+  exec {_ps_fd}<&-
 
   # If we killed any gst-plugin-scanner, also stop localsearch to prevent respawn
   if [[ $killed -gt 0 ]]; then
