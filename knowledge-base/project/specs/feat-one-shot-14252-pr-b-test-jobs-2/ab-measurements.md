@@ -44,7 +44,11 @@ A row is added when the run is dispatched and completed when it ends. Discarded 
 |---|---|---|---|---|---|---|---|---|---|---|
 | 0 | W2 | smoke | 51324157698 | d93560c3451ea418b36396ca06fb58eb071bc2f2 | 2026-12-23T11:45:23Z | red, not counted | 1375 | 1.705 | 3/12: `scripts/lint-diagnosis-claims`, which also fails serially on this head: the new probe's remedy text broke that lint. Fixed in the next head | not recorded |
 | 0b | W2 | smoke 2 | 51336842630 | 6fa9b2581015aa44b1a7ded22e33a0163a89073a | 2026-12-23T12:52:18Z | green, not counted | 1352 | 1.581 | none | not recorded |
-| 1 | W1 | 1 | 51346077680 | d57873e871f7c5e9f67af74236a1c93737df59b0 | 2026-12-23T13:39:03Z | running | | | | |
+| 1 | W1 | 1 | 51346077680 | d57873e871f7c5e9f67af74236a1c93737df59b0 | 2026-12-23T13:39:03Z | ok | 2403 | 1.567 | none | 2 |
+| 2 | W2 | 1 | 51358896509 | 6fa9b2581015aa44b1a7ded22e33a0163a89073a | 2026-12-23T14:41:15Z | ok | 1393 | 1.335 | none | 1 |
+| 3 | W1 | 2 | 51364151502 | d57873e871f7c5e9f67af74236a1c93737df59b0 | 2026-12-23T15:06:00Z | ok | 2436 | 1.615 | none | 2 |
+| 4 | W2 | 2 | 51373402431 | 6fa9b2581015aa44b1a7ded22e33a0163a89073a | 2026-12-23T15:48:45Z | ok | 1700 | 1.697 | none | 2 |
+| 5 | W1 | 3 | 51380883285 | d57873e871f7c5e9f67af74236a1c93737df59b0 | 2026-12-23T16:23:32Z | running | | | | |
 
 ## Gate table
 
