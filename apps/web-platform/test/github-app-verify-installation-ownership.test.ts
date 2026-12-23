@@ -48,6 +48,10 @@ import {
   INSTALLATION_REFUSAL_ERROR,
   INSTALLATION_FAULT_ERROR,
 } from "../server/github-app";
+import {
+  OPS_ALLOWED_ACCOUNT_IDS,
+  _resetOpsBindingStateForTesting,
+} from "../server/github/ops-bindings";
 import { loadGithubFixture } from "./fixtures/github/load";
 
 type Responder = () => Response;
@@ -70,6 +74,7 @@ function route(match: (u: string) => boolean, ...queue: Responder[]) {
 
 beforeEach(() => {
   vi.useFakeTimers();
+  _resetOpsBindingStateForTesting();
   routes.length = 0;
   mockFetch.mockReset();
   mockReport.mockReset();
@@ -104,8 +109,10 @@ const isMembers = (u: string) => u.includes("/members/");
 function details(id: number, account: unknown, suspended_at: unknown = null): Responder {
   return json(200, { ...loadGithubFixture<Record<string, unknown>>("installation-200"), id, account, suspended_at });
 }
-const ORG = { login: "synthetic-org", id: 1101, type: "Organization" };
-const USER = { login: "synthetic-user", id: 1102, type: "User" };
+const ORG = { login: "synthetic-org", id: OPS_ALLOWED_ACCOUNT_IDS[0], type: "Organization" };
+const USER = { login: "synthetic-user", id: OPS_ALLOWED_ACCOUNT_IDS[0], type: "User" };
+const EXTERNAL_ORG = { login: "external-org", id: 999999999, type: "Organization" };
+const EXTERNAL_USER = { login: "external-user", id: 999999998, type: "User" };
 
 const REFUSAL = { verified: false, status: 403, error: INSTALLATION_REFUSAL_ERROR };
 const FAULT = { verified: false, status: 502, error: INSTALLATION_FAULT_ERROR };
@@ -146,6 +153,12 @@ describe("verifyInstallationOwnership", () => {
         route(isMembers, bare(404));
       }],
       ["personal installation of another account", (id) => route(isDetails(id), details(id, { ...USER, login: "synthetic-other" }))],
+      ["T5: external ops org installation", (id) => {
+        route(isDetails(id), details(id, EXTERNAL_ORG));
+        route(isMint(id), tokenOk());
+        route(isMembers, bare(204));
+      }],
+      ["T5: external ops personal installation", (id) => route(isDetails(id), details(id, { ...EXTERNAL_USER, login: "synthetic-user" }))],
     ];
 
     test.each(cases)("%s", async (_label, setup) => {
@@ -154,15 +167,18 @@ describe("verifyInstallationOwnership", () => {
       const r = await settle(verifyInstallationOwnership("ops", id, "synthetic-user"));
       expect(r).toEqual(REFUSAL);
       expect(r).not.toHaveProperty("reason");
-      expect(mockReport).not.toHaveBeenCalled();
+      const own = mockReport.mock.calls.filter(
+        (c) => (c[1] as { op?: string })?.op === "verify-installation-ownership",
+      );
+      expect(own).toHaveLength(0);
       expect(mockLog.warn).toHaveBeenCalled();
     });
   });
 
   describe("faults share one 502 body and report through the message path", () => {
     const cases: Array<[string, (id: number) => void, string]> = [
-      ["installation fetch 500", (id) => route(isDetails(id), bare(500)), "installation-fetch-failed"],
-      ["installation fetch network failure", (id) => route(isDetails(id), networkError()), "installation-fetch-failed"],
+      ["installation fetch 500", (id) => route(isDetails(id), details(id, ORG), bare(500)), "installation-fetch-failed"],
+      ["installation fetch network failure", (id) => route(isDetails(id), details(id, ORG), networkError()), "installation-fetch-failed"],
       ["token mint failure", (id) => {
         route(isDetails(id), details(id, ORG));
         route(isMint(id), bare(500));

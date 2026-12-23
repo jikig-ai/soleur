@@ -73,8 +73,11 @@ function ghHeaders(auth: string): HeadersInit {
 
 interface AppInstallation {
   id: number;
-  account: { login: string; type: string } | null;
+  account: { id?: number; login: string; type: string } | null;
+  suspended_at?: string | null;
 }
+
+const OPS_ALLOWED_ACCOUNT_ID = 145963795;
 
 interface AccessTokenResponse {
   token: string;
@@ -107,12 +110,13 @@ async function main(): Promise<void> {
   let owningInstall: number | null = null;
   let wrongInstallWith403 = false;
 
-  // 2. For each installation: mint a token, capture repository_selection +
-  //    permission keys, then read-probe the target repo.
+  // 2. For each allowed ops installation: mint a token, capture
+  //    repository_selection + permission keys, then read-probe the target repo.
   for (const inst of installations) {
-    const acct = inst.account
-      ? `${inst.account.login} (${inst.account.type})`
-      : "(unknown account)";
+    if (inst.account?.id !== OPS_ALLOWED_ACCOUNT_ID || inst.suspended_at != null) {
+      continue;
+    }
+    const acct = `${inst.account.login} (${inst.account.type})`;
     console.log(`--- installation ${inst.id} — ${acct} ---`);
 
     const mintRes = await fetch(
