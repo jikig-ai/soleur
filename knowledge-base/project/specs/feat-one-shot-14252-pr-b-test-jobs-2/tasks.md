@@ -1,0 +1,46 @@
+# Tasks — #14252 PR-B
+
+Plan: `knowledge-base/project/plans/2026-12-23-ci-flip-test-jobs-2-after-ab-plan.md`. Rulings: `decision-challenges.md`.
+
+## 1. Probe, tests first
+
+- [ ] 1.1 Write `scripts/followthroughs/w2-rollout-drift-14252.test.sh`, one named case per Guard Contract row plus H1 to H3. See it fail.
+- [ ] 1.2 Write `scripts/followthroughs/w2-rollout-drift-14252.sh`: verdict mode and `--measure`. Both files mode 100755.
+
+## 2. Registration and retirement (before the smoke)
+
+- [ ] 2.1 Delete `serial-source-ready-14252.sh`, its test, `run_suite` line, affected-paths array and census row.
+- [ ] 2.2 Register the new suite and its affected-paths array. Add a census row (`exclude`, `named-file:`) only if the check asks.
+- [ ] 2.3 Run `python3 scripts/regenerate-shard-manifest.py --incremental --write`. Keep one row out and one in per TSV.
+- [ ] 2.4 Run the kb-consumers, fixture-relative-assert and census checks.
+- [ ] 2.5 Reword the three "precondition probe" comments.
+
+## 3. Flip and evaluator
+
+- [ ] 3.1 Add `SOLEUR_TEST_JOBS: "2"` to ci.yml's `test-scripts` runner step `env:`, and correct that job's packing comment in the same commit.
+- [ ] 3.2 Write `ab_gates.py` and check its ratio on the December artifacts before 2026-12-29.
+- [ ] 3.3 Create `ab-measurements.md` with the rules, the flake table and an empty ledger.
+- [ ] 3.4 Fill the flake table: check #13380 and #13508, search or file issues for `scripts/test-all-killed-classification` and `plugins/soleur/skills/mastra/test/privacy-check.test.sh`.
+- [ ] 3.5 Run the affected gate, the secret scan, then push. Wait for the pull_request run to finish.
+
+## 4. Series
+
+- [ ] 4.1 W=2 smoke until 12 legs are green. Record the frozen SHA.
+- [ ] 4.2 Create `ab-14252-w1` (frozen SHA minus the flip line), secret scan, push.
+- [ ] 4.3 Run 5 pairs, W1 then W2, one run at a time. Ledger row at dispatch, completed at the end.
+- [ ] 4.4 If Gate 1 is inconclusive, run exactly 3 more pairs, once.
+
+## 5. Verdict
+
+- [ ] 5.1 Run `ab_gates.py`, write the gate table, delete the W=1 branch and worktree.
+- [ ] 5.2 FAIL, or NO VERDICT with no restart left: post the table on #14252, close #14581, ship the probe deletion separately, stop.
+- [ ] 5.3 PASS: compute the serial baseline, write it into the probe and `ab-measurements.md`.
+- [ ] 5.4 Amend ADR-238. Correct ADR-240, ADR-242 and the two runbooks.
+- [ ] 5.5 Enroll #14252 (label, directive with `secrets=GH_TOKEN`, `earliest` 7 days ahead), read it back, run the probe once (expect exit 2).
+- [ ] 5.6 Mark the PR ready. Body: `Ref #14252`, `Ref #11556`.
+
+## 6. After the merge
+
+- [ ] 6.1 Set `earliest` to the PR's `merged_at`.
+- [ ] 6.2 Comment on #14252, #14478 and #14543.
+- [ ] 6.3 Still unmerged on day 6: move `earliest`, or remove the directive and label.
