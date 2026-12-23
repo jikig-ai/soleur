@@ -24,7 +24,7 @@ TEST_DIR=$(mktemp -d)
 trap 'rm -rf "$TEST_DIR"' EXIT
 source "$SCRIPT_DIR/test-helpers.sh"
 SCRIPT="$SCRIPT_DIR/../skills/git-worktree/scripts/worktree-manager.sh"
-export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+git_fixture_env "$TEST_DIR" || exit 2
 
 echo "=== worktree-manager.sh with an empty /proc ==="
 
@@ -71,8 +71,6 @@ assert_eq "refused" "$(unshare -rm bash -c "$NO_DEV_FD" _ "$CLASSIFIER" 2>&1)" "
 
 REPO="$TEST_DIR/repo"
 git init -q -b main "$REPO"
-git -C "$REPO" config user.email t@example.invalid
-git -C "$REPO" config user.name t
 echo one > "$REPO/README.md"
 git -C "$REPO" add README.md
 git -C "$REPO" commit -qm one
