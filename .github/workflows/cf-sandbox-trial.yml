@@ -90,7 +90,7 @@ jobs:
 
       - name: Dry-run Terraform plan (zero cloud mutations)
         if: ${{ inputs.dry_run == true }}
-        working-directory: ${{ env.TRIAL_DIR }}
+        working-directory: apps/web-platform/infra/cf-sandbox-trial
         env:
           TF_VAR_enable_live_deploy: "false"
           TF_VAR_trial_duration_hours: ${{ inputs.trial_duration_hours }}
@@ -102,7 +102,7 @@ jobs:
 
       - name: Live trial apply or teardown (gated on dry_run=false and scoped token)
         if: ${{ inputs.dry_run == false }}
-        working-directory: ${{ env.TRIAL_DIR }}
+        working-directory: apps/web-platform/infra/cf-sandbox-trial
         env:
           INPUT_TEARDOWN_ONLY: ${{ inputs.teardown_only }}
           TF_VAR_enable_live_deploy: "true"
