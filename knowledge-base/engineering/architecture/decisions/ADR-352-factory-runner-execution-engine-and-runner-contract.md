@@ -1047,7 +1047,7 @@ The CTO ruled on 2026-12-21: option 2, amended. This addendum records that rulin
 
 This addendum corrects two claims of the 2026-12-21b addendum and records what the apply wrapper now enforces. The CTO
 rulings D1 to D10 are in
-`knowledge-base/project/specs/feat-one-shot-14501-runner-guards-apply-wrapper/decision-challenges.md`. The threat model
+`knowledge-base/project/specs/archive/20261223-150712-feat-one-shot-14501-runner-guards-apply-wrapper/decision-challenges.md`. The threat model
 stays accidental regression.
 
 - **Properties that rest on the static window alone (CV-P2-2).** The 2026-12-21b addendum calls the static window

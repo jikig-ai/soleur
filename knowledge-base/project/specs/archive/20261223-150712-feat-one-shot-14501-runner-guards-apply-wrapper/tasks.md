@@ -1,6 +1,6 @@
 ---
 lane: cross-domain
-plan: knowledge-base/project/plans/2026-12-22-fix-factory-runner-guards-apply-wrapper-plan.md
+plan: knowledge-base/project/plans/archive/20261223-150712-2026-12-22-fix-factory-runner-guards-apply-wrapper-plan.md
 ---
 
 # Tasks: factory-runner guards and apply wrapper hardening

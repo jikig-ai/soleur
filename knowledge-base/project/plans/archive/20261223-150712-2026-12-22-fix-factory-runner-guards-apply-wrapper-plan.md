@@ -116,7 +116,7 @@ Terraform root, and no registry component or outside source could replace them.
 
 ### Order of gates in `runner-apply.sh`
 
-Rulings D1 to D7 are in `knowledge-base/project/specs/feat-one-shot-14501-runner-guards-apply-wrapper/decision-challenges.md`.
+Rulings D1 to D7 are in `knowledge-base/project/specs/archive/20261223-150712-feat-one-shot-14501-runner-guards-apply-wrapper/decision-challenges.md`.
 
 **Every invocation:** close the environment; parse arguments; check tmpfs; then `stage_check`: fetch, resolve
 `origin/main` to one SHA (`MAIN_SHA`), check the tree, parse the stage and enabled flag, apply the set-to-stage rule,

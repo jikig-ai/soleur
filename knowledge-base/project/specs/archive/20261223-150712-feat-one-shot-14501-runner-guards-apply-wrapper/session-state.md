@@ -2,7 +2,7 @@
 
 ## Plan Phase
 
-- Plan file: knowledge-base/project/plans/2026-12-22-fix-factory-runner-guards-apply-wrapper-plan.md
+- Plan file: knowledge-base/project/plans/archive/20261223-150712-2026-12-22-fix-factory-runner-guards-apply-wrapper-plan.md
 - Status: complete
 - run_health_dir: .soleur/runs/feat-one-shot-14501-runner-guards-apply-wrapper-20261222T210818Z
 
@@ -98,3 +98,9 @@ Round-1 findings: all closed, except PR-8 and PR-10 (partly, closed by this roun
 
 - All findings of escalated round 1 closed. PR-16 (PR body numbers) fixed in the PR body.
 - Carried on #14501, not fixed here (P3 after the escalation cap): AS-19 (two "pending revoke" texts print no start time) and TDE-2 (the host-replace row does not notice an empty start time; the script then fails safe).
+
+## Ship Phase
+
+- Preflight 2026-12-23: no FAIL. Check 4 skipped because the operator forbids Doppler reads. The plan's probe command was rewritten without shell operators; its output is unchanged.
+- Advisor consult: complete, no P1. Two P2 and one P3 are carried to the next PR that edits `runner-apply.sh` (the review cap is reached and none loses data): the mint re-plan does not compare `--dispatch-mode` with the reviewed plan; the result of an apply whose terminal closed is not kept on disk; `apply` has no `-lock-timeout`.
+- CMO disposition: skip.
