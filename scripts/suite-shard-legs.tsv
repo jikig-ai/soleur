@@ -796,6 +796,7 @@ tests/scripts/cf-lb-overlay-gate	11
 tests/scripts/cf-old-login-token-remint-bootstrap	4
 tests/scripts/cf-old-login-token-remint-browser	10
 tests/scripts/cleanup-merged-space	10
+tests/scripts/command-manifest	8
 tests/scripts/deploy-access-token-forget	10
 tests/scripts/destroy-guard-counter-github	11
 tests/scripts/destroy-guard-counter-rundevoo	7
@@ -883,6 +884,8 @@ tests/scripts/weakness-miner	7
 tests/scripts/web-host-birth-gate	6
 tests/scripts/web-host-replace-gate	11
 tests/scripts/web-platform-plan-time-data	2
+tests/scripts/web1-mgmt-failover-gate	8
+tests/scripts/web1-mgmt-failover-workflow	8
 tests/scripts/workspaces-luks-cutover-gate	12
 tests/scripts/workspaces-luks-recut-gate	10
 tests/scripts/write-known-hosts	12
