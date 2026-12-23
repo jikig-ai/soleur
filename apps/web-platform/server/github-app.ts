@@ -25,7 +25,11 @@ import {
   getAllowedCustomerAccountSnapshot,
   isAllowedCustomerInstallationAccount,
 } from "./github/customer-bindings";
-import { isInstallationNotBoundError } from "./github/installation-errors";
+import { isInstallationBindingRefusalError } from "./github/installation-errors";
+import {
+  assertOpsInstallationAllowed,
+  isAllowedOpsInstallationAccount,
+} from "./github/ops-bindings";
 import { isRetryable, delay, MAX_RETRIES, BASE_DELAY_MS } from "./github-retry";
 import { assertGithubApiAbsoluteUrl, githubEgressUrl } from "./github-url";
 import { INSTALLATION_NOT_BOUND_ERROR } from "@/lib/repo-connect-codes";
@@ -260,17 +264,82 @@ const AppInstallationSummarySchema = z.object({
 
 type AppInstallationSummary = z.infer<typeof AppInstallationSummarySchema>;
 
+export function assertInstallationKindAllowed(
+  kind: AppKind,
+  installationId: number,
+): Promise<void> {
+  switch (kind) {
+    case "customer":
+      return assertCustomerInstallationBound(installationId);
+    case "ops":
+      return assertOpsInstallationAllowed(installationId);
+    default: {
+      const unreachable: never = kind;
+      return unreachable;
+    }
+  }
+}
+
+export async function awaitWithSignal(
+  promise: Promise<void>,
+  signal?: AbortSignal,
+): Promise<void> {
+  const safePromise = Promise.resolve(promise);
+  if (!signal) {
+    await safePromise;
+    return;
+  }
+  if (signal.aborted) {
+    void safePromise.catch(() => {});
+    throw signal.reason instanceof Error
+      ? signal.reason
+      : new DOMException("Aborted", "AbortError");
+  }
+  // Avoid unhandled rejection if the caller signal aborts first; the
+  // shared binding lookup completes cleanly in the background for other waiters.
+  void safePromise.catch(() => {});
+  let onAbort: (() => void) | undefined;
+  try {
+    await Promise.race([
+      safePromise,
+      new Promise<never>((_, reject) => {
+        onAbort = () =>
+          reject(
+            signal.reason instanceof Error
+              ? signal.reason
+              : new DOMException("Aborted", "AbortError"),
+          );
+        signal.addEventListener("abort", onAbort, { once: true });
+      }),
+    ]);
+  } finally {
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+  }
+}
+
 function installationEligible(
   kind: AppKind,
   installation: AppInstallationSummary,
 ): boolean {
-  if (kind === "ops") return true;
   const accountId = installation.account?.id;
-  return (
-    typeof accountId === "number" &&
-    isAllowedCustomerInstallationAccount(accountId, installation.id) &&
-    installation.suspended_at == null
-  );
+  switch (kind) {
+    case "ops":
+      return (
+        typeof accountId === "number" &&
+        isAllowedOpsInstallationAccount(accountId) &&
+        installation.suspended_at == null
+      );
+    case "customer":
+      return (
+        typeof accountId === "number" &&
+        isAllowedCustomerInstallationAccount(accountId, installation.id) &&
+        installation.suspended_at == null
+      );
+    default: {
+      const unreachable: never = kind;
+      return unreachable;
+    }
+  }
 }
 
 async function githubFetch(
@@ -404,6 +473,17 @@ export async function getInstallationAccount(
   kind: AppKind,
   installationId: number,
 ): Promise<InstallationAccount> {
+  switch (kind) {
+    case "ops":
+      await assertOpsInstallationAllowed(installationId);
+      break;
+    case "customer":
+      break;
+    default: {
+      const unreachable: never = kind;
+      return unreachable;
+    }
+  }
   return (await getInstallationDetails(kind, installationId)).account;
 }
 
@@ -444,12 +524,25 @@ export async function verifyInstallationOwnership(
 ): Promise<VerifyResult> {
   const refuse = (reason: VerifyRefusalReason): VerifyResult => {
     log.warn({ installationId, reason }, "Installation ownership refused");
-    return {
-      verified: false,
-      status: 403,
-      error: INSTALLATION_REFUSAL_ERROR,
-      ...(kind === "customer" ? { code: "installation_not_bound" as const } : {}),
-    };
+    switch (kind) {
+      case "customer":
+        return {
+          verified: false,
+          status: 403,
+          error: INSTALLATION_REFUSAL_ERROR,
+          code: "installation_not_bound",
+        };
+      case "ops":
+        return {
+          verified: false,
+          status: 403,
+          error: INSTALLATION_REFUSAL_ERROR,
+        };
+      default: {
+        const unreachable: never = kind;
+        return unreachable;
+      }
+    }
   };
   const fault = (reason: VerifyFaultReason, err?: unknown): VerifyResult => {
     log.error(
@@ -468,13 +561,11 @@ export async function verifyInstallationOwnership(
 
   try {
     if (!HELPER_LOGIN_RE.test(expectedLogin)) return refuse("invalid-login");
-    if (kind === "customer") {
-      try {
-        await assertCustomerInstallationBound(installationId);
-      } catch (err) {
-        if (isInstallationNotBoundError(err)) return refuse("not-bound");
-        throw err;
-      }
+    try {
+      await assertInstallationKindAllowed(kind, installationId);
+    } catch (err) {
+      if (isInstallationBindingRefusalError(err)) return refuse("not-bound");
+      throw err;
     }
 
     let details: InstallationDetails;
@@ -497,7 +588,7 @@ export async function verifyInstallationOwnership(
       try {
         token = await generateInstallationToken(kind, installationId);
       } catch (err) {
-        if (isInstallationNotBoundError(err)) return refuse("not-bound");
+        if (isInstallationBindingRefusalError(err)) return refuse("not-bound");
         return fault("token-mint-failed", err);
       }
       const outcome = await probeOrgMembership(account.login, expectedLogin, token);
@@ -571,20 +662,39 @@ export async function findInstallationForLoginDetailed(
       suspended_at?: string | null;
     };
     if (typeof data.id === "number") {
-      if (
-        kind === "ops" ||
-        (data.account != null &&
-          typeof data.account.id === "number" &&
-          isAllowedCustomerInstallationAccount(data.account.id, data.id) &&
-          data.suspended_at == null)
-      ) {
-        return { installationId: data.id, degraded: false };
+      switch (kind) {
+        case "ops":
+          if (
+            data.account != null &&
+            typeof data.account.id === "number" &&
+            isAllowedOpsInstallationAccount(data.account.id) &&
+            data.suspended_at == null
+          ) {
+            return { installationId: data.id, degraded: false };
+          }
+          // Disallowed or suspended ops personal installs must never surface via
+          // ineligiblePersonalId fallback.
+          break;
+        case "customer":
+          if (
+            data.account != null &&
+            typeof data.account.id === "number" &&
+            isAllowedCustomerInstallationAccount(data.account.id, data.id) &&
+            data.suspended_at == null
+          ) {
+            return { installationId: data.id, degraded: false };
+          }
+          // Ineligible personal install on customer kind: check org installations
+          // first so a bound org member is never shadowed by a personal install.
+          // Preserve the ineligible personal ID as a fallback so a user who ONLY
+          // has an unbound personal install still reaches the typed refusal.
+          ineligiblePersonalId = data.id;
+          break;
+        default: {
+          const unreachable: never = kind;
+          return unreachable;
+        }
       }
-      // Ineligible personal install on customer kind: check org installations
-      // first so a bound org member is never shadowed by a personal install.
-      // Preserve the ineligible personal ID as a fallback so a user who ONLY
-      // has an unbound personal install still reaches the typed refusal.
-      ineligiblePersonalId = data.id;
     }
   } else if (response.status !== 404) {
     degraded = true;
@@ -1322,42 +1432,15 @@ export async function generateInstallationToken(
 ): Promise<string> {
   const minRemainingMs = opts.minRemainingMs ?? TOKEN_SAFETY_MARGIN_MS;
   const { permissions, repositories, signal } = opts;
-  if (kind === "customer") {
-    if (signal?.aborted) {
-      throw signal.reason instanceof Error
-        ? signal.reason
-        : new DOMException("Aborted", "AbortError");
-    }
-    if (signal) {
-      const boundPromise = assertCustomerInstallationBound(installationId);
-      // Avoid unhandled rejection if the caller signal aborts first; the
-      // shared binding lookup completes cleanly in the background for other waiters.
-      boundPromise.catch(() => {});
-      let onAbort: (() => void) | undefined;
-      try {
-        await Promise.race([
-          boundPromise,
-          new Promise<never>((_, reject) => {
-            onAbort = () =>
-              reject(
-                signal.reason instanceof Error
-                  ? signal.reason
-                  : new DOMException("Aborted", "AbortError"),
-              );
-            if (signal.aborted) {
-              onAbort();
-              return;
-            }
-            signal.addEventListener("abort", onAbort, { once: true });
-          }),
-        ]);
-      } finally {
-        if (onAbort) signal.removeEventListener("abort", onAbort);
-      }
-    } else {
-      await assertCustomerInstallationBound(installationId);
-    }
+  if (signal?.aborted) {
+    throw signal.reason instanceof Error
+      ? signal.reason
+      : new DOMException("Aborted", "AbortError");
   }
+  await awaitWithSignal(
+    assertInstallationKindAllowed(kind, installationId),
+    signal,
+  );
   const cacheKey = `${kind}:${installationTokenCacheKey(
     installationId,
     permissions,
@@ -1573,7 +1656,11 @@ async function readBody<T>(response: Response, schema: z.ZodType<T>): Promise<T 
 const RepoInstallationLookupSchema = z.object({
   id: z.number().int().positive(),
   suspended_at: z.string().nullable().optional(),
-  account: z.object({ login: z.string(), type: z.string() }),
+  account: z.object({
+    id: z.int().positive().optional(),
+    login: z.string(),
+    type: z.string(),
+  }),
 });
 const CollaboratorPermissionSchema = z.object({ permission: z.string() });
 const OrgMembershipSchema = z.object({ role: z.string(), state: z.string() });
@@ -1616,6 +1703,23 @@ export async function findRepoInstallation(kind: AppKind, args: {
     if (response.status === 200) {
       const body = await readBody(response, RepoInstallationLookupSchema);
       if (!body) return { status: "indeterminate" };
+      switch (kind) {
+        case "ops":
+          if (
+            body.suspended_at != null ||
+            typeof body.account.id !== "number" ||
+            !isAllowedOpsInstallationAccount(body.account.id)
+          ) {
+            return { status: "not-found" };
+          }
+          break;
+        case "customer":
+          break;
+        default: {
+          const unreachable: never = kind;
+          return unreachable;
+        }
+      }
       return {
         status: "found",
         installationId: body.id,
@@ -1661,7 +1765,7 @@ export async function checkCallerRepoWriteAccess(kind: AppKind, args: {
     try {
       token = await generateInstallationToken(kind, installationId, { signal });
     } catch (err) {
-      if (isInstallationNotBoundError(err)) throw err;
+      if (isInstallationBindingRefusalError(err)) throw err;
       return "indeterminate";
     }
     const url = `${GITHUB_API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/collaborators/${encodeURIComponent(login)}/permission`;
@@ -1682,7 +1786,7 @@ export async function checkCallerRepoWriteAccess(kind: AppKind, args: {
     if (response.status === 404) return "no-write";
     return "indeterminate";
   } catch (err) {
-    if (isInstallationNotBoundError(err)) throw err;
+    if (isInstallationBindingRefusalError(err)) throw err;
     log.warn({ installationId, errName: (err as Error)?.name }, "checkCallerRepoWriteAccess: check failed");
     return "indeterminate";
   }
@@ -1737,6 +1841,17 @@ export async function checkCallerCanCreateRepoUnder(kind: AppKind, args: {
   if (signal?.aborted) return result("indeterminate", "aborted");
 
   try {
+    switch (kind) {
+      case "ops":
+        await awaitWithSignal(assertOpsInstallationAllowed(installationId), signal);
+        break;
+      case "customer":
+        break;
+      default: {
+        const unreachable: never = kind;
+        return unreachable;
+      }
+    }
     let details: InstallationDetails;
     try {
       details = await getInstallationDetails(kind, installationId, { signal, retry: true });
@@ -1768,7 +1883,7 @@ export async function checkCallerCanCreateRepoUnder(kind: AppKind, args: {
     try {
       token = await generateInstallationToken(kind, installationId, { signal });
     } catch (err) {
-      if (isInstallationNotBoundError(err)) throw err;
+      if (isInstallationBindingRefusalError(err)) throw err;
       return result("indeterminate", "token-mint-failed");
     }
     // uses /memberships because the role is needed
@@ -1792,7 +1907,7 @@ export async function checkCallerCanCreateRepoUnder(kind: AppKind, args: {
     if (response.status === 404) return result("denied", "org-not-member");
     return result("indeterminate", "org-check-fault");
   } catch (err) {
-    if (isInstallationNotBoundError(err)) throw err;
+    if (isInstallationBindingRefusalError(err)) throw err;
     log.warn({ installationId, errName: (err as Error)?.name }, "checkCallerCanCreateRepoUnder: check failed");
     return result("indeterminate", signal?.aborted ? "aborted" : "installation-fault");
   }
@@ -1891,9 +2006,7 @@ export async function mintScopedInstallationToken<P extends string>(
     permissions: Readonly<Record<P, ScopedPermissionLevel>>;
   },
 ): Promise<ScopedInstallationToken<P>> {
-  if (kind === "customer") {
-    await assertCustomerInstallationBound(installationId);
-  }
+  await assertInstallationKindAllowed(kind, installationId);
   const { repositories, allowlist, permissions } = opts;
   const requested = Object.entries(permissions) as [string, ScopedPermissionLevel][];
   if (repositories.length === 0 || allowlist.length === 0 || requested.length === 0) {
@@ -2048,7 +2161,7 @@ export async function checkRepoAccess(
   try {
     token = await generateInstallationToken(kind, installationId);
   } catch (err) {
-    if (isInstallationNotBoundError(err)) throw err;
+    if (isInstallationBindingRefusalError(err)) throw err;
     // Token-gen failure is its own error class and is wrapped upstream;
     // report as degraded so the clone path still runs — the underlying
     // clone will fail loudly if auth is actually broken.

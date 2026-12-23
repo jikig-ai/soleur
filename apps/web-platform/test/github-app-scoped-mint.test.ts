@@ -35,6 +35,10 @@ afterAll(() => {
 
 const { reportSilentFallback } = vi.hoisted(() => ({ reportSilentFallback: vi.fn() }));
 vi.mock("../server/observability", () => ({ reportSilentFallback }));
+vi.mock("../server/github/ops-bindings", () => ({
+  assertOpsInstallationAllowed: vi.fn().mockResolvedValue(undefined),
+  isAllowedOpsInstallationAccount: () => true,
+}));
 
 vi.mock("../server/logger", () => {
   const l = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };

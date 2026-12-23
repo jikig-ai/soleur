@@ -34,6 +34,11 @@ vi.mock("../server/observability", () => ({
   reportSilentFallback: vi.fn(),
 }));
 
+vi.mock("../server/github/ops-bindings", () => ({
+  assertOpsInstallationAllowed: vi.fn().mockResolvedValue(undefined),
+  isAllowedOpsInstallationAccount: () => true,
+}));
+
 vi.mock("../server/logger", () => ({
   createChildLogger: () => ({
     info: mockLogInfo,

@@ -6317,6 +6317,15 @@ AFFECTED_SCRIPTS_BOOTSTRAP_CUSTOMER_GITHUB_APP_PATHS=(
   "scripts/lib/test-affected-paths.sh"
 )
 
+# scripts/restrict-ops-github-app (#14428, ADR-350): Tier-B ops App visibility restriction,
+# external-install prune, and OAuth decoupling posture gate.
+AFFECTED_SCRIPTS_RESTRICT_OPS_GITHUB_APP_PATHS=(
+  "scripts/restrict-ops-github-app.sh"
+  "scripts/restrict-ops-github-app.test.sh"
+  "scripts/lib/bearer-curl.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
 # scripts/customer-dpa-register-guard-{unit,live} (#14422, ADR-350): Gate-A Customer DPA register
 # parity guard over knowledge-base/legal/customer-dpa-register.md and gate-a-binding-records.json.
 AFFECTED_SCRIPTS_CUSTOMER_DPA_REGISTER_GUARD_UNIT_PATHS=(
