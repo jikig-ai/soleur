@@ -41,7 +41,7 @@ A row is added when the run is dispatched and completed when it ends. Discarded 
 
 | # | Arm | Pair | Run | headSha | Dispatched (UTC) | Result | Slowest leg (s) | Ratio | Red legs | merge_group runs active |
 |---|---|---|---|---|---|---|---|---|---|---|
-| 0 | W2 | smoke | 51324157698 | d93560c3451ea418b36396ca06fb58eb071bc2f2 | 2026-12-23T11:45:23Z | running | | | | |
+| 0 | W2 | smoke | 51324157698 | d93560c3451ea418b36396ca06fb58eb071bc2f2 | 2026-12-23T11:45:23Z | red, not counted | 1375 | 1.705 | 3/12: `scripts/lint-diagnosis-claims`, which also fails serially on this head: the new probe's remedy text broke that lint. Fixed in the next head | not recorded |
 
 ## Gate table
 

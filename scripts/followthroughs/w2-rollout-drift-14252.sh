@@ -504,11 +504,11 @@ def remedy_fail(triage):
     if triage:
         out.append("Remedy, triage first: one red leg does not trace to a known flake. Read its "
                    "log and decide whether running two suites at once caused it.")
-    out += ["If parallelism is the cause: open a PR that deletes only the SOLEUR_TEST_JOBS line "
+    out += ["If serial runs stay clean where these did not: open a PR that deletes only the SOLEUR_TEST_JOBS line "
             "from the test-scripts job in ci.yml. Do not revert the PR-B commit; that would delete "
             "this probe while #14252 still names it. Record the outcome on #14252, then remove its "
             "follow-through label.",
-            "If it is not: record the evidence and clauses (a) to (c) on #14252, remove the "
+            "Otherwise: record the evidence and clauses (a) to (c) on #14252, remove the "
             "follow-through label, then close it. Closing with the label on reopens it.", RESUME]
     return out
 
