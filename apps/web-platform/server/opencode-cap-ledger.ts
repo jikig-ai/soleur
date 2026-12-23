@@ -33,7 +33,7 @@ export interface OpencodeCapReservationRow {
   readonly budget_policy_id: string;
   readonly api_key_version_id: string;
   readonly authorization_grant_id: string;
-  readonly run_id: string;
+  readonly run_id: string | null;
   readonly attempt_id: string;
   readonly operation_idempotency_key: string;
   readonly billing_period_yyyymm: string;

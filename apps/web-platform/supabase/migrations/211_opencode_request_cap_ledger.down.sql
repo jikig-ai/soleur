@@ -69,6 +69,7 @@ DROP FUNCTION IF EXISTS public.settle_opencode_cap(uuid, text, text, bigint, int
 DROP FUNCTION IF EXISTS public.mark_opencode_cap_dispatched(uuid, text);
 DROP FUNCTION IF EXISTS public.reserve_opencode_cap(uuid, uuid, uuid, uuid, uuid, uuid, text, text, text, bigint, text);
 DROP FUNCTION IF EXISTS public.upsert_opencode_budget_policy(uuid, uuid, integer, bigint, bigint, uuid, text);
+DROP FUNCTION IF EXISTS public.guard_opencode_usage_events_worm();
 DROP FUNCTION IF EXISTS public.guard_opencode_cap_worm();
 
 DROP TABLE IF EXISTS public.opencode_usage_events;

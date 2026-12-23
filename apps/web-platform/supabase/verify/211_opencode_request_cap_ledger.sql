@@ -40,4 +40,27 @@ SELECT 'mig211_rpcs_present_and_service_role_only',
                      AND NOT has_function_privilege('anon', p.oid, 'EXECUTE')
                      AND NOT has_function_privilege('authenticated', p.oid, 'EXECUTE')
                      AND has_function_privilege('service_role', p.oid, 'EXECUTE')) = 6
+            THEN 0 ELSE 1 END::int
+UNION ALL
+SELECT 'mig211_run_id_fks_set_null_and_usage_worm_guard',
+       CASE WHEN (SELECT count(*)
+                    FROM pg_constraint con
+                    JOIN pg_class rel ON rel.oid = con.conrelid
+                    JOIN pg_namespace ns ON ns.oid = rel.relnamespace
+                   WHERE ns.nspname = 'public'
+                     AND rel.relname IN ('opencode_cap_reservations', 'opencode_usage_events')
+                     AND con.contype = 'f'
+                     AND con.confrelid = 'public.agent_engine_runs'::regclass
+                     AND con.confdeltype = 'n') = 2
+             AND EXISTS (
+                   SELECT 1
+                     FROM pg_proc p
+                     JOIN pg_namespace n ON n.oid = p.pronamespace
+                    WHERE n.nspname = 'public'
+                      AND p.proname = 'guard_opencode_usage_events_worm'
+                      AND p.prosecdef = true
+                      AND NOT has_function_privilege('anon', p.oid, 'EXECUTE')
+                      AND NOT has_function_privilege('authenticated', p.oid, 'EXECUTE')
+                      AND NOT has_function_privilege('service_role', p.oid, 'EXECUTE')
+                 )
             THEN 0 ELSE 1 END::int;

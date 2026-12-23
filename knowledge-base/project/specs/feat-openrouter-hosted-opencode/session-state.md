@@ -1,5 +1,5 @@
 ---
-date: 2026-12-22
+date: 2026-12-23
 branch: feat-openrouter-hosted-opencode
 issue: 14404
 pr: 14403
@@ -9,6 +9,8 @@ phase: stage2-pr-c-verified-draft
 # Session State — OpenRouter hosted OpenCode
 
 ## Current Checkpoint
+
+On 2026-12-23, resolved the `tenant-integration` WORM-vs-cascade contradiction (`preflight-worm-cascade-contradiction.sh`) on `9d63dcbd07` by updating `apps/web-platform/supabase/migrations/211_opencode_request_cap_ledger.sql` (and its `.down.sql`, `verify`, `server/opencode-cap-ledger.ts`, and `test/supabase-migrations/211-opencode-request-cap-ledger.test.ts`): both `opencode_cap_reservations.run_id` and `opencode_usage_events.run_id` now use `NULL REFERENCES public.agent_engine_runs(id) ON DELETE SET NULL` (while `reserve_opencode_cap` continues to require a live workspace-owned `p_run_id`), and `opencode_usage_events_worm` now uses dedicated `public.guard_opencode_usage_events_worm()` (`SECURITY DEFINER`, `SET search_path = public, pg_temp`) with the migrations 160/162 deleted-parent `NOT EXISTS` Art-17 cascade carve-out. Confirmed the other non-green draft checks on `9d63dcbd07` are pre-existing or draft-expected (`deploy-script-tests (1/4)` `web-host-provisioner-parity-mutation.test.sh` 720s timeout tracked by `#14278` and reproduced on `main` run `51223519364`; `CI / test` draft-light skip; `Egress chain measure / session-rows` 35m timeout).
 
 On 2026-12-22, following founder authorization for **Stage-2 PR C kickoff** (`W07`–`W26`, `W41`–`W44`; shared production enablement, strictly flag-off `FLAG_OPENCODE_OPENROUTER_BYOK=0` / `FLAG_OPENCODE_ENGINE=0`, born-paused monitors, `$0.00` external spend, zero real/test credentials, zero customer data, zero customer OpenRouter UI, zero live OpenRouter API calls, zero live-host infrastructure mutations, zero `W45` artifacts/hours), Waves C1–C4 were implemented and verified cleanly on top of Stage-1 PR B:
 

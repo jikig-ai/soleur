@@ -51,6 +51,18 @@ describe("migration 211_opencode_request_cap_ledger (W09/W44)", () => {
     expect(raw).toMatch(/--\s*LAWFUL_BASIS:/i);
   });
 
+  it("uses ON DELETE SET NULL on agent_engine_runs FKs with row-level deleted-parent WORM carve-out (Art. 17 erasure safety)", () => {
+    expect(up).not.toMatch(/REFERENCES\s+public\.agent_engine_runs\s*\(\s*id\s*\)\s+ON\s+DELETE\s+RESTRICT/i);
+    const setNullFks = up.match(/run_id\s+uuid\s+NULL\s+REFERENCES\s+public\.agent_engine_runs\s*\(\s*id\s*\)\s+ON\s+DELETE\s+SET\s+NULL/gi) ?? [];
+    expect(setNullFks).toHaveLength(2);
+    expect(up).toMatch(/CREATE\s+OR\s+REPLACE\s+FUNCTION\s+public\.guard_opencode_usage_events_worm\s*\(\s*\)/i);
+    expect(up).toMatch(/NOT\s+EXISTS\s*\(\s*SELECT\s+1\s+FROM\s+public\.agent_engine_runs\s+WHERE\s+id\s*=\s*OLD\.run_id\s*\)/i);
+    expect(up).toMatch(/REVOKE\s+ALL\s+ON\s+FUNCTION\s+public\.guard_opencode_usage_events_worm\s*\(\s*\)\s*FROM\s+PUBLIC,\s*anon,\s*authenticated,\s*service_role/i);
+    expect(up).toMatch(/CREATE\s+TRIGGER\s+opencode_usage_events_worm[\s\S]*?EXECUTE\s+FUNCTION\s+public\.guard_opencode_usage_events_worm\s*\(\s*\)/i);
+    expect(down).toMatch(/DROP\s+FUNCTION\s+IF\s+EXISTS\s+public\.guard_opencode_usage_events_worm\s*\(\s*\)/i);
+    expect(verify).toMatch(/mig211_run_id_fks_set_null_and_usage_worm_guard/);
+  });
+
   it("refuses down migration when any budget/reservation/usage/event exposure exists and provides verify sentinel", () => {
     expect(down).toMatch(/211 down refused/i);
     expect(down).toMatch(/SET\s+LOCAL\s+lock_timeout\s*=\s*'5s'\s*;/i);

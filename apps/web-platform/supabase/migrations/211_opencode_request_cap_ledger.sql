@@ -56,7 +56,7 @@ CREATE TABLE IF NOT EXISTS public.opencode_cap_reservations (
   budget_policy_id uuid NOT NULL REFERENCES public.opencode_budget_policies(id) ON DELETE RESTRICT, -- LAWFUL_BASIS: Art. 6(1)(b) GDPR — active budget policy snapshot
   api_key_version_id uuid NOT NULL REFERENCES public.api_key_versions(id) ON DELETE RESTRICT, -- LAWFUL_BASIS: Art. 6(1)(b) GDPR — bound credential version (207)
   authorization_grant_id uuid NOT NULL REFERENCES public.customer_authorization_grants(id) ON DELETE RESTRICT, -- LAWFUL_BASIS: Art. 6(1)(b) GDPR — bound inference grant (209)
-  run_id uuid NOT NULL REFERENCES public.agent_engine_runs(id) ON DELETE RESTRICT, -- LAWFUL_BASIS: Art. 6(1)(b) GDPR — bound engine run (210)
+  run_id uuid NULL REFERENCES public.agent_engine_runs(id) ON DELETE SET NULL, -- LAWFUL_BASIS: Art. 6(1)(b) GDPR — bound engine run (210); de-linked to NULL on Art. 17 erasure cascade
   attempt_id text NOT NULL CHECK (length(attempt_id) BETWEEN 1 AND 128), -- LAWFUL_BASIS: Art. 6(1)(b) GDPR — single-attempt correlation
   operation_idempotency_key text NOT NULL CHECK (length(operation_idempotency_key) BETWEEN 1 AND 128), -- LAWFUL_BASIS: Art. 6(1)(f) GDPR — operation-scoped idempotency key
   billing_period_yyyymm text NOT NULL CHECK (billing_period_yyyymm ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'), -- LAWFUL_BASIS: Art. 6(1)(c) GDPR — UTC calendar month bucket
@@ -126,7 +126,7 @@ CREATE TABLE IF NOT EXISTS public.opencode_usage_events (
   organization_id uuid NOT NULL REFERENCES public.organizations(id) ON DELETE RESTRICT, -- LAWFUL_BASIS: Art. 6(1)(c) GDPR — organization tenancy binding
   workspace_id uuid NOT NULL REFERENCES public.workspaces(id) ON DELETE RESTRICT, -- LAWFUL_BASIS: Art. 6(1)(c) GDPR — workspace tenancy binding
   actor_user_id uuid NULL REFERENCES public.users(id) ON DELETE RESTRICT, -- LAWFUL_BASIS: Art. 6(1)(c) GDPR — actor identity; nulled under Art. 17 WORM carve-out
-  run_id uuid NOT NULL REFERENCES public.agent_engine_runs(id) ON DELETE RESTRICT, -- LAWFUL_BASIS: Art. 6(1)(c) GDPR — bound engine run
+  run_id uuid NULL REFERENCES public.agent_engine_runs(id) ON DELETE SET NULL, -- LAWFUL_BASIS: Art. 6(1)(c) GDPR — bound engine run; de-linked to NULL on Art. 17 erasure cascade under WORM carve-out
   attempt_id text NOT NULL CHECK (length(attempt_id) BETWEEN 1 AND 128), -- LAWFUL_BASIS: Art. 6(1)(c) GDPR — original attempt identifier
   operation_idempotency_key text NOT NULL CHECK (length(operation_idempotency_key) BETWEEN 1 AND 128), -- LAWFUL_BASIS: Art. 6(1)(c) GDPR — operation-scoped idempotency key
   event_kind text NOT NULL CHECK (event_kind IN ('SETTLEMENT', 'LATE_CORRECTION')), -- LAWFUL_BASIS: Art. 6(1)(c) GDPR — primary settlement vs original-period correction
@@ -196,6 +196,42 @@ $$;
 REVOKE ALL ON FUNCTION public.guard_opencode_cap_worm()
   FROM PUBLIC, anon, authenticated, service_role;
 
+CREATE OR REPLACE FUNCTION public.guard_opencode_usage_events_worm()
+  RETURNS trigger
+  LANGUAGE plpgsql
+  SECURITY DEFINER
+  SET search_path = public, pg_temp
+AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'opencode cap/usage ledger is append-only (WORM)' USING ERRCODE = '42501';
+  END IF;
+  IF TG_OP = 'UPDATE' THEN
+    IF current_setting('app.worm_bypass', true) = '1'
+       AND NEW.actor_user_id IS NULL
+       AND (to_jsonb(NEW) - 'actor_user_id') = (to_jsonb(OLD) - 'actor_user_id') THEN
+      RETURN NEW;
+    END IF;
+    -- Art. 17 / deleted-parent RI cascade carve-out (mig 160 / mig 162 shape):
+    -- admit only run_id NOT NULL -> NULL with every other column unchanged and
+    -- the parent agent_engine_runs row already gone.
+    IF OLD.run_id IS NOT NULL
+       AND NEW.run_id IS NULL
+       AND (to_jsonb(NEW) - 'run_id') = (to_jsonb(OLD) - 'run_id')
+       AND NOT EXISTS (
+         SELECT 1 FROM public.agent_engine_runs WHERE id = OLD.run_id
+       ) THEN
+      RETURN NEW;
+    END IF;
+    RAISE EXCEPTION 'opencode cap/usage ledger is append-only (WORM)' USING ERRCODE = '42501';
+  END IF;
+  RETURN NULL;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.guard_opencode_usage_events_worm()
+  FROM PUBLIC, anon, authenticated, service_role;
+
 DROP TRIGGER IF EXISTS opencode_cap_events_worm ON public.opencode_cap_events;
 CREATE TRIGGER opencode_cap_events_worm
   BEFORE UPDATE OR DELETE ON public.opencode_cap_events
@@ -206,7 +242,7 @@ DROP TRIGGER IF EXISTS opencode_usage_events_worm ON public.opencode_usage_event
 CREATE TRIGGER opencode_usage_events_worm
   BEFORE UPDATE OR DELETE ON public.opencode_usage_events
   FOR EACH ROW
-  EXECUTE FUNCTION public.guard_opencode_cap_worm();
+  EXECUTE FUNCTION public.guard_opencode_usage_events_worm();
 
 CREATE OR REPLACE FUNCTION public.upsert_opencode_budget_policy(
   p_organization_id uuid,
