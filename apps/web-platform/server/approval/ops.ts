@@ -49,7 +49,10 @@ export const APPROVAL_OPS = {
     message: "Approval gate: unexpected failure inside the approval flow; the action was denied",
     level: "error",
   },
-  /** The server-derived fields (reply recipient, repository, HEAD) could not be resolved: nothing to bind, deny. */
+  /**
+   * The server-derived fields (reply recipient, repository, HEAD) could not be read: nothing to bind, deny. A reply target the
+   * model got wrong is `invalidInput` with `stage: "bind"`, not this (#11534).
+   */
   bindFailed: {
     op: "approval-bind-failed",
     message: "Approval gate: the server-derived fields could not be resolved; the action was denied",
@@ -85,7 +88,17 @@ export const APPROVAL_OPS = {
     message: "Approval gate: the approval card or notification could not be delivered",
     level: "warn",
   },
-  /** A decision could not be recorded (RPC error on the decide path). */
+  /**
+   * The database refused a decision (42501): the user is not an Owner, or there is no such request; the two are one error by
+   * design and the report does not tell them apart either. Nothing was recorded. `tags.surface` is `ws` or `http`. A burst on
+   * both surfaces means the RPC lost its grant.
+   */
+  decideRefused: {
+    op: "approval-decide-refused",
+    message: "Approval gate: a decision was refused because the user may not decide that request or it does not exist",
+    level: "warn",
+  },
+  /** A decision could not be recorded (any other RPC error on the decide path). */
   decideFailed: {
     op: "approval-decide-failed",
     message: "Approval gate: the decision could not be recorded",
@@ -158,7 +171,11 @@ export const APPROVAL_OPS = {
     message: "Approval gate: too many requests are already waiting; the action was refused before a new request was saved",
     level: "warn",
   },
-  /** The model's arguments cannot be approved as given (missing/invalid/uncovered field). Low volume. */
+  /**
+   * The model's arguments cannot be approved as given. `extra.stage` says why: `canonical` (missing or invalid field),
+   * `not-covered` (a field the card would not show), `bind` (an unusable reply target) or `cap` (over a limit, `extra.field`
+   * names it; never the value or its length). Low volume.
+   */
   invalidInput: {
     op: "approval-invalid-input",
     message: "Approval gate: the arguments cannot be approved as given; the action was denied",

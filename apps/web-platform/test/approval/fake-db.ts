@@ -30,8 +30,8 @@ export class FakeDb {
   failCreate = false;
   failRead = false;
   failConsume: "throw" | "garbage" | null = null;
-  /** The pending cap the fake database reports (SQLSTATE AP429 conversation / AP430 workspace). */
-  cap: "AP429" | "AP430" | null = null;
+  /** The pending cap the fake database reports (SQLSTATE AP429 conversation / AP430 workspace / AP432 requester). */
+  cap: "AP429" | "AP430" | "AP432" | null = null;
   /** Coalescing verdict returned by create. */
   notify = true;
 

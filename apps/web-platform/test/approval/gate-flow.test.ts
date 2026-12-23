@@ -26,7 +26,7 @@ vi.mock("@/server/permission-log", () => ({ logPermissionDecision: mockLogDecisi
 vi.mock("@/server/observability", () => ({ warnSilentFallback: mockWarn, reportSilentFallback: mockReport }));
 
 import { createCanUseTool, type CanUseToolContext, type StatusGuard } from "@/server/permission-callback";
-import { canonicalizeAction, handlerArgsKey } from "@/server/approval/canonical";
+import { ApprovalCanonicalError, canonicalizeAction, handlerArgsKey } from "@/server/approval/canonical";
 import { computeActionHash } from "@/server/approval/hash-key";
 import { ExecutionGrants } from "@/server/approval/grants";
 import { clearAllWaiters, wakeWaiter, waiterCount } from "@/server/approval/waiters";
@@ -46,6 +46,7 @@ import {
   APPROVAL_PENDING_DENY,
   APPROVAL_PRINCIPAL_CHANGED_DENY,
   APPROVAL_REJECTED_DENY,
+  APPROVAL_REPLY_TARGET_DENY,
   APPROVAL_TOO_MANY_PENDING_DENY,
   APPROVAL_UNAVAILABLE_DENY,
   consumeRejectedDeny,
@@ -940,10 +941,37 @@ describe("the hash key is a fail-closed dependency", () => {
   });
 });
 
+describe("a reply target the model got wrong", () => {
+  test("is a warn-level invalid-input report with its own text, not a server fault, and creates nothing", async () => {
+    const h = makeHarness({ serverDerived: () => Promise.reject(new ApprovalCanonicalError("invalid_input")) });
+    const res = await h.call(TOOLS.emailReply, sampleInput(TOOLS.emailReply));
+    expect(res).toEqual({ behavior: "deny", message: APPROVAL_REPLY_TARGET_DENY });
+    expect(h.approval.submit).not.toHaveBeenCalled();
+    expect(mockReport).not.toHaveBeenCalled();
+    const ops = mockWarn.mock.calls.filter((c) => (c[1] as { op?: string }).op === "approval-invalid-input");
+    expect(ops).toHaveLength(1);
+    expect((ops[0][1] as { extra: Record<string, unknown> }).extra).toEqual({
+      tool: TOOLS.emailReply,
+      conversationId: CONVERSATION_ID,
+      workspaceId: WORKSPACE_ID,
+      userId: USER_ID,
+      stage: "bind",
+    });
+  });
+
+  test("any other canonical error raised while binding stays a server fault", async () => {
+    const h = makeHarness({ serverDerived: () => Promise.reject(new ApprovalCanonicalError("invalid_server_derived")) });
+    const res = await h.call(TOOLS.emailReply, sampleInput(TOOLS.emailReply));
+    expect(res).toEqual({ behavior: "deny", message: APPROVAL_UNAVAILABLE_DENY });
+    expect(mockReport.mock.calls.map((c) => (c[1] as { op?: string }).op)).toEqual(["approval-bind-failed"]);
+  });
+});
+
 describe("pending caps", () => {
   test.each([
     ["AP429", "conversation"],
     ["AP430", "workspace"],
+    ["AP432", "requester"],
   ] as const)("%s -> static too-many-pending deny, a capReached op with the scope, no card, no wait, no hold", async (code, scope) => {
     const db = new FakeDb();
     db.cap = code;

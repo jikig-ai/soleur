@@ -69,7 +69,7 @@ vi.mock("@/server/workspace-resolver", () => ({ resolveCurrentWorkspaceId: vi.fn
 import { createApprovalGateDeps } from "@/server/approval/gate";
 import { runApprovalGate, APPROVAL_UNAVAILABLE_DENY } from "@/server/approval/gate-flow";
 import { ExecutionGrants } from "@/server/approval/grants";
-import { canonicalizeAction } from "@/server/approval/canonical";
+import { ApprovalCanonicalError, canonicalizeAction } from "@/server/approval/canonical";
 import { computeActionHash } from "@/server/approval/hash-key";
 import { buildKbShareTools } from "@/server/kb-share-tools";
 import type { ApprovalRpcClient, RpcResult } from "@/server/approval/service";
@@ -287,6 +287,35 @@ describe("createApprovalGateDeps: resolveServerDerived", () => {
       tenant.senderRow = { data, error: null };
       await expect(deps.resolveServerDerived(TOOLS.emailReply, { messageId: MESSAGE_ID })).rejects.toThrow();
     }
+  });
+
+  // #11534 (R7): what the model got wrong is an input fault; what the platform could not read is a server fault.
+  it.each([
+    ["a malformed id", { messageId: "not-a-uuid" }, null],
+    ["no matching row", { messageId: MESSAGE_ID }, { data: null, error: null }],
+    ["an empty sender", { messageId: MESSAGE_ID }, { data: { sender: "" }, error: null }],
+    ["a null sender", { messageId: MESSAGE_ID }, { data: { sender: null }, error: null }],
+  ])("email_reply: %s is an invalid_input canonical error", async (_name, snapshot, senderRow) => {
+    const { deps, tenant } = makeDeps();
+    if (senderRow) tenant.senderRow = senderRow;
+    await expect(deps.resolveServerDerived(TOOLS.emailReply, snapshot)).rejects.toSatisfy(
+      (e: unknown) => e instanceof ApprovalCanonicalError && e.code === "invalid_input",
+    );
+    // A malformed id is refused before any database call.
+    expect(tenant.fromCalls).toHaveLength(senderRow ? 1 : 0);
+  });
+
+  it("email_reply: a read error (with or without a row) and a failed tenant client are server faults, never invalid input", async () => {
+    const plain = (e: unknown) => e instanceof Error && !(e instanceof ApprovalCanonicalError);
+    const { deps, tenant } = makeDeps();
+    for (const data of [null, { sender: "ok@example.test" }]) {
+      tenant.senderRow = { data, error: { code: "XX000" } };
+      await expect(deps.resolveServerDerived(TOOLS.emailReply, { messageId: MESSAGE_ID })).rejects.toSatisfy(plain);
+    }
+    const denied = makeDeps({ tenantClient: () => Promise.reject(new Error("denied")) });
+    await expect(denied.deps.resolveServerDerived(TOOLS.emailReply, { messageId: MESSAGE_ID })).rejects.toSatisfy(plain);
+    const none = makeDeps({ tenantClient: async () => null as never });
+    await expect(none.deps.resolveServerDerived(TOOLS.emailReply, { messageId: MESSAGE_ID })).rejects.toSatisfy(plain);
   });
 
   it("push: the connected repository and the workspace HEAD resolved FROM THE WORKSPACE PATH", async () => {

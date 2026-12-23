@@ -10,7 +10,8 @@
 
 import { createServiceClient } from "@/lib/supabase/service";
 import { getFreshTenantClient } from "@/lib/supabase/tenant";
-import { COMMIT_SHA_RE, type ServerDerived } from "./canonical";
+import { isUuid } from "@/lib/is-uuid";
+import { ApprovalCanonicalError, COMMIT_SHA_RE, type ServerDerived } from "./canonical";
 import { isApprovalQueueEnabled } from "./flag";
 import { notifyApprovalRequested } from "./notify";
 import { reportApprovalOp } from "./ops";
@@ -89,12 +90,17 @@ export function createApprovalGateDeps(args: CreateApprovalGateDepsArgs): Approv
       switch (toolName) {
         case "mcp__soleur_platform__email_reply": {
           // The recipient is the stored sender of the inbound item, owner-scoped, exactly as the handler derives it.
+          // #11534 (R7): an id the model got wrong is `invalid_input` (warn, its own text); a read that failed is a server
+          // fault (`approval-bind-failed`). A malformed id and one that matches nothing the user can use are the SAME
+          // outcome, so the refusal never says whether an id exists.
           const messageId = snapshot.messageId;
-          if (typeof messageId !== "string") throw new Error("reply target missing");
+          if (!isUuid(messageId)) throw new ApprovalCanonicalError("invalid_input");
           const t = await tenant();
+          if (!t) throw new Error("reply target read failed");
           const { data, error } = await t.from("email_triage_items").select("id, sender").eq("id", messageId).maybeSingle();
           const sender = (data as { sender?: string | null } | null)?.sender;
-          if (error || typeof sender !== "string" || sender.length === 0) throw new Error("reply recipient not resolvable");
+          if (error) throw new Error("reply target read failed");
+          if (typeof sender !== "string" || sender.length === 0) throw new ApprovalCanonicalError("invalid_input");
           return { recipient: sender };
         }
         case "mcp__soleur_platform__github_push_branch":

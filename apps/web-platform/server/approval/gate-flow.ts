@@ -66,6 +66,10 @@ export const APPROVAL_UNAVAILABLE_DENY =
 export const APPROVAL_INVALID_INPUT_DENY =
   "The arguments for this action cannot be approved as given (a field is missing, invalid or not part of the action), so it was not performed. Correct the arguments and ask again.";
 
+/** The model named an inbound email that cannot be replied to. One text for every cause: it never says which. */
+export const APPROVAL_REPLY_TARGET_DENY =
+  "The inbound email to reply to could not be used (the id is not valid, the item is not available to this user, or it has no sender address), so nothing was sent. Check the id once with email_triage_get. If it is not found, or the reply is refused again, stop and tell the user.";
+
 /** What the wait resolves to: a decided status (never `pending`), or the wait's own end. */
 type WaitSelection = Exclude<WaitStatus, "pending"> | "timeout" | "aborted";
 
@@ -280,6 +284,12 @@ export async function runApprovalGate(a: RunApprovalGateArgs): Promise<Permissio
     try {
       derived = await a.approval.resolveServerDerived(a.toolName, snapshot);
     } catch (err) {
+      // Only email_reply raises this (gate.ts): the reply target the model named is not usable. Not a server fault.
+      if (err instanceof ApprovalCanonicalError && err.code === "invalid_input") {
+        reportApprovalOp("invalidInput", null, { ...op, extra: { stage: "bind" } });
+        a.logDecision(a.toolName, "deny", "reply target not usable");
+        return deny(APPROVAL_REPLY_TARGET_DENY);
+      }
       reportApprovalOp("bindFailed", err, op);
       a.logDecision(a.toolName, "deny", "approval bind failed");
       return deny(APPROVAL_UNAVAILABLE_DENY);

@@ -171,7 +171,8 @@ describe("POST /api/approvals/[id]/decide", () => {
     const res = await POST(req({ decision: "approve" }));
     expect(res.status).toBe(404);
     expect(await res.json()).toEqual({ error: "Not found" });
-    expect(h.report).not.toHaveBeenCalled();
+    // Reported as a refusal (#11534, R6), never as a fault, with ids only.
+    expect(h.report.mock.calls).toEqual([["decideRefused", expect.anything(), { approvalId: APPROVAL_ID, userId: USER_ID, tags: { surface: "http" } }]]);
   });
 
   it("any other database error is a 500 with its own op and no database text", async () => {
