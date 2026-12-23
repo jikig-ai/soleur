@@ -26,3 +26,25 @@ soleur:plan, soleur:deepen-plan, soleur:engineering:cto
 - constraint: Post ONE new 13946 comment. Close 14599 only if the codeload controls pass, so the PR body uses Ref, not Closes.
 - constraint: The operator approves the environment run.
 - constraint: Make slow commands finish sooner, still run every test and check, split slow suites into independent parts run at the same time, without overloading the machine or making results less reliable. Ask before deleting anything not created here.
+
+## Review Phase (panel 866d49ffdf, 9 of 9 seats)
+
+cto_spawns=2
+
+| ID | Sev | Seat | Finding | Disposition |
+|---|---|---|---|---|
+| CI-1 | P1 | CI | `lint-bot-statuses`: the suite's `grep -r` reads as a repo-wide corpus walk | fix |
+| SE-1, SE-5, TD-1 | P2 | structural-enum, test-design | the curl stub ignores options and stdin lines it does not model | fix: stub fails closed |
+| SE-2, TD-5 | P2 | structural-enum, test-design | a Location printed under another name, on a mask line or by curl's stderr is not seen | fix: sweep, canary, pins |
+| SE-3 | P2 | structural-enum | inherited `allexport` exports secret locals to children | fix: `set +a` |
+| SE-4 | P2 | structural-enum | nothing observes the per-leg wipe | fix: stub scans the scratch directory at each call |
+| SE-6 | P2 | structural-enum | the curl pin counts lines, not calls | fix: count calls and callers |
+| SE-7, TD-2, TD-4 | P2 | structural-enum, test-design | most T2 answers have no row | fix: `http_attempt` unit table |
+| GH-2 | P2 | git-history | the plan cites no recorded run for GitHub's 302 | fix: cite run 51358576317 |
+| CQ-1, F2 | P3 | code-quality, architecture | comment above `fr_s2_shape_verdict` false when `grant=none` | fix |
+| F1 | P3 | architecture | dissent on T5: `token_delta` from two anonymous answers | CTO ruling, see decision-challenges.md |
+| SE-8 | P3 | structural-enum | the token request ignores a non-zero curl exit | fix |
+| TD-3 | P3 | test-design | the Location table does not pin the query characters | fix |
+| S1 to S4 | P3 | simplicity | repeated rationale, dead assignment, duplicate rows, second pin helper | fix |
+| GH-1 | P3 | git-history | the archived plan says a 302 counts as reachable | wontfix: archived plans are records; this plan states the reversal |
+| S1 (security) | P3 | security | a SIGTERM to the measure shell alone can leave a late write | wontfix: pre-existing, the `if: always()` revoke step wipes both files |

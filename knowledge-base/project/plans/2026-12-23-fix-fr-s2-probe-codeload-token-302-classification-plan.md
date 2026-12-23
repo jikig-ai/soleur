@@ -26,7 +26,7 @@ brand_survival_threshold: none
 
 ## Overview
 
-The FR-S2 public-pair probe reads every token `302` from the tarball endpoint as a successful read. GitHub sends that redirect without checking the object, so two deny controls fail and the run verdict is always `inconclusive`. This change follows the redirect once, without the credential, and classifies on the answer codeload gives. It then re-runs the probe and records the result on #13946.
+The FR-S2 public-pair probe reads every token `302` from the tarball endpoint as a successful read. GitHub sends that redirect without checking the object, so two deny controls fail and the run verdict is always `inconclusive` (measured in run 51358576317; output in the #13946 comment issuecomment-7997002703). This change follows the redirect once, without the credential, and classifies on the answer codeload gives. It then re-runs the probe and records the result on #13946.
 
 Everything else about the probe (scope, environment, outcome vocabulary, legal constraints) is in the archived plan and is not restated: `knowledge-base/project/plans/archive/20261220-121045-2026-12-17-feat-credential-broker-pr3d-remainder-pr2-plan.md`.
 
@@ -126,7 +126,7 @@ The `code="$(env … curl …` start and the `printf` stay on one physical line:
 3. On rc 0, move `REPLY` into `local +x loc` and clear `REPLY` before any other command: `wipe` starts a child, and `REPLY` can carry an inherited export attribute. Then set `grant`, wipe `body` and `hdr`, and call `anon_get "$loc"`. Inside `fr_s2_follow_url`, any variable that holds a Location is also named `loc` and declared `local +x`, so the name-based pins cover it, and no child starts after it is filled.
 4. On rc 1, fetch nothing and classify inconclusive. Delete the `token && 302 -> success` arm and classify on the final code. Return the API code in `REPLY`, as today.
 
-**Limit on the public pair (T5).** When a leg prints `grant=none`, its followed answer is the anonymous answer. codeload then cannot give evidence of a token delta, and a printed codeload `token_delta` would be two anonymous answers that disagree. `no_token_delta` stays true (the token gained nothing over anonymous). State this in the script header after the sentence ending `(ADR-325 note).`, unnumbered, without repeating the phrase `Visibility-bound mechanisms (`, and in the #13946 comment.
+**Limit on the public pair (T5).** When a leg prints `grant=none`, its followed answer is the anonymous answer. codeload then cannot give evidence of a token delta, and two answers that disagree read `inconclusive` (T5 as amended in review). `no_token_delta` stays true (the token gained nothing over anonymous). State this in the script header after the sentence ending `(ADR-325 note).`, unnumbered, without repeating the phrase `Visibility-bound mechanisms (`, and in the #13946 comment.
 
 ## Files to Edit
 
@@ -173,7 +173,7 @@ Run the suite once and save only the `FAIL: <label>` lines and the final count t
 
 | Outcome | Action |
 |---|---|
-| `token_delta` | Mark the #13946 flag-on item blocked and route to OP-SCOPE-PRIVATE. If it is codeload only and `grant=none`, add that both answers were anonymous (T5). |
+| `token_delta` | Mark the #13946 flag-on item blocked and route to OP-SCOPE-PRIVATE. codeload prints it only with `grant=present` (T5 as amended). |
 | `setup=fixture_drift` | With a `fix=` hint, run it (`fork` is covered by the original go) and dispatch again. Without one, stop and report the reason. |
 | `mint=unauthorized` | Stop. A fresh relay needs a fresh typed go. |
 | any other `setup=` or `mint=` | Stop and report the line on #14599. |

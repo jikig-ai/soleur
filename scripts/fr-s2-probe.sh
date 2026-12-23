@@ -40,8 +40,7 @@
 # Codeload evidence: the API answers the tarball read with a 302 and does not check the SHA, so that code alone says
 # nothing. The leg follows it once, WITHOUT the token, and codeload's answer decides the class. When a leg prints
 # `grant=none` the followed URL carried no grant, so its answer is the anonymous answer: codeload then cannot give
-# evidence of a token delta, a printed codeload `token_delta` would be two anonymous answers that disagree, and
-# `no_token_delta` stays true.
+# evidence of a token delta, two answers that disagree read `inconclusive`, and `no_token_delta` stays true.
 #
 # Output hygiene (Guard 3): only fixed `FR_S2 ...` lines, `::add-mask::` lines and `::error::FR_S2 ...` are
 # printed. No body, header, Location, SHA or credential is ever printed. Every `::add-mask::` is a top-level
@@ -51,10 +50,8 @@
 #
 # Credentials never ride argv: Bearer via scripts/lib/bearer-curl.sh (ADR-280, stdin config); git auth via
 # GIT_CONFIG_COUNT / GIT_CONFIG_KEY_0 / GIT_CONFIG_VALUE_0 env. No client follows a redirect by itself (no long or
-# short form; `http.followRedirects=false` for git). The one followed Location is the tarball 302: a separate request
-# with no Authorization header, only to the codeload URL of the leg's own repository and SHA, handed to curl on stdin
-# because its query can carry a grant, and never followed further. The fork-only proof is a FULL mirror clone plus
-# `rev-list --all` — never a partial clone or an object-existence probe on a promisor remote, which would
+# short form; `http.followRedirects=false` for git); the one followed Location (Codeload evidence, above) goes to curl
+# on stdin, because its query can carry a grant. The fork-only proof is a FULL mirror clone plus `rev-list --all` — never a partial clone or an object-existence probe on a promisor remote, which would
 # lazily fetch through the parent's upload-pack and perform the very read being measured.
 #
 # Repair hints: a fixture drift that `fr-s2-fixture-bootstrap.sh` repairs prints
@@ -75,6 +72,8 @@ if [[ "${RUNNER_DEBUG:-}" == "1" ]]; then
   printf '::error::FR_S2 setup=runner_debug_refused\n' >&2
   exit 78
 fi
+# An inherited SHELLOPTS=allexport would export every credential and Location this script assigns, `local +x` or not.
+set +a
 
 # ---- Constants: the public pair (a private pair also needs the five mechanisms in the header). -------------
 readonly PARENT_REPO="jikig-ai/mu1-fixture"
@@ -475,8 +474,7 @@ anon_get() {
 # fr_s2_follow_url HDR_FILE REPO SHA -> rc 0, REPLY = the accepted Location;
 #                                       rc 1, REPLY = location_missing | location_repeated | location_refused
 # Accepts exactly one Location, equal to this leg's own codeload archive URL, optionally with a query. This binds what
-# was REQUESTED, not what came back: it is weaker than the `.sha` check of the REST shapes. No child process may start
-# once `loc` is filled.
+# was REQUESTED, not what came back: it is weaker than the `.sha` check of the REST shapes.
 fr_s2_follow_url() {
   local want="$CODELOAD/$2/legacy.tar.gz/$3" LC_ALL=C
   local +x loc
@@ -504,7 +502,7 @@ http_attempt() { # <shape> <auth> <url> <want sha> <repo>
   wipe "$body" "$hdr"
   if [[ "$auth" == token ]]; then
     code="$(bc_curl fr-s2-probe 'Authorization:Bearer :FR_S2_TOKEN' -- "${CURL_API[@]}" \
-      -o "$body" -D "$hdr" -w '%{http_code}' "$url")" || true
+      -o "$body" -D "$hdr" -w '%{http_code}' "$url")" || code=000
     norm_code "$code"
   else
     anon_get "$url"
@@ -522,7 +520,6 @@ http_attempt() { # <shape> <auth> <url> <want sha> <repo>
       if [[ "$loc" == *\?* ]]; then LEG_GRANT=present; else LEG_GRANT=none; fi
       wipe "$body" "$hdr"
       anon_get "$loc"
-      loc=""
       code="$REPLY"
     fi
     LEG_FOLLOW="$REPLY"
@@ -657,8 +654,9 @@ control() { # <id> <shape> <target> <auth> <want class>
 
 # fr_s2_shape_verdict CONTROL_FAILED WIRING TOKEN_CLASS ANON_CLASS -> REPLY
 # The unsafe direction wins: token success + anonymous deny IS the token_delta signature, and the asymmetry
-# itself shows the token was carried, so an unproven (or deadline-skipped) wiring never downgrades it. A failed
-# control still does: then the shape cannot tell a fork-object read from any read.
+# itself shows the token was carried, so an unproven (or deadline-skipped) wiring never downgrades it. (Except codeload
+# with `grant=none`, where both answers are anonymous: measure_shape downgrades that one.) A failed control still does:
+# then the shape cannot tell a fork-object read from any read.
 fr_s2_shape_verdict() {
   if [[ "$1" == 0 && "$3:$4" == success:deny ]]; then REPLY=token_delta; return 0; fi
   if [[ "$1" != 0 || "$2" != ok || "$3" == inconclusive || "$4" == inconclusive ]]; then REPLY=inconclusive; return 0; fi
@@ -702,7 +700,7 @@ fr_s2_exclude_upload_pack() {
 
 CONTROL_FAILED=0
 measure_shape() { # <shape>
-  local shape="$1" tok anon
+  local shape="$1" tok anon grant
   CONTROL_FAILED=0
   SHAPE_WIRING=ok
   SHAPE_SKIPPED=0
@@ -726,10 +724,11 @@ measure_shape() { # <shape>
   fi
   control iii "$shape" nonexistent token deny
   control iv "$shape" out_of_network token deny
-  leg "$shape" parent token; tok="$LEG_CLASS"
+  leg "$shape" parent token; tok="$LEG_CLASS"; grant="$LEG_GRANT"
   leg "$shape" parent anon; anon="$LEG_CLASS"
   SHAPE_TOK="$tok"; SHAPE_ANON="$anon"
   fr_s2_shape_verdict "$CONTROL_FAILED" "$SHAPE_WIRING" "$tok" "$anon"
+  if [[ "$shape" == codeload && "$grant" == none && "$REPLY" == token_delta ]]; then REPLY=inconclusive; fi
   SHAPE_VERDICT="$REPLY"
   printf 'FR_S2 shape=%s verdict=%s wiring=%s\n' "$shape" "$SHAPE_VERDICT" "$SHAPE_WIRING"
 }

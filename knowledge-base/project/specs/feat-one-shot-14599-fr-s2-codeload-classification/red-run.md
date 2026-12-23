@@ -70,3 +70,29 @@ Run 2026-12-23 on scratch copies of a cut-down suite: the static pins, the stub,
 | 10 | ignore a non-zero curl exit | 2 |
 | 11 | the Location local keeps an inherited export | 3 |
 | 12 | `REPLY` not emptied before the next child | 2 |
+
+## Review round (panel 866d49ffdf)
+
+The new rows were run against the unfixed probe first: 443 passed, 3 failed (`grant=none: two anonymous answers that disagree read inconclusive, not token_delta`; `an inherited allexport is switched off, so no secret local is exported`; `codeload answer: api=404 exit=18 locations=0 codeload=200 body=gz`). The other new rows close test gaps the panel found, so the mutations below are their proof.
+
+Same cut-down suite, control green (158 of 158). The answer table was then moved onto the real request functions; its five mutants and the wipe row were rerun on that version (control 35 of 35).
+
+| Mutation | Failed rows |
+|---|---|
+| a token 302 reads success again | 21 |
+| token sent to codeload with the `token` scheme | 22 |
+| token on `--oauth2-bearer` | 22 |
+| Location on argv in a header, or as `--referer` | 22 each |
+| stdin config also says `location` | 22 |
+| curl's stderr not silenced | 3 |
+| refused Location printed under another name | 3 |
+| accepted Location printed without its query | 17 |
+| Location printed on a mask line | 15 |
+| wipe before the follow removed | 1 |
+| final wipe of an attempt removed | 1 (0 before the last-row fix) |
+| a second `anon_get` caller | 2 |
+| codeload 429 reads deny; 206 reads success; missing Location reads deny; API 301 followed | 1 each |
+| the token request's curl exit ignored | 1 |
+| `set +a` removed | 1 |
+| the query charset admits a backslash | 1 |
+| the `grant=none` downgrade removed, or applied whatever the grant | 1 each |
