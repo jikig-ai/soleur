@@ -91,7 +91,7 @@ export function checkShimSettings(
  *  carries no sandbox vocabulary: `classifySandboxStartupError` would tag it as a different failure. Already reported when thrown,
  *  so no catch may send a second Sentry event. */
 export class AgentSessionsPausedError extends Error {
-  constructor(readonly fault: ShimSettingsFault) {
+  constructor(readonly fault: ShimSettingsFault | "model_relay") {
     super(ERR_AGENT_SESSIONS_PAUSED);
     this.name = "AgentSessionsPausedError";
   }
