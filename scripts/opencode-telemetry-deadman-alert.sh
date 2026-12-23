@@ -56,7 +56,8 @@ if ! bc_ok_var RESEND_KEY; then
   exit 2
 fi
 
-BODY=$(printf '{"from":"alerts@soleur.ai","to":["%s"],"subject":"OpenCode telemetry dead-man: %s","text":"Independent reader verdict: %s"}' "$RECIPIENT" "$VERDICT" "$VERDICT")
+RESEND_FROM="alerts@soleur.ai"
+BODY=$(printf '{"from":"%s","to":["%s"],"subject":"OpenCode telemetry dead-man: %s","text":"Independent reader verdict: %s"}' "$RESEND_FROM" "$RECIPIENT" "$VERDICT" "$VERDICT")
 
 HTTP_CODE=$(
   bc_curl opencode-telemetry-deadman-alert \

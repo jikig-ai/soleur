@@ -11,6 +11,7 @@ const WS_A = "22222222-2222-4222-8222-222222222222";
 const WS_B = "33333333-3333-4333-8333-333333333333";
 const ADMIN_ID = "44444444-4444-4444-8444-444444444444";
 
+// window-assembly: allowedRegion — domain property on OpencodeResidencyPolicy (not a regex/slice window helper); asserted against UNKNOWN_RESIDENCY_POLICY
 describe("opencode-residency-policy (W11 / N03)", () => {
   it("resolves missing or malformed rows to UNKNOWN with euEligible=false (never synthetic or EU-eligible)", async () => {
     const db: OpencodeResidencyPolicyDb = {
