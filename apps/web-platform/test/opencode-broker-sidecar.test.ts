@@ -218,14 +218,16 @@ describe("opencode-broker-sidecar & supervisor (W08 / T43)", () => {
   });
 
   it("supervisor enforces zero same-attempt respawn and generates unguessable a-<attemptId>-<rand>.sock paths", () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "opencode-sup-"));
-    cleanupDirs.push(dir);
-    const sup = createOpencodeBrokerSupervisor({ socketDir: dir });
+    // Use production-length socketDir so the assertion is deterministic regardless of host TMPDIR length.
+    const sup = createOpencodeBrokerSupervisor({
+      socketDir: "/var/lib/soleur/opencode-broker-sock",
+    });
 
     const first = sup.allocateAttemptSlot("att-unique-1");
     expect(first.ok).toBe(true);
     if (!first.ok) throw new Error("expected ok");
     expect(path.basename(first.socketPath)).toMatch(/^a-att-unique-1-[0-9a-f]{32}\.sock$/);
+    expect(Buffer.byteLength(first.socketPath, "utf8")).toBeLessThan(107);
     expect(first.capabilityToken).toMatch(/^[0-9a-f]{64}$/);
 
     // Same attemptId can NEVER be respawned
@@ -233,5 +235,15 @@ describe("opencode-broker-sidecar & supervisor (W08 / T43)", () => {
     expect(second.ok).toBe(false);
     if (second.ok) throw new Error("expected duplicate refusal");
     expect(second.code).toBe("attempt_respawn_forbidden");
+
+    // Long socketDir safely bounds sun_path below Linux 107-byte limit
+    const longSup = createOpencodeBrokerSupervisor({
+      socketDir: "/var/tmp/long-runner-tmpdir-with-extra-nesting/oc-sup",
+    });
+    const bounded = longSup.allocateAttemptSlot("att-unique-1");
+    expect(bounded.ok).toBe(true);
+    if (!bounded.ok) throw new Error("expected ok");
+    expect(Buffer.byteLength(bounded.socketPath, "utf8")).toBeLessThan(107);
+    expect(path.basename(bounded.socketPath)).toMatch(/^a-att-unique-[0-9a-f]{32}\.sock$/);
   });
 });
