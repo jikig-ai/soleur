@@ -11,7 +11,7 @@
  *   - `expresses`: `{ rawTarget: false, rawMethod: false, rawAuthority: false, rawHeaderNames: false,
  *     connectRoutesBySni: true, emptyHeaderKeys: false }`.
  *
- * Mirrors `harness-iron-proxy.ts`:
+ * Mirrors the reference adapter harness:
  *   - No test-only body override on the adapter: attaches a counting `request.body` getter that
  *     streams wire bytes cut at `VEND_BODY_CAP_BYTES + 1` (so `readBoundedStream` runs on every row,
  *     passthrough asserts 0 body reads, and row 46 tests F98 single-read memoization).
