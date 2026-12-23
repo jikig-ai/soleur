@@ -18,10 +18,18 @@ The plan holds the detail and the pass conditions. `Ref #14551`, never `Closes`.
 
 ## 3. Group B, measurements (parallel after 3.1; results go to `pr-evidence.md`)
 
-- [ ] 3.1 (1b.3) Name the invocation without the selector variable; report any `--args`
-- [ ] 3.2 (1b.2) Changelog, four readers; hits equal rows
-- [ ] 3.3 (1b.4) Approval cards on both pins: the read-only set and the must-ask set
-- [ ] 3.4 (1b.4) Compaction threshold on both pins; cost per warm turn and per cold resume
+- [x] 3.1 (1b.3) Name the invocation without the selector variable; report any `--args`
+- [ ] 3.2 (1b.2) Changelog, four readers; hits equal rows (one row closes together with 1.1)
+- [x] 3.3 (1b.4) Approval cards on both pins: the read-only set and the must-ask set
+- [x] 3.4 (1b.4) Compaction threshold on both pins; cost per warm turn and per cold resume
+
+## 3b. Changes the measurements asked for (added 2026-12-23)
+
+- [ ] 3b.1 (1b.12) `worktree-manager.sh`: read-only probe, marker, `adopt`, existing worktrees, cleanup, gitignore; tests first
+- [ ] 3b.2 (1b.12) `EnterWorktree`/`ExitWorktree` validator in the callback and a deny-only hook; support list; resume hint; telemetry
+- [ ] 3b.3 (1b.12) Skills and ADR-099 addendum
+- [ ] 3b.4 (1b.12) Acceptance test with the real CLI on both pins
+- [ ] 3b.5 (1b.13) Subagent limit of 20 in both environments, model for the two one-shots, heartbeat tests and comment
 
 ## 4. Group C, model guards
 

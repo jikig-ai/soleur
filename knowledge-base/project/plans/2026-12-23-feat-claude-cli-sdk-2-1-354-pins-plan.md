@@ -98,9 +98,9 @@ This plan re-uses the measurements and rulings of the first plan, called "the pa
 
 **If this leaks, the user's data is exposed via:** a sandboxed command in another tenant's session reading this user's `/proc/<pid>/environ`, including API keys, because the shim was skipped. Server secrets run under the same uid and are in scope of the same read. Whether that read works without the shim is not measured; the conservative reading is that it does.
 
-**Founder's own key:** the new pin compacts long sessions later, near 400K tokens. Returning to a long chat after the cache expired writes the whole context again: about $1.00 on Sonnet 5.5 and $2.00 on Opus 5.5 at 400K tokens (CPO estimate). Session caps stay at $2 and $5, so one such return can use the whole $2 cap on Opus. Task 1b.4 measures it.
+**Founder's own key:** the new pin compacts long sessions earlier, at about 367K tokens instead of 967K (measured 2026-12-23, `pr-evidence.md`). Returning to a long chat after the cache expired writes the whole context again: at most about $0.95 on Sonnet 5.5 and $1.90 on Opus 5.5, down from about $2.45 and $4.90. Session caps stay at $2 and $5.
 
-**Aliases move:** workflow steps with the tier `standard` or `strong`, the `opus` fallback for advisor calls, and any run-time choice of `sonnet` or `opus` reach 5.6 with this PR. No plugin agent names either alias. Token prices are the same; Sonnet 5.6 may cost about 10% more per task.
+**Aliases move:** workflow steps with the tier `standard` or `strong`, the `opus` fallback for advisor calls, and a run-time choice of `opus` reach 5.6 with this PR. A subagent started with `sonnet` in a Sonnet 5.5 session stays on 5.5 (measured). No plugin agent names either alias. Token prices are the same; Sonnet 5.6 may cost about 10% more per task.
 
 **Accepted window:** from this deploy until the gate is armed under #10548, a bypassed shim pages by email but does not stop the deploy. The runtime synthetic pages within 15 minutes, sessions continue until someone acts, and nothing bounds that time. New sessions can be paused with `new-sessions-paused`. The merge therefore needs an attended window ("Operator Holds"). Two controls reduce the risk before it: the docker suite must pass on the new pin with in-sandbox evidence, and its "file removed" control must report the bypass.
 
@@ -207,6 +207,24 @@ A valid "no" needs the positive control to pass in the same run. A failed contro
 
 - **Compaction.** Let the stub report growing token usage and record the count at which each pin asks for a summary. State two bounds for Sonnet 5.5 and Opus 5.5 at the old and new thresholds: per warm turn (tokens × cache-read price) and per cold resume (tokens × cache-write price, with the cache lifetime read from the recorded requests).
   - If one cold resume on the default model uses more than half of the $2 session cap, the CPO decides before merge whether to keep the earlier compaction point. The CPO's estimate at 400K tokens is about $1.00 for Sonnet 5.5, so expect this question.
+
+**1b.12 Worktrees in the hosted sandbox (added 2026-12-23, blocks the merge).** From CLI 2.1.323 the sandbox keeps `.git/worktrees` read-only: `git worktree add` always fails, and so do commits in a worktree that the session was not started in or did not enter. No `sandbox` or `additionalDirectories` setting restores `add`. The built-in `EnterWorktree` tool works. Design (CTO ruling W):
+
+- **Detect the state, not the version.** `worktree-manager.sh create` and `feature` probe with a temporary directory under `<git-common-dir>/worktrees`. Writable: today's path, unchanged. Read-only error: take the lease, create the branch, print `SOLEUR_WORKTREE_ENTER_REQUIRED name=<n> branch=<b>` with the next steps, and exit with its own non-zero code. Names that the tool rejects, or that hold a slash, are refused in this mode.
+- **`adopt <branch>`**, run after `EnterWorktree({name})`: switches to the branch, then runs the existing identity, environment, dependency and spec-directory steps. It refuses outside a linked worktree.
+- **Existing worktrees** come from `git worktree list`; in this mode the marker carries `path=`. The shell must stand at the workspace root first: the tool refuses a path that is the current directory (measured).
+- **`cleanup-merged` and each remove path** skip with a marker before the first write in this mode. `ensure_gitignore` also covers `.claude/worktrees/`.
+- **Permissions.** One validator allows `EnterWorktree({path})` only for a registered worktree whose real path is under the workspace's `.worktrees/` or `.claude/worktrees/`. `ExitWorktree` is allowed with `keep` and denied with `remove`. It runs in `permission-callback.ts` and as a deny-only `PreToolUse` hook, because the `{name}` form never reaches the callback. Support sessions get neither tool.
+- **Resume hint.** When Bash output shows a read-only error under `.git/worktrees/<x>/`, a hook adds the instruction to enter that worktree.
+- **Telemetry, skills, record.** The markers join `git-lock-marker-telemetry.ts`; `one-shot`, `work`, `brainstorm`, `fix-issue` and `git-worktree` use the printed path; ADR-099 gets an addendum.
+- **Acceptance test** (real CLI, production options, real sandbox, stub API, both pins): create, enter, adopt, commit and push land on the feature branch and leave `main` untouched; a subagent commits there; an isolated subagent still works; two sessions use two worktrees; a new session resumes an old worktree with unsaved work; `cleanup-merged` leaves files intact; a path outside the workspace, a symlink escape, `remove` and a support session are denied; the old pin creates as today; a worktree made on the new pin takes commits on the old one.
+- May follow in one issue: reclaiming finished worktrees on hosted workspaces. Removal already fails on 2.1.321.
+
+**1b.13 Defaults that move with the pin (added 2026-12-23).**
+
+- `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS=20` for hosted sessions (`AGENT_ENV_OVERRIDES`) and crons (`spawnClaudeEval`): the CLI default goes from 20 to 32 (4 GB or less) or 64. A test with the real CLI shows at most 20 running.
+- `oneshot-f2-defer-gate-review.ts` and `oneshot-recheck-4217-calibration.ts` spread `AUDIT_CLI_ARGS`, and a test requires a model in every `CLAUDE_CODE_FLAGS` array: they started the CLI without a model, whose default moves to Opus 5.6.
+- Hook heartbeats (`tool_progress` named after a hook) are forwarded as they are. One test per forward, and the comment in `soleur-go-runner.ts` is corrected.
 
 ### Group C
 
