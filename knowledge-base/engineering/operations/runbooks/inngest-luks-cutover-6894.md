@@ -282,7 +282,7 @@ read/write Hetzner token can lift: re-read it per §5c before relying on it.
 
 > **Correction 2026-12-22 (#14388):** the host also reads a cached copy of the passphrase, `/etc/default/inngest-luks` on its
 > system disk, at every reboot. While that disk survives it is a third copy; a host replace destroys it. If the Doppler and the
-> Terraform state copies are both lost, do **not** replace the host: see "Both copies lost" in §5c.
+> Terraform state copies are both lost, do **not** replace, reboot or stop the host: see "Both copies lost" in §5c.
 
 **Signals that used to mean "the store went back to plaintext" are now incidents, not rollbacks.** The wrong-volume
 alert (`logtail_exploration_alert.inngest_luks_wrong_volume`), a probe row whose `data_mount_src` is not
@@ -572,7 +572,10 @@ write itself ran. The filter and the pipeline were run offline against synthetic
 (a good value is written and verified; a null or absent `result`, empty or non-JSON state, a wrong length, a non-alphanumeric
 value, a duplicate resource, a module-only resource, an empty instance list, a failing `terraform init` or `state pull`, and
 a failing write all end `NOT-VERIFIED` with the store unchanged). It was not run against the real backend or the real
-Doppler CLI, and it cannot prove the value opens the header: only a host boot does. Then dispatch nothing: the next drift
+Doppler CLI, and it cannot prove the value opens the header: only the first boot of a replaced host does, because a reboot reads the copy
+cached on the host's own disk. **Do not replace the host until the restored value is shown to match the copy the host
+uses:** if the state value was the wrong one, both remote copies are now wrong, and a replace destroys the last working
+copy. Then dispatch nothing: the next drift
 plan should show no change at `doppler_secret.inngest_redis_luks_key`.
 
 ### After a total loss: who tells affected users

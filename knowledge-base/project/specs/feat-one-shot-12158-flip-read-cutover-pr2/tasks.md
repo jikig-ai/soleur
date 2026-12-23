@@ -37,12 +37,12 @@ Every task marked **OWNER GO** waits for a typed message quoting the exact comma
 - [x] 4.3 Append to ADR-241 and ADR-282, no status change
 - [x] 4.4 Two edges in `model.c4`; run `bash scripts/regenerate-c4-model.sh`
 - [x] 4.5 The four edited suites, the loader suite and `inngest-replace-preflight.test.sh` pass; simulate the revert in a scratch worktree
-- [ ] 4.6 Issue comments: P3 table on #12158, one line each on #14335 and #14331
+- [x] 4.6 Issue comments: P3 table on #12158, one line each on #14335 and #14331
 
 ## 5. Pre-merge gates
 - [ ] 5.1 G1: a Tier-B run after the seed (met by 51172828583 unless G2 is voided)
 - [ ] 5.2 G2: `verify` not expired (2026-12-23T21:24:45Z) and not void at landing. A re-run is **OWNER GO**
-- [ ] 5.3 G3: A6 reader set from code and GitHub names, recorded on #12158
+- [x] 5.3 G3: A6 reader set from code and GitHub names, recorded on #12158
 - [ ] 5.4 G3: names-only Doppler listing over every config. **OWNER GO**; a decline does not block
 - [ ] 5.5 G4: archive, merge `main`, plan evidence, then the empty commit with `[ack-destroy]` alone on a body line; green checks; record the SHA
 - [ ] 5.6 G6: queue, concurrency and loader-change check, before the command and again after enqueueing

@@ -15,7 +15,7 @@ related_issues: [10664, 9927]
 
 ## What this file is
 
-The ready notice text for the "After a total loss" path of [`inngest-luks-cutover-6894.md`](./inngest-luks-cutover-6894.md). The loss-mode rows that land here are `volume-gone`, `Both copies lost`, `LUKS header corrupted`, `Volume deleted despite protection, or project loss`, and the `fail_header` key-probe row. It exists so wording is never improvised mid-incident, while every claim the text makes is pre-checked against the measured evidence in that runbook.
+The ready notice text for the "After a total loss" path of [`inngest-luks-cutover-6894.md`](./inngest-luks-cutover-6894.md). The loss-mode rows that land here are `volume-gone`, `Both copies lost`, `LUKS header corrupted`, `Volume deleted despite protection, or project loss`, and the `fail_header` key-probe row. `Both copies lost` leads here only once the volume is closed and no copy opens it; while the running host keeps the volume open, the store is still readable. It exists so wording is never improvised mid-incident, while every claim the text makes is pre-checked against the measured evidence in that runbook.
 
 ## Send conditions are the CLO's call
 
