@@ -19,21 +19,38 @@ import { describe, test, expect, vi, beforeEach, afterEach } from "vitest";
 // Mocking strategy mirrors account-delete-sentry-mirror.test.ts: mock
 // `@/server/observability` directly and assert on helper input args.
 
-const { mockReportSilentFallback, mockLogWarn } = vi.hoisted(() => ({
+const {
+  mockReportSilentFallback,
+  mockWarnSilentFallback,
+  mockLogInfo,
+  mockLogWarn,
+  mockReadPausedDetailed,
+} = vi.hoisted(() => ({
   mockReportSilentFallback: vi.fn(),
+  mockWarnSilentFallback: vi.fn(),
+  mockLogInfo: vi.fn(),
   mockLogWarn: vi.fn(),
+  mockReadPausedDetailed: vi.fn<() => Promise<{ status: "authoritative"; paused: boolean } | { status: "unknown"; reason: "no-client" | "fallback" | "stale" | "error" }>>(
+    async () => ({ status: "authoritative", paused: false }),
+  ),
 }));
 
-vi.mock("@/server/logger", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/server/logger")>();
-  return { ...actual, default: Object.assign(Object.create(actual.default), { warn: mockLogWarn }) };
-});
+vi.mock("@/lib/feature-flags/server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/feature-flags/server")>()),
+  readNewAgentSessionsPausedDetailed: mockReadPausedDetailed,
+}));
 
-// Override only `reportSilentFallback`; keep the rest (notably `hashUserId`,
+// Override only `reportSilentFallback` and `warnSilentFallback`; keep the rest (notably `hashUserId`,
 // which `userid-pseudonymize` re-imports for the Sentry user-scope hash).
 vi.mock("@/server/observability", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/server/observability")>()),
   reportSilentFallback: mockReportSilentFallback,
+  warnSilentFallback: mockWarnSilentFallback,
+}));
+
+vi.mock("@/server/logger", () => ({
+  default: { info: mockLogInfo, warn: mockLogWarn, error: vi.fn(), debug: vi.fn() },
+  createChildLogger: () => ({ info: mockLogInfo, warn: mockLogWarn, error: vi.fn(), debug: vi.fn() }),
 }));
 
 // Real by default; one row makes the gate throw something it is not written to throw.
@@ -263,69 +280,98 @@ describe("triggerHeadlessSync — gating", () => {
   });
 });
 
-describe("triggerHeadlessSync — quiet-window kill-switch (#8211, CTO ruling: refuse)", () => {
-  test("refused: returns skipped-quiet-window, no BYOK read, no INSERT, no session, no Sentry", async () => {
+describe("triggerHeadlessSync — quiet-window kill-switch (#8211, Vehicle #3 Ref #14081)", () => {
+  test("refused: returns skipped-quiet-window, logs WARN (never info), tracks & releases in-flight start, no BYOK/INSERT/session", async () => {
+    const { inFlightStartCount, __resetQuietWindowCountersForTests } = await import(
+      "@/server/quiet-window"
+    );
+    __resetQuietWindowCountersForTests();
+    let seenDuringGate = -1;
     const startAgentSession = vi.fn().mockResolvedValue(undefined);
     const { inserts, seams } = baseSeams(startAgentSession);
-    seams.newAgentSessionsRefused = vi.fn().mockResolvedValue(true);
+    seams.newAgentSessionsRefused = vi.fn().mockImplementation(async () => {
+      seenDuringGate = inFlightStartCount();
+      return true;
+    });
 
     const outcome = await triggerHeadlessSync(USER_ID, REPO_URL, seams);
 
+    expect(seenDuringGate).toBeGreaterThanOrEqual(1);
+    expect(inFlightStartCount()).toBe(0);
     expect(outcome).toBe("skipped-quiet-window");
     expect(seams.userHasEffectiveByokKey).not.toHaveBeenCalled();
     expect(seams.resolveWorkspaceId).not.toHaveBeenCalled();
     expect(inserts).toHaveLength(0);
     expect(startAgentSession).not.toHaveBeenCalled();
     expect(mockReportSilentFallback).not.toHaveBeenCalled();
+    expect(mockLogInfo).not.toHaveBeenCalled();
+    expect(mockLogWarn).toHaveBeenCalledWith(
+      expect.objectContaining({ feature: "quiet-window", op: "auto-sync-skipped" }),
+      expect.any(String),
+    );
   });
 
-  test("DEFAULT binding (no seam, production shape): flag ON through the real flag module skips; absent starts", async () => {
-    // The only production caller passes no newAgentSessionsRefused seam, so production always runs the
-    // dynamic-import default. Injecting a seam (every other case) cannot tell that default from
-    // `async () => false`; this case exercises it end to end through the REAL feature-flag module
-    // (env-mirror path: no FLAGSMITH_ENVIRONMENT_KEY).
-    const { __resetFeatureFlagsForTests } = await import("@/lib/feature-flags/server");
-    const prevKey = process.env.FLAGSMITH_ENVIRONMENT_KEY;
-    const prevFlag = process.env.FLAG_NEW_SESSIONS_PAUSED;
-    delete process.env.FLAGSMITH_ENVIRONMENT_KEY;
-    try {
-      process.env.FLAG_NEW_SESSIONS_PAUSED = "1";
-      __resetFeatureFlagsForTests();
-      const startOn = vi.fn().mockResolvedValue(undefined);
-      const on = baseSeams(startOn);
-      delete (on.seams as { newAgentSessionsRefused?: unknown }).newAgentSessionsRefused;
-      const outcomeOn = await triggerHeadlessSync(USER_ID, REPO_URL, on.seams);
-      expect(outcomeOn).toBe("skipped-quiet-window");
-      expect(on.inserts).toHaveLength(0);
-      expect(startOn).not.toHaveBeenCalled();
+  test("DEFAULT binding (no seam, production shape): exercises the real quiet-window gate on both paused/unknown and unpaused", async () => {
+    const { inFlightStartCount, __resetQuietWindowCountersForTests } = await import(
+      "@/server/quiet-window"
+    );
+    __resetQuietWindowCountersForTests();
 
-      delete process.env.FLAG_NEW_SESSIONS_PAUSED;
-      __resetFeatureFlagsForTests();
-      const startOff = vi.fn().mockResolvedValue(undefined);
-      const off = baseSeams(startOff);
-      delete (off.seams as { newAgentSessionsRefused?: unknown }).newAgentSessionsRefused;
-      const outcomeOff = await triggerHeadlessSync(USER_ID, REPO_URL, off.seams);
-      expect(outcomeOff).toBe("started");
-      expect(off.inserts).toHaveLength(1);
-    } finally {
-      if (prevKey === undefined) delete process.env.FLAGSMITH_ENVIRONMENT_KEY;
-      else process.env.FLAGSMITH_ENVIRONMENT_KEY = prevKey;
-      if (prevFlag === undefined) delete process.env.FLAG_NEW_SESSIONS_PAUSED;
-      else process.env.FLAG_NEW_SESSIONS_PAUSED = prevFlag;
-      __resetFeatureFlagsForTests();
-    }
+    // Paused (authoritative true) via default binding -> skipped-quiet-window, zero DB inserts
+    mockReadPausedDetailed.mockResolvedValueOnce({ status: "authoritative", paused: true });
+    const startOn = vi.fn().mockResolvedValue(undefined);
+    const on = baseSeams(startOn);
+    delete (on.seams as { newAgentSessionsRefused?: unknown }).newAgentSessionsRefused;
+    expect(await triggerHeadlessSync(USER_ID, REPO_URL, on.seams)).toBe("skipped-quiet-window");
+    expect(on.inserts).toHaveLength(0);
+    expect(startOn).not.toHaveBeenCalled();
+    expect(inFlightStartCount()).toBe(0);
+
+    // Unknown (no-client) via default binding -> fail-closed skipped-quiet-window
+    mockReadPausedDetailed.mockResolvedValueOnce({ status: "unknown", reason: "no-client" });
+    const startUnk = vi.fn().mockResolvedValue(undefined);
+    const unk = baseSeams(startUnk);
+    delete (unk.seams as { newAgentSessionsRefused?: unknown }).newAgentSessionsRefused;
+    expect(await triggerHeadlessSync(USER_ID, REPO_URL, unk.seams)).toBe("skipped-quiet-window");
+    expect(unk.inserts).toHaveLength(0);
+    expect(startUnk).not.toHaveBeenCalled();
+    expect(inFlightStartCount()).toBe(0);
+
+    // Authoritative paused:false via default binding -> started
+    mockReadPausedDetailed.mockResolvedValueOnce({ status: "authoritative", paused: false });
+    const startOff = vi.fn().mockResolvedValue(undefined);
+    const off = baseSeams(startOff);
+    delete (off.seams as { newAgentSessionsRefused?: unknown }).newAgentSessionsRefused;
+    const outcomeOff = await triggerHeadlessSync(USER_ID, REPO_URL, off.seams);
+    expect(outcomeOff).toBe("started");
+    expect(off.inserts).toHaveLength(1);
+    expect(inFlightStartCount()).toBe(0);
   });
 
-  test("a throwing flag read fails OPEN: the sync proceeds and the helper never rejects (review P3)", async () => {
+  test("a throwing flag read fails CLOSED: returns skipped-quiet-window, zero INSERT/session, logs WARN and warnSilentFallback, releases start", async () => {
+    const { inFlightStartCount, __resetQuietWindowCountersForTests } = await import(
+      "@/server/quiet-window"
+    );
+    __resetQuietWindowCountersForTests();
     const startAgentSession = vi.fn().mockResolvedValue(undefined);
     const { inserts, seams } = baseSeams(startAgentSession);
     seams.newAgentSessionsRefused = vi.fn().mockRejectedValue(new Error("dynamic import failed"));
 
     const outcome = await triggerHeadlessSync(USER_ID, REPO_URL, seams);
 
-    expect(outcome).toBe("started");
-    expect(inserts).toHaveLength(1);
-    expect(startAgentSession).toHaveBeenCalledTimes(1);
+    expect(outcome).toBe("skipped-quiet-window");
+    expect(inFlightStartCount()).toBe(0);
+    expect(inserts).toHaveLength(0);
+    expect(startAgentSession).not.toHaveBeenCalled();
+    expect(mockWarnSilentFallback).toHaveBeenCalledTimes(1);
+    expect(mockWarnSilentFallback.mock.calls[0][1]).toMatchObject({
+      feature: "quiet-window",
+      op: "auto-sync-gate-error",
+    });
+    expect(mockLogWarn).toHaveBeenCalledWith(
+      expect.objectContaining({ feature: "quiet-window", op: "auto-sync-gate-error" }),
+      expect.any(String),
+    );
   });
 
   test("not refused: unchanged, returns started after exactly one INSERT and one session start", async () => {

@@ -492,7 +492,14 @@ export function infoSilentFallback(
  * - `soleur-go-runner` family: `notify-awaiting-no-active-query`.
  * - `feature-flags` family: `flagsmith:getidentityflags-timeout` (warn-level
  *   via `mirrorWarnWithDebounce`; dedup key is the per-segment snapshot cache
- *   key `${role}:${orgId ?? "__anon__"}`, NOT a userId — see #4571).
+ *   key `${role}:${orgId ?? "__anon__"}`, NOT a userId — see #4571), plus
+ *   `flagsmith:new-sessions-paused-error` (Vehicle #3, Ref #14081).
+ * - `quiet-window` family (Vehicle #3, Ref #14081): `quiet-window:flag-read-<reason>`
+ *   (`no-client` | `fallback` | `stale` | `error`), `quiet-window:reporter-no-client`,
+ *   `quiet-window:exempt-config-disabled`, and `quiet-window:refuse-http-error`
+ *   (warn-level via `mirrorWarnWithDebounce`; dedup key is a constant scope string,
+ *   NOT a userId — bounds Sentry during Flagsmith outages while per-request pino
+ *   WARN rows continue shipping full refusal counts to Better Stack Logs).
  * - `egress-audit-read` family (#9545, all searchable as `feature:egress-audit-read`): the error-level, PAGED
  *   class is `rpc_error`, `rpc_timeout` and `workspace_read_error` (the latter is the destination PAGE's pointer
  *   read only; the Terraform rule `egress-audit-read-failure` filters on exactly these three). The UNPAGED class
