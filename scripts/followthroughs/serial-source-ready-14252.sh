@@ -4,11 +4,17 @@
 # PR-B flips ci.yml's script legs to SOLEUR_TEST_JOBS=2; from then on shard
 # prices must come from main-health-monitor.yml (serial, same matrices). This
 # probe establishes that the monitor is a faithful price source BEFORE the flip:
-#   window M = newest 5 qualifying main-health-monitor.yml runs (light group)
-#   window G = newest 5 qualifying merge_group ci.yml runs (light group)
-# "Qualifying" is regen's own qualifying_runs() — every `test-scripts (k/N)`
-# leg green, N/N light timing artifacts listed and unexpired — imported, never
-# re-implemented (one copy of the rule). The two windows must agree BOTH ways:
+#   window M = the FIRST 5 qualifying main-health-monitor.yml runs (light group)
+#              with id > 51261786894
+#   window G = the FIRST 5 qualifying merge_group ci.yml runs (light group)
+#              with id > 51229436453
+# Both windows are PINNED (#14545, CTO ruling P1, pre-registered in the tracker's
+# comment 7984430030): once 5 runs qualify the members never change, so repeated
+# sweeps cannot pass by chance. A pinned run that can no longer be read ends the
+# probe at exit 3; it is never replaced by a later run. "Qualifying" is regen's
+# own qualifying_runs() — every `test-scripts (k/N)` leg green, N/N light timing
+# artifacts listed and unexpired — imported, never re-implemented (one copy of
+# the rule). The two windows must agree BOTH ways:
 #   * label rule (S4): their MEASURED label sets are equal, except labels whose
 #     registration differs between the two windows' newest head SHAs (each
 #     such label is listed, never failed). Regen prices the registered set, so
@@ -16,7 +22,12 @@
 #     violation: the probe compares the measured sets itself.
 #   * drift rule: regen's imported drift_violations() over the labels measured
 #     in both windows, each window as the other's baseline (it flags growth
-#     only, so one direction cannot see a lower monitor window).
+#     only, so one direction cannot see a lower monitor window). A total over
+#     its limit fails. A per-suite row fails only when the suite's per-run
+#     values are fully separated between the windows (max of one below min of
+#     the other), or when a window holds fewer than 5 values for it; a suite
+#     whose ranges overlap is run-to-run noise, listed and not failed. A row
+#     that cannot be tied to one label fails.
 #
 # Cost (CTO D2): the cheap pass is API-only (run lists, jobs, artifact lists)
 # and ends most sweeps at NOT YET. The deciding pass downloads the 10 runs'
@@ -28,11 +39,16 @@
 # Exit semantics (sweep-followthroughs.sh contract):
 #   0 = PASS (both windows hold 5 runs and agree both ways; the sweeper closes
 #       the tracker, the output carries both windows' run ids)
-#   1 = FAIL (the windows disagree; offending rows printed; stays open)
-#   2 = NOT YET (fewer than 5 qualifying runs in a window, artifacts expired
-#       mid-sweep, or GH_TOKEN missing — a `secrets=` clause fixed later)
-#   3 = CANNOT ESTABLISH (gh or python3 not on PATH — waiting never fixes a
-#       broken environment; gh/API failure, including a malformed response;
+#   1 = FAIL (the windows disagree; offending rows printed after the noise
+#       rows; stays open)
+#   2 = NOT YET (fewer than 5 qualifying runs past a cutoff so far, which
+#       includes an earlier run still in progress; or GH_TOKEN missing — a
+#       `secrets=` clause fixed later)
+#   3 = CANNOT ESTABLISH ("pinned window lost": a pinned run's artifacts
+#       expired or were deleted, its leg count is no longer ci.yml's, or the
+#       run list was cut off before the cutoff — only a new CTO ruling moves a
+#       cutoff; gh or python3 not on PATH — waiting never fixes a broken
+#       environment; gh/API failure, including a malformed response;
 #       download failure, a non-zero regen exit, the internal deadline, an
 #       enumerate failure, any uncaught internal exception (its type name
 #       only, never a traceback), or a merge_group window that is no longer
@@ -148,14 +164,14 @@ except SystemExit as e:
     cannot("regen import failed", f"{REGEN} exited {e.code} on import")
 
 
-def api(what, fn, *a):
+def api(what, fn, *a, **kw):
     """Call an imported regen helper; its die() (ERROR line on stderr,
     SystemExit 2) is a gh/API failure, never a short window. So is a malformed
     response: gh exiting 0 with a non-JSON body (an HTML 502 page) raises
     ValueError from json.loads, a missing field KeyError, a local I/O fault
     OSError — each is CANNOT ESTABLISH, never FAIL."""
     try:
-        return fn(*a)
+        return fn(*a, **kw)
     except SystemExit as e:
         cannot("gh/API failure", f"{what} died (regen exit {e.code}; see the "
                f"ERROR line above)")
@@ -165,25 +181,33 @@ def api(what, fn, *a):
 
 
 # ---- Cheap pass: qualification only, no downloads --------------------------
-WINDOWS = [("M", regen.MONITOR_WORKFLOW, "main-health-monitor.yml"),
-           ("G", "ci.yml", "ci.yml merge_group")]
+# The last field pins each window: its members are the first WINDOW qualifying
+# runs with a greater id. Only a new CTO ruling on #14545 may move a cutoff.
+WINDOWS = [("M", regen.MONITOR_WORKFLOW, "main-health-monitor.yml", 51261786894),
+           ("G", "ci.yml", "ci.yml merge_group", 51229436453)]
 ids = {}
-for key, wf, desc in WINDOWS:
-    ids[key] = api(f"qualifying_runs({wf})", regen.qualifying_runs, wf, "light",
-                   WINDOW)
-    if len(ids[key]) < WINDOW:
-        finish(2, f"NOT YET: window {key} ({desc}) holds {len(ids[key])}/"
-                  f"{WINDOW} qualifying runs (every test-scripts leg green, "
-                  f"all light timing artifacts live): "
-                  f"{','.join(map(str, ids[key])) or 'none'}")
+# Select BOTH windows before any verdict: a short window must not hide that the
+# other one is already lost.
+for key, wf, desc, after in WINDOWS:
+    try:
+        ids[key] = api(f"qualifying_runs({wf})", regen.qualifying_runs, wf,
+                       "light", WINDOW, after=after)
+    except regen.PinnedWindowError as e:
+        cannot("pinned window lost", f"window {key} ({desc}): {e}")
+short = [f"window {key} ({desc}) holds {len(ids[key])}/{WINDOW} qualifying runs "
+         f"past run {after}: {','.join(map(str, ids[key])) or 'none'}"
+         for key, _wf, desc, after in WINDOWS if len(ids[key]) < WINDOW]
+if short:
+    finish(2, "NOT YET: " + "; ".join(short) + " (qualifying: every test-scripts "
+              "leg green, all light timing artifacts live)")
 legs = api("ci.yml test-scripts leg count", regen.read_ci_leg_count,
            "test-scripts", regen.CI_YML)
 
 # ---- Deciding pass ----------------------------------------------------------
-# Re-list each run's light artifacts: one that aged out since qualification is
-# NOT YET (the window refills with fresher runs), never a disagreement.
+# Re-list each run's light artifacts: one that aged out since qualification
+# loses the pinned window (it never refills), and is never a disagreement.
 plan = {}  # key -> [(rid, [(aid, name)])]
-for key, _wf, desc in WINDOWS:
+for key, _wf, desc, _after in WINDOWS:
     plan[key] = []
     for rid in ids[key]:
         arts = [a for a in api(f"artifact list of run {rid}",
@@ -191,8 +215,8 @@ for key, _wf, desc in WINDOWS:
                 if regen.LIGHT_ARTIFACT.match(a["name"])]
         live = [a for a in arts if not a["expired"]]
         if len(live) != legs or len({a["name"] for a in live}) != legs:
-            finish(2, f"NOT YET: window {key} run {rid} light artifacts "
-                      f"expired mid-sweep ({len(live)}/{legs} live)")
+            cannot("pinned window lost", f"window {key} run {rid} light "
+                   f"artifacts expired mid-sweep ({len(live)}/{legs} live)")
         plan[key].append((rid, [(int(a["id"]), a["name"]) for a in live]))
 
 
@@ -353,8 +377,12 @@ def price(key, desc):
         cannot("regen exited 0 with an unreadable table", out)
 
 
-rows = {key: price(key, desc) for key, _wf, desc in WINDOWS}
+rows = {key: price(key, desc) for key, _wf, desc, _after in WINDOWS}
 signal.alarm(0)
+# Each run's own {label: ms}, by the same merge regen priced the windows with.
+samples = {key: [api(f"timings of run {rid}", regen.fetch_timings_from_dir,
+                     os.path.join(WORK, key, str(rid)), regen.LIGHT_ARTIFACT)
+                 for rid in ids[key]] for key in ids}
 measured = {k: {l for l, (_ms, s) in r.items() if s == "measured"} for k, r in rows.items()}
 if not measured["M"] or not measured["G"]:
     cannot("empty measurement", "a window priced zero measured rows "
@@ -367,9 +395,30 @@ for l in sorted((measured["M"] ^ measured["G"]) - reg_diff):
                     f"both heads, so a leg uploaded short")
 common = measured["M"] & measured["G"]
 sub = {k: {l: rows[k][l] for l in common} for k in rows}
+noise = []
 for new, base in (("M", "G"), ("G", "M")):
     viol, _notes = regen.drift_violations(sub[new], sub[base])
-    findings += [f"window {new} vs window {base} as baseline: {v}" for v in viol]
+    for v in viol:
+        row = f"window {new} vs window {base} as baseline: {v}"
+        label = next((l for l in common
+                      if v.startswith(f"per-suite drift {l!r}: ")), None)
+        if label is None:  # the total, or a string no single label explains
+            findings.append(row)
+            continue
+        vals = {k: [t[label] for t in samples[k] if label in t] for k in ("M", "G")}
+        ranges = "per-run values " + ", ".join(
+            f"{k} {min(x)}-{max(x)} ms" for k, x in vals.items())
+        few = [f"{len(x)} value(s) in window {k}" for k, x in vals.items()
+               if len(x) < WINDOW]
+        if few:
+            findings.append(f"{row} — {ranges}; only {' and '.join(few)}, "
+                            f"{WINDOW} needed to call it noise")
+        # Flagged means NEW's median is the higher one, so NEW cannot lie wholly
+        # below BASE; the loop's other pass covers the opposite direction.
+        elif max(vals[base]) < min(vals[new]):
+            findings.append(f"{row} — {ranges}: separated")
+        else:
+            noise.append(f"noise, not failed: {row} — {ranges}: overlapping")
 
 summary = [f"window M main-health-monitor.yml runs: {','.join(map(str, ids['M']))} (head {heads['M']})",
            f"window G ci.yml merge_group runs: {','.join(map(str, ids['G']))} (head {heads['G']})",
@@ -377,6 +426,7 @@ summary = [f"window M main-health-monitor.yml runs: {','.join(map(str, ids['M'])
 for l in sorted(reg_diff):
     side = "G" if l in reg["G"] else "M"
     summary.append(f"registration differs between heads: {l} (registered only at window {side}'s head) — excused")
+summary += noise
 
 if findings:
     print("FAIL: the serial monitor window and the merge_group window disagree:", file=sys.stderr)
@@ -384,7 +434,7 @@ if findings:
         print(f"  {s}", file=sys.stderr)
     finish(1)
 print("PASS: main-health-monitor.yml prices agree with merge_group both ways "
-      "(regen's drift_violations, S4 label rule) — the PR-B serial source is ready.")
+      "(regen's drift_violations with overlapping suites as noise, S4 label rule) — the PR-B serial source is ready.")
 for s in summary:
     print(f"  {s}")
 finish(0)

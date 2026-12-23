@@ -2,16 +2,18 @@
 # Guard 3 for serial-source-ready-14252.sh — the PR-B precondition probe never
 # reports ready on missing evidence (#14252, plan Guard 3, CTO rulings S4/S6/D2).
 #
-# PROPERTY. The probe exits 0 only when window M (newest 5 qualifying
-# main-health-monitor.yml runs) and window G (newest 5 qualifying merge_group
-# ci.yml runs) both hold 5 runs with complete light artifacts, their MEASURED
-# label sets agree except labels whose registration differs between the two
-# windows' newest head SHAs (S4), and regen's own drift_violations passes in
-# BOTH directions. Exit classes: 2 NOT YET (short window, artifacts expired
-# mid-sweep, no GH_TOKEN), 1 disagree, 3 CANNOT ESTABLISH (gh/python3 not on
-# PATH, gh/API incl. a non-JSON body, download, non-zero regen, internal
-# deadline, any uncaught exception, non-serial merge_group window), 78 xtrace
-# refusal.
+# PROPERTY. The probe exits 0 only when window M (the FIRST 5 qualifying
+# main-health-monitor.yml runs past a fixed run id) and window G (the FIRST 5
+# qualifying merge_group ci.yml runs past another) both hold 5 runs with
+# complete light artifacts, their MEASURED label sets agree except labels whose
+# registration differs between the two windows' newest head SHAs (S4), their
+# totals agree in BOTH directions, and no suite regen's drift_violations flags
+# has per-run values fully separated between the windows, or fewer than 5 values
+# in one (#14545, CTO ruling P1). Exit classes: 2 NOT YET (short window, no
+# GH_TOKEN), 1 disagree, 3 CANNOT ESTABLISH (a pinned window lost: artifacts
+# gone, matrix resized, run list cut off; gh/python3 not on PATH, gh/API incl. a
+# non-JSON body, download, non-zero regen, internal deadline, any uncaught
+# exception, non-serial merge_group window), 78 xtrace refusal.
 #
 # STUB (H1). `gh` is a fixture-backed stub on PATH that answers ONLY the exact
 # argv the probe and regen's imported qualification may issue, and checks that
@@ -21,8 +23,8 @@
 # rows green (row H1 below proves the stub refuses a wrong argv).
 #
 # SEAMS. SOLEUR_SSR_ENUMERATE_CMD feeds per-SHA label lists (no live `.git`);
-# SOLEUR_SSR_DEADLINE lowers the internal 240 s deadline for row 8. Rows 6 and
-# 7 run a copied tree (probe + regen + the two workflows it reads) whose regen
+# SOLEUR_SSR_DEADLINE lowers the internal 240 s deadline for row 8. Rows 6, 7b
+# and 13 run a copied tree (probe + regen + the two workflows it reads) whose regen
 # is edited: the probe resolves regen from its own directory.
 #
 # Values are synthesized (cq-test-fixtures-synthesized-only): every run id,
@@ -78,8 +80,13 @@ fi
 
 SHA_A="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 SHA_B="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-M_IDS=(7005 7004 7003 7002 7001)   # newest first, as gh run list returns them
-G_IDS=(8005 8004 8003 8002 8001)
+# The pinned cutoffs, as this suite's own literals (never read from the probe):
+# fixed outside the commit by the pre-registered comment 7984430030 on #14545.
+# The first id of each window is cutoff + 1, so moving a cutoff by one is caught.
+CUT_M=51261786894
+CUT_G=51229436453
+M_IDS=(51261786899 51261786898 51261786897 51261786896 51261786895)   # newest first, as gh lists them
+G_IDS=(51229436458 51229436457 51229436456 51229436455 51229436454)
 
 FX=""
 setup() {
@@ -110,10 +117,10 @@ re_arts="^api $A/runs/([0-9]+)/artifacts\\?per_page=100&page=1\$"
 re_run="^api $A/runs/([0-9]+)\$"
 re_zip="^api $A/artifacts/([0-9]+)/zip\$"
 case "$*" in
-  "run list --workflow main-health-monitor.yml --branch main --event workflow_dispatch --status completed -L 20 --json databaseId --jq .[].databaseId")
+  "run list --workflow main-health-monitor.yml --branch main --event workflow_dispatch -L 500 --json databaseId,status,conclusion --jq .[] | [.databaseId, .status, .conclusion] | @tsv")
     [ "${GH_REPO:-}" = "jikig-ai/soleur" ] || unexpected "GH_REPO=${GH_REPO:-unset} $*"
     serve "$FX/runs-monitor.txt"; exit 0 ;;
-  "run list --workflow ci.yml --event merge_group --status success -L 20 --json databaseId --jq .[].databaseId")
+  "run list --workflow ci.yml --event merge_group -L 500 --json databaseId,status,conclusion --jq .[] | [.databaseId, .status, .conclusion] | @tsv")
     [ "${GH_REPO:-}" = "jikig-ai/soleur" ] || unexpected "GH_REPO=${GH_REPO:-unset} $*"
     serve "$FX/runs-ci.txt"; exit 0 ;;
 esac
@@ -123,8 +130,8 @@ elif [[ "$*" =~ $re_arts ]]; then
   id="${BASH_REMATCH[1]}"
   printf 'x\n' >> "$FX/arts-$id.count"   # append-only call counter
   n=$(wc -l < "$FX/arts-$id.count" | tr -d ' ')
-  # The Nth listing of a run serves arts-<id>.json.<N> when present: the
-  # expired-mid-sweep row ages an artifact between qualification and download.
+  # The Nth listing of a run serves arts-<id>.json.<N> when present: row 9
+  # drops an artifact between qualification and download.
   if [ -f "$FX/arts-$id.json.$n" ]; then serve "$FX/arts-$id.json.$n"; else serve "$FX/arts-$id.json"; fi
 elif [[ "$*" =~ $re_run ]]; then serve "$FX/run-${BASH_REMATCH[1]}.json"
 elif [[ "$*" =~ $re_zip ]]; then
@@ -161,25 +168,31 @@ mk_profile() {
   labels "$cnt" | while IFS= read -r l; do printf '%s\t%s\n' "$l" "$ms"; done > "$out"
 }
 
-# mk_window <monitor|ci> <head-sha> <profile> <stamp|-> <qualifying-count> [disqualified-count]
-# Writes the run list (disqualified runs first in the list are still listed),
-# per-run jobs, artifacts, head SHA and leg zips. A disqualified run carries a
-# red test-scripts leg. Profile rows are dealt round-robin onto the N legs.
-mk_window() {
-  local wf="$1" sha="$2" profile="$3" stamp="$4" q="$5" dq="${6:-0}"
-  local -a ids
-  if [ "$wf" = monitor ]; then ids=("${M_IDS[@]}"); else ids=("${G_IDS[@]}"); fi
-  python3 -I -B - "$FX" "$wf" "$sha" "$profile" "$stamp" "$q" "$dq" "$N" "${ids[@]}" <<'PY'
+# mk_runs <monitor|ci> <head-sha> <stamp|-> <id:kind[:profile]>...
+# Writes the run list in the order given (newest first, tab-separated
+# `id status conclusion`) and each run's jobs, artifacts, head SHA and leg zips.
+# Kinds: ok; red (a red test-scripts leg); gone (every leg green, the light
+# artifacts vanished from the listing, as expired ones do); running (in progress:
+# its conclusion field is EMPTY, as gh prints it). Profile rows are dealt
+# round-robin onto the N legs. Every monitor run concludes `failure`, as its red
+# test-infra job makes it: the probe must ignore that.
+mk_runs() {
+  local wf="$1" sha="$2" stamp="$3"; shift 3
+  assert_fixture_dir "$FX"
+  python3 -I -B - "$FX" "$wf" "$sha" "$stamp" "$N" "$@" <<'PY'
 import json, os, sys, zipfile
-fx, wf, sha, profile, stamp, q, dq, n = sys.argv[1:9]
-q, dq, n = int(q), int(dq), int(n)
-ids = [int(x) for x in sys.argv[9:]]
-rows = [ln.rstrip("\n").split("\t") for ln in open(profile, encoding="utf-8") if ln.strip()]
-listed = ids[:q + dq]
-with open(os.path.join(fx, f"runs-{wf}.txt"), "w") as f:
-    f.write("".join(f"{i}\n" for i in listed))
-for pos, rid in enumerate(listed):
-    red = pos < dq  # the newest DQ runs are the disqualified ones
+fx, wf, sha, stamp, n = sys.argv[1:6]
+n = int(n)
+listed = []
+for spec in sys.argv[6:]:
+    rid, kind, profile = (spec.split(":", 2) + ["", ""])[:3]
+    rid = int(rid)
+    if kind == "running":
+        listed.append(f"{rid}\tin_progress\t\n")
+        continue
+    red = kind == "red"
+    listed.append(f"{rid}\tcompleted\t{'failure' if red or wf == 'monitor' else 'success'}\n")
+    rows = [ln.rstrip("\n").split("\t") for ln in open(profile, encoding="utf-8") if ln.strip()]
     jobs = [{"name": f"test-scripts ({k}/{n})", "status": "completed",
              "conclusion": "failure" if (red and k == 1) else "success"}
             for k in range(1, n + 1)]
@@ -188,8 +201,9 @@ for pos, rid in enumerate(listed):
     jobs.append({"name": "test-infra", "status": "completed", "conclusion": "failure"})
     json.dump({"total_count": len(jobs), "jobs": jobs},
               open(os.path.join(fx, f"jobs-{rid}.json"), "w"))
-    arts = [{"id": rid * 100 + k, "name": f"suite-timings-scripts-{k - 1}",
-             "expired": False} for k in range(1, n + 1)]
+    arts = [] if kind == "gone" else [
+        {"id": rid * 100 + k, "name": f"suite-timings-scripts-{k - 1}",
+         "expired": False} for k in range(1, n + 1)]
     arts.append({"id": rid * 100 + 99, "name": "suite-timings-scripts-heavy-0",
                  "expired": False})
     json.dump({"total_count": len(arts), "artifacts": arts},
@@ -205,7 +219,30 @@ for pos, rid in enumerate(listed):
         body.append("__run_boundary_end__\t0\tbytes_tmp=1\tbytes_tmpdir=1")
         with zipfile.ZipFile(os.path.join(fx, f"art-{rid * 100 + k}.zip"), "w") as z:
             z.writestr("suite-timings.tsv", "\n".join(body) + "\n")
+with open(os.path.join(fx, f"runs-{wf}.txt"), "w") as f:
+    f.write("".join(listed))
 PY
+}
+
+# mk_window <monitor|ci> <head-sha> <profile> <stamp|-> <count> [profile-of-run]...
+# The oldest <count> runs of the window, all qualifying. Extra arguments give the
+# runs their own profiles, newest first; the rest use <profile>.
+mk_window() {
+  local wf="$1" sha="$2" profile="$3" stamp="$4" q="$5" i; shift 5
+  local -a ids specs=()
+  if [ "$wf" = monitor ]; then ids=("${M_IDS[@]}"); else ids=("${G_IDS[@]}"); fi
+  ids=("${ids[@]:$((${#ids[@]} - q))}")
+  for i in "${ids[@]}"; do specs+=("$i:ok:${1:-$profile}"); [ "$#" -eq 0 ] || shift; done
+  mk_runs "$wf" "$sha" "$stamp" "${specs[@]}"
+}
+
+# with_ms <out> <label-number> <ms|-> [base]: a copy of base (default the healthy
+# profile) with one suite repriced, or not measured at all (`-`).
+with_ms() {
+  local out="$1" l="fx/suite-$2" ms="$3" base="${4:-$FX/prof.tsv}"
+  assert_fixture_dir "$out"
+  awk -F'\t' -v OFS='\t' -v l="$l" -v ms="$ms" \
+    '$1 == l { if (ms == "-") next; $2 = ms } { print }' "$base" > "$out"
 }
 
 # Baseline healthy fixture: both windows full, same head SHA, identical profile.
@@ -288,16 +325,21 @@ done
 
 # --- H1: the stub asserts its argv ----------------------------------------------
 setup; assert_fixture_dir "$FX"; mk_healthy
+# Each call is the probe's exact monitor query with ONE defect.
+H1_JQ='.[] | [.databaseId, .status, .conclusion] | @tsv'
 rc="$(PATH="$FX/bin:$PATH" GH_REPO=jikig-ai/soleur gh run list --workflow main-health-monitor.yml \
-      --branch main --event workflow_dispatch --status success -L 20 --json databaseId --jq '.[].databaseId' \
-      >/dev/null 2>&1; echo $?)"
-rc2="$(PATH="$FX/bin:$PATH" gh run list --workflow main-health-monitor.yml --branch main \
-      --event workflow_dispatch --status completed -L 20 --json databaseId --jq '.[].databaseId' \
-      >/dev/null 2>&1; echo $?)"
-if [ "$rc" = 64 ] && [ "$rc2" = 64 ] && [ "$(grep -c '^STUB-UNEXPECTED' "$FX/calls.log")" = 2 ]; then
-  check pass "H1: stub refuses a --status success monitor list and a GH_REPO-less list (64, logged)"
+      --branch main --event workflow_dispatch --status completed -L 500 \
+      --json databaseId,status,conclusion --jq "$H1_JQ" >/dev/null 2>&1; echo $?)"
+rc2="$(env -u GH_REPO PATH="$FX/bin:$PATH" gh run list --workflow main-health-monitor.yml \
+      --branch main --event workflow_dispatch -L 500 \
+      --json databaseId,status,conclusion --jq "$H1_JQ" >/dev/null 2>&1; echo $?)"
+rc3="$(PATH="$FX/bin:$PATH" GH_REPO=jikig-ai/soleur gh run list --workflow main-health-monitor.yml \
+      --branch main --event workflow_dispatch -L 500 \
+      --json databaseId,status,conclusion --jq "$H1_JQ" >/dev/null 2>&1; echo $?)"
+if [ "$rc" = 64 ] && [ "$rc2" = 64 ] && [ "$rc3" = 0 ] && [ "$(grep -c '^STUB-UNEXPECTED' "$FX/calls.log")" = 2 ]; then
+  check pass "H1: stub refuses a --status monitor list and a GH_REPO-less list (64, logged), and accepts the exact query"
 else
-  check fail "H1: stub accepted a wrong argv (rc=$rc rc2=$rc2) — a canned stub would keep rows vacuously green"
+  check fail "H1: stub accepted a wrong argv, or refused the right one (rc=$rc rc2=$rc2 rc3=$rc3) — a canned stub would keep rows vacuously green"
 fi
 
 # --- PASS: both windows full and agreeing ----------------------------------------
@@ -307,21 +349,27 @@ ids_ok=1
 for i in "${M_IDS[@]}" "${G_IDS[@]}"; do grep -q "\b$i\b" "$FX/out.log" || ids_ok=0; done
 if [ "$ids_ok" = 1 ]; then check pass "PASS output carries all 10 run ids (both windows)"
 else check fail "PASS output lacks a window run id: $(tr '\n' '|' < "$FX/out.log")"; fi
-if grep -q -- '--status completed' "$FX/calls.log" && grep -q -- '--event merge_group --status success' "$FX/calls.log"; then
-  check pass "both windows were selected through regen's qualification argv"
+if grep -q -- '--branch main --event workflow_dispatch -L 500 ' "$FX/calls.log" \
+   && grep -q -- '--event merge_group -L 500 ' "$FX/calls.log"; then
+  check pass "both windows were selected through regen's pinned qualification argv"
 else check fail "qualification argv missing from calls.log"; fi
 
 # --- Row 1: empty monitor window -> NOT YET --------------------------------------
 setup; assert_fixture_dir "$FX"; mk_healthy; : > "$FX/runs-monitor.txt"
 expect "row 1: zero monitor runs -> NOT YET" 2 out "NOT YET:"
 
-# --- Row 2: four qualifying monitor runs (one red leg run listed) -> NOT YET -------
+# --- Row 2: four qualifying runs past the cutoff -> NOT YET ------------------------
+# A run AT the cutoff id qualifies on every other count and must stay outside the
+# window (the cutoff is exclusive); row 2 also lists a red-leg run.
 setup; assert_fixture_dir "$FX"; mk_healthy
-mk_window monitor "$SHA_A" "$FX/prof.tsv" - 4 1
-expect "row 2: 4 qualifying monitor runs (+1 red-leg run) -> NOT YET" 2 out "NOT YET:"
+mk_runs monitor "$SHA_A" - "${M_IDS[0]}:red:$FX/prof.tsv" "${M_IDS[1]}:ok:$FX/prof.tsv" \
+  "${M_IDS[2]}:ok:$FX/prof.tsv" "${M_IDS[3]}:ok:$FX/prof.tsv" "${M_IDS[4]}:ok:$FX/prof.tsv" \
+  "$CUT_M:ok:$FX/prof.tsv"
+expect "row 2: 4 qualifying monitor runs past the cutoff, a red-leg run, one AT the cutoff -> NOT YET" 2 out "holds 4/5"
 setup; assert_fixture_dir "$FX"; mk_healthy
-mk_window ci "$SHA_A" "$FX/prof.tsv" 1 4
-expect "row 2b: 4 qualifying merge_group runs -> NOT YET" 2 out "NOT YET:"
+mk_runs ci "$SHA_A" 1 "${G_IDS[1]}:ok:$FX/prof.tsv" "${G_IDS[2]}:ok:$FX/prof.tsv" \
+  "${G_IDS[3]}:ok:$FX/prof.tsv" "${G_IDS[4]}:ok:$FX/prof.tsv" "$CUT_G:ok:$FX/prof.tsv"
+expect "row 2b: 4 qualifying merge_group runs past the cutoff, one AT the cutoff -> NOT YET" 2 out "holds 4/5"
 
 # --- Row 3: one-way comparison (mirror rows) ---------------------------------------
 setup; assert_fixture_dir "$FX"; mk_healthy
@@ -355,15 +403,15 @@ else
 fi
 
 # --- Row 5: gh API failure inside regen's qualification -> CANNOT ESTABLISH --------
-setup; assert_fixture_dir "$FX"; mk_healthy; : > "$FX/jobs-7003.json.fail"
+setup; assert_fixture_dir "$FX"; mk_healthy; : > "$FX/jobs-${M_IDS[2]}.json.fail"
 expect "row 5: jobs API 500 during qualification -> CANNOT ESTABLISH" 3 err "CANNOT ESTABLISH (gh/API failure)"
-setup; assert_fixture_dir "$FX"; mk_healthy; : > "$FX/art-800203.zip.fail"
+setup; assert_fixture_dir "$FX"; mk_healthy; : > "$FX/art-${G_IDS[3]}03.zip.fail"
 expect "row 5b: artifact download 500 -> CANNOT ESTABLISH" 3 err "CANNOT ESTABLISH (download failure)"
 
 # --- Row 5c: gh exits 0 with a non-JSON body (an HTML 502 page) -> CANNOT ESTABLISH --
 # json.loads raises ValueError, not regen's SystemExit: it must not escape as
 # Python's exit 1 (= FAIL, "windows disagree") with a traceback.
-setup; assert_fixture_dir "$FX"; mk_healthy; : > "$FX/jobs-7003.json.html"
+setup; assert_fixture_dir "$FX"; mk_healthy; : > "$FX/jobs-${M_IDS[2]}.json.html"
 expect "row 5c: non-JSON gh body with rc 0 -> CANNOT ESTABLISH" 3 err "raised JSONDecodeError"
 if grep -q 'Traceback' "$FX/err.log"; then
   check fail "row 5c: a Python traceback reached stderr: $(grep -m1 -A2 Traceback "$FX/err.log" | tr '\n' '|')"
@@ -372,10 +420,10 @@ else
 fi
 
 # --- Row 5d: an exception outside api() -> exit 3 via the excepthook ----------------
-# The deciding pass re-lists run 7003 (listing 2) and reads an artifact id that
+# The deciding pass re-lists the third monitor run (listing 2) and reads an artifact id that
 # is not an integer: int() raises ValueError in the probe's own code.
 setup; assert_fixture_dir "$FX"; mk_healthy
-python3 -I -B - "$FX/arts-7003.json" <<'PY'
+python3 -I -B - "$FX/arts-${M_IDS[2]}.json" <<'PY'
 import json, sys
 p = sys.argv[1]; d = json.load(open(p))
 d["artifacts"][0]["id"] = "not-an-int"
@@ -398,7 +446,7 @@ else
   check fail "row 6: regen stub injection did not land"
 fi
 setup; assert_fixture_dir "$FX"; mk_healthy
-python3 -I -B - "$FX/art-700105.zip" <<'PY'
+python3 -I -B - "$FX/art-${M_IDS[4]}05.zip" <<'PY'
 import sys, zipfile
 with zipfile.ZipFile(sys.argv[1], "w") as z:
     z.writestr("suite-timings.tsv", "fx/suite-05\tnot-a-number\n")
@@ -423,24 +471,103 @@ else
   check fail "row 7b: DRIFT_SUITE_FACTOR edit did not land in the copied regen"
 fi
 
+# --- Row 7c: the mirror of 7a — the monitor window is the slower one --------------
+setup; assert_fixture_dir "$FX"; mk_healthy
+with_ms "$FX/s30.tsv" 01 30000; with_ms "$FX/s70.tsv" 01 70000
+mk_window monitor "$SHA_A" "$FX/s70.tsv" - 5
+mk_window ci "$SHA_A" "$FX/s30.tsv" 1 5
+expect "row 7c: one suite 2.33x slower on the monitor -> FAIL" 1 err "window M vs window G as baseline: per-suite drift 'fx/suite-01'"
+
 # --- Row 8: the internal deadline bounds the deciding pass --------------------------
-setup; assert_fixture_dir "$FX"; mk_healthy; echo 8 > "$FX/sleep-800101"
+setup; assert_fixture_dir "$FX"; mk_healthy; echo 8 > "$FX/sleep-${G_IDS[4]}01"
 SOLEUR_SSR_DEADLINE=4 expect "row 8: a download sleeping past a 4 s deadline -> CANNOT ESTABLISH" 3 err "CANNOT ESTABLISH (deadline)"
 
-# --- Row 9: artifacts expired between qualification and download -> NOT YET ---------
+# --- Row 9: an artifact gone between qualification and download -> window lost -----
+# A pinned window never refills, so waiting does not help: 3, not 2.
 setup; assert_fixture_dir "$FX"; mk_healthy
-python3 -I -B - "$FX/arts-7003.json" <<'PY'
+python3 -I -B - "$FX/arts-${M_IDS[2]}.json" <<'PY'
 import json, sys
 p = sys.argv[1]; d = json.load(open(p))
-d["artifacts"][2]["expired"] = True
+del d["artifacts"][2]
+d["total_count"] -= 1
 json.dump(d, open(p + ".2", "w"))
 PY
-expect "row 9: an artifact expired mid-sweep -> NOT YET" 2 out "expired mid-sweep"
+expect "row 9: an artifact gone mid-sweep -> CANNOT ESTABLISH (pinned window lost)" 3 err "CANNOT ESTABLISH (pinned window lost): window M run ${M_IDS[2]}"
 
 # --- Row 10: a jobs=2 merge_group artifact -> CANNOT ESTABLISH ----------------------
 setup; assert_fixture_dir "$FX"; mk_healthy
 mk_window ci "$SHA_A" "$FX/prof.tsv" 2 5
 expect "row 10: jobs=2 merge_group window -> CANNOT ESTABLISH" 3 err "merge_group window is no longer serial"
+
+# --- Rows 11-13: a flagged suite fails only on separated values ----------------------
+# noisy_m: suite-01 at 30 s in four monitor runs and 70 s in the oldest. Against
+# 70 s x5 on merge_group its median drifts 2.33x (flagged) and the ranges touch.
+noisy_m() {
+  with_ms "$FX/s30.tsv" 01 30000; with_ms "$FX/s70.tsv" 01 70000
+  mk_window monitor "$SHA_A" "$FX/s30.tsv" - 5 "$FX/s30.tsv" "$FX/s30.tsv" "$FX/s30.tsv" "$FX/s30.tsv" "$FX/s70.tsv"
+  mk_window ci "$SHA_A" "$FX/s70.tsv" 1 5
+}
+setup; assert_fixture_dir "$FX"; mk_healthy; noisy_m
+expect "row 11a: a flagged suite whose per-run ranges touch -> PASS" 0 out "PASS:"
+if grep -F "per-suite drift 'fx/suite-01'" "$FX/out.log" | grep -F "M 30000-70000 ms" | grep -qF "G 70000-70000 ms"; then
+  check pass "row 11a: the overlapping suite is listed as noise with both ranges"
+else check fail "row 11a: noise line missing or without ranges: $(tr '\n' '|' < "$FX/out.log")"; fi
+
+setup; assert_fixture_dir "$FX"; mk_healthy; noisy_m
+with_ms "$FX/m30.tsv" 02 30000 "$FX/s30.tsv"; with_ms "$FX/m70.tsv" 02 30000 "$FX/s70.tsv"
+with_ms "$FX/g.tsv" 02 70000 "$FX/s70.tsv"
+mk_window monitor "$SHA_A" "$FX/m30.tsv" - 5 "$FX/m30.tsv" "$FX/m30.tsv" "$FX/m30.tsv" "$FX/m30.tsv" "$FX/m70.tsv"
+mk_window ci "$SHA_A" "$FX/g.tsv" 1 5
+expect "row 11b: one suite overlaps, the next is separated -> FAIL" 1 err "per-suite drift 'fx/suite-02'"
+
+# Rows 12: the ranges overlap, but one window measured the suite in 4 of 5 runs.
+setup; assert_fixture_dir "$FX"; mk_healthy; noisy_m
+with_ms "$FX/none.tsv" 01 -
+mk_window monitor "$SHA_A" "$FX/s30.tsv" - 5 "$FX/none.tsv" "$FX/s30.tsv" "$FX/s30.tsv" "$FX/s30.tsv" "$FX/s70.tsv"
+expect "row 12a: a flagged suite with 4 values in window M -> FAIL" 1 err "4 value(s) in window M"
+setup; assert_fixture_dir "$FX"; mk_healthy; noisy_m
+with_ms "$FX/none.tsv" 01 -
+mk_window ci "$SHA_A" "$FX/s70.tsv" 1 5 "$FX/none.tsv"
+expect "row 12b: a flagged suite with 4 values in window G -> FAIL" 1 err "4 value(s) in window G"
+
+# Row 13: 11a's data, but regen words its per-suite message differently, so the
+# string cannot be tied to one label: it fails, it is never written off as noise.
+setup; assert_fixture_dir "$FX"; mk_healthy; noisy_m
+T="$(mk_tree)"; TR="$FX/tree/scripts/regenerate-shard-manifest.py"
+sed -i 's/f"per-suite drift {l!r}: /f"suite {l!r} drifted: /' "$TR"
+if grep -qF 'f"suite {l!r} drifted: ' "$TR"; then
+  expect "row 13: a violation string no label explains -> FAIL" 1 err "suite 'fx/suite-01' drifted" "$T"
+else
+  check fail "row 13: the message edit did not land in the copied regen"
+fi
+
+# --- Row 15: the FIRST 5 past the cutoff, not the newest 5 --------------------------
+# Oldest to newest: a red run, 5 qualifying, a 6th qualifying, one in progress.
+setup; assert_fixture_dir "$FX"; mk_healthy
+mk_runs monitor "$SHA_A" - "51261786902:running" "51261786901:ok:$FX/prof.tsv" \
+  "51261786900:ok:$FX/prof.tsv" "51261786899:ok:$FX/prof.tsv" "51261786898:ok:$FX/prof.tsv" \
+  "51261786897:ok:$FX/prof.tsv" "51261786896:ok:$FX/prof.tsv" "51261786895:red:$FX/prof.tsv"
+expect "row 15: the first 5 qualifying runs are the window, listed newest first -> PASS" 0 out \
+  "runs: 51261786900,51261786899,51261786898,51261786897,51261786896 (head"
+
+# --- Row 16: an expired pinned run is reported, and before a short window hides it --
+# Window M is short AND window G's second run lost its artifacts, with enough later
+# runs to refill G: 3 naming the run, not NOT YET and not a slid window.
+setup; assert_fixture_dir "$FX"; mk_healthy
+mk_window monitor "$SHA_A" "$FX/prof.tsv" - 4
+mk_runs ci "$SHA_A" 1 "51229436459:ok:$FX/prof.tsv" "51229436458:ok:$FX/prof.tsv" \
+  "51229436457:ok:$FX/prof.tsv" "51229436456:ok:$FX/prof.tsv" \
+  "51229436455:gone:$FX/prof.tsv" "51229436454:ok:$FX/prof.tsv"
+expect "row 16: a pinned run's artifacts are gone while window M is short -> CANNOT ESTABLISH" 3 err \
+  "CANNOT ESTABLISH (pinned window lost): window G (ci.yml merge_group): run 51229436455"
+
+# --- Row 17: a run list cut off before the cutoff ------------------------------------
+# 500 rows, all past the cutoff; the oldest 5 are the healthy window, so a probe that
+# did not notice the cut would PASS.
+setup; assert_fixture_dir "$FX"; mk_healthy
+seq 51261787394 -1 51261786895 | awk -v OFS='\t' '{ print $1, "completed", "failure" }' > "$FX/runs-monitor.txt"
+expect "row 17: a 500-row list that never reaches the cutoff -> CANNOT ESTABLISH" 3 err \
+  "CANNOT ESTABLISH (pinned window lost): window M (main-health-monitor.yml): "
 
 # --- Hygiene: importing regen leaves no bytecode cache --------------------------------
 if [ "$PYC_BEFORE" = 0 ] && [ -e "$ROOT/scripts/__pycache__" ]; then
@@ -456,7 +583,7 @@ if [ "$((passes + fails))" -ne "$cases" ]; then
   printf '[FATAL] accounting: passes+fails=%d but cases=%d — a verdict was counted or discarded without its pair.\n' "$((passes + fails))" "$cases" >&2
   exit 1
 fi
-MIN_CASES=30
+MIN_CASES=40
 if [ "$cases" -lt "$MIN_CASES" ]; then
   printf '[FATAL] anti-vacuity floor: only %d check(s) ran, expected >= %d. The suite did not run to completion.\n' "$cases" "$MIN_CASES" >&2
   exit 1
