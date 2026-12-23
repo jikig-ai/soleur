@@ -14,6 +14,7 @@ None blocking. deepen-plan ran three targeted checks instead of the full agent s
 - Task 1b.1 first, then the stub commit, then groups B to F on the old pins, then one pin commit.
 - Fixed test wrapper instead of a dispatcher (J1). Deploy gate ships disarmed until the soak ends (H1).
 - Rollback reverts the whole squash commit (J6). One PR, not two (J7).
+- cto_spawns=2
 
 ### Components Invoked
 soleur:plan, soleur:plan-review, soleur:deepen-plan, soleur:engineering:cto
