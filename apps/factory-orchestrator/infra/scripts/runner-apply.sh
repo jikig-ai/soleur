@@ -33,7 +33,8 @@
 #
 # Exit: 0 ok | 1 refused by a check, or failed | 2 the HTTP helper is missing or a directory path is unsafe |
 #       10 missing credential | 64 usage or a refused environment or input | 78 xtrace with a credential |
-#       129, 130 or 143 stopped by HUP, INT or TERM, once the running command has ended.
+#       129, 130 or 143 stopped by HUP, INT or TERM, once the running command has ended. During an apply HUP is
+#       ignored, and after INT or TERM the output says whether the apply COMPLETED or did not complete.
 set -uo pipefail
 
 # Unconditional: the script ACQUIRES a credential at runtime (the minted host read token), which is empty when
@@ -439,9 +440,10 @@ new_plan_dir() { # sets PLAN_DIR
 tf_errors() { # $1 log: every error with its detail, or the end of the log when it holds none
   local out
   out="$(awk '/^(Error|Apply)/ { n = 11 } n > 0 { print; n-- }' "$1")"
-  [ -n "$out" ] || out="$(tail -n 10 "$1")"
+  # Without an error the end of a log can be progress or a diff: only lines that hold no value are printed.
+  [ -n "$out" ] || out="$(tail -n 10 "$1" | grep -vE ' = | -> ')"
   # The id of random_id.runner_tunnel_secret is the tunnel secret, and Terraform's progress lines print ids.
-  printf '%s\n' "$out" | head -n 60 | sed 's/\[id=[^]]*\]/[id=withheld]/g' >&2
+  printf '%s\n' "$out" | head -n 60 | sed 's/\[id=[^]]*\(\]\|$\)/[id=withheld]/g' >&2
 }
 show_plan() { # $1 plan directory, $2 what failed
   factory_tf show -json "$1/plan.tfplan" >"$1/plan.json" 2>"$1/show.err" || { head -n 10 "$1/show.err" >&2; die 1 "$2"; }
@@ -517,9 +519,8 @@ apply_saved() { # $1 plan directory
   trap 'SIGNALLED=143' TERM
   APPLY_STARTED=1
   if factory_tf apply -input=false -no-color "$1/plan.tfplan" >"$1/apply.log" 2>&1; then
-    APPLIED=1
-    exit_on_signals
-    return 0
+    # After a signal, exit code 0 alone does not prove that nothing was skipped.
+    if [ "$SIGNALLED" -eq 0 ] || grep -q '^Apply complete!' "$1/apply.log"; then APPLIED=1; return 0; fi
   fi
   tf_errors "$1/apply.log"
   [ ! -e "$INFRA_DIR/errored.tfstate" ] || say "$ERRORED_NOTE"
@@ -534,9 +535,9 @@ quiesce() { # $1 plan.json
   local id r i status
   id="$("$JQ" -r --arg s "$SERVER_ADDR" '.prior_state.values.root_module.resources[]? | select(.address == $s) | .values.id' "$1")"
   [[ "$id" =~ ^[0-9]+$ ]] || { say 'quiesce: no prior server in state; nothing to stop'; return 0; }
-  HOST_STOPPED=1
   r="$(http HCLOUD_TOKEN_FACTORY GET "https://api.hetzner.cloud/v1/servers/$id")"
   status="$(bd "$r" | "$JQ" -r '.server.status // empty' 2>/dev/null)"
+  HOST_STOPPED=1
   [ "$status" = off ] && { say "quiesce: server $id is already off"; return 0; } # a run after a stopped one
   r="$(http HCLOUD_TOKEN_FACTORY POST "https://api.hetzner.cloud/v1/servers/$id/actions/shutdown")"
   case "$(st "$r")" in 200 | 201) say "quiesce: shutdown requested for server $id" ;; *) die 1 "quiesce: shutdown answered $(st "$r")" ;; esac
@@ -578,7 +579,7 @@ token_count_and_revoke() { # $1 new slug (may be empty), $2 apply start (ISO-860
   say "read tokens on soleur-factory-runner/stg: $count"
   [[ "$count" =~ ^[0-9]+$ ]] || { say "token count unavailable (mint-runner-read-token.sh --count printed no number); count again with $MINT_FORM --count$pending"; return 0; }
   if [ "$count" -gt 1 ] && [ -z "$1" ]; then
-    say "pending revoke: $count read tokens are live and this set minted none; once the host's heartbeat is ok (AP-027), run $MINT_FORM --revoke-others <the slug in the \"applied set\" line of the last host apply that succeeded>"
+    say "pending revoke: $count read tokens are live and this set minted none; once the host's heartbeat is ok (AP-027), run $MINT_FORM --revoke-others <the slug printed by the run that created the server now in the state>"
   elif [ "$count" -gt 1 ]; then
     obs_probe --event factory-runner-heartbeat=event=runner_heartbeat --since "$2"
     if [ "$OBS_RC" -eq 0 ]; then
@@ -620,7 +621,7 @@ static_window
 if [ -z "$APPLY_PLAN" ]; then
   new_plan_dir
   RUN_DIR="$PLAN_DIR"
-  drop_run_dir() { assert_fixture_dir "$RUN_DIR"; rm -rf "$RUN_DIR"; }
+  drop_run_dir() { trap '' HUP INT TERM PIPE; assert_fixture_dir "$RUN_DIR"; rm -rf "$RUN_DIR"; }
   trap drop_run_dir EXIT # any refusal below leaves no plan behind
   plan_into "$RUN_DIR"
   say "change list for set $SET:"
@@ -636,24 +637,26 @@ fi
 # --apply <planfile>: only a plan this script saved in its tmpfs directory.
 REVIEW_DIR="${APPLY_PLAN%/plan.tfplan}"
 { [ "$REVIEW_DIR" != "$APPLY_PLAN" ] && [ "${REVIEW_DIR%/*}" = "$WORK_ROOT" ]; } || die 1 'refused: --apply takes a plan saved by runner-apply.sh in its tmpfs directory'
-[[ "${REVIEW_DIR##*/}" =~ ^plan\.$APP_TREE\.[A-Za-z0-9]{6}$ ]] || die 1 "refused: this plan was not made on the $APP tree that origin/main holds now; re-plan, then remove $REVIEW_DIR (it holds credentials)"
 { [ ! -L "$REVIEW_DIR" ] && [ ! -L "$APPLY_PLAN" ]; } || die 1 'refused: the named plan is a symlink'
+slug_of() { sed -n 's/.*minted slug=\([A-Za-z0-9-]*\) .*/\1/p' "$1"; }
+# Only a run that has not cleaned up leaves these: it still runs, or it was killed. Its apply may have created a server
+# that holds the token it minted, so this comes before any text that says "re-plan" and before the cleanup is armed.
+if [ -e "$REVIEW_DIR/mint.err" ] || [ -e "$REVIEW_DIR/apply.log" ]; then
+  if [ -e "$REVIEW_DIR/mint.err" ]; then
+    s="$(slug_of "$REVIEW_DIR/mint.err")"
+    if [ -n "$s" ]; then say "that run minted the read token slug $s"; else say "that run may have minted a read token; count them with $MINT_FORM --count"; fi
+  fi
+  die 1 'refused: another run already used this plan and has not cleaned up: it still runs, or it was killed. Change nothing while it or its Terraform runs; then follow "A killed run" in runbook section 3.0'
+fi
+[[ "${REVIEW_DIR##*/}" =~ ^plan\.$APP_TREE\.[A-Za-z0-9]{6}$ ]] || die 1 "refused: this plan was not made on the $APP tree that origin/main holds now; re-plan, then remove $REVIEW_DIR (it holds credentials)"
 [ -f "$APPLY_PLAN" ] || die 1 'refused: the named plan does not exist'
 assert_fixture_dir "$REVIEW_DIR"
 START="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 NEW_SLUG=""
 exec 9>&2
-slug_of() { sed -n 's/.*minted slug=\([A-Za-z0-9-]*\) .*/\1/p' "$1"; }
-# Only a killed run leaves these. Its apply may have created a server that holds the token it minted, so the cleanup
-# below must not take that token for one of its own.
-if [ -e "$REVIEW_DIR/mint.err" ] || [ -e "$REVIEW_DIR/apply.log" ]; then
-  s=""
-  [ ! -e "$REVIEW_DIR/mint.err" ] || s="$(slug_of "$REVIEW_DIR/mint.err")"
-  die 1 "refused: an earlier run already used this plan and was killed${s:+ (it minted the read token slug $s)}: stop, and follow \"After a failed apply\" in runbook section 3.0; then remove the plan directories in $WORK_ROOT (they hold credentials)"
-fi
 cleanup() {
   local rc=$? d server=""
-  trap '' HUP INT TERM # a second signal must not skip the revoke or the messages (the revoke inherits this)
+  trap '' HUP INT TERM PIPE # a second signal or a closed stderr must not skip the revoke (which inherits this)
   exec 2>&9 # a signal lands here with stderr still redirected into a log
   # A signal can end the run between the mint and the line that reads its slug.
   if [ -z "$NEW_SLUG" ] && [ -f "$REVIEW_DIR/mint.err" ]; then
@@ -724,6 +727,7 @@ if [ "$SERVER_CREATING" != "${SERVER_CREATING/ $SET /}" ] && creates_server "$RE
   unset READ_TOKEN
   say "applied set $SET (server created with the minted token slug $NEW_SLUG)"
   rearm_note "$APPLY_DIR/plan.json"
+  exit_on_signals
   [ "$SIGNALLED" -eq 0 ] || exit "$SIGNALLED"
   # 5. boot markers, then the token count and the guarded revoke
   boot_poll "$START" || true
@@ -735,6 +739,7 @@ creates_server_with_sentinel "$REVIEW_DIR/plan.json" && die 1 'refused: this pla
 apply_saved "$REVIEW_DIR"
 say "applied set $SET"
 rearm_note "$REVIEW_DIR/plan.json"
+exit_on_signals
 [ "$SIGNALLED" -eq 0 ] || exit "$SIGNALLED"
 case "$SET" in tunnel_up) token_count_and_revoke "" "$START" ;; esac
 exit 0

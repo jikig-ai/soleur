@@ -15,7 +15,7 @@
 # Credentials (environment only, curl configs on a pipe, never argv): BETTERSTACK_API_TOKEN
 # (soleur/prd_terraform) and DOPPLER_TOKEN_TF (soleur-infra-privileged/prd). Invocation:
 #   doppler run --no-fallback -p soleur -c prd_terraform --only-secrets BETTERSTACK_API_TOKEN -- \
-#     doppler run --no-fallback -p soleur-infra-privileged -c prd -- apps/factory-orchestrator/infra/scripts/create-betterstack-source.sh
+#     doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets DOPPLER_TOKEN_TF -- apps/factory-orchestrator/infra/scripts/create-betterstack-source.sh
 #
 # CLOSED ENVIRONMENT as plugins/soleur/scripts/cloudflare-readonly.sh.
 # Exit: 0 ok | 1 refused or api error | 2 the HTTP helper could not be loaded | 10 missing credential |

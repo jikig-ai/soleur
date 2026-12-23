@@ -65,3 +65,14 @@ First-panel findings: all closed, except SEC-4 and CQ-2 (partly, closed by this 
 - AS-10: runbook 7.2 step 2 named a set that Guard 1 refuses after step 1. The note states the constraints; #14327 rewrites 7.2. class=later-PR prose round=1 class-fix=landed run-time-binding=n/a
 - P3, all fixed: SEC-F3 and CQF-2 (second signal), SEC-F4 (plan used by a killed run), CQF-3, AS-12 and PR-9 (server already off), PR-7, PR-8, PR-10, N1 to N4 (missing rows).
 - One-time mutants for these fixes: 9 run, all red.
+
+### Fix round 2 (range `b556b1d96e..c80349aa64`, 6 of 6 seats, P1/P2/P3 0/4/18)
+
+Round-1 findings: all closed, except PR-8 and PR-10 (partly, closed by this round's fixes).
+
+- CQG-1, AS-15: the script named the wrong token to keep when a ruling completes a failed apply. It names the run that created the server now in the state. class=remedy text round=2 class-fix=landed run-time-binding=n/a
+- CQG-2, SEC-G1, AS-13, AS-14, SEC-G4: the killed-run refusal covers a run that is still active, comes before the "re-plan" text, and gives the count command. class=remedy text round=2 class-fix=landed run-time-binding=n/a
+- Test F1: the INT rows failed when the suite started with SIGINT ignored. The wrapper runs with default signals in the suite. class=test environment round=2 class-fix=landed run-time-binding=n/a
+- Shellcheck seat P2 and SEC-G3: other id formats at the end of a log. Without an error, only lines that hold no value are printed. class=log output round=2 class-fix=landed run-time-binding=n/a
+- P3, all fixed: PR-12 to PR-14, AS-16, CQG-3 to CQG-6, SEC-G2, F2, F3. The SC2086 rows are deliberate splits that predate the range.
+- One-time mutants for these fixes: 7 run, all red.

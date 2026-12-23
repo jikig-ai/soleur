@@ -343,7 +343,8 @@ check "mint: --revoke-others with a slug not on the config revokes nothing" "[ $
 
 # =========================== runner-apply.sh ===========================
 APPLY="$SB/scripts/runner-apply.sh"
-apply_env=(env XDG_RUNTIME_DIR="$T/xdg" HOME="$T" CF_FACTORY_API_TOKEN="$SYN_CF_TOKEN" DOPPLER_TOKEN_TF="$SYN_TF_TOKEN"
+# A suite started in the background can inherit an ignored SIGINT, which no trap can undo.
+apply_env=(env --default-signal=HUP,INT,TERM XDG_RUNTIME_DIR="$T/xdg" HOME="$T" CF_FACTORY_API_TOKEN="$SYN_CF_TOKEN" DOPPLER_TOKEN_TF="$SYN_TF_TOKEN"
   TF_STATE_AWS_ACCESS_KEY_ID=SYNTHETICAKID TF_STATE_AWS_SECRET_ACCESS_KEY=SYNTHETICsecretAccessKey000
   HCLOUD_TOKEN_FACTORY="$SYN_HCLOUD_TOKEN" CF_API_TOKEN_DNS_EDIT="$SYN_DNS_TOKEN" BETTERSTACK_API_TOKEN="$SYN_BS_TOKEN"
   BETTERSTACK_QUERY_HOST=eu-central-1a-connect.betterstackdata.com BETTERSTACK_QUERY_USERNAME=u BETTERSTACK_QUERY_PASSWORD=SYNTHETICpw
@@ -755,6 +756,10 @@ done
 reset_state; plan_json access >"$T/tf/show.json"
 run_apply access --dispatch-mode hetzner_tunnel
 check "plan arguments: --dispatch-mode reaches terraform plan" "[ $rc -eq 0 ] && grep -q '^terraform .* plan .*-var factory_dispatch_mode=hetzner_tunnel' '$T/state/argv.log'"
+make_plan access; echo "kill -TERM \"\$(cat '$T/state/wrapper.pid')\"; sleep 0.3" >"$T/state/on-apply"
+run_apply access --apply "$PLANFILE"
+check "signals: TERM during the apply of a set that mints nothing says COMPLETED and names no token" \
+  "[ $rc -eq 143 ] && said 'the apply of set access COMPLETED' && ! said 'pending revoke'"
 make_plan access; echo "kill -HUP \"\$(cat '$T/state/wrapper.pid')\" \$\$; sleep 0.3" >"$T/state/on-apply"
 run_apply access --apply "$PLANFILE"
 check "signals: HUP during the apply ends neither terraform nor the wrapper" "[ $rc -eq 0 ] && [ -f '$T/state/applied.log' ] && said 'applied set access'"
@@ -994,7 +999,7 @@ check "plan values: a minted re-plan holding another read token is refused and t
 make_minted . 'map(select(.address != "hcloud_firewall.factory_runner[0]"))'
 run_apply host --apply "$PLANFILE"
 check "token: a minted re-plan that differs from the reviewed plan is refused before the apply and the new slug is revoked" \
-  "refused 'the minted re-plan differs from the reviewed plan' && revoked && ! said 'NOT revoked' && ! grep -q '^apply' '$T/state/order.log'"
+  "refused 'the minted re-plan differs from the reviewed plan' && said 'minted the read token slug $SYN_SLUG' && revoked && ! said 'NOT revoked' && ! grep -q '^apply' '$T/state/order.log'"
 # An import is invisible to the change list, so only Guard 1 on the re-plan can refuse it.
 make_minted . 'map(if .address == "hcloud_server.factory_runner[0]" then .change.importing = {id: "777"} else . end)'
 run_apply host --apply "$PLANFILE"
@@ -1025,6 +1030,14 @@ for sig in 'HUP 129' 'INT 130' 'TERM 143'; do
   run_apply host --apply "$PLANFILE"
   check "signals: $s during the mint revokes the slug read from the mint's own log" "[ $rc -eq $code ] && revoked && grep -qF '$SYN_SLUG' '$T/state/body.log' && ! grep -qE '^(plan|apply)' '$T/state/order.log' && no_plan_left"
 done
+make_minted
+sed -i "s|'GET https://api.doppler.com/v3/configs/config/tokens?project=soleur-factory-runner&config=stg') |&kill -TERM \"\$(cat '$T/state/wrapper.pid')\"; sleep 0.3; |" "$T/routes.sh"
+run_apply host --apply "$PLANFILE"
+check "signals: TERM after the apply stops the checks after it and still names the pending revoke" \
+  "[ $rc -eq 143 ] && said 'the apply of set host COMPLETED' && said '$MINT_CMD --revoke-others $SYN_SLUG' && ! revoked && no_plan_left"
+make_minted; echo "kill -INT \"\$(cat '$T/state/wrapper.pid')\"; sleep 0.5; echo 'Stopping operation...'; exit 0" >"$T/state/on-apply"
+run_apply host --apply "$PLANFILE"
+check "signals: an apply that stops early with exit code 0 did not complete" "[ $rc -eq 130 ] && kept && ! said COMPLETED"
 make_minted . 'map(select(.address != "hcloud_firewall.factory_runner[0]"))'
 sed -i "s|'DELETE https://api.doppler.com/v3/configs/config/tokens/token') |&kill -INT \"\$(cat '$T/state/wrapper.pid')\"; sleep 0.3; exit 1; |" "$T/routes.sh"
 run_apply host --apply "$PLANFILE"
@@ -1033,13 +1046,20 @@ check "signals: a second signal during a failing revoke does not hide the slug t
 make_minted; echo "mint-runner-read-token: minted slug=$SYN_SLUG name=x" >"${PLANFILE%/*}/mint.err"
 run_apply host --apply "$PLANFILE"
 check "token: a plan that a killed run already used is refused, its slug is named and nothing is revoked" \
-  "refused 'an earlier run already used this plan and was killed (it minted the read token slug $SYN_SLUG)' && no_write && [ -f '$PLANFILE' ]"
+  "refused 'another run already used this plan and has not cleaned up' && said 'that run minted the read token slug $SYN_SLUG' && ! said 're-plan' && no_write && [ -f '$PLANFILE' ]"
+make_minted; : >"${PLANFILE%/*}/mint.err"; old="${PLANFILE%/*}"; moved="${old%/*}/plan.0000000000000000000000000000000000000000.${old##*.}"; mv "$old" "$moved"
+run_apply host --apply "$moved/plan.tfplan"
+check "token: a run killed during its mint is reported before the tree id, with the count command" \
+  "refused 'another run already used this plan and has not cleaned up' && said 'may have minted a read token; count them with $MINT_CMD --count' && ! said 're-plan' && no_write"
+rm -rf "$moved"
 make_minted; : >"${PLANFILE%/*}/apply.log"
 run_apply host --apply "$PLANFILE"
-check "plan binding: a plan whose apply was killed is refused" "refused 'an earlier run already used this plan and was killed:' && no_write"
-make_minted; echo "echo 'random_id.runner_tunnel_secret[0]: Refreshing state... [id=SYNTHETICtunnelSecret]'; [ \"\$1\" != apply ] || exit 1" >"$T/state/on-apply"
+check "plan binding: a plan whose apply was killed is refused" "refused 'another run already used this plan and has not cleaned up' && ! said 'read token' && no_write"
+make_minted
+printf '%s\n' "[ \"\$1\" = apply ] || exit 0" "echo 'random_id.runner_tunnel_secret[0]: Refreshing state... [id=SYNTHETICtunnelSecret]'" \
+  "echo '      - b64_url = \"SYNTHETICtunnelSecret\" -> null'" "printf 'random_id.runner_tunnel_secret[0]: Creation complete [id=SYNTHETICtunnel'; exit 1" >"$T/state/on-apply"
 run_apply host --apply "$PLANFILE"
-check "apply failure: the end of a log without an error is printed without resource ids" "[ $rc -eq 1 ] && said 'random_id.runner_tunnel_secret[0]: Refreshing state... [id=withheld]' && ! said SYNTHETICtunnelSecret"
+check "apply failure: the end of a log without an error is printed without resource ids" "[ $rc -eq 1 ] && said 'random_id.runner_tunnel_secret[0]: Refreshing state... [id=withheld]' && said 'Creation complete [id=withheld]' && ! said SYNTHETICtunnel"
 # What each child script receives: a copy of the wrapper beside shims that log the credential names and run the real script.
 make_plan host-replace; replace_plan >"$T/tf/show.1.json"; replace_plan "$SYN_READ_TOKEN" >"$T/tf/show.2.json"
 mkdir -p "$SB/.terraform/lib"; cp "$SB/scripts/runner-apply.sh" "$SB/scripts/runner-plan-shape.sh" "$SB/.terraform/"; cp "$SB/scripts/lib/runner-http.sh" "$SB/.terraform/lib/"
@@ -2109,7 +2129,7 @@ check "affected paths: this suite is selected by every *.tf of apps/web-platform
 
 # Case-count floor (TD-10): the measured count; an early return or a skipped block that drops rows goes red here.
 # Raise with every added row (slack is attack budget). 262 -> 288: the two F23 heartbeat rows and their 24 fixture rows (#14504).
-RS_MIN_CASES=483
+RS_MIN_CASES=487
 if [ $((pass + fail)) -lt "$RS_MIN_CASES" ]; then
   printf 'GUARD FAIL: runner-scripts.test.sh ran %d cases, expected >= %d\n' "$((pass + fail))" "$RS_MIN_CASES" >&2
   exit 1

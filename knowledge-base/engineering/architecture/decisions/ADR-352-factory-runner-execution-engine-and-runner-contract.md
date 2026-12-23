@@ -1090,8 +1090,9 @@ stays accidental regression.
   revokes the new slug on any failure before the apply succeeds. The wrapper revokes the minted read token by itself only
   while the apply has not started. After that, a server may exist that was created with this token, and the token may be
   the host's only key to its secrets. An unused staging read token costs less than a dead host. The wrapper then keeps
-  the token, says to stop, and names the revoke command for the case that no server from this run exists. A signal waits
-  for the running command, and HUP is ignored during the apply. A plan that a killed run already used is refused, because
+  the token, says to stop, and names the revoke command for the case that no server from this run exists. After a
+  signal, the wrapper waits for the running command before it cleans up; Ctrl-C also reaches Terraform, which then stops
+  early. HUP is ignored during the apply. A plan that a killed run already used is refused, because
   that run may have left a server that holds its token.
 - **Rotation sets (D10).** `generation-rotation` and `callback-rotation` are refused unless the committed stage is
   `tunnel_up`, because they update secrets that exist only there. `host-replace` runs at `host` and `tunnel_up`.

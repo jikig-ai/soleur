@@ -413,7 +413,10 @@ Ctrl-C also reaches Terraform, which then stops early. The script says which of 
 `did not complete`, which you treat as a failed apply.
 
 **A killed run.** A run that ends without its cleanup leaves its plan directories. The next `--apply` of that plan refuses
-and names the minted slug if there is one. Treat it as a failed apply, then remove the directories; they hold credentials.
+and names the minted slug if it can read one. Terraform can outlive the script, and the state has no lock: first make sure
+that no `runner-apply.sh` and no `terraform` process of that run is left. Read `apply.log` in the plan directories, but do
+not copy its resource ids: one of them is the tunnel secret. Then follow "After a failed apply" above, and remove the
+directories last, because they hold credentials.
 
 **`errored.tfstate`.** If a failed apply could not upload its state, Terraform leaves it in
 `apps/factory-orchestrator/infra/errored.tfstate`. That file can be the only record of what the apply created, and it
@@ -464,7 +467,7 @@ Rules for every run:
 
    ```bash
    doppler run --no-fallback -p soleur -c prd_terraform --only-secrets BETTERSTACK_API_TOKEN -- \
-     doppler run --no-fallback -p soleur-infra-privileged -c prd -- apps/factory-orchestrator/infra/scripts/create-betterstack-source.sh --pause
+     doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets DOPPLER_TOKEN_TF -- apps/factory-orchestrator/infra/scripts/create-betterstack-source.sh --pause
    ```
 
 6. **Drain precondition (#14327 inherits).** Before #14327 the runner holds no work, and the quiesce inside
@@ -630,7 +633,7 @@ identifier and the heartbeat id, never a token:
 
 ```bash
 doppler run --no-fallback -p soleur -c prd_terraform --only-secrets BETTERSTACK_API_TOKEN -- \
-  doppler run --no-fallback -p soleur-infra-privileged -c prd -- apps/factory-orchestrator/infra/scripts/create-betterstack-source.sh
+  doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets DOPPLER_TOKEN_TF -- apps/factory-orchestrator/infra/scripts/create-betterstack-source.sh
 ```
 
 Authorization hold: the command above creates a Better Stack log source and writes two secrets. The agent runs it
@@ -765,8 +768,8 @@ owner names this exact command in the session.
 The secret wait: the host's `factory-runner-secrets` unit polls every 60 s and logs a `secrets_waiting` marker until
 the three names appear, then starts the runner and `cloudflared`. After the apply, the script counts the read tokens. It
 revokes none at this stage, because `tunnel_up` mints none. If more than one is live, it prints a `pending revoke` line
-with the `--revoke-others <slug>` command. The slug to keep is the one in the
-`applied set` line of the last host apply that succeeded; a failed apply prints a slug too. Run that
+with the `--revoke-others <slug>` command. The slug to keep is the one printed by the
+run that created the server now in the state, also if that run ended as a failed apply that a ruling completed. Run that
 command once the heartbeat is `ok`; it revokes credentials, so the agent runs it only after the owner names it in the
 session. `Gate:` exactly one service token then remains on the runner config:
 
@@ -1151,7 +1154,7 @@ code PR (step 5) plus its attended run, and each completed step is a safe resume
 
       ```bash
       doppler run --no-fallback -p soleur -c prd_terraform --only-secrets BETTERSTACK_API_TOKEN -- \
-        doppler run --no-fallback -p soleur-infra-privileged -c prd -- apps/factory-orchestrator/infra/scripts/runner-decommission-offtf.sh --confirm soleur-factory-runner-stg
+        doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets DOPPLER_TOKEN_TF -- apps/factory-orchestrator/infra/scripts/runner-decommission-offtf.sh --confirm soleur-factory-runner-stg
       ```
 
    2. Code PR 1 sets `delete_protection = false` on `hcloud_volume.factory_runner_state` in `runner-volume.tf`. It

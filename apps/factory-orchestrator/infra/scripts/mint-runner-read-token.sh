@@ -17,7 +17,7 @@
 # Credential: DOPPLER_TOKEN_TF (soleur-infra-privileged/prd), read only from this process's environment and
 # handed to curl through a process-substitution config (`-K <(...)`, lib/runner-http.sh), never on argv; a request
 # body rides curl's stdin. Invocation:
-#   doppler run --no-fallback -p soleur-infra-privileged -c prd -- apps/factory-orchestrator/infra/scripts/mint-runner-read-token.sh --count
+#   doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets DOPPLER_TOKEN_TF -- apps/factory-orchestrator/infra/scripts/mint-runner-read-token.sh --count
 #
 # CLOSED ENVIRONMENT (the plugins/soleur/scripts/cloudflare-readonly.sh block): after the xtrace refusal the
 # script re-execs itself once under `/usr/bin/env -u <name>...` so only the allowlist below stays readable.
