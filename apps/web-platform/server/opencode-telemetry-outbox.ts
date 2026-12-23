@@ -4,7 +4,10 @@ import {
   fsyncSync,
   mkdirSync,
   openSync,
+  readdirSync,
+  renameSync,
   statSync,
+  unlinkSync,
   writeSync,
 } from "node:fs";
 import path from "node:path";
@@ -24,8 +27,10 @@ const USER_ID_KEYS_LOWER = new Set([
   "credential_owner_user_id",
 ]);
 
-export const OPENCODE_OUTBOX_LIMIT_VERSION = "w17-outbox-v1" as const;
-export const OPENCODE_OUTBOX_DEFAULT_MAX_BYTES = 64 * 1024 * 1024; // 64 MiB (OD-12 / W10)
+export const OPENCODE_OUTBOX_LIMIT_VERSION = "w17-outbox-v2" as const;
+// 512 MiB (2.50% of 20 GiB volume; OD-12 / W10 remediation clearing >49h S1/S2 floor even at 1.2 KiB/event)
+export const OPENCODE_OUTBOX_DEFAULT_MAX_BYTES = 512 * 1024 * 1024;
+export const OPENCODE_OUTBOX_DEFAULT_SEGMENT_MAX_BYTES = 32 * 1024 * 1024;
 
 /**
  * Closed static observability op registry for hosted OpenCode production
@@ -122,6 +127,14 @@ export const OPENCODE_OBSERVABILITY_OP_REGISTRY = Object.freeze([
   }),
   Object.freeze({
     feature: "opencode-telemetry-outbox",
+    op: "rotate-failed",
+  }),
+  Object.freeze({
+    feature: "opencode-telemetry-outbox",
+    op: "prune-failed",
+  }),
+  Object.freeze({
+    feature: "opencode-telemetry-outbox",
     op: "synthetic-heartbeat-failed",
   }),
 ] as const);
@@ -145,6 +158,18 @@ export interface OpencodeOutboxAppendReceipt {
   readonly bytesWritten: number;
   readonly totalBytes: number;
   readonly payloadSha256: string;
+}
+
+export interface OpencodeOutboxRotatedSegment {
+  readonly filePath: string;
+  readonly fileName: string;
+  readonly maxSequence: number;
+  readonly bytes: number;
+}
+
+export interface OpencodeOutboxPruneResult {
+  readonly removedCount: number;
+  readonly reclaimedBytes: number;
 }
 
 export class OpencodeOutboxFullError extends Error {
@@ -211,31 +236,45 @@ function fsyncDirectory(dirPath: string): void {
   }
 }
 
+function escapeRegExp(literal: string): string {
+  return literal.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 export interface OpencodeTelemetryOutboxOptions {
   readonly outboxDir: string;
   readonly fileName?: string;
   readonly maxBytes?: number;
+  readonly segmentMaxBytes?: number;
 }
 
 export interface OpencodeTelemetryOutbox {
   readonly filePath: string;
   readonly maxBytes: number;
+  readonly segmentMaxBytes: number;
   append(input: OpencodeOutboxEventInput): OpencodeOutboxAppendReceipt;
   currentBytes(): number;
+  listRotatedSegments(): OpencodeOutboxRotatedSegment[];
+  pruneDrainedSegments(upToSequence: number): OpencodeOutboxPruneResult;
 }
 
 /**
- * Host-local durable synchronous-fsync JSONL telemetry outbox (W17 / F07).
+ * Host-local durable synchronous-fsync JSONL telemetry outbox (W17 / F07 / w17-outbox-v2).
  *
  * Enforces synchronous `writeSync` + `fsyncSync(fd)` + directory fsync,
- * scrubs OpenRouter keys / emails / control chars / U+2028 / U+2029, and
- * fails closed with `OpencodeOutboxFullError` when exceeding `maxBytes`
- * (default 64 MiB).
+ * scrubs OpenRouter keys / emails / control chars / U+2028 / U+2029 across
+ * active and rotated segments, supports explicit drained-segment reclamation
+ * via `pruneDrainedSegments()`, and fails closed with `OpencodeOutboxFullError`
+ * when total undrained bytes (active + unpruned rotated segments) would exceed
+ * `maxBytes` (default 512 MiB; zero silent overwrite of undrained events).
  */
 export function createOpencodeTelemetryOutbox(
   opts: OpencodeTelemetryOutboxOptions,
 ): OpencodeTelemetryOutbox {
   const maxBytes = opts.maxBytes ?? OPENCODE_OUTBOX_DEFAULT_MAX_BYTES;
+  const segmentMaxBytes = Math.min(
+    maxBytes,
+    opts.segmentMaxBytes ?? OPENCODE_OUTBOX_DEFAULT_SEGMENT_MAX_BYTES,
+  );
   const fileName = opts.fileName ?? "opencode-telemetry-outbox.jsonl";
   if (
     !fileName ||
@@ -245,7 +284,19 @@ export function createOpencodeTelemetryOutbox(
   ) {
     throw new Error("Invalid outbox fileName (must be a plain basename)");
   }
+  if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
+    throw new Error("Invalid outbox maxBytes (must be positive safe integer)");
+  }
+  if (!Number.isSafeInteger(segmentMaxBytes) || segmentMaxBytes <= 0) {
+    throw new Error("Invalid outbox segmentMaxBytes (must be positive safe integer)");
+  }
   const filePath = path.join(opts.outboxDir, fileName);
+  const ext = path.extname(fileName);
+  const stem = ext ? fileName.slice(0, -ext.length) : fileName;
+  const segmentPattern = new RegExp(
+    `^${escapeRegExp(stem)}\\.seg-(\\d{12})${escapeRegExp(ext)}$`,
+  );
+
   try {
     mkdirSync(opts.outboxDir, { recursive: true, mode: 0o700 });
   } catch (err) {
@@ -257,9 +308,48 @@ export function createOpencodeTelemetryOutbox(
     });
     throw err;
   }
+
   let sequence = 0;
 
-  function readCurrentState(): { exists: boolean; size: number } {
+  function listRotatedSegments(): OpencodeOutboxRotatedSegment[] {
+    let entries: string[];
+    try {
+      entries = readdirSync(opts.outboxDir);
+    } catch {
+      return [];
+    }
+    const segments: OpencodeOutboxRotatedSegment[] = [];
+    for (const entry of entries) {
+      const m = segmentPattern.exec(entry);
+      if (!m) continue;
+      const maxSequence = Number.parseInt(m[1], 10);
+      if (!Number.isSafeInteger(maxSequence)) continue;
+      const segPath = path.join(opts.outboxDir, entry);
+      try {
+        const st = statSync(segPath);
+        if (st.isFile()) {
+          segments.push({
+            filePath: segPath,
+            fileName: entry,
+            maxSequence,
+            bytes: st.size,
+          });
+        }
+      } catch {
+        // Segment may have been concurrently removed; omit.
+      }
+    }
+    segments.sort((a, b) => a.maxSequence - b.maxSequence);
+    return segments;
+  }
+
+  // Resume monotonic sequence past any already-rotated segments on disk.
+  const existingSegments = listRotatedSegments();
+  if (existingSegments.length > 0) {
+    sequence = existingSegments[existingSegments.length - 1].maxSequence;
+  }
+
+  function readActiveState(): { exists: boolean; size: number } {
     try {
       return { exists: true, size: statSync(filePath).size };
     } catch {
@@ -267,14 +357,67 @@ export function createOpencodeTelemetryOutbox(
     }
   }
 
-  function readCurrentSize(): number {
-    return readCurrentState().size;
+  function readTotalUndrainedBytes(): number {
+    const activeSize = readActiveState().size;
+    let rotatedBytes = 0;
+    for (const seg of listRotatedSegments()) {
+      rotatedBytes += seg.bytes;
+    }
+    return activeSize + rotatedBytes;
+  }
+
+  function rotateActiveFile(lastSeq: number): void {
+    const segName = `${stem}.seg-${String(lastSeq).padStart(12, "0")}${ext}`;
+    const segPath = path.join(opts.outboxDir, segName);
+    try {
+      renameSync(filePath, segPath);
+      fsyncDirectory(opts.outboxDir);
+    } catch (err) {
+      reportSilentFallback(null, {
+        feature: "opencode-telemetry-outbox",
+        op: "rotate-failed",
+        message: "Failed to rotate host-local OpenCode telemetry outbox segment",
+        extra: { code: (err as { code?: string })?.code ?? "rename_error" },
+      });
+      throw err;
+    }
   }
 
   return {
     filePath,
     maxBytes,
-    currentBytes: readCurrentSize,
+    segmentMaxBytes,
+    currentBytes: readTotalUndrainedBytes,
+    listRotatedSegments,
+
+    pruneDrainedSegments(upToSequence: number): OpencodeOutboxPruneResult {
+      if (!Number.isSafeInteger(upToSequence) || upToSequence < 0) {
+        throw new Error("Invalid upToSequence (must be non-negative safe integer)");
+      }
+      const segments = listRotatedSegments();
+      let removedCount = 0;
+      let reclaimedBytes = 0;
+      for (const seg of segments) {
+        if (seg.maxSequence > upToSequence) continue;
+        try {
+          unlinkSync(seg.filePath);
+          removedCount += 1;
+          reclaimedBytes += seg.bytes;
+        } catch (err) {
+          reportSilentFallback(null, {
+            feature: "opencode-telemetry-outbox",
+            op: "prune-failed",
+            message: "Failed to prune drained OpenCode telemetry outbox segment",
+            extra: { code: (err as { code?: string })?.code ?? "unlink_error" },
+          });
+          throw err;
+        }
+      }
+      if (removedCount > 0) {
+        fsyncDirectory(opts.outboxDir);
+      }
+      return { removedCount, reclaimedBytes };
+    },
 
     append(input: OpencodeOutboxEventInput): OpencodeOutboxAppendReceipt {
       const sanitizedRecord = {
@@ -295,16 +438,29 @@ export function createOpencodeTelemetryOutbox(
       const line = `${JSON.stringify({ ...sanitizedRecord, payloadSha256: digest.sha256Hex })}\n`;
       const lineBuf = Buffer.from(line, "utf8");
 
-      const { exists: fileExistedBeforeOpen, size: currentSize } =
-        readCurrentState();
-      if (currentSize + lineBuf.length > maxBytes) {
+      const totalUndrainedBytes = readTotalUndrainedBytes();
+      if (totalUndrainedBytes + lineBuf.length > maxBytes) {
         reportSilentFallback(null, {
           feature: "opencode-telemetry-outbox",
           op: "append-failed",
           message: "Host-local OpenCode telemetry outbox full; failing closed",
-          extra: { currentBytes: currentSize, maxBytes },
+          extra: { currentBytes: totalUndrainedBytes, maxBytes },
         });
-        throw new OpencodeOutboxFullError(currentSize + lineBuf.length, maxBytes);
+        throw new OpencodeOutboxFullError(
+          totalUndrainedBytes + lineBuf.length,
+          maxBytes,
+        );
+      }
+
+      let activeState = readActiveState();
+      if (
+        activeState.exists &&
+        activeState.size > 0 &&
+        sequence > 0 &&
+        activeState.size + lineBuf.length > segmentMaxBytes
+      ) {
+        rotateActiveFile(sequence);
+        activeState = readActiveState();
       }
 
       const openFlags =
@@ -345,7 +501,7 @@ export function createOpencodeTelemetryOutbox(
       } finally {
         closeSync(fd);
       }
-      if (!fileExistedBeforeOpen) {
+      if (!activeState.exists) {
         fsyncDirectory(opts.outboxDir);
       }
       sequence += 1;
@@ -354,7 +510,7 @@ export function createOpencodeTelemetryOutbox(
         sequence,
         limitVersion: OPENCODE_OUTBOX_LIMIT_VERSION,
         bytesWritten: lineBuf.length,
-        totalBytes: currentSize + lineBuf.length,
+        totalBytes: totalUndrainedBytes + lineBuf.length,
         payloadSha256: digest.sha256Hex,
       };
     },

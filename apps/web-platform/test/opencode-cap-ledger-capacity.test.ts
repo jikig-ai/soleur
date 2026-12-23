@@ -82,4 +82,57 @@ describe("W10 host-local outbox, broker slot, and cap-ledger accounting capacity
     expect(sockets.size).toBe(500);
     expect(tokens.size).toBe(500);
   });
+
+  it("refuses loopback and production Supabase refs for --mode=supabase-ebs and validates protocol thresholds", async () => {
+    const {
+      validateSupabaseEbsDsn,
+      evaluateSupabaseEbsMetrics,
+    } = await import("../scripts/opencode-capacity-measure");
+
+    expect(
+      validateSupabaseEbsDsn("postgres://postgres:pw@127.0.0.1:5432/postgres").ok,
+    ).toBe(false);
+    expect(
+      validateSupabaseEbsDsn("postgres://postgres:pw@localhost:5432/postgres").ok,
+    ).toBe(false);
+    expect(
+      validateSupabaseEbsDsn(
+        "postgres://postgres.ifsccnjhymdmidffkzhl:pw@aws-0-eu-west-1.pooler.supabase.com:6543/postgres",
+      ).ok,
+    ).toBe(false);
+    expect(
+      validateSupabaseEbsDsn(
+        "postgres://postgres.devrefexample1234567:pw@aws-0-eu-west-1.pooler.supabase.com:6543/postgres",
+      ).ok,
+    ).toBe(true);
+
+    const passEval = evaluateSupabaseEbsMetrics({
+      walRateMiBPerSec: 0.4,
+      diskIoMBPerSec: 2.1,
+      fpiPerTx: 1.2,
+      physicalKiBPerTx: 12.5,
+      rpcCommitP99Ms: 42,
+      checkpointSyncMs: 120,
+      forcedCheckpointsDelta: 0,
+      deadlocksDelta: 0,
+      seqScansDelta: 0,
+      leakedReservedRows: 0,
+    });
+    expect(passEval.verdict).toBe("PASS");
+
+    const failEval = evaluateSupabaseEbsMetrics({
+      walRateMiBPerSec: 6.2,
+      diskIoMBPerSec: 2.1,
+      fpiPerTx: 1.2,
+      physicalKiBPerTx: 12.5,
+      rpcCommitP99Ms: 42,
+      checkpointSyncMs: 120,
+      forcedCheckpointsDelta: 0,
+      deadlocksDelta: 1,
+      seqScansDelta: 0,
+      leakedReservedRows: 0,
+    });
+    expect(failEval.verdict).toBe("FAIL");
+    expect(failEval.reasons.length).toBeGreaterThanOrEqual(2);
+  });
 });

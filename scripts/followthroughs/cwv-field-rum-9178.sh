@@ -1,58 +1,38 @@
 #!/usr/bin/env bash
-# Follow-through verification for #9178 (dashboard CWV field RUM).
+# Follow-through verification for #9178 (dashboard CWV field RUM) and generalized
+# CWV field RUM profiles (W37 / #14417 openrouter-14417-v1 + T47b exit-3 auth unification).
 #
-# The ship PR enables client-side field RUM: Sentry.browserTracingIntegration()
-# + tracesSampler (probe marker -> 1.0, real sessions -> 0.1) in
-# apps/web-platform/sentry.client.config.ts. Pageload transactions then carry
-# LCP/CLS/INP/FCP/TTFB as measurements — the first FIELD signal for #9178's
-# warm/cold FCP claims, which until now rested on the lab perf-probe alone.
-# This probe is the post-deploy confirmation that the pipeline lands.
+# Profiles (CWV_RUM_PROFILE):
+#   - dashboard-9178-v1 (default): >=1 vital-bearing /dashboard pageload transaction
+#     in [START, now] -> exit 0 PASS; vital-less pageloads -> exit 1 FAIL;
+#     zero pageloads / navigation-only -> exit 2 NOT YET.
+#   - openrouter-14417-v1 (via scripts/followthroughs/openrouter-cwv-field-rum-14417.sh):
+#     requires explicit CWV_RUM_RELEASE and CWV_RUM_ROUTE (default
+#     /dashboard/settings/services), ALL FIVE vitals (lcp, fcp, cls, inp, ttfb)
+#     present across post-deploy pageloads, exact release match when present, and
+#     scrub proof (zero email/token/query/PII patterns on returned rows).
 #
-# Asserts >=1 web-vitals-bearing pageload/navigation transaction for
-# /dashboard sessions in the window [START, now].
-#
-# start= IS PINNED STRICTLY AFTER DEPLOY, and the pin is load-bearing in the
-# FAIL direction: a window that reached back before the deploy could hold
-# pageload transactions from before browserTracingIntegration existed — none
-# carries vitals, which is exactly the FAIL signature, so an unpinned start
-# could report "the integration is dark" on a healthy deploy. Two pins, first
-# wins:
+# start= IS PINNED STRICTLY AFTER DEPLOY:
 #   - CWV_RUM_START        — manual/operator override (ISO instant).
-#   - SOLEUR_FT_EARLIEST   — the sweeper forwards the directive's earliest=
-#                            (authored <deploy+1d>) on every run; ONE CLOCK FOR
-#                            BOTH HALVES, so the window the verdict reads and
-#                            the run-gate the sweeper applied cannot drift.
-# With no usable pin the probe CANNOT ESTABLISH rather than grade an unbounded
-# window (mirrors ghcr-read-retired-8036.sh's evidence gate).
+#   - SOLEUR_FT_EARLIEST   — forwarded by sweep-followthroughs.sh from earliest=.
 #
-# Exit semantics (per sweep-followthroughs.sh contract):
-#   0 = PASS      (>=1 transaction row carries a vital measurement; sweeper closes #9178)
-#   1 = FAIL      (>=1 /dashboard PAGELOAD transaction landed and NONE carries
-#                  vital measurements — transactions reach Sentry but the
-#                  webVitals attachment is dark: the integration is miswired)
-#   2 = NOT YET / TRANSIENT (zero pageload transactions in the window — no
-#                  sampled /dashboard pageload yet at the 0.1 rate; also every
-#                  API/auth/parse failure; retry next sweep)
-#   3 = CANNOT ESTABLISH (no usable post-deploy start pin)
+# Unified Exit Semantics (T47b + sweep-followthroughs.sh contract):
+#   0  = PASS
+#   1  = FAIL (dark vitals attachment, missing required vital on openrouter-14417-v1,
+#        release mismatch, or scrub violation)
+#   2  = NOT YET / TRANSIENT (zero pageloads, navigation-only, future START,
+#        5xx/429/network error, or unparseable JSON)
+#   3  = CANNOT ESTABLISH (missing/malformed SENTRY_ACTIONS_RO_TOKEN, HTTP 401/403
+#        auth/authorization rejection, missing/malformed START, unknown profile,
+#        or missing/malformed CWV_RUM_RELEASE/CWV_RUM_ROUTE on openrouter-14417-v1)
+#   78 = REFUSED under xtrace (-x) with live credential set (#7797)
 #
-# Why the FAIL arm keys on PAGELOAD rows only: navigation transactions do not
-# carry FCP/LCP/TTFB, and a 0.1 tracesSampler samples each transaction
-# independently — a window holding only navigation rows proves nothing in
-# either direction (mirrors accounted-beacon-live-6462.sh's denominator rule:
-# a vacuous absence is not a verdict).
+# Error messages are closed classified strings: raw Sentry HTTP bodies are never
+# echoed into stdout/stderr or public sweeper comments.
 #
 # Required env: SENTRY_ACTIONS_RO_TOKEN (wired in scheduled-followthrough-sweeper.yml
-#   as secrets.SENTRY_ACTIONS_RO_TOKEN — the org-level read-only `actions-read-prd`
-#   integration, ADR-031;
-#   rotation: knowledge-base/engineering/operations/runbooks/sentry-actions-ro-token-rotation.md).
-#   Mirrors dashboard-cold-tiers-8978.sh / reconcile-ff-only-sentry-4977.sh.
-#
-# Tracker directive (goes in the #9178 ISSUE body — the sweeper enumerates
-# `gh issue list --label follow-through`, never PR bodies — plus the
-# `follow-through` label on that issue. The ship PR references the issue with
-# `Ref`/`Tracks`, not `Closes`: a merge that auto-closes #9178 before this
-# probe can PASS makes the PASS-close arm unreachable):
-#   <!-- soleur:followthrough script=scripts/followthroughs/cwv-field-rum-9178.sh earliest=<deploy+1d ISO> secrets=SENTRY_ACTIONS_RO_TOKEN -->
+#   as secrets.SENTRY_ACTIONS_RO_TOKEN — org-level read-only `actions-read-prd`,
+#   ADR-031; rotation: knowledge-base/engineering/operations/runbooks/sentry-actions-ro-token-rotation.md).
 
 set -uo pipefail
 
@@ -67,18 +47,55 @@ case "$-" in
     ;;
 esac
 
-# Token-shape guard (empty, or any char outside the allowlist, e.g. a newline that would inject a
-# curl config directive on the stdin channel below). Never echoes the value.
+# T47b token-shape guard (empty, or any char outside the allowlist, e.g. a newline that would
+# inject a curl config directive on the stdin channel below). Never echoes the value.
 _bearer_ok() { local LC_ALL=C; case "${1:-}" in ''|*[!A-Za-z0-9._~+/=-]*) return 1 ;; esac; }
-if ! _bearer_ok "${SENTRY_ACTIONS_RO_TOKEN:-}"; then echo "TRANSIENT: SENTRY_ACTIONS_RO_TOKEN unusable" >&2; exit 2; fi
+if ! _bearer_ok "${SENTRY_ACTIONS_RO_TOKEN:-}"; then
+  echo "CANNOT ESTABLISH: SENTRY_ACTIONS_RO_TOKEN unusable (missing or malformed token)" >&2
+  exit 3
+fi
+
+PROFILE="${CWV_RUM_PROFILE:-dashboard-9178-v1}"
+ROUTE_FILTER=""
+RELEASE_FILTER=""
+REQ_RELEASE=""
+REQUIRE_ALL_FIVE=0
+REQUIRE_SCRUB_PROOF=0
+ROUTE_LABEL="/dashboard"
+
+case "$PROFILE" in
+  dashboard-9178-v1)
+    ROUTE_FILTER="transaction:/dashboard"
+    ROUTE_LABEL="/dashboard"
+    ;;
+  openrouter-14417-v1)
+    REQ_RELEASE="${CWV_RUM_RELEASE:-}"
+    if ! [[ "$REQ_RELEASE" =~ ^[A-Za-z0-9._:@/+=-]{4,128}$ ]]; then
+      echo "CANNOT ESTABLISH: openrouter-14417-v1 requires a valid CWV_RUM_RELEASE pin." >&2
+      exit 3
+    fi
+    REQ_ROUTE="${CWV_RUM_ROUTE:-/dashboard/settings/services}"
+    if ! [[ "$REQ_ROUTE" =~ ^/[A-Za-z0-9/_-]{1,128}$ ]]; then
+      echo "CANNOT ESTABLISH: openrouter-14417-v1 requires a valid CWV_RUM_ROUTE path pin." >&2
+      exit 3
+    fi
+    ROUTE_FILTER="transaction:${REQ_ROUTE}"
+    RELEASE_FILTER="release:${REQ_RELEASE}"
+    ROUTE_LABEL="$REQ_ROUTE"
+    REQUIRE_ALL_FIVE=1
+    REQUIRE_SCRUB_PROOF=1
+    ;;
+  *)
+    echo "CANNOT ESTABLISH: unknown CWV_RUM_PROFILE '$PROFILE' (expected dashboard-9178-v1 or openrouter-14417-v1)." >&2
+    exit 3
+    ;;
+esac
 
 ORG="jikigai-eu"
 API="https://sentry.io/api/0"
 
 # Post-deploy window start. ISO instant, `Z` optional; validated before it
-# reaches the URL because `date -d` accepts natural language ("next friday")
-# and would silently produce a nonsense window (mirrors the sweeper's own
-# CLOSED_LOOKBACK_DAYS guard rationale).
+# reaches the URL because `date -d` accepts natural language ("next friday").
 START="${CWV_RUM_START:-${SOLEUR_FT_EARLIEST:-}}"
 if [[ -z "$START" ]]; then
   echo "CANNOT ESTABLISH: no post-deploy window start — SOLEUR_FT_EARLIEST unset/empty and no CWV_RUM_START override; refusing to grade an unbounded window." >&2
@@ -92,21 +109,15 @@ if ! date -u -d "$START" +%s >/dev/null 2>&1; then
   echo "CANNOT ESTABLISH: window start '$START' does not parse as a date; refusing to grade." >&2
   exit 3
 fi
-START="${START%Z}"   # bare form, matching the siblings' start=/end= shape
+START="${START%Z}"
 END=$(date -u +%Y-%m-%dT%H:%M:%S)
 if [[ "$START" > "$END" ]]; then
   echo "NOT YET: window start $START is in the future (now $END) — the post-deploy window has not opened." >&2
   exit 2
 fi
 
-# /dashboard pageload + navigation transactions. `transaction:/dashboard`
-# (unquoted) is a contains-match, covering both the browser-side route name
-# `/dashboard` and a `GET /dashboard` server-style name; the op pair scopes
-# to the browser-tracing surface this change created. The vitals check is
-# done on the RETURNED measurement fields, not a `has:` query clause — the
-# verdict this probe needs is "rows exist but carry NO vitals", a distinction
-# only the columns can express.
-QUERY='transaction:/dashboard is_transaction:true (transaction.op:pageload OR transaction.op:navigation)'
+# Single QUERY / QUERY_ENC / /events/?dataset=spans constructor (pinned by scan_spans).
+QUERY="${ROUTE_FILTER}${RELEASE_FILTER:+ ${RELEASE_FILTER}} is_transaction:true (transaction.op:pageload OR transaction.op:navigation)"
 QUERY_ENC=$(printf '%s' "$QUERY" | jq -sRr @uri)
 URL="${API}/organizations/${ORG}/events/?dataset=spans&query=${QUERY_ENC}&start=${START}&end=${END}&per_page=100&field=transaction&field=timestamp&field=transaction.op&field=measurements.lcp&field=measurements.fcp&field=measurements.cls&field=measurements.inp&field=measurements.ttfb"
 
@@ -119,40 +130,77 @@ RESP=$(curl --disable --noproxy '*' -sS -w '\nHTTP_STATUS:%{http_code}' \
 HTTP_STATUS=$(printf '%s' "$RESP" | sed -n 's/^HTTP_STATUS://p' | tr -d '[:space:]')
 BODY=$(printf '%s' "$RESP" | sed '$d')
 
+# T47b unified auth classification: 401/403 -> exit 3 CANNOT ESTABLISH; other non-200 -> exit 2 TRANSIENT.
+# Never echo raw Sentry response bodies into logs/comments.
+if [[ "$HTTP_STATUS" == "401" || "$HTTP_STATUS" == "403" ]]; then
+  echo "CANNOT ESTABLISH: Sentry API authentication/authorization rejected (HTTP ${HTTP_STATUS})" >&2
+  exit 3
+fi
 if [[ "$HTTP_STATUS" != "200" ]]; then
-  echo "TRANSIENT: Sentry API returned $HTTP_STATUS" >&2
-  printf '%s\n' "$BODY" | head -c 500 >&2
+  echo "TRANSIENT: Sentry API returned HTTP ${HTTP_STATUS:-000}" >&2
   exit 2
 fi
 
-read -r ROWS PAGELOADS VITALS PAGELOAD_VITALS < <(printf '%s' "$BODY" | jq -r '
-  (if type == "array" then . else .data end) as $d
-  | if ($d | type) != "array" then error("no data array") else
-      [ ($d | length),
-        ([$d[] | select(."transaction.op" == "pageload")] | length),
-        ([$d[] | select(
-            (."measurements.lcp"  != null) or
-            (."measurements.fcp"  != null) or
-            (."measurements.cls"  != null) or
-            (."measurements.inp"  != null) or
-            (."measurements.ttfb" != null))] | length),
-        # The PASS denominator is vital-bearing PAGELOADS — fcp/ttfb exist on
-        # pageload transactions only, and cls/lcp/inp can ride navigations,
-        # so a window of dark pageloads + vital-bearing navigations must NOT
-        # PASS while the wiring this probe verifies stays unproven.
-        ([$d[] | select(."transaction.op" == "pageload") | select(
-            (."measurements.lcp"  != null) or
-            (."measurements.fcp"  != null) or
-            (."measurements.cls"  != null) or
-            (."measurements.inp"  != null) or
-            (."measurements.ttfb" != null))] | length)
-      ] | @tsv
-    end' 2>/dev/null)
+read -r ROWS PAGELOADS VITALS PAGELOAD_VITALS LCP_C FCP_C CLS_C INP_C TTFB_C SCRUB_BAD RELEASE_BAD < <(
+  printf '%s' "$BODY" | jq -r --arg req_rel "$REQ_RELEASE" '
+    (if type == "array" then . else .data end) as $d
+    | if ($d | type) != "array" then error("no data array") else
+        [ ($d | length),
+          ([$d[] | select(."transaction.op" == "pageload")] | length),
+          ([$d[] | select(
+              (."measurements.lcp"  != null) or
+              (."measurements.fcp"  != null) or
+              (."measurements.cls"  != null) or
+              (."measurements.inp"  != null) or
+              (."measurements.ttfb" != null))] | length),
+          ([$d[] | select(."transaction.op" == "pageload") | select(
+              (."measurements.lcp"  != null) or
+              (."measurements.fcp"  != null) or
+              (."measurements.cls"  != null) or
+              (."measurements.inp"  != null) or
+              (."measurements.ttfb" != null))] | length),
+          ([$d[] | select(."transaction.op" == "pageload" and ."measurements.lcp"  != null)] | length),
+          ([$d[] | select(."transaction.op" == "pageload" and ."measurements.fcp"  != null)] | length),
+          ([$d[] | select(."transaction.op" == "pageload" and ."measurements.cls"  != null)] | length),
+          ([$d[] | select(."transaction.op" == "pageload" and ."measurements.inp"  != null)] | length),
+          ([$d[] | select(."transaction.op" == "pageload" and ."measurements.ttfb" != null)] | length),
+          ([$d[] | select(
+              ((."transaction" // "") | test("@|sk-or-|Bearer|[?]|token=|code=")) or
+              (."user.email" != null) or (."user.ip" != null) or (."user.id" != null) or (.email != null)
+            )] | length),
+          ([$d[] | select($req_rel != "" and (.release != null) and (.release != $req_rel))] | length)
+        ] | @tsv
+      end' 2>/dev/null
+)
 
-if ! [[ "${ROWS:-}" =~ ^[0-9]+$ && "${PAGELOADS:-}" =~ ^[0-9]+$ && "${VITALS:-}" =~ ^[0-9]+$ && "${PAGELOAD_VITALS:-}" =~ ^[0-9]+$ ]]; then
+if ! [[ "${ROWS:-}" =~ ^[0-9]+$ && "${PAGELOADS:-}" =~ ^[0-9]+$ && "${VITALS:-}" =~ ^[0-9]+$ && "${PAGELOAD_VITALS:-}" =~ ^[0-9]+$ \
+     && "${LCP_C:-}" =~ ^[0-9]+$ && "${FCP_C:-}" =~ ^[0-9]+$ && "${CLS_C:-}" =~ ^[0-9]+$ && "${INP_C:-}" =~ ^[0-9]+$ && "${TTFB_C:-}" =~ ^[0-9]+$ \
+     && "${SCRUB_BAD:-}" =~ ^[0-9]+$ && "${RELEASE_BAD:-}" =~ ^[0-9]+$ ]]; then
   echo "TRANSIENT: could not grade the Sentry response (window $START..$END)" >&2
-  printf '%s\n' "$BODY" | head -c 500 >&2
   exit 2
+fi
+
+if (( REQUIRE_SCRUB_PROOF == 1 )) && (( SCRUB_BAD > 0 )); then
+  echo "FAIL: $SCRUB_BAD returned transaction row(s) violated scrub proof on profile $PROFILE ($ROUTE_LABEL since $START)" >&2
+  exit 1
+fi
+
+if [[ -n "$REQ_RELEASE" ]] && (( RELEASE_BAD > 0 )); then
+  echo "FAIL: $RELEASE_BAD returned transaction row(s) had stale/mismatched release on profile $PROFILE (expected $REQ_RELEASE)" >&2
+  exit 1
+fi
+
+if (( REQUIRE_ALL_FIVE == 1 )); then
+  if (( PAGELOADS == 0 )); then
+    echo "NOT YET: zero $ROUTE_LABEL pageload transactions for release $REQ_RELEASE since $START ($ROWS other row(s)); retry next sweep."
+    exit 2
+  fi
+  if (( LCP_C > 0 && FCP_C > 0 && CLS_C > 0 && INP_C > 0 && TTFB_C > 0 )); then
+    echo "PASS: $PAGELOAD_VITALS vital-bearing $ROUTE_LABEL pageload transaction(s) for release $REQ_RELEASE since $START (lcp=$LCP_C fcp=$FCP_C cls=$CLS_C inp=$INP_C ttfb=$TTFB_C; scrub clean; profile $PROFILE)"
+    exit 0
+  fi
+  echo "FAIL: $PAGELOADS $ROUTE_LABEL pageload transaction(s) for release $REQ_RELEASE since $START missing required vital(s) (lcp=$LCP_C fcp=$FCP_C cls=$CLS_C inp=$INP_C ttfb=$TTFB_C; profile $PROFILE)" >&2
+  exit 1
 fi
 
 if [[ "$PAGELOAD_VITALS" -gt 0 ]]; then

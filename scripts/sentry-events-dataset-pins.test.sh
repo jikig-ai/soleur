@@ -552,7 +552,7 @@ python3 - "$WORK/cwv-query-rebound/cwv-field-rum-9178.sh" <<'PY'
 import sys
 p = sys.argv[1]
 s = open(p, encoding="utf-8").read()
-needle = "QUERY='transaction:/dashboard is_transaction:true (transaction.op:pageload OR transaction.op:navigation)'\n"
+needle = 'QUERY="${ROUTE_FILTER}${RELEASE_FILTER:+ ${RELEASE_FILTER}} is_transaction:true (transaction.op:pageload OR transaction.op:navigation)"\n'
 s = s.replace(needle, needle + "QUERY='transaction:/other'\n", 1)
 open(p, "w", encoding="utf-8").write(s)
 PY
@@ -565,7 +565,7 @@ python3 - "$WORK/cwv-query-printf-rebound/cwv-field-rum-9178.sh" <<'PY'
 import sys
 p = sys.argv[1]
 s = open(p, encoding="utf-8").read()
-needle = "QUERY='transaction:/dashboard is_transaction:true (transaction.op:pageload OR transaction.op:navigation)'\n"
+needle = 'QUERY="${ROUTE_FILTER}${RELEASE_FILTER:+ ${RELEASE_FILTER}} is_transaction:true (transaction.op:pageload OR transaction.op:navigation)"\n'
 s = s.replace(needle, needle + 'printf -v QUERY "%s" "transaction:/other"\n', 1)
 open(p, "w", encoding="utf-8").write(s)
 PY
