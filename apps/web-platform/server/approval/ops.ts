@@ -149,10 +149,13 @@ export const APPROVAL_OPS = {
     message: "Approval expiry cron: the sweep_approvals call failed; the next tick retries",
     level: "error",
   },
-  /** A pending cap was reached (5 per conversation, 20 per workspace): nothing was saved, the gate denies with static text. */
+  /**
+   * A cap on waiting requests refused the call; `extra.scope` says which: `session` (the in-process cap, a lost race for the
+   * last slot), or `conversation` / `workspace` / `requester` (a database cap). Nothing was saved and the gate denies.
+   */
   capReached: {
     op: "approval-cap-reached",
-    message: "Approval gate: too many requests are already waiting for the Owner; the new request was not saved",
+    message: "Approval gate: too many requests are already waiting; the action was refused before a new request was saved",
     level: "warn",
   },
   /** The model's arguments cannot be approved as given (missing/invalid/uncovered field). Low volume. */
