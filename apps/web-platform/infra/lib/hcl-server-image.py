@@ -124,12 +124,13 @@ def extract_server_image(src: str, resource_name: str) -> str:
         r'^\s*resource\s+"hcloud_server"\s+"' + re.escape(resource_name) + r'"\s*\{'
     )
     img_re = re.compile(r'^\s*image\s*=\s*"([^"]+)"\s*$')
-    in_blk, depth = False, 0
+    in_blk, saw_blk, depth = False, False, 0
     imgs: list[str] = []
     for line in cleaned.splitlines():
         if not in_blk:
             if hdr.match(line):
                 in_blk = True
+                saw_blk = True
                 depth = count_braces_outside_strings(line)
                 if depth <= 0:
                     in_blk = False
@@ -137,10 +138,15 @@ def extract_server_image(src: str, resource_name: str) -> str:
         if depth == 1:
             m = img_re.match(line)
             if m:
-                imgs.append(m.group(1))
+                val = m.group(1)
+                if "${" in val or "%{" in val:
+                    raise ValueError(f"non-literal image expression in {resource_name}: {val}")
+                imgs.append(val)
         depth += count_braces_outside_strings(line)
         if depth <= 0:
             break
+    if not saw_blk:
+        raise ValueError(f'resource "hcloud_server" "{resource_name}" block not found')
     if len(imgs) != 1:
         raise ValueError(f"expected 1 image literal for {resource_name}, found {len(imgs)}")
     return imgs[0]
@@ -168,7 +174,11 @@ def main() -> int:
             print(f"override/json tf files present: {', '.join(ovrs)}", file=sys.stderr)
             return 1
 
-    src = Path(args.file).read_text(encoding="utf-8") if args.file else sys.stdin.read()
+    try:
+        src = Path(args.file).read_text(encoding="utf-8") if args.file else sys.stdin.read()
+    except (OSError, UnicodeDecodeError) as exc:
+        print(f"failed to read {args.file}: {exc}", file=sys.stderr)
+        return 1
     try:
         print(extract_server_image(src, args.resource))
     except ValueError as exc:

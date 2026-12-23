@@ -508,13 +508,15 @@ _gdr2_check_image_parity() {
   printf '%s\n' "$_p_img"
 }
 cases=$((cases + 1))
-if _prod_img="$(python3 "$_HCL_IMG_HELPER" --check-dir "$DIR" --file "$DIR/git-data.tf" --resource git_data 2>/dev/null)" \
-   && _reh_img="$(python3 "$_HCL_IMG_HELPER" --check-dir "$REH" --file "$REH/rehearsal.tf" --resource rehearsal 2>/dev/null)" \
-   && [[ -n "$_prod_img" && "$_prod_img" == "$_reh_img" && "$_prod_img" == "ubuntu-26.04" ]]; then
+_gdr2_err_dir="$(mktemp -d "${TMPDIR:-/tmp}/gdr2-img.XXXXXX")"
+_prod_rc=0; _prod_img="$(python3 "$_HCL_IMG_HELPER" --check-dir "$DIR" --file "$DIR/git-data.tf" --resource git_data 2>"$_gdr2_err_dir/prod.err")" || _prod_rc=$?
+_reh_rc=0; _reh_img="$(python3 "$_HCL_IMG_HELPER" --check-dir "$REH" --file "$REH/rehearsal.tf" --resource rehearsal 2>"$_gdr2_err_dir/reh.err")" || _reh_rc=$?
+if [[ "$_prod_rc" -eq 0 && "$_reh_rc" -eq 0 && -n "$_prod_img" && "$_prod_img" == "$_reh_img" && "$_prod_img" == "ubuntu-26.04" ]]; then
   pass "git-data.tf and rung2-rehearsal/rehearsal.tf pin identical OS image (${_prod_img}) with no override/json tf files (Guard 3)"
 else
-  fail "git-data.tf (${_prod_img:-missing}) and rung2-rehearsal/rehearsal.tf (${_reh_img:-missing}) OS image parity/26.04 or override check failed (Guard 3)"
+  fail "git-data.tf (${_prod_img:-err:$(cat "$_gdr2_err_dir/prod.err")}) and rung2-rehearsal/rehearsal.tf (${_reh_img:-err:$(cat "$_gdr2_err_dir/reh.err")}) OS image parity/26.04 or override check failed (Guard 3)"
 fi
+rm -rf "$_gdr2_err_dir"
 # Guard 3 Mutation 1 (dispatch vacuity): empty or missing hcloud_server block must fail.
 cases=$((cases + 1))
 if ! _gdr2_check_image_parity "" 'resource "hcloud_server" "rehearsal" {

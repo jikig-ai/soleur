@@ -175,13 +175,15 @@ _inng_check_image_parity() {
   printf '%s\n' "$_p"
 }
 cases=$((cases + 1))
-if _inng_p="$(python3 "$_INNG_HCL_HELPER" --check-dir "$DIR" --file "$DIR/inngest-host.tf" --resource inngest 2>/dev/null)" \
-   && _inng_r="$(python3 "$_INNG_HCL_HELPER" --check-dir "$REH" --file "$REH/rehearsal.tf" --resource rehearsal 2>/dev/null)" \
-   && [[ -n "$_inng_p" && "$_inng_p" == "$_inng_r" && "$_inng_p" == "ubuntu-26.04" ]]; then
+_inng_err_dir="$(mktemp -d "${TMPDIR:-/tmp}/inng-img.XXXXXX")"
+_inng_p_rc=0; _inng_p="$(python3 "$_INNG_HCL_HELPER" --check-dir "$DIR" --file "$DIR/inngest-host.tf" --resource inngest 2>"$_inng_err_dir/prod.err")" || _inng_p_rc=$?
+_inng_r_rc=0; _inng_r="$(python3 "$_INNG_HCL_HELPER" --check-dir "$REH" --file "$REH/rehearsal.tf" --resource rehearsal 2>"$_inng_err_dir/reh.err")" || _inng_r_rc=$?
+if [[ "$_inng_p_rc" -eq 0 && "$_inng_r_rc" -eq 0 && -n "$_inng_p" && "$_inng_p" == "$_inng_r" && "$_inng_p" == "ubuntu-26.04" ]]; then
   pass "inngest-host.tf and inngest-provision-rehearsal/rehearsal.tf pin identical OS image (${_inng_p}) with no override/json tf files (#13777)"
 else
-  fail "inngest-host.tf (${_inng_p:-missing}) and inngest-provision-rehearsal/rehearsal.tf (${_inng_r:-missing}) OS image parity/26.04 or override check failed (#13777)"
+  fail "inngest-host.tf (${_inng_p:-err:$(cat "$_inng_err_dir/prod.err")}) and inngest-provision-rehearsal/rehearsal.tf (${_inng_r:-err:$(cat "$_inng_err_dir/reh.err")}) OS image parity/26.04 or override check failed (#13777)"
 fi
+rm -rf "$_inng_err_dir"
 cases=$((cases + 1))
 if ! _inng_check_image_parity "" 'resource "hcloud_server" "rehearsal" {
   image = "ubuntu-26.04"
