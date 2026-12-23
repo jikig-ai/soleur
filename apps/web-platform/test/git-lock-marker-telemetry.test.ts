@@ -307,6 +307,16 @@ describe("extractGitLockMarkers", () => {
     const [mDegradedPrefixed] = extractGitLockMarkers(degradedPrefixed);
     expect(mDegradedPrefixed?.line).toBe(degradedPrefixed);
     expect(mDegradedPrefixed?.wedged).toBe(false);
+
+    // WEDGE_RE lookahead boundaries: trailing field matches, suffix/non-key tokens do not.
+    const refusedTrailing = `${refused} extra=1`;
+    expect(extractGitLockMarkers(refusedTrailing)[0]?.wedged).toBe(true);
+    const refusedSuffix =
+      "SOLEUR_WORKTREE_ROOT_UNRESOLVED reason=mainworktree-unpinned verb=create mode=refused_extra";
+    expect(extractGitLockMarkers(refusedSuffix)[0]?.wedged).toBe(false);
+    const refusedInVerb =
+      "SOLEUR_WORKTREE_ROOT_UNRESOLVED reason=mainworktree-unpinned verb=mode=refused mode=degraded";
+    expect(extractGitLockMarkers(refusedInVerb)[0]?.wedged).toBe(false);
   });
 
   test("SOLEUR_WORKTREE_CONTAINMENT_REFUSED is wedged (including prefixed forms) and SOLEUR_WORKTREE_GITIGNORE_SKIPPED is mirrored-not-paged (#14419)", () => {
@@ -326,6 +336,11 @@ describe("extractGitLockMarkers", () => {
     const [mSkipped] = extractGitLockMarkers(gitignoreSkipped);
     expect(mSkipped?.line).toBe(gitignoreSkipped);
     expect(mSkipped?.wedged).toBe(false);
+
+    const gitignoreSkippedPrefixed = `[warn] ${gitignoreSkipped}`;
+    const [mSkippedPrefixed] = extractGitLockMarkers(gitignoreSkippedPrefixed);
+    expect(mSkippedPrefixed?.line).toBe(gitignoreSkippedPrefixed);
+    expect(mSkippedPrefixed?.wedged).toBe(false);
   });
 
   test("returns [] for output with no markers, and for empty input", () => {

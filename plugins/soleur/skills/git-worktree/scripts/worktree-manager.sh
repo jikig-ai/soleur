@@ -59,21 +59,30 @@ _SS_LIB="$SCRIPT_DIR/../../../scripts/lib/session-state.sh"
 # stub in place every worktree reads "leased", and reporting that as an observed
 # active lease would assert something the gate cannot know.
 _SS_LIB_MISSING=false
+_SS_LIB_LOADED=false
 if [[ -f "$_SS_LIB" ]]; then
   # Guard against `_session_state_init_dirs` returning non-zero when `git rev-parse --git-common-dir`
   # is degraded (empty/relative/non-dir/CR-LF), so `_resolve_worktree_roots()` still runs and
   # emits `SOLEUR_WORKTREE_ROOT_UNRESOLVED` fail-closed instead of aborting silently under `set -e`.
+  # Verify every required function actually loaded so a truncated/corrupt library fails CLOSED
+  # into the stub branch rather than failing open (`command not found` -> rc 127 -> unleased).
   # shellcheck source=/dev/null
   source "$_SS_LIB" || true
-  # POSITIVE marker (#7409). Its counterpart below is emitted unconditionally on
-  # the failure path, so without this line SILENCE is ambiguous: it means either
-  # "resolved fine" or "this build does not emit markers at all". A marketplace
-  # user's only observability layer is their own terminal (layer 7 — there is no
-  # server-side sink for an installed user's local run, and inventing one would
-  # be a new egress surface), so the success signal has to be visible there.
-  # stdout, not stderr, for the same reason as the MISSING marker below.
-  echo "SOLEUR_WORKTREE_LEASE_LIB_OK path=$_SS_LIB"
-else
+  if declare -F acquire_lock release_lock acquire_lease release_lease \
+       is_lease_active sweep_orphan_leases _register_lease_release_trap \
+       headless_or_stderr >/dev/null 2>&1; then
+    _SS_LIB_LOADED=true
+    # POSITIVE marker (#7409). Its counterpart below is emitted unconditionally on
+    # the failure path, so without this line SILENCE is ambiguous: it means either
+    # "resolved fine" or "this build does not emit markers at all". A marketplace
+    # user's only observability layer is their own terminal (layer 7 — there is no
+    # server-side sink for an installed user's local run, and inventing one would
+    # be a new egress surface), so the success signal has to be visible there.
+    # stdout, not stderr, for the same reason as the MISSING marker below.
+    echo "SOLEUR_WORKTREE_LEASE_LIB_OK path=$_SS_LIB"
+  fi
+fi
+if [[ "$_SS_LIB_LOADED" != "true" ]]; then
   # Loud one-shot warn so an operator (or CI log scrape) sees that lease
   # protection is OFF in this worktree. Silent stubs would mask the
   # 2026-04-21 regression class the lease layer was added to prevent.
@@ -221,7 +230,6 @@ SHARED_ROOT_KIND="unresolved"
 SHARED_ROOT_REASON=""
 GIT_ROOT=""
 WORKTREE_DIR=""
-WORKTREE_DIR_PHYS=""
 _VALIDATED_SHARED_PHYS=""
 _VALIDATED_WORKTREE_DIR_PHYS=""
 _VALIDATED_CHILD_PHYS=""
@@ -692,13 +700,15 @@ _extract_cli_verb() {
   printf ''
 }
 
-# Collapse trailing slashes while preserving a single "/".
-_strip_trailing_slashes() {
+# Collapse trailing slashes while preserving a single "/" and trailing newlines.
+# Assigns result to global `_STRIPPED_PATH` (avoiding `$(...)` trailing-LF truncation).
+_STRIPPED_PATH=""
+_strip_trailing_slashes_to_var() {
   local p="$1"
   while [[ "$p" != "/" && "$p" == */ ]]; do
     p="${p%/}"
   done
-  printf '%s' "$p"
+  _STRIPPED_PATH="$p"
 }
 
 # Return 0 if the path contains LF or CR.
@@ -737,7 +747,8 @@ _canon_existing_dir() {
 # mount OR cross-device mount), OR if `stat` fails on an existing path (fail closed).
 _is_mountpoint_node() {
   local clean rp parent mp dev pdev
-  clean="$(_strip_trailing_slashes "$1")"
+  _strip_trailing_slashes_to_var "$1"
+  clean="$_STRIPPED_PATH"
   [[ -n "$clean" ]] || return 0
   # Reject symlinks before probing mountpoint status.
   [[ ! -L "$clean" ]] || return 0
@@ -803,14 +814,14 @@ _validate_mainworktree_pin() {
   local pin_phys
   pin_phys="$(_canon_existing_dir "$pin_raw")" || return 1
   local is_wt="" wt_top_raw="" wt_top_phys="" wt_gdir_raw="" wt_gdir_phys=""
-  is_wt="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
+  is_wt="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
     git -C "$pin_phys" rev-parse --is-inside-work-tree 2>/dev/null)" || return 1
   [[ "$is_wt" == "true" ]] || return 1
-  wt_top_raw="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
+  wt_top_raw="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
     git -C "$pin_phys" rev-parse --show-toplevel 2>/dev/null)" || return 1
   wt_top_phys="$(_canon_existing_dir "$wt_top_raw")" || return 1
   [[ "$wt_top_phys" == "$pin_phys" ]] || return 1
-  wt_gdir_raw="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
+  wt_gdir_raw="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
     git -C "$pin_phys" rev-parse --absolute-git-dir 2>/dev/null)" || return 1
   wt_gdir_phys="$(_canon_existing_dir "$wt_gdir_raw")" || return 1
   [[ "$wt_gdir_phys" == "$common_dir_phys" ]] || return 1
@@ -856,7 +867,7 @@ _emit_root_unresolved() {
   echo "SOLEUR_WORKTREE_ROOT_UNRESOLVED reason=$reason_safe verb=$verb_safe mode=$mode"
   case "$reason" in
     mainworktree-unpinned)
-      echo "Remedy: non-bare linked worktree has no pinned main checkout (common after upgrade or raw git worktree add / EnterWorktree); run 'git config soleur.mainworktree <abs-path-to-main-checkout>' or run worktree-manager create once from the main checkout."
+      echo "Remedy: non-bare linked worktree has no pinned main checkout (common after upgrade or raw git worktree add / EnterWorktree); run 'git config soleur.mainworktree <abs-path-to-main-checkout>', run worktree-manager create once from the main checkout, or if .git/config is masked/read-only run commands from the main checkout."
       ;;
     mainworktree-pin-invalid)
       echo "Remedy: soleur.mainworktree in shared git config does not point to this repository's main checkout; update it with 'git config soleur.mainworktree <abs-path-to-main-checkout>'."
@@ -914,7 +925,8 @@ _validate_shared_worktree_dir() {
     _emit_containment_refused root-unresolved "$op" "$SHARED_ROOT"
     return 1
   fi
-  w_clean="$(_strip_trailing_slashes "$WORKTREE_DIR")"
+  _strip_trailing_slashes_to_var "$WORKTREE_DIR"
+  w_clean="$_STRIPPED_PATH"
   if [[ "$w_clean" != "$s_phys/.worktrees" ]]; then
     _emit_containment_refused worktree-dir-mismatch "$op" "$w_clean"
     return 1
@@ -940,7 +952,6 @@ _validate_shared_worktree_dir() {
   fi
   _VALIDATED_SHARED_PHYS="$s_phys"
   _VALIDATED_WORKTREE_DIR_PHYS="$s_phys/.worktrees"
-  WORKTREE_DIR_PHYS="$s_phys/.worktrees"
   return 0
 }
 
@@ -955,8 +966,23 @@ _validate_worktree_child_path() {
     _emit_containment_refused candidate-outside-root "$op" "empty candidate"
     return 1
   fi
+  if [[ "$op" != "orphan-reap" ]] && _path_has_crlf "$cand"; then
+    _emit_containment_refused candidate-canon-mismatch "$op" "CR/LF in candidate path"
+    return 1
+  fi
   local c_clean
-  c_clean="$(_strip_trailing_slashes "$cand")"
+  _strip_trailing_slashes_to_var "$cand"
+  c_clean="$_STRIPPED_PATH"
+  # Normalize an existing direct child registered via a symlinked ancestor strictly ABOVE S_phys
+  # (e.g. macOS /tmp -> /private/tmp or symlinked parent root), while still rejecting symlinks at/below S_phys.
+  if [[ "$c_clean" != "$w_phys/"* && "$mode" == "existing" && ! -L "$c_clean" && "$c_clean" == */* ]]; then
+    local _p_raw="${c_clean%/*}" _b_raw="${c_clean##*/}" _p_phys=""
+    if [[ ! -L "$_p_raw" && "${_p_raw##*/}" == ".worktrees" && -n "$_b_raw" && "$_b_raw" != "." && "$_b_raw" != ".." ]]; then
+      if _p_phys="$(_canon_existing_dir "$_p_raw" 2>/dev/null)" && [[ "$_p_phys" == "$w_phys" ]]; then
+        c_clean="$w_phys/$_b_raw"
+      fi
+    fi
+  fi
   if [[ "$c_clean" == "$w_phys" || "$c_clean" != "$w_phys/"* ]]; then
     _emit_containment_refused candidate-outside-root "$op" "$c_clean"
     return 1
@@ -987,7 +1013,12 @@ _validate_worktree_child_path() {
     fi
     local allow_crlf=false
     [[ "$op" == "orphan-reap" ]] && allow_crlf=true
-    if ! c_phys="$(_canon_existing_dir "$c_clean" "$allow_crlf")" || [[ "$c_phys" != "$w_phys/$base" ]]; then
+    if ! c_phys="$(_canon_existing_dir "$c_clean" "$allow_crlf" && printf x)"; then
+      _emit_containment_refused candidate-canon-mismatch "$op" "$c_clean"
+      return 1
+    fi
+    c_phys="${c_phys%x}"
+    if [[ "$c_phys" != "$w_phys/$base" ]]; then
       _emit_containment_refused candidate-canon-mismatch "$op" "$c_clean"
       return 1
     fi
@@ -997,7 +1028,7 @@ _validate_worktree_child_path() {
 }
 
 # Unified two-root resolver. Populates LOCAL_ROOT, SHARED_ROOT, SHARED_ROOT_STATE,
-# SHARED_ROOT_KIND, SHARED_ROOT_REASON, GIT_ROOT, WORKTREE_DIR, and WORKTREE_DIR_PHYS.
+# SHARED_ROOT_KIND, SHARED_ROOT_REASON, GIT_ROOT, and WORKTREE_DIR.
 # Never guesses from admin-dir suffixes and never falls back to $PWD on error.
 _resolve_worktree_roots() {
   LOCAL_ROOT=""
@@ -1007,7 +1038,6 @@ _resolve_worktree_roots() {
   SHARED_ROOT_REASON=""
   GIT_ROOT=""
   WORKTREE_DIR=""
-  WORKTREE_DIR_PHYS=""
 
   # Branch A: degraded or failed self-heal stays unresolved.
   if [[ "$_SELFHEAL_DEGRADED" == "true" || "$_SELFHEAL_FAILED" == "true" ]]; then
@@ -1064,7 +1094,7 @@ _resolve_worktree_roots() {
 
   # Parse `git worktree list --porcelain -z` with explicit exit status capture.
   local pfd="" pid="" _porcelain_rc=0 _rec="" _cur_wt="" _cur_bare=false
-  local _wt_count=0 _bare_wt_raw="" _bare_invalid=false
+  local _wt_count=0 _bare_wt_raw=""
   exec {pfd}< <(git worktree list --porcelain -z 2>/dev/null)
   pid=$!
   while IFS= read -r -d '' _rec <&"$pfd" || [[ -n "$_rec" ]]; do
@@ -1097,14 +1127,34 @@ _resolve_worktree_roots() {
     return 0
   fi
 
-  # Check whether common_dir itself is bare (either rev-parse true OR shared config core.bare=true).
+  # Branch C (evaluated BEFORE Branch B): Non-bare main checkout (normal clone,
+  # hosted Concierge masked `.git/config` #5934, or `--separate-git-dir` main checkout).
+  # A checkout inside a work tree whose gitdir equals its common dir is NEVER bare.
+  if [[ "$IS_IN_WORKTREE" == "true" && "$wt_gitdir_phys" == "$common_phys" ]]; then
+    LOCAL_ROOT="$local_top_phys"
+    GIT_ROOT="$local_top_phys"
+    SHARED_ROOT="$local_top_phys"
+    SHARED_ROOT_KIND="main-checkout"
+    SHARED_ROOT_STATE="resolved"
+    WORKTREE_DIR="$SHARED_ROOT/.worktrees"
+    return 0
+  fi
+
+  # Check whether common_dir itself is bare from shared config files first — never
+  # trust `git -C "$common_phys" rev-parse --is-bare-repository` on a `*/.git` dir
+  # or masked `.git/config` (where git defaults core.bare to true inside `.git`).
   local common_is_bare=false common_bare_raw="" common_bare_rc=0
-  common_bare_raw="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
-    git -C "$common_phys" rev-parse --is-bare-repository 2>/dev/null)" || common_bare_rc=$?
-  if (( common_bare_rc == 0 )) && [[ "$common_bare_raw" == "true" ]]; then
+  if [[ "$(git config --file "$common_phys/config" --type=bool --get core.bare 2>/dev/null || true)" == "true" ]]; then
     common_is_bare=true
-  elif [[ "$(git config --file "$common_phys/config" --type=bool --get core.bare 2>/dev/null || true)" == "true" ]]; then
+  elif [[ "$(git config --file "$common_phys/config" --type=bool --get extensions.worktreeConfig 2>/dev/null || true)" == "true" ]] \
+    && [[ "$(git config --file "$common_phys/config.worktree" --type=bool --get core.bare 2>/dev/null || true)" == "true" ]]; then
     common_is_bare=true
+  elif [[ "$common_phys" != */.git ]] && ! _config_target_masked "$common_phys/config"; then
+    common_bare_raw="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
+      git -C "$common_phys" rev-parse --is-bare-repository 2>/dev/null)" || common_bare_rc=$?
+    if (( common_bare_rc == 0 )) && [[ "$common_bare_raw" == "true" ]]; then
+      common_is_bare=true
+    fi
   fi
 
   # When common_dir is bare (`core.bare=true`) AND we are in a linked worktree with
@@ -1114,7 +1164,7 @@ _resolve_worktree_roots() {
   # `-C "$common_phys"` evaluates the main record against the shared bare config.
   if [[ "$common_is_bare" == "true" && -z "$_bare_wt_raw" ]]; then
     local _cpfd="" _cpid="" _cprc=0 _crec="" _ccur_wt="" _ccur_bare=false
-    exec {_cpfd}< <(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
+    exec {_cpfd}< <(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
       git -C "$common_phys" worktree list --porcelain -z 2>/dev/null)
     _cpid=$!
     while IFS= read -r -d '' _crec <&"$_cpfd" || [[ -n "$_crec" ]]; do
@@ -1168,19 +1218,6 @@ _resolve_worktree_roots() {
     fi
     SHARED_ROOT_STATE="resolved"
     WORKTREE_DIR="$SHARED_ROOT/.worktrees"
-    WORKTREE_DIR_PHYS="$WORKTREE_DIR"
-    return 0
-  fi
-
-  # Branch C: Non-bare main checkout (normal clone OR --separate-git-dir main checkout).
-  if [[ "$IS_IN_WORKTREE" == "true" && "$wt_gitdir_phys" == "$common_phys" ]]; then
-    LOCAL_ROOT="$local_top_phys"
-    GIT_ROOT="$local_top_phys"
-    SHARED_ROOT="$local_top_phys"
-    SHARED_ROOT_KIND="main-checkout"
-    SHARED_ROOT_STATE="resolved"
-    WORKTREE_DIR="$SHARED_ROOT/.worktrees"
-    WORKTREE_DIR_PHYS="$WORKTREE_DIR"
     return 0
   fi
 
@@ -1202,7 +1239,6 @@ _resolve_worktree_roots() {
     SHARED_ROOT_KIND="main-checkout"
     SHARED_ROOT_STATE="resolved"
     WORKTREE_DIR="$SHARED_ROOT/.worktrees"
-    WORKTREE_DIR_PHYS="$WORKTREE_DIR"
     return 0
   fi
 
@@ -1308,7 +1344,8 @@ _selfheal_bare_worktree_override() {
     if [[ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" == "true" ]]; then
       IS_IN_WORKTREE=true
     fi
-    if [[ "$(git -C "$common_dir" rev-parse --is-bare-repository 2>/dev/null || true)" == "true" ]]; then
+    if [[ "$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
+      git -C "$common_dir" rev-parse --is-bare-repository 2>/dev/null || true)" == "true" ]]; then
       IS_BARE=true
     fi
     return 0
@@ -1329,7 +1366,7 @@ _selfheal_bare_worktree_override || true
 # Compute LOCAL_ROOT / SHARED_ROOT / GIT_ROOT / WORKTREE_DIR ONCE on healed state.
 _resolve_worktree_roots
 _INIT_CLI_VERB="$(_extract_cli_verb "$@")"
-if [[ "$_SELFHEAL_FAILED" == "true" ]]; then
+if [[ "$SHARED_ROOT_STATE" != "resolved" && ( "${BASH_SOURCE[0]}" == "${0}" || "$_SELFHEAL_FAILED" == "true" ) ]]; then
   case "$_INIT_CLI_VERB" in
     list|ls|help|space-report|"")
       if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
@@ -1340,16 +1377,6 @@ if [[ "$_SELFHEAL_FAILED" == "true" ]]; then
       if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
         _emit_root_unresolved "$_INIT_CLI_VERB" refused
       fi
-      exit 1
-      ;;
-  esac
-elif [[ "$SHARED_ROOT_STATE" != "resolved" && "${BASH_SOURCE[0]}" == "${0}" ]]; then
-  case "$_INIT_CLI_VERB" in
-    list|ls|help|space-report|"")
-      _emit_root_unresolved "$_INIT_CLI_VERB" degraded
-      ;;
-    *)
-      _emit_root_unresolved "$_INIT_CLI_VERB" refused
       exit 1
       ;;
   esac
@@ -1701,7 +1728,8 @@ verify_worktree_created() {
 
   # Reject a symlinked target before invoking `git -C` on it.
   local _vwc_clean
-  _vwc_clean="$(_strip_trailing_slashes "$worktree_path")"
+  _strip_trailing_slashes_to_var "$worktree_path"
+  _vwc_clean="$_STRIPPED_PATH"
   if [[ -L "$_vwc_clean" ]]; then
     _emit_containment_refused candidate-symlink verify-cleanup "$worktree_path"
     exit 1
@@ -1973,7 +2001,7 @@ fetch_origin_branch_base() {
   # All progress/warning output goes to stderr — only the chosen ref name is
   # written to stdout so callers can capture it via $(...).
   echo -e "${BLUE}Fetching latest origin/$branch...${NC}" >&2
-  if ! git fetch --no-tags origin "$branch" 2>/dev/null; then
+  if ! git fetch --no-tags -- origin "$branch" 2>/dev/null; then
     echo -e "${YELLOW}Warning: Could not fetch origin/$branch -- using cached ref${NC}" >&2
   fi
   if git rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null 2>&1; then
@@ -2160,9 +2188,9 @@ update_branch_ref() {
   echo -e "${BLUE}Updating $branch...${NC}"
   if [[ "$IS_BARE" == "true" && "$IS_IN_WORKTREE" != "true" ]]; then
     # Bare repo root: no working tree, so use fetch with refspec
-    if git fetch --no-tags origin "$branch:$branch" 2>/dev/null; then
+    if git fetch --no-tags -- origin "$branch:$branch" 2>/dev/null; then
       echo -e "${GREEN}Updated $branch to latest (via fetch)${NC}"
-    elif git fetch --no-tags origin "$branch" 2>/dev/null; then
+    elif git fetch --no-tags -- origin "$branch" 2>/dev/null; then
       # Fast-forward failed but fetch succeeded -- force-update local ref to match remote.
       # Safe because direct commits to main are prohibited (hook-enforced).
       if git update-ref "refs/heads/$branch" "origin/$branch"; then
@@ -2173,7 +2201,7 @@ update_branch_ref() {
     fi
   else
     git checkout "$branch"
-    git pull --no-tags origin "$branch" || true
+    git pull --no-tags -- origin "$branch" || true
   fi
 }
 
@@ -2185,7 +2213,7 @@ copy_env_files() {
 
   echo -e "${BLUE}Copying environment files...${NC}"
 
-  # Find all .env* files in validated SHARED_ROOT (excluding .env.example which should be in git)
+  # Find all .env* files in validated SHARED_ROOT (excluding .env.example and plain dirs)
   local env_files=()
   local f base
   for f in "$_VALIDATED_SHARED_PHYS"/.env*; do
@@ -2193,6 +2221,10 @@ copy_env_files() {
     base="$(basename -- "$f")"
     # Skip .env.example BEFORE checking symlink/regular constraints
     [[ "$base" == ".env.example" ]] && continue
+    # Skip plain non-symlink directories (e.g. .env/ or .envs/); symlinks to dirs still hit -L below.
+    if [[ ! -L "$f" && -d "$f" ]]; then
+      continue
+    fi
     if [[ -L "$f" || ! -f "$f" ]] || _is_mountpoint_node "$f"; then
       _emit_containment_refused env-symlink-or-nonregular copy-env "$f"
       return 1
@@ -2205,7 +2237,26 @@ copy_env_files() {
     return 0
   fi
 
-  local copied=0 env_file source dest
+  # Pre-validate ALL destination and backup paths BEFORE the first copy so any
+  # refusal happens before any file in the worktree is modified.
+  local env_file source dest
+  for env_file in "${env_files[@]}"; do
+    dest="$_VALIDATED_CHILD_PHYS/$env_file"
+    if [[ -L "$dest" || -L "${dest}.backup" ]]; then
+      _emit_containment_refused env-symlink-or-nonregular copy-env "$dest"
+      return 1
+    fi
+    if [[ -e "$dest" ]] && { [[ ! -f "$dest" ]] || _is_mountpoint_node "$dest"; }; then
+      _emit_containment_refused env-symlink-or-nonregular copy-env "$dest"
+      return 1
+    fi
+    if [[ -e "${dest}.backup" ]] && { [[ ! -f "${dest}.backup" ]] || _is_mountpoint_node "${dest}.backup"; }; then
+      _emit_containment_refused env-symlink-or-nonregular copy-env "${dest}.backup"
+      return 1
+    fi
+  done
+
+  local copied=0
   for env_file in "${env_files[@]}"; do
     # Revalidate worktree containment immediately before each copy.
     _validate_worktree_child_path copy-env "$worktree_path" existing || return 1
@@ -2632,7 +2683,7 @@ heal_stale_branch() {
   # deliberately does NOT reuse fetch_origin_branch_base(): that helper falls back
   # to FETCH_HEAD / the literal branch name (never bails), which would be an unsafe
   # emptiness baseline here — heal must bail, not measure against a wrong base.
-  git fetch --no-tags origin "$from_branch" >/dev/null 2>&1 || true
+  git fetch --no-tags -- origin "$from_branch" >/dev/null 2>&1 || true
   local base_ref
   if git rev-parse --verify --quiet "refs/remotes/origin/$from_branch" >/dev/null 2>&1; then
     base_ref="refs/remotes/origin/$from_branch"
@@ -2648,7 +2699,7 @@ heal_stale_branch() {
   # standard `+refs/heads/*:refs/remotes/origin/*` fetch refspec never populate
   # those tracking refs, so relying on them silently skips the heal. The fetch
   # brings the tip's objects local so rev-list can measure it.
-  git fetch --no-tags origin "$branch" >/dev/null 2>&1 || true
+  git fetch --no-tags -- origin "$branch" >/dev/null 2>&1 || true
   # Full `refs/heads/<branch>` (not the bare name) so ls-remote's tail-at-slash
   # matching can't false-match a suffix branch (e.g. `sub/<branch>`). The trailing
   # `|| remote_sha=""` keeps a non-zero ls-remote (offline) set -e-safe.
@@ -2725,6 +2776,10 @@ create_worktree() {
   fi
   if [[ "$branch_name" == -* ]]; then
     echo -e "${RED}Error: Branch name cannot start with '-': $branch_name${NC}" >&2
+    exit 1
+  fi
+  if [[ "$from_branch" == -* ]] || _path_has_crlf "$from_branch"; then
+    echo -e "${RED}Error: Base branch name is invalid: $from_branch${NC}" >&2
     exit 1
   fi
 
@@ -2867,6 +2922,10 @@ create_for_feature() {
     echo -e "${RED}Error: Feature name cannot start with '-': $name${NC}" >&2
     exit 1
   fi
+  if [[ "$from_branch" == -* ]] || _path_has_crlf "$from_branch"; then
+    echo -e "${RED}Error: Base branch name is invalid: $from_branch${NC}" >&2
+    exit 1
+  fi
 
   local branch_name="feat-$name"
   local safe_branch
@@ -2952,6 +3011,9 @@ create_for_feature() {
 
   # Create spec directory inside the worktree so it's tracked on the feature branch
   if [[ -d "$worktree_path/knowledge-base" && ! -L "$worktree_path/knowledge-base" ]]; then
+    _validate_worktree_child_path feature "$worktree_path" existing || exit 1
+    worktree_path="$_VALIDATED_CHILD_PHYS"
+    spec_dir="$worktree_path/knowledge-base/project/specs/$safe_branch"
     if ! _has_symlink_or_mountpoint_under "$worktree_path" "knowledge-base/project/specs/$safe_branch"; then
       mkdir -p -- "$spec_dir"
       echo -e "${GREEN}Created spec directory: $spec_dir${NC}"
@@ -3021,11 +3083,12 @@ list_worktrees() {
         return 1
       fi
       [[ -d "$worktree_path" ]] || continue
-      if [[ -e "$worktree_path/.git" ]]; then
+      _validate_worktree_child_path list "$worktree_path" existing || return 1
+      wt_phys="$_VALIDATED_CHILD_PHYS"
+      if [[ -e "$wt_phys/.git" ]]; then
         count=$((count + 1))
-        worktree_name="$(basename -- "$worktree_path")"
-        wt_branch="$(git -C "$worktree_path" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "unknown")"
-        wt_phys="$(_canon_existing_dir "$worktree_path" 2>/dev/null || printf '%s' "$worktree_path")"
+        worktree_name="$(basename -- "$wt_phys")"
+        wt_branch="$(git -C "$wt_phys" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "unknown")"
         if [[ -n "$LOCAL_ROOT" && "$LOCAL_ROOT" == "$wt_phys" ]]; then
           echo -e "${GREEN}✓ $worktree_name${NC} (current) → branch: $wt_branch"
         else
@@ -3091,6 +3154,7 @@ switch_worktree() {
   local _legacy_nested=false
 
   # LEGACY-NESTED FALLBACK (hardened: no .., no symlinks/mountpoints under W_phys).
+  _validate_shared_worktree_dir switch || exit 1
   if [[ ! -d "$worktree_path" && "$worktree_name" == */* && -d "$_VALIDATED_WORKTREE_DIR_PHYS/$worktree_name" ]]; then
     if _has_symlink_or_mountpoint_under "$_VALIDATED_WORKTREE_DIR_PHYS" "$worktree_name"; then
       _emit_containment_refused switch-traversal switch "$worktree_name"
@@ -3225,8 +3289,9 @@ cleanup_worktrees() {
     echo -e "${GREEN}✓ Removed: $worktree_name${NC}"
   done
 
-  # Revalidate before removing empty .worktrees directory.
-  if _validate_shared_worktree_dir cleanup && [[ -d "$_VALIDATED_WORKTREE_DIR_PHYS" ]] && [[ -z "$(ls -A -- "$_VALIDATED_WORKTREE_DIR_PHYS" 2>/dev/null)" ]]; then
+  # Revalidate before removing empty .worktrees directory; fail closed if violated.
+  _validate_shared_worktree_dir cleanup || return 1
+  if [[ -d "$_VALIDATED_WORKTREE_DIR_PHYS" ]] && [[ -z "$(ls -A -- "$_VALIDATED_WORKTREE_DIR_PHYS" 2>/dev/null)" ]]; then
     rmdir -- "$_VALIDATED_WORKTREE_DIR_PHYS" 2>/dev/null || true
   fi
 
@@ -3428,7 +3493,7 @@ archive_kb_files() {
   local ts
   ts="${batch_ts:-$(date +%Y%m%d-%H%M%S)}"
   for f in "$dir"/*"$slug"*; do
-    [[ -f "$f" && "${f#$dir/}" != archive/* ]] || continue
+    [[ -f "$f" && "${f#"$dir"/}" != archive/* ]] || continue
     local fname
     fname=$(basename "$f")
     if [[ -e "$archive_dir/$ts-$fname" ]]; then
@@ -3484,7 +3549,10 @@ cleanup_orphan_worktree_dirs() {
   local _containment_failed=0
   local -a orphans_failed=()
   local -a orphans_failed_errno=()
+  local -a validated_dirs=()
   local dir _is_reg _registered _sub
+  # Pre-scan EVERY entry in .worktrees/ before deleting anything so a mixed batch
+  # (compliant orphan + symlink/mountpoint) refuses before mutating disk.
   for dir in "$_VALIDATED_WORKTREE_DIR_PHYS"/*; do
     [[ -e "$dir" || -L "$dir" ]] || continue
     dir="${dir%/}"
@@ -3500,7 +3568,13 @@ cleanup_orphan_worktree_dirs() {
       _containment_failed=1
       continue
     fi
-    dir="$_VALIDATED_CHILD_PHYS"
+    validated_dirs+=("$_VALIDATED_CHILD_PHYS")
+  done
+  if (( _containment_failed != 0 )); then
+    return 1
+  fi
+
+  for dir in "${validated_dirs[@]+"${validated_dirs[@]}"}"; do
     # Never reap a bare repository parked under .worktrees/.
     if [[ -f "$dir/HEAD" && -d "$dir/objects" && -d "$dir/refs" ]]; then
       [[ "$verbose" == "true" ]] && echo -e "${YELLOW}(skip) orphan $(basename -- "$dir") - bare repository, not reaping${NC}"
@@ -4216,7 +4290,8 @@ cleanup_merged_worktrees() {
     # Skip if active worktree (physical LOCAL_ROOT comparison + path-boundary check)
     if [[ -n "$worktree_path" ]]; then
       local _wt_clean _wt_phys=""
-      _wt_clean="$(_strip_trailing_slashes "$worktree_path")"
+      _strip_trailing_slashes_to_var "$worktree_path"
+      _wt_clean="$_STRIPPED_PATH"
       if [[ -L "$_wt_clean" ]]; then
         _emit_containment_refused candidate-symlink merged-reap "$worktree_path"
         _containment_failed=1
@@ -4296,7 +4371,8 @@ cleanup_merged_worktrees() {
       local last_commit_age
       last_commit_age=$(git -C "$worktree_path" log -1 --format=%ct HEAD 2>/dev/null || true)
       if [[ -n "$last_commit_age" ]]; then
-        local _now=$(date +%s)
+        local _now
+        _now=$(date +%s)
         local _delta=$(( _now - last_commit_age ))
         if (( _delta < 0 || _delta < 600 )); then
           # UNGATED, for the reason the worktree-less arm below states and this arm used to
@@ -4400,6 +4476,12 @@ cleanup_merged_worktrees() {
     # Enforce physical direct-child containment BEFORE run-ledger relocation,
     # KB archiving, worktree removal, or branch deletion.
     if [[ -n "$worktree_path" ]]; then
+      # If the registered worktree directory was already removed on disk (prunable),
+      # skip cleanly rather than paging containment with candidate-not-dir.
+      if [[ ! -e "$worktree_path" && ! -L "$worktree_path" ]]; then
+        echo "(skip) $branch - registered worktree directory missing (prunable); run 'git worktree prune' first"
+        continue
+      fi
       if ! _validate_worktree_child_path merged-reap "$worktree_path" existing; then
         _containment_failed=1
         continue
@@ -4797,7 +4879,7 @@ docker_builder_prune() {
 # report prints on every early return (lock contended, fetch failure). The inner function is called
 # bare on purpose: an `||`/`if` would switch errexit off inside it. So an inner FAILURE aborts the
 # script under `set -e` exactly as it did when the dispatch called it directly — the Docker step and
-# the report are skipped on that path, and no status read follows the call (it could never run).
+# the report are skipped on that path; the explicit `_cm_rc` check below guards non-errexit callers.
 cleanup_merged_run() {
   _SOLEUR_CLEANED_COUNT=0
   space_begin || true

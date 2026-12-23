@@ -954,22 +954,53 @@ else
   printf '%s\n' "$C24_LINK_OUT" | sed 's/^/    /'; FAIL=$((FAIL + 1))
 fi
 
-# Concierge masked config (`ln -s /dev/null`) skips _pin_shared_mainworktree non-fatally
+# Concierge masked config (`ln -s /dev/null`) stays main-checkout (NOT genuine-bare), skips
+# _pin_shared_mainworktree non-fatally, creates in $C24_MASK/.worktrees, and refuses unpinned linked WT.
 C24_MASK="$TMP/c24-masked"
 new_normal_clone "$C24_MASK"
 rm -f "$C24_MASK/.git/config"
 ln -s /dev/null "$C24_MASK/.git/config"
 set +e
-C24_MASK_OUT="$(run_sourced "$C24_MASK" '_pin_shared_mainworktree' 2>&1)"
+C24_MASK_STATE="$(run_sourced "$C24_MASK" 'echo "ROOT=$SHARED_ROOT KIND=$SHARED_ROOT_KIND BARE=$IS_BARE WT=$WORKTREE_DIR"; _pin_shared_mainworktree' 2>&1)"
 C24_MASK_RC=$?
 set -e
 CASES=$((CASES + 1)); assert_eq "0" "$C24_MASK_RC" "T-L1 Concierge masked .git/config skips _pin_shared_mainworktree non-fatally"
 CASES=$((CASES + 1))
-if printf '%s' "$C24_MASK_OUT" | grep -cE >/dev/null 'SOLEUR_GIT_CONFIG_TARGET_MASKED|SOLEUR_GIT_LOCK_TEMP_WEDGED'; then
+if printf '%s' "$C24_MASK_STATE" | grep -cF >/dev/null "ROOT=$C24_MASK KIND=main-checkout BARE=false WT=$C24_MASK/.worktrees"; then
+  echo "  PASS: T-L1 masked normal clone resolves as main-checkout (IS_BARE=false, NOT genuine-bare at .git)"; PASS=$((PASS + 1))
+else
+  echo "  FAIL: T-L1 masked normal clone misclassified"
+  printf '%s\n' "$C24_MASK_STATE" | sed 's/^/    /'; FAIL=$((FAIL + 1))
+fi
+CASES=$((CASES + 1))
+if printf '%s' "$C24_MASK_STATE" | grep -cE >/dev/null 'SOLEUR_GIT_CONFIG_TARGET_MASKED|SOLEUR_GIT_LOCK_TEMP_WEDGED'; then
   echo "  FAIL: T-L1 masked config pin skip emitted wedge marker"
-  printf '%s\n' "$C24_MASK_OUT" | sed 's/^/    /'; FAIL=$((FAIL + 1))
+  printf '%s\n' "$C24_MASK_STATE" | sed 's/^/    /'; FAIL=$((FAIL + 1))
 else
   echo "  PASS: T-L1 masked config pin skip emitted zero wedge markers"; PASS=$((PASS + 1))
+fi
+set +e
+C24_MASK_CREATE="$(run_cli "$C24_MASK" --yes create feat-masked main 2>&1)"
+C24_MASK_CREATE_RC=$?
+set -e
+CASES=$((CASES + 1))
+if (( C24_MASK_CREATE_RC == 0 )) && [[ -d "$C24_MASK/.worktrees/feat-masked" && ! -e "$C24_MASK/.git/.worktrees" ]]; then
+  echo "  PASS: T-L1 masked normal clone create lands in repo/.worktrees (never .git/.worktrees)"; PASS=$((PASS + 1))
+else
+  echo "  FAIL: T-L1 masked normal clone create failed or landed in .git/.worktrees (rc=$C24_MASK_CREATE_RC)"
+  printf '%s\n' "$C24_MASK_CREATE" | sed 's/^/    /'; FAIL=$((FAIL + 1))
+fi
+set +e
+C24_MASK_LINK="$(run_cli "$C24_MASK/.worktrees/feat-masked" --yes create feat-masked2 main 2>&1)"
+C24_MASK_LINK_RC=$?
+set -e
+CASES=$((CASES + 1))
+if (( C24_MASK_LINK_RC != 0 )) && printf '%s' "$C24_MASK_LINK" | grep -cF >/dev/null 'SOLEUR_WORKTREE_ROOT_UNRESOLVED reason=mainworktree-unpinned verb=create mode=refused' \
+   && [[ ! -e "$C24_MASK/.git/.worktrees" ]]; then
+  echo "  PASS: T-L1 linked worktree of masked normal clone fails closed with mainworktree-unpinned"; PASS=$((PASS + 1))
+else
+  echo "  FAIL: T-L1 linked worktree of masked normal clone bypassed unpinned refusal (rc=$C24_MASK_LINK_RC)"
+  printf '%s\n' "$C24_MASK_LINK" | sed 's/^/    /'; FAIL=$((FAIL + 1))
 fi
 
 # ---------------------------------------------------------------------------------
@@ -1249,19 +1280,35 @@ done
 CASES=$((CASES + 1)); assert_eq "0" "$C29_FAILS" "T-C2 live symlinked candidate (incl. trailing /) refused across all surfaces"
 CASES=$((CASES + 1)); assert_eq "SENTINEL-C29" "$(cat "$C29_OUT/sentinel.txt")" "T-C2 outside sentinel intact after live candidate symlink tests"
 
-# Two-candidate batch (compliant first child + symlink second child) + dangling child
+# Two-candidate batch (compliant first child + live symlink + dangling symlink):
+# pre-scan must refuse BOTH symlinks before deleting a-good-orphan (so "No files were modified or deleted" holds).
 mkdir -p "$C29/.worktrees/a-good-orphan"
 ln -s "$TMP/c29-missing" "$C29/.worktrees/z-dangling"
 set +e
 C29_BATCH_OUT="$(run_sourced "$C29" 'cleanup_orphan_worktree_dirs true' 2>&1)"
 C29_BATCH_RC=$?
 set -e
+C29_REFUSAL_COUNT="$(printf '%s\n' "$C29_BATCH_OUT" | grep -cF 'SOLEUR_WORKTREE_CONTAINMENT_REFUSED reason=candidate-symlink op=orphan-reap' || true)"
 CASES=$((CASES + 1))
-if (( C29_BATCH_RC != 0 )) && printf '%s' "$C29_BATCH_OUT" | grep -cF >/dev/null 'SOLEUR_WORKTREE_CONTAINMENT_REFUSED' \
-   && [[ "$(cat "$C29_OUT/sentinel.txt")" == "SENTINEL-C29" ]]; then
-  echo "  PASS: T-C2 two-candidate batch + dangling symlink returns nonzero and preserves sentinel"; PASS=$((PASS + 1))
+if (( C29_BATCH_RC != 0 && C29_REFUSAL_COUNT == 2 )) \
+   && [[ -d "$C29/.worktrees/a-good-orphan" && "$(cat "$C29_OUT/sentinel.txt")" == "SENTINEL-C29" ]]; then
+  echo "  PASS: T-C2 mixed batch refused both symlinks (count=2) before deleting a-good-orphan and preserved sentinel"; PASS=$((PASS + 1))
 else
-  echo "  FAIL: T-C2 two-candidate batch failed to fail closed (rc=$C29_BATCH_RC)"; FAIL=$((FAIL + 1))
+  echo "  FAIL: T-C2 mixed batch failed (rc=$C29_BATCH_RC count=$C29_REFUSAL_COUNT)"
+  printf '%s\n' "$C29_BATCH_OUT" | sed 's/^/    /'; FAIL=$((FAIL + 1))
+fi
+# Isolate dangling symlink alone (remove wt-link) so dangling-symlink refusal is independently pinned
+rm -f "$C29/.worktrees/wt-link"
+set +e
+C29_DANG_ONLY="$(run_sourced "$C29" 'cleanup_orphan_worktree_dirs true' 2>&1)"
+C29_DANG_ONLY_RC=$?
+set -e
+CASES=$((CASES + 1))
+if (( C29_DANG_ONLY_RC != 0 )) && printf '%s' "$C29_DANG_ONLY" | grep -cF >/dev/null 'SOLEUR_WORKTREE_CONTAINMENT_REFUSED reason=candidate-symlink op=orphan-reap' \
+   && [[ -d "$C29/.worktrees/a-good-orphan" ]]; then
+  echo "  PASS: T-C2 isolated dangling child symlink refused nonzero before any deletion"; PASS=$((PASS + 1))
+else
+  echo "  FAIL: T-C2 isolated dangling child symlink was not refused (rc=$C29_DANG_ONLY_RC)"; FAIL=$((FAIL + 1))
 fi
 
 # ---------------------------------------------------------------------------------
@@ -1458,9 +1505,23 @@ if (( C33_E1_RC != 0 && C33_E2_RC != 0 && C33_E3_RC != 0 )) \
 else
   echo "  FAIL: T-C6 symlinked .env/.env.backup not refused (rc=$C33_E1_RC/$C33_E2_RC/$C33_E3_RC)"; FAIL=$((FAIL + 1))
 fi
+# Plain non-symlink .env/ directory in SHARED_ROOT is skipped cleanly (never falsely aborts create/copy-env)
+rm -f "$C33/.worktrees/wt-env/.env.local" "$C33/.worktrees/wt-env/.env.local.backup"
+mkdir -p "$C33/.env"
+set +e
+C33_ENVDIR_OUT="$(run_sourced "$C33" "copy_env_files '$C33/.worktrees/wt-env'" 2>&1)"
+C33_ENVDIR_RC=$?
+set -e
+CASES=$((CASES + 1))
+if (( C33_ENVDIR_RC == 0 )) && [[ -f "$C33/.worktrees/wt-env/.env.local" ]]; then
+  echo "  PASS: T-C6 plain non-symlink .env/ directory skipped cleanly while copying regular .env.local"; PASS=$((PASS + 1))
+else
+  echo "  FAIL: T-C6 plain .env/ directory falsely aborted copy_env_files (rc=$C33_ENVDIR_RC)"
+  printf '%s\n' "$C33_ENVDIR_OUT" | sed 's/^/    /'; FAIL=$((FAIL + 1))
+fi
 
 # ---------------------------------------------------------------------------------
-echo "Case 34: [T-C7] switch_worktree traversal guard, leading-dash branch refusal, legacy nested switch"
+echo "Case 34: [T-C7] switch_worktree traversal guard, leading-dash branch/from refusal, CR/LF create refusal, legacy nested switch"
 C34="$TMP/c34"
 new_normal_clone "$C34"
 mkdir -p "$C34/.worktrees/ci/legacy"
@@ -1468,6 +1529,7 @@ set +e
 C34_SW_BAD="$(run_cli "$C34" switch '../../../etc' 2>&1)"; C34_SW_BAD_RC=$?
 C34_DASH1="$(run_cli "$C34" --yes create -flag main 2>&1)"; C34_DASH1_RC=$?
 C34_DASH2="$(run_cli "$C34" --yes feature -flag main 2>&1)"; C34_DASH2_RC=$?
+C34_FROM_DASH="$(run_cli "$C34" --yes create feat-ok --upload-pack=evil 2>&1)"; C34_FROM_DASH_RC=$?
 C34_SW_OK="$(run_sourced "$C34" 'switch_worktree "ci/legacy" >/dev/null 2>&1 && pwd -P' 2>&1)"; C34_SW_OK_RC=$?
 set -e
 CASES=$((CASES + 1))
@@ -1477,10 +1539,33 @@ else
   echo "  FAIL: T-C7 switch traversal was not refused (rc=$C34_SW_BAD_RC)"; FAIL=$((FAIL + 1))
 fi
 CASES=$((CASES + 1))
-if (( C34_DASH1_RC != 0 && C34_DASH2_RC != 0 )); then
-  echo "  PASS: T-C7 leading-dash branch names refused by create and feature"; PASS=$((PASS + 1))
+if (( C34_DASH1_RC != 0 && C34_DASH2_RC != 0 )) \
+   && printf '%s' "$C34_DASH1" | grep -qF "cannot start with '-'" \
+   && printf '%s' "$C34_DASH2" | grep -qF "cannot start with '-'"; then
+  echo "  PASS: T-C7 leading-dash branch/feature names refused with explicit guard message"; PASS=$((PASS + 1))
 else
-  echo "  FAIL: T-C7 leading-dash branch names not refused (rc=$C34_DASH1_RC/$C34_DASH2_RC)"; FAIL=$((FAIL + 1))
+  echo "  FAIL: T-C7 leading-dash branch names not refused by guard (rc=$C34_DASH1_RC/$C34_DASH2_RC)"; FAIL=$((FAIL + 1))
+fi
+CASES=$((CASES + 1))
+if (( C34_FROM_DASH_RC != 0 )) && printf '%s' "$C34_FROM_DASH" | grep -qF 'Base branch name is invalid'; then
+  echo "  PASS: T-C7 leading-dash from_branch (--upload-pack=evil) refused before git fetch"; PASS=$((PASS + 1))
+else
+  echo "  FAIL: T-C7 leading-dash from_branch not refused (rc=$C34_FROM_DASH_RC)"; FAIL=$((FAIL + 1))
+fi
+# CR/LF branch name refused before first write on a fresh repo without .worktrees/
+C34_CRLF="$TMP/c34-crlf"
+new_normal_clone "$C34_CRLF"
+set +e
+C34_CRLF_OUT="$(run_cli "$C34_CRLF" --yes create $'bad\nSOLEUR_FAKE=1' main 2>&1)"
+C34_CRLF_RC=$?
+set -e
+CASES=$((CASES + 1))
+if (( C34_CRLF_RC != 0 )) && printf '%s' "$C34_CRLF_OUT" | grep -qF 'SOLEUR_WORKTREE_CONTAINMENT_REFUSED' \
+   && [[ ! -e "$C34_CRLF/.worktrees" && ! -e "$C34_CRLF/.gitignore" ]]; then
+  echo "  PASS: T-C7 CR/LF branch name refused by containment before creating .worktrees or .gitignore"; PASS=$((PASS + 1))
+else
+  echo "  FAIL: T-C7 CR/LF branch name bypassed creatable containment (rc=$C34_CRLF_RC)"
+  printf '%s\n' "$C34_CRLF_OUT" | sed 's/^/    /'; FAIL=$((FAIL + 1))
 fi
 CASES=$((CASES + 1))
 if (( C34_SW_OK_RC == 0 )) && printf '%s' "$C34_SW_OK" | grep -cF >/dev/null "$C34/.worktrees/ci/legacy"; then
@@ -1493,7 +1578,8 @@ fi
 echo "Case 35: [T-D1] Stubbed failed/empty/relative/CR-LF/non-dir Git queries fail closed before first write"
 C35="$TMP/c35"
 C35_SHIM="$TMP/c35-shim"
-mkdir -p "$C35_SHIM"
+C35_CR_DIR="$TMP/c35-real-"$'\r'"-dir"
+mkdir -p "$C35_SHIM" "$C35_CR_DIR"
 new_normal_clone "$C35"
 REAL_GIT="$(command -v git)"
 cat > "$C35_SHIM/git" <<GITSHIM
@@ -1502,8 +1588,8 @@ if [[ "\$*" == *"--git-common-dir"* ]]; then
   case "\${SOLEUR_GIT_FAULT:-}" in
     fail) exit 128 ;;
     empty) exit 0 ;;
-    relative) printf 'relative/path\n'; exit 0 ;;
-    crlf) printf '/tmp/bad\rpath\n'; exit 0 ;;
+    relative) printf '.git\n'; exit 0 ;;
+    crlf) printf '%s\n' "$C35_CR_DIR"; exit 0 ;;
     nodir) printf '/tmp/definitely-missing-dir-14419\n'; exit 0 ;;
   esac
 fi
@@ -1665,73 +1751,91 @@ else
   fi
 fi
 
-# M2: Restoring 5dd8c2c */.git suffix-strip fallback for unpinned linked worktree flips refusal to leak
-git config --file "$C26/decoy/.git/config" --unset-all soleur.mainworktree 2>/dev/null || true
+# M2: Restoring 5dd8c2c */.git suffix-strip fallback makes real CLI `create` leak into decoy/.worktrees
+C38_M2="$TMP/c38-m2"
+mkdir -p "$C38_M2/decoy" "$C38_M2/real"
+git init -q -b main --separate-git-dir "$C38_M2/decoy/.git" "$C38_M2/real" >/dev/null 2>&1
+git -C "$C38_M2/real" config user.email "test@test.local"
+git -C "$C38_M2/real" config user.name "Test"
+git -C "$C38_M2/real" config commit.gpgsign false
+git -C "$C38_M2/real" commit -q --allow-empty -m "init"
+git -C "$C38_M2/real" worktree add -q "$C38_M2/real/.worktrees/wt-m2" -b wt-m2 main >/dev/null 2>&1
 perl -0777 -pe 's/SHARED_ROOT_REASON="mainworktree-unpinned"/SHARED_ROOT="\${common_phys%\/.git}"; SHARED_ROOT_KIND="main-checkout"; SHARED_ROOT_STATE="resolved"; WORKTREE_DIR="\$SHARED_ROOT\/.worktrees"/' \
   "$SCRIPT" > "$C38_MUT/wm-m2.sh"
 CASES=$((CASES + 1))
 if ! cmp -s "$SCRIPT" "$C38_MUT/wm-m2.sh"; then
   set +e
-  M2_OUT="$(run_sourced_with "$C38_MUT/wm-m2.sh" "$C26/real/.worktrees/wt-sep" 'echo "STATE=$SHARED_ROOT_STATE ROOT=$SHARED_ROOT"' 2>&1)"
+  M2_OUT="$(cd "$C38_M2/real/.worktrees/wt-m2" && bash "$C38_MUT/wm-m2.sh" --yes create feat-m2 main 2>&1)"
+  M2_RC=$?
   set -e
-  if printf '%s' "$M2_OUT" | grep -cF >/dev/null "STATE=resolved ROOT=$C26/decoy"; then
-    echo "  PASS: M2 restoring 5dd8c2c suffix-strip leaks to decoy (proving T-L4 kills it)"; PASS=$((PASS + 1))
+  if (( M2_RC == 0 )) && [[ -d "$C38_M2/decoy/.worktrees/feat-m2" ]]; then
+    echo "  PASS: M2 restoring 5dd8c2c suffix-strip leaks real CLI create into decoy/.worktrees (proving T-L4 kills it)"; PASS=$((PASS + 1))
   else
-    echo "  FAIL: M2 suffix-strip mutant did not produce expected decoy leak ($M2_OUT)"; FAIL=$((FAIL + 1))
+    echo "  FAIL: M2 suffix-strip mutant did not leak create into decoy (rc=$M2_RC)"
+    printf '%s\n' "$M2_OUT" | tail -n 5 | sed 's/^/    /'; FAIL=$((FAIL + 1))
   fi
 else
   echo "  FAIL: M2 mutation did not land"; FAIL=$((FAIL + 1))
 fi
 
-# M3: Disabling _require_resolved_shared_root lets unresolved create bypass refusal
+# M3: Disabling _require_resolved_shared_root lets a sourced mutating verb skip SOLEUR_WORKTREE_ROOT_UNRESOLVED
+C38_M3="$TMP/c38-m3"
+new_normal_clone "$C38_M3"
+add_worktree "$C38_M3" "wt-m3"
 perl -0777 -pe 's/_require_resolved_shared_root\(\) \{/_require_resolved_shared_root() { return 0;/s' \
   "$SCRIPT" > "$C38_MUT/wm-m3.sh"
 CASES=$((CASES + 1))
 if ! cmp -s "$SCRIPT" "$C38_MUT/wm-m3.sh"; then
   set +e
-  M3_OUT="$(run_sourced_with "$C38_MUT/wm-m3.sh" "$C36_WT" '_require_resolved_shared_root create && echo BYPASSED' 2>&1)"
+  M3_OUT="$(run_sourced_with "$C38_MUT/wm-m3.sh" "$C38_M3/.worktrees/wt-m3" 'cleanup_orphan_worktree_dirs true' 2>&1)"
   set -e
-  if printf '%s' "$M3_OUT" | grep -cF >/dev/null 'BYPASSED'; then
-    echo "  PASS: M3 disabling _require_resolved_shared_root bypasses guard (proving T-D1/T-D2 kill it)"; PASS=$((PASS + 1))
+  if ! printf '%s' "$M3_OUT" | grep -cF >/dev/null 'SOLEUR_WORKTREE_ROOT_UNRESOLVED'; then
+    echo "  PASS: M3 disabling _require_resolved_shared_root drops ROOT_UNRESOLVED on sourced orphan-reap (proving T-D1/T-D2 kill it)"; PASS=$((PASS + 1))
   else
-    echo "  FAIL: M3 mutant did not bypass guard"; FAIL=$((FAIL + 1))
+    echo "  FAIL: M3 mutant still emitted SOLEUR_WORKTREE_ROOT_UNRESOLVED"; FAIL=$((FAIL + 1))
   fi
 else
   echo "  FAIL: M3 mutation did not land"; FAIL=$((FAIL + 1))
 fi
 
-# M4: Disabling symlink check in _validate_shared_worktree_dir lets symlinked .worktrees pass
+# M4: Disabling -L check in _validate_shared_worktree_dir lets a dangling .worktrees symlink pass orphan-reap rc=0
+C38_M4="$TMP/c38-m4"
+new_normal_clone "$C38_M4"
+ln -s "$TMP/c38-m4-missing-target" "$C38_M4/.worktrees"
 perl -0777 -pe 's/if \[\[ -L "\$w_clean" \]\]; then\n\s+_emit_containment_refused worktree-dir-symlink/if false; then\n    _emit_containment_refused worktree-dir-symlink/s' \
   "$SCRIPT" > "$C38_MUT/wm-m4.sh"
 CASES=$((CASES + 1))
 if ! cmp -s "$SCRIPT" "$C38_MUT/wm-m4.sh"; then
-  rm -f "$C28/.worktrees"
-  ln -s "$C28_OUT" "$C28/.worktrees"
   set +e
-  M4_OUT="$(run_sourced_with "$C38_MUT/wm-m4.sh" "$C28" '_validate_shared_worktree_dir cleanup' 2>&1)"
+  M4_OUT="$(run_sourced_with "$C38_MUT/wm-m4.sh" "$C38_M4" 'cleanup_orphan_worktree_dirs true' 2>&1)"
   M4_RC=$?
   set -e
-  if ! printf '%s' "$M4_OUT" | grep -cF >/dev/null 'reason=worktree-dir-symlink'; then
-    echo "  PASS: M4 removing worktree-dir symlink check drops worktree-dir-symlink refusal (proving T-C1 kills it)"; PASS=$((PASS + 1))
+  if (( M4_RC == 0 )) && ! printf '%s' "$M4_OUT" | grep -cF >/dev/null 'SOLEUR_WORKTREE_CONTAINMENT_REFUSED'; then
+    echo "  PASS: M4 removing -L check lets dangling .worktrees symlink exit 0 without refusal (proving T-C1 kills it)"; PASS=$((PASS + 1))
   else
-    echo "  FAIL: M4 mutant still emitted worktree-dir-symlink"; FAIL=$((FAIL + 1))
+    echo "  FAIL: M4 mutant still refused dangling .worktrees symlink (rc=$M4_RC)"; FAIL=$((FAIL + 1))
   fi
 else
   echo "  FAIL: M4 mutation did not land"; FAIL=$((FAIL + 1))
 fi
 
-# M5: Disabling _validate_worktree_child_path lets worktrees-evil pass validation
+# M5: Disabling _validate_worktree_child_path lets verify_worktree_created delete .worktrees-evil/victim/sentinel.txt
+C38_M5="$TMP/c38-m5"
+new_normal_clone "$C38_M5"
+mkdir -p "$C38_M5/.worktrees-evil/victim"
+printf 'M5-EVIL\n' > "$C38_M5/.worktrees-evil/victim/sentinel.txt"
 perl -0777 -pe 's/_validate_worktree_child_path\(\) \{/_validate_worktree_child_path() { _VALIDATED_CHILD_PHYS="\$2"; return 0;/s' \
   "$SCRIPT" > "$C38_MUT/wm-m5.sh"
 CASES=$((CASES + 1))
 if ! cmp -s "$SCRIPT" "$C38_MUT/wm-m5.sh"; then
   set +e
-  M5_OUT="$(run_sourced_with "$C38_MUT/wm-m5.sh" "$C31" "_validate_worktree_child_path verify-cleanup '$C31/.worktrees-evil/victim' existing && echo EVIL_ACCEPTED" 2>&1)"
+  M5_OUT="$(run_sourced_with "$C38_MUT/wm-m5.sh" "$C38_M5" "verify_worktree_created '$C38_M5/.worktrees-evil/victim' 'feat-evil' 'main'" 2>&1)"
   set -e
-  if printf '%s' "$M5_OUT" | grep -cF >/dev/null 'EVIL_ACCEPTED'; then
-    echo "  PASS: M5 neutering _validate_worktree_child_path accepts worktrees-evil (proving T-C4 kills it)"; PASS=$((PASS + 1))
+  if ! printf '%s' "$M5_OUT" | grep -cF >/dev/null 'SOLEUR_WORKTREE_CONTAINMENT_REFUSED' \
+     && [[ ! -e "$C38_M5/.worktrees-evil/victim/sentinel.txt" ]]; then
+    echo "  PASS: M5 neutering _validate_worktree_child_path lets verify_worktree_created delete worktrees-evil sentinel (proving T-C4 kills it)"; PASS=$((PASS + 1))
   else
-    echo "  FAIL: M5 mutant did not accept worktrees-evil"; FAIL=$((FAIL + 1))
+    echo "  FAIL: M5 mutant did not delete worktrees-evil sentinel via verify_worktree_created"; FAIL=$((FAIL + 1))
   fi
 else
   echo "  FAIL: M5 mutation did not land"; FAIL=$((FAIL + 1))
@@ -1799,7 +1903,7 @@ fi
 # every row goes quiet AND so does the floor that exists to notice the quiet —
 # the suite prints a total and exits 0. A floor enforced through the suspect
 # cannot witness the suspect.
-MIN_ASSERTIONS=133
+MIN_ASSERTIONS=140
 _total=$((PASS + FAIL))
 if (( _total < MIN_ASSERTIONS )); then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \

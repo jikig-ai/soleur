@@ -25,13 +25,12 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
 fi
 
 _resolve_cleanup() {
-  unset _resolve_is_bare _resolve_in_wt _resolve_git_dir _resolve_git_dir_phys \
+  unset _resolve_is_bare _resolve_git_dir _resolve_git_dir_phys \
     _resolve_common_dir _resolve_common_dir_phys _resolve_top_raw _resolve_top_phys \
     _resolve_porcelain_rc _resolve_rec _resolve_cur_wt _resolve_cur_bare \
     _resolve_bare_wt _resolve_bare_phys _resolve_common_is_bare _resolve_pin_raw \
     _resolve_pin_phys _resolve_pin_in_wt _resolve_pin_top _resolve_pin_gdir \
-    _resolve_rc _resolve_fallback_parent _resolve_c_rc _resolve_c_rec \
-    _resolve_c_wt _resolve_c_bare
+    _resolve_rc _resolve_fallback_parent
   unset -f _resolve_cleanup _resolve_canon_dir _resolve_has_crlf _resolve_porcelain_bare_wt
 }
 
@@ -86,7 +85,7 @@ _resolve_porcelain_bare_wt() {
   done < <(
     _rc=0
     if [[ -n "$_cdir" ]]; then
-      env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
+      env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
         git -C "$_cdir" worktree list --porcelain -z 2>/dev/null || _rc=$?
     else
       git worktree list --porcelain -z 2>/dev/null || _rc=$?
@@ -99,8 +98,11 @@ _resolve_porcelain_bare_wt() {
   [[ "$_resolve_porcelain_rc" == "0" ]]
 }
 
+# shellcheck disable=SC2034 # Exported outputs consumed by sourcing callers
 IS_BARE=false
+# shellcheck disable=SC2034
 GIT_ROOT=""
+# shellcheck disable=SC2034
 GIT_COMMON_ROOT=""
 
 _resolve_rc=0
@@ -138,6 +140,7 @@ _resolve_common_dir_phys="$(_resolve_canon_dir "$_resolve_common_dir")" || {
 }
 
 if [[ "$_resolve_is_bare" == "true" ]]; then
+  # shellcheck disable=SC2034 # Exported output consumed by sourcing callers
   IS_BARE=true
   if ! _resolve_porcelain_bare_wt ""; then
     echo "Error: Could not resolve bare repository root." >&2
@@ -188,9 +191,21 @@ if [[ "$_resolve_git_dir_phys" == "$_resolve_common_dir_phys" ]]; then
   return 0
 fi
 
-# Linked worktree: check first whether the shared common dir is a bare repository.
-_resolve_common_is_bare="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
-  git -C "$_resolve_common_dir_phys" rev-parse --is-bare-repository 2>/dev/null || true)"
+# Linked worktree: check first whether the shared common dir is genuinely bare.
+# Read shared config files first — never trust `git -C "$common" rev-parse --is-bare-repository`
+# on a `*/.git` dir or masked `.git/config` (#5934), where git defaults core.bare to true.
+_resolve_common_is_bare=false
+if [[ "$(git config --file "$_resolve_common_dir_phys/config" --type=bool --get core.bare 2>/dev/null || true)" == "true" ]]; then
+  _resolve_common_is_bare=true
+elif [[ "$(git config --file "$_resolve_common_dir_phys/config" --type=bool --get extensions.worktreeConfig 2>/dev/null || true)" == "true" ]] \
+  && [[ "$(git config --file "$_resolve_common_dir_phys/config.worktree" --type=bool --get core.bare 2>/dev/null || true)" == "true" ]]; then
+  _resolve_common_is_bare=true
+elif [[ "$_resolve_common_dir_phys" != */.git && ! -c "$_resolve_common_dir_phys/config" ]]; then
+  if [[ "$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
+    git -C "$_resolve_common_dir_phys" rev-parse --is-bare-repository 2>/dev/null || true)" == "true" ]]; then
+    _resolve_common_is_bare=true
+  fi
+fi
 if [[ "$_resolve_common_is_bare" == "true" ]]; then
   if ! _resolve_porcelain_bare_wt "$_resolve_common_dir_phys"; then
     echo "Error: Could not resolve bare common root." >&2
@@ -224,11 +239,11 @@ if [[ "$_resolve_rc" -eq 0 && -n "$_resolve_pin_raw" ]]; then
     _resolve_cleanup
     return 1
   }
-  _resolve_pin_in_wt="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
+  _resolve_pin_in_wt="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
     git -C "$_resolve_pin_phys" rev-parse --is-inside-work-tree 2>/dev/null || true)"
-  _resolve_pin_top="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
+  _resolve_pin_top="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
     git -C "$_resolve_pin_phys" rev-parse --show-toplevel 2>/dev/null || true)"
-  _resolve_pin_gdir="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
+  _resolve_pin_gdir="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
     git -C "$_resolve_pin_phys" rev-parse --absolute-git-dir 2>/dev/null || true)"
   _resolve_pin_top="$(_resolve_canon_dir "$_resolve_pin_top" 2>/dev/null || true)"
   _resolve_pin_gdir="$(_resolve_canon_dir "$_resolve_pin_gdir" 2>/dev/null || true)"
@@ -251,6 +266,7 @@ if [[ "$_resolve_common_dir_phys" == */.git ]]; then
     _resolve_cleanup
     return 1
   }
+  # shellcheck disable=SC2034 # Exported output consumed by sourcing callers
   GIT_COMMON_ROOT="$_resolve_fallback_parent"
   _resolve_cleanup
   return 0

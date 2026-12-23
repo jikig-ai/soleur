@@ -148,8 +148,8 @@ assert_eq "" "$LEAKED_ERR" "zero _resolve_* vars or functions leaked on rc=1"
 rm -rf "$TEST_DIR" "$TEST_NOGIT"
 echo ""
 
-# Test 12: --separate-git-dir ending in /.git (main + linked before/after pinning)
-echo "Test 12: --separate-git-dir ending in /.git (main + linked pinned)"
+# Test 12: --separate-git-dir ending in /.git (main + linked pinned + invalid pins)
+echo "Test 12: --separate-git-dir ending in /.git (main + linked pinned + invalid pins)"
 TEST_DIR=$(mktemp -d -p "$SUITE_TMP")
 assert_fixture_dir "$TEST_DIR"
 mkdir -p "$TEST_DIR/decoy" "$TEST_DIR/real"
@@ -235,6 +235,25 @@ git -C "$TEST_DIR/real-parent/repo" init -q
 ln -s "$TEST_DIR/real-parent" "$TEST_DIR/link-parent"
 SYM_RES=$(set -euo pipefail; cd "$TEST_DIR/link-parent/repo" && source "$HELPER" && echo "ROOT=$GIT_ROOT COMMON=$GIT_COMMON_ROOT")
 assert_eq "ROOT=$TEST_DIR/real-parent/repo COMMON=$TEST_DIR/real-parent/repo" "$SYM_RES" "symlinked parent canonicalized to physical path under set -euo pipefail"
+rm -rf "$TEST_DIR"
+echo ""
+
+# Test 16: Masked .git/config on normal clone + linked worktree does NOT misclassify as bare (#5934 / #14419)
+echo "Test 16: Masked .git/config on normal clone + linked worktree"
+TEST_DIR=$(mktemp -d -p "$SUITE_TMP")
+assert_fixture_dir "$TEST_DIR"
+git -C "$TEST_DIR" init -q -b main
+git -C "$TEST_DIR" config user.email "test@test.local"
+git -C "$TEST_DIR" config user.name "Test"
+git -C "$TEST_DIR" config commit.gpgsign false
+git -C "$TEST_DIR" commit -q --allow-empty -m "init"
+git -C "$TEST_DIR" worktree add -q "$TEST_DIR/.worktrees/wt-mask" -b wt-mask main
+rm -f "$TEST_DIR/.git/config"
+ln -s /dev/null "$TEST_DIR/.git/config"
+MASK_MAIN=$(cd "$TEST_DIR" && source "$HELPER" && echo "ROOT=$GIT_ROOT COMMON=$GIT_COMMON_ROOT BARE=$IS_BARE")
+assert_eq "ROOT=$TEST_DIR COMMON=$TEST_DIR BARE=false" "$MASK_MAIN" "masked normal main clone resolves to repo root with IS_BARE=false"
+MASK_WT=$(cd "$TEST_DIR/.worktrees/wt-mask" && source "$HELPER" && echo "ROOT=$GIT_ROOT COMMON=$GIT_COMMON_ROOT BARE=$IS_BARE")
+assert_eq "ROOT=$TEST_DIR/.worktrees/wt-mask COMMON=$TEST_DIR BARE=false" "$MASK_WT" "linked worktree of masked normal clone resolves GIT_COMMON_ROOT to repo root (not .git)"
 rm -rf "$TEST_DIR"
 echo ""
 
