@@ -415,7 +415,7 @@
 11	plugins/soleur/skills/constraint-scaffold/test/boundary.test.sh
 1	plugins/soleur/skills/eval-harness/scripts/gen-models.sh
 2	plugins/soleur/skills/feature-video/scripts/check_deps.sh
-24	plugins/soleur/skills/git-worktree/scripts/worktree-manager.sh
+21	plugins/soleur/skills/git-worktree/scripts/worktree-manager.sh
 1	plugins/soleur/skills/git-worktree/test/lease-protects-active.test.sh
 1	plugins/soleur/skills/git-worktree/test/reap-archive-persistence.test.sh
 1	plugins/soleur/skills/incident/test/redact-sentinel.test.sh
@@ -558,6 +558,7 @@
 1	scripts/followthroughs/t5-skip-persistence-bound-7510.test.sh
 1	scripts/followthroughs/web2-luks-live-6931.test.sh
 2	scripts/followthroughs/zot-soak-6122.test.sh
+5	scripts/fr-s2-probe.sh
 1	scripts/generate-article-30-register.sh
 6	scripts/generate-kb-index.sh
 1	scripts/grok-fidelity-bootstrap.sh

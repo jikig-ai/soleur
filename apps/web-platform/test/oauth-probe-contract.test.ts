@@ -17,8 +17,9 @@ import {
   GITHUB_AUTHORIZE_PAGE_ANCHORS,
 } from "@/server/inngest/functions/oauth-probe-sentinels";
 
-// The three callback URLs the GitHub App `soleur-ai` (client_id Iv23...)
-// MUST have registered. Any missing entry breaks the corresponding flow.
+// The three callback URLs the GitHub App `soleur-customer` (client_id
+// Iv23lifGzTlhd7BKUF8c; migrated off `soleur-ai` in #14428) MUST have registered.
+// Any missing entry breaks the corresponding flow.
 //   - github_resolve   : Flow B, App-direct OAuth via /api/auth/github-resolve
 //   - supabase_custom  : Flow A primary, Supabase advertises custom domain
 //   - supabase_canonical: Flow A fallback during custom-domain CNAME re-provision

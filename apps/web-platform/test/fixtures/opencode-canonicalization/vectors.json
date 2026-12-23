@@ -1,0 +1,66 @@
+{
+  "schemaVersion": "opencode.canonical.vectors.v1",
+  "synthesized": true,
+  "vectors": [
+    {
+      "id": "key-order-utf16",
+      "domain": "opencode.binding.v1",
+      "input": {
+        "z": 1,
+        "a": "hello",
+        "\u00e9": "latin-small-e-acute",
+        "\u20ac": "euro",
+        "\ud834\udd1e": "g-clef",
+        "\ufb33": "hebrew-dalet-dagesh"
+      },
+      "expectedCanonical": "{\"a\":\"hello\",\"z\":1,\"\u00e9\":\"latin-small-e-acute\",\"\u20ac\":\"euro\",\"\ud834\udd1e\":\"g-clef\",\"\ufb33\":\"hebrew-dalet-dagesh\"}"
+    },
+    {
+      "id": "nested-arrays-and-primitives",
+      "domain": "opencode.authorization.v1",
+      "input": {
+        "b": [3, 2, 1, null, true, false],
+        "a": {
+          "y": 0,
+          "x": -0
+        }
+      },
+      "expectedCanonical": "{\"a\":{\"x\":0,\"y\":0},\"b\":[3,2,1,null,true,false]}"
+    },
+    {
+      "id": "escaped-controls-and-quotes",
+      "domain": "opencode.receipt.v1",
+      "input": {
+        "text": "line1\nline2\t\"quoted\"\\slash\b\f\r\u0000\u001f"
+      },
+      "expectedCanonical": "{\"text\":\"line1\\nline2\\t\\\"quoted\\\"\\\\slash\\b\\f\\r\\u0000\\u001f\"}"
+    },
+    {
+      "id": "number-serialization-rfc8785",
+      "domain": "opencode.usage.v1",
+      "input": {
+        "int": 42,
+        "zero": 0,
+        "neg": -125,
+        "small": 1e-6,
+        "tiny": 1e-7,
+        "big": 1e20,
+        "huge": 1e21
+      },
+      "expectedCanonical": "{\"big\":100000000000000000000,\"huge\":1e+21,\"int\":42,\"neg\":-125,\"small\":0.000001,\"tiny\":1e-7,\"zero\":0}"
+    }
+  ],
+  "duplicateKeyRawPayloads": [
+    "{\"a\":1,\"a\":2}",
+    "{\"nested\":{\"k\":\"v1\",\"k\":\"v2\"}}",
+    "{\"arr\":[{\"x\":true,\"x\":false}]}",
+    "{\"\\u0061\":1,\"a\":2}"
+  ],
+  "malformedRawPayloads": [
+    "",
+    "{\"a\":1",
+    "{\"a\":NaN}",
+    "{\"a\":undefined}",
+    "{\"a\":1} trailing"
+  ]
+}

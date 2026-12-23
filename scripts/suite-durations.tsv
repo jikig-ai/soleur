@@ -267,6 +267,7 @@ plugins/soleur/test/flagsmith-stdin-config.test.sh	159	measured
 plugins/soleur/test/flip-credential-broker-org-mirror.test.sh	1740	floor
 plugins/soleur/test/flip-flag-map-parity.test.sh	13	measured
 plugins/soleur/test/flip-update-existing-override.test.sh	602	measured
+plugins/soleur/test/fr-s2-probe.test.sh	280000	estimate
 plugins/soleur/test/gdpr-gate-glob-liveness.test.sh	7	measured
 plugins/soleur/test/gdpr-gate-self-test.test.sh	317	measured
 plugins/soleur/test/generate-kb-index.test.sh	601	measured
@@ -525,7 +526,6 @@ scripts/followthroughs/pr-battery-gate-saving-9323	142799	measured
 scripts/followthroughs/registry-clientip-alert-7530	51042	measured
 scripts/followthroughs/sdk-bash-smoke-verdict-10548	1278	measured
 scripts/followthroughs/soleur-repo-owner-13473	96	measured
-scripts/followthroughs/ssh-pq-kex-13771	4105	measured
 scripts/followthroughs/t5-skip-persistence-bound-7510	56829	measured
 scripts/followthroughs/tty-ack-migration-9387	3012	measured
 scripts/ga-lb-pool-soak-6027	4768	measured
@@ -674,6 +674,8 @@ scripts/measure-plan-sharp-edges-turns	2624	measured
 scripts/merge-bypass-audit	2707	measured
 scripts/monitor-streak-state	11222	measured
 scripts/no-dangling-committed-symlinks	20	measured
+scripts/opencode-telemetry-deadman	1729	floor
+scripts/opencode-telemetry-quota-monitor	1729	floor
 scripts/orphan-process-reaper	8515	measured
 scripts/orphan-process-reaper-mutations	86243	measured
 scripts/plugin-delivery-canary	3009	measured
@@ -688,6 +690,7 @@ scripts/registry-htpasswd-stdin-10119	1163	measured
 scripts/registry-luks-live-8386	2147	measured
 scripts/rename-guard	13122	measured
 scripts/required-check-single-hop-14320	1740	floor
+scripts/restrict-ops-github-app	1740	floor
 scripts/review-reminder-liveness	100	measured
 scripts/rotate-sentry-actions-ro-token	7270	measured
 scripts/rotate-supabase-db-credential	538	measured

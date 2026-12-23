@@ -110,8 +110,12 @@ describe.skipIf(!ENABLED)("RLS/authz-fuzz — api-role grant coverage (local, ca
       if (entry.kind === "INTERNAL" || entry.kind === "RETIRED") {
         expect(entry.reason.trim().length, `${entry.kind} '${name}' must carry a reason`).toBeGreaterThan(0);
       } else {
-        const total = [...entry.grants.privileges.values()].reduce((n, s) => n + s.size, 0);
-        expect(total, `EXPOSED '${name}' must grant at least one verb to at least one api role`).toBeGreaterThan(0);
+        const tableTotal = [...entry.grants.privileges.values()].reduce((n, s) => n + s.size, 0);
+        const colTotal = [...entry.grants.columnPrivileges.values()].reduce(
+          (n, cols) => n + [...cols.values()].reduce((c, s) => c + s.size, 0),
+          0,
+        );
+        expect(tableTotal + colTotal, `EXPOSED '${name}' must grant at least one table or column verb to at least one api role`).toBeGreaterThan(0);
       }
     }
   });

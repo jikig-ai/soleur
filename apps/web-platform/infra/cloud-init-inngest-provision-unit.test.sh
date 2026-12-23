@@ -1535,7 +1535,7 @@ tierb() {
     if [ -n "${CI:-}" ]; then echo "  FAIL: docker is absent under CI (the runner is contracted to supply it)"; TB_FAIL=1; return; fi
     tb_skip "docker absent or unreachable (local host)"; return
   fi
-  img_tag="soleur-pu-tierb:$(printf '%s systemd systemd-sysv dbus jq v1' "$UBUNTU_BASE" | sha256sum | cut -c1-12)"
+  img_tag="soleur-pu-tierb:$(printf '%s systemd systemd-sysv dbus jq mask-getty-v2' "$UBUNTU_BASE" | sha256sum | cut -c1-12)"
   TIERB_CTR="$ctr"
   if ! docker image inspect "$img_tag" >/dev/null 2>&1; then
     docker rm -f "$ctr-build" >/dev/null 2>&1
@@ -1545,6 +1545,16 @@ tierb() {
       export DEBIAN_FRONTEND=noninteractive
       . /work/apt/apt-bounded.sh || exit 97
       gd_apt_install_bounded --no-install-recommends systemd systemd-sysv dbus jq || exit $?
+      # Mask host-VT getty and host-kernel units BEFORE commit/boot: under --privileged,
+      # an unmasked getty@tty1 claims host tty1 and kills a local desktop session (CTO Q27).
+      mkdir -p /etc/systemd/journald.conf.d
+      printf "[Journal]\nReadKMsg=no\n" > /etc/systemd/journald.conf.d/pu.conf
+      systemctl mask getty@.service console-getty.service getty.target systemd-resolved.service \
+        systemd-sysctl.service systemd-binfmt.service systemd-modules-load.service \
+        systemd-udevd.service systemd-udev-trigger.service || exit 95
+      for u in getty@.service console-getty.service getty.target; do
+        [ "$(readlink "/etc/systemd/system/$u")" = /dev/null ] || exit 95
+      done
     ' > "$W/tierb-apt.log" 2>&1
     rc=$?
     gd_apt_state_summary
@@ -1564,7 +1574,7 @@ tierb() {
     docker commit "$ctr-build" "$img_tag" >/dev/null && docker rm "$ctr-build" >/dev/null
   fi
   TIERB_CTR="$ctr"
-  docker run -d --name "$ctr" --privileged --cgroupns=private --cgroup-parent=docker.slice \
+  docker run -d --name "$ctr" --privileged --cgroupns=private --cgroup-parent=docker.slice -e container=docker \
     --tmpfs /run --tmpfs /run/lock --tmpfs /tmp "$img_tag" /lib/systemd/systemd > /dev/null 2>"$W/tierb-run.err" \
     || { tb_unbootable "docker run failed ($(head -c 160 "$W/tierb-run.err"))"; return; }
   X() { docker exec "$ctr" "$@"; }
@@ -1578,7 +1588,6 @@ tierb() {
   }
   wait_boot || { tb_unbootable "multi-user.target not active within 60s"; return; }
   echo "  booted: $(X systemctl --version | head -1) as PID 1 ($(X cat /proc/1/comm))"
-  X systemctl mask --now systemd-resolved.service getty@.service console-getty.service >/dev/null 2>&1
 
   # ---- install: the RENDERED unit, timer and script; stubs; the executed-write fixtures ---------
   docker cp "$W/c0/unit.service" "$ctr:/etc/systemd/system/soleur-inngest-provision.service"

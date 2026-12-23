@@ -7,9 +7,12 @@ import {
   BYOK_ENVELOPE_VERSION,
   decryptKey,
   decryptKeyLegacy,
+  decryptOpencodeBrokerKey,
   encryptKey,
+  encryptOpencodeBrokerKey,
   inspectByokEnvelope,
   zeroize,
+  type OpencodeBrokerEnvelopeAad,
 } from "../server/byok";
 
 const TEST_USER_A = "550e8400-e29b-41d4-a716-446655440000";
@@ -461,4 +464,105 @@ describe("BYOK versioned envelope (SBYK)", () => {
       expect(decryptErr.message).not.toContain(DEV_MASTER_KEY_HEX.slice(0, 16));
     },
   );
+});
+
+describe("OpenCode broker SBYK envelope with canonical tuple AAD (T43/T44/REG-4)", () => {
+  const BROKER_KEY_HEX =
+    "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+  const BASE_AAD: OpencodeBrokerEnvelopeAad = {
+    organizationId: "11111111-1111-4111-8111-111111111111",
+    workspaceId: "22222222-2222-4222-8222-222222222222",
+    credentialOwnerUserId: TEST_USER_A,
+    credentialId: "33333333-3333-4333-8333-333333333333",
+    credentialVersion: 1,
+    keyPurpose: "byok_inference",
+    provider: "openrouter",
+    contentScopeId: "scope:repo:org/repo",
+    encryptionEnvelopeVersion: 1,
+  };
+
+  let origBrokerKey: string | undefined;
+
+  beforeEach(() => {
+    origBrokerKey = process.env.OPENCODE_BROKER_ENCRYPTION_KEY;
+    process.env.OPENCODE_BROKER_ENCRYPTION_KEY = BROKER_KEY_HEX;
+  });
+
+  afterEach(() => {
+    if (origBrokerKey === undefined) {
+      delete process.env.OPENCODE_BROKER_ENCRYPTION_KEY;
+    } else {
+      process.env.OPENCODE_BROKER_ENCRYPTION_KEY = origBrokerKey;
+    }
+  });
+
+  test("round-trips under OPENCODE_BROKER_ENCRYPTION_KEY with unconditional SBYK v1 header and canonical tuple AAD", () => {
+    const plaintext = "sk-or-v1-synthesized-test-token-not-real";
+    const { encrypted, iv, tag, envelopeVersion } = encryptOpencodeBrokerKey(
+      plaintext,
+      BASE_AAD,
+    );
+    expect(envelopeVersion).toBe(BYOK_ENVELOPE_VERSION);
+    expect(encrypted.subarray(0, 4).toString("ascii")).toBe("SBYK");
+    expect(inspectByokEnvelope(encrypted)).toEqual({
+      version: 1,
+      algorithmId: 1,
+      algorithm: "aes-256-gcm-hkdf-sha256",
+    });
+
+    const decrypted = decryptOpencodeBrokerKey(encrypted, iv, tag, BASE_AAD);
+    expect(decrypted.toString("utf8")).toBe(plaintext);
+    zeroize(decrypted);
+    expect(decrypted.every((b) => b === 0)).toBe(true);
+  });
+
+  test("fails closed when OPENCODE_BROKER_ENCRYPTION_KEY is absent even if BYOK_ENCRYPTION_KEY is set", () => {
+    delete process.env.OPENCODE_BROKER_ENCRYPTION_KEY;
+    expect(() => encryptOpencodeBrokerKey("sk-or-v1-test", BASE_AAD)).toThrow(
+      /OPENCODE_BROKER_ENCRYPTION_KEY/,
+    );
+  });
+
+  test("cannot be decrypted with legacy BYOK_ENCRYPTION_KEY / decryptKey", () => {
+    const { encrypted, iv, tag } = encryptOpencodeBrokerKey(
+      "sk-or-v1-synthesized-secret",
+      BASE_AAD,
+    );
+    expect(() => decryptKey(encrypted, iv, tag, TEST_USER_A)).toThrow();
+  });
+
+  test.each([
+    ["organizationId", { ...BASE_AAD, organizationId: "99999999-9999-4999-8999-999999999999" }],
+    ["workspaceId", { ...BASE_AAD, workspaceId: "99999999-9999-4999-8999-999999999999" }],
+    ["credentialOwnerUserId", { ...BASE_AAD, credentialOwnerUserId: TEST_USER_B }],
+    ["credentialId", { ...BASE_AAD, credentialId: "99999999-9999-4999-8999-999999999999" }],
+    ["credentialVersion", { ...BASE_AAD, credentialVersion: 2 }],
+    ["keyPurpose", { ...BASE_AAD, keyPurpose: "credential_validation" as const }],
+    ["contentScopeId", { ...BASE_AAD, contentScopeId: "scope:repo:org/other" }],
+  ])("row-swap negative: mutating %s in tuple AAD rejects decryption", (_field, tamperedAad) => {
+    const { encrypted, iv, tag } = encryptOpencodeBrokerKey(
+      "sk-or-v1-synthesized-swap-test",
+      BASE_AAD,
+    );
+    expect(() =>
+      decryptOpencodeBrokerKey(encrypted, iv, tag, tamperedAad),
+    ).toThrow();
+  });
+
+  test("rejects unprefixed ciphertext fail-closed (no legacy fallback on broker envelope)", () => {
+    const unprefixed = Buffer.from("0123456789abcdef0123456789abcdef", "utf8");
+    expect(() =>
+      decryptOpencodeBrokerKey(unprefixed, FIXED_IV_12, FIXED_TAG_16, BASE_AAD),
+    ).toThrow(/SBYK/);
+  });
+
+  test("rejects truncated auth tag (<16 bytes) fail-closed (CWE-310)", () => {
+    const { encrypted, iv, tag } = encryptOpencodeBrokerKey(
+      "sk-or-v1-synthesized-tag-check",
+      BASE_AAD,
+    );
+    expect(() =>
+      decryptOpencodeBrokerKey(encrypted, iv, tag.subarray(0, 12), BASE_AAD),
+    ).toThrow();
+  });
 });

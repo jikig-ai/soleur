@@ -15,10 +15,12 @@ const ORIGINAL_CUSTOMER_KEY = process.env.CUSTOMER_GITHUB_APP_PRIVATE_KEY;
 
 beforeEach(() => {
   _resetCustomerBindingStateForTesting();
+  _resetOpsBindingStateForTesting();
 });
 
 afterEach(() => {
   _resetCustomerBindingStateForTesting();
+  _resetOpsBindingStateForTesting();
   if (ORIGINAL_CUSTOMER_ID === undefined) delete process.env.CUSTOMER_GITHUB_APP_ID;
   else process.env.CUSTOMER_GITHUB_APP_ID = ORIGINAL_CUSTOMER_ID;
   if (ORIGINAL_CUSTOMER_KEY === undefined) delete process.env.CUSTOMER_GITHUB_APP_PRIVATE_KEY;
@@ -43,6 +45,7 @@ afterAll(() => {
 import {
   checkCustomerPreRedirectEligibility,
   findInstallationForLogin,
+  findInstallationForLoginDetailed,
   _resetTokenCacheForTesting,
 } from "../server/github-app";
 import * as observability from "../server/observability";
@@ -50,6 +53,10 @@ import {
   DOGFOOD_ACCOUNT_IDS,
   _resetCustomerBindingStateForTesting,
 } from "../server/github/customer-bindings";
+import {
+  OPS_ALLOWED_ACCOUNT_IDS,
+  _resetOpsBindingStateForTesting,
+} from "../server/github/ops-bindings";
 import { loadGithubFixture } from "./fixtures/github/load";
 
 describe("findInstallationForLogin", () => {
@@ -57,14 +64,14 @@ describe("findInstallationForLogin", () => {
     mockFetch.mockReset();
   });
 
-  test("returns installation ID when app is installed on user account", async () => {
+  test("returns installation ID when app is installed on allowed ops account", async () => {
     mockFetch.mockResolvedValueOnce({
       ok: true,
       json: async () => ({
         ...loadGithubFixture<{ id: number; account: object }>(
           "installation-200",
         ),
-        account: { login: "testuser", id: 1, type: "User" },
+        account: { login: "testuser", id: OPS_ALLOWED_ACCOUNT_IDS[0], type: "User" },
       }),
     });
 
@@ -75,6 +82,28 @@ describe("findInstallationForLogin", () => {
     expect(mockFetch.mock.calls[0][0]).toContain(
       "/users/testuser/installation",
     );
+  });
+
+  test("T5: refuses external ops personal installation without ineligiblePersonalId fallback", async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        ...loadGithubFixture<{ id: number; account: object }>(
+          "installation-200",
+        ),
+        id: 4242,
+        account: { login: "externaluser", id: 999999999, type: "User" },
+        suspended_at: null,
+      }),
+    });
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => [],
+    });
+
+    await expect(
+      findInstallationForLoginDetailed("ops", "externaluser"),
+    ).resolves.toEqual({ installationId: null, degraded: false });
   });
 
   test("returns null when no personal or org installation found", async () => {
@@ -120,12 +149,23 @@ describe("findInstallationForLogin", () => {
   test("finds org installation when user is a member", async () => {
     // Personal check: 404
     mockFetch.mockResolvedValueOnce({ ok: false, status: 404 });
-    // Org fallback: list installations
+    // Org fallback: list installations (external org skipped before mint)
     mockFetch.mockResolvedValueOnce({
       ok: true,
       json: async () => ([
-        { id: 99, account: { login: "my-org", type: "Organization" } },
+        { id: 88, account: { id: 999999999, login: "ext-org", type: "Organization" }, suspended_at: null },
+        { id: 99, account: { id: OPS_ALLOWED_ACCOUNT_IDS[0], login: "my-org", type: "Organization" }, suspended_at: null },
       ]),
+    });
+    // assertOpsInstallationAllowed lookup for installation 99
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        id: 99,
+        account: { id: OPS_ALLOWED_ACCOUNT_IDS[0], login: "my-org", type: "Organization" },
+        suspended_at: null,
+      }),
     });
     // Installation token exchange for membership check
     mockFetch.mockResolvedValueOnce({
@@ -143,7 +183,12 @@ describe("findInstallationForLogin", () => {
     const result = await findInstallationForLogin("ops", "orgmember");
 
     expect(result).toBe(99);
-    expect(mockFetch.mock.calls[3][0]).toContain("/orgs/my-org/members/orgmember");
+    expect(mockFetch.mock.calls[4][0]).toContain("/orgs/my-org/members/orgmember");
+    expect(
+      mockFetch.mock.calls.some((call) =>
+        String(call[0]).includes("/app/installations/88/access_tokens"),
+      ),
+    ).toBe(false);
   });
 
   test("skips non-org installations in fallback", async () => {

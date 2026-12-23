@@ -53,7 +53,7 @@ The manifest pre-fills:
   source — see `apps/web-platform/infra/github-app-manifest.json`). The
   parity test in `apps/web-platform/test/github-app-manifest-parity.test.ts`
   locks the expected set so an in-band manifest mutation is caught at CI.
-- Callback URLs: 3 entries (Flow A Supabase + custom domain + Flow B App-direct)
+- Callback URLs: empty (`[]`) on `soleur-ai` post-`#14428` (the 3 canonical user OAuth callback URLs live on `apps/web-platform/infra/github-app-customer-manifest.json` for `soleur-customer`).
 - Setup URL: `https://app.soleur.ai/dashboard/repos`
 - Webhook URL: `https://app.soleur.ai/api/webhooks/github`
 - `public: false`, `setup_on_update: true`
@@ -118,8 +118,9 @@ Procedure:
    (#4179). Any open tracking issue labeled `ci/auth-broken` titled
    "GitHub App drift-guard..." will auto-close once the run is green
    (existing auto-close-stale logic in the handler). To force immediate
-   verification instead of waiting up to an hour:
-   `inngest send cron/github-app-drift-guard.manual-trigger --data '{}'`.
+   verification without SSH instead of waiting up to an hour, trigger
+   `cron/github-app-drift-guard.manual-trigger` via
+   `POST https://app.soleur.ai/api/internal/trigger-cron` (`soleur:trigger-cron`).
 
    To confirm auto-close fired:
 
@@ -306,5 +307,10 @@ and PR any divergence.
 - **App rotation post-incident** — see
   [`github-app-drift.md`](./github-app-drift.md) and
   [`github-app-callback-audit.md`](./github-app-callback-audit.md).
+- **Ops App visibility restriction & external-install pruning (`#14428`)** —
+  use `scripts/restrict-ops-github-app.sh` (`--stage audit`, `--stage prune-external [--apply]`,
+  `--stage pre-private-check`, `--stage verify-private`) alongside
+  [`github-app-callback-audit.md`](./github-app-callback-audit.md) for the
+  zero-downtime `soleur-customer` OAuth decoupling and Make-private sequence.
 - **Approach B (downloadable artifact callback)** — deferred to #4145.
 - **Synthetic-replay attestation cron** — deferred to #4146.
