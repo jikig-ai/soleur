@@ -10,6 +10,7 @@
 .github/workflows/build-inngest-config-bundle.yml
 .github/workflows/cancel-superseded-pr-runs.yml
 .github/workflows/cf-lb-overlay.yml
+.github/workflows/cf-sandbox-trial.yml
 .github/workflows/check-inngest-bootstrap-build.yml
 .github/workflows/ci.yml
 .github/workflows/cla-evidence-timestamp.yml
