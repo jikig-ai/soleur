@@ -8,7 +8,7 @@
     "url": "https://${app_domain}/api/webhooks/github-customer",
     "active": true
   },
-  "setup_url": "https://${app_domain}/dashboard/repos",
+  "setup_url": "https://${app_domain}/connect-repo",
   "setup_on_update": true,
   "default_permissions": {
     "actions": "write",
@@ -16,6 +16,7 @@
     "checks": "write",
     "contents": "write",
     "issues": "write",
+    "members": "read",
     "metadata": "read",
     "pull_requests": "write"
   },

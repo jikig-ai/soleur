@@ -179,6 +179,11 @@ import {
   RepoNotReadyError,
   type RepoReadiness,
 } from "./repo-readiness";
+import { AgentSessionsPausedError, assertShimEnforced } from "./agent-shim-enforcement";
+import {
+  assertActiveWorkspaceBound,
+  isInstallationNotBoundSessionError,
+} from "./workspace-binding-gate";
 // FIX 1a — dispatch self-heal orchestrator. Wraps the PURE evaluateRepoReadiness
 // with the on-disk re-clone recovery (under an optimistic clone lock) so a
 // `repo_status=error` workspace heals + re-evaluates instead of dead-ending at
@@ -1971,6 +1976,7 @@ const CLOSE_LEASE_POLICY: Record<CloseQueryReason, CloseLeasePolicy> = {
   "stale-resume": { skipRelease: true, skipReplicate: false },
   "auth-failed": { skipRelease: true, skipReplicate: false },
   "workspace-recloned": { skipRelease: true, skipReplicate: true },
+  "installation-not-bound": { skipRelease: false, skipReplicate: true },
 };
 
 const DEFAULT_CLOSE_LEASE_POLICY: CloseLeasePolicy = { skipRelease: false, skipReplicate: false };
@@ -2499,6 +2505,8 @@ async function readCcMergeBlockedReason(
 export const realSdkQueryFactory: QueryFactory = async (
   args: QueryFactoryArgs,
 ): Promise<Query> => {
+  // Before the key lease, the worktree lease and the egress processes, so a refused session starts none of them.
+  assertShimEnforced();
   // PR-C §2.11 (#3244): wrap body in `runWithByokLease` so the plaintext
   // Anthropic key is zeroized on exit and captured-leak attempts throw
   // `ByokLeaseError{cause:"escape"}`. Mirrors agent-runner.ts's
@@ -3253,7 +3261,7 @@ export const realSdkQueryFactory: QueryFactory = async (
     let ghToken: string | undefined;
     if (effectiveInstallationId !== null && mode.sandboxWrite !== "none" && brokerPosture.kind === "off") {
       try {
-        ghToken = await generateInstallationToken(effectiveInstallationId, {
+        ghToken = await generateInstallationToken("customer", effectiveInstallationId, {
           minRemainingMs: GH_TOKEN_MIN_LIFETIME_MS,
         });
       } catch (err) {
@@ -4692,12 +4700,26 @@ function isWarmCcQueryIdle(conversationId: string): boolean {
   return _runner.isWarmQueryIdle(conversationId);
 }
 
+// Anchor per-bundle active-query readers on globalThis via Symbol.for so the
+// custom server bundle (`dist/server/index.cjs` running `startQuietWindowReporter`)
+// observes live cc-soleur-go Queries started inside `.next/server/**` (e.g.
+// `POST /api/support` SSE routes) in the same Node.js process (Vehicle #3, Ref #14081).
+const CC_ACTIVE_QUERY_READERS_KEY = Symbol.for("soleur.ccActiveQueryReaders");
+const ccQueryGlobals = globalThis as typeof globalThis & {
+  [CC_ACTIVE_QUERY_READERS_KEY]?: Set<() => number>;
+};
+const ccActiveQueryReaders = (ccQueryGlobals[CC_ACTIVE_QUERY_READERS_KEY] ??= new Set());
+ccActiveQueryReaders.add(() => (_runner ? _runner.activeQueriesSize() : 0));
+
 /**
- * #8211 quiet-window read — the number of live cc-soleur-go Queries on this
- * host. A bare count (never conversation ids). 0 when no runner exists yet.
+ * #8211 / Vehicle #3 quiet-window read — the number of live cc-soleur-go Queries
+ * across all bundles in this host process. A bare count (never conversation ids).
+ * 0 when no runner exists yet.
  */
 export function activeCcQueryCount(): number {
-  return _runner ? _runner.activeQueriesSize() : 0;
+  let total = 0;
+  for (const read of ccActiveQueryReaders) total += read();
+  return total;
 }
 
 // Register into the shared cross-lineage liveness predicate
@@ -4719,7 +4741,7 @@ registerLiveLoopProbe(hasActiveCcQuery);
  */
 export function closeCcConversation(
   conversationId: string,
-  reason?: "disconnected" | "workspace-recloned",
+  reason?: CloseQueryReason,
 ): void {
   if (!_runner) return;
   _runner.closeConversation(conversationId, reason);
@@ -5118,6 +5140,19 @@ async function reportDispatchSoleurGoError(
       },
       "workspace-not-ready gate: blocked dispatch (workspace not ready)",
     );
+  } else if (err instanceof AgentSessionsPausedError) {
+    // The gate already sent its own tagged event (op shim-not-enforced). WARN without `err`: it leaves the host and ties the refusal
+    // to a conversation, and it is not a second Sentry event.
+    log.warn(
+      {
+        feature: "cc-dispatcher",
+        op: "agent-sessions-paused-gate",
+        check: err.fault,
+        userIdHash: hashUserId(ctx.userId),
+        conversationId: ctx.conversationId,
+      },
+      "agent sessions paused: refused dispatch",
+    );
   } else {
     mirrorWithDebounce(
       err,
@@ -5225,6 +5260,10 @@ async function reportDispatchSoleurGoError(
           }
         : {}),
     });
+  } else if (err instanceof AgentSessionsPausedError) {
+    // MUST sit ABOVE the generic `else`: nothing ran, so the saved session stays resumable once the fault is fixed.
+    // No errorCode yet: a tab opened before this release drops a frame whose code it does not know (lib/types.ts, #14551).
+    ctx.sendToClient(ctx.userId, { type: "error", message: err.message });
   } else {
     // #3266 R7 — stale-resume cleanup. The dispatch was attempted with
     // a persisted session_id but the runner rejected for a reason
@@ -5386,16 +5425,18 @@ async function dispatchSoleurGoInner(
     onSessionIdPersisted,
   } = args;
 
-  // #8211 quiet-window — refuse a NEW agent session while the kill-switch is on.
-  // "New" = this conversation has no live Query, so a warm turn on a running
-  // session never reaches the refusal and is never dropped or altered. This sits
-  // ABOVE the ownership write, the user-message INSERT and the status flip, so a
-  // refused turn leaves no row behind and the conversation keeps its last honest
-  // status. Sent as an `error` frame with NO errorCode (the client renders the
-  // text as a chat message, same as the repo `cloning` block). Info breadcrumb
-  // only, no Sentry: an owner-set maintenance window is not an incident.
+  // #8211 / Vehicle #3 quiet-window — refuse a NEW agent session while the
+  // kill-switch is on or unreadable. "New" = this conversation has no live warm
+  // Query, so a warm turn on a running session never reaches the refusal and is
+  // never dropped or altered. This sits ABOVE the ownership write, the
+  // user-message INSERT and the status flip, so a refused turn leaves no row
+  // behind and the conversation keeps its last honest status. Sent as an `error`
+  // frame with NO errorCode (the client renders the text as a chat message, same
+  // as the repo `cloning` block). WARN breadcrumb (`level >= 40` to clear Vector
+  // `app_container_warn_filter`); authoritative pause emits no Sentry event, while
+  // unknown/error reads are debounced to Sentry inside `newAgentSessionsRefused`.
   if (!hasWarmCcQuery(conversationId) && (await newAgentSessionsRefused({ userId }))) {
-    log.info(
+    log.warn(
       {
         feature: "quiet-window",
         op: "refuse-new-session",
@@ -5470,6 +5511,28 @@ async function dispatchSoleurGoInner(
       extra: { userId, conversationId },
     });
     throw mintErr;
+  }
+
+  // D2: gate every repo-lifecycle arm BEFORE message/attachment persistence,
+  // path resolution, reprovision, warm reuse, or cold factory egress.
+  // Support persona has no repo lifecycle.
+  if (resolveWorkspaceMode(args.persona).runRepoLifecycle) {
+    try {
+      await assertActiveWorkspaceBound(userId, tenant);
+    } catch (err) {
+      if (!isInstallationNotBoundSessionError(err)) throw err;
+      closeCcConversation(conversationId, "installation-not-bound");
+      await reportDispatchSoleurGoError(err, {
+        userId,
+        conversationId,
+        sendToClient,
+        sessionId,
+        onSessionIdPersisted,
+        mirrorOp: "session-binding-gate",
+        revertOp: "session-binding-gate-revert",
+      });
+      return;
+    }
   }
 
   // Read the parent conversation's `workspace_id` once via the already-minted
@@ -6564,83 +6627,90 @@ async function dispatchSoleurGoInner(
       // Unified async recovery: clear stale session_id (paired in parallel
       // with DB history rebuild when `!isToolOrphan`), abort if superseded,
       // then re-dispatch once without `onStaleResume`.
+      // Vehicle #3: keep `inFlightStartCount() >= 1` across the async recovery
+      // window until the re-dispatch handoff starts (or bails).
+      const releaseStaleResumeStart = trackSessionStart();
       void (async () => {
-        const [, historyResult] = await Promise.all([
-          clearWithTimeout(),
-          isToolOrphan
-            ? Promise.resolve(null)
-            : loadConversationHistory(userId, conversationId, {
-                excludeMessageId: messageId,
-              }),
-        ]);
-        if (
-          dispatchGeneration.get(conversationId) !== myGen ||
-          hasActiveCcQuery(conversationId)
-        ) {
-          warnSilentFallback(null, {
-            feature: REBUILD_TELEMETRY_OPS.staleResumeSuperseded.feature,
-            op: REBUILD_TELEMETRY_OPS.staleResumeSuperseded.op,
-            message: REBUILD_TELEMETRY_OPS.staleResumeSuperseded.message,
-            extra: {
-              userId,
-              conversationId,
-              deadSessionId: info.deadSessionId,
-              isToolOrphan,
-            },
-          });
-          return;
-        }
-
-        let replayContext: string | undefined;
-        let contextResetNotice: string | undefined;
-        if (isToolOrphan) {
-          contextResetNotice = CONTEXT_RESET_NOTICE_TOOL_USE_ORPHAN;
-        } else if (historyResult !== null) {
-          const rebuiltBlock = applyHistoryRebuildResult(
-            "stale-resume",
-            historyResult,
-            {
-              userId,
-              conversationId,
-              deadSessionId: info.deadSessionId,
-            },
-          );
-          if (rebuiltBlock !== null) {
-            replayContext = rebuiltBlock;
-          } else {
-            emitContextResetSafe("prefill-guard");
-            contextResetNotice = CONTEXT_RESET_NOTICE_GENERIC;
-          }
-        }
-
-        void runner
-          .dispatch({
-            ...dispatchArgs,
-            sessionId: undefined,
-            replayContext,
-            // Strip the recovery listener — bounds recovery to one re-dispatch.
-            events: { ...events, onStaleResume: undefined },
-            contextResetNotice,
-          })
-          .catch(async (retryErr) => {
-            try {
-              await reportDispatchSoleurGoError(retryErr, {
+        try {
+          const [, historyResult] = await Promise.all([
+            clearWithTimeout(),
+            isToolOrphan
+              ? Promise.resolve(null)
+              : loadConversationHistory(userId, conversationId, {
+                  excludeMessageId: messageId,
+                }),
+          ]);
+          if (
+            dispatchGeneration.get(conversationId) !== myGen ||
+            hasActiveCcQuery(conversationId)
+          ) {
+            warnSilentFallback(null, {
+              feature: REBUILD_TELEMETRY_OPS.staleResumeSuperseded.feature,
+              op: REBUILD_TELEMETRY_OPS.staleResumeSuperseded.op,
+              message: REBUILD_TELEMETRY_OPS.staleResumeSuperseded.message,
+              extra: {
                 userId,
                 conversationId,
-                sendToClient,
-                sessionId: undefined,
-                onSessionIdPersisted,
-                mirrorOp: "stale-resume-retry",
-                revertOp: "stale-resume-retry-revert",
-              });
-            } catch (reportErr) {
-              reportSilentFallback(reportErr, {
-                feature: "cc-dispatcher",
-                op: "stale-resume-retry-report",
-                extra: { conversationId, userId },
-              });
+                deadSessionId: info.deadSessionId,
+                isToolOrphan,
+              },
+            });
+            return;
+          }
+
+          let replayContext: string | undefined;
+          let contextResetNotice: string | undefined;
+          if (isToolOrphan) {
+            contextResetNotice = CONTEXT_RESET_NOTICE_TOOL_USE_ORPHAN;
+          } else if (historyResult !== null) {
+            const rebuiltBlock = applyHistoryRebuildResult(
+              "stale-resume",
+              historyResult,
+              {
+                userId,
+                conversationId,
+                deadSessionId: info.deadSessionId,
+              },
+            );
+            if (rebuiltBlock !== null) {
+              replayContext = rebuiltBlock;
+            } else {
+              emitContextResetSafe("prefill-guard");
+              contextResetNotice = CONTEXT_RESET_NOTICE_GENERIC;
             }
-          });
+          }
+
+          await runner
+            .dispatch({
+              ...dispatchArgs,
+              sessionId: undefined,
+              replayContext,
+              // Strip the recovery listener — bounds recovery to one re-dispatch.
+              events: { ...events, onStaleResume: undefined },
+              contextResetNotice,
+            })
+            .catch(async (retryErr) => {
+              try {
+                await reportDispatchSoleurGoError(retryErr, {
+                  userId,
+                  conversationId,
+                  sendToClient,
+                  sessionId: undefined,
+                  onSessionIdPersisted,
+                  mirrorOp: "stale-resume-retry",
+                  revertOp: "stale-resume-retry-revert",
+                });
+              } catch (reportErr) {
+                reportSilentFallback(reportErr, {
+                  feature: "cc-dispatcher",
+                  op: "stale-resume-retry-report",
+                  extra: { conversationId, userId },
+                });
+              }
+            });
+        } finally {
+          releaseStaleResumeStart();
+        }
       })().catch((retryErr) => {
         reportSilentFallback(retryErr, {
           feature: "cc-dispatcher",

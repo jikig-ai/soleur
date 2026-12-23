@@ -2,13 +2,14 @@
 // Session sync: pull before session, push after session
 //
 // Keeps the user's workspace in sync with their connected GitHub repo.
-// All operations are best-effort — failures are logged but never block
-// the agent session.
+// Unexpected failures are logged without blocking the agent session; an
+// unbound customer installation instead raises its typed session refusal.
 // ---------------------------------------------------------------------------
 
 import { readdirSync } from "fs";
 import { join } from "path";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { addBreadcrumb } from "@sentry/nextjs";
 import {
   getFreshTenantClient,
   RuntimeAuthError,
@@ -57,6 +58,11 @@ import { KbRemoteError, resolveRepoUrl } from "./kb-sync-remote";
 import { readWorkspaceHeadRef } from "./approval/workspace-head";
 import { writeRepoColsToWorkspace } from "./workspace-repo-mirror";
 import { createChildLogger } from "./logger";
+import { assertCustomerInstallationBound } from "./github/customer-bindings";
+import {
+  INSTALLATION_NOT_BOUND_SESSION_MESSAGE,
+  isInstallationNotBoundError,
+} from "./github/installation-errors";
 
 const log = createChildLogger("session-sync");
 
@@ -184,12 +190,39 @@ async function hasLocalCommits(workspacePath: string): Promise<boolean> {
   }
 }
 
-/** D45(a): the installation of the caller's ONE resolved workspace (never a user-level guess; the #5435 divergence). */
+/**
+ * D45(a): the installation of the caller's ONE resolved workspace (never a user-level guess; the #5435 divergence).
+ * A non-null id is re-checked before either sync arm can mint or run token-bearing git; null keeps the legacy no-op.
+ */
 async function getInstallationId(userId: string, workspaceId: string): Promise<number | null> {
   const { resolveInstallationId } = await import(
     "@/server/resolve-installation-id"
   );
-  return resolveInstallationId(userId, workspaceId);
+  const installationId = await resolveInstallationId(userId, workspaceId);
+  if (installationId === null) return null;
+  await assertCustomerInstallationBound(installationId);
+  return installationId;
+}
+
+/**
+ * Preserve the typed refusal for the session caller instead of misreporting it as a generic sync failure.
+ * The getInstallationId pre-check is load-bearing because lower git layers can erase error classes; this branch does
+ * not make a concurrent binding change race-proof.
+ */
+function rethrowInstallationNotBound(
+  err: unknown,
+  op: "syncPull" | "syncPush",
+  workspaceId: string,
+): void {
+  if (!isInstallationNotBoundError(err)) return;
+  err.message = INSTALLATION_NOT_BOUND_SESSION_MESSAGE;
+  addBreadcrumb({
+    category: "session-sync",
+    message: INSTALLATION_NOT_BOUND_SESSION_MESSAGE,
+    level: "info",
+    data: { op, workspaceId, reason: err.code },
+  });
+  throw err;
 }
 
 /**
@@ -285,10 +318,12 @@ export const WORKSPACE_RECONCILE_SENTRY_FEATURE =
 export const ERROR_CLASS_NON_FAST_FORWARD = "non_fast_forward" as const;
 export const ERROR_CLASS_WORKSPACE_NOT_READY = "workspace_not_ready" as const;
 export const ERROR_CLASS_SYNC_FAILED = "sync_failed" as const;
+export const ERROR_CLASS_INSTALLATION_NOT_BOUND = "installation_not_bound" as const;
 export type KbSyncErrorClass =
   | typeof ERROR_CLASS_NON_FAST_FORWARD
   | typeof ERROR_CLASS_WORKSPACE_NOT_READY
-  | typeof ERROR_CLASS_SYNC_FAILED;
+  | typeof ERROR_CLASS_SYNC_FAILED
+  | typeof ERROR_CLASS_INSTALLATION_NOT_BOUND;
 
 /**
  * Rich kb_sync_history row shape used by webhook-push reconcile (#4224)
@@ -510,7 +545,7 @@ const PULL_ADOPTS = new Set<KbPullHeldReason>(["up_to_date", "merged"]);
 
 /**
  * Pull GitHub's default branch into the workspace before an agent session (#12718, rulings X1, X4, X5, D25-D28).
- * Best-effort: failures are logged and reported, and it never throws.
+ * Unexpected failures are logged and reported; an unbound installation throws its typed refusal after one info breadcrumb.
  *
  * Order: ONE status run; the shared `mergeInProgress` (a half-done merge refuses `unresolved_merge` BEFORE any auto-commit,
  * with no token minted, D26(1)); the KB auto-commit from the same status; the frozen HEAD; then, in ONE isolated directory,
@@ -701,6 +736,7 @@ async function pullLocked(
       checkedAt: held?.checkedAt ?? null,
     };
   } catch (err) {
+    rethrowInstallationNotBound(err, "syncPull", workspaceId);
     // D25(7): no raw error reaches Sentry (git's argv names the URL and shas): the class name and the first app frame only.
     const errName = err instanceof Error ? err.name : typeof err;
     const frame = firstAppFrame(err);
@@ -788,8 +824,9 @@ async function autoCommit(workspacePath: string, allowed: string[], stage: "pull
 /**
  * Push the session's knowledge-base changes after an agent session (#12600). Only a commit the server built reaches the
  * remote: `S` = the remote tip's verified root with HEAD's `knowledge-base` entry, parent the remote tip, Soleur's
- * message and identity (server/kb-sync-publish.ts). Best-effort: failures are logged but never throw. It never stamps
- * `repo_last_synced_at` (W5: only `syncPull` does); it writes the held-files count (#12714) from its `finally` whenever the
+ * message and identity (server/kb-sync-publish.ts). Unexpected failures are logged; an unbound installation throws its
+ * typed refusal after one info breadcrumb. It never stamps `repo_last_synced_at` (W5: only `syncPull` does); it writes
+ * the held-files count (#12714) from its `finally` whenever the
  * publish's `onHeldFiles` hook computed one.
  */
 export async function syncPush(
@@ -980,6 +1017,7 @@ async function pushLocked(
     // W5 (D29(9)): no `repo_last_synced_at` stamp here: only `syncPull` stamps it, so "Updated from GitHub" stays true.
     log.info({ userId }, "Sync push completed");
   } catch (err) {
+    rethrowInstallationNotBound(err, "syncPush", workspaceId);
     if (err instanceof KbSyncError && err.pushClass === "persistent_other") {
       // Non-protection persistent reject (e.g. shallow update not allowed): the next turn hits it again, so the emit is
       // debounced per workspace (D21) on the same op (the issue alert keys on it).

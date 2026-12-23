@@ -115,7 +115,7 @@ PASS=$_self_pass; FAIL=$_self_fail; cases=0
 # (every edge suite selects -> rows f/q red), SOLEUR_SUBAGENT/SOLEUR_ALLOW_FULL_GATE
 # move the refusal arms, FORCE_ALL preempts the asserted fallback reason, and
 # TEST_TIMING_LOG would write synthetic skip rows into the operator's real log.
-ENV_SCRUB="-u TEST_GROUP -u SCRIPTS_SHARD -u CI -u SOLEUR_SUBAGENT -u SOLEUR_ALLOW_FULL_GATE -u SOLEUR_TEST_FORCE_ALL -u SOLEUR_INCIDENT_SKIP -u TC_RUNTIME_CEILING_S -u SOLEUR_ENUM_DEADLINE_S -u SECONDS -u SOLEUR_AFFECTED_DERIVE_CACHE -u SANDBOX_EXTRA_KEEP -u SANDBOX_KEEP_ONLY -u SANDBOX_USE_CACHE -u SANDBOX_STAGED_NAMES -u SANDBOX_DIFF_NAMES -u SANDBOX_DETECT_OK -u SANDBOX_HEAD_OK -u SANDBOX_PREFIXES -u SANDBOX_LIVE_UNTRACKED -u SANDBOX_SIBLINGS -u SANDBOX_RD_ROOT -u SANDBOX_RD_DIFF -u SANDBOX_RD_HASH -u SANDBOX_RECORD"
+ENV_SCRUB="-u TEST_GROUP -u SCRIPTS_SHARD -u CI -u SOLEUR_SUBAGENT -u SOLEUR_ALLOW_FULL_GATE -u SOLEUR_TEST_FORCE_ALL -u SOLEUR_INCIDENT_SKIP -u TC_RUNTIME_CEILING_S -u SOLEUR_ENUM_DEADLINE_S -u SECONDS -u SOLEUR_AFFECTED_DERIVE_CACHE -u SOLEUR_SELECTION_CACHE -u SOLEUR_SELECTION_CACHE_DIR -u SANDBOX_EXTRA_KEEP -u SANDBOX_KEEP_ONLY -u SANDBOX_USE_CACHE -u SANDBOX_STAGED_NAMES -u SANDBOX_DIFF_NAMES -u SANDBOX_DETECT_OK -u SANDBOX_HEAD_OK -u SANDBOX_PREFIXES -u SANDBOX_LIVE_UNTRACKED -u SANDBOX_SIBLINGS -u SANDBOX_RD_ROOT -u SANDBOX_RD_DIFF -u SANDBOX_RD_HASH -u SANDBOX_RECORD"
 # Clear ambient sandbox-knob overrides at top level so direct build_sandbox callers
 # (rows o/u/x/tg5/th7) can never inherit SANDBOX_USE_CACHE=1 or keep-list overrides
 # from the parent environment (#14159 review).
@@ -137,6 +137,7 @@ build_sandbox() {
   cp "$RUNNER" "$out" || return 1
   cp "$REL_LIB" "$dir/lib/" || return 1
   cp "$REPO_ROOT/scripts/lib/repo-write-boundary.sh" "$dir/lib/" || return 1
+  cp "$REPO_ROOT/scripts/lib/infra-triggers.sh" "$dir/lib/" || return 1
   if [[ "$with_lib" != "no-lib" && "$with_lib" != "no-glob-lib" ]]; then
     # no-glob-lib: the declarations lib loads but the classifier is absent —
     # the _AFF_LIB_OK fold must degrade to index-missing, never rc-127 (#10198).
@@ -1143,8 +1144,12 @@ if [[ "$ARM_RC" == "0" ]] \
   && grep -qF $'AFFECTED_RUNNER_IN_SCOPE\treason=registration-only' <<<"$ARM_OUT" \
   && grep -qF 'fallback=none' <<<"$_re1_sum" \
   && ! grep -qF 'AFFECTED_FALLBACK' <<<"$ARM_OUT" \
-  && grep -qF $'AFFECTED_SELECTED\tzz/new-suite\t1\tunclassified' <<<"$ARM_OUT"; then
-  pass "re1: a registration-only runner edit takes the bounded selection and selects the new suite"
+  && grep -qF $'AFFECTED_SELECTED\tzz/new-suite\t1\tunclassified' <<<"$ARM_OUT" \
+  && [[ "$(grep -cxF $'INFRA_IN_DIFF\t0' <<<"$ARM_OUT")" == 1 ]] \
+  && [[ "$(grep -oE '^(INFRA_IN_DIFF|AFFECTED_SUMMARY)' <<<"$ARM_OUT" | head -1)" == "INFRA_IN_DIFF" ]]; then
+  # The ready path prints the INFRA_IN_DIFF receipt once, before AFFECTED_SUMMARY (#14381; the fallback path's
+  # receipt is pinned in scripts/lib/infra-triggers.test.sh).
+  pass "re1: a registration-only runner edit takes the bounded selection, selects the new suite, and prints one INFRA_IN_DIFF receipt first"
 else
   fail "re1: rc=$ARM_RC summary='${_re1_sum}' out: $(grep -E 'AFFECTED_|\[affected\]' <<<"$ARM_OUT" | head -6 | tr '\n' '|')"
 fi

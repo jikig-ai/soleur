@@ -9,7 +9,7 @@
 //   missing_private_key, pem_b64_decode_failed, pem_shape_invalid,
 //   jwt_mint_failed, jwt_mint_empty, github_api_network, github_app_401,
 //   github_api_http, github_api_invalid_json, github_api_missing_fields,
-//   app_id_mismatch, client_id_mismatch, permission_drift,
+//   app_id_mismatch, client_id_mismatch, customer_slug_mismatch, permission_drift,
 //   permission_unexpected_grant, response_shape_unparseable,
 //   manifest_diff_unknown_mode, manifest_unparseable,
 //   installation_api_http, installation_list_truncated,
@@ -19,7 +19,7 @@
 //
 // ROUTING TABLE (mode → label):
 //   ci/auth-broken (drift detected, user-impacting):
-//     github_app_401, app_id_mismatch, client_id_mismatch,
+//     github_app_401, app_id_mismatch, client_id_mismatch, customer_slug_mismatch,
 //     permission_drift, installation_permission_drift
 //   ci/guard-broken (guard malfunctioned):
 //     all other modes
@@ -49,6 +49,7 @@ import {
   PROBE_ISSUE_REPO,
 } from "@/server/github/probe-octokit";
 import { withGithubRetry } from "@/server/github-retry";
+import { APP_SLUG_LITERAL } from "@/server/github/app-private-key";
 import {
   isFinalAttempt,
   postSentryHeartbeat,
@@ -605,6 +606,7 @@ async function probeCustomerDriftGuard(args: {
 
   let appData: {
     id?: number | string;
+    slug?: string;
     permissions?: Record<string, string>;
     events?: string[];
     [k: string]: unknown;
@@ -676,6 +678,17 @@ async function probeCustomerDriftGuard(args: {
       result: makeFailure(
         "app_id_mismatch",
         `Customer GitHub App ID drift: expected ${appId}, got ${actualId}`,
+        "ci/auth-broken",
+      ),
+    };
+  }
+  const actualSlug = typeof appData.slug === "string" ? appData.slug : "";
+  if (actualSlug !== APP_SLUG_LITERAL.customer) {
+    return {
+      status: "failed",
+      result: makeFailure(
+        "customer_slug_mismatch",
+        `Customer GitHub App slug drift: expected ${APP_SLUG_LITERAL.customer}, got ${actualSlug || "<missing>"}`,
         "ci/auth-broken",
       ),
     };

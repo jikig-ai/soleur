@@ -6,7 +6,7 @@ issue: 13980
 related: [13980, 11556, 11681, 8611, 5736]
 amends: []
 supersedes: none
-related_adrs: [ADR-030-inngest-as-durable-trigger-layer, ADR-030-multi-tenant-deploy-substrate, ADR-075-agent-sandbox-tenant-read-isolation, ADR-100-inngest-dedicated-single-host-singleton-control-plane, ADR-309-durable-action-bound-approval-requests, ADR-325-egress-credential-injection-is-a-property-of-the-hop, ADR-331-tunnel-and-access-gate-live-in-the-zone-owning-account, ADR-337-adopt-local-hybrid-kb-semantic-retrieval, ADR-339-report-only-review-seats-run-under-a-required-credential-strip-prefix]
+related_adrs: [ADR-030-inngest-as-durable-trigger-layer, ADR-030-multi-tenant-deploy-substrate, ADR-075-agent-sandbox-tenant-read-isolation, ADR-100-inngest-dedicated-single-host-singleton-control-plane, ADR-309-durable-action-bound-approval-requests, ADR-325-egress-credential-injection-is-a-property-of-the-hop, ADR-331-tunnel-and-access-gate-live-in-the-zone-owning-account, ADR-337-adopt-local-hybrid-kb-semantic-retrieval, ADR-339-report-only-review-seats-run-under-a-required-credential-strip-prefix, ADR-352-factory-runner-execution-engine-and-runner-contract]
 brand_survival_threshold: single-user incident
 ---
 
@@ -540,7 +540,22 @@ To eliminate customer SPOF, Redis/LUKS ops overhead, and SSPL 1.0 exposure from 
 
 #### 2.3.1 Gate 3 runner topology and runner wire contract
 
-**Status: Worker-side contract v0 (proposed), to be ratified by the `#14326` runner ADR.** `dispatch-sink.ts` (the Gate 2
+**Status (2026-12-20, from the merge of PR #14442): the ratified runner wire contract is ADR-352
+(`knowledge-base/engineering/architecture/decisions/ADR-352-factory-runner-execution-engine-and-runner-contract.md`,
+`accepted`), with its "Addendum — 2026-12-20 (#14326): as built".** The text below is the Worker-side contract v0 as
+recorded before that merge; where it differs from ADR-352, ADR-352 governs.
+
+[**Addendum 2026-12-20 (#14326):** the orchestrator root `apps/factory-orchestrator/infra/` is now closed by
+`infra/tests/runner-closed-sets.sh`: no `module` block, no `*.tf.json` file, no `hcloud_*` outside `runner-*.tf`, and no
+runner-owned address or runner name referenced from a non-runner file; `runner-apply.sh steady` refuses runner-class
+changes by plan value. See ADR-352 Addendum A14, "Root closure".]
+
+[**Addendum 2026-12-21 (#14326, review rounds 3-4):** `steady` is now bound to the plan by a type allowlist and a
+deep-value refusal, so every new non-runner resource type in this root, and every Worker value that names the runner
+(Apply B, #14327), needs a same-PR guard edit. See ADR-352 A14, "Addendum (2026-12-21, review rounds 3-4 class fix)".]
+
+[**Superseded 2026-12-20 (#14326), as to the status line that follows:**]
+**Status: Worker-side contract v0 (proposed), to be ratified by the `#14326` runner ADR (ADR-352).** Runner side designed in ADR-352 (proposed, 2026-12-18); ratified when the `#14326` build PR merges. `dispatch-sink.ts` (the Gate 2
 staging sink) is reference behavior only; it is not the runner.
 
 **Topology (CTO Ruling T2, 2026-12-17; PLANNED, `#14326`).** The stage runner is to be built as a dedicated Hetzner host
@@ -553,9 +568,9 @@ staging runner host and refuses `factory-runner.soleur.ai` in every mode until a
 
 | Surface | Direction | Path | Auth | Success | Failure statuses |
 |---|---|---|---|---|---|
-| Dispatch | Worker -> runner | `POST /v1/dispatch` | Access service token + 9-field canonical HMAC, direction `worker-to-runner` | `202` | `409` (`stale_execution_epoch` or duplicate in flight), `410` `{"code":"tenant_erased"}`, `429`, `502`, `503`; `504`/`524`/timeout -> reconcile by `opKey` |
-| Reconcile | Worker -> runner | `POST /v1/reconcile` | same as dispatch | `200` `{kind: found_running \| not_found \| found_completed, opKey, outcome?, headSha?}` | any non-200 -> `probe_error` (a `410` mapping lands with `#14326`) |
-| Response authenticity | runner -> Worker | dispatch `410` body; reconcile `200` body | unsigned in v0; trust root is the runner tunnel plus the Access service token (CTO S4) | n/a | the `#14326` runner ADR decides response signing before production authorization |
+| Dispatch | Worker -> runner | `POST /v1/dispatch` | Access service token + 9-field canonical HMAC, direction `worker-to-runner` | `202` | `409` (`stale_execution_epoch`, `duplicate_in_flight` or `attempt_in_flight`), `410` `{"code":"tenant_erased"}`, `429`, `502`, `503`, and the runner-side `400` and `422` of ADR-352 D5 (that table is authoritative); `504`/`524`/timeout -> reconcile by `opKey` |
+| Reconcile | Worker -> runner | `POST /v1/reconcile` | same as dispatch | `200` `{kind: found_running \| not_found \| found_completed, opKey, outcome?, headSha?}` | any non-200 -> `probe_error` (a `410` mapping lands with `#14326`; runner side and PLANNED Worker mapping in ADR-352 D10) |
+| Response authenticity | runner -> Worker | dispatch `410` body; reconcile `200` body | unsigned in v0; trust root is the runner tunnel plus the Access service token (CTO S4) | n/a | the `#14326` runner ADR (ADR-352) decides response signing before production authorization; ADR-352 D5 signs these responses (PLANNED) |
 | Callback | runner -> Worker | `POST /v1/callbacks/stage` | 9-field canonical HMAC, direction `runner-to-worker`, `CALLBACK_HMAC_SECRET` | `202` / `200` deduplicated | `401`, `400`, `404`, `409`, `410`, `413`, `503` |
 
 Canonical HMAC input (`buildCanonicalHmacInput` in `workflow.ts`): domain `soleur-factory/v1`, direction, uppercased
@@ -569,19 +584,22 @@ only when the Worker's own tombstone (`isTenantErased`) confirms the erasure; wh
 confirm, the run ends `failed` with reason `dispatch_runner_erased_unconfirmed` and emits the distinct telemetry event
 `dispatch_runner_erased_unconfirmed`. Any other `410` ends `failed`, unless the Worker's own tombstone confirms the erasure at commit, in which case `commitTerminalOutcome` commits `cancelled` / `tenant_erased`. Runner obligations owned by `#14326`: on a
 callback `410` or any rejection for a run the Worker holds terminal, abort the stage, delete the `opKey` workspace and
-never retry; write the Worker R2 tombstone before invoking the runner purge; keep a runner-side erasure source of truth;
-never accept, after a restart, a request accepted before it within the nonce window.
+never retry; write the Worker R2 tombstone before invoking the runner purge (ADR-352 D10); keep a runner-side erasure source of truth;
+never accept, after a restart, a request accepted before it within the nonce window (ADR-352 D6, D7).
 
-Open contract items for the `#14326` runner ADR (none is built yet; each must close before production authorization):
+PLANNED Worker-side changes are owned by ADR-352 § Obligation matrix (rows with side `Worker`).
+
+Open contract items for the `#14326` runner ADR (ADR-352). ADR-352 settles each design below; each stays open until the build PR merges, and must close before production authorization:
 
 - **Reconcile response signing.** Runner -> Worker reconcile `200` responses are unsigned in v0, and a
-  `found_completed` body can mark a run finished. The `#14326` runner ADR will make reconcile response signing a
-  contract item.
+  `found_completed` body can mark a run finished. The `#14326` runner ADR (ADR-352) will make reconcile response signing a
+  contract item. Design: ADR-352 D5 (PLANNED).
 - **Reconcile reply binding.** The Worker binds a reconcile reply only on `opKey` in v0, not on `runId`,
   `executionEpoch` or `stageAttempt`. The `#14326` runner will echo and bind all four, and the Worker check will widen
-  to match in the same change.
+  to match in the same change. Design: ADR-352 D7 (PLANNED).
 - **Dispatch dedupe by `opKey`.** The `#14326` runner will dedupe dispatch by `opKey`, so that a step retry, or a
-  reconcile that returns `not_found` before the runner has recorded the dispatch, cannot run a stage twice.
+  reconcile that returns `not_found` before the runner has recorded the dispatch, cannot run a stage twice. Settled by
+  ADR-352 D7 (PLANNED; open until the build PR merges).
 
 #### 2.4 Technology Stack & Managed-Provider Boundaries (Keep vs. Adopt on Cloudflare)
 
@@ -605,7 +623,7 @@ To maximize time-to-market and minimize 4-person ops overhead without introducin
 
 3. **Existing-stack simplification & opportunistic pruning guardrails (for `#13980` Waves 1–3 — no standalone pre-partner rewrite):**
    - **Keep core SaaS backbone untouched:** Next.js 16 + React 19 + Tailwind 4 + Zod, Supabase EU, Stripe, Resend, GitHub App (`@octokit/app`), Doppler, Sentry, Better Stack, Terraform, Eleventy on Cloudflare Pages, and Go `apps/keyward`.
-   - **Stop expanding heavy self-hosted / enterprise tooling:** Do **not** add new VM-managed Hetzner services, custom bastion/jump infrastructure, or complex multi-segment Flagsmith setups for Partners 1–5; default all net-new infrastructure to managed Cloudflare primitives + Cloudflare Tunnel (`ADR-331`). The ADR-344 stage runner (§2.3 item 1, §2.3.1) is the Factory's own execution substrate, not an expansion of self-hosted tooling for Partners 1-5; it is planned as a single isolated host behind its own Tunnel + Access app placed per `ADR-331` (PLANNED, `#14326`; to be ratified by the `#14326` runner ADR).
+   - **Stop expanding heavy self-hosted / enterprise tooling:** Do **not** add new VM-managed Hetzner services, custom bastion/jump infrastructure, or complex multi-segment Flagsmith setups for Partners 1–5; default all net-new infrastructure to managed Cloudflare primitives + Cloudflare Tunnel (`ADR-331`). The ADR-344 stage runner (§2.3 item 1, §2.3.1) is the Factory's own execution substrate, not an expansion of self-hosted tooling for Partners 1-5; it is planned as a single isolated host behind its own Tunnel + Access app placed per `ADR-331` (PLANNED, `#14326`; to be ratified by the `#14326` runner ADR (ADR-352)).
    - **Opportunistic pruning when `#13980` touches those surfaces:**
 
 | Surface in `apps/web-platform` | Direction When Touched | Rationale |

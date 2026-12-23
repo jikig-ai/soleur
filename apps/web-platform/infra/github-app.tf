@@ -112,5 +112,5 @@ resource "doppler_secret" "customer_github_app_webhook_secret" {
   name       = "CUSTOMER_GITHUB_APP_WEBHOOK_SECRET"
   value      = "ghwh-${random_id.customer_github_webhook_secret.hex}"
   visibility = "masked"
-  # NO ignore_changes — rotation is via -replace once /api/webhooks/github-customer activates in PR 2.
+  # NO ignore_changes — rotation is via .github/workflows/key-rotate.yml (key customer_github_webhook_secret).
 }

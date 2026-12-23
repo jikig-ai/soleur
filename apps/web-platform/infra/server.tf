@@ -401,6 +401,16 @@ resource "hcloud_ssh_key" "default" {
   }
 }
 
+# (#14081 PR 2a, CTO D5) Each web host's hcloud server name, which is also its Better Stack host_name (the
+# templatefile host_name below must equal it). hcloud_server.web's `name` reads it, and web-hosts-generic.test.sh
+# census C8 follows that indirection to the ternary resolve_host_key inverts. It is a local, not
+# [for s in hcloud_server.web : s.name], so a -target=logtail_* apply never pulls the servers into its graph.
+# webhook_tls_probe_silent_sql reads values() of this map as its roster, so a row from an extra or empty host_name
+# cannot count as a roster host.
+locals {
+  web_host_name = { for k, _ in var.web_hosts : k => k == "web-1" ? "soleur-web-platform" : "soleur-${k}" }
+}
+
 resource "hcloud_server" "web" {
   # Multi-host web cluster (#5274 Phase 3, ADR-068). web-1 is the PRE-EXISTING
   # host; its name/server_type/location come from var.web_hosts pinned to current
@@ -413,7 +423,7 @@ resource "hcloud_server" "web" {
   # web-host-provisioner-parity.test.sh, which also pins every artifact these
   # provisioners write to a fresh-boot counterpart (bake + cloud-init).
   for_each    = var.web_hosts
-  name        = each.key == "web-1" ? "soleur-web-platform" : "soleur-${each.key}"
+  name        = local.web_host_name[each.key]
   server_type = each.value.server_type
   location    = each.value.location
   image       = "ubuntu-24.04"
@@ -1070,7 +1080,7 @@ resource "terraform_data" "private_nic_guard_install" {
   }
 }
 
-# Runtime Bash synthetic (#10455 b, ADR-079 addendum 2026-10-22) on web-1: one real wrapped Bash call in the RUNNING container every
+# Runtime Bash synthetic (#10455 b, ADR-079 addendum 2026-10-22) on web-1: two real wrapped Bash calls in the RUNNING container every
 # 15 minutes, heartbeat web_bash_synthetic pinged only on a verified pass. Shape of private_nic_guard_install (same connection, trigger
 # hash, probe-first Vector ordering). web-2 is a RUNNING cattle host whose cloud-init never re-runs, so it has its own twin below.
 resource "terraform_data" "web_bash_synthetic_install" {

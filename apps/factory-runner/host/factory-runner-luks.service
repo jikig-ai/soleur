@@ -1,0 +1,35 @@
+[Unit]
+# ADR-352 D8 / Volume lifecycle: open the LUKS state volume on every boot. luks-open.sh fetches
+# its own key (secrets-fetch.sh --print RUNNER_LUKS_KEY as a child, piped into cryptsetup), as
+# git-data-luks-reopen.service does: systemd cannot pipe one unit's stdout into another's stdin.
+# Ordered after phase 1 so Vector is already shipping when a LUKS failure is logged.
+Description=factory-runner LUKS state volume open (T9 format rule)
+DefaultDependencies=no
+Wants=network-online.target factory-runner-secrets-base.service
+After=network-online.target factory-runner-nftables.service factory-runner-secrets-base.service
+Before=shutdown.target
+Conflicts=shutdown.target
+StartLimitIntervalSec=1h
+StartLimitBurst=5
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=root
+SyslogIdentifier=factory-runner-luks
+EnvironmentFile=/etc/factory-runner/host.env
+ExecStart=/usr/local/libexec/factory-runner/luks-open.sh
+# Above the script's 300 s attach wait plus key fetch, settle, open and mkfs.
+TimeoutStartSec=420
+Restart=on-failure
+RestartMode=direct
+RestartSec=30
+# Exit 3 is a refusal (format rule, size-0 node, no filesystem, missing sentinel) and exit 2 is
+# the path guard refusing a write target: neither is ever retried.
+RestartPreventExitStatus=2 3
+RuntimeDirectory=factory-runner-luks
+RuntimeDirectoryPreserve=yes
+UMask=0077
+# cryptsetup holds the key; a crash dump would write process memory to the root disk.
+LimitCORE=0
+NoNewPrivileges=yes

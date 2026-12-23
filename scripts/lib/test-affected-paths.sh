@@ -420,7 +420,7 @@ AFFECTED_CONSUMED_EDGES=(
   "apps/web-platform [repo-wide+component]|AFFECTED_WEBPLAT_REPO_WIDE_BUNDLE_PATHS"
   # The infra runner maps to AFFECTED_INFRA_RUNNER_PATHS (declared just below,
   # in THIS lib — the consumed mapping mechanism does not care which file owns
-  # the array). Its edges are the same predicates _infra_in_diff checks.
+  # the array). Its edges are the local infra trigger list, scripts/lib/infra-triggers.sh.
   "apps/web-platform/infra/run-registered-suites.sh|AFFECTED_INFRA_RUNNER_PATHS"
   # ADR-262: the self-test mutation batteries, classified by consumed edge. The first five were
   # withdrawn from ALWAYS_ON_SUITES; the reaper battery was already edge:declared and joins here
@@ -438,8 +438,8 @@ AFFECTED_CONSUMED_EDGES=(
   "scripts/orphan-process-reaper-mutations|AFFECTED_SCRIPTS_ORPHAN_PROCESS_REAPER_MUTATIONS_PATHS"
 )
 
-# The infra runner's edges — the same predicates _infra_in_diff checks
-# (test-all.sh, the block after `_infra_in_diff=0`). Declared so the classifier sees the infra
+# The infra runner's edges — the local infra trigger list, scripts/lib/infra-triggers.sh, which
+# test-all.sh's `_infra_in_diff` reads. Declared so the classifier sees the infra
 # registration as positively edge-derived, never accidentally always-on: an
 # explicit `TEST_GROUP=infra` ask must still EXECUTE it (group rung), and an
 # infra diff must select it without depending on the group ask.
@@ -494,18 +494,31 @@ AFFECTED_CLAUDE_HOOKS_SHIP_UNPUSHED_COMMITS_GATE_TEST_SH_PATHS=(
   ".devin/config.json"  # .claude/hooks/ship-unpushed-commits-gate.test.sh:404
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
+# scripts/lib/infra-triggers.test.sh (#14381): the list, its five consumers (Guard 1 reads each), and the two libs
+# its test-all.sh sandbox copies beside the fixture list. Declared, not derived: a consumer-only diff (battery-owed.sh,
+# say) must select the parity row.
+AFFECTED_SCRIPTS_LIB_INFRA_TRIGGERS_TEST_SH_PATHS=(
+  "scripts/lib/infra-triggers.test.sh"
+  "scripts/lib/infra-triggers.sh"
+  "scripts/test-all.sh"
+  "plugins/soleur/skills/ship/scripts/battery-refusal-wait.sh"
+  "plugins/soleur/skills/ship/scripts/battery-owed.sh"
+  "plugins/soleur/skills/ship/references/battery-refusal-wait.md"
+  "scripts/lib/test-relevance-paths.sh"
+  "scripts/lib/repo-write-boundary.sh"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
+# pinned copy of scripts/lib/infra-triggers.sh plus THIS FILE; edit both; infra-triggers.test.sh P4 enforces
+# (a copy, not a spread: the derive-cache key and the sandbox copies of this file must see every edge as a literal;
+# each entry's reason lives in the lib).
 AFFECTED_INFRA_RUNNER_PATHS=(
   "apps/web-platform/infra/"
-  ".github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh"  # web-hosts-generic.test.sh reads --print-web-targets (#13764)
   ".github/workflows/apply-web-platform-infra.yml"
-  ".github/workflows/workspaces-luks-recut.yml"
-  "tests/scripts/lib/apply-refusals.sh"   # pr-plan-inert-tfvars.test.sh reads it (#13826)
-  # relay-inngest-flip-read-token.test.sh runs the relay's D1 loader check against this file (its
-  # positive control and real-loader mutants, #12158 review A1/TD-4); the relay suite is registered
-  # only through this runner, so a loader-only diff must select it. CI already selects it
-  # (infra-validation.yml's pull_request paths list this file). test-all.sh's `_infra_in_diff`
-  # predicate must list it too, or the runner declines as not_in_diff locally.
+  "tests/scripts/lib/apply-refusals.sh"
   ".github/actions/infra-credentials/action.yml"
+  ".github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh"
+  "scripts/lib/bearer-curl.sh"
+  "scripts/lib/infra-triggers.sh"
   "scripts/lib/test-affected-paths.sh"   # THIS FILE — see the self-inclusion note above
 )
 # The web-platform [repo-wide+component] bundle's edges. The first NINE entries are
@@ -556,6 +569,9 @@ AFFECTED_WEBPLAT_REPO_WIDE_BUNDLE_PATHS=(
   "glob:.github/workflows/*-image-mirror.yml"
   "apps/keyward/worker/src/"  # sentry-keyward-alerts-op-contract.test.ts › reads the worker's emit sites
   "apps/keyward/infra/"  # cron-keyward-deploy-watch.test.ts › reads worker.tf and variables.tf
+  "knowledge-base/legal/customer-dpa-register.md"  # customer-dpa-register-parity.test.ts › live register + frontmatter parity
+  "scripts/customer-dpa-register-guard.sh"  # customer-dpa-register-parity.test.ts › guard invocation + constant parity
+  "scripts/bootstrap-customer-github-app.sh"  # customer-dpa-register-parity.test.ts › constant/regex parity
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 
@@ -776,6 +792,16 @@ AFFECTED_PLUGINS_SOLEUR_TEST_GIT_DATA_ROOT_KEY_STATE_ACCOUNT_TEST_SH_PATHS=(
   "plugins/soleur/test/git-data-root-key-state-account.test.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
+AFFECTED_PLUGINS_SOLEUR_TEST_R2_CLA_EVIDENCE_MOVE_TEST_SH_PATHS=(
+  "plugins/soleur/test/r2-cla-evidence-move.test.sh"
+  "scripts/r2-cla-evidence-move.sh"  # SUT: the #13199 P6 soleur-cla-evidence R2 move & provenance wrapper
+  "knowledge-base/engineering/operations/runbooks/r2-soleur-account-move-13199.md"  # real read: CE37 runbook parity
+  "apps/cla-evidence/freetsa/cacert.pem"  # real read: offline openssl ts -verify CA
+  "apps/cla-evidence/freetsa/tsa.crt"  # real read: offline openssl ts -verify TSA
+  "apps/cla-evidence/scripts/fixtures/manifest.jsonl"  # real read: CE18/CE19 committed FreeTSA fixture
+  "apps/cla-evidence/scripts/fixtures/response.tsr"  # real read: CE18/CE19 committed FreeTSA fixture
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
 AFFECTED_PLUGINS_SOLEUR_TEST_R2_LUKS_HEADER_MOVE_TEST_SH_PATHS=(
   "plugins/soleur/test/r2-luks-header-move.test.sh"
   "scripts/r2-luks-header-move.sh"  # SUT: the #13199 P5 LUKS header move & restore-proof wrapper
@@ -931,6 +957,16 @@ AFFECTED_APPS_CLA_EVIDENCE_SCRIPTS__R2_SIGV4_CURL_TEST_SH_PATHS=(
   "glob:apps/cla-evidence/**.sh"
   "scripts/lib/bearer-curl.sh"
   "scripts/lib/test-affected-paths.sh"                    # THIS FILE
+)
+
+AFFECTED_APPS_CLA_EVIDENCE_SCRIPTS_TIMESTAMP_TEST_SH_PATHS=(
+  "apps/cla-evidence/scripts/timestamp.test.sh"
+  ".github/workflows/cla-evidence-timestamp.yml"  # SUT: Guard 4 Build manifest regression tests
+  "apps/cla-evidence/freetsa/cacert.pem"  # real read: offline openssl ts -verify CA
+  "apps/cla-evidence/freetsa/tsa.crt"  # real read: offline openssl ts -verify TSA
+  "apps/cla-evidence/scripts/fixtures/manifest.jsonl"  # real read: TS17 committed FreeTSA fixture
+  "apps/cla-evidence/scripts/fixtures/response.tsr"  # real read: TS17 committed FreeTSA fixture
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 
 # apps/cla-evidence/scripts/bootstrap-r2-probe.test.sh (#9756) — executes the real infra/bootstrap.sh (named only
@@ -1169,6 +1205,7 @@ AFFECTED_SCRIPTS_TEST_AFFECTED_KB_CONSUMERS_PATHS=(
   "plugins/soleur/test/c4-from-components.test.sh"  # plugins/soleur/test/scripts-shard-runtime-coverage.test.sh:10
   "plugins/soleur/scripts/generate-c4-from-components.ts"  # plugins/soleur/test/c4-canonical.test.ts:8
   "scripts/lib/test-affected-paths.sh"
+  "scripts/lib/test-selection-cache.sh"
   "tests/scripts/test-registry-restore-from-ghcr.sh"  # AFFECTED_SCRIPTS_TEST_AFFECTED_KB_CONSUMERS_PATHS
   "tests/scripts/test-registry-pull-path-health.sh"  # AFFECTED_SCRIPTS_TEST_AFFECTED_KB_CONSUMERS_PATHS
   "tests/scripts/test-registry-gate-mutation-battery.sh"  # ./scripts/lib/test-relevance-paths.sh:118:# Source of truth
@@ -1217,6 +1254,7 @@ AFFECTED_SCRIPTS_WORKFLOW_CONSUMER_SUITES_PATHS=(
   "scripts/lib/test-contention.sh"
   "scripts/lib/affected-glob.sh"
   "scripts/lib/test-affected-derive-cache.sh"
+  "scripts/lib/test-selection-cache.sh"
 )
 # #9400 — the pre-push ratchet lane's Guard Contract suite. The edge set covers
 # the lane's own pair, every member argv's file (a member whose semantics move
@@ -1665,6 +1703,7 @@ AFFECTED_PLUGINS_SOLEUR_PATHS=(
   ".github/workflows/apply-web-platform-infra.yml"  # plugins/soleur/scripts/delegation-verify.test.sh:386
   ".github/workflows/workspaces-luks-recut.yml"  # plugins/soleur/test/terraform-target-parity.test.ts + web-host-escrow-preflight-census.test.ts (#13782)
   "apps/web-platform/infra/webhook-tls.tf"  # plugins/soleur/test/terraform-target-parity.test.ts BRIDGE_REACHED (#13782)
+  "apps/web-platform/infra/factory-runner-heartbeat.tf"  # heartbeat-reprovision-parity / terraform-target-parity discover it over infra/*.tf (#14504)
   ".github/workflows/apply-deploy-pipeline-fix.yml"  # plugins/soleur/test/ship-deploy-pipeline-fix-gate.test.ts:24
   ".github/actions/notify-ops-email/action.yml"  # plugins/soleur/scripts/admin-merge-ready.test.sh:345
   ".devin/config.json"  # plugins/soleur/skills/constraint-scaffold/test/bite-proof.test.sh:286
@@ -1965,9 +2004,19 @@ AFFECTED_TESTS_HOOKS_INCIDENTS_PATHS=(
 # scripts/sentry-issue-discover — derived edges could not reach its subject; declared from the
 # repo paths its suite file names.
 AFFECTED_SCRIPTS_SENTRY_ISSUE_DISCOVER_PATHS=(
+  "scripts/lib/sentry-curl-argv-contract.py"
   "scripts/lib/test-affected-paths.sh"
   "scripts/sentry-issue-discover.test.sh"
   "scripts/sentry-issue.sh"
+)
+
+# scripts/anthropic-admin-key-6297 — the test reaches the shared curl argv oracle through a
+# computed ../lib path, so declare the runtime dependency instead of relying on token derivation.
+AFFECTED_SCRIPTS_ANTHROPIC_ADMIN_KEY_6297_PATHS=(
+  "scripts/followthroughs/anthropic-admin-key-6297.sh"
+  "scripts/followthroughs/anthropic-admin-key-6297.test.sh"
+  "scripts/lib/sentry-curl-argv-contract.py"
+  "scripts/lib/test-affected-paths.sh"
 )
 
 # scripts/orphan-process-reaper-mutations — declared in scripts/lib/test-relevance-paths.sh since
@@ -2406,6 +2455,19 @@ AFFECTED_TESTS_SCRIPTS_RUNDEVOO_DESTROY_GATE_VERDICT_PATHS=(
   ".github/workflows/apply-rundevoo-infra.yml"
   "scripts/rundevoo-destroy-gate-verdict.sh"
   "tests/scripts/test-rundevoo-destroy-gate-verdict.sh"
+  "scripts/lib/test-affected-paths.sh"               # THIS FILE
+)
+
+# tests/scripts/single-job-required-gates — subjects are the three collapsed
+# required-check workflows and the verdict scripts its E-row executes (#14320).
+AFFECTED_TESTS_SCRIPTS_SINGLE_JOB_REQUIRED_GATES_PATHS=(
+  ".github/workflows/apply-sentry-infra.yml"
+  ".github/workflows/apply-rundevoo-infra.yml"
+  ".github/workflows/vendor-pin-verify.yml"
+  "scripts/sentry-destroy-gate-verdict.sh"
+  "scripts/rundevoo-destroy-gate-verdict.sh"
+  "scripts/vendor-pin-gate-verdict.sh"
+  "tests/scripts/test-single-job-required-gates.sh"
   "scripts/lib/test-affected-paths.sh"               # THIS FILE
 )
 
@@ -4266,6 +4328,7 @@ AFFECTED_SCRIPTS_TEST_ALL_PARALLEL_SCHEDULER_PATHS=(
   "scripts/lib/test-contention.sh"
   "scripts/lib/test-relevance-paths.sh"
   "scripts/lib/repo-write-boundary.sh"
+  "scripts/lib/infra-triggers.sh"  # copied beside the runner (#14381)
   "apps/web-platform/infra/run-registered-suites.sh"   # the lane table's `*` override subject
   "scripts/lib/test-affected-paths.sh"
 )
@@ -4276,8 +4339,20 @@ AFFECTED_SCRIPTS_TEST_ALL_PARALLEL_CONTENTION_PATHS=(
   "scripts/lib/test-contention.sh"
   "scripts/lib/test-relevance-paths.sh"
   "scripts/lib/repo-write-boundary.sh"
+  "scripts/lib/infra-triggers.sh"  # copied beside the runner (#14381)
+  "scripts/lib/test-selection-cache.sh"
   "apps/web-platform/infra/run-registered-suites.sh"
   "plugins/soleur/scripts/lib/session-state.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+# #14437: shared tree-keyed selection cache, kb-consumers signal-exit hygiene, and
+# --print-selection deadline watchdog battery (glob-registered under scripts/lib/*.test.sh).
+AFFECTED_SCRIPTS_LIB_TEST_SELECTION_CACHE_TEST_SH_PATHS=(
+  "scripts/lib/test-selection-cache.test.sh"
+  "scripts/lib/test-selection-cache.sh"
+  "scripts/test-all.sh"
+  "scripts/test-affected-kb-consumers.test.sh"
+  "scripts/affected-prepass-bench.sh"
   "scripts/lib/test-affected-paths.sh"
 )
 AFFECTED_SCRIPTS_TEST_ALL_PARALLEL_BENCHMARK_PATHS=(
@@ -4286,6 +4361,7 @@ AFFECTED_SCRIPTS_TEST_ALL_PARALLEL_BENCHMARK_PATHS=(
   "scripts/lib/test-suite-lanes.sh"
   "scripts/lib/test-relevance-paths.sh"
   "scripts/lib/repo-write-boundary.sh"
+  "scripts/lib/infra-triggers.sh"  # copied beside the runner (#14381)
   "apps/web-platform/infra/run-registered-suites.sh"
   "scripts/lib/test-affected-paths.sh"
 )
@@ -4551,6 +4627,25 @@ AFFECTED_SCRIPTS_DEPLOY_CHANNEL_FIRST_RUN_LOG_13587_PATHS=(
   "tests/scripts/trio-baseline.tsv"
 )
 
+# scripts/required-check-single-hop-14320 (#14320, Guard 2) — the probe suite drives the probe and mutated copies of it
+# through a stub gh; it reads no workflow file (the job names it checks are literals in the probe).
+AFFECTED_SCRIPTS_REQUIRED_CHECK_SINGLE_HOP_14320_PATHS=(
+  "scripts/followthroughs/required-check-single-hop-14320.sh"
+  "scripts/followthroughs/required-check-single-hop-14320.test.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# scripts/serial-source-ready-14252 (#14252, Guard 3) — the probe suite drives the probe through a stub gh; the probe
+# imports regen's qualifying_runs/drift_violations and runs regen per window, and regen reads both workflows' matrices.
+AFFECTED_SCRIPTS_SERIAL_SOURCE_READY_14252_PATHS=(
+  ".github/workflows/ci.yml"
+  ".github/workflows/main-health-monitor.yml"
+  "scripts/followthroughs/serial-source-ready-14252.sh"
+  "scripts/followthroughs/serial-source-ready-14252.test.sh"
+  "scripts/regenerate-shard-manifest.py"
+  "scripts/lib/test-affected-paths.sh"
+)
+
 # scripts/live-verify-runner-pin-13706 (#13706, Guard 2) — the probe suite pins the probe's argv, its harness-step
 # name and its runner label; the release workflow is where those literals come from.
 AFFECTED_SCRIPTS_LIVE_VERIFY_RUNNER_PIN_13706_PATHS=(
@@ -4811,6 +4906,7 @@ AFFECTED_SCRIPTS_LIB_REPO_WRITE_BOUNDARY_TEST_SH_PATHS=(
   "glob:todos/**.sh"
   "scripts/test-all.sh"
   "scripts/lib/repo-write-boundary.sh"
+  "scripts/lib/infra-triggers.sh"  # copied beside the runner (#14381)
   "scripts/lib/repo-write-boundary.test.sh"
   "scripts/lib/test-affected-paths.sh"
 )
@@ -5529,17 +5625,6 @@ AFFECTED_SCRIPTS_FOLLOWTHROUGHS_PARKED_GREEN_SYNTHESIS_11362_PATHS=(
   "knowledge-base/marketing/distribution-content/2026-11-19-first-we-made-green-mean-something.md"
   "scripts/lib/test-affected-paths.sh"               # THIS FILE
 )
-AFFECTED_SCRIPTS_FOLLOWTHROUGHS_WEB_PLATFORM_NODE24_PQC_13769_PATHS=(
-  "scripts/followthroughs/web-platform-node24-pqc-13769.sh"
-  "scripts/followthroughs/web-platform-node24-pqc-13769.test.sh"
-  "scripts/betterstack-query.sh"
-  "scripts/lib/betterstack-sources.sh"
-  "knowledge-base/engineering/operations/runbooks/betterstack-log-query.md"
-  "apps/web-platform/infra/ci-deploy.sh"
-  "apps/web-platform/infra/lib/apt-bounded.sh"
-  "apps/web-platform/infra/variables.tf"
-  "scripts/lib/test-affected-paths.sh"               # THIS FILE
-)
 AFFECTED_SCRIPTS_FOLLOWTHROUGHS_SSH_PQ_KEX_13771_PATHS=(
   "scripts/followthroughs/ssh-pq-kex-13771.sh"
   "scripts/followthroughs/ssh-pq-kex-13771.test.sh"
@@ -5584,6 +5669,7 @@ AFFECTED_SCRIPTS_TEST_ALL_GROUP_AFFECTED_PATHS=(
   "scripts/lib/affected-glob.sh"
   "scripts/lib/test-affected-derive-cache.sh"
   "scripts/lib/repo-write-boundary.sh"
+  "scripts/lib/infra-triggers.sh"  # copied beside the runner (#14381)
   "plugins/soleur/scripts/lib/session-state.sh"
   "glob:scripts/lib/*.sh"
   "scripts/test-all-group-affected.test.sh"
@@ -5714,6 +5800,8 @@ AFFECTED_SCRIPTS_LINT_ENCRYPTION_POSTURE_PATHS=(
   "apps/factory-orchestrator/worker/src/runner-tunnel-bridge.ts"
   "apps/factory-orchestrator/worker/src/supabase-run-repo.ts"
   "apps/factory-orchestrator/worker/src/workflow.ts"
+  "apps/factory-orchestrator/contract/"  # cited by the factory-runner connection rows (#14326)
+  "apps/factory-runner/"                 # host units, secrets-fetch, vector.toml, src/ cited by the ledger (#14326)
   "apps/web-platform/server/account-delete.ts"
   "apps/web-platform/server/factory-orchestrator-privacy.ts"
   "apps/web-platform/supabase/migrations/204_factory_orchestrator_state.sql"
@@ -6154,6 +6242,46 @@ AFFECTED_APPS_FACTORY_ORCHESTRATOR_WORKER_PATHS=(
   "scripts/lib/test-affected-paths.sh"
 )
 
+# apps/factory-runner (#14326, ADR-352): bun test over the runner imports the shared wire contract in
+# apps/factory-orchestrator/contract/ and reads its golden vectors; config.test.ts reads host/bootstrap.sh and
+# host/secrets-fetch.sh as data (inside apps/factory-runner/ already); test/worker-runner.integration.test.ts
+# imports the Worker's own dispatch, reconcile, purge and callback code from apps/factory-orchestrator/worker/src/
+# and drives it against an in-process runner, so a Worker source change re-runs this suite too.
+AFFECTED_APPS_FACTORY_RUNNER_PATHS=(
+  "apps/factory-runner/"
+  "apps/factory-orchestrator/contract/"
+  "apps/factory-orchestrator/worker/src/"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# apps/factory-runner/host/host.test.sh (#14326) — reads every unit, script and config under host/ as data,
+# plus apps/web-platform/Dockerfile (the "NET web-platform Dockerfile base is the same family" row).
+AFFECTED_APPS_FACTORY_RUNNER_HOST_HOST_TEST_SH_PATHS=(
+  "apps/factory-runner/host/"
+  "apps/web-platform/Dockerfile"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# apps/factory-orchestrator/infra/scripts/runner-scripts.test.sh (#14326) — drives every runner wrapper script
+# under infra/scripts/ with stubbed doppler/curl/terraform, and reads runner-expected-sets.json, the runner .tf
+# files and runner-cloud-init.yml as data.
+AFFECTED_APPS_FACTORY_ORCHESTRATOR_INFRA_SCRIPTS_RUNNER_SCRIPTS_TEST_SH_PATHS=(
+  "apps/factory-orchestrator/infra/"
+  "apps/web-platform/infra/factory-runner-heartbeat.tf"  # runner-scripts.test.sh reads it (F23 name check, #14504)
+  "apps/web-platform/infra/arm-heartbeats.sh"  # runner-scripts.test.sh runs it (F23 arm check, #14504)
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# apps/factory-runner/node24 (#14326) — node-runtime.test.sh runs the runner, its tests' Node leg and the
+# contract inside the pinned node:24 image; it takes the image digest from apps/web-platform/Dockerfile and its
+# docker mount arguments from host/factory-runner.service.
+AFFECTED_APPS_FACTORY_RUNNER_NODE24_PATHS=(
+  "apps/factory-runner/"
+  "apps/factory-orchestrator/contract/"
+  "apps/web-platform/Dockerfile"
+  "scripts/lib/test-affected-paths.sh"
+)
+
 # scripts/lint-subprocessors-parity-{unit,live} (Wave 3A-1, #4350): bounded 6-file closure
 # (compliance-posture.md, canonical + mirror sub-processors.md, linter + unit suite, and
 # shared encryption_posture provider-table helpers). Edge-selected per ADR-262 / #12348 E5.
@@ -6176,12 +6304,33 @@ AFFECTED_SCRIPTS_LINT_SUBPROCESSORS_PARITY_LIVE_PATHS=(
   "scripts/lib/test-affected-paths.sh"
 )
 
-# scripts/bootstrap-customer-github-app (Wave 3B PR 1, ADR-350): reads and asserts the
-# committed customer manifest alongside the bootstrap script and test.
+# scripts/bootstrap-customer-github-app (Wave 3B PR 1 & #14422, ADR-350): reads and asserts the
+# committed customer manifest, DPA register guard, and Gate-A binding records alongside the bootstrap script and test.
 AFFECTED_SCRIPTS_BOOTSTRAP_CUSTOMER_GITHUB_APP_PATHS=(
   "scripts/bootstrap-customer-github-app.sh"
   "scripts/bootstrap-customer-github-app.test.sh"
+  "scripts/customer-dpa-register-guard.sh"
   "apps/web-platform/infra/github-app-customer-manifest.json"
+  "apps/web-platform/server/github/customer-bindings.ts"
+  "apps/web-platform/server/github/gate-a-binding-records.json"
+  "knowledge-base/legal/customer-dpa-register.md"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# scripts/customer-dpa-register-guard-{unit,live} (#14422, ADR-350): Gate-A Customer DPA register
+# parity guard over knowledge-base/legal/customer-dpa-register.md and gate-a-binding-records.json.
+AFFECTED_SCRIPTS_CUSTOMER_DPA_REGISTER_GUARD_UNIT_PATHS=(
+  "scripts/customer-dpa-register-guard.sh"
+  "scripts/customer-dpa-register-guard.test.sh"
+  "knowledge-base/legal/customer-dpa-register.md"
+  "apps/web-platform/server/github/gate-a-binding-records.json"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+AFFECTED_SCRIPTS_CUSTOMER_DPA_REGISTER_GUARD_LIVE_PATHS=(
+  "scripts/customer-dpa-register-guard.sh"
+  "knowledge-base/legal/customer-dpa-register.md"
+  "apps/web-platform/server/github/gate-a-binding-records.json"
   "scripts/lib/test-affected-paths.sh"
 )
 
@@ -6192,5 +6341,45 @@ AFFECTED_SCRIPTS_DECOMPOSE_CHECK_LATENCY_14041_PATHS=(
   "scripts/decompose-check-latency-14041.test.sh"
   "scripts/required-checks.txt"
   "scripts/required-check-wallclock-bounds.tsv"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# scripts/sentry-events-dataset-pins (#14247) — the static suite's verdict is a fixed
+# multi-file constructor census, so neither its self-edge nor a single name-stem edge can
+# reach the callers whose organization /events/ URLs it pins. Keep this list aligned with
+# the manifest in scripts/sentry-events-dataset-pins.test.sh.
+AFFECTED_SCRIPTS_SENTRY_EVENTS_DATASET_PINS_PATHS=(
+  "scripts/sentry-events-dataset-pins.test.sh"
+  "scripts/lib/sentry-events-dataset-scan.py"
+  "apps/web-platform/infra/scripts/fresh-host-boot-trail.sh"
+  "scripts/sentry-issue.sh"
+  "scripts/rotate-sentry-actions-ro-token.sh"
+  "scripts/followthroughs/ac10-workspace-reconcile-sentry-4246.sh"
+  "scripts/followthroughs/ac8-founder-ambiguous-soak-5673.sh"
+  "scripts/followthroughs/accounted-beacon-live-6462.sh"
+  "scripts/followthroughs/anthropic-admin-key-6297.sh"
+  "scripts/followthroughs/cron-machinery-soak-9272.sh"
+  "scripts/followthroughs/discord-blog-webhook-fallback.sh"
+  "scripts/followthroughs/egress-enforce-probe-11361.sh"
+  "scripts/followthroughs/git-data-rehearsal-evidence.sh"
+  "scripts/followthroughs/kb-semantic-oom-soak-13311.sh"
+  "scripts/followthroughs/phase3-ga-soak-5274.sh"
+  "scripts/followthroughs/reconcile-ff-only-sentry-4977.sh"
+  "scripts/followthroughs/workspaces-luks-soak-6604.sh"
+  "scripts/followthroughs/zot-soak-6122.sh"
+  "scripts/followthroughs/cwv-field-rum-9178.sh"
+  "scripts/followthroughs/dashboard-cold-tiers-8978.sh"
+  "scripts/followthroughs/dispatch-recovery-sweeper-11211.sh"
+  "tests/scripts/lib/bastion-host-replace-gate.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# plugins/soleur/skills/review/test/seat-guard-live-evidence.test.sh (#14415):
+# scoped to the direct-export evidence filter, its test, and the strict run-health writer.
+AFFECTED_PLUGINS_SOLEUR_SKILLS_REVIEW_TEST_SEAT_GUARD_LIVE_EVIDENCE_TEST_SH_PATHS=(
+  "plugins/soleur/skills/review/scripts/seat-guard-live-evidence.sh"
+  "plugins/soleur/skills/review/test/seat-guard-live-evidence.test.sh"
+  "plugins/soleur/scripts/run-health-emit.sh"
+  "plugins/soleur/skills/one-shot/references/run-health-schema.md"
   "scripts/lib/test-affected-paths.sh"
 )

@@ -89,6 +89,9 @@ export function resolveSpecifier(spec: string, fromFile: string, fs: GraphFs): s
   if (spec.startsWith("@/")) base = join(fs.appRoot, spec.slice(2));
   else if (spec.startsWith(".")) base = resolve(dirname(fromFile), spec);
   else return null; // bare package — outside the property
+  if (base.endsWith(".json")) {
+    return fs.exists(base) ? base : "unresolved";
+  }
   const stem = base.replace(/\.(js|mjs|cjs)$/, "");
   const candidates = [
     base,
@@ -108,13 +111,14 @@ const PARSE_CACHE = new Map<string, ts.SourceFile>();
 export function parseModule(file: string, src: string): ts.SourceFile {
   const hit = PARSE_CACHE.get(file);
   if (hit && hit.text === src) return hit;
-  const sf = ts.createSourceFile(
-    file,
-    src,
-    ts.ScriptTarget.Latest,
-    true,
-    file.endsWith(".tsx") ? ts.ScriptKind.TSX : file.endsWith(".ts") ? ts.ScriptKind.TS : ts.ScriptKind.JS,
-  );
+  const scriptKind = file.endsWith(".tsx")
+    ? ts.ScriptKind.TSX
+    : file.endsWith(".ts")
+      ? ts.ScriptKind.TS
+      : file.endsWith(".json")
+        ? ts.ScriptKind.JSON
+        : ts.ScriptKind.JS;
+  const sf = ts.createSourceFile(file, src, ts.ScriptTarget.Latest, true, scriptKind);
   PARSE_CACHE.set(file, sf);
   return sf;
 }

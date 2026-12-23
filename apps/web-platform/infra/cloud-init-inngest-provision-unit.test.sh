@@ -1155,7 +1155,7 @@ def move_block(start, end, after_anchor, after_after=0):
     ls = lines(); a, b = block(start, end); blk = ls[a:b + 1]; del ls[a:b + 1]; put(ls)
     ls = lines(); i = one(after_anchor, after_after); ls[i + 1:i + 1] = blk; put(ls)
 def save(): open(p, "w").write(s)
-ISO_OPEN = "if d=$(doppler run --project soleur-inngest --config prd -- bash -s <<\x27CHKEOF\x27"
+ISO_OPEN = "if d=$(doppler run --project soleur-inngest --config prd --no-fallback -- bash -s <<\x27CHKEOF\x27"
 BOOT_CALL = "bash \"$EXTRACT_DIR/inngest-bootstrap.sh\" > /var/log/inngest-bootstrap.log 2>&1 &"
 Q_OPEN = "systemctl stop inngest-cutover-flip.timer >/dev/null 2>&1 || true"
 Q_CLOSE = "/usr/local/bin/inngest-boot-phone-home.sh provision-fsm-busy \"units=[$_busy] waited_s=$_q attempt=$attempt iid=$IID\" || true"
@@ -1367,7 +1367,7 @@ e = c + 1
 while e < len(ls) and (ls[e].startswith("      ") or ls[e].strip() == ""): e += 1
 ls[c + 1:e] = ["      #!/bin/sh", "      exit 0"]; put(ls); save()'
 row G8-r4 RED "G8: the script keeps no verdict state" '
-rep_line(ISO_OPEN, "if [ -f \"$STATE/iso.ok\" ] || d=$(doppler run --project soleur-inngest --config prd -- bash -s <<\x27CHKEOF\x27")
+rep_line(ISO_OPEN, "if [ -f \"$STATE/iso.ok\" ] || d=$(doppler run --project soleur-inngest --config prd --no-fallback -- bash -s <<\x27CHKEOF\x27")
 ins_after(ISO_PASSED, [": > \"$STATE/iso.ok\""]); save()'
 row G8-r5 PASS - '
 raw_rep("TRACE_RETENTION_(DAYS|BATCH|MAX_BATCHES|SIZE_BUDGET_BYTES)|HEARTBEAT_URL)|BETTERSTACK_LOGS_TOKEN)", "TRACE_RETENTION_(DAYS|BATCH|MAX_BATCHES|SIZE_BUDGET_BYTES)|NEW_ADMITTED_NAME|HEARTBEAT_URL)|BETTERSTACK_LOGS_TOKEN)"); save()'

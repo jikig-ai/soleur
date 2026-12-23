@@ -1,20 +1,29 @@
 "use client";
 
-import { QUIET_WINDOW_CODE, REPO_ACCESS_DENIED_CODE } from "@/lib/repo-connect-codes";
+import {
+  CONNECT_NOT_ELIGIBLE_CODE,
+  INSTALLATION_NOT_BOUND_CODE,
+  QUIET_WINDOW_CODE,
+  REPO_ACCESS_DENIED_CODE,
+  REPO_CONNECT_BLOCKED_CODE,
+  WORKSPACE_OWNER_REQUIRED_CODE,
+  WORKSPACE_SWITCH_REQUIRED_CODE,
+} from "@/lib/repo-connect-codes";
 import { XCircleIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
+import { GOLD_GRADIENT } from "@/components/ui/constants";
 import { Card } from "@/components/ui/card";
 import { usePendingAction } from "@/hooks/use-pending-action";
 import { createClient } from "@/lib/supabase/client";
 import { reportSilentFallback } from "@/lib/client-observability";
-import {
-  REPO_CONNECT_BLOCKED_CODE,
-  WORKSPACE_SWITCH_REQUIRED_CODE,
-} from "@/lib/repo-connect-codes";
 import type { GitErrorCode } from "@/server/git-auth";
 
 interface FailedStateProps {
   onRetry: () => void;
+  onSkip?: () => void;
+  onApply?: () => void;
+  onTerminalNav?: () => void;
+  navPending?: boolean;
   errorMessage?: string | null;
   errorCode?: GitErrorCode | string | null;
   // feat-repo-connect-block-offer-join: present ONLY for the switch state
@@ -23,14 +32,40 @@ interface FailedStateProps {
   existingWorkspaceId?: string | null;
 }
 
+type ErrorStep =
+  | string
+  | {
+      before: string;
+      link: { label: string; href: string };
+      after: string;
+    };
+
 type ErrorCopy = {
   headline: string;
   body: string;
-  steps: string[];
-  primaryCta: {
+  steps: ErrorStep[];
+  primaryCta?: {
     label: string;
-    action: "retry" | "reinstall" | "choose" | "switch";
+    action: "retry" | "reinstall" | "choose" | "switch" | "apply";
+    href?: string;
   };
+  secondaryCta?: {
+    label: string;
+    action: "skip";
+  };
+  hideStatusPage?: boolean;
+};
+
+const ACCOUNT_INELIGIBLE_BASE: Omit<ErrorCopy, "steps"> = {
+  headline: "Repo connection isn't available for your account yet",
+  body: "Repository connection is currently limited to Soleur Beta Testers. Nothing was connected to your Soleur workspace.",
+  primaryCta: {
+    label: "Apply as a Beta Tester",
+    action: "apply",
+    href: "https://soleur.ai/pricing/#apply",
+  },
+  secondaryCta: { label: "Continue to dashboard", action: "skip" },
+  hideStatusPage: true,
 };
 
 // feat-repo-connect-block-offer-join — connect-time block error codes returned
@@ -107,6 +142,38 @@ const ERROR_COPY: Record<string, ErrorCopy> = {
     ],
     primaryCta: { label: "Connect existing repo instead", action: "choose" },
   },
+  [INSTALLATION_NOT_BOUND_CODE]: {
+    ...ACCOUNT_INELIGIBLE_BASE,
+    steps: [
+      "Apply as a Beta Tester.",
+      "Already accepted: keep the app installed, and reply to your onboarding email or write to hello@soleur.ai.",
+      {
+        before: "Not applying: ",
+        link: {
+          label: "remove the app",
+          href: "https://github.com/settings/installations",
+        },
+        after: ".",
+      },
+    ],
+  },
+  [CONNECT_NOT_ELIGIBLE_CODE]: {
+    ...ACCOUNT_INELIGIBLE_BASE,
+    steps: [
+      "Apply as a Beta Tester.",
+      "Already accepted: reply to your onboarding email or write to hello@soleur.ai so we can finish enabling your account.",
+    ],
+  },
+  [WORKSPACE_OWNER_REQUIRED_CODE]: {
+    headline: "Only the workspace owner can connect a repository",
+    body: "Repository connection is managed by the owner of this workspace. Nothing was changed.",
+    steps: [
+      "Ask the workspace owner to connect a repository from Settings.",
+      "Or continue to your dashboard to keep working in this workspace.",
+    ],
+    secondaryCta: { label: "Continue to dashboard", action: "skip" },
+    hideStatusPage: true,
+  },
   REPO_ACCESS_REVOKED: {
     headline: "Soleur no longer has access",
     body: "The Soleur GitHub App no longer has access to this repository. Reinstall the app and try again.",
@@ -157,6 +224,10 @@ const ERROR_COPY: Record<string, ErrorCopy> = {
 
 export function FailedState({
   onRetry,
+  onSkip,
+  onApply,
+  onTerminalNav,
+  navPending = false,
   errorMessage,
   errorCode,
   existingWorkspaceId,
@@ -211,6 +282,7 @@ export function FailedState({
           "refreshSession failed after set_current_workspace_id committed — converging forward via hard nav",
       });
     }
+    onTerminalNav?.();
     switchAction.latch();
     window.location.assign("/dashboard");
     },
@@ -221,20 +293,22 @@ export function FailedState({
   // armed through the OAuth redirect commit (double-click fires two kicks,
   // zero visual feedback). Same latch contract: nav owns teardown.
   const reinstall = usePendingAction(async () => {
+    onTerminalNav?.();
     reinstall.latch();
     window.location.assign("/api/repo/install");
   });
 
   const handlePrimary = () => {
-    if (!copy || copy.primaryCta.action === "retry") {
+    const primaryAction = copy?.primaryCta?.action;
+    if (!copy || !primaryAction || primaryAction === "retry") {
       onRetry();
       return;
     }
-    if (copy.primaryCta.action === "reinstall") {
+    if (primaryAction === "reinstall") {
       reinstall.run();
       return;
     }
-    if (copy.primaryCta.action === "switch") {
+    if (primaryAction === "switch") {
       switchAction.run();
       return;
     }
@@ -284,7 +358,19 @@ export function FailedState({
               <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-soleur-border-default text-xs font-medium text-soleur-text-secondary">
                 {i + 1}
               </span>
-              <span className="text-sm text-soleur-text-secondary">{step}</span>
+              <span className="text-sm text-soleur-text-secondary">
+                {typeof step === "string" ? (
+                  step
+                ) : (
+                  <>
+                    {step.before}
+                    <a className="underline" href={step.link.href}>
+                      {step.link.label}
+                    </a>
+                    {step.after}
+                  </>
+                )}
+              </span>
             </li>
           ))}
         </ol>
@@ -297,22 +383,46 @@ export function FailedState({
       ) : null}
 
       <div className="flex items-center justify-center gap-3">
-        <Button
-          variant="gold"
-          type="button"
-          onClick={handlePrimary}
-          disabled={switchAction.pending || reinstall.pending}
-          loading={switchAction.pending || reinstall.pending}
-        >
-          {copy?.primaryCta.label ?? "Try Again"}
-        </Button>
-        <Button
-          variant="outlined"
-          type="button"
-          onClick={() => window.open("https://www.githubstatus.com", "_blank")}
-        >
-          GitHub Status Page
-        </Button>
+        {copy?.primaryCta?.href ? (
+          <a
+            className="soleur-btn soleur-btn-pad text-soleur-text-on-accent hover:opacity-90"
+            style={{ background: GOLD_GRADIENT }}
+            href={copy.primaryCta.href}
+            onClick={copy.primaryCta.action === "apply" ? onApply : undefined}
+          >
+            {copy.primaryCta.label}
+          </a>
+        ) : !copy || copy.primaryCta ? (
+          <Button
+            variant="gold"
+            type="button"
+            onClick={handlePrimary}
+            disabled={switchAction.pending || reinstall.pending}
+            loading={switchAction.pending || reinstall.pending}
+          >
+            {copy?.primaryCta?.label ?? "Try Again"}
+          </Button>
+        ) : null}
+        {!copy?.hideStatusPage && (
+          <Button
+            variant="outlined"
+            type="button"
+            onClick={() => window.open("https://www.githubstatus.com", "_blank")}
+          >
+            GitHub Status Page
+          </Button>
+        )}
+        {copy?.secondaryCta && (
+          <Button
+            variant={copy.primaryCta ? "ghost" : "gold"}
+            type="button"
+            onClick={onSkip ?? onRetry}
+            disabled={navPending}
+            loading={!copy.primaryCta && navPending}
+          >
+            {copy.secondaryCta.label}
+          </Button>
+        )}
       </div>
     </div>
   );

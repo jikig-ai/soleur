@@ -328,7 +328,8 @@ cron_drain_json() {
 # when the file is absent because a deploy never ran the arm.
 # $2 (optional): expected `ledger` stamp. A file whose stamp is PRESENT but
 # names a different mechanism (an env-alias misconfig interleaving two
-# ledgers' verdict vocabularies) reads as the sentinel — foreign `pass`
+# ledgers' verdict vocabularies, or a stamp changed on purpose to restart a
+# soak) reads as the sentinel — foreign `pass`
 # verdicts must never count toward this arm's soak. An ABSENT stamp is a
 # pre-stamp-era file and is read normally (rolling deploys must not blind
 # the existing soak histories).
@@ -386,10 +387,10 @@ workspace_isolation_json() {
 # DURABLE path, MUST match ci-deploy.sh SDK_BASH_SMOKE_STATE_FILE.
 sdk_bash_smoke_json() {
   local f="${SDK_BASH_SMOKE_STATE_FILE:-/mnt/data/ci-deploy-sdk-bash-smoke.json}" base cov="" cie=0 stamp
-  base="$(canary_state_json "$f" "sdk-bash-smoke")"
+  base="$(canary_state_json "$f" "sdk-bash-smoke-shim")"
   if [[ -f "$f" ]]; then
     stamp="$(jq -r '.ledger // ""' "$f" 2>/dev/null || echo '')"
-    if [[ -z "$stamp" || "$stamp" == "sdk-bash-smoke" ]]; then
+    if [[ -z "$stamp" || "$stamp" == "sdk-bash-smoke-shim" ]]; then
       cov="$(jq -r '.coverage // ""' "$f" 2>/dev/null || echo '')"
       cie="$(jq -r '.consecutive_infra_error // 0' "$f" 2>/dev/null || echo 0)"
     fi
@@ -802,14 +803,21 @@ SECCOMP_LIVE="$(seccomp_live_json)"
 # #8743 Phase 2 (ADR-068 constraint (c) — the recorded-but-unbuilt private-net
 # peer verification). ci-deploy.sh write_state persists `fanout_peers` (the
 # effective SOLEUR_DEPLOY_PEERS minus self); for each entry this GETs
-# http://<peer>:9000/hooks/deploy-status signed with the shared
-# webhook_deploy_secret read from hooks.json — the SAME HMAC-over-empty-body +
-# stdin `--config` pattern fan_out_to_peers uses (adnanh/webhook verifies
-# payload-hmac-sha256 over the GET's empty body; the signature rides curl's
-# stdin, never argv, and the key rides the python3 child's env). Each slot
-# carries the peer's WHOLE status JSON — including its ci_deploy_sha256 — or a
-# discriminating error: unreachable | http_<code> | not_json | unsigned |
-# bad_peer.
+# https://<peer>:9443/hooks/deploy-status (#14081 PR 2a: TLS 1.3; curl
+# verifies against the pinned CA file at SOLEUR_WEBHOOK_TLS_CA_FILE, default
+# /etc/soleur/webhook-tls-ca.pem (curl's compiled-in CA dir may also apply;
+# public CAs cannot issue RFC1918 IP SANs); https only, redirects included) signed with the
+# shared webhook_deploy_secret read from hooks.json — the SAME
+# HMAC-over-empty-body + stdin `--config` pattern fan_out_to_peers uses
+# (adnanh/webhook verifies payload-hmac-sha256 over the GET's empty body; the
+# signature rides curl's stdin, never argv, and the key rides the python3
+# child's env). The CA precheck (a regular, readable, non-symlink file) runs
+# BEFORE the secret read: a host that cannot dial never loads the key and never
+# starts python3. Each slot carries the peer's WHOLE status JSON — including its
+# ci_deploy_sha256 — or a discriminating error: unreachable | tls_error |
+# ca_missing | http_<code> | not_json | unsigned | bad_peer. Every slot a failed
+# curl produced also carries an additive `curl_rc` member (the curl exit code);
+# readers key on `.error` and ignore it.
 # BOUNDED (--max-time 3 per peer) and FAIL-OPEN: a peer error fills its slot
 # and can never fail this hook — the release workflow's
 # `Verify peer deploy completion` step owns the verdict. Callers: emits `{}`
@@ -819,42 +827,63 @@ peers_json() {
   local peers_csv="$1"
   [[ -n "$peers_csv" ]] || { printf '{}'; return 0; }
 
-  local hooks_file="${SOLEUR_HOOKS_JSON:-/etc/webhook/hooks.json}" secret
-  # Scoped to id=="deploy-status" — the hook this code CALLS on the peer —
-  # never a sibling hook's matcher secret (the T-9294 first-HMAC-match form).
-  secret=$(jq -r '[.[] | select(.id=="deploy-status") | .["trigger-rule"] | .. | objects | select(.type=="payload-hmac-sha256")] | first | .secret | select(type=="string")' \
-    "$hooks_file" 2>/dev/null || true)
+  # #14081 PR 2a CA precheck, ONCE and BEFORE the secret read (CTO F2): a host
+  # that cannot verify a peer never loads the key and never starts python3.
+  # ca_file is a peers_json local on purpose: the backgrounded _peer_fetch below
+  # reads it through bash's dynamic scope.
+  local ca_file="${SOLEUR_WEBHOOK_TLS_CA_FILE:-/etc/soleur/webhook-tls-ca.pem}" ca_ok=1
+  [[ -f "$ca_file" && -r "$ca_file" && ! -L "$ca_file" ]] || ca_ok=0
 
-  local sig="" can_sign=1
-  if [[ -z "$secret" || "$secret" == "null" ]]; then
-    can_sign=0
-  else
-    # The deploy-status rule verifies the HMAC over the (empty) GET body.
-    sig=$(printf '' | HMAC_KEY="$secret" python3 -I -c 'import hashlib,hmac,os,sys;k=os.environb.get(b"HMAC_KEY");k or sys.exit(1);sys.stdout.write(hmac.new(k,sys.stdin.buffer.read(),hashlib.sha256).hexdigest())' 2>/dev/null) || sig=""
-    [[ "$sig" =~ ^[0-9a-f]{64}$ ]] || can_sign=0
+  # can_sign stays 0 unless a signature is actually computed, so a skipped
+  # block (ca_ok=0) never reads as "signable".
+  local hooks_file="${SOLEUR_HOOKS_JSON:-/etc/webhook/hooks.json}" secret="" sig="" can_sign=0
+  if [[ "$ca_ok" -eq 1 ]]; then
+    # Scoped to id=="deploy-status" — the hook this code CALLS on the peer —
+    # never a sibling hook's matcher secret (the T-9294 first-HMAC-match form).
+    secret=$(jq -r '[.[] | select(.id=="deploy-status") | .["trigger-rule"] | .. | objects | select(.type=="payload-hmac-sha256")] | first | .secret | select(type=="string")' \
+      "$hooks_file" 2>/dev/null || true)
+    if [[ -n "$secret" && "$secret" != "null" ]]; then
+      # The deploy-status rule verifies the HMAC over the (empty) GET body.
+      sig=$(printf '' | HMAC_KEY="$secret" python3 -I -c 'import hashlib,hmac,os,sys;k=os.environb.get(b"HMAC_KEY");k or sys.exit(1);sys.stdout.write(hmac.new(k,sys.stdin.buffer.read(),hashlib.sha256).hexdigest())' 2>/dev/null) || sig=""
+      if [[ "$sig" =~ ^[0-9a-f]{64}$ ]]; then can_sign=1; fi
+    fi
   fi
 
   # _peer_fetch <ip>: prints the peer's slot — its whole status JSON, or the
   # discriminating error object. One bounded read: -w appends a newline and
   # %{http_code} after the body, so the last line is the code and the rest is
   # the body. --max-filesize caps a misbehaving/bloating peer at 1 MiB (the
-  # slot embeds the response verbatim into this hook's own body).
+  # slot embeds the response verbatim into this hook's own body). The curl rc
+  # is captured apart from the code and decides FIRST: a failed transfer is
+  # tls_error (code 000, rc in R6's set — the same literal list as ci-deploy.sh
+  # fan_out_to_peers, pinned by a parity test), unreachable (any other code-000
+  # failure), not_json (a 200 status line, body untrusted) or http_<code>, each
+  # with curl_rc.
   _peer_fetch() {
-    local p="$1" resp code body s
+    local p="$1" resp code body s crc=0
     resp=$(curl --disable --noproxy '*' -s -w $'\n%{http_code}' --max-time 3 \
       --max-filesize 1048576 \
+      --proto '=https' --proto-redir '=https' --tlsv1.3 --cacert "$ca_file" \
       --config - \
-      "http://${p}:9000/hooks/deploy-status" \
-      < <(printf 'header = "X-Signature-256: sha256=%s"\n' "$sig") 2>/dev/null || true)
+      "https://${p}:9443/hooks/deploy-status" \
+      < <(printf 'header = "X-Signature-256: sha256=%s"\n' "$sig") 2>/dev/null) || crc=$?
     code="${resp##*$'\n'}"
     body="${resp%$'\n'*}"
     [[ "$code" =~ ^[0-9]{3}$ ]] || code="000"
-    if [[ "$code" == "200" ]]; then
-      if s=$(printf '%s' "$body" | jq -c 'if type=="object" then . else error end' 2>/dev/null); then :; else
-        s='{"error":"not_json"}'
-      fi
-    elif [[ "$code" == "000" ]]; then
-      s='{"error":"unreachable"}'
+    if [[ "$crc" -ne 0 ]]; then
+      # rc first (CTO C4): the body of a failed transfer is never trusted, even after a 200 status line.
+      case "$code" in
+        200) s="{\"error\":\"not_json\",\"curl_rc\":$crc}" ;;
+        000)
+          case "$crc" in
+            35|51|58|59|60|66|77|83|90|91) s="{\"error\":\"tls_error\",\"curl_rc\":$crc}" ;;
+            *) s="{\"error\":\"unreachable\",\"curl_rc\":$crc}" ;;
+          esac ;;
+        *) s="{\"error\":\"http_$code\",\"curl_rc\":$crc}" ;;
+      esac
+    elif [[ "$code" == "200" ]]; then
+      s=$(printf '%s' "$body" | jq -c 'if type=="object" then . else error end' 2>/dev/null) || s=""
+      [[ -n "$s" ]] || s='{"error":"not_json"}'   # jq prints nothing on an empty body and still exits 0
     else
       s="{\"error\":\"http_$code\"}"
     fi
@@ -885,6 +914,10 @@ peers_json() {
       # digits-and-dots never reaches curl's URL position (a flag-shaped entry
       # would otherwise be parsed as a curl OPTION).
       slot='{"error":"bad_peer"}'
+    elif [[ "$ca_ok" -eq 0 ]]; then
+      # No usable pinned CA file for curl to verify the peer against: no curl
+      # runs for this slot.
+      slot='{"error":"ca_missing"}'
     elif [[ "$can_sign" -eq 0 ]]; then
       slot='{"error":"unsigned"}'
     elif [[ -n "$_ptmpdir" ]]; then

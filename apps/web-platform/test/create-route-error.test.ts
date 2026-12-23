@@ -12,6 +12,8 @@ const {
   mockCaptureException,
   mockServiceFrom,
   mockAdminGetUserById,
+  mockAssertCustomerInstallationBound,
+  mockReportSilentFallback,
   GitHubApiError,
 } = vi.hoisted(() => {
   class GitHubApiError extends Error {
@@ -31,6 +33,8 @@ const {
     mockCaptureException: vi.fn(),
     mockServiceFrom: vi.fn(),
     mockAdminGetUserById: vi.fn(),
+    mockAssertCustomerInstallationBound: vi.fn(),
+    mockReportSilentFallback: vi.fn(),
     GitHubApiError,
   };
 });
@@ -46,10 +50,10 @@ vi.mock("@/lib/supabase/server", () => ({
     rpc: async () => ({ data: true, error: null }),
   }),
   // The REAL resolveGithubLoginForUser runs against this service mock.
-  createServiceClient: () => ({
+  createServiceClient: vi.fn(() => ({
     from: mockServiceFrom,
     auth: { admin: { getUserById: mockAdminGetUserById } },
-  }),
+  })),
 }));
 
 vi.mock("@/server/workspace-resolver", () => ({
@@ -70,6 +74,19 @@ vi.mock("@/lib/auth/validate-origin", () => ({
 
 vi.mock("@/server/logger", () => ({
   default: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
+  createChildLogger: () => ({ warn: vi.fn(), error: vi.fn(), info: vi.fn() }),
+}));
+
+vi.mock("@/server/observability", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/server/observability")>();
+  return {
+    ...actual,
+    reportSilentFallback: mockReportSilentFallback,
+  };
+});
+
+vi.mock("@/server/github/customer-bindings", () => ({
+  assertCustomerInstallationBound: mockAssertCustomerInstallationBound,
 }));
 
 vi.mock("@/server/github-app", () => ({
@@ -85,6 +102,12 @@ vi.mock("@sentry/nextjs", () => ({
 }));
 
 import { POST } from "../app/api/repo/create/route";
+import { createServiceClient as mockCreateServiceClient } from "@/lib/supabase/server";
+import { _resetRepoBindRateLimitsForTesting } from "@/server/repo-bind-rate-limit";
+
+beforeEach(() => {
+  _resetRepoBindRateLimitsForTesting();
+});
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -127,6 +150,7 @@ describe("POST /api/repo/create — error handling", () => {
       }),
     });
     mockAdminGetUserById.mockResolvedValue({ data: { user: { identities: [] } }, error: null });
+    mockAssertCustomerInstallationBound.mockResolvedValue(undefined);
     mockCheckCallerCanCreateRepoUnder.mockResolvedValue({
       status: "allowed",
       reasonClass: "personal-owner",
@@ -162,20 +186,23 @@ describe("POST /api/repo/create — error handling", () => {
     expect(mockCaptureException).not.toHaveBeenCalled();
   });
 
-  test("returns 403 for GitHub 403 (permission denied) and mirrors to Sentry", async () => {
-    // 403 is unexpected post-#3399 (the original /user/repos 403 is gone). It
-    // now means an installation lost administration:write or the App is
-    // partially uninstalled — operator-side, not user-correctable. The
-    // route mirrors to Sentry via reportSilentFallback so ops triages.
+  test("T36: customer GitHub 403 returns typed repo_create_unavailable and mirrors to Sentry", async () => {
     const err = new GitHubApiError("Resource not accessible by integration", 403);
     mockCreateRepo.mockRejectedValue(err);
 
     const res = await POST(makeRequest({ name: "my-repo", private: true }));
     expect(res.status).toBe(403);
 
-    const body = await res.json();
-    expect(body.error).toBe("Resource not accessible by integration");
-    expect(mockCaptureException).toHaveBeenCalledWith(err, expect.any(Object));
+    expect(await res.json()).toEqual({
+      error:
+        "Repository creation is not available with this GitHub App. Nothing was created. Connect an existing repository instead.",
+      code: "repo_create_unavailable",
+    });
+    expect(mockReportSilentFallback).toHaveBeenCalledWith(
+      err,
+      expect.objectContaining({ feature: "repo-create", op: "createRepo" }),
+    );
+    expect(mockCaptureException).not.toHaveBeenCalled();
   });
 
   test("user installation: returns 500 and calls Sentry when template generate returns 404 (template missing)", async () => {
@@ -222,5 +249,31 @@ describe("POST /api/repo/create — error handling", () => {
     const body = await res.json();
     expect(body.error).toBe("Failed to create repository");
     expect(mockCaptureException).toHaveBeenCalled();
+  });
+
+  test("rate limit: five requests pass the limiter to validation; the sixth returns 429 after auth before service, GitHub or writes", async () => {
+    const statuses: number[] = [];
+    for (let index = 0; index < 5; index += 1) {
+      const response = await POST(makeRequest({ name: "", private: true }));
+      statuses.push(response.status);
+      expect(await response.json()).toEqual({ error: "Missing or invalid name" });
+    }
+    expect(statuses).toEqual([400, 400, 400, 400, 400]);
+    expect(mockCreateServiceClient).not.toHaveBeenCalled();
+
+    vi.clearAllMocks();
+    const sixth = await POST(makeRequest({ name: "", private: true }));
+
+    expect(sixth.status).toBe(429);
+    expect(await sixth.json()).toEqual({
+      error: "Too many requests. Please wait before trying again.",
+    });
+    expect(mockGetUser).toHaveBeenCalledTimes(1);
+    expect(mockCreateServiceClient).not.toHaveBeenCalled();
+    expect(mockResolveInstallationId).not.toHaveBeenCalled();
+    expect(mockServiceFrom).not.toHaveBeenCalled();
+    expect(mockAdminGetUserById).not.toHaveBeenCalled();
+    expect(mockCheckCallerCanCreateRepoUnder).not.toHaveBeenCalled();
+    expect(mockCreateRepo).not.toHaveBeenCalled();
   });
 });

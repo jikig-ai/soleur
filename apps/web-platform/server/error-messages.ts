@@ -18,6 +18,11 @@ export const ERR_REVIEW_GATE_NOT_FOUND = "Review gate not found or already resol
 export const ERR_WORKTREE_LEASE_UNAVAILABLE =
   "Workspace is being written by another host";
 export const ERR_ATTACHMENT_NOT_FOUND = "Attachment not found";
+
+// agent-shim-enforcement.ts. Already the founder-facing copy: both dispatch paths send it as is (the support chat shows its own
+// fallback text for any error). "No agent ran", not "nothing": a leader message may already have paid for one routing call.
+export const ERR_AGENT_SESSIONS_PAUSED =
+  "Agent sessions are paused because of a problem on our side. No agent ran, and your work is safe. Please try again later.";
 export const ERR_UNSUPPORTED_FILE_TYPE = "Unsupported file type";
 export const ERR_UPLOAD_FAILED = "Upload failed";
 

@@ -506,7 +506,7 @@ export function buildGithubTools(opts: BuildGithubToolsOpts): BuildGithubToolsRe
         throw new Error("Head branch and base branch cannot be the same");
       }
       return await createPullRequest(
-        installationId, owner, repo,
+        "customer", installationId, owner, repo,
         args.head, args.base, args.title, args.body,
       );
     }, /* pretty */ false),
@@ -522,7 +522,7 @@ export function buildGithubTools(opts: BuildGithubToolsOpts): BuildGithubToolsRe
       labels: z.array(z.string()).default([]).describe("Labels to apply to the issue"),
     },
     async (args): Promise<ToolTextResponse> => wrapToolHandler("Error creating issue", () =>
-      createIssue(installationId, owner, repo, args.title, args.body, args.labels),
+      createIssue("customer", installationId, owner, repo, args.title, args.body, args.labels),
     /* pretty */ false),
   );
 

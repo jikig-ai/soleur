@@ -1,9 +1,9 @@
-// Tests for getAppSlug() and GET /api/repo/app-info
+// Tests for getAppSlug("ops") and GET /api/repo/app-info
 //
-// getAppSlug() should:
+// getAppSlug("ops") should:
 //   1. Call GET /app with JWT and return the slug field
 //   2. Cache the result on second call (no extra API request)
-//   3. Fall back to NEXT_PUBLIC_GITHUB_APP_SLUG when GITHUB_APP_ID is not set
+//   3. Fall back to the ops literal when GITHUB_APP_ID is not set
 //
 // GET /api/repo/app-info should:
 //   4. Return 401 for unauthenticated users
@@ -20,7 +20,6 @@ const { privateKey } = generateKeyPairSync("rsa", {
 // Set env BEFORE any imports that read them at load time
 process.env.GITHUB_APP_ID = "99999";
 process.env.GITHUB_APP_PRIVATE_KEY = privateKey;
-process.env.NEXT_PUBLIC_GITHUB_APP_SLUG = "fallback-slug";
 
 import { describe, test, expect, vi, beforeEach, afterAll } from "vitest";
 
@@ -54,7 +53,7 @@ describe("getAppSlug", () => {
       json: async () => ({ slug: "soleur-ai", id: 99999 }),
     });
 
-    const slug = await getAppSlug();
+    const slug = await getAppSlug("ops");
     expect(slug).toBe("soleur-ai");
 
     // Verify the fetch was called with the correct URL and auth header
@@ -70,10 +69,10 @@ describe("getAppSlug", () => {
       ok: true,
       json: async () => ({ slug: "soleur-ai", id: 99999 }),
     });
-    await getAppSlug();
+    await getAppSlug("ops");
     mockFetch.mockReset();
 
-    const slug = await getAppSlug();
+    const slug = await getAppSlug("ops");
     expect(slug).toBe("soleur-ai");
     expect(mockFetch).not.toHaveBeenCalled();
   });
@@ -87,13 +86,13 @@ describe("getAppSlug never caches a failure-time fallback (#7122)", () => {
 
   test("a non-2xx response returns the fallback WITHOUT caching it: the next call re-fetches and gets the real slug", async () => {
     mockFetch.mockResolvedValueOnce({ ok: false, status: 503, json: async () => ({}) });
-    expect(await getAppSlug()).toBe("fallback-slug");
+    expect(await getAppSlug("ops")).toBe("soleur-ai");
 
     mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ slug: "real-app" }) });
-    expect(await getAppSlug()).toBe("real-app");
+    expect(await getAppSlug("ops")).toBe("real-app");
     expect(mockFetch).toHaveBeenCalledTimes(2);
     // the validated 2xx slug IS cached
-    expect(await getAppSlug()).toBe("real-app");
+    expect(await getAppSlug("ops")).toBe("real-app");
     expect(mockFetch).toHaveBeenCalledTimes(2);
   });
 
@@ -107,24 +106,24 @@ describe("getAppSlug never caches a failure-time fallback (#7122)", () => {
     ["missing", undefined],
   ])("a malformed slug (%s) in a 2xx response returns the fallback and is not cached", async (_label, bad) => {
     mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ slug: bad }) });
-    expect(await getAppSlug()).toBe("fallback-slug");
+    expect(await getAppSlug("ops")).toBe("soleur-ai");
 
     mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ slug: "real-app" }) });
-    expect(await getAppSlug()).toBe("real-app");
+    expect(await getAppSlug("ops")).toBe("real-app");
   });
 
   test("the GET /app call carries an AbortSignal (5 s timeout) so a hung GitHub cannot stall the caller", async () => {
     mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ slug: "real-app" }) });
-    await getAppSlug();
+    await getAppSlug("ops");
     const [, options] = mockFetch.mock.calls[0];
     expect(options.signal).toBeInstanceOf(AbortSignal);
   });
 
   test("a rejected fetch (timeout/network) propagates and caches nothing", async () => {
     mockFetch.mockRejectedValueOnce(new Error("The operation was aborted due to timeout"));
-    await expect(getAppSlug()).rejects.toThrow(/timeout/);
+    await expect(getAppSlug("ops")).rejects.toThrow(/timeout/);
     mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ slug: "real-app" }) });
-    expect(await getAppSlug()).toBe("real-app");
+    expect(await getAppSlug("ops")).toBe("real-app");
   });
 });
 
@@ -147,13 +146,13 @@ describe("getAppSlug fallback when GITHUB_APP_ID is not set", () => {
     process.env.GITHUB_APP_PRIVATE_KEY = savedPrivateKey;
   });
 
-  test("returns NEXT_PUBLIC_GITHUB_APP_SLUG env var instead of throwing", async () => {
+  test("returns the ops literal instead of throwing", async () => {
     _resetSlugCacheForTesting();
     delete process.env.GITHUB_APP_ID;
     delete process.env.GITHUB_APP_PRIVATE_KEY;
 
-    const slug = await getAppSlug();
-    expect(slug).toBe("fallback-slug");
+    const slug = await getAppSlug("ops");
+    expect(slug).toBe("soleur-ai");
     expect(mockFetch).not.toHaveBeenCalled();
   });
 });

@@ -232,8 +232,8 @@ put_src() { printf '%s' "$1" > "$T/src/cap"; }
 
 RO_URLS="https://jikigai-eu.sentry.io/api/0/
 https://sentry.io/api/0/organizations/jikigai-eu/
-https://sentry.io/api/0/organizations/jikigai-eu/events/?per_page=1&field=title&field=timestamp
-https://jikigai-eu.sentry.io/api/0/organizations/jikigai-eu/events/?field=count()&statsPeriod=1h
+https://sentry.io/api/0/organizations/jikigai-eu/events/?dataset=errors&per_page=1&field=title&field=timestamp
+https://jikigai-eu.sentry.io/api/0/organizations/jikigai-eu/events/?dataset=errors&field=count()&statsPeriod=1h
 https://sentry.io/api/0/organizations/jikigai-eu/monitors/scheduled-terraform-drift/checkins/?limit=5
 https://de.sentry.io/api/0/organizations/jikigai-eu/monitors/scheduled-community-monitor/checkins/?per_page=1
 https://de.sentry.io/api/0/projects/jikigai-eu/web-platform/issues/?limit=1

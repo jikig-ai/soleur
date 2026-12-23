@@ -25,7 +25,7 @@
  * resolves the token at install time.
  */
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { closeSync, constants as fsConstants, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { dirname, join, relative, resolve } from "path";
 import { parse as parseYaml } from "yaml";
 import { pathToAgentId } from "../lib/agent-registry";
@@ -61,8 +61,141 @@ export interface CanonicalAgent {
   description: string;
 }
 
+export interface GuardTuple {
+  id: string;
+  script: string;
+}
+
+export type AgentClass = "main" | "non-review" | "review" | "internal-non-review";
+
+export interface AgentClassification {
+  opencodeId: string;
+  canonicalId: string | null;
+  class: AgentClass;
+}
+
+export interface ConfigFragment {
+  skills: string[];
+  instructions: string[];
+  bashGuards: GuardTuple[];
+  agentClassifications: AgentClassification[];
+  defaultPolicy: "deny-unclassified";
+}
+
+const BUILT_IN_CLASSIFICATIONS: readonly AgentClassification[] = [
+  { opencodeId: "build", canonicalId: null, class: "main" },
+  { opencodeId: "plan", canonicalId: null, class: "main" },
+  { opencodeId: "general", canonicalId: null, class: "non-review" },
+  { opencodeId: "explore", canonicalId: null, class: "non-review" },
+  { opencodeId: "compaction", canonicalId: null, class: "internal-non-review" },
+  { opencodeId: "title", canonicalId: null, class: "internal-non-review" },
+  { opencodeId: "summary", canonicalId: null, class: "internal-non-review" },
+];
+
+const ADAPTER_GUARD_IDS = [
+  "browser-snapshot-credential-guard",
+  "destructive-command-guard",
+  "review-seat-guard",
+] as const;
+
+const ADAPTER_ABSENT_GUARD_IDS = new Set(["operator-stage-approval"]);
+
+function objectValue(value: unknown, path: string): Record<string, unknown> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`${path} must be an object`);
+  }
+  return value as Record<string, unknown>;
+}
+
+function arrayValue(value: unknown, path: string): unknown[] {
+  if (!Array.isArray(value)) throw new Error(`${path} must be an array`);
+  return value;
+}
+
+function stringValue(value: unknown, path: string): string {
+  if (typeof value !== "string" || value === "") throw new Error(`${path} must be a non-empty string`);
+  return value;
+}
+
+function readJsonObject(path: string): Record<string, unknown> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(path, "utf-8"));
+  } catch (error) {
+    throw new Error(`invalid JSON in ${path}: ${String(error)}`);
+  }
+  return objectValue(parsed, path);
+}
+
+function opencodeAgentId(path: string): string {
+  return path.replace(/^agents\//, "").replace(/\.md$/, "");
+}
+
+function isReviewAgent(agent: CanonicalAgent): boolean {
+  return agent.id.startsWith("soleur:engineering:review:") || agent.id === "soleur:engineering:research:git-history-analyzer";
+}
+
+function guardTuples(root: string): GuardTuple[] {
+  const document = readJsonObject(join(root, "hooks", "hooks.json"));
+  const hooks = objectValue(document["hooks"], "hooks.json hooks");
+  const registrations = arrayValue(hooks["PreToolUse"], "hooks.json PreToolUse");
+  const found = new Map<string, GuardTuple>();
+  const ordered: GuardTuple[] = [];
+  for (const [index, value] of registrations.entries()) {
+    const registration = objectValue(value, `PreToolUse[${index}]`);
+    const commands = arrayValue(registration["hooks"], `PreToolUse[${index}].hooks`);
+    for (const [hookIndex, hookValue] of commands.entries()) {
+      const hook = objectValue(hookValue, `PreToolUse[${index}].hooks[${hookIndex}]`);
+      const command = stringValue(hook["command"], `PreToolUse[${index}].hooks[${hookIndex}].command`);
+      const match = command.match(/hooks\/([a-z0-9-]+)\.sh/);
+      if (match === null) throw new Error(`unsupported guard command: ${command}`);
+      const id = match[1];
+      if (ADAPTER_ABSENT_GUARD_IDS.has(id)) continue;
+      if (!(ADAPTER_GUARD_IDS as readonly string[]).includes(id)) {
+        throw new Error(`unclassified PreToolUse guard requires an explicit adapter disposition: ${id}`);
+      }
+      if (found.has(id)) throw new Error(`duplicate guard registration: ${id}`);
+      const tuple: GuardTuple = { id, script: `hooks/${id}.sh` };
+      found.set(id, tuple);
+      ordered.push(tuple);
+    }
+  }
+  const missing = ADAPTER_GUARD_IDS.filter((id) => !found.has(id));
+  if (missing.length > 0) throw new Error(`missing required guard registrations: ${missing.join(", ")}`);
+  return ordered;
+}
+
+function agentClassifications(root: string): AgentClassification[] {
+  const classifications = BUILT_IN_CLASSIFICATIONS.map((entry) => ({ ...entry }));
+  for (const agent of walkAgents(root)) {
+    classifications.push({
+      opencodeId: opencodeAgentId(agent.path),
+      canonicalId: agent.id,
+      class: isReviewAgent(agent) ? "review" : "non-review",
+    });
+  }
+  classifications.sort((a, b) => a.opencodeId.localeCompare(b.opencodeId));
+  const seen = new Set<string>();
+  for (const entry of classifications) {
+    if (seen.has(entry.opencodeId)) throw new Error(`duplicate OpenCode agent id: ${entry.opencodeId}`);
+    seen.add(entry.opencodeId);
+  }
+  return classifications;
+}
+
+function readRegularUtf8(path: string): string {
+  const fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) throw new Error(`Refusing non-regular file: ${path}`);
+    return readFileSync(fd, "utf-8");
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function frontmatter(path: string): Record<string, unknown> {
-  const raw = readFileSync(path, "utf-8");
+  const raw = readRegularUtf8(path);
   const match = raw.match(/^---\n([\s\S]*?)\n---\n?/);
   if (!match) return {};
   try {
@@ -98,11 +231,14 @@ export function walkAgents(root: string): CanonicalAgent[] {
   const visit = (dir: string): void => {
     for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
       const full = join(dir, entry.name);
+      if (entry.isSymbolicLink()) {
+        throw new Error(`Refusing symbolic link in canonical agents tree: ${full}`);
+      }
       if (entry.isDirectory()) {
         visit(full);
         continue;
       }
-      if (!entry.name.endsWith(".md")) continue;
+      if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
       const repoRelative = `agents/${relative(agentsDir, full).split("\\").join("/")}`;
       found.push({
         path: repoRelative,
@@ -167,20 +303,24 @@ function commandStub(name: string, description: string, record: Record<string, u
 }
 
 /**
- * The two config keys the adapter contributes, as one definition: this file emits the fragment
- * with the token standing in for the checkout, and `install-opencode-adapter.ts` unions the SAME
- * values (token resolved) into the operator's config. Two shapes written twice drift apart
- * silently — `test/opencode-adapter-install.test.ts` now pins the two copies to each other.
+ * The adapter's public config keys and private runtime authority, as one definition. Canonical
+ * hooks/agents are read from `canonicalRoot`; public paths are emitted from `publicRoot` (the
+ * token when the tree is committed). Keeping those roots separate prevents a fixture or an
+ * installed copy from proving its own authority. The installer unions only `skills` and
+ * `instructions` into operator config; private members never take that path.
  */
-export function configFragmentValues(root: string): { skills: string[]; instructions: string[] } {
+export function configFragmentValues(canonicalRoot: string, publicRoot = PLUGIN_ROOT_TOKEN): ConfigFragment {
   return {
-    skills: [join(root, "skills")],
-    instructions: [join(root, ADAPTER_DIR, "INSTRUCTIONS.md")],
+    skills: [join(publicRoot, "skills")],
+    instructions: [join(publicRoot, ADAPTER_DIR, "INSTRUCTIONS.md")],
+    bashGuards: guardTuples(canonicalRoot),
+    agentClassifications: agentClassifications(canonicalRoot),
+    defaultPolicy: "deny-unclassified",
   };
 }
 
-function configFragment(): string {
-  return `${JSON.stringify(configFragmentValues(PLUGIN_ROOT_TOKEN), null, 2)}\n`;
+function configFragment(canonicalRoot: string, publicRoot = PLUGIN_ROOT_TOKEN): string {
+  return `${JSON.stringify(configFragmentValues(canonicalRoot, publicRoot), null, 2)}\n`;
 }
 
 function instructions(): string {
@@ -303,17 +443,46 @@ function instructions(): string {
     "nothing more. The structural checks inside the invoked skill are the contract, and the marker",
     "is a report, not a gate.",
     "",
-    "The guards are real, and they reuse the canonical scripts unchanged. A shell call is handed to",
-    "`browser-snapshot-credential-guard.sh` and `destructive-command-guard.sh` in the order",
-    "`hooks.json` registers them, and the decision is written onto the permission event: a `deny`",
-    "becomes `effect = \"deny\"` and a guard's `ask` becomes `effect = \"ask\"`, a real prompt. The tool",
-    "then reports `permission.rejected` carrying the guard's reason, which the model reads. Neither",
-    "value is downgraded — `deny` blocks, `ask` waits (measurement §12.2).",
+    "The resolved-plugin-root `opencode/opencode.json` is the sole adapter-owned runtime authority",
+    "document. Its ordered `bashGuards` and exact `agentClassifications` are validated from `unknown`",
+    "against the canonical agent walk, independent manifest, `hooks.json`, nonempty scripts, reviewed",
+    "built-ins, and the live registry before every shell or execute classification. The policy is",
+    "`defaultPolicy: \"deny-unclassified\"`: missing, non-string, malformed, unknown, stale, or",
+    "unreadable identity or authority data denies before any guard runs. Valid extra custom registry",
+    "IDs do not invalidate installation, but remain unclassified and default-deny when they call.",
     "",
-    "The shell tool's wire name here is **`shell`**, not `bash`; the plugin maps both to Claude's",
-    "`Bash` before handing the call to a guard (measurement §12.1). Code-mode `execute` calls carry",
-    "JavaScript rather than a command and are not decided by the Bash guards — a limitation this",
-    "harness shares with the guard scripts' own input contract.",
+    "Generated guards run in canonical order: browser credential, destructive command, then review",
+    "seat. Verified main and known non-review shell calls retain first-decision-wins and receive no",
+    "`agent_type`. Only an exact review-subset identity receives its canonical `agent_type`; those",
+    "calls evaluate every generated guard and aggregate `deny > ask > allow` in canonical order.",
+    "An unprefixed review shell canary is denied `RS-PREFIX` before execution. Arriving deny is never",
+    "relaxed, and a guard that cannot run is a deny, never an implicit allow (measurement §12.2).",
+    "",
+    "Top-level `execute` is separate from Bash capture. On `tool.execute.before`, the same fresh",
+    "authority classifies `event.agent`: exact review identities receive structured `Tool.Error`",
+    "(wire `error.type`: `tool.execution` on OpenCode v2.6.6) `RS-EXECUTE` before execution; unknown,",
+    "malformed, invalid, or stale authority receives `GUARD_RUN_FAILURE`. Verified main and known",
+    "non-review execute behavior is unchanged. JavaScript never enters Bash guards, nested tools",
+    "retain independent hooks, and shell `execute.before` remains capture-only for `input.workdir`",
+    "and non-empty `input.command` (never throwing into the real ask).",
+    "",
+    "Enhanced review panels require `SEAT_GUARD_ACTIVE coverage=opencode-runtime` plus fresh direct",
+    "shell `RS-PREFIX` and execute `RS-EXECUTE` evidence on the same exact head/config/authority/",
+    "registry digests. Legacy ACTIVE, `reference=none`, INACTIVE, DISABLED, stale, missing,",
+    "unreadable, printed, reply-only, classifier-only, static-only, earlier-head, mismatched, or",
+    "unsupported-seat evidence aborts before any seat. Direct export is filtered fail-closed and",
+    "transiently inspected; only minimized evidence with an independent random ID is persisted.",
+    "The plugin writes its direct-host-registration `execute.before` attestation outside the",
+    "generator-owned `opencode/` tree at `${XDG_STATE_HOME:-$HOME/.local/state}/soleur/opencode-tool-surface-<hash>.json`",
+    "(overridable via `SOLEUR_OPENCODE_TOOL_SURFACE_FILE` and `seat-guard-preflight.sh --tool-surface-file`).",
+    "Outside `jikig-ai/soleur` (or on any vendored copy), enhanced preflight requires",
+    "`--expected-authority-digest <sha256>` or an independent `--authority-root`.",
+    "",
+    "Invalid or stale authority fails closed. Recovery is regenerate from a trusted canonical source,",
+    "reinstall, restart OpenCode, then rerun enhanced preflight and both canaries. A vendored copy",
+    "cannot prove its own freshness: enhanced coverage requires independent `--authority-root` or",
+    "`--expected-authority-digest`; missing independent proof is `authority-unverified`, never a",
+    "file-presence success. A refresh does not reload agents or hooks in a running server.",
     "",
     "**One canonical gate is absent here, and its consequence is a refusal you cannot talk around.**",
     "`hooks/operator-stage-approval.sh` is what mints the digest-bound approval receipt a staged",
@@ -329,12 +498,13 @@ function instructions(): string {
     "approved silently.",
     "",
     "A degraded hook decision — a shell call whose `workdir` could not be correlated, or a runtime",
-    "with no `tool.execute.before` surface — is announced on stderr **and** written to the event log",
-    "when `SOLEUR_OPENCODE_EVENT_LOG` names a file (its parent directory must exist; unset means no",
-    "log). Whether your terminal surfaces plugin stderr is not something this adapter measured, so",
-    "arm the log when you need certainty. A `shell` call whose `workdir` cannot be used is",
-    "**prompted** rather than run unchecked — the guards still run, against the session directory,",
-    "and only their declining becomes the prompt.",
+    "with no usable `tool.execute.before` surface — is announced on stderr **and** written to the",
+    "event log when `SOLEUR_OPENCODE_EVENT_LOG` names a file (its parent directory must exist; unset",
+    "means no log). The same notice names lost top-level execute refusal; enhanced review coverage",
+    "is unsupported and no panel may infer it from the announcement. Whether your terminal surfaces",
+    "plugin stderr is not something this adapter measured, so arm the log when you need certainty.",
+    "A `shell` call whose `workdir` cannot be used is **prompted** rather than run unchecked — the",
+    "guards still run, against the session directory, and only their declining becomes the prompt.",
     "",
     "The post-compaction re-read is **armed, not guaranteed**, unlike Codex and Devin:",
     "`ctx.session.hook(\"compaction\")` sets state and the next `ctx.session.hook(\"context\")`",
@@ -357,11 +527,9 @@ function instructions(): string {
     "   stubs' signature) — never the whole directory.",
     "2. **`<configdir>/soleur/`** — the installed instructions tree.",
     "3. **`<configdir>/plugins/soleur-plugin.ts`** — the hook carrier. Leaving it behind keeps",
-    "   Soleur live after you meant to remove it: it still registers the Bash guards and still",
-    "   re-injects the rule corpus on every session. It does **not** fail closed by itself — the",
-    "   `guard-did-not-run` deny fires only when a guard *script* cannot be spawned (the checkout",
-    "   moved or was removed, or `__SOLEUR_PLUGIN_ROOT__` never resolved), which is a checkout",
-    "   problem rather than a leftover-file one.",
+    "   Soleur live after you meant to remove it: it still classifies calls and re-injects the rule",
+    "   corpus on every session. A missing or unresolvable plugin root fails closed on fresh authority",
+    "   and registry validation; it is not a silent allow and not a leftover-file success.",
     "4. **The `skills` and `instructions` entries the installer added to `<configdir>/opencode.json`.**",
     "   Edit the file and drop those two keys; leaving them behind points OpenCode at a tree that",
     "   no longer exists.",
@@ -370,7 +538,8 @@ function instructions(): string {
     "idempotence check for an *installed* adapter: it reports `MISSING` for every path it expects",
     "and exits 1, so a correct removal is indistinguishable from a broken install. Verify by hand",
     "instead — the four paths above are absent, and a fresh OpenCode session no longer",
-    "re-injects the Soleur rule corpus or emits a `[soleur] guard-run-failure` line.",
+    "re-injects the Soleur rule corpus or emits a `[soleur] guard-run-failure` /",
+    "`[soleur] authority-invalid` line.",
     "",
   ].join("\n");
 }
@@ -379,7 +548,7 @@ function instructions(): string {
  * Every file this generator owns, keyed by plugin-root-relative path.
  * The map is the whole truth: `--check` compares the committed tree against it.
  */
-export function expectedOpenCodeAdapter(root: string): Map<string, string> {
+export function expectedOpenCodeAdapter(root: string, publicRoot = PLUGIN_ROOT_TOKEN): Map<string, string> {
   const files = new Map<string, string>();
   for (const agent of walkAgents(root)) {
     // The stub path IS the id: `agents/engineering/cto.md` → `opencode/agents/engineering/cto.md`
@@ -391,7 +560,7 @@ export function expectedOpenCodeAdapter(root: string): Map<string, string> {
     const description = typeof record["description"] === "string" ? record["description"] : "";
     files.set(`${ADAPTER_DIR}/commands/${name}.md`, commandStub(name, description, record));
   }
-  files.set(`${ADAPTER_DIR}/opencode.json`, configFragment());
+  files.set(`${ADAPTER_DIR}/opencode.json`, configFragment(root, publicRoot));
   files.set(`${ADAPTER_DIR}/INSTRUCTIONS.md`, instructions());
   return files;
 }
@@ -422,8 +591,8 @@ function committedOpenCodeAdapter(root: string): string[] {
 }
 
 /** Drift between the committed tree and a fresh walk. Empty means clean. */
-export function openCodeAdapterProblems(root: string): string[] {
-  const expected = expectedOpenCodeAdapter(root);
+export function openCodeAdapterProblems(root: string, publicRoot = PLUGIN_ROOT_TOKEN): string[] {
+  const expected = expectedOpenCodeAdapter(root, publicRoot);
   const problems: string[] = [];
   for (const [path, content] of expected) {
     const full = join(root, path);
@@ -445,8 +614,8 @@ export function openCodeAdapterProblems(root: string): string[] {
 }
 
 /** Write the whole tree, then report the post-write check (which catches stale extras). */
-export function writeOpenCodeAdapter(root: string): string[] {
-  const expected = expectedOpenCodeAdapter(root);
+export function writeOpenCodeAdapter(root: string, publicRoot = PLUGIN_ROOT_TOKEN): string[] {
+  const expected = expectedOpenCodeAdapter(root, publicRoot);
   for (const [path, content] of expected) {
     const full = join(root, path);
     mkdirSync(dirname(full), { recursive: true });
@@ -457,7 +626,7 @@ export function writeOpenCodeAdapter(root: string): string[] {
   for (const path of committedOpenCodeAdapter(root)) {
     if (!expected.has(path) && !isAdapterSource(path)) rmSync(join(root, path), { force: true });
   }
-  return openCodeAdapterProblems(root);
+  return openCodeAdapterProblems(root, publicRoot);
 }
 
 export function parseRoot(argv: readonly string[]): string {

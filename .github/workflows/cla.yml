@@ -60,7 +60,10 @@ jobs:
           # the inngest-bootstrap cloud-init pin-bump PRs since #9262 (ADR-232). Same rule: its
           # commits carry the `335404629+soleur-infra[bot]@users.noreply.github.com` author
           # email (pinned as BOT_EMAIL in .github/scripts/bump-inngest-bootstrap-pin.sh).
-          allowlist: "dependabot[bot],github-actions[bot],renovate[bot],deruelle,claude[bot],soleur-ai[bot],soleur-infra[bot]"
+          # `soleur-customer[bot]` (bot user ID 370316886) authors customer-App
+          # automation with the `370316886+soleur-customer[bot]@users.noreply.github.com`
+          # author identity (ADR-350).
+          allowlist: "dependabot[bot],github-actions[bot],renovate[bot],deruelle,claude[bot],soleur-ai[bot],soleur-infra[bot],soleur-customer[bot]"
           custom-notsigned-prcomment: |
             Thank you for your contribution! One thing is needed before we can merge it.
 

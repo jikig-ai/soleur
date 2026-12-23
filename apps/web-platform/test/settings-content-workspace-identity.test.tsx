@@ -59,6 +59,17 @@ describe("SettingsContent — the held notice's audience (#12704 V10)", () => {
     render(<SettingsContent {...baseProps} workspaceIdentity={identity} heldFiles={3} heldRoute="available" />);
     expect(cardProps.last).toMatchObject({ heldAudience: audience, isOwner, heldFiles: 3, heldRoute: "available" });
   });
+
+  it("#14429: forwards connectionNotEligible to ProjectSetupCard", () => {
+    render(
+      <SettingsContent
+        {...baseProps}
+        workspaceIdentity={IDENTITY}
+        connectionNotEligible
+      />,
+    );
+    expect(cardProps.last).toMatchObject({ connectionNotEligible: true });
+  });
 });
 
 describe("SettingsContent — relocated workspace-identity controls (AC6/AC8)", () => {

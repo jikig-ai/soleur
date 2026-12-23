@@ -141,8 +141,9 @@ describe("resolveSoloFounderForInstallation", () => {
     expect(result).toEqual({ kind: "none" });
   });
 
-  // (e) DB error → db-error AND the silent-fallback mirror fires.
-  test("chain error → { kind: 'db-error' } and mirrors to Sentry", async () => {
+  // (e) DB error → db-error AND the silent-fallback mirror fires. Omitting the
+  // optional fourth argument preserves the original report shape (no tags).
+  test("chain error without appKind → { kind: 'db-error' } and prior Sentry shape", async () => {
     const dbError = { message: "connection reset", code: "57P01" };
     const result = await resolveSoloFounderForInstallation(
       INSTALLATION_ID,
@@ -151,10 +152,31 @@ describe("resolveSoloFounderForInstallation", () => {
     );
     expect(result).toEqual({ kind: "db-error" });
     expect(mockReportSilentFallback).toHaveBeenCalledTimes(1);
-    expect(mockReportSilentFallback).toHaveBeenCalledWith(
-      dbError,
-      expect.objectContaining({ feature: "github-webhook", op: "founder-resolve" }),
+    expect(mockReportSilentFallback).toHaveBeenCalledWith(dbError, {
+      feature: "github-webhook",
+      op: "founder-resolve",
+      extra: { installationId: INSTALLATION_ID },
+      message: "Solo-founder resolution failed — workspaces self-join read error",
+    });
+  });
+
+  test("chain error with customer appKind → founder-resolve report adds tags.appKind", async () => {
+    const dbError = { message: "connection reset", code: "57P01" };
+    const result = await resolveSoloFounderForInstallation(
+      INSTALLATION_ID,
+      REPO_URL,
+      makeService({ error: dbError }),
+      { appKind: "customer" },
     );
+    expect(result).toEqual({ kind: "db-error" });
+    expect(mockReportSilentFallback).toHaveBeenCalledTimes(1);
+    expect(mockReportSilentFallback).toHaveBeenCalledWith(dbError, {
+      feature: "github-webhook",
+      op: "founder-resolve",
+      tags: { appKind: "customer" },
+      extra: { installationId: INSTALLATION_ID },
+      message: "Solo-founder resolution failed — workspaces self-join read error",
+    });
   });
 
   // Scoping: the resolver filters on the SERVER-DERIVED installationId, the

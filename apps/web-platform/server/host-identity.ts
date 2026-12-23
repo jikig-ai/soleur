@@ -23,9 +23,10 @@
 // exclusion that keeps the worktree_write_lease table out of Art.17 erasure is
 // load-bearing on host_id never being a user id (handoff notes 1 & 4).
 //
-// Imports only the env-only leaves host-roster.ts and host-private-ip.ts: no
-// Sentry, no request-path dependency tree.
+// Imports only `node:fs` and the env-only leaves host-roster.ts and
+// host-private-ip.ts: no Sentry, no request-path dependency tree.
 
+import { readFileSync } from "node:fs";
 import { loadHostRoster } from "./host-roster";
 import { readHostPrivateIp } from "./host-private-ip";
 
@@ -107,10 +108,43 @@ export type HostIdentityBootSource = HostIdentitySource | "unresolved";
 
 export interface HostIdentityBootReport {
   source: HostIdentityBootSource;
-  /** Closed grammar, enums only, never the id or an address. */
+  /** Closed grammar: enums plus kernel boot_id and numeric Hetzner server_id (never a user id or IP address). */
   line: string;
   /** Send the production Sentry fallback event. */
   reportFallback: boolean;
+  /** Lowercased kernel boot UUID from `/proc/sys/kernel/random/boot_id`, or `null` if unavailable/malformed. */
+  bootId: string | null;
+  /** Numeric Hetzner server id parsed from `SOLEUR_HOST_ID` (`hetzner-<digits>` or `<digits>`), or `null`. */
+  numericServerId: string | null;
+}
+
+const NUMERIC_SERVER_ID_RE = /^(?:hetzner-)?([0-9]{1,20})$/;
+
+/**
+ * Read the Linux kernel boot UUID from `/proc/sys/kernel/random/boot_id` (or an
+ * explicit test path). Pure leaf: returns lowercased UUID or `null`, never throws.
+ */
+export function readKernelBootId(
+  bootIdPath = "/proc/sys/kernel/random/boot_id",
+): string | null {
+  try {
+    const raw = readFileSync(/*turbopackIgnore: true*/ bootIdPath, "utf8").trim();
+    return UUID_RE.test(raw) ? raw.toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Extract the numeric server id from `SOLEUR_HOST_ID` (`hetzner-<digits>` or
+ * bare `<digits>`). Returns `null` for `machine-<hex>`, `web-*` keys, or empty/garbage.
+ */
+export function parseNumericServerId(
+  raw: string | undefined = process.env.SOLEUR_HOST_ID,
+): string | null {
+  const trimmed = raw?.trim() ?? "";
+  const m = NUMERIC_SERVER_ID_RE.exec(trimmed);
+  return m?.[1] ?? null;
 }
 
 /**
@@ -131,25 +165,36 @@ export function isProdHostRun(env: NodeJS.ProcessEnv = process.env): boolean {
 }
 
 /**
- * The boot-time identity report (#12910). Pure: reads only `env`.
+ * The boot-time identity report (#12910 + Vehicle #3 boot_id/server_id join, Ref #14081).
+ * Callable with 0 args (`hostIdentityBootReport()`).
  *
  * `reportFallback` = {@link isProdHostRun} AND the identity fell back off a
  * verified `web-host-key`.
  */
 export function hostIdentityBootReport(
   env: NodeJS.ProcessEnv = process.env,
+  opts?: { bootId?: string | null },
 ): HostIdentityBootReport {
+  let bootId: string | null;
+  if (opts && "bootId" in opts) {
+    const rawBootId = typeof opts.bootId === "string" ? opts.bootId.trim() : "";
+    bootId = UUID_RE.test(rawBootId) ? rawBootId.toLowerCase() : null;
+  } else {
+    bootId = readKernelBootId();
+  }
+  const numericServerId = parseNumericServerId(env.SOLEUR_HOST_ID);
   let source: HostIdentityBootSource;
-  let line: string;
+  let prefix: string;
   try {
     source = describeHostIdentity(env).source;
-    line = `host_identity source=${source}`;
+    prefix = `host_identity source=${source}`;
   } catch {
     source = "unresolved";
-    line = `host_identity source=unresolved key=${classifyHostKey(env).source}`;
+    prefix = `host_identity source=unresolved key=${classifyHostKey(env).source}`;
   }
+  const line = `${prefix} boot_id=${bootId ?? "unknown"} server_id=${numericServerId ?? "unknown"}`;
   const reportFallback = isProdHostRun(env) && source !== "web-host-key";
-  return { source, line, reportFallback };
+  return { source, line, reportFallback, bootId, numericServerId };
 }
 
 /**

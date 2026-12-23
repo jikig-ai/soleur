@@ -2,7 +2,7 @@
 # n=12
 # generated-from-run=incremental
 # generated-from-runs=incremental
-# default-weight-ms=1740
+# default-weight-ms=1729
 # generated-at=2026-12-14T09:50:41Z
 # generator=regenerate-shard-manifest.py v3
 # regen: python3 scripts/regenerate-shard-manifest.py --incremental --write   # suite added/removed; --runs 5 --write rebalances
@@ -82,6 +82,9 @@ apps/cla-evidence/scripts/sentinel-pr.test.sh	5
 apps/cla-evidence/scripts/timestamp.test.sh	12
 apps/cla-evidence/scripts/upload-bypass.test.sh	2
 apps/cla-evidence/scripts/upload-evidence.test.sh	7
+apps/factory-orchestrator/infra/scripts/runner-scripts.test.sh	11
+apps/factory-runner/host/host.test.sh	1
+apps/factory-runner/node24	11
 apps/keyward/bin/keyward-custody-audit.test.sh	2
 apps/keyward/infra/main-guard3	2
 apps/web-platform/infra/inngest-luks-sole-copy	12
@@ -187,6 +190,7 @@ plugins/soleur/skills/review/test/fix-round-cap.test.sh	9
 plugins/soleur/skills/review/test/fix-round-seats.test.sh	12
 plugins/soleur/skills/review/test/review-scan-gate.test.sh	4
 plugins/soleur/skills/review/test/seat-brief-base.test.sh	9
+plugins/soleur/skills/review/test/seat-guard-live-evidence.test.sh	11
 plugins/soleur/skills/review/test/seat-guard-preflight.test.sh	5
 plugins/soleur/skills/review/test/seat-stop-classify.test.sh	3
 plugins/soleur/skills/review/test/semgrep-custom-rules.test.sh	9
@@ -338,6 +342,7 @@ plugins/soleur/test/pr-fanout-ledger.test.sh	2
 plugins/soleur/test/pr-overlap-preflight.test.sh	5
 plugins/soleur/test/preflight-check10-suite-integrity.test.sh	7
 plugins/soleur/test/proc.test.sh	10
+plugins/soleur/test/r2-cla-evidence-move.test.sh	6
 plugins/soleur/test/r2-luks-header-move.test.sh	1
 plugins/soleur/test/r2-mint-receive.test.sh	5
 plugins/soleur/test/r2-p4-fence.test.sh	6
@@ -478,7 +483,10 @@ scripts/content-publisher-residue	9
 scripts/cosign-verify-live-8037	11
 scripts/cpx22-invoice-reconcile-7431	2
 scripts/cron-artifact-age	12
+scripts/customer-dpa-register-guard-live	8
+scripts/customer-dpa-register-guard-unit	8
 scripts/cwv-field-rum-9178	5
+scripts/dashboard-cold-tiers-8978	6
 scripts/decompose-check-latency-14041	1
 scripts/deploy-channel-first-run-log-13587	6
 scripts/deploy-script-tests-legs-8736	5
@@ -512,7 +520,6 @@ scripts/followthroughs/inngest-provision-rehearsal-capture	8
 scripts/followthroughs/kb-semantic-oom-soak-13311	2
 scripts/followthroughs/main-health-monitor-mutations-12626	2
 scripts/followthroughs/mq-lever-e-verdict-12269	10
-scripts/followthroughs/no-tofu-ssh-mutation-runtime-13881	6
 scripts/followthroughs/parked-green-synthesis-11362	9
 scripts/followthroughs/placement-decision-forward-9137	2
 scripts/followthroughs/post-deploy-incident-soak	9
@@ -523,7 +530,6 @@ scripts/followthroughs/soleur-repo-owner-13473	9
 scripts/followthroughs/ssh-pq-kex-13771	9
 scripts/followthroughs/t5-skip-persistence-bound-7510	5
 scripts/followthroughs/tty-ack-migration-9387	7
-scripts/followthroughs/web-platform-node24-pqc-13769	2
 scripts/ga-lb-pool-soak-6027	12
 scripts/generate-kb-index-live	9
 scripts/gh-org-transfer-snapshot	7
@@ -564,7 +570,6 @@ scripts/inngest-zot-boot-7462	12
 scripts/inngest-zot-client-authz-6500	3
 scripts/jobs1-stopgap-7432	7
 scripts/jump-drain-keeper	1
-scripts/jump-flip-preflight	10
 scripts/learning-retrieval-bench	11
 scripts/legacy-cf-final-charge-13198	12
 scripts/legal-acceptance-counts	5
@@ -575,6 +580,7 @@ scripts/lib/git-data-rotate-stamp.test.sh	10
 scripts/lib/git-data-store-dirty-scan.test.sh	9
 scripts/lib/git-data-wipe-runs.test.sh	1
 scripts/lib/incidents-roots.test.sh	10
+scripts/lib/infra-triggers.test.sh	11
 scripts/lib/inngest-probe-row.test.sh	9
 scripts/lib/jump-holder.test.sh	10
 scripts/lib/legal-base-ref.test.sh	7
@@ -585,6 +591,7 @@ scripts/lib/rows-range.test.sh	6
 scripts/lib/rule-line-regex-parity.test.sh	3
 scripts/lib/scratch-root.test.sh	9
 scripts/lib/supabase-logs-verdict.test.sh	4
+scripts/lib/test-selection-cache.test.sh	1
 scripts/lib/test-suite-lanes.test.sh	12
 scripts/lib/trusted-verdict.test.sh	4
 scripts/lib/tweet-eligibility.test.sh	6
@@ -671,7 +678,6 @@ scripts/monitor-streak-state	1
 scripts/no-dangling-committed-symlinks	5
 scripts/orphan-process-reaper	4
 scripts/orphan-process-reaper-mutations	8
-scripts/overcap-suites-14159	6
 scripts/plugin-delivery-canary	7
 scripts/plugin-legacy-resolver-probe	3
 scripts/pre-push-ratchet-lane	9
@@ -683,6 +689,7 @@ scripts/raise-tmp-tmpfs-ceiling	6
 scripts/registry-htpasswd-stdin-10119	12
 scripts/registry-luks-live-8386	7
 scripts/rename-guard	6
+scripts/required-check-single-hop-14320	1
 scripts/review-reminder-liveness	2
 scripts/rotate-sentry-actions-ro-token	6
 scripts/rotate-supabase-db-credential	2
@@ -693,9 +700,11 @@ scripts/run-report-exit-first-contact-8076	11
 scripts/seccomp-unenforced-alert	2
 scripts/secret-scan-smoke-gate	5
 scripts/send-failed-alert-probe-8097	3
+scripts/sentry-events-dataset-pins	1
 scripts/sentry-issue	3
 scripts/sentry-issue-discover	7
 scripts/sentry-uptime-billing-12911	12
+scripts/serial-source-ready-14252	8
 scripts/ship-incident-pir-gate-mutations	5
 scripts/ship-merge-mergebase-verdict-8151	7
 scripts/skill-freshness-aggregate	12
@@ -856,6 +865,7 @@ tests/scripts/sentry-destroy-gate-verdict	2
 tests/scripts/sentry-full-root-apply	9
 tests/scripts/sentry-monitors-audit-class-d	3
 tests/scripts/sentry-squash-ack-detect	6
+tests/scripts/single-job-required-gates	11
 tests/scripts/soleur-sandbox	11
 tests/scripts/stock-preflight-gate	6
 tests/scripts/supabase-advisor-scan	7

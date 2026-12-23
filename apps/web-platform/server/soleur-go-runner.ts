@@ -70,6 +70,7 @@ import { SDK_STALE_RESUME_SESSION_ID } from "./claude-error-signatures";
 // #5394 — skip the Sentry mirror for the expected repo-cloning/error dispatch
 // block (re-thrown to the dispatch catch, which emits the honest client message).
 import { RepoNotReadyError } from "./repo-readiness";
+import { AgentSessionsPausedError } from "./agent-shim-enforcement";
 import { WorkspaceNotReadyError } from "./workspace-not-ready";
 // #4440 follow-up to #4418 — `RuntimeAuthError` discriminator + the
 // founder-readable revocation status RPC. Used by `consumeStream`'s
@@ -1308,7 +1309,12 @@ export type QueryFactory = (args: QueryFactoryArgs) => Promise<Query> | Query;
  *  closed because its workspace was just re-cloned (all three keep the lease held; the
  *  cold dispatch that follows re-acquires it) from a disconnect grace-abort (checkpoint
  *  in-flight work). */
-export type CloseQueryReason = "disconnected" | "stale-resume" | "auth-failed" | "workspace-recloned";
+export type CloseQueryReason =
+  | "disconnected"
+  | "stale-resume"
+  | "auth-failed"
+  | "workspace-recloned"
+  | "installation-not-bound";
 
 export interface SoleurGoRunnerDeps {
   queryFactory: QueryFactory;
@@ -3410,6 +3416,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
         if (
           !(err instanceof RepoNotReadyError) &&
           !(err instanceof WorkspaceNotReadyError) &&
+          !(err instanceof AgentSessionsPausedError) && // reported by the gate itself (op shim-not-enforced)
           !isLeaseRefusalReported(err)
         ) {
           reportSilentFallback(err, {

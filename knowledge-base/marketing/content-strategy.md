@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-12-17
+last_updated: 2026-12-21
 last_reviewed: 2026-12-12
 review_cadence: weekly
 owner: CMO
@@ -53,6 +53,7 @@ All new content queued since Wave 2b lifted the content pause maps to one of fou
 | Your First Business Customer Sent a Security Questionnaire. How to Answer Honestly Without Overclaiming. | Practical guide | 1,500–2,000 | **P2** | Early customer asks about security/privacy; founder needs evidence-backed answers, not fake certifications. |
 
 Scheduled proof point for the security-questionnaire piece: the key-custody release check (brief on #13620; publish after that epic closes).
+Second proof point for the same piece (PR #14358, CMO ship-gate 2026-12-18): the Doppler calls in the git-data and inngest cloud-init files no longer leave a fallback copy of their secrets on disk, and CI fails a new secrets call under `apps/web-platform/infra/` that drops that protection unless it is explicitly listed (the registry host's calls are listed exceptions until #14369; the Doppler tokens baked onto both hosts and the inngest LUKS key file are separate, still-open exposures). Disclosure hold: publish nothing about it until the git-data and inngest host replaces have run and the registry host is fixed (#14171, #14370, #14369).
 
 ### Pillar 2: Comparing Your Engineering Options (Commercial Intent)
 
@@ -79,7 +80,10 @@ Scheduled proof point for the security-questionnaire piece: the key-custody rele
 | Your AI Follows Your Cloud Provider's Own Playbook. Who Read It First? (Cloudflare, AWS, Google Cloud, Microsoft Azure, HashiCorp Terraform as plain text, non-endorsement notice beside the names, no skill counts, no logos; Azure/Terraform proof points from #14117: pinned version, Markdown only, live-fetching skill excluded, no upstream scripts, hooks or MCP configs shipped; confirm the #14084 hold still applies; brief #14109) | Trust explainer section | 600–900 | **P3** | Can I rely on what my AI does inside my cloud account? Pinned playbook version, risky install steps removed, no vendor scripts or hooks run, and commands or templates from the playbook are shown to you before they run. |
 | Your AI Moved Your Encryption Key Store. Here Is Every Step It Had to Ask You First. | Founder-control case study | 1,200–1,600 | **P3** | Seeing which irreversible infrastructure acts an engineering agent must hold for the founder's typed go, and why (publish after the #13201 cutover; #14100). |
 | Our Own Safety Check Said "NOT PASSED (PARTIAL)", and We Published It | Trust case study | 1,000–1,400 | **P3** | Telling a safety check that can say no from one that only ever says yes: every check was shown failing on purpose before we trusted it, and the result was published as it stood. Plain-language companion to the "All Clear" explainer above; blog, then X and Discord, not LinkedIn or paid. Publish only after #14326, #14327, #14053 and #14038 complete, and state in the post, as true on the publish date, whether customer work runs on this system and whether it processes customer data. Say "test accounts on a staging system"; the banned wording is the qualification report's `## Wording constraints` list (#14344). |
+| Your Customer Asked You to Delete Their Data. Can You Prove You Did? | Trust explainer | 1,200–1,600 | **P3** | Asking any vendor for proof of deletion and knowing what a real one looks like: an erasure receipt, identifiers scrambled before storage, a server unreachable from the open internet, storage that refuses to start unencrypted. Ends with the Beta Tester call to action; one closing link to ADR-352. Publish only after real (non-synthetic) tenants run through the factory loop (#14503) and a real erasure receipt exists (#14507). |
 | What Happens When You Leave Your Engineering Partner? Your Code, Cloud, and Offboarding Checklist | Ownership guide | 1,200–1,600 | **P2** | Ensuring founder-owned GitHub, cloud, domain, and clean credential revocation from day one. |
+
+Scheduled proof point for *"All Clear" From Your AI: Did It Actually Check, or Did It Just Not Look?* (PR #14418, CMO ship-gate 2026-12-21; brief #14494): passing rehearsed mock checks is not enough when live runtime behavior diverges from assumptions; pair the plain-language lesson with founder approval controls and keep technical details in the GitHub PR/ADR link. Hold publication until PR #14418 merges.
 
 ### Pillar 4: Phase 2+ Vision & Secondary Technical Surfaces
 
@@ -88,6 +92,13 @@ Scheduled proof point for the security-questionnaire piece: the key-custody rele
 - **Developer/CLI write-ups (BSL 1.1 self-hosted plugin):** Live in GitHub PRs, ADRs, and `/getting-started/` — not on the founder blog.
 
 ---
+
+## Distribution Pipeline
+
+| Piece | Type | Timing | Channels | Status | Tracker |
+|---|---|---|---|---|---|
+| Your Customer Asked You to Delete Their Data. Can You Prove You Did? | trust-explainer | Hold until real tenants run through the factory loop and a real erasure receipt exists (#14503) | Blog, then LinkedIn and X via social-distribute | scheduled | #14507 |
+| A Static Scanner Can Pin a Corpus, Not Prove Runtime Confinement | engineering-deep-dive | Draft; schedule 2–5 days after PR #14248 merges and exact-head verification completes | GitHub/docs, Discord, Bluesky, Hacker News; no founder blog, LinkedIn, or X | draft | #14410 |
 
 ## Guardrails for Automated & Human Content Writers
 

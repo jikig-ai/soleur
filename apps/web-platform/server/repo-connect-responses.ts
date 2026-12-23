@@ -1,7 +1,7 @@
 // Shared responses and the shared binding decision for the repo-connect routes
-// (POST /api/repo/setup, /api/repo/create, /api/repo/install and
-// /api/repo/detect-installation) — authorization hardening on the repo-setup
-// path.
+// (POST /api/repo/setup, /api/repo/create, /api/repo/install,
+// /api/repo/detect-installation, and /api/repo/eligibility) — authorization
+// hardening on the repo-setup path.
 //
 // Every refusal of these routes is built here so the bodies stay identical
 // across refusal reasons (no-write and not-visible share one body), and every
@@ -17,8 +17,18 @@ import { reportSilentFallback } from "@/server/observability";
 import { hashUserIdValue } from "@/server/userid-pseudonymize";
 import {
   GITHUB_IDENTITY_REQUIRED_CODE,
+  INSTALLATION_NOT_BOUND_CODE,
+  INSTALLATION_NOT_BOUND_ERROR,
   REPO_ACCESS_DENIED_CODE,
+  REPO_CREATE_UNAVAILABLE_CODE,
 } from "@/lib/repo-connect-codes";
+export {
+  repoBindRateLimited,
+  repoBindRateLimitResponse,
+  _resetRepoBindRateLimitsForTesting,
+} from "@/server/repo-bind-rate-limit";
+import { assertCustomerInstallationBound } from "@/server/github/customer-bindings";
+import { isInstallationNotBoundError } from "@/server/github/installation-errors";
 import { parseGithubOwnerRepoStrict } from "@/server/github-repo-parse";
 import {
   resolveGithubLoginForUser,
@@ -33,6 +43,13 @@ import {
 
 /** One deadline shared by every GitHub check of a single request (R3). */
 export const REPO_ACCESS_CHECK_DEADLINE_MS = 20_000;
+/**
+ * Tighter deadline for the interactive pre-redirect eligibility check.
+ * Paired with `CLIENT_ELIGIBILITY_TIMEOUT_MS` (6_000 ms) in
+ * `app/(auth)/connect-repo/page.tsx` so the server finishes before the client
+ * fails open.
+ */
+export const PRE_REDIRECT_ELIGIBILITY_DEADLINE_MS = 5_000;
 /** `Retry-After` (seconds) on every inconclusive 503. */
 export const REPO_ACCESS_RETRY_AFTER_SECONDS = "30";
 
@@ -44,17 +61,50 @@ export const REPO_ACCESS_UNAVAILABLE_ERROR =
   "We couldn't check your access to this repository with GitHub just now. Nothing was changed. Try again in a minute.";
 export const REPO_CREATE_UNAVAILABLE_ERROR =
   "We couldn't check with GitHub whether your account can create a repository here. Nothing was created. Try again in a minute.";
+export const REPO_CREATE_NOT_AVAILABLE_ERROR =
+  "Repository creation is not available with this GitHub App. Nothing was created. Connect an existing repository instead.";
 export const GITHUB_IDENTITY_REQUIRED_ERROR =
   "Connect your GitHub account before connecting a repository.";
 export const GITHUB_IDENTITY_UNAVAILABLE_ERROR = "Failed to resolve GitHub identity";
 
+/** Return the typed code for an unbound/unknown installation, or null when bound. */
+export async function customerBindingErrorCode(
+  installationId: number,
+): Promise<string | null> {
+  try {
+    await assertCustomerInstallationBound(installationId);
+    return null;
+  } catch (err) {
+    if (isInstallationNotBoundError(err)) return INSTALLATION_NOT_BOUND_CODE;
+    throw err;
+  }
+}
+
+/** One typed body for an unbound installation and for bound-but-not-owned refusals. */
+export function installationNotBoundRefusal(): NextResponse {
+  return NextResponse.json(
+    {
+      error: INSTALLATION_NOT_BOUND_ERROR,
+      code: INSTALLATION_NOT_BOUND_CODE,
+    },
+    { status: 403 },
+  );
+}
+
 /** The route a repo-connect response or report belongs to. */
-export type RepoConnectRoute = "connect" | "create" | "install" | "detect";
+export type RepoConnectRoute =
+  | "connect"
+  | "create"
+  | "install"
+  | "detect"
+  | "eligibility";
 
 // Literal Sentry feature/op per route. `caller-write-indeterminate` is the op
 // for every binding check; `caller-create-indeterminate` for Start Fresh.
+export type IndeterminateReportRoute = Exclude<RepoConnectRoute, "eligibility">;
+
 const INDETERMINATE_REPORT: Record<
-  RepoConnectRoute,
+  IndeterminateReportRoute,
   { feature: string; op: string }
 > = {
   connect: { feature: "repo-setup", op: "caller-write-indeterminate" },
@@ -68,6 +118,7 @@ export type RepoConnectRefusalOutcome =
   | "no-write"
   | "not-visible"
   | "identity-required"
+  | "installation-not-bound"
   | "unparseable-repo-url"
   | "other-installation";
 
@@ -95,7 +146,7 @@ export function logRepoConnectRefusal(args: {
  * first argument keeps the feature/op/stage tags on the Sentry event).
  */
 export function reportRepoAccessIndeterminate(
-  route: RepoConnectRoute,
+  route: IndeterminateReportRoute,
   stage: string,
 ): void {
   const { feature, op } = INDETERMINATE_REPORT[route];
@@ -139,6 +190,17 @@ export function repoCreateDenied(args: {
   });
   return NextResponse.json(
     { error: REPO_CREATE_DENIED_ERROR, code: REPO_ACCESS_DENIED_CODE },
+    { status: 403 },
+  );
+}
+
+/** 403 when the customer App cannot create repositories by design (G9/S8). */
+export function repoCreateUnavailable(): NextResponse {
+  return NextResponse.json(
+    {
+      error: REPO_CREATE_NOT_AVAILABLE_ERROR,
+      code: REPO_CREATE_UNAVAILABLE_CODE,
+    },
     { status: 403 },
   );
 }
@@ -291,6 +353,7 @@ export async function decideInstallationWriteForWorkspace(args: {
 
   const deadline = AbortSignal.timeout(REPO_ACCESS_CHECK_DEADLINE_MS);
   const reachable = await resolveReachableInstallationIdsDetailed(
+    "customer",
     service,
     userId,
     identity.login,
@@ -298,7 +361,7 @@ export async function decideInstallationWriteForWorkspace(args: {
   );
   // GitHub path segments are case-insensitive: check the lowercased form, as
   // the setup route does.
-  const owning = await resolveOwningInstallationForRepoDetailed({
+  const owning = await resolveOwningInstallationForRepoDetailed("customer", {
     reachable,
     owner: parsed.owner.toLowerCase(),
     repo: parsed.repo.toLowerCase(),
@@ -310,6 +373,7 @@ export async function decideInstallationWriteForWorkspace(args: {
       return owning.installId === candidateInstallationId
         ? { kind: "write", repoUrl }
         : { kind: "refuse", outcome: "other-installation" };
+    case "installation-not-bound":
     case "no-write":
     case "not-visible":
       return { kind: "refuse", outcome: owning.outcome };

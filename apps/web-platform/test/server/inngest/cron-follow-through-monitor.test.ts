@@ -373,7 +373,7 @@ describe("cron-follow-through-monitor — T7 GitHub App token injection (#512e25
       // (installation id 12345 from the createProbeOctokit mock), AND the
       // least-privilege scope (#5046): contents/issues/PR write only, repo-
       // scoped to soleur — never actions/admin/checks.
-      expect(generateInstallationTokenSpy).toHaveBeenCalledWith(12345, {
+      expect(generateInstallationTokenSpy).toHaveBeenCalledWith("ops", 12345, {
         minRemainingMs: 50 * 60 * 1000 + 10 * 60 * 1000,
         permissions: {
           contents: "write",

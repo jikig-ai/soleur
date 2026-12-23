@@ -16,7 +16,6 @@ COPY . .
 ARG NEXT_PUBLIC_SUPABASE_URL
 ARG NEXT_PUBLIC_SUPABASE_ANON_KEY
 ARG NEXT_PUBLIC_SENTRY_DSN
-ARG NEXT_PUBLIC_GITHUB_APP_SLUG
 # Plugin stats (computed by CI from plugins/soleur/agents/)
 ARG NEXT_PUBLIC_AGENT_COUNT
 # Web Push VAPID public key (client-side push subscription)
@@ -416,10 +415,11 @@ RUN install -d -o 1001 -g 1001 -m 0755 /app/node_modules/.vite-temp
 COPY --from=builder /app/infra/agent-outer-wrap-argv.json ./infra/agent-outer-wrap-argv.json
 COPY --from=builder /app/scripts/tenant-isolation-inner-probe.sh ./scripts/tenant-isolation-inner-probe.sh
 
-# Shared nested-userns seccomp filter + bwrap PATH shim (#8752). The Agent SDK
-# resolves `bwrap` via PATH and owns its argv (fd-passing contract is set in
-# stone in the vendored binary), so the shim at /usr/local/bin — which precedes
-# /usr/bin in the Debian default PATH — wraps every SDK spawn: it closes
+# Shared nested-userns seccomp filter + bwrap shim (#8752). The Agent SDK owns
+# the bwrap argv (fd-passing contract is set in stone in the vendored binary),
+# so the shim at /usr/local/bin wraps every SDK spawn: the admin settings file
+# below names it as the sandbox binary (why PATH order is not enough:
+# server/agent-shim-enforcement.ts). It closes
 # inherited fds not referenced by the argv, injects the committed filter via
 # --add-seccomp-fd, then execs the real /usr/bin/bwrap. The C4 render path
 # spawns /usr/bin/bwrap by absolute path (bypassing the shim) and opens this
@@ -430,9 +430,14 @@ COPY --from=builder /app/infra/bwrap-userns-clone3-deny.bpf ./infra/bwrap-userns
 # #10455 (a): the AF_UNIX-deny variant, selected per no-egress session (runtime flag agent-sandbox-unix-deny) via SOLEUR_BWRAP_SECCOMP_BPF.
 COPY --from=builder /app/infra/bwrap-userns-clone3-unixdeny.bpf ./infra/bwrap-userns-clone3-unixdeny.bpf
 COPY --from=builder --chmod=0755 /app/infra/bwrap-shim/bwrap /usr/local/bin/bwrap
+# Root-owned and read-only, so nothing the server runs can point the CLI at another sandbox binary. Asserted after `USER soleur`
+# below, again at every session start (server/agent-shim-enforcement.ts), and in the docker suite.
+# The directory comes first: a COPY that has to create it gives it the file's 0444 too, and then the server's uid cannot open the file.
+RUN install -d -o root -g root -m 0755 /etc/claude-code
+COPY --from=builder --chmod=0444 /app/infra/claude-managed-settings.json /etc/claude-code/managed-settings.json
 
 # Deploy-time SDK Bash smoke probe (#10453, ADR-079 addendum 2026-10-19). ci-deploy.sh `docker exec`s it in the CANARY
-# container (SMOKE=1, under `env -i`) to run one real wrapped Bash call through the real Agent SDK, the shim above and the
+# container (SMOKE=1, under `env -i`) to run two real wrapped Bash calls through the real Agent SDK, the shim above and the
 # production sandbox config. Plain ESM with no build step; it needs only the SDK already in node_modules. An image that
 # predates this line is reported as `smoke_infra_error reason=probe_absent` (never a rollback). Its literal sandbox config
 # is pinned to the production builder by test/sdk-bash-probe-parity.test.ts. The exact-path bang in .dockerignore is the
@@ -573,6 +578,16 @@ RUN useradd --no-log-init --uid 1001 -m soleur \
     && chown -R 1001:1001 /home/soleur/.claude \
     && chmod 0700 /home/soleur/.claude /home/soleur/.claude/projects
 USER soleur
+# An image whose Claude CLI would not start the bwrap shim must not build. Runs as the server's own uid: it must be able to read the
+# file. infra/sandbox-masked-proc-docker.test.sh extracts this RUN and has one red row for each check.
+RUN set -eu; d=/etc/claude-code; f="$d/managed-settings.json"; \
+    test "$(id -u)" = 1001; \
+    test "$(cat "$f")" = '{"sandbox":{"bwrapPath":"/usr/local/bin/bwrap"}}'; \
+    test "$(stat -c %u:%g:%a "$f")" = 0:0:444; \
+    test "$(stat -c %u:%g:%a "$d")" = 0:0:755; \
+    test "$(ls -A "$d")" = managed-settings.json; \
+    grep -q 'bwrap-shim:' /usr/local/bin/bwrap; test -x /usr/local/bin/bwrap; \
+    test -x /usr/bin/socat
 # Both the agent's git and the server's host-side git (server/host-git.ts) read the identity in
 # /usr/local/share/soleur/agent.gitconfig (#9600; host-side git runs with HOME set to a temp dir). This HOME global
 # identity is kept equal to it for any other process in the image (asserted in test/dockerfile-git-version-floor.test.ts).

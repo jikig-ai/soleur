@@ -556,8 +556,20 @@ resolve_publish_ip() {
 # container to BOTH hosts. DORMANT at the single-host state: SOLEUR_DEPLOY_PEERS is
 # unset (the /hooks/deploy payload omits it until the release workflow renders the
 # peer list) or lists only this host → no-op → the deploy path is byte-identical to
-# pre-#5274. Loop-prevention: peers receive on /hooks/deploy-peer, which does NOT
+# pre-#5274. The non-self peer set is computed FIRST, so a self-only or blank list
+# returns 0 before the CA check or any secret read (#14081 PR 2a, CTO C12).
+# Loop-prevention: peers receive on /hooks/deploy-peer, which does NOT
 # pass SOLEUR_DEPLOY_PEERS, so a peer never re-fans (A→B never triggers B→A).
+# Transport (#14081 PR 2a, ADR-346): each peer is dialed at https://<peer>:9443 (the
+# peer's stunnel terminator) with --proto/--proto-redir =https, --tlsv1.3 and
+# --cacert <webhook CA file>, never http:// or :9000: curl verifies against the
+# pinned CA file (curl's compiled-in CA dir may also apply; public CAs cannot
+# issue RFC1918 IP SANs). The CA file
+# (SOLEUR_WEBHOOK_TLS_CA_FILE, default /etc/soleur/webhook-tls-ca.pem) must be a
+# readable regular file, not a symlink; it is checked once, BEFORE the secret is
+# read, so a run that cannot send never loads the HMAC key (returns 1 and logs
+# "webhook TLS CA unavailable"). A peer that is not accepted logs its HTTP code,
+# curl_rc and class=http|tls_error|unreachable.
 # Re-signs with the SHARED webhook_deploy_secret read from hooks.json (root:deploy
 # 0640; ci-deploy runs as the deploy user) — no new secret. Fire-and-forget like
 # /hooks/deploy: a 202 means the peer ACCEPTED the trigger; per-host deploy SUCCESS
@@ -568,8 +580,26 @@ fan_out_to_peers() {
   local peers_csv="${SOLEUR_DEPLOY_PEERS:-}"
   [[ -n "$peers_csv" ]] || return 0
 
-  local self_ips
+  local self_ips peer _peer_arr
+  local -a _targets=()
   self_ips=" $(ip -4 -o addr show 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | tr '\n' ' ') "
+  IFS=',' read -ra _peer_arr <<< "$peers_csv"
+  for peer in "${_peer_arr[@]}"; do
+    peer="${peer//[[:space:]]/}"
+    [[ -n "$peer" ]] || continue
+    [[ "$self_ips" == *" $peer "* ]] && continue # never forward to self
+    _targets+=("$peer")
+  done
+  [[ "${#_targets[@]}" -gt 0 ]] || return 0 # self-only / blank list: no-op, as the header promises
+
+  # #14081 PR 2a: peers are dialed over TLS 1.3; curl verifies against the pinned CA file (curl's compiled-in CA dir may
+  # also apply; public CAs cannot issue RFC1918 IP SANs). Checked once, before the secret is read, so a run that cannot
+  # send never loads the HMAC key.
+  local ca_file="${SOLEUR_WEBHOOK_TLS_CA_FILE:-/etc/soleur/webhook-tls-ca.pem}"
+  if [[ ! -f "$ca_file" || ! -r "$ca_file" || -L "$ca_file" ]]; then
+    logger -t "$LOG_TAG" "FANOUT: webhook TLS CA unavailable ($ca_file) — cannot forward to peers"
+    return 1
+  fi
 
   local hooks_file="${SOLEUR_HOOKS_JSON:-/etc/webhook/hooks.json}"
   local secret
@@ -596,27 +626,36 @@ fan_out_to_peers() {
     return 1
   fi
 
-  local rc=0 peer code _peer_arr
-  IFS=',' read -ra _peer_arr <<< "$peers_csv"
-  for peer in "${_peer_arr[@]}"; do
-    peer="${peer//[[:space:]]/}"
-    [[ -n "$peer" ]] || continue
-    [[ "$self_ips" == *" $peer "* ]] && continue # never forward to self
+  local rc=0 code crc cls
+  for peer in "${_targets[@]}"; do
     # The HMAC SIGNATURE header goes in on curl's stdin config channel, never its argv
     # (/proc/<pid>/cmdline and `ps` are readable by every local user; lint Rule E, #9597).
-    # The shared secret is likewise environment-only (see the signer above).
+    # The shared secret is likewise environment-only (see the signer above). The HTTP code and
+    # curl's rc are captured apart (CTO C14): a status line is the peer's verdict even if curl then failed.
+    crc=0
     code=$(curl --disable --noproxy '*' -s -o /dev/null -w '%{http_code}' --max-time 30 \
-      -X POST "http://${peer}:9000/hooks/deploy-peer" \
+      --proto '=https' --proto-redir '=https' --tlsv1.3 --cacert "$ca_file" \
+      -X POST "https://${peer}:9443/hooks/deploy-peer" \
       -H "Content-Type: application/json" \
       --config - \
       --data-binary "$payload" \
-      < <(printf 'header = "X-Signature-256: sha256=%s"\n' "$sig") 2>/dev/null || echo "000")
+      < <(printf 'header = "X-Signature-256: sha256=%s"\n' "$sig") 2>/dev/null) || crc=$?
+    [[ "$code" =~ ^[0-9]{3}$ ]] || code="000"
     if [[ "$code" == "202" ]]; then
-      logger -t "$LOG_TAG" "FANOUT: peer $peer accepted deploy (HTTP $code)"
-    else
-      logger -t "$LOG_TAG" "FANOUT: peer $peer NOT accepted (HTTP $code) — deploy-status will surface per-host state"
-      rc=1
+      # The status line is the peer's verdict: a 202 is accepted even if curl then failed (rc 28/56).
+      logger -t "$LOG_TAG" "FANOUT: peer $peer accepted deploy (HTTP $code) via=https:9443"
+      continue
     fi
+    if [[ "$code" != "000" ]]; then
+      cls=http
+    else
+      case "$crc" in
+        35|51|58|59|60|66|77|83|90|91) cls=tls_error ;;
+        *) cls=unreachable ;;
+      esac
+    fi
+    logger -t "$LOG_TAG" "FANOUT: peer $peer NOT accepted (HTTP $code curl_rc=$crc class=$cls) — deploy-status will surface per-host state"
+    rc=1
   done
   return "$rc"
 }
@@ -1030,7 +1069,10 @@ fi
 SDK_BASH_SMOKE_STATE_FILE="${SDK_BASH_SMOKE_STATE_FILE:-/mnt/data/ci-deploy-sdk-bash-smoke.json}"
 # The ledger identity stamp of the smoke (the write_sandbox_canary_state $6 argument). ONE variable for every use in this file;
 # cat-deploy-state.sh keeps its own literal (it is a separate script on the host) and ci-deploy.test.sh pins the two equal.
-readonly SDK_BASH_SMOKE_LEDGER_STAMP="sdk-bash-smoke"
+# Changed from `sdk-bash-smoke` when a pass began to need in-sandbox shim evidence: the foreign-ledger guard then restarts the
+# promotion soak, so the passes recorded before that do not count. An older image deployed by this script can still add a bare `ok`;
+# the #10548 follow-through asks for the evidence on the latest pass.
+readonly SDK_BASH_SMOKE_LEDGER_STAMP="sdk-bash-smoke-shim"
 # The probe baked into the image (Dockerfile `COPY --from=builder /app/infra/lib/sdk-bash-probe.mjs`). An image that predates
 # it is `smoke_infra_error reason=probe_absent`; test/sdk-bash-probe-parity.test.ts pins this path to the Dockerfile COPY.
 SDK_BASH_SMOKE_PROBE="${SDK_BASH_SMOKE_PROBE:-/app/infra/lib/sdk-bash-probe.mjs}"
@@ -3825,16 +3867,19 @@ run_kb_semantic_canary_probe() {
 
 # run_sdk_bash_smoke: NON-BLOCKING dark-launch (#10453; wg-dark-launch-deploy-gates; ADR-079 addendum 2026-10-19). The faithful
 # canary's replay ends in `-- true` and never runs the process the Agent SDK wraps around every sandboxed Bash command, so a
-# green canary over a total Bash outage was possible (#10445, ten days). This runs ONE real Bash call end to end (the real
+# green canary over a total Bash outage was possible (#10445, ten days). This runs TWO real Bash calls end to end (the real
 # Agent SDK, the shipped shim and the production sandbox config) in the CANARY container via the baked probe, records the
 # verdict to its own ledger, and pages through journald (the faithful_canary_sandbox_broken alert) on a failure. It NEVER
 # changes the deploy's outcome: every verdict returns 0, the call site is `|| true`, no verdict rolls back or aborts.
 #
 # Probe contract (infra/lib/sdk-bash-probe.mjs, SMOKE=1): prints one `SDK_BASH_RESULT {verdict,reason,coverage}` line, preceded by
 # one `SDK_BASH_DISPATCHED` line once the Bash tool_use turn has been delivered (the `grep '^SDK_BASH_RESULT '` parse ignores it).
-#   pass                  the per-run NONCE came back in the real tool_result AND coverage is sdk_wrapper_shim_prodtuple
-#   sdk_bash_smoke_failed Bash was dispatched and no verified nonce came back (error, no nonce, hang): signature-independent
-#   smoke_infra_error     Bash was never dispatched; also a pass-shaped result with coverage replay_only (a HOLD)
+#   pass                  two Bash calls each returned their own nonce and in-sandbox proof of the shim (reason
+#                         `ok evidence=in_sandbox`) AND coverage is sdk_wrapper_shim_prodtuple
+#   sdk_bash_smoke_failed Bash was dispatched and no verified nonce came back (error, no nonce, hang): signature-independent; or
+#                         `shim_bypassed ...`: at least one Bash call ran without the shim, so tenant isolation is off
+#                         (canary-probe-set.md, "Rollback for a bypassed shim")
+#   smoke_infra_error     Bash was never dispatched; the shim evidence could not be measured (shim_evidence_missing); also a pass-shaped result with coverage replay_only (a HOLD)
 # docker-exec classification (the #4941 false-rollback guard): a non-zero rc whose output already carries the WHOLE LINE
 # `SDK_BASH_DISPATCHED` (Bash was handed to the SDK, so a hang or a death after that is the #10445 shape) is sdk_bash_smoke_failed:
 # 124 as host_timeout_<N>s, any other rc as probe_rc_<N>_after_dispatch, EXCEPT 137 and 143 (SIGKILL / SIGTERM: the OOM killer, a
@@ -3959,7 +4004,8 @@ run_sdk_bash_smoke() {
       if [[ "$ledger_ours" == "1" ]]; then rm -f "$SDK_BASH_SMOKE_STATE_FILE" 2>/dev/null || true; fi
     fi
   fi
-  logger -t "$LOG_TAG" "SDK_BASH_SMOKE: verdict=$verdict reason=$reason coverage=$coverage" || true
+  # image_tag: the row history is how a rollback finds the last version that passed with evidence.
+  logger -t "$LOG_TAG" "SDK_BASH_SMOKE: verdict=$verdict reason=$reason coverage=$coverage image_tag=${TAG:-} elapsed_s=$(( $(date +%s) - t0 ))" || true
   echo "SDK Bash smoke (non-blocking): verdict=$verdict reason=$reason coverage=$coverage"
   if [[ "$verdict" == "sdk_bash_smoke_failed" ]]; then
     # The page: ONE journald row per failed deploy. Verdict `sandbox_broken` + the `sdk_bash_smoke_failed` reason prefix + op
@@ -5773,7 +5819,7 @@ if [[ "$ACTION" == "restart" ]]; then
       # MEASURED-BY: fan_out_to_peers' non-zero return on the line above (same contract
       # as the quiesce/enable arms: spawn-acceptance is measured here, the peer's own
       # verdict is not).
-      logger -t "$LOG_TAG" "FAILED: restart vector — a peer fan-out was NOT accepted (unreachable/rejected)"
+      logger -t "$LOG_TAG" "FAILED: restart vector — a peer fan-out was NOT accepted (unreachable, TLS/CA or HMAC-rejected — see FANOUT: lines (Better Stack, tag ci-deploy))"
       final_write_state 1 "vector_peer_fanout_unaccepted"
       exit 1
     fi
@@ -5960,7 +6006,7 @@ if [[ "$ACTION" == "quiesce" ]]; then
     # MEASURED-BY: fan_out_to_peers' non-zero return on the line above. Per DI-C3 the peer's
     # own verdict is unreadable here, so the appendix states the disjunction the return code
     # actually supports rather than picking one of its two arms.
-    logger -t "$LOG_TAG" "FAILED: quiesce — a peer fan-out was NOT accepted (unreachable/rejected)"
+    logger -t "$LOG_TAG" "FAILED: quiesce — a peer fan-out was NOT accepted (unreachable, TLS/CA or HMAC-rejected — see FANOUT: lines (Better Stack, tag ci-deploy))"
     final_write_state 1 "quiesced_peer_fanout_unaccepted"
     exit 1
   fi
@@ -6031,7 +6077,7 @@ if [[ "$ACTION" == "enable" ]]; then
   if ! fan_out_to_peers; then
     # MEASURED-BY: fan_out_to_peers' non-zero return on the line above (same contract as the
     # quiesce arm: spawn-acceptance is measured here, the peer's own verdict is not).
-    logger -t "$LOG_TAG" "FAILED: enable — a peer fan-out was NOT accepted (unreachable/rejected)"
+    logger -t "$LOG_TAG" "FAILED: enable — a peer fan-out was NOT accepted (unreachable, TLS/CA or HMAC-rejected — see FANOUT: lines (Better Stack, tag ci-deploy))"
     final_write_state 1 "enabled_peer_fanout_unaccepted"
     exit 1
   fi
@@ -6701,7 +6747,7 @@ case "$COMPONENT" in
       CANARY_HEALTHY=false
     fi
 
-    # Deploy-time SDK Bash smoke (#10453) — NON-BLOCKING dark-launch (wg-dark-launch-deploy-gates). One real wrapped Bash call
+    # Deploy-time SDK Bash smoke (#10453) — NON-BLOCKING dark-launch (wg-dark-launch-deploy-gates). Two real wrapped Bash calls
     # through the real Agent SDK in the CANARY container: the check the faithful canary cannot make (its replay ends in `-- true`,
     # the #10445 shape). Records a verdict to its own ledger and pages on a failure, but never gates or rolls back this deploy.
     # It runs AFTER the last promotion gates (the key, Inngest link, and KB semantic probe checks above) so that a probe OOM in the memory-capped canary, or a probe

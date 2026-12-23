@@ -60,6 +60,7 @@ census	scripts/ci-parked-hold.test.sh	live-tree: cp "$ROOT"/.github/workflows/*.
 exclude	scripts/cla-startup-failure-check.test.sh	named-file: job_contract reads only cla.yml and cla-evidence.yml (the pair loop); the printf path is fixture JSON
 exclude	scripts/followthroughs/bearer-curl-s4-first-runs-9905.test.sh	cost: 19024 ms, CI runs it (summed suite-durations; reads the live tree: wf_file joins the REQUIRED=( workflow names to .github/workflows, no literal path; the census budget headroom cannot hold it, SE-E1)
 exclude	scripts/followthroughs/registry-luks-live-8386.test.sh	fixture-only: workflows dir only under synthesized $root
+exclude	scripts/followthroughs/serial-source-ready-14252.test.sh	named-file: mk_tree copies only the fixed pair .github/workflows/ci.yml and main-health-monitor.yml into a synthesized $t tree; regen reads those two by name
 exclude	scripts/followthroughs/ssh-pq-kex-13771.test.sh	named-file: Case 21 reads apply-web-platform-infra.yml, bastion-host-replace.yml, jump-dial-probe.yml and web-platform-release.yml through WF_DIR=$ROOT/.github/workflows; the four literal paths are spelled in the comment above it
 census	scripts/image-cve-db-pin.test.sh	live-tree: composed path, `for wf in image-cve-scan.yml image-cve-verdict.yml` joined to $SCRIPT_DIR/../.github/workflows; no literal path, so the name match cannot select it (SE-E1)
 census	scripts/image-cve-verdict-consumers.test.sh	live-tree: git ls-files of live repo; sweep reads every .github/workflows/*.y*ml
@@ -106,6 +107,7 @@ census	tests/scripts/test-jump-holder-gate.sh	live-tree: WFDIR=${ROOT}/.github/w
 census	tests/scripts/test-lint-supabase-deprecated-endpoints.sh	live-tree: repo-wide sweep; run_guard on $REPO_ROOT; lint git greps '.'
 census	tests/scripts/test-no-tofu-ssh.sh	live-tree: python globs "$ROOT/.github/workflows"/*.yml
 exclude	tests/scripts/test-registry-d10-workflow-wiring.sh	named-file: WORKFLOW=apply-web-platform-infra.yml; its other workflows path is a fixture mkdir
+census	tests/scripts/test-single-job-required-gates.sh	live-tree: WF_DIR=ROOT/.github/workflows, os.listdir over every *.yml/*.yaml feeds the tree-wide (k) required-context census
 census	tests/scripts/test-trio-baseline-census.sh	live-tree: REPODIR defaults to live ROOT, ls-files scan, ROOTS has .github/workflows
 census	tests/scripts/test-weakness-miner.sh	live-tree: _wm_guard "$REPO_ROOT/.github/workflows" -> os.listdir(WF_DIR)
 census	tests/scripts/test-workspaces-luks-recut-gate.sh	live-tree: WF_DIR=${_PG_DIR}/../../.github/workflows is handed to the Guard 3 python, which scans every workflow for callers of workspaces-luks-recut.yml
