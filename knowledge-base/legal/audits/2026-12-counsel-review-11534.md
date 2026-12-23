@@ -9,13 +9,14 @@ status: "SIGNED-OFF (CLO-agent-attested, Soleur-as-tenant-zero v1)"
 signed_off_at: 2026-12-23
 signed_off_by: "CLO agent function run via subagent (attestation authority for the Soleur-as-tenant-zero v1 posture; the operator retains an optional veto). Not outside counsel."
 reviewed_head: c875b23aeaae35f5e3d9dfd7d844d2bd601adf7f
-disposition: "DISCHARGED for the merge of PR #14584, with no in-PR condition. The diff changes no published legal document and needs no change to one. Every sentence of Privacy Policy 4.15 that the diff touches stays true with the queue live. The five logging conditions of ruling L5 hold in the code. This record discharges no enabling condition of the approval queue, permits no non-canary ON, and does not replace the operator's answers owed under rows U1 and U2 of decision-challenges.md. One gap that is older than this PR was found: F1, a stored notification time (from #13692) that Privacy Policy 4.15 and register entry PA-38 do not list."
-in_pr_conditions: []
+disposition: "DISCHARGED for the merge of PR #14584 once one in-PR condition lands (C1, the deletion of one log field). With C1, the diff needs no change to a published legal document, and it changes none. With C1, it makes no sentence of Privacy Policy 4.15 untrue with the queue live. The five logging conditions of ruling L5 hold in the code. This record discharges no enabling condition of the approval queue, permits no non-canary ON, and does not replace the operator's answers under rows U1 and U2 of decision-challenges.md. Two older gaps in the published lists were found: F1, a stored notification time (from #13692), and N1, the repository in some log lines."
+in_pr_conditions:
+  - "C1 — apps/web-platform/server/permission-callback.ts, the `reserveSlot` closure: remove the `repo` field from its warning line (`stage: reserve`). The conversation id stays and is enough to find the session. Reason: Privacy Policy 4.15 does not list the repository, and this is the only place where the diff adds it to a log line. No re-attestation is needed for this one deletion."
 findings_older_than_this_pr:
   - "F1 — `approval_request.notify_sent_at` (migration 198, PR #13692) is written on ordinary tool-call rows, not only on credential vend rows. Privacy Policy 4.15 ('What is stored', 'Retention') and Article 30 register PA-38 (c) list the stored times and do not name it. Owner: the Gate C-5 legal PR (#11637 task 9.1), or 2027-01-31, whichever is first. See section 5."
   - "F2 — #14598: an outbound email passes the compliance check on the compliance fields, but the message carries only the body. Known, tracked, not changed here. See section 7."
 non_blocking:
-  - "N1 — The warning lines of the platform tool gate carry the repository as owner/name. They did so before this PR. This PR adds one such line (the refused reservation) and puts the conversation id beside the repository on two others. Privacy Policy 5.14 speaks of 'request metadata' and does not name a repository. No change is owed here; the Gate C-5 PR should read 5.14 for this point."
+  - "N1 — Repository in the log lines. Sections tested: Privacy Policy 4.15, 5.10 and 5.14, and register entry PA-38 (d). Warning lines of the platform tool gate carry the repository as owner/name, and an owner login can name a person. Some did so before this PR, with the queue on too. None of the tested texts names a repository: 4.15 and PA-38 (d) list identifiers, and 5.14 speaks of 'request metadata'. So the list in 4.15 was already incomplete on this point. These lines go to the application log and Better Stack, not to Sentry. This PR adds one such line (the refused reservation; see C1) and adds the conversation id, which 4.15 does list, to two lines that already carried the repository. The older lines are a published-text gap that this PR did not cause. Fix it with F1, on the same date: name the repository in 4.15, 5.14 and PA-38 (d), or remove it from these lines."
   - "N2 — The compliance-posture row for credential vend records says that no vend row can exist while the flag is off, 'so the published notices ... stay true'. That reasoning covers vend rows only. It does not cover F1."
 re_evaluation_triggers: "1. A commit after c875b23aea that changes a file under apps/web-platform/server/approval/, or changes permission-callback.ts, notifications.ts, tool-tiers.ts, email-triage-tools.ts or the approval_decide case of ws-handler.ts, if it adds a logged field, changes a text that an agent or a user reads, stores more, or refuses less. OR 2. The per-requester cap migration (PR 2 of #11534): it redefines the create function of migration 180 and needs its own record (ruling L1). OR 3. Any edit to Privacy Policy 4.15, GDPR Policy 3.17 or Data Protection Disclosure 2.3(ah), canonical or mirror. OR 4. The Gate C-5 legal PR reaches its merge checklist, or 2027-01-31, whichever is first: F1 and the time bound for decided inbox rows (L4). OR 5. The state of the approval-queue flag changes. OR 6. First arms-length account, EEA-out deployment or regulated-industry scope (external counsel). The triggers in 2026-10-counsel-review-4672.md stay in force."
 ---
@@ -41,7 +42,7 @@ This is the record that ruling L1 of `knowledge-base/project/specs/feat-one-shot
 | Who can read it | No read path is added. A failed or slow role read gives the read-only card. | Stays true |
 | Notifications use fixed wording | `dispatchInboxPush` reports a failed workspace-name read. The copy and the values in it do not change. | Stays true |
 | The expiry message goes only to unanswered requests | Not touched. | Stays true |
-| Logs carry identifiers and the kind of action, not the action text | New fields are closed technical values (sections 3 and 4). | Stays true |
+| Logs carry identifiers and the kind of action, not the action text | The new fields of sections 3 and 4 are technical values. One new warning line, the refused reservation, also carries the repository, which 4.15 does not list. | Holds for this diff once C1 lands. The list was already incomplete on the repository before this PR (N1). |
 | No promise about how reliably an approval is enforced | The diff adds no public statement. | Stays true |
 
 The caps limit the size of an input. They say nothing about whether a notice is complete or compliant. This record does not rely on them for that.
@@ -69,9 +70,9 @@ The approval id in these reports cannot carry free text. The WebSocket schema an
 | `surface` tag | `ws` or `http` | Closed set |
 | Database error code: `extra.code` on `approval-bind-failed` and `approval-viewer-role-failed` (`readFailed()` in `gate.ts`), and on `approval-wait-read-failed` | The database's code, or `no_tenant`, `not_boolean`, `role_read_timeout`, `read_timeout` | A code only. The database's message, detail and hint are dropped. |
 | `stage`, `cause`, `scope` | Fixed words in the code | No personal data |
-| `held`, `reserved` | Two counts for one session | No personal data beyond the conversation id beside them |
+| `held`, `reserved` | Two counts for one session | The counts are not personal data. The same lines carry the conversation id and the repository as owner/name, and an owner login can name a person. See N1 and C1. |
 
-These fields go to Sentry, and all but the tags also go to the application log. They add no recipient and no retention period. Section 4.15 already names both destinations and the identifiers. No published sentence needs a change.
+These fields go to Sentry, and all but the tags also go to the application log. They add no recipient and no retention period. Section 4.15 already names both destinations and the identifiers. With C1, the diff adds nothing that needs a change to a published sentence.
 
 ## 5. Triggers of earlier records
 
@@ -97,7 +98,7 @@ If one of the last three is found to be met, external counsel is owed as the ear
 
 - **Refuses less: no.** New refusals are added (session slot, caps, unstorable text). No refusal that led to a deny now leads to an allow. The unusable reply target is still refused, with another text and report level. A late poll answer is ignored.
 - **Injects more: no.** Nothing in the diff gives a credential or a token to any process.
-- **Emits an unlisted field: yes, and it is cleared.** Item 4 lists the fields of the broker's hook, router and proxy. The new fields are approval-queue reports made by the server itself. Two kinds can concern a credential vend row: the constant `code: "role_read_timeout"` in `emitVendApprovalCardAndNotify`, and the `surface` and `refusal` tags when a decision on such a row fails or is refused. All are closed values, with no path, repository, token or user id. The DPIA re-screen outcome does not change and the memo needs no edit.
+- **Emits an unlisted field: yes, and it is cleared.** Item 4 lists the fields of the broker's hook, router and proxy. The new fields are approval-queue reports made by the server itself. Three kinds can concern a credential vend row: the constant `code: "role_read_timeout"` in `emitVendApprovalCardAndNotify`; the `surface` and `refusal` tags when a decision on such a row fails or is refused; and the `inbox-workspace-name-lookup` report, which that same function can reach through `notifyApprovalRequested` and `dispatchInboxPush`. The first two are closed values. The third carries the inbox item id and `cause`, a closed value. None carries a path, repository, token or user id. The DPIA re-screen outcome does not change and the memo needs no edit.
 
 ## 6. Late catch-up on earlier changes to the trigger files (ruling L2)
 
@@ -138,4 +139,6 @@ Two more merged changes touched the trigger files, #13798 and #13848. Each has i
 
 Disposition: DISCHARGED
 
-This covers the merge of PR #14584 at head `c875b23aea`, together with commits that add only this record, its pointer and other documentation. It is no permission to keep or to widen a non-canary ON. The operator's answers under U1 and U2 are still owed before the merge.
+This covers the merge of PR #14584 at head `c875b23aea`, once C1 lands, together with commits that carry only C1, this record, its pointer and other documentation. It is no permission to keep or to widen a non-canary ON. The operator's answers under U1 and U2 are still owed before the merge.
+
+> **Superseded 2026-12-23, as to U1 and U2:** the operator answered U1: leave the queue on. This is not legal clearance. The CLO ruling of 2026-11-10 and every open condition stand. The operator then answered U2: merge. Neither answer changes the findings or the disposition.

@@ -18,7 +18,7 @@ run_health_dir: .soleur/runs/feat-one-shot-11534-approval-queue-hardening-202612
 - PR 1 (this branch) is code only; PR 2 (per-requester cap migration) is separate and held for the operator typed go.
 - The issue 12657 session-slot race is folded in and closed by PR 1. Issue 11534 stays open.
 - PR 0 (issue 13931) is not started: the operator asked for one PR at a time, and ruling R19 allows PR 1 to hand-edit the battery literals.
-- Flag state: listed read-only on 2026-12-23T12:38Z (row U1 in decision-challenges.md). U1 and U2 are owed before merge.
+- Flag state: listed read-only on 2026-12-23T12:38Z (row U1 in decision-challenges.md). U1 answered by the operator on 2026-12-23: leave it on (not legal clearance). U2 answered the same day: merge.
 
 ### Components Invoked
 
@@ -32,7 +32,7 @@ run_health_dir: .soleur/runs/feat-one-shot-11534-approval-queue-hardening-202612
 
 ## Operator Constraints
 
-- constraint: Keep the approval-queue flag uncreated/OFF.
+- constraint: Keep the approval-queue flag uncreated/OFF. (original brief; answered since by the operator on 2026-12-23, row U1: the flag exists and stays on)
 - constraint: each its own PR via the normal brainstorm/plan/work/review/ship pipeline, one at a time
 - constraint: Do not start 9543 (credential broker): blocked by 4672 flag-on. Do not start 10196: blocked by 4672.
 - constraint: After each merged PR, update 9601 with a short dated comment (what landed, what moved). No public security claim (9603) until its control is measured.

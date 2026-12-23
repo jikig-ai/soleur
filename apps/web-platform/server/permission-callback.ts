@@ -1799,8 +1799,8 @@ export function createCanUseTool(ctx: CanUseToolContext): CanUseTool {
                       stage: "reserve",
                       held: pendingGates,
                       reserved: reservedGates,
+                      // No `repo`: Privacy Policy 4.15 does not list it (counsel review #11534, C1).
                       conversationId: ctx.conversationId,
-                      repo: `${ctx.repoOwner}/${ctx.repoName}`,
                     },
                     "Platform tool gate refused: too many approvals are already waiting",
                   );

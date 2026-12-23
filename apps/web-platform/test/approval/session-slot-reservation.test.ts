@@ -202,6 +202,7 @@ describe("two calls racing for the last slot", () => {
     expect(reports).toHaveLength(1);
     expect(reports[0].extra.scope).toBe("session");
     expect(tooManyLogs()).toEqual([expect.objectContaining({ stage: "reserve", held: CAP - 1, reserved: 1, conversationId: CONVERSATION_ID })]);
+    expect(tooManyLogs()[0]).not.toHaveProperty("repo"); // Privacy Policy 4.15 does not list it
     expect(mockLogDecision.mock.calls).toEqual([["canUseTool-platform-gated", TOOLS.kbShareCreate, "deny", "too many approvals waiting in this session"]]);
     expect([granted(h, "race-a"), granted(h, "race-b")]).toEqual([false, false]);
   });

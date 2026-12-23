@@ -1,5 +1,5 @@
 ---
-title: A "live SQL" test read a dropped function version, and two "the only one" claims were false
+title: A "live SQL" test read a dropped function version, and an "only" claim made in two places was false
 date: 2026-12-23
 category: test-failures
 tags: [approval-queue, migrations, source-scan-test, review, deny-text, observability]
@@ -9,7 +9,7 @@ severity: medium
 synced_to: [plan]
 ---
 
-# Learning: A "live SQL" test read a dropped function version, and two "the only one" claims were false
+# Learning: A "live SQL" test read a dropped function version, and an "only" claim made in two places was false
 
 PR #14584 (#11534) hardened the approval queue. The code held up in review: no seat found a way to run an action without
 approval. The P2 findings were about what the tests, comments and messages claimed.
@@ -18,8 +18,8 @@ approval. The P2 findings were about what the tests, comments and messages claim
 
 1. **The test read the wrong function.** A test tied the `approval:` message prefix to "the live `decide_approval`". It
    picked the last migration matching `CREATE OR REPLACE FUNCTION public.decide_approval`. Migration 198 drops that function
-   and uses plain `CREATE FUNCTION`, so the test read the dropped body in 180. Both bodies raise the same texts today, so it
-   was green. With every raise in 198 reworded it stayed green, 27 of 27.
+   and uses plain `CREATE FUNCTION`, so the test read the dropped body in 180. Both bodies raise the same 42501 texts today, so
+   it was green. With every raise in 198 reworded it stayed green, 27 of 27.
 2. **"The only unbounded wait."** The plan and a comment said `submit` was the only unbounded wait that holds a session
    slot. A second write, which marks the conversation as waiting, holds one too (#14602).
 3. **A message that named one cause of two.** The report for a refused decision said the user may not decide. The same
