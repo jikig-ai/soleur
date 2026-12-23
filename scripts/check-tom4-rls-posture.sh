@@ -208,6 +208,18 @@ SHAPE_IV = {  # TOM 4 shape (iv): RLS enabled, ZERO policies, Customer Data
     "factory_runs",  # ADR-344 Factory Orchestrator run state, dark zero-row while PA-42 is NOT LIVE (migration 204, Ref #14038, CLO L-G3P-4)
     "factory_approvals",  # ADR-309/ADR-344 typed factory approval records, dark zero-row while PA-42 is NOT LIVE (migration 204, Ref #14038, CLO L-G3P-4)
     "factory_action_intents",  # ADR-344 AuthorizedActionIntent records, dark zero-row while PA-42 is NOT LIVE (migration 204, Ref #14038, CLO L-G3P-4)
+    "api_key_versions",  # ADR-349 hosted OpenCode BYOK credential versions, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 207, Ref #14404)
+    "api_key_leases",  # ADR-349 hosted OpenCode BYOK short-lived broker leases, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 207, Ref #14404)
+    "api_key_lifecycle_events",  # ADR-349 hosted OpenCode BYOK credential lifecycle audit events, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 207, Ref #14404)
+    "opencode_residency_policies",  # ADR-349 hosted OpenCode workspace residency policy, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 208, Ref #14404)
+    "opencode_residency_events",  # ADR-349 hosted OpenCode workspace residency audit events, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 208, Ref #14404)
+    "customer_authorization_grants",  # ADR-349 hosted OpenCode customer authorization grants, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 209, Ref #14404)
+    "customer_authorization_events",  # ADR-349 hosted OpenCode customer authorization audit events, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 209, Ref #14404)
+    "customer_authorization_receipts",  # ADR-349 hosted OpenCode customer authorization receipts, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 209, Ref #14404)
+    "opencode_budget_policies",  # ADR-349 hosted OpenCode workspace budget caps, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 211, Ref #14404)
+    "opencode_cap_reservations",  # ADR-349 hosted OpenCode per-run cap reservations, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 211, Ref #14404)
+    "opencode_usage_events",  # ADR-349 hosted OpenCode micro-USD usage ledger, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 211, Ref #14404)
+    "opencode_cap_events",  # ADR-349 hosted OpenCode cap-policy audit events, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 211, Ref #14404)
 }
 # Zero-policy tables that hold no Customer Data. Assertion 4 requires every
 # zero-policy table to sit in exactly one of these two lists, so a NEW

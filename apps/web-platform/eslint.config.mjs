@@ -59,6 +59,8 @@ export default [
       // mirrored -- an unignored out/ would pull the whole bundle into the lint set.
       "out/**",
       "dist/**",
+      // Generated esbuild bundles from `npm run build:opencode-broker` (mirrored from .gitignore).
+      "infra/opencode-broker-*.mjs",
       "coverage/**",
       "public/**",
       "supabase/**",
