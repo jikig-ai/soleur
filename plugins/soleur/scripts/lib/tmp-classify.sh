@@ -164,13 +164,19 @@ tc_my_pid_ns() {
 
 # --- Liveness ------------------------------------------------------------------
 
-# tc_owner_alive <pid> — /proc presence AND same-uid. A live pid owned by a
+# tc_proc_usable — TC_PROC lists at least one process. `-d` is not enough: a hosted session's sandbox mounts
+# an EMPTY /proc, where every owner and every handle would read as dead.
+tc_proc_usable() { compgen -G "$TC_PROC/[0-9]*" >/dev/null; }
+
+# tc_owner_alive <pid> — /proc presence AND same-uid. Without a usable /proc
+# the answer is "alive" (fail closed). A live pid owned by a
 # DIFFERENT uid cannot be our marker's owner — the declaring writer runs as
 # TC_UID — so `pid=1`-style claims (deliberate anti-reap or namespace
 # confusion) do not count as a live owner. Genuine same-uid pid reuse stays
 # retentive through the fd/environ conjuncts below.
 tc_owner_alive() {
   local pid="$1"
+  tc_proc_usable || return 0
   [[ "$pid" =~ ^[0-9]+$ && -d "$TC_PROC/$pid" ]] || return 1
   [[ "$(tc_uid_of "$TC_PROC/$pid")" == "$TC_UID" ]]
 }
@@ -227,7 +233,7 @@ _tc_mark_inuse() {
 tc_build_inuse_map() {
   TC_INUSE_MAP=()
   _TC_MAP_BASES=("$@")
-  [[ -d "$TC_PROC" ]] || return 1   # sentinel stays unset → per-candidate fallback
+  tc_proc_usable || return 1   # sentinel stays unset → per-candidate fallback
   local -a _tc_bases=("$@")
   local target tok
 
@@ -294,7 +300,7 @@ tc_inuse_map_refresh() {
 # "live") when procfs is unreadable — a degraded host must never prove "dead".
 _tc_walk_handles() {
   local dir="$1" p fd target
-  [[ -d "$TC_PROC" ]] || return 0
+  tc_proc_usable || return 0
   for p in "$TC_PROC"/[0-9]*; do
     [[ -d "$p" ]] || continue
     if target="$(readlink "$p/cwd" 2>/dev/null)" && [[ "$target" == "$dir" || "$target" == "$dir"/* ]]; then
@@ -318,7 +324,7 @@ _tc_walk_handles() {
 # A truncated map can never prove a negative: on miss it walks instead.
 tc_tree_has_live_handles() {
   local dir="$1"
-  [[ -d "$TC_PROC" ]] || return 0
+  tc_proc_usable || return 0
   if [[ -n "${TC_INUSE_MAP[__built__]:-}" ]]; then
     local a="$dir"
     while [[ "$a" == */* && "$a" != "/" ]]; do
@@ -773,7 +779,7 @@ tc_drain_quarantine() {
 # marks directories, so files need their own probe.
 tc_file_in_use() {
   local f="$1"
-  [[ -d "$TC_PROC" ]] || return 0    # can't check → assume live (fail closed)
+  tc_proc_usable || return 0    # can't check → assume live (fail closed)
   [[ -n "$(find "$TC_PROC"/[0-9]*/fd -lname "$f" -print -quit 2>/dev/null)" ]] && return 0
   grep -lqsaF -- "$f" "$TC_PROC"/[0-9]*/environ 2>/dev/null && return 0
   return 1
