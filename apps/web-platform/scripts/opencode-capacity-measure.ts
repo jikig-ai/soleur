@@ -1,6 +1,6 @@
 /**
  * W10 Hosted OpenCode Capacity Measurement Harness
- * (Protocol: knowledge-base/project/specs/feat-openrouter-hosted-opencode/evidence/w10-measurement-protocol.md)
+ * (Protocol: knowledge-base/project/specs/archive/20261223-121353-feat-openrouter-hosted-opencode/evidence/w10-measurement-protocol.md)
  *
  * Usage:
  *   cd apps/web-platform && npx tsx scripts/opencode-capacity-measure.ts \

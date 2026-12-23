@@ -291,7 +291,7 @@ describe("register.md ↔ route-config parity (#14180)", () => {
   );
   const openrouterRegisterPath = join(
     __dirname, "..", "..", "..",
-    "knowledge-base/project/specs/feat-openrouter-hosted-opencode/vendor-confirmations/register.md",
+    "knowledge-base/project/specs/archive/20261223-121353-feat-openrouter-hosted-opencode/vendor-confirmations/register.md",
   );
 
   /** Outcome-cell leading token per register row #, parsed by column —

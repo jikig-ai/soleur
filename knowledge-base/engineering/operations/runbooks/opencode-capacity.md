@@ -1,6 +1,6 @@
 # Runbook: Hosted OpenCode Database & Host Capacity Measurement (`W10`)
 
-- **Owner:** Data Engineering (`W10`; CTO & CFO signed-off protocol in `knowledge-base/project/specs/feat-openrouter-hosted-opencode/evidence/w10-measurement-protocol.md`)
+- **Owner:** Data Engineering (`W10`; CTO & CFO signed-off protocol in `knowledge-base/project/specs/archive/20261223-121353-feat-openrouter-hosted-opencode/evidence/w10-measurement-protocol.md`)
 - **Status:** Stage-2 PR C — local host-outbox & broker-sidecar legs runnable offline; authoritative DB `fsync`/WAL/checkpoint verdict remains `UNVERIFIED` until run on Supabase EBS-backed compute (per `w10-measurement-protocol.md` §1).
 - **Observability Layer Citation:** Layer 1 (host-local outbox `fsync` p95/p99 and broker sidecar spawn/FD telemetry), Layer 2 (Postgres `pg_stat_wal`, `pg_stat_io`, `pg_stat_bgwriter`, `pg_stat_activity`).
 

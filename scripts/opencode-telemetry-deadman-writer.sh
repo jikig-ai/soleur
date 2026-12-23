@@ -3,7 +3,6 @@
 # (POST /api/internal/opencode-telemetry-synthetic). Performs ZERO independent
 # outbox/SDK/Sentry emission (DS-10 / CFO ARCH-08).
 set -euo pipefail
-export LC_ALL=C
 
 case "$-" in
   *x*) echo "ERROR: xtrace (-x) is forbidden with credentials" >&2; exit 78 ;;
@@ -11,6 +10,8 @@ esac
 case ":${SHELLOPTS:-}:" in
   *:xtrace:*) echo "ERROR: xtrace (SHELLOPTS) is forbidden with credentials" >&2; exit 78 ;;
 esac
+
+export LC_ALL=C
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/lib/bearer-curl.sh

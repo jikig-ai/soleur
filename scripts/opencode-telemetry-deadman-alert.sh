@@ -2,7 +2,6 @@
 # Independent W41 dead-man alert delivery via Resend (unarmed pending OD-09).
 # Refuses xtrace and passes bearer token strictly via bc_curl (--config - stdin).
 set -euo pipefail
-export LC_ALL=C
 
 case "$-" in
   *x*) echo "ERROR: xtrace (-x) is forbidden with credentials" >&2; exit 78 ;;
@@ -10,6 +9,8 @@ esac
 case ":${SHELLOPTS:-}:" in
   *:xtrace:*) echo "ERROR: xtrace (SHELLOPTS) is forbidden with credentials" >&2; exit 78 ;;
 esac
+
+export LC_ALL=C
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/lib/bearer-curl.sh
