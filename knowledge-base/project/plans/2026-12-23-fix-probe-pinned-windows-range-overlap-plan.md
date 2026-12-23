@@ -15,6 +15,16 @@ brand_survival_threshold: none
 
 # fix(ci): pin the PR-B precondition probe's windows and judge flagged suites by range overlap
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-23, with one CTO ruling round and two plan reviews (simplicity, correctness). The wider
+agent fan-out was skipped to keep the plan proportionate.
+
+1. An expired artifact vanishes from GitHub's listing, so "green legs, artifacts missing" replaces the `expired`
+   flag.
+2. A matrix resize or a repeated list row could also break a pinned window; both are now covered.
+3. The selection code reuses the existing loop, and duplicate test rows were cut.
+
 ## Overview
 
 `scripts/followthroughs/serial-source-ready-14252.sh` decides whether main-health-monitor timings are a
@@ -81,6 +91,9 @@ own pricing path is unchanged.
 **Cut list.** Age test against retention: a clock and a constant for a case that is not observed (ruling P1-A).
 Structured return from `drift_violations()`: out of bounds under P1; matching the label prefix is enough.
 
+**Considered, not done.** Taking the newest artifact when one name is listed twice: upload-artifact v4 refuses a
+same-name upload, so the case is not expected.
+
 **Not run.** Community and functional-overlap discovery and the external research agents were skipped: this is
 an internal one-shot probe with no library or vendor choice.
 
@@ -92,6 +105,7 @@ Walk completed runs past the cutoff from oldest to newest:
 |---|---|---|
 | Not completed | It may still qualify, and would then belong in the window | Stop: window short, exit 2 |
 | ci.yml run whose conclusion is not `success` | Never qualified | Skip |
+| Light legs listed as `(k/M)` with M different from today's leg count | Pinned, but the matrix was resized since | Exit 3, naming the run |
 | A light leg missing, skipped, cancelled or red | Never qualified | Skip |
 | All 12 legs green, 12 distinct live artifacts | Qualifies | Take it |
 | All 12 legs green, fewer than 12 distinct live artifacts | Pinned, evidence lost | Exit 3, naming the run |
@@ -99,6 +113,11 @@ Walk completed runs past the cutoff from oldest to newest:
 The last row needs no clock. A green leg always writes its timing file (`test-all.sh` appends the
 `__run_boundary_start__` row as the run starts), and neither upload step has `continue-on-error`, so a failed
 upload turns the leg red. Missing artifacts on a green leg therefore mean expired or deleted.
+
+The resize row matters because leg names are matched against today's ci.yml. Without it, going from 12 to 13
+legs would make every pinned run read "0/13 legs listed", and the window would silently refill with newer runs.
+The matrix has been resized at least four times since September. The rule compares counts instead of storing 12,
+so a later re-shard PR does not turn this suite red.
 
 The jobs check runs first and the jobs API outlives the artifacts (it still answered for a 79-day-old run), so
 a never-qualified run stays a skip after its artifacts expire. The walk stops at the fifth qualifying run, so
@@ -113,12 +132,18 @@ Write the failing rows of each phase first (`cq-write-failing-tests-before`).
 1. Add `PINNED_LIST_LIMIT = 500` and `class PinnedWindowError(Exception)`, raised when a pinned window can no
    longer be established.
 2. Add a helper, `pinned_candidates()`, that lists a population without `--status`
-   (`-L 500 --json databaseId,status,conclusion`). It raises `PinnedWindowError` when the list returned exactly
-   500 rows and every id is above `after`. Otherwise it keeps ids > `after`, oldest first, cuts the list at the
-   first uncompleted run, and for ci.yml drops conclusions other than `success`. `run_list_ids()` is not
-   refactored: regen's pricing path uses it.
+   (`-L 500 --json databaseId,status,conclusion --jq '.[] | [.databaseId, .status, .conclusion] | @tsv'`).
+   Split each line on tabs: an uncompleted run has an empty conclusion, which a whitespace split would misread.
+   It raises `PinnedWindowError` when the list returned exactly 500 raw rows (counted before de-duplicating)
+   and every id is above `after`.
+   Otherwise it keeps ids > `after`, once each (paging can repeat a row, and a repeated run would count twice),
+   oldest first, cuts the list at the first uncompleted run, and for ci.yml drops conclusions other than
+   `success`. `run_list_ids()` is not refactored: regen's pricing path uses it.
 3. `run_disqualifier(..., pinned=False)`: in the existing `len(live) != legs` branch, raise
-   `PinnedWindowError` when `pinned`, with the run id and the live count.
+   `PinnedWindowError` when `pinned`, with the run id and the live count. Also when `pinned`, raise before the
+   missing-legs return if the run lists `<job> (k/M)` legs with M different from `legs`, naming both counts.
+   Match the exact job name: `test-scripts-heavy (k/3)` and the bare `test-scripts` of a docs-only run must not
+   trigger it. For ci.yml the conclusion filter runs first, so a rejected re-shard PR's run is only skipped.
 4. `qualifying_runs(..., after=None)`: only the candidate list and the return change; the loop body stays.
 
    ```python
@@ -168,9 +193,10 @@ Write the failing rows of each phase first (`cq-write-failing-tests-before`).
 ### Phase 3: tests
 
 **`scripts/followthroughs/serial-source-ready-14252.test.sh`.** The fixture ids become cutoff + 1 upward
-(`51261786895…`, `51229436454…`), written as the suite's own literals. Run-list fixtures carry
-`id status conclusion`. `mk_window` gains optional per-run profiles. Rows 3a, 3b, 4, 7a and 7b keep their
-assertions, with ids updated.
+(`51261786895…`, `51229436454…`), written as the suite's own literals. That also changes the ids hard-coded in
+rows 5, 5b, 5c, 5d, 6b, 8 and 9. Run-list fixtures are tab-separated `id status conclusion`; an in-progress row
+ends in an empty field, as `gh` prints it. `mk_window` gains optional per-run profiles. Rows 3a, 3b, 4, 7a and
+7b keep their assertions. The file's header text ("newest 5", "expired mid-sweep" under NOT YET) is updated.
 
 | Row | Fixture | Want |
 |---|---|---|
@@ -183,18 +209,24 @@ assertions, with ids updated.
 | 15 | red run, 5 qualifying, a 6th qualifying, then one in progress | 0; summary reads exactly `runs: <5th>,<4th>,<3rd>,<2nd>,<1st> (head` |
 | 16 | second of 6 G runs has green legs and its light artifacts gone from the list; window M is short | 3, not 2; names the run |
 | 17 | 500 rows, all above the cutoff; the oldest 5 are the healthy window, so without the check it would pass | 3 |
-| 9 (changed) | an artifact disappears between selection and download | 3 (was 2) |
+| 9 (changed) | an artifact disappears between selection and download | 3, stderr `pinned window lost` (was 2, stdout `expired mid-sweep`) |
 
-Update row H1 so that the old `--status completed … -L 20` argv is refused, and update the argv assertion on
-the PASS row.
+Row H1 has two calls. Both move to the new argv, each with one defect: `--status completed` added, and `GH_REPO`
+unset. Left on the old argv, the second would be refused for the wrong reason. Update the argv assertion on the
+PASS row too.
 
 **`plugins/soleur/test/regenerate-shard-manifest.test.sh`.** Call `qualifying_runs()` through importlib with
-the RM stub:
+the RM stub. The stub checks only that argv fragments are present, so compare the whole `run list` line in
+`calls.log` with `grep -qxF`. The ci.yml rows need new fixture runs: run 7001 has no jobs file.
 
 - `after=None`, both workflows: the exact current argv, `-L 20` included. RM11 already pins order and skipping.
 - `after=X`: ids at or below X ignored; the oldest N returned newest first; a red-leg run skipped.
 - Green legs with an artifact dropped from the list raise `PinnedWindowError`.
-- An in-progress run inside the window shortens it.
+- An in-progress run inside the window shortens it, with at least N qualifying runs after it.
+- A run whose legs are `(k/11)` raises, with N qualifying runs after it. A run with only a bare `test-scripts`
+  job and a ci.yml run with a failed conclusion and `(k/11)` legs are skipped. With `after=None`, `(k/11)` legs
+  are skipped too.
+- N - 1 runs with one id listed twice return N - 1 ids.
 - A failed-conclusion run is skipped for ci.yml and kept for the monitor.
 - 500 rows all above X raise; 500 rows whose last id is X do not.
 
@@ -233,7 +265,7 @@ overlap to `findings`. There is one exit-0 site.
 | 9 | Skip a green-legs run whose artifacts are missing | RED (16) |
 | 10 | Report NOT YET before selecting the second window | RED (16) |
 | 11 | Drop the truncation check | RED (17) |
-| 12 | Ignore in-progress runs | RED (regen unit row) |
+| 12 | Ignore in-progress runs, skip a resized run, or count a repeated id twice | RED (one regen unit row each) |
 | 13 | Remove the drift loop's dispatch, so nothing is compared | RED (3a, 3b, 7a) |
 
 **Harness rows.** A stub that accepts any argv reds H1. Must-pass inputs that differ from the healthy fixture:
@@ -265,7 +297,7 @@ Edit the issue body and leave the `<!-- soleur:followthrough … -->` line byte-
 - **Agreement:** the total within 10% both ways; a suite over 1.5x and over 10 s fails only when the windows'
   per-run ranges do not overlap, or a window has fewer than 5 values for it. Overlapping suites are listed.
 - **Exit 1:** as above. **Exit 2:** a window is short, or an earlier run is still in progress. **Exit 3:** adds a
-  pinned run whose artifacts are gone, and a run list cut off before the cutoff.
+  pinned run whose artifacts are gone or whose leg count changed, and a run list cut off before the cutoff.
 - Link comment 7984430030 and its clarification.
 
 ## User-Brand Impact
@@ -313,7 +345,7 @@ discoverability_test:
 ## Files to Create
 
 - `knowledge-base/project/specs/feat-one-shot-14545-probe-pinned-windows/decision-challenges.md` (written with
-  this plan: P1 verbatim, plus P1-A to P1-D)
+  this plan: P1 verbatim, plus P1-A to P1-E)
 
 ## Open Code-Review Overlap
 
@@ -327,6 +359,10 @@ decision rule, and it stays open.
   must move the cutoff. Checking both windows first makes this visible on the next sweep.
 - **A red run re-run to green can still displace a later one.** Accepted in ruling P1-B; the run ids are printed
   with every verdict.
+- **A pinned merge_group head may never reach main.** The probe archives the tree at the newest pinned run's SHA.
+  If that commit is missing from the checkout it exits 3, `enumerate failure`, on every sweep. Of the newest 100
+  successful merge_group runs, 99 heads are on main and the other commit is still present, so this is left as is.
+- **A resized light matrix ends the window.** It exits 3 until a new CTO ruling, as for expired artifacts.
 - **One overlapping run can hide a real shift**, and 1.5x detection is weaker. Accepted in P1.
 
 Architecture record: no ADR or C4 change. This adjusts an existing probe's rule and adds no component, actor,
@@ -359,6 +395,7 @@ store or connection. No infrastructure, regulated data or new persistent store i
 | Four files to edit, one to create | asks 1–10 | asked |
 | Stop at an in-progress run | "never sliding" | asked (ruling P1-B) |
 | Select both windows before judging | — | inferred — justification: ruling P1-C; NOT YET would hide a window that can never recover |
+| Resized-matrix check; each run counted once | "never sliding"; "Never exit 0 on an empty or partial window" | asked |
 | `PinnedWindowError` | — | inferred — justification: the CTO requires expired and truncated cases not to carry the gh/API label |
 
 ### Split Assessment
@@ -394,7 +431,7 @@ store or connection. No infrastructure, regulated data or new persistent store i
 ### Engineering
 
 **Status:** reviewed
-**Assessment:** The CTO ruled on expiry detection, in-progress runs and window order (P1-A to P1-C), set four
+**Assessment:** The CTO ruled on expiry detection, in-progress runs and window order and matrix resizes (P1-A to P1-C, P1-E), set four
 constraints (newest-first return, exit 3 mid-sweep, a separate error label, unchanged default), and worded a
 clarification of P1 for #14545. All are in the phases above.
 
