@@ -17,7 +17,7 @@ The web server starts the Claude CLI for each agent session and for the PDF chap
 - `apps/web-platform/server/model-relay.ts` listens on a free port on `127.0.0.1` inside the server process and forwards
   `POST /v1/messages` and `POST /v1/messages/count_tokens` to `https://api.anthropic.com`. Every other method or path gets a 404
   and is not forwarded.
-- `buildAgentQueryOptions` and `pdf-chapter-router.ts` set `ANTHROPIC_BASE_URL` to it, over any value already there.
+- `buildAgentQueryOptions` and `pdf-chapter-router.ts` set `ANTHROPIC_BASE_URL` to it, over any value already in the environment.
 - The caller's own credential passes through in its headers. The relay holds none, and it logs no header and no body.
   It opts out of Sentry's HTTP instrumentation, which would add headers to the forwarded request and attach the caller's headers and body to events.
 - There is no direct mode for model calls. In production a session is refused while the relay is down, with the founder-facing pause text and the

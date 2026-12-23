@@ -169,10 +169,9 @@ export async function stopModelRelay(): Promise<void> {
   await closed;
 }
 
-/** Variables that make the CLI choose another endpoint than ANTHROPIC_BASE_URL. */
-const OTHER_ENDPOINT_ENV = [
-  "ANTHROPIC_UNIX_SOCKET", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL",
-];
+/** Variables that make the CLI connect elsewhere than ANTHROPIC_BASE_URL. The provider switches (`CLAUDE_CODE_USE_BEDROCK` and the
+ *  like) go by their prefix, so one that a later CLI adds is covered. */
+const OTHER_ENDPOINT_ENV = /^(CLAUDE_CODE_USE_.*|ANTHROPIC_UNIX_SOCKET|_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL)$/;
 
 /** The relay's port, or null outside production when none runs (a unit test, a script). Throws in production when it is down. */
 export function requireModelRelay(): number | null {
@@ -193,7 +192,7 @@ export function requireModelRelay(): number | null {
 export function applyModelRelay(env: Record<string, string | undefined>): void {
   const port = requireModelRelay();
   if (port === null) return;
-  for (const name of OTHER_ENDPOINT_ENV) delete env[name];
+  for (const name of Object.keys(env)) if (OTHER_ENDPOINT_ENV.test(name)) delete env[name];
   env.ANTHROPIC_BASE_URL = `http://127.0.0.1:${port}`;
   // Off by default for a custom address; without it a long file write streams nothing and can look like a stalled turn.
   env.CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING = "1";

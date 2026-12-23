@@ -382,8 +382,9 @@ describe("applyModelRelay", () => {
     await startModelRelay({ upstream: "http://127.0.0.1:9" });
     const env: Record<string, string> = {
       ANTHROPIC_UNIX_SOCKET: "/x",
-      CLAUDE_CODE_USE_BEDROCK: "1",
-      CLAUDE_CODE_USE_VERTEX: "1",
+      ...Object.fromEntries(
+        ["BEDROCK", "VERTEX", "FOUNDRY", "ANTHROPIC_AWS", "ANTHROPIC_GOOGLE_CLOUD", "MANTLE", "A_LATER_PROVIDER"].map((p) => [`CLAUDE_CODE_USE_${p}`, "1"]),
+      ),
       _CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL: "1",
       PATH: "/usr/bin",
     };
