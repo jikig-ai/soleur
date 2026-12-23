@@ -153,9 +153,9 @@ vi.mock("../server/observability", () => ({
 vi.mock("../server/agent-prefill-guard", () => ({
   applyPrefillGuard: mockApplyPrefillGuard,
 }));
-// The diagnostic's authMode resolver pulls the Supabase graph; stub it (the real resolver has its own test).
 // Real; one row lets it pass in production to reach the relay check behind it.
 vi.mock("../server/agent-shim-enforcement", { spy: true });
+// The diagnostic's authMode resolver pulls the Supabase graph; stub it (the real resolver has its own test).
 vi.mock("../server/agent-auth-mode", () => ({ makeAuthModeResolver: mockMakeAuthModeResolver }));
 // #11591: these cases pin the subscription (oauth_token) copy and scheme, so the lease's mode resolver is
 // pinned to the managed path here; the selection itself is driven through the REAL lease and the REAL binding

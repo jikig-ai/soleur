@@ -73,9 +73,11 @@ function relay(upstream: URL, agent: HttpsAgent, req: IncomingMessage, res: Serv
   );
   out.on("response", (reply) => {
     try {
+      // Without upgrade headers Node hands a 101 over as an ordinary reply, and the client would then wait forever.
+      if (reply.statusCode === 101) throw new Error("protocol switch");
       res.writeHead(reply.statusCode ?? 502, forwardable(reply.headers));
     } catch {
-      // A status or header Node will not write. Thrown out of this handler it would end the server process.
+      // Also a status or header Node will not write. Thrown out of this handler it would end the server process.
       out.destroy();
       if (!res.headersSent) refuse(res, 502, "api_error", "The model API sent an invalid reply");
       return;

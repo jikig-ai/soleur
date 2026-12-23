@@ -157,12 +157,12 @@ vi.mock("@/server/agent-runner", () => ({
   patchWorkspacePermissions: mockPatchWorkspacePermissions,
 }));
 
-// #10455 (a): these suites replace both builders with mocks, so the spawn-time seccomp agreement
-// assertion (which reads the posture the REAL buildAgentSandboxConfig records) is a no-op here. The
-// real pairing is pinned by test/agent-sandbox-seccomp-selector.test.ts.
 // Real; one row lets it pass in production to reach the relay check behind it.
 vi.mock("@/server/agent-shim-enforcement", { spy: true });
 
+// #10455 (a): these suites replace both builders with mocks, so the spawn-time seccomp agreement
+// assertion (which reads the posture the REAL buildAgentSandboxConfig records) is a no-op here. The
+// real pairing is pinned by test/agent-sandbox-seccomp-selector.test.ts.
 vi.mock("@/server/agent-sandbox-seccomp", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/server/agent-sandbox-seccomp")>()),
   checkSeccompAgreement: vi.fn(),

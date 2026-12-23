@@ -280,10 +280,13 @@ describe("model relay", () => {
     }
   });
 
-  it("answers 502 when the upstream closes without a usable reply", async () => {
+  it.each([
+    ["with the upgrade headers", "connection: upgrade\r\nupgrade: x\r\n"],
+    ["without them, which Node hands over as an ordinary reply", ""],
+  ])("answers 502 when the upstream switches protocols %s", async (_name, headers) => {
     const raw = createNetServer((socket) => {
       socket.on("error", () => {});
-      socket.once("data", () => socket.write("HTTP/1.1 101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: x\r\n\r\n"));
+      socket.once("data", () => socket.write(`HTTP/1.1 101 Switching Protocols\r\n${headers}\r\n`));
     });
     await new Promise<void>((r) => raw.listen(0, "127.0.0.1", r));
     try {
