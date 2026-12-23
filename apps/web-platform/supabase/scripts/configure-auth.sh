@@ -12,17 +12,43 @@ case "$-" in
     fi
     ;;
 esac
+case ":${SHELLOPTS:-}:" in
+  *:xtrace:*)
+    if [ -n "${APPLE_CLIENT_SECRET:+x}${AZURE_CLIENT_SECRET:+x}${CA_CLIENT_SECRET:+x}${GITHUB_CLIENT_SECRET:+x}${GOOGLE_CLIENT_SECRET:+x}${RESEND_API_KEY:+x}${SUPABASE_ACCESS_TOKEN:+x}" ]; then
+      printf '[FATAL] refusing to trace with a live credential set (see #7797)\n' >&2
+      exit 78
+    fi
+    ;;
+esac
+
+GITHUB_OAUTH_ONLY=false
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --github-oauth-only)
+      GITHUB_OAUTH_ONLY=true
+      shift
+      ;;
+    *)
+      echo "ERROR: unknown argument: $1 (supported: --github-oauth-only)" >&2
+      exit 2
+      ;;
+  esac
+done
 
 # Configure Supabase Auth: Site URL, redirect URLs, SMTP via Resend, and branded email template.
+# With --github-oauth-only (#14428): patch only the GitHub OAuth provider (no RESEND_API_KEY or
+# email templates required) and fail hard on non-2xx.
 #
 # Required environment variables:
 #   SUPABASE_ACCESS_TOKEN -- from https://supabase.com/dashboard/account/tokens
 #   PROJECT_REF           -- from project URL: supabase.com/dashboard/project/<ref>
-#   RESEND_API_KEY        -- from Resend dashboard (starts with re_)
+#   RESEND_API_KEY        -- from Resend dashboard (starts with re_; not required with --github-oauth-only)
 
 SUPABASE_ACCESS_TOKEN="${SUPABASE_ACCESS_TOKEN:?Missing SUPABASE_ACCESS_TOKEN}"
 PROJECT_REF="${PROJECT_REF:?Missing PROJECT_REF}"
-RESEND_API_KEY="${RESEND_API_KEY:?Missing RESEND_API_KEY}"
+if [[ "$GITHUB_OAUTH_ONLY" != true ]]; then
+  RESEND_API_KEY="${RESEND_API_KEY:?Missing RESEND_API_KEY}"
+fi
 
 # Destination pin: the Management API bearer travels to .../projects/$PROJECT_REF/..., and
 # PROJECT_REF is env-derived, so an override must not steer the account-level token at a project the
@@ -65,6 +91,71 @@ BODY_FILE=$(mktemp -t configure-auth-body.XXXXXXXX) || { echo "ERROR: could not 
 if ! command -v jq &>/dev/null; then
   echo "ERROR: jq is required but not installed" >&2
   exit 1
+fi
+
+configure_provider() {
+  local provider_name="$1"
+  local client_id="$2"
+  local client_secret="$3"
+  local extra_json="${4:-}"
+  local strict="${5:-false}"
+  # `${extra_json:-{}}` parses as `${extra_json:-{}` + a literal `}`, so a SET value gained a trailing
+  # `}` (invalid JSON; the Azure call died under set -e). Default explicitly instead.
+  [[ -n "$extra_json" ]] || extra_json='{}'
+
+  echo "Enabling $provider_name OAuth provider..."
+
+  CA_CLIENT_SECRET="$client_secret" jq -n \
+    --arg prov "$provider_name" \
+    --arg id "$client_id" \
+    --argjson extra "$extra_json" \
+    '{
+      ("external_" + $prov + "_enabled"): true,
+      ("external_" + $prov + "_client_id"): $id,
+      ("external_" + $prov + "_secret"): $ENV.CA_CLIENT_SECRET
+    } + $extra' > "$BODY_FILE"
+
+  local resp
+  resp=$(mgmt_curl -s --connect-timeout 10 --max-time 30 -w "\n%{http_code}" -X PATCH \
+    "https://api.supabase.com/v1/projects/$PROJECT_REF/config/auth" \
+    -H "Content-Type: application/json" \
+    --data-binary @"$BODY_FILE")
+  : > "$BODY_FILE"
+
+  local code
+  code=$(echo "$resp" | tail -1)
+  local body
+  body=$(echo "$resp" | sed '$d')
+
+  if [[ "$code" =~ ^[0-9]{3}$ ]] && (( 10#$code >= 200 && 10#$code < 300 )); then
+    echo "$provider_name OAuth enabled (HTTP $code)."
+    return 0
+  fi
+
+  if [[ "$strict" == true ]]; then
+    local body_bytes
+    body_bytes=$(printf '%s' "$body" | wc -c | tr -d '[:space:]')
+    echo "ERROR: $provider_name OAuth config failed (HTTP $code, bytes=$body_bytes)" >&2
+    return 1
+  fi
+
+  echo "WARNING: $provider_name OAuth config failed (HTTP $code)" >&2
+  echo "$body" >&2
+  return 0
+}
+
+if [[ "$GITHUB_OAUTH_ONLY" == true ]]; then
+  if [[ -z "${GITHUB_CLIENT_ID:-}" || -z "${GITHUB_CLIENT_SECRET:-}" ]]; then
+    echo "ERROR: --github-oauth-only requires both GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET" >&2
+    exit 1
+  fi
+  if [[ ! "$GITHUB_CLIENT_ID" =~ ^Iv23[A-Za-z0-9]{16}$ ]]; then
+    echo "ERROR: GITHUB_CLIENT_ID does not match expected GitHub App client_id format (^Iv23[A-Za-z0-9]{16}$)" >&2
+    exit 1
+  fi
+  configure_provider "github" "$GITHUB_CLIENT_ID" "$GITHUB_CLIENT_SECRET" '{}' true
+  echo "GitHub OAuth configuration complete."
+  exit 0
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -134,7 +225,7 @@ RESPONSE=$(mgmt_curl -s --connect-timeout 10 --max-time 30 -w "\n%{http_code}" -
 HTTP_CODE=$(echo "$RESPONSE" | tail -1)
 BODY=$(echo "$RESPONSE" | sed '$d')
 
-if [[ "$HTTP_CODE" -ge 200 && "$HTTP_CODE" -lt 300 ]]; then
+if [[ "$HTTP_CODE" =~ ^[0-9]{3}$ ]] && (( 10#$HTTP_CODE >= 200 && 10#$HTTP_CODE < 300 )); then
   echo "Supabase auth config updated successfully (HTTP $HTTP_CODE)."
 else
   echo "ERROR: Supabase API returned HTTP $HTTP_CODE" >&2
@@ -150,47 +241,6 @@ fi
 #   APPLE_CLIENT_ID / APPLE_CLIENT_SECRET
 #   GITHUB_CLIENT_ID / GITHUB_CLIENT_SECRET
 #   AZURE_CLIENT_ID / AZURE_CLIENT_SECRET  (Microsoft)
-
-configure_provider() {
-  local provider_name="$1"
-  local client_id="$2"
-  local client_secret="$3"
-  local extra_json="${4:-}"
-  # `${extra_json:-{}}` parses as `${extra_json:-{}` + a literal `}`, so a SET value gained a trailing
-  # `}` (invalid JSON; the Azure call died under set -e). Default explicitly instead.
-  [[ -n "$extra_json" ]] || extra_json='{}'
-
-  echo "Enabling $provider_name OAuth provider..."
-
-  CA_CLIENT_SECRET="$client_secret" jq -n \
-    --arg prov "$provider_name" \
-    --arg id "$client_id" \
-    --argjson extra "$extra_json" \
-    '{
-      ("external_" + $prov + "_enabled"): true,
-      ("external_" + $prov + "_client_id"): $id,
-      ("external_" + $prov + "_secret"): $ENV.CA_CLIENT_SECRET
-    } + $extra' > "$BODY_FILE"
-
-  local resp
-  resp=$(mgmt_curl -s --connect-timeout 10 --max-time 30 -w "\n%{http_code}" -X PATCH \
-    "https://api.supabase.com/v1/projects/$PROJECT_REF/config/auth" \
-    -H "Content-Type: application/json" \
-    --data-binary @"$BODY_FILE")
-  : > "$BODY_FILE"
-
-  local code
-  code=$(echo "$resp" | tail -1)
-  local body
-  body=$(echo "$resp" | sed '$d')
-
-  if [[ "$code" -ge 200 && "$code" -lt 300 ]]; then
-    echo "$provider_name OAuth enabled (HTTP $code)."
-  else
-    echo "WARNING: $provider_name OAuth config failed (HTTP $code)" >&2
-    echo "$body" >&2
-  fi
-}
 
 if [[ -n "${GOOGLE_CLIENT_ID:-}" && -n "${GOOGLE_CLIENT_SECRET:-}" ]]; then
   configure_provider "google" "$GOOGLE_CLIENT_ID" "$GOOGLE_CLIENT_SECRET"

@@ -9,7 +9,8 @@ import { reportSilentFallback } from "@/server/observability";
 import { COVERED_PROBE_STAGE } from "@/server/covered-probe";
 import type { AppKind } from "@/server/github/app-private-key";
 import { assertCustomerInstallationBound } from "@/server/github/customer-bindings";
-import { isInstallationNotBoundError } from "@/server/github/installation-errors";
+import { isInstallationBindingRefusalError } from "@/server/github/installation-errors";
+import { assertOpsInstallationAllowed } from "@/server/github/ops-bindings";
 
 interface ServiceClientLike {
   from: (table: string) => unknown; // PostgREST chain
@@ -184,7 +185,7 @@ async function checkFoundInstallationReachable(
   try {
     token = await generateInstallationToken(kind, found.installationId, { signal });
   } catch (err) {
-    if (isInstallationNotBoundError(err)) throw err;
+    if (isInstallationBindingRefusalError(err)) throw err;
     return "fault";
   }
   try {
@@ -261,22 +262,31 @@ export async function resolveOwningInstallationForRepoDetailed(kind: AppKind, ar
     }
   }
   if (lookup.suspended) return { outcome: "not-visible" };
-  if (kind === "customer") {
-    try {
-      await assertCustomerInstallationBound(lookup.installationId);
-    } catch (err) {
-      if (isInstallationNotBoundError(err)) {
-        return { outcome: "installation-not-bound" };
+  try {
+    switch (kind) {
+      case "customer":
+        await assertCustomerInstallationBound(lookup.installationId);
+        break;
+      case "ops":
+        await assertOpsInstallationAllowed(lookup.installationId);
+        break;
+      default: {
+        const unreachable: never = kind;
+        return unreachable;
       }
-      throw err;
     }
+  } catch (err) {
+    if (isInstallationBindingRefusalError(err)) {
+      return { outcome: "installation-not-bound" };
+    }
+    throw err;
   }
 
   let reach: Awaited<ReturnType<typeof checkFoundInstallationReachable>>;
   try {
     reach = await checkFoundInstallationReachable(kind, reachable, lookup, callerLogin, signal);
   } catch (err) {
-    if (isInstallationNotBoundError(err)) return { outcome: "installation-not-bound" };
+    if (isInstallationBindingRefusalError(err)) return { outcome: "installation-not-bound" };
     throw err;
   }
   switch (reach) {
@@ -305,7 +315,7 @@ export async function resolveOwningInstallationForRepoDetailed(kind: AppKind, ar
       signal,
     });
   } catch (err) {
-    if (isInstallationNotBoundError(err)) return { outcome: "installation-not-bound" };
+    if (isInstallationBindingRefusalError(err)) return { outcome: "installation-not-bound" };
     throw err;
   }
   if (signal?.aborted) return deadline;

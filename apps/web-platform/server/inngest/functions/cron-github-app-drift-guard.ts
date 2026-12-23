@@ -49,7 +49,9 @@ import {
   PROBE_ISSUE_REPO,
 } from "@/server/github/probe-octokit";
 import { withGithubRetry } from "@/server/github-retry";
+import { githubEgressUrl } from "@/server/github-url";
 import { APP_SLUG_LITERAL } from "@/server/github/app-private-key";
+import { isAllowedOpsInstallationAccount } from "@/server/github/ops-bindings";
 import {
   isFinalAttempt,
   postSentryHeartbeat,
@@ -338,16 +340,22 @@ async function readSuppression(now: Date): Promise<SuppressOutcome> {
 // Probe — env guards + /app + manifest-diff + installation-diff (AC2, AC3, AC10)
 // =============================================================================
 
+// Case-insensitive RFC 8288 Link header `rel=next` detector.
+const LINK_NEXT_REL_RE = /(?:^|;)\s*rel\s*=\s*(?:"[^"]*\bnext\b[^"]*"|next(?:\s*;|\s*$))/i;
+// Codebase-canonical log/detail control-char sanitizer (\uXXXX per cq-regex-unicode-separators-escape-only).
+const CONTROL_CHARS_RE = /[\x00-\x1f\x7f\u2028\u2029]/g;
+const OPS_EXTERNAL_INSTALL_DETAIL =
+  "Privileged ops GitHub App has one or more installations outside the owning ops account; run scripts/restrict-ops-github-app.sh --stage audit and prune external installations.";
+
 async function probeDriftGuard(args: {
   octokit: Octokit;
   logger: HandlerArgs["logger"];
 }): Promise<DriftResult> {
   const { octokit, logger } = args;
 
-  // --- Env guards (workflow lines 175-189) ---
+  // --- Env guards (workflow lines 175-189; OAUTH_PROBE_GITHUB_CLIENT_ID moved to probeCustomerDriftGuard in #14428) ---
   const appId = process.env.GH_APP_DRIFTGUARD_APP_ID ?? "";
   const privateKeyB64 = process.env.GH_APP_DRIFTGUARD_PRIVATE_KEY_B64 ?? "";
-  const expectedClientId = process.env.OAUTH_PROBE_GITHUB_CLIENT_ID ?? "";
 
   if (!appId) {
     return makeFailure(
@@ -363,13 +371,6 @@ async function probeDriftGuard(args: {
       "ci/guard-broken",
     );
   }
-  if (!expectedClientId) {
-    return makeFailure(
-      "missing_expected_client_id",
-      "OAUTH_PROBE_GITHUB_CLIENT_ID secret is not set",
-      "ci/guard-broken",
-    );
-  }
   if (!privateKeyB64) {
     return makeFailure(
       "missing_private_key",
@@ -381,6 +382,7 @@ async function probeDriftGuard(args: {
   // --- GET /app (workflow lines 243-292) ---
   let appData: {
     id?: number | string;
+    slug?: string;
     client_id?: string;
     permissions?: Record<string, string>;
     events?: string[];
@@ -398,6 +400,7 @@ async function probeDriftGuard(args: {
     appData = res.data as typeof appData;
     appHeaders = (res.headers ?? {}) as Record<string, string | undefined>;
   } catch (err) {
+    if (err instanceof LeakDetectedError || errorCarriesLeak(err)) throw err;
     const e = err as Error & { status?: number; message?: string };
     if (e.status === 401) {
       return makeFailure(
@@ -431,11 +434,10 @@ async function probeDriftGuard(args: {
 
   const actualId =
     appData.id === undefined || appData.id === null ? "" : String(appData.id);
-  const actualClientId = appData.client_id ?? "";
-  if (!actualId || !actualClientId) {
+  if (!actualId) {
     return makeFailure(
       "github_api_missing_fields",
-      "GET /app response missing id or client_id field",
+      "GET /app response missing id field",
       "ci/guard-broken",
     );
   }
@@ -446,15 +448,161 @@ async function probeDriftGuard(args: {
       "ci/auth-broken",
     );
   }
-  if (actualClientId !== expectedClientId) {
+
+  // Unsuppressible ops App slug check (#14428).
+  const actualSlug =
+    typeof appData.slug === "string"
+      ? appData.slug.replace(CONTROL_CHARS_RE, " ").slice(0, 64)
+      : "";
+  if (actualSlug !== APP_SLUG_LITERAL.ops) {
     return makeFailure(
-      "client_id_mismatch",
-      `GitHub App client_id drift: expected ${expectedClientId}, got ${actualClientId}`,
+      "ops_slug_mismatch",
+      `Ops GitHub App slug drift: expected ${APP_SLUG_LITERAL.ops}, got ${actualSlug || "<missing>"}`,
       "ci/auth-broken",
     );
   }
 
-  // --- Manifest-diff (App-level + per-installation) ---
+  // --- Single GET /app/installations (unsuppressible external-install scan BEFORE suppression & manifest diff) ---
+  let installRes: {
+    data: unknown;
+    headers: Record<string, string | undefined>;
+  };
+  try {
+    const r = await withGithubRetry(() =>
+      octokit.request("GET /app/installations", {
+        per_page: 100,
+      }),
+    );
+    installRes = {
+      data: r.data,
+      headers: (r.headers ?? {}) as Record<string, string | undefined>,
+    };
+  } catch (err) {
+    if (err instanceof LeakDetectedError || errorCarriesLeak(err)) throw err;
+    const e = err as Error & { status?: number };
+    return makeFailure(
+      "installation_api_http",
+      `GET /app/installations -> HTTP ${e.status ?? "network_error"}`,
+      "ci/guard-broken",
+    );
+  }
+  if (!Array.isArray(installRes.data)) {
+    return makeFailure(
+      "installation_list_shape_unparseable",
+      "GET /app/installations response root is not an array",
+      "ci/guard-broken",
+    );
+  }
+
+  type OpsInstallItem = {
+    id?: number;
+    account?: { id?: unknown } | null;
+    permissions?: Record<string, string>;
+    events?: string[];
+  };
+  const validOpsInstalls: Array<OpsInstallItem & { account: { id: number } }> = [];
+  let sawMalformedInstall = false;
+  let sawExternalInstall = false;
+
+  for (const rawInstall of installRes.data) {
+    if (typeof rawInstall !== "object" || rawInstall === null) {
+      sawMalformedInstall = true;
+      continue;
+    }
+    const install = rawInstall as OpsInstallItem;
+    const accountId = install.account?.id;
+    if (
+      typeof accountId !== "number" ||
+      !Number.isSafeInteger(accountId) ||
+      accountId <= 0
+    ) {
+      sawMalformedInstall = true;
+      continue;
+    }
+    if (!isAllowedOpsInstallationAccount(accountId)) {
+      sawExternalInstall = true;
+      continue;
+    }
+    validOpsInstalls.push(install as OpsInstallItem & { account: { id: number } });
+  }
+
+  // External installation always escalates as ci/auth-broken ahead of malformed siblings,
+  // pagination truncation, suppression, or manifest diff, with strictly neutral detail.
+  if (sawExternalInstall) {
+    return makeFailure(
+      "ops_external_installation",
+      OPS_EXTERNAL_INSTALL_DETAIL,
+      "ci/auth-broken",
+    );
+  }
+  if (sawMalformedInstall) {
+    return makeFailure(
+      "installation_list_shape_unparseable",
+      "GET /app/installations contained an entry with missing or invalid account.id",
+      "ci/guard-broken",
+    );
+  }
+
+  const linkHeader = installRes.headers.link ?? "";
+  if (LINK_NEXT_REL_RE.test(linkHeader)) {
+    return makeFailure(
+      "installation_list_truncated",
+      'GET /app/installations returned a paginated response (Link: rel="next" present); per-page bump or pagination loop required',
+      "ci/guard-broken",
+    );
+  }
+
+  // --- Unauthenticated GET /apps/soleur-ai visibility probe (unsuppressible, #14428) ---
+  // Note: withGithubRetry retries only thrown transient network errors and shares
+  // GitHub's 60 req/hr unauthenticated IP budget (1 call/hr from this cron).
+  try {
+    const visUrl = githubEgressUrl(
+      `https://api.github.com/apps/${APP_SLUG_LITERAL.ops}`,
+      "cron-github-app-drift-guard",
+    );
+    const visRes = await withGithubRetry(() =>
+      fetch(visUrl, {
+        method: "GET",
+        redirect: "manual",
+        headers: {
+          Accept: "application/vnd.github+json",
+          "X-GitHub-Api-Version": "2022-11-28",
+          "User-Agent": "soleur-drift-guard/1.0",
+        },
+        signal: AbortSignal.timeout(10_000),
+      }),
+    );
+    await visRes.body?.cancel().catch(() => {
+      /* review: swallowed */
+    });
+    if (visRes.status === 200) {
+      return makeFailure(
+        "ops_app_public",
+        "Ops GitHub App visibility probe returned HTTP 200 (public); expected HTTP 404 (private).",
+        "ci/auth-broken",
+      );
+    }
+    if (visRes.status !== 404) {
+      const rawRemaining = visRes.headers.get("x-ratelimit-remaining") ?? "";
+      const remaining = /^\d+$/.test(rawRemaining) ? rawRemaining : "unknown";
+      return makeFailure(
+        "ops_visibility_probe_failed",
+        `Unauthenticated ops App visibility probe returned HTTP ${visRes.status} (x-ratelimit-remaining=${remaining}).`,
+        "ci/guard-broken",
+      );
+    }
+  } catch (err) {
+    if (err instanceof LeakDetectedError || errorCarriesLeak(err)) throw err;
+    const cleanErr = redactedError(err);
+    const safeMsg = cleanErr.message.replace(CONTROL_CHARS_RE, " ").slice(0, 200);
+    return makeFailure(
+      "ops_visibility_probe_failed",
+      `Unauthenticated ops App visibility probe failed: ${cleanErr.name}: ${safeMsg}`,
+      "ci/guard-broken",
+    );
+  }
+
+  // --- Manifest-diff (App-level + per-installation; gated by MANIFEST_DRIFT_SUPPRESS_UNTIL) ---
   const suppress = await readSuppression(new Date());
   if (suppress.warning) {
     // P2.2: the operator-written suppression-warning string is bounded but
@@ -496,49 +644,9 @@ async function probeDriftGuard(args: {
     if (routed) return routed;
   }
 
-  // --- Installation iteration (AC10) ---
-  let installRes: {
-    data: unknown;
-    headers: Record<string, string | undefined>;
-  };
-  try {
-    const r = await withGithubRetry(() =>
-      octokit.request("GET /app/installations", {
-        per_page: 100,
-      }),
-    );
-    installRes = {
-      data: r.data,
-      headers: (r.headers ?? {}) as Record<string, string | undefined>,
-    };
-  } catch (err) {
-    const e = err as Error & { status?: number };
-    return makeFailure(
-      "installation_api_http",
-      `GET /app/installations -> HTTP ${e.status ?? "network_error"}`,
-      "ci/guard-broken",
-    );
-  }
-  const linkHeader = installRes.headers.link ?? "";
-  if (linkHeader.includes('rel="next"')) {
-    return makeFailure(
-      "installation_list_truncated",
-      'GET /app/installations returned a paginated response (Link: rel="next" present); per-page bump or pagination loop required',
-      "ci/guard-broken",
-    );
-  }
-  if (!Array.isArray(installRes.data)) {
-    return makeFailure(
-      "installation_list_shape_unparseable",
-      "GET /app/installations response root is not an array",
-      "ci/guard-broken",
-    );
-  }
-  for (const install of installRes.data as Array<{
-    id?: number;
-    permissions?: Record<string, string>;
-    events?: string[];
-  }>) {
+  // Per-installation diff: explicitly restricted to allowed ops accounts (CLO L2 defense-in-depth).
+  for (const install of validOpsInstalls) {
+    if (!isAllowedOpsInstallationAccount(install.account.id)) continue;
     const installId = install.id ? String(install.id) : "unknown";
     const result = diffGithubAppManifest(manifest, {
       permissions: install.permissions ?? {},
@@ -598,6 +706,17 @@ async function probeCustomerDriftGuard(args: {
       ),
     };
   }
+  const expectedClientId = (process.env.OAUTH_PROBE_GITHUB_CLIENT_ID ?? "").trim();
+  if (!expectedClientId) {
+    return {
+      status: "failed",
+      result: makeFailure(
+        "missing_expected_client_id",
+        "OAUTH_PROBE_GITHUB_CLIENT_ID secret is not set",
+        "ci/guard-broken",
+      ),
+    };
+  }
 
   const { octokit } = await createAppJwtOctokit({
     appIdEnv: "CUSTOMER_GITHUB_APP_ID",
@@ -606,6 +725,7 @@ async function probeCustomerDriftGuard(args: {
 
   let appData: {
     id?: number | string;
+    client_id?: string;
     slug?: string;
     permissions?: Record<string, string>;
     events?: string[];
@@ -662,12 +782,14 @@ async function probeCustomerDriftGuard(args: {
 
   const actualId =
     appData.id === undefined || appData.id === null ? "" : String(appData.id);
-  if (!actualId) {
+  const actualClientId =
+    typeof appData.client_id === "string" ? appData.client_id : "";
+  if (!actualId || !actualClientId) {
     return {
       status: "failed",
       result: makeFailure(
         "github_api_missing_fields",
-        "Customer GET /app response missing id field",
+        "Customer GET /app response missing id or client_id field",
         "ci/guard-broken",
       ),
     };
@@ -678,6 +800,16 @@ async function probeCustomerDriftGuard(args: {
       result: makeFailure(
         "app_id_mismatch",
         `Customer GitHub App ID drift: expected ${appId}, got ${actualId}`,
+        "ci/auth-broken",
+      ),
+    };
+  }
+  if (actualClientId !== expectedClientId) {
+    return {
+      status: "failed",
+      result: makeFailure(
+        "client_id_mismatch",
+        `Customer GitHub App client_id drift: expected ${expectedClientId}, got ${actualClientId}`,
         "ci/auth-broken",
       ),
     };

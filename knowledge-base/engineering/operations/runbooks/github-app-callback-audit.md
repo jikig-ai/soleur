@@ -3,17 +3,20 @@ title: GitHub App callback URL audit runbook
 date: 2026-05-04
 owners: engineering/ops
 applies_to:
-  - https://github.com/organizations/jikig-ai/settings/apps/soleur-ai
+  - https://github.com/organizations/jikig-ai/settings/apps/soleur-customer
   - apps/web-platform/server/inngest/functions/cron-oauth-probe.ts
   - apps/web-platform/test/oauth-probe-contract.test.ts
-related_issues: [1784, 3183]
+related_issues: [1784, 3183, 14428]
 related_prs: [3181]
 ---
 
 # GitHub App callback URL audit runbook
 
-The GitHub App `soleur-ai` (client_id `Iv23li9p88M5ZxYv1b7V`) serves
-**both** of our GitHub OAuth flows:
+Since `#14428` (`ADR-350` Amendment `2026-12-23`), user GitHub OAuth is decoupled
+off the privileged internal ops App (`soleur-ai`) onto the public least-privilege
+customer App `soleur-customer` (client_id `Iv23lifGzTlhd7BKUF8c`), so `soleur-ai`
+can be restricted to Private ("Only on this account") without locking out external
+founders. `soleur-customer` serves **both** of our GitHub OAuth flows:
 
 - **Flow A — Supabase-mediated SSO.** `signInWithOAuth({provider:"github"})`.
   Effective `redirect_uri` is whatever Supabase advertises:
@@ -58,7 +61,7 @@ operator (CSRF). Try Playwright MCP first per `hr-never-label-any-step-as-manual
 
 ```text
 1. mcp__playwright__browser_navigate
-   url: https://github.com/organizations/jikig-ai/settings/apps/soleur-ai
+   url: https://github.com/organizations/jikig-ai/settings/apps/soleur-customer
 2. mcp__playwright__browser_snapshot — confirm "Identifying and authorizing
    users" heading is visible
 3. mcp__playwright__browser_evaluate — capture the textarea contents:
@@ -71,7 +74,7 @@ If Playwright MCP is unavailable (CLI session, sandboxed environment),
 fall back to operator-manual via:
 
 ```bash
-xdg-open 'https://github.com/organizations/jikig-ai/settings/apps/soleur-ai'
+xdg-open 'https://github.com/organizations/jikig-ai/settings/apps/soleur-customer'
 ```
 
 Navigate to **Identifying and authorizing users → Callback URL** and
@@ -160,7 +163,14 @@ forensic snapshot, click Update, re-run probe."
 | Pasted with leading/trailing whitespace | Same | GitHub trims, but the byte count tells you if a manual edit drifted |
 | Removed the canonical `supabase.co` URL "because we have a custom domain" | Flow A breaks during the next custom-domain CNAME re-provision (silent until then) | Restore. The custom-domain advertisement is not guaranteed; canonical is the durable fallback. |
 | Rotated `GITHUB_CLIENT_SECRET` "to be safe" | None — secret rotation does not affect callback URL registration | Rolling the secret is harmless but extends MTTR. Do not cargo-cult. |
-| Edited the wrong App (an old OAuth App vs. the GitHub App) | Probe stays red after Update | Verify via `gh api /app` JWT-authenticated — `client_id` must match `Iv23li9p88M5ZxYv1b7V` |
+| Edited the wrong App (an old OAuth App vs. `soleur-customer`) | Probe stays red after Update | Verify via `soleur-customer` App-JWT `GET /app` — `client_id` must match `Iv23lifGzTlhd7BKUF8c` |
+
+## Zero-downtime OAuth decoupling & ops App Make-private sequence (`#14428`, O1)
+
+1. In `soleur-customer` settings (GitHub sudo-mode 2FA, no REST API), register all three canonical callback URLs above, match Account permission **Email addresses: Read-only**, generate an OAuth client secret, and spot-check the `Soleur Customer` authorize screen.
+2. Update Doppler `soleur/prd` (`GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `OAUTH_PROBE_GITHUB_CLIENT_ID`), run `apps/web-platform/supabase/scripts/configure-auth.sh --github-oauth-only`, trigger `cron-oauth-probe`, and confirm a live private-email GitHub login succeeds.
+3. Run `scripts/restrict-ops-github-app.sh --stage audit`, then with explicit authorization run `--stage prune-external --apply`, followed by `--stage pre-private-check` (must exit `0` before proceeding).
+4. In `soleur-ai` Advanced settings (GitHub sudo-mode 2FA), select **Make private** ("Only on this account"), then run `scripts/restrict-ops-github-app.sh --stage verify-private` (must exit `0`) and trigger both `cron-github-app-drift-guard` and `cron-oauth-probe`.
 
 ## Cross-references
 

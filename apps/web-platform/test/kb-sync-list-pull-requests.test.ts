@@ -15,6 +15,10 @@ import { afterAll, beforeEach, describe, expect, test, vi } from "vitest";
 
 const LOG = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }));
 vi.mock("../server/logger", () => ({ createChildLogger: () => LOG, default: LOG }));
+vi.mock("../server/github/ops-bindings", () => ({
+  assertOpsInstallationAllowed: vi.fn().mockResolvedValue(undefined),
+  isAllowedOpsInstallationAccount: () => true,
+}));
 
 const mockFetch = vi.fn();
 const originalFetch = globalThis.fetch;

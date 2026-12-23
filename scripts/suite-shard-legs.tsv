@@ -690,6 +690,7 @@ scripts/registry-htpasswd-stdin-10119	12
 scripts/registry-luks-live-8386	7
 scripts/rename-guard	6
 scripts/required-check-single-hop-14320	1
+scripts/restrict-ops-github-app	6
 scripts/review-reminder-liveness	2
 scripts/rotate-sentry-actions-ro-token	6
 scripts/rotate-supabase-db-credential	2

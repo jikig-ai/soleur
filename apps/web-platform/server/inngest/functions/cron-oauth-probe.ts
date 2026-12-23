@@ -30,6 +30,7 @@
 import { Octokit } from "@octokit/core";
 import { inngest } from "@/server/inngest/client";
 import { reportSilentFallback } from "@/server/observability";
+import { APP_SLUG_LITERAL } from "@/server/github/app-private-key";
 import { createProbeOctokit } from "@/server/github/probe-octokit";
 import { getSoleurRepoOwner } from "@/server/github/soleur-repo-owner";
 import { withGithubRetry } from "@/server/github-retry";
@@ -431,6 +432,9 @@ async function probeOauth(): Promise<ProbeResult> {
 // workflow's printf block (lines 446-474) for content parity. `nowIso` is
 // the detection timestamp passed in so tests can lock it; in production
 // the handler hands in `new Date().toISOString()`.
+const GITHUB_APP_CLIENT_ID_RE = /^Iv23[A-Za-z0-9]{16}$/;
+const DEFAULT_CUSTOMER_OAUTH_CLIENT_ID = "Iv23lifGzTlhd7BKUF8c";
+
 function buildIssueBody(args: {
   failureMode: string;
   failureDetail: string;
@@ -441,11 +445,16 @@ function buildIssueBody(args: {
   const isCallbackDrift =
     /^github_oauth_.*_unregistered$/.test(args.failureMode) ||
     args.failureMode === "github_app_suspended";
+  const rawClientId = (process.env.OAUTH_PROBE_GITHUB_CLIENT_ID ?? "").trim();
+  const displayClientId = GITHUB_APP_CLIENT_ID_RE.test(rawClientId)
+    ? rawClientId
+    : DEFAULT_CUSTOMER_OAUTH_CLIENT_ID;
+  const appSlug = APP_SLUG_LITERAL.customer;
   const callbackBlock = isCallbackDrift
     ? [
         "### Required GitHub App callback URLs",
         "",
-        "The App `soleur-ai` (client_id `Iv23li9p88M5ZxYv1b7V`) MUST have ALL THREE of these registered:",
+        `The App \`${appSlug}\` (client_id \`${displayClientId}\`) MUST have ALL THREE of these registered:`,
         "",
         "```text",
         "https://app.soleur.ai/api/auth/github-resolve/callback",
@@ -453,7 +462,7 @@ function buildIssueBody(args: {
         "https://ifsccnjhymdmidffkzhl.supabase.co/auth/v1/callback",
         "```",
         "",
-        "Audit at: https://github.com/organizations/jikig-ai/settings/apps/soleur-ai",
+        `Audit at: https://github.com/organizations/jikig-ai/settings/apps/${appSlug}`,
         "",
       ].join("\n")
     : "";

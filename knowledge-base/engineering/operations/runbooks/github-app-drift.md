@@ -21,10 +21,17 @@ but this monitor pages alone, the cause is in the handler logic below.
 
 Triage and rotation procedures for the hourly drift-guard at
 `apps/web-platform/server/inngest/functions/cron-github-app-drift-guard.ts`
-(TR9 PR-4 migration, closes #4235). The handler mints an app-level JWT via
-`createAppJwtOctokit()` (in `apps/web-platform/server/github/probe-octokit.ts`),
-calls `GET /app`, and asserts `response.id == GH_APP_DRIFTGUARD_APP_ID` AND
-`response.client_id == OAUTH_PROBE_GITHUB_CLIENT_ID` byte-for-byte.
+(TR9 PR-4 migration, closes #4235; amended in `#14428` / `ADR-350`). The ops
+pass (`probeDriftGuard`) mints an app-level JWT via `createAppJwtOctokit()`,
+verifies `response.id == GH_APP_DRIFTGUARD_APP_ID` and `slug == soleur-ai`
+(`ops_slug_mismatch`), runs unsuppressible `ops_external_installation` (strictly
+neutral detail, checking every installation against `OPS_ALLOWED_ACCOUNT_IDS = [145963795]`)
+and unauthenticated `GET /apps/soleur-ai` visibility (`404` private, `200` ->
+`ops_app_public`, other/error -> `ops_visibility_probe_failed`) checks before
+`MANIFEST_DRIFT_SUPPRESS_UNTIL` and manifest diff. The customer pass
+(`probeCustomerDriftGuard`) owns `OAUTH_PROBE_GITHUB_CLIENT_ID` verification
+(`missing_expected_client_id`, `client_id_mismatch`) alongside `soleur-customer`
+slug and least-privilege manifest parity.
 
 A failure surfaces under one of three label families — the title prefix
 tells you which:
@@ -168,6 +175,15 @@ causes (most → least likely):
    purpose. **Action:** treat as a security incident. Do NOT auto-roll
    the sentinels to match — investigate first. Pull `gh audit-log` for
    the org's App-management actions.
+5. **Ops visibility or external-installation drift (`ops_app_public`, `ops_external_installation`, `ops_slug_mismatch`, `#14428`).**
+   These checks are unsuppressible (immune to `MANIFEST_DRIFT_SUPPRESS_UNTIL`).
+   Verify live posture read-only without SSH via `scripts/restrict-ops-github-app.sh --stage audit`
+   and unauthenticated `curl -sS -o /dev/null -w '%{http_code}\n' https://api.github.com/apps/soleur-ai`
+   (expect `404`). Follow `github-app-callback-audit.md` O1 cutover / `scripts/restrict-ops-github-app.sh --stage prune-external --apply`
+   -> `--stage pre-private-check` -> **Make private** -> `--stage verify-private`.
+6. **Customer OAuth `client_id_mismatch` (`probeCustomerDriftGuard`).**
+   Confirm `OAUTH_PROBE_GITHUB_CLIENT_ID` in Doppler `soleur/prd` matches
+   `soleur-customer` (`Iv23lifGzTlhd7BKUF8c`) and re-run `cron-oauth-probe`.
 
 ### `ci/guard-broken` — guard itself broke
 
@@ -189,6 +205,10 @@ The guard never reached the assertion. Common modes:
 - `github_api_invalid_json` / `github_api_missing_fields`: GitHub
   returned an unexpected shape. File a separate issue tracking the
   upstream change before suppressing the guard.
+- `ops_visibility_probe_failed`: unauthenticated `GET /apps/soleur-ai`
+  returned a status other than `404` or `200` (e.g., `403` rate limit, `302`,
+  or network error). Check `x-ratelimit-remaining` in the issue detail and
+  re-trigger `cron/github-app-drift-guard.manual-trigger` once rate limits reset.
 
 **Important:** `ci/guard-broken` does NOT mean user-facing OAuth is
 broken. Do not auto-escalate to red-paging the OAuth probe. The OAuth

@@ -22,6 +22,8 @@ const { privateKey } = generateKeyPairSync("rsa", {
 
 process.env.GITHUB_APP_ID = "12345";
 process.env.GITHUB_APP_PRIVATE_KEY = privateKey;
+process.env.CUSTOMER_GITHUB_APP_ID = "12346";
+process.env.CUSTOMER_GITHUB_APP_PRIVATE_KEY = privateKey;
 
 import { describe, test, expect, vi, beforeEach, afterEach, afterAll } from "vitest";
 
@@ -53,6 +55,11 @@ import {
   checkAppAuth,
   generateInstallationToken,
 } from "../server/github-app";
+import { OpsInstallationNotAllowedError } from "../server/github/installation-errors";
+import {
+  OPS_ALLOWED_ACCOUNT_IDS,
+  _resetOpsBindingStateForTesting,
+} from "../server/github/ops-bindings";
 import { loadGithubFixture, type GithubFixtureName } from "./fixtures/github/load";
 
 // ---------------------------------------------------------------------------
@@ -106,6 +113,7 @@ function urls(): string[] {
 
 beforeEach(() => {
   vi.useFakeTimers();
+  _resetOpsBindingStateForTesting();
   routes = [];
   mockFetch.mockReset();
   mockFetch.mockImplementation(async (input: unknown, init: RequestInit = {}) => {
@@ -114,10 +122,23 @@ beforeEach(() => {
       throw new DOMException("This operation was aborted", "AbortError");
     }
     const r = routes.find((x) => x.match(url, init));
-    if (!r) throw new Error(`unrouted fetch: ${url}`);
-    const next = r.queue.length > 1 ? r.queue.shift()! : r.queue[0];
-    if (!next) throw new Error(`route ${r.name} has no responder`);
-    return next();
+    if (r) {
+      const next = r.queue.length > 1 ? r.queue.shift()! : r.queue[0];
+      if (!next) throw new Error(`route ${r.name} has no responder`);
+      return next();
+    }
+    const instMatch = /^https:\/\/api\.github\.com\/app\/installations\/(\d+)$/.exec(url);
+    if (instMatch) {
+      return new Response(
+        JSON.stringify({
+          id: Number(instMatch[1]),
+          account: { id: OPS_ALLOWED_ACCOUNT_IDS[0], login: "jikig-ai", type: "Organization" },
+          suspended_at: null,
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    throw new Error(`unrouted fetch: ${url}`);
   });
 });
 
@@ -144,9 +165,17 @@ const isMembership = (u: string) => u.includes("/memberships/");
 // findRepoInstallation (AC-P2)
 // ---------------------------------------------------------------------------
 
+const ALLOWED_OPS_ACCOUNT_PATCH = {
+  account: {
+    login: "synthetic-org",
+    id: OPS_ALLOWED_ACCOUNT_IDS[0],
+    type: "Organization",
+  },
+};
+
 describe("findRepoInstallation", () => {
   test("200 returns found with suspended=false and the account", async () => {
-    route("lookup", isLookup("synthetic-org", "synthetic-repo"), fixture(200, "repo-installation-200"));
+    route("lookup", isLookup("synthetic-org", "synthetic-repo"), fixture(200, "repo-installation-200", ALLOWED_OPS_ACCOUNT_PATCH));
     const r = await settle(findRepoInstallation("ops", { owner: "synthetic-org", repo: "synthetic-repo" }));
     expect(r).toEqual({
       status: "found",
@@ -157,14 +186,28 @@ describe("findRepoInstallation", () => {
     expect(calls("/installation")).toBe(1);
   });
 
-  test("200 for a suspended installation returns suspended=true", async () => {
+  test("T5: ops returns not-found for external or suspended repo installations", async () => {
+    route("lookup-ext", isLookup("external-org", "ext-repo"), fixture(200, "repo-installation-200", {
+      account: { login: "external-org", id: 999999999, type: "Organization" },
+    }));
+    expect(await settle(findRepoInstallation("ops", { owner: "external-org", repo: "ext-repo" }))).toEqual({
+      status: "not-found",
+    });
+
+    route("lookup-susp", isLookup("synthetic-org", "susp-repo"), fixture(200, "repo-installation-200-suspended", ALLOWED_OPS_ACCOUNT_PATCH));
+    expect(await settle(findRepoInstallation("ops", { owner: "synthetic-org", repo: "susp-repo" }))).toEqual({
+      status: "not-found",
+    });
+  });
+
+  test("200 for a suspended customer installation returns suspended=true", async () => {
     route("lookup", isLookup("synthetic-org", "synthetic-repo"), fixture(200, "repo-installation-200-suspended"));
-    const r = await settle(findRepoInstallation("ops", { owner: "synthetic-org", repo: "synthetic-repo" }));
+    const r = await settle(findRepoInstallation("customer", { owner: "synthetic-org", repo: "synthetic-repo" }));
     expect(r).toMatchObject({ status: "found", installationId: 4202, suspended: true });
   });
 
   test("uses the App JWT, manual redirects, and encodes path segments", async () => {
-    route("lookup", (u) => u.includes("/installation"), fixture(200, "repo-installation-200"));
+    route("lookup", (u) => u.includes("/installation"), fixture(200, "repo-installation-200", ALLOWED_OPS_ACCOUNT_PATCH));
     await settle(findRepoInstallation("ops", { owner: "synthetic-org", repo: "a b" }));
     const [url, init] = mockFetch.mock.calls[0] as [string, RequestInit];
     expect(url).toBe("https://api.github.com/repos/synthetic-org/a%20b/installation");
@@ -189,7 +232,7 @@ describe("findRepoInstallation", () => {
   });
 
   test("404 then 200 is found", async () => {
-    route("lookup", isLookup("synthetic-org", "fresh"), bare(404), fixture(200, "repo-installation-200"));
+    route("lookup", isLookup("synthetic-org", "fresh"), bare(404), fixture(200, "repo-installation-200", ALLOWED_OPS_ACCOUNT_PATCH));
     const r = await settle(findRepoInstallation("ops", { owner: "synthetic-org", repo: "fresh" }));
     expect(r.status).toBe("found");
     expect(calls("/installation")).toBe(2);
@@ -203,7 +246,7 @@ describe("findRepoInstallation", () => {
   });
 
   test("401 then 200 is found", async () => {
-    route("lookup", isLookup("synthetic-org", "r401"), bare(401), fixture(200, "repo-installation-200"));
+    route("lookup", isLookup("synthetic-org", "r401"), bare(401), fixture(200, "repo-installation-200", ALLOWED_OPS_ACCOUNT_PATCH));
     const r = await settle(findRepoInstallation("ops", { owner: "synthetic-org", repo: "r401" }));
     expect(r.status).toBe("found");
   });
@@ -407,8 +450,8 @@ describe("checkCallerRepoWriteAccess", () => {
 // ---------------------------------------------------------------------------
 
 describe("checkCallerCanCreateRepoUnder", () => {
-  function details(id: number, account: { login: string; type: string }, suspended_at: string | null = null): Responder {
-    return json(200, { ...loadGithubFixture<Record<string, unknown>>("installation-200"), id, account: { id: 1105, ...account }, suspended_at });
+  function details(id: number, account: { login: string; type: string; id?: number }, suspended_at: string | null = null): Responder {
+    return json(200, { ...loadGithubFixture<Record<string, unknown>>("installation-200"), id, account: { id: OPS_ALLOWED_ACCOUNT_IDS[0], ...account }, suspended_at });
   }
 
   test("an invalid login is denied with zero fetches", async () => {
@@ -417,12 +460,22 @@ describe("checkCallerCanCreateRepoUnder", () => {
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
+  test("T5: external personal ops installation is refused before any token mint", async () => {
+    const id = uid();
+    route("details", isDetails(id), details(id, { login: "synthetic-user", type: "User", id: 999999999 }));
+    const p = checkCallerCanCreateRepoUnder("ops", { installationId: id, callerLogin: "synthetic-user" });
+    const caught = p.catch((err: unknown) => err);
+    await vi.runAllTimersAsync();
+    expect(await caught).toBeInstanceOf(OpsInstallationNotAllowedError);
+    expect(urls().some((u) => u.includes("/access_tokens"))).toBe(false);
+  });
+
   test("a suspended installation is denied with no token mint", async () => {
     const id = uid();
     route("details", isDetails(id), details(id, { login: "synthetic-org", type: "Organization" }, "2026-01-02T00:00:00Z"));
     route("mint", isMint(id), tokenOk());
     route("membership", isMembership, fixture(200, "org-membership-200-admin-active"));
-    const r = await settle(checkCallerCanCreateRepoUnder("ops", { installationId: id, callerLogin: "synthetic-member" }));
+    const r = await settle(checkCallerCanCreateRepoUnder("customer", { installationId: id, callerLogin: "synthetic-member" }));
     expect(r.status).toBe("denied");
     expect(urls().some((u) => u.includes("/access_tokens"))).toBe(false);
   });
@@ -440,7 +493,7 @@ describe("checkCallerCanCreateRepoUnder", () => {
   test("an unparseable suspended_at is treated as suspended", async () => {
     const id = uid();
     route("details", isDetails(id), json(200, { id, account: { login: "synthetic-user", id: 1, type: "User" }, suspended_at: 12 }));
-    const r = await settle(checkCallerCanCreateRepoUnder("ops", { installationId: id, callerLogin: "synthetic-user" }));
+    const r = await settle(checkCallerCanCreateRepoUnder("customer", { installationId: id, callerLogin: "synthetic-user" }));
     expect(r.status).toBe("denied");
   });
 
@@ -518,7 +571,7 @@ describe("checkCallerCanCreateRepoUnder", () => {
 
   test("installation details 5xx three times is indeterminate", async () => {
     const id = uid();
-    route("details", isDetails(id), bare(500));
+    route("details", isDetails(id), details(id, { login: "synthetic-user", type: "User" }), bare(500));
     const r = await settle(checkCallerCanCreateRepoUnder("ops", { installationId: id, callerLogin: "synthetic-user" }));
     expect(r.status).toBe("indeterminate");
   });
@@ -552,7 +605,11 @@ describe("findInstallationForLoginDetailed", () => {
   const isList = (u: string) => u.includes("/app/installations?per_page=100");
 
   test("personal install found is not degraded", async () => {
-    route("personal", isPersonal, json(200, { ...loadGithubFixture<Record<string, unknown>>("installation-200"), id: 3101 }));
+    route("personal", isPersonal, json(200, {
+      ...loadGithubFixture<Record<string, unknown>>("installation-200"),
+      id: 3101,
+      account: { id: OPS_ALLOWED_ACCOUNT_IDS[0], login: "synthetic-user", type: "User" },
+    }));
     expect(await settle(findInstallationForLoginDetailed("ops", "synthetic-user"))).toEqual({
       installationId: 3101,
       degraded: false,
@@ -586,7 +643,7 @@ describe("findInstallationForLoginDetailed", () => {
   test("a mint failure for an org sets degraded", async () => {
     const id = uid();
     route("personal", isPersonal, bare(404));
-    route("list", isList, json(200, [{ id, account: { login: "synthetic-org", type: "Organization" } }]));
+    route("list", isList, json(200, [{ id, account: { id: OPS_ALLOWED_ACCOUNT_IDS[0], login: "synthetic-org", type: "Organization" } }]));
     route("mint", isMint(id), bare(500));
     expect(await settle(findInstallationForLoginDetailed("ops", "synthetic-user"))).toEqual({
       installationId: null,
@@ -597,7 +654,7 @@ describe("findInstallationForLoginDetailed", () => {
   test("an inconclusive org probe sets degraded", async () => {
     const id = uid();
     route("personal", isPersonal, bare(404));
-    route("list", isList, json(200, [{ id, account: { login: "synthetic-org", type: "Organization" } }]));
+    route("list", isList, json(200, [{ id, account: { id: OPS_ALLOWED_ACCOUNT_IDS[0], login: "synthetic-org", type: "Organization" } }]));
     route("mint", isMint(id), tokenOk());
     route("members", (u) => u.includes("/members/"), bare(503));
     expect(await settle(findInstallationForLoginDetailed("ops", "synthetic-user"))).toEqual({
@@ -609,7 +666,7 @@ describe("findInstallationForLoginDetailed", () => {
   test("an org member is found", async () => {
     const id = uid();
     route("personal", isPersonal, bare(404));
-    route("list", isList, json(200, [{ id, account: { login: "synthetic-org", type: "Organization" } }]));
+    route("list", isList, json(200, [{ id, account: { id: OPS_ALLOWED_ACCOUNT_IDS[0], login: "synthetic-org", type: "Organization" } }]));
     route("mint", isMint(id), tokenOk());
     route("members", (u) => u.includes("/members/"), bare(204));
     expect((await settle(findInstallationForLoginDetailed("ops", "synthetic-user"))).installationId).toBe(id);
@@ -702,7 +759,7 @@ describe("caller deadline on installation token mints", () => {
     route(
       "list",
       (u) => u.includes("/app/installations?per_page=100"),
-      json(200, [{ id: only, account: { login: "synthetic-org-c", type: "Organization" } }]),
+      json(200, [{ id: only, account: { id: OPS_ALLOWED_ACCOUNT_IDS[0], login: "synthetic-org-c", type: "Organization" } }]),
     );
     route("mint-only", isMint(only), bare(401));
     const p = findInstallationForLoginDetailed("ops", "synthetic-user", ctl.signal);
@@ -722,8 +779,8 @@ describe("caller deadline on installation token mints", () => {
       "list",
       (u) => u.includes("/app/installations?per_page=100"),
       json(200, [
-        { id: first, account: { login: "synthetic-org-a", type: "Organization" } },
-        { id: second, account: { login: "synthetic-org-b", type: "Organization" } },
+        { id: first, account: { id: OPS_ALLOWED_ACCOUNT_IDS[0], login: "synthetic-org-a", type: "Organization" } },
+        { id: second, account: { id: OPS_ALLOWED_ACCOUNT_IDS[0], login: "synthetic-org-b", type: "Organization" } },
       ]),
     );
     route("mint-first", isMint(first), () => {

@@ -157,10 +157,10 @@ describe("github-app-manifest.json symbol parity", () => {
     expect(m.hook_attributes?.url).toContain("/api/webhooks/github");
   });
 
-  test("callback_urls is an array with >= 3 entries", () => {
+  test("callback_urls is empty on ops manifest (OAuth decoupled to soleur-customer, #14428)", () => {
     const m = JSON.parse(readFileSync(MANIFEST_PATH, "utf-8")) as Manifest;
     expect(Array.isArray(m.callback_urls)).toBe(true);
-    expect(m.callback_urls.length).toBeGreaterThanOrEqual(3);
+    expect(m.callback_urls).toEqual([]);
   });
 
   test("default_permissions.administration === 'write'", () => {
@@ -467,6 +467,11 @@ describe("github-app-customer-manifest.json least-privilege parity (ADR-350)", (
       "pull_request",
       "push",
       "workflow_run",
+    ]);
+    expect(m.callback_urls).toEqual([
+      "https://app.soleur.ai/api/auth/github-resolve/callback",
+      "https://api.soleur.ai/auth/v1/callback",
+      "https://ifsccnjhymdmidffkzhl.supabase.co/auth/v1/callback",
     ]);
   });
 

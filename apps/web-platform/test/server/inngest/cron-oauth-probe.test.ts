@@ -151,7 +151,7 @@ beforeEach(() => {
   process.env.APP_HOST = "app.soleur.ai";
   process.env.API_HOST = "api.soleur.ai";
   process.env.SUPABASE_ANON_KEY = "eyJhbGciOi.dummy.anon";
-  process.env.OAUTH_PROBE_GITHUB_CLIENT_ID = "Iv23li9p88M5ZxYv1b7V";
+  process.env.OAUTH_PROBE_GITHUB_CLIENT_ID = "Iv23lifGzTlhd7BKUF8c";
   process.env.SUPABASE_PROJECT_REF = "ifsccnjhymdmidffkzhl";
   process.env.GITHUB_APP_ID = "12345";
   process.env.GITHUB_APP_PRIVATE_KEY = "-----BEGIN RSA PRIVATE KEY-----\n...\n-----END RSA PRIVATE KEY-----";
@@ -519,9 +519,30 @@ describe("cronOauthProbeHandler — issue-filing branch", () => {
       runbookUrl: "https://example/runbook",
     });
     expect(body).toContain("Required GitHub App callback URLs");
+    expect(body).toContain("`soleur-customer`");
+    expect(body).toContain("`Iv23lifGzTlhd7BKUF8c`");
+    expect(body).toContain("https://github.com/organizations/jikig-ai/settings/apps/soleur-customer");
+    expect(body).not.toContain("soleur-ai");
+    expect(body).not.toContain("Iv23li9p88M5ZxYv1b7V");
     expect(body).toContain("https://app.soleur.ai/api/auth/github-resolve/callback");
     expect(body).toContain("https://api.soleur.ai/auth/v1/callback");
     expect(body).toContain("https://ifsccnjhymdmidffkzhl.supabase.co/auth/v1/callback");
+  });
+
+  it("buildIssueBody falls back to canonical soleur-customer client_id when OAUTH_PROBE_GITHUB_CLIENT_ID is invalid or unset", async () => {
+    process.env.OAUTH_PROBE_GITHUB_CLIENT_ID = "not-valid-id";
+    const { __TESTING__ } = await importHandler();
+    const body = __TESTING__.buildIssueBody({
+      failureMode: "github_app_suspended",
+      failureDetail: "suspended",
+      detectedAtIso: "2026-12-23T08:00:00.000Z",
+      runUrl: "https://example/run/2",
+      runbookUrl: "https://example/runbook",
+    });
+    expect(body).toContain("`soleur-customer`");
+    expect(body).toContain("`Iv23lifGzTlhd7BKUF8c`");
+    expect(body).not.toContain("not-valid-id");
+    expect(body).not.toContain("soleur-ai");
   });
 
   it("buildIssueBody omits the callback URL block on non-callback failures", async () => {
