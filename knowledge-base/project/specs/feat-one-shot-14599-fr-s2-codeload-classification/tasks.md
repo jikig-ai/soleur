@@ -22,7 +22,7 @@ Plan: `knowledge-base/project/plans/2026-12-23-fix-fr-s2-probe-codeload-token-30
 
 ## 3. Checks (plan Phase 3)
 
-- [ ] 3.1 In one tool call, after a load check: the probe suite, shellcheck, `fixture-relative-assert.test.sh`, `grep-q-pipe-guard.test.sh`, the affected gate
+- [x] 3.1 In one tool call, after a load check: the probe suite, shellcheck, `fixture-relative-assert.test.sh`, `grep-q-pipe-guard.test.sh`, the affected gate (the affected gate did not finish: see session-state.md, Verification pass)
 - [x] 3.2 Mutation matrix, every row seen RED (at most three suite copies at a time)
 - [ ] 3.3 CI's required `test` check on the pushed head
 

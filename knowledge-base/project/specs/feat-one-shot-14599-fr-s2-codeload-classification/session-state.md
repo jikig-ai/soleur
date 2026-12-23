@@ -73,3 +73,9 @@ Pin tests, class ledger: `class=stand-in reader round=1 class-fix=landed run-tim
 Local checks on ef54e7740f: probe suite 451 passed, 0 failed (337 s); `fixture-relative-assert` and `grep-q-pipe-guard` rc 0; `shellcheck -S warning` rc 0.
 
 Affected gate on ef54e7740f: NOT passed. It hit its 2400 s budget on a loaded host (rc 1, `failed-before-budget`) with 118 of 323 selected suites green. The one red, `scratch-residue`, was a timeout of its `sh-ship-unpushed` leaf; that suite alone passes (279 of 279). The rest is unmeasured and is owed to a full CI run on the final head.
+
+## Compound Phase
+
+- Learning: `knowledge-base/project/learnings/integration-issues/2026-12-23-github-tarball-302-says-nothing-about-the-sha.md`
+- No rule, skill or constitution change: the root cause is covered by the plan skill, and AC7 keeps this PR to the probe files and `knowledge-base/`.
+- Archival deferred to `soleur:ship` (the post-merge phase still reads the plan).
