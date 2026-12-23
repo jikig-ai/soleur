@@ -120,3 +120,32 @@ dedup: 60 raw → 30 unique. This table was written after the first fixes were m
 | consult 2 | lost-ack-recovery | coverage consult | fixed, runbook; ten displaced push runs exist, the last on 2026-12-07 |
 
 class=cq-assert-anchor-not-bare-token round=0 class-fix=landed run-time-binding=yes, the preflight body is executed and the Terraform reader runs on the real tree
+
+### Fix round 1, on `73c0c781be..7faf4840b4`, 2026-12-23
+
+13 of 13 seats returned: no P1. Scan gate: `ok engine=mixed files=7 rules=220 findings=20 scanned=6 unscannable=0`; `git blame` puts all 20 rows on lines older than the range. The first canary went to a general-purpose agent, which the guard does not cover, and printed; repeated with a review seat it was denied, and only then were the seats sent.
+
+dedup: 34 raw → 18 unique. Written before the round's fixes were committed.
+
+| Raw finding | Defect key | Seats | Disposition |
+|---|---|---|---|
+| UI-1, AN-8, CQ2-1, AS2-1 | lost-host-skips-resume | user-impact, agent-native, code-quality, architecture | fixed: steps 1 to 4 are skipped, step 5 is not |
+| CS2-1, PERF-4, R2-TDR-1 | m35-in-a-subshell | simplicity, performance, test-design | fixed: fed by redirection, so it counts |
+| DIG-2, SEC-R2, UI-4, AN-9, AS2-4 | disk-key-repair-text | data-integrity, security, user-impact, agent-native, architecture | fixed: points to the §5c procedure; the false "locks the volume" is gone |
+| AS2-2 | re-run-of-a-displaced-apply | architecture | fixed |
+| CS2-2 | delete-command-under-dispatch-advice | simplicity | fixed: paragraph moved |
+| UI-2, UI-3 | lost-pushes-and-replayed-steps | user-impact | fixed, plan and outage step 5 |
+| SEC-R1 | route-through-DOPPLER_TOKEN_PRD | security | fixed, ADR-241 and plan |
+| SE2-1, SEC-R3, R2-TDR-3 | sibling-rule-claim | structural, security, test-design | claim narrowed, three reader gaps fixed (C25) |
+| structural P3s | upload in a composite, plain file, nested folders | structural | nested folders fixed; the rest are residuals (C25) |
+| PAT2-1, PAT2-2, PAT2-3 | c4-leftovers | pattern | fixed |
+| CS2-3 | env-binding-claim | simplicity | fixed, ADR-241 |
+| CS2-4 | CS-7 marked fixed | simplicity | correction: the `.tf` header was cut from 59 to 56 comment lines only, and the rehearsal command is still in two runbooks; both left as they are |
+| CQ2-2 to CQ2-6 | leftover wording | code-quality | fixed |
+| AN-10 | open ends of the case list | agent-native | fixed |
+| AS2-3, AS2-5 | revert fallback | architecture | fixed |
+| R2-TDR-2 | wrapped-secret-set | test-design | fixed: continuations joined, rows d7c and d7d |
+| TS-4 | pins-that-do-not-block | typescript | fixed: back in I1 (C26) |
+
+class=sibling shapes round=1 class-fix=landed run-time-binding=no, a token made in the same apply is unknown in the plan and another root's plan lacks these resources (C25, Terraform behaviour not tested)
+class=cq-assert-anchor-not-bare-token round=1 class-fix=landed run-time-binding=n/a (m35 is a counting defect in the harness)

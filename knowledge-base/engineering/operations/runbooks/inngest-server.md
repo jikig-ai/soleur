@@ -251,7 +251,8 @@ until a cutover sets it.
 a trustworthy read: an `inngest-host-replace` of a host that still exists cannot proceed while the instrument is
 blind. This is document-only; there is no bypass input. **A host that is gone from Hetzner is a different case:**
 dispatch `apply_target=inngest-host` (the state to dispatch matrix below). That job does not read this token, so
-nothing in this section blocks it.
+nothing in this section blocks it. If the flag was `done`, the new host inherits it: the job is green, and the
+scheduler starts only after `op=resume`.
 
 **Repair line: `DOPPLER_TOKEN_INNGEST_FLIP_READ` missing, stale or dead.** Re-running the apply repairs none of
 them: the value comes from Tier B. Each write or dispatch below needs its own owner go that names the command.
@@ -260,12 +261,17 @@ Find the case first:
 - `inngest_flip_read_token_absent` with "does not hold it": the copy is missing. Do repair 1. For any other reason
   text (for example "ran on the legacy Tier-A arm", which means `DOPPLER_TOKEN_INFRA_PRIVILEGED` is empty in the job)
   or any other `inngest_flip_read_token_*` verdict, use the refusal list in `infra-credential-tiers-8209.md`.
-- `inngest_flip_read_token=delivered`, then `names list exit 124`, or any exit during a Doppler incident: the read
-  failed, which says nothing about the token. Dispatch the rehearsal (step 3) again before any repair.
+- `inngest_flip_read_token=delivered`, then `names list exit 124`, any exit during a Doppler incident, or any other
+  `no verdict could be formed` text (an empty list, a list that is not JSON, a failed read of `INNGEST_CUTOVER_FLIP`):
+  the read failed, which says nothing about the token. Dispatch the rehearsal (step 3) again before any repair. If it
+  fails the same way again, wait for Doppler to recover; do not rotate.
+- `DOPPLER_TOKEN_INNGEST_FLIP_READ is empty`: read the loader step's verdict and use the first bullet. A run on a
+  commit from before PR 2 has no such verdict: dispatch a fresh run from `main`.
 - `inngest_flip_read_token=delivered`, then any other `names list exit <N>`: the copy is stale or the token is dead.
   Run the relay's `verify` stage to tell them apart. `tierb_copy=unequal`: the copy is stale, do repair 1.
   `tierb_copy=equal` and the rehearsal fails again: the token is dead, do repair 2. Do not rotate on the exit code
-  alone: rotating a live token kills the copy that was working.
+  alone: rotating a live token kills the copy that was working. If `verify` refuses before it prints `tierb_copy=`,
+  follow its refusal text; for `d1_list_at_limit`, see step 1 of the outage repair order.
 
 1. Copy MISSING or STALE: re-run the relay
    `apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh`, stage `relay-tierb-secret`
@@ -307,7 +313,7 @@ The full order, with the evidence each step needs, is the outage repair order in
 
 *Dated note, 2026-12-22 (#12158, #9927 step D2-3 PR 2):* the owner seeded the Tier-B copy on 2026-12-22, and PR 2 moved
 the preflight to it and retired the repo secret. The secret is gone once PR 2's merge apply has logged the destroy.
-Until 2026-12-22 the preflight read the repo secret, and re-running the apply was a repair; it no longer is.
+Until PR 2 merged, the preflight read the repo secret, and re-running the apply was a repair; it no longer is.
 
 **Measured 2026-09-17:** two replaces and 76 minutes with no live scheduler, because the cause
 was invisible until the host journal was read — see
@@ -2972,7 +2978,7 @@ plan-derived scope refusal the rehearsal carried to its report). The annotations
 | `scope-ledger-unreadable` | the ledger row is missing, duplicated, or carries zero or two scope sentences, or one that does not read exactly `Hop 1 is verified for Inngest vX.Y.Z linux <arch> only` (a negated or hedged form) | repair the ledger row |
 | `foreign-secret-name` | `soleur-inngest/prd` holds a name the boot isolation check rejects (names only, never values) | remove the name from the config, or admit it in the `CHKEOF` check in `cloud-init-inngest.yml` |
 | `names-floor` | fewer than six admitted names | restore the missing admitted secrets |
-| `names-luks-key` | the config holds no `INNGEST_REDIS_LUKS_KEY`; the new host would stop at boot because it cannot open the Redis volume | restore the key first: the value is still in Terraform state, and a wrong value locks the volume |
+| `names-luks-key` | the config holds no `INNGEST_REDIS_LUKS_KEY`; the new host would stop at boot because it cannot open the Redis volume | never read, copy or type the value: this check reads names only, so a wrong value passes it and the new host still cannot open the volume. Follow `inngest-luks-cutover-6894.md` §5c, row "Doppler secret deleted": a `manual-rerun` of the per-merge apply, on the owner's go, puts back the value held in state. If that plan would also create `random_password.inngest_redis_luks`, stop: state lost it too |
 | `id-pin-missing` / `id-pin-mismatch` | the pin is absent, malformed, `none`, or disagrees with state, the live read, or the apply-time re-read (id, name or `app` label) | rehearse again, read the live id from its `[inngest-rehearsal]` line, approve the new printed command; no destroy happened. A `id-pin-mismatch` line's `api_ids=` carries the live ids |
 | `id-pin-unreadable` | the Hetzner server read failed or is not a server list (an instrument fault, never zero servers) | re-run; if it persists, check the Hetzner API status and `HCLOUD_TOKEN` in `prd_terraform` |
 | `instrument-fault` | a read failed (Doppler, crane, the ledger, the plan); never a pass, never downgraded, and a rehearsal stops on it too | re-run; if it persists, the `stage=` in the line says which read (`scope-read`, `scope-plan`, `image-read`, `image-config`, `image-digest`, `priv`, `crane-install`, `crane-login`, `names-token`, `names-read`, `names-extract`, `names-shape`, `names-exec`, `names-output`). `crane-install` and `crane-login` need github.com and GHCR: during their outage there is no fallback, and no destroy happens |

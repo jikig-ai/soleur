@@ -1489,13 +1489,15 @@ other jobs) and lets an older run decide.
 or dispatch below needs its own owner go that names the command, so the owner's response time is part
 of the outage.
 
-0. Is the host gone from Hetzner? Then skip this order: dispatch `apply_target=inngest-host` (state to
-   dispatch matrix in `inngest-server.md`). That job does not read this token.
+0. Is the host gone from Hetzner? Then skip steps 1 to 4: take the matching row of the state to dispatch
+   matrix in `inngest-server.md` (usually `apply_target=inngest-host`, which does not read this token), then
+   do step 5. A new host inherits `done` too, and that job is green without a running scheduler.
 1. Re-run the relay's `relay-tierb-secret` stage: plan, then the apply command it prints. If the
    token itself is dead, do repair 2 in `inngest-server.md` (§The inherited-done preflight) first; that
    section says how to tell a dead token from a stale copy or a Doppler fault. If the relay refuses with
    `d1_list_at_limit` and the outage cannot wait, the fallback is the revert of PR 2 (Revert rule below),
-   which makes the token readable from any pushed branch again.
+   which makes the token readable from any pushed branch again. After that revert skip step 2, and in step 3
+   expect only the green inherited-done step, not `delivered`.
 2. Run `verify`. `tierb_copy=equal` with evidence `confirmed` or `pending` is enough to go on. Any
    other evidence follows its own remedy above first.
 3. Dispatch the plan-only rehearsal, which applies nothing. It must show
@@ -1503,9 +1505,11 @@ of the outage.
    the real replace needs: `gh workflow run apply-web-platform-infra.yml -f apply_target=inngest-host-replace -f confirm=REPLACE-INNGEST-HOST -f plan_only=true -f reason="rehearsal: Tier-B delivery of the flip-read token"`.
 4. Dispatch the real replace with the command the rehearsal printed. It carries the server id; without
    `expected_inngest_server_id` the dispatch is refused.
-5. If `INNGEST_CUTOVER_FLIP` was `done`, the replaced host does not start the scheduler. Dispatch
+5. If `INNGEST_CUTOVER_FLIP` was `done`, the new host does not start the scheduler. Dispatch
    `gh workflow run cutover-inngest.yml --repo jikig-ai/soleur --ref main -f op=resume`, get the `inngest-cutover` environment
-   approval, and confirm that the scheduler runs. The outage is not over before this step.
+   approval, and confirm that the scheduler runs. The outage is not over before this step. Then redeliver the
+   GitHub webhooks that failed during it (`origin-tls-strict-flip.md`, redelivery recipe): GitHub does not retry.
+   Do not re-fire missed cron ticks by hand; each fires once on resume.
 6. Run `verify` again after the next ordinary Tier-B run, until it reports `confirmed`.
 
 `equal` proves that two copies match, not that the token works. The rehearsal is that proof.
@@ -1544,7 +1548,9 @@ written before the cutover):
 1. Revert PR 2, and wait for its apply. If the follow-up PR that drops the secret's `-target` line has
    merged, the revert must also restore that line, or the create is never planned. Dispatch no host
    replace until step 2 passes: the reverted job reads an empty secret, and a newer pending run can
-   displace the apply. If that apply failed or was superseded, re-run it first.
+   displace the apply. If that apply failed or was displaced, do step 2 first: a newer apply may already have
+   created the secret. If the name is absent, dispatch `apply_target=manual-rerun` from `main`; a create needs no
+   ack. Do not re-run the old run: it would apply an older tree over a newer one.
 2. Confirm that the repo secret exists again:
    `gh secret list --repo jikig-ai/soleur | grep -c '^DOPPLER_TOKEN_INNGEST_FLIP_READ'` prints `1`.
 3. Delete the Tier-B key with the command below, then confirm with a names-only read that the name is absent.
@@ -1552,17 +1558,17 @@ written before the cutover):
 
 Deleting the key while PR 2 is in force blocks every Inngest host replace.
 
-**After PR 2's destroy, never re-run an apply run or a host-replace run from before PR 2's merge**, and never
-run `break-glass-apply.sh` from an older checkout. An old apply creates the repo secret again, and a create
-needs no `[ack-destroy]`. An old host-replace run reads an empty secret, and its message still advises
-re-running the apply. Dispatch a fresh run from `main` instead.
-
 ```bash
 doppler secrets delete DOPPLER_TOKEN_INNGEST_FLIP_READ -p soleur-infra-privileged -c prd --yes >/dev/null
 ```
 
-The delete is an owner-gated production write. The rule also lives in ADR-241's 2026-12-22 entry,
-which a revert of PR 1 does not remove.
+The delete is an owner-gated production write. The rule also lives in ADR-241's 2026-12-22 entry.
+Revert the code of PR 2 only and keep its documentation changes, or this order goes with the revert.
+
+**After PR 2's destroy, never re-run an apply run or a host-replace run from before PR 2's merge**, and never
+run `break-glass-apply.sh` from an older checkout. An old apply creates the repo secret again, and a create
+needs no `[ack-destroy]`. An old host-replace run reads an empty secret, and its message still advises
+re-running the apply. Dispatch a fresh run from `main` instead.
 
 **If PR 2's merge apply did not delete the repo secret** (its queued run was displaced by a newer one, it failed,
 or the ack was missing): the ack is read from the commits of that one push, so no later push carries it. Every

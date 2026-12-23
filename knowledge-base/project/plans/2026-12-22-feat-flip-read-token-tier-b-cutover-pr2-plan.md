@@ -353,7 +353,7 @@ the preflight, which is the safe direction.
 5. if the flag was `done`, `cutover-inngest.yml -f op=resume` on its own go, plus the environment approval;
 6. `verify` again after the next ordinary Tier-B run, until `confirmed`.
 
-A host that is gone from Hetzner takes `apply_target=inngest-host` instead: that job does not read this token.
+A host that is gone from Hetzner takes `apply_target=inngest-host` instead of steps 1 to 4: that job does not read this token. Step 5 still applies.
 
 **Undoing PR 1 as well:** revert PR 2, confirm the repo secret exists again, delete the Tier-B key (owner go), then revert PR 1.
 
@@ -383,13 +383,13 @@ Either would create the secret again, and a create needs no ack.
 | `knowledge-base/engineering/operations/runbooks/apply-web-platform-infra-job-rationale.md` | Phase 4 |
 | `knowledge-base/engineering/architecture/decisions/ADR-241-terraform-credentials-are-tiered-main-only-environment-secrets.md` | Appended entry |
 | `knowledge-base/engineering/architecture/decisions/ADR-282-sole-copy-luks-volume-protection-set.md` | Appended note, two dated markers |
-| `knowledge-base/engineering/architecture/diagrams/model.c4` | Two edges |
+| `knowledge-base/engineering/architecture/diagrams/model.c4` | Two edges, and the stale ADR-241 D2 sentences (C23) |
 | `knowledge-base/engineering/architecture/diagrams/model.likec4.json` | Regenerated |
 
 Edit only if a count or pin moves: `.claude/hooks/grep-q-pipe-guard.test.sh`, `scripts/guard-vacuity-floor.test.sh`,
 `apps/web-platform/infra/doppler-no-fallback.test.sh`.
-Read and left alone: `tests/scripts/lib/inngest-replace-preflight.sh` (it reads the name from its environment, wherever that
-comes from) and `apps/web-platform/infra/inngest-arm-write-token.tf` (its three mentions stay true).
+Added at review (C18): `tests/scripts/lib/inngest-replace-preflight.sh` and `apps/web-platform/infra/inngest-replace-preflight.test.sh`.
+Read and left alone: `apps/web-platform/infra/inngest-arm-write-token.tf` (its three mentions stay true).
 
 ## Files to Create
 
@@ -420,10 +420,13 @@ json conflicts by regenerating.
 
 **If this lands broken, the user experiences:** a longer outage of scheduled and background work. A broken delivery blocks
 `inngest_host_replace` at its preflight, so a broken but still existing Inngest host could not be replaced until the relay is re-run.
-While the scheduler is down, an action the user approves is not carried out (`503 enqueue_unavailable`), and reminders, inbound email,
-work started by a repository push, failed-payment follow-up and pending erasure requests wait. Each repair step needs an owner go, so the
-owner's response time adds to the outage. A host that is gone from Hetzner is rebuilt by `apply_target=inngest-host`, which does not read
-this token. No running service is affected by the merge itself.
+While the scheduler is down, an action the user approves is not carried out (`503 enqueue_unavailable`): the user must approve it again, and
+an approval older than 23 hours is abandoned. Armed reminders, queued runs and pending erasure requests wait. A new reminder can fail and
+must be set again. Inbound email and failed-payment events are retried by their provider for a limited, unmeasured time. **A repository
+push is lost until its webhook is redelivered** (recipe in `origin-tls-strict-flip.md`, named in step 5 of the outage order). On resume each
+missed cron tick fires once. A step that was in flight may run twice: an accepted, unmeasured residual of any host replace. Each repair step
+needs an owner go, so the owner's response time adds to the outage. A host that is gone from Hetzner is rebuilt by
+`apply_target=inngest-host`, which does not read this token; it needs `op=resume` too. No running service is affected by the merge itself.
 
 **A stale copy gives no early signal.** If a merge apply re-creates the token, the Tier-B copy is dead and nothing says so until the next
 host replace. The mitigation is the runbook rule: run the relay's `verify` after any apply that creates or replaces the token.
@@ -435,7 +438,8 @@ addresses. G4 (the plan shows exactly one destroy) and G6 (nothing else queued i
 `INNGEST_SIGNING_KEY` and `INNGEST_EVENT_KEY`. This PR removes one route by which any pushed branch can read those keys. **It reduces
 the exposure and does not close it.** A pushed branch can still reach them through Terraform state, which holds the generated key values
 themselves, this token and four sibling tokens (#14331), and through the read/write repo secret `DOPPLER_TOKEN_INNGEST_ARM` (#12158
-steps 4 and 5).
+steps 4 and 5). The signing and event keys are also in `soleur/prd`, which the repo secret `DOPPLER_TOKEN_PRD` reads; neither #14331 nor the
+arm token's revoke closes that.
 The token is not rotated here, so a copy taken since 2026-11-05 still works; rotation waits for #14331.
 
 **Brand-survival threshold:** single-user incident
@@ -700,7 +704,7 @@ processing, recipient or category of data; one access path to a credential is re
 | The seeded copy is unequal or unusable | G2 before the merge; G7 after it. Failure stops before any destroy of the host |
 | The ack covers another delete | G4 evidence, G6 queue read, and the exact plan line in Phase 6 |
 | The apply is superseded | G6; Rollback section, last paragraph |
-| A host is lost between the merge and G7 | Gone from Hetzner: `apply_target=inngest-host`, which does not read this token. Broken but present: the preflight fails closed; relay re-run or revert. The owner may prefer to run G7 straight after the apply |
+| A host is lost between the merge and G7 | Gone from Hetzner: `apply_target=inngest-host`, which does not read this token, then `op=resume`. Broken but present: the preflight fails closed; relay re-run or revert. The owner may prefer to run G7 straight after the apply |
 | The Tier-B key is deleted during an incident, following the old runbook | Runbook removal order and relay remedies say the host replace is blocked until the re-seed |
 | #14356: the seed-to-PR-2 window | Started 2026-12-22T21:09:20Z, closes at the logged destroy. Until the merge, if this PR stalls, the recorded advice is to delete the Tier-B key; the date is the owner's to set. After the merge that advice no longer applies, because deleting the key blocks the host replace |
 | #14331 says it lands before the next Inngest host replace | Ask the owner for its priority and date together with G5. The CPO recommends p1, dated near the arm-token work. The answer does not block this merge |
