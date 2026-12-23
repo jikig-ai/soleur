@@ -36,7 +36,7 @@ The plan holds the detail and the pass conditions. `Ref #14551`, never `Closes`.
 - [x] 5.4 Limit the capture harnesses to the scripted command and remove the real `bwrap` before a model turn
 - [x] 5.5 New capture file with two recorders; capture on 0.3.321; add its path to both trigger lists
 - [x] 5.6 Delete the builder-tail, mount and bridge scanners, each with its replacement
-- [ ] 5.7 Network-cache harness: overlay first, `shim-ran`, two controls; rehearse on 0.3.353 from a clean worktree
+- [x] 5.7 Network-cache harness: overlay first, `shim-ran`, two controls; rehearse on 0.3.353 from a clean worktree
 
 ## 6. Group E, deploy gate and runbook
 
