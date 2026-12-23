@@ -292,11 +292,11 @@ No other domain is affected. No user interface, regulated data, new infrastructu
 
 Before merge:
 
-- [ ] **AC1.** `clean` prints `FR_S2 read=codeload target=nonexistent auth=token http=302 follow=404 grant=none` and the same for `out_of_network`, `follow=200` for `parent_reachable` and `parent`, no `control=` line, and `FR_S2 shape=codeload verdict=no_token_delta wiring=ok`.
-- [ ] **AC2.** `follow-bad`, `follow-cut` and `ctl-iii` print the exact `follow=` words in the Design table. The 302 and the non-gzip 200 fail control ii, the 503 fails controls iii and iv, and the cut-off alone makes the codeload shape inconclusive.
-- [ ] **AC3.** Every `fr_s2_follow_url` row passes on the exact word, and a refused Location causes no request.
-- [ ] **AC4.** The grant canary is in no scenario's output and on no curl argv, no curl call to codeload carries Authorization, and the script has exactly one curl call that is not `bc_curl`.
-- [ ] **AC5.** The Phase 1 failing rows are in `red-run.md`, and every mutation row was seen RED.
+- [x] **AC1.** `clean` prints `FR_S2 read=codeload target=nonexistent auth=token http=302 follow=404 grant=none` and the same for `out_of_network`, `follow=200` for `parent_reachable` and `parent`, no `control=` line, and `FR_S2 shape=codeload verdict=no_token_delta wiring=ok`.
+- [x] **AC2.** `follow-bad`, `follow-cut` and `ctl-iii` print the exact `follow=` words in the Design table. The 302 and the non-gzip 200 fail control ii, the 503 fails controls iii and iv, and the cut-off alone makes the codeload shape inconclusive.
+- [x] **AC3.** Every `fr_s2_follow_url` row passes on the exact word, and a refused Location causes no request.
+- [x] **AC4.** The grant canary is in no scenario's output and on no curl argv, no curl call to codeload carries Authorization, and the script has exactly one curl call that is not `bc_curl`.
+- [x] **AC5.** The Phase 1 failing rows are in `red-run.md`, and every mutation row was seen RED.
 - [ ] **AC6.** `bash plugins/soleur/test/fr-s2-probe.test.sh` exits 0 with `BOUNDS measure=1110 revoke=115` unchanged, and CI's required `test` check is green on the pushed head.
 - [ ] **AC7.** `git diff --name-only origin/main...HEAD` lists only the files above and `knowledge-base/`, nothing under `.github/`. The PR body has `Ref #14599` and no closing keyword for it.
 
