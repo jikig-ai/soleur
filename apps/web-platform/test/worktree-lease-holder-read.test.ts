@@ -309,12 +309,15 @@ describe("readWorktreeLeaseCensus & formatWorktreeLeaseCensusLine (Vehicle #3, R
     expect(censusAbortSpy).toHaveBeenCalledWith(expect.any(AbortSignal));
   });
 
-  test("formatWorktreeLeaseCensusLine emits boot_id=unknown server_id=unknown when boot fields are null", () => {
+  test("formatWorktreeLeaseCensusLine emits roster_hosts=none and boot_id=unknown server_id=unknown when empty/null, and filters non-HOST_KEY_RE keys", () => {
     const line = formatWorktreeLeaseCensusLine(
       {
         status: "ok",
         counts: {
-          rosterHosts: {},
+          rosterHosts: {
+            "1bad-digit": 5,
+            ["a".repeat(32)]: 4,
+          },
           rosterTotal: 0,
           fallbackHetzner: 0,
           fallbackMachine: 0,
@@ -330,6 +333,8 @@ describe("readWorktreeLeaseCensus & formatWorktreeLeaseCensusLine (Vehicle #3, R
         numericServerId: null,
       },
     );
-    expect(line).toMatch(/host_source=unresolved boot_id=unknown server_id=unknown$/);
+    expect(line).toBe(
+      "worktree_lease_census status=ok roster_hosts=none roster_total=0 fallback_hetzner=0 fallback_machine=0 unrecognized=0 live_total=0 host_source=unresolved boot_id=unknown server_id=unknown",
+    );
   });
 });

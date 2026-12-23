@@ -551,6 +551,32 @@ describe("startQuietWindowReporter — optional worktree_lease_census tick (Vehi
     clearInterval(timer);
   });
 
+  it("defaultFormatLeaseCensusLine enforces HOST_KEY_RE parity (rejects leading-digit and 32-char keys, emits roster_hosts=none)", async () => {
+    mockReadPausedDetailed.mockResolvedValue(AUTH_OFF);
+    const readLeaseCensus = vi.fn().mockResolvedValue({
+      status: "ok",
+      counts: {
+        rosterHosts: { "1web": 2, ["a".repeat(32)]: 3 },
+        rosterTotal: 0,
+        fallbackHetzner: 0,
+        fallbackMachine: 0,
+        unrecognized: 0,
+        liveTotal: 0,
+      },
+    });
+    const timer = startQuietWindowReporter({
+      readCounts: () => ({ ccQueries: 0, legacySessions: 0 }),
+      readLeaseCensus,
+      hostBootReport: BOOT,
+      intervalMs: 1000,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(String(mockLogWarn.mock.calls[1][1])).toBe(
+      "worktree_lease_census status=ok roster_hosts=none roster_total=0 fallback_hetzner=0 fallback_machine=0 unrecognized=0 live_total=0 host_source=web-host-key boot_id=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee server_id=123931471",
+    );
+    clearInterval(timer);
+  });
+
   it("a throwing readLeaseCensus emits status=unknown at WARN with structured payload and NEVER suppresses agent_sessions_live", async () => {
     mockReadPausedDetailed.mockResolvedValue(AUTH_OFF);
     const readLeaseCensus = vi.fn().mockRejectedValue(new Error("lease db down"));

@@ -34,7 +34,7 @@ import type {
   formatWorktreeLeaseCensusLine,
   WorktreeLeaseCensusResult,
 } from "@/server/worktree-write-lease";
-import type { HostIdentityBootReport } from "@/server/host-identity";
+import { HOST_KEY_RE, type HostIdentityBootReport } from "@/server/host-identity";
 
 const FEATURE = "quiet-window";
 
@@ -338,7 +338,7 @@ function defaultFormatLeaseCensusLine(
     case "ok": {
       const c = census.counts;
       const rosterEntries = Object.keys(c.rosterHosts)
-        .filter((k) => /^[a-z0-9][a-z0-9-]{0,31}$/.test(k))
+        .filter((k) => HOST_KEY_RE.test(k))
         .sort()
         .map((k) => `${k}:${c.rosterHosts[k]}`);
       const rosterSummary = rosterEntries.length > 0 ? rosterEntries.join(",") : "none";
