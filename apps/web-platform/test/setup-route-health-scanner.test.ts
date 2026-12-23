@@ -146,13 +146,8 @@ vi.mock("@/server/github-login", () => ({
   resolveGithubLoginForUser: vi.fn(async () => ({ ok: true, login: "synthetic-caller" })),
 }));
 vi.mock("@/server/reachable-installations", () => ({
-  resolveReachableInstallationIdsDetailed: vi.fn(async () => ({
-    ids: [42],
-    membershipIds: [],
-    membershipDegraded: false,
-    loginLookupDegraded: false,
-  })),
-  resolveOwningInstallationForRepoDetailed: vi.fn(async () => ({
+  BINDING_AUTHORITY_DEADLINE_MS: 20_000,
+  checkBindingAuthority: vi.fn(async () => ({
     outcome: "owned",
     installId: 42,
   })),

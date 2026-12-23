@@ -480,9 +480,12 @@ const CALL_NAMES = [
   "checkCallerRepoWriteAccess",
   "checkCallerCanCreateRepoUnder",
   "checkAppAuth",
+  "assertInstallationKindAllowed",
   "resolveReachableInstallationIdsDetailed",
   "resolveReachableInstallationIds",
+  "resolveMembershipInstallationIdsDetailed",
   "resolveOwningInstallationForRepoDetailed",
+  "checkBindingAuthority",
 ] as const;
 
 let cachedSourceFiles: string[] | null = null;

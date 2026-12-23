@@ -119,6 +119,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 // ===========================================================================
@@ -355,7 +356,7 @@ describe("Phase 2: Skip redirect via on-click fetch", () => {
     });
   });
 
-  test("Connect Existing with network error falls back to GitHub redirect", async () => {
+  test("Connect Existing with network error shows retryable FailedState instead of GitHub redirect (#14377)", async () => {
     setupFetchMock({
       "/api/repo/repos": () => Promise.reject(new Error("Network error")),
     });
@@ -366,8 +367,105 @@ describe("Phase 2: Skip redirect via on-click fetch", () => {
     await userEvent.click(connectBtn);
 
     await waitFor(() => {
-      expect(screen.getByText("Connecting to GitHub")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Try Again" })).toBeInTheDocument();
     });
+    expect(screen.queryByText("Connecting to GitHub")).not.toBeInTheDocument();
+  });
+
+  test.each([
+    ["503 from detect-installation", 400, 503, "We couldn't verify your GitHub App installation with GitHub just now. Nothing was changed. Try again in a minute."],
+    ["500 from detect-installation", 400, 500, "Failed to resolve GitHub identity"],
+    ["429 from detect-installation", 400, 429, "Too many requests. Please wait before trying again."],
+    ["500 from repos", 500, 200, "Failed to resolve GitHub identity"],
+    ["429 from repos", 429, 200, "Too many requests. Please wait before trying again."],
+  ])("Connect Existing with %s renders retryable FailedState and never github_redirect or Beta-ineligibility (#14377)", async (_label, reposStatus, detectStatus, message) => {
+    let detectCalls = 0;
+    setupFetchMock({
+      "/api/repo/repos": () =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({ error: reposStatus === 400 ? "GitHub App not installed" : message }),
+            { status: reposStatus },
+          ),
+        ),
+      "/api/repo/detect-installation": () => {
+        detectCalls += 1;
+        if (detectCalls === 1) {
+          // Passive mount stays calm on choose
+          return Promise.resolve(
+            new Response(JSON.stringify({ installed: false, reason: "not_installed" }), { status: 200 }),
+          );
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify({ error: message }), { status: detectStatus }),
+        );
+      },
+    });
+
+    render(<ConnectRepoPage />);
+
+    const connectBtn = await screen.findByText("Connect Project");
+    await userEvent.click(connectBtn);
+
+    expect(await screen.findByRole("button", { name: "Try Again" })).toBeInTheDocument();
+    expect(screen.getByText(message)).toBeInTheDocument();
+    expect(screen.queryByText("Connecting to GitHub")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Beta Tester/i)).not.toBeInTheDocument();
+  });
+
+  test("429 with Retry-After header formats wait hint and non-string 5xx .error body falls back cleanly (#14373/#14377)", async () => {
+    setupFetchMock({
+      "/api/repo/repos": () =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({ error: "Too many requests." }),
+            { status: 429, headers: { "Retry-After": "180" } },
+          ),
+        ),
+    });
+
+    const first = render(<ConnectRepoPage />);
+    await userEvent.click(await screen.findByText("Connect Project"));
+    expect(await screen.findByRole("button", { name: "Try Again" })).toBeInTheDocument();
+    expect(screen.getByText(/Please wait about 3 minutes before trying again\./i)).toBeInTheDocument();
+    first.unmount();
+
+    // Non-string error payload from a proxy 502 must not crash React rendering
+    setupFetchMock({
+      "/api/repo/repos": () =>
+        Promise.resolve(
+          new Response(JSON.stringify({ error: { nested: "bad-gateway" } }), { status: 502 }),
+        ),
+    });
+    render(<ConnectRepoPage />);
+    await userEvent.click(await screen.findByText("Connect Project"));
+    expect(await screen.findByRole("button", { name: "Try Again" })).toBeInTheDocument();
+    expect(screen.queryByText(/bad-gateway|\[object Object\]/i)).not.toBeInTheDocument();
+  });
+
+  test("pending create callback 429 renders retryable FailedState instead of create-failed copy (#14373)", async () => {
+    sessionStorage.setItem(
+      "soleur_create_project",
+      JSON.stringify({ name: "synthetic-project", isPrivate: true }),
+    );
+    setCallbackParams("?installation_id=12345&setup_action=install");
+    setupFetchMock({
+      "/api/repo/install": () =>
+        Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 })),
+      "/api/repo/create": () =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({ error: "Too many requests. Please wait before trying again." }),
+            { status: 429, headers: { "Retry-After": "120" } },
+          ),
+        ),
+    });
+
+    render(<ConnectRepoPage />);
+
+    expect(await screen.findByRole("button", { name: "Try Again" })).toBeInTheDocument();
+    expect(screen.getByText(/Please wait about 2 minutes before trying again\./i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Connect existing repo instead" })).not.toBeInTheDocument();
   });
 
   test("Connect Existing with installation but no repos shows no-projects state", async () => {

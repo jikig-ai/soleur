@@ -32,8 +32,7 @@ const mockProvisionWorkspaceWithRepo = vi.fn();
 const mockWriteRepoColsToWorkspace = vi.fn();
 const mockWriteRepoCloningFlipToWorkspace = vi.fn();
 const mockClearKbSyncHeldCols = vi.fn(async (..._a: unknown[]) => {});
-const mockResolveReachable = vi.fn();
-const mockResolveOwning = vi.fn();
+const mockCheckBindingAuthority = vi.fn();
 const mockResolveActiveWorkspace = vi.fn();
 const mockEvaluateRepoConnect = vi.fn();
 
@@ -96,10 +95,9 @@ vi.mock("@sentry/nextjs", () => ({
   getCurrentScope: () => ({ setUser: vi.fn() }),
 }));
 vi.mock("@/server/reachable-installations", () => ({
-  resolveReachableInstallationIdsDetailed: (...a: unknown[]) =>
-    mockResolveReachable(...a),
-  resolveOwningInstallationForRepoDetailed: (...a: unknown[]) =>
-    mockResolveOwning(...a),
+  BINDING_AUTHORITY_DEADLINE_MS: 20_000,
+  checkBindingAuthority: (...a: unknown[]) =>
+    mockCheckBindingAuthority(...a),
 }));
 vi.mock("@/server/auto-sync-trigger", () => ({
   triggerHeadlessSync: mockTriggerHeadlessSync,
@@ -178,13 +176,7 @@ describe("POST /api/repo/setup — quiet-window kill-switch & background start t
     mockGetUser.mockResolvedValue({ data: { user: { id: "user-1", email: "u@example.com" } } });
     mockRpc.mockResolvedValue({ data: true, error: null });
     mockResolveActiveWorkspace.mockResolvedValue({ ok: true, workspaceId: "user-1" });
-    mockResolveReachable.mockResolvedValue({
-      ids: [42],
-      membershipIds: [],
-      membershipDegraded: false,
-      loginLookupDegraded: false,
-    });
-    mockResolveOwning.mockResolvedValue({ outcome: "owned", installId: 42 });
+    mockCheckBindingAuthority.mockResolvedValue({ outcome: "owned", installId: 42 });
     mockProvisionWorkspaceWithRepo.mockResolvedValue("/workspaces/user-1");
     mockWriteRepoColsToWorkspace.mockResolvedValue(undefined);
     mockWriteRepoCloningFlipToWorkspace.mockImplementation(
