@@ -1,4 +1,4 @@
-import { describe, test, expect, vi, beforeEach } from "vitest";
+import { describe, test, expect, vi, beforeEach, afterEach } from "vitest";
 import { renderHook, act, waitFor } from "@testing-library/react";
 
 // ---------------------------------------------------------------------------
@@ -38,6 +38,10 @@ describe("useReconnect", () => {
     vi.clearAllMocks();
     installLocation();
     sessionStorage.clear();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
   test("calls onReconnected on { installed: true } and never redirects", async () => {

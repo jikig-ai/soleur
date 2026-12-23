@@ -119,6 +119,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 // ===========================================================================
@@ -410,6 +411,60 @@ describe("Phase 2: Skip redirect via on-click fetch", () => {
     expect(screen.getByText(message)).toBeInTheDocument();
     expect(screen.queryByText("Connecting to GitHub")).not.toBeInTheDocument();
     expect(screen.queryByText(/Beta Tester/i)).not.toBeInTheDocument();
+  });
+
+  test("429 with Retry-After header formats wait hint and non-string 5xx .error body falls back cleanly (#14373/#14377)", async () => {
+    setupFetchMock({
+      "/api/repo/repos": () =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({ error: "Too many requests." }),
+            { status: 429, headers: { "Retry-After": "180" } },
+          ),
+        ),
+    });
+
+    const first = render(<ConnectRepoPage />);
+    await userEvent.click(await screen.findByText("Connect Project"));
+    expect(await screen.findByRole("button", { name: "Try Again" })).toBeInTheDocument();
+    expect(screen.getByText(/Please wait about 3 minutes before trying again\./i)).toBeInTheDocument();
+    first.unmount();
+
+    // Non-string error payload from a proxy 502 must not crash React rendering
+    setupFetchMock({
+      "/api/repo/repos": () =>
+        Promise.resolve(
+          new Response(JSON.stringify({ error: { nested: "bad-gateway" } }), { status: 502 }),
+        ),
+    });
+    render(<ConnectRepoPage />);
+    await userEvent.click(await screen.findByText("Connect Project"));
+    expect(await screen.findByRole("button", { name: "Try Again" })).toBeInTheDocument();
+  });
+
+  test("pending create callback 429 renders retryable FailedState instead of create-failed copy (#14373)", async () => {
+    sessionStorage.setItem(
+      "soleur_create_project",
+      JSON.stringify({ name: "synthetic-project", isPrivate: true }),
+    );
+    setCallbackParams("?installation_id=12345&setup_action=install");
+    setupFetchMock({
+      "/api/repo/install": () =>
+        Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 })),
+      "/api/repo/create": () =>
+        Promise.resolve(
+          new Response(
+            JSON.stringify({ error: "Too many requests. Please wait before trying again." }),
+            { status: 429, headers: { "Retry-After": "120" } },
+          ),
+        ),
+    });
+
+    render(<ConnectRepoPage />);
+
+    expect(await screen.findByRole("button", { name: "Try Again" })).toBeInTheDocument();
+    expect(screen.getByText(/Please wait about 2 minutes before trying again\./i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Connect existing repo instead" })).not.toBeInTheDocument();
   });
 
   test("Connect Existing with installation but no repos shows no-projects state", async () => {

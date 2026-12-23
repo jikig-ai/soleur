@@ -22,10 +22,15 @@ import {
  *  - `{ installed: true }`  → call `onReconnected()` (surface-specific refresh),
  *    unless detect answered `bound: false` (installation found but not bound to
  *    this repository) → redirect to `/connect-repo`, where setup decides.
- *  - `{ installed: false }` / non-200 / thrown → fall LOUD to both the user
- *    (redirect to `/connect-repo`) AND ops (client-observability → Sentry)
- *    before redirecting; persist `soleur_return_to` so the post-OAuth
- *    `consumeReturnTo` lands the user back where they froze.
+ *  - `>= 500`, `429`, or thrown network error from `detect-installation` when
+ *    `options` is provided → surface retryable error via `resetupError`
+ *    instead of redirecting (reports `>= 500` and thrown errors via
+ *    client-observability; skips Sentry noise on expected `429` throttle).
+ *  - `{ installed: false }` or non-retryable non-200 (or `options` omitted) →
+ *    fall LOUD to both the user (redirect to `/connect-repo`) AND ops
+ *    (client-observability → Sentry, except `429`) before redirecting; persist
+ *    `soleur_return_to` so the post-OAuth `consumeReturnTo` lands the user
+ *    back where they froze.
  *
  * FIX 1b (reconnect recovery) — when `options.repoStatus !== "ready"` and a
  * connected `options.repoUrl` is present, the button does what its own error
@@ -64,8 +69,9 @@ export interface UseReconnectOptions {
 /**
  * Terminal re-setup outcome:
  *  - `false` — none (initial, or reset on the next `reconnect()`).
- *  - `"retryable"` — the setup POST failed or the background clone reached a
- *    terminal `error`; reconnecting again may succeed.
+ *  - `"retryable"` — `detect-installation` hit a transient `>= 500`/`429`/network
+ *    error (when `options` is provided), the setup POST failed, or the
+ *    background clone reached a terminal `error`; reconnecting again may succeed.
  *  - `"access_denied"` — setup refused with `repo_access_denied`; reconnecting
  *    the same repository is usually refused again, so the surface also offers
  *    a different repository (the refusal is uniform, so a transient GitHub
@@ -151,24 +157,17 @@ export function useReconnect(
           new Error("detect-installation returned installed:false"),
           { feature: "kb-reconnect", op: "detect-installation-fallback" },
         );
-      } else if (res.status >= 500 || res.status === 429) {
-        if (res.status >= 500) {
+      } else {
+        if (res.status !== 429) {
           warnSilentFallback(
             new Error(`detect-installation returned HTTP ${res.status}`),
             { feature: "kb-reconnect", op: "detect-installation-fallback" },
           );
         }
-        if (options) {
+        if ((res.status >= 500 || res.status === 429) && options) {
           setResetupError("retryable");
           return;
         }
-        redirectToConnectRepo();
-        return;
-      } else {
-        warnSilentFallback(
-          new Error(`detect-installation returned HTTP ${res.status}`),
-          { feature: "kb-reconnect", op: "detect-installation-fallback" },
-        );
       }
       redirectToConnectRepo();
     } catch (err) {

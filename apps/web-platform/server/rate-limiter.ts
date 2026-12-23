@@ -98,20 +98,26 @@ export class SlidingWindowCounter {
       this.windows.set(key, timestamps);
     }
     timestamps.push(now);
+    // Cap per-key retention to the newest `maxRequests` timestamps: mathematically
+    // identical for `isLimited()` and `retryAfterSeconds()` while bounding memory.
+    if (timestamps.length > this.config.maxRequests) {
+      timestamps.splice(0, timestamps.length - this.config.maxRequests);
+    }
   }
 
   /**
-   * Seconds until the oldest active entry expires out of the sliding window,
+   * Seconds until enough active entries expire to drop below `maxRequests`,
    * clamped to `[1, ceil(windowMs / 1000)]`. Returns `1` when no active entry exists.
    */
   retryAfterSeconds(key: string): number {
     const now = Date.now();
     const timestamps = this.compact(key, now);
     const maxSeconds = Math.max(1, Math.ceil(this.config.windowMs / 1000));
-    if (!timestamps || timestamps.length === 0) {
+    if (!timestamps) {
       return 1;
     }
-    const remainingMs = timestamps[0] + this.config.windowMs - now;
+    const idx = Math.max(0, timestamps.length - this.config.maxRequests);
+    const remainingMs = timestamps[idx] + this.config.windowMs - now;
     return Math.min(maxSeconds, Math.max(1, Math.ceil(remainingMs / 1000)));
   }
 
@@ -313,6 +319,7 @@ export function logRateLimitRejection(
     category: "rate-limit",
     message: `Layer ${layer} triggered for ${key}`,
     level: "warning",
+    ...(Object.keys(extra).length > 0 ? { data: extra } : {}),
   });
 }
 

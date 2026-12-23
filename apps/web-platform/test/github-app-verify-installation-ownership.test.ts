@@ -293,4 +293,52 @@ describe("verifyInstallationOwnership", () => {
     const logged = JSON.stringify([...mockLog.warn.mock.calls, ...mockLog.error.mock.calls]);
     expect(logged).not.toContain("synthetic-caller");
   });
+
+  test("forwards AbortSignal to details, token-mint, and org-membership fetches and aborts mid-flight with zero PII", async () => {
+    const id = uid();
+    const ac = new AbortController();
+    const seenSignals: Array<{ url: string; signal: AbortSignal | null | undefined }> = [];
+    route(isDetails(id), details(id, ORG));
+    route(isMint(id), tokenOk());
+    route(isMembers, bare(204));
+    mockFetch.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const url = String(input);
+      seenSignals.push({ url, signal: init?.signal });
+      const r = routes.find((x) => x.match(url));
+      if (!r) throw new Error(`unrouted fetch: ${url}`);
+      const next = r.queue.length > 1 ? r.queue.shift()! : r.queue[0];
+      return next();
+    });
+
+    const ok = await settle(verifyInstallationOwnership("ops", id, "synthetic-caller", ac.signal));
+    expect(ok).toEqual({ verified: true });
+    expect(seenSignals.length).toBeGreaterThanOrEqual(3);
+    for (const s of seenSignals) {
+      expect(s.signal).toBeDefined();
+    }
+
+    // Mid-flight abort during org-membership probe returns 502 fault cleanly with zero PII
+    const id2 = uid();
+    const ac2 = new AbortController();
+    routes.length = 0;
+    route(isDetails(id2), details(id2, ORG));
+    route(isMint(id2), tokenOk());
+    mockFetch.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const url = String(input);
+      if (isMembers(url)) {
+        ac2.abort();
+        expect(init?.signal?.aborted).toBe(true);
+        throw new DOMException("aborted", "AbortError");
+      }
+      const r = routes.find((x) => x.match(url));
+      if (!r) throw new Error(`unrouted fetch: ${url}`);
+      const next = r.queue.length > 1 ? r.queue.shift()! : r.queue[0];
+      return next();
+    });
+
+    const aborted = await settle(verifyInstallationOwnership("ops", id2, "synthetic-caller", ac2.signal));
+    expect(aborted).toEqual(FAULT);
+    const logged = JSON.stringify([...mockLog.warn.mock.calls, ...mockLog.error.mock.calls]);
+    expect(logged).not.toContain("synthetic-caller");
+  });
 });

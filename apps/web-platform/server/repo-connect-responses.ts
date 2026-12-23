@@ -317,13 +317,38 @@ type RepoUrlReadChain = {
 };
 
 /**
+ * Exhaustive classification of {@link RepoConnectRefusalOutcome} into security
+ * refusals that count against the cross-route refusal limiter (#14373) vs.
+ * non-security preconditions (`identity-required`, `unparseable-repo-url`).
+ */
+export function isSecurityRepoConnectRefusal(
+  outcome: RepoConnectRefusalOutcome,
+): boolean {
+  switch (outcome) {
+    case "installation-not-bound":
+    case "no-write":
+    case "not-visible":
+    case "other-installation":
+      return true;
+    case "identity-required":
+    case "unparseable-repo-url":
+      return false;
+    default: {
+      const unreachable: never = outcome;
+      return unreachable;
+    }
+  }
+}
+
+/**
  * Decide whether `candidateInstallationId` may be written to `workspaceId`.
  * Any write that leaves `repo_url` and `github_installation_id` both non-null
- * completes a binding, so it passes the same authority as the setup route:
- * resolveOwningInstallationForRepoDetailed with the caller's login read by
- * resolveGithubLoginForUser and owner/repo from parseGithubOwnerRepoStrict.
+ * completes a binding, so it passes the same `checkBindingAuthority` helper
+ * used by setup, cron-workspace-sync-health, and recheck-repo-bindings (#14374),
+ * with owner/repo from `parseGithubOwnerRepoStrict`.
  *
- * `identity` may be passed when the route already read the caller's login.
+ * `identity` and `signal` may be passed when the route already resolved the
+ * caller's login or owns a request-level deadline.
  */
 export async function decideInstallationWriteForWorkspace(args: {
   service: InstallationWriteServiceLike;

@@ -476,7 +476,8 @@ describe("POST /api/repo/detect-installation — installation verification refus
     mockFindInstallationForLogin.mockResolvedValue(1234);
   });
 
-  test("a 403 refusal answers not-installed with installation_not_bound, logs hashed userId, and writes nothing", async () => {
+  test("a 403 refusal answers not-installed with installation_not_bound, logs hashed userId, charges refusal quota, and writes nothing", async () => {
+    for (let i = 0; i < 9; i += 1) recordRepoConnectRefusal("user-123");
     mockVerifyInstallationOwnership.mockResolvedValue({
       verified: false,
       status: 403,
@@ -497,6 +498,75 @@ describe("POST /api/repo/detect-installation — installation verification refus
       expect.any(String),
     );
     expect(mockLoggerWarn.mock.calls[0][0]).not.toHaveProperty("userId");
+
+    // 10th refusal tripped the cross-route cap: next request returns 429 before GitHub calls
+    const blocked = await POST(makeRequest());
+    expect(blocked.status).toBe(429);
+    expect(Number(blocked.headers.get("Retry-After"))).toBeGreaterThan(60);
+    expect(mockVerifyInstallationOwnership).toHaveBeenCalledTimes(1);
+  });
+
+  test("records refusal quota on stored-unbound, personal-unbound, write InstallationNotBoundError, and unbound-reachable paths (#14373)", async () => {
+    const { InstallationNotBoundError } = await import("@/server/github/installation-errors");
+    // 1. Stored unbound installation
+    _resetRepoBindRateLimitsForTesting();
+    for (let i = 0; i < 9; i += 1) recordRepoConnectRefusal("user-123");
+    mockResolveInstallationIdForWorkspace.mockResolvedValueOnce(9001);
+    mockAssertCustomerInstallationBound.mockRejectedValueOnce(new InstallationNotBoundError(9001));
+    expect((await (await POST(makeRequest())).json())).toEqual({
+      installed: false,
+      reason: INSTALLATION_NOT_BOUND_CODE,
+    });
+    expect((await POST(makeRequest())).status).toBe(429);
+
+    // 2. Personal unbound installation
+    _resetRepoBindRateLimitsForTesting();
+    for (let i = 0; i < 9; i += 1) recordRepoConnectRefusal("user-123");
+    mockAssertCustomerInstallationBound.mockRejectedValueOnce(new InstallationNotBoundError(1234));
+    expect((await (await POST(makeRequest())).json())).toEqual({
+      installed: false,
+      reason: INSTALLATION_NOT_BOUND_CODE,
+    });
+    expect((await POST(makeRequest())).status).toBe(429);
+
+    // 3. Write-boundary InstallationNotBoundError (no-repo path)
+    _resetRepoBindRateLimitsForTesting();
+    for (let i = 0; i < 9; i += 1) recordRepoConnectRefusal("user-123");
+    mockVerifyInstallationOwnership.mockResolvedValueOnce({ verified: true });
+    mockWriteRepoColsToWorkspace.mockRejectedValueOnce(new InstallationNotBoundError(1234));
+    expect((await (await POST(makeRequest())).json())).toEqual({
+      installed: false,
+      reason: INSTALLATION_NOT_BOUND_CODE,
+    });
+    expect((await POST(makeRequest())).status).toBe(429);
+
+    // 4. Write-boundary InstallationNotBoundError (write path)
+    _resetRepoBindRateLimitsForTesting();
+    for (let i = 0; i < 9; i += 1) recordRepoConnectRefusal("user-123");
+    setupTableRoutes({
+      users: { select: { github_username: "synthetic-caller" } },
+      workspaces: { select: { repo_url: "https://github.com/synthetic-caller/my-repo" } },
+    });
+    mockVerifyInstallationOwnership.mockResolvedValueOnce({ verified: true });
+    mockCheckBindingAuthority.mockResolvedValueOnce({ outcome: "owned", installId: 1234 });
+    mockWriteRepoColsToWorkspace.mockRejectedValueOnce(new InstallationNotBoundError(1234));
+    expect((await (await POST(makeRequest())).json())).toEqual({
+      installed: false,
+      reason: INSTALLATION_NOT_BOUND_CODE,
+    });
+    expect((await POST(makeRequest())).status).toBe(429);
+
+    // 5. All reachable installations unbound
+    _resetRepoBindRateLimitsForTesting();
+    for (let i = 0; i < 9; i += 1) recordRepoConnectRefusal("user-123");
+    mockFindInstallationForLogin.mockResolvedValueOnce(null);
+    mockResolveReachable.mockResolvedValueOnce([7777]);
+    mockFilterBoundInstallationIds.mockResolvedValueOnce([]);
+    expect((await (await POST(makeRequest())).json())).toEqual({
+      installed: false,
+      reason: INSTALLATION_NOT_BOUND_CODE,
+    });
+    expect((await POST(makeRequest())).status).toBe(429);
   });
 
   test("a 502 upstream verification fault answers retryable 503 with Retry-After 30, neutral copy, zero duplicate Sentry report, and zero refusal charge (#14377)", async () => {
@@ -609,7 +679,8 @@ describe("POST /api/repo/detect-installation — solo workspace that already has
     ["no-write", { outcome: "no-write" }],
     ["not-visible", { outcome: "not-visible" }],
     ["owned by another installation", { outcome: "owned", installId: 77 }],
-  ] as const)("%s: no write; installed:false with the typed reason", async (_label, result) => {
+  ] as const)("%s: no write; installed:false with the typed reason and charges refusal quota", async (_label, result) => {
+    for (let i = 0; i < 9; i += 1) recordRepoConnectRefusal("user-123");
     mockCheckBindingAuthority.mockResolvedValue(result);
 
     const response = await POST(makeRequest());
@@ -619,6 +690,21 @@ describe("POST /api/repo/detect-installation — solo workspace that already has
       installed: false,
       reason: INSTALLATION_NOT_BOUND_CODE,
     });
+    expect(mockWriteRepoColsToWorkspace).not.toHaveBeenCalled();
+
+    // Verify this security refusal incremented the cross-route cap
+    const blocked = await POST(makeRequest());
+    expect(blocked.status).toBe(429);
+  });
+
+  test("a deadline-stage indeterminate binding check returns retryable 503 immediately without un-signaled fallback", async () => {
+    mockCheckBindingAuthority.mockResolvedValue({ outcome: "indeterminate", stage: "deadline" });
+
+    const response = await POST(makeRequest());
+    expect(response.status).toBe(503);
+    expect(response.headers.get("Retry-After")).toBe("30");
+    expect(await response.json()).toEqual({ error: REPO_INSTALL_VERIFY_UNAVAILABLE_ERROR });
+    expect(mockResolveReachable).not.toHaveBeenCalled();
     expect(mockWriteRepoColsToWorkspace).not.toHaveBeenCalled();
   });
 

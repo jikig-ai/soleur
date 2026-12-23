@@ -53,11 +53,11 @@ export async function POST(request: Request) {
   if (!userId) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
-  if (repoBindRateLimited("create", userId)) {
-    return repoBindRateLimitResponse();
-  }
   if (repoRefusalRateLimited("create", userId)) {
     return repoRefusalRateLimitResponse(userId);
+  }
+  if (repoBindRateLimited("create", userId)) {
+    return repoBindRateLimitResponse();
   }
 
   // #8211 / Vehicle #3 quiet-window (CTO Fork T5): register in-flight start strictly

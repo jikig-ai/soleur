@@ -2,12 +2,12 @@
 // scripts/recheck-repo-bindings.ts
 //
 // Read-only post-deploy re-check for the authorization hardening on the
-// repo-setup path. Runs the SHIPPED binding predicate (the reachable-set read
-// and resolveOwningInstallationForRepoDetailed, with the login read through
-// resolveGithubLoginForUser and owner/repo from parseGithubOwnerRepoStrict)
-// against every workspace whose repo_url and github_installation_id are both
-// set. A binding PASSES when any of its owners yields `owned` with the stored
-// installation id.
+// repo-setup path. Runs the SHIPPED `checkBindingAuthority` helper (caller
+// login via `resolveGithubLoginForUser`, membership-only installation ids,
+// and `resolveOwningInstallationForRepoDetailed`, with owner/repo from
+// `parseGithubOwnerRepoStrict`) against every workspace whose repo_url and
+// github_installation_id are both set. A binding PASSES when any of its owners
+// yields `owned` with the stored installation id.
 //
 // Output contract:
 //   - stdout: exactly `TOTAL=<n> PASS=<n> FAIL=<n> INDETERMINATE=<n>`, plus
@@ -252,7 +252,7 @@ export async function checkBinding(
   if (!parsed) return { verdict: "FAIL", cls: "malformed-repo-url" };
   const owners = bindingOwners(row.id, members);
   if (owners.length === 0) return { verdict: "FAIL", cls: "no-owner" };
-  // GitHub path segments are case-insensitive; the setup route lowercases too.
+  // GitHub path segments are case-insensitive; `checkBindingAuthority` lowercases too.
   const owner = parsed.owner.toLowerCase();
   const repo = parsed.repo.toLowerCase();
   const verdicts: OwnerVerdict[] = [];

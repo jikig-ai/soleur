@@ -480,6 +480,7 @@ const CALL_NAMES = [
   "checkCallerRepoWriteAccess",
   "checkCallerCanCreateRepoUnder",
   "checkAppAuth",
+  "assertInstallationKindAllowed",
   "resolveReachableInstallationIdsDetailed",
   "resolveReachableInstallationIds",
   "resolveMembershipInstallationIdsDetailed",

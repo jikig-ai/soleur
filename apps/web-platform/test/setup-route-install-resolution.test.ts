@@ -333,12 +333,16 @@ describe("POST /api/repo/setup — install resolution", () => {
   });
 
   test("a degraded identity read answers 500 and makes no write or refusal charge", async () => {
+    for (let i = 0; i < 9; i += 1) recordRepoConnectRefusal("user-1");
     mockCheckBindingAuthority.mockResolvedValue({ outcome: "identity-unavailable" });
 
     const res = await POST(makeRequest({ repoUrl: REPO_URL }));
     expect(res.status).toBe(500);
     expect(await res.json()).toEqual({ error: "Failed to resolve GitHub identity" });
+    expect(workspacesUpdateCalls).toEqual([]);
     expect(mockProvisionWorkspaceWithRepo).not.toHaveBeenCalled();
+    // Did not increment refusal counter: next request still reaches checkBindingAuthority
+    expect((await POST(makeRequest({ repoUrl: REPO_URL }))).status).toBe(500);
   });
 
   test("a caller with no GitHub login gets 403 github_identity_required and does not consume refusal quota", async () => {
@@ -567,9 +571,11 @@ describe("POST /api/repo/setup — install resolution", () => {
       recordRepoConnectRefusal("user-1");
     }
 
-    const res = await POST(makeRequest({ repoUrl: REPO_URL }));
-    expect(res.status).toBe(429);
-    expect(Number(res.headers.get("Retry-After"))).toBeGreaterThanOrEqual(1);
+    for (let i = 0; i < 6; i += 1) {
+      const res = await POST(makeRequest({ repoUrl: REPO_URL }));
+      expect(res.status).toBe(429);
+      expect(Number(res.headers.get("Retry-After"))).toBeGreaterThan(60);
+    }
     expect(mockResolveActiveWorkspace).not.toHaveBeenCalled();
     expect(mockCheckBindingAuthority).not.toHaveBeenCalled();
   });
@@ -589,6 +595,29 @@ describe("POST /api/repo/setup — install resolution", () => {
     const blocked = await POST(makeRequest({ repoUrl: REPO_URL }));
     expect(blocked.status).toBe(429);
     expect(mockCheckBindingAuthority).toHaveBeenCalledTimes(3);
+  });
+
+  test("records refusal quota on collapsed covered-probe and write-boundary InstallationNotBoundError (#14373)", async () => {
+    const { InstallationNotBoundError } = await import("@/server/github/installation-errors");
+    const { COVERED_PROBE_STAGE } = await import("@/server/covered-probe");
+
+    // 1. collapsed covered-probe refusal
+    _resetRepoBindRateLimitsForTesting();
+    for (let i = 0; i < 9; i += 1) recordRepoConnectRefusal("user-1");
+    mockCheckBindingAuthority.mockResolvedValueOnce({
+      outcome: "indeterminate",
+      stage: COVERED_PROBE_STAGE,
+    });
+    expect((await POST(makeRequest({ repoUrl: REPO_URL }))).status).toBe(403);
+    expect((await POST(makeRequest({ repoUrl: REPO_URL }))).status).toBe(429);
+
+    // 2. write-boundary InstallationNotBoundError during cloning flip
+    _resetRepoBindRateLimitsForTesting();
+    for (let i = 0; i < 9; i += 1) recordRepoConnectRefusal("user-1");
+    mockCheckBindingAuthority.mockResolvedValueOnce({ outcome: "owned", installId: 77 });
+    mockWriteRepoCloningFlipToWorkspace.mockRejectedValueOnce(new InstallationNotBoundError(77));
+    expect((await POST(makeRequest({ repoUrl: REPO_URL }))).status).toBe(403);
+    expect((await POST(makeRequest({ repoUrl: REPO_URL }))).status).toBe(429);
   });
 
   test("when checkBindingAuthority reports deadline expiry the route answers 503 with the deadline stage", async () => {

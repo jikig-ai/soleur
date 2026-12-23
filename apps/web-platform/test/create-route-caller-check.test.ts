@@ -219,16 +219,19 @@ describe("POST /api/repo/create — caller check", () => {
 
   test("allowed: the create check gets the workspace installation, the caller's login and a 20 s signal, then createRepo runs", async () => {
     const timeoutSpy = vi.spyOn(AbortSignal, "timeout");
-    const res = await POST(makeRequest());
-    expect(res.status).toBe(200);
-    expect(mockCheckCallerCanCreateRepoUnder).toHaveBeenCalledWith("customer", {
-      installationId: 42,
-      callerLogin: CALLER_LOGIN,
-      signal: expect.any(AbortSignal),
-    });
-    expect(timeoutSpy).toHaveBeenCalledWith(20_000);
-    expect(mockCreateRepo).toHaveBeenCalledWith("customer", 42, "synthetic-repo", true);
-    timeoutSpy.mockRestore();
+    try {
+      const res = await POST(makeRequest());
+      expect(res.status).toBe(200);
+      expect(mockCheckCallerCanCreateRepoUnder).toHaveBeenCalledWith("customer", {
+        installationId: 42,
+        callerLogin: CALLER_LOGIN,
+        signal: expect.any(AbortSignal),
+      });
+      expect(timeoutSpy).toHaveBeenCalledWith(20_000);
+      expect(mockCreateRepo).toHaveBeenCalledWith("customer", 42, "synthetic-repo", true);
+    } finally {
+      timeoutSpy.mockRestore();
+    }
   });
 
   test("a non-owner of the active workspace gets setup's 403 and nothing is created", async () => {
@@ -255,30 +258,52 @@ describe("POST /api/repo/create — caller check", () => {
   test("blocks with 429 before quiet-window or DB checks once cross-route refusal budget is exhausted (#14373)", async () => {
     for (let i = 0; i < 10; i += 1) recordRepoConnectRefusal("user-1");
 
-    const res = await POST(makeRequest());
-    expect(res.status).toBe(429);
-    expect(Number(res.headers.get("Retry-After"))).toBeGreaterThanOrEqual(1);
+    for (let i = 0; i < 6; i += 1) {
+      const res = await POST(makeRequest());
+      expect(res.status).toBe(429);
+      expect(Number(res.headers.get("Retry-After"))).toBeGreaterThan(60);
+    }
     expect(calls).toEqual([]);
     expect(mockCreateRepo).not.toHaveBeenCalled();
   });
 
-  test("records create-denied toward the refusal cap without charging identity-required (#14373)", async () => {
+  test("records create-denied, customerBindingErrorCode, and InstallationNotBoundError toward the refusal cap without charging identity-required (#14373)", async () => {
+    const { InstallationNotBoundError } = await import("@/server/github/installation-errors");
+
+    // 1. identity-required does NOT charge; create-denied DOES charge
     for (let i = 0; i < 9; i += 1) recordRepoConnectRefusal("user-1");
     mockResolveGithubLoginForUser.mockResolvedValueOnce({ ok: true, login: null });
     expect((await POST(makeRequest())).status).toBe(403);
 
-    // identity-required did NOT trip the cap; next request reaches create-check and records the 10th refusal
     mockCheckCallerCanCreateRepoUnder.mockResolvedValueOnce({
       status: "denied",
       reasonClass: "not-admin",
     });
     expect((await POST(makeRequest())).status).toBe(403);
 
-    // Next request is now blocked with 429 before touching quiet-window or DB
     calls.length = 0;
-    const blocked = await POST(makeRequest());
-    expect(blocked.status).toBe(429);
-    expect(calls).toEqual([]);
+    expect((await POST(makeRequest())).status).toBe(429);
+
+    // 2. customerBindingErrorCode charges refusal cap
+    _resetRepoBindRateLimitsForTesting();
+    for (let i = 0; i < 9; i += 1) recordRepoConnectRefusal("user-1");
+    mockAssertCustomerInstallationBound.mockRejectedValueOnce(new InstallationNotBoundError(42));
+    expect((await POST(makeRequest())).status).toBe(403);
+    expect((await POST(makeRequest())).status).toBe(429);
+
+    // 3. InstallationNotBoundError thrown by checkCallerCanCreateRepoUnder charges refusal cap
+    _resetRepoBindRateLimitsForTesting();
+    for (let i = 0; i < 9; i += 1) recordRepoConnectRefusal("user-1");
+    mockCheckCallerCanCreateRepoUnder.mockRejectedValueOnce(new InstallationNotBoundError(42));
+    expect((await POST(makeRequest())).status).toBe(403);
+    expect((await POST(makeRequest())).status).toBe(429);
+
+    // 4. InstallationNotBoundError thrown by createRepo charges refusal cap
+    _resetRepoBindRateLimitsForTesting();
+    for (let i = 0; i < 9; i += 1) recordRepoConnectRefusal("user-1");
+    mockCreateRepo.mockRejectedValueOnce(new InstallationNotBoundError(42));
+    expect((await POST(makeRequest())).status).toBe(403);
+    expect((await POST(makeRequest())).status).toBe(429);
   });
 
   test("the active workspace failing to resolve answers 503 before the owner gate", async () => {

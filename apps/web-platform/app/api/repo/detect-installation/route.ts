@@ -20,6 +20,7 @@ import {
   customerBindingErrorCode,
   decideInstallationWriteForWorkspace,
   githubIdentityUnavailable,
+  isSecurityRepoConnectRefusal,
   logRepoConnectRefusal,
   recordRepoConnectRefusal,
   repoBindRateLimited,
@@ -30,7 +31,7 @@ import {
   reportRepoAccessIndeterminate,
 } from "@/server/repo-connect-responses";
 import { hashUserIdValue } from "@/server/userid-pseudonymize";
-import { hashUserId, reportSilentFallback } from "@/server/observability";
+import { reportSilentFallback } from "@/server/observability";
 import logger from "@/server/logger";
 
 /**
@@ -98,11 +99,11 @@ export async function POST(request: Request) {
   if (!userId) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
-  if (repoBindRateLimited("detect", userId)) {
-    return repoBindRateLimitResponse();
-  }
   if (repoRefusalRateLimited("detect", userId)) {
     return repoRefusalRateLimitResponse(userId);
+  }
+  if (repoBindRateLimited("detect", userId)) {
+    return repoBindRateLimitResponse();
   }
 
   // Resolve the caller's membership-verified active workspace and enforce an
@@ -133,7 +134,7 @@ export async function POST(request: Request) {
     reportSilentFallback(ownerRes.error, {
       feature: "repo-detect",
       op: "is-workspace-owner",
-      extra: { userId, workspaceIdHash: hashUserId(activeWorkspaceId) },
+      extra: { userId, workspaceIdHash: hashUserIdValue(activeWorkspaceId) },
       message: "is_workspace_owner check failed during detect-installation",
     });
     return NextResponse.json(
@@ -151,20 +152,14 @@ export async function POST(request: Request) {
   const serviceClient = createServiceClient();
 
   // Read the stored installation from the caller's ACTIVE `workspaces` row
-  // (never unconditionally from the solo workspace `userId` — #14515).
-  // `github_username` is user-scoped and stays a `users` read.
-  const storedInstallationId = await resolveInstallationIdForWorkspace(
-    activeWorkspaceId,
-    serviceClient,
-  );
-
-  // Resolve GitHub login through the shared helper (#14377). A degraded read
-  // fails closed with 500 instead of masquerading as "no GitHub identity".
-  const identity = await resolveGithubLoginForUser(
-    serviceClient,
-    userId,
-    "repo-detect",
-  );
+  // (never unconditionally from the solo workspace `userId` — #14515) and
+  // resolve the caller's GitHub login via `resolveGithubLoginForUser` (#14377)
+  // concurrently. A degraded identity read fails closed with 500 instead of
+  // masquerading as "no GitHub identity".
+  const [storedInstallationId, identity] = await Promise.all([
+    resolveInstallationIdForWorkspace(activeWorkspaceId, serviceClient),
+    resolveGithubLoginForUser(serviceClient, userId, "repo-detect"),
+  ]);
   if (!identity.ok) {
     return githubIdentityUnavailable();
   }
@@ -297,7 +292,7 @@ export async function POST(request: Request) {
           logger.info(
             {
               userId,
-              workspaceIdHash: hashUserId(activeWorkspaceId),
+              workspaceIdHash: hashUserIdValue(activeWorkspaceId),
               installationId: personalInstallationId,
               githubLogin,
             },
@@ -328,12 +323,7 @@ export async function POST(request: Request) {
         }
         case "refuse":
           logRepoConnectRefusal({ route: "detect", outcome: decision.outcome, userId });
-          if (
-            decision.outcome === "installation-not-bound" ||
-            decision.outcome === "no-write" ||
-            decision.outcome === "not-visible" ||
-            decision.outcome === "other-installation"
-          ) {
+          if (isSecurityRepoConnectRefusal(decision.outcome)) {
             recordRepoConnectRefusal(userId);
             return NextResponse.json({
               installed: false,
@@ -344,6 +334,9 @@ export async function POST(request: Request) {
           break;
         case "indeterminate":
           reportRepoAccessIndeterminate("detect", decision.stage);
+          if (decision.stage === "deadline") {
+            return repoInstallVerifyUnavailable();
+          }
           bound = false;
           break;
         default: {

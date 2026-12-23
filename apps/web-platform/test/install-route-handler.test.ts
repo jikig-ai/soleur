@@ -340,11 +340,57 @@ describe("POST /api/repo/install — identity resolution", () => {
     mockGetUser.mockResolvedValue({ data: { user: { id: "user-capped" } } });
     for (let i = 0; i < 10; i += 1) recordRepoConnectRefusal("user-capped");
 
-    const res = await POST(makeRequest({ installationId: 100 }));
-    expect(res.status).toBe(429);
-    expect(Number(res.headers.get("Retry-After"))).toBeGreaterThanOrEqual(1);
+    // Repeated calls past the 5/min burst limit still return refusal Retry-After (> 60s),
+    // proving refusal limiter runs before the consuming burst limiter.
+    for (let i = 0; i < 6; i += 1) {
+      const res = await POST(makeRequest({ installationId: 100 }));
+      expect(res.status).toBe(429);
+      expect(Number(res.headers.get("Retry-After"))).toBeGreaterThan(60);
+    }
     expect(mockVerifyOwnership).not.toHaveBeenCalled();
     expect(mockWriteRepoColsToWorkspace).not.toHaveBeenCalled();
+  });
+
+  test("records refusal quota on every security refusal branch (binding-code, verify-403, authority-refuse, write InstallationNotBoundError) (#14373)", async () => {
+    const { InstallationNotBoundError } = await import("@/server/github/installation-errors");
+    const setupCaller = (id: string) => {
+      _resetRepoBindRateLimitsForTesting();
+      for (let i = 0; i < 9; i += 1) recordRepoConnectRefusal(id);
+      mockGetUser.mockResolvedValue({ data: { user: { id } } });
+      mockIdentitiesQuery(id, [
+        { provider: "github", identity_data: { user_name: "synthetic-caller" } },
+      ]);
+    };
+
+    // 1. customerBindingErrorCode refusal
+    setupCaller("user-ref-1");
+    mockAssertCustomerInstallationBound.mockRejectedValueOnce(new InstallationNotBoundError(100));
+    expect((await POST(makeRequest({ installationId: 100 }))).status).toBe(403);
+    expect((await POST(makeRequest({ installationId: 100 }))).status).toBe(429);
+
+    // 2. verifyInstallationOwnership 403 refusal
+    setupCaller("user-ref-2");
+    (mockVerifyOwnership as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      verified: false,
+      error: INSTALLATION_REFUSAL_ERROR,
+      status: 403,
+    });
+    expect((await POST(makeRequest({ installationId: 100 }))).status).toBe(403);
+    expect((await POST(makeRequest({ installationId: 100 }))).status).toBe(429);
+
+    // 3. decideInstallationWriteForWorkspace security refusal
+    setupCaller("user-ref-3");
+    workspaceRepoUrl = "https://github.com/synthetic-org/synthetic-repo";
+    vi.mocked(mockCheckBindingAuthority).mockResolvedValueOnce({ outcome: "not-visible" });
+    expect((await POST(makeRequest({ installationId: 100 }))).status).toBe(403);
+    expect((await POST(makeRequest({ installationId: 100 }))).status).toBe(429);
+
+    // 4. write-boundary InstallationNotBoundError
+    setupCaller("user-ref-4");
+    workspaceRepoUrl = null;
+    vi.mocked(mockWriteRepoColsToWorkspace).mockRejectedValueOnce(new InstallationNotBoundError(100));
+    expect((await POST(makeRequest({ installationId: 100 }))).status).toBe(403);
+    expect((await POST(makeRequest({ installationId: 100 }))).status).toBe(429);
   });
 
   test("fails closed with no write when getUserById throws and no login is stored", async () => {

@@ -15,9 +15,9 @@
 // This cron makes that class loud AND self-heals the recoverable subset (#5675):
 // arm-1 is a daily scan of `repo_status='ready' AND github_installation_id IS
 // NULL` workspaces that, for each SOLO finding, asks the same binding
-// authority the setup route uses (the owner's login via
-// resolveGithubLoginForUser, resolveReachableInstallationIdsDetailed →
-// resolveOwningInstallationForRepoDetailed) and, on `owned`, BACKFILLS
+// authority the setup route uses (`checkBindingAuthority` — owner's login via
+// `resolveGithubLoginForUser`, membership-only installation ids, and
+// `resolveOwningInstallationForRepoDetailed` on one shared deadline) and, on `owned`, BACKFILLS
 // github_installation_id via the canonical writeRepoColsToWorkspace boundary,
 // conditionally on the row still having a NULL installation and the same
 // repo_url — so the workspace becomes reachable by the push reconcile and the

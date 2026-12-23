@@ -52,7 +52,29 @@ const DENIED_NAMES: readonly string[] = [
   "apply",
 ];
 
-const SCRIPT_ONLY_DENIED_NAMES: readonly string[] = ["fetch", "githubFetch"];
+const MODULE_IMPORT_ALLOWLIST: Readonly<Record<string, Readonly<Record<string, readonly string[] | null>>>> = {
+  "server/github-login.ts": {
+    "@/server/logger": null,
+    "@/server/observability": ["reportSilentFallback"],
+  },
+  "server/reachable-installations.ts": {
+    "@/server/github-app": [
+      "awaitWithSignal",
+      "checkCallerRepoWriteAccess",
+      "findInstallationForLoginDetailed",
+      "findRepoInstallation",
+      "probeOrgMembership",
+      "generateInstallationToken",
+    ],
+    "@/server/observability": ["reportSilentFallback"],
+    "@/server/covered-probe": ["COVERED_PROBE_STAGE"],
+    "@/server/github-login": ["resolveGithubLoginForUser", "GithubLoginForUserResult"],
+    "@/server/github/app-private-key": ["AppKind"],
+    "@/server/github/customer-bindings": ["assertCustomerInstallationBound"],
+    "@/server/github/installation-errors": ["isInstallationBindingRefusalError"],
+    "@/server/github/ops-bindings": ["assertOpsInstallationAllowed"],
+  },
+};
 
 // ---------------------------------------------------------------------------
 // Guard 1 — scanner
@@ -96,23 +118,28 @@ function denyListViolations(sf: ts.SourceFile, extraDenied: readonly string[]): 
   return out;
 }
 
-function importViolations(sf: ts.SourceFile): string[] {
+const SCRIPT_ONLY_DENIED_NAMES: readonly string[] = ["fetch", "githubFetch"];
+
+function importViolationsForAllowlist(
+  sf: ts.SourceFile,
+  allowlist: Readonly<Record<string, readonly string[] | null>>,
+): string[] {
   const out: string[] = [];
   for (const stmt of sf.statements) {
     if (ts.isExportDeclaration(stmt) && stmt.moduleSpecifier) out.push("re-export");
     if (!ts.isImportDeclaration(stmt)) continue;
     const spec = (stmt.moduleSpecifier as ts.StringLiteral).text;
-    if (!Object.hasOwn(SCRIPT_IMPORT_ALLOWLIST, spec)) {
+    if (!Object.hasOwn(allowlist, spec)) {
       out.push(`import from ${spec}`);
       continue;
     }
-    const allowed = SCRIPT_IMPORT_ALLOWLIST[spec];
+    const allowed = allowlist[spec];
     const clause = stmt.importClause;
     if (!clause) {
       out.push(`side-effect import ${spec}`);
       continue;
     }
-    if (clause.name) out.push(`default import from ${spec}`);
+    if (clause.name && allowed !== null) out.push(`default import from ${spec}`);
     const bindings = clause.namedBindings;
     if (!bindings) continue;
     if (!ts.isNamedImports(bindings)) {
@@ -148,7 +175,7 @@ function scanScript(source: string | null): string[] {
   const out: string[] = [];
   if (syntaxErrors > 0) out.push("script does not parse");
   if (!callsResolver(sf)) out.push("script does not call checkBindingAuthority");
-  out.push(...importViolations(sf));
+  out.push(...importViolationsForAllowlist(sf, SCRIPT_IMPORT_ALLOWLIST));
   out.push(...denyListViolations(sf, SCRIPT_ONLY_DENIED_NAMES));
   return out;
 }
@@ -158,6 +185,12 @@ function scanModule(source: string, fileName: string): string[] {
   const { sf, syntaxErrors } = parse(source, fileName);
   const out: string[] = [];
   if (syntaxErrors > 0 || sf.statements.length === 0) out.push("module does not parse");
+  const key = Object.keys(MODULE_IMPORT_ALLOWLIST).find((k) => fileName.endsWith(k));
+  if (!key) {
+    out.push(`no module import allowlist for ${fileName}`);
+  } else {
+    out.push(...importViolationsForAllowlist(sf, MODULE_IMPORT_ALLOWLIST[key]));
+  }
   out.push(...denyListViolations(sf, []));
   return out;
 }
@@ -247,6 +280,12 @@ describe("Guard 1 — the re-check script performs zero writes", () => {
   test("mutation 15: an update added to a copy of the reachable-set module goes red", () => {
     const path = SCANNED_MODULES[1];
     const copy = `${readFileSync(path, "utf8")}\nexport async function x(s: any) { await s.from("workspaces").update({}); }\n`;
+    expect(scanModule(copy, path).length).toBeGreaterThan(0);
+  });
+
+  test("mutation 16: importing a write helper into a scanned module goes red", () => {
+    const path = SCANNED_MODULES[1];
+    const copy = `import { writeRepoColsToWorkspace } from "@/server/workspace-repo-mirror";\n${readFileSync(path, "utf8")}\nvoid writeRepoColsToWorkspace;\n`;
     expect(scanModule(copy, path).length).toBeGreaterThan(0);
   });
 });

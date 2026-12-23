@@ -14,6 +14,7 @@ import {
   customerBindingErrorCode,
   decideInstallationWriteForWorkspace,
   installationNotBoundRefusal,
+  isSecurityRepoConnectRefusal,
   logRepoConnectRefusal,
   recordRepoConnectRefusal,
   repoAccessCheckUnavailable,
@@ -44,11 +45,11 @@ export async function POST(request: Request) {
   if (!userId) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
-  if (repoBindRateLimited("install", userId)) {
-    return repoBindRateLimitResponse();
-  }
   if (repoRefusalRateLimited("install", userId)) {
     return repoRefusalRateLimitResponse(userId);
+  }
+  if (repoBindRateLimited("install", userId)) {
+    return repoBindRateLimitResponse();
   }
 
   const body = await request.json().catch(() => null);
@@ -203,12 +204,7 @@ export async function POST(request: Request) {
       break;
     case "refuse":
       logRepoConnectRefusal({ route: "install", outcome: decision.outcome, userId });
-      if (
-        decision.outcome === "installation-not-bound" ||
-        decision.outcome === "no-write" ||
-        decision.outcome === "not-visible" ||
-        decision.outcome === "other-installation"
-      ) {
+      if (isSecurityRepoConnectRefusal(decision.outcome)) {
         recordRepoConnectRefusal(userId);
         return installationNotBoundRefusal();
       }
