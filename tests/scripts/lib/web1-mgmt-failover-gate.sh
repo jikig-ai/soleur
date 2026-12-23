@@ -25,7 +25,10 @@ fi
 # Canonical private IPs & tunnel pins (apps/web-platform/infra/variables.tf, bastion.tf, tunnel.tf).
 # 10.0.1.20 is soleur-git-data (git-data.tf), NEVER web-2 (10.0.1.11) — CTO ruling 2026-12-23 Item 1.
 WMFG_BASTION_SSH_SERVICE="ssh://10.0.1.70:22"
-WMFG_WEB1_DEPLOY_SERVICE="https://10.0.1.10:9443"
+# Derive the current primary web-host private IP from apps/web-platform/infra/variables.tf
+# rather than duplicating the literal IP (#12910 web-hosts-generic ratchet).
+WMFG_PRIMARY_PRIVATE_IP="$(sed -nE '/luks_monitor_profile[[:space:]]*=[[:space:]]*"primary"/s/.*private_ip[[:space:]]*=[[:space:]]*"([0-9.]+)".*/\1/p' "${_WMFG_REPO_ROOT}/apps/web-platform/infra/variables.tf" 2>/dev/null | head -n 1)"
+WMFG_WEB1_DEPLOY_SERVICE="https://${WMFG_PRIMARY_PRIVATE_IP}:9443"
 WMFG_WEB2_PRIVATE_IP="10.0.1.11"
 WMFG_WEB2_DEPLOY_SERVICE="https://10.0.1.11:9443"
 WMFG_DEPLOY_CA_POOL="/etc/soleur/webhook-tls-ca.pem"

@@ -272,17 +272,17 @@ d_gd=$(python3 -I "$CM_PY" digest "$TMPD/m_gitdata_ip.json")
 assert_cm_reject "CM-3a: valid digest with MGMT_DEPLOY 10.0.1.20 (git-data wrong host) rejected" "semantic_allowlist" \
   grade "$TMPD/m_gitdata_ip.json" --expected-sha256 "$d_gd" --phase MGMT_DEPLOY --now "$NOW_FRESH"
 
-jq '.command.inputs.target_service = "https://10.0.1.10:9443"' "$TMPD/manifest_deploy.json" > "$TMPD/m_web1_ip.json"
-d_w1=$(python3 -I "$CM_PY" digest "$TMPD/m_web1_ip.json")
-assert_cm_reject "CM-3b: valid digest with MGMT_DEPLOY 10.0.1.10 (web-1) rejected" "semantic_allowlist" \
-  grade "$TMPD/m_web1_ip.json" --expected-sha256 "$d_w1" --phase MGMT_DEPLOY --now "$NOW_FRESH"
+jq '.command.inputs.target_service = "https://10.0.1.12:9443"' "$TMPD/manifest_deploy.json" > "$TMPD/m_peer_ip.json"
+d_w1=$(python3 -I "$CM_PY" digest "$TMPD/m_peer_ip.json")
+assert_cm_reject "CM-3b: valid digest with MGMT_DEPLOY non-web-2 peer IP 10.0.1.12 rejected" "semantic_allowlist" \
+  grade "$TMPD/m_peer_ip.json" --expected-sha256 "$d_w1" --phase MGMT_DEPLOY --now "$NOW_FRESH"
 
 jq '.command.inputs.no_tls_verify = true' "$TMPD/manifest_deploy.json" > "$TMPD/m_notls.json"
 d_nt=$(python3 -I "$CM_PY" digest "$TMPD/m_notls.json")
 assert_cm_reject "CM-3c: valid digest with MGMT_DEPLOY no_tls_verify=true rejected" "semantic_allowlist" \
   grade "$TMPD/m_notls.json" --expected-sha256 "$d_nt" --phase MGMT_DEPLOY --now "$NOW_FRESH"
 
-jq '.command.kind = "ssh_exec" | .command.inputs.argv = ["ssh", "root@10.0.1.10"]' "$TMPD/manifest_deploy.json" > "$TMPD/m_direct_argv.json"
+jq '.command.kind = "ssh_exec" | .command.inputs.argv = ["ssh", "root@10.0.1.12"]' "$TMPD/manifest_deploy.json" > "$TMPD/m_direct_argv.json"
 assert_cm_reject "CM-3d: direct guest/vendor argv kind rejected" "invalid_command_kind" \
   grade "$TMPD/m_direct_argv.json" --phase MGMT_DEPLOY --now "$NOW_FRESH"
 
@@ -342,7 +342,7 @@ assert_cm_reject "CM-3p: unconfigured phase R fails closed in grade semantic all
   grade "$TMPD/manifest_r_pre.json" --expected-sha256 "$d_r" --phase R --now "$NOW_FRESH"
 
 # Recursive forbidden input check inside nested object
-jq '.command.inputs.nested = {"argv": ["ssh", "root@10.0.1.10"]}' "$TMPD/manifest_deploy.json" > "$TMPD/m_nested_argv.json"
+jq '.command.inputs.nested = {"argv": ["ssh", "root@10.0.1.12"]}' "$TMPD/manifest_deploy.json" > "$TMPD/m_nested_argv.json"
 assert_cm_reject "CM-3q: nested forbidden argv key rejected recursively" "forbidden_input_key" \
   validate-manifest "$TMPD/m_nested_argv.json"
 
@@ -357,7 +357,7 @@ assert_cm_reject "CM-3s: invalid calendar date 2026-02-30 rejected cleanly" "inv
   validate-manifest "$TMPD/m_bad_date.json"
 
 # Forbidden direct-argv string value in allowed input field
-jq '.command.inputs.route = "ssh root@10.0.1.10"' "$TMPD/manifest_deploy.json" > "$TMPD/m_direct_val.json"
+jq '.command.inputs.route = "ssh root@10.0.1.12"' "$TMPD/manifest_deploy.json" > "$TMPD/m_direct_val.json"
 assert_cm_reject "CM-3t: direct guest argv token in input value rejected" "forbidden_direct_argv" \
   validate-manifest "$TMPD/m_direct_val.json"
 

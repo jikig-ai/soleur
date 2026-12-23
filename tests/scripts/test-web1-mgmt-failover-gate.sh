@@ -182,23 +182,23 @@ assert_fail "PRE-1b: empty actions:[] aborts DEPLOY gate" "ABORT" web1_mgmt_fail
 assert_fail "PRE-1c: resource_changes:null aborts FALLBACK gate" "ABORT" web1_mgmt_failover_gate_fallback "$TMPD/plan_null.json" "$TMPD/elig_ok.json"
 
 echo "=== 2. MGMT_SSH saved-plan gate + #14397 coordination ==="
-make_tunnel_plan "$TMPD/ssh_update.json" '["update"]' "ssh://10.0.1.70:22" "https://10.0.1.10:9443" "/etc/soleur/webhook-tls-ca.pem" false "tcp://10.0.1.30:5000"
-make_tunnel_plan "$TMPD/ssh_noop.json" '["no-op"]' "ssh://10.0.1.70:22" "https://10.0.1.10:9443" "/etc/soleur/webhook-tls-ca.pem" false "tcp://10.0.1.30:5000"
-make_live_tunnel_cfg "$TMPD/live_ssh_bastion.json" "ssh://10.0.1.70:22" "https://10.0.1.10:9443" "/etc/soleur/webhook-tls-ca.pem" false "tcp://10.0.1.30:5000"
-make_live_tunnel_cfg "$TMPD/live_ssh_web1.json" "ssh://10.0.1.10:22" "https://10.0.1.10:9443" "/etc/soleur/webhook-tls-ca.pem" false "tcp://10.0.1.30:5000"
+make_tunnel_plan "$TMPD/ssh_update.json" '["update"]' "ssh://10.0.1.70:22" "$WMFG_WEB1_DEPLOY_SERVICE" "/etc/soleur/webhook-tls-ca.pem" false "tcp://10.0.1.30:5000"
+make_tunnel_plan "$TMPD/ssh_noop.json" '["no-op"]' "ssh://10.0.1.70:22" "$WMFG_WEB1_DEPLOY_SERVICE" "/etc/soleur/webhook-tls-ca.pem" false "tcp://10.0.1.30:5000"
+make_live_tunnel_cfg "$TMPD/live_ssh_bastion.json" "ssh://10.0.1.70:22" "$WMFG_WEB1_DEPLOY_SERVICE" "/etc/soleur/webhook-tls-ca.pem" false "tcp://10.0.1.30:5000"
+make_live_tunnel_cfg "$TMPD/live_ssh_peer.json" "ssh://10.0.1.12:22" "$WMFG_WEB1_DEPLOY_SERVICE" "/etc/soleur/webhook-tls-ca.pem" false "tcp://10.0.1.30:5000"
 
 assert_ok "SSH-1a: transition update to ssh://10.0.1.70:22 passes" "PASS route=MGMT_SSH" web1_mgmt_failover_gate_ssh "$TMPD/ssh_update.json"
 assert_ok "SSH-1b (must-PASS #14397): 0-change no-op plan + live bastion readback -> ALREADY_CONVERGED" "ALREADY_CONVERGED route=MGMT_SSH" web1_mgmt_failover_gate_ssh "$TMPD/ssh_noop.json" "$TMPD/live_ssh_bastion.json"
 assert_fail "SSH-1c (CTO Item 4): 0-change no-op plan WITHOUT live readback fails closed" "live tunnel readback required" web1_mgmt_failover_gate_ssh "$TMPD/ssh_noop.json"
-assert_fail "SSH-1d (CTO Item 4): 0-change no-op plan with contradicting live web-1 readback fails closed" "live ssh. route" web1_mgmt_failover_gate_ssh "$TMPD/ssh_noop.json" "$TMPD/live_ssh_web1.json"
+assert_fail "SSH-1d (CTO Item 4): 0-change no-op plan with contradicting live peer readback fails closed" "live ssh. route" web1_mgmt_failover_gate_ssh "$TMPD/ssh_noop.json" "$TMPD/live_ssh_peer.json"
 
-jq '.resource_changes += [{address:"hcloud_server.web[\"web-1\"]",change:{actions:["delete","create"]}}]' "$TMPD/ssh_update.json" > "$TMPD/ssh_extra.json"
+jq '.resource_changes += [{address:"hcloud_server.web[\"web-3\"]",change:{actions:["delete","create"]}}]' "$TMPD/ssh_update.json" > "$TMPD/ssh_extra.json"
 assert_fail "SSH-2a: extra unauthorized resource change rejected" "out-of-scope" web1_mgmt_failover_gate_ssh "$TMPD/ssh_extra.json"
 
-make_tunnel_plan "$TMPD/ssh_wrong_ip.json" '["update"]' "ssh://10.0.1.10:22" "https://10.0.1.10:9443" "/etc/soleur/webhook-tls-ca.pem" false "tcp://10.0.1.30:5000"
-assert_fail "SSH-2b: wrong ssh target 10.0.1.10 rejected" "ssh://10.0.1.70:22" web1_mgmt_failover_gate_ssh "$TMPD/ssh_wrong_ip.json"
+make_tunnel_plan "$TMPD/ssh_wrong_ip.json" '["update"]' "ssh://10.0.1.12:22" "$WMFG_WEB1_DEPLOY_SERVICE" "/etc/soleur/webhook-tls-ca.pem" false "tcp://10.0.1.30:5000"
+assert_fail "SSH-2b: wrong ssh target 10.0.1.12 rejected" "ssh://10.0.1.70:22" web1_mgmt_failover_gate_ssh "$TMPD/ssh_wrong_ip.json"
 
-make_tunnel_plan "$TMPD/ssh_destroy.json" '["delete","create"]' "ssh://10.0.1.70:22" "https://10.0.1.10:9443" "/etc/soleur/webhook-tls-ca.pem" false "tcp://10.0.1.30:5000"
+make_tunnel_plan "$TMPD/ssh_destroy.json" '["delete","create"]' "ssh://10.0.1.70:22" "$WMFG_WEB1_DEPLOY_SERVICE" "/etc/soleur/webhook-tls-ca.pem" false "tcp://10.0.1.30:5000"
 assert_fail "SSH-2c: replace/destroy action on tunnel config rejected" "must be update" web1_mgmt_failover_gate_ssh "$TMPD/ssh_destroy.json"
 
 # Cross-route immutability + closed 4-rule inventory + after_unknown + config[1]
@@ -227,7 +227,7 @@ assert_fail "SSH-2j: non-object after_unknown=[] rejected" "after_unknown" web1_
 jq '.resource_changes[0].change.after.config[0].ingress_rule[1].path = "/break"' "$TMPD/ssh_update.json" > "$TMPD/ssh_path.json"
 assert_fail "SSH-2k: path-scoped ssh.soleur.ai rule rejected in MGMT_SSH" "closed 4-rule" web1_mgmt_failover_gate_ssh "$TMPD/ssh_path.json"
 
-jq '.resource_changes[0].change.after.config[0].ingress_rule = [{hostname:"rogue.soleur.ai",service:"http://10.0.1.10:8080"}] + .resource_changes[0].change.after.config[0].ingress_rule' "$TMPD/ssh_update.json" > "$TMPD/ssh_extra_rule.json"
+jq '.resource_changes[0].change.after.config[0].ingress_rule = [{hostname:"rogue.soleur.ai",service:"http://10.0.1.12:8080"}] + .resource_changes[0].change.after.config[0].ingress_rule' "$TMPD/ssh_update.json" > "$TMPD/ssh_extra_rule.json"
 assert_fail "SSH-2g: 5th rogue ingress rule rejected by closed 4-rule inventory" "closed 4-rule" web1_mgmt_failover_gate_ssh "$TMPD/ssh_extra_rule.json"
 
 echo "=== 3. MGMT_DEPLOY saved-plan gate (canonical 10.0.1.11:9443; 10.0.1.20 RED) ==="
@@ -247,7 +247,7 @@ assert_fail "DEP-2d: string no_tls_verify=\"false\" rejected (must be boolean fa
 make_tunnel_plan "$TMPD/dep_bad_ca.json" '["update"]' "ssh://10.0.1.70:22" "https://10.0.1.11:9443" "/tmp/rogue.pem" false "tcp://10.0.1.30:5000"
 assert_fail "DEP-2e: wrong ca_pool rejected" "ca_pool" web1_mgmt_failover_gate_deploy "$TMPD/dep_bad_ca.json"
 
-jq '.resource_changes[0].change.after.config[0].ingress_rule = [{hostname:"*.soleur.ai",service:"http://10.0.1.10:9000"}] + .resource_changes[0].change.after.config[0].ingress_rule' "$TMPD/dep_ok.json" > "$TMPD/dep_wildcard.json"
+jq '.resource_changes[0].change.after.config[0].ingress_rule = [{hostname:"*.soleur.ai",service:"http://10.0.1.12:9000"}] + .resource_changes[0].change.after.config[0].ingress_rule' "$TMPD/dep_ok.json" > "$TMPD/dep_wildcard.json"
 assert_fail "DEP-2f: wildcard rule ahead of deploy. rejected (first-match)" "first-match" web1_mgmt_failover_gate_deploy "$TMPD/dep_wildcard.json"
 
 jq '.resource_changes[0].change.after.config[0].ingress_rule[0].origin_request[0].origin_server_name = "evil.example"' "$TMPD/dep_ok.json" > "$TMPD/dep_osn.json"
@@ -258,9 +258,9 @@ jq '.resource_changes[0].change.after.config[0].ingress_rule[0].origin_request[0
   "$TMPD/dep_ok.json" > "$TMPD/dep_sdkv2_empty.json"
 assert_ok "DEP-1b (SDKv2 realistic shape): empty-string/false origin_request defaults pass" "PASS route=MGMT_DEPLOY" web1_mgmt_failover_gate_deploy "$TMPD/dep_sdkv2_empty.json"
 
-# MGMT_DEPLOY cross-route immutability (cannot flip ssh. back to web-1) + 0-change no-op requires live readback
-make_tunnel_plan "$TMPD/dep_ssh_web1.json" '["update"]' "ssh://10.0.1.10:22" "https://10.0.1.11:9443" "/etc/soleur/webhook-tls-ca.pem" false "tcp://10.0.1.30:5000"
-assert_fail "DEP-2h: MGMT_DEPLOY with ssh. back on web-1 rejected" "requires ssh. at bastion" web1_mgmt_failover_gate_deploy "$TMPD/dep_ssh_web1.json"
+# MGMT_DEPLOY cross-route immutability (cannot flip ssh. off bastion) + 0-change no-op requires live readback
+make_tunnel_plan "$TMPD/dep_ssh_peer.json" '["update"]' "ssh://10.0.1.12:22" "https://10.0.1.11:9443" "/etc/soleur/webhook-tls-ca.pem" false "tcp://10.0.1.30:5000"
+assert_fail "DEP-2h: MGMT_DEPLOY with ssh. off bastion rejected" "requires ssh. at bastion" web1_mgmt_failover_gate_deploy "$TMPD/dep_ssh_peer.json"
 
 make_tunnel_plan "$TMPD/dep_noop.json" '["no-op"]' "ssh://10.0.1.70:22" "https://10.0.1.11:9443" "/etc/soleur/webhook-tls-ca.pem" false "tcp://10.0.1.30:5000"
 make_live_tunnel_cfg "$TMPD/live_dep_web2.json" "ssh://10.0.1.70:22" "https://10.0.1.11:9443" "/etc/soleur/webhook-tls-ca.pem" false "tcp://10.0.1.30:5000"
@@ -389,11 +389,11 @@ jq '.result.config.ingress[1].path = "/break"' "$TMPD/live_all_ok.json" > "$TMPD
 assert_fail "RB-1d: path-scoped live ssh.soleur.ai rejected in tunnel readback" "closed 4-rule" \
   web1_mgmt_verify_tunnel_readback "$TMPD/live_ssh_path.json" "ssh://10.0.1.70:22" "https://10.0.1.11:9443"
 
-jq '.result.config.ingress = [{hostname:"*.soleur.ai",service:"ssh://10.0.1.10:22"}] + .result.config.ingress' "$TMPD/live_all_ok.json" > "$TMPD/live_shadow.json"
+jq '.result.config.ingress = [{hostname:"*.soleur.ai",service:"ssh://10.0.1.12:22"}] + .result.config.ingress' "$TMPD/live_all_ok.json" > "$TMPD/live_shadow.json"
 assert_fail "RB-1e: extra/shadowing live ingress rule rejected in tunnel readback" "closed 4-rule" \
   web1_mgmt_verify_tunnel_readback "$TMPD/live_shadow.json" "ssh://10.0.1.70:22" "https://10.0.1.11:9443"
 
-jq '.result.config.ingress = [.result.config.ingress[0], {hostname:"SSH.soleur.ai",service:"ssh://10.0.1.10:22"}, .result.config.ingress[2], .result.config.ingress[3]]' "$TMPD/live_all_ok.json" > "$TMPD/live_case_ssh.json"
+jq '.result.config.ingress = [.result.config.ingress[0], {hostname:"SSH.soleur.ai",service:"ssh://10.0.1.12:22"}, .result.config.ingress[2], .result.config.ingress[3]]' "$TMPD/live_all_ok.json" > "$TMPD/live_case_ssh.json"
 assert_fail "RB-1f: case-variant SSH.soleur.ai rejected in tunnel readback" "closed 4-rule" \
   web1_mgmt_verify_tunnel_readback "$TMPD/live_case_ssh.json" "ssh://10.0.1.70:22" "https://10.0.1.11:9443"
 
@@ -430,12 +430,12 @@ EOF
 assert_fail "RB-3e: jump-only SOLEUR_JUMP_DIAL (targets=1, no downstream target) rejected" "insufficient target count" web1_mgmt_verify_bastion_ssh_verdict "$TMPD/dial_jump_only.log"
 
 printf '{"host_id":"web-2","build_sha":"%s"}\n' "$BUILD_SHA" > "$TMPD/dep_status_ok.json"
-printf '{"host_id":"web-1","build_sha":"%s"}\n' "$BUILD_SHA" > "$TMPD/dep_status_w1.json"
+printf '{"host_id":"web-3","build_sha":"%s"}\n' "$BUILD_SHA" > "$TMPD/dep_status_peer.json"
 printf '{"host_id":"web-2","build_sha":"0000000000000000000000000000000000000000"}\n' > "$TMPD/dep_status_badsha.json"
 assert_ok "RB-4a: web-2 deploy TLS 1.3 + exact build_sha + host_id passes" "PASS web2_deploy" \
   web1_mgmt_verify_web2_deploy_readback 200 "$TMPD/dep_status_ok.json" "$BUILD_SHA" "web-2" "tls13_verified"
-assert_fail "RB-4b: web-1 host_id rejected for web-2 deploy readback" "host_id" \
-  web1_mgmt_verify_web2_deploy_readback 200 "$TMPD/dep_status_w1.json" "$BUILD_SHA" "web-2" "tls13_verified"
+assert_fail "RB-4b: non-web-2 host_id rejected for web-2 deploy readback" "host_id" \
+  web1_mgmt_verify_web2_deploy_readback 200 "$TMPD/dep_status_peer.json" "$BUILD_SHA" "web-2" "tls13_verified"
 assert_fail "RB-4c: wrong build_sha rejected" "build_sha" \
   web1_mgmt_verify_web2_deploy_readback 200 "$TMPD/dep_status_badsha.json" "$BUILD_SHA" "web-2" "tls13_verified"
 assert_fail "RB-4d: unauthenticated/downgraded TLS rejected" "tls13_verified" \
