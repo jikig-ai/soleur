@@ -44,7 +44,7 @@ bastion_kex_proof() {
       n++
       if (NF == 2) {
         split(tolower($2), a, ",")
-        if (a[1] == "sntrup761x25519-sha512" || a[1] == "sntrup761x25519-sha512@openssh.com" || a[1] == "mlkem768x25519-sha256") ok = 1
+        if (a[1] == "mlkem768x25519-sha256") ok = 1
       }
     }
     END { exit !(n == 1 && ok == 1) }

@@ -68,7 +68,7 @@ assert_fixture_dir() {
 }
 
 # ── image pins ───────────────────────────────────────────────────────────────────────
-UBUNTU_BASE="$(sed -nE "s/^UBUNTU_BASE='(ubuntu:24\.04@sha256:[0-9a-f]{64})'\$/\1/p" "${DIR}/git-data-runcmd-rehearsal.test.sh" 2>/dev/null | head -1)"
+UBUNTU_BASE="$(sed -nE "s/^UBUNTU_BASE='(ubuntu:26\.04@sha256:[0-9a-f]{64})'\$/\1/p" "${DIR}/git-data-runcmd-rehearsal.test.sh" 2>/dev/null | head -1)"
 [ -n "$UBUNTU_BASE" ] || { printf 'FAIL SETUP: no UBUNTU_BASE pin readable from git-data-runcmd-rehearsal.test.sh\n' >&2; exit 1; }
 HTTPD_IMAGE='httpd:2.4-alpine@sha256:3440c39d8d6f54fa9ad2549e5a60c19ddd435faadc29c1ad28aa795f71888889'
 
@@ -127,7 +127,7 @@ rm -rf "$_st"
 printf '\n=== htpasswd-stdin (the -i password-on-stdin form, real binary) ===\n\n'
 
 # ── PIN ROWS ─────────────────────────────────────────────────────────────────────────
-if grep -qE '^ubuntu:24\.04@sha256:[0-9a-f]{64}$' <<<"$UBUNTU_BASE"; then pass "P1: the ubuntu image is a tag@sha256:<64-hex> pin"
+if grep -qE '^ubuntu:26\.04@sha256:[0-9a-f]{64}$' <<<"$UBUNTU_BASE"; then pass "P1: the ubuntu image is a tag@sha256:<64-hex> pin"
 else fail "P1: UBUNTU_BASE is not a tag@sha256:<64-hex> pin" "$UBUNTU_BASE"; fi
 if grep -qE '^httpd:2\.4-alpine@sha256:[0-9a-f]{64}$' <<<"$HTTPD_IMAGE"; then pass "P2: the httpd image is a tag@sha256:<64-hex> pin"
 else fail "P2: HTTPD_IMAGE is not a tag@sha256:<64-hex> pin" "$HTTPD_IMAGE"; fi

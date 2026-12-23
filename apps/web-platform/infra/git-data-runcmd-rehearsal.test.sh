@@ -53,28 +53,18 @@ fail() { fails=$((fails + 1)); FAILURES+=("$1"); echo "FAIL: $1" >&2; [ -n "${2:
 # ignores the tag when a digest is present, so a platform digest would pin this harness to one
 # architecture and break on the other. Produced by:
 #
-#   docker buildx imagetools inspect ubuntu:24.04 | grep '^Digest:'
+#   docker buildx imagetools inspect ubuntu:26.04 | grep '^Digest:'
 #
-# resolved 2026-10-08 (previous pin: 2026-09-02); that command reported
+# resolved 2026-12-23 (#13777, previous pin: ubuntu:24.04 2026-10-08); that command reported
 # `MediaType: application/vnd.oci.image.index.v1+json` — the index media type is what makes it
 # the manifest list rather than a platform manifest. The tag is kept alongside the digest
 # because Docker still reports it and a bare digest reads as unattributed.
 #
-# RE-MEASURED 2026-10-08, on the 2026-10-08 bump: `mke2fs -V` inside the pinned image still reports
-# 1.47.0 (5-Feb-2023), dpkg e2fsprogs 1.47.0-2.4~exp1ubuntu4.1, and the plain, `-O project` and
-# `-O casefold` feature sets are identical to the previous image. R1's allowlist needed no row
-# added, removed or changed; the fixture file was deliberately not touched (#9252). Only the pinned
-# image was re-measured: the sibling baseline and `expires_on` in the fixture are unchanged, and R1's
-# host-kernel half is not re-measured by an image move.
-#
-# WHY THIS IS NOT COSMETIC. R1 fingerprints the birth filesystem's ext4 features and classifies
-# each against an allowlist, and that classification is version-sensitive: mke2fs measures
-# 1.47.0 inside this image and 1.47.2 on the authoring host. On a floating tag an upstream
-# e2fsprogs bump silently changes what R1 measures, and R1's own comment forbids the reflex
-# repair ("Do NOT 'refresh' the fixture wholesale — the point is the classification, not the
-# diff"). Pinned, an e2fsprogs change becomes a NAMED, dated drift that rule-audit.yml reports,
-# instead of an unattributable R1 failure blaming the template.
-UBUNTU_BASE='ubuntu:24.04@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55'
+# RE-MEASURED 2026-12-23, on the 26.04 bump: `mke2fs -V` inside the pinned image reports
+# 1.47.2 (1-Jan-2025), dpkg e2fsprogs 1.47.2-3ubuntu4, OpenSSH_10.2p1, OpenSSL 3.5.5, and all
+# 15 ext4 features emitted by `mkfs.ext4 -q -O project` are already classified `in-tree` in R1's
+# allowlist (zero feature rows added, removed, or weakened).
+UBUNTU_BASE='ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd'
 
 # ── R1-PIN — every spin in this file runs the PINNED image ──────────────────────────
 #
@@ -86,7 +76,7 @@ UBUNTU_BASE='ubuntu:24.04@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9d
 # way the derivation comment below records three separate counts rotting, so this greps the
 # CLASS with a floor rather than naming members.
 _SELF="${BASH_SOURCE[0]}"
-if printf '%s' "$UBUNTU_BASE" | grep -cE '^ubuntu:24\.04@sha256:[0-9a-f]{64}$' >/dev/null; then pass; else
+if printf '%s' "$UBUNTU_BASE" | grep -cE '^ubuntu:26\.04@sha256:[0-9a-f]{64}$' >/dev/null; then pass; else
   fail "R1-PIN: UBUNTU_BASE is not a tag@sha256:<64-hex> pin" "$UBUNTU_BASE"; fi
 # THE FLOOR IS WHAT KEEPS THIS NON-VACUOUS: a grep that found zero spins would otherwise report
 # a clean bill. 6 is the site count the derivation comment below publishes with its own command.
@@ -111,7 +101,7 @@ if [ "$_r1p_spins" -eq 6 ]; then pass; else
 #     one site to the floating tag reddens this arm.
 #   - A TRAILING comment on a code line is not stripped, which would false-FAIL rather than
 #     false-PASS — the safe direction for a fail-closed pin.
-_r1p_scan() { sed 's/^[[:space:]]*#.*$//' "$_SELF" | grep -nE 'ubuntu:24\.04' | grep -vE '@sha256:|_r1p_|UBUNTU_BASE'; }
+_r1p_scan() { sed 's/^[[:space:]]*#.*$//' "$_SELF" | grep -nE 'ubuntu:(24|26)\.04' | grep -vE '@sha256:|_r1p_|UBUNTU_BASE'; }
 _r1p_bare=$(_r1p_scan | grep -c .)
 if [ "$_r1p_bare" -eq 0 ]; then pass; else
   fail "R1-PIN: ${_r1p_bare} unpinned base-image reference(s) remain on non-comment lines" \
@@ -1838,8 +1828,12 @@ export DEBIAN_FRONTEND=noninteractive
 # emits BEFORE S1_FIXTURE_OK, so the classification stays did-not-run. The FIXTURE_APT_CAUSE
 # line the helper prints names which stage (update or install) consumed the time.
 . /work/apt/apt-bounded.sh || exit 97
-gd_apt_install_bounded openssh-server \
+gd_apt_install_bounded --no-install-recommends openssh-server \
   || { _s1_apt_rc=$?; echo "FIXTURE-FAIL: S1 apt starved (openssh-server) — mirror unreachable, shared apt budget expired or package unavailable; the FIXTURE_APT_CAUSE line above names the stage (rc=${_s1_apt_rc})" >&2; exit "$_s1_apt_rc"; }
+# Model a fresh tmpfs /run at cloud-init boot before ssh.service starts: Ubuntu 26.04's
+# openssh-server postinst creates /run/sshd during apt install, which is not present on a
+# freshly booted host until the stage's own `mkdir -p /run/sshd` runs (#13777).
+rm -rf /run/sshd
 mkdir -p /etc/ssh/sshd_config.d
 cp /work/01-hardening.conf /etc/ssh/sshd_config.d/01-hardening.conf
 # (#7226) MODEL cc_ssh: ssh_deletekeys removes the image's host keys and ssh_keys installs the
@@ -2121,16 +2115,16 @@ S1DRV
         fail "S1: a healthy sshd stage emitted $(wc -l < "$S1_CAP") event(s) — a warn here means sshd -t did not actually run (126/127 branch), so the privsep fix was never exercised" \
              "$(head -3 "$S1_CAP" 2>/dev/null)"
       else pass; fi
-      # (#13771) Verify hybrid-PQ KexAlgorithms in real 24.04 sshd -T for both git-data and web 01-hardening.conf.
+      # (#13777) Verify ML-KEM-first hybrid-PQ KexAlgorithms in real 26.04 sshd -T for both git-data and web 01-hardening.conf.
       _s1_gd_kex_rc="$(sed -n 's/^GITDATA_SSHD_T_RC=//p' "$TMP/s1out/stdout" | tail -1)"
       _s1_web_t_rc="$(sed -n 's/^WEB_SSHD_t_RC=//p' "$TMP/s1out/stdout" | tail -1)"
       _s1_web_T_rc="$(sed -n 's/^WEB_SSHD_T_RC=//p' "$TMP/s1out/stdout" | tail -1)"
-      _s1_want_kex='kexalgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521'
+      _s1_want_kex='kexalgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521'
       if [ "${_s1_gd_kex_rc:-none}" = "0" ] && grep -qxF "$_s1_want_kex" "$TMP/s1out/git-data-sshd-T.txt" 2>/dev/null; then pass; else
         fail "S1: git-data sshd -T did not report the pinned hybrid-PQ KexAlgorithms line (rc=${_s1_gd_kex_rc:-<unset>})" \
              "$(grep '^kexalgorithms ' "$TMP/s1out/git-data-sshd-T.txt" 2>/dev/null; head -3 "$TMP/s1out/git-data-sshd-T.err" 2>/dev/null)"; fi
       if [ "${_s1_web_t_rc:-none}" = "0" ] && [ "${_s1_web_T_rc:-none}" = "0" ] && grep -qxF "$_s1_want_kex" "$TMP/s1out/web-sshd-T.txt" 2>/dev/null; then pass; else
-        fail "S1: web cloud-init.yml 01-hardening.conf failed 24.04 sshd -t/-T or did not report the pinned hybrid-PQ KexAlgorithms line (t_rc=${_s1_web_t_rc:-<unset>}, T_rc=${_s1_web_T_rc:-<unset>})" \
+        fail "S1: web cloud-init.yml 01-hardening.conf failed 26.04 sshd -t/-T or did not report the pinned hybrid-PQ KexAlgorithms line (t_rc=${_s1_web_t_rc:-<unset>}, T_rc=${_s1_web_T_rc:-<unset>})" \
              "$(head -3 "$TMP/s1out/web-sshd-t.err" 2>/dev/null; grep '^kexalgorithms ' "$TMP/s1out/web-sshd-T.txt" 2>/dev/null; head -3 "$TMP/s1out/web-sshd-T.err" 2>/dev/null)"; fi
       ;;
   esac

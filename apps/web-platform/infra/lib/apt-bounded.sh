@@ -184,7 +184,7 @@ _gd_apt_write_sources() {
   cat > "$dir/ubuntu.sources" <<'EOF' || return 2
 Types: deb
 URIs: mirror+file:/work/apt/mirrors.txt
-Suites: noble noble-updates noble-backports noble-security
+Suites: resolute resolute-updates resolute-backports resolute-security
 Components: main universe restricted multiverse
 Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
 EOF
@@ -332,7 +332,7 @@ _gd_apt_install_bounded_cycle() {
   budget=$(( 10#$budget ))
   local log="${GD_APT_LOG:-/tmp/apt-fixture.log}"
   assert_fixture_dir "$dir"; assert_fixture_dir "$log"
-  # Read container OS/arch as plain data (never sourced) so ubuntu.sources activates ONLY for Ubuntu noble x86
+  # Read container OS/arch as plain data (never sourced) so ubuntu.sources activates ONLY for Ubuntu resolute x86
   # with APT_CONFIG unset (preserving bastion HTTPS APT_CONFIG, Debian bookworm containers, and local arm64).
   local _os_file="${GD_APT_OS_RELEASE:-/etc/os-release}" _os_id="unknown" _os_code="unknown" _os_line="" _arch
   if [ -f "$_os_file" ] && [ -r "$_os_file" ]; then
@@ -345,7 +345,7 @@ _gd_apt_install_bounded_cycle() {
   fi
   _arch="${GD_APT_ARCH:-$(uname -m)}"
   local use_src=0
-  if [ -z "${APT_CONFIG:-}" ] && [ "$_os_id" = "ubuntu" ] && [ "$_os_code" = "noble" ]; then
+  if [ -z "${APT_CONFIG:-}" ] && [ "$_os_id" = "ubuntu" ] && [ "$_os_code" = "resolute" ]; then
     case "$_arch" in
       x86_64|i686|i386) use_src=1 ;;
     esac

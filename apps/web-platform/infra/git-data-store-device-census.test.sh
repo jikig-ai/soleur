@@ -292,8 +292,20 @@ else fail "D1: the sshd client-environment path is open: ${_sgaps% }"; fi
 # `sshd -T` at boot. Pin that the enforcement exists, so the lint cannot become the only reader.
 if grep -qF 'permituserenvironment no' "$TEMPLATE"; then pass "D2: the boot sshd -T stage FATALs unless permituserenvironment reads no"
 else fail "D2: the sshd -T stage no longer enforces permituserenvironment no"; fi
-if grep -qF '$1=="acceptenv"' "$TEMPLATE"; then pass "D3: the boot sshd -T stage FATALs on any acceptenv value outside LANG/LC_*"
-else fail "D3: the sshd -T stage no longer enforces the acceptenv subset"; fi
+_d3_awk='$1=="acceptenv"{for(i=2;i<=NF;i++) if($i!="lang" && $i!~/^lc_/ && $i!="colorterm" && $i!="no_color") printf "acceptenv %s; ", $i}'
+if grep -qF "awk '${_d3_awk}'" "$TEMPLATE"; then pass "D3: the boot sshd -T stage pins exact acceptenv subset (LANG/LC_*/COLORTERM/NO_COLOR, CTO T7 #13777)"
+else fail "D3: the sshd -T stage no longer pins the exact acceptenv predicate"; fi
+# D3b (CTO T7 #13777): execute the extracted predicate against synthetic sshd -T dumps to prove
+# Ubuntu 26.04 stock tokens pass while store/prefix-spoofed tokens are rejected.
+_d3_ok="$(printf 'acceptenv lang\nacceptenv lc_*\nacceptenv lc_all\nacceptenv colorterm\nacceptenv no_color\n' | awk "$_d3_awk")"
+_d3_bad_gd="$(printf 'acceptenv lang\nacceptenv git_data_mount_root\n' | awk "$_d3_awk")"
+_d3_bad_ct="$(printf 'acceptenv colorterm_x\n' | awk "$_d3_awk")"
+_d3_bad_nc="$(printf 'acceptenv no_color2\n' | awk "$_d3_awk")"
+if [ -z "$_d3_ok" ] && [ "$_d3_bad_gd" = "acceptenv git_data_mount_root; " ] && [ "$_d3_bad_ct" = "acceptenv colorterm_x; " ] && [ "$_d3_bad_nc" = "acceptenv no_color2; " ]; then
+  pass "D3b: extracted acceptenv predicate allows LANG/LC_*/COLORTERM/NO_COLOR and rejects git_data_mount_root, colorterm_x, no_color2"
+else
+  fail "D3b: extracted acceptenv predicate misclassified tokens" "ok=[$_d3_ok] gd=[$_d3_bad_gd] ct=[$_d3_bad_ct] nc=[$_d3_bad_nc]"
+fi
 # The three forced-command keys carry no-user-rc, the last client-controlled execution path
 # into the git account's environment.
 _akn=$(grep -cE '^[[:space:]]*command="/usr/local/bin/git-data-[a-z-]+\.sh",.*,no-user-rc \$\{git_' "$TEMPLATE")
@@ -580,7 +592,8 @@ fi
 # rows: slack in a floor is how many assertions can be deleted before the one guard that
 # detects truncation notices. Measured total: 83.
 # +2 (#5274): C2's post-strip GIT_DATA_PLAINTEXT_VOLUME_ID position and its no-export row.
-FLOOR=85
+# +1 (#13777 CTO T7): D3b extracted acceptenv predicate runtime allow/reject row.
+FLOOR=86
 _ran=$((passes + fails))
 if [ "$_ran" -lt "$FLOOR" ]; then
   printf 'FAIL ANTI-VACUITY: only %s assertions ran, floor is %s — cases were deleted, skipped, or the suite exited early.\n' "$_ran" "$FLOOR" >&2

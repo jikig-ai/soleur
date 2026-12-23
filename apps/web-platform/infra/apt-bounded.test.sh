@@ -47,7 +47,7 @@ fi
 W="$(mktemp -d "${TMPDIR}/aptb.XXXXXX")"
 trap 'chmod -R u+rwX "$W" 2>/dev/null; rm -rf "$W"' EXIT
 STUB="$W/bin"; mkdir -p "$STUB"
-printf 'ID=ubuntu\nVERSION_CODENAME=noble\n' > "$W/os-release"
+printf 'ID=ubuntu\nVERSION_CODENAME=resolute\n' > "$W/os-release"
 # Stub apt-get. Mode comes from GD_STUB_MODE; every invocation appends one line to GD_STUB_CALLS.
 cat > "$STUB/apt-get" <<'STUBEOF'
 #!/usr/bin/env bash
@@ -114,13 +114,13 @@ case "${GD_STUB_MODE:?}" in
   cache-perms-fail) case "$1" in update) _cache_apt "$@"; exit $? ;; *) _cache_apt "$@" || exit $?; echo "E: install failed" >&2; exit 100 ;; esac ;;
   fail-install-once) case "$1" in install) if [ ! -e "${GD_STUB_INSTALL_FAILED:?}" ]; then : > "$GD_STUB_INSTALL_FAILED"; echo "E: stale index 404" >&2; exit 100; fi; _cache_apt "$@"; exit $? ;; *) _cache_apt "$@"; exit $? ;; esac ;;
   ok)   exit 0 ;;
-  fail) echo "E: Failed to fetch http://alice:s3cr3t@proxy.invalid:3128/ubuntu/dists/noble/InRelease  Unable to connect" >&2
+  fail) echo "E: Failed to fetch http://alice:s3cr3t@proxy.invalid:3128/ubuntu/dists/resolute/InRelease  Unable to connect" >&2
         echo "E: Failed to fetch http://bob:p@ss/w0rd@proxy2.invalid:3128/x  Unable to connect" >&2
         echo "W: carol:hunter2@proxy3.invalid failed" >&2
         echo "Proxy-Authorization: Basic dXNlcjpwdw==" >&2
-        echo "Get:1 http://archive.ubuntu.com/ubuntu noble InRelease" >&2
+        echo "Get:1 http://archive.ubuntu.com/ubuntu resolute InRelease" >&2
         exit 100 ;;
-  fail-long) i=0; while [ "$i" -lt 30 ]; do i=$((i + 1)); printf 'Get:%s http://archive.ubuntu.com/ubuntu noble/main amd64 Packages [%s] %0120d\n' "$i" "$i" 0 >&2; done; exit 100 ;;
+  fail-long) i=0; while [ "$i" -lt 30 ]; do i=$((i + 1)); printf 'Get:%s http://archive.ubuntu.com/ubuntu resolute/main amd64 Packages [%s] %0120d\n' "$i" "$i" 0 >&2; done; exit 100 ;;
   fail-install) case "$1" in update) exit 0 ;; *) echo "E: install failed" >&2; exit 100 ;; esac ;;
   hang) sleep 300 & echo "$!" > "${GD_STUB_CHILD:?}"; wait ;;
   hang-once) if [ "$n" -eq 1 ]; then sleep 300 & echo "$!" > "${GD_STUB_CHILD:?}"; wait; fi; exit 0 ;;
@@ -222,7 +222,7 @@ else fail "A6: OOM-shaped kill" "rc=$RC calls=$(calls) last=[$(last_err_line)]";
 row; run_helper fail 60 curl
 _leak=""; for _s in s3cr3t 'p@ss' w0rd hunter2 dXNlcjpwdw; do grep -qF "$_s" "$ERR" && _leak="$_leak $_s"; done
 if [ "$RC" -eq 100 ] && [ "$(last_err_line)" = "FIXTURE_APT_FAILED" ] && [ -z "$_leak" ] && grep -q '\*\*\*' "$ERR" \
-   && grep -qF 'archive.ubuntu.com/ubuntu noble InRelease' "$ERR" \
+   && grep -qF 'archive.ubuntu.com/ubuntu resolute InRelease' "$ERR" \
    && grep -qE '^FIXTURE_APT_CAUSE: apt-error ' "$ERR" && [ "$(calls)" -eq 3 ]; then
   pass "A7: exhausted apt errors — 3 attempts, every credential shape scrubbed, an ordinary archive URL retained, cause=apt-error, marker last, rc 100"
 else fail "A7: exhausted apt errors" "rc=$RC calls=$(calls) leaked=[$_leak] last=[$(last_err_line)] stderr=[$(head -c 400 "$ERR")]"; fi
@@ -602,8 +602,8 @@ _g11_cfg_rc=$RC; _g11_cfg_calls=$(calls); _g11_cfg_seq="$(awk '{print $1}' "$CAL
 arm_state 60
 KEEP_STATE=1 run_helper fail-install 60 curl
 _g11_fi_rc=$RC; _g11_fi_empty=no; [ -f "$W/state/updated" ] && [ ! -s "$W/state/updated" ] && _g11_fi_empty=yes
-if [ "$_g11_cold_rc" -eq 0 ] && [ "$_g11_mk1" = "__default__:ubuntu:noble:x86_64" ] \
-   && [ "$_g11_rec_rc" -eq 0 ] && [ "$_g11_rec_calls" -eq 3 ] && [ "$_g11_rec_seq" = "install,update,install," ] && [ "$_g11_mk2" = "__default__:ubuntu:noble:x86_64" ] \
+if [ "$_g11_cold_rc" -eq 0 ] && [ "$_g11_mk1" = "__default__:ubuntu:resolute:x86_64" ] \
+   && [ "$_g11_rec_rc" -eq 0 ] && [ "$_g11_rec_calls" -eq 3 ] && [ "$_g11_rec_seq" = "install,update,install," ] && [ "$_g11_mk2" = "__default__:ubuntu:resolute:x86_64" ] \
    && [ "$_g11_oom_rc" -eq 137 ] && [ "$_g11_ino1" = "$_g11_ino2" ] && [ "$_g11_oom_empty" = yes ] \
    && [ "$_g11_next_rc" -eq 0 ] && [ "$_g11_next_calls" -eq 2 ] && [ "$_g11_next_seq" = "update,install," ] \
    && [ "$_g11_cfg_rc" -eq 0 ] && [ "$_g11_cfg_calls" -eq 2 ] && [ "$_g11_cfg_seq" = "update,install," ] \
@@ -643,7 +643,7 @@ chmod -R u+rwX "$_m1" "$_m2" "$_m3" "$_m_ifs" 2>/dev/null; rm -rf "$_m1" "$_m2" 
 # apt-get update --print-uris, apt-cache policy, keyring readability, and _apt readability of staged ubuntu.sources +
 # mirrors.txt all succeed cleanly with zero stock URI leakage and AllowInsecureRepositories disabled.
 row
-_ubase="$(awk -F"'" '/^UBUNTU_BASE='\''ubuntu:24\.04@sha256:[0-9a-f]{64}'\''$/ {print $2; exit}' "$REH")"
+_ubase="$(awk -F"'" '/^UBUNTU_BASE='\''ubuntu:26\.04@sha256:[0-9a-f]{64}'\''$/ {print $2; exit}' "$REH")"
 if [ -n "$_ubase" ] && docker info >/dev/null 2>&1 && docker image inspect "$_ubase" >/dev/null 2>&1; then
   GD_APT_HOST_MIRRORS_FILE="$W/does-not-exist" arm_state 60
   # shellcheck disable=SC2016  # runs inside pinned container
@@ -666,7 +666,7 @@ if [ -n "$_ubase" ] && docker info >/dev/null 2>&1 && docker image inspect "$_ub
      && grep -q 'Acquire::https::Timeout "15";' <<<"$_g13" \
      && grep -q 'Acquire::Retries "1";' <<<"$_g13" \
      && grep -qx 'ALLOW_INSEC=false' <<<"$_g13" \
-     && grep -q "mirror+file:/work/apt/mirrors.txt/dists/noble/InRelease" <<<"$_g13" \
+     && grep -q "mirror+file:/work/apt/mirrors.txt/dists/resolute/InRelease" <<<"$_g13" \
      && ! grep -qE "http://(archive|ports)\.ubuntu\.com" <<<"$_g13"; then
     pass "G4-13: pinned UBUNTU_BASE (--network none, ro mount) parses staged ubuntu.sources + mirrors.txt cleanly via apt-config, apt-get update --print-uris, and apt-cache policy (keyring + _apt readable, AllowInsecureRepositories=false, zero stock URI leak)"
   else fail "G4-13: pinned container apt smoke" "rc=$_g13_rc out=[$(printf '%s' "$_g13" | tr '\n' '|' | head -c 400)]"; fi
@@ -677,11 +677,11 @@ else
 fi
 
 # G4-14 — Debian bookworm (sandbox-masked-proc-docker node:22-slim), aarch64, quoted/missing os-release OS+arch gating:
-# non-noble/non-x86 suppresses Dir::Etc::sourcelist/sourceparts while quoted Ubuntu noble x86 enables it; all keep
+# non-resolute/non-x86 suppresses Dir::Etc::sourcelist/sourceparts while quoted Ubuntu resolute x86 enables it; all keep
 # lists/archives/15s-timeouts/Retries=1 and warm-skip on matching cfg_key.
 row
 printf 'ID=debian\nVERSION_CODENAME=bookworm\n' > "$W/os-debian"
-printf 'ID="ubuntu"\nVERSION_CODENAME="noble"\n' > "$W/os-quoted"
+printf 'ID="ubuntu"\nVERSION_CODENAME="resolute"\n' > "$W/os-quoted"
 arm_state 60; rm -f "$W/state/ubuntu.sources" "$W/state/mirrors.txt"
 GD_APT_OS_RELEASE="$W/os-debian" GD_APT_ARCH=x86_64 KEEP_STATE=1 run_helper cache 60 bubblewrap
 _deb_rc1=$RC; _deb_c1=$(calls); _deb_u1="$(grep '^update ' "$CALLS" || true)"
@@ -702,10 +702,10 @@ _g14_exp="-o Dir::State::lists=${W}/state/lists -o Dir::Cache::archives=${W}/sta
 if [ "$_deb_rc1" -eq 0 ] && [ "$_deb_c1" -eq 2 ] && [ "$_deb_u1" = "update -qq ${_g14_exp}" ] \
    && [ "$_deb_rc2" -eq 0 ] && [ "$_deb_c2" -eq 1 ] && [ "$_deb_mk" = "__default__:debian:bookworm:x86_64" ] \
    && [ "$_arm_rc1" -eq 0 ] && [ "$_arm_c1" -eq 2 ] && [ "$_arm_u1" = "update -qq ${_g14_exp}" ] \
-   && [ "$_arm_rc2" -eq 0 ] && [ "$_arm_c2" -eq 1 ] && [ "$_arm_mk" = "__default__:ubuntu:noble:aarch64" ] \
+   && [ "$_arm_rc2" -eq 0 ] && [ "$_arm_c2" -eq 1 ] && [ "$_arm_mk" = "__default__:ubuntu:resolute:aarch64" ] \
    && [ "$_mis_rc" -eq 0 ] && [ "$_mis_u" = "update -qq ${_g14_exp}" ] \
    && [ "$_quo_rc" -eq 0 ] && grep -q "Dir::Etc::sourcelist=${W}/state/ubuntu.sources" <<<"$_quo_u"; then
-  pass "G4-14: Debian bookworm, Ubuntu arm64, and missing os-release suppress Dir::Etc::sourcelist/sourceparts while quoted Ubuntu noble x86 enables it; all keep 15s timeouts + Retries=1 and warm-skip on matching cfg_key"
+  pass "G4-14: Debian bookworm, Ubuntu arm64, and missing os-release suppress Dir::Etc::sourcelist/sourceparts while quoted Ubuntu resolute x86 enables it; all keep 15s timeouts + Retries=1 and warm-skip on matching cfg_key"
 else fail "G4-14: OS/arch gating" "deb=(rc1=$_deb_rc1 c1=$_deb_c1 rc2=$_deb_rc2 c2=$_deb_c2 mk=$_deb_mk) arm=(rc1=$_arm_rc1 c1=$_arm_c1 rc2=$_arm_rc2 c2=$_arm_c2 mk=$_arm_mk) mis=($_mis_rc [$_mis_u]) quo=($_quo_rc [$_quo_u])"; fi
 
 # ── gd_apt_out_tail: the host-side excerpt of a captured container log ──────────────────────
@@ -743,7 +743,7 @@ _h2="$( ( . "$LIB"; gd_apt_out_tail "$_ct" 5 ) 2>&1 )"
 _h2_n=$(printf '%s\n' "$_h2" | wc -l | tr -d ' ')
 if [ "$_h2_rc" -eq 100 ] && [ "$_h2_blk" -ge 3 ] && [ "$_h2_blk" -le 20 ] && [ "$_h2_n" -eq $(( _h2_blk + 1 )) ] \
    && grep -qE '^FIXTURE_APT_CAUSE: apt-error ' < <(head -n 1 <<<"$_h2") && ! grep -qE 'NOISE' <<<"$_h2" \
-   && grep -qF 'archive.ubuntu.com/ubuntu noble InRelease' <<<"$_h2" && ! grep -qF 's3cr3t' <<<"$_h2"; then
+   && grep -qF 'archive.ubuntu.com/ubuntu resolute InRelease' <<<"$_h2" && ! grep -qF 's3cr3t' <<<"$_h2"; then
   pass "gd_apt_out_tail H2: a ${_h2_blk}-line scrubbed block yields the cause plus exactly those ${_h2_blk} lines (no reach into the 30 unscrubbed lines above), credentials still scrubbed"
 else fail "gd_apt_out_tail H2: short block" "apt rc=$_h2_rc block=$_h2_blk lines=$_h2_n head=[$(printf '%s\n' "$_h2" | head -n 2 | cut -c1-120 | tr '\n' '|')]"; fi
 

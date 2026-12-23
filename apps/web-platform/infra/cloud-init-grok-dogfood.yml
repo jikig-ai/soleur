@@ -23,6 +23,17 @@ users:
     lock_passwd: true
 
 write_files:
+  - path: /etc/ssh/sshd_config.d/01-hardening.conf
+    owner: root:root
+    permissions: "0644"
+    content: |
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PermitRootLogin prohibit-password
+      MaxAuthTries 3
+      LoginGraceTime 30
+      KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521
+
   - path: /etc/grok-dogfood.env
     permissions: "0644"
     content: |
@@ -74,6 +85,7 @@ write_files:
         || echo "WARN: grok not on PATH after install"
 
 runcmd:
+  - systemctl restart ssh
   - mkdir -p /home/dogfood/soleur /var/log/grok-dogfood /home/dogfood/.grok
   - chown -R dogfood:dogfood /home/dogfood /var/log/grok-dogfood
   - bash /usr/local/bin/grok-dogfood-install-cli.sh

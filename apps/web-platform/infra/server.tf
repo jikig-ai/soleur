@@ -426,7 +426,7 @@ resource "hcloud_server" "web" {
   name        = local.web_host_name[each.key]
   server_type = each.value.server_type
   location    = each.value.location
-  image       = "ubuntu-24.04"
+  image       = each.value.image
   keep_disk   = true
   ssh_keys    = [hcloud_ssh_key.default.id]
 

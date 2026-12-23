@@ -490,6 +490,88 @@ else
     "the host would be born on a type the precondition never validated — #6570 with every guard green"
 fi
 
+# LEG 4 (#13777 Guard 3): OS `image` LITERAL PARITY BETWEEN git-data.tf AND rung2-rehearsal/rehearsal.tf.
+# git_data_rung2_rehearsal_gate hashes templates and payloads, never the server's `image` attribute,
+# so a cross-OS drift between production and the rehearsal root would pass every hash check while
+# rehearsing a different Ubuntu LTS. Block-scoped + comment-stripped (`#` and `//`) so neither prose
+# nor a sibling `hcloud_server` block can satisfy the match.
+_gdr2_extract_server_image() {
+  local _res="$1" _hcl="$2" _blk _imgs _cnt
+  _blk="$(printf '%s\n' "$_hcl" \
+          | sed -E 's/[[:space:]]#.*$//; s/^[[:space:]]*#.*$//; s/[[:space:]]\/\/.*$//; s/^[[:space:]]*\/\/.*$//' \
+          | awk -v r="$_res" '$0 ~ "^resource \"hcloud_server\" \""r"\"" {i=1} i; i&&/^}/{exit}')"
+  [[ -n "$_blk" ]] || return 1
+  _imgs="$(printf '%s\n' "$_blk" | grep -E '^[[:space:]]*image[[:space:]]*=[[:space:]]*"[^"]+"[[:space:]]*$' || true)"
+  [[ -n "$_imgs" ]] || return 1
+  _cnt="$(printf '%s\n' "$_imgs" | wc -l | tr -d ' ')"
+  [[ "$_cnt" -eq 1 ]] || return 1
+  printf '%s\n' "$_imgs" | sed -E 's/^[[:space:]]*image[[:space:]]*=[[:space:]]*"([^"]+)"[[:space:]]*$/\1/'
+}
+_gdr2_check_image_parity() {
+  local _prod_hcl="$1" _reh_hcl="$2" _p_img _r_img
+  _p_img="$(_gdr2_extract_server_image "git_data" "$_prod_hcl")" || return 1
+  _r_img="$(_gdr2_extract_server_image "rehearsal" "$_reh_hcl")" || return 1
+  [[ -n "$_p_img" && "$_p_img" == "$_r_img" ]]
+}
+_prod_tf_raw="$(cat "$DIR/git-data.tf")"
+_reh_tf_raw="$(cat "$REH/rehearsal.tf")"
+_prod_img="$(_gdr2_extract_server_image "git_data" "$_prod_tf_raw" || true)"
+_reh_img="$(_gdr2_extract_server_image "rehearsal" "$_reh_tf_raw" || true)"
+cases=$((cases + 1))
+if _gdr2_check_image_parity "$_prod_tf_raw" "$_reh_tf_raw" && [[ "$_prod_img" == "ubuntu-26.04" ]]; then
+  pass "git-data.tf and rung2-rehearsal/rehearsal.tf pin identical OS image (${_prod_img}) (Guard 3)"
+else
+  fail "git-data.tf (${_prod_img:-missing}) and rung2-rehearsal/rehearsal.tf (${_reh_img:-missing}) OS image parity/26.04 check failed (Guard 3)"
+fi
+# Guard 3 Mutation 1 (dispatch vacuity): empty or missing hcloud_server block must fail.
+cases=$((cases + 1))
+if ! _gdr2_check_image_parity "" 'resource "hcloud_server" "rehearsal" {
+  image = "ubuntu-26.04"
+}'; then
+  pass "Guard 3 mutant 1 (empty/missing hcloud_server block) rejected"
+else
+  fail "Guard 3 mutant 1 (empty/missing hcloud_server block) was not rejected"
+fi
+# Guard 3 Mutation 2 (cross-OS drift): 26.04 prod vs 24.04 rehearsal must fail.
+cases=$((cases + 1))
+if ! _gdr2_check_image_parity 'resource "hcloud_server" "git_data" {
+  image = "ubuntu-26.04"
+}' 'resource "hcloud_server" "rehearsal" {
+  image = "ubuntu-24.04"
+}'; then
+  pass "Guard 3 mutant 2 (cross-OS drift 26.04 vs 24.04) rejected"
+else
+  fail "Guard 3 mutant 2 (cross-OS drift 26.04 vs 24.04) was not rejected"
+fi
+# Guard 3 Mutation 3 (comment decoy & sibling resource decoy): commented image or sibling block must fail.
+cases=$((cases + 1))
+if ! _gdr2_check_image_parity 'resource "hcloud_server" "git_data" {
+  image = "ubuntu-26.04"
+}' '# image = "ubuntu-26.04"
+resource "hcloud_server" "other" {
+  image = "ubuntu-26.04"
+}
+resource "hcloud_server" "rehearsal" {
+  // image = "ubuntu-26.04"
+  # image = "ubuntu-26.04"
+  image = "ubuntu-24.04"
+}'; then
+  pass "Guard 3 mutant 3 (comment decoy and sibling hcloud_server decoy) rejected"
+else
+  fail "Guard 3 mutant 3 (comment decoy and sibling hcloud_server decoy) was not rejected"
+fi
+# Guard 3 Mutation 4 (non-canonical must-PASS): matching non-26.04 literal passes parity.
+cases=$((cases + 1))
+if _gdr2_check_image_parity 'resource "hcloud_server" "git_data" {
+  image = "ubuntu-28.04"
+}' 'resource "hcloud_server" "rehearsal" {
+  image = "ubuntu-28.04"
+}'; then
+  pass "Guard 3 mutant 4 (non-canonical matching ubuntu-28.04) passes parity"
+else
+  fail "Guard 3 mutant 4 (non-canonical matching ubuntu-28.04) unexpectedly failed"
+fi
+
 _derived=""
 _common=0
 _exempted_keys=""
@@ -3098,6 +3180,9 @@ else
 fi
 rm -rf "$_KW_ROOT" /tmp/rung2
 
+# RAISED 166 -> 171 (#13777 Guard 3), ITEMISED: +1 live OS image parity/26.04 check between
+# git-data.tf and rung2-rehearsal/rehearsal.tf; +4 Guard 3 mutation rows (empty block, cross-OS
+# drift, comment/sibling decoy, non-canonical matching ubuntu-28.04). 166 + 5 = 171.
 # RAISED 165 -> 166 (fix round 1), ITEMISED: K17b failure-row class survives + anchored no-row
 # verdict (FR-AN1/FR-S1/FR-AN6, 1). Measured: 166 ran.
 # RAISED 162 -> 165 (B-2 review K2/K4), ITEMISED: K10b watcher remedy (K4.8, 1); K12b boot #1 summary
@@ -3138,13 +3223,13 @@ if [[ $((passes + fails)) -ne "$cases" ]]; then
     "$passes" "$fails" "$((passes + fails))" "$cases" >&2
   exit 1
 fi
-if [[ "$cases" -lt 166 ]]; then
-  printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, floor is 166.\n' "$cases" >&2
+if [[ "$cases" -lt 171 ]]; then
+  printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, floor is 171.\n' "$cases" >&2
   printf '  Arms were deleted, skipped, or the suite exited early.\n' >&2
   printf '\n=== git-data-rung2-rehearsal: %d passed, %d failed (%d cases) ===\n\n' "$passes" "$fails" "$cases"
   exit 1
 fi
-printf '  ok   anti-vacuity floor: %d assertions ran (floor 166)\n' "$cases"
+printf '  ok   anti-vacuity floor: %d assertions ran (floor 171)\n' "$cases"
 
 printf '\n=== git-data-rung2-rehearsal: %d passed, %d failed ===\n\n' "$passes" "$fails"
 # `exit $(( fails > 0 ))`, NOT a trailing `[[ "$fails" -eq 0 ]]`. A bare final test expression

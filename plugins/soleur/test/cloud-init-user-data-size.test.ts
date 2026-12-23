@@ -2598,24 +2598,22 @@ describe("inngest-userdata-budget.sh: stub entropy and the cap-headroom floor (f
 });
 
 // -----------------------------------------------------------------------------------------------
-// Guard 1 (#13771, Epic #13780 Wave 1.4, ADR-343): All three in-scope Hetzner server cloud-init
-// templates (bastion-cloud-init.yml, cloud-init-git-data.yml, cloud-init.yml) must explicitly pin
-// hybrid-PQ-first KexAlgorithms in /etc/ssh/sshd_config.d/01-hardening.conf, omit Ubuntu 24.04-
-// unsupported mlkem768x25519-sha256, and retain classical elliptic-curve fallback (curve25519-sha256)
-// at the tail for Terraform 1.10.5 Go crypto/ssh compatibility.
+// Guard 1 (#13777, Epic #13780 Wave 3.1, ADR-343): All five PR-1 Ubuntu 26.04 Hetzner cattle
+// cloud-init templates (bastion-cloud-init.yml, cloud-init-git-data.yml,
+// cloud-init-grok-dogfood.yml, cloud-init-inngest.yml, cloud-init.yml) must explicitly pin
+// NIST FIPS 203 mlkem768x25519-sha256 first, sntrup761x25519-sha512@openssh.com second, and
+// classical elliptic-curve fallback (curve25519-sha256) at the tail in
+// /etc/ssh/sshd_config.d/01-hardening.conf for Terraform 1.10.5 Go crypto/ssh compatibility.
+// Only cloud-init-registry.yml is excluded in PR 1 (CTO T1 — deferred to PR 2 to avoid ungated
+// registry-host-replace-dispatch.yml auto-replace on merge).
 // -----------------------------------------------------------------------------------------------
-describe("01-hardening.conf hybrid-PQ KexAlgorithms contract (#13771)", () => {
+describe("01-hardening.conf ML-KEM-first hybrid-PQ KexAlgorithms contract (#13777)", () => {
   const CANONICAL_SERVER_KEX =
-    "sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521";
-  const ALLOWED_UBUNTU2404_PQ_HEAD = new Set(["sntrup761x25519-sha512@openssh.com"]);
-  const UNSUPPORTED_UBUNTU2404_KEX = new Set([
-    "mlkem768x25519-sha256",
-    "sntrup761x25519-sha512",
-  ]);
+    "mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521";
+  const ALLOWED_UBUNTU2604_PQ_HEAD = new Set(["mlkem768x25519-sha256"]);
+  const REQUIRED_SECONDARY_PQ = "sntrup761x25519-sha512@openssh.com";
   const EXPLICITLY_EXCLUDED_TEMPLATES = new Set([
-    "cloud-init-inngest.yml",
     "cloud-init-registry.yml",
-    "cloud-init-grok-dogfood.yml",
   ]);
   const IN_SCOPE_TEMPLATES = readdirSync(INFRA)
     .filter((f) => f.includes("cloud-init") && f.endsWith(".yml"))
@@ -2723,8 +2721,8 @@ describe("01-hardening.conf hybrid-PQ KexAlgorithms contract (#13771)", () => {
     templates: ReadonlyArray<{ name: string; content: string }>,
   ): { ok: boolean; errors: string[] } {
     const errors: string[] = [];
-    if (templates.length !== 3) {
-      errors.push(`expected exactly 3 in-scope templates, got ${templates.length}`);
+    if (templates.length !== 5) {
+      errors.push(`expected exactly 5 in-scope templates, got ${templates.length}`);
       return { ok: false, errors };
     }
     for (const t of templates) {
@@ -2759,17 +2757,15 @@ describe("01-hardening.conf hybrid-PQ KexAlgorithms contract (#13771)", () => {
         errors.push(`${t.name}: empty token in KexAlgorithms [${rawVal}]`);
         continue;
       }
-      if (!ALLOWED_UBUNTU2404_PQ_HEAD.has(tokens[0])) {
-        errors.push(`${t.name}: first KexAlgorithms token [${tokens[0]}] is not Ubuntu 24.04 hybrid-PQ`);
+      if (!ALLOWED_UBUNTU2604_PQ_HEAD.has(tokens[0])) {
+        errors.push(`${t.name}: first KexAlgorithms token [${tokens[0]}] must be mlkem768x25519-sha256`);
       }
-      for (const bad of UNSUPPORTED_UBUNTU2404_KEX) {
-        if (tokens.includes(bad)) {
-          errors.push(`${t.name}: ${bad} is unsupported on Ubuntu 24.04 OpenSSH 9.6p1`);
-        }
+      if (tokens[1] !== REQUIRED_SECONDARY_PQ) {
+        errors.push(`${t.name}: second KexAlgorithms token [${tokens[1] ?? "missing"}] must be ${REQUIRED_SECONDARY_PQ}`);
       }
       const classicalIdx = tokens.indexOf("curve25519-sha256");
-      if (classicalIdx === -1 || classicalIdx === 0) {
-        errors.push(`${t.name}: classical curve25519-sha256 fallback must appear after hybrid-PQ head`);
+      if (classicalIdx < 2) {
+        errors.push(`${t.name}: classical curve25519-sha256 fallback must appear after hybrid-PQ prefix`);
       }
     }
     return { ok: errors.length === 0, errors };
@@ -2780,10 +2776,12 @@ describe("01-hardening.conf hybrid-PQ KexAlgorithms contract (#13771)", () => {
     content: readFileSync(join(INFRA, name), "utf8"),
   }));
 
-  test("all three dynamically discovered in-scope server templates pin exact canonical hybrid-PQ-first KexAlgorithms", () => {
+  test("all five dynamically discovered in-scope PR-1 server templates pin exact canonical ML-KEM-first KexAlgorithms", () => {
     expect(IN_SCOPE_TEMPLATES).toEqual([
       "bastion-cloud-init.yml",
       "cloud-init-git-data.yml",
+      "cloud-init-grok-dogfood.yml",
+      "cloud-init-inngest.yml",
       "cloud-init.yml",
     ]);
     const res = checkHardeningKexContract(realTemplates);
@@ -2797,13 +2795,15 @@ describe("01-hardening.conf hybrid-PQ KexAlgorithms contract (#13771)", () => {
     }
   });
 
-  test("mutation 1 (second-member check): removing or reordering KexAlgorithms in cloud-init.yml fails while bastion stays compliant", () => {
+  test("mutation 1 (second-member check): removing or reordering KexAlgorithms in cloud-init-inngest.yml or cloud-init.yml fails while bastion stays compliant", () => {
+    const inngestIdx = realTemplates.findIndex((t) => t.name === "cloud-init-inngest.yml");
+    const webIdx = realTemplates.findIndex((t) => t.name === "cloud-init.yml");
     const removed = realTemplates.map((t) =>
-      t.name === "cloud-init.yml"
+      t.name === "cloud-init-inngest.yml"
         ? { ...t, content: t.content.replace(/^[ \t]*KexAlgorithms[ \t]+.*$/m, "") }
         : t,
     );
-    expect(removed[2].content).not.toBe(realTemplates[2].content);
+    expect(removed[inngestIdx].content).not.toBe(realTemplates[inngestIdx].content);
     expect(checkHardeningKexContract(removed).ok).toBe(false);
 
     const classicalFirst = realTemplates.map((t) =>
@@ -2812,16 +2812,16 @@ describe("01-hardening.conf hybrid-PQ KexAlgorithms contract (#13771)", () => {
             ...t,
             content: t.content.replace(
               /^([ \t]*KexAlgorithms[ \t]+).*$/m,
-              "$1curve25519-sha256,sntrup761x25519-sha512@openssh.com",
+              "$1curve25519-sha256,mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com",
             ),
           }
         : t,
     );
-    expect(classicalFirst[2].content).not.toBe(realTemplates[2].content);
+    expect(classicalFirst[webIdx].content).not.toBe(realTemplates[webIdx].content);
     expect(checkHardeningKexContract(classicalFirst).ok).toBe(false);
   });
 
-  test("mutation 2: adding unsupported mlkem768x25519-sha256 to cloud-init-git-data.yml fails", () => {
+  test("mutation 2 (Wave-1 regression): sntrup761x25519-sha512@openssh.com ahead of mlkem768x25519-sha256 in cloud-init-git-data.yml fails", () => {
     const mutated = realTemplates.map((t) =>
       t.name === "cloud-init-git-data.yml"
         ? {
@@ -2845,7 +2845,7 @@ describe("01-hardening.conf hybrid-PQ KexAlgorithms contract (#13771)", () => {
             ...t,
             content: t.content.replace(
               /^([ \t]*KexAlgorithms[ \t]+).*$/m,
-              "$1sntrup761x25519-sha512@openssh.com,ecdh-sha2-nistp256",
+              "$1mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,ecdh-sha2-nistp256",
             ),
           }
         : t,
@@ -2867,7 +2867,7 @@ describe("01-hardening.conf hybrid-PQ KexAlgorithms contract (#13771)", () => {
       "  - path: /etc/ssh/sshd_config.d/01-hardening.conf",
       "    content: |",
       "      PasswordAuthentication no",
-      "      # KexAlgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256",
+      "      # KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256",
       "    owner: root:root",
     ].join("\n");
     const ex = extractHardeningKex(commentOnly);
@@ -2878,62 +2878,52 @@ describe("01-hardening.conf hybrid-PQ KexAlgorithms contract (#13771)", () => {
     const res = checkHardeningKexContract([
       realTemplates[0],
       realTemplates[1],
+      realTemplates[2],
+      realTemplates[3],
       { name: "comment-only.yml", content: commentOnly },
     ]);
     expect(res.ok).toBe(false);
   });
 
-  test("mutation 6 (non-canonical must-PASS): valid Ubuntu 24.04 hybrid-PQ-first + EC fallback passes", () => {
+  test("mutation 6 (non-canonical must-PASS): valid Ubuntu 26.04 ML-KEM-first + sntrup761 + EC subset passes", () => {
     const nonCanonical = [
       "write_files:",
       "  - path: /etc/ssh/sshd_config.d/01-hardening.conf",
       "    content: |",
       "      PasswordAuthentication no",
-      "      KexAlgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256,ecdh-sha2-nistp256",
+      "      KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256,ecdh-sha2-nistp256",
       "    owner: root:root",
     ].join("\n");
     const res = checkHardeningKexContract([
       { name: "t1.yml", content: nonCanonical },
       { name: "t2.yml", content: nonCanonical },
       { name: "t3.yml", content: nonCanonical },
+      { name: "t4.yml", content: nonCanonical },
+      { name: "t5.yml", content: nonCanonical },
     ]);
     expect(res.errors).toEqual([]);
     expect(res.ok).toBe(true);
   });
 
-  test("mutation 7 (Ubuntu 24.04 OpenSSH 9.6p1): bare sntrup761x25519-sha512 fails as head or secondary token", () => {
-    const bareHead = realTemplates.map((t) =>
+  test("mutation 7: omitting secondary sntrup761x25519-sha512@openssh.com token fails", () => {
+    const missingSecond = realTemplates.map((t) =>
       t.name === "bastion-cloud-init.yml"
         ? {
             ...t,
             content: t.content.replace(
               /^([ \t]*KexAlgorithms[ \t]+).*$/m,
-              "$1sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256",
+              "$1mlkem768x25519-sha256,curve25519-sha256",
             ),
           }
         : t,
     );
-    const resHead = checkHardeningKexContract(bareHead);
-    expect(resHead.ok).toBe(false);
-    expect(resHead.errors.join("\n")).toContain("sntrup761x25519-sha512");
-
-    const bareSecond = realTemplates.map((t) =>
-      t.name === "cloud-init.yml"
-        ? {
-            ...t,
-            content: t.content.replace(
-              /^([ \t]*KexAlgorithms[ \t]+).*$/m,
-              "$1sntrup761x25519-sha512@openssh.com,sntrup761x25519-sha512,curve25519-sha256",
-            ),
-          }
-        : t,
-    );
-    const resSecond = checkHardeningKexContract(bareSecond);
-    expect(resSecond.ok).toBe(false);
-    expect(resSecond.errors.join("\n")).toContain("sntrup761x25519-sha512");
+    const res = checkHardeningKexContract(missingSecond);
+    expect(res.ok).toBe(false);
+    expect(res.errors.join("\n")).toContain("sntrup761x25519-sha512@openssh.com");
   });
 
   test("mutation 8 (case/equals shadowing): prepended lowercase kexalgorithms=curve25519-sha256 fails", () => {
+    const webIdx = realTemplates.findIndex((t) => t.name === "cloud-init.yml");
     const shadowed = realTemplates.map((t) =>
       t.name === "cloud-init.yml"
         ? {
@@ -2945,7 +2935,7 @@ describe("01-hardening.conf hybrid-PQ KexAlgorithms contract (#13771)", () => {
           }
         : t,
     );
-    expect(shadowed[2].content).not.toBe(realTemplates[2].content);
+    expect(shadowed[webIdx].content).not.toBe(realTemplates[webIdx].content);
     const res = checkHardeningKexContract(shadowed);
     expect(res.ok).toBe(false);
     expect(res.errors.join("\n")).toContain("found 2");
@@ -2966,6 +2956,8 @@ describe("01-hardening.conf hybrid-PQ KexAlgorithms contract (#13771)", () => {
     const res = checkHardeningKexContract([
       realTemplates[0],
       realTemplates[1],
+      realTemplates[2],
+      realTemplates[3],
       { name: "dup.yml", content: dupEntry },
     ]);
     expect(res.ok).toBe(false);
@@ -2987,6 +2979,8 @@ describe("01-hardening.conf hybrid-PQ KexAlgorithms contract (#13771)", () => {
     const res = checkHardeningKexContract([
       realTemplates[0],
       realTemplates[1],
+      realTemplates[2],
+      realTemplates[3],
       { name: "shadow.yml", content: withShadow },
     ]);
     expect(res.ok).toBe(false);

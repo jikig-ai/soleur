@@ -34,7 +34,9 @@
 #     _SYSTEMD_UNIT=` read (CTO Q29)
 #   `container=docker`; systemd-sysctl, -binfmt,        nothing the template uses (it calls no sysctl,
 #     -modules-load, -udevd, -udev-trigger masked;      modprobe or udev); timesyncd is NOT masked and
-#     journald ReadKMsg=no (CTO Q21)                    skips itself (ConditionVirtualization=!container)
+#     journald ReadKMsg=no (CTO Q21);                   skips itself (ConditionVirtualization=!container);
+#     systemd-networkd-wait-online.service drop-in      Docker configures eth0 directly before PID 1, so
+#     ExecStart=/bin/true (#13777)                      cloud-init 26.2's wait-online would hang 120 s
 #   getty@, console-getty and getty.target masked       no getty runs on the real host's first boot path;
 #     (CTO Q27; BRH_GETTY_UNMASKED refuses an image     under --privileged one would own the host's tty1
 #     that lacks the masks, before any boot)
@@ -319,7 +321,7 @@ assert_fixture_dir() {
 
 
 # The pinned base image, read from the git-data suite (provision-unit shape); rule-audit.yml watches it.
-UBUNTU_BASE="$(sed -nE "s/^UBUNTU_BASE='(ubuntu:24\.04@sha256:[0-9a-f]{64})'\$/\1/p" "$GD_SUITE" 2>/dev/null | head -1)"
+UBUNTU_BASE="$(sed -nE "s/^UBUNTU_BASE='(ubuntu:26\.04@sha256:[0-9a-f]{64})'\$/\1/p" "$GD_SUITE" 2>/dev/null | head -1)"
 if [ -z "$UBUNTU_BASE" ]; then chk "pin: UBUNTU_BASE readable from git-data-runcmd-rehearsal.test.sh" 1 "no tag@sha256 pin found"
   die_verdict "no UBUNTU_BASE pin"; fi
 chk "pin: UBUNTU_BASE read from git-data-runcmd-rehearsal.test.sh ($UBUNTU_BASE)" 0
@@ -1046,6 +1048,10 @@ exec /usr/bin/systemctl poweroff
 R
 chmod 0755 /usr/local/sbin/uname /usr/local/sbin/reboot
 printf '[Journal]\nReadKMsg=no\n' > /etc/systemd/journald.conf.d/brh.conf
+# Docker configures eth0 directly outside systemd-networkd; cloud-init 26.2's NetworkdActivator
+# runs `systemctl start systemd-networkd-wait-online.service`, which otherwise blocks 120 s (#13777).
+mkdir -p /etc/systemd/system/systemd-networkd-wait-online.service.d
+printf '[Service]\nExecStart=\nExecStart=/bin/true\n' > /etc/systemd/system/systemd-networkd-wait-online.service.d/brh.conf
 systemctl mask systemd-sysctl.service systemd-binfmt.service systemd-modules-load.service systemd-udevd.service systemd-udev-trigger.service getty@.service console-getty.service getty.target
 rm -rf /var/lib/apt/lists/* /etc/ssh/ssh_host_*
 cloud-init --version
@@ -1055,7 +1061,7 @@ SH
   cat > "$WORK/recipe/https.sources" <<'SRCS'
 Types: deb
 URIs: https://archive.ubuntu.com/ubuntu/
-Suites: noble noble-updates noble-security
+Suites: resolute resolute-updates resolute-security
 Components: main
 Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
 SRCS
@@ -1388,7 +1394,7 @@ selftest_preds() {
   printf '{"status": "done", "errors": ["x"]}' > "$d/st-errors"
   printf '{"datasource": "nocloud", "detail": "DataSourceNoCloud [seed=/var/lib/cloud/seed/nocloud]"}' > "$d/ds-nocloud"
   printf '{"datasource": "", "detail": "DataSourceNone"}' > "$d/ds-none"
-  _src() { printf 'Types: deb\nURIs: %s://archive.ubuntu.com/ubuntu\nSuites: noble\n\nTypes: deb\nURIs: %s://security.ubuntu.com/ubuntu\nSuites: noble-security\n--- d\n%b--- l\n0\n' "$1" "$2" "$3"; }
+  _src() { printf 'Types: deb\nURIs: %s://archive.ubuntu.com/ubuntu\nSuites: resolute\n\nTypes: deb\nURIs: %s://security.ubuntu.com/ubuntu\nSuites: resolute-security\n--- d\n%b--- l\n0\n' "$1" "$2" "$3"; }
   _src https https 'ubuntu.sources\n' > "$d/src-https"; _src http http 'ubuntu.sources\n' > "$d/src-http"
   _src http https 'ubuntu.sources\n' > "$d/src-mixed"; _src https https 'extra.list\nubuntu.sources\n' > "$d/src-extra"
   for c in "status_ok|st-done|status done, errors []" "datasource|ds-nocloud|datasource NoCloud" \
@@ -1678,8 +1684,8 @@ else
 fi
 archive_probe() { # -> PROBE_LINE; rc 0 when both InRelease files answer 200 at the pinned addresses
   local a s
-  a="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 --resolve "archive.ubuntu.com:443:${ARCHIVE_IP:-0.0.0.0}" https://archive.ubuntu.com/ubuntu/dists/noble/InRelease 2>&1 | tr '\n' ' ')"
-  s="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 --resolve "security.ubuntu.com:443:${SECURITY_IP:-0.0.0.0}" https://security.ubuntu.com/ubuntu/dists/noble-security/InRelease 2>&1 | tr '\n' ' ')"
+  a="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 --resolve "archive.ubuntu.com:443:${ARCHIVE_IP:-0.0.0.0}" https://archive.ubuntu.com/ubuntu/dists/resolute/InRelease 2>&1 | tr '\n' ' ')"
+  s="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 --resolve "security.ubuntu.com:443:${SECURITY_IP:-0.0.0.0}" https://security.ubuntu.com/ubuntu/dists/resolute-security/InRelease 2>&1 | tr '\n' ' ')"
   PROBE_LINE="archive=$a security=$s (pinned ${ARCHIVE_IP:-none}/${SECURITY_IP:-none})"
   PROBE_ARCHIVE_OK=0; [ "$a" = 200 ] && PROBE_ARCHIVE_OK=1
   [ "$a" = 200 ] && [ "$s" = 200 ]
@@ -1714,7 +1720,7 @@ for _c in "cert|  Certificate verification failed: The certificate is NOT truste
           "nosys|  No system certificates available. Try installing ca-certificates." \
           "handshake|  Could not handshake: Error in the pull function. [IP: 185.125.190.81 443]" \
           "timeout|  Could not connect to archive.ubuntu.com:443 (185.125.190.81), connection timed out"; do
-  build_tls_fault <(printf 'Err:1 https://archive.ubuntu.com/ubuntu noble InRelease\n%s\n' "${_c#*|}"); _t="$_t${_c%%|*}=$? "
+  build_tls_fault <(printf 'Err:1 https://archive.ubuntu.com/ubuntu resolute InRelease\n%s\n' "${_c#*|}"); _t="$_t${_c%%|*}=$? "
 done
 chk "build: a certificate failure is never an archive decline (a timeout or a failed handshake still can be)" \
   "$([ "$_t" = "cert=0 cainfo=0 nosys=0 handshake=1 timeout=1 " ]; echo $?)" "$_t"
@@ -2374,8 +2380,8 @@ healthy_rk() { # the B1 check set, shared with B1-C (19 assertions)
   rk "the gate ran as ssh.service's ExecStartPre this boot and exited 0" "$(gate_ok "$RD/f/gatepre.out"; echo $?)" "$(head -c 400 "$RD/f/gatepre.out" 2>/dev/null)"
   rk "sshd -T: permitrootlogin no and exactly one hostkey" \
     "$(grep -qx 'permitrootlogin no' "$RD/f/sshdT.out" && [ "$(grep -c '^hostkey ' "$RD/f/sshdT.out")" = 1 ]; echo $?)" "$(grep -E '^(permitrootlogin|hostkey) ' "$RD/f/sshdT.out" 2>/dev/null | tr '\n' ' ')"
-  rk "sshd -T: hybrid-PQ-first KexAlgorithms with EC fallback (#13771)" \
-    "$(grep -qxF 'kexalgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521' "$RD/f/sshdT.out"; echo $?)" "$(grep '^kexalgorithms ' "$RD/f/sshdT.out" 2>/dev/null)"
+  rk "sshd -T: ML-KEM-first hybrid-PQ KexAlgorithms with EC fallback (#13777)" \
+    "$(grep -qxF 'kexalgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521' "$RD/f/sshdT.out"; echo $?)" "$(grep '^kexalgorithms ' "$RD/f/sshdT.out" 2>/dev/null)"
   rk "sshd -T -C user=soleur-jump: local forwarding to the rendered set only, no tty, nologin forced, its own key file; agent, streamlocal, X11, tunnel and gateway ports off" \
     "$(sshd_jump_ok "$RD/f/sshdJ.out"; echo $?)" "$(grep -E '^(allowtcpforwarding|permitopen|permittty|forcecommand|authorizedkeysfile|allowagentforwarding|allowstreamlocalforwarding|x11forwarding|permittunnel|gatewayports) ' "$RD/f/sshdJ.out" 2>/dev/null | tr '\n' ' ')"
   rk "sshd -T -C user=root: allowtcpforwarding no" "$(grep -qx 'allowtcpforwarding no' "$RD/f/sshdR.out"; echo $?)" "$(grep '^allowtcpforwarding' "$RD/f/sshdR.out" 2>/dev/null)"
@@ -2429,8 +2435,8 @@ assert_B1() {
   rk "JF refused: -W to a unix-socket path (a listening one)" "$(grep -q 'tgt=1 out=\[\]' < <(jf unix) && [ "$(jfrc unix)" -ne 0 ]; echo $?)" "$(jfd unix)"
   rk "JF refused: the jump key offered for user ubuntu (AllowUsers)" "$(grep -q 'tgt=1 out=\[\]' < <(jf user) && [ "$(jfrc user)" -eq 255 ]; echo $?)" "$(jfd user)"
   rk "JF: the targets saw exactly one connection, on $JF_TARGET:22" "$(grep -qx "tgtlog \[$JF_TARGET:22,\]" "$RD/f/jf.out"; echo $?)" "$(grep tgtlog "$RD/f/jf.out" 2>/dev/null) rc=$(rf jf.rc)"
-  rk "JF KEX: default client negotiates hybrid PQ (sntrup761x25519-sha512) and authenticates with publickey (#13771)" \
-    "$(grep -qE ' kex=sntrup761x25519-sha512(@openssh\.com)? auth=[1-9]' < <(jf kexpq) && grep -q ' tgt=1 ' < <(jf kexpq); echo $?)" "$(jfd kexpq)"
+  rk "JF KEX: default client negotiates hybrid PQ (mlkem768x25519-sha256) and authenticates with publickey (#13777)" \
+    "$(grep -qE ' kex=mlkem768x25519-sha256 auth=[1-9]' < <(jf kexpq) && grep -q ' tgt=1 ' < <(jf kexpq); echo $?)" "$(jfd kexpq)"
   rk "JF KEX: classical-only client (-o KexAlgorithms=curve25519-sha256) negotiates curve25519-sha256 and authenticates with publickey (#13771)" \
     "$(grep -qE ' kex=curve25519-sha256 auth=[1-9]' < <(jf kexclassic) && grep -q ' tgt=1 ' < <(jf kexclassic); echo $?)" "$(jfd kexclassic)"
   local want_sums; want_sums="$(for f in "$EGRESS_SH" "$BEAT_SH" "$BKM_SH" "$BJL_SH" "$PROOF_SH"; do printf '%s  %s\n' "$(sha256sum < "$f" | cut -d' ' -f1)" "${f##*/}"; done | sort)"
