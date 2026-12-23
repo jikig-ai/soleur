@@ -30,4 +30,5 @@ run_health_dir: .soleur/runs/feat-one-shot-11534-approval-queue-hardening-202612
 - constraint: each its own PR via the normal brainstorm/plan/work/review/ship pipeline, one at a time
 - constraint: Do not start 9543 (credential broker): blocked by 4672 flag-on. Do not start 10196: blocked by 4672.
 - constraint: After each merged PR, update 9601 with a short dated comment (what landed, what moved). No public security claim (9603) until its control is measured.
+- ci-is-the-gate: "shall we rely on CI instead?" (operator, 2026-12-23, after local checks were stopped for low memory)
 - constraint: Limits: no prod apply, workflow dispatch, flag flip or credential change without my typed go; never read secrets; never open doppler.json.

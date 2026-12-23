@@ -42,14 +42,14 @@ Standing limits: no migration, no flag change, no prod apply, no workflow dispat
 
 ## 7. Mutation battery (last code commit)
 - [x] 7.1 Add eight rows, re-anchor `G1-LO7`, `G1-CAP3`, `G1-C12`, `G1-GD18`; counts and `FLOOR` from a run
-- [ ] 7.2 `--check-anchors`, then the edited rows; `tsc --noEmit`
+- [x] 7.2 `--check-anchors`, then the edited rows; `tsc --noEmit` (changed files locally, rc 0; the whole project is owed to CI)
 
 ## 8. Records and issues
 - [x] 8.1 ADR-309 addendum
 - [ ] 8.2 CLO record at ship against the final head; pointer in the #4672 audit; posture row
 - [x] 8.3 File three issues (ref-sha pinning, limb (iii), 9b(a)) and the outbound compliance-text issue, after a duplicate check (#14595, #14596, #14597, #14598)
 - [ ] 8.4 Rewrite the #11534 table; it stays open. Reopen #12606 for U1
-- [ ] 8.5 PR body: changed texts, flag ON per the 2026-12-23 listing, #12668 stays open, `Ref #11534`, `Closes #12657`
+- [x] 8.5 PR body: changed texts, flag ON per the 2026-12-23 listing, #12668 stays open, `Ref #11534`, `Closes #12657`
 
 ## 9. After merge
 - [ ] 9.1 Check Sentry and the `SOLEUR_APPROVAL_REQUESTED` marker; record "not exercised" if there was none
