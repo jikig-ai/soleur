@@ -45,7 +45,7 @@ step), not a PR.
 |---|------|-------------|---------|
 | 1 | **Model-ID swaps** | **AUTO-FIX** | config-class files (server SDK call sites, Inngest `cron-*.ts`, `leader-prompts/constants.ts`, workflow `--model`, skill reference docs) — never test fixtures, archives, `knowledge-base/**`, or community digests |
 | 2 | **claude-code-action pin freshness** | flag-only in `audit-models.sh` (never applied by `--fix`) | `.github/workflows/*.yml` pins; a bump is a supply-chain change, applied by the agent (not `--fix`) ONLY when coupled to a `--model` swap in the same workflow (#2540 invariant), or when forced by a vulnerability in the action's bundled runtime (#12102: the ruling links the advisory or records the measured runtime version), AND after the CTO ruling on the bump; the ruling is recorded in the PR body of the PR that carries the bump (in a pipeline run, also in the branch's `decision-challenges.md`) — never applied silently |
-| 2b | **Pinned `claude-code` CLI knows the new model** | flag-only (**blocks the swap**) | `apps/web-platform/package.json` + `Dockerfile`. The CLI carries a BUNDLED per-model table; an absent ID is treated as a garbage ID and silently gets **half** the `max_tokens` (measured 64000 → 32000, #6934). Invisible to the ID sweep, `tsc`, and the suite — argv is well-formed and the run succeeds |
+| 2b | **Pinned `claude-code` CLI knows the new model** | measured by a CI test, not by `audit-models.sh` (**blocks the swap**) | `apps/web-platform/package.json` + `Dockerfile`. The CLI carries a BUNDLED per-model table; an absent ID is treated as a garbage ID and silently gets 32000 `max_tokens` instead of 128000 (re-measured 2026-12-23, #6934). Invisible to the ID sweep, `tsc`, and the suite — argv is well-formed and the run succeeds |
 | 3 | **Thinking-API shape** | flag-only | Config sets no `thinking`/`output_config`, but the **CLI injects both itself** off its bundled table: `thinking:{type:"adaptive"}` plus the row's per-model `default_effort` (claude-opus-5-5: `medium`; Opus 5 was `high`). So "no params in config" is NOT "defaults apply" — item 2b is what actually moves this. Re-read `default_effort` for EVERY tier's row at each launch: the audit crons override it via `AUDIT_EFFORT` in `apps/web-platform/server/inngest/model-tiers.ts` (re-decide it), while execution crons stay on the default by design (ADR-053 amendment, #8603) — note their drift, do not pin it. A swap can also change RESPONSE block ordering (thinking-by-default puts a thinking block first), so re-read every `data.content` reader: [scripts/lint-anthropic-content-position.py](../../../../scripts/lint-anthropic-content-position.py) blocks it on every PR, and this audit echoes the same scan advisorily (#8392) |
 | 4 | **Pricing-table drift** | flag-only | `agent-on-spawn-requested.ts` `MODEL_PRICING` (billing constant — never auto-edit); compare vs the `claude-api` source-of-truth |
 | 5 | **Tier-map re-evaluation** | flag-only | cron model literals + ADR-053 / `plugins/soleur/AGENTS.md` policy vs new pricing; `workflow-model-pins.test.ts` `PIN_ALLOWLIST` is a don't-mutate invariant; also run `gh issue list --state open -L 200 --search "deferred model OR pricing"` for dormant work |
@@ -78,52 +78,32 @@ Only item 1 is applied by `--fix`. Items 2–7 are reported in the PR body for a
    `model-launch-review.test.ts` pins it, so a chained table fails fast rather than silently.
    A new or retargeted pair also touches that test file in six places: `CURRENT_IDS`, the `SUPERSEDED`
    map, the synthetic-prefix source string, the id named in the prefix test's floor message, the sed-anchor
-   fixture and the pair-count floor. A Fable pair also touches `REVIEWED_ADVISOR_EFFORT` in
-   `apps/web-platform/test/server/inngest/claude-cli-pin-knows-models.test.ts`: its key set must equal the
-   distinct `claude-fable-` targets of `AUTOFIX_PAIRS`, and each value is the new row's reviewed
-   `default_effort` (re-review the ADR-083 consult effort before writing it). Read that value from the
-   platform binary, outside the repo, never by running it:
-   `grep -a -o -E '\{id:"<new-id>",family:([^{}]|\{[^{}]*\})*\}' <unpacked>/claude | grep -o 'default_effort:"[a-z]*"'`.
-   Expect exactly one row; no `default_effort` in the row means the row has none (Guard 5 then reds), not
-   "medium". For a Fable pair, do not merge a `--fix` until the pinned CLI bundle
-   contains the new id (`grep -a` the unpacked platform package). Since #12514 CI enforces this:
-   `claude-cli-pin-knows-models.test.ts` derives its id set from the right-hand side of `AUTOFIX_PAIRS`
-   (plus the tier literals and the hosted SDK default) and checks it in BOTH pinned binaries, the CLI and
-   the Agent SDK, so a retarget reds until the pins carry the id. `[2b]` is much narrower than that test:
-   it greps only the INSTALLED `claude-code-linux-x64` binary under `node_modules` (not a candidate
-   version unless that version is installed, and never the Agent SDK binary), and only for the tier
-   literals in `model-tiers.ts` and `constants.ts`, so it checks no `fable` alias target at all.
+   fixture and the pair-count floor. Every new target also needs an entry in
+   `REVIEWED_DEFAULT_EFFORT` in `apps/web-platform/test/server/inngest/claude-cli-pin-knows-models.test.ts`
+   (for a Fable target, re-review the ADR-083 consult effort before writing it), and a pin bump needs a
+   `REVIEWED_ALIASES` entry there: what `opus`, `sonnet`, `haiku` and `fable` resolve to on that pin.
+   The test takes its ids from the right-hand side of `AUTOFIX_PAIRS`, the tier literals, the hosted SDK
+   default and those alias targets, runs BOTH pinned binaries (the CLI and the Agent SDK) against a local
+   stand-in for the API, and reads the `model`, `max_tokens` and effort they send. So a retarget reds until
+   the pins carry the id (#12514); do not merge a `--fix` before that.
 
-   Then verify item 2b: the new ID must appear in the **pinned** `@anthropic-ai/claude-code`
-   bundle (`[2b]` in the audit output). If it reports DRIFT, in ONE PR: (1) bump the pin in
-   `apps/web-platform/package.json` AND the `Dockerfile` global; (2) regenerate
-   `package-lock.json` (see the release-age sharp edge below); (3) then swap the id, and re-run.
-   Since #8603 this is also a CI gate: `apps/web-platform/test/server/inngest/claude-cli-pin-knows-models.test.ts`
-   fails any PR whose tier ids are absent from the pinned bundle, whose package.json and
-   Dockerfile pins disagree, or whose `AUDIT_EFFORT` the pinned CLI does not accept — so an
-   id-swap PR opened before the bump goes red. `[2b]` is a hand-run echo of part of that gate (the
-   installed claude-code binary, tier literals only, no `fable` target, no SDK binary); to test a
-   CANDIDATE version, unpack it and grep it as described below. Grep the bundle with `grep -a`
-   — the linux-x64 CLI is a compiled binary and a text-mode grep reports zero hits for
-   EVERY id, a null result that reads exactly like a real one.
+   Then verify item 2b: that test must pass on the **pinned** versions. If it does not, in ONE PR: (1) bump
+   both pins in `apps/web-platform/package.json` AND the `Dockerfile` global; (2) regenerate
+   `package-lock.json` (see the release-age sharp edge below); (3) then swap the id, and re-run. The test also
+   fails when the package.json and Dockerfile pins disagree, when the install differs from the pin, or when
+   the pinned CLI does not accept `AUDIT_EFFORT`, so an id-swap PR opened before the bump goes red.
 
-   **`[2b]` measures `node_modules`, which is NOT the pin.** The check greps the installed
-   tree because the model table ships in the platform binary
-   (`@anthropic-ai/claude-code-linux-x64`) — the `@anthropic-ai/claude-code` npm tarball is a
-   ~23 kB launcher stub with no model ids in it, so packing that tarball to "check the pin"
-   returns ABSENT for *every* id including known-good ones. A stale `node_modules` therefore
-   reports DRIFT against ids the pin knows perfectly well (2026-09-03: node_modules held
-   2.1.142 while package.json pinned 2.1.219, and `[2b]` reported `claude-opus-5` and
-   `claude-sonnet-5` ABSENT — both are present in 2.1.219). The script now prints both
-   versions and refuses to describe a mismatch as a measurement of the pin; to actually test
-   a candidate version, unpack `@anthropic-ai/claude-code-linux-x64@<version>` and grep that
-   — **outside the repo**, e.g. `unpack_dir=$(mktemp -d -t soleur-run.$$.XXXXXXXX)` (name it — an
-   anonymous `$(mktemp -d)` path can never be found again, and the signed
-   `soleur-run.$$.` root is what makes a missed `rm -rf "$unpack_dir"`
-   reaper-eligible anyway; #10017). `npm pack` extracts to `./package/`, which no
-   exclusion covers; unpacking under `$ROOT` puts a compiled blob full of model ids inside the
-   auto-fix surface. Selection now skips binaries (`grep -I`), so `--fix` will not byte-patch it,
-   but the tarball still has no business in the tree.
+   **Do not grep the binary for a model row.** From 2.1.346 the bundle is bytecode: `grep -a` finds no
+   `{id:"<id>",family:` row for ANY id, a null result that reads exactly like a real one. `[2b]` in the audit
+   output therefore measures nothing and names the test. To read a CANDIDATE version, unpack
+   `@anthropic-ai/claude-code-linux-x64@<version>` (the `@anthropic-ai/claude-code` tarball is a launcher
+   stub) **outside the repo**, e.g. `unpack_dir=$(mktemp -d -t soleur-run.$$.XXXXXXXX)` (a named path under the
+   signed `soleur-run.$$.` root is reaper-eligible if an `rm -rf "$unpack_dir"` is missed; #10017), and run it
+   the way the test does: a temporary `HOME`, a dummy `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL` pointing at a
+   local server that records the request, and `--print --model <id>`. Use an id you made up as the control: it must
+   be sent with 32000 tokens. `npm pack` extracts to `./package/`, which no exclusion covers, so unpacking under
+   `$ROOT` puts a large binary inside the auto-fix surface; selection skips binaries (`grep -I`), but it still has
+   no business in the tree.
 
    **A CLI-only bump's `sdk-bump-verified:` ack must name the control the CLI actually moves.**
    The audit crons run `claude` with `sandbox.enabled:false`, so the canary `--replay` (SDK bwrap
@@ -160,9 +140,8 @@ Only item 1 is applied by `--fix`. Items 2–7 are reported in the PR body for a
    `sdk-bump-verified:` trailer and the PR body. A target that differs from the `AUTOFIX_PAIRS` Fable
    target is a finding, not a pass.
 
-   Probe the PLATFORM package, never the `@anthropic-ai` scope: `claude-agent-sdk` and
-   `claude-agent-sdk-linux-x64` both carry `claude-sonnet-5`, so a scope-wide grep answers
-   "present" from the agent SDK while `claude-code` lacks the id entirely.
+   Run the binary of each PLATFORM package and name both. An answer from the Agent SDK says nothing about
+   `claude-code`, unless the two files have the same hash.
 
    **The 3-day release-age floor applies to a same-week CLI bump.** If the only versions
    carrying the new id are <3 days old, `apps/web-platform/.npmrc`'s `min-release-age=3`
@@ -221,7 +200,10 @@ change" trigger never fired when Fable 5 shipped. The cron files an issue, never
 
 ## Sharp edges
 
-- **A "binary knows model id X" guard must check the model-table ROW (`{id:"X",family:`), not a whole-token hit — and the alias target (`latest_per_family`) is a separate table that needs its own guard.** A token also appears in deprecation strings and error text; a pin can carry the new row while still mapping `fable` to the old id. **Why:** #12553 — Guard 4 shipped token-only until review; Guard 6 added for the alias table. See `knowledge-base/project/learnings/2026-11-10-the-bump-risk-was-in-the-changelog-not-the-argv-census.md`.
+- **A "binary knows model id X" guard must read what the binary SENDS for X, and what each alias sends.** A text hit is
+  not knowledge: a token also appears in deprecation strings, other rows and error text, and a pin can know the new id
+  while `fable` still maps to the old one (#12553). Since 2.1.346 the bundle is bytecode and a row scan finds nothing at
+  all (#14551). See `knowledge-base/project/learnings/2026-11-10-the-bump-risk-was-in-the-changelog-not-the-argv-census.md`.
 - Resolve every model ID / pin SHA / release tag via `gh api` or official docs in-pass — never
   from memory (2026-04-18 / 2026-02-22 learnings; SHA-from-memory errors recur).
 - **Selection and rewriting must share ONE boundary — and the asymmetry was already live before

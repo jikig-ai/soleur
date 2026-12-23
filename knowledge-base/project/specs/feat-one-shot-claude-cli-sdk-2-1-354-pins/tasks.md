@@ -25,8 +25,8 @@ The plan holds the detail and the pass conditions. `Ref #14551`, never `Closes`.
 
 ## 4. Group C, model guards
 
-- [ ] 4.1 (1b.5) Synthetic mutation rows first, then the rewritten Guards 4 to 6; delete the row and alias scanners in the same commit
-- [ ] 4.2 (1b.5) `[2b]` in `audit-models.sh`, its test, and two passages in `SKILL.md`
+- [x] 4.1 (1b.5) Synthetic mutation rows first, then the rewritten Guards 4 to 6; delete the row and alias scanners in the same commit
+- [x] 4.2 (1b.5) `[2b]` in `audit-models.sh`, its test, and two passages in `SKILL.md`
 
 ## 5. Group D, harnesses and capture
 
