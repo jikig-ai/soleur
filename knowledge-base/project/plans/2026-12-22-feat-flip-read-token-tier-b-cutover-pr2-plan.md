@@ -443,7 +443,7 @@ steps 4 and 5). The signing and event keys are also in `soleur/prd`, which `DOPP
 `prd_*` branch config read, `DOPPLER_TOKEN` (`prd_terraform`) included; neither #14331 nor the arm token's revoke closes that.
 The token is not rotated here, so a copy taken since 2026-11-05 still works; rotation waits for #14331.
 
-**Brand-survival threshold:** single-user incident
+- **Brand-survival threshold:** single-user incident
 
 **CPO sign-off:** yes, 2026-12-22, with four text conditions, all applied (this section, Rollback, Risks). `soleur:engineering:review:user-impact-reviewer` runs at review time.
 
