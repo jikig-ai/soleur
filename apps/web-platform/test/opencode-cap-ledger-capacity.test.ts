@@ -127,11 +127,50 @@ describe("W10 host-local outbox, broker slot, and cap-ledger accounting capacity
         "postgres://postgres.devrefexample1234567:pw@aws-0-eu-west-1.pooler.supabase.com:6543/postgres?host=127.0.0.1",
       ).ok,
     ).toBe(false);
+    // Parser-differential bypass class (non-special postgres: scheme in WHATWG URL vs postgres.js parseUrl):
+    // 1. Multi-host comma-separated loopback prefix
     expect(
       validateSupabaseEbsDsn(
-        "postgres://postgres.devrefexample1234567:pw@aws-0-eu-west-1.pooler.supabase.com:6543/postgres",
+        "postgres://postgres.devrefexample1234567:pw@127.0.0.1,aws-0-eu-west-1.pooler.supabase.com:5432/postgres",
       ).ok,
-    ).toBe(true);
+    ).toBe(false);
+    // 2. Percent-encoded production Supabase host
+    expect(
+      validateSupabaseEbsDsn(
+        "postgres://postgres:pw@db.%69fsccnjhymdmidffkzhl.supabase.co:5432/postgres",
+      ).ok,
+    ).toBe(false);
+    // 3. Percent-encoded Unix domain socket path ending in .supabase.co
+    expect(
+      validateSupabaseEbsDsn(
+        "postgres://postgres:pw@%2Fvar%2Frun%2Fpostgresql%2F.supabase.co:5432/postgres",
+      ).ok,
+    ).toBe(false);
+    // 4. Empty username (would fall back to unchecked PGUSER/PGUSERNAME in postgres.js)
+    expect(
+      validateSupabaseEbsDsn(
+        "postgres://@aws-0-eu-west-1.pooler.supabase.com:6543/postgres",
+      ).ok,
+    ).toBe(false);
+    // 5. sslmode=disable rejected on managed Supabase host
+    expect(
+      validateSupabaseEbsDsn(
+        "postgres://postgres.devrefexample1234567:pw@aws-0-eu-west-1.pooler.supabase.com:6543/postgres?sslmode=disable",
+      ).ok,
+    ).toBe(false);
+
+    const validDsn = validateSupabaseEbsDsn(
+      "postgres://postgres.devrefexample1234567:pw@aws-0-eu-west-1.pooler.supabase.com:6543/postgres",
+    );
+    expect(validDsn.ok).toBe(true);
+    expect(validDsn.connection).toEqual({
+      host: "aws-0-eu-west-1.pooler.supabase.com",
+      port: 6543,
+      username: "postgres.devrefexample1234567",
+      password: "pw",
+      database: "postgres",
+      ssl: "require",
+    });
 
     const passEval = evaluateSupabaseEbsMetrics({
       walRateMiBPerSec: 0.4,

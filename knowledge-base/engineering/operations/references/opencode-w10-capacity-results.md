@@ -25,7 +25,7 @@ Executed on `2026-12-23T19:55:59Z` against real block storage (`ext2/ext3` / ext
 | Outbox cap (`OPENCODE_OUTBOX_DEFAULT_MAX_BYTES`) | `512 MiB` (`536,870,912 B`, `2.50%` of `20 GiB`) | `256–512 MiB` (`<= 2.5%` of `20 GiB`) | **PASS** |
 | `fsync` p50 / p95 / p99 | `1.600 ms` / `3.826 ms` / `7.985 ms` | `p99 <= 60 ms` | **PASS** |
 | Exact `512 MiB` fail-closed overflow refusal (`truncateSync`) | `true` (`OpencodeOutboxFullError`, zero silent drops) | Fail-closed, zero silent drops | **PASS** |
-| Explicit drained-segment rotation & `pruneDrainedSegments()` | `true` (`renameSync` + `fsyncDirectory`) | Zero overwrite of undrained bytes | **PASS** |
+| Explicit drained-segment rotation & `pruneDrainedSegments()` | `true` (`linkSync` + `unlinkSync` + `fsyncDirectory`; overwrite-proof POSIX rotation) | Zero overwrite of undrained bytes | **PASS** |
 | Measured event size (`100` events) | `579 B/event` (`57,907 B` total) | Reference | Recorded |
 | Outage buffer S1 (`51,840 ev/d`, measured `579 B/ev`) | **`429.3 h`** | `>= 49h` floor & `>= 72h` S1 revision trigger | **PASS** |
 | Outage buffer S2 (`155,520 ev/d`, measured `579 B/ev`) | **`143.1 h`** | `>= 49h` incident outage floor | **PASS** |
@@ -57,7 +57,7 @@ Executed on `2026-12-23T19:58:53Z` against `soleur-dev` (`aws-0-eu-west-1.pooler
 | Peak active connections (`pg_stat_activity`) | `17` | `<= 60%` of Micro pool ceiling | **PASS** |
 | RPC commit latency (client-observed over 43ms WAN RTT, 90 samples) | `p50=88.110 ms`, `p95=97.300 ms`, **`p99=344.913 ms`** | `p50 <= 25 ms`, `p95 <= 80 ms`, `p99 <= 200 ms` PASS (`200–350 ms` WARN, `> 350 ms` FAIL) | **WARN** |
 
-**Supabase EBS DB verdict:** **`WARN`** (`rpcCommitP99Ms=344.913 > 200.0 WARN`, `< 350.0` FAIL; all 9 server-side PG 17 I/O, WAL, FPI, write-amp, checkpoint, deadlock, index-scan, and leak metrics **PASS** with 10x–760x headroom).
+**Supabase EBS DB verdict:** **`WARN`** (`rpcCommitP99Ms=344.913 > 200.0 WARN`, `< 350.0` FAIL; all 8 measured server-side PG 17 I/O, WAL, FPI, WAL-only write-amp, deadlock, index-scan, connection, and leak metrics **PASS** with 10x–760x headroom; checkpoint sync time is **`UNMEASURED`** with `0` timed / `0` forced checkpoints in the 5.717 s window).
 
 **Root-cause note on `rpcCommitP99Ms` `WARN`:** The `p50` (`88.11 ms`) and `p95` (`97.30 ms`) include `~43 ms` of developer-workstation public-internet WAN RTT to `eu-west-1` (yielding `~45 ms` p50 / `~52 ms` p95 estimated server-side commit time). The single `p99` tail sample (`344.913 ms`) occurred during the concurrency=3 burst where all 3 concurrent transactions targeted the **same** workspace and serialized sequentially on `pg_advisory_xact_lock('opencode_cap:' || workspace_id || ':' || period)` over WAN RTT. Per CFO W10 verdict discipline, `supabaseEbsDbVerdict` is recorded honestly as **`WARN`** (not promoted to `PASS` on WAN latency); Stage-3 PR D pre-enablement re-runs `--mode=supabase-ebs` across multi-workspace fleet concurrency from Hetzner `hel1` (or verifies `p99 <= 200 ms` under sustained S2 soak) with zero Supabase tier upgrade needed (`$0.00` incremental spend; WAL/disk I/O sit at `< 2.5%` of Micro limits).
 

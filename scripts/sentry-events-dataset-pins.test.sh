@@ -1470,9 +1470,9 @@ python3 - "$WORK/cwv-ansi-c-retired-title/cwv-field-rum-9178.sh" <<'PY'
 import sys
 p = sys.argv[1]
 s = open(p, encoding="utf-8").read()
-needle = 'field=measurements.ttfb"'
+needle = '&field=user.id&sort=-timestamp"'
 ansi = "$" + chr(39) + r"&fie\x6cd=title" + chr(39)
-replacement = 'field=measurements.ttfb"' + ansi
+replacement = '&field=user.id&sort=-timestamp"' + ansi
 assert needle in s
 s = s.replace(needle, replacement, 1)
 open(p, "w", encoding="utf-8").write(s)

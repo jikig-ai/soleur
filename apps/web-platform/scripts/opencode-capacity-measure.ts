@@ -79,11 +79,24 @@ const FORBIDDEN_DSN_QUERY_PARAMS = new Set([
   "passfile",
 ]);
 
+export interface ValidatedSupabaseEbsConnection {
+  readonly host: string;
+  readonly port: number;
+  readonly username: string;
+  readonly password: string;
+  readonly database: string;
+  readonly ssl: "require";
+}
+
 export interface SupabaseEbsDsnValidation {
   readonly ok: boolean;
   readonly reason?: string;
   readonly host?: string;
+  readonly connection?: ValidatedSupabaseEbsConnection;
 }
+
+const STRICT_DNS_HOSTNAME_RE =
+  /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 
 export function validateSupabaseEbsDsn(dsn: string): SupabaseEbsDsnValidation {
   const trimmed = (dsn ?? "").trim();
@@ -101,37 +114,73 @@ export function validateSupabaseEbsDsn(dsn: string): SupabaseEbsDsnValidation {
   }
 
   let decodedUser: string;
+  let decodedPassword: string;
   let decodedPath: string;
   let decodedSearch: string;
   try {
     decodedUser = decodeURIComponent(parsed.username);
+    decodedPassword = decodeURIComponent(parsed.password);
     decodedPath = decodeURIComponent(parsed.pathname);
     decodedSearch = decodeURIComponent(parsed.search);
   } catch {
     return { ok: false, reason: "malformed percent-encoding in Postgres URL" };
   }
 
-  // Reject libpq/driver query parameters that can redirect host, user, or project routing.
-  for (const [k] of parsed.searchParams.entries()) {
-    if (FORBIDDEN_DSN_QUERY_PARAMS.has(k.toLowerCase())) {
+  // Require an explicit username so postgres.js never falls back to unchecked PGUSER/PGUSERNAME env vars.
+  if (!decodedUser.trim()) {
+    return {
+      ok: false,
+      reason: "refusing Postgres URL without explicit username (blocks PGUSER/PGUSERNAME env fallback)",
+    };
+  }
+
+  // Reject libpq/driver query parameters that can redirect host, user, or project routing, and refuse sslmode=disable.
+  for (const [k, v] of parsed.searchParams.entries()) {
+    const lk = k.toLowerCase();
+    if (FORBIDDEN_DSN_QUERY_PARAMS.has(lk)) {
       return {
         ok: false,
         reason: `refusing target-override query parameter '${k}' in Postgres URL`,
       };
     }
+    if (lk === "sslmode" && v.toLowerCase() === "disable") {
+      return {
+        ok: false,
+        reason: "refusing sslmode=disable for managed Supabase host",
+      };
+    }
   }
 
-  // Allowlist-first host check: only managed Supabase hosts (.supabase.com / .supabase.co).
-  // Structurally blocks 127.0.0.0/8, [::1], [::ffff:127.0.0.1], localhost, *.localhost, .local, LAN IPs, and custom domains.
+  // Strict single-hostname DNS regex + managed Supabase allowlist.
+  // Because postgres:/postgresql: is a non-special WHATWG URL scheme, parsed.hostname can otherwise carry
+  // commas (postgres.js multihost), percent-encoding (decoded by postgres.js into prod refs or Unix sockets),
+  // or slashes. Requiring STRICT_DNS_HOSTNAME_RE structurally closes that parser-differential class.
   const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
   if (
     !host ||
+    !STRICT_DNS_HOSTNAME_RE.test(host) ||
     (!host.endsWith(".supabase.com") && !host.endsWith(".supabase.co"))
   ) {
     return {
       ok: false,
-      reason: `refusing non-Supabase host '${host}' — W10 EBS benchmark requires a managed Supabase dev host`,
+      reason: `refusing non-Supabase or malformed host '${host}' — W10 EBS benchmark requires a single managed Supabase dev hostname`,
     };
+  }
+
+  let port = 5432;
+  if (parsed.port) {
+    if (!/^\d+$/.test(parsed.port)) {
+      return { ok: false, reason: `invalid port '${parsed.port}' in Postgres URL` };
+    }
+    port = Number(parsed.port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      return { ok: false, reason: `out-of-range port '${parsed.port}' in Postgres URL` };
+    }
+  }
+
+  const database = decodedPath.replace(/^\/+/, "") || "postgres";
+  if (/[\s/\0]/.test(database)) {
+    return { ok: false, reason: "invalid database name in Postgres URL" };
   }
 
   // Defense-in-depth: unconditionally reject any decoded mention of production Supabase refs.
@@ -144,7 +193,18 @@ export function validateSupabaseEbsDsn(dsn: string): SupabaseEbsDsnValidation {
       };
     }
   }
-  return { ok: true, host };
+  return {
+    ok: true,
+    host,
+    connection: {
+      host,
+      port,
+      username: decodedUser,
+      password: decodedPassword,
+      database,
+      ssl: "require",
+    },
+  };
 }
 
 export interface SupabaseEbsMetricsInput {
@@ -569,12 +629,23 @@ async function readPgStatSnapshot(sql: postgres.Sql): Promise<PgStatSnapshot> {
 
 async function runSupabaseEbs(dsn: string, iterations: number) {
   const validation = validateSupabaseEbsDsn(dsn);
-  if (!validation.ok) {
+  if (!validation.ok || !validation.connection) {
     console.error(`REFUSED: --mode=supabase-ebs DSN rejected: ${validation.reason}`);
     process.exit(3);
   }
 
-  const sql = postgres(dsn, { max: 4, prepare: false, idle_timeout: 10 });
+  // Pass explicitly validated fields (never raw dsn) so postgres.js parseUrl()/PG* env fallbacks cannot diverge.
+  const sql = postgres({
+    host: validation.connection.host,
+    port: validation.connection.port,
+    username: validation.connection.username,
+    password: validation.connection.password,
+    database: validation.connection.database,
+    ssl: validation.connection.ssl,
+    max: 4,
+    prepare: false,
+    idle_timeout: 10,
+  });
   const runId = randomUUID();
   const billingPeriod = "2099-01";
   let keyVersionId: string | null = null;
