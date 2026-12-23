@@ -10,6 +10,16 @@ brand_survival_threshold: single-user incident
 requires_cpo_signoff: true
 ---
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-23. **Reviewers:** security, test design and data integrity on the revised plan, after the five-seat plan review; CTO, CLO and CPO rulings. **Not run:** the remaining plugin agents and external research, to keep the cost in proportion.
+
+**What changed**
+1. Two Guard 1 tests would have passed under the edit they exist to catch. They are rewritten, and a double release and a reverted first cap check now have tests and battery rows.
+2. Status reads that could hang a session past Stop are bounded (1.4a, 2.3).
+3. The early cap check has a contract for odd input, and AC9 no longer claims fields that the email card refuses first.
+4. PR 2's down file refuses to run out of order, and its rollback order is an explicit exception to the runbook.
+
 ## Overview
 
 #11534 lists what was left over from the durable approval queue (ADR-309). Every row was checked against the code at `de39805f1d` and ruled on; the reasoning is in `knowledge-base/project/specs/feat-one-shot-11534-approval-queue-hardening/decision-challenges.md` (ids R1-R21, L1-L8, U1-U3).
@@ -71,7 +81,8 @@ Spec lacks valid `lane:` - defaulted to cross-domain (TR2 fail-closed).
 **Code facts**
 - `runApprovalGate` awaits the flag, the resolver and `submit` before `hold` raises `pendingGates` (`server/permission-callback.ts`, `holdForUser`).
 - `holdForUser` uses `pendingGates` to decide the first and last status writes, so a reservation must not live in that counter.
-- `handlerArgsKey` parses with the canonical spec, so a cap that differs between tool schema and canonical would break the grant lookup. The two must be equal.
+- The tool schema and the canonical spec must have equal caps. If the tool were stricter, the Owner's approval would be spent on a call the tool then refuses.
+- `buildGateCard` already refuses an over-long email `to`, `replyTo`, `recipient`, `subject` and `body`, before any new check runs.
 - `readStoredApproval` re-hashes without re-parsing, so a stored row above a new cap still renders and can be decided.
 - `reportApprovalOp` ignores a per-call level: a new severity needs a new op.
 - supabase-js returns `{ error }` instead of throwing, so the catch alone misses most failures.
@@ -81,12 +92,12 @@ Spec lacks valid `lane:` - defaulted to cross-domain (TR2 fail-closed).
 
 **Property list**
 1. One `createCanUseTool` instance (one leader run on the legacy runner, one Query on cc) never has more than five approval-queue requests past the reservation or held.
-2. An input over a stated limit is refused before a card is shown, and the refusal names the field.
+2. An input over a stated limit is refused before a card is shown. For every field the email card does not already refuse, the refusal names the field and limit.
 3. A waiting agent costs fewer reads and sees a decision within about 12 s.
 4. A refused decision is visible as a refusal, not as a fault.
 5. A bad model argument is not reported as a server fault, and a real fault still is.
 6. A failed workspace-name read is visible.
-7. One member who is not an Owner cannot fill the workspace queue.
+7. One member who is not an Owner is held to about ten pending requests, half the workspace cap. Concurrent creates can overshoot slightly, as with AP429 and AP430.
 
 **Cut list:** a lock or a database-side session cap (property 1 is per process); a cause field on the refused reply lookup (it would reveal whether an id exists); concurrent cron sends; code that enforces the cohort rule.
 
@@ -105,18 +116,19 @@ Write the failing test first in every phase. Paths are under `apps/web-platform/
 0.2 PR 0 (#13931) runs as its own pipeline. If it has not merged when PR 1 is otherwise ready, PR 1 hand-edits the literals (R19).
 
 ### Phase 1 — session slot reservation (`Closes #12657`)
-1.1 In `createCanUseTool`, add `let reservedGates = 0` and `const openGates = () => pendingGates + reservedGates`. Both existing cap checks use `openGates()`, and both `platform-gate-too-many-pending` log lines gain `held` and `reserved`.
+1.1 In `createCanUseTool`, add `let reservedGates = 0` and `const openGates = () => pendingGates + reservedGates`. Both existing cap checks use `openGates()`, and both `platform-gate-too-many-pending` log lines gain `held` and `reserved`; the first also gains `conversationId`, which only the second carries today.
 1.2 Add a required `reserveSlot: () => boolean` to `RunApprovalGateArgs` (`server/approval/gate-flow.ts`). Call it after the `// 3. Create-or-find` comment, directly above `let submitted`, so battery row G1-5h keeps its anchor. False at the cap, otherwise it increments.
-1.3 In the gated branch, per call: `let reserved = false` and a `releaseSlot` that decrements only when `reserved` is set. The `hold` closure calls `releaseSlot()` and then `holdForUser`, with nothing awaited between. A `finally` around `runApprovalGate` calls it too.
-1.4 Bound the role read: run `viewerRole()` through `boundedByAbort` with `GATE_VIEWER_ROLE_DEADLINE_MS = 5_000` and a test override beside `onRequestedDeadlineMs`. Timeout gives the read-only card and `viewerRoleFailed` with `extra.cause: "timeout"`; abort gives the read-only card with no report. `submit` stays unbounded: a client deadline cannot cancel the write (R3).
+1.3 In the gated branch, per call: `let reserved = false` and a `releaseSlot` that, only when `reserved` is set, clears it and decrements. The `hold` closure calls `releaseSlot()` and then `holdForUser`, with nothing awaited between. A `finally` around `runApprovalGate` calls it too.
+1.4 Bound the role read: run `viewerRole()` through `boundedByAbort` with `GATE_VIEWER_ROLE_DEADLINE_MS = 5_000` and a test override beside `onRequestedDeadlineMs`. The helper returns only an outcome, so the closure stores the role and it is used only on `ok`; a late answer is ignored. `combineSignals` currently runs after the role read, so move it above the `submit` switch (`consume_rejected` returns earlier). Declare the override in `gate-types.ts`. Keep the strings that battery rows `G1-R9` (`viewerRole = "member"; // read-only card is the safe default`) and `G1-PL5` (`viewerRole,`) anchor on, or re-anchor them. Timeout gives the read-only card and `viewerRoleFailed` with `extra.cause: "timeout"`; abort gives the read-only card with no report. `submit` stays unbounded: a client deadline cannot cancel the write (R3).
+1.4a Bound the status read in `refineConsumeReason` the same way, at both call sites: 5 s, a closure for the value, and on timeout, abort or error keep the original reason and denial text. On the `consume_rejected` exit it runs while the slot is held (R3).
 1.5 On a refused reservation, report `capReached` with `extra.scope: "session"` and return `APPROVAL_SESSION_FULL_DENY`. Reword the `capReached` message, which says the request "was not saved".
-1.6 Tests: see Guard 1. Use one `createCanUseTool(ctx)` per test, as `setup` in `legacy-push-owner-fallback.test.ts` does; the `call` helpers in the gate-flow tests build a new gate, and a new counter, for every call.
+1.6 Tests: see Guard 1. The existing helpers do not fit: the `call` helpers in the gate-flow tests build a new gate for every call, and `setup` in `legacy-push-owner-fallback.test.ts` fixes the flag off. Write a `setup` that returns one `createCanUseTool(ctx)` and accepts overrides for `isEnabled`, the resolver, `submit` and `viewerRole`, a `waitOptions.sleep` that never resolves, and a distinct approval id per card. Park a call by deferring `resolveServerDerived`. Move `FakeDb` out of `gate-flow.test.ts` into a shared helper for the re-ask case.
 
 ### Deny texts (Phases 1, 3, 5, 6)
 
 | Constant | Text |
 |---|---|
-| `APPROVAL_SESSION_FULL_DENY` (new in `gate-flow.ts`, replaces `PLATFORM_GATE_TOO_MANY_PENDING_MESSAGE` at all three session checks) | "Too many approvals are already waiting in this session, so this action was not performed. Tell the user that the waiting ones must be answered or declined first (some can only be decided by a workspace Owner), then ask whether to retry. Do not retry on your own. If a workspace Owner already approved this exact action, that approval stays valid until it expires and is used when the action is repeated with identical arguments." |
+| `APPROVAL_SESSION_FULL_DENY` (new in `gate-flow.ts`, replaces `PLATFORM_GATE_TOO_MANY_PENDING_MESSAGE` at all three session checks) | "Too many approvals are already waiting in this session, so this action was not performed. Tell the user that the waiting ones must be answered or declined first (some can only be decided by a workspace Owner), then ask whether to retry. Do not retry on your own. If a workspace Owner already approved this exact action, that approval stays valid until it expires and is used when the action is repeated with identical arguments (for a push, also the same commit)." |
 | `APPROVAL_TOO_MANY_PENDING_DENY` (all database caps) | "Too many approval requests are already waiting for a workspace Owner, so this one was not saved and the action was not performed. Do not retry on your own. Tell the user that a workspace Owner must approve or decline waiting requests in the inbox, or wait for them to expire (within 24 hours), then ask how they want to proceed." |
 | `APPROVAL_REPLY_TARGET_DENY` (new) | "The inbound email to reply to could not be used (the id is not valid, the item is not available to this user, or it has no sender address), so nothing was sent. Check the id once with email_triage_get. If it is not found, or the reply is refused again, stop and tell the user." |
 | Over a cap (new; `{field}` and `{limit}` come from `TOOL_INPUT_CAPS`) | "The {field} is over its limit of {limit}, so the action was not performed. Tell the user the limit was hit and ask how to proceed. Do not cut the text on your own." |
@@ -126,7 +138,9 @@ The last text carries no "shorten it", because some of these fields are legal di
 ### Phase 2 — wait loop
 2.1 `server/approval/waiters.ts`: add `POLL_FAST_READS = 12` and `POLL_SLOW_INTERVAL_MS = 10_000`. Naps 1-12 use `POLL_INTERVAL_MS`, later naps the slow interval, both with 20% jitter. `MAX_POLL_READS` stays 60. Rewrite the header promise to "within one poll interval (about 5 s in the first minute, then about 10 s and at most 12 s)".
 2.2 `import type { ApprovalStatus } from "./service"; export type WaitStatus = ApprovalStatus;`.
-2.3 Tests: the default schedule at the 12/13 boundary; a full wait at minimum jitter reaches the 5-minute deadline (about 45 reads). Rewrite "jitters the poll interval within +-20% of the base" for both intervals.
+2.3 In `waitForDecision`, race `deps.read()` against the existing `aborted` promise and a 5 s real timer, cleared after each read. Today a hung read outlasts both Stop and the 5-minute deadline. Abort returns `aborted`. A timeout counts as a read error with code `read_timeout` and continues; it never returns a decision, and a late answer is ignored. Do not use `deps.sleep` for this timer (test fakes resolve at once), do not import from `gate-flow.ts` (a cycle), and keep the lines `G1-W1` to `G1-W6` anchor on.
+2.4 Tests for 2.3: a read that never settles ends `aborted` on abort, and `timeout` at the deadline with `readErrors` above 0; a late `approved` releases nothing.
+2.5 Tests: the default schedule at the 12/13 boundary; a full wait at minimum jitter reaches the 5-minute deadline (about 45 reads). Rewrite "jitters the poll interval within +-20% of the base" for both intervals.
 
 ### Phase 3 — bind failures (`server/approval/gate.ts`, `gate-flow.ts`)
 
@@ -136,13 +150,13 @@ The last text carries no "shorten it", because some of these fields are legal di
 | read `error`, or the tenant client fails | plain `Error` | `bindFailed`, error, `APPROVAL_UNAVAILABLE_DENY` |
 | no row, or no usable sender | `ApprovalCanonicalError("invalid_input")` | identical to the first row |
 
-A missing id never reaches this step, because `buildGateCard` refuses it first. The bind catch gains a branch for `invalid_input`. The first and third rows must be indistinguishable in text, op and extra. Everything else that reaches the bind catch stays `bindFailed`. Keep the expression `typeof sender !== "string" || sender.length === 0` and the existing test title (battery anchors). Add a test for each error class, and one that a non-UUID id makes no database call.
+A missing id never reaches this step, because `buildGateCard` refuses it first. The bind catch gains a branch for `invalid_input`. The first and third rows must be indistinguishable in text, op and extra. Everything else that reaches the bind catch stays `bindFailed`. Keep the expression `typeof sender !== "string" || sender.length === 0` and the existing test title (battery anchors). Check `error` before the row. Add a test for each error class, one with `{ data: null, error }` that must not become an `ApprovalCanonicalError`, and one that a non-UUID id makes no database call.
 
 ### Phase 4 — refused decisions and the silent read
 4.1 `server/approval/ops.ts`: add `decideRefused` (`approval-decide-refused`, warn).
 4.2 `server/ws-handler.ts`: on 42501 report `decideRefused` with `tags.surface: "ws"` and send "Your decision was not recorded. The request may no longer be available, or you may not be able to decide it; only a workspace Owner can. Reload the page to see its current state." The text is identical for every 42501 and the frame carries no code or cause. Other errors keep `decideFailed` and the current text. Import `ApprovalServiceError`.
-4.3 `app/api/approvals/[id]/decide/route.ts`: report `decideRefused` with `tags.surface: "http"`; the 404 body is unchanged. Its test asserts no report today; change that assertion.
-4.4 `server/notifications.ts`, workspace-name read: call `warnSilentFallback` (feature `inbox`, op `inbox-workspace-name-lookup`, extra `{ inboxItemId, cause: "threw" | "error" }`) for a throw and for `ws.error`. Pass `null` as the error, because the error object would put database text in the log. A missing row with no error stays silent. The nudge is still sent.
+4.3 `app/api/approvals/[id]/decide/route.ts`: report `decideRefused` with `tags.surface: "http"`; the 404 body is unchanged. Its test asserts no report today; change that assertion. In `ws-handler-approval.test.ts`, "a refused decision (non-owner, unknown id, RPC error)" uses 42501 and is the only positive check of `approval-decide-failed`: split it and keep a case with another code.
+4.4 `server/notifications.ts`, workspace-name read: call `warnSilentFallback` (feature `inbox`, op `inbox-workspace-name-lookup`, extra `{ inboxItemId, cause: "threw" | "error" }`) for a throw and for `ws.error`. Pass `null` as the error, because the error object would put database text in the log, and a static `message`. Set `cause` inside the `try`/`catch` and report once after it, in its own guard, so a logging failure can neither report twice nor drop the nudge. A missing row with no error stays silent. The nudge is still sent.
 4.5 Logging conditions (L5): static messages; user id only through the context field that is hashed, never a tag; no lookup of the refused row; no name, recipient or database text; the reply never says whether the request exists.
 
 ### Phase 5 — input caps
@@ -158,17 +172,25 @@ A missing id never reaches this step, because `buildGateCard` refuses it first. 
 | workflow `inputs` | 25 keys, and `JSON.stringify(inputs).length <= 65535` |
 | `documentPath` (share create) | 1024 |
 
-5.2 Export `overCapField(tool, input)`, returning `{ field, limit }` or null. `permission-callback.ts` calls it for approval-required tools right after `buildGateCard`, with the flag on or off, so nobody approves a card the tool would then refuse. On a hit: report `invalidInput` with `extra: { stage: "cap", field }` and return the cap text. `field` is only ever a key of `TOOL_INPUT_CAPS`, never a zod issue path. Any failure under `inputs` reports just `inputs`, with the limit "25 entries or 65535 characters". Never log the value or its length.
+5.2 Export `overCapField(tool, input)`, returning `{ field, limit }` or null. `permission-callback.ts` calls it for approval-required tools right after `buildGateCard`, with the flag on or off, so nobody approves a card the tool would then refuse. It must never throw, because it runs outside the `try` in `runApprovalGate`:
+- it reads only its own closed field list, checks a string field only when the value is a string, and counts code points;
+- it enters `art14` and `inputs` only when they are plain objects; anything else returns null and is left to the schema;
+- for `inputs` it counts keys first and stringifies only at 25 or fewer; a failed stringify counts as over the cap;
+- it returns null for `credential_vend` and any tool with no entry.
+
+The five email fields that `buildGateCard` refuses first keep their card texts (`EMAIL_DENY_*`). `EMAIL_DENY_BODY` says "Shorten the body"; put that sentence to the CLO in 8.2 instead of changing it here.
+
+On a hit: report `invalidInput` with `extra: { stage: "cap", field }` and return the cap text. `field` is only ever a key of `TOOL_INPUT_CAPS`, never a zod issue path. Any failure under `inputs` reports just `inputs`, with the limit "25 entries or 65535 characters". Never log the value or its length.
 5.3 The canonical schema stays as the backstop. Leave the existing `.max(EMAIL_*)` calls in `email-triage-tools.ts`; the parity test ties them to the new values. Do not import `outbound-compliance.ts` into `canonical.ts`.
 5.4 Replace the header rule "no length cap" with: a cap refuses, never truncates, and equals the tool's own cap; string caps count code points, the `inputs` cap counts UTF-16 units, and the email card's stricter unit count applies first. Say the PR caps are our own review limits. Hashes of accepted input do not change.
-5.5 Existing tests that build over-cap input through `canonicalizeAction` will fail. In `render.test.ts` ("a 100 KB body is rendered in full", and the control-character subject case) build the oversized stored action by hand and keep both titles; that also proves a stored row above a cap still renders. In `canonical.test.ts` ("does not truncate") compare an at-cap body with its prefix.
+5.5 Existing tests that build over-cap input through `canonicalizeAction` will fail. In `render.test.ts` ("a 100 KB body is rendered in full", and the control-character subject case) build the oversized stored action by hand and keep both titles; that also proves a stored row above a cap still renders. In `canonical.test.ts` ("does not truncate") compare an at-cap body with its prefix, and add a named test "cap + 1 is refused as invalid_input", which is the detector of `G1-C14`.
 5.6 Tests: see Guard 2.
 
 ### Phase 6 — client half of the per-requester cap
 `server/approval/service.ts`: add `AP432: "requester"` to `APPROVAL_CAP_CODES` and to the catch in `createApprovalRequest`. Comment: "AP432 is raised by `create_approval_request` only; the vend half (CTO F24) is still owed before PR-4." Leave `vend-agent-text.ts`, its test and the copy deck alone. Test: `AP432` gives `cap_reached` with scope `requester`, never `createFailed`.
 
 ### Phase 7 — mutation battery (last commit)
-`test/approval-guard1-mutation.test.sh`: add `G1-PC3-slot-not-reserved`, `G1-PC4-slot-leaked-on-early-exit`, `G1-PC5-hold-keeps-the-reservation`, `G1-CAP5-full-session-slot-ignored`, `G1-CAP6-role-read-unbounded`, `G1-C14-canonical-cap-dropped`. Re-anchor `G1-LO7`, `G1-CAP3` (and its test title), `G1-C12`, `G1-GD18`. Update the pinned per-file test counts, and add a `FLOOR` entry for the new test file. `DECLARED_TOTAL` 432 to 438, `MIN_CHECKS` 925 to 937 (confirm from the run). Without PR 0, also move every literal listed in #13931. Run `--check-anchors` first, then the edited rows; CI runs the full arms.
+`test/approval-guard1-mutation.test.sh`: add `G1-PC3-slot-not-reserved`, `G1-PC4-slot-leaked-on-early-exit`, `G1-PC5-hold-keeps-the-reservation`, `G1-CAP5-full-session-slot-ignored`, `G1-CAP6-role-read-unbounded`, `G1-PC6-slot-released-twice`, `G1-CAP7-first-cap-check-ignores-reservations`, `G1-C14-canonical-cap-dropped`. Re-anchor `G1-LO7`, `G1-CAP3` (and its test title), `G1-C12`, `G1-GD18`. Update the pinned per-file test counts, and add a `FLOOR` entry for the new test file. `DECLARED_TOTAL` and `MIN_MUTANTS` 432 to 440; the must-kill census (`MUST_KILL_ROWS`) and `MIN_KILLED` 426 to 434; equivalents 4 and residuals 2 unchanged. `MIN_CHECKS` 925 to 942: two per new row, plus one control file (R17 says 941, which leaves that file out); confirm from the run. `G1-PC5` breaks many tests, so give it a measured `blast=`, and check `G1-PC4`. Without PR 0, also move every literal listed in #13931. Run `--check-anchors` first, then the edited rows; CI runs the full arms.
 
 ### Phase 8 — records
 8.1 ADR-309 addendum (see Architecture Decision).
@@ -182,26 +204,30 @@ A missing id never reaches this step, because `buildGateCard` refuses it first. 
 8.9 The PR body lists the changed texts, says the flag state is unverified and that the change may be live at deploy, and says #12668 (a member can push through Bash without Owner approval) stays open.
 
 ### PR 2 specification (not written in this branch)
-Start after `verify-peer-deploy` passed for PR 1's release and that deploy was not superseded. Pushing a migration applies it to the shared DEV database, so do not open the branch early.
+Start after `verify-peer-deploy` passed for a release that contains PR 1's merge commit (PR 1's own or a later one, because a superseded deploy skips that job). Check again right before merge that the version production serves contains it. Pushing a migration applies it to the shared DEV database, so do not open the branch early.
 - Re-probe the ordinal (212 is free today). `<N>_approval_request_requester_cap.sql` re-creates `create_approval_request` only, from the body in migration 198, with `SET LOCAL lock_timeout = '5s'`, the pinned search path and the restated REVOKE/GRANT.
-- One added check between the AP429 and AP430 blocks, inside the existing `IF NOT EXISTS` so a re-ask is never blocked: when `NOT public.is_workspace_owner(p_workspace_id, p_requested_by)`, count pending, unexpired, tool-call rows for that workspace and requester; at 10, raise `AP432` with the existing message text.
-- Down file restoring 198's body; `verify/<N>_*.sql`; a body-edit test; real-database cases (member refused at the 11th, Owner not, second member not, a demoted Owner above ten refused, an idempotent re-ask never blocked, vend rows not counted, pending rows of an archived conversation still counted); raise the `rls-authz-fuzz.yml` floor by the cases added; battery rows; the `docs/migration-rollback.md` section.
-- Rollback, for `docs/migration-rollback.md`: do not roll the app back below PR 1 while this is applied; if unavoidable, refusals read as "approval unavailable" and nothing is released. This down runs before 198's.
+- One added check between the AP429 and AP430 blocks, inside the existing `IF NOT EXISTS` so a re-ask is never blocked: when `NOT COALESCE(public.is_workspace_owner(p_workspace_id, p_requested_by), false)`, count pending, unexpired, tool-call rows for that workspace and requester; at 10, raise `AP432` with the existing message text.
+- Down file: one `BEGIN;`/`COMMIT;` pair, `SET LOCAL lock_timeout = '5s'`, a `DO` block that raises "<N> down refused" unless `approval_request.notify_sent_at` and `create_vend_approval_request` exist, then 198's `create_approval_request` byte for byte with its REVOKE/GRANT. Without that check, running 198's down first would leave a body that writes a dropped column, and every new request would fail while `verify/180` stays green. The up file has the same check as a "Precondition failed" block.
+- `verify/<N>_*.sql`: `to_regprocedure`, and one ordered match on the live function text: `AP429`, `is_workspace_owner(p_workspace_id, p_requested_by)`, `requested_by_user_id = p_requested_by`, `>= 10`, `AP432`, `AP430`. `verify/180` and `verify/198` pass with the new check missing, so only this file can detect that.
+- Tests: a body-edit test, and real-database cases in `approval-request-vend-surfaces.integration.test.ts`, whose `createTool` needs a `user` option because it always acts as an exempt Owner. Cases: member refused at the 11th, Owner not, second member not, a demoted Owner above ten refused, an idempotent re-ask never blocked, vend rows not counted, pending rows of an archived conversation still counted. Raise the `rls-authz-fuzz.yml` floor by the cases added; add battery rows.
+- Add the down to `PIN_LATER` in `scripts/dev-ledger-parity.test.sh`. In `docs/migration-rollback.md`, keep the heading "Approval-request migrations (180, 189, 198, 199)" unchanged, because scripts, tests and frozen migrations cite it; add <N> to the order list, the table and the restore step in the body.
+- Rollback has its own order, an exception to that document's "Order": (1) merge a PR that deletes `verify/<N>` and the tests that read it and keeps PR 1's client code; (2) after its release passes, run the <N> down, before 199's and 198's; (3) only then may a PR take the app below PR 1. Preferred: a forward migration that restores 198's body. If the app must go back first, refusals read as "approval unavailable" and nothing is released.
 - Accepted: rows of an archived or deleted conversation cannot be decided, and count until they expire within 24 h. Excluding them would let a member bypass the cap by archiving.
-- It is raised for tool calls only and does not meet the vend cap owed before PR-4 (CTO F24). `verify/180` and `verify/198` match on this function's text, so preserve the 198 body.
+- It is raised for tool calls only and does not meet the vend cap owed before PR-4 (CTO F24).
 - It must not touch `approval_request_inbox_settle`, `anonymise_approval_request`, `sweep_approvals` or the F4 test, and it adds no column, counter or per-person reporting (L1, L4).
 - Its own CLO record, a `soleur:gdpr-gate` run, and U3 before merge.
 
 ## Files to Create
 
 - `apps/web-platform/test/approval/session-slot-reservation.test.ts`
+- a shared `FakeDb` helper beside the approval tests
 - `knowledge-base/legal/audits/2026-12-counsel-review-11534.md` (by the CLO agent)
 
 ## Files to Edit
 
 Under `apps/web-platform/`:
 - `server/permission-callback.ts`
-- `server/approval/gate-flow.ts`, `gate.ts`, `waiters.ts`, `ops.ts`, `service.ts`, `canonical.ts`
+- `server/approval/gate-flow.ts`, `gate.ts`, `waiters.ts`, `ops.ts`, `service.ts`, `canonical.ts`, `gate-types.ts`
 - `server/ws-handler.ts`, `server/notifications.ts`, `app/api/approvals/[id]/decide/route.ts`
 - `server/github-tools.ts`, `server/kb-share-tools.ts`, `server/email-triage-tools.ts`
 - `test/approval/`: `gate-flow.test.ts`, `gate-deps.test.ts`, `waiters.test.ts`, `service.test.ts`, `canonical.test.ts`, `canonical-schema-drift.test.ts`, `render.test.ts`, `legacy-push-owner-fallback.test.ts`, `notifications-approval.test.ts`, and the other files that build `RunApprovalGateArgs` (`gate-flow-requester`, `gate-flow-grant-deny-paths`, `gate-flow-resolver-snapshot`, `gate-flow-payload`, `approval-ops-real-sink`)
@@ -229,7 +255,7 @@ CPO sign-off: given 2026-12-23 with conditions (see Domain Review). `soleur:engi
 ## Architecture Decision (ADR/C4)
 
 ### ADR
-Amend ADR-309 with a dated addendum in PR 1. It records: the bound per `createCanUseTool` instance and how the reservation works, superseding the overshoot sentence in invariant 9 and "tracked in #12657"; `submit` as an unbounded residual; caps refuse and never truncate, plus a new step in "Adding a gated tool" (cap every string and record field on both sides); the poll schedule, superseding "about every 5 s, at most 60 reads"; the refused-decide op; each #11534 trigger evaluated; and that #12668 stays open. It describes `AP432` as adopting, true only once PR 2 is applied. It repeats that the flag state is unverified. No new ADR.
+Amend ADR-309 with a dated addendum in PR 1. It records: the bound per `createCanUseTool` instance and how the reservation works, superseding the overshoot sentence in invariant 9 and "tracked in #12657"; `submit` as the only unbounded residual; caps refuse and never truncate, plus a new step in "Adding a gated tool" (cap every string and record field on both sides); the poll schedule, superseding "about every 5 s, at most 60 reads"; the refused-decide op; each #11534 trigger evaluated; and that #12668 stays open. It describes `AP432` as adopting, true only once PR 2 is applied. It repeats that the flag state is unverified. No new ADR.
 
 ### C4 views
 No C4 change. Read for this: `spec.c4` in full, the context and containers views in `views.c4`, and in `model.c4` the full element list plus every element and edge that mentions approvals. Checked:
@@ -256,7 +282,7 @@ error_reporting:
   fail_loud: every new path reports through reportApprovalOp or warnSilentFallback; no new bare catch
 failure_modes:
   - mode: a slot leaks and the session refuses every approval
-    detection: warn log decision=platform-gate-too-many-pending with reserved above 0 and held 0, repeated for one conversation (layer 3, Better Stack). approval-cap-reached with scope session only marks a lost race
+    detection: warn log decision=platform-gate-too-many-pending with reserved above 0 on repeated refusals for one conversationId, minutes apart (layer 3, Better Stack). approval-cap-reached with scope session only marks a lost race
     alert_route: Better Stack search on that decision; warn level, no paging rule
   - mode: the role read stalls
     detection: approval-viewer-role-failed with extra.cause timeout (layer 2, Sentry)
@@ -271,7 +297,7 @@ failure_modes:
     detection: inbox-workspace-name-lookup with cause threw or error (layer 2, Sentry)
     alert_route: Sentry search; warn level, the nudge still goes out
   - mode: a cap refuses legitimate input
-    detection: approval-invalid-input with stage cap and the field name (layer 2, Sentry)
+    detection: approval-invalid-input with stage cap and the field name (layer 2, Sentry); for the five email fields the card refuses first, warn log decision=platform-gate-unreviewable (layer 3, Better Stack)
     alert_route: Sentry search on op approval-invalid-input
 logs:
   where: container stdout to journald, Vector to Better Stack (unchanged)
@@ -287,29 +313,33 @@ Not applicable to PR 1: no store, no migration, no new connection. PR 2 replaces
 
 ## Guard Contract
 
-### Guard 1 — session slot reservation (`test/approval/session-slot-reservation.test.ts`, battery rows PC3-PC5, CAP5, CAP6, LO7)
+### Guard 1 — session slot reservation (`test/approval/session-slot-reservation.test.ts`, battery rows PC3-PC6, CAP5-CAP7, LO7)
 
-**Property:** at any instant, the approval-queue calls of one `createCanUseTool` instance that have passed the reservation or hold a card number at most five, and every reservation is given back.
+**Property:** at any instant, the platform-gate cards held plus the reservations of one `createCanUseTool` instance number at most five, and every reservation is given back exactly once.
 
-**Assembly:** every way a gated call takes or gives back a slot: `reserveSlot` before `submit`; the `hold` closure; the `finally` around `runApprovalGate`; and the two `openGates()` checks. The chokepoint is `createCanUseTool`, the only production caller of `runApprovalGate`. Bash cards raise `pendingGates` without checking the cap; that is outside the property.
+**Assembly:** every way a gated call takes or gives back a slot: `reserveSlot` before `submit`; the `hold` closure; the `finally` around `runApprovalGate`; and the two `openGates()` checks. The chokepoint is `createCanUseTool`, the only production caller of `runApprovalGate`. Bash cards raise `pendingGates` without checking the cap; they are outside the property.
 
 **Mutation matrix:**
 
 | # | Edit | Must fail |
 |---|---|---|
-| 1 | `reserveSlot` returns true without incrementing | four cards held, two calls parked before `submit`, both resumed: two submits instead of one |
-| 2 | drop the release in `finally` | four cards held, one call exits early, the next must reach `submit`. One case per exit: submit throws, database cap, abort, `released`, `consume_rejected`, `not_waitable` |
-| 3 | `hold` keeps the reservation | cards opened concurrently: the fourth is refused, all five must be held |
+| 1 | `reserveSlot` returns true without incrementing | four cards held, two calls parked before `submit`, both resumed in one tick: two submits instead of one |
+| 2 | drop the release in `finally` | four cards held, one call exits early, the next must reach `submit`. One case per exit: submit throws, database cap, `consume_rejected` (also with a status read that never settles), `not_waitable`, `released`, and `released` with the call signal aborted |
+| 3 | `hold` keeps the reservation | five cards opened one after another, each held before the next starts: all five must be held. Opened together, this edit would go unnoticed |
 | 4 | ignore a false `reserveSlot` | case 1 submits a sixth request |
 | 5 | move the reservation after `submit` (reorder) | case 1, which observes while `submit` is parked |
 | 6 | keep the first call's reservation and let a second call skip it | case 1 counts every call, not only the first |
 | 7 | remove the role-read bound | a role read that never settles: the card still goes out, and an abort frees the slot |
-| 8 | any new exit path returns allow | for each exit in case 2, and for a refused reservation, assert deny and no `consume` |
-| 9 | dispatch: build a new gate per call in the suite | the suite asserts one shared `createCanUseTool` instance |
+| 8 | an exit path returns allow without a spent approval | every exit in case 2 except a live `released`, and a refused reservation: deny and no grant written. A live `released` allows, because `submit` already consumed the approval: exactly one grant |
+| 9 | the release is not idempotent (`reserved` is not cleared) | five held, one answered, a sixth held: a seventh must be refused |
+| 10 | revert the first `openGates()` check to `pendingGates` | four held and one parked in `submit`: a `create_issue` call must be denied with no card |
+| 11 | revert the second `openGates()` check | one call reads the flag as off and parks in its role read; another reserves the fifth slot; the first resumes and must be refused. Hold the four with cards that are not approval-required, on a fresh instance |
+
+Rules for these cases: free a slot only through the per-call signal, because a session abort makes every later call deny before `submit`. In row 7 use a 2 s test timeout, a long deadline for the abort case, and one case on the default 5 s with fake timers.
 
 Also: four held and an approved re-ask parked before `submit`; the fifth slot fills; the re-ask resumes. Expect the session text, no `submit`, and the row still `approved`; after one release the same call succeeds with no card. The first `waiting_for_user` and last `active` writes stay single.
 
-**Harness rows:** resume the two parked calls in separate ticks with one card released between: the overlap assertion must fail. Must pass: five calls of five different tools, and a sixth after one is answered.
+**Harness rows:** the two parked calls resumed separately, with one card released between, give two submits; this shows case 1 depends on the overlap. Must pass: five calls of five different tools, and a sixth after one is answered.
 
 **Anchor:** the battery's `DECLARED_TOTAL`, `MIN_CHECKS` and explicit survivor lists must also move for a row to disappear.
 
@@ -317,7 +347,7 @@ Also: four held and an approved re-ask parked before `submit`; the fifth slot fi
 
 **Property:** every model-supplied free-text or record field of the eight tools has an upper bound, and the tool schema and the canonical spec have the same one.
 
-**Assembly:** the shapes of all eight tools as captured from their registrations, unwrapping `optional` and `default` and descending into `art14`. Fields come from the schemas, never from a hand-written list. UUIDs, enums, numbers and booleans are bounded by type. A `refine` cannot be seen by a walk, so `inputs` is tested by behaviour.
+**Assembly:** the shapes of all eight tools as captured from their registrations, unwrapping `optional` and `default` and descending into `art14`. Fields come from the schemas, never from a hand-written list. UUIDs, enums, numbers and booleans are bounded by type. The walk uses `.maxLength`, unwraps through `def.innerType`, visits every top-level key, exempts exactly `format === "uuid"` (a `.regex()` sets a format too), and reports any node type it does not know. `create_issue` is also captured and is out of scope. The rule inside a `refine` cannot be read, so `inputs` is tested by behaviour on both sides: JSON lengths 65535 and 65536, and 25 and 26 keys.
 
 **Mutation matrix:**
 
@@ -329,9 +359,12 @@ Also: four held and an approved re-ask parked before `submit`; the fifth slot fi
 | 4 | add a second, uncapped string after a capped one | the walk reports it |
 | 5 | truncate instead of refusing | cap + 1 is accepted |
 | 6 | drop the `inputs` refinement on either side | 26 keys, or an oversized value, is accepted |
-| 7 | dispatch: the walk returns nothing | the test requires eight tools, and at least one field for each tool with text |
+| 7 | dispatch: the walk returns nothing | the test requires eight tools and every top-level key of each |
+| 8 | change a value in `TOOL_INPUT_CAPS` | the 5.1 table is pinned as literals in the test |
+| 9 | drop the early `overCapField` call | flag off, an Owner, a PR title at cap + 1: no card, and the text names field and limit |
+| 10 | count UTF-16 units instead of code points | `overCapField` returns null for `emoji.repeat(cap)` |
 
-**Harness rows:** a fixture shape with one uncapped nested string must be reported. Must pass: `emoji.repeat(cap)`, and a 25-key `inputs`.
+**Harness rows:** a fixture shape with one uncapped nested string must be reported. Must pass: `emoji.repeat(cap)` (not through the email card, which counts units), a 25-key `inputs`, and `art14: null`, `inputs: null`, `inputs: []` and an own `__proto__` key without a throw.
 
 **Anchor:** the email caps in `outbound-compliance.ts`, a file this change does not edit.
 
@@ -390,7 +423,7 @@ Also: four held and an approved re-ask parked before `submit`; the fifth slot fi
 ### Legal
 
 **Status:** reviewed
-**Assessment:** CLO rulings L1-L8. No published document changes. Section 4.15 stays true: notifications keep fixed wording, the expiry notice still goes only to unanswered requests, and no action text reaches logs.
+**Assessment:** CLO rulings L1-L8. No published document changes. Section 4.15 stays true: notifications keep fixed wording, the expiry notice still goes only to unanswered requests, and no action text reaches logs. `soleur:gdpr-gate` ran on this plan on 2026-12-23: no finding, because PR 1 adds no column, table, foreign key, vendor or special-category field. PR 2 repeats it.
 
 ### Product
 
@@ -403,12 +436,21 @@ Also: four held and an approved re-ask parked before `submit`; the fifth slot fi
 
 ## Risks and Sharp Edges
 
-- A stalled `submit` holds its slot until the network layer gives up. Accepted (R3).
+- A stalled `submit` holds its slot until the network layer gives up. It is the only unbounded wait left while a slot is held, accepted because a client deadline cannot cancel the write (R3).
+- A wait can overrun its deadline by at most one 5 s read.
 - The database caps are approximate: the counts take no lock, so parallel sessions can overshoot slightly.
 - After a refused decision the chat card still says "Recording your decision..." for about 20 s and then offers Approve again. The new sentence tells the reader to reload; a proper fix needs a new wire outcome and a card change.
 - A request above a new cap that was saved before the deploy can still be approved, but its re-ask is refused. It ends when the row expires, within 24 h.
 - `server/approval/` is in the credential broker's import closure: no new import in `canonical.ts`.
 - Update a pinned count only from a run's output.
+
+### Precedent diff
+
+| New behaviour | Precedent | Difference |
+|---|---|---|
+| `AP432` check (PR 2) | `create_approval_request` in migration 198: `SECURITY DEFINER`, `search_path = public, pg_temp`, caps as plain counts inside `IF NOT EXISTS`, `REVOKE` from all four roles, `GRANT` to `service_role` | One more count. `COALESCE(is_workspace_owner(...), false)` follows `decide_approval`, so an unknown role is capped, not exempted |
+| Role-read bound | `boundedViewerRole` in `vend-card-emit.ts`: 5 s, member on timeout, `cause: "timeout"` | Uses `boundedByAbort`, because the gate must also stop on abort. `vend-card-emit.ts` imports from `gate-flow.ts`, so the gate cannot import back |
+| Slot reservation | No precedent in `server/approval/`; the pattern is new | An in-process counter; JavaScript runs `reserveSlot` without interruption, so no lock is needed |
 
 ## Acceptance Criteria
 
@@ -422,9 +464,9 @@ Also: four held and an approved re-ask parked before `submit`; the fifth slot fi
 - [ ] AC6 42501 on decide reports `approval-decide-refused` at warn on both surfaces, with no recipient, name, database text or raw user id; HTTP returns the same 404 body; other codes still report `approval-decide-failed` at error.
 - [ ] AC7 A thrown and a returned workspace-name error each produce one `inbox-workspace-name-lookup` event with no workspace id and no database text, and the nudge is still sent.
 - [ ] AC8 Every Guard 2 case passes; the hash of a fixed sample equals its value on `main`; a hand-built stored row above a cap still renders.
-- [ ] AC9 With the flag on and with it off, an over-cap field of each approval-required tool that has one is refused before any card, with the field and limit named and neither the value nor its length in any log or event.
+- [ ] AC9 With the flag on and with it off, every capped field that the email card does not already refuse (compliance fields, branches, PR title and body, `ref`, `inputs`, `documentPath`) is refused over its cap before any card, with the field and limit named and neither the value nor its length in any log or event. The five email card texts are unchanged.
 - [ ] AC10 `AP432` maps to `cap_reached` with scope `requester`.
-- [ ] AC11 `--check-anchors` passes; the CI battery arms report 438 rows, 432 killed, 4 equivalent and 2 residual.
+- [ ] AC11 `--check-anchors` passes; the CI battery arms report 440 rows, 434 killed, 4 equivalent and 2 residual.
 - [ ] AC12 The `tenant-integration` job executed, not skipped, on the final head.
 - [ ] AC13 The ADR-309 addendum, the CLO record, the pointer in the #4672 audit and the posture-row addition are in the PR, and none states a current flag state as fact.
 - [ ] AC14 The issues of 8.5 and 8.8 exist; #11534's table is rewritten and the issue is open; the PR body says `Ref #11534` and `Closes #12657`.
