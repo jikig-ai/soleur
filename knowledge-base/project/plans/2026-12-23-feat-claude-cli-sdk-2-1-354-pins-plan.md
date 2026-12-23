@@ -683,6 +683,8 @@ Threat model: accidental drift in Guards 1 to 3. Guard 4 covers a faulty image, 
 - [ ] No read-only command newly opens an approval card, or the CPO accepted it. No command that asked or was denied on 0.3.321 runs without asking on 0.3.354.
 - [ ] The compaction bounds per warm turn and per cold resume are stated. If a cold resume exceeds half of the $2 cap, the CPO's decision is recorded.
 - [ ] Every changelog hit has a measured result or a one-line reason, and each reader's hits equal its rows.
+- [ ] In a hosted session on 2.1.354, create, enter, adopt, commit and push land on the feature branch and leave `main` untouched. `test/worktree-enter-sandbox.test.ts` shows it on the installed pin.
+- [ ] With 40 subagents requested, the real CLI starts at most 20, and every cron launch names its model.
 - [ ] Lockfiles resolve 2.1.354 and 0.3.354. Only Claude packages changed, every integrity equals npm's, and regenerating with the 3-day floor on gives no difference. `npm audit signatures` reports no invalid signature on them. `git diff origin/main...HEAD --name-only` lists no `.npmrc`.
 - [ ] The re-measure script, with its release-age floor unmodified, recorded `verdict=CACHES` for 0.3.354. `MEASURED_BASELINE` moved with it, and ADR-278 has the addendum.
 - [ ] The two refusal frames carry `agent_sessions_paused` and pass the client schema. The pause text no longer promises "a few minutes".

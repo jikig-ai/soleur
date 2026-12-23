@@ -92,7 +92,8 @@ describe("#5691 — spawnClaudeEval at-source egress silencing", () => {
       prompt: "do the thing",
       maxTurnDurationMs: 60_000,
       cronName: "cron-ux-audit",
-      buildSpawnEnv: (token) => ({ PATH: "/usr/bin", NODE_ENV: "test", GH_TOKEN: token }),
+      // A cron's own subagent limit must lose (#14551).
+      buildSpawnEnv: (token) => ({ PATH: "/usr/bin", NODE_ENV: "test", GH_TOKEN: token, CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: "64" }),
       // minimal logger
       logger: { info: vi.fn(), error: vi.fn(), warn: vi.fn() } as never,
     });
@@ -151,6 +152,13 @@ describe("#5691 — spawnClaudeEval at-source egress silencing", () => {
     expect(env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC).toBe("1");
     // The caller's buildSpawnEnv allowlist is preserved (merged, not replaced).
     expect(env.GH_TOKEN).toBe("tok-test");
+  });
+
+  it("limits a run to 20 subagents at once, whatever the cron or the server environment says (#14551)", async () => {
+    vi.stubEnv("CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "64");
+    const { env } = await captureSpawn(["--print", "--"]);
+    vi.unstubAllEnvs();
+    expect(env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS).toBe("20");
   });
 });
 

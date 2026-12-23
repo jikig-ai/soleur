@@ -60,6 +60,11 @@ export interface AnthropicStubOptions {
    * conversation gets `followUps[n-1]`), so one CLI session runs several separate commands. Default: none.
    */
   followUps?: string[];
+  /**
+   * The n-th tool turn of a session gets `script(results)`, where `results` holds the texts of the tool results so far. It replaces
+   * `command` and `followUps`, may call any tool, and ends the session with undefined.
+   */
+  script?: (results: string[]) => { name: string; input: Record<string, unknown> } | undefined;
   /** Token usage to report: fixed, or computed per request (`n` counts from 1). Default: 5 in, 5 out. */
   usage?: StubUsage | ((n: number, body: StubRequestBody | undefined) => StubUsage);
 }
@@ -70,6 +75,13 @@ function toolNames(tools: unknown[] | undefined): string[] {
   return Array.isArray(tools)
     ? tools.map((t) => (t && typeof t === "object" ? String((t as { name?: unknown }).name ?? "") : "")).filter(Boolean)
     : [];
+}
+
+function toolResultTexts(messages: unknown): string[] {
+  const blocks = (Array.isArray(messages) ? messages : []).flatMap((m: { content?: unknown }) => (Array.isArray(m.content) ? m.content : []));
+  return (blocks as { type?: string; content?: unknown }[])
+    .filter((b) => b.type === "tool_result")
+    .map((b) => (Array.isArray(b.content) ? b.content.map((c: { text?: string }) => c.text ?? "").join("") : String(b.content ?? "")));
 }
 
 export async function startAnthropicStub(command: string, opts: AnthropicStubOptions = {}): Promise<AnthropicStub> {
@@ -91,8 +103,9 @@ export async function startAnthropicStub(command: string, opts: AnthropicStubOpt
       const results = JSON.stringify(parsed.messages ?? []).split('"tool_result"').length - 1;
       const followUp = results > 0 ? opts.followUps?.[results - 1] : undefined;
       const tiny = typeof parsed.max_tokens === "number" && parsed.max_tokens <= 1;
+      const scripted = opts.script && !tiny && parsed.stream ? opts.script(toolResultTexts(parsed.messages)) : undefined;
       const toolTurn =
-        (results === 0 || followUp !== undefined) && !tiny && Array.isArray(parsed.tools) && parsed.tools.length > 0;
+        (opts.script ? scripted !== undefined : results === 0 || followUp !== undefined) && !tiny && Array.isArray(parsed.tools) && parsed.tools.length > 0;
       const toolUseId = `toolu_stub${results + 1}`;
       const model = parsed.model ?? "claude-haiku-5-5";
       const stop = toolTurn ? "tool_use" : "end_turn";
@@ -102,8 +115,10 @@ export async function startAnthropicStub(command: string, opts: AnthropicStubOpt
         opts.subagentPrompt !== undefined && results === 0
           ? toolNames(parsed.tools).find((n) => SUBAGENT_TOOLS.includes(n))
           : undefined;
-      const callName = subagentTool ?? "Bash";
-      const callInput: Record<string, unknown> = subagentTool
+      const callName = scripted?.name ?? subagentTool ?? "Bash";
+      const callInput: Record<string, unknown> = scripted
+        ? scripted.input
+        : subagentTool
         ? { description: "run the scripted command", prompt: opts.subagentPrompt, subagent_type: "general-purpose" }
         : { command: followUp ?? command };
 

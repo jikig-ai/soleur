@@ -60,3 +60,18 @@ A full audit of every git-touching script (#6184) against this table found **zer
 
 - Positive: git-touching changes now have a single citable source for which layout runs where; the recurring wedge class has a documented root cause; the #6184 script audit graded ~20 files against this table and confirmed no other load-bearing instance.
 - Negative / watch: the table must be kept current if a future ADR-068 shared-git-data topology or a nested-workspace layout changes any surface's shape.
+
+## Addendum — 2026-12-23 (#14551): the worktree admin directory is read-only inside the sandbox
+
+From Claude Code 2.1.323 the sandbox mounts `<git-common-dir>/worktrees` read-only. This was measured on 2.1.354 against 2.1.321, with the hosted options and with a plain sandboxed clone; no setting restores the old behaviour. In a sandboxed Bash call `git worktree add` always fails, and so does a commit in a worktree that the session did not start in or enter. The built-in `EnterWorktree` tool works outside the sandbox: `{name}` creates `.claude/worktrees/<name>` on the branch `worktree-<name>`, and `{path}` enters an existing worktree and makes it writable.
+
+**Decision** (Ruled by CTO agent, 2026-12-23):
+
+- `worktree-manager.sh` probes the directory. It never compares versions, because the plugin also runs with older CLIs and outside a sandbox, where nothing changes. When the directory is read-only, `create`, `feature` and `switch` prepare the branch, print `SOLEUR_WORKTREE_ENTER_REQUIRED` with the next steps and exit 75. The new verb `adopt` then puts the entered worktree on the prepared branch. Cleanup is skipped before its first write.
+- Two directories hold worktrees now: `.worktrees/` and `.claude/worktrees/`. Find a worktree through `git worktree list`, never by building its path.
+- Hosted sessions allow `EnterWorktree` for a new name and for the path of a registered worktree in one of the two directories, and `ExitWorktree` only with `keep`. One function (`apps/web-platform/server/worktree-tools.ts`) gives the verdict in `canUseTool` and in a deny-only `PreToolUse` hook, because the CLI does not ask `canUseTool` for `{name}`.
+- A Bash call that fails on the read-only directory gets a hint that names the right call, so a session that resumes with unsaved work in an old worktree can commit it.
+
+**Rejected:** a `WorktreeCreate` hook on the server that runs `git worktree add` on the host. A checkout there would run the repository's own `filter.*` commands outside the sandbox. It stays the fallback, with `--no-checkout`, should `git switch` stop working after entry.
+
+**Not done here:** finished worktrees on hosted workspaces are no longer removed by `cleanup-merged`; that needs a mechanism outside the sandbox.

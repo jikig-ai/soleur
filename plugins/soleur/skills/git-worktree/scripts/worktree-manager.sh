@@ -233,6 +233,9 @@ WORKTREE_DIR=""
 _VALIDATED_SHARED_PHYS=""
 _VALIDATED_WORKTREE_DIR_PHYS=""
 _VALIDATED_CHILD_PHYS=""
+# Parent of the worktrees below SHARED_ROOT. Only `adopt` changes it, to .claude/worktrees.
+_WT_PARENT=".worktrees"
+_WT_ADOPTING=false
 _SELFHEAL_FAILED=false
 _SELFHEAL_DEGRADED=false
 _SELFHEAL_REASON=""
@@ -716,6 +719,25 @@ _path_has_crlf() {
   [[ "$1" == *$'\n'* || "$1" == *$'\r'* ]]
 }
 
+# Run "$2"… to the end and open its output for reading on a new descriptor, whose number goes into the
+# variable named by $1. Returns the command's status; the descriptor is open even then, so a read loop just
+# ends. Use this and never `< <(…)`: that form opens /dev/fd/N, which a hosted session's sandbox does not
+# have (its /proc is empty), so `create` died there on its first worktree listing.
+_open_output() {
+  local __var="$1" __tmp="" __fd="" __rc=0
+  shift
+  if __tmp="$(mktemp)"; then
+    "$@" > "$__tmp" || __rc=$?
+    exec {__fd}< "$__tmp"
+    rm -f -- "$__tmp"
+  else
+    __rc=1
+    exec {__fd}< /dev/null
+  fi
+  printf -v "$__var" '%s' "$__fd"
+  return "$__rc"
+}
+
 # Resolve an existing absolute directory to its physical canonical path.
 # Uses a subshell with CDPATH="" and a trailing sentinel to preserve exact bytes
 # (falls back to `realpath -e` when `cd` fails on a `chmod 000` dir lacking +x).
@@ -927,7 +949,7 @@ _validate_shared_worktree_dir() {
   fi
   _strip_trailing_slashes_to_var "$WORKTREE_DIR"
   w_clean="$_STRIPPED_PATH"
-  if [[ "$w_clean" != "$s_phys/.worktrees" ]]; then
+  if [[ "$w_clean" != "$s_phys/$_WT_PARENT" ]]; then
     _emit_containment_refused worktree-dir-mismatch "$op" "$w_clean"
     return 1
   fi
@@ -945,13 +967,13 @@ _validate_shared_worktree_dir() {
       _emit_containment_refused worktree-dir-mountpoint "$op" "$w_clean"
       return 1
     fi
-    if ! w_phys="$(_canon_existing_dir "$w_clean")" || [[ "$w_phys" != "$s_phys/.worktrees" ]]; then
+    if ! w_phys="$(_canon_existing_dir "$w_clean")" || [[ "$w_phys" != "$s_phys/$_WT_PARENT" ]]; then
       _emit_containment_refused worktree-dir-canon-mismatch "$op" "$w_clean"
       return 1
     fi
   fi
   _VALIDATED_SHARED_PHYS="$s_phys"
-  _VALIDATED_WORKTREE_DIR_PHYS="$s_phys/.worktrees"
+  _VALIDATED_WORKTREE_DIR_PHYS="$s_phys/$_WT_PARENT"
   return 0
 }
 
@@ -1002,7 +1024,9 @@ _validate_worktree_child_path() {
       _emit_containment_refused candidate-not-dir "$op" "$c_clean"
       return 1
     fi
-    if _is_mountpoint_node "$c_clean"; then
+    # The sandbox binds the directory a session works in, so an adopted worktree is a mountpoint there.
+    # The check protects recursive deletion, and adopt deletes nothing.
+    if [[ "$_WT_ADOPTING" != "true" ]] && _is_mountpoint_node "$c_clean"; then
       _emit_containment_refused candidate-mountpoint "$op" "$c_clean"
       return 1
     fi
@@ -1093,10 +1117,9 @@ _resolve_worktree_roots() {
   _common_dir="$common_phys"
 
   # Parse `git worktree list --porcelain -z` with explicit exit status capture.
-  local pfd="" pid="" _porcelain_rc=0 _rec="" _cur_wt="" _cur_bare=false
+  local pfd="" _porcelain_rc=0 _rec="" _cur_wt="" _cur_bare=false
   local _wt_count=0 _bare_wt_raw=""
-  exec {pfd}< <(git worktree list --porcelain -z 2>/dev/null)
-  pid=$!
+  _open_output pfd git worktree list --porcelain -z 2>/dev/null || _porcelain_rc=$?
   while IFS= read -r -d '' _rec <&"$pfd" || [[ -n "$_rec" ]]; do
     if [[ -z "$_rec" ]]; then
       if [[ -n "$_cur_wt" && "$_cur_bare" == "true" && -z "$_bare_wt_raw" ]]; then
@@ -1114,7 +1137,6 @@ _resolve_worktree_roots() {
     fi
   done
   exec {pfd}<&-
-  wait "$pid" || _porcelain_rc=$?
   if [[ -n "$_cur_wt" && "$_cur_bare" == "true" && -z "$_bare_wt_raw" ]]; then
     _bare_wt_raw="$_cur_wt"
   fi
@@ -1163,10 +1185,9 @@ _resolve_worktree_roots() {
   # worktree's `core.bare=false` and omits `bare` from the main record. Re-querying
   # `-C "$common_phys"` evaluates the main record against the shared bare config.
   if [[ "$common_is_bare" == "true" && -z "$_bare_wt_raw" ]]; then
-    local _cpfd="" _cpid="" _cprc=0 _crec="" _ccur_wt="" _ccur_bare=false
-    exec {_cpfd}< <(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
-      git -C "$common_phys" worktree list --porcelain -z 2>/dev/null)
-    _cpid=$!
+    local _cpfd="" _cprc=0 _crec="" _ccur_wt="" _ccur_bare=false
+    _open_output _cpfd env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
+      git -C "$common_phys" worktree list --porcelain -z 2>/dev/null || _cprc=$?
     while IFS= read -r -d '' _crec <&"$_cpfd" || [[ -n "$_crec" ]]; do
       if [[ -z "$_crec" ]]; then
         if [[ -n "$_ccur_wt" && "$_ccur_bare" == "true" && -z "$_bare_wt_raw" ]]; then
@@ -1183,7 +1204,6 @@ _resolve_worktree_roots() {
       fi
     done
     exec {_cpfd}<&-
-    wait "$_cpid" || _cprc=$?
     if [[ -n "$_ccur_wt" && "$_ccur_bare" == "true" && -z "$_bare_wt_raw" ]]; then
       _bare_wt_raw="$_ccur_wt"
     fi
@@ -1373,7 +1393,8 @@ if [[ "$SHARED_ROOT_STATE" != "resolved" && ( "${BASH_SOURCE[0]}" == "${0}" || "
         _emit_root_unresolved "$_INIT_CLI_VERB" degraded
       fi
       ;;
-    draft-pr)
+    draft-pr|adopt)
+      # adopt takes the main checkout as an argument and validates it as the pin is validated.
       # draft-pr operates strictly on LOCAL_ROOT (current branch + remote/gh); it never reads or
       # writes SHARED_ROOT, .worktrees/, .gitignore, or .env*. Allow it on unpinned/invalid-pin
       # linked worktrees when LOCAL_ROOT is valid, while still failing closed on git-discovery faults.
@@ -1974,7 +1995,9 @@ ensure_worktree_identity() {
 
 # Ensure .worktrees is in the validated SHARED_ROOT's .gitignore (never a linked
 # worktree's .gitignore, never following a symlink, and skipping genuine bare admin dirs).
+# $1: the entry, default .worktrees.
 ensure_gitignore() {
+  local entry="${1:-.worktrees}"
   _require_resolved_shared_root ensure-gitignore || return 1
   _validate_shared_worktree_dir ensure-gitignore || return 1
   if [[ "$SHARED_ROOT_KIND" == "genuine-bare" ]]; then
@@ -1992,8 +2015,8 @@ ensure_gitignore() {
       return 1
     fi
   fi
-  if ! grep -q "^\.worktrees$" "$ignore_file" 2>/dev/null; then
-    echo ".worktrees" >> "$ignore_file"
+  if ! grep -qxF -- "$entry" "$ignore_file" 2>/dev/null; then
+    echo "$entry" >> "$ignore_file"
   fi
 }
 
@@ -2167,6 +2190,200 @@ _acquire_worktree_lease() {
     _register_lease_release_trap "$branch_name"
   fi
   return 0
+}
+
+# ---------------------------------------------------------------------------
+# Read-only worktree admin directory (ADR-099 addendum, #14551)
+#
+# From CLI 2.1.323 the Claude Code sandbox mounts `<git-common-dir>/worktrees` read-only. In there
+# `git worktree add` always fails, and so does a commit in a worktree that the session did not start
+# in or enter. The built-in EnterWorktree tool does both from outside the sandbox. So the script
+# prepares the branch, prints SOLEUR_WORKTREE_ENTER_REQUIRED and exits 75; `adopt` finishes the job
+# from inside. The STATE is probed, never a version: this script also runs with older CLIs and
+# outside any sandbox, where nothing changes.
+# ---------------------------------------------------------------------------
+_WT_ENTER_REQUIRED_RC=75
+
+# True only when a directory cannot be created under $1 because the file system is read-only.
+# Any other failure is "no": the normal path then runs and reports its own error.
+_dir_is_readonly() {
+  local probe
+  if probe="$(LC_ALL=C mktemp -d "$1/.soleur-probe.XXXXXX" 2>&1)"; then
+    rmdir "$probe" 2>/dev/null || true
+    return 1
+  fi
+  [[ "$probe" == *"Read-only file system"* ]]
+}
+
+# Is `<git-common-dir>/worktrees` read-only? A repository without worktrees has no such directory;
+# creating it is the probe then.
+_worktree_admin_readonly() {
+  local common admin err
+  common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 1
+  admin="$common/worktrees"
+  if [[ ! -d "$admin" ]]; then
+    if err="$(LC_ALL=C mkdir "$admin" 2>&1)"; then
+      rmdir "$admin" 2>/dev/null || true
+      return 1
+    fi
+    if [[ ! -d "$admin" ]]; then
+      [[ "$err" == *"Read-only file system"* ]]
+      return
+    fi
+  fi
+  _dir_is_readonly "$admin"
+}
+
+# Is the admin directory of the existing worktree $1 read-only, i.e. would a commit in it fail?
+_worktree_needs_enter() {
+  local git_dir
+  git_dir="$(git -C "$1" rev-parse --path-format=absolute --git-dir 2>/dev/null)" || return 1
+  _dir_is_readonly "$git_dir"
+}
+
+# Print the path of the registered worktree that holds branch $1. Returns 1 when there is none.
+_worktree_path_of_branch() {
+  local rec path="" found="" list_fd=""
+  _open_output list_fd git worktree list --porcelain -z 2>/dev/null || true
+  while IFS= read -r -d '' rec; do
+    case "$rec" in
+      "worktree "*) path="${rec#worktree }" ;;
+      "branch refs/heads/$1") found="$path"; break ;;
+    esac
+  done <&"$list_fd"
+  exec {list_fd}<&-
+  [[ -n "$found" ]] || return 1
+  printf '%s' "$found"
+}
+
+# Hand over to EnterWorktree and stop. $1 "name" or "path", $2 its value, $3 the branch, $4 what
+# `adopt` has to do ("create" or "feature"), or empty when the worktree is already set up.
+_exit_enter_required() {
+  local kind="$1" value="$2" branch="$3" adopt_kind="$4" step=3
+  # The main checkout names itself in the shared config where it can, so that later commands in
+  # the linked worktree find it. Where it cannot, `adopt` gets it as an argument.
+  _pin_shared_mainworktree
+  # A path is printed as it is, minus control characters: EnterWorktree needs the exact one.
+  value="${value//[[:cntrl:]]/_}"
+  echo "SOLEUR_WORKTREE_ENTER_REQUIRED $kind=$value branch=$(_sanitize_marker_field "$branch")"
+  echo "This session's sandbox keeps .git/worktrees read-only, so git cannot do this step. Next:"
+  # EnterWorktree refuses a worktree that is the shell's current directory.
+  printf '  1. In Bash, go to the workspace root: cd %q\n' "$SHARED_ROOT"
+  echo "  2. Call the EnterWorktree tool with {\"$kind\": \"$value\"}"
+  if [[ -n "$adopt_kind" ]]; then
+    printf '  3. In Bash: bash %q --yes adopt %q %s %q\n' \
+      "$SCRIPT_DIR/worktree-manager.sh" "$branch" "$adopt_kind" "$SHARED_ROOT"
+    step=4
+  fi
+  echo "  $step. Work in the directory that EnterWorktree printed. Do not commit on the main checkout."
+  exit "$_WT_ENTER_REQUIRED_RC"
+}
+
+# A worktree that exists already but cannot be committed in from here. Returns when there is none.
+# $1 branch, $2 adopt kind.
+_handover_existing() {
+  local branch="$1" path
+  if path="$(_worktree_path_of_branch "$branch")" && _worktree_needs_enter "$path"; then
+    _acquire_worktree_lease "$(basename -- "$path")" enter-reentry notrap || true
+    _exit_enter_required path "$path" "$branch" ""
+  fi
+  # Entered before, but not adopted: EnterWorktree's own branch is still checked out there.
+  if path="$(_worktree_path_of_branch "worktree-$branch")" \
+    && [[ "$(basename -- "$path")" == "$branch" ]] && _worktree_needs_enter "$path"; then
+    _acquire_worktree_lease "$branch" enter-reentry notrap || true
+    _exit_enter_required path "$path" "$branch" "$2"
+  fi
+}
+
+# A new worktree. $1 branch, $2 the branch it starts from, $3 adopt kind.
+_handover_new() {
+  local branch="$1" BASE_REF TRACK_FLAG
+  # EnterWorktree accepts these characters and at most 64 of them. A slash is legal there but nests
+  # the directory, and the lease and cleanup look up its last part only.
+  if [[ ! "$branch" =~ ^[A-Za-z0-9._-]{1,64}$ ]]; then
+    echo -e "${RED}Error: '$branch' cannot be used here: this sandbox needs a name of at most 64 letters, digits, dots, dashes and underscores.${NC}" >&2
+    exit 1
+  fi
+  if ! git -C "$SHARED_ROOT" check-ignore -q ".claude/worktrees/$branch" 2>/dev/null; then
+    ensure_gitignore ".claude/worktrees/" \
+      || headless_or_stderr warn "could not add .claude/worktrees/ to .gitignore; it will show as untracked"
+  fi
+  resolve_base_ref "$2"
+  _acquire_worktree_lease "$branch" "$3" trap || true
+  # --no-track: see fetch_origin_branch_base. A branch left by an earlier hand-over is used as it is.
+  if ! git show-ref --verify --quiet "refs/heads/$branch"; then
+    git branch --no-track -- "$branch" "$BASE_REF"
+  fi
+  _exit_enter_required name "$branch" "$branch" "$3"
+}
+
+# Finish a worktree that EnterWorktree created: put it on the prepared branch, then furnish it the
+# way create and feature do. Runs inside that worktree.
+# $1 branch, $2 "create" or "feature", $3 the main checkout (needed when the shared config names none).
+adopt_worktree() {
+  local branch="${1:-}" kind="${2:-create}" main_arg="${3:-}" common current placeholder main_phys
+  if [[ -z "$branch" || "$branch" == -* || ( "$kind" != "create" && "$kind" != "feature" ) ]]; then
+    echo -e "${RED}Usage: worktree-manager.sh adopt <branch> [create|feature] [main-checkout]${NC}" >&2
+    exit 1
+  fi
+  if [[ -z "$LOCAL_ROOT" || "$LOCAL_ROOT" == "$SHARED_ROOT" ]]; then
+    echo -e "${RED}Error: adopt runs inside the worktree that EnterWorktree created, not in the main checkout.${NC}" >&2
+    exit 1
+  fi
+  if [[ "$SHARED_ROOT_STATE" != "resolved" ]]; then
+    common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || common=""
+    if ! common="$(_canon_existing_dir "$common")" \
+      || ! main_phys="$(_validate_mainworktree_pin "$main_arg" "$common" "$LOCAL_ROOT")"; then
+      _emit_root_unresolved adopt refused
+      exit 1
+    fi
+    SHARED_ROOT="$main_phys"
+    SHARED_ROOT_KIND="main-checkout"
+    SHARED_ROOT_STATE="resolved"
+  fi
+  if [[ "$LOCAL_ROOT" == "$SHARED_ROOT/.claude/worktrees/"* ]]; then
+    _WT_PARENT=".claude/worktrees"
+  fi
+  WORKTREE_DIR="$SHARED_ROOT/$_WT_PARENT"
+  _WT_ADOPTING=true
+  _validate_worktree_child_path adopt "$LOCAL_ROOT" existing || exit 1
+
+  if ! git show-ref --verify --quiet "refs/heads/$branch"; then
+    echo -e "${RED}Error: branch '$branch' does not exist. Run create or feature first.${NC}" >&2
+    exit 1
+  fi
+  current="$(git symbolic-ref --quiet --short HEAD || true)"
+  placeholder="worktree-$(basename -- "$LOCAL_ROOT")"
+  if [[ "$current" != "$branch" ]]; then
+    # Only EnterWorktree's own branch may be replaced: any other one is somebody's work.
+    if [[ "$current" != "$placeholder" ]]; then
+      echo -e "${RED}Refusing: $LOCAL_ROOT holds branch '${current:-detached}', not '$placeholder'.${NC}" >&2
+      exit 1
+    fi
+    git switch "$branch"
+    # -d, not -D: a placeholder that has commits of its own is kept.
+    git branch -d -- "$placeholder" >/dev/null 2>&1 || true
+  fi
+  _acquire_worktree_lease "$(basename -- "$LOCAL_ROOT")" adopt notrap || true
+  if ! ensure_worktree_identity "$LOCAL_ROOT"; then
+    echo -e "${RED}Cannot finish worktree — git identity could not be set (see SOLEUR_GIT_LOCK_IDENTITY_WEDGED above).${NC}" >&2
+    exit 1
+  fi
+  if [[ "$kind" == "feature" ]]; then
+    _furnish_feature_worktree "$LOCAL_ROOT" "$branch"
+  else
+    _furnish_worktree "$LOCAL_ROOT"
+  fi
+  echo -e "${GREEN}✓ Worktree ready: $LOCAL_ROOT on $branch${NC}"
+}
+
+# Environment files and dependencies. $1 worktree path.
+_furnish_worktree() {
+  # In a sandbox an environment file can be masked; the worktree is usable without it.
+  if ! copy_env_files "$1" && [[ "$_WT_ADOPTING" != "true" ]]; then
+    exit 1
+  fi
+  install_deps "$1"
 }
 
 # Resolve the base ref to use for `git worktree add` based on whether the
@@ -2806,6 +3023,8 @@ create_worktree() {
   _validate_worktree_child_path create "$worktree_path" creatable || exit 1
   worktree_path="$_VALIDATED_CHILD_PHYS"
 
+  _handover_existing "$branch_name" create
+
   # Check if worktree already exists
   if [[ -d "$worktree_path" ]]; then
     local existing_branch=""
@@ -2866,6 +3085,10 @@ create_worktree() {
   _validate_worktree_child_path create "$worktree_path" creatable || exit 1
   worktree_path="$_VALIDATED_CHILD_PHYS"
 
+  if _worktree_admin_readonly; then
+    _handover_new "$branch_name" "$from_branch" create
+  fi
+
   # Create worktree directory and update shared-root .gitignore
   mkdir -p -- "$_VALIDATED_WORKTREE_DIR_PHYS"
   ensure_gitignore || exit 1
@@ -2903,11 +3126,7 @@ create_worktree() {
     exit 1
   fi
 
-  # Copy environment files
-  copy_env_files "$worktree_path" || exit 1
-
-  # Install dependencies
-  install_deps "$worktree_path"
+  _furnish_worktree "$worktree_path"
 
   echo -e "${GREEN}✓ Worktree created successfully!${NC}"
   echo -e "${BLUE}Worktree leased; release on session exit.${NC}"
@@ -2915,6 +3134,40 @@ create_worktree() {
   echo "To switch to this worktree:"
   echo -e "${BLUE}cd $worktree_path${NC}"
   echo ""
+}
+
+# Spec directory, environment files, dependencies and first push of a feature worktree. Shared by
+# create_for_feature and adopt_worktree. $1 worktree path, $2 branch.
+_furnish_feature_worktree() {
+  local worktree_path="$1" branch_name="$2" safe_branch spec_dir
+  safe_branch="$(_safe_worktree_name "$branch_name")"
+
+  # Create spec directory inside the worktree so it's tracked on the feature branch
+  if [[ -d "$worktree_path/knowledge-base" && ! -L "$worktree_path/knowledge-base" ]]; then
+    _validate_worktree_child_path feature "$worktree_path" existing || exit 1
+    worktree_path="$_VALIDATED_CHILD_PHYS"
+    spec_dir="$worktree_path/knowledge-base/project/specs/$safe_branch"
+    if ! _has_symlink_or_mountpoint_under "$worktree_path" "knowledge-base/project/specs/$safe_branch"; then
+      mkdir -p -- "$spec_dir"
+      echo -e "${GREEN}Created spec directory: $spec_dir${NC}"
+    else
+      _emit_containment_refused candidate-symlink feature "$spec_dir"
+      exit 1
+    fi
+  fi
+
+  _furnish_worktree "$worktree_path"
+
+  local push_ok=true
+  if ! git -C "$worktree_path" push -u origin "$branch_name" 2>/dev/null; then
+    push_ok=false
+  elif [[ -z "$(git -C "$worktree_path" ls-remote --heads origin "$branch_name" 2>/dev/null)" ]]; then
+    push_ok=false
+  fi
+  if [[ "$push_ok" == "false" ]]; then
+    echo "SOLEUR_FEATURE_PUSH_FAILED branch=$branch_name"
+    headless_or_stderr warn "git push -u origin $branch_name failed; branch is local-only and may be reaped after the lease expires. Run \`git push -u origin $branch_name\` once network is available."
+  fi
 }
 
 # Create a worktree for a feature with spec directory
@@ -2949,6 +3202,8 @@ create_for_feature() {
   worktree_path="$_VALIDATED_CHILD_PHYS"
   local spec_dir="$worktree_path/knowledge-base/project/specs/$safe_branch"
 
+  _handover_existing "$branch_name" feature
+
   # Check if worktree already exists
   if [[ -d "$worktree_path" ]]; then
     echo -e "${YELLOW}Worktree already exists: $worktree_path${NC}"
@@ -2976,6 +3231,10 @@ create_for_feature() {
   _validate_worktree_child_path feature "$worktree_path" creatable || exit 1
   worktree_path="$_VALIDATED_CHILD_PHYS"
   spec_dir="$worktree_path/knowledge-base/project/specs/$safe_branch"
+
+  if _worktree_admin_readonly; then
+    _handover_new "$branch_name" "$from_branch" feature
+  fi
 
   # Ensure directories exist
   mkdir -p -- "$_VALIDATED_WORKTREE_DIR_PHYS"
@@ -3020,36 +3279,7 @@ create_for_feature() {
     exit 1
   fi
 
-  # Create spec directory inside the worktree so it's tracked on the feature branch
-  if [[ -d "$worktree_path/knowledge-base" && ! -L "$worktree_path/knowledge-base" ]]; then
-    _validate_worktree_child_path feature "$worktree_path" existing || exit 1
-    worktree_path="$_VALIDATED_CHILD_PHYS"
-    spec_dir="$worktree_path/knowledge-base/project/specs/$safe_branch"
-    if ! _has_symlink_or_mountpoint_under "$worktree_path" "knowledge-base/project/specs/$safe_branch"; then
-      mkdir -p -- "$spec_dir"
-      echo -e "${GREEN}Created spec directory: $spec_dir${NC}"
-    else
-      _emit_containment_refused candidate-symlink feature "$spec_dir"
-      exit 1
-    fi
-  fi
-
-  # Copy environment files
-  copy_env_files "$worktree_path" || exit 1
-
-  # Install dependencies
-  install_deps "$worktree_path"
-
-  local push_ok=true
-  if ! git -C "$worktree_path" push -u origin "$branch_name" 2>/dev/null; then
-    push_ok=false
-  elif [[ -z "$(git -C "$worktree_path" ls-remote --heads origin "$branch_name" 2>/dev/null)" ]]; then
-    push_ok=false
-  fi
-  if [[ "$push_ok" == "false" ]]; then
-    echo "SOLEUR_FEATURE_PUSH_FAILED branch=$branch_name"
-    headless_or_stderr warn "git push -u origin $branch_name failed; branch is local-only and may be reaped after the lease expires. Run \`git push -u origin $branch_name\` once network is available."
-  fi
+  _furnish_feature_worktree "$worktree_path" "$branch_name"
 
   echo ""
   echo -e "${GREEN}Feature setup complete!${NC}"
@@ -3194,6 +3424,10 @@ switch_worktree() {
 
   _acquire_worktree_lease "$(basename -- "$worktree_path")" switch notrap || true
 
+  if _worktree_needs_enter "$worktree_path"; then
+    _exit_enter_required path "$worktree_path" "$(git -C "$worktree_path" rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)" ""
+  fi
+
   echo -e "${GREEN}Switching to worktree: $(basename -- "$worktree_path")${NC}"
   cd -- "$worktree_path"
   echo -e "${BLUE}Now in: $(pwd)${NC}"
@@ -3239,6 +3473,13 @@ cleanup_worktrees() {
 
   if [[ ! -d "$_VALIDATED_WORKTREE_DIR_PHYS" ]]; then
     echo -e "${YELLOW}No worktrees to clean up${NC}"
+    return 0
+  fi
+
+  # Every arm below ends in `git worktree remove`, which cannot finish in this sandbox but may have
+  # deleted files or archived specs by then. So skip before the first write.
+  if _worktree_admin_readonly; then
+    echo "SOLEUR_WORKTREE_CLEANUP_SKIPPED reason=admin-readonly"
     return 0
   fi
 
@@ -3528,10 +3769,9 @@ cleanup_orphan_worktree_dirs() {
 
   # Build list of registered worktree paths from CWD-scoped porcelain -z (fail closed).
   local -a registered_paths=()
-  local pfd="" pid="" _porcelain_rc=0 _rec="" _r_phys=""
+  local pfd="" _porcelain_rc=0 _rec="" _r_phys=""
   local registered_count=0
-  exec {pfd}< <(git worktree list --porcelain -z 2>/dev/null)
-  pid=$!
+  _open_output pfd git worktree list --porcelain -z 2>/dev/null || _porcelain_rc=$?
   while IFS= read -r -d '' _rec <&"$pfd" || [[ -n "$_rec" ]]; do
     if [[ "$_rec" == "worktree "* ]]; then
       _r_phys="${_rec#worktree }"
@@ -3544,7 +3784,6 @@ cleanup_orphan_worktree_dirs() {
     fi
   done
   exec {pfd}<&-
-  wait "$pid" || _porcelain_rc=$?
   if (( _porcelain_rc != 0 )); then
     echo "SOLEUR_ORPHAN_REGISTRY_UNAVAILABLE reason=git-worktree-list-failed errno=OTHER hint=\"refusing to reap; every dir would read as unregistered — see git-worktree SKILL.md §Sharp Edges\""
     headless_or_stderr warn "cleanup_orphan_worktree_dirs: 'git worktree list' failed; skipping orphan reap (fail-closed)"
@@ -3758,6 +3997,8 @@ sweep_orphan_scratch_dirs() {
     # into a multi-minute session-start stall (measured: 12s for ONE procfs
     # walk; per-entry subprocesses are the same cost class). -print0 keeps
     # newline-named entries from splitting into cwd-relative fake candidates.
+    local _scratch_fd=""
+    _open_output _scratch_fd find "$base" -mindepth 1 -maxdepth 1 -type d -user "$uid" -print0 2>/dev/null || true
     while IFS= read -r -d '' d; do
       name="${d##*/}"
       [[ "$name" == *$'\n'* || "$name" == *$'\t'* ]] && { retained=$((retained + 1)); continue; }
@@ -3872,7 +4113,8 @@ sweep_orphan_scratch_dirs() {
           retained=$((retained + 1))
         fi
       fi
-    done < <(find "$base" -mindepth 1 -maxdepth 1 -type d -user "$uid" -print0 2>/dev/null)
+    done <&"$_scratch_fd"
+    exec {_scratch_fd}<&-
   done
 
   # Opt-in session-start drain of EXPIRED quarantine entries (#9677). It runs here, BEFORE the
@@ -4077,6 +4319,13 @@ cleanup_merged_worktrees() {
   sweep_orphan_scratch_dirs \
     || headless_or_stderr warn "cleanup-merged: tmp sweep returned non-zero; continuing"
 
+  # Every arm below ends in `git worktree remove`, which cannot finish in this sandbox but may have
+  # deleted files or archived specs by then. So skip before the first write.
+  if _worktree_admin_readonly; then
+    echo "SOLEUR_WORKTREE_CLEANUP_SKIPPED reason=admin-readonly"
+    return 0
+  fi
+
   # Serialize concurrent cleanup-merged invocations across sibling sessions.
   # 5s is the operator-perception threshold; longer waits in headless mode
   # are invisible. Skip (don't fail) when contended — the holder will
@@ -4165,9 +4414,8 @@ cleanup_merged_worktrees() {
   # or whose merged head is not present locally, fails closed (kept).
   local gh_merged_branches=""
   local _wt_branch _tip _heads _h _gh_rc _pinned
-  local _pfd1="" _pid1="" _prc1=0 _wt1_count=0 _line=""
-  exec {_pfd1}< <(git worktree list --porcelain -z 2>/dev/null)
-  _pid1=$!
+  local _pfd1="" _prc1=0 _wt1_count=0 _line=""
+  _open_output _pfd1 git worktree list --porcelain -z 2>/dev/null || _prc1=$?
   while IFS= read -r -d '' _line <&"$_pfd1" || [[ -n "$_line" ]]; do
     if [[ "$_line" == "worktree "* ]]; then
       _wt1_count=$((_wt1_count + 1))
@@ -4198,7 +4446,6 @@ cleanup_merged_worktrees() {
     fi
   done
   exec {_pfd1}<&-
-  wait "$_pid1" || _prc1=$?
   if (( _prc1 != 0 || _wt1_count == 0 )); then
     SHARED_ROOT_REASON="porcelain-query-failed"
     _emit_root_unresolved cleanup-merged refused
@@ -4220,9 +4467,8 @@ cleanup_merged_worktrees() {
   # Build a map of branch -> actual worktree path using git's NUL-delimited porcelain output.
   local -A branch_to_worktree
   local current_wt_path="" current_wt_branch=""
-  local _pfd2="" _pid2="" _prc2=0 _wt2_count=0 line=""
-  exec {_pfd2}< <(git worktree list --porcelain -z 2>/dev/null)
-  _pid2=$!
+  local _pfd2="" _prc2=0 _wt2_count=0 line=""
+  _open_output _pfd2 git worktree list --porcelain -z 2>/dev/null || _prc2=$?
   while IFS= read -r -d '' line <&"$_pfd2" || [[ -n "$line" ]]; do
     if [[ "$line" == "worktree "* ]]; then
       current_wt_path="${line#worktree }"
@@ -4236,7 +4482,6 @@ cleanup_merged_worktrees() {
     fi
   done
   exec {_pfd2}<&-
-  wait "$_pid2" || _prc2=$?
   if (( _prc2 != 0 || _wt2_count == 0 )); then
     SHARED_ROOT_REASON="porcelain-query-failed"
     _emit_root_unresolved cleanup-merged refused
@@ -4916,6 +5161,8 @@ cleanup_claude_tmp() {
 
   # Collect session IDs from running Claude processes (--resume <id> or conversation ID)
   local active_sessions=()
+  local _pg_fd=""
+  _open_output _pg_fd pgrep -u "$uid" -x claude 2>/dev/null || true
   while IFS= read -r pid; do
     # Read /proc/<pid>/cmdline -- args are NUL-separated
     local cmdline
@@ -4926,7 +5173,8 @@ cleanup_claude_tmp() {
     if [[ -n "$session_id" ]]; then
       active_sessions+=("$session_id")
     fi
-  done < <(pgrep -u "$uid" -x claude 2>/dev/null || true)
+  done <&"$_pg_fd"
+  exec {_pg_fd}<&-
 
   local total_freed=0
   local files_removed=0
@@ -5019,15 +5267,22 @@ cleanup_stale_sandbox_tmp() {
   local removed_empty=0 removed_stale=0 d
 
   # 1) Empty temp-pattern dirs (the dirent driver). `-empty -type d` = empty dirs.
+  local _empty_fd=""
+  _open_output _empty_fd find "$tmp_root" -mindepth 1 -maxdepth 1 -type d -empty -uid "$uid" \
+             -mmin +"$empty_age" -regextype posix-extended \
+             -regex "$tmp_root/[A-Za-z0-9_-]{15,}" 2>/dev/null || true
   while IFS= read -r d; do
     if rmdir "$d" 2>/dev/null; then
       removed_empty=$((removed_empty + 1))
     fi
-  done < <(find "$tmp_root" -mindepth 1 -maxdepth 1 -type d -empty -uid "$uid" \
-             -mmin +"$empty_age" -regextype posix-extended \
-             -regex "$tmp_root/[A-Za-z0-9_-]{15,}" 2>/dev/null)
+  done <&"$_empty_fd"
+  exec {_empty_fd}<&-
 
   # 2) Non-empty sandbox artifacts older than the stale floor, matched by signature.
+  local _stale_fd=""
+  _open_output _stale_fd find "$tmp_root" -mindepth 1 -maxdepth 1 -type d -uid "$uid" \
+             -mmin +"$stale_age" -regextype posix-extended \
+             -regex "$tmp_root/[A-Za-z0-9_-]{15,}" 2>/dev/null || true
   while IFS= read -r d; do
     # Ownership-keyed dirs are the session sweep's jurisdiction — a declared
     # owner must be judged by the dead-owner conjuncts, not name+signature.
@@ -5043,9 +5298,8 @@ cleanup_stale_sandbox_tmp() {
     if find "$d" -delete 2>/dev/null; then
       removed_stale=$((removed_stale + 1))
     fi
-  done < <(find "$tmp_root" -mindepth 1 -maxdepth 1 -type d -uid "$uid" \
-             -mmin +"$stale_age" -regextype posix-extended \
-             -regex "$tmp_root/[A-Za-z0-9_-]{15,}" 2>/dev/null)
+  done <&"$_stale_fd"
+  exec {_stale_fd}<&-
 
   if [[ $removed_empty -gt 0 || $removed_stale -gt 0 ]]; then
     echo -e "${GREEN}Reaped ${removed_empty} empty + ${removed_stale} stale sandbox temp dir(s) from ${tmp_root}${NC}"
@@ -5063,8 +5317,10 @@ cleanup_runaway_processes() {
   local killed=0
 
   # gst-plugin-scanner: kill instances using >5 min of CPU time
+  local _ps_fd=""
+  _open_output _ps_fd ps -u "$(id -u)" -o pid=,cputime=,comm= 2>/dev/null || true
   while IFS= read -r line; do
-    [[ -z "$line" ]] && continue
+    [[ "$line" == *gst-plugin-scan* ]] || continue
     local pid cputime
     pid=$(echo "$line" | awk '{print $1}')
     cputime=$(echo "$line" | awk '{print $2}')
@@ -5084,7 +5340,8 @@ cleanup_runaway_processes() {
     if [[ $minutes -ge 5 ]]; then
       kill "$pid" 2>/dev/null && killed=$((killed + 1))
     fi
-  done < <(ps -u "$(id -u)" -o pid=,cputime=,comm= 2>/dev/null | grep 'gst-plugin-scan' || true)
+  done <&"$_ps_fd"
+  exec {_ps_fd}<&-
 
   # If we killed any gst-plugin-scanner, also stop localsearch to prevent respawn
   if [[ $killed -gt 0 ]]; then
@@ -5328,6 +5585,9 @@ main() {
     feature|feat)
       create_for_feature "${2:-}" "${3:-}"
       ;;
+    adopt)
+      adopt_worktree "${2:-}" "${3:-}" "${4:-}"
+      ;;
     list|ls)
       list_worktrees
       ;;
@@ -5409,6 +5669,13 @@ Commands:
   feature | feat <name> [from-branch] Create worktree for feature with spec directory
                                       (creates feat-<name> branch; the worktree dir and spec dir
                                        use the SLUG of it — every / becomes -, identical otherwise)
+                                      In a sandbox that keeps .git/worktrees read-only, both
+                                      print SOLEUR_WORKTREE_ENTER_REQUIRED with the next steps
+                                      and exit 75
+  adopt <branch> [create|feature] [main-checkout]
+                                      Finish a worktree that the EnterWorktree tool created:
+                                      switch it to the branch, copy .env files, install
+                                      dependencies (run inside that worktree)
   list | ls                           List all worktrees
   switch | go [name]                  Switch to worktree
   copy-env | env [name]               Copy .env files from main repo to worktree

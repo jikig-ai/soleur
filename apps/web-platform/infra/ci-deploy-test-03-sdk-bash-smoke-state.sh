@@ -522,8 +522,9 @@ PY2
   # blocked. The armed rows run a COPY of ci-deploy.sh with the one constant flipped, which is exactly the arming change.
   local bypass_out="export MOCK_SMOKE_OUT='$bypass_line'" gate_dir gate_row armed gate_case gate_want gate_env
   gate_dir=$(mktemp -d)
+  assert_fixture_dir "$gate_dir"
   armed="DEPLOY_SCRIPT='$gate_dir/ci-deploy.sh'"
-  cp "$(dirname "$DEPLOY_SCRIPT")/sdk-bash-verdict.sh" "$gate_dir/sdk-bash-verdict.sh"
+  cp "$verdict_lib" "$gate_dir/sdk-bash-verdict.sh"
   sed 's/^readonly SDK_BASH_GATE_ARMED=0$/readonly SDK_BASH_GATE_ARMED=1/' "$DEPLOY_SCRIPT" > "$gate_dir/ci-deploy.sh"
   sbs_check "SBS-13a" "the gate ships disarmed: one readonly constant, 0, with no environment override; the armed copy differs in that line only" \
     "$([[ "$(grep -cE '^readonly SDK_BASH_GATE_ARMED=0$' "$DEPLOY_SCRIPT" || true)" == 1 && "$(grep -cE 'SDK_BASH_GATE_ARMED=' "$DEPLOY_SCRIPT" || true)" == 1 \

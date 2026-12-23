@@ -26,7 +26,7 @@ refuse() { # a lost record would read as "the CLI never came here"
 if [ -n "${SOLEUR_TEST_BWRAP_LOG:-}" ]; then
   umask_was="$(umask)"
   umask 077
-  rec="$(mktemp "$SOLEUR_TEST_BWRAP_LOG/call.XXXXXXXXXX")" || refuse
+  rec="$(mktemp "/${SOLEUR_TEST_BWRAP_LOG#/}/call.XXXXXXXXXX")" || refuse
   umask "$umask_was"
   {
     printf 'mode=%s filter=%s\0' "$mode" "$filter"

@@ -1,0 +1,165 @@
+// #14551 (ADR-099 addendum): which EnterWorktree and ExitWorktree calls a hosted session may make, and the hint after a git command
+// that failed on the read-only .git/worktrees. Real git repositories; the real CLI is covered by worktree-enter-sandbox.test.ts.
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { HookInput } from "@anthropic-ai/claude-agent-sdk";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+
+vi.mock("@/server/permission-log", () => ({ logPermissionDecision: vi.fn() }));
+
+import { createCanUseTool, type CanUseToolContext } from "@/server/permission-callback";
+import { SUPPORT_EXTRA_DISALLOWED_TOOLS } from "@/server/support-directive";
+import {
+  createWorktreeEnterHintHook,
+  createWorktreeToolGuardHook,
+  decideWorktreeTool,
+  WORKTREE_TOOLS,
+} from "@/server/worktree-tools";
+
+let base: string;
+let ws: string;
+const at = (...p: string[]) => path.join(ws, ...p);
+
+function git(cwd: string, ...args: string[]) {
+  const env: NodeJS.ProcessEnv = { PATH: process.env.PATH, HOME: base, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" } as never;
+  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd, env, stdio: "pipe" });
+}
+function repo(dir: string) {
+  fs.mkdirSync(dir, { recursive: true });
+  git(dir, "init", "-q", "-b", "main");
+  git(dir, "commit", "-q", "--allow-empty", "-m", "one");
+}
+
+beforeAll(() => {
+  base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "wt-tools-")));
+  ws = path.join(base, "ws");
+  repo(ws);
+  git(ws, "worktree", "add", "-q", at(".worktrees", "feat-a"), "-b", "feat-a");
+  git(ws, "worktree", "add", "-q", at(".claude", "worktrees", "feat-b"), "-b", "worktree-feat-b");
+  git(ws, "worktree", "add", "-q", at("elsewhere"), "-b", "elsewhere");
+  git(ws, "worktree", "add", "-q", path.join(base, "outside"), "-b", "outside");
+  const other = path.join(base, "other");
+  repo(other);
+  git(other, "worktree", "add", "-q", path.join(other, ".worktrees", "theirs"), "-b", "theirs");
+  fs.symlinkSync(path.join(base, "outside"), at(".worktrees", "link-out"));
+  fs.symlinkSync(path.join(other, ".worktrees", "theirs"), at(".worktrees", "link-other"));
+  fs.mkdirSync(at(".worktrees", "plain"));
+  // A directory that borrows the admin directory of a real worktree.
+  fs.mkdirSync(at(".worktrees", "forged"));
+  fs.copyFileSync(at(".worktrees", "feat-a", ".git"), at(".worktrees", "forged", ".git"));
+  fs.mkdirSync(at(".worktrees", "clone"));
+  repo(at(".worktrees", "clone"));
+});
+afterAll(() => fs.rmSync(base, { recursive: true, force: true }));
+
+type Case = [label: string, tool: string, input: () => unknown, want: "allow" | "deny"];
+const CASES: Case[] = [
+  ["a worktree of worktree-manager.sh", "EnterWorktree", () => ({ path: at(".worktrees", "feat-a") }), "allow"],
+  ["a worktree of the built-in tool", "EnterWorktree", () => ({ path: at(".claude", "worktrees", "feat-b") }), "allow"],
+  ["a new worktree by name", "EnterWorktree", () => ({ name: "feat-c" }), "allow"],
+  ["a new worktree without a name", "EnterWorktree", () => ({}), "allow"],
+  ["a path outside the workspace", "EnterWorktree", () => ({ path: path.join(base, "outside") }), "deny"],
+  ["the same path beside a valid name", "EnterWorktree", () => ({ name: "feat-c", path: path.join(base, "outside") }), "deny"],
+  ["a path that leaves with ..", "EnterWorktree", () => ({ path: at(".worktrees", "..", "..", "outside") }), "deny"],
+  ["a symlink that leaves", "EnterWorktree", () => ({ path: at(".worktrees", "link-out") }), "deny"],
+  ["a symlink into another workspace", "EnterWorktree", () => ({ path: at(".worktrees", "link-other") }), "deny"],
+  ["a registered worktree in another place", "EnterWorktree", () => ({ path: at("elsewhere") }), "deny"],
+  ["a directory that is no worktree", "EnterWorktree", () => ({ path: at(".worktrees", "plain") }), "deny"],
+  ["a forged pointer", "EnterWorktree", () => ({ path: at(".worktrees", "forged") }), "deny"],
+  ["a repository of its own", "EnterWorktree", () => ({ path: at(".worktrees", "clone") }), "deny"],
+  ["a missing directory", "EnterWorktree", () => ({ path: at(".worktrees", "gone") }), "deny"],
+  ["the workspace itself", "EnterWorktree", () => ({ path: ws }), "deny"],
+  ["a relative path", "EnterWorktree", () => ({ path: ".worktrees/feat-a" }), "deny"],
+  ["a path that is not a string", "EnterWorktree", () => ({ path: [at(".worktrees", "feat-a")] }), "deny"],
+  ["leaving and keeping", "ExitWorktree", () => ({ action: "keep" }), "allow"],
+  ["leaving and removing", "ExitWorktree", () => ({ action: "remove", discard_changes: true }), "deny"],
+  ["leaving without an action", "ExitWorktree", () => ({}), "deny"],
+  ["leaving with no input", "ExitWorktree", () => null, "deny"],
+];
+
+function callback(over: Record<string, unknown> = {}) {
+  return createCanUseTool({
+    userId: "u", conversationId: "c", leaderId: "cc_router", workspacePath: ws, platformToolNames: [], pluginMcpServerNames: [],
+    repoOwner: "", repoName: "", session: { abort: new AbortController(), reviewGateResolvers: new Map(), sessionId: null },
+    controllerSignal: new AbortController().signal,
+    deps: { abortableReviewGate: vi.fn(), sendToClient: vi.fn(), notifyOfflineUser: vi.fn(), updateConversationStatus: vi.fn() },
+    ...over,
+  } as unknown as CanUseToolContext);
+}
+const signal = () => ({ signal: new AbortController().signal });
+const opts = { ...signal(), toolUseID: "t", requestId: "r" };
+
+describe("the two worktree tools", () => {
+  it.each(CASES)("%s", async (_label, tool, input, want) => {
+    const args = input();
+    expect(decideWorktreeTool(tool, args, ws)?.behavior).toBe(want);
+    // Both enforcement points give the same verdict, and the hook never says "allow".
+    expect((await callback()(tool, args as Record<string, unknown>, opts))?.behavior).toBe(want);
+    const out = await createWorktreeToolGuardHook(ws)({ hook_event_name: "PreToolUse", tool_name: tool, tool_input: args } as HookInput, "t", signal());
+    if (want === "allow") expect(out).toEqual({ continue: true });
+    else expect(out).toMatchObject({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny" } });
+  });
+
+  it("leaves every other tool alone", async () => {
+    expect(decideWorktreeTool("Bash", { command: "ls" }, ws)).toBeNull();
+    expect(await createWorktreeToolGuardHook(ws)({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: {} } as HookInput, "t", signal())).toEqual({ continue: true });
+  });
+
+  it("the support persona gets neither", async () => {
+    for (const tool of WORKTREE_TOOLS) {
+      expect(SUPPORT_EXTRA_DISALLOWED_TOOLS).toContain(tool);
+      const input = tool === "ExitWorktree" ? { action: "keep" } : { path: at(".worktrees", "feat-a") };
+      expect((await callback({ persona: "support" })(tool, input, opts))?.behavior).toBe("deny");
+    }
+  });
+});
+
+describe("the hint after a git command that failed on the read-only directory", () => {
+  // The three texts as git 2.x prints them on 2.1.354 (2026-12-23).
+  const lock = () => `fatal: Unable to create '${at(".git", "worktrees", "feat-a", "index.lock")}': Read-only file system`;
+  const add = "fatal: could not create directory of '.git/worktrees/feat-z': Read-only file system";
+  const hint = async (event: "PostToolUse" | "PostToolUseFailure", text: string, tool = "Bash") => {
+    const out = await createWorktreeEnterHintHook(ws)(
+      { hook_event_name: event, tool_name: tool, tool_input: {}, ...(event === "PostToolUse" ? { tool_response: { stdout: "", stderr: text } } : { error: text }) } as HookInput,
+      "t", signal(),
+    );
+    return (out as { hookSpecificOutput?: { hookEventName: string; additionalContext: string } }).hookSpecificOutput;
+  };
+
+  it.each(["PostToolUse", "PostToolUseFailure"] as const)("%s: names the worktree and sends the shell to the root first", async (event) => {
+    const out = await hint(event, `Exit code 128\n${lock()}\n`);
+    expect(out?.hookEventName).toBe(event);
+    expect(out?.additionalContext).toContain(JSON.stringify({ path: at(".worktrees", "feat-a") }).replace(":", ": "));
+    expect(out!.additionalContext.indexOf(`cd ${JSON.stringify(ws)}`)).toBeLessThan(out!.additionalContext.indexOf("EnterWorktree"));
+  });
+
+  it("a worktree that could not be created gets the script instead", async () => {
+    const text = (await hint("PostToolUseFailure", add))?.additionalContext;
+    expect(text).toContain("worktree-manager.sh");
+    expect(text).not.toContain("EnterWorktree with");
+  });
+
+  // `git add -A` in an entered worktree on 2.1.354, and in the workspace root on both versions (2026-12-23).
+  it("`git add -A` that stops at a stand-in file gets: stage by name", async () => {
+    const text = (await hint("PostToolUse", "error: .bash_profile: can only add regular files, symbolic links or git-directories\nfatal: adding files failed"))?.additionalContext;
+    expect(text).toContain("`git add <path>`");
+    expect(text).not.toContain("EnterWorktree");
+  });
+
+  it("never names a worktree outside the workspace's two directories", async () => {
+    const id = path.basename(fs.readFileSync(path.join(base, "outside", ".git"), "utf8").trim());
+    const text = (await hint("PostToolUseFailure", lock().replace("feat-a", id)))?.additionalContext;
+    expect(text).not.toContain(path.join(base, "outside"));
+  });
+
+  it.each([
+    ["another read-only path", "touch: cannot touch '/etc/x': Read-only file system"],
+    ["another error in the same directory", "fatal: Unable to create '.git/worktrees/feat-a/index.lock': File exists."],
+    ["the two halves on different lines", ".git/worktrees/feat-a\nRead-only file system"],
+    ["empty output", ""],
+  ])("silent on %s", async (_label, text) => expect(await hint("PostToolUseFailure", text)).toBeUndefined());
+
+  it("silent for other tools", async () => expect(await hint("PostToolUse", lock(), "Read")).toBeUndefined());
+});

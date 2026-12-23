@@ -198,6 +198,9 @@ const AUDIT_CRONS = [
   "cron-growth-audit.ts",
   "cron-legal-audit.ts",
   "cron-ux-audit.ts",
+  // Named no model until #14551, so they ran on the CLI's default, which moves with the pin.
+  "oneshot-f2-defer-gate-review.ts",
+  "oneshot-recheck-4217-calibration.ts",
 ];
 
 // Each walk's pattern, exported to the positive controls below so a pattern
@@ -412,7 +415,7 @@ describe("audit-cron effort pin — #8603 Guard 1", () => {
     ).toEqual([]);
   });
 
-  it("G1-d: exactly the six AUDIT_CRONS use the tuple, and only as a whole-line spread", () => {
+  it("G1-d: exactly the AUDIT_CRONS use the tuple, and only as a whole-line spread", () => {
     const spreaders = [...code]
       .filter(([, lines]) => lines.some((l) => WHOLE_LINE_SPREAD.test(l)))
       .map(([f]) => f)
@@ -431,6 +434,24 @@ describe("audit-cron effort pin — #8603 Guard 1", () => {
           !/^import \{ AUDIT_CLI_ARGS \} from "@\/server\/inngest\/model-tiers";$/.test(l.trim()),
       ),
     ).toEqual([]);
+  });
+
+  it("G1-g: every CLAUDE_CODE_FLAGS array names its model (#14551)", () => {
+    // Without --model the CLI uses its own default, so a pin bump would change the model and the price unseen.
+    const unnamed: string[] = [];
+    let arrays = 0;
+    for (const [f, lines] of code) {
+      const open = lines.findIndex((l) => /\bCLAUDE_CODE_FLAGS\b[^=]*=\s*\[/.test(l));
+      if (open === -1) continue;
+      arrays++;
+      const end = lines.findIndex((l, i) => i >= open && /\]/.test(l));
+      const body = lines.slice(open, end + 1).join("\n");
+      if (!/["'`]--model["'`],/.test(body) && !/\.\.\.AUDIT_CLI_ARGS\b/.test(body)) unnamed.push(f);
+    }
+    // Every file that mentions the constant declares one: a declaration that the pattern misses is reported here.
+    expect(arrays).toBe([...code.values()].filter((l) => l.some((x) => /\bCLAUDE_CODE_FLAGS\b/.test(x))).length);
+    expect(arrays).toBeGreaterThanOrEqual(15);
+    expect(unnamed).toEqual([]);
   });
 
   it("G1-e: in each audit cron the spread sits inside CLAUDE_CODE_FLAGS, once, before the single '--'", () => {

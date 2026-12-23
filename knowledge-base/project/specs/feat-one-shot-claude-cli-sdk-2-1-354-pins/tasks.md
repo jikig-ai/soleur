@@ -25,11 +25,11 @@ The plan holds the detail and the pass conditions. `Ref #14551`, never `Closes`.
 
 ## 3b. Changes the measurements asked for (added 2026-12-23)
 
-- [ ] 3b.1 (1b.12) `worktree-manager.sh`: read-only probe, marker, `adopt`, existing worktrees, cleanup, gitignore; tests first
-- [ ] 3b.2 (1b.12) `EnterWorktree`/`ExitWorktree` validator in the callback and a deny-only hook; support list; resume hint; telemetry
-- [ ] 3b.3 (1b.12) Skills and ADR-099 addendum
-- [ ] 3b.4 (1b.12) Acceptance test with the real CLI on both pins
-- [ ] 3b.5 (1b.13) Subagent limit of 20 in both environments, model for the two one-shots, heartbeat tests and comment
+- [x] 3b.1 (1b.12) `worktree-manager.sh`: read-only probe, marker, `adopt`, existing worktrees, cleanup, gitignore; tests first
+- [x] 3b.2 (1b.12) `EnterWorktree`/`ExitWorktree` validator in the callback and a deny-only hook; support list; resume hint; telemetry
+- [x] 3b.3 (1b.12) Skills and ADR-099 addendum
+- [x] 3b.4 (1b.12) Acceptance test with the real CLI on both pins
+- [x] 3b.5 (1b.13) Subagent limit of 20 in both environments, model for the two one-shots, heartbeat tests and comment
 
 ## 4. Group C, model guards
 

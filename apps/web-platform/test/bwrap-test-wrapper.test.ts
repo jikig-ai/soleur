@@ -227,6 +227,7 @@ const REAL_SDK_FILES: Record<string, { class: Class; why?: string }> = {
   "test/sandbox-isolation.test.ts": { class: "wrapper" },
   "test/sandbox-proc-mask-runtime.test.ts": { class: "wrapper" },
   "test/sandbox-wrapped-command-runtime.test.ts": { class: "wrapper" },
+  "test/worktree-enter-sandbox.test.ts": { class: "wrapper" },
   "scripts/plugin-root-sandbox-propagation-probe.mjs": { class: "own admin file" },
   "scripts/remeasure-sdk-sandbox-network-cache.sh": { class: "own admin file" },
   "scripts/sandbox-canary.mjs": { class: "own admin file" },

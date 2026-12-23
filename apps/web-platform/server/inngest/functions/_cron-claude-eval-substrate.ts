@@ -37,6 +37,7 @@ import {
   type CaptureStatus,
 } from "@/server/claude-cost-marker";
 import { budgetFlags } from "@/server/inngest/cron-budgets";
+import { SUBAGENT_LIMIT_ENV } from "@/server/agent-env";
 import { assertTrustedPluginPath, getPluginPath } from "@/server/plugin-path";
 import * as spawnFs from "./_cron-spawn-fs";
 import { deriveWriteRoots } from "../cron-bash-allowlist-hook.mjs";
@@ -1952,6 +1953,7 @@ async function spawnClaudeEvalUnguarded(args: {
           HOME: home,
           TMPDIR: join(home, "tmp"),
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+          ...SUBAGENT_LIMIT_ENV,
           ...CRON_GIT_HARDENING,
           // #12757 — LAST, so a cron's buildSpawnEnv cannot replace it. Unlike spawnSimple this keeps no /dev/null:
           // the agent commits, and needs the identity the pinned file carries.

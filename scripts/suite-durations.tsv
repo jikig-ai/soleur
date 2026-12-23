@@ -1,7 +1,7 @@
 # suite-durations.tsv — aggregated per-suite durations (ADR-240 amd.)
 # group=light
 # generated-from-runs=local:49216741884,49206999248,49201971520,49195417995,49188793201
-# default-weight-ms=1729
+# default-weight-ms=1723
 # generated-at=2026-12-14T09:50:41Z
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=7f7af42fe44528dc6feeb4a4733b0760e0e10062e3143e3a8af8609982870bbf
@@ -418,6 +418,7 @@ plugins/soleur/test/worktree-manager-heal-stale-branch.test.sh	10710	measured
 plugins/soleur/test/worktree-manager-hook-deps.test.sh	300	measured
 plugins/soleur/test/worktree-manager-install-bounded.test.sh	5540	measured
 plugins/soleur/test/worktree-manager-porcelain-sigpipe.test.sh	1239	measured
+plugins/soleur/test/worktree-manager-readonly-admin.test.sh	1723	floor
 plugins/soleur/test/worktree-manager-safe-branch-sanitization.test.sh	3119	measured
 plugins/soleur/test/worktree-manager-sandbox-tmp-sweep.test.sh	102	measured
 plugins/soleur/test/worktree-manager-stale-lock-diag.test.sh	1525	measured

@@ -70,3 +70,29 @@ Four readers, 4,289 lines, 1,157 hits and 1,157 rows. Rows that asked for a meas
 Closed by reading, not by a run: Code Mode hooks (our sessions do not have that tool); tools whose schema starts with `anyOf` (the change only adds missing tools); messages sent during a turn now count as the user's (our callback does not use that distinction); files not attached again after compaction (Claude can read them again). One row closes together with task 1.1.
 
 Not measured, with the reason: sign-in of the four plugin MCP servers (offline they only fail; their tools pass our callback as before); web fetch through the live egress chain and TLS with the broker's own certificate (both need the chain running).
+
+## 1b.12 Worktrees in the hosted sandbox (2026-12-23)
+
+Real CLI on both pins, production options, real sandbox and shim, stub API, no network. `test/worktree-enter-sandbox.test.ts` keeps the first two rows and the outside path in CI. It passes on both SDKs and fails with the script from `main`.
+
+| Scenario | 2.1.354 | 2.1.321 |
+|---|---|---|
+| Create, commit, push | create, enter, adopt, commit, push land on `feat-x`; `main` untouched | as before, no extra steps |
+| A new session continues an older worktree with unsaved work | the hint leads to it, commit works, nothing lost | works without entering |
+| A subagent commits after the session entered | works | works |
+| `isolation: "worktree"` subagent | creates and commits | creates and commits; the CLI refuses long command lines with git in them |
+| Two sessions, two worktrees | no crossing | no crossing when no command failed, see below |
+| `cleanup-merged` | every worktree's files stay | holds the unsaved one |
+| Path outside the workspace, symlink escape, `ExitWorktree remove`, support session | denied | denied |
+| A worktree made on 2.1.354, used after a rollback | commit and push work on 2.1.321 | - |
+| CLI without our hosted options, sandbox on | create, enter, adopt and commit work | not run |
+
+- `git add -A` stops at the sandbox's stand-in files (`.bash_profile`, `.mcp.json` and others) in an entered worktree. A hint now says to stage by name.
+- Two sessions that start a command in the same workspace at the same moment can fail one of them with a `bwrap: Can't ...` error on both pins (1 of 3 runs on 2.1.354, 2 of 3 on 2.1.321). Not caused by the new pin.
+
+## 1b.13 Defaults that move with the pin (2026-12-23)
+
+- 40 subagents requested in one reply, real CLI, 2 GB container: 20 start and 20 are refused on both pins. Without the setting 2.1.354 started 32.
+- `oneshot-f2-defer-gate-review` and `oneshot-recheck-4217-calibration` now name the audit model and effort `high`.
+- A second question in one reply: the skipped Bash call gets a tool result and can be issued again. No code change.
+- `opus` in a subagent call resolves to Opus 5.6 on 2.1.354. Recorded, not pinned back.

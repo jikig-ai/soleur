@@ -9,6 +9,18 @@ set -euo pipefail
 
 die() { echo "install-test-bwrap-wrapper: $1" >&2; exit "${2:-1}"; }
 
+# Copy of the helper in plugins/soleur/test/test-helpers.sh.
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
+
 app="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 case "${1:-}" in
   --ci)
@@ -31,6 +43,7 @@ bpf="$app/infra/bwrap-userns-clone3-deny.bpf"
 [[ "$app" =~ ^[A-Za-z0-9/._+-]+$ ]] || die "unsupported character in the checkout path $app"
 [[ ! -e "$etc/claude-code/managed-settings.json" ]] || die "$etc/claude-code/managed-settings.json exists; not replacing it"
 
+assert_fixture_dir "$etc"
 umask 022
 mkdir -p "$etc/soleur-test-bwrap" "$etc/claude-code"
 sed -e "s|@SHIM@|$shim|" -e "s|@BPF@|$bpf|" "$app/test/helpers/bwrap-test-wrapper.sh" > "$etc/soleur-test-bwrap/bwrap"
