@@ -18,21 +18,19 @@ import {
 } from "@/lib/repo-connect-codes";
 import { resolveActiveWorkspace } from "@/server/workspace-resolver";
 import { isCoveredProbeFault } from "@/server/covered-probe";
-import {
-  resolveReachableInstallationIdsDetailed,
-  resolveOwningInstallationForRepoDetailed,
-} from "@/server/reachable-installations";
-import { resolveGithubLoginForUser } from "@/server/github-login";
+import { checkBindingAuthority } from "@/server/reachable-installations";
 import { parseGithubOwnerRepoStrict } from "@/server/github-repo-parse";
 import {
-  REPO_ACCESS_CHECK_DEADLINE_MS,
   githubIdentityRequired,
   githubIdentityUnavailable,
   installationNotBoundRefusal,
   logRepoConnectRefusal,
+  recordRepoConnectRefusal,
   repoAccessCheckUnavailable,
   repoBindRateLimited,
   repoBindRateLimitResponse,
+  repoRefusalRateLimited,
+  repoRefusalRateLimitResponse,
   reportRepoAccessIndeterminate,
 } from "@/server/repo-connect-responses";
 import { GitOperationError, sanitizeGitStderr } from "@/server/git-auth";
@@ -66,6 +64,9 @@ export async function POST(request: Request) {
   }
   if (repoBindRateLimited("setup", user.id)) {
     return repoBindRateLimitResponse();
+  }
+  if (repoRefusalRateLimited("setup", user.id)) {
+    return repoRefusalRateLimitResponse(user.id);
   }
 
   // #8211 / Vehicle #3 quiet-window (CTO Fork T5): register in-flight start BEFORE
@@ -152,64 +153,31 @@ export async function POST(request: Request) {
 
     const serviceClient = createServiceClient();
 
-    // The caller's GitHub login, read before any GitHub call (D3). A degraded
-    // read fails closed and loud (500, reported by the helper) — it never reads
-    // as "no GitHub identity".
-    const identity = await resolveGithubLoginForUser(
-      serviceClient,
-      user.id,
-      "repo-setup",
-    );
-    if (!identity.ok) return githubIdentityUnavailable();
-    if (!identity.login) {
-      return githubIdentityRequired({ route: "connect", userId: user.id });
-    }
-    const callerLogin = identity.login;
-
-    // One deadline shared by the reachable-set read and the binding authority
-    // (R3); its expiry is inconclusive (503), never a refusal.
-    const deadline = AbortSignal.timeout(REPO_ACCESS_CHECK_DEADLINE_MS);
-    const reachable = await resolveReachableInstallationIdsDetailed(
-      "customer",
-      serviceClient,
-      user.id,
-      callerLogin,
-      deadline,
-    );
-    if (reachable.ids.length === 0) {
-      if (reachable.membershipDegraded || reachable.loginLookupDegraded) {
-        return repoAccessCheckUnavailable(
-          "connect",
-          reachable.membershipDegraded ? "membership-degraded" : "reachability",
-        );
-      }
-      return NextResponse.json(
-        { error: "GitHub App not installed. Please install the app first." },
-        { status: 400 },
-      );
-    }
-
-    // The binding authority (D1): the installation GitHub names for the
-    // repository, not suspended, reachable by the caller, and the caller's own
-    // GitHub account has write on the repository. There is no fallback to the
-    // installation stored on the workspace (F3). GitHub path segments are
-    // case-insensitive, so the checks run on the lowercased owner/repo; the
-    // stored `repo_url` keeps the form the user chose.
-    const owning = await resolveOwningInstallationForRepoDetailed("customer", {
-      reachable,
-      owner: parsedRepo.owner.toLowerCase(),
-      repo: parsedRepo.repo.toLowerCase(),
-      callerLogin,
-      signal: deadline,
+    // The binding authority (D1, #14374): resolves caller identity, reads only
+    // workspace-membership installations (no per-org login scan), and checks
+    // repo installation ownership + write permission on one shared 20 s
+    // deadline. There is no fallback to the installation stored on the
+    // workspace (F3), and no separate 400 empty-reachable pre-check (CTO T3).
+    const owning = await checkBindingAuthority("customer", {
+      service: serviceClient,
+      userId: user.id,
+      owner: parsedRepo.owner,
+      repo: parsedRepo.repo,
+      feature: "repo-setup",
     });
     let installationId: number;
     switch (owning.outcome) {
       case "owned":
         installationId = owning.installId;
         break;
+      case "identity-unavailable":
+        return githubIdentityUnavailable();
+      case "identity-required":
+        return githubIdentityRequired({ route: "connect", userId: user.id });
       case "installation-not-bound":
       case "no-write":
       case "not-visible":
+        recordRepoConnectRefusal(user.id);
         logRepoConnectRefusal({ route: "connect", outcome: owning.outcome, userId: user.id });
         return installationNotBoundRefusal();
       case "indeterminate":
@@ -217,6 +185,7 @@ export async function POST(request: Request) {
         // uncovered one, so the status cannot show the repo exists.
         if (isCoveredProbeFault(owning)) {
           reportRepoAccessIndeterminate("connect", owning.stage);
+          recordRepoConnectRefusal(user.id);
           logRepoConnectRefusal({ route: "connect", outcome: "not-visible", userId: user.id });
           return installationNotBoundRefusal();
         }
@@ -321,7 +290,10 @@ export async function POST(request: Request) {
         { cloningFlip: true },
       );
     } catch (err) {
-      if (isInstallationNotBoundError(err)) return installationNotBoundRefusal();
+      if (isInstallationNotBoundError(err)) {
+        recordRepoConnectRefusal(user.id);
+        return installationNotBoundRefusal();
+      }
       throw err;
     }
     const { data: lockResult, error: updateError } = flip;

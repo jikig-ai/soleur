@@ -482,7 +482,9 @@ const CALL_NAMES = [
   "checkAppAuth",
   "resolveReachableInstallationIdsDetailed",
   "resolveReachableInstallationIds",
+  "resolveMembershipInstallationIdsDetailed",
   "resolveOwningInstallationForRepoDetailed",
+  "checkBindingAuthority",
 ] as const;
 
 let cachedSourceFiles: string[] | null = null;

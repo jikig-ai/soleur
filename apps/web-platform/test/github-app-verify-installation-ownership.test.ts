@@ -282,4 +282,15 @@ describe("verifyInstallationOwnership", () => {
       expect(c[0]).not.toHaveProperty("expectedLogin");
     }
   });
+
+  test("an already-aborted signal returns the 502 fault before any fetch and logs zero PII", async () => {
+    const id = uid();
+    const ac = new AbortController();
+    ac.abort();
+    const r = await settle(verifyInstallationOwnership("ops", id, "synthetic-caller", ac.signal));
+    expect(r).toEqual(FAULT);
+    expect(mockFetch).not.toHaveBeenCalled();
+    const logged = JSON.stringify([...mockLog.warn.mock.calls, ...mockLog.error.mock.calls]);
+    expect(logged).not.toContain("synthetic-caller");
+  });
 });

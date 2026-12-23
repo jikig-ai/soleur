@@ -11,18 +11,25 @@ import { resolveReachableInstallationIds } from "@/server/reachable-installation
 import { filterBoundInstallationIds } from "@/server/github/customer-bindings";
 import { isInstallationNotBoundError } from "@/server/github/installation-errors";
 import { INSTALLATION_NOT_BOUND_CODE } from "@/lib/repo-connect-codes";
-import { resolveGithubLogin } from "@/server/github-login";
+import { resolveGithubLoginForUser } from "@/server/github-login";
 import { resolveInstallationIdForWorkspace } from "@/server/resolve-installation-id-for-workspace";
 import { resolveActiveWorkspace } from "@/server/workspace-resolver";
 import { verifiedUserId } from "@/server/request-auth";
 import {
+  REPO_ACCESS_CHECK_DEADLINE_MS,
   customerBindingErrorCode,
   decideInstallationWriteForWorkspace,
+  githubIdentityUnavailable,
   logRepoConnectRefusal,
+  recordRepoConnectRefusal,
   repoBindRateLimited,
   repoBindRateLimitResponse,
+  repoInstallVerifyUnavailable,
+  repoRefusalRateLimited,
+  repoRefusalRateLimitResponse,
   reportRepoAccessIndeterminate,
 } from "@/server/repo-connect-responses";
+import { hashUserIdValue } from "@/server/userid-pseudonymize";
 import { hashUserId, reportSilentFallback } from "@/server/observability";
 import logger from "@/server/logger";
 
@@ -94,6 +101,9 @@ export async function POST(request: Request) {
   if (repoBindRateLimited("detect", userId)) {
     return repoBindRateLimitResponse();
   }
+  if (repoRefusalRateLimited("detect", userId)) {
+    return repoRefusalRateLimitResponse(userId);
+  }
 
   // Resolve the caller's membership-verified active workspace and enforce an
   // upfront owner check using the cookie-scoped `authenticated` client
@@ -148,21 +158,21 @@ export async function POST(request: Request) {
     serviceClient,
   );
 
-  const { data: userData } = await serviceClient
-    .from("users")
-    .select("github_username")
-    .eq("id", userId)
-    .single();
-
-  // Resolve GitHub login from identity (shared helper, github_username fallback)
-  const githubLogin = await resolveGithubLogin(
+  // Resolve GitHub login through the shared helper (#14377). A degraded read
+  // fails closed with 500 instead of masquerading as "no GitHub identity".
+  const identity = await resolveGithubLoginForUser(
     serviceClient,
     userId,
-    userData?.github_username,
+    "repo-detect",
   );
+  if (!identity.ok) {
+    return githubIdentityUnavailable();
+  }
+  const githubLogin = identity.login;
 
   if (storedInstallationId) {
     if (await customerBindingErrorCode(storedInstallationId)) {
+      recordRepoConnectRefusal(userId);
       return NextResponse.json({
         installed: false,
         reason: INSTALLATION_NOT_BOUND_CODE,
@@ -211,33 +221,40 @@ export async function POST(request: Request) {
 
     if (personalInstallationId) {
       if (await customerBindingErrorCode(personalInstallationId)) {
+        recordRepoConnectRefusal(userId);
         return NextResponse.json({
           installed: false,
           reason: INSTALLATION_NOT_BOUND_CODE,
         });
       }
+      // One request-level deadline shared across verification and binding check (#14374).
+      const deadline = AbortSignal.timeout(REPO_ACCESS_CHECK_DEADLINE_MS);
       // Verify ownership before storing.
       const verification = await verifyInstallationOwnership(
         "customer",
         personalInstallationId,
         githubLogin,
+        deadline,
       );
       if (!verification.verified) {
         logger.warn(
           {
-            userId,
+            userIdHash: hashUserIdValue(userId),
             installationId: personalInstallationId,
-            error: verification.error,
+            status: verification.status,
           },
           "Detected installation failed ownership verification",
         );
-        return NextResponse.json({
-          installed: false,
-          reason:
-            verification.status === 403
-              ? INSTALLATION_NOT_BOUND_CODE
-              : "ownership_verification_failed",
-        });
+        if (verification.status === 403) {
+          recordRepoConnectRefusal(userId);
+          return NextResponse.json({
+            installed: false,
+            reason: INSTALLATION_NOT_BOUND_CODE,
+          });
+        }
+        // Upstream verification fault (502): surface retryable 503 instead of
+        // "app not installed" (#14377, CTO T4, CPO Condition 5).
+        return repoInstallVerifyUnavailable();
       }
 
       const { writeRepoColsToWorkspace } = await import(
@@ -249,6 +266,8 @@ export async function POST(request: Request) {
         userId,
         candidateInstallationId: personalInstallationId,
         feature: "repo-detect",
+        identity,
+        signal: deadline,
       });
       switch (decision.kind) {
         case "no-repo": {
@@ -267,6 +286,7 @@ export async function POST(request: Request) {
             }
           } catch (writeErr) {
             if (isInstallationNotBoundError(writeErr)) {
+              recordRepoConnectRefusal(userId);
               return NextResponse.json({
                 installed: false,
                 reason: INSTALLATION_NOT_BOUND_CODE,
@@ -296,6 +316,7 @@ export async function POST(request: Request) {
             if (!written) bound = false;
           } catch (writeErr) {
             if (isInstallationNotBoundError(writeErr)) {
+              recordRepoConnectRefusal(userId);
               return NextResponse.json({
                 installed: false,
                 reason: INSTALLATION_NOT_BOUND_CODE,
@@ -313,6 +334,7 @@ export async function POST(request: Request) {
             decision.outcome === "not-visible" ||
             decision.outcome === "other-installation"
           ) {
+            recordRepoConnectRefusal(userId);
             return NextResponse.json({
               installed: false,
               reason: INSTALLATION_NOT_BOUND_CODE,
@@ -355,6 +377,7 @@ export async function POST(request: Request) {
 
   const boundReachable = await filterBoundInstallationIds(reachable);
   if (boundReachable.length === 0) {
+    recordRepoConnectRefusal(userId);
     return NextResponse.json({
       installed: false,
       reason: INSTALLATION_NOT_BOUND_CODE,

@@ -481,6 +481,85 @@ describe("useReconnect", () => {
       expect(result.current.resetupError).toBe("retryable");
       expect(mockReport).toHaveBeenCalledTimes(1);
     });
+
+    test.each([
+      ["503 detect fault", new Response(JSON.stringify({ error: "retry" }), { status: 503 }), true],
+      ["500 detect fault", new Response(JSON.stringify({ error: "identity" }), { status: 500 }), true],
+      ["429 detect rate limit", new Response(JSON.stringify({ error: "slow down" }), { status: 429 }), false],
+    ])("%s with options sets resetupError='retryable' without redirecting (#14377)", async (_label, detectResponse, expectWarn) => {
+      const fetchMock = makeRouter({ detect: detectResponse });
+      vi.stubGlobal("fetch", fetchMock);
+
+      const onReconnected = vi.fn();
+      const { result } = renderHook(() =>
+        useReconnect(onReconnected, {
+          repoUrl: REPO_URL,
+          repoStatus: "error",
+          pollIntervalMs: 0,
+          maxPollAttempts: 5,
+        }),
+      );
+
+      await act(async () => {
+        await result.current.reconnect();
+      });
+
+      expect(result.current.resetupError).toBe("retryable");
+      expect(assignSpy).not.toHaveBeenCalled();
+      expect(onReconnected).not.toHaveBeenCalled();
+      if (expectWarn) {
+        expect(mockWarn).toHaveBeenCalledTimes(1);
+      } else {
+        expect(mockWarn).not.toHaveBeenCalled();
+      }
+      expect(mockReport).not.toHaveBeenCalled();
+    });
+
+    test("network error on detect-installation with options reports and sets resetupError='retryable' without redirecting (#14377)", async () => {
+      const fetchMock = vi.fn().mockRejectedValue(new Error("offline"));
+      vi.stubGlobal("fetch", fetchMock);
+
+      const { result } = renderHook(() =>
+        useReconnect(vi.fn(), {
+          repoUrl: REPO_URL,
+          repoStatus: "error",
+          pollIntervalMs: 0,
+          maxPollAttempts: 5,
+        }),
+      );
+
+      await act(async () => {
+        await result.current.reconnect();
+      });
+
+      expect(result.current.resetupError).toBe("retryable");
+      expect(mockReport).toHaveBeenCalledTimes(1);
+      expect(assignSpy).not.toHaveBeenCalled();
+    });
+
+    test("429 on /api/repo/setup sets resetupError='retryable' without noisy reportSilentFallback", async () => {
+      const fetchMock = makeRouter({
+        setup: new Response(JSON.stringify({ error: "Too many requests" }), { status: 429 }),
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      const { result } = renderHook(() =>
+        useReconnect(vi.fn(), {
+          repoUrl: REPO_URL,
+          repoStatus: "error",
+          pollIntervalMs: 0,
+          maxPollAttempts: 5,
+        }),
+      );
+
+      await act(async () => {
+        await result.current.reconnect();
+      });
+
+      expect(result.current.resetupError).toBe("retryable");
+      expect(mockReport).not.toHaveBeenCalled();
+      expect(assignSpy).not.toHaveBeenCalled();
+    });
   });
 
   test("no-options path: detect found the installation but did not bind it → redirect to connect-repo, no refresh", async () => {

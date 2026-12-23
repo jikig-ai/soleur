@@ -49,50 +49,77 @@ export class SlidingWindowCounter {
     this.config = config;
   }
 
+  private compact(key: string, now: number): number[] | undefined {
+    const timestamps = this.windows.get(key);
+    if (!timestamps) return undefined;
+    const cutoff = now - this.config.windowMs;
+    // In-place compaction: avoids allocating a new array on every call.
+    let write = 0;
+    for (let i = 0; i < timestamps.length; i++) {
+      if (timestamps[i] > cutoff) {
+        timestamps[write++] = timestamps[i];
+      }
+    }
+    timestamps.length = write;
+    if (write === 0) {
+      this.windows.delete(key);
+      return undefined;
+    }
+    return timestamps;
+  }
+
   /** Check if a request is allowed and record it if so. */
   isAllowed(key: string): boolean {
     const now = Date.now();
-    const cutoff = now - this.config.windowMs;
-
-    let timestamps = this.windows.get(key);
-    if (timestamps) {
-      // In-place compaction: avoids allocating a new array on every call.
-      let write = 0;
-      for (let i = 0; i < timestamps.length; i++) {
-        if (timestamps[i] > cutoff) {
-          timestamps[write++] = timestamps[i];
-        }
-      }
-      timestamps.length = write;
-    } else {
+    let timestamps = this.compact(key, now);
+    if (timestamps && timestamps.length >= this.config.maxRequests) {
+      return false;
+    }
+    if (!timestamps) {
       timestamps = [];
       this.windows.set(key, timestamps);
     }
-
-    if (timestamps.length >= this.config.maxRequests) {
-      return false;
-    }
-
     timestamps.push(now);
     return true;
+  }
+
+  /** Check whether `key` has reached `maxRequests` without consuming quota. */
+  isLimited(key: string): boolean {
+    const timestamps = this.compact(key, Date.now());
+    return (timestamps?.length ?? 0) >= this.config.maxRequests;
+  }
+
+  /** Record one event for `key` in the active sliding window. */
+  record(key: string): void {
+    const now = Date.now();
+    let timestamps = this.compact(key, now);
+    if (!timestamps) {
+      timestamps = [];
+      this.windows.set(key, timestamps);
+    }
+    timestamps.push(now);
+  }
+
+  /**
+   * Seconds until the oldest active entry expires out of the sliding window,
+   * clamped to `[1, ceil(windowMs / 1000)]`. Returns `1` when no active entry exists.
+   */
+  retryAfterSeconds(key: string): number {
+    const now = Date.now();
+    const timestamps = this.compact(key, now);
+    const maxSeconds = Math.max(1, Math.ceil(this.config.windowMs / 1000));
+    if (!timestamps || timestamps.length === 0) {
+      return 1;
+    }
+    const remainingMs = timestamps[0] + this.config.windowMs - now;
+    return Math.min(maxSeconds, Math.max(1, Math.ceil(remainingMs / 1000)));
   }
 
   /** Remove keys with zero active entries. */
   prune(): void {
     const now = Date.now();
-    const cutoff = now - this.config.windowMs;
-    for (const [key, timestamps] of this.windows) {
-      // In-place compaction: same pattern as isAllowed().
-      let write = 0;
-      for (let i = 0; i < timestamps.length; i++) {
-        if (timestamps[i] > cutoff) {
-          timestamps[write++] = timestamps[i];
-        }
-      }
-      timestamps.length = write;
-      if (write === 0) {
-        this.windows.delete(key);
-      }
+    for (const key of this.windows.keys()) {
+      this.compact(key, now);
     }
   }
 

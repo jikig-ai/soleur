@@ -18,11 +18,14 @@ import {
   githubIdentityRequired,
   githubIdentityUnavailable,
   installationNotBoundRefusal,
+  recordRepoConnectRefusal,
   repoAccessCheckUnavailable,
   repoBindRateLimited,
   repoBindRateLimitResponse,
   repoCreateDenied,
   repoCreateUnavailable,
+  repoRefusalRateLimited,
+  repoRefusalRateLimitResponse,
 } from "@/server/repo-connect-responses";
 import { reportSilentFallback } from "@/server/observability";
 import { verifiedUserId } from "@/server/request-auth";
@@ -52,6 +55,9 @@ export async function POST(request: Request) {
   }
   if (repoBindRateLimited("create", userId)) {
     return repoBindRateLimitResponse();
+  }
+  if (repoRefusalRateLimited("create", userId)) {
+    return repoRefusalRateLimitResponse(userId);
   }
 
   // #8211 / Vehicle #3 quiet-window (CTO Fork T5): register in-flight start strictly
@@ -138,6 +144,7 @@ export async function POST(request: Request) {
     }
 
     if (await customerBindingErrorCode(installationId)) {
+      recordRepoConnectRefusal(userId);
       return installationNotBoundRefusal();
     }
 
@@ -152,13 +159,17 @@ export async function POST(request: Request) {
         signal: AbortSignal.timeout(REPO_ACCESS_CHECK_DEADLINE_MS),
       });
     } catch (err) {
-      if (isInstallationNotBoundError(err)) return installationNotBoundRefusal();
+      if (isInstallationNotBoundError(err)) {
+        recordRepoConnectRefusal(userId);
+        return installationNotBoundRefusal();
+      }
       throw err;
     }
     switch (createCheck.status) {
       case "allowed":
         break;
       case "denied":
+        recordRepoConnectRefusal(userId);
         return repoCreateDenied({ reasonClass: createCheck.reasonClass, userId });
       case "indeterminate":
         return repoAccessCheckUnavailable("create", createCheck.reasonClass);
@@ -177,7 +188,10 @@ export async function POST(request: Request) {
       );
       return NextResponse.json(result);
     } catch (err) {
-      if (isInstallationNotBoundError(err)) return installationNotBoundRefusal();
+      if (isInstallationNotBoundError(err)) {
+        recordRepoConnectRefusal(userId);
+        return installationNotBoundRefusal();
+      }
       if (err instanceof GitHubApiError && (err.statusCode === 422 || err.statusCode === 403)) {
         const status = err.statusCode === 422 ? 409 : 403;
         logger.warn(

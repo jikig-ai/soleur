@@ -694,6 +694,13 @@ export default function ConnectRepoPage() {
   // ---------------------------------------------------------------------------
   // Handlers
   // ---------------------------------------------------------------------------
+  function showRetryableError(message?: string | null) {
+    setSetupErrorCode(null);
+    setExistingWorkspaceId(null);
+    setSetupError(message ?? null);
+    setState("failed");
+  }
+
   async function handleConnectExisting() {
     if (loadingRef.current || navPending) return;
     loadingRef.current = true;
@@ -723,6 +730,10 @@ export default function ConnectRepoPage() {
           setState("github_resolve");
           return;
         }
+        if (res.status >= 500 || res.status === 429) {
+          showRetryableError(reposError?.error);
+          return;
+        }
 
         // 2. Try auto-detection (app installed on GitHub but not registered in DB)
         const detectRes = await fetch("/api/repo/detect-installation", {
@@ -744,6 +755,10 @@ export default function ConnectRepoPage() {
           setState("github_resolve");
           return;
         }
+        if (detectRes.status >= 500 || detectRes.status === 429) {
+          showRetryableError(detectData?.error);
+          return;
+        }
         if (detectRes.ok) {
           if (detectData.installed && detectData.repos) {
             if (detectData.repos.length > 0) {
@@ -756,7 +771,9 @@ export default function ConnectRepoPage() {
           }
         }
       } catch {
-        // Network error — fall through to pre-redirect eligibility check
+        // Network error — show retryable recovery instead of "Install GitHub App" (#14377).
+        showRetryableError(null);
+        return;
       }
 
       // 3. Not installed — check pre-redirect eligibility before GitHub redirect
@@ -862,6 +879,10 @@ export default function ConnectRepoPage() {
           setState("github_resolve");
           return;
         }
+        if (detectRes.status >= 500 || detectRes.status === 429) {
+          showRetryableError(detectData?.error);
+          return;
+        }
         if (detectRes.ok) {
           if (detectData.installed && detectData.bound !== false) {
             // Installation found and bound to the active workspace — retry create
@@ -902,7 +923,9 @@ export default function ConnectRepoPage() {
         return;
       }
     } catch {
-      // Network error — fall back to pre-redirect eligibility check
+      // Network error — show retryable recovery instead of "Install GitHub App" (#14377).
+      showRetryableError(null);
+      return;
     }
     const eligibilityEpoch = eligibilityEpochRef.current;
     const decision = await runPreRedirectEligibility();

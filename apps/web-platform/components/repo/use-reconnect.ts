@@ -151,6 +151,19 @@ export function useReconnect(
           new Error("detect-installation returned installed:false"),
           { feature: "kb-reconnect", op: "detect-installation-fallback" },
         );
+      } else if (res.status >= 500 || res.status === 429) {
+        if (res.status >= 500) {
+          warnSilentFallback(
+            new Error(`detect-installation returned HTTP ${res.status}`),
+            { feature: "kb-reconnect", op: "detect-installation-fallback" },
+          );
+        }
+        if (options) {
+          setResetupError("retryable");
+          return;
+        }
+        redirectToConnectRepo();
+        return;
       } else {
         warnSilentFallback(
           new Error(`detect-installation returned HTTP ${res.status}`),
@@ -164,6 +177,10 @@ export function useReconnect(
         feature: "kb-reconnect",
         op: "detect-installation-fallback",
       });
+      if (options) {
+        setResetupError("retryable");
+        return;
+      }
       redirectToConnectRepo();
     } finally {
       setIsPending(false);
@@ -220,6 +237,11 @@ async function attemptResetup(
       body: JSON.stringify({ repoUrl }),
     });
     if (!res.ok) {
+      // Rate limit (429): expected transient throttling, not an incident.
+      if (res.status === 429) {
+        handlers.onResetupError("retryable");
+        return true;
+      }
       // #8211: a planned quiet-window refusal is expected, not an incident; do not report it.
       const refusal = await res.clone().json().catch(() => null);
       if (refusal?.code === QUIET_WINDOW_CODE) {

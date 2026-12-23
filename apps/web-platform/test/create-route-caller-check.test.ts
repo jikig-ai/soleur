@@ -121,7 +121,10 @@ vi.mock("@sentry/nextjs", () => ({
 }));
 
 import { POST } from "../app/api/repo/create/route";
-import { _resetRepoBindRateLimitsForTesting } from "@/server/repo-bind-rate-limit";
+import {
+  _resetRepoBindRateLimitsForTesting,
+  recordRepoConnectRefusal,
+} from "@/server/repo-bind-rate-limit";
 import { InstallationNotBoundError } from "../server/github/installation-errors";
 import {
   INSTALLATION_NOT_BOUND_CODE,
@@ -247,6 +250,35 @@ describe("POST /api/repo/create — caller check", () => {
     const res = await POST(makeRequest());
     expect(res.status).toBe(500);
     expect(mockCreateRepo).not.toHaveBeenCalled();
+  });
+
+  test("blocks with 429 before quiet-window or DB checks once cross-route refusal budget is exhausted (#14373)", async () => {
+    for (let i = 0; i < 10; i += 1) recordRepoConnectRefusal("user-1");
+
+    const res = await POST(makeRequest());
+    expect(res.status).toBe(429);
+    expect(Number(res.headers.get("Retry-After"))).toBeGreaterThanOrEqual(1);
+    expect(calls).toEqual([]);
+    expect(mockCreateRepo).not.toHaveBeenCalled();
+  });
+
+  test("records create-denied toward the refusal cap without charging identity-required (#14373)", async () => {
+    for (let i = 0; i < 9; i += 1) recordRepoConnectRefusal("user-1");
+    mockResolveGithubLoginForUser.mockResolvedValueOnce({ ok: true, login: null });
+    expect((await POST(makeRequest())).status).toBe(403);
+
+    // identity-required did NOT trip the cap; next request reaches create-check and records the 10th refusal
+    mockCheckCallerCanCreateRepoUnder.mockResolvedValueOnce({
+      status: "denied",
+      reasonClass: "not-admin",
+    });
+    expect((await POST(makeRequest())).status).toBe(403);
+
+    // Next request is now blocked with 429 before touching quiet-window or DB
+    calls.length = 0;
+    const blocked = await POST(makeRequest());
+    expect(blocked.status).toBe(429);
+    expect(calls).toEqual([]);
   });
 
   test("the active workspace failing to resolve answers 503 before the owner gate", async () => {

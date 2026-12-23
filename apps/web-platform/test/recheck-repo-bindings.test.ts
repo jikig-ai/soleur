@@ -33,11 +33,7 @@ const SCRIPT_IMPORT_ALLOWLIST: Readonly<Record<string, readonly string[] | null>
   "node:fs": ["openSync", "writeSync", "closeSync", "realpathSync"],
   "node:path": null,
   "node:os": ["tmpdir"],
-  "@/server/github-login": ["resolveGithubLoginForUser"],
-  "@/server/reachable-installations": [
-    "resolveReachableInstallationIdsDetailed",
-    "resolveOwningInstallationForRepoDetailed",
-  ],
+  "@/server/reachable-installations": ["checkBindingAuthority"],
   "@/server/github-repo-parse": ["parseGithubOwnerRepoStrict"],
   "@/server/github-app": ["checkAppAuth"],
   "@/server/userid-pseudonymize": ["hashUserIdValue"],
@@ -136,7 +132,7 @@ function importViolations(sf: ts.SourceFile): string[] {
 function callsResolver(sf: ts.SourceFile): boolean {
   let found = false;
   const visit = (node: ts.Node) => {
-    if (ts.isCallExpression(node) && calleeName(node.expression) === "resolveOwningInstallationForRepoDetailed") {
+    if (ts.isCallExpression(node) && calleeName(node.expression) === "checkBindingAuthority") {
       found = true;
     }
     if (!found) ts.forEachChild(node, visit);
@@ -151,7 +147,7 @@ function scanScript(source: string | null): string[] {
   const { sf, syntaxErrors } = parse(source, "recheck-repo-bindings.ts");
   const out: string[] = [];
   if (syntaxErrors > 0) out.push("script does not parse");
-  if (!callsResolver(sf)) out.push("script does not call resolveOwningInstallationForRepoDetailed");
+  if (!callsResolver(sf)) out.push("script does not call checkBindingAuthority");
   out.push(...importViolations(sf));
   out.push(...denyListViolations(sf, SCRIPT_ONLY_DENIED_NAMES));
   return out;
@@ -190,7 +186,6 @@ describe("Guard 1 — the re-check script performs zero writes", () => {
       "node:fs",
       "node:path",
       "node:os",
-      "@/server/github-login",
       "@/server/reachable-installations",
       "@/server/github-repo-parse",
       "@/server/github-app",
@@ -244,7 +239,7 @@ describe("Guard 1 — the re-check script performs zero writes", () => {
   });
 
   test("mutation 10: an empty or missing script goes red", () => {
-    expect(scanScript("")).toContain("script does not call resolveOwningInstallationForRepoDetailed");
+    expect(scanScript("")).toContain("script does not call checkBindingAuthority");
     expect(scanScript(null)).toEqual(["script missing"]);
     expect(scanScript(readOrNull(join(APP_ROOT, "scripts/does-not-exist.ts")))).toEqual(["script missing"]);
   });
@@ -305,13 +300,12 @@ function makeStdout() {
   return { write: (c: string) => chunks.push(c), text: () => chunks.join("") };
 }
 
-type Owning = Awaited<ReturnType<RecheckDeps["resolveOwningInstallationForRepoDetailed"]>>;
+type AuthorityOutcome = Awaited<ReturnType<RecheckDeps["checkBindingAuthority"]>>;
 
 function baseDeps(opts: {
   workspaces?: QueryResult;
   members?: QueryResult;
-  owning?: (callerLogin: string) => Owning | Promise<Owning>;
-  login?: (userId: string) => { ok: true; login: string | null } | { ok: false };
+  authority?: (userId: string) => AuthorityOutcome | Promise<AuthorityOutcome>;
 }): { deps: Partial<RecheckDeps>; reads: string[]; spies: Record<string, ReturnType<typeof vi.fn>> } {
   const { service, reads } = fakeService({
     workspaces: opts.workspaces ?? { data: [binding(WS_A)], error: null },
@@ -320,17 +314,8 @@ function baseDeps(opts: {
   const spies = {
     createServiceClient: vi.fn(() => service),
     checkAppAuth: vi.fn(async () => true),
-    resolveGithubLoginForUser: vi.fn(async (_s: unknown, userId: string) =>
-      opts.login ? opts.login(userId) : { ok: true as const, login: `synthetic-${userId.slice(-1)}` },
-    ),
-    resolveReachableInstallationIdsDetailed: vi.fn(async () => ({
-      ids: [42],
-      membershipIds: [42],
-      membershipDegraded: false,
-      loginLookupDegraded: false,
-    })),
-    resolveOwningInstallationForRepoDetailed: vi.fn(async (_kind: string, args: { callerLogin: string }) =>
-      opts.owning ? opts.owning(args.callerLogin) : ({ outcome: "owned", installId: 42 } as Owning),
+    checkBindingAuthority: vi.fn(async (_kind: string, args: { userId: string }) =>
+      opts.authority ? opts.authority(args.userId) : ({ outcome: "owned", installId: 42 } as AuthorityOutcome),
     ),
     hashUserIdValue: vi.fn(fakeHash),
   };
@@ -377,21 +362,30 @@ describe("recheck-repo-bindings main()", () => {
     const { code, out } = await run([], deps);
     expect(out).toBe("TOTAL=1 PASS=1 FAIL=0 INDETERMINATE=0\n");
     expect(code).toBe(0);
-    expect(spies.resolveGithubLoginForUser).toHaveBeenCalledWith(expect.anything(), WS_A, "repo-binding-recheck");
+    expect(spies.checkBindingAuthority).toHaveBeenCalledWith(
+      "customer",
+      expect.objectContaining({
+        userId: WS_A,
+        owner: "synthetic-org",
+        repo: "synthetic-repo",
+        feature: "repo-binding-recheck",
+      }),
+    );
     expectQuietStreams();
   });
 
-  test("owner and repository are lowercased before the resolver, as the setup route does", async () => {
+  test("owner and repository are lowercased before checkBindingAuthority, as the setup route does", async () => {
     const { deps, spies } = baseDeps({});
     await run([], deps);
-    expect(spies.resolveOwningInstallationForRepoDetailed).toHaveBeenCalledWith(
+    expect(spies.checkBindingAuthority).toHaveBeenCalledWith(
       "customer",
-      expect.objectContaining({ owner: "synthetic-org", repo: "synthetic-repo", callerLogin: "synthetic-a" }),
+      expect.objectContaining({
+        userId: WS_A,
+        owner: "synthetic-org",
+        repo: "synthetic-repo",
+        feature: "repo-binding-recheck",
+      }),
     );
-    const reachableSignal = spies.resolveReachableInstallationIdsDetailed.mock.calls[0][4];
-    const resolverSignal = (spies.resolveOwningInstallationForRepoDetailed.mock.calls[0][1] as { signal: AbortSignal }).signal;
-    expect(reachableSignal).toBeInstanceOf(AbortSignal);
-    expect(resolverSignal).toBe(reachableSignal);
   });
 
   test("a team binding passes when only the second owner owns the stored installation", async () => {
@@ -405,14 +399,14 @@ describe("recheck-repo-bindings main()", () => {
         ],
         error: null,
       },
-      owning: (login) =>
-        login === "synthetic-3" ? { outcome: "owned", installId: 42 } : { outcome: "no-write" },
+      authority: (userId) =>
+        userId === USER_3 ? { outcome: "owned", installId: 42 } : { outcome: "no-write" },
     });
     const { code, out } = await run([], deps);
     expect(out).toBe("TOTAL=1 PASS=1 FAIL=0 INDETERMINATE=0\n");
     expect(code).toBe(0);
     // Owners in a fixed order (by user id); members are never consulted.
-    const owners = spies.resolveGithubLoginForUser.mock.calls.map((c) => c[1]);
+    const owners = spies.checkBindingAuthority.mock.calls.map((c) => (c[1] as { userId: string }).userId);
     expect(owners).toEqual([USER_2, USER_3]);
   });
 
@@ -430,10 +424,11 @@ describe("recheck-repo-bindings main()", () => {
       { workspaces: { data: [binding(WS_A, "https://example.invalid/synthetic/repo")], error: null } },
       "FAIL malformed-repo-url",
     ],
-    ["installation-mismatch", { owning: () => ({ outcome: "owned", installId: 77 }) }, "FAIL installation-mismatch"],
-    ["no-write", { owning: () => ({ outcome: "no-write" }) }, "FAIL no-write"],
-    ["not-visible", { owning: () => ({ outcome: "not-visible" }) }, "FAIL not-visible"],
-    ["no-login", { login: () => ({ ok: true, login: null }) }, "FAIL no-login"],
+    ["installation-mismatch", { authority: () => ({ outcome: "owned", installId: 77 }) }, "FAIL installation-mismatch"],
+    ["no-write", { authority: () => ({ outcome: "no-write" }) }, "FAIL no-write"],
+    ["not-visible", { authority: () => ({ outcome: "not-visible" }) }, "FAIL not-visible"],
+    ["installation-not-bound", { authority: () => ({ outcome: "installation-not-bound" }) }, "FAIL not-visible"],
+    ["no-login", { authority: () => ({ outcome: "identity-required" }) }, "FAIL no-login"],
   ])("FAIL class %s", async (_label, opts, expected) => {
     const { deps } = baseDeps(opts);
     const { code, out, lines } = await detailFor(deps);
@@ -444,9 +439,10 @@ describe("recheck-repo-bindings main()", () => {
   });
 
   test.each<[string, Parameters<typeof baseDeps>[0], string]>([
-    ["a lookup fault", { owning: () => ({ outcome: "indeterminate", stage: "lookup" }) }, "INDETERMINATE lookup"],
-    ["a deadline", { owning: () => ({ outcome: "indeterminate", stage: "deadline" }) }, "INDETERMINATE deadline"],
-    ["a degraded identity read", { login: () => ({ ok: false }) }, "INDETERMINATE identity"],
+    ["a lookup fault", { authority: () => ({ outcome: "indeterminate", stage: "lookup" }) }, "INDETERMINATE lookup"],
+    ["a covered-probe fault", { authority: () => ({ outcome: "indeterminate", stage: "covered-probe" }) }, "INDETERMINATE covered-probe"],
+    ["a deadline", { authority: () => ({ outcome: "indeterminate", stage: "deadline" }) }, "INDETERMINATE deadline"],
+    ["a degraded identity read", { authority: () => ({ outcome: "identity-unavailable" }) }, "INDETERMINATE identity"],
   ])("INDETERMINATE carries its stage: %s", async (_label, opts, expected) => {
     const { deps } = baseDeps(opts);
     const { out, lines } = await detailFor(deps);
@@ -458,8 +454,8 @@ describe("recheck-repo-bindings main()", () => {
     const { deps } = baseDeps({
       workspaces: { data: [binding(WS_A), binding(WS_B)], error: null },
       members: { data: [soloMember(WS_A), soloMember(WS_B)], error: null },
-      owning: (login) => {
-        if (login === "synthetic-a") {
+      authority: (userId) => {
+        if (userId === WS_A) {
           reportSilentFallback(null, {
             feature: "repo-binding-recheck",
             op: "synthetic",
@@ -528,7 +524,7 @@ describe("recheck-repo-bindings main()", () => {
     const { code, out } = await run(["--limit", "2"], deps);
     expect(out).toBe("TOTAL=2 PASS=2 FAIL=0 INDETERMINATE=0 LIMIT=2\n");
     expect(code).toBe(3);
-    expect(spies.resolveOwningInstallationForRepoDetailed).toHaveBeenCalledTimes(2);
+    expect(spies.checkBindingAuthority).toHaveBeenCalledTimes(2);
   });
 
   test.each<[string, Record<string, string | undefined>]>([

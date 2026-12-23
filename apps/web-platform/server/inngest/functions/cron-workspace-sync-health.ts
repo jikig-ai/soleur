@@ -44,12 +44,9 @@ import { assertCustomerInstallationBound } from "@/server/github/customer-bindin
 import { isInstallationNotBoundError } from "@/server/github/installation-errors";
 import { reportSilentFallback } from "@/server/observability";
 import { getDefaultBranchHeadCommitAt } from "@/server/github-app";
-import {
-  resolveReachableInstallationIdsDetailed,
-  resolveOwningInstallationForRepoDetailed,
-} from "@/server/reachable-installations";
-import { resolveGithubLoginForUser } from "@/server/github-login";
+import { checkBindingAuthority } from "@/server/reachable-installations";
 import { parseGithubOwnerRepoStrict } from "@/server/github-repo-parse";
+import { hashUserIdValue } from "@/server/userid-pseudonymize";
 import { writeRepoColsToWorkspace } from "@/server/workspace-repo-mirror";
 import { resolveInstallationIdForWorkspace } from "@/server/resolve-installation-id-for-workspace";
 import { postSentryHeartbeat, type HandlerArgs } from "./_cron-shared";
@@ -94,7 +91,7 @@ function addInstallationNotBoundBreadcrumb(
     data: {
       op,
       reason: "installation-not-bound",
-      workspaceId,
+      workspaceIdHash: hashUserIdValue(workspaceId),
       ...(installationId === undefined ? {} : { installationId }),
     },
   });
@@ -199,23 +196,20 @@ type Arm1Outcome =
   | { kind: "skip"; reason: Arm1SkipReason }
   | { kind: "transient"; stage: string };
 
-// Per-finding cap on the GitHub checks (mirrors the setup route's deadline).
-const ARM1_CHECK_DEADLINE_MS = 20_000;
-
-// Minimal service shape `decideArm1Reconcile` needs: the PostgREST `.from(...)`
-// chain and the GoTrue admin read used by resolveGithubLoginForUser — avoids a
-// full SupabaseClient dependency here. The caller passes the same client to
-// writeRepoColsToWorkspace separately (its own structural ServiceClientLike).
-type Arm1Service = Parameters<typeof resolveGithubLoginForUser>[0];
+// Minimal service shape `decideArm1Reconcile` needs: the service accepted by
+// checkBindingAuthority — avoids a full SupabaseClient dependency here. The
+// caller passes the same client to writeRepoColsToWorkspace separately (its own
+// structural ServiceClientLike).
+type Arm1Service = Parameters<typeof checkBindingAuthority>[1]["service"];
 
 // Decide arm-1's action for ONE finding with the same binding authority as the
-// setup route: the owner's login (user_id == the solo workspace id, ADR-038
-// N2) through resolveGithubLoginForUser, owner/repo from the strict parser,
-// then resolveOwningInstallationForRepoDetailed. Only `owned` is backfilled, so
-// an installation the owner cannot reach, or a repository the owner cannot
-// write, is never bound. Pure decision: it performs NO write and NO signal —
-// the caller does, inside the per-workspace step.run boundary, so the outcome
-// stays a deterministic value.
+// setup route: owner/repo from the strict parser, then checkBindingAuthority
+// (owner's login for user_id == the solo workspace id, ADR-038 N2; membership-
+// only install set; shared 20 s deadline). Only `owned` is backfilled, so an
+// installation the owner cannot reach, or a repository the owner cannot write,
+// is never bound. Pure decision: it performs NO write and NO signal — the
+// caller does, inside the per-workspace step.run boundary, so the outcome stays
+// a deterministic value.
 async function decideArm1Reconcile(
   service: Arm1Service,
   finding: { workspaceId: string; repoUrl: string | null },
@@ -231,33 +225,21 @@ async function decideArm1Reconcile(
   const repoUrl = finding.repoUrl;
   const parsed = repoUrl === null ? null : parseGithubOwnerRepoStrict(repoUrl);
   if (repoUrl === null || !parsed) return { kind: "skip", reason: "malformed-repo-url" };
-  // 3. The owner's GitHub login. A degraded read is transient, never "no login".
-  const identity = await resolveGithubLoginForUser(
+  // 3. The shared binding authority (GitHub path segments are lowercased inside).
+  const owning = await checkBindingAuthority("customer", {
     service,
-    finding.workspaceId,
-    SENTRY_FEATURE,
-  );
-  if (!identity.ok) return { kind: "transient", stage: "identity" };
-  if (!identity.login) return { kind: "skip", reason: "owner-login-unresolved" };
-  // 4. The binding authority (GitHub path segments are case-insensitive).
-  const deadline = AbortSignal.timeout(ARM1_CHECK_DEADLINE_MS);
-  const reachable = await resolveReachableInstallationIdsDetailed(
-    "customer",
-    service,
-    finding.workspaceId,
-    identity.login,
-    deadline,
-  );
-  const owning = await resolveOwningInstallationForRepoDetailed("customer", {
-    reachable,
-    owner: parsed.owner.toLowerCase(),
-    repo: parsed.repo.toLowerCase(),
-    callerLogin: identity.login,
-    signal: deadline,
+    userId: finding.workspaceId,
+    owner: parsed.owner,
+    repo: parsed.repo,
+    feature: SENTRY_FEATURE,
   });
   switch (owning.outcome) {
     case "owned":
       return { kind: "reconciled", installId: owning.installId, repoUrl };
+    case "identity-unavailable":
+      return { kind: "transient", stage: "identity" };
+    case "identity-required":
+      return { kind: "skip", reason: "owner-login-unresolved" };
     case "no-write":
       return { kind: "skip", reason: "owner-lacks-repo-write" };
     case "installation-not-bound":

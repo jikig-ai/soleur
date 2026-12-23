@@ -521,6 +521,7 @@ export async function verifyInstallationOwnership(
   kind: AppKind,
   installationId: number,
   expectedLogin: string,
+  signal?: AbortSignal,
 ): Promise<VerifyResult> {
   const refuse = (reason: VerifyRefusalReason): VerifyResult => {
     log.warn({ installationId, reason }, "Installation ownership refused");
@@ -561,17 +562,20 @@ export async function verifyInstallationOwnership(
 
   try {
     if (!HELPER_LOGIN_RE.test(expectedLogin)) return refuse("invalid-login");
+    if (signal?.aborted) return fault("installation-fetch-failed");
     try {
-      await assertInstallationKindAllowed(kind, installationId);
+      await awaitWithSignal(assertInstallationKindAllowed(kind, installationId), signal);
     } catch (err) {
+      if (signal?.aborted) return fault("installation-fetch-failed");
       if (isInstallationBindingRefusalError(err)) return refuse("not-bound");
       throw err;
     }
 
     let details: InstallationDetails;
     try {
-      details = await getInstallationDetails(kind, installationId);
+      details = await getInstallationDetails(kind, installationId, { signal });
     } catch (err) {
+      if (signal?.aborted) return fault("installation-fetch-failed");
       if (err instanceof InstallationError) {
         if (err.code === "NOT_FOUND") return refuse("not-found");
         if (err.code === "NO_ACCOUNT") return refuse("no-account");
@@ -586,12 +590,13 @@ export async function verifyInstallationOwnership(
     if (account.type === "Organization") {
       let token: string;
       try {
-        token = await generateInstallationToken(kind, installationId);
+        token = await generateInstallationToken(kind, installationId, { signal });
       } catch (err) {
+        if (signal?.aborted) return fault("token-mint-failed");
         if (isInstallationBindingRefusalError(err)) return refuse("not-bound");
         return fault("token-mint-failed", err);
       }
-      const outcome = await probeOrgMembership(account.login, expectedLogin, token);
+      const outcome = await probeOrgMembership(account.login, expectedLogin, token, signal);
       switch (outcome) {
         case "member":
           return { verified: true };
