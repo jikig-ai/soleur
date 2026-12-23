@@ -1,11 +1,19 @@
 #!/usr/bin/env bash
 # Independent W41 dead-man alert delivery via Resend (unarmed pending OD-09).
-# Refuses xtrace and passes bearer token strictly via curl --config stdin.
+# Refuses xtrace and passes bearer token strictly via bc_curl (--config - stdin).
 set -euo pipefail
+export LC_ALL=C
 
 case "$-" in
-  *x*) echo "ERROR: xtrace (-x) is forbidden with credentials" >&2; exit 2 ;;
+  *x*) echo "ERROR: xtrace (-x) is forbidden with credentials" >&2; exit 78 ;;
 esac
+case ":${SHELLOPTS:-}:" in
+  *:xtrace:*) echo "ERROR: xtrace (SHELLOPTS) is forbidden with credentials" >&2; exit 78 ;;
+esac
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/lib/bearer-curl.sh
+source "$SCRIPT_DIR/lib/bearer-curl.sh"
 
 VERDICT="${1:-}"
 ARMED="${OPENCODE_DEADMAN_ALERT_ARMED:-0}"
@@ -42,20 +50,22 @@ if [[ ! "$RECIPIENT" =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]]; the
   exit 2
 fi
 
-if [[ "$RESEND_KEY" == *[[:cntrl:]\"\\]* ]]; then
-  echo "ERROR: RESEND_API_KEY contains disallowed control/quote characters" >&2
+if ! bc_ok_var RESEND_KEY; then
+  bc_refuse opencode-telemetry-deadman-alert RESEND_KEY || true
   exit 2
 fi
 
 BODY=$(printf '{"from":"alerts@soleur.ai","to":["%s"],"subject":"OpenCode telemetry dead-man: %s","text":"Independent reader verdict: %s"}' "$RECIPIENT" "$VERDICT" "$VERDICT")
 
 HTTP_CODE=$(
-  printf 'header = "Authorization: Bearer %s"\nheader = "Content-Type: application/json"\n' "$RESEND_KEY" \
-    | curl --disable --noproxy '*' -sS -m 10 -o /dev/null -w '%{http_code}' \
-        --config - \
-        -X POST \
-        --data-raw "$BODY" \
-        "https://api.resend.com/emails"
+  bc_curl opencode-telemetry-deadman-alert \
+    'Authorization:Bearer :RESEND_KEY' \
+    -- \
+    -sS -m 10 -o /dev/null -w '%{http_code}' \
+    -X POST \
+    -H 'Content-Type: application/json' \
+    --data-raw "$BODY" \
+    "https://api.resend.com/emails"
 ) || {
   echo "ERROR: Resend alert delivery failed" >&2
   exit 1

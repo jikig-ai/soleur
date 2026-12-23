@@ -70,6 +70,7 @@ import {
   DSAR_TABLE_ALLOWLIST,
   type DsarTableSpec,
 } from "./dsar-export-allowlist";
+import { API_KEY_VERSIONS_NON_CIPHERTEXT_COLUMNS } from "./opencode-credential-lifecycle";
 import { enumerateCoUploaderAttachments } from "./dsar-export-co-uploader";
 import { workspacePathForWorkspaceId } from "./workspace-resolver";
 import {
@@ -1673,9 +1674,7 @@ export async function exportSqlTable(
   {
     const { data, error, status, statusText } = await service
       .from("api_key_versions")
-      .select(
-        "id, credential_id, credential_version, organization_id, workspace_id, credential_owner_user_id, provider, key_purpose, content_scope_id, encryption_envelope_version, status, local_state, provider_state, key_fingerprint_sha256, candidate_expires_at, validated_at, promoted_at, ciphertext_nulled_at, created_at, updated_at",
-      )
+      .select(API_KEY_VERSIONS_NON_CIPHERTEXT_COLUMNS)
       .eq("credential_owner_user_id", expectedUserId);
     if (signal.aborted) throw new Error("aborted");
     if (error)

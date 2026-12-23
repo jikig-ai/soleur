@@ -3,9 +3,13 @@
 # Measures external sinks ONLY (W17 owns host-local outbox; W10 owns DB/host capacity).
 # Born-paused / dry-run in Stage-2 PR C ($0.00 spend; armed ceiling gated on CFO + OD-09).
 set -euo pipefail
+export LC_ALL=C
 
 case "$-" in
-  *x*) echo "ERROR: xtrace (-x) is forbidden with credentials" >&2; exit 2 ;;
+  *x*) echo "ERROR: xtrace (-x) is forbidden with credentials" >&2; exit 78 ;;
+esac
+case ":${SHELLOPTS:-}:" in
+  *:xtrace:*) echo "ERROR: xtrace (SHELLOPTS) is forbidden with credentials" >&2; exit 78 ;;
 esac
 
 BS_PCT="${W18_BETTERSTACK_UTIL_PCT:-}"

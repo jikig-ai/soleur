@@ -15,3 +15,15 @@
 
 - Remains unarmed (`OPENCODE_TELEMETRY_DEADMAN_ARMED` unset, `OPENCODE_DEADMAN_ALERT_ARMED=0`) until `OD-09` designates recipient/actors and PR D production enablement is approved.
 - Exit matrix: `0` (`PASS`), `1` (`PARTIAL_OUTAGE` or `TOTAL_OUTAGE`), `3` (`CANNOT_ESTABLISH`).
+
+## No-SSH Diagnosis
+
+All investigation runs read-only through GitHub Actions and Sentry without host logins:
+
+```bash
+# Inspect recent W41 dead-man workflow runs and exit codes
+gh run list --workflow scheduled-opencode-telemetry-deadman.yml --limit 10
+
+# Inspect Sentry events for synthetic-heartbeat or sink-alert issues (read-only)
+doppler run -p soleur -c prd -- scripts/sentry-issue.sh --latest-event <issue-id>
+```

@@ -9,6 +9,7 @@ const OPENCODE_SERVER_FILES = [
   "server/customer-authorization.ts",
   "server/opencode-cap-ledger.ts",
   "server/opencode-telemetry-outbox.ts",
+  "app/api/internal/opencode-telemetry-synthetic/route.ts",
 ];
 
 describe("opencode observability static op contract (W17 / OBS-02)", () => {

@@ -8,4 +8,4 @@
 
 - Rehearsals run strictly against ephemeral scratch hosts or local test harnesses — never live production `web-1` or `web-2`, and never SSH into production (`hr-no-ssh-fallback-in-runbooks`).
 - Report-only strict boot checks (`BOOT_TRAIL_STRICT=1`) record and alert only; they **never** drain, block, or remove a serving host from rotation.
-- Flag-off rollback (`FLAG_OPENCODE_OPENROUTER_BYOK=0`) preserves additive migrations `207`–`211` while keeping safe owner lifecycle actions (`DELETE /api/services`, `POST /api/services/grants/[grantId]/withdraw`) operational.
+- Flag-off rollback (`FLAG_OPENCODE_OPENROUTER_BYOK=0`) preserves additive migrations `207`–`211` while keeping safe owner lifecycle actions (`DELETE /api/services` for legacy `public.api_keys` providers, `POST /api/services/grants/[grantId]/withdraw` for W42 authorization grants) operational. Per CTO T44 (`api_key_versions` is the sole hosted-OpenCode credential store with zero `public.api_keys` projection), `DELETE /api/services` does not target `api_key_versions`; Stage-3 PR D wires OpenRouter credential revocation through `revoke_opencode_credential_version`.

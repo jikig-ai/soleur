@@ -7011,10 +7011,6 @@ if want_scripts; then
   # The Sentry token rotation chain (ro + iac profiles) runs by hand against a live credential;
   # end-to-end against stub gh/curl/doppler/agent-browser. Explicit, scripts/*.test.sh is not globbed.
   run_suite "scripts/rotate-sentry-actions-ro-token" bash scripts/rotate-sentry-actions-ro-token.test.sh
-  # #14404 Stage-2 PR C (W41 + W18): independent telemetry dead-man scripts and external-sink
-  # quota monitor. Explicit run_suite — scripts/*.test.sh is not auto-globbed here.
-  run_suite "scripts/opencode-telemetry-deadman" bash scripts/opencode-telemetry-deadman.test.sh
-  run_suite "scripts/opencode-telemetry-quota-monitor" bash scripts/opencode-telemetry-quota-monitor.test.sh
   # #7242: an alarm step that cannot run after an earlier failure cannot report the FIRE it
   # exists to report. Static gate over both alarm workflows — the condition is evaluated by
   # GitHub, so the YAML is the only artifact there is to test.
@@ -7711,6 +7707,11 @@ if want_scripts; then
   run_suite "scripts/followthroughs/debug-probe-residue-budget-13882" bash scripts/followthroughs/debug-probe-residue-budget-13882.test.sh
   # #14041: required-check latency decomposition instrument (epic #11556).
   run_suite "scripts/decompose-check-latency-14041" bash scripts/decompose-check-latency-14041.test.sh
+  # #14404 Stage-2 PR C (W41 + W18): independent telemetry dead-man scripts and external-sink
+  # quota monitor. Explicit run_suite — scripts/*.test.sh is not auto-globbed here; seated at
+  # the block tail just above the final `python3 -I` line so downstream ordinals do not shift.
+  run_suite "scripts/opencode-telemetry-deadman" bash scripts/opencode-telemetry-deadman.test.sh
+  run_suite "scripts/opencode-telemetry-quota-monitor" bash scripts/opencode-telemetry-quota-monitor.test.sh
   run_suite "scripts/lint-cve-safe-status-live" python3 -I scripts/lint-cve-safe-status.py
   
 fi

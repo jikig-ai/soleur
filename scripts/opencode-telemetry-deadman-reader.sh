@@ -4,9 +4,13 @@
 # and emits a bounded classified verdict (PASS / PARTIAL_OUTAGE / TOTAL_OUTAGE / CANNOT_ESTABLISH).
 # NEVER calls the synthetic producer.
 set -euo pipefail
+export LC_ALL=C
 
 case "$-" in
-  *x*) echo "ERROR: xtrace (-x) is forbidden with credentials" >&2; exit 2 ;;
+  *x*) echo "ERROR: xtrace (-x) is forbidden with credentials" >&2; exit 78 ;;
+esac
+case ":${SHELLOPTS:-}:" in
+  *:xtrace:*) echo "ERROR: xtrace (SHELLOPTS) is forbidden with credentials" >&2; exit 78 ;;
 esac
 
 BETTERSTACK_SEEN="${W41_BETTERSTACK_SEEN:-unknown}"

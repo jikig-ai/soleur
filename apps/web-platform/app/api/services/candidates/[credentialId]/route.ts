@@ -18,6 +18,10 @@ function noStoreJson(body: unknown, status: number) {
   });
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 /**
  * Dynamic candidate validation & non-active storage route (ARCH-03 / TS M2).
  *
@@ -65,8 +69,25 @@ export async function POST(
   }
   const credentialVersion = Number(rawVersion);
 
+  // Verify workspace membership BEFORE org/flag lookup and strictly BEFORE any raw body read
+  // so non-members cannot probe foreign workspace existence or rollout state.
+  const authz = getDefaultCustomerAuthorizationService();
+  const membership = await authz.readFreshMembershipRole(
+    actorUserId,
+    workspaceId,
+  );
+  if (!membership.ok) {
+    return noStoreJson(
+      {
+        error: "Workspace membership could not be verified",
+        code: membership.code,
+      },
+      403,
+    );
+  }
+
   // Derive authoritative organizationId server-side and enforce flag-off gate
-  // BEFORE membership lookup and strictly BEFORE any raw body read.
+  // strictly BEFORE any raw body read.
   const organizationId = await resolveWorkspaceOrganizationIdFromDb(workspaceId);
   if (!organizationId || !(await isOpencodeOpenRouterByokEnabled(organizationId))) {
     return noStoreJson(
@@ -78,7 +99,6 @@ export async function POST(
     );
   }
 
-  const authz = getDefaultCustomerAuthorizationService();
   const grantCheck = await authz.assertCustomerAuthorization({
     grantId,
     actorUserId,
@@ -102,12 +122,13 @@ export async function POST(
     );
   }
 
-  // Raw body is only read after rollout gate + credential_validation grant pass.
-  const body = (await request.json().catch(() => null)) as Record<
-    string,
-    unknown
-  > | null;
-  if (!body || typeof body.rawKey !== "string" || body.rawKey.trim().length === 0) {
+  // Raw body is only read after membership + rollout gate + credential_validation grant pass.
+  const rawBody: unknown = await request.json().catch(() => null);
+  if (
+    !isPlainObject(rawBody) ||
+    typeof rawBody.rawKey !== "string" ||
+    rawBody.rawKey.trim().length === 0
+  ) {
     return noStoreJson({ error: "Missing rawKey for validation" }, 400);
   }
 

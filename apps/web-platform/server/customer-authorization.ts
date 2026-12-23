@@ -40,8 +40,14 @@ const SHA256_RE = /^[0-9a-f]{64}$/;
 export function deriveOpencodeContentScope(
   input: OpencodeContentScopeInput,
 ): { ok: true; contentScopeId: string } | { ok: false; code: "invalid_content_scope" } {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) {
+    return { ok: false, code: "invalid_content_scope" };
+  }
   switch (input.kind) {
     case "repository": {
+      if (typeof input.repositoryFullName !== "string") {
+        return { ok: false, code: "invalid_content_scope" };
+      }
       const normalized = input.repositoryFullName.trim().toLowerCase();
       if (
         !REPO_SLUG_RE.test(normalized) ||
@@ -53,6 +59,9 @@ export function deriveOpencodeContentScope(
       return { ok: true, contentScopeId: `scope:repo:${normalized}` };
     }
     case "conversation": {
+      if (typeof input.conversationId !== "string") {
+        return { ok: false, code: "invalid_content_scope" };
+      }
       const id = input.conversationId.trim().toLowerCase();
       if (!UUID_RE.test(id)) {
         return { ok: false, code: "invalid_content_scope" };
@@ -60,6 +69,9 @@ export function deriveOpencodeContentScope(
       return { ok: true, contentScopeId: `scope:conversation:${id}` };
     }
     case "routine": {
+      if (typeof input.routineId !== "string") {
+        return { ok: false, code: "invalid_content_scope" };
+      }
       const id = input.routineId.trim();
       if (!ROUTINE_ID_RE.test(id) || id.includes("..")) {
         return { ok: false, code: "invalid_content_scope" };
@@ -67,6 +79,9 @@ export function deriveOpencodeContentScope(
       return { ok: true, contentScopeId: `scope:routine:${id}` };
     }
     case "attachment": {
+      if (typeof input.attachmentDigestSha256 !== "string") {
+        return { ok: false, code: "invalid_content_scope" };
+      }
       const sha = input.attachmentDigestSha256.trim().toLowerCase();
       if (!SHA256_RE.test(sha)) {
         return { ok: false, code: "invalid_content_scope" };
@@ -242,6 +257,12 @@ export function createCustomerAuthorizationService(deps: {
         expiresAtIso,
       });
       if (error || !data) {
+        reportSilentFallback(null, {
+          feature: "customer-authorization",
+          op: "issue-validation-grant",
+          message: "Failed to issue customer validation authorization grant",
+          extra: { code: error?.code ?? "empty" },
+        });
         return { ok: false as const, code: "authorization_error" as const };
       }
       return { ok: true as const, grant: data };
@@ -290,6 +311,12 @@ export function createCustomerAuthorizationService(deps: {
         eventSha256: event.sha256Hex,
       });
       if (error || !data) {
+        reportSilentFallback(null, {
+          feature: "customer-authorization",
+          op: "record-inference-instruction",
+          message: "Failed to record customer inference instruction",
+          extra: { code: error?.code ?? "empty" },
+        });
         return { ok: false as const, code: "authorization_error" as const };
       }
       return { ok: true as const, receiptId: data.id };
@@ -315,6 +342,12 @@ export function createCustomerAuthorizationService(deps: {
         eventSha256: event.sha256Hex,
       });
       if (error || !data) {
+        reportSilentFallback(null, {
+          feature: "customer-authorization",
+          op: "withdraw-grant",
+          message: "Failed to withdraw customer authorization grant",
+          extra: { code: error?.code ?? "empty" },
+        });
         return { ok: false as const, code: "authorization_error" as const };
       }
       return { ok: true as const, grant: data };

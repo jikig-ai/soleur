@@ -1744,7 +1744,7 @@ export async function deleteAccount(
         });
         return {
           success: false,
-          error: `Account deletion failed at ${step.op}. Please try again.`,
+          error: "Account deletion failed. Please try again.",
         };
       }
     } catch (err) {
@@ -1759,7 +1759,7 @@ export async function deleteAccount(
       });
       return {
         success: false,
-        error: `Account deletion failed at ${step.op}. Please try again.`,
+        error: "Account deletion failed. Please try again.",
       };
     }
   }

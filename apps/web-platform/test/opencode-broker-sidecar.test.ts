@@ -1,7 +1,17 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
+import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { encryptOpencodeBrokerKey, type OpencodeBrokerEnvelopeAad } from "../server/byok";
+import {
+  OPENCODE_BROKER_FRAME_TYPES,
+  createBrokerFrameDecoder,
+  encodeBrokerFrame,
+} from "../server/opencode-broker-contract";
+import { createOpencodeBrokerSidecarWorker } from "../server/opencode-broker-sidecar";
+import { createOpencodeBrokerSupervisor } from "../server/opencode-broker-supervisor";
+import { createOpencodeBrokerClient } from "../server/opencode-broker-client";
 import { hashOpencodeCanonicalPayload } from "../server/opencode-canonicalization";
 
 function effectDigest(
@@ -17,10 +27,6 @@ function effectDigest(
     bodyBase64: body.toString("base64"),
   }).sha256Hex;
 }
-import { encryptOpencodeBrokerKey, type OpencodeBrokerEnvelopeAad } from "../server/byok";
-import { createOpencodeBrokerSidecarWorker } from "../server/opencode-broker-sidecar";
-import { createOpencodeBrokerSupervisor } from "../server/opencode-broker-supervisor";
-import { createOpencodeBrokerClient } from "../server/opencode-broker-client";
 
 const BROKER_KEY_HEX =
   "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -245,5 +251,226 @@ describe("opencode-broker-sidecar & supervisor (W08 / T43)", () => {
     if (!bounded.ok) throw new Error("expected ok");
     expect(Buffer.byteLength(bounded.socketPath, "utf8")).toBeLessThan(107);
     expect(path.basename(bounded.socketPath)).toMatch(/^a-att-unique-[0-9a-f]{32}\.sock$/);
+
+    // Failed allocation due to >107-byte socketDir must NOT poison seenAttemptIds
+    const tooLongSup = createOpencodeBrokerSupervisor({
+      socketDir: `/var/tmp/${"x".repeat(80)}`,
+    });
+    const failed = tooLongSup.allocateAttemptSlot("att-never-poisoned");
+    expect(failed.ok).toBe(false);
+    if (failed.ok) throw new Error("expected failure");
+    expect(failed.code).toBe("invalid_attempt_id");
+    expect(tooLongSup.hasSeenAttempt("att-never-poisoned")).toBe(false);
+    expect(sup.hasSeenAttempt("  att-unique-1  ")).toBe(true);
+  });
+
+  it("rejects null JSON STREAM_OPEN/body and duplicate keys with broker_framing_error without crashing", async () => {
+    process.env.OPENCODE_BROKER_ENCRYPTION_KEY = BROKER_KEY_HEX;
+    const sealed = encryptOpencodeBrokerKey("sk-or-v1-sidecar-strict-json", SAMPLE_AAD);
+    const dir = mkdtempSync(path.join(tmpdir(), "ocb-"));
+    cleanupDirs.push(dir);
+
+    const capToken = "e".repeat(64);
+    const upstreamFetch = vi.fn();
+    const worker = await createOpencodeBrokerSidecarWorker({
+      socketDir: dir,
+      attemptId: "att-strict-json",
+      capabilityToken: capToken,
+      sealedEnvelope: sealed,
+      envelopeAad: SAMPLE_AAD,
+      allowedUpstreamUrl: "https://openrouter.ai/api/v1/chat/completions",
+      pinnedModelId: "openrouter/deepseek/deepseek-v4.1-flash",
+      upstreamFetch,
+    });
+
+    try {
+      // (a-1) Raw `null` JSON STREAM_OPEN frame must return broker_framing_error without crashing worker
+      const rawErr = await new Promise<{ code?: string; message?: string }>((resolve, reject) => {
+        const sock = createConnection({ path: worker.socketPath });
+        const dec = createBrokerFrameDecoder();
+        sock.on("error", reject);
+        sock.on("connect", () => {
+          sock.write(
+            encodeBrokerFrame(
+              OPENCODE_BROKER_FRAME_TYPES.STREAM_OPEN,
+              Buffer.from("null", "utf8"),
+            ),
+          );
+        });
+        sock.on("data", (chunk: Buffer) => {
+          for (const frame of dec.push(chunk)) {
+            if (frame.frameType === OPENCODE_BROKER_FRAME_TYPES.STREAM_ERROR) {
+              sock.destroy();
+              resolve(JSON.parse(frame.payload.toString("utf8")) as { code?: string; message?: string });
+              return;
+            }
+          }
+        });
+      });
+      expect(rawErr.code).toBe("broker_framing_error");
+
+      // (a-2) `null` JSON upstream body returns broker_framing_error cleanly
+      const client = createOpencodeBrokerClient({ socketPath: worker.socketPath });
+      const nullBody = Buffer.from("null", "utf8");
+      await expect(
+        client.openStream({
+          capabilityToken: capToken,
+          attemptId: "att-strict-json",
+          method: "POST",
+          path: "/api/v1/chat/completions",
+          effectDigestSha256: effectDigest(
+            "att-strict-json",
+            "POST",
+            "/api/v1/chat/completions",
+            nullBody,
+          ),
+          body: nullBody,
+        }),
+      ).rejects.toThrow(/broker_framing_error/);
+
+      // (b) Duplicate `"model"` keys are rejected with broker_framing_error
+      const dupModelBody = Buffer.from(
+        '{"model":"openrouter/deepseek/deepseek-v4.1-flash","model":"openai/gpt-4o"}',
+        "utf8",
+      );
+      await expect(
+        client.openStream({
+          capabilityToken: capToken,
+          attemptId: "att-strict-json",
+          method: "POST",
+          path: "/api/v1/chat/completions",
+          effectDigestSha256: effectDigest(
+            "att-strict-json",
+            "POST",
+            "/api/v1/chat/completions",
+            dupModelBody,
+          ),
+          body: dupModelBody,
+        }),
+      ).rejects.toThrow(/broker_framing_error/);
+
+      expect(upstreamFetch).not.toHaveBeenCalled();
+    } finally {
+      await worker.close();
+    }
+  });
+
+  it("enforces CTO T48 ZDR pinning and rejects models/route fallback and conflicting provider overrides", async () => {
+    process.env.OPENCODE_BROKER_ENCRYPTION_KEY = BROKER_KEY_HEX;
+    const sealed = encryptOpencodeBrokerKey("sk-or-v1-sidecar-zdr-key", SAMPLE_AAD);
+    const dir = mkdtempSync(path.join(tmpdir(), "ocb-"));
+    cleanupDirs.push(dir);
+
+    const sup = createOpencodeBrokerSupervisor({ socketDir: dir });
+    const slot = sup.allocateAttemptSlot("att-zdr-1");
+    expect(slot.ok).toBe(true);
+    if (!slot.ok) throw new Error("expected slot");
+
+    let forwardedBody = "";
+    const upstreamFetch = vi.fn(async (_url: string, init: RequestInit) => {
+      forwardedBody = Buffer.from(init.body as Uint8Array).toString("utf8");
+      return new Response('{"id":"gen-zdr-1"}', {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+
+    const worker = await createOpencodeBrokerSidecarWorker({
+      socketDir: dir,
+      socketPath: slot.socketPath,
+      attemptId: slot.attemptId,
+      capabilityToken: slot.capabilityToken,
+      sealedEnvelope: sealed,
+      envelopeAad: SAMPLE_AAD,
+      allowedUpstreamUrl: "https://openrouter.ai/api/v1/chat/completions",
+      pinnedModelId: "openrouter/deepseek/deepseek-v4.1-flash",
+      upstreamFetch,
+    });
+    expect(worker.socketPath).toBe(slot.socketPath);
+
+    try {
+      const client = createOpencodeBrokerClient({ socketPath: worker.socketPath });
+
+      // (c) OpenRouter `models` and `route` fallback overrides rejected with model_substitution_denied
+      for (const fallbackPayload of [
+        '{"model":"openrouter/deepseek/deepseek-v4.1-flash","models":["openai/gpt-4o"]}',
+        '{"model":"openrouter/deepseek/deepseek-v4.1-flash","route":"fallback"}',
+      ]) {
+        const body = Buffer.from(fallbackPayload, "utf8");
+        await expect(
+          client.openStream({
+            capabilityToken: slot.capabilityToken,
+            attemptId: slot.attemptId,
+            method: "POST",
+            path: "/api/v1/chat/completions",
+            effectDigestSha256: effectDigest(
+              slot.attemptId,
+              "POST",
+              "/api/v1/chat/completions",
+              body,
+            ),
+            body,
+          }),
+        ).rejects.toThrow(/model_substitution_denied/);
+      }
+
+      // Conflicting caller `provider` override rejected with model_substitution_denied
+      for (const badProviderPayload of [
+        '{"model":"openrouter/deepseek/deepseek-v4.1-flash","provider":{"allow_fallbacks":true}}',
+        '{"model":"openrouter/deepseek/deepseek-v4.1-flash","provider":{"zdr":false}}',
+        '{"model":"openrouter/deepseek/deepseek-v4.1-flash","provider":{"data_collection":"allow"}}',
+        '{"model":"openrouter/deepseek/deepseek-v4.1-flash","provider":{"only":["together"]}}',
+      ]) {
+        const body = Buffer.from(badProviderPayload, "utf8");
+        await expect(
+          client.openStream({
+            capabilityToken: slot.capabilityToken,
+            attemptId: slot.attemptId,
+            method: "POST",
+            path: "/api/v1/chat/completions",
+            effectDigestSha256: effectDigest(
+              slot.attemptId,
+              "POST",
+              "/api/v1/chat/completions",
+              body,
+            ),
+            body,
+          }),
+        ).rejects.toThrow(/model_substitution_denied/);
+      }
+
+      // (d) Valid pinned request has canonical ZDR provider stamped onto forwarded upstream JSON
+      const validBody = Buffer.from(
+        '{"model":"openrouter/deepseek/deepseek-v4.1-flash","messages":[{"role":"user","content":"hi"}]}',
+        "utf8",
+      );
+      const opened = await client.openStream({
+        capabilityToken: slot.capabilityToken,
+        attemptId: slot.attemptId,
+        method: "POST",
+        path: "/api/v1/chat/completions",
+        effectDigestSha256: effectDigest(
+          slot.attemptId,
+          "POST",
+          "/api/v1/chat/completions",
+          validBody,
+        ),
+        body: validBody,
+      });
+      expect(opened.status).toBe(200);
+      expect(upstreamFetch).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(forwardedBody)).toEqual({
+        model: "openrouter/deepseek/deepseek-v4.1-flash",
+        messages: [{ role: "user", content: "hi" }],
+        provider: {
+          only: ["google-vertex/global"],
+          allow_fallbacks: false,
+          zdr: true,
+          data_collection: "deny",
+        },
+      });
+    } finally {
+      await worker.close();
+    }
   });
 });

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  API_KEY_VERSIONS_NON_CIPHERTEXT_COLUMNS,
   CANDIDATE_UNVALIDATED_TTL_MS,
   STORED_INACTIVE_TTL_MS,
   createOpencodeCredentialLifecycleService,
@@ -192,5 +193,30 @@ describe("opencode-credential-lifecycle (W43 / T44 / T45)", () => {
     expect(res.ok).toBe(false);
     if (res.ok) throw new Error("expected failure");
     expect(res.code).toBe("read_back_unknown");
+  });
+
+  it("exports non-ciphertext column projection and returns read_back_unknown on readAuthoritative DB error", async () => {
+    expect(API_KEY_VERSIONS_NON_CIPHERTEXT_COLUMNS).not.toMatch(
+      /\b(encrypted_key|iv|auth_tag)\b/,
+    );
+    const db: OpencodeCredentialLifecycleDb = {
+      mintCandidate: vi.fn(async () => ({ data: null, error: null })),
+      storeCandidate: vi.fn(async () => ({ data: null, error: null })),
+      promoteVersion: vi.fn(async () => ({ data: null, error: null })),
+      revokeVersion: vi.fn(async () => ({ data: null, error: null })),
+      readAuthoritativeVersion: vi.fn(async () => ({
+        data: null,
+        error: { code: "08006", message: "db error" },
+      })),
+      expireStaleCandidates: vi.fn(async () => ({
+        data: null,
+        error: { code: "57014", message: "timeout" },
+      })),
+    };
+    const svc = createOpencodeCredentialLifecycleService({ db });
+    expect(await svc.readAuthoritative(VER_ROW_ID)).toEqual({
+      ok: false,
+      code: "read_back_unknown",
+    });
   });
 });

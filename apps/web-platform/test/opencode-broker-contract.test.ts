@@ -9,6 +9,7 @@ import {
   OPENCODE_BROKER_ERROR_CODES,
   OPENCODE_ALLOWED_PROVIDER_OPERATIONS,
   OPENCODE_EXCLUDED_CREDENTIAL_LIFECYCLE_OPERATIONS,
+  buildBrokerAttemptSocketPath,
   encodeBrokerFrame,
   createBrokerFrameDecoder,
   isAllowedProviderOperation,
@@ -115,5 +116,28 @@ describe("opencode-broker-contract (W08 / T43 / ARCH-04)", () => {
     expect(isAllowedProviderOperation("provider.key.revoke")).toBe(false);
     expect(isCredentialLifecycleExcludedOperation("provider.key.revoke")).toBe(true);
     expect(isCredentialLifecycleExcludedOperation("provider.attempt.usage")).toBe(true);
+  });
+
+  it("buildBrokerAttemptSocketPath enforces attemptId regex, UTF-8 byte math, and < 107 byte Linux sun_path limit", () => {
+    const ok = buildBrokerAttemptSocketPath(
+      "/var/lib/soleur/opencode-broker-sock",
+      "att_123-abc",
+      "a".repeat(32),
+    );
+    expect(ok).toBe(
+      `/var/lib/soleur/opencode-broker-sock/a-att_123-abc-${"a".repeat(32)}.sock`,
+    );
+    expect(Buffer.byteLength(ok, "utf8")).toBeLessThan(107);
+
+    // Invalid attemptId characters fail closed
+    expect(() =>
+      buildBrokerAttemptSocketPath("/tmp", "../escape", "a".repeat(32)),
+    ).toThrow(/attemptId/);
+
+    // Multi-byte UTF-8 socketDir exceeding Linux sun_path limit fails closed
+    const utf8LongDir = `/tmp/${"é".repeat(40)}`; // 5 + 80 = 85 UTF-8 bytes
+    expect(() =>
+      buildBrokerAttemptSocketPath(utf8LongDir, "att-1", "a".repeat(32)),
+    ).toThrow(/sun_path/);
   });
 });

@@ -1,5 +1,8 @@
 import { randomBytes } from "node:crypto";
-import path from "node:path";
+import {
+  OPENCODE_BROKER_ATTEMPT_ID_PATTERN,
+  buildBrokerAttemptSocketPath,
+} from "./opencode-broker-contract";
 
 export interface OpencodeBrokerSupervisorOptions {
   readonly socketDir: string;
@@ -33,28 +36,25 @@ export function createOpencodeBrokerSupervisor(
   return {
     allocateAttemptSlot(attemptId: string): AllocateAttemptSlotResult {
       const trimmed = attemptId.trim();
-      if (!trimmed || !/^[a-zA-Z0-9_-]{1,64}$/.test(trimmed)) {
+      if (!trimmed || !OPENCODE_BROKER_ATTEMPT_ID_PATTERN.test(trimmed)) {
         return { ok: false, code: "invalid_attempt_id" };
       }
       if (seenAttemptIds.has(trimmed)) {
         return { ok: false, code: "attempt_respawn_forbidden" };
       }
-      seenAttemptIds.add(trimmed);
       const rand128 = randomBytes(16).toString("hex");
-      const capabilityToken = randomBytes(32).toString("hex");
-      // Linux sockaddr_un.sun_path hard limit is 108 bytes (107 chars + NUL).
-      const maxAttemptChars = Math.max(
-        1,
-        Math.min(48, 104 - opts.socketDir.length - 41),
-      );
-      const safeAttempt = trimmed.slice(0, maxAttemptChars);
-      const socketPath = path.join(
-        opts.socketDir,
-        `a-${safeAttempt}-${rand128}.sock`,
-      );
-      if (Buffer.byteLength(socketPath, "utf8") >= 107) {
+      let socketPath: string;
+      try {
+        socketPath = buildBrokerAttemptSocketPath(
+          opts.socketDir,
+          trimmed,
+          rand128,
+        );
+      } catch {
         return { ok: false, code: "invalid_attempt_id" };
       }
+      const capabilityToken = randomBytes(32).toString("hex");
+      seenAttemptIds.add(trimmed);
       return {
         ok: true,
         attemptId: trimmed,
@@ -64,7 +64,7 @@ export function createOpencodeBrokerSupervisor(
     },
 
     hasSeenAttempt(attemptId: string): boolean {
-      return seenAttemptIds.has(attemptId);
+      return seenAttemptIds.has(attemptId.trim());
     },
   };
 }

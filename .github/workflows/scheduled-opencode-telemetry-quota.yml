@@ -4,11 +4,6 @@ name: OpenCode External-Sink Telemetry Quota Monitor (Born-Paused, W18)
 # gated on CFO + OD-09 approval). Measures external sinks ONLY (Better Stack + Sentry).
 on:
   workflow_dispatch:
-    inputs:
-      dry_run:
-        description: "Dry-run mode (always true while unarmed)"
-        type: boolean
-        default: true
 
 permissions:
   contents: read
@@ -19,7 +14,8 @@ concurrency:
 
 jobs:
   quota-check:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     if: ${{ vars.OPENCODE_TELEMETRY_QUOTA_ARMED == 'true' || github.event_name == 'workflow_dispatch' }}
     steps:
       - name: Checkout repository

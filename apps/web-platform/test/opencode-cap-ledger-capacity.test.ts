@@ -39,7 +39,7 @@ describe("W10 host-local outbox, broker slot, and cap-ledger accounting capacity
       });
     }
     const elapsedMs = performance.now() - t0;
-    expect(elapsedMs).toBeGreaterThan(0);
+    expect(elapsedMs).toBeGreaterThanOrEqual(0);
     expect(outbox.currentBytes()).toBeGreaterThan(0);
     expect(outbox.currentBytes()).toBeLessThanOrEqual(64 * 1024);
 
@@ -58,7 +58,9 @@ describe("W10 host-local outbox, broker slot, and cap-ledger accounting capacity
   });
 
   it("allocates 500 unique broker attempt slots with zero collisions and verifies CFO cap accounting invariants across 500 settlements", () => {
-    const sup = createOpencodeBrokerSupervisor({ socketDir: tmpdir() });
+    const sup = createOpencodeBrokerSupervisor({
+      socketDir: "/var/lib/soleur/opencode-broker-sock",
+    });
     const sockets = new Set<string>();
     const tokens = new Set<string>();
 

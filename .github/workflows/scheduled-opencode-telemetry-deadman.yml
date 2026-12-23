@@ -4,11 +4,6 @@ name: OpenCode Telemetry Dead-Man (Born-Paused, W41)
 # authorization and PR D enablement). Manual workflow_dispatch only until armed.
 on:
   workflow_dispatch:
-    inputs:
-      dry_run:
-        description: "Dry-run mode (always true while unarmed)"
-        type: boolean
-        default: true
 
 permissions:
   contents: read
@@ -19,7 +14,8 @@ concurrency:
 
 jobs:
   deadman-check:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     if: ${{ vars.OPENCODE_TELEMETRY_DEADMAN_ARMED == 'true' || github.event_name == 'workflow_dispatch' }}
     steps:
       - name: Checkout repository

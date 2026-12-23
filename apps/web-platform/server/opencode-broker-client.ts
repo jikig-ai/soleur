@@ -51,6 +51,10 @@ function writeWithBackpressure(socket: Socket, frame: Buffer): Promise<void> {
   });
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
 function assertCapabilityToken(token: string): void {
   if (typeof token !== "string" || token.trim().length < 32) {
     throw new Error("Valid capabilityToken is required for broker UDS requests");
@@ -62,7 +66,7 @@ function assertCapabilityToken(token: string): void {
  * Owns raw Unix socket transport, backpressure, and `AbortSignal` -> `0x08 CANCEL`.
  */
 export function createOpencodeBrokerClient(opts: OpencodeBrokerClientOptions) {
-  const { socketPath } = opts;
+  const { socketPath, connectTimeoutMs } = opts;
 
   return {
     async sendControl<TResponse = unknown>(
@@ -81,11 +85,22 @@ export function createOpencodeBrokerClient(opts: OpencodeBrokerClientOptions) {
         const finish = (err: Error | null, value?: TResponse) => {
           if (settled) return;
           settled = true;
+          socket.setTimeout(0);
           input.signal?.removeEventListener("abort", onAbort);
           if (!socket.destroyed) socket.destroy();
           if (err) reject(err);
           else resolve(value as TResponse);
         };
+
+        if (connectTimeoutMs !== undefined && connectTimeoutMs > 0) {
+          socket.setTimeout(connectTimeoutMs, () => {
+            finish(
+              new Error(
+                `Broker UDS connect timed out after ${connectTimeoutMs}ms`,
+              ),
+            );
+          });
+        }
 
         const onAbort = () => {
           if (!socket.destroyed) {
@@ -102,6 +117,7 @@ export function createOpencodeBrokerClient(opts: OpencodeBrokerClientOptions) {
 
         socket.on("error", (err) => finish(err));
         socket.on("connect", () => {
+          socket.setTimeout(0);
           const payload = Buffer.from(
             JSON.stringify({
               protocol: OPENCODE_BROKER_PROTOCOL_VERSION,
@@ -130,15 +146,19 @@ export function createOpencodeBrokerClient(opts: OpencodeBrokerClientOptions) {
                 return;
               }
               if (frame.frameType === OPENCODE_BROKER_FRAME_TYPES.STREAM_ERROR) {
-                const errObj = JSON.parse(frame.payload.toString("utf8")) as {
-                  code?: string;
-                  message?: string;
-                };
-                finish(
-                  new Error(
-                    `${errObj.code ?? "broker_error"}: ${errObj.message ?? "Broker error"}`,
-                  ),
+                const parsedErr: unknown = JSON.parse(
+                  frame.payload.toString("utf8"),
                 );
+                const errCode =
+                  isPlainRecord(parsedErr) && typeof parsedErr.code === "string"
+                    ? parsedErr.code
+                    : "broker_error";
+                const errMsg =
+                  isPlainRecord(parsedErr) &&
+                  typeof parsedErr.message === "string"
+                    ? parsedErr.message
+                    : "Broker error";
+                finish(new Error(`${errCode}: ${errMsg}`));
                 return;
               }
             }
@@ -170,6 +190,22 @@ export function createOpencodeBrokerClient(opts: OpencodeBrokerClientOptions) {
         const pendingChunks: Uint8Array[] = [];
         let streamClosed = false;
 
+        const failStream = (err: Error) => {
+          socket.setTimeout(0);
+          input.signal?.removeEventListener("abort", onAbort);
+          if (!headResolved) {
+            headResolved = true;
+            rejectHead(err);
+          } else if (!streamClosed && streamController) {
+            streamClosed = true;
+            try {
+              streamController.error(err);
+            } catch {
+              // already closed/errored
+            }
+          }
+        };
+
         const sendCancelAndDestroy = () => {
           if (!socket.destroyed) {
             try {
@@ -188,19 +224,20 @@ export function createOpencodeBrokerClient(opts: OpencodeBrokerClientOptions) {
           }
         };
 
+        if (connectTimeoutMs !== undefined && connectTimeoutMs > 0) {
+          socket.setTimeout(connectTimeoutMs, () => {
+            if (!socket.destroyed) socket.destroy();
+            failStream(
+              new Error(
+                `Broker UDS connect timed out after ${connectTimeoutMs}ms`,
+              ),
+            );
+          });
+        }
+
         const onAbort = () => {
           sendCancelAndDestroy();
-          if (!headResolved) {
-            headResolved = true;
-            rejectHead(new Error("Broker stream cancelled"));
-          } else if (!streamClosed && streamController) {
-            streamClosed = true;
-            try {
-              streamController.error(new Error("Broker stream cancelled"));
-            } catch {
-              // already closed
-            }
-          }
+          failStream(new Error("Broker stream cancelled"));
         };
         input.signal?.addEventListener("abort", onAbort, { once: true });
 
@@ -215,22 +252,35 @@ export function createOpencodeBrokerClient(opts: OpencodeBrokerClientOptions) {
             if (!socket.destroyed) socket.resume();
           },
           cancel() {
+            streamClosed = true;
+            input.signal?.removeEventListener("abort", onAbort);
             sendCancelAndDestroy();
           },
         });
 
         socket.on("error", (err) => {
+          failStream(err);
+        });
+
+        socket.on("close", () => {
           input.signal?.removeEventListener("abort", onAbort);
           if (!headResolved) {
             headResolved = true;
-            rejectHead(err);
+            rejectHead(new Error("Broker socket closed before STREAM_HEAD"));
           } else if (!streamClosed && streamController) {
             streamClosed = true;
-            streamController.error(err);
+            try {
+              streamController.error(
+                new Error("Broker socket closed before STREAM_END"),
+              );
+            } catch {
+              // already closed/errored
+            }
           }
         });
 
         socket.on("connect", () => {
+          socket.setTimeout(0);
           const openMeta = Buffer.from(
             JSON.stringify({
               protocol: OPENCODE_BROKER_PROTOCOL_VERSION,
@@ -247,10 +297,8 @@ export function createOpencodeBrokerClient(opts: OpencodeBrokerClientOptions) {
             socket,
             encodeBrokerFrame(OPENCODE_BROKER_FRAME_TYPES.STREAM_OPEN, openMeta),
           ).catch((err: unknown) => {
-            if (!headResolved) {
-              headResolved = true;
-              rejectHead(err instanceof Error ? err : new Error(String(err)));
-            }
+            failStream(err instanceof Error ? err : new Error(String(err)));
+            if (!socket.destroyed) socket.destroy();
           });
         });
 
@@ -258,15 +306,36 @@ export function createOpencodeBrokerClient(opts: OpencodeBrokerClientOptions) {
           try {
             for (const frame of decoder.push(chunk)) {
               if (frame.frameType === OPENCODE_BROKER_FRAME_TYPES.STREAM_HEAD) {
-                const meta = JSON.parse(frame.payload.toString("utf8")) as {
-                  status: number;
-                  headers: Record<string, string>;
-                };
+                const parsedMeta: unknown = JSON.parse(
+                  frame.payload.toString("utf8"),
+                );
+                if (
+                  !isPlainRecord(parsedMeta) ||
+                  typeof parsedMeta.status !== "number" ||
+                  !Number.isInteger(parsedMeta.status)
+                ) {
+                  throw new Error(
+                    "broker_framing_error: Invalid STREAM_HEAD metadata",
+                  );
+                }
+                const headers: Record<string, string> = {};
+                if (parsedMeta.headers !== undefined) {
+                  if (!isPlainRecord(parsedMeta.headers)) {
+                    throw new Error(
+                      "broker_framing_error: Invalid STREAM_HEAD headers",
+                    );
+                  }
+                  for (const [k, v] of Object.entries(parsedMeta.headers)) {
+                    if (typeof v === "string") {
+                      headers[k] = v;
+                    }
+                  }
+                }
                 if (!headResolved) {
                   headResolved = true;
                   resolveHead({
-                    status: meta.status,
-                    headers: meta.headers ?? {},
+                    status: parsedMeta.status,
+                    headers,
                     body,
                   });
                 }
@@ -297,33 +366,25 @@ export function createOpencodeBrokerClient(opts: OpencodeBrokerClientOptions) {
               } else if (
                 frame.frameType === OPENCODE_BROKER_FRAME_TYPES.STREAM_ERROR
               ) {
-                input.signal?.removeEventListener("abort", onAbort);
-                const errObj = JSON.parse(frame.payload.toString("utf8")) as {
-                  code?: string;
-                  message?: string;
-                };
-                const err = new Error(
-                  `${errObj.code ?? "broker_error"}: ${errObj.message ?? "Stream failed"}`,
+                const parsedErr: unknown = JSON.parse(
+                  frame.payload.toString("utf8"),
                 );
-                if (!headResolved) {
-                  headResolved = true;
-                  rejectHead(err);
-                } else if (!streamClosed && streamController) {
-                  streamClosed = true;
-                  streamController.error(err);
-                }
+                const errCode =
+                  isPlainRecord(parsedErr) && typeof parsedErr.code === "string"
+                    ? parsedErr.code
+                    : "broker_error";
+                const errMsg =
+                  isPlainRecord(parsedErr) &&
+                  typeof parsedErr.message === "string"
+                    ? parsedErr.message
+                    : "Stream failed";
+                failStream(new Error(`${errCode}: ${errMsg}`));
                 if (!socket.destroyed) socket.destroy();
               }
             }
           } catch (err) {
-            const wrapped = err instanceof Error ? err : new Error(String(err));
-            if (!headResolved) {
-              headResolved = true;
-              rejectHead(wrapped);
-            } else if (!streamClosed && streamController) {
-              streamClosed = true;
-              streamController.error(wrapped);
-            }
+            failStream(err instanceof Error ? err : new Error(String(err)));
+            if (!socket.destroyed) socket.destroy();
           }
         });
       });

@@ -6,6 +6,6 @@
 
 ## Execution Procedure
 
-1. **Offline host-device leg (PR C):** Run `npx vitest run test/opencode-cap-ledger-capacity.test.ts` and `node --experimental-strip-types apps/web-platform/scripts/opencode-capacity-measure.mts --mode=host-local` to measure real `fsync` latency, broker sidecar spawn/FD headroom, and `64 MiB` fail-closed outbox enforcement.
-2. **Authoritative Supabase EBS leg (PR D gate):** Execute `opencode-capacity-measure.mts --mode=supabase-ebs` against a Supabase EBS-backed compute instance matching production (`S1` baseline / `S2` burst / `S3` failure-injection) and record raw `pg_stat_wal`, `pg_stat_io`, `pg_stat_activity`, and checkpoint telemetry in `evidence/w10-capacity-results.md`.
-3. **Fail-Closed Thresholds:** Do not advance to PR D customer-BYOK enablement unless every `PASS` gate in `evidence/w10-measurement-protocol.md` §4 is satisfied.
+1. **Offline host-device leg (PR C):** Run `cd apps/web-platform && npx vitest run test/opencode-cap-ledger-capacity.test.ts` and `cd apps/web-platform && npx tsx scripts/opencode-capacity-measure.ts --mode=host-local --outbox-dir=<abs-block-device-path>` to measure real block-device `fsync` latency, broker sidecar spawn/FD headroom, S1/S2 outage-buffer retention hours, and `64 MiB` fail-closed outbox enforcement.
+2. **Authoritative Supabase EBS leg (PR D gate):** Execute `cd apps/web-platform && npx tsx scripts/opencode-capacity-measure.ts --mode=supabase-ebs` against a Supabase EBS-backed compute instance matching production (`S1` baseline / `S2` burst / `S3` failure-injection) and record raw `pg_stat_wal`, `pg_stat_io`, `pg_stat_activity`, and checkpoint telemetry in `evidence/w10-capacity-results.md`.
+3. **Fail-Closed Thresholds:** Do not advance to PR D customer-BYOK enablement unless every `PASS` gate in `evidence/w10-measurement-protocol.md` §3–§4 is satisfied.

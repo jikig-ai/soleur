@@ -43,4 +43,19 @@ SELECT 'mig210_v2_rpcs_and_legacy_rpcs_coexist',
                      )
                      AND p.prosecdef = true
                      AND NOT has_function_privilege('anon', p.oid, 'EXECUTE')) = 4
+            THEN 0 ELSE 1 END::int
+UNION ALL
+SELECT 'mig210_v2_rpcs_service_role_only',
+       CASE WHEN (SELECT count(*)
+                    FROM pg_proc p
+                    JOIN pg_namespace n ON n.oid = p.pronamespace
+                   WHERE n.nspname = 'public'
+                     AND p.proname IN (
+                       'bind_agent_engine_run_v2',
+                       'append_agent_engine_event_v2'
+                     )
+                     AND p.prosecdef = true
+                     AND NOT has_function_privilege('anon', p.oid, 'EXECUTE')
+                     AND NOT has_function_privilege('authenticated', p.oid, 'EXECUTE')
+                     AND has_function_privilege('service_role', p.oid, 'EXECUTE')) = 2
             THEN 0 ELSE 1 END::int;

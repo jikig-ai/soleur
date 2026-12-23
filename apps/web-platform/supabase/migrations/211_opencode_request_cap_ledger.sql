@@ -48,6 +48,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS opencode_budget_policies_one_active_uniq
   ON public.opencode_budget_policies (workspace_id)
   WHERE is_active = true;
 
+CREATE INDEX IF NOT EXISTS opencode_budget_policies_updated_by_idx
+  ON public.opencode_budget_policies (updated_by)
+  WHERE updated_by IS NOT NULL;
+
 CREATE TABLE IF NOT EXISTS public.opencode_cap_reservations (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(), -- LAWFUL_BASIS: Art. 6(1)(b) GDPR — reservation identifier
   organization_id uuid NOT NULL REFERENCES public.organizations(id) ON DELETE RESTRICT, -- LAWFUL_BASIS: Art. 6(1)(b) GDPR — organization tenancy binding
@@ -95,7 +99,21 @@ CREATE TABLE IF NOT EXISTS public.opencode_cap_reservations (
 );
 
 CREATE INDEX IF NOT EXISTS opencode_cap_reservations_period_idx
-  ON public.opencode_cap_reservations (workspace_id, billing_period_yyyymm, status);
+  ON public.opencode_cap_reservations (workspace_id, billing_period_yyyymm, status)
+  INCLUDE (effective_exposure_micro_usd)
+  WHERE status <> 'RELEASED';
+
+CREATE INDEX IF NOT EXISTS opencode_cap_reservations_unknown_exposure_idx
+  ON public.opencode_cap_reservations (workspace_id)
+  WHERE status = 'UNKNOWN_EXPOSURE';
+
+CREATE INDEX IF NOT EXISTS opencode_cap_reservations_run_id_idx
+  ON public.opencode_cap_reservations (run_id)
+  WHERE run_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS opencode_cap_reservations_actor_user_idx
+  ON public.opencode_cap_reservations (actor_user_id)
+  WHERE actor_user_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS public.opencode_cap_events (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, -- LAWFUL_BASIS: Art. 6(1)(f) GDPR — WORM cap audit sequence
@@ -118,6 +136,10 @@ CREATE TABLE IF NOT EXISTS public.opencode_cap_events (
 
 CREATE INDEX IF NOT EXISTS opencode_cap_events_res_idx
   ON public.opencode_cap_events (reservation_id, id DESC);
+
+CREATE INDEX IF NOT EXISTS opencode_cap_events_actor_user_idx
+  ON public.opencode_cap_events (actor_user_id)
+  WHERE actor_user_id IS NOT NULL;
 
 -- Sole financial usage store owned by W09 (DS-03 / CFO ARCH-07).
 CREATE TABLE IF NOT EXISTS public.opencode_usage_events (
@@ -153,6 +175,17 @@ CREATE TABLE IF NOT EXISTS public.opencode_usage_events (
 
 CREATE INDEX IF NOT EXISTS opencode_usage_events_period_idx
   ON public.opencode_usage_events (workspace_id, billing_period_yyyymm, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS opencode_usage_events_reservation_idx
+  ON public.opencode_usage_events (reservation_id, payload_sha256);
+
+CREATE INDEX IF NOT EXISTS opencode_usage_events_run_id_idx
+  ON public.opencode_usage_events (run_id)
+  WHERE run_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS opencode_usage_events_actor_user_idx
+  ON public.opencode_usage_events (actor_user_id)
+  WHERE actor_user_id IS NOT NULL;
 
 ALTER TABLE public.opencode_budget_policies ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.opencode_cap_reservations ENABLE ROW LEVEL SECURITY;
@@ -275,6 +308,10 @@ BEGIN
     RAISE EXCEPTION 'workspace does not belong to organization' USING ERRCODE = '42501';
   END IF;
 
+  IF p_actor_user_id IS NULL OR NOT public.is_workspace_owner(p_workspace_id, p_actor_user_id) THEN
+    RAISE EXCEPTION 'workspace owner required' USING ERRCODE = '42501';
+  END IF;
+
   PERFORM pg_advisory_xact_lock(hashtext('opencode_budget:' || p_workspace_id::text));
 
   SELECT * INTO v_prev
@@ -350,7 +387,6 @@ AS $$
 DECLARE
   v_existing public.opencode_cap_reservations;
   v_policy public.opencode_budget_policies;
-  v_unknown_count bigint;
   v_exposure bigint;
   v_row public.opencode_cap_reservations;
 BEGIN
@@ -366,22 +402,31 @@ BEGIN
     RAISE EXCEPTION 'workspace does not belong to organization' USING ERRCODE = '42501';
   END IF;
 
+  IF p_actor_user_id IS NULL OR NOT public.is_workspace_member(p_workspace_id, p_actor_user_id) THEN
+    RAISE EXCEPTION 'workspace membership required' USING ERRCODE = '42501';
+  END IF;
+
   IF NOT EXISTS (
     SELECT 1 FROM public.api_key_versions
      WHERE id = p_api_key_version_id
        AND workspace_id = p_workspace_id
        AND organization_id = p_organization_id
+       AND status = 'ACTIVE'
   ) OR NOT EXISTS (
     SELECT 1 FROM public.customer_authorization_grants
      WHERE id = p_authorization_grant_id
        AND workspace_id = p_workspace_id
        AND organization_id = p_organization_id
+       AND status = 'ACTIVE'
+       AND grant_scope = 'inference'
+       AND expires_at > now()
+       AND api_key_version_id = p_api_key_version_id
   ) OR NOT EXISTS (
     SELECT 1 FROM public.agent_engine_runs
      WHERE id = p_run_id
        AND workspace_id = p_workspace_id
   ) THEN
-    RAISE EXCEPTION 'referenced credential, grant, or run does not belong to workspace/organization' USING ERRCODE = '42501';
+    RAISE EXCEPTION 'referenced active credential, active inference grant, or run is invalid for workspace/organization' USING ERRCODE = '42501';
   END IF;
 
   IF p_estimated_micro_usd IS NULL OR p_estimated_micro_usd <= 0 THEN
@@ -397,7 +442,10 @@ BEGIN
   IF FOUND THEN
     IF v_existing.reserved_micro_usd IS DISTINCT FROM p_estimated_micro_usd
        OR v_existing.attempt_id IS DISTINCT FROM p_attempt_id
-       OR v_existing.billing_period_yyyymm IS DISTINCT FROM p_billing_period_yyyymm THEN
+       OR v_existing.billing_period_yyyymm IS DISTINCT FROM p_billing_period_yyyymm
+       OR v_existing.api_key_version_id IS DISTINCT FROM p_api_key_version_id
+       OR v_existing.authorization_grant_id IS DISTINCT FROM p_authorization_grant_id
+       OR v_existing.run_id IS DISTINCT FROM p_run_id THEN
       RAISE EXCEPTION 'reservation idempotency key conflict with distinct payload' USING ERRCODE = '23P01';
     END IF;
     RETURN v_existing;
@@ -413,11 +461,12 @@ BEGIN
   END IF;
 
   -- Post-dispatch UNKNOWN_EXPOSURE blocks all new requests for the affected workspace.
-  SELECT count(*) INTO v_unknown_count
-    FROM public.opencode_cap_reservations
-   WHERE workspace_id = p_workspace_id
-     AND status = 'UNKNOWN_EXPOSURE';
-  IF v_unknown_count > 0 THEN
+  IF EXISTS (
+    SELECT 1
+      FROM public.opencode_cap_reservations
+     WHERE workspace_id = p_workspace_id
+       AND status = 'UNKNOWN_EXPOSURE'
+  ) THEN
     RAISE EXCEPTION 'workspace blocked by unreconciled unknown_exposure' USING ERRCODE = '42501';
   END IF;
 

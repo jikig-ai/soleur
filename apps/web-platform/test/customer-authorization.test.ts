@@ -78,6 +78,32 @@ describe("customer-authorization (W42 / F18 / ARCH-03 / ARCH-04)", () => {
         repositoryFullName: "",
       }).ok,
     ).toBe(false);
+
+    // Non-string runtime fields must fail closed instead of throwing TypeError.
+    expect(
+      deriveOpencodeContentScope({
+        kind: "repository",
+        repositoryFullName: 123 as unknown as string,
+      }),
+    ).toEqual({ ok: false, code: "invalid_content_scope" });
+    expect(
+      deriveOpencodeContentScope({
+        kind: "conversation",
+        conversationId: null as unknown as string,
+      }),
+    ).toEqual({ ok: false, code: "invalid_content_scope" });
+    expect(
+      deriveOpencodeContentScope({
+        kind: "routine",
+        routineId: {} as unknown as string,
+      }),
+    ).toEqual({ ok: false, code: "invalid_content_scope" });
+    expect(
+      deriveOpencodeContentScope({
+        kind: "attachment",
+        attachmentDigestSha256: [] as unknown as string,
+      }),
+    ).toEqual({ ok: false, code: "invalid_content_scope" });
   });
 
   it("enforces all 7 executable content boundaries and rejects MEMBERSHIP_UNKNOWN on fresh membership lookup failure", async () => {

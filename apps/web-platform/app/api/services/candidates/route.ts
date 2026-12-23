@@ -19,6 +19,35 @@ function noStoreJson(body: unknown, status: number) {
   });
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseContentScopeInput(
+  raw: Record<string, unknown>,
+): OpencodeContentScopeInput | null {
+  switch (raw.kind) {
+    case "repository":
+      return typeof raw.repositoryFullName === "string"
+        ? { kind: "repository", repositoryFullName: raw.repositoryFullName }
+        : null;
+    case "conversation":
+      return typeof raw.conversationId === "string"
+        ? { kind: "conversation", conversationId: raw.conversationId }
+        : null;
+    case "routine":
+      return typeof raw.routineId === "string"
+        ? { kind: "routine", routineId: raw.routineId }
+        : null;
+    case "attachment":
+      return typeof raw.attachmentDigestSha256 === "string"
+        ? { kind: "attachment", attachmentDigestSha256: raw.attachmentDigestSha256 }
+        : null;
+    default:
+      return null;
+  }
+}
+
 export async function POST(request: Request) {
   const { valid: originValid, origin } = validateOrigin(request);
   if (!originValid) return rejectCsrf("api/services/candidates", origin);
@@ -28,13 +57,11 @@ export async function POST(request: Request) {
     return noStoreJson({ error: "Unauthorized" }, 401);
   }
 
-  const body = (await request.json().catch(() => null)) as Record<
-    string,
-    unknown
-  > | null;
-  if (!body || typeof body !== "object") {
+  const rawBody: unknown = await request.json().catch(() => null);
+  if (!isPlainObject(rawBody)) {
     return noStoreJson({ error: "Invalid request payload" }, 400);
   }
+  const body = rawBody;
 
   // FR2 / ARCH-03: Candidate mint NEVER accepts raw keys or client-authoritative version/tenant fields.
   if (
@@ -64,10 +91,24 @@ export async function POST(request: Request) {
     typeof body.credentialId === "string" ? body.credentialId : null;
   const idempotencyKey =
     typeof body.idempotencyKey === "string" ? body.idempotencyKey : "";
-  const scopeInput = body.scope as OpencodeContentScopeInput | undefined;
+  const rawScope = body.scope;
 
-  if (!workspaceId || !idempotencyKey || !scopeInput || typeof scopeInput !== "object") {
+  if (!workspaceId || !idempotencyKey || !isPlainObject(rawScope)) {
     return noStoreJson({ error: "Missing required candidate scope fields" }, 400);
+  }
+
+  // Verify workspace membership BEFORE org/flag lookup so non-members cannot
+  // probe foreign workspace existence or rollout state.
+  const authz = getDefaultCustomerAuthorizationService();
+  const membership = await authz.readFreshMembershipRole(
+    actorUserId,
+    workspaceId,
+  );
+  if (!membership.ok) {
+    return noStoreJson(
+      { error: "Workspace membership could not be verified", code: membership.code },
+      403,
+    );
   }
 
   // Derive authoritative organizationId server-side and enforce org-scoped flag-off gate.
@@ -82,21 +123,12 @@ export async function POST(request: Request) {
     );
   }
 
-  const scope = deriveOpencodeContentScope(scopeInput);
+  const parsedScope = parseContentScopeInput(rawScope);
+  const scope = parsedScope
+    ? deriveOpencodeContentScope(parsedScope)
+    : ({ ok: false, code: "invalid_content_scope" } as const);
   if (!scope.ok) {
     return noStoreJson({ error: "Invalid content scope", code: scope.code }, 400);
-  }
-
-  const authz = getDefaultCustomerAuthorizationService();
-  const membership = await authz.readFreshMembershipRole(
-    actorUserId,
-    workspaceId,
-  );
-  if (!membership.ok) {
-    return noStoreJson(
-      { error: "Workspace membership could not be verified", code: membership.code },
-      403,
-    );
   }
 
   const lifecycle = getDefaultOpencodeCredentialLifecycleService();

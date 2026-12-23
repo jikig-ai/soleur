@@ -14,6 +14,31 @@ import {
 
 export const dynamic = "force-dynamic";
 
+const VALID_DATA_CLASSES: ReadonlySet<string> =
+  new Set<OpencodeResidencyDataClass>([
+    "UNKNOWN",
+    "synthetic",
+    "customer_non_eu",
+    "customer_eu",
+  ]);
+
+const VALID_ALLOWED_REGIONS: ReadonlySet<string> =
+  new Set<OpencodeAllowedRegion>(["UNKNOWN", "NON_EU", "EU_ONLY"]);
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isOpencodeResidencyDataClass(
+  value: unknown,
+): value is OpencodeResidencyDataClass {
+  return typeof value === "string" && VALID_DATA_CLASSES.has(value);
+}
+
+function isOpencodeAllowedRegion(value: unknown): value is OpencodeAllowedRegion {
+  return typeof value === "string" && VALID_ALLOWED_REGIONS.has(value);
+}
+
 function noStoreJson(body: unknown, status: number) {
   return NextResponse.json(body, {
     status,
@@ -30,30 +55,43 @@ export async function POST(request: Request) {
     return noStoreJson({ error: "Unauthorized" }, 401);
   }
 
-  const body = (await request.json().catch(() => null)) as Record<
-    string,
-    unknown
-  > | null;
-  if (!body) {
+  const rawBody: unknown = await request.json().catch(() => null);
+  if (!isPlainObject(rawBody)) {
     return noStoreJson({ error: "Invalid request payload" }, 400);
   }
+  const body = rawBody;
 
   const workspaceId =
     typeof body.workspaceId === "string" ? body.workspaceId : "";
   const expectedVersion =
     typeof body.expectedVersion === "number" ? body.expectedVersion : -1;
-  const dataClass = body.dataClass as OpencodeResidencyDataClass;
-  const allowedRegion = body.allowedRegion as OpencodeAllowedRegion;
 
   if (
     !workspaceId ||
     !Number.isSafeInteger(expectedVersion) ||
     expectedVersion < 0 ||
+    !isOpencodeResidencyDataClass(body.dataClass) ||
+    !isOpencodeAllowedRegion(body.allowedRegion) ||
     typeof body.euEligible !== "boolean"
   ) {
     return noStoreJson({ error: "Missing or invalid residency policy fields" }, 400);
   }
+  const dataClass = body.dataClass;
+  const allowedRegion = body.allowedRegion;
   const euEligible = body.euEligible;
+
+  // Verify workspace membership BEFORE org/flag lookup so non-members cannot
+  // probe foreign workspace existence or rollout state.
+  const membership = await readFreshWorkspaceMembershipRoleFromDb(
+    actorUserId,
+    workspaceId,
+  );
+  if (!membership.ok) {
+    return noStoreJson(
+      { error: "Workspace owner authorization required", code: "owner_required" },
+      403,
+    );
+  }
 
   // Derive authoritative organizationId server-side from public.workspaces (never trust client).
   const organizationId = await resolveWorkspaceOrganizationIdFromDb(workspaceId);
@@ -67,11 +105,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const membership = await readFreshWorkspaceMembershipRoleFromDb(
-    actorUserId,
-    workspaceId,
-  );
-  if (!membership.ok || membership.role !== "owner") {
+  if (membership.role !== "owner") {
     return noStoreJson(
       { error: "Workspace owner authorization required", code: "owner_required" },
       403,

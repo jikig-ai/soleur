@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { spawn as nodeSpawn } from "node:child_process";
 import { accessSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, realpathSync, rmSync } from "fs";
-import { isAbsolute, join, resolve, sep } from "path";
+import { dirname, isAbsolute, join, resolve, sep } from "path";
 import {
   OPENCODE_BINARY_PATH,
   assertOpencodeEndpoint,
@@ -207,6 +207,8 @@ export interface OpencodeBwrapWrapOptions {
   readonly roots: OpencodeTenantRoots;
   readonly workspacePath: string;
   readonly brokerAttemptSocketPath?: string;
+  readonly expectedBrokerSocketDir?: string;
+  readonly requireSocketExists?: boolean;
   readonly pluginPath?: string;
   readonly pluginShaPath?: string;
   readonly opencodeBinaryPath?: string;
@@ -313,17 +315,69 @@ export function buildOpencodeBwrapArgs(
         "opencode_broker_socket_invalid",
       );
     }
-    try {
-      const st = lstatSync(sock);
-      if (st.isSymbolicLink() || st.isDirectory()) {
+
+    const sockDir = dirname(sock);
+    const normalizedSockDir = resolve(sockDir);
+    if (opts.expectedBrokerSocketDir) {
+      const expectedDir = resolve(opts.expectedBrokerSocketDir);
+      if (normalizedSockDir !== expectedDir) {
         throw opencodeError(
-          "Broker attempt socket path must not be a symlink or directory",
+          "Broker attempt socket path must reside inside expected broker socket directory",
+          "opencode_broker_socket_invalid",
+        );
+      }
+    }
+
+    try {
+      const dirStat = lstatSync(sockDir);
+      if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+        throw opencodeError(
+          "Broker attempt socket directory must be a real directory (not a symlink)",
+          "opencode_broker_socket_invalid",
+        );
+      }
+      const realSockDir = realpathSync(sockDir);
+      const expectedRealDir = opts.expectedBrokerSocketDir
+        ? realpathSync(opts.expectedBrokerSocketDir)
+        : normalizedSockDir;
+      if (realSockDir !== expectedRealDir) {
+        throw opencodeError(
+          "Broker attempt socket directory must not traverse symlinks",
           "opencode_broker_socket_invalid",
         );
       }
     } catch (err) {
       const code = (err as { code?: string } | null)?.code;
-      if (code !== "ENOENT") {
+      if (code === "ENOENT") {
+        if (opts.requireSocketExists) {
+          throw opencodeError(
+            "Broker attempt socket directory does not exist",
+            "opencode_broker_socket_invalid",
+          );
+        }
+      } else {
+        throw err;
+      }
+    }
+
+    try {
+      const st = lstatSync(sock);
+      if (st.isSymbolicLink() || !st.isSocket()) {
+        throw opencodeError(
+          "Broker attempt socket path must be a Unix domain socket (not a symlink, regular file, or directory)",
+          "opencode_broker_socket_invalid",
+        );
+      }
+    } catch (err) {
+      const code = (err as { code?: string } | null)?.code;
+      if (code === "ENOENT") {
+        if (opts.requireSocketExists) {
+          throw opencodeError(
+            "Broker attempt socket does not exist",
+            "opencode_broker_socket_invalid",
+          );
+        }
+      } else {
         throw err;
       }
     }

@@ -66,16 +66,12 @@ AS $$
 DECLARE
   v_row public.agent_engine_runs;
 BEGIN
-  IF auth.role() = 'service_role' THEN
-    IF NOT public.is_workspace_member(p_workspace_id, p_created_by) THEN
-      RAISE EXCEPTION 'workspace creator membership required' USING ERRCODE = '42501';
-    END IF;
-  ELSIF NOT public.is_workspace_member(p_workspace_id, auth.uid()) THEN
-    RAISE EXCEPTION 'workspace membership required' USING ERRCODE = '42501';
+  IF auth.uid() IS NOT NULL THEN
+    RAISE EXCEPTION 'opencode_binding_provenance: service role only' USING ERRCODE = '42501';
   END IF;
 
-  IF auth.role() <> 'service_role' AND p_created_by IS DISTINCT FROM auth.uid() THEN
-    RAISE EXCEPTION 'created_by must match authenticated user' USING ERRCODE = '42501';
+  IF p_created_by IS NULL OR NOT public.is_workspace_member(p_workspace_id, p_created_by) THEN
+    RAISE EXCEPTION 'workspace creator membership required' USING ERRCODE = '42501';
   END IF;
 
   IF p_conversation_id IS NOT NULL AND NOT EXISTS (
@@ -93,8 +89,9 @@ BEGIN
       FROM public.opencode_residency_policies
      WHERE id = p_residency_policy_id
        AND workspace_id = p_workspace_id
+       AND is_active = true
   ) THEN
-    RAISE EXCEPTION 'residency_policy_id does not belong to workspace' USING ERRCODE = '42501';
+    RAISE EXCEPTION 'residency_policy_id must be active and belong to workspace' USING ERRCODE = '42501';
   END IF;
 
   IF p_authorization_grant_id IS NOT NULL AND NOT EXISTS (
@@ -102,8 +99,12 @@ BEGIN
       FROM public.customer_authorization_grants
      WHERE id = p_authorization_grant_id
        AND workspace_id = p_workspace_id
+       AND status = 'ACTIVE'
+       AND grant_scope = 'inference'
+       AND expires_at > now()
+       AND actor_user_id = p_created_by
   ) THEN
-    RAISE EXCEPTION 'authorization_grant_id does not belong to workspace' USING ERRCODE = '42501';
+    RAISE EXCEPTION 'authorization_grant_id must be an active unexpired inference grant owned by creator in workspace' USING ERRCODE = '42501';
   END IF;
 
   IF p_binding IS NULL OR jsonb_typeof(p_binding) IS DISTINCT FROM 'object' THEN
@@ -156,6 +157,7 @@ BEGIN
        SET engine_binding_state = 'bound'
      WHERE id = p_conversation_id
        AND user_id = p_created_by;
+    PERFORM set_config('soleur.engine_binding_rpc', '', true);
   END IF;
 
   RETURN v_row;
@@ -165,7 +167,7 @@ $$;
 REVOKE ALL ON FUNCTION public.bind_agent_engine_run_v2(uuid, text, uuid, text, text, uuid, text, text, text, jsonb, text, text, uuid, uuid)
   FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.bind_agent_engine_run_v2(uuid, text, uuid, text, text, uuid, text, text, text, jsonb, text, text, uuid, uuid)
-  TO authenticated, service_role;
+  TO service_role;
 
 CREATE OR REPLACE FUNCTION public.append_agent_engine_event_v2(
   p_run_id uuid,
@@ -186,6 +188,10 @@ AS $$
 DECLARE
   v_row public.agent_engine_events;
 BEGIN
+  IF auth.uid() IS NOT NULL THEN
+    RAISE EXCEPTION 'opencode_binding_provenance: service role only' USING ERRCODE = '42501';
+  END IF;
+
   IF p_event_id IS NULL OR length(p_event_id) NOT BETWEEN 1 AND 256 THEN
     RAISE EXCEPTION 'event id is invalid' USING ERRCODE = '22023';
   END IF;
@@ -199,16 +205,7 @@ BEGIN
     RAISE EXCEPTION 'payload_sha256 must be a 64-char lowercase hex sha256' USING ERRCODE = '22023';
   END IF;
 
-  IF auth.role() <> 'service_role' AND NOT EXISTS (
-    SELECT 1
-      FROM public.agent_engine_runs r
-     WHERE r.id = p_run_id
-       AND public.is_workspace_member(r.workspace_id, auth.uid())
-  ) THEN
-    RAISE EXCEPTION 'workspace membership required' USING ERRCODE = '42501';
-  END IF;
-
-  -- Idempotent replay by exact projection key or event_id: identical digest returns existing receipt; conflict raises 23P01.
+  -- Idempotent replay by exact projection key or event_id: identical (sequence, payload_sha256) returns existing receipt; conflict raises 23P01.
   IF p_projection_schema_version IS NOT NULL THEN
     SELECT e.* INTO v_row
       FROM public.agent_engine_events e
@@ -218,8 +215,8 @@ BEGIN
        AND e.usage_event_id IS NOT DISTINCT FROM p_usage_event_id
        AND e.projection_schema_version = p_projection_schema_version;
     IF FOUND THEN
-      IF v_row.payload_sha256 IS DISTINCT FROM p_payload_sha256 THEN
-        RAISE EXCEPTION 'projection key conflict with distinct payload digest' USING ERRCODE = '23P01';
+      IF v_row.sequence IS DISTINCT FROM p_sequence OR v_row.payload_sha256 IS DISTINCT FROM p_payload_sha256 THEN
+        RAISE EXCEPTION 'projection key conflict with distinct sequence or payload digest' USING ERRCODE = '23P01';
       END IF;
       RETURN v_row;
     END IF;
@@ -236,28 +233,59 @@ BEGIN
     RETURN v_row;
   END IF;
 
-  INSERT INTO public.agent_engine_events (
-    run_id,
-    event_id,
-    sequence,
-    payload,
-    attempt_id,
-    reservation_id,
-    usage_event_id,
-    projection_schema_version,
-    payload_sha256
-  ) VALUES (
-    p_run_id,
-    p_event_id,
-    p_sequence,
-    p_payload,
-    p_attempt_id,
-    p_reservation_id,
-    p_usage_event_id,
-    p_projection_schema_version,
-    p_payload_sha256
-  )
-  RETURNING * INTO v_row;
+  BEGIN
+    INSERT INTO public.agent_engine_events (
+      run_id,
+      event_id,
+      sequence,
+      payload,
+      attempt_id,
+      reservation_id,
+      usage_event_id,
+      projection_schema_version,
+      payload_sha256
+    ) VALUES (
+      p_run_id,
+      p_event_id,
+      p_sequence,
+      p_payload,
+      p_attempt_id,
+      p_reservation_id,
+      p_usage_event_id,
+      p_projection_schema_version,
+      p_payload_sha256
+    )
+    RETURNING * INTO v_row;
+  EXCEPTION WHEN unique_violation THEN
+    IF p_projection_schema_version IS NOT NULL THEN
+      SELECT e.* INTO v_row
+        FROM public.agent_engine_events e
+       WHERE e.run_id = p_run_id
+         AND e.attempt_id IS NOT DISTINCT FROM p_attempt_id
+         AND e.reservation_id IS NOT DISTINCT FROM p_reservation_id
+         AND e.usage_event_id IS NOT DISTINCT FROM p_usage_event_id
+         AND e.projection_schema_version = p_projection_schema_version;
+      IF FOUND THEN
+        IF v_row.sequence IS DISTINCT FROM p_sequence OR v_row.payload_sha256 IS DISTINCT FROM p_payload_sha256 THEN
+          RAISE EXCEPTION 'projection key conflict with distinct sequence or payload digest' USING ERRCODE = '23P01';
+        END IF;
+        RETURN v_row;
+      END IF;
+    END IF;
+
+    SELECT e.* INTO v_row
+      FROM public.agent_engine_events e
+     WHERE e.run_id = p_run_id
+       AND e.event_id = p_event_id;
+    IF FOUND THEN
+      IF v_row.sequence IS DISTINCT FROM p_sequence OR v_row.payload_sha256 IS DISTINCT FROM p_payload_sha256 THEN
+        RAISE EXCEPTION 'event key already maps to a different payload' USING ERRCODE = '23P01';
+      END IF;
+      RETURN v_row;
+    END IF;
+
+    RAISE EXCEPTION 'event key conflict with distinct sequence or payload digest' USING ERRCODE = '23P01';
+  END;
 
   RETURN v_row;
 END;
@@ -266,4 +294,4 @@ $$;
 REVOKE ALL ON FUNCTION public.append_agent_engine_event_v2(uuid, text, integer, jsonb, text, uuid, uuid, text, text)
   FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.append_agent_engine_event_v2(uuid, text, integer, jsonb, text, uuid, uuid, text, text)
-  TO authenticated, service_role;
+  TO service_role;

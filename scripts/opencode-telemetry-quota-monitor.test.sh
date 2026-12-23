@@ -74,7 +74,7 @@ else
   fail "expected CRITICAL on drop got rc=$rc out=$out"
 fi
 
-# 7. Missing or non-numeric metrics/thresholds -> CANNOT_ESTABLISH (rc=3)
+# 7. Missing, non-numeric, or inverted thresholds/metrics -> CANNOT_ESTABLISH (rc=3)
 rc=0
 out="$(bash "$MON")" || rc=$?
 if [[ "$rc" -eq 3 && "$out" == *"QUOTA_VERDICT=CANNOT_ESTABLISH"* ]]; then
@@ -99,17 +99,33 @@ else
   fail "expected CANNOT_ESTABLISH on non-numeric threshold got rc=$rc out=$out"
 fi
 
-# 8. Refuses xtrace (-x)
+rc=0
+out="$(W18_BETTERSTACK_UTIL_PCT=10 W18_SENTRY_UTIL_PCT=10 W18_WARN_THRESHOLD_PCT=95 W18_CRIT_THRESHOLD_PCT=80 bash "$MON")" || rc=$?
+if [[ "$rc" -eq 3 && "$out" == *"QUOTA_VERDICT=CANNOT_ESTABLISH reason=invalid_thresholds"* ]]; then
+  pass "WARN_PCT > CRIT_PCT reports CANNOT_ESTABLISH reason=invalid_thresholds"
+else
+  fail "expected CANNOT_ESTABLISH invalid_thresholds rc=3 got rc=$rc out=$out"
+fi
+
+# 8. Refuses xtrace (-x and SHELLOPTS=xtrace) with exit 78
 rc=0
 out="$(bash -x "$MON" 2>&1)" || rc=$?
-if [[ "$rc" -eq 2 ]]; then
-  pass "monitor refuses xtrace (-x)"
+if [[ "$rc" -eq 78 ]]; then
+  pass "monitor refuses bash -x (rc=78)"
 else
-  fail "expected xtrace refusal rc=2 got rc=$rc"
+  fail "expected bash -x refusal rc=78 got rc=$rc"
+fi
+
+rc=0
+out="$(env SHELLOPTS=xtrace bash "$MON" 2>&1)" || rc=$?
+if [[ "$rc" -eq 78 ]]; then
+  pass "monitor refuses SHELLOPTS=xtrace (rc=78)"
+else
+  fail "expected SHELLOPTS=xtrace refusal rc=78 got rc=$rc"
 fi
 
 SELFTEST_PASSES=1
-MIN_REAL=10
+MIN_REAL=12
 REAL=$((passes - SELFTEST_PASSES))
 if [[ "$REAL" -lt "$MIN_REAL" ]]; then
   printf 'FATAL: anti-vacuity floor tripped (real=%d < min=%d)\n' "$REAL" "$MIN_REAL" >&2

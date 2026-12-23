@@ -1,15 +1,20 @@
-#!/usr/bin/env node
 /**
  * W10 Hosted OpenCode Capacity Measurement Harness
  * (Protocol: knowledge-base/project/specs/feat-openrouter-hosted-opencode/evidence/w10-measurement-protocol.md)
+ *
+ * Usage:
+ *   cd apps/web-platform && npx tsx scripts/opencode-capacity-measure.ts \
+ *     --mode=host-local --outbox-dir=<abs-block-device-path> [--iterations=100]
  *
  * Modes:
  *   --mode=host-local --outbox-dir=<real-block-device-path>
  *     Measures genuine host block-device synchronous fsync outbox p50/p95/p99
  *     (fail-closed if target filesystem is tmpfs/ramfs), verifies exact 64 MiB
  *     overflow refusal with zero silent drops, computes S1/S2 outage-buffer
- *     retention hours vs the 49h incident baseline, and measures per-attempt
- *     broker UDS worker bind/close latency and open FD count.
+ *     retention hours against the protocol rates (w10-measurement-protocol.md
+ *     §2 & §3.3) and conservative 1.2 KiB/event projection vs the 49h incident
+ *     floor and 72h OD-12 cap-revision trigger, and measures per-attempt broker
+ *     UDS worker bind/close latency and open FD count.
  *   --mode=supabase-ebs
  *     Unconditionally refuses (exit 3) in Stage-2 PR C because the Supabase EBS
  *     benchmark driver is not yet wired; never fabricates DB capacity metrics.
@@ -38,8 +43,13 @@ import {
 
 const OUTBOX_FSYNC_P99_BUDGET_MS = 60;
 const INCIDENT_OUTAGE_FLOOR_HOURS = 49;
-const S1_EVENTS_PER_DAY = 300; // 100 req/day * 3 outbox events/req
-const S2_EVENTS_PER_DAY = 3000; // 1,000 req/day * 3 outbox events/req
+const OD12_CAP_REVISION_WARN_HOURS = 72;
+// Protocol rates from w10-measurement-protocol.md §2 & §3.3:
+// S1 steady = 12 req/min × 1440 min/day × 3 outbox events/req = 51,840 events/day.
+// S2 3× burst = 36 req/min × 1440 min/day × 3 outbox events/req = 155,520 events/day.
+const S1_EVENTS_PER_DAY = 51_840;
+const S2_EVENTS_PER_DAY = 155_520;
+const CONSERVATIVE_BYTES_PER_EVENT = 1.2 * 1024; // 1.2 KiB/event (1,228.8 B)
 
 function percentile(sorted: number[], p: number): number {
   if (sorted.length === 0) return 0;
@@ -62,6 +72,13 @@ function readOpenFdCount(): number | null {
   } catch {
     return null;
   }
+}
+
+function computeRetentionHours(bytesPerEvent: number, eventsPerDay: number): number {
+  const maxEventsIn64MiB = Math.floor(
+    OPENCODE_OUTBOX_DEFAULT_MAX_BYTES / Math.max(1, bytesPerEvent),
+  );
+  return Number(((maxEventsIn64MiB / eventsPerDay) * 24).toFixed(1));
 }
 
 async function runHostLocal(outboxBaseDir: string, iterations: number) {
@@ -176,14 +193,21 @@ async function runHostLocal(outboxBaseDir: string, iterations: number) {
 
     const totalOutboxBytes = outbox.currentBytes();
     const bytesPerEvent = Math.round(totalOutboxBytes / iterations);
-    const maxEventsIn64MiB = Math.floor(
-      OPENCODE_OUTBOX_DEFAULT_MAX_BYTES / Math.max(1, bytesPerEvent),
+    const s1RetentionHours = computeRetentionHours(
+      bytesPerEvent,
+      S1_EVENTS_PER_DAY,
     );
-    const s1RetentionHours = Number(
-      ((maxEventsIn64MiB / S1_EVENTS_PER_DAY) * 24).toFixed(1),
+    const s2RetentionHours = computeRetentionHours(
+      bytesPerEvent,
+      S2_EVENTS_PER_DAY,
     );
-    const s2RetentionHours = Number(
-      ((maxEventsIn64MiB / S2_EVENTS_PER_DAY) * 24).toFixed(1),
+    const conservativeS1Hours = computeRetentionHours(
+      CONSERVATIVE_BYTES_PER_EVENT,
+      S1_EVENTS_PER_DAY,
+    );
+    const conservativeS2Hours = computeRetentionHours(
+      CONSERVATIVE_BYTES_PER_EVENT,
+      S2_EVENTS_PER_DAY,
     );
     const p99Ms = percentile(fsyncLatenciesMs, 99);
 
@@ -204,11 +228,26 @@ async function runHostLocal(outboxBaseDir: string, iterations: number) {
       },
       outageBufferRetentionHours: {
         incidentFloorHours: INCIDENT_OUTAGE_FLOOR_HOURS,
-        s1_100ReqPerDayHours: s1RetentionHours,
-        s2_1000ReqPerDayHours: s2RetentionHours,
+        od12CapRevisionWarnThresholdHours: OD12_CAP_REVISION_WARN_HOURS,
+        s1EventsPerDay: S1_EVENTS_PER_DAY,
+        s2EventsPerDay: S2_EVENTS_PER_DAY,
+        s1RetentionHours,
+        s2RetentionHours,
+        triggersOd12CapRevisionWarn:
+          s1RetentionHours < OD12_CAP_REVISION_WARN_HOURS,
         exceeds49hFloorAtS1AndS2:
           s1RetentionHours >= INCIDENT_OUTAGE_FLOOR_HOURS &&
           s2RetentionHours >= INCIDENT_OUTAGE_FLOOR_HOURS,
+        conservative1_2KiBPerEventProjection: {
+          bytesPerEvent: CONSERVATIVE_BYTES_PER_EVENT,
+          s1RetentionHours: conservativeS1Hours,
+          s2RetentionHours: conservativeS2Hours,
+          triggersOd12CapRevisionWarn:
+            conservativeS1Hours < OD12_CAP_REVISION_WARN_HOURS,
+          exceeds49hFloorAtS1AndS2:
+            conservativeS1Hours >= INCIDENT_OUTAGE_FLOOR_HOURS &&
+            conservativeS2Hours >= INCIDENT_OUTAGE_FLOOR_HOURS,
+        },
       },
       brokerWorkerSpawnCloseMs: {
         samples: workerCount,
@@ -229,40 +268,49 @@ async function runHostLocal(outboxBaseDir: string, iterations: number) {
   }
 }
 
-const modeArg =
-  process.argv.find((a) => a.startsWith("--mode="))?.split("=")[1] ??
-  "host-local";
-const outboxDirArg = process.argv
-  .find((a) => a.startsWith("--outbox-dir="))
-  ?.slice("--outbox-dir=".length);
-const iterArg = Number(
-  process.argv.find((a) => a.startsWith("--iterations="))?.split("=")[1] ??
-    "100",
-);
-
-if (modeArg === "supabase-ebs") {
-  console.error(
-    "REFUSED: --mode=supabase-ebs benchmark driver is not wired in Stage-2 PR C; Supabase EBS DB capacity remains UNVERIFIED.",
+async function main() {
+  const modeArg =
+    process.argv.find((a) => a.startsWith("--mode="))?.split("=")[1] ??
+    "host-local";
+  const outboxDirArg = process.argv
+    .find((a) => a.startsWith("--outbox-dir="))
+    ?.slice("--outbox-dir=".length);
+  const iterArg = Number(
+    process.argv.find((a) => a.startsWith("--iterations="))?.split("=")[1] ??
+      "100",
   );
-  process.exit(3);
+
+  if (modeArg === "supabase-ebs") {
+    console.error(
+      "REFUSED: --mode=supabase-ebs benchmark driver is not wired in Stage-2 PR C; Supabase EBS DB capacity remains UNVERIFIED.",
+    );
+    process.exit(3);
+  }
+
+  if (modeArg !== "host-local") {
+    console.error(
+      `REFUSED: unknown --mode=${modeArg} (expected host-local|supabase-ebs)`,
+    );
+    process.exit(2);
+  }
+
+  if (!outboxDirArg || !path.isAbsolute(outboxDirArg)) {
+    console.error(
+      "REFUSED: --mode=host-local requires --outbox-dir=<absolute-path-on-real-block-device>",
+    );
+    process.exit(2);
+  }
+
+  const iterations =
+    Number.isSafeInteger(iterArg) && iterArg >= 10 && iterArg <= 1000
+      ? iterArg
+      : 100;
+
+  const result = await runHostLocal(outboxDirArg, iterations);
+  console.log(JSON.stringify(result, null, 2));
 }
 
-if (modeArg !== "host-local") {
-  console.error(`REFUSED: unknown --mode=${modeArg} (expected host-local|supabase-ebs)`);
-  process.exit(2);
-}
-
-if (!outboxDirArg || !path.isAbsolute(outboxDirArg)) {
-  console.error(
-    "REFUSED: --mode=host-local requires --outbox-dir=<absolute-path-on-real-block-device>",
-  );
-  process.exit(2);
-}
-
-const iterations =
-  Number.isSafeInteger(iterArg) && iterArg >= 10 && iterArg <= 1000
-    ? iterArg
-    : 100;
-
-const result = await runHostLocal(outboxDirArg, iterations);
-console.log(JSON.stringify(result, null, 2));
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

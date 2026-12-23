@@ -52,9 +52,18 @@ BEGIN
   END IF;
 END $$;
 
-DROP TRIGGER IF EXISTS customer_authorization_receipts_worm ON public.customer_authorization_receipts;
-DROP TRIGGER IF EXISTS customer_authorization_events_worm ON public.customer_authorization_events;
-DROP TRIGGER IF EXISTS customer_authorization_grants_monotonic ON public.customer_authorization_grants;
+DO $$
+BEGIN
+  IF to_regclass('public.customer_authorization_receipts') IS NOT NULL THEN
+    DROP TRIGGER IF EXISTS customer_authorization_receipts_worm ON public.customer_authorization_receipts;
+  END IF;
+  IF to_regclass('public.customer_authorization_events') IS NOT NULL THEN
+    DROP TRIGGER IF EXISTS customer_authorization_events_worm ON public.customer_authorization_events;
+  END IF;
+  IF to_regclass('public.customer_authorization_grants') IS NOT NULL THEN
+    DROP TRIGGER IF EXISTS customer_authorization_grants_monotonic ON public.customer_authorization_grants;
+  END IF;
+END $$;
 DROP FUNCTION IF EXISTS public.anonymise_opencode_customer_authorization(uuid);
 DROP FUNCTION IF EXISTS public.withdraw_customer_authorization_grant(uuid, uuid, text, text, text);
 DROP FUNCTION IF EXISTS public.record_customer_inference_instruction(uuid, uuid, uuid, integer, text, uuid, text, text, text);

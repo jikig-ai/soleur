@@ -588,6 +588,8 @@ RUN groupadd --gid 1002 --system soleur-broker \
     && chown -R soleur:soleur .next \
     && mkdir -p /var/lib/soleur/worktrees \
     && chown 1001:1001 /var/lib/soleur/worktrees \
+    && mkdir -p /var/lib/soleur/opencode-telemetry-outbox \
+    && chown 1001:1001 /var/lib/soleur/opencode-telemetry-outbox \
     && mkdir -p /home/soleur/.claude/projects \
     && chown -R 1001:1001 /home/soleur/.claude \
     && chmod 0700 /home/soleur/.claude /home/soleur/.claude/projects

@@ -73,6 +73,8 @@ import { POST as mintCandidatePost } from "../app/api/services/candidates/route"
 import { POST as validateCandidatePost } from "../app/api/services/candidates/[credentialId]/route";
 import { POST as inferenceAuthPost } from "../app/api/services/candidates/[credentialId]/inference-authorization/route";
 import { POST as withdrawGrantPost } from "../app/api/services/grants/[grantId]/withdraw/route";
+import { POST as budgetPost } from "../app/api/admin/opencode-budget/route";
+import { POST as residencyPost } from "../app/api/admin/opencode-residency/route";
 
 const ORG_ID = "11111111-1111-4111-8111-111111111111";
 const WS_ID = "22222222-2222-4222-8222-222222222222";
@@ -258,5 +260,117 @@ describe("api/services/candidates & grants routes (W42 / ARCH-03 / TS M2)", () =
     const json = (await res.json()) as { withdrawn: boolean; status: string };
     expect(json.withdrawn).toBe(true);
     expect(json.status).toBe("WITHDRAWN");
+  });
+
+  it("rejects non-plain-object JSON bodies (primitive/array) with 400 across all workspace-scoped routes", async () => {
+    const primitivePayloads = [
+      JSON.stringify("x"),
+      JSON.stringify(123),
+      JSON.stringify(true),
+      JSON.stringify([]),
+    ];
+
+    for (const payload of primitivePayloads) {
+      const mintRes = await mintCandidatePost(
+        new Request("https://app.soleur.ai/api/services/candidates", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: payload,
+        }),
+      );
+      expect(mintRes.status).toBe(400);
+
+      const infRes = await inferenceAuthPost(
+        new Request(
+          `https://app.soleur.ai/api/services/candidates/${CRED_ID}/inference-authorization`,
+          {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: payload,
+          },
+        ),
+        { params: Promise.resolve({ credentialId: CRED_ID }) },
+      );
+      expect(infRes.status).toBe(400);
+
+      const budgetRes = await budgetPost(
+        new Request("https://app.soleur.ai/api/admin/opencode-budget", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: payload,
+        }),
+      );
+      expect(budgetRes.status).toBe(400);
+
+      const residencyRes = await residencyPost(
+        new Request("https://app.soleur.ai/api/admin/opencode-residency", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: payload,
+        }),
+      );
+      expect(residencyRes.status).toBe(400);
+
+      mockFlagEnabled.mockResolvedValueOnce(true);
+      mockAssertGrant.mockResolvedValueOnce({ ok: true, role: "owner", grant: {} });
+      const validateRes = await validateCandidatePost(
+        new Request(`https://app.soleur.ai/api/services/candidates/${CRED_ID}`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-soleur-grant-id": "grant-val-1",
+            "x-soleur-workspace-id": WS_ID,
+            "x-soleur-credential-version": "1",
+            "x-soleur-content-scope-id": "scope:repo:acme/web-app",
+          },
+          body: payload,
+        }),
+        { params: Promise.resolve({ credentialId: CRED_ID }) },
+      );
+      expect(validateRes.status).toBe(400);
+    }
+
+    // Invalid enum strings on residency route return 400 without DB access
+    mockResolveWorkspaceOrg.mockClear();
+    const invalidEnumRes = await residencyPost(
+      new Request("https://app.soleur.ai/api/admin/opencode-residency", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          workspaceId: WS_ID,
+          expectedVersion: 0,
+          dataClass: "not_a_data_class",
+          allowedRegion: "MARS_ONLY",
+          euEligible: false,
+        }),
+      }),
+    );
+    expect(invalidEnumRes.status).toBe(400);
+    expect(mockResolveWorkspaceOrg).not.toHaveBeenCalled();
+  });
+
+  it("checks workspace membership before org/rollout lookup to prevent cross-workspace rollout oracle", async () => {
+    mockReadFreshRole.mockResolvedValueOnce({
+      ok: false,
+      code: "MEMBERSHIP_UNKNOWN",
+    });
+    const nonMemberRes = await mintCandidatePost(
+      new Request("https://app.soleur.ai/api/services/candidates", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          provider: "openrouter",
+          workspaceId: WS_ID,
+          idempotencyKey: "idem-non-member",
+          scope: { kind: "repository", repositoryFullName: "acme/web-app" },
+        }),
+      }),
+    );
+    expect(nonMemberRes.status).toBe(403);
+    expect(((await nonMemberRes.json()) as { code?: string }).code).toBe(
+      "MEMBERSHIP_UNKNOWN",
+    );
+    expect(mockResolveWorkspaceOrg).not.toHaveBeenCalled();
+    expect(mockFlagEnabled).not.toHaveBeenCalled();
   });
 });

@@ -95,6 +95,10 @@ CREATE INDEX IF NOT EXISTS api_key_versions_candidate_expiry_idx
   ON public.api_key_versions (candidate_expires_at)
   WHERE status IN ('CANDIDATE_UNVALIDATED', 'STORED_INACTIVE') AND candidate_expires_at IS NOT NULL;
 
+CREATE INDEX IF NOT EXISTS api_key_versions_owner_user_idx
+  ON public.api_key_versions (credential_owner_user_id)
+  WHERE credential_owner_user_id IS NOT NULL;
+
 CREATE TABLE IF NOT EXISTS public.api_key_leases (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(), -- LAWFUL_BASIS: Art. 6(1)(b) GDPR — metadata-only lease identifier
   api_key_version_id uuid NOT NULL REFERENCES public.api_key_versions(id) ON DELETE RESTRICT, -- LAWFUL_BASIS: Art. 6(1)(b) GDPR — bound credential version row
@@ -113,6 +117,10 @@ CREATE TABLE IF NOT EXISTS public.api_key_leases (
 
 CREATE INDEX IF NOT EXISTS api_key_leases_version_idx
   ON public.api_key_leases (api_key_version_id, status);
+
+CREATE INDEX IF NOT EXISTS api_key_leases_actor_user_idx
+  ON public.api_key_leases (actor_user_id)
+  WHERE actor_user_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS public.api_key_lifecycle_events (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, -- LAWFUL_BASIS: Art. 6(1)(f) GDPR — WORM audit event sequence
@@ -140,6 +148,10 @@ CREATE TABLE IF NOT EXISTS public.api_key_lifecycle_events (
 
 CREATE INDEX IF NOT EXISTS api_key_lifecycle_events_cred_idx
   ON public.api_key_lifecycle_events (credential_id, id DESC);
+
+CREATE INDEX IF NOT EXISTS api_key_lifecycle_events_actor_user_idx
+  ON public.api_key_lifecycle_events (actor_user_id)
+  WHERE actor_user_id IS NOT NULL;
 
 -- =====================================================================
 -- 2. Deny-all RLS (never FORCE) & strict table/column/sequence grants (ADR-303)
@@ -247,6 +259,10 @@ BEGIN
     RAISE EXCEPTION 'opencode_credential_lifecycle: service role only' USING ERRCODE = '42501';
   END IF;
 
+  IF p_actor_user_id IS NULL THEN
+    RAISE EXCEPTION 'actor_user_id is required' USING ERRCODE = '42501';
+  END IF;
+
   -- Bind workspace to its authoritative organization_id (prevents cross-org spoofing).
   IF NOT EXISTS (
     SELECT 1 FROM public.workspaces
@@ -256,10 +272,14 @@ BEGIN
     RAISE EXCEPTION 'workspace does not belong to organization' USING ERRCODE = '42501';
   END IF;
 
+  IF NOT public.is_workspace_member(p_workspace_id, p_actor_user_id) THEN
+    RAISE EXCEPTION 'workspace membership required' USING ERRCODE = '42501';
+  END IF;
+
   -- Serialize candidate mint/rotation per logical credential.
   PERFORM pg_advisory_xact_lock(hashtext('opencode_cred:' || v_cred_id::text || ':' || p_key_purpose));
 
-  -- Cross-tenant / cross-owner credential_id guard when rotating an existing logical credential.
+  -- Cross-tenant / cross-owner / cross-scope credential_id guard when rotating an existing logical credential.
   IF p_credential_id IS NOT NULL AND EXISTS (
     SELECT 1 FROM public.api_key_versions
      WHERE credential_id = v_cred_id
@@ -267,9 +287,10 @@ BEGIN
          organization_id IS DISTINCT FROM p_organization_id
          OR workspace_id IS DISTINCT FROM p_workspace_id
          OR credential_owner_user_id IS DISTINCT FROM p_actor_user_id
+         OR content_scope_id IS DISTINCT FROM p_content_scope_id
        )
   ) THEN
-    RAISE EXCEPTION 'credential_id belongs to another tenant or owner' USING ERRCODE = '42501';
+    RAISE EXCEPTION 'credential_id belongs to another tenant, owner, or content_scope' USING ERRCODE = '42501';
   END IF;
 
   -- T45: Single-live-candidate supersession — expire/supersede any existing live candidate and NULL ciphertext.
@@ -404,6 +425,10 @@ BEGIN
     RAISE EXCEPTION 'opencode_credential_lifecycle: service role only' USING ERRCODE = '42501';
   END IF;
 
+  IF p_actor_user_id IS NULL THEN
+    RAISE EXCEPTION 'actor_user_id is required' USING ERRCODE = '42501';
+  END IF;
+
   SELECT * INTO v_row
     FROM public.api_key_versions
    WHERE id = p_api_key_version_id
@@ -411,6 +436,10 @@ BEGIN
 
   IF NOT FOUND THEN
     RAISE EXCEPTION 'credential candidate not found' USING ERRCODE = 'P0002';
+  END IF;
+
+  IF NOT public.is_workspace_member(v_row.workspace_id, p_actor_user_id) THEN
+    RAISE EXCEPTION 'workspace membership required' USING ERRCODE = '42501';
   END IF;
 
   IF v_row.credential_owner_user_id IS DISTINCT FROM p_actor_user_id THEN
@@ -533,6 +562,10 @@ BEGIN
     RAISE EXCEPTION 'opencode_credential_lifecycle: service role only' USING ERRCODE = '42501';
   END IF;
 
+  IF p_actor_user_id IS NULL THEN
+    RAISE EXCEPTION 'actor_user_id is required' USING ERRCODE = '42501';
+  END IF;
+
   -- Lock order parity with mint_opencode_credential_candidate: read immutable key tuple without
   -- row lock, acquire advisory xact lock FIRST, then FOR UPDATE (prevents AB-BA deadlock 40P01).
   SELECT credential_id, key_purpose
@@ -553,6 +586,10 @@ BEGIN
 
   IF NOT FOUND THEN
     RAISE EXCEPTION 'credential candidate not found' USING ERRCODE = 'P0002';
+  END IF;
+
+  IF NOT public.is_workspace_member(v_row.workspace_id, p_actor_user_id) THEN
+    RAISE EXCEPTION 'workspace membership required' USING ERRCODE = '42501';
   END IF;
 
   IF v_row.credential_owner_user_id IS DISTINCT FROM p_actor_user_id THEN
@@ -715,6 +752,10 @@ BEGIN
     RAISE EXCEPTION 'opencode_credential_lifecycle: service role only' USING ERRCODE = '42501';
   END IF;
 
+  IF p_actor_user_id IS NULL THEN
+    RAISE EXCEPTION 'actor_user_id is required' USING ERRCODE = '42501';
+  END IF;
+
   IF p_target_status NOT IN ('REVOKED_LOCAL', 'DELETED') THEN
     RAISE EXCEPTION 'invalid target revocation status' USING ERRCODE = '22023';
   END IF;
@@ -728,12 +769,30 @@ BEGIN
     RAISE EXCEPTION 'credential version not found' USING ERRCODE = 'P0002';
   END IF;
 
+  IF NOT public.is_workspace_member(v_row.workspace_id, p_actor_user_id) THEN
+    RAISE EXCEPTION 'workspace membership required' USING ERRCODE = '42501';
+  END IF;
+
+  -- CTO T44 authorization: DELETED requires credential owner; REVOKED_LOCAL requires credential owner or workspace owner.
+  IF p_target_status = 'DELETED'
+     AND v_row.credential_owner_user_id IS DISTINCT FROM p_actor_user_id THEN
+    RAISE EXCEPTION 'credential deletion requires credential owner' USING ERRCODE = '42501';
+  END IF;
+  IF p_target_status = 'REVOKED_LOCAL'
+     AND v_row.credential_owner_user_id IS DISTINCT FROM p_actor_user_id
+     AND NOT public.is_workspace_owner(v_row.workspace_id, p_actor_user_id) THEN
+    RAISE EXCEPTION 'credential revocation requires credential owner or workspace owner' USING ERRCODE = '42501';
+  END IF;
+
   -- Monotonic terminal-state guard: never regress DELETED, SUPERSEDED, or EXPIRED_* tombstones back to REVOKED_LOCAL.
   IF v_row.status IN ('DELETED', 'SUPERSEDED', 'SUPERSEDED_UNPROMOTED', 'EXPIRED_UNVALIDATED', 'EXPIRED_INACTIVE')
      AND p_target_status = 'REVOKED_LOCAL' THEN
     RAISE EXCEPTION 'cannot downgrade terminal credential version state % to REVOKED_LOCAL', v_row.status USING ERRCODE = '22023';
   END IF;
   IF v_row.status = 'DELETED' AND p_target_status = 'DELETED' THEN
+    RETURN v_row;
+  END IF;
+  IF v_row.status = 'REVOKED_LOCAL' AND p_target_status = 'REVOKED_LOCAL' THEN
     RETURN v_row;
   END IF;
 
@@ -866,13 +925,27 @@ BEGIN
     RETURN 0;
   END IF;
 
+  -- Revoke any live ISSUED leases (including co-members') on versions owned by p_user_id before nulling owner.
+  UPDATE public.api_key_leases l
+     SET status = 'REVOKED',
+         revoked_at = COALESCE(l.revoked_at, now())
+    FROM public.api_key_versions v
+   WHERE l.api_key_version_id = v.id
+     AND v.credential_owner_user_id = p_user_id
+     AND l.status = 'ISSUED';
+  GET DIAGNOSTICS v_tmp = ROW_COUNT;
+  v_updated := v_updated + v_tmp;
+
   -- Preserve immutable ARCH-06 tombstones while NULLing ciphertext and owner identity.
   UPDATE public.api_key_versions
      SET status = CASE
            WHEN status IN ('CANDIDATE_UNVALIDATED', 'STORED_INACTIVE', 'ACTIVE') THEN 'DELETED'
            ELSE status
          END,
-         local_state = 'deleted',
+         local_state = CASE
+           WHEN status IN ('CANDIDATE_UNVALIDATED', 'STORED_INACTIVE', 'ACTIVE') THEN 'deleted'
+           ELSE local_state
+         END,
          encrypted_key = NULL,
          iv = NULL,
          auth_tag = NULL,

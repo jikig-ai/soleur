@@ -61,8 +61,15 @@ BEGIN
   END IF;
 END $$;
 
-DROP TRIGGER IF EXISTS opencode_usage_events_worm ON public.opencode_usage_events;
-DROP TRIGGER IF EXISTS opencode_cap_events_worm ON public.opencode_cap_events;
+DO $$
+BEGIN
+  IF to_regclass('public.opencode_usage_events') IS NOT NULL THEN
+    DROP TRIGGER IF EXISTS opencode_usage_events_worm ON public.opencode_usage_events;
+  END IF;
+  IF to_regclass('public.opencode_cap_events') IS NOT NULL THEN
+    DROP TRIGGER IF EXISTS opencode_cap_events_worm ON public.opencode_cap_events;
+  END IF;
+END $$;
 DROP FUNCTION IF EXISTS public.anonymise_opencode_cap_ledger(uuid);
 DROP FUNCTION IF EXISTS public.release_opencode_cap(uuid, text);
 DROP FUNCTION IF EXISTS public.settle_opencode_cap(uuid, text, text, bigint, integer, integer, text);

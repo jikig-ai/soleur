@@ -41,7 +41,12 @@ BEGIN
   END IF;
 END $$;
 
-DROP TRIGGER IF EXISTS opencode_residency_events_worm ON public.opencode_residency_events;
+DO $$
+BEGIN
+  IF to_regclass('public.opencode_residency_events') IS NOT NULL THEN
+    DROP TRIGGER IF EXISTS opencode_residency_events_worm ON public.opencode_residency_events;
+  END IF;
+END $$;
 DROP FUNCTION IF EXISTS public.anonymise_opencode_residency_policy(uuid);
 DROP FUNCTION IF EXISTS public.upsert_opencode_residency_policy(uuid, uuid, text, integer, text, text, boolean, text, uuid, text);
 DROP FUNCTION IF EXISTS public.guard_opencode_residency_events_worm();

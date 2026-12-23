@@ -50,8 +50,17 @@ SELECT 'mig211_run_id_fks_set_null_and_usage_worm_guard',
                    WHERE ns.nspname = 'public'
                      AND rel.relname IN ('opencode_cap_reservations', 'opencode_usage_events')
                      AND con.contype = 'f'
-                     AND con.confrelid = 'public.agent_engine_runs'::regclass
+                     AND con.confrelid = to_regclass('public.agent_engine_runs')
                      AND con.confdeltype = 'n') = 2
+             AND EXISTS (
+                   SELECT 1
+                     FROM pg_trigger t
+                    WHERE t.tgrelid = to_regclass('public.opencode_usage_events')
+                      AND t.tgname = 'opencode_usage_events_worm'
+                      AND NOT t.tgisinternal
+                      AND t.tgenabled <> 'D'
+                      AND t.tgfoid = to_regprocedure('public.guard_opencode_usage_events_worm()')
+                 )
              AND EXISTS (
                    SELECT 1
                      FROM pg_proc p

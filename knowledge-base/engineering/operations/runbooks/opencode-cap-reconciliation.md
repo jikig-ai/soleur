@@ -17,3 +17,25 @@
 2. **`DISPATCHED` -> `UNKNOWN_EXPOSURE`:** Triggered when post-dispatch cost is `unavailable` or commit status is unknown. Retains `effective_exposure_micro_usd = reserved_micro_usd` and blocks subsequent new requests for the affected workspace (`unknown_exposure_blocked`) until settled.
 3. **`DISPATCHED` / `UNKNOWN_EXPOSURE` -> `SETTLED`:** Calls `settle_opencode_cap` with integer micro-USD actual cost, writing the sole financial usage record in `public.opencode_usage_events`.
 4. **Late Correction:** Re-invoking `settle_opencode_cap` on a `SETTLED` reservation appends a `LATE_CORRECTION` row in `opencode_usage_events` attributed to the original `billing_period_yyyymm`.
+
+## No-SSH Diagnosis
+
+All investigation runs read-only through Sentry, GitHub Actions, and the Supabase pooler without host logins:
+
+```bash
+# Inspect cap-ledger Sentry alerts (read-only)
+doppler run -p soleur -c prd -- scripts/sentry-issue.sh --latest-event <issue-id>
+
+# Check recent release workflow status for migration 211 / cap-ledger deploys
+gh run list --workflow web-platform-release.yml --limit 5
+
+# Read-only query for workspaces held in UNKNOWN_EXPOSURE
+doppler run -p soleur -c prd -- sh -c 'psql "$DATABASE_URL_POOLER" -v ON_ERROR_STOP=1 -c "
+  SET default_transaction_read_only = on;
+  SELECT id, workspace_id, status, reserved_micro_usd, effective_exposure_micro_usd, created_at
+  FROM public.opencode_cap_reservations
+  WHERE status = '\''UNKNOWN_EXPOSURE'\''
+  ORDER BY created_at DESC
+  LIMIT 25;
+"'
+```

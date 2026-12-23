@@ -97,21 +97,26 @@ function scrubRecursive(
   const out: Record<string, unknown> = {};
   memo.set(obj, out);
 
-  // Pre-scan for the rename special-case so defensive precedence wins:
-  // when both `userId` (or `user_id`) and `userIdHash` are present, the
-  // caller-supplied `userIdHash` is preserved verbatim and the raw key is
+  // Pre-scan for the rename special-cases so defensive precedence wins:
+  // when both a raw user-id key and its preset `*Hash` are present, the
+  // caller-supplied `*Hash` is preserved verbatim and the raw key is
   // dropped — prevents re-hashing an already-pseudonymous value across
   // re-entries (mirrors `renameUserIdToHash` defensive branch).
   // `userIdHash` is the ADR-029 §I8 reserved emit-key.
   let hasUserIdHashPreset = false;
+  let hasActorUserIdHashPreset = false;
+  let hasCredentialOwnerUserIdHashPreset = false;
   for (const k of Object.keys(value as Record<string, unknown>)) {
-    if (k === "userIdHash") {
-      hasUserIdHashPreset = true;
-      break;
+    if (k === "userIdHash") hasUserIdHashPreset = true;
+    else if (k === "actorUserIdHash") hasActorUserIdHashPreset = true;
+    else if (k === "credentialOwnerUserIdHash") {
+      hasCredentialOwnerUserIdHashPreset = true;
     }
   }
 
   let renamedHashWritten = false;
+  let actorHashWritten = false;
+  let ownerHashWritten = false;
   for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
     const keyLower = k.toLowerCase();
 
@@ -135,14 +140,26 @@ function scrubRecursive(
 
     // #14404 Stage-2 PR C (Security MECH-2, ADR-029): pseudonymize OpenCode actor/owner user IDs.
     if (keyLower === "actoruserid" || keyLower === "actor_user_id") {
-      out["actorUserIdHash"] = hashUserIdValue(v);
+      if (hasActorUserIdHashPreset) {
+        continue;
+      }
+      if (!actorHashWritten) {
+        out["actorUserIdHash"] = hashUserIdValue(v);
+        actorHashWritten = true;
+      }
       continue;
     }
     if (
       keyLower === "credentialowneruserid" ||
       keyLower === "credential_owner_user_id"
     ) {
-      out["credentialOwnerUserIdHash"] = hashUserIdValue(v);
+      if (hasCredentialOwnerUserIdHashPreset) {
+        continue;
+      }
+      if (!ownerHashWritten) {
+        out["credentialOwnerUserIdHash"] = hashUserIdValue(v);
+        ownerHashWritten = true;
+      }
       continue;
     }
 

@@ -26,7 +26,7 @@ afterEach(async () => {
 
 describe("opencode-broker-client (W08 / T43 UDS transport)", () => {
   it("exchanges length-prefixed CONTROL_REQ / CONTROL_RES over a real Unix socket", async () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "opencode-broker-client-"));
+    const dir = mkdtempSync(path.join(tmpdir(), "ocbc-"));
     cleanupDirs.push(dir);
     const sockPath = path.join(dir, "control.sock");
 
@@ -63,10 +63,14 @@ describe("opencode-broker-client (W08 / T43 UDS transport)", () => {
   });
 
   it("streams STREAM_HEAD + STREAM_CHUNK + STREAM_END and transmits 0x08 CANCEL on AbortSignal", async () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "opencode-broker-stream-"));
+    const dir = mkdtempSync(path.join(tmpdir(), "ocbs-"));
     cleanupDirs.push(dir);
     const sockPath = path.join(dir, "attempt.sock");
 
+    let resolveCancel!: () => void;
+    const cancelReceived = new Promise<void>((resolve) => {
+      resolveCancel = resolve;
+    });
     let cancelFrameReceived = false;
     const server = createServer((socket) => {
       const dec = createBrokerFrameDecoder();
@@ -87,6 +91,7 @@ describe("opencode-broker-client (W08 / T43 UDS transport)", () => {
             );
           } else if (frame.frameType === OPENCODE_BROKER_FRAME_TYPES.CANCEL) {
             cancelFrameReceived = true;
+            resolveCancel();
             socket.end();
           }
         }
@@ -113,8 +118,79 @@ describe("opencode-broker-client (W08 / T43 UDS transport)", () => {
     expect(Buffer.from(first.value!).toString("utf8")).toBe("chunk-1");
 
     ac.abort(new Error("user cancelled"));
-    await new Promise((r) => setTimeout(r, 30));
+    await cancelReceived;
     expect(cancelFrameReceived).toBe(true);
+  });
+
+  it("rejects openStream cleanly when the broker socket closes prematurely before STREAM_HEAD or STREAM_END", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "ocbc-"));
+    cleanupDirs.push(dir);
+    const closeBeforeHeadSock = path.join(dir, "early-close.sock");
+
+    const earlyCloseServer = createServer((socket) => {
+      socket.once("data", () => {
+        socket.end();
+      });
+    });
+    cleanupServers.push(earlyCloseServer);
+    await new Promise<void>((resolve) =>
+      earlyCloseServer.listen(closeBeforeHeadSock, resolve),
+    );
+
+    const client1 = createOpencodeBrokerClient({
+      socketPath: closeBeforeHeadSock,
+    });
+    const ac1 = new AbortController();
+    await expect(
+      client1.openStream({
+        capabilityToken: "d".repeat(64),
+        attemptId: "att-early-close",
+        method: "POST",
+        path: "/api/v1/chat/completions",
+        effectDigestSha256: "e".repeat(64),
+        body: Buffer.from("{}"),
+        signal: ac1.signal,
+      }),
+    ).rejects.toThrow(/Broker socket closed before STREAM_HEAD/);
+
+    // Premature close after STREAM_HEAD errors the body reader cleanly
+    const closeMidStreamSock = path.join(dir, "mid-close.sock");
+    const midCloseServer = createServer((socket) => {
+      const dec = createBrokerFrameDecoder();
+      socket.on("data", (chunk) => {
+        for (const frame of dec.push(chunk)) {
+          if (frame.frameType === OPENCODE_BROKER_FRAME_TYPES.STREAM_OPEN) {
+            socket.write(
+              encodeBrokerFrame(
+                OPENCODE_BROKER_FRAME_TYPES.STREAM_HEAD,
+                Buffer.from(JSON.stringify({ status: 200, headers: {} })),
+              ),
+            );
+            socket.end();
+          }
+        }
+      });
+    });
+    cleanupServers.push(midCloseServer);
+    await new Promise<void>((resolve) =>
+      midCloseServer.listen(closeMidStreamSock, resolve),
+    );
+
+    const client2 = createOpencodeBrokerClient({
+      socketPath: closeMidStreamSock,
+    });
+    const opened = await client2.openStream({
+      capabilityToken: "d".repeat(64),
+      attemptId: "att-mid-close",
+      method: "POST",
+      path: "/api/v1/chat/completions",
+      effectDigestSha256: "e".repeat(64),
+      body: Buffer.from("{}"),
+    });
+    const reader = opened.body.getReader();
+    await expect(reader.read()).rejects.toThrow(
+      /Broker socket closed before STREAM_END/,
+    );
   });
 
   it("rejects empty capabilityToken before connecting", async () => {

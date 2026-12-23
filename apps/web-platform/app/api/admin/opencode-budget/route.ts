@@ -21,6 +21,10 @@ function noStoreJson(body: unknown, status: number) {
   });
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 export async function POST(request: Request) {
   const { valid: originValid, origin } = validateOrigin(request);
   if (!originValid) return rejectCsrf("api/admin/opencode-budget", origin);
@@ -30,13 +34,11 @@ export async function POST(request: Request) {
     return noStoreJson({ error: "Unauthorized" }, 401);
   }
 
-  const body = (await request.json().catch(() => null)) as Record<
-    string,
-    unknown
-  > | null;
-  if (!body) {
+  const rawBody: unknown = await request.json().catch(() => null);
+  if (!isPlainObject(rawBody)) {
     return noStoreJson({ error: "Invalid request payload" }, 400);
   }
+  const body = rawBody;
 
   // OD-10: Workspace owners may never self-raise the operator/CFO cohort ceiling.
   if ("cohortCeilingMicroUsd" in body) {
@@ -66,6 +68,19 @@ export async function POST(request: Request) {
     return noStoreJson({ error: "Missing or invalid budget policy fields" }, 400);
   }
 
+  // Verify workspace membership BEFORE org/flag lookup so non-members cannot
+  // probe foreign workspace existence or rollout state.
+  const membership = await readFreshWorkspaceMembershipRoleFromDb(
+    actorUserId,
+    workspaceId,
+  );
+  if (!membership.ok) {
+    return noStoreJson(
+      { error: "Workspace owner authorization required", code: "owner_required" },
+      403,
+    );
+  }
+
   // Derive authoritative organizationId server-side from public.workspaces (never trust client).
   const organizationId = await resolveWorkspaceOrganizationIdFromDb(workspaceId);
   if (!organizationId || !(await isOpencodeOpenRouterByokEnabled(organizationId))) {
@@ -78,11 +93,7 @@ export async function POST(request: Request) {
     );
   }
 
-  const membership = await readFreshWorkspaceMembershipRoleFromDb(
-    actorUserId,
-    workspaceId,
-  );
-  if (!membership.ok || membership.role !== "owner") {
+  if (membership.role !== "owner") {
     return noStoreJson(
       { error: "Workspace owner authorization required", code: "owner_required" },
       403,

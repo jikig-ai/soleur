@@ -16,6 +16,10 @@ function noStoreJson(body: unknown, status: number) {
   });
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 /**
  * Distinct authenticated customer inference-instruction route (ARCH-03 / TS M2).
  *
@@ -45,13 +49,11 @@ export async function POST(
     return noStoreJson({ error: "Missing credentialId" }, 400);
   }
 
-  const body = (await request.json().catch(() => null)) as Record<
-    string,
-    unknown
-  > | null;
-  if (!body) {
+  const rawBody: unknown = await request.json().catch(() => null);
+  if (!isPlainObject(rawBody)) {
     return noStoreJson({ error: "Invalid request payload" }, 400);
   }
+  const body = rawBody;
 
   // Client may never supply authoritative terms version/digest.
   if ("termsVersion" in body || "termsDigestSha256" in body) {
@@ -84,6 +86,23 @@ export async function POST(
     );
   }
 
+  // Verify workspace membership BEFORE org/flag lookup so non-members cannot
+  // probe foreign workspace existence or rollout state.
+  const authz = getDefaultCustomerAuthorizationService();
+  const membership = await authz.readFreshMembershipRole(
+    actorUserId,
+    workspaceId,
+  );
+  if (!membership.ok) {
+    return noStoreJson(
+      {
+        error: "Workspace membership could not be verified",
+        code: membership.code,
+      },
+      403,
+    );
+  }
+
   const organizationId = await resolveWorkspaceOrganizationIdFromDb(workspaceId);
   if (!organizationId || !(await isOpencodeOpenRouterByokEnabled(organizationId))) {
     return noStoreJson(
@@ -95,7 +114,6 @@ export async function POST(
     );
   }
 
-  const authz = getDefaultCustomerAuthorizationService();
   const recorded = await authz.recordInferenceInstruction({
     grantId,
     actorUserId,

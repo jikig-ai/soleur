@@ -1,4 +1,4 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { timingSafeEqual } from "node:crypto";
 import { chmodSync, lstatSync, unlinkSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import path from "node:path";
@@ -10,16 +10,24 @@ import {
 import {
   OPENCODE_BROKER_FRAME_TYPES,
   OPENCODE_BROKER_MAX_CHUNK_FRAME_BYTES,
+  OPENCODE_BROKER_MAX_SUN_PATH_BYTES,
   OPENCODE_BROKER_PROTOCOL_VERSION,
+  buildBrokerAttemptSocketPath,
   createBrokerFrameDecoder,
   encodeBrokerFrame,
 } from "./opencode-broker-contract";
-import { hashOpencodeCanonicalPayload } from "./opencode-canonicalization";
+import {
+  hashOpencodeCanonicalPayload,
+  parseStrictJsonNoDuplicateKeys,
+} from "./opencode-canonicalization";
 
 const ALLOWED_UPSTREAM_HOSTS = new Set<string>(["openrouter.ai"]);
+const DEFAULT_PINNED_PROVIDER_ONLY = Object.freeze(["google-vertex/global"]);
+const DEFAULT_IDLE_SOCKET_TIMEOUT_MS = 60_000;
 
 export interface OpencodeBrokerSidecarWorkerOptions {
   readonly socketDir: string;
+  readonly socketPath?: string;
   readonly attemptId: string;
   readonly capabilityToken: string;
   readonly sealedEnvelope: {
@@ -30,6 +38,9 @@ export interface OpencodeBrokerSidecarWorkerOptions {
   readonly envelopeAad: OpencodeBrokerEnvelopeAad;
   readonly allowedUpstreamUrl: string;
   readonly pinnedModelId?: string;
+  readonly pinnedProviderOnly?: readonly string[];
+  readonly enforceZdrPinning?: boolean;
+  readonly idleSocketTimeoutMs?: number;
   readonly allowLoopbackForTest?: boolean;
   readonly upstreamFetch?: (
     url: string,
@@ -41,6 +52,10 @@ export interface OpencodeBrokerSidecarWorkerHandle {
   readonly socketPath: string;
   readonly attemptId: string;
   close(): Promise<void>;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 function constantTimeTokenEquals(a: string, b: string): boolean {
@@ -58,6 +73,99 @@ function sendStreamError(socket: Socket, code: string, message: string): void {
       Buffer.from(JSON.stringify({ code, message }), "utf8"),
     ),
   );
+}
+
+function waitForDrain(socket: Socket, signal: AbortSignal): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    if (socket.destroyed) {
+      reject(new Error("socket_destroyed"));
+      return;
+    }
+    if (signal.aborted) {
+      reject(new Error("aborted"));
+      return;
+    }
+    const cleanup = () => {
+      socket.off("drain", onDrain);
+      socket.off("close", onClose);
+      socket.off("error", onError);
+      signal.removeEventListener("abort", onAbort);
+    };
+    const onDrain = () => {
+      cleanup();
+      resolve();
+    };
+    const onClose = () => {
+      cleanup();
+      reject(new Error("socket_closed"));
+    };
+    const onError = (err: Error) => {
+      cleanup();
+      reject(err);
+    };
+    const onAbort = () => {
+      cleanup();
+      reject(new Error("aborted"));
+    };
+    socket.once("drain", onDrain);
+    socket.once("close", onClose);
+    socket.once("error", onError);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function validateAndStampZdrProvider(
+  parsedBody: Record<string, unknown>,
+  pinnedOnly: readonly string[],
+): string | null {
+  if (Object.prototype.hasOwnProperty.call(parsedBody, "provider")) {
+    const callerProvider = parsedBody.provider;
+    if (!isPlainObject(callerProvider)) {
+      return "Request provider field must be a plain object matching pinned ZDR constraints";
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(callerProvider, "allow_fallbacks") &&
+      callerProvider.allow_fallbacks !== false
+    ) {
+      return "Request provider.allow_fallbacks must be false under ZDR pinning";
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(callerProvider, "zdr") &&
+      callerProvider.zdr !== true
+    ) {
+      return "Request provider.zdr must be true under ZDR pinning";
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(callerProvider, "data_collection") &&
+      callerProvider.data_collection !== "deny"
+    ) {
+      return "Request provider.data_collection must be 'deny' under ZDR pinning";
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(callerProvider, "order") ||
+      Object.prototype.hasOwnProperty.call(callerProvider, "ignore")
+    ) {
+      return "Request provider routing overrides (order/ignore) are forbidden under ZDR pinning";
+    }
+    if (Object.prototype.hasOwnProperty.call(callerProvider, "only")) {
+      const onlyVal = callerProvider.only;
+      if (
+        !Array.isArray(onlyVal) ||
+        onlyVal.length !== pinnedOnly.length ||
+        !onlyVal.every((entry, idx) => entry === pinnedOnly[idx])
+      ) {
+        return "Request provider.only does not match pinned ZDR provider set";
+      }
+    }
+  }
+
+  parsedBody.provider = {
+    only: [...pinnedOnly],
+    allow_fallbacks: false,
+    zdr: true,
+    data_collection: "deny",
+  };
+  return null;
 }
 
 /**
@@ -79,24 +187,37 @@ export async function createOpencodeBrokerSidecarWorker(
     throw new Error("Broker socketDir must be a real directory (not a symlink)");
   }
 
-  const randHex = randomBytes(16).toString("hex");
-  // Linux sockaddr_un.sun_path limit is 108 bytes (107 chars + NUL).
-  // Reserve space for `a-`, `-<32 hex>.sock` (40 chars) + separator.
-  const maxAttemptChars = Math.max(
-    1,
-    Math.min(48, 104 - opts.socketDir.length - 41),
-  );
-  const safeAttempt = opts.attemptId
-    .replace(/[^a-zA-Z0-9_-]/g, "_")
-    .slice(0, maxAttemptChars);
-  const socketPath = path.join(
-    opts.socketDir,
-    `a-${safeAttempt}-${randHex}.sock`,
-  );
-  if (Buffer.byteLength(socketPath, "utf8") >= 107) {
-    throw new Error(
-      `Broker socketDir '${opts.socketDir}' too long for Linux sun_path (107-byte limit)`,
-    );
+  let socketPath: string;
+  if (opts.socketPath !== undefined) {
+    if (
+      typeof opts.socketPath !== "string" ||
+      !path.isAbsolute(opts.socketPath) ||
+      opts.socketPath.includes("\0") ||
+      opts.socketPath.split("/").includes("..")
+    ) {
+      throw new Error(
+        "Broker socketPath must be a normalized absolute path",
+      );
+    }
+    if (
+      Buffer.byteLength(opts.socketPath, "utf8") >=
+      OPENCODE_BROKER_MAX_SUN_PATH_BYTES
+    ) {
+      throw new Error(
+        `Broker socketPath '${opts.socketPath}' too long for Linux sun_path (${OPENCODE_BROKER_MAX_SUN_PATH_BYTES}-byte limit)`,
+      );
+    }
+    if (
+      path.resolve(path.dirname(opts.socketPath)) !==
+      path.resolve(opts.socketDir)
+    ) {
+      throw new Error(
+        "Broker socketPath must reside directly inside socketDir",
+      );
+    }
+    socketPath = opts.socketPath;
+  } else {
+    socketPath = buildBrokerAttemptSocketPath(opts.socketDir, opts.attemptId);
   }
 
   const allowedUrl = new URL(opts.allowedUpstreamUrl);
@@ -120,15 +241,31 @@ export async function createOpencodeBrokerSidecarWorker(
   }
 
   const fetchFn = opts.upstreamFetch ?? ((u, init) => fetch(u, init));
+  const pinnedProviderOnly =
+    opts.pinnedProviderOnly ?? DEFAULT_PINNED_PROVIDER_ONLY;
+  const idleSocketTimeoutMs =
+    opts.idleSocketTimeoutMs ?? DEFAULT_IDLE_SOCKET_TIMEOUT_MS;
   let capabilityConsumed = false;
+  const activeSockets = new Set<Socket>();
+  const activeControllers = new Set<AbortController>();
 
   const server: Server = createServer((socket) => {
+    activeSockets.add(socket);
     const decoder = createBrokerFrameDecoder();
     const upstreamAbort = new AbortController();
+    activeControllers.add(upstreamAbort);
+
+    socket.setTimeout(idleSocketTimeoutMs);
+    socket.on("timeout", () => {
+      upstreamAbort.abort(new Error("socket_idle_timeout"));
+      if (!socket.destroyed) socket.destroy();
+    });
     socket.on("error", () => {
       upstreamAbort.abort(new Error("socket_error"));
     });
     socket.on("close", () => {
+      activeSockets.delete(socket);
+      activeControllers.delete(upstreamAbort);
       upstreamAbort.abort(new Error("socket_closed"));
     });
 
@@ -161,17 +298,11 @@ export async function createOpencodeBrokerSidecarWorker(
           return;
         }
 
-        let openReq: {
-          protocol?: string;
-          capabilityToken?: string;
-          attemptId?: string;
-          method?: string;
-          path?: string;
-          bodyBase64?: unknown;
-          effectDigestSha256?: unknown;
-        };
+        let rawOpenReq: unknown;
         try {
-          openReq = JSON.parse(frame.payload.toString("utf8")) as typeof openReq;
+          rawOpenReq = parseStrictJsonNoDuplicateKeys(
+            frame.payload.toString("utf8"),
+          );
         } catch {
           sendStreamError(
             socket,
@@ -180,6 +311,15 @@ export async function createOpencodeBrokerSidecarWorker(
           );
           return;
         }
+        if (!isPlainObject(rawOpenReq)) {
+          sendStreamError(
+            socket,
+            "broker_framing_error",
+            "STREAM_OPEN payload must be a JSON object",
+          );
+          return;
+        }
+        const openReq = rawOpenReq;
 
         if (openReq.protocol !== OPENCODE_BROKER_PROTOCOL_VERSION) {
           sendStreamError(socket, "broker_framing_error", "Protocol mismatch");
@@ -249,20 +389,31 @@ export async function createOpencodeBrokerSidecarWorker(
           );
           return;
         }
+
+        let rawBody: unknown;
+        try {
+          rawBody = parseStrictJsonNoDuplicateKeys(
+            Buffer.from(openReq.bodyBase64, "base64").toString("utf8"),
+          );
+        } catch {
+          sendStreamError(
+            socket,
+            "broker_framing_error",
+            "STREAM_OPEN body must be strict valid JSON without duplicate keys",
+          );
+          return;
+        }
+        if (!isPlainObject(rawBody)) {
+          sendStreamError(
+            socket,
+            "broker_framing_error",
+            "STREAM_OPEN body must be a JSON object",
+          );
+          return;
+        }
+        const parsedBody = rawBody;
+
         if (opts.pinnedModelId) {
-          let parsedBody: Record<string, unknown>;
-          try {
-            parsedBody = JSON.parse(
-              Buffer.from(openReq.bodyBase64, "base64").toString("utf8"),
-            ) as Record<string, unknown>;
-          } catch {
-            sendStreamError(
-              socket,
-              "broker_framing_error",
-              "STREAM_OPEN JSON body required when pinnedModelId is configured",
-            );
-            return;
-          }
           if (parsedBody.model !== opts.pinnedModelId) {
             sendStreamError(
               socket,
@@ -271,17 +422,43 @@ export async function createOpencodeBrokerSidecarWorker(
             );
             return;
           }
+          if (
+            Object.prototype.hasOwnProperty.call(parsedBody, "models") ||
+            Object.prototype.hasOwnProperty.call(parsedBody, "route")
+          ) {
+            sendStreamError(
+              socket,
+              "model_substitution_denied",
+              "OpenRouter fallback overrides (models/route) are forbidden",
+            );
+            return;
+          }
+          if (opts.enforceZdrPinning !== false) {
+            const zdrErr = validateAndStampZdrProvider(
+              parsedBody,
+              pinnedProviderOnly,
+            );
+            if (zdrErr) {
+              sendStreamError(socket, "model_substitution_denied", zdrErr);
+              return;
+            }
+          }
         }
 
+        const canonicalReqBody = Buffer.from(
+          JSON.stringify(parsedBody),
+          "utf8",
+        );
+
         capabilityConsumed = true;
-        void handleUpstreamOnce(socket, openReq.bodyBase64, upstreamAbort);
+        void handleUpstreamOnce(socket, canonicalReqBody, upstreamAbort);
       }
     });
   });
 
   async function handleUpstreamOnce(
     socket: Socket,
-    bodyBase64: string,
+    reqBody: Buffer,
     abortController: AbortController,
   ): Promise<void> {
     let plaintextBuf: Buffer | null = null;
@@ -296,14 +473,13 @@ export async function createOpencodeBrokerSidecarWorker(
       zeroize(plaintextBuf);
       plaintextBuf = null;
 
-      const reqBody = Buffer.from(bodyBase64, "base64");
       const upstreamRes = await fetchFn(allowedUrl.toString(), {
         method: "POST",
         headers: {
           "content-type": "application/json",
           authorization: authHeader,
         },
-        body: reqBody,
+        body: new Uint8Array(reqBody),
         redirect: "error",
         signal: abortController.signal,
       });
@@ -313,15 +489,16 @@ export async function createOpencodeBrokerSidecarWorker(
       if (ct) safeHeaders["content-type"] = ct;
 
       if (socket.destroyed) return;
-      socket.write(
-        encodeBrokerFrame(
-          OPENCODE_BROKER_FRAME_TYPES.STREAM_HEAD,
-          Buffer.from(
-            JSON.stringify({ status: upstreamRes.status, headers: safeHeaders }),
-            "utf8",
-          ),
+      const headFrame = encodeBrokerFrame(
+        OPENCODE_BROKER_FRAME_TYPES.STREAM_HEAD,
+        Buffer.from(
+          JSON.stringify({ status: upstreamRes.status, headers: safeHeaders }),
+          "utf8",
         ),
       );
+      if (!socket.write(headFrame)) {
+        await waitForDrain(socket, abortController.signal);
+      }
 
       if (upstreamRes.body) {
         const reader = upstreamRes.body.getReader();
@@ -332,19 +509,31 @@ export async function createOpencodeBrokerSidecarWorker(
             await reader.cancel();
             return;
           }
-          const buf = Buffer.from(value);
+          const buf = Buffer.from(
+            value.buffer,
+            value.byteOffset,
+            value.byteLength,
+          );
           for (
             let offset = 0;
             offset < buf.length;
             offset += OPENCODE_BROKER_MAX_CHUNK_FRAME_BYTES
           ) {
+            if (socket.destroyed) {
+              await reader.cancel();
+              return;
+            }
             const slice = buf.subarray(
               offset,
               offset + OPENCODE_BROKER_MAX_CHUNK_FRAME_BYTES,
             );
-            socket.write(
-              encodeBrokerFrame(OPENCODE_BROKER_FRAME_TYPES.STREAM_CHUNK, slice),
+            const chunkFrame = encodeBrokerFrame(
+              OPENCODE_BROKER_FRAME_TYPES.STREAM_CHUNK,
+              slice,
             );
+            if (!socket.write(chunkFrame)) {
+              await waitForDrain(socket, abortController.signal);
+            }
           }
         }
       }
@@ -396,6 +585,14 @@ export async function createOpencodeBrokerSidecarWorker(
     socketPath,
     attemptId: opts.attemptId,
     async close() {
+      for (const controller of activeControllers) {
+        controller.abort(new Error("worker_closing"));
+      }
+      activeControllers.clear();
+      for (const sock of activeSockets) {
+        if (!sock.destroyed) sock.destroy();
+      }
+      activeSockets.clear();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       try {
         unlinkSync(socketPath);

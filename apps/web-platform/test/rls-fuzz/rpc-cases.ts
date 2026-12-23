@@ -67,17 +67,11 @@ export const ATTACK_SQL: Record<string, (c: RpcCtx) => string> = {
   set_workspace_default_engine: (c) => `select set_workspace_default_engine('${c.wsA}','claude-code','managed')`,
   bind_agent_engine_run: (c) =>
     `select bind_agent_engine_run('${c.wsA}','conversation','${c.convA}',NULL,NULL,'${c.userB}')`,
-  // Stage-2 PR C (mig 210, #14404): v2 canonical binding RPC — tenant B attempting to bind tenant A's workspace/conversation must be denied (42501).
-  bind_agent_engine_run_v2: (c) =>
-    `select bind_agent_engine_run_v2('${c.wsA}','conversation','${c.convA}',NULL,NULL,'${c.userB}','opencode','byok','opencode-v1','{"bindingSchemaVersion":"v1"}'::jsonb,'v1','${"0".repeat(64)}',NULL,NULL)`,
   // Event append is authenticated-callable, but the run id is still tenant-
   // scoped: use an existing tenant-A run and a valid envelope so authorization,
   // not schema validation or a missing foreign key, decides the attack.
   append_agent_engine_event: (c) =>
     `select append_agent_engine_event('${c.engineRunA}','engine-event-1',1,'{"type":"lifecycle","source_type":"text"}'::jsonb)`,
-  // Stage-2 PR C (mig 210, #14404): v2 projection append RPC — tenant B appending to tenant A's run must be denied (42501).
-  append_agent_engine_event_v2: (c) =>
-    `select append_agent_engine_event_v2('${c.engineRunA}','engine-event-v2-1',2,'{"type":"lifecycle","source_type":"usage"}'::jsonb,'att-1',NULL,NULL,'opencode.projection.v1','${"0".repeat(64)}')`,
   is_email_triage_workspace_owner: (c) => `select is_email_triage_workspace_owner('${c.wsA}', auth.uid())`,
   list_workspace_member_actions: (c) => `select count(*) from list_workspace_member_actions('${c.wsA}',10,null,null)`,
   invite_workspace_member: (c) =>

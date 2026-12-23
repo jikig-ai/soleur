@@ -52,7 +52,12 @@ BEGIN
   END IF;
 END $$;
 
-DROP TRIGGER IF EXISTS api_key_lifecycle_events_worm ON public.api_key_lifecycle_events;
+DO $$
+BEGIN
+  IF to_regclass('public.api_key_lifecycle_events') IS NOT NULL THEN
+    DROP TRIGGER IF EXISTS api_key_lifecycle_events_worm ON public.api_key_lifecycle_events;
+  END IF;
+END $$;
 DROP FUNCTION IF EXISTS public.anonymise_opencode_credential_lifecycle(uuid);
 DROP FUNCTION IF EXISTS public.expire_opencode_credential_candidates();
 DROP FUNCTION IF EXISTS public.revoke_opencode_credential_version(uuid, uuid, text, text, text);

@@ -36,18 +36,21 @@ describe("migration 209_opencode_customer_authorization (W42/W44)", () => {
     );
   });
 
-  it("creates grants, WORM events with monotonic sequence & unique previous_hash, and WORM receipts with Art-17 carve-outs", () => {
+  it("creates grants, WORM events with monotonic sequence & unique previous_hash, WORM receipts, and partial actor_user_id indexes", () => {
     expect(up).toMatch(/CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+public\.customer_authorization_grants/i);
     expect(up).toMatch(/CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+public\.customer_authorization_events/i);
     expect(up).toMatch(/CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+public\.customer_authorization_receipts/i);
-    expect(up).toMatch(/previous_event_sha256/i);
-    expect(up).toMatch(/actor_pseudonym_hmac/i);
+    expect(up).toMatch(/UNIQUE\s*\(\s*grant_id\s*,\s*previous_event_sha256\s*\)/i);
+    expect(up).toMatch(/actor_pseudonym_hmac\s+text\s+NOT\s+NULL/i);
+    expect(up).toMatch(/CREATE\s+INDEX\s+IF\s+NOT\s+EXISTS\s+customer_authorization_grants_actor_user_idx\s+ON\s+public\.customer_authorization_grants\s*\(\s*actor_user_id\s*\)\s+WHERE\s+actor_user_id\s+IS\s+NOT\s+NULL/i);
+    expect(up).toMatch(/CREATE\s+INDEX\s+IF\s+NOT\s+EXISTS\s+customer_authorization_events_actor_user_idx\s+ON\s+public\.customer_authorization_events\s*\(\s*actor_user_id\s*\)\s+WHERE\s+actor_user_id\s+IS\s+NOT\s+NULL/i);
+    expect(up).toMatch(/CREATE\s+INDEX\s+IF\s+NOT\s+EXISTS\s+customer_authorization_receipts_actor_user_idx\s+ON\s+public\.customer_authorization_receipts\s*\(\s*actor_user_id\s*\)\s+WHERE\s+actor_user_id\s+IS\s+NOT\s+NULL/i);
     expect(up).toMatch(/CREATE\s+TRIGGER\s+customer_authorization_events_worm/i);
     expect(up).toMatch(/CREATE\s+TRIGGER\s+customer_authorization_receipts_worm/i);
-    expect(up).toMatch(/issue_customer_authorization_grant/i);
-    expect(up).toMatch(/record_customer_inference_instruction/i);
-    expect(up).toMatch(/withdraw_customer_authorization_grant/i);
-    expect(up).toMatch(/anonymise_opencode_customer_authorization/i);
+    expect(up).toMatch(/CREATE\s+OR\s+REPLACE\s+FUNCTION\s+public\.issue_customer_authorization_grant\s*\(/i);
+    expect(up).toMatch(/CREATE\s+OR\s+REPLACE\s+FUNCTION\s+public\.record_customer_inference_instruction\s*\(/i);
+    expect(up).toMatch(/CREATE\s+OR\s+REPLACE\s+FUNCTION\s+public\.withdraw_customer_authorization_grant\s*\(/i);
+    expect(up).toMatch(/CREATE\s+OR\s+REPLACE\s+FUNCTION\s+public\.anonymise_opencode_customer_authorization\s*\(/i);
     expect(raw).toMatch(/--\s*LAWFUL_BASIS:/i);
   });
 
@@ -60,10 +63,15 @@ describe("migration 209_opencode_customer_authorization (W42/W44)", () => {
     expect(up).toMatch(/GRANT\s+EXECUTE\s+ON\s+FUNCTION\s+public\.anonymise_opencode_customer_authorization\b[^;]*\bservice_role\b/i);
   });
 
-  it("refuses non-empty down migration and provides verify sentinel", () => {
+  it("refuses non-empty down migration, guards DROP TRIGGER with to_regclass, and provides verify sentinel without double quotes", () => {
     expect(down).toMatch(/209 down refused/i);
     expect(down).toMatch(/SET\s+LOCAL\s+lock_timeout\s*=\s*'5s'\s*;/i);
-    expect(verify).toMatch(/customer_authorization_grants/);
-    expect(verify).toMatch(/customer_authorization_receipts/);
+    expect(down).toMatch(/IF\s+to_regclass\(\s*'public\.customer_authorization_receipts'\s*\)\s+IS\s+NOT\s+NULL\s+THEN[\s\S]*?DROP\s+TRIGGER\s+IF\s+EXISTS\s+customer_authorization_receipts_worm/i);
+    expect(down).toMatch(/IF\s+to_regclass\(\s*'public\.customer_authorization_events'\s*\)\s+IS\s+NOT\s+NULL\s+THEN[\s\S]*?DROP\s+TRIGGER\s+IF\s+EXISTS\s+customer_authorization_events_worm/i);
+    expect(down).toMatch(/IF\s+to_regclass\(\s*'public\.customer_authorization_grants'\s*\)\s+IS\s+NOT\s+NULL\s+THEN[\s\S]*?DROP\s+TRIGGER\s+IF\s+EXISTS\s+customer_authorization_grants_monotonic/i);
+    expect(verify).not.toContain('"');
+    expect(verify).toMatch(/to_regclass\(\s*'public\.customer_authorization_grants'\s*\)\s+IS\s+NOT\s+NULL/i);
+    expect(verify).toMatch(/to_regclass\(\s*'public\.customer_authorization_receipts'\s*\)\s+IS\s+NOT\s+NULL/i);
+    expect(verify).toMatch(/NOT\s+has_function_privilege\(\s*'authenticated'\s*,\s*p\.oid\s*,\s*'EXECUTE'\s*\)/i);
   });
 });

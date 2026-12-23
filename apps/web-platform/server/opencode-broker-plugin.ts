@@ -1,6 +1,7 @@
 import {
   OPENCODE_BROKER_CUSTOM_PROVIDER_ID,
   OPENCODE_BROKER_PLACEHOLDER,
+  type OpencodeBrokerErrorCode,
 } from "./opencode-broker-contract";
 
 /**
@@ -15,7 +16,7 @@ export interface OpencodeModelRequestEvent {
   readonly providerId: string;
   readonly modelId: string;
   readonly baseUrl: string;
-  readonly transport: "http" | "websocket" | string;
+  readonly transport: "http" | "websocket" | (string & {});
   readonly apiKey: string;
 }
 
@@ -48,7 +49,7 @@ const ALLOWED_INFERENCE_PATHS = new Set<string>([
   "/v1/chat/completions",
 ]);
 
-function pluginError(code: string, message: string): Error {
+function pluginError(code: OpencodeBrokerErrorCode, message: string): Error {
   return Object.assign(new Error(`${code}: ${message}`), { code });
 }
 

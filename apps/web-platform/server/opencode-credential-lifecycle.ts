@@ -7,6 +7,13 @@ import { reportSilentFallback } from "./observability";
 export const CANDIDATE_UNVALIDATED_TTL_MS = 15 * 60 * 1000; // 15 minutes
 export const STORED_INACTIVE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 
+/**
+ * Single source of truth for non-ciphertext metadata columns on `public.api_key_versions`.
+ * Shared between credential lifecycle read-backs and DSAR Art. 15 export (`server/dsar-export.ts`).
+ */
+export const API_KEY_VERSIONS_NON_CIPHERTEXT_COLUMNS =
+  "id, credential_id, credential_version, organization_id, workspace_id, credential_owner_user_id, provider, key_purpose, content_scope_id, encryption_envelope_version, status, local_state, provider_state, key_fingerprint_sha256, candidate_expires_at, validated_at, promoted_at, ciphertext_nulled_at, created_at, updated_at";
+
 export type ApiKeyVersionStatus =
   | "CANDIDATE_UNVALIDATED"
   | "STORED_INACTIVE"
@@ -240,6 +247,13 @@ export function createOpencodeCredentialLifecycleService(deps: {
     > {
       const existing = await db.readAuthoritativeVersion(input.apiKeyVersionId);
       if (existing.error) {
+        reportSilentFallback(null, {
+          feature: "opencode-credential-lifecycle",
+          op: "read-authoritative-version",
+          message:
+            "Failed to read authoritative credential version before storing candidate",
+          extra: { code: existing.error.code ?? "unknown", caller: "store-candidate" },
+        });
         return { ok: false, code: "read_back_unknown" };
       }
       if (!existing.data) {
@@ -252,7 +266,15 @@ export function createOpencodeCredentialLifecycleService(deps: {
         return { ok: false, code: "invalid_state" };
       }
       if (isExpired(existing.data.candidate_expires_at)) {
-        await db.expireStaleCandidates();
+        const { error: expireError } = await db.expireStaleCandidates();
+        if (expireError) {
+          reportSilentFallback(null, {
+            feature: "opencode-credential-lifecycle",
+            op: "expire-stale-candidates",
+            message: "Failed to expire stale credential candidates during store",
+            extra: { code: expireError.code ?? "unknown", caller: "store-candidate" },
+          });
+        }
         return { ok: false, code: "candidate_expired" };
       }
 
@@ -298,6 +320,13 @@ export function createOpencodeCredentialLifecycleService(deps: {
     > {
       const existing = await db.readAuthoritativeVersion(input.apiKeyVersionId);
       if (existing.error) {
+        reportSilentFallback(null, {
+          feature: "opencode-credential-lifecycle",
+          op: "read-authoritative-version",
+          message:
+            "Failed to read authoritative credential version before promotion",
+          extra: { code: existing.error.code ?? "unknown", caller: "promote-version" },
+        });
         return { ok: false, code: "read_back_unknown" };
       }
       if (!existing.data) {
@@ -310,7 +339,15 @@ export function createOpencodeCredentialLifecycleService(deps: {
         return { ok: false, code: "invalid_state" };
       }
       if (isExpired(existing.data.candidate_expires_at)) {
-        await db.expireStaleCandidates();
+        const { error: expireError } = await db.expireStaleCandidates();
+        if (expireError) {
+          reportSilentFallback(null, {
+            feature: "opencode-credential-lifecycle",
+            op: "expire-stale-candidates",
+            message: "Failed to expire stale credential candidates during promotion",
+            extra: { code: expireError.code ?? "unknown", caller: "promote-version" },
+          });
+        }
         return { ok: false, code: "candidate_expired" };
       }
 
@@ -360,6 +397,16 @@ export function createOpencodeCredentialLifecycleService(deps: {
     > {
       const existing = await db.readAuthoritativeVersion(input.apiKeyVersionId);
       if (existing.error) {
+        reportSilentFallback(null, {
+          feature: "opencode-credential-lifecycle",
+          op: "read-authoritative-version",
+          message:
+            "Failed to read authoritative credential version before local revocation",
+          extra: {
+            code: existing.error.code ?? "unknown",
+            caller: "revoke-or-delete-local",
+          },
+        });
         return { ok: false, code: "read_back_unknown" };
       }
       if (!existing.data) {
@@ -427,7 +474,15 @@ export function createOpencodeCredentialLifecycleService(deps: {
       | { ok: false; code: "not_found" | "read_back_unknown" }
     > {
       const { data, error } = await db.readAuthoritativeVersion(apiKeyVersionId);
-      if (error) return { ok: false, code: "read_back_unknown" };
+      if (error) {
+        reportSilentFallback(null, {
+          feature: "opencode-credential-lifecycle",
+          op: "read-authoritative-version",
+          message: "Failed to read authoritative credential version",
+          extra: { code: error.code ?? "unknown", caller: "read-authoritative" },
+        });
+        return { ok: false, code: "read_back_unknown" };
+      }
       if (!data) return { ok: false, code: "not_found" };
       return { ok: true, version: toSummary(data) };
     },
@@ -436,8 +491,6 @@ export function createOpencodeCredentialLifecycleService(deps: {
 
 function createSupabaseCredentialLifecycleDb(): OpencodeCredentialLifecycleDb {
   const service = createServiceClient();
-  const NON_CIPHERTEXT_COLS =
-    "id, credential_id, credential_version, organization_id, workspace_id, credential_owner_user_id, provider, key_purpose, content_scope_id, encryption_envelope_version, status, local_state, provider_state, key_fingerprint_sha256, candidate_expires_at, validated_at, promoted_at, ciphertext_nulled_at, created_at, updated_at";
 
   return {
     async mintCandidate(p) {
@@ -501,7 +554,7 @@ function createSupabaseCredentialLifecycleDb(): OpencodeCredentialLifecycleDb {
     async readAuthoritativeVersion(apiKeyVersionId) {
       const { data, error } = await service
         .from("api_key_versions")
-        .select(NON_CIPHERTEXT_COLS)
+        .select(API_KEY_VERSIONS_NON_CIPHERTEXT_COLUMNS)
         .eq("id", apiKeyVersionId)
         .maybeSingle();
       return { data: (data as ApiKeyVersionRow | null) ?? null, error };

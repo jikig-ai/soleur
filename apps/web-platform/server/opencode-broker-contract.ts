@@ -1,3 +1,6 @@
+import { randomBytes } from "node:crypto";
+import path from "node:path";
+
 /**
  * Authoritative `opencode.broker.v1` wire protocol, length-prefixed binary UDS
  * framing codec (`[u32be length][u8 frameType][payload]`), and closed ARCH-04
@@ -13,6 +16,48 @@ export const OPENCODE_BROKER_CUSTOM_PROVIDER_ID = "soleur-openrouter" as const;
 
 export const OPENCODE_BROKER_MAX_CONTROL_FRAME_BYTES = 1_048_576; // 1 MiB
 export const OPENCODE_BROKER_MAX_CHUNK_FRAME_BYTES = 262_144; // 256 KiB
+export const OPENCODE_BROKER_MAX_SUN_PATH_BYTES = 107;
+export const OPENCODE_BROKER_ATTEMPT_ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
+const BROKER_RAND_HEX_PATTERN = /^[0-9a-f]{32}$/;
+
+/**
+ * Derive an unguessable per-attempt Unix socket path
+ * (`a-<attemptId>-<128bit-rand>.sock`) bounded strictly below Linux's 108-byte
+ * `sockaddr_un.sun_path` limit (107 UTF-8 bytes + NUL).
+ */
+export function buildBrokerAttemptSocketPath(
+  socketDir: string,
+  attemptId: string,
+  randHex?: string,
+): string {
+  if (typeof socketDir !== "string" || !socketDir || socketDir.includes("\0")) {
+    throw new Error("Broker socketDir must be a non-empty path without NUL");
+  }
+  if (
+    typeof attemptId !== "string" ||
+    !OPENCODE_BROKER_ATTEMPT_ID_PATTERN.test(attemptId)
+  ) {
+    throw new Error(
+      "Broker attemptId must match /^[a-zA-Z0-9_-]{1,64}$/",
+    );
+  }
+  const hex = randHex ?? randomBytes(16).toString("hex");
+  if (!BROKER_RAND_HEX_PATTERN.test(hex)) {
+    throw new Error("Broker randHex must be 32 lowercase hex characters");
+  }
+
+  const dirBytes = Buffer.byteLength(socketDir, "utf8");
+  // Reserve 41 bytes for `/a-` + `-<32 hex>.sock` inside a 104-byte budget.
+  const maxAttemptChars = Math.max(1, Math.min(48, 104 - dirBytes - 41));
+  const safeAttempt = attemptId.slice(0, maxAttemptChars);
+  const socketPath = path.join(socketDir, `a-${safeAttempt}-${hex}.sock`);
+  if (Buffer.byteLength(socketPath, "utf8") >= OPENCODE_BROKER_MAX_SUN_PATH_BYTES) {
+    throw new Error(
+      `Broker socketDir '${socketDir}' too long for Linux sun_path (${OPENCODE_BROKER_MAX_SUN_PATH_BYTES}-byte limit)`,
+    );
+  }
+  return socketPath;
+}
 
 export const OPENCODE_BROKER_FRAME_TYPES = Object.freeze({
   CONTROL_REQ: 0x01,
@@ -146,31 +191,81 @@ export function encodeBrokerFrame(
 
 /**
  * Streaming length-prefixed binary UDS frame decoder with strict pre-allocation
- * frame-type and payload-length enforcement (T43).
+ * frame-type and payload-length enforcement (T43) and O(N) chunk accumulation.
  */
 export function createBrokerFrameDecoder() {
-  let buffered: Buffer = Buffer.alloc(0);
+  let chunks: Buffer[] = [];
+  let headOffset = 0;
+  let bufferedBytes = 0;
+  const headerScratch = Buffer.allocUnsafe(5);
+
+  const reset = () => {
+    chunks = [];
+    headOffset = 0;
+    bufferedBytes = 0;
+  };
 
   return {
     push(chunk: Buffer): DecodedBrokerFrame[] {
       if (chunk.length === 0) return [];
-      buffered =
-        buffered.length === 0
-          ? Buffer.from(chunk)
-          : Buffer.concat([buffered, chunk]);
+      const pushedIndex = chunks.length;
+      chunks.push(chunk);
+      bufferedBytes += chunk.length;
+
+      let chunkIdx = 0;
+      const advance = (count: number, dest?: Buffer) => {
+        let remaining = count;
+        let destOffset = 0;
+        while (remaining > 0) {
+          const c = chunks[chunkIdx];
+          const avail = c.length - headOffset;
+          const take = Math.min(remaining, avail);
+          if (dest) {
+            c.copy(dest, destOffset, headOffset, headOffset + take);
+            destOffset += take;
+          }
+          headOffset += take;
+          remaining -= take;
+          if (headOffset === c.length) {
+            chunkIdx++;
+            headOffset = 0;
+          }
+        }
+        bufferedBytes -= count;
+      };
 
       const frames: DecodedBrokerFrame[] = [];
-      while (buffered.length >= 5) {
-        const bodyLen = buffered.readUInt32BE(0);
+      while (bufferedBytes >= 5) {
+        let bodyLen: number;
+        let frameType: number;
+        const first = chunks[chunkIdx];
+        if (first.length - headOffset >= 5) {
+          bodyLen = first.readUInt32BE(headOffset);
+          frameType = first.readUInt8(headOffset + 4);
+        } else {
+          let copied = 0;
+          let ci = chunkIdx;
+          let off = headOffset;
+          while (copied < 5) {
+            const c = chunks[ci];
+            const take = Math.min(5 - copied, c.length - off);
+            c.copy(headerScratch, copied, off, off + take);
+            copied += take;
+            ci++;
+            off = 0;
+          }
+          bodyLen = headerScratch.readUInt32BE(0);
+          frameType = headerScratch.readUInt8(4);
+        }
+
         if (bodyLen < 1) {
-          buffered = Buffer.alloc(0);
+          reset();
           throw new OpencodeBrokerFramingError(
             "Invalid zero-length broker frame",
           );
         }
-        const frameType = buffered.readUInt8(4);
         if (!VALID_FRAME_TYPES.has(frameType)) {
-          buffered = Buffer.alloc(0);
+          reset();
           throw new OpencodeBrokerFramingError(
             `Unknown broker frame type 0x${frameType.toString(16)}`,
           );
@@ -180,27 +275,49 @@ export function createBrokerFrameDecoder() {
           frameType as OpencodeBrokerFrameType,
         );
         if (payloadLen > maxPayload) {
-          buffered = Buffer.alloc(0);
+          reset();
           throw new OpencodeBrokerFramingError(
             `Broker frame payload ${payloadLen} exceeds max ${maxPayload}`,
           );
         }
 
         const totalFrameLen = 4 + bodyLen;
-        if (buffered.length < totalFrameLen) {
+        if (bufferedBytes < totalFrameLen) {
           break;
         }
-        const payload = Buffer.from(buffered.subarray(5, totalFrameLen));
-        buffered =
-          buffered.length === totalFrameLen
-            ? Buffer.alloc(0)
-            : Buffer.from(buffered.subarray(totalFrameLen));
+
+        advance(5);
+        const payload =
+          payloadLen === 0 ? Buffer.alloc(0) : Buffer.allocUnsafe(payloadLen);
+        if (payloadLen > 0) {
+          advance(payloadLen, payload);
+        }
 
         frames.push({
           frameType: frameType as OpencodeBrokerFrameType,
           payload,
         });
       }
+
+      if (bufferedBytes === 0) {
+        chunks = [];
+        headOffset = 0;
+      } else {
+        if (chunkIdx > 0) {
+          chunks = chunks.slice(chunkIdx);
+        }
+        const pushedNowAt = pushedIndex - chunkIdx;
+        if (headOffset > 0) {
+          chunks[0] = Buffer.from(chunks[0].subarray(headOffset));
+          headOffset = 0;
+          if (pushedNowAt > 0 && pushedNowAt < chunks.length) {
+            chunks[pushedNowAt] = Buffer.from(chunks[pushedNowAt]);
+          }
+        } else if (pushedNowAt >= 0 && pushedNowAt < chunks.length) {
+          chunks[pushedNowAt] = Buffer.from(chunks[pushedNowAt]);
+        }
+      }
+
       return frames;
     },
   };

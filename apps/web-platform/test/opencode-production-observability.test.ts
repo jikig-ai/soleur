@@ -47,7 +47,10 @@ describe("opencode-telemetry-outbox & scrubbing (W17 / W41 / Security MECH-2)", 
       eventType: "AUTHORIZATION_CHECKED",
       workspaceId: "ws-1",
       attemptId: "att-1",
-      details: { note: "line1\nwith sk-or-v1-should-be-scrubbed-now" },
+      details: {
+        note: "line1\nwith sk-or-v1-should-be-scrubbed-now",
+        founderId: "33333333-3333-4333-8333-333333333333",
+      },
     });
     const r2 = outbox.append({
       phase: "pre_dispatch",
@@ -72,6 +75,7 @@ describe("opencode-telemetry-outbox & scrubbing (W17 / W41 / Security MECH-2)", 
     const lines = rawLog.trim().split("\n");
     expect(lines).toHaveLength(3);
     expect(rawLog).not.toContain("sk-or-v1-should-be-scrubbed-now");
+    expect(rawLog).not.toContain("33333333-3333-4333-8333-333333333333");
     expect(rawLog).toContain(REDACTED_OPENROUTER_KEY);
 
     // Exhaust 1024-byte cap -> must refuse fail-closed with OpencodeOutboxFullError

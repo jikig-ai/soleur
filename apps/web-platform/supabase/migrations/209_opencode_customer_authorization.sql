@@ -55,6 +55,10 @@ CREATE TABLE IF NOT EXISTS public.customer_authorization_grants (
 CREATE INDEX IF NOT EXISTS customer_authorization_grants_lookup_idx
   ON public.customer_authorization_grants (workspace_id, api_key_version_id, grant_scope, status);
 
+CREATE INDEX IF NOT EXISTS customer_authorization_grants_actor_user_idx
+  ON public.customer_authorization_grants (actor_user_id)
+  WHERE actor_user_id IS NOT NULL;
+
 CREATE TABLE IF NOT EXISTS public.customer_authorization_events (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, -- LAWFUL_BASIS: Art. 7 GDPR — WORM event identifier
   grant_id uuid NOT NULL REFERENCES public.customer_authorization_grants(id) ON DELETE RESTRICT, -- LAWFUL_BASIS: Art. 7 GDPR — parent authorization grant
@@ -77,6 +81,10 @@ CREATE TABLE IF NOT EXISTS public.customer_authorization_events (
   UNIQUE (grant_id, previous_event_sha256)
 );
 
+CREATE INDEX IF NOT EXISTS customer_authorization_events_actor_user_idx
+  ON public.customer_authorization_events (actor_user_id)
+  WHERE actor_user_id IS NOT NULL;
+
 CREATE TABLE IF NOT EXISTS public.customer_authorization_receipts (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(), -- LAWFUL_BASIS: Art. 7 GDPR — WORM receipt identifier
   grant_id uuid NOT NULL REFERENCES public.customer_authorization_grants(id) ON DELETE RESTRICT, -- LAWFUL_BASIS: Art. 7 GDPR — linked authorization grant
@@ -97,6 +105,10 @@ CREATE TABLE IF NOT EXISTS public.customer_authorization_receipts (
 
 CREATE INDEX IF NOT EXISTS customer_authorization_receipts_grant_idx
   ON public.customer_authorization_receipts (grant_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS customer_authorization_receipts_actor_user_idx
+  ON public.customer_authorization_receipts (actor_user_id)
+  WHERE actor_user_id IS NOT NULL;
 
 ALTER TABLE public.customer_authorization_grants ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.customer_authorization_events ENABLE ROW LEVEL SECURITY;

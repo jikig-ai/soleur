@@ -35,13 +35,18 @@ CREATE TABLE IF NOT EXISTS public.opencode_residency_policies (
   created_at timestamptz NOT NULL DEFAULT now(), -- LAWFUL_BASIS: Art. 6(1)(f) GDPR — policy version creation timestamp
   UNIQUE (workspace_id, policy_type, policy_version),
   CONSTRAINT opencode_residency_policies_unknown_not_eu_chk CHECK (
-    (data_class <> 'UNKNOWN' AND allowed_region <> 'UNKNOWN') OR eu_eligible = false
+    ((data_class <> 'UNKNOWN' AND allowed_region <> 'UNKNOWN') OR eu_eligible = false)
+    AND (allowed_region <> 'NON_EU' OR eu_eligible = false)
   )
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS opencode_residency_policies_one_active_uniq
   ON public.opencode_residency_policies (workspace_id, policy_type)
   WHERE is_active = true;
+
+CREATE INDEX IF NOT EXISTS opencode_residency_policies_updated_by_idx
+  ON public.opencode_residency_policies (updated_by)
+  WHERE updated_by IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS public.opencode_residency_events (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, -- LAWFUL_BASIS: Art. 6(1)(f) GDPR — WORM audit sequence
@@ -57,6 +62,10 @@ CREATE TABLE IF NOT EXISTS public.opencode_residency_events (
 
 CREATE INDEX IF NOT EXISTS opencode_residency_events_ws_idx
   ON public.opencode_residency_events (workspace_id, id DESC);
+
+CREATE INDEX IF NOT EXISTS opencode_residency_events_actor_user_idx
+  ON public.opencode_residency_events (actor_user_id)
+  WHERE actor_user_id IS NOT NULL;
 
 ALTER TABLE public.opencode_residency_policies ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.opencode_residency_events ENABLE ROW LEVEL SECURITY;
@@ -132,6 +141,10 @@ BEGIN
        AND organization_id = p_organization_id
   ) THEN
     RAISE EXCEPTION 'workspace does not belong to organization' USING ERRCODE = '42501';
+  END IF;
+
+  IF p_actor_user_id IS NULL OR NOT public.is_workspace_owner(p_workspace_id, p_actor_user_id) THEN
+    RAISE EXCEPTION 'workspace owner required' USING ERRCODE = '42501';
   END IF;
 
   IF p_allowed_region = 'NON_EU' AND p_eu_eligible IS TRUE THEN
