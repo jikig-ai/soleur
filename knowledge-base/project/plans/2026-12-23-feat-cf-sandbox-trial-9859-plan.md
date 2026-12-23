@@ -81,6 +81,7 @@ PR 1 spends **$0**, provisions zero live cloud resources, touches zero customer 
 - `apps/web-platform/infra/cf-sandbox-trial/worker/src/egress-adapter.mjs` — transport-neutral `InterceptedRequest` adapter + synchronous approval-store client + `probeWorkerdZlib()` check.
 - `apps/web-platform/infra/cf-sandbox-trial/worker/src/index.mjs` — `TrialSandbox` DO + `OutboundEgressBridge` + token-gated internal probe routes.
 - `apps/web-platform/infra/cf-sandbox-trial/worker/test/trial.test.mjs` — offline Node/Bun test suite verifying all guardrails and adapter invariants.
+- `.github/workflows/cf-sandbox-trial.yml` — `workflow_dispatch`-only runner (`dry_run: true` default, `teardown_only`, `confirm: RUN-CF-SANDBOX-TRIAL`, `contents: read`, disjoint `cf-sandbox-trial-state` concurrency group).
 
 ## Files to Edit
 

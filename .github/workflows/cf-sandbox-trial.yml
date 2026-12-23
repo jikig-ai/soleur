@@ -1,0 +1,135 @@
+# (#9859 Arm D, ADR-325) Cloudflare Sandbox 14-day / USD 50 synthetic trial runner.
+#
+# Ships UNFIRED (`workflow_dispatch` only, zero PR push fan-out).
+# Guardrails:
+# - Default `dry_run: true` runs offline validation + `terraform plan` only ($0, zero cloud writes).
+# - Live deploy/probe/teardown requires `dry_run: false`, exact confirm token `RUN-CF-SANDBOX-TRIAL`,
+#   and environment approval on `web-platform-infra-apply`.
+# - `permissions: contents: read` — workflow never commits evidence directly; results upload as an
+#   artifact for reviewed PR 2 capture into `cf-trial-results.md` and `ADR-325`.
+# - Dedicated `cf-sandbox-trial-state` concurrency group serializes R2 state writes (`use_lockfile=false`).
+name: Cloudflare Sandbox Arm D trial (#9859)
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: "Type RUN-CF-SANDBOX-TRIAL to confirm. Typo-guard only — environment approval authorizes live spend."
+        required: true
+        type: string
+      dry_run:
+        description: "true = offline validate + terraform plan only ($0, zero live resources). Leave true unless launching the 14-day trial."
+        required: true
+        type: boolean
+        default: true
+      teardown_only:
+        description: "true = skip deploy/probes and destroy all trial resources + verify zero active container instances."
+        required: false
+        type: boolean
+        default: false
+      trial_duration_hours:
+        description: "Max trial lifetime in hours (1..336, capped at 14 days and <= $50 worst-case spend)."
+        required: false
+        type: string
+        default: "336"
+
+concurrency:
+  group: cf-sandbox-trial-state
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  TERRAFORM_VERSION: "1.10.5"
+  TRIAL_DIR: apps/web-platform/infra/cf-sandbox-trial
+  SOLEUR_CF_ACCOUNT_ID: "66d4f93f7397f196544e9fe84c3557c2"
+
+jobs:
+  trial:
+    runs-on: ubuntu-24.04
+    environment: web-platform-infra-apply
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Validate dispatch inputs
+        env:
+          INPUT_CONFIRM: ${{ inputs.confirm }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_TEARDOWN_ONLY: ${{ inputs.teardown_only }}
+          INPUT_HOURS: ${{ inputs.trial_duration_hours }}
+        run: |
+          set -euo pipefail
+          if [[ "$INPUT_CONFIRM" != "RUN-CF-SANDBOX-TRIAL" ]]; then
+            echo "::error::Invalid confirm token (expected RUN-CF-SANDBOX-TRIAL)."
+            exit 1
+          fi
+          if ! [[ "$INPUT_HOURS" =~ ^[0-9]+$ ]] || (( INPUT_HOURS < 1 || INPUT_HOURS > 336 )); then
+            echo "::error::trial_duration_hours must be an integer in 1..336."
+            exit 1
+          fi
+          echo "Dispatch validated: dry_run=$INPUT_DRY_RUN teardown_only=$INPUT_TEARDOWN_ONLY hours=$INPUT_HOURS"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@5e8dbf3c6d9deaf4193ca7a8fb23f2ac83bb6c85 # v4.0.0
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Run offline guardrail suite
+        run: bash "${TRIAL_DIR}/main.test.sh"
+
+      - name: Dry-run Terraform plan (zero cloud mutations)
+        if: ${{ inputs.dry_run == true }}
+        working-directory: ${{ env.TRIAL_DIR }}
+        env:
+          TF_VAR_enable_live_deploy: "false"
+          TF_VAR_trial_duration_hours: ${{ inputs.trial_duration_hours }}
+        run: |
+          set -euo pipefail
+          terraform init -backend=false -input=false
+          terraform plan -no-color -input=false
+          echo "Dry-run plan passed ($0 spent, zero live resources touched)."
+
+      - name: Live trial apply or teardown (gated on dry_run=false and scoped token)
+        if: ${{ inputs.dry_run == false }}
+        working-directory: ${{ env.TRIAL_DIR }}
+        env:
+          INPUT_TEARDOWN_ONLY: ${{ inputs.teardown_only }}
+          TF_VAR_enable_live_deploy: "true"
+          TF_VAR_trial_duration_hours: ${{ inputs.trial_duration_hours }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ env.SOLEUR_CF_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CF_SANDBOX_TRIAL_TOKEN }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.SOLEUR_R2_STATE_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.SOLEUR_R2_STATE_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${CLOUDFLARE_API_TOKEN:-}" ]]; then
+            echo "::error::Missing CF_SANDBOX_TRIAL_TOKEN (Workers + Containers scoped token). Refusing live run."
+            exit 1
+          fi
+          if [[ -z "${AWS_ACCESS_KEY_ID:-}" || -z "${AWS_SECRET_ACCESS_KEY:-}" ]]; then
+            echo "::error::Missing SOLEUR_R2_STATE_* credentials for disjoint R2 state backend."
+            exit 1
+          fi
+          export TF_VAR_cf_api_token="$CLOUDFLARE_API_TOKEN"
+          TF_VAR_trial_control_token="$(node -e 'console.log(require("node:crypto").randomBytes(32).toString("hex"))')"
+          export TF_VAR_trial_control_token
+          terraform init -input=false
+          if [[ "$INPUT_TEARDOWN_ONLY" == "true" ]]; then
+            terraform destroy -auto-approve -no-color -input=false
+            node worker/src/inventory.mjs --verify-clean \
+              --account "$CLOUDFLARE_ACCOUNT_ID" \
+              --prefix "soleur-cf-sandbox-trial"
+            exit 0
+          fi
+          terraform apply -auto-approve -no-color -input=false

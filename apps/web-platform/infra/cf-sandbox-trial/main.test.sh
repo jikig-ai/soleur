@@ -80,6 +80,17 @@ else
   bad "apply-web-platform-infra.yml missing negated glob for cf-sandbox-trial/**"
 fi
 
+TRIAL_WF="$REPO_ROOT/.github/workflows/cf-sandbox-trial.yml"
+if [[ -f "$TRIAL_WF" ]] \
+   && grep -qE '^[[:space:]]*workflow_dispatch:' "$TRIAL_WF" \
+   && ! grep -qE '^[[:space:]]*(pull_request|push):' "$TRIAL_WF" \
+   && grep -qE '^[[:space:]]*contents:[[:space:]]*read[[:space:]]*$' "$TRIAL_WF" \
+   && grep -qF 'RUN-CF-SANDBOX-TRIAL' "$TRIAL_WF"; then
+  ok "cf-sandbox-trial.yml is workflow_dispatch-only, contents:read, confirm-gated"
+else
+  bad "cf-sandbox-trial.yml missing required safety guards"
+fi
+
 # --- 4. CLO zero-public-route & zero-PII static guards -----------------------
 if grep -qiE 'workers_dev.*true|preview_urls.*true|"routes"[[:space:]]*:|"r2_buckets"[[:space:]]*:|"logpush"[[:space:]]*:' "$INFRA_DIR/worker/wrangler.jsonc"; then
   bad "wrangler.jsonc violates #9859 zero-public-route / no-R2 / no-Logpush guardrail"
