@@ -22,7 +22,12 @@ OVERRIDE_GLOBS = (
 )
 
 
+_HEREDOC_OPEN_RE = re.compile(r"<<(-?)([A-Za-z_][A-Za-z0-9_-]*)[ \t]*\r?\n")
+
+
 def find_override_files(root: Path) -> list[str]:
+    if not root.is_dir():
+        raise ValueError(f"--check-dir is not an existing directory: {root}")
     hits: set[str] = set()
     for pat in OVERRIDE_GLOBS:
         for p in root.glob(pat):
@@ -67,11 +72,11 @@ def strip_hcl_comments_and_heredocs(src: str) -> str:
             i = nl
             continue
         if c == "<" and i + 1 < n and src[i + 1] == "<":
-            m = re.match(r"<<(-?)([A-Za-z_][A-Za-z0-9_]*)[ \t]*\r?\n", src[i:])
+            m = _HEREDOC_OPEN_RE.match(src, i)
             if m:
                 indented, marker = bool(m.group(1)), m.group(2)
                 out.append('""\n')
-                i += m.end()
+                i = m.end()
                 found = False
                 while i < n:
                     nl = src.find("\n", i)
@@ -154,7 +159,11 @@ def main() -> int:
     args = parser.parse_args()
 
     for d in args.check_dir:
-        ovrs = find_override_files(Path(d))
+        try:
+            ovrs = find_override_files(Path(d))
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
         if ovrs:
             print(f"override/json tf files present: {', '.join(ovrs)}", file=sys.stderr)
             return 1

@@ -590,7 +590,7 @@ else fail "G row9: the real script did not fail closed on a findmnt-less PATH (r
 
 # ── FLOOR + LEDGER (ADR-193: reported with printf + exit, never through pass()/fail()) ─────
 # MUTANT_FLOOR = the Guard 1 matrix rows this suite drives as landed mutations: rows 1, 2, 3,
-# 4, 5, 6, 7a, 7b, 7c, 8, 9 = 11.
+# 4, 5, 6, 7a, 7a2, 7b, 7c, 8, 9 = 12.
 MUTANT_FLOOR=12
 if [ "$MUTANTS_RUN" -lt "$MUTANT_FLOOR" ]; then
   printf 'FAIL MUTANT FLOOR: only %s mutants executed, floor is %s — a matrix row did not land or was deleted.\n' "$MUTANTS_RUN" "$MUTANT_FLOOR" >&2

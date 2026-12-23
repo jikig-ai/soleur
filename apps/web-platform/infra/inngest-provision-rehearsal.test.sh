@@ -183,7 +183,9 @@ else
   fail "inngest-host.tf (${_inng_p:-missing}) and inngest-provision-rehearsal/rehearsal.tf (${_inng_r:-missing}) OS image parity/26.04 or override check failed (#13777)"
 fi
 cases=$((cases + 1))
-if ! _inng_check_image_parity "" 'resource "hcloud_server" "rehearsal" { image = "ubuntu-26.04" }' >/dev/null; then
+if ! _inng_check_image_parity "" 'resource "hcloud_server" "rehearsal" {
+  image = "ubuntu-26.04"
+}' >/dev/null; then
   pass "image parity mutant 1 (missing hcloud_server block) rejected"
 else
   fail "image parity mutant 1 (missing hcloud_server block) was not rejected"
@@ -215,10 +217,11 @@ fi
 cases=$((cases + 1))
 _inng_ovr_tmp="$(mktemp -d "${TMPDIR:-/tmp}/inng-ovr.XXXXXX")"
 printf '{"resource": {"hcloud_server": {"rehearsal": {"image": "ubuntu-24.04"}}}}\n' > "$_inng_ovr_tmp/override.tf.json"
-if ! python3 "$_INNG_HCL_HELPER" --check-dir "$_inng_ovr_tmp" --file "$REH/rehearsal.tf" --resource rehearsal >/dev/null 2>&1; then
-  pass "image parity mutant 4 (planted override.tf.json in root) rejected"
+_inng_ovr_err="$(python3 "$_INNG_HCL_HELPER" --check-dir "$_inng_ovr_tmp" --file "$REH/rehearsal.tf" --resource rehearsal 2>&1 >/dev/null)"; _inng_ovr_rc=$?
+if [[ "$_inng_ovr_rc" -eq 1 && "$_inng_ovr_err" == *"override/json tf files present"* ]]; then
+  pass "image parity mutant 4 (planted override.tf.json in root) rejected with diagnostic"
 else
-  fail "image parity mutant 4 (planted override.tf.json in root) was not rejected"
+  fail "image parity mutant 4 (planted override.tf.json in root) rc=${_inng_ovr_rc} err=${_inng_ovr_err}"
 fi
 rm -rf "$_inng_ovr_tmp"
 cases=$((cases + 1))

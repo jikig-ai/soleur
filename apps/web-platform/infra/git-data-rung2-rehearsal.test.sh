@@ -579,10 +579,11 @@ fi
 cases=$((cases + 1))
 _ovr_tmp="$(mktemp -d "${TMPDIR:-/tmp}/gdr2-ovr.XXXXXX")"
 printf '{"resource": {"hcloud_server": {"rehearsal": {"image": "ubuntu-24.04"}}}}\n' > "$_ovr_tmp/override.tf.json"
-if ! python3 "$_HCL_IMG_HELPER" --check-dir "$_ovr_tmp" --file "$REH/rehearsal.tf" --resource rehearsal >/dev/null 2>&1; then
-  pass "Guard 3 mutant 3d (planted override.tf.json in root) rejected"
+_ovr_err="$(python3 "$_HCL_IMG_HELPER" --check-dir "$_ovr_tmp" --file "$REH/rehearsal.tf" --resource rehearsal 2>&1 >/dev/null)"; _ovr_rc=$?
+if [[ "$_ovr_rc" -eq 1 && "$_ovr_err" == *"override/json tf files present"* ]]; then
+  pass "Guard 3 mutant 3d (planted override.tf.json in root) rejected with diagnostic"
 else
-  fail "Guard 3 mutant 3d (planted override.tf.json in root) was not rejected"
+  fail "Guard 3 mutant 3d (planted override.tf.json in root) rc=${_ovr_rc} err=${_ovr_err}"
 fi
 rm -rf "$_ovr_tmp"
 # Guard 3 Mutation 4 (non-canonical must-PASS with trailing comments): matching non-26.04 literal with trailing #, //, /* */ comments passes.

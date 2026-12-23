@@ -2683,6 +2683,11 @@ describe("01-hardening.conf ML-KEM-first hybrid-PQ KexAlgorithms contract (#1377
           itemContentLines.push("");
           continue;
         }
+        // Column-0 Terraform template directives (`%{ if ... ~}` / `%{ endif ~}`) can appear inside
+        // block scalars (e.g. bastion-cloud-init.yml) and must not terminate block-scalar collection.
+        if (/^[ \t]*%\{[^}]*\}[ \t]*$/.test(line)) {
+          continue;
+        }
         const indent = line.length - line.trimStart().length;
         if (indent <= contentKeyIndent) {
           collectingContent = false;
@@ -2705,7 +2710,7 @@ describe("01-hardening.conf ML-KEM-first hybrid-PQ KexAlgorithms contract (#1377
         continue;
       }
 
-      const dashMatch = /^(\s*)-\s+(.*)$/.exec(line);
+      const dashMatch = /^(\s*)-(?:\s+(.*)|[ \t]*)$/.exec(line);
       if (dashMatch && (itemDashIndent === -1 || dashMatch[1].length <= itemDashIndent)) {
         flushItem();
         inItem = true;
@@ -2910,8 +2915,11 @@ describe("01-hardening.conf ML-KEM-first hybrid-PQ KexAlgorithms contract (#1377
       "write_files:",
       "  - path: /etc/motd",
       "    content: |",
+      "%{ if true ~}",
       "      path: /etc/ssh/sshd_config.d/00-fake.conf",
-      "  - path: /etc/ssh/sshd_config.d/01-hardening.conf",
+      "%{ endif ~}",
+      "  -",
+      "    path: /etc/ssh/sshd_config.d/01-hardening.conf",
       "    content: |",
       "      PasswordAuthentication no",
       "      KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256,ecdh-sha2-nistp256",
