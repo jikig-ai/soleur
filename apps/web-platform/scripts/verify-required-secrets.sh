@@ -209,6 +209,10 @@ fi
 #   - DEV_USER_*_PASSWORD in prd would only matter if dev-N users were
 #     also seeded into the prd Supabase project (see hr-dev-prd-distinct-
 #     supabase-projects); their absence here is the canary.
+#   - OPENCODE_BROKER_ENCRYPTION_KEY in web-platform prd violates the sibling
+#     broker secret-isolation boundary (#14404 Stage-2 PR C, CTO T43): the broker
+#     envelope key must live only in the dedicated broker container scope, never
+#     in the web-platform Doppler prd env.
 # Detection runs in the same prd-secret enumeration the rest of this
 # script does — if any are exported by `doppler run -c prd`, fail.
 FORBIDDEN_IN_PRD=(
@@ -216,6 +220,7 @@ FORBIDDEN_IN_PRD=(
   DEV_USER_1_PASSWORD
   DEV_USER_2_PASSWORD
   DEV_USER_3_PASSWORD
+  OPENCODE_BROKER_ENCRYPTION_KEY
 )
 forbidden_present=0
 for key in "${FORBIDDEN_IN_PRD[@]}"; do

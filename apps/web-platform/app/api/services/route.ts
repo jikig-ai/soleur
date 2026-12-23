@@ -20,9 +20,13 @@ const tokenLimiter = new SlidingWindowCounter({
 
 function isValidServiceProvider(provider: string): provider is Provider {
   return (
-    provider in PROVIDER_CONFIG &&
+    Object.hasOwn(PROVIDER_CONFIG, provider) &&
     !EXCLUDED_FROM_SERVICES_UI.has(provider as Provider)
   );
+}
+
+function isRolloutHiddenProvider(provider: Provider): boolean {
+  return Object.hasOwn(PROVIDER_CONFIG, provider) && Boolean(PROVIDER_CONFIG[provider].rolloutHidden);
 }
 
 export async function POST(request: Request) {
@@ -70,6 +74,19 @@ export async function POST(request: Request) {
     return NextResponse.json(
       { error: "Unsupported provider" },
       { status: 400 },
+    );
+  }
+
+  // PR B / Guard 1: rollout-hidden providers (e.g. openrouter) fail closed
+  // BEFORE token validation, encryption, or DB upsert; never fall back to
+  // direct validateToken. Safe owner DELETE below stays independent of this gate.
+  if (isRolloutHiddenProvider(provider)) {
+    return NextResponse.json(
+      {
+        error: "Provider is not available for connection yet",
+        code: "provider_rollout_hidden",
+      },
+      { status: 403 },
     );
   }
 
@@ -147,7 +164,11 @@ export async function GET(request: Request) {
   }
 
   const services = (data ?? [])
-    .filter((row) => !EXCLUDED_FROM_SERVICES_UI.has(row.provider as Provider))
+    .filter(
+      (row) =>
+        !EXCLUDED_FROM_SERVICES_UI.has(row.provider as Provider) &&
+        !isRolloutHiddenProvider(row.provider as Provider),
+    )
     .map((row) => {
       const config = PROVIDER_CONFIG[row.provider as Provider];
       return {

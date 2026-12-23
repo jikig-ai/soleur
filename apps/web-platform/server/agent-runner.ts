@@ -49,6 +49,10 @@ import {
 } from "./error-messages";
 import { isPathInWorkspace } from "./sandbox";
 import { PROVIDER_CONFIG, EXCLUDED_FROM_SERVICES_UI } from "./providers";
+import {
+  LEGACY_EXCLUDED_SERVICE_ENV_VARS,
+  LEGACY_EXCLUDED_SERVICE_PROVIDERS,
+} from "./agent-auth-env-vars";
 import type { Provider } from "@/lib/types";
 import { abortableReviewGate, validateSelection, type AgentSession } from "./review-gate";
 import { createChildLogger } from "./logger";
@@ -428,9 +432,11 @@ export async function getUserServiceTokens(
   const tokens: Record<string, string> = {};
 
   for (const row of data) {
-    // Skip LLM providers (handled by getUserApiKey) and excluded providers
+    // Skip LLM providers (handled by getUserApiKey), multi-value excluded
+    // providers, and dedicated hosted-OpenCode-only legacy exclusions (CTO T1/W02).
     if (row.provider === "anthropic") continue;
     if (EXCLUDED_FROM_SERVICES_UI.has(row.provider as Provider)) continue;
+    if (LEGACY_EXCLUDED_SERVICE_PROVIDERS.has(row.provider)) continue;
 
     const config = PROVIDER_CONFIG[row.provider as Provider];
     if (!config) continue;
@@ -1575,14 +1581,19 @@ ${READ_TOOL_PDF_CAPABILITY_DIRECTIVE}`;
     // Inject connected services context for service automation tier selection.
     // The agent uses this to decide MCP vs API vs guided instructions.
     // Map env var names to human-readable labels to avoid leaking internals.
-    if (Object.keys(serviceTokens).length > 0) {
+    // CTO T1 / W02: filter hosted-OpenCode-only env vars defensively and scope
+    // the availability copy to Claude sessions only.
+    const legacyServiceEnvVars = Object.keys(serviceTokens).filter(
+      (envVar) => !LEGACY_EXCLUDED_SERVICE_ENV_VARS.has(envVar),
+    );
+    if (legacyServiceEnvVars.length > 0) {
       const envVarToLabel = Object.fromEntries(
         Object.values(PROVIDER_CONFIG).map((c) => [c.envVar, c.label]),
       );
-      const serviceList = Object.keys(serviceTokens)
+      const serviceList = legacyServiceEnvVars
         .map((envVar) => `- ${envVarToLabel[envVar] ?? envVar}: connected`)
         .join("\n");
-      systemPrompt += `\n\n## Connected Services\n${serviceList}`;
+      systemPrompt += `\n\n## Connected Services\n${serviceList}\n\nNote: These connected service tokens are available to this Claude session only; hosted OpenCode-only credentials are excluded from legacy Claude sessions.`;
     }
 
     // W1 (#9601, ADR-272): shared with the Concierge baseline prompt, since the

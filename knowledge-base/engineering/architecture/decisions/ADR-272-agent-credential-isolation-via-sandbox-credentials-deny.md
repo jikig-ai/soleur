@@ -189,7 +189,11 @@ arm; pinned for regression by `test/bwrap-shim.test.ts` tail-ordering rows.
 
 > **Addendum 2026-11-18 (#12585):** "Outbound network from sandboxed Bash is closed (`allowedDomains: []`)" (Residuals, Consequences) needs one correction: the empty allowlist makes the SDK ask `canUseTool` for every host, and it is the explicit `SandboxNetworkAccess` arm's deny that closes it (before #12585, the deny-default branch). The residual's conclusion stands. Measurements: ADR-278's 2026-11-18 addendum.
 
-## Addendum — 2026-12-23 (ADR-353)
+> **Addendum 2026-12-22 (#14404, Stage-1 PR B / CTO T1):** Hosted-OpenCode-only provider credentials (`LEGACY_EXCLUDED_SERVICE_PROVIDERS` / `LEGACY_EXCLUDED_SERVICE_ENV_VARS` in `server/agent-auth-env-vars.ts`, starting with `openrouter` / `OPENROUTER_API_KEY`) split the legacy Claude session injection allowlist (`ALLOWED_SERVICE_ENV_VARS` in `server/agent-env.ts`, plus `getUserServiceTokens` and `## Connected Services` in `server/agent-runner.ts`) from the legacy sandbox tool deny census (`server/agent-runner-sandbox-config.ts`). Excluding a provider from legacy injection never removes its env var from `credentials.envVars` or `WEB_EGRESS_ENV_DENY_CENSUS`; `OPENROUTER_API_KEY` stays explicitly denied to legacy sandboxed tools independently of `EXCLUDED_FROM_SERVICES_UI`.
+
+> **Addendum 2026-12-22 (#14404, Stage-2 PR C / CTO T43):** For hosted OpenCode inference, provider keys never enter the sandbox or the web container's decryption boundary. `apps/web-platform/server/index.ts` fails closed at boot if `OPENCODE_BROKER_ENCRYPTION_KEY` is present in the web container; decryption of `"SBYK"` v1 ciphertexts (`server/byok.ts` `decryptOpencodeBrokerKey`) is confined to the sibling `soleur-opencode-broker` container (`UID/GID 1002:1002`, `server/opencode-broker-sidecar.ts`), invoked over per-attempt binary UDS sockets (`server/opencode-broker-plugin.ts`), and zeroized in `finally`. `server/sensitive-keys.ts` and `server/pii-redact.ts` additionally scrub `OPENROUTER_API_KEY`, `OPENCODE_BROKER_ENCRYPTION_KEY`, `sk-or-` tokens, `capabilityToken`, and ciphertext fields across all telemetry surfaces.
+
+## Addendum — 2026-12-23 (ADR-354)
 
 `server/pdf-chapter-router.ts` now passes an `env`: a copy of the server environment with the model address set to the loopback
 relay. What it inherits is otherwise unchanged, and `tools: []` and `settingSources: []` still apply.

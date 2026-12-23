@@ -1,11 +1,11 @@
 ---
-title: "ADR-353 — Agent sessions reach the model API through a loopback relay with a path allowlist"
+title: "ADR-354 — Agent sessions reach the model API through a loopback relay with a path allowlist"
 status: active
 date: 2026-12-23
 related: [ADR-075, ADR-272]
 ---
 
-# ADR-353 — Agent sessions reach the model API through a loopback relay with a path allowlist
+# ADR-354 — Agent sessions reach the model API through a loopback relay with a path allowlist
 
 ## Context
 

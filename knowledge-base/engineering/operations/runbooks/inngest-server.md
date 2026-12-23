@@ -177,6 +177,10 @@ SECOND flush on the same host — not a recovery — has no dispatch either: see
 [§ Retired cutover verbs and the re-cutover / second-FLUSHALL path](#retired-cutover-verbs-and-the-re-cutover--second-flushall-path-9927-item-8).
 For diagnosis only, `INNGEST_DIAGNOSTIC_BOOT=1` starts SQLite-only and serves nothing.
 
+**Records duty on every replace (#8620).** After recovery, whoever dispatched the replace updates the encryption-posture ledger row
+`inngest.baked_credentials_on_host` before closing the issue that carried it: was the new system disk encrypted, and if not, why.
+Ask the owner then for the open acceptance decision on that disk (`knowledge-base/legal/audits/2026-12-counsel-review-14388.md`).
+
 ### The inherited-done preflight: how it reads the flag and why (#8252, #9927)
 
 This section holds the rationale that used to sit as comments above the preflight step in

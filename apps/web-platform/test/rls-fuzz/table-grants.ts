@@ -211,6 +211,22 @@ const INTERNAL: Record<string, string> = {
   factory_runs: "service-role RPC-only ADR-344 run state (migration 204, Ref #14038, PA-42 dark): no api-role table privilege, access only via factory_* SECURITY DEFINER RPCs",
   factory_approvals: "service-role RPC-only ADR-309/ADR-344 factory approvals (migration 204, Ref #14038, PA-42 dark): no api-role table privilege, access only via factory_* SECURITY DEFINER RPCs",
   factory_action_intents: "service-role RPC-only ADR-344 action intents (migration 204, Ref #14038, PA-42 dark): no api-role table privilege, access only via factory_* SECURITY DEFINER RPCs",
+  // Migrations 207-211 (Stage-2 PR C, #14404, dark behind flag): hosted OpenCode credential lifecycle, residency, authorization, and cap ledger stores.
+  api_key_leases: "service-role RPC-only metadata-only credential leases (migration 207, #14404): no api-role table privilege",
+  api_key_lifecycle_events: "service-role RPC-only WORM credential lifecycle audit log (migration 207, #14404): no api-role table privilege",
+  api_key_lifecycle_events_id_seq: "owned by RPC-only WORM table api_key_lifecycle_events (migration 207, #14404): no api-role sequence privilege",
+  opencode_residency_policies: "service-role RPC-only residency policy store (migration 208, #14404): no api-role table privilege",
+  opencode_residency_events: "service-role RPC-only WORM residency audit log (migration 208, #14404): no api-role table privilege",
+  opencode_residency_events_id_seq: "owned by RPC-only WORM table opencode_residency_events (migration 208, #14404): no api-role sequence privilege",
+  customer_authorization_grants: "RPC-only customer authorization grants (migration 209, #14404): no api-role table privilege",
+  customer_authorization_events: "RPC-only WORM hash-chained customer authorization events (migration 209, #14404): no api-role table privilege",
+  customer_authorization_events_id_seq: "owned by RPC-only WORM table customer_authorization_events (migration 209, #14404): no api-role sequence privilege",
+  customer_authorization_receipts: "RPC-only WORM customer authorization receipts (migration 209, #14404): no api-role table privilege",
+  opencode_budget_policies: "service-role RPC-only OpenCode budget policy authority (migration 211, #14404): no api-role table privilege",
+  opencode_cap_reservations: "service-role RPC-only OpenCode cap reservation ledger (migration 211, #14404): no api-role table privilege",
+  opencode_cap_events: "service-role RPC-only WORM OpenCode cap audit events (migration 211, #14404): no api-role table privilege",
+  opencode_cap_events_id_seq: "owned by RPC-only WORM table opencode_cap_events (migration 211, #14404): no api-role sequence privilege",
+  opencode_usage_events: "service-role RPC-only WORM financial usage store (migration 211, #14404): no api-role table privilege",
 };
 
 /**
@@ -296,6 +312,37 @@ const OVERRIDES: Record<string, RegistryEntry> = {
   // RLS enabled with zero policies; PUBLIC, anon, authenticated revoked; service_role holds SELECT ONLY for Art. 15 DSAR export (mutations strictly via SECURITY DEFINER RPCs).
   "credential_broker_b1_personnel": exposed({ service_role: ["SELECT"] }, { provenance: "migration 202 (#11637 PR-3c): service_role SELECT only for Art. 15 DSAR export (dsar-export.ts); mutations strictly via SECURITY DEFINER RPCs; anon/authenticated revoked" }),
   "credential_broker_b11_notices": exposed({ service_role: ["SELECT"] }, { provenance: "migration 202 (#11637 PR-3c): service_role SELECT only for Art. 15 DSAR export (dsar-export.ts); mutations strictly via SECURITY DEFINER RPCs; anon/authenticated revoked" }),
+  // Migration 207 (#14404, CTO T44): api_key_versions sole OpenRouter store; service_role holds column-level SELECT ONLY on the 20 non-ciphertext metadata columns for Art. 15 DSAR export (encrypted_key/iv/auth_tag never selectable via data API).
+  "api_key_versions": exposed(
+    {},
+    {
+      columns: {
+        service_role: {
+          id: ["SELECT"],
+          credential_id: ["SELECT"],
+          credential_version: ["SELECT"],
+          organization_id: ["SELECT"],
+          workspace_id: ["SELECT"],
+          credential_owner_user_id: ["SELECT"],
+          provider: ["SELECT"],
+          key_purpose: ["SELECT"],
+          content_scope_id: ["SELECT"],
+          encryption_envelope_version: ["SELECT"],
+          status: ["SELECT"],
+          local_state: ["SELECT"],
+          provider_state: ["SELECT"],
+          key_fingerprint_sha256: ["SELECT"],
+          candidate_expires_at: ["SELECT"],
+          validated_at: ["SELECT"],
+          promoted_at: ["SELECT"],
+          ciphertext_nulled_at: ["SELECT"],
+          created_at: ["SELECT"],
+          updated_at: ["SELECT"],
+        },
+      },
+      provenance: "migration 207 (#14404, CTO T44): service_role column-level SELECT on non-ciphertext metadata columns only for Art. 15 DSAR export; encrypted_key/iv/auth_tag never selectable via data API; anon/authenticated revoked",
+    },
+  ),
 };
 
 const SNAPSHOT_GRANTS = parseSnapshotGrants(readFileSync(SNAPSHOT_PATH, "utf8"));

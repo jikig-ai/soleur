@@ -94,3 +94,39 @@ describe("OpenCode Model-1 (Soleur-owned per-tenant) credential provider", () =>
     await expect(provider.acquire()).rejects.toMatchObject({ code: "opencode_model1_key_missing" });
   });
 });
+
+describe("Stage-1 PR B W03/W06 — synthetic OpenRouter BYOK lease fixture", () => {
+  it("decrypts a synthetic openrouter row with mode=byok, enforces logout latch, and fails closed on missing row", async () => {
+    const { encryptKey } = await import("@/server/byok");
+    const { createOpencodeByokProvider } = await import("@/server/opencode-credential-provider");
+    const userId = "user-synthetic-openrouter-09";
+    const decoy = "decoy-openrouter-synthetic-lease-01";
+    const enc = encryptKey(decoy, userId);
+
+    const provider = createOpencodeByokProvider({
+      userId,
+      providerId: "openrouter",
+      load: async () => ({
+        encrypted_key: enc.encrypted.toString("base64"),
+        iv: enc.iv.toString("base64"),
+        auth_tag: enc.tag.toString("base64"),
+        key_version: 2,
+      }),
+    });
+
+    const lease = await provider.acquire();
+    expect(lease.providerId).toBe("openrouter");
+    expect(lease.credentialSource).toBe("byok");
+    expect(lease.accessToken).toBe(decoy);
+
+    await provider.logout();
+    await expect(provider.acquire()).rejects.toMatchObject({ code: "opencode_credentials_logged_out" });
+
+    const missing = createOpencodeByokProvider({
+      userId,
+      providerId: "openrouter",
+      load: async () => null,
+    });
+    await expect(missing.acquire()).rejects.toMatchObject({ code: "opencode_credentials_missing" });
+  });
+});

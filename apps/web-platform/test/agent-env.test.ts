@@ -569,3 +569,16 @@ describe("buildAgentEnv brokerLive (the flag-on row)", () => {
     expect(() => buildAgentEnv(CRED, undefined, { egressProxy: EGRESS, gitAskpassScriptPath: ASKPASS, brokerLive: { ...LIVE, brokerPlaceholder } })).toThrow(/brokerLive/);
   });
 });
+
+describe("CTO T1 / W02 — hosted-OpenCode-only legacy exclusion (OPENROUTER_API_KEY)", () => {
+  test("excludes OPENROUTER_API_KEY from ALLOWED_SERVICE_ENV_VARS and never injects it into legacy Claude sessions", () => {
+    expect(ALLOWED_SERVICE_ENV_VARS.has("OPENROUTER_API_KEY")).toBe(false);
+    expect(ALLOWED_SERVICE_ENV_VARS.has("PLAUSIBLE_API_KEY")).toBe(true);
+    const out = buildAgentEnv(
+      { value: "sk-ant-test", scheme: "api_key" },
+      { OPENROUTER_API_KEY: "decoy-openrouter-value", PLAUSIBLE_API_KEY: "plausible-val" },
+    );
+    expect(out).not.toHaveProperty("OPENROUTER_API_KEY");
+    expect(out.PLAUSIBLE_API_KEY).toBe("plausible-val");
+  });
+});

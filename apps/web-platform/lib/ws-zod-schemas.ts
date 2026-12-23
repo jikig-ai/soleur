@@ -545,6 +545,15 @@ const usageUpdateSchema = z.strictObject({
   // Tighten to required in a follow-up after the old build ages out.
   cacheReadInputTokens: z.number().optional(),
   cacheCreationInputTokens: z.number().optional(),
+  // Stage-2 PR C (W19/W20): additive OpenCode versioned usage provenance fields.
+  usageSchemaVersion: z.literal("opencode.usage.v1").optional(),
+  costProvenance: z.enum(["reported", "estimated", "unavailable"]).optional(),
+  tokensProvenance: z.enum(["reported", "estimated", "unavailable"]).optional(),
+  upstreamAttempts: z.literal(1).optional(),
+  attemptId: z.string().min(1).max(128).optional(),
+  reservationId: z.uuid().optional(),
+  usageEventId: z.uuid().optional(),
+  projectionSchemaVersion: z.string().min(1).max(64).optional(),
   seq: replaySeqSchema,
 });
 const fanoutTruncatedSchema = z.strictObject({
