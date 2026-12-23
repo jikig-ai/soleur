@@ -535,7 +535,7 @@ logs:
   where: "plan and apply logs in the 0700 tmpfs directory"
   retention: "a reviewed plan stays until it is applied or the runtime directory is cleared; a failed run removes its own"
 discoverability_test:
-  command: bash -c 'bash apps/factory-orchestrator/infra/scripts/runner-apply.sh 2>&1; true'
+  command: python3 -c "print(__import__('subprocess').run(['bash','apps/factory-orchestrator/infra/scripts/runner-apply.sh'],capture_output=True,text=True).stderr)"
   expected_output: "--preflight"
 ```
 
