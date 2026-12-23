@@ -2628,21 +2628,47 @@ describe("01-hardening.conf ML-KEM-first hybrid-PQ KexAlgorithms contract (#1377
     kexLines: string[];
   }
 
-  // Deterministic line-oriented extractor over cloud-init write_files: entries (never tripped by
-  // Terraform %{ if ... } directives that break raw YAML parsers, anchored to KexAlgorithms
-  // inside /etc/ssh/sshd_config.d/01-hardening.conf, counting duplicates, and flagging any drop-in sorting before 01-hardening.conf).
+  // Deterministic YAML list-item extractor over cloud-init write_files: entries (never tripped by
+  // Terraform %{ if ... } directives that break raw YAML parsers, handles arbitrary key order
+  // within each list item including `content:` before `path:`, skips block-scalar bodies of
+  // non-hardening entries so embedded `path:` lines never false-match, counts duplicate
+  // `/etc/ssh/sshd_config.d/01-hardening.conf` entries, and flags any drop-in sorting before it).
   function extractHardeningKex(templateText: string): HardeningKexExtract {
     const lines = templateText.replace(/\r\n/g, "\n").split("\n");
     let inWriteFiles = false;
-    let entryIndent = -1;
-    let inHardeningEntry = false;
+    let itemDashIndent = -1;
+    let inItem = false;
+    let itemPath: string | null = null;
+    let itemContentLines: string[] = [];
+    let collectingContent = false;
     let contentKeyIndent = -1;
     let blockIndent = -1;
-    let collectingContent = false;
     let foundEntry = false;
     let entryCount = 0;
     const shadowingDropIns: string[] = [];
     const contentLines: string[] = [];
+
+    const flushItem = () => {
+      if (!inItem) return;
+      if (itemPath) {
+        const m = /^\/etc\/ssh\/sshd_config\.d\/([^\s'"]+\.conf)$/.exec(itemPath);
+        if (m) {
+          const dropInBase = m[1];
+          if (dropInBase === "01-hardening.conf") {
+            entryCount++;
+            foundEntry = true;
+            contentLines.push(...itemContentLines);
+          } else if (dropInBase < "01-hardening.conf") {
+            // OpenSSH parses Include /etc/ssh/sshd_config.d/*.conf in C/ASCII lexicographic order
+            // with first-match-wins: any *.conf sorting before "01-hardening.conf" shadows it.
+            shadowingDropIns.push(itemPath);
+          }
+        }
+      }
+      inItem = false;
+      itemPath = null;
+      itemContentLines = [];
+    };
 
     for (const line of lines) {
       if (!inWriteFiles) {
@@ -2651,66 +2677,60 @@ describe("01-hardening.conf ML-KEM-first hybrid-PQ KexAlgorithms contract (#1377
         }
         continue;
       }
-      // Top-level key ends write_files:
-      if (/^[A-Za-z0-9_]+:/.test(line)) {
-        break;
-      }
 
       if (collectingContent) {
         if (line.trim() === "") {
-          contentLines.push("");
+          itemContentLines.push("");
           continue;
         }
         const indent = line.length - line.trimStart().length;
         if (indent <= contentKeyIndent) {
           collectingContent = false;
-          inHardeningEntry = false;
           blockIndent = -1;
-          // Fall through so a subsequent `- path:` on this line is still scanned.
+          // Fall through so a subsequent key, `- ` item, or top-level section is parsed normally.
         } else {
           if (blockIndent === -1) blockIndent = indent;
-          contentLines.push(line.slice(Math.min(blockIndent, indent)));
+          itemContentLines.push(line.slice(Math.min(blockIndent, indent)));
           continue;
         }
       }
 
-      const anyDropInMatch =
-        /^(\s*)(?:-\s+)?path:\s*['"]?(\/etc\/ssh\/sshd_config\.d\/([^\s'"]+\.conf))['"]?\s*(?:#.*)?$/.exec(
-          line,
-        );
-      if (anyDropInMatch) {
-        const dropInPath = anyDropInMatch[2];
-        const dropInBase = anyDropInMatch[3];
-        if (dropInBase === "01-hardening.conf") {
-          entryCount++;
-          foundEntry = true;
-          inHardeningEntry = true;
-          entryIndent = anyDropInMatch[1].length;
-          continue;
-        }
-        // OpenSSH parses Include /etc/ssh/sshd_config.d/*.conf in C/ASCII lexicographic order
-        // with first-match-wins: any *.conf sorting before "01-hardening.conf" shadows it.
-        if (dropInBase < "01-hardening.conf") {
-          shadowingDropIns.push(dropInPath);
-          inHardeningEntry = false;
-          continue;
-        }
+      // Top-level key ends write_files:
+      if (/^[A-Za-z0-9_]+:/.test(line)) {
+        break;
       }
 
-      if (inHardeningEntry) {
-        const indent = line.length - line.trimStart().length;
-        if (line.trim() !== "" && !line.trimStart().startsWith("#") && indent <= entryIndent) {
-          inHardeningEntry = false;
-          continue;
-        }
-        const contentMatch = /^(\s*)content:\s*\|[-+]?\s*(?:#.*)?$/.exec(line);
-        if (contentMatch) {
-          contentKeyIndent = contentMatch[1].length;
-          blockIndent = -1;
-          collectingContent = true;
-        }
+      const trimmed = line.trim();
+      if (trimmed === "" || trimmed.startsWith("#")) {
+        continue;
+      }
+
+      const dashMatch = /^(\s*)-\s+(.*)$/.exec(line);
+      if (dashMatch && (itemDashIndent === -1 || dashMatch[1].length <= itemDashIndent)) {
+        flushItem();
+        inItem = true;
+        itemDashIndent = dashMatch[1].length;
+      }
+
+      if (!inItem) continue;
+
+      const pathMatch =
+        /^(\s*)(?:-\s+)?path:\s*['"]?([^\s'"#]+)['"]?\s*(?:#.*)?$/.exec(line);
+      if (pathMatch) {
+        itemPath = pathMatch[2];
+        continue;
+      }
+
+      const contentMatch = /^(\s*)(?:-\s+)?content:\s*[|>][-+]?\s*(?:#.*)?$/.exec(line);
+      if (contentMatch) {
+        // Column of the `content:` key itself (e.g. 4 for both `  - content: |` and `    content: |`),
+        // so sibling keys at the same column (`    path:`) terminate the block scalar cleanly.
+        contentKeyIndent = line.indexOf("content:");
+        blockIndent = -1;
+        collectingContent = true;
       }
     }
+    flushItem();
 
     const kexLines = contentLines.filter((l) =>
       /^[ \t]*KexAlgorithms(?:[ \t]*=[ \t]*|[ \t]+)\S/i.test(l),
@@ -2885,19 +2905,36 @@ describe("01-hardening.conf ML-KEM-first hybrid-PQ KexAlgorithms contract (#1377
     expect(res.ok).toBe(false);
   });
 
-  test("mutation 6 (non-canonical must-PASS): valid Ubuntu 26.04 ML-KEM-first + sntrup761 + EC subset passes", () => {
+  test("mutation 6 (non-canonical must-PASS): valid Ubuntu 26.04 ML-KEM-first + sntrup761 + EC subset passes across key orders and embedded non-hardening content", () => {
     const nonCanonical = [
       "write_files:",
+      "  - path: /etc/motd",
+      "    content: |",
+      "      path: /etc/ssh/sshd_config.d/00-fake.conf",
       "  - path: /etc/ssh/sshd_config.d/01-hardening.conf",
       "    content: |",
       "      PasswordAuthentication no",
       "      KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256,ecdh-sha2-nistp256",
       "    owner: root:root",
     ].join("\n");
+    const ownerFirst = [
+      "write_files:",
+      "  - owner: root:root",
+      "    path: /etc/ssh/sshd_config.d/01-hardening.conf",
+      "    content: |",
+      "      KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256,ecdh-sha2-nistp256",
+    ].join("\n");
+    const contentFirst = [
+      "write_files:",
+      "  - content: |",
+      "      KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256,ecdh-sha2-nistp256",
+      "    path: /etc/ssh/sshd_config.d/01-hardening.conf",
+      "    owner: root:root",
+    ].join("\n");
     const res = checkHardeningKexContract([
       { name: "t1.yml", content: nonCanonical },
-      { name: "t2.yml", content: nonCanonical },
-      { name: "t3.yml", content: nonCanonical },
+      { name: "t2.yml", content: ownerFirst },
+      { name: "t3.yml", content: contentFirst },
       { name: "t4.yml", content: nonCanonical },
       { name: "t5.yml", content: nonCanonical },
     ]);

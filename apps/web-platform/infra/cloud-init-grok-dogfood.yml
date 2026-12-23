@@ -92,7 +92,9 @@ write_files:
         || echo "WARN: grok not on PATH after install"
 
 runcmd:
-  - systemctl restart ssh || echo "WARN: systemctl restart ssh failed" >&2
+  - |
+    mkdir -p /run/sshd
+    /usr/sbin/sshd -t && systemctl restart ssh
   - mkdir -p /home/dogfood/soleur /var/log/grok-dogfood /home/dogfood/.grok
   - chown -R dogfood:dogfood /home/dogfood /var/log/grok-dogfood
   - bash /usr/local/bin/grok-dogfood-install-cli.sh

@@ -165,55 +165,71 @@ done
 yes "the render applies the same strip+gzip as prod (byte-fidelity is the evidence)" \
   "grep -qF 'base64gzip' '$REH_CODE' && grep -qF 'inngest_rationale_strip' '$REH_CODE'"
 # (#13777) OS image literal parity between inngest-host.tf and inngest-provision-rehearsal/rehearsal.tf.
+# Uses shared lib/hcl-server-image.py (comment-/heredoc-/string-aware depth == 1 + override/json refusal).
+_INNG_HCL_HELPER="$DIR/lib/hcl-server-image.py"
+_inng_check_image_parity() {
+  local _p _r
+  _p="$(printf '%s' "$1" | python3 "$_INNG_HCL_HELPER" --resource inngest 2>/dev/null)" || return 1
+  _r="$(printf '%s' "$2" | python3 "$_INNG_HCL_HELPER" --resource rehearsal 2>/dev/null)" || return 1
+  [[ -n "$_p" && "$_p" == "$_r" ]] || return 1
+  printf '%s\n' "$_p"
+}
 cases=$((cases + 1))
-if _inng_img="$(python3 - "$DIR/inngest-host.tf" "$REH/rehearsal.tf" <<'PY'
-import re, sys
-def extract(path, res):
-    src = open(path).read()
-    out, i, n, in_str, esc = [], 0, len(src), False, False
-    while i < n:
-        c = src[i]
-        if in_str:
-            out.append(c)
-            if esc: esc = False
-            elif c == "\\": esc = True
-            elif c == '"': in_str = False
-            i += 1
-        elif c == '"': in_str = True; out.append(c); i += 1
-        elif c == "/" and i + 1 < n and src[i + 1] == "*":
-            end = src.find("*/", i + 2)
-            if end == -1: sys.exit(1)
-            out.append("\n" * src[i:end + 2].count("\n")); i = end + 2
-        elif c == "#" or (c == "/" and i + 1 < n and src[i + 1] == "/"):
-            nl = src.find("\n", i)
-            if nl == -1: break
-            i = nl
-        else: out.append(c); i += 1
-    hdr = re.compile(r'^\s*resource\s+"hcloud_server"\s+"' + re.escape(res) + r'"\s*\{')
-    img_re = re.compile(r'^\s*image\s*=\s*"([^"]+)"\s*$')
-    in_blk, depth, imgs = False, 0, []
-    for line in "".join(out).splitlines():
-        if not in_blk:
-            if hdr.match(line):
-                in_blk = True; depth = line.count("{") - line.count("}")
-                if depth <= 0: in_blk = False
-            continue
-        if depth == 1:
-            m = img_re.match(line)
-            if m: imgs.append(m.group(1))
-        depth += line.count("{") - line.count("}")
-        if depth <= 0: break
-    if len(imgs) != 1: sys.exit(1)
-    return imgs[0]
-p, r = extract(sys.argv[1], "inngest"), extract(sys.argv[2], "rehearsal")
-if p != r or p != "ubuntu-26.04":
-    print(f"prod={p} rehearsal={r}", file=sys.stderr); sys.exit(1)
-print(p)
-PY
-)"; then
-  pass "inngest-host.tf and inngest-provision-rehearsal/rehearsal.tf pin identical OS image (${_inng_img}) (#13777)"
+if _inng_p="$(python3 "$_INNG_HCL_HELPER" --check-dir "$DIR" --file "$DIR/inngest-host.tf" --resource inngest 2>/dev/null)" \
+   && _inng_r="$(python3 "$_INNG_HCL_HELPER" --check-dir "$REH" --file "$REH/rehearsal.tf" --resource rehearsal 2>/dev/null)" \
+   && [[ -n "$_inng_p" && "$_inng_p" == "$_inng_r" && "$_inng_p" == "ubuntu-26.04" ]]; then
+  pass "inngest-host.tf and inngest-provision-rehearsal/rehearsal.tf pin identical OS image (${_inng_p}) with no override/json tf files (#13777)"
 else
-  fail "inngest-host.tf and inngest-provision-rehearsal/rehearsal.tf OS image parity/26.04 check failed (#13777)"
+  fail "inngest-host.tf (${_inng_p:-missing}) and inngest-provision-rehearsal/rehearsal.tf (${_inng_r:-missing}) OS image parity/26.04 or override check failed (#13777)"
+fi
+cases=$((cases + 1))
+if ! _inng_check_image_parity "" 'resource "hcloud_server" "rehearsal" { image = "ubuntu-26.04" }' >/dev/null; then
+  pass "image parity mutant 1 (missing hcloud_server block) rejected"
+else
+  fail "image parity mutant 1 (missing hcloud_server block) was not rejected"
+fi
+cases=$((cases + 1))
+if ! _inng_check_image_parity 'resource "hcloud_server" "inngest" {
+  image = "ubuntu-26.04"
+}' 'resource "hcloud_server" "rehearsal" {
+  image = "ubuntu-24.04"
+}' >/dev/null; then
+  pass "image parity mutant 2 (cross-OS drift 26.04 vs 24.04) rejected"
+else
+  fail "image parity mutant 2 (cross-OS drift 26.04 vs 24.04) was not rejected"
+fi
+cases=$((cases + 1))
+if ! _inng_check_image_parity 'resource "hcloud_server" "inngest" {
+  image = "ubuntu-26.04"
+}' 'resource "hcloud_server" "rehearsal" {
+  # image = "ubuntu-26.04"
+  labels = {
+    note  = "}"
+    image = "ubuntu-26.04"
+  }
+}' >/dev/null; then
+  pass "image parity mutant 3 (comment + nested labels string-brace decoy) rejected"
+else
+  fail "image parity mutant 3 (comment + nested labels string-brace decoy) was not rejected"
+fi
+cases=$((cases + 1))
+_inng_ovr_tmp="$(mktemp -d "${TMPDIR:-/tmp}/inng-ovr.XXXXXX")"
+printf '{"resource": {"hcloud_server": {"rehearsal": {"image": "ubuntu-24.04"}}}}\n' > "$_inng_ovr_tmp/override.tf.json"
+if ! python3 "$_INNG_HCL_HELPER" --check-dir "$_inng_ovr_tmp" --file "$REH/rehearsal.tf" --resource rehearsal >/dev/null 2>&1; then
+  pass "image parity mutant 4 (planted override.tf.json in root) rejected"
+else
+  fail "image parity mutant 4 (planted override.tf.json in root) was not rejected"
+fi
+rm -rf "$_inng_ovr_tmp"
+cases=$((cases + 1))
+if _inng_check_image_parity 'resource "hcloud_server" "inngest" {
+  image = "ubuntu-28.04" # pinned
+}' 'resource "hcloud_server" "rehearsal" {
+  image = "ubuntu-28.04" /* mirror */
+}' >/dev/null; then
+  pass "image parity mutant 5 (non-canonical matching ubuntu-28.04 with trailing comments) passes"
+else
+  fail "image parity mutant 5 (non-canonical matching ubuntu-28.04 with trailing comments) unexpectedly failed"
 fi
 yes "inngest_doppler_config threads the scratch config into the render" \
   "grep -qF 'inngest_doppler_config = local.rehearsal_doppler_config' '$REH_CODE'"
@@ -361,7 +377,7 @@ yes "the passphrase import-rehearsal sibling suite exists and is executable" \
   "[[ -x '$DIR/inngest-redis-luks-import-rehearsal.test.sh' ]] && bash -n '$DIR/inngest-redis-luks-import-rehearsal.test.sh'"
 
 # ── floor (ADR-193) ───────────────────────────────────────────────────────────
-MIN=41
+MIN=97
 if (( cases < MIN )); then
   printf '[FATAL] anti-vacuity floor: only %s assertions ran, floor is %s\n' "$cases" "$MIN" >&2
   exit 1

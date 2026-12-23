@@ -455,7 +455,7 @@ resource "hcloud_server" "web" {
   # residual launcher + call-sites, exactly as git-data adopted it in #5927. NOT a reversal
   # of #5921.
   #
-  # Decode contract (identical to git-data.tf, same ubuntu-24.04 image): Hetzner base64-decodes
+  # Decode contract (identical to git-data.tf, same ubuntu-26.04 image): Hetzner base64-decodes
   # the stored string (DataSourceHetzner.maybe_b64decode, ≥20.3) → raw gzip bytes (magic 1f 8b)
   # → cloud-init auto-gunzips → byte-identical #cloud-config, so every runcmd / write_files /
   # ${host_scripts_content_hash} runs unchanged. base64 is MANDATORY on Hetzner, which makes

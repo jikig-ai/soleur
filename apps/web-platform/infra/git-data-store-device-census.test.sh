@@ -553,6 +553,9 @@ else fail "G row6: the prefix mutant did not accept '${STORE_SRC%?}' (rc=$_rc6) 
 M7a="$MUT/row7a.yml"; sed 's|^      AuthorizedKeysFile .ssh/authorized_keys$|      AuthorizedKeysFile .ssh/authorized_keys\n      AcceptEnv GIT_DATA_*|' "$TEMPLATE" > "$M7a"
 _landed "G row7a (AcceptEnv widened)" "$TEMPLATE" "$M7a" 1
 _red "G row7a (AcceptEnv widened)" "$(sshd_env_gaps "$M7a" | tr '\n' ' ')" "acceptenv-widened:GIT_DATA_*"
+M7a2="$MUT/row7a2.yml"; sed 's|^      AuthorizedKeysFile .ssh/authorized_keys$|      AuthorizedKeysFile .ssh/authorized_keys\n      acceptenv=GIT_DATA_*|' "$TEMPLATE" > "$M7a2"
+_landed "G row7a2 (lowercase acceptenv= widened)" "$TEMPLATE" "$M7a2" 1
+_red "G row7a2 (lowercase acceptenv= widened)" "$(sshd_env_gaps "$M7a2" | tr '\n' ' ')" "acceptenv-widened:GIT_DATA_*"
 M7b="$MUT/row7b.yml"; sed 's|^      AuthorizedKeysFile .ssh/authorized_keys$|      AuthorizedKeysFile .ssh/authorized_keys\n      PermitUserEnvironment yes|' "$TEMPLATE" > "$M7b"
 _landed "G row7b (PermitUserEnvironment yes)" "$TEMPLATE" "$M7b" 1
 _red "G row7b (PermitUserEnvironment yes)" "$(sshd_env_gaps "$M7b" | tr '\n' ' ')" "permituserenvironment-yes"
@@ -588,7 +591,7 @@ else fail "G row9: the real script did not fail closed on a findmnt-less PATH (r
 # ── FLOOR + LEDGER (ADR-193: reported with printf + exit, never through pass()/fail()) ─────
 # MUTANT_FLOOR = the Guard 1 matrix rows this suite drives as landed mutations: rows 1, 2, 3,
 # 4, 5, 6, 7a, 7b, 7c, 8, 9 = 11.
-MUTANT_FLOOR=11
+MUTANT_FLOOR=12
 if [ "$MUTANTS_RUN" -lt "$MUTANT_FLOOR" ]; then
   printf 'FAIL MUTANT FLOOR: only %s mutants executed, floor is %s — a matrix row did not land or was deleted.\n' "$MUTANTS_RUN" "$MUTANT_FLOOR" >&2
   exit 1
@@ -605,7 +608,8 @@ fi
 # detects truncation notices. Measured total: 83.
 # +2 (#5274): C2's post-strip GIT_DATA_PLAINTEXT_VOLUME_ID position and its no-export row.
 # +1 (#13777 CTO T7): D3b extracted acceptenv predicate runtime allow/reject row.
-FLOOR=86
+# +2 (#13777 review): G row7a2 lowercase acceptenv= mutant (landed + red).
+FLOOR=88
 _ran=$((passes + fails))
 if [ "$_ran" -lt "$FLOOR" ]; then
   printf 'FAIL ANTI-VACUITY: only %s assertions ran, floor is %s — cases were deleted, skipped, or the suite exited early.\n' "$_ran" "$FLOOR" >&2

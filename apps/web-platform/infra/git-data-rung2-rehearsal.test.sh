@@ -493,87 +493,27 @@ fi
 # LEG 4 (#13777 Guard 3): OS `image` LITERAL PARITY BETWEEN git-data.tf AND rung2-rehearsal/rehearsal.tf.
 # git_data_rung2_rehearsal_gate hashes templates and payloads, never the server's `image` attribute,
 # so a cross-OS drift between production and the rehearsal root would pass every hash check while
-# rehearsing a different Ubuntu LTS. Block-scoped (depth == 1 inside resource "hcloud_server" "<name>"),
-# comment-stripped (`#`, `//`, and `/* ... */`), and refuses *_override.tf files in both roots so neither
-# prose, nested labels={}, nor a sibling hcloud_server block can spoof the match.
+# rehearsing a different Ubuntu LTS. Uses shared lib/hcl-server-image.py (string-/comment-/heredoc-aware
+# brace-depth == 1 inside resource "hcloud_server" "<name>", stdin/file input, and refuses override.tf /
+# *_override.tf / override.tf.json / *_override.tf.json / *.tf.json in both roots).
+_HCL_IMG_HELPER="$DIR/lib/hcl-server-image.py"
 _gdr2_extract_server_image() {
-  python3 - "$1" "$2" <<'PY'
-import re, sys
-res = sys.argv[1]
-src = sys.argv[2]
-# Strip /* ... */ block comments first, then line comments (# or //) outside quoted strings.
-out = []
-i, n, in_str, esc = 0, len(src), False, False
-while i < n:
-    c = src[i]
-    if in_str:
-        out.append(c)
-        if esc:
-            esc = False
-        elif c == "\\":
-            esc = True
-        elif c == '"':
-            in_str = False
-        i += 1
-    elif c == '"':
-        in_str = True
-        out.append(c)
-        i += 1
-    elif c == "/" and i + 1 < n and src[i + 1] == "*":
-        end = src.find("*/", i + 2)
-        if end == -1:
-            sys.exit(1)
-        out.append("\n" * src[i:end + 2].count("\n"))
-        i = end + 2
-    elif c == "#" or (c == "/" and i + 1 < n and src[i + 1] == "/"):
-        nl = src.find("\n", i)
-        if nl == -1:
-            break
-        i = nl
-    else:
-        out.append(c)
-        i += 1
-cleaned = "".join(out)
-hdr = re.compile(r'^\s*resource\s+"hcloud_server"\s+"' + re.escape(res) + r'"\s*\{')
-img_re = re.compile(r'^\s*image\s*=\s*"([^"]+)"\s*$')
-in_blk, depth, imgs = False, 0, []
-for line in cleaned.splitlines():
-    if not in_blk:
-        if hdr.match(line):
-            in_blk = True
-            depth = line.count("{") - line.count("}")
-            if depth <= 0:
-                in_blk = False
-        continue
-    if depth == 1:
-        m = img_re.match(line)
-        if m:
-            imgs.append(m.group(1))
-    depth += line.count("{") - line.count("}")
-    if depth <= 0:
-        break
-if len(imgs) != 1:
-    sys.exit(1)
-print(imgs[0])
-PY
+  printf '%s' "$2" | python3 "$_HCL_IMG_HELPER" --resource "$1"
 }
 _gdr2_check_image_parity() {
   local _prod_hcl="$1" _reh_hcl="$2" _p_img _r_img
-  _p_img="$(_gdr2_extract_server_image "git_data" "$_prod_hcl")" || return 1
-  _r_img="$(_gdr2_extract_server_image "rehearsal" "$_reh_hcl")" || return 1
+  _p_img="$(_gdr2_extract_server_image "git_data" "$_prod_hcl" 2>/dev/null)" || return 1
+  _r_img="$(_gdr2_extract_server_image "rehearsal" "$_reh_hcl" 2>/dev/null)" || return 1
   [[ -n "$_p_img" && "$_p_img" == "$_r_img" ]] || return 1
   printf '%s\n' "$_p_img"
 }
-_prod_tf_raw="$(cat "$DIR/git-data.tf")"
-_reh_tf_raw="$(cat "$REH/rehearsal.tf")"
-_ovr_files="$(find "$DIR" "$REH" -maxdepth 1 -name '*_override.tf' -o -name 'override.tf' 2>/dev/null || true)"
 cases=$((cases + 1))
-if [[ -z "$_ovr_files" ]] && _shared_img="$(_gdr2_check_image_parity "$_prod_tf_raw" "$_reh_tf_raw")" && [[ "$_shared_img" == "ubuntu-26.04" ]]; then
-  pass "git-data.tf and rung2-rehearsal/rehearsal.tf pin identical OS image (${_shared_img}) with no override.tf (Guard 3)"
+if _prod_img="$(python3 "$_HCL_IMG_HELPER" --check-dir "$DIR" --file "$DIR/git-data.tf" --resource git_data 2>/dev/null)" \
+   && _reh_img="$(python3 "$_HCL_IMG_HELPER" --check-dir "$REH" --file "$REH/rehearsal.tf" --resource rehearsal 2>/dev/null)" \
+   && [[ -n "$_prod_img" && "$_prod_img" == "$_reh_img" && "$_prod_img" == "ubuntu-26.04" ]]; then
+  pass "git-data.tf and rung2-rehearsal/rehearsal.tf pin identical OS image (${_prod_img}) with no override/json tf files (Guard 3)"
 else
-  _prod_img="$(_gdr2_extract_server_image "git_data" "$_prod_tf_raw" || true)"
-  _reh_img="$(_gdr2_extract_server_image "rehearsal" "$_reh_tf_raw" || true)"
-  fail "git-data.tf (${_prod_img:-missing}) and rung2-rehearsal/rehearsal.tf (${_reh_img:-missing}) OS image parity/26.04 check failed (overrides=${_ovr_files:-none}) (Guard 3)"
+  fail "git-data.tf (${_prod_img:-missing}) and rung2-rehearsal/rehearsal.tf (${_reh_img:-missing}) OS image parity/26.04 or override check failed (Guard 3)"
 fi
 # Guard 3 Mutation 1 (dispatch vacuity): empty or missing hcloud_server block must fail.
 cases=$((cases + 1))
@@ -621,19 +561,30 @@ if ! _gdr2_check_image_parity 'resource "hcloud_server" "git_data" {
 else
   fail "Guard 3 mutant 3b (comment-only #, //, /* */ decoy inside rehearsal) was not rejected"
 fi
-# Guard 3 Mutation 3c (nested labels decoy): labels = { image = "ubuntu-26.04" } at depth 2 must fail.
+# Guard 3 Mutation 3c (nested labels decoy including unbalanced string brace): labels = { note = "}" \n image = "ubuntu-26.04" } at depth 2 must fail.
 cases=$((cases + 1))
 if ! _gdr2_check_image_parity 'resource "hcloud_server" "git_data" {
   image = "ubuntu-26.04"
 }' 'resource "hcloud_server" "rehearsal" {
   labels = {
+    note  = "}"
     image = "ubuntu-26.04"
   }
 }' >/dev/null; then
-  pass "Guard 3 mutant 3c (nested labels image decoy at depth 2) rejected"
+  pass "Guard 3 mutant 3c (nested labels image decoy with unbalanced string brace at depth 2) rejected"
 else
-  fail "Guard 3 mutant 3c (nested labels image decoy at depth 2) was not rejected"
+  fail "Guard 3 mutant 3c (nested labels image decoy with unbalanced string brace at depth 2) was not rejected"
 fi
+# Guard 3 Mutation 3d (override.tf.json refusal): a planted override.tf.json in the root must fail.
+cases=$((cases + 1))
+_ovr_tmp="$(mktemp -d "${TMPDIR:-/tmp}/gdr2-ovr.XXXXXX")"
+printf '{"resource": {"hcloud_server": {"rehearsal": {"image": "ubuntu-24.04"}}}}\n' > "$_ovr_tmp/override.tf.json"
+if ! python3 "$_HCL_IMG_HELPER" --check-dir "$_ovr_tmp" --file "$REH/rehearsal.tf" --resource rehearsal >/dev/null 2>&1; then
+  pass "Guard 3 mutant 3d (planted override.tf.json in root) rejected"
+else
+  fail "Guard 3 mutant 3d (planted override.tf.json in root) was not rejected"
+fi
+rm -rf "$_ovr_tmp"
 # Guard 3 Mutation 4 (non-canonical must-PASS with trailing comments): matching non-26.04 literal with trailing #, //, /* */ comments passes.
 cases=$((cases + 1))
 if _gdr2_check_image_parity 'resource "hcloud_server" "git_data" {
@@ -3297,13 +3248,13 @@ if [[ $((passes + fails)) -ne "$cases" ]]; then
     "$passes" "$fails" "$((passes + fails))" "$cases" >&2
   exit 1
 fi
-if [[ "$cases" -lt 173 ]]; then
-  printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, floor is 173.\n' "$cases" >&2
+if [[ "$cases" -lt 174 ]]; then
+  printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, floor is 174.\n' "$cases" >&2
   printf '  Arms were deleted, skipped, or the suite exited early.\n' >&2
   printf '\n=== git-data-rung2-rehearsal: %d passed, %d failed (%d cases) ===\n\n' "$passes" "$fails" "$cases"
   exit 1
 fi
-printf '  ok   anti-vacuity floor: %d assertions ran (floor 173)\n' "$cases"
+printf '  ok   anti-vacuity floor: %d assertions ran (floor 174)\n' "$cases"
 
 printf '\n=== git-data-rung2-rehearsal: %d passed, %d failed ===\n\n' "$passes" "$fails"
 # `exit $(( fails > 0 ))`, NOT a trailing `[[ "$fails" -eq 0 ]]`. A bare final test expression

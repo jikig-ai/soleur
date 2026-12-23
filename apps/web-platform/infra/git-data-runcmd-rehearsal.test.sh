@@ -2021,7 +2021,7 @@ S1DRV
   # `sed -n 's/^STAGE_RC=//p' | tail -1`. When the container never ran at all -- image pull
   # failed, apt-get died, docker exited 125 -- there is no marker, S1_RC is empty, and
   # `${S1_RC:-none}` becomes the string "none". "none" is not "0", so the healthy assert
-  # fails with "the sshd_config stage exited <no marker> on a fresh 24.04 -- this is the boot
+  # fails with "the sshd_config stage exited <no marker> on a fresh 26.04 -- this is the boot
   # abort", and "none" is not "1", so the mutation assert fails with "without the mkdir the
   # stage exited <no marker>, expected 1". Both messages name a CAUSE THAT NEVER OCCURRED:
   # the stage did not exit anything, because it never started. That is the ADR-166/AP-021
@@ -3982,7 +3982,7 @@ total=$((passes + fails + SKIPPED_ASSERTIONS))
 # this file's own source, so they are made on every route the suite reaches at all:
 #     1  R1-PIN: UBUNTU_BASE is a tag@sha256:<64-hex> manifest-list pin
 #     1  R1-PIN: >= 6 pinned spin sites (the anti-vacuity floor on the grep)
-#     1  R1-PIN: zero unpinned `ubuntu:24.04` on non-comment lines
+#     1  R1-PIN: zero unpinned `ubuntu:26.04` on non-comment lines
 #   ----
 #     3
 # RAISED 75 -> 76 (#7481 review), ITEMISED — one assertion binding the LIVE D1 arm to
