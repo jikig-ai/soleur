@@ -1,5 +1,5 @@
 [Unit]
-Description=Runtime Bash synthetic: one real wrapped Bash call in the running web container (web host, #10455 b)
+Description=Runtime Bash synthetic: two real wrapped Bash calls in the running web container (web host, #10455 b)
 After=network-online.target docker.service
 Wants=network-online.target
 # SKIP-VS-FAIL (#10078, the #9962/#9939 pattern): /etc/default/web-bash-synthetic is

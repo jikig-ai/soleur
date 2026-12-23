@@ -7057,6 +7057,8 @@ if want_scripts; then
   run_suite "scripts/dogfood/grok-measure" bash scripts/dogfood/grok-measure.test.sh
   # ADR-350 (Wave 3B PR 1): Customer GitHub App manifest-conversion bootstrap tests.
   run_suite "scripts/bootstrap-customer-github-app" bash scripts/bootstrap-customer-github-app.test.sh
+  # ADR-350 (#14428): Tier-B ops GitHub App visibility restriction & verification tests.
+  run_suite "scripts/restrict-ops-github-app" bash scripts/restrict-ops-github-app.test.sh
   # Stock preflight gate (#6453). Registered HERE because nothing auto-discovers
   # tests/scripts/ — the bash *.test.sh glob further down does NOT include it, and
   # infra-validation.yml dispatches only apps/web-platform/infra/*.test.sh (via the runner glob). Without this line
@@ -7698,8 +7700,6 @@ if want_scripts; then
   run_suite "scripts/followthroughs/kb-semantic-oom-soak-13311" bash scripts/followthroughs/kb-semantic-oom-soak-13311.test.sh
   # #13471 / #13473: exit-code harness for notify-only soleur-repo-owner-13473 probe ({2,3,5,78}; never 0/1).
   run_suite "scripts/followthroughs/soleur-repo-owner-13473" bash scripts/followthroughs/soleur-repo-owner-13473.test.sh
-  # #13771 / ADR-343: exit-code harness for notify-only hybrid PQ SSH KEX post-replace probe ({2,3,5,78}; never 0/1).
-  run_suite "scripts/followthroughs/ssh-pq-kex-13771" bash scripts/followthroughs/ssh-pq-kex-13771.test.sh
   # #13762 retro: Guard 2 battery for the workflow-consumer selector (the ratchet lane's workflow-consumers
   # member). Explicit (no scripts/*.test.sh glob); seated just above the -live line, which must stay last.
   run_suite "scripts/workflow-consumer-suites" bash scripts/workflow-consumer-suites.test.sh

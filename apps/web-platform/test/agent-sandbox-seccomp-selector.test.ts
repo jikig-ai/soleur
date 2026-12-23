@@ -340,14 +340,14 @@ describe("probeAgentSandboxHardening verifies BOTH artifacts", () => {
   const BASE = join(APP_ROOT, "infra/bwrap-userns-clone3-deny.bpf");
   const VARIANT = join(APP_ROOT, "infra/bwrap-userns-clone3-unixdeny.bpf");
   const shimDir = join(APP_ROOT, "infra/bwrap-shim");
+  const deps = { checkSettings: () => null, shimPath: join(shimDir, "bwrap") };
   it("ok only when the base and the unixdeny artifact are both sock_filter-shaped", () => {
-    const ok = probeAgentSandboxHardening({ PATH: shimDir, [SEL]: BASE, SOLEUR_BWRAP_SECCOMP_BPF_UNIXDENY: VARIANT });
+    const ok = probeAgentSandboxHardening({ [SEL]: BASE, SOLEUR_BWRAP_SECCOMP_BPF_UNIXDENY: VARIANT }, deps);
     expect(ok).toMatchObject({ shim: true, filter: true, unixdenyFilter: true, ok: true, unixdenyBytes: 160 });
-    const missing = probeAgentSandboxHardening({
-      PATH: shimDir,
-      [SEL]: BASE,
-      SOLEUR_BWRAP_SECCOMP_BPF_UNIXDENY: join(shimDir, "absent.bpf"),
-    });
+    const missing = probeAgentSandboxHardening(
+      { [SEL]: BASE, SOLEUR_BWRAP_SECCOMP_BPF_UNIXDENY: join(shimDir, "absent.bpf") },
+      deps,
+    );
     expect(missing).toMatchObject({ filter: true, unixdenyFilter: false, ok: false, unixdenyBytes: 0 });
   });
 });

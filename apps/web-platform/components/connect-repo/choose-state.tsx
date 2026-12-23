@@ -10,9 +10,16 @@ interface ChooseStateProps {
   onSkip: () => void;
   /** feat-ui-action-feedback: hard-nav episode in flight (skip → /dashboard). */
   navPending?: boolean;
+  /** Connect click in flight (repos/detect/eligibility check). */
+  connecting?: boolean;
 }
 
-export function ChooseState({ onConnectExisting, onSkip, navPending }: ChooseStateProps) {
+export function ChooseState({
+  onConnectExisting,
+  onSkip,
+  navPending,
+  connecting,
+}: ChooseStateProps) {
   return (
     <div className="space-y-8">
       <div className="space-y-4 text-center">
@@ -48,7 +55,16 @@ export function ChooseState({ onConnectExisting, onSkip, navPending }: ChooseSta
             </p>
           </div>
           <div className="mt-6">
-            <Button variant="outlined" type="button" onClick={onConnectExisting}>Connect Project</Button>
+            <Button
+              variant="outlined"
+              type="button"
+              onClick={onConnectExisting}
+              disabled={navPending || connecting}
+              loading={connecting}
+              loadingLabel="Connect Project"
+            >
+              Connect Project
+            </Button>
           </div>
         </Card>
       </div>
@@ -58,7 +74,7 @@ export function ChooseState({ onConnectExisting, onSkip, navPending }: ChooseSta
           variant="ghost"
           type="button"
           onClick={onSkip}
-          disabled={navPending}
+          disabled={navPending || connecting}
           className="underline decoration-soleur-border-default underline-offset-2"
         >
           Skip this step

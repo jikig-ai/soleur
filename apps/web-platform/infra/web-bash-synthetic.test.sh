@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests the runtime Bash synthetic (web-bash-synthetic.sh; follow-up to #10445 via #10455, ADR-079 "Addendum — 2026-10-22 (#10455 b)").
 #
-# The synthetic `docker exec`s ONE real wrapped Bash call into the RUNNING web container and pings a per-host dead-man heartbeat
+# The synthetic `docker exec`s TWO real wrapped Bash calls into the RUNNING web container and pings a per-host dead-man heartbeat
 # ONLY on a verified pass. This suite drives the real script against a mock `docker` that copies the real output shapes and
 # preserves exit statuses, and pins GUARD 1 of the plan (no false green, no false red on a deploy):
 #   - a `no_ping` run never pings; a failed run pings /fail; a run overlapped by a container swap is never a `fail`;
@@ -137,7 +137,7 @@ case "${1:-}" in
       [[ -n "${MOCK_PRE_OUT:-}" ]] && printf '%b' "$MOCK_PRE_OUT"
       [[ "${MOCK_DISPATCHED:-1}" == 1 && -z "${MOCK_PROBE_DELAY:-}" ]] && echo SDK_BASH_DISPATCHED
       [[ -n "${MOCK_MID_LINE:-}" ]] && printf 'noise SDK_BASH_RESULT %s trailing\n' "$MOCK_MID_LINE"
-      [[ "${MOCK_NO_RESULT:-0}" == 1 ]] || printf 'SDK_BASH_RESULT %s\n' "${MOCK_RESULT:-{\"verdict\":\"pass\",\"reason\":\"ok\",\"coverage\":\"sdk_wrapper_shim_prodtuple\",\"selector\":\"base\",\"masks_missing\":0\}}"
+      [[ "${MOCK_NO_RESULT:-0}" == 1 ]] || printf 'SDK_BASH_RESULT %s\n' "${MOCK_RESULT:-{\"verdict\":\"pass\",\"reason\":\"ok evidence=in_sandbox\",\"coverage\":\"sdk_wrapper_shim_prodtuple\",\"selector\":\"base\",\"masks_missing\":0\}}"
       [[ -n "${MOCK_POST_OUT:-}" ]] && printf '%b' "$MOCK_POST_OUT"
       [[ -n "${MOCK_PING_LOG:-}" ]] && printf 'PROBE_DONE\n' >> "$MOCK_PING_LOG"
       [[ -z "${MOCK_PROBE_STDERR:-}" ]] || echo "$MOCK_PROBE_STDERR" >&2
@@ -550,6 +550,7 @@ core_cases() {
   # pass: probe verified -> exactly one ok ping, AFTER the probe returned
   run_case "$sut" "$lib"
   ok_if "pass: verdict=pass" "[[ \"\$(field verdict)\" == pass ]]"
+  ok_if "pass: the probe's own reason is journaled as detail" "grep -qE 'verdict=pass reason=ok .* elapsed_s=[0-9]+ container=0123456789ab detail=ok evidence=in_sandbox' <<<\"\$JOURNAL\""
   ok_if "pass: exactly one ok ping and no fail ping" "[[ \"\$(pings_ok)\" -eq 1 && \"\$(pings_fail)\" -eq 0 ]]"
   ok_if "pass: the ping comes AFTER the probe returned (PROBE_DONE precedes PING ok)" "[[ \"\$(printf '%s\n' \"\$PINGS\" | tr '\n' ' ')\" == 'PROBE_DONE PING ok ' ]]"
   ok_if "pass: curl is reached only through the ping seam (no direct call)" "[[ \"\$(curl_calls_n)\" -eq 0 ]]"
@@ -562,6 +563,13 @@ core_cases() {
   ok_if "nonce missing: verdict=fail" "[[ \"\$(field verdict)\" == fail ]]"
   ok_if "nonce missing: one /fail ping, no ok ping, curl only through the seam" "[[ \"\$(pings_fail)\" -eq 1 && \"\$(pings_ok)\" -eq 0 && \"\$(curl_calls_n)\" -eq 0 ]]"
   ok_if "nonce missing: exit 3 (the unit shows failed)" "[[ '$EC' -eq 3 ]]"
+
+  # At least one Bash call ran without isolation: the probe's own result line (pinned to its output by test/sdk-bash-probe-parity.test.ts)
+  reset_case_env
+  MOCK_RESULT='{"verdict":"sdk_bash_smoke_failed","reason":"shim_bypassed userns_denied=0 proc_pid_count=7","coverage":"replay_only"}' run_case "$sut" "$lib"
+  ok_if "shim bypassed: verdict=fail, exit 3" "[[ \"\$(field verdict)\" == fail && '$EC' -eq 3 ]]"
+  ok_if "shim bypassed: one /fail ping, no ok ping" "[[ \"\$(pings_fail)\" -eq 1 && \"\$(pings_ok)\" -eq 0 ]]"
+  ok_if "shim bypassed: the journal line carries the reason with both fields" "[[ \"\$(detail_text)\" == 'shim_bypassed userns_denied=0 proc_pid_count=7' ]]"
 
   # a container swapped mid-run is a skip even when the probe says fail
   reset_case_env
@@ -1013,7 +1021,7 @@ done
 ok_if "the pristine SUT/lib copies still equal the files under test (no mutation leaked into the tree)" "cmp -s '$SUT' '$PRISTINE_SUT' && cmp -s '$LIB' '$PRISTINE_LIB'"
 
 # Assertion floor (anti-vacuity): reported with printf + exit, never through the helpers it backstops.
-FLOOR=381
+FLOOR=384
 total=$((passes + fails))
 if [[ "$total" -lt "$FLOOR" ]]; then printf 'FAIL: only %s assertions ran (floor %s): the suite lost coverage\n' "$total" "$FLOOR"; exit 1; fi
 echo "=== $passes passed, $fails failed ($total assertions) ==="

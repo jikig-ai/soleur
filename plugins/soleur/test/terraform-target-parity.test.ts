@@ -195,6 +195,7 @@ const REPO_ROOT = resolve(import.meta.dir, "../../..");
 // 591 -> 592 (merge of #10582 G1b PR-B from main, +1): apply::ssh_token_gate reads soleur-ssh-bridge/prd and retired Tier-A sync steps are absent. Exact: grep -cE '^\s*test\(' = 592.
 // 592 -> 595 (merge of keyward B-2 #13890 from main, +3): Guard 7 rows GD7-1 and GD7-2 (the git-data primary IPv4 is per-merge only) plus the release-publish pin for the two pinned-release publishers (one looped test( line, two runtime tests). Exact: grep -cE '^\s*test\(' = 595.
 // 595 -> 600 (#11637 PR-3d3b Part 1, #13946, +5): fr_s2_probe saved-plan/per-merge -target pins, per-block HCL protection pin, TR4 two-PR workflow scan, and exactly-{main} policy membership pin. Exact: grep -cE '^\s*test\(' = 600.
+// 600 -> 600 (#11637 PR-3d remainder PR 2, #13946 item 4, +0): TR4 rewritten in place (one dispatch-only binder, exact templated allowlist). Exact: grep -cE '^\s*test\(' = 600.
 const TEST_FLOOR = 600;
 const INFRA_DIR = resolve(REPO_ROOT, "apps/web-platform/infra");
 const WEB_PLATFORM_WORKFLOW = resolve(
@@ -5055,13 +5056,62 @@ describe("key-rotate-approval env + egress PREVIOUS secret are per-merge -target
   });
 });
 
+/** TR4 exact (file, trimmed expression) exemptions, one entry per line: fr-s2-probe.test.sh parity-reads it. */
+const TR4_TEMPLATED_ENV_ALLOWLIST: ReadonlyArray<{ readonly file: string; readonly expression: string }> = [
+  { file: ".github/workflows/cutover-inngest.yml", expression: "${{ (inputs.op == 'rollback' || inputs.op == 'resume' || inputs.op == 'backup' || inputs.op == 'archive-stale-apps') && 'inngest-cutover' || 'deploy-channel' }}" },
+  { file: ".github/workflows/mint-origin-ca-cert.yml", expression: "${{ needs.guard.outputs.mode == 'apply' && 'web-platform-infra-apply' || 'infra-privileged' }}" },
+];
+
+function tr4TemplatedEnvExempt(file: string, expression: string): boolean {
+  const expr = expression.trim();
+  return TR4_TEMPLATED_ENV_ALLOWLIST.some((e) => e.file === file && e.expression === expr);
+}
+
+/** TR4 over [file, text]: raw hits must be YAML binders; offenders are templated environments not allowlisted (exemptSeen
+ *  keys are `file\0expression`) and job-level `uses:` outside ./.github/workflows/ (its callee is unscanned). */
+function tr4Scan(files: ReadonlyArray<readonly [string, string]>) {
+  const offenders: string[] = [];
+  const binders: string[] = [];
+  const raw = new Set<string>();
+  const docs = new Map<string, unknown>();
+  const exemptSeen = new Set<string>();
+  for (const [f, src] of files) {
+    if (/^\s*environment\s*:\s*["']?fr-s2-probe["']?\s*(?:#.*)?$/im.test(src)) raw.add(f);
+    let doc: unknown;
+    try {
+      doc = parseYaml(src);
+    } catch {
+      offenders.push(`${f} (yaml-parse-error)`);
+      continue;
+    }
+    docs.set(f, doc);
+    const jobs = doc && typeof doc === "object" ? (doc as { jobs?: unknown }).jobs : undefined;
+    for (const [jobId, job] of Object.entries(jobs && typeof jobs === "object" ? jobs : {})) {
+      if (!job || typeof job !== "object") continue;
+      const { uses, environment: env } = job as { uses?: unknown; environment?: unknown };
+      if (uses !== undefined && !(typeof uses === "string" && uses.startsWith("./.github/workflows/")))
+        offenders.push(`${f}:${jobId} (non-local uses)`);
+      const name = typeof env === "string" ? env : env && typeof env === "object" ? String((env as { name?: unknown }).name ?? "") : undefined;
+      const file = `.github/workflows/${f}`;
+      if (name === undefined) continue;
+      if (!name.includes("${{")) {
+        if (name.trim().toLowerCase() === "fr-s2-probe") {
+          binders.push(`${f}:${jobId}`);
+          raw.delete(f);
+        }
+      } else if (tr4TemplatedEnvExempt(file, name)) exemptSeen.add(`${file}\0${name.trim()}`);
+      else offenders.push(`${f}:${jobId} (templated)`);
+    }
+  }
+  return { offenders: [...offenders, ...[...raw].map((f) => `${f} (raw-only)`)], binders, docs, exemptSeen };
+}
+
 /**
  * #11637 / #13946 (PR-3d3b Part 1, TR4) — the FR-S2 probe GitHub Environment
  * and its main-only deployment policy must ride the apply job's saved-plan
  * `-target` allow-list, enforce `custom_branch_policies = true`,
  * `protected_branches = false`, `branch_pattern = "main"`, and
- * `prevent_destroy = true`, while ZERO PR 1 workflows reference
- * `environment: fr-s2-probe` (avoiding #6780 vacuous auto-create before apply).
+ * `prevent_destroy = true`; TR4: one dispatch-only workflow binds it.
  */
 describe("fr-s2-probe env + main-only deployment policy are per-merge -targeted and protected (#11637, #13946)", () => {
   const wf = readFileSync(WEB_PLATFORM_WORKFLOW, "utf8");
@@ -5137,46 +5187,48 @@ describe("fr-s2-probe env + main-only deployment policy are per-merge -targeted 
     ).toBe(true);
   });
 
-  test("no workflow in PR 1 references environment: fr-s2-probe (TR4 two-PR boundary)", () => {
+  test("exactly one dispatch-only workflow binds environment: fr-s2-probe (TR4, PR 2)", () => {
+    // Bash twin: fr-s2-probe.test.sh.
+    const cutover = TR4_TEMPLATED_ENV_ALLOWLIST[0];
+    const mint = TR4_TEMPLATED_ENV_ALLOWLIST[1];
+    expect(TR4_TEMPLATED_ENV_ALLOWLIST).toHaveLength(2);
+    expect(tr4TemplatedEnvExempt(cutover.file, cutover.expression)).toBe(true);
+    expect(tr4TemplatedEnvExempt(mint.file, `  ${mint.expression}  `)).toBe(true); // trimmed compare
+    for (const bad of [
+      "fr-s2-${{ inputs.go && 'probe' || 'dev' }}",
+      "${{ 'fr-s2-probe' || inputs.x && 'a' || 'b' }}",
+      "${{ inputs.env_name || inputs.x && 'a' || 'b' }}",
+      "${{ inputs.prefix }}${{ inputs.x && 'a' || 'b' }}",
+      `${mint.expression}-fr-s2-probe`,
+      `fr-s2-probe${cutover.expression}`,
+    ]) {
+      expect(tr4TemplatedEnvExempt(cutover.file, bad), bad).toBe(false);
+      expect(tr4TemplatedEnvExempt(mint.file, bad), bad).toBe(false);
+    }
+    // The (file, expression) pair is the key.
+    expect(tr4TemplatedEnvExempt(".github/workflows/fr-s2-probe.yml", mint.expression)).toBe(false);
+    expect(tr4TemplatedEnvExempt(mint.file, cutover.expression)).toBe(false);
+    // The scanner: a second expression in an allowlisted file and a remote reusable workflow are offenders.
+    const syn = tr4Scan([
+      ["cutover-inngest.yml", `jobs:\n  a:\n    environment: "${cutover.expression}"\n  b:\n    environment: "\${{ vars.E || inputs.c && 'a' || 'b' }}"\n`],
+      ["x.yml", "jobs:\n  r:\n    uses: org/r/.github/workflows/c.yml@v1\n  l:\n    uses: ./.github/workflows/c.yml\n"],
+    ]);
+    expect(syn.offenders).toEqual(["cutover-inngest.yml:b (templated)", "x.yml:r (non-local uses)"]);
+    expect([...syn.exemptSeen]).toEqual([`${cutover.file}\0${cutover.expression}`]);
     const wfDir = resolve(REPO_ROOT, ".github/workflows");
     const workflows = readdirSync(wfDir).filter((f) => /\.ya?ml$/.test(f));
     expect(workflows.length).toBeGreaterThan(20); // non-vacuity
-    const offenders: string[] = [];
-    for (const f of workflows) {
-      const src = readFileSync(resolve(wfDir, f), "utf8");
-      if (/^\s*environment\s*:\s*["']?fr-s2-probe["']?\s*(?:#.*)?$/m.test(src)) {
-        offenders.push(`${f} (raw-regex)`);
-        continue;
-      }
-      let doc: unknown;
-      try {
-        doc = parseYaml(src);
-      } catch {
-        offenders.push(`${f} (yaml-parse-error)`);
-        continue;
-      }
-      const jobs =
-        doc && typeof doc === "object" && "jobs" in doc
-          ? (doc as { jobs?: Record<string, unknown> }).jobs
-          : undefined;
-      if (!jobs || typeof jobs !== "object") continue;
-      for (const [jobId, jobDef] of Object.entries(jobs)) {
-        if (!jobDef || typeof jobDef !== "object") continue;
-        const env = (jobDef as { environment?: unknown }).environment;
-        if (typeof env === "string" && env.trim() === "fr-s2-probe") {
-          offenders.push(`${f}:${jobId}`);
-        } else if (
-          env &&
-          typeof env === "object" &&
-          "name" in env &&
-          typeof (env as { name?: unknown }).name === "string" &&
-          (env as { name: string }).name.trim() === "fr-s2-probe"
-        ) {
-          offenders.push(`${f}:${jobId}`);
-        }
-      }
-    }
+    const { offenders, binders, docs, exemptSeen } = tr4Scan(workflows.map((f) => [f, readFileSync(resolve(wfDir, f), "utf8")] as const));
     expect(offenders).toEqual([]);
+    // No stale entries.
+    expect([...exemptSeen].sort()).toEqual(TR4_TEMPLATED_ENV_ALLOWLIST.map((e) => `${e.file}\0${e.expression}`).sort());
+    expect(binders).toEqual(["fr-s2-probe.yml:probe"]);
+    const probeDoc: unknown = docs.get("fr-s2-probe.yml");
+    // npm `yaml` keeps the key "on"; narrow before `in` so a scalar document fails with this message.
+    expect(probeDoc !== null && typeof probeDoc === "object" && "on" in probeDoc, "fr-s2-probe.yml must declare on:").toBe(true);
+    const on = (probeDoc as { on?: unknown }).on;
+    const triggers = typeof on === "string" ? [on] : Array.isArray(on) ? on.map(String) : on && typeof on === "object" ? Object.keys(on) : [];
+    expect(triggers.sort()).toEqual(["workflow_dispatch"]);
   });
 });
 

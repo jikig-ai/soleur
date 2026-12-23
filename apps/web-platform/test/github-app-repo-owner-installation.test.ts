@@ -34,6 +34,10 @@ afterAll(() => {
 });
 
 vi.mock("../server/observability", () => ({ reportSilentFallback: vi.fn() }));
+vi.mock("../server/github/ops-bindings", () => ({
+  assertOpsInstallationAllowed: vi.fn().mockResolvedValue(undefined),
+  isAllowedOpsInstallationAccount: () => true,
+}));
 
 import { findRepoOwnerInstallationForUser } from "../server/github-app";
 import { loadGithubFixture } from "./fixtures/github/load";
@@ -57,9 +61,9 @@ function mockInstallList(ownerId: number, ownerLogin: string) {
     json: async () => [
       {
         id: PERSONAL_INSTALL.id,
-        account: { login: PERSONAL_INSTALL.account.login, type: "User" },
+        account: { id: 145963795, login: PERSONAL_INSTALL.account.login, type: "User" },
       },
-      { id: ownerId, account: { login: ownerLogin, type: "Organization" } },
+      { id: ownerId, account: { id: 145963795, login: ownerLogin, type: "Organization" } },
     ],
   });
 }

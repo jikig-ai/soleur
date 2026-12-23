@@ -79,6 +79,21 @@ export function usePendingAction<A extends unknown[] = []>(
     setPending(false);
   }, [clearWatchdog]);
 
+  // Release a latched hard-nav episode when the browser restores the page from
+  // bfcache (`pageshow` with `event.persisted === true`), preventing permanently
+  // disabled controls and spurious `pending-watchdog-latch-held` Sentry alerts.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    function handlePageShow(event: PageTransitionEvent) {
+      if (event.persisted && latchedRef.current) {
+        latchedRef.current = false;
+        release();
+      }
+    }
+    window.addEventListener("pageshow", handlePageShow);
+    return () => window.removeEventListener("pageshow", handlePageShow);
+  }, [release]);
+
   const latch = useCallback(() => {
     latchedRef.current = true;
   }, []);

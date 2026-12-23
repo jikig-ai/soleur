@@ -3313,7 +3313,14 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // existence and paused state from the Better Stack Uptime API with BETTERSTACK_API_TOKEN_READONLY from Doppler
   // soleur/prd_terraform. NO SUBSTITUTE: a heartbeat's state lives only in Better Stack's API, which has no
   // unauthenticated read surface. Genuine.
-  const BASELINE_DECLARED_PROBES = 125;
+  // 125 -> 126 on 2026-12-22 (Ref #14081, PR #14565; measured by this test before the bump: Expected 125, Received 126,
+  // origin/main still at 125): the new entry is `2026-12-22-feat-web1-freeze-admission-prerequisite-plan.md`. PLACEMENT:
+  // a correctly-indented child of its `discoverability_test:` sub-block, value on one line. TRUTH: the probe
+  // (`bash scripts/betterstack-query.sh --since 16m --grep agent_sessions_live= --limit 5`) queries Better Stack Logs
+  // via BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} from Doppler soleur/prd_terraform. NO SUBSTITUTE: Better Stack Logs
+  // exposes no unauthenticated read surface, and no public endpoint proves host-local quiet-window reporter or
+  // worktree_lease_census WARN lines without SSH; a source grep proves only that emitters exist. Genuine.
+  const BASELINE_DECLARED_PROBES = 126;
 
   test("G1 the number of plans declaring credentials_required equals the baseline", () => {
     const plansDir = join(import.meta.dir, "..", "..", "..", "knowledge-base", "project", "plans");
