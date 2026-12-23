@@ -8,9 +8,10 @@
 #     zero pageloads / navigation-only -> exit 2 NOT YET.
 #   - openrouter-14417-v1 (via scripts/followthroughs/openrouter-cwv-field-rum-14417.sh):
 #     requires explicit CWV_RUM_RELEASE and CWV_RUM_ROUTE (default
-#     /dashboard/settings/services), ALL FIVE vitals (lcp, fcp, cls, inp, ttfb)
-#     present across post-deploy pageloads, exact release match when present, and
-#     scrub proof (zero email/token/query/PII patterns on returned rows).
+#     /dashboard/settings/services), pageload-only op filter, ALL FIVE vitals
+#     (lcp, fcp, cls, inp, ttfb) present across post-deploy pageloads, fail-closed
+#     exact release match (including non-null), and scrub proof (case-insensitive
+#     path/token/email/PII checks over requested transaction + user.* columns).
 #
 # start= IS PINNED STRICTLY AFTER DEPLOY:
 #   - CWV_RUM_START        — manual/operator override (ISO instant).
@@ -19,7 +20,7 @@
 # Unified Exit Semantics (T47b + sweep-followthroughs.sh contract):
 #   0  = PASS
 #   1  = FAIL (dark vitals attachment, missing required vital on openrouter-14417-v1,
-#        release mismatch, or scrub violation)
+#        release mismatch/null, or scrub violation)
 #   2  = NOT YET / TRANSIENT (zero pageloads, navigation-only, future START,
 #        5xx/429/network error, or unparseable JSON)
 #   3  = CANNOT ESTABLISH (missing/malformed SENTRY_ACTIONS_RO_TOKEN, HTTP 401/403
@@ -27,8 +28,8 @@
 #        or missing/malformed CWV_RUM_RELEASE/CWV_RUM_ROUTE on openrouter-14417-v1)
 #   78 = REFUSED under xtrace (-x) with live credential set (#7797)
 #
-# Error messages are closed classified strings: raw Sentry HTTP bodies are never
-# echoed into stdout/stderr or public sweeper comments.
+# Error messages are closed classified strings: raw Sentry HTTP bodies and
+# unvalidated env inputs are never echoed into stdout/stderr or public comments.
 #
 # Required env: SENTRY_ACTIONS_RO_TOKEN (wired in scheduled-followthrough-sweeper.yml
 #   as secrets.SENTRY_ACTIONS_RO_TOKEN — org-level read-only `actions-read-prd`,
@@ -59,6 +60,7 @@ PROFILE="${CWV_RUM_PROFILE:-dashboard-9178-v1}"
 ROUTE_FILTER=""
 RELEASE_FILTER=""
 REQ_RELEASE=""
+OP_CLAUSE="(transaction.op:pageload OR transaction.op:navigation)"
 REQUIRE_ALL_FIVE=0
 REQUIRE_SCRUB_PROOF=0
 ROUTE_LABEL="/dashboard"
@@ -81,12 +83,13 @@ case "$PROFILE" in
     fi
     ROUTE_FILTER="transaction:${REQ_ROUTE}"
     RELEASE_FILTER="release:${REQ_RELEASE}"
+    OP_CLAUSE="transaction.op:pageload"
     ROUTE_LABEL="$REQ_ROUTE"
     REQUIRE_ALL_FIVE=1
     REQUIRE_SCRUB_PROOF=1
     ;;
   *)
-    echo "CANNOT ESTABLISH: unknown CWV_RUM_PROFILE '$PROFILE' (expected dashboard-9178-v1 or openrouter-14417-v1)." >&2
+    echo "CANNOT ESTABLISH: unknown CWV_RUM_PROFILE (expected dashboard-9178-v1 or openrouter-14417-v1)." >&2
     exit 3
     ;;
 esac
@@ -102,11 +105,11 @@ if [[ -z "$START" ]]; then
   exit 3
 fi
 if ! [[ "$START" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z?$ ]]; then
-  echo "CANNOT ESTABLISH: window start '$START' is not an ISO instant (YYYY-MM-DDTHH:MM:SS[Z]); refusing to grade." >&2
+  echo "CANNOT ESTABLISH: window start is not an ISO instant (YYYY-MM-DDTHH:MM:SS[Z]); refusing to grade." >&2
   exit 3
 fi
 if ! date -u -d "$START" +%s >/dev/null 2>&1; then
-  echo "CANNOT ESTABLISH: window start '$START' does not parse as a date; refusing to grade." >&2
+  echo "CANNOT ESTABLISH: window start does not parse as a date; refusing to grade." >&2
   exit 3
 fi
 START="${START%Z}"
@@ -117,9 +120,9 @@ if [[ "$START" > "$END" ]]; then
 fi
 
 # Single QUERY / QUERY_ENC / /events/?dataset=spans constructor (pinned by scan_spans).
-QUERY="${ROUTE_FILTER}${RELEASE_FILTER:+ ${RELEASE_FILTER}} is_transaction:true (transaction.op:pageload OR transaction.op:navigation)"
+QUERY="${ROUTE_FILTER}${RELEASE_FILTER:+ ${RELEASE_FILTER}} is_transaction:true ${OP_CLAUSE}"
 QUERY_ENC=$(printf '%s' "$QUERY" | jq -sRr @uri)
-URL="${API}/organizations/${ORG}/events/?dataset=spans&query=${QUERY_ENC}&start=${START}&end=${END}&per_page=100&field=transaction&field=timestamp&field=transaction.op&field=measurements.lcp&field=measurements.fcp&field=measurements.cls&field=measurements.inp&field=measurements.ttfb"
+URL="${API}/organizations/${ORG}/events/?dataset=spans&query=${QUERY_ENC}&start=${START}&end=${END}&per_page=100&field=transaction&field=timestamp&field=transaction.op&field=measurements.lcp&field=measurements.fcp&field=measurements.cls&field=measurements.inp&field=measurements.ttfb&field=release&field=user.email&field=user.ip&field=user.id&sort=-timestamp"
 
 # The bearer rides curl's stdin config channel, never its argument list.
 RESP=$(curl --disable --noproxy '*' -sS -w '\nHTTP_STATUS:%{http_code}' \
@@ -127,7 +130,7 @@ RESP=$(curl --disable --noproxy '*' -sS -w '\nHTTP_STATUS:%{http_code}' \
   --config - "$URL" \
   < <(printf 'header = "Authorization: Bearer %s"\n' "$SENTRY_ACTIONS_RO_TOKEN"))
 
-HTTP_STATUS=$(printf '%s' "$RESP" | sed -n 's/^HTTP_STATUS://p' | tr -d '[:space:]')
+HTTP_STATUS=$(printf '%s' "$RESP" | sed -n '$s/^HTTP_STATUS://p' | tr -d '[:space:]')
 BODY=$(printf '%s' "$RESP" | sed '$d')
 
 # T47b unified auth classification: 401/403 -> exit 3 CANNOT ESTABLISH; other non-200 -> exit 2 TRANSIENT.
@@ -165,10 +168,10 @@ read -r ROWS PAGELOADS VITALS PAGELOAD_VITALS LCP_C FCP_C CLS_C INP_C TTFB_C SCR
           ([$d[] | select(."transaction.op" == "pageload" and ."measurements.inp"  != null)] | length),
           ([$d[] | select(."transaction.op" == "pageload" and ."measurements.ttfb" != null)] | length),
           ([$d[] | select(
-              ((."transaction" // "") | test("@|sk-or-|Bearer|[?]|token=|code=")) or
+              ((."transaction" // "" | tostring) | test("(@|%40|\uFF20|sk-or-|bearer|[?]|%3f|token=|code=|api_key=|secret=|password=|eyJ)"; "i")) or
               (."user.email" != null) or (."user.ip" != null) or (."user.id" != null) or (.email != null)
             )] | length),
-          ([$d[] | select($req_rel != "" and (.release != null) and (.release != $req_rel))] | length)
+          ([$d[] | select($req_rel != "" and ((.release // "") != $req_rel))] | length)
         ] | @tsv
       end' 2>/dev/null
 )
@@ -186,7 +189,7 @@ if (( REQUIRE_SCRUB_PROOF == 1 )) && (( SCRUB_BAD > 0 )); then
 fi
 
 if [[ -n "$REQ_RELEASE" ]] && (( RELEASE_BAD > 0 )); then
-  echo "FAIL: $RELEASE_BAD returned transaction row(s) had stale/mismatched release on profile $PROFILE (expected $REQ_RELEASE)" >&2
+  echo "FAIL: $RELEASE_BAD returned transaction row(s) had missing/mismatched release on profile $PROFILE (expected $REQ_RELEASE)" >&2
   exit 1
 fi
 

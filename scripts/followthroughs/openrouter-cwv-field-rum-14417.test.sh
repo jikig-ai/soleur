@@ -7,12 +7,13 @@
 
 set -uo pipefail
 
+# Byte-for-byte copy of the canonical assertion in plugins/soleur/test/test-helpers.sh.
 assert_fixture_dir() {
   case "${1-}" in
     "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
     */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
     /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
-    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
     /*) : ;;
     *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
   esac
@@ -86,20 +87,34 @@ expect() {
   fi
 }
 
+# Verify both expect conjuncts independently using local counters.
+run_expect_controls() {
+  local passes=0 fails=0 cases=0
+  printf '0\n' > "$WORK/rc"; printf 'ok marker\n' > "$WORK/out"
+  expect "ctrl pass" 0 "ok marker" >/dev/null
+  printf '0\n' > "$WORK/rc"; printf 'other\n' > "$WORK/out"
+  expect "ctrl wrong marker" 0 "ok marker" 2>/dev/null
+  printf '1\n' > "$WORK/rc"; printf 'ok marker\n' > "$WORK/out"
+  expect "ctrl wrong rc" 0 "ok marker" 2>/dev/null
+  (( passes == 1 && fails == 2 && cases == 3 ))
+}
+run_expect_controls || { printf 'FATAL: expect() conjunct self-test failed\n' >&2; exit 1; }
+
 echo "== openrouter-cwv-field-rum-14417.sh arms =="
 
-# 1 — PASS: all 5 vitals present, exact route/release, scrub clean.
-cat > "$WORK/f-pass.json" <<'EOF'
-{"data":[{"transaction":"/dashboard/settings/services","timestamp":"2027-01-16T09:00:00+00:00","transaction.op":"pageload","measurements.lcp":1100.0,"measurements.fcp":520.0,"measurements.cls":0.01,"measurements.inp":72.0,"measurements.ttfb":240.0}]}
+# 1 — PASS: all 5 vitals present (including cls: 0 valid zero), exact route/release, scrub clean.
+cat > "$WORK/f-pass.json" <<EOF
+{"data":[{"transaction":"/dashboard/settings/services","release":"${RELEASE}","timestamp":"2026-12-21T09:00:00+00:00","transaction.op":"pageload","measurements.lcp":1100.0,"measurements.fcp":520.0,"measurements.cls":0,"measurements.inp":72.0,"measurements.ttfb":240.0,"user.email":null,"user.ip":null,"user.id":null}]}
 EOF
 run_probe "$WORK/f-pass.json" > "$WORK/rc"
-expect "all 5 vitals + scrub clean -> PASS" 0 "PASS:"
+expect "all 5 vitals (cls=0) + exact release + scrub clean -> PASS" 0 "PASS:"
 if grep -qF 'release%3Aweb-platform%402026.12.20-abc1234' "$WORK/last-argv" \
    && grep -qF 'transaction%3A%2Fdashboard%2Fsettings%2Fservices' "$WORK/last-argv" \
-   && grep -qF 'start=2026-12-20T12:00:00' "$WORK/last-argv"; then
-  pass "query pins release, route, and post-deploy start"
+   && grep -qF 'start=2026-12-20T12:00:00' "$WORK/last-argv" \
+   && grep -qF 'field=release&field=user.email&field=user.ip&field=user.id&sort=-timestamp' "$WORK/last-argv"; then
+  pass "query pins release, route, post-deploy start, release/user.* fields, and sort=-timestamp"
 else
-  fail "query missing release/route/start pin :: $(cat "$WORK/last-argv")"
+  fail "query missing release/route/start/fields/sort pin :: $(cat "$WORK/last-argv")"
 fi
 if ! grep -qF 'stub-token-14417' "$WORK/last-argv" \
    && grep -qxF 'header = "Authorization: Bearer stub-token-14417"' "$WORK/last-stdin"; then
@@ -108,39 +123,77 @@ else
   fail "bearer channel broken"
 fi
 
-# 2 — FAIL: missing one of the 5 vitals (INP null) -> exit 1 (strict 5-vital bar for #14417).
-cat > "$WORK/f-missing-inp.json" <<'EOF'
-{"data":[{"transaction":"/dashboard/settings/services","timestamp":"2027-01-16T09:00:00+00:00","transaction.op":"pageload","measurements.lcp":1100.0,"measurements.fcp":520.0,"measurements.cls":0.01,"measurements.inp":null,"measurements.ttfb":240.0}]}
-EOF
-run_probe "$WORK/f-missing-inp.json" > "$WORK/rc"
-expect "missing INP vital -> FAIL" 1 "FAIL:"
+# 1b — Default route when CWV_RUM_ROUTE unset.
+run_probe "$WORK/f-pass.json" CWV_RUM_ROUTE= > "$WORK/rc"
+expect "default route when CWV_RUM_ROUTE unset -> PASS" 0 "PASS:"
 
-# 3 — FAIL: scrub violation (email or secret token in transaction string) -> exit 1.
-cat > "$WORK/f-scrub-email.json" <<'EOF'
-{"data":[{"transaction":"/dashboard/settings/services/founder@example.test","timestamp":"2027-01-16T09:00:00+00:00","transaction.op":"pageload","measurements.lcp":1100.0,"measurements.fcp":520.0,"measurements.cls":0.01,"measurements.inp":72.0,"measurements.ttfb":240.0}]}
+# 2 — FAIL: missing each of the 5 required vitals individually (lcp, fcp, cls, inp, ttfb).
+for missing_v in lcp fcp cls inp ttfb; do
+  lcp=1100.0; fcp=520.0; cls=0.01; inp=72.0; ttfb=240.0
+  eval "${missing_v}=null"
+  cat > "$WORK/f-missing-${missing_v}.json" <<EOF
+{"data":[{"transaction":"/dashboard/settings/services","release":"${RELEASE}","timestamp":"2026-12-21T09:00:00+00:00","transaction.op":"pageload","measurements.lcp":${lcp},"measurements.fcp":${fcp},"measurements.cls":${cls},"measurements.inp":${inp},"measurements.ttfb":${ttfb}}]}
+EOF
+  run_probe "$WORK/f-missing-${missing_v}.json" > "$WORK/rc"
+  expect "missing ${missing_v} vital -> FAIL" 1 "FAIL:"
+done
+
+# 3 — FAIL: scrub violations (email, %40 encoded email, uppercase BEARER, query/key, user.email).
+cat > "$WORK/f-scrub-email.json" <<EOF
+{"data":[{"transaction":"/dashboard/settings/services/founder@example.test","release":"${RELEASE}","timestamp":"2026-12-21T09:00:00+00:00","transaction.op":"pageload","measurements.lcp":1100.0,"measurements.fcp":520.0,"measurements.cls":0.01,"measurements.inp":72.0,"measurements.ttfb":240.0}]}
 EOF
 run_probe "$WORK/f-scrub-email.json" > "$WORK/rc"
 expect "unscrubbed email in transaction -> FAIL" 1 "scrub"
 
-cat > "$WORK/f-scrub-key.json" <<'EOF'
-{"data":[{"transaction":"/dashboard/settings/services?key=sk-or-v1-leak","timestamp":"2027-01-16T09:00:00+00:00","transaction.op":"pageload","measurements.lcp":1100.0,"measurements.fcp":520.0,"measurements.cls":0.01,"measurements.inp":72.0,"measurements.ttfb":240.0}]}
+cat > "$WORK/f-scrub-pct40.json" <<EOF
+{"data":[{"transaction":"/dashboard/settings/services/founder%40example.test","release":"${RELEASE}","timestamp":"2026-12-21T09:00:00+00:00","transaction.op":"pageload","measurements.lcp":1100.0,"measurements.fcp":520.0,"measurements.cls":0.01,"measurements.inp":72.0,"measurements.ttfb":240.0}]}
+EOF
+run_probe "$WORK/f-scrub-pct40.json" > "$WORK/rc"
+expect "URL-encoded %40 email in transaction -> FAIL" 1 "scrub"
+
+cat > "$WORK/f-scrub-bearer.json" <<EOF
+{"data":[{"transaction":"/dashboard/settings/services/BEARER-leak","release":"${RELEASE}","timestamp":"2026-12-21T09:00:00+00:00","transaction.op":"pageload","measurements.lcp":1100.0,"measurements.fcp":520.0,"measurements.cls":0.01,"measurements.inp":72.0,"measurements.ttfb":240.0}]}
+EOF
+run_probe "$WORK/f-scrub-bearer.json" > "$WORK/rc"
+expect "case-insensitive BEARER in transaction -> FAIL" 1 "scrub"
+
+cat > "$WORK/f-scrub-key.json" <<EOF
+{"data":[{"transaction":"/dashboard/settings/services?key=sk-or-v1-leak","release":"${RELEASE}","timestamp":"2026-12-21T09:00:00+00:00","transaction.op":"pageload","measurements.lcp":1100.0,"measurements.fcp":520.0,"measurements.cls":0.01,"measurements.inp":72.0,"measurements.ttfb":240.0}]}
 EOF
 run_probe "$WORK/f-scrub-key.json" > "$WORK/rc"
 expect "unscrubbed query/key in transaction -> FAIL" 1 "scrub"
 
-# 4 — FAIL: stale release returned -> exit 1.
+cat > "$WORK/f-scrub-user-email.json" <<EOF
+{"data":[{"transaction":"/dashboard/settings/services","release":"${RELEASE}","timestamp":"2026-12-21T09:00:00+00:00","transaction.op":"pageload","measurements.lcp":1100.0,"measurements.fcp":520.0,"measurements.cls":0.01,"measurements.inp":72.0,"measurements.ttfb":240.0,"user.email":"founder@example.test"}]}
+EOF
+run_probe "$WORK/f-scrub-user-email.json" > "$WORK/rc"
+expect "non-null user.email column -> FAIL" 1 "scrub"
+
+# 4 — FAIL: stale or null release returned -> exit 1 (fail-closed).
 cat > "$WORK/f-wrong-release.json" <<'EOF'
-{"data":[{"transaction":"/dashboard/settings/services","release":"web-platform@old-release","timestamp":"2027-01-16T09:00:00+00:00","transaction.op":"pageload","measurements.lcp":1100.0,"measurements.fcp":520.0,"measurements.cls":0.01,"measurements.inp":72.0,"measurements.ttfb":240.0}]}
+{"data":[{"transaction":"/dashboard/settings/services","release":"web-platform@old-release","timestamp":"2026-12-21T09:00:00+00:00","transaction.op":"pageload","measurements.lcp":1100.0,"measurements.fcp":520.0,"measurements.cls":0.01,"measurements.inp":72.0,"measurements.ttfb":240.0}]}
 EOF
 run_probe "$WORK/f-wrong-release.json" > "$WORK/rc"
 expect "stale release mismatch -> FAIL" 1 "release"
 
-# 5 — NOT YET: zero pageloads in window -> exit 2.
+cat > "$WORK/f-null-release.json" <<'EOF'
+{"data":[{"transaction":"/dashboard/settings/services","release":null,"timestamp":"2026-12-21T09:00:00+00:00","transaction.op":"pageload","measurements.lcp":1100.0,"measurements.fcp":520.0,"measurements.cls":0.01,"measurements.inp":72.0,"measurements.ttfb":240.0}]}
+EOF
+run_probe "$WORK/f-null-release.json" > "$WORK/rc"
+expect "null/missing release -> FAIL (fail-closed)" 1 "release"
+
+# 5 — NOT YET: zero pageloads or navigation-only rows with vitals -> exit 2.
 printf '{"data":[]}\n' > "$WORK/f-empty.json"
 run_probe "$WORK/f-empty.json" > "$WORK/rc"
 expect "zero pageloads -> NOT YET" 2 "NOT YET:"
 
-# 6 — CANNOT ESTABLISH: missing CWV_RUM_RELEASE pin -> exit 3 (zero curl calls).
+cat > "$WORK/f-nav-only.json" <<EOF
+{"data":[{"transaction":"/dashboard/settings/services","release":"${RELEASE}","timestamp":"2026-12-21T09:00:00+00:00","transaction.op":"navigation","measurements.lcp":1100.0,"measurements.fcp":520.0,"measurements.cls":0.01,"measurements.inp":72.0,"measurements.ttfb":240.0}]}
+EOF
+run_probe "$WORK/f-nav-only.json" > "$WORK/rc"
+expect "navigation-only with vitals -> NOT YET" 2 "NOT YET:"
+
+# 6 — CANNOT ESTABLISH: missing/malformed CWV_RUM_RELEASE or malformed CWV_RUM_ROUTE -> exit 3.
 rm -f "$WORK/last-argv"
 run_probe "$WORK/f-pass.json" CWV_RUM_RELEASE= > "$WORK/rc"
 expect "missing CWV_RUM_RELEASE -> CANNOT ESTABLISH" 3 "CWV_RUM_RELEASE"
@@ -149,6 +202,12 @@ if [[ ! -e "$WORK/last-argv" ]]; then
 else
   fail "missing CWV_RUM_RELEASE still invoked curl"
 fi
+
+run_probe "$WORK/f-pass.json" CWV_RUM_RELEASE="bad release!" > "$WORK/rc"
+expect "malformed CWV_RUM_RELEASE -> CANNOT ESTABLISH" 3 "CWV_RUM_RELEASE"
+
+run_probe "$WORK/f-pass.json" CWV_RUM_ROUTE="relative-no-slash" > "$WORK/rc"
+expect "malformed CWV_RUM_ROUTE -> CANNOT ESTABLISH" 3 "CWV_RUM_ROUTE"
 
 # 7 — T47b CANNOT ESTABLISH: 401/403/missing token -> exit 3, no raw body echo.
 run_probe "$WORK/f-pass.json" CURL_STUB_MODE=401 > "$WORK/rc"
@@ -167,7 +226,11 @@ run_probe "$WORK/f-pass.json" CURL_STUB_MODE=503 > "$WORK/rc"
 expect "HTTP 503 -> TRANSIENT" 2 "TRANSIENT: Sentry API returned HTTP 503"
 if ! grep -qF 'RAW_503' "$WORK/out"; then pass "HTTP 503 no raw body"; else fail "HTTP 503 leaked body"; fi
 
-# 9 — Xtrace refusal on wrapper itself -> exit 78.
+# 9 — SIGPIPE-ignored subshell -> PASS exit 0.
+( trap '' PIPE; run_probe "$WORK/f-pass.json" ) > "$WORK/rc"
+expect "SIGPIPE-ignored subshell -> PASS" 0 "PASS:"
+
+# 10 — Xtrace refusal on wrapper itself -> exit 78.
 rc=0
 env -i PATH="/usr/bin:/bin" HOME="$HOME" SENTRY_ACTIONS_RO_TOKEN=stub-token-14417 \
   bash -x "$SUT" >"$WORK/out" 2>&1 || rc=$?
@@ -177,14 +240,14 @@ else
   fail "wrapper xtrace refusal — got exit $rc"
 fi
 
-MIN_CASES=18
-if (( cases < MIN_CASES )); then
-  printf 'FATAL: only %d cases ran, floor is %d\n' "$cases" "$MIN_CASES" >&2
+WANT_CASES=31
+if (( cases != WANT_CASES )); then
+  printf 'FATAL: exact case count mismatch: ran %d, want %d\n' "$cases" "$WANT_CASES" >&2
   exit 1
 fi
 if (( passes + fails != cases )); then
   printf 'FATAL: conservation broken: passes=%d fails=%d cases=%d\n' "$passes" "$fails" "$cases" >&2
   exit 1
 fi
-printf '\nopenrouter-cwv-field-rum-14417: %d passed, %d failed, cases=%d (floor %d)\n' "$passes" "$fails" "$cases" "$MIN_CASES"
+printf '\nopenrouter-cwv-field-rum-14417: %d passed, %d failed, cases=%d (want %d)\n' "$passes" "$fails" "$cases" "$WANT_CASES"
 (( fails == 0 ))

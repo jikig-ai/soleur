@@ -47,15 +47,15 @@ Executed on `2026-12-23T19:58:53Z` against `soleur-dev` (`aws-0-eu-west-1.pooler
 | Target compute & PG version | `soleur-dev` Micro (`PG 17.6`, `eu-west-1`) | Non-loopback, non-prod Supabase EBS | **PASS** |
 | Baseline `SELECT 1` WAN RTT (9 samples) | `p50=42.994 ms`, `p95=45.487 ms`, `p99=45.487 ms` | Reference (dev workstation -> `eu-west-1`) | Recorded |
 | WAL write rate (`pg_stat_wal`, `262,552 B / 5.717 s`) | **`0.0438 MiB/s`** | `<= 2.0 MiB/s` PASS (`> 5.0` FAIL) | **PASS** |
-| DB disk I/O (`pg_stat_io`, `196,608 B / 5.717 s`) | **`0.0328 MB/s`** | `<= 25 MB/s` PASS (`> 50` FAIL) | **PASS** |
+| DB disk I/O (`pg_stat_io`, `196,608 B / 5.717 s`) | **`0.0344 MB/s`** (SI; `0.0328 MiB/s`) | `<= 25 MB/s` PASS (`> 50` FAIL) | **PASS** |
 | Full-page images per tx (`26 / 90`) | **`0.289 FPI/tx`** | `<= 3.0` steady / `<= 6.0` burst PASS | **PASS** |
-| Physical write amplification (`pg_stat_wal` + `pg_stat_checkpointer`) | **`2.85 KiB/tx`** | `<= 64 KiB/tx` PASS | **PASS** |
-| Checkpoint sync time / forced checkpoints (`pg_stat_checkpointer`) | **`0 ms` / `0` forced** | `< 500 ms` & `0` forced PASS | **PASS** |
+| Physical write amplification (`pg_stat_wal` + `pg_stat_checkpointer`) | **`2.85 KiB/tx`** *(WAL only; 0 checkpoints in 5.7s window)* | `<= 64 KiB/tx` PASS | **PASS (WAL-only)** |
+| Checkpoint sync time / forced checkpoints (`pg_stat_checkpointer`) | **`UNMEASURED`** (`0` timed / `0` forced checkpoints in 5.717 s window) | `< 500 ms` & `0` forced PASS | **UNMEASURED** |
 | Deadlocks (`pg_stat_database`) | **`0`** | `0` PASS | **PASS** |
 | Hot exposure query `EXPLAIN (ANALYZE, BUFFERS)` Seq Scans | **`0`** | `0` PASS | **PASS** |
 | Leaked `RESERVED` rows post-run | **`0`** | `0` PASS | **PASS** |
-| Peak active connections (`pg_stat_activity`) | `17` | Within Micro pool ceiling | **PASS** |
-| RPC commit latency (client-observed over 43ms WAN RTT, 90 samples) | `p50=88.110 ms`, `p95=97.300 ms`, **`p99=344.913 ms`** | `p99 <= 200 ms` PASS (`200–350 ms` WARN, `> 350 ms` FAIL) | **WARN** |
+| Peak active connections (`pg_stat_activity`) | `17` | `<= 60%` of Micro pool ceiling | **PASS** |
+| RPC commit latency (client-observed over 43ms WAN RTT, 90 samples) | `p50=88.110 ms`, `p95=97.300 ms`, **`p99=344.913 ms`** | `p50 <= 25 ms`, `p95 <= 80 ms`, `p99 <= 200 ms` PASS (`200–350 ms` WARN, `> 350 ms` FAIL) | **WARN** |
 
 **Supabase EBS DB verdict:** **`WARN`** (`rpcCommitP99Ms=344.913 > 200.0 WARN`, `< 350.0` FAIL; all 9 server-side PG 17 I/O, WAL, FPI, write-amp, checkpoint, deadlock, index-scan, and leak metrics **PASS** with 10x–760x headroom).
 

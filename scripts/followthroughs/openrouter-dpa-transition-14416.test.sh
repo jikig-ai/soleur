@@ -21,7 +21,7 @@ assert_fixture_dir() {
     "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
     */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
     /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
-    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
     /*) : ;;
     *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
   esac
@@ -90,17 +90,21 @@ verdict() {
     printf 'prologue ordering violated'; return
   fi
   # Between set -uo pipefail and xtrace refusal, only comments/blank lines allowed.
-  if sed -n "$((ln_set + 1)),$((ln_xtrace - 1))p" "$p" | grep -qEv '^(#.*|[[:space:]]*)$'; then
+  if grep -qEv '^(#.*|[[:space:]]*)$' < <(sed -n "$((ln_set + 1)),$((ln_xtrace - 1))p" "$p"); then
     printf 'code between set -uo pipefail and xtrace refusal'; return
   fi
 
-  # 2. Pre-2027-01-03 -> exit 2 (NOT YET).
-  rc=0; run_probe "$p" "2026-12-23" "$out_f" "$err_f" || rc=$?
+  # 2. Pre-2027-01-03 exact boundary (2027-01-02 and ISO-8601 2027-01-02T23:59:59Z) -> exit 2 (NOT YET).
+  rc=0; run_probe "$p" "2027-01-02" "$out_f" "$err_f" || rc=$?
   [ "$rc" -eq 2 ] || { printf 'pre-m1 rc %s (want 2)' "$rc"; return; }
   h="$(check_public_hygiene "$out_f" "$err_f")"; [ -z "$h" ] || { printf 'pre-m1 %s' "$h"; return; }
   grep -qF 'NOT YET:' "$out_f" || { printf 'pre-m1 missing NOT YET'; return; }
 
-  # 3. Milestone 1 (2027-01-03) -> exit 5 (ACTION REQUIRED).
+  rc=0; run_probe "$p" "2027-01-02T23:59:59Z" "$out_f" "$err_f" || rc=$?
+  [ "$rc" -eq 2 ] || { printf 'pre-m1-iso rc %s (want 2)' "$rc"; return; }
+  h="$(check_public_hygiene "$out_f" "$err_f")"; [ -z "$h" ] || { printf 'pre-m1-iso %s' "$h"; return; }
+
+  # 3. Milestone 1 (2027-01-03 and ISO-8601 2027-01-03T00:00:00Z) -> exit 5 (ACTION REQUIRED).
   rc=0; run_probe "$p" "2027-01-03" "$out_f" "$err_f" || rc=$?
   [ "$rc" -eq 5 ] || { printf 'm1 rc %s (want 5)' "$rc"; return; }
   h="$(check_public_hygiene "$out_f" "$err_f")"; [ -z "$h" ] || { printf 'm1 %s' "$h"; return; }
@@ -108,9 +112,14 @@ verdict() {
   grep -qF '2027-01-03' "$out_f" || { printf 'm1 missing 2027-01-03'; return; }
   grep -qF 'follow-through' "$out_f" || { printf 'm1 missing label-removal note'; return; }
 
+  rc=0; run_probe "$p" "2027-01-03T00:00:00Z" "$out_f" "$err_f" || rc=$?
+  [ "$rc" -eq 5 ] || { printf 'm1-iso rc %s (want 5)' "$rc"; return; }
+  h="$(check_public_hygiene "$out_f" "$err_f")"; [ -z "$h" ] || { printf 'm1-iso %s' "$h"; return; }
+
   # 4. Milestone 1 upper bound (2027-01-09) -> exit 5 (still Milestone 1, not Milestone 2).
   rc=0; run_probe "$p" "2027-01-09" "$out_f" "$err_f" || rc=$?
   [ "$rc" -eq 5 ] || { printf 'm1-end rc %s (want 5)' "$rc"; return; }
+  h="$(check_public_hygiene "$out_f" "$err_f")"; [ -z "$h" ] || { printf 'm1-end %s' "$h"; return; }
   grep -qF 'Milestone 1' "$out_f" || { printf 'm1-end missing Milestone 1'; return; }
 
   # 5. Milestone 2 (2027-01-10) -> exit 5 (ACTION REQUIRED, standalone DPA live public read-back).
@@ -122,13 +131,19 @@ verdict() {
   grep -qF '2027-01-10' "$out_f" || { printf 'm2 missing 2027-01-10'; return; }
   grep -qF 'follow-through' "$out_f" || { printf 'm2 missing label-removal note'; return; }
 
-  # 6. Malformed clock override -> exit 3 (CANNOT ESTABLISH).
+  # 6. Malformed clock override (incl. invalid ISO hour T25:00:00Z) -> exit 3 (CANNOT ESTABLISH).
   rc=0; run_probe "$p" "not-a-date" "$out_f" "$err_f" || rc=$?
   [ "$rc" -eq 3 ] || { printf 'bad-date rc %s (want 3)' "$rc"; return; }
+  h="$(check_public_hygiene "$out_f" "$err_f")"; [ -z "$h" ] || { printf 'bad-date %s' "$h"; return; }
   grep -qF 'CANNOT ESTABLISH:' "$out_f" || { printf 'bad-date missing CANNOT ESTABLISH'; return; }
 
   rc=0; run_probe "$p" "2027-02-31" "$out_f" "$err_f" || rc=$?
   [ "$rc" -eq 3 ] || { printf 'impossible-date rc %s (want 3)' "$rc"; return; }
+  h="$(check_public_hygiene "$out_f" "$err_f")"; [ -z "$h" ] || { printf 'impossible-date %s' "$h"; return; }
+
+  rc=0; run_probe "$p" "2027-01-03T25:00:00Z" "$out_f" "$err_f" || rc=$?
+  [ "$rc" -eq 3 ] || { printf 'impossible-iso-time rc %s (want 3)' "$rc"; return; }
+  h="$(check_public_hygiene "$out_f" "$err_f")"; [ -z "$h" ] || { printf 'impossible-iso-time %s' "$h"; return; }
 
   # 7. Xtrace refusal -> exit 78 without printing ACTION REQUIRED.
   rc=0
@@ -205,6 +220,7 @@ mutate mention_m1     's/Milestone 1 \(<=/Milestone 1 @owner (<=/'              
 mutate comment_m2     's/^(exit 5)$/printf "<!--\\n"\n\1/'                            'm2 output has <!--'
 mutate plusline_m2    's/^(exit 5)$/printf "+trace\\n"\n\1/'                          'm2 output has a line the sweeper strips as trace'
 mutate wfcmd_m2       's/^(exit 5)$/printf "::notice::x\\n"\n\1/'                     'm2 output has a workflow-command line'
+mutate missing_m1     's/MILESTONE_1_DATE="2027-01-03"/MILESTONE_1_DATE="2027-01-02"/' 'pre-m1 rc 5 (want 2)'
 mutate missing_m2     's/MILESTONE_2_DATE="2027-01-10"/MILESTONE_2_DATE="2027-01-19"/' 'm2 missing Milestone 2'
 mutate badclock_pass  's/^  exit 3$/  exit 2/'                                        'bad-date rc 2 (want 3)'
 
@@ -216,7 +232,7 @@ if [ "$st1" != "[FAIL] mutant selftest: got 'm2 rc 3 (want 5)', want 'm2 writes 
   printf '[FATAL] self-test: mutate() did not report wrong-reason kill and survivor as failures\n' >&2; exit 1
 fi
 
-WANT_ASSERTIONS=16
+WANT_ASSERTIONS=17
 if [ "$((pass + fail))" -ne "$WANT_ASSERTIONS" ]; then
   printf '[FATAL] assertion count: %s ran, want %s\n' "$((pass + fail))" "$WANT_ASSERTIONS" >&2; exit 1
 fi

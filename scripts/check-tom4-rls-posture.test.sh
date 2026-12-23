@@ -213,17 +213,31 @@ mb14() {
 }
 run_case "MB-14 guard_api_key_lifecycle_events_worm renamed -> A17" 1 17 mb14
 
-# -- MB-15: stale guard_*_worm citation in DPA TOM 7 -> A17 and A21.
+# -- MB-15: stale guard_*_worm citation in DPA TOM 7 -> A17.
 mb15() {
   printf '\nStale citation `guard_phantom_ledger_worm` in TOM 7.\n' \
     >> "$1/knowledge-base/legal/data-processing-agreement-template.md"
 }
 run_case "MB-15 stale guard_*_worm citation in TOM 7 -> A17" 1 17 mb15
 
+# -- MB-16: stale guard_*_worm citation in article-30-register.md (outside A17) -> A21.
+mb16() {
+  printf '\nStale citation `guard_phantom_ledger_worm` in register.\n' \
+    >> "$1/knowledge-base/legal/article-30-register.md"
+}
+run_case "MB-16 stale guard_*_worm citation in register -> A21" 1 21 mb16
+
+# -- MB-17: DROP TRIGGER ... CASCADE removes guarded ledger in A17 trigger replay -> A17.
+mb17() {
+  printf '\nDROP TRIGGER customer_authorization_receipts_worm ON public.customer_authorization_receipts CASCADE;\n' \
+    >> "$1/$MIGDIR/209_opencode_customer_authorization.sql"
+}
+run_case "MB-17 DROP TRIGGER ... CASCADE drops guarded ledger -> A17" 1 17 mb17
+
 # ------------------------------------------------------------------ verdict
 # Floor and summary emit with printf + an explicit exit, never through the
 # pass()/fail() helpers they backstop (ADR-193).
-FLOOR=16
+FLOOR=18
 TOTAL=$((PASSED + FAILED))
 if [[ $TOTAL -lt $FLOOR ]]; then
   printf 'ASSERTION FLOOR: only %d of %d cases executed. A partial run is not a pass.\n' "$TOTAL" "$FLOOR" >&2

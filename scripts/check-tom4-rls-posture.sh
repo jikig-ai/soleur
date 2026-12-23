@@ -431,10 +431,12 @@ check("16", corpus_buckets == BUCKETS and all(b in dpa_text for b in BUCKETS),
       "corpus has %s, TOM 4 shape (v) pins %s, and each must appear in %s"
       % (sorted(corpus_buckets), sorted(BUCKETS), DPA))
 
-worm_fns = set(re.findall(
-    r'CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+(?:public\.)?'
-    r'([a-z_]+_(?:no_mutate|no_update|no_delete)|guard_[a-z_]+_worm)\b',
-    ALL, re.I))
+worm_fns = {
+    fn.lower() for fn in re.findall(
+        r'CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+(?:public\.)?'
+        r'([a-z_]+_(?:no_mutate|no_update|no_delete)|guard_[a-z_]+_worm)\b',
+        ALL, re.I)
+}
 # Replay CREATE/DROP TRIGGER in migration order rather than stripping suffixes
 # from function names: guard_customer_authorization_worm() guards TWO ledgers
 # (customer_authorization_events and customer_authorization_receipts), so
@@ -443,7 +445,7 @@ worm_trig_op = re.compile(
     r'(?:(CREATE(?:\s+OR\s+REPLACE)?\s+TRIGGER)\s+"?([a-z_][a-z0-9_]*)"?\s+'
     r'[^;]*?\bON\s+(?:public\.)?"?([a-z_][a-z0-9_]*)"?\s+[^;]*?\b'
     r'EXECUTE\s+(?:FUNCTION|PROCEDURE)\s+(?:public\.)?"?([a-z_][a-z0-9_]*)"?\s*\([^;]*?\)\s*;'
-    r'|(DROP\s+TRIGGER)\s+(?:IF\s+EXISTS\s+)?"?([a-z_][a-z0-9_]*)"?\s+ON\s+(?:public\.)?"?([a-z_][a-z0-9_]*)"?\s*;)',
+    r'|(DROP\s+TRIGGER)\s+(?:IF\s+EXISTS\s+)?"?([a-z_][a-z0-9_]*)"?\s+ON\s+(?:public\.)?"?([a-z_][a-z0-9_]*)"?(?:\s+(?:CASCADE|RESTRICT))?\s*;)',
     re.I | re.S)
 live_worm_triggers = {}
 for m in MIGRATIONS:
@@ -452,10 +454,12 @@ for m in MIGRATIONS:
             tr_name, tr_tab, tr_fn = mo.group(2).lower(), mo.group(3).lower(), mo.group(4).lower()
             if tr_fn in worm_fns:
                 live_worm_triggers[(tr_tab, tr_name)] = tr_fn
+            else:
+                live_worm_triggers.pop((tr_tab, tr_name), None)
         else:
             tr_name, tr_tab = mo.group(6).lower(), mo.group(7).lower()
             live_worm_triggers.pop((tr_tab, tr_name), None)
-worm_tables = {tab for (tab, _tr) in live_worm_triggers}
+worm_tables = {tab for (tab, _tr) in live_worm_triggers if tab in tables}
 named_in_tom7 = set(re.findall(
     r'`([a-z_]+_(?:no_mutate|no_update|no_delete)|guard_[a-z_]+_worm)`', dpa_text))
 check("17", len(worm_fns) == 25 and len(worm_tables) == 25 and named_in_tom7 <= worm_fns,

@@ -12,11 +12,13 @@
 #     closed classified errors with zero raw Sentry body echo).
 #
 # Enrollment posture: #14417 remains UNENROLLED (no follow-through label or directive) until
-# Stage-3 PR D UI deploys and records the exact deploy timestamp (earliest=<actual-deploy>+1d,
-# secrets=SENTRY_ACTIONS_RO_TOKEN).
+# Stage-3 PR D UI deploys, records the exact deploy timestamp (earliest=<actual-deploy>+1d,
+# secrets=SENTRY_ACTIONS_RO_TOKEN), and pins the deployed release inside this wrapper
+# (e.g., export CWV_RUM_RELEASE="${CWV_RUM_RELEASE:-<deployed-release>}") because
+# sweep-followthroughs.sh runs probes under env -i and does not forward arbitrary env vars.
 #
 # CREDENTIAL POSTURE: SENTRY_ACTIONS_RO_TOKEN (forwarded via env to cwv-field-rum-9178.sh;
-# rides curl --config - stdin only, never argv).
+# zero curl calls in this wrapper — cwv-field-rum-9178.sh reads bearer on stdin config only).
 
 set -uo pipefail
 

@@ -61,7 +61,7 @@ Refreshed from live `knowledge-base/operations/expenses.md` (`2026-12-22`, PR `#
 - **Better Stack heartbeats:** **`18 active of 23`** (moving to **`19/20`** active slots once `factory_runner_stg` arms, leaving **1 active slot** before a `+$20.00/mo` 10-pack cliff — superseding v2.4's stale `18/20` reference).
 - **Better Stack uptime monitors:** **`10/10`** (`0` free headroom).
 - **Sentry cron monitors:** **`29` declared (`28` billable x `$0.78/mo`, `$75/mo` PAYG cap)**.
-- **Better Stack Logs Europe PAYG:** **`4 GB/mo`** included (`$0.60/GB` extra). A full `512 MiB` (`0.5 GiB`) post-outage Vector outbox drain fits inside `W18`'s 1–2 whole-GB PAYG allowance (`$0.60–$1.20/mo`) without breaching the `$1.56–$3.00/mo` armed envelope.
+- **Better Stack Logs Europe PAYG:** **`4 GB/mo` baseline (`3 GB` included + `1 GB` extra at `$0.60/GB` whole-GB increments)**. A full `512 MiB` (`0.5 GiB`) post-outage Vector outbox drain fits inside `W18`'s 1–2 whole-GB PAYG allowance (`$0.60–$1.20/mo`) without breaching the `$1.56–$3.00/mo` armed envelope.
 - **Hetzner volumes & standby capacity:** Active `20 GiB` `workspaces-luks` volume is `$1.24/mo` (`512 MiB` outbox cap = `2.50%`, `$0.00/mo` incremental cost); `web-2` (`$22.83/mo`) remains `approved-not-billing`.
 
 ---

@@ -68,9 +68,16 @@ const S1_EVENTS_PER_DAY = 51_840;
 const S2_EVENTS_PER_DAY = 155_520;
 const CONSERVATIVE_BYTES_PER_EVENT = 1.2 * 1024; // 1.2 KiB/event (1,228.8 B)
 
-// Production Supabase project ref (soleur-web-platform) — strictly forbidden as benchmark target.
+// Production Supabase project refs — strictly forbidden as benchmark target (defense-in-depth).
 const FORBIDDEN_PROD_REFS = new Set(["ifsccnjhymdmidffkzhl", "pigsfuxruiopinouvjwy"]);
-const FORBIDDEN_LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]", "0.0.0.0"]);
+const FORBIDDEN_DSN_QUERY_PARAMS = new Set([
+  "host",
+  "hostaddr",
+  "user",
+  "options",
+  "service",
+  "passfile",
+]);
 
 export interface SupabaseEbsDsnValidation {
   readonly ok: boolean;
@@ -92,16 +99,45 @@ export function validateSupabaseEbsDsn(dsn: string): SupabaseEbsDsnValidation {
   if (parsed.protocol !== "postgres:" && parsed.protocol !== "postgresql:") {
     return { ok: false, reason: `unsupported protocol '${parsed.protocol}'` };
   }
-  const host = parsed.hostname.toLowerCase();
-  if (!host || FORBIDDEN_LOOPBACK_HOSTS.has(host) || host.endsWith(".local")) {
+
+  let decodedUser: string;
+  let decodedPath: string;
+  let decodedSearch: string;
+  try {
+    decodedUser = decodeURIComponent(parsed.username);
+    decodedPath = decodeURIComponent(parsed.pathname);
+    decodedSearch = decodeURIComponent(parsed.search);
+  } catch {
+    return { ok: false, reason: "malformed percent-encoding in Postgres URL" };
+  }
+
+  // Reject libpq/driver query parameters that can redirect host, user, or project routing.
+  for (const [k] of parsed.searchParams.entries()) {
+    if (FORBIDDEN_DSN_QUERY_PARAMS.has(k.toLowerCase())) {
+      return {
+        ok: false,
+        reason: `refusing target-override query parameter '${k}' in Postgres URL`,
+      };
+    }
+  }
+
+  // Allowlist-first host check: only managed Supabase hosts (.supabase.com / .supabase.co).
+  // Structurally blocks 127.0.0.0/8, [::1], [::ffff:127.0.0.1], localhost, *.localhost, .local, LAN IPs, and custom domains.
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
+  if (
+    !host ||
+    (!host.endsWith(".supabase.com") && !host.endsWith(".supabase.co"))
+  ) {
     return {
       ok: false,
-      reason: `refusing loopback/local host '${host}' — local NVMe is forbidden as Supabase EBS certification`,
+      reason: `refusing non-Supabase host '${host}' — W10 EBS benchmark requires a managed Supabase dev host`,
     };
   }
-  const lowerAll = `${parsed.username}:${host}:${parsed.pathname}`.toLowerCase();
+
+  // Defense-in-depth: unconditionally reject any decoded mention of production Supabase refs.
+  const lowerDecoded = `${decodedUser}:${host}:${decodedPath}:${decodedSearch}`.toLowerCase();
   for (const prodRef of FORBIDDEN_PROD_REFS) {
-    if (lowerAll.includes(prodRef)) {
+    if (lowerDecoded.includes(prodRef)) {
       return {
         ok: false,
         reason: `refusing production Supabase ref '${prodRef}' — W10 benchmark must target soleur-dev only`,
@@ -117,11 +153,12 @@ export interface SupabaseEbsMetricsInput {
   readonly fpiPerTx: number;
   readonly physicalKiBPerTx: number;
   readonly rpcCommitP99Ms: number;
-  readonly checkpointSyncMs: number;
+  readonly checkpointSyncMs: number | null;
   readonly forcedCheckpointsDelta: number;
   readonly deadlocksDelta: number;
   readonly seqScansDelta: number;
   readonly leakedReservedRows: number;
+  readonly nonHotRatio?: number;
 }
 
 export interface SupabaseEbsEvaluation {
@@ -163,10 +200,20 @@ export function evaluateSupabaseEbsMetrics(
     warnReasons.push(`rpcCommitP99Ms=${m.rpcCommitP99Ms} > 200.0 WARN`);
   }
 
-  if (m.checkpointSyncMs >= 1500.0) {
-    failReasons.push(`checkpointSyncMs=${m.checkpointSyncMs} >= 1500.0 FAIL`);
-  } else if (m.checkpointSyncMs >= 500.0) {
-    warnReasons.push(`checkpointSyncMs=${m.checkpointSyncMs} >= 500.0 WARN`);
+  if (m.checkpointSyncMs !== null) {
+    if (m.checkpointSyncMs >= 1500.0) {
+      failReasons.push(`checkpointSyncMs=${m.checkpointSyncMs} >= 1500.0 FAIL`);
+    } else if (m.checkpointSyncMs >= 500.0) {
+      warnReasons.push(`checkpointSyncMs=${m.checkpointSyncMs} >= 500.0 WARN`);
+    }
+  }
+
+  if (typeof m.nonHotRatio === "number") {
+    if (m.nonHotRatio > 8.0) {
+      failReasons.push(`nonHotRatio=${m.nonHotRatio} > 8.0 FAIL`);
+    } else if (m.nonHotRatio > 5.0) {
+      warnReasons.push(`nonHotRatio=${m.nonHotRatio} > 5.0 WARN`);
+    }
   }
 
   if (m.forcedCheckpointsDelta > 0) {
@@ -260,6 +307,7 @@ async function runHostLocal(outboxBaseDir: string, iterations: number) {
   const rotationDir = path.join(runRoot, "rotation");
   // Broker UDS socket path stays under os.tmpdir() to satisfy Linux sun_path <= 104 bytes.
   const sockDir = mkdtempSync(path.join(tmpdir(), "w10-sock-"));
+  const priorBrokerKey = process.env.OPENCODE_BROKER_ENCRYPTION_KEY;
 
   try {
     const outbox = createOpencodeTelemetryOutbox({ outboxDir });
@@ -372,7 +420,6 @@ async function runHostLocal(outboxBaseDir: string, iterations: number) {
     }
     workerLatenciesMs.sort((a, b) => a - b);
     const fdsAfter = readOpenFdCount();
-    delete process.env.OPENCODE_BROKER_ENCRYPTION_KEY;
 
     const totalOutboxBytes = outbox.currentBytes();
     const bytesPerEvent = Math.round(totalOutboxBytes / iterations);
@@ -447,6 +494,11 @@ async function runHostLocal(outboxBaseDir: string, iterations: number) {
       },
     };
   } finally {
+    if (priorBrokerKey === undefined) {
+      delete process.env.OPENCODE_BROKER_ENCRYPTION_KEY;
+    } else {
+      process.env.OPENCODE_BROKER_ENCRYPTION_KEY = priorBrokerKey;
+    }
     rmSync(runRoot, { recursive: true, force: true });
     rmSync(sockDir, { recursive: true, force: true });
   }
@@ -461,6 +513,7 @@ interface PgStatSnapshot {
   cpNumRequested: number;
   cpBuffersWritten: number;
   deadlocks: number;
+  capResInserts: number;
   capResUpdates: number;
   capResHotUpdates: number;
   capResSeqScan: number;
@@ -490,6 +543,7 @@ async function readPgStatSnapshot(sql: postgres.Sql): Promise<PgStatSnapshot> {
   `;
   const [ut] = await sql`
     SELECT
+      COALESCE(n_tup_ins, 0)::bigint AS n_tup_ins,
       COALESCE(n_tup_upd, 0)::bigint AS n_tup_upd,
       COALESCE(n_tup_hot_upd, 0)::bigint AS n_tup_hot_upd,
       COALESCE(seq_scan, 0)::bigint AS seq_scan
@@ -506,6 +560,7 @@ async function readPgStatSnapshot(sql: postgres.Sql): Promise<PgStatSnapshot> {
     cpNumRequested: Number(cp?.num_requested ?? 0),
     cpBuffersWritten: Number(cp?.buffers_written ?? 0),
     deadlocks: Number(db?.deadlocks ?? 0),
+    capResInserts: Number(ut?.n_tup_ins ?? 0),
     capResUpdates: Number(ut?.n_tup_upd ?? 0),
     capResHotUpdates: Number(ut?.n_tup_hot_upd ?? 0),
     capResSeqScan: Number(ut?.seq_scan ?? 0),
@@ -525,10 +580,19 @@ async function runSupabaseEbs(dsn: string, iterations: number) {
   let keyVersionId: string | null = null;
   let grantId: string | null = null;
   let engineRunId: string | null = null;
+  let workspaceContext: { orgId: string; workspaceId: string; ownerUserId: string } | null = null;
+  let mutatedBudgetPolicy: {
+    priorCap: number;
+    priorCohortCeiling: number;
+    newVersion: number;
+  } | null = null;
+  const undispatchedReservationIds = new Set<string>();
 
   try {
     const [verRow] = await sql`SELECT current_setting('server_version') AS pg_version`;
     const pgVersion = String(verRow?.pg_version ?? "unknown");
+    const [maxConnRow] = await sql`SELECT current_setting('max_connections')::int AS max_connections`;
+    const maxConnections = Number(maxConnRow?.max_connections ?? 0);
 
     // Verify required PG 17 stat views are readable (fail-closed UNVERIFIED if unreadable).
     let beforeSnap: PgStatSnapshot;
@@ -558,10 +622,12 @@ async function runSupabaseEbs(dsn: string, iterations: number) {
     const orgId = String(wsRow.organization_id);
     const workspaceId = String(wsRow.workspace_id);
     const ownerUserId = String(wsRow.user_id);
+    workspaceContext = { orgId, workspaceId, ownerUserId };
 
-    // Ensure an active budget policy with generous synthetic cap exists for this workspace.
+    // Ensure an active budget policy with generous synthetic cap exists for this workspace;
+    // record prior values so finally restores the workspace cap cleanly.
     const [existingPolicy] = await sql`
-      SELECT policy_version, monthly_cap_micro_usd
+      SELECT policy_version, monthly_cap_micro_usd, cohort_ceiling_micro_usd
       FROM public.opencode_budget_policies
       WHERE workspace_id = ${workspaceId}::uuid AND is_active = true
       LIMIT 1
@@ -580,6 +646,11 @@ async function runSupabaseEbs(dsn: string, iterations: number) {
           ${sha256Hex(`w10-budget-${runId}`)}
         )
       `;
+      mutatedBudgetPolicy = {
+        priorCap: existingPolicy ? Number(existingPolicy.monthly_cap_micro_usd) : 0,
+        priorCohortCeiling: existingPolicy ? Number(existingPolicy.cohort_ceiling_micro_usd) : 0,
+        newVersion: expectedVersion + 1,
+      };
     }
 
     // Seed synthetic ACTIVE api_key_version (zero ciphertext), ACTIVE inference grant, and agent_engine_run.
@@ -673,20 +744,23 @@ async function runSupabaseEbs(dsn: string, iterations: number) {
         )
       `;
       rpcLatenciesMs.push(performance.now() - t1);
+      const resId = String(res.id);
+      undispatchedReservationIds.add(resId);
 
       const t2 = performance.now();
       await sql`
         SELECT id FROM public.mark_opencode_cap_dispatched(
-          ${String(res.id)}::uuid,
+          ${resId}::uuid,
           ${sha256Hex(`w10-disp-${runId}-${idx}`)}
         )
       `;
       rpcLatenciesMs.push(performance.now() - t2);
+      undispatchedReservationIds.delete(resId);
 
       const t3 = performance.now();
       await sql`
         SELECT id FROM public.settle_opencode_cap(
-          ${String(res.id)}::uuid,
+          ${resId}::uuid,
           'reported',
           'reported',
           ${8_500}::bigint,
@@ -701,26 +775,24 @@ async function runSupabaseEbs(dsn: string, iterations: number) {
     for (let i = 0; i < half; i++) {
       await runOneLifecycle(i);
     }
-    const [actMid] = await sql`
-      SELECT count(*)::int AS active_conns
-      FROM pg_stat_activity
-      WHERE datname = current_database()
-    `;
-    peakActiveConnections = Math.max(peakActiveConnections, Number(actMid?.active_conns ?? 0));
 
     for (let i = half; i < iterations; i += 3) {
       const batch: Promise<void>[] = [];
       for (let j = i; j < Math.min(i + 3, iterations); j++) {
         batch.push(runOneLifecycle(j));
       }
+      // Sample pg_stat_activity concurrently INSIDE the active burst batch.
+      batch.push(
+        sql`
+          SELECT count(*)::int AS active_conns
+          FROM pg_stat_activity
+          WHERE datname = current_database()
+        `.then(([row]) => {
+          peakActiveConnections = Math.max(peakActiveConnections, Number(row?.active_conns ?? 0));
+        }),
+      );
       await Promise.all(batch);
     }
-    const [actPeak] = await sql`
-      SELECT count(*)::int AS active_conns
-      FROM pg_stat_activity
-      WHERE datname = current_database()
-    `;
-    peakActiveConnections = Math.max(peakActiveConnections, Number(actPeak?.active_conns ?? 0));
 
     const elapsedSec = Math.max(0.001, (performance.now() - tBenchStart) / 1000);
     const afterSnap = await readPgStatSnapshot(sql);
@@ -757,15 +829,23 @@ async function runSupabaseEbs(dsn: string, iterations: number) {
       Math.max(0, afterSnap.cpNumTimed - beforeSnap.cpNumTimed) +
       Math.max(0, afterSnap.cpNumRequested - beforeSnap.cpNumRequested);
     const cpSyncTimeDeltaMs = Math.max(0, afterSnap.cpSyncTimeMs - beforeSnap.cpSyncTimeMs);
+    // AP-021: null when 0 checkpoints fired in the window (UNMEASURED, never falsely reported as 0 ms PASS).
     const checkpointSyncMsPerCp =
-      cpCountDelta > 0 ? Number((cpSyncTimeDeltaMs / cpCountDelta).toFixed(2)) : 0;
+      cpCountDelta > 0 ? Number((cpSyncTimeDeltaMs / cpCountDelta).toFixed(2)) : null;
     const forcedCheckpointsDelta = Math.max(0, afterSnap.cpNumRequested - beforeSnap.cpNumRequested);
     const deadlocksDelta = Math.max(0, afterSnap.deadlocks - beforeSnap.deadlocks);
+    const insertsDelta = Math.max(0, afterSnap.capResInserts - beforeSnap.capResInserts);
     const updatesDelta = Math.max(0, afterSnap.capResUpdates - beforeSnap.capResUpdates);
     const hotUpdatesDelta = Math.max(0, afterSnap.capResHotUpdates - beforeSnap.capResHotUpdates);
+    const capResSeqScanDelta = Math.max(0, afterSnap.capResSeqScan - beforeSnap.capResSeqScan);
+    const totalSeqScans = capResSeqScanDelta + hotQuerySeqScans;
+    const nonHotRatio = Number(
+      ((insertsDelta + Math.max(0, updatesDelta - hotUpdatesDelta)) / Math.max(1, iterations)).toFixed(3),
+    );
 
     const walRateMiBPerSec = Number((walBytesDelta / (1024 * 1024) / elapsedSec).toFixed(4));
-    const diskIoMBPerSec = Number((ioBytesDelta / (1024 * 1024) / elapsedSec).toFixed(4));
+    // SI MB/s (1_000_000 bytes/MB) matching protocol §3.1 ADR-260 thresholds (25/50 MB/s).
+    const diskIoMBPerSec = Number((ioBytesDelta / 1_000_000 / elapsedSec).toFixed(4));
     const fpiPerTx = Number((walFpiDelta / Math.max(1, logicalTx)).toFixed(3));
     const physicalKiBPerTx = Number(
       ((walBytesDelta + cpBuffersDelta * 8192) / 1024 / Math.max(1, logicalTx)).toFixed(2),
@@ -781,14 +861,16 @@ async function runSupabaseEbs(dsn: string, iterations: number) {
       checkpointSyncMs: checkpointSyncMsPerCp,
       forcedCheckpointsDelta,
       deadlocksDelta,
-      seqScansDelta: hotQuerySeqScans,
+      seqScansDelta: totalSeqScans,
       leakedReservedRows,
+      nonHotRatio,
     });
 
     return {
       mode: "supabase-ebs",
       targetHost: validation.host,
       pgVersion,
+      maxConnections,
       measuredAtUtc: new Date().toISOString(),
       iterations,
       logicalTransactions: logicalTx,
@@ -815,10 +897,14 @@ async function runSupabaseEbs(dsn: string, iterations: number) {
         physicalKiBPerTx,
         checkpointCountDelta: cpCountDelta,
         checkpointSyncMsPerCp,
+        checkpointStatus: cpCountDelta > 0 ? "MEASURED" : "UNMEASURED_ZERO_CHECKPOINTS_IN_WINDOW",
         forcedCheckpointsDelta,
         deadlocksDelta,
+        capReservationsInsertsDelta: insertsDelta,
         capReservationsUpdatesDelta: updatesDelta,
         capReservationsHotUpdatesDelta: hotUpdatesDelta,
+        nonHotRatio,
+        capReservationsSeqScanDelta: capResSeqScanDelta,
         hotQuerySeqScans,
         peakActiveConnections,
         leakedReservedRows,
@@ -827,19 +913,40 @@ async function runSupabaseEbs(dsn: string, iterations: number) {
       verdictReasons: evaluation.reasons,
     };
   } finally {
-    // Clean up synthetic active credentials/grants/runs (never disable WORM triggers).
-    try {
-      if (engineRunId) {
-        await sql`DELETE FROM public.agent_engine_runs WHERE id = ${engineRunId}::uuid`;
+    // Independent cleanup per resource so one failure never leaks ACTIVE synthetic credentials/grants.
+    for (const resId of undispatchedReservationIds) {
+      try {
+        await sql`
+          SELECT public.release_opencode_cap(
+            ${resId}::uuid,
+            'CANCELLED',
+            ${sha256Hex(`w10-release-${runId}-${resId}`)}
+          )
+        `;
+      } catch (err) {
+        console.error(`WARN: failed releasing synthetic reservation ${resId}: ${(err as Error).message}`);
       }
-      if (grantId) {
+    }
+    if (engineRunId) {
+      try {
+        await sql`DELETE FROM public.agent_engine_runs WHERE id = ${engineRunId}::uuid`;
+      } catch (err) {
+        console.error(`WARN: failed deleting synthetic agent_engine_run: ${(err as Error).message}`);
+      }
+    }
+    if (grantId) {
+      try {
         await sql`
           UPDATE public.customer_authorization_grants
           SET status = 'CONSUMED'
           WHERE id = ${grantId}::uuid AND status = 'ACTIVE'
         `;
+      } catch (err) {
+        console.error(`WARN: failed retiring synthetic grant: ${(err as Error).message}`);
       }
-      if (keyVersionId) {
+    }
+    if (keyVersionId) {
+      try {
         await sql`
           UPDATE public.api_key_versions
           SET status = 'DELETED',
@@ -851,9 +958,26 @@ async function runSupabaseEbs(dsn: string, iterations: number) {
               updated_at = now()
           WHERE id = ${keyVersionId}::uuid AND status = 'ACTIVE'
         `;
+      } catch (err) {
+        console.error(`WARN: failed retiring synthetic api_key_version: ${(err as Error).message}`);
       }
-    } catch (cleanupErr) {
-      console.error(`WARN: synthetic benchmark cleanup error: ${(cleanupErr as Error).message}`);
+    }
+    if (mutatedBudgetPolicy && workspaceContext) {
+      try {
+        await sql`
+          SELECT public.upsert_opencode_budget_policy(
+            ${workspaceContext.orgId}::uuid,
+            ${workspaceContext.workspaceId}::uuid,
+            ${mutatedBudgetPolicy.newVersion}::integer,
+            ${mutatedBudgetPolicy.priorCap}::bigint,
+            ${mutatedBudgetPolicy.priorCohortCeiling}::bigint,
+            ${workspaceContext.ownerUserId}::uuid,
+            ${sha256Hex(`w10-budget-restore-${runId}`)}
+          )
+        `;
+      } catch (err) {
+        console.error(`WARN: failed restoring prior budget policy: ${(err as Error).message}`);
+      }
     }
     await sql.end();
   }
