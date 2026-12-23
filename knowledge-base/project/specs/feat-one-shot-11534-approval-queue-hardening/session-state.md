@@ -29,6 +29,7 @@ run_health_dir: .soleur/runs/feat-one-shot-11534-approval-queue-hardening-202612
 - Panel 16 of 16 on `fab7c41187`; fix round 1 (11 seats), fix round 2 (9), verification pass (1). No P1 or P2 open.
 - QA skipped: the plan has no test scenarios. Compound: one learning.
 - Four P3 nits are left for the follow-up PR and go on the #11534 table: the database code of a failed viewer-role read is not asserted (`gate-deps.test.ts`); the order named in the `overCapField` comment (`permission-callback.ts`); `APPROVAL_CONSUME_REJECTED_DENY` forbids only a changed retry; the word "generous" in `session-slot-reservation.test.ts`.
+- Counsel condition C1 (no `repo` on the session-full log line) landed in `d204554036`; an escalated eight-seat panel read it and found no code defect. Two more P3s for the same list: `APPROVAL_ABORTED_DENY` says a request stays saved when an early abort saved none (older); the `GATE_READ_DEADLINE_MS` comment says the status read always holds a slot.
 
 ## Operator Constraints
 
