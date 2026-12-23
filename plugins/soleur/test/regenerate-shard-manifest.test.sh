@@ -2679,6 +2679,126 @@ else
   fi
 fi
 
+# RM-PIN: qualifying_runs(after=) — the pinned, never-sliding window (#14545, CTO ruling P1).
+# Synthesized runs (list-only: no zips). Green = every light leg success + 12/12 artifacts.
+#   8999 9000 9002-9005 9011 9012 green   9001 a red light leg
+#   9006 green legs, 11/12 artifacts listed (expired artifacts vanish from the listing)
+#   9007 green legs named (k/11), 11 artifacts (the matrix was resized since)
+#   9008 docs-only: a bare skipped `test-scripts` job plus test-scripts-heavy (k/3)
+pin_fixture() {
+  assert_fixture_dir "$FRM"
+  python3 - "$FRM" <<'PYEOF'
+import json, sys
+root = sys.argv[1]
+def run(rid, legs=12, arts=12, red=False, docs=False):
+    js = [{"name": f"test-scripts-heavy ({k}/3)", "status": "completed",
+           "conclusion": "success"} for k in range(1, 4)]
+    if docs:
+        js.append({"name": "test-scripts", "status": "completed", "conclusion": "skipped"})
+    else:
+        js += [{"name": f"test-scripts ({k}/{legs})", "status": "completed",
+                "conclusion": "failure" if red and k == 5 else "success"}
+               for k in range(1, legs + 1)]
+    json.dump({"total_count": len(js), "jobs": js}, open(f"{root}/jobs-{rid}-p1.json", "w"))
+    a = [{"id": rid * 100 + k, "name": f"suite-timings-scripts-{k}"} for k in range(arts)]
+    json.dump({"total_count": len(a), "artifacts": a}, open(f"{root}/arts-{rid}.json", "w"))
+for rid in (8999, 9000, 9002, 9003, 9004, 9005, 9011, 9012):
+    run(rid)
+run(9001, red=True)
+run(9006, arts=11)
+run(9007, legs=11, arts=11)
+run(9008, arts=0, docs=True)
+PYEOF
+}
+# pin_list <id[:status[:conclusion]]>... — the pinned run list, tab-separated as gh's
+# @tsv prints it (an uncompleted run ends in an EMPTY conclusion field).
+pin_list() {
+  local r id st co
+  assert_fixture_dir "$FRM"
+  for r in "$@"; do
+    IFS=: read -r id st co <<< "$r"
+    st="${st:-completed}"
+    [[ "$st" == completed ]] && co="${co:-success}"
+    printf '%s\t%s\t%s\n' "$id" "$st" "$co"
+  done > "$FRM/run_ids"
+}
+# pin_row <label> <workflow> <n> <after|None> <ERE the one result line must fully match>
+# The result line is `IDS <csv>` or `LOST <PinnedWindowError text>`.
+pin_row() {
+  local label=$1 wf=$2 n=$3 after=$4 want=$5
+  assert_fixture_dir "$FRM"
+  : > "$FRM/calls.log"
+  printf -- '--workflow %s\n' "$wf" > "$FRM/expect_argv"
+  FIXTURE_DIR="$FRM" PATH="$FRM/bin:$PATH" python3 -I -B - "$GEN" "$wf" "$n" "$after" \
+    > "$FRM/pin-out.txt" 2> "$FRM/pin-err.txt" <<'PYEOF' || true
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("regen_pin", sys.argv[1])
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+wf, n, after = sys.argv[2], int(sys.argv[3]), sys.argv[4]
+kw = {} if after == "None" else {"after": int(after)}
+try:
+    print("IDS " + ",".join(map(str, m.qualifying_runs(wf, "light", n, **kw))))
+except getattr(m, "PinnedWindowError", ()) as e:
+    print(f"LOST {e}")
+PYEOF
+  cases=$((cases + 1))
+  if grep -qxE -- "$want" "$FRM/pin-out.txt" && ! grep -q '^STUB-' "$FRM/calls.log"; then
+    pass "RM-PIN: $label"
+  else
+    fail "RM-PIN: $label — got '$(cat "$FRM/pin-out.txt")', want '$want': $(tail -2 "$FRM/pin-err.txt" | tr '\n' '|') $(grep '^STUB-' "$FRM/calls.log" | head -2)"
+  fi
+}
+# pin_argv <label> <exact run-list argv> — the whole line, not fragments of it.
+pin_argv() {
+  cases=$((cases + 1))
+  if grep -qxF -- "$2" "$FRM/calls.log"; then pass "RM-PIN: $1"
+  else fail "RM-PIN: $1 — run list was: $(grep '^run list' "$FRM/calls.log")"; fi
+}
+MONW=main-health-monitor.yml
+pin_fixture
+# after=None: byte-for-byte the query regen's pricing path issued before after= existed.
+printf '9005\n9004\n9003\n' > "$FRM/run_ids"
+pin_row "after=None (monitor) returns the newest N" "$MONW" 2 None 'IDS 9005,9004'
+pin_argv "after=None (monitor) issues the unchanged argv" \
+  'run list --workflow main-health-monitor.yml --branch main --event workflow_dispatch --status completed -L 20 --json databaseId --jq .[].databaseId'
+pin_row "after=None (ci.yml) returns the newest N" ci.yml 2 None 'IDS 9005,9004'
+pin_argv "after=None (ci.yml) issues the unchanged argv" \
+  'run list --workflow ci.yml --event merge_group --status success -L 20 --json databaseId --jq .[].databaseId'
+printf '9007\n9006\n9003\n' > "$FRM/run_ids"
+pin_row "after=None still SKIPS a resized run and a run short of artifacts" "$MONW" 2 None 'IDS 9003'
+pin_list 9005 9004 9003 9002 9001 9000 8999
+pin_row "after=X ignores ids at or below X, skips a red leg, returns the oldest N newest first" \
+  "$MONW" 2 9000 'IDS 9003,9002'
+pin_list 9005 9004 9003 9002:completed:failure 9000
+pin_row "after=X keeps a failed-conclusion monitor run" "$MONW" 2 9000 'IDS 9003,9002'
+pin_row "after=X skips a failed-conclusion ci.yml run" ci.yml 2 9000 'IDS 9004,9003'
+pin_list 9005 9004 9003 9006 9002
+pin_row "the walk stops at the Nth qualifying run: a later run short of artifacts is never examined" \
+  "$MONW" 2 9000 'IDS 9003,9002'
+# Each unusable run below has N qualifying runs AFTER it, so skipping it would fill the window.
+pin_list 9012 9011 9006
+pin_row "green legs with an artifact gone from the listing lose the window, naming run and count" \
+  "$MONW" 2 9000 'LOST .*9006.*11/12.*'
+pin_list 9005 9004 9003:in_progress 9002
+pin_row "an in-progress run stops the walk: a short window, never a later run" "$MONW" 2 9000 'IDS 9002'
+pin_list 9012 9011 9007
+pin_row "a run whose legs are (k/11) loses the window, naming run and both counts" \
+  "$MONW" 2 9000 'LOST .*9007.*11.*12.*'
+pin_list 9012 9011 9008
+pin_row "a docs-only run (bare test-scripts, heavy (k/3)) is skipped, not read as resized" \
+  "$MONW" 2 9000 'IDS 9012,9011'
+pin_list 9012 9011 9007:completed:failure
+pin_row "a failed ci.yml run with (k/11) legs is only skipped" ci.yml 2 9000 'IDS 9012,9011'
+pin_list 9003 9002 9002
+pin_row "an id listed twice counts once" "$MONW" 3 9000 'IDS 9003,9002'
+mapfile -t _pin_ids < <(seq 9500 -1 9001)
+pin_list "${_pin_ids[@]}"
+pin_row "500 rows all above X: the list was cut off before the cutoff" "$MONW" 2 9000 'LOST .*500.*9000.*'
+mapfile -t _pin_ids < <(seq 9499 -1 9000)
+pin_list "${_pin_ids[@]}"
+pin_row "500 rows whose last id is X reach the cutoff" "$MONW" 2 9000 'IDS 9003,9002'
+printf -- '--no-run-list-expected\n' > "$FRM/expect_argv"
+
 # Importable seam: the precondition probe (Guard 3) imports regen via
 # importlib — the import must have no side effects and expose the one
 # qualification function and drift_violations.
@@ -2780,7 +2900,7 @@ fi
 # --- ASSERTION FLOOR (ADR-193) -------------------------------------------------------------
 # printf + exit, NEVER through fail(). MIN_CASES sits on the line directly above its
 # `if` so guard-vacuity-floor's backward slice-widening binds it.
-MIN_CASES=208
+MIN_CASES=254
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] anti-vacuity floor: only %d check(s) ran, expected >= %d. The suite did not run to completion.\n' "$cases" "$MIN_CASES" >&2
   exit 1

@@ -140,6 +140,9 @@ DEFAULT_RUNS = 5
 OVERFETCH_MULTIPLIER = 4
 OVERFETCH_MIN_CANDIDATES = 20
 JOBS_PER_PAGE = 100
+# Rows a pinned window's run list asks for (qualifying_runs(after=)). merge_group
+# has about 20 green runs a day, so 500 reaches well past artifact retention.
+PINNED_LIST_LIMIT = 500
 
 # Run-mode provenance (#14252, ADR-240 amd.). scripts/test-all.sh stamps the
 # EFFECTIVE worker width as `jobs=<N>` on the `__run_boundary_start__` row.
@@ -256,6 +259,41 @@ def run_list_ids(workflow, event, status, limit):
     return [int(x) for x in p.stdout.split() if x and x != "null"]
 
 
+class PinnedWindowError(Exception):
+    """A pinned window (qualifying_runs(after=)) can no longer be established:
+    waiting does not bring it back, and it must never refill with later runs."""
+
+
+def pinned_candidates(workflow, event, after):
+    """Run ids of WORKFLOW's EVENT population with id > AFTER, OLDEST first,
+    each once, cut at the first run that has not completed: that run may still
+    qualify, and would then belong in the window before any later one. For
+    ci.yml a run whose conclusion is not `success` is dropped (the default
+    path's `--status success`); the monitor's conclusion is ignored. Raises
+    PinnedWindowError when the list was cut off before reaching AFTER."""
+    argv = ["run", "list", "--workflow", workflow]
+    if event == "workflow_dispatch":
+        argv += ["--branch", "main"]
+    argv += ["--event", event, "-L", str(PINNED_LIST_LIMIT),
+             "--json", "databaseId,status,conclusion",
+             "--jq", ".[] | [.databaseId, .status, .conclusion] | @tsv"]
+    # Split on tabs: an uncompleted run's conclusion is an empty last field.
+    rows = [ln.split("\t") for ln in gh(argv).splitlines() if ln]
+    runs = {int(rid): (status, conclusion) for rid, status, conclusion in rows}
+    if len(rows) >= PINNED_LIST_LIMIT and min(runs) > after:
+        raise PinnedWindowError(
+            f"the {workflow} run list stops at {PINNED_LIST_LIMIT} rows before "
+            f"reaching run {after}, so the oldest runs past it are not visible")
+    out = []
+    for rid in sorted(r for r in runs if r > after):
+        status, conclusion = runs[rid]
+        if status != "completed":
+            break
+        if workflow == MONITOR_WORKFLOW or conclusion == "success":
+            out.append(rid)
+    return out
+
+
 def list_run_jobs(run_id):
     """Every job of RUN_ID's latest attempt as [{name, status, conclusion}],
     across ALL pages (the monitor has ~25+ jobs; a page-1-only read would let a
@@ -289,14 +327,29 @@ def list_run_jobs(run_id):
 QUALIFY_GROUPS = {"light": "test-scripts", "heavy": "test-scripts-heavy"}
 
 
-def run_disqualifier(run_id, job, artifact_re, legs):
+def run_disqualifier(run_id, job, artifact_re, legs, pinned=False):
     """Why RUN_ID cannot supply a complete GROUP sample, or None when it can:
     every `JOB (k/LEGS)` matrix job of the run (EXACT name — `test-scripts`
     must not match `test-scripts-heavy (1/3)`) present and concluded success,
     and LEGS distinct ARTIFACT_RE artifacts listed and unexpired. List-only:
-    nothing is downloaded."""
+    nothing is downloaded.
+
+    PINNED raises PinnedWindowError, instead of returning a reason to skip, for
+    a run that belonged to the window but can no longer be read: its JOB matrix
+    had another leg count, or its legs are green and artifacts are missing (a
+    green leg always uploads, and GitHub drops an expired artifact from the
+    listing, so missing means expired or deleted)."""
     want = {f"{job} ({k}/{legs})" for k in range(1, legs + 1)}
-    legs_jobs = [j for j in list_run_jobs(run_id) if j["name"] in want]
+    all_jobs = list_run_jobs(run_id)
+    if pinned:
+        sizes = {int(m.group(1)) for j in all_jobs
+                 if (m := re.fullmatch(rf"{re.escape(job)} \([0-9]+/([0-9]+)\)",
+                                       j["name"]))}
+        if sizes - {legs}:
+            raise PinnedWindowError(
+                f"run {run_id} ran {job} with {max(sizes - {legs})} legs, but "
+                f"ci.yml now declares {legs}")
+    legs_jobs = [j for j in all_jobs if j["name"] in want]
     seen = {j["name"] for j in legs_jobs}
     if seen != want:
         return (f"{len(seen)}/{legs} {job} matrix jobs listed "
@@ -309,12 +362,16 @@ def run_disqualifier(run_id, job, artifact_re, legs):
     live = {a["name"] for a in arts if not a["expired"]}
     expired = sum(1 for a in arts if a["expired"])
     if len(live) != legs:
-        return (f"{len(live)}/{legs} live {artifact_re.pattern} artifacts "
-                f"({expired} expired)")
+        why = (f"{len(live)}/{legs} live {artifact_re.pattern} artifacts "
+               f"({expired} expired)")
+        if pinned:
+            raise PinnedWindowError(f"run {run_id} has every {job} leg green "
+                                    f"but only {why}")
+        return why
     return None
 
 
-def qualifying_runs(workflow, group, n):
+def qualifying_runs(workflow, group, n, after=None):
     """The newest-first run ids (at most N) of WORKFLOW whose GROUP legs form a
     complete, priceable sample — THE run-qualification rule, one copy: regen's
     `--workflow main-health-monitor.yml --runs` fetch path calls it and the
@@ -336,7 +393,13 @@ def qualifying_runs(workflow, group, n):
     `ERROR: ...` on stderr and SystemExit(2) — an importer must catch
     SystemExit to tell an API failure from a short window. A malformed
     response that gh served with exit 0 (a non-JSON body, a missing field)
-    raises ValueError/KeyError instead — catch those too."""
+    raises ValueError/KeyError instead — catch those too.
+
+    AFTER (a run id) pins the window: the OLDEST N qualifying runs with id >
+    AFTER, still returned newest first, so repeated calls see the same runs
+    (the PR-B precondition probe, #14545). An uncompleted run ends the scan, so
+    the window reads short; a window that can no longer be established raises
+    PinnedWindowError."""
     if workflow not in WORKFLOW_ALLOWLIST:
         die(f"qualifying_runs: workflow {workflow!r} is not an allowed price "
             f"source (allowed: {', '.join(WORKFLOW_ALLOWLIST)})")
@@ -355,8 +418,10 @@ def qualifying_runs(workflow, group, n):
         event, status = "merge_group", "success"
     scan = max(n * OVERFETCH_MULTIPLIER, OVERFETCH_MIN_CANDIDATES)
     out = []
-    for rid in run_list_ids(workflow, event, status, scan):
-        why = run_disqualifier(rid, job, artifact_re, legs)
+    cands = (run_list_ids(workflow, event, status, scan) if after is None
+             else pinned_candidates(workflow, event, after))
+    for rid in cands:
+        why = run_disqualifier(rid, job, artifact_re, legs, pinned=after is not None)
         if why:
             print(f"WARN: run {rid} does not qualify as a {workflow} {group} "
                   f"price sample — {why}", file=sys.stderr)
@@ -364,7 +429,7 @@ def qualifying_runs(workflow, group, n):
         out.append(rid)
         if len(out) >= n:
             break
-    return out
+    return out if after is None else out[::-1]
 
 
 def assert_monitor_legs(job, ci_legs):
