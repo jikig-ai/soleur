@@ -2,7 +2,7 @@
 # n=12
 # generated-from-run=incremental
 # generated-from-runs=incremental
-# default-weight-ms=1734
+# default-weight-ms=1729
 # generated-at=2026-12-14T09:50:41Z
 # generator=regenerate-shard-manifest.py v3
 # regen: python3 scripts/regenerate-shard-manifest.py --incremental --write   # suite added/removed; --runs 5 --write rebalances
@@ -690,6 +690,7 @@ scripts/registry-htpasswd-stdin-10119	12
 scripts/registry-luks-live-8386	7
 scripts/rename-guard	6
 scripts/required-check-single-hop-14320	1
+scripts/restrict-ops-github-app	6
 scripts/review-reminder-liveness	2
 scripts/rotate-sentry-actions-ro-token	6
 scripts/rotate-supabase-db-credential	2
@@ -704,6 +705,7 @@ scripts/sentry-events-dataset-pins	1
 scripts/sentry-issue	3
 scripts/sentry-issue-discover	7
 scripts/sentry-uptime-billing-12911	12
+scripts/serial-source-ready-14252	8
 scripts/ship-incident-pir-gate-mutations	5
 scripts/ship-merge-mergebase-verdict-8151	7
 scripts/skill-freshness-aggregate	12

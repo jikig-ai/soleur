@@ -30,7 +30,12 @@ import {
 import { activeLegacySessionCount } from "./agent-session-registry";
 import { startQuietWindowReporter } from "./quiet-window";
 import { startProxyListenerReporter } from "./proxy-listener-status";
-import { hostIdentityBootReport } from "./host-identity";
+import { hostIdentityBootReport, isProdHostRun } from "./host-identity";
+import {
+  formatWorktreeLeaseCensusLine,
+  readWorktreeLeaseCensus,
+  releaseAllHeldLeases,
+} from "./worktree-write-lease";
 // feat-open-web-egress (#9534) — the orphan-forwarder reaper runs at BOOT,
 // not lazily on first dispatch (getSoleurGoRunner): a dispatcher restart
 // leaves the previous generation's forwarders reparented to init with live
@@ -44,7 +49,6 @@ import { hostIdentityBootReport } from "./host-identity";
 // dispatcher's live tokens.
 import { reapOrphanEgressForwarders } from "./egress-forwarder";
 import { handleConversationMessages } from "./api-messages";
-import { releaseAllHeldLeases } from "./worktree-write-lease";
 import { createChildLogger } from "./logger";
 import { installCrashHandlers } from "./crash-handlers";
 import { verifyPluginMountOnce } from "./plugin-mount-check";
@@ -244,15 +248,37 @@ app.prepare().then(() => {
   // .unref() already prevents shutdown blocking (see startCcIdleReaper).
   const ccIdleReaperTimer = startCcIdleReaper();
 
-  // #8211 quiet-window — the counts-only live agent-session read. One fixed-
-  // grammar line per minute per host (agent_sessions_live= ... new_sessions_paused=),
-  // read from Better Stack by host_name because web-2 has no SSH ingress. Counts
-  // and one bit only; unref'd and fenced, so it cannot block shutdown or crash.
+  // #12910 + Vehicle #3 (Ref #14081) — which id the worktree write-lease places this
+  // host under: one closed-grammar boot line (enums + boot_id + numeric server_id),
+  // plus a Sentry event when the PROD container fell back off its verified var.web_hosts
+  // key. Computed once here and shared with `startQuietWindowReporter` so the lease
+  // census joins the exact boot report without a second call.
+  const boot = hostIdentityBootReport();
+  log.warn(
+    { source: boot.source, bootId: boot.bootId, serverId: boot.numericServerId },
+    boot.line,
+  );
+  if (boot.reportFallback) {
+    reportSilentFallback(null, {
+      feature: "host_identity",
+      op: "resolveHostId.key-fallback",
+      message: `${boot.line}: lease placement id is not the verified var.web_hosts key`,
+      tags: { source: boot.source },
+      extra: { source: boot.source },
+    });
+  }
+
+  // #8211 / Vehicle #3 quiet-window — counts-only live agent-session read plus
+  // prod-gated `worktree_lease_census` line joined to `host_identity` boot report.
+  // Fixed-grammar pino WARN (`level >= 40`) per minute per host, unref'd and fenced.
   const quietWindowReporterTimer = startQuietWindowReporter({
     readCounts: () => ({
       ccQueries: activeCcQueryCount(),
       legacySessions: activeLegacySessionCount(),
     }),
+    readLeaseCensus: isProdHostRun() ? () => readWorktreeLeaseCensus() : undefined,
+    formatLeaseCensusLine: formatWorktreeLeaseCensusLine,
+    hostBootReport: boot,
   });
 
   // #12167 — the relay reports its OWN bind: one fixed-grammar warn-level line per
@@ -262,26 +288,6 @@ app.prepare().then(() => {
   const proxyListenerReporterTimer = startProxyListenerReporter({
     readWorkspacesPopulated: () => isWorkspacesPopulated(),
   });
-
-  // #12910 — which id the worktree write-lease places this host under: one
-  // closed-grammar boot line (enums only, never the id), plus a Sentry event when
-  // the PROD container fell back off its verified var.web_hosts key (the router can
-  // then not resolve this host's leases). The rules live in hostIdentityBootReport.
-  // warn, not info: the app-container Vector filter ships pino level >= 40 only, so
-  // the healthy `source=web-host-key` line is the off-box delivery proof.
-  {
-    const boot = hostIdentityBootReport();
-    log.warn({ source: boot.source }, boot.line);
-    if (boot.reportFallback) {
-      reportSilentFallback(null, {
-        feature: "host_identity",
-        op: "resolveHostId.key-fallback",
-        message: `${boot.line}: lease placement id is not the verified var.web_hosts key`,
-        tags: { source: boot.source },
-        extra: { source: boot.source },
-      });
-    }
-  }
 
   // #8495 / ADR-248 — the watchdog dispatch clock: fires workflow_dispatch for
   // the external Inngest watchdog (every 15 min) and the zot restart-loop alarm
@@ -422,11 +428,11 @@ app.prepare().then(() => {
             extra: { err: String(err) },
           }),
         );
-      // #8752: the Agent SDK sandbox's hardening pair (bwrap PATH shim +
+      // #8752: the Agent SDK sandbox's hardening pair (enforced bwrap shim +
       // committed nested-userns filter artifact) is measured once here —
       // report-only like the C4 probe; it never gates a deploy.
       void Promise.resolve()
-        .then(verifyAgentSandboxHardening)
+        .then(() => verifyAgentSandboxHardening())
         .catch((err) =>
           reportSilentFallback(null, {
             feature: "agent-sandbox",

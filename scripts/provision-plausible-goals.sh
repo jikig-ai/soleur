@@ -192,6 +192,12 @@ provision_goal "page"  "/apply/received/"
 provision_goal "page"  "/apply/not-a-fit/"
 provision_goal "page"  "/apply/error/"
 
+# Repo-connect funnel (#14425) — prop-free goals emitted from /connect-repo via /api/analytics/track.
+provision_goal "event" "connect.funnel.apply"
+provision_goal "event" "connect.funnel.install"
+provision_goal "event" "connect.funnel.refusal"
+provision_goal "event" "connect.funnel.abandonment"
+
 # --- Verify Goals ---
 
 echo ""

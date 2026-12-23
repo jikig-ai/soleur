@@ -1105,11 +1105,15 @@ fi
 # arms it on local affected-shaped runs, so the two df probes ride that arm.
 _emit_bytes_probe() {
   [[ -n "${TEST_TIMING_LOG:-}" ]] || return 0
-  local tmpfs_bytes disk_bytes
+  local tmpfs_bytes disk_bytes jobs_field=""
   tmpfs_bytes=$(tc_used_bytes "${TC_TMPDIR:-/tmp}")
   disk_bytes=$(tc_used_bytes "${TMPDIR:-/var/tmp}")
-  printf '%s\t0\tbytes_tmp=%s\tbytes_tmpdir=%s\n' \
-    "$1" "$tmpfs_bytes" "$disk_bytes" >> "$TEST_TIMING_LOG"
+  # #14252: the START row carries the EFFECTIVE pool width (_pj_jobs, settled by _pj_resolve_run_mode:
+  # 1 on every serial fallback), never the requested SOLEUR_TEST_JOBS, which lies on a fallback.
+  # regenerate-shard-manifest.py refuses to price a window stamped jobs>1. The end row stays unstamped.
+  if [[ "$1" == "__run_boundary_start__" ]]; then jobs_field=$'\t'"jobs=${_pj_jobs}"; fi
+  printf '%s\t0\tbytes_tmp=%s\tbytes_tmpdir=%s%s\n' \
+    "$1" "$tmpfs_bytes" "$disk_bytes" "$jobs_field" >> "$TEST_TIMING_LOG"
 }
 
 # --- Relevance predicates (ADR-181) ---
@@ -6785,6 +6789,7 @@ if want_scripts; then
   # light legs uploaded their timing artifact — a leg that died pre-upload is
   # unmeasurable and fail-closed, never a green leg.
   run_suite "scripts/ci-leg-balance-9232" bash scripts/followthroughs/ci-leg-balance-9232.test.sh
+  run_suite "scripts/serial-source-ready-14252" bash scripts/followthroughs/serial-source-ready-14252.test.sh
   # #9348: exit-code harness for the PR B hold-expiry probe (0 = merged; 5 = open at/after
   # 2026-10-15, forget >48 h old, or closed unmerged; 2 = NOT YET; 3 = gh failed). Registered
   # explicitly (orphan-suite class above): a false 0 would close the tracker on a live hold.
@@ -7052,6 +7057,8 @@ if want_scripts; then
   run_suite "scripts/dogfood/grok-measure" bash scripts/dogfood/grok-measure.test.sh
   # ADR-350 (Wave 3B PR 1): Customer GitHub App manifest-conversion bootstrap tests.
   run_suite "scripts/bootstrap-customer-github-app" bash scripts/bootstrap-customer-github-app.test.sh
+  # ADR-350 (#14428): Tier-B ops GitHub App visibility restriction & verification tests.
+  run_suite "scripts/restrict-ops-github-app" bash scripts/restrict-ops-github-app.test.sh
   # Stock preflight gate (#6453). Registered HERE because nothing auto-discovers
   # tests/scripts/ — the bash *.test.sh glob further down does NOT include it, and
   # infra-validation.yml dispatches only apps/web-platform/infra/*.test.sh (via the runner glob). Without this line

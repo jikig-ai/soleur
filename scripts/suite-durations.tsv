@@ -688,6 +688,7 @@ scripts/registry-htpasswd-stdin-10119	1163	measured
 scripts/registry-luks-live-8386	2147	measured
 scripts/rename-guard	13122	measured
 scripts/required-check-single-hop-14320	1740	floor
+scripts/restrict-ops-github-app	1740	floor
 scripts/review-reminder-liveness	100	measured
 scripts/rotate-sentry-actions-ro-token	7270	measured
 scripts/rotate-supabase-db-credential	538	measured
@@ -702,6 +703,7 @@ scripts/sentry-events-dataset-pins	1740	floor
 scripts/sentry-issue	341	measured
 scripts/sentry-issue-discover	181	measured
 scripts/sentry-uptime-billing-12911	1590	measured
+scripts/serial-source-ready-14252	1734	floor
 scripts/ship-incident-pir-gate-mutations	2069	measured
 scripts/ship-merge-mergebase-verdict-8151	124	measured
 scripts/skill-freshness-aggregate	420	measured

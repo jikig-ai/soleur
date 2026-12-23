@@ -181,7 +181,6 @@ const EXPECTED_SITES: Record<string, Site> = {
   "server/agent-outer-wrap.ts": { role: "spawn", kinds: { BWRAP_PATH: 3, literal: 1 } },
   "server/c4-render.ts": { role: "spawn", kinds: { BWRAP_BIN: 3, literal: 1 } },
   "scripts/sandbox-canary.mjs": { role: "spawn", kinds: { literal: 2, bare: 4 } },
-  "server/agent-runner-sandbox-config.ts": { role: "noise", kinds: { bare: 1 } },
   "scripts/plugin-root-sandbox-propagation-probe.mjs": { role: "noise", kinds: { bare: 1 } },
   "scripts/agent-outer-wrap-debug.sh": { role: "operator-tool", kinds: { BWRAP_PATH: 1, literal: 1 } },
   "scripts/bwrap-userns-seccomp-probe.sh": { role: "operator-tool", kinds: { literal: 1 } },

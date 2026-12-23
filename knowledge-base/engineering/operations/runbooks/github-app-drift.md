@@ -21,10 +21,17 @@ but this monitor pages alone, the cause is in the handler logic below.
 
 Triage and rotation procedures for the hourly drift-guard at
 `apps/web-platform/server/inngest/functions/cron-github-app-drift-guard.ts`
-(TR9 PR-4 migration, closes #4235). The handler mints an app-level JWT via
-`createAppJwtOctokit()` (in `apps/web-platform/server/github/probe-octokit.ts`),
-calls `GET /app`, and asserts `response.id == GH_APP_DRIFTGUARD_APP_ID` AND
-`response.client_id == OAUTH_PROBE_GITHUB_CLIENT_ID` byte-for-byte.
+(TR9 PR-4 migration, closes #4235; amended in `#14428` / `ADR-350`). The ops
+pass (`probeDriftGuard`) mints an app-level JWT via `createAppJwtOctokit()`,
+verifies `response.id == GH_APP_DRIFTGUARD_APP_ID` and `slug == soleur-ai`
+(`ops_slug_mismatch`), runs unsuppressible `ops_external_installation` (strictly
+neutral detail, checking every installation against `OPS_ALLOWED_ACCOUNT_IDS = [145963795]`)
+and unauthenticated `GET /apps/soleur-ai` visibility (`404` private, `200` ->
+`ops_app_public`, other/error -> `ops_visibility_probe_failed`) checks before
+`MANIFEST_DRIFT_SUPPRESS_UNTIL` and manifest diff. The customer pass
+(`probeCustomerDriftGuard`) owns `OAUTH_PROBE_GITHUB_CLIENT_ID` verification
+(`missing_expected_client_id`, `client_id_mismatch`) alongside `soleur-customer`
+slug and least-privilege manifest parity.
 
 A failure surfaces under one of three label families — the title prefix
 tells you which:
@@ -127,8 +134,12 @@ probe and is presumed already set (see `oauth-probe-failure.md`).
 ### 5. Verify the live workflow
 
 ```bash
-# Trigger an on-demand run of the Inngest cron handler:
-inngest send cron/github-app-drift-guard.manual-trigger --data '{}'
+# Trigger an on-demand run of the Inngest cron handler over HTTP (no SSH — see soleur:trigger-cron):
+TOKEN=$(doppler secrets get INNGEST_MANUAL_TRIGGER_SECRET -p soleur -c prd --plain)
+curl -sS -X POST https://app.soleur.ai/api/internal/trigger-cron \
+  -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"event":"cron/github-app-drift-guard.manual-trigger"}' -w '\n%{http_code}\n'
+unset TOKEN
 
 # Wait ~30s, then verify via Sentry checkins API (no dashboard
 # eyeballing per hr-no-dashboard-eyeball-pull-data-yourself):
@@ -147,27 +158,41 @@ Use the failure `label` to pick a branch.
 
 ### `ci/auth-broken` — drift detected
 
-The App backing OAuth differs from the bootstrapped sentinels. Possible
-causes (most → least likely):
+The monitored GitHub App (`soleur-ai` for ops `GH_APP_DRIFTGUARD_*` or
+`soleur-customer` for customer/OAuth `CUSTOMER_GITHUB_APP_*` +
+`OAUTH_PROBE_GITHUB_CLIENT_ID`) differs from the bootstrapped sentinels.
+Possible causes (most → least likely):
 
 1. **An operator rotated the App's private key** without updating
-   `GH_APP_DRIFTGUARD_PRIVATE_KEY_B64`. The /app call returns 401
-   because the JWT was signed with the OLD key. **Fix:** follow the
-   Rotation procedure below.
-2. **The App was deleted/suspended.** GitHub returns 401. The
-   user-facing OAuth flow is broken — every signup/sign-in 500s.
-   **Action:** `[human-only: org owner via GitHub UI; App-suspend
-   has no public REST endpoint, App-delete is unrecoverable]`
+   `GH_APP_DRIFTGUARD_PRIVATE_KEY_B64` (ops) or `CUSTOMER_GITHUB_APP_PRIVATE_KEY`
+   (customer). The `/app` call returns 401 because the JWT was signed with the
+   OLD key. **Fix:** follow the Rotation procedure below.
+2. **The App was deleted/suspended.** GitHub returns 401. If `soleur-customer`
+   is affected, user-facing OAuth sign-in 500s; if `soleur-ai` is affected,
+   internal ops crons fail. **Action:** `[human-only: org owner via GitHub UI;
+   App-suspend has no public REST endpoint, App-delete is unrecoverable]`
    restore the App in the GitHub UI, then re-run the guard.
-3. **A new App was created and the OAuth probe's `OAUTH_PROBE_GITHUB_CLIENT_ID`
-   was updated WITHOUT updating drift-guard's sentinels.** The guard's
-   `id` assertion fails with `app_id_mismatch` (db ID still points to
-   the old App). **Fix:** update both Doppler secrets to the new App
-   AND verify the OAuth probe still passes.
+3. **A new customer/OAuth App was created and `OAUTH_PROBE_GITHUB_CLIENT_ID`
+   was updated WITHOUT updating `CUSTOMER_GITHUB_APP_ID` /
+   `CUSTOMER_GITHUB_APP_PRIVATE_KEY` (or vice versa).** `probeCustomerDriftGuard`
+   fails with `client_id_mismatch` or `app_id_mismatch`. **Fix:** update
+   `CUSTOMER_GITHUB_APP_*` and `OAUTH_PROBE_GITHUB_CLIENT_ID` in lockstep (see
+   App-identity rotation below) AND verify `cron-oauth-probe` still passes.
+   (`GH_APP_DRIFTGUARD_*` monitors `soleur-ai` independently of
+   `OAUTH_PROBE_GITHUB_CLIENT_ID`.)
 4. **An attacker swapped the App.** Rare, but the guard's exact
    purpose. **Action:** treat as a security incident. Do NOT auto-roll
    the sentinels to match — investigate first. Pull `gh audit-log` for
    the org's App-management actions.
+5. **Ops visibility or external-installation drift (`ops_app_public`, `ops_external_installation`, `ops_slug_mismatch`, `#14428`).**
+   These checks are unsuppressible (immune to `MANIFEST_DRIFT_SUPPRESS_UNTIL`).
+   Verify live posture read-only without SSH via `scripts/restrict-ops-github-app.sh --stage audit`
+   and unauthenticated `curl -sS -o /dev/null -w '%{http_code}\n' https://api.github.com/apps/soleur-ai`
+   (expect `404`). Follow `github-app-callback-audit.md` O1 cutover / `scripts/restrict-ops-github-app.sh --stage prune-external --apply`
+   -> `--stage pre-private-check` -> **Make private** -> `--stage verify-private`.
+6. **Customer OAuth `client_id_mismatch` (`probeCustomerDriftGuard`).**
+   Confirm `OAUTH_PROBE_GITHUB_CLIENT_ID` in Doppler `soleur/prd` matches
+   `soleur-customer` (`Iv23lifGzTlhd7BKUF8c`) and re-run `cron-oauth-probe`.
 
 ### `ci/guard-broken` — guard itself broke
 
@@ -189,6 +214,12 @@ The guard never reached the assertion. Common modes:
 - `github_api_invalid_json` / `github_api_missing_fields`: GitHub
   returned an unexpected shape. File a separate issue tracking the
   upstream change before suppressing the guard.
+- `ops_visibility_probe_failed`: unauthenticated `GET /apps/soleur-ai`
+  returned a status other than `404` or `200` (e.g., `403` rate limit, `302`,
+  or network error). Check `x-ratelimit-remaining` and `x-ratelimit-reset` in
+  the issue detail and re-trigger `cron/github-app-drift-guard.manual-trigger`
+  via `POST https://app.soleur.ai/api/internal/trigger-cron` (`soleur:trigger-cron`)
+  once rate limits reset.
 
 **Important:** `ci/guard-broken` does NOT mean user-facing OAuth is
 broken. Do not auto-escalate to red-paging the OAuth probe. The OAuth
@@ -205,21 +236,11 @@ issue comment, Resend body/subject, or — via `redactedError()` — a
 Sentry breadcrumb). **Treat as a real leak until proven otherwise** —
 the false-positive rate of these anchored patterns is near-zero.
 
-1. **Inspect the Inngest run output without re-leaking.** The handler
-   runs on the self-hosted Inngest VM; the run trace is reachable via
-   the Inngest dashboard OR the journalctl stream:
-
-   ```bash
-   # SSH-free path (preferred per hr-no-ssh-fallback-in-runbooks):
-   # query Better Stack for the inngest-server log stream around the
-   # firing timestamp, filtering for the run-id from the Sentry
-   # `?status=error` heartbeat breadcrumb.
-   #
-   # Fallback (operator-with-SSH only, when Better Stack is unavailable):
-   #   journalctl -u inngest-server.service --since "<UTC-timestamp>" \
-   #     | grep -E 'BEGIN [A-Z ]*PRIVATE KEY|LS0tLS1CRUdJTi[A-Za-z0-9+/]|eyJ[A-Za-z0-9_-]{20,}' \
-   #     | head -n 5
-   ```
+1. **Inspect the Inngest run output without re-leaking.** Query Better Stack
+   (SSH-free primary path per `hr-no-ssh-fallback-in-runbooks`) for the
+   `inngest-server` log stream around the firing timestamp, filtering for the
+   run-id from the Sentry `?status=error` heartbeat breadcrumb, or inspect the
+   run in the Inngest dashboard.
 
    **Do NOT paste matched lines into the issue, ticket, PR body, or
    any other persistent surface** — the goal is to identify the leak
@@ -287,7 +308,7 @@ over `|` to avoid stdout buffers visible to ptrace on shared hosts.
 5. **Update Doppler.** `cat new-key.pem.b64 | doppler secrets set GH_APP_DRIFTGUARD_PRIVATE_KEY_B64 --silent --plain -p soleur -c prd >/dev/null 2>&1`.
 6. **Sync to GitHub Actions.** `gh secret set GH_APP_DRIFTGUARD_PRIVATE_KEY_B64 < <(doppler secrets get GH_APP_DRIFTGUARD_PRIVATE_KEY_B64 -p soleur -c prd --plain)`.
    (Process substitution avoids the intermediate pipe stdout buffer.)
-7. **Trigger the guard.** `inngest send cron/github-app-drift-guard.manual-trigger --data '{}'`.
+7. **Trigger the guard (no SSH — `soleur:trigger-cron`).** `POST https://app.soleur.ai/api/internal/trigger-cron` with `{"event":"cron/github-app-drift-guard.manual-trigger"}`.
 8. **Verify GREEN.** `curl -s -H "Authorization: Bearer $SENTRY_AUTH_TOKEN" "https://de.sentry.io/api/0/organizations/jikigai-eu/monitors/scheduled-github-app-drift-guard/checkins/?limit=1" | jq -r '.[0].status'` must show `ok`.
 9. **Only now: revoke the old key on GitHub.** `[human-only: GitHub
    web UI; no DELETE /apps/{id}/keys/{key_id} REST endpoint]` App
@@ -311,17 +332,24 @@ go GREEN — while users still hit App-X's consent screen and break
 their sign-in. Up to 60 minutes of false-green coverage during which
 real user sign-ins are broken.
 
-The correct order:
+The correct order (since `#14428`, `OAUTH_PROBE_GITHUB_CLIENT_ID` is verified
+by `probeCustomerDriftGuard` against `CUSTOMER_GITHUB_APP_*` / `soleur-customer`;
+rotating `GH_APP_DRIFTGUARD_APP_ID` / `GH_APP_DRIFTGUARD_PRIVATE_KEY_B64` for
+internal ops `soleur-ai` is independent of `OAUTH_PROBE_GITHUB_CLIENT_ID`):
 
 1. Set up the new App on GitHub side. `[human-only: GitHub web UI]`
-2. Update the OAuth-probe-side configuration (`OAUTH_PROBE_GITHUB_CLIENT_ID`)
-   to point at the NEW App's client_id, deploy, and confirm the
-   OAuth probe is GREEN against the new App. This proves users are
-   actually landing on the new App.
-3. ONLY NOW update `GH_APP_DRIFTGUARD_APP_ID` and
-   `GH_APP_DRIFTGUARD_PRIVATE_KEY_B64` in Doppler `prd` and sync to
-   GitHub Actions secrets via the steps above.
-4. Trigger drift-guard and verify GREEN.
+2. For OAuth-serving App rotation: update `GITHUB_CLIENT_ID`,
+   `GITHUB_CLIENT_SECRET`, and `OAUTH_PROBE_GITHUB_CLIENT_ID` in Doppler `prd`,
+   update Supabase Auth (`configure-auth.sh --github-oauth-only`), redeploy
+   `web-platform`, and confirm `cron-oauth-probe` is GREEN against the new App.
+   This proves users are actually landing on the new App.
+3. ONLY NOW update `CUSTOMER_GITHUB_APP_ID` (`soleur/prd`) and
+   `CUSTOMER_GITHUB_APP_PRIVATE_KEY` (`soleur-github-app/prd`) — or, for
+   internal ops App replacement, update `GH_APP_DRIFTGUARD_APP_ID` and
+   `GH_APP_DRIFTGUARD_PRIVATE_KEY_B64` in Doppler `prd` and sync to GitHub
+   Actions secrets via the steps above.
+4. Trigger drift-guard via `POST https://app.soleur.ai/api/internal/trigger-cron`
+   (`soleur:trigger-cron`) and verify GREEN.
 5. Revoke the old App on GitHub side. `[human-only: GitHub web UI]`
 
 If you do these steps out of order, expect a `client_id_mismatch` or
@@ -389,6 +417,14 @@ that doesn't change.
   is a "guard-itself-dark" failure mode tracked separately. See
   the follow-up issue linked from the plan's `## User-Brand Impact`
   section for cross-workflow heartbeat coverage.
+
+## Last-resort diagnosis
+
+Only if Better Stack and `POST https://app.soleur.ai/api/internal/trigger-cron`
+are unavailable, an operator with SSH access can inspect the worker logs on the
+Hetzner host (`journalctl -u inngest-server.service --since "<UTC-timestamp>"`)
+or invoke `inngest send cron/github-app-drift-guard.manual-trigger --data '{}'`
+locally. Never paste raw secret-matching lines into issues or chat.
 
 ## Cross-references
 

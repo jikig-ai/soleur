@@ -9,14 +9,23 @@ import {
   DOGFOOD_ACCOUNT_IDS,
   _resetCustomerBindingStateForTesting,
 } from "@/server/github/customer-bindings";
-import { InstallationNotBoundError } from "@/server/github/installation-errors";
+import {
+  InstallationNotBoundError,
+  OpsInstallationNotAllowedError,
+} from "@/server/github/installation-errors";
+import {
+  OPS_ALLOWED_ACCOUNT_IDS,
+  _resetOpsBindingStateForTesting,
+} from "@/server/github/ops-bindings";
 import { createGitHubAppClient } from "@/server/github/app-client";
+import { createProbeOctokit } from "@/server/github/probe-octokit";
 
 import {
   _resetSlugCacheForTesting,
   _resetTokenCacheForTesting,
   generateInstallationToken,
   getAppSlug,
+  getInstallationAccount,
   mintScopedInstallationToken,
 } from "@/server/github-app";
 
@@ -74,6 +83,7 @@ describe("App-kind token-cache isolation", () => {
   beforeEach(() => {
     _resetTokenCacheForTesting();
     _resetCustomerBindingStateForTesting();
+    _resetOpsBindingStateForTesting();
     delete process.env.CUSTOMER_GITHUB_APP_BINDINGS;
     process.env.GITHUB_APP_ID = "1001";
     process.env.GITHUB_APP_PRIVATE_KEY = privateKey();
@@ -84,6 +94,7 @@ describe("App-kind token-cache isolation", () => {
   afterEach(() => {
     _resetTokenCacheForTesting();
     _resetCustomerBindingStateForTesting();
+    _resetOpsBindingStateForTesting();
     restoreEnv();
     vi.unstubAllGlobals();
     vi.useRealTimers();
@@ -135,12 +146,84 @@ describe("App-kind token-cache isolation", () => {
       "ops-token",
     );
 
-    expect(calls).toHaveLength(3);
+    expect(calls).toHaveLength(4);
     expect(calls.map((call) => call.url)).toEqual([
+      "https://api.github.com/app/installations/9101",
       "https://api.github.com/app/installations/9101/access_tokens",
       "https://api.github.com/app/installations/9101",
       "https://api.github.com/app/installations/9101/access_tokens",
     ]);
+  });
+
+  it("refuses an external ops installation before serving its cached ops token after TTL expiry", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-23T00:00:00Z"));
+    const calls: string[] = [];
+    let lookups = 0;
+    const fetchMock = vi.fn().mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      calls.push(url);
+      if (url.endsWith("/access_tokens")) {
+        return new Response(
+          JSON.stringify({
+            token: "ops-token",
+            expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+            repository_selection: "all",
+            permissions: {},
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      lookups += 1;
+      if (lookups === 1) {
+        return new Response(
+          JSON.stringify({
+            id: 9103,
+            account: {
+              id: OPS_ALLOWED_ACCOUNT_IDS[0],
+              login: "synthetic",
+              type: "Organization",
+            },
+            suspended_at: null,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          id: 9103,
+          account: { id: 999999999, login: "external", type: "Organization" },
+          suspended_at: null,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(generateInstallationToken("ops", 9103)).resolves.toBe("ops-token");
+    vi.advanceTimersByTime(10 * 60 * 1000 + 1);
+    await expect(generateInstallationToken("ops", 9103)).rejects.toBeInstanceOf(
+      OpsInstallationNotAllowedError,
+    );
+    expect(calls.filter((url) => url.endsWith("/access_tokens"))).toHaveLength(1);
+  });
+
+  it("refuses getInstallationAccount('ops', externalId) outside Guard 1", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          id: 9104,
+          account: { id: 999999999, login: "external", type: "Organization" },
+          suspended_at: null,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(getInstallationAccount("ops", 9104)).rejects.toBeInstanceOf(
+      OpsInstallationNotAllowedError,
+    );
   });
   it("refuses an unbound installation before serving its cached customer token", async () => {
     vi.useFakeTimers();
@@ -234,6 +317,69 @@ describe("App-kind token-cache isolation", () => {
       fetchMock.mock.calls.filter(([u]) => String(u).endsWith("/access_tokens")),
     ).toHaveLength(0);
   });
+
+  it("T10b: refuses external installations across every ops mint in the mint-path set", async () => {
+    const fetchMock = vi.fn().mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/access_tokens")) {
+        throw new Error("should never reach /access_tokens for external ops installation");
+      }
+      if (url.endsWith("/installation")) {
+        return new Response(
+          JSON.stringify({
+            id: 9204,
+            account: { id: 999999999, login: "unbound-org", type: "Organization" },
+            suspended_at: null,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      const requestedId = Number(url.split("/").pop());
+      return new Response(
+        JSON.stringify({
+          id: requestedId,
+          account: { id: 999999999, login: "unbound-org", type: "Organization" },
+          suspended_at: null,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const opsMints: Array<{ name: string; run: () => Promise<unknown> }> = [
+      {
+        name: "generateInstallationToken",
+        run: () => generateInstallationToken("ops", 9201),
+      },
+      {
+        name: "mintScopedInstallationToken",
+        run: () =>
+          mintScopedInstallationToken("ops", 9202, {
+            repositories: ["org/repo"],
+            allowlist: ["org/repo"],
+            permissions: { contents: "read" },
+          }),
+      },
+      {
+        name: "createGitHubAppClient",
+        run: () => createGitHubAppClient("ops", 9203, "founder-1"),
+      },
+      {
+        name: "createProbeOctokit",
+        run: () => createProbeOctokit(),
+      },
+    ];
+
+    expect(opsMints).toHaveLength(4);
+    for (const mint of opsMints) {
+      await expect(mint.run(), mint.name).rejects.toBeInstanceOf(
+        OpsInstallationNotAllowedError,
+      );
+    }
+    expect(
+      fetchMock.mock.calls.filter(([u]) => String(u).endsWith("/access_tokens")),
+    ).toHaveLength(0);
+  });
 });
 
 describe("shared-client credential census", () => {
@@ -262,6 +408,7 @@ const CUSTOMER_FILES = [
   "app/api/repo/app-info/route.ts",
   "app/api/repo/create/route.ts",
   "app/api/repo/detect-installation/route.ts",
+  "app/api/repo/eligibility/route.ts",
   "app/api/repo/install/route.ts",
   "app/api/repo/repos/route.ts",
   "app/api/repo/setup/route.ts",
@@ -307,11 +454,13 @@ const RAW_JWT_OR_CREDS_CALLERS = [
   "server/github/app-client.ts",
   "server/github/app-private-key.ts",
   "server/github/customer-bindings.ts",
+  "server/github/ops-bindings.ts",
 ] as const;
 const CALL_NAMES = [
   "getAppSlug",
   "getInstallationAccount",
   "verifyInstallationOwnership",
+  "checkCustomerPreRedirectEligibility",
   "findInstallationForLoginDetailed",
   "findInstallationForLogin",
   "findInstallationByAccountLogin",
