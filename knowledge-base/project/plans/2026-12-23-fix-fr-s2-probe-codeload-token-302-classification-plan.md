@@ -16,6 +16,14 @@ brand_survival_threshold: none
 
 # fix(fr-s2-probe): classify the codeload token leg on the followed response
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-23. **Seats:** security-sentinel, test-design-reviewer (ran the planned stub and script change as a scratch prototype), and a verify-the-negative and self-audit sweep. Seats were limited to this size on the brief's instruction.
+
+1. The false-success tests now isolate one cause each. Before, a failed control hid whether the cut-off leg and the old 302 arm were really caught.
+2. `red-run.md` holds labels only, because the suite's failure output includes the mask canary and the generated test key.
+3. The validator's own copy of the Location follows the same `local +x loc` rule as the caller's.
+
 ## Overview
 
 The FR-S2 public-pair probe reads every token `302` from the tarball endpoint as a successful read. GitHub sends that redirect without checking the object, so two deny controls fail and the run verdict is always `inconclusive`. This change follows the redirect once, without the credential, and classifies on the answer codeload gives. It then re-runs the probe and records the result on #13946.
@@ -115,8 +123,8 @@ The `code="$(env … curl …` start and the `printf` stay on one physical line:
 
 1. Reset the follow and grant fields at the start of every attempt, for both auth kinds.
 2. When `shape=codeload`, `auth=token` and the code is 302, call `fr_s2_follow_url`.
-3. On rc 0, move `REPLY` into `local +x loc`, clear `REPLY`, set `grant`, wipe `body` and `hdr`, and call `anon_get "$loc"`.
-4. Delete the `token && 302 -> success` arm and classify on the final code. Return the API code in `REPLY`, as today.
+3. On rc 0, move `REPLY` into `local +x loc` and clear `REPLY` before any other command: `wipe` starts a child, and `REPLY` can carry an inherited export attribute. Then set `grant`, wipe `body` and `hdr`, and call `anon_get "$loc"`. Inside `fr_s2_follow_url`, any variable that holds a Location is also named `loc` and declared `local +x`, so the name-based pins cover it, and no child starts after it is filled.
+4. On rc 1, fetch nothing and classify inconclusive. Delete the `token && 302 -> success` arm and classify on the final code. Return the API code in `REPLY`, as today.
 
 **Limit on the public pair (T5).** When a leg prints `grant=none`, its followed answer is the anonymous answer. codeload then cannot give evidence of a token delta, and a printed codeload `token_delta` would be two anonymous answers that disagree. `no_token_delta` stays true (the token gained nothing over anonymous). State this in the script header after the sentence ending `(ADR-325 note).`, unnumbered, without repeating the phrase `Visibility-bound mechanisms (`, and in the #13946 comment.
 
@@ -136,17 +144,17 @@ None. #14393 (review leftovers for the same script) is open but not a code-revie
 
 **Phase 1: tests first (RED).** In `plugins/soleur/test/fr-s2-probe.test.sh`:
 
-1. Stub `curl()`: read `url = "..."` from the stdin config as well as argv, and log which one it was. Also inspect `-H` values, so an Authorization header on argv is never logged as `anon`.
+1. Stub `curl()`: read `url = "..."` from the stdin config as well as argv, and log it as `src=stdin` or `src=argv`, appended after the `proto=` field (existing rows match `kind`, `noproxy` and `proto` as adjacent fields). Also inspect `-H` values, so an Authorization header on argv is never logged as `anon`.
 2. Stub `route()`: the API tarball endpoint answers 302 with a Location for every SHA, unless an override says otherwise (code, Location text, query). codeload gains a `legacy.tar.gz` route with its own override key (`follow:<target>:anon`), so it does not share a counter with the direct anonymous leg. An override can also make curl exit 18 after printing 200.
 3. Scenario `clean` (existing), new assertions: controls iii and iv print `http=302 follow=404 grant=none`, the parent and parent_reachable legs print `http=302 follow=200 grant=none`, and no `auth=anon` line contains `follow=` or `grant=`. This replaces the stale "302 counts as reachable" row.
-4. Scenario `follow-bad`: parent_reachable gets a foreign Location, other gets a codeload 503, parent gets a codeload 302. Expect `follow=location_refused` with no `grant=` and zero calls to the foreign host; `follow=503`; `follow=302` with exactly one call to `legacy.tar.gz/$FS`; `control=ii`, `iii` and `iv` `shape=codeload failed`; shape inconclusive.
-5. Scenario `follow-cut`: parent exits 18 after printing 200 with `1f8b` on disk, parent_reachable gets 200 without gzip. Expect `follow=000`, `follow=200_not_gzip`, `control=ii shape=codeload failed`, shape inconclusive.
-6. Scenario `follow-grant`: every Location carries `?token=<canary>`. Expect `grant=present`, the shape `no_token_delta`, and the canary in no output line and on no curl argv. Add the canary to the final leak list.
-7. Unit rows for `fr_s2_follow_url` over CRLF header files (script sourced, like the existing unit rows). Accept: the bare form, `Location:` capitalised, the grant form. Refuse, comparing the exact word: missing; the valid Location twice; a valid one then a foreign one; empty; `http://`; other host; userinfo; other repo; other SHA; SHA plus one character; the exact URL followed by a space and text; an empty query; a query with a quote.
-8. Pins: add `loc` to `SECRET_REF`, to the `local +x` pin and to the stub's credential-environment list, and pass `loc=inherited` in the `clean` call (without that the `+x` is never exercised). Add one mutation row that prints `$loc` in a vocabulary line. Assert exactly one curl call in the script that is not `bc_curl`, and that every call to codeload is anonymous.
+4. Scenario `follow-bad`: parent_reachable gets a codeload 302, other gets a codeload 503, parent gets a foreign Location. Expect `follow=302 grant=none` with exactly one call to `legacy.tar.gz/<parent head>`; `follow=503 grant=none` twice; `follow=location_refused` with no `grant=`, zero calls to the foreign host and exactly one `tarball/$FS` call (a refusal is not a deny, so it is not retried); and `control=ii`, `iii` and `iv` `shape=codeload failed`.
+5. Scenario `follow-cut`: parent exits 18 after printing 200 with `1f8b` on disk, and nothing else is overridden. Expect `follow=000 grant=none`, no `control=` line, `FR_S2 shape=codeload verdict=inconclusive wiring=ok` and exit 1, so the cut-off leg is the only cause. In the existing `ctl-iii` scenario, add the override `follow:parent_reachable:anon` = 200 without gzip. Expect `follow=200_not_gzip grant=none`, `control=ii shape=codeload failed`, and the two direct legs printing `http=500` with no `follow=`.
+6. Scenario `follow-grant`: every Location carries `?token=<canary>`, and the first follow for parent answers 404 (`fail_first: 1`). Expect `grant=present`, exit 0, the shape `no_token_delta`, one 10 s sleep and two `tarball/$FS` calls (each try gets a fresh Location). In the call log, exactly 5 curl lines carry the canary, all marked `src=stdin` and none `src=argv`. Add the canary to the final leak list.
+7. Unit rows for `fr_s2_follow_url` over CRLF header files (script sourced, like the existing unit rows). Accept: the bare form, `Location:` capitalised, the grant form. Refuse, comparing the exact word: missing; the valid Location twice; a valid one then a foreign one; an empty value (`location_refused`, because the header is present); `http://`; other host; userinfo; other repo; other SHA; SHA plus one character; the exact URL followed by a space and text; an empty query; a query with a quote.
+8. Pins: add `loc` to `SECRET_REF`, to the `local +x` pin and to the stub's credential-environment list, and pass `loc=inherited` in the `clean` call (without that the `+x` is never exercised). Add one mutation row that prints `$loc` in a vocabulary line. Assert that exactly one non-comment line, other than the `source` of `bearer-curl.sh`, matches `\bcurl\b` (`bc_curl` does not match), and that `clean` logs exactly 6 calls to codeload.github.com, all `anon`.
 9. Correct the two counts from 8 to 12 and their labels. Set `SCEN_FLOOR` to 111 and `MIN_TESTS` to the new total.
 
-Run the suite once and save the failing rows to `red-run.md` in this branch's specs directory. They must fail because the script has not changed, not because the stub is broken: every non-codeload row stays green.
+Run the suite once and save only the `FAIL: <label>` lines and the final count to `red-run.md` in this branch's specs directory. Never save the `expected` or `actual` lines: they hold the whole output, including the mask canary and the generated test key. The rows must fail because the script has not changed, not because the stub is broken: every read and shape row for commit, compare, blob and upload_pack stays green. Run-level exit and verdict rows may fail, because codeload turns them inconclusive, and so may the two anonymous-count rows.
 
 **Phase 2: the fix (GREEN).** Edit `scripts/fr-s2-probe.sh` as in Design. Run the suite again.
 
@@ -190,9 +198,9 @@ Run the suite once and save the failing rows to `red-run.md` in this branch's sp
 | 1 | Accept any `https://codeload.github.com/` URL instead of the exact string | RED (other repo, other SHA unit rows) |
 | 2 | Take the last Location when there are several | RED (the valid Location twice) |
 | 3 | Never call the follow, old 302 arm in place (today's script) | RED (`clean`: controls iii and iv) |
-| 4 | Keep the old `token && 302 -> success` arm alongside the follow | RED (`follow-bad`: the control ii line disappears) |
+| 4 | Keep the old `token && 302 -> success` arm alongside the follow | RED (`follow-bad`: codeload's own 302 on parent_reachable reads success, so the control ii line disappears) |
 | 5 | Send the followed request through `bc_curl` with the token | RED (codeload call not anonymous) |
-| 6 | Put the URL back on argv | RED (`follow-grant` canary) |
+| 6 | Put the URL back on argv | RED (`follow-grant`: canary lines marked `src=argv`) |
 | 7 | Read `LEG_RL` after the follow instead of before it (reorder) | RED (`clean`: wiring unproven) |
 | 8 | Suite: the stub answers 404 at the API for unknown SHAs again | RED (`clean` expects `http=302 follow=404`) |
 | 9 | Validator refuses everything | RED (three accept rows, `clean`) |
@@ -285,7 +293,7 @@ No other domain is affected. No user interface, regulated data, new infrastructu
 Before merge:
 
 - [ ] **AC1.** `clean` prints `FR_S2 read=codeload target=nonexistent auth=token http=302 follow=404 grant=none` and the same for `out_of_network`, `follow=200` for `parent_reachable` and `parent`, no `control=` line, and `FR_S2 shape=codeload verdict=no_token_delta wiring=ok`.
-- [ ] **AC2.** `follow-bad` and `follow-cut` print the exact `follow=` words in the Design table, no overridden leg reads as success or deny, and the codeload shape is inconclusive.
+- [ ] **AC2.** `follow-bad`, `follow-cut` and `ctl-iii` print the exact `follow=` words in the Design table. The 302 and the non-gzip 200 fail control ii, the 503 fails controls iii and iv, and the cut-off alone makes the codeload shape inconclusive.
 - [ ] **AC3.** Every `fr_s2_follow_url` row passes on the exact word, and a refused Location causes no request.
 - [ ] **AC4.** The grant canary is in no scenario's output and on no curl argv, no curl call to codeload carries Authorization, and the script has exactly one curl call that is not `bc_curl`.
 - [ ] **AC5.** The Phase 1 failing rows are in `red-run.md`, and every mutation row was seen RED.
@@ -295,7 +303,7 @@ Before merge:
 After merge:
 
 - [ ] **AC8.** A run dispatched on `main` after the merge printed a final `FR_S2 verdict=` line. Every `read=codeload … auth=token http=302` line in it carries `follow=`, and `grant=` unless `follow=` is a `location_*` word.
-- [ ] **AC9.** Exactly one new #13946 comment holds the Phase 5 item 5 content, however many runs were dispatched.
+- [ ] **AC9.** If any run completed, exactly one new #13946 comment holds the Phase 5 item 5 content, however many runs were dispatched. If none completed, none is posted there and #14599 says so.
 - [ ] **AC10.** #14599 is closed if and only if a run printed `FR_S2 shape=codeload verdict=` and no `control=… shape=codeload failed` line.
 
 ## Test Scenarios
@@ -318,5 +326,5 @@ All rows are `integration` (the script run against PATH stubs), except the `fr_s
 ## Sharp Edges
 
 - A plan whose `## User-Brand Impact` section is empty, contains only placeholder text, or omits the threshold will fail `deepen-plan` Phase 4.6. Fill it before requesting deepen-plan or `soleur:work`.
-- `static_pins` rejects `awk -v`, any short curl cluster containing `L` or `v`, and `--location`, including in a new code line that only mentions them.
+- `static_pins` rejects, on any non-comment line, a short option cluster containing `L` or `v` (any command, for example `awk -v`), `--location` and `--verbose`, even when the line only mentions them.
 - `SCEN_FLOOR` is an exact match, not a floor. Every new `run_probe` call moves it.

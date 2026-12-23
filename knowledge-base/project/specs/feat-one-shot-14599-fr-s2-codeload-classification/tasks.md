@@ -8,10 +8,10 @@ Plan: `knowledge-base/project/plans/2026-12-23-fix-fr-s2-probe-codeload-token-30
 
 - [ ] 1.1 Stub: URL from stdin config, `-H` inspection, API 302 for every SHA, `legacy.tar.gz` route with its own override key, exit-18 override (items 1, 2)
 - [ ] 1.2 `clean` assertions, replacing the stale 302 row (item 3)
-- [ ] 1.3 Scenarios `follow-bad`, `follow-cut`, `follow-grant` (items 4 to 6)
+- [ ] 1.3 Scenarios `follow-bad`, `follow-cut`, `follow-grant`, and the non-gzip override in `ctl-iii` (items 4 to 6)
 - [ ] 1.4 Unit rows for `fr_s2_follow_url` (item 7)
 - [ ] 1.5 Pins, counts 8 to 12, `SCEN_FLOOR` 111, `MIN_TESTS` (items 8, 9)
-- [ ] 1.6 Run the suite (about 280 s), save the failing rows to `red-run.md` here
+- [ ] 1.6 Run the suite (about 280 s), save only the `FAIL:` label lines and the count to `red-run.md` here
 
 ## 2. Fix (plan Phase 2 and Design)
 
@@ -28,7 +28,7 @@ Plan: `knowledge-base/project/plans/2026-12-23-fix-fr-s2-probe-codeload-token-30
 
 ## 4. Ship (plan Phase 4)
 
-- [ ] 4.1 `soleur:ship` with `Ref #14599`, no closing keyword
+- [ ] 4.1 `soleur:ship` with `Ref #14599`, `Ref #13946`, `Ref #11637`, no closing keyword
 
 ## 5. After merge and postmerge (plan Phase 5)
 
