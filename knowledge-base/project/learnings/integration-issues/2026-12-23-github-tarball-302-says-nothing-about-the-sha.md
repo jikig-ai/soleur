@@ -17,7 +17,7 @@ related_prs: [14600, 14350]
 
 ## Problem
 
-The FR-S2 probe asks whether an App token can read a private fork's commit through paths an anonymous caller cannot. Its codeload shape read a 302 from `GET /repos/<repo>/tarball/<sha>` as "the token can read this commit". Run 51358576317 then failed two negative controls: a SHA that does not exist and a SHA from an unrelated repository both answered 302. The whole codeload shape was `inconclusive`.
+The FR-S2 public-pair probe asks whether a token scoped to the parent repository can read a commit that exists only in a fork, through the parent's path, and compares that with an anonymous read. It says nothing about private forks. Its codeload shape read a 302 from `GET /repos/<repo>/tarball/<sha>` as "the token can read this commit". Run 51358576317 then failed two negative controls: a SHA that does not exist and a SHA from an unrelated repository both answered 302. The whole codeload shape was `inconclusive`.
 
 GitHub answers that endpoint with a redirect without checking the object. The answer about the commit comes from `codeload.github.com`.
 
@@ -32,9 +32,9 @@ GitHub answers that endpoint with a redirect without checking the object. The an
 
 ## Key Insight
 
-A redirect is an answer about routing, not about the resource. When a probe classifies a vendor status, each class needs a control that would give a different status if the class meant what the probe assumes. Here the nonexistent-SHA control did that job: the probe reported `inconclusive` instead of a false finding, and the cause was visible from the control lines alone.
+A redirect is an answer about routing, not about the resource. When a probe classifies a vendor status, each class needs a control that would give a different status if the class meant what the probe assumes. Here the nonexistent-SHA control did that job: the probe reported `inconclusive` instead of a false finding, the read lines of the failed controls showed the 302, and one measurement of codeload's own answer confirmed the cause.
 
-The second insight is about the test. A curl stub that ignores options it does not know turns every new credential path into a pass. The first review found that a token on `--oauth2-bearer`, or a Location in a `Referer`, left the suite green. Making the stub fail closed closed most of these. It still could not judge header values or a second URL, so the one line that sends the followed Location is also pinned whole. That pin is what caught a token placed in the User-Agent.
+The second insight is about the test. A curl stub that ignores options it does not know turns every credential path it does not model into a pass. The first review found that a token on `--oauth2-bearer`, or a Location in a `Referer`, left the suite green. Making the stub fail closed closed most of these. It still could not judge header values or a second URL, so the one line that sends the followed Location is also pinned whole. That pin is what caught a token placed in the User-Agent.
 
 ## Session Errors
 
