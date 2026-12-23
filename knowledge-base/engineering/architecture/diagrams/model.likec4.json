@@ -1602,11 +1602,63 @@
 },
 "technology": "Default-deny route resolution",
 "description": {
-"txt": "Mirrors the vendor-confirmation register; denies subscription-billed providers (opencode, opencode-go) by construction; residency and founder-cap pre-checks run pre-spawn in code"
+"txt": "Mirrors the vendor-confirmation register (including append-only openrouter-register#1 UNVERIFIED row); denies subscription-billed providers (opencode, opencode-go) by construction; residency and founder-cap pre-checks run pre-spawn in code"
 },
 "title": "OpenCode Route Config",
 "kind": "component",
 "id": "platform.engine.opencodeEngine.opencodeRouteConfig"
+},
+"platform.engine.opencodeEngine.opencodeModelConfig": {
+"notation": "Component",
+"style": {
+"shape": "component"
+},
+"technology": "Atomic 0600 JSON writer + SHA-256 digest (Stage-1 PR B)",
+"description": {
+"txt": "Non-secret constrained server-owned writer (server/opencode-model-config.ts): temp+fsync+rename with realpath containment, canonical SHA-256 digest, duplicate-key rejection, hard-locked no-fallback/no-saved-accounts policy, and synthetic broker-plugin integrity schema; paired with network-free PR B decoy port (server/opencode-broker-decoy.ts)"
+},
+"title": "OpenCode Model Config Writer",
+"kind": "component",
+"id": "platform.engine.opencodeEngine.opencodeModelConfig"
+},
+"platform.engine.opencodeEngine.opencodeBroker": {
+"notation": "Component",
+"style": {
+"shape": "component"
+},
+"technology": "Sibling container UID/GID 1002:1002 + binary UDS (Stage-2 PR C, flag-off)",
+"description": {
+"txt": "Isolated inference broker (soleur-opencode-broker, CTO T43): sole holder of OPENCODE_BROKER_ENCRYPTION_KEY, esbuild-bundled supervisor/sidecar/plugin, per-attempt binary UDS framing (0x01-0x08), single-use capabilityToken, decrypt+zeroize in finally, single upstream attempt, zero same-attempt respawn. Web container fails closed at boot if broker key is present. Dark at merge (FLAG_OPENCODE_OPENROUTER_BYOK=0)."
+},
+"title": "OpenCode Sibling Broker",
+"kind": "component",
+"id": "platform.engine.opencodeEngine.opencodeBroker"
+},
+"platform.engine.opencodeEngine.opencodeControlPlane": {
+"notation": "Component",
+"style": {
+"shape": "component"
+},
+"technology": "Supabase migrations 207-211 + RFC 8785 canonicalizer (Stage-2 PR C, flag-off)",
+"description": {
+"txt": "Topological schema and server stores: api_key_versions sole store (T44/T45, SBYK v1 envelope + tuple AAD), opencode_residency_policies (default eu_eligible=false), W42 customer authorization grants/hash-chained events/receipts, canonical binding provenance v2, and micro-USD request-cap reservation/usage ledger with CFO variance SQL CHECKs and Art-17 anonymisation RPCs. Dark at merge."
+},
+"title": "OpenCode Custody, Auth, Residency & Cap Ledger",
+"kind": "component",
+"id": "platform.engine.opencodeEngine.opencodeControlPlane"
+},
+"platform.engine.opencodeEngine.opencodeOutbox": {
+"notation": "Component",
+"style": {
+"shape": "component"
+},
+"technology": "Synchronous fsync JSONL outbox + workflow_dispatch monitors (Stage-2 PR C, $0)",
+"description": {
+"txt": "Crash-safe host-local JSONL outbox (64 MiB fail-closed cap, escape-only control/Unicode separator scrubbing), sole synthetic telemetry producer (W41), and unarmed workflow_dispatch deadman/quota monitors (W18). Zero external spend while flag-off."
+},
+"title": "OpenCode Host-Local Outbox & Born-Paused Monitors",
+"kind": "component",
+"id": "platform.engine.opencodeEngine.opencodeOutbox"
 },
 "platform.engine.opencodeEngine.opencodeTenantRoots": {
 "notation": "Component",
@@ -1991,6 +2043,17 @@
 },
 "id": "1f45o0vvszkj9",
 "title": "Parallel review agent"
+},
+"1ffbi4rusrvsb": {
+"technology": "Binary UDS (0x01-0x08)",
+"source": {
+"model": "platform.engine.opencodeEngine.opencodeLauncher"
+},
+"target": {
+"model": "platform.engine.opencodeEngine.opencodeBroker"
+},
+"id": "1ffbi4rusrvsb",
+"title": "Mounts per-attempt UDS socket and single-use capabilityToken; broker decrypts SBYK v1 key and executes at most one upstream attempt (flag-off)"
 },
 "1fon4941kkcvm": {
 "technology": "doppler CLI (project-scoped read service token, delivered as a main-only GitHub environment secret)",
@@ -2785,6 +2848,17 @@
 "id": "2eeaw1pytdwjh",
 "title": "Hosted agent sessions run the same gated branch of canUseTool in-process and consume an approved request once for a byte-identical re-proposal (the Concierge cc dispatcher registers github_push_branch through the same gate, ADR-309 addendum, #11636); no decide path is imported by the agent tool builders (sentinel-tested; the in-process residual risk is recorded in ADR-309)"
 },
+"2f4mnyhgalfze": {
+"technology": "Atomic File I/O",
+"source": {
+"model": "platform.engine.opencodeEngine.opencodeModelConfig"
+},
+"target": {
+"model": "platform.engine.opencodeEngine.opencodeTenantRoots"
+},
+"id": "2f4mnyhgalfze",
+"title": "Atomically writes constrained non-secret opencode.json (mode 0600, canonical SHA-256 digest, realpath-contained)"
+},
 "2fmazya3lcaum": {
 "technology": "Supabase JS (service_role)",
 "source": {
@@ -3538,6 +3612,17 @@
 "id": "3h3onvei382c5",
 "title": "Binds runs before dispatch and persists events"
 },
+"3h8puqvha224z": {
+"technology": "TypeScript + Supabase RPC",
+"source": {
+"model": "platform.engine.opencodeEngine.opencodeAdapter"
+},
+"target": {
+"model": "platform.engine.opencodeEngine.opencodeControlPlane"
+},
+"id": "3h8puqvha224z",
+"title": "Checks residency, W42 customer authorization grant, canonical binding digest, and micro-USD request-cap reservation before spawn (flag-off)"
+},
 "3idpj0g67ih89": {
 "technology": "HTTPS (Better Stack Uptime API GET → gh issue create/comment)",
 "source": {
@@ -4250,6 +4335,17 @@
 },
 "id": "olj1xtpe9msz",
 "title": "Ships journald + host_metrics via Vector (arch derived from var.inngest_server_type: cpx22, amd64, by default; cax* is arm64) to Logs source 2457081 (the journald includes, on a host created from an image cut after PR #10975, the TLS terminator unit soleur-inngest-tls.service through the fail-open drop-list filter inngest_terminator_filter, which omits only three healthy-request line shapes). SECOND DELIVERY CHANNEL on this edge (the curl-direct phone-home): while Vector is down, inngest-boot-phone-home.sh POSTs an envelope {message, marker, stage, detail, host, dt (self-attested), shipper=cloud-init-phone-home} to the SAME source 2457081 independent of Vector — e.g. the probe's stage=inngest-server-probe-vector-down row, which carries the identical field row in `detail`; since #11526 the wrong-volume alert's predicate reads BOTH channels (journald leg OR shipper+stage envelope leg) -- SINCE #8054 the inngest-cutover-flip heartbeat on this edge (one JSON STRING per 30 s FSM tick via logger -t, on EVERY flag including terminal ones, carrying the journald _BOOT_ID envelope; Vector ships the message as a STRING and it is Better Stack's ingest-side parse that yields the .message.{flag,reason,guard,exit_code,start_ts} object the consumer selects on) is a SAFETY-CRITICAL INPUT to cutover-inngest.yml op=execute step 2.0 (E13 of inngest_execute_registry_gate: the newest same-boot heartbeat within 15 min is the freshness bridge that lets a <=90-min-old dark probe row authorize the pre-flight). A producer-side change to the FSM's emit shape (the flag key, pinned by inngest-cutover-flip.test.sh), the timer cadence, or the vector.toml allowlist for that tag is a change to the cutover's own gate, and a warehouse-side change to the ingest parse surfaces there as fsm_unreadable — read the github -> betterstack edge for the consumer. Also on this edge once delivered (#9927 item 2, ADR-282 addendum 2026-10-26; merged but inert on the host until the owner delivers the signed bundle that carries it, #11266): the plain-text (never JSON) marker SOLEUR_INNGEST_LUKS_KEY_PROBE verdict=<ok|fail_passphrase|fail_header|fail_key_absent|indeterminate> rc=<n> at=<step>, emitted (daily while healthy, hourly while not ok) by a bounded function inside inngest-cutover-flip.sh under the same tag plus a curl-direct phone-home copy; since #11527 the key-probe paging alert's predicate reads BOTH emitters (journald tag inngest-cutover-flip OR shipper=cloud-init-phone-home + stage=luks-key-probe envelope leg, fail-loud detail='' arm) per the ADR-218 dual-channel convention; verdict=fail_ pages and indeterminate never pages on its own (a dead-man absence alert is a planned follow-up, not shipped with this change). It asserts only that the key the host holds opens a keyslot of the header at probe time. Separately, this edge does NOT carry the user-serving application container's pino stream, which reaches the same source over the `hetzner -> betterstack` Vector edge instead; the two multiplex into one source and are distinguished only by host_name, so do not read this edge as accounting for the source's user-data-bearing content; token in soleur-inngest/prd (ADR-100 Phase-1 caveat resolved, #6197). Source 2457081 is NOT isolated to this node — the web hosts ship to the SAME source (see the hetzner edge), and the two are told apart only by the per-host host_name discriminator, which web-1 POISONED until 2026-09-19: web-1 wore this node's host_name=soleur-inngest-prd until its recreate cleared the stale label (#6616), and no longer does. The dedicated node's telemetry host (auto OS hostname) is soleur-inngest, which equals its hcloud_server.inngest name (inngest-host.tf) — NOT soleur-inngest-server-prd, which is a Better Stack heartbeat monitor name (inngest.tf), never a telemetry value. host_metrics rows on this edge are the bare Vector metric and carry the host in tags.host, not host_name (#9372: confirmed 2026-10-06 for the web hosts; this node runs the same vector.toml). ALSO on this edge once delivered (#12007, ADR-322 addendum 2026-11-08; the dedicated node receives the emitter only through the digest-pinned bootstrap OCI image, so the pin bump is the delivery event, held in #12386; the carrier per host class is the delivery matrix in the host-kernel section of runbooks/workspaces-luks-cutover-6604.md): the plain-text marker `SOLEUR_HOST_KERNEL v=1` (kernel, uptime, reboot-required and security-update fields), printed every 6 hours and once per boot by host-kernel-marker.sh under the fixed SyslogIdentifier host-kernel-marker through this same Vector path; identity is the Vector-stamped host_name plus the exact SYSLOG_IDENTIFIER plus _SYSTEMD_UNIT host-kernel-marker.service (a local process can forge the identifier, not the unit), never a self-declared host= (a journald-path row whose message contains host= is rejected), and the vector.toml allowlist must carry the tag or the row never ships. Until a first row lands this host is `unknown` in the cve-exposure skill, which is the honest rollout state"
+},
+"po6drxqu1thp": {
+"technology": "Sync fsync JSONL",
+"source": {
+"model": "platform.engine.opencodeEngine.opencodeBroker"
+},
+"target": {
+"model": "platform.engine.opencodeEngine.opencodeOutbox"
+},
+"id": "po6drxqu1thp",
+"title": "Appends fsync-durable scrubbed operational telemetry events"
 },
 "qa6sjef5jz50": {
 "source": {
@@ -39842,8 +39938,8 @@
 "bounds": {
 "x": 0,
 "y": 0,
-"width": 2212,
-"height": 799
+"width": 3153,
+"height": 1417
 },
 "nodes": [
 {
@@ -39852,9 +39948,13 @@
 "level": 0,
 "children": [
 "platform.engine.opencodeEngine.opencodeAdapter",
+"platform.engine.opencodeEngine.opencodeModelConfig",
 "platform.engine.opencodeEngine.opencodeLauncher",
 "platform.engine.opencodeEngine.opencodeRouteConfig",
-"platform.engine.opencodeEngine.opencodeTenantRoots"
+"platform.engine.opencodeEngine.opencodeControlPlane",
+"platform.engine.opencodeEngine.opencodeBroker",
+"platform.engine.opencodeEngine.opencodeTenantRoots",
+"platform.engine.opencodeEngine.opencodeOutbox"
 ],
 "inEdges": [],
 "outEdges": [],
@@ -39875,9 +39975,9 @@
 "kind": "container",
 "depth": 1,
 "x": 60,
-"y": 220,
-"width": 2144,
-"height": 571,
+"y": 229,
+"width": 3085,
+"height": 1180,
 "labelBBox": {
 "x": 6,
 "y": 0,
@@ -39893,7 +39993,8 @@
 "inEdges": [],
 "outEdges": [
 "pqmv13",
-"1b6ci7i"
+"1b6ci7i",
+"1qz7tpo"
 ],
 "title": "OpenCode Adapter",
 "modelRef": "platform.engine.opencodeEngine.opencodeAdapter",
@@ -39911,13 +40012,48 @@
 "technology": "EngineAdapter over run --format json",
 "kind": "component",
 "x": 101,
-"y": 402,
+"y": 899,
 "width": 396,
 "height": 180,
 "labelBBox": {
 "x": 37,
 "y": 19,
 "width": 321,
+"height": 139
+}
+},
+{
+"id": "platform.engine.opencodeEngine.opencodeModelConfig",
+"parent": "platform.engine.opencodeEngine",
+"level": 1,
+"children": [],
+"inEdges": [],
+"outEdges": [
+"13xt45a"
+],
+"title": "OpenCode Model Config Writer",
+"modelRef": "platform.engine.opencodeEngine.opencodeModelConfig",
+"shape": "component",
+"color": "primary",
+"style": {
+"opacity": 15,
+"size": "md"
+},
+"description": {
+"txt": "Non-secret constrained server-owned writer (server/opencode-model-config.ts): temp+fsync+rename with realpath containment, canonical SHA-256 digest, duplicate-key rejection, hard-locked no-fallback/no-saved-accounts policy, and synthetic broker-plugin integrity schema; paired with network-free PR B decoy port (server/opencode-broker-decoy.ts)"
+},
+"tags": [],
+"notation": "Component",
+"technology": "Atomic 0600 JSON writer + SHA-256 digest (Stage-1 PR B)",
+"kind": "component",
+"x": 101,
+"y": 290,
+"width": 396,
+"height": 180,
+"labelBBox": {
+"x": 38,
+"y": 19,
+"width": 320,
 "height": 139
 }
 },
@@ -39930,6 +40066,7 @@
 "pqmv13"
 ],
 "outEdges": [
+"1r2mwmb",
 "dav6tt"
 ],
 "title": "OpenCode Launcher",
@@ -39947,8 +40084,8 @@
 "notation": "Component",
 "technology": "Subprocess spawn, minimal lease env",
 "kind": "component",
-"x": 973,
-"y": 571,
+"x": 1007,
+"y": 1189,
 "width": 405,
 "height": 180,
 "labelBBox": {
@@ -39976,20 +40113,92 @@
 "size": "md"
 },
 "description": {
-"txt": "Mirrors the vendor-confirmation register; denies subscription-billed providers (opencode, opencode-go) by construction; residency and founder-cap pre-checks run pre-spawn in code"
+"txt": "Mirrors the vendor-confirmation register (including append-only openrouter-register#1 UNVERIFIED row); denies subscription-billed providers (opencode, opencode-go) by construction; residency and founder-cap pre-checks run pre-spawn in code"
 },
 "tags": [],
 "notation": "Component",
 "technology": "Default-deny route resolution",
 "kind": "component",
-"x": 995,
-"y": 281,
-"width": 361,
+"x": 1020,
+"y": 899,
+"width": 380,
 "height": 180,
 "labelBBox": {
-"x": 39,
+"x": 38,
 "y": 19,
-"width": 285,
+"width": 305,
+"height": 139
+}
+},
+{
+"id": "platform.engine.opencodeEngine.opencodeControlPlane",
+"parent": "platform.engine.opencodeEngine",
+"level": 1,
+"children": [],
+"inEdges": [
+"1qz7tpo"
+],
+"outEdges": [],
+"title": "OpenCode Custody, Auth, Residency & Cap Ledger",
+"modelRef": "platform.engine.opencodeEngine.opencodeControlPlane",
+"shape": "component",
+"color": "primary",
+"style": {
+"opacity": 15,
+"size": "md"
+},
+"description": {
+"txt": "Topological schema and server stores: api_key_versions sole store (T44/T45, SBYK v1 envelope + tuple AAD), opencode_residency_policies (default eu_eligible=false), W42 customer authorization grants/hash-chained events/receipts, canonical binding provenance v2, and micro-USD request-cap reservation/usage ledger with CFO variance SQL CHECKs and Art-17 anonymisation RPCs. Dark at merge."
+},
+"tags": [],
+"notation": "Component",
+"technology": "Supabase migrations 207-211 + RFC 8785 canonicalizer (Stage-2 PR C, flag-off)",
+"kind": "component",
+"x": 973,
+"y": 587,
+"width": 473,
+"height": 201,
+"labelBBox": {
+"x": 38,
+"y": 18,
+"width": 398,
+"height": 163
+}
+},
+{
+"id": "platform.engine.opencodeEngine.opencodeBroker",
+"parent": "platform.engine.opencodeEngine",
+"level": 1,
+"children": [],
+"inEdges": [
+"1r2mwmb"
+],
+"outEdges": [
+"9bbumq"
+],
+"title": "OpenCode Sibling Broker",
+"modelRef": "platform.engine.opencodeEngine.opencodeBroker",
+"shape": "component",
+"color": "primary",
+"style": {
+"opacity": 15,
+"size": "md"
+},
+"description": {
+"txt": "Isolated inference broker (soleur-opencode-broker, CTO T43): sole holder of OPENCODE_BROKER_ENCRYPTION_KEY, esbuild-bundled supervisor/sidecar/plugin, per-attempt binary UDS framing (0x01-0x08), single-use capabilityToken, decrypt+zeroize in finally, single upstream attempt, zero same-attempt respawn. Web container fails closed at boot if broker key is present. Dark at merge (FLAG_OPENCODE_OPENROUTER_BYOK=0)."
+},
+"tags": [],
+"notation": "Component",
+"technology": "Sibling container UID/GID 1002:1002 + binary UDS (Stage-2 PR C, flag-off)",
+"kind": "component",
+"x": 1836,
+"y": 1169,
+"width": 449,
+"height": 180,
+"labelBBox": {
+"x": 38,
+"y": 19,
+"width": 373,
 "height": 139
 }
 },
@@ -39999,7 +40208,8 @@
 "level": 1,
 "children": [],
 "inEdges": [
-"dav6tt"
+"dav6tt",
+"13xt45a"
 ],
 "outEdges": [],
 "title": "Per-Tenant OpenCode Roots",
@@ -40017,8 +40227,8 @@
 "notation": "Component",
 "technology": "HOME + XDG config/data/cache/state (0700)",
 "kind": "component",
-"x": 1768,
-"y": 551,
+"x": 1863,
+"y": 591,
 "width": 396,
 "height": 180,
 "labelBBox": {
@@ -40026,6 +40236,41 @@
 "y": 19,
 "width": 320,
 "height": 139
+}
+},
+{
+"id": "platform.engine.opencodeEngine.opencodeOutbox",
+"parent": "platform.engine.opencodeEngine",
+"level": 1,
+"children": [],
+"inEdges": [
+"9bbumq"
+],
+"outEdges": [],
+"title": "OpenCode Host-Local Outbox & Born-Paused Monitors",
+"modelRef": "platform.engine.opencodeEngine.opencodeOutbox",
+"shape": "component",
+"color": "primary",
+"style": {
+"opacity": 15,
+"size": "md"
+},
+"description": {
+"txt": "Crash-safe host-local JSONL outbox (64 MiB fail-closed cap, escape-only control/Unicode separator scrubbing), sole synthetic telemetry producer (W41), and unarmed workflow_dispatch deadman/quota monitors (W18). Zero external spend while flag-off."
+},
+"tags": [],
+"notation": "Component",
+"technology": "Synchronous fsync JSONL outbox + workflow_dispatch monitors (Stage-2 PR C, $0)",
+"kind": "component",
+"x": 2615,
+"y": 1158,
+"width": 489,
+"height": 201,
+"labelBBox": {
+"x": 39,
+"y": 18,
+"width": 413,
+"height": 163
 }
 },
 {
@@ -40071,24 +40316,24 @@
 "points": [
 [
 497,
-530
+1052
 ],
 [
-636,
-557
+645,
+1099
 ],
 [
-821,
-593
+847,
+1163
 ],
 [
-963,
-620
+998,
+1212
 ]
 ],
 "labelBBox": {
 "x": 662,
-"y": 523,
+"y": 1069,
 "width": 246,
 "height": 35
 },
@@ -40108,24 +40353,24 @@
 "points": [
 [
 497,
-465
+989
 ],
 [
-643,
-445
+649,
+989
 ],
 [
-841,
-417
+857,
+989
 ],
 [
-986,
-397
+1010,
+989
 ]
 ],
 "labelBBox": {
 "x": 659,
-"y": 321,
+"y": 900,
 "width": 254,
 "height": 85
 },
@@ -40138,31 +40383,157 @@
 "head": "normal"
 },
 {
+"id": "1r2mwmb",
+"source": "platform.engine.opencodeEngine.opencodeLauncher",
+"target": "platform.engine.opencodeEngine.opencodeBroker",
+"label": "Mounts per-attempt UDS socket and \nsingle-use capabilityToken; broker \ndecrypts SBYK v1 key and executes at \nmost one upstream attempt (flag-off)",
+"points": [
+[
+1413,
+1274
+],
+[
+1537,
+1271
+],
+[
+1696,
+1268
+],
+[
+1826,
+1265
+]
+],
+"labelBBox": {
+"x": 1519,
+"y": 1173,
+"width": 245,
+"height": 90
+},
+"parent": "platform.engine.opencodeEngine",
+"relations": [
+"1ffbi4rusrvsb"
+],
+"color": "gray",
+"line": "dashed",
+"head": "normal",
+"technology": "Binary UDS (0x01-0x08)"
+},
+{
+"id": "1qz7tpo",
+"source": "platform.engine.opencodeEngine.opencodeAdapter",
+"target": "platform.engine.opencodeEngine.opencodeControlPlane",
+"label": "Checks residency, W42 customer \nauthorization grant, canonical binding \ndigest, and micro-USD request-cap \nreservation before spawn (flag-off)",
+"points": [
+[
+497,
+924
+],
+[
+634,
+878
+],
+[
+818,
+818
+],
+[
+964,
+769
+]
+],
+"labelBBox": {
+"x": 667,
+"y": 701,
+"width": 236,
+"height": 90
+},
+"parent": "platform.engine.opencodeEngine",
+"relations": [
+"3h8puqvha224z"
+],
+"color": "gray",
+"line": "dashed",
+"head": "normal",
+"technology": "TypeScript + Supabase RPC"
+},
+{
+"id": "9bbumq",
+"source": "platform.engine.opencodeEngine.opencodeBroker",
+"target": "platform.engine.opencodeEngine.opencodeOutbox",
+"label": "Appends fsync-durable scrubbed \noperational telemetry events",
+"points": [
+[
+2285,
+1259
+],
+[
+2385,
+1259
+],
+[
+2503,
+1259
+],
+[
+2606,
+1259
+]
+],
+"labelBBox": {
+"x": 2346,
+"y": 1200,
+"width": 209,
+"height": 56
+},
+"parent": "platform.engine.opencodeEngine",
+"relations": [
+"po6drxqu1thp"
+],
+"color": "gray",
+"line": "dashed",
+"head": "normal",
+"technology": "Sync fsync JSONL"
+},
+{
 "id": "dav6tt",
 "source": "platform.engine.opencodeEngine.opencodeLauncher",
 "target": "platform.engine.opencodeEngine.opencodeTenantRoots",
 "label": "Per-tenant HOME/XDG roots: session DB, \nlogs, config",
 "points": [
 [
-1379,
-656
+1362,
+1189
 ],
 [
-1495,
-653
+1390,
+1171
 ],
 [
-1641,
-649
+1420,
+1152
 ],
 [
-1758,
-646
+1447,
+1134
+],
+[
+1620,
+1017
+],
+[
+1814,
+871
+],
+[
+1936,
+777
 ]
 ],
 "labelBBox": {
-"x": 1440,
-"y": 589,
+"x": 1508,
+"y": 845,
 "width": 267,
 "height": 56
 },
@@ -40174,6 +40545,56 @@
 "line": "dashed",
 "head": "normal",
 "technology": "File I/O"
+},
+{
+"id": "13xt45a",
+"source": "platform.engine.opencodeEngine.opencodeModelConfig",
+"target": "platform.engine.opencodeEngine.opencodeTenantRoots",
+"label": "Atomically writes constrained non-secret \nopencode.json (mode 0600, canonical \nSHA-256 digest, realpath-contained)",
+"points": [
+[
+497,
+400
+],
+[
+726,
+424
+],
+[
+1116,
+470
+],
+[
+1447,
+532
+],
+[
+1583,
+558
+],
+[
+1735,
+594
+],
+[
+1853,
+625
+]
+],
+"labelBBox": {
+"x": 1083,
+"y": 382,
+"width": 255,
+"height": 72
+},
+"parent": "platform.engine.opencodeEngine",
+"relations": [
+"2f4mnyhgalfze"
+],
+"color": "gray",
+"line": "dashed",
+"head": "normal",
+"technology": "Atomic File I/O"
 }
 ]
 }

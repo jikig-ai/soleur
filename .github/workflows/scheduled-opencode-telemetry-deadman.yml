@@ -1,0 +1,48 @@
+name: OpenCode Telemetry Dead-Man (Born-Paused, W41)
+
+# Born-paused in Stage-2 PR C ($0.00 spend, unarmed pending OD-09 recipient/actor
+# authorization and PR D enablement). Manual workflow_dispatch only until armed.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: opencode-telemetry-deadman
+  cancel-in-progress: false
+
+jobs:
+  deadman-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    if: ${{ vars.OPENCODE_TELEMETRY_DEADMAN_ARMED == 'true' || github.event_name == 'workflow_dispatch' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Verify born-paused posture and run independent verdict check
+        env:
+          DEADMAN_ARMED: ${{ vars.OPENCODE_TELEMETRY_DEADMAN_ARMED }}
+          OPENCODE_DEADMAN_ALERT_ARMED: "0"
+          W41_BETTERSTACK_SEEN: "unknown"
+          W41_SENTRY_SEEN: "unknown"
+          W41_OUTBOX_HEALTHY: "unknown"
+        run: |
+          set -euo pipefail
+          if [[ "${DEADMAN_ARMED:-false}" != "true" ]]; then
+            echo "DEADMAN_BORN_PAUSED=true (unarmed pending OD-09)"
+            exit 0
+          fi
+          rc=0
+          verdict_line="$(bash scripts/opencode-telemetry-deadman-reader.sh)" || rc=$?
+          echo "$verdict_line (rc=$rc)"
+          verdict="${verdict_line#VERDICT=}"
+          verdict="${verdict%% *}"
+          bash scripts/opencode-telemetry-deadman-alert.sh "$verdict"
+          if [[ "$rc" -ne 0 ]]; then
+            echo "ERROR: deadman reader returned non-zero verdict (rc=$rc); failing closed until PR D sink queries are wired" >&2
+            exit "$rc"
+          fi
