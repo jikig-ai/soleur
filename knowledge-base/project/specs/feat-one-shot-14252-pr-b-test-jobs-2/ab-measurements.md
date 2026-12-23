@@ -1,10 +1,11 @@
 # A/B measurements: `test-scripts` at one vs two suites at a time (#14252 PR-B)
 
-Status: smoke running. Rules: the "A/B Protocol" section of `knowledge-base/project/plans/2026-12-23-ci-flip-test-jobs-2-after-ab-plan.md`. Gate arithmetic: `ab_gates.py` in this directory. Both are frozen with the PR head at the green smoke.
+Status: series running. Rules: the "A/B Protocol" section of `knowledge-base/project/plans/2026-12-23-ci-flip-test-jobs-2-after-ab-plan.md`. Gate arithmetic: `ab_gates.py` in this directory. Both are frozen with the PR head at the green smoke.
 
 - **W=2 arm:** the frozen head of `feat-one-shot-14252-pr-b-test-jobs-2`.
 - **W=1 arm:** `ab-14252-w1`, the same head minus the `SOLEUR_TEST_JOBS` line.
-- **Frozen SHA:** not set yet.
+- **Frozen SHA (W=2 head):** `6fa9b2581015aa44b1a7ded22e33a0163a89073a`, set 2026-12-23 after the green smoke 51336842630.
+- **W=1 tip:** `d57873e871f7c5e9f67af74236a1c93737df59b0`; `git diff --numstat` against the frozen SHA prints `0 1 .github/workflows/ci.yml`.
 
 ## Evaluator check on the December runs
 
@@ -42,6 +43,8 @@ A row is added when the run is dispatched and completed when it ends. Discarded 
 | # | Arm | Pair | Run | headSha | Dispatched (UTC) | Result | Slowest leg (s) | Ratio | Red legs | merge_group runs active |
 |---|---|---|---|---|---|---|---|---|---|---|
 | 0 | W2 | smoke | 51324157698 | d93560c3451ea418b36396ca06fb58eb071bc2f2 | 2026-12-23T11:45:23Z | red, not counted | 1375 | 1.705 | 3/12: `scripts/lint-diagnosis-claims`, which also fails serially on this head: the new probe's remedy text broke that lint. Fixed in the next head | not recorded |
+| 0b | W2 | smoke 2 | 51336842630 | 6fa9b2581015aa44b1a7ded22e33a0163a89073a | 2026-12-23T12:52:18Z | green, not counted | 1352 | 1.581 | none | not recorded |
+| 1 | W1 | 1 | 51346077680 | d57873e871f7c5e9f67af74236a1c93737df59b0 | 2026-12-23T13:39:03Z | running | | | | |
 
 ## Gate table
 
