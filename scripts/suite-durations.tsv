@@ -1,7 +1,7 @@
 # suite-durations.tsv — aggregated per-suite durations (ADR-240 amd.)
 # group=light
 # generated-from-runs=local:49216741884,49206999248,49201971520,49195417995,49188793201
-# default-weight-ms=1734
+# default-weight-ms=1729
 # generated-at=2026-12-14T09:50:41Z
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=7f7af42fe44528dc6feeb4a4733b0760e0e10062e3143e3a8af8609982870bbf
@@ -702,7 +702,6 @@ scripts/sentry-events-dataset-pins	1740	floor
 scripts/sentry-issue	341	measured
 scripts/sentry-issue-discover	181	measured
 scripts/sentry-uptime-billing-12911	1590	measured
-scripts/serial-source-ready-14252	1734	floor
 scripts/ship-incident-pir-gate-mutations	2069	measured
 scripts/ship-merge-mergebase-verdict-8151	124	measured
 scripts/skill-freshness-aggregate	420	measured
@@ -740,6 +739,7 @@ scripts/tunnel-connector-census	1459	measured
 scripts/verify-agent-security-slice1	1100	measured
 scripts/verify-lockfile-guards	68	measured
 scripts/verify-marketplace-ruleset	1600	measured
+scripts/w2-rollout-drift-14252	1729	floor
 scripts/watch-brand-hex-triggers-11177	140402	measured
 scripts/watch-code-quality-reeval-9730	42813	measured
 scripts/watch-lint-ratchet-reeval-10515	68671	measured

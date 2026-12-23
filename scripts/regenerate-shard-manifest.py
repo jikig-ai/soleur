@@ -318,7 +318,7 @@ def qualifying_runs(workflow, group, n):
     """The newest-first run ids (at most N) of WORKFLOW whose GROUP legs form a
     complete, priceable sample — THE run-qualification rule, one copy: regen's
     `--workflow main-health-monitor.yml --runs` fetch path calls it and the
-    PR-B precondition probe imports it (importlib) for both of its windows.
+    #14252 pre-flip check imported it (importlib) for both of its windows.
 
     WORKFLOW ∈ WORKFLOW_ALLOWLIST; GROUP ∈ {"light", "heavy"}. Population:
       main-health-monitor.yml — `--branch main --event workflow_dispatch
@@ -1727,7 +1727,7 @@ def main():
             target_n = args.runs if args.runs is not None else DEFAULT_RUNS
             if fetch_workflow == MONITOR_WORKFLOW:
                 # Qualified, not merely listed: one copy of the rule
-                # (qualifying_runs), shared with the PR-B precondition probe.
+                # (qualifying_runs), one copy for both price sources.
                 cand_ids = qualifying_runs(MONITOR_WORKFLOW, args.group,
                                            target_n)
                 if not cand_ids:

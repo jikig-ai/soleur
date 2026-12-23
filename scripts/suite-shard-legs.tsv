@@ -704,7 +704,6 @@ scripts/sentry-events-dataset-pins	1
 scripts/sentry-issue	3
 scripts/sentry-issue-discover	7
 scripts/sentry-uptime-billing-12911	12
-scripts/serial-source-ready-14252	8
 scripts/ship-incident-pir-gate-mutations	5
 scripts/ship-merge-mergebase-verdict-8151	7
 scripts/skill-freshness-aggregate	12
@@ -742,6 +741,7 @@ scripts/tunnel-connector-census	11
 scripts/verify-agent-security-slice1	5
 scripts/verify-lockfile-guards	11
 scripts/verify-marketplace-ruleset	3
+scripts/w2-rollout-drift-14252	8
 scripts/watch-brand-hex-triggers-11177	11
 scripts/watch-code-quality-reeval-9730	6
 scripts/watch-lint-ratchet-reeval-10515	1
