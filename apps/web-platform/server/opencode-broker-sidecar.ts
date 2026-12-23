@@ -413,35 +413,33 @@ export async function createOpencodeBrokerSidecarWorker(
         }
         const parsedBody = rawBody;
 
-        if (opts.pinnedModelId) {
-          if (parsedBody.model !== opts.pinnedModelId) {
-            sendStreamError(
-              socket,
-              "model_substitution_denied",
-              "Request model does not match pinned route model",
-            );
+        if (opts.pinnedModelId && parsedBody.model !== opts.pinnedModelId) {
+          sendStreamError(
+            socket,
+            "model_substitution_denied",
+            "Request model does not match pinned route model",
+          );
+          return;
+        }
+        if (
+          Object.prototype.hasOwnProperty.call(parsedBody, "models") ||
+          Object.prototype.hasOwnProperty.call(parsedBody, "route")
+        ) {
+          sendStreamError(
+            socket,
+            "model_substitution_denied",
+            "OpenRouter fallback overrides (models/route) are forbidden",
+          );
+          return;
+        }
+        if (opts.enforceZdrPinning !== false) {
+          const zdrErr = validateAndStampZdrProvider(
+            parsedBody,
+            pinnedProviderOnly,
+          );
+          if (zdrErr) {
+            sendStreamError(socket, "model_substitution_denied", zdrErr);
             return;
-          }
-          if (
-            Object.prototype.hasOwnProperty.call(parsedBody, "models") ||
-            Object.prototype.hasOwnProperty.call(parsedBody, "route")
-          ) {
-            sendStreamError(
-              socket,
-              "model_substitution_denied",
-              "OpenRouter fallback overrides (models/route) are forbidden",
-            );
-            return;
-          }
-          if (opts.enforceZdrPinning !== false) {
-            const zdrErr = validateAndStampZdrProvider(
-              parsedBody,
-              pinnedProviderOnly,
-            );
-            if (zdrErr) {
-              sendStreamError(socket, "model_substitution_denied", zdrErr);
-              return;
-            }
           }
         }
 
