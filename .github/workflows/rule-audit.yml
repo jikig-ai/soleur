@@ -227,7 +227,7 @@ jobs:
           # WHY HERE AND NOT A FOLLOW-THROUGH PROBE. The follow-through substrate is a one-shot
           # CLOSE-CRITERIA tracker: exit 0 means "close the issue". On the first sweep after the
           # pin merges, pinned == live by construction, so a probe would close #7544 and then
-          # leave the reopen window (CLOSED_LOOKBACK_DAYS=14) forever. `ubuntu:24.04` does not
+          # leave the reopen window (CLOSED_LOOKBACK_DAYS=14) forever. `ubuntu:26.04` does not
           # move on a 14-day schedule, so the mechanism would terminate precisely BECAUSE drift
           # was absent. This step is already the right shape: cron-driven, unbounded, polls
           # upstream against a committed pin, files ONE idempotent action-required issue.

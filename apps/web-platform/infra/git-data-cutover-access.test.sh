@@ -4184,7 +4184,7 @@ export DEBIAN_FRONTEND=noninteractive
 # and mounts it at /work/apt; the lib load is its own statement ending in `exit 97`, so a forgotten mount can
 # never read as the environment decline, and the helper's rc is passed through (`|| exit $?`).
 . /work/apt/apt-bounded.sh || exit 97
-gd_apt_install_bounded openssh-server openssh-client netcat-openbsd iproute2 git || exit $?
+gd_apt_install_bounded --no-install-recommends openssh-server openssh-client netcat-openbsd iproute2 git || exit $?
 mkdir -p /run/sshd /root/.ssh && chmod 700 /root/.ssh
 ssh-keygen -A >/dev/null 2>&1
 ssh-keygen -q -t ed25519 -N '' -f /tmp/k && cp /tmp/k.pub /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys

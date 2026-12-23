@@ -426,9 +426,11 @@ resource "hcloud_server" "web" {
   name        = local.web_host_name[each.key]
   server_type = each.value.server_type
   location    = each.value.location
-  image       = each.value.image
-  keep_disk   = true
-  ssh_keys    = [hcloud_ssh_key.default.id]
+  # (#13777) cloud-init.yml targets ubuntu-26.04 (OpenSSH 10.x ML-KEM + resolute Docker APT);
+  # web-1's ubuntu-24.04 value is state-matching metadata only (protected by ignore_changes).
+  image     = each.value.image
+  keep_disk = true
+  ssh_keys  = [hcloud_ssh_key.default.id]
 
   # Spread across distinct physical hosts within the EU location (HA). Attaching to
   # the RUNNING web-1 forces a power-off → maintenance-window apply (an in-place

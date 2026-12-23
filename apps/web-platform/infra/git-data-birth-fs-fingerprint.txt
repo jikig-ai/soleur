@@ -43,8 +43,8 @@
 #         measured under e2fsprogs 1.47.0 in ubuntu:24.04:
 #           has_journal ext_attr resize_inode dir_index filetype extent 64bit flex_bg
 #           sparse_super large_file huge_file dir_nlink extra_isize metadata_csum
-# fetched: 2026-12-23
-# expires_on: 2027-06-30
+# fetched: 2026-08-03
+# expires_on: 2026-12-31
 #
 # `expires_on` is NOT part of R1's pass/fail semantics (D8). A CI failure triggered by
 # a wall-clock date is unrepeatable and its message says nothing about the filesystem,
@@ -56,9 +56,9 @@
 # CONTEXT FOR FAILURE MESSAGES ONLY — not asserted:
 #   mke2fs_measured: 1.47.2 (1-Jan-2025)   [ubuntu:26.04, e2fsprogs 1.47.2-3ubuntu4; #13777]
 #   mke2fs_host:     1.47.2 (1-Jan-2025)
-#   image_kernel:    6.8.0-136-generic
+#   image_kernel:    6.8.0-136-generic (ubuntu-24.04 baseline; pending live ubuntu-26.04 rung-2 rehearsal)
 #   image_manifest:  ubuntu-24.04-server-cloudimg-amd64.manifest, 664 pkgs, fetched
-#                    2026-08-03T10:39:33Z; linux-modules-extra ABSENT; quota ABSENT
+#                    2026-08-03T10:39:33Z; linux-modules-extra ABSENT; quota ABSENT (pending live ubuntu-26.04 rung-2 rehearsal)
 #
 # FORMAT: <feature>\t<class>\t<mechanism>
 #   in-tree    — ext4 handles it without loading a separate kernel module, so it cannot

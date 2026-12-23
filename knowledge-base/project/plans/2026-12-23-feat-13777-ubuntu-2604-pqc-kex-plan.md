@@ -147,7 +147,7 @@ All five technical architecture forks were routed to the Engineering CTO agent (
 ### Apply path
 
 - **Chosen path:** Immutable cloud-init + Terraform `-replace` via existing guarded GitHub Actions `workflow_dispatch` routes (`hr-prod-host-config-change-immutable-redeploy`, `hr-all-infrastructure-provisioning-servers`, `hr-fresh-host-provisioning-reachable-from-terraform-apply`):
-  - **PR 1 merge:** Executes **zero** server replaces and **zero** cloud rehearsal spend (`apply-web-platform-infra.yml` push `-target` list contains no `hcloud_server.*`; `registry-host-replace-dispatch.yml` wakes on `variables.tf` and exits `deliver=false` because `registry_server_type`/`registry_location`/`registry_volume_size` are unchanged).
+  - **PR 1 merge:** Executes **zero** server replaces and **zero** cloud rehearsal spend (`apply-web-platform-infra.yml` push `-target` list contains no `hcloud_server.*`; `registry-host-replace-dispatch.yml` wakes on `variables.tf` and exits `deliver=false` because `registry_server_type`/`registry_location`/`registry_volume_size` are unchanged; push-triggered `web-platform-release.yml`, `apply-deploy-pipeline-fix.yml`, and `mint-inngest-bootstrap-tag.yml` do not replace hosts on `infra/` changes). Stale Ubuntu 24.04 `apps/web-platform/infra/git-data-rung2-boot-evidence.env` is removed (`git rm`) in PR 1 so `git_data_rung2_rehearsal_gate` re-arms until live Ubuntu 26.04 rung-2 rehearsal evidence is committed.
   - **Post-PR-1 live execution (each step gated on explicit per-command authorization):**
     1. `.github/workflows/git-data-rung2-rehearsal.yml` (`dry_run=false`, `environment: web-platform-infra-apply`) → commit `git-data-rung2-boot-evidence.env` in an evidence PR so `git_data_rung2_rehearsal_gate` releases for `ubuntu-26.04`.
     2. `.github/workflows/inngest-provision-rehearsal.yml` (`dry_run=false`, `environment: web-platform-infra-apply`) → proves `ubuntu-26.04` + `docker.io 29.1.3` + `cryptsetup 2.8.4` + `systemd` on live Hetzner hardware.
@@ -242,6 +242,8 @@ All 30 paths verified tracked in git (`git ls-files --error-unmatch`):
 28. `apps/web-platform/infra/git-data-rung2-rehearsal.test.sh` — add Guard 3 (`git-data.tf` vs `rung2-rehearsal/rehearsal.tf` `image` literal parity + mutation rows)
 29. `plugins/soleur/test/cloud-init-user-data-size.test.ts` — update Guard 1 (`01-hardening.conf` KEX contract) to require `mlkem768x25519-sha256` first across all 5 PR-1 templates (`bastion`, `git-data`, `web`, `inngest`, `grok-dogfood`), keeping ONLY `cloud-init-registry.yml` excluded until PR 2; adjust budget constants ONLY if measured render exceeds current bracket
 30. `.github/workflows/rule-audit.yml` — update `UBUNTU_BASE` digest-drift monitor from `ubuntu:24.04` to `ubuntu:26.04`
+31. `apps/web-platform/infra/git-data-rung2-boot-evidence.env` (deleted via `git rm`) — remove stale Ubuntu 24.04 rung-2 evidence so `git_data_rung2_rehearsal_gate` re-arms until live Ubuntu 26.04 rung-2 rehearsal evidence lands (matching `#14016`/`#14534`)
+32. Review & CI lockstep updates: `apps/web-platform/test/git-auth.test.ts` (ML-KEM-first Trixie `git-data-container-probe.sh` parity), `apps/web-platform/infra/web-ghcr-deny.test.sh` (`web-2` `variables.tf` anchor), `apps/web-platform/infra/bastion-jump-log.sh` + `bastion-jump-log.test.sh` (OpenSSH 10.2p1 `/usr/lib/openssh/sshd-auth` split binary), `apps/web-platform/infra/inngest-provision-rehearsal.test.sh` (prod-vs-rehearsal `image` parity), `apps/web-platform/infra/git-data-store-device-census.test.sh` (OpenSSH 10.2p1 `AcceptEnv COLORTERM NO_COLOR` + comment-stripped/live `awk` verification)
 
 ## Files to Create
 
@@ -309,7 +311,7 @@ Every step below executes **only after PR 1 merges to `main`** and requires **ex
    - `bastion`: `apply-web-platform-infra.yml` `apply_target=bastion-host-replace` (verify `bastion_kex_proof` `mlkem768x25519-sha256` + connector census).
    - `inngest`: `apply-web-platform-infra.yml` `apply_target=inngest-host-replace` (bounded off-peak window, outside 06:00/18:00 UTC drift cron).
    - `git-data`: `apply-web-platform-infra.yml` `apply_target=git-data-host-replace` (bounded off-peak window; LUKS volume + primary IP preserved).
-5. **PR 2 (`zot-registry.tf` + `cloud-init-registry.yml` + `scripts/encryption-posture-ledger.json`):** Open and merge PR 2 only after steps 2–4 are verified green and explicit go-ahead is given for `registry-host-replace-dispatch.yml` (NEVER concurrent with `web-2` or `inngest` replaces); run `jump-dial-probe.yml` live to prove `kex=mlkem768x25519-sha256` on upgraded hosts and promote eligible `scripts/encryption-posture-ledger.json` rows to `hybrid-mlkem` (keeping `web-1` jump-holder at `hybrid-sntrup` per Epic `#13780` Scope #4), then close `#13777` (and reassess `#12615`).
+5. **PR 2 (`zot-registry.tf` + `cloud-init-registry.yml` + `scripts/encryption-posture-ledger.json`):** Open and merge PR 2 only after steps 2–4 are verified green and explicit go-ahead is given for `registry-host-replace-dispatch.yml` (NEVER concurrent with `web-2` or `inngest` replaces); note `.github/workflows/jump-dial-probe.yml` currently runs on `ubuntu-24.04` (`OpenSSH_9.6p1`) and must use an OpenSSH >= 9.9 client/container in PR 2 to capture live `kex=mlkem768x25519-sha256` wire evidence, then promote eligible `scripts/encryption-posture-ledger.json` rows to `hybrid-mlkem` (keeping `web-1` jump-holder at `hybrid-sntrup` per Epic `#13780` Scope #4), then close `#13777` (and reassess `#12615`).
 
 ## Alternative Approaches Considered
 
@@ -373,7 +375,7 @@ logs:
   retention: "GitHub Actions 90 days; Better Stack Logs 30 days; Sentry 90 days"
 
 discoverability_test:
-  command: "bash -c 'n=$(grep -hEc \"^[[:space:]]*KexAlgorithms[[:space:]]+mlkem768x25519-sha256,\" apps/web-platform/infra/bastion-cloud-init.yml apps/web-platform/infra/cloud-init-git-data.yml apps/web-platform/infra/cloud-init.yml apps/web-platform/infra/cloud-init-inngest.yml apps/web-platform/infra/cloud-init-grok-dogfood.yml); echo MLKEM_TEMPLATES=$n'"
+  command: "bash -c 'n=$(grep -lE \"^[[:space:]]*KexAlgorithms[[:space:]]+mlkem768x25519-sha256,\" apps/web-platform/infra/bastion-cloud-init.yml apps/web-platform/infra/cloud-init-git-data.yml apps/web-platform/infra/cloud-init.yml apps/web-platform/infra/cloud-init-inngest.yml apps/web-platform/infra/cloud-init-grok-dogfood.yml | wc -l | tr -d \" \"); echo MLKEM_TEMPLATES=$n'"
   expected_output: "MLKEM_TEMPLATES=5"
 ```
 

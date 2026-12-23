@@ -26,7 +26,7 @@
 # HOST-DERIVED MIRRORLIST + SHARED LISTS/ARCHIVES + WARM-LISTS SKIP (#10781, #12549). Every container of one
 # suite shares `-o Dir::State::lists=<state>/lists -o Dir::Cache::archives=<state>/archives` inside the host-owned
 # state dir (`Dir::State::status` stays per container). When `APT_CONFIG` is unset and the container is Ubuntu
-# `noble` on x86 (`x86_64|i686|i386`), `gd_apt_state_arm` stages sanitized `http://`-only `<state>/mirrors.txt`
+# `resolute` on x86 (`x86_64|i686|i386`), `gd_apt_state_arm` stages sanitized `http://`-only `<state>/mirrors.txt`
 # (derived from `${GD_APT_HOST_MIRRORS_FILE:-/etc/apt/apt-mirrors.txt}` with explicit `priority:<n>` ordering and
 # `archive`/`security` fallbacks) plus `<state>/ubuntu.sources` (`URIs: mirror+file:/work/apt/mirrors.txt`,
 # `Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg`, zero `Trusted:`), and both apt calls pass
@@ -113,7 +113,7 @@ _GD_APT_LIB_SELF="${BASH_SOURCE[0]}"
 _gd_apt_spent() { awk '/^[0-9]+$/ {s += $1} END {printf "%.0f\n", s + 0}' "$1/spent" 2>/dev/null; }
 
 # Stage sanitized http://-only mirrorlist and deb822 ubuntu.sources inside the state dir (#12549).
-# Accepts ONLY http:// URIs (pinned stock ubuntu:24.04 ships no /etc/ssl/certs/ca-certificates.crt);
+# Accepts ONLY http:// URIs (pinned stock ubuntu:26.04 ships no /etc/ssl/certs/ca-certificates.crt);
 # GPG authenticity comes from Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg (never Trusted:).
 # Explicit `\tpriority:<n>` on every line prevents apt methods/mirror.cc from random-shuffling unprioritized entries.
 _gd_apt_write_sources() {

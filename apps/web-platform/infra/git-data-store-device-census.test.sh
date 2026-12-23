@@ -278,7 +278,7 @@ else fail "C2: GIT_DATA_PLAINTEXT_VOLUME_ID is still exported before doppler run
 sshd_env_gaps() { # sshd_env_gaps <cloud-init template>
   local C bad
   C="$(_code "$1")"
-  bad="$(grep -E '^[[:space:]]*AcceptEnv[[:space:]]' <<< "$C" | tr -s ' ' | sed -E 's/^[[:space:]]*AcceptEnv[[:space:]]//' | tr ' ' '\n' | grep -vE '^(LANG|LC_\*|LC_[A-Z_]+|)$' | tr '\n' ' ')"
+  bad="$(grep -iE '^[[:space:]]*AcceptEnv([[:space:]]+|=)' <<< "$C" | tr -s ' ' | sed -E 's/^[[:space:]]*[Aa][Cc][Cc][Ee][Pp][Tt][Ee][Nn][Vv]([[:space:]]+|=)//' | tr ' ' '\n' | grep -vE '^(LANG|LC_\*|LC_[A-Z_]+|)$' | tr '\n' ' ')"
   [ -z "${bad// /}" ] || printf 'acceptenv-widened:%s\n' "${bad% }"
   grep -qE '^[[:space:]]*PermitUserEnvironment[[:space:]]+yes[[:space:]]*$' <<< "$C" && printf 'permituserenvironment-yes\n'
   local ak; ak="$(grep -E '^[[:space:]]*command="/usr/local/bin/git-data-' <<< "$C")"
@@ -290,21 +290,33 @@ if [ -z "${_sgaps// /}" ]; then pass "D1: the rendered sshd_config never widens 
 else fail "D1: the sshd client-environment path is open: ${_sgaps% }"; fi
 # The lint above is a static read of the template; the host ENFORCES the same two facts from
 # `sshd -T` at boot. Pin that the enforcement exists, so the lint cannot become the only reader.
-if grep -qF 'permituserenvironment no' "$TEMPLATE"; then pass "D2: the boot sshd -T stage FATALs unless permituserenvironment reads no"
+_tpl_code="$(_code "$TEMPLATE")"
+if grep -qF 'permituserenvironment no' <<< "$_tpl_code"; then pass "D2: the boot sshd -T stage FATALs unless permituserenvironment reads no"
 else fail "D2: the sshd -T stage no longer enforces permituserenvironment no"; fi
-_d3_awk='$1=="acceptenv"{for(i=2;i<=NF;i++) if($i!="lang" && $i!~/^lc_/ && $i!="colorterm" && $i!="no_color") printf "acceptenv %s; ", $i}'
-if grep -qF "awk '${_d3_awk}'" "$TEMPLATE"; then pass "D3: the boot sshd -T stage pins exact acceptenv subset (LANG/LC_*/COLORTERM/NO_COLOR, CTO T7 #13777)"
-else fail "D3: the sshd -T stage no longer pins the exact acceptenv predicate"; fi
-# D3b (CTO T7 #13777): execute the extracted predicate against synthetic sshd -T dumps to prove
-# Ubuntu 26.04 stock tokens pass while store/prefix-spoofed tokens are rejected.
-_d3_ok="$(printf 'acceptenv lang\nacceptenv lc_*\nacceptenv lc_all\nacceptenv colorterm\nacceptenv no_color\n' | awk "$_d3_awk")"
-_d3_bad_gd="$(printf 'acceptenv lang\nacceptenv git_data_mount_root\n' | awk "$_d3_awk")"
-_d3_bad_ct="$(printf 'acceptenv colorterm_x\n' | awk "$_d3_awk")"
-_d3_bad_nc="$(printf 'acceptenv no_color2\n' | awk "$_d3_awk")"
-if [ -z "$_d3_ok" ] && [ "$_d3_bad_gd" = "acceptenv git_data_mount_root; " ] && [ "$_d3_bad_ct" = "acceptenv colorterm_x; " ] && [ "$_d3_bad_nc" = "acceptenv no_color2; " ]; then
-  pass "D3b: extracted acceptenv predicate allows LANG/LC_*/COLORTERM/NO_COLOR and rejects git_data_mount_root, colorterm_x, no_color2"
+_d3_want='$1=="acceptenv"{for(i=2;i<=NF;i++) if($i!="lang" && $i!~/^lc_/ && $i!="colorterm" && $i!="no_color") printf "acceptenv %s; ", $i}'
+_d3_extracted="$(printf '%s\n' "$_tpl_code" | sed -nE "s/.*_env_bad=.*awk '([^']+)'.*/\1/p")"
+_d3_cnt="$(printf '%s\n' "$_d3_extracted" | grep -c . || true)"
+if [ "$_d3_cnt" -eq 1 ] && [ "$_d3_extracted" = "$_d3_want" ]; then
+  pass "D3: the boot sshd -T stage (comment-stripped) pins exact acceptenv subset (LANG/LC_*/COLORTERM/NO_COLOR, CTO T7 #13777)"
 else
-  fail "D3b: extracted acceptenv predicate misclassified tokens" "ok=[$_d3_ok] gd=[$_d3_bad_gd] ct=[$_d3_bad_ct] nc=[$_d3_bad_nc]"
+  fail "D3: the sshd -T stage no longer pins the exact acceptenv predicate" "cnt=$_d3_cnt got=[$_d3_extracted]"
+fi
+# D3b (CTO T7 #13777): execute the LIVE extracted predicate from comment-stripped cloud-init-git-data.yml
+# against synthetic sshd -T dumps (including multi-token lines) to prove Ubuntu 26.04 stock tokens pass
+# while store/prefix-spoofed tokens are rejected.
+if [ "$_d3_cnt" -eq 1 ]; then
+  _d3_ok="$(printf 'acceptenv lang\nacceptenv lc_*\nacceptenv lc_all\nacceptenv colorterm\nacceptenv no_color\n' | awk "$_d3_extracted")"
+  _d3_bad_gd="$(printf 'acceptenv lang\nacceptenv git_data_mount_root\n' | awk "$_d3_extracted")"
+  _d3_bad_multi="$(printf 'acceptenv lang colorterm git_data_mount_root\n' | awk "$_d3_extracted")"
+  _d3_bad_ct="$(printf 'acceptenv colorterm_x\n' | awk "$_d3_extracted")"
+  _d3_bad_nc="$(printf 'acceptenv no_color2\n' | awk "$_d3_extracted")"
+  if [ -z "$_d3_ok" ] && [ "$_d3_bad_gd" = "acceptenv git_data_mount_root; " ] && [ "$_d3_bad_multi" = "acceptenv git_data_mount_root; " ] && [ "$_d3_bad_ct" = "acceptenv colorterm_x; " ] && [ "$_d3_bad_nc" = "acceptenv no_color2; " ]; then
+    pass "D3b: extracted acceptenv predicate allows LANG/LC_*/COLORTERM/NO_COLOR and rejects single/multi-token git_data_mount_root, colorterm_x, no_color2"
+  else
+    fail "D3b: extracted acceptenv predicate misclassified tokens" "ok=[$_d3_ok] gd=[$_d3_bad_gd] multi=[$_d3_bad_multi] ct=[$_d3_bad_ct] nc=[$_d3_bad_nc]"
+  fi
+else
+  fail "D3b: skipped because live acceptenv predicate extraction failed (cnt=$_d3_cnt)"
 fi
 # The three forced-command keys carry no-user-rc, the last client-controlled execution path
 # into the git account's environment.

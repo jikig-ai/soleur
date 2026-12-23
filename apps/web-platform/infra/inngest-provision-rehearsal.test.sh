@@ -164,6 +164,57 @@ for sha in f1954f3717fe4c5b65e906a3c6dfe0d20e97b032af35e43db41250931302e143 9c84
 done
 yes "the render applies the same strip+gzip as prod (byte-fidelity is the evidence)" \
   "grep -qF 'base64gzip' '$REH_CODE' && grep -qF 'inngest_rationale_strip' '$REH_CODE'"
+# (#13777) OS image literal parity between inngest-host.tf and inngest-provision-rehearsal/rehearsal.tf.
+cases=$((cases + 1))
+if _inng_img="$(python3 - "$DIR/inngest-host.tf" "$REH/rehearsal.tf" <<'PY'
+import re, sys
+def extract(path, res):
+    src = open(path).read()
+    out, i, n, in_str, esc = [], 0, len(src), False, False
+    while i < n:
+        c = src[i]
+        if in_str:
+            out.append(c)
+            if esc: esc = False
+            elif c == "\\": esc = True
+            elif c == '"': in_str = False
+            i += 1
+        elif c == '"': in_str = True; out.append(c); i += 1
+        elif c == "/" and i + 1 < n and src[i + 1] == "*":
+            end = src.find("*/", i + 2)
+            if end == -1: sys.exit(1)
+            out.append("\n" * src[i:end + 2].count("\n")); i = end + 2
+        elif c == "#" or (c == "/" and i + 1 < n and src[i + 1] == "/"):
+            nl = src.find("\n", i)
+            if nl == -1: break
+            i = nl
+        else: out.append(c); i += 1
+    hdr = re.compile(r'^\s*resource\s+"hcloud_server"\s+"' + re.escape(res) + r'"\s*\{')
+    img_re = re.compile(r'^\s*image\s*=\s*"([^"]+)"\s*$')
+    in_blk, depth, imgs = False, 0, []
+    for line in "".join(out).splitlines():
+        if not in_blk:
+            if hdr.match(line):
+                in_blk = True; depth = line.count("{") - line.count("}")
+                if depth <= 0: in_blk = False
+            continue
+        if depth == 1:
+            m = img_re.match(line)
+            if m: imgs.append(m.group(1))
+        depth += line.count("{") - line.count("}")
+        if depth <= 0: break
+    if len(imgs) != 1: sys.exit(1)
+    return imgs[0]
+p, r = extract(sys.argv[1], "inngest"), extract(sys.argv[2], "rehearsal")
+if p != r or p != "ubuntu-26.04":
+    print(f"prod={p} rehearsal={r}", file=sys.stderr); sys.exit(1)
+print(p)
+PY
+)"; then
+  pass "inngest-host.tf and inngest-provision-rehearsal/rehearsal.tf pin identical OS image (${_inng_img}) (#13777)"
+else
+  fail "inngest-host.tf and inngest-provision-rehearsal/rehearsal.tf OS image parity/26.04 check failed (#13777)"
+fi
 yes "inngest_doppler_config threads the scratch config into the render" \
   "grep -qF 'inngest_doppler_config = local.rehearsal_doppler_config' '$REH_CODE'"
 no "the rehearsal render never passes a literal prod config" \
@@ -310,7 +361,7 @@ yes "the passphrase import-rehearsal sibling suite exists and is executable" \
   "[[ -x '$DIR/inngest-redis-luks-import-rehearsal.test.sh' ]] && bash -n '$DIR/inngest-redis-luks-import-rehearsal.test.sh'"
 
 # ── floor (ADR-193) ───────────────────────────────────────────────────────────
-MIN=40
+MIN=41
 if (( cases < MIN )); then
   printf '[FATAL] anti-vacuity floor: only %s assertions ran, floor is %s\n' "$cases" "$MIN" >&2
   exit 1

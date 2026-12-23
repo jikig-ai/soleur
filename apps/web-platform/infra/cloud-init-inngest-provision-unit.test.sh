@@ -30,12 +30,12 @@
 #           codes; rc 127, or rc 2 without `parameter not set`, is an INSTRUMENT FAULT and fails
 #           loudly. After EVERY scenario: the latch exists iff rc==0 and the success was not
 #           degraded.
-#   Tier B  systemd 255 as PID 1 in the pinned ubuntu:24.04 image: the real retry, latch, timer,
+#   Tier B  systemd 259 as PID 1 in the pinned ubuntu:26.04 image: the real retry, latch, timer,
 #           TimeoutStartSec kill and EnvironmentFile parsing (T6, T9, T10, T11, T12, T15) in one
 #           logged run. Skips only with a named reason: docker absent off-CI, the ADR-188 apt
 #           archive arm_skip, or an unbootable systemd container off-CI (under CI the last is a
 #           FAIL). What a skipped Tier B loses, stated precisely: no ROW (every row in the matrix is
-#           scored by the static or Tier A layer), but the real-systemd EVIDENCE — that systemd 255
+#           scored by the static or Tier A layer), but the real-systemd EVIDENCE — that systemd 259
 #           actually parses EnvironmentFile=, delivers SIGTERM on TimeoutStartSec, merges a timer
 #           start into an auto-restart wait, honours ConditionPathExists= across a reboot, and
 #           fires an elapsed OnBootSec timer. The static layer pins the DIRECTIVES those behaviours
@@ -1484,10 +1484,10 @@ if [ "${#BAD[@]}" -gt 0 ]; then
 fi
 
 # =================================================================================================
-# Tier B — systemd 255 as PID 1 (T6, T9, T10, T11, T12, T15 in one logged run).
+# Tier B — systemd 259 as PID 1 (T6, T9, T10, T11, T12, T15 in one logged run).
 # =================================================================================================
 echo ""
-echo "--- Tier B: systemd as PID 1 in the pinned ubuntu:24.04 image ---"
+echo "--- Tier B: systemd as PID 1 in the pinned ubuntu:26.04 image ---"
 TIERB_RESULT=""
 TB_FAIL=0
 X2_EXECUTED=0

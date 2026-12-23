@@ -228,6 +228,12 @@ variable "web_hosts" {
     condition     = alltrue([for h in values(var.web_hosts) : h.luks_monitor_profile == "primary" || h.luks_monitor_profile == "standby"]) && length([for h in values(var.web_hosts) : h if h.luks_monitor_profile == "primary"]) == 1
     error_message = "web_hosts luks_monitor_profile must be primary or standby, with exactly one primary host."
   }
+  # (#13777) cloud-init.yml hardcodes ubuntu-26.04 mlkem768x25519-sha256 and resolute Docker APT;
+  # uses == rather than contains() (see test-eu-location-allowset-parity.sh above).
+  validation {
+    condition     = alltrue([for h in values(var.web_hosts) : h.image == "ubuntu-26.04" || (h.luks_monitor_profile == "primary" && h.image == "ubuntu-24.04")])
+    error_message = "web_hosts image must be ubuntu-26.04 for all cattle/standby hosts (cloud-init.yml requires OpenSSH 10.x ML-KEM and resolute Docker APT); ubuntu-24.04 is allowed only on the legacy primary host."
+  }
   validation {
     condition     = !contains(keys(var.web_hosts), "bastion")
     error_message = "web_hosts may not hold a key named bastion: local.jump_holder reserves that name for the dedicated bastion (#12867 J-a)."

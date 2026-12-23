@@ -145,7 +145,7 @@ if [[ $# -eq 5 && "$1" == --cursor=* && "$2" == -o && "$3" == export && "$4" == 
   emit_from at "${1#--cursor=}" | sed -n '/^__CURSOR=/p'
   exit 0
 fi
-want=(_EXE=/usr/sbin/sshd _EXE=/usr/lib/openssh/sshd-session + _TRANSPORT=kernel + MESSAGE_ID=a596d6fe7bfa4994828e72309e95d61e MESSAGE_ID=e9bf28e6e834481bb6f48f548ad13606 -o export --no-pager "$BJL_FIELDS_ARG")
+want=(_EXE=/usr/sbin/sshd _EXE=/usr/lib/openssh/sshd-session _EXE=/usr/lib/openssh/sshd-auth + _TRANSPORT=kernel + MESSAGE_ID=a596d6fe7bfa4994828e72309e95d61e MESSAGE_ID=e9bf28e6e834481bb6f48f548ad13606 -o export --no-pager "$BJL_FIELDS_ARG")
 got=("$@")
 after=""
 if [[ "${#got[@]}" -eq $((${#want[@]} + 1)) && "${got[-1]}" == --after-cursor=* ]]; then after="${got[-1]#--after-cursor=}"; unset 'got[-1]'; fi
@@ -250,7 +250,7 @@ eq "first run: stderr is empty" "$ERR" ""
 eq "first run: the read had no --after-cursor (the journal head)" "$(grep -c -- '--after-cursor' "$FX/journalctl.calls")" "0"
 new_run; run_bjl
 eq "second run: exit 0 and nothing posted" "$RC/$(cat "$FX/curl.n" 2>/dev/null || echo 0)" "0/0"
-eq "second run: the read starts after the stored cursor" "$(tail -n 1 "$FX/journalctl.calls")" "_EXE=/usr/sbin/sshd _EXE=/usr/lib/openssh/sshd-session + _TRANSPORT=kernel + MESSAGE_ID=a596d6fe7bfa4994828e72309e95d61e MESSAGE_ID=e9bf28e6e834481bb6f48f548ad13606 -o export --no-pager $FIELDS_ARG --after-cursor=$(cur 1)"
+eq "second run: the read starts after the stored cursor" "$(tail -n 1 "$FX/journalctl.calls")" "_EXE=/usr/sbin/sshd _EXE=/usr/lib/openssh/sshd-session _EXE=/usr/lib/openssh/sshd-auth + _TRANSPORT=kernel + MESSAGE_ID=a596d6fe7bfa4994828e72309e95d61e MESSAGE_ID=e9bf28e6e834481bb6f48f548ad13606 -o export --no-pager $FIELDS_ARG --after-cursor=$(cur 1)"
 eq "second run: the cursor was looked up first" "$(sed -n 2p "$FX/journalctl.calls" 2>/dev/null; true)" "--cursor=$(cur 1) -o export --no-pager --output-fields=__CURSOR"
 
 echo "=== the transport (the kernel marker's post) ==="
@@ -438,7 +438,7 @@ reset_fx; for i in 5 6; do ent "$i" ssh "$(acc "4000$i")"; done
 printf '%s\n' "$BOOT_A" > "$STATE/boot_id"; printf '%s\n' "$(cur 2)" > "$STATE/cursor"
 run_bjl
 eq "gap: one gap line naming the stored cursor's time, then the head read" "$RC/$(events | cut -d' ' -f1-2 | tr '\n' '|')" "0/gap since=$(ts_of 2)|accept src=$SRC|accept src=$SRC|"
-eq "gap: the read after the gap had no --after-cursor" "$(tail -n 1 "$FX/journalctl.calls")" "_EXE=/usr/sbin/sshd _EXE=/usr/lib/openssh/sshd-session + _TRANSPORT=kernel + MESSAGE_ID=a596d6fe7bfa4994828e72309e95d61e MESSAGE_ID=e9bf28e6e834481bb6f48f548ad13606 -o export --no-pager $FIELDS_ARG"
+eq "gap: the read after the gap had no --after-cursor" "$(tail -n 1 "$FX/journalctl.calls")" "_EXE=/usr/sbin/sshd _EXE=/usr/lib/openssh/sshd-session _EXE=/usr/lib/openssh/sshd-auth + _TRANSPORT=kernel + MESSAGE_ID=a596d6fe7bfa4994828e72309e95d61e MESSAGE_ID=e9bf28e6e834481bb6f48f548ad13606 -o export --no-pager $FIELDS_ARG"
 eq "gap: the cursor is after the last entry" "$(stored_cursor)" "$(cur 6)"
 new_run; run_bjl
 eq "gap: posted once (the next run posts nothing)" "$RC/$(cat "$FX/curl.n" 2>/dev/null || echo 0)" "0/0"
@@ -646,8 +646,8 @@ mut_row "a delivered post does not record last_post" 'then save last_post "$EPOC
 mut_row "a cut final line read as a field" 'while IFS= read -r l; do' 'while IFS= read -r l || [[ -n "$l" ]]; do' row_cut_read
 mut_row "the cursor lookup inherits an ignored SIGPIPE" 'found="$(timeout -k 2 5 env --default-signal=PIPE journalctl' 'found="$(timeout -k 2 5 env journalctl' row_pipe
 mut_row "the journal read inherits an ignored SIGPIPE" 'timeout -k 2 5 env --default-signal=PIPE journalctl "${args[@]}"' 'timeout -k 2 5 env journalctl "${args[@]}"' row_pipe
-mut_row "sshd selected by its unit (misses session-N.scope)" 'args=(_EXE=/usr/sbin/sshd _EXE=/usr/lib/openssh/sshd-session' 'args=(_SYSTEMD_UNIT=ssh.service' row_session
-mut_row "the mapper admits any executable" '  [[ "$E_EXE" =~ ^/usr/(sbin/sshd|lib/openssh/sshd-session)$ ]] || { printf skip; return; }' '  :' row_exe_gate
+mut_row "sshd selected by its unit (misses session-N.scope)" 'args=(_EXE=/usr/sbin/sshd _EXE=/usr/lib/openssh/sshd-session _EXE=/usr/lib/openssh/sshd-auth' 'args=(_SYSTEMD_UNIT=ssh.service' row_session
+mut_row "the mapper admits any executable" '  [[ "$E_EXE" =~ ^/usr/(sbin/sshd|lib/openssh/sshd-(session|auth))$ ]] || { printf skip; return; }' '  :' row_exe_gate
 mut_row "the early unset of an inherited export dropped" 'unset LOGS_TOKEN LOGS_INGEST_URL
 ' ': removed
 ' row_file_token_unexported

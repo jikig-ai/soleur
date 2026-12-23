@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # (#6982, W12 rung 1) RUNTIME rehearsal of the git-data runcmd chain, in the pinned
-# Ubuntu 24.04 image, against a real capture endpoint.
+# Ubuntu 26.04 image, against a real capture endpoint.
 #
 # WHY A RUNTIME TEST WHEN THE STATIC GUARDS ALREADY PASS. Every other gate in #6982 is
 # static, and the failure class it defends against — "green apply, dark host" — is only
@@ -1762,7 +1762,7 @@ else
   fail "G6: ssh-keygen absent — the host-key proof rows cannot mint throwaway keys (11 rows not run)"
 fi
 
-# ── S1 — the sshd_config stage must SURVIVE a fresh 24.04 boot ─────────────────────
+# ── S1 — the sshd_config stage must SURVIVE a fresh 26.04 boot ─────────────────────
 #
 # (#7025) THIS ARM EXISTS BECAUSE THE STAGE DID NOT SURVIVE ONE. `sshd -t` validates the
 # privilege-separation directory as well as the config text, and ubuntu-24.04 ships ssh
@@ -2079,7 +2079,7 @@ S1DRV
   case "$S1_STATE" in
     did-not-run)
       # 4: stage exit status, empty capture, git-data sshd -T KexAlgorithms, and web cloud-init.yml 01-hardening.conf sshd -t/-T (#13771).
-      arm_skip "S1 healthy run did not run: ${S1_APT}; the container never reached the stage, so this arm demonstrated neither that the sshd_config stage survives a fresh 24.04 nor that a healthy stage emits nothing nor the hybrid-PQ KexAlgorithms checks. ${S1_NOTE}" 4
+      arm_skip "S1 healthy run did not run: ${S1_APT}; the container never reached the stage, so this arm demonstrated neither that the sshd_config stage survives a fresh 26.04 nor that a healthy stage emits nothing nor the hybrid-PQ KexAlgorithms checks. ${S1_NOTE}" 4
       ;;
     harness-defect)
       fail "S1: docker exited ${S1_DOCKER_RC} with no execution marker and an rc outside _S1_ENV_RCS — harness defect, not an environment skip; the fresh-boot survival premise is undemonstrated" \
@@ -2103,7 +2103,7 @@ S1DRV
       ;;
     *)
       if [ "${S1_RC:-none}" = "0" ]; then pass; else
-        fail "S1: the sshd_config stage exited ${S1_RC:-<no marker>} on a fresh 24.04 — this is the boot abort" \
+        fail "S1: the sshd_config stage exited ${S1_RC:-<no marker>} on a fresh 26.04 — this is the boot abort" \
              "$(gd_apt_out_tail "$TMP/s1out/stdout" 5)"; fi
   # EMPTY, not "no fatal". A substring test for `|sshd_config|fatal` is satisfied by the 126/127
   # branch, which emits `sshd_config_warn`/`warning`, forces `_sshd_t_rc=0` and exits 0 — so a
@@ -2273,7 +2273,7 @@ if [ -s "$TMP/sshd-stage.sh" ]; then
   # (a) the unit the image ships — and NOT the one it does not.
   if printf '%s\n' "$_s2_code" | grep -cE 'systemctl[[:space:]]+restart[[:space:]]+ssh([[:space:]]|$)' >/dev/null \
      && ! printf '%s\n' "$_s2_code" | grep -cE 'systemctl[[:space:]]+restart[[:space:]]+sshd' >/dev/null; then pass; else
-    fail "S2(a): the sshd stage does not restart the \`ssh\` unit (or still names \`sshd\`, which ubuntu-24.04 does not have)" \
+    fail "S2(a): the sshd stage does not restart the \`ssh\` unit (or names \`sshd\` instead of the canonical \`ssh\` unit)" \
          "$(printf '%s\n' "$_s2_code" | grep -nE 'systemctl' | head -3)"; fi
   # (b) ORDER: the -T probe precedes the unit action.
   _s2_T_ln=$(printf '%s\n' "$_s2_code" | grep -nE '/usr/sbin/sshd -T' | sed -n '1p' | cut -d: -f1 || true)
@@ -2579,7 +2579,7 @@ PY
       *NOFEATURES*|"") fail "R1(a): the shipped arm produced no filesystem — R1 makes NO claim about the template here (is mke2fs present in the image?)" \
                "$(tail -5 "$TMP/r1out/stdout" 2>/dev/null)" ;;
       *) fail "R1(a): the birth filesystem carries feature(s) absent from the allowlist: ${_r1_ship#*unclassified=}" \
-              "Classify each in $_r1_fix with its mount-time class before shipping. Do NOT 'refresh' the fixture wholesale — the point is the classification, not the diff. (Measured inside the PINNED image ${UBUNTU_BASE}: mke2fs 1.47.0, e2fsprogs 1.47.0-2.4~exp1ubuntu4.1; 1.47.2 on the authoring host. If this arm reddens after a pin bump, the allowlist was built against the PREVIOUS e2fsprogs and the drift is the image's, not the template's.)" ;;
+              "Classify each in $_r1_fix with its mount-time class before shipping. Do NOT 'refresh' the fixture wholesale — the point is the classification, not the diff. (Measured inside the PINNED image ${UBUNTU_BASE}: mke2fs 1.47.2, e2fsprogs 1.47.2-3ubuntu4. If this arm reddens after a pin bump, the allowlist was built against the PREVIOUS e2fsprogs and the drift is the image's, not the template's.)" ;;
     esac
     # (b) THE invariant, stated directly.
     case "$_r1_ship" in

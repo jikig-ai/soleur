@@ -3,7 +3,7 @@
 #
 # PROPERTY. The rendered bastion user-data (bastion-cloud-init.yml through terraform's own
 # templatefile, the four scripts embedded as raw text, the credential env files (heartbeat, kernel-marker) base64), seeded as NoCloud and booted by real cloud-init
-# with systemd as PID 1 in the pinned ubuntu:24.04 image, reaches `fresh_boot_ready` with no fatal;
+# with systemd as PID 1 in the pinned ubuntu:26.04 image, reaches `fresh_boot_ready` with no fatal;
 # and each named boot fault class makes it report `fresh_boot_not_ready_<stage>` (or the named
 # missing evidence) for the stage that owns the fault. A stub Sentry on its own container records the
 # boot trail over https, across a real network hop and through the loaded nftables chain.
@@ -1056,7 +1056,7 @@ systemctl mask systemd-sysctl.service systemd-binfmt.service systemd-modules-loa
 rm -rf /var/lib/apt/lists/* /etc/ssh/ssh_host_*
 cloud-init --version
 SH
-  # The image build's apt config, https only, one host (the archive also serves noble-security). The URI keeps the trailing slash: B1's sources_https compares
+  # The image build's apt config, https only, one host (the archive also serves resolute-security). The URI keeps the trailing slash: B1's sources_https compares
   # the slashless form, so a copy left in the image would red B1.
   cat > "$WORK/recipe/https.sources" <<'SRCS'
 Types: deb

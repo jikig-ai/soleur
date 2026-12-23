@@ -2610,7 +2610,7 @@ describe("inngest-userdata-budget.sh: stub entropy and the cap-headroom floor (f
 describe("01-hardening.conf ML-KEM-first hybrid-PQ KexAlgorithms contract (#13777)", () => {
   const CANONICAL_SERVER_KEX =
     "mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521";
-  const ALLOWED_UBUNTU2604_PQ_HEAD = new Set(["mlkem768x25519-sha256"]);
+  const REQUIRED_PRIMARY_PQ = "mlkem768x25519-sha256";
   const REQUIRED_SECONDARY_PQ = "sntrup761x25519-sha512@openssh.com";
   const EXPLICITLY_EXCLUDED_TEMPLATES = new Set([
     "cloud-init-registry.yml",
@@ -2630,7 +2630,7 @@ describe("01-hardening.conf ML-KEM-first hybrid-PQ KexAlgorithms contract (#1377
 
   // Deterministic line-oriented extractor over cloud-init write_files: entries (never tripped by
   // Terraform %{ if ... } directives that break raw YAML parsers, anchored to KexAlgorithms
-  // inside /etc/ssh/sshd_config.d/01-hardening.conf, counting duplicates, and flagging 00-*.conf).
+  // inside /etc/ssh/sshd_config.d/01-hardening.conf, counting duplicates, and flagging any drop-in sorting before 01-hardening.conf).
   function extractHardeningKex(templateText: string): HardeningKexExtract {
     const lines = templateText.replace(/\r\n/g, "\n").split("\n");
     let inWriteFiles = false;
@@ -2674,26 +2674,27 @@ describe("01-hardening.conf ML-KEM-first hybrid-PQ KexAlgorithms contract (#1377
         }
       }
 
-      const shadowMatch =
-        /^(\s*)-\s+path:\s*['"]?(\/etc\/ssh\/sshd_config\.d\/00-[^\s'"]+\.conf)['"]?\s*(?:#.*)?$/.exec(
+      const anyDropInMatch =
+        /^(\s*)(?:-\s+)?path:\s*['"]?(\/etc\/ssh\/sshd_config\.d\/([^\s'"]+\.conf))['"]?\s*(?:#.*)?$/.exec(
           line,
         );
-      if (shadowMatch) {
-        shadowingDropIns.push(shadowMatch[2]);
-        inHardeningEntry = false;
-        continue;
-      }
-
-      const pathMatch =
-        /^(\s*)-\s+path:\s*['"]?(\/etc\/ssh\/sshd_config\.d\/01-hardening\.conf)['"]?\s*(?:#.*)?$/.exec(
-          line,
-        );
-      if (pathMatch) {
-        entryCount++;
-        foundEntry = true;
-        inHardeningEntry = true;
-        entryIndent = pathMatch[1].length;
-        continue;
+      if (anyDropInMatch) {
+        const dropInPath = anyDropInMatch[2];
+        const dropInBase = anyDropInMatch[3];
+        if (dropInBase === "01-hardening.conf") {
+          entryCount++;
+          foundEntry = true;
+          inHardeningEntry = true;
+          entryIndent = anyDropInMatch[1].length;
+          continue;
+        }
+        // OpenSSH parses Include /etc/ssh/sshd_config.d/*.conf in C/ASCII lexicographic order
+        // with first-match-wins: any *.conf sorting before "01-hardening.conf" shadows it.
+        if (dropInBase < "01-hardening.conf") {
+          shadowingDropIns.push(dropInPath);
+          inHardeningEntry = false;
+          continue;
+        }
       }
 
       if (inHardeningEntry) {
@@ -2757,8 +2758,8 @@ describe("01-hardening.conf ML-KEM-first hybrid-PQ KexAlgorithms contract (#1377
         errors.push(`${t.name}: empty token in KexAlgorithms [${rawVal}]`);
         continue;
       }
-      if (!ALLOWED_UBUNTU2604_PQ_HEAD.has(tokens[0])) {
-        errors.push(`${t.name}: first KexAlgorithms token [${tokens[0]}] must be mlkem768x25519-sha256`);
+      if (tokens[0] !== REQUIRED_PRIMARY_PQ) {
+        errors.push(`${t.name}: first KexAlgorithms token [${tokens[0] ?? "missing"}] must be ${REQUIRED_PRIMARY_PQ}`);
       }
       if (tokens[1] !== REQUIRED_SECONDARY_PQ) {
         errors.push(`${t.name}: second KexAlgorithms token [${tokens[1] ?? "missing"}] must be ${REQUIRED_SECONDARY_PQ}`);
@@ -2798,12 +2799,14 @@ describe("01-hardening.conf ML-KEM-first hybrid-PQ KexAlgorithms contract (#1377
   test("mutation 1 (second-member check): removing or reordering KexAlgorithms in cloud-init-inngest.yml or cloud-init.yml fails while bastion stays compliant", () => {
     const inngestIdx = realTemplates.findIndex((t) => t.name === "cloud-init-inngest.yml");
     const webIdx = realTemplates.findIndex((t) => t.name === "cloud-init.yml");
+    expect(inngestIdx).toBeGreaterThanOrEqual(0);
+    expect(webIdx).toBeGreaterThanOrEqual(0);
     const removed = realTemplates.map((t) =>
       t.name === "cloud-init-inngest.yml"
         ? { ...t, content: t.content.replace(/^[ \t]*KexAlgorithms[ \t]+.*$/m, "") }
         : t,
     );
-    expect(removed[inngestIdx].content).not.toBe(realTemplates[inngestIdx].content);
+    expect(removed[inngestIdx]?.content).not.toBe(realTemplates[inngestIdx]?.content);
     expect(checkHardeningKexContract(removed).ok).toBe(false);
 
     const classicalFirst = realTemplates.map((t) =>
@@ -2817,7 +2820,7 @@ describe("01-hardening.conf ML-KEM-first hybrid-PQ KexAlgorithms contract (#1377
           }
         : t,
     );
-    expect(classicalFirst[webIdx].content).not.toBe(realTemplates[webIdx].content);
+    expect(classicalFirst[webIdx]?.content).not.toBe(realTemplates[webIdx]?.content);
     expect(checkHardeningKexContract(classicalFirst).ok).toBe(false);
   });
 
@@ -2835,7 +2838,7 @@ describe("01-hardening.conf ML-KEM-first hybrid-PQ KexAlgorithms contract (#1377
     );
     const res = checkHardeningKexContract(mutated);
     expect(res.ok).toBe(false);
-    expect(res.errors.join("\n")).toContain("mlkem768x25519-sha256");
+    expect(res.errors.join("\n")).toContain("first KexAlgorithms token");
   });
 
   test("mutation 3: stripping classical curve25519-sha256 fallback from cloud-init.yml fails", () => {
@@ -2876,10 +2879,7 @@ describe("01-hardening.conf ML-KEM-first hybrid-PQ KexAlgorithms contract (#1377
     // Prove an unanchored regex would have falsely matched the same content lines.
     expect(ex.contentLines.some((l) => /KexAlgorithms[ \t]+\S/.test(l))).toBe(true);
     const res = checkHardeningKexContract([
-      realTemplates[0],
-      realTemplates[1],
-      realTemplates[2],
-      realTemplates[3],
+      ...realTemplates.slice(0, 4),
       { name: "comment-only.yml", content: commentOnly },
     ]);
     expect(res.ok).toBe(false);
@@ -2924,6 +2924,7 @@ describe("01-hardening.conf ML-KEM-first hybrid-PQ KexAlgorithms contract (#1377
 
   test("mutation 8 (case/equals shadowing): prepended lowercase kexalgorithms=curve25519-sha256 fails", () => {
     const webIdx = realTemplates.findIndex((t) => t.name === "cloud-init.yml");
+    expect(webIdx).toBeGreaterThanOrEqual(0);
     const shadowed = realTemplates.map((t) =>
       t.name === "cloud-init.yml"
         ? {
@@ -2935,55 +2936,54 @@ describe("01-hardening.conf ML-KEM-first hybrid-PQ KexAlgorithms contract (#1377
           }
         : t,
     );
-    expect(shadowed[webIdx].content).not.toBe(realTemplates[webIdx].content);
+    expect(shadowed[webIdx]?.content).not.toBe(realTemplates[webIdx]?.content);
     const res = checkHardeningKexContract(shadowed);
     expect(res.ok).toBe(false);
     expect(res.errors.join("\n")).toContain("found 2");
   });
 
-  test("mutation 9 (duplicate write_files entry): second 01-hardening.conf entry later in write_files fails", () => {
+  test("mutation 9 (duplicate write_files entry, including reordered YAML keys): second 01-hardening.conf entry fails", () => {
     const dupEntry = [
       "write_files:",
       "  - path: /etc/ssh/sshd_config.d/01-hardening.conf",
       "    content: |",
       `      KexAlgorithms ${CANONICAL_SERVER_KEX}`,
       "    owner: root:root",
-      "  - path: /etc/ssh/sshd_config.d/01-hardening.conf",
+      "  - owner: root:root",
+      "    path: /etc/ssh/sshd_config.d/01-hardening.conf",
       "    content: |",
       "      KexAlgorithms curve25519-sha256",
-      "    owner: root:root",
     ].join("\n");
     const res = checkHardeningKexContract([
-      realTemplates[0],
-      realTemplates[1],
-      realTemplates[2],
-      realTemplates[3],
+      ...realTemplates.slice(0, 4),
       { name: "dup.yml", content: dupEntry },
     ]);
     expect(res.ok).toBe(false);
     expect(res.errors.join("\n")).toContain("found 2");
   });
 
-  test("mutation 10 (00-*.conf shadowing): /etc/ssh/sshd_config.d/00-kex.conf drop-in fails", () => {
-    const withShadow = [
-      "write_files:",
-      "  - path: /etc/ssh/sshd_config.d/00-kex.conf",
-      "    content: |",
-      "      KexAlgorithms curve25519-sha256",
-      "    owner: root:root",
-      "  - path: /etc/ssh/sshd_config.d/01-hardening.conf",
-      "    content: |",
-      `      KexAlgorithms ${CANONICAL_SERVER_KEX}`,
-      "    owner: root:root",
-    ].join("\n");
-    const res = checkHardeningKexContract([
-      realTemplates[0],
-      realTemplates[1],
-      realTemplates[2],
-      realTemplates[3],
-      { name: "shadow.yml", content: withShadow },
-    ]);
-    expect(res.ok).toBe(false);
-    expect(res.errors.join("\n")).toContain("/etc/ssh/sshd_config.d/00-kex.conf");
+  test("mutation 10 (lexicographic shadowing): 00-kex.conf and 01-a.conf drop-ins ahead of 01-hardening.conf fail", () => {
+    for (const badPath of [
+      "/etc/ssh/sshd_config.d/00-kex.conf",
+      "/etc/ssh/sshd_config.d/01-a.conf",
+    ]) {
+      const withShadow = [
+        "write_files:",
+        "  - owner: root:root",
+        `    path: ${badPath}`,
+        "    content: |",
+        "      KexAlgorithms curve25519-sha256",
+        "  - path: /etc/ssh/sshd_config.d/01-hardening.conf",
+        "    content: |",
+        `      KexAlgorithms ${CANONICAL_SERVER_KEX}`,
+        "    owner: root:root",
+      ].join("\n");
+      const res = checkHardeningKexContract([
+        ...realTemplates.slice(0, 4),
+        { name: "shadow.yml", content: withShadow },
+      ]);
+      expect(res.ok).toBe(false);
+      expect(res.errors.join("\n")).toContain(badPath);
+    }
   });
 });

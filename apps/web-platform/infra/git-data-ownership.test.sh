@@ -297,7 +297,7 @@ export DEBIAN_FRONTEND=noninteractive
 # is its OWN statement ending in exit 97: 100 is the environment decline, so a missing mount must not
 # be able to read as one.
 . /work/apt/apt-bounded.sh || exit 97
-gd_apt_install_bounded openssh-server openssh-client git || exit $?
+gd_apt_install_bounded --no-install-recommends openssh-server openssh-client git || exit $?
 useradd -m -s "${GIT_SHELL:?}" git || exit 2
 mkdir -p /run/sshd /mnt/git-data/repositories /mnt/git-data/hooks
 ssh-keygen -q -t ed25519 -N '' -f /tmp/k

@@ -8,7 +8,7 @@
 # stdin hashes the password, that `htpasswd -vi <file> <user>` verifies it, or what each exit code means.
 # Those facts decide whether the conversion is a no-op or a silent outage (a hash over an EMPTY password
 # makes the registry reject every pull). This suite measures them, on BOTH images the converted calls run on:
-#   - ubuntu:24.04 + apache2-utils   the shipped registry host image (the cloud-init `_htp_verify` probe and the
+#   - ubuntu:26.04 + apache2-utils   the pinned Ubuntu base image (the cloud-init `_htp_verify` probe and the
 #                                     boot-step htpasswd lines run there)
 #   - httpd:2.4-alpine               the image the registry-luks-recut rehearsal step runs through `docker run`
 # and, on the second, through docker itself, because docker does NOT forward the caller's stdin without
@@ -332,7 +332,7 @@ BDRV
     return 0
   }
 
-  # -- ubuntu:24.04 + apache2-utils (the shipped host image) ------------------------
+  # -- ubuntu:26.04 + apache2-utils (pinned UBUNTU_BASE) ----------------------------
   [ "$BOOT_OK" = 1 ] || : > "$TMP/block.sh"
   if ! _pull_or_skip "$UBUNTU_BASE"; then _arm_skip $((IMAGE_ROWS + BOOT_ROWS)) "the pinned ubuntu image is not local and could not be pulled"
   else
@@ -341,7 +341,7 @@ BDRV
     docker run --rm -v "$GD_APT_STATE:/work/apt" -e DEBIAN_FRONTEND=noninteractive -v "$TMP/drive.sh:/work/drive.sh:ro" -v "$TMP/drive-ubuntu.sh:/work/drive-ubuntu.sh:ro" -v "$TMP/boot-drive.sh:/work/boot-drive.sh:ro" -v "$TMP/block.sh:/work/block.sh:ro" -v "$TMP/ubuntu:/out" "$UBUNTU_BASE" bash /work/drive-ubuntu.sh > "$TMP/ubuntu/stdout" 2>&1
     ARM_RC=$?; _arm_done "$TMP/ubuntu"
     if [ "$ARM_DONE" = 1 ]; then
-      _contract_rows "ubuntu:24.04+apache2-utils" "$TMP/ubuntu/rows"
+      _contract_rows "ubuntu:26.04+apache2-utils" "$TMP/ubuntu/rows"
       if [ "$BOOT_OK" = 1 ] && grep -qx BOOT_DRIVER_DONE "$TMP/ubuntu/stdout"; then _boot_rows "$TMP/ubuntu/boot-rows"
       elif [ "$BOOT_OK" = 1 ]; then fail "boot rows: the boot driver did not complete" "$(gd_apt_out_tail "$TMP/ubuntu/stdout" 5 | tr '\n' ' ')"; SKIPPED=$((SKIPPED + BOOT_ROWS - 1))
       elif [ "$BOOT_RENDERED" = 1 ]; then fail "boot rows: the registry user_data rendered, but its boot block no longer has the stdin htpasswd form (set -euo pipefail, htpasswd -Bin, the doppler wrapper line): the conversion regressed, whatever the environment"; SKIPPED=$((SKIPPED + BOOT_ROWS - 1))

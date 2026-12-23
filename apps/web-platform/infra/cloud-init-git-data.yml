@@ -872,7 +872,7 @@ runcmd:
       _sshd_absent=""
       printf '%s\n' "$_sshd_T_dump" | grep -qx "passwordauthentication no" || _sshd_absent="passwordauthentication no; "
       printf '%s\n' "$_sshd_T_dump" | grep -qxE "permitrootlogin (prohibit-password|without-password)" || _sshd_absent="$${_sshd_absent}permitrootlogin prohibit-password; "
-      printf '%s\n' "$_sshd_T_dump" | grep -cE '^kexalgorithms (sntrup761x25519-sha512(@openssh\.com)?|mlkem768x25519-sha256)(,[a-z0-9@._-]+)*$' >/dev/null || _sshd_absent="$${_sshd_absent}kexalgorithms hybrid-pq-first; "
+      printf '%s\n' "$_sshd_T_dump" | grep -cE '^kexalgorithms mlkem768x25519-sha256(,[a-z0-9@._-]+)*$' >/dev/null || _sshd_absent="$${_sshd_absent}kexalgorithms hybrid-pq-first; "
       if [ -n "$_sshd_absent" ]; then
         _sshd_T_detail=/run/git-data-sshd-T.err
         ( umask 077; printf 'absent from sshd -T effective config: %s\n' "$_sshd_absent" > "$_sshd_T_detail" ) 2>/dev/null || true

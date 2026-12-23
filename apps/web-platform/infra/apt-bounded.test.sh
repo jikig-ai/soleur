@@ -676,17 +676,23 @@ else
   pass "G4-13: SKIPPED (no docker daemon or no local pinned UBUNTU_BASE) — loud skip printed"
 fi
 
-# G4-14 — Debian bookworm (sandbox-masked-proc-docker node:22-slim), aarch64, quoted/missing os-release OS+arch gating:
-# non-resolute/non-x86 suppresses Dir::Etc::sourcelist/sourceparts while quoted Ubuntu resolute x86 enables it; all keep
-# lists/archives/15s-timeouts/Retries=1 and warm-skip on matching cfg_key.
+# G4-14 — Debian bookworm (sandbox-masked-proc-docker node:22-slim), Ubuntu noble (non-resolute), aarch64,
+# quoted/missing os-release OS+arch gating: non-resolute/non-x86 suppresses Dir::Etc::sourcelist/sourceparts
+# while quoted Ubuntu resolute x86 enables it; all keep lists/archives/15s-timeouts/Retries=1 and warm-skip on matching cfg_key.
 row
 printf 'ID=debian\nVERSION_CODENAME=bookworm\n' > "$W/os-debian"
+printf 'ID=ubuntu\nVERSION_CODENAME=noble\n' > "$W/os-noble"
 printf 'ID="ubuntu"\nVERSION_CODENAME="resolute"\n' > "$W/os-quoted"
 arm_state 60; rm -f "$W/state/ubuntu.sources" "$W/state/mirrors.txt"
 GD_APT_OS_RELEASE="$W/os-debian" GD_APT_ARCH=x86_64 KEEP_STATE=1 run_helper cache 60 bubblewrap
 _deb_rc1=$RC; _deb_c1=$(calls); _deb_u1="$(grep '^update ' "$CALLS" || true)"
 GD_APT_OS_RELEASE="$W/os-debian" GD_APT_ARCH=x86_64 KEEP_STATE=1 run_helper cache 60 bubblewrap
 _deb_rc2=$RC; _deb_c2=$(calls); _deb_mk="$(cat "$W/state/updated" 2>/dev/null || true)"
+arm_state 60; rm -f "$W/state/ubuntu.sources" "$W/state/mirrors.txt"
+GD_APT_OS_RELEASE="$W/os-noble" GD_APT_ARCH=x86_64 KEEP_STATE=1 run_helper cache 60 curl
+_nob_rc1=$RC; _nob_c1=$(calls); _nob_u1="$(grep '^update ' "$CALLS" || true)"
+GD_APT_OS_RELEASE="$W/os-noble" GD_APT_ARCH=x86_64 KEEP_STATE=1 run_helper cache 60 curl
+_nob_rc2=$RC; _nob_c2=$(calls); _nob_mk="$(cat "$W/state/updated" 2>/dev/null || true)"
 arm_state 60; rm -f "$W/state/ubuntu.sources" "$W/state/mirrors.txt"
 GD_APT_OS_RELEASE="$W/os-release" GD_APT_ARCH=aarch64 KEEP_STATE=1 run_helper cache 60 curl
 _arm_rc1=$RC; _arm_c1=$(calls); _arm_u1="$(grep '^update ' "$CALLS" || true)"
@@ -701,12 +707,14 @@ _quo_rc=$RC; _quo_u="$(grep '^update ' "$CALLS" || true)"
 _g14_exp="-o Dir::State::lists=${W}/state/lists -o Dir::Cache::archives=${W}/state/archives -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=1"
 if [ "$_deb_rc1" -eq 0 ] && [ "$_deb_c1" -eq 2 ] && [ "$_deb_u1" = "update -qq ${_g14_exp}" ] \
    && [ "$_deb_rc2" -eq 0 ] && [ "$_deb_c2" -eq 1 ] && [ "$_deb_mk" = "__default__:debian:bookworm:x86_64" ] \
+   && [ "$_nob_rc1" -eq 0 ] && [ "$_nob_c1" -eq 2 ] && [ "$_nob_u1" = "update -qq ${_g14_exp}" ] \
+   && [ "$_nob_rc2" -eq 0 ] && [ "$_nob_c2" -eq 1 ] && [ "$_nob_mk" = "__default__:ubuntu:noble:x86_64" ] \
    && [ "$_arm_rc1" -eq 0 ] && [ "$_arm_c1" -eq 2 ] && [ "$_arm_u1" = "update -qq ${_g14_exp}" ] \
    && [ "$_arm_rc2" -eq 0 ] && [ "$_arm_c2" -eq 1 ] && [ "$_arm_mk" = "__default__:ubuntu:resolute:aarch64" ] \
    && [ "$_mis_rc" -eq 0 ] && [ "$_mis_u" = "update -qq ${_g14_exp}" ] \
    && [ "$_quo_rc" -eq 0 ] && grep -q "Dir::Etc::sourcelist=${W}/state/ubuntu.sources" <<<"$_quo_u"; then
-  pass "G4-14: Debian bookworm, Ubuntu arm64, and missing os-release suppress Dir::Etc::sourcelist/sourceparts while quoted Ubuntu resolute x86 enables it; all keep 15s timeouts + Retries=1 and warm-skip on matching cfg_key"
-else fail "G4-14: OS/arch gating" "deb=(rc1=$_deb_rc1 c1=$_deb_c1 rc2=$_deb_rc2 c2=$_deb_c2 mk=$_deb_mk) arm=(rc1=$_arm_rc1 c1=$_arm_c1 rc2=$_arm_rc2 c2=$_arm_c2 mk=$_arm_mk) mis=($_mis_rc [$_mis_u]) quo=($_quo_rc [$_quo_u])"; fi
+  pass "G4-14: Debian bookworm, Ubuntu noble, Ubuntu arm64, and missing os-release suppress Dir::Etc::sourcelist/sourceparts while quoted Ubuntu resolute x86 enables it; all keep 15s timeouts + Retries=1 and warm-skip on matching cfg_key"
+else fail "G4-14: OS/arch gating" "deb=(rc1=$_deb_rc1 c1=$_deb_c1 rc2=$_deb_rc2 c2=$_deb_c2 mk=$_deb_mk) nob=(rc1=$_nob_rc1 c1=$_nob_c1 rc2=$_nob_rc2 c2=$_nob_c2 mk=$_nob_mk) arm=(rc1=$_arm_rc1 c1=$_arm_c1 rc2=$_arm_rc2 c2=$_arm_c2 mk=$_arm_mk) mis=($_mis_rc [$_mis_u]) quo=($_quo_rc [$_quo_u])"; fi
 
 # ── gd_apt_out_tail: the host-side excerpt of a captured container log ──────────────────────
 # The suites' failure/skip excerpts must start with the FIXTURE_APT_CAUSE line (the runner keeps only grep -A3 around the
