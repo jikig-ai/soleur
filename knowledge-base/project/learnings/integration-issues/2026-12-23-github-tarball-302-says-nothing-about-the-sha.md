@@ -3,13 +3,8 @@ title: "GitHub's tarball 302 says nothing about the SHA"
 date: 2026-12-23
 category: integration-issues
 module: fr-s2-probe
-tags:
-  - github-api
-  - codeload
-  - probe
-  - test-stubs
-  - credential-safety
-related_issues: [14599, 13946]
+tags: [github-api, codeload, probe, test-stubs, credential-safety]
+related_issues: [14599, 13946, 11637]
 related_prs: [14600, 14350]
 ---
 
@@ -32,7 +27,9 @@ GitHub answers that endpoint with a redirect without checking the object. The an
 
 ## Key Insight
 
-A redirect is an answer about routing, not about the resource. When a probe classifies a vendor status, each class needs a control that would give a different status if the class meant what the probe assumes. Here the nonexistent-SHA control did that job: the probe reported `inconclusive` instead of a false finding, the read lines of the failed controls showed the 302, and one measurement of codeload's own answer confirmed the cause.
+A redirect is an answer about routing, not about the resource. When a probe classifies a vendor status, each class needs a control that would give a different status if the class meant what the probe assumes. Here the nonexistent-SHA control did that job: the probe reported `inconclusive` instead of a false finding, the read lines of the failed controls showed the 302, and one measurement of codeload's own answer confirmed the cause. That measurement used a user token and anonymous requests; the Location an App installation token receives was not measured before the merge.
+
+Related: `knowledge-base/project/learnings/2026-10-06-a-permission-table-is-not-the-endpoint-and-the-first-real-run-found-it.md`.
 
 The second insight is about the test. A curl stub that ignores options it does not know turns every credential path it does not model into a pass. The first review found that a token on `--oauth2-bearer`, or a Location in a `Referer`, left the suite green. Making the stub fail closed closed most of these. It still could not judge header values or a second URL, so the one line that sends the followed Location is also pinned whole. That pin is what caught a token placed in the User-Agent.
 
