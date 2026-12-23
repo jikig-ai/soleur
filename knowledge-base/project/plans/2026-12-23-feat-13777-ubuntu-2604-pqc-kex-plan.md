@@ -230,7 +230,7 @@ All 30 paths verified tracked in git (`git ls-files --error-unmatch`):
 
 ### Container Rehearsal Pin, Fingerprint, Test Suites & CI Drift Monitor (13 files)
 18. `apps/web-platform/infra/git-data-runcmd-rehearsal.test.sh` — bump `UBUNTU_BASE` to `ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd`, update R1-PIN `ubuntu:26\.04` regex and S1 `_s1_want_kex` to `mlkem768x25519-sha256,...`
-19. `apps/web-platform/infra/git-data-birth-fs-fingerprint.txt` — annotate `mke2fs_measured: 1.47.2 [ubuntu:26.04]` and `e2fsprogs 1.47.2-3ubuntu4` while preserving `#9252` `fetched: 2026-08-03` / `expires_on: 2026-12-31` and 24.04 kernel/manifest baseline until live `ubuntu-26.04` rung-2 rehearsal re-measures them, without weakening any feature row
+19. `apps/web-platform/infra/git-data-birth-fs-fingerprint.txt` — annotate `mke2fs_measured: 1.47.2 [ubuntu:26.04]` and `e2fsprogs 1.47.2-3ubuntu4` while preserving `#7204` (`#7197`) `fetched: 2026-08-03` / `expires_on: 2026-12-31` and 24.04 kernel/manifest baseline until live `ubuntu-26.04` rung-2 rehearsal re-measures them, without weakening any feature row
 20. `apps/web-platform/infra/bastion-runcmd-rehearsal.test.sh` — update `UBUNTU_BASE` reader regex (`ubuntu:26\.04`), `https.sources`/probe URLs (`noble` → `resolute`), `sshdT.out` KEX expectation (`mlkem768x25519-sha256,...`), and `JF KEX` default client expectation (`mlkem768x25519-sha256`)
 21. `apps/web-platform/infra/bastion-hostkey-proof.test.sh` — update `bastion_kex_proof` test matrix so `mlkem768x25519-sha256` passes and `sntrup761*`-first returns `1 kex_not_pq`
 22. `apps/web-platform/infra/apt-bounded.test.sh` — update `UBUNTU_BASE` reader regex and `resolute` fixture expectations (preserving `G4-14` non-resolute fallback checks)
@@ -269,7 +269,7 @@ All 30 paths verified tracked in git (`git ls-files --error-unmatch`):
 ### Phase 3: Container Rehearsal Pin (`UBUNTU_BASE` → `ubuntu:26.04`) & Affected Suites
 
 1. Update `apps/web-platform/infra/lib/apt-bounded.sh` (`Suites: resolute ...`, `[ "$_os_code" = "resolute" ]`) and `apps/web-platform/infra/apt-bounded.test.sh`.
-2. Bump `UBUNTU_BASE` in `apps/web-platform/infra/git-data-runcmd-rehearsal.test.sh` to `ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd`; update R1-PIN regex, S1 `_s1_want_kex`, and `apps/web-platform/infra/git-data-birth-fs-fingerprint.txt` provenance header.
+2. Bump `UBUNTU_BASE` in `apps/web-platform/infra/git-data-runcmd-rehearsal.test.sh` to `ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd`; update R1-PIN regex, S1 `_s1_want_kex`, and `apps/web-platform/infra/git-data-birth-fs-fingerprint.txt` context metadata (`mke2fs_measured: 1.47.2 [ubuntu:26.04]`, preserving `#7204` `fetched`/`expires_on`).
 3. Update all remaining `UBUNTU_BASE` readers and expectations in lockstep:
    - `apps/web-platform/infra/bastion-runcmd-rehearsal.test.sh` (`UBUNTU_BASE` regex, `resolute` apt sources/probe URLs, `sshdT.out` & `JF KEX` `mlkem768x25519-sha256` assertions)
    - `apps/web-platform/infra/cloud-init-inngest-provision-unit.test.sh`
@@ -375,8 +375,9 @@ logs:
   retention: "GitHub Actions 90 days; Better Stack Logs 30 days; Sentry 90 days"
 
 discoverability_test:
-  command: "grep -cE '^[[:space:]]*KexAlgorithms[[:space:]]+mlkem768x25519-sha256,' apps/web-platform/infra/bastion-cloud-init.yml apps/web-platform/infra/cloud-init-git-data.yml apps/web-platform/infra/cloud-init.yml apps/web-platform/infra/cloud-init-inngest.yml apps/web-platform/infra/cloud-init-grok-dogfood.yml"
-  expected_output: "apps/web-platform/infra/cloud-init-grok-dogfood.yml:1"
+  command: >
+    python3 -c 'print("MLKEM_TEMPLATES=" + str(sum(bool(__import__("re").search(r"(?m)^[ \t]*KexAlgorithms[ \t]+mlkem768x25519-sha256,", __import__("pathlib").Path(p).read_text())) for p in ("apps/web-platform/infra/bastion-cloud-init.yml","apps/web-platform/infra/cloud-init-git-data.yml","apps/web-platform/infra/cloud-init.yml","apps/web-platform/infra/cloud-init-inngest.yml","apps/web-platform/infra/cloud-init-grok-dogfood.yml"))))'
+  expected_output: "MLKEM_TEMPLATES=5"
 ```
 
 ## Encryption Posture
