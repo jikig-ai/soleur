@@ -5,8 +5,9 @@ const mockServiceFrom = vi.fn();
 const mockAdminGetUserById = vi.fn();
 const mockListInstallationRepos = vi.fn();
 const mockResolveReachable = vi.fn();
-const { mockFilterBoundInstallationIds } = vi.hoisted(() => ({
+const { mockFilterBoundInstallationIds, mockReportSilentFallback } = vi.hoisted(() => ({
   mockFilterBoundInstallationIds: vi.fn(),
+  mockReportSilentFallback: vi.fn(),
 }));
 
 vi.mock("@/lib/supabase/server", () => ({
@@ -23,8 +24,13 @@ vi.mock("@/server/github-app", () => ({
 }));
 
 vi.mock("@/server/reachable-installations", () => ({
+  BINDING_AUTHORITY_DEADLINE_MS: 20_000,
+  checkBindingAuthority: vi.fn(),
   resolveReachableInstallationIds: (...args: unknown[]) =>
     mockResolveReachable(...args),
+}));
+vi.mock("@/server/observability", () => ({
+  reportSilentFallback: mockReportSilentFallback,
 }));
 vi.mock("@/server/github/customer-bindings", () => ({
   filterBoundInstallationIds: mockFilterBoundInstallationIds,
@@ -123,5 +129,77 @@ describe("GET /api/repo/repos — reachable installs", () => {
     expect(body.error).toBe(
       "GitHub App not installed. Please install the app first.",
     );
+  });
+
+  test("degraded users read fails closed with 500 and makes zero GitHub calls (#14377)", async () => {
+    mockServiceFrom.mockImplementation(() => ({
+      select: () => ({
+        eq: () => ({
+          single: async () => ({
+            data: null,
+            error: { code: "08006", message: "connection failure" },
+          }),
+        }),
+      }),
+    }));
+
+    const res = await GET(new Request("http://localhost/test"));
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({ error: "Failed to resolve GitHub identity" });
+    expect(mockResolveReachable).not.toHaveBeenCalled();
+    expect(mockListInstallationRepos).not.toHaveBeenCalled();
+    expect(mockReportSilentFallback).toHaveBeenCalledWith(
+      expect.objectContaining({ code: "08006" }),
+      expect.objectContaining({ feature: "repo-repos", op: "read-github-username" }),
+    );
+  });
+
+  test("degraded GoTrue lookup with no stored github_username fails closed with 500 (#14377)", async () => {
+    mockServiceFrom.mockImplementation(() => ({
+      select: () => ({
+        eq: () => ({
+          single: async () => ({ data: { github_username: null }, error: null }),
+        }),
+      }),
+    }));
+    mockAdminGetUserById.mockResolvedValue({
+      data: null,
+      error: { message: "gotrue down" },
+    });
+
+    const res = await GET(new Request("http://localhost/test"));
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({ error: "Failed to resolve GitHub identity" });
+    expect(mockResolveReachable).not.toHaveBeenCalled();
+    expect(mockReportSilentFallback).toHaveBeenCalledWith(
+      null,
+      expect.objectContaining({ feature: "repo-repos", op: "read-github-identity" }),
+    );
+  });
+
+  test("nullable login passes through to resolveReachableInstallationIds for team-workspace listing", async () => {
+    mockServiceFrom.mockImplementation(() => ({
+      select: () => ({
+        eq: () => ({
+          single: async () => ({ data: { github_username: null }, error: null }),
+        }),
+      }),
+    }));
+    mockAdminGetUserById.mockResolvedValue({
+      data: { user: { identities: [] } },
+      error: null,
+    });
+    mockResolveReachable.mockResolvedValue([222]);
+    mockListInstallationRepos.mockResolvedValue([makeRepo("synthetic-org/team-app")]);
+
+    const res = await GET(new Request("http://localhost/test"));
+    expect(res.status).toBe(200);
+    expect(mockResolveReachable).toHaveBeenCalledWith(
+      "customer",
+      expect.anything(),
+      "user-1",
+      null,
+    );
+    expect(await res.json()).toEqual({ repos: [makeRepo("synthetic-org/team-app")] });
   });
 });

@@ -49,6 +49,11 @@ vi.mock("../server/observability", () => ({
     mockReportSilentFallback(...args),
 }));
 
+vi.mock("../server/github/ops-bindings", () => ({
+  assertOpsInstallationAllowed: vi.fn().mockResolvedValue(undefined),
+  isAllowedOpsInstallationAccount: () => true,
+}));
+
 // ---------------------------------------------------------------------------
 // Mock logger to capture warn/error calls
 // ---------------------------------------------------------------------------

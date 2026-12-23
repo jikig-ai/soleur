@@ -97,6 +97,18 @@ const log = createChildLogger("startup");
 // OnUncaughtException/OnUnhandledRejection integrations so these report once.
 installCrashHandlers();
 
+// #14404 (CTO T43): OPENCODE_BROKER_ENCRYPTION_KEY belongs EXCLUSIVELY to the
+// sibling `soleur-opencode-broker` container (UID 1002:1002). Fail closed at
+// boot if it ever appears in the app container environment.
+if (
+  typeof process.env.OPENCODE_BROKER_ENCRYPTION_KEY === "string" &&
+  process.env.OPENCODE_BROKER_ENCRYPTION_KEY.trim().length > 0
+) {
+  throw new Error(
+    "FATAL: OPENCODE_BROKER_ENCRYPTION_KEY must never be present in soleur-web-platform environment (CTO T43)",
+  );
+}
+
 // #12289 — read the relay hello keys (current and the verify-only slot, ADR-323 Decision 9) into module memory and
 // delete both from process.env NOW, before the server can spawn any child process (a child spawned with the
 // default or a spread environment would inherit them). Null values when the relay is not configured (dev / single host).

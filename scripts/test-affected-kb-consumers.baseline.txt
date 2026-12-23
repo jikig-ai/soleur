@@ -171,6 +171,12 @@ plugins/soleur/test/fixture-env-adoption.test.sh	knowledge-base/project/brainsto
 plugins/soleur/test/fixture-env-adoption.test.sh	knowledge-base/project/learnings
 plugins/soleur/test/fixture-env-adoption.test.sh	knowledge-base/project/plans
 plugins/soleur/test/fixture-env-adoption.test.sh	knowledge-base/project/specs
+plugins/soleur/test/fr-s2-probe.test.sh	knowledge-base/engineering/operations/runbooks
+plugins/soleur/test/fr-s2-probe.test.sh	knowledge-base/engineering/operations/runbooks/apply-web-platform-infra-red-run.md
+plugins/soleur/test/fr-s2-probe.test.sh	knowledge-base/engineering/operations/runbooks/cloudflare-account-migration.md
+plugins/soleur/test/fr-s2-probe.test.sh	knowledge-base/engineering/operations/runbooks/git-data-birth.md
+plugins/soleur/test/fr-s2-probe.test.sh	knowledge-base/project/specs
+plugins/soleur/test/fr-s2-probe.test.sh	knowledge-base/project/specs/archive
 plugins/soleur/test/gitleaks-rules.test.sh	knowledge-base/project/specs
 plugins/soleur/test/go-hold-routing.test.sh	knowledge-base/project/plans
 plugins/soleur/test/go-hold-routing.test.sh	knowledge-base/project/specs
@@ -341,6 +347,7 @@ scripts/lint-orphan-test-suites	knowledge-base/legal/audits/2026-10-counsel-revi
 scripts/lint-orphan-test-suites	knowledge-base/legal/audits/2026-12-counsel-review-13199-p6.md
 scripts/lint-orphan-test-suites	knowledge-base/legal/audits/2026-12-counsel-review-13559.md
 scripts/lint-orphan-test-suites	knowledge-base/legal/audits/2026-12-counsel-review-13634.md
+scripts/lint-orphan-test-suites	knowledge-base/legal/audits/2026-12-counsel-review-14388.md
 scripts/lint-orphan-test-suites	knowledge-base/legal/breach-register.md
 scripts/lint-orphan-test-suites	knowledge-base/legal/ccla-register.md
 scripts/lint-orphan-test-suites	knowledge-base/legal/compliance-posture.md

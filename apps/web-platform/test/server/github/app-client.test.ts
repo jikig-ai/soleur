@@ -1,5 +1,12 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { InstallationNotBoundError } from "@/server/github/installation-errors";
+import {
+  InstallationNotBoundError,
+  OpsInstallationNotAllowedError,
+} from "@/server/github/installation-errors";
+import {
+  OPS_ALLOWED_ACCOUNT_IDS,
+  _resetOpsBindingStateForTesting,
+} from "@/server/github/ops-bindings";
 import { generateKeyPairSync } from "crypto";
 
 // Tests for the GitHub App per-request factory (PR-H Phase 3 + PR-H+1 #4098).
@@ -64,6 +71,7 @@ const ORIGINAL_CUSTOMER_ID = process.env.CUSTOMER_GITHUB_APP_ID;
 const ORIGINAL_CUSTOMER_KEY = process.env.CUSTOMER_GITHUB_APP_PRIVATE_KEY;
 
 afterEach(() => {
+  _resetOpsBindingStateForTesting();
   vi.unstubAllGlobals();
   if (ORIGINAL_CUSTOMER_ID === undefined) delete process.env.CUSTOMER_GITHUB_APP_ID;
   else process.env.CUSTOMER_GITHUB_APP_ID = ORIGINAL_CUSTOMER_ID;
@@ -73,6 +81,7 @@ afterEach(() => {
 
 describe("createGitHubAppClient (PR-H Phase 3 + PR-H+1 audit hook)", () => {
   beforeEach(() => {
+    _resetOpsBindingStateForTesting();
     AppCtor.mockClear();
     getInstallationOctokit.mockReset();
     hookAfter.mockReset();
@@ -85,6 +94,24 @@ describe("createGitHubAppClient (PR-H Phase 3 + PR-H+1 audit hook)", () => {
         error: hookError,
       },
     }));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (input: RequestInfo | URL) => {
+        const id = Number(String(input).split("/").pop());
+        return new Response(
+          JSON.stringify({
+            id,
+            account: {
+              id: OPS_ALLOWED_ACCOUNT_IDS[0],
+              login: "jikig-ai",
+              type: "Organization",
+            },
+            suspended_at: null,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }),
+    );
     process.env.GITHUB_APP_ID = "111";
     process.env.GITHUB_APP_PRIVATE_KEY = STUB_PRIVATE_KEY;
   });
@@ -297,6 +324,28 @@ describe("createGitHubAppClient (PR-H Phase 3 + PR-H+1 audit hook)", () => {
     await expect(
       mod.createGitHubAppClient("customer", 42, SYNTHETIC_FOUNDER_ID),
     ).rejects.toBeInstanceOf(InstallationNotBoundError);
+    expect(getInstallationOctokit).not.toHaveBeenCalled();
+  });
+
+  it("refuses an external ops installation before requesting an installation Octokit", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            id: 4200,
+            account: { id: 999999999, login: "ext-org", type: "Organization" },
+            suspended_at: null,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      ),
+    );
+    const mod = await import("@/server/github/app-client");
+
+    await expect(
+      mod.createGitHubAppClient("ops", 4200, SYNTHETIC_FOUNDER_ID),
+    ).rejects.toBeInstanceOf(OpsInstallationNotAllowedError);
     expect(getInstallationOctokit).not.toHaveBeenCalled();
   });
 });

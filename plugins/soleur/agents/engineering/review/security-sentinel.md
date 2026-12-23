@@ -121,7 +121,7 @@ Folded in on 2026-05-22 after the post-#4288 falsifiability audit (issue #4322) 
 
 **Dispatch (when this checklist applies).** Apply when the diff matches the post-#4229 team-workspace surface — organizations, workspaces, workspace_members, the `is_workspace_member()` SECURITY DEFINER predicate, `runtime_cost_state.workspace_id`, the `current_organization_id` JWT claim, or the `workspace_member_attestations` invariant chain. Concretely:
 
-- Path patterns: `apps/web-platform/supabase/migrations/.*\.sql$`, `apps/web-platform/lib/supabase/tenant\.ts`, `apps/web-platform/app/api/(workspace|conversations|kb|messages|attachments|scope-grants|account)/`
+- Path patterns: `apps/web-platform/supabase/migrations/.*\.sql$`, `apps/web-platform/lib/supabase/tenant\.ts`, `apps/web-platform/app/api/(workspace|conversations|kb|messages|attachments|scope-grants|account|services|admin)/`
 - OR content patterns (anchored): `\bis_workspace_member\b`, `\bcurrent_organization_id\b`, `\bworkspace_members\b`, `\bset_current_organization_id\b`, `\badd_workspace_member_attestation\b`
 
 **Severity defaults:** R1, R2, R3, R5, R6 violations → `critical` (block merge); R4 + Known-gaps findings → `info` (do not block).

@@ -30,6 +30,7 @@
 import { Octokit } from "@octokit/core";
 import { inngest } from "@/server/inngest/client";
 import { reportSilentFallback } from "@/server/observability";
+import { APP_SLUG_LITERAL } from "@/server/github/app-private-key";
 import { createProbeOctokit } from "@/server/github/probe-octokit";
 import { getSoleurRepoOwner } from "@/server/github/soleur-repo-owner";
 import { withGithubRetry } from "@/server/github-retry";
@@ -195,6 +196,7 @@ async function probeGithubRedirectUri(
 async function probeGithubSupabaseShapeE2E(
   redirectTo: string,
   apiHost: string,
+  expectedClientId?: string,
 ): Promise<ProbeResult | null> {
   const redirectSafe = stripLogInjection(redirectTo);
   const supabaseUrl = `https://${apiHost}/auth/v1/authorize?provider=github&redirect_to=${encodeURIComponent(redirectTo)}`;
@@ -213,6 +215,25 @@ async function probeGithubSupabaseShapeE2E(
     };
   }
   const redirectUrlSafe = stripLogInjection(leg1.location);
+  // Leg 1b (#14428): verify Supabase Auth's live 302 Location client_id matches
+  // the running container's OAUTH_PROBE_GITHUB_CLIENT_ID so a stale container env
+  // after OAuth cutover cannot produce a false-green pre-Make-private gate.
+  if (expectedClientId) {
+    let actualClientId: string | null = null;
+    try {
+      actualClientId = new URL(leg1.location).searchParams.get("client_id");
+    } catch {
+      actualClientId = null;
+    }
+    if (actualClientId !== expectedClientId) {
+      const actualSafe = stripLogInjection(actualClientId ?? "<missing>");
+      const expectedSafe = stripLogInjection(expectedClientId);
+      return {
+        failureMode: "github_oauth_supabase_client_id_mismatch",
+        failureDetail: `Supabase /auth/v1/authorize 302 Location client_id=${actualSafe} disagrees with OAUTH_PROBE_GITHUB_CLIENT_ID=${expectedSafe} — container env and Supabase Auth are out of sync; restart/redeploy web-platform after updating Doppler & Supabase (see runbook)`,
+      };
+    }
+  }
   // Leg 2 — follow into GitHub authorize page.
   const leg2 = await probeFetch(leg1.location, {
     followRedirects: true,
@@ -358,7 +379,11 @@ async function probeOauth(): Promise<ProbeResult> {
   }
 
   // 3g. User-shape end-to-end probe.
-  const e2e = await probeGithubSupabaseShapeE2E(`https://${appHost}/callback`, apiHost);
+  const e2e = await probeGithubSupabaseShapeE2E(
+    `https://${appHost}/callback`,
+    apiHost,
+    githubClientId,
+  );
   if (e2e) return e2e;
 
   // 4. /auth/v1/settings exposes google + github enabled.
@@ -431,6 +456,9 @@ async function probeOauth(): Promise<ProbeResult> {
 // workflow's printf block (lines 446-474) for content parity. `nowIso` is
 // the detection timestamp passed in so tests can lock it; in production
 // the handler hands in `new Date().toISOString()`.
+const GITHUB_APP_CLIENT_ID_RE = /^Iv23[A-Za-z0-9]{16}$/;
+const DEFAULT_CUSTOMER_OAUTH_CLIENT_ID = "Iv23lifGzTlhd7BKUF8c";
+
 function buildIssueBody(args: {
   failureMode: string;
   failureDetail: string;
@@ -441,19 +469,32 @@ function buildIssueBody(args: {
   const isCallbackDrift =
     /^github_oauth_.*_unregistered$/.test(args.failureMode) ||
     args.failureMode === "github_app_suspended";
+  const rawClientId = (process.env.OAUTH_PROBE_GITHUB_CLIENT_ID ?? "").trim();
+  const validRawClientId = GITHUB_APP_CLIENT_ID_RE.test(rawClientId)
+    ? rawClientId
+    : null;
+  const appSlug = APP_SLUG_LITERAL.customer;
+  const mismatchNote =
+    validRawClientId && validRawClientId !== DEFAULT_CUSTOMER_OAUTH_CLIENT_ID
+      ? [
+          `> **Note:** \`OAUTH_PROBE_GITHUB_CLIENT_ID\` is currently \`${validRawClientId}\` (differs from \`${appSlug}\` \`${DEFAULT_CUSTOMER_OAUTH_CLIENT_ID}\` — pre-cutover or misconfigured).`,
+          "",
+        ]
+      : [];
   const callbackBlock = isCallbackDrift
     ? [
         "### Required GitHub App callback URLs",
         "",
-        "The App `soleur-ai` (client_id `Iv23li9p88M5ZxYv1b7V`) MUST have ALL THREE of these registered:",
+        `The App \`${appSlug}\` (client_id \`${DEFAULT_CUSTOMER_OAUTH_CLIENT_ID}\`) MUST have ALL THREE of these registered:`,
         "",
+        ...mismatchNote,
         "```text",
         "https://app.soleur.ai/api/auth/github-resolve/callback",
         "https://api.soleur.ai/auth/v1/callback",
         "https://ifsccnjhymdmidffkzhl.supabase.co/auth/v1/callback",
         "```",
         "",
-        "Audit at: https://github.com/organizations/jikig-ai/settings/apps/soleur-ai",
+        `Audit at: https://github.com/organizations/jikig-ai/settings/apps/${appSlug}`,
         "",
       ].join("\n")
     : "";

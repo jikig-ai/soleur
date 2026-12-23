@@ -638,6 +638,15 @@ export type WSMessage =
       // `?? 0` at every consumer. Tighten in a follow-up.
       cacheReadInputTokens?: number;
       cacheCreationInputTokens?: number;
+      /** Stage-2 PR C (W19/W20): additive OpenCode versioned usage provenance fields (legacy frames omit). */
+      usageSchemaVersion?: "opencode.usage.v1";
+      costProvenance?: "reported" | "estimated" | "unavailable";
+      tokensProvenance?: "reported" | "estimated" | "unavailable";
+      upstreamAttempts?: 1;
+      attemptId?: string;
+      reservationId?: string;
+      usageEventId?: string;
+      projectionSchemaVersion?: string;
       /** seq (#5273): server-stamped monotonic replay cursor; optional on the wire for rolling-deploy back-compat. ADR-059. */
       seq?: number;
     }
@@ -769,7 +778,7 @@ export interface User {
 }
 
 export type Provider =
-  | "anthropic" | "openai" | "bedrock" | "vertex"
+  | "anthropic" | "openai" | "openrouter" | "bedrock" | "vertex"
   | "cloudflare" | "stripe" | "plausible" | "hetzner"
   | "github" | "doppler" | "resend"
   | "x" | "linkedin" | "bluesky" | "buttondown";

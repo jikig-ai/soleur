@@ -47,6 +47,11 @@ vi.mock("../server/observability", () => ({
   reportSilentFallback: vi.fn(),
 }));
 
+vi.mock("../server/github/ops-bindings", () => ({
+  assertOpsInstallationAllowed: vi.fn().mockResolvedValue(undefined),
+  isAllowedOpsInstallationAccount: () => true,
+}));
+
 import { findInstallationByAccountLogin } from "../server/github-app";
 import { DOGFOOD_ACCOUNT_IDS } from "../server/github/customer-bindings";
 import { loadGithubFixture } from "./fixtures/github/load";
