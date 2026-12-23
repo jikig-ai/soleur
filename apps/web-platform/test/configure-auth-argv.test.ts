@@ -26,6 +26,8 @@ const SYN = {
   resend: "re_test_fake_key_123",
   googleId: "synthetic-google-id-0001",
   googleSecret: "synthetic-google-secret-0001",
+  githubId: "Iv23TestClientId0001",
+  githubSecret: "synthetic-github-secret-0001",
   azureId: "synthetic-azure-id-0001",
   azureSecret: "synthetic-azure-secret-0001",
 };
@@ -51,7 +53,7 @@ for ((i=0; i<\${#args[@]}; i++)); do
 done
 code=200
 [[ "$n" == "\${MOCK_FAIL_ON:-0}" ]] && code="\${MOCK_FAIL_CODE:-500}"
-printf '{}\\n%s' "$code"
+printf '%s\\n%s' "\${MOCK_RESP_BODY:-{}}" "$code"
 `;
 
 // jq is wrapped too, so jq's OWN argv can be asserted secret-free (a `--arg secret "$v"` would leak it).
@@ -96,26 +98,35 @@ interface Run {
   calls: number;
 }
 
-function runScript(label: string, extraEnv: Record<string, string>, failOn = 0): Run {
+function runScript(
+  label: string,
+  extraEnv: Record<string, string | undefined>,
+  failOn = 0,
+  args: string[] = [],
+): Run {
   const dir = path.join(root, label);
   const mockDir = path.join(dir, "mock");
   const tmp = path.join(dir, "tmp");
   spawnSync("mkdir", ["-p", mockDir, tmp]);
-  const r = spawnSync("bash", [SCRIPT], {
+  const env: NodeJS.ProcessEnv = {
+    PATH: `${binDir}:${process.env.PATH}`,
+    NODE_ENV: "test",
+    HOME: dir,
+    TMPDIR: tmp,
+    MOCK_DIR: mockDir,
+    REAL_JQ: findJq(),
+    MOCK_FAIL_ON: String(failOn),
+    SUPABASE_ACCESS_TOKEN: SYN.token,
+    PROJECT_REF: "mlwiodleouzwniehynfz",
+    RESEND_API_KEY: SYN.resend,
+  };
+  for (const [k, v] of Object.entries(extraEnv)) {
+    if (v === undefined) delete env[k];
+    else env[k] = v;
+  }
+  const r = spawnSync("bash", [SCRIPT, ...args], {
     encoding: "utf8",
-    env: {
-      PATH: `${binDir}:${process.env.PATH}`,
-      NODE_ENV: "test",
-      HOME: dir,
-      TMPDIR: tmp,
-      MOCK_DIR: mockDir,
-      REAL_JQ: findJq(),
-      MOCK_FAIL_ON: String(failOn),
-      SUPABASE_ACCESS_TOKEN: SYN.token,
-      PROJECT_REF: "mlwiodleouzwniehynfz",
-      RESEND_API_KEY: SYN.resend,
-      ...extraEnv,
-    },
+    env,
   });
   const read = (n: string) => (existsSync(path.join(mockDir, n)) ? readFileSync(path.join(mockDir, n), "utf8") : "");
   const calls = Number(read("count") || "0");
@@ -227,5 +238,83 @@ describe("configure-auth.sh removes the body file on every error path", () => {
     expect(run.rc).toBe(1);
     expect(run.calls).toBe(0);
     expect(run.leftover).toEqual([]);
+  });
+});
+
+describe("configure-auth.sh --github-oauth-only (#14428)", () => {
+  it("T11a: patches only GitHub OAuth without requiring RESEND_API_KEY, keeping secret off argv", () => {
+    const run = runScript(
+      "gh-only-ok",
+      {
+        RESEND_API_KEY: undefined,
+        GITHUB_CLIENT_ID: SYN.githubId,
+        GITHUB_CLIENT_SECRET: SYN.githubSecret,
+        GOOGLE_CLIENT_ID: SYN.googleId,
+        GOOGLE_CLIENT_SECRET: SYN.googleSecret,
+      },
+      0,
+      ["--github-oauth-only"],
+    );
+    expect(run.rc).toBe(0);
+    expect(run.calls).toBe(1);
+    const body = JSON.parse(run.bodies[0]);
+    expect(body).toEqual({
+      external_github_enabled: true,
+      external_github_client_id: SYN.githubId,
+      external_github_secret: SYN.githubSecret,
+    });
+    expect(run.argv).not.toContain(SYN.githubSecret);
+    expect(run.jqargv).not.toContain(SYN.githubSecret);
+    expect(run.leftover).toEqual([]);
+  });
+
+  it("T11b: exits 1 on HTTP 500 emitting status + byte length only (never echoing raw error body)", () => {
+    const run = runScript(
+      "gh-only-500",
+      {
+        RESEND_API_KEY: undefined,
+        GITHUB_CLIENT_ID: SYN.githubId,
+        GITHUB_CLIENT_SECRET: SYN.githubSecret,
+        MOCK_RESP_BODY: '{"error":"sensitive-raw-upstream-payload-sentinel"}',
+      },
+      1,
+      ["--github-oauth-only"],
+    );
+    expect(run.rc).toBe(1);
+    expect(run.calls).toBe(1);
+    expect(run.stderr).toContain("HTTP 500");
+    expect(run.stderr).toContain("bytes=");
+    expect(run.stderr).not.toContain("sensitive-raw-upstream-payload-sentinel");
+    expect(run.leftover).toEqual([]);
+  });
+
+  it("T11c: fails hard on missing or invalid GITHUB_CLIENT_ID / GITHUB_CLIENT_SECRET", () => {
+    const missing = runScript(
+      "gh-only-missing",
+      { RESEND_API_KEY: undefined },
+      0,
+      ["--github-oauth-only"],
+    );
+    expect(missing.rc).toBe(1);
+    expect(missing.calls).toBe(0);
+
+    const badId = runScript(
+      "gh-only-bad-id",
+      {
+        RESEND_API_KEY: undefined,
+        GITHUB_CLIENT_ID: "not-a-github-app-client-id",
+        GITHUB_CLIENT_SECRET: SYN.githubSecret,
+      },
+      0,
+      ["--github-oauth-only"],
+    );
+    expect(badId.rc).toBe(1);
+    expect(badId.calls).toBe(0);
+  });
+
+  it("T11d: exits 2 on unknown CLI flag", () => {
+    const run = runScript("gh-only-unknown-flag", {}, 0, ["--bogus-flag"]);
+    expect(run.rc).toBe(2);
+    expect(run.calls).toBe(0);
   });
 });

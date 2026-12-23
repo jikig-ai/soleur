@@ -27,11 +27,12 @@ PR #14495 (epic #12867 PR 2) was review-clean and CI-green, then took three more
 ## Solution
 
 - The lead re-runs the ratchet lane (`scripts/pre-push-ratchet-lane.sh`, ship's detached launcher in
-  `ready-run-wait.md`) on every fix pushed after ready, before re-arming. The existing rule in
+  `ready-run-wait.md`) on every fix pushed after ready, before re-arming. The lane alone is not enough:
+  re-run the `ready-repo-guards` block first (Session Error 18). The existing rule in
   `review/references/risk-tier-and-fix-rounds.md` (#13974) named only the moment before the
   verification seat, and ship requires the lane only before ready, so the AN-1 fix was pushed and armed
   with no lane run. After ready, in a checkout whose `core.hooksPath` bypasses lefthook (this
-  machine's hook runs gitleaks only), the lane is the only local run of the merge-base byte lint:
+  machine's hook runs gitleaks only), the lane was the only local run of the merge-base byte lint:
   lefthook's pre-commit copy never fires, and ship's ready guards ran before the fix. For a SKILL.md
   edit, `git fetch --no-tags --quiet origin main && python3 scripts/lint-skill-body-budget.py --base
   "$(git merge-base origin/main HEAD)"` is a seconds-long pre-check; leave the 50-byte headroom
@@ -64,7 +65,7 @@ different justifications; recompute it from what the test measures rather than p
 7. **Scan-gate rc masked by `| tail`.** Recovery: re-ran capturing rc. **Prevention:** capture `${PIPESTATUS[0]}`.
 8. **seats-token `seat-in-both`.** Recovery: only seats new to the fix round go in `--fix-round-seats`. **Prevention:** read the script's GENERATE contract.
 9. **Pre-merge hook moved the head inside the arm call.** Recovery: see Solution 3. **Prevention:** the arm check is the arbiter.
-10. **SKILL.md byte ceiling broken by a review fix, found only in CI.** Recovery: see Solution 1. **Prevention:** the lead re-runs the ratchet lane on every fix pushed after ready (amended #13974 bullet in `review/references/risk-tier-and-fix-rounds.md`, this PR).
+10. **SKILL.md byte ceiling broken by a review fix, found only in CI.** Recovery: see Solution 1. **Prevention:** the lead re-runs the ready guards (item 18) and the ratchet lane on every fix pushed after ready (amended #13974 bullet in `review/references/risk-tier-and-fix-rounds.md`, this PR).
 11. **Disarm chained with other commands was refused.** Recovery: ran `gh pr merge 14495 --disable-auto` alone. **Prevention:** hook-enforced.
 12. **Evidence post refused while commits were unpushed.** Recovery: pushed first. **Prevention:** hook-enforced.
 13. **Merge queue dequeued on a concurrent baseline raise.** Recovery: see Solution 2. **Prevention:** re-check `origin/main`'s constant right before arming.
@@ -72,6 +73,7 @@ different justifications; recompute it from what the test measures rather than p
 15. **semgrep-sast seat wrote no findings file.** Its agent file says findings go in the reply only, which contradicts the r13707 brief contract. Recovery: took its findings from the reply. **Prevention:** reconcile the agent file with the seat-brief reply contract (proposal).
 16. **Hook blocked `gh` in the merged branch's worktree.** Recovery: postmerge from a detached worktree of origin/main. **Prevention:** hook-enforced; postmerge already says to run from the repo root.
 17. **Postmerge run monitor never drained.** Scheduled workflows keep attaching to main's head sha. Recovery: watched `deploy-arm.sh find` instead. **Prevention:** drain on the merge's push-triggered runs, not every run at the sha.
+18. **The PR that landed this learning (#14536) failed `plugin-root-anchoring.test.ts` in CI.** Its review fixes left a relative link to a Read-surface doc (W4b) and a CWD-relative `python3 scripts/` anchor (R2), and the ratchet lane does not run that suite. Recovery: named the doc without a link and anchored the command with `git rev-parse --show-toplevel`. **Prevention:** on every fix pushed after ready, re-run the `ready-repo-guards` block before the lane, and re-arm only if no line failed or gave no result (the #13974 bullet in `review/references/risk-tier-and-fix-rounds.md`).
 
 ## Tags
 

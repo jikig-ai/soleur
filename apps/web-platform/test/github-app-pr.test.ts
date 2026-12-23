@@ -25,6 +25,11 @@ afterAll(() => {
   globalThis.fetch = originalFetch;
 });
 
+vi.mock("../server/github/ops-bindings", () => ({
+  assertOpsInstallationAllowed: vi.fn().mockResolvedValue(undefined),
+  isAllowedOpsInstallationAccount: () => true,
+}));
+
 // Import AFTER env and fetch mocking
 import { createPullRequest, createIssue } from "../server/github-app";
 import { loadGithubFixture } from "./fixtures/github/load";

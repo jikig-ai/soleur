@@ -225,8 +225,8 @@ export function buildBwrapInvocation(fixture) {
 // #8752 — derived hardening probes (deploy-time).
 //
 // The replayed spawn resolves `bwrap` via PATH — inside the runner image that
-// is infra/bwrap-shim/bwrap, the same interception the Agent SDK's spawn
-// takes. A `pass` on the main replay only proves the sandbox BUILDS; these
+// is infra/bwrap-shim/bwrap, the file the Claude CLI is made to start by the
+// admin settings (server/agent-shim-enforcement.ts). A `pass` on the main replay only proves the sandbox BUILDS; these
 // probes measure the hardening inside it, failing with distinct
 // `sandbox_broken` reasons (soak reset + Sentry page, like the main verdict):
 //
@@ -504,6 +504,10 @@ const FD_ENUM_SCRIPT =
   "fd=$((fd+1)); " +
   "done; echo $n";
 
+/** Refused with EPERM only under the shim's seccomp filter. Exported: the SDK Bash probe (infra/lib/sdk-bash-probe.mjs) runs the
+ *  same command through the Agent SDK and judges it with the same classifier. */
+export const USERNS_DENY_ARGV = Object.freeze(["/usr/bin/unshare", "-U", "/usr/bin/true"]);
+
 /** The probes, in order; `classify` returns a verdict or null (ok). */
 const HARDENING_PROBES = [
   {
@@ -521,7 +525,7 @@ const HARDENING_PROBES = [
     classify: classifyProcMaskProbe,
   },
   {
-    argv: ["/usr/bin/unshare", "-U", "/usr/bin/true"],
+    argv: USERNS_DENY_ARGV,
     classify: classifyUsernsDenyProbe,
   },
   {
@@ -1215,8 +1219,8 @@ function runReplay(fixtureUrl) {
   });
   // #8752: a `pass` proves only that the sandbox BUILDS. The derived probes
   // then measure the deployed hardening inside it — through PATH-resolved
-  // `bwrap`, which in the runner image is the same shim the Agent SDK's spawn
-  // lands on.
+  // `bwrap`, which in the runner image is the shim. That the Agent SDK's own
+  // spawn uses it too is the SDK Bash smoke's evidence, not this replay's.
   const final =
     verdict.verdict === "pass"
       ? (runHardeningProbes(replayFixture.bwrapSetupArgv) ?? verdict)
@@ -1358,7 +1362,7 @@ export function classifyOuterWrapReplayVerdict({
  * self-authored outer-wrap argv verbatim inside the canary container and
  * run the shared isolation payload in the resulting namespace.
  * `/usr/bin/bwrap` absolute — the same privileged binary the production
- * spawn uses (never the PATH shim).
+ * spawn uses (never the shim).
  */
 function runOuterReplay(fixtureUrl) {
   let fixture;
@@ -1441,6 +1445,10 @@ async function runOuterSmoke(appRoot) {
     mkdirSync(ws, { recursive: true });
     mkdirSync(home, { recursive: true });
     mkdirSync(plugin, { recursive: true });
+    // The admin settings directory is a strict bind and this environment has none. An empty one is enough: the smoke measures
+    // that the CLI launches inside the table, not which sandbox binary it would pick.
+    const adminSettingsDir = join(root, "claude-code");
+    mkdirSync(adminSettingsDir);
 
     let buildOuterWrapArgv;
     try {
@@ -1463,6 +1471,7 @@ async function runOuterSmoke(appRoot) {
         home,
         pluginPath: plugin,
         appRoot,
+        adminSettingsDir,
       });
     } catch {
       emitVerdict({

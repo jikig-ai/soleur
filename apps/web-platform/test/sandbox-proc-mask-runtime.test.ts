@@ -5,9 +5,9 @@
 // shim that records the incoming argv and then execs the shim — pinning two
 // end-to-end facts the unit rows cannot:
 //
-//   (a) the vendored spawn reaches OUR shim (PATH interception is the prod
-//       image's deployment mechanism — Dockerfile installs the shim at
-//       /usr/local/bin/bwrap ahead of /usr/bin/bwrap);
+//   (a) the vendored spawn reaches OUR shim (through PATH here; the prod
+//       image selects it with `sandbox.bwrapPath` in its root-owned
+//       managed-settings.json, see server/agent-shim-enforcement.ts);
 //   (b) the setup argv handed to it carries the #9723 defect shape — a tail
 //       `--bind /proc /proc` after the denyRead `--tmpfs /proc`.
 //

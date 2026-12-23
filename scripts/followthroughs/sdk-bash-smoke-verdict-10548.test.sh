@@ -78,7 +78,7 @@ run() { # <expected rc> <expected status word or ""> <label> <body> [http] [env-
 }
 body() { # <verdict> <consecutive_pass> <first_pass_at> <checked_at> <coverage> [reason] [consecutive_infra_error]
   printf '{"tag":"v1.2.3","exit_code":0,"sdk_bash_smoke":{"verdict":"%s","reason":"%s","consecutive_pass":%s,"first_pass_at":%s,"checked_at":%s,"coverage":"%s","consecutive_infra_error":%s}}' \
-    "$1" "${6:-ok}" "$2" "$3" "$4" "$5" "${7:-0}"
+    "$1" "${6:-ok evidence=in_sandbox}" "$2" "$3" "$4" "$5" "${7:-0}"
 }
 FULL=sdk_wrapper_shim_prodtuple
 
@@ -104,6 +104,7 @@ run 5 PASS "a complete soak with checked_at 2 days ago -> PASS (inside the fresh
 run 2 TRANSIENT "4 greens over 4 days -> TRANSIENT" "$(body pass 4 "$FIRST" $((FIRST + 4 * DAY)) "$FULL")"
 run 2 TRANSIENT "5 greens over 2d23h59m59s -> TRANSIENT (the span boundary)" "$(body pass 5 "$FIRST" $((FIRST + 3 * DAY - 1)) "$FULL")"
 run 2 TRANSIENT "5 greens, replay_only coverage -> TRANSIENT (a replay-only pass never counts)" "$(body pass 5 "$FIRST" $((FIRST + 4 * DAY)) replay_only)"
+run 2 TRANSIENT "5 greens, latest pass without in-sandbox evidence (an older probe) -> TRANSIENT" "$(body pass 5 "$FIRST" $((FIRST + 4 * DAY)) "$FULL" ok)"
 run 2 TRANSIENT "5 greens, coverage field empty -> TRANSIENT" "$(body pass 5 "$FIRST" $((FIRST + 4 * DAY)) "")"
 run 2 TRANSIENT "5 greens over 4 days but the LATEST verdict is smoke_infra_error -> TRANSIENT (the held counter must not PASS)" "$(body smoke_infra_error 5 "$FIRST" $((FIRST + 4 * DAY)) "$FULL" probe_absent)"
 # Dead-probe signal (2026-10-19 review ruling; rationale: ADR-079 addendum): >= 3 consecutive infra errors means the probe is blind, which is a FAIL (flags the tracker), not a retry.
@@ -117,6 +118,9 @@ if ! grep -qF 'reason=non_numeric_soak_field' <<<"$LAST_OUT"; then FAIL_N=$((FAI
 else PASSES=$((PASSES + 1)); echo "  ok: the non-numeric infra counter is refused by the numeric guard (not by the soak fall-through)"; fi
 run 2 TRANSIENT "first_pass_at 0 with 9 greens -> TRANSIENT" "$(body pass 9 0 $((FIRST + 4 * DAY)) "$FULL")"
 run 1 FAIL "a recorded sdk_bash_smoke_failed -> FAIL" "$(body sdk_bash_smoke_failed 0 0 $((FIRST + 4 * DAY)) "$FULL" 'apply-seccomp: unshare(CLONE_NEWUSER): Operation not permitted')"
+run 1 FAIL "a recorded shim_bypassed -> FAIL" "$(body sdk_bash_smoke_failed 0 0 $((FIRST + 4 * DAY)) replay_only 'shim_bypassed userns_denied=0 proc_pid_count=7')"
+if grep -qF 'isolation OFF' <<<"$LAST_ERR" && grep -qF 'FIRST follow the runbook section "Rollback for a bypassed shim"' <<<"$LAST_ERR" && ! grep -qF 'Bash call failed' <<<"$LAST_ERR"; then PASSES=$((PASSES + 1)); echo "  ok: the bypass is reported as isolation off, not as a Bash failure"
+else FAIL_N=$((FAIL_N + 1)); FAILURES+=("shim_bypassed text: $LAST_ERR"); echo "  FAIL: shim_bypassed text"; fi
 run 1 FAIL "sdk_bash_smoke_failed wins over a high held counter" "$(body sdk_bash_smoke_failed 7 "$FIRST" $((FIRST + 9 * DAY)) "$FULL")"
 run 2 TRANSIENT "verdict unknown (no deploy has reached the smoke) -> TRANSIENT" "$(body unknown 0 0 0 "")"
 run 2 TRANSIENT "deploy-status HTTP 502 -> TRANSIENT" "$(body pass 5 "$FIRST" $((FIRST + 4 * DAY)) "$FULL")" 502
@@ -168,7 +172,7 @@ echo ""
 echo "=== sdk-bash-smoke-verdict-10548: $PASSES passed, ${#FAILURES[@]} failed ==="
 # Floor reported directly (not through the helper it backstops): both operands are literals on the lines immediately above the if.
 SELFTEST_ROWS=0
-MIN_ROWS=36
+MIN_ROWS=39
 REAL=$((PASSES + FAIL_N - SELFTEST_ROWS))
 if (( REAL < MIN_ROWS )); then
   printf 'FAIL: only %d rows ran (floor %d)\n' "$REAL" "$MIN_ROWS"

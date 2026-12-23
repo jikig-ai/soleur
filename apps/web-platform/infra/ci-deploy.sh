@@ -1069,7 +1069,10 @@ fi
 SDK_BASH_SMOKE_STATE_FILE="${SDK_BASH_SMOKE_STATE_FILE:-/mnt/data/ci-deploy-sdk-bash-smoke.json}"
 # The ledger identity stamp of the smoke (the write_sandbox_canary_state $6 argument). ONE variable for every use in this file;
 # cat-deploy-state.sh keeps its own literal (it is a separate script on the host) and ci-deploy.test.sh pins the two equal.
-readonly SDK_BASH_SMOKE_LEDGER_STAMP="sdk-bash-smoke"
+# Changed from `sdk-bash-smoke` when a pass began to need in-sandbox shim evidence: the foreign-ledger guard then restarts the
+# promotion soak, so the passes recorded before that do not count. An older image deployed by this script can still add a bare `ok`;
+# the #10548 follow-through asks for the evidence on the latest pass.
+readonly SDK_BASH_SMOKE_LEDGER_STAMP="sdk-bash-smoke-shim"
 # The probe baked into the image (Dockerfile `COPY --from=builder /app/infra/lib/sdk-bash-probe.mjs`). An image that predates
 # it is `smoke_infra_error reason=probe_absent`; test/sdk-bash-probe-parity.test.ts pins this path to the Dockerfile COPY.
 SDK_BASH_SMOKE_PROBE="${SDK_BASH_SMOKE_PROBE:-/app/infra/lib/sdk-bash-probe.mjs}"
@@ -3864,16 +3867,19 @@ run_kb_semantic_canary_probe() {
 
 # run_sdk_bash_smoke: NON-BLOCKING dark-launch (#10453; wg-dark-launch-deploy-gates; ADR-079 addendum 2026-10-19). The faithful
 # canary's replay ends in `-- true` and never runs the process the Agent SDK wraps around every sandboxed Bash command, so a
-# green canary over a total Bash outage was possible (#10445, ten days). This runs ONE real Bash call end to end (the real
+# green canary over a total Bash outage was possible (#10445, ten days). This runs TWO real Bash calls end to end (the real
 # Agent SDK, the shipped shim and the production sandbox config) in the CANARY container via the baked probe, records the
 # verdict to its own ledger, and pages through journald (the faithful_canary_sandbox_broken alert) on a failure. It NEVER
 # changes the deploy's outcome: every verdict returns 0, the call site is `|| true`, no verdict rolls back or aborts.
 #
 # Probe contract (infra/lib/sdk-bash-probe.mjs, SMOKE=1): prints one `SDK_BASH_RESULT {verdict,reason,coverage}` line, preceded by
 # one `SDK_BASH_DISPATCHED` line once the Bash tool_use turn has been delivered (the `grep '^SDK_BASH_RESULT '` parse ignores it).
-#   pass                  the per-run NONCE came back in the real tool_result AND coverage is sdk_wrapper_shim_prodtuple
-#   sdk_bash_smoke_failed Bash was dispatched and no verified nonce came back (error, no nonce, hang): signature-independent
-#   smoke_infra_error     Bash was never dispatched; also a pass-shaped result with coverage replay_only (a HOLD)
+#   pass                  two Bash calls each returned their own nonce and in-sandbox proof of the shim (reason
+#                         `ok evidence=in_sandbox`) AND coverage is sdk_wrapper_shim_prodtuple
+#   sdk_bash_smoke_failed Bash was dispatched and no verified nonce came back (error, no nonce, hang): signature-independent; or
+#                         `shim_bypassed ...`: at least one Bash call ran without the shim, so tenant isolation is off
+#                         (canary-probe-set.md, "Rollback for a bypassed shim")
+#   smoke_infra_error     Bash was never dispatched; the shim evidence could not be measured (shim_evidence_missing); also a pass-shaped result with coverage replay_only (a HOLD)
 # docker-exec classification (the #4941 false-rollback guard): a non-zero rc whose output already carries the WHOLE LINE
 # `SDK_BASH_DISPATCHED` (Bash was handed to the SDK, so a hang or a death after that is the #10445 shape) is sdk_bash_smoke_failed:
 # 124 as host_timeout_<N>s, any other rc as probe_rc_<N>_after_dispatch, EXCEPT 137 and 143 (SIGKILL / SIGTERM: the OOM killer, a
@@ -3998,7 +4004,8 @@ run_sdk_bash_smoke() {
       if [[ "$ledger_ours" == "1" ]]; then rm -f "$SDK_BASH_SMOKE_STATE_FILE" 2>/dev/null || true; fi
     fi
   fi
-  logger -t "$LOG_TAG" "SDK_BASH_SMOKE: verdict=$verdict reason=$reason coverage=$coverage" || true
+  # image_tag: the row history is how a rollback finds the last version that passed with evidence.
+  logger -t "$LOG_TAG" "SDK_BASH_SMOKE: verdict=$verdict reason=$reason coverage=$coverage image_tag=${TAG:-} elapsed_s=$(( $(date +%s) - t0 ))" || true
   echo "SDK Bash smoke (non-blocking): verdict=$verdict reason=$reason coverage=$coverage"
   if [[ "$verdict" == "sdk_bash_smoke_failed" ]]; then
     # The page: ONE journald row per failed deploy. Verdict `sandbox_broken` + the `sdk_bash_smoke_failed` reason prefix + op
@@ -6740,7 +6747,7 @@ case "$COMPONENT" in
       CANARY_HEALTHY=false
     fi
 
-    # Deploy-time SDK Bash smoke (#10453) — NON-BLOCKING dark-launch (wg-dark-launch-deploy-gates). One real wrapped Bash call
+    # Deploy-time SDK Bash smoke (#10453) — NON-BLOCKING dark-launch (wg-dark-launch-deploy-gates). Two real wrapped Bash calls
     # through the real Agent SDK in the CANARY container: the check the faithful canary cannot make (its replay ends in `-- true`,
     # the #10445 shape). Records a verdict to its own ledger and pages on a failure, but never gates or rolls back this deploy.
     # It runs AFTER the last promotion gates (the key, Inngest link, and KB semantic probe checks above) so that a probe OOM in the memory-capped canary, or a probe

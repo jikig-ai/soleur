@@ -11,6 +11,7 @@ const {
   mockCheckRepoAccess,
   mockReportSilentFallback,
   mockAssertCustomerInstallationBound,
+  mockAssertOpsInstallationAllowed,
 } = vi.hoisted(() => ({
   mockFindInstallationForLoginDetailed: vi.fn(),
   mockFindRepoInstallation: vi.fn(),
@@ -20,9 +21,32 @@ const {
   mockCheckRepoAccess: vi.fn(),
   mockReportSilentFallback: vi.fn(),
   mockAssertCustomerInstallationBound: vi.fn(),
+  mockAssertOpsInstallationAllowed: vi.fn(),
 }));
 
 vi.mock("@/server/github-app", () => ({
+  awaitWithSignal: async (promise: Promise<void>, signal?: AbortSignal) => {
+    const safePromise = Promise.resolve(promise);
+    if (!signal) {
+      await safePromise;
+      return;
+    }
+    if (signal.aborted) {
+      void safePromise.catch(() => {});
+      throw new DOMException("Aborted", "AbortError");
+    }
+    void safePromise.catch(() => {});
+    await Promise.race([
+      safePromise,
+      new Promise<never>((_, reject) => {
+        signal.addEventListener(
+          "abort",
+          () => reject(new DOMException("Aborted", "AbortError")),
+          { once: true },
+        );
+      }),
+    ]);
+  },
   findInstallationForLoginDetailed: mockFindInstallationForLoginDetailed,
   findRepoInstallation: mockFindRepoInstallation,
   checkCallerRepoWriteAccess: mockCheckCallerRepoWriteAccess,
@@ -37,6 +61,9 @@ vi.mock("@/server/observability", () => ({
 vi.mock("@/server/github/customer-bindings", () => ({
   assertCustomerInstallationBound: mockAssertCustomerInstallationBound,
 }));
+vi.mock("@/server/github/ops-bindings", () => ({
+  assertOpsInstallationAllowed: mockAssertOpsInstallationAllowed,
+}));
 
 
 import {
@@ -46,7 +73,10 @@ import {
   type ReachableSet,
 } from "@/server/reachable-installations";
 import { isCoveredProbeFault } from "@/server/covered-probe";
-import { InstallationNotBoundError } from "@/server/github/installation-errors";
+import {
+  InstallationNotBoundError,
+  OpsInstallationNotAllowedError,
+} from "@/server/github/installation-errors";
 
 type MembershipRow = {
   workspaces:
@@ -103,6 +133,7 @@ function found(installationId: number, account: { login: string; type: string },
 beforeEach(() => {
   vi.clearAllMocks();
   mockAssertCustomerInstallationBound.mockReset();
+  mockAssertOpsInstallationAllowed.mockReset();
   mockFindInstallationForLoginDetailed.mockResolvedValue({ installationId: null, degraded: false });
   mockGenerateInstallationToken.mockResolvedValue("ghs_<<synthetic>>");
 });
@@ -454,6 +485,50 @@ describe("resolveOwningInstallationForRepoDetailed", () => {
     expect(mockAssertCustomerInstallationBound).toHaveBeenCalledWith(930);
     expect(mockProbeOrgMembership).not.toHaveBeenCalled();
     expect(mockCheckCallerRepoWriteAccess).not.toHaveBeenCalled();
+  });
+
+  test("ops kind skips workspace_members DB bindings and enforces assertOpsInstallationAllowed + signal abort", async () => {
+    const eqSpy = vi.fn();
+    const service = makeService({
+      memberships: [{ workspaces: { github_installation_id: 777777 } }],
+      eqSpy,
+    });
+    const opsReachable = await resolveReachableInstallationIdsDetailed(
+      "ops",
+      service,
+      USER_ID,
+      "founder",
+    );
+    expect(eqSpy).not.toHaveBeenCalled();
+    expect(opsReachable.membershipIds).toEqual([]);
+
+    mockFindRepoInstallation.mockResolvedValue(
+      found(931, { login: "external-org", type: "Organization" }),
+    );
+    mockAssertOpsInstallationAllowed.mockRejectedValueOnce(
+      new OpsInstallationNotAllowedError(),
+    );
+    const refused = await resolveOwningInstallationForRepoDetailed("ops", {
+      ...base,
+      reachable: reachable(),
+    });
+    expect(refused).toEqual({ outcome: "installation-not-bound" });
+    expect(mockAssertOpsInstallationAllowed).toHaveBeenCalledWith(931);
+
+    const ac = new AbortController();
+    mockAssertOpsInstallationAllowed.mockImplementationOnce(
+      () => new Promise<void>(() => {}),
+    );
+    const pending = resolveOwningInstallationForRepoDetailed("ops", {
+      ...base,
+      reachable: reachable(),
+      signal: ac.signal,
+    });
+    ac.abort();
+    await expect(pending).resolves.toEqual({
+      outcome: "indeterminate",
+      stage: "deadline",
+    });
   });
 
   test("checkRepoAccess is never called", async () => {

@@ -1,5 +1,5 @@
-// Contract for infra/bwrap-shim/bwrap (#8752), the PATH shim the Agent SDK's
-// PATH-resolved `bwrap` spawn lands on. Two obligations, tested against a fake
+// Contract for infra/bwrap-shim/bwrap (#8752), the shim the Claude CLI starts as
+// `bwrap` (`sandbox.bwrapPath` in infra/claude-managed-settings.json, else PATH). Two obligations, tested against a fake
 // "real bwrap" (SOLEUR_BWRAP_REAL) that records what it received, plus one
 // real-bwrap end-to-end row under the C4_BWRAP_REQUIRED convention:
 //
@@ -1404,14 +1404,15 @@ describe("runner-image wiring (#8752)", () => {
 });
 
 // The boot self-probe (server/agent-runner-sandbox-config.ts ›
-// probeAgentSandboxHardening) is a pure env-driven measurement — assert its
-// verdict logic against real files, no module mocks.
+// probeAgentSandboxHardening) is a pure measurement — assert its verdict logic
+// against real files, no module mocks. The settings-file check it carries is
+// tested in agent-shim-enforcement.test.ts.
 const probeDirs: string[] = [];
-function fakePathDir(kind: "shim" | "plain" | "none") {
+function fakeShim(kind: "shim" | "plain" | "none") {
   const dir = mkdtempSync(join(tmpdir(), "bwrap-probe-path-"));
   probeDirs.push(dir);
+  const p = join(dir, "bwrap");
   if (kind !== "none") {
-    const p = join(dir, "bwrap");
     writeFileSync(
       p,
       kind === "shim"
@@ -1420,70 +1421,88 @@ function fakePathDir(kind: "shim" | "plain" | "none") {
       { mode: 0o700 },
     );
   }
-  return dir;
+  return p;
 }
 afterEach(() => {
   while (probeDirs.length) rmSync(probeDirs.pop()!, { recursive: true, force: true });
 });
 
 describe("probeAgentSandboxHardening — boot self-check verdicts", () => {
-  let mod: typeof import("@/server/agent-runner-sandbox-config");
-  const load = async () => {
-    mod ??= await import("@/server/agent-runner-sandbox-config");
-    return mod;
+  const env = { SOLEUR_BWRAP_SECCOMP_BPF: BPF, SOLEUR_BWRAP_SECCOMP_BPF_UNIXDENY: BPF_UNIXDENY };
+  const run = async (
+    kind: "shim" | "plain" | "none",
+    over: Record<string, string> = {},
+    fault: "content" | null = null,
+  ) => {
+    const { probeAgentSandboxHardening } = await import("@/server/agent-runner-sandbox-config");
+    return probeAgentSandboxHardening({ ...env, ...over }, { checkSettings: () => fault, shimPath: fakeShim(kind) });
   };
 
-  it("shim on PATH + shaped artifact ⇒ ok", async () => {
-    const { probeAgentSandboxHardening } = await load();
-    const dir = fakePathDir("shim");
-    const p = probeAgentSandboxHardening({
-      PATH: dir,
-      SOLEUR_BWRAP_SECCOMP_BPF: BPF,
-      SOLEUR_BWRAP_SECCOMP_BPF_UNIXDENY: BPF_UNIXDENY,
+  it("enforced shim + shaped artifact ⇒ ok", async () => {
+    expect(await run("shim")).toMatchObject({
+      shimFault: null,
+      shim: true,
+      filter: true,
+      unixdenyFilter: true,
+      ok: true,
+      bpfBytes: 128,
     });
-    expect(p).toMatchObject({ shim: true, filter: true, unixdenyFilter: true, ok: true, bpfBytes: 128 });
-    expect(p.bwrapPath).toBe(join(dir, "bwrap"));
   });
 
-  it("a non-shim bwrap first on PATH ⇒ shim:false, ok:false", async () => {
-    const { probeAgentSandboxHardening } = await load();
-    const p = probeAgentSandboxHardening({ PATH: fakePathDir("plain"), SOLEUR_BWRAP_SECCOMP_BPF: BPF });
-    expect(p).toMatchObject({ shim: false, ok: false });
+  it("a shim that is installed but not selected by the settings file ⇒ shimFault, ok:false", async () => {
+    expect(await run("shim", {}, "content")).toMatchObject({ shimFault: "content", shim: true, ok: false });
   });
 
-  it("no bwrap on PATH ⇒ bwrapPath:null, ok:false", async () => {
-    const { probeAgentSandboxHardening } = await load();
-    const p = probeAgentSandboxHardening({ PATH: fakePathDir("none"), SOLEUR_BWRAP_SECCOMP_BPF: BPF });
-    expect(p.bwrapPath).toBeNull();
-    expect(p.ok).toBe(false);
+  it("a shim first on PATH proves nothing: only the selected path is read", async () => {
+    expect(await run("plain", { PATH: join(fakeShim("shim"), "..") })).toMatchObject({ shim: false, ok: false });
   });
 
-  it("missing or mis-shaped artifact ⇒ filter:false", async () => {
-    const { probeAgentSandboxHardening } = await load();
-    const dir = fakePathDir("shim");
-    const missing = probeAgentSandboxHardening({ PATH: dir, SOLEUR_BWRAP_SECCOMP_BPF: join(dir, "absent.bpf") });
-    expect(missing).toMatchObject({ filter: false, ok: false, bpfBytes: 0 });
+  it("the shim without its execute bit ⇒ shim:false, ok:false", async () => {
+    const { probeAgentSandboxHardening } = await import("@/server/agent-runner-sandbox-config");
+    const shimPath = fakeShim("shim");
+    chmodSync(shimPath, 0o600);
+    expect(probeAgentSandboxHardening(env, { checkSettings: () => null, shimPath })).toMatchObject({ shim: false, ok: false });
+  });
+
+  it("another binary, or none, at the selected path ⇒ shim:false, ok:false", async () => {
+    expect(await run("plain")).toMatchObject({ shim: false, ok: false });
+    expect(await run("none")).toMatchObject({ shim: false, ok: false });
+  });
+
+  it("missing or mis-shaped artifact ⇒ filter:false, while the shim itself stays enforced", async () => {
+    const dir = join(fakeShim("shim"), "..");
+    expect(await run("shim", { SOLEUR_BWRAP_SECCOMP_BPF: join(dir, "absent.bpf") })).toMatchObject({
+      filter: false,
+      ok: false,
+      bpfBytes: 0,
+      shimFault: null,
+    });
     const bad = join(dir, "bad.bpf");
     writeFileSync(bad, Buffer.alloc(7)); // not a multiple of 8
-    const misshapen = probeAgentSandboxHardening({ PATH: dir, SOLEUR_BWRAP_SECCOMP_BPF: bad });
-    expect(misshapen).toMatchObject({ filter: false, ok: false });
+    expect(await run("shim", { SOLEUR_BWRAP_SECCOMP_BPF: bad })).toMatchObject({ filter: false, ok: false });
   });
 });
 
 // The emit fork is the only un-pure edge: ok → pino info + Sentry info (the
-// WARN-only Better Stack ship needs the Sentry line); !ok →
+// WARN-only Better Stack ship needs the Sentry line); a settings fault or a missing
+// shim binary → the paged shim-not-enforced report; a missing artifact →
 // warnSilentFallback. A swapped or dropped branch would page on every boot
 // or silently lose the feature's only runtime tripwire.
 describe("verifyAgentSandboxHardening — emit fork", () => {
   beforeEach(() => vi.clearAllMocks());
-  afterEach(() => vi.unstubAllEnvs());
+
+  const verify = async (kind: "shim" | "none", fault: "content" | null) => {
+    const { probeAgentSandboxHardening, verifyAgentSandboxHardening } = await import("@/server/agent-runner-sandbox-config");
+    verifyAgentSandboxHardening(() =>
+      probeAgentSandboxHardening(
+        { SOLEUR_BWRAP_SECCOMP_BPF: BPF, SOLEUR_BWRAP_SECCOMP_BPF_UNIXDENY: BPF_UNIXDENY },
+        { checkSettings: () => fault, shimPath: fakeShim(kind) },
+      ),
+    );
+  };
 
   it("ok ⇒ info emit (log + Sentry info), no warn", async () => {
-    const { verifyAgentSandboxHardening } = await import("@/server/agent-runner-sandbox-config");
-    vi.stubEnv("PATH", fakePathDir("shim"));
-    vi.stubEnv("SOLEUR_BWRAP_SECCOMP_BPF", BPF);
-    vi.stubEnv("SOLEUR_BWRAP_SECCOMP_BPF_UNIXDENY", BPF_UNIXDENY);
-    verifyAgentSandboxHardening();
+    await verify("shim", null);
     expect(childLog.info).toHaveBeenCalledWith(
       expect.objectContaining({ feature: "agent-sandbox", op: "sandbox-hardening-selfprobe" }),
       expect.any(String),
@@ -1493,19 +1512,39 @@ describe("verifyAgentSandboxHardening — emit fork", () => {
       expect.objectContaining({ level: "info" }),
     );
     expect(obs.warnSilentFallback).not.toHaveBeenCalled();
+    expect(obs.reportSilentFallback).not.toHaveBeenCalled();
   });
 
-  it("broken pair ⇒ warnSilentFallback with the feature/op tags", async () => {
-    const { verifyAgentSandboxHardening } = await import("@/server/agent-runner-sandbox-config");
-    vi.stubEnv("PATH", fakePathDir("none"));
-    vi.stubEnv("SOLEUR_BWRAP_SECCOMP_BPF", BPF);
-    verifyAgentSandboxHardening();
-    expect(obs.warnSilentFallback).toHaveBeenCalledTimes(1);
-    expect(obs.warnSilentFallback.mock.calls[0][1]).toMatchObject({
-      feature: "agent-sandbox",
-      op: "sandbox-hardening-selfprobe",
-    });
+  it("missing shim binary ⇒ the paged report, not the unpaged warning", async () => {
+    await verify("none", null);
+    expect(obs.reportSilentFallback).toHaveBeenCalledTimes(1);
+    expect(obs.reportSilentFallback.mock.calls[0][1]).toMatchObject({ op: "shim-not-enforced", tags: { check: "shim_binary" } });
+    expect(obs.warnSilentFallback).not.toHaveBeenCalled();
     expect(childLog.info).not.toHaveBeenCalled();
+  });
+
+  it("missing filter artifact ⇒ warnSilentFallback with the feature/op tags", async () => {
+    const { probeAgentSandboxHardening, verifyAgentSandboxHardening } = await import("@/server/agent-runner-sandbox-config");
+    const shimPath = fakeShim("shim");
+    verifyAgentSandboxHardening(() =>
+      probeAgentSandboxHardening(
+        { SOLEUR_BWRAP_SECCOMP_BPF: join(shimPath, "..", "absent.bpf"), SOLEUR_BWRAP_SECCOMP_BPF_UNIXDENY: BPF_UNIXDENY },
+        { checkSettings: () => null, shimPath },
+      ),
+    );
+    expect(obs.warnSilentFallback).toHaveBeenCalledTimes(1);
+    expect(obs.warnSilentFallback.mock.calls[0][1]).toMatchObject({ feature: "agent-sandbox", op: "sandbox-hardening-selfprobe" });
+    expect(obs.reportSilentFallback).not.toHaveBeenCalled();
+    expect(childLog.info).not.toHaveBeenCalled();
+  });
+
+  it("settings fault ⇒ exactly the paged report, never the ok line", async () => {
+    await verify("shim", "content");
+    expect(obs.reportSilentFallback).toHaveBeenCalledTimes(1);
+    expect(obs.reportSilentFallback.mock.calls[0][1]).toMatchObject({ op: "shim-not-enforced", tags: { check: "content" } });
+    expect(obs.warnSilentFallback).not.toHaveBeenCalled();
+    expect(childLog.info).not.toHaveBeenCalled();
+    expect(sentry.captureMessage).not.toHaveBeenCalled();
   });
 });
 
