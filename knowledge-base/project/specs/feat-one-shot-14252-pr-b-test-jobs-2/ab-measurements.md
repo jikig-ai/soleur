@@ -1,6 +1,6 @@
 # A/B measurements: `test-scripts` at one vs two suites at a time (#14252 PR-B)
 
-Status: series not started. Rules: the "A/B Protocol" section of `knowledge-base/project/plans/2026-12-23-ci-flip-test-jobs-2-after-ab-plan.md`. Gate arithmetic: `ab_gates.py` in this directory. Both are frozen with the PR head at the green smoke.
+Status: smoke running. Rules: the "A/B Protocol" section of `knowledge-base/project/plans/2026-12-23-ci-flip-test-jobs-2-after-ab-plan.md`. Gate arithmetic: `ab_gates.py` in this directory. Both are frozen with the PR head at the green smoke.
 
 - **W=2 arm:** the frozen head of `feat-one-shot-14252-pr-b-test-jobs-2`.
 - **W=1 arm:** `ab-14252-w1`, the same head minus the `SOLEUR_TEST_JOBS` line.
@@ -41,6 +41,7 @@ A row is added when the run is dispatched and completed when it ends. Discarded 
 
 | # | Arm | Pair | Run | headSha | Dispatched (UTC) | Result | Slowest leg (s) | Ratio | Red legs | merge_group runs active |
 |---|---|---|---|---|---|---|---|---|---|---|
+| 0 | W2 | smoke | 51324157698 | d93560c3451ea418b36396ca06fb58eb071bc2f2 | 2026-12-23T11:45:23Z | running | | | | |
 
 ## Gate table
 
