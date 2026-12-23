@@ -684,9 +684,9 @@ s = s[:i] + "  # faithful_canary_sandbox_broken_sql = <<\x2dSQL\n" + s[i:]' \
     "the SYSLOG_IDENTIFIER='ci-deploy' conjunct is missing"
   # M5 — the emitter's op string is edited in ci-deploy.sh (the needle is read from it).
   mutate_red "the smoke page call's op is edited in ci-deploy.sh (the alert would silently stop matching)" CI \
-    'old = "\"\" \"sandbox-canary\" || true"
+    'old = "\"\" \"sandbox-canary\" \"$outcome\" || true"
 assert s.count(old) == 1
-s = s.replace(old, "\"\" \"sandbox-canary-smoke\" || true")' \
+s = s.replace(old, "\"\" \"sandbox-canary-smoke\" \"$outcome\" || true")' \
     "the position() conjunct is missing, altered, or no longer equals the op terminator"
   # M5b — the smoke reason is reworded in ci-deploy.sh only.
   mutate_red "the smoke reason is reworded in ci-deploy.sh only (the alert would silently stop matching)" CI \
@@ -859,9 +859,9 @@ s = s[:i] + block + s[j:]'
   # M9 — the emitter's human tail after the op terminator is reworded (a permitted variation): the
   # needles stop at the terminator, so the alert still matches.
   mutate_green "the emitter's human-readable tail after the op terminator is lengthened (the needles do not read it)" CI \
-    'old = "(op=$op; report-only canary, never gated)"
+    'old = "(op=$op; ${outcome:-report-only canary, never gated})"
 assert s.count(old) == 1
-s = s.replace(old, "(op=$op; report-only canary, never gated; extra human-readable tail words)")'
+s = s.replace(old, "(op=$op; ${outcome:-report-only canary, never gated}; extra human-readable tail words)")'
   # Over-breadth control: a $GITHUB_ENV write inside a DIFFERENT job (plan:) is legitimate —
   # the enclosing-job slice must not reach past this suite's own job block.
   mutate_green "a \$GITHUB_ENV write inside a different job (the plan: job) stays green" IV \

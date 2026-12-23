@@ -1073,6 +1073,10 @@ SDK_BASH_SMOKE_STATE_FILE="${SDK_BASH_SMOKE_STATE_FILE:-/mnt/data/ci-deploy-sdk-
 # promotion soak, so the passes recorded before that do not count. An older image deployed by this script can still add a bare `ok`;
 # the #10548 follow-through asks for the evidence on the latest pass.
 readonly SDK_BASH_SMOKE_LEDGER_STAMP="sdk-bash-smoke-shim"
+# The deploy gate for ONE smoke verdict: `sdk_bash_smoke_failed` with a `shim_bypassed` reason, i.e. Bash works in the new image but
+# without its isolation. 0 = the smoke row says what the gate would have done (`would_block=`) and the deploy goes on; 1 = the canary
+# is rolled back. A constant, so a host environment cannot arm or disarm it. When to set it to 1: #10548, step 1.
+readonly SDK_BASH_GATE_ARMED=0
 # The probe baked into the image (Dockerfile `COPY --from=builder /app/infra/lib/sdk-bash-probe.mjs`). An image that predates
 # it is `smoke_infra_error reason=probe_absent`; test/sdk-bash-probe-parity.test.ts pins this path to the Dockerfile COPY.
 SDK_BASH_SMOKE_PROBE="${SDK_BASH_SMOKE_PROBE:-/app/infra/lib/sdk-bash-probe.mjs}"
@@ -1435,13 +1439,15 @@ write_sandbox_canary_state() {
 # sandbox_canary_sentry_event: loud, no-SSH page on a faithful-canary FAIL — the
 # signal #5873 lacked (hr-no-ssh-fallback-in-runbooks: never journald-only). Best-
 # effort + env-guarded, mirrors report_cron_drain_timeout. Fail-open under set -e.
+# $5: what happened to the deploy, for a caller that blocked it. Empty = report-only.
 sandbox_canary_sentry_event() {
-  local verdict="$1" reason="$2" sdk_version="${3:-}" op="${4:-sandbox-canary}"
-  logger -t "$LOG_TAG" "SANDBOX_CANARY_FAIL: verdict=$verdict reason=$reason sdk=$sdk_version (op=$op; report-only canary, never gated)"
+  local verdict="$1" reason="$2" sdk_version="${3:-}" op="${4:-sandbox-canary}" outcome="${5:-}"
+  logger -t "$LOG_TAG" "SANDBOX_CANARY_FAIL: verdict=$verdict reason=$reason sdk=$sdk_version (op=$op; ${outcome:-report-only canary, never gated})"
   if [[ -n "${SENTRY_INGEST_DOMAIN:-}" && -n "${SENTRY_PROJECT_ID:-}" && -n "${SENTRY_PUBLIC_KEY:-}" ]]; then
     local payload
     payload="$(jq -n --arg v "$verdict" --arg r "$reason" --arg s "$sdk_version" --arg o "$op" \
-      '{message: (($o | sub("^sandbox-canary"; "sandbox canary"; "i")) + " " + $v + " (" + $r + ")" + (if ($s | length) > 0 then " — SDK " + $s else "" end) + " — report-only canary; deploy NOT rolled back"),
+      --arg d "${outcome:-report-only canary; deploy NOT rolled back}" \
+      '{message: (($o | sub("^sandbox-canary"; "sandbox canary"; "i")) + " " + $v + " (" + $r + ")" + (if ($s | length) > 0 then " — SDK " + $s else "" end) + " — " + $d),
         level: "error", platform: "other", logger: "ci-deploy",
         tags: {feature: "agent-sandbox", op: $o, verdict: $v},
         extra: {reason: $r, sdk_version: $s}}' 2>/dev/null)" || return 0
@@ -3904,7 +3910,10 @@ run_kb_semantic_canary_probe() {
 # Exec envelope: the canary's Config.Env is the FULL prd env and the probe copies process.env into the SDK child, so the exec is
 # `/usr/bin/env -i` with an explicit allowlist and a decoy ANTHROPIC_API_KEY (no `-u`), under a host `timeout`, with the
 # container's real HOME (the transcript mask derives from it; /tmp would silently change it).
+# Gate: sets the global SDK_BASH_GATE_WOULD_BLOCK (1 only for a bypassed shim). The function itself never blocks: the call site
+# reads the global, together with SDK_BASH_GATE_ARMED.
 run_sdk_bash_smoke() {
+  SDK_BASH_GATE_WOULD_BLOCK=0 # before any return: the call site reads it under set -u
   if [[ "$SDK_BASH_SMOKE_LEDGER_ALIAS" == "1" ]]; then
     return 0 # aliased ledger: refuse to write into another canary's ledger
   fi
@@ -3960,6 +3969,8 @@ run_sdk_bash_smoke() {
   if [[ "$err_file" != "/dev/null" ]]; then rm -f "$err_file" 2>/dev/null || true; fi
   # The reason rides journald, Sentry and the deploy-status frame: scrub it (secret shapes, env values, control chars) and cap it.
   reason="$(_cred_err_tail "$reason" | cut -c1-200)"
+  # Decided here, from this run's own verdict: the ledger write below can fail, and a ledger can hold an older deploy's verdict.
+  if [[ "$verdict" == "sdk_bash_smoke_failed" && "$reason" == shim_bypassed* ]]; then SDK_BASH_GATE_WOULD_BLOCK=1; fi
 
   # Stale-probe counter: bumped on an infra error, reset by any other verdict. Foreign-stamped ledgers
   # contribute nothing (the write_sandbox_canary_state guard).
@@ -4005,12 +4016,16 @@ run_sdk_bash_smoke() {
     fi
   fi
   # image_tag: the row history is how a rollback finds the last version that passed with evidence.
-  logger -t "$LOG_TAG" "SDK_BASH_SMOKE: verdict=$verdict reason=$reason coverage=$coverage image_tag=${TAG:-} elapsed_s=$(( $(date +%s) - t0 ))" || true
-  echo "SDK Bash smoke (non-blocking): verdict=$verdict reason=$reason coverage=$coverage"
+  logger -t "$LOG_TAG" "SDK_BASH_SMOKE: verdict=$verdict reason=$reason coverage=$coverage gate_armed=$SDK_BASH_GATE_ARMED would_block=$SDK_BASH_GATE_WOULD_BLOCK image_tag=${TAG:-} elapsed_s=$(( $(date +%s) - t0 ))" || true
+  echo "SDK Bash smoke: verdict=$verdict reason=$reason coverage=$coverage"
   if [[ "$verdict" == "sdk_bash_smoke_failed" ]]; then
     # The page: ONE journald row per failed deploy. Verdict `sandbox_broken` + the `sdk_bash_smoke_failed` reason prefix + op
     # `sandbox-canary` is the contract of the faithful_canary_sandbox_broken alert (its drift guard reads this very line).
-    sandbox_canary_sentry_event sandbox_broken "sdk_bash_smoke_failed: ${reason}" "" "sandbox-canary" || true
+    local outcome=""
+    if [[ "$SDK_BASH_GATE_ARMED" == "1" && "$SDK_BASH_GATE_WOULD_BLOCK" == "1" ]]; then
+      outcome="deploy BLOCKED, the previous container still serves"
+    fi
+    sandbox_canary_sentry_event sandbox_broken "sdk_bash_smoke_failed: ${reason}" "" "sandbox-canary" "$outcome" || true
     # After the page, so a slow bundle never delays it.
     emit_canary_sandbox_diag sdk_smoke || true
   elif [[ "$verdict" == "smoke_infra_error" && "$cie" -ge 3 && "$stale_emitted" != "1" ]]; then
@@ -6749,12 +6764,17 @@ case "$COMPONENT" in
 
     # Deploy-time SDK Bash smoke (#10453) — NON-BLOCKING dark-launch (wg-dark-launch-deploy-gates). Two real wrapped Bash calls
     # through the real Agent SDK in the CANARY container: the check the faithful canary cannot make (its replay ends in `-- true`,
-    # the #10445 shape). Records a verdict to its own ledger and pages on a failure, but never gates or rolls back this deploy.
+    # the #10445 shape). Records a verdict to its own ledger and pages on a failure. Only a bypassed shim can roll this deploy
+    # back, and only once SDK_BASH_GATE_ARMED is 1.
     # It runs AFTER the last promotion gates (the key, Inngest link, and KB semantic probe checks above) so that a probe OOM in the memory-capped canary, or a probe
     # still running after a host-cap 124, cannot fail that gate and roll back a healthy deploy, even indirectly (2026-10-19 review ruling; rationale: ADR-079 addendum).
     # `|| true` is LOAD-BEARING: no verdict may abort a deploy under set -e. Promotion is #10548.
     if [[ "$CANARY_HEALTHY" == "true" ]]; then
       run_sdk_bash_smoke || true
+      if [[ "$SDK_BASH_GATE_ARMED" == "1" && "$SDK_BASH_GATE_WOULD_BLOCK" == "1" ]]; then
+        CANARY_FAIL_REASON="canary_shim_bypassed"
+        CANARY_HEALTHY=false
+      fi
     fi
 
     if [[ "$CANARY_HEALTHY" == "true" ]]; then

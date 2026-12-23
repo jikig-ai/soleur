@@ -2112,13 +2112,13 @@ resource "logtail_exploration_alert" "agent_sandbox_bash_denial" {
 }
 
 # ── #10453: the deploy-time SDK Bash smoke reported the build cannot run a real wrapped Bash call ──
-# WHAT IT DETECTS. ci-deploy.sh `run_sdk_bash_smoke` (non-blocking, ADR-079 addendum 2026-10-19) execs the baked
+# WHAT IT DETECTS. ci-deploy.sh `run_sdk_bash_smoke` (ADR-079 addenda 2026-10-19 and 2026-12-23) execs the baked
 # `infra/lib/sdk-bash-probe.mjs` in the CANARY container and runs TWO real Bash calls through the real Agent SDK, the
 # shipped shim and the production sandbox config. When the probe's verdict is `sdk_bash_smoke_failed` (Bash was dispatched
 # and the per-run nonce did not come back, or the call hung, or the tool_result carries a sandbox error,
-# or a call ran without the shim: `shim_bypassed`) the script writes
+# or a call ran WITHOUT ISOLATION: `shim_bypassed`) the script writes
 # exactly one journald row under `logger -t ci-deploy` through `sandbox_canary_sentry_event`, whose message STARTS with
-#   SANDBOX_CANARY_FAIL: verdict=sandbox_broken reason=sdk_bash_smoke_failed: <detail> sdk= (op=sandbox-canary; report-only canary, never gated)
+#   SANDBOX_CANARY_FAIL: verdict=sandbox_broken reason=sdk_bash_smoke_failed: <detail> sdk= (op=sandbox-canary; <what happened to the deploy>)
 # This is the #10445 shape the faithful canary was blind to (its replay ends in `-- true` and never runs the command-side
 # wrapper); the smoke closes it on the deploy that carries the break, with no tenant text and no Vector-side dependence
 # beyond the journald shipper every ci-deploy row already uses.
@@ -2197,7 +2197,7 @@ resource "logtail_exploration_alert" "faithful_canary_sandbox_broken" {
   sms            = false
   critical_alert = false
 
-  incident_cause = "Report-only signal (the smoke does not gate the deploy): a canary build could not run two real wrapped Bash calls through the real Agent SDK, the shim and the production sandbox config (reason sdk_bash_smoke_failed). The deploy was NOT rolled back and this build is promoted to production in the same run: treat hosted Bash as failing in production until the reason is read and cleared (the 2026-10-06 incident shape, #10445); if only the AF_UNIX variant fails the consequence applies only once the agent-sandbox-unix-deny flag is ON. If the reason starts with shim_bypassed the meaning is different and worse: at least one hosted Bash call ran with its isolation OFF, so follow the runbook's section Rollback for a bypassed shim now (pause new sessions, then deploy the revert). The email has no row body: read the failure detail without SSH from the deploy-status field sdk_bash_smoke (reason carries the first sandbox error line) or the runbook's Query block. This incident auto-resolves after 10 quiet minutes; resolution does NOT mean the cause was fixed. Runbook: ${local.faithful_canary_sandbox_broken_runbook_url}"
+  incident_cause = "A canary build could not run two real wrapped Bash calls through the real Agent SDK, the shim and the production sandbox config (reason sdk_bash_smoke_failed). Read the SDK_BASH_SMOKE row of that deploy first. gate_armed=0 on it, or would_block=0: this build went to production, so treat hosted Bash as failing in production until the reason is read and cleared (the 2026-10-06 incident shape, #10445). gate_armed=1 would_block=1: the deploy was blocked and the old container still serves; if only the AF_UNIX variant fails the consequence applies only once the agent-sandbox-unix-deny flag is ON. If the reason starts with shim_bypassed the meaning is different and worse: at least one Bash call in that build ran with its isolation OFF. If the build went to production, follow the runbook's section Rollback for a bypassed shim now (pause new sessions, then deploy the revert); if it was blocked, fix the image before the next deploy. The email has no row body: read the failure detail without SSH from the deploy-status field sdk_bash_smoke (reason carries the first sandbox error line) or the runbook's Query block. This incident auto-resolves after 10 quiet minutes; resolution does NOT mean the cause was fixed. Runbook: ${local.faithful_canary_sandbox_broken_runbook_url}"
   metadata = {
     runbook = local.faithful_canary_sandbox_broken_runbook_url
   }

@@ -40,10 +40,10 @@ The plan holds the detail and the pass conditions. `Ref #14551`, never `Closes`.
 
 ## 6. Group E, deploy gate and runbook
 
-- [ ] 6.1 (1b.9) Tests for armed and disarmed, each verdict class, aliased ledger, failed ledger write
-- [ ] 6.2 (1b.9) Gate code, two fields on the smoke row, page and email text, contract script, `deploy-status-debugging.md`, ADR-079
+- [x] 6.1 (1b.9) Tests for armed and disarmed, each verdict class, aliased ledger, failed ledger write
+- [x] 6.2 (1b.9) Gate code, two fields on the smoke row, page and email text, contract script, `deploy-status-debugging.md`, ADR-079
 - [ ] 6.3 (1b.9) Body of #10548 and the text of its script
-- [ ] 6.4 (1b.11) `canary-probe-set.md`, `betterstack-log-query.md`, `betterstack-logs-alerts.tf`
+- [x] 6.4 (1b.11) `canary-probe-set.md`, `betterstack-log-query.md`, `betterstack-logs-alerts.tf`
 
 ## 7. Group F, small changes
 
