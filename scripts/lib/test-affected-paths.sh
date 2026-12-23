@@ -5625,17 +5625,6 @@ AFFECTED_SCRIPTS_FOLLOWTHROUGHS_PARKED_GREEN_SYNTHESIS_11362_PATHS=(
   "knowledge-base/marketing/distribution-content/2026-11-19-first-we-made-green-mean-something.md"
   "scripts/lib/test-affected-paths.sh"               # THIS FILE
 )
-AFFECTED_SCRIPTS_FOLLOWTHROUGHS_SSH_PQ_KEX_13771_PATHS=(
-  "scripts/followthroughs/ssh-pq-kex-13771.sh"
-  "scripts/followthroughs/ssh-pq-kex-13771.test.sh"
-  "apps/web-platform/infra/lib/apt-bounded.sh"
-  "apps/web-platform/infra/scripts/jump-dial-probe.sh"
-  ".github/workflows/web-platform-release.yml"
-  ".github/workflows/apply-web-platform-infra.yml"
-  ".github/workflows/bastion-host-replace.yml"
-  ".github/workflows/jump-dial-probe.yml"
-  "scripts/lib/test-affected-paths.sh"               # THIS FILE
-)
 AFFECTED_PLUGINS_SOLEUR_TEST_CLOUDFLARE_PQC_GUARD_TEST_SH_PATHS=(
   "plugins/soleur/test/cloudflare-pqc-guard.test.sh"
   "apps/web-platform/infra/cloudflare-settings.tf"

@@ -61,7 +61,6 @@ exclude	scripts/cla-startup-failure-check.test.sh	named-file: job_contract reads
 exclude	scripts/followthroughs/bearer-curl-s4-first-runs-9905.test.sh	cost: 19024 ms, CI runs it (summed suite-durations; reads the live tree: wf_file joins the REQUIRED=( workflow names to .github/workflows, no literal path; the census budget headroom cannot hold it, SE-E1)
 exclude	scripts/followthroughs/registry-luks-live-8386.test.sh	fixture-only: workflows dir only under synthesized $root
 exclude	scripts/followthroughs/serial-source-ready-14252.test.sh	named-file: mk_tree copies only the fixed pair .github/workflows/ci.yml and main-health-monitor.yml into a synthesized $t tree; regen reads those two by name
-exclude	scripts/followthroughs/ssh-pq-kex-13771.test.sh	named-file: Case 21 reads apply-web-platform-infra.yml, bastion-host-replace.yml, jump-dial-probe.yml and web-platform-release.yml through WF_DIR=$ROOT/.github/workflows; the four literal paths are spelled in the comment above it
 census	scripts/image-cve-db-pin.test.sh	live-tree: composed path, `for wf in image-cve-scan.yml image-cve-verdict.yml` joined to $SCRIPT_DIR/../.github/workflows; no literal path, so the name match cannot select it (SE-E1)
 census	scripts/image-cve-verdict-consumers.test.sh	live-tree: git ls-files of live repo; sweep reads every .github/workflows/*.y*ml
 exclude	scripts/image-cve-verdict.test.sh	cost: 47454 ms, CI runs it (summed suite-durations; reads the live tree: WF_DIR=$SCRIPT_DIR/../.github/workflows, wf_rows "$WF_DIR" globs *.yml)

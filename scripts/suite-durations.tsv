@@ -525,7 +525,6 @@ scripts/followthroughs/pr-battery-gate-saving-9323	142799	measured
 scripts/followthroughs/registry-clientip-alert-7530	51042	measured
 scripts/followthroughs/sdk-bash-smoke-verdict-10548	1278	measured
 scripts/followthroughs/soleur-repo-owner-13473	96	measured
-scripts/followthroughs/ssh-pq-kex-13771	4105	measured
 scripts/followthroughs/t5-skip-persistence-bound-7510	56829	measured
 scripts/followthroughs/tty-ack-migration-9387	3012	measured
 scripts/ga-lb-pool-soak-6027	4768	measured
