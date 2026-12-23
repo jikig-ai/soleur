@@ -64,6 +64,7 @@ BOOT_REL="scripts/${BOOTSTRAP##*/}"
 # Synthesized canaries, assembled from parts so no contiguous token-shaped literal sits in this file.
 CANARY_TOKEN="ghs""_FrS2CanaryMintTok0123456789abcdefABCDEF"
 JOB_CANARY="ghs""_FrS2CanaryJobTok0123456789abcdefABCDEF"
+GRANT_CANARY="FrS2CanaryGrant""0123456789abcdef"
 DOPPLER_ID_CANARY="9""8765"
 DOPPLER_INST_CANARY="1""23456789"
 
@@ -500,7 +501,7 @@ SITE = re.compile(r"(?:^|[;&|({)]|\bthen|\bdo|\belse)\s*(printf|echo)\b")
 MASK_LINE = re.compile(r"""\s*printf '::add-mask::%s\\n' "\$\{?[A-Za-z_][A-Za-z0-9_]*\}?"\s*""")
 # A vocabulary prefix does not make a line safe: an emitted (not captured, piped or file-bound)
 # printf/echo may not reference a secret-bearing variable at all, except the one mask line.
-SECRET_REF = re.compile(r"\$\{?(?:FR_S2_TOKEN|FR_S2_JWT|FR_S2_BASIC|JUNK_BASIC|JOB_TOKEN|FR_S2_JOB_TOKEN|PEM_FILE|PEM_RAW|FR_S2_GITHUB_APP_PRIVATE_KEY)\b")
+SECRET_REF = re.compile(r"\$\{?(?:FR_S2_TOKEN|FR_S2_JWT|FR_S2_BASIC|JUNK_BASIC|JOB_TOKEN|FR_S2_JOB_TOKEN|PEM_FILE|PEM_RAW|FR_S2_GITHUB_APP_PRIVATE_KEY|loc)\b")
 
 def code_lines(text):
     for n, line in enumerate(text.splitlines(), 1):
@@ -568,11 +569,12 @@ if __name__ == "__main__":
     row("M4-mask-after-first-use", probe_bad(reordered), "RED")
     row("M4b-mask-in-subshell", probe_bad(probe.replace(mask, "  x=\"$(printf '::add-mask::%s\\n' \"$FR_S2_TOKEN\")\"\n" + mask, 1)), "RED")
     row("M1c-vocab-line-prints-token", probe_bad(probe.replace(anchor, "  printf 'FR_S2 mint=ok scope=exact debug=%s\\n' \"$FR_S2_TOKEN\"\n", 1)), "RED")
+    row("M6-vocab-line-prints-location", probe_bad(probe.replace(anchor, "  printf 'FR_S2 read=codeload follow=%s\\n' \"$loc\"\n", 1)), "RED")
     row("M5-must-pass-vocab", probe_bad(probe.replace(anchor, anchor + "  printf 'FR_S2 read=commit auth=anon http=200\\n'\n", 1)), "GREEN")
 PY
 g3_out="$(python3 -I "$G3_PY" "$PROBE" "$BOOTSTRAP" "$WORKFLOW" 2>&1)" || true
 for spec in LIVE-probe:GREEN LIVE-bootstrap:GREEN LIVE-workflow:GREEN M1-echo-token:RED M1b-print-body:RED \
-    M1c-vocab-line-prints-token:RED M4-mask-after-first-use:RED M4b-mask-in-subshell:RED M5-must-pass-vocab:GREEN; do
+    M1c-vocab-line-prints-token:RED M4-mask-after-first-use:RED M4b-mask-in-subshell:RED M6-vocab-line-prints-location:RED M5-must-pass-vocab:GREEN; do
   lbl="${spec%%:*}"; want="${spec##*:}"
   line="$(grep -E "^${lbl} " <<<"$g3_out" || true)"
   assert_contains "$line" "${lbl} ok got=${want} want=${want} " "Guard 3 static row ${lbl} is ${want}"
@@ -623,9 +625,9 @@ for l in code:
     # F12 (STR-3): nothing may (re-)export a credential variable.
     if re.search(r"(^|[;&|]\s*)\s*set\s+-[a-z]*a|\bexport\s+(FR_S2_|JOB_TOKEN|APP_ID|INSTALLATION_ID|PEM_RAW)|\bdeclare\s+-[a-z]*x", l):
         bad.append("credential-export")
-    # SF1: a `local` keeps an inherited export attribute, so a local holding key, JWT, token or Doppler material
-    # is declared `local +x`.
-    if re.match(r"\s*local\s+(?!\+x\b)", l) and re.search(r"\b(sig|pem_line|cand|val|vals)\b", l):
+    # SF1: a `local` keeps an inherited export attribute, so a local holding key, JWT, token or Doppler material,
+    # or a followed Location (`loc`, which can carry a grant), is declared `local +x`.
+    if re.match(r"\s*local\s+(?!\+x\b)", l) and re.search(r"\b(sig|pem_line|cand|val|vals|loc)\b", l):
         bad.append("secret-local-exportable")
 # The xtrace refusal is the first executable code after `set`, and the RUNNER_DEBUG refusal sits beside it.
 if not re.search(r'\A#![^\n]*\n(?:#[^\n]*\n|\n)*set -uo pipefail\ncase "\$-" in\n  \*x\*\) [^\n]*exit 78 ;;\nesac\nif \[\[ "\$\{RUNNER_DEBUG:-\}" == "1" \]\]; then\n[^\n]*\n  exit 78\nfi\n', t):
@@ -696,6 +698,10 @@ print(f"anon_sites={len(anon)} probe={len(p_set)} lib={len(l_set)} same={p_set =
 PY
 }
 assert_eq "anon_sites=1 probe=13 lib=13 same=True" "$(scrub_sets)" "SF2: the anonymous curl leg runs under CURL_ENV_SCRUB, which equals bc_curl's env -u set"
+# #14599: every request that is not bc_curl's goes through ONE curl line (anon_get), so a followed Location has no
+# second way out. `bc_curl` is not a match (`_` is a word character).
+bare_curl_lines() { grep -vE '^[[:space:]]*#' "$1" | grep -vF 'scripts/lib/bearer-curl.sh' | grep -cE '\bcurl\b' || true; }
+assert_eq "1" "$(bare_curl_lines "$PROBE")" "#14599: the probe has exactly one curl call that is not bc_curl"
 # ARCH-9 / ARCH-10 / TD-15: the probe header is the one source of the visibility-bound mechanism list; the bootstrap
 # header carries a copy. The match runs through the credential sentence, and the item count equals the count word.
 mech_lists() { # <probe> <bootstrap> -> MECH ok | MECH bad:<reasons>
@@ -764,7 +770,7 @@ for mut in 'curl -sSL x' 'curl --location x' 'git clone --filter=blob:none x' 'g
     'printf '"'"'T=%s\n'"'"' "$FR_S2_TOKEN" >> "$GITHUB_ENV"' 'printf '"'"'%s\n'"'"' "$FR_S2_TOKEN" > /dev/stderr' \
     'git -c "http.${GIT_HOST}/.extraheader=AUTHORIZATION: basic ${FR_S2_BASIC}" fetch x' \
     'git clone "https://x-access-token:${FR_S2_TOKEN}@github.com/x.git"' 'export FR_S2_TOKEN' 'set -a' 'declare -x JOB_TOKEN' \
-    '  local now hdr pld sig code' '  local -a vals=()'; do
+    '  local now hdr pld sig code' '  local -a vals=()' '  local url loc'; do
   cp "$PROBE" "$PIN_MUT"
   printf '%s\n' "$mut" >> "$PIN_MUT"
   if [[ "$(static_pins "$PIN_MUT")" == "PINS_OK" ]]; then
@@ -796,7 +802,7 @@ DEFAULTS = {
     "pulls": [], "sha_in_parent": False, "mirror_rc": 0, "meta_code": {},
     "app_code": 200, "app_slug": "soleur-ci-fixture", "mint_code": 201, "mint_body": None,
     "rate_limit": 5000, "token_leg_limit": None, "anon_leg_limit": 60, "revoke_code": 204,
-    "parent_path_reads": True, "override": {}, "git_junk": "auth",
+    "parent_path_reads": True, "override": {}, "git_junk": "auth", "loc_query": "",
 }
 S = dict(DEFAULTS)
 if os.environ.get("STUB_SCENARIO"):
@@ -838,7 +844,9 @@ def env_flags():
     # F12 / SF1: a credential global or local the scripts ASSIGN (an inherited export attribute would hand it to
     # every child). A suite-provided `inherited` value passing through unchanged carries no credential.
     tok = any(os.environ.get(k, "inherited") != "inherited" for k in ("FR_S2_TOKEN", "FR_S2_BASIC", "FR_S2_JWT", "JOB_TOKEN",
-              "PEM_RAW", "JUNK_BASIC", "sig", "pem_line", "cand", "val", "vals"))
+              "PEM_RAW", "JUNK_BASIC", "sig", "pem_line", "cand", "val", "vals", "loc"))
+    # A followed Location handed over in REPLY must be gone from it before any child starts.
+    tok = tok or "legacy.tar.gz" in os.environ.get("REPLY", "")
     # SF2: bc_curl's TLS/resolution/library set, and the proxy and git-TLS set the git legs also unset.
     tls = [k for k in TLS_ENV if k in os.environ]
     prx = [k for k in PROXY_ENV if k in os.environ]
@@ -888,7 +896,10 @@ def measured(shape, repo, sha, kind):
     return ("success" if ok else "deny"), ov
 
 # ------------------------------------------------------------------ curl
+CURL_EXIT = 0  # an override's `exit`: curl prints the code and leaves the body, then exits non-zero (a cut-off transfer)
+
 def curl(args):
+    argv_auth = False; src = "argv"
     out = hdr = None; method = "GET"; url = None; cfg = False; data = None; noproxy = proto = 0
     i = 0
     while i < len(args):
@@ -902,21 +913,26 @@ def curl(args):
             elif a == "--config": cfg = (v == "-")
             elif a == "--noproxy": noproxy = int(v == "*")
             elif a == "--proto": proto = int(v == "=https")
+            elif a == "-H": argv_auth = argv_auth or v.lower().startswith("authorization")
             i += 2; continue
         if a.startswith("https://"):
             url = a
         i += 1
     auth = None
     if cfg:
-        m = re.search(r'header = "Authorization: Bearer ([^"]*)"', sys.stdin.read())
+        conf = sys.stdin.read()
+        m = re.search(r'header = "Authorization: Bearer ([^"]*)"', conf)
         auth = m.group(1) if m else None
-    if auth is None: kind = "anon"
+        m = re.search(r'^url = "([^"]*)"$', conf, re.M)
+        if m: url, src = m.group(1), "stdin"
+    if argv_auth: kind = "argv-auth"
+    elif auth is None: kind = "anon"
     elif auth == MINT: kind = "token"
     elif auth == JOB: kind = "job"
     elif auth.count(".") == 2: kind = "jwt"
     else: kind = "unknown"
     u = urlparse(url or "")
-    log("curl", method, u.netloc + u.path + ("?" + u.query if u.query else ""), kind, f"noproxy={noproxy}", f"proto={proto}")
+    log("curl", method, u.netloc + u.path + ("?" + u.query if u.query else ""), kind, f"noproxy={noproxy}", f"proto={proto}", f"src={src}")
     code, headers, body = route(method, u, kind, data)
     if code == 0:  # a transport failure: curl prints 000 and exits non-zero
         sys.stdout.write("000")
@@ -928,18 +944,23 @@ def curl(args):
         with open(out, "wb") as fh:
             fh.write(body if isinstance(body, bytes) else json.dumps(body).encode())
     sys.stdout.write(str(code))
-    return 0
+    return CURL_EXIT
 
 def jres(code, body, headers):
     return code, headers, body
 
 def route(method, u, kind, data):
+    global CURL_EXIT
     host, path, q = u.netloc, u.path, parse_qs(u.query)
     if host == "codeload.github.com":
-        m = re.fullmatch(r"/([^/]+/[^/]+)/tar\.gz/([0-9a-f]{40})", path)
-        res, ov = measured("codeload", m.group(1), m.group(2), kind)
+        # `tar.gz` is the direct anonymous leg (codeload:<target>:anon); `legacy.tar.gz` is the target of the API's
+        # 302 (follow:<target>:anon), a separate key so the two legs share no counter.
+        m = re.fullmatch(r"/([^/]+/[^/]+)/(legacy\.)?tar\.gz/([0-9a-f]{40})", path)
+        if not m: return 599, {}, b"stub: no codeload route"
+        res, ov = measured("follow" if m.group(2) else "codeload", m.group(1), m.group(3), kind)
+        CURL_EXIT = ov.get("exit", 0)
         if res == "custom":
-            return ov.get("code", 500), {}, ov.get("raw", "x").encode()
+            return ov.get("code", 500), ({"location": f"https://{host}{path}"} if ov.get("code") == 302 else {}), ov.get("raw", "x").encode()
         if res == "success":
             return 200, {}, (b"<html>" if ov.get("non_gzip") else b"\x1f\x8b\x08\x00fake")
         return 404, {}, b"Not Found"
@@ -1000,11 +1021,15 @@ def route(method, u, kind, data):
         if res == "custom":
             if ov.get("code") == 403: H["x-ratelimit-remaining"] = "0"
             return ov.get("code", 500), H, {"message": "x"}
+        # GitHub answers the tarball endpoint 302 for EVERY SHA without checking the object (measured 2026-12-23).
+        if shape == "codeload":
+            qs = ov.get("query", S["loc_query"])
+            H["location"] = ov.get("location", f"https://codeload.github.com/{repo}/legacy.tar.gz/{sha}" + (f"?{qs}" if qs else ""))
+            return 302, H, b""
         if res == "deny":
             if shape == "commit" and target_of(repo, sha) == "other": return 422, H, {"message": "No commit found"}
             return 404, H, {"message": "Not Found"}
         want = ("f0" * 20) if ov.get("sha_mismatch") else sha
-        if shape == "codeload": return 302, H, b""
         if shape == "compare":
             return 200, H, {"base_commit": {"sha": base}, "commits": ([{"sha": want}] if sha != base else [])}
         return 200, H, {"sha": want}
@@ -1245,6 +1270,7 @@ run_probe() {
 
 calls() { [[ -f "$CASE/calls.log" ]] && cat "$CASE/calls.log" || true; }
 count_calls() { calls | grep -cE "$1" || true; }
+has_line() { grep -cxF -- "$1" <<<"$OUT" || true; }
 
 # ---- Stage 1: setup guards ----------------------------------------------------------------------------------
 run_probe empty-pem measure '{}' FR_S2_GITHUB_APP_PRIVATE_KEY=
@@ -1405,14 +1431,19 @@ assert_file_not_exists "$CASE/runner_temp/fr-s2/token" "revoke shreds the token 
 # ---- Stages 4-6: measurement -----------------------------------------------------------------------------
 # Inherited, EXPORTED same-named credential globals (F12): `declare +x` must keep every child free of them.
 run_probe clean measure '{}' FR_S2_TOKEN=inherited FR_S2_BASIC=inherited FR_S2_JWT=inherited JOB_TOKEN=inherited PEM_RAW=inherited \
-  sig=inherited pem_line=inherited
+  sig=inherited pem_line=inherited loc=inherited REPLY=inherited
 assert_eq "0" "$RC" "clean public pair (all reads succeed both ways) exits 0"
 assert_contains "$OUT" "FR_S2 verdict=no_token_delta scope=public_pair discharged=false" "clean -> verdict=no_token_delta, discharged=false"
 for shape in commit compare blob codeload upload_pack; do
   assert_contains "$OUT" "FR_S2 shape=${shape} verdict=no_token_delta wiring=ok" "clean -> shape ${shape} no_token_delta, wiring ok"
 done
 assert_contains "$OUT" "FR_S2 read=commit target=parent auth=token http=200" "read line vocabulary (token leg)"
-assert_contains "$OUT" "FR_S2 read=codeload target=parent auth=token http=302" "codeload token leg: 302 counts as reachable, Location never printed"
+# #14599: the API's 302 says nothing about the object; the followed codeload answer decides the leg.
+for spec in nonexistent:404 out_of_network:404 parent_reachable:200 parent:200; do
+  assert_eq "1" "$(has_line "FR_S2 read=codeload target=${spec%%:*} auth=token http=302 follow=${spec##*:} grant=none")" "codeload token leg ${spec%%:*}: the API's 302 is followed and reads ${spec##*:}"
+done
+assert_eq "0" "$(grep 'auth=anon' <<<"$OUT" | grep -cE 'follow=|grant=' || true)" "an anonymous leg never prints follow= or grant="
+assert_eq "6|6" "$(count_calls $'^curl\t[A-Z]+\tcodeload\.github\.com/')|$(count_calls $'^curl\t[A-Z]+\tcodeload\.github\.com/[^\t]*\tanon\t')" "codeload gets exactly 6 requests (2 direct, 4 followed), none with a credential"
 assert_contains "$OUT" "FR_S2 read=upload_pack target=parent auth=anon git=0:ok" "upload_pack anon leg vocabulary"
 assert_contains "$OUT" "FR_S2 read=upload_pack target=parent_reachable auth=junk git=128:auth" "upload_pack wiring proof: junk extraheader -> auth class"
 assert_contains "$OUT" "FR_S2 read=commit target=out_of_network auth=token http=422" "control iv: out-of-network SHA denied (422 in the commit allowlist)"
@@ -1425,7 +1456,7 @@ assert_eq "1" "$(grep -cxF "::add-mask::${basic}" "$CASE/out.measure" || true)" 
 assert_eq "0" "$(calls | grep -c 'secret_env=1' || true)" "no stub call inherited an FR_S2_* secret env var"
 assert_eq "0" "$(calls | grep -c 'tok_env=1' || true)" "F12/SF1: an inherited exported FR_S2_TOKEN/FR_S2_BASIC/FR_S2_JWT/JOB_TOKEN/PEM_RAW/sig/pem_line carries no credential to any child"
 assert_eq "0" "$(calls | grep -E '^curl' | grep -vc $'\tnoproxy=1\tproto=1\t' || true)" "F13: every curl call (anonymous legs too) carries --noproxy '*' and --proto =https"
-assert_eq "true" "$([[ "$(count_calls $'^curl\t.*\tanon\tnoproxy=1\tproto=1')" -eq 8 ]] && echo true || echo false)" "F13: the 8 anonymous api.github.com legs (2 per REST shape) were among the calls checked"
+assert_eq "true" "$([[ "$(count_calls $'^curl\t.*\tanon\tnoproxy=1\tproto=1')" -eq 12 ]] && echo true || echo false)" "F13: the 12 anonymous calls (2 per HTTP shape, 4 followed codeload requests) were among the calls checked"
 assert_eq "0" "$(calls | grep -E $'\t(token|jwt)\t' | grep -c 'job_env=1' || true)" "no mint or measured call inherited FR_S2_JOB_TOKEN/GH_TOKEN/GITHUB_TOKEN"
 assert_eq "0" "$(calls | grep -E '^git'$'\t''fetch' | grep $'\tanon\t' | grep -c 'count_set=1' || true)" "anon git legs run with GIT_CONFIG_COUNT unset"
 assert_eq "0" "$(calls | grep -E '^git' | grep -vc 'nofollow=1' || true)" "every git call carries http.followRedirects=false"
@@ -1449,7 +1480,7 @@ assert_eq "0" "$(calls | grep -E '^git'$'\t' | grep -vc $'\ttlsleak=-\tproxyleak
 assert_eq "0" "$(calls | grep -E '^git'$'\t' | grep -vc $'\tenvleak=-\t' || true)" "SEC2-1 / TD-14: closed set: no git call inherits ANY git, TLS, curl, OpenSSL, loader or proxy variable beyond the five the probe sets"
 assert_eq "true" "$([[ "$(count_calls $'^git\t(init|clone)\t')" -ge 6 ]] && echo true || echo false)" "SEC2-1: the repositories git created (each with the hostile GIT_TEMPLATE_DIR in reach) were among the calls checked"
 assert_eq "0" "$(calls | grep -E '^curl'$'\t' | grep -vc $'\ttlsleak=-\t' || true)" "SF2: no curl call (anonymous legs included) inherits bc_curl's TLS/resolver/preload set"
-assert_eq "true" "$([[ "$(count_calls $'^curl\t.*\tanon\tnoproxy=1\tproto=1')" -eq 8 ]] && echo true || echo false)" "SF2: the 8 anonymous api.github.com legs were among the curl calls checked"
+assert_eq "true" "$([[ "$(count_calls $'^curl\t.*\tanon\tnoproxy=1\tproto=1')" -eq 12 ]] && echo true || echo false)" "SF2: the 12 anonymous calls were among the curl calls checked"
 
 run_probe token-delta measure '{"override":{"blob:parent:anon":{"deny":true}}}'
 assert_eq "2" "$RC" "token_delta exits 2 (never green)"
@@ -1471,9 +1502,30 @@ assert_contains "$OUT" "FR_S2 control=ii shape=commit failed" "control ii (paren
 assert_contains "$OUT" "FR_S2 shape=commit verdict=inconclusive" "control ii failure -> shape inconclusive, never not_readable"
 run_probe ctl-i measure '{"override":{"blob:fork:anon":{"code":500}}}'
 assert_contains "$OUT" "FR_S2 control=i shape=blob failed" "control i (fork, anon) failure is named"
-run_probe ctl-iii measure '{"override":{"codeload:other:token":{"code":500}}}'
+run_probe ctl-iii measure '{"override":{"codeload:other:token":{"code":500},"follow:parent_reachable:anon":{"non_gzip":true}}}'
+assert_eq "1|1" "$(has_line "FR_S2 read=codeload target=nonexistent auth=token http=500")|$(has_line "FR_S2 read=codeload target=out_of_network auth=token http=500")" "a token leg the API answers directly prints its code and no follow="
+assert_eq "1" "$(has_line "FR_S2 read=codeload target=parent_reachable auth=token http=302 follow=200_not_gzip grant=none")" "a followed 200 without gzip magic is named"
+assert_contains "$OUT" "FR_S2 control=ii shape=codeload failed" "a followed 200 without gzip magic is not success"
 assert_contains "$OUT" "FR_S2 control=iii shape=codeload failed" "control iii (nonexistent) failure is named"
 assert_contains "$OUT" "FR_S2 control=iv shape=codeload failed" "control iv (out of network) failure is named"
+
+# #14599: every followed answer that is not a 404 or an archive is inconclusive, and a refused Location is not fetched.
+run_probe follow-bad measure '{"override":{"follow:parent_reachable:anon":{"code":302},"follow:other:anon":{"code":503},"codeload:parent:token":{"location":"https://codeload.example.invalid/jikig-ai/mu1-fixture/legacy.tar.gz/'"$FS"'"}}}'
+assert_eq "1" "$(has_line "FR_S2 read=codeload target=parent_reachable auth=token http=302 follow=302 grant=none")" "follow-bad: codeload's own redirect is reported"
+assert_eq "1" "$(count_calls "codeload\.github\.com/jikig-ai/mu1-fixture/legacy\.tar\.gz/$(printf 'a1%.0s' {1..20})")" "follow-bad: there is no second hop"
+assert_eq "1|1" "$(has_line "FR_S2 read=codeload target=nonexistent auth=token http=302 follow=503 grant=none")|$(has_line "FR_S2 read=codeload target=out_of_network auth=token http=302 follow=503 grant=none")" "follow-bad: a codeload 503 is reported on both deny controls"
+assert_eq "1" "$(has_line "FR_S2 read=codeload target=parent auth=token http=302 follow=location_refused")" "follow-bad: a foreign Location is refused, with no grant="
+assert_eq "0|1" "$(count_calls 'example\.invalid')|$(count_calls "/tarball/${FS}")" "follow-bad: the foreign host is never contacted, and a refusal (not a deny) is not retried"
+assert_eq "ii,iii,iv" "$(sed -n 's/^FR_S2 control=\([a-z]*\) shape=codeload failed$/\1/p' <<<"$OUT" | paste -sd, -)" "follow-bad: neither a second redirect nor a 503 passes a control"
+run_probe follow-cut measure '{"override":{"follow:parent:anon":{"exit":18}}}'
+assert_eq "1" "$(has_line "FR_S2 read=codeload target=parent auth=token http=302 follow=000 grant=none")" "follow-cut: a transfer cut off after a 200 status line reads 000"
+assert_eq "0|1|1" "$(grep -c 'control=' <<<"$OUT" || true)|$(has_line "FR_S2 shape=codeload verdict=inconclusive wiring=ok")|${RC}" "follow-cut: the cut-off leg alone makes the shape inconclusive (exit 1)"
+run_probe follow-grant measure '{"loc_query":"token='"$GRANT_CANARY"'","override":{"follow:parent:anon":{"fail_first":1}}}'
+assert_eq "0|1" "${RC}|$(has_line "FR_S2 shape=codeload verdict=no_token_delta wiring=ok")" "follow-grant: a deny then an archive on retry reads success"
+assert_eq "4" "$(grep -cE '^FR_S2 read=codeload target=[a-z_]+ auth=token http=302 follow=(200|404) grant=present$' <<<"$OUT" || true)" "follow-grant: every token leg reports the grant's presence only"
+assert_eq "1|2" "$(calls | grep -c $'^sleep\t10' || true)|$(count_calls "/tarball/${FS}")" "follow-grant: the retry repeats the API request, so it follows a fresh Location"
+assert_eq "5|5" "$(calls | grep -cF "$GRANT_CANARY" || true)|$(calls | grep -F "$GRANT_CANARY" | grep -c $'^curl\t.*\tanon\t.*\tsrc=stdin\t' || true)" "follow-grant: the grant reaches curl on stdin only, never on argv, and with no credential"
+assert_eq "0" "$(grep -rlF -- "$GRANT_CANARY" "$CASE/runner_temp" | wc -l | tr -d ' ')" "follow-grant: no scratch file keeps the grant after the run"
 
 run_probe dropped-token measure '{"token_leg_limit":60}'
 assert_contains "$OUT" "FR_S2 shape=commit verdict=inconclusive wiring=unproven" "token leg x-ratelimit-limit 60 (token dropped) -> wiring=unproven, inconclusive"
@@ -1736,6 +1788,39 @@ skip_out="$(env -u RUNNER_DEBUG bash -c '
 ' _ "$PROBE" 2>&1)" || true
 assert_eq "git:1:skipped
 http:1:unproven" "$skip_out" "FR1-1 / CQ-13: a deadline skip sets SHAPE_SKIPPED=1 in git_leg and http_leg, and keeps a measured unproven"
+
+# ---- Unit rows: which Location is followed (#14599) -------------------------------------------------------
+LOC_DIR="$TMP_ROOT/loc"
+assert_fixture_dir "$LOC_DIR"
+mkdir -p "$LOC_DIR"
+LOC_REPO="jikig-ai/mu1-fixture"
+LOC_OK="https://codeload.github.com/${LOC_REPO}/legacy.tar.gz/${FS}"
+loc_row() { # <label> <expected "rc REPLY"> [header line ...]
+  local label="$1" want="$2" got
+  shift 2
+  { printf 'HTTP/2 302\r\nx-ratelimit-limit: 5000\r\n'; (( $# == 0 )) || printf '%s\r\n' "$@"; printf '\r\n'; } > "$LOC_DIR/hdr"
+  got="$(env -u RUNNER_DEBUG bash -c '
+    source "$1" >/dev/null 2>&1 || { echo SOURCE_FAILED; exit 0; }
+    REPLY=unset; rc=0; fr_s2_follow_url "$2" "$3" "$4" || rc=$?
+    printf "%s %s\n" "$rc" "$REPLY"' _ "$PROBE" "$LOC_DIR/hdr" "$LOC_REPO" "$FS" 2>/dev/null)" || true
+  assert_eq "$want" "$got" "follow URL: ${label}"
+}
+loc_row "the bare archive URL is accepted" "0 $LOC_OK" "location: $LOC_OK"
+loc_row "a capitalised header name is accepted" "0 $LOC_OK" "Location: $LOC_OK"
+loc_row "a grant query is accepted" "0 ${LOC_OK}?token=AbC123" "location: ${LOC_OK}?token=AbC123"
+loc_row "no Location" "1 location_missing"
+loc_row "the valid Location twice" "1 location_repeated" "location: $LOC_OK" "location: $LOC_OK"
+loc_row "a valid Location then a foreign one" "1 location_repeated" "location: $LOC_OK" "location: https://example.invalid/x"
+loc_row "an empty value" "1 location_refused" "location:"
+loc_row "plain http" "1 location_refused" "location: http://${LOC_OK#https://}"
+loc_row "another host" "1 location_refused" "location: https://codeload.github.com.example.invalid/${LOC_REPO}/legacy.tar.gz/${FS}"
+loc_row "userinfo" "1 location_refused" "location: https://x@${LOC_OK#https://}"
+loc_row "another repo" "1 location_refused" "location: https://codeload.github.com/jikig-ai/mu1-fixture-fork/legacy.tar.gz/${FS}"
+loc_row "another SHA" "1 location_refused" "location: https://codeload.github.com/${LOC_REPO}/legacy.tar.gz/${FB}"
+loc_row "the SHA plus one character" "1 location_refused" "location: ${LOC_OK}0"
+loc_row "text after the URL" "1 location_refused" "location: ${LOC_OK} x"
+loc_row "an empty query" "1 location_refused" "location: ${LOC_OK}?"
+loc_row "a query with a quote" "1 location_refused" "location: ${LOC_OK}?token=a\"b"
 
 # ---- Unit rows: verdict table and precedence (the script sourced, functions only) -------------------------
 unit_out="$(env -u RUNNER_DEBUG bash -c '
@@ -2006,16 +2091,16 @@ printf '%s\n' "FR_S2 setup=fixture_drift reason=wrong_author fix=${BOOT_REL}:for
   "FR_S2_BOOTSTRAP fork=not_ready rerun=\"bash ${BOOT_REL} repair\"" > "$HINT_MUT"
 assert_eq "hints=2 bad=${BOOT_REL}:fork|\"bash ${BOOT_REL} repair\"" "$(hints_bad "$HINT_MUT" "$USAGE_SUBS")" "F3 mutation row: the old script:sub form, or an unknown subcommand, is caught"
 
-SCEN_FLOOR=108
+SCEN_FLOOR=111
 assert_eq "$SCEN_FLOOR" "$SCEN_COUNT" "canary property ran over exactly ${SCEN_FLOOR} scenarios"
 unmasked="$(grep -v '^::add-mask::' "$ALL_OUT" || true)"
 leaks=""
-for v in "$CANARY_TOKEN" "$JOB_CANARY" "$PEM_CANARY_LINE" "$DOPPLER_INST_CANARY" "PRIVATE KEY-----" "$basic"; do
+for v in "$CANARY_TOKEN" "$JOB_CANARY" "$PEM_CANARY_LINE" "$DOPPLER_INST_CANARY" "PRIVATE KEY-----" "$basic" "$GRANT_CANARY"; do
   [[ "$unmasked" == *"$v"* ]] && leaks+=" ${v:0:6}"
 done
-assert_eq "" "$leaks" "no canary token, job token, PEM byte or Basic value in any scenario's stdout/stderr"
+assert_eq "" "$leaks" "no canary token, job token, PEM byte, Basic value or codeload grant in any scenario's stdout/stderr"
 bad_lines="$(grep -vE '^(FR_S2 |FR_S2_BOOTSTRAP |::add-mask::|::error::FR_S2 |::error::FR_S2_BOOTSTRAP |bc_curl: |SOLEUR_CREDENTIAL_REFUSED )' "$ALL_OUT" | grep -v '^+' | head -3 || true)"
 assert_eq "" "$bad_lines" "every output line of every scenario is fixed vocabulary"
 
-MIN_TESTS=389
+MIN_TESTS=429
 print_results "$MIN_TESTS"

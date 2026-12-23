@@ -6,12 +6,12 @@ Plan: `knowledge-base/project/plans/2026-12-23-fix-fr-s2-probe-codeload-token-30
 
 ## 1. Tests first (plan Phase 1)
 
-- [ ] 1.1 Stub: URL from stdin config, `-H` inspection, API 302 for every SHA, `legacy.tar.gz` route with its own override key, exit-18 override (items 1, 2)
-- [ ] 1.2 `clean` assertions, replacing the stale 302 row (item 3)
-- [ ] 1.3 Scenarios `follow-bad`, `follow-cut`, `follow-grant`, and the non-gzip override in `ctl-iii` (items 4 to 6)
-- [ ] 1.4 Unit rows for `fr_s2_follow_url` (item 7)
-- [ ] 1.5 Pins, counts 8 to 12, `SCEN_FLOOR` 111, `MIN_TESTS` (items 8, 9)
-- [ ] 1.6 Run the suite (about 280 s), save only the `FAIL:` label lines and the count to `red-run.md` here
+- [x] 1.1 Stub: URL from stdin config, `-H` inspection, API 302 for every SHA, `legacy.tar.gz` route with its own override key, exit-18 override (items 1, 2)
+- [x] 1.2 `clean` assertions, replacing the stale 302 row (item 3)
+- [x] 1.3 Scenarios `follow-bad`, `follow-cut`, `follow-grant`, and the non-gzip override in `ctl-iii` (items 4 to 6)
+- [x] 1.4 Unit rows for `fr_s2_follow_url` (item 7)
+- [x] 1.5 Pins, counts 8 to 12, `SCEN_FLOOR` 111, `MIN_TESTS` (items 8, 9)
+- [x] 1.6 Run the suite (about 280 s), save only the `FAIL:` label lines and the count to `red-run.md` here
 
 ## 2. Fix (plan Phase 2 and Design)
 
