@@ -54,6 +54,7 @@ A row is added when the run is dispatched and completed when it ends. Discarded 
 | 8 | W2 | 4 | 51422914508 | 6fa9b2581015aa44b1a7ded22e33a0163a89073a | 2026-12-23T19:47:39Z | ok | 1694 | 1.928 | none | 2 |
 | 9 | W1 | 5 | 51429060637 | d57873e871f7c5e9f67af74236a1c93737df59b0 | 2026-12-23T20:18:50Z | ok | 2783 | 1.773 | none | 1 |
 | 10 | W2 | 5 | 51438463220 | 6fa9b2581015aa44b1a7ded22e33a0163a89073a | 2026-12-23T21:08:09Z | ok | 1715 | 1.824 | none | 0 |
+| 11 | W2 | S2 smoke | 51445563232 | 2f1821774bedd4d817e10571e2057aafa0c837ba | 2026-12-23T21:45:53Z | running | | | | |
 
 ## Gate table
 
