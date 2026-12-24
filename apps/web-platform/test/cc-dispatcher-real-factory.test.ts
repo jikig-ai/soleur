@@ -157,6 +157,9 @@ vi.mock("@/server/agent-runner", () => ({
   patchWorkspacePermissions: mockPatchWorkspacePermissions,
 }));
 
+// Real; one row lets it pass in production to reach the relay check behind it.
+vi.mock("@/server/agent-shim-enforcement", { spy: true });
+
 // #10455 (a): these suites replace both builders with mocks, so the spawn-time seccomp agreement
 // assertion (which reads the posture the REAL buildAgentSandboxConfig records) is a no-op here. The
 // real pairing is pinned by test/agent-sandbox-seccomp-selector.test.ts.
@@ -578,6 +581,7 @@ import { releaseBrokerSessionCa } from "@/server/broker-session-files";
 import { RESOLVE_TIMEOUT_MS } from "@/server/resolve-protected-branches";
 import { createApprovalGateDeps } from "@/server/approval/gate";
 import { recordSandboxPosture } from "@/server/agent-sandbox-seccomp";
+import { assertShimEnforced } from "@/server/agent-shim-enforcement";
 import { __resetAgentAuthDedupeForTests } from "@/server/agent-auth-failure";
 import { _resetResolverDivergenceDedupeForTests } from "@/server/repo-resolver-divergence";
 import { createCanUseTool } from "@/server/permission-callback";
@@ -781,6 +785,19 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
     await realSdkQueryFactory(makeArgs());
     expect(mockGetUserApiKey).toHaveBeenCalled();
     expect(mockQuery).toHaveBeenCalledOnce();
+  });
+
+  it("a production session without the model relay is refused before the key is read", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    const gate = vi.mocked(assertShimEnforced).mockClear().mockImplementationOnce(() => {});
+    try {
+      await expect(realSdkQueryFactory(makeArgs())).rejects.toMatchObject({ name: "AgentSessionsPausedError", fault: "model_relay" });
+      expect(gate).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(mockGetUserApiKey).not.toHaveBeenCalled();
+    expect(mockQuery).not.toHaveBeenCalled();
   });
 
   // -------------------------------------------------------------------------
