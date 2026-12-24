@@ -51,6 +51,7 @@ describe("which cause gets which notice (the end-cause table)", () => {
     ["refused", "b1-refused", "refused"],
     ["refused", "mint-failed", "refused"],
     ["refused", "spawn-failed", "refused"],
+    ["refused", "repository-fork-network", "refusedForkNetwork"],
     // CPO P4, CTO R8: an empty scope is not "no repository connected" unless the tombstone carries the marker (fail-safe).
     ["refused", "scope-empty", "refused"],
   ] as const)("%s (stage %s) -> %s", (cause, stage, key) => {
@@ -185,6 +186,7 @@ describe("the texts: constant copy-deck rows (AC-L17, CLO L8)", () => {
     ["web-off, flag-off (F1; opens with the `session-restart-required` cause sentence, session block shared with token-expiry; CPO ruling and copywriter sign-off 2026-12-11, C4)", "sessionRestart"],
     ["refused, default (F1, F2; copywriter sign-off owed, C4)", "refused"],
     ["refused, no connected repository (F1, CPO Q5, P-h variant b; copywriter sign-off owed, C4)", "refusedNoRepository"],
+    ["refused, private repository in a fork network (#13946 item 4; CPO text 2026-12-24)", "refusedForkNetwork"],
   ];
 
   it.each(BY_LABEL)("%s equals the deck row byte for byte", (label, key) => {
@@ -223,7 +225,7 @@ describe("the texts: constant copy-deck rows (AC-L17, CLO L8)", () => {
   it("the platform-tool sentence names a tool only if it is in the tool list, and the user opens the pull request (CPO review P3)", () => {
     const TOOLS =
       "Use the platform tools instead if they are in your tool list: `github_push_branch` for a push, and the `github_read_*` and `github_list_*` tools to read. After a push, the user opens the pull request for that branch on GitHub.";
-    for (const key of ["chainDead", "tokenExpiry", "sessionRestart", "refused"] as const) expect(EGRESS_CHAIN_NOTICES[key], key).toContain(TOOLS);
+    for (const key of ["chainDead", "tokenExpiry", "sessionRestart", "refused", "refusedForkNetwork"] as const) expect(EGRESS_CHAIN_NOTICES[key], key).toContain(TOOLS);
     expect(EGRESS_CHAIN_NOTICES.refusedNoRepository).not.toContain("github_push_branch");
   });
 

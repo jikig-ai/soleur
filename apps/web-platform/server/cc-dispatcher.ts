@@ -238,7 +238,7 @@ import {
 } from "./egress-forwarder";
 import { disposeEgressChain, egressChainStatus, EGRESS_CHAIN_ROOT, isEgressChainLive } from "./egress-chain";
 import { errnoCode, errorClass } from "./errno-code";
-import { createEgressChainNoticeHook } from "./egress-chain-notice-hook";
+import { createEgressChainNoticeHook, EGRESS_CHAIN_NOTICES } from "./egress-chain-notice-hook";
 import {
   BROKER_LIVE_PROMPT_ADDENDUM,
   brokerFlagReadsOff,
@@ -777,7 +777,8 @@ const GH_NO_NETWORK_PROMPT_ADDENDUM =
   "then the user starts a new conversation).";
 
 // #11637 PR-3b2 review (CPO P4): every OTHER session with no GitHub token: a connected repository whose mint failed, a
-// session that cannot write, a degraded repository read, a flag-1 refusal, an admitted session whose chain did not go live.
+// session that cannot write, a degraded repository read, a flag-1 refusal, an admitted session whose chain did not go live
+// (except a fork-network refusal, which gets GH_FORK_NETWORK below).
 // It names no cause and no remedy, so it never sends an Owner to disconnect a connected repository. GH_NO_NETWORK (the Set
 // Up Project text) is kept only for a session whose repository read says "not connected" and was not degraded.
 const GH_UNAVAILABLE_PROMPT_ADDENDUM =
@@ -785,6 +786,11 @@ const GH_UNAVAILABLE_PROMPT_ADDENDUM =
   "`gh` and git network commands (push/fetch/pull/ls-remote) have no GitHub access in this session. Do NOT run them: " +
   "they will fail, and the platform will not retry them. Use the GitHub platform tools if they are in your tool list. If " +
   "the user asks for something those tools can't do, tell them it can't be done from this conversation right now.";
+
+// #13946 item 4 (CTO T6): an admitted session whose mint refused a private repository in a fork network. The body is the notice's
+// own text: GH_UNAVAILABLE forbids the commands that trigger the notice, so an obedient agent would never learn the cause.
+const GH_FORK_NETWORK_PROMPT_ADDENDUM =
+  "## GitHub access unavailable in this session\n" + EGRESS_CHAIN_NOTICES.refusedForkNetwork;
 
 // feat-open-web-egress (#9534) — appended ONLY to an entitled session (the
 // webEgress handle's presence is the entitled+forwarder-verified condition).
@@ -4223,6 +4229,8 @@ export const realSdkQueryFactory: QueryFactory = async (
     // is the generation the notice hook keys on: the live chain's, or the refusal tombstone's.
     let brokerChain: Extract<BrokerChainOutcome, { kind: "live" }> | undefined;
     let brokerNoticeGeneration: number | undefined = brokerPosture.kind === "refused" ? brokerPosture.generation : undefined;
+    // Why an admitted session's chain did not start; kept outside the try, so a later forwarder failure does not lose it.
+    let brokerRefusedStage: Extract<BrokerChainOutcome, { kind: "refused" }>["stage"] | undefined;
     if (webEgressEntitled && mode.runRepoLifecycle) {
       try {
         let chainForwarder: { token: string; port: number; pid?: number } | undefined;
@@ -4239,6 +4247,8 @@ export const realSdkQueryFactory: QueryFactory = async (
           if (started.kind === "live") {
             brokerChain = started;
             chainForwarder = started.forwarder;
+          } else {
+            brokerRefusedStage = started.stage;
           }
         }
         const fwd =
@@ -4310,9 +4320,13 @@ export const realSdkQueryFactory: QueryFactory = async (
         gitAskpassScriptPath = undefined;
       }
     }
-    // An admitted session whose chain did not go live is today's no-token session (F2): it gets the no-network addendum.
+    // An admitted session whose chain did not go live is today's no-token session (F2): it gets the no-network addendum, or,
+    // when the mint refused a repository in a fork network, the section that names that cause.
+    const brokerForkNetworkSuffix = brokerRefusedStage === "repository-fork-network" ? `\n\n${GH_FORK_NETWORK_PROMPT_ADDENDUM}` : "";
     const brokerNoNetworkSuffix =
-      brokerPosture.kind === "admitted" && !(brokerChain && brokerCaBundlePath) ? `\n\n${noTokenGithubAddendum}` : "";
+      brokerPosture.kind === "admitted" && !(brokerChain && brokerCaBundlePath) && brokerForkNetworkSuffix === ""
+        ? `\n\n${noTokenGithubAddendum}`
+        : "";
     const brokerLiveOptions =
       brokerChain && brokerCaBundlePath && webEgress
         ? { brokerPlaceholder: brokerChain.brokerPlaceholder, caBundlePath: brokerCaBundlePath, noProxy: brokerChain.noProxy, injectHosts: brokerChain.injectHosts }
@@ -4427,6 +4441,8 @@ export const realSdkQueryFactory: QueryFactory = async (
           // CPO P6: the live chain's section, the last GitHub section (a live chain implies a live forwarder, so the
           // failed-to-start line below is empty whenever this is present).
           (brokerLiveOptions ? `\n\n${BROKER_LIVE_PROMPT_ADDENDUM}` : "") +
+          // Same place, never both: after the public-repositories-only sentence, so that is not read as the cause.
+          brokerForkNetworkSuffix +
           startFailedSuffix,
         resumeSessionId: safeResumeSessionId,
         // feat-open-web-egress (#9534) — live forwarder handle. Presence IS

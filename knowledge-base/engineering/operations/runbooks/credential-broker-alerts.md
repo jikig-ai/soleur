@@ -181,7 +181,7 @@ their own `["egress-chain-refused", "b1-refused"]` issue and are excluded from t
 
 | Stage | What failed | Read first / Action |
 |---|---|---|
-| `mint-failed` | The scoped GitHub App installation token could not be minted (or failed repository-scope readback). | Check GitHub's status and `feature:github-app` Sentry issues from the same window (private key, installation access, or GitHub API 5xx). If the GitHub App installation lost access to a listed repo, fix the installation; do not fall back to an unscoped token. |
+| `mint-failed` | The scoped GitHub App installation token could not be minted (or failed repository-scope readback). | Check GitHub's status and `feature:github-app` Sentry issues from the same window (private key, installation access, or GitHub API 5xx). If the GitHub App installation lost access to a listed repo, fix the installation; do not fall back to an unscoped token. For a readback refusal, search Better Stack for `Scoped installation token readback refused` in the event's time window and read `reason` (the line carries `installationId`, not the conversation id). `repository-fork-fields-missing` means GitHub's reply for a repository that is not public no longer carries `private`, `fork`, `forks_count` or `allow_forking` in the expected type: compare it with GitHub's current API description and fix the check in `mintScopedInstallationToken`. Never treat a missing field as safe. |
 | `spawn-failed` (pre-spawn, `extra.step` set) | `startBrokerChain` refused before invoking `spawnEgressChain`: `hash-key` (`SENTRY_USERID_PEPPER` unset/empty), `channel-deps` / `no-channel-deps`, `forwarder-spawn`, `posture`, or `admission`. | For `hash-key`, restore `SENTRY_USERID_PEPPER` in Doppler `prd` and redeploy (same root cause as `approval-key-unavailable`). For `forwarder-spawn` or `channel-deps`, search Better Stack for `<conversationId>` and compare against the latest deploy (`gh run list --workflow web-platform-release.yml --event workflow_run -L 5`). |
 | `spawn-failed` (in-spawn, `op:spawn-step-failed` in Better Stack) | `spawnEgressChain` failed at step `chain-cap`, `root`, `tmpfs`, `certs`, `render`, `hook`, `handshake`, `readiness`, `probe`, or `arm`, and tore down its group, token, and tmpfs dir cleanly. | Read the `step` field on `op:spawn-step-failed` and the session's `egress chain child line` entries in Better Stack. `chain-cap` means the host hit its 4-chain concurrency cap (`MAX_CONCURRENT_EGRESS_CHAINS`); the conversation recovers on next cold dispatch once a slot frees. `tmpfs`/`root` points to `/dev/shm` mount or quota; `hook`/`handshake`/`readiness`/`probe` right after a release points to a broken hook bundle or `iron-proxy` binary in the image. |
 
@@ -190,6 +190,10 @@ their own `["egress-chain-refused", "b1-refused"]` issue and are excluded from t
 event's timestamp with the latest `web-platform-release.yml` deploy, turn off `credential-broker` for the affected
 workspace (`soleur:flag-set-role`) if needed, and roll back through the normal release path. Resolve the Sentry issue
 after triage; never archive it.
+
+**Exception: `reason: repository-fork-fields-missing`.** It repeats in every new conversation until the check or GitHub's
+reply changes. Do not turn `credential-broker` off to clear it: with the flag off, the session gets today's unscoped token
+without the fork-network check.
 
 ## egress-chain-flag-unreadable
 
@@ -240,6 +244,15 @@ These events reach Sentry under `feature:egress-chain` but page nobody. Read the
   level while the mirror reads 1 (paged by `egress-chain-flag-unreadable`, above), a non-paging warning for a failed read
   while it reads 0, nothing for a fallen-back read at mirror 0 (CTO fix-round R2, fix-round-2 R2, CTO-4). Only `mirror:1`
   is an outage. `flagsmith_configured: false` means the process has no Flagsmith client, so every read falls back.
+- **`chain-refused` (`stage: repository-fork-network`)** (fingerprint `["egress-chain-refused", "repository-fork-network"]`).
+  The scoped mint refused, and revoked, the session's token because a repository that is not public is a fork, has forks or
+  allows forking (ADR-325, amendment of 2026-12-24). It is a policy refusal, not an outage. Every new conversation on that
+  repository is refused again until the repository changes; the agent's notice says so. The matching Better Stack line is
+  `Scoped installation token readback refused` with `reason: repository-fork-network` and `installationId`; it names
+  neither the repository nor the failing condition, so read the repository's `fork`, `forks_count` and `allow_forking` on
+  GitHub. Turning forking off helps only if the repository is not a fork and has no forks. Deleting a fork is not a fix:
+  its objects may stay readable. Do not turn `credential-broker` off to clear it: with the flag off, the session gets
+  today's unscoped token without this check.
 - **`channel-dep-failed`** (tags `request` and `code` from closed sets; fingerprint
   `["egress-chain-channel-dep-failed", <request>, <code>]`; `extra.conversationId`). A failure inside one of the
   dispatcher-side socketpair channel dependencies (`readFlag`, `readWebAccess`, `listLive`, `consume`, `createVend`),

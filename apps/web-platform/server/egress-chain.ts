@@ -110,8 +110,18 @@ export type ChainDeadStage = (typeof CHAIN_DEAD_STAGES)[number];
  * `chain-refused` stages (F2, R14): no chain for a session whose flag is on. `scope-empty` is a pino line only, and so are
  * `web-off` (flag on, the workspace's web access off or its read failed) and `flag-unreadable` (the flag read fell back or
  * failed while the env mirror is 1; the Flagsmith reader already reports the failure, debounced) (CTO R1).
+ * `repository-fork-network` is the mint's policy refusal of a private repository that is a fork, has forks or allows forking:
+ * a Sentry event that does not page (ADR-325, amendment of 2026-12-24).
  */
-export const CHAIN_REFUSED_STAGES = Object.freeze(["b1-refused", "scope-empty", "mint-failed", "spawn-failed", "web-off", "flag-unreadable"] as const);
+export const CHAIN_REFUSED_STAGES = Object.freeze([
+  "b1-refused",
+  "scope-empty",
+  "mint-failed",
+  "spawn-failed",
+  "web-off",
+  "flag-unreadable",
+  "repository-fork-network",
+] as const);
 export type ChainRefusedStage = (typeof CHAIN_REFUSED_STAGES)[number];
 
 /** The spawn step a `spawn-failed` happened at: a closed set, logged (never in Sentry) for the Phase 10 rows. */
@@ -634,8 +644,8 @@ export function renderInjectorConfig(o: InjectorConfigInput): string {
 const PINO_ONLY_REFUSAL = { "scope-empty": "empty scope", "web-off": "web access off", "flag-unreadable": "flag unreadable" } as const;
 
 /**
- * `chain-refused` (F2): Sentry for `b1-refused`, `mint-failed` and `spawn-failed`; `scope-empty`, `web-off` and
- * `flag-unreadable` are a pino info line only (R14; CTO R1).
+ * `chain-refused` (F2): Sentry for `b1-refused`, `mint-failed`, `spawn-failed` and `repository-fork-network`; `scope-empty`,
+ * `web-off` and `flag-unreadable` are a pino info line only (R14; CTO R1).
  * The Phase 6 seam calls this for `b1-refused` with the workspace id and the failed condition's name in `extra`, and for its
  * own pre-spawn `spawn-failed` with the `step`.
  */
@@ -1243,8 +1253,8 @@ async function waitFor(io: EgressChainIo, ms: number, cond: () => boolean | Prom
 
 /**
  * Spawns the session's chain (see the header for the order). Never throws. Resolves `ok` only after the forwarder
- * acknowledged the arm line; any failure leaves nothing behind and reports `chain-refused` (Sentry for `mint-failed` and
- * `spawn-failed`, a pino line for `scope-empty`).
+ * acknowledged the arm line; any failure leaves nothing behind and reports `chain-refused` (Sentry for `mint-failed`,
+ * `spawn-failed` and `repository-fork-network`, a pino line for `scope-empty`).
  */
 export async function spawnEgressChain(input: EgressChainSpawnInput, ioOverrides: Partial<EgressChainIo> = {}): Promise<EgressChainSpawnOutcome> {
   const io: EgressChainIo = { ...defaultIo(), ...ioOverrides };
@@ -1339,6 +1349,7 @@ export async function spawnEgressChain(input: EgressChainSpawnInput, ioOverrides
       });
     } catch (err) {
       if (err instanceof ScopedMintError && err.reason === "scope-empty") throw new SpawnFailure("scope-empty", "mint");
+      if (err instanceof ScopedMintError && err.reason === "repository-fork-network") throw new SpawnFailure("repository-fork-network", "mint");
       throw new SpawnFailure("mint-failed", "mint");
     }
     if (gone()) {
