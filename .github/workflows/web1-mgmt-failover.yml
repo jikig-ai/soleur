@@ -300,15 +300,16 @@ jobs:
           printf 'TUNNEL_ACCOUNT_ID=%s\nTUNNEL_ID=%s\n' "$TUNNEL_ACCOUNT_ID" "$TUNNEL_ID" >> "$GITHUB_ENV"
 
           conn_code="$(doppler run --preserve-env -p soleur -c prd_terraform -- \
-            bash -c '
+            bash -s -- "${PLAN_DIR}/live-connections.json" <<'WMFG_CF_CONN_EOF'
               case "$-" in *x*) exit 78 ;; esac
               set -euo pipefail
-              _bearer_ok() { local LC_ALL=C; case "${1:-}" in ""|*[!A-Za-z0-9._~+/=-]*) return 1 ;; esac; }
+              _bearer_ok() { local LC_ALL=C; case "${1:-}" in ''|*[!A-Za-z0-9._~+/=-]*) return 1 ;; esac; }
               _bearer_ok "${CF_API_TOKEN:-}" || exit 121
               curl --disable --noproxy "*" -sS --max-time 20 -o "$1" -w "%{http_code}" --config - \
                 "https://api.cloudflare.com/client/v4/accounts/${TUNNEL_ACCOUNT_ID}/cfd_tunnel/${TUNNEL_ID}/connections" \
-                < <(printf "header = \"Authorization: Bearer %s\"\n" "$CF_API_TOKEN")
-            ' _ "${PLAN_DIR}/live-connections.json")" || conn_code="000"
+                < <(printf 'header = "Authorization: Bearer %s"\n' "$CF_API_TOKEN")
+          WMFG_CF_CONN_EOF
+          )" || conn_code="000"
           census_rc=0
           census_out="$(web1_mgmt_verify_connector_census "$conn_code" "$(cat "${PLAN_DIR}/live-connections.json" 2>/dev/null || true)" \
             "${GITHUB_WORKSPACE}/apps/web-platform/infra/tunnel-connector-holders.lock")" || census_rc=$?
@@ -373,15 +374,16 @@ jobs:
               fi
               cf_zone_id="$(web1_mgmt_cf_zone_id)"
               dns_code="$(doppler run --preserve-env -p soleur -c prd_terraform -- \
-                bash -c '
+                bash -s -- "${PLAN_DIR}/live-dns-list.json" "$cf_zone_id" <<'WMFG_CF_DNS_EOF'
                   case "$-" in *x*) exit 78 ;; esac
                   set -euo pipefail
-                  _bearer_ok() { local LC_ALL=C; case "${1:-}" in ""|*[!A-Za-z0-9._~+/=-]*) return 1 ;; esac; }
+                  _bearer_ok() { local LC_ALL=C; case "${1:-}" in ''|*[!A-Za-z0-9._~+/=-]*) return 1 ;; esac; }
                   _bearer_ok "${CF_API_TOKEN:-}" || exit 121
                   curl --disable --noproxy "*" -sS --max-time 20 -o "$1" -w "%{http_code}" --config - \
                     "https://api.cloudflare.com/client/v4/zones/${2}/dns_records?type=A&name=app.soleur.ai" \
-                    < <(printf "header = \"Authorization: Bearer %s\"\n" "$CF_API_TOKEN")
-                ' _ "${PLAN_DIR}/live-dns-list.json" "$cf_zone_id")" || dns_code="000"
+                    < <(printf 'header = "Authorization: Bearer %s"\n' "$CF_API_TOKEN")
+          WMFG_CF_DNS_EOF
+              )" || dns_code="000"
               if [[ "$dns_code" == "200" ]] && jq -e '.success == true and (.result | type == "array") and (.result | length == 1)' "${PLAN_DIR}/live-dns-list.json" >/dev/null 2>&1; then
                 jq '{success: true, result: .result[0]}' "${PLAN_DIR}/live-dns-list.json" > "${PLAN_DIR}/live-apex-rec.json"
                 chmod 600 "${PLAN_DIR}/live-apex-rec.json"
@@ -459,15 +461,16 @@ jobs:
           elif [[ "$PHASE" == "MGMT_FALLBACK" ]]; then
             cf_zone_id="$(web1_mgmt_cf_zone_id)"
             post_dns_code="$(doppler run --preserve-env -p soleur -c prd_terraform -- \
-              bash -c '
+              bash -s -- "${PLAN_DIR}/post-apply-dns-list.json" "$cf_zone_id" <<'WMFG_CF_POST_DNS_EOF'
                 case "$-" in *x*) exit 78 ;; esac
                 set -euo pipefail
-                _bearer_ok() { local LC_ALL=C; case "${1:-}" in ""|*[!A-Za-z0-9._~+/=-]*) return 1 ;; esac; }
+                _bearer_ok() { local LC_ALL=C; case "${1:-}" in ''|*[!A-Za-z0-9._~+/=-]*) return 1 ;; esac; }
                 _bearer_ok "${CF_API_TOKEN:-}" || exit 121
                 curl --disable --noproxy "*" -sS --max-time 20 -o "$1" -w "%{http_code}" --config - \
                   "https://api.cloudflare.com/client/v4/zones/${2}/dns_records?type=A&name=app.soleur.ai" \
-                  < <(printf "header = \"Authorization: Bearer %s\"\n" "$CF_API_TOKEN")
-              ' _ "${PLAN_DIR}/post-apply-dns-list.json" "$cf_zone_id")" || post_dns_code="000"
+                  < <(printf 'header = "Authorization: Bearer %s"\n' "$CF_API_TOKEN")
+          WMFG_CF_POST_DNS_EOF
+            )" || post_dns_code="000"
             if [[ "$post_dns_code" != "200" ]] || ! jq -e '.success == true and (.result | type == "array") and (.result | length == 1)' "${PLAN_DIR}/post-apply-dns-list.json" >/dev/null 2>&1; then
               echo "::error::web1-mgmt-failover MGMT_FALLBACK post-apply Cloudflare DNS readback failed (http=${post_dns_code})."
               exit 1
