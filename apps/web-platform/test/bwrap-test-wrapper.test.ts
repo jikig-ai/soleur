@@ -239,6 +239,7 @@ const REAL_SDK_FILES: Record<string, { class: Class; why?: string }> = {
   "scripts/dev-probe-destroy-ask.ts": { class: "unshimmed", why: "a developer's probe of the approval callback, run by hand" },
   "scripts/spike/cache-control-forwarding.ts": { class: "unshimmed", why: "measures request fields; it runs no Bash" },
   "test/canusertool-caching.test.ts": { class: "unshimmed", why: "asks for Read only: Bash is disallowed" },
+  "test/model-relay-cli-traffic.test.ts": { class: "unshimmed", why: "watches where the CLI connects; the stub answers with text, so no Bash runs" },
   "test/infra/egress-chain/sdk-sandbox-driver.mts": { class: "unshimmed", why: "measures the egress chain, not the sandbox's masks" },
 };
 

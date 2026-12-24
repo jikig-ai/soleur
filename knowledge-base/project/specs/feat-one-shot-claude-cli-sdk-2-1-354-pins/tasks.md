@@ -10,7 +10,7 @@ The plan holds the detail and the pass conditions. `Ref #14551`, never `Closes`.
 
 ## 1. Group A, first and blocking
 
-- [ ] 1.1 (1b.1) Settings precedence on both pins, run by the lead. Follow the publication rule in the plan.
+- [x] 1.1 (1b.1) Settings precedence on both pins, run by the lead. Follow the publication rule in the plan. Finished 2026-12-24.
 
 ## 2. Stub commit
 
@@ -19,7 +19,7 @@ The plan holds the detail and the pass conditions. `Ref #14551`, never `Closes`.
 ## 3. Group B, measurements (parallel after 3.1; results go to `pr-evidence.md`)
 
 - [x] 3.1 (1b.3) Name the invocation without the selector variable; report any `--args`
-- [ ] 3.2 (1b.2) Changelog, four readers; hits equal rows (one row closes together with 1.1)
+- [x] 3.2 (1b.2) Changelog, four readers; hits equal rows (the last row closed together with 1.1)
 - [x] 3.3 (1b.4) Approval cards on both pins: the read-only set and the must-ask set
 - [x] 3.4 (1b.4) Compaction threshold on both pins; cost per warm turn and per cold resume
 
@@ -70,7 +70,7 @@ The plan holds the detail and the pass conditions. `Ref #14551`, never `Closes`.
 
 ## 10. Group H, re-measure
 
-- [ ] 10.1 (1b.8a) The check table, on the installed packages
+- [ ] 10.1 (1b.8a) The check table, on the installed packages; also needless Bash prompts (changelog 2.1.354, line 94)
 - [ ] 10.2 If it is before 2026-12-24 18:19:03 UTC: write the resume state and stop
 - [ ] 10.3 (1b.8b) Network-cache re-measure; `MEASURED_BASELINE`; ADR-278 addendum
 - [ ] 10.4 (1b.8c) ADR amendments; `sdk-bump-verified:` commit

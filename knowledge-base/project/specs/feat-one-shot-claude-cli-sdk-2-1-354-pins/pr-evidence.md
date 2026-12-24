@@ -67,7 +67,7 @@ Four readers, 4,289 lines, 1,157 hits and 1,157 rows. Rows that asked for a meas
 | Tools and skills in a session | same tools, same 128 skills, three more built-in mods |
 | Blocked host in the sandbox, with and without web access | same refusal, no request to the callback |
 
-Closed by reading, not by a run: Code Mode hooks (our sessions do not have that tool); tools whose schema starts with `anyOf` (the change only adds missing tools); messages sent during a turn now count as the user's (our callback does not use that distinction); files not attached again after compaction (Claude can read them again). One row closes together with task 1.1.
+Closed by reading, not by a run: Code Mode hooks (our sessions do not have that tool); tools whose schema starts with `anyOf` (the change only adds missing tools); messages sent during a turn now count as the user's (our callback does not use that distinction); files not attached again after compaction (Claude can read them again). The last row closed together with task 1.1. One more row, needless Bash prompts, is measured with the check table.
 
 Not measured, with the reason: sign-in of the four plugin MCP servers (offline they only fail; their tools pass our callback as before); web fetch through the live egress chain and TLS with the broker's own certificate (both need the chain running).
 

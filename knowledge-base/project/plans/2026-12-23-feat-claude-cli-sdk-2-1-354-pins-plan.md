@@ -29,7 +29,7 @@ This plan re-uses the measurements and rulings of the first plan, called "the pa
 
 **Two things decide the merge date:**
 
-1. **Task 1b.1 is unmeasured and comes first.** This PR does not merge until it is finished.
+1. **Task 1b.1 comes first.** This PR does not merge until it is finished. (Finished on 2026-12-24.)
 2. **The earliest merge is after 2026-12-24 18:19:03 UTC, even with the operator's waiver.** The waiver covers the lockfiles. A required test also needs a re-measurement of 0.3.354 by a script that enforces the same 3-day floor itself (H8). The parent plan missed this. Everything else can be finished before then.
 
 ## Research Insights
@@ -110,10 +110,9 @@ This plan re-uses the measurements and rulings of the first plan, called "the pa
 
 ## Operator Holds
 
-- Hold: "task 1b.1 (settings precedence, measured on both pins with the production env, offline API interception and a positive control) is still unmeasured, comes first, and blocks the merge while the answer is yes"
 - Hold: Operator-authorizes: merge PR #14582 at a time when the owner can read email and use a terminal for the next 4 hours
 
-The first line is removed only when 1b.1 is finished. The second is the CPO's condition: both bypass alerts are email only, only the owner can pause sessions, and the gate is disarmed on this deploy. Without that confirmation the merge waits. Do not enable auto-merge while either line stands. `hold-gate-eval.sh` reports both as standing but exits 3, which does not stop `soleur:ship` by itself, so the check by hand at the draft exit is what enforces them.
+A first hold, for task 1b.1, was removed on 2026-12-24 when that task was finished. The remaining one is the CPO's condition: both bypass alerts are email only, only the owner can pause sessions, and the gate is disarmed on this deploy. Without that confirmation the merge waits. Do not enable auto-merge while it stands. `hold-gate-eval.sh` reports it as standing but exits 3, which does not stop `soleur:ship` by itself, so the check by hand at the draft exit is what enforces them.
 
 ## Implementation Phases
 
@@ -670,7 +669,7 @@ Threat model: accidental drift in Guards 1 to 3. Guard 4 covers a faulty image, 
 
 ### Before merge
 
-- [ ] 1b.1 is finished, as defined in group A.
+- [x] 1b.1 is finished, as defined in group A.
 - [ ] The new pin without the admin file is reported as `shim_bypassed`. In tests, the armed gate turns that verdict alone into a canary rollback, and no other verdict blocks.
 - [ ] The gate ships disarmed. Tests show `gate_armed=` and `would_block=` on the smoke row for every verdict class. Until it is armed under #10548 after the soak, a bypass is detected and paged, not blocked.
 - [ ] The invocation without the selector variable is named by its argv and wraps no user command. The unix-deny selector still makes `AF_UNIX` fail.

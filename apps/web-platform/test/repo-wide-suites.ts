@@ -189,6 +189,9 @@ export const REPO_WIDE_SUITES: readonly string[] = [
   // PR #13387 review (E10): reads the flag-set-role flip map under plugins/ to pin the pause-flag wiring
   "test/workspace-tree-erasure-wiring.test.ts",
   "test/worktree-config-seed.test.ts",
+  // #14551: both use files under plugins/soleur (the git fixture helper, the real worktree-manager.sh)
+  "test/worktree-enter-sandbox.test.ts",
+  "test/worktree-tools.test.ts",
   "test/worktree-id-validation.test.ts",
   "test/ws-context-validation.test.ts",
   "test/ws-resume-by-context-path.test.ts",

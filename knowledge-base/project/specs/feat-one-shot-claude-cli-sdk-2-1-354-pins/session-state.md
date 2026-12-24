@@ -23,4 +23,4 @@ soleur:plan, soleur:plan-review, soleur:deepen-plan, soleur:engineering:cto
 
 - constraint: Ref 14551, do not close it, PR 2 follows. Model ids stay on 5.5 in this PR.
 - constraint: Release-age floor waived once on 2026-12-23 for claude-code 2.1.354 and claude-agent-sdk 0.3.354 and their platform packages, lockfile regeneration only.
-- constraint: Task 1b.1 settings precedence blocks shipping.
+- constraint: Task 1b.1 settings precedence blocks shipping. Finished 2026-12-24.
