@@ -38,25 +38,25 @@
 
 ## Phase 3: `W31` Dark-Gated Customer UI Surfaces & WebSocket Provenance Delta
 
-- [ ] 3.1 Gate `apps/web-platform/app/(dashboard)/dashboard/settings/services/page.tsx` via two-stage fail-closed `Promise.all` and `rolloutEnabled || presence.hasAnyRows` (0 OpenRouter DOM & 0 client fetches when dark+empty; `safe_lifecycle_only` recovery controls when dark+non-empty; 13 cards preserved on workspace/presence error).
-- [ ] 3.2 Extend shared UI primitives for `W31` WCAG 2.2 AA & `ADR-255` compliance:
-  - [ ] 3.2.1 Edit `apps/web-platform/components/ui/error-card.tsx` (`text-red-300 -> text-red-700 dark:text-red-400`).
-  - [ ] 3.2.2 Edit `apps/web-platform/components/ui/responsive-modal.tsx` (`role?: "dialog" | "alertdialog"`, React 19 `initialFocusRef?: RefObject<HTMLElement | null>` prioritized ahead of mobile sticky Close via latest-ref inside `[open, mounted]`).
-- [ ] 3.3 Implement the 7 modular settings components under `apps/web-platform/components/settings/opencode/` + `apps/web-platform/components/chat/opencode-refusal-banner.tsx` covering all 18 `delta-v2.pen` frames:
-  - [ ] 3.3.1 Create `opencode-byok-settings-section.tsx` (Frames `01`, `full` vs `safe_lifecycle_only` orchestration).
-  - [ ] 3.3.2 Create `opencode-connect-wizard.tsx` (Frames `02`, `02b`, `02c`, `04`, `04b`; key input hygiene, 7 unchecked Step-2 checkboxes, `04b` omitting `Start fresh validation`).
-  - [ ] 3.3.3 Create `opencode-rotation-status-card.tsx` (Frames `03`, `04`, `04b`, `07`; role-scoped, zero rollback, zero `"Retry update"`).
-  - [ ] 3.3.4 Create shared `opencode-notice-card.tsx` (`variant="route_mismatch"` Frames `05`/`05b` with 5 concrete controls; `variant="safety_pause"` Frames `08`/`08b` with 6 concrete controls; `variant="managed_coming_later"` Frame `12` with verbatim `CLO L4` notice, 0 CTAs, and 0 public prices).
-  - [ ] 3.3.5 Create `opencode-delete-dialog.tsx` (Frames `06`, `07`; extended `ResponsiveModal` `alertdialog`, `Cancel` initial focus, `ADR-255` modal lock, `AbortSignal.timeout`).
-  - [ ] 3.3.6 Create `opencode-offboarding-panel.tsx` (Frames `09`, `07`; 30-day cohort window, CET/CEST non-SLA notice, 4 independent layer badges, Layer-2 customer actions, General-register Layer-4 copy, Art. 12(4) legal-hold banner with `legal@jikigai.com` and `"Jikigai operates Soleur"`).
-  - [ ] 3.3.7 Create `opencode-budget-panel.tsx` (Frames `10`, `11`, `11b`; UTC monthly cap, `"stop new requests"`, General-register `A` / `A−R` / `R−A`, 4-part `A > R` rule, `"Spend unavailable"`, distinct `403`/`402`/`429`).
-  - [ ] 3.3.8 Create `apps/web-platform/components/chat/opencode-refusal-banner.tsx` reusing `<ErrorCard>` with exhaustive `const _exhaustive: never` switch over `OpencodeRefusalErrorCode` and zero `DS-13` Reconnect button.
-- [ ] 3.4 Implement WebSocket provenance lattice and 7-code OpenCode refusal parity:
-  - [ ] 3.4.1 Edit `apps/web-platform/lib/types.ts` (export `OPENCODE_REFUSAL_ERROR_CODES` + `OpencodeRefusalErrorCode` + `isOpencodeRefusalErrorCode`) and `apps/web-platform/lib/ws-zod-schemas.ts` (spread into `errorSchema.errorCode`).
-  - [ ] 3.4.2 Edit `apps/web-platform/lib/ws-client.ts` (pure StrictMode-safe `reduceUsageUpdate` sticky lattice `unavailable > estimated > reported` + bounded `seenUsageEventIds` + `reconcileCost` preservation + widened `sendMessage` clear + keep-socket-open early `return` on all 7 refusal codes).
-  - [ ] 3.4.3 Edit `apps/web-platform/lib/chat-state-machine.ts` (`WorkflowLifecycleState.costProvenance`), `apps/web-platform/components/chat/chat-surface.tsx`, and `apps/web-platform/components/chat/workflow-lifecycle-bar.tsx` (remove `totalCostUsd > 0` suppression when `costProvenance === "unavailable"` across all 4 chat surfaces; wire `<OpencodeRefusalBanner>`).
-- [ ] 3.5 Add `W31` tests (`test/components/settings/opencode-byok-surfaces.test.tsx`, `test/opencode-ui-copy-guard.test.ts` with comment-stripped source scan + unstripped DOM/live projection scan + `OD-02` isolation + banned compliance claims, `test/opencode-ws-provenance-client.test.tsx`, and register new UI files in `test/light-theme-tokenization.test.tsx`).
-- [ ] 3.6 Run Phase 3 verification gates (`check-button-primitive-sweep.sh`, `check-nav-channel-sweep.sh`, and Phase 3 Vitest suites) and create Phase 3 commit.
+- [x] 3.1 Gate `apps/web-platform/app/(dashboard)/dashboard/settings/services/page.tsx` via two-stage fail-closed `Promise.all` and `rolloutEnabled || presence.hasAnyRows` (0 OpenRouter DOM & 0 client fetches when dark+empty; `safe_lifecycle_only` recovery controls when dark+non-empty; 13 cards preserved on workspace/presence error).
+- [x] 3.2 Extend shared UI primitives for `W31` WCAG 2.2 AA & `ADR-255` compliance:
+  - [x] 3.2.1 Edit `apps/web-platform/components/ui/error-card.tsx` (`text-red-300 -> text-red-700 dark:text-red-400`).
+  - [x] 3.2.2 Edit `apps/web-platform/components/ui/responsive-modal.tsx` (`role?: "dialog" | "alertdialog"`, React 19 `initialFocusRef?: RefObject<HTMLElement | null>` prioritized ahead of mobile sticky Close via latest-ref inside `[open, mounted]`).
+- [x] 3.3 Implement the 7 modular settings components under `apps/web-platform/components/settings/opencode/` + `apps/web-platform/components/chat/opencode-refusal-banner.tsx` covering all 18 `delta-v2.pen` frames:
+  - [x] 3.3.1 Create `opencode-byok-settings-section.tsx` (Frames `01`, `full` vs `safe_lifecycle_only` orchestration).
+  - [x] 3.3.2 Create `opencode-connect-wizard.tsx` (Frames `02`, `02b`, `02c`, `04`, `04b`; key input hygiene, 7 unchecked Step-2 checkboxes, `04b` omitting `Start fresh validation`).
+  - [x] 3.3.3 Create `opencode-rotation-status-card.tsx` (Frames `03`, `04`, `04b`, `07`; role-scoped, zero rollback, zero `"Retry update"`).
+  - [x] 3.3.4 Create shared `opencode-notice-card.tsx` (`variant="route_mismatch"` Frames `05`/`05b` with 5 concrete controls; `variant="safety_pause"` Frames `08`/`08b` with 6 concrete controls; `variant="managed_coming_later"` Frame `12` with verbatim `CLO L4` notice, 0 CTAs, and 0 public prices).
+  - [x] 3.3.5 Create `opencode-delete-dialog.tsx` (Frames `06`, `07`; extended `ResponsiveModal` `alertdialog`, `Cancel` initial focus, `ADR-255` modal lock, `AbortSignal.timeout`).
+  - [x] 3.3.6 Create `opencode-offboarding-panel.tsx` (Frames `09`, `07`; 30-day cohort window, CET/CEST non-SLA notice, 4 independent layer badges, Layer-2 customer actions, General-register Layer-4 copy, Art. 12(4) legal-hold banner with `legal@jikigai.com` and `"Jikigai operates Soleur"`).
+  - [x] 3.3.7 Create `opencode-budget-panel.tsx` (Frames `10`, `11`, `11b`; UTC monthly cap, `"stop new requests"`, General-register `A` / `A−R` / `R−A`, 4-part `A > R` rule, `"Spend unavailable"`, distinct `403`/`402`/`429`).
+  - [x] 3.3.8 Create `apps/web-platform/components/chat/opencode-refusal-banner.tsx` reusing `<ErrorCard>` with exhaustive `const _exhaustive: never` switch over `OpencodeRefusalErrorCode` and zero `DS-13` Reconnect button.
+- [x] 3.4 Implement WebSocket provenance lattice and 7-code OpenCode refusal parity:
+  - [x] 3.4.1 Edit `apps/web-platform/lib/types.ts` (export `OPENCODE_REFUSAL_ERROR_CODES` + `OpencodeRefusalErrorCode` + `isOpencodeRefusalErrorCode`) and `apps/web-platform/lib/ws-zod-schemas.ts` (spread into `errorSchema.errorCode`).
+  - [x] 3.4.2 Edit `apps/web-platform/lib/ws-client.ts` (pure StrictMode-safe `reduceUsageUpdate` sticky lattice `unavailable > estimated > reported` + bounded `seenUsageEventIds` + `reconcileCost` preservation + widened `sendMessage` clear + keep-socket-open early `return` on all 7 refusal codes).
+  - [x] 3.4.3 Edit `apps/web-platform/lib/chat-state-machine.ts` (`WorkflowLifecycleState.costProvenance`), `apps/web-platform/components/chat/chat-surface.tsx`, and `apps/web-platform/components/chat/workflow-lifecycle-bar.tsx` (remove `totalCostUsd > 0` suppression when `costProvenance === "unavailable"` across all 4 chat surfaces; wire `<OpencodeRefusalBanner>`).
+- [x] 3.5 Add `W31` tests (`test/components/settings/opencode-byok-surfaces.test.tsx`, `test/opencode-ui-copy-guard.test.ts` with comment-stripped source scan + unstripped DOM/live projection scan + `OD-02` isolation + banned compliance claims, `test/opencode-ws-provenance-client.test.tsx`, and register new UI files in `test/light-theme-tokenization.test.tsx`).
+- [x] 3.6 Run Phase 3 verification gates (`check-button-primitive-sweep.sh`, `check-nav-channel-sweep.sh`, and Phase 3 Vitest suites) and create Phase 3 commit.
 
 ## Phase 4: `W39` Parameterized Unit Economics & `W40` Support Readiness
 
