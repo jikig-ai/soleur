@@ -112,3 +112,13 @@ CLO confirmation at the same head: confirmed with conditions, recorded in `decis
 
 - `test/cc-github-read-prompt.test.ts` pins the shape of the block that appends the read-tools text. `ae536f9c9b` put a line inside it, and the lead's own test list did not include that file. Fixed by moving the logic, no behaviour change.
 - `test/git-auth.test.ts` failed on this machine only: a review seat had left a file at `/tmp/x`, the path that test uses as a folder. File removed.
+
+### Post-cap verification seat at 577a8e7812 (1 of 1 seat: P1 0, P2 1, P3 2)
+
+| defect key | disposition |
+|---|---|
+| CAP1-1 the CLO record did not cover the later server change (P2) | fixed: the CLO confirmed it at `577a8e7812` and the record says so |
+| CAP1-2 "check live" line did not say it blocks a dev flag-on | fixed: it completes a CLO condition |
+| CAP1-3 two older lines still state the ruling the CLO corrected | fixed: the CLO asked for it before ready |
+
+These are record edits the CLO ordered. No code changed after `577a8e7812`.

@@ -15,7 +15,7 @@
 | T7 comment in `issue-alerts.tf` | technical | Ruled by CTO agent, 2026-12-24: leave the file untouched - its comment stays true, and an edit starts a production apply of the whole Sentry root. Dissent: the comment's stage list is incomplete until the next real edit. |
 | CLO-Q1 trigger paths | technical | Ruled by CLO agent, 2026-12-24: `server/github-app.ts` is outside the pr3b2 and pr3c trigger lists. |
 | CLO-Q2 attestations | operator (legal-risk) | Ruled by CLO agent, 2026-12-24: neither attestation re-opens, because the change refuses more, injects nothing new and emits no unlisted field. A diff-level confirmation on the reviewed head is due before the PR is marked ready; see below. No operator decision is open (CLO Q5). |
-| CLO-Q3 legal documents | operator (legal-risk) | Ruled by CLO agent, 2026-12-24: no legal document changes and no notice version bump; every line stays true. Add the condition to DPIA memo section 15 item 10 at its next amendment, tracked on #13946. |
+| CLO-Q3 legal documents | operator (legal-risk) | Ruled by CLO agent, 2026-12-24: no legal document changes and no notice version bump; every line stays true. Add the condition to DPIA memo section 15 item 10 at its next amendment, tracked on #13946. **Superseded 2026-12-24:** the B-11 notice (s.1.1, s.1.4) needs correcting, and DPIA memo section 15 item 10 needs amending, both before any flag-on; see the CLO result below. |
 | CLO-L9b | operator (legal-risk) | Ruled by CLO agent, 2026-12-24: "CLO L9b screened the private-pair measurement only (PASS WITH CONDITIONS); the founder decided on 2026-12-24 not to run it, so that screen lapses unused, does not cover the fork-network admission check, and must be redone before any private-pair run; FR-S2 for private repositories is closed by decision and control, not by measurement." No committed copy of the L9b result was found; the source is the 2026-12-24 session. |
 | CPO sign-off | operator (brand) | Ruled by CPO agent, 2026-12-24: signed off at plan time for State B only, and rules again before State C. Conditions: state the threshold and failure in the plan; a missing or malformed field refuses and revokes; record the deleted-fork residual and never claim fork content is unreachable; #13946 item 4 stays open until the CLO confirms on the diff. |
 | CPO-TEXT `refusedForkNetwork` | taste | Ruled by CPO agent, 2026-12-24: the text in the plan's Design section, byte for byte, for both uses. "Fork" stays undefined; the copywriter had suggested defining it. |
@@ -51,7 +51,7 @@
 5. Confirmed.
 6. Confirmed by diff. The lead read the flag: `credential-broker` is off in Flagsmith and the mirror reads 0 in dev and prd.
 
-Neither attestation re-opens, and no legal document changes in this PR. **The CLO corrects their earlier ruling that every line of the attestations stays true:** the B-11 internal notice (s.1.1, s.1.4) says allowlisted private repositories can be read with the token, which will be false for those this check refuses.
+Neither attestation re-opens, and no legal document changes in this PR. **The CLO corrects their earlier ruling that every line of the legal documents stays true:** the B-11 internal notice (s.1.1, s.1.4) says allowlisted private repositories can be read with the token, which will be false for those this check refuses.
 
 Conditions:
 
@@ -60,3 +60,5 @@ Conditions:
 - Before any flag-on, dev included: the notice is corrected before anyone receives `b11-v1` (if someone already has, the CLO rules on a new version), DPIA memo section 15 item 10 is amended, and the check is live. Before prd: one admitted private dev session.
 
 These record edits need no new confirmation. A further server change does.
+
+**Second confirmation (CLO, 2026-12-24, at `577a8e7812`).** The one server change after `945490be51` moves an expression in `cc-dispatcher.ts` into the call that uses it: confirmed, no behaviour or text changes. The #13946 text meets the merge condition. The CLO asked for the two record corrections made above: the CLO-Q3 row, and "legal documents" where this section said "attestations".

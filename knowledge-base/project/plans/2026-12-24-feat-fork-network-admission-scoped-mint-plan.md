@@ -72,7 +72,7 @@ Spec lacks valid lane: defaulted to cross-domain (TR2 fail-closed).
 - Fallback `GET /repos/{owner}/{repo}` when the field is missing: it returned the same values as the mint, so it would probably lack the field too (CTO T1).
 - New log or Sentry field for the failing condition: two closed `reason` values already tell the cases apart (CTO T2).
 - Comment edit in `infra/sentry/issue-alerts.tf`: the comment stays true, and any edit there starts a production apply of the whole Sentry root (CTO T7).
-- Legal document edits and a notice version bump: every line stays true (CLO Q3).
+- Legal document edits and a notice version bump (CLO Q3). The CLO later ruled that the B-11 notice needs correcting before any flag-on; #13946 tracks it.
 - C4 edit: see Architecture Decision.
 
 ## Stack Skills
@@ -352,7 +352,7 @@ No live signal exists while the flag is off in Flagsmith, so the command shows o
 - [x] AC4: `git diff --quiet origin/main...HEAD -- docs/legal knowledge-base/legal apps/web-platform/infra apps/web-platform/supabase apps/web-platform/server/credential-broker/b1-notice-version.ts` exits 0.
 - [x] AC5: `git diff origin/main...HEAD -- apps/web-platform/server/credential-broker` shows comment lines only.
 - [x] AC6: the ADR-325 amendment carries the decision, the basis, why not at the hop, the wrong-value limit, the seven residuals and the State C line. It does not say GitHub documents the token case, or that fork content is unreachable.
-- [ ] AC7: the CLO's diff-level confirmation is recorded in `decision-challenges.md` and the PR body.
+- [x] AC7: the CLO's diff-level confirmation is recorded in `decision-challenges.md` and the PR body.
 - [ ] AC8: the PR body, commits and issue text name no private repository and use no closing keyword for #13946 or #11637.
 - [ ] AC9: #13946 carries the text from `issue-13946-update.md`, and #14393 carries the PR 2 and PR 3 split. Applied just before the merge, because the ADR points at the new #13946 line (review ARCH-4).
 

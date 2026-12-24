@@ -37,8 +37,8 @@ The plan holds the detail. Section names in parentheses refer to it.
 ## 4. Before the PR is marked ready
 
 - [ ] 4.1 Run the affected test gate, and see CI's required `test` check pass on the pushed head.
-- [ ] 4.2 Review, including `soleur:engineering:review:user-impact-reviewer`.
-- [ ] 4.3 Get the CLO's diff-level confirmation and record it in `decision-challenges.md` and the PR body.
+- [x] 4.2 Review, including `soleur:engineering:review:user-impact-reviewer`.
+- [x] 4.3 Get the CLO's diff-level confirmation and record it in `decision-challenges.md` and the PR body.
 
 ## 5. At ship and after merge
 
