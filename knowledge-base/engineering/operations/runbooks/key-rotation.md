@@ -356,6 +356,7 @@ After a good redeploy, `customer_github_webhook_secret` also ends `owner_step_pe
 1. Run `bash scripts/bootstrap-customer-github-app.sh --stage webhook-align` to align the customer GitHub App (`soleur-customer`) webhook with the new
    `CUSTOMER_GITHUB_APP_WEBHOOK_SECRET` value in `soleur/prd`. Never paste the secret into argv or a log.
 2. Dry-run and then apply audited redelivery of failed customer deliveries starting at the timestamp of the first container swap in the run:
+
    ```bash
    # Dry-run first (zero POSTs; verifies live active Gate-A bindings & DPA status):
    bash scripts/bootstrap-customer-github-app.sh --stage redeliver-webhooks \
@@ -365,6 +366,7 @@ After a good redeploy, `customer_github_webhook_secret` also ends `owner_step_pe
    bash scripts/bootstrap-customer-github-app.sh --stage redeliver-webhooks \
      --since <YYYY-MM-DDTHH:MM:SSZ> --apply [--audit-log /dev/shm/cust-redeliver-apply.jsonl]
    ```
+
    - Unbound, suspended, unknown, or revoked-DPA installations are **never** replayed automatically, and `/api/webhooks/github-customer`'s binding gate is never weakened.
    - To recover cutover-dropped `2xx` deliveries for ONE already-bound installation, pass `--include-2xx --installation-id <ID> --since <ISO> --until <ISO>` (window `<= 72h`, dry-run first, then `--apply`).
    - Do not run overlapping `--stage redeliver-webhooks --apply` invocations; if output reports `cap_truncated=true` or `partial_failure`, wait briefly for async `202` redelivery attempts to settle in `/app/hook/deliveries` and then resume from `last_queued_delivered_at=<ISO>` in a narrowed window.
