@@ -29,7 +29,7 @@ ok() { pass=$((pass + 1)); printf 'ok   %s\n' "$*"; }
 bad() { fail=$((fail + 1)); printf 'FAIL %s\n' "$*"; }
 
 # --- 1. Required files --------------------------------------------------------
-for f in main.tf variables.tf outputs.tf tests/trial-guardrails.tftest.hcl worker/wrangler.jsonc worker/Dockerfile worker/src/index.mjs worker/src/inventory.mjs worker/src/egress-adapter.mjs worker/src/spend-guard.mjs; do
+for f in main.tf variables.tf outputs.tf tests/trial-guardrails.tftest.hcl worker/wrangler.jsonc worker/Dockerfile worker/src/index.mjs worker/src/inventory.mjs worker/src/egress-adapter.mjs worker/src/probes.mjs worker/src/run-probes.mjs worker/src/spend-guard.mjs; do
   if [[ -f "$INFRA_DIR/$f" && -s "$INFRA_DIR/$f" ]]; then
     ok "file present and non-empty: $f"
   else
@@ -100,7 +100,8 @@ if [[ -f "$TRIAL_WF" ]] \
    && grep -qE '^[[:space:]]*group:[[:space:]]*cf-sandbox-trial-state[[:space:]]*$' "$TRIAL_WF" \
    && grep -qE '^[[:space:]]*cancel-in-progress:[[:space:]]*false[[:space:]]*$' "$TRIAL_WF" \
    && grep -qE '^[[:space:]]*environment:[[:space:]]*web-platform-infra-apply[[:space:]]*$' "$TRIAL_WF" \
-   && awk '/^      dry_run:$/{d=1;next} d&&/^      [a-z_]+:$/{exit} d&&/^        default:[[:space:]]*true$/{ok=1} END{exit(ok?0:1)}' "$TRIAL_WF"; then
+   && awk '/^      dry_run:$/{d=1;next} d&&/^      [a-z_]+:$/{exit} d&&/^        default:[[:space:]]*true$/{ok=1} END{exit(ok?0:1)}' "$TRIAL_WF" \
+   && awk '/^      run_probes:$/{d=1;next} d&&/^      [a-z_]+:$/{exit} d&&/^        default:[[:space:]]*false$/{ok=1} END{exit(ok?0:1)}' "$TRIAL_WF"; then
   ok "cf-sandbox-trial.yml is workflow_dispatch-only, read-only permissions, dry_run=true default, confirm/env/concurrency gated"
 else
   bad "cf-sandbox-trial.yml missing required safety guards"
