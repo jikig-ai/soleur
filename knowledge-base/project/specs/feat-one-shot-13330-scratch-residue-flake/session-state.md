@@ -76,3 +76,12 @@ No P1. One P2 and 17 raw P3s; earlier findings closed except the plan leftovers 
 | FR-4, FR-5, G1, G4 | ledger count and the F5 row | code-quality-analyst, pattern-recognition-specialist | fixed |
 | FR1-2 | H5d and the closing check both read the trap | code-simplicity-reviewer | not changed: they read it at different times, and the seat marked it optional |
 | history F1, F2 | two removed comment sentences | git-history-analyzer | not changed: removed on purpose, because the panel found them false or overstated |
+
+### Verification pass (`ed49d3c81b..18e0127359`, 1 of 1 seat)
+
+No P1 or P2. The code findings are closed and no new defect was found. Four P3s:
+
+- V-1: the PR body's "60 of 60" predated the last H5c change. Fixed: 36 of 36 is given for the final form.
+- V-2, correction 2026-12-24: plan Phase 4 calls the extra log output "the only difference from the PR's suite". That was true of the suite the 50 runs used. The rows were tightened afterwards and have not had 50 runner runs.
+- V-3, correction 2026-12-24: the plan says a guard at the head of the runner's EXIT trap "would work". Nobody tested that; read it as "might fit better".
+- V-4: `scripts/test-all-orphan-log-retention.test.sh` failed 2 of 77 once, with load around 34, and passed 77 of 77 alone. Load is the likely cause, not a proven one. This PR is ruled out: the only file of its that the suite loads differs in a comment. That arm sends TERM after 15 s even if its suite never started.

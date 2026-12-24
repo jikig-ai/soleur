@@ -342,6 +342,10 @@ None. No open code-review issue names `test-scratch-residue`.
 - [x] The PR's diff has no file under `.github/workflows/`, and the probe branch is deleted.
 - [x] The PR body says `Closes #13330`, names both out-of-scope comments, and says #14252 is retried separately.
 
+<!-- no-test-scenarios -->
+Note, 2026-12-24 (no-test-scenarios): this plan has no browser or API scenarios. The change is to test scripts only, and
+the suites named above are its functional check.
+
 ## Domain Review
 
 **Domains relevant:** engineering

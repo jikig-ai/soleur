@@ -34,7 +34,7 @@ lane: cross-domain
 
 ## 5. Close-out
 
-- [ ] 5.1 Write the learning file in the compound step.
+- [x] 5.1 Write the learning file in the compound step.
 - [x] 5.2 PR body: measurements, probe link, both out-of-scope notes, `Closes #13330`.
 - [ ] 5.3 CI's required `test` check is green on the pushed head.
 - [ ] 5.4 After merge, comment on #13330 naming the two other mechanisms.
