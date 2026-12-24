@@ -234,7 +234,7 @@ export interface ChatApprovalMessage extends ChatMessageBase {
   decideOutcome?: ApprovalDecideOutcomeWire;
   /** The row stays approved but can never be used (decider no longer an Owner, or requester left): the card must not say "ask again". */
   approvalUnusable?: boolean;
-  /** The request was approved and then expired unused. Kept, because the answer to a Revoke that came too late says only `expired`. */
+  /** The request was approved and then expired unused: this chat saw the approval, or the answer to the viewer's own click says so. */
   expiredAfterApproval?: boolean;
 }
 
@@ -1621,7 +1621,7 @@ export function applyStreamEvent(
         const keepOutcome = old.type === "approval_request" && old.decideOutcome !== "broker_off" ? old.decideOutcome : undefined;
         // The re-sent card has no field for it: an approval that can never be used stays marked as such.
         const keepUnusable = old.type === "approval_request" && old.status === "approved" ? old.approvalUnusable : undefined;
-        const keepExpired = old.type === "approval_request" && (old.expiredAfterApproval || (old.status === "approved" && card.status === "expired")) ? true : undefined;
+        const keepExpired = old.type === "approval_request" && (old.expiredAfterApproval || (old.status === "expired" && card.status === "approved")) ? true : undefined;
         updated[existingIdx] =
           keepStatus && old.type === "approval_request"
             ? {
@@ -1686,7 +1686,8 @@ export function applyStreamEvent(
         agentWaiting: event.agentWaiting ?? old.agentWaiting,
         agentWaitUnknown: event.agentWaitUnknown ?? (event.agentWaiting === undefined ? old.agentWaitUnknown : undefined),
         approvalUnusable: event.unusable ?? old.approvalUnusable,
-        expiredAfterApproval: old.expiredAfterApproval || (status === "expired" && (old.status === "approved" || event.status === "approved")) ? true : undefined,
+        expiredAfterApproval:
+          old.expiredAfterApproval || (status === "expired" && (old.status === "approved" || event.status === "approved" || event.expiredAfterApproval === true)) ? true : undefined,
       };
       return { messages: updated, activeStreams, workflow: priorWorkflow, spawnIndex: priorSpawnIndex };
     }

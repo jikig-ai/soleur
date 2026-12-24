@@ -194,6 +194,13 @@ describe("approval_status: two channels, one card", () => {
     let r = applyStreamEvent([], streams(), req());
     for (const f of [approve, lateRevoke, req()]) r = applyStreamEvent(r.messages, r.activeStreams, f);
     expect(r.messages[0]).toMatchObject({ status: "expired", expiredAfterApproval: true });
+    // A re-sent card that says `approved` arrives after the expiry: the final status stays, and the approval is known.
+    r = applyStreamEvent([], streams(), req());
+    for (const f of [gate, req({ status: "approved" })]) r = applyStreamEvent(r.messages, r.activeStreams, f);
+    expect(r.messages[0]).toMatchObject({ status: "expired", expiredAfterApproval: true });
+    // Approved somewhere else: only the answer to this viewer's own click says so.
+    expect(last([{ ...lateRevoke, expiredAfterApproval: true }])).toMatchObject({ status: "expired", expiredAfterApproval: true });
+    expect(last([gate, { ...lateRevoke, expiredAfterApproval: true }])).toMatchObject({ status: "expired", expiredAfterApproval: true });
     for (const seq of [[gate], [lateRevoke], [gate, lateRevoke]]) expect(last(seq).expiredAfterApproval).toBeFalsy();
   });
 

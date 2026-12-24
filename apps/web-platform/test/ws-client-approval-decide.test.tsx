@@ -183,6 +183,17 @@ describe("sendApprovalDecide (real hook)", () => {
     expect(card()).toMatchObject({ status: "pending" });
   });
 
+  it.each([
+    ["had been approved somewhere else", "2026-12-24T10:00:00Z", true],
+    ["was never decided", null, undefined],
+  ])("an expired request that %s: the card takes that from the answer", async (_name, decided_at, expected) => {
+    const { card, send } = await openWithCard();
+    decide.mockImplementation(async () => answer({ outcome: "expired", approval: { status: "expired", decided_at } }));
+    await send();
+    expect(card()).toMatchObject({ status: "expired", decideOutcome: "expired" });
+    expect((card() as { expiredAfterApproval?: boolean }).expiredAfterApproval).toBe(expected);
+  });
+
   it("an effect that ran, was cleaned up and ran again still takes the answer (StrictMode)", async () => {
     const { card, send } = await openWithCard({ reactStrictMode: true });
     expect(await send()).toBe("settled");

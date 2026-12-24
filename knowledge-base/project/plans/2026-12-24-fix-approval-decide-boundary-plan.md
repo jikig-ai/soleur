@@ -405,5 +405,6 @@ The acceptance criteria are the scenarios. These add the cases that are easy to 
 - **A browser refresh can fail and sign the Owner out.** The browser's own refresh carries the same risk within 10 minutes of an email-code login, so PR-1 moves the moment and does not add one.
 - **What a real session's `amr` holds is not verified,** neither for each login type nor after a refresh. The PR-1 log answers it before PR-2 relies on it.
 - **A credential approval can still read "can be used once" after the agent may have used it,** when the socket was down at the answer. Accepted: the landing page has the same text today, and a second use is refused by the database.
+- **"Nobody decided in time" can still be wrong in the chat** when a request is approved on another page and expires in the same moment as the agent tries to use it: the agent's frame says only `expired`, and an old tab would drop a frame with a new field. Accepted: nothing ran either way, and the landing page has the right text.
 - **Browser reports do not arrive today (#14616).** Until that is repaired, a timeout or a network failure shows only on the Owner's card.
 - **A quiet log can mean nobody used the queue.** The probe needs at least one recorded chat decision.

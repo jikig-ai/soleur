@@ -583,6 +583,8 @@ export type WSMessage =
        * came, so the card must not say whether the agent stopped waiting (#14596).
        */
       agentWaitUnknown?: boolean;
+      /** Set by the chat hook only, like `agentWaitUnknown`: the answer says `expired`, and the row had been approved before (#14596). */
+      expiredAfterApproval?: boolean;
       /** True when the row stays approved but can never be used (its decider or requester lost their standing). Absent = unchanged. */
       unusable?: boolean;
     }

@@ -2318,6 +2318,7 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
         approvalId: req.approvalId,
         conversationId: cardConversationId,
         ...(answer.kind === "settled" ? { status: answer.status, outcome: answer.outcome } : { status: "pending", outcome: answer.kind }),
+        ...(answer.kind === "settled" && answer.status === "expired" && answer.decidedAt !== null ? { expiredAfterApproval: true } : {}),
         ...(wsRef.current?.readyState === WebSocket.OPEN ? {} : { agentWaiting: false, agentWaitUnknown: true }),
       },
     });

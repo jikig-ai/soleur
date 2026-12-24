@@ -86,7 +86,7 @@ export interface ApprovalRequestCardProps {
   decideOutcome?: ApprovalDecideOutcomeWire;
   /** Approved, but the server found it can never be used (decider lost Owner standing, or requester left): no "ask again". */
   approvalUnusable?: boolean;
-  /** Approved, then expired unused. The landing page knows it from the row, the chat only when it saw the approval. */
+  /** Approved, then expired unused. The landing page knows it from the row; the chat when it saw the approval or a decide answer says so. */
   expiredAfterApproval?: boolean;
   /** A rejected request that was an approval taken back (revoked). The landing page can tell from the row; the live wire says `revoked` as the outcome. */
   revoked?: boolean;

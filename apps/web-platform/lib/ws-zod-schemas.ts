@@ -880,8 +880,8 @@ export function wsMessageTypeLiterals(): ReadonlySet<string> {
 // either side gaining/losing a REQUIRED field on any variant fails compilation
 // here. An OPTIONAL field that only one side has stays assignable and is not
 // caught. When only `WSMessage` has it, the strict client schema drops the whole
-// frame, so no server may send one (`agentWaitUnknown` on `approval_status` is
-// set in the browser only).
+// frame, so no server may send one (`agentWaitUnknown` and
+// `expiredAfterApproval` on `approval_status` are set in the browser only).
 // ---------------------------------------------------------------------------
 
 type SchemaInferred = z.infer<typeof wsMessageSchema>;
