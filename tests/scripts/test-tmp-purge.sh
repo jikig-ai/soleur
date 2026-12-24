@@ -78,7 +78,8 @@ mkdir -p "$FAKE_A" "$FAKE_B" "$FAKE_PROC" "$RETAIN_DIR"
 # against it — the marker parser now REQUIRES a matching namespace.
 FAKE_NS='pid:[42424242]'
 mk_fake_proc() {
-  rm -rf "$FAKE_PROC"; mkdir -p "$FAKE_PROC/self/ns"
+  # pid 1: with no process at all the classifier calls everything live (#14608).
+  rm -rf "$FAKE_PROC"; mkdir -p "$FAKE_PROC/self/ns" "$FAKE_PROC/1"
   ln -s "$FAKE_NS" "$FAKE_PROC/self/ns/pid"
 }
 mk_fake_proc

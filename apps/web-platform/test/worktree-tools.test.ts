@@ -17,14 +17,14 @@ import {
   decideWorktreeTool,
   WORKTREE_TOOLS,
 } from "@/server/worktree-tools";
+import { gitFixtureEnv } from "../../../plugins/soleur/test/lib/git-fixture-env";
 
 let base: string;
 let ws: string;
 const at = (...p: string[]) => path.join(ws, ...p);
 
 function git(cwd: string, ...args: string[]) {
-  const env: NodeJS.ProcessEnv = { PATH: process.env.PATH, HOME: base, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" } as never;
-  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd, env, stdio: "pipe" });
+  execFileSync("git", args, { cwd, env: gitFixtureEnv(base), stdio: "pipe" });
 }
 function repo(dir: string) {
   fs.mkdirSync(dir, { recursive: true });

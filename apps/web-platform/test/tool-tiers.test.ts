@@ -548,7 +548,11 @@ describe("outbound email cards: the whole send is shown, or the tool is denied (
     for (const t of [EMAIL_DENY_BODY, EMAIL_DENY_SUBJECT]) {
       expect(t).toContain("Tell the user the limit was hit; do not silently truncate the email.");
     }
-    expect(EMAIL_DENY_BODY).toContain("4,000");
+    // The body is the only text a recipient gets, so a required disclosure can sit in it: never "shorten it" (#11534, CLO L8).
+    expect(EMAIL_DENY_BODY).toBe(
+      "The email body is over its limit of 4,000 characters, so the email was not sent. Tell the user the limit was hit; do not silently truncate the email. Ask the user how to proceed before you change the body, and never remove or shorten a required disclosure to make it fit.",
+    );
+    expect(EMAIL_DENY_BODY).not.toContain("Shorten the body");
     expect(EMAIL_DENY_SUBJECT).toContain("200");
   });
 

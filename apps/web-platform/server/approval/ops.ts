@@ -49,7 +49,10 @@ export const APPROVAL_OPS = {
     message: "Approval gate: unexpected failure inside the approval flow; the action was denied",
     level: "error",
   },
-  /** The server-derived fields (reply recipient, repository, HEAD) could not be resolved: nothing to bind, deny. */
+  /**
+   * The server-derived fields (reply recipient, repository, HEAD) could not be read: nothing to bind, deny. A reply target the
+   * model got wrong is `invalidInput` with `stage: "bind"`, not this (#11534).
+   */
   bindFailed: {
     op: "approval-bind-failed",
     message: "Approval gate: the server-derived fields could not be resolved; the action was denied",
@@ -85,7 +88,19 @@ export const APPROVAL_OPS = {
     message: "Approval gate: the approval card or notification could not be delivered",
     level: "warn",
   },
-  /** A decision could not be recorded (RPC error on the decide path). */
+  /**
+   * The database refused a decision (42501): the user is not an Owner, there is no such request (one error for these two, by
+   * design), or the call itself was refused. Nothing was recorded. `tags.surface` is `ws` or `http`.
+   * `tags.refusal` is `rpc_refused` (the function refused the caller) or `privilege` (the call itself was refused: the RPC
+   * lost its grant, or the client had no signed-in user's role). It is a tag, so it is in
+   * Sentry and not in the log line. A burst of `rpc_refused` proves nothing: one user can cause it with made-up ids.
+   */
+  decideRefused: {
+    op: "approval-decide-refused",
+    message: "Approval gate: the database refused a decision; the refusal tag says whether the function or a missing privilege did",
+    level: "warn",
+  },
+  /** A decision could not be recorded (any other RPC error on the decide path). */
   decideFailed: {
     op: "approval-decide-failed",
     message: "Approval gate: the decision could not be recorded",
@@ -149,13 +164,20 @@ export const APPROVAL_OPS = {
     message: "Approval expiry cron: the sweep_approvals call failed; the next tick retries",
     level: "error",
   },
-  /** A pending cap was reached (5 per conversation, 20 per workspace): nothing was saved, the gate denies with static text. */
+  /**
+   * A cap on waiting requests refused the call; `extra.scope` says which: `session` (the in-process cap, a lost race for the
+   * last slot), or `conversation` / `workspace` / `requester` (a database cap). Nothing was saved and the gate denies.
+   */
   capReached: {
     op: "approval-cap-reached",
-    message: "Approval gate: too many requests are already waiting for the Owner; the new request was not saved",
+    message: "Approval gate: too many requests are already waiting; the action was refused before a new request was saved",
     level: "warn",
   },
-  /** The model's arguments cannot be approved as given (missing/invalid/uncovered field). Low volume. */
+  /**
+   * The model's arguments cannot be approved as given. `extra.stage` says why: `canonical` (missing or invalid field),
+   * `not-covered` (a field the card would not show), `bind` (an unusable reply target) or `cap` (over a limit, `extra.field`
+   * names it; never the value or its length). Low volume.
+   */
   invalidInput: {
     op: "approval-invalid-input",
     message: "Approval gate: the arguments cannot be approved as given; the action was denied",
@@ -167,10 +189,13 @@ export const APPROVAL_OPS = {
     message: "Approval gate: the approval was spent but the session ended before the action ran",
     level: "warn",
   },
-  /** Status reads failed during a wait; ONE event per wait with the count (not one per poll). */
+  /**
+   * A status read failed. During a wait: ONE event per wait with the count (not one per poll), however the wait ended. After a
+   * refused consume: `extra.stage` is `refine-consume`, and the "Owner denied" the agent was told may really be an expiry.
+   */
   waitReadFailed: {
     op: "approval-wait-read-failed",
-    message: "Approval gate: status reads failed while waiting for the Owner",
+    message: "Approval gate: the status of a request could not be read",
     level: "warn",
   },
   /**

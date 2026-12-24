@@ -15,14 +15,13 @@ set -euo pipefail
 while IFS= read -r var; do
   unset "$var" 2>/dev/null || true
 done < <(env | grep -oP '^GIT_\w+' || true)
-export GIT_CONFIG_GLOBAL=/dev/null
-export GIT_CONFIG_SYSTEM=/dev/null
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TEST_DIR=$(mktemp -d)
 trap 'rm -rf "$TEST_DIR"' EXIT
 source "$SCRIPT_DIR/test-helpers.sh"
 SCRIPT="$SCRIPT_DIR/../skills/git-worktree/scripts/worktree-manager.sh"
+git_fixture_env "$TEST_DIR" || exit 2
 
 echo "=== worktree-manager.sh with a read-only .git/worktrees ==="
 echo ""

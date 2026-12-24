@@ -419,6 +419,7 @@ plugins/soleur/test/worktree-manager-feature-spec-dir.test.sh	8
 plugins/soleur/test/worktree-manager-heal-stale-branch.test.sh	2
 plugins/soleur/test/worktree-manager-hook-deps.test.sh	11
 plugins/soleur/test/worktree-manager-install-bounded.test.sh	1
+plugins/soleur/test/worktree-manager-no-dev-fd.test.sh	8
 plugins/soleur/test/worktree-manager-porcelain-sigpipe.test.sh	4
 plugins/soleur/test/worktree-manager-readonly-admin.test.sh	8
 plugins/soleur/test/worktree-manager-safe-branch-sanitization.test.sh	3
@@ -679,6 +680,8 @@ scripts/monitor-streak-state	1
 scripts/no-dangling-committed-symlinks	5
 scripts/opencode-telemetry-deadman	8
 scripts/opencode-telemetry-quota-monitor	8
+scripts/openrouter-cwv-field-rum-14417	8
+scripts/openrouter-dpa-transition-14416	8
 scripts/orphan-process-reaper	4
 scripts/orphan-process-reaper-mutations	8
 scripts/plugin-delivery-canary	7

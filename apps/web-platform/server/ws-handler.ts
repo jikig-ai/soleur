@@ -28,6 +28,7 @@ import type { DomainLeaderId } from "@/server/domain-leaders";
 import { TC_VERSION } from "@/lib/legal/tc-version";
 import { MAX_SELECTION_LENGTH } from "./review-gate";
 import { ApprovalBrokerOffError, ApprovalVendUnshownError, decideApproval } from "./approval/decide";
+import { ApprovalServiceError } from "./approval/service";
 import { decideTargetReader, resolveVendGate } from "./approval/vend-gate";
 import { isVerifiedRequester } from "./approval/card-visibility";
 import { reemitLiveApprovals } from "./approval/reattach";
@@ -3153,7 +3154,28 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
           });
           break;
         }
-        reportApprovalOp("decideFailed", err, { approvalId: msg.approvalId, conversationId: session.conversationId, userId });
+        // 42501: not an Owner, no such request, or a call the database refused (the `refusal` tag tells the last apart). One text for all, no code and no cause in
+        // the frame, and no lookup of the refused row: the reply never says whether the request exists.
+        if (err instanceof ApprovalServiceError && err.code === "42501") {
+          reportApprovalOp("decideRefused", err, {
+            approvalId: msg.approvalId,
+            conversationId: session.conversationId,
+            userId,
+            tags: { surface: "ws", ...(err.refusal ? { refusal: err.refusal } : {}) },
+          });
+          sendToClient(userId, {
+            type: "error",
+            message:
+              "Your decision was not recorded. The request may no longer be available, or you may not be able to decide it; only a workspace Owner can. Reload the page to see its current state.",
+          });
+          break;
+        }
+        reportApprovalOp("decideFailed", err, {
+          approvalId: msg.approvalId,
+          conversationId: session.conversationId,
+          userId,
+          tags: { surface: "ws" },
+        });
         sendToClient(userId, { type: "error", message: "Could not record your decision. Please try again." });
       }
       break;

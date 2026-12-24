@@ -123,8 +123,8 @@ describe("createApprovalRequest", () => {
     expect(r.expiresAt).toBe(row().expires_at);
   });
 
-  it("maps the pending-cap SQLSTATEs to a typed ApprovalCapReachedError (AP429 conversation, AP430 workspace)", async () => {
-    for (const [code, scope] of [["AP429", "conversation"], ["AP430", "workspace"]] as const) {
+  it("maps the pending-cap SQLSTATEs to a typed ApprovalCapReachedError (AP429 conversation, AP430 workspace, AP432 requester)", async () => {
+    for (const [code, scope] of [["AP429", "conversation"], ["AP430", "workspace"], ["AP432", "requester"]] as const) {
       const { c } = client(() => ({ error: { message: "approval: too many pending requests", code } }));
       await expect(createApprovalRequest(c, createParams)).rejects.toSatisfy(
         (e: unknown) => e instanceof ApprovalCapReachedError && e instanceof ApprovalServiceError && e.code === code && e.scope === scope,
@@ -249,7 +249,7 @@ describe("submitApprovalRequest: re-proposal on an already approved row consumes
   });
 
   it("a pending cap is a typed cap_reached outcome with its scope, nothing is created or consumed", async () => {
-    for (const [code, scope] of [["AP429", "conversation"], ["AP430", "workspace"]] as const) {
+    for (const [code, scope] of [["AP429", "conversation"], ["AP430", "workspace"], ["AP432", "requester"]] as const) {
       const { c, calls } = client(() => ({ error: { message: "x", code } }));
       expect(await submitApprovalRequest(c, createParams)).toEqual({ kind: "cap_reached", scope });
       expect(calls.map((x) => x.fn)).toEqual(["create_approval_request"]);
