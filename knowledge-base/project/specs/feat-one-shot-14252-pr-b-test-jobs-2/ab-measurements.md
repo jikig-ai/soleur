@@ -1,6 +1,6 @@
 # A/B measurements: `test-scripts` at one vs two suites at a time (#14252 PR-B)
 
-Status: series 1 passed all four gates and is superseded by the P11 re-measurement; series 2 running. Rules: the "A/B Protocol" section of `knowledge-base/project/plans/2026-12-23-ci-flip-test-jobs-2-after-ab-plan.md`. Gate arithmetic: `ab_gates.py` in this directory. Both are frozen with the PR head at the green smoke.
+Status: **FAIL on gate 2 (reliability), 2026-12-24. The flip is not merged.** Series 1 passed all four gates but was superseded by the P11 re-measurement; series 2 stopped after 3 of 5 pairs were dispatched. Rules: the "A/B Protocol" section of `knowledge-base/project/plans/2026-12-23-ci-flip-test-jobs-2-after-ab-plan.md`. Gate arithmetic: `ab_gates.py` in this directory. Both are frozen with the PR head at the green smoke.
 
 - **W=2 arm:** the frozen head of `feat-one-shot-14252-pr-b-test-jobs-2`.
 - **W=1 arm:** `ab-14252-w1`, the same head minus the `SOLEUR_TEST_JOBS` line.
@@ -61,7 +61,9 @@ A row is added when the run is dispatched and completed when it ends. Discarded 
 | 13 | W2 | S2-1 | 51469632795 | 2f1821774bedd4d817e10571e2057aafa0c837ba | 2026-12-24T00:05:30Z | ok | 1638 | 1.774 | none | 2 |
 | 14 | W1 | S2-2 | 51475034101 | 92f2b1b638feb360bc7a7b5859a0c1223bbf52fa | 2026-12-24T00:39:29Z | ok | 2791 | 1.685 | none | 2 |
 | 15 | W2 | S2-2 | 51482681361 | 2f1821774bedd4d817e10571e2057aafa0c837ba | 2026-12-24T01:28:22Z | red, discarded; replaced by the next row (retry 1 of 2) | | | 6/12: `tests/scripts/scratch-residue`, tabled flake #13330, same signature (22 of 224, `wait_for: No record of process`) | 2 |
-| 16 | W2 | S2-2 | 51486535756 | 2f1821774bedd4d817e10571e2057aafa0c837ba | 2026-12-24T01:53:57Z | running | | | | |
+| 16 | W2 | S2-2 | 51486535756 | 2f1821774bedd4d817e10571e2057aafa0c837ba | 2026-12-24T01:53:57Z | ok | 1390 | 1.610 | none | 1 |
+| 17 | W1 | S2-3 | 51490349457 | 92f2b1b638feb360bc7a7b5859a0c1223bbf52fa | 2026-12-24T02:19:17Z | ok | 2149 | 1.336 | none | 1 |
+| 18 | W2 | S2-3 | 51495951411 | 2f1821774bedd4d817e10571e2057aafa0c837ba | 2026-12-24T02:56:48Z | red, discarded; gate 2 FAIL, series stopped | | | 6/12: `tests/scripts/scratch-residue` again, tabled flake #13330, same signature (22 of 224); 12/12: `plugins/soleur/test/cf-token-scope.test.sh`, tabled flake #13380, same signature (D10, 678 passed, 1 failed) | 0 |
 
 ## Gate table
 
@@ -91,10 +93,29 @@ Information only, Q2 window ratio: 1.569 -> 1.641.
 | `scripts/lint-shell-capture-exit-live` | 7 | 12 |
 | `tests/scripts/scratch-session` | 7 | 4 |
 
-### Series 2
+### Series 2 (ledger rows 12 to 18): FAIL
 
-Not evaluated yet.
+`ab_gates.py gates` over the two complete pairs with both `scratch-residue` reds declared, 2026-12-24 03:19 UTC, exit 1. `ab_gates.py` was unchanged since the freeze.
+
+| Gate | Result | Measured |
+|---|---|---|
+| 1 speed | NO VERDICT | n=2 of 5, series not complete. The two cuts are 0.422 and 0.502 |
+| 2 reliability | FAIL | `tests/scripts/scratch-residue` went red twice in the W=2 arm (pairs 2 and 3) |
+| 3 balance | PASS | mean ratio 1.751 -> 1.692, change -0.059 (limit 0.15); new price-drift labels: none |
+| 4 completeness | PASS | 4 runs, 12 complete files each, stamped with their arm's width |
+
+The plan's rule: the same suite red twice in the W=2 arm fails gate 2 even if it is in the flake table, and a gate FAIL allows no restart. The second red run also had a `cf-token-scope` red on another leg, which does not change the verdict.
+
+**What the failures have in common.** `scratch-residue` duration on leg 6 at W=2, always beside `scripts/check-web-host-escrow-config`:
+
+| Run | Result | Duration |
+|---|---|---|
+| 51422914508, 51469632795, 51445563232 | green | 104 s, 104 s, 107 s |
+| 51486535756, 51438463220, 51390157868 | green | 138 s, 143 s, 158 s |
+| 51495951411, 51482681361 | red | 182 s, 184 s |
+
+Both reds are the slowest of these eight runs. That fits a timing-dependent failure, but it is a correlation, not a proven cause. #13330 was first seen in a serial leg, so width 2 does not create the flake. The W=1 arm had no red leg in its 8 runs; the W=2 arm had 2 red runs in 11 over both series, smokes included and the first smoke's own defect left out. These counts are too small to show that width 2 makes it more frequent.
 
 ## Serial baseline for the AC4 probe
 
-Not computed yet.
+Not computed: the flip did not pass, so the probe is not enrolled.

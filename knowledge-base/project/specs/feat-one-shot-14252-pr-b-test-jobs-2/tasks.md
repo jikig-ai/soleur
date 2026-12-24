@@ -25,14 +25,14 @@ Plan: `knowledge-base/project/plans/2026-12-23-ci-flip-test-jobs-2-after-ab-plan
 
 ## 4. Series
 
-- [ ] 4.1 W=2 smoke until 12 legs are green. Record the frozen SHA.
-- [ ] 4.2 Create `ab-14252-w1` (frozen SHA minus the flip line), secret scan, push.
+- [x] 4.1 W=2 smoke until 12 legs are green. Record the frozen SHA.
+- [x] 4.2 Create `ab-14252-w1` (frozen SHA minus the flip line), secret scan, push.
 - [ ] 4.3 Run 5 pairs, W1 then W2, one run at a time. Ledger row at dispatch, completed at the end.
 - [ ] 4.4 If Gate 1 is inconclusive, run exactly 3 more pairs, once.
 
 ## 5. Verdict
 
-- [ ] 5.1 Run `ab_gates.py`, write the gate table, delete the W=1 branch and worktree.
+- [x] 5.1 Run `ab_gates.py`, write the gate table, delete the W=1 branch and worktree.
 - [ ] 5.2 FAIL, or NO VERDICT with no restart left: post the table on #14252, close #14581, ship the probe deletion separately, stop.
 - [ ] 5.3 PASS: compute the serial baseline, write it into the probe and `ab-measurements.md`.
 - [ ] 5.4 Amend ADR-238. Correct ADR-240, ADR-242 and the two runbooks.
