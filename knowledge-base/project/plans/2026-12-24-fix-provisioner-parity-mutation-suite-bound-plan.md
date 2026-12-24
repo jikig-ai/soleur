@@ -243,6 +243,8 @@ None. No open `code-review` issue names either file.
 > `restore()` copies the explicit file list with one `cp --parents`, not the whole tree with `cp -R`.
 >
 > **AC4 result:** run 51557484823, attempt 1, head f37e886dcb (before the review fixes): PASS, 269000 ms.
+>
+> AC5 held until the compound step, which added one bullet to `plugins/soleur/skills/work/references/work-scratch-sandboxes.md`.
 
 ## Domain Review
 

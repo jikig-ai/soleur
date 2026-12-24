@@ -18,4 +18,4 @@ plan: knowledge-base/project/plans/2026-12-24-fix-provisioner-parity-mutation-su
 - [x] 2.3 Check the diff against AC2 and AC5.
 - [x] 2.4 Run the tests listed in AC3, and check once that a failing copy in `restore()` prints the FATAL text and exits 2.
 - [x] 2.5 Push, then read the suite's row in `suite-timings-infra-0` from the first completed leg 1/4 run (AC4).
-- [ ] 2.6 PR body: `Closes #14278` if AC4 is met, `Ref #14278` if the row is PASS but above 360000 ms.
+- [x] 2.6 PR body: `Closes #14278` if AC4 is met, `Ref #14278` if the row is PASS but above 360000 ms.
