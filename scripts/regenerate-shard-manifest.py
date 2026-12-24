@@ -317,8 +317,8 @@ def run_disqualifier(run_id, job, artifact_re, legs):
 def qualifying_runs(workflow, group, n):
     """The newest-first run ids (at most N) of WORKFLOW whose GROUP legs form a
     complete, priceable sample — THE run-qualification rule, one copy: regen's
-    `--workflow main-health-monitor.yml --runs` fetch path calls it and the
-    #14252 pre-flip check imported it (importlib) for both of its windows.
+    `--workflow main-health-monitor.yml --runs` fetch path calls it, and a
+    follow-through probe can import it (importlib) instead of restating it.
 
     WORKFLOW ∈ WORKFLOW_ALLOWLIST; GROUP ∈ {"light", "heavy"}. Population:
       main-health-monitor.yml — `--branch main --event workflow_dispatch
@@ -1726,8 +1726,8 @@ def main():
         else:
             target_n = args.runs if args.runs is not None else DEFAULT_RUNS
             if fetch_workflow == MONITOR_WORKFLOW:
-                # Qualified, not merely listed: one copy of the rule
-                # (qualifying_runs), one copy for both price sources.
+                # Qualified, not merely listed: the one copy of the rule is
+                # qualifying_runs.
                 cand_ids = qualifying_runs(MONITOR_WORKFLOW, args.group,
                                            target_n)
                 if not cand_ids:
