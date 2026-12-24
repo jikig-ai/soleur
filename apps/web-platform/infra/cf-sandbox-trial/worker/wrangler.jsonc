@@ -19,10 +19,10 @@
   },
   "containers": [
     {
+      // Wrangler 4.141+ Durable Object-managed Containers reject instance_type/max_instances
+      // here; both are enforced by Terraform preconditions + TRIAL_INSTANCE_TYPE/TRIAL_MAX_INSTANCES vars.
       "class_name": "TrialSandbox",
       "scheduling_policy": "durable_object",
-      "instance_type": "basic",
-      "max_instances": 2,
       "images": {
         "trial": {
           "dockerfile": "./Dockerfile"
