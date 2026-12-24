@@ -107,7 +107,10 @@ readonly -a SHARED_EXCLUDED_KEYS=(
 )
 # Ruled by CTO agent, 2026-12-14 (P4-27): keys born on the Soleur host, already in SHARED_BUCKET there.
 # Never read, written or deleted; the Soleur-side checks treat them as absent. Index 11.
-readonly -a SHARED_NATIVE_KEYS=("factory-orchestrator/terraform.tfstate")
+readonly -a SHARED_NATIVE_KEYS=(
+  "factory-orchestrator/terraform.tfstate"
+  "web-platform/cf-sandbox-trial/terraform.tfstate"
+)
 # Any listed key under this prefix stops inventory and copy-and-prove before any body is read (CTO
 # P4-20). The broad prefix is matched, not the generators' slug shape, so a malformed tenant key cannot
 # fall into unknown.
