@@ -2,7 +2,7 @@
 title: "Legitimate Interest Assessment — browser error reports and server timing sample (PA-8)"
 type: legitimate-interest-assessment
 date: 2026-12-24
-plan: knowledge-base/project/plans/2026-12-24-bug-browser-error-reports-off-in-production-plan.md
+plan: 2026-12-24-bug-browser-error-reports-off-in-production-plan.md
 issue: 14616
 pr: 14646
 status: draft-requires-counsel-review

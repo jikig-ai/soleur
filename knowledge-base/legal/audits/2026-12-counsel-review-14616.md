@@ -31,7 +31,7 @@ re_evaluation_triggers: "1. (Counts from the commit that adds section 14; that s
 
 # Counsel review audit — PR #14646 (Ref #14616): browser error reports
 
-This is the record that step 5.4 of `knowledge-base/project/plans/2026-12-24-bug-browser-error-reports-off-in-production-plan.md` requires. The CLO agent wrote it. No outside counsel has read it. It is a v1 internal position and draft material, not legal advice. The operator keeps a veto.
+This is the record that step 5.4 of `2026-12-24-bug-browser-error-reports-off-in-production-plan.md` (in `knowledge-base/project/plans/archive/` since the merge) requires. The CLO agent wrote it. No outside counsel has read it. It is a v1 internal position and draft material, not legal advice. The operator keeps a veto.
 
 C1 to C10 are the CLO conditions in that plan. K1 to K6 are the conditions of this record. "legal-texts.md" is the approved wording in `knowledge-base/project/specs/feat-one-shot-14616-browser-sentry-start/`.
 

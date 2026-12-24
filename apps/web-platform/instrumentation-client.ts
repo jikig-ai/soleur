@@ -8,8 +8,8 @@ import { TOKEN_PATH_PREFIXES } from "@/lib/sentry-url-sanitize";
 // without a word. `scripts/assert-browser-sentry-start.sh` fails the image build when the start is not in
 // the scripts that every page loads.
 //
-// What may leave a visitor's browser is fixed by conditions C1 to C8 in
-// knowledge-base/project/plans/2026-12-24-bug-browser-error-reports-off-in-production-plan.md, and the
+// What may leave a visitor's browser is fixed by conditions C1 to C8 of the plan for #14616 (named in
+// knowledge-base/legal/audits/2026-12-counsel-review-14616.md), and the
 // published privacy texts describe it. `test/instrumentation-client-envelope*.test.ts` reads whole
 // envelopes to hold it: one error event per failure, no tracing, no session ping, no locale, and no
 // token, email, document name, label or conversation text in it.
