@@ -192,17 +192,12 @@ event's timestamp with the latest `web-platform-release.yml` deploy, turn off `c
 workspace (`soleur:flag-set-role`) if needed, and roll back through the normal release path. Resolve the Sentry issue
 after triage; never archive it.
 
-**Exception: `reason: repository-fork-fields-missing`.** GitHub's reply for a repository that is not public does not carry
-`private`, `fork`, `forks_count` or `allow_forking` in the expected type. Either the reply changed, or private repositories
-never had the field: their reply was not measured before the check shipped (ADR-325, amendment of 2026-12-24, residual 5). It
-repeats in every new conversation on such a repository, and every restart of an idle one. Never treat a missing field as safe,
-and leave `credential-broker` as you find it, on or off: with the flag off, the session gets today's unscoped token without the
-fork-network check. The reply and the missing field are not logged; the `repository-fork-network` entry below shows how to find
-the repository. Then, in dev or prd:
-
-- **#13946's FR-S2 checklist records no admitted private repository yet:** add the refusal to #13946, without the repository's name, and
-  get a CTO ruling. Until then, do not turn the flag on for any further workspace.
-- **It records one:** compare GitHub's current API description with the check in `mintScopedInstallationToken` and fix the check.
+**Exception: `reason: repository-fork-fields-missing`.** GitHub's reply for a repository that is not explicitly public lacks
+`private`, `fork`, `forks_count` or `allow_forking`, or sends one in another type. Either the reply changed, or GitHub never sent
+the field for that repository (ADR-325, amendment of 2026-12-24, residual 5). It repeats in every new conversation on such a
+repository, and every restart of an idle one. The Action above does not apply. Leave the check, the `credential-broker` flag and
+the release as they are: changing any of them can give the session a token that never passed the fork-network check. Add the
+refusal to #13946, without the repository's name, and get a CTO ruling. Until then, turn the flag on for no further workspace.
 
 ## egress-chain-flag-unreadable
 
@@ -261,21 +256,20 @@ These events reach Sentry under `feature:egress-chain` but page nobody. Read the
   conversations. The agent gets the reason in its prompt and tells the user when their request needs GitHub. The matching
   Better Stack line is `Scoped installation token readback refused` with `reason: repository-fork-network` and
   `installationId`; neither names the repository or the failing condition.
-  To find both, add `field=issue.id` to the events query, read `extra.conversationId` with
-  `scripts/sentry-issue.sh --latest-event <issue-id>`, then read the repository and its settings (keep the name out of issues
-  and pull requests):
+  To find both for a production refusal, add `field=issue.id` to the events query, then read `conversationId` from the newest
+  event, the repository, and its settings (keep the name out of issues and pull requests):
 
   ```bash
+  doppler run -p soleur -c prd -- scripts/sentry-issue.sh --latest-event <issue-id>
   doppler run -p soleur -c prd -- bash -c 'psql "$DATABASE_URL_POOLER" -At -v ON_ERROR_STOP=1 -c "BEGIN TRANSACTION READ ONLY" -c "$0" -c "ROLLBACK"' \
     "SELECT w.repo_url, c.repo_url FROM public.conversations c JOIN public.workspaces w ON w.id = c.workspace_id WHERE c.id = '<conversationId>'"
   gh api "repos/<owner>/<repo>" --jq '{private, fork, forks_count, allow_forking}'
   ```
 
-  This finds the newest refusal only. When you come from a `mint-failed` page, check that the event's time matches the Better
-  Stack line. No row means the conversation is not in the prd database, or was deleted. The first URL is the workspace's
-  repository now, the one a new session uses; the second is the one the conversation was created with. If they differ, check
-  both. An `allow_forking` of `null` means this reply did not carry it: your login may not be allowed to read it, or GitHub may
-  not send it for this repository. It never means that forking is off.
+  The first URL is the repository that the conversation's workspace has now; the second is the one the conversation was created
+  with. The refused session used the repository of the user's active workspace, which can be another one after a switch. An
+  `allow_forking` of `null` means this reply did not carry it, not that forking is off. The lookup only explains the refusal: if
+  it finds nothing, or settings that would have passed, no on-call step is missing, because the refusal needs none.
   Turning forking off helps only if the repository is not a fork and has no forks. Deleting a fork is not a fix: its objects
   may stay readable. Do not turn `credential-broker` off to clear it: with the flag off, the session gets today's unscoped
   token without this check.

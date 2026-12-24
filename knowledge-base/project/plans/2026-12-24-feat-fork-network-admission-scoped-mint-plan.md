@@ -64,7 +64,7 @@ Spec lacks valid lane: defaulted to cross-domain (TR2 fail-closed).
 
 - P1: no live brokered session holds a token for a private repository known to share a fork network, or able to gain one.
 - P2: a reply that does not prove P1 refuses.
-- P3: the refused user is told the true cause, and an operator can tell a policy refusal from a changed GitHub reply.
+- P3: the refused user is told the true cause, and an operator can tell a policy refusal from a GitHub reply that lacks a field.
 - P4: the record states what was decided, what was measured and what is still open.
 
 **Cut List.**
@@ -177,7 +177,7 @@ None in the product. Planning records: this plan, and `tasks.md`, `decision-chal
 2. **Runbook.**
    - Add the new stage under "Egress-chain Sentry issues with no alert rule". Say that a new conversation is refused again until the repository changes, and that deleting a fork is not a fix because its objects may stay readable.
    - In the `mint-failed` row, add: search Better Stack for `Scoped installation token readback refused` in the event's time window and read `reason`. The line carries no conversation id. `repository-fork-fields-missing` means GitHub's reply lacks a field the check needs: it changed, or a private reply never carried it.
-   - In the "Action" paragraph, add: this reason repeats in every new conversation until the check or GitHub's reply changes.
+   - Say that this reason repeats in every new conversation, that the "Action" paragraph does not apply to it, and that the check, the flag and the release stay as they are until the CTO rules.
    - For both the new stage and the missing-field reason, say not to turn `credential-broker` off as a remedy. With the flag off, the session gets today's unscoped token without this check. The "Action" paragraph recommends that step today for repeated `mint-failed` events.
 3. **#13946.** At ship, apply the prepared text in `issue-13946-update.md`.
 
@@ -354,10 +354,10 @@ No live signal exists while the flag is off in Flagsmith, so the command shows o
 - [x] AC6: the ADR-325 amendment carries the decision, the basis, why not at the hop, the wrong-value limit, the seven residuals and the State C line. It does not say GitHub documents the token case, or that fork content is unreachable.
 - [ ] AC7: the CLO's diff-level confirmation is recorded in `decision-challenges.md` and the PR body.
 - [ ] AC8: the PR body, commits and issue text name no private repository and use no closing keyword for #13946 or #11637.
+- [ ] AC9: #13946 carries the text from `issue-13946-update.md`, and #14393 carries the PR 2 and PR 3 split. Applied just before the merge, because the ADR points at the new #13946 line (review ARCH-4).
 
 ### Post-merge (agent)
 
-- [ ] AC9: #13946 carries the text from `issue-13946-update.md`, and #14393 carries the PR 2 and PR 3 split. Applied just before the merge, because the ADR points at the new #13946 line (review ARCH-4).
 - [ ] AC10: `credential-broker` is off in Flagsmith (default off, no override on), and `FLAG_CREDENTIAL_BROKER` still reads 0 in dev and prd.
 
 ## Domain Review

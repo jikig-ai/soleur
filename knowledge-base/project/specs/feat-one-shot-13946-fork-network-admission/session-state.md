@@ -83,3 +83,16 @@ dedup: 57 raw (12 findings files) -> 15 rows; the "fixed" row before the last th
 | V-4 plan impact section still required a Flagsmith override | fixed |
 
 A fix after the verification pass, so it escalates: `fix-round-cap: escalate escalations=0 cap=2`.
+
+### Escalated panel at 8f300bb0e2 (9 of 9 seats: P1 0, P2 3)
+
+| defect key | seats | disposition |
+|---|---|---|
+| Missing-field exception: "fix the check" when the reply did not change, rollback not excluded, public repository without `private` left out | security (P2), user-impact, agent-native, architecture, code-quality, pattern | fixed at the class: the branches are cut to one instruction for every state |
+| Lookup: production only, unsaid; time mismatch, no row, empty URL and workspace switch without a next step; missing credential wrapper | git-history (P2), pattern, data-integrity, performance, security, agent-native, code-quality | fixed: labelled production, and the text says the lookup only explains a refusal that needs no step |
+| Planner dispositions overwritten by `29d6db3538` | git-history (P2) | already repaired in `c93dbb5dc4`; this seat checked the three restored texts verbatim |
+| Plan: one cause for a missing field; AC9 under "Post-merge" | pattern, architecture | fixed |
+| `issue-13946-update.md` draft and `tasks.md` 5.1, 5.2 reworded | git-history | not changed: an unposted draft and an open task list, not dated records; the lead confirmed run 51468034918 on GitHub |
+
+Production role check (data-integrity's open question): the role bypasses row-level security and the join returns rows, so no row
+means no such conversation. Read-only, no row contents read.
