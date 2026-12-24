@@ -38,3 +38,16 @@ run_health_dir: .soleur/runs/feat-one-shot-14596-approval-decide-boundary-202612
 ### Publication limit
 
 - constraint: public text (commits, PR body, comments, issues, code comments, test names, learnings) says that the gap is open and what PR-1 does not do; it never describes a way around the check (rows F10 and L7).
+
+## Review Phase
+
+- Status: complete. Panel 17/17 (plus the CLO agent's read), two targeted fix rounds (13/13, 10/10), one verification pass, two escalated panels (8/8, 8/8). Last verdict line: `fix-round-cap: capped escalations=2 cap=2`.
+- Open P1/P2 at the end: 0. The last panel returned P3 only; they are filed as #14618, not fixed, because the cap was reached.
+- Structural-cause roll-up: one class, "a later outcome overwrites what the card knew". Seen as a lost approval after an expiry (three places); the state is now derived from the request before the viewer's own answer. Seat that should have listed it: data-integrity-guardian, whose event replay now covers reducer and card state.
+- Refuted: "a re-sent card can be `expired`" (git-history seat). Type, schema and server code allow only `pending` and `approved`.
+- Pre-existing, own issues: #14616 (browser reports do not arrive), #14617 (way back after a sign-out), #14618 (`closed` answer kept too long).
+- Not checked in review: real Sentry and Better Stack data, a real browser, SQL execution.
+
+## QA Phase
+
+- Automated QA skipped: the plan's scenarios are Given/When/Then prose without browser or API steps. The unit tests and the mutation rows cover them; no real browser was used.
