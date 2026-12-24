@@ -6578,6 +6578,10 @@ if want_scripts; then
   # #13587: exit-code harness for the deploy-channel first-run log probe (0/2/3/5, 78 under xtrace; a fetch failure
   # is 3, never 5; location-only output, no stderr). Registered explicitly (orphan-suite class above).
   run_suite "scripts/deploy-channel-first-run-log-13587" bash scripts/followthroughs/deploy-channel-first-run-log-13587.test.sh
+  # #14596: exit-code harness for the quiet-period probe of the WebSocket approval decide path (0/2/3, 78 under xtrace,
+  # never 1). Its exit 0 lets that path be removed, so a false QUIET is the costly error. Registered explicitly
+  # (orphan-suite class above).
+  run_suite "scripts/approval-decide-ws-quiet-14596" bash scripts/followthroughs/approval-decide-ws-quiet-14596.test.sh
   # #13706: exit-code harness for the live-verify runner-pin probe (0 on a pinned RESULT: PASS, else 2; never 1;
   # a strict gh stub refuses any argv the probe is not specified to send). Registered explicitly (orphan-suite class above).
   run_suite "scripts/live-verify-runner-pin-13706" bash scripts/followthroughs/live-verify-runner-pin-13706.test.sh
@@ -6936,6 +6940,10 @@ if want_scripts; then
   # transaction rows carry measurements.{lcp,fcp,cls,inp,ttfb}. Explicit
   # run_suite — scripts/followthroughs/ is covered by no glob here.
   run_suite "scripts/cwv-field-rum-9178" bash scripts/followthroughs/cwv-field-rum-9178.test.sh
+  # #14416 W36 OpenRouter DPA transition notify-only follow-through probe + mutation suite (Ref #14404).
+  run_suite "scripts/openrouter-dpa-transition-14416" bash scripts/followthroughs/openrouter-dpa-transition-14416.test.sh
+  # #14417 W37 OpenRouter hosted UI field CWV wrapper + openrouter-14417-v1 profile + T47b auth suite (Ref #14404).
+  run_suite "scripts/openrouter-cwv-field-rum-14417" bash scripts/followthroughs/openrouter-cwv-field-rum-14417.test.sh
   # #14247 Sentry organization events dataset migration pins. Both suites are explicit:
   # neither scripts/*.test.sh nor scripts/followthroughs/*.test.sh is auto-discovered here.
   run_suite "scripts/sentry-events-dataset-pins" bash scripts/sentry-events-dataset-pins.test.sh

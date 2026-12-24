@@ -490,6 +490,116 @@ else
     "the host would be born on a type the precondition never validated — #6570 with every guard green"
 fi
 
+# LEG 4 (#13777 Guard 3): OS `image` LITERAL PARITY BETWEEN git-data.tf AND rung2-rehearsal/rehearsal.tf.
+# git_data_rung2_rehearsal_gate hashes templates and payloads, never the server's `image` attribute,
+# so a cross-OS drift between production and the rehearsal root would pass every hash check while
+# rehearsing a different Ubuntu LTS. Uses shared lib/hcl-server-image.py (string-/comment-/heredoc-aware
+# brace-depth == 1 inside resource "hcloud_server" "<name>", stdin/file input, and refuses override.tf /
+# *_override.tf / override.tf.json / *_override.tf.json / *.tf.json in both roots).
+_HCL_IMG_HELPER="$DIR/lib/hcl-server-image.py"
+_gdr2_extract_server_image() {
+  printf '%s' "$2" | python3 "$_HCL_IMG_HELPER" --resource "$1"
+}
+_gdr2_check_image_parity() {
+  local _prod_hcl="$1" _reh_hcl="$2" _p_img _r_img
+  _p_img="$(_gdr2_extract_server_image "git_data" "$_prod_hcl" 2>/dev/null)" || return 1
+  _r_img="$(_gdr2_extract_server_image "rehearsal" "$_reh_hcl" 2>/dev/null)" || return 1
+  [[ -n "$_p_img" && "$_p_img" == "$_r_img" ]] || return 1
+  printf '%s\n' "$_p_img"
+}
+cases=$((cases + 1))
+_gdr2_err_dir="$(mktemp -d -t gdr2img.XXXXXXXX)" || exit 2
+_prod_rc=0; _prod_img="$(python3 "$_HCL_IMG_HELPER" --check-dir "$DIR" --file "$DIR/git-data.tf" --resource git_data 2>"$_gdr2_err_dir/prod.err")" || _prod_rc=$?
+_reh_rc=0; _reh_img="$(python3 "$_HCL_IMG_HELPER" --check-dir "$REH" --file "$REH/rehearsal.tf" --resource rehearsal 2>"$_gdr2_err_dir/reh.err")" || _reh_rc=$?
+if [[ "$_prod_rc" -eq 0 && "$_reh_rc" -eq 0 && -n "$_prod_img" && "$_prod_img" == "$_reh_img" && "$_prod_img" == "ubuntu-26.04" ]]; then
+  pass "git-data.tf and rung2-rehearsal/rehearsal.tf pin identical OS image (${_prod_img}) with no override/json tf files (Guard 3)"
+else
+  fail "git-data.tf (${_prod_img:-err:$(cat "$_gdr2_err_dir/prod.err")}) and rung2-rehearsal/rehearsal.tf (${_reh_img:-err:$(cat "$_gdr2_err_dir/reh.err")}) OS image parity/26.04 or override check failed (Guard 3)"
+fi
+rm -rf "$_gdr2_err_dir"
+# Guard 3 Mutation 1 (dispatch vacuity): empty or missing hcloud_server block must fail.
+cases=$((cases + 1))
+if ! _gdr2_check_image_parity "" 'resource "hcloud_server" "rehearsal" {
+  image = "ubuntu-26.04"
+}' >/dev/null; then
+  pass "Guard 3 mutant 1 (empty/missing hcloud_server block) rejected"
+else
+  fail "Guard 3 mutant 1 (empty/missing hcloud_server block) was not rejected"
+fi
+# Guard 3 Mutation 2 (cross-OS drift): 26.04 prod vs 24.04 rehearsal must fail.
+cases=$((cases + 1))
+if ! _gdr2_check_image_parity 'resource "hcloud_server" "git_data" {
+  image = "ubuntu-26.04"
+}' 'resource "hcloud_server" "rehearsal" {
+  image = "ubuntu-24.04"
+}' >/dev/null; then
+  pass "Guard 3 mutant 2 (cross-OS drift 26.04 vs 24.04) rejected"
+else
+  fail "Guard 3 mutant 2 (cross-OS drift 26.04 vs 24.04) was not rejected"
+fi
+# Guard 3 Mutation 3a (sibling resource decoy): sibling block with ubuntu-26.04 and empty rehearsal block must fail.
+cases=$((cases + 1))
+if ! _gdr2_check_image_parity 'resource "hcloud_server" "git_data" {
+  image = "ubuntu-26.04"
+}' 'resource "hcloud_server" "other" {
+  image = "ubuntu-26.04"
+}
+resource "hcloud_server" "rehearsal" {
+}' >/dev/null; then
+  pass "Guard 3 mutant 3a (sibling hcloud_server decoy with empty rehearsal block) rejected"
+else
+  fail "Guard 3 mutant 3a (sibling hcloud_server decoy with empty rehearsal block) was not rejected"
+fi
+# Guard 3 Mutation 3b (comment-only decoy): #, //, and /* ... */ commented image lines inside rehearsal must fail.
+cases=$((cases + 1))
+if ! _gdr2_check_image_parity 'resource "hcloud_server" "git_data" {
+  image = "ubuntu-26.04"
+}' 'resource "hcloud_server" "rehearsal" {
+  # image = "ubuntu-26.04"
+  // image = "ubuntu-26.04"
+  /* image = "ubuntu-26.04" */
+}' >/dev/null; then
+  pass "Guard 3 mutant 3b (comment-only #, //, /* */ decoy inside rehearsal) rejected"
+else
+  fail "Guard 3 mutant 3b (comment-only #, //, /* */ decoy inside rehearsal) was not rejected"
+fi
+# Guard 3 Mutation 3c (nested labels decoy including unbalanced string brace): labels = { note = "}" \n image = "ubuntu-26.04" } at depth 2 must fail.
+cases=$((cases + 1))
+if ! _gdr2_check_image_parity 'resource "hcloud_server" "git_data" {
+  image = "ubuntu-26.04"
+}' 'resource "hcloud_server" "rehearsal" {
+  labels = {
+    note  = "}"
+    image = "ubuntu-26.04"
+  }
+}' >/dev/null; then
+  pass "Guard 3 mutant 3c (nested labels image decoy with unbalanced string brace at depth 2) rejected"
+else
+  fail "Guard 3 mutant 3c (nested labels image decoy with unbalanced string brace at depth 2) was not rejected"
+fi
+# Guard 3 Mutation 3d (override.tf.json refusal): a planted override.tf.json in the root must fail.
+cases=$((cases + 1))
+_ovr_tmp="$(mktemp -d -t gdr2ovr.XXXXXXXX)" || exit 2
+printf '{"resource": {"hcloud_server": {"rehearsal": {"image": "ubuntu-24.04"}}}}\n' > "$_ovr_tmp/override.tf.json"
+_ovr_err="$(python3 "$_HCL_IMG_HELPER" --check-dir "$_ovr_tmp" --file "$REH/rehearsal.tf" --resource rehearsal 2>&1 >/dev/null)"; _ovr_rc=$?
+if [[ "$_ovr_rc" -eq 1 && "$_ovr_err" == *"override/json tf files present"* ]]; then
+  pass "Guard 3 mutant 3d (planted override.tf.json in root) rejected with diagnostic"
+else
+  fail "Guard 3 mutant 3d (planted override.tf.json in root) rc=${_ovr_rc} err=${_ovr_err}"
+fi
+rm -rf "$_ovr_tmp"
+# Guard 3 Mutation 4 (non-canonical must-PASS with trailing comments): matching non-26.04 literal with trailing #, //, /* */ comments passes.
+cases=$((cases + 1))
+if _gdr2_check_image_parity 'resource "hcloud_server" "git_data" {
+  image = "ubuntu-28.04" # pinned
+}' 'resource "hcloud_server" "rehearsal" {
+  image = "ubuntu-28.04" /* pinned */ // mirror
+}' >/dev/null; then
+  pass "Guard 3 mutant 4 (non-canonical matching ubuntu-28.04 with trailing comments) passes parity"
+else
+  fail "Guard 3 mutant 4 (non-canonical matching ubuntu-28.04 with trailing comments) unexpectedly failed"
+fi
+
 _derived=""
 _common=0
 _exempted_keys=""
@@ -3098,6 +3208,9 @@ else
 fi
 rm -rf "$_KW_ROOT" /tmp/rung2
 
+# RAISED 166 -> 171 (#13777 Guard 3), ITEMISED: +1 live OS image parity/26.04 check between
+# git-data.tf and rung2-rehearsal/rehearsal.tf; +4 Guard 3 mutation rows (empty block, cross-OS
+# drift, comment/sibling decoy, non-canonical matching ubuntu-28.04). 166 + 5 = 171.
 # RAISED 165 -> 166 (fix round 1), ITEMISED: K17b failure-row class survives + anchored no-row
 # verdict (FR-AN1/FR-S1/FR-AN6, 1). Measured: 166 ran.
 # RAISED 162 -> 165 (B-2 review K2/K4), ITEMISED: K10b watcher remedy (K4.8, 1); K12b boot #1 summary
@@ -3138,13 +3251,13 @@ if [[ $((passes + fails)) -ne "$cases" ]]; then
     "$passes" "$fails" "$((passes + fails))" "$cases" >&2
   exit 1
 fi
-if [[ "$cases" -lt 166 ]]; then
-  printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, floor is 166.\n' "$cases" >&2
+if [[ "$cases" -lt 174 ]]; then
+  printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, floor is 174.\n' "$cases" >&2
   printf '  Arms were deleted, skipped, or the suite exited early.\n' >&2
   printf '\n=== git-data-rung2-rehearsal: %d passed, %d failed (%d cases) ===\n\n' "$passes" "$fails" "$cases"
   exit 1
 fi
-printf '  ok   anti-vacuity floor: %d assertions ran (floor 166)\n' "$cases"
+printf '  ok   anti-vacuity floor: %d assertions ran (floor 174)\n' "$cases"
 
 printf '\n=== git-data-rung2-rehearsal: %d passed, %d failed ===\n\n' "$passes" "$fails"
 # `exit $(( fails > 0 ))`, NOT a trailing `[[ "$fails" -eq 0 ]]`. A bare final test expression

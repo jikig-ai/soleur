@@ -232,6 +232,14 @@ describe("decided states say what happened to the GitHub access (AC-A6)", () => 
     expect(screen.getByTestId("approval-revoke").textContent).toContain(VEND_CARD_COPY.revokeHint("push"));
   });
 
+  it.each([
+    [true, VEND_CARD_COPY.approvedLateNeutral("push")],
+    [false, VEND_CARD_COPY.approvedTitle("push")],
+  ])("an approved vend card the agent does not wait for: the title follows what is known about the wait (unknown: %s)", (agentWaitUnknown, title) => {
+    render(<ApprovalRequestCard {...props({ status: "approved", agentWaitUnknown })} />);
+    expect(screen.getByRole("heading").textContent).toBe(title);
+  });
+
   it("an approved row whose agent is still waiting (state `released`) is NOT 'used': approved title, line and badge", () => {
     render(<ApprovalRequestCard {...props({ status: "approved", agentWaiting: true })} />);
     expect(text()).not.toContain(VEND_CARD_COPY.usedLine("push"));
@@ -304,6 +312,8 @@ describe("broker off (AC-B16, CPO P-e, frame 03C)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(onDecide).toHaveBeenCalledTimes(1));
     rerender(<ApprovalRequestCard {...props({ onDecide, decideOutcome: "broker_off" })} />);
+    // #14596: with nothing in flight the button is not locked again, also when the same card is sent once more.
+    expect((screen.getByRole("button", { name: "Deny" }) as HTMLButtonElement).disabled).toBe(false);
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Deny" })));
     fireEvent.click(screen.getByRole("button", { name: "Deny" }));
     await waitFor(() => expect(onDecide).toHaveBeenCalledTimes(2));

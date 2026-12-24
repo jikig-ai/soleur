@@ -8,8 +8,11 @@
  * Rules (the hashed bytes must be the executed bytes):
  *   - Every field a tool's handler reads is included. The field lists are confirmed against each tool's real zod
  *     schema by test/approval/canonical-schema-drift.test.ts.
- *   - Strings are hashed exactly as supplied: no Unicode normalisation, no trimming, no truncation, no length cap
- *     (the tool's own schema caps; a cap here would make the card disagree with what the handler receives).
+ *   - Strings are hashed exactly as supplied: no Unicode normalisation, no trimming, no truncation.
+ *   - Every free-text field has a cap (`TOOL_INPUT_CAPS`, #11534). A cap refuses, never truncates, and equals the tool's own
+ *     cap, so the card cannot disagree with what the handler receives. String caps count code points; the `inputs` cap
+ *     counts UTF-16 units of its JSON; the email card's stricter unit count (tool-tiers.ts) applies first. The PR title and
+ *     body caps are our own review limits. The hash of an accepted input is the one it had before the caps.
  *   - zod defaults the handler applies (`force=false`, `base="main"`, `jurisdiction="unknown"`) are applied here too,
  *     so an omitted field and its default are the same action.
  *   - Keys the handler's zod object would strip are not part of the action (they cannot change what runs).
@@ -116,22 +119,105 @@ function sortValue(value: unknown): CanonicalValue {
 // Per-tool schemas. These mirror the zod shapes the tools register (kept in sync by the drift test).
 // ---------------------------------------------------------------------------
 
+/** The longest compliance text (postal address, opt-out, disclosure, each Art. 14 element): the email body's own cap. */
+const COMPLIANCE_TEXT_MAX = 4_000;
+const COMPLIANCE_CAPS = {
+  postalAddress: COMPLIANCE_TEXT_MAX,
+  optOut: COMPLIANCE_TEXT_MAX,
+  ftcDisclosure: COMPLIANCE_TEXT_MAX,
+  "art14.identity": COMPLIANCE_TEXT_MAX,
+  "art14.purpose": COMPLIANCE_TEXT_MAX,
+  "art14.legalBasis": COMPLIANCE_TEXT_MAX,
+  "art14.dataSource": COMPLIANCE_TEXT_MAX,
+  "art14.retention": COMPLIANCE_TEXT_MAX,
+  "art14.rights": COMPLIANCE_TEXT_MAX,
+} as const;
+
+/**
+ * The one table of input caps (#11534), read by the canonical specs below and by the tools' own schemas. The email tools
+ * still read `EMAIL_*` (email-triage/outbound-compliance.ts) for the address, subject and body, so there the two sides are kept
+ * equal by canonical-schema-drift.test.ts, not by construction (this module does not import that one). `inputs` is the length of its JSON.
+ */
+export const TOOL_INPUT_CAPS = {
+  mcp__soleur_platform__email_send: { to: 320, subject: 200, body: 4_000, replyTo: 320, ...COMPLIANCE_CAPS },
+  mcp__soleur_platform__email_reply: { subject: 200, body: 4_000, ...COMPLIANCE_CAPS },
+  mcp__soleur_platform__email_suppress: { recipient: 320 },
+  mcp__soleur_platform__github_push_branch: { branch: 255 },
+  mcp__soleur_platform__create_pull_request: { head: 255, base: 255, title: 256, body: 65_536 },
+  mcp__soleur_platform__github_trigger_workflow: { ref: 255, inputs: 65_535 },
+  mcp__soleur_platform__kb_share_create: { documentPath: 1_024 },
+  mcp__soleur_platform__workspace_set_autonomous: {},
+} as const satisfies Record<ApprovalToolName, Record<string, number>>;
+export const WORKFLOW_INPUTS_MAX_KEYS = 25;
+
+/** Whether a workflow's `inputs` fit: keys are counted first, so a record with very many entries is never stringified. */
+function workflowInputsFit(inputs: object): boolean {
+  if (Object.keys(inputs).length > WORKFLOW_INPUTS_MAX_KEYS) return false;
+  try {
+    return JSON.stringify(inputs).length <= TOOL_INPUT_CAPS.mcp__soleur_platform__github_trigger_workflow.inputs;
+  } catch {
+    return false;
+  }
+}
+/** The limit in words, for the refusals and the tool description (a refine leaves no trace in the schema the model sees). */
+export const WORKFLOW_INPUTS_LIMIT = `${WORKFLOW_INPUTS_MAX_KEYS} entries or ${TOOL_INPUT_CAPS.mcp__soleur_platform__github_trigger_workflow.inputs} characters as JSON`;
+/** The `inputs` schema of `github_trigger_workflow`: the tool and the canonical spec use this one object. */
+export const workflowInputsSchema = z.record(z.string(), z.string()).refine(workflowInputsFit, `inputs are over their limit of ${WORKFLOW_INPUTS_LIMIT}`);
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** Longer than `cap` code points. Units are compared first, so only a string between one and two times the cap is counted. */
+function overCodePoints(s: string, cap: number): boolean {
+  if (s.length <= cap) return false;
+  return s.length > cap * 2 || [...s].length > cap;
+}
+
+/**
+ * The first field of a tool input that is over its cap, or null. Called before any card is built, with the approval queue on
+ * or off, so nobody approves a card the tool would then refuse. It never throws, reads only the fields of `TOOL_INPUT_CAPS`,
+ * and leaves a value of the wrong type to the schema. `field` is always a key of that table, never a path from the input.
+ */
+export function overCapField(tool: string, input: unknown): { field: string; limit: string } | null {
+  if (!Object.hasOwn(TOOL_INPUT_CAPS, tool) || !isPlainObject(input)) return null;
+  for (const [field, cap] of Object.entries(TOOL_INPUT_CAPS[tool as ApprovalToolName] as Record<string, number>)) {
+    const [head, tail] = field.split(".");
+    const top = input[head];
+    if (field === "inputs") {
+      if (isPlainObject(top) && !workflowInputsFit(top)) return { field, limit: WORKFLOW_INPUTS_LIMIT };
+      continue;
+    }
+    const value = tail === undefined ? top : isPlainObject(top) ? top[tail] : undefined;
+    if (typeof value === "string" && overCodePoints(value, cap)) return { field, limit: `${cap} characters` };
+  }
+  return null;
+}
+
+const {
+  mcp__soleur_platform__email_send: SEND,
+  mcp__soleur_platform__email_reply: REPLY,
+  mcp__soleur_platform__email_suppress: SUPPRESS,
+  mcp__soleur_platform__github_push_branch: PUSH,
+  mcp__soleur_platform__create_pull_request: PR,
+  mcp__soleur_platform__github_trigger_workflow: WORKFLOW,
+  mcp__soleur_platform__kb_share_create: SHARE,
+} = TOOL_INPUT_CAPS;
+
 const art14 = z
   .object({
-    identity: z.string().optional(),
-    purpose: z.string().optional(),
-    legalBasis: z.string().optional(),
-    dataSource: z.string().optional(),
-    retention: z.string().optional(),
-    rights: z.string().optional(),
+    identity: z.string().max(COMPLIANCE_CAPS["art14.identity"]).optional(),
+    purpose: z.string().max(COMPLIANCE_CAPS["art14.purpose"]).optional(),
+    legalBasis: z.string().max(COMPLIANCE_CAPS["art14.legalBasis"]).optional(),
+    dataSource: z.string().max(COMPLIANCE_CAPS["art14.dataSource"]).optional(),
+    retention: z.string().max(COMPLIANCE_CAPS["art14.retention"]).optional(),
+    rights: z.string().max(COMPLIANCE_CAPS["art14.rights"]).optional(),
   })
   .optional();
 
 const complianceFields = {
   jurisdiction: z.enum(["us", "eu_uk", "unknown"]).optional().default("unknown"),
-  postalAddress: z.string().optional(),
-  optOut: z.string().optional(),
-  ftcDisclosure: z.string().optional(),
+  postalAddress: z.string().max(COMPLIANCE_CAPS.postalAddress).optional(),
+  optOut: z.string().max(COMPLIANCE_CAPS.optOut).optional(),
+  ftcDisclosure: z.string().max(COMPLIANCE_CAPS.ftcDisclosure).optional(),
   art14,
 };
 
@@ -148,10 +234,10 @@ interface ToolSpec {
 const SPECS: Record<ApprovalToolName, ToolSpec> = {
   mcp__soleur_platform__email_send: {
     input: z.object({
-      to: z.string().min(3),
-      subject: z.string().min(1),
-      body: z.string().min(1),
-      replyTo: z.string().optional(),
+      to: z.string().min(3).max(SEND.to),
+      subject: z.string().min(1).max(SEND.subject),
+      body: z.string().min(1).max(SEND.body),
+      replyTo: z.string().max(SEND.replyTo).optional(),
       ...complianceFields,
     }),
     server: null,
@@ -159,8 +245,8 @@ const SPECS: Record<ApprovalToolName, ToolSpec> = {
   mcp__soleur_platform__email_reply: {
     input: z.object({
       messageId: z.string().uuid(),
-      subject: z.string().min(1),
-      body: z.string().min(1),
+      subject: z.string().min(1).max(REPLY.subject),
+      body: z.string().min(1).max(REPLY.body),
       ...complianceFields,
     }),
     // The recipient is the stored sender of the inbound item (P0-3): absent from the model's input, bound here.
@@ -168,35 +254,35 @@ const SPECS: Record<ApprovalToolName, ToolSpec> = {
   },
   mcp__soleur_platform__email_suppress: {
     input: z.object({
-      recipient: z.string().min(3),
+      recipient: z.string().min(3).max(SUPPRESS.recipient),
       reason: z.enum(["opt_out", "decline", "bounce", "manual"]),
     }),
     server: null,
   },
   mcp__soleur_platform__github_push_branch: {
-    input: z.object({ branch: nonEmpty, force: z.boolean().default(false) }),
+    input: z.object({ branch: nonEmpty.max(PUSH.branch), force: z.boolean().default(false) }),
     // `headSha` is the workspace HEAD that `pushBranch` pushes: binding it content-addresses the pushed commits.
     server: z.object({ repo: nonEmpty, headSha: sha }),
   },
   mcp__soleur_platform__create_pull_request: {
     input: z.object({
-      head: nonEmpty,
-      base: z.string().default("main"),
-      title: z.string(),
-      body: z.string().optional(),
+      head: nonEmpty.max(PR.head),
+      base: z.string().max(PR.base).default("main"),
+      title: z.string().max(PR.title),
+      body: z.string().max(PR.body).optional(),
     }),
     server: z.object({ repo: nonEmpty }),
   },
   mcp__soleur_platform__github_trigger_workflow: {
     input: z.object({
       workflow_id: z.number().refine(Number.isSafeInteger),
-      ref: nonEmpty,
-      inputs: z.record(z.string(), z.string()).optional(),
+      ref: nonEmpty.max(WORKFLOW.ref),
+      inputs: workflowInputsSchema.optional(),
     }),
     server: z.object({ repo: nonEmpty }),
   },
   mcp__soleur_platform__kb_share_create: {
-    input: z.object({ documentPath: nonEmpty }),
+    input: z.object({ documentPath: nonEmpty.max(SHARE.documentPath) }),
     server: null,
   },
   mcp__soleur_platform__workspace_set_autonomous: {
@@ -217,6 +303,18 @@ function dropUndefined(o: Record<string, unknown>): { [k: string]: CanonicalValu
   return out as { [k: string]: CanonicalValue };
 }
 
+/** Whether every string (keys too) can be saved: `jsonb` holds neither U+0000 nor an unpaired surrogate. */
+function isStorable(v: unknown): boolean {
+  if (typeof v === "string") return !v.includes("\u0000") && v.isWellFormed();
+  if (typeof v !== "object" || v === null) return true;
+  return Object.entries(v).every(([k, x]) => isStorable(k) && isStorable(x));
+}
+
+/** Test-only: each spec's input object, so the drift test can walk the canonical side too. The runtime never reads it. */
+export const __test_only__ = {
+  specInputs: Object.freeze(Object.fromEntries(Object.entries(SPECS).map(([tool, spec]) => [tool, spec.input]))),
+};
+
 export function canonicalizeAction(tool: string, input: unknown, serverDerived?: unknown): CanonicalAction {
   // The eight tool-call names only: the vend name is never canonicalized from a tool input (`canonicalizeVendAction`).
   if (!isToolCallApprovalTool(tool)) throw new ApprovalCanonicalError("unsupported_tool");
@@ -224,6 +322,8 @@ export function canonicalizeAction(tool: string, input: unknown, serverDerived?:
 
   const parsedInput = spec.input.safeParse(input);
   if (!parsedInput.success) throw new ApprovalCanonicalError("invalid_input");
+  // Checked on the input alone, so a server value is never blamed on the model.
+  if (!isStorable(parsedInput.data)) throw new ApprovalCanonicalError("invalid_input");
 
   let server: Record<string, unknown> = {};
   if (spec.server) {

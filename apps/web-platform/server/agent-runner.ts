@@ -56,6 +56,7 @@ import {
 import type { Provider } from "@/lib/types";
 import { abortableReviewGate, validateSelection, type AgentSession } from "./review-gate";
 import { createChildLogger } from "./logger";
+import { requireModelRelay } from "./model-relay";
 import { syncPull, syncPush, type SyncPullResult } from "./session-sync";
 import {
   buildKbSyncHeldAgentLine,
@@ -1122,6 +1123,7 @@ async function startAgentSessionInner(
   try {
     // Before the key lease and the session setup, so a refused session costs neither. The catch below answers it.
     assertShimEnforced();
+    requireModelRelay();
     // PR-B §1.5.3 (#3244): wrap session body in runWithByokLease.
     // The lease zeroizes the plaintext-key buffer in `finally`, even if
     // the inner body throws or the controller aborts. `lease.getApiKey()`
@@ -1680,8 +1682,9 @@ recipient, and suppression is permanent (no un-suppress).
 Write tools pause for approval. The approval-required ones (pushing, pull
 requests, workflow runs, sending, replying to or suppressing email, sharing and
 autonomy changes) can be approved only by the workspace Owner. If a tool result
-says the action was not performed, tell the user that and do not retry it; if it
-says the request is waiting for the Owner, say so and follow its instructions.`;
+says the action was not performed, tell the user that and follow what the result
+says about retrying; if it says nothing about retrying, do not retry on your own;
+if it says the request is waiting for the Owner, say so and follow its instructions.`;
 
     // ---------------------------------------------------------------------------
     // In-process MCP server for platform tools (PR creation, etc.)

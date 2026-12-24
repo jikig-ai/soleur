@@ -228,10 +228,14 @@ export interface ChatApprovalMessage extends ChatMessageBase {
   requester?: string;
   /** True while the agent is still inside its in-session wait; false once it stopped waiting. */
   agentWaiting: boolean;
-  /** Set on the reply to this socket's own `approval_decide` (conflict / expired / closed explain a refusal). */
+  /** The socket was down when the answer to a click came: `agentWaiting` is not known. The next server frame about it clears this. */
+  agentWaitUnknown?: boolean;
+  /** Set from the answer to this viewer's own decision (conflict / expired / closed explain a refusal). */
   decideOutcome?: ApprovalDecideOutcomeWire;
   /** The row stays approved but can never be used (decider no longer an Owner, or requester left): the card must not say "ask again". */
   approvalUnusable?: boolean;
+  /** The request was approved and then expired unused: this chat saw the approval, or the answer to the viewer's own click says so. */
+  expiredAfterApproval?: boolean;
 }
 
 /** Stage 4 (#2886): subagent group bubble — parent leader's assessment +
@@ -367,6 +371,7 @@ export type WorkflowLifecycleState =
       workflow: WorkflowName;
       phase?: string;
       cumulativeCostUsd?: number;
+      costProvenance?: "reported" | "estimated" | "unavailable";
     }
   | {
       state: "ended";
@@ -1608,16 +1613,27 @@ export function applyStreamEvent(
       };
       if (existingIdx !== -1) {
         const old = prev[existingIdx];
-        // A terminal status already folded in (rejected / expired / consumed) is never walked back by a stale re-send.
-        const keepStatus = old.type === "approval_request" && old.status !== "pending" && old.status !== "approved";
+        // A status already folded in is never walked back by a stale re-send: a terminal one (rejected / expired / consumed)
+        // stays, and `approved` never goes back to `pending` (#14596: the re-send can be built from a read before the decision).
+        const keepStatus = old.type === "approval_request" && old.status !== "pending" && (old.status !== "approved" || card.status === "pending");
         const updated = prev.slice();
         // #11637 PR-3b2 review (nextjs P2-1): `broker_off` is never carried onto a re-send. Reattach re-sends a vend card only
         // when the broker reads on again, so the stale refusal would leave the card Deny-only with no way out.
         const keepOutcome = old.type === "approval_request" && old.decideOutcome !== "broker_off" ? old.decideOutcome : undefined;
+        // The re-sent card has no field for it: an approval that can never be used stays marked as such.
+        const keepUnusable = old.type === "approval_request" && old.status === "approved" ? old.approvalUnusable : undefined;
+        const keepExpired = old.type === "approval_request" && (old.expiredAfterApproval || (old.status === "expired" && card.status === "approved")) ? true : undefined;
         updated[existingIdx] =
           keepStatus && old.type === "approval_request"
-            ? { ...card, status: old.status, decideOutcome: keepOutcome, agentWaiting: false }
-            : { ...card, decideOutcome: keepOutcome };
+            ? {
+                ...card,
+                status: old.status,
+                decideOutcome: keepOutcome,
+                agentWaiting: old.status === "approved" && card.agentWaiting,
+                approvalUnusable: keepUnusable,
+                expiredAfterApproval: keepExpired,
+              }
+            : { ...card, decideOutcome: keepOutcome, approvalUnusable: keepUnusable, expiredAfterApproval: keepExpired };
         return {
           messages: updated,
           activeStreams,
@@ -1653,13 +1669,26 @@ export function applyStreamEvent(
       if (!old || old.type !== "approval_request") {
         return { messages: prev, activeStreams, workflow: priorWorkflow, spawnIndex: priorSpawnIndex };
       }
+      // #14596: the answer to a decision comes over HTTP and the agent's frames over the socket, in any order. A final status
+      // stays, and `approved` never goes back to `pending`. The outcome of an event refused this way fills an empty place only,
+      // and never says "nothing was recorded" (`stale`, `broker_off`) on a request that is decided. When an approval is
+      // taken back, the answer to the earlier Approve does not describe that end, in whichever order the two arrive.
+      const isFinal = old.status !== "pending" && old.status !== "approved";
+      const refused = event.status !== old.status && (isFinal || (old.status === "approved" && event.status === "pending"));
+      const nothingRecorded = event.outcome === "stale" || event.outcome === "broker_off";
+      const takenBack = old.status === "approved" && event.status === "rejected";
+      const wasTakenBack = old.status === "rejected" && event.status === "approved";
+      const status = refused ? old.status : event.status;
       const updated = prev.slice();
       updated[idx] = {
         ...old,
-        status: event.status,
-        decideOutcome: event.outcome ?? old.decideOutcome,
+        status,
+        decideOutcome: refused ? (old.decideOutcome ?? (nothingRecorded || wasTakenBack ? undefined : event.outcome)) : (event.outcome ?? (takenBack ? undefined : old.decideOutcome)),
         agentWaiting: event.agentWaiting ?? old.agentWaiting,
+        agentWaitUnknown: event.agentWaitUnknown ?? (event.agentWaiting === undefined ? old.agentWaitUnknown : undefined),
         approvalUnusable: event.unusable ?? old.approvalUnusable,
+        expiredAfterApproval:
+          old.expiredAfterApproval || (status === "expired" && (old.status === "approved" || event.status === "approved" || event.expiredAfterApproval === true)) ? true : undefined,
       };
       return { messages: updated, activeStreams, workflow: priorWorkflow, spawnIndex: priorSpawnIndex };
     }

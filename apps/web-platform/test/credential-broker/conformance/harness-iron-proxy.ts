@@ -191,7 +191,14 @@ export const harness: Harness = {
   // router routes on the CONNECT target alone (route.ts, CTO R3): a tunnel to a non-inject target goes to the forwarder
   // whatever its Host and SNI say, so `connectRoutesBySni` is false and row 12g does not run here. run.test.ts checks
   // that 12g really fails through this harness.
-  expresses: { rawTarget: true, rawMethod: true, rawAuthority: true, rawHeaderNames: true, connectRoutesBySni: false },
+  expresses: {
+    rawTarget: true,
+    rawMethod: true,
+    rawAuthority: true,
+    rawHeaderNames: true,
+    connectRoutesBySni: false,
+    emptyHeaderKeys: true,
+  },
   kind: "adapter",
   run: (input) => runScript(input, (world) => ironProxyCarrier(world)),
 };

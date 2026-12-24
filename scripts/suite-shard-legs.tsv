@@ -2,7 +2,7 @@
 # n=12
 # generated-from-run=incremental
 # generated-from-runs=incremental
-# default-weight-ms=1729
+# default-weight-ms=1723
 # generated-at=2026-12-14T09:50:41Z
 # generator=regenerate-shard-manifest.py v3
 # regen: python3 scripts/regenerate-shard-manifest.py --incremental --write   # suite added/removed; --runs 5 --write rebalances
@@ -419,6 +419,7 @@ plugins/soleur/test/worktree-manager-feature-spec-dir.test.sh	8
 plugins/soleur/test/worktree-manager-heal-stale-branch.test.sh	2
 plugins/soleur/test/worktree-manager-hook-deps.test.sh	11
 plugins/soleur/test/worktree-manager-install-bounded.test.sh	1
+plugins/soleur/test/worktree-manager-no-dev-fd.test.sh	8
 plugins/soleur/test/worktree-manager-porcelain-sigpipe.test.sh	4
 plugins/soleur/test/worktree-manager-safe-branch-sanitization.test.sh	3
 plugins/soleur/test/worktree-manager-sandbox-tmp-sweep.test.sh	10
@@ -434,6 +435,7 @@ scripts/allowlist-diff	6
 scripts/always-on-ledger	10
 scripts/anthropic-admin-key-6297	5
 scripts/anthropic-double-bill-8611	6
+scripts/approval-decide-ws-quiet-14596	8
 scripts/arm-token-revisit-12229	5
 scripts/assert-dependabot-drain-live	10
 scripts/assert-dependabot-drain-unit	6
@@ -678,6 +680,8 @@ scripts/monitor-streak-state	1
 scripts/no-dangling-committed-symlinks	5
 scripts/opencode-telemetry-deadman	8
 scripts/opencode-telemetry-quota-monitor	8
+scripts/openrouter-cwv-field-rum-14417	8
+scripts/openrouter-dpa-transition-14416	8
 scripts/orphan-process-reaper	4
 scripts/orphan-process-reaper-mutations	8
 scripts/plugin-delivery-canary	7

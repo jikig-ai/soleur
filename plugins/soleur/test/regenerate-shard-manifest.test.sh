@@ -2620,6 +2620,28 @@ else
   check fail "RM11: a non-qualifying run's artifact was downloaded: $(grep -E '/artifacts/600(1|2|4|5|7)' "$FRM/calls.log" | head -3)"
 fi
 
+# RM11: a window with no qualifying run refuses and writes nothing.
+printf '6001\n6002\n' > "$FRM/run_ids"
+printf 'SENTINEL\n' > "$FRM/m3-durations.tsv"
+_rm_rc=0
+rm_mon m3 --workflow main-health-monitor.yml --runs 2 --write || _rm_rc=$?
+if [[ "$_rm_rc" -eq 2 ]] \
+     && grep -qF 'no qualifying main-health-monitor.yml runs for --group light' "$FRM/m3-err.txt" \
+     && [[ "$(cat "$FRM/m3-durations.tsv")" == SENTINEL && ! -e "$FRM/m3-manifest.tsv" ]]; then
+  check pass "RM11: a monitor window with no qualifying run refuses (exit 2) and leaves the manifests unwritten"
+else
+  check fail "RM11: empty monitor window handled wrong (rc=$_rm_rc): $(tail -4 "$FRM/m3-err.txt")"
+fi
+# RM11: a short window is priced from the runs that qualify, with a warning.
+printf '6001\n6003\n' > "$FRM/run_ids"
+if rm_mon m4 --workflow main-health-monitor.yml --runs 2 --write \
+   && grep -qxF '# generated-from-runs=6003' "$FRM/m4-durations.tsv" \
+   && grep -qF 'WARN: only 1/2 requested' "$FRM/m4-err.txt"; then
+  check pass "RM11: a short monitor window prices the one qualifying run and warns 1/2"
+else
+  check fail "RM11: short monitor window handled wrong: $(grep generated-from-runs "$FRM/m4-durations.tsv" 2>/dev/null; tail -4 "$FRM/m4-err.txt")"
+fi
+
 # RM4 (mutation 4: refuse only in fetch_timings_from_dir) — a jobs=2 artifact
 # served by gh refuses on BOTH fetch branches of main(): --runs and --run.
 printf -- '--workflow ci.yml\n--event merge_group\n--status success\n' > "$FRM/expect_argv"
@@ -2679,7 +2701,7 @@ else
   fi
 fi
 
-# Importable seam: follow-through probes import regen via
+# Importable seam: a follow-through probe can import regen via
 # importlib — the import must have no side effects and expose the one
 # qualification function and drift_violations.
 if python3 - "$GEN" > "$FRM/imp-out.txt" 2> "$FRM/imp-err.txt" <<'PYEOF'
@@ -2780,7 +2802,7 @@ fi
 # --- ASSERTION FLOOR (ADR-193) -------------------------------------------------------------
 # printf + exit, NEVER through fail(). MIN_CASES sits on the line directly above its
 # `if` so guard-vacuity-floor's backward slice-widening binds it.
-MIN_CASES=208
+MIN_CASES=239
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] anti-vacuity floor: only %d check(s) ran, expected >= %d. The suite did not run to completion.\n' "$cases" "$MIN_CASES" >&2
   exit 1

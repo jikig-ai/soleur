@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -31,11 +31,11 @@ describe("opencode-telemetry-outbox & scrubbing (W17 / W41 / Security MECH-2)", 
     expect(clean).toContain("end");
   });
 
-  it("appends durable fsync'd pre-reservation, pre-dispatch, and post-dispatch JSONL records and fails closed at 64 MiB limit", () => {
+  it("appends durable fsync'd pre-reservation, pre-dispatch, and post-dispatch JSONL records and fails closed at 512 MiB default limit", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "opencode-outbox-"));
     cleanupDirs.push(dir);
-    expect(OPENCODE_OUTBOX_LIMIT_VERSION).toBe("w17-outbox-v1");
-    expect(OPENCODE_OUTBOX_DEFAULT_MAX_BYTES).toBe(64 * 1024 * 1024);
+    expect(OPENCODE_OUTBOX_LIMIT_VERSION).toBe("w17-outbox-v2");
+    expect(OPENCODE_OUTBOX_DEFAULT_MAX_BYTES).toBe(512 * 1024 * 1024);
 
     const outbox = createOpencodeTelemetryOutbox({
       outboxDir: dir,
@@ -90,6 +90,149 @@ describe("opencode-telemetry-outbox & scrubbing (W17 / W41 / Security MECH-2)", 
         });
       }
     }).toThrow(OpencodeOutboxFullError);
+  });
+
+  it("rotates segments without silently dropping undrained bytes and reclaims only explicitly drained segments", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "opencode-outbox-rot-"));
+    cleanupDirs.push(dir);
+
+    const outbox = createOpencodeTelemetryOutbox({
+      outboxDir: dir,
+      maxBytes: 2400,
+      segmentMaxBytes: 700,
+    });
+
+    const receipts = [];
+    for (let i = 0; i < 5; i++) {
+      receipts.push(
+        outbox.append({
+          phase: "pre_dispatch",
+          eventType: "ROTATION_SAMPLE",
+          workspaceId: "ws-rot",
+          attemptId: `att-rot-${i}`,
+          details: {
+            idx: i,
+            note: "sk-or-v1-must-stay-scrubbed-across-segments",
+            founderId: "33333333-3333-4333-8333-333333333333",
+            pad: "r".repeat(120),
+          },
+        }),
+      );
+    }
+
+    const rotatedBefore = outbox.listRotatedSegments();
+    expect(rotatedBefore.length).toBeGreaterThanOrEqual(2);
+    // Every rotated segment retains scrubbing and pseudonymization parity.
+    for (const seg of rotatedBefore) {
+      const text = readFileSync(seg.filePath, "utf8");
+      expect(text).not.toContain("sk-or-v1-must-stay-scrubbed-across-segments");
+      expect(text).not.toContain("33333333-3333-4333-8333-333333333333");
+      expect(text).toContain(REDACTED_OPENROUTER_KEY);
+    }
+
+    // Total undrained bytes across active + rotated segments still enforce maxBytes fail-closed (no silent overwrite).
+    const bytesBeforeOverflow = outbox.currentBytes();
+    expect(bytesBeforeOverflow).toBeGreaterThan(700);
+    expect(() => {
+      for (let i = 0; i < 10; i++) {
+        outbox.append({
+          phase: "post_dispatch",
+          eventType: "ROTATION_OVERFLOW",
+          workspaceId: "ws-rot",
+          attemptId: `att-rot-over-${i}`,
+          details: { pad: "z".repeat(250) },
+        });
+      }
+    }).toThrow(OpencodeOutboxFullError);
+    expect(outbox.listRotatedSegments().length).toBeGreaterThanOrEqual(rotatedBefore.length);
+
+    // Explicit drain acknowledgment reclaims only segments whose maxSequence <= upToSequence.
+    const drainedBoundary = rotatedBefore[0].maxSequence;
+    const pruned = outbox.pruneDrainedSegments(drainedBoundary);
+    expect(pruned.removedCount).toBe(1);
+    expect(pruned.reclaimedBytes).toBeGreaterThan(0);
+    expect(outbox.currentBytes()).toBeLessThan(2400);
+
+    // After reclaiming drained space, appends succeed again.
+    const afterPrune = outbox.append({
+      phase: "post_dispatch",
+      eventType: "POST_PRUNE_OK",
+      workspaceId: "ws-rot",
+      attemptId: "att-post-prune",
+      details: { ok: true },
+    });
+    expect(afterPrune.sequence).toBeGreaterThan(receipts[receipts.length - 1].sequence);
+  });
+
+  it("recovers monotonic sequence from active file on restart without overwriting rotated segments or following symlinks", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "opencode-outbox-restart-"));
+    cleanupDirs.push(dir);
+
+    const outbox1 = createOpencodeTelemetryOutbox({
+      outboxDir: dir,
+      maxBytes: 8192,
+      segmentMaxBytes: 600,
+    });
+    const r1 = outbox1.append({
+      phase: "pre_dispatch",
+      eventType: "BEFORE_RESTART",
+      workspaceId: "ws-rs",
+      attemptId: "att-rs-1",
+      details: { pad: "a".repeat(200) },
+    });
+    const r2 = outbox1.append({
+      phase: "post_dispatch",
+      eventType: "BEFORE_RESTART",
+      workspaceId: "ws-rs",
+      attemptId: "att-rs-2",
+      details: { pad: "b".repeat(200) },
+    });
+    expect(r2.sequence).toBe(2);
+    const segsAfterFirst = outbox1.listRotatedSegments();
+    expect(segsAfterFirst.length).toBe(1);
+    const firstSegContent = readFileSync(segsAfterFirst[0].filePath, "utf8");
+
+    // Simulate process restart with 1 rotated segment + non-empty active file holding seq 2.
+    const outbox2 = createOpencodeTelemetryOutbox({
+      outboxDir: dir,
+      maxBytes: 8192,
+      segmentMaxBytes: 600,
+    });
+    const r3 = outbox2.append({
+      phase: "pre_dispatch",
+      eventType: "AFTER_RESTART",
+      workspaceId: "ws-rs",
+      attemptId: "att-rs-3",
+      details: { pad: "c".repeat(200) },
+    });
+    expect(r3.sequence).toBe(3);
+    const segsAfterRestart = outbox2.listRotatedSegments();
+    expect(segsAfterRestart.length).toBe(2);
+    // Prior undrained segment must remain intact (never overwritten on rotation).
+    expect(readFileSync(segsAfterFirst[0].filePath, "utf8")).toBe(firstSegContent);
+
+    // Prune all rotated segments, then restart with non-empty active file holding seq 3.
+    outbox2.pruneDrainedSegments(segsAfterRestart[segsAfterRestart.length - 1].maxSequence);
+    expect(outbox2.listRotatedSegments()).toHaveLength(0);
+    const outbox3 = createOpencodeTelemetryOutbox({
+      outboxDir: dir,
+      maxBytes: 8192,
+      segmentMaxBytes: 600,
+    });
+    const r4 = outbox3.append({
+      phase: "post_dispatch",
+      eventType: "AFTER_PRUNE_RESTART",
+      workspaceId: "ws-rs",
+      attemptId: "att-rs-4",
+      details: { ok: true },
+    });
+    expect(r4.sequence).toBe(4);
+
+    // Symlink in outboxDir matching rotated segment pattern must be ignored by lstatSync.
+    const decoyTarget = path.join(dir, "decoy-target.txt");
+    writeFileSync(decoyTarget, "decoy-secret-bytes", { mode: 0o600 });
+    symlinkSync(decoyTarget, path.join(dir, "opencode-telemetry-outbox.seg-000000000999.jsonl"));
+    expect(outbox3.listRotatedSegments().some((s) => s.maxSequence === 999)).toBe(false);
   });
 
   it("W41 sole synthetic producer writes through the real outbox chain with deterministic heartbeat id", () => {

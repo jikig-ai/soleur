@@ -4,7 +4,7 @@ import React, { useState, useRef, useEffect, useCallback, useMemo } from "react"
 import { useSearchParams, usePathname } from "next/navigation";
 import { usePendingRouter } from "@/hooks/use-pending-router";
 import { NavLink } from "@/components/ui/nav-link";
-import { useWebSocket } from "@/lib/ws-client";
+import { useWebSocket, type ApprovalDecideInput } from "@/lib/ws-client";
 import type { ConversationContext, AttachmentRef } from "@/lib/types";
 import { ErrorCard } from "@/components/ui/error-card";
 import { DelegationErrorCard, isDelegationError } from "@/components/chat/delegation-error-card";
@@ -24,7 +24,7 @@ import { runFirstRunSend } from "@/lib/first-run-send";
 import { MessageBubble } from "@/components/chat/message-bubble";
 import { ReviewGateCard } from "@/components/chat/review-gate-card";
 import type { RefusalContext } from "@/components/chat/refused-send-notice";
-import { ApprovalRequestCard } from "@/components/chat/approval-request-card";
+import { ApprovalRequestCard, type ApprovalDecideReply } from "@/components/chat/approval-request-card";
 import { hasNewerPendingRequest } from "@/lib/approval-card-state";
 import { StatusIndicator } from "@/components/chat/status-indicator";
 import { AutoRunChip } from "@/components/chat/auto-run-chip";
@@ -41,7 +41,11 @@ import { TaskCompletedCard } from "@/components/chat/task-completed-card";
 import { ActivityTrail } from "@/components/chat/activity-trail";
 import { useOptionalFeatureFlag } from "@/components/feature-flags/provider";
 import { CC_ROUTER_LEADER_ID } from "@/lib/cc-router-id";
-import { isAuthModeErrorCode } from "@/lib/types";
+import {
+  isAuthModeErrorCode,
+  isOpencodeRefusalErrorCode,
+} from "@/lib/types";
+import { OpencodeRefusalBanner } from "@/components/chat/opencode-refusal-banner";
 import type {
   InteractivePromptResponsePayload,
   InteractivePromptPayload,
@@ -492,15 +496,13 @@ export function ChatSurface({
     [sendReviewGateResponse],
   );
 
-  // #4672 — the Owner's decision on a durable approval card. False = nothing was sent (socket not open): the card shows
-  // a static error. Never an optimistic state: the card settles only from the server's approval_status reply.
+  // #4672 — the Owner's decision on a durable approval card. False = no usable answer: the card shows a static error. Never an
+  // optimistic state: the card settles only from the server's answer, which the hook has applied when this resolves.
   const handleApprovalDecide = useCallback(
-    (approvalId: string, decision: "approve" | "deny", shownActionSha256?: string): boolean => {
-      // The three-argument call only for a vend Approve; every other decide keeps its two-argument shape.
-      const sent =
-        shownActionSha256 !== undefined ? sendApprovalDecide(approvalId, decision, shownActionSha256) : sendApprovalDecide(approvalId, decision);
-      if (sent) setShowNotificationPrompt(true);
-      return sent;
+    async (input: ApprovalDecideInput): Promise<ApprovalDecideReply> => {
+      const kind = await sendApprovalDecide(input);
+      if (kind === "settled") setShowNotificationPrompt(true);
+      return kind === "signed_out" ? kind : kind !== "failed";
     },
     [sendApprovalDecide],
   );
@@ -1150,7 +1152,11 @@ export function ChatSurface({
       <WorkflowLifecycleBar
         lifecycle={
           workflow.state === "active" && usageData
-            ? { ...workflow, cumulativeCostUsd: usageData.totalCostUsd }
+            ? {
+                ...workflow,
+                cumulativeCostUsd: usageData.totalCostUsd,
+                costProvenance: usageData.costProvenance,
+              }
             : workflow
         }
         onStartNewConversation={() => router.push("/dashboard")}
@@ -1171,6 +1177,12 @@ export function ChatSurface({
           >
             {isDelegationError(lastError.code) ? (
               <DelegationErrorCard errorCode={lastError.code} message={lastError.message} />
+            ) : isOpencodeRefusalErrorCode(lastError.code) ? (
+              <OpencodeRefusalBanner
+                errorCode={lastError.code}
+                message={lastError.message}
+                onDismiss={() => setDismissedErrorKey(activeErrorKey)}
+              />
             ) : (
               <ErrorCard
                 title={cardCopy.title}
@@ -1390,16 +1402,27 @@ export function ChatSurface({
                       viewerRole={msg.viewerRole}
                       requester={msg.requester}
                       agentWaiting={msg.agentWaiting}
+                      agentWaitUnknown={msg.agentWaitUnknown}
                       decideOutcome={msg.decideOutcome}
                       approvalUnusable={msg.approvalUnusable}
                       newerRequestExists={hasNewerPendingRequest(messages, idx)}
+                      expiredAfterApproval={msg.expiredAfterApproval}
+                      decidedByViewer={msg.decideOutcome === "decided" || msg.decideOutcome === "unchanged"}
                       decidedLabel={
                         msg.decideOutcome === "decided" || msg.decideOutcome === "unchanged"
                           ? "by you"
                           : undefined
                       }
                       actionSha256={msg.actionSha256}
-                      onDecide={(decision, shown) => handleApprovalDecide(msg.approvalId, decision, shown)}
+                      onDecide={(decision, shown) =>
+                        handleApprovalDecide({
+                          approvalId: msg.approvalId,
+                          conversationId: msg.conversationId,
+                          decision,
+                          // Only a vend Approve carries the hash that was on screen.
+                          ...(shown !== undefined ? { shownActionSha256: shown } : {}),
+                        })
+                      }
                     />
                   );
                   break;
@@ -1532,19 +1555,29 @@ export function ChatSurface({
         </div>
       </div>
 
-      {isFull && (activeLeaderIds.length > 0 || (usageData && usageData.totalCostUsd > 0)) && (
+      {isFull &&
+        (activeLeaderIds.length > 0 ||
+          (usageData &&
+            (usageData.costProvenance === "unavailable" ||
+              usageData.totalCostUsd > 0))) && (
         <div className="hidden border-t border-soleur-border-default/50 px-4 py-1.5 md:block md:px-6">
           <p className="text-xs text-soleur-text-muted">
             {activeLeaderIds.length > 0 && (
               <>{activeLeaderIds.length} leaders responding</>
             )}
-            {usageData && usageData.totalCostUsd > 0 && (
-              <span className="text-soleur-text-secondary">
-                {activeLeaderIds.length > 0 && " · "}
-                ~${usageData.totalCostUsd.toFixed(4)}
-                <span className="text-soleur-text-muted ml-1">estimated</span>
-              </span>
-            )}
+            {usageData &&
+              (usageData.costProvenance === "unavailable" ? (
+                <span className="font-medium text-amber-800 dark:text-amber-400">
+                  {activeLeaderIds.length > 0 && " · "}
+                  Spend unavailable
+                </span>
+              ) : usageData.totalCostUsd > 0 ? (
+                <span className="text-soleur-text-secondary">
+                  {activeLeaderIds.length > 0 && " · "}
+                  ~${usageData.totalCostUsd.toFixed(4)}
+                  <span className="text-soleur-text-muted ml-1">estimated</span>
+                </span>
+              ) : null)}
           </p>
         </div>
       )}
@@ -1671,23 +1704,35 @@ export function ChatSurface({
             )}
           </div>
         </div>
-        {!isFull && usageData && usageData.totalCostUsd > 0 && (
-          <div className="mt-1 px-1 text-xs text-soleur-text-muted">
-            ~${usageData.totalCostUsd.toFixed(4)} estimated
-          </div>
-        )}
+        {!isFull &&
+          usageData &&
+          (usageData.costProvenance === "unavailable" ? (
+            <div className="mt-1 px-1 text-xs font-medium text-amber-800 dark:text-amber-400">
+              Spend unavailable
+            </div>
+          ) : usageData.totalCostUsd > 0 ? (
+            <div className="mt-1 px-1 text-xs text-soleur-text-muted">
+              ~${usageData.totalCostUsd.toFixed(4)} estimated
+            </div>
+          ) : null)}
         {isFull && (
           <div className="mx-auto mt-1 flex max-w-3xl items-center justify-between text-xs text-soleur-text-secondary">
             <span className="md:hidden">
               {activeLeaderIds.length > 0 && (
                 <>{activeLeaderIds.length} leaders responding</>
               )}
-              {usageData && usageData.totalCostUsd > 0 && (
-                <span className="text-soleur-text-secondary">
-                  {activeLeaderIds.length > 0 && " · "}
-                  ~${usageData.totalCostUsd.toFixed(4)} est.
-                </span>
-              )}
+              {usageData &&
+                (usageData.costProvenance === "unavailable" ? (
+                  <span className="font-medium text-amber-800 dark:text-amber-400">
+                    {activeLeaderIds.length > 0 && " · "}
+                    Spend unavailable
+                  </span>
+                ) : usageData.totalCostUsd > 0 ? (
+                  <span className="text-soleur-text-secondary">
+                    {activeLeaderIds.length > 0 && " · "}
+                    ~${usageData.totalCostUsd.toFixed(4)} est.
+                  </span>
+                ) : null)}
             </span>
           </div>
         )}
