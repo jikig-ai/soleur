@@ -89,7 +89,7 @@ function makeServiceClient(
     rpc(name: string, args: Record<string, unknown>) {
       rpcCalls.push({ name, args });
       // The RPC returns the bound run row (RETURNING *); assertLegacyEngineBinding reads its engine_id.
-      return Promise.resolve({ data: rpcResult.error ? null : { engine_id: boundEngine }, ...rpcResult });
+      return Promise.resolve({ data: rpcResult.error ? null : { engine_id: boundEngine, binding: null }, ...rpcResult });
     },
     from(table: string) {
       if (table !== "conversations") {
