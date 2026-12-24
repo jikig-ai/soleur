@@ -348,27 +348,42 @@ count_inngest_failed() {  # note: intentionally TEXT-level (the sibling control 
 }
 inngest_failed_check() { # <row-set> [violation-only|phase-b-exempt-provision] — viol on any `Failed to start <tracked-unit>*` row
   local rows="$1" mode="${2:-}" n_inngest_failed n_prov_exempt=0 tagged prov_exempt_jq
+  case "$mode" in
+    ""|violation-only|phase-b-exempt-provision) ;;
+    *) echo "refusing: unknown inngest_failed_check mode: ${mode}" >&2; exit 64 ;;
+  esac
   if [[ "$mode" == "phase-b-exempt-provision" ]]; then
-    # (#14638, CTO Item 2 + Item 2-r amended): Phase-B Vector startup backfills Phase-A
+    # (#14638, CTO Item 2 + Item 2-r2 Option 2A-r2): Phase-B Vector startup backfills Phase-A
     # journald rows with ingest-time dt > phase-b-since.txt (and an in-flight pre-convergence
     # retry can also finish after phase-b-since.txt). Exempt ONLY rows whose outer/inner JSON
     # and raw-line invariants prove a single genuine SYSLOG_IDENTIFIER=="systemd" /
-    # UNIT=="soleur-inngest-provision.service" retry with no sibling/Unicode/duplicate-key
-    # smuggling. Single-pass jq -Rr partition emits "E" (exempt) or "K:"+. (keep); both jq
-    # and LC_ALL=C sed exit codes fail closed to TRANSIENT (exit 2) in the main shell.
+    # UNIT=="soleur-inngest-provision.service" retry with no \uXXXX, sibling, Unicode/NEL, or
+    # duplicate-key smuggling. Single-pass jq -Rr partition emits "E" (exempt) or "K:"+.
+    # (keep); both jq and LC_ALL=C sed exit codes fail closed to TRANSIENT (exit 2) in the
+    # main shell.
+    # shellcheck disable=SC2016
     prov_exempt_jq='
-      def inner: (try (fromjson | objects | .raw | strings | fromjson | objects) catch null) // null;
+      def outer_obj: (try (fromjson | objects) catch null) // null;
+      def inner_obj($o): (try ($o.raw | strings | fromjson | objects) catch null) // null;
       def is_prov_retry:
         (contains("SOLEUR_INNGEST_BOOT_STAGE") | not)
+        and (test("\\\\u[0-9A-Fa-f]{4}") | not)
+        and test("Failed to start soleur-inngest-provision\\.service")
         and (([scan("Failed to start[[:space:]]")] | length) == 1)
         and (([scan("\\\\\"UNIT\\\\\"")] | length) <= 1)
-        and (inner as $r | if $r == null then false else
-          ($r.SYSLOG_IDENTIFIER == "systemd")
-          and ($r.UNIT == "soleur-inngest-provision.service")
-          and ((($r | has("JOB_RESULT")) | not) or $r.JOB_RESULT == "failed")
-          and (($r.message | type) == "string")
-          and (($r.message | test("[\\x{00}-\\x{1f}\\x{7f}\\x{2028}\\x{2029}]")) | not)
-          and ($r.message | test("\\AFailed to start soleur-inngest-provision\\.service(\\.| - [^\\x{00}-\\x{1f}\\x{7f}\\x{2028}\\x{2029}]*)?\\z"))
+        and (([scan("\\\\\"SYSLOG_IDENTIFIER\\\\\"")] | length) <= 1)
+        and (([scan("\\\\\"JOB_RESULT\\\\\"")] | length) <= 1)
+        and (([scan("(^|[{,])[[:space:]]*\"raw\"[[:space:]]*:")] | length) == 1)
+        and (outer_obj as $o | if $o == null or (($o | keys) != ["dt","raw"]) then false else
+          inner_obj($o) as $r | if $r == null then false else
+            ($r.SYSLOG_IDENTIFIER == "systemd")
+            and ($r.UNIT == "soleur-inngest-provision.service")
+            and ((($r | has("JOB_RESULT")) | not) or $r.JOB_RESULT == "failed")
+            and (($r.message | type) == "string")
+            and (($r | del(.message) | tojson | test("Failed to start[[:space:]]")) | not)
+            and (($r.message | test("[\\x{00}-\\x{1f}\\x{7f}\\x{85}\\x{2028}\\x{2029}]")) | not)
+            and ($r.message | test("\\AFailed to start soleur-inngest-provision\\.service(\\.| - [^\\x{00}-\\x{1f}\\x{7f}\\x{85}\\x{2028}\\x{2029}]*)?\\z"))
+          end
         end);
       if is_prov_retry then "E" else "K:" + . end
     '
