@@ -57,7 +57,9 @@ A row is added when the run is dispatched and completed when it ends. Discarded 
 | 9 | W1 | 5 | 51429060637 | d57873e871f7c5e9f67af74236a1c93737df59b0 | 2026-12-23T20:18:50Z | ok | 2783 | 1.773 | none | 1 |
 | 10 | W2 | 5 | 51438463220 | 6fa9b2581015aa44b1a7ded22e33a0163a89073a | 2026-12-23T21:08:09Z | ok | 1715 | 1.824 | none | 0 |
 | 11 | W2 | S2 smoke | 51445563232 | 2f1821774bedd4d817e10571e2057aafa0c837ba | 2026-12-23T21:45:53Z | green, not counted | 1647 | 1.885 | none | 1 |
-| 12 | W1 | S2-1 | 51451002399 | 92f2b1b638feb360bc7a7b5859a0c1223bbf52fa | 2026-12-23T22:15:20Z | running | | | | |
+| 12 | W1 | S2-1 | 51451002399 | 92f2b1b638feb360bc7a7b5859a0c1223bbf52fa | 2026-12-23T22:15:20Z | ok | 2834 | 1.817 | none | 2 |
+| 13 | W2 | S2-1 | 51469632795 | 2f1821774bedd4d817e10571e2057aafa0c837ba | 2026-12-24T00:05:30Z | ok | 1638 | 1.774 | none | 2 |
+| 14 | W1 | S2-2 | 51475034101 | 92f2b1b638feb360bc7a7b5859a0c1223bbf52fa | 2026-12-24T00:39:29Z | running | | | | |
 
 ## Gate table
 
