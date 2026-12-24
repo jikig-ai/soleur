@@ -21,3 +21,21 @@ soleur:plan, soleur:deepen-plan, soleur:engineering:cto, code-simplicity-reviewe
 - Do not touch the worktrees feat-12867-jump-d-flip or feat-12867-jump-e-drain.
 - No .tf edits. The production jump flip (#14397) merges only on the owner's typed go.
 run_health_dir: .soleur/runs/feat-one-shot-14278-parity-suite-timeout-20261224T091412Z
+
+## Review Phase
+- Panel: 8 of 8 seats returned on f37e886 (tier none, source plan; class code; design-risk no). Seat-guard canary: denied.
+- Raw findings: 0 P1, 1 P2, 11 P3. pattern-recognition and security reported none. No finding contradicts a CTO ruling.
+
+### Dedup ledger
+| # | Sev | Finding | Reported by | Provenance | Disposition |
+|---|-----|---------|-------------|------------|-------------|
+| 1 | P2 | `restore()` skips a file missing from the pristine copy (cp -R returns 0) and keeps the previous mutation | structural, architecture | pr-introduced | fixed inline: completeness check, FATAL + exit 2, names the file |
+| 2 | P3 | An extra file in PRISTINE_REPO is copied into the sandbox; X24's comment did not say to remove it first | git-history, architecture, structural | pr-introduced | fixed inline: X24 comment |
+| 3 | P3 | No case covers the `${var}` token, so the new filter could lose it unnoticed | test-design | pre-existing, widened by the filter | fixed inline: control-E |
+| 4 | P3 | "a large share of the suite's time" overstates it (about 16%) | code-quality | pr-introduced | fixed inline: claim removed |
+| 5 | P3 | Both new comments can be shorter | simplicity | pr-introduced | fixed inline |
+| 6 | P3 | The FATAL text no longer names the file | git-history | pr-introduced | fixed inline for a missing file; for a failed copy, cp's own stderr names it |
+| 7 | P3 | The setup loop's copy into the sandbox is redundant | simplicity | pre-existing (the baseline restore always rewrote it) | wontfix: the seat advises leaving it; no measurable gain |
+| 8 | P3 | Files a case creates in the sandbox are removed by unchecked `rm -f` | structural | pre-existing, not a regression | wontfix: each is removed before the next case, and a deleting restore would break X19 and the scratch .git |
+
+structural-cause roll-up: rows 1, 2 and 6 are one gap: `restore()` moved from an explicit file list to "whatever PRISTINE_REPO holds". The structural-enumeration seat found all but row 6.

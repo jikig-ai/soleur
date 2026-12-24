@@ -730,9 +730,8 @@ def written_by(text, dest, var_map=None):
     var = (var_map or {}).get(dest)
     if var: tokens += [f'${var}', '${' + var + '}']
     for line in text.split('\n'):
-        # Speed only (#14278): every arm below needs a token literally on the line, so a line
-        # without one cannot match. An arm added later that matches anything other than `tok`
-        # (or `dest`) would be filtered out here -- widen this test with it.
+        # Speed only (#14278): every arm below needs a token literally on the line. An arm added
+        # later that matches anything else would be filtered out here -- widen this test with it.
         if not any(t in line for t in tokens): continue
         if re.match(r'\s*-\s*path:\s*' + re.escape(dest) + r'\s*$', line):
             return True

@@ -375,16 +375,19 @@ run_guard() { SOLEUR_INFRA_DIR="$SANDBOX" SOLEUR_TF_REPO="$TF_REPO" bash "$GUARD
 # produced by a broken harness. Measured while /tmp sat at 94% under sibling test-all.sh runs:
 # three different failure sets across three consecutive runs of an unchanged tree.
 #
-# One recursive copy, not one `cp` per file: this runs twice per case, and ~144 processes each
-# time was a large share of the suite's time (#14278). It copies everything in PRISTINE_REPO, so
-# nothing extra may be there when restore() runs (X24 removes its target first).
+# One recursive copy, not one `cp` per file: that was ~144 processes, twice per case (#14278).
+# `cp -R` returns 0 when a file is missing from its source and leaves the mutated copy in place,
+# so completeness is checked first. It also copies anything extra in PRISTINE_REPO: leave nothing
+# there when restore() runs.
 restore() {
-  cp -R "$PRISTINE_REPO/." "$TF_REPO/" || {
-    echo "FATAL: could not restore the sandbox (disk pressure? $TMPDIR)." >&2
+  local f missing=""
+  for f in "${SANDBOX_FILES[@]}"; do [[ -f "$PRISTINE/$f" ]] || missing="$f"; done
+  if [[ -n "$missing" ]] || ! cp -R "$PRISTINE_REPO/." "$TF_REPO/"; then
+    echo "FATAL: could not restore ${missing:-the sandbox} (disk pressure? $TMPDIR)." >&2
     echo "  Every result after this point would be measured against the previous case's" >&2
     echo "  mutation, so the run is void rather than red." >&2
     exit 2
-  }
+  fi
 }
 
 apply_mutation() {
@@ -1290,6 +1293,14 @@ s = s.replace(anchor, anchor + """
     source      = "${path.module}/cat-deploy-state.sh"
     destination = "/usr/local/bin/cat-deploy-state.sh"
   }""", 1)
+'
+
+# The braced spelling is the one written_by() token no real file uses, so nothing else here would
+# notice if its line filter stopped looking for it (#14278).
+expect_green "control-E (a fresh-boot writer that spells its destination \${CFG})" soleur-host-bootstrap.sh '
+old = """install -m 0644 /opt/soleur/vector.toml "$CFG\""""
+assert s.count(old) == 1
+s = s.replace(old, old.replace("$CFG", "${CFG}"), 1)
 '
 
 # ── §4b: webhook.service REPO-UNIT vs CLOUD-INIT MIRROR drift (#7220 review) ──────────
@@ -2293,7 +2304,8 @@ expect_ext_probe_red "X23 (EXT probe: hygiene iterates EVERY file entry -- a pha
 # is_symlink() and is_file() both pass, only the resolve() bound rejects it.
 # The escape target lives under PRISTINE_REPO: per-run (no shared-TMPDIR name
 # collision), outside REPO (the discrimination the row needs), and inside the
-# EXIT trap's cleanup set.
+# EXIT trap's cleanup set. It is removed below BEFORE the next restore(), which
+# would otherwise copy it into the sandbox of every later row.
 cases=$((cases + 1))
 restore
 ext_probes_run=$((ext_probes_run + 1))
