@@ -990,7 +990,8 @@ span to the NEXT registered mark.
     flipping fixed integer `SOLEUR_TEST_JOBS: "2"` (not `auto`, via step `env:`
     to preserve `run: bash scripts/test-all.sh scripts` verbatim for G2f) after
     `#14159` splits Leg 8/12, settling the post-rollout ADR-240 provenance split
-    (`main-health-monitor.yml` uploads no timing artifacts and `W=2` inflates
+    (at the time `main-health-monitor.yml` uploaded no timing artifacts; it has
+    since `#14513`, see §Serial-only pricing; `W=2` inflates
     `BOUND_PERFECT` by `+18.2%`), and stripping comment-only `lock:test-all`
     derivations in `scripts/lib/test-suite-lanes.sh`.
 

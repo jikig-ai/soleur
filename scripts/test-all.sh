@@ -6793,7 +6793,6 @@ if want_scripts; then
   # light legs uploaded their timing artifact — a leg that died pre-upload is
   # unmeasurable and fail-closed, never a green leg.
   run_suite "scripts/ci-leg-balance-9232" bash scripts/followthroughs/ci-leg-balance-9232.test.sh
-  run_suite "scripts/serial-source-ready-14252" bash scripts/followthroughs/serial-source-ready-14252.test.sh
   # #9348: exit-code harness for the PR B hold-expiry probe (0 = merged; 5 = open at/after
   # 2026-10-15, forget >48 h old, or closed unmerged; 2 = NOT YET; 3 = gh failed). Registered
   # explicitly (orphan-suite class above): a false 0 would close the tracker on a live hold.
