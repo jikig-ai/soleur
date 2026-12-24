@@ -15,7 +15,7 @@ the default; a plan that deviates must say why in Alternatives.
 
 Synthetic probes cannot see the field distribution. #9178 / #8985: the
 dashboard's only perf evidence was the lab `perf-probe` (one headless
-shell, `x-perf-probe`-armed) while `sentry.client.config.ts` set
+shell, `x-perf-probe`-armed) while the client Sentry config set
 `tracesSampleRate: 0` — every real session's LCP/INP/CLS/FCP/TTFB was
 dark, so the warm-FCP regression was measured on a machine that is not
 the user population. The mechanism details below are verified against
@@ -23,6 +23,22 @@ the installed SDK source (`@sentry/browser` 10.59.0,
 `build/npm/esm/dev/integrations/webVitals.js` + `types/integrations/
 webVitals.d.ts`), not docs — re-verify against the installed version
 before reusing them.
+
+## Before either recipe — may the app measure its visitors at all?
+
+Field vitals read the visitor's device to measure the product. That is not
+needed to deliver the page, so in the EU it needs the visitor's consent or a
+measurement design that the legal domain has cleared. A plan that turns on
+tracing for visitors MUST carry the legal lead's ruling. Until then trace only
+your own probe, and leave the tracing integration out for everybody else: a
+rate of `0` still patches `fetch` and adds trace headers. Here (#14616)
+visitors are not traced, and #9178 holds the question.
+
+Also check that the start file is loaded. Next with Turbopack loads
+`instrumentation-client.ts`; the Sentry client config file that the webpack
+plugin reads is ignored without a warning. Assert on the built output, as
+`apps/web-platform/scripts/assert-browser-sentry-start.sh` does: ours was
+silent for weeks with a green build.
 
 ## Recipe 1 — Sentry installed (`@sentry/nextjs` or `@sentry/browser`)
 
@@ -58,8 +74,8 @@ org `jikigai-eu` on the DE ingest cluster).
    not work: `tracesSampler` receives no request headers in the browser.
 3. **Extend the scrub boundary to the new event classes.** Transaction
    and span payloads bypass `beforeSend`. Reuse the same scrub helpers
-   (`scrubJwtFromEvent` / `stripUserContextFromEvent` / `stripPiiFromRecord`
-   or their local equivalents) in `beforeSendTransaction` and
+   (`scrubEvent` in `apps/web-platform/instrumentation-client.ts`, or your
+   local equivalent) in `beforeSendTransaction` and
    `beforeSendSpan` — both hooks exist on the installed SDK
    (`options.d.ts`). `sendDefaultPii` stays unset. Add a test asserting a
    captured transaction/vital payload carries no `user` id, email, or IP
@@ -139,5 +155,5 @@ first-party beacon endpoint:
 
 - Decision record: `knowledge-base/engineering/architecture/decisions/ADR-259-field-rum-cwv-via-sentry-webvitals.md`
 - Installed-SDK source of truth: `apps/web-platform/node_modules/@sentry/browser/build/npm/esm/dev/integrations/webVitals.js` (`setup()`)
-- Client config this recipe was extracted from: `apps/web-platform/sentry.client.config.ts`
+- Client config this recipe was extracted from: `apps/web-platform/instrumentation-client.ts` (it traces the probe only)
 - Mount-path defect class it pairs with: `apps/web-platform/test/dashboard-mount-fetch-dedup.test.tsx` (census guard; ADR-067 amendment 2026-09-28)

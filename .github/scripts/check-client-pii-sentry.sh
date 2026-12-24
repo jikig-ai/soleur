@@ -3,8 +3,8 @@
 #
 # Fails if client-importable code passes userId / user_id / email inside an
 # `extra: { ... }` object to a DIRECT Sentry.captureException / captureMessage
-# call. The point is PR-AUTHOR VISIBILITY: the L3 `stripUserContextFromEvent`
-# beforeSend backstop (sentry.client.config.ts, from #3696/#3700) already
+# call. The point is PR-AUTHOR VISIBILITY: the L3 `scrubEvent`
+# beforeSend backstop (instrumentation-client.ts, from #3696/#3700) already
 # guarantees the production posture at runtime — this gate is NOT a security
 # control and production PII has never been at risk. It only surfaces the
 # bypass in the PR diff, which today only shows up as a `piiStripped` sentinel

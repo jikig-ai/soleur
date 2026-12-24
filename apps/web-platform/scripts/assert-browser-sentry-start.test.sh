@@ -139,7 +139,7 @@ mutant_red "row 9a: the check's RUN line is deleted"                    '/^RUN b
 mutant_red "row 9b: the check's RUN line moves out of the builder stage" '/^RUN bash scripts\/assert-browser-sentry-start/{held=$0; next} {print} END{print held}'
 
 # ── Row 10: the DSN marks the start module only while no other client file reads it. ──
-START_FILE="sentry.client.config.ts"
+START_FILE="instrumentation-client.ts"
 dsn_readers() {  # <app dir>
   (cd "$1" && grep -rlF 'NEXT_PUBLIC_SENTRY_DSN' . \
     --include='*.ts' --include='*.tsx' --include='*.js' --include='*.jsx' --include='*.mjs' \

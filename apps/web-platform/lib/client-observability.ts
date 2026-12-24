@@ -17,15 +17,20 @@
  * Instead of hashing, this module strips PII keys (`userId`, `user_id`, `email`)
  * from `extra` before forwarding to Sentry. The branded `ClientExtra` type
  * catches misuse at compile time; the runtime `stripPiiKeys` is the fail-closed
- * backstop. `sentry.client.config.ts` `beforeSend` adds a third layer that
+ * backstop. `instrumentation-client.ts` `beforeSend` adds a third layer that
  * covers direct `Sentry.captureException` calls that bypass this helper.
+ *
+ * What to report (condition C10 of #14616): something that failed. Do not report
+ * an expected outcome, and do not add a report whose purpose is to count how
+ * often something happens. The published privacy texts describe error reports
+ * only, and each of these comes from a visitor's browser.
  */
 
 import * as Sentry from "@sentry/nextjs";
 
 // Anchored regex — matches `userId`, `user_id`, `email` case-insensitively.
 // Does NOT match `customerId`, `tenantId`, `userIdentifier`, `userEmail` etc.
-// Exported so `sentry.client.config.ts`'s `beforeSend` backstop shares one
+// Exported so `instrumentation-client.ts`'s `beforeSend` backstop shares one
 // source of truth — drift between the two layers would silently weaken the
 // fail-closed defense.
 export const PII_KEY_RE = /^user_?id$|^email$/i;

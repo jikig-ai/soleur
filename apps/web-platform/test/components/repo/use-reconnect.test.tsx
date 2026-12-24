@@ -69,7 +69,7 @@ describe("useReconnect", () => {
     expect(mockWarn).not.toHaveBeenCalled();
   });
 
-  test("{ installed: false } warns, persists return_to, and redirects", async () => {
+  test("{ installed: false } persists return_to and redirects, without a report", async () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValue(
@@ -85,21 +85,15 @@ describe("useReconnect", () => {
     });
 
     expect(onReconnected).not.toHaveBeenCalled();
-    expect(mockWarn).toHaveBeenCalledTimes(1);
-    expect(mockWarn.mock.calls[0][1]).toMatchObject({
-      feature: "kb-reconnect",
-      op: "detect-installation-fallback",
-    });
+    // An expected answer, not a failure (#14616, condition C10).
+    expect(mockWarn).not.toHaveBeenCalled();
+    expect(mockReport).not.toHaveBeenCalled();
     expect(sessionStorage.getItem("soleur_return_to")).toBe(
       "/dashboard/kb/some/file",
     );
     expect(assignSpy).toHaveBeenCalledWith(
       "/connect-repo?return_to=" +
         encodeURIComponent("/dashboard/kb/some/file"),
-    );
-    // warn fired BEFORE redirect
-    expect(mockWarn.mock.invocationCallOrder[0]).toBeLessThan(
-      assignSpy.mock.invocationCallOrder[0],
     );
   });
 

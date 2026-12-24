@@ -27,10 +27,10 @@ import {
  *    instead of redirecting (reports `>= 500` and thrown errors via
  *    client-observability; skips Sentry noise on expected `429` throttle).
  *  - `{ installed: false }` or non-retryable non-200 (or `options` omitted) →
- *    fall LOUD to both the user (redirect to `/connect-repo`) AND ops
- *    (client-observability → Sentry, except `429`) before redirecting; persist
- *    `soleur_return_to` so the post-OAuth `consumeReturnTo` lands the user
- *    back where they froze.
+ *    redirect to `/connect-repo`; persist `soleur_return_to` so the post-OAuth
+ *    `consumeReturnTo` lands the user back where they froze. The non-200 also
+ *    goes to ops (client-observability → Sentry, except `429`);
+ *    `installed: false` is an expected answer and is not reported.
  *
  * FIX 1b (reconnect recovery) — when `options.repoStatus !== "ready"` and a
  * connected `options.repoUrl` is present, the button does what its own error
@@ -151,12 +151,6 @@ export function useReconnect(
           onReconnected();
           return;
         }
-        // Clean `{ installed: false }` — expected re-auth path. WARN level so
-        // the redirect rate is queryable in Sentry without paging ops.
-        warnSilentFallback(
-          new Error("detect-installation returned installed:false"),
-          { feature: "kb-reconnect", op: "detect-installation-fallback" },
-        );
       } else {
         if (res.status !== 429) {
           warnSilentFallback(

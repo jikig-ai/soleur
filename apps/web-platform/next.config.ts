@@ -56,8 +56,8 @@ const nextConfig: NextConfig = {
   output: undefined,
   // Bake BUILD_VERSION / BUILD_SHA into both client and server bundles so
   // Sentry's `release` field links every event (client OR server) to the
-  // deployed image. Build-arg flow: Dockerfile ARG → ENV → next.config env
-  // → webpack inline-substitution. Falls back to "dev" sentinel when
+  // deployed image. Build-arg flow: Dockerfile builder ARG → next.config env
+  // → replaced in the source by the bundler. Falls back to "dev" sentinel when
   // missing (matches Dockerfile ARG defaults) so local dev / vitest don't
   // collide events under a phantom release.
   env: {
@@ -166,5 +166,8 @@ export default withSentryConfig(nextConfig, {
   sourcemaps: { deleteSourcemapsAfterUpload: true },
   // Suppress noisy logs outside CI
   silent: !process.env.CI,
+  // Otherwise the plugin writes the list of all page routes into instrumentation-client.ts. Only
+  // tracing of client-side navigations reads it.
+  routeManifestInjection: false,
   disableLogger: true,
 });

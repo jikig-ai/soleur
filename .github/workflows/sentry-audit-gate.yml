@@ -43,6 +43,7 @@ on:
   pull_request:
     paths:
       - 'apps/web-platform/sentry.*.config.ts'
+      - 'apps/web-platform/instrumentation-client.ts'
       - 'apps/web-platform/next.config.ts'
       - 'apps/web-platform/infra/sentry/**/*.tf'
       - 'apps/web-platform/scripts/sentry-monitors-audit.sh'

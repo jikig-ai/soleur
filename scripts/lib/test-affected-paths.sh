@@ -463,6 +463,14 @@ AFFECTED_APPS_WEB_PLATFORM_SCRIPTS_BUILDKIT_CACHE_AB_TEST_SH_PATHS=(
   "apps/web-platform/scripts/buildkit-cache-ab.test.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
+
+# apps/web-platform/scripts/assert-browser-sentry-start.test.sh (#14616): besides its own check and the
+# Dockerfile it greps every client source file of the app for a second reader of the DSN, so the app tree is
+# its scope. It takes a few seconds.
+AFFECTED_APPS_WEB_PLATFORM_SCRIPTS_ASSERT_BROWSER_SENTRY_START_TEST_SH_PATHS=(
+  "apps/web-platform/"
+  "scripts/lib/test-affected-paths.sh"
+)
 AFFECTED_CLAUDE_HOOKS_IAC_PLAN_WRITE_GUARD_TEST_SH_PATHS=(
   ".claude/hooks/iac-plan-write-guard.test.sh"
   ".claude/settings.json"  # .claude/hooks/iac-plan-write-guard.test.sh:235

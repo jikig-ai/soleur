@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # assert-browser-sentry-start.sh — fails a build whose pages do not start the browser Sentry SDK (#14616).
 #
-# WHY. `next build` runs on Turbopack, which ignored `sentry.client.config.ts` without a word: the
-# build was green, and no browser error was ever reported. Nothing but the built files can show that.
+# WHY. The start used to sit in a config file that only Sentry's webpack plugin reads. `next build` runs on
+# Turbopack, which ignored it without a word: the build was green, and no browser error was ever
+# reported. Nothing but the built files can show that.
 #
 # PROPERTY. The scripts EVERY page loads hold the SDK start of THIS build. `rootMainFiles` in
 # `.next/build-manifest.json` is the list Next itself uses for every App Router page, so a start that

@@ -15,7 +15,7 @@
  *   - any file named `*.test.*` or `*.spec.*` (or under `__tests__`) beneath a scan root: the filter drops it, so a production
  *     module that carries such an infix and is imported from server code is unscanned;
  *   - everything outside the five roots: `scripts/`, `infra/`, `e2e/`, `public/`, and the root-level files (`middleware.ts`,
- *     `instrumentation.ts`, `sentry.*.config.ts`);
+ *     `instrumentation.ts`, `instrumentation-client.ts`, `sentry.*.config.ts`);
  *   - a computed-name access (`R["render" + "ApprovalView"]`, `a["send" + "ToClient"]`) and a dynamic `import(expr)` with a
  *     non-literal specifier (including a template with a substitution), `require.resolve`, `createRequire(...)(...)`.
  */

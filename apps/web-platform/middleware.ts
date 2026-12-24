@@ -237,7 +237,6 @@ export async function middleware(request: NextRequest) {
     isDev: process.env.NODE_ENV === "development",
     supabaseUrl: process.env.NEXT_PUBLIC_SUPABASE_URL ?? "",
     appHost,
-    sentryReportUri: process.env.SENTRY_CSP_REPORT_URI,
     formActionExtra,
   });
 
