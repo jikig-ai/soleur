@@ -148,6 +148,8 @@ scripts/
 # found), failing the prd image build. The runner stage is a separate
 # `FROM` so this re-include does NOT bloat the runtime image.
 !scripts/assert-dev-signin-eliminated.sh
+# Same shape: the builder stage runs `bash scripts/assert-browser-sentry-start.sh` (#14616).
+!scripts/assert-browser-sentry-start.sh
 # Re-include the faithful sandbox canary payload (#5875 / ADR-079). The
 # Dockerfile runner stage bakes it in (`COPY --from=builder
 # /app/scripts/sandbox-canary.mjs`) so ci-deploy.sh can `docker exec` it inside

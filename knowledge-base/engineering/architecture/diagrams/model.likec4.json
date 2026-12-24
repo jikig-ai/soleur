@@ -2415,6 +2415,17 @@
 "id": "1v60yvlprxdor",
 "title": "Loads plugin from the PLATFORM-DEPLOYED root (getPluginPath(), /app/shared/plugins/soleur) — never the connected-repo workspace copy (ADR-093)"
 },
+"1vbwbyzms6hwz": {
+"technology": "HTTPS (Sentry SDK envelope + cron check-in API)",
+"source": {
+"model": "platform.webapp"
+},
+"target": {
+"model": "sentry"
+},
+"id": "1vbwbyzms6hwz",
+"title": "Exceptions + debounced warns via the @sentry/nextjs SDK (instrumentation-client.ts in the browser, signed in or not / sentry.server.config.ts / instrumentation.ts, SENTRY_DSN) — the stack-keyed capture shape the issue alerts group on; visitors' browsers send cleaned error events only: no traces, no session pings (#14616, ADR-259 amendment 2026-12-24); Core Web Vitals travel on pageload/navigation transactions of our own performance probe only (soleur.perf-probe marker), cleaned by the beforeSendTransaction and beforeSendSpan hooks; servers also send timing for 2 percent of requests; AND the Inngest-fired crons' end-of-run check-ins (`postSentryHeartbeat` in _cron-shared.ts → /api/{id}/cron/{slug}/{key}/?status=ok|error, bounded retry #5728) that satisfy the 14 Inngest-substrate sentry_cron_monitors"
+},
 "1vk42bg5pi17q": {
 "technology": "OCI registry pull (GITHUB_TOKEN)",
 "source": {
@@ -3153,17 +3164,6 @@
 },
 "id": "2w9ofpp3b9jnk",
 "title": "CONSUMER reachability probe (#6548): web-git-data-probe.sh does a bounded SSH connect-and-close to 10.0.1.20:22 over the private net and pings the git_data_prd heartbeat on success. Fail-soft (connect-and-close, not a git ls-remote — the accepted reachability-vs-serviceability tradeoff for a v1 overlay); this is what finally FEEDS git_data_prd, previously unfed. The host is born (ADR-149); its store is live since the 2026-11-05 LUKS cutover flip (#5274)"
-},
-"2wogwmd0wxwkk": {
-"technology": "HTTPS (Sentry SDK envelope + cron check-in API)",
-"source": {
-"model": "platform.webapp"
-},
-"target": {
-"model": "sentry"
-},
-"id": "2wogwmd0wxwkk",
-"title": "Exceptions + debounced warns via the @sentry/nextjs SDK (sentry.client.config.ts / sentry.server.config.ts / instrumentation.ts, SENTRY_DSN) — the stack-keyed capture shape the issue alerts group on; AND — since #9178/ADR-260 — field Core Web Vitals RUM: sampled pageload/navigation transactions from browserTracingIntegration carrying LCP/CLS/INP/FCP/TTFB measurements (tracesSampler 0.1 real sessions, 1.0 under the soleur.perf-probe marker; the standalone webVitalsIntegration path was rejected — it covers only cls/inp/lcp, never FCP/TTFB), scrubbed by the same beforeSend* PII chain extended to transaction and span payloads; AND the Inngest-fired crons' end-of-run check-ins (`postSentryHeartbeat` in _cron-shared.ts → /api/{id}/cron/{slug}/{key}/?status=ok|error, bounded retry #5728) that satisfy the 14 Inngest-substrate sentry_cron_monitors"
 },
 "2wrdz1wmqfsvp": {
 "technology": "JS snippet",
@@ -9463,8 +9463,8 @@
 },
 "parent": null,
 "relations": [
+"1vbwbyzms6hwz",
 "26c9aw13zugvx",
-"2wogwmd0wxwkk",
 "3a1o3k7elr0ys",
 "3c8of06gao2w5",
 "3ja8wgoui8c2g",
@@ -14840,36 +14840,36 @@
 "label": "Loads generated skill and agent stubs \nfrom the plugin root",
 "points": [
 [
-10814,
-981
+10829,
+980
 ],
 [
-10794,
+10809,
 999
 ],
 [
-10774,
+10790,
 1019
 ],
 [
-10758,
+10774,
 1041
 ],
 [
-10661,
-1176
+10676,
+1178
 ],
 [
-10766,
-1296
+10770,
+1298
 ],
 [
 10630,
 1393
 ],
 [
-10552,
-1449
+10551,
+1448
 ],
 [
 7258,
@@ -14905,7 +14905,7 @@
 ]
 ],
 "labelBBox": {
-"x": 10711,
+"x": 10721,
 "y": 1273,
 "width": 240,
 "height": 56
@@ -15626,30 +15626,30 @@
 ],
 [
 11513,
-994
+997
 ],
 [
 11337,
 1041
 ],
 [
-11234,
+11228,
 1068
 ],
 [
-11228,
+11218,
 1125
 ],
 [
-11124,
+11108,
 1151
 ],
 [
-10874,
-1214
+10858,
+1210
 ],
 [
-6744,
+6743,
 1207
 ],
 [
@@ -18237,7 +18237,7 @@
 "id": "1jcvjxp",
 "source": "platform.webapp",
 "target": "sentry",
-"label": "Exceptions + debounced warns via the \n@sentry/nextjs SDK \n(sentry.client.config.ts / \nsentry.server.config.ts / \ninstrumentation.ts, SENTRY_DSN) — the ",
+"label": "Exceptions + debounced warns via the \n@sentry/nextjs SDK \n(instrumentation-client.ts in the \nbrowser, signed in or not / \nsentry.server.config.ts / ",
 "points": [
 [
 1895,
@@ -18283,12 +18283,12 @@
 "labelBBox": {
 "x": 10837,
 "y": 1042,
-"width": 260,
+"width": 244,
 "height": 106
 },
 "parent": null,
 "relations": [
-"2wogwmd0wxwkk"
+"1vbwbyzms6hwz"
 ],
 "color": "gray",
 "line": "dashed",
@@ -33570,7 +33570,7 @@
 "id": "1jcvjxp",
 "source": "platform.webapp",
 "target": "sentry",
-"label": "Exceptions + debounced warns via the \n@sentry/nextjs SDK \n(sentry.client.config.ts / \nsentry.server.config.ts / \ninstrumentation.ts, SENTRY_DSN) — the ",
+"label": "Exceptions + debounced warns via the \n@sentry/nextjs SDK \n(instrumentation-client.ts in the \nbrowser, signed in or not / \nsentry.server.config.ts / ",
 "points": [
 [
 17067,
@@ -33626,14 +33626,14 @@
 ]
 ],
 "labelBBox": {
-"x": 15850,
+"x": 15866,
 "y": 720,
-"width": 260,
+"width": 244,
 "height": 106
 },
 "parent": null,
 "relations": [
-"2wogwmd0wxwkk"
+"1vbwbyzms6hwz"
 ],
 "color": "gray",
 "line": "dashed",
