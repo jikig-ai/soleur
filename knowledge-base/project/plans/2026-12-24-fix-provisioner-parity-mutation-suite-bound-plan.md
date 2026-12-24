@@ -235,7 +235,7 @@ None. No open `code-review` issue names either file.
 - [x] AC1. The battery exits 0 and its last line is `=== provisioner-parity mutation: 143 passed, 0 failed (143 cases) ===`. If main adds rows first, the count is main's count.
 - [x] AC2. In `git diff origin/main...HEAD`, every changed line of the battery is inside `restore()` or in a comment about restoring. The guard has zero deleted lines, and its only added lines are the filter and its comment inside `written_by()`. This is what proves that every row, anchor, `[FAIL]` text and floor is unchanged.
 - [x] AC3. These pass: `apps/web-platform/infra/web-host-provisioner-parity.test.sh`, `apps/web-platform/infra/lib/mutation-scorer-consumers.test.sh`, `.claude/hooks/grep-q-pipe-guard.test.sh`, `plugins/soleur/test/fixture-relative-assert.test.sh` and `scripts/guard-vacuity-floor.test.sh`.
-- [ ] AC4. On the PR's first completed `deploy-script-tests (1/4)` run, the suite's row in the `suite-timings-infra-0` artifact (the suffix is the zero-based job index) is PASS with at most 360000 ms. No rerun to get a better number. If it is PASS but above 360000 ms, still merge, use `Ref #14278` instead of `Closes #14278`, and do the split next.
+- [x] AC4. On the PR's first completed `deploy-script-tests (1/4)` run, the suite's row in the `suite-timings-infra-0` artifact (the suffix is the zero-based job index) is PASS with at most 360000 ms. No rerun to get a better number. If it is PASS but above 360000 ms, still merge, use `Ref #14278` instead of `Closes #14278`, and do the split next.
 - [x] AC5. `git diff --name-only origin/main...HEAD` lists only the two files in "Files to Edit" and planning artifacts under `knowledge-base/`.
 
 > **Amended 2026-12-24 (review of #14631):** AC1 and AC2 above describe the first version. The review added one
@@ -243,6 +243,8 @@ None. No open `code-review` issue names either file.
 > a completeness check inside `restore()` and one sentence to the X24 comment. AC2 now reads: no existing row,
 > anchor, `[FAIL]` text or floor is changed or removed, and `control-E` is the only added row. It is a green control,
 > so the mutation floor of 98 does not count it.
+>
+> **AC4 result:** run 51557484823, attempt 1, head f37e886dcb (before the review fixes): PASS, 269000 ms.
 
 ## Domain Review
 
