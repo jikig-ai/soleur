@@ -13,7 +13,14 @@ import { fakeSecrets, fakeUpstream, runScript, summarize, type Carrier, type Har
 
 export const CORE_CAPABILITIES: CarrierCapabilities = Object.freeze({ connect: true, sni: true, duplicateHeaders: true });
 /** The reference carrier hands the core the row's request as written, so it expresses every test-side name (CTO R2). */
-const CORE_EXPRESSES: Harness["expresses"] = Object.freeze({ rawTarget: true, rawMethod: true, rawAuthority: true, rawHeaderNames: true, connectRoutesBySni: true });
+const CORE_EXPRESSES: Harness["expresses"] = Object.freeze({
+  rawTarget: true,
+  rawMethod: true,
+  rawAuthority: true,
+  rawHeaderNames: true,
+  connectRoutesBySni: true,
+  emptyHeaderKeys: true,
+});
 
 const headerKey = (name: string): string => name.trim().toLowerCase().replace(/_/g, "-");
 
