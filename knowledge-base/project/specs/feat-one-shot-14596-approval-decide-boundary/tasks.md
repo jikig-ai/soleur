@@ -34,14 +34,14 @@ Publication limit (rows F10 and L7): the private notes for #14596 hold the full 
 
 ## 4. Quiet-period probe
 
-- [ ] 4.1 Write the eight rows of the Guard Contract as tests, then `scripts/followthroughs/approval-decide-ws-quiet-14596.sh`
+- [x] 4.1 Write the eight rows of the Guard Contract as tests, then `scripts/followthroughs/approval-decide-ws-quiet-14596.sh`
 
 ## 5. Records
 
-- [ ] 5.1 ADR-309: dated addendum and forward pointer, with the CLO text (ii) as replaced by row L7
-- [ ] 5.2 `model.c4` edge and store description; regenerate `model.likec4.json`; C4 tests and `c4-count-parity.test.sh`
-- [ ] 5.3 `compliance-posture.md`: CLO text (i)
-- [ ] 5.4 Check that no anchor or floor of `test/approval-guard1-mutation.test.sh` moved
+- [x] 5.1 ADR-309: dated addendum and forward pointer, with the CLO text (ii) as replaced by row L7
+- [x] 5.2 `model.c4` edge and store description; regenerate `model.likec4.json`; C4 tests and `c4-count-parity.test.sh`
+- [x] 5.3 `compliance-posture.md`: CLO text (i)
+- [x] 5.4 Check that no anchor or floor of `test/approval-guard1-mutation.test.sh` moved
 
 ## 6. Ship
 

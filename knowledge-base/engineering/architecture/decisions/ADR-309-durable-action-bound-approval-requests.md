@@ -178,6 +178,8 @@ What it does not cover: an RPC name assembled at runtime, a new importer added t
 channel the grep does not model. A prompt-injected agent that can only emit tool calls cannot do this; arbitrary code execution in the server process can, and is outside this decision's threat model
 (it already holds the founder's tenant client for the CRM and other tools). Moving the decide path out of the agent's process (a separate service principal) is the real fix and is a follow-up, not a slice-1 claim.
 
+*Added 2026-12-24 (Ref #14596):* the addendum of 2026-12-24 changes the credential the chat card uses. This residual risk stays open.
+
 ### Relationship to other ADRs
 
 - **ADR-305** is the prerequisite and is unchanged: gated tools never enter `allowedTools`, and the shared `holdForUser` lifecycle fails closed. This ADR adds a second stage inside that gated branch. For the eight tools with the flag on, ADR-305's timeout wording differs by design (the wait ends with "saved for the workspace Owner; do not retry now" and the row stays pending rather than "the action was not performed"); see ADR-305's dated Addendum.
@@ -758,6 +760,16 @@ Appended; the only earlier edits are the new step 7 of § "Adding a gated tool" 
 - **(g) Triggers of #11534 evaluated.** Discharged: the session-cap race, poll back-off, the notifications catch, the 42501 and bind levels, the status-set copy in the waiter, the `.max()` caps, the detect strings, the landing title and the workflow-input spoof. The four shape-test survivors were never recorded by name, so no claim is made that each was killed; the gated suites they waited for exist and migrations 180, 198 and 199 are frozen. Moved to their own issues, triggers treated as fired and due 2027-01-31 or before any non-canary ON is confirmed, whichever is first: ref-sha pinning (#14595), cohort limb (iii) with the gate's tenant client (#14596), item 9b residual (a) (#14597). Still on #11534: the `AP432` migration, a sticky denial and re-notify, serial expiry notices, the probe checker, and the time bound for decided inbox rows (owner: the Gate C-5 legal PR).
 - **(h) What this does not change.** No flip-checklist item is discharged. A read-only listing on 2026-12-23 still showed the flag ON for every production workspace; the decision to leave it on or turn it off stays the operator's. A member can still push through Bash on the cc runner without Owner approval (#12668).
 - **(i) Battery.** Guard 1 gains `G1-CAP5` to `G1-CAP7`, `G1-C14` and `G1-PC3` to `G1-PC6`: 440 rows, 434 must-kill.
+
+## Addendum — 2026-12-24 (Ref #14596): the chat card decides with the Owner's own web session
+
+*(Fires on the merge of PR #14613.)* PR-1 changes which credential the chat card uses and adds measurement; it is not a boundary. The gap described above under "Residual risk: sentinel discipline" stays open. PR-2 is planned as a database check on the session that carries a decision; it is not in force. It will not stop code that misuses the server's own privileged access, arbitrary code execution in the server, XSS or a stolen browser session. Limb (iii) is then narrowed, not closed, and #14596 stays open. A fuller analysis dated 2026-12-24 is held outside this public repository; its detail is added here as the paths it describes are closed.
+
+- **(a) One browser client.** The chat card and the landing page both use `lib/approval-decide-client.ts`: one request to the decide route, a closed result, at most 25 s. An email-code login starts with a short runtime session; the client refreshes it once. The card changes only from the server's answer. A final status stays, and `approved` never goes back to `pending`, because the answer (HTTP) and the agent's frames (WebSocket) can arrive in any order.
+- **(b) The WebSocket path is unchanged and still used by tabs opened before the release.** It logs `SOLEUR_APPROVAL_DECIDE_RECEIVED` for each arrival. The importer list under "Residual risk: sentinel discipline" stays at two.
+- **(c) A decision made over HTTP wakes a waiting agent on the same host at once.** The waiter map is shared by the two module copies of the process. On another host the poll schedule of the 2026-12-23 addendum applies.
+- **(d) Measurement.** The HTTP decision line carries `ui_surface`, `audience` and `sign_in`, closed values only. `sign_in` measures which sign-in methods Owners really use, so that PR-2's check refuses nobody by mistake; it is removed when PR-2 merges or by 2027-01-31. `scripts/followthroughs/approval-decide-ws-quiet-14596.sh` reads these lines; seven measured quiet days are PR-2's gate.
+- **(e) A typed refusal.** When the database refuses a decision that came with a runtime session, the route answers 403 `web_session_required` and the Owner is asked to sign in again. Every other refusal keeps its 404.
 
 ## Diagram
 
