@@ -8,13 +8,13 @@ plan: knowledge-base/project/plans/2026-12-24-fix-provisioner-parity-mutation-su
 
 ## 1. Implementation
 
-- [ ] 1.1 `web-host-provisioner-parity.test.sh`: add the `tokens` line filter as the first statement of the line loop in `written_by()`, with its reason comment.
-- [ ] 1.2 `web-host-provisioner-parity-mutation.test.sh`: replace the per-file loop in `restore()` with one `cp -R "$PRISTINE_REPO/." "$TF_REPO/"`, keep the FATAL text and `exit 2`, add the comment about extra files in `PRISTINE_REPO`, and update the "copy and restore loops" comment above `TF_FILES`.
+- [x] 1.1 `web-host-provisioner-parity.test.sh`: add the `tokens` line filter as the first statement of the line loop in `written_by()`, with its reason comment.
+- [x] 1.2 `web-host-provisioner-parity-mutation.test.sh`: replace the per-file loop in `restore()` with one `cp -R "$PRISTINE_REPO/." "$TF_REPO/"`, keep the FATAL text and `exit 2`, add the comment about extra files in `PRISTINE_REPO`, and update the "copy and restore loops" comment above `TF_FILES`.
 
 ## 2. Verification
 
-- [ ] 2.1 Run the guard: `18 passed, 0 failed`.
-- [ ] 2.2 Run the battery once (about 4 to 5 minutes on the shared machine): `143 passed, 0 failed (143 cases)`.
+- [x] 2.1 Run the guard: `18 passed, 0 failed`.
+- [x] 2.2 Run the battery once (about 4 to 5 minutes on the shared machine): `143 passed, 0 failed (143 cases)`.
 - [ ] 2.3 Check the diff against AC2 and AC5.
 - [ ] 2.4 Run the tests listed in AC3, and check once that a failing copy in `restore()` prints the FATAL text and exits 2.
 - [ ] 2.5 Push, then read the suite's row in `suite-timings-infra-0` from the first completed leg 1/4 run (AC4).

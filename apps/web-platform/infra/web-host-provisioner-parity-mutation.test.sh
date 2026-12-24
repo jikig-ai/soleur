@@ -285,7 +285,7 @@ if [[ "$(_sites '"ls-files"' "$G2_PROG")" != 1 \
 fi
 # Every tracked (or new, unignored) .tf / .tf.json in the repo, as a path RELATIVE TO THE INFRA
 # DIR: web-platform infra files keep their short name (server.tf), the rest are reached through
-# ../../../ so the same SANDBOX/PRISTINE-relative copy and restore loops carry them.
+# ../../../ so the same SANDBOX/PRISTINE-relative copy loop carries them.
 mapfile -t TF_FILES < <(git -C "$ROOT" ls-files --cached --others --exclude-standard -- '*.tf' '*.tf.json' \
   | grep -v '/\.terraform/' | sed -e 's#^apps/web-platform/infra/##' -e t -e 's#^#../../../#' | LC_ALL=C sort)
 if (( ${#TF_FILES[@]} < 70 )); then
@@ -374,16 +374,17 @@ run_guard() { SOLEUR_INFRA_DIR="$SANDBOX" SOLEUR_TF_REPO="$TF_REPO" bash "$GUARD
 # with the invariant broken" or "mutator errored" -- i.e. a real-looking verdict about the guard,
 # produced by a broken harness. Measured while /tmp sat at 94% under sibling test-all.sh runs:
 # three different failure sets across three consecutive runs of an unchanged tree.
+#
+# One recursive copy, not one `cp` per file: this runs twice per case, and ~144 processes each
+# time was a large share of the suite's time (#14278). It copies everything in PRISTINE_REPO, so
+# nothing extra may be there when restore() runs (X24 removes its target first).
 restore() {
-  local f
-  for f in "${SANDBOX_FILES[@]}"; do
-    cp "$PRISTINE/$f" "$SANDBOX/$f" || {
-      echo "FATAL: could not restore $f into the sandbox (disk pressure? $TMPDIR)." >&2
-      echo "  Every result after this point would be measured against the previous case's" >&2
-      echo "  mutation, so the run is void rather than red." >&2
-      exit 2
-    }
-  done
+  cp -R "$PRISTINE_REPO/." "$TF_REPO/" || {
+    echo "FATAL: could not restore the sandbox (disk pressure? $TMPDIR)." >&2
+    echo "  Every result after this point would be measured against the previous case's" >&2
+    echo "  mutation, so the run is void rather than red." >&2
+    exit 2
+  }
 }
 
 apply_mutation() {
