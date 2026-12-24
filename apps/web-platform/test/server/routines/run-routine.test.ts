@@ -14,7 +14,10 @@ vi.mock("@/server/inngest/client", () => ({
 vi.mock("@/server/inngest/send-with-retry", () => ({
   sendInngestWithRetry: mockSendInngestWithRetry,
 }));
-vi.mock("@/server/observability", () => ({ reportSilentFallback: mockReportSilentFallback }));
+vi.mock("@/server/observability", () => ({
+  hashUserId: (id: string) => `hash(${id})`,
+  reportSilentFallback: mockReportSilentFallback,
+}));
 
 import { runRoutine } from "@/server/routines/run-routine";
 
@@ -80,7 +83,7 @@ describe("runRoutine — policy", () => {
     expect(r).toEqual({ ok: false, code: "engine_binding_failed", status: 503 });
     expect(mockReportSilentFallback).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ message: "db unavailable" }),
-      expect.objectContaining({ op: "engine-binding", extra: { fnId: "cron-daily-triage", workspaceId: "ws-1" } }),
+      expect.objectContaining({ op: "engine-binding", extra: { fnId: "cron-daily-triage", workspaceIdHash: "hash(ws-1)" } }),
     );
     expect(mockInngestSend).not.toHaveBeenCalled();
   });
@@ -101,9 +104,13 @@ describe("runRoutine — policy", () => {
   it("fails closed when a routine binds to a non-Claude engine", async () => {
     const bindRun = vi.fn().mockResolvedValue({ id: "engine-run-codex", engine_id: "codex", binding: null });
     const r = await runRoutine({
-      fnId: "cron-daily-triage", actorClass: "human", workspaceId: "ws-1", bindRun,
+      fnId: "cron-daily-triage", actorClass: "human", workspaceId: "ws-1", bindRun, feature: "routines-run-now",
     });
     expect(r).toEqual({ ok: false, code: "engine_binding_failed", status: 503 });
+    expect(mockReportSilentFallback).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ code: "engine_dispatch_required" }),
+      expect.objectContaining({ feature: "routines-run-now", op: "engine-binding" }),
+    );
     expect(mockInngestSend).not.toHaveBeenCalled();
   });
 });

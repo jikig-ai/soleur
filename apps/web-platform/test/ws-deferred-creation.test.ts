@@ -210,6 +210,7 @@ vi.mock("@/server/agent-session-registry", async (importOriginal) => {
   };
 });
 
+import { captureException } from "@sentry/nextjs";
 import { handleMessage, sessions, type ClientSession } from "@/server/ws-handler";
 
 /** Create a fake WS that captures sent messages. */
@@ -284,6 +285,9 @@ describe("deferred conversation creation", () => {
 
     expect(mockRpc).toHaveBeenCalledWith("bind_agent_engine_run", expect.anything());
     expect(sent.some((m: any) => m.type === "error")).toBe(true);
+    expect(captureException).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ code: "engine_dispatch_required" }),
+    );
     expect(session.conversationId).toBeUndefined();
   });
 
