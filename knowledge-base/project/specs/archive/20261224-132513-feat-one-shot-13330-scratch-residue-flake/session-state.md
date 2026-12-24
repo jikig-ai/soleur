@@ -5,7 +5,7 @@
 - Status: complete
 - Plan artifact: complete (selector=branch)
 - run_health_dir: .soleur/runs/feat-one-shot-13330-scratch-residue-flake-20261224T083528Z
-- cto_spawns=1 (planning; five rulings, then one confirmation)
+- cto_spawns=2 (planning: five rulings, then one confirmation; ship: the red bun leaf)
 
 ### Errors
 - The first-round leak counter used the broken `[ ]` form and read too low; the plan's table counts by directory survival.

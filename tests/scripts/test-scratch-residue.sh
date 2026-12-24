@@ -186,14 +186,14 @@ LEAF_KINDS=()    # sh = counted by the mktemp shim; rt = counted by the entries 
 LEAF_NEEDLES=()  # optional glob: anti-vacuity counts entries the LEAF made (not the chokepoint's own soleur-inc-*)
 SKIPPED_LEAVES=()
 add_leaf() { LEAF_NAMES+=("$1"); LEAF_CMDS+=("$2"); LEAF_KINDS+=("${3:-rt}"); LEAF_NEEDLES+=("${4:-}"); }
-add_leaf bun-kb-coverage        'bun test plugins/soleur/test/kb-coverage.test.ts'
-add_leaf bun-gdpr-gate          'bun test plugins/soleur/test/gdpr-gate.test.ts'
-add_leaf bun-legal-template     'bun test plugins/soleur/test/legal-template-vendor-surface.test.ts'
-add_leaf bun-plan-skeleton      'bun test plugins/soleur/test/plan-skeleton-checkpoint.test.ts'
-add_leaf bun-runtime-plugin     'bun test plugins/soleur/test/web-platform-runtime-plugin-trigger.test.ts'
-add_leaf bun-ship-pir-gate      'bun test plugins/soleur/test/ship-incident-pir-gate.test.ts'
+add_leaf bun-kb-coverage        'bun test plugins/soleur/test/kb-coverage.test.ts --timeout 120000'
+add_leaf bun-gdpr-gate          'bun test plugins/soleur/test/gdpr-gate.test.ts --timeout 120000'
+add_leaf bun-legal-template     'bun test plugins/soleur/test/legal-template-vendor-surface.test.ts --timeout 120000'
+add_leaf bun-plan-skeleton      'bun test plugins/soleur/test/plan-skeleton-checkpoint.test.ts --timeout 120000'
+add_leaf bun-runtime-plugin     'bun test plugins/soleur/test/web-platform-runtime-plugin-trigger.test.ts --timeout 120000'
+add_leaf bun-ship-pir-gate      'bun test plugins/soleur/test/ship-incident-pir-gate.test.ts --timeout 120000'
 # plugins/soleur/bunfig.toml registers its own preload, resolved from the INVOCATION cwd.
-add_leaf bun-plugin-cwd         'cd plugins/soleur && bun test test/kb-coverage.test.ts'
+add_leaf bun-plugin-cwd         'cd plugins/soleur && bun test test/kb-coverage.test.ts --timeout 120000'
 add_leaf sh-grep-rewrite        'bash .claude/hooks/grep-rewrite.test.sh' sh
 add_leaf sh-weakness-miner      'bash tests/scripts/test-weakness-miner.sh' sh
 # Sources plugins/soleur/test/test-helpers.sh (the shell chokepoint): the normal-exit leaf for it.
@@ -407,6 +407,15 @@ if [[ "$VITEST_ABSENT" == "1" && -n "${SOLEUR_REQUIRE_VITEST:-}" ]]; then
 fi
 
 # --- delta + counting arms, all leaves in parallel (bounded wall clock) ---------------------------
+# The bun leaves pass --timeout 120000: every leaf runs twice, all at once, and bun's 5 s per-test
+# default can trip on a stalled host. This suite measures residue, not speed; the 240 s bound in
+# run_leaf still ends a hang.
+#
+# leaf_tail <leaf> <direct|counting> <rc> <log>: show why a leaf failed. The log goes with $BASE.
+leaf_tail() {
+  echo "    | [$1] $2 run, rc=$3, last 40 log lines:"
+  tail -n 40 "$4" 2>&1 | sed 's/^/    | /'
+}
 echo "== delta arm (TMPDIR=<private base>, SOLEUR_SCRATCH_SESSION_ROOT unset) and counting arm"
 for i in "${!LEAF_NAMES[@]}"; do
   n="${LEAF_NAMES[$i]}"; c="${LEAF_CMDS[$i]}"
@@ -431,9 +440,11 @@ for i in "${!LEAF_NAMES[@]}"; do
   if [[ -n "$tol" ]]; then
     [[ "$rc" != "99" ]] && ran=$((ran + 1))
     verdict "$([[ "$rc" != "99" ]] && echo 0 || echo 1)" "[$n] direct run executed (rc=$rc; verdict tolerated: $tol)"
+    [[ "$rc" != "99" ]] || leaf_tail "$n" direct "$rc" "$BASE/d.$n.log"
   else
     [[ "$rc" == "0" ]] && ran=$((ran + 1))
     verdict "$([[ "$rc" == "0" ]] && echo 0 || echo 1)" "[$n] direct run exits 0 (rc=$rc)"
+    [[ "$rc" == "0" ]] || leaf_tail "$n" direct "$rc" "$BASE/d.$n.log"
   fi
   verdict "$([[ "$nrc" == "0" && "$nnew" == "0" ]] && echo 0 || echo 1)" "[$n] delta == 0 after a normal exit (left $nnew: $(printf '%s' "$new" | head -3 | tr '\n' ' '))"
 
@@ -449,8 +460,10 @@ for i in "${!LEAF_NAMES[@]}"; do
   fi
   if [[ -n "$tol" ]]; then
     verdict "$([[ "$crc" != "99" && "$made" -ge 1 ]] && echo 0 || echo 1)" "[$n] anti-vacuity: the leaf created >= 1 scratch entry (rc=$crc, created=$made; verdict tolerated)"
+    [[ "$crc" != "99" ]] || leaf_tail "$n" counting "$crc" "$BASE/c.$n.log"
   else
     verdict "$([[ "$crc" == "0" && "$made" -ge 1 ]] && echo 0 || echo 1)" "[$n] anti-vacuity: the leaf created >= 1 scratch entry (rc=$crc, created=$made)"
+    [[ "$crc" == "0" ]] || leaf_tail "$n" counting "$crc" "$BASE/c.$n.log"
   fi
   verdict "$([[ -d "$parent" ]] && echo 0 || echo 1)" "[$n] nesting: an adopted parent root is never deleted by the leaf"
 done

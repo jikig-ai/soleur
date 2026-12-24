@@ -60,7 +60,7 @@ The numbers here were measured on bash 5.2.21, not on a GitHub runner.
   returns from it and keeps running.
 
 Sites with the same shape that were left alone, with reasons, are in the plan's sibling table:
-`knowledge-base/project/plans/2026-12-24-fix-scratch-residue-watchdog-trap-flake-plan.md`.
+`knowledge-base/project/plans/archive/20261224-132513-2026-12-24-fix-scratch-residue-watchdog-trap-flake-plan.md`.
 
 ## Session Errors
 
