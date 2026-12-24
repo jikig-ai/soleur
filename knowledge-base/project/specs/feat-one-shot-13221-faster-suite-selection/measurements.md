@@ -92,7 +92,7 @@ cache group (2.1 to 2.h) was repeated: 9 of 9.
 | 6.9, 6.10 | no `./` strip per pass; no empty-segment test in the last step | N15, N16 |
 | 6.11 | unquoted value cut at a space only | P4 |
 | 6.12 | `break` instead of `continue` at a non-ASCII name | I6 |
-| 6.13, 6.14 | bench leaves the derive cache on, or tests the condition the wrong way round | R7q |
+| 6.13, 6.14 | bench leaves the derive cache on, or tests the condition the wrong way round | R7w |
 | 7.1, 7.2 | glob classifier not in the key | T20, T10b |
 | 7.3 | the span calls a function from another sourced lib | T10b |
 | 7.4, 7.5 | caller's `_PATHS` lists kept; every `AFFECTED_` name removed | T21 |
@@ -100,11 +100,27 @@ cache group (2.1 to 2.h) was repeated: 9 of 9.
 | 7.7 | caller's recording flag kept | T22 |
 | 7.8, 7.9, 7.10 | no check of the bad mark; no hash count check; four fields accepted | T13d-8, T13d-9, T13d-10 |
 
+### Added after the first fix round (rulings D31 to D34)
+
+10 of 10 RED: nine on bash 5, and 8.10 in the bash 3.2.57 container, the only version where it can fail. The bench and cache groups
+(6.13, 6.14, 7.1 to 7.10) were repeated: 12 of 12.
+
+| Id | Edit | Row |
+|---|---|---|
+| 8.1 | second `$(cd` prefilter asks for `$(cd "` | K17 |
+| 8.2 | a memo entry made without recording no longer marks the record | P5 |
+| 8.3 | memo key replaces only `-`, `.` and `/` | I7 |
+| 8.4, 8.5 | bench looks at the head side only, or needs both sides | R7x |
+| 8.6, 8.7 | exported function kept for the glob lib, or for the cache lib | T24 |
+| 8.8, 8.9 | `BASH_COMPAT` not in the derive key, or not in the selection key | T25, row 20 of the selection-cache suite |
+| 8.10 | no skip of exported names that are no identifiers | T23 |
+
 Not seen by any row: a scan inside one string match (one trace line at any size), and growth in the number of different edges of one file.
 
 After these fixes: every span function (`declare -f`, 17 of them) and the span's 13 top-level lines equal `bc476ab290`, and the 472 arrays the libs
-declare are the same before and after in a clean environment. So the identity evidence above still holds. Suites: bash 5, 188 and 37 rows; bash
-3.2.57, 185 rows with 3 skipped, and 37.
+declare are the same before and after in a clean environment. So the identity evidence above still holds. Suites: bash 5, 192 and 40 rows; bash
+3.2.57, 189 rows with 3 skipped, and 40. The selection-cache suite passes 20 of 20 on bash 5. On 3.2.57 the 14 rows that start the runner
+cannot: `scripts/lib/scratch-root.sh` reads `BASHPID`, which that version lacks. That is older than this change (#8738) and noted in #14651.
 
 ## First cost gate, at `6822176f05`
 
@@ -136,7 +152,7 @@ locale: no difference.
 
 The CI rows are single readings, so they are provisional: the gate is the median of three on the final head (ruling D20), and those are
 quoted in the pull request. One reading is worth little here. The code got 17% cheaper in instructions between the two gates, yet the ratio
-went from 1.92 to 1.97, so the runner alone moves it by more than the distance to 2.2. The CI figure before the change is one run too; on
+went from 1.92 to 1.97, so one reading cannot separate a change of that size from the runner's own noise. The CI figure before the change is one run too; on
 `main` the ratio ranged from 5.5 to 7.3.
 
 The local figure is one walk per side in alternating slices, 3.7% above its target, with no repeat to give a spread. CPU time fell less than

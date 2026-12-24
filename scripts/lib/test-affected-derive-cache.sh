@@ -29,10 +29,10 @@
 #   end                   — trailer; a truncated record never carries it, so a cut file can never
 #                         serve a PARTIAL edge set as a hit. Must be last; nothing follows it.
 #
-# The recording state (_ADC_REC, _ADC_REC_BAD, _ADC_REC_PROBES, _ADC_REC_READS and the read set's
-# shadow) is written by the runner's _affected_probe/_affected_rec_read, which live INSIDE the
-# runner's derive span so the extraction harness carries them; _affected_file_edges also appends a
-# memo slice, and sets _ADC_REC_BAD when the entry it replays was extracted without recording. The
+# This lib switches recording on and off (_ADC_REC) and clears the recording state for each call. That
+# state (_ADC_REC_BAD, _ADC_REC_PROBES, _ADC_REC_READS and the read set's shadow) is written by
+# the runner's _affected_probe/_affected_rec_read, which live INSIDE the runner's derive span so the
+# extraction harness carries them; _affected_file_edges also appends a memo slice, and sets _ADC_REC_BAD when the entry it replays was extracted without recording. The
 # probe list is append-only: an element is one probe, a memo slice of many (newline-separated), or the
 # one-field marker `unrecordable` for an operand no record can hold. _adc_store splits, checks and
 # deduplicates the list once; the marker fails its three-field check, so the record is refused.
@@ -158,12 +158,12 @@ _adc_init() {
   # glob/case shell options (noglob/nullglob/nocasematch/... change what the expansion arms and
   # [[ == ]] matches produce). An unkeyed env channel would let a record replay under different
   # derive semantics with nothing to catch it.
-  _ADC_ENVFP="${BASH_VERSION}|${LC_ALL:-}|${LC_COLLATE:-}|${LC_CTYPE:-}|${LC_MESSAGES:-}|${LANG:-}|$-|$(shopt -p nocasematch nullglob failglob dotglob nocaseglob 2>/dev/null | tr '\n' ',')|${IFS}"
+  _ADC_ENVFP="${BASH_VERSION}|${BASH_COMPAT-}|${LC_ALL:-}|${LC_COLLATE:-}|${LC_CTYPE:-}|${LC_MESSAGES:-}|${LANG:-}|$-|$(shopt -p nocasematch nullglob failglob dotglob nocaseglob 2>/dev/null | tr '\n' ',')|${IFS}"
   _ADC_READY=1
   return 0
 }
 
-# Key material: schema + code hash + environment fingerprint (bash version, locale set, glob/case
+# Key material: schema + code hash + environment fingerprint (bash version and compatibility level, locale set, glob/case
 # shell options, IFS) + label + length-prefixed argv. Length-prefixing removes the "a b"-vs-"a","b"
 # ambiguity a delimiter-joined string would carry. The env channels are real derive inputs — the
 # runner toggles patsub_replacement on >=5.2 and the extraction/`sort -u` arms are locale-sensitive.

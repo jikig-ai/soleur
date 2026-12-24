@@ -576,7 +576,8 @@ if [[ -z "$_t20_bad" ]]; then pass "T20: an edit to any of the five derive-code 
 
 # T10b: the other half of T10's boundary census. T10 compares the functions the RUNNER defines; a function the span
 # calls can also come from a lib the runner sources, and then that lib must be in the key. The glob classifier is the
-# one known case, so finding none means the census is broken, not that the span is clean.
+# one known case, so finding none means the census is broken, not that the span is clean. It sees a lib whose path is
+# assigned to a `_*LIB=` or `_*lib=` variable and a function defined as `name()` at the start of a line, no other shape.
 cases=$((cases + 1))
 _span_code="$(grep -vE '^[[:space:]]*#' "$DERIVE_SRC")"
 _t10b_keyed="$(cache_run "$TESTROOT" 'printf "%s\n" "${_ADC_CODEFILES[@]}"')"
@@ -589,9 +590,9 @@ while IFS= read -r _lib; do
     _t10b_seen="$_t10b_seen $_fn"
     grep -qxF "scripts/lib/$_lib" <<<"$_t10b_keyed" || _t10b_bad="$_t10b_bad $_fn($_lib)"
   done < <(grep -oE '^[A-Za-z_][A-Za-z0-9_]*\(\)' "$REPO_ROOT/scripts/lib/$_lib" | tr -d '()')
-done < <(grep -vE '^[[:space:]]*#' "$RUNNER" | grep -E '^[[:space:]]*_[A-Z_]*LIB=' | grep -oE '/lib/[A-Za-z0-9._-]+\.sh' | sed 's|^/lib/||' | sort -u)
-if [[ -z "$_t10b_bad" && " $_t10b_seen " == *" _affected_glob_split "* ]] && (( _t10b_libs >= 8 )); then
-  pass "T10b: every function the derive span calls from a sourced lib is in the key (${_t10b_seen# }; $_t10b_libs libs)"
+done < <(grep -vE '^[[:space:]]*#' "$RUNNER" | grep -E '^[[:space:]]*_[A-Za-z_]*(LIB|lib)=' | grep -oE '/lib/[A-Za-z0-9._-]+\.sh' | sed 's|^/lib/||' | sort -u)
+if [[ -z "$_t10b_bad" && " $_t10b_seen " == *" _affected_glob_split "* ]] && (( _t10b_libs >= 11 )); then
+  pass "T10b: every function the derive span calls from a lib behind a _*LIB= variable is in the key (${_t10b_seen# }; $_t10b_libs libs)"
 else
   fail "T10b: called from a lib outside the key:${_t10b_bad:- none}; seen:${_t10b_seen:- none}; libs=$_t10b_libs"
 fi
@@ -615,6 +616,10 @@ if [[ "$(grep -c '_PATHS=' <<<"$_t21a")" -ge 100 && "$_t21a" == "$_t21b" && "$_t
 else
   fail "T21: lists=$(grep -c '_PATHS=' <<<"$_t21a") sut-kept=$_t21c differing=[$(comm -13 <(sort <<<"$_t21a") <(sort <<<"$_t21b") | cut -c1-90 | tr '\n' ';')]"
 fi
+# T23: bash 3.2 lists environment names that are no identifiers, and `unset -v` fails on one: the block must go on.
+cases=$((cases + 1))
+_t23="$(load_run lists 'AFFECTED_foo-bar_PATHS=x' 'AFFECTED_foo.bar_PATHS=x' "${_stray[@]}" | grep -vE 'AFFECTED_foo[-.]bar')"
+if [[ -n "$_t21a" && "$_t23" == "$_t21a" ]]; then pass "T23: an exported name that is no identifier does not stop the lib loading"; else fail "T23: ${#_t23} bytes of lists (want ${#_t21a})"; fi
 # T22: with the libs gone, an exported list must not read as "index present", nor an exported flag as "recording on".
 cases=$((cases + 1))
 _t22a="$(load_run flags _NOOP=1)"
@@ -625,13 +630,37 @@ if [[ "$_t22a" == "1 1 0" && "$_t22b" == "0 0 0" ]]; then
 else
   fail "T22: index/cache/recording with libs '$_t22a' (want '1 1 0'), without '$_t22b' (want '0 0 0')"
 fi
+# T24: nor may an exported FUNCTION: the two checks ask only whether a name is defined. One lib at a time is absent.
+cases=$((cases + 1))
+cp "$REPO_ROOT"/scripts/lib/*.sh "$LOADFX/lib/"
+fake_run() { # fake_run <absent lib>: the flags when the caller exported a function named like the lib's entry point
+  assert_fixture_dir "$LOADFX"
+  rm -f "$LOADFX/lib/$1"
+  # shellcheck disable=SC2317 # exported for the child, never called here
+  ( _affected_glob_split() { :; }; _affected_classify_cached() { :; }
+    export -f _affected_glob_split _affected_classify_cached; load_run flags _NOOP=1 )
+  cp "$REPO_ROOT/scripts/lib/$1" "$LOADFX/lib/"
+}
+_t24a="$(fake_run affected-glob.sh)"; _t24b="$(fake_run test-affected-derive-cache.sh)"; _t24c="$(load_run flags _NOOP=1)"
+if [[ "$_t24a" == "0 1 0" && "$_t24b" == "1 0 0" && "$_t24c" == "1 1 0" ]]; then
+  pass "T24: an exported function cannot stand in for the absent glob lib or the absent cache lib"
+else
+  fail "T24: index/cache/recording without the glob lib '$_t24a' (want '0 1 0'), without the cache lib '$_t24b' (want '1 0 0'), with both '$_t24c' (want '1 1 0')"
+fi
+
+# T25: bash's compatibility level changes what the extraction patterns match, so a record made under one level must miss
+# under another.
+cases=$((cases + 1))
+_t25a="$(t20_run)"
+_t25b="$(cache_run "$FX20" "BASH_COMPAT=4.2; _affected_classify_cached s bash suite.test.sh; $_SNAP" 2>/dev/null | grep '^H=')"
+if [[ "$_t25a" == "H=1 M=0 D=0" && "$_t25b" == "H=0 M=1 D=0" ]]; then pass "T25: a record is not served to a run with another BASH_COMPAT"; else fail "T25: same level '$_t25a' (want a hit), another level '$_t25b' (want a miss)"; fi
 
 echo
 if (( PASS + FAIL != cases )); then
   echo "[FATAL] verdict mismatch: PASS($PASS)+FAIL($FAIL) != cases($cases) — a row was skipped" >&2
   exit 2
 fi
-MIN_CASES=37
+MIN_CASES=40
 if (( cases < MIN_CASES )); then
   echo "[FATAL] only $cases cases ran — below the $MIN_CASES floor" >&2
   exit 2

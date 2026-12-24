@@ -1492,6 +1492,8 @@ pass, through the shared whole-selection cache. The numbers are in the pull requ
 - **Two traps in measuring this code.** The derive cache keys on the code of the worktree it runs in, not on the runner that is
   running, so two runners started in one worktree share records and the second replays the first: an identity check done
   that way proves nothing. And the bench's median mixes its one cold run with warm repeats, so it does not show the cold cost.
+  With a side given by path the bench now switches the cache off, so every run is cold and nothing is recorded or replayed: that form
+  cannot meet decision 21's cold and warm check.
 - **Decision 18** says the bench stays the identity contract "for every non-narrowing change". Read that as decision 16 with
   this amendment.
 - **Decision 21, the derive cache stays per-worktree.** A tier of derive records shared between worktrees was considered again and
@@ -1507,12 +1509,22 @@ pass, through the shared whole-selection cache. The numbers are in the pull requ
   written leaves a marker in the slice, so every consumer of that file refuses to store as well. Rows T13b to T13e of
   `scripts/test-affected-derive-cache.test.sh` hold this.
 - **Decision 21, two more inputs.** The key left out `scripts/lib/affected-glob.sh`, whose classifier decides the edge a `glob:` entry
-  becomes; it is now in the key, and row T10b fails when the span calls a function from any other sourced lib outside it. And a
-  declaration list exported by the caller counted as a declared one; the runner now drops those names before it loads the libs (T21, T22).
-- **Limits that remain.** (1) A file edited while a pass is running can still give a torn record (see decision 21). (2) A foreign copy of the
-  runner started by hand inside a worktree writes records under that worktree's key; the bench now switches the cache off for a
-  side given by path, nothing stops a person. (3) The shared whole-selection cache looks for gitignored files only under its
-  `SUITE_GLOBS`, so a probe of another ignored path could change without a new key; none was found among 47,067 probes.
+  becomes; it is now in the key, and row T10b fails when the span calls a function from another lib that the runner loads through a
+  `_*LIB=` variable (all 11 today). The bash compatibility level (`BASH_COMPAT`) was missing from both caches' keys and is now in them. And a
+  declaration list exported by the caller counted as a declared one; the runner now drops those names before it loads the libs (T21, T22), and
+  two function names that an export could use to stand in for an absent lib (T24).
+- **Limits that remain.** (1) A file edited while a pass is running can still give a torn record (see decision 21). (2) The key names the
+  code on disk when the pass starts, not the code that is running: a foreign copy of the runner started by hand inside a worktree, or
+  derive code changed after the runner loaded it, writes records under the wrong key. The bench switches the cache off for a side
+  given by path; nothing stops a person. (3) The shared whole-selection cache looks for gitignored files only under its `SUITE_GLOBS`,
+  so another ignored path that a suite probes can appear without a new key. Such paths exist: 50 plain ones, probed by 38 of 639
+  recorded suites, for example `node_modules/.bin/markdownlint`, which an install creates. With all 50 made to appear present, the
+  506 files that name one gained edges only to those paths and lost none, so the printed edge list can be stale but the set of
+  selected suites is not. Following a new file into `node_modules` was not measured. (4) A `grep`, `sed` or `sort` that is killed during
+  extraction looks like "no match", so a narrower record can be stored, and a narrower selection can enter the shared cache for
+  every worktree on the same tree. No real case is known; `SOLEUR_AFFECTED_DERIVE_CACHE=0` turns both caches off, and #14651 carries
+  the fix. (5) Neither key names the tools: another `grep`, `sed`, `sort` or `tr` on `PATH`, an exported function with such a name, or a
+  locale installed later can change a fresh result while old records still match.
 - **Growth is held by a work count, not a time.** `scripts/test-affected-derive.test.sh` counts trace lines at one size and at twice that size
   for the variable lookup, the memo lookup and the store. A shell loop put back into any of them fails the row on any host.
   Probe recording is held by its effect (what a slice contains), because a scan inside one string match is a single trace

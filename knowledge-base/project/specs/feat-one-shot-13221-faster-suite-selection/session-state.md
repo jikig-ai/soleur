@@ -29,7 +29,11 @@ run_health_dir: .soleur/runs/feat-one-shot-13221-faster-suite-selection-20261223
 - Rulings D22 to D30. Fixed on the branch: E1, E2, E4, E6, E7 (comments), E9, ARCH-3, ARCH-4, SIMP-1, SIMP-4, CQ-1, CQ-2, CQ-4, CQ-5. Recorded as a
   limit: E3, TD-7. Follow-up PR (#14651): E5 with PAT-1. Dismissed: SIMP-2, PERF-4/CQ-3, PAT-3, PAT-4.
 - ARCH-2 (a comment in `scripts/lib/test-affected-paths.sh`) is left alone: open PR #14592 edits that file, and any edit flushes every record.
-- cto_spawns=1 (this phase)
+- Also fixed: PERF-1 and PERF-5 (text), SIMP-3 (prototype file deleted). No change for PERF-3: older than this PR, about 0.5 s at worst.
+- Fix round 1 at `9c824c3bdf`: 6 of 6 seats returned, no product defect introduced by the fixes. Causes: (a) a limit written from a scan that had
+  stopped early (CQ-6); (b) rows that cover the case at hand and not the whole class (TF-1 to TF-4, ARCH-5, ST-7); (c) the environment as an
+  input again (SEC-3, SEC-4, ST-5). Rulings D31 to D34. All fixed on the branch except ST-4 (#14651) and ST-6 (limit).
+- cto_spawns=2 (this phase)
 
 ## Operator Constraints
 

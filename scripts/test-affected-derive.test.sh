@@ -402,6 +402,13 @@ if [[ "$_i3" == "^lib/helper.sh;^lib/second.sh;^lib/helper.sh;^lib/second.sh;2" 
 else
   fail "I3: '${_i3:0:200}'"
 fi
+# I7: every byte of a path that cannot be in a variable name becomes `_` in the memo key: an App Router directory works,
+# fresh and replayed. The key goes into an `eval`, so a character left in it would break the lookup or run.
+cases=$((cases + 1))
+mkdir -p "$FXW/app/[id]"
+printf 'source lib/helper.sh\n' > "$FXW/app/[id]/r+x @1.sh"
+_i7="$(derive_run "$FXW" 'for _ in 1 2; do _affected_reset_edges; _affected_file_edges "app/[id]/r+x @1.sh"; printf "%s;" "${_AC_EDGES[*]-}"; done; printf "%s" "${#_FE_FILES[@]}"' 2>&1)"
+if [[ "$_i7" == "^lib/helper.sh;^lib/helper.sh;1" ]]; then pass "I7: a path with [ ] + @ and a space is memoised under a safe key"; else fail "I7: '${_i7:0:200}'"; fi
 # I4: a non-ASCII name cannot be an identifier, so the index must skip it. Whether `[A-Za-z_]` matches an accented
 # letter depends on the locale, so the row looks for one where it does. The end marker shows errexit did not fire.
 _i4_loc=""
@@ -482,6 +489,12 @@ cases=$((cases + 1))
 printf 'B=lib\tz\nbash "$B/helper.sh"\n' > "$FXW/tabval.sh"
 _p4="$(derive_run "$FXW" '_affected_reset_edges; _affected_file_edges tabval.sh; printf "%s" "${_AC_EDGES[*]-}"' 2>&1)"
 if [[ "$_p4" == "^lib/helper.sh" ]]; then pass "P4: a tab ends an unquoted value"; else fail "P4: '${_p4:0:200}'"; fi
+# P5: a file extracted before recording was on has no probe slice, so a later consumer that records must refuse to store.
+cases=$((cases + 1))
+_p5='_ADC_REC_BAD=0 _ADC_REC_PROBES=() _ADC_REC_READS=() _ADC_REC_RSET=$'"'\\n'"'; _ADC_REC=$1; _affected_file_edges slice.sh; _ADC_REC=1; _affected_reset_edges; _affected_file_edges slice.sh; printf "%s" "$_ADC_REC_BAD"'
+printf 'source lib/helper.sh\n' > "$FXW/slice.sh"
+_p5a="$(derive_run "$FXW" "set -- 0; $_p5" 2>&1)"; _p5b="$(derive_run "$FXW" "set -- 1; $_p5" 2>&1)"
+if [[ "$_p5a$_p5b" == "10" ]]; then pass "P5: a memo entry made without recording marks the record that reuses it"; else fail "P5: without recording '${_p5a:0:120}' (want 1), with it '${_p5b:0:120}' (want 0)"; fi
 
 # ---- #13221: a cheap string test in front of a pattern never refuses what the pattern would match ------------------
 # _affected_edge_token asks for a literal before it tries a pattern. One row per spelling behind each such test, driven on
@@ -502,6 +515,7 @@ cases=$((cases + 1)); tok_row K5 '$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pw
 cases=$((cases + 1)); tok_row K6 '$(cd "lib" && pwd)/helper.sh' lib/helper.sh
 cases=$((cases + 1)); tok_row K7 '$(cd "$UNKNOWN" && pwd)/h.sh' s/h.sh
 cases=$((cases + 1)); tok_row K8 '$(cd "$UNKNOWN" && pwd -P)/h.sh' s/h.sh
+cases=$((cases + 1)); tok_row K17 '$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/h.sh' s/h.sh
 cases=$((cases + 1)); tok_row K9 '$HERE/h.sh' s/h.sh
 cases=$((cases + 1)); tok_row K10 '${HERE}/h.sh' s/h.sh
 cases=$((cases + 1)); tok_row K11 '$SCRIPT_DIR/h.sh' s/h.sh
@@ -682,7 +696,18 @@ if [[ "$_rc" == "0" ]]; then pass "R7n: the child runs without CI or SOLEUR_TEST
 cases=$((cases + 1))
 mk_runner "$B/run.adc" "$B/sel.base" "$B/enum.base" '[[ "${SOLEUR_AFFECTED_DERIVE_CACHE:-}" == 0 ]] || { echo "AFFECTED_SELECTED	poisoned	1	always_on	"; exit 0; }'
 _o="$( cd "$REPO_ROOT" && env -u SOLEUR_AFFECTED_DERIVE_CACHE bash "$BENCH" --base-runner "$B/run.base" --head-runner "$B/run.adc" --probe README.md --runs 1 2>&1 )"; _rc=$?
-if [[ "$_rc" == "0" ]]; then pass "R7q: a runner named by path runs with the derive cache off (rc 0)"; else fail "R7q: rc=$_rc ${_o:0:300}"; fi
+if [[ "$_rc" == "0" ]]; then pass "R7w: a runner named by path runs with the derive cache off (rc 0)"; else fail "R7w: rc=$_rc ${_o:0:300}"; fi
+
+# R7x: one side given by path is enough. The usual command names only the base, and a full run of that would start the real
+# runner, so the one line that decides is taken from the bench and evaluated for each case.
+cases=$((cases + 1))
+_sw="$(grep -E '^if \[\[ .*SOLEUR_AFFECTED_DERIVE_CACHE=0' "$BENCH")"
+_r7x=""
+for _bh in "b|" "|h" "b|h" "|"; do
+  # shellcheck disable=SC2034 # both are read by the line under eval
+  _r7x="$_r7x$( unset SOLEUR_AFFECTED_DERIVE_CACHE; BASE_RUNNER="${_bh%|*}"; HEAD_RUNNER="${_bh#*|}"; eval "$_sw"; printf '%s,' "${SOLEUR_AFFECTED_DERIVE_CACHE-on}" )"
+done
+if [[ "$_r7x" == "0,0,0,on," ]]; then pass "R7x: the derive cache is off when either side is given by path, and on when neither is"; else fail "R7x: base, head, both, neither = $_r7x (want 0,0,0,on,)"; fi
 
 cases=$((cases + 1))
 mk_runner "$B/run.crash" "$B/sel.base" "$B/enum.base" 'case "$*" in *--print-selection*) exit 7 ;; esac'
@@ -1714,7 +1739,7 @@ if (( PASS + FAIL != cases )); then
   echo "[FATAL] verdict mismatch: PASS($PASS)+FAIL($FAIL) != cases($cases) — a row was skipped" >&2
   exit 2
 fi
-MIN_CASES=188
+MIN_CASES=192
 if (( cases + SKIPPED < MIN_CASES )); then
   echo "[FATAL] only $cases cases ran (+$SKIPPED skipped) — below the $MIN_CASES floor" >&2
   exit 2

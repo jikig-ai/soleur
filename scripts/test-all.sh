@@ -1181,7 +1181,10 @@ fi
 # caller, so one left in a shell would stand in for a suite's declaration, and the derive cache would store the result
 # under a key that does not name it. Only these names: suites read other AFFECTED_ variables (AFFECTED_TESTS_SUT).
 for _rel_v in $(compgen -v AFFECTED_ || true); do
-  case "$_rel_v" in AFFECTED_*_PATHS|AFFECTED_CONSUMED_EDGES) unset -v "$_rel_v" ;; esac
+  case "$_rel_v" in
+    *[!A-Za-z0-9_]*) ;;   # bash 3.2 lists exported names that are no identifiers; `unset -v` would fail on one
+    AFFECTED_*_PATHS|AFFECTED_CONSUMED_EDGES) unset -v "$_rel_v" ;;
+  esac
 done
 unset -v ALWAYS_ON_SUITES CLOSURE_LEAF_FILES _rel_v
 # shellcheck source=scripts/lib/test-relevance-paths.sh
@@ -1241,6 +1244,7 @@ fi
 # reaches `_diff_edge_hit` OUTSIDE the `_AFF_LIB_OK` gate for hand-placed
 # `^glob:` relevance entries.
 _AFF_GLOB_LIB="$(dirname "${BASH_SOURCE[0]}")/lib/affected-glob.sh"
+unset -f _affected_glob_split 2>/dev/null || true   # an exported function must not stand in for an absent lib
 if [[ -f "$_AFF_GLOB_LIB" ]]; then
   # shellcheck source=scripts/lib/affected-glob.sh
   source "$_AFF_GLOB_LIB" || true
@@ -1257,6 +1261,7 @@ fi
 _ADC_LIB="$(dirname "${BASH_SOURCE[0]}")/lib/test-affected-derive-cache.sh"
 _ADC_LIB_OK=0
 _ADC_REC=0   # an exported 1 would switch recording on in a run that has no cache lib to reset it
+unset -f _affected_classify_cached 2>/dev/null || true   # an exported function must not stand in for an absent lib
 if [[ -f "$_ADC_LIB" ]]; then
   # shellcheck source=scripts/lib/test-affected-derive-cache.sh
   source "$_ADC_LIB" || true
