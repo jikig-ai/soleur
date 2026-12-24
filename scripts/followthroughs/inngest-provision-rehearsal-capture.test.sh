@@ -700,12 +700,351 @@ grep -qF 'REHEARSAL_POST_REBOOT_LATCH=PASS' "$TMP/ev.env" && \
   pass "post-reboot canonical PASS writes REHEARSAL_POST_REBOOT_LATCH=PASS" || \
   fail "post-reboot canonical PASS writes REHEARSAL_POST_REBOOT_LATCH=PASS" "$(cat "$TMP/ev.env")"
 
+# ── #14638 Phase-B soleur-inngest-provision.service retry disambiguation ──────
+# Reusable Python compact-JSON fixture writer (open(path, "w") inside heredoc — zero
+# shell redirects on positional $1, preserving fixture-relative-assert.baseline.txt SITES=2;
+# json.dumps(..., separators=(",", ":")) + host-needle round-trip assert on every row).
+write_json_fixture() {
+  local f="$1" dt="$2" kind="$3"
+  python3 - "$f" "$dt" "$HOST" "$CTRL_ROW" "$kind" <<'PYEOF'
+import json, sys
+
+path, dt, host, ctrl_row, kind = sys.argv[1:6]
+sql_host_needle = f'"host":"{host}"'
+
+def jdump(obj):
+    return json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
+
+def wrap_raw(raw_str, extra_outer=None):
+    assert sql_host_needle in raw_str, f"fixture raw missing {sql_host_needle}: {raw_str[:120]}"
+    outer = {"dt": dt, "raw": raw_str}
+    if extra_outer:
+        outer.update(extra_outer)
+    return jdump(outer)
+
+boot_done = f'SOLEUR_INNGEST_BOOT_STAGE stage=bootstrap-done detail=attempt=4 iid=abc123 "host":"{host}"'
+restaged = f'SOLEUR_INNGEST_BOOT_STAGE stage=bs-token-restaged detail=ok=1.boot-trace.channel.re-armed "host":"{host}"'
+
+valid_prov_with_desc = jdump({
+    "SYSLOG_IDENTIFIER": "systemd",
+    "UNIT": "soleur-inngest-provision.service",
+    "JOB_RESULT": "failed",
+    "message": "Failed to start soleur-inngest-provision.service - Provision inngest host (#8562).",
+    "host": host,
+})
+valid_prov_no_job_result = jdump({
+    "SYSLOG_IDENTIFIER": "systemd",
+    "UNIT": "soleur-inngest-provision.service",
+    "message": "Failed to start soleur-inngest-provision.service.",
+    "host": host,
+})
+doppler_quote = jdump({
+    "SYSLOG_IDENTIFIER": "doppler",
+    "_COMM": "inngest",
+    "_SYSTEMD_UNIT": "inngest-server.service",
+    "message": "githubEvent=issues title=Failed to start soleur-inngest-provision.service on Phase A",
+    "host": host,
+})
+tls_fail = jdump({
+    "SYSLOG_IDENTIFIER": "systemd",
+    "UNIT": "soleur-inngest-tls.service",
+    "JOB_RESULT": "failed",
+    "message": "Failed to start soleur-inngest-tls.service - Inngest link TLS terminator.",
+    "host": host,
+})
+
+lines = []
+if kind == "phaseb-positive":
+    lines = [wrap_raw(boot_done), wrap_raw(ctrl_row), wrap_raw(valid_prov_with_desc), wrap_raw(valid_prov_no_job_result), wrap_raw(doppler_quote)]
+elif kind == "phaseb-doppler-only":
+    lines = [wrap_raw(boot_done), wrap_raw(ctrl_row), wrap_raw(doppler_quote)]
+elif kind == "phaseb-mixed-tls":
+    lines = [wrap_raw(boot_done), wrap_raw(ctrl_row), wrap_raw(valid_prov_with_desc), wrap_raw(tls_fail)]
+elif kind == "phaseb-prefix-timer":
+    row = jdump({
+        "SYSLOG_IDENTIFIER": "systemd",
+        "UNIT": "soleur-inngest-provision.timer",
+        "JOB_RESULT": "failed",
+        "message": "Failed to start soleur-inngest-provision.timer - Provision retry timer.",
+        "host": host,
+    })
+    lines = [wrap_raw(boot_done), wrap_raw(ctrl_row), wrap_raw(row)]
+elif kind == "phaseb-missing-syslog-ident":
+    row = jdump({
+        "UNIT": "soleur-inngest-provision.service",
+        "JOB_RESULT": "failed",
+        "message": "Failed to start soleur-inngest-provision.service.",
+        "host": host,
+    })
+    lines = [wrap_raw(boot_done), wrap_raw(ctrl_row), wrap_raw(row)]
+elif kind == "phaseb-non-systemd-ident":
+    row = jdump({
+        "SYSLOG_IDENTIFIER": "doppler",
+        "UNIT": "soleur-inngest-provision.service",
+        "JOB_RESULT": "failed",
+        "message": "Failed to start soleur-inngest-provision.service.",
+        "host": host,
+    })
+    lines = [wrap_raw(boot_done), wrap_raw(ctrl_row), wrap_raw(row)]
+elif kind == "phaseb-job-result-timeout":
+    row = jdump({
+        "SYSLOG_IDENTIFIER": "systemd",
+        "UNIT": "soleur-inngest-provision.service",
+        "JOB_RESULT": "timeout",
+        "message": "Failed to start soleur-inngest-provision.service.",
+        "host": host,
+    })
+    lines = [wrap_raw(boot_done), wrap_raw(ctrl_row), wrap_raw(row)]
+elif kind == "phaseb-job-result-null":
+    row = jdump({
+        "SYSLOG_IDENTIFIER": "systemd",
+        "UNIT": "soleur-inngest-provision.service",
+        "JOB_RESULT": None,
+        "message": "Failed to start soleur-inngest-provision.service.",
+        "host": host,
+    })
+    lines = [wrap_raw(boot_done), wrap_raw(ctrl_row), wrap_raw(row)]
+elif kind == "phaseb-mixed-field-a":
+    row = jdump({
+        "SYSLOG_IDENTIFIER": "systemd",
+        "UNIT": "soleur-inngest-provision.service",
+        "JOB_RESULT": "failed",
+        "message": "Failed to start soleur-inngest-tls.service.",
+        "host": host,
+    })
+    lines = [wrap_raw(boot_done), wrap_raw(ctrl_row), wrap_raw(row)]
+elif kind == "phaseb-mixed-field-b":
+    row = jdump({
+        "SYSLOG_IDENTIFIER": "systemd",
+        "UNIT": "soleur-inngest-tls.service",
+        "JOB_RESULT": "failed",
+        "message": "Failed to start soleur-inngest-provision.service.",
+        "host": host,
+    })
+    lines = [wrap_raw(boot_done), wrap_raw(ctrl_row), wrap_raw(row)]
+elif kind == "phaseb-prefix-garbage":
+    row = jdump({
+        "SYSLOG_IDENTIFIER": "systemd",
+        "UNIT": "soleur-inngest-provision.service",
+        "JOB_RESULT": "failed",
+        "message": "ALERT prod; Failed to start soleur-inngest-provision.service.",
+        "host": host,
+    })
+    lines = [wrap_raw(boot_done), wrap_raw(ctrl_row), wrap_raw(row)]
+elif kind == "phaseb-u2028":
+    row = jdump({
+        "SYSLOG_IDENTIFIER": "systemd",
+        "UNIT": "soleur-inngest-provision.service",
+        "JOB_RESULT": "failed",
+        "message": "Failed to start soleur-inngest-provision.service - ok\u2028extra",
+        "host": host,
+    })
+    lines = [wrap_raw(boot_done), wrap_raw(ctrl_row), wrap_raw(row)]
+elif kind == "phaseb-u2029":
+    row = jdump({
+        "SYSLOG_IDENTIFIER": "systemd",
+        "UNIT": "soleur-inngest-provision.service",
+        "JOB_RESULT": "failed",
+        "message": "Failed to start soleur-inngest-provision.service - ok\u2029extra",
+        "host": host,
+    })
+    lines = [wrap_raw(boot_done), wrap_raw(ctrl_row), wrap_raw(row)]
+elif kind == "phaseb-inner-sibling-message":
+    row = jdump({
+        "SYSLOG_IDENTIFIER": "systemd",
+        "UNIT": "soleur-inngest-provision.service",
+        "JOB_RESULT": "failed",
+        "message": "Failed to start soleur-inngest-provision.service.",
+        "MESSAGE": "Failed to start soleur-inngest-tls.service.",
+        "host": host,
+    })
+    lines = [wrap_raw(boot_done), wrap_raw(ctrl_row), wrap_raw(row)]
+elif kind == "phaseb-outer-sibling-extra":
+    lines = [
+        wrap_raw(boot_done),
+        wrap_raw(ctrl_row),
+        wrap_raw(valid_prov_no_job_result, extra_outer={"extra": "Failed to start soleur-inngest-tls.service."}),
+    ]
+elif kind == "phaseb-dup-unit-key":
+    dup_raw = (
+        '{"SYSLOG_IDENTIFIER":"systemd","UNIT":"soleur-inngest-tls.service",'
+        '"UNIT":"soleur-inngest-provision.service","JOB_RESULT":"failed",'
+        f'"message":"Failed to start soleur-inngest-provision.service.","host":"{host}"}}'
+    )
+    lines = [wrap_raw(boot_done), wrap_raw(ctrl_row), wrap_raw(dup_raw)]
+elif kind == "phaseb-multiline-lf":
+    row = jdump({
+        "SYSLOG_IDENTIFIER": "systemd",
+        "UNIT": "soleur-inngest-provision.service",
+        "JOB_RESULT": "failed",
+        "message": "Failed to start soleur-inngest-provision.service - ok\nFailed to start soleur-inngest-tls.service",
+        "host": host,
+    })
+    lines = [wrap_raw(boot_done), wrap_raw(ctrl_row), wrap_raw(row)]
+elif kind == "phaseb-multiline-cr":
+    row = jdump({
+        "SYSLOG_IDENTIFIER": "systemd",
+        "UNIT": "soleur-inngest-provision.service",
+        "JOB_RESULT": "failed",
+        "message": "Failed to start soleur-inngest-provision.service - ok\rFailed to start soleur-inngest-tls.service",
+        "host": host,
+    })
+    lines = [wrap_raw(boot_done), wrap_raw(ctrl_row), wrap_raw(row)]
+elif kind == "phaseb-singleline-dual":
+    row = jdump({
+        "SYSLOG_IDENTIFIER": "systemd",
+        "UNIT": "soleur-inngest-provision.service",
+        "JOB_RESULT": "failed",
+        "message": "Failed to start soleur-inngest-provision.service - ok Failed to start soleur-inngest-tls.service",
+        "host": host,
+    })
+    lines = [wrap_raw(boot_done), wrap_raw(ctrl_row), wrap_raw(row)]
+elif kind == "phaseb-doublespace-dual":
+    row = jdump({
+        "SYSLOG_IDENTIFIER": "systemd",
+        "UNIT": "soleur-inngest-provision.service",
+        "JOB_RESULT": "failed",
+        "message": "Failed to start soleur-inngest-provision.service - ok Failed to start  soleur-inngest-tls.service",
+        "host": host,
+    })
+    lines = [wrap_raw(boot_done), wrap_raw(ctrl_row), wrap_raw(row)]
+elif kind == "phaseb-slash-smuggle":
+    row = jdump({
+        "SYSLOG_IDENTIFIER": "systemd",
+        "UNIT": "soleur-inngest-provision.service",
+        "JOB_RESULT": "failed",
+        "message": "Failed to start soleur-inngest-provision.service/vector.service",
+        "host": host,
+    })
+    lines = [wrap_raw(boot_done), wrap_raw(ctrl_row), wrap_raw(row)]
+elif kind == "phaseb-nonjson-console":
+    console_raw = f'systemd[1]: Failed to start soleur-inngest-provision.service - Provision inngest host. "host":"{host}"'
+    lines = [wrap_raw(boot_done), wrap_raw(ctrl_row), wrap_raw(console_raw)]
+elif kind == "phaseb-array-raw":
+    arr_raw = jdump([{
+        "host": host,
+        "SYSLOG_IDENTIFIER": "systemd",
+        "message": "Failed to start soleur-inngest-tls.service",
+    }])
+    lines = [wrap_raw(boot_done), wrap_raw(ctrl_row), wrap_raw(arr_raw)]
+elif kind == "phaseb-jq-fault":
+    lines = [wrap_raw(boot_done), wrap_raw(ctrl_row), wrap_raw(tls_fail)]
+elif kind == "postreboot-prov":
+    lines = [wrap_raw(restaged), wrap_raw(ctrl_row), wrap_raw(valid_prov_with_desc)]
+else:
+    raise AssertionError(f"unknown fixture kind: {kind}")
+
+with open(path, "w") as fh:
+    for ln in lines:
+        json.loads(ln)
+        fh.write(ln + "\n")
+PYEOF
+}
+
+# 1. Positive Phase-B exemption (2 valid provision retries + 1 doppler quote -> exempted 2, PASS)
+write_json_fixture "$TMP/r-pb-pos.json" "$NOW" "phaseb-positive"
+run "phase-b PASS: 2 valid soleur-inngest-provision.service retries exempted + doppler quote ignored (#14638)" 0 \
+  "${BASE_ENV[@]}" STUB_ROWS="$TMP/r-pb-pos.json" -- "${BASE_ARGS[@]}" --mode phase-b
+grep -qF "info: exempted 2 Phase-B 'Failed to start soleur-inngest-provision.service' retry row(s)" < <(printf '%s' "$LAST_OUT") && \
+  pass "phase-b positive arm reports exact count (info: exempted 2, not counting doppler quote)" || \
+  fail "phase-b positive arm reports exact count (info: exempted 2, not counting doppler quote)" "$LAST_OUT"
+grep -qF "PASS: zero 'Failed to start' journal rows for tracked units" < <(printf '%s' "$LAST_OUT") && \
+  pass "phase-b positive arm preserves PASS: zero 'Failed to start' journal rows for tracked units" || \
+  fail "phase-b positive arm preserves PASS: zero 'Failed to start' journal rows for tracked units" "$LAST_OUT"
+grep -qF 'REHEARSAL_PHASE_B_RECOVERY=PASS' "$TMP/ev.env" && \
+  pass "phase-b positive arm writes REHEARSAL_PHASE_B_RECOVERY=PASS" || \
+  fail "phase-b positive arm writes REHEARSAL_PHASE_B_RECOVERY=PASS" "$(cat "$TMP/ev.env")"
+
+# 2. Standalone doppler-quote PASS arm (zero info: exempted line)
+write_json_fixture "$TMP/r-pb-doppler.json" "$NOW" "phaseb-doppler-only"
+run "phase-b PASS: standalone doppler quote row passes without triggering exemption note" 0 \
+  "${BASE_ENV[@]}" STUB_ROWS="$TMP/r-pb-doppler.json" -- "${BASE_ARGS[@]}" --mode phase-b
+if grep -qF "info: exempted " < <(printf '%s' "$LAST_OUT"); then
+  fail "phase-b doppler-only arm must not emit info: exempted line" "$LAST_OUT"
+else
+  pass "phase-b doppler-only arm emits zero info: exempted line"
+fi
+
+# 3. Mixed-batch and prefix look-alike FAIL arms (single-cause: bootstrap-done + CTRL_ROW present)
+write_json_fixture "$TMP/r-pb-mixed.json" "$NOW" "phaseb-mixed-tls"
+run "phase-b FAIL: valid provision retry alongside Failed to start soleur-inngest-tls.service still violates" 1 \
+  "${BASE_ENV[@]}" STUB_ROWS="$TMP/r-pb-mixed.json" -- "${BASE_ARGS[@]}" --mode phase-b
+
+write_json_fixture "$TMP/r-pb-timer.json" "$NOW" "phaseb-prefix-timer"
+run "phase-b FAIL: prefix look-alike soleur-inngest-provision.timer is NOT exempted" 1 \
+  "${BASE_ENV[@]}" STUB_ROWS="$TMP/r-pb-timer.json" -- "${BASE_ARGS[@]}" --mode phase-b
+
+# 4. Clause-killing, forgery, smuggling, & fail-closed FAIL arms (each in its own invocation)
+for _pb_fail_pair in \
+  "phaseb-missing-syslog-ident:phase-b FAIL: missing SYSLOG_IDENTIFIER with UNIT=provision is NOT exempted" \
+  "phaseb-non-systemd-ident:phase-b FAIL: non-systemd SYSLOG_IDENTIFIER with UNIT=provision is NOT exempted" \
+  "phaseb-job-result-timeout:phase-b FAIL: JOB_RESULT=timeout is NOT exempted" \
+  "phaseb-job-result-null:phase-b FAIL: explicit JSON null JOB_RESULT is NOT exempted" \
+  "phaseb-mixed-field-a:phase-b FAIL: mixed-field UNIT=provision with message=tls is NOT exempted" \
+  "phaseb-mixed-field-b:phase-b FAIL: mixed-field UNIT=tls with message=provision is NOT exempted" \
+  "phaseb-prefix-garbage:phase-b FAIL: prefix garbage before Failed to start is NOT exempted" \
+  "phaseb-u2028:phase-b FAIL: U+2028 line separator in message is NOT exempted" \
+  "phaseb-u2029:phase-b FAIL: U+2029 paragraph separator in message is NOT exempted" \
+  "phaseb-inner-sibling-message:phase-b FAIL: inner sibling MESSAGE smuggling is NOT exempted" \
+  "phaseb-outer-sibling-extra:phase-b FAIL: outer sibling extra field smuggling is NOT exempted" \
+  "phaseb-dup-unit-key:phase-b FAIL: duplicate UNIT key smuggling is NOT exempted" \
+  "phaseb-multiline-lf:phase-b FAIL: multi-line LF dual-message smuggling is NOT exempted" \
+  "phaseb-multiline-cr:phase-b FAIL: multi-line CR dual-message smuggling is NOT exempted" \
+  "phaseb-singleline-dual:phase-b FAIL: single-line dual Failed to start message is NOT exempted" \
+  "phaseb-doublespace-dual:phase-b FAIL: double-space dual Failed to start message is NOT exempted" \
+  "phaseb-slash-smuggle:phase-b FAIL: slash-smuggled soleur-inngest-provision.service/vector.service is NOT exempted" \
+  "phaseb-nonjson-console:phase-b FAIL: non-JSON plain-text console row fails closed (NOT exempted)" \
+  "phaseb-array-raw:phase-b FAIL: compact JSON array-of-object .raw fails closed (NOT exempted)" \
+  ; do
+  _fkind="${_pb_fail_pair%%:*}"; _flbl="${_pb_fail_pair#*:}"
+  write_json_fixture "$TMP/r-${_fkind}.json" "$NOW" "$_fkind"
+  run "$_flbl" 1 "${BASE_ENV[@]}" STUB_ROWS="$TMP/r-${_fkind}.json" -- "${BASE_ARGS[@]}" --mode phase-b
+done
+
+# 5. Non-vacuous PATH-shimmed jq fault-injection arm (rc=2 TRANSIENT, never false-PASS)
+REAL_JQ="$(command -v jq)"
+mkdir -p "$TMP/jq-fault-bin"
+cat > "$TMP/jq-fault-bin/jq" <<JQF
+#!/usr/bin/env bash
+if [[ "\$*" == *"soleur-inngest-provision.service"* ]]; then
+  cat >/dev/null
+  : > "$TMP/jq-fault.hit"
+  exit 3
+fi
+exec "$REAL_JQ" "\$@"
+JQF
+chmod +x "$TMP/jq-fault-bin/jq"
+rm -f "$TMP/jq-fault.hit"
+write_json_fixture "$TMP/r-pb-jqfault.json" "$NOW" "phaseb-jq-fault"
+run "phase-b TRANSIENT: jq partition failure fails closed (exit 2, never empty-row false-PASS)" 2 \
+  "${BASE_ENV[@]}" PATH="$TMP/jq-fault-bin:$PATH" STUB_ROWS="$TMP/r-pb-jqfault.json" -- "${BASE_ARGS[@]}" --mode phase-b
+[[ -f "$TMP/jq-fault.hit" ]] && \
+  pass "jq fault-injection shim was actually invoked on the Phase-B provision partition" || \
+  fail "jq fault-injection shim was NOT hit (test would be vacuous)" "$LAST_OUT"
+grep -qF "anchor: source is answering" < <(printf '%s' "$LAST_OUT") && \
+  pass "jq fault-injection ran past live anchor" || \
+  fail "jq fault-injection ran past live anchor" "$LAST_OUT"
+grep -qF "systemd-path control row observed" < <(printf '%s' "$LAST_OUT") && \
+  pass "jq fault-injection ran past systemd-path control check" || \
+  fail "jq fault-injection ran past systemd-path control check" "$LAST_OUT"
+grep -qF "TRANSIENT: phase-b provision-retry partition failed" < <(printf '%s' "$LAST_OUT") && \
+  pass "jq fault-injection emits TRANSIENT: phase-b provision-retry partition failed" || \
+  fail "jq fault-injection emits TRANSIENT: phase-b provision-retry partition failed" "$LAST_OUT"
+[[ ! -s "$TMP/ev.env" ]] && \
+  pass "jq fault-injection leaves evidence file empty (write-on-PASS preserved)" || \
+  fail "jq fault-injection wrote to evidence file" "$(cat "$TMP/ev.env")"
+
+# 6. post-reboot strictness FAIL arm on the exact same valid provision-retry row
+write_json_fixture "$TMP/r-post-prov.json" "$NOW" "postreboot-prov"
+run "post-reboot FAIL: exact same valid soleur-inngest-provision.service row is NOT exempted post-reboot" 1 \
+  "${BASE_ENV[@]}" STUB_ROWS="$TMP/r-post-prov.json" -- "${BASE_ARGS[@]}" --mode post-reboot --reboot-since "$PRE_REBOOT"
+
 # ── floors (ADR-193): the ledger, never a bare counter ────────────────────────
 # `fails` is a scalar counter for exactly this floor: the vacuity guard's mutant slice
 # initializes counters (`X=$((X+1))` increments) but not the FAILURES array — a floor on
 # `${#FAILURES[@]}` dies unbound under set -u and scores CONSTRUCTION, not FIRES. And MIN
 # must sit ADJACENT to the `if` — the mutant builder's walk-back stops at any comment.
-MIN=72
+MIN=106
 if (( passes + fails < MIN )); then
   printf '[FATAL] anti-vacuity floor: only %s assertions ran, floor is %s\n' "$((passes + fails))" "$MIN" >&2
   exit 1

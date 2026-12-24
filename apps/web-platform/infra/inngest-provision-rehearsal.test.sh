@@ -122,6 +122,265 @@ yes "INNGEST_REDIS_LUKS_KEY is seeded in the scratch env (the LUKS stage FATALs 
 yes "INNGEST_DIAGNOSTIC_BOOT is staged true (the rehearsal can never run a live scheduler)" \
   "grep -qE 'value[[:space:]]*=[[:space:]]*\"true\"' < <(awk '/resource \"doppler_secret\" \"rehearsal_diagnostic_boot\"/{f=1} f&&/^}/{print;exit} f' '$REH_CODE' )"
 
+# ── 3b. Rehearsal TLS material & parent-to-rehearsal secret parity (#14638) ───
+# Brace-depth-aware, comment-stripping (#, //, /* */) Python HCL extractor. Strings and
+# heredocs are lexed before comment stripping so URLs ("http://...") and regex locals are
+# never truncated. Non-empty extraction floors run first so an empty parse cannot pass any
+# negative check vacuously.
+_TLS_PARITY_ERR="$(mktemp)" || { echo "mktemp failed" >&2; exit 2; }
+trap 'rm -f "$REH_CODE" "$_TLS_PARITY_ERR"' EXIT
+_run_hcl_parity() {
+  python3 - "$DIR" "$REH" "$1" 2>"$_TLS_PARITY_ERR" <<'PYEOF'
+import glob, os, re, sys
+
+infra_dir, reh_dir, check_name = sys.argv[1], sys.argv[2], sys.argv[3]
+
+def strip_hcl_comments(text):
+    out = []
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        # Double-quoted string literal
+        if ch == '"':
+            out.append(ch)
+            i += 1
+            while i < n:
+                c = text[i]
+                out.append(c)
+                if c == '\\' and i + 1 < n:
+                    out.append(text[i + 1])
+                    i += 2
+                    continue
+                i += 1
+                if c == '"':
+                    break
+            continue
+        # Line comments (# or //)
+        if ch == '#' or (ch == '/' and i + 1 < n and text[i + 1] == '/'):
+            while i < n and text[i] != '\n':
+                i += 1
+            continue
+        # Block comment (/* ... */)
+        if ch == '/' and i + 1 < n and text[i + 1] == '*':
+            i += 2
+            while i + 1 < n and not (text[i] == '*' and text[i + 1] == '/'):
+                if text[i] == '\n':
+                    out.append('\n')
+                i += 1
+            i = min(n, i + 2)
+            continue
+        out.append(ch)
+        i += 1
+    return ''.join(out)
+
+def extract_resources(stripped, rtype=None):
+    blocks = []
+    pat = re.compile(r'(?<![A-Za-z0-9_])resource\s+"([a-z0-9_]+)"\s+"([a-z0-9_]+)"\s*\{')
+    for m in pat.finditer(stripped):
+        t, label = m.group(1), m.group(2)
+        if rtype is not None and t != rtype:
+            continue
+        start = m.end()
+        depth = 1
+        i = start
+        in_str = False
+        while i < len(stripped) and depth > 0:
+            c = stripped[i]
+            if in_str:
+                if c == '\\':
+                    i += 2
+                    continue
+                if c == '"':
+                    in_str = False
+            else:
+                if c == '"':
+                    in_str = True
+                elif c == '{':
+                    depth += 1
+                elif c == '}':
+                    depth -= 1
+                    if depth == 0:
+                        blocks.append((t, label, stripped[start:i]))
+                        break
+            i += 1
+    return blocks
+
+def attr_val(body, key):
+    # Top-level (depth 0 inside resource body) attribute assignment
+    depth = 0
+    in_str = False
+    i = 0
+    lines = []
+    buf = []
+    while i < len(body):
+        c = body[i]
+        if in_str:
+            buf.append(c)
+            if c == '\\' and i + 1 < len(body):
+                buf.append(body[i + 1])
+                i += 2
+                continue
+            if c == '"':
+                in_str = False
+            i += 1
+            continue
+        if c == '"':
+            in_str = True
+            buf.append(c)
+        elif c in '{[':
+            depth += 1
+            buf.append(c)
+        elif c in '}]':
+            depth = max(0, depth - 1)
+            buf.append(c)
+        elif c == '\n' and depth == 0:
+            lines.append(''.join(buf))
+            buf = []
+        else:
+            buf.append(c)
+        i += 1
+    if buf:
+        lines.append(''.join(buf))
+    pat = re.compile(r'^\s*' + re.escape(key) + r'\s*=\s*(.+?)\s*$', re.S)
+    for ln in lines:
+        m = pat.match(ln)
+        if m:
+            return m.group(1).strip()
+    return None
+
+reh_tf_files = sorted(glob.glob(os.path.join(reh_dir, '*.tf')))
+reh_all_stripped = '\n'.join(strip_hcl_comments(open(p).read()) for p in reh_tf_files)
+reh_tf_stripped = strip_hcl_comments(open(os.path.join(reh_dir, 'rehearsal.tf')).read())
+tls_tf_stripped = strip_hcl_comments(open(os.path.join(infra_dir, 'inngest-tls.tf')).read())
+
+reh_res = {(t, l): b for t, l, b in extract_resources(reh_tf_stripped)}
+tls_res = {(t, l): b for t, l, b in extract_resources(tls_tf_stripped)}
+
+# Non-empty extraction of rehearsal_user_data_plain
+m_ud = re.search(
+    r'rehearsal_user_data_plain\s*=(.*?)rehearsal_user_data_b64gz\s*=',
+    reh_tf_stripped,
+    re.S,
+)
+user_data_plain_expr = m_ud.group(1).strip() if m_ud else ''
+
+# hcloud_server.rehearsal depends_on list tokens
+server_body = reh_res.get(('hcloud_server', 'rehearsal'), '')
+depends_raw = attr_val(server_body, 'depends_on') or ''
+depends_tokens = [tok.strip() for tok in re.findall(r'[a-z0-9_]+\.[a-z0-9_]+', depends_raw)]
+
+# Rehearsal doppler_secret & doppler_service_token resources
+reh_secrets = [(l, b) for (t, l), b in reh_res.items() if t == 'doppler_secret']
+reh_tokens = [(l, b) for (t, l), b in reh_res.items() if t == 'doppler_service_token']
+
+# Parent doppler_secret resources targeting soleur-inngest across apps/web-platform/infra/*.tf
+parent_proj_values = {
+    'doppler_project.inngest.name',
+    'doppler_environment.inngest_prd.project',
+    '"soleur-inngest"',
+}
+OPTIONAL_ALLOWLIST = {'INNGEST_CONFIG_DIGEST'}
+parent_unconditional = set()
+parent_gated = set()
+for tf_path in sorted(glob.glob(os.path.join(infra_dir, '*.tf'))):
+    stripped = strip_hcl_comments(open(tf_path).read())
+    for _, label, body in extract_resources(stripped, 'doppler_secret'):
+        proj = attr_val(body, 'project')
+        if proj not in parent_proj_values:
+            continue
+        name_v = attr_val(body, 'name')
+        assert name_v and name_v.startswith('"') and name_v.endswith('"'), f"non-literal name in {tf_path}:{label}"
+        sname = name_v.strip('"')
+        if attr_val(body, 'count') is not None or attr_val(body, 'for_each') is not None:
+            parent_gated.add(sname)
+        else:
+            parent_unconditional.add(sname)
+
+reh_secret_names = set()
+for label, body in reh_secrets:
+    nv = attr_val(body, 'name')
+    assert nv and nv.startswith('"') and nv.endswith('"'), f"non-literal name in rehearsal.tf:{label}"
+    reh_secret_names.add(nv.strip('"'))
+
+if check_name == 'extraction_floors':
+    assert len(user_data_plain_expr) > 0, "rehearsal_user_data_plain extraction empty"
+    assert len(depends_tokens) > 0, "hcloud_server.rehearsal depends_on extraction empty"
+    assert len(parent_unconditional) >= 7, f"parent_unconditional floor failed: {sorted(parent_unconditional)}"
+    assert len(reh_secrets) == 8, f"rehearsal_secrets floor failed: got {len(reh_secrets)} ({sorted(reh_secret_names)})"
+    assert len(reh_tokens) >= 1, "doppler_service_token.rehearsal extraction empty"
+elif check_name == 'tls_attr_parity':
+    p_key = tls_res.get(('tls_private_key', 'inngest_link'))
+    r_key = reh_res.get(('tls_private_key', 'rehearsal_tls'))
+    assert p_key and r_key, "missing tls_private_key.inngest_link or tls_private_key.rehearsal_tls"
+    for k in ('algorithm', 'ecdsa_curve'):
+        assert attr_val(r_key, k) == attr_val(p_key, k), f"tls_private_key.{k} mismatch: {attr_val(r_key, k)} != {attr_val(p_key, k)}"
+    p_cert = tls_res.get(('tls_self_signed_cert', 'inngest_link'))
+    r_cert = reh_res.get(('tls_self_signed_cert', 'rehearsal_tls'))
+    assert p_cert and r_cert, "missing tls_self_signed_cert.inngest_link or tls_self_signed_cert.rehearsal_tls"
+    for k in ('is_ca_certificate', 'validity_period_hours'):
+        assert attr_val(r_cert, k) == attr_val(p_cert, k), f"tls_self_signed_cert.{k} mismatch: {attr_val(r_cert, k)} != {attr_val(p_cert, k)}"
+elif check_name == 'tls_wiring':
+    r_cert = reh_res.get(('tls_self_signed_cert', 'rehearsal_tls'))
+    r_skey = reh_res.get(('doppler_secret', 'rehearsal_tls_key'))
+    r_scert = reh_res.get(('doppler_secret', 'rehearsal_tls_cert'))
+    assert r_cert and r_skey and r_scert, "missing rehearsal TLS cert or doppler_secret resources"
+    assert attr_val(r_cert, 'private_key_pem') == 'tls_private_key.rehearsal_tls.private_key_pem', f"cert private_key_pem mismatch: {attr_val(r_cert, 'private_key_pem')}"
+    ip_v = re.sub(r'\s+', '', attr_val(r_cert, 'ip_addresses') or '')
+    assert ip_v == '[local.rehearsal_private_ip]', f"cert ip_addresses mismatch: {ip_v}"
+    uses_v = attr_val(r_cert, 'allowed_uses') or ''
+    assert '"server_auth"' in uses_v, f"cert allowed_uses missing server_auth: {uses_v}"
+    assert attr_val(r_skey, 'name') == '"INNGEST_TLS_KEY"', f"rehearsal_tls_key name mismatch"
+    assert attr_val(r_skey, 'visibility') == '"masked"', f"rehearsal_tls_key not masked"
+    assert attr_val(r_skey, 'value') == 'tls_private_key.rehearsal_tls.private_key_pem', f"rehearsal_tls_key value mismatch"
+    assert attr_val(r_scert, 'name') == '"INNGEST_TLS_CERT"', f"rehearsal_tls_cert name mismatch"
+    assert attr_val(r_scert, 'visibility') == '"masked"', f"rehearsal_tls_cert not masked"
+    assert attr_val(r_scert, 'value') == 'tls_self_signed_cert.rehearsal_tls.cert_pem', f"rehearsal_tls_cert value mismatch"
+elif check_name == 'doppler_env_binding':
+    assert len(reh_secrets) == 8 and len(reh_tokens) >= 1, "unexpected empty secret/token set"
+    for kind, items in (('doppler_secret', reh_secrets), ('doppler_service_token', reh_tokens)):
+        for label, body in items:
+            assert attr_val(body, 'project') == 'doppler_environment.rehearsal.project', f"{kind}.{label} project mismatch: {attr_val(body, 'project')}"
+            assert attr_val(body, 'config') == 'doppler_environment.rehearsal.slug', f"{kind}.{label} config mismatch: {attr_val(body, 'config')}"
+elif check_name == 'depends_on_whole_set':
+    assert len(reh_secrets) == 8, f"expected 8 rehearsal secrets, got {len(reh_secrets)}"
+    dep_set = set(depends_tokens)
+    for label, _ in reh_secrets:
+        tok = f'doppler_secret.{label}'
+        assert tok in dep_set, f"missing {tok} from hcloud_server.rehearsal depends_on: {sorted(dep_set)}"
+elif check_name == 'parent_secret_parity':
+    unexpected_gated = parent_gated - OPTIONAL_ALLOWLIST
+    assert not unexpected_gated, f"unexpected count/for_each gated secret(s) in soleur-inngest: {sorted(unexpected_gated)}"
+    expected = parent_unconditional | {'INNGEST_DIAGNOSTIC_BOOT'}
+    assert reh_secret_names == expected, f"rehearsal secret parity drift: rehearsal={sorted(reh_secret_names)} expected={sorted(expected)}"
+elif check_name == 'forbidden_tokens_absent':
+    for tok in ('INNGEST_TLS_CA', 'prevent_destroy', 'early_renewal_hours'):
+        assert not re.search(r'(?<![A-Za-z0-9_])' + re.escape(tok) + r'(?![A-Za-z0-9_])', reh_all_stripped), f"forbidden token {tok} found in comment-stripped rehearsal HCL"
+elif check_name == 'user_data_non_coupling':
+    assert len(user_data_plain_expr) > 0, "rehearsal_user_data_plain extraction empty"
+    assert 'rehearsal_tls' not in user_data_plain_expr, "rehearsal_user_data_plain must not reference rehearsal_tls"
+else:
+    raise AssertionError(f"unknown check {check_name}")
+PYEOF
+}
+for _chk_pair in \
+  "extraction_floors:HCL extractor non-empty floors (user_data_plain, depends_on, >=7 parent unconditional secrets, 8 rehearsal secrets)" \
+  "tls_attr_parity:rehearsal TLS key/cert crypto & validity attributes match inngest-tls.tf" \
+  "tls_wiring:rehearsal TLS cert binds rehearsal_tls key + local.rehearsal_private_ip + server_auth and feeds masked INNGEST_TLS_{KEY,CERT}" \
+  "doppler_env_binding:every doppler_secret and doppler_service_token in rehearsal.tf binds doppler_environment.rehearsal" \
+  "depends_on_whole_set:every doppler_secret.<label> in rehearsal.tf appears as an exact token in hcloud_server.rehearsal depends_on" \
+  "parent_secret_parity:rehearsal secret names equal parent unconditional soleur-inngest secrets + INNGEST_DIAGNOSTIC_BOOT (closed optional allowlist)" \
+  "forbidden_tokens_absent:INNGEST_TLS_CA, prevent_destroy, and early_renewal_hours are absent from comment-stripped rehearsal HCL" \
+  "user_data_non_coupling:rehearsal_user_data_plain does not reference rehearsal_tls" \
+  ; do
+  _chk="${_chk_pair%%:*}"; _lbl="${_chk_pair#*:}"
+  cases=$((cases + 1))
+  if _run_hcl_parity "$_chk"; then
+    pass "$_lbl"
+  else
+    fail "$_lbl" "$(cat "$_TLS_PARITY_ERR")"
+  fi
+done
+
 # ── 4. The forced-race toggle ─────────────────────────────────────────────────
 yes "nic_attached is a required variable (no default)" \
   "! grep -q 'default' < <(awk '/variable \"nic_attached\"/{f=1} f&&/^}/{print;exit} f' '$REH_CODE' )"
@@ -382,7 +641,7 @@ yes "the passphrase import-rehearsal sibling suite exists and is executable" \
   "[[ -x '$DIR/inngest-redis-luks-import-rehearsal.test.sh' ]] && bash -n '$DIR/inngest-redis-luks-import-rehearsal.test.sh'"
 
 # ── floor (ADR-193) ───────────────────────────────────────────────────────────
-MIN=97
+MIN=105
 if (( cases < MIN )); then
   printf '[FATAL] anti-vacuity floor: only %s assertions ran, floor is %s\n' "$cases" "$MIN" >&2
   exit 1
