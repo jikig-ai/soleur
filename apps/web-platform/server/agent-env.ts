@@ -386,7 +386,8 @@ export function buildAgentEnv(
   // control-plane audit noise as accepted Phase-A posture.
   // > Superseded 2026-11-18 (#12585): re-measured on SDK 0.3.321, the CLI's
   // > own Messages API traffic to a NO_PROXY host (api.anthropic.com) goes
-  // > DIRECT and never reaches the gateway (ADR-278 addendum, measurement 4).
+  // > DIRECT and never reaches the gateway (ADR-278 addendum, measurement 4). Since ADR-354 the host it calls is the model relay on
+  // > 127.0.0.1, which NO_PROXY covers as well.
   // > Sandboxed commands never see this env: the SDK proxy gives them its
   // > own, and the canUseTool SandboxNetworkAccess arm denies the hosts below.
   if (opts?.egressProxy) {

@@ -87,7 +87,8 @@ export function checkShimSettings(
   return selectsOnlyTheShim(text) ? null : "content";
 }
 
-/** Thrown instead of starting a session whose commands would run without the shim. The message is the founder-facing copy, and
+/** Thrown instead of starting a session whose commands would run without the shim, or whose model traffic has no relay
+ *  (`model-relay.ts`). The message is the founder-facing copy, and
  *  carries no sandbox vocabulary: `classifySandboxStartupError` would tag it as a different failure. Already reported when thrown,
  *  so no catch may send a second Sentry event. */
 export class AgentSessionsPausedError extends Error {

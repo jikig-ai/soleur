@@ -113,9 +113,9 @@ it("an event captured when a forwarded request has been read carries none of its
   logger.warn.mockImplementationOnce(() => void Sentry.captureMessage("in the relay"));
   await post(`${relayUrl()}/v1/messages`, headers, body);
   await Sentry.flush(500);
-  expect(events.map((e) => e.message)).toEqual(["in a plain server", "in the relay"]);
+  expect(events.map((e) => e.message)).toEqual(["in a plain server", "in the relay", "model-relay: upstream request failed"]);
   expect(JSON.stringify(events[0])).toContain("body-marker"); // control
-  expect(JSON.stringify(events[1])).not.toMatch(/body-marker|marker-value/);
+  expect(JSON.stringify(events.slice(1))).not.toMatch(/body-marker|marker-value/);
 });
 
 it("an event captured while the relay handles a request carries nothing of that request", async () => {

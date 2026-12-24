@@ -846,7 +846,7 @@ All other steps apply in both cases.
 
 ## Sentry rule `shim-not-enforced`: agent sessions are paused
 
-**What it means.** The production server refuses every Claude agent session on a container whose `/etc/claude-code/managed-settings.json` is not exactly the root-owned file the image bakes (`server/agent-shim-enforcement.ts`). Users read "Agent sessions are paused because of a problem on our side. No agent ran, and your work is safe. Please try again later." Background syncs are skipped and do not run later by themselves. NOT refused: OpenCode sessions, which do not use the Claude CLI, and the scheduled jobs and PDF chapter router, which run without the tenant sandbox. The check value `model_relay` is a different fault with the same effect: the relay that carries model traffic (`server/model-relay.ts`, ADR-354) is not listening. It also stops the PDF chapter router.
+**What it means.** The production server refuses every Claude agent session on a container whose `/etc/claude-code/managed-settings.json` is not exactly the root-owned file the image bakes (`server/agent-shim-enforcement.ts`). Users read "Agent sessions are paused because of a problem on our side. No agent ran, and your work is safe. Please try again later." Background syncs are skipped and do not run later by themselves. NOT refused: OpenCode sessions, which do not use the Claude CLI, and the scheduled jobs and PDF chapter router, which run without the tenant sandbox. The check value `model_relay` is a different fault with the same effect: the relay that carries model traffic (`server/model-relay.ts`, ADR-354) is not listening. That one also stops the PDF chapter router, which the faults of the settings file do not.
 
 **Read it.** The event has `feature=agent-sandbox`, `op=shim-not-enforced`, and `extra.phase` = `boot` or `refusal` (at most one refusal event per fault and 5 minutes, so the event count is not the number of refused users). A `boot` event can come from a canary container that never served anyone. Each fault is its own Sentry issue, and the tag `check` names it:
 
@@ -867,7 +867,21 @@ doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 1
 
 **`shim_binary`:** follow its row above; the rest of this section is for the other values.
 
-**`model_relay`:** the table under "Where did it start?" does not apply, because no file is involved. The relay starts once, with the server process. A `refusal` within seconds of a container start, with no `boot` event, is a session that arrived before the listener was up; it heals by itself. With a `boot` event, redeploy `main` as in step 3 above (owner's approval). If it returns after that, revert the change as in step 3.
+**`model_relay`:** the table under "Where did it start?" does not apply, because no file is involved. The relay starts once, with the server process. A `refusal` within seconds of a container start, with no `boot` event, is a session that arrived before the listener was up; it heals by itself. With a `boot` event and a `boot` row in Better Stack, redeploy `main` as in step 3 above (owner's approval). If it returns after that, revert the change as in step 3. A `boot` event without a row came from a canary that never served anyone: check that production's own start then wrote `SOLEUR_MODEL_RELAY state=listening`. A later `refusal` without a `boot` event is not expected; redeploy too, and open an issue.
+
+**The relay runs, but model calls fail.** Sessions are not paused. Sentry gets a warning with `op=model-relay-upstream` (no alert rule, at most one per kind and 5 minutes); Better Stack has a row per call. `SOLEUR_MODEL_RELAY state=listening` is written once per server start.
+
+```bash
+doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 1h --limit 200 --grep model-relay
+```
+
+| Row | Meaning |
+|---|---|
+| `upstream request failed` with a `code` | the API could not be reached from this host, or dropped the connection |
+| `refused an invalid upstream reply` with a `status` | the API, or something between it and the host, sent a reply that is no answer to a model call |
+| `upstream reply cut short` with a `status` | the connection ended in the middle of a reply |
+
+A few rows are normal, because the CLI retries. If they continue, check the API's status page and the host's outgoing traffic first: a redeploy does not repair a fault outside the server.
 
 **Where did it start?** List both kinds of row, for a window that reaches back past the host's last deploy:
 

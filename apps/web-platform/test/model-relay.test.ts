@@ -1,10 +1,10 @@
 import { Agent, createServer, request, type IncomingHttpHeaders, type Server } from "node:http";
 import { readFileSync } from "node:fs";
-import { createServer as createNetServer, Server as NetServer, type AddressInfo } from "node:net";
+import { createServer as createNetServer, Server as NetServer, type AddressInfo, type Socket } from "node:net";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const obs = vi.hoisted(() => ({ mirrorWithDebounce: vi.fn(), reportSilentFallback: vi.fn() }));
+const obs = vi.hoisted(() => ({ mirrorWarnWithDebounce: vi.fn(), mirrorWithDebounce: vi.fn(), reportSilentFallback: vi.fn() }));
 const logger = vi.hoisted(() => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }));
 vi.mock("@/server/logger", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/server/logger")>()),
@@ -17,7 +17,7 @@ vi.mock("@/server/observability", async (importOriginal) => ({
 
 import { stripComments } from "./helpers/strip-comments";
 import { AgentSessionsPausedError } from "@/server/agent-shim-enforcement";
-import { applyModelRelay, MODEL_RELAY_UPSTREAM, startModelRelay, startModelRelayAtBoot, stopModelRelay } from "@/server/model-relay";
+import { applyModelRelay, MODEL_RELAY_PATHS, startModelRelay, startModelRelayAtBoot, stopModelRelay } from "@/server/model-relay";
 
 interface Seen { method?: string; url?: string; headers: IncomingHttpHeaders; body: string }
 const open: Server[] = [];
@@ -45,9 +45,12 @@ const base = () => {
   return env.ANTHROPIC_BASE_URL;
 };
 
+/** Sent with every request below; no test may find it in a log line or a report. */
+const SECRET = "dummy-secret";
+
 function send(path: string, opts: { method?: string; headers?: Record<string, string>; body?: string } = {}) {
   return new Promise<{ status: number; headers: IncomingHttpHeaders; body: string }>((resolve, reject) => {
-    const req = request(`${base()}${path}`, { method: opts.method ?? "POST", headers: opts.headers }, (res) => {
+    const req = request(`${base()}${path}`, { method: opts.method ?? "POST", headers: { "x-api-key": SECRET, ...opts.headers } }, (res) => {
       let body = "";
       res.on("data", (c) => (body += c));
       res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body }));
@@ -65,12 +68,14 @@ afterEach(async () => {
     s.close();
   }
   vi.unstubAllEnvs();
+  const written = JSON.stringify([...Object.values(logger), ...Object.values(obs)].map((f) => f.mock.calls));
   vi.clearAllMocks();
+  expect(written).not.toContain(SECRET);
 });
 
 describe("model relay", () => {
-  it("has one fixed production upstream", () => {
-    expect(MODEL_RELAY_UPSTREAM).toBe("https://api.anthropic.com");
+  it("forwards two paths and no other", () => {
+    expect([...MODEL_RELAY_PATHS]).toEqual(["/v1/messages", "/v1/messages/count_tokens"]);
   });
 
   it("listens on loopback only", async () => {
@@ -85,17 +90,16 @@ describe("model relay", () => {
   it("logs no header, query string or body, on a served, a refused and a failed request", async () => {
     const up = await upstream((_s, res) => res.end("{}"));
     await startModelRelay({ upstream: up.url });
-    const opts = { headers: { "x-api-key": "dummy-secret", authorization: "Bearer dummy-secret" }, body: '{"m":"dummy-secret"}' };
+    const opts = { headers: { authorization: `Bearer ${SECRET}` }, body: `{"m":"${SECRET}"}` };
     expect((await send("/v1/messages", opts)).status).toBe(200);
-    expect((await send("/v1/models?k=dummy-secret", opts)).status).toBe(404);
+    expect((await send(`/v1/models?k=${SECRET}`, opts)).status).toBe(404);
     const srv = open.pop()!;
     srv.closeAllConnections();
     await new Promise((r) => srv.close(r));
     expect((await send("/v1/messages", opts)).status).toBe(502);
-    const logged = JSON.stringify([logger.debug, logger.info, logger.warn, logger.error].map((f) => f.mock.calls));
-    expect(logged).toContain("refused a request"); // the refusal and the failure did log something
+    const logged = JSON.stringify(logger.warn.mock.calls); // the refusal and the failure did log something; afterEach reads it all
+    expect(logged).toContain("refused a request");
     expect(logged).toContain("upstream request failed");
-    expect(logged).not.toContain("dummy-secret");
   });
 
   it("does not forward per-connection headers, or the ones `Connection` names, in either direction", async () => {
@@ -136,7 +140,11 @@ describe("model relay", () => {
 
   it.each([
     ["GET", "/v1/messages"],
+    ["PUT", "/v1/messages"],
     ["POST", "/v1/models"],
+    ["POST", "/v1/messages/count_tokens/x"],
+    ["POST", "/v1/models/../messages"],
+    ["POST", "http://elsewhere.invalid/v1/messages"],
     ["POST", "/v1/messages/"],
     ["POST", "/v1/messages/batches"],
     ["POST", "/v1/messages/../models"],
@@ -195,27 +203,28 @@ describe("model relay", () => {
     expect(chunks.join("")).toBe("event: ping\n\nevent: message_stop\n\n");
   });
 
-  it("closes the upstream request when the client aborts", async () => {
+  it.each(["before the reply", "during the reply"])("closes the upstream request when the client leaves %s, and reports no fault", async (when) => {
     let closed: () => void;
     const upstreamClosed = new Promise<void>((r) => (closed = r));
+    let leave = () => {};
     const up = await upstream((_s, res) => {
+      res.on("close", () => closed());
+      if (when === "before the reply") return leave();
       res.writeHead(200);
       res.write("x");
-      res.on("close", () => closed());
     });
     await startModelRelay({ upstream: up.url });
-    await new Promise<void>((resolve) => {
-      const req = request(`${base()}/v1/messages`, { method: "POST" }, (res) => {
-        res.on("error", () => {});
-        res.once("data", () => {
-          req.destroy();
-          resolve();
-        });
-      });
-      req.on("error", () => {});
-      req.end("{}");
+    logger.warn.mockClear(); // the start logs too
+    const req = request(`${base()}/v1/messages`, { method: "POST", headers: { "x-api-key": SECRET } }, (res) => {
+      res.on("error", () => {});
+      res.once("data", () => leave());
     });
+    leave = () => void req.destroy();
+    req.on("error", () => {});
+    req.end("{}");
     await upstreamClosed;
+    expect((await send("/v1/messages/x")).status).toBe(404); // a round trip, so the relay has seen the close as well
+    expect(logger.warn.mock.calls.map((c) => c[1])).toEqual(["model-relay: refused a request that is not a model call"]);
   });
 
   it("releases the upstream request after an early answer, with the upload unfinished", async () => {
@@ -281,7 +290,7 @@ describe("model relay", () => {
   });
 
   it.each([
-    ["a protocol switch with upgrade headers", "101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: x", undefined],
+    ["a protocol switch with upgrade headers", "101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: x", 101],
     ["a protocol switch without upgrade headers", "101 Switching Protocols", 101],
     ["a status no HTTP reply may carry", "099 Odd\r\ncontent-length: 0", 99],
   ])("answers 502 to %s, logs it, closes the upstream connection and keeps running", async (_name, head, status) => {
@@ -295,10 +304,15 @@ describe("model relay", () => {
     await new Promise<void>((r) => raw.listen(0, "127.0.0.1", r));
     try {
       await startModelRelay({ upstream: `http://127.0.0.1:${(raw.address() as AddressInfo).port}` });
+      logger.warn.mockClear(); // the start logs too
       const out = await send("/v1/messages", { body: "{}" });
       expect(out.status).toBe(502);
       expect(JSON.parse(out.body)).toMatchObject({ type: "error", error: { type: "api_error" } });
-      expect(logger.warn.mock.calls).toEqual([[{ status }, "model-relay: refused an invalid upstream reply"]]);
+      const message = "model-relay: refused an invalid upstream reply";
+      expect(logger.warn.mock.calls).toEqual([[{ status }, message]]);
+      expect(obs.mirrorWarnWithDebounce.mock.calls.map((c) => c[1])).toEqual([
+        { feature: "model-relay", op: "model-relay-upstream", message, extra: { status } },
+      ]);
       await upstreamClosed;
       expect((await send("/v1/models")).status).toBe(404);
     } finally {
@@ -316,13 +330,36 @@ describe("model relay", () => {
     expect(JSON.parse(out.body)).toMatchObject({ type: "error", error: { type: "api_error" } });
   });
 
-  it("breaks the client's stream when the upstream breaks, so a cut reply is never read as complete", async () => {
-    const up = await upstream((_s, res) => {
-      res.writeHead(200);
-      res.write("partial", () => res.destroy());
+  it.each([
+    ["closes", (s: Socket) => void s.end()],
+    ["resets", (s: Socket) => void s.resetAndDestroy()],
+  ])("breaks the client's stream and says so once when the upstream %s in the middle, so a cut reply is never read as complete", async (_name, cut) => {
+    let socket!: Socket;
+    const raw = createNetServer((s) => {
+      socket = s;
+      s.on("error", () => {});
+      s.once("data", () => s.write("HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\nabc"));
     });
-    await startModelRelay({ upstream: up.url });
-    await expect(send("/v1/messages", { body: "{}" })).rejects.toThrow();
+    await new Promise<void>((r) => raw.listen(0, "127.0.0.1", r));
+    try {
+      await startModelRelay({ upstream: `http://127.0.0.1:${(raw.address() as AddressInfo).port}` });
+      logger.warn.mockClear(); // the start logs too
+      await expect(
+        new Promise((resolve, reject) => {
+          const req = request(`${base()}/v1/messages`, { method: "POST" }, (res) => {
+            res.once("data", () => cut(socket)); // only once the relay has passed the beginning on
+            res.on("end", resolve);
+            res.on("error", reject);
+          });
+          req.on("error", reject);
+          req.end("{}");
+        }),
+      ).rejects.toThrow();
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+      expect(obs.mirrorWarnWithDebounce).toHaveBeenCalledTimes(1);
+    } finally {
+      raw.close();
+    }
   });
 });
 
@@ -386,7 +423,9 @@ describe("applyModelRelay", () => {
       PATH: "/usr/bin",
     };
     applyModelRelay(env);
-    expect(Object.keys(env).sort()).toEqual(["ANTHROPIC_BASE_URL", "CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING", "PATH"]);
+    expect(Object.keys(env).sort()).toEqual([
+      "ANTHROPIC_BASE_URL", "CLAUDE_BYTE_STREAM_IDLE_TIMEOUT_MS", "CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING", "PATH",
+    ]);
   });
 
   it("overrides any address already in the environment", async () => {
@@ -396,11 +435,19 @@ describe("applyModelRelay", () => {
     expect(env.ANTHROPIC_BASE_URL).toMatch(/^http:\/\/127\.0\.0\.1:/);
   });
 
-  it("keeps fine-grained tool streaming, which the CLI turns off for a custom address", async () => {
+  it("keeps fine-grained tool streaming and the limit on a silent stream, which the CLI changes for a custom address", async () => {
     await startModelRelay({ upstream: "http://127.0.0.1:9" });
     const env: Record<string, string> = {};
     applyModelRelay(env);
     expect(env.CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING).toBe("1");
+    expect(env.CLAUDE_BYTE_STREAM_IDLE_TIMEOUT_MS).toBe("180000");
+  });
+
+  it("refuses a production session while the relay is still starting", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    const starting = startModelRelay({ upstream: "http://127.0.0.1:9" });
+    expect(() => applyModelRelay({})).toThrow(AgentSessionsPausedError);
+    await starting;
   });
 
   it("refuses a production session when the relay is not running, and reports it", () => {

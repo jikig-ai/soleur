@@ -196,4 +196,5 @@ arm; pinned for regression by `test/bwrap-shim.test.ts` tail-ordering rows.
 ## Addendum — 2026-12-23 (ADR-354)
 
 `server/pdf-chapter-router.ts` now passes an `env`: a copy of the server environment with the model address set to the loopback
-relay. What it inherits is otherwise unchanged, and `tools: []` and `settingSources: []` still apply.
+relay, without the variables that select another endpoint, and with two CLI stream settings (ADR-354). What it inherits is otherwise
+unchanged, and `tools: []` and `settingSources: []` still apply.

@@ -184,7 +184,8 @@ export async function selectChapter(
       }
     }
   } catch (err) {
-    // A refusal has already sent its own event.
+    // A refusal has already sent its own event. The callers also report `router-error`; both check the relay when a session starts,
+    // so a refusal here means that it stopped after that.
     if (!(err instanceof AgentSessionsPausedError)) {
       reportSilentFallback(err, {
         feature: "pdf-chapter-router",
