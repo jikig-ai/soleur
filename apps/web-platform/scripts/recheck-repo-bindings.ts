@@ -2,12 +2,12 @@
 // scripts/recheck-repo-bindings.ts
 //
 // Read-only post-deploy re-check for the authorization hardening on the
-// repo-setup path. Runs the SHIPPED binding predicate (the reachable-set read
-// and resolveOwningInstallationForRepoDetailed, with the login read through
-// resolveGithubLoginForUser and owner/repo from parseGithubOwnerRepoStrict)
-// against every workspace whose repo_url and github_installation_id are both
-// set. A binding PASSES when any of its owners yields `owned` with the stored
-// installation id.
+// repo-setup path. Runs the SHIPPED `checkBindingAuthority` helper (caller
+// login via `resolveGithubLoginForUser`, membership-only installation ids,
+// and `resolveOwningInstallationForRepoDetailed`, with owner/repo from
+// `parseGithubOwnerRepoStrict`) against every workspace whose repo_url and
+// github_installation_id are both set. A binding PASSES when any of its owners
+// yields `owned` with the stored installation id.
 //
 // Output contract:
 //   - stdout: exactly `TOTAL=<n> PASS=<n> FAIL=<n> INDETERMINATE=<n>`, plus
@@ -33,19 +33,12 @@
 import { openSync, writeSync, closeSync, realpathSync } from "node:fs";
 import { dirname, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
-import { resolveGithubLoginForUser } from "@/server/github-login";
-import {
-  resolveReachableInstallationIdsDetailed,
-  resolveOwningInstallationForRepoDetailed,
-} from "@/server/reachable-installations";
+import { checkBindingAuthority } from "@/server/reachable-installations";
 import { parseGithubOwnerRepoStrict } from "@/server/github-repo-parse";
 import { checkAppAuth } from "@/server/github-app";
 import { hashUserIdValue } from "@/server/userid-pseudonymize";
 import { createServiceClient } from "@/lib/supabase/service";
 
-// The setup route's shared GitHub deadline (REPO_ACCESS_CHECK_DEADLINE_MS),
-// restated here so the script imports only its allowlisted modules.
-const CHECK_DEADLINE_MS = 20_000;
 const PAGE_SIZE = 1000;
 const MEMBER_CHUNK = 100;
 const DETAIL_RETENTION_DAYS = 30;
@@ -82,9 +75,7 @@ type ServiceClient = ReturnType<typeof createServiceClient>;
 export interface RecheckDeps {
   createServiceClient: () => ServiceClient;
   checkAppAuth: () => Promise<boolean>;
-  resolveGithubLoginForUser: typeof resolveGithubLoginForUser;
-  resolveReachableInstallationIdsDetailed: typeof resolveReachableInstallationIdsDetailed;
-  resolveOwningInstallationForRepoDetailed: typeof resolveOwningInstallationForRepoDetailed;
+  checkBindingAuthority: typeof checkBindingAuthority;
   parseGithubOwnerRepoStrict: typeof parseGithubOwnerRepoStrict;
   hashUserIdValue: typeof hashUserIdValue;
   tmpdir: () => string;
@@ -94,9 +85,7 @@ export interface RecheckDeps {
 export const defaultDeps: RecheckDeps = {
   createServiceClient,
   checkAppAuth: () => checkAppAuth("customer"),
-  resolveGithubLoginForUser,
-  resolveReachableInstallationIdsDetailed,
-  resolveOwningInstallationForRepoDetailed,
+  checkBindingAuthority,
   parseGithubOwnerRepoStrict,
   hashUserIdValue,
   tmpdir,
@@ -223,29 +212,22 @@ async function checkOwner(
   repo: string,
   storedInstallationId: number,
 ): Promise<OwnerVerdict> {
-  const identity = await deps.resolveGithubLoginForUser(service, ownerId, LOGIN_FEATURE);
-  if (!identity.ok) return { kind: "indeterminate", stage: "identity" };
-  if (!identity.login) return { kind: "fail", cls: "no-login" };
-  const deadline = AbortSignal.timeout(CHECK_DEADLINE_MS);
-  const reachable = await deps.resolveReachableInstallationIdsDetailed(
-    "customer",
+  const owning = await deps.checkBindingAuthority("customer", {
     service,
-    ownerId,
-    identity.login,
-    deadline,
-  );
-  const owning = await deps.resolveOwningInstallationForRepoDetailed("customer", {
-    reachable,
+    userId: ownerId,
     owner,
     repo,
-    callerLogin: identity.login,
-    signal: deadline,
+    feature: LOGIN_FEATURE,
   });
   switch (owning.outcome) {
     case "owned":
       return owning.installId === storedInstallationId
         ? { kind: "pass" }
         : { kind: "fail", cls: "installation-mismatch" };
+    case "identity-unavailable":
+      return { kind: "indeterminate", stage: "identity" };
+    case "identity-required":
+      return { kind: "fail", cls: "no-login" };
     case "no-write":
       return { kind: "fail", cls: "no-write" };
     case "installation-not-bound":
@@ -270,7 +252,7 @@ export async function checkBinding(
   if (!parsed) return { verdict: "FAIL", cls: "malformed-repo-url" };
   const owners = bindingOwners(row.id, members);
   if (owners.length === 0) return { verdict: "FAIL", cls: "no-owner" };
-  // GitHub path segments are case-insensitive; the setup route lowercases too.
+  // GitHub path segments are case-insensitive; `checkBindingAuthority` lowercases too.
   const owner = parsed.owner.toLowerCase();
   const repo = parsed.repo.toLowerCase();
   const verdicts: OwnerVerdict[] = [];

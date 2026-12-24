@@ -30,12 +30,12 @@
 #           codes; rc 127, or rc 2 without `parameter not set`, is an INSTRUMENT FAULT and fails
 #           loudly. After EVERY scenario: the latch exists iff rc==0 and the success was not
 #           degraded.
-#   Tier B  systemd 255 as PID 1 in the pinned ubuntu:24.04 image: the real retry, latch, timer,
+#   Tier B  systemd 259 as PID 1 in the pinned ubuntu:26.04 image: the real retry, latch, timer,
 #           TimeoutStartSec kill and EnvironmentFile parsing (T6, T9, T10, T11, T12, T15) in one
 #           logged run. Skips only with a named reason: docker absent off-CI, the ADR-188 apt
 #           archive arm_skip, or an unbootable systemd container off-CI (under CI the last is a
 #           FAIL). What a skipped Tier B loses, stated precisely: no ROW (every row in the matrix is
-#           scored by the static or Tier A layer), but the real-systemd EVIDENCE — that systemd 255
+#           scored by the static or Tier A layer), but the real-systemd EVIDENCE — that systemd 259
 #           actually parses EnvironmentFile=, delivers SIGTERM on TimeoutStartSec, merges a timer
 #           start into an auto-restart wait, honours ConditionPathExists= across a reboot, and
 #           fires an elapsed OnBootSec timer. The static layer pins the DIRECTIVES those behaviours
@@ -56,7 +56,7 @@ export TMPDIR="${TMPDIR:-/var/tmp}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # The pin is owned by git-data-runcmd-rehearsal.test.sh (rule-audit.yml watches that copy); read it
 # from there so a bump cannot leave Tier B on a stale image. Read at setup so a bad pin fails early.
-UBUNTU_BASE="$(sed -nE "s/^UBUNTU_BASE='(ubuntu:24\.04@sha256:[0-9a-f]{64})'\$/\1/p" "${SCRIPT_DIR}/git-data-runcmd-rehearsal.test.sh" 2>/dev/null | head -1)"
+UBUNTU_BASE="$(sed -nE "s/^UBUNTU_BASE='(ubuntu:26\.04@sha256:[0-9a-f]{64})'\$/\1/p" "${SCRIPT_DIR}/git-data-runcmd-rehearsal.test.sh" 2>/dev/null | head -1)"
 [ -n "$UBUNTU_BASE" ] || { echo "FAIL SETUP: no UBUNTU_BASE pin readable from git-data-runcmd-rehearsal.test.sh" >&2; exit 1; }
 BUDGET="$SCRIPT_DIR/inngest-userdata-budget.sh"
 EXPECTED_ROWS=91
@@ -1484,10 +1484,10 @@ if [ "${#BAD[@]}" -gt 0 ]; then
 fi
 
 # =================================================================================================
-# Tier B — systemd 255 as PID 1 (T6, T9, T10, T11, T12, T15 in one logged run).
+# Tier B — systemd 259 as PID 1 (T6, T9, T10, T11, T12, T15 in one logged run).
 # =================================================================================================
 echo ""
-echo "--- Tier B: systemd as PID 1 in the pinned ubuntu:24.04 image ---"
+echo "--- Tier B: systemd as PID 1 in the pinned ubuntu:26.04 image ---"
 TIERB_RESULT=""
 TB_FAIL=0
 X2_EXECUTED=0
@@ -1535,7 +1535,7 @@ tierb() {
     if [ -n "${CI:-}" ]; then echo "  FAIL: docker is absent under CI (the runner is contracted to supply it)"; TB_FAIL=1; return; fi
     tb_skip "docker absent or unreachable (local host)"; return
   fi
-  img_tag="soleur-pu-tierb:$(printf '%s systemd systemd-sysv dbus jq v1' "$UBUNTU_BASE" | sha256sum | cut -c1-12)"
+  img_tag="soleur-pu-tierb:$(printf '%s systemd systemd-sysv dbus jq mask-getty-v2' "$UBUNTU_BASE" | sha256sum | cut -c1-12)"
   TIERB_CTR="$ctr"
   if ! docker image inspect "$img_tag" >/dev/null 2>&1; then
     docker rm -f "$ctr-build" >/dev/null 2>&1
@@ -1545,6 +1545,16 @@ tierb() {
       export DEBIAN_FRONTEND=noninteractive
       . /work/apt/apt-bounded.sh || exit 97
       gd_apt_install_bounded --no-install-recommends systemd systemd-sysv dbus jq || exit $?
+      # Mask host-VT getty and host-kernel units BEFORE commit/boot: under --privileged,
+      # an unmasked getty@tty1 claims host tty1 and kills a local desktop session (CTO Q27).
+      mkdir -p /etc/systemd/journald.conf.d
+      printf "[Journal]\nReadKMsg=no\n" > /etc/systemd/journald.conf.d/pu.conf
+      systemctl mask getty@.service console-getty.service getty.target systemd-resolved.service \
+        systemd-sysctl.service systemd-binfmt.service systemd-modules-load.service \
+        systemd-udevd.service systemd-udev-trigger.service || exit 95
+      for u in getty@.service console-getty.service getty.target; do
+        [ "$(readlink "/etc/systemd/system/$u")" = /dev/null ] || exit 95
+      done
     ' > "$W/tierb-apt.log" 2>&1
     rc=$?
     gd_apt_state_summary
@@ -1564,7 +1574,7 @@ tierb() {
     docker commit "$ctr-build" "$img_tag" >/dev/null && docker rm "$ctr-build" >/dev/null
   fi
   TIERB_CTR="$ctr"
-  docker run -d --name "$ctr" --privileged --cgroupns=private --cgroup-parent=docker.slice \
+  docker run -d --name "$ctr" --privileged --cgroupns=private --cgroup-parent=docker.slice -e container=docker \
     --tmpfs /run --tmpfs /run/lock --tmpfs /tmp "$img_tag" /lib/systemd/systemd > /dev/null 2>"$W/tierb-run.err" \
     || { tb_unbootable "docker run failed ($(head -c 160 "$W/tierb-run.err"))"; return; }
   X() { docker exec "$ctr" "$@"; }
@@ -1578,7 +1588,6 @@ tierb() {
   }
   wait_boot || { tb_unbootable "multi-user.target not active within 60s"; return; }
   echo "  booted: $(X systemctl --version | head -1) as PID 1 ($(X cat /proc/1/comm))"
-  X systemctl mask --now systemd-resolved.service getty@.service console-getty.service >/dev/null 2>&1
 
   # ---- install: the RENDERED unit, timer and script; stubs; the executed-write fixtures ---------
   docker cp "$W/c0/unit.service" "$ctr:/etc/systemd/system/soleur-inngest-provision.service"

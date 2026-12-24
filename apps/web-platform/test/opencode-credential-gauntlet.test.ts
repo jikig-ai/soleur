@@ -87,6 +87,8 @@ describe("opencode credential gauntlet — env shape (CI arm, synthetic builder 
     // opencode-derived remainder must match the census exactly.
     const injectedNonBaseline = injected.filter((n) => !(AGENT_AUTH_ENV_VARS as readonly string[]).includes(n));
     expect(injected).toContain("ANTHROPIC_API_KEY");
+    expect(injected).toContain("OPENROUTER_API_KEY");
+    expect(deniedOpencodeNames()).toContain("OPENROUTER_API_KEY");
     assertCensusEquality(injectedNonBaseline, deniedOpencodeNames());
     expect(deriveOpencodeCredentialEnvVars(OPENCODE_PRODUCTION_ROUTES)
       .filter((n) => !(AGENT_AUTH_ENV_VARS as readonly string[]).includes(n)).sort())

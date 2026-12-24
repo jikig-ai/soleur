@@ -173,14 +173,24 @@ describe("full-input fidelity (the preview was lossy; the canonical object is no
     );
   });
 
-  it("does not truncate: a 100 KB body and its 99,999-char prefix hash differently", () => {
+  it("does not truncate: a body at its cap and its prefix one shorter hash differently", () => {
     const base = SAMPLES[TOOLS.emailSend];
-    const big = "a".repeat(100_000);
+    const big = "a".repeat(4_000);
     const a = canonicalizeAction(TOOLS.emailSend, { ...base.input, body: big }, {});
     expect(a.fields.body).toBe(big);
     expect(hashOf(TOOLS.emailSend, { input: { ...base.input, body: big }, server: {} })).not.toBe(
-      hashOf(TOOLS.emailSend, { input: { ...base.input, body: big.slice(0, 99_999) }, server: {} }),
+      hashOf(TOOLS.emailSend, { input: { ...base.input, body: big.slice(0, 3_999) }, server: {} }),
     );
+  });
+
+  it("cap + 1 is refused as invalid_input", () => {
+    const base = SAMPLES[TOOLS.emailSend];
+    expect(() => canonicalizeAction(TOOLS.emailSend, { ...base.input, replyTo: "a".repeat(320) }, {})).not.toThrow();
+    for (const [field, cap] of [["body", 4_000], ["replyTo", 320]] as const) {
+      expect(() => canonicalizeAction(TOOLS.emailSend, { ...base.input, [field]: "a".repeat(cap + 1) }, {})).toThrow(
+        expect.objectContaining({ code: "invalid_input" }),
+      );
+    }
   });
 
   it("does not normalise Unicode: NFC and NFD spellings of the same text hash differently", () => {
@@ -314,5 +324,32 @@ describe("handlerArgsKey (execution-grant key a tool handler can recompute)", ()
     expect(handlerArgsKey(TOOLS.createPr, { head: "h", title: "t", body: undefined })).toBe('{"base":"main","head":"h","title":"t"}');
     expect(() => handlerArgsKey(TOOLS.pushBranch, { branch: "" })).toThrow(ApprovalCanonicalError);
     expect(() => handlerArgsKey("mcp__soleur_platform__create_issue", {})).toThrow(ApprovalCanonicalError);
+  });
+});
+
+describe("strings the database cannot store are the model's input fault (#11534, R7)", () => {
+  const P = "mcp__soleur_platform__";
+  const PR = `${P}create_pull_request`;
+  const pr = (over: Record<string, unknown>) => ({ ...structuredClone(SAMPLES[PR].input as Record<string, unknown>), ...over });
+  const run = (tool: string, input: unknown) => canonicalizeAction(tool, input, SAMPLES[tool].server);
+
+  it.each([
+    ["U+0000", "a\u0000b"],
+    ["a lone high surrogate", "a\ud83d"],
+    ["a lone low surrogate", "\ude00b"],
+  ])("%s is refused in a value, a nested value and a record key", (_name, bad) => {
+    expect(() => run(PR, pr({ body: bad }))).toThrow(expect.objectContaining({ code: "invalid_input" }));
+    const WF = `${P}github_trigger_workflow`;
+    const wf = structuredClone(SAMPLES[WF].input as Record<string, unknown>);
+    expect(() => run(WF, { ...wf, inputs: { [bad]: "v" } })).toThrow(expect.objectContaining({ code: "invalid_input" }));
+    const SEND = `${P}email_send`;
+    const send = structuredClone(SAMPLES[SEND].input as Record<string, unknown>);
+    const art14 = { ...(send.art14 as Record<string, unknown>), rights: bad };
+    expect(() => run(SEND, { ...send, art14 })).toThrow(expect.objectContaining({ code: "invalid_input" }));
+  });
+
+  it("a paired surrogate (an emoji) and other control characters are kept as they are", () => {
+    const body = "ok \ud83d\ude00\t\u0001";
+    expect(run(PR, pr({ body })).fields.body).toBe(body);
   });
 });

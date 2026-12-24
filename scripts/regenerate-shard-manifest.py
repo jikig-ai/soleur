@@ -317,8 +317,8 @@ def run_disqualifier(run_id, job, artifact_re, legs):
 def qualifying_runs(workflow, group, n):
     """The newest-first run ids (at most N) of WORKFLOW whose GROUP legs form a
     complete, priceable sample — THE run-qualification rule, one copy: regen's
-    `--workflow main-health-monitor.yml --runs` fetch path calls it and the
-    PR-B precondition probe imports it (importlib) for both of its windows.
+    `--workflow main-health-monitor.yml --runs` fetch path calls it, and a
+    follow-through probe can import it (importlib) instead of restating it.
 
     WORKFLOW ∈ WORKFLOW_ALLOWLIST; GROUP ∈ {"light", "heavy"}. Population:
       main-health-monitor.yml — `--branch main --event workflow_dispatch
@@ -326,6 +326,8 @@ def qualifying_runs(workflow, group, n):
           has kept every monitor run red since 2026-12-10; coupling the price
           source to an unrelated job would block it indefinitely).
       ci.yml — `--event merge_group --status success` (the green queue runs).
+          No caller today: `--workflow ci.yml` lists through green_main_runs().
+          Kept for the next #14252 attempt, which compares both windows.
     A candidate qualifies when run_disqualifier() returns None (every
     `<job> (k/N)` matrix job concluded success, exact names, jobs API
     paginated; N/N group artifacts listed and unexpired, no download). N is
@@ -1010,7 +1012,8 @@ def drift_report_group(group, manifest_path, durations_path, dirs,
     pricing. Emission contract (stdout, one row per line):
       RUN_MODE <group> jobs=<sorted distinct widths> source=timings-dir files=<n>
         — the window's run mode (#14252): annotated, never refused — W>1
-        windows are what Gate 3, the AC4 probe and the weekly watch read.
+        windows are what a #14252 A/B reads, and what the weekly
+        shard-balance watch reads once ci.yml runs W>1.
       DRIFT_ROW <group> <label> <committed_ms> <fresh_median_ms> <timed>/<sampled>
         — one per src=floor or src=estimate row that measured in >= 1 sampled
         run (an estimate that finally measures IS the drift event this probe
@@ -1046,8 +1049,8 @@ def drift_report_group(group, manifest_path, durations_path, dirs,
     stamps = []
     per_run = [fetch_timings_from_dir(d, artifact_re, stamps=stamps)
                for d in dirs]
-    # Annotate, never refuse: Gate 3, the AC4 probe and the weekly watch all
-    # read W>1 windows through this report (#14252).
+    # Annotate, never refuse: a #14252 A/B reads its W>1 windows through this
+    # report, and the weekly shard-balance watch reads ci.yml's queue runs.
     print(run_mode_line(group, stamps, "timings-dir"))
     sampled = len(per_run)
     samples = {}
@@ -1726,8 +1729,8 @@ def main():
         else:
             target_n = args.runs if args.runs is not None else DEFAULT_RUNS
             if fetch_workflow == MONITOR_WORKFLOW:
-                # Qualified, not merely listed: one copy of the rule
-                # (qualifying_runs), shared with the PR-B precondition probe.
+                # Qualified, not merely listed: the one copy of the rule is
+                # qualifying_runs.
                 cand_ids = qualifying_runs(MONITOR_WORKFLOW, args.group,
                                            target_n)
                 if not cand_ids:

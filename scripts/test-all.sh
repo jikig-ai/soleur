@@ -6789,7 +6789,6 @@ if want_scripts; then
   # light legs uploaded their timing artifact — a leg that died pre-upload is
   # unmeasurable and fail-closed, never a green leg.
   run_suite "scripts/ci-leg-balance-9232" bash scripts/followthroughs/ci-leg-balance-9232.test.sh
-  run_suite "scripts/serial-source-ready-14252" bash scripts/followthroughs/serial-source-ready-14252.test.sh
   # #9348: exit-code harness for the PR B hold-expiry probe (0 = merged; 5 = open at/after
   # 2026-10-15, forget >48 h old, or closed unmerged; 2 = NOT YET; 3 = gh failed). Registered
   # explicitly (orphan-suite class above): a false 0 would close the tracker on a live hold.
@@ -6934,6 +6933,10 @@ if want_scripts; then
   # transaction rows carry measurements.{lcp,fcp,cls,inp,ttfb}. Explicit
   # run_suite — scripts/followthroughs/ is covered by no glob here.
   run_suite "scripts/cwv-field-rum-9178" bash scripts/followthroughs/cwv-field-rum-9178.test.sh
+  # #14416 W36 OpenRouter DPA transition notify-only follow-through probe + mutation suite (Ref #14404).
+  run_suite "scripts/openrouter-dpa-transition-14416" bash scripts/followthroughs/openrouter-dpa-transition-14416.test.sh
+  # #14417 W37 OpenRouter hosted UI field CWV wrapper + openrouter-14417-v1 profile + T47b auth suite (Ref #14404).
+  run_suite "scripts/openrouter-cwv-field-rum-14417" bash scripts/followthroughs/openrouter-cwv-field-rum-14417.test.sh
   # #14247 Sentry organization events dataset migration pins. Both suites are explicit:
   # neither scripts/*.test.sh nor scripts/followthroughs/*.test.sh is auto-discovered here.
   run_suite "scripts/sentry-events-dataset-pins" bash scripts/sentry-events-dataset-pins.test.sh
@@ -7700,8 +7703,6 @@ if want_scripts; then
   run_suite "scripts/followthroughs/kb-semantic-oom-soak-13311" bash scripts/followthroughs/kb-semantic-oom-soak-13311.test.sh
   # #13471 / #13473: exit-code harness for notify-only soleur-repo-owner-13473 probe ({2,3,5,78}; never 0/1).
   run_suite "scripts/followthroughs/soleur-repo-owner-13473" bash scripts/followthroughs/soleur-repo-owner-13473.test.sh
-  # #13771 / ADR-343: exit-code harness for notify-only hybrid PQ SSH KEX post-replace probe ({2,3,5,78}; never 0/1).
-  run_suite "scripts/followthroughs/ssh-pq-kex-13771" bash scripts/followthroughs/ssh-pq-kex-13771.test.sh
   # #13762 retro: Guard 2 battery for the workflow-consumer selector (the ratchet lane's workflow-consumers
   # member). Explicit (no scripts/*.test.sh glob); seated just above the -live line, which must stay last.
   run_suite "scripts/workflow-consumer-suites" bash scripts/workflow-consumer-suites.test.sh
@@ -7709,6 +7710,11 @@ if want_scripts; then
   run_suite "scripts/followthroughs/debug-probe-residue-budget-13882" bash scripts/followthroughs/debug-probe-residue-budget-13882.test.sh
   # #14041: required-check latency decomposition instrument (epic #11556).
   run_suite "scripts/decompose-check-latency-14041" bash scripts/decompose-check-latency-14041.test.sh
+  # #14404 Stage-2 PR C (W41 + W18): independent telemetry dead-man scripts and external-sink
+  # quota monitor. Explicit run_suite — scripts/*.test.sh is not auto-globbed here; seated at
+  # the block tail just above the final `python3 -I` line so downstream ordinals do not shift.
+  run_suite "scripts/opencode-telemetry-deadman" bash scripts/opencode-telemetry-deadman.test.sh
+  run_suite "scripts/opencode-telemetry-quota-monitor" bash scripts/opencode-telemetry-quota-monitor.test.sh
   run_suite "scripts/lint-cve-safe-status-live" python3 -I scripts/lint-cve-safe-status.py
   
 fi

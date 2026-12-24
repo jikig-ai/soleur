@@ -1,9 +1,9 @@
 ---
 title: "Clearer recovery when a workspace GitHub connection is not enabled"
 type: feature-launch
-publish_date: ""
+publish_date: 2026-12-24
 channels: x, bluesky
-status: draft
+status: scheduled
 pr_reference: "#14532"
 issue_reference: "#14429"
 ---

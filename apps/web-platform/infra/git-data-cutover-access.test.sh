@@ -62,7 +62,7 @@ APPLY_WF="$ROOT/.github/workflows/apply-web-platform-infra.yml"
 # The pinned base image is owned by git-data-runcmd-rehearsal.test.sh (rule-audit.yml watches
 # that copy); read it from there so a pin bump cannot leave this arm on a stale image.
 REHEARSAL="$DIR/git-data-runcmd-rehearsal.test.sh"
-UBUNTU_BASE="$(sed -nE "s/^UBUNTU_BASE='(ubuntu:24\.04@sha256:[0-9a-f]{64})'\$/\1/p" "$REHEARSAL" 2>/dev/null | head -1)"
+UBUNTU_BASE="$(sed -nE "s/^UBUNTU_BASE='(ubuntu:26\.04@sha256:[0-9a-f]{64})'\$/\1/p" "$REHEARSAL" 2>/dev/null | head -1)"
 
 passes=0; fails=0; SKIPPED=0; MUTANTS_RUN=0
 FAILURES=()
@@ -3281,7 +3281,7 @@ cpx() {
 cpx_word() { grep -qxF "[git-data-cutover] STORE probe=container-probe verdict=$1" "$OUT"; }
 case_cpx_ok() {
   cpx ok && [ "$RC" = 0 ] && cpx_word ok && grep -qxF 'inner-creds ok' "$CP_LOGF" && grep -qxF 'inner-stdin devnull' "$CP_LOGF" \
-    && grep -qE "^inner -F /dev/null -i $CP/tmp/[A-Za-z0-9.]+/k -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o HostKeyAlias=git-data -o HostKeyAlgorithms=ssh-ed25519 -o UpdateHostKeys=no -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=$CP/tmp/[A-Za-z0-9.]+/kh -o KexAlgorithms=sntrup761x25519-sha512@openssh\.com,curve25519-sha256,curve25519-sha256@libssh\.org -o BatchMode=yes -o ConnectTimeout=5 git@10\.0\.1\.20 git-upload-pack '/mnt/git-data/repositories/cutover-container-probe-absent\.git'\$" "$CP_LOGF" \
+    && grep -qE "^inner -F /dev/null -i $CP/tmp/[A-Za-z0-9.]+/k -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o HostKeyAlias=git-data -o HostKeyAlgorithms=ssh-ed25519 -o UpdateHostKeys=no -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=$CP/tmp/[A-Za-z0-9.]+/kh -o KexAlgorithms=mlkem768x25519-sha256,sntrup761x25519-sha512@openssh\.com,curve25519-sha256,curve25519-sha256@libssh\.org -o BatchMode=yes -o ConnectTimeout=5 git@10\.0\.1\.20 git-upload-pack '/mnt/git-data/repositories/cutover-container-probe-absent\.git'\$" "$CP_LOGF" \
     && [ -z "$(ls -A "$CP/tmp")" ] && [ -z "$(ls -A "$CP/wt")" ] \
     && ! grep -rqF -- "$CP_CANARY_LINE" "$OUT" "$TLF" "$CP_LOGF"
 }
@@ -4184,7 +4184,7 @@ export DEBIAN_FRONTEND=noninteractive
 # and mounts it at /work/apt; the lib load is its own statement ending in `exit 97`, so a forgotten mount can
 # never read as the environment decline, and the helper's rc is passed through (`|| exit $?`).
 . /work/apt/apt-bounded.sh || exit 97
-gd_apt_install_bounded openssh-server openssh-client netcat-openbsd iproute2 git || exit $?
+gd_apt_install_bounded --no-install-recommends openssh-server openssh-client netcat-openbsd iproute2 git || exit $?
 mkdir -p /run/sshd /root/.ssh && chmod 700 /root/.ssh
 ssh-keygen -A >/dev/null 2>&1
 ssh-keygen -q -t ed25519 -N '' -f /tmp/k && cp /tmp/k.pub /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys
