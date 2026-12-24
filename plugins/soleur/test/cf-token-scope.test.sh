@@ -715,25 +715,31 @@ fi
 # --- D10b (#13380): mig_uses_settings_json reads every row. Returning on the first match
 # closed the pipe under the writer; with SIGPIPE ignored, bash then printed "printf: write
 # error: Broken pipe" into the dry-run output that D10 compares. The stub writer pauses
-# after the matching row, so an early return always loses the race.
+# after the matching row, so an early return loses the race unless the reader stalls for
+# longer than the pause; correct code passes at any speed. The match sits between two
+# other rows, so reading only the first or only the last row fails too. This pins the
+# one function: a new early exit in another row loop would turn D10 red only sometimes.
 awk '/^mig_uses_settings_json\(\)/,/^}/' "$SUT" >"$WORK/uses-settings.sh"
-d10b_rows=("a|PATCH|u|g|d|settings-json" "b|PUT|u|g|d|invalid")
+d10b_match="b|PATCH|u|g|d|settings-json"
+d10b_other="a|PUT|u|g|d|invalid"
 (
   trap '' PIPE
   # shellcheck disable=SC1091  # extracted from the SUT just above
   source "$WORK/uses-settings.sh"
-  mig_write_rows() { printf '%s\n' "${d10b_rows[0]}"; sleep 0.3; printf '%s\n' "${d10b_rows[1]}"; }
+  # shellcheck disable=SC2329  # called by the sourced function
+  mig_write_rows() { printf '%s\n' "$d10b_other" "$d10b_match"; sleep 0.3; printf '%s\n' "$d10b_other"; }
   mig_uses_settings_json any
   rc=$?
-  wait "$!"  # the writer's last write, and any error from it, lands before the subshell ends
+  wait  # the writer's last write, and any error from it, lands before the subshell ends
   exit "$rc"
 ) 2>"$WORK/d10b.err"
 assert_eq "D10b a profile with a settings-json row -> 0" 0 "$?"
-if [[ ! -s "$WORK/d10b.err" ]]; then ok "D10b the row writer is read to its end (no broken pipe)"; else no "D10b the row writer hit a closed pipe: $(head -1 "$WORK/d10b.err")"; fi
+if [[ ! -s "$WORK/d10b.err" ]]; then ok "D10b nothing is printed on stderr (the writer is read to its end)"; else no "D10b stderr is not empty: $(head -1 "$WORK/d10b.err")"; fi
 (
   # shellcheck disable=SC1091
   source "$WORK/uses-settings.sh"
-  mig_write_rows() { printf '%s\n' "${d10b_rows[1]}"; }
+  # shellcheck disable=SC2329
+  mig_write_rows() { printf '%s\n' "$d10b_other"; }
   mig_uses_settings_json any
 )
 assert_eq "D10b a profile without a settings-json row -> 1" 1 "$?"
