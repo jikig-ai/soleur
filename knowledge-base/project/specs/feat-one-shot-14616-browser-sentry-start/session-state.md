@@ -1,0 +1,34 @@
+# Session State
+
+## Plan Phase
+
+- Plan file: knowledge-base/project/plans/2026-12-24-bug-browser-error-reports-off-in-production-plan.md
+- Status: complete
+- run_health_dir: .soleur/runs/feat-one-shot-14616-browser-sentry-start-20261224T134614Z
+
+### Errors
+
+None open. Limits: deepen-plan ran with two fresh reviewers and a further CLO ruling, not the full fan-out; nothing was built in CI yet; the vitest harness for the real browser SDK is unproven (step 0.2 tests it first).
+
+### Decisions
+
+- No stop before merge on the current design; it becomes one with a file under apps/web-platform/infra, a new secret name or a TC_VERSION bump. The CLO attests the final diff before merge.
+- Bundle check in the Dockerfile builder stage, to be proven by one red CI run pushed before the file move.
+- Tracing off for visitors, probe only; caps of 5 per error and 50 per page load; no Sentry rule changes.
+- Legal text corrections ship in the same PR; the old violation-report stream stops.
+- Production is verified by the postmerge agent without operator credentials.
+
+### Components Invoked
+
+soleur:plan, soleur:plan-review, soleur:deepen-plan, CTO, CLO and CPO agents
+
+## Operator Constraints
+
+- constraint: no prod apply, workflow dispatch, flag flip or credential change without my typed go
+- constraint: never read secrets, never open doppler.json
+- constraint: Stop before merging anything that carries a migration or new secret, or changes live approval behaviour
+- constraint: Technical questions go to the CTO agent, legal ones to the CLO agent
+- constraint: After each merge, post a short dated comment on issue 9601. No public security claim
+- constraint: Never describe in public text how the check of issue 14596 could be got around, and never call its first change a security boundary
+- constraint: Do not start issues 9543 or 10196
+- ci-is-the-gate: CI is the test gate, keep local runs small.
