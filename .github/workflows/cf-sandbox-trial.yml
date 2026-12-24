@@ -94,7 +94,7 @@ jobs:
       - name: Run offline guardrail suite
         run: bash apps/web-platform/infra/cf-sandbox-trial/main.test.sh
 
-      - name: Dry-run Terraform plan (zero cloud mutations)
+      - name: Dry-run Terraform validation (zero cloud mutations)
         working-directory: apps/web-platform/infra/cf-sandbox-trial
         env:
           TF_DATA_DIR: ${{ runner.temp }}/cf-sandbox-trial-dry-tf
@@ -103,8 +103,9 @@ jobs:
         run: |
           set -euo pipefail
           terraform init -backend=false -input=false
-          terraform plan -no-color -input=false
-          echo "Dry-run plan passed ($0 spent, zero live resources touched)."
+          terraform validate -no-color
+          terraform test -no-color
+          echo "Dry-run validation passed ($0 spent, zero live resources touched)."
 
   live_trial:
     if: ${{ inputs.dry_run == false }}

@@ -94,15 +94,22 @@ test("main.tf / variables.tf / wrangler.jsonc stay in exact parity with spend-gu
   assert.ok(varsTf.includes(`var.max_instances <= ${MAX_INSTANCES}`), "variables.tf missing max_instances bound");
   assert.ok(varsTf.includes(`var.trial_duration_hours <= ${MAX_TRIAL_HOURS}`), "variables.tf missing trial_duration_hours bound");
 
-  const cfg = parseJsonc(readFileSync(wranglerPath, "utf8"));
+  const defaultInstanceType = varsTf.match(/variable\s+"instance_type"[\s\S]*?default\s*=\s*"([^"]+)"/)?.[1];
+  const defaultMaxInstances = Number(varsTf.match(/variable\s+"max_instances"[\s\S]*?default\s*=\s*(\d+)/)?.[1]);
   const checked = assertTrialSpendWithinCap({
-    instanceType: cfg.containers[0].instance_type,
-    maxInstances: cfg.containers[0].max_instances,
+    instanceType: defaultInstanceType,
+    maxInstances: defaultMaxInstances,
     trialDurationHours: MAX_TRIAL_HOURS,
   });
   assert.equal(checked.withinCap, true);
-  assert.equal(cfg.containers[0].instance_type, "basic");
-  assert.equal(cfg.containers[0].max_instances, 2);
+  assert.equal(defaultInstanceType, "basic");
+  assert.equal(defaultMaxInstances, 2);
+
+  const cfg = parseJsonc(readFileSync(wranglerPath, "utf8"));
+  assert.equal(cfg.containers[0].scheduling_policy, "durable_object");
+  // Wrangler 4.141+ rejects instance_type/max_instances in Durable Object-managed containers[].
+  assert.equal(cfg.containers[0].instance_type, undefined);
+  assert.equal(cfg.containers[0].max_instances, undefined);
 });
 
 test("wrangler.jsonc upholds CLO zero-public-route, non-logging, and zero-prod-binding guardrails", () => {
@@ -125,8 +132,9 @@ test("wrangler.jsonc upholds CLO zero-public-route, non-logging, and zero-prod-b
   }
   assert.equal(cfg.observability?.logs?.invocation_logs, false);
   assert.equal(cfg.containers?.length, 1);
-  assert.equal(Number.isInteger(cfg.containers[0].max_instances), true);
-  assert.ok(cfg.containers[0].max_instances >= 1 && cfg.containers[0].max_instances <= MAX_INSTANCES);
+  assert.equal(cfg.containers[0].scheduling_policy, "durable_object");
+  assert.equal(cfg.containers[0].instance_type, undefined);
+  assert.equal(cfg.containers[0].max_instances, undefined);
   assert.equal(cfg.containers[0].ssh?.enabled, false);
 });
 
