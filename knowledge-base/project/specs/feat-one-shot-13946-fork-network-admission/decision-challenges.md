@@ -1,0 +1,36 @@
+# Decisions: fork-network admission at the broker token mint (#13946 item 4, PR 1 of 3)
+
+## Decision Classes
+
+| Item | Class | Ruling |
+|---|---|---|
+| OP-SCOPE-PRIVATE (c) check instead of measurement | operator (scope) | Settled by the founder, 2026-12-24, in session: build the admission check instead of the FR-S2 private-pair measurement. No private test repositories, no organization fork-policy change, no App install change. Private repositories that allow forking are refused as currently set; the founder accepted that. |
+| CTO-MAIN admission check | technical | Ruled by CTO agent, 2026-12-24: ship the admission check, do not build the private pair; it discharges FR-S2 for State B only (Jikigai's own workspaces). Supersedes CTO-F3 of 2026-12-17 ("private measurement REQUIRED"). Residuals: objects of a deleted private fork stay readable and `forks_count` does not show them (accepted for State B, ruled on again before State C); whether `forks_count` includes private forks the App cannot see is unverified, so `allow_forking === false` is also required; at State C, customers with forkable private repositories would be refused (CPO question then). Checking SHA reachability at the hop is rejected: the core has no GitHub read, and `rest-read` accepts any tail and query. |
+| T1 missing `allow_forking` | technical | Ruled by CTO agent, 2026-12-24: refuse, with no GET fallback - the mint reply and the GET carried the same four values, so a fallback would probably lack the field too, and a wrong inference shows at the first dev flag-on. Dissent: a dev session on a private repository must happen before any prd flag-on. |
+| T2 refusal reasons | technical | Ruled by CTO agent, 2026-12-24: two reasons, `repository-fork-network` and `repository-fork-fields-missing`, and no new log field - "missing" covers an absent or wrong-typed value, `private` included, and wins when both occur, because it is the one that pages. |
+| T3 chain stage | technical | Ruled by CTO agent, 2026-12-24: one new non-paging stage `repository-fork-network` with its own notice; the missing-field reason stays on `mint-failed` and pages - a stable policy refusal must not page per session. Dissent: a notice-only marker is smaller, but it pages every time. |
+| T4 checked once per mint | technical | Ruled by CTO agent, 2026-12-24: accept and record for State B - the chain mints once and revokes at dispose, so exposure ends within about 1 hour. Dissent: reopen before any state beyond B. |
+| T5 schema and position | technical | Ruled by CTO agent, 2026-12-24: optional unknown fields with strict compares, and the check runs last, after `permission-excess` - a non-paging refusal must not hide a permission excess. |
+| T6 prompt section | technical | Ruled by CTO agent, 2026-12-24: for the new stage only, the prompt's "GitHub access unavailable" section uses the notice text - an agent told not to run the commands never triggers the notice. Dissent: the agent may read the text twice, which is harmless. |
+| T7 comment in `issue-alerts.tf` | technical | Ruled by CTO agent, 2026-12-24: leave the file untouched - its comment stays true, and an edit starts a production apply of the whole Sentry root. Dissent: the comment's stage list is incomplete until the next real edit. |
+| CLO-Q1 trigger paths | technical | Ruled by CLO agent, 2026-12-24: `server/github-app.ts` is outside the pr3b2 and pr3c trigger lists. |
+| CLO-Q2 attestations | operator (legal-risk) | Ruled by CLO agent, 2026-12-24: neither attestation re-opens, because the change refuses more, injects nothing new and emits no unlisted field. A diff-level confirmation on the reviewed head is due before the PR is marked ready; see below. No operator decision is open (CLO Q5). |
+| CLO-Q3 legal documents | operator (legal-risk) | Ruled by CLO agent, 2026-12-24: no legal document changes and no notice version bump; every line stays true. Add the condition to DPIA memo section 15 item 10 at its next amendment, tracked on #13946. |
+| CLO-L9b | operator (legal-risk) | Ruled by CLO agent, 2026-12-24: "CLO L9b screened the private-pair measurement only (PASS WITH CONDITIONS); the founder decided on 2026-12-24 not to run it, so that screen lapses unused, does not cover the fork-network admission check, and must be redone before any private-pair run; FR-S2 for private repositories is closed by decision and control, not by measurement." No committed copy of the L9b result was found; the source is the 2026-12-24 session. |
+| CPO sign-off | operator (brand) | Ruled by CPO agent, 2026-12-24: signed off at plan time for State B only, and rules again before State C. Conditions: state the threshold and failure in the plan; a missing or malformed field refuses and revokes; record the deleted-fork residual and never claim fork content is unreachable; #13946 item 4 stays open until the CLO confirms on the diff. |
+| CPO-TEXT `refusedForkNetwork` | taste | Ruled by CPO agent, 2026-12-24: the text in the plan's Design section, byte for byte, for both uses. "Fork" stays undefined; the copywriter had suggested defining it. |
+| REVIEW-1 merge the missing-field reason into `malformed-reply` (simplicity review) | technical | Not adopted: T2 ruled two reasons, and the `reason` value is the only signal that separates a changed fork field from any other bad reply. |
+| REVIEW-2 measure a private repository before the code; carry the repository and condition in the refusal (advisor consult) | technical | Not adopted. The founder ruled out private test repositories and any install change, so the check happens in the first dev flag-on session, a blocking line on #13946. The CPO and CLO rulings keep the repository out of the text, the log and Sentry. |
+| REVIEW-3 "only in a new conversation" was false | taste | Ruled by CPO agent, 2026-12-24: the sentence ends "and not in this session; a new conversation picks up the change", because an idle conversation starts a new session and mints again. |
+| REVIEW-4 sessions without the broker (architecture review) | technical | Adopted as a sixth ADR residual: with the flag off, or unreadable while its mirror is 0, a session gets today's unscoped token without this check. That fallback is an earlier CTO ruling (R1) and does not change here. The runbook will say not to use flag-off as a remedy for a fork refusal. |
+
+## CLO diff-level confirmation, due before the PR is marked ready
+
+1. Every existing readback refusal is unchanged. The new check covers every repository in the reply. Missing visibility counts as not public, and missing fork fields refuse.
+2. Each new refusal revokes the token and never falls back to an unscoped one.
+3. The mint log carries only `{installationId, reason}`. The Sentry event carries only tag `stage` and `extra: {conversationId}`.
+4. The notice is constant and names no repository or person. It does not say that forks exist, because the check also refuses when forking is only allowed.
+5. `b1-seam.ts` changes in comments only. `issue-alerts.tf` is untouched and the alert filter stays `mint-failed,spawn-failed`.
+6. `resolveBrokerPosture`, the permission map, migration 202, `B11_NOTICE_VERSION`, `docs/legal/` and `knowledge-base/legal/` are untouched. The flag reads 0 in dev and prd.
+
+**Result:** pending until the diff exists.
