@@ -160,10 +160,20 @@ Consequences above.
 ## Amendment — 2026-12-24 (#14252): the `W=2` flip failed its reliability gate
 
 `ci.yml` stays serial. The flip to `SOLEUR_TEST_JOBS: "2"` (`#14581`) was closed
-unmerged after a second paired A/B: `tests/scripts/scratch-residue` went red in
-two `W=2` runs (`#13330`), and one suite red twice at `W=2` fails that gate. The
-speed gate had no verdict (2 of 5 pairs complete, cuts 0.422 and 0.502); balance
-and completeness passed. This supersedes the `W=2` reliability result in
-Decision 3 of the 2026-12-15 amendment. The gate table is on `#14252`, which
-stays open. Point 4(b) there is settled: `main-health-monitor.yml` uploads
-serial timing artifacts since `#14513` (ADR-240, 2026-12-21 amendment).
+unmerged after a new paired A/B (`W=1` vs `W=2`), run under its own four gates:
+
+- **Series 1** passed all four (5 pairs, median slowest-leg cut 0.384). It could
+  not decide the flip: `main` then moved suites between legs, and the protocol
+  requires both arms to be measured again after such a move.
+- **Series 2** failed reliability: `tests/scripts/scratch-residue` went red in
+  two `W=2` runs, and one suite red twice in that arm fails the gate, with no
+  restart. It stopped there with 2 of 5 pairs complete, so speed had no verdict.
+  Balance passed (this gate limits the change in the mean ratio to 0.15, not the
+  ratio itself to 1.30 as in 2026-12-15), and so did completeness.
+
+`scratch-residue` was already a known flake, first seen in a serial leg
+(`#13330`), and the counts are too small to show that `W=2` makes it more
+frequent. The gate table is on `#14252`, which stays open.
+
+Point 4(b) of the 2026-12-15 amendment is settled: `main-health-monitor.yml`
+uploads serial timing artifacts since `#14513` (ADR-240, 2026-12-21 amendment).
