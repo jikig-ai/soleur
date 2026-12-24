@@ -85,7 +85,7 @@ re_zip="^$A/artifacts/([0-9]+)/zip\$"
 re_art="^$A/artifacts/([0-9]+)\$"
 re_table="^$R/contents/scripts/suite-shard-legs\\.tsv\\?ref=([0-9a-f]{40})\$"
 re_issue="^$R/issues/([0-9]+)\$"
-if [ "$2" = "$R/pulls/14581" ]; then serve "$FX/pull.json"
+if [ "$2" = "$R/pulls/14663" ]; then serve "$FX/pull.json"
 elif [[ "$2" =~ $re_list ]]; then serve "$FX/runs-p${BASH_REMATCH[1]}.json"
 elif [[ "$2" =~ $re_jobs ]]; then serve "$FX/jobs-${BASH_REMATCH[1]}-p${BASH_REMATCH[2]}.json"
 elif [[ "$2" =~ $re_arts ]]; then serve "$FX/arts-${BASH_REMATCH[1]}.json"
@@ -181,7 +181,7 @@ def issue(n, state="open", closed_at=None):
 
 
 def write(runs, merged_at=iso(T0)):
-    dump("pull.json", {"number": 14581, "merged_at": merged_at})
+    dump("pull.json", {"number": 14663, "merged_at": merged_at})
     issue(9001); issue(9002)
     newest = sorted(runs, key=lambda r: r["created"], reverse=True)
     rows = [{"id": r["id"], "run_number": r["num"], "created_at": iso(r["created"]),

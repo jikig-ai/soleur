@@ -1,6 +1,6 @@
 # A/B measurements: `test-scripts` at one vs two suites at a time (#14252 PR-B)
 
-Status: **FAIL on gate 2 (reliability), 2026-12-24. The flip is not merged.** Series 1 passed all four gates but was superseded by the P11 re-measurement; series 2 stopped after 3 of 5 pairs were dispatched. Rules: the "A/B Protocol" section of `knowledge-base/project/plans/2026-12-23-ci-flip-test-jobs-2-after-ab-plan.md`. Gate arithmetic: `ab_gates.py` in this directory. Both are frozen with the PR head at the green smoke.
+Status: **attempt 2 (series 3) in progress, PR #14663.** Attempt 1 (series 1 and 2, PR #14581) failed gate 2 on 2026-12-24, and none of its numbers count for series 3. Series 1 passed all four gates but was superseded by the P11 re-measurement; series 2 stopped after 3 of 5 pairs were dispatched. Rules: the "A/B Protocol" section of `knowledge-base/project/plans/2026-12-23-ci-flip-test-jobs-2-after-ab-plan.md`. Gate arithmetic: `ab_gates.py` in this directory. Both are frozen with the PR head at the green smoke.
 
 - **W=2 arm:** the frozen head of `feat-one-shot-14252-pr-b-test-jobs-2`.
 - **W=1 arm:** `ab-14252-w1`, the same head minus the `SOLEUR_TEST_JOBS` line.
@@ -23,18 +23,17 @@ The W=4 difference is explained. The probe reads timings through `merge_tsv` in 
 
 ## Flake table
 
-Suites with a confirmed red in a serial `test-scripts` leg and an open issue. All issues were open on 2026-12-23. The probe holds the same table between its `FLAKES` markers.
+The table of series 3. Suites with a confirmed red in a serial `test-scripts` leg and an open issue. All issues were open on 2026-12-24. The probe holds the same table between its `FLAKES` markers. Series 1 and 2 also had `tests/scripts/scratch-residue` (#13330) and `plugins/soleur/test/cf-token-scope.test.sh` (#13380). Both causes are fixed, so a red in either now counts as untabled.
 
 | Suite | Issue |
 |---|---|
 | `scripts/content-publisher` | #14572 |
 | `tests/scripts/keyward-enroll-readback` | #14559 |
-| `tests/scripts/scratch-residue` | #13330 |
 | `plugins/soleur/test/review-seat-guard-hook.test.sh` | #13964 |
 | `scripts/test-contention` | #12254 |
-| `plugins/soleur/test/cf-token-scope.test.sh` | #13380 |
 | `plugins/soleur/test/hold-gate-eval.test.sh` | #13508 |
 | `scripts/test-all-killed-classification` | #14587 |
+| `plugins/soleur/scripts/delegation-verify.test.sh` | #14665 |
 
 Not in the table: `plugins/soleur/skills/mastra/test/privacy-check.test.sh`. Its red (run 48522972247) was #13892, fixed and closed on 2026-12-10, so a new red would be a new defect.
 
@@ -64,6 +63,14 @@ A row is added when the run is dispatched and completed when it ends. Discarded 
 | 16 | W2 | S2-2 | 51486535756 | 2f1821774bedd4d817e10571e2057aafa0c837ba | 2026-12-24T01:53:57Z | ok | 1390 | 1.610 | none | 1 |
 | 17 | W1 | S2-3 | 51490349457 | 92f2b1b638feb360bc7a7b5859a0c1223bbf52fa | 2026-12-24T02:19:17Z | ok | 2149 | 1.336 | none | 1 |
 | 18 | W2 | S2-3 | 51495951411 | 2f1821774bedd4d817e10571e2057aafa0c837ba | 2026-12-24T02:56:48Z | red, discarded; gate 2 FAIL, series stopped | | | 6/12: `tests/scripts/scratch-residue` again, tabled flake #13330, same signature (22 of 224); 12/12: `plugins/soleur/test/cf-token-scope.test.sh`, tabled flake #13380, same signature (D10, 678 passed, 1 failed) | 0 |
+
+## Run ledger, series 3 (attempt 2)
+
+- **Series 3 frozen SHA (W=2 head):** not set yet.
+- **Series 3 W=1 tip:** not set yet.
+
+| # | Arm | Pair | Run | headSha | Dispatched (UTC) | Result | Slowest leg (s) | Ratio | Red legs | merge_group runs active |
+|---|---|---|---|---|---|---|---|---|---|---|
 
 ## Gate table
 

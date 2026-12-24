@@ -30,3 +30,9 @@
 - constraint: never adopt W=2 prices
 - constraint: issues need the meta/machinery label plus User-Impact, Fix-Size and Mandated-By lines, with bodies written under .soleur/runs/
 - constraint: workflow dispatches one at a time, watched with Monitor
+
+## Attempt 2 (2026-12-24)
+- run_health_dir: .soleur/runs/feat-one-shot-14252-pr-b-test-jobs-2-20261224T205719Z
+- PR: #14663 (draft). D10 fix: PR #14664.
+- cto_spawns=1 (rulings P14 to P19)
+- Plan reused with an "Attempt 2" section; no new planning subagent (plan artifact was complete).

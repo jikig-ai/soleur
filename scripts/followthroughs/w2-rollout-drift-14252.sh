@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # w2-rollout-drift-14252.sh — did SOLEUR_TEST_JOBS=2 hold on merge_group? (#14252 AC4)
 #
-# PR #14581 runs two suites at a time in ci.yml's `test-scripts` legs. This
+# PR #14663 runs two suites at a time in ci.yml's `test-scripts` legs. This
 # probe judges the FIRST five merge_group runs after that merge whose legs are
 # all green. The window is fixed: a run whose evidence is lost is never replaced
 # by a later one (CTO P3). Runs with no `test-scripts` legs and cancelled runs
@@ -88,16 +88,15 @@ BASELINE_NEWEST5 = ""
 FLAKES = {
     "scripts/content-publisher": 14572,
     "tests/scripts/keyward-enroll-readback": 14559,
-    "tests/scripts/scratch-residue": 13330,
     "plugins/soleur/test/review-seat-guard-hook.test.sh": 13964,
     "scripts/test-contention": 12254,
-    "plugins/soleur/test/cf-token-scope.test.sh": 13380,
     "plugins/soleur/test/hold-gate-eval.test.sh": 13508,
     "scripts/test-all-killed-classification": 14587,
+    "plugins/soleur/scripts/delegation-verify.test.sh": 14665,
 }
 # FLAKES-END
 
-PR = 14581
+PR = 14663
 WIDTH = 2
 WINDOW = 5
 RATIO_SLACK = 0.15

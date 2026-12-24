@@ -44,3 +44,16 @@ Plan: `knowledge-base/project/plans/2026-12-23-ci-flip-test-jobs-2-after-ab-plan
 - [ ] 6.1 Set `earliest` to the PR's `merged_at`.
 - [ ] 6.2 Comment on #14252, #14478 and #14543.
 - [ ] 6.3 Still unmerged on day 6: move `earliest`, or remove the directive and label.
+
+## 7. Attempt 2 (PR #14663, series 3)
+
+Sections 4.3 to 6.3 above are superseded by this list.
+
+- [x] 7.1 Merge main, fix #13380 (PR #14664, same commit here), refresh the flake table, point the probe at #14663.
+- [ ] 7.2 Affected gate, secret scan, push. Review of the branch before the freeze.
+- [ ] 7.3 W=2 smoke until 12 legs are green. Record the frozen SHA, build `ab-14252-w1`, secret scan, push it.
+- [ ] 7.4 Run 5 pairs, W1 then W2, one run at a time. If Gate 1 is inconclusive, exactly 3 more pairs, once.
+- [ ] 7.5 Run `ab_gates.py`, write the gate table, delete the W=1 branch and worktree.
+- [ ] 7.6 FAIL: post every series on #14252, close #14663, correct ADR-238 and the two runbooks in a small PR, stop.
+- [ ] 7.7 PASS: compute the baseline, write it into the probe, amend ADR-238, ADR-240, ADR-242 and the runbooks, enroll #14252, run the probe once (expect exit 2), mark ready.
+- [ ] 7.8 After the merge: 6.1 to 6.3 above.

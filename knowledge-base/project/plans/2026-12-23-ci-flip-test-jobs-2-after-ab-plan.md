@@ -4,7 +4,7 @@ date: 2026-12-23
 slug: ci-flip-test-jobs-2-after-ab
 branch: feat-one-shot-14252-pr-b-test-jobs-2
 issue: 14252
-refs: [14252, 11556, 14581, 14478, 14545]
+refs: [14252, 11556, 14663, 14581, 14478, 14545]
 type: chore
 lane: cross-domain
 brand_survival_threshold: none
@@ -24,6 +24,20 @@ requires_cpo_signoff: false
 2. Every way the series can stop now has one defined outcome, with at most one restart.
 3. The probe treats a leg hung to the 60 min limit as red, reads label tables of runs that never reached main, and traces a red leg that later went green.
 4. A/B runs are identified by dispatch time and novelty, because the newest-run lookup can return the arm's previous run.
+
+## Attempt 2 (2026-12-24)
+
+Series 2 failed gate 2 on `scratch-residue`. That flake is fixed on main (#14627), so the owner asked for a new attempt from the start: PR #14663, series 3, no old number reused. **Where this section and the text below differ, this section applies** (rulings P14 to P19 in `decision-challenges.md`).
+
+- **PR.** Every mention of #14581 as the PR to merge, close or watch means #14663. The probe and its test name #14663.
+- **Before the smoke.** Main is merged. The cause of #13380 is fixed: PR #14664, with the same commit on this branch, so both arms contain it and the series does not wait for that PR.
+- **Flake table.** `scratch-residue` and `cf-token-scope` are out, because their causes are fixed: a red in either is an untabled red. `plugins/soleur/scripts/delegation-verify.test.sh` (#14665) is in: red in serial run 51465446860. The other six rows stay.
+- **Smoke.** A red in `scratch-residue` or `cf-token-scope` stops the attempt for diagnosis. It may not be lane-tagged and smoked again.
+- **P11 is narrower.** A change on main may supersede a PASS or an unfinished series, never a FAIL or a gate that is already unreachable.
+- **A gate FAIL is final.** The flip is dropped, and fixing another flake does not earn a third attempt. Only a material change to the width-2 design (scheduler, lanes, leg topology or runner size), under a new plan that starts at 8 pairs, can reopen it.
+- **NO VERDICT** allows P10's one restart (series 4). A second one ends the flip on the same terms.
+- **Already done.** The old probe's deletion shipped in #14615, so no verdict ships it again.
+- **Report** every series on #14252, including the series 2 FAIL.
 
 ## Overview
 
