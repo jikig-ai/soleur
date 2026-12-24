@@ -243,12 +243,13 @@ FXW="$TESTROOT/fx-work"
 assert_fixture_dir "$FXW"
 mkdir -p "$FXW/lib" "$FXW/m" "$FXW/scripts/lib"
 : > "$FXW/lib/helper.sh"
+# The trace goes through stderr, because bash 3.2 has no BASH_XTRACEFD. fd 8 keeps the row's own stderr.
+TRACE_ON='PS4="+@T "; exec 8>&2 2> trace.out; set -x'
+TRACE_OFF='{ set +x; } 2>/dev/null; exec 2>&8 8>&-'
 # traced <setup> <call> <after>: run <call> with a prefixed trace and print "<trace lines>|<output of after>".
 traced() {
   TR_CALL="$2" derive_run "$FXW" "$1"'
-    exec 9> trace.out; BASH_XTRACEFD=9; PS4="+@T "
-    set -x; eval "$TR_CALL"; { set +x; } 2>/dev/null
-    exec 9>&-; unset BASH_XTRACEFD
+    '"$TRACE_ON"'; eval "$TR_CALL"; '"$TRACE_OFF"'
     printf "%s|" "$(grep -cE "^\++@T " trace.out)"; '"$3" 2>/dev/null
 }
 # grows <id> <what> <min lines at N> <growth from x100> <growth to x100> <result N> <result 2N> <want N> [want 2N]
@@ -421,7 +422,8 @@ if [[ "$_i5" == "^lib/second.sh ^lib/helper.sh;;^lib/helper.sh;END" ]]; then pas
 
 # ---- #13221: the assignment fast path reads a line exactly as the two regexes do ---------------------------------
 # The regexes stay in the function as the definition, so the oracle is the SAME function with the fast path switched off. Both
-# sides print the variable map where it is complete. The expected map is also written out, so a fault in both cannot pass.
+# sides print the variable map where it is complete. The expected map is also written out, so a fault in both cannot pass,
+# except for the two lines with an invalid byte: how a C locale reads one depends on the host.
 cases=$((cases + 1))
 printf '%s\n' 'A="x" y "z" t' 'B=plain rest' 'C=' 'D="open' 'E=a"b' "F='q'" $'\t G="tab"' 'export H="exp"' 'declare -r I="dec"' \
   'J="k=v=w"' 'K=v"w"' 'L=""' 'M=1 N="2"' "O=a'b" $'Q="a\xffb"' $'S=a\xffb' > "$FXW/assign.sh"
@@ -437,7 +439,7 @@ asg_map() { # asg_map <locale> <fast|regex>
 }
 _asg_want='A=x" y "z;B=plain;E=a;G=tab;H=exp;I=dec;J=k=v=w;K=v;L=;M=1;O=a;'
 _asg_c="$(asg_map C fast)"; _asg_cr="$(asg_map C regex)"
-if [[ "$_asg_n" == "1/1" && "$_asg_c" == "$_asg_cr" && "$_asg_c" == "$_asg_want"$'Q=a\xffb;S=a\xffb;' ]]; then
+if [[ "$_asg_n" == "1/1" && "$_asg_c" == "$_asg_cr" && "$_asg_c" == "$_asg_want"* ]]; then
   pass "P1: the assignment fast path and the regexes build one map"
 else
   fail "P1: anchors $_asg_n, fast $(printf '%q' "$_asg_c") regex $(printf '%q' "$_asg_cr")"
@@ -460,7 +462,7 @@ cases=$((cases + 1))
 printf 'A="x"\nB=y\n' > "$FXW/plain.sh"
 printf 'A="x"\nexport B="y"\n' > "$FXW/exported.sh"
 _p3="$(derive_run "$FXW" 'for f in plain.sh exported.sh; do
-    exec 9> trace.out; BASH_XTRACEFD=9; PS4="+@T "; set -x; _affected_file_edges_uncached "$f"; { set +x; } 2>/dev/null; exec 9>&-; unset BASH_XTRACEFD
+    '"$TRACE_ON"'; _affected_file_edges_uncached "$f"; '"$TRACE_OFF"'
     printf "%s;" "$(grep -c "=~ .*declare" trace.out)"; done' 2>/dev/null)"
 if [[ "$_p3" == "0;1;" ]]; then pass "P3: plain assignment lines never reach the regexes"; else fail "P3: regex matches '${_p3:0:160}' (want '0;1;')"; fi
 
