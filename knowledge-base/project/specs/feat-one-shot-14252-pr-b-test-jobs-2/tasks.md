@@ -33,7 +33,7 @@ Plan: `knowledge-base/project/plans/2026-12-23-ci-flip-test-jobs-2-after-ab-plan
 ## 5. Verdict
 
 - [x] 5.1 Run `ab_gates.py`, write the gate table, delete the W=1 branch and worktree.
-- [ ] 5.2 FAIL, or NO VERDICT with no restart left: post the table on #14252, close #14581, ship the probe deletion separately, stop.
+- [x] 5.2 FAIL, or NO VERDICT with no restart left: post the table on #14252, close #14581, ship the probe deletion separately, stop. Done 2026-12-24: reliability gate failed, #14581 closed unmerged, deletion shipped in #14615. The PASS path (5.3 to 6.3) does not apply. A new attempt needs #13330 fixed first.
 - [ ] 5.3 PASS: compute the serial baseline, write it into the probe and `ab-measurements.md`.
 - [ ] 5.4 Amend ADR-238. Correct ADR-240, ADR-242 and the two runbooks.
 - [ ] 5.5 Enroll #14252 (label, directive with `secrets=GH_TOKEN`, `earliest` 7 days ahead), read it back, run the probe once (expect exit 2).
