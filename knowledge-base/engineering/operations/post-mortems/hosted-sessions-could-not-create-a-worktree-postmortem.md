@@ -29,7 +29,7 @@ resolved
 
 ## Symptom
 
-Every command of `worktree-manager.sh` ended in the hosted sandbox with `line 1098: /dev/fd/63: No such file or directory`. The skills that begin with a worktree (`soleur:go`, `soleur:work`, `soleur:one-shot`) could not start their work there.
+Every command of `worktree-manager.sh` ended in the hosted sandbox with `line 1098: /dev/fd/63: No such file or directory`. The skills that begin by creating a worktree (`soleur:work`, `soleur:one-shot`) could not start their work there.
 
 ## Incident Timeline
 
@@ -66,7 +66,7 @@ system: a release.
 
 ## Resolution
 
-PR #14610 reads each command's output through a pipe into an array, in all ten places. The cleanup commands now keep everything when they cannot see any process.
+PR #14610 reads each command's output through a pipe into an array, in all ten places. The cleanup commands now keep every directory that has files in it when they cannot see any process.
 
 ## Recovery verification
 
