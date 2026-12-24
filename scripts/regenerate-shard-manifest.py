@@ -326,6 +326,8 @@ def qualifying_runs(workflow, group, n):
           has kept every monitor run red since 2026-12-10; coupling the price
           source to an unrelated job would block it indefinitely).
       ci.yml — `--event merge_group --status success` (the green queue runs).
+          No caller today: `--workflow ci.yml` lists through green_main_runs().
+          Kept for the next #14252 attempt, which compares both windows.
     A candidate qualifies when run_disqualifier() returns None (every
     `<job> (k/N)` matrix job concluded success, exact names, jobs API
     paginated; N/N group artifacts listed and unexpired, no download). N is
@@ -1010,7 +1012,7 @@ def drift_report_group(group, manifest_path, durations_path, dirs,
     pricing. Emission contract (stdout, one row per line):
       RUN_MODE <group> jobs=<sorted distinct widths> source=timings-dir files=<n>
         — the window's run mode (#14252): annotated, never refused — W>1
-        windows are what Gate 3, the AC4 probe and the weekly watch read.
+        windows are what a #14252 A/B and its later drift watch read.
       DRIFT_ROW <group> <label> <committed_ms> <fresh_median_ms> <timed>/<sampled>
         — one per src=floor or src=estimate row that measured in >= 1 sampled
         run (an estimate that finally measures IS the drift event this probe
@@ -1046,8 +1048,8 @@ def drift_report_group(group, manifest_path, durations_path, dirs,
     stamps = []
     per_run = [fetch_timings_from_dir(d, artifact_re, stamps=stamps)
                for d in dirs]
-    # Annotate, never refuse: Gate 3, the AC4 probe and the weekly watch all
-    # read W>1 windows through this report (#14252).
+    # Annotate, never refuse: a #14252 A/B reads its W>1 windows through this
+    # report, and so would a drift watch after a flip.
     print(run_mode_line(group, stamps, "timings-dir"))
     sampled = len(per_run)
     samples = {}
