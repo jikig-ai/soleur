@@ -17,8 +17,8 @@ destroy in the same push, so nothing else could share that push.
 
 **The queue gate.** Gate G6 in that PR's plan (`knowledge-base/project/plans/archive/20261223-210324-2026-12-22-feat-flip-read-token-tier-b-cutover-pr2-plan.md`) said:
 read every queue entry before the merge command and again right after enqueueing. If a check fails after enqueueing, dequeue and start again. PR #14613 changes `apps/web-platform/infra/sentry/`, an apply push
-path. It joined the queue behind ours. We dequeued, enqueued again, and it joined behind us again. The gate had no other
-answer than to dequeue each time, and on a busy queue that may never end.
+path. It joined the queue behind ours. We dequeued, enqueued again, and it joined behind us again. On a busy queue that may
+never end.
 
 **The red suites.** Four local suites failed on the PR's tree. None of the failures came from the diff: three came from this host, one from a
 race in its own fixture.
@@ -35,7 +35,7 @@ on three facts:
   `apply-sentry-infra.yml` reads `[ack-destroy]` from every commit of a push, so a shared push would have acked its
   destroys too.
 
-We kept our place. The push to `main` carried our one commit, and the apply destroyed exactly one resource (run 51562837430).
+The push to `main` carried our one commit, and the apply destroyed exactly one resource (run 51562837430).
 The dissent is on record: a strict reading of G6 says dequeue. Looking back, only the first two facts decided it. With one build at a time, the later entry gets no checks until ours has landed, so the merge limit of 3 cannot
 group them.
 
@@ -53,7 +53,7 @@ and turned green. For the last two only the mechanism was shown:
 
 A gate that reads a moving queue needs a rule for each moment of arrival. For an entry that joins after ours, the useful
 question is "can it share our push?". Presence alone is the wrong test, because only the other
-author controls it. Write that rule before the merge, with the queue settings beside it.
+author controls it.
 
 A red suite on an unrelated diff is a claim about the host until the cause is removed and the suite turns green. "It also
 fails on `main`" shows only that the diff is innocent. It does not name the cause.

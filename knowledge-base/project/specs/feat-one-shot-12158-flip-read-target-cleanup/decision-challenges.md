@@ -29,9 +29,13 @@ Branch `feat-one-shot-12158-flip-read-target-cleanup`. Written during planning, 
 | A5 Second acked repair after `main` moved (SEC-5; corrects R3) | technical | Ruled by CTO agent, 2026-12-24: the go must name every pending destroy, and the addresses must match the count in the error line - the refused path lists at most 20 and leaves out replacements. |
 | A6 Repair apply fails after the destroy (AS-7) | technical | Ruled by CTO agent, 2026-12-24: run the check again first - a second ack with nothing of its own to destroy could only release someone else's delete. |
 | A7 Revert rule step 2 (PR-3) | technical | Ruled by CTO agent, 2026-12-24: use the check that cannot pass on a failed read - D2 covered step 1 only. |
+| V-1 Which applies the check reads (amends A1) | technical | Ruled by CTO agent, 2026-12-24: every ack-reading workflow whose push paths the PR touches - each of the four reads the ack for its own state, so a refused `infra/github` delete leaves the web-platform job green. Dissent: the check does not see a destroy caused by a change outside Terraform; that gap is older than this PR. |
+| V-2 The newest apply is not at `success` (amends A1) | technical | Ruled by CTO agent, 2026-12-24: dispatch the workflow from `main` on its own owner go - a dispatch cannot carry the ack, but it is a real apply, and the text says so and covers all three outcomes. |
+| V-3 The refused apply can be old (amends A5) | technical | Ruled by CTO agent, 2026-12-24: it must be the workflow's newest push run - a skipped or displaced newer run is what makes the list incomplete. Dissent: a strict reading would dispatch every time. |
 
 "These" in the merge row are the five merge conditions in the plan's pre-merge acceptance criteria. The plan cites that row as D6.
 
 Rows R1 to R6 answer the review panel on `4d6d28a64c` (8 seats, no P1). Rejected on evidence: F3 (the one-day certificate is in
 `inngest-host.test.sh`, as #14614 says) and F4 (that `-target` is typed by hand after a PR 2 revert).
 Rows A1 to A7 answer fix round 1 on `6bf5ad719b`; they are a follow-up to the same CTO consultation, not a third one.
+Rows V-1 to V-3 answer the verification seat on `d3e6d9800e`.

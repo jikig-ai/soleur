@@ -1605,8 +1605,10 @@ still prints `1`, later infrastructure applies stop at the destroy guard, and a 
 - `main` has not moved: re-run that run.
 - `main` has moved: merge another acked PR on a push path. It releases every pending destroy, so the go must name them all.
   Read the newest refused apply: its error line gives the count of destructive changes, its `will be destroyed` lines the
-  addresses. If the count is higher than the addresses listed, stop: replacements and nested removals are not listed, and
-  must be identified first.
+  addresses. It must be that workflow's newest push run. If a newer one was skipped, displaced or failed before the guard,
+  dispatch `manual-rerun` from `main` first, on its own owner go: it cannot carry the ack, so it stops at the guard and
+  prints the current list. If the count is higher than the addresses listed, stop: replacements and nested removals are not
+  listed, and must be identified first.
 
 If the apply is green but planned no destroy and the command still prints `1`, state does not hold the secret: delete it with
 `gh secret delete DOPPLER_TOKEN_INNGEST_FLIP_READ --repo jikig-ai/soleur`, on its own owner go. Once the command prints

@@ -1197,10 +1197,23 @@ or `commits.totalCount`, as qualifying. A sibling carrying `[skip-web-platform-a
 same group suppresses the whole apply, acked destroy included; one carrying its own deletes rides
 the ack. If any entry AHEAD of yours qualifies, dequeue yours (`dequeuePullRequest`). Its landing is not enough to
 re-arm: your apply plans the whole of `main`, so a delete that was refused, skipped or displaced is still pending, and
-your ack would release it. Before you enqueue or re-arm any acked PR, the newest push run of
-`apply-web-platform-infra.yml` on `main` must have finished with its `apply` job at `success`. Read the job, not the run:
-a run suppressed by the skip token is green with `apply` skipped. Otherwise get the pending delete approved or reverted
-first. Only exception: the owner's go for your PR names every pending delete. **Why:** #12878 — the read for #13218 checked one of three entries
+your ack would release it.
+
+Before you enqueue or re-arm any acked PR, read the newest push run on `main` of every ack-reading workflow whose push
+paths your PR touches (the four are listed below). It must have finished with its `apply` job at
+`success`. Read the job, not the run: a run suppressed by a skip token is green with `apply` skipped.
+
+If the job is not at `success`, dispatch that workflow from `main` on its own owner go, while its concurrency group is
+idle (web-platform: `apply_target=manual-rerun`). This is a real apply of everything pending that destroys nothing. It
+cannot carry the ack, so it ends in one of three ways:
+
+- `apply` succeeds: this counts as the check.
+- It stops at the destroy guard: a destroy is pending. Get it approved or reverted first.
+- It fails for another reason: fix that first, then check again.
+
+Only exception: the owner's go for your PR names every pending destroy.
+
+**Why:** #12878 — the read for #13218 checked one of three entries
 and missed #13208, which carried push paths and the skip token; caught only by a later re-read.
 
 An entry that joins BEHIND an acked PR: what decides is whether it can share your push. Keep your place, and
