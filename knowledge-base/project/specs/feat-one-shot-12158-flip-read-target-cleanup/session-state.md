@@ -37,3 +37,4 @@
 - Panel head: `4d6d28a64c`. Class code, tier none, 8 of 8 seats reported: 0 P1. Findings are in the run directory, `seats/`.
 - CTO rulings on the findings: rows R1 to R6 of `decision-challenges.md`. Rejected: F3 and F4.
 - Owed after this PR: TDR-2 and the relay rollback text go on #12158, SEC-2b goes on #13337.
+- Fix round 1 on `6bf5ad719b`: 7 of 7 seats reported, 0 P1. Answers: rows A1 to A7. The build-limit date was corrected too.

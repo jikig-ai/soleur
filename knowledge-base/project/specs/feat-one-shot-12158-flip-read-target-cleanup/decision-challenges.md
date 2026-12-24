@@ -22,8 +22,16 @@ Branch `feat-one-shot-12158-flip-read-target-cleanup`. Written during planning, 
 | R4c SEC-2b drift report cut before refresh lines are dropped | technical | Ruled by CTO agent, 2026-12-24: attach to #13337 - it edits the scrub directly after that line, so one PR and one fixture cover both. |
 | R5 Relay rollback text (PR-1) | technical | Ruled by CTO agent, 2026-12-24: leave the script alone, name it in the PR body and add it to the arm-token consumer PR's list on #12158 - the text fails safe and the file is outside merge condition 1. |
 | R6 C8 condition (F5) | technical | Ruled by CTO agent, 2026-12-24: C8 is satisfied - run 51562837430 logged the destroy and run 51582250838 is the G7 rehearsal, which passed. |
+| A1 Re-arm after an entry ahead (SEC-4, AS-4; corrects R1) | technical | Ruled by CTO agent, 2026-12-24: landing is not enough: the newest push apply must have its `apply` job at `success`, unless the owner's go names every pending delete - a refused, skipped or displaced delete stays pending and the next ack releases it. Dissent: this also blocks an acked PR after an unrelated apply failure. |
+| A2 Members of the concurrency group (S4) | technical | Ruled by CTO agent, 2026-12-24: list the six workflows and the grep that finds them - the list can change. |
+| A3 "Starts at once" (CQ-5, PERF-2, PERF-4, AS-6, SEC-6; corrects R1) | technical | Ruled by CTO agent, 2026-12-24: name the exception for `apply-deploy-pipeline-fix.yml` paths and check after the merge that the apply is in progress - in six same-push pairs that run went first. Displacement fails closed, so the place is kept. Dissent: a strict reading would dequeue. |
+| A4 Condition (3) fails (AS-5) | technical | Ruled by CTO agent, 2026-12-24: dequeue whatever the other two say - it alone decides whether the ack can be lost. |
+| A5 Second acked repair after `main` moved (SEC-5; corrects R3) | technical | Ruled by CTO agent, 2026-12-24: the go must name every pending destroy, and the addresses must match the count in the error line - the refused path lists at most 20 and leaves out replacements. |
+| A6 Repair apply fails after the destroy (AS-7) | technical | Ruled by CTO agent, 2026-12-24: run the check again first - a second ack with nothing of its own to destroy could only release someone else's delete. |
+| A7 Revert rule step 2 (PR-3) | technical | Ruled by CTO agent, 2026-12-24: use the check that cannot pass on a failed read - D2 covered step 1 only. |
 
 "These" in the merge row are the five merge conditions in the plan's pre-merge acceptance criteria. The plan cites that row as D6.
 
 Rows R1 to R6 answer the review panel on `4d6d28a64c` (8 seats, no P1). Rejected on evidence: F3 (the one-day certificate is in
 `inngest-host.test.sh`, as #14614 says) and F4 (that `-target` is typed by hand after a PR 2 revert).
+Rows A1 to A7 answer fix round 1 on `6bf5ad719b`; they are a follow-up to the same CTO consultation, not a third one.

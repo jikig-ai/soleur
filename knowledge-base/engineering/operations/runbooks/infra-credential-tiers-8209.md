@@ -1566,9 +1566,10 @@ written before the cutover):
    line, or the create is never planned.
 2. Confirm that the repo secret exists again, whatever the apply's result was (a newer run can displace it, or can
    already have created the secret):
-   `gh secret list --repo jikig-ai/soleur | grep -c '^DOPPLER_TOKEN_INNGEST_FLIP_READ'` prints `1`. Dispatch no host
-   replace before it does: the reverted job would read an empty secret. If it prints `0`, dispatch the whole per-merge
-   plan from `main`, on its own owner go; a create needs no ack:
+   `gh secret list --repo jikig-ai/soleur --json name --jq '[.[]|select(.name=="DOPPLER_TOKEN_INNGEST_FLIP_READ")]|length'`
+   must print `1`. No output means the read failed: read again, do not dispatch. Dispatch no host replace before it prints
+   `1`: the reverted job would read an empty secret. If it prints `0`, dispatch the whole per-merge plan from `main`, on its
+   own owner go; a create needs no ack:
    `gh workflow run apply-web-platform-infra.yml --repo jikig-ai/soleur --ref main -f apply_target=manual-rerun -f reason='recreate the flip-read repo secret after the PR 2 revert'`.
    Do not re-run the old run: it would apply an older tree over a newer one.
 3. Delete the Tier-B key with the command below, then confirm with a names-only read that the name is absent.
@@ -1596,10 +1597,18 @@ must print `0`; no output means the read failed. (While PR 2 is reverted, `1` is
 
 If it prints `1`, a PR must restore the bare `-target` line and carry `[ack-destroy]` alone on a line of a commit body, on a
 new owner go. A PR that also deletes the resource block (PR 2 landed again after a revert) needs the census entry too. The
-ack counts only for that one push, and a `manual-rerun` dispatch cannot carry it. If that push's apply is displaced or
-fails, every later infrastructure apply stops at the destroy guard: on a new owner go, re-run that run if `main` has not
-moved, otherwise merge another acked PR on a push path. If the apply is green but planned no destroy and the command still
-prints `1`, state does not hold the secret: delete it with
+ack counts only for that one push, and a `manual-rerun` dispatch cannot carry it.
+
+If that push's apply is displaced or fails, run the command again first. If it prints `0`, go to the last sentence. If it
+still prints `1`, later infrastructure applies stop at the destroy guard, and a retry needs a new owner go:
+
+- `main` has not moved: re-run that run.
+- `main` has moved: merge another acked PR on a push path. It releases every pending destroy, so the go must name them all.
+  Read the newest refused apply: its error line gives the count of destructive changes, its `will be destroyed` lines the
+  addresses. If the count is higher than the addresses listed, stop: replacements and nested removals are not listed, and
+  must be identified first.
+
+If the apply is green but planned no destroy and the command still prints `1`, state does not hold the secret: delete it with
 `gh secret delete DOPPLER_TOKEN_INNGEST_FLIP_READ --repo jikig-ai/soleur`, on its own owner go. Once the command prints
 `0`, a follow-up PR removes the line again.
 
