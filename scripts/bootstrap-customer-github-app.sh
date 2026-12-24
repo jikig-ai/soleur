@@ -451,13 +451,21 @@ PY
 
 preflight_customer_stage() {
   local bin
-  for bin in curl openssl python3 doppler; do
+  for bin in curl openssl python3; do
     if ! command -v "$bin" >/dev/null 2>&1; then
       echo "ERROR: required command missing: $bin" >&2
       exit 1
     fi
   done
   validate_customer_api_base
+  if [[ -n "${BOOTSTRAP_TMPFS_DIR:-}" && "${BOOTSTRAP_ALLOW_INSECURE_API_BASE:-0}" != "1" ]]; then
+    echo "ERROR: BOOTSTRAP_TMPFS_DIR override refused without test seam" >&2
+    exit 2
+  fi
+  if ! command -v doppler >/dev/null 2>&1; then
+    echo "ERROR: required command missing: doppler" >&2
+    exit 1
+  fi
 }
 
 customer_shred_file() {
@@ -1450,12 +1458,6 @@ if [[ "$STAGE" == "verify-binding" ]]; then
     echo "ERROR: required command missing: python3" >&2
     exit 1
   fi
-  if [[ -z "$VERIFY_BINDINGS_JSON_FILE" || "$VERIFY_PRE_INSTALL" -eq 0 ]]; then
-    if ! command -v doppler >/dev/null 2>&1; then
-      echo "ERROR: required command missing: doppler" >&2
-      exit 1
-    fi
-  fi
   if [[ "$VERIFY_PRE_INSTALL" -eq 0 ]]; then
     for bin in curl openssl; do
       if ! command -v "$bin" >/dev/null 2>&1; then
@@ -1464,6 +1466,16 @@ if [[ "$STAGE" == "verify-binding" ]]; then
       fi
     done
     validate_customer_api_base
+  fi
+  if [[ -n "${BOOTSTRAP_TMPFS_DIR:-}" && "${BOOTSTRAP_ALLOW_INSECURE_API_BASE:-0}" != "1" ]]; then
+    echo "ERROR: BOOTSTRAP_TMPFS_DIR override refused without test seam" >&2
+    exit 2
+  fi
+  if [[ -z "$VERIFY_BINDINGS_JSON_FILE" || "$VERIFY_PRE_INSTALL" -eq 0 ]]; then
+    if ! command -v doppler >/dev/null 2>&1; then
+      echo "ERROR: required command missing: doppler" >&2
+      exit 1
+    fi
   fi
 
   setup_customer_work_dir
@@ -2051,14 +2063,14 @@ fi
 # customer webhook delivery replay (dry-run by default; --apply to POST).
 # ---------------------------------------------------------------------------
 if [[ "$STAGE" == "redeliver-webhooks" ]]; then
-  preflight_customer_stage
-
   # Optional frozen-clock test seam (strictly gated behind BOOTSTRAP_ALLOW_INSECURE_API_BASE=1).
   NOW_UTC_OVERRIDE="${BOOTSTRAP_NOW_UTC:-}"
   if [[ -n "$NOW_UTC_OVERRIDE" && "${BOOTSTRAP_ALLOW_INSECURE_API_BASE:-0}" != "1" ]]; then
     echo "ERROR: BOOTSTRAP_NOW_UTC override refused without test seam" >&2
     exit 2
   fi
+
+  preflight_customer_stage
 
   # Validate timestamps, 72h window, and --audit-log path BEFORE touching Doppler/network.
   GIT_COMMON_DIR="$(git -C "$REPO_ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"

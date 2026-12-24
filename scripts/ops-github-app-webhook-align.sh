@@ -113,6 +113,11 @@ fi
 
 GITHUB_API_BASE="${GITHUB_API_BASE%/}"
 
+if [[ -n "${OPS_WEBHOOK_ALIGN_TMPFS_DIR:-}" && "${OPS_WEBHOOK_ALIGN_ALLOW_INSECURE_API_BASE:-}" != "1" ]]; then
+  printf 'ERROR: OPS_WEBHOOK_ALIGN_TMPFS_DIR override refused without test seam\n' >&2
+  exit 2
+fi
+
 for dep in doppler curl openssl python3; do
   if ! command -v "$dep" >/dev/null 2>&1; then
     printf 'ERROR: required dependency missing: %s\n' "$dep" >&2
