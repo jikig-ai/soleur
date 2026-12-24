@@ -80,7 +80,7 @@ function reply(body: unknown, status = 201) {
   };
 }
 
-/** The fork fields of a compliant private repository, in the types GitHub's live mint reply carries (measured 2026-12-24). */
+/** The fork fields of a compliant private repository. The types were measured on a public repository's mint reply (2026-12-24); a private reply is inferred. */
 const NO_FORKS = { private: true, fork: false, forks_count: 0, allow_forking: false };
 
 function good(over: Record<string, unknown> = {}) {
@@ -270,7 +270,8 @@ describe("mintScopedInstallationToken: fork-network admission (FR-S2)", () => {
 
   test.each([
     ["is a fork", { fork: true }],
-    ["has a fork", { forks_count: 1 }],
+    ["has one fork", { forks_count: 1 }],
+    ["has several forks", { forks_count: 2 }],
     ["allows forking", { allow_forking: true }],
   ] as const)("a private repository that %s is refused", async (_label, over) => {
     await expectRefused(mintWith([widgets(over)]), "repository-fork-network");
@@ -287,14 +288,18 @@ describe("mintScopedInstallationToken: fork-network admission (FR-S2)", () => {
     },
   );
 
-  test("every repository is checked: a public one first does not admit a forkable private one second", async () => {
+  test("every private repository is checked: a compliant one first does not admit a forkable one second", async () => {
+    await expectRefused(mintWith([widgets(), gadgets({ allow_forking: true })]), "repository-fork-network");
+  });
+
+  test("a public repository first does not admit a forkable private one second", async () => {
     await expectRefused(
       mintWith([widgets({ private: false, fork: true, forks_count: 9, allow_forking: true }), gadgets({ allow_forking: true })]),
       "repository-fork-network",
     );
   });
 
-  test("a missing field on any repository outranks a fork refusal on an earlier one, so it pages", async () => {
+  test("a missing field on any repository outranks a fork refusal on an earlier one", async () => {
     await expectRefused(mintWith([widgets({ forks_count: 3 }), without(gadgets(), "allow_forking")]), "repository-fork-fields-missing");
   });
 

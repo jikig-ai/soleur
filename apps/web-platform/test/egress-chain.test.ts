@@ -680,7 +680,7 @@ describe("fail closed at each step, nothing left behind (F2, CTO Q6)", () => {
     expect(egressChainStatus(CID)).toMatchObject({ state: "ended", cause: "refused", stage: "mint-failed" });
   });
 
-  // ADR-325, amendment of 2026-12-24: the policy refusal has its own stage; a missing field means GitHub's reply changed and pages.
+  // ADR-325, amendment of 2026-12-24: the policy refusal has its own stage; a reply without a needed field stays mint-failed, which pages.
   it.each([
     ["repository-fork-network", "repository-fork-network"],
     ["repository-fork-fields-missing", "mint-failed"],

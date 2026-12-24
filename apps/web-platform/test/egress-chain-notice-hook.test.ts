@@ -225,7 +225,12 @@ describe("the texts: constant copy-deck rows (AC-L17, CLO L8)", () => {
   it("the platform-tool sentence names a tool only if it is in the tool list, and the user opens the pull request (CPO review P3)", () => {
     const TOOLS =
       "Use the platform tools instead if they are in your tool list: `github_push_branch` for a push, and the `github_read_*` and `github_list_*` tools to read. After a push, the user opens the pull request for that branch on GitHub.";
-    for (const key of ["chainDead", "tokenExpiry", "sessionRestart", "refused", "refusedForkNetwork"] as const) expect(EGRESS_CHAIN_NOTICES[key], key).toContain(TOOLS);
+    for (const key of ["chainDead", "tokenExpiry", "sessionRestart", "refused"] as const) expect(EGRESS_CHAIN_NOTICES[key], key).toContain(TOOLS);
+    // CPO 2026-12-24: the read tools never register for a private repository, and a missing push tool is said before the work starts.
+    const fork = EGRESS_CHAIN_NOTICES.refusedForkNetwork;
+    expect(fork).toContain("For a push, use `github_push_branch` if it is in your tool list. After a push, the user opens the pull request for that branch on GitHub.");
+    expect(fork).toContain("If `github_push_branch` is not in your tool list, tell the user before you start work that would need a push");
+    expect(fork).not.toMatch(/github_(read|list)_/);
     expect(EGRESS_CHAIN_NOTICES.refusedNoRepository).not.toContain("github_push_branch");
   });
 

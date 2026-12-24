@@ -29,9 +29,9 @@ requires_cpo_signoff: true
 
 The credential broker mints one GitHub token per session, scoped to the session's repositories. GitHub may serve an object from any repository in a fork network through the path of another repository in it. So a read of an allowed private repository could return content from a private fork that nobody shared with the session.
 
-`mintScopedInstallationToken` will refuse, and revoke the token, when a repository that is not public is a fork, has forks, or allows forking. A missing field also refuses. Public repositories pass. The founder chose this check on 2026-12-24 instead of measuring a private repository pair.
+`mintScopedInstallationToken` will refuse, and revoke the token, when a repository that is not public is a fork, has forks, or allows forking. A missing field on such a repository also refuses. Public repositories pass. The founder chose this check on 2026-12-24 instead of measuring a private repository pair.
 
-`FLAG_CREDENTIAL_BROKER` stays 0 in dev and prd, so no live session reaches this code yet. This is PR 1 of 3. The PR body uses `Ref #13946` and `Ref #11637`, never a closing keyword.
+No live session reaches this code yet. Flagsmith decides per workspace whether the broker is on, and the B-1 lists must also admit the workspace; `FLAG_CREDENTIAL_BROKER` is only the environment mirror, read after a failed flag read and only to refuse. It stays 0 in dev and prd. This is PR 1 of 3. The PR body uses `Ref #13946` and `Ref #11637`, never a closing keyword.
 
 Spec lacks valid lane: defaulted to cross-domain (TR2 fail-closed).
 
@@ -115,7 +115,7 @@ if (notPublic.some((r) => r.fork !== false || r.forks_count !== 0 || r.allow_for
 | `scope-empty` | `scope-empty` | log line only, as today | unchanged |
 | `scope-mismatch`, `mint-failed`, `malformed-reply`, `selection-not-selected`, `repositories-empty`, `repository-outside-allowlist`, `permission-excess` | `mint-failed` | pages, as today | unchanged |
 
-A missing field pages because it means GitHub's reply changed for everyone.
+A missing field pages because it can refuse every private repository at once: GitHub's reply changed, or a private reply never carried the field.
 
 ### The text
 
@@ -129,7 +129,7 @@ For the new stage, that section goes where `BROKER_LIVE_PROMPT_ADDENDUM` goes to
 Final text (CPO, byte for byte; the copy deck gets the same row):
 
 ```text
-Soleur notice: this session has no GitHub access for `git` or `gh`, so commands that reach GitHub will fail here, including reads such as `git clone`, `git fetch` and `gh api`. The reason is a safety rule: a private repository connected to this conversation is a fork, has forks, or allows forking, and GitHub may serve content from another fork through a repository like that. Do not run or retry those commands, and do not try to work around this; a new conversation is refused too while any of these is still true. Use the platform tools instead if they are in your tool list: `github_push_branch` for a push, and the `github_read_*` and `github_list_*` tools to read. After a push, the user opens the pull request for that branch on GitHub. If the user's request needs something these tools can't do, tell the user it can't be done from this conversation and give the reason above; otherwise you do not need to mention this. If the user asks what they can change: turning off forking on GitHub can help only if the repository is not a fork and has no forks, and not in this session; a new conversation picks up the change. GitHub documents that setting for private repositories an organization owns. Do not suggest deleting a fork to get past this rule.
+Soleur notice: this session has no GitHub access for `git` or `gh`, so commands that reach GitHub will fail here, including reads such as `git clone`, `git fetch` and `gh api`. The reason is a safety rule: a private repository connected to this conversation is a fork, has forks, or allows forking, and GitHub may serve content from another fork through a repository like that. Do not run or retry those commands, and do not try to work around this; a new conversation is refused too while any of these is still true. For a push, use `github_push_branch` if it is in your tool list. After a push, the user opens the pull request for that branch on GitHub. If `github_push_branch` is not in your tool list, tell the user before you start work that would need a push that it can't be pushed from this conversation right now, and give the reason above. If the user's request needs something else from GitHub that your tools can't do, tell the user it can't be done from this conversation right now and give the reason above; otherwise you do not need to mention this. If the user asks what they can change: turning off forking on GitHub can help only if the repository is not a fork and has no forks, and not in this session; a new conversation picks up the change. It takes someone who can change that repository's settings. GitHub documents that setting for private repositories an organization owns; a private repository on a personal account may not have it. Do not suggest deleting a fork to get past this rule.
 ```
 
 ## Files to Edit
@@ -247,8 +247,15 @@ The amendment is true at merge. ADR-325 stays `adopting`.
 
 ## User-Brand Impact
 
-- **If this lands broken, the user experiences:** either every session on a private repository loses `git` and `gh`, or a session is admitted that should have been refused. The flag is 0, so neither reaches a user before flag-on.
+- **If this lands broken, the user experiences:** either every session on a private repository loses `git` and `gh`, or a session is admitted that should have been refused. Neither reaches a user before flag-on: it takes a Flagsmith override and an entry on the B-1 lists (review UI-2).
 - **If this leaks, the user's data is exposed via:** a brokered read of their private repository's path that returns content from another person's private fork, or the reverse.
+- **Other failure modes (review UI-3):**
+  - GitHub's reply lacks a field, so every private repository is refused: pages; one admitted dev session is required before the prd flag (CTO T1, REVIEW-2). The user gets the generic text with no cause (accepted, CTO T3).
+  - A deleted fork, or one the App cannot see, still shares objects: accepted for State B, ruled on again before State C (CTO).
+  - A fork made during the token's life of up to about 1 hour: accepted for State B (CTO T4).
+  - A session outside the broker, or a failed flag read at mirror 0, gets today's unscoped token: accepted (CTO REVIEW-4).
+  - Work done in a refused session cannot be pushed: the notice makes the agent say so before the work starts (CPO, 2026-12-24).
+  - A policy refusal pages nobody: accepted (CTO T3); #13946 asks who reads that issue once the flag is on.
 - **Brand-survival threshold:** single-user incident
 - **Threshold decision (challengeable):** one private fork's content reaching one person it was not shared with is already a breach of trust.
 
@@ -312,7 +319,7 @@ No live signal exists while the flag is 0, so the command shows only that the mi
 | `egress-chain.ts`, `b1-seam.ts` comment, their tests, alert contract test | "carry it through every consumer of that union" | asked |
 | Notice hook, copy deck, `cc-dispatcher.ts` prompt body | "make the user-facing refusal clear" | asked |
 | ADR-325 amendment | ask 4 | asked |
-| Second reason, `repository-fork-fields-missing` | — | inferred — justification: a missing field means GitHub's reply changed for everyone and must page, while the policy refusal must not (CTO T2, T3) |
+| Second reason, `repository-fork-fields-missing` | — | inferred — justification: a missing field can refuse every private repository at once and must page, while the policy refusal must not (CTO T2, T3) |
 | Runbook entry | — | inferred — justification: the `mint-failed` row's advice is wrong for a missing field, and the new stage would have no entry |
 
 ### Split Assessment
@@ -344,14 +351,14 @@ No live signal exists while the flag is 0, so the command shows only that the mi
 - [x] AC3: the refused-session prompt holds the new text once and not the generic body. It comes after the public-repositories-only sentence, in a row with a private repository. `spawn-failed` and `mint-failed` sessions still get the generic body.
 - [x] AC4: `git diff --quiet origin/main...HEAD -- docs/legal knowledge-base/legal apps/web-platform/infra apps/web-platform/supabase apps/web-platform/server/credential-broker/b1-notice-version.ts` exits 0.
 - [x] AC5: `git diff origin/main...HEAD -- apps/web-platform/server/credential-broker` shows comment lines only.
-- [x] AC6: the ADR-325 amendment carries the decision, the basis, why not at the hop, the wrong-value limit, the six residuals and the State C line. It does not say GitHub documents the token case, or that fork content is unreachable.
+- [x] AC6: the ADR-325 amendment carries the decision, the basis, why not at the hop, the wrong-value limit, the seven residuals and the State C line. It does not say GitHub documents the token case, or that fork content is unreachable.
 - [ ] AC7: the CLO's diff-level confirmation is recorded in `decision-challenges.md` and the PR body.
 - [ ] AC8: the PR body, commits and issue text name no private repository and use no closing keyword for #13946 or #11637.
 
 ### Post-merge (agent)
 
-- [ ] AC9: #13946 carries the text from `issue-13946-update.md`, and #14393 carries the PR 2 and PR 3 split.
-- [ ] AC10: `FLAG_CREDENTIAL_BROKER` still reads 0 in dev and prd.
+- [ ] AC9: #13946 carries the text from `issue-13946-update.md`, and #14393 carries the PR 2 and PR 3 split. Applied just before the merge, because the ADR points at the new #13946 line (review ARCH-4).
+- [ ] AC10: no Flagsmith override turns `credential-broker` on, and `FLAG_CREDENTIAL_BROKER` still reads 0 in dev and prd.
 
 ## Domain Review
 

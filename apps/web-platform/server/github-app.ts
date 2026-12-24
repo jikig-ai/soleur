@@ -1981,7 +1981,7 @@ export class ScopedMintError extends Error {
 
 // GitHub's access-tokens reply. Non-strict objects: GitHub adds fields (each repository is a full repo object); only the
 // fields read back are checked. `permissions` values stay strings here so an unknown level is a readback refusal, and the
-// four fork-network fields stay unknown so a missing or wrong-typed one is a named refusal, not `malformed-reply`.
+// four fork-network fields stay unknown so a missing or wrong-typed one never reads as `malformed-reply`.
 const ScopedTokenReplySchema = z.object({
   token: z.string().min(1),
   expires_at: z.string(),
@@ -2087,8 +2087,8 @@ export async function mintScopedInstallationToken<P extends string>(
     const got = Object.hasOwn(SCOPED_LEVEL_RANK, level) ? SCOPED_LEVEL_RANK[level as ScopedPermissionLevel] : undefined;
     if (want === undefined || got === undefined || got > want) return refuse("permission-excess");
   }
-  // Last, because the fork-network refusal does not page and must not hide one that does. Missing fields come first across
-  // all repositories for the same reason: they mean GitHub's reply changed.
+  // Last, because the fork-network refusal does not page and must not hide one that does. For the same reason a missing field
+  // on any repository that is not explicitly public comes before a fork refusal on another. A public one passes unread.
   const notPublic = data.repositories.filter((r) => r.private !== false);
   if (
     notPublic.some(

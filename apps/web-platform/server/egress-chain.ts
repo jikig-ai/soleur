@@ -1348,8 +1348,9 @@ export async function spawnEgressChain(input: EgressChainSpawnInput, ioOverrides
         permissions: input.permissions,
       });
     } catch (err) {
-      if (err instanceof ScopedMintError && err.reason === "scope-empty") throw new SpawnFailure("scope-empty", "mint");
-      if (err instanceof ScopedMintError && err.reason === "repository-fork-network") throw new SpawnFailure("repository-fork-network", "mint");
+      if (err instanceof ScopedMintError && (err.reason === "scope-empty" || err.reason === "repository-fork-network")) {
+        throw new SpawnFailure(err.reason, "mint");
+      }
       throw new SpawnFailure("mint-failed", "mint");
     }
     if (gone()) {

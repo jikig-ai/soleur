@@ -2968,32 +2968,25 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
       expect(prompt()).not.toContain(BROKER_LIVE);
     });
 
-    it("admitted but not live (the chain refused to start): GH_UNAVAILABLE exactly once, no BROKER_LIVE", async () => {
-      mockGetCurrentRepoUrl.mockResolvedValue(REPO);
-      mockResolveInstallationId.mockResolvedValue(987654);
-      mockResolveWebEgress.mockResolvedValue(true);
-      brokerRow.posture = { kind: "admitted", admission: {} };
-      brokerRow.chain = { kind: "refused", stage: "spawn-failed", generation: 5 };
-      await realSdkQueryFactory(makeArgs());
-      expect(mockGenerateInstallationToken).not.toHaveBeenCalled();
-      expect(count(prompt(), UNAVAILABLE)).toBe(1);
-      expect(prompt()).not.toContain(BROKER_LIVE);
-    });
-
-    it.each(["mint-failed", "disposed"] as const)("admitted, the chain refused %s: GH_UNAVAILABLE exactly once, never the fork text", async (stage) => {
+    it.each(["spawn-failed", "mint-failed", "disposed"] as const)("admitted, the chain refused %s: GH_UNAVAILABLE exactly once, no BROKER_LIVE, never the fork text", async (stage) => {
       mockGetCurrentRepoUrl.mockResolvedValue(REPO);
       mockResolveInstallationId.mockResolvedValue(987654);
       mockResolveWebEgress.mockResolvedValue(true);
       brokerRow.posture = { kind: "admitted", admission: {} };
       brokerRow.chain = { kind: "refused", stage, generation: 5 };
       await realSdkQueryFactory(makeArgs());
+      expect(mockGenerateInstallationToken).not.toHaveBeenCalled();
       expect(count(prompt(), UNAVAILABLE)).toBe(1);
+      expect(prompt()).not.toContain(BROKER_LIVE);
       expect(prompt()).not.toContain(EGRESS_CHAIN_NOTICES.refusedForkNetwork);
     });
 
     // CTO T6 (#13946 item 4): the generic body forbids the commands, so an obedient agent would never trigger the notice that
     // carries the cause. The section comes after the public-repositories-only sentence, so that is not read as the cause.
-    const FORK_SECTION = `## GitHub access unavailable in this session\n${EGRESS_CHAIN_NOTICES.refusedForkNetwork}`;
+    // Its last sentence is the dispatcher's own: with no live forwarder, no other section corrects those statements.
+    const FORK_SECTION =
+      `## GitHub access unavailable in this session\n${EGRESS_CHAIN_NOTICES.refusedForkNetwork}` +
+      " This replaces any earlier statement that `gh` is authenticated or that the platform will retry a GitHub command.";
     it("admitted, the chain refused repository-fork-network: the cause once, after the public-repositories-only sentence, no generic body", async () => {
       mockGetCurrentRepoUrl.mockResolvedValue(REPO);
       mockResolveInstallationId.mockResolvedValue(987654);
@@ -3013,6 +3006,20 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
       expect(p.indexOf(FORK_SECTION)).toBeGreaterThan(publicOnly);
     });
 
+    it("refused repository-fork-network, the repository's visibility unread: the public-repositories-only sentence, not advice to try a new conversation", async () => {
+      mockGetCurrentRepoUrl.mockResolvedValue(REPO);
+      mockResolveInstallationId.mockResolvedValue(987654);
+      mockResolveWebEgress.mockResolvedValue(true);
+      PRIVATE();
+      mockGithubApiGet.mockRejectedValue(new Error("boom"));
+      brokerRow.posture = { kind: "admitted", admission: {} };
+      brokerRow.chain = { kind: "refused", stage: "repository-fork-network", generation: 5 };
+      await realSdkQueryFactory(makeArgs());
+      expect(count(prompt(), FORK_SECTION)).toBe(1);
+      expect(prompt()).toContain("GitHub reads are limited to public repositories while Agent web access is on");
+      expect(prompt()).not.toContain("it could not be confirmed that the repository is public");
+    });
+
     it("refused repository-fork-network, then today's forwarder fails to start: the cause is still in the prompt once", async () => {
       mockGetCurrentRepoUrl.mockResolvedValue(REPO);
       mockResolveInstallationId.mockResolvedValue(987654);
@@ -3021,6 +3028,8 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
       brokerRow.posture = { kind: "admitted", admission: {} };
       brokerRow.chain = { kind: "refused", stage: "repository-fork-network", generation: 5 };
       await realSdkQueryFactory(makeArgs());
+      expect(mockSpawnEgressForwarder).toHaveBeenCalledTimes(1);
+      expect(startFailedBody(prompt())).toContain("failed to start");
       expect(count(prompt(), FORK_SECTION)).toBe(1);
       expect(prompt()).not.toContain(UNAVAILABLE);
     });

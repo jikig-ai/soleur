@@ -8,7 +8,7 @@ Old: "Record only the outcomes, the run id and the date. If any read succeeds, f
 
 New:
 
-> Record only the outcomes, the run id and the date. **Update 2026-12-24:** the public pair was measured (`no_token_delta`), and the founder decided not to measure a private pair. The broker mint assumes that a read across a private fork network succeeds. It refuses any private repository that is a fork, has forks or allows forking (`<PR>`, ADR-325 amendment of 2026-12-24). This closes FR-S2 for State B by decision and control, not by measurement.
+> Record only the outcomes, the run id and the date. **Update 2026-12-24:** the public pair was measured (run 51468034918, `no_token_delta`), and the founder decided not to measure a private pair. The broker mint assumes that a read across a private fork network succeeds. It refuses any private repository that is a fork, has forks or allows forking (`<PR>`, ADR-325 amendment of 2026-12-24). This closes FR-S2 for State B by decision and control, not by measurement.
 
 ## #13946 "FR-S2 checklist": replace the "Blocking: FR-S2 private pair" line
 
@@ -20,7 +20,8 @@ Do not tick the old line as measured. Replace it with:
 > - [ ] **PR 3: test-helper fix.** TS-E1, FR1-3 and FR1-5 from #14393.
 > - [ ] **Next DPIA memo amendment (CLO, 2026-12-24):** add the fork-network condition to section 15 item 10.
 > - [ ] **Before State C (CPO):** decide how customers whose private repositories are forks, have forks or allow forking are told before they connect that `git` and `gh` will be refused, and whether that refusal still stands, using a count of affected connected repositories and covering repositories whose forks were deleted.
-> - [ ] **Before State C (CTO):** rule again on the residuals in the ADR-325 amendment.
+> - [ ] **Before State C (CTO):** rule again on the residuals in the ADR-325 amendment, including the tokens the check does not cover: the flag-off session token (`mint-gh-token`), the platform tools and host-side git.
+> - [ ] **When the prd flag goes on:** say who reads the non-paging `chain-refused` issue (`stage: repository-fork-network`), and how often.
 
 PR 2 replaces the "End of life, when item 4 closes (both pairs)" line; remove that line. Keep the `expires_on: 2027-03-17` line and the iron-proxy re-pin line unchanged.
 

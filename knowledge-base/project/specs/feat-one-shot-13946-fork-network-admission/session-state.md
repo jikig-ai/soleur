@@ -30,3 +30,30 @@
 
 run_health_dir: .soleur/runs/feat-one-shot-13946-fork-network-admission-20261224T100053Z
 cto_spawns=1
+
+## Work Evidence
+
+- Red before the code: 31 new rows failed, 375 passed. All 18 mutations (the plan's 1-10 with their sub-cases) turned their named row red; sources restored byte for byte.
+- Fix round: 3 rows red before the dispatcher change. 5 further mutations killed (seam stage collapsed, only the first private repository judged, `forks_count === 1`, visibility line not swapped, merged catch without `scope-empty`).
+
+## Review Ledger (panel at 4217fe13f1, 14 seats: P1 0)
+
+| defect key | seats | disposition |
+|---|---|---|
+| "GitHub's reply changed" stated as the only cause of a missing field | architecture, simplicity, code-quality, data-integrity | fixed: ADR, runbook, code and test comments |
+| Public repository with missing fields admitted, text says refused | git-history, security, typescript, data-integrity | fixed: text scoped to repositories not explicitly public |
+| Refusal notice offers dead read tools, silent on unpushable work, no personal-account caveat | user-impact, agent-native | fixed: CPO REVIEW-5 |
+| Environment mirror treated as the off switch | user-impact | fixed: plan, ADR, AC10 |
+| Impact section omits known failure modes | user-impact | fixed: plan |
+| ADR omits unscoped tokens outside the check | architecture, security, structural | fixed: residual 6, #13946 State C line |
+| Runbook cannot get from the event to the repository | code-quality, user-impact | fixed: lookup added |
+| Seam stage wire unpinned | test-design | fixed: b1-seam row |
+| "Every repository" row proves less than its name | test-design | fixed: row added, old row renamed |
+| Cited run has no committed record | git-history | fixed: run confirmed on GitHub, #13946 comment linked |
+| Prompt keeps the retry promise when the forwarder also fails; visibility line contradicts the refusal | agent-native | fixed: dispatcher, with rows |
+| Runbook lists, revoke wording, repeat count; stale comments; row names; fixture value; exact non-alerted set; duplicate rows and catch lines; ADR repetition and layer choice; requested-versus-returned residual | pattern, code-quality, performance, security, test-design, typescript, simplicity, architecture | fixed |
+| Negative or fractional `forks_count` refuses under the non-paging reason | security | not changed: it still refuses, and GitHub returns a count |
+| Sentry stage list written out in several comments | simplicity | not changed: predates this PR |
+| No test ties the notice's three conditions, or the runbook's log line, to the code | pattern | not changed: the mint rows pin the conditions and the log text separately |
+
+dedup: 57 raw (12 findings files) -> 15 rows; the "fixed" row before the last three groups the small wording and test items

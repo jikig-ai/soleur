@@ -778,7 +778,7 @@ const GH_NO_NETWORK_PROMPT_ADDENDUM =
 
 // #11637 PR-3b2 review (CPO P4): every OTHER session with no GitHub token: a connected repository whose mint failed, a
 // session that cannot write, a degraded repository read, a flag-1 refusal, an admitted session whose chain did not go live
-// (except a fork-network refusal, which gets GH_FORK_NETWORK below).
+// (except a fork-network refusal, which gets GH_FORK_NETWORK_PROMPT_ADDENDUM below).
 // It names no cause and no remedy, so it never sends an Owner to disconnect a connected repository. GH_NO_NETWORK (the Set
 // Up Project text) is kept only for a session whose repository read says "not connected" and was not degraded.
 const GH_UNAVAILABLE_PROMPT_ADDENDUM =
@@ -787,10 +787,14 @@ const GH_UNAVAILABLE_PROMPT_ADDENDUM =
   "they will fail, and the platform will not retry them. Use the GitHub platform tools if they are in your tool list. If " +
   "the user asks for something those tools can't do, tell them it can't be done from this conversation right now.";
 
-// #13946 item 4 (CTO T6): an admitted session whose mint refused a private repository in a fork network. The body is the notice's
-// own text: GH_UNAVAILABLE forbids the commands that trigger the notice, so an obedient agent would never learn the cause.
+// #13946 item 4 (CTO T6): an admitted session whose mint refused a private repository that is a fork, has forks or allows
+// forking. Unlike GH_UNAVAILABLE (CPO P4) it names the cause, in the notice's own text: GH_UNAVAILABLE forbids the commands
+// that trigger the notice, so an obedient agent would never learn it. The last sentence is for a session whose forwarder also
+// failed: it has no read-tools line to correct the earlier `gh` and retry statements.
 const GH_FORK_NETWORK_PROMPT_ADDENDUM =
-  "## GitHub access unavailable in this session\n" + EGRESS_CHAIN_NOTICES.refusedForkNetwork;
+  "## GitHub access unavailable in this session\n" +
+  EGRESS_CHAIN_NOTICES.refusedForkNetwork +
+  " This replaces any earlier statement that `gh` is authenticated or that the platform will retry a GitHub command.";
 
 // feat-open-web-egress (#9534) — appended ONLY to an entitled session (the
 // webEgress handle's presence is the entitled+forwarder-verified condition).
@@ -4229,8 +4233,8 @@ export const realSdkQueryFactory: QueryFactory = async (
     // is the generation the notice hook keys on: the live chain's, or the refusal tombstone's.
     let brokerChain: Extract<BrokerChainOutcome, { kind: "live" }> | undefined;
     let brokerNoticeGeneration: number | undefined = brokerPosture.kind === "refused" ? brokerPosture.generation : undefined;
-    // Why an admitted session's chain did not start; kept outside the try, so a later forwarder failure does not lose it.
-    let brokerRefusedStage: Extract<BrokerChainOutcome, { kind: "refused" }>["stage"] | undefined;
+    // Kept outside the try, so a later forwarder failure does not lose the cause.
+    let brokerRefusedForkNetwork = false;
     if (webEgressEntitled && mode.runRepoLifecycle) {
       try {
         let chainForwarder: { token: string; port: number; pid?: number } | undefined;
@@ -4248,7 +4252,7 @@ export const realSdkQueryFactory: QueryFactory = async (
             brokerChain = started;
             chainForwarder = started.forwarder;
           } else {
-            brokerRefusedStage = started.stage;
+            brokerRefusedForkNetwork = started.stage === "repository-fork-network";
           }
         }
         const fwd =
@@ -4321,10 +4325,10 @@ export const realSdkQueryFactory: QueryFactory = async (
       }
     }
     // An admitted session whose chain did not go live is today's no-token session (F2): it gets the no-network addendum, or,
-    // when the mint refused a repository in a fork network, the section that names that cause.
-    const brokerForkNetworkSuffix = brokerRefusedStage === "repository-fork-network" ? `\n\n${GH_FORK_NETWORK_PROMPT_ADDENDUM}` : "";
+    // when the mint refused over the repository's fork network, the section that names that cause.
+    const brokerForkNetworkSuffix = brokerRefusedForkNetwork ? `\n\n${GH_FORK_NETWORK_PROMPT_ADDENDUM}` : "";
     const brokerNoNetworkSuffix =
-      brokerPosture.kind === "admitted" && !(brokerChain && brokerCaBundlePath) && brokerForkNetworkSuffix === ""
+      brokerPosture.kind === "admitted" && !(brokerChain && brokerCaBundlePath) && !brokerRefusedForkNetwork
         ? `\n\n${noTokenGithubAddendum}`
         : "";
     const brokerLiveOptions =
@@ -4379,9 +4383,12 @@ export const realSdkQueryFactory: QueryFactory = async (
       }
       // CPO fix-round P1: the read text offers the web-access-off remedy only at broker posture `off` (flag 0).
       if (webEgress !== undefined && webEgressEntitled) {
+        // A fork-network refusal already showed that the repository is not public, so "a new conversation tries again" is wrong.
+        const reason =
+          brokerRefusedForkNetwork && readRegistration.reason === "visibility-unknown" ? "repo-private" : readRegistration.reason;
         const text = readRegistration.registered
           ? ccGithubReadPromptAddendum(brokerPosture.kind)
-          : ccGithubReadUnavailableLine(readRegistration.reason, brokerPosture.kind);
+          : ccGithubReadUnavailableLine(reason, brokerPosture.kind);
         if (text) githubReadPromptSuffix = `\n\n${text}`;
       }
     }

@@ -27,8 +27,8 @@ import {
 // `reportEgressChainRefused` (server/egress-chain.ts) is the one emitter: reportSilentFallback(null, { feature: "egress-chain",
 // op: "chain-refused", tags: { stage }, fingerprint: ["egress-chain-refused", stage] }), ERROR level, a message event.
 // `scope-empty`, `web-off`, and `flag-unreadable` are pino info lines only. `b1-refused` and `repository-fork-network` reach
-// Sentry for diagnosis but MUST NOT page (non-paging policy refusals). Only `mint-failed` and `spawn-failed` page, via a single `all` group with an empty
-// trigger group (`trigger_conditions = []`), throttled per stage issue by root-wide unique `frequency_minutes = 54`.
+// Sentry for diagnosis but MUST NOT page (non-paging policy refusals). Only `mint-failed` and `spawn-failed` page, via a
+// single `all` group with an empty trigger group (`trigger_conditions = []`), throttled per stage issue by root-wide unique `frequency_minutes = 54`.
 
 const RULE_LABEL = "egress_chain_refused";
 const RULE_NAME = "egress-chain-refused";
@@ -112,8 +112,8 @@ describe("egress-chain-refused: the emitter", () => {
     expect(reportChainRefusedBody).toMatch(/tags:\s*\{\s*stage\s*\},/);
     expect(emitterHasPerStageFingerprint(reportChainRefusedBody)).toBe(true);
     for (const s of ALERTED_STAGES) expect(CHAIN_REFUSED_STAGES as readonly string[]).toContain(s);
-    expect(NON_ALERTED_STAGES).toContain("b1-refused");
-    expect(NON_ALERTED_STAGES).toContain("repository-fork-network");
+    // Exact, so a new stage fails here until someone decides whether it pages.
+    expect([...NON_ALERTED_STAGES].sort()).toEqual(["b1-refused", "flag-unreadable", "repository-fork-network", "scope-empty", "web-off"]);
   });
 
   it("keeps scope-empty, web-off, and flag-unreadable on the pino-only return branch before reportSilentFallback", () => {

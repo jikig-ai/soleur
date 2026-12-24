@@ -23,6 +23,7 @@
 | REVIEW-2 measure a private repository before the code; carry the repository and condition in the refusal (advisor consult) | technical | Ruled by CTO agent, 2026-12-24: ship without a private measurement, keep the blocking #13946 line (tightened), and keep the repository and failing condition out of the refusal - a wrong inference about `allow_forking` can only refuse, never admit, and the flag is off, so a pre-ship measurement protects nobody. Tightened line: the dev session uses an App installation that already exists, on a repository confirmed private, not a fork, with zero forks and forking off, evidenced by the "Minted scoped installation token" log line; if dev has no such installation (unverified), the line stays unmet, the prd flag stays off, and it returns to the CTO. Dissent: an operator must check three repository settings by hand to learn which condition refused. |
 | REVIEW-3 "only in a new conversation" was false | taste | Ruled by CPO agent, 2026-12-24: the sentence ends "and not in this session; a new conversation picks up the change", because an idle conversation starts a new session and mints again. |
 | REVIEW-4 sessions without the broker (architecture review) | technical | Ruled by CTO agent, 2026-12-24: the sixth ADR residual plus the runbook warning is enough, and this PR must not change the fallback - with the flag off, `cc-dispatcher.ts` mints today's unscoped token for every session, so changing that would alter live behaviour for all users, and an unreadable flag already refuses once the environment mirror is 1. Dissent: flag-off stays a real bypass that only a document guards, so rule again before State C. |
+| REVIEW-5 notice text (review UI-1, AN-3, AN-4, AN-5) | taste | Ruled by CPO agent, 2026-12-24: CPO-TEXT amended on all four dissents (read tools dropped, missing push tool disclosed before work starts, "from this conversation right now", who can change the setting and the personal-account caveat); REVIEW-3 stands. Dissent against my own ruling: the notice no longer shares the siblings' platform-tools sentence, so it can drift from them, and an early "can't be pushed" may put a user off work that is still useful unpushed. |
 
 ## CLO diff-level confirmation, due before the PR is marked ready
 
@@ -32,5 +33,7 @@
 4. The notice is constant and names no repository or person. It does not say that forks exist, because the check also refuses when forking is only allowed.
 5. `b1-seam.ts` changes in comments only. `issue-alerts.tf` is untouched and the alert filter stays `mint-failed,spawn-failed`.
 6. `resolveBrokerPosture`, the permission map, migration 202, `B11_NOTICE_VERSION`, `docs/legal/` and `knowledge-base/legal/` are untouched. The flag reads 0 in dev and prd.
+
+**Notes for the confirmation (review, 2026-12-24).** On point 1: a public repository passes even when its fork fields are missing, so "missing fork fields refuse" holds for every repository that is not explicitly public. On point 6: Flagsmith decides whether the broker is on; `FLAG_CREDENTIAL_BROKER` is only its mirror, so both are read.
 
 **Result:** pending until the diff exists.
