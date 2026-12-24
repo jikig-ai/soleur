@@ -554,7 +554,7 @@ Local runs stay small: the named files only. The full suites and the real build 
 ### Legal (CLO)
 
 **Status:** reviewed
-**Assessment:** Proceed with conditions C1 to C9. Errors rely on the strictly-necessary exemption; that is an argued position, and the question goes into the next counsel brief. Traces need consent or a new finding. No breach entry, no DPIA, no new acceptance of the terms.
+**Assessment:** Proceed with conditions C1 to C9. Errors rely on the strictly-necessary exemption; that is an argued position, and the question goes into the next counsel brief. Traces need consent or a new finding. The past violation reports get a breach-register row and a determination ("not a breach on the facts known"). No DPIA, no new acceptance of the terms.
 
 ### Product (CPO)
 
