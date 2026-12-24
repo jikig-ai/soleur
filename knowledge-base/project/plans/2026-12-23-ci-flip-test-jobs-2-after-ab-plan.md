@@ -39,6 +39,16 @@ Series 2 failed gate 2 on `scratch-residue`. That flake is fixed on main (#14627
 - **Already done.** The old probe's deletion shipped in #14615, so no verdict ships it again.
 - **Report** every series on #14252, including the series 2 FAIL.
 
+### Series 4 (the one restart, rulings P20 to P23)
+
+Series 3 ended as NO VERDICT: `tests/scripts/scratch-session` T4g (#13568) went red in its first W=1 run and was not in the flake table.
+
+- **Fresh start.** Retry budgets and caps start at zero and no run carries over. Gates, pair order and `ab_gates.py` are unchanged. A second NO VERDICT ends the flip.
+- **Before the smoke.** Main is merged once more, and the T4g fix (PR #14670, reviewed before the smoke) is on this branch, so both arms contain it.
+- **Flake table.** `scratch-session`, `scratch-residue` and `cf-token-scope` stay out. A red in `scratch-residue` is declared `other`, whatever its signature.
+- **Smoke.** The rule that a red stops the attempt for diagnosis now also covers `scratch-session`. This is the only rule that changes, and it is stricter.
+- **W=1 arm.** `ab-14252-w1` is deleted and rebuilt from the new frozen SHA after a green smoke.
+
 ## Overview
 
 PR-B sets `SOLEUR_TEST_JOBS: "2"` on ci.yml's `test-scripts` runner step, so each of the 12 legs runs two suites at a time. It merges only if a W=1 vs W=2 series, run on the frozen PR head under rules fixed in this plan, passes all four gates. If any gate fails, PR-B is not merged and the gate table goes on #14252.

@@ -73,9 +73,14 @@ A row is added when the run is dispatched and completed when it ends. Discarded 
 |---|---|---|---|---|---|---|---|---|---|---|
 | 19 | W2 | S3 smoke | 51667082727 | d41bdea015f89b27d12458cf83efd03a8038826a | 2026-12-24T21:06:52Z | ok, not counted: the review of the #13380 fix changed its test, so the head moved before the freeze | 1489 | 1.604 | none | 1 |
 | 20 | W2 | S3 smoke | 51672073463 | 7b37bba739972a00f06c277fa40c854edb957800 | 2026-12-24T21:42:23Z | ok, not counted: this head is frozen | 1273 | 1.527 | none | 1 |
-| 21 | W1 | S3 pair 1 | 51677581030 | 1ad95f80e1c5e3e20bd9a33f5671af6c50ff8ca2 | 2026-12-24T22:22:11Z | in flight | | | | 1 |
+| 21 | W1 | S3 pair 1 | 51677581030 | 1ad95f80e1c5e3e20bd9a33f5671af6c50ff8ca2 | 2026-12-24T22:22:11Z | red, not counted; NO VERDICT, series stopped | 1947 | 1.291 | 4/12: `tests/scripts/scratch-session` T4g (`box=-1`), #13568, not in the table | 1 |
 
 In row 19 `tests/scripts/scratch-residue` was green on leg 6 after 188 s. Both red runs of series 2 took 182 s and 184 s, so the #13330 fix held here at the duration that went red before. One run does not prove the flake is gone.
+
+## Run ledger, series 4 (the one restart)
+
+| # | Arm | Pair | Run | headSha | Dispatched (UTC) | Result | Slowest leg (s) | Ratio | Red legs | merge_group runs active |
+|---|---|---|---|---|---|---|---|---|---|---|
 
 ## Gate table
 
@@ -127,6 +132,12 @@ The plan's rule: the same suite red twice in the W=2 arm fails gate 2 even if it
 | 51495951411, 51482681361 | red | 182 s, 184 s |
 
 Both reds are the slowest of these eight runs. That fits a timing-dependent failure, but it is a correlation, not a proven cause. #13330 was first seen in a serial leg, so width 2 does not create the flake. The W=1 arm had no red leg in its 8 runs; the W=2 arm had 2 red runs in 11 over both series, smokes included and the first smoke's own defect left out. These counts are too small to show that width 2 makes it more frequent.
+
+### Series 3 (ledger rows 19 to 21): NO VERDICT
+
+`tests/scripts/scratch-session` went red in the first W=1 run, on test T4g (`box=-1`). Its flake (#13568) was not in the table, and an untabled W=1 red is NO VERDICT (P8). No pair was completed, so no gate was evaluated and nothing here speaks for or against width 2.
+
+The cause is a defect in the test: a second can pass between the sweep's deadline calculation and the stub's subtraction. PR #14670 fixes it, and the same commit is on this branch. Series 4 is the one restart that P10 allows (ruling P20).
 
 ## Serial baseline for the AC4 probe
 
