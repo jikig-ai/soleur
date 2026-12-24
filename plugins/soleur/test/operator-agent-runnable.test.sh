@@ -167,9 +167,14 @@ perl -0777 -pe '
 # timeout, the worktree library forced, every escape variable the script itself names set to a
 # harmless non-secret value. Output in G1_OUT, status in G1_RC, mutating-call count in G1_MUT.
 G1_OUT=""; G1_RC=0; G1_MUT=0
+REAL_GIT="$(command -v git)"
 g1_world() { # <name>
   local d="$SB/world/$1"; rm -rf "$d"
   stub_world_init "$d" >/dev/null 2>&1 || return 1
+  # The scripts read this repository through the real git, but a fetch must not reach the network: an
+  # unbounded one that stalls reads as a stage that BLOCKED. origin/main is already here in CI.
+  printf '#!/usr/bin/env bash\nfor a in "$@"; do [[ "$a" == fetch ]] && exit 0; done\nexec %q "$@"\n' "$REAL_GIT" > "$d/bin/git" \
+    && chmod +x "$d/bin/git" || return 1
   G1_ROOT="$d"
 }
 g1_skipvars() { # <script> — every class-1/class-3 skip variable the script names (quoted or not)

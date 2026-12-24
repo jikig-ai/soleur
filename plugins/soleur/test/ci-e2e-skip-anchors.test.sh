@@ -59,7 +59,9 @@ FAIL=0
 expect_verdict() {
   local desc="$1" expected="$2" event="$3" rows="$4"
   local actual rc
-  actual="$(printf '%s' "$rows" | bash "$CLASSIFIER" "$event" 2>/dev/null)"
+  # Not a pipe: the classifier may answer without reading its input, and under pipefail the writer's
+  # SIGPIPE would then fail a correct verdict (#14391).
+  actual="$(bash "$CLASSIFIER" "$event" 2>/dev/null < <(printf '%s' "$rows" 2>/dev/null))"
   rc=$?
   if [ "$rc" -eq 0 ] && [ "$actual" = "$expected" ]; then
     PASS=$((PASS + 1)); echo "ok   $desc"

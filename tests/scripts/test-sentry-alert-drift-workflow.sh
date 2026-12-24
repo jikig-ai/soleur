@@ -73,7 +73,9 @@ fi
 # Sets $_rc (the step's exit) and $_out (its GITHUB_OUTPUT contents).
 _rc=0; _out=""
 _drive() {
-  local dir="$TMPD/run.$RANDOM"
+  # mktemp, not $RANDOM: the step APPENDS to out.txt, so two drives that draw the same number would
+  # let the second read the first one's verdict.
+  local dir; dir=$(mktemp -d "$TMPD/run.XXXXXXXX") || { _rc=1; _out="mktemp failed"; return; }
   mkdir -p "$dir/scripts"
   printf '%s' "$1" > "$dir/scripts/sentry-alert-live-fidelity.sh"
   _rc=0
@@ -634,7 +636,7 @@ print(m[0]["run"])
 PYEOF
 }
 _drive_apply() { # $1 = stub body; prints the step's rc
-  local dir="$TMPD/apply.$RANDOM"
+  local dir; dir=$(mktemp -d "$TMPD/apply.XXXXXXXX") || { echo "mktemp failed"; return; }
   mkdir -p "$dir/scripts"
   printf '%s' "$1" > "$dir/scripts/sentry-alert-live-fidelity.sh"
   ( cd "$dir" && RUNNER_TEMP="$dir" bash "$TMPD/apply-probe-step.sh" >/dev/null 2>&1 ); echo "$?"
