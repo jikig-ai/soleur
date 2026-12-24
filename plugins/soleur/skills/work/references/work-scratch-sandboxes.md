@@ -188,6 +188,9 @@ to reap under a second tree's live refs.
   classifier retains forever when unmerged.
 - A hand-copied subtree (`cp -r dir "$sb/"`): it copies INTO an existing directory instead of over it, so row N
   re-runs row N-1's mutation, and it strips the repo context a suite needs.
+- A per-row restore by whole-tree copy (`cp -R "$PRISTINE/." "$SBX/"`): a file missing from the pristine copy is
+  skipped with rc 0, so the previous row's mutation stays. Name the files in one call:
+  `(cd "$PRISTINE" && cp --parents -t "$SBX" -- "${FILES[@]}") || exit 2` (GNU `cp`; #14278).
 - A per-seat copy under the session scratchpad or `/tmp`: the incident shape above.
 
 `git ls-files | tar` is cheap (about 0.7 s for the tracked tree) and creates no registry entry.
