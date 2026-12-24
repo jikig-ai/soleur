@@ -26,15 +26,15 @@
 
 ## Phase 2: `W38` + `W31` Consolidated Read-Back, `safe_lifecycle` API & Copy Projection
 
-- [ ] 2.1 Create shared UI types and single server-owned copy/policy projection contract:
-  - [ ] 2.1.1 Create `apps/web-platform/lib/opencode-ui-types.ts` (serializable DTOs, 4-layer status types, copy projection contract, `code`-based error map types).
-  - [ ] 2.1.2 Create `apps/web-platform/server/opencode-ui-copy-projection.ts` reading `OPENCODE_PRODUCTION_ROUTES` and `OPENCODE_OUTBOX_DEFAULT_MAX_BYTES`, owning verified `google-vertex/global` / `7d` / OD-12 backup descriptors in General-register plain language (including Layer-4 retention & route-binding copy), canonical `OD-02` names, and `code`-based API error mapping.
-- [ ] 2.2 Implement consolidated read-back and zero-row-guarded `safe_lifecycle` API routes (`force-dynamic`, HTTP-only exports, Zod v4 `z.strictObject`, `SlidingWindowCounter`, `Cache-Control: no-store`, non-probing order, fail-closed `503` on presence-RPC error):
-  - [ ] 2.2.1 Create `apps/web-platform/app/api/services/opencode/status/route.ts` (`GET`, `x-soleur-workspace-id` header, dark zero-row short-circuit returning `policyProjection: null` with 0 extra RPCs, minimal customer DTO stripping raw user IDs/HMACs/`legal_hold_reason_code`/`legal_hold_reference_id`).
-  - [ ] 2.2.2 Create `apps/web-platform/app/api/services/credentials/[apiKeyVersionId]/revoke/route.ts` (`POST`, Next.js 16 `await context.params`, SQL tenant-pin + T44 `mode`, zero-row `403 provider_rollout_hidden` refusal with 0 DB writes).
-  - [ ] 2.2.3 Create `apps/web-platform/app/api/services/opencode/offboard/route.ts` (`POST`, owner-only, zero-row `403 provider_rollout_hidden` refusal, live-version/active-grant Layer-1 filtering avoiding `22023`, Layer-2 customer checkpoint actions).
-- [ ] 2.3 Scrub `"PR D"` from `apps/web-platform/app/api/services/candidates/[credentialId]/route.ts:137` (`"Credential validation is not enabled for this workspace yet."`, preserving `code: "broker_validation_not_armed"` and HTTP `503`).
-- [ ] 2.4 Create `apps/web-platform/test/api-opencode-safe-lifecycle.test.ts`, run Phase 2 Vitest verification (`api-opencode-safe-lifecycle.test.ts`, `test/api-services-candidates.test.ts`), and create Phase 2 commit.
+- [x] 2.1 Create shared UI types and single server-owned copy/policy projection contract:
+  - [x] 2.1.1 Create `apps/web-platform/lib/opencode-ui-types.ts` (serializable DTOs, 4-layer status types, copy projection contract, `code`-based error map types).
+  - [x] 2.1.2 Create `apps/web-platform/server/opencode-ui-copy-projection.ts` reading `OPENCODE_PRODUCTION_ROUTES` and `OPENCODE_OUTBOX_DEFAULT_MAX_BYTES`, owning verified `google-vertex/global` / `7d` / OD-12 backup descriptors in General-register plain language (including Layer-4 retention & route-binding copy), canonical `OD-02` names, and `code`-based API error mapping.
+- [x] 2.2 Implement consolidated read-back and zero-row-guarded `safe_lifecycle` API routes (`force-dynamic`, HTTP-only exports, Zod v4 `z.strictObject`, `SlidingWindowCounter`, `Cache-Control: no-store`, non-probing order, fail-closed `503` on presence-RPC error):
+  - [x] 2.2.1 Create `apps/web-platform/app/api/services/opencode/status/route.ts` (`GET`, `x-soleur-workspace-id` header, dark zero-row short-circuit returning `policyProjection: null` with 0 extra RPCs, minimal customer DTO stripping raw user IDs/HMACs/`legal_hold_reason_code`/`legal_hold_reference_id`).
+  - [x] 2.2.2 Create `apps/web-platform/app/api/services/credentials/[apiKeyVersionId]/revoke/route.ts` (`POST`, Next.js 16 `await context.params`, SQL tenant-pin + T44 `mode`, zero-row `403 provider_rollout_hidden` refusal with 0 DB writes).
+  - [x] 2.2.3 Create `apps/web-platform/app/api/services/opencode/offboard/route.ts` (`POST`, owner-only, zero-row `403 provider_rollout_hidden` refusal, live-version/active-grant Layer-1 filtering avoiding `22023`, Layer-2 customer checkpoint actions).
+- [x] 2.3 Scrub `"PR D"` from `apps/web-platform/app/api/services/candidates/[credentialId]/route.ts:137` (`"Credential validation is not enabled for this workspace yet."`, preserving `code: "broker_validation_not_armed"` and HTTP `503`).
+- [x] 2.4 Create `apps/web-platform/test/api-opencode-safe-lifecycle.test.ts`, run Phase 2 Vitest verification (`api-opencode-safe-lifecycle.test.ts`, `test/api-services-candidates.test.ts`), and create Phase 2 commit.
 
 ## Phase 3: `W31` Dark-Gated Customer UI Surfaces & WebSocket Provenance Delta
 
