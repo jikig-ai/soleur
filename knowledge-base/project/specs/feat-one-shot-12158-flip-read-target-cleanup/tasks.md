@@ -18,11 +18,11 @@ Ref #12158, never `Closes`. The plan holds the detail and the holds. Export `PU_
 ## 2. Verification
 
 - [ ] 2.1 Census suite, then the affected gate.
-- [ ] 2.2 Run every command in the plan's pre-merge acceptance criteria.
+- [x] 2.2 Run every command in the plan's pre-merge acceptance criteria.
 - [ ] 2.3 CI's required `test` check is green on the pushed head.
 
 ## 3. Ship
 
-- [ ] 3.1 PR body: `Ref #12158`, the "true as written" list and the D5 residual. No test defect needs filing.
+- [x] 3.1 PR body: `Ref #12158`, the "true as written" list and the D5 residual. No test defect needs filing.
 - [ ] 3.2 Check the five merge conditions in the plan (ruling D6). If one fails, stop: the merge then needs the owner's go. Also check that the apply concurrency group is idle (plan phase 3).
 - [ ] 3.3 Merge pinned with `--match-head-commit`, then watch the push apply: 0 added, 0 changed, 0 destroyed in both stages. If it is evicted, follow plan phase 4.

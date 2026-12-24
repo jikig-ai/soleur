@@ -41,3 +41,15 @@
 - Verification seat on `d3e6d9800e`: 0 P1, 1 P2, 2 P3. Answers: rows V-1 to V-3. An escalated panel over the fix range follows.
 - Escalated panel on `85715ad8e3`: 4 of 4 seats, 0 P1. The new dispatch steps contradicted the red-run runbook and are gone. Answers: rows W-1 to W-5.
 - Second escalated panel on `bdcb8d2467`: 4 of 4 seats, 0 P1, 3 P2. Answers: rows X-1 to X-8. The escalation cap is reached; one seat reads the last edit.
+- Last verification seat on `d9e52fd743`: 0 P1, 0 P2, 1 P3 (VF-1), carried to #12158 for the next PR. Review evidence: PR comment 8037641117.
+- Coverage consult: three classes named, all checked and clear.
+
+## QA Phase
+
+- Skipped: the plan has no test scenarios and the change has no user interface. The plan's pre-merge commands were run and pass.
+
+## Compound Phase
+
+- Learning file extended with the review lesson and six session errors. No rule went to AGENTS.md (budget in its warning tier).
+- The skill rule for fix rounds is on #12158 (comment 8037786223), because ruling D6 limits what this PR may hold.
+- The plan and this directory stay live until ship archives them: ship still reads both.

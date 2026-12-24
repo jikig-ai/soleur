@@ -3,7 +3,7 @@ title: The queue gate had no rule for a PR that joins behind, and three of four 
 date: 2026-12-24
 category: workflow-issues
 module: apps/web-platform/infra
-tags: [merge-queue, ack-destroy, terraform, test-environment, host-state, shellcheck, inngest]
+tags: [merge-queue, ack-destroy, terraform, test-environment, host-state, shellcheck, inngest, runbook]
 issue: 12158
 pr: 14562
 ---
@@ -49,6 +49,13 @@ and turned green. For the last two only the mechanism was shown:
 | `pr-overlap-preflight.test.sh` | ShellCheck 0.12.0 is installed here and reports SC2209 on `TO_BIN=timeout` | the same content is green in CI with its own version; not run again here without 0.12.0 |
 | `inngest-host.test.sh` | a race in the fixture, not host state: a one-day certificate was checked in the second it was made | `-checkend 86400` says "will not expire" in that second and "will expire" two seconds later; the suite was not run again with a shorter-lived certificate |
 
+**The cleanup PR (#14647).** Its review asked what to do when an `[ack-destroy]` apply is refused, skipped or
+displaced. The rulings answered with new steps: run the repair again, then dispatch the workflow (rows R3, A3, A5, V-2 and V-3
+of that PR's `decision-challenges.md`). Three rounds of rulings and fixes built on those steps. The first escalated panel then found that
+`apply-web-platform-infra-red-run.md` already owns that state. Its "Re-running" section is the only way to a new apply,
+and it exists because an unreviewed dispatch was removed from the alert text earlier (#13223). Rows W-1 to W-3 withdrew the
+steps and put a pointer in their place.
+
 ## Key Insight
 
 A gate that reads a moving queue needs a rule for each moment of arrival. For an entry that joins after ours, the useful
@@ -58,11 +65,33 @@ author controls it.
 A red suite on an unrelated diff is a claim about the host until the cause is removed and the suite turns green. "It also
 fails on `main`" shows only that the diff is innocent. It does not name the cause.
 
+A new procedure for a failure state is a claim that no file owns that state yet. A ruling does not test that claim: the
+question put to the CTO agent did not name the red-run runbook, so the answer could not weigh it.
+
 ## Prevention
 
 - For an entry that joins behind an `[ack-destroy]` PR, follow the paragraph "An entry that joins BEHIND an acked PR" in
   `apply-web-platform-infra-job-rationale.md`. Read the queue settings live; they can change.
 - For a local red on files that the diff does not touch, name the cause, remove it, and run again. Until then, write "mechanism shown", not "proven".
+
+- Before you write a step for a failed, skipped or displaced run, or ask for a ruling on one, search the runbooks for the
+  workflow's file name and for the command the step would use. If a file owns the state, link to it. Name that file in the ruling request.
+
+## Session Errors
+
+1. **New runbook steps contradicted the red-run runbook.** Recovery: rows W-1 to W-3 withdrew them. **Prevention:** the
+   search in the last bullet above. The matching rule for the review skill's fix rounds is on #12158 for the next PR,
+   because this PR may hold only its own cleanup, runbook text and learnings (ruling D6).
+2. **The affected gate was started before the text was final.** Each later fix made its result stale, so every run was stopped and none counts.
+   Recovery: run it once on the final tree. **Prevention:** start the affected gate after the last content commit, not
+   beside a review round.
+3. **A guard read a brief as a commit.** A shell call that held "git" and "commit" inside a heredoc was refused. Recovery:
+   write the text with the Write tool and run the command in its own call. **Prevention:** keep prose out of shell calls.
+4. **The first draft said "proven" for causes that were only shown.** Recovery: the review split the table into removed and
+   shown causes. **Prevention:** the "mechanism shown" wording in the second bullet above.
+5. **The planning step ran two review seats and no suite.** Recovery: the full panel read the diff. **Prevention:** none
+   needed; it was a choice for four deleted lines.
+6. **GitHub was unreachable for a moment.** Recovery: one retry. **Prevention:** none; it was transient.
 
 ## Related
 

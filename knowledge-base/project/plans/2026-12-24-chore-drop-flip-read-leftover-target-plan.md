@@ -196,18 +196,23 @@ resource, store, connection or guard, and changes no architectural decision.
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
 - Recommendation: single PR
 
+## Test Plan
+
+no-test-scenarios: the change removes one Terraform target and one census entry and has no user interface or API. The
+census and target-parity suites, the affected gate and the commands below are the checks.
+
 ## Acceptance Criteria
 
 ### Pre-merge
 
-- [ ] `git diff --numstat "$(git merge-base origin/main HEAD)" HEAD` shows `0 3` for the workflow and `0 1` for the census file (evidence for condition 1).
-- [ ] `git grep -c 'github_actions_secret.doppler_token_inngest_flip_read' -- .github tests` prints nothing.
-- [ ] `git grep -c 'target=doppler_service_token.inngest_flip_read ' -- .github/workflows/apply-web-platform-infra.yml` ends in `:1`.
-- [ ] The learning file exists, the runbook no longer contains "If PR 2's merge apply did not delete the repo secret", and the PR body says `Ref #12158` with no closing keyword.
+- [x] `git diff --numstat "$(git merge-base origin/main HEAD)" HEAD` shows `0 3` for the workflow and `0 1` for the census file (evidence for condition 1).
+- [x] `git grep -c 'github_actions_secret.doppler_token_inngest_flip_read' -- .github tests` prints nothing.
+- [x] `git grep -c 'target=doppler_service_token.inngest_flip_read ' -- .github/workflows/apply-web-platform-infra.yml` ends in `:1`.
+- [x] The learning file exists, the runbook no longer contains "If PR 2's merge apply did not delete the repo secret", and the PR body says `Ref #12158` with no closing keyword.
 
 **Merge conditions (ruling D6).** With all five true this is an ordinary merge. If any one fails, the merge needs the owner's go.
 
-- [ ] 1. The diff holds only the `-target` line, its note, the census entry, docs or runbook text, and learnings. No `.tf` file.
+- [x] 1. The diff holds only the `-target` line, its note, the census entry, docs or runbook text, and learnings. No `.tf` file.
 - [ ] 2. The newest push apply on `main` covers all infrastructure commits, and shows "No changes" and 0/0/0 in both apply stages.
 - [ ] 3. No other infrastructure PR is ahead in the merge queue. Recheck condition 2 if one lands.
 - [ ] 4. No commit message and no PR body has `[ack-destroy]` alone on a line. This prints `clean`, and the same filter over a non-empty PR body does too. It also refuses the skip token, which would suppress the post-merge apply:
