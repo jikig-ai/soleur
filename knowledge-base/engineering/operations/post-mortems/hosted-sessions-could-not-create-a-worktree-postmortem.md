@@ -10,7 +10,7 @@ status: resolved
 triggers: []
 art_33_triggered: false
 art_34_triggered: false
-art_33_deadline: "2026-12-26T13:16:06Z"
+art_33_deadline: "n/a — availability outage, no personal-data breach"
 ---
 
 ## Actor key
@@ -21,7 +21,7 @@ art_33_deadline: "2026-12-26T13:16:06Z"
 
 # Incident Overview
 
-For 16 hours, a hosted session that started feature work could not create its worktree. The worktree script stopped with an error before it did anything. No data was lost or exposed.
+For 16 hours, a hosted session that started feature work could not create its worktree. The worktree script stopped with an error before it did anything. No data was lost or exposed: the script stopped before it changed or deleted anything. That follows from the code; production logs were not read.
 
 ## Status
 
@@ -81,7 +81,7 @@ The released image `web-v0.478.7` was run with the production session options an
 1. Why could no worktree be created? The script stopped at its first worktree listing.
 2. Why there? It used bash process substitution, which opens `/dev/fd/N`. That path leads to `/proc/self/fd`.
 3. Why did that fail? The hosted sandbox has an empty `/proc`, on purpose (#10032).
-4. Why did it start with #14575? The script had used the form before, but not on the path that `create` takes. #14575 moved it into the root check that every command runs first.
+4. Why did it start with #14575? The script had used process substitution before, but only in its cleanup functions, not on the path that `create` takes. #14575 added a root check that uses it and that every command runs first.
 5. Why did no check stop it? The script's suites ran only on machines with a normal `/proc`, and nothing in CI created a worktree in the hosted sandbox.
 
 ## Versions of Components
@@ -98,7 +98,7 @@ Feature work in hosted sessions. Chat without a worktree and local use of the pl
 ### Customer Impact (by role)
 
 - Prospect: none.
-- Authenticated app user: could not start feature work in a hosted session. How many tried was not measured, because production logs were not read for this report.
+- Authenticated app user: could not start feature work in a hosted session. How many tried was not measured, because production logs were not read for this report. There is no follow-up for that: the number would not change the fix or a duty.
 - Legal-document signer: none.
 - Admin via Access: none.
 - Billing customer: none beyond the row for app users.
