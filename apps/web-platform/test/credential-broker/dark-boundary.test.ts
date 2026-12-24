@@ -54,6 +54,8 @@ const SANCTIONED: Record<string, string | readonly string[]> = {
   "server/approval/canonical.ts": "@/server/credential-broker/inject-hosts",
   "server/sentry-scrub.ts": "./credential-broker/vend-audit-keys",
   "server/egress-adapters/iron-proxy/": "@/server/credential-broker/intercept",
+  // #9859 Arm D (ADR-325): the Cloudflare outbound HTTPS Worker adapter reaches the core only through intercept.ts.
+  "server/egress-adapters/cloudflare/": "@/server/credential-broker/intercept",
   // PR-3b2 (#11637, CTO R7): the egress chain's channel protocol, neither core nor adapter, takes TYPES only from the contract
   // seam (protocol.test.ts pins that the import is `import type`), so it adds no core module to any closure.
   "server/egress-chain/protocol.ts": "@/server/credential-broker/intercept-contract",
@@ -145,6 +147,10 @@ describe("dark boundary", () => {
       new Set(
         ["channel-client.ts", "connect.ts", "handler.ts", "hook-service.ts", "main.ts", "route.ts", "translate.ts"].map((f) => `server/egress-adapters/iron-proxy/${f}`),
       ),
+    );
+    const cfAdapter = found.filter(([f]) => f.startsWith("server/egress-adapters/cloudflare/")).map(([f]) => f);
+    expect(new Set(cfAdapter)).toEqual(
+      new Set(["handler.ts", "translate.ts", "types.ts"].map((f) => `server/egress-adapters/cloudflare/${f}`)),
     );
   });
 

@@ -1914,8 +1914,7 @@ _wt_fixture() { # $1 = fixture root
   _WT="$d/wt"; _SB="$d/sb/test-all.sh"
 }
 
-# Bounded wait for a backgrounded runner. `wait` blocks until the child exits
-# (no kill -0 polling — an unreaped zombie child still answers kill -0); a
+# Bounded wait for a backgrounded runner. `wait` blocks until the child exits; a
 # marker-touching sleeper is the timeout arm, SIGKILLing the child so a wedged
 # run cannot leak. Sets WAIT_RC to the child's rc, or 124 when the bound fired.
 # MUST be called in the main shell — inside $( ) the subshell's jobs-table copy
@@ -1928,7 +1927,9 @@ _wait_bound() { # $1 = pid, $2 = seconds, $3 = markerfile
   local _k=$!
   WAIT_RC=0
   wait "$_p" 2>/dev/null || WAIT_RC=$?
-  kill "$_k" 2>/dev/null
+  # KILL, not TERM: on bash 5.2 a TERM that lands before this fresh fork drops the inherited traps
+  # makes the child run this suite's own cleanup (#13330). KILL cannot run a trap.
+  kill -KILL "$_k" 2>/dev/null
   wait "$_k" 2>/dev/null
   [[ -f "$_m" ]] && WAIT_RC=124
   return 0

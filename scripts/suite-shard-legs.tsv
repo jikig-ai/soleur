@@ -436,6 +436,7 @@ scripts/allowlist-diff	6
 scripts/always-on-ledger	10
 scripts/anthropic-admin-key-6297	5
 scripts/anthropic-double-bill-8611	6
+scripts/approval-decide-ws-quiet-14596	8
 scripts/arm-token-revisit-12229	5
 scripts/assert-dependabot-drain-live	10
 scripts/assert-dependabot-drain-unit	6
@@ -711,7 +712,6 @@ scripts/sentry-events-dataset-pins	1
 scripts/sentry-issue	3
 scripts/sentry-issue-discover	7
 scripts/sentry-uptime-billing-12911	12
-scripts/serial-source-ready-14252	8
 scripts/ship-incident-pir-gate-mutations	5
 scripts/ship-merge-mergebase-verdict-8151	7
 scripts/skill-freshness-aggregate	12

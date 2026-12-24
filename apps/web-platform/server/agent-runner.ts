@@ -56,6 +56,7 @@ import {
 import type { Provider } from "@/lib/types";
 import { abortableReviewGate, validateSelection, type AgentSession } from "./review-gate";
 import { createChildLogger } from "./logger";
+import { requireModelRelay } from "./model-relay";
 import { syncPull, syncPush, type SyncPullResult } from "./session-sync";
 import {
   buildKbSyncHeldAgentLine,
@@ -1122,6 +1123,7 @@ async function startAgentSessionInner(
   try {
     // Before the key lease and the session setup, so a refused session costs neither. The catch below answers it.
     assertShimEnforced();
+    requireModelRelay();
     // PR-B §1.5.3 (#3244): wrap session body in runWithByokLease.
     // The lease zeroizes the plaintext-key buffer in `finally`, even if
     // the inner body throws or the controller aborts. `lease.getApiKey()`

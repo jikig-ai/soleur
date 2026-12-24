@@ -29,6 +29,7 @@ import {
   INTERACTIVE_PROMPT_KINDS,
   CONTEXT_RESET_REASONS,
   WORKSPACE_STORAGE_NOTICE_VARIANTS,
+  OPENCODE_REFUSAL_ERROR_CODES,
 } from "@/lib/types";
 
 // ---------------------------------------------------------------------------
@@ -639,6 +640,7 @@ const errorSchema = z.strictObject({
       "auth_mode_unresolved",
       "auth_mode_unavailable",
       "agent_sessions_paused",
+      ...OPENCODE_REFUSAL_ERROR_CODES,
     ])
     .optional(),
   gateId: z.string().optional(),
@@ -877,7 +879,11 @@ export function wsMessageTypeLiterals(): ReadonlySet<string> {
 // Bidirectional drift guard — every `WSMessage` variant must be covered by
 // the schema, and every schema-inferred variant must appear in `WSMessage`.
 // The two `_check` consts assert structural equivalence in both directions:
-// either side gaining/losing a field on any variant fails compilation here.
+// either side gaining/losing a REQUIRED field on any variant fails compilation
+// here. An OPTIONAL field that only one side has stays assignable and is not
+// caught. When only `WSMessage` has it, the strict client schema drops the whole
+// frame, so no server may send one (`agentWaitUnknown` and
+// `expiredAfterApproval` on `approval_status` are set in the browser only).
 // ---------------------------------------------------------------------------
 
 type SchemaInferred = z.infer<typeof wsMessageSchema>;

@@ -40,6 +40,8 @@ import type {
 } from "@anthropic-ai/claude-agent-sdk";
 
 import { PDF_ROUTING_MODEL } from "./agent-model-defaults";
+import { AgentSessionsPausedError } from "./agent-shim-enforcement";
+import { applyModelRelay } from "./model-relay";
 import { reportSilentFallback } from "./observability";
 import type { ChapterIndex } from "./pdf-text-extract";
 import { sanitizePromptIdentifier } from "./soleur-go-runner";
@@ -152,13 +154,16 @@ export async function selectChapter(
   // agent-runner.ts:1402. No BYOK lease is opened here; no separate
   // audit row is written. Plan rev-2026-05-16 §Files to Edit row 5.
   try {
+    const env = { ...process.env };
+    applyModelRelay(env);
     const q = query({
       prompt: routerUserStream(userMessage),
       options: {
         model: PDF_ROUTING_MODEL,
+        env,
         systemPrompt,
-        // This call passes no `env` or `sandbox`, so the CLI inherits the server
-        // environment (W1, ADR-272). A single-request routing turn needs no tool:
+        // `env` is the server environment (W1, ADR-272) with the model address set to the
+        // relay; there is no `sandbox`. A single-request routing turn needs no tool:
         // `tools: []` disables every built-in (SDK Options.tools; `allowedTools: []`
         // alone only means "nothing auto-approved"), and `settingSources: []`
         // keeps user/project settings, hooks and settings-declared MCP servers
@@ -179,10 +184,14 @@ export async function selectChapter(
       }
     }
   } catch (err) {
-    reportSilentFallback(err, {
-      feature: "pdf-chapter-router",
-      op: "selectChapter",
-    });
+    // A refusal has already sent its own event. The callers also report `router-error`; both check the relay when a session starts,
+    // so a refusal here means that it stopped after that.
+    if (!(err instanceof AgentSessionsPausedError)) {
+      reportSilentFallback(err, {
+        feature: "pdf-chapter-router",
+        op: "selectChapter",
+      });
+    }
     return {
       kind: "router-error",
       reason: err instanceof Error ? err.message : String(err),

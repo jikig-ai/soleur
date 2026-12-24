@@ -1,10 +1,10 @@
 # Sentry alerting for the web-platform project.
 #
 # THE COUNT, read from this file and never restated from memory (#11637 PR-3d1):
-# 69 `sentry_alert` resources here and 0 `sentry_issue_alert`
-#   grep -cE '^resource +"sentry_alert"' issue-alerts.tf        -> 69
+# 71 `sentry_alert` resources here and 0 `sentry_issue_alert`
+#   grep -cE '^resource +"sentry_alert"' issue-alerts.tf        -> 71
 #   grep -cE '^resource +"sentry_issue_alert"' issue-alerts.tf  -> 0
-# The root holds 70 (cron-monitor-alerts.tf has one more); README.md's opening
+# The root holds 72 (cron-monitor-alerts.tf has one more); README.md's opening
 # rule-count sentence states the root count and test/sentry-git-data-pin-fault-alert-op-contract.test.ts
 # pins it. The rest of this header is the history of the "28 + 2" count it
 # used to state, kept as a dated record and superseded by the two greps above.
@@ -1880,7 +1880,8 @@ resource "sentry_alert" "masked_dir_precreate_failed" {
 # feature "agent-sandbox", op "shim-not-enforced" and tag `check`, once at boot and then at most once per fault and 5
 # minutes; the literal `null` keeps it on the MESSAGE path (#8629, see masked_dir_precreate_failed).
 # `check` names the failed property: content | owner | mode | extra_dir | unreadable, or shim_binary (boot only: the settings are right
-# but no usable shim is at the path). It is in the message too, so each fault is its own issue. The event carries no user content.
+# but no usable shim is at the path), or model_relay (server/model-relay.ts is not listening).
+# It is in the message too, so each fault is its own issue. The event carries no user content.
 # Contract: test/sentry-shim-not-enforced-alert-op-contract.test.ts and test/shim-not-enforced-sentry-path.test.ts.
 # Response: runbooks/canary-probe-set.md, "Sentry rule `shim-not-enforced`". Distinct frequency_minutes = 56 (50-55 are taken).
 resource "sentry_alert" "shim_not_enforced" {
@@ -3147,9 +3148,9 @@ resource "sentry_alert" "haiku_no_text_block_rate" {
 # (server/inngest/functions/cron-approval-expiry.ts) fires the `gate_unanswered` op ONCE per request, 15 minutes after
 # it was created while still pending (sweep_approvals() marks `unanswered_flagged_at`, so a request flags at most once).
 # The agent has stopped waiting at 5 minutes, so a request this old means the Owner's push/inbox nudge did not land.
-# Together with approval_key_unavailable (below) and the Art. 17 anonymise alert, this is one of the only approval
-# alerts: every other approval op is a Sentry warn event whose rate is the rollout metric reviewed at the enabling
-# gate, not a page. The op has its own static message (server/approval/ops.ts),
+# The approval alerts are this one, approval_key_unavailable, approval_vend_unshown, approval_decide_failed and the Art. 17
+# anonymise alert: every other approval op is a Sentry event that emails nobody; its rate is the rollout metric reviewed at
+# the enabling gate. The op has its own static message (server/approval/ops.ts),
 # so the group is one condition; `approval_id` is a row UUID tag, not personal data.
 #
 # Triggers: the event is a message event with no stack trace, so Sentry groups it by message text and EVERY unanswered
@@ -3841,6 +3842,59 @@ resource "sentry_alert" "approval_vend_unshown" {
       conditions = [
         { tagged_event = { key = "feature", match = "eq", value = "approval-queue" } },
         { tagged_event = { key = "op", match = "eq", value = "approval-vend-unshown" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
+# (#14596) An Owner's decision was not confirmed, or the server failed to record it. Three reports:
+#   approval-decide-client-failed  sent by the browser (lib/approval-decide-client.ts): no usable answer from the decide
+#                                  route, with one closed reason in the message. A decision reported here can still have been
+#                                  recorded. Silent until the browser SDK starts in the production build (#14616)
+#   approval-decide-failed         sent by the server (server/approval/ops.ts): the RPC failed
+#   approval-decide-refused        sent by the server, only with refusal=privilege: the call itself was refused (a lost grant
+#                                  would stop every Owner)
+# A failed revoke matters most: the approval then stays usable until it expires, and only the Owner who clicked sees it.
+# approval-decide-refused with refusal=rpc_refused is not here: one user can cause it with made-up ids. The two refusals are
+# separate Sentry issues (server/approval/ops.ts, `fingerprintBy`), so that noise can be archived without silencing this rule.
+# Resolve an issue of this rule after triage, never archive it: an archived issue fires no trigger.
+#
+# Empty trigger group: it pages on every matching event, throttled per issue by `frequency_minutes = 57` (unused elsewhere
+# in the root). No threshold on purpose: Sentry refuses the native one on create (README.md, #13559), and the browser client
+# drops an event that equals the one before it, so a count would run short.
+resource "sentry_alert" "approval_decide_failed" {
+  organization      = var.sentry_org
+  name              = "approval-decide-failed"
+  enabled           = true
+  frequency_minutes = 57
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = []
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "feature", match = "eq", value = "approval-queue" } },
+        { tagged_event = { key = "op", match = "in", value = "approval-decide-client-failed,approval-decide-failed" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "feature", match = "eq", value = "approval-queue" } },
+        { tagged_event = { key = "op", match = "eq", value = "approval-decide-refused" } },
+        { tagged_event = { key = "refusal", match = "eq", value = "privilege" } },
       ]
       actions = [
         { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },

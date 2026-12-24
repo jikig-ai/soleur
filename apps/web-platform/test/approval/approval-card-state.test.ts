@@ -106,6 +106,10 @@ describe("revoke and the loser states", () => {
     expect(d({ status: "rejected", decideOutcome: "conflict" })).toBe("already_decided");
     expect(d({ status: "approved", decideOutcome: "already_decided" })).toBe("already_decided");
   });
+
+  it.each(["already_decided", "conflict", "decided", "expired", undefined] as const)("approved, then expired unused: the card says so whatever this viewer's click was answered (%s)", (decideOutcome) => {
+    expect(d({ status: "expired", expiredAfterApproval: true, decideOutcome })).toBe("expired_after_approval");
+  });
 });
 
 describe("revealInvisible (cq-regex-unicode-separators-escape-only)", () => {

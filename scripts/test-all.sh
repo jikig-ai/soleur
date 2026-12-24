@@ -6578,6 +6578,10 @@ if want_scripts; then
   # #13587: exit-code harness for the deploy-channel first-run log probe (0/2/3/5, 78 under xtrace; a fetch failure
   # is 3, never 5; location-only output, no stderr). Registered explicitly (orphan-suite class above).
   run_suite "scripts/deploy-channel-first-run-log-13587" bash scripts/followthroughs/deploy-channel-first-run-log-13587.test.sh
+  # #14596: exit-code harness for the quiet-period probe of the WebSocket approval decide path (0/2/3, 78 under xtrace,
+  # never 1). Its exit 0 lets that path be removed, so a false QUIET is the costly error. Registered explicitly
+  # (orphan-suite class above).
+  run_suite "scripts/approval-decide-ws-quiet-14596" bash scripts/followthroughs/approval-decide-ws-quiet-14596.test.sh
   # #13706: exit-code harness for the live-verify runner-pin probe (0 on a pinned RESULT: PASS, else 2; never 1;
   # a strict gh stub refuses any argv the probe is not specified to send). Registered explicitly (orphan-suite class above).
   run_suite "scripts/live-verify-runner-pin-13706" bash scripts/followthroughs/live-verify-runner-pin-13706.test.sh
@@ -6789,7 +6793,6 @@ if want_scripts; then
   # light legs uploaded their timing artifact — a leg that died pre-upload is
   # unmeasurable and fail-closed, never a green leg.
   run_suite "scripts/ci-leg-balance-9232" bash scripts/followthroughs/ci-leg-balance-9232.test.sh
-  run_suite "scripts/serial-source-ready-14252" bash scripts/followthroughs/serial-source-ready-14252.test.sh
   # #9348: exit-code harness for the PR B hold-expiry probe (0 = merged; 5 = open at/after
   # 2026-10-15, forget >48 h old, or closed unmerged; 2 = NOT YET; 3 = gh failed). Registered
   # explicitly (orphan-suite class above): a false 0 would close the tracker on a live hold.

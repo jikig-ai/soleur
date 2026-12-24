@@ -4124,6 +4124,7 @@ PIN_LATER=$(tr '\n' ' ' <<'LIST'
 198_approval_request_vend_surfaces.down.sql
 199_approval_request_anonymise_count.down.sql
 203_credential_broker_b1_admission_stable_cte.down.sql
+213_opencode_offboarding_legal_hold_hardening.down.sql
 LIST
 )
 if [[ "$scan_rc" == "0" && "${#DOWNS[@]}" -ge 95 && "$(grep -c . <<<"$scan")" == "${#DOWNS[@]}" \

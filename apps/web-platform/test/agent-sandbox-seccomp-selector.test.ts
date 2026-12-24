@@ -438,6 +438,7 @@ describe("SDK query() spawn-site census (A6a)", () => {
   // Spawn sites that build their OWN env, each with the reason that is acceptable.
   const OWN_ENV_JUSTIFIED: Record<string, string> = {
     "scripts/plugin-root-sandbox-propagation-probe.mjs": "dev probe: env from buildAgentEnv (base artifact), no tenant, no egress",
+    "server/pdf-chapter-router.ts": "the server env plus the model relay address; `tools: []`, so no command and no sandbox to select a filter for",
   };
 
   // Balanced-brace extraction of the object literal that follows `name(`; strings are skipped.
