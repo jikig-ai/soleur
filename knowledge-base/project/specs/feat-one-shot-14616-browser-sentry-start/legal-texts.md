@@ -1,6 +1,6 @@
 # Exact legal wording for the PR (Ref #14616)
 
-Final wording by the CLO agent, 2026-12-24, after plan review. It replaces every earlier version. Copy it word for word; a change of wording goes back to `soleur:legal:clo`.
+Final wording by the CLO agent, 2026-12-24, after plan review and the leak review. It replaces every earlier version. Copy it word for word; a change of wording goes back to `soleur:legal:clo`.
 
 The retention sentence in the correction note is the version for "the count of stored events cannot be run". Counting needs a Sentry token, which this run may not read, and a workflow dispatch, which it may not start.
 
@@ -9,10 +9,10 @@ The retention sentence in the correction note is the version for "the count of s
 Replace the "Data processed" bullet with:
 
 > - **Data processed:** Error messages, stack traces, and request metadata (URL paths, HTTP headers, navigation breadcrumbs). Reports from our servers can also carry a pseudonymous user identifier (`userIdHash`).
-> - **Error reports from your browser:** When something fails while you use app.soleur.ai, whether or not you are signed in, your browser may send a report to Sentry. It can contain:
+> - **Error reports from your browser:** When something fails, takes far too long or does not work as expected while you use app.soleur.ai, whether or not you are signed in, your browser may send a report to Sentry. It can contain:
 >   - the error message and stack trace;
 >   - the page address, the referring address, your browser's user agent and the app version;
->   - technical details added by our code, such as the feature and operation that failed, status codes and counts;
+>   - technical details added by our code, such as the feature and operation concerned, status codes and counts;
 >   - a short trail of what happened just before: pages opened, the address and status of requests, the type of element clicked (not its label, and not what you typed), and diagnostic notes written by our code;
 >   - in some reports, the identifier of the conversation concerned.
 >
@@ -41,23 +41,23 @@ Right to erasure bullet, append:
 
 Append to the "Operational telemetry and breach detection" bullet:
 
-> **Browser error reports and server timing sample (added December 24, 2026, ref #14616).** Browsers using app.soleur.ai, signed in or not, send Sentry a report when something fails, and our servers send timing data for about 2 in 100 requests. Privacy Policy Section 5.10 describes the data. The basis is legitimate interest (Article 6(1)(f)) alone. Balancing: browser reports are sent only on a failure; they carry no account identifier; query strings, tokens, account and workspace identifiers and document names are removed from addresses; the data is not used for advertising or profiling; and Sentry keeps it for 90 days (parts copied into alert emails to our team are not covered by that period). You may object under Article 21 by contacting <legal@jikigai.com>.
+> **Browser error reports and server timing sample (added December 24, 2026, ref #14616).** Browsers using app.soleur.ai, signed in or not, send Sentry a report when something fails, takes far too long or does not work as expected, and our servers send timing data for about 2 in 100 requests. Privacy Policy Section 5.10 describes the data. The basis is legitimate interest (Article 6(1)(f)) alone. Balancing: browser reports are sent only when something fails, takes far too long or does not work as expected; they carry no account identifier; query strings, tokens, account and workspace identifiers and document names are removed from addresses; the data is not used for advertising or profiling; and Sentry keeps it for 90 days (parts copied into alert emails to our team are not covered by that period). You may object under Article 21 by contacting <legal@jikigai.com>.
 
 ## Data Protection Disclosure
 
 2.3(m), insert after "(B) … for error monitoring.":
 
-> These events come from our servers and, when something fails, from the browsers of visitors to app.soleur.ai, signed in or not. Browser reports carry no account identifier, so the pseudonymisation described next applies to server events. Our servers also send timing data for about 2 in 100 requests. Privacy Policy Section 5.10 describes the data. For browser reports and the timing sample, the legal basis is legitimate interest alone. Alert emails to our team can contain parts of an event and are not covered by the 90-day period below. *(Added December 24, 2026, ref #14616.)*
+> These events come from our servers and, when something fails, takes far too long or does not work as expected, from the browsers of visitors to app.soleur.ai, signed in or not. Browser reports carry no account identifier, so the pseudonymisation described next applies to server events. Our servers also send timing data for about 2 in 100 requests. Privacy Policy Section 5.10 describes the data. For browser reports and the timing sample, the legal basis is legitimate interest alone. Alert emails to our team can contain parts of an event and are not covered by the 90-day period below. *(Added December 24, 2026, ref #14616.)*
 
 Sentry row, data cell, insert before "; and, for a repository removal":
 
-> ; from browsers, on a failure: page and referring address, user agent, technical details of the failure, a trail of recent pages, requests, clicks and diagnostic notes, and in some reports a conversation identifier; server timing data for a sample of requests
+> ; from browsers, when something fails, takes far too long or does not work as expected: page and referring address, user agent, technical details of the problem, a trail of recent pages, requests, clicks and diagnostic notes, and in some reports a conversation identifier; server timing data for a sample of requests
 
 ## Cookie Policy 3.3
 
 Add after the CSRF note (each mirror keeps its own link form):
 
-> **Note on error reports:** When something fails on the Web Platform, your browser may send an error report to our processor Sentry. This sets no cookie and stores nothing on your device. The report includes technical information from your browser, such as its user agent and the page address. We use it only to find and fix faults in the service you asked for, so we do not ask for consent. See Section 5.10 of the [Privacy Policy](/legal/privacy-policy/).
+> **Note on error reports:** When something fails, takes far too long or does not work as expected on the Web Platform, your browser may send an error report to our processor Sentry. This sets no cookie and stores nothing on your device. The report includes technical information from your browser, such as its user agent and the page address. We use it only to find and fix faults in the service you asked for, so we do not ask for consent. See Section 5.10 of the [Privacy Policy](/legal/privacy-policy/).
 
 ## Article 30 register, PA8
 
@@ -71,7 +71,7 @@ Add after the CSRF note (each mirror keeps its own link form):
 
 (c) Personal data, append both paragraphs:
 
-> **[2026-12-24 AMENDMENT (#14616), effective on the merge of its PR; void if unmerged.]** Browser error reports: message, stack, page and referring address, user agent, release; tags and extra fields set by our code (feature, operation, status codes, counts and similar diagnostics); and a trail of navigations, request addresses with status, clicked element type and diagnostic entries set by our code. `conversationId` in some reports; the browser does not set `approval_id`, which only server events carry. Removed before sending: query strings, hashes, tokens, UUIDs and document names in addresses; uploaded file names; console entries; click labels; the user object. IP inference is set to `never`; Sentry sees the address in transit. Browser tracing, session pings, SDK drop-count reports and locale/timezone context are off for visitors. **Omission corrected:** server transactions have been sampled at 2 percent since commit `9b6b03940a` (2026-09-26; deployment date not checked) and were not recorded here.
+> **[2026-12-24 AMENDMENT (#14616), effective on the merge of its PR; void if unmerged.]** Trigger: a failure, an action or page change still pending after 30 seconds, or an unexpected state for which the code used a fallback; no report is sent for an expected outcome or for counting. Browser error reports: message, stack, page and referring address, user agent, release; tags and extra fields set by our code (feature, operation, status codes, counts and similar diagnostics); and a trail of navigations, request addresses with status, clicked element type and diagnostic entries set by our code. `conversationId` in some reports; the browser does not set `approval_id`, which only server events carry. Removed before sending: query strings, hashes, tokens, UUIDs and document names in addresses; uploaded file names; console entries; click labels; the user object. IP inference is set to `never`; Sentry sees the address in transit. Browser tracing, session pings, SDK drop-count reports and locale/timezone context are off for visitors. **Omission corrected:** server transactions have been sampled at 2 percent since commit `9b6b03940a` (2026-09-26; deployment date not checked) and were not recorded here.
 >
 > **Earlier period, inferred and not measured:** browser error reports were probably sent from about 2026-03-28 (commit `90b5b7fd54`, Next 15) until the release of Next 16 (commit `2d5d19088f`, 2026-09-03), and not since. The inference rests on the build tool; stored events were not counted and release dates were not checked. In that period query strings, UUIDs, console entries and click labels were not removed from addresses or breadcrumbs. From 2026-05-05 (`e1736b2fef`) one diagnostic entry could hold the first 64 characters of a chat frame received after the connection was torn down, which could include conversation text. JWT (from 2026-04-28) and email (from 2026-05-29) redaction covered the event message and exception text only; keys named `userId`, `user_id` or `email` were dropped from 2026-05-12. Recipient: Sentry, as processor, DE region; for the change of organisation during this period see (d). Sentry's retention period is 90 days. Assessed as a gap in minimisation and notice, not a personal data breach under Art. 4(12): no recipient outside the processor and the internal rotation is known. The 10 percent browser trace sample (`e823dfcd0e`) was added after the stop and is not known to have run in production.
 
@@ -87,7 +87,7 @@ Lawful basis, append:
 
 > Browser reports and server timing: Art. 6(1)(f) alone; see the LIA of 2026-12-24. ePrivacy Art. 5(3) / French Art. 82: strictly-necessary exemption relied on for browser error reports only.
 
-(g) TOMs: add the controls C1 to C9 by function name. Transfers are unchanged.
+(g) TOMs: add the controls C1 to C10 by function name. Transfers are unchanged.
 
 ## Breach register, one row
 
@@ -125,6 +125,10 @@ Remove the status sentence in the PR that switches reports on again.
 A DPIA is not needed: there is no profiling, systematic monitoring, large-scale special-category data or effect on individuals. Re-screen if browser traces, session replay or a user identifier is added.
 
 > Objections and erasure requests go to <legal@jikigai.com>, and Jikigai, as controller, answers within one month (Art. 12(3)). We can find and delete a report from the time, page or conversation identifier the person gives (Art. 11(2)), but we cannot switch reporting off for one person, because reports carry no account identifier; we assess such an objection case by case under Art. 21(1) and tell the person how to block the requests in their browser.
+
+Under necessity:
+
+> A browser report is sent only when something the visitor asked for fails, is still pending after 30 seconds, or ends in an unexpected state that the code had to work around. No report is sent for an expected outcome or for counting; one such report (GitHub app not installed, in `use-reconnect.ts`) was removed for that reason. On this basis we rely on the strictly-necessary exemption of ePrivacy Art. 5(3) / French Art. 82. We found no regulator text that names error reporting; the slow-action reports and the fallback reports are the least certain part of this position.
 
 ## Line for the PR body
 

@@ -15,6 +15,20 @@ requires_cpo_signoff: true
 
 # fix: start the browser Sentry SDK again, and keep it from going silent
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-24. Reviews used: a claim-by-claim check against the code and the installed SDK 10.77.1, and a leak review of the scrub design. They came after a five-agent plan review and three CTO and CLO rounds, so no wider panel was run.
+
+Changes from this pass:
+
+1. A document name with a space was only partly removed. A document path is now removed to the end of the string.
+2. `extra.shape` could carry assistant text from a chat. It is now removed.
+3. Two address families with a readable legal-text name are now reduced.
+4. The internal-event strip kept the error text, and a throw in its handler could repeat without end. Both are fixed in step 3.8.
+5. The email pattern missed non-ASCII and `%40` forms.
+6. The SDK's dedupe does not work for repeated exceptions in this client. A loop sends 5 reports, not 1.
+7. Seven call sites report without a plain failure. By CLO ruling one is removed, six stay, and the public wording is wider (step 3.11, condition C10).
+
 ## Overview
 
 The web app starts its browser Sentry SDK in `apps/web-platform/sentry.client.config.ts`. Next 16 builds with Turbopack, and Turbopack does not load that file. No browser error has been reported from production since Next 16 landed on 2026-09-03.
@@ -62,9 +76,11 @@ This run has no `spec.md`, so `lane:` defaults to `cross-domain` (fail-closed).
 - **Labels also travel in `extra`.** When a wrapped listener throws, the SDK adds `extra.arguments`; for plain objects it adds `extra.__serialized__`. Both can hold the element's labels.
 - **One breadcrumb of ours holds chat text.** `lib/ws-client.ts` stores `rawPrefix`, the first 64 characters of a raw frame.
 - **A sampling rate does not arm the probe.** The server puts a `sentry-trace` tag ending in `-0` on about 98 percent of pages, and the SDK follows it before it reads `tracesSampleRate`. Only a sampler function overrides it.
-- The default `Dedupe` integration drops an event equal to the one before it, and runs before `beforeSend`. One error in a loop sends one report.
+- **`Dedupe` does not stop a repeated exception here.** It keeps a reference to the last event, and the Next frame normalizer then rewrites that event's file names in place, so the next identical error no longer matches. A small script with the real integrations sent 3 of 3 identical errors. Our own cap is therefore the only limit.
 - `@sentry/nextjs` injects the list of all page routes into `instrumentation-client.*`. Nothing here needs it.
 - Hook inputs are partly shared with app code: a breadcrumb's `data` is the caller's own object.
+- `beforeSendEvent` runs for every event, after `beforeSend`, on the object that is then sent. Its return value is ignored, so it can edit an event and cannot drop one. An error thrown in it is captured as a new internal event, which calls it again.
+- Our knowledge-base file calls use the raw path, and names may contain spaces. The SDK copies that string into the breadcrumb.
 - Only the start file reads `NEXT_PUBLIC_SENTRY_DSN`, so the DSN value in a chunk marks the start module.
 - Sentry Team includes 50,000 errors and 5 million spans a month; overage draws on the shared pay-as-you-go cap, first come, first served (docs.sentry.io/pricing, read 2026-12-24). That cap also funds the cron monitors (`knowledge-base/operations/expenses.md`).
 
@@ -86,7 +102,7 @@ Registry overlap check: nothing replaces a small in-repo check.
 | P1 | A browser failure in production reaches Sentry, tagged with the deployed release |
 | P2 | An image without a working start cannot be released |
 | P3 | No report carries a query string, token, UUID in an address, document name, click label, console text, chat text or account identifier |
-| P4 | A visitor's browser sends Sentry nothing unless something failed |
+| P4 | A visitor's browser sends Sentry nothing unless something failed, stalled or came out wrong |
 | P5 | One broken page cannot flood the mailbox or the quota |
 | P6 | The published privacy texts describe what runs |
 
@@ -108,15 +124,15 @@ Registry overlap check: nothing replaces a small in-repo check.
 | Review the 10 percent tracing sample | Tracing at any rate is not cleared under ePrivacy Art. 5(3) without consent | Tracing off for visitors; on only for our own probe |
 | Review three alert rules | A fourth, unmanaged vendor rule is the real mail source | Cap in the client; no Sentry change |
 | `lib/csp.ts` only allows Sentry hosts | It also tells browsers to post unfiltered violation reports to an old organisation | Remove that directive; blocking is unchanged |
-| About 60 lines, 4 files | Legal texts, a release tag fix and a reference sweep belong to the same merge | About 50 files, most of them one-line or text changes |
+| About 60 lines, 4 files | Legal texts, a release tag fix and a reference sweep belong to the same merge | 57 files, most of them one-line or text changes |
 
 ## Rulings
 
 | Question | Ruling |
 |---|---|
-| (a) CI bundle check | A script in the Dockerfile builder stage, after `npm run build`. Some script that every page loads must contain the whole DSN, the version and the commit SHA of the build. There is no skip switch: an empty or malformed DSN, or a version or SHA that is empty or `dev`, fails. CI passes placeholder values. Proof that it can fail: a fixture suite, and one real red CI run made by committing the check before the move |
+| (a) CI bundle check | A script in the Dockerfile builder stage, after `npm run build`. The scripts that every page loads must together contain the whole DSN, the version and the commit SHA of the build. There is no skip switch: an empty or malformed DSN, or a version or SHA that is empty or `dev`, fails. CI passes placeholder values. Proof that it can fail: a fixture suite, and one real red CI run made by committing the check before the move |
 | (b) Alerts, tracing, quota | `auth_per_user_loop` counts distinct users and browser events carry none. `auth_signout_burst` and `approval-decide-failed` start to work as designed. The vendor rule will mail on first-seen issues; per-page caps bound it. Tracing volume from visitors is zero. Errors fit in the plan |
-| (c) CLO finding | **Proceed with conditions C1 to C9.** The published text is not true today and is corrected in this PR. Exact wording: `knowledge-base/project/specs/feat-one-shot-14616-browser-sentry-start/legal-texts.md` |
+| (c) CLO finding | **Proceed with conditions C1 to C10.** The published text is not true today and is corrected in this PR. Exact wording: `knowledge-base/project/specs/feat-one-shot-14616-browser-sentry-start/legal-texts.md` |
 | (d) Production verification | No operator credential. The postmerge agent reads the live scripts, then loads the sign-in page twice: with the probe marker, and as a visitor. It checks the answer, the release, the organisation and the project. It does not prove that Sentry stored the event, and the issue says so |
 
 All rulings with their owners are in `decision-challenges.md` in the same spec folder.
@@ -134,8 +150,9 @@ All rulings with their owners are in `decision-challenges.md` in the same spec f
 | C7 | A test on the final payload proves C1 to C6, and the texts ship in the same PR | Phases 2 and 5 |
 | C8 | The raw chat-frame field never leaves | Final event scrub |
 | C9 | The browser gets no `report-uri` for the content policy | `middleware.ts`, `lib/csp.ts`, a header test |
+| C10 | No browser report for an expected outcome, and none whose purpose is counting | Step 3.11 |
 
-Two more limits: neither the probe value nor anything derived from it may be put on a visitor's event, and no browser call may report on a success path.
+One more limit: neither the probe value nor anything derived from it may be put on a visitor's event.
 
 ## Files to Create
 
@@ -165,12 +182,14 @@ Two more limits: neither the probe value nor anything derived from it may be put
 - `apps/web-platform/lib/sentry-url-sanitize.ts`: `/api/kb/share/` in the shared token prefixes; a browser-only document prefix list; the string scrub
 - `apps/web-platform/middleware.ts`, `apps/web-platform/lib/csp.ts`, `apps/web-platform/.env.example`: remove the violation-report option. The stored setting itself is left alone
 - `apps/web-platform/next.config.ts`: `routeManifestInjection: false`, and the comments that name webpack or the old file
+- `apps/web-platform/components/repo/use-reconnect.ts`: remove one report (step 3.11)
 - `apps/web-platform/public/sw.js`: `CACHE_NAME` to v11
-- `apps/web-platform/lib/client-observability.ts`, `apps/web-platform/server/sentry-scrub.ts`: comments that name the old file
+- `apps/web-platform/lib/client-observability.ts`, `apps/web-platform/server/sentry-scrub.ts`: comments that name the old file; the C10 comment in the first one
 
 **Tests**
 
 - `apps/web-platform/test/sentry-client-webvitals.test.ts`, `apps/web-platform/test/sentry-client-jwt-scrub.test.ts`, `apps/web-platform/test/sentry-client-strip-user-context.test.ts`
+- `apps/web-platform/test/components/repo/use-reconnect.test.tsx`
 - `apps/web-platform/test/csp.test.ts`, `apps/web-platform/test/middleware.csp.test.ts`
 - `apps/web-platform/test/pwa/sw-source.test.ts`, `apps/web-platform/test/pwa/sw-reset.test.tsx`
 - `apps/web-platform/test/approval/source-scan.ts` (`PRODUCTION_FILES`), `apps/web-platform/test/approval/render-sink-scan.test.ts` (comment)
@@ -191,7 +210,7 @@ Two more limits: neither the probe value nor anything derived from it may be put
 - `apps/web-platform/lib/legal/legal-doc-shas.ts`
 - `knowledge-base/legal/article-30-register.md` (PA8), `knowledge-base/legal/breach-register.md` (one row), `knowledge-base/legal/compliance-posture.md`
 
-**Left alone on purpose:** three files name the old file in a comment and stay as they are. The OAuth button component and `lib/auth/useOtpFlow.ts` are sign-in files, and `scripts/live-verify/perf-probe.ts` would start the blocking live check for a comment. The next real change there fixes it. Old plans, learnings and records keep the old name.
+**Left alone on purpose:** three files name the old file in a comment and stay as they are. The OAuth button component and `lib/auth/useOtpFlow.ts` are sign-in files, and `scripts/live-verify/perf-probe.ts` would start the blocking live check for a comment. The next real change there fixes it. `message-bubble.tsx` also stays as it is: the CLO asked to reword one comment there ("success metric"), but a component file in the diff calls for a wireframe, which a comment does not justify. The C10 comment beside the helper says the same; the CLO can object at attestation. Old plans, learnings and records keep the old name.
 
 ## Implementation Phases
 
@@ -216,6 +235,8 @@ If this cannot be made to work, stop and ask `soleur:engineering:cto`. Do not fa
 1.1 Write `assert-browser-sentry-start.sh` and its fixture suite (Guard 1).
 
 1.2 Wire it into the Dockerfile, `.dockerignore`, `ci.yml` and `egress-chain-measure.yml`. The placeholder DSN is an all-zero key at `o0.ingest.de.sentry.io`, project `0`. The placeholder version and SHA are not `dev`.
+
+Precedent: `assert-dev-signin-eliminated.sh` runs the same way (one `RUN bash` line in the builder stage, one `!` line in `.dockerignore`), and `dockerfile-copy-dockerignore-parity.test.ts` checks that pair. The new script differs in three ways: it reads build arguments from the environment, it has a fixture suite, and it has a `--url` mode. The builder image has neither `jq` nor `curl`, so read the manifest with `node`; only `--url` may need `curl`.
 
 1.3 Add the two build arguments to the builder stage, fix the two readers of the first `ARG BUILD_…` line, and regenerate the two suite tables.
 
@@ -245,32 +266,37 @@ Write the harness and the two envelope files (Guard 2), adjust the three existin
 
 3.5 The string scrub runs over every string in the final event, keys of `extra` included. It:
 
-- redacts JWTs and emails, as today
+- redacts JWTs, as today
+- redacts emails as any run of characters, other than spaces, quotes and brackets, around `@` or `%40`. Today's pattern misses `josé@example.com` and `a%40example.com`. It must leave package names in stack frames alone, such as `node_modules/@sentry/core`: ask for at least one character before the `@` that is not `/`
 - cuts `?` or `#` and what follows, only inside a matched absolute or relative address, so "React error #418" survives
-- reduces token paths and document paths, **every** match in a string. Today's `reduceTransactionName` stops after the first
+- reduces token paths, **every** match in a string. Today's `reduceTransactionName` stops after the first
+- reduces a document path from its prefix to the end of the string or line, spaces, `?` and `#` included. Losing the rest of that line is accepted
+- replaces the quoted part of a message that ends in "is not valid JSON", and any `[HTMLElement: …]` with `[HTMLElement]`
 - replaces dashed UUIDs with `<uuid>`
 
 It leaves alone: `release`, `environment`, `event_id`, `sdk`, `debug_meta`, `sdkProcessingMetadata` (it links back to live SDK objects), and a `conversationId` in `extra` or breadcrumb data whose whole value is a UUID. Tags are scrubbed too. Do not parse with `new URL()`: the SDK rewrites frames to `app://`, whose origin is `"null"`.
 
-The browser-only document prefixes are `/dashboard/kb/`, `/api/kb/content/`, `/api/kb/file/` and `/api/kb/c4/`.
+The browser-only document prefixes are `/dashboard/kb/`, `/api/kb/content/`, `/api/kb/file/`, `/api/kb/c4/`, `/dashboard/approvals/legal/` and `/api/legal-acceptance/`. The last two carry the readable name of a legal text.
 
-3.6 In the same walk, remove these keys at any depth from `extra`, `contexts` and breadcrumb data, in any letter case: `filename`, `file_name`, `rawPrefix`. Remove `arguments` and `__serialized__` from `extra`. Stack frames also have a `filename`; they are not in that scope and must keep it.
+3.6 In the same walk, remove these keys at any depth from `extra`, `contexts` and breadcrumb data, in any letter case: `filename`, `file_name`, `rawPrefix`, `shape`, `newValue`. Cut `rawType` to 64 characters. Remove `arguments` and `__serialized__` from `extra`. Stack frames also have a `filename`; they are not in that scope and must keep it.
 
 3.7 Breadcrumbs: drop `console` before anything else. For `ui.*`, set the message to the target's lower-case tag name when it is a string, otherwise `element`, and delete the component name. Work on a copy: `data` belongs to the caller.
 
-3.8 One wrapper, `failClosed`, goes around every hook: on an error it logs once to the console and returns `null`. `beforeSendSpan` may not return `null`, so it returns the span with description and data emptied. As a second line, on the client that `init` returns, a `beforeSendEvent` handler deletes `request`, `transaction`, `breadcrumbs`, `extra` and `contexts` from the SDK's own internal error events.
+3.8 One wrapper, `failClosed`, goes around every hook: on an error it logs once to the console and returns `null`. `beforeSendSpan` may not return `null`, so it returns the span with description and data emptied.
 
-3.9 In `beforeSend`: scrub, then apply the cap. The cap is 5 events per key and 50 per page load. The key is feature, op, and message or exception value **after** scrubbing. Put the reason beside the two constants: a per-key cap keeps one noisy widget from using up another report's budget, and the total stops messages that carry a changing number.
+As a second line, register a `beforeSendEvent` handler on the client that `init` returns. It acts only when `hint?.data?.__sentry__ === true`, which marks the SDK's own error events. It deletes `request`, `transaction`, `breadcrumbs`, `extra`, `contexts` and `tags`, and sets `message` and every exception `value` to a fixed text. It cannot drop the event, and it must never throw: wrap its body in `try/catch` without rethrowing.
+
+3.9 In `beforeSend`: scrub, then apply the cap. The cap is 5 events per key and 50 per page load. Only events that are sent count toward either number. The key is feature, op, and message or exception value **after** scrubbing. Put the reason beside the two constants: a per-key cap keeps one noisy widget from using up another report's budget, and the total stops messages that carry a changing number.
 
 3.10 Remove the violation-report option from `middleware.ts`, `lib/csp.ts` and `.env.example`. Nothing else in the policy changes.
 
-3.11 Grep the browser code for report calls on a success path. If there is one, tell `soleur:legal:clo`.
+3.11 Remove the report that `components/repo/use-reconnect.ts` sends when the server answers `installed: false`, with its comment, and update its test. That answer is expected, and the visitor is redirected as designed. Keep the HTTP-error and catch reports there. The CLO read six other sites that report without a plain failure and kept them: the chat path clean-up, the history 404, the unknown action label, the invalid theme value, and the two 30-second watchdogs. Beside the helper in `lib/client-observability.ts`, add a short comment with condition C10. If the diff or a search finds another report for an expected outcome, tell `soleur:legal:clo`.
 
 3.12 Run the client, envelope and header tests and `tsc`. Push; `web-platform-build` goes green.
 
 ### Phase 4: Rename sweep and service worker
 
-Bump `CACHE_NAME` to v11 with its two tests. Apply the reference sweep and check it with AC7.
+Bump `CACHE_NAME` to v11 with its two tests. Apply the reference sweep and check it with AC7. The `describe` titles in the client tests name the old file too. `spec-templates/SKILL.md` needs only the consent caveat.
 
 ### Phase 5: Legal texts, register, ADR, model
 
@@ -350,9 +376,9 @@ The `--url` mode finds the scripts from the page's own `<script src>` tags. It h
 
 ### Guard 2 — payload contract
 
-**Property.** Nothing the browser SDK sends from a visitor's browser carries the data C1 to C8 forbid, and it sends nothing unless something failed.
+**Property.** Nothing the browser SDK sends from a visitor's browser carries the data C1 to C8 forbid, and it sends nothing on an ordinary visit.
 
-**Assembly.** Every envelope type goes through the SDK transport, so the test replaces the transport and searches whole serialized envelopes. It does not test hooks one by one. It uses the real browser build of the SDK. It plants one distinct canary for each forbidden kind (JWT, email, query value, hash value, invite token, share token, UUID in a path, document name, click label, console text, chat text in a breadcrumb our code adds, file name in `extra`, account id) in every place an event can hold a string, no deeper than three levels, because the SDK flattens deeper values and would hide a miss. The only permitted UUID is a whole `conversationId` value. The violation-report header is outside the SDK; the header test covers it.
+**Assembly.** Every envelope type goes through the SDK transport, so the test replaces the transport and searches whole serialized envelopes. It does not test hooks one by one. It uses the real browser build of the SDK. It plants one distinct canary for each forbidden kind (JWT, email, query value, hash value, invite token, share token, UUID in a path, document name, click label, console text, chat text in a breadcrumb our code adds, assistant text in `extra.shape`, file name in `extra`, legal-text name in a path, account id) in every place an event can hold a string, no deeper than three levels, because the SDK flattens deeper values and would hide a miss. The document-name canary holds a space and a `?`, and one email canary is not ASCII. The only permitted UUID is a whole `conversationId` value. The violation-report header is outside the SDK; the header test covers it.
 
 **Mutation matrix:**
 
@@ -365,15 +391,19 @@ The `--url` mode finds the scripts from the page's own `<script src>` tags. It h
 | 5 | Reduce only the first address in a string that holds two | RED |
 | 6 | Scrub only the first breadcrumb or the first exception value | RED |
 | 7 | Keep `extra.arguments` when a native listener on a labelled button throws | RED |
-| 8 | Make the scrub throw on an odd value | RED if a raw address leaves |
+| 8 | Make the scrub throw on an odd value | RED if a raw address or the thrown text leaves |
 | 9 | Set `sendClientReports` back to its default, drop one event, hide the page | RED: an envelope leaves |
 | 10 | Remove the cap, with two different errors alternating | RED: a 6th of one key leaves |
 | 11 | Key the cap before scrubbing | RED: messages that differ only by UUID count apart |
 | 12 | Probe run with rate 1 instead of a sampler, on a page with a `sentry-trace` tag ending in `-0` | RED: no transaction leaves |
 | 13 | Make the recording transport record nothing | RED: each file first asserts that a normal event arrived with its message, frames, release and `infer_ip: "never"` |
 | 14 | Set `enabled` to false in production | RED through the same first assertion |
+| 15 | Remove the page total, with 60 different messages | RED: a 51st leaves |
+| 16 | Count dropped events toward the page total | RED: a new error after 100 repeats of another no longer leaves |
+| 17 | End a document path at the first space | RED: the rest of the name leaves |
+| 18 | Make the internal-event handler throw | RED: more than one internal event leaves, or the call does not end |
 
-The probe file also asserts that a same-origin `fetch` **does** carry a trace header. Without that, the visitor assertion proves nothing. One more assertion: a frame's file name and its `debug_meta` entry still match after the scrub.
+The probe file also asserts that a same-origin `fetch` **does** carry a trace header. Without that, the visitor assertion proves nothing. Two more assertions: "React error #418" and a frame under `node_modules/@sentry/core` stay readable, and a frame's file name and its `debug_meta` entry still match after the scrub.
 
 ## User-Brand Impact
 
@@ -410,7 +440,7 @@ failure_modes:
     detection: console.error in that browser only; the page keeps working. Sentry may stay dark there, and this is an accepted gap
     alert_route: none
   - mode: a page loops on errors
-    detection: the first report of each issue; dedupe and the cap stop the rest
+    detection: the first report of each issue; the cap stops the rest
     alert_route: the vendor default rule, once per new issue
 logs:
   where: Sentry project events; build logs in GitHub Actions
@@ -485,6 +515,7 @@ What the merge does start, all of it normal: the app release and deploy, the doc
 | Post-deploy checks and the `--url` mode | "what production verification after deploy looks like" | asked |
 | Wider scrub, `lib/sentry-url-sanitize.ts` | — | inferred — justification: CLO conditions C4 to C6 and C8; without them the reports may not start |
 | Removal of the violation-report option | — | inferred — justification: CLO condition C9; with it running, the new privacy text would be false |
+| One report removed in `use-reconnect.ts` | — | inferred — justification: CLO condition C10; the new text says no report is sent for an expected outcome |
 | `routeManifestInjection: false` | — | inferred — justification: the move would otherwise ship the list of internal pages to every visitor |
 | Release tag build arguments and the test that reads them | — | inferred — justification: without a release, no event can be tied to a deploy, and the post-deploy check has nothing to compare |
 | Service worker cache bump | — | inferred — justification: preflight Check 8 fails a client-bundle fix without it, and old chunks would stay cached |
@@ -495,7 +526,7 @@ What the merge does start, all of it normal: the app release and deploy, the doc
 ### Split Assessment
 
 - Subsystems touched: 5 — `apps/web-platform`, `.github`, `scripts`, `plugins/soleur`, `knowledge-base` with `docs/legal`
-- Planned files: 55 | Estimated changed lines: 1000
+- Planned files: 57 | Estimated changed lines: 1000
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
 - Recommendation: single PR — over all three thresholds, but the parts cannot be separated. The texts must not say "your browser may send a report" before it does, and reports must not start before the texts, the scrub and the header change are in place. About 30 of the files take a one-line, pin or copied-text change. The Phase 1 commit is separate inside the PR for its red run.
 
@@ -510,21 +541,22 @@ What the merge does start, all of it normal: the app release and deploy, the doc
 - [ ] AC5. Visitor: one planted error gives exactly one event envelope, and no transaction, session, client report, culture context or trace header. Probe: one transaction leaves although the page says "not sampled".
 - [ ] AC6. `git diff --name-only origin/main...HEAD -- apps/web-platform/infra apps/web-platform/supabase` prints nothing.
 - [ ] AC7. `git grep -nE 'sentry[.\\]+client|\{server,client\}' -- ':!knowledge-base'` returns only the three comments left alone; and `instrumentation-client` appears in the audit-gate path filter, the preflight Check 8 regex and the PR template.
-- [ ] AC8. The four legal documents, their mirrors, PA8 and the breach register hold the text of `legal-texts.md` word for word. `check-tc-document-sha.sh`, `legal-doc-shas-guard.test.ts`, `legal-doc-consistency.test.ts` and `scripts/lint-legal-registers.sh` pass. `TC_VERSION` is unchanged.
+- [ ] AC8. The four legal documents, their mirrors, PA8 and the breach register hold the text of `legal-texts.md` word for word. `apps/web-platform/scripts/check-tc-document-sha.sh`, `legal-doc-shas-guard.test.ts`, `legal-doc-consistency.test.ts` and `scripts/lint-legal-registers.sh` pass. `TC_VERSION` is unchanged.
 - [ ] AC9. The two audit files hold the CLO's attestation of the final diff and the determination on the violation reports.
 - [ ] AC10. ADR-259 and `model.c4` name the new file and say that visitors are not traced; the rendered model matches its source.
 - [ ] AC11. No DSN or key value appears in the diff, the PR body or a log line of the check. Placeholder and test DSNs are the only DSN-shaped strings.
 - [ ] AC12. #9178 has no `follow-through` label and no sweeper directive before the merge.
 - [ ] AC13. The PR body uses `Ref #14616` and `Ref #9601`, has the `## Changelog` line, and has the gzipped size before and after.
 - [ ] AC14. The header tests assert that the content policy has no `report-uri`, and that its other directives are unchanged.
+- [ ] AC15. The reconnect test shows the redirect and no report for `installed: false`.
 
 ### Post-merge (agent)
 
-- [ ] AC15. The live check prints exactly `present`, and the live header has no `report-uri`.
-- [ ] AC16. The probe load gets a 200 with the deployed release, the right organisation and the right project.
-- [ ] AC17. The visitor load sends nothing to an `/envelope/` path, has no uncaught error, and the page reacts to input.
-- [ ] AC18. The live Privacy Policy contains `ref #14616`.
-- [ ] AC19. #14616 is closed with the measured values and the limit of the proof.
+- [ ] AC16. The live check prints exactly `present`, and the live header has no `report-uri`.
+- [ ] AC17. The probe load gets a 200 with the deployed release, the right organisation and the right project.
+- [ ] AC18. The visitor load sends nothing to an `/envelope/` path, has no uncaught error, and the page reacts to input.
+- [ ] AC19. The live Privacy Policy contains `ref #14616`.
+- [ ] AC20. #14616 is closed with the measured values and the limit of the proof.
 
 ## Test Scenarios
 
@@ -534,7 +566,9 @@ What the merge does start, all of it normal: the app release and deploy, the doc
 | A visitor clicks a button labelled with a member's email | a later call fails | the trail says `button` and nothing else |
 | A chat frame arrives after the page was left | a later call fails | the trail has the note, without the frame's text |
 | A failed upload | the client reports it | the report has status and op, and no file name |
-| One badge fails the same way every few seconds | the page stays open | 1 report leaves |
+| The GitHub app is not installed | the visitor reconnects a repository | the redirect works and no report leaves |
+| A visitor opens `/api/kb/file/legal/Jane Doe letter.md` | a later call fails | no part of the name is in the trail |
+| One badge fails the same way every few seconds | the page stays open | at most 5 reports leave |
 | Two errors alternate on one page | the page stays open | 5 reports of each leave; an approval failure on the same page still leaves |
 | A report is dropped by the cap | the tab is hidden | nothing leaves |
 | `sessionStorage` is blocked | any page loads | the page works and tracing is off |
@@ -554,7 +588,7 @@ Local runs stay small: the named files only. The full suites and the real build 
 ### Legal (CLO)
 
 **Status:** reviewed
-**Assessment:** Proceed with conditions C1 to C9. Errors rely on the strictly-necessary exemption; that is an argued position, and the question goes into the next counsel brief. Traces need consent or a new finding. The past violation reports get a breach-register row and a determination ("not a breach on the facts known"). No DPIA, no new acceptance of the terms.
+**Assessment:** Proceed with conditions C1 to C10. Errors rely on the strictly-necessary exemption; that is an argued position, and the question goes into the next counsel brief. Traces need consent or a new finding. The past violation reports get a breach-register row and a determination ("not a breach on the facts known"). No DPIA, no new acceptance of the terms.
 
 ### Product (CPO)
 
@@ -594,6 +628,6 @@ Local runs stay small: the named files only. The full suites and the real build 
 ## References
 
 - Issue #14616, epic #9601, PR #14646
-- `apps/web-platform/scripts/assert-dev-signin-eliminated.sh` (precedent for a check in the builder stage)
+- `apps/web-platform/scripts/assert-dev-signin-eliminated.sh` (precedent for a check in the builder stage; see 1.2)
 - `knowledge-base/legal/audits/2026-12-counsel-review-14596.md` (note N2, trigger 4)
 - EDPB Guidelines 2/2023 v2.0; CNIL audience-measurement page (cited in the LIA)

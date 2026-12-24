@@ -24,12 +24,12 @@ Plan: `knowledge-base/project/plans/2026-12-24-bug-browser-error-reports-off-in-
 
 - [ ] 3.1 Move the file, export the router hook, extend the test mocks
 - [ ] 3.2 Marker read, `init` options, `try/catch`
-- [ ] 3.3 String scrub, key removal, breadcrumb rules
-- [ ] 3.4 `failClosed` wrapper and the internal-event handler
-- [ ] 3.5 Cap
+- [ ] 3.3 String scrub (document paths to the end of the string, wider emails), key removal including `shape` and `newValue`, breadcrumb rules
+- [ ] 3.4 `failClosed` wrapper, and an internal-event handler that never throws and removes the error text
+- [ ] 3.5 Cap; only sent events count
 - [ ] 3.6 Remove the violation-report option
 - [ ] 3.7 `routeManifestInjection: false`
-- [ ] 3.8 Check for report calls on a success path
+- [ ] 3.8 Remove the `installed: false` report and add the C10 comment (plan step 3.11)
 - [ ] 3.9 Named tests and `tsc` green; push; `web-platform-build` green
 
 ## 4. Rename sweep
