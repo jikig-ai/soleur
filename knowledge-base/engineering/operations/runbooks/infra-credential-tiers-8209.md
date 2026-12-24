@@ -1587,12 +1587,12 @@ run `break-glass-apply.sh` from an older checkout. An old apply creates the repo
 needs no `[ack-destroy]`. An old host-replace run reads an empty secret, and its message still advises
 re-running the apply. Dispatch a fresh run from `main` instead.
 
-**If PR 2's merge apply did not delete the repo secret** (its queued run was displaced by a newer one, it failed,
-or the ack was missing): the ack is read from the commits of that one push, so no later push carries it. Every
-later infra merge then stops at the destroy guard, and the secret stays readable from any pushed branch. If the
-run was displaced or failed and `main` has not moved, re-run that run. Otherwise merge a small PR that touches one
-of the apply's push paths, with `[ack-destroy]` alone on a line of a commit body, on a new owner go, after its plan
-shows exactly this one address. A `manual-rerun` dispatch cannot carry an ack.
+**PR 2's merge apply deleted the repo secret** on 2026-12-24 (run 51562837430), and a follow-up PR removed its `-target`
+line and its census `INTENDED_DESTROYS` entry. If an old run creates it again, no alert names it: the 12-hour drift check
+only lists it in the general drift report. After such a run, the command in step 2 of the Revert rule must print `0`. If it
+prints `1`, a PR must restore the bare `-target` line and carry `[ack-destroy]` alone on a line of a commit body, on a new
+owner go. A PR that also deletes the resource block (PR 2 landed again after a revert) needs the census entry too. The ack
+counts only for that one push, and a `manual-rerun` dispatch cannot carry it.
 
 **If a post-seed Tier-B run is red with the key named** (a refuser's `doppler_cli_env_refused`, or a
 `verify` that prints the key-removal sentence), act in this order:

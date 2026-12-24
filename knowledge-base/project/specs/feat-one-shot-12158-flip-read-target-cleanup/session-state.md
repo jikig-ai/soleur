@@ -1,0 +1,29 @@
+# Session State
+
+## Plan Phase
+- Plan file: knowledge-base/project/plans/2026-12-24-chore-drop-flip-read-leftover-target-plan.md
+- Status: complete
+- run_health_dir: .soleur/runs/feat-one-shot-12158-flip-read-target-cleanup-20261224T135006Z
+- cto_spawns=1
+
+### Errors
+- deepen-plan was scaled down to two review seats (four deleted lines); no test suite was run in planning.
+
+### Decisions
+- Four deleted lines, one runbook paragraph, one learning file. No .tf file, no destroy, no ack.
+- Rulings D1 to D7 are in decision-challenges.md.
+- Two load-only time limits (four web-platform source-walk tests, opencode-npm-package) have no issue: green alone, seen only at load 24-31.
+
+### Components Invoked
+- soleur:plan, soleur:deepen-plan (scaled down), soleur:engineering:cto
+
+## Operator Constraints
+
+- constraint: PRs use Ref, never Closes, for #12158, #9927 and #10390.
+- constraint: No relay stage, not even a plan, without the owner's go quoting the exact command.
+- constraint: Any host replace, op=resume, op=rollback, arm-token revoke or workflow dispatch needs the owner's typed go naming the exact command.
+- constraint: V4 (#14448) and #14449 are out of scope; do not add the infra-credentials loader to any apply workflow on.push.paths.
+- constraint: Never re-run an apply run from before bf5d0914a7.
+- constraint: Leave .worktrees/owner-12158-tierb-seed locked and untouched until step 1 is merged. Leave other sessions' worktrees alone.
+- constraint: Always export PU_TIERB=0 for local test runs.
+- constraint: Technical questions go to the CTO agent, not to the owner.
