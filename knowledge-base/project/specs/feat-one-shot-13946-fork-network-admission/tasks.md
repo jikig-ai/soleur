@@ -40,6 +40,8 @@ The plan holds the detail. Section names in parentheses refer to it.
 - [x] 4.2 Review, including `soleur:engineering:review:user-impact-reviewer`.
 - [x] 4.3 Get the CLO's diff-level confirmation and record it in `decision-challenges.md` and the PR body.
 
+4.1, 5.1 and 5.2 are done after this file is archived; the results are on PR #14634.
+
 ## 5. At ship and after merge
 
 - [ ] 5.1 Apply `issue-13946-update.md` to #13946 and #14393, just before the merge.

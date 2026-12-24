@@ -31,7 +31,7 @@ The credential broker mints one GitHub token per session, scoped to the session'
 
 `mintScopedInstallationToken` will refuse, and revoke the token, when a repository that is not public is a fork, has forks, or allows forking. A missing field on such a repository also refuses. Public repositories pass. The founder chose this check on 2026-12-24 instead of measuring a private repository pair.
 
-No live session reaches this code yet. Flagsmith decides per workspace whether the broker is on, and the B-1 lists must also admit the workspace; `FLAG_CREDENTIAL_BROKER` is only the environment mirror, read after a failed flag read and only to refuse. It stays 0 in dev and prd. This is PR 1 of 3. The PR body uses `Ref #13946` and `Ref #11637`, never a closing keyword.
+No live session reaches this code yet. Flagsmith decides per workspace whether the broker is on, and the B-1 lists must also admit the workspace; `FLAG_CREDENTIAL_BROKER` is only the environment mirror, read after a failed flag read and only to refuse. It reads 0 in dev and prd. This is PR 1 of 3. The PR body uses `Ref #13946` and `Ref #11637`, never a closing keyword.
 
 Spec lacks valid lane: defaulted to cross-domain (TR2 fail-closed).
 
@@ -355,6 +355,8 @@ No live signal exists while the flag is off in Flagsmith, so the command shows o
 - [x] AC7: the CLO's diff-level confirmation is recorded in `decision-challenges.md` and the PR body.
 - [ ] AC8: the PR body, commits and issue text name no private repository and use no closing keyword for #13946 or #11637.
 - [ ] AC9: #13946 carries the text from `issue-13946-update.md`, and #14393 carries the PR 2 and PR 3 split. Applied just before the merge, because the ADR points at the new #13946 line (review ARCH-4).
+
+AC8 to AC10 are checked at ship, after this plan is archived; the results are on PR #14634.
 
 ### Post-merge (agent)
 
