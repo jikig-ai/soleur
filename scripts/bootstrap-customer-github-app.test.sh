@@ -1401,13 +1401,27 @@ check "T23c: rotate-key-park refuses retired_matches_live without --resume, succ
 # T23d0: rotate-key-install dry-run writes nothing, refuses unaccepted candidate (401), refuses retired != live
 T23D0A_RC=0; run_loop_sut "t23d0a.out" "t23d0a.err" --stage rotate-key-install --pem-file "$TMP/synth-key-b.pem" || T23D0A_RC=$?
 T23D0B_RC=0; run_loop_sut "t23d0b.out" "t23d0b.err" --stage rotate-key-install --pem-file "$TMP/synth-key-c.pem" --apply-doppler || T23D0B_RC=$?
-check "T23d0: rotate-key-install dry-run leaves live key untouched; candidate 401 refused before Doppler write" python3 -I - "$T23D0A_RC" "$T23D0B_RC" "$TMP/t23d0a.out" "$TMP/t23d0b.err" "$LOOP_DOPPLER_STATE" "$TMP/synth-key-a.pem" <<'PY'
+python3 -I - "$LOOP_DOPPLER_STATE" "$TMP/synth-key-c.pem" <<'PY'
 import json, sys
-assert int(sys.argv[1]) == 0 and int(sys.argv[2]) != 0
-assert "rotate_key_install=dry_run" in open(sys.argv[3]).read()
-assert "GET /app returned HTTP 401" in open(sys.argv[4]).read()
-dop = json.load(open(sys.argv[5]))
-assert dop["secrets"]["soleur-github-app/prd"]["CUSTOMER_GITHUB_APP_PRIVATE_KEY"] == open(sys.argv[6]).read()
+d = json.load(open(sys.argv[1]))
+d["secrets"]["soleur-github-app/prd_retired"]["CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED"] = open(sys.argv[2]).read()
+json.dump(d, open(sys.argv[1], "w"))
+PY
+T23D0C_RC=0; run_loop_sut "t23d0c.out" "t23d0c.err" --stage rotate-key-install --pem-file "$TMP/synth-key-b.pem" --apply-doppler || T23D0C_RC=$?
+python3 -I - "$LOOP_DOPPLER_STATE" "$TMP/synth-key-a.pem" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+d["secrets"]["soleur-github-app/prd_retired"]["CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED"] = open(sys.argv[2]).read()
+json.dump(d, open(sys.argv[1], "w"))
+PY
+check "T23d0: rotate-key-install dry-run leaves live key untouched; candidate 401 and retired != live refused before Doppler write" python3 -I - "$T23D0A_RC" "$T23D0B_RC" "$T23D0C_RC" "$TMP/t23d0a.out" "$TMP/t23d0b.err" "$TMP/t23d0c.err" "$LOOP_DOPPLER_STATE" "$TMP/synth-key-a.pem" <<'PY'
+import json, sys
+assert int(sys.argv[1]) == 0 and int(sys.argv[2]) != 0 and int(sys.argv[3]) != 0
+assert "rotate_key_install=dry_run" in open(sys.argv[4]).read()
+assert "GET /app returned HTTP 401" in open(sys.argv[5]).read()
+assert "does not match current live key" in open(sys.argv[6]).read()
+dop = json.load(open(sys.argv[7]))
+assert dop["secrets"]["soleur-github-app/prd"]["CUSTOMER_GITHUB_APP_PRIVATE_KEY"] == open(sys.argv[8]).read()
 PY
 
 # T23d: rotate-key-install with 1 simulated read-back lag succeeds, updates prd to Key B, preserves caller --pem-file
@@ -1481,8 +1495,9 @@ PY
 check "T23f0: rotate-key-verify refuses non-401 (500/403) on retired key and does NOT prune prd_retired" python3 -I - "$T23F0A_RC" "$T23F0B_RC" "$TMP/t23f0a.err" "$TMP/t23f0b.err" "$LOOP_DOPPLER_STATE" <<'PY'
 import json, sys
 assert int(sys.argv[1]) != 0 and int(sys.argv[2]) != 0
-assert "expected exact HTTP 401" in open(sys.argv[3]).read()
-assert "expected exact HTTP 401" in open(sys.argv[4]).read()
+e500, e403 = open(sys.argv[3]).read(), open(sys.argv[4]).read()
+assert "expected exact HTTP 401" in e500 and "HTTP 500" in e500, e500
+assert "expected exact HTTP 401" in e403 and "HTTP 403" in e403, e403
 dop = json.load(open(sys.argv[5]))
 assert "CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED" in dop["secrets"]["soleur-github-app/prd_retired"]
 PY
@@ -1977,17 +1992,19 @@ T28E1_RC=0; run_loop_sut "t28e1.out" "t28e1.err" --stage redeliver-webhooks --si
 T28E2_RC=0; run_loop_sut "t28e2.out" "t28e2.err" --stage redeliver-webhooks --since 2026-12-24T03:00:00Z --audit-log "$TMP/sym-audit.jsonl" --register "$VB_REG" --bindings "$VB_BIND_EMPTY" || T28E2_RC=$?
 T28E3_RC=0; run_loop_sut "t28e3.out" "t28e3.err" --stage redeliver-webhooks --since 2026-12-24T03:00:00Z --audit-log "$REPO_ROOT/audit-should-refuse.jsonl" --register "$VB_REG" --bindings "$VB_BIND_EMPTY" || T28E3_RC=$?
 T28E4_RC=0; run_loop_sut "t28e4.out" "t28e4.err" --stage redeliver-webhooks --since 2026-12-24T03:00:00Z --audit-log "$TMP/fake-wt/sub/audit.jsonl" --register "$VB_REG" --bindings "$VB_BIND_EMPTY" || T28E4_RC=$?
-check "T28e: --audit-log refuses existing file (O_EXCL), symlink, REPO_ROOT, worktree .git, missing parent, and trailing slash (rc=2)" bash -c "
+check "T28e: --audit-log refuses existing file (O_EXCL), symlink, REPO_ROOT, and worktree .git (rc=2)" bash -c "
   [[ '$T28E1_RC' -eq 2 ]] && grep -q 'O_EXCL' '$TMP/t28e1.err' \
     && [[ '$T28E2_RC' -eq 2 ]] && grep -q 'refuses symlinks' '$TMP/t28e2.err' \
     && [[ '$T28E3_RC' -eq 2 ]] && grep -q 'outside the git repository' '$TMP/t28e3.err' \
     && [[ '$T28E4_RC' -eq 2 ]] && grep -q 'inside any git repository' '$TMP/t28e4.err'
 "
+: > "$LOOP_SERVER_LOG"
 T28E5_RC=0; run_loop_sut "t28e5.out" "t28e5.err" --stage redeliver-webhooks --since 2026-12-24T03:00:00Z --audit-log "$TMP/no-such-parent/audit.jsonl" --register "$VB_REG" --bindings "$VB_BIND_EMPTY" || T28E5_RC=$?
 T28E6_RC=0; run_loop_sut "t28e6.out" "t28e6.err" --stage redeliver-webhooks --since 2026-12-24T03:00:00Z --audit-log "$TMP/trailing/" --register "$VB_REG" --bindings "$VB_BIND_EMPTY" || T28E6_RC=$?
-check "T28e2: --audit-log preflight rejects missing parent dir and trailing slash before any POST (rc=2)" bash -c "
+check "T28e2: --audit-log preflight rejects missing parent dir and trailing slash before any HTTP call (rc=2)" bash -c "
   [[ '$T28E5_RC' -eq 2 ]] && grep -q 'parent directory does not exist' '$TMP/t28e5.err' \
-    && [[ '$T28E6_RC' -eq 2 ]] && grep -q 'not a directory' '$TMP/t28e6.err'
+    && [[ '$T28E6_RC' -eq 2 ]] && grep -q 'not a directory' '$TMP/t28e6.err' \
+    && test ! -s '$LOOP_SERVER_LOG'
 "
 
 init_loop_state "base"

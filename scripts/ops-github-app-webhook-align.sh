@@ -237,7 +237,7 @@ with os.fdopen(fd, "w", encoding="utf-8") as f:
 PY
 shred_file "$RAW_PEM_FILE"
 
-if ! env -u OPENSSL_CONF -u OPENSSL_MODULES -u OPENSSL_ENGINES -u LD_PRELOAD -u LD_AUDIT \
+if ! env -u OPENSSL_CONF -u OPENSSL_MODULES -u OPENSSL_ENGINES -u LD_PRELOAD -u LD_AUDIT -u LD_LIBRARY_PATH \
   openssl pkey -in "$PEM_FILE" -passin pass: -check -noout </dev/null >/dev/null 2>&1; then
   printf 'ERROR: GITHUB_APP_PRIVATE_KEY failed openssl pkey validation\n' >&2
   exit 1
@@ -296,7 +296,7 @@ header = b64url(json.dumps({"alg": "RS256", "typ": "JWT"}, separators=(",", ":")
 payload = b64url(json.dumps({"iss": app_id, "iat": now - 60, "exp": now + 300}, separators=(",", ":")).encode("utf-8"))
 signing_input = f"{header}.{payload}".encode("ascii")
 proc = subprocess.run(
-    ["env", "-u", "OPENSSL_CONF", "-u", "OPENSSL_MODULES", "-u", "OPENSSL_ENGINES", "-u", "LD_PRELOAD", "-u", "LD_AUDIT",
+    ["env", "-u", "OPENSSL_CONF", "-u", "OPENSSL_MODULES", "-u", "OPENSSL_ENGINES", "-u", "LD_PRELOAD", "-u", "LD_AUDIT", "-u", "LD_LIBRARY_PATH",
      "openssl", "dgst", "-sha256", "-sign", pem_path],
     input=signing_input,
     stdout=subprocess.PIPE,

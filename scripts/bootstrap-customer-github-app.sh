@@ -357,7 +357,7 @@ elif [[ "$STAGE" == "redeliver-webhooks" ]]; then
     fi
   fi
   for ev in "${REDELIVER_EVENTS[@]+"${REDELIVER_EVENTS[@]}"}"; do
-    if [[ ",${MANIFEST_EVENTS_CSV}," != *",${ev},"* ]]; then
+    if [[ "$ev" == *,* ]] || [[ ",${MANIFEST_EVENTS_CSV}," != *",${ev},"* ]]; then
       echo "ERROR: --event must be one of ${MANIFEST_EVENTS_CSV} (got: $ev)" >&2
       exit 2
     fi
@@ -602,15 +602,15 @@ with os.fdopen(out_fd, "w", encoding="utf-8") as fh:
     fh.write(normalized)
 PY
 
-  if ! env -u OPENSSL_CONF -u OPENSSL_MODULES -u OPENSSL_ENGINES -u LD_PRELOAD -u LD_AUDIT \
+  if ! env -u OPENSSL_CONF -u OPENSSL_MODULES -u OPENSSL_ENGINES -u LD_PRELOAD -u LD_AUDIT -u LD_LIBRARY_PATH \
     openssl pkey -in "$out_path" -passin pass: -check -noout </dev/null >/dev/null 2>&1; then
     echo "ERROR: ${label} failed openssl pkey validation" >&2
     return 1
   fi
   local fp=""
-  fp="$(env -u OPENSSL_CONF -u OPENSSL_MODULES -u OPENSSL_ENGINES -u LD_PRELOAD -u LD_AUDIT \
+  fp="$(env -u OPENSSL_CONF -u OPENSSL_MODULES -u OPENSSL_ENGINES -u LD_PRELOAD -u LD_AUDIT -u LD_LIBRARY_PATH \
     openssl pkey -in "$out_path" -passin pass: -pubout -outform DER </dev/null 2>/dev/null \
-    | env -u OPENSSL_CONF -u OPENSSL_MODULES -u OPENSSL_ENGINES -u LD_PRELOAD -u LD_AUDIT openssl dgst -sha256 -binary \
+    | env -u OPENSSL_CONF -u OPENSSL_MODULES -u OPENSSL_ENGINES -u LD_PRELOAD -u LD_AUDIT -u LD_LIBRARY_PATH openssl dgst -sha256 -binary \
     | base64 | tr -d '\r\n')"
   if [[ -z "$fp" || "$fp" == "$EMPTY_SHA256_B64" ]]; then
     echo "ERROR: failed to compute SPKI DER-SHA-256 fingerprint for ${label}" >&2
@@ -713,7 +713,7 @@ pay = b64u(json.dumps({"iat": now - 60, "exp": now + 300, "iss": app_id}, separa
 signing_input = f"{hdr}.{pay}".encode("ascii")
 try:
     sig = subprocess.check_output(
-        ["env", "-u", "OPENSSL_CONF", "-u", "OPENSSL_MODULES", "-u", "OPENSSL_ENGINES", "-u", "LD_PRELOAD", "-u", "LD_AUDIT",
+        ["env", "-u", "OPENSSL_CONF", "-u", "OPENSSL_MODULES", "-u", "OPENSSL_ENGINES", "-u", "LD_PRELOAD", "-u", "LD_AUDIT", "-u", "LD_LIBRARY_PATH",
          "openssl", "dgst", "-sha256", "-sign", pem_path],
         input=signing_input,
         stderr=subprocess.PIPE,
@@ -1909,7 +1909,11 @@ if [[ "$STAGE" == "rotate-key-install" ]]; then
       if [[ -n "$rb_last_err" ]]; then
         printf '%s\n' "$rb_last_err" >&2
       fi
-      echo "ERROR: doppler_write=committed_verify_failed (Doppler write succeeded but post-write read-back/GET /app verification failed; re-run with --resume)" >&2
+      if [[ "$EMERGENCY_REPLACE" -eq 1 ]]; then
+        echo "ERROR: doppler_write=committed_verify_failed (Doppler write succeeded but post-write read-back/GET /app verification failed; verify live key via --stage rotate-key-verify)" >&2
+      else
+        echo "ERROR: doppler_write=committed_verify_failed (Doppler write succeeded but post-write read-back/GET /app verification failed; re-run with --resume)" >&2
+      fi
       exit 1
     fi
     if [[ "$ROLLBACK_FROM_RETIRED" -eq 1 ]]; then
@@ -1928,7 +1932,11 @@ if [[ "$STAGE" == "rotate-key-install" ]]; then
   printf 'new_fingerprint=%s\n' "$CANDIDATE_FP"
   printf 'retired_fingerprint=%s\n' "$RETIRED_FP"
   printf 'prd_leak_check=clean\n'
-  printf 'next_gate=redeploy_fleet_and_verify_customer_ok_on_web1_and_web2_plus_drift_guard_before_github_delete\n'
+  if [[ "$ROLLBACK_FROM_RETIRED" -eq 1 ]]; then
+    printf 'next_gate=redeploy_fleet_and_verify_customer_ok_on_web1_and_web2_plus_drift_guard_after_rollback\n'
+  else
+    printf 'next_gate=redeploy_fleet_and_verify_customer_ok_on_web1_and_web2_plus_drift_guard_before_github_delete\n'
+  fi
   exit 0
 fi
 
@@ -2477,13 +2485,12 @@ def has_rel_next(params: str) -> bool:
         if k.strip().lower() != "rel":
             continue
         v = v.strip()
+        # RFC 8288 §3.3: only the first rel parameter in a link segment is authoritative.
         if len(v) >= 2 and v[0] == '"' and v[-1] == '"':
             inner = v[1:-1]
             tokens = [t.lower() for t in inner.split()]
-            if "next" in tokens:
-                return True
-        elif v.lower() == "next":
-            return True
+            return "next" in tokens
+        return v.lower() == "next"
     return False
 
 next_target = ""
@@ -2841,11 +2848,13 @@ PY
         FAILED_COUNT=$((FAILED_COUNT + 1))
         APPLY_STATUS="auth_aborted"
         STOP_BATCH=1
+        echo "ERROR: POST /app/hook/deliveries/<id>/attempts aborted batch on HTTP 401; verify customer App private key and resume from last_queued_delivered_at" >&2
         printf '{"idx":%s,"decision":"failed","http_status":401}\n' "$q_idx" >> "$RESULTS_FILE"
       elif [[ "$CUST_HTTP_CODE" == "429" ]] || { [[ "$CUST_HTTP_CODE" == "403" ]] && grep -qiE '^(retry-after:|x-ratelimit-remaining:[[:space:]]*0\b)' "$WORK_DIR/post.hdr" 2>/dev/null; }; then
         FAILED_COUNT=$((FAILED_COUNT + 1))
         APPLY_STATUS="rate_limited"
         STOP_BATCH=1
+        echo "ERROR: POST /app/hook/deliveries/<id>/attempts hit GitHub rate limit (HTTP ${CUST_HTTP_CODE}); wait for reset and resume from last_queued_delivered_at" >&2
         printf '{"idx":%s,"decision":"rate_limited","http_status":%s}\n' "$q_idx" "$CUST_HTTP_CODE" >> "$RESULTS_FILE"
       else
         FAILED_COUNT=$((FAILED_COUNT + 1))
