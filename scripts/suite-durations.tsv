@@ -798,6 +798,7 @@ tests/scripts/cf-lb-overlay-gate	23686	measured
 tests/scripts/cf-old-login-token-remint-bootstrap	232833	measured
 tests/scripts/cf-old-login-token-remint-browser	19814	measured
 tests/scripts/cleanup-merged-space	9300	measured
+tests/scripts/command-manifest	1723	floor
 tests/scripts/deploy-access-token-forget	16555	measured
 tests/scripts/destroy-guard-counter-github	95	measured
 tests/scripts/destroy-guard-counter-rundevoo	309	measured
@@ -885,6 +886,8 @@ tests/scripts/weakness-miner	7386	measured
 tests/scripts/web-host-birth-gate	1905	measured
 tests/scripts/web-host-replace-gate	6236	measured
 tests/scripts/web-platform-plan-time-data	991	measured
+tests/scripts/web1-mgmt-failover-gate	1723	floor
+tests/scripts/web1-mgmt-failover-workflow	1723	floor
 tests/scripts/workspaces-luks-cutover-gate	910	measured
 tests/scripts/workspaces-luks-recut-gate	1288	measured
 tests/scripts/write-known-hosts	583	measured
