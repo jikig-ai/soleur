@@ -306,8 +306,17 @@ export interface Carrier {
  *   - `rawHeaderNames`: a header name as sent, including one that is not an HTTP token (a padded name). Fetch refuses it.
  *   - `connectRoutesBySni` (CTO R3): a tunnel to a non-inject CONNECT target whose `Host` and SNI name an inject host
  *     reaches the core (row 12g). A carrier that routes on the CONNECT target alone forwards that tunnel and never runs the core.
+ *   - `emptyHeaderKeys` (#9859 Arm D, ADR-325): a map-form wire that can carry a header key with zero values (row 12k, G8).
+ *     WHATWG Fetch `Headers` cannot represent a valueless key.
  */
-export type TableCapability = keyof CarrierCapabilities | "rawTarget" | "rawMethod" | "rawAuthority" | "rawHeaderNames" | "connectRoutesBySni";
+export type TableCapability =
+  | keyof CarrierCapabilities
+  | "rawTarget"
+  | "rawMethod"
+  | "rawAuthority"
+  | "rawHeaderNames"
+  | "connectRoutesBySni"
+  | "emptyHeaderKeys";
 /** The test-side names: `TableCapability` minus the core's own. */
 export type TableOnlyCapability = Exclude<TableCapability, keyof CarrierCapabilities>;
 /** Every test-side name, once (the record's type makes the list complete). */
@@ -317,6 +326,7 @@ export const TABLE_ONLY_CAPABILITIES = Object.keys({
   rawAuthority: true,
   rawHeaderNames: true,
   connectRoutesBySni: true,
+  emptyHeaderKeys: true,
 } satisfies Record<TableOnlyCapability, true>) as readonly TableOnlyCapability[];
 
 export interface Harness {

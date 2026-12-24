@@ -64,6 +64,19 @@ describe("registry", () => {
     expect(waiterCount()).toBe(0);
   });
 
+  // #14596: the decide route and the socket server are two bundles in one process, so each has its own copy of this module.
+  it("a second copy of the module shares the registry: it wakes, sees and releases a waiter registered through the first", async () => {
+    const w = registerWaiter(APPROVAL_ID);
+    vi.resetModules();
+    const copy = await import("@/server/approval/waiters");
+    expect(copy.wakeWaiter).not.toBe(wakeWaiter);
+    expect(copy.hasWaiter(APPROVAL_ID)).toBe(true);
+    expect(copy.wakeWaiter(APPROVAL_ID, "approved")).toBe(true);
+    await expect(w.woken).resolves.toBe("approved");
+    copy.unregisterWaiter(APPROVAL_ID);
+    expect(waiterCount()).toBe(0);
+  });
+
   it("an extra unregister is harmless", () => {
     unregisterWaiter(APPROVAL_ID);
     registerWaiter(APPROVAL_ID);

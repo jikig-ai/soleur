@@ -22,6 +22,10 @@ const initial = {
   revoked: false,
 };
 
+// The shared client reads the browser's session before it sends (#14596). Its own test runs the real auth client.
+vi.mock("@/lib/supabase/client", () => ({ createClient: () => ({ auth: { getSession: async () => ({ data: { session: null } }) } }) }));
+vi.mock("@/lib/client-observability", () => ({ warnSilentFallback: vi.fn(), reportSilentFallback: vi.fn() }));
+
 let fetchMock: ReturnType<typeof vi.fn>;
 beforeEach(() => {
   fetchMock = vi.fn();
@@ -115,6 +119,32 @@ describe("ApprovalLanding", () => {
       expect((screen.getByRole("button", { name: "Approve" }) as HTMLButtonElement).disabled).toBe(false);
     });
   }
+
+  // #14596: a session the database refused can still open this page, so the card says it in words and never reloads.
+  it.each([
+    ["401", { error: "Unauthorized" }, 401],
+    ["the typed refusal", { error: "web_session_required" }, 403],
+  ])("signed out (%s): the card says that the last click was not recorded, links to sign-in and back in the same tab, and unlocks", async (_name, body, status) => {
+    fetchMock.mockResolvedValue(json(body, false, status));
+    render(<ApprovalLanding approvalId={ID} view={view} initial={initial} requestCount={1} />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    });
+    await waitFor(() => expect(screen.getByTestId("approval-decide-error").textContent).toBe("Your last click was not recorded. Sign in again to see this request's current state."));
+    const link = screen.getByRole("link", { name: "Sign in again" });
+    expect(link.getAttribute("href")).toBe(`/login?redirectTo=${encodeURIComponent(`/dashboard/approvals/${ID}`)}`);
+    expect(link.getAttribute("target")).toBeNull();
+    expect(state()).toBe("pending_owner");
+    expect((screen.getByRole("button", { name: "Deny" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it.each([
+    [true, "You denied this email"],
+    [false, "This email was denied"],
+  ])("a denied row names the viewer only when they decided (%s)", (decidedByViewer, title) => {
+    render(<ApprovalLanding approvalId={ID} view={view} initial={{ ...initial, status: "rejected", decidedByViewer }} requestCount={1} />);
+    expect(screen.getByRole("heading").textContent).toBe(title);
+  });
 
   it("renders the details-removed card for a scrubbed row (no buttons)", () => {
     render(<ApprovalLanding approvalId={ID} view={null} initial={{ ...initial, status: "expired", decidedAt: null }} requestCount={1} />);
