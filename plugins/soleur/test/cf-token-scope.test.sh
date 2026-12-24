@@ -718,7 +718,8 @@ fi
 # after the matching row, so an early return loses the race unless the reader stalls for
 # longer than the pause; correct code passes at any speed. The match sits between two
 # other rows, so reading only the first or only the last row fails too. This pins the
-# one function: a new early exit in another row loop would turn D10 red only sometimes.
+# one function: a new early exit in another row loop is not caught here, and D10 would show it
+# only sometimes or not at all.
 awk '/^mig_uses_settings_json\(\)/,/^}/' "$SUT" >"$WORK/uses-settings.sh"
 d10b_match="b|PATCH|u|g|d|settings-json"
 d10b_other="a|PUT|u|g|d|invalid"
