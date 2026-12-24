@@ -8,7 +8,7 @@ ratchet lane, the full battery, an `--affected` run (this diff turns it into the
 
 ## 1. Failing tests first
 
-- [ ] 1.1 Revert `scripts/lib/test-affected-derive-cache.sh` to `HEAD`. The patch stays in `.soleur/prof/prototype-shared-tier.patch`.
+- [x] 1.1 Revert `scripts/lib/test-affected-derive-cache.sh` to `HEAD`. The patch stays in `.soleur/prof/prototype-shared-tier.patch`.
 - [ ] 1.2 Add T13b to T13e to `scripts/test-affected-derive-cache.test.sh`. Confirm the rows the plan marks "RED today" are RED.
 - [ ] 1.3 Add the work-count and recording rows to `scripts/test-affected-derive.test.sh`. Confirm they are RED.
 - [ ] 1.4 Add the normpath oracle rows and the index safety rows.
