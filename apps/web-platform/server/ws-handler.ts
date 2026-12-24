@@ -97,6 +97,7 @@ import {
 } from "./inflight-checkpoint";
 import { effectiveCap, nextTier } from "@/lib/plan-limits";
 import { closeWithPreamble } from "@/lib/ws-close-helper";
+import { isUuid } from "@/lib/is-uuid";
 import { retrieveSubscriptionTier } from "@/lib/stripe";
 import {
   acquireSlot,
@@ -3076,12 +3077,15 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
 
     // ------------------------------------------------------------------
     // approval_decide (#4672): the authenticated workspace Owner's decision on a durable approval request.
-    // `userId` is the verified socket user, NEVER a payload field (the strictObject schema has none); the actor inside
+    // `userId` is the verified socket user, NEVER a payload field (the frame type has none and this case reads none); the actor inside
     // the RPC is `auth.uid()` of the tenant client minted for that user, so a forged frame cannot decide as someone
-    // else, and the agent (which never holds this socket or a tenant client) cannot decide at all. This case touches
-    // only the approval decide path: it never resolves a review gate, and `review_gate_response` never reaches it.
+    // else, and no agent tool is given this path (code discipline, not a boundary: ADR-309, "Residual risk: sentinel
+    // discipline"). This case touches only the approval decide path: it never resolves a review gate, and `review_gate_response` never reaches it.
     // ------------------------------------------------------------------
     case "approval_decide": {
+      // #14596: first in this case, so that a decision that is not recorded is counted too. (A frame that was refused before
+      // the switch never gets here.) The id comes from the browser unchecked: only a UUID may reach the log.
+      logApprovalMarker("SOLEUR_APPROVAL_DECIDE_RECEIVED", { approval_id: isUuid(msg.approvalId) ? msg.approvalId : "invalid", path: "ws" });
       if (!session.conversationId) {
         sendToClient(userId, { type: "error", message: "No active session." });
         return;
@@ -3110,6 +3114,7 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
           decision: msg.decision,
           outcome: result.outcome,
           status: row.status,
+          path: "ws",
         });
         // Wake the waiter on THIS host only as a hint, and only for a status the database holds. A decide that lands
         // on another host is seen by the waiter's own poll within one interval.

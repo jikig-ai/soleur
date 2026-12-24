@@ -757,12 +757,14 @@ describe("the card is told whether the agent is still waiting (honest approved s
     expect(h.db.rows[0].status).toBe("pending");
   });
 
-  test("a rejected request sends no wait-state frame of its own (the decide path settles the card)", async () => {
+  // #14596: the decision can arrive over HTTP, where no other code tells the requester. Approve already ends in `consumed`.
+  test("a rejected request tells the requester once: status rejected, the agent no longer waits", async () => {
     const h = makeHarness({ deadlineMs: 2000 });
     const pending = h.call(TOOLS.createPr, sampleInput(TOOLS.createPr));
     await decideWhenCardArrives(h, "rejected");
-    await pending;
-    expect(statusFrames(h.frames)).toEqual([]);
+    expect((await pending).behavior).toBe("deny");
+    expect(statusFrames(h.frames)).toEqual([expect.objectContaining({ status: "rejected", agentWaiting: false })]);
+    expect(statusFrames(h.frames)[0]).not.toHaveProperty("outcome");
   });
 
   test("a consume that is rejected announces nothing as consumed", async () => {

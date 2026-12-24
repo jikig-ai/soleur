@@ -5,6 +5,7 @@
  * `MAX_POLL_READS`), so a decision made on ANOTHER host over HTTP is seen within one poll interval (the constants below). The
  * registry only shortens the latency when the decide lands on this process: the wake is a
  * HINT that triggers one database read, never a verdict (a wake that the row does not confirm is not an allow).
+ * The map lives on `globalThis`: the socket server and the decide route are two bundles in one process (#14596).
  *
  * The registry is keyed by approval id and is a separate namespace from `review-gate.ts` waiters: a
  * `review_gate_response` can never resolve an approval waiter (the ws-handler guard relies on this).
@@ -41,7 +42,11 @@ interface Waiter {
   refs: number;
 }
 
-const waiters = new Map<string, Waiter>();
+// Anchored on globalThis via Symbol.for, as in `server/agent-session-registry.ts`: the custom server bundle and the Next.js
+// bundle each load their own copy of this module, and a decision taken by the route must reach a gate in the other one.
+const APPROVAL_WAITERS_KEY = Symbol.for("soleur.approvalWaiters");
+const waiterGlobals = globalThis as typeof globalThis & { [APPROVAL_WAITERS_KEY]?: Map<string, Waiter> };
+const waiters = (waiterGlobals[APPROVAL_WAITERS_KEY] ??= new Map<string, Waiter>());
 
 export function registerWaiter(approvalId: string): { woken: Promise<WaitStatus> } {
   const existing = waiters.get(approvalId);
