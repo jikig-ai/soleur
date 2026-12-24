@@ -1012,7 +1012,8 @@ def drift_report_group(group, manifest_path, durations_path, dirs,
     pricing. Emission contract (stdout, one row per line):
       RUN_MODE <group> jobs=<sorted distinct widths> source=timings-dir files=<n>
         — the window's run mode (#14252): annotated, never refused — W>1
-        windows are what a #14252 A/B and its later drift watch read.
+        windows are what a #14252 A/B reads, and what the weekly
+        shard-balance watch reads once ci.yml runs W>1.
       DRIFT_ROW <group> <label> <committed_ms> <fresh_median_ms> <timed>/<sampled>
         — one per src=floor or src=estimate row that measured in >= 1 sampled
         run (an estimate that finally measures IS the drift event this probe
@@ -1049,7 +1050,7 @@ def drift_report_group(group, manifest_path, durations_path, dirs,
     per_run = [fetch_timings_from_dir(d, artifact_re, stamps=stamps)
                for d in dirs]
     # Annotate, never refuse: a #14252 A/B reads its W>1 windows through this
-    # report, and so would a drift watch after a flip.
+    # report, and the weekly shard-balance watch reads ci.yml's queue runs.
     print(run_mode_line(group, stamps, "timings-dir"))
     sampled = len(per_run)
     samples = {}
