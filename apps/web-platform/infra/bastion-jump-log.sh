@@ -163,7 +163,7 @@ fi
 JOURNAL="$(mktemp "${TMPDIR:-/tmp}/bastion-jump-log.XXXXXXXX")" || { printf 'bastion-jump-log: mktemp failed\n' >&2; exit 78; }
 trap 'rm -f "$JOURNAL"' EXIT
 FIELDS='__CURSOR,__REALTIME_TIMESTAMP,_TRANSPORT,_EXE,_PID,MESSAGE'
-args=(_EXE=/usr/sbin/sshd _EXE=/usr/lib/openssh/sshd-session + _TRANSPORT=kernel + MESSAGE_ID=a596d6fe7bfa4994828e72309e95d61e MESSAGE_ID=e9bf28e6e834481bb6f48f548ad13606 -o export --no-pager "--output-fields=$FIELDS")
+args=(_EXE=/usr/sbin/sshd _EXE=/usr/lib/openssh/sshd-session _EXE=/usr/lib/openssh/sshd-auth + _TRANSPORT=kernel + MESSAGE_ID=a596d6fe7bfa4994828e72309e95d61e MESSAGE_ID=e9bf28e6e834481bb6f48f548ad13606 -o export --no-pager "--output-fields=$FIELDS")
 [[ -n "$after" ]] && args+=(--after-cursor="$after")
 read_us="$(now_us)"
 timeout -k 2 5 env --default-signal=PIPE journalctl "${args[@]}" 2>/dev/null | head -c 8388608 > "$JOURNAL"
@@ -189,7 +189,7 @@ map_entry() {
     [[ "$m" =~ ^(Suppressed\ [0-9]+\ messages\ from\ ((/system\.slice/)?ssh\.service|session-[0-9]+\.scope)|Missed\ [0-9]+\ kernel\ messages)$ ]] && printf '%sgap since=unknown' "$h" || printf skip
     return
   fi
-  [[ "$E_EXE" =~ ^/usr/(sbin/sshd|lib/openssh/sshd-session)$ ]] || { printf skip; return; }
+  [[ "$E_EXE" =~ ^/usr/(sbin/sshd|lib/openssh/sshd-(session|auth))$ ]] || { printf skip; return; }
   case "$m" in
     "Accepted "*)
       if [[ "$m" =~ ^Accepted\ publickey\ for\ soleur-jump\ from\ $ip\ port\ [0-9]{1,5}\ ssh2:\ ED25519\ (SHA256:[A-Za-z0-9+/]{43})$ ]]; then

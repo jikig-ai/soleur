@@ -95,8 +95,10 @@ printf '%s\n' "\$*" > "$WORK/last-argv"
 cat > "$WORK/last-stdin"
 case "\${CURL_STUB_MODE:-200}" in
   200) cat "$fixture"; printf '\nHTTP_STATUS:200\n' ;;
-  401) printf '{"detail":"Invalid token"}\nHTTP_STATUS:401\n' ;;
-  borked) printf 'this is not json\nHTTP_STATUS:200\n' ;;
+  401) printf '{"detail":"Invalid token SECRET_MARKER_401"}\nHTTP_STATUS:401\n' ;;
+  403) printf '{"detail":"Forbidden SECRET_MARKER_403"}\nHTTP_STATUS:403\n' ;;
+  503) printf 'upstream down SECRET_MARKER_503\nHTTP_STATUS:503\n' ;;
+  borked) printf 'this is not json SECRET_MARKER_BORKED\nHTTP_STATUS:200\n' ;;
 esac
 STUB
   chmod +x "$WORK/bin/curl"
@@ -225,30 +227,64 @@ else
   fail "FAIL detail prefers the migrated transaction over a legacy title sibling :: $(cat "$WORK/out")"
 fi
 
-# 7 — TRANSIENT: Sentry auth failure (401) is never a verdict.
+# 7 — T47b CANNOT ESTABLISH: Sentry auth rejection (401/403) is exit 3 (never exit 2 or raw body echo).
 run_probe "$WORK/f1" CURL_STUB_MODE=401 > "$WORK/rc"
-expect "HTTP 401 -> TRANSIENT" 2 "TRANSIENT: Sentry API returned 401"
+expect "HTTP 401 -> CANNOT ESTABLISH (T47b)" 3 "CANNOT ESTABLISH: Sentry API authentication/authorization rejected (HTTP 401)"
+if ! grep -qF 'SECRET_MARKER_401' "$WORK/out"; then
+  pass "HTTP 401 does not echo raw Sentry body"
+else
+  fail "HTTP 401 leaked raw Sentry body :: $(cat "$WORK/out")"
+fi
 
-# 8 — TRANSIENT: unparseable body under a 200 (proxy HTML, truncated payload).
+run_probe "$WORK/f1" CURL_STUB_MODE=403 > "$WORK/rc"
+expect "HTTP 403 -> CANNOT ESTABLISH (T47b)" 3 "CANNOT ESTABLISH: Sentry API authentication/authorization rejected (HTTP 403)"
+if ! grep -qF 'SECRET_MARKER_403' "$WORK/out"; then
+  pass "HTTP 403 does not echo raw Sentry body"
+else
+  fail "HTTP 403 leaked raw Sentry body :: $(cat "$WORK/out")"
+fi
+
+# 7b — TRANSIENT: 5xx server error stays exit 2 and never echoes raw body.
+run_probe "$WORK/f1" CURL_STUB_MODE=503 > "$WORK/rc"
+expect "HTTP 503 -> TRANSIENT" 2 "TRANSIENT: Sentry API returned HTTP 503"
+if ! grep -qF 'SECRET_MARKER_503' "$WORK/out"; then
+  pass "HTTP 503 does not echo raw Sentry body"
+else
+  fail "HTTP 503 leaked raw Sentry body :: $(cat "$WORK/out")"
+fi
+
+# 8 — TRANSIENT: unparseable body under a 200 (proxy HTML, truncated payload), no raw body echo.
 run_probe "$WORK/f1" CURL_STUB_MODE=borked > "$WORK/rc"
 expect "unparseable body -> TRANSIENT" 2 "TRANSIENT: could not grade"
+if ! grep -qF 'SECRET_MARKER_BORKED' "$WORK/out"; then
+  pass "unparseable body does not echo raw Sentry body"
+else
+  fail "unparseable body leaked raw Sentry body :: $(cat "$WORK/out")"
+fi
 
-# 9 — TRANSIENT: the credential is unset/empty. Must be exit 2, NEVER 1: a `:?`
-#    gate would abort with status 1 = FAIL = a false public alarm on a
-#    provisioning gap.
+# 9 — T47b CANNOT ESTABLISH: the credential is unset/empty. Must be exit 3, NEVER 1 or 2.
 run_probe "$WORK/f1" SENTRY_ACTIONS_RO_TOKEN= > "$WORK/rc"
-expect "SENTRY_ACTIONS_RO_TOKEN empty -> TRANSIENT" 2 "TRANSIENT: SENTRY_ACTIONS_RO_TOKEN unusable"
+expect "SENTRY_ACTIONS_RO_TOKEN empty -> CANNOT ESTABLISH (T47b)" 3 "CANNOT ESTABLISH: SENTRY_ACTIONS_RO_TOKEN unusable"
 
 # 9b — a token with a newline would inject a curl config directive on the stdin channel. It must
-#     degrade to the same TRANSIENT with ZERO curl calls (the stub rewrites last-argv on every
-#     call, so its absence proves none), and never a verdict.
+#     degrade to T47b CANNOT ESTABLISH (exit 3) with ZERO curl calls.
 rm -f "$WORK/last-argv"
 run_probe "$WORK/f1" SENTRY_ACTIONS_RO_TOKEN="$(printf 'stub\nurl = evil')" > "$WORK/rc"
-expect "newline-bearing token -> TRANSIENT" 2 "TRANSIENT: SENTRY_ACTIONS_RO_TOKEN unusable"
+expect "newline-bearing token -> CANNOT ESTABLISH (T47b)" 3 "CANNOT ESTABLISH: SENTRY_ACTIONS_RO_TOKEN unusable"
 if [[ ! -e "$WORK/last-argv" ]]; then
   pass "newline-bearing token -> zero curl calls"
 else
   fail "newline-bearing token -> curl was called :: $(cat "$WORK/last-argv")"
+fi
+
+# 9c — unknown CWV_RUM_PROFILE -> CANNOT ESTABLISH (exit 3) with zero curl calls.
+rm -f "$WORK/last-argv"
+run_probe "$WORK/f1" CWV_RUM_PROFILE="nonexistent-v99" > "$WORK/rc"
+expect "unknown profile -> CANNOT ESTABLISH" 3 "CANNOT ESTABLISH: unknown CWV_RUM_PROFILE"
+if [[ ! -e "$WORK/last-argv" ]]; then
+  pass "unknown profile -> zero curl calls"
+else
+  fail "unknown profile -> curl was called :: $(cat "$WORK/last-argv")"
 fi
 
 # 10 — CANNOT ESTABLISH: no start pin at all. SOLEUR_FT_EARLIEST empty and no
@@ -353,7 +389,7 @@ fi
 
 # FLOORS AND CONSERVATION (ADR-193): reported with printf + exit, never through the helpers they
 # back-stop. MIN_CASES is a literal; raise it in the SAME edit that adds a row.
-MIN_CASES=34
+MIN_CASES=42
 if (( cases < MIN_CASES )); then
   printf 'FATAL: only %d cases ran, floor is %d (a gutted harness reports green)\n' "$cases" "$MIN_CASES" >&2
   exit 1
