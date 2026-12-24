@@ -540,7 +540,7 @@ What the merge does start, all of it normal: the app release and deploy, the doc
 - [ ] AC4. Both envelope files pass on the real browser build of the SDK and cover every row of Guard 2.
 - [ ] AC5. Visitor: one planted error gives exactly one event envelope, and no transaction, session, client report, culture context or trace header. Probe: one transaction leaves although the page says "not sampled".
 - [ ] AC6. `git diff --name-only origin/main...HEAD -- apps/web-platform/infra apps/web-platform/supabase` prints nothing.
-- [ ] AC7. `git grep -nE 'sentry[.\\]+client|\{server,client\}' -- ':!knowledge-base'` returns only the three comments left alone; and `instrumentation-client` appears in the audit-gate path filter, the preflight Check 8 regex and the PR template.
+- [ ] AC7. `git grep -nE 'sentry[.\\]+client|\{server,client\}' -- ':!knowledge-base'` returns only the two comments left alone (the third, in `useOtpFlow.ts`, was corrected with the K1 change of the CLO review); and `instrumentation-client` appears in the audit-gate path filter, the preflight Check 8 regex and the PR template.
 - [ ] AC8. The four legal documents, their mirrors, PA8 and the breach register hold the text of `legal-texts.md` word for word. `apps/web-platform/scripts/check-tc-document-sha.sh`, `legal-doc-shas-guard.test.ts`, `legal-doc-consistency.test.ts` and `scripts/lint-legal-registers.sh` pass. `TC_VERSION` is unchanged.
 - [ ] AC9. The two audit files hold the CLO's attestation of the final diff and the determination on the violation reports.
 - [ ] AC10. ADR-259 and `model.c4` name the new file and say that visitors are not traced; the rendered model matches its source.

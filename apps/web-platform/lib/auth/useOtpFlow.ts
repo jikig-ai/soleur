@@ -22,10 +22,10 @@ import {
  *   passes true).
  * - `onVerifySuccess` runs after a clean `verifyOtp` (login → /dashboard;
  *   signup → /accept-terms).
- * - `onSendError` (login only) sees the raw send error AFTER the
- *   `reportSilentFallback` envelope; returning `true` short-circuits the
- *   default `setError(mapSupabaseAuthError(error))` (login's no-account
- *   /signup redirect path). Signup omits it.
+ * - `onSendError` (login only) sees the raw send error BEFORE it is reported;
+ *   returning `true` short-circuits both the report and the default
+ *   `setError(mapSupabaseAuthError(error))` (login's no-account /signup
+ *   redirect path, an expected outcome). Signup omits it.
  */
 export function useOtpFlow({
   shouldCreateUser,
@@ -112,12 +112,18 @@ export function useOtpFlow({
     }
 
     if (error) {
+      // login passes a handler that performs the no-account → /signup replace
+      // and returns true to short-circuit; signup omits it. That answer is
+      // expected, so it is not reported (condition C10 of #14616).
+      if (onSendError?.(error)) {
+        return;
+      }
       console.error("[auth] Supabase error:", error.message);
       // Forward only typed enum/int fields in `extra` — error.message embeds
       // the email on OTP failures and Sentry is a shared cross-tenant project.
       // The raw error is still captured via Sentry.captureException, so the
-      // message-borne email is scrubbed by sentry.client.config beforeSend
-      // (EMAIL_PATTERN), not omitted here.
+      // message-borne email is scrubbed by the beforeSend filter in
+      // instrumentation-client.ts, not omitted here.
       reportSilentFallback(error, {
         feature: "auth",
         op: "signInWithOtp",
@@ -127,11 +133,6 @@ export function useOtpFlow({
           status: error.status,
         },
       });
-      // login passes a handler that performs the no-account → /signup replace
-      // and returns true to short-circuit; signup omits it.
-      if (onSendError?.(error)) {
-        return;
-      }
       setError(mapSupabaseAuthError(error));
       return;
     }

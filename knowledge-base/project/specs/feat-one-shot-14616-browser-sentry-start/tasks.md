@@ -30,7 +30,7 @@ Plan: `knowledge-base/project/plans/2026-12-24-bug-browser-error-reports-off-in-
 - [x] 3.6 Remove the violation-report option
 - [x] 3.7 `routeManifestInjection: false`
 - [x] 3.8 Remove the `installed: false` report and add the C10 comment (plan step 3.11)
-- [ ] 3.9 Named tests and `tsc` green; push; `web-platform-build` green
+- [x] 3.9 Named tests and `tsc` green; push; `web-platform-build` green
 
 ## 4. Rename sweep
 
@@ -42,7 +42,7 @@ Plan: `knowledge-base/project/plans/2026-12-24-bug-browser-error-reports-off-in-
 - [x] 5.1 Four documents, four mirrors, pins, PA8, breach register; `scripts/lint-legal-registers.sh`
 - [x] 5.2 LIA and compliance posture
 - [x] 5.3 ADR-259, `model.c4`, re-render
-- [ ] 5.4 CLO attestation and determination files (merge gate)
+- [x] 5.4 CLO attestation and determination files (merge gate)
 
 ## 6. PR
 

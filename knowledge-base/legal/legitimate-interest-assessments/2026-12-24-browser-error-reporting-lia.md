@@ -25,7 +25,7 @@ related:
 This assessment covers two things that Jikigai, as controller, sends to its processor Sentry (Functional Software GmbH, DE region):
 
 1. **Browser error reports** from app.soleur.ai, from people who are signed in and people who are not.
-2. **The server timing sample**: the route and the duration of each step for about 2 in 100 requests.
+2. **The server timing sample**: the route, the duration of each step and request metadata (addresses and HTTP headers) for about 2 in 100 requests.
 
 It takes effect with the merge of PR #14646 and is void if that PR does not merge.
 
@@ -42,6 +42,8 @@ The interest is lawful, concrete and present. It also serves the person whose pa
 A browser report is sent only when something the visitor asked for fails, is still pending after 30 seconds, or ends in an unexpected state that the code had to work around. No report is sent for an expected outcome or for counting; one such report (GitHub app not installed, in `use-reconnect.ts`) was removed for that reason. On this basis we rely on the strictly-necessary exemption of ePrivacy Art. 5(3) / French Art. 82. We found no regulator text that names error reporting; the slow-action reports and the fallback reports are the least certain part of this position.
 
 One sessionStorage key, `soleur.perf-probe`, is read at page load to decide whether tracing is armed. Only our own test tool sets it. For visitors it is absent, and neither it nor anything derived from it is sent (EDPB Guidelines 2/2023, para 44).
+
+The timing sample is taken on our servers and reads nothing from the visitor's device. Two in 100 requests are enough to see which routes are slow, so not every request is recorded.
 
 Less intrusive options were considered:
 
@@ -60,12 +62,12 @@ Less intrusive options were considered:
 
 **Expectations.** People expect a web service to learn of its own faults. The Privacy Policy (Section 5.10), the GDPR Policy (Section 3.7), the Data Protection Disclosure (Section 2.3(m)) and the Cookie Policy (Section 3.3) say so, and say what is sent.
 
-**Impact.** Low. No decision about a person is taken from a report, and a report carries no account identifier.
+**Impact.** Low. No decision about a person is taken from a report, and a browser report carries no account identifier.
 
 **Safeguards.**
 
 - The controls C1 to C10 listed in PA-8 (g), held by tests that read the whole outgoing payload.
-- A report whose cleaning fails is dropped.
+- A report whose cleaning fails is dropped. The reporting software's reports about its own internal errors cannot be dropped; they are emptied instead.
 - At most 50 reports per page load, and 5 of one kind.
 - Sentry is told not to derive or store the IP address. It sees the address in transit.
 - 90 days of retention at Sentry, DE region. Parts copied into alert emails to the team are not covered by that period; a period for them is still to be set.

@@ -21,6 +21,7 @@ non_blocking:
   - "N3 — session-state.md of this branch still says 'the Owner's own web session' in its log of decisions. Text (i) as amended says 'browser session' and governs. No edit is owed."
 corrects: "The last sentence of section 3 of 2026-12-counsel-review-11534.md, as to the WebSocket. See section 4 below."
 re_evaluation_triggers: "1. A commit after 08e26e3509 that touches the decide route, lib/session-claims.ts, server/approval/, the approval_decide case of ws-handler.ts, lib/approval-decide-client.ts or the Sentry rule approval-decide-failed. OR 2. PR-2 of #14596, which needs its own record. OR 3. 2027-01-31: the end of sign_in, the review of the withholding (row L7) and the legal PR of section 5. OR 4. The repair of the browser error reports (#14616). OR 5. Any evidence that an approval was recorded that no Owner gave: assess the breach-notification duty at once, with the 72 hours counted from awareness of that evidence. OR 6. Any edit to Privacy Policy 4.15, 5.10 or 5.14, GDPR Policy 3.17, Data Protection Disclosure 2.3(ah) or register entry PA-38. OR 7. A change of the approval-queue flag, or a request to accept the gap (row L1). OR 8. First arms-length account, EEA-out deployment or regulated-industry scope (external counsel). The triggers of the earlier records stay in force."
+later_review: "knowledge-base/legal/audits/2026-12-counsel-review-14616.md (2026-12-24, PR #14646 (Ref #14616); trigger 4 and note N2 above are answered there)"
 ---
 
 # Counsel review audit — PR #14613 (Ref #14596): chat approvals over HTTP
