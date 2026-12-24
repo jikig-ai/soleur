@@ -5,7 +5,7 @@
  * and timestamps only (never the action text).
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { APPROVAL_ID, CONVERSATION_ID, USER_ID, WORKSPACE_ID } from "../approval/fixtures";
 
@@ -166,12 +166,17 @@ describe("POST /api/approvals/[id]/decide", () => {
     expect(h.marker.mock.calls.some((c) => c[0] === "SOLEUR_APPROVAL_DECIDED" && (c[1] as { outcome?: string }).outcome === "revoked")).toBe(true);
   });
 
-  it("a missing row and a non-owner are the SAME 404 (the RPC raises 42501 for both): no existence oracle", async () => {
-    h.rpc.mockResolvedValue({ data: null, error: { message: "approval: not authorized", code: "42501" } });
+  it.each([
+    ["approval: not authorized", "rpc_refused"],
+    ["permission denied for function decide_approval", "privilege"],
+  ])("a missing row and a non-owner are the SAME 404 (the RPC raises 42501 for both): no existence oracle (%s)", async (message, refusal) => {
+    h.rpc.mockResolvedValue({ data: null, error: { message, code: "42501" } });
     const res = await POST(req({ decision: "approve" }));
     expect(res.status).toBe(404);
     expect(await res.json()).toEqual({ error: "Not found" });
-    expect(h.report).not.toHaveBeenCalled();
+    // Reported as a refusal (#11534, R6), never as a fault, with ids only.
+    expect(h.report.mock.calls).toEqual([["decideRefused", expect.anything(), { approvalId: APPROVAL_ID, userId: USER_ID, tags: { surface: "http", refusal } }]]);
+    expect(JSON.stringify(h.report.mock.calls)).not.toContain(message);
   });
 
   it("any other database error is a 500 with its own op and no database text", async () => {
@@ -179,7 +184,24 @@ describe("POST /api/approvals/[id]/decide", () => {
     const res = await POST(req({ decision: "approve" }));
     expect(res.status).toBe(500);
     expect(JSON.stringify(await res.json())).not.toContain("secret");
-    expect(h.report).toHaveBeenCalledWith("decideFailed", expect.anything(), expect.objectContaining({ approvalId: APPROVAL_ID }));
+    expect(h.report).toHaveBeenCalledWith("decideFailed", expect.anything(), expect.objectContaining({ approvalId: APPROVAL_ID, tags: { surface: "http" } }));
+  });
+
+  it("every 42501 the live decide_approval raises itself starts with the prefix the refusal tag reads", () => {
+    const dir = join(__dirname, "../../supabase/migrations");
+    const HEAD = /CREATE (?:OR REPLACE )?FUNCTION public\.decide_approval\b/i;
+    const ups = readdirSync(dir).filter((f) => f.endsWith(".sql") && !f.endsWith(".down.sql")).sort();
+    const latest = ups.filter((f) => HEAD.test(readFileSync(join(dir, f), "utf8"))).at(-1) as string;
+    // 198 drops the function and creates it anew without OR REPLACE. A later migration that replaces it belongs here.
+    expect(latest).toBe("198_approval_request_vend_surfaces.sql");
+    const sql = readFileSync(join(dir, latest), "utf8");
+    const from = sql.search(HEAD);
+    const body = sql.slice(from, sql.indexOf("$$;", from));
+    const raises = [...body.matchAll(/RAISE EXCEPTION\s+'([^']*)'[^;]*ERRCODE = '42501'/gi)].map((m) => m[1]);
+    expect(raises).toHaveLength((body.match(/42501/g) ?? []).length);
+    expect(raises.length).toBeGreaterThan(0);
+    expect(body).not.toMatch(/insufficient_privilege/i); // the same error by its name, which the count above cannot see
+    expect(raises.filter((m) => !m.startsWith("approval: "))).toEqual([]);
   });
 
   it("validates the id and the decision before touching the database", async () => {

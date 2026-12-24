@@ -1,8 +1,8 @@
 # Runbook: Hosted OpenCode Host-Local Telemetry Outbox (`W17`)
 
-- **Owner:** Observability Engineering (`W17` implementation & technical limit record `w17-outbox-v1`; `W10` independent host capacity; `W18` external sinks only)
-- **Status:** Stage-2 PR C — dark behind `FLAG_OPENCODE_OPENROUTER_BYOK=0`
-- **Observability Layer Citation:** Layer 1 (host-local JSONL `/var/lib/soleur/opencode-telemetry-outbox/opencode-telemetry-outbox.jsonl`, mode `0600`), Layer 3 (`server/opencode-telemetry-outbox.ts`).
+- **Owner:** Observability Engineering (`W17` implementation & technical limit record `w17-outbox-v2`; `W10` independent host capacity; `W18` external sinks only)
+- **Status:** Stage-2.5a — dark behind `FLAG_OPENCODE_OPENROUTER_BYOK=0` and `FLAG_OPENCODE_ENGINE=0` (`0` live customer rows written)
+- **Observability Layer Citation:** Layer 1 (host-local JSONL `/var/lib/soleur/opencode-telemetry-outbox/opencode-telemetry-outbox.jsonl` plus rotated `.seg-<seq>.jsonl` segments, mode `0600`), Layer 3 (`server/opencode-telemetry-outbox.ts`).
 
 ## Ordering & Durability Contract
 
@@ -12,9 +12,11 @@
 
 ## Technical Limit & Failure Behavior
 
-- Default hard cap (`OPENCODE_OUTBOX_DEFAULT_MAX_BYTES`): `64 MiB` (`67,108,864` bytes; `OD-12` target retention `7d` / `64 MiB`).
-- When an append would exceed `maxBytes`, `createOpencodeTelemetryOutbox().append()` throws `OpencodeOutboxFullError` (`opencode_outbox_full`), failing closed and blocking new OpenCode inference requests for the affected host until drained.
-- All string fields are sanitized through `redactEmailAddresses` (scrubbing `sk-or-` keys and email addresses) and stripped of control chars plus `\u2028`/`\u2029` line separators before JSONL serialization.
+- Default hard cap (`OPENCODE_OUTBOX_DEFAULT_MAX_BYTES`, `w17-outbox-v2`): `512 MiB` (`536,870,912` bytes; `OD-12` bounded retention `min(7d, 512 MiB)`, `2.50%` of the `20 GiB` volume). At measured `579 B/event`, this provides `429.3h` at S1 and `143.1h` at S2; at conservative `1.2 KiB/event`, `202.3h` at S1 and `67.4h` at S2 — both clearing the `49h` incident outage floor and `72h` S1 cap-revision trigger.
+- **Drained-segment rotation:** Active files roll over at `OPENCODE_OUTBOX_DEFAULT_SEGMENT_MAX_BYTES` (`32 MiB`) via `renameSync` + `fsyncDirectory` into `<stem>.seg-<seq>.jsonl`. `currentBytes()` sums the active file plus every unpruned rotated segment; undrained bytes are never silently overwritten or evicted. Drained segments are unlinked only via explicit `pruneDrainedSegments(upToSequence)` acknowledgment.
+- When an append would push total undrained bytes above `maxBytes`, `createOpencodeTelemetryOutbox().append()` throws `OpencodeOutboxFullError` (`opencode_outbox_full`), failing closed and blocking new OpenCode inference requests for the affected host until drained.
+- All string fields across active and rotated segments are sanitized through `redactEmailAddresses` (scrubbing `sk-or-` keys and email addresses), stripped of control chars plus `\u2028`/`\u2029` line separators, and pseudonymized on `USER_ID_KEYS_LOWER` before JSONL serialization.
+- **At-rest path qualification (CLO C6 / `#13173`):** `/var/lib/soleur/opencode-telemetry-outbox` currently sits on the root filesystem rather than the LUKS-encrypted `/mnt/data` volume. Zero live rows are written while flags are `0`; do not claim LUKS at-rest encryption for this outbox until runtime bind-mounting onto `/mnt/data` is wired and verified in Stage-3 PR D. See capacity results in `knowledge-base/engineering/operations/references/opencode-w10-capacity-results.md`.
 
 ## No-SSH Diagnosis
 

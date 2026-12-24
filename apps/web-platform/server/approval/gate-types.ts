@@ -42,6 +42,11 @@ export interface ApprovalGateDeps {
   onRequested?(p: { approvalId: string; created: boolean; notify: boolean; expiresAt: string }): Promise<void>;
   /** Test seam: deadline of the `onRequested` dispatch (the gate never waits on a push longer than this). */
   onRequestedDeadlineMs?: number;
+  /**
+   * Test seam: deadline of the gate's own two reads (default `GATE_READ_DEADLINE_MS`). A timeout of the role read is the
+   * read-only card; a timeout of the status read that refines a refused consume keeps the original reason.
+   */
+  readDeadlineMs?: number;
   /** Test seam: deadline, clock, sleep and jitter of the wait loop. */
   waitOptions?: Partial<Pick<WaitDeps, "deadlineMs" | "now" | "sleep" | "random">>;
 }

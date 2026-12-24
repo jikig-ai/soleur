@@ -1,24 +1,35 @@
 /**
  * In-memory waiter registry and the bounded wait loop for the gated branch (#4672).
  *
- * Correctness never depends on the in-memory wake: the loop re-reads the approval row (one indexed read by id,
- * about every 5 s with jitter, at most `MAX_POLL_READS`), so a decision made on ANOTHER host over HTTP is seen
- * within one poll. The registry only shortens the latency when the decide lands on this process: the wake is a
+ * Correctness never depends on the in-memory wake: the loop re-reads the approval row (one indexed read by id, at most
+ * `MAX_POLL_READS`), so a decision made on ANOTHER host over HTTP is seen within one poll interval (the constants below). The
+ * registry only shortens the latency when the decide lands on this process: the wake is a
  * HINT that triggers one database read, never a verdict (a wake that the row does not confirm is not an allow).
  *
  * The registry is keyed by approval id and is a separate namespace from `review-gate.ts` waiters: a
  * `review_gate_response` can never resolve an approval waiter (the ws-handler guard relies on this).
  *
  * Loop contract: the signal is checked FIRST (an aborted call performs no read and cannot allow); a transient read
- * error continues until the deadline and never allows; only `decided` carries a status, and the CALLER maps
+ * error, or a read that takes longer than `POLL_READ_DEADLINE_MS`, continues until the deadline and never allows; an abort
+ * ends a hung read at once, and a late answer is ignored (so a wait can pass its deadline by one read at most); only `decided` carries a status, and the CALLER maps
  * `approved` to a consume. A wait that ends `timeout` or `aborted` leaves the row `pending` (the durable request
  * outlives the in-session wait).
  */
 
-export type WaitStatus = "pending" | "approved" | "rejected" | "expired" | "consumed";
+import type { ApprovalStatus } from "./service";
+
+/** The row statuses, from their one owner (#11534): a status added there is a compile error in the exhaustive switch of gate-flow.ts. */
+export type WaitStatus = ApprovalStatus;
 
 export const DEFAULT_WAIT_MS = 5 * 60 * 1000;
+/** Base nap of the first `POLL_FAST_READS` naps, while an Owner who is present is most likely to answer. */
 export const POLL_INTERVAL_MS = 5_000;
+export const POLL_FAST_READS = 12;
+/** Base nap after that. */
+export const POLL_SLOW_INTERVAL_MS = 10_000;
+/** One status read waits at most this long (real time, independent of the injected clock and sleep). */
+export const POLL_READ_DEADLINE_MS = 5_000;
+/** A backstop: the default schedule ends at its deadline after about 45 reads at most. */
 export const MAX_POLL_READS = 60;
 const JITTER = 0.2;
 
@@ -77,14 +88,15 @@ export function clearAllWaiters(): void {
   waiters.clear();
 }
 
-export type WaitOutcome =
+/**
+ * `readErrors` = status reads that failed during the wait, however it ended (each one kept waiting; never an allow).
+ * `lastReadError` is the most recent failure, so the one per-wait report can carry its code (the caller never reads its message).
+ */
+export type WaitOutcome = { readErrors: number; lastReadError?: unknown } & (
   | { kind: "decided"; status: Exclude<WaitStatus, "pending"> }
-  /**
-   * `readErrors` = status reads that failed during the wait (each one kept waiting; never an allow). `lastReadError` is
-   * the most recent failure, so the one per-wait report can carry its code (the caller never reads its message).
-   */
-  | { kind: "timeout"; readErrors: number; lastReadError?: unknown }
-  | { kind: "aborted"; readErrors: number; lastReadError?: unknown };
+  | { kind: "timeout" }
+  | { kind: "aborted" }
+);
 
 export interface WaitDeps {
   approvalId: string;
@@ -101,8 +113,24 @@ export interface WaitDeps {
 
 const realSleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
-function jittered(random: () => number): number {
-  return Math.round(POLL_INTERVAL_MS * (1 - JITTER + 2 * JITTER * random()));
+function jittered(baseMs: number, random: () => number): number {
+  return Math.round(baseMs * (1 - JITTER + 2 * JITTER * random()));
+}
+
+/** One status read, given up on an abort ("aborted") or after `POLL_READ_DEADLINE_MS` (a throw with code `read_timeout`). */
+async function boundedRead(read: WaitDeps["read"], aborted: Promise<"aborted">): Promise<WaitStatus | null | "aborted"> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(
+      () => reject(Object.assign(new Error("approval status read timed out"), { code: "read_timeout" })),
+      POLL_READ_DEADLINE_MS,
+    );
+  });
+  try {
+    return await Promise.race([read(), aborted, limit]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function waitForDecision(deps: WaitDeps): Promise<WaitOutcome> {
@@ -129,8 +157,9 @@ export async function waitForDecision(deps: WaitDeps): Promise<WaitOutcome> {
       if (reads < MAX_POLL_READS) {
         reads += 1;
         try {
-          const s = await deps.read();
-          if (s && s !== "pending") return { kind: "decided", status: s };
+          const s = await boundedRead(deps.read, aborted);
+          if (s === "aborted") return { kind: "aborted", readErrors, lastReadError };
+          if (s && s !== "pending") return { kind: "decided", status: s, readErrors, lastReadError };
         } catch (err) {
           // Transient read error: keep waiting until the deadline. Never an allow. Counted, and reported once per wait
           // (with the last error, so its code is not lost).
@@ -142,7 +171,7 @@ export async function waitForDecision(deps: WaitDeps): Promise<WaitOutcome> {
       const remaining = deadline - now();
       if (remaining <= 0 || reads >= MAX_POLL_READS) return { kind: "timeout", readErrors, lastReadError };
 
-      const nap = Math.min(jittered(random), remaining);
+      const nap = Math.min(jittered(reads <= POLL_FAST_READS ? POLL_INTERVAL_MS : POLL_SLOW_INTERVAL_MS, random), remaining);
       const racers: Array<Promise<"slept" | "woken" | "aborted">> = [sleep(nap).then(() => "slept" as const), aborted];
       if (wake) racers.push(wake.then(() => "woken" as const));
       const r = await Promise.race(racers);
