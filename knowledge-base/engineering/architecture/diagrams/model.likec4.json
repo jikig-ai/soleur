@@ -3110,6 +3110,17 @@
 "id": "2tzw0ohvagdkt",
 "title": "Relays JSON-RPC lines; appends --snapshot-mode none (and, opt-in via --chromium-fallback, --browser chromium --sandbox); refuses filename"
 },
+"2v6eh37ead4jr": {
+"technology": "PostgreSQL / PostgREST RPC",
+"source": {
+"model": "platform.webapp"
+},
+"target": {
+"model": "platform.infra.approvalStore"
+},
+"id": "2v6eh37ead4jr",
+"title": "Gated-tool gate creates, polls and consumes an approval request (service-role RPCs); the Owner decides via decide_approval as the authenticated user: the chat card and the inbox landing page send the decision to the HTTP decide route with the Owner's own browser session; the WebSocket decide path remains for tabs opened before that release (ADR-309 addendum 2026-12-24, #14596). Card frames to a non-Owner, non-requester member carry no action text and the requester label is read at render time from the auth record (auth.admin) and workspace_members (service role, membership-scoped, not persisted) (ADR-309 addendum 2026-11-07). Flag-gated, ON in production (ADR-309). In brokerLive sessions (#11637 PR-3c, ADR-325 amendment 2026-12-15), channel-deps.ts calls listLiveApprovals (binding.conversationId + credential-vend only), allowlist-checked canonical create_vend_approval_request, and consumeApproval, emitting the Owner's WS approval_request card (agentWaiting: false) and consumed status via server/approval/vend-card-emit.ts"
+},
 "2w9ofpp3b9jnk": {
 "technology": "SSH connect-and-close (private-net, BatchMode ConnectTimeout)",
 "source": {
@@ -3427,17 +3438,6 @@
 },
 "id": "394luvufs3uia",
 "title": "Bash-path deny routes agent-browser snapshot through the same predicate"
-},
-"39f6d4pght6tl": {
-"technology": "PostgreSQL / PostgREST RPC",
-"source": {
-"model": "platform.webapp"
-},
-"target": {
-"model": "platform.infra.approvalStore"
-},
-"id": "39f6d4pght6tl",
-"title": "Gated-tool gate creates, polls and consumes an approval request (service-role RPCs); the Owner decides via decide_approval as the authenticated user: the chat card and the inbox landing page send the decision to the HTTP decide route with the Owner's own web session; the WebSocket decide path remains for tabs opened before that release (ADR-309 addendum 2026-12-24, #14596). Card frames to a non-Owner, non-requester member carry no action text and the requester label is read at render time from the auth record (auth.admin) and workspace_members (service role, membership-scoped, not persisted) (ADR-309 addendum 2026-11-07). Flag-gated, ON in production (ADR-309). In brokerLive sessions (#11637 PR-3c, ADR-325 amendment 2026-12-15), channel-deps.ts calls listLiveApprovals (binding.conversationId + credential-vend only), allowlist-checked canonical create_vend_approval_request, and consumeApproval, emitting the Owner's WS approval_request card (agentWaiting: false) and consumed status via server/approval/vend-card-emit.ts"
 },
 "3a1o3k7elr0ys": {
 "technology": "curl -> Sentry store API (HTTPS)",
@@ -32907,7 +32907,7 @@
 },
 "parent": null,
 "relations": [
-"39f6d4pght6tl"
+"2v6eh37ead4jr"
 ],
 "color": "gray",
 "line": "dashed",

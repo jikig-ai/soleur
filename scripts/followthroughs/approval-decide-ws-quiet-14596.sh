@@ -1,21 +1,25 @@
 #!/usr/bin/env bash
 # Quiet-period probe for #14596: may the WebSocket decide path of the approval queue be removed?
 #
-# PROPERTY. It prints QUIET and exits 0 only when, over the last 7 days, nobody decided over the WebSocket, every web
-# host ran a release that would have logged it, and the HTTP path was really used by a web session. A false QUIET is the
-# costly error, so everything that is not proven is NOT YET or CANNOT ESTABLISH.
+# PROPERTY. It prints QUIET and exits 0 only when, over the last 7 days, no decision arrived over the WebSocket, no
+# recorded decision came from an older release, the app log of both web hosts covers the window, and the HTTP path was
+# really used by a web session. A false QUIET is the costly error, so everything that is not proven is NOT YET or CANNOT
+# ESTABLISH. It covers decisions made through the web app.
+# Limits: both hosts ran the release at the start of the window (see EVIDENCE GATE); a later rollback could hide only
+# arrivals that were not recorded. An arrival merged into a multi-line dump and cut off with it would not be seen.
 #
 # WHAT IT READS. The approval markers of apps/web-platform/server/approval/ops.ts, written by the web app only:
-#   SOLEUR_APPROVAL_DECIDE_RECEIVED  one per decision that arrives over the WebSocket, whatever becomes of it
+#   SOLEUR_APPROVAL_DECIDE_RECEIVED  one per decision that reaches the WebSocket handler's case, recorded or not
 #   SOLEUR_APPROVAL_DECIDED          one per recorded answer; `path` is ws or http. A line without `path`, or an http
-#                                    line without ui_surface, audience or sign_in, comes from an older release
+#                                    line without ui_surface, audience or sign_in, comes from an older release.
+#                                    audience `other` includes a session that could not be read in time
 #   SOLEUR_APPROVAL_SWEEP            every 5 minutes, flag on or off: proves that a marker of this kind reaches the log
-# A second query asks whether each web host shipped any row on every day: the sweep runs on one host at a time, so it says
-# nothing about the other one.
+# A second query asks whether the app container of each web host logged its `relay_probe` line (every minute) in every hour:
+# the sweep runs on one host at a time, so it says nothing about the other one.
 #
 # FIELD ISOLATION. A row counts only when the decoded record's CONTAINER_NAME field is the app container. The log source
 # is shared with webhook logs, which quote issue and PR text (this tracker's too). An app row that names a decision marker
-# but cannot be read is never skipped: it is CANNOT ESTABLISH.
+# but cannot be read is never skipped, and neither is a decision marker from another container: CANNOT ESTABLISH.
 #
 # EVIDENCE GATE. SOLEUR_FT_EARLIEST (the sweeper forwards the directive's earliest=) is the end of the release run's
 # verify-peer-deploy job plus 7 days, so the window never starts before both hosts ran the release.
@@ -26,10 +30,14 @@
 #   3 = CANNOT ESTABLISH   not measured: no credentials, a failed, truncated or unreadable read, a gap in the window
 #   78 = refused to run under xtrace with a live credential bound (#7797)
 #
-# Output goes into a PUBLIC issue comment: counts only, never an id, a row or the query tool's own output.
+# Output goes into a PUBLIC issue comment: yes or no per condition, never a number of decisions, an id, a row or the query
+# tool's own output.
 #
 # CREDENTIAL POSTURE: BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD}, read-only log queries. Nothing else.
 # Test seam: APPROVAL_QUIET_14596_BQ (the sweeper's scrubbed environment does not forward it).
+#
+# `sign_in` leaves the log when the database check is live, or by 2027-01-31 at the latest. If it goes while this probe still
+# runs, remove every read of it here in the same PR: a line without it counts as an older release.
 #
 # RETIREMENT, when its tracker is closed and the WebSocket decide path is gone: this file, its .test.sh, its run_suite
 # line in scripts/test-all.sh, its rows in scripts/suite-shard-legs.tsv and scripts/suite-durations.tsv.
@@ -47,7 +55,10 @@ esac
 export LC_ALL=C
 
 readonly WINDOW_DAYS=7
-readonly MAX_GAP_S=86400
+# Twelve missed sweeps.
+readonly MAX_GAP_S=3600
+# Of the 168 full hours: a deploy cannot empty an hour of one-minute lines; one spare hour covers a host replacement.
+readonly MIN_HOURS=167
 readonly ROW_LIMIT=20000
 readonly APP_CONTAINER="soleur-web-platform"
 # Rendered per host into Vector's host_name (apps/web-platform/infra/vector.toml, @@HOST_NAME@@).
@@ -74,23 +85,25 @@ NOW="$(date -u +%s)"
 
 START=$(( NOW - WINDOW_DAYS * 86400 ))
 SINCE="$(date -u -d "@$START" '+%Y-%m-%d %H:%M:%S')"
+UNTIL="$(date -u -d "@$NOW" '+%Y-%m-%d %H:%M:%S')"
 
 # --- read 1: the markers, hot table and archive ------------------------------------------------------------------
 OUT="$(bash "$QUERY" --since "$SINCE" --grep SOLEUR_APPROVAL_DECIDE --grep SOLEUR_APPROVAL_SWEEP --limit "$ROW_LIMIT" 2>/dev/null)" \
   || cannot "the marker query failed (its output is withheld)."
 
-# One line of counts. `gap` is the longest time in the window without a sweep line, both ends included.
+# One line of counts, for this script only. `gap` is the longest time in the window without a sweep line, both ends included.
 FACTS="$(printf '%s\n' "$OUT" | jq -R -n -r --arg c "$APP_CONTAINER" --argjson start "$START" --argjson now "$NOW" '
   def known($set): . as $v | $set | index($v) != null;
   [inputs | select(test("[^ \t\r]")) | (fromjson? // null)
     | if type == "object" and (.raw | type) == "string" then
         . as $row | ($row.raw | fromjson? // null) as $o
         | if ($o | type) != "object" then {k: "unreadable"}
-          elif $o.CONTAINER_NAME != $c then {k: "foreign"}
           else
             ($o.message | if type == "string" then (fromjson? // .) else . end) as $m
             | (if ($m | type) == "object" then $m else {} end) as $p
-            | (try ($row.dt[0:19] | strptime("%Y-%m-%d %H:%M:%S") | mktime) catch null) as $t
+            | if $o.CONTAINER_NAME != $c then
+                {k: (if ($p.marker | tostring | startswith("SOLEUR_APPROVAL_DECIDE")) then "unreadable" else "foreign" end)}
+              else (try ($row.dt[0:19] | strptime("%Y-%m-%d %H:%M:%S") | mktime) catch null) as $t
             | if $t == null then {k: "unreadable"}
               elif $p.marker == "SOLEUR_APPROVAL_SWEEP" then {k: "sweep", t: $t}
               elif $p.marker == "SOLEUR_APPROVAL_DECIDE_RECEIVED" then {k: "ws"}
@@ -99,7 +112,7 @@ FACTS="$(printf '%s\n' "$OUT" | jq -R -n -r --arg c "$APP_CONTAINER" --argjson s
                 elif $p.path != "http" or $p.ui_surface == null or $p.audience == null or $p.sign_in == null then {k: "old"}
                 else {k: "http", p: $p} end
               elif ($m | tostring | contains("SOLEUR_APPROVAL_DECIDE")) then {k: "unreadable"}
-              else {k: "foreign"} end
+              else {k: "foreign"} end end
           end
       else {k: "unreadable"} end] as $r
   | ([$r[] | select(.k == "sweep") | .t] | sort) as $s
@@ -119,8 +132,9 @@ FACTS="$(printf '%s\n' "$OUT" | jq -R -n -r --arg c "$APP_CONTAINER" --argjson s
 [[ "$FACTS" =~ ^[0-9]+(\ [0-9]+){9}$ ]] || cannot "the marker rows could not be counted."
 read -r ROWS UNREADABLE WS OLD HTTP NOT_WEB ODD_SIGN_IN PASSWORD CHAT GAP <<<"$FACTS"
 
+some() { if (( $1 > 0 )); then printf yes; else printf no; fi; }
 COUNTS="$(printf 'websocket=%s older_release=%s http=%s http_not_web=%s sign_in_unknown=%s sign_in_password=%s chat_recorded=%s' \
-  "$WS" "$OLD" "$HTTP" "$NOT_WEB" "$ODD_SIGN_IN" "$PASSWORD" "$CHAT")"
+  "$(some "$WS")" "$(some "$OLD")" "$(some "$HTTP")" "$(some "$NOT_WEB")" "$(some "$ODD_SIGN_IN")" "$(some "$PASSWORD")" "$(some "$CHAT")")"
 
 # --- what speaks against it -------------------------------------------------------------------------------------
 (( WS == 0 )) || not_yet "decisions still arrive over the WebSocket. ${COUNTS}"
@@ -130,18 +144,24 @@ COUNTS="$(printf 'websocket=%s older_release=%s http=%s http_not_web=%s sign_in_
 
 # --- what makes the zeros mean something -------------------------------------------------------------------------
 (( ROWS < ROW_LIMIT )) || cannot "the marker query reached its ${ROW_LIMIT}-row limit, so the window is cut off."
-(( UNREADABLE == 0 )) || cannot "${UNREADABLE} row(s) could not be read; the stored shape may have changed."
-(( GAP <= MAX_GAP_S )) || cannot "the regular sweep line is missing for more than a day, so the log does not cover the window."
+(( UNREADABLE == 0 )) || cannot "a row could not be read; the stored shape may have changed."
+(( GAP <= MAX_GAP_S )) || cannot "the regular sweep line is missing for more than an hour, so the log does not cover the window."
 
-# --- read 2: did every web host ship its log on every day? -------------------------------------------------------
-HOST_PRED="dt >= '${SINCE}' AND JSONExtractString(raw, 'host_name') LIKE 'soleur-web-%'"
-HOSTS_OUT="$(bash "$QUERY" "SELECT host, uniqExact(toDate(dt)) AS days, dateDiff('second', max(dt), now()) AS age FROM (SELECT dt, JSONExtractString(raw, 'host_name') AS host FROM remote(\$BS_TABLE) WHERE ${HOST_PRED} UNION ALL SELECT dt, JSONExtractString(raw, 'host_name') AS host FROM s3Cluster(primary, \$BS_TABLE_S3) WHERE _row_type = 1 AND ${HOST_PRED}) GROUP BY host FORMAT JSONEachRow" 2>/dev/null)" \
+# --- read 2: does the app log of every web host cover the window? ------------------------------------------------
+HOST_PRED="dt >= '${SINCE}' AND dt < '${UNTIL}' AND JSONExtractString(raw, 'host_name') LIKE 'soleur-web-%' AND JSONExtractString(raw, 'CONTAINER_NAME') = '${APP_CONTAINER}' AND startsWith(JSONExtractString(raw, 'message', 'msg'), 'relay_probe proxy_state=')"
+HOSTS_OUT="$(bash "$QUERY" "SELECT host, uniqExact(intDiv(toUnixTimestamp(dt) - ${START}, 3600)) AS hours FROM (SELECT dt, JSONExtractString(raw, 'host_name') AS host FROM remote(\$BS_TABLE) WHERE ${HOST_PRED} UNION ALL SELECT dt, JSONExtractString(raw, 'host_name') AS host FROM s3Cluster(primary, \$BS_TABLE_S3) WHERE _row_type = 1 AND ${HOST_PRED}) GROUP BY host FORMAT JSONEachRow" 2>/dev/null)" \
   || cannot "the host query failed (its output is withheld)."
+# "<host> <hours>" per line; a line that is no such row becomes "? 0".
+HOURS="$(printf '%s\n' "$HOSTS_OUT" | jq -R -n -r '
+  inputs | select(test("[^ \t\r]")) | (fromjson? // null)
+  | if type == "object" and (.host | type) == "string" and (.host | test("^[a-z0-9-]+$")) then "\(.host) \(.hours | tonumber? // 0)" else "? 0" end' 2>/dev/null)" \
+  || cannot "the host answer could not be read."
+while read -r host _; do
+  [[ -z "$host" || " $WEB_HOSTS " == *" $host "* ]] || cannot "the host answer names a web host this probe does not know; add it to WEB_HOSTS."
+done <<<"$HOURS"
 for host in $WEB_HOSTS; do
-  LIVE="$(printf '%s\n' "$HOSTS_OUT" | jq -R -n -r --arg h "$host" --argjson d "$WINDOW_DAYS" --argjson g "$MAX_GAP_S" '
-    [inputs | fromjson? | select(type == "object" and .host == $h)
-      | select((.days | tonumber? // 0) >= $d and (.age | tonumber? // ($g + 1)) <= $g)] | length' 2>/dev/null)"
-  [[ "$LIVE" == "1" ]] || cannot "web host ${host} did not ship its log on every day of the window."
+  LIVE="$(awk -v h="$host" -v m="$MIN_HOURS" '$1 == h && $2 + 0 >= m { n++ } END { print n + 0 }' <<<"$HOURS")"
+  [[ "$LIVE" == "1" ]] || cannot "the app log of web host ${host} does not cover every hour of the window."
 done
 
 (( CHAT > 0 )) || not_yet "nobody recorded a decision from the chat over HTTP, so the zeros prove nothing. ${COUNTS}"

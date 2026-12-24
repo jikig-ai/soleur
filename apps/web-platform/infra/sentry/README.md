@@ -2,8 +2,8 @@
 
 Manages Sentry-hosted infrastructure for `app.soleur.ai`:
 
-- **71 `sentry_alert` rules** (71 alert rules total) — #7650 Phase 2, #7985 Phase 3.4, #8451, #8505, #8630, #8719, #8572, #6428, #9176, #8609, #6129, #9299, #6931, #9823, #8211, #10455, #10548, #9545, #4672, #10914, #12011, #10479, #13366, #13620, #11637, #13891, #13980, #13890, #13946, #9250. 69 are
-  fully Terraform-owned (68 of the 70 `sentry_alert` blocks in `issue-alerts.tf`, the other two being the frozen pair below, plus `cron-monitor-failure` in
+- **72 `sentry_alert` rules** (72 alert rules total) — #7650 Phase 2, #7985 Phase 3.4, #8451, #8505, #8630, #8719, #8572, #6428, #9176, #8609, #6129, #9299, #6931, #9823, #8211, #10455, #10548, #9545, #4672, #10914, #12011, #10479, #13366, #13620, #11637, #13891, #13980, #13890, #13946, #9250, #14596. 70 are
+  fully Terraform-owned (69 of the 71 `sentry_alert` blocks in `issue-alerts.tf`, the other two being the frozen pair below, plus `cron-monitor-failure` in
   `cron-monitor-alerts.tf`): `ignore_changes = [environment]` only, real
   `trigger_conditions` and `action_filters`, read through the non-deprecated
   `organizations/{org}/workflows/` endpoint. A new rule takes an UNUSED `frequency_minutes`
@@ -449,6 +449,14 @@ emails, and the `page_read_failed` op (a founder page could not read its rows) i
 The `row_without_event` rule is inert until the PR-D verify endpoint emits `row_without_event`: nothing emits it today. Both bind the project issue stream (detector already exists), so the rules and their `alert-reference.json` entries land
 in one PR; they are not live until `apply-sentry-infra.yml` has applied them. The op set is held equal to the server source by
 `test/sentry-legal-acceptance-alert-op-contract.test.ts`.
+
+### Approval decision not recorded (#14596)
+
+`approval-decide-failed` emails when an Owner's Approve, Deny or Revoke was not recorded (`feature=approval-queue` AND `op` in
+`approval-decide-client-failed,approval-decide-failed`, empty trigger group, `frequency_minutes = 57`). The first op comes from the
+browser and carries one closed reason in its message; the second comes from the server. `approval-decide-refused` is left out: the
+browser reports the same click. The ops are held equal to the source by
+`test/sentry-approval-decide-failed-alert-op-contract.test.ts`.
 
 ### Git-data erasure re-drive paging (#10914)
 

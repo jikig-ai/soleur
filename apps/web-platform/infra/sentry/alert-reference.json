@@ -163,6 +163,47 @@
     ],
     "triggerLogicType": "any-short"
   },
+  "approval-decide-failed": {
+    "actionFilters": [
+      {
+        "actions": [
+          {
+            "fallthroughType": "ActiveMembers",
+            "targetIdentifier": null,
+            "targetType": "issue_owners",
+            "type": "email"
+          }
+        ],
+        "conditions": [
+          {
+            "comparison": {
+              "key": "feature",
+              "match": "eq",
+              "value": "approval-queue"
+            },
+            "type": "tagged_event"
+          },
+          {
+            "comparison": {
+              "key": "op",
+              "match": "in",
+              "value": "approval-decide-client-failed,approval-decide-failed"
+            },
+            "type": "tagged_event"
+          }
+        ],
+        "logicType": "all"
+      }
+    ],
+    "detectorIds": [
+      "1213799"
+    ],
+    "enabled": true,
+    "frequency": 57,
+    "name": "approval-decide-failed",
+    "triggerConditions": [],
+    "triggerLogicType": "single"
+  },
   "approval-gate-unanswered": {
     "actionFilters": [
       {

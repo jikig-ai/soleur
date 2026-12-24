@@ -56,10 +56,8 @@ Nothing was measured in production. Paths are under `apps/web-platform/`.
 
 **What agent-side code in the same process can reach**
 
-- `lib/supabase/tenant.ts` `mintFounderJwt(userId)` mints a session for any user id, using `admin.generateLink` and `verifyOtp`. No user is present. The gate (`server/approval/gate.ts`), both runners, and the crm, email, inbox and conversation tools use the same factory.
-- Such a token carries the audience `soleur-runtime`, set by `runtime_jwt_mint_hook` (latest body: migration `079_workspace_repo_ownership_schema.sql`). An Owner's browser session carries `authenticated`. This is the difference the database can check. `184_legal_acceptance.sql` already does so for legal acceptances (ADR-319).
-- The service-role key. It cannot call `decide_approval` directly. As ADR-319 records, its holder can still obtain a web session, so an audience check alone is not enough. PR-2 also checks the sign-in method (row F7).
-- The Owner's own tokens. Every cookie request carries one, and the WebSocket sign-in frame does too. The server uses the latter only for `auth.getUser` and does not keep it.
+- A server-minted tenant client; ADR-309 says so under "Residual risk: sentinel discipline". Its token carries the audience `soleur-runtime`, set by `runtime_jwt_mint_hook` (latest body: migration `079_workspace_repo_ownership_schema.sql`). An Owner's browser session carries `authenticated`. This is the difference the database can check. `184_legal_acceptance.sql` already does so for legal acceptances (ADR-319).
+- An audience check alone is not enough, so PR-2 also checks the sign-in method (row F7). The reasons are in the withheld analysis.
 
 **Found on the way.** Migration 050 made the hook change the audience only when the server had left a mint marker. Migrations 060 and 079 re-created the hook without that condition. So, by the code, an Owner who signs in with an email code (`lib/auth/useOtpFlow.ts`) first gets a 10-minute token with the audience `soleur-runtime`. After its first refresh it is `authenticated`. PR-2 would refuse that Owner for up to 10 minutes. PR-1 therefore refreshes such a session once, in the browser, before it sends the decision, and logs the result.
 
@@ -91,7 +89,7 @@ These are the only questions for the operator. None is technical.
    - Report each `failed` or `signed_out` once to Sentry with one reason from a closed list, no message and no body.
 2. **The chat card uses it.** `sendApprovalDecide` in `lib/ws-client.ts` becomes a promise and takes the card's `conversationId`. On an answer it dispatches the existing `approval_status` event. `stale` and `broker_off` dispatch `status: "pending"` with that outcome, as the WebSocket handler does now. If the socket is not open at that moment, the event carries `agentWaiting: false`, so the card never claims that the agent goes on. A late answer for a card that is not on screen changes nothing. The notification prompt appears only after `settled`.
    - `failed`: the existing line shows ("We couldn't confirm your decision. Reload to see this request's current state…"). No new text.
-   - `signed_out`: the chat goes to `/login`, as other pages do. The landing page reloads, and the middleware brings the Owner back to the same request after sign-in.
+   - `signed_out`: the chat goes to `/login`, as other pages do. The landing page does the same. Both pass `redirectTo`, so the Owner comes back to the request, still undecided.
 3. **The card's lock becomes simpler.** `components/chat/approval-request-card.tsx` has a second phase that waits for a socket reply (`sentAt`, `awaitingReply`, `timedOut`, `APPROVAL_DECIDE_REPLY_TIMEOUT_MS`). Both callers now return only after the answer is applied, so this phase is removed. It can also lock the card again by mistake today. The error line shows only while the card is still in the state in which the send failed. If the agent's frame settles the card, the line goes.
 4. **The route.** `app/api/approvals/[id]/decide/route.ts` does not refresh anything.
    - It reads the session token once (`boundedAuthGetSession`) and logs two classes: the audience and the sign-in method. The two readers go to `lib/session-claims.ts`, the existing client-safe home for session claims, because the browser needs the first one too.
@@ -145,9 +143,9 @@ PR-1's one guard is the quiet-period probe. PR-2 relies on its answer, so a fals
 
 ### Guard 1 — quiet-period probe
 
-**Property.** The probe prints `QUIET` and exits 0 only when, over the whole window, nobody decided over the WebSocket, every host ran a release that would have logged it, and the HTTP path was really used by a web session.
+**Property.** The probe prints `QUIET` and exits 0 only when, over the whole window, no decision arrived over the WebSocket, no recorded decision came from an older release, the app log of both web hosts covers the window (row F12), and the HTTP path was really used by a web session. Both hosts ran the release at the start of the window (`verify-peer-deploy`); a later rollback could hide only arrivals that were not recorded.
 
-**Assembly.** Every `SOLEUR_APPROVAL_DECIDED` and `SOLEUR_APPROVAL_DECIDE_RECEIVED` line of the window, from the hot table and the archive, read through the one entry point `scripts/betterstack-query.sh`. Both markers are written only by `logApprovalMarker` in `server/approval/ops.ts`. A decision line without `path` can only come from a release older than PR-1, so it exposes a rollback.
+**Assembly.** Every `SOLEUR_APPROVAL_DECIDED` and `SOLEUR_APPROVAL_DECIDE_RECEIVED` line of the window, from the hot table and the archive, read through the one entry point `scripts/betterstack-query.sh`. Both markers are written only by `logApprovalMarker` in `server/approval/ops.ts`. A decision line without `path` can only come from a release older than PR-1, so it exposes a rollback. A source test pins one decision line per caller (row F13).
 
 **Mutation matrix:**
 
@@ -208,7 +206,7 @@ Records:
 - `knowledge-base/engineering/architecture/decisions/ADR-309-durable-action-bound-approval-requests.md`
 - `knowledge-base/engineering/architecture/diagrams/model.c4` and the generated `model.likec4.json`
 - `knowledge-base/legal/compliance-posture.md` — the CLO's dated addition to the approval-queue row
-- `knowledge-base/legal/audits/2026-12-counsel-review-11534.md` and `2026-12-counsel-review-11637-pr3b2.md` — one pointer each
+- `knowledge-base/legal/audits/2026-12-counsel-review-11534.md`, `2026-12-counsel-review-11637-pr3b2.md` and `2026-12-counsel-review-11637-pr3c.md` — one pointer each
 
 ## Files to Create
 
@@ -264,17 +262,17 @@ error_reporting:
   fail_loud: "approval-decide-failed (error); approval-decide-refused (warn); the browser report approval-decide-client-failed"
 failure_modes:
   - mode: "a session refresh in the browser fails, or does not help"
-    detection: "audience=runtime on the decided marker; the browser's own report with reason signed_out or refresh_failed"
-    alert_route: "Sentry issue; the quiet-period probe answers NOT YET, which blocks PR-2"
+    detection: "audience=runtime on the decided marker; the browser's own report with reason refresh_failed, unauthorized or web_session_required"
+    alert_route: "Sentry rule approval-decide-failed (email); the quiet-period probe answers NOT YET, which blocks PR-2"
   - mode: "a browser still decides over the WebSocket"
     detection: "SOLEUR_APPROVAL_DECIDE_RECEIVED path=ws in Better Stack"
     alert_route: "quiet-period probe comment on its tracker"
   - mode: "the decide route fails for an Owner"
     detection: "op approval-decide-failed with tag surface=http"
-    alert_route: "Sentry issue, as today"
+    alert_route: "Sentry rule approval-decide-failed (email)"
   - mode: "the chat card gets no usable answer (network, 401, 404, 429)"
     detection: "the shared client reports each failed decide once, op approval-decide-client-failed, with one closed reason"
-    alert_route: "Sentry browser project issue"
+    alert_route: "Sentry rule approval-decide-failed (email)"
 logs:
   where: "pino at warn, container to Vector to Better Stack; Sentry"
   retention: "Better Stack 90 days (betterstack-log-query.md); Sentry as today"
@@ -294,7 +292,7 @@ No new store and no new connection. The browser already talks to this route over
 
 ## GDPR and legal
 
-The CLO agent ruled (rows L1 to L6). No published text becomes untrue, so none is edited. No Article 30 change in PR-1. PR-1 fires trigger 1 of `2026-12-counsel-review-11534.md` and trigger 1 of `2026-12-counsel-review-11637-pr3b2.md`. The CLO agent writes one record at ship, `knowledge-base/legal/audits/2026-12-counsel-review-14596.md`, against the final head and before the merge, with a pointer in both earlier records. It must list `sign_in`, the class derived from the session's `amr` claim. PR-2 gets its own record.
+The CLO agent ruled (rows L1 to L7). No published text becomes untrue, so none is edited. No Article 30 change in PR-1. PR-1 fires trigger 1 of `2026-12-counsel-review-11534.md` trigger 1 of `2026-12-counsel-review-11637-pr3b2.md` and, for the posture row only, trigger 1 of `2026-12-counsel-review-11637-pr3c.md`. The CLO agent writes one record at ship, `knowledge-base/legal/audits/2026-12-counsel-review-14596.md`, against the final head and before the merge, with a pointer in the three earlier records. It must list `sign_in`, the class derived from the session's `amr` claim. PR-2 gets its own record.
 
 ## Scope Check
 
@@ -304,7 +302,7 @@ The CLO agent ruled (rows L1 to L6). No published text becomes untrue, so none i
 |---|---------------------|-----------|--------|
 | 1 | "moving `decide_approval` out of the agent process (a separate service principal, already named as a follow-up in ADR-307), together with the gate's tenant client; or" [issue #14596] | O1 in PR-2, prepared by PR-1; O2 and O3 later | mapped |
 | 2 | "a recorded decision that re-accepts the sentinel gap for multi-member workspaces." [issue #14596] | — | descoped — justification: the CLO agent ruled it not acceptable now (row L1) |
-| 3 | "If (a) is too large for one PR, plan the smallest first PR that gives a real boundary, and say what stays open." [brief] | PR-1 and PR-2, "What each option covers" | mapped: the first PR that gives the boundary is PR-2; it cannot ship safely before PR-1 (row F3) |
+| 3 | "If (a) is too large for one PR, plan the smallest first PR that gives a real boundary, and say what stays open." [brief] | PR-1 and PR-2, "What each option covers" | mapped: PR-2 gives a database-enforced token-audience boundary, not a process boundary; it cannot ship safely before PR-1 (row F3) |
 | 4 | "plan its follow-up record" [brief] | "GDPR and legal", `2026-12-counsel-review-14596.md` | mapped |
 
 ### Plan-Item Provenance
@@ -392,6 +390,9 @@ The acceptance criteria are the scenarios. These add the cases that are easy to 
 
 ## Risks
 
+- **An unpaid workspace** gets the general "could not confirm" text for a Deny or Revoke, which does not name the cause. Accepted: the billing page names it, and the old path closed for such a workspace too.
+- **An auth-server stall can look like a sign-out.** The middleware then sends the request to the sign-in page. The Owner comes back to the same request, still undecided.
+- **A decision is recorded for the user who is signed in in the browser at the click,** as on the landing page, and not for the user of an older socket. The database checks that this user is an Owner.
 - **PR-1 leaves the hole open for at least a week.** Accepted by the CTO agent: refusing at once breaks live approvals.
 - **A browser refresh can fail and sign the Owner out.** The browser's own refresh carries the same risk within 10 minutes of an email-code login, so PR-1 moves the moment and does not add one.
 - **What a real session's `amr` holds is not verified,** neither for each login type nor after a refresh. The PR-1 log answers it before PR-2 relies on it.
