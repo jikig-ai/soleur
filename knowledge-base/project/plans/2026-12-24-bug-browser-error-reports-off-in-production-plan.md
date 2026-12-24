@@ -309,9 +309,9 @@ As a second line, register a `beforeSendEvent` handler on the client that `init`
 
 Added in the fix round (CTO rulings R12 to R18, CLO rulings L15 to L18):
 
-- A session that a fault kept from being renewed is reported again where our code asked for it (`isSessionFault`: a 429, a 5xx, no answer or an unreadable one). The approval client reports only a fault that ended the session, as `refresh_failed`; on no answer or a 502 to 504 it keeps the session and sends the decision.
+- A session that a fault kept from being renewed is reported again in the chat history, the conversation badge, the sign-out and the approval card (`isSessionFault`: a 429, a 5xx, no answer or an unreadable one). The approval client reports only a fault that ended the session, as `refresh_failed`; on no answer or a 502 to 504 it keeps the session and sends the decision.
 - The middleware reports the same fault under `mw_auth.error`, at most once a minute per process; until now it redirected without a word. The report is a log line for certain. Whether Sentry receives reports from the middleware is not proven for any of its reports (step 6.4, F2).
-- Not covered: the auth client also renews in the background and swallows the error, so later readers see no session and no error (step 6.4, F2).
+- Not covered: the auth client also renews in the background and swallows the error, so later readers see no session and no error. Seven other places ask for the session and drop the error they get. Both are older and in #14658.
 - The mail limit of the whole project is reported, because it stops every sign-in by mail. One person's waiting time is not.
 - The report about a workspace logo that does not load is gone. The logo route now reports a failed read instead.
 - A thrown text is sent as its type only, and a plain object as short fields only.
@@ -348,11 +348,12 @@ Bump `CACHE_NAME` to v11 with its two tests. Apply the reference sweep and check
 
 6.4 File the follow-up issues before the merge:
 
-- From the CLO: ask Sentry support whether the old organisation kept any violation report after 2026-05-21, with a deletion request.
-- From the CLO: set a retention period for alert emails in team mailboxes.
-- From the CLO (P2, due 2027-01-15): the delegation window, the invitation banner and the read mark of a finished task take a followed redirect to the sign-in page for a success, so a withdrawal can look recorded when it is not.
-- From the CTO (F1): a recurring live check that Sentry accepts a request, and a narrower ingest host in the content policy.
-- From the review (F2): server events keep document names in `request.url`. Also a fault in the background renewal of the browser's auth client, and whether reports from the middleware reach Sentry. Carries the two operator texts under `infra/sentry` that still imply a mail for every sign-out, and an alert for the mail limit of the whole project.
+- #14659, from the CLO: ask Sentry support whether the old organisation kept any violation report after 2026-05-21, with a deletion request.
+- #14660, from the CLO: set a retention period for alert emails in team mailboxes.
+- #14661, from the CLO (P2, due 2027-01-15): the delegation window, the invitation banner and the read mark of a finished task take a followed redirect to the sign-in page for a success, so a withdrawal can look recorded when it is not.
+- #14657, from the CTO (F1): a recurring live check that Sentry accepts a request, and a narrower ingest host in the content policy.
+- #14658, from the review (F2): server events keep document names in `request.url`. Also a fault in the background renewal of the browser's auth client, and whether reports from the middleware reach Sentry. Carries the two operator texts under `infra/sentry` that still imply a mail for every sign-out, and an alert for the mail limit of the whole project.
+- #14662, from the CLO (P1, due 2027-01-08): server reports send the workspace id unhashed.
 
 6.5 If the merge is not on the date in the texts, follow "Dates" in `legal-texts.md`.
 
@@ -479,7 +480,7 @@ failure_modes:
     detection: none; the events of that visitor are lost, and this is an accepted gap
     alert_route: none
   - mode: the key is disabled, the quota is used up, or reports stop arriving for another reason
-    detection: none after step 7.2; the follow-up issue F1 of step 6.4 asks for a recurring check
+    detection: none after step 7.2; #14657 asks for a recurring check
     alert_route: none
 logs:
   where: Sentry project events; build logs in GitHub Actions
@@ -590,6 +591,8 @@ What the merge does start, all of it normal: the app release and deploy, the doc
 - [ ] AC15. The reconnect test shows the redirect and no report for `installed: false`. `signed-out-reports.test.tsx` shows no report for an ended session and one for a 500 at the places it lists; the command palette, the chat history, the sign-in forms and the sign-out have their own tests. The upgrade checkout has none, because no plan offers that button today.
 
 ### Post-merge (agent-run, prose steps)
+
+The agent that runs the pipeline does steps 7.1 to 7.5 by hand. The postmerge skill only lists them.
 
 - [ ] AC16. The live check prints exactly `present`, and the live header has no `report-uri`.
 - [ ] AC17. The probe load gets a 200 with the deployed release, the right organisation and the right project.

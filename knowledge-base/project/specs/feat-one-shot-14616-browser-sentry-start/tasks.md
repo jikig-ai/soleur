@@ -46,10 +46,10 @@ Plan: `knowledge-base/project/plans/2026-12-24-bug-browser-error-reports-off-in-
 
 ## 6. PR
 
-- [ ] 6.1 PR body: run links, sizes, legal line, approval sentence, changelog line
-- [ ] 6.2 `Ref`, not `Closes`
-- [ ] 6.3 Take #9178 off the sweeper; comment there and on #14417
-- [ ] 6.4 File the five follow-up issues of plan step 6.4
+- [x] 6.1 PR body: run links, sizes, legal line, approval sentence, changelog line
+- [x] 6.2 `Ref`, not `Closes`
+- [x] 6.3 Take #9178 off the sweeper; comment there and on #14417
+- [x] 6.4 File the five follow-up issues of plan step 6.4
 - [ ] 6.5 Check the dates in the texts against the merge day
 
 ## 7. After the deploy

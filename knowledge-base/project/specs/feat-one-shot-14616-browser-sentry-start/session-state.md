@@ -26,8 +26,9 @@ soleur:plan, soleur:plan-review, soleur:deepen-plan, CTO, CLO and CPO agents
 
 - Panel: 14 seats at da5b5f0d3b, all returned. One P1 (published text about viewers of shared links), corrected.
 - cto_spawns=2 (the maximum): R1 to R11 at the panel, R12 to R18 in fix round 1. The CLO agent gave L10 to L18 and still has to confirm the final diff.
-- Fix round 1 (da5b5f0d3b..1b10bdfea1, 10 seats): no P1. Fix round 2 (1b10bdfea1..636b4c7dd5, 10 seats): no P1; the one shared P2 was that the approval client dropped the error of an expired session, now reported.
-- Left as they are, all P3: two alternating errors never reach the page limit, so each later one costs a clean-up (0.03 ms); the text of a Safari or Firefox stack line can be taken for an email address and be removed, which loses detail and leaks nothing; `web_session_required` after a successful renewal is not reported (L11).
+- Fix round 1 (da5b5f0d3b..1b10bdfea1, 10 seats): no P1. Fix round 2 (1b10bdfea1..636b4c7dd5, 10 seats): no P1. The P2 that five seats shared: the approval client dropped the error of an expired session, now reported. Three more P2s went to #14658: seven other places drop that error, the background renewal swallows it, and middleware reports may not reach Sentry.
+- Verification pass (8294285eda, 1 seat): one P1, a route that came with the merge of main was missing in the address test. Fixed with its two P2s and four P3s.
+- Left as they are, all P3: two alternating errors never reach the page limit, so each later one costs a clean-up (6.7 ms measured; at 60 errors a second about 40% of a core); the text of a Safari or Firefox stack line can be taken for an email address and be removed, which loses detail and leaks nothing; `web_session_required` after a successful renewal is not reported (L11).
 - One test seat deleted `/var/tmp/none`, a path it had written by mistake, without checking whether it had existed before.
 
 ## Operator Constraints

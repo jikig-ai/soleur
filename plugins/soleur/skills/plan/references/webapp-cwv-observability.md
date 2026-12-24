@@ -54,7 +54,7 @@ org `jikigai-eu` on the DE ingest cluster).
    `@sentry/nextjs` adds it by itself, so remove it for everybody else. It
    auto-registers `webVitalsIntegration`; vitals are
    attached to the **pageload/navigation transaction** as measurements
-   (LCP, CLS, INP, FCP, TTFB) via the SDK's `afterStartPageLoadSpan` /
+   (LCP, CLS, FCP, TTFB; INP goes as its own span) via the SDK's `afterStartPageLoadSpan` /
    `spanEnd` hooks — which only fire because tracing creates a pageload
    span.
 2. **Use `tracesSampler`, not `tracesSampleRate`** — the SDK follows the

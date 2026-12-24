@@ -85,8 +85,9 @@ function dropJwt(run: string): string {
 function dropElements(text: string): string {
   const start = text.indexOf("[HTMLElement:");
   if (start < 0) return text;
-  // A label can hold a `]`, so only the last one is safe. Cut off (an element opens after it): drop the rest.
-  const end = text.lastIndexOf("]");
+  // A label can hold a `]`, and an element with labels closes with `]]`: cut at the last one. If the last
+  // element has no end, its text was cut off, so the rest goes too.
+  const end = text.includes('"', start) ? text.lastIndexOf("]]") + 1 : text.lastIndexOf("]");
   const rest = end < text.lastIndexOf("[HTMLElement:") ? "" : text.slice(end + 1);
   return `${text.slice(0, start)}[HTMLElement]${rest}`;
 }

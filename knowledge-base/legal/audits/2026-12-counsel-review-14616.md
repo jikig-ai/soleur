@@ -4,25 +4,28 @@ type: counsel-review
 date: 2026-12-24
 issue: 14616
 pr: 14646
-related: [9601, 9178, 14596, 14607]
+related: [9601, 9178, 14596, 14607, 14658, 14659, 14660, 14661, 14662]
 status: "SIGNED-OFF WITH CONDITIONS (CLO-agent-attested, Soleur-as-tenant-zero v1)"
 signed_off_at: 2026-12-24
 signed_off_by: "CLO agent function run via subagent (attestation authority for the Soleur-as-tenant-zero v1 posture; the operator retains an optional veto). Not outside counsel."
 reviewed_head: "34cca8003ea7fa8044d0e110ba8650a997323160"
+attestation_extended_to: "8294285edaa871d2b077a67b87a9526de670e166 (2026-12-24, section 13)"
 merge_base: "1a74304b07be5d9abaa42add8a064122b845d954"
-disposition: "DISCHARGED for the merge of PR #14646, on conditions K1 to K6. The published texts are the approved wording, word for word. One report in the sign-in flow contradicts condition C10 and must go (K1). Two internal records need small corrections (K2, K3)."
+disposition: "DISCHARGED for the merge of PR #14646, on conditions K1 to K6. The published texts are the approved wording, word for word. One report in the sign-in flow contradicts condition C10 and must go (K1). Two internal records need small corrections (K2, K3). Extended on 2026-12-24 to head 8294285eda: K1 to K3 are done, K4 to K7 are open (section 13)."
 pre_merge_conditions:
   - "K1 — lib/auth/useOtpFlow.ts: no report when the sign-in address has no account. Exact change in section 4. DONE in 82398840fa."
   - "K2 — PA-8 (g): two corrections. Exact text in section 6. DONE in 82398840fa."
   - "K3 — the legitimate-interest assessment: four corrections. Exact text in section 6. DONE in 82398840fa."
   - "K4 — before the merge: #9178 is off the sweeper (plan step 6.3). The ADR-259 amendment already says so in the present tense."
   - "K5 — the merge happens on 2026-12-24, or the dates are updated as 'Dates' in legal-texts.md says."
-  - "K6 — CI is green on the final head. The PR body has the CLO's legal-tier line, uses Ref and not Closes, and makes no security claim. Neither was checked here."
+  - "K6 — CI is green on the final head. The PR body has the CLO's legal-tier line, uses Ref and not Closes, and makes no security claim. Neither was checked here. The body was checked on 2026-12-24 (section 13); CI stays open."
+  - "K7 — before the merge: an issue exists for the raw workspace identifiers in server reports (section 13)."
 non_blocking:
   - "N1 — The comment in message-bubble.tsx that says 'success metric' is reworded at the next real change of that file. Accepted as it is (section 5)."
   - "N2 — Errors thrown by a visitor's browser extension can also be reported. The published words cover them, but such an error is not a fault of our service. Filter them if they turn up."
   - "N3 — 2026-12-counsel-review-14596.md gets a later_review pointer to this record."
   - "N4 — Whether a server timing record can carry the hashed user identifier was not established. Privacy Policy 5.10 names that identifier for reports from our servers. Answer it at the next change of server tracing."
+  - "N5 — Older than this PR: many server reports carry a raw workspace identifier, although the published texts name one exception. Issue #14662, P1, due 2027-01-08. See section 13."
 re_evaluation_triggers: "1. A commit after the reviewed head that touches instrumentation-client.ts, lib/client-observability.ts, lib/sentry-url-sanitize.ts, lib/csp.ts, the CSP call in middleware.ts, or one of the texts reviewed here, other than the exact changes of K1 to K3. OR 2. Traces, session replay, a user identifier or a new kind of data for visitors (#9178). OR 3. A new browser report for an expected outcome or for counting. OR 4. A major version of the Sentry SDK, because its defaults decide part of C1 to C3. OR 5. A second use or a second recipient of the reports. OR 6. Any rollback: follow 'Rollback' in legal-texts.md. OR 7. A regulator text on error reporting under ePrivacy Art. 5(3). OR 8. First arms-length account, EEA-out deployment or regulated-industry scope (external counsel)."
 ---
 
@@ -203,6 +206,8 @@ See `2026-12-24-csp-report-destination-determination-14616.md`, indexed as the 2
 
 Disposition: DISCHARGED, on conditions K1 to K6
 
+> **Extended 2026-12-24 (#14616):** section 13 extends this to head `8294285eda` and replaces the list of covered later commits below.
+
 This covers the merge of PR #14646 only, at head `34cca8003e`. It also covers these later commits, without a new review:
 
 - the exact changes of K1 to K3, with their test and with comments that name the new start file;
@@ -228,7 +233,7 @@ Any other change to those files comes back to the CLO agent.
 | Trigger in PA-8 (c) and the assessment | Time limits are 10 to 45 seconds; background requests and extension errors are named |
 | Rollback | `enabled: false`; the start stays in the file, because the image build fails without it |
 | C10, sign-in code | No report for a wrong or expired code or a rate limit. Server faults, thrown errors and unknown errors stay. A limit that stops sign-in mail for everyone is a fault of the service and may be reported, but only if the answer shows beyond doubt that it is that limit |
-| C10, ended session | No report at any browser call site when the session has ended: a 401, a redirect to `/login`, or a missing session with no error, with `AuthSessionMissingError` or with a 4xx other than 429. A 429, a server fault or a network error during a renewal that our code asked for is reported. The approval client reports only a fault that ended the session (`refresh_failed`: a 429, a 500 or an unreadable error answer); after a network error it keeps the session and sends the decision. A fault in the background renewal of the auth client is not reported. The report about a workspace logo that does not load is removed, because an image error does not say why it failed. In the approval client only the report changes; the card, the request and the server's records do not |
+| C10, ended session | No report at any browser call site when the session has ended: a 401, a redirect to `/login`, or a missing session with no error, with `AuthSessionMissingError` or with a 4xx other than 429. A 429, a server fault or a network error during the renewal is reported by the chat history, the conversation badge and the sign-out. Seven other places drop that error, as before (#14658). The approval client reports only a fault that ended the session (`refresh_failed`: a 429, a 500 or an unreadable error answer); after a network error it keeps the session and sends the decision. A fault in the background renewal of the auth client is not reported. The report about a workspace logo that does not load is removed, because an image error does not say why it failed. In the approval client only the report changes; the card, the request and the server's records do not |
 | C10, invitation banner | No report for 401, 404 and 409. A 403 stays, because the banner is shown only to the invited person |
 | C10, `resume-refused` | Stays: an unexpected state with a fallback |
 | Clean-up failure | One fixed notice per page load is allowed, built new, with nothing from the original report |
@@ -236,3 +241,48 @@ Any other change to those files comes back to the CLO agent.
 **Correction to sections 4 and 5.** Section 4 kept the reports about a wrong code and a rate limit, and section 5 said that the remaining reports are failures or unexpected states. Both were wrong for the cases above. The test is now: an answer that the service gives by design, and that the page handles, is not reported.
 
 **Section 7 stands.** The approval card's report still carries a fixed message and one closed reason; two reasons for an ended session leave the list, and `refresh_failed` stays only for a fault during the renewal of the session. Trigger 1 of that record fires too, because `lib/approval-decide-client.ts` changes. It is answered here: only the browser report changes, and the request, the result, the card and the server's records do not.
+
+## 13. Attestation extended to head `8294285eda` (2026-12-24)
+
+**Attested.** The diff of PR #14646 against main at `8294285eda` meets conditions C1 to C10, and the rulings of section 12 are carried out in text and code. This is the v1 internal position of the CLO agent, not of outside counsel. The operator keeps a veto.
+
+**Read for this extension.** The changes since `da5b5f0d3b` in the start file, the report helper, `lib/auth/`, the approval client, the middleware, the logo route and the call sites that report; and all changes to the five published documents against main, in both copies.
+
+**Run at this head.** Nine test files (both envelope files, the header tests, the signed-out reports, the approval client, the sign-in form and the two checks on the legal documents): 234 tests, all passed. The pin, mirror, scope-block, register and sub-processor checks passed. By script, every approved paragraph in `legal-texts.md` is still in place word for word.
+
+**What the later commits add, and the ruling on each.**
+
+| Change | Ruling |
+|---|---|
+| Wording of the "ended session" row in section 12 and of ADR-309 item (f), changed by the implementer | Confirmed. Both are more exact than the CLO's text |
+| The approval client reports a fault met while it reads an expired session | Approved. The decision is still sent and answered as before |
+| The limit that stops sign-in mail for everyone is reported; one person's waiting time is not | Approved. The two answers have different texts. The sign-in service could change its texts, so this is checked again when its client library gets a new major version |
+| The fixed notice carries two fixed tags, and the last report of a page load carries the tag `cap` | Approved. Fixed values; nothing from the original report and nothing about the person |
+| An error object that is not an `Error` is reduced to its code, name and status; a chat-frame report holds the frame type and error codes only | Approved. Less data than before |
+| The middleware reports an auth fault, at most once a minute per process | Approved. A report from our servers with a fixed text and the error's name, status and code. Whether it arrives at Sentry is not established (#14658) |
+| The logo route reports a failed read, without the workspace identifier | Approved |
+| Merge of main (`8294285eda`) | Approved. In three documents both sides had changed the "Last Updated" note today. Our note comes first, and the note from main follows unchanged as "previous". No other approved text changed |
+
+**Conditions.**
+
+- **K1 to K3:** done.
+- **K4: open.** On 2026-12-24 #9178 still had the `follow-through` label and the sweeper directive.
+- **K5: open until the merge.** A merge on 2026-12-24 or 2026-12-25 needs no change of dates, because "Dates" in `legal-texts.md` allows the next calendar day.
+- **K6: open as to CI.** Checks were still running at this head. The PR body was read: it has the legal-tier line, uses Ref, and makes no security claim.
+- **K7: new.** The issue under N5 exists before the merge.
+
+**N5, a known untrue statement that this PR does not cure.** Privacy Policy 5.10, GDPR Policy 3.7 and Data Protection Disclosure 2.3(m) say that server reports carry a hashed user identifier, with one exception. Other server reports carry the raw workspace identifier, and in a workspace with a single owner that equals the account identifier. It is older than this PR, and this PR neither causes nor widens it. It does not block the merge, because waiting would keep the false text about browser reports online and would not repair this one. The correction note of this PR does not claim to be complete. Recipient and purpose are the same as for the reports that the texts describe, so this is a gap in notice, minimisation and record accuracy. Issue #14662, P1, due 2027-01-08: correct the texts and PA-8 first or together with the code, and look at the log lines and the sentences about erasure too.
+
+**Other follow-ups, filed:** #14658 (gaps around browser reports), #14659 (question to Sentry about the violation reports), #14660 (retention of alert emails), #14661 (a withdrawal that can look recorded, due 2027-01-15).
+
+**Later commits that this attestation covers without a new review:**
+
+- these texts, review evidence, run records, learnings and other documentation that changes no text reviewed here;
+- date updates under "Dates" in `legal-texts.md`, with the matching pins;
+- a merge of main that changes none of the code files in trigger 1, and changes the legal documents only outside the text added by this PR or by adding a note to a "Last Updated" line. The pin, mirror and register checks must pass.
+
+Trigger 1 now counts from `8294285eda` and also names `lib/auth/revocation-bounce.ts`, `isExpectedAuthAnswer` in `lib/auth/error-messages.ts` and the auth-fault report in `middleware.ts`. Any other change to these files or texts comes back to the CLO agent.
+
+**Not verified.** Stored Sentry events, a real browser, the built scripts and `.env.example`. Plan steps 7.1 to 7.4 cover the live state after the deploy. The number of server reports with a raw workspace identifier was not counted here; the finding itself was confirmed in the code.
+
+Attested: CLO agent, 2026-12-24, for PR #14646 at `8294285eda`. Disposition: DISCHARGED, on conditions K4 to K7.

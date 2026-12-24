@@ -20,6 +20,7 @@ const EXEMPT: Record<string, string> = {
   "/api/inbox/[id]": RECORD_ID,
   "/api/inbox/emails/[id]": RECORD_ID,
   "/api/services/candidates/[credentialId]": RECORD_ID,
+  "/api/services/credentials/[apiKeyVersionId]": RECORD_ID,
   "/api/services/grants/[grantId]": RECORD_ID,
   "/api/workspace/[id]": RECORD_ID,
   "/dashboard/approvals/[id]": RECORD_ID,

@@ -51,7 +51,7 @@ export interface ApprovalDecideRequest {
 const FAILED: ApprovalDecideResult = { kind: "failed" };
 const SIGNED_OUT: ApprovalDecideResult = { kind: "signed_out" };
 
-/** One call per decision that was not confirmed, unless the session simply ended. This code adds a fixed message and one closed reason, never a body or an error text. The Sentry SDK can add the page and request addresses, which hold ids. */
+/** One call per decision that was not confirmed, unless the session simply ended; one more when reading the session met a fault. This code adds a fixed message and one closed reason, never a body or an error text. The Sentry SDK can add the page and request addresses, which hold ids. */
 // The reason is part of the message, because the SDK drops an event that equals the one before it and does not compare `extra`.
 // Two failures in a row with the same reason in one tab are therefore one event.
 function report(reason: ApprovalDecideFailureReason): ApprovalDecideResult {
