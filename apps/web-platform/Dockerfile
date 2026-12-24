@@ -29,8 +29,15 @@ ARG SENTRY_PROJECT
 # its slug-parser rewrites org slugs ending in `-eu` per learning
 # `2026-05-17-sentry-eu-region-host-rewrites-slugs-with-eu-suffix.md`.
 ENV SENTRY_URL=https://jikigai-eu.sentry.io/
+# next.config.ts bakes both into the client scripts as the Sentry release name. The runner stage
+# declares its own pair for /health: an ARG does not cross a FROM.
+ARG BUILD_VERSION=dev
+ARG BUILD_SHA=dev
 
 RUN npm run build
+# #14616: fails the image when the scripts every page loads do not start the browser Sentry SDK with
+# this build's DSN and release. It reads the three build arguments above from the environment.
+RUN bash scripts/assert-browser-sentry-start.sh
 # R3 (feat-dev-signin-bypass): post-build tripwire that fails the prd
 # image if dev-only sign-in symbols leak into client chunks or the RSC
 # manifest. Scope is documented inside the script — server-bundle
