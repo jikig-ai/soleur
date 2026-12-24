@@ -34,8 +34,8 @@
 # runtimes normalise a TMPDIR that sits INSIDE a standard base up to that base (the shell does the
 # same): without that, every root would land in the operator's real /tmp.
 #
-# FLOORS. `ran` must equal the registered leaf count (derived). The case floor is typed: FULL_CASES,
-# the exact count of a full run, less 4 per leaf skipped loudly. Every member of the CHOKEPOINT_FILES +
+# FLOORS. `ran` must equal the registered leaf count (derived). The case count is typed and exact: see
+# FULL_CASES at the end of this file. Every member of the CHOKEPOINT_FILES +
 # PRELOAD_FILES registry in .claude/hooks/incident-sandbox-coverage.test.sh must map to a registered leaf: a leaf
 # dropped (or a chokepoint added) without its counterpart is a FAIL, not a smaller green.
 #
@@ -124,13 +124,11 @@ new_since() {
 }
 
 # bounded_wait <pid> <secs>: wait for a child of this shell, SIGKILLing it once more than <secs> have
-# passed. Sets BW_RC (137 = it had to be killed). An unbounded `wait` hangs the whole suite when a handler
-# never re-raises its signal; bounded, that shape is a FAIL (harness row H4).
-# It POLLS and forks no watchdog on purpose (#13330). On bash 5.2 (the ubuntu-24.04 runners) a TERM that
-# reaches a just-forked subshell before it has dropped the inherited EXIT trap makes that child run this
-# suite's cleanup() and delete $BASE, and a SIGKILLed child is gone at once, so the watchdog was always
-# signalled that early. Bash reaps its own children on SIGCHLD, so `kill -0` stops answering once the child
-# is gone. Call it from the main shell: inside $( ) the child is not this shell's to wait for.
+# passed. Sets BW_RC (137 = it had to be killed), so a handler that never re-raises is a FAIL, not a hang (H4).
+# It polls and forks no watchdog on purpose (#13330): on bash 5.2 (the ubuntu-24.04 runners) a TERM that
+# reaches a just-forked subshell can make it run this suite's cleanup() and delete $BASE. Bash reaps its own
+# children on SIGCHLD, so `kill -0` stops answering once the child is gone.
+# Call it from the main shell: inside $( ) the child is not this shell's to wait for.
 BW_RC=0
 bounded_wait() {
   local p="$1" t0=$SECONDS
@@ -323,17 +321,17 @@ h2c_new="$(new_since "$BASE/h2c" "$BASE/h2c.snap" | tr '\n' ' ')"
 verdict "$([[ "$h2c_new" == "soleur-inc-LEAKED soleur-run.1.LEAKEDXX " ]] && echo 0 || echo 1)" "H2c: allowlist pinned -- a leaked soleur-inc-*/soleur-run.* fails the delta, node-compile-cache does not (saw: ${h2c_new:-<none>})"
 # H4: bounded_wait turns a hang into a bounded FAIL instead of hanging the suite.
 sleep 30 & h4_pid=$!; BG_PIDS+=("$h4_pid")
-h4_start=$SECONDS; bounded_wait "$h4_pid" 1; h4_el=$((SECONDS - h4_start))
-verdict "$([[ "$BW_RC" == "137" && "$h4_el" -le 5 ]] && echo 0 || echo 1)" "H4: bounded_wait kills a hung child and returns (rc=$BW_RC after ${h4_el}s)"
-# H5 (#13330): only this process may run cleanup's body, and bounded_wait starts nothing that inherits the trap.
-sleep 0.1 & h5_pid=$!; bounded_wait "$h5_pid" 5
-verdict "$([[ "$!" == "$h5_pid" ]] && echo 0 || echo 1)" "H5a: bounded_wait starts no background job of its own"
-mkdir -p "$BASE/h5/forked" "$BASE/h5/owner"; sleep 60 & h5_canary=$!; BG_PIDS+=("$h5_canary")
-h5_forked_cleanup() { local BASE="$1"; ( cleanup ); }; h5_forked_cleanup "$BASE/h5/forked"
+h4_t0=${EPOCHREALTIME/[.,]/}; bounded_wait "$h4_pid" 1; h4_ms=$(( (${EPOCHREALTIME/[.,]/} - h4_t0) / 1000 ))
+verdict "$([[ "$BW_RC" == "137" && "$h4_ms" -ge 900 && "$h4_ms" -le 5000 && "$!" == "$h4_pid" ]] && echo 0 || echo 1)" "H4: bounded_wait kills a hung child, not before its 1 s bound, and starts no background job to do it (rc=$BW_RC after ${h4_ms} ms)"
+# H5 (#13330): only this process may run cleanup's body, and bounded_wait starts no background job of its own.
+bash -c 'sleep 2.5; exit 7' & h5_pid=$!; bounded_wait "$h5_pid" 10
+verdict "$([[ "$!" == "$h5_pid" && "$BW_RC" == "7" ]] && echo 0 || echo 1)" "H5a: bounded_wait starts no background job, lets a child finish inside its bound and keeps its exit status (rc=$BW_RC)"
+mkdir -p "$BASE/h5/forked" "$BASE/h5/owner"; sleep 20 & h5_canary=$!
+h5_forked_cleanup() { local BASE="$1" BG_PIDS=("$h5_canary"); ( cleanup ); }; h5_forked_cleanup "$BASE/h5/forked"
 verdict "$([[ -d "$BASE/h5/forked" ]] && kill -0 "$h5_canary" 2>/dev/null && echo 0 || echo 1)" "H5b: cleanup in a forked child deletes nothing and kills nothing"
-kill -KILL "$h5_canary" 2>/dev/null; wait "$h5_canary" 2>/dev/null   # the leaf section ends in a bare wait
-BASE="$BASE/h5/owner" bash -c "$(declare -f assert_fixture_dir cleanup); BG_PIDS=(); trap cleanup EXIT"
-verdict "$([[ -d "$BASE/h5" && ! -e "$BASE/h5/owner" ]] && echo 0 || echo 1)" "H5c: control: the owning process still deletes its base"
+BASE="$BASE/h5/owner" bash -c "$(declare -f assert_fixture_dir cleanup); BG_PIDS=($h5_canary); trap cleanup EXIT"
+wait "$h5_canary" 2>/dev/null; h5_rc=$?
+verdict "$([[ -d "$BASE/h5" && ! -e "$BASE/h5/owner" && "$h5_rc" == "137" ]] && echo 0 || echo 1)" "H5c: control: the owning process still kills its background jobs and deletes its base (canary rc=$h5_rc)"
 h5_first="$(declare -f cleanup | sed -n 3p)"
 verdict "$([[ "$h5_first" == *'[[ "$BASHPID" == "$$" ]] || return 0'* && "$(trap -p EXIT)" == "trap -- 'cleanup' EXIT" ]] && echo 0 || echo 1)" "H5d: the EXIT trap is cleanup, and cleanup starts with the [[ ]] owner guard (a [ ] guard does not hold on bash 5.2: ${h5_first:-<none>})"
 # H3: a no-op leaf must be flagged vacuous by the counting instrument.
@@ -758,6 +756,10 @@ for kind in ts py; do
 done
 
 echo
+# H5d read the trap early; a `trap ... EXIT` installed since then would have replaced the guarded cleanup.
+if [[ "$(trap -p EXIT)" != "trap -- 'cleanup' EXIT" ]]; then
+  echo "[FATAL] the EXIT trap is no longer cleanup: $(trap -p EXIT)" >&2; exit 1
+fi
 # FLOOR = the EXACT case count of a full run (all leaves registered). Each registered leaf contributes
 # exactly 4 verdicts, so a leaf pair skipped LOUDLY (no node_modules, non-CI) lowers the floor by exactly
 # its own 4 each -- and a leaf registration deleted from this file is not a loud skip, so it cannot
@@ -766,6 +768,9 @@ FULL_CASES=236
 MIN_CASES=$((FULL_CASES - 4 * N_SKIPPED))
 if [[ "$CASES" -lt "$MIN_CASES" ]]; then
   echo "[FATAL] vacuity floor: $CASES cases executed, expected at least $MIN_CASES" >&2; exit 1
+fi
+if [[ "$CASES" -gt "$MIN_CASES" ]]; then
+  echo "[FATAL] $CASES cases executed but FULL_CASES accounts for $MIN_CASES: raise FULL_CASES with the new row" >&2; exit 1
 fi
 if [[ $((PASS + FAIL)) -ne "$CASES" ]]; then
   echo "[FATAL] accounting: PASS+FAIL=$((PASS + FAIL)) but CASES=$CASES" >&2; exit 1

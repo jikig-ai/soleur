@@ -1128,10 +1128,8 @@ sys.exit(0)
     else
       fail "T14 allocator never joined the capped scope — refusing to release it uncapped"
     fi
-    # `wait`, not a `kill -0` poll: a dead child stays a ZOMBIE until reaped, and
-    # `kill -0` succeeds on a zombie — so the poll would report the allocator
-    # alive forever and the assertion would fail for a bookkeeping reason rather
-    # than a real one. `wait` reaps it and yields the signal that killed it.
+    # `wait`, not a `kill -0` poll: the verdict needs the signal that killed the
+    # allocator, and only `wait` yields it.
     # Safe to wait unbounded here: the allocator is capped, gated, and bounded at
     # 512 MB.
     # Watchdog: a cap that fails to kill must fail the TEST, never hang the
@@ -1140,8 +1138,9 @@ sys.exit(0)
     ( sleep 90; touch "$kdir/timedout"; kill -9 "$ALLOC" 2>/dev/null ) >/dev/null 2>&1 &
     WATCHDOG=$!
     wait "$ALLOC" 2>/dev/null; alloc_rc=$?
-    # KILL, not TERM: on bash 5.2 a TERM can make a fresh fork run this suite's EXIT trap (#13330).
-    kill -KILL "$WATCHDOG" 2>/dev/null
+    # KILL, not TERM, as a precaution: on bash 5.2 a TERM can make a recent fork run this suite's inherited
+    # cleanup trap (#13330). The `wait` keeps bash from printing a "Killed" line into an OOM test.
+    kill -KILL "$WATCHDOG" 2>/dev/null; wait "$WATCHDOG" 2>/dev/null
     alloc_dead=0
     # 137 = 128+SIGKILL, which is what a cgroup OOM kill delivers.
     if [[ -f "$kdir/timedout" ]]; then

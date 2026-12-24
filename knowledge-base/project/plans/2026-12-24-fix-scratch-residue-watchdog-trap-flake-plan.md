@@ -37,6 +37,7 @@ Retrying #14252 is a separate, later PR.
 **Premise validation (2026-12-24).** #13330 and #14252 are open. The only open PR that names #13330 is this branch's own
 draft. The brief says to update `FIXED_CASES`, but no such variable exists: the header comment names it, and the code has
 `FULL_CASES=136`. A full run is 232 cases (measured; 39 leaves), so that floor would have let 96 rows disappear unnoticed.
+The four H5 rows bring a full run to 236.
 
 **Measurements** in Docker `ubuntu:24.04`, bash 5.2.21. A loss is counted by checking the directory. The first-round
 counter used a `[ ]` test inside the trap, which is the form that misreports, so its "21 in 40,000" was too low.
@@ -65,6 +66,16 @@ counter used a `[ ]` test inside the trap, which is the form that misreports, so
 | Waits for a readiness file, a marker or a long step before TERM | `monitor-lock`, `shellcheck-polite`, `review-scan-gate`, `audit-suite-reads`, `ci-head-verdict`, `workspaces-luks-provision`, `test-all-orphan-log-retention`, `agent-token-tee`, `teardown`, `bastion-runcmd-rehearsal`, `cloudflare-readonly` tests | none |
 | Uses KILL, which cannot run a trap, or sends no such signal | `orphan-process-reaper`, `git-commit-secret-scan`, `run-registered-suites`, `key-rotate-workflow`, `kb-semantic-stage2`, `inngest-luks-key-probe` tests | none |
 
+Added after review (2026-12-24). The table above missed three sites. All have at least one command or process between the
+fork and the TERM, which narrows the window but does not close it: with one external command in between, a loaded bash 5.2.21
+container still lost the directory in 529 of 20,946 calls.
+
+| Site | Action |
+|---|---|
+| `signal_run` watchdog, `scripts/ci-demand-census.test.sh` | changed to KILL here; the suite runs in CI |
+| `_tc_stop_heartbeat`, `scripts/lib/test-contention.sh`, under the EXIT trap of `scripts/test-all.sh` | none: skipped when `CI` is set; 0 losses in 4,399 real calls on 5.2.21. KILL would leak its `sleep`, and an owner guard inside `_soleur_scratch_cleanup` would break the runner's watchdog, which deletes the root from a subshell on purpose |
+| `stop_load_sampler`, `scripts/pre-push-ratchet-lane.sh` | none: a whole member run sits in between; not measured. KILL would leak its `sleep` |
+
 The guard is the wrong fix for the two siblings. Both also trap TERM, so a guarded child would return from the handler and
 keep sleeping. Measured on the `_wait_bound` shape, 15 s per form, bash 5.2.21: TERM lost the directory 203 times in 682
 calls and gave 9 false timeouts; KILL gave 0 and 0 in 4,556. KILL adds no orphan, because TERM already leaves the
@@ -90,6 +101,7 @@ follow-up issue for the siblings (fixed here instead).
 - `tests/scripts/test-scratch-residue.sh`
 - `scripts/test-all-affected.test.sh`
 - `.claude/hooks/memory-backstop.test.sh`
+- `scripts/ci-demand-census.test.sh` (added after review)
 
 ## Files to Create
 
@@ -140,8 +152,8 @@ bounded_wait() {
 }
 ```
 
-- Use `>` and not `>=`: `SECONDS` is a whole number, so `>=` can fire after 0.1 s of a 1 s bound. With `>`, a 1 s bound fired
-  at about 2.0 s, inside H4's 5 s limit.
+- Use `>` and not `>=`: `SECONDS` is a whole number, so `>=` can fire after 0.1 s of a 1 s bound. With `>`, a 1 s bound fires
+  between 1 and 2 s, inside H4's 5 s limit.
 - Rewrite the comment above `bounded_wait`: say why there is no watchdog, name bash 5.2 and #13330, and say it must be
   called from the main shell.
 - Set `FULL_CASES=236`. Correct the header comment that says the floor is derived from `FIXED_CASES`: the number is typed,
@@ -256,7 +268,14 @@ discoverability_test:
 `cleanup()`, which the installed trap must call (H5d checks that), and `bounded_wait()`, the only function that ends a wait by signalling.
 
 **Mutation matrix.** Rows 1-7 were run on bash 5.2.21 and 5.3.20, using the exact code from Phases 1 and 2 in a small
-harness. The fixed code turned no row red. Row 8 has not been run yet.
+harness. The fixed code turned no row red. Row 8 was run on the full suite in Phase 3: 235 cases against 236.
+
+**Review amendment (2026-12-24).** The row count is unchanged, but the rows check more than the Phase 1 code shows. H4 also
+requires at least 0.9 s and no new background job; H5a uses a child that runs 2.5 s and exits 7; H5c also requires that the
+owner kills its background job. Before the floor, the suite checks that the EXIT trap is still `cleanup`, and a count above
+`FULL_CASES` now fails too. The old functions therefore fail H4 as well as H5a, H5b and H5d. On bash 5.3.20, in a 10-row slice of the
+suite, these mutants each went red: `>=` for `>`, a bound fixed at 1 s, a wrong exit status, a fork on the timeout path, no
+kill loop, no guard, a late inline trap, one row added, one row dropped.
 
 | # | Mutation | Must go red |
 |---|---|---|
@@ -280,7 +299,7 @@ and the stress job, which runs both functions as committed.
 
 | # | User ask (verbatim) | Plan item | Status |
 |---|---------------------|-----------|--------|
-| 1 | "The suite passes 50 consecutive runs on a GitHub runner, or the SIGKILL arm reaps its child in a way that cannot leak into later arms" [issue #13330] | Phases 2 and 4 | mapped |
+| 1 | "The suite passes 50 consecutive runs on a GitHub runner, or the SIGKILL arm reaps its child in a way that cannot leak into later arms (each arm in its own subshell with a fresh TMPDIR)" [issue #13330] | Phases 2 and 4 | mapped |
 | 2 | "Prefer the smallest change that removes the cause." [brief] | Phase 2 | mapped |
 | 3 | "A regression row that fails on the old code DETERMINISTICALLY on any bash." [brief] | Phase 1 | mapped |
 | 4 | "Update FIXED_CASES and any floors to match." [brief] | Phase 2, `FULL_CASES` | mapped |
