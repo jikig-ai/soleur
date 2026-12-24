@@ -74,6 +74,7 @@ write_files:
       PermitRootLogin prohibit-password
       ClientAliveInterval 300
       ClientAliveCountMax 2
+      KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521
     owner: root:root
     permissions: '0644'
 
@@ -1731,7 +1732,8 @@ write_files:
   - path: /etc/systemd/system/soleur-inngest-provision.service
     content: |
       [Unit]
-      Description=Provision the dedicated inngest host from its pinned bootstrap image, retrying until one attempt succeeds (#8562)
+      # Provision the dedicated inngest host from its pinned bootstrap image, retrying until one attempt succeeds.
+      Description=Provision inngest host (#8562)
       Wants=network-online.target docker.service
       After=network-online.target docker.service inngest-luks-open.service inngest-bs-token-restage.service inngest-nftables.service
       ConditionPathExists=!/var/lib/soleur-inngest-provision/done
@@ -2527,7 +2529,8 @@ runcmd:
     # (specs/feat-one-shot-adr142-inngest-aof-luks-bluegreen/measurements.md §1). runcmd runs as
     # root today; this turns that from a fact about the caller into an assertion.
     STAGE=privilege
-    [ "$(id -u)" -eq 0 ] || { echo "FATAL: the LUKS stage is not running as root (uid $(id -u)) — blkid cannot read a root-owned device and would report it blank" | tee -a "$INNGEST_LUKS_DETAIL"; exit 1; }
+    # blkid cannot read a root-owned device and would report it blank if not running as root.
+    [ "$(id -u)" -eq 0 ] || { echo "FATAL: the LUKS stage is not running as root (uid $(id -u))" | tee -a "$INNGEST_LUKS_DETAIL"; exit 1; }
     [ -n "$${INNGEST_REDIS_LUKS_KEY:-}" ] || { echo "FATAL: INNGEST_REDIS_LUKS_KEY empty — refusing an unencrypted mount" | tee -a "$INNGEST_LUKS_DETAIL"; exit 1; }
 
     STAGE=volume_ids
@@ -2642,7 +2645,8 @@ runcmd:
     chown root:root /etc/default/inngest-luks
     [ -s /etc/default/inngest-luks ] || { echo "FATAL: /etc/default/inngest-luks is empty after staging" | tee -a "$INNGEST_LUKS_DETAIL"; exit 1; }
     if [ -n "$POINTER" ]; then
-      grep -qx "INNGEST_LUKS_ACTIVE_VOLUME_ID=$POINTER" /etc/default/inngest-luks || { echo "FATAL: the pointer did not land in /etc/default/inngest-luks — the boot-reopen unit would take the unpointed arm on boot 2" | tee -a "$INNGEST_LUKS_DETAIL"; exit 1; }
+      # If the pointer did not land, the boot-reopen unit would take the unpointed arm on boot 2.
+      grep -qx "INNGEST_LUKS_ACTIVE_VOLUME_ID=$POINTER" /etc/default/inngest-luks || { echo "FATAL: the pointer did not land in /etc/default/inngest-luks" | tee -a "$INNGEST_LUKS_DETAIL"; exit 1; }
     fi
     luks_emit luks_key_stage 0 n/a staged
 
@@ -2652,7 +2656,8 @@ runcmd:
       # the store. Every check here REFUSES; none formats, none falls back to the other volume.
       STAGE=pointer_device_wait
       wait_dev "$CANON_DEV" || true
-      [ -b "$CANON_DEV" ] || { echo "FATAL: the pointer names volume $POINTER but $CANON_DEV is not attached — refusing; mounting the other volume would start Redis on a stale plaintext AOF" | tee -a "$INNGEST_LUKS_DETAIL"; exit 1; }
+      # Refusing: mounting the other volume would start Redis on a stale plaintext AOF.
+      [ -b "$CANON_DEV" ] || { echo "FATAL: the pointer names volume $POINTER but $CANON_DEV is not attached" | tee -a "$INNGEST_LUKS_DETAIL"; exit 1; }
       STAGE=pointer_blkid_probe
       _blk_rc=0
       BLK_TYPE="$(/usr/sbin/blkid -p -o value -s TYPE "$CANON_DEV" 2>/dev/null)" || _blk_rc=$?
@@ -2764,7 +2769,8 @@ runcmd:
     STAGE=verify
     mountpoint -q /mnt/data || { echo "FATAL: /mnt/data is not a mountpoint after the stage completed" | tee -a "$INNGEST_LUKS_DETAIL"; exit 1; }
     mounted_from /mnt/data "$MAPPER" || { echo "FATAL: /mnt/data is not mounted from $MAPPER" | tee -a "$INNGEST_LUKS_DETAIL"; exit 1; }
-    backing_is "$MAPPER" "$CANON_DEV" || { echo "FATAL: $MAPPER is not backed by $CANON_DEV — the canonical mapper sits on the wrong volume" | tee -a "$INNGEST_LUKS_DETAIL"; exit 1; }
+    # The canonical mapper must be backed by the resolved device, never the wrong volume.
+    backing_is "$MAPPER" "$CANON_DEV" || { echo "FATAL: $MAPPER is not backed by $CANON_DEV" | tee -a "$INNGEST_LUKS_DETAIL"; exit 1; }
     luks_emit verify 0 "$${BLK_TYPE:-empty}" "mode=$MODE"
 
     # NO `trap - EXIT`: disarming on success would make the rc guard unreachable and untested.

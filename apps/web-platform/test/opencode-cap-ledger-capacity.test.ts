@@ -82,4 +82,124 @@ describe("W10 host-local outbox, broker slot, and cap-ledger accounting capacity
     expect(sockets.size).toBe(500);
     expect(tokens.size).toBe(500);
   });
+
+  it("refuses loopback and production Supabase refs for --mode=supabase-ebs and validates protocol thresholds", async () => {
+    const {
+      validateSupabaseEbsDsn,
+      evaluateSupabaseEbsMetrics,
+    } = await import("../scripts/opencode-capacity-measure");
+
+    expect(
+      validateSupabaseEbsDsn("postgres://postgres:pw@127.0.0.1:5432/postgres").ok,
+    ).toBe(false);
+    expect(
+      validateSupabaseEbsDsn("postgres://postgres:pw@127.0.0.2:5432/postgres").ok,
+    ).toBe(false);
+    expect(
+      validateSupabaseEbsDsn("postgres://postgres:pw@[::ffff:127.0.0.1]:5432/postgres").ok,
+    ).toBe(false);
+    expect(
+      validateSupabaseEbsDsn("postgres://postgres:pw@localhost:5432/postgres").ok,
+    ).toBe(false);
+    expect(
+      validateSupabaseEbsDsn("postgres://postgres:pw@foo.localhost:5432/postgres").ok,
+    ).toBe(false);
+    expect(
+      validateSupabaseEbsDsn("postgres://postgres:pw@api.soleur.ai:5432/postgres").ok,
+    ).toBe(false);
+    expect(
+      validateSupabaseEbsDsn(
+        "postgres://postgres.ifsccnjhymdmidffkzhl:pw@aws-0-eu-west-1.pooler.supabase.com:6543/postgres",
+      ).ok,
+    ).toBe(false);
+    expect(
+      validateSupabaseEbsDsn(
+        "postgres://postgres.%69fsccnjhymdmidffkzhl:pw@aws-0-eu-west-1.pooler.supabase.com:6543/postgres",
+      ).ok,
+    ).toBe(false);
+    expect(
+      validateSupabaseEbsDsn(
+        "postgres://postgres.devrefexample1234567:pw@aws-0-eu-west-1.pooler.supabase.com:6543/postgres?options=reference%3Difsccnjhymdmidffkzhl",
+      ).ok,
+    ).toBe(false);
+    expect(
+      validateSupabaseEbsDsn(
+        "postgres://postgres.devrefexample1234567:pw@aws-0-eu-west-1.pooler.supabase.com:6543/postgres?host=127.0.0.1",
+      ).ok,
+    ).toBe(false);
+    // Parser-differential bypass class (non-special postgres: scheme in WHATWG URL vs postgres.js parseUrl):
+    // 1. Multi-host comma-separated loopback prefix
+    expect(
+      validateSupabaseEbsDsn(
+        "postgres://postgres.devrefexample1234567:pw@127.0.0.1,aws-0-eu-west-1.pooler.supabase.com:5432/postgres",
+      ).ok,
+    ).toBe(false);
+    // 2. Percent-encoded production Supabase host
+    expect(
+      validateSupabaseEbsDsn(
+        "postgres://postgres:pw@db.%69fsccnjhymdmidffkzhl.supabase.co:5432/postgres",
+      ).ok,
+    ).toBe(false);
+    // 3. Percent-encoded Unix domain socket path ending in .supabase.co
+    expect(
+      validateSupabaseEbsDsn(
+        "postgres://postgres:pw@%2Fvar%2Frun%2Fpostgresql%2F.supabase.co:5432/postgres",
+      ).ok,
+    ).toBe(false);
+    // 4. Empty username (would fall back to unchecked PGUSER/PGUSERNAME in postgres.js)
+    expect(
+      validateSupabaseEbsDsn(
+        "postgres://@aws-0-eu-west-1.pooler.supabase.com:6543/postgres",
+      ).ok,
+    ).toBe(false);
+    // 5. sslmode=disable rejected on managed Supabase host
+    expect(
+      validateSupabaseEbsDsn(
+        "postgres://postgres.devrefexample1234567:pw@aws-0-eu-west-1.pooler.supabase.com:6543/postgres?sslmode=disable",
+      ).ok,
+    ).toBe(false);
+
+    const validDsn = validateSupabaseEbsDsn(
+      "postgres://postgres.devrefexample1234567:pw@aws-0-eu-west-1.pooler.supabase.com:6543/postgres",
+    );
+    expect(validDsn.ok).toBe(true);
+    expect(validDsn.connection).toEqual({
+      host: "aws-0-eu-west-1.pooler.supabase.com",
+      port: 6543,
+      username: "postgres.devrefexample1234567",
+      password: "pw",
+      database: "postgres",
+      ssl: "require",
+    });
+
+    const passEval = evaluateSupabaseEbsMetrics({
+      walRateMiBPerSec: 0.4,
+      diskIoMBPerSec: 2.1,
+      fpiPerTx: 1.2,
+      physicalKiBPerTx: 12.5,
+      rpcCommitP99Ms: 42,
+      checkpointSyncMs: null,
+      forcedCheckpointsDelta: 0,
+      deadlocksDelta: 0,
+      seqScansDelta: 0,
+      leakedReservedRows: 0,
+      nonHotRatio: 1.5,
+    });
+    expect(passEval.verdict).toBe("PASS");
+
+    const failEval = evaluateSupabaseEbsMetrics({
+      walRateMiBPerSec: 6.2,
+      diskIoMBPerSec: 2.1,
+      fpiPerTx: 1.2,
+      physicalKiBPerTx: 12.5,
+      rpcCommitP99Ms: 42,
+      checkpointSyncMs: 120,
+      forcedCheckpointsDelta: 0,
+      deadlocksDelta: 1,
+      seqScansDelta: 0,
+      leakedReservedRows: 0,
+    });
+    expect(failEval.verdict).toBe("FAIL");
+    expect(failEval.reasons.length).toBeGreaterThanOrEqual(2);
+  });
 });

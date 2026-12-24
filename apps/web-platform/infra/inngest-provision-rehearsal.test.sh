@@ -164,6 +164,78 @@ for sha in f1954f3717fe4c5b65e906a3c6dfe0d20e97b032af35e43db41250931302e143 9c84
 done
 yes "the render applies the same strip+gzip as prod (byte-fidelity is the evidence)" \
   "grep -qF 'base64gzip' '$REH_CODE' && grep -qF 'inngest_rationale_strip' '$REH_CODE'"
+# (#13777) OS image literal parity between inngest-host.tf and inngest-provision-rehearsal/rehearsal.tf.
+# Uses shared lib/hcl-server-image.py (comment-/heredoc-/string-aware depth == 1 + override/json refusal).
+_INNG_HCL_HELPER="$DIR/lib/hcl-server-image.py"
+_inng_check_image_parity() {
+  local _p _r
+  _p="$(printf '%s' "$1" | python3 "$_INNG_HCL_HELPER" --resource inngest 2>/dev/null)" || return 1
+  _r="$(printf '%s' "$2" | python3 "$_INNG_HCL_HELPER" --resource rehearsal 2>/dev/null)" || return 1
+  [[ -n "$_p" && "$_p" == "$_r" ]] || return 1
+  printf '%s\n' "$_p"
+}
+cases=$((cases + 1))
+_inng_err_dir="$(mktemp -d -t inngimg.XXXXXXXX)" || exit 2
+_inng_p_rc=0; _inng_p="$(python3 "$_INNG_HCL_HELPER" --check-dir "$DIR" --file "$DIR/inngest-host.tf" --resource inngest 2>"$_inng_err_dir/prod.err")" || _inng_p_rc=$?
+_inng_r_rc=0; _inng_r="$(python3 "$_INNG_HCL_HELPER" --check-dir "$REH" --file "$REH/rehearsal.tf" --resource rehearsal 2>"$_inng_err_dir/reh.err")" || _inng_r_rc=$?
+if [[ "$_inng_p_rc" -eq 0 && "$_inng_r_rc" -eq 0 && -n "$_inng_p" && "$_inng_p" == "$_inng_r" && "$_inng_p" == "ubuntu-26.04" ]]; then
+  pass "inngest-host.tf and inngest-provision-rehearsal/rehearsal.tf pin identical OS image (${_inng_p}) with no override/json tf files (#13777)"
+else
+  fail "inngest-host.tf (${_inng_p:-err:$(cat "$_inng_err_dir/prod.err")}) and inngest-provision-rehearsal/rehearsal.tf (${_inng_r:-err:$(cat "$_inng_err_dir/reh.err")}) OS image parity/26.04 or override check failed (#13777)"
+fi
+rm -rf "$_inng_err_dir"
+cases=$((cases + 1))
+if ! _inng_check_image_parity "" 'resource "hcloud_server" "rehearsal" {
+  image = "ubuntu-26.04"
+}' >/dev/null; then
+  pass "image parity mutant 1 (missing hcloud_server block) rejected"
+else
+  fail "image parity mutant 1 (missing hcloud_server block) was not rejected"
+fi
+cases=$((cases + 1))
+if ! _inng_check_image_parity 'resource "hcloud_server" "inngest" {
+  image = "ubuntu-26.04"
+}' 'resource "hcloud_server" "rehearsal" {
+  image = "ubuntu-24.04"
+}' >/dev/null; then
+  pass "image parity mutant 2 (cross-OS drift 26.04 vs 24.04) rejected"
+else
+  fail "image parity mutant 2 (cross-OS drift 26.04 vs 24.04) was not rejected"
+fi
+cases=$((cases + 1))
+if ! _inng_check_image_parity 'resource "hcloud_server" "inngest" {
+  image = "ubuntu-26.04"
+}' 'resource "hcloud_server" "rehearsal" {
+  # image = "ubuntu-26.04"
+  labels = {
+    note  = "}"
+    image = "ubuntu-26.04"
+  }
+}' >/dev/null; then
+  pass "image parity mutant 3 (comment + nested labels string-brace decoy) rejected"
+else
+  fail "image parity mutant 3 (comment + nested labels string-brace decoy) was not rejected"
+fi
+cases=$((cases + 1))
+_inng_ovr_tmp="$(mktemp -d -t inngovr.XXXXXXXX)" || exit 2
+printf '{"resource": {"hcloud_server": {"rehearsal": {"image": "ubuntu-24.04"}}}}\n' > "$_inng_ovr_tmp/override.tf.json"
+_inng_ovr_err="$(python3 "$_INNG_HCL_HELPER" --check-dir "$_inng_ovr_tmp" --file "$REH/rehearsal.tf" --resource rehearsal 2>&1 >/dev/null)"; _inng_ovr_rc=$?
+if [[ "$_inng_ovr_rc" -eq 1 && "$_inng_ovr_err" == *"override/json tf files present"* ]]; then
+  pass "image parity mutant 4 (planted override.tf.json in root) rejected with diagnostic"
+else
+  fail "image parity mutant 4 (planted override.tf.json in root) rc=${_inng_ovr_rc} err=${_inng_ovr_err}"
+fi
+rm -rf "$_inng_ovr_tmp"
+cases=$((cases + 1))
+if _inng_check_image_parity 'resource "hcloud_server" "inngest" {
+  image = "ubuntu-28.04" # pinned
+}' 'resource "hcloud_server" "rehearsal" {
+  image = "ubuntu-28.04" /* mirror */
+}' >/dev/null; then
+  pass "image parity mutant 5 (non-canonical matching ubuntu-28.04 with trailing comments) passes"
+else
+  fail "image parity mutant 5 (non-canonical matching ubuntu-28.04 with trailing comments) unexpectedly failed"
+fi
 yes "inngest_doppler_config threads the scratch config into the render" \
   "grep -qF 'inngest_doppler_config = local.rehearsal_doppler_config' '$REH_CODE'"
 no "the rehearsal render never passes a literal prod config" \
@@ -310,7 +382,7 @@ yes "the passphrase import-rehearsal sibling suite exists and is executable" \
   "[[ -x '$DIR/inngest-redis-luks-import-rehearsal.test.sh' ]] && bash -n '$DIR/inngest-redis-luks-import-rehearsal.test.sh'"
 
 # ── floor (ADR-193) ───────────────────────────────────────────────────────────
-MIN=40
+MIN=97
 if (( cases < MIN )); then
   printf '[FATAL] anti-vacuity floor: only %s assertions ran, floor is %s\n' "$cases" "$MIN" >&2
   exit 1

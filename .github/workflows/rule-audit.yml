@@ -227,7 +227,7 @@ jobs:
           # WHY HERE AND NOT A FOLLOW-THROUGH PROBE. The follow-through substrate is a one-shot
           # CLOSE-CRITERIA tracker: exit 0 means "close the issue". On the first sweep after the
           # pin merges, pinned == live by construction, so a probe would close #7544 and then
-          # leave the reopen window (CLOSED_LOOKBACK_DAYS=14) forever. `ubuntu:24.04` does not
+          # leave the reopen window (CLOSED_LOOKBACK_DAYS=14) forever. `ubuntu:26.04` does not
           # move on a 14-day schedule, so the mechanism would terminate precisely BECAUSE drift
           # was absent. This step is already the right shape: cron-driven, unbounded, polls
           # upstream against a committed pin, files ONE idempotent action-required issue.
@@ -240,7 +240,7 @@ jobs:
           # unanchored grep is satisfied by a comment, and this file's UBUNTU_BASE stanza
           # discusses the digest in prose directly above the literal.
           set +e
-          UB_PINNED="$(grep -oE "^UBUNTU_BASE='ubuntu:24\.04@sha256:[0-9a-f]{64}'" "$UB_FILE" | grep -oE 'sha256:[0-9a-f]{64}')"
+          UB_PINNED="$(grep -oE "^UBUNTU_BASE='ubuntu:26\.04@sha256:[0-9a-f]{64}'" "$UB_FILE" | grep -oE 'sha256:[0-9a-f]{64}')"
           set -e
           if [ -z "$UB_PINNED" ]; then
             PROBLEMS="${PROBLEMS}- could not parse \`UBUNTU_BASE\` from \`$UB_FILE\` (anchored on the assignment); this run cannot tell whether the git-data rehearsal's base image has drifted."$'\n'
@@ -249,7 +249,7 @@ jobs:
             UB_TOK_RC=0
             # shellcheck disable=SC2034  # read by NAME inside bc_curl
             UB_T="$(curl -sS --max-time 20 "https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/ubuntu:pull" 2>/dev/null | jq -r '.token // empty')" || UB_TOK_RC=$?
-            UB_HDR="$(bc_curl rule-audit 'Authorization:Bearer :UB_T' -- -sS --max-time 20 -o /dev/null -D - -H 'Accept: application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json' "https://registry-1.docker.io/v2/library/ubuntu/manifests/24.04")"
+            UB_HDR="$(bc_curl rule-audit 'Authorization:Bearer :UB_T' -- -sS --max-time 20 -o /dev/null -D - -H 'Accept: application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json' "https://registry-1.docker.io/v2/library/ubuntu/manifests/26.04")"
             UB_RC=$?
             set -e
             UB_LIVE="$(printf '%s' "$UB_HDR" | grep -i '^docker-content-digest:' | tr -d '\r' | awk '{print $2}')"
@@ -258,16 +258,16 @@ jobs:
             # fetch leaves UB_T empty, the manifest request then 401s and still exits 0, so
             # the message reported rc=0 — the reassuring reading of an unmeasured channel.
             if [ "$UB_TOK_RC" -ne 0 ] || [ -z "$UB_T" ]; then
-              PROBLEMS="${PROBLEMS}- could not obtain a Docker Hub anonymous pull token (rc=$UB_TOK_RC); the \`ubuntu:24.04\` digest was NOT compared this run."$'\n'
+              PROBLEMS="${PROBLEMS}- could not obtain a Docker Hub anonymous pull token (rc=$UB_TOK_RC); the \`ubuntu:26.04\` digest was NOT compared this run."$'\n'
             elif [ "$UB_RC" -ne 0 ] || [ -z "$UB_LIVE" ]; then
-              PROBLEMS="${PROBLEMS}- could not resolve the live \`ubuntu:24.04\` manifest-list digest (rc=$UB_RC); this run cannot rule out base-image drift under the git-data rehearsal."$'\n'
+              PROBLEMS="${PROBLEMS}- could not resolve the live \`ubuntu:26.04\` manifest-list digest (rc=$UB_RC); this run cannot rule out base-image drift under the git-data rehearsal."$'\n'
             elif ! printf '%s' "$UB_CT" | grep -cE 'image\.index\.v1\+json|manifest\.list\.v2\+json' >/dev/null; then
-              PROBLEMS="${PROBLEMS}- the registry served \`$UB_CT\` for \`ubuntu:24.04\`, which is not an index/manifest-list media type; a platform-specific digest would pin the git-data rehearsal to ONE architecture. Treat the comparison below as unverified."$'\n'
+              PROBLEMS="${PROBLEMS}- the registry served \`$UB_CT\` for \`ubuntu:26.04\`, which is not an index/manifest-list media type; a platform-specific digest would pin the git-data rehearsal to ONE architecture. Treat the comparison below as unverified."$'\n'
             elif [ "$UB_PINNED" != "$UB_LIVE" ]; then
               # DRIFT, not a PROBLEM: upstream moving is the condition this exists to report,
               # and it must not fire the ops-email exit the way a broken probe does.
               DRIFT="${DRIFT:+$DRIFT+}ubuntu-base"
-              NOTES="${NOTES}- **\`ubuntu:24.04\` has moved under the git-data rung-1 rehearsal.** Pinned \`$UB_PINNED\`, live \`$UB_LIVE\`. R1 classifies ext4 features against an allowlist built for a specific e2fsprogs, so bumping the pin is a DELIBERATE act: re-measure \`mke2fs -V\` inside the new image and reclassify, do not refresh the R1 fixture wholesale. Pin literal: \`UBUNTU_BASE\` in \`$UB_FILE\`."$'\n'
+              NOTES="${NOTES}- **\`ubuntu:26.04\` has moved under the git-data rung-1 rehearsal.** Pinned \`$UB_PINNED\`, live \`$UB_LIVE\`. R1 classifies ext4 features against an allowlist built for a specific e2fsprogs, so bumping the pin is a DELIBERATE act: re-measure \`mke2fs -V\` inside the new image and reclassify, do not refresh the R1 fixture wholesale. Pin literal: \`UBUNTU_BASE\` in \`$UB_FILE\`."$'\n'
             fi
           fi
 
@@ -320,7 +320,7 @@ jobs:
               echo
             fi
             if [ -n "$UBUNTU_IMPLICATED" ]; then
-              echo "### ubuntu:24.04 — the git-data rung-1 rehearsal base image"
+              echo "### ubuntu:26.04 — the git-data rung-1 rehearsal base image"
               echo
               echo "Pin literal: \`UBUNTU_BASE\` in \`apps/web-platform/infra/git-data-runcmd-rehearsal.test.sh\`."
               echo
@@ -331,7 +331,7 @@ jobs:
               echo "move the pin. The digest must be the MANIFEST-LIST one:"
               echo
               echo '```'
-              echo "docker buildx imagetools inspect ubuntu:24.04 | grep '^Digest:'"
+              echo "docker buildx imagetools inspect ubuntu:26.04 | grep '^Digest:'"
               echo '```'
               echo
             fi

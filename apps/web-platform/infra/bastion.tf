@@ -148,7 +148,7 @@ resource "hcloud_server" "bastion" {
   # 2 GB, 40 GB, EUR 9.49) over waiting (#13113).
   server_type = "cpx12"
   location    = var.location
-  image       = "ubuntu-24.04"
+  image       = "ubuntu-26.04"
   # git-data's shape: the default key, so Hetzner never mints a root password. Create-time only.
   ssh_keys = [hcloud_ssh_key.default.id]
 

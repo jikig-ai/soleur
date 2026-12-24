@@ -508,7 +508,7 @@ resource "hcloud_server" "inngest" {
   name        = "soleur-inngest"
   server_type = var.inngest_server_type # arch derived in locals (cax*→arm64 / cpx*→amd64); a singleton scheduler, not throughput-bound
   location    = var.location
-  image       = "ubuntu-24.04"
+  image       = "ubuntu-26.04"
   keep_disk   = true
   ssh_keys    = [hcloud_ssh_key.default.id]
 
