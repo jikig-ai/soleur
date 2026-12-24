@@ -12,3 +12,60 @@ Run on the unchanged runner and cache lib.
 | `scripts/test-affected-derive.test.sh` | W1 to W6, N14 | 157 of 164 pass |
 
 Trace lines at N and 2N: variables 8,717 and 26,957 (3.1x), memo 22,298 and 76,988 (3.5x), store 638 and 1,238 (1.9x).
+
+W1 to W3 later gained a minimum growth, so a 2N fixture that is really N fails too.
+
+## Measuring on this host
+
+The CPU has two core types (0 to 7 fast, 8 to 15 slow). An unpinned run moves between them: the same code
+varied by up to 2x in CPU time, and a hardware counter opened the generic way counts only the fast ones (3.68G, then 1.55G for one version). Every comparison below is pinned to cores 0 to 7 and uses user-mode
+instruction counts, which repeat to three digits.
+
+## Cost after each commit (instructions, recording on, no store)
+
+| Version | Two small registrations | `scripts/pre-push-ratchet-lane.test.sh` (250 files) |
+|---|---|---|
+| Before | 7.99G | not finished in 90 s |
+| Append-only recording | 6.83G | 139.69G |
+| Indexes | 5.73G | 89.98G |
+| Normaliser, prefilters, one probe | 5.17G | 72.43G |
+
+Edge lists are identical in every cell that finished.
+
+## Guard Contract mutations
+
+Each was applied once to a scratch copy after the unmutated suites passed. The row in the third column went RED. An `h` id is a harness row.
+
+| Id | Edit | Row | Message (start) |
+|---|---|---|---|
+| 1.1 | variable lookup always scans | W1 | 8,289 and 26,089 trace lines |
+| 1.2 | memo lookup always scans | W2 | 23,198 and 78,788 |
+| 1.3 | dedupe string back in the probe function, new name | W4 | 2 entries (want 3) |
+| 1.4 | dedupe string in the memo replay | W5 | 4 elements (want 2) |
+| 1.5 | per-probe loop in the store | W3 | 246 and 446 |
+| 1.6 | extraction anchor matches nothing | floor | extraction produced nothing |
+| 1.h | 2N fixture shrunk to N, three rows | W1, W2, W3 | equal counts, or 100 probes where 200 are expected |
+| 2.1 | slice keeps only probes not seen earlier | T13b | stale hit after the file is created |
+| 2.2 | no poison marker | T13c | records 0,1,2 |
+| 2.3 | later files marked poisoned too | T13c | records 0,0,0 |
+| 2.4 | no three-field check | T13d-3 | stored |
+| 2.5 | awk status ignored | T13d-6 | stored |
+| 2.6 | first of two results kept | T13d-5 | stored |
+| 2.7 | shape check on an empty list | T13e | no record |
+| 2.8 | slice start taken after the extraction | T13b | stale hit (T13 and T13c as well) |
+| 2.h | missing file never created | T13b | no re-derive |
+| 3.1 | empty segment not handled | N2 | `x` for `//../x` |
+| 3.2 | `..` segment kept | N1 | `../../x` unchanged |
+| 3.3 | no trailing `/..` step | N4 | `a/b/..` unchanged |
+| 3.4 | segment unquoted | N8 | `a/*b` |
+| 3.5 | every level collapsed | N6 | `x` for `a/b/x` |
+| 3.6 | non-ASCII through bash | N13 | invalid byte removed |
+| 3.7 | `sed` for ASCII | N14 | one `sed` call |
+| 3.h | oracle calls the function under test, with 3.1 | N2 | the literal value catches it |
+| 4.1 | one family not cleared at load, each in turn | I1 | the snippet aborts |
+| 4.2 | fill first to last | I2 | second value wins |
+| 4.3 | no path check | I3 | both files get one file's edges |
+| 4.4 | flag ignored | R3e | also R2, R3c, R3d |
+| 4.5 | non-ASCII names not skipped | I4 | not a valid identifier |
+| 4.6 | empty slot treated as a mismatch | W2 | 12,698 and 36,188 |
+| 4.h | slot exported after the load | I1 | NOSLOT |

@@ -5,6 +5,7 @@ date: 2026-09-18
 amends: ADR-181, ADR-183, ADR-196, ADR-133
 related_adrs: [ADR-181, ADR-183, ADR-196, ADR-133, ADR-177, ADR-312]
 amended_by:
+  - "#13221 (2026-12-24) — the derive's lookups are indexed and its probe recording is append-only; decision 16 gains a second way to certify an identity-preserving change without the full bench (four conditions); decision 18 points at it; decision 21 keeps the per-worktree cache, rejects a shared tier, and has two claims corrected (a memo slice under-recorded, so a cached record could narrow); see ## Amendment — 2026-12-24 (#13221)"
   - "#14462 (2026-12-21) — a measured branch-tier TIMEOUT at overloaded=no is compared against origin/main under the same bound (main=timeout|unchecked soft, host_slow= on UNMEASURED; pass|red|absent|unavailable hard); non-default runs lift the derived bound to 3x measured; the ready path prints host-slow and spends the ladder on a host-slow retry; see ## Amendment — 2026-12-21 (#14462)"
   - "#14437 (2026-12-21) — window-peak load1 sampling across each ratchet-lane member run (`PREPUSH_LANE_LOAD_SAMPLE_INTERVAL`, default 5 s), shared tree-keyed `--print-selection --paths=<P>` snapshot cache under `<git-common-dir>/soleur-cache/selection/v1/` (`scripts/lib/test-selection-cache.sh`), `_ENUM_WD_PID` deadline watchdog extended to `_PRINT_SELECTION == 1`, and signal-exiting traps in `test-affected-kb-consumers.test.sh`; see ## Amendment — 2026-12-21 (#14437)"
   - "#14399 (2026-12-20) — the branch-tier bound lookup reads every declared suite-durations table (scripts, infra, heavy) in declared order, an exact path row in any table winning over every label row; see ## Amendment — 2026-12-20 (#14399)"
@@ -1468,3 +1469,40 @@ not restated here.
   over the lines, never a lookup by name), so two suites that share a basename are classified separately.
 - **Unchanged.** A RED run is never retried. Ready still requires `RATCHET_LANE verdict=PASS`, the required `test`
   context stays the only merge gate, and `scripts/suite-durations.tsv` is not hand-edited.
+
+## Amendment — 2026-12-24 (#13221)
+
+The cold selection pass spent most of its CPU on work that grew with the square of the input: a dedupe string scanned on
+every recorded probe, a scan of the variable map for every token, and a scan of the file memo for every file. It is always
+cold in the ratchet lane, which uses a fresh worktree each run. The numbers are in the pull request.
+
+- **Decision 16, a second way to certify.** A pre-pass change that is meant to leave selection identical may be certified
+  without the full bench when all four hold:
+  1. every file the walk reaches is compared under the old and the new functions, not a sample;
+  2. the recorded probe sets are compared as well as the ordered edges, because a wrongly normalised path that does not
+     exist changes no edge but does corrupt a cache record;
+  3. one whole `--print-selection` stream per side is compared with `--compare-only`, and both sides read identical tree
+     text (two worktrees of one commit, each side's runner and libs copied outside them), so no difference has to be
+     explained away;
+  4. there is no unexplained difference. One brings the full bench back before merge.
+
+  The full bench stays the contract for a change that is meant to alter selection (`--leaf-files`), and for a change that has no
+  function-level oracle. It is an operator-run tool with no CI job.
+- **Two traps in measuring this code.** The derive cache keys on the code of the worktree it runs in, not on the runner that is
+  running, so two runners started in one worktree share records and the second replays the first: an identity check done
+  that way proves nothing. And the bench's median mixes its one cold run with warm repeats, so it does not show the cold cost.
+- **Decision 18** says the bench stays the identity contract "for every non-narrowing change". Read that as decision 16 with
+  this amendment.
+- **Decision 21, the cache stays per-worktree.** A tier shared between worktrees was considered again and rejected. Any edit to
+  `scripts/lib/test-affected-paths.sh` flushes every record, and most changes that add a suite edit that file; it would
+  copy a wrong record into every worktree; and a cheaper derive helps on a flushed cache too, which a tier cannot.
+- **Decision 21, two claims corrected.** It says the `_FE_PROBESETS` slice gives a memo consumer the extractor's probes, and that the
+  cache "can never narrow a selection". Both were false in one case. When a file probed a path that an earlier file in the
+  same registration had already probed, the dedupe left the probe out of the later file's slice. A second registration that
+  reached only the later file stored a record without that input, and creating the path later did not invalidate it, so the
+  narrower selection was served. Recording is now append-only. A slice holds every probe its extraction made, `_adc_store`
+  checks the shape and drops repeats once, and it refuses a record in which one path has two results. An operand that cannot be
+  written leaves a marker in the slice, so every consumer of that file refuses to store as well. Rows T13b to T13e of
+  `scripts/test-affected-derive-cache.test.sh` hold this.
+- **Growth is held by a work count, not a time.** `scripts/test-affected-derive.test.sh` counts trace lines at one size and at twice that size
+  for the variable lookup, the memo lookup and the store. A scan put back into any of them fails the row on any host.

@@ -70,9 +70,12 @@
 #                         B="$(mktemp -d)"; mkdir -p "$B/scripts/lib"
 #                         cp scripts/test-all.sh "$B/scripts/"; cp scripts/lib/*.sh "$B/scripts/lib/"
 #                         sed -i '/^CLOSURE_LEAF_FILES=(/,/^)/c\CLOSURE_LEAF_FILES=()' "$B/scripts/lib/test-affected-paths.sh"
+#                         SOLEUR_AFFECTED_DERIVE_CACHE=0 \
 #                         bash scripts/affected-prepass-bench.sh --base-runner "$B/scripts/test-all.sh" --runs 1 \
 #                           --leaf-files scripts/test-all.sh,scripts/lib/test-affected-paths.sh --probe README.md
-#                       (the head is the working tree; a second run with `--probe plugins/soleur/test/c4-count-parity.test.sh`
+#                       (the cache is off because both sides run in ONE worktree: the derive cache keys on that tree's code, not on the
+#                       runner being run, so the second side would replay the first side's records and compare them with themselves;
+#                       the head is the working tree; a second run with `--probe plugins/soleur/test/c4-count-parity.test.sh`
 #                       exercises selected-bit narrowing). The runner sources its lib relative to its own path, which is why
 #                       the copy carries scripts/lib. Measured with this block on both probes: 0 unexplained, 0 kept,
 #                       ceilings 0/0, 35 rows reach a leaf file, 23 lose edges, walker fidelity at 100%.

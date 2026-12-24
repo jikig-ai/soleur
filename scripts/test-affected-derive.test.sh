@@ -236,7 +236,8 @@ if [[ "$_r4i" == "3" ]]; then pass "R4i: exactly three sites assign _AC_EDGES (i
 
 # ---- #13221: lookup and recording work grows linearly (ADR-242 decision 21) -----------------------------
 # A row counts the trace lines of ONE call at size N and 2N. Work, not time: a loaded host cannot move the count. Each
-# row also needs a minimum count, so a trace that captured nothing fails instead of reading as "no growth".
+# row also needs a minimum count and a minimum growth (or the size itself in its result), so a trace that captured
+# nothing, or a 2N fixture that is really N, fails instead of reading as "no growth".
 CACHELIB="$REPO_ROOT/scripts/lib/test-affected-derive-cache.sh"
 FXW="$TESTROOT/fx-work"
 assert_fixture_dir "$FXW"
@@ -250,15 +251,15 @@ traced() {
     exec 9>&-; unset BASH_XTRACEFD
     printf "%s|" "$(grep -cE "^\++@T " trace.out)"; '"$3" 2>/dev/null
 }
-# grows <id> <what> <min lines at N> <limit x100> <result N> <result 2N> <want after "|">
+# grows <id> <what> <min lines at N> <growth from x100> <growth to x100> <result N> <result 2N> <want N> [want 2N]
 grows() {
-  local _id="$1" _what="$2" _min="$3" _lim="$4" _a="$5" _b="$6" _want="$7"
+  local _id="$1" _what="$2" _min="$3" _from="$4" _lim="$5" _a="$6" _b="$7" _wa="$8" _wb="${9-$8}"
   local _na="${_a%%|*}" _nb="${_b%%|*}"
-  if [[ "$_na" =~ ^[0-9]+$ && "$_nb" =~ ^[0-9]+$ && "${_a#*|}" == "$_want" && "${_b#*|}" == "$_want" ]] \
-    && (( _na >= _min && _nb > _na * 9 / 10 && _nb * 100 <= _na * _lim )); then
+  if [[ "$_na" =~ ^[0-9]+$ && "$_nb" =~ ^[0-9]+$ && "${_a#*|}" == "$_wa" && "${_b#*|}" == "$_wb" ]] \
+    && (( _na >= _min && _nb * 100 >= _na * _from && _nb * 100 <= _na * _lim )); then
     pass "$_id: $_what ($_na trace lines, $_nb at twice the size)"
   else
-    fail "$_id: $_what: N='${_a:0:120}' 2N='${_b:0:120}' (want at least $_min lines, growth at most $_lim/100, result '$_want')"
+    fail "$_id: $_what: N='${_a:0:120}' 2N='${_b:0:120}' (want at least $_min lines, growth $_from to $_lim per 100, results '$_wa' and '$_wb')"
   fi
 }
 
@@ -272,7 +273,7 @@ mk_vars() { # mk_vars <n>
 mk_vars 40; mk_vars 80
 vars_work() { traced '_affected_reset_edges' "_affected_file_edges vars$1.sh" 'printf "%s" "${_AC_EDGES[*]-}"'; }
 cases=$((cases + 1))
-grows W1 "variable lookups grow with the lookups, not with variables x lookups" 400 250 "$(vars_work 40)" "$(vars_work 80)" "^lib/helper.sh"
+grows W1 "variable lookups grow with the lookups, not with variables x lookups" 400 150 250 "$(vars_work 40)" "$(vars_work 80)" "^lib/helper.sh"
 
 # W2: N new files, then N replays of the last. The extraction is stubbed: this counts the memo's own work.
 for (( _i=1; _i<=120; _i++ )); do : > "$FXW/m/f$_i"; done
@@ -282,7 +283,7 @@ memo_work() {
     'printf "%s/%s" "$(( ${#_FE_FILES[@]} == MN ))" "${_AC_EDGES[*]-}"'
 }
 cases=$((cases + 1))
-grows W2 "memo lookups grow with the lookups, not with files x lookups" 600 250 "$(memo_work 60)" "$(memo_work 120)" "1/^lib/helper.sh"
+grows W2 "memo lookups grow with the lookups, not with files x lookups" 600 150 250 "$(memo_work 60)" "$(memo_work 120)" "1/^lib/helper.sh"
 
 # W3: the store does no per-probe work in bash.
 git -C "$FXW" init -q
@@ -292,11 +293,11 @@ done
 store_work() {
   traced "source '$CACHELIB'; _adc_init; _AC_CLASS=edge:derived; _AC_EDGES=(^lib/helper.sh); _AC_SUITE_FILE=x.sh
     for (( i=1; i<=$1; i++ )); do _ADC_REC_PROBES+=(\"e\"\$'\\t'\"1\"\$'\\t'\"p/\$i\"); done; SN=$1" \
-    '_adc_store lbl "abc$SN"' 'printf "%s" "$(( $(grep -c "^probe" "$_ADC_DIR/abc$SN.rec") == SN ))"'
+    '_adc_store lbl "abc$SN"' 'printf "%s" "$(grep -c "^probe" "$_ADC_DIR/abc$SN.rec")"'
 }
 store_work 1 >/dev/null 2>&1   # the once-per-process mkdir and prune happen at every size alike
 cases=$((cases + 1))
-grows W3 "storing a record costs the same at 100 and at 200 probes" 20 120 "$(store_work 100)" "$(store_work 200)" "1"
+grows W3 "storing a record costs the same at 100 and at 200 probes" 20 90 120 "$(store_work 100)" "$(store_work 200)" 100 200
 
 # W4/W5: a trace cannot see bytes scanned, so the append-only recording is asserted by what it leaves behind. A
 # dedupe string under ANY name drops the second entry, or turns the one replayed element into none or several.
