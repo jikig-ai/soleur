@@ -71,15 +71,20 @@ function relay(upstream: URL, agent: HttpsAgent, req: IncomingMessage, res: Serv
       ...(secure ? { agent } : {}),
     }),
   );
+  let status: number | undefined;
   out.on("response", (reply) => {
-    try {
-      // Without upgrade headers Node hands a 101 over as an ordinary reply, and the client would then wait forever.
-      if (reply.statusCode === 101) throw new Error("protocol switch");
-      res.writeHead(reply.statusCode ?? 502, forwardable(reply.headers));
-    } catch {
-      // Also a status or header Node will not write. Thrown out of this handler it would end the server process.
+    status = reply.statusCode;
+    // A reply refused here is answered by the close handler below.
+    if (status === 101) {
+      // Without upgrade headers Node hands a protocol switch over as an ordinary reply, but it is no answer to a model call.
       out.destroy();
-      if (!res.headersSent) refuse(res, 502, "api_error", "The model API sent an invalid reply");
+      return;
+    }
+    try {
+      res.writeHead(status ?? 502, forwardable(reply.headers));
+    } catch {
+      // A status or header Node will not write. Thrown out of this handler it would end the server process.
+      out.destroy();
       return;
     }
     res.flushHeaders();
@@ -94,8 +99,11 @@ function relay(upstream: URL, agent: HttpsAgent, req: IncomingMessage, res: Serv
     // Closed with the upload unfinished: read the rest, or the client's connection stays stuck behind it.
     req.unpipe(out);
     req.resume();
-    // Closed with neither an error nor a reply this relay passes on, as after a protocol switch.
-    if (!res.headersSent && !res.destroyed) refuse(res, 502, "api_error", "The model API closed without a reply");
+    // Closed with neither an error nor a reply this relay passes on: a protocol switch, or a reply refused above.
+    if (!res.headersSent && !res.destroyed) {
+      log.warn({ status }, "model-relay: refused an invalid upstream reply");
+      refuse(res, 502, "api_error", "The model API sent an invalid reply");
+    }
   });
   out.on("error", (err) => {
     if (res.destroyed) return; // the client left first; this is our own abort

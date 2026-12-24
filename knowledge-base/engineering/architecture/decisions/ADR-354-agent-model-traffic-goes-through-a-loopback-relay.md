@@ -27,6 +27,10 @@ The web server starts the Claude CLI for each agent session and for the PDF chap
 
 - The credential crosses the container's loopback interface in plain HTTP. Sandboxed commands run in their own network namespace
   and cannot reach the listener.
+- A reply that cannot be passed on (a protocol switch, or a status or header Node will not write) becomes a 502 `api_error` and one warning
+  in the log that names the status only. The CLI retries it, through the relay.
+- The relay sets no time limit on a reply, because long model calls are normal. If the API accepts a request and then goes silent, the wait
+  ends when the CLI gives up, as it would on a direct connection.
 - The relay fails with the server process, which is already the parent of every one of these sessions.
 - The CLI drops some first-party behaviour when the address is not the vendor's. Measured on 2.1.321 by comparing the same request
   sent both ways: four beta features are no longer requested (cache diagnosis, prompt-cache scope, mid-conversation system clear,

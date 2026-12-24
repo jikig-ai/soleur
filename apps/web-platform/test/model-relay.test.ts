@@ -281,31 +281,25 @@ describe("model relay", () => {
   });
 
   it.each([
-    ["with the upgrade headers", "connection: upgrade\r\nupgrade: x\r\n"],
-    ["without them, which Node hands over as an ordinary reply", ""],
-  ])("answers 502 when the upstream switches protocols %s", async (_name, headers) => {
+    ["a protocol switch with upgrade headers", "101 Switching Protocols\r\nconnection: upgrade\r\nupgrade: x", undefined],
+    ["a protocol switch without upgrade headers", "101 Switching Protocols", 101],
+    ["a status no HTTP reply may carry", "099 Odd\r\ncontent-length: 0", 99],
+  ])("answers 502 to %s, logs it, closes the upstream connection and keeps running", async (_name, head, status) => {
+    let closed!: () => void;
+    const upstreamClosed = new Promise<void>((r) => (closed = r));
     const raw = createNetServer((socket) => {
       socket.on("error", () => {});
-      socket.once("data", () => socket.write(`HTTP/1.1 101 Switching Protocols\r\n${headers}\r\n`));
+      socket.on("close", closed);
+      socket.once("data", () => socket.write(`HTTP/1.1 ${head}\r\n\r\n`));
     });
     await new Promise<void>((r) => raw.listen(0, "127.0.0.1", r));
     try {
       await startModelRelay({ upstream: `http://127.0.0.1:${(raw.address() as AddressInfo).port}` });
-      expect((await send("/v1/messages", { body: "{}" })).status).toBe(502);
-    } finally {
-      raw.close();
-    }
-  });
-
-  it("answers 502 to a status no HTTP reply may carry, and keeps running", async () => {
-    const raw = createNetServer((socket) => {
-      socket.on("error", () => {});
-      socket.once("data", () => socket.end("HTTP/1.1 099 Odd\r\ncontent-length: 0\r\n\r\n"));
-    });
-    await new Promise<void>((r) => raw.listen(0, "127.0.0.1", r));
-    try {
-      await startModelRelay({ upstream: `http://127.0.0.1:${(raw.address() as AddressInfo).port}` });
-      expect((await send("/v1/messages", { body: "{}" })).status).toBe(502);
+      const out = await send("/v1/messages", { body: "{}" });
+      expect(out.status).toBe(502);
+      expect(JSON.parse(out.body)).toMatchObject({ type: "error", error: { type: "api_error" } });
+      expect(logger.warn.mock.calls).toEqual([[{ status }, "model-relay: refused an invalid upstream reply"]]);
+      await upstreamClosed;
       expect((await send("/v1/models")).status).toBe(404);
     } finally {
       raw.close();
