@@ -31,7 +31,9 @@ vi.mock("../server/observability", () => ({ warnSilentFallback: mockWarn, report
 
 import { createCanUseTool, gateStatusWriteOp, type CanUseToolContext, type StatusGuard } from "../server/permission-callback";
 import { abortableReviewGate, REVIEW_GATE_TIMEOUT_MS } from "../server/review-gate";
-import { EMAIL_DENY_BODY, EMAIL_DENY_RECIPIENT } from "../server/tool-tiers";
+import { EMAIL_DENY_BODY, EMAIL_DENY_RECIPIENT, EMAIL_DENY_REPLY_TO, EMAIL_DENY_SUBJECT, EMAIL_DENY_SUPPRESS } from "../server/tool-tiers";
+import { TOOL_INPUT_CAPS } from "../server/approval/canonical";
+import { SAMPLES } from "./approval/fixtures";
 import { ACTIVE_STATUSES_FOR_FINALIZE } from "../server/conversation-finalize-statuses";
 
 const P = "mcp__soleur_platform__";
@@ -40,7 +42,7 @@ const EXPIRED_DENY = `The approval request expired before it was answered, so th
 const REJECTED_DENY = `User rejected the action. Do not retry unless the user asks. ${TELL_USER}`;
 const NON_INTERACTIVE_DENY = "This action needs interactive approval and is not available in background sync. Do not retry.";
 const TOO_MANY_DENY =
-  "Too many approvals are already waiting for the user, so this action was not performed. Tell the user to answer or decline the pending ones, then ask whether to retry. Do not retry on your own.";
+  "Too many approvals are already waiting or being prepared in this session, so this action was not performed. Do not retry on your own. Tell the user that a place opens when one of them is answered, declined, times out or ends without a card (some can only be decided by a workspace Owner), then ask whether to retry. If a workspace Owner already approved this exact action, this refusal did not use that approval: until it expires or is withdrawn, it applies when the action is repeated with identical arguments (for a push, also the same commit).";
 /** A gate that never settles: the card stays open until the test releases it some other way (or never). */
 const HANG = () => new Promise<string>(() => {});
 
@@ -724,4 +726,80 @@ describe("Bash class follows the same deterministic status rule", () => {
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+describe("an input over its cap is refused before any card (#11534)", () => {
+  /** The five fields the email card refuses first, with its own text. */
+  const CARD_TEXT: Record<string, string> = {
+    "email_send.to": EMAIL_DENY_RECIPIENT,
+    "email_send.replyTo": EMAIL_DENY_REPLY_TO,
+    "email_send.subject": EMAIL_DENY_SUBJECT,
+    "email_send.body": EMAIL_DENY_BODY,
+    "email_reply.subject": EMAIL_DENY_SUBJECT,
+    "email_reply.body": EMAIL_DENY_BODY,
+    "email_suppress.recipient": EMAIL_DENY_SUPPRESS,
+  };
+  /** The tools whose text the agent may have written itself; every other tool gets the strict text (a field can be a legal disclosure). */
+  const SELF_CORRECTABLE = ["github_push_branch", "create_pull_request", "github_trigger_workflow", "kb_share_create"];
+  const SELF_CORRECT_TEXT =
+    "Tell the user the limit was hit. If you wrote this text yourself, correct it and call this tool once more. If it came from the user or names something that already exists, do not cut it: ask the user how to proceed. Never remove or shorten a required disclosure to make it fit.";
+  const STRICT_TEXT = "Tell the user the limit was hit and ask how to proceed. Do not cut the text on your own.";
+  const CASES = Object.entries(TOOL_INPUT_CAPS).flatMap(([tool, caps]) =>
+    Object.entries(caps).flatMap(([field, cap]) => [false, true].map((flag) => [tool.slice(P.length), field, flag, cap as number] as const)),
+  );
+
+  test.each(CASES)("%s %s (flag on: %s): no card, the text names the field and the limit, the value is never logged", async (tool, field, flag, cap) => {
+    const input = structuredClone(SAMPLES[`${P}${tool}`].input);
+    const [head, tail] = field.split(".");
+    const marker = "z".repeat(cap + 1);
+    if (field === "inputs") input.inputs = { k: marker };
+    else if (tail) (input[head] as Record<string, unknown>)[tail] = marker;
+    else input[head] = marker;
+    const submit = vi.fn();
+    const { ctx, deps } = makeCtx(() => Promise.resolve("Approve"), {
+      ctxExtra: { platformToolNames: Object.keys(TOOL_INPUT_CAPS) },
+      extra: {
+        approval: { isEnabled: vi.fn(async () => flag), viewerRole: vi.fn(async () => "owner"), grants: new ExecutionGrants(), workspaceId: "ws", submit },
+      },
+    });
+    const res = await callTool(ctx, tool, {}, input);
+    const cardText = CARD_TEXT[`${tool}.${field}`];
+    const limit = field === "inputs" ? "25 entries or 65535 characters as JSON" : `${cap} characters`;
+    expect(res).toEqual({
+      behavior: "deny",
+      message:
+        cardText ??
+        `The ${field} is over its limit of ${limit}, so the action was not performed. ${SELF_CORRECTABLE.includes(tool) ? SELF_CORRECT_TEXT : STRICT_TEXT}`,
+    });
+    expect(deps.abortableReviewGate).not.toHaveBeenCalled();
+    expect(deps.sendToClient).not.toHaveBeenCalled();
+    expect(deps.notifyOfflineUser).not.toHaveBeenCalled();
+    expect(statuses(deps)).toEqual([]);
+    expect(submit).not.toHaveBeenCalled();
+    const reports = mockWarn.mock.calls.filter((c) => (c[1] as { op?: string }).op === "approval-invalid-input");
+    if (cardText) {
+      expect(reports).toEqual([]);
+      expect(log.warn.mock.calls.map((c) => c[0])).toContainEqual(expect.objectContaining({ decision: "platform-gate-unreviewable", conversationId: "c", overCapField: field }));
+    } else {
+      expect(mockLogDecision.mock.calls).toEqual([["canUseTool-platform-gated", `${P}${tool}`, "deny", "input over its limit"]]);
+      expect(reports).toHaveLength(1);
+      expect((reports[0][1] as { extra: unknown }).extra).toEqual({
+        tool: `${P}${tool}`,
+        conversationId: "c",
+        workspaceId: "ws",
+        userId: "u",
+        stage: "cap",
+        field,
+      });
+    }
+    const logged = JSON.stringify([mockWarn.mock.calls, log.warn.mock.calls, mockLogDecision.mock.calls]);
+    expect(logged).not.toContain("zzzz");
+    expect(logged).not.toContain(String(cap + 1));
+  });
+
+  test("a tool with no caps of its own is not checked here", async () => {
+    const { ctx, deps } = makeCtx(() => Promise.resolve("Approve"));
+    expect((await callTool(ctx, "crm_note_append", {}, { body: "z".repeat(100_000) })).behavior).toBe("allow");
+    expect(deps.abortableReviewGate).toHaveBeenCalledTimes(1);
+  });
 });

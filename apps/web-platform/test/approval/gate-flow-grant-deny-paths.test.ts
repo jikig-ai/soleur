@@ -72,6 +72,7 @@ async function run(submit: SubmitResult, readStatus: WaitStatus | null = null) {
     conversationId: CONVERSATION_ID,
     approval,
     sendToClient: () => true,
+    reserveSlot: () => true,
     hold: async (_id, _signal, w) => w(),
     allow,
     logDecision: () => undefined,

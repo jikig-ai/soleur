@@ -1081,11 +1081,13 @@ cannot execute.
    pair (the accept-table path retired with S4, 2026-11-09).
 6. **Adding a row to a `ci.yml` `rows:` matrix battery** (no re-split, the
    last arm only grows) still touches every literal mirror of the arm list.
-   For `approval-guard1-mutation` (PR #13848 bumped 430 to 432): in the
+   For `approval-guard1-mutation` (PR #13848 bumped 430 to 432, PR #14584 bumped it to 440): in the
    battery, `DECLARED_TOTAL`, `MIN_MUTANTS`, the must-kill census check and
    `MIN_KILLED` (when the row is must-kill), and `MIN_CHECKS` with its
-   comment (a new control file or named-detector row also moves the base;
-   a rows arm prints it as `unconditional-check-base=`); the last arm in
+   comment (a new control file or named-detector row also moves the base:
+   raise the floor `MIN_UNCONDITIONAL_CHECKS` to the number a rows arm
+   prints as `unconditional-check-base=`, and its literal in
+   `ci-webplat-mutations-skip.test.sh`; nothing fails if you forget); the last arm in
    `.github/workflows/ci.yml` and in `.github/workflows/main-health-monitor.yml`
    (both `rows:` and the `EXPECTED_LEGS` leg name); and the literal arm lists
    in `plugins/soleur/test/ci-webplat-mutations-skip.test.sh` (including its
