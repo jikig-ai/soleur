@@ -1199,22 +1199,29 @@ the ack. If any entry AHEAD of yours qualifies, dequeue yours (`dequeuePullReque
 re-arm: your apply plans the whole of `main`, so a delete that was refused, skipped or displaced is still pending, and
 your ack would release it.
 
-Before you enqueue or re-arm any acked PR, read the newest push run on `main` of every ack-reading workflow whose push
-paths your PR touches (the four are listed below). It must have finished with its `apply` job at
-`success`. Read the job, not the run: a run suppressed by a skip token is green with `apply` skipped.
-
-If the job is not at `success`, dispatch that workflow from `main` on its own owner go, while its concurrency group is
-idle (web-platform: `apply_target=manual-rerun`). This is a real apply of everything pending that destroys nothing. It
-cannot carry the ack, so it ends in one of three ways:
-
-- `apply` succeeds: this counts as the check.
-- It stops at the destroy guard: a destroy is pending. Get it approved or reverted first.
-- It fails for another reason: fix that first, then check again.
-
-Only exception: the owner's go for your PR names every pending destroy.
-
 **Why:** #12878 — the read for #13218 checked one of three entries
 and missed #13208, which carried push paths and the skip token; caught only by a later re-read.
+
+Before you enqueue or re-arm any acked PR, read the newest push run on `main` of every ack-reading workflow whose push
+paths your PR touches (the four are listed below). It must have finished with its `apply` job at `success`. Read the job,
+not the run: a run suppressed by a skip token is green with `apply` skipped. If it is still running, wait and read again.
+A later dispatch from `main` whose `apply` job succeeded also counts.
+
+If it finished and the job is not at `success`, do not enqueue: a destroy may be pending.
+
+- Web-platform: § Re-running in `apply-web-platform-infra-red-run.md` is the only way to a new apply. Treat a run that a
+  skip token suppressed as evicted, but its cause is cleared only when the owner has decided on the change it held back:
+  any new apply releases that change.
+- Sentry, GitHub, rundevoo: follow the failure issue if the run filed one. Otherwise clear the cause, land a PR without an
+  ack on a push path of that workflow, and read its run. That apply also releases what a skip token held back.
+- Never ack a reboot-forcing update or a host retirement that the guard refuses.
+
+Only exception: the owner's go for your PR names every pending destroy, replacement and nested removal.
+
+- Web-platform: your PR is the one fix PR of § Re-running, and the names are those on its drift list not marked "will not
+  run".
+- The other three: the names match the count in the error line of the newest push run. The list under that line can leave
+  out replacements and nested removals.
 
 An entry that joins BEHIND an acked PR: what decides is whether it can share your push. Keep your place, and
 record the read, when all three hold on a live read:
@@ -1238,12 +1245,13 @@ After the merge, check two things:
   push started, and report to the owner any destroy that the go did not name.
 - Your apply is in progress, not pending. An idle group normally lets it start at once, but if your PR also touches a push
   path of `apply-deploy-pipeline-fix.yml` (for example `server.tf`), that run usually goes first and yours waits. While it
-  is pending, a later push can displace it: merge and dispatch nothing into the group, and watch until it starts. If it is
-  displaced, nothing was destroyed and later applies stop at the destroy guard: on a new owner go, re-run it if `main` has
-  not moved, otherwise merge another acked PR under the enqueue rule above.
+  is pending, a later push can displace it: merge and dispatch nothing into the group, and watch until it starts. Read it to
+  the end. If it is displaced or fails, take the route for a run not at `success` above (web-platform: never the Re-run
+  button). Check first whether the destroy happened. If it did not, it is still pending and later applies stop at the
+  destroy guard: the fix PR must carry the ack again. If it did, the fix PR carries no ack.
 
-**Why:** #14562 — #14613 joined behind it twice. Measured 2026-12-24: every push to `main` since
-2026-11-10 carried one commit (build limit 1 since 2026-11-09, `58b1bdb77a`); the nine two-commit pushes of that quarter
+**Why:** #14562 — #14613 joined behind it twice. Measured 2026-12-24: all 606 pushes to `main` from 2026-11-10 to that
+reading carried one commit (build limit 1 since 2026-11-09, `58b1bdb77a`); the nine two-commit pushes of that quarter
 date from when the limit was 2.
 
 Residual (both tokens): `event.commits` is capped at 20 entries, so a token

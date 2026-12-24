@@ -32,6 +32,11 @@ Branch `feat-one-shot-12158-flip-read-target-cleanup`. Written during planning, 
 | V-1 Which applies the check reads (amends A1) | technical | Ruled by CTO agent, 2026-12-24: every ack-reading workflow whose push paths the PR touches - each of the four reads the ack for its own state, so a refused `infra/github` delete leaves the web-platform job green. Dissent: the check does not see a destroy caused by a change outside Terraform; that gap is older than this PR. |
 | V-2 The newest apply is not at `success` (amends A1) | technical | Ruled by CTO agent, 2026-12-24: dispatch the workflow from `main` on its own owner go - a dispatch cannot carry the ack, but it is a real apply, and the text says so and covers all three outcomes. |
 | V-3 The refused apply can be old (amends A5) | technical | Ruled by CTO agent, 2026-12-24: it must be the workflow's newest push run - a skipped or displaced newer run is what makes the list incomplete. Dissent: a strict reading would dispatch every time. |
+| W-1 The newest apply is not at `success` (withdraws V-2) | technical | Ruled by CTO agent, 2026-12-24: do not enqueue, and point to § Re-running of the red-run runbook instead of a dispatch recipe - that section is the only exit, the SSH stage has no destroy guard, and a skip token is often a deliberate hold. Dissent: a deliberate skip now blocks later acked PRs until an apply succeeds. |
+| W-2 The acked apply is displaced or fails (withdraws the re-run in A3) | technical | Ruled by CTO agent, 2026-12-24: no re-run; the only question left is whether the fix PR carries the ack again. |
+| W-3 The repair apply is displaced or fails (withdraws V-3 and the re-run in R3 and A5) | technical | Ruled by CTO agent, 2026-12-24: no re-run and no dispatch; the names come from the drift list. |
+| W-4 Revert rule step 2 (older than this PR) | technical | Ruled by CTO agent, 2026-12-24: point it to § Re-running here - this PR already rewrote that step, and leaving it would ship a known contradiction. Dissent: it can wait for the next drift run. |
+| W-5 Two older texts (PR-5, PR-6) | technical | Ruled by CTO agent, 2026-12-24: PR-5 goes to #13225, which already lists those remedies; PR-6 is fixed here, because the spare ack in `infra/github/README.md` is not needed and that file is on no push path. |
 
 "These" in the merge row are the five merge conditions in the plan's pre-merge acceptance criteria. The plan cites that row as D6.
 
@@ -39,3 +44,4 @@ Rows R1 to R6 answer the review panel on `4d6d28a64c` (8 seats, no P1). Rejected
 `inngest-host.test.sh`, as #14614 says) and F4 (that `-target` is typed by hand after a PR 2 revert).
 Rows A1 to A7 answer fix round 1 on `6bf5ad719b`; they are a follow-up to the same CTO consultation, not a third one.
 Rows V-1 to V-3 answer the verification seat on `d3e6d9800e`.
+Rows W-1 to W-5 answer the escalated panel on `85715ad8e3`; where they withdraw an earlier row, they replace it.
