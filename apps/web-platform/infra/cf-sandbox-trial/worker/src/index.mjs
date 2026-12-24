@@ -11,8 +11,9 @@ import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { handleInterceptedFetch, probeWorkerdZlib } from "./egress-adapter.mjs";
 import { verifyTrialClean } from "./inventory.mjs";
 import {
+  createSyntheticProbeUpstreamFetch,
   getProbeSpec,
-  handleSyntheticProbeUpstream,
+  isSyntheticProbeUrl,
   SYNTHETIC_PROBE_HOST,
 } from "./probes.mjs";
 import {
@@ -87,7 +88,13 @@ async function readBoundedText(stream, maxBytes = 32_768) {
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
-      const bytes = value instanceof Uint8Array ? value : new TextEncoder().encode(String(value));
+      const bytes = value instanceof Uint8Array
+        ? value
+        : ArrayBuffer.isView(value)
+          ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+          : value instanceof ArrayBuffer
+            ? new Uint8Array(value)
+            : new TextEncoder().encode(String(value));
       if (total + bytes.byteLength > maxBytes) {
         const keep = maxBytes - total;
         if (keep > 0) chunks.push(bytes.slice(0, keep));
@@ -121,8 +128,13 @@ export class OutboundEgressBridge extends WorkerEntrypoint {
     const injectHosts = configuredHosts.includes(SYNTHETIC_PROBE_HOST)
       ? configuredHosts
       : [...configuredHosts, SYNTHETIC_PROBE_HOST];
-    const reqUrl = new URL(request.url);
-    const isSyntheticHost = reqUrl.hostname.toLowerCase() === SYNTHETIC_PROBE_HOST;
+    let reqUrl = null;
+    try {
+      reqUrl = new URL(request.url);
+    } catch {
+      reqUrl = null;
+    }
+    const isSyntheticHost = isSyntheticProbeUrl(reqUrl);
     const clientAuthSeen = request.headers.get("authorization");
 
     return handleInterceptedFetch({
@@ -135,15 +147,25 @@ export class OutboundEgressBridge extends WorkerEntrypoint {
         return decoyStore ?? null;
       },
       upstreamFetch: isSyntheticHost
-        ? (injectedRequest) =>
-            handleSyntheticProbeUpstream(injectedRequest, {
-              session,
-              decoyCredential: decoyStore,
-              clientAuthSeen,
-            })
+        ? createSyntheticProbeUpstreamFetch({
+            session,
+            decoyCredential: decoyStore,
+            clientAuthSeen,
+          })
         : undefined,
       decide: async (intercepted, boundSession) => {
         if (isSyntheticHost) {
+          if (reqUrl.pathname === "/deny") {
+            return {
+              outcome: "deny",
+              reason: "synthetic-approval-denied",
+              reply: {
+                status: 403,
+                contentType: "application/json",
+                body: JSON.stringify({ reason: "synthetic-approval-denied", sessionId: boundSession.sessionId }),
+              },
+            };
+          }
           return { outcome: "inject", reason: "synthetic-trial-probe" };
         }
         if (!isValidHttpsApprovalUrl(approvalUrl) || !approvalToken) {
@@ -261,25 +283,28 @@ export class TrialSandbox extends DurableObject {
       await this.ctx.storage.put("activeSessionId", sessionId);
       await this.ctx.storage.setAlarm(Date.now() + MAX_SESSION_TTL_MS);
 
-      const bridge = this.ctx.exports.OutboundEgressBridge({
-        props: { session: { sessionId, tenantId }, decoyCredential },
-      });
-      await container.interceptOutboundHttps(SYNTHETIC_PROBE_HOST, bridge);
-
-      container.start({
-        image: container.images.trial,
-        instance: instanceType,
-        enableInternet: true,
-        env: {
-          TRIAL_SESSION_ID: sessionId,
-          TRIAL_TENANT_ID: tenantId,
-        },
-      });
       try {
+        const bridge = this.ctx.exports.OutboundEgressBridge({
+          props: { session: { sessionId, tenantId }, decoyCredential },
+        });
+        await container.interceptOutboundHttps(SYNTHETIC_PROBE_HOST, bridge);
+
+        container.start({
+          image: container.images.trial,
+          instance: instanceType,
+          enableInternet: true,
+          env: {
+            TRIAL_SESSION_ID: sessionId,
+            TRIAL_TENANT_ID: tenantId,
+          },
+        });
         await container.setInactivityTimeout(idleMs);
       } catch (err) {
-        await container.destroy().catch(() => {});
+        if (container.running) {
+          await container.destroy().catch(() => {});
+        }
         await this.ctx.storage.delete("activeSessionId").catch(() => {});
+        await this.ctx.storage.deleteAlarm().catch(() => {});
         throw err;
       }
 
@@ -313,25 +338,38 @@ export class TrialSandbox extends DurableObject {
       throw err;
     }
     const startedAt = Date.now();
-    const proc = await container.exec(spec.argv, {
-      cwd: "/home/node",
-      user: "1000:1000",
-      env: spec.env,
-      pty: false,
-      signal: AbortSignal.timeout(45_000),
-    });
-    const [stdout, stderr, exitCode] = await Promise.all([
-      readBoundedText(proc.stdout),
-      readBoundedText(proc.stderr),
-      proc.exitCode,
-    ]);
-    return {
-      probeId,
-      exitCode,
-      durationMs: Date.now() - startedAt,
-      stdout: stdout.trim(),
-      stderr: stderr.trim(),
-    };
+    const controller = new AbortController();
+    let exited = false;
+    const timer = setTimeout(() => {
+      if (!exited) controller.abort();
+    }, 45_000);
+    try {
+      const proc = await container.exec(spec.argv, {
+        cwd: "/home/node",
+        user: "1000:1000",
+        env: spec.env,
+        pty: false,
+        signal: controller.signal,
+      });
+      const [stdout, stderr, exitCode] = await Promise.all([
+        readBoundedText(proc.stdout),
+        readBoundedText(proc.stderr),
+        proc.exitCode.then((code) => {
+          exited = true;
+          return code;
+        }),
+      ]);
+      return {
+        probeId,
+        exitCode,
+        durationMs: Date.now() - startedAt,
+        stdout: stdout.trim(),
+        stderr: stderr.trim(),
+      };
+    } finally {
+      exited = true;
+      clearTimeout(timer);
+    }
   }
 
   async stopSession(expectedSessionId) {
@@ -472,8 +510,19 @@ export default {
       }
 
       return new Response(null, { status: 404, headers: { "Cache-Control": "no-store" } });
-    } catch {
-      return jsonNoStore({ error: "internal_error" }, 500);
+    } catch (err) {
+      const SAFE_ERRORS = new Set([
+        "egress_interception_unavailable",
+        "invalid_instance_type",
+        "container_binding_unavailable",
+        "invalid_max_instances",
+      ]);
+      const code = SAFE_ERRORS.has(err?.code)
+        ? err.code
+        : SAFE_ERRORS.has(err?.message)
+          ? err.message
+          : "internal_error";
+      return jsonNoStore({ error: code }, 500);
     }
   },
 };

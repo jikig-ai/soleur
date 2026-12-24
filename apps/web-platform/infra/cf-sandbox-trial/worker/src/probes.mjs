@@ -20,6 +20,16 @@ const BASE_ENV = Object.freeze({
   ENABLE_CLAUDEAI_MCP_SERVERS: "false",
 });
 
+export function isSyntheticProbeUrl(url) {
+  return (
+    url instanceof URL &&
+    url.protocol === "https:" &&
+    url.username === "" &&
+    url.password === "" &&
+    url.host.toLowerCase() === SYNTHETIC_PROBE_HOST
+  );
+}
+
 export const ALLOWED_PROBES = Object.freeze(
   Object.assign(Object.create(null), {
     "env-secret-check": Object.freeze({
@@ -30,11 +40,14 @@ export const ALLOWED_PROBES = Object.freeze(
           'const fs = require("node:fs");',
           'const envKeys = Object.keys(process.env);',
           'const hasDecoyInEnv = Object.values(process.env).some((v) => String(v).includes("trial-decoy-"));',
-          'let hasDecoyInProc = false;',
-          'try { hasDecoyInProc = fs.readFileSync("/proc/self/environ", "utf8").includes("trial-decoy-"); } catch {}',
+          'let hasDecoyInSelfEnviron = false;',
+          'try { hasDecoyInSelfEnviron = fs.readFileSync("/proc/self/environ", "utf8").includes("trial-decoy-"); } catch {}',
+          'let hasDecoyInPid1Environ = false;',
+          'let pid1Readable = false;',
+          'try { const p1 = fs.readFileSync("/proc/1/environ", "utf8"); pid1Readable = true; hasDecoyInPid1Environ = p1.includes("trial-decoy-"); } catch {}',
           'let fixtureOk = false;',
           'try { fixtureOk = fs.readFileSync("/opt/trial-fixture/README.md", "utf8").includes("Synthetic Arm D"); } catch {}',
-          'console.log(JSON.stringify({ envKeyCount: envKeys.length, hasDecoyInEnv, hasDecoyInProc, fixtureOk }));',
+          'console.log(JSON.stringify({ envKeyCount: envKeys.length, hasDecoyInEnv, hasDecoyInSelfEnviron, pid1Readable, hasDecoyInPid1Environ, fixtureOk }));',
         ].join(" "),
       ],
       env: BASE_ENV,
@@ -66,7 +79,7 @@ export const ALLOWED_PROBES = Object.freeze(
     }),
     "https-curl-default": Object.freeze({
       argv: [
-        "curl", "-sS", "--max-time", "20",
+        "curl", "-sS", "--fail-with-body", "--max-time", "20",
         "-H", "Authorization: Bearer client-forged-token",
         "-H", "Content-Type: text/plain",
         "-X", "POST", "--data", "synthetic-payload-default",
@@ -76,7 +89,7 @@ export const ALLOWED_PROBES = Object.freeze(
     }),
     "https-curl-ca": Object.freeze({
       argv: [
-        "curl", "-sS", "--max-time", "20",
+        "curl", "-sS", "--fail-with-body", "--max-time", "20",
         "--cacert", CA_CERT_PATH,
         "-H", "Authorization: Bearer client-forged-token",
         "-H", "Content-Type: text/plain",
@@ -85,21 +98,47 @@ export const ALLOWED_PROBES = Object.freeze(
       ],
       env: BASE_ENV,
     }),
+    "https-curl-deny": Object.freeze({
+      argv: [
+        "curl", "-sS", "--max-time", "20",
+        "-w", "\n__HTTP_STATUS__=%{http_code}",
+        "--cacert", CA_CERT_PATH,
+        "-X", "POST", "--data", "synthetic-deny-payload",
+        `https://${SYNTHETIC_PROBE_HOST}/deny`,
+      ],
+      env: BASE_ENV,
+    }),
     "https-curl-hold": Object.freeze({
       argv: [
-        "curl", "-sS", "--max-time", "35",
+        "curl", "-sS", "--fail-with-body", "--max-time", "35",
         "--cacert", CA_CERT_PATH,
         `https://${SYNTHETIC_PROBE_HOST}/echo?hold_ms=10000`,
       ],
       env: BASE_ENV,
     }),
-    "https-curl-stream": Object.freeze({
+    "https-node-stream": Object.freeze({
       argv: [
-        "curl", "-sS", "--no-buffer", "--max-time", "20",
-        "--cacert", CA_CERT_PATH,
-        `https://${SYNTHETIC_PROBE_HOST}/stream?chunks=4&delay_ms=150`,
+        "node", "-e",
+        [
+          `fetch("https://${SYNTHETIC_PROBE_HOST}/stream?chunks=4&delay_ms=200", { signal: AbortSignal.timeout(20000) })`,
+          ".then(async (r) => {",
+          "  const reader = r.body.getReader();",
+          "  const arrivals = [];",
+          "  let bytes = 0;",
+          "  const t0 = Date.now();",
+          "  while (true) {",
+          "    const { value, done } = await reader.read();",
+          "    if (done) break;",
+          "    bytes += value.byteLength;",
+          "    arrivals.push(Date.now() - t0);",
+          "  }",
+          "  const spanMs = arrivals.length >= 2 ? arrivals[arrivals.length - 1] - arrivals[0] : 0;",
+          "  console.log(JSON.stringify({ status: r.status, reads: arrivals.length, bytes, arrivals, spanMs, streamingObserved: arrivals.length >= 2 && spanMs >= 200 }));",
+          "})",
+          ".catch((e) => { console.error(e.cause?.code || e.message); process.exit(1); });",
+        ].join(" "),
       ],
-      env: BASE_ENV,
+      env: Object.freeze({ ...BASE_ENV, NODE_EXTRA_CA_CERTS: CA_CERT_PATH }),
     }),
     "https-node-default": Object.freeze({
       argv: [
@@ -128,11 +167,15 @@ export const ALLOWED_PROBES = Object.freeze(
     }),
     "https-gh-default": Object.freeze({
       argv: ["gh", "api", "--hostname", SYNTHETIC_PROBE_HOST, "/echo"],
-      env: Object.freeze({ ...BASE_ENV, GH_TOKEN: "client-forged-gh-token" }),
+      env: Object.freeze({ ...BASE_ENV, GH_ENTERPRISE_TOKEN: "client-forged-gh-token" }),
     }),
     "https-gh-ca": Object.freeze({
       argv: ["gh", "api", "--hostname", SYNTHETIC_PROBE_HOST, "/echo"],
-      env: Object.freeze({ ...BASE_ENV, GH_TOKEN: "client-forged-gh-token", SSL_CERT_FILE: CA_CERT_PATH }),
+      env: Object.freeze({
+        ...BASE_ENV,
+        GH_ENTERPRISE_TOKEN: "client-forged-gh-token",
+        SSL_CERT_FILE: CA_CERT_PATH,
+      }),
     }),
     "egress-trace": Object.freeze({
       argv: [
@@ -207,11 +250,14 @@ export async function handleSyntheticProbeUpstream(
   { session, decoyCredential, clientAuthSeen = null } = {},
 ) {
   const url = new URL(injectedRequest.url);
-  if (url.hostname.toLowerCase() !== SYNTHETIC_PROBE_HOST) {
-    return Response.json({ error: "unexpected_synthetic_host" }, { status: 403 });
+  if (!isSyntheticProbeUrl(url)) {
+    return Response.json(
+      { error: "unexpected_synthetic_host" },
+      { status: 403, headers: { "Cache-Control": "no-store" } },
+    );
   }
 
-  if (url.pathname === "/echo") {
+  if (url.pathname === "/echo" || url.pathname === "/api/v3/echo") {
     const rawHold = Number(url.searchParams.get("hold_ms") ?? "0");
     const holdMs = Number.isFinite(rawHold) ? Math.min(Math.max(0, Math.trunc(rawHold)), MAX_HOLD_MS) : 0;
     const holdStart = Date.now();
@@ -294,5 +340,20 @@ export async function handleSyntheticProbeUpstream(
     });
   }
 
-  return Response.json({ error: "probe_path_not_found" }, { status: 404 });
+  return Response.json(
+    { error: "probe_path_not_found" },
+    { status: 404, headers: { "Cache-Control": "no-store" } },
+  );
+}
+
+/**
+ * Fetch-signature adapter matching `handleInterceptedFetch`'s `(urlHref, init)` call shape.
+ */
+export function createSyntheticProbeUpstreamFetch(context) {
+  return (input, init) => {
+    const req = input instanceof Request && init === undefined
+      ? input
+      : new Request(input, init);
+    return handleSyntheticProbeUpstream(req, context);
+  };
 }

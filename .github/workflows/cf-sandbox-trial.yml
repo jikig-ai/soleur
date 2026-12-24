@@ -166,6 +166,7 @@ jobs:
         run: bash apps/web-platform/infra/cf-sandbox-trial/main.test.sh
 
       - name: Live trial apply or teardown (gated on dry_run=false and scoped tokens)
+        id: live_run
         working-directory: apps/web-platform/infra/cf-sandbox-trial
         env:
           INPUT_TEARDOWN_ONLY: ${{ inputs.teardown_only }}
@@ -211,6 +212,7 @@ jobs:
             exit 0
           fi
           terraform apply -auto-approve -no-color -input=false
+          echo "apply_succeeded=true" >> "$GITHUB_OUTPUT"
           if [[ "$INPUT_RUN_PROBES" == "true" ]]; then
             WRANGLER_PREFIX="$(mktemp -d)"
             trap 'rm -rf -- "$WRANGLER_PREFIX"' EXIT
@@ -225,8 +227,8 @@ jobs:
               node worker/src/run-probes.mjs
           fi
 
-      - name: Cleanup trial resources on failure
-        if: ${{ failure() }}
+      - name: Cleanup trial resources on apply failure
+        if: ${{ failure() && steps.live_run.outcome == 'failure' && steps.live_run.outputs.apply_succeeded != 'true' }}
         working-directory: apps/web-platform/infra/cf-sandbox-trial
         env:
           TF_DATA_DIR: ${{ runner.temp }}/cf-sandbox-trial-live-tf

@@ -100,7 +100,8 @@ if [[ -f "$TRIAL_WF" ]] \
    && grep -qE '^[[:space:]]*group:[[:space:]]*cf-sandbox-trial-state[[:space:]]*$' "$TRIAL_WF" \
    && grep -qE '^[[:space:]]*cancel-in-progress:[[:space:]]*false[[:space:]]*$' "$TRIAL_WF" \
    && grep -qE '^[[:space:]]*environment:[[:space:]]*web-platform-infra-apply[[:space:]]*$' "$TRIAL_WF" \
-   && awk '/^      dry_run:$/{d=1;next} d&&/^      [a-z_]+:$/{exit} d&&/^        default:[[:space:]]*true$/{ok=1} END{exit(ok?0:1)}' "$TRIAL_WF"; then
+   && awk '/^      dry_run:$/{d=1;next} d&&/^      [a-z_]+:$/{exit} d&&/^        default:[[:space:]]*true$/{ok=1} END{exit(ok?0:1)}' "$TRIAL_WF" \
+   && awk '/^      run_probes:$/{d=1;next} d&&/^      [a-z_]+:$/{exit} d&&/^        default:[[:space:]]*false$/{ok=1} END{exit(ok?0:1)}' "$TRIAL_WF"; then
   ok "cf-sandbox-trial.yml is workflow_dispatch-only, read-only permissions, dry_run=true default, confirm/env/concurrency gated"
 else
   bad "cf-sandbox-trial.yml missing required safety guards"
