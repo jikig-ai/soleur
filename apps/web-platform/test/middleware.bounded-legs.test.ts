@@ -222,7 +222,7 @@ describe("bounded Supabase legs (Guard 1)", () => {
     expect(calls.length).toBe(1);
   });
 
-  // One report a minute per process, so each row gets its own time.
+  // One report a minute per process and status, so each row gets its own time.
   let clock = Date.now();
   beforeEach(() => {
     clock += 120_000;
@@ -274,7 +274,12 @@ describe("bounded Supabase legs (Guard 1)", () => {
     mockGetUser.mockResolvedValue({ data: { user: null }, error: fault });
     await middleware(makeAuthRequest("/dashboard"));
     await middleware(makeAuthRequest("/dashboard"));
-    expect(statuses()).toEqual([undefined, 500]);
+    mockGetUser.mockResolvedValue({ data: { user: null }, error: new AuthApiError("synthetic text", 429, undefined) });
+    await middleware(makeAuthRequest("/dashboard"));
+    vi.setSystemTime(clock + 59_999);
+    mockGetUser.mockResolvedValue({ data: { user: null }, error: new AuthUnknownError("synthetic text", null) });
+    await middleware(makeAuthRequest("/dashboard"));
+    expect(statuses()).toEqual([undefined, 500, 429]);
   });
 
   test("dedup: 6 concurrent cold misses on the same (sub,iat) issue exactly ONE RPC", async () => {

@@ -87,8 +87,11 @@ describe("instrumentation-client scrubEvent, emails", () => {
     expect(scrubString(`clicked ${text}`)).toBe("clicked [HTMLElement]");
   });
 
-  it("keeps the text after an element without labels", () => {
+  it("keeps the text around an element without labels", () => {
     expect(scrubString("[HTMLElement: div > button] was not found")).toBe("[HTMLElement] was not found");
+    expect(scrubString('the "a" of [HTMLElement: div] was not found')).toBe('the "a" of [HTMLElement] was not found');
+    expect(scrubString("[HTMLElement: div] or [HTMLElement: a] was not found")).toBe("[HTMLElement] was not found");
+    expect(scrubString("from [HTMLElement: a] to [HTMLElement: b > sp")).toBe("from [HTMLElement]");
   });
 
   it("drops an element label that was cut off before its closing bracket", () => {

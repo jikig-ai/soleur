@@ -199,7 +199,7 @@ const NON_DOCUMENT_DESTS = new Set([
 const APPROVAL_LANDING_PATH_RE = /^\/dashboard\/approvals\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const AUTH_FAULT_REPORT_INTERVAL_MS = 60_000;
-// By status, so that a cookie nobody could renew does not hide a server fault. The auth server's statuses are few.
+// By status: a made-up cookie counts as a fault with status 0, and must not hide a 429 or a 5xx. The keys are few.
 const lastAuthFaultReport = new Map<number | undefined, number>();
 
 export async function middleware(request: NextRequest) {

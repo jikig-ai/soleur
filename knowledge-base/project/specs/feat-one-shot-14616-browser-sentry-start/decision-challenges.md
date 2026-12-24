@@ -52,7 +52,7 @@
 | L16 a renewal that a fault stopped | technical | Ruled by CLO agent, 2026-12-24: fits C10 and replaces "all three reasons" in L11 - a fault that ends a session is no sign-out |
 | L17 the logo report | technical | Ruled by CLO agent, 2026-12-24: drop it - an image error gives no cause |
 | L18 consent shown as withdrawn when it is not | technical | Ruled by CLO agent, 2026-12-24: its own issue before the merge, P2, due 2027-01-15 - it is older, and the record on the server stays correct |
-| L19 the final diff | technical | Ruled by CLO agent, 2026-12-24: attested at 8294285eda on conditions K4 to K7 - the approved texts are in place word for word, and the two sentences changed in round 2 are more exact |
+| L19 the final diff | technical | Ruled by CLO agent, 2026-12-24: attested at 8294285eda, extended to 4b47dccdd0 (section 14 of the counsel record) on conditions K5 and K6 - the approved texts are in place word for word, and the two sentences changed in round 2 are more exact |
 | L20 the raw workspace id in server reports | technical | Ruled by CLO agent, 2026-12-24: its own issue before the merge (#14662), P1, due 2027-01-08 - older, and this PR neither causes nor widens it |
 | P1 plan sign-off by the CPO | operator (scope) | Approved by CPO agent, 2026-12-24, with nine conditions, all taken into the plan; nothing is open for the operator |
 | P2 move #14616 from "Post-MVP / Later" to the milestone of its epic | operator (priority) | Suggested by the CPO agent; not needed for this PR and not done |

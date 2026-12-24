@@ -284,7 +284,7 @@ Write the harness and the two envelope files (Guard 2), adjust the three existin
 - cuts `?` or `#` and what follows, only inside a matched absolute or relative address, so "React error #418" survives
 - reduces token paths, **every** match in a string. Today's `reduceTransactionName` stops after the first
 - reduces a document path from its prefix to the end of the string or line, spaces, `?` and `#` included. Losing the rest of that line is accepted
-- replaces the quoted part of a message that ends in "is not valid JSON", and any `[HTMLElement: …]` with `[HTMLElement]`
+- replaces the quoted part of a message that ends in "is not valid JSON", and any `[HTMLElement: …]` with `[HTMLElement]`. When a quote follows the start of an element, everything after that start goes, because a label can hold any bracket
 - replaces dashed UUIDs with `<uuid>`
 
 It leaves alone: `release`, `environment`, `event_id`, `sdk`, `debug_meta`, `sdkProcessingMetadata` (it links back to live SDK objects), and a `conversationId` in `extra` or breadcrumb data whose whole value is a UUID. Tags are scrubbed too. Do not parse with `new URL()`: the SDK rewrites frames to `app://`, whose origin is `"null"`.
@@ -311,7 +311,7 @@ Added in the fix round (CTO rulings R12 to R18, CLO rulings L15 to L18):
 
 - A session that a fault kept from being renewed is reported again in the chat history, the conversation badge, the sign-out and the approval card (`isSessionFault`: a 429, a 5xx, no answer or an unreadable one). The approval client reports only a fault that ended the session, as `refresh_failed`; on no answer or a 502 to 504 it keeps the session and sends the decision.
 - The middleware reports the same fault under `mw_auth.error`, at most once a minute per process and status; until now it redirected without a word. The report is a log line for certain. Whether Sentry receives reports from the middleware is not proven for any of its reports (step 6.4, F2).
-- Not covered: the auth client also renews in the background and swallows the error, so later readers see no session and no error. Seven other places ask for the session and drop the error they get. Both are older and in #14658.
+- Not covered: the auth client also renews in the background and swallows the error, so later readers see no session and no error. Seven other places ask for the session and do not report the error they get. Both are older and in #14658.
 - The mail limit of the whole project is reported, because it stops every sign-in by mail. One person's waiting time is not.
 - The report about a workspace logo that does not load is gone. The logo route now reports a failed read instead.
 - A thrown text is sent as its type only, and a plain object as short fields only.
@@ -324,7 +324,7 @@ Bump `CACHE_NAME` to v11 with its two tests. Apply the reference sweep and check
 
 ### Phase 5: Legal texts, register, ADR, model
 
-5.1 Copy the wording from `legal-texts.md`, word for word, into the four documents, the four mirrors (each keeps its own link form), PA8 and the breach register. Update every "Last Updated" line, the four pins, and the old file name in PA8. Run `scripts/lint-legal-registers.sh`.
+5.1 Copy the wording from `legal-texts.md`, word for word, into the five documents, the five mirrors (each keeps its own link form), PA8 and the breach register. Update every "Last Updated" line, the five pins, and the old file name in PA8. Run `scripts/lint-legal-registers.sh`.
 
 5.2 Write the assessment (LIA), including who answers an objection and what can be done, and the compliance-posture entry.
 
@@ -361,9 +361,9 @@ Bump `CACHE_NAME` to v11 with its two tests. Apply the reference sweep and check
 
 7.1 `bash apps/web-platform/scripts/assert-browser-sentry-start.sh --url https://app.soleur.ai` prints exactly `present`. The response header has no `report-uri`.
 
-7.2 **As the probe.** Open `/login` once in a headless browser with the marker (`sessionStorage["soleur.perf-probe"] = "1"`) set before navigation. Read the requests in a script that prints only the host, the project number, the status, the rate-limit header and the `release`: a plain list of requests prints the key too. One request to the `/envelope/` path is answered with 200 and has no `X-Sentry-Rate-Limits` header. Its `release` is the deployed one. The organisation in the host equals `sentry-org_id` in the page's own `baggage` tag. The project in the path is `4511404943671376` under organisation `4511404939345920` (recorded in the post-mortem `2026-07-26-web-2-dark-boot-doppler-download-postmortem.md`). `4511123344654416` belongs to the older organisation and would be wrong. Do not print the DSN.
+7.2 **As the probe.** Open `/login` once in a headless browser with the marker (`sessionStorage["soleur.perf-probe"] = "1"`) set before navigation. Read the requests in a script that prints only the host, the project number, the status, the rate-limit header and the `release`: a plain list of requests prints the key too. One request to the `/envelope/` path is answered with 200 and has no `X-Sentry-Rate-Limits` header. Wait up to 35 seconds for it: the SDK sends the load only when the page has been idle for a second, at the latest after 30. Its `release` is the deployed one. The organisation in the host equals `sentry-org_id` in the page's own `baggage` tag. The project in the path is `4511404943671376` under organisation `4511404939345920` (recorded in the post-mortem `2026-07-26-web-2-dark-boot-doppler-download-postmortem.md`). `4511123344654416` belongs to the older organisation and would be wrong. Do not print the DSN.
 
-7.3 **As a visitor.** Open `/login` once without the marker, use the page, then go to `about:blank` in the same tab and listen for a few more seconds: a second tab may not hide a headless page. No request goes to an `/envelope/` path. The page has no uncaught error and no content-policy message in the console, and typing into the email field works, which shows that it hydrated.
+7.3 **As a visitor.** Open `/login` once without the marker, use the page, then go to `about:blank` in the same tab and listen for a few more seconds: a second tab may not hide a headless page. No request goes to an `/envelope/` path. The page has no uncaught error and no content-policy message in the console, and it hydrated: after typing into the email field, `getAttribute("value")` of the input equals the typed text. Only React writes that attribute; the typed text itself also appears on a dead page. Do not press the send button: it would ask for a real mail.
 
 7.4 The live Privacy Policy contains `ref #14616`. If it does not, the docs deploy failed; tell the operator, because starting that workflow by hand needs a go.
 
@@ -374,6 +374,9 @@ Bump `CACHE_NAME` to v11 with its two tests. Apply the reference sweep and check
 | Failure | Action |
 |---|---|
 | 7.3 shows a page that does not hydrate, or 7.2 shows the wrong organisation or project | Open a PR at once that sets `enabled: false` in `instrumentation-client.ts` and keeps the file. The image check stays green and `--url` still prints `present` while reporting is off. The envelope tests expect events, so the same PR skips them by name, with the issue number |
+| 7.3 shows a request to an `/envelope/` path without an error on the page | A visitor then sends more than the texts say: same PR at once, `enabled: false` |
+| 7.3 shows an uncaught error or a content-policy message, and the page hydrated | Compare with the page before the release. New and from the start module: same PR. Otherwise file an issue; #14616 stays open until it is explained |
+| 7.2 shows no request after 35 seconds, a status other than 200, or a rate limit | Load once more after five minutes. If it stays, nothing harms a visitor: fix forward, and #14616 stays open |
 | Pages still fail with `enabled: false` | Remove the `Sentry.init` call and the `RUN` line of the check in the `Dockerfile` together, with the wiring rows of its suite. Without the second part no image can be built |
 | The docs deploy fails and the app release succeeds | Browser reports then run without the text that describes them. Fix the docs deploy the same day; if it is not live within a day, set `enabled: false` |
 | The app release fails after the texts are published | Fix forward. If that takes more than a day, use the "never reached production" text |
@@ -596,7 +599,7 @@ The agent that runs the pipeline does steps 7.1 to 7.5 by hand. The postmerge sk
 
 - [ ] AC16. The live check prints exactly `present`, and the live header has no `report-uri`.
 - [ ] AC17. The probe load gets a 200 with the deployed release, the right organisation and the right project.
-- [ ] AC18. The visitor load sends nothing to an `/envelope/` path, has no uncaught error, and the page reacts to input.
+- [ ] AC18. The visitor load sends nothing to an `/envelope/` path, has no uncaught error and no content-policy message about our own scripts or Sentry, and the page hydrated (step 7.3).
 - [ ] AC19. The live Privacy Policy contains `ref #14616`.
 - [ ] AC20. #14616 is closed with the measured values and the limit of the proof.
 

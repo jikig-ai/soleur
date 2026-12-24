@@ -39,7 +39,7 @@ Plan: `knowledge-base/project/plans/2026-12-24-bug-browser-error-reports-off-in-
 
 ## 5. Legal, register, ADR, model
 
-- [x] 5.1 Four documents, four mirrors, pins, PA8, breach register; `scripts/lint-legal-registers.sh`
+- [x] 5.1 Five documents, five mirrors, pins, PA8, breach register; `scripts/lint-legal-registers.sh`
 - [x] 5.2 LIA and compliance posture
 - [x] 5.3 ADR-259, `model.c4`, re-render
 - [x] 5.4 CLO attestation and determination files (merge gate)
@@ -49,7 +49,7 @@ Plan: `knowledge-base/project/plans/2026-12-24-bug-browser-error-reports-off-in-
 - [x] 6.1 PR body: run links, sizes, legal line, approval sentence, changelog line
 - [x] 6.2 `Ref`, not `Closes`
 - [x] 6.3 Take #9178 off the sweeper; comment there and on #14417
-- [x] 6.4 File the five follow-up issues of plan step 6.4
+- [x] 6.4 File the six follow-up issues of plan step 6.4
 - [ ] 6.5 Check the dates in the texts against the merge day
 
 ## 7. After the deploy
