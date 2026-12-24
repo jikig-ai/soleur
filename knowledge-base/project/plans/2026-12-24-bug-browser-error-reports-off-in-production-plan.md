@@ -310,7 +310,7 @@ As a second line, register a `beforeSendEvent` handler on the client that `init`
 Added in the fix round (CTO rulings R12 to R18, CLO rulings L15 to L18):
 
 - A session that a fault kept from being renewed is reported again in the chat history, the conversation badge, the sign-out and the approval card (`isSessionFault`: a 429, a 5xx, no answer or an unreadable one). The approval client reports only a fault that ended the session, as `refresh_failed`; on no answer or a 502 to 504 it keeps the session and sends the decision.
-- The middleware reports the same fault under `mw_auth.error`, at most once a minute per process; until now it redirected without a word. The report is a log line for certain. Whether Sentry receives reports from the middleware is not proven for any of its reports (step 6.4, F2).
+- The middleware reports the same fault under `mw_auth.error`, at most once a minute per process and status; until now it redirected without a word. The report is a log line for certain. Whether Sentry receives reports from the middleware is not proven for any of its reports (step 6.4, F2).
 - Not covered: the auth client also renews in the background and swallows the error, so later readers see no session and no error. Seven other places ask for the session and drop the error they get. Both are older and in #14658.
 - The mail limit of the whole project is reported, because it stops every sign-in by mail. One person's waiting time is not.
 - The report about a workspace logo that does not load is gone. The logo route now reports a failed read instead.
@@ -350,7 +350,7 @@ Bump `CACHE_NAME` to v11 with its two tests. Apply the reference sweep and check
 
 - #14659, from the CLO: ask Sentry support whether the old organisation kept any violation report after 2026-05-21, with a deletion request.
 - #14660, from the CLO: set a retention period for alert emails in team mailboxes.
-- #14661, from the CLO (P2, due 2027-01-15): the delegation window, the invitation banner and the read mark of a finished task take a followed redirect to the sign-in page for a success, so a withdrawal can look recorded when it is not.
+- #14661, from the CLO (P2, due 2027-01-15): the delegation window, the invitation banner, the read mark of a finished task, the message actions and the repository reconnect take a followed redirect to the sign-in page for a success, so a withdrawal can look recorded, or a message sent, when it is not.
 - #14657, from the CTO (F1): a recurring live check that Sentry accepts a request, and a narrower ingest host in the content policy.
 - #14658, from the review (F2): server events keep document names in `request.url`. Also a fault in the background renewal of the browser's auth client, and whether reports from the middleware reach Sentry. Carries the two operator texts under `infra/sentry` that still imply a mail for every sign-out, and an alert for the mail limit of the whole project.
 - #14662, from the CLO (P1, due 2027-01-08): server reports send the workspace id unhashed.
@@ -361,13 +361,13 @@ Bump `CACHE_NAME` to v11 with its two tests. Apply the reference sweep and check
 
 7.1 `bash apps/web-platform/scripts/assert-browser-sentry-start.sh --url https://app.soleur.ai` prints exactly `present`. The response header has no `report-uri`.
 
-7.2 **As the probe.** Open `/login` once in a headless browser with the marker set before navigation. One request to the `/envelope/` path is answered with 200 and has no `X-Sentry-Rate-Limits` header. Its `release` is the deployed one. The organisation in the host equals `sentry-org_id` in the page's own `baggage` tag. The project in the path equals the recorded production project; confirm that number against its source first. Do not print the DSN.
+7.2 **As the probe.** Open `/login` once in a headless browser with the marker (`sessionStorage["soleur.perf-probe"] = "1"`) set before navigation. Read the requests in a script that prints only the host, the project number, the status, the rate-limit header and the `release`: a plain list of requests prints the key too. One request to the `/envelope/` path is answered with 200 and has no `X-Sentry-Rate-Limits` header. Its `release` is the deployed one. The organisation in the host equals `sentry-org_id` in the page's own `baggage` tag. The project in the path is `4511404943671376` under organisation `4511404939345920` (recorded in the post-mortem `2026-07-26-web-2-dark-boot-doppler-download-postmortem.md`). `4511123344654416` belongs to the older organisation and would be wrong. Do not print the DSN.
 
-7.3 **As a visitor.** Open `/login` once without the marker, then hide the tab. No request goes to an `/envelope/` path. The page has no uncaught error, and typing into the email field works, which shows that it hydrated.
+7.3 **As a visitor.** Open `/login` once without the marker, use the page, then go to `about:blank` in the same tab and listen for a few more seconds: a second tab may not hide a headless page. No request goes to an `/envelope/` path. The page has no uncaught error and no content-policy message in the console, and typing into the email field works, which shows that it hydrated.
 
 7.4 The live Privacy Policy contains `ref #14616`. If it does not, the docs deploy failed; tell the operator, because starting that workflow by hand needs a go.
 
-7.5 When 7.1 to 7.4 hold, close #14616 with the measured values and this sentence: "Accepted by Sentry; storage was not read back." Do not send a test error: it would mail the team. Comment on #14596 that browser reports are live, and change nothing else there.
+7.5 When 7.1 to 7.4 hold, close #14616 with the measured values and this sentence: "Accepted by Sentry; storage was not read back." Do not send a test error: it would mail the team. Comment on #14596 that browser reports are live, and change nothing else there. Post a short dated comment on #9601: what landed and what moved, with no security claim.
 
 ### If it goes wrong
 

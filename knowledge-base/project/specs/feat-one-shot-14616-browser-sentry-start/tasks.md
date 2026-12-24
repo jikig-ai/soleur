@@ -58,4 +58,4 @@ Plan: `knowledge-base/project/plans/2026-12-24-bug-browser-error-reports-off-in-
 - [ ] 7.2 Probe load
 - [ ] 7.3 Visitor load
 - [ ] 7.4 Live Privacy Policy
-- [ ] 7.5 Close #14616; comment on #14596
+- [ ] 7.5 Close #14616; comment on #14596; dated comment on #9601

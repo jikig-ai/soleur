@@ -73,6 +73,24 @@ describe("instrumentation-client scrubEvent, emails", () => {
     expect(value).toContain("<email-redacted>");
   });
 
+  // The SDK writes an element as the whole value of a field, so these texts start with it.
+  it.each([
+    '[HTMLElement: body > button[aria-label="Open Jane Example.pdf"] > span]',
+    '[HTMLElement: button[aria-label="Jane Example"]]',
+    '[HTMLElement: button[aria-label="Jane Example',
+    '[HTMLElement: button[aria-label="a]] Jane Example"]]',
+    '[HTMLElement: button[aria-label="a]] Jane Example',
+    '[HTMLElement: button[aria-label="a]"] > a[title="Jane Example"] > span] Jane',
+    "[HTMLElement: div > sp",
+  ])("keeps nothing of %j", (text) => {
+    expect(scrubString(text)).toBe("[HTMLElement]");
+    expect(scrubString(`clicked ${text}`)).toBe("clicked [HTMLElement]");
+  });
+
+  it("keeps the text after an element without labels", () => {
+    expect(scrubString("[HTMLElement: div > button] was not found")).toBe("[HTMLElement] was not found");
+  });
+
   it("drops an element label that was cut off before its closing bracket", () => {
     expect(scrubString('clicked [HTMLElement: button[aria-label="Jane Example')).toBe("clicked [HTMLElement]");
     expect(scrubString('clicked [HTMLElement: button[aria-label="Open"][title="Jane Example')).toBe("clicked [HTMLElement]");

@@ -191,6 +191,12 @@ describe("the session before the request", () => {
     expect(h.warn).not.toHaveBeenCalled();
   });
 
+  it("a passing failure while the session is read is not reported, and the decision is sent", async () => {
+    h.client.value = { auth: { getSession: async () => ({ data: { session: null }, error: new AuthRetryableFetchError("synthetic", 503) }) } };
+    expect((await send()).kind).toBe("settled");
+    expect(h.warn).not.toHaveBeenCalled();
+  });
+
   it("an auth client that throws does not stop the decision", async () => {
     h.client.value = { auth: { getSession: () => Promise.reject(new Error("storage blocked")) } };
     expect((await send()).kind).toBe("settled");

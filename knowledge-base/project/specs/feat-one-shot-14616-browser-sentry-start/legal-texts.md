@@ -99,7 +99,7 @@ The determination file named in the row is written by the CLO agent at attestati
 
 ## Dates
 
-- "Corrected", "Added" and "Last Updated" carry the date of the final commit of these texts. If the merge slips past the next calendar day, update them, the four mirrors and the pins before merging.
+- "Corrected", "Added" and "Last Updated" carry the date of the final commit of these texts. If the merge slips past the next calendar day, update them, the five mirrors (body and header line, the sub-processors page included) and the pins before merging. The date after "previous:" stays.
 - PA8 brackets keep their writing date, because they say "effective on the merge".
 - Never change historical dates, the awareness date 2026-12-24, or the file names.
 
@@ -109,7 +109,7 @@ The determination file named in the row is written by the CLO agent at attestati
 These stay: the correction note, the server timing sample, the CSP text and PA8 (d), the alert-email sentences, and the PA8 past-period paragraph.
 Put this sentence at the start of the Privacy Policy browser bullet, the GDPR Policy paragraph, the DPD 2.3(m) insert, the Cookie Policy note and the PA8 (c) amendment:
 
-*(Status: browser error reports have been switched off since [rollback date]. While they are off, your browser sends no such report. The description of browser reports here applies to reports sent between [release date] and [rollback date].)*
+*(Status: browser error reports have been switched off since [rollback date]. A page that you load after that sends no such report. A page that was already open can still send them until you reload or close it. The description of browser reports here applies to reports sent since [release date] from pages loaded before the switch-off.)*
 
 If the start never reached production, use instead:
 *(Status: browser error reports have not been started. Your browser sends no such report today. The description of browser reports here applies once they start.)*

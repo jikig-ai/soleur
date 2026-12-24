@@ -9,7 +9,7 @@ import { readFileSync } from "fs";
 import { resolve } from "path";
 import { describe, test, expect, vi, beforeEach, afterEach } from "vitest";
 import { NextRequest } from "next/server";
-import { AuthApiError, AuthSessionMissingError } from "@supabase/supabase-js";
+import { AuthApiError, AuthSessionMissingError, AuthUnknownError } from "@supabase/supabase-js";
 
 const {
   mockGetUser,
@@ -261,6 +261,20 @@ describe("bounded Supabase legs (Guard 1)", () => {
     vi.setSystemTime(clock + 60_000);
     await middleware(makeAuthRequest("/dashboard"));
     expect(faults()).toBe(2);
+  });
+
+  test("a fault without a status does not hide a server fault in the same minute", async () => {
+    mockGetSession.mockResolvedValue({ data: { session: null }, error: null });
+    const statuses = () =>
+      mockReportEdgeSilentFallback.mock.calls
+        .filter((c) => (c[1] as { op?: string }).op === "mw_auth.error")
+        .map((c) => (c[1] as { extra: { status?: number } }).extra.status);
+    mockGetUser.mockResolvedValue({ data: { user: null }, error: new AuthUnknownError("synthetic text", null) });
+    await middleware(makeAuthRequest("/dashboard"));
+    mockGetUser.mockResolvedValue({ data: { user: null }, error: fault });
+    await middleware(makeAuthRequest("/dashboard"));
+    await middleware(makeAuthRequest("/dashboard"));
+    expect(statuses()).toEqual([undefined, 500]);
   });
 
   test("dedup: 6 concurrent cold misses on the same (sub,iat) issue exactly ONE RPC", async () => {

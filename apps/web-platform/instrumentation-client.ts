@@ -13,6 +13,9 @@ import { TOKEN_PATH_PREFIXES } from "@/lib/sentry-url-sanitize";
 // published privacy texts describe it. `test/instrumentation-client-envelope*.test.ts` reads whole
 // envelopes to hold it: one error event per failure, no tracing, no session ping, no locale, and no
 // token, email, document name, label or conversation text in it.
+//
+// To stop the reports, set `enabled: false` below and keep this file. Never revert the change that added it:
+// that would publish privacy texts again that are not true. The plan's "If it goes wrong" table has the steps.
 
 // ---------------------------------------------------------------------------------------------------
 // String clean-up. Every step is linear in the length of the string: this runs on the main thread. So no
@@ -85,9 +88,9 @@ function dropJwt(run: string): string {
 function dropElements(text: string): string {
   const start = text.indexOf("[HTMLElement:");
   if (start < 0) return text;
-  // A label can hold a `]`, and an element with labels closes with `]]`: cut at the last one. If the last
-  // element has no end, its text was cut off, so the rest goes too.
-  const end = text.includes('"', start) ? text.lastIndexOf("]]") + 1 : text.lastIndexOf("]");
+  // A label can hold any bracket, so with a quote there is no safe end: everything after the start goes. It
+  // also goes when the last element has no end, because its text was cut off.
+  const end = text.includes('"', start) ? -1 : text.lastIndexOf("]");
   const rest = end < text.lastIndexOf("[HTMLElement:") ? "" : text.slice(end + 1);
   return `${text.slice(0, start)}[HTMLElement]${rest}`;
 }
