@@ -21,6 +21,16 @@ run_health_dir: .soleur/runs/feat-one-shot-13221-faster-suite-selection-20261223
 ### Components Invoked
 - soleur:plan, soleur:deepen-plan; repo-research-analyst, learnings-researcher, cto (three ruling rounds, planning), code-simplicity-reviewer, architecture-strategist, test-design-reviewer, performance-oracle, general-purpose
 
+## Review Phase
+
+- Panel at `bc476ab290`: 10 of 10 seats returned. No finding that changes a result today was introduced by this PR.
+- Causes, not instances: (a) ST-1, ST-2, ST-3, ARCH-1: an input that shapes edges was not part of the key of a stored result. (b) TD-1,
+  TD-3 to TD-6: the mutation list came from the plan's Guard Contract, which has no row for the prefilters.
+- Rulings D22 to D30. Fixed on the branch: E1, E2, E4, E6, E7 (comments), E9, ARCH-3, ARCH-4, SIMP-1, SIMP-4, CQ-1, CQ-2, CQ-4, CQ-5. Recorded as a
+  limit: E3, TD-7. Follow-up PR: E5 with PAT-1. Dismissed: SIMP-2, PERF-4/CQ-3, PAT-3, PAT-4.
+- ARCH-2 (a comment in `scripts/lib/test-affected-paths.sh`) is left alone: open PR #14592 edits that file, and any edit flushes every record.
+- cto_spawns=1 (this phase)
+
 ## Operator Constraints
 
 - constraint: Keep local runs light: the longer check makes the machine crash. Never start the ratchet lane, the full battery, an `--affected` run or the full bench until the selection step is cheaper.

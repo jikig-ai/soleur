@@ -91,14 +91,14 @@ else
 fi
 
 # ---- fixture tree ------------------------------------------------------------------------------------
-# A git repo (hash-object needs one), the four code-hash marker files the lib hashes, and one suite
+# A git repo (hash-object needs one), the five code-hash marker files the lib hashes, and one suite
 # with a two-file closure. `git init` output is silenced; no commit is needed — hash-object reads the
 # worktree bytes.
 FX="$TESTROOT/fx"
 assert_fixture_dir "$FX"
 mkdir -p "$FX/scripts/lib" "$FX/lib" "$FX/app"
 git -C "$FX" init -q
-for _cf in scripts/test-all.sh scripts/lib/test-affected-paths.sh scripts/lib/test-relevance-paths.sh scripts/lib/test-affected-derive-cache.sh; do
+for _cf in scripts/test-all.sh scripts/lib/test-affected-paths.sh scripts/lib/test-relevance-paths.sh scripts/lib/test-affected-derive-cache.sh scripts/lib/affected-glob.sh; do
   printf 'marker v1\n' > "$FX/$_cf"
 done
 printf 'source "lib/helper.sh"\nbash lib/tool.sh\n' > "$FX/suite.test.sh"
@@ -336,7 +336,7 @@ FX2="$TESTROOT/fx2"
 assert_fixture_dir "$FX2"
 mkdir -p "$FX2/scripts/lib" "$FX2/lib"
 git -C "$FX2" init -q
-for _cf in scripts/test-all.sh scripts/lib/test-affected-paths.sh scripts/lib/test-relevance-paths.sh scripts/lib/test-affected-derive-cache.sh; do
+for _cf in scripts/test-all.sh scripts/lib/test-affected-paths.sh scripts/lib/test-relevance-paths.sh scripts/lib/test-affected-derive-cache.sh scripts/lib/affected-glob.sh; do
   printf 'marker v1\n' > "$FX2/$_cf"
 done
 printf 'source "lib/helper.sh"\n' > "$FX2/suite.test.sh"
@@ -354,12 +354,12 @@ else
 fi
 
 # T13b to T13e (#13221): a record lists EVERY probe its result depended on, however the probe reached it.
-mk_cache_fx() { # mk_cache_fx <dir>: an empty fixture repo with the four code-hash marker files
+mk_cache_fx() { # mk_cache_fx <dir>: an empty fixture repo with the five code-hash marker files
   assert_fixture_dir "$1"
   mkdir -p "$1/scripts/lib" "$1/lib"
   git -C "$1" init -q
   local _m
-  for _m in scripts/test-all.sh scripts/lib/test-affected-paths.sh scripts/lib/test-relevance-paths.sh scripts/lib/test-affected-derive-cache.sh; do
+  for _m in scripts/test-all.sh scripts/lib/test-affected-paths.sh scripts/lib/test-relevance-paths.sh scripts/lib/test-affected-derive-cache.sh scripts/lib/affected-glob.sh; do
     printf 'marker v1\n' > "$1/$_m"
   done
 }
@@ -440,6 +440,10 @@ cases=$((cases + 1)); t13d T13d-4 REFUSED "a slice whose second line is short re
 cases=$((cases + 1)); t13d T13d-5 REFUSED "one path with two results refuses the record" : "e${_T}0${_T}lib/a.sh" "e${_T}1${_T}lib/a.sh"
 cases=$((cases + 1)); t13d T13d-6 REFUSED "a failing awk refuses the record even when it printed everything" 'awk() { command awk "$@"; return 2; }' "e${_T}0${_T}lib/a.sh"
 cases=$((cases + 1)); t13d T13d-7 'STORED:2|2' "a repeated entry is written once, and another kind on that path is not a conflict" : "e${_T}0${_T}lib/a.sh" "f${_T}1${_T}lib/a.sh" "e${_T}0${_T}lib/a.sh"
+
+cases=$((cases + 1)); t13d T13d-8 REFUSED "a record already marked bad is refused before its probes are read" '_ADC_REC_BAD=1' "e${_T}0${_T}lib/a.sh"
+cases=$((cases + 1)); t13d T13d-9 REFUSED "one hash for two reads refuses the record" '_ADC_REC_READS=(lib/a.sh lib/b.sh); _adc_git() { cat >/dev/null; echo 0123abcd; }' "e${_T}0${_T}lib/a.sh"
+cases=$((cases + 1)); t13d T13d-10 REFUSED "a path holding a tab (four fields) refuses the record" : "e${_T}0${_T}lib/a.sh" "e${_T}0${_T}lib/b${_T}c.sh"
 
 # T13e: an always_on registration makes no probe at all. An empty probe list is a complete list, so it must be stored.
 cases=$((cases + 1))
@@ -539,7 +543,7 @@ FX3="$TESTROOT/fx3"
 assert_fixture_dir "$FX3"
 mkdir -p "$FX3/scripts/lib" "$FX3/lib"
 git -C "$FX3" init -q
-for _cf in scripts/test-all.sh scripts/lib/test-affected-paths.sh scripts/lib/test-relevance-paths.sh scripts/lib/test-affected-derive-cache.sh; do
+for _cf in scripts/test-all.sh scripts/lib/test-affected-paths.sh scripts/lib/test-relevance-paths.sh scripts/lib/test-affected-derive-cache.sh scripts/lib/affected-glob.sh; do
   printf 'marker v1\n' > "$FX3/$_cf"
 done
 printf 'bash\tlib/dep.sh\nbash -c '\''grep -q "^find\t/proc\t.*\t-lname\t/dev/dm-3\t" /dev/null'\''\n' > "$FX3/tab-suite.test.sh"
@@ -553,12 +557,81 @@ else
   fail "T19: cold=[${_t19a//$'\n'/|}] warm=[${_t19b//$'\n'/|}]"
 fi
 
+# T20: every file the derive's answer comes from is part of the key. Editing any one of them must miss, then hit again.
+# The list is written out: read from the lib, it could not show that a file is absent from it.
+cases=$((cases + 1))
+FX20="$TESTROOT/fx20"
+mk_cache_fx "$FX20"
+printf 'source lib/dep.sh\n' > "$FX20/suite.test.sh"
+: > "$FX20/lib/dep.sh"
+t20_run() { cache_run "$FX20" "_affected_classify_cached s bash suite.test.sh; $_SNAP" 2>/dev/null | grep '^H='; }
+_t20_bad=""
+[[ "$(t20_run)" == "H=0 M=1 D=0" && "$(t20_run)" == "H=1 M=0 D=0" ]] || _t20_bad=" (control: cold miss, then warm hit)"
+for _cf in scripts/test-all.sh scripts/lib/test-affected-paths.sh scripts/lib/test-relevance-paths.sh scripts/lib/test-affected-derive-cache.sh scripts/lib/affected-glob.sh; do
+  printf 'marker v2\n' >> "$FX20/$_cf"
+  _t20a="$(t20_run)"; _t20b="$(t20_run)"
+  [[ "$_t20a" == "H=0 M=1 D=0" && "$_t20b" == "H=1 M=0 D=0" ]] || _t20_bad="$_t20_bad $_cf=[$_t20a|$_t20b]"
+done
+if [[ -z "$_t20_bad" ]]; then pass "T20: an edit to any of the five derive-code files misses once, then hits"; else fail "T20:$_t20_bad"; fi
+
+# T10b: the other half of T10's boundary census. T10 compares the functions the RUNNER defines; a function the span
+# calls can also come from a lib the runner sources, and then that lib must be in the key. The glob classifier is the
+# one known case, so finding none means the census is broken, not that the span is clean.
+cases=$((cases + 1))
+_span_code="$(grep -vE '^[[:space:]]*#' "$DERIVE_SRC")"
+_t10b_keyed="$(cache_run "$TESTROOT" 'printf "%s\n" "${_ADC_CODEFILES[@]}"')"
+_t10b_bad=""; _t10b_seen=""; _t10b_libs=0
+while IFS= read -r _lib; do
+  _t10b_libs=$((_t10b_libs + 1))
+  while IFS= read -r _fn; do
+    [[ -n "$_fn" ]] || continue
+    grep -qE "(^|[^A-Za-z0-9_])${_fn}([^A-Za-z0-9_]|\$)" <<<"$_span_code" || continue
+    _t10b_seen="$_t10b_seen $_fn"
+    grep -qxF "scripts/lib/$_lib" <<<"$_t10b_keyed" || _t10b_bad="$_t10b_bad $_fn($_lib)"
+  done < <(grep -oE '^[A-Za-z_][A-Za-z0-9_]*\(\)' "$REPO_ROOT/scripts/lib/$_lib" | tr -d '()')
+done < <(grep -vE '^[[:space:]]*#' "$RUNNER" | grep -E '^[[:space:]]*_[A-Z_]*LIB=' | grep -oE '/lib/[A-Za-z0-9._-]+\.sh' | sed 's|^/lib/||' | sort -u)
+if [[ -z "$_t10b_bad" && " $_t10b_seen " == *" _affected_glob_split "* ]] && (( _t10b_libs >= 8 )); then
+  pass "T10b: every function the derive span calls from a sourced lib is in the key (${_t10b_seen# }; $_t10b_libs libs)"
+else
+  fail "T10b: called from a lib outside the key:${_t10b_bad:- none}; seen:${_t10b_seen:- none}; libs=$_t10b_libs"
+fi
+
+# T21/T22: the runner's lib-loading block, run as it stands in a copy of scripts/lib. `declare -p` answers for an
+# exported string as it does for a declared list, so a variable left in the caller's shell could stand in for a
+# suite's declaration and be stored under a key that does not name it.
+LOADFX="$TESTROOT/load"
+assert_fixture_dir "$LOADFX"
+mkdir -p "$LOADFX/lib"
+cp "$REPO_ROOT"/scripts/lib/*.sh "$LOADFX/lib/"
+awk '/^_REL_LIB=/ {s=1} /^# --- Whole-selection cache/ {exit} s {print}' "$RUNNER" > "$LOADFX/load.sh"
+printf '%s\n' 'case "$1" in lists) for _n in $(compgen -v | grep -E "^(AFFECTED_[A-Z0-9_]*|ALWAYS_ON_SUITES|CLOSURE_LEAF_FILES)$"); do declare -p "$_n"; done ;; flags) echo "$_AFF_LIB_OK $_ADC_LIB_OK ${_ADC_REC-unset}" ;; esac' >> "$LOADFX/load.sh"
+load_run() { ( cd "$LOADFX" && env "${@:2}" bash -euo pipefail load.sh "$1" 2>/dev/null ); }
+_stray=(AFFECTED_STRAY_SUITE_PATHS=lib/x.sh AFFECTED_CONSUMED_EDGES=stray ALWAYS_ON_SUITES=stray CLOSURE_LEAF_FILES=stray)
+cases=$((cases + 1))
+_t21a="$(load_run lists _NOOP=1)"; _t21b="$(load_run lists "${_stray[@]}")"
+_t21c="$(load_run lists AFFECTED_TESTS_SUT=keep | grep -c '^declare -x AFFECTED_TESTS_SUT=' || true)"
+if [[ "$(grep -c '_PATHS=' <<<"$_t21a")" -ge 100 && "$_t21a" == "$_t21b" && "$_t21c" == "1" ]]; then
+  pass "T21: declaration lists exported by the caller are ignored, and other AFFECTED_ variables are left alone"
+else
+  fail "T21: lists=$(grep -c '_PATHS=' <<<"$_t21a") sut-kept=$_t21c differing=[$(comm -13 <(sort <<<"$_t21a") <(sort <<<"$_t21b") | cut -c1-90 | tr '\n' ';')]"
+fi
+# T22: with the libs gone, an exported list must not read as "index present", nor an exported flag as "recording on".
+cases=$((cases + 1))
+_t22a="$(load_run flags _NOOP=1)"
+rm -f "$LOADFX/lib/test-affected-paths.sh" "$LOADFX/lib/test-affected-derive-cache.sh"
+_t22b="$(load_run flags "${_stray[@]}" _ADC_REC=1)"
+if [[ "$_t22a" == "1 1 0" && "$_t22b" == "0 0 0" ]]; then
+  pass "T22: with the libs absent, exported variables cannot fake the index or switch recording on"
+else
+  fail "T22: index/cache/recording with libs '$_t22a' (want '1 1 0'), without '$_t22b' (want '0 0 0')"
+fi
+
 echo
 if (( PASS + FAIL != cases )); then
   echo "[FATAL] verdict mismatch: PASS($PASS)+FAIL($FAIL) != cases($cases) — a row was skipped" >&2
   exit 2
 fi
-MIN_CASES=30
+MIN_CASES=37
 if (( cases < MIN_CASES )); then
   echo "[FATAL] only $cases cases ran — below the $MIN_CASES floor" >&2
   exit 2

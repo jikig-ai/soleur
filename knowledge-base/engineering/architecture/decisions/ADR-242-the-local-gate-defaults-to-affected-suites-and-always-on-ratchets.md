@@ -1473,8 +1473,9 @@ not restated here.
 ## Amendment — 2026-12-24 (#13221)
 
 The cold selection pass spent most of its CPU on work that grew with the square of the input: a dedupe string scanned on
-every recorded probe, a scan of the variable map for every token, and a scan of the file memo for every file. It is always
-cold in the ratchet lane, which uses a fresh worktree each run. The numbers are in the pull request.
+every recorded probe, a scan of the variable map for every token, and a scan of the file memo for every file. The derive
+cache is always cold in the ratchet lane, which uses a fresh worktree each run; only a retry on the same tree can skip the
+pass, through the shared whole-selection cache. The numbers are in the pull request.
 
 - **Decision 16, a second way to certify.** A pre-pass change that is meant to leave selection identical may be certified
   without the full bench when all four hold:
@@ -1493,16 +1494,27 @@ cold in the ratchet lane, which uses a fresh worktree each run. The numbers are 
   that way proves nothing. And the bench's median mixes its one cold run with warm repeats, so it does not show the cold cost.
 - **Decision 18** says the bench stays the identity contract "for every non-narrowing change". Read that as decision 16 with
   this amendment.
-- **Decision 21, the cache stays per-worktree.** A tier shared between worktrees was considered again and rejected. Any edit to
+- **Decision 21, the derive cache stays per-worktree.** A tier of derive records shared between worktrees was considered again and
+  rejected (the whole-selection cache is already shared and is unchanged). Any edit to
   `scripts/lib/test-affected-paths.sh` flushes every record, and most changes that add a suite edit that file; it would
   copy a wrong record into every worktree; and a cheaper derive helps on a flushed cache too, which a tier cannot.
 - **Decision 21, two claims corrected.** It says the `_FE_PROBESETS` slice gives a memo consumer the extractor's probes, and that the
-  cache "can never narrow a selection". Both were false in one case. When a file probed a path that an earlier file in the
+  cache "can never narrow a selection". Both were false, and the main case was this one. When a file probed a path that an earlier file in the
   same registration had already probed, the dedupe left the probe out of the later file's slice. A second registration that
   reached only the later file stored a record without that input, and creating the path later did not invalidate it, so the
   narrower selection was served. Recording is now append-only. A slice holds every probe its extraction made, `_adc_store`
-  checks the shape and drops repeats once, and it refuses a record in which one path has two results. An operand that cannot be
+  checks the shape and drops repeats once, and it refuses a record in which one kind of probe on one path has two results. An operand that cannot be
   written leaves a marker in the slice, so every consumer of that file refuses to store as well. Rows T13b to T13e of
   `scripts/test-affected-derive-cache.test.sh` hold this.
+- **Decision 21, two more inputs.** The key left out `scripts/lib/affected-glob.sh`, whose classifier decides the edge a `glob:` entry
+  becomes; it is now in the key, and row T10b fails when the span calls a function from any other sourced lib outside it. And a
+  declaration list exported by the caller counted as a declared one; the runner now drops those names before it loads the libs (T21, T22).
+- **Limits that remain.** (1) A file edited while a pass is running can still give a torn record (see decision 21). (2) A foreign copy of the
+  runner started by hand inside a worktree writes records under that worktree's key; the bench now switches the cache off for a
+  side given by path, nothing stops a person. (3) The shared whole-selection cache looks for gitignored files only under its
+  `SUITE_GLOBS`, so a probe of another ignored path could change without a new key; none was found among 47,067 probes.
 - **Growth is held by a work count, not a time.** `scripts/test-affected-derive.test.sh` counts trace lines at one size and at twice that size
-  for the variable lookup, the memo lookup and the store. A scan put back into any of them fails the row on any host.
+  for the variable lookup, the memo lookup and the store. A shell loop put back into any of them fails the row on any host.
+  Probe recording is held by its effect (what a slice contains), because a scan inside one string match is a single trace
+  line at any size. Growth in the number of different edges of one file is not covered: `_affected_in_list` still scans, and
+  real files have few.

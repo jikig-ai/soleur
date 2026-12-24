@@ -1177,6 +1177,13 @@ if [[ ! -f "$_REL_LIB" ]]; then
   echo "summary still reported green." >&2
   exit 2
 fi
+# The lists the two declaration libs own must come from them. `declare -p` also answers for a string exported by the
+# caller, so one left in a shell would stand in for a suite's declaration, and the derive cache would store the result
+# under a key that does not name it. Only these names: suites read other AFFECTED_ variables (AFFECTED_TESTS_SUT).
+for _rel_v in $(compgen -v AFFECTED_ || true); do
+  case "$_rel_v" in AFFECTED_*_PATHS|AFFECTED_CONSUMED_EDGES) unset -v "$_rel_v" ;; esac
+done
+unset -v ALWAYS_ON_SUITES CLOSURE_LEAF_FILES _rel_v
 # shellcheck source=scripts/lib/test-relevance-paths.sh
 source "$_REL_LIB"
 
@@ -1249,6 +1256,7 @@ fi
 # plain-classify arm. The lib itself is advisory-only — every failure falls back to a fresh derive.
 _ADC_LIB="$(dirname "${BASH_SOURCE[0]}")/lib/test-affected-derive-cache.sh"
 _ADC_LIB_OK=0
+_ADC_REC=0   # an exported 1 would switch recording on in a run that has no cache lib to reset it
 if [[ -f "$_ADC_LIB" ]]; then
   # shellcheck source=scripts/lib/test-affected-derive-cache.sh
   source "$_ADC_LIB" || true
@@ -3825,7 +3833,7 @@ _affected_normpath() {
     esac
     # The same four expressions in bash, one pass each, INCLUDING what they leave alone: one pass never looks at text
     # it has already produced, so it takes every second `..` of a run, and an empty segment (`a//..`) is not removed.
-    # Selection depends on both (rows N1 to N14 of scripts/test-affected-derive.test.sh).
+    # Selection depends on both (the N rows of scripts/test-affected-derive.test.sh).
     _NP="${_NP#./}"
     _NP="${_NP//\/.\///}"
     _out="" _post="$_NP"
@@ -3989,7 +3997,7 @@ _affected_buf_add() { # <path> [1 = the caller has just probed it and it exists]
 # runs and one pass can overshoot it. LIMIT: a trip stops resolution, so a LATER variable on the same line stays
 # `$VAR` and dies at the caller's `-e` filter -- an edge behind a value that large is not minted (the 12-pass
 # cap alone would have resolved it). Selection is identical on today's corpus (scripts/affected-prepass-bench.sh);
-# a future line that trips the cap can under-select, which is why a change here needs ADR-242 decision 16's identity proof.
+# a future line that trips the cap can under-select.
 _RV=""
 _affected_resolve_vars() {
   _RV="$1"
@@ -4005,6 +4013,7 @@ _affected_resolve_vars() {
       eval "_vi=\${_vx_$_want-}"
       [[ -n "$_vi" && "${_vn[$_vi]-}" == "$_want" ]] || break
     else
+      # No index: only a caller that brings its own _vn/_vv gets here (test rows R2 to R3e), never the extraction.
       for (( _vi=0; _vi<${#_vn[@]}; _vi++ )); do
         if [[ "${_vn[$_vi]}" == "$_want" ]]; then break; fi
       done
@@ -4123,8 +4132,8 @@ _affected_file_edges_uncached() {
   local -a _vn=() _vv=()
   local _vl _an _av
   while IFS= read -r _vl; do
-    # A plain line (ASCII, only blanks before the name) is split with string operations, because two regex matches per
-    # line were a fifth of the extraction. The grep below has already proved the shape `<blanks>NAME=`, so the text before the
+    # A plain line (ASCII, only blanks before the name) is split with string operations, which cost less than two regex
+    # matches per line. The grep below has already proved the shape `<blanks>NAME=`, so the text before the
     # first `=` IS the name, and the value follows the same two rules as the regexes: up to the LAST quote on the
     # line, else up to the first blank or quote and not empty. Anything else (`export`, `declare`, a non-ASCII byte: `.`
     # refuses an invalid one, if grep let it through) falls to the regexes, which stay the definition of the answer.

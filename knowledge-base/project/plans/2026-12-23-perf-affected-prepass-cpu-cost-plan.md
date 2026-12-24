@@ -45,7 +45,7 @@ lines being rewritten.
 - It reverses ADR-242 decision 21.
 - It would copy records with the bug below into every worktree.
 
-**Not claimed:** no log shows that the lane caused the machine restarts. The measured problem is CPU, not memory (60 MB peak).
+**Not claimed:** no log shows that the lane caused the machine restarts. The measured problem is CPU, not memory (about 60 to 120 MB peak for one pass, file cache included).
 
 ## Research Insights
 
@@ -86,7 +86,7 @@ Eight registrations took 888 s of the committed run's 1,691 s wall. The four lar
 - **Identity on bash 5.3.** All 639 rows that could be compared (class and ordered edges) match the records the committed derive wrote for the
   same tree.
 - **Identity on bash 3.2.57** (`bash:3.2` container with GNU grep and sed): 25 files, identical edge lists.
-- The diff is in `knowledge-base/project/specs/feat-one-shot-13221-faster-suite-selection/prototype-diff.md`, with a list of what it still lacks.
+- The prototype diff was kept beside this plan until Phase 2 replaced it. It is in the branch history as `prototype-diff.md`.
 
 ### The cache bug
 
@@ -205,7 +205,7 @@ error_reporting:
   fail_loud: "AFFECTED_UNRESOLVED on stdout with exit 4, or fallback=enumerate-unavailable"
 failure_modes:
   - mode: "a record is refused at store time (malformed probe entry or awk failure)"
-    detection: "misses stays above 0 on a warm rerun"
+    detection: "misses on a warm rerun rises above the known refusals (2: the suites that read .claude/hooks/devin-dispositions.tsv)"
     alert_route: "scripts/test-affected-derive-cache fails in CI"
   - mode: "the walk becomes slow again"
     detection: "the work-count rows in scripts/test-affected-derive.test.sh"
@@ -220,7 +220,7 @@ discoverability_test:
 
 ## Files to Edit
 
-- `scripts/test-all.sh`: `_affected_probe`, `_affected_normpath`, `_affected_edge_token`, `_affected_resolve_vars`, `_affected_file_edges`, `_affected_file_edges_uncached`,
+- `scripts/test-all.sh`: `_affected_probe`, `_affected_buf_add` (a second parameter), `_affected_normpath`, `_affected_edge_token`, `_affected_resolve_vars`, `_affected_file_edges`, `_affected_file_edges_uncached`,
   the slot reset beside `_FE_FILES=()`, and one new helper, `_affected_memo_key`. All inside the derive span. Also two comments that call the full bench
   mandatory: above `_AC_CLASS=""` and above `_RV=""`.
 - `scripts/lib/test-affected-derive-cache.sh`: `_adc_store` (dedupe and shape check), `_affected_classify_cached` and the slot declarations (drop
@@ -284,7 +284,7 @@ Phase 4 are the exception and run as capped background units, one after the othe
 
 ### Phase 2: the three quadratic costs (one commit each)
 
-Start from `prototype-diff.md`, but not from its slot reads (see the list at its top). Re-time after each commit.
+Start from the prototype diff, but not from its slot reads or its trust in inherited slots. Re-time after each commit.
 
 1. **Recording.** `_affected_probe` appends every probe. The memo replay appends the saved slice as one element. Remove `_ADC_REC_PSET`.
    - A slice is now everything the extraction probed, which fixes the bug.
@@ -341,6 +341,9 @@ Start from `prototype-diff.md`, but not from its slot reads (see the list at its
 
    Then run the local walk. If it is under 3.0, continue down the same list. If either target is still missed after the parser, the PR does not merge and the CTO agent rules
    again. Once both pass, the derive span and the cache lib are frozen. Any later edit to them reruns Phase 4.
+
+   **Outcome (2026-12-24).** The first local walk read 2.60, so all three went in: five prefilters in total and the assignment-line parser. The next
+   walk read 3.11 (`measurements.md`).
 
    Run the local walk in the two throwaway worktrees of Phase 4 step 2, with the runner's environment and shell options. The base stream can then resume from
    the walk's records if the commit has not changed. The head stream must start from an emptied cache.
@@ -559,7 +562,7 @@ it, because the slot name is the variable name.
 - [ ] **AC5 (cache bug).** T13b, T13c and the T13d cases marked RED fail on the merge base. T13b to T13e pass on the head.
 - [ ] **AC6 (no regrowth).** The variable, memo, store and recording rows fail on the merge base and pass on the head. `measurements.md` lists every Guard Contract mutation with the row that went RED.
 - [ ] **AC7 (nothing weakened).** No existing row in the two derive suites, `scripts/test-all-affected.test.sh` or `scripts/test-affected-kb-consumers.test.sh` is edited or removed. `MIN_CASES` only goes up.
-- [ ] **AC8 (memory).** Peak memory for one pass is recorded for base and head in the PR body (base: 60 MB).
+- [ ] **AC8 (memory).** Peak memory for one pass is recorded for base and head in the PR body (base: 66 to 115 MB over three walks).
 - [ ] **AC9 (lint).** `python3 scripts/lint-shell-trace-credential-refusal.py --changed --base origin/main` passes.
 - [ ] **AC10 (issue link).** If either ratio is missed, the PR does not merge. `Closes #13221` only if AC1 to AC4 hold and `select+enum` in the median reading is at most 135 s. If the ratios hold and
       the seconds do not, use `Ref #13221` and leave the issue open. `Ref #14170` in either case.

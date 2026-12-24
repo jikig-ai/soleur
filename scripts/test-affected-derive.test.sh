@@ -288,7 +288,7 @@ grows W2 "memo lookups grow with the lookups, not with files x lookups" 600 150 
 
 # W3: the store does no per-probe work in bash.
 git -C "$FXW" init -q
-for _cf in scripts/test-all.sh scripts/lib/test-affected-paths.sh scripts/lib/test-relevance-paths.sh scripts/lib/test-affected-derive-cache.sh; do
+for _cf in scripts/test-all.sh scripts/lib/test-affected-paths.sh scripts/lib/test-relevance-paths.sh scripts/lib/test-affected-derive-cache.sh scripts/lib/affected-glob.sh; do
   printf 'marker v1\n' > "$FXW/$_cf"
 done
 store_work() {
@@ -349,6 +349,8 @@ cases=$((cases + 1)); np_row N9 'a/[ab]/../b' 'a/b'
 cases=$((cases + 1)); np_row N10 'a/b\c/../d' 'a/d'
 cases=$((cases + 1)); np_row N11 'a/m&n/../b' 'a/b'
 cases=$((cases + 1)); np_row N12 'a/b/c.sh' 'a/b/c.sh'
+cases=$((cases + 1)); np_row N15 '././a/../b' 'b'
+cases=$((cases + 1)); np_row N16 'a//..' 'a//..'
 if [[ -z "$_r3d_loc" ]]; then
   skip_or_fail "N13" "a UTF-8 locale (C.UTF-8, en_US.UTF-8)"
   skip_or_fail "N14" "a UTF-8 locale (C.UTF-8, en_US.UTF-8)"
@@ -414,6 +416,15 @@ else
   _i4="$(LC_ALL=$_i4_loc derive_run "$FXW" 'set -euo pipefail; _affected_reset_edges; _affected_file_edges accent.sh; printf "%s END" "${_AC_EDGES[*]-}"' 2>&1)"
   if [[ "$_i4" == "^lib/helper.sh END" ]]; then pass "I4: a non-ASCII variable name is skipped, not fatal ($_i4_loc)"; else fail "I4($_i4_loc): '${_i4:0:200}'"; fi
 fi
+# I6: the skipped name comes LAST in the file, so the index meets it first and must still go on to the others.
+if [[ -z "$_i4_loc" ]]; then
+  skip_or_fail "I6" "a locale where [A-Za-z_] matches an accented letter (en_US.UTF-8)"
+else
+  cases=$((cases + 1))
+  printf 'X="lib/helper.sh"\n\303\251="lib/second.sh"\nbash "$X"\n' > "$FXW/accent-last.sh"
+  _i6="$(LC_ALL=$_i4_loc derive_run "$FXW" 'set -euo pipefail; _affected_reset_edges; _affected_file_edges accent-last.sh; printf "%s END" "${_AC_EDGES[*]-}"' 2>&1)"
+  if [[ "$_i6" == "^lib/helper.sh END" ]]; then pass "I6: a non-ASCII name does not stop the names before it from being indexed"; else fail "I6($_i4_loc): '${_i6:0:200}'"; fi
+fi
 # I5 (must-PASS): all names different, and a file with no variables, resolve as before under errexit.
 cases=$((cases + 1))
 printf 'A1="lib/helper.sh"\nB1="lib/second.sh"\nbash "$B1"\nbash "$A1"\n' > "$FXW/distinct.sh"
@@ -465,6 +476,40 @@ _p3="$(derive_run "$FXW" 'for f in plain.sh exported.sh; do
     '"$TRACE_ON"'; _affected_file_edges_uncached "$f"; '"$TRACE_OFF"'
     printf "%s;" "$(grep -c "=~ .*declare" trace.out)"; done' 2>/dev/null)"
 if [[ "$_p3" == "0;1;" ]]; then pass "P3: plain assignment lines never reach the regexes"; else fail "P3: regex matches '${_p3:0:160}' (want '0;1;')"; fi
+
+# P4: an unquoted value ends at a tab as it does at a space.
+cases=$((cases + 1))
+printf 'B=lib\tz\nbash "$B/helper.sh"\n' > "$FXW/tabval.sh"
+_p4="$(derive_run "$FXW" '_affected_reset_edges; _affected_file_edges tabval.sh; printf "%s" "${_AC_EDGES[*]-}"' 2>&1)"
+if [[ "$_p4" == "^lib/helper.sh" ]]; then pass "P4: a tab ends an unquoted value"; else fail "P4: '${_p4:0:200}'"; fi
+
+# ---- #13221: a cheap string test in front of a pattern never refuses what the pattern would match ------------------
+# _affected_edge_token asks for a literal before it tries a pattern. One row per spelling behind each such test, driven on
+# the token itself with the file's directory set to `s`, and the expected edge written out: a test that became narrower
+# than its pattern leaves that spelling without its edge.
+mkdir -p "$FXW/s" "$FXW/pkg"
+: > "$FXW/s/h.sh"; : > "$FXW/pkg/mod.py"
+tok_row() { # tok_row <id> <token> <expected edges>
+  local _got
+  _got="$(TK="$2" derive_run "$FXW" 'f() { local _fdir=s; _FE_BUF=(); _affected_edge_token "$TK"; printf "%s" "${_FE_BUF[*]-}"; }; f' 2>&1)"
+  if [[ "$_got" == "$3" ]]; then pass "$1: $2 -> $3"; else fail "$1: $2: got '${_got:0:160}' (want '$3')"; fi
+}
+cases=$((cases + 1)); tok_row K1 '$(dirname "$0")/h.sh' s/h.sh
+cases=$((cases + 1)); tok_row K2 '$(dirname "${BASH_SOURCE[0]}")/h.sh' s/h.sh
+cases=$((cases + 1)); tok_row K3 'lib" || D="/helper.sh' lib/helper.sh
+cases=$((cases + 1)); tok_row K4 '$(cd "$(dirname "$0")/.." && pwd)/lib/helper.sh' lib/helper.sh
+cases=$((cases + 1)); tok_row K5 '$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)/lib/helper.sh' lib/helper.sh
+cases=$((cases + 1)); tok_row K6 '$(cd "lib" && pwd)/helper.sh' lib/helper.sh
+cases=$((cases + 1)); tok_row K7 '$(cd "$UNKNOWN" && pwd)/h.sh' s/h.sh
+cases=$((cases + 1)); tok_row K8 '$(cd "$UNKNOWN" && pwd -P)/h.sh' s/h.sh
+cases=$((cases + 1)); tok_row K9 '$HERE/h.sh' s/h.sh
+cases=$((cases + 1)); tok_row K10 '${HERE}/h.sh' s/h.sh
+cases=$((cases + 1)); tok_row K11 '$SCRIPT_DIR/h.sh' s/h.sh
+cases=$((cases + 1)); tok_row K12 '${SCRIPT_DIR}/h.sh' s/h.sh
+cases=$((cases + 1)); tok_row K13 '$REPO_ROOT/lib/helper.sh' lib/helper.sh
+cases=$((cases + 1)); tok_row K14 '${REPO_ROOT}/lib/helper.sh' lib/helper.sh
+cases=$((cases + 1)); tok_row K15 '$ROOT_DIR/lib/helper.sh' lib/helper.sh
+cases=$((cases + 1)); tok_row K16 'pkg.mod' pkg/mod.py
 
 # ---- the bench: compare logic and dispatch ----------------------------------------------------------
 # A stream is N AFFECTED_SELECTED rows (label, bit, class, edges) and a summary whose of= is N.
@@ -632,6 +677,12 @@ cases=$((cases + 1))
 mk_runner "$B/run.ci" "$B/sel.base" "$B/enum.base" '[[ -z "${CI:-}${SOLEUR_TEST_FORCE_ALL:-}" ]] || { echo "AFFECTED_SELECTED	poisoned	1	always_on	"; exit 0; }'
 _o="$( cd "$REPO_ROOT" && CI=1 SOLEUR_TEST_FORCE_ALL=1 bash "$BENCH" --base-runner "$B/run.base" --head-runner "$B/run.ci" --probe README.md --runs 1 2>&1 )"; _rc=$?
 if [[ "$_rc" == "0" ]]; then pass "R7n: the child runs without CI or SOLEUR_TEST_FORCE_ALL even when the bench shell has them (rc 0)"; else fail "R7n: rc=$_rc ${_o:0:300}"; fi
+
+# A runner named by path runs in the live worktree, so its records would land in the cache the next local run trusts.
+cases=$((cases + 1))
+mk_runner "$B/run.adc" "$B/sel.base" "$B/enum.base" '[[ "${SOLEUR_AFFECTED_DERIVE_CACHE:-}" == 0 ]] || { echo "AFFECTED_SELECTED	poisoned	1	always_on	"; exit 0; }'
+_o="$( cd "$REPO_ROOT" && env -u SOLEUR_AFFECTED_DERIVE_CACHE bash "$BENCH" --base-runner "$B/run.base" --head-runner "$B/run.adc" --probe README.md --runs 1 2>&1 )"; _rc=$?
+if [[ "$_rc" == "0" ]]; then pass "R7q: a runner named by path runs with the derive cache off (rc 0)"; else fail "R7q: rc=$_rc ${_o:0:300}"; fi
 
 cases=$((cases + 1))
 mk_runner "$B/run.crash" "$B/sel.base" "$B/enum.base" 'case "$*" in *--print-selection*) exit 7 ;; esac'
@@ -1663,7 +1714,7 @@ if (( PASS + FAIL != cases )); then
   echo "[FATAL] verdict mismatch: PASS($PASS)+FAIL($FAIL) != cases($cases) — a row was skipped" >&2
   exit 2
 fi
-MIN_CASES=145
+MIN_CASES=188
 if (( cases + SKIPPED < MIN_CASES )); then
   echo "[FATAL] only $cases cases ran (+$SKIPPED skipped) — below the $MIN_CASES floor" >&2
   exit 2

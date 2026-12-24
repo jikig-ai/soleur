@@ -77,11 +77,40 @@ Each was applied once to a scratch copy after the unmutated suites passed. The r
 Mutation 5.3 passed at first: GNU grep drops a line with an invalid byte in a UTF-8 locale, so the row never reached the check. The
 row now reads with `grep -a`.
 
+### Added after the review (rulings D22 to D30)
+
+The first list came from the Guard Contract, which has no row for the prefilters. These were applied the same way: 24 of 24 RED, and the
+cache group (2.1 to 2.h) was repeated: 9 of 9.
+
+| Id | Edit | Row |
+|---|---|---|
+| 6.1, 6.2 | `dirname` prefilter asks for the braced form only, or for `$0` only | K1, K2 |
+| 6.3 | fallback-residue prefilter asks for one more character | K3 |
+| 6.4, 6.5 | either `$(cd` prefilter asks for more than `$(cd` | K4, K7 |
+| 6.6, 6.7 | `$` prefilter asks for `${`, or for `$` and a letter | K9, K10 |
+| 6.8 | dotted-name prefilter asks for `.py` | K16 |
+| 6.9, 6.10 | no `./` strip per pass; no empty-segment test in the last step | N15, N16 |
+| 6.11 | unquoted value cut at a space only | P4 |
+| 6.12 | `break` instead of `continue` at a non-ASCII name | I6 |
+| 6.13, 6.14 | bench leaves the derive cache on, or tests the condition the wrong way round | R7q |
+| 7.1, 7.2 | glob classifier not in the key | T20, T10b |
+| 7.3 | the span calls a function from another sourced lib | T10b |
+| 7.4, 7.5 | caller's `_PATHS` lists kept; every `AFFECTED_` name removed | T21 |
+| 7.6 | caller's `ALWAYS_ON_SUITES` kept | T22 |
+| 7.7 | caller's recording flag kept | T22 |
+| 7.8, 7.9, 7.10 | no check of the bad mark; no hash count check; four fields accepted | T13d-8, T13d-9, T13d-10 |
+
+Not seen by any row: a scan inside one string match (one trace line at any size), and growth in the number of different edges of one file.
+
+After these fixes: every span function (`declare -f`, 17 of them) and the span's 13 top-level lines equal `bc476ab290`, and the 472 arrays the libs
+declare are the same before and after in a clean environment. So the identity evidence above still holds. Suites: bash 5, 188 and 37 rows; bash
+3.2.57, 185 rows with 3 skipped, and 37.
+
 ## First cost gate, at `6822176f05`
 
 | Reading | Before | After | Ratio | Target |
 |---|---|---|---|---|
-| CI, run 51554898998, `select+enum` over tail | 7.22 (281.3 s / 39.0 s, run 51379084922) | 1.91 (94.8 s / 49.5 s) | - | 2.2 or less: met |
+| CI, run 51554898998, `select+enum` over tail | 7.21 (281.3 s / 39.0 s, run 51379084922) | 1.92 (94.8 s / 49.5 s) | - | 2.2 or less: under it, provisional |
 | Local, one cold pass per side, alternating minutes, one core | 796.4 CPU-s, 91 MB peak | 306.4 CPU-s, 61 MB peak | 2.60 | 3.0 or more: missed |
 
 The local streams were byte-identical over all 891 rows, both sides with `hits=0`. A warm pass on the new side costs 44.5 CPU-s. Both sides pay that part.
@@ -101,9 +130,17 @@ locale: no difference.
 
 | Reading | Before | After | Ratio | Target |
 |---|---|---|---|---|
-| CI, run 51582778060 | 7.22 | 1.97 (109.7 s / 55.7 s) | - | 2.2 or less: met |
+| CI, run 51582778060 | 7.21 (run 51379084922) | 1.97 (109.7 s / 55.7 s) | - | 2.2 or less: under it, provisional |
 | Local CPU, one cold pass per side | 652.0 CPU-s | 209.5 CPU-s | 3.11 | 3.0 or more: met |
 | Local user-mode instructions, same passes | 3,172G | 528G | 6.0 | none set |
+
+The CI rows are single readings, so they are provisional: the gate is the median of three on the final head (ruling D20), and those are
+quoted in the pull request. One reading is worth little here. The code got 17% cheaper in instructions between the two gates, yet the ratio
+went from 1.92 to 1.97, so the runner alone moves it by more than the distance to 2.2. The CI figure before the change is one run too; on
+`main` the ratio ranged from 5.5 to 7.3.
+
+The local figure is one walk per side in alternating slices, 3.7% above its target, with no repeat to give a spread. CPU time fell less than
+instructions did. The counter covers user mode only, so time in the kernel is in the first figure and not in the second.
 
 Peak memory of that pass: 115 MB before, 122 MB after. Across the three walks it read 91, 66 and 115 MB before, and 61, 34 and 122 MB after. The
 figure includes file cache, so it moves with the host and shows no difference between the sides.
@@ -121,7 +158,7 @@ same minute, and nothing else of this work ran beside it.
 | Per file, bash 3.2.57 (musl, `C.UTF-8`), files with a `/..` path, a non-ASCII assignment or over 100 assignments | 1,145 files, 2,656 edges, 55,293 probes | 0 |
 | Whole stream, cold, both sides `hits=0`, two walks | 894 rows | 0 (`--compare-only` exits 0) |
 | Whole stream, warm new side | 894 rows, `derived=0`, 2 misses | 0 |
-| Stored records | 892 on both sides | see below |
+| Stored records | 892 stored by both sides, one more by the old side only | see below |
 
 Records, all explained:
 

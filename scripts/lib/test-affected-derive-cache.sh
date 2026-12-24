@@ -29,10 +29,13 @@
 #   end                   — trailer; a truncated record never carries it, so a cut file can never
 #                         serve a PARTIAL edge set as a hit. Must be last; nothing follows it.
 #
-# The recording state (_ADC_REC, _ADC_REC_PROBES, _ADC_REC_READS and the read set's shadow) is written
-# by the runner's _affected_probe/_affected_rec_read, which live INSIDE the runner's derive span so
-# the extraction harness carries them. The probe list is append-only: an element is one probe, or a
-# memo slice of many, newline-separated. _adc_store splits, checks and deduplicates it once.
+# The recording state (_ADC_REC, _ADC_REC_BAD, _ADC_REC_PROBES, _ADC_REC_READS and the read set's
+# shadow) is written by the runner's _affected_probe/_affected_rec_read, which live INSIDE the
+# runner's derive span so the extraction harness carries them; _affected_file_edges also appends a
+# memo slice, and sets _ADC_REC_BAD when the entry it replays was extracted without recording. The
+# probe list is append-only: an element is one probe, a memo slice of many (newline-separated), or the
+# one-field marker `unrecordable` for an operand no record can hold. _adc_store splits, checks and
+# deduplicates the list once; the marker fails its three-field check, so the record is refused.
 #
 # Bash 3.2-safe: no declare -A/declare -n; eval-by-name for array indirection; no sha256sum/date -d/
 # readlink -f — `git hash-object` is already a runner dependency.
@@ -47,7 +50,7 @@ _ADC_READY=-1        # -1 unresolved, 0 unusable (degrade), 1 usable
 _ADC_ROOT=""
 _ADC_DIR=""
 _ADC_DIRREADY=0      # mkdir+chmod hoisted to once per process
-_ADC_CODEHASH=""     # blob id of the derive-code preimage (the four files below)
+_ADC_CODEHASH=""     # blob id of the derive-code preimage (the files below)
 _ADC_PRUNED=0        # the 30-day find sweep runs once per process, on first successful store
 _ADC_NOTE=0          # at most one stderr degrade note per process
 _ADC_HITS=0
@@ -58,7 +61,7 @@ _ADC_DERIVED=0       # record parsed but INPUT validation failed (read-hash or p
 # Declared here AND guarded with :- at the use site so the runner's probe wrapper works when this
 # lib was never sourced (degrade-never-block, the _AFF_LIB class of contract).
 _ADC_REC=0
-_ADC_REC_BAD=0       # set by _affected_probe on an operand that can never be written faithfully
+_ADC_REC_BAD=0       # 1 = refuse this record: an unwritable operand, or a memo entry with no probe slice
 _ADC_REC_PROBES=()
 _ADC_REC_READS=()
 _ADC_REC_RSET=$'\n'
@@ -69,6 +72,7 @@ _ADC_CODEFILES=(
   scripts/lib/test-affected-paths.sh
   scripts/lib/test-relevance-paths.sh
   scripts/lib/test-affected-derive-cache.sh
+  scripts/lib/affected-glob.sh   # _affected_glob_split decides the edge a glob: entry becomes
 )
 
 # --- plumbing ----------------------------------------------------------------------------------------
@@ -263,8 +267,7 @@ _adc_store() { # <label> <key>
   local _label="$1" _key="$2"
   local _rec="$_ADC_DIR/$_key.rec" _tmp="$_ADC_DIR/.$_key.tmp.$$"
   local _p _i
-  # A poisoned input (a probe operand carrying \n/\t) can never be written faithfully — one bad
-  # operand refuses the whole record rather than store an under-recorded input set.
+  # Marked bad while recording (see _affected_probe and _affected_file_edges in the runner): refuse.
   if (( ${_ADC_REC_BAD:-0} == 1 )); then return 0; fi
   # A path carrying a tab or newline would misparse on read — refuse the whole record rather than
   # write a subset (an under-recorded input set would serve a stale hit later). Symlinked reads
