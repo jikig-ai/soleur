@@ -43,6 +43,8 @@ ratchet lane, the full battery, an `--affected` run (this diff turns it into the
 
 ## 5. Record and ship
 
+Tasks 5.3 to 5.5 run on the final commit, so they cannot be ticked here without changing it. Their results are in pull request #14605.
+
 - [x] 5.1 Amend ADR-242 decisions 16, 18 and 21. Correct the bench recipe comment.
 - [x] 5.2 Run the two derive suites directly, capped (4.4 s and 1.4 s in CI), and the credential-trace lint on the changed files.
 - [ ] 5.3 Push and rely on CI's required `test` check on the pushed head.
