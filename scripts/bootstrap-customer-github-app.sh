@@ -1,42 +1,55 @@
 #!/usr/bin/env bash
-# ADR-350 (Wave 3B PR 1) — Staged manifest-conversion bootstrap for the least-privilege
-# Customer GitHub App (CUSTOMER_GITHUB_APP_*).
+# ADR-350 — Staged bootstrap, key rotation, binding verification, and audited webhook
+# redelivery for the least-privilege Customer GitHub App (CUSTOMER_GITHUB_APP_*).
 #
 # Preserves the #4115 drift-guard detection invariant (zero online Doppler write callback
 # in the web app) and ADR-241 D10 Tier-B key custody (CUSTOMER_GITHUB_APP_PRIVATE_KEY is
-# written ONLY to soleur-github-app/prd; non-secret CUSTOMER_GITHUB_APP_ID goes to soleur/prd).
+# stored ONLY in soleur-github-app/prd and retired copies ONLY in soleur-github-app/prd_retired;
+# non-secret CUSTOMER_GITHUB_APP_ID goes to soleur/prd). Strictly customer-only.
 #
 # Usage:
-#   Stage 1 (render org manifest submission form for the 1-click GitHub App creation):
-#     bash scripts/bootstrap-customer-github-app.sh --stage 1 [--org jikig-ai] [--domain app.soleur.ai] [--out /tmp/create-customer-app.html]
-#
-#   Stage 2 (preflight -> convert ?code -> 0600 tmpfs PEM -> store PEM in soleur-github-app/prd ->
-#            align webhook secret -> verify GET /app permissions+events -> store App ID last -> shred tmpfs):
-#     bash scripts/bootstrap-customer-github-app.sh --stage 2 --code <GITHUB_CONVERSION_CODE> [--domain app.soleur.ai] --apply-doppler
-#
-#   Webhook alignment (read-only Doppler -> customer JWT -> PATCH /app/hook/config -> shred tmpfs):
+#   Stage 1 (render org manifest submission form):
+#     bash scripts/bootstrap-customer-github-app.sh --stage 1 [--org jikig-ai] [--domain app.soleur.ai] [--out <path.html>]
+#   Stage 2 (single-use manifest conversion -> Tier-B PEM -> webhook align -> GET /app verify -> App ID):
+#     bash scripts/bootstrap-customer-github-app.sh --stage 2 --code <CODE> [--domain app.soleur.ai] --apply-doppler [--allow-disk-tmp]
+#   Webhook alignment:
 #     bash scripts/bootstrap-customer-github-app.sh --stage webhook-align [--domain app.soleur.ai]
-#
-#   Resolve an installation binding (read-only Doppler -> customer JWT -> GET installation -> three non-secret fields):
+#   Resolve installation binding:
 #     bash scripts/bootstrap-customer-github-app.sh --stage resolve-binding <installation_id>
-#
-#   Verify a Gate-A partner binding before activation (DPA register + whole-map Doppler JSON + optional live customer-JWT check):
-#     bash scripts/bootstrap-customer-github-app.sh --stage verify-binding --record-id <RECORD_ID> (--installation-id <ID> | --pre-install) [--supersedes <OLD_RECORD_ID>] [--require-committed] [--register <path>] [--bindings <path>] [--bindings-json-file <path>]
+#   Verify Gate-A binding:
+#     bash scripts/bootstrap-customer-github-app.sh --stage verify-binding --record-id <ID> (--installation-id <ID> | --pre-install) [--supersedes <OLD>] [--require-committed] [--register <path>] [--bindings <path>] [--bindings-json-file <path>]
+#   Tier-B private-key rotation (#14426):
+#     bash scripts/bootstrap-customer-github-app.sh --stage rotate-key-park [--apply-doppler] [--resume]
+#     bash scripts/bootstrap-customer-github-app.sh --stage rotate-key-install --pem-file <path> [--apply-doppler] [--resume]
+#     bash scripts/bootstrap-customer-github-app.sh --stage rotate-key-verify [--expect-retired-revoked --expected-retired-fingerprint <fp>] [--prune-retired --apply-doppler]
+#   Audited customer webhook redelivery (#14430):
+#     bash scripts/bootstrap-customer-github-app.sh --stage redeliver-webhooks --since <ISO-8601-UTC> [--until <ISO-8601-UTC>] [--installation-id <ID>] [--include-2xx] [--event <name>] [--max-redeliveries <1..200>] [--audit-log <non-repo-path>] [--register <path>] [--bindings <path>] [--bindings-json-file <path>] [--apply]
 set -euo pipefail
 
-# Refuse shell trace modes that would print secret values to stderr (#7797).
+# Refuse shell trace modes that would print secret values to stderr (#7797): must fire BEFORE sourcing libraries.
 case "$-" in
   *x*) printf '[FATAL] refusing to run under xtrace: this script handles a live credential and -x would print it (see #7797)\n' >&2; exit 78 ;;
 esac
-if [[ "${SHELLOPTS:-}" == *xtrace* ]]; then
-  echo "ERROR: refusing to run with SHELLOPTS=xtrace" >&2
-  exit 78
-fi
+case ":${SHELLOPTS:-}:" in
+  *:xtrace:*) printf '[FATAL] refusing to run under xtrace: this script handles a live credential and -x would print it (see #7797)\n' >&2; exit 78 ;;
+esac
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd -P)"
+# shellcheck source=scripts/lib/bearer-curl.sh
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/lib/bearer-curl.sh" || {
+  printf 'ERROR: failed to load %s/lib/bearer-curl.sh\n' "$SCRIPT_DIR" >&2
+  exit 1
+}
+
+readonly CUSTOMER_APP_SLUG="soleur-customer"
+readonly CANONICAL_GITHUB_API_BASE="https://api.github.com"
+readonly MAX_DELIVERY_PAGES=50
+readonly EMPTY_SHA256_B64="47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="
+
 MANIFEST_TEMPLATE="$REPO_ROOT/apps/web-platform/infra/github-app-customer-manifest.json"
-GITHUB_API_BASE="${BOOTSTRAP_GITHUB_API_BASE:-https://api.github.com}"
+GITHUB_API_BASE="${BOOTSTRAP_GITHUB_API_BASE:-$CANONICAL_GITHUB_API_BASE}"
 RETRY_SLEEP="${BOOTSTRAP_RETRY_SLEEP:-2}"
 
 STAGE=""
@@ -52,11 +65,23 @@ VERIFY_REQUIRE_COMMITTED=0
 VERIFY_REGISTER="$REPO_ROOT/knowledge-base/legal/customer-dpa-register.md"
 VERIFY_BINDINGS="$REPO_ROOT/apps/web-platform/server/github/gate-a-binding-records.json"
 VERIFY_BINDINGS_JSON_FILE=""
-VERIFY_FLAG_USED=0
 APPLY_DOPPLER=0
+APPLY_ACTION=0
+RESUME_FLAG=0
+ROTATE_PEM_FILE=""
+EXPECT_RETIRED_REVOKED=0
+EXPECTED_RETIRED_FP=""
+PRUNE_RETIRED=0
+REDELIVER_SINCE=""
+REDELIVER_UNTIL=""
+REDELIVER_INCLUDE_2XX=0
+REDELIVER_EVENTS=()
+REDELIVER_MAX=50
+REDELIVER_AUDIT_LOG=""
 ALLOW_EPHEMERAL=0
 ALLOW_DISK_TMP=0
 POSITIONAL=()
+USED_FLAGS=()
 
 usage() {
   cat <<'EOF'
@@ -66,6 +91,10 @@ Usage:
   bootstrap-customer-github-app.sh --stage webhook-align [--domain app.soleur.ai]
   bootstrap-customer-github-app.sh --stage resolve-binding <installation_id>
   bootstrap-customer-github-app.sh --stage verify-binding --record-id <RECORD_ID> (--installation-id <ID> | --pre-install) [--supersedes <OLD_RECORD_ID>] [--require-committed] [--register <path>] [--bindings <path>] [--bindings-json-file <path>]
+  bootstrap-customer-github-app.sh --stage rotate-key-park [--apply-doppler] [--resume]
+  bootstrap-customer-github-app.sh --stage rotate-key-install --pem-file <path> [--apply-doppler] [--resume]
+  bootstrap-customer-github-app.sh --stage rotate-key-verify [--expect-retired-revoked --expected-retired-fingerprint <fp>] [--prune-retired --apply-doppler]
+  bootstrap-customer-github-app.sh --stage redeliver-webhooks --since <ISO-8601-UTC> [--until <ISO-8601-UTC>] [--installation-id <ID>] [--include-2xx] [--event <pull_request|workflow_run|issues|push>] [--max-redeliveries <1..200>] [--audit-log <non-repo-path.jsonl>] [--register <path>] [--bindings <path>] [--bindings-json-file <path>] [--apply]
 EOF
 }
 
@@ -88,41 +117,105 @@ is_valid_record_id() {
   return 0
 }
 
+flag_used() {
+  local want="$1" f
+  for f in "${USED_FLAGS[@]+"${USED_FLAGS[@]}"}"; do
+    [[ "$f" == "$want" ]] && return 0
+  done
+  return 1
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --stage) [[ $# -ge 2 ]] || { echo "ERROR: --stage requires a value" >&2; exit 2; }; STAGE="$2"; shift 2 ;;
-    --org) [[ $# -ge 2 ]] || { echo "ERROR: --org requires a value" >&2; exit 2; }; APP_ORG="$2"; shift 2 ;;
-    --domain) [[ $# -ge 2 ]] || { echo "ERROR: --domain requires a value" >&2; exit 2; }; APP_DOMAIN="$2"; shift 2 ;;
-    --out) [[ $# -ge 2 ]] || { echo "ERROR: --out requires a value" >&2; exit 2; }; OUT_HTML="$2"; shift 2 ;;
-    --code) [[ $# -ge 2 ]] || { echo "ERROR: --code requires a value" >&2; exit 2; }; CONVERSION_CODE="$2"; shift 2 ;;
-    --record-id) [[ $# -ge 2 && -n "$2" ]] || { echo "ERROR: --record-id requires a non-empty value" >&2; exit 2; }; VERIFY_RECORD_ID="$2"; VERIFY_FLAG_USED=1; shift 2 ;;
-    --supersedes) [[ $# -ge 2 && -n "$2" ]] || { echo "ERROR: --supersedes requires a non-empty value" >&2; exit 2; }; VERIFY_SUPERSEDES="$2"; VERIFY_FLAG_USED=1; shift 2 ;;
-    --installation-id) [[ $# -ge 2 && -n "$2" ]] || { echo "ERROR: --installation-id requires a non-empty value" >&2; exit 2; }; INSTALLATION_ID="$2"; VERIFY_FLAG_USED=1; shift 2 ;;
-    --pre-install) VERIFY_PRE_INSTALL=1; VERIFY_FLAG_USED=1; shift ;;
-    --require-committed) VERIFY_REQUIRE_COMMITTED=1; VERIFY_FLAG_USED=1; shift ;;
-    --register) [[ $# -ge 2 && -n "$2" ]] || { echo "ERROR: --register requires a non-empty value" >&2; exit 2; }; VERIFY_REGISTER="$2"; VERIFY_FLAG_USED=1; shift 2 ;;
-    --bindings) [[ $# -ge 2 && -n "$2" ]] || { echo "ERROR: --bindings requires a non-empty value" >&2; exit 2; }; VERIFY_BINDINGS="$2"; VERIFY_FLAG_USED=1; shift 2 ;;
-    --bindings-json-file) [[ $# -ge 2 && -n "$2" ]] || { echo "ERROR: --bindings-json-file requires a non-empty value" >&2; exit 2; }; VERIFY_BINDINGS_JSON_FILE="$2"; VERIFY_FLAG_USED=1; shift 2 ;;
-    --apply-doppler) APPLY_DOPPLER=1; shift ;;
-    --allow-ephemeral-conversion) ALLOW_EPHEMERAL=1; shift ;;
-    --allow-disk-tmp) ALLOW_DISK_TMP=1; shift ;;
+    --stage) [[ $# -ge 2 ]] || { echo "ERROR: --stage requires a value" >&2; exit 2; }; STAGE="$2"; USED_FLAGS+=("--stage"); shift 2 ;;
+    --org) [[ $# -ge 2 ]] || { echo "ERROR: --org requires a value" >&2; exit 2; }; APP_ORG="$2"; USED_FLAGS+=("--org"); shift 2 ;;
+    --domain) [[ $# -ge 2 ]] || { echo "ERROR: --domain requires a value" >&2; exit 2; }; APP_DOMAIN="$2"; USED_FLAGS+=("--domain"); shift 2 ;;
+    --out) [[ $# -ge 2 ]] || { echo "ERROR: --out requires a value" >&2; exit 2; }; OUT_HTML="$2"; USED_FLAGS+=("--out"); shift 2 ;;
+    --code) [[ $# -ge 2 ]] || { echo "ERROR: --code requires a value" >&2; exit 2; }; CONVERSION_CODE="$2"; USED_FLAGS+=("--code"); shift 2 ;;
+    --record-id) [[ $# -ge 2 && -n "$2" ]] || { echo "ERROR: --record-id requires a non-empty value" >&2; exit 2; }; VERIFY_RECORD_ID="$2"; USED_FLAGS+=("--record-id"); shift 2 ;;
+    --supersedes) [[ $# -ge 2 && -n "$2" ]] || { echo "ERROR: --supersedes requires a non-empty value" >&2; exit 2; }; VERIFY_SUPERSEDES="$2"; USED_FLAGS+=("--supersedes"); shift 2 ;;
+    --installation-id) [[ $# -ge 2 && -n "$2" ]] || { echo "ERROR: --installation-id requires a non-empty value" >&2; exit 2; }; INSTALLATION_ID="$2"; USED_FLAGS+=("--installation-id"); shift 2 ;;
+    --pre-install) VERIFY_PRE_INSTALL=1; USED_FLAGS+=("--pre-install"); shift ;;
+    --require-committed) VERIFY_REQUIRE_COMMITTED=1; USED_FLAGS+=("--require-committed"); shift ;;
+    --register) [[ $# -ge 2 && -n "$2" ]] || { echo "ERROR: --register requires a non-empty value" >&2; exit 2; }; VERIFY_REGISTER="$2"; USED_FLAGS+=("--register"); shift 2 ;;
+    --bindings) [[ $# -ge 2 && -n "$2" ]] || { echo "ERROR: --bindings requires a non-empty value" >&2; exit 2; }; VERIFY_BINDINGS="$2"; USED_FLAGS+=("--bindings"); shift 2 ;;
+    --bindings-json-file) [[ $# -ge 2 && -n "$2" ]] || { echo "ERROR: --bindings-json-file requires a non-empty value" >&2; exit 2; }; VERIFY_BINDINGS_JSON_FILE="$2"; USED_FLAGS+=("--bindings-json-file"); shift 2 ;;
+    --apply-doppler) APPLY_DOPPLER=1; USED_FLAGS+=("--apply-doppler"); shift ;;
+    --apply) APPLY_ACTION=1; USED_FLAGS+=("--apply"); shift ;;
+    --resume) RESUME_FLAG=1; USED_FLAGS+=("--resume"); shift ;;
+    --pem-file) [[ $# -ge 2 && -n "$2" ]] || { echo "ERROR: --pem-file requires a non-empty value" >&2; exit 2; }; ROTATE_PEM_FILE="$2"; USED_FLAGS+=("--pem-file"); shift 2 ;;
+    --expect-retired-revoked) EXPECT_RETIRED_REVOKED=1; USED_FLAGS+=("--expect-retired-revoked"); shift ;;
+    --expected-retired-fingerprint) [[ $# -ge 2 && -n "$2" ]] || { echo "ERROR: --expected-retired-fingerprint requires a non-empty value" >&2; exit 2; }; EXPECTED_RETIRED_FP="$2"; USED_FLAGS+=("--expected-retired-fingerprint"); shift 2 ;;
+    --prune-retired) PRUNE_RETIRED=1; USED_FLAGS+=("--prune-retired"); shift ;;
+    --since) [[ $# -ge 2 && -n "$2" ]] || { echo "ERROR: --since requires a non-empty value" >&2; exit 2; }; REDELIVER_SINCE="$2"; USED_FLAGS+=("--since"); shift 2 ;;
+    --until) [[ $# -ge 2 && -n "$2" ]] || { echo "ERROR: --until requires a non-empty value" >&2; exit 2; }; REDELIVER_UNTIL="$2"; USED_FLAGS+=("--until"); shift 2 ;;
+    --include-2xx) REDELIVER_INCLUDE_2XX=1; USED_FLAGS+=("--include-2xx"); shift ;;
+    --event) [[ $# -ge 2 && -n "$2" ]] || { echo "ERROR: --event requires a non-empty value" >&2; exit 2; }; REDELIVER_EVENTS+=("$2"); USED_FLAGS+=("--event"); shift 2 ;;
+    --max-redeliveries) [[ $# -ge 2 && -n "$2" ]] || { echo "ERROR: --max-redeliveries requires a non-empty value" >&2; exit 2; }; REDELIVER_MAX="$2"; USED_FLAGS+=("--max-redeliveries"); shift 2 ;;
+    --audit-log) [[ $# -ge 2 && -n "$2" ]] || { echo "ERROR: --audit-log requires a non-empty value" >&2; exit 2; }; REDELIVER_AUDIT_LOG="$2"; USED_FLAGS+=("--audit-log"); shift 2 ;;
+    --allow-ephemeral-conversion) ALLOW_EPHEMERAL=1; USED_FLAGS+=("--allow-ephemeral-conversion"); shift ;;
+    --allow-disk-tmp) ALLOW_DISK_TMP=1; USED_FLAGS+=("--allow-disk-tmp"); shift ;;
     -h|--help) usage; exit 0 ;;
+    --*)
+      echo "ERROR: unknown option: $1" >&2
+      usage >&2
+      exit 2
+      ;;
     *) POSITIONAL+=("$1"); shift ;;
   esac
 done
 
 case "$STAGE" in
-  1|2|webhook-align|resolve-binding|verify-binding) ;;
+  1|2|webhook-align|resolve-binding|verify-binding|rotate-key-park|rotate-key-install|rotate-key-verify|redeliver-webhooks) ;;
   *)
-    echo "ERROR: --stage must be 1, 2, webhook-align, resolve-binding, or verify-binding" >&2
+    echo "ERROR: --stage must be 1, 2, webhook-align, resolve-binding, verify-binding, rotate-key-park, rotate-key-install, rotate-key-verify, or redeliver-webhooks" >&2
     usage >&2
     exit 2
     ;;
 esac
 
-if [[ "$STAGE" != "verify-binding" && "$VERIFY_FLAG_USED" -eq 1 ]]; then
-  echo "ERROR: verify-binding flags are only valid with --stage verify-binding" >&2
-  usage >&2
+# Cross-stage actionable hints before general per-stage allowlist enforcement.
+case "$STAGE" in
+  rotate-key-park|rotate-key-install|rotate-key-verify)
+    if flag_used "--apply"; then
+      echo "ERROR: --apply is not valid for --stage ${STAGE}; use --apply-doppler" >&2
+      exit 2
+    fi
+    ;;
+  redeliver-webhooks)
+    if flag_used "--apply-doppler"; then
+      echo "ERROR: --apply-doppler is not valid for --stage redeliver-webhooks; use --apply" >&2
+      exit 2
+    fi
+    ;;
+esac
+
+# Per-stage flag allowlist.
+allowed_flags_for_stage() {
+  case "$1" in
+    1) echo "--stage --org --domain --out" ;;
+    2) echo "--stage --code --domain --apply-doppler --allow-ephemeral-conversion --allow-disk-tmp" ;;
+    webhook-align) echo "--stage --domain --allow-disk-tmp" ;;
+    resolve-binding) echo "--stage --allow-disk-tmp" ;;
+    verify-binding) echo "--stage --record-id --supersedes --installation-id --pre-install --require-committed --register --bindings --bindings-json-file --allow-disk-tmp" ;;
+    rotate-key-park) echo "--stage --apply-doppler --resume --allow-disk-tmp" ;;
+    rotate-key-install) echo "--stage --pem-file --apply-doppler --resume --allow-disk-tmp" ;;
+    rotate-key-verify) echo "--stage --expect-retired-revoked --expected-retired-fingerprint --prune-retired --apply-doppler --allow-disk-tmp" ;;
+    redeliver-webhooks) echo "--stage --since --until --installation-id --include-2xx --event --max-redeliveries --audit-log --register --bindings --bindings-json-file --apply --allow-disk-tmp" ;;
+  esac
+}
+
+ALLOWED_STAGE_FLAGS=" $(allowed_flags_for_stage "$STAGE") "
+for used_f in "${USED_FLAGS[@]+"${USED_FLAGS[@]}"}"; do
+  if [[ "$ALLOWED_STAGE_FLAGS" != *" $used_f "* ]]; then
+    echo "ERROR: flag $used_f is not valid with --stage $STAGE" >&2
+    usage >&2
+    exit 2
+  fi
+done
+
+if [[ ! "$RETRY_SLEEP" =~ ^[0-9]+$ ]]; then
+  echo "ERROR: BOOTSTRAP_RETRY_SLEEP must be a non-negative integer" >&2
   exit 2
 fi
 
@@ -167,13 +260,72 @@ elif [[ "$STAGE" == "verify-binding" ]]; then
     echo "ERROR: --installation-id must be one positive safe integer" >&2
     exit 2
   fi
+elif [[ "$STAGE" == "rotate-key-install" ]]; then
+  if [[ ${#POSITIONAL[@]} -gt 0 ]]; then
+    echo "ERROR: --stage rotate-key-install takes no positional arguments" >&2
+    exit 2
+  fi
+  if [[ -z "$ROTATE_PEM_FILE" ]]; then
+    echo "ERROR: --stage rotate-key-install requires --pem-file <path>" >&2
+    exit 2
+  fi
+elif [[ "$STAGE" == "rotate-key-verify" ]]; then
+  if [[ ${#POSITIONAL[@]} -gt 0 ]]; then
+    echo "ERROR: --stage rotate-key-verify takes no positional arguments" >&2
+    exit 2
+  fi
+  if [[ -n "$EXPECTED_RETIRED_FP" && "$EXPECT_RETIRED_REVOKED" -ne 1 ]]; then
+    echo "ERROR: --expected-retired-fingerprint requires --expect-retired-revoked" >&2
+    exit 2
+  fi
+  if [[ "$EXPECT_RETIRED_REVOKED" -eq 1 && -z "$EXPECTED_RETIRED_FP" ]]; then
+    echo "ERROR: --expect-retired-revoked requires --expected-retired-fingerprint <fp>" >&2
+    exit 2
+  fi
+  if [[ "$PRUNE_RETIRED" -eq 1 ]]; then
+    if [[ "$EXPECT_RETIRED_REVOKED" -ne 1 || -z "$EXPECTED_RETIRED_FP" || "$APPLY_DOPPLER" -ne 1 ]]; then
+      echo "ERROR: --prune-retired requires --expect-retired-revoked, --expected-retired-fingerprint <fp>, and --apply-doppler" >&2
+      exit 2
+    fi
+  elif [[ "$APPLY_DOPPLER" -eq 1 ]]; then
+    echo "ERROR: --apply-doppler on --stage rotate-key-verify requires --prune-retired" >&2
+    exit 2
+  fi
+elif [[ "$STAGE" == "redeliver-webhooks" ]]; then
+  if [[ ${#POSITIONAL[@]} -gt 0 ]]; then
+    echo "ERROR: --stage redeliver-webhooks takes no positional arguments" >&2
+    exit 2
+  fi
+  if [[ -z "$REDELIVER_SINCE" ]]; then
+    echo "ERROR: --stage redeliver-webhooks requires --since <ISO-8601-UTC>" >&2
+    exit 2
+  fi
+  if [[ ! "$REDELIVER_MAX" =~ ^[1-9][0-9]*$ ]] || [[ "$REDELIVER_MAX" -gt 200 ]]; then
+    echo "ERROR: --max-redeliveries must be an integer between 1 and 200" >&2
+    exit 2
+  fi
+  if [[ -n "$INSTALLATION_ID" ]] && ! is_positive_safe_integer "$INSTALLATION_ID"; then
+    echo "ERROR: --installation-id must be one positive safe integer" >&2
+    exit 2
+  fi
+  if [[ "$REDELIVER_INCLUDE_2XX" -eq 1 ]]; then
+    if [[ -z "$INSTALLATION_ID" || -z "$REDELIVER_UNTIL" ]]; then
+      echo "ERROR: --include-2xx requires both --installation-id <ID> and --until <ISO-8601-UTC> (<= 72h window)" >&2
+      exit 2
+    fi
+  fi
+  for ev in "${REDELIVER_EVENTS[@]+"${REDELIVER_EVENTS[@]}"}"; do
+    case "$ev" in
+      pull_request|workflow_run|issues|push) ;;
+      *) echo "ERROR: --event must be one of pull_request|workflow_run|issues|push (got: $ev)" >&2; exit 2 ;;
+    esac
+  done
 elif [[ ${#POSITIONAL[@]} -gt 0 ]]; then
   echo "ERROR: unknown argument: ${POSITIONAL[0]}" >&2
   usage >&2
   exit 2
 fi
 
-# Validate --domain for BOTH Stage 1 and Stage 2 so PATCH /app/hook/config never redirects to an untrusted host.
 case "$APP_DOMAIN" in
   app.soleur.ai|app.dev.soleur.ai) ;;
   *) echo "ERROR: --domain must be app.soleur.ai or app.dev.soleur.ai (got: $APP_DOMAIN)" >&2; exit 2 ;;
@@ -226,9 +378,35 @@ PY
 fi
 
 # ---------------------------------------------------------------------------
-# Shared helpers for the read-only customer credential stages. These are
-# intentionally separate from Stage 2's single-use conversion path.
+# Shared security helpers (origin pinning, RAM tmpfs, bc_curl transport,
+# PEM normalization/fingerprinting, Doppler checks, Gate-A bindings parser).
 # ---------------------------------------------------------------------------
+validate_customer_api_base() {
+  if [[ "${BOOTSTRAP_ALLOW_INSECURE_API_BASE:-0}" != "1" ]]; then
+    if [[ "$GITHUB_API_BASE" != "$CANONICAL_GITHUB_API_BASE" ]]; then
+      echo "ERROR: non-canonical BOOTSTRAP_GITHUB_API_BASE override refused without test seam" >&2
+      exit 2
+    fi
+  else
+    python3 -I - "$GITHUB_API_BASE" "$CANONICAL_GITHUB_API_BASE" <<'PY' || exit 2
+import sys, urllib.parse
+api_base, canonical = sys.argv[1:3]
+if any(ord(c) < 0x20 or ord(c) == 0x7f for c in api_base) or "\\" in api_base:
+    sys.stderr.write("ERROR: invalid characters in BOOTSTRAP_GITHUB_API_BASE\n")
+    sys.exit(2)
+if api_base.rstrip("/") != canonical:
+    p = urllib.parse.urlsplit(api_base)
+    if p.scheme != "http" or p.hostname not in ("127.0.0.1", "localhost") or p.port is None:
+        sys.stderr.write("ERROR: test seam requires loopback http://127.0.0.1:<port> or http://localhost:<port>\n")
+        sys.exit(2)
+    if p.username is not None or p.password is not None or p.fragment:
+        sys.stderr.write("ERROR: userinfo/fragment refused in BOOTSTRAP_GITHUB_API_BASE\n")
+        sys.exit(2)
+PY
+  fi
+  GITHUB_API_BASE="${GITHUB_API_BASE%/}"
+}
+
 preflight_customer_stage() {
   local bin
   for bin in curl openssl python3 doppler; do
@@ -237,75 +415,184 @@ preflight_customer_stage() {
       exit 1
     fi
   done
-  if [[ "$GITHUB_API_BASE" != https://* && "${BOOTSTRAP_ALLOW_INSECURE_API_BASE:-0}" != "1" ]]; then
-    echo "ERROR: GITHUB_API_BASE must use https:// (got: $GITHUB_API_BASE)" >&2
-    exit 2
-  fi
+  validate_customer_api_base
 }
 
 customer_shred_file() {
   local f="$1"
-  if [[ -f "$f" ]]; then
+  if [[ -f "$f" && ! -L "$f" ]]; then
     if command -v shred >/dev/null 2>&1; then
-      shred -u -z -n 1 "$f" 2>/dev/null || rm -f "$f"
+      shred -u -z -n 1 -- "$f" 2>/dev/null || rm -f -- "$f"
     else
-      rm -f "$f"
+      rm -f -- "$f"
     fi
   fi
 }
 
+WORK_DIR=""
 customer_cleanup() {
-  if [[ -n "${WORK_DIR:-}" && -d "$WORK_DIR" ]]; then
+  if [[ -n "${WORK_DIR:-}" && -d "$WORK_DIR" && ! -L "$WORK_DIR" ]]; then
+    shopt -s nullglob dotglob
     local f
     for f in "$WORK_DIR"/*; do
       customer_shred_file "$f"
     done
-    rmdir "$WORK_DIR" 2>/dev/null || true
+    rmdir -- "$WORK_DIR" 2>/dev/null || true
   fi
+  return 0
 }
 
 setup_customer_work_dir() {
-  local tmp_base=""
+  umask 077
   if [[ -n "${BOOTSTRAP_TMPFS_DIR:-}" ]]; then
-    tmp_base="$BOOTSTRAP_TMPFS_DIR"
-  elif [[ -d /dev/shm && -w /dev/shm ]]; then
-    tmp_base="/dev/shm"
-  elif [[ -n "${XDG_RUNTIME_DIR:-}" && -w "${XDG_RUNTIME_DIR}" ]]; then
-    tmp_base="$XDG_RUNTIME_DIR"
+    if [[ "${BOOTSTRAP_ALLOW_INSECURE_API_BASE:-0}" != "1" ]]; then
+      echo "ERROR: BOOTSTRAP_TMPFS_DIR override refused without test seam" >&2
+      exit 2
+    fi
+    case "$BOOTSTRAP_TMPFS_DIR" in
+      /*) ;;
+      *) echo "ERROR: BOOTSTRAP_TMPFS_DIR must be an absolute path" >&2; exit 2 ;;
+    esac
+    case "$BOOTSTRAP_TMPFS_DIR" in
+      */../*|*/..|/proc|/proc/*|/sys|/sys/*|/dev/fd|/dev/fd/*)
+        echo "ERROR: BOOTSTRAP_TMPFS_DIR points to a forbidden path" >&2; exit 2 ;;
+    esac
+    if [[ ! -d "$BOOTSTRAP_TMPFS_DIR" || -L "$BOOTSTRAP_TMPFS_DIR" || ! -w "$BOOTSTRAP_TMPFS_DIR" ]]; then
+      echo "ERROR: BOOTSTRAP_TMPFS_DIR is missing, unwritable, or a symlink" >&2
+      exit 2
+    fi
+    WORK_DIR="$(mktemp -d "${BOOTSTRAP_TMPFS_DIR%/}/soleur-cust-ghapp.XXXXXX")"
+  elif [[ ! -d /dev/shm || -L /dev/shm || ! -w /dev/shm ]]; then
+    if [[ -n "${XDG_RUNTIME_DIR:-}" && -d "$XDG_RUNTIME_DIR" && ! -L "$XDG_RUNTIME_DIR" && -w "$XDG_RUNTIME_DIR" ]]; then
+      case "$XDG_RUNTIME_DIR" in
+        /*) ;;
+        *) echo "ERROR: XDG_RUNTIME_DIR must be an absolute path" >&2; exit 2 ;;
+      esac
+      case "$XDG_RUNTIME_DIR" in
+        */../*|*/..|/proc|/proc/*|/sys|/sys/*|/dev/fd|/dev/fd/*)
+          echo "ERROR: XDG_RUNTIME_DIR points to a forbidden path" >&2; exit 2 ;;
+      esac
+      WORK_DIR="$(mktemp -d "${XDG_RUNTIME_DIR%/}/soleur-cust-ghapp.XXXXXX")"
+    elif [[ "$ALLOW_DISK_TMP" -eq 1 ]]; then
+      local disk_tmp="${TMPDIR:-/tmp}"
+      case "$disk_tmp" in
+        /*) ;;
+        *) echo "ERROR: TMPDIR must be an absolute path" >&2; exit 2 ;;
+      esac
+      case "$disk_tmp" in
+        */../*|*/..|/proc|/proc/*|/sys|/sys/*|/dev/fd|/dev/fd/*)
+          echo "ERROR: TMPDIR points to a forbidden path" >&2; exit 2 ;;
+      esac
+      if [[ ! -d "$disk_tmp" || -L "$disk_tmp" || ! -w "$disk_tmp" ]]; then
+        echo "ERROR: TMPDIR is missing, unwritable, or a symlink" >&2
+        exit 2
+      fi
+      WORK_DIR="$(mktemp -d "${disk_tmp%/}/soleur-cust-ghapp.XXXXXX")"
+    else
+      echo "ERROR: no writable RAM tmpfs (/dev/shm or XDG_RUNTIME_DIR) for customer credentials" >&2
+      exit 1
+    fi
   else
-    echo "ERROR: no writable RAM tmpfs (/dev/shm or XDG_RUNTIME_DIR) for customer credentials" >&2
+    WORK_DIR="$(mktemp -d /dev/shm/soleur-cust-ghapp.XXXXXX)"
+  fi
+
+  chmod 700 "$WORK_DIR"
+  if [[ -L "$WORK_DIR" ]]; then
+    echo "ERROR: workdir is a symlink" >&2
     exit 1
   fi
 
-  umask 077
-  WORK_DIR="$(mktemp -d "${tmp_base%/}/soleur-cust-ghapp.XXXXXX")"
   PEM_FILE="$WORK_DIR/customer-app.pem"
   HOOK_FILE="$WORK_DIR/hook-payload.json"
-  CURL_CFG="$WORK_DIR/curl-auth.cfg"
   SECRET_FILE="$WORK_DIR/webhook-secret"
   INSTALL_FILE="$WORK_DIR/installation.json"
   BINDINGS_ENV_FILE="$WORK_DIR/bindings-env.json"
   VERIFY_META_FILE="$WORK_DIR/verify-meta.json"
   REGISTER_STATUSES_FILE="$WORK_DIR/register-statuses.txt"
 
-  # Arm shredding immediately after mktemp and before the first Doppler read.
   trap customer_cleanup EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
-  chmod 700 "$WORK_DIR"
+}
+
+normalize_and_fingerprint_pem() {
+  local raw_path="$1" out_path="$2" label="${3:-PEM}"
+  python3 -I - "$raw_path" "$out_path" "$label" <<'PY'
+import os, stat, sys
+raw_path, out_path, label = sys.argv[1:4]
+flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+fd = None
+try:
+    fd = os.open(raw_path, flags)
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
+        sys.stderr.write(f"ERROR: {label} is not a regular file\n")
+        sys.exit(1)
+    with os.fdopen(fd, "rb") as fh:
+        fd = None
+        raw_bytes = fh.read()
+except SystemExit:
+    raise
+except OSError:
+    sys.stderr.write(f"ERROR: {label} cannot be opened as a regular non-symlink file\n")
+    sys.exit(1)
+finally:
+    if fd is not None:
+        os.close(fd)
+
+if not raw_bytes:
+    sys.stderr.write(f"ERROR: {label} is empty\n")
+    sys.exit(1)
+try:
+    raw = raw_bytes.decode("utf-8")
+except UnicodeDecodeError:
+    sys.stderr.write(f"ERROR: {label} is not valid UTF-8\n")
+    sys.exit(1)
+if "EVICTED_SEE_ADR_241" in raw:
+    sys.stderr.write(f"ERROR: {label} contains ADR-241 eviction sentinel\n")
+    sys.exit(1)
+normalized = raw.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\r\n", "\n").replace("\r", "\n").strip() + "\n"
+if "-----BEGIN" not in normalized or "PRIVATE KEY-----" not in normalized:
+    sys.stderr.write(f"ERROR: {label} does not look like a PEM private key\n")
+    sys.exit(1)
+out_fd = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+os.fchmod(out_fd, 0o600)
+with os.fdopen(out_fd, "w", encoding="utf-8") as fh:
+    fh.write(normalized)
+PY
+
+  if ! openssl pkey -in "$out_path" -check -noout >/dev/null 2>&1; then
+    echo "ERROR: ${label} failed openssl pkey validation" >&2
+    return 1
+  fi
+  local fp=""
+  fp="$(openssl pkey -in "$out_path" -pubout -outform DER 2>/dev/null | openssl dgst -sha256 -binary | base64 | tr -d '\r\n')"
+  if [[ -z "$fp" || "$fp" == "$EMPTY_SHA256_B64" ]]; then
+    echo "ERROR: failed to compute SPKI DER-SHA-256 fingerprint for ${label}" >&2
+    return 1
+  fi
+  printf '%s' "$fp"
 }
 
 read_customer_pem() {
+  local raw_pem="$WORK_DIR/customer-raw.pem"
   if ! doppler secrets get CUSTOMER_GITHUB_APP_PRIVATE_KEY \
-    --project soleur-github-app --config prd --plain > "$PEM_FILE"; then
+    --project soleur-github-app --config prd --plain > "$raw_pem"; then
+    customer_shred_file "$raw_pem"
     echo "ERROR: cannot read CUSTOMER_GITHUB_APP_PRIVATE_KEY from soleur-github-app/prd" >&2
     exit 1
   fi
-  if [[ ! -s "$PEM_FILE" ]]; then
+  chmod 600 "$raw_pem"
+  if [[ ! -s "$raw_pem" ]]; then
+    customer_shred_file "$raw_pem"
     echo "ERROR: CUSTOMER_GITHUB_APP_PRIVATE_KEY is empty in soleur-github-app/prd" >&2
     exit 1
   fi
-  chmod 600 "$PEM_FILE"
+  LIVE_PEM_FP="$(normalize_and_fingerprint_pem "$raw_pem" "$PEM_FILE" "CUSTOMER_GITHUB_APP_PRIVATE_KEY")" || {
+    customer_shred_file "$raw_pem"
+    exit 1
+  }
+  customer_shred_file "$raw_pem"
 }
 
 read_customer_app_id() {
@@ -313,6 +600,7 @@ read_customer_app_id() {
     echo "ERROR: cannot read CUSTOMER_GITHUB_APP_ID from soleur/prd" >&2
     exit 1
   fi
+  APP_ID="$(printf '%s' "$APP_ID" | tr -d '\r\n')"
   if [[ -z "$APP_ID" ]]; then
     echo "ERROR: CUSTOMER_GITHUB_APP_ID is empty in soleur/prd" >&2
     exit 1
@@ -336,10 +624,42 @@ read_customer_webhook_secret() {
   chmod 600 "$SECRET_FILE"
 }
 
-write_customer_curl_auth_cfg() {
-  python3 -I - "$APP_ID" "$PEM_FILE" "$CURL_CFG" <<'PY'
-import base64, json, os, subprocess, sys, time
-app_id, pem_path, cfg_path = sys.argv[1], sys.argv[2], sys.argv[3]
+write_customer_hook_payload() {
+  python3 -I - "$APP_DOMAIN" "$HOOK_FILE" "$SECRET_FILE" <<'PY'
+import json, os, sys
+domain, hook_path, secret_path = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(secret_path, "r", encoding="utf-8") as fh:
+    raw = fh.read()
+if raw.endswith("\r\n"):
+    secret = raw[:-2]
+elif raw.endswith("\n"):
+    secret = raw[:-1]
+else:
+    secret = raw
+if not secret or not secret.strip():
+    sys.stderr.write("ERROR: CUSTOMER_GITHUB_APP_WEBHOOK_SECRET is empty\n")
+    sys.exit(1)
+if any(ord(c) < 0x20 or ord(c) == 0x7f for c in secret):
+    sys.stderr.write("ERROR: CUSTOMER_GITHUB_APP_WEBHOOK_SECRET contains control characters\n")
+    sys.exit(1)
+payload = {
+    "url": f"https://{domain}/api/webhooks/github-customer",
+    "content_type": "json",
+    "secret": secret,
+    "insecure_ssl": "0",
+}
+fd = os.open(hook_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+os.fchmod(fd, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as fh:
+    json.dump(payload, fh, separators=(",", ":"))
+PY
+}
+
+mint_customer_jwt() {
+  local app_id="$1" pem_path="$2"
+  python3 -I - "$app_id" "$pem_path" <<'PY'
+import base64, json, subprocess, sys, time
+app_id, pem_path = sys.argv[1], sys.argv[2]
 def b64u(b: bytes) -> str:
     return base64.urlsafe_b64encode(b).rstrip(b"=").decode("ascii")
 now = int(time.time())
@@ -355,39 +675,573 @@ try:
 except subprocess.CalledProcessError:
     sys.stderr.write("ERROR: openssl could not sign the customer App JWT\n")
     sys.exit(1)
-jwt = f"{hdr}.{pay}.{b64u(sig)}"
-fd = os.open(cfg_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-os.fchmod(fd, 0o600)
-with os.fdopen(fd, "w", encoding="utf-8") as fh:
-    fh.write(f'header = "Authorization: Bearer {jwt}"\n')
+sys.stdout.write(f"{hdr}.{pay}.{b64u(sig)}")
 PY
 }
 
-write_customer_hook_payload() {
-  python3 -I - "$APP_DOMAIN" "$HOOK_FILE" "$SECRET_FILE" <<'PY'
-import json, os, sys
-domain, hook_path, secret_path = sys.argv[1], sys.argv[2], sys.argv[3]
-with open(secret_path, "r", encoding="utf-8") as fh:
-    secret = fh.read().rstrip("\r\n")
-if not secret:
-    sys.stderr.write("ERROR: CUSTOMER_GITHUB_APP_WEBHOOK_SECRET is empty\n")
-    sys.exit(1)
-payload = {
-    "url": f"https://{domain}/api/webhooks/github-customer",
-    "content_type": "json",
-    "secret": secret,
-    "insecure_ssl": "0",
+# Authenticated GitHub API call via bc_curl (ADR-280).
+# Sets CUST_HTTP_CODE and CUST_CURL_RC in caller scope.
+CUST_HTTP_CODE=""
+CUST_CURL_RC=0
+customer_gh_api() {
+  local method="$1" url="$2" body_name="$3" hdr_name="$4" pem_path="$5"
+  local json_body_file="${6:-}" retry_401="${7:-1}" redact_stderr="${8:-0}"
+
+  local out_body="/dev/null"
+  if [[ "$body_name" != "/dev/null" ]]; then
+    out_body="$WORK_DIR/$body_name"
+  fi
+  local -a extra_args=()
+  if [[ "${BOOTSTRAP_ALLOW_INSECURE_API_BASE:-0}" != "1" ]]; then
+    extra_args+=(--proto '=https')
+  fi
+  if [[ "$hdr_name" != "/dev/null" ]]; then
+    extra_args+=(-D "$WORK_DIR/$hdr_name")
+  fi
+  if [[ -n "$json_body_file" ]]; then
+    extra_args+=(-H "Content-Type: application/json" --data-binary "@${json_body_file}")
+  fi
+
+  local attempt=1 code="" rc=0
+  while true; do
+    _CUST_JWT="$(mint_customer_jwt "$APP_ID" "$pem_path")"
+    if [[ "$body_name" != "/dev/null" ]]; then
+      : > "$WORK_DIR/$body_name"
+    fi
+    if [[ "$hdr_name" != "/dev/null" ]]; then
+      : > "$WORK_DIR/$hdr_name"
+    fi
+    rc=0
+    if [[ "$redact_stderr" == "1" ]]; then
+      : > "$WORK_DIR/curl.err"
+      code="$(bc_curl bootstrap-customer-github-app 'Authorization:Bearer :_CUST_JWT' -- \
+        -sS --globoff --connect-timeout 10 --max-time 30 \
+        "${extra_args[@]}" \
+        -X "$method" \
+        -H "Accept: application/vnd.github+json" \
+        -H "X-GitHub-Api-Version: 2022-11-28" \
+        -o "$out_body" \
+        -w '%{http_code}' \
+        "$url" 2>"$WORK_DIR/curl.err")" || rc=$?
+      grep -E '^SOLEUR_CREDENTIAL_REFUSED ' "$WORK_DIR/curl.err" >&2 || true
+      customer_shred_file "$WORK_DIR/curl.err"
+    else
+      code="$(bc_curl bootstrap-customer-github-app 'Authorization:Bearer :_CUST_JWT' -- \
+        -sS --globoff --connect-timeout 10 --max-time 30 \
+        "${extra_args[@]}" \
+        -X "$method" \
+        -H "Accept: application/vnd.github+json" \
+        -H "X-GitHub-Api-Version: 2022-11-28" \
+        -o "$out_body" \
+        -w '%{http_code}' \
+        "$url")" || rc=$?
+    fi
+    unset _CUST_JWT
+
+    if [[ "$rc" -eq 0 && "$code" == "401" && "$retry_401" == "1" && "$attempt" -lt 3 ]]; then
+      sleep $((attempt * RETRY_SLEEP))
+      attempt=$((attempt + 1))
+      continue
+    fi
+    CUST_HTTP_CODE="$code"
+    CUST_CURL_RC="$rc"
+    return 0
+  done
 }
-fd = os.open(hook_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-os.fchmod(fd, 0o600)
-with os.fdopen(fd, "w", encoding="utf-8") as fh:
-    json.dump(payload, fh)
+
+verify_customer_app_identity() {
+  local pem_path="$1" expected_app_id="$2" retry_401="${3:-1}"
+  customer_gh_api "GET" "${GITHUB_API_BASE}/app" "app.json" "app.hdr" "$pem_path" "" "$retry_401" 0
+  if [[ "$CUST_CURL_RC" -ne 0 ]]; then
+    echo "ERROR: GET /app curl failed with exit ${CUST_CURL_RC} (HTTP ${CUST_HTTP_CODE:-unknown})" >&2
+    return 1
+  fi
+  if [[ "$CUST_HTTP_CODE" != "200" ]]; then
+    echo "ERROR: GET /app returned HTTP ${CUST_HTTP_CODE:-unknown}" >&2
+    return 1
+  fi
+  python3 -I - "$WORK_DIR/app.json" "$expected_app_id" "$CUSTOMER_APP_SLUG" <<'PY'
+import json, sys
+try:
+    data = json.load(open(sys.argv[1], "r", encoding="utf-8"))
+except (OSError, ValueError, json.JSONDecodeError):
+    sys.stderr.write("ERROR: GET /app returned invalid JSON\n")
+    sys.exit(1)
+if type(data) is not dict:
+    sys.stderr.write("ERROR: GET /app response is not a JSON object\n")
+    sys.exit(1)
+aid = data.get("id")
+if type(aid) is not int or aid != int(sys.argv[2]):
+    sys.stderr.write("ERROR: GET /app id mismatch\n")
+    sys.exit(1)
+if data.get("slug") != sys.argv[3]:
+    sys.stderr.write("ERROR: GET /app slug mismatch\n")
+    sys.exit(1)
+PY
+}
+
+check_soleur_prd_no_customer_pem() {
+  local names_file="$WORK_DIR/soleur-prd-names.json"
+  if ! doppler secrets --only-names --json -p soleur -c prd > "$names_file"; then
+    echo "ERROR: failed to list secret names in Doppler soleur/prd" >&2
+    return 1
+  fi
+  python3 -I - "$names_file" <<'PY'
+import json, sys
+try:
+    data = json.load(open(sys.argv[1], "r", encoding="utf-8"))
+except (OSError, ValueError, json.JSONDecodeError):
+    sys.stderr.write("ERROR: soleur/prd --only-names --json returned invalid JSON\n")
+    sys.exit(1)
+if type(data) is not dict or len(data) == 0:
+    sys.stderr.write("ERROR: soleur/prd --only-names --json returned empty or non-object payload\n")
+    sys.exit(1)
+for forbidden in ("CUSTOMER_GITHUB_APP_PRIVATE_KEY", "CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED"):
+    if forbidden in data:
+        sys.stderr.write(f"ERROR: Tier-B secret {forbidden} leaked into Tier-A soleur/prd\n")
+        sys.exit(1)
+PY
+  customer_shred_file "$names_file"
+}
+
+check_prd_retired_membership() {
+  local names_file="$WORK_DIR/prd-retired-names.json"
+  if ! doppler secrets --only-names --json -p soleur-github-app -c prd_retired > "$names_file"; then
+    echo "ERROR: failed to list secret names in Doppler soleur-github-app/prd_retired" >&2
+    return 1
+  fi
+  local status=""
+  status="$(python3 -I - "$names_file" <<'PY'
+import json, sys
+try:
+    data = json.load(open(sys.argv[1], "r", encoding="utf-8"))
+except (OSError, ValueError, json.JSONDecodeError):
+    sys.stderr.write("ERROR: soleur-github-app/prd_retired --only-names --json returned invalid JSON\n")
+    sys.exit(1)
+if type(data) is not dict:
+    sys.stderr.write("ERROR: soleur-github-app/prd_retired --only-names --json is not a JSON object\n")
+    sys.exit(1)
+sys.stdout.write("present" if "CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED" in data else "absent")
+PY
+)"
+  customer_shred_file "$names_file"
+  printf '%s' "$status"
+}
+
+# Single shared Gate-A bindings parser owning the canonical column-0 constants
+# pinned by apps/web-platform/test/customer-dpa-register-parity.test.ts.
+parse_customer_gate_a_bindings() {
+  local mode="$1"; shift
+  python3 -I - "$mode" "$@" <<'PY'
+import json, os, re, stat, sys
+from pathlib import Path
+
+mode = sys.argv[1]
+MAX_CHARS = 65536
+MAX_SAFE_INT = 9007199254740991
+# Must match DOGFOOD_ACCOUNT_IDS in apps/web-platform/server/github/customer-bindings.ts.
+DOGFOOD_ACCOUNT_IDS = {145963795}
+FORBIDDEN_KEYS = {"__proto__", "constructor", "prototype"}
+RECORD_ID_RE = re.compile(r"\A(?=.*[A-Za-z])[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
+REVOKED_STATUSES = {"terminated-deletion-pending", "terminated-deleted"}
+ADMISSIBLE_STATUSES = {"dpa-signed", "active"}
+
+
+def fail(msg: str) -> None:
+    sys.stderr.write(f"ERROR: {msg}\n")
+    sys.exit(1)
+
+
+def has_symlink_ancestor_under_repo(path: str, repo_root: Path) -> bool:
+    abs_path = Path(os.path.abspath(path))
+    try:
+        rel = abs_path.relative_to(repo_root)
+    except ValueError:
+        return False
+    if ".." in Path(path).parts:
+        return True
+    if Path(os.path.realpath(path)) != abs_path:
+        return True
+    cur = repo_root
+    for part in rel.parts:
+        cur = cur / part
+        if cur.is_symlink():
+            return True
+    return False
+
+
+def read_regular_bytes(path: str, label: str, repo_root: Path, max_bytes: int | None = None) -> bytes:
+    if has_symlink_ancestor_under_repo(path, repo_root):
+        fail(f"{label} traverses a symlink under repo root")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = None
+    try:
+        fd = os.open(path, flags)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            fail(f"{label} is not a regular file")
+        with os.fdopen(fd, "rb") as fh:
+            fd = None
+            return fh.read() if max_bytes is None else fh.read(max_bytes)
+    except SystemExit:
+        raise
+    except OSError:
+        fail(f"{label} cannot be opened as a regular non-symlink file")
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def parse_doppler_map_bytes(raw_bytes: bytes):
+    if not raw_bytes:
+        raise ValueError("empty")
+    if len(raw_bytes) > MAX_CHARS:
+        raise ValueError("max_chars")
+    if b"\n" in raw_bytes or b"\r" in raw_bytes:
+        raise ValueError("single_line")
+    try:
+        raw_text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError("utf8")
+    if "\ufeff" in raw_text:
+        raise ValueError("bom")
+    if len(raw_text) > MAX_CHARS:
+        raise ValueError("max_chars")
+
+    def strict_object_pairs(pairs):
+        obj = {}
+        for k, v in pairs:
+            if k in FORBIDDEN_KEYS:
+                raise ValueError("forbidden_key")
+            if k in obj:
+                raise ValueError("duplicate_json_key")
+            obj[k] = v
+        return obj
+
+    def reject_constant(token):
+        raise ValueError("forbidden_constant")
+
+    doppler_map = json.loads(
+        raw_text,
+        object_pairs_hook=strict_object_pairs,
+        parse_constant=reject_constant,
+    )
+    if type(doppler_map) is not dict:
+        raise ValueError("root_not_dict")
+    return doppler_map
+
+
+def read_register_statuses(path: str, repo_root: Path):
+    register_statuses = {}
+    statuses_raw = read_regular_bytes(path, "register statuses file", repo_root).decode("utf-8")
+    for line in statuses_raw.splitlines():
+        if not line:
+            continue
+        rid, sep, st_val = line.partition("=")
+        if not sep:
+            fail("malformed register statuses output")
+        register_statuses[rid] = st_val
+    return register_statuses
+
+
+if mode == "verify-binding":
+    (
+        bindings_source,
+        committed_path,
+        target_record_id,
+        pre_install_flag,
+        target_install_id,
+        require_committed_flag,
+        meta_out_path,
+        register_statuses_path,
+        supersedes_record_id,
+        repo_root_str,
+    ) = sys.argv[2:12]
+
+    REPO_ROOT = Path(repo_root_str).resolve()
+    pre_install = pre_install_flag == "1"
+    require_committed = require_committed_flag == "1"
+
+    try:
+        raw_bytes = read_regular_bytes(bindings_source, "bindings source", REPO_ROOT, MAX_CHARS + 1)
+        try:
+            doppler_map = parse_doppler_map_bytes(raw_bytes)
+        except ValueError as exc:
+            code = str(exc)
+            if code == "empty":
+                fail("CUSTOMER_GITHUB_APP_BINDINGS is empty")
+            if code == "max_chars":
+                fail("CUSTOMER_GITHUB_APP_BINDINGS exceeds maximum permitted length")
+            if code == "single_line":
+                fail("CUSTOMER_GITHUB_APP_BINDINGS must be compact single-line JSON with no newline or CR bytes")
+            if code == "utf8":
+                fail("CUSTOMER_GITHUB_APP_BINDINGS is not valid UTF-8")
+            if code == "bom":
+                fail("CUSTOMER_GITHUB_APP_BINDINGS must not contain UTF-8 BOM")
+            if code == "forbidden_key":
+                fail("CUSTOMER_GITHUB_APP_BINDINGS contains a forbidden JSON key")
+            if code == "duplicate_json_key":
+                fail("CUSTOMER_GITHUB_APP_BINDINGS contains duplicate JSON keys")
+            if code == "root_not_dict":
+                fail("CUSTOMER_GITHUB_APP_BINDINGS root must be a JSON object")
+            fail("CUSTOMER_GITHUB_APP_BINDINGS is malformed JSON")
+
+        committed_raw = read_regular_bytes(committed_path, "committed bindings file", REPO_ROOT)
+        committed_ids = json.loads(committed_raw.decode("utf-8"))
+        if type(committed_ids) is not list:
+            fail("committed gate-a-binding-records.json must be a JSON array")
+
+        register_statuses = read_register_statuses(register_statuses_path, REPO_ROOT)
+        register_statuses_lower = {rid.lower(): st for rid, st in register_statuses.items()}
+
+        committed_set = set(committed_ids)
+        is_committed = target_record_id in committed_set
+        if require_committed and not is_committed:
+            fail("target Record ID is not yet committed in gate-a-binding-records.json")
+
+        if supersedes_record_id:
+            if register_statuses.get(supersedes_record_id) != "superseded":
+                fail("--supersedes Record ID does not have status 'superseded' in customer-dpa-register.md")
+            if supersedes_record_id in committed_set:
+                fail("--supersedes Record ID must already be removed from gate-a-binding-records.json")
+
+        seen_keys_lower = set()
+        parsed_entries = {}
+
+        for key, val in doppler_map.items():
+            if type(key) is not str or not RECORD_ID_RE.match(key) or key in FORBIDDEN_KEYS:
+                fail("CUSTOMER_GITHUB_APP_BINDINGS contains an invalid Record ID key")
+            lower = key.lower()
+            if lower in seen_keys_lower:
+                fail("CUSTOMER_GITHUB_APP_BINDINGS contains case-insensitive duplicate Record ID keys")
+            seen_keys_lower.add(lower)
+
+            reg_status = register_statuses_lower.get(lower)
+            if reg_status in REVOKED_STATUSES:
+                fail("CUSTOMER_GITHUB_APP_BINDINGS still contains a terminated DPA Record ID; prune before deploy")
+            if reg_status == "superseded" and key != supersedes_record_id:
+                fail("CUSTOMER_GITHUB_APP_BINDINGS contains an undeclared superseded DPA Record ID; prune or pass --supersedes")
+
+            if type(val) is not dict:
+                fail("CUSTOMER_GITHUB_APP_BINDINGS entry must be a JSON object")
+            allowed_keys = {"account_id", "installation_id"}
+            if "account_id" not in val or any(k not in allowed_keys for k in val):
+                fail("CUSTOMER_GITHUB_APP_BINDINGS entry has missing or unexpected keys")
+
+            acc_id = val["account_id"]
+            if type(acc_id) is not int or not (1 <= acc_id <= MAX_SAFE_INT):
+                fail("CUSTOMER_GITHUB_APP_BINDINGS account_id must be a positive safe integer")
+            if acc_id in DOGFOOD_ACCOUNT_IDS:
+                fail("CUSTOMER_GITHUB_APP_BINDINGS account_id collides with DOGFOOD_ACCOUNT_IDS")
+
+            inst_id = None
+            if "installation_id" in val:
+                inst_id = val["installation_id"]
+                if type(inst_id) is not int or not (1 <= inst_id <= MAX_SAFE_INT):
+                    fail("CUSTOMER_GITHUB_APP_BINDINGS installation_id must be a positive safe integer")
+
+            parsed_entries[key] = {"account_id": acc_id, "installation_id": inst_id}
+
+        for cid in committed_ids:
+            if cid not in parsed_entries:
+                fail("an already-committed Gate-A Record ID is missing from CUSTOMER_GITHUB_APP_BINDINGS")
+
+        if target_record_id not in parsed_entries:
+            fail("target Record ID is missing from CUSTOMER_GITHUB_APP_BINDINGS")
+
+        target_entry = parsed_entries[target_record_id]
+
+        if supersedes_record_id and supersedes_record_id in parsed_entries:
+            sup_entry = parsed_entries[supersedes_record_id]
+            if sup_entry["account_id"] != target_entry["account_id"]:
+                fail("--supersedes Record ID account_id does not match target Record ID account_id")
+
+        seen_accounts = {}
+        seen_installs = {}
+        for key, entry in parsed_entries.items():
+            if key == supersedes_record_id:
+                if entry["installation_id"] is not None:
+                    t_inst = target_entry["installation_id"]
+                    if t_inst is not None and entry["installation_id"] != t_inst:
+                        fail("--supersedes Record ID installation_id conflicts with target Record ID")
+                continue
+            acc_id = entry["account_id"]
+            if acc_id in seen_accounts:
+                fail("CUSTOMER_GITHUB_APP_BINDINGS contains duplicate account_id across entries")
+            seen_accounts[acc_id] = key
+            inst_id = entry["installation_id"]
+            if inst_id is not None:
+                if inst_id in seen_installs:
+                    fail("CUSTOMER_GITHUB_APP_BINDINGS contains duplicate installation_id across entries")
+                seen_installs[inst_id] = key
+
+        if supersedes_record_id and supersedes_record_id in parsed_entries:
+            sup_inst = parsed_entries[supersedes_record_id]["installation_id"]
+            if sup_inst is not None and sup_inst in seen_installs and seen_installs[sup_inst] != target_record_id:
+                fail("--supersedes Record ID installation_id collides with a sibling entry")
+
+        extra_uncommitted_count = sum(
+            1
+            for k in parsed_entries
+            if k not in committed_set and k != target_record_id and k != supersedes_record_id
+        )
+
+        if pre_install:
+            if target_entry["installation_id"] is not None:
+                fail("target Record ID already pins installation_id; re-run with --installation-id instead of --pre-install")
+            install_match = "skipped_pre_install"
+        else:
+            target_inst_int = int(target_install_id)
+            if target_entry["installation_id"] is not None:
+                if target_entry["installation_id"] != target_inst_int:
+                    fail("supplied --installation-id does not match pinned installation_id in CUSTOMER_GITHUB_APP_BINDINGS")
+                install_match = "pinned_ok"
+            else:
+                if target_inst_int in seen_installs:
+                    fail("supplied --installation-id collides with a sibling entry's pinned installation_id")
+                install_match = "unpinned_ok"
+
+        meta = {
+            "expected_account_id": target_entry["account_id"],
+            "committed": "yes" if is_committed else "pending_pr",
+            "extra_uncommitted_count": extra_uncommitted_count,
+            "installation_match": install_match,
+        }
+        fd = os.open(meta_out_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(meta, fh)
+    except SystemExit:
+        raise
+    except Exception:
+        fail("unexpected validation error while checking CUSTOMER_GITHUB_APP_BINDINGS")
+
+elif mode == "active-set":
+    (
+        bindings_source,
+        doppler_present_flag,
+        committed_path,
+        register_statuses_path,
+        active_out_path,
+        repo_root_str,
+    ) = sys.argv[2:8]
+
+    REPO_ROOT = Path(repo_root_str).resolve()
+    doppler_present = doppler_present_flag == "1"
+
+    out = {
+        "dogfood_account_ids": sorted(DOGFOOD_ACCOUNT_IDS),
+        "active_by_account": {},
+        "gate_a_config_degraded": False,
+        "dpa_revoked_excluded": 0,
+    }
+
+    try:
+        committed_raw = read_regular_bytes(committed_path, "committed bindings file", REPO_ROOT)
+        committed_ids = json.loads(committed_raw.decode("utf-8"))
+        if type(committed_ids) is not list:
+            out["gate_a_config_degraded"] = True
+            committed_ids = []
+        register_statuses = read_register_statuses(register_statuses_path, REPO_ROOT)
+        register_statuses_lower = {rid.lower(): st for rid, st in register_statuses.items()}
+
+        if not out["gate_a_config_degraded"]:
+            if len(committed_ids) == 0 and not doppler_present:
+                # Healthy empty Gate-A baseline: zero committed records and unset Doppler.
+                pass
+            elif not doppler_present:
+                out["gate_a_config_degraded"] = True
+            else:
+                raw_bytes = read_regular_bytes(bindings_source, "bindings source", REPO_ROOT, MAX_CHARS + 1)
+                if len(committed_ids) == 0 and len(raw_bytes) == 0:
+                    pass
+                else:
+                    try:
+                        doppler_map = parse_doppler_map_bytes(raw_bytes)
+                    except ValueError:
+                        out["gate_a_config_degraded"] = True
+                        doppler_map = None
+
+                    if doppler_map is not None:
+                        seen_keys_lower = set()
+                        parsed_entries = {}
+                        degraded = False
+                        for key, val in doppler_map.items():
+                            if type(key) is not str or not RECORD_ID_RE.match(key) or key in FORBIDDEN_KEYS:
+                                degraded = True
+                                break
+                            lower = key.lower()
+                            if lower in seen_keys_lower:
+                                degraded = True
+                                break
+                            seen_keys_lower.add(lower)
+                            if type(val) is not dict:
+                                degraded = True
+                                break
+                            allowed_keys = {"account_id", "installation_id"}
+                            if "account_id" not in val or any(k not in allowed_keys for k in val):
+                                degraded = True
+                                break
+                            acc_id = val["account_id"]
+                            if type(acc_id) is not int or not (1 <= acc_id <= MAX_SAFE_INT) or acc_id in DOGFOOD_ACCOUNT_IDS:
+                                degraded = True
+                                break
+                            inst_id = None
+                            if "installation_id" in val:
+                                inst_id = val["installation_id"]
+                                if type(inst_id) is not int or not (1 <= inst_id <= MAX_SAFE_INT):
+                                    degraded = True
+                                    break
+                            parsed_entries[key] = {"account_id": acc_id, "installation_id": inst_id}
+
+                        if not degraded:
+                            seen_acc = set()
+                            seen_inst = set()
+                            for key, entry in parsed_entries.items():
+                                if entry["account_id"] in seen_acc:
+                                    degraded = True
+                                    break
+                                seen_acc.add(entry["account_id"])
+                                if entry["installation_id"] is not None:
+                                    if entry["installation_id"] in seen_inst:
+                                        degraded = True
+                                        break
+                                    seen_inst.add(entry["installation_id"])
+
+                        if degraded:
+                            out["gate_a_config_degraded"] = True
+                        else:
+                            for cid in committed_ids:
+                                if type(cid) is not str or cid not in parsed_entries:
+                                    continue
+                                reg_st = register_statuses_lower.get(cid.lower())
+                                if reg_st not in ADMISSIBLE_STATUSES:
+                                    out["dpa_revoked_excluded"] += 1
+                                    continue
+                                entry = parsed_entries[cid]
+                                out["active_by_account"][str(entry["account_id"])] = {
+                                    "record_id": cid,
+                                    "installation_id": entry["installation_id"],
+                                }
+    except SystemExit:
+        out["gate_a_config_degraded"] = True
+        out["active_by_account"] = {}
+    except Exception:
+        out["gate_a_config_degraded"] = True
+        out["active_by_account"] = {}
+
+    fd = os.open(active_out_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(out, fh)
+else:
+    fail(f"unknown parser mode: {mode}")
 PY
 }
 
 # ---------------------------------------------------------------------------
-# webhook-align: read-only Doppler -> 0600 tmpfs -> customer JWT -> bounded
-# 401-only PATCH retry -> shred. No conversion and no Doppler writes.
+# webhook-align: read-only Doppler -> 0600 tmpfs -> GET /app identity ->
+# bc_curl PATCH with bounded 401-only retry -> shred.
 # ---------------------------------------------------------------------------
 if [[ "$STAGE" == "webhook-align" ]]; then
   preflight_customer_stage
@@ -398,42 +1252,25 @@ if [[ "$STAGE" == "webhook-align" ]]; then
   write_customer_hook_payload
   customer_shred_file "$SECRET_FILE"
 
-  attempt=1
-  while :; do
-    write_customer_curl_auth_cfg
-    http_code=""
-    curl_rc=0
-    http_code="$(curl --disable --noproxy '*' -sS -X PATCH \
-      -H "Accept: application/vnd.github+json" \
-      -H "X-GitHub-Api-Version: 2022-11-28" \
-      -H "Content-Type: application/json" \
-      -K "$CURL_CFG" \
-      --data-binary "@${HOOK_FILE}" \
-      --output /dev/null --write-out '%{http_code}' \
-      "${GITHUB_API_BASE}/app/hook/config")" || curl_rc=$?
-
-    if [[ "$curl_rc" -eq 0 && "$http_code" =~ ^2[0-9][0-9]$ ]]; then
-      break
-    fi
-    if [[ "$curl_rc" -eq 0 && "$http_code" == "401" ]]; then
-      if [[ "$attempt" -ge 3 ]]; then
-        echo "ERROR: PATCH /app/hook/config returned HTTP 401 after 3 attempts" >&2
-        exit 1
-      fi
-      sleep $((attempt * RETRY_SLEEP))
-      attempt=$((attempt + 1))
-      continue
-    fi
-    if [[ "$curl_rc" -ne 0 ]]; then
-      echo "ERROR: PATCH /app/hook/config curl failed with exit ${curl_rc} (HTTP ${http_code:-unknown}); not retrying" >&2
-    else
-      echo "ERROR: PATCH /app/hook/config returned HTTP ${http_code:-unknown}; not retrying" >&2
-    fi
+  if ! verify_customer_app_identity "$PEM_FILE" "$APP_ID" 1; then
     exit 1
-  done
+  fi
+
+  customer_gh_api "PATCH" "${GITHUB_API_BASE}/app/hook/config" "/dev/null" "/dev/null" "$PEM_FILE" "$HOOK_FILE" 1 0
+  if [[ "$CUST_CURL_RC" -ne 0 ]]; then
+    echo "ERROR: PATCH /app/hook/config curl failed with exit ${CUST_CURL_RC} (HTTP ${CUST_HTTP_CODE:-unknown}); not retrying" >&2
+    exit 1
+  fi
+  if [[ "$CUST_HTTP_CODE" == "401" ]]; then
+    echo "ERROR: PATCH /app/hook/config returned HTTP 401 after 3 attempts" >&2
+    exit 1
+  fi
+  if [[ ! "$CUST_HTTP_CODE" =~ ^2[0-9][0-9]$ ]]; then
+    echo "ERROR: PATCH /app/hook/config returned HTTP ${CUST_HTTP_CODE:-unknown}; not retrying" >&2
+    exit 1
+  fi
 
   customer_shred_file "$HOOK_FILE"
-  customer_shred_file "$CURL_CFG"
   customer_shred_file "$PEM_FILE"
   echo "Aligned customer GitHub App webhook for /api/webhooks/github-customer."
   exit 0
@@ -442,36 +1279,23 @@ fi
 fetch_customer_installation_json() {
   local installation_id="$1"
   local redact_stderr="${2:-0}"
-  local http_code=""
-  local curl_rc=0
+  customer_gh_api "GET" "${GITHUB_API_BASE}/app/installations/${installation_id}" "installation.json" "installation.hdr" "$PEM_FILE" "" 1 "$redact_stderr"
   if [[ "$redact_stderr" == "1" ]]; then
-    http_code="$(curl --disable --noproxy '*' --connect-timeout 10 --max-time 30 -sS -X GET \
-      -H "Accept: application/vnd.github+json" \
-      -H "X-GitHub-Api-Version: 2022-11-28" \
-      -K "$CURL_CFG" \
-      --output "$INSTALL_FILE" --write-out '%{http_code}' \
-      "${GITHUB_API_BASE}/app/installations/${installation_id}" 2>/dev/null)" || curl_rc=$?
-    if [[ "$curl_rc" -ne 0 ]]; then
-      echo "ERROR: GET /app/installations/<redacted> curl failed with exit ${curl_rc} (HTTP ${http_code:-unknown})" >&2
+    if [[ "$CUST_CURL_RC" -ne 0 ]]; then
+      echo "ERROR: GET /app/installations/<redacted> curl failed with exit ${CUST_CURL_RC} (HTTP ${CUST_HTTP_CODE:-unknown})" >&2
       return 1
     fi
-    if [[ ! "$http_code" =~ ^2[0-9][0-9]$ ]]; then
-      echo "ERROR: GET /app/installations/<redacted> returned HTTP ${http_code:-unknown}" >&2
+    if [[ ! "$CUST_HTTP_CODE" =~ ^2[0-9][0-9]$ ]]; then
+      echo "ERROR: GET /app/installations/<redacted> returned HTTP ${CUST_HTTP_CODE:-unknown}" >&2
       return 1
     fi
   else
-    http_code="$(curl --disable --noproxy '*' --connect-timeout 10 --max-time 30 -sS -X GET \
-      -H "Accept: application/vnd.github+json" \
-      -H "X-GitHub-Api-Version: 2022-11-28" \
-      -K "$CURL_CFG" \
-      --output "$INSTALL_FILE" --write-out '%{http_code}' \
-      "${GITHUB_API_BASE}/app/installations/${installation_id}")" || curl_rc=$?
-    if [[ "$curl_rc" -ne 0 ]]; then
-      echo "ERROR: GET /app/installations/${installation_id} curl failed with exit ${curl_rc} (HTTP ${http_code:-unknown})" >&2
+    if [[ "$CUST_CURL_RC" -ne 0 ]]; then
+      echo "ERROR: GET /app/installations/${installation_id} curl failed with exit ${CUST_CURL_RC} (HTTP ${CUST_HTTP_CODE:-unknown})" >&2
       return 1
     fi
-    if [[ ! "$http_code" =~ ^2[0-9][0-9]$ ]]; then
-      echo "ERROR: GET /app/installations/${installation_id} returned HTTP ${http_code:-unknown}" >&2
+    if [[ ! "$CUST_HTTP_CODE" =~ ^2[0-9][0-9]$ ]]; then
+      echo "ERROR: GET /app/installations/${installation_id} returned HTTP ${CUST_HTTP_CODE:-unknown}" >&2
       return 1
     fi
   fi
@@ -479,15 +1303,14 @@ fetch_customer_installation_json() {
 }
 
 # ---------------------------------------------------------------------------
-# resolve-binding: validate one installation id, read the customer credential
-# pair, and print only account.id, account.type, and suspended_at.
+# resolve-binding: validate one installation id, read customer credentials,
+# and print only account.id, account.type, and suspended_at.
 # ---------------------------------------------------------------------------
 if [[ "$STAGE" == "resolve-binding" ]]; then
   preflight_customer_stage
   setup_customer_work_dir
   read_customer_pem
   read_customer_app_id
-  write_customer_curl_auth_cfg
 
   if ! fetch_customer_installation_json "$INSTALLATION_ID" 0; then
     exit 1
@@ -534,16 +1357,12 @@ sys.stdout.write(f"suspended_at={'null' if suspended_at is None else suspended_a
 PY
 
   customer_shred_file "$INSTALL_FILE"
-  customer_shred_file "$CURL_CFG"
   customer_shred_file "$PEM_FILE"
   exit 0
 fi
 
 # ---------------------------------------------------------------------------
 # verify-binding: pre-activation Gate-A verifier (ADR-350, #14422).
-# Checks customer-dpa-register.md parity, whole-map Doppler single-line JSON
-# validity & collisions, and (unless --pre-install) live customer-JWT
-# GET /app/installations/<id>. Emits strictly neutral status tokens only.
 # ---------------------------------------------------------------------------
 if [[ "$STAGE" == "verify-binding" ]]; then
   if ! command -v python3 >/dev/null 2>&1; then
@@ -563,10 +1382,7 @@ if [[ "$STAGE" == "verify-binding" ]]; then
         exit 1
       fi
     done
-    if [[ "$GITHUB_API_BASE" != https://* && "${BOOTSTRAP_ALLOW_INSECURE_API_BASE:-0}" != "1" ]]; then
-      echo "ERROR: GITHUB_API_BASE must use https://" >&2
-      exit 2
-    fi
+    validate_customer_api_base
   fi
 
   setup_customer_work_dir
@@ -657,267 +1473,10 @@ except Exception:
   fi
 
   validate_rc=0
-  python3 -I - "$BINDINGS_SOURCE" "$VERIFY_BINDINGS" "$VERIFY_RECORD_ID" "$VERIFY_PRE_INSTALL" "$INSTALLATION_ID" "$VERIFY_REQUIRE_COMMITTED" "$VERIFY_META_FILE" "$REGISTER_STATUSES_FILE" "$VERIFY_SUPERSEDES" "$REPO_ROOT" <<'PY' || validate_rc=$?
-import json, os, re, stat, sys
-from pathlib import Path
-
-(
-    bindings_source,
-    committed_path,
-    target_record_id,
-    pre_install_flag,
-    target_install_id,
-    require_committed_flag,
-    meta_out_path,
-    register_statuses_path,
-    supersedes_record_id,
-    repo_root_str,
-) = sys.argv[1:11]
-
-REPO_ROOT = Path(repo_root_str).resolve()
-pre_install = pre_install_flag == "1"
-require_committed = require_committed_flag == "1"
-MAX_CHARS = 65536
-MAX_SAFE_INT = 9007199254740991
-# Must match DOGFOOD_ACCOUNT_IDS in apps/web-platform/server/github/customer-bindings.ts.
-DOGFOOD_ACCOUNT_IDS = {145963795}
-FORBIDDEN_KEYS = {"__proto__", "constructor", "prototype"}
-RECORD_ID_RE = re.compile(r"\A(?=.*[A-Za-z])[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
-REVOKED_STATUSES = {"terminated-deletion-pending", "terminated-deleted"}
-
-
-def fail(msg: str) -> None:
-    sys.stderr.write(f"ERROR: {msg}\n")
-    sys.exit(1)
-
-
-def has_symlink_ancestor_under_repo(path: str) -> bool:
-    abs_path = Path(os.path.abspath(path))
-    try:
-        rel = abs_path.relative_to(REPO_ROOT)
-    except ValueError:
-        return False
-    if ".." in Path(path).parts:
-        return True
-    if Path(os.path.realpath(path)) != abs_path:
-        return True
-    cur = REPO_ROOT
-    for part in rel.parts:
-        cur = cur / part
-        if cur.is_symlink():
-            return True
-    return False
-
-
-def read_regular_bytes(path: str, label: str, max_bytes: int | None = None) -> bytes:
-    if has_symlink_ancestor_under_repo(path):
-        fail(f"{label} traverses a symlink under repo root")
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    fd = None
-    try:
-        fd = os.open(path, flags)
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            fail(f"{label} is not a regular file")
-        with os.fdopen(fd, "rb") as fh:
-            fd = None
-            return fh.read() if max_bytes is None else fh.read(max_bytes)
-    except SystemExit:
-        raise
-    except OSError:
-        fail(f"{label} cannot be opened as a regular non-symlink file")
-    finally:
-        if fd is not None:
-            os.close(fd)
-
-
-try:
-    raw_bytes = read_regular_bytes(bindings_source, "bindings source", MAX_CHARS + 1)
-    if not raw_bytes:
-        fail("CUSTOMER_GITHUB_APP_BINDINGS is empty")
-    if len(raw_bytes) > MAX_CHARS:
-        fail("CUSTOMER_GITHUB_APP_BINDINGS exceeds maximum permitted length")
-    if b"\n" in raw_bytes or b"\r" in raw_bytes:
-        fail("CUSTOMER_GITHUB_APP_BINDINGS must be compact single-line JSON with no newline or CR bytes")
-    try:
-        raw_text = raw_bytes.decode("utf-8")
-    except UnicodeDecodeError:
-        fail("CUSTOMER_GITHUB_APP_BINDINGS is not valid UTF-8")
-    if "\ufeff" in raw_text:
-        fail("CUSTOMER_GITHUB_APP_BINDINGS must not contain UTF-8 BOM")
-    if len(raw_text) > MAX_CHARS:
-        fail("CUSTOMER_GITHUB_APP_BINDINGS exceeds maximum permitted length")
-
-    def strict_object_pairs(pairs):
-        obj = {}
-        for k, v in pairs:
-            if k in FORBIDDEN_KEYS:
-                raise ValueError("forbidden_key")
-            if k in obj:
-                raise ValueError("duplicate_json_key")
-            obj[k] = v
-        return obj
-
-    def reject_constant(token):
-        raise ValueError("forbidden_constant")
-
-    try:
-        doppler_map = json.loads(
-            raw_text,
-            object_pairs_hook=strict_object_pairs,
-            parse_constant=reject_constant,
-        )
-    except ValueError as exc:
-        code = str(exc)
-        if code == "forbidden_key":
-            fail("CUSTOMER_GITHUB_APP_BINDINGS contains a forbidden JSON key")
-        if code == "duplicate_json_key":
-            fail("CUSTOMER_GITHUB_APP_BINDINGS contains duplicate JSON keys")
-        fail("CUSTOMER_GITHUB_APP_BINDINGS is malformed JSON")
-
-    if type(doppler_map) is not dict:
-        fail("CUSTOMER_GITHUB_APP_BINDINGS root must be a JSON object")
-
-    committed_raw = read_regular_bytes(committed_path, "committed bindings file")
-    committed_ids = json.loads(committed_raw.decode("utf-8"))
-    if type(committed_ids) is not list:
-        fail("committed gate-a-binding-records.json must be a JSON array")
-
-    register_statuses = {}
-    statuses_raw = read_regular_bytes(register_statuses_path, "register statuses file").decode("utf-8")
-    for line in statuses_raw.splitlines():
-        if not line:
-            continue
-        rid, sep, st_val = line.partition("=")
-        if not sep:
-            fail("malformed register statuses output")
-        register_statuses[rid] = st_val
-    register_statuses_lower = {rid.lower(): st for rid, st in register_statuses.items()}
-
-    committed_set = set(committed_ids)
-    is_committed = target_record_id in committed_set
-    if require_committed and not is_committed:
-        fail("target Record ID is not yet committed in gate-a-binding-records.json")
-
-    if supersedes_record_id:
-        if register_statuses.get(supersedes_record_id) != "superseded":
-            fail("--supersedes Record ID does not have status 'superseded' in customer-dpa-register.md")
-        if supersedes_record_id in committed_set:
-            fail("--supersedes Record ID must already be removed from gate-a-binding-records.json")
-
-    seen_keys_lower = set()
-    parsed_entries = {}
-
-    for key, val in doppler_map.items():
-        if type(key) is not str or not RECORD_ID_RE.match(key) or key in FORBIDDEN_KEYS:
-            fail("CUSTOMER_GITHUB_APP_BINDINGS contains an invalid Record ID key")
-        lower = key.lower()
-        if lower in seen_keys_lower:
-            fail("CUSTOMER_GITHUB_APP_BINDINGS contains case-insensitive duplicate Record ID keys")
-        seen_keys_lower.add(lower)
-
-        reg_status = register_statuses_lower.get(lower)
-        if reg_status in REVOKED_STATUSES:
-            fail("CUSTOMER_GITHUB_APP_BINDINGS still contains a terminated DPA Record ID; prune before deploy")
-        if reg_status == "superseded" and key != supersedes_record_id:
-            fail("CUSTOMER_GITHUB_APP_BINDINGS contains an undeclared superseded DPA Record ID; prune or pass --supersedes")
-
-        if type(val) is not dict:
-            fail("CUSTOMER_GITHUB_APP_BINDINGS entry must be a JSON object")
-        allowed_keys = {"account_id", "installation_id"}
-        if "account_id" not in val or any(k not in allowed_keys for k in val):
-            fail("CUSTOMER_GITHUB_APP_BINDINGS entry has missing or unexpected keys")
-
-        acc_id = val["account_id"]
-        if type(acc_id) is not int or not (1 <= acc_id <= MAX_SAFE_INT):
-            fail("CUSTOMER_GITHUB_APP_BINDINGS account_id must be a positive safe integer")
-        if acc_id in DOGFOOD_ACCOUNT_IDS:
-            fail("CUSTOMER_GITHUB_APP_BINDINGS account_id collides with DOGFOOD_ACCOUNT_IDS")
-
-        inst_id = None
-        if "installation_id" in val:
-            inst_id = val["installation_id"]
-            if type(inst_id) is not int or not (1 <= inst_id <= MAX_SAFE_INT):
-                fail("CUSTOMER_GITHUB_APP_BINDINGS installation_id must be a positive safe integer")
-
-        parsed_entries[key] = {"account_id": acc_id, "installation_id": inst_id}
-
-    for cid in committed_ids:
-        if cid not in parsed_entries:
-            fail("an already-committed Gate-A Record ID is missing from CUSTOMER_GITHUB_APP_BINDINGS")
-
-    if target_record_id not in parsed_entries:
-        fail("target Record ID is missing from CUSTOMER_GITHUB_APP_BINDINGS")
-
-    target_entry = parsed_entries[target_record_id]
-
-    if supersedes_record_id and supersedes_record_id in parsed_entries:
-        sup_entry = parsed_entries[supersedes_record_id]
-        if sup_entry["account_id"] != target_entry["account_id"]:
-            fail("--supersedes Record ID account_id does not match target Record ID account_id")
-
-    seen_accounts = {}
-    seen_installs = {}
-    for key, entry in parsed_entries.items():
-        if key == supersedes_record_id:
-            # Declared superseded record is allowed to overlap strictly with target_record_id
-            # (account_id verified equal above) during zero-downtime DPA renewal.
-            if entry["installation_id"] is not None:
-                t_inst = target_entry["installation_id"]
-                if t_inst is not None and entry["installation_id"] != t_inst:
-                    fail("--supersedes Record ID installation_id conflicts with target Record ID")
-            continue
-        acc_id = entry["account_id"]
-        if acc_id in seen_accounts:
-            fail("CUSTOMER_GITHUB_APP_BINDINGS contains duplicate account_id across entries")
-        seen_accounts[acc_id] = key
-        inst_id = entry["installation_id"]
-        if inst_id is not None:
-            if inst_id in seen_installs:
-                fail("CUSTOMER_GITHUB_APP_BINDINGS contains duplicate installation_id across entries")
-            seen_installs[inst_id] = key
-
-    if supersedes_record_id and supersedes_record_id in parsed_entries:
-        sup_inst = parsed_entries[supersedes_record_id]["installation_id"]
-        if sup_inst is not None and sup_inst in seen_installs and seen_installs[sup_inst] != target_record_id:
-            fail("--supersedes Record ID installation_id collides with a sibling entry")
-
-    extra_uncommitted_count = sum(
-        1
-        for k in parsed_entries
-        if k not in committed_set and k != target_record_id and k != supersedes_record_id
-    )
-
-    if pre_install:
-        if target_entry["installation_id"] is not None:
-            fail("target Record ID already pins installation_id; re-run with --installation-id instead of --pre-install")
-        install_match = "skipped_pre_install"
-    else:
-        target_inst_int = int(target_install_id)
-        if target_entry["installation_id"] is not None:
-            if target_entry["installation_id"] != target_inst_int:
-                fail("supplied --installation-id does not match pinned installation_id in CUSTOMER_GITHUB_APP_BINDINGS")
-            install_match = "pinned_ok"
-        else:
-            if target_inst_int in seen_installs:
-                fail("supplied --installation-id collides with a sibling entry's pinned installation_id")
-            install_match = "unpinned_ok"
-
-    meta = {
-        "expected_account_id": target_entry["account_id"],
-        "committed": "yes" if is_committed else "pending_pr",
-        "extra_uncommitted_count": extra_uncommitted_count,
-        "installation_match": install_match,
-    }
-    fd = os.open(meta_out_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    os.fchmod(fd, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        json.dump(meta, fh)
-except SystemExit:
-    raise
-except Exception:
-    fail("unexpected validation error while checking CUSTOMER_GITHUB_APP_BINDINGS")
-PY
+  parse_customer_gate_a_bindings "verify-binding" \
+    "$BINDINGS_SOURCE" "$VERIFY_BINDINGS" "$VERIFY_RECORD_ID" "$VERIFY_PRE_INSTALL" \
+    "$INSTALLATION_ID" "$VERIFY_REQUIRE_COMMITTED" "$VERIFY_META_FILE" \
+    "$REGISTER_STATUSES_FILE" "$VERIFY_SUPERSEDES" "$REPO_ROOT" || validate_rc=$?
 
   customer_shred_file "$BINDINGS_ENV_FILE"
   customer_shred_file "$REGISTER_STATUSES_FILE"
@@ -952,7 +1511,6 @@ PY
 
   read_customer_pem
   read_customer_app_id
-  write_customer_curl_auth_cfg
 
   if ! fetch_customer_installation_json "$INSTALLATION_ID" 1; then
     exit 1
@@ -961,15 +1519,10 @@ PY
   live_rc=0
   python3 -I - "$INSTALL_FILE" "$VERIFY_META_FILE" "$INSTALLATION_ID" "$VERIFY_RECORD_ID" "$REGISTER_STATUS" <<'PY' || live_rc=$?
 import json, sys
-
 response_path, meta_path, requested_id, record_id, register_status = sys.argv[1:6]
-
-
 def fail(msg: str) -> None:
     sys.stderr.write(f"ERROR: {msg}\n")
     sys.exit(1)
-
-
 try:
     with open(meta_path, "r", encoding="utf-8") as fh:
         meta = json.load(fh)
@@ -998,7 +1551,6 @@ try:
         repo_selection = "unknown"
     if account_type == "User" and repo_selection != "selected":
         fail("CLO Ruling L2 requires repository_selection=selected for User accounts; scope installation to Selected repositories")
-
     sys.stdout.write("verify_binding=ok\n")
     sys.stdout.write(f"record_id={record_id}\n")
     sys.stdout.write(f"register_status={register_status}\n")
@@ -1022,44 +1574,1193 @@ PY
 
   customer_shred_file "$VERIFY_META_FILE"
   customer_shred_file "$INSTALL_FILE"
-  customer_shred_file "$CURL_CFG"
   customer_shred_file "$PEM_FILE"
   exit "$live_rc"
 fi
 
 # ---------------------------------------------------------------------------
-# Stage 2: preflight -> convert ?code -> 0600 tmpfs PEM -> store PEM -> webhook align -> verify -> store ID -> shred
+# rotate-key-park (#14426): park live CUSTOMER_GITHUB_APP_PRIVATE_KEY into
+# soleur-github-app/prd_retired (CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED).
+# ---------------------------------------------------------------------------
+if [[ "$STAGE" == "rotate-key-park" ]]; then
+  preflight_customer_stage
+  setup_customer_work_dir
+  check_soleur_prd_no_customer_pem
+  read_customer_app_id
+  read_customer_pem
+  if ! verify_customer_app_identity "$PEM_FILE" "$APP_ID" 1; then
+    exit 1
+  fi
+
+  RETIRED_MEMBERSHIP="$(check_prd_retired_membership)"
+  RETIRED_STATUS=""
+  if [[ "$RETIRED_MEMBERSHIP" == "present" ]]; then
+    RETIRED_RAW="$WORK_DIR/retired-raw.pem"
+    RETIRED_PEM="$WORK_DIR/retired.pem"
+    if ! doppler secrets get CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED \
+      --project soleur-github-app --config prd_retired --plain > "$RETIRED_RAW"; then
+      echo "ERROR: failed reading existing CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED from soleur-github-app/prd_retired" >&2
+      exit 1
+    fi
+    chmod 600 "$RETIRED_RAW"
+    EXISTING_RETIRED_FP="$(normalize_and_fingerprint_pem "$RETIRED_RAW" "$RETIRED_PEM" "CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED")"
+    customer_shred_file "$RETIRED_RAW"
+    customer_shred_file "$RETIRED_PEM"
+    if [[ "$EXISTING_RETIRED_FP" == "$LIVE_PEM_FP" ]]; then
+      if [[ "$RESUME_FLAG" -eq 1 ]]; then
+        RETIRED_STATUS="already_parked"
+      else
+        echo "ERROR: retired_matches_live (CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED already matches live key; pass --resume to acknowledge)" >&2
+        exit 1
+      fi
+    else
+      echo "ERROR: stale_retired_key_present (soleur-github-app/prd_retired holds a different key; verify revocation and prune before parking)" >&2
+      exit 1
+    fi
+  else
+    if [[ "$APPLY_DOPPLER" -eq 1 ]]; then
+      if ! doppler secrets set CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED \
+        --project soleur-github-app --config prd_retired --silent --no-interactive < "$PEM_FILE" >/dev/null; then
+        echo "ERROR: failed writing CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED to soleur-github-app/prd_retired" >&2
+        exit 1
+      fi
+      rb_ok=0
+      for rb_try in 1 2 3 4; do
+        RB_RAW="$WORK_DIR/retired-rb-raw.pem"
+        RB_PEM="$WORK_DIR/retired-rb.pem"
+        if doppler secrets get CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED \
+          --project soleur-github-app --config prd_retired --plain > "$RB_RAW" 2>/dev/null; then
+          chmod 600 "$RB_RAW"
+          RB_FP="$(normalize_and_fingerprint_pem "$RB_RAW" "$RB_PEM" "CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED" 2>/dev/null || true)"
+          customer_shred_file "$RB_RAW"
+          customer_shred_file "$RB_PEM"
+          if [[ "$RB_FP" == "$LIVE_PEM_FP" ]]; then
+            rb_ok=1
+            break
+          fi
+        fi
+        customer_shred_file "$RB_RAW"
+        customer_shred_file "$RB_PEM"
+        [[ "$rb_try" -lt 4 ]] && sleep $((rb_try * RETRY_SLEEP))
+      done
+      if [[ "$rb_ok" -ne 1 ]]; then
+        echo "ERROR: read-back verification of CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED in soleur-github-app/prd_retired failed" >&2
+        exit 1
+      fi
+      RETIRED_STATUS="parked"
+    else
+      RETIRED_STATUS="would_park"
+    fi
+  fi
+
+  customer_shred_file "$PEM_FILE"
+  if [[ "$APPLY_DOPPLER" -eq 1 || "$RETIRED_STATUS" == "already_parked" ]]; then
+    printf 'rotate_key_park=ok\n'
+  else
+    printf 'rotate_key_park=dry_run\n'
+  fi
+  printf 'app=%s\n' "$CUSTOMER_APP_SLUG"
+  printf 'live_fingerprint=%s\n' "$LIVE_PEM_FP"
+  printf 'retired_status=%s\n' "$RETIRED_STATUS"
+  printf 'prd_leak_check=clean\n'
+  exit 0
+fi
+
+# ---------------------------------------------------------------------------
+# rotate-key-install (#14426): validate new PEM, require parked rollback key,
+# install into soleur-github-app/prd, verify read-back + GET /app 200.
+# Never modifies or deletes caller's --pem-file.
+# ---------------------------------------------------------------------------
+if [[ "$STAGE" == "rotate-key-install" ]]; then
+  preflight_customer_stage
+  setup_customer_work_dir
+  check_soleur_prd_no_customer_pem
+  read_customer_app_id
+  read_customer_pem
+
+  CANDIDATE_PEM="$WORK_DIR/candidate-app.pem"
+  CANDIDATE_FP="$(normalize_and_fingerprint_pem "$ROTATE_PEM_FILE" "$CANDIDATE_PEM" "--pem-file")"
+
+  RETIRED_MEMBERSHIP="$(check_prd_retired_membership)"
+  if [[ "$RETIRED_MEMBERSHIP" != "present" ]]; then
+    echo "ERROR: CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED is absent in soleur-github-app/prd_retired; run --stage rotate-key-park --apply-doppler first" >&2
+    exit 1
+  fi
+  RETIRED_RAW="$WORK_DIR/retired-raw.pem"
+  RETIRED_PEM="$WORK_DIR/retired.pem"
+  if ! doppler secrets get CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED \
+    --project soleur-github-app --config prd_retired --plain > "$RETIRED_RAW"; then
+    echo "ERROR: failed reading CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED from soleur-github-app/prd_retired" >&2
+    exit 1
+  fi
+  chmod 600 "$RETIRED_RAW"
+  RETIRED_FP="$(normalize_and_fingerprint_pem "$RETIRED_RAW" "$RETIRED_PEM" "CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED")"
+  customer_shred_file "$RETIRED_RAW"
+  customer_shred_file "$RETIRED_PEM"
+
+  SKIP_WRITE=0
+  if [[ "$CANDIDATE_FP" == "$LIVE_PEM_FP" ]]; then
+    if [[ "$RESUME_FLAG" -eq 1 ]]; then
+      if [[ "$RETIRED_FP" == "$CANDIDATE_FP" ]]; then
+        echo "ERROR: candidate_matches_live and prd_retired does not hold a distinct rollback key" >&2
+        exit 1
+      fi
+      SKIP_WRITE=1
+    else
+      if [[ "$RETIRED_FP" != "$CANDIDATE_FP" ]]; then
+        echo "ERROR: already_installed_run_rotate_key_verify (live key already matches --pem-file; pass --resume to re-verify or run --stage rotate-key-verify)" >&2
+      else
+        echo "ERROR: candidate_matches_live (--pem-file matches current live key)" >&2
+      fi
+      exit 1
+    fi
+  else
+    if [[ "$RETIRED_FP" != "$LIVE_PEM_FP" ]]; then
+      echo "ERROR: parked CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED does not match current live key; park current key before installing" >&2
+      exit 1
+    fi
+    if [[ "$CANDIDATE_FP" == "$RETIRED_FP" ]]; then
+      echo "ERROR: candidate PEM matches parked retired key" >&2
+      exit 1
+    fi
+  fi
+
+  # Always verify candidate PEM authenticates as soleur-customer BEFORE any Doppler write.
+  if ! verify_customer_app_identity "$CANDIDATE_PEM" "$APP_ID" 1; then
+    exit 1
+  fi
+
+  RESULT_STATUS="dry_run"
+  if [[ "$SKIP_WRITE" -eq 1 ]]; then
+    if ! verify_customer_app_identity "$PEM_FILE" "$APP_ID" 1; then
+      exit 1
+    fi
+    RESULT_STATUS="resumed_ok"
+  elif [[ "$APPLY_DOPPLER" -eq 1 ]]; then
+    if ! doppler secrets set CUSTOMER_GITHUB_APP_PRIVATE_KEY \
+      --project soleur-github-app --config prd --silent --no-interactive < "$CANDIDATE_PEM" >/dev/null; then
+      echo "ERROR: failed writing CUSTOMER_GITHUB_APP_PRIVATE_KEY to soleur-github-app/prd" >&2
+      exit 1
+    fi
+    rb_ok=0
+    RB_PEM="$WORK_DIR/live-rb.pem"
+    for rb_try in 1 2 3 4 5; do
+      RB_RAW="$WORK_DIR/live-rb-raw.pem"
+      if doppler secrets get CUSTOMER_GITHUB_APP_PRIVATE_KEY \
+        --project soleur-github-app --config prd --plain > "$RB_RAW" 2>/dev/null; then
+        chmod 600 "$RB_RAW"
+        RB_FP="$(normalize_and_fingerprint_pem "$RB_RAW" "$RB_PEM" "CUSTOMER_GITHUB_APP_PRIVATE_KEY" 2>/dev/null || true)"
+        customer_shred_file "$RB_RAW"
+        if [[ "$RB_FP" == "$CANDIDATE_FP" ]]; then
+          if verify_customer_app_identity "$RB_PEM" "$APP_ID" 1 >/dev/null 2>&1; then
+            rb_ok=1
+            break
+          fi
+        fi
+      fi
+      customer_shred_file "$RB_RAW"
+      customer_shred_file "$RB_PEM"
+      [[ "$rb_try" -lt 5 ]] && sleep $((rb_try * RETRY_SLEEP))
+    done
+    customer_shred_file "$RB_PEM"
+    if [[ "$rb_ok" -ne 1 ]]; then
+      echo "ERROR: doppler_write=committed_verify_failed (Doppler write succeeded but post-write read-back/GET /app verification failed; re-run --stage rotate-key-install --pem-file <path> --resume)" >&2
+      exit 1
+    fi
+    RESULT_STATUS="ok"
+  fi
+
+  customer_shred_file "$CANDIDATE_PEM"
+  customer_shred_file "$PEM_FILE"
+  printf 'rotate_key_install=%s\n' "$RESULT_STATUS"
+  printf 'app=%s\n' "$CUSTOMER_APP_SLUG"
+  printf 'new_fingerprint=%s\n' "$CANDIDATE_FP"
+  printf 'retired_fingerprint=%s\n' "$RETIRED_FP"
+  printf 'prd_leak_check=clean\n'
+  printf 'next_gate=redeploy_fleet_and_verify_customer_ok_on_web1_and_web2_plus_drift_guard_before_github_delete\n'
+  exit 0
+fi
+
+# ---------------------------------------------------------------------------
+# rotate-key-verify (#14426): verify live key 200, soleur/prd clean, 0 tokens
+# on prd_retired, optional exact 401 revocation proof + safe prune.
+# ---------------------------------------------------------------------------
+if [[ "$STAGE" == "rotate-key-verify" ]]; then
+  preflight_customer_stage
+  setup_customer_work_dir
+  check_soleur_prd_no_customer_pem
+  read_customer_app_id
+  read_customer_pem
+
+  if ! verify_customer_app_identity "$PEM_FILE" "$APP_ID" 1; then
+    exit 1
+  fi
+  customer_gh_api "GET" "${GITHUB_API_BASE}/app/installations?per_page=1" "inst-check.json" "inst-check.hdr" "$PEM_FILE" "" 1 0
+  if [[ "$CUST_CURL_RC" -ne 0 || "$CUST_HTTP_CODE" != "200" ]]; then
+    echo "ERROR: GET /app/installations?per_page=1 failed (curl rc=${CUST_CURL_RC}, HTTP ${CUST_HTTP_CODE:-unknown})" >&2
+    exit 1
+  fi
+  customer_shred_file "$WORK_DIR/inst-check.json"
+
+  TOKENS_FILE="$WORK_DIR/prd-retired-tokens.json"
+  if ! doppler configs tokens -p soleur-github-app -c prd_retired --json > "$TOKENS_FILE"; then
+    echo "ERROR: failed listing service tokens for soleur-github-app/prd_retired" >&2
+    exit 1
+  fi
+  python3 -I - "$TOKENS_FILE" <<'PY'
+import json, sys
+try:
+    toks = json.load(open(sys.argv[1], "r", encoding="utf-8"))
+except (OSError, ValueError, json.JSONDecodeError):
+    sys.stderr.write("ERROR: prd_retired tokens listing returned invalid JSON\n")
+    sys.exit(1)
+if type(toks) is not list:
+    sys.stderr.write("ERROR: prd_retired tokens listing is not a JSON list\n")
+    sys.exit(1)
+if len(toks) != 0:
+    sys.stderr.write(f"ERROR: soleur-github-app/prd_retired must have 0 service tokens (found {len(toks)})\n")
+    sys.exit(1)
+PY
+  customer_shred_file "$TOKENS_FILE"
+
+  RETIRED_REVOKED="not_checked"
+  RETIRED_PRUNED="false"
+  if [[ "$EXPECT_RETIRED_REVOKED" -eq 1 ]]; then
+    RETIRED_MEMBERSHIP="$(check_prd_retired_membership)"
+    if [[ "$RETIRED_MEMBERSHIP" != "present" ]]; then
+      echo "ERROR: CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED is absent in soleur-github-app/prd_retired; cannot prove revocation" >&2
+      exit 1
+    fi
+    RETIRED_RAW="$WORK_DIR/retired-raw.pem"
+    RETIRED_PEM="$WORK_DIR/retired.pem"
+    if ! doppler secrets get CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED \
+      --project soleur-github-app --config prd_retired --plain > "$RETIRED_RAW"; then
+      echo "ERROR: failed reading CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED from soleur-github-app/prd_retired" >&2
+      exit 1
+    fi
+    chmod 600 "$RETIRED_RAW"
+    RETIRED_FP="$(normalize_and_fingerprint_pem "$RETIRED_RAW" "$RETIRED_PEM" "CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED")"
+    customer_shred_file "$RETIRED_RAW"
+
+    if [[ "$RETIRED_FP" != "$EXPECTED_RETIRED_FP" ]]; then
+      echo "ERROR: parked retired key fingerprint does not match --expected-retired-fingerprint" >&2
+      exit 1
+    fi
+    if [[ "$RETIRED_FP" == "$LIVE_PEM_FP" ]]; then
+      echo "ERROR: parked retired key fingerprint equals live key fingerprint" >&2
+      exit 1
+    fi
+
+    # Negative revocation proof: retry_401=0, require exact HTTP 401.
+    customer_gh_api "GET" "${GITHUB_API_BASE}/app" "revoked-app.json" "revoked-app.hdr" "$RETIRED_PEM" "" 0 0
+    customer_shred_file "$RETIRED_PEM"
+    customer_shred_file "$WORK_DIR/revoked-app.json"
+    if [[ "$CUST_CURL_RC" -ne 0 || "$CUST_HTTP_CODE" != "401" ]]; then
+      echo "ERROR: retired key revocation check expected exact HTTP 401 (got curl rc=${CUST_CURL_RC}, HTTP ${CUST_HTTP_CODE:-unknown})" >&2
+      exit 1
+    fi
+    RETIRED_REVOKED="verified"
+
+    if [[ "$PRUNE_RETIRED" -eq 1 && "$APPLY_DOPPLER" -eq 1 ]]; then
+      if ! doppler secrets delete CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED \
+        -p soleur-github-app -c prd_retired --yes >/dev/null; then
+        echo "ERROR: failed deleting CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED from soleur-github-app/prd_retired" >&2
+        exit 1
+      fi
+      POST_MEMBERSHIP="$(check_prd_retired_membership)"
+      if [[ "$POST_MEMBERSHIP" != "absent" ]]; then
+        echo "ERROR: post-prune verification failed: CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED still present" >&2
+        exit 1
+      fi
+      RETIRED_PRUNED="true"
+    fi
+  fi
+
+  customer_shred_file "$PEM_FILE"
+  printf 'rotate_key_verify=ok\n'
+  printf 'app=%s\n' "$CUSTOMER_APP_SLUG"
+  printf 'live_fingerprint=%s\n' "$LIVE_PEM_FP"
+  printf 'prd_leak_check=clean\n'
+  printf 'prd_retired_tokens=0\n'
+  printf 'retired_revoked=%s\n' "$RETIRED_REVOKED"
+  printf 'retired_pruned=%s\n' "$RETIRED_PRUNED"
+  exit 0
+fi
+
+# ---------------------------------------------------------------------------
+# redeliver-webhooks (#14430): operator-controlled, binding-verified, audited
+# customer webhook delivery replay (dry-run by default; --apply to POST).
+# ---------------------------------------------------------------------------
+if [[ "$STAGE" == "redeliver-webhooks" ]]; then
+  preflight_customer_stage
+
+  # Validate timestamps, 72h window, and --audit-log path BEFORE touching Doppler/network.
+  GIT_COMMON_DIR="$(git -C "$REPO_ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+  WINDOW_META="$(python3 -I - "$REDELIVER_SINCE" "$REDELIVER_UNTIL" "$REDELIVER_INCLUDE_2XX" "$REDELIVER_AUDIT_LOG" "$REPO_ROOT" "$GIT_COMMON_DIR" <<'PY' || exit 2
+import datetime, os, re, sys
+from pathlib import Path
+
+since_str, until_str, inc2xx_flag, audit_log, repo_root_str, git_common_str = sys.argv[1:7]
+ISO_RE = re.compile(r"\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\Z")
+
+def parse_utc(val: str, label: str) -> datetime.datetime:
+    if not ISO_RE.match(val):
+        sys.stderr.write(f"ERROR: {label} must be strict UTC ISO-8601 (YYYY-MM-DDTHH:MM:SSZ)\n")
+        sys.exit(2)
+    try:
+        return datetime.datetime.strptime(val, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+    except ValueError:
+        sys.stderr.write(f"ERROR: {label} is not a valid calendar UTC timestamp\n")
+        sys.exit(2)
+
+now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+since_dt = parse_utc(since_str, "--since")
+if since_dt > now + datetime.timedelta(seconds=60):
+    sys.stderr.write("ERROR: --since cannot be in the future\n")
+    sys.exit(2)
+
+if until_str:
+    until_dt = parse_utc(until_str, "--until")
+    until_norm = until_str
+else:
+    until_dt = now
+    until_norm = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+if not (since_dt < until_dt):
+    sys.stderr.write("ERROR: --since must be strictly earlier than --until\n")
+    sys.exit(2)
+
+if inc2xx_flag == "1":
+    if (until_dt - since_dt).total_seconds() > 72 * 3600:
+        sys.stderr.write("ERROR: --include-2xx window (--until - --since) must not exceed 72 hours\n")
+        sys.exit(2)
+
+retention_warn = "since_older_than_72h" if (now - since_dt).total_seconds() > 72 * 3600 else "none"
+
+if audit_log:
+    if os.path.islink(audit_log):
+        sys.stderr.write("ERROR: --audit-log refuses symlinks\n")
+        sys.exit(2)
+    if os.path.exists(audit_log):
+        sys.stderr.write("ERROR: --audit-log refuses existing file (O_EXCL)\n")
+        sys.exit(2)
+    unresolved = Path(os.path.abspath(audit_log))
+    parent_real = Path(os.path.realpath(str(unresolved.parent)))
+    resolved_target = parent_real / unresolved.name
+
+    forbidden_roots = [Path(repo_root_str).resolve()]
+    if git_common_str:
+        gp = Path(git_common_str).resolve()
+        forbidden_roots.append(gp)
+        forbidden_roots.append(gp.parent)
+
+    for candidate in (unresolved, resolved_target):
+        for root in forbidden_roots:
+            if candidate == root or root in candidate.parents:
+                sys.stderr.write("ERROR: --audit-log must be outside the git repository and worktrees\n")
+                sys.exit(2)
+        for anc in candidate.parents:
+            if os.path.lexists(str(anc / ".git")):
+                sys.stderr.write("ERROR: --audit-log must not sit inside any git repository or worktree\n")
+                sys.exit(2)
+
+print(f"WINDOW_UNTIL={until_norm}")
+print(f"RETENTION_WARN={retention_warn}")
+PY
+)"
+  REDELIVER_UNTIL_RESOLVED="$(printf '%s\n' "$WINDOW_META" | awk -F= '$1=="WINDOW_UNTIL"{print $2}')"
+  RETENTION_WARN="$(printf '%s\n' "$WINDOW_META" | awk -F= '$1=="RETENTION_WARN"{print $2}')"
+
+  setup_customer_work_dir
+  read_customer_app_id
+  read_customer_pem
+
+  if ! verify_customer_app_identity "$PEM_FILE" "$APP_ID" 1; then
+    exit 1
+  fi
+
+  GUARD_SCRIPT="$REPO_ROOT/scripts/customer-dpa-register-guard.sh"
+  if [[ ! -f "$GUARD_SCRIPT" ]]; then
+    echo "ERROR: missing customer DPA register guard script" >&2
+    exit 1
+  fi
+
+  dump_rc=0
+  bash "$GUARD_SCRIPT" --register "$VERIFY_REGISTER" dump-statuses \
+    | python3 -I -c '
+import os, sys
+out_path = sys.argv[1]
+raw = sys.stdin.read()
+fd = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+os.fchmod(fd, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as fh:
+    fh.write(raw)
+' "$REGISTER_STATUSES_FILE" || dump_rc=$?
+  if [[ "$dump_rc" -eq 2 ]]; then
+    exit 2
+  fi
+  if [[ "$dump_rc" -ne 0 ]]; then
+    echo "ERROR: failed reading customer-dpa-register.md statuses" >&2
+    exit 1
+  fi
+
+  DOPPLER_BINDINGS_PRESENT=0
+  BINDINGS_SOURCE="$BINDINGS_ENV_FILE"
+  if [[ -n "$VERIFY_BINDINGS_JSON_FILE" ]]; then
+    BINDINGS_SOURCE="$VERIFY_BINDINGS_JSON_FILE"
+    DOPPLER_BINDINGS_PRESENT=1
+  else
+    doppler_rc=0
+    doppler secrets get CUSTOMER_GITHUB_APP_BINDINGS --project soleur --config prd --json 2>/dev/null \
+      | python3 -I -c '
+import json, os, sys
+out_path = sys.argv[1]
+raw_stdin = sys.stdin.read()
+if not raw_stdin:
+    sys.exit(1)
+envelope = json.loads(raw_stdin)
+if type(envelope) is not dict or "CUSTOMER_GITHUB_APP_BINDINGS" not in envelope:
+    sys.exit(1)
+entry = envelope["CUSTOMER_GITHUB_APP_BINDINGS"]
+if type(entry) is not dict or type(entry.get("computed")) is not str:
+    sys.exit(1)
+fd = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+os.fchmod(fd, 0o600)
+with os.fdopen(fd, "wb") as fh:
+    fh.write(entry["computed"].encode("utf-8"))
+' "$BINDINGS_ENV_FILE" 2>/dev/null || doppler_rc=$?
+    if [[ "$doppler_rc" -eq 0 ]]; then
+      DOPPLER_BINDINGS_PRESENT=1
+    else
+      : > "$BINDINGS_ENV_FILE"
+      DOPPLER_BINDINGS_PRESENT=0
+    fi
+  fi
+
+  ACTIVE_BINDINGS_FILE="$WORK_DIR/active-bindings.json"
+  parse_customer_gate_a_bindings "active-set" \
+    "$BINDINGS_SOURCE" "$DOPPLER_BINDINGS_PRESENT" "$VERIFY_BINDINGS" \
+    "$REGISTER_STATUSES_FILE" "$ACTIVE_BINDINGS_FILE" "$REPO_ROOT"
+  customer_shred_file "$BINDINGS_ENV_FILE"
+  customer_shred_file "$REGISTER_STATUSES_FILE"
+
+  # Helper: live check one installation_id -> prints "bound:<scope>", "unbound", "unknown", "abort_auth", or "abort_rate".
+  INST_CACHE_FILE="$WORK_DIR/inst-cache.json"
+  printf '{}\n' > "$INST_CACHE_FILE"
+
+  check_live_installation_binding() {
+    local iid="$1"
+    local cached=""
+    cached="$(python3 -I - "$INST_CACHE_FILE" "$iid" <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1], "r", encoding="utf-8"))
+if sys.argv[2] in c:
+    sys.stdout.write(c[sys.argv[2]])
+PY
+)"
+    if [[ -n "$cached" ]]; then
+      printf '%s' "$cached"
+      return 0
+    fi
+
+    customer_gh_api "GET" "${GITHUB_API_BASE}/app/installations/${iid}" "inst-live.json" "inst-live.hdr" "$PEM_FILE" "" 1 1
+    local verdict=""
+    if [[ "$CUST_CURL_RC" -ne 0 ]]; then
+      verdict="unknown"
+    elif [[ "$CUST_HTTP_CODE" == "401" ]]; then
+      verdict="abort_auth"
+    elif [[ "$CUST_HTTP_CODE" == "429" ]]; then
+      verdict="abort_rate"
+    elif [[ "$CUST_HTTP_CODE" == "403" ]]; then
+      if grep -qiE '^(retry-after:|x-ratelimit-remaining:[[:space:]]*0\b)' "$WORK_DIR/inst-live.hdr" 2>/dev/null; then
+        verdict="abort_rate"
+      else
+        verdict="unknown"
+      fi
+    elif [[ "$CUST_HTTP_CODE" == "404" ]]; then
+      verdict="unbound"
+    elif [[ "$CUST_HTTP_CODE" == "200" ]]; then
+      verdict="$(python3 -I - "$WORK_DIR/inst-live.json" "$ACTIVE_BINDINGS_FILE" "$iid" <<'PY'
+import json, sys
+try:
+    data = json.load(open(sys.argv[1], "r", encoding="utf-8"))
+    active = json.load(open(sys.argv[2], "r", encoding="utf-8"))
+except (OSError, ValueError, json.JSONDecodeError):
+    sys.stdout.write("unknown")
+    sys.exit(0)
+req_iid = int(sys.argv[3])
+if type(data) is not dict:
+    sys.stdout.write("unknown")
+    sys.exit(0)
+if type(data.get("id")) is not int or data["id"] != req_iid:
+    sys.stdout.write("unknown")
+    sys.exit(0)
+if "suspended_at" not in data or data["suspended_at"] is not None:
+    sys.stdout.write("unbound")
+    sys.exit(0)
+acct = data.get("account")
+if type(acct) is not dict:
+    sys.stdout.write("unknown")
+    sys.exit(0)
+aid = acct.get("id")
+if type(aid) is not int or aid <= 0:
+    sys.stdout.write("unknown")
+    sys.exit(0)
+if aid in set(active.get("dogfood_account_ids", [])):
+    sys.stdout.write("bound:dogfood")
+    sys.exit(0)
+entry = active.get("active_by_account", {}).get(str(aid))
+if entry is None:
+    sys.stdout.write("unbound")
+    sys.exit(0)
+pin = entry.get("installation_id")
+if pin is not None and pin != req_iid:
+    sys.stdout.write("unbound")
+    sys.exit(0)
+sys.stdout.write(f"bound:{entry['record_id']}")
+PY
+)"
+    else
+      verdict="unknown"
+    fi
+
+    customer_shred_file "$WORK_DIR/inst-live.json"
+    customer_shred_file "$WORK_DIR/inst-live.hdr"
+
+    python3 -I - "$INST_CACHE_FILE" "$iid" "$verdict" <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1], "r", encoding="utf-8"))
+c[sys.argv[2]] = sys.argv[3]
+json.dump(c, open(sys.argv[1], "w", encoding="utf-8"))
+PY
+    printf '%s' "$verdict"
+  }
+
+  # If --installation-id is set, verify target binding BEFORE scanning deliveries.
+  if [[ -n "$INSTALLATION_ID" ]]; then
+    target_verdict="$(check_live_installation_binding "$INSTALLATION_ID")"
+    case "$target_verdict" in
+      bound:*) ;;
+      abort_auth)
+        printf 'redelivery_status=auth_aborted\n'
+        exit 1
+        ;;
+      abort_rate)
+        printf 'redelivery_status=rate_limited\n'
+        exit 1
+        ;;
+      *)
+        echo "ERROR: target --installation-id failed fail-closed binding verification (${target_verdict})" >&2
+        exit 1
+        ;;
+    esac
+  fi
+
+  # Paginate GET /app/hook/deliveries?per_page=100 with hardened RFC 8288 Link validation.
+  ALL_DELIVERIES_FILE="$WORK_DIR/deliveries.jsonl"
+  SEEN_URLS_FILE="$WORK_DIR/seen-urls.txt"
+  : > "$ALL_DELIVERIES_FILE"
+  : > "$SEEN_URLS_FILE"
+
+  next_url="${GITHUB_API_BASE}/app/hook/deliveries?per_page=100"
+  page=0
+  PAGINATION_CAP_REACHED=0
+
+  while [[ -n "$next_url" ]]; do
+    page=$((page + 1))
+    if [[ "$page" -gt "$MAX_DELIVERY_PAGES" ]]; then
+      PAGINATION_CAP_REACHED=1
+      break
+    fi
+    if grep -Fxq -- "$next_url" "$SEEN_URLS_FILE"; then
+      echo "ERROR: pagination cycle detected in /app/hook/deliveries" >&2
+      exit 1
+    fi
+    printf '%s\n' "$next_url" >> "$SEEN_URLS_FILE"
+
+    customer_gh_api "GET" "$next_url" "deliv-page.json" "deliv-page.hdr" "$PEM_FILE" "" 1 0
+    if [[ "$CUST_CURL_RC" -ne 0 ]]; then
+      echo "ERROR: GET /app/hook/deliveries curl failed (rc=${CUST_CURL_RC})" >&2
+      exit 1
+    fi
+    if [[ "$CUST_HTTP_CODE" == "401" ]]; then
+      printf 'redelivery_status=auth_aborted\n'
+      exit 1
+    fi
+    if [[ "$CUST_HTTP_CODE" == "429" ]]; then
+      printf 'redelivery_status=rate_limited\n'
+      exit 1
+    fi
+    if [[ "$CUST_HTTP_CODE" != "200" ]]; then
+      echo "ERROR: GET /app/hook/deliveries returned HTTP ${CUST_HTTP_CODE:-unknown}" >&2
+      exit 1
+    fi
+
+    page_res="$(python3 -I - "$WORK_DIR/deliv-page.json" "$WORK_DIR/deliv-page.hdr" \
+      "$GITHUB_API_BASE" "$REDELIVER_SINCE" "$ALL_DELIVERIES_FILE" <<'PY'
+import datetime, json, re, sys, urllib.parse
+
+body_path, hdr_path, api_base, since_str, out_jsonl = sys.argv[1:6]
+ISO_RE = re.compile(r"\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\Z")
+
+def parse_ts(val):
+    if type(val) is not str or not ISO_RE.match(val):
+        sys.stderr.write("ERROR: malformed delivered_at timestamp in /app/hook/deliveries\n")
+        sys.exit(1)
+    base = val.split(".", 1)[0].rstrip("Z") + "Z"
+    try:
+        return datetime.datetime.strptime(base, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+    except ValueError:
+        sys.stderr.write("ERROR: invalid calendar delivered_at timestamp\n")
+        sys.exit(1)
+
+since_dt = parse_ts(since_str)
+try:
+    items = json.load(open(body_path, "r", encoding="utf-8"))
+except (OSError, ValueError, json.JSONDecodeError):
+    sys.stderr.write("ERROR: /app/hook/deliveries returned invalid JSON\n")
+    sys.exit(1)
+if type(items) is not list:
+    sys.stderr.write("ERROR: /app/hook/deliveries response is not a list\n")
+    sys.exit(1)
+
+if len(items) == 0:
+    print("STOP=empty")
+    print("NEXT=")
+    sys.exit(0)
+
+max_dt = None
+with open(out_jsonl, "a", encoding="utf-8") as fh:
+    for item in items:
+        if type(item) is not dict:
+            sys.stderr.write("ERROR: malformed delivery entry\n")
+            sys.exit(1)
+        did = item.get("id")
+        if type(did) is not int or did <= 0:
+            sys.stderr.write("ERROR: malformed delivery id\n")
+            sys.exit(1)
+        dt = parse_ts(item.get("delivered_at"))
+        if max_dt is None or dt > max_dt:
+            max_dt = dt
+        fh.write(json.dumps(item, separators=(",", ":")) + "\n")
+
+if max_dt < since_dt:
+    print("STOP=before_since")
+    print("NEXT=")
+    sys.exit(0)
+
+base_parsed = urllib.parse.urlsplit(api_base)
+expected_path = base_parsed.path.rstrip("/") + "/app/hook/deliveries"
+link_values = []
+for line in open(hdr_path, "r", encoding="utf-8", errors="replace"):
+    stripped = line.rstrip("\r\n")
+    if ":" not in stripped:
+        continue
+    k, v = stripped.split(":", 1)
+    if k.strip().lower() == "link":
+        link_values.append(v.strip())
+
+def split_link_segments(header_val: str):
+    segs, buf = [], []
+    in_quotes = in_angle = escaped = False
+    for ch in header_val:
+        if escaped:
+            buf.append(ch); escaped = False; continue
+        if in_quotes:
+            buf.append(ch)
+            if ch == "\\": escaped = True
+            elif ch == '"': in_quotes = False
+            continue
+        if in_angle:
+            buf.append(ch)
+            if ch == ">": in_angle = False
+            continue
+        if ch == '"': in_quotes = True; buf.append(ch)
+        elif ch == "<": in_angle = True; buf.append(ch)
+        elif ch == ",": segs.append("".join(buf)); buf = []
+        else: buf.append(ch)
+    if in_quotes or in_angle or escaped:
+        sys.stderr.write("ERROR: malformed Link header syntax\n")
+        sys.exit(1)
+    segs.append("".join(buf))
+    return segs
+
+next_target = ""
+for header_val in link_values:
+    if not header_val:
+        continue
+    for seg in split_link_segments(header_val):
+        m = re.match(r'^\s*<([^>\s]+)>\s*(?:;(.*))?$', seg)
+        if not m:
+            sys.stderr.write("ERROR: malformed Link header segment\n")
+            sys.exit(1)
+        raw_u, params = m.group(1), (m.group(2) or "")
+        if not re.search(r'(?:^|;)\s*rel\s*=\s*(?:"[^"]*\bnext\b[^"]*"|next(?:\s*;|\s*$))', params, re.IGNORECASE):
+            continue
+        if any(ord(c) < 0x20 or ord(c) == 0x7f for c in raw_u) or "\\" in raw_u:
+            sys.stderr.write("ERROR: Link next URL contains forbidden bytes\n")
+            sys.exit(1)
+        try:
+            p = urllib.parse.urlsplit(raw_u)
+            p_port = p.port
+            base_port = base_parsed.port
+        except ValueError:
+            sys.stderr.write("ERROR: Link next URL unparseable\n")
+            sys.exit(1)
+        if p.username is not None or p.password is not None or p.fragment:
+            sys.stderr.write("ERROR: Link next URL contains userinfo or fragment\n")
+            sys.exit(1)
+        if (p.scheme, p.hostname, p_port) != (base_parsed.scheme, base_parsed.hostname, base_port):
+            sys.stderr.write("ERROR: Link next URL origin mismatch\n")
+            sys.exit(1)
+        lower_path = p.path.lower()
+        if "/./" in lower_path or "/../" in lower_path or lower_path.endswith("/.") or lower_path.endswith("/..") or "%2e" in lower_path:
+            sys.stderr.write("ERROR: Link next URL contains dot-segments\n")
+            sys.exit(1)
+        if p.path != expected_path:
+            sys.stderr.write("ERROR: Link next URL path mismatch\n")
+            sys.exit(1)
+        next_target = raw_u
+        break
+    if next_target:
+        break
+
+print("STOP=none" if next_target else "STOP=no_next")
+print(f"NEXT={next_target}")
+PY
+)"
+    customer_shred_file "$WORK_DIR/deliv-page.json"
+    customer_shred_file "$WORK_DIR/deliv-page.hdr"
+    stop_reason="$(printf '%s\n' "$page_res" | awk -F= '$1=="STOP"{print $2}')"
+    next_url="$(printf '%s\n' "$page_res" | sed -n 's/^NEXT=//p')"
+    if [[ "$stop_reason" != "none" ]]; then
+      break
+    fi
+  done
+
+  if [[ "$PAGINATION_CAP_REACHED" -eq 1 ]]; then
+    printf 'redelivery_status=pagination_cap_reached\n'
+    exit 1
+  fi
+
+  # Extract unique candidate installation IDs inside window and resolve live bindings BEFORE planning/posting.
+  EVENTS_CSV="$(IFS=,; printf '%s' "${REDELIVER_EVENTS[*]+"${REDELIVER_EVENTS[*]}"}")"
+  CANDIDATE_IIDS="$(python3 -I - "$ALL_DELIVERIES_FILE" "$REDELIVER_SINCE" "$REDELIVER_UNTIL_RESOLVED" "$REDELIVER_INCLUDE_2XX" "$INSTALLATION_ID" "$EVENTS_CSV" <<'PY'
+import datetime, json, sys
+jsonl_path, since_s, until_s, inc2xx_f, filter_iid, events_csv = sys.argv[1:7]
+ALLOWED_EVENTS = {"pull_request", "workflow_run", "issues", "push"}
+ev_filter = set(events_csv.split(",")) if events_csv else ALLOWED_EVENTS
+inc2xx = inc2xx_f == "1"
+req_iid = int(filter_iid) if filter_iid else None
+
+def ts(v):
+    base = v.split(".", 1)[0].rstrip("Z") + "Z"
+    return datetime.datetime.strptime(base, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+
+since_dt, until_dt = ts(since_s), ts(until_s)
+iids = set()
+for line in open(jsonl_path, "r", encoding="utf-8"):
+    if not line.strip():
+        continue
+    d = json.loads(line)
+    dt = ts(d["delivered_at"])
+    if not (since_dt <= dt <= until_dt):
+        continue
+    if d.get("event") not in ev_filter:
+        continue
+    iid = d.get("installation_id")
+    if type(iid) is not int or iid <= 0:
+        continue
+    if req_iid is not None and iid != req_iid:
+        continue
+    sc = d.get("status_code")
+    is_2xx = type(sc) is int and 200 <= sc <= 299
+    if not inc2xx and is_2xx:
+        continue
+    iids.add(iid)
+for iid in sorted(iids):
+    print(iid)
+PY
+)"
+
+  while IFS= read -r cand_iid; do
+    [[ -n "$cand_iid" ]] || continue
+    v="$(check_live_installation_binding "$cand_iid")"
+    if [[ "$v" == "abort_auth" ]]; then
+      printf 'redelivery_status=auth_aborted\n'
+      exit 1
+    elif [[ "$v" == "abort_rate" ]]; then
+      printf 'redelivery_status=rate_limited\n'
+      exit 1
+    fi
+  done <<< "$CANDIDATE_IIDS"
+
+  # Build deterministic candidate plan + dry-run/skip audit records in Python.
+  PLAN_FILE="$WORK_DIR/redeliver-plan.json"
+  python3 -I - "$ALL_DELIVERIES_FILE" "$INST_CACHE_FILE" "$ACTIVE_BINDINGS_FILE" "$PLAN_FILE" \
+    "$REDELIVER_SINCE" "$REDELIVER_UNTIL_RESOLVED" "$REDELIVER_INCLUDE_2XX" "$INSTALLATION_ID" \
+    "$EVENTS_CSV" "$REDELIVER_MAX" <<'PY'
+import datetime, json, sys
+
+(
+    jsonl_path,
+    inst_cache_path,
+    active_path,
+    plan_out_path,
+    since_s,
+    until_s,
+    inc2xx_f,
+    filter_iid,
+    events_csv,
+    max_redeliv_s,
+) = sys.argv[1:11]
+
+ALLOWED_EVENTS = {"pull_request", "workflow_run", "issues", "push"}
+ev_filter = set(events_csv.split(",")) if events_csv else ALLOWED_EVENTS
+inc2xx = inc2xx_f == "1"
+req_iid = int(filter_iid) if filter_iid else None
+max_redeliv = int(max_redeliv_s)
+
+def ts(v):
+    base = v.split(".", 1)[0].rstrip("Z") + "Z"
+    return datetime.datetime.strptime(base, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+
+since_dt, until_dt = ts(since_s), ts(until_s)
+inst_cache = json.load(open(inst_cache_path, "r", encoding="utf-8"))
+active_meta = json.load(open(active_path, "r", encoding="utf-8"))
+
+all_rows = []
+for line in open(jsonl_path, "r", encoding="utf-8"):
+    if line.strip():
+        all_rows.append(json.loads(line))
+
+# Track max (delivered_at, id) of ANY 2xx at delivered_at >= --since (including after --until).
+max_2xx_key = {}
+for d in all_rows:
+    dt = ts(d["delivered_at"])
+    if dt < since_dt:
+        continue
+    sc = d.get("status_code")
+    if type(sc) is int and 200 <= sc <= 299:
+        g = d.get("guid")
+        if type(g) is str and g:
+            key = (d["delivered_at"], d["id"])
+            prev = max_2xx_key.get(g)
+            if prev is None or key > prev:
+                max_2xx_key[g] = key
+
+counts = {
+    "examined_count": 0,
+    "eligible_count": 0,
+    "skipped_unbound_count": 0,
+    "skipped_unknown_count": 0,
+    "skipped_event_count": 0,
+    "skipped_status_count": 0,
+    "skipped_already_succeeded_count": 0,
+    "deduped_guid_count": 0,
+}
+
+non_eligible_records = []
+# Group eligible-so-far rows by guid for dedup (keep newest (delivered_at, id)).
+by_guid = {}
+
+for d in all_rows:
+    dt = ts(d["delivered_at"])
+    if not (since_dt <= dt <= until_dt):
+        continue
+    counts["examined_count"] += 1
+
+    ev = d.get("event")
+    if ev not in ALLOWED_EVENTS or ev not in ev_filter:
+        counts["skipped_event_count"] += 1
+        non_eligible_records.append({"delivery": d, "decision": "skipped_event", "binding_scope": None})
+        continue
+
+    iid = d.get("installation_id")
+    if req_iid is not None:
+        if type(iid) is not int or iid != req_iid:
+            counts["skipped_status_count"] += 1
+            non_eligible_records.append({"delivery": d, "decision": "skipped_installation_filter", "binding_scope": None})
+            continue
+
+    sc = d.get("status_code")
+    is_2xx = type(sc) is int and 200 <= sc <= 299
+    if not inc2xx and is_2xx:
+        counts["skipped_status_count"] += 1
+        non_eligible_records.append({"delivery": d, "decision": "skipped_status", "binding_scope": None})
+        continue
+
+    g = d.get("guid") if type(d.get("guid")) is str and d.get("guid") else f"id:{d['id']}"
+    if not inc2xx:
+        m2 = max_2xx_key.get(g)
+        if m2 is not None and m2 > (d["delivered_at"], d["id"]):
+            counts["skipped_already_succeeded_count"] += 1
+            non_eligible_records.append({"delivery": d, "decision": "skipped_already_succeeded", "binding_scope": None})
+            continue
+
+    if type(iid) is not int or iid <= 0:
+        counts["skipped_unbound_count"] += 1
+        non_eligible_records.append({"delivery": d, "decision": "skipped_unbound", "binding_scope": None})
+        continue
+
+    verdict = inst_cache.get(str(iid), "unknown")
+    if verdict == "unbound":
+        counts["skipped_unbound_count"] += 1
+        non_eligible_records.append({"delivery": d, "decision": "skipped_unbound", "binding_scope": None})
+        continue
+    if not verdict.startswith("bound:"):
+        counts["skipped_unknown_count"] += 1
+        non_eligible_records.append({"delivery": d, "decision": "skipped_unknown_lookup", "binding_scope": None})
+        continue
+
+    scope = verdict.split(":", 1)[1]
+    by_guid.setdefault(g, []).append((d, scope))
+
+eligible_items = []
+for g, group in by_guid.items():
+    group.sort(key=lambda pair: (pair[0]["delivered_at"], pair[0]["id"]))
+    winner, w_scope = group[-1]
+    for loser, _ in group[:-1]:
+        counts["deduped_guid_count"] += 1
+        non_eligible_records.append({"delivery": loser, "decision": "deduped_guid", "binding_scope": None})
+    eligible_items.append({"delivery": winner, "binding_scope": w_scope})
+
+# Oldest-first causal ordering.
+eligible_items.sort(key=lambda item: (item["delivery"]["delivered_at"], item["delivery"]["id"]))
+counts["eligible_count"] = len(eligible_items)
+
+cap_truncated = len(eligible_items) > max_redeliv
+queued = eligible_items[:max_redeliv]
+overflow = eligible_items[max_redeliv:]
+last_queued_at = queued[-1]["delivery"]["delivered_at"] if (cap_truncated and queued) else "none"
+
+plan = {
+    "counts": counts,
+    "queued": queued,
+    "overflow": overflow,
+    "non_eligible": non_eligible_records,
+    "cap_truncated": cap_truncated,
+    "remaining_eligible": len(overflow),
+    "last_queued_delivered_at": last_queued_at,
+    "gate_a_config_degraded": bool(active_meta.get("gate_a_config_degraded", False)),
+    "dpa_revoked_excluded": int(active_meta.get("dpa_revoked_excluded", 0)),
+}
+json.dump(plan, open(plan_out_path, "w", encoding="utf-8"))
+PY
+
+  # Execute dry-run or --apply POST attempts and record results.
+  RESULTS_FILE="$WORK_DIR/apply-results.jsonl"
+  : > "$RESULTS_FILE"
+  APPLY_STATUS="dry_run_ok"
+  REDELIVERED_COUNT=0
+  FAILED_COUNT=0
+  NOT_ATTEMPTED_COUNT=0
+
+  if [[ "$APPLY_ACTION" -eq 1 ]]; then
+    APPLY_STATUS="ok"
+    QUEUED_IDS_FILE="$WORK_DIR/queued-ids.txt"
+    python3 -I - "$PLAN_FILE" "$QUEUED_IDS_FILE" <<'PY'
+import json, sys
+plan = json.load(open(sys.argv[1], "r", encoding="utf-8"))
+with open(sys.argv[2], "w", encoding="utf-8") as fh:
+    for idx, item in enumerate(plan["queued"]):
+        fh.write(f"{idx} {item['delivery']['id']}\n")
+PY
+    STOP_BATCH=0
+    while read -r q_idx q_did; do
+      [[ -n "${q_did:-}" ]] || continue
+      if [[ "$STOP_BATCH" -eq 1 ]]; then
+        NOT_ATTEMPTED_COUNT=$((NOT_ATTEMPTED_COUNT + 1))
+        printf '{"idx":%s,"decision":"not_attempted","http_status":null}\n' "$q_idx" >> "$RESULTS_FILE"
+        continue
+      fi
+      customer_gh_api "POST" "${GITHUB_API_BASE}/app/hook/deliveries/${q_did}/attempts" "/dev/null" "post.hdr" "$PEM_FILE" "" 1 0
+      if [[ "$CUST_CURL_RC" -ne 0 ]]; then
+        FAILED_COUNT=$((FAILED_COUNT + 1))
+        [[ "$APPLY_STATUS" == "ok" ]] && APPLY_STATUS="partial_failure"
+        printf '{"idx":%s,"decision":"failed","http_status":null}\n' "$q_idx" >> "$RESULTS_FILE"
+      elif [[ "$CUST_HTTP_CODE" == "202" ]]; then
+        REDELIVERED_COUNT=$((REDELIVERED_COUNT + 1))
+        printf '{"idx":%s,"decision":"redelivered","http_status":202}\n' "$q_idx" >> "$RESULTS_FILE"
+      elif [[ "$CUST_HTTP_CODE" == "401" ]]; then
+        FAILED_COUNT=$((FAILED_COUNT + 1))
+        APPLY_STATUS="auth_aborted"
+        STOP_BATCH=1
+        printf '{"idx":%s,"decision":"failed","http_status":401}\n' "$q_idx" >> "$RESULTS_FILE"
+      elif [[ "$CUST_HTTP_CODE" == "429" ]] || { [[ "$CUST_HTTP_CODE" == "403" ]] && grep -qiE '^(retry-after:|x-ratelimit-remaining:[[:space:]]*0\b)' "$WORK_DIR/post.hdr" 2>/dev/null; }; then
+        FAILED_COUNT=$((FAILED_COUNT + 1))
+        APPLY_STATUS="rate_limited"
+        STOP_BATCH=1
+        printf '{"idx":%s,"decision":"rate_limited","http_status":%s}\n' "$q_idx" "$CUST_HTTP_CODE" >> "$RESULTS_FILE"
+      else
+        FAILED_COUNT=$((FAILED_COUNT + 1))
+        [[ "$APPLY_STATUS" == "ok" ]] && APPLY_STATUS="partial_failure"
+        printf '{"idx":%s,"decision":"failed","http_status":%s}\n' "$q_idx" "${CUST_HTTP_CODE:-null}" >> "$RESULTS_FILE"
+      fi
+      customer_shred_file "$WORK_DIR/post.hdr"
+    done < "$QUEUED_IDS_FILE"
+  fi
+
+  # Write optional closed-schema 0600 O_EXCL O_NOFOLLOW --audit-log & print strictly neutral summary.
+  FINAL_RC=0
+  python3 -I - "$PLAN_FILE" "$RESULTS_FILE" "$APPLY_ACTION" "$APPLY_STATUS" \
+    "$REDELIVERED_COUNT" "$FAILED_COUNT" "$NOT_ATTEMPTED_COUNT" \
+    "$REDELIVER_SINCE" "$REDELIVER_UNTIL_RESOLVED" "$RETENTION_WARN" "$REDELIVER_AUDIT_LOG" <<'PY' || FINAL_RC=$?
+import datetime, json, os, re, sys, uuid
+
+(
+    plan_path,
+    results_path,
+    apply_flag,
+    apply_status,
+    redeliv_cnt_s,
+    failed_cnt_s,
+    not_att_cnt_s,
+    window_since,
+    window_until,
+    retention_warn,
+    audit_log_path,
+) = sys.argv[1:12]
+
+apply_mode = apply_flag == "1"
+plan = json.load(open(plan_path, "r", encoding="utf-8"))
+results_by_idx = {}
+for line in open(results_path, "r", encoding="utf-8"):
+    if line.strip():
+        r = json.loads(line)
+        results_by_idx[r["idx"]] = r
+
+final_status = apply_status
+if apply_mode and final_status == "ok" and plan["cap_truncated"]:
+    final_status = "cap_truncated"
+
+def clean_token(val, max_len=128):
+    if val is None:
+        return None
+    s = str(val)
+    s = re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", "", s)
+    s = s.encode("ascii", "ignore").decode("ascii")
+    return s[:max_len]
+
+audit_written = False
+if audit_log_path:
+    run_id = str(uuid.uuid4())
+    recorded_at = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
+    mode_str = "apply" if apply_mode else "dry_run"
+
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(audit_log_path, flags, 0o600)
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        def emit_row(d, decision, http_status, scope):
+            rec = {
+                "schema_version": 1,
+                "run_id": run_id,
+                "recorded_at": recorded_at,
+                "mode": mode_str,
+                "window_since": window_since,
+                "window_until": window_until,
+                "delivery_id": d["id"],
+                "delivery_guid": clean_token(d.get("guid"), 128),
+                "delivered_at": clean_token(d.get("delivered_at"), 64),
+                "event": clean_token(d.get("event"), 64),
+                "action": clean_token(d.get("action"), 64),
+                "original_status_code": d.get("status_code") if type(d.get("status_code")) is int else None,
+                "redelivery": bool(d.get("redelivery", False)),
+                "decision": decision,
+                "redelivery_http_status": http_status,
+                "binding_scope": clean_token(scope, 64) if scope is not None else None,
+            }
+            fh.write(json.dumps(rec, ensure_ascii=True, separators=(",", ":")) + "\n")
+
+        for item in plan["non_eligible"]:
+            emit_row(item["delivery"], item["decision"], None, None)
+        for idx, item in enumerate(plan["queued"]):
+            if apply_mode:
+                res = results_by_idx.get(idx, {"decision": "not_attempted", "http_status": None})
+                emit_row(item["delivery"], res["decision"], res["http_status"], item["binding_scope"])
+            else:
+                emit_row(item["delivery"], "would_redeliver", None, item["binding_scope"])
+        for item in plan["overflow"]:
+            emit_row(item["delivery"], "cap_truncated", None, item["binding_scope"])
+
+        summary = {
+            "schema_version": 1,
+            "record_type": "summary",
+            "run_id": run_id,
+            "recorded_at": recorded_at,
+            "mode": mode_str,
+            "redelivery_status": final_status,
+            "window_since": window_since,
+            "window_until": window_until,
+            "examined_count": plan["counts"]["examined_count"],
+            "eligible_count": plan["counts"]["eligible_count"],
+            "redelivered_count": int(redeliv_cnt_s),
+            "failed_count": int(failed_cnt_s),
+            "not_attempted_count": int(not_att_cnt_s),
+            "cap_truncated": plan["cap_truncated"],
+            "remaining_eligible": plan["remaining_eligible"],
+            "last_queued_delivered_at": plan["last_queued_delivered_at"],
+        }
+        fh.write(json.dumps(summary, ensure_ascii=True, separators=(",", ":")) + "\n")
+        fh.flush()
+    audit_written = True
+
+c = plan["counts"]
+if retention_warn != "none":
+    print(f"retention_warning={retention_warn}")
+print(f"redelivery_status={final_status}")
+print(f"mode={'apply' if apply_mode else 'dry_run'}")
+print(f"window_since={window_since}")
+print(f"window_until={window_until}")
+print(f"examined_count={c['examined_count']}")
+print(f"eligible_count={c['eligible_count']}")
+print(f"redelivered_count={int(redeliv_cnt_s)}")
+print(f"skipped_unbound_count={c['skipped_unbound_count']}")
+print(f"skipped_unknown_count={c['skipped_unknown_count']}")
+print(f"skipped_event_count={c['skipped_event_count']}")
+print(f"skipped_status_count={c['skipped_status_count']}")
+print(f"skipped_already_succeeded_count={c['skipped_already_succeeded_count']}")
+print(f"deduped_guid_count={c['deduped_guid_count']}")
+print(f"failed_count={int(failed_cnt_s)}")
+print(f"not_attempted_count={int(not_att_cnt_s)}")
+print(f"cap_truncated={'true' if plan['cap_truncated'] else 'false'}")
+print(f"remaining_eligible={plan['remaining_eligible']}")
+print(f"last_queued_delivered_at={plan['last_queued_delivered_at']}")
+print(f"gate_a_config_degraded={'true' if plan['gate_a_config_degraded'] else 'false'}")
+print(f"dpa_revoked_excluded={plan['dpa_revoked_excluded']}")
+print(f"audit_log_written={'true' if audit_written else 'false'}")
+
+if apply_mode and final_status != "ok":
+    sys.exit(1)
+PY
+
+  customer_shred_file "$PEM_FILE"
+  exit "$FINAL_RC"
+fi
+
+# ---------------------------------------------------------------------------
+# Stage 2: preflight -> convert ?code -> 0600 tmpfs PEM -> store PEM ->
+# webhook align (bc_curl) -> verify GET /app (bc_curl) -> store ID -> shred.
 # ---------------------------------------------------------------------------
 if [[ -z "$CONVERSION_CODE" || "$CONVERSION_CODE" =~ [^A-Za-z0-9_-] ]]; then
   echo "ERROR: --code must be a non-empty alphanumeric conversion code ([A-Za-z0-9_-]+)" >&2
   exit 2
 fi
 
-if [[ "$GITHUB_API_BASE" != https://* && "${BOOTSTRAP_ALLOW_INSECURE_API_BASE:-0}" != "1" ]]; then
-  echo "ERROR: GITHUB_API_BASE must use https:// (got: $GITHUB_API_BASE)" >&2
-  exit 2
-fi
-
-# Refuse to burn a live single-use GitHub ?code without persisting the returned PEM.
 if [[ "$APPLY_DOPPLER" -ne 1 && "$ALLOW_EPHEMERAL" -ne 1 ]]; then
   echo "ERROR: Stage 2 consumes GitHub's single-use ?code permanently; pass --apply-doppler (or --allow-ephemeral-conversion for test/dry-run)" >&2
   exit 2
 fi
 
-# Preflight tools BEFORE touching the single-use conversion code.
-for bin in curl openssl python3 doppler; do
-  if ! command -v "$bin" >/dev/null 2>&1; then
-    echo "ERROR: required command missing: $bin" >&2
-    exit 1
-  fi
-done
+preflight_customer_stage
+setup_customer_work_dir
 
-# Preflight Doppler webhook secret and Tier-B project access BEFORE burning ?code.
-WEBHOOK_SECRET="$(doppler secrets get CUSTOMER_GITHUB_APP_WEBHOOK_SECRET --project soleur --config prd --plain)"
-if [[ -z "$WEBHOOK_SECRET" ]]; then
-  echo "ERROR: CUSTOMER_GITHUB_APP_WEBHOOK_SECRET is empty in soleur/prd — apply PR 1 Terraform first" >&2
-  exit 1
-fi
+# Preflight Doppler webhook secret (streamed to 0600 tmpfs file, never env var) and Tier-B project access BEFORE burning ?code.
+read_customer_webhook_secret
+write_customer_hook_payload
+customer_shred_file "$SECRET_FILE"
+
 if [[ "$APPLY_DOPPLER" -eq 1 ]]; then
   if ! doppler secrets --project soleur-github-app --config prd --only-names >/dev/null 2>&1; then
     echo "ERROR: cannot access Tier-B Doppler project soleur-github-app/prd — authenticate Doppler before burning ?code" >&2
@@ -1067,61 +2768,21 @@ if [[ "$APPLY_DOPPLER" -eq 1 ]]; then
   fi
 fi
 
-# Choose RAM-backed tmpfs; fail closed rather than silently writing PEMs to disk unless explicitly opted in.
-if [[ -n "${BOOTSTRAP_TMPFS_DIR:-}" ]]; then
-  TMP_BASE="$BOOTSTRAP_TMPFS_DIR"
-elif [[ -d /dev/shm && -w /dev/shm ]]; then
-  TMP_BASE="/dev/shm"
-elif [[ -n "${XDG_RUNTIME_DIR:-}" && -w "${XDG_RUNTIME_DIR}" ]]; then
-  TMP_BASE="$XDG_RUNTIME_DIR"
-elif [[ "$ALLOW_DISK_TMP" -eq 1 ]]; then
-  TMP_BASE="${TMPDIR:-/tmp}"
-else
-  echo "ERROR: no writable RAM tmpfs (/dev/shm or XDG_RUNTIME_DIR); pass --allow-disk-tmp only on encrypted disk" >&2
-  exit 1
-fi
-
-umask 077
-WORK_DIR="$(mktemp -d "${TMP_BASE%/}/soleur-cust-ghapp.XXXXXX")"
-chmod 700 "$WORK_DIR"
-PEM_FILE="$WORK_DIR/customer-app.pem"
 RESP_FILE="$WORK_DIR/conversion.json"
 APP_FILE="$WORK_DIR/app.json"
-HOOK_FILE="$WORK_DIR/hook-payload.json"
-CURL_CFG="$WORK_DIR/curl-auth.cfg"
 
-shred_file() {
-  local f="$1"
-  if [[ -f "$f" ]]; then
-    if command -v shred >/dev/null 2>&1; then
-      shred -u -z -n 1 "$f" 2>/dev/null || rm -f "$f"
-    else
-      rm -f "$f"
-    fi
-  fi
-}
-
-cleanup() {
-  if [[ -d "$WORK_DIR" ]]; then
-    local f
-    for f in "$WORK_DIR"/*; do
-      shred_file "$f"
-    done
-    rmdir "$WORK_DIR" 2>/dev/null || true
-  fi
-}
-trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
-
-# 1. Exchange single-use conversion code
-curl --disable --noproxy '*' -fsS -X POST \
+# 1. Exchange single-use conversion code (unauthenticated POST)
+CONV_PROTO_ARGS=()
+if [[ "${BOOTSTRAP_ALLOW_INSECURE_API_BASE:-0}" != "1" ]]; then
+  CONV_PROTO_ARGS=(--proto '=https')
+fi
+curl --disable --noproxy '*' --globoff "${CONV_PROTO_ARGS[@]}" -fsS -X POST \
   -H "Accept: application/vnd.github+json" \
   -H "X-GitHub-Api-Version: 2022-11-28" \
   "${GITHUB_API_BASE}/app-manifests/${CONVERSION_CODE}/conversions" \
   -o "$RESP_FILE"
 
-# 2. Extract non-sensitive metadata to stdout vars and PEM strictly to 0600 tmpfs; immediately shred raw conversion JSON
+# 2. Extract non-sensitive metadata and PEM strictly to 0600 tmpfs; immediately shred raw conversion JSON
 META_ENV="$(python3 -I - "$RESP_FILE" "$PEM_FILE" <<'PY'
 import hashlib, json, os, sys
 resp_path, pem_path = sys.argv[1], sys.argv[2]
@@ -1134,6 +2795,7 @@ if not app_id.isdigit() or not slug or "BEGIN " not in pem or "PRIVATE KEY" not 
     sys.stderr.write("ERROR: conversion response missing valid id, slug, or PEM\n")
     sys.exit(1)
 fd = os.open(pem_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+os.fchmod(fd, 0o600)
 with os.fdopen(fd, "w", encoding="utf-8") as fh:
     fh.write(pem)
 fp = hashlib.sha256(pem.encode("utf-8")).hexdigest()[:16]
@@ -1144,7 +2806,7 @@ print(f"PEM_BYTES={len(pem.encode('utf-8'))}")
 print(f"PEM_SHA256_16={fp}")
 PY
 )"
-shred_file "$RESP_FILE"
+customer_shred_file "$RESP_FILE"
 
 APP_ID="$(printf '%s\n' "$META_ENV" | awk -F= '$1=="APP_ID"{print $2}')"
 APP_SLUG="$(printf '%s\n' "$META_ENV" | awk -F= '$1=="APP_SLUG"{print $2}')"
@@ -1154,94 +2816,27 @@ PEM_SHA256_16="$(printf '%s\n' "$META_ENV" | awk -F= '$1=="PEM_SHA256_16"{print 
 
 echo "Converted Customer GitHub App: id=${APP_ID} slug=${APP_SLUG} client_id=${APP_CLIENT_ID} pem_bytes=${PEM_BYTES} pem_sha256_16=${PEM_SHA256_16}"
 
-# 3. Persist CUSTOMER_GITHUB_APP_PRIVATE_KEY to Tier-B soleur-github-app/prd FIRST (before any post-creation API call that could transiently 401).
-# CUSTOMER_GITHUB_APP_ID is written LAST (Step 6) so ci-deploy.sh never enables customer overlay before PEM is safely stored.
+# 3. Persist CUSTOMER_GITHUB_APP_PRIVATE_KEY to Tier-B soleur-github-app/prd FIRST.
 if [[ "$APPLY_DOPPLER" -eq 1 ]]; then
   doppler secrets set CUSTOMER_GITHUB_APP_PRIVATE_KEY --project soleur-github-app --config prd --silent --no-interactive < "$PEM_FILE" >/dev/null
   echo "Stored CUSTOMER_GITHUB_APP_PRIVATE_KEY in soleur-github-app/prd."
 fi
 
-# 4. Mint short-lived RS256 App JWT into 0600 curl config (Rule E: zero bearer token or webhook secret on argv)
-write_curl_auth_cfg() {
-  python3 -I - "$APP_ID" "$PEM_FILE" "$CURL_CFG" <<'PY'
-import base64, json, os, subprocess, sys, time
-app_id, pem_path, cfg_path = sys.argv[1], sys.argv[2], sys.argv[3]
-def b64u(b: bytes) -> str:
-    return base64.urlsafe_b64encode(b).rstrip(b"=").decode("ascii")
-now = int(time.time())
-hdr = b64u(json.dumps({"alg": "RS256", "typ": "JWT"}, separators=(",", ":")).encode())
-pay = b64u(json.dumps({"iat": now - 60, "exp": now + 300, "iss": app_id}, separators=(",", ":")).encode())
-signing_input = f"{hdr}.{pay}".encode("ascii")
-sig = subprocess.check_output(
-    ["openssl", "dgst", "-sha256", "-sign", pem_path],
-    input=signing_input,
-)
-jwt = f"{hdr}.{pay}.{b64u(sig)}"
-fd = os.open(cfg_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-with os.fdopen(fd, "w", encoding="utf-8") as fh:
-    fh.write(f'header = "Authorization: Bearer {jwt}"\n')
-PY
-}
-
-# Build PATCH /app/hook/config payload via single-command env into 0600 tmpfs file (never argv)
-WEBHOOK_SECRET="$WEBHOOK_SECRET" python3 -I - "$APP_DOMAIN" "$HOOK_FILE" <<'PY'
-import json, os, sys
-domain, hook_path = sys.argv[1], sys.argv[2]
-payload = {
-    "url": f"https://{domain}/api/webhooks/github-customer",
-    "content_type": "json",
-    "secret": os.environ["WEBHOOK_SECRET"],
-    "insecure_ssl": "0",
-}
-fd = os.open(hook_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-with os.fdopen(fd, "w", encoding="utf-8") as fh:
-    json.dump(payload, fh)
-PY
-unset WEBHOOK_SECRET
-
-# Retry PATCH /app/hook/config up to 3 times to absorb post-creation GitHub App JWT propagation lag.
-attempt=1
-while :; do
-  write_curl_auth_cfg
-  if curl --disable --noproxy '*' -fsS -X PATCH \
-    -H "Accept: application/vnd.github+json" \
-    -H "X-GitHub-Api-Version: 2022-11-28" \
-    -H "Content-Type: application/json" \
-    -K "$CURL_CFG" \
-    --data-binary "@${HOOK_FILE}" \
-    "${GITHUB_API_BASE}/app/hook/config" >/dev/null; then
-    break
-  fi
-  if [[ "$attempt" -ge 3 ]]; then
-    echo "ERROR: PATCH /app/hook/config failed after 3 attempts (PEM already safely stored in soleur-github-app/prd if --apply-doppler was set)" >&2
-    exit 1
-  fi
-  sleep $((attempt * RETRY_SLEEP))
-  attempt=$((attempt + 1))
-done
-shred_file "$HOOK_FILE"
+# 4. Align webhook secret via bc_curl PATCH /app/hook/config with bounded 401-only retry.
+customer_gh_api "PATCH" "${GITHUB_API_BASE}/app/hook/config" "/dev/null" "/dev/null" "$PEM_FILE" "$HOOK_FILE" 1 0
+if [[ "$CUST_CURL_RC" -ne 0 || ! "$CUST_HTTP_CODE" =~ ^2[0-9][0-9]$ ]]; then
+  echo "ERROR: PATCH /app/hook/config failed (curl rc=${CUST_CURL_RC}, HTTP ${CUST_HTTP_CODE:-unknown}; PEM already safely stored in soleur-github-app/prd if --apply-doppler was set)" >&2
+  exit 1
+fi
+customer_shred_file "$HOOK_FILE"
 echo "Aligned GitHub App webhook secret with Terraform CUSTOMER_GITHUB_APP_WEBHOOK_SECRET."
 
-# 5. Verify live GET /app permissions AND events match committed customer manifest exactly (with bounded retry)
-attempt=1
-while :; do
-  write_curl_auth_cfg
-  if curl --disable --noproxy '*' -fsS \
-    -H "Accept: application/vnd.github+json" \
-    -H "X-GitHub-Api-Version: 2022-11-28" \
-    -K "$CURL_CFG" \
-    "${GITHUB_API_BASE}/app" \
-    -o "$APP_FILE"; then
-    break
-  fi
-  if [[ "$attempt" -ge 3 ]]; then
-    echo "ERROR: GET /app verification failed after 3 attempts" >&2
-    exit 1
-  fi
-  sleep $((attempt * RETRY_SLEEP))
-  attempt=$((attempt + 1))
-done
-shred_file "$CURL_CFG"
+# 5. Verify live GET /app permissions AND events match committed customer manifest exactly (with bounded 401 retry)
+customer_gh_api "GET" "${GITHUB_API_BASE}/app" "app.json" "app.hdr" "$PEM_FILE" "" 1 0
+if [[ "$CUST_CURL_RC" -ne 0 || "$CUST_HTTP_CODE" != "200" ]]; then
+  echo "ERROR: GET /app verification failed (curl rc=${CUST_CURL_RC}, HTTP ${CUST_HTTP_CODE:-unknown})" >&2
+  exit 1
+fi
 
 python3 -I - "$MANIFEST_TEMPLATE" "$APP_FILE" <<'PY'
 import json, sys

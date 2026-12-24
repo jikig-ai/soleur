@@ -6288,6 +6288,7 @@ AFFECTED_SCRIPTS_BOOTSTRAP_CUSTOMER_GITHUB_APP_PATHS=(
   "scripts/bootstrap-customer-github-app.sh"
   "scripts/bootstrap-customer-github-app.test.sh"
   "scripts/customer-dpa-register-guard.sh"
+  "scripts/lib/bearer-curl.sh"
   "apps/web-platform/infra/github-app-customer-manifest.json"
   "apps/web-platform/server/github/customer-bindings.ts"
   "apps/web-platform/server/github/gate-a-binding-records.json"
@@ -6300,6 +6301,15 @@ AFFECTED_SCRIPTS_BOOTSTRAP_CUSTOMER_GITHUB_APP_PATHS=(
 AFFECTED_SCRIPTS_RESTRICT_OPS_GITHUB_APP_PATHS=(
   "scripts/restrict-ops-github-app.sh"
   "scripts/restrict-ops-github-app.test.sh"
+  "scripts/lib/bearer-curl.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# scripts/ops-github-app-webhook-align (#14427, ADR-350): Tier-B ops App webhook-secret
+# alignment parity (bc_curl, canonical origin pinning, bounded 401 retry, strict ops partition).
+AFFECTED_SCRIPTS_OPS_GITHUB_APP_WEBHOOK_ALIGN_PATHS=(
+  "scripts/ops-github-app-webhook-align.sh"
+  "scripts/ops-github-app-webhook-align.test.sh"
   "scripts/lib/bearer-curl.sh"
   "scripts/lib/test-affected-paths.sh"
 )

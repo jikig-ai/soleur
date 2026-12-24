@@ -681,6 +681,7 @@ scripts/opencode-telemetry-deadman	8
 scripts/opencode-telemetry-quota-monitor	8
 scripts/openrouter-cwv-field-rum-14417	8
 scripts/openrouter-dpa-transition-14416	8
+scripts/ops-github-app-webhook-align	8
 scripts/orphan-process-reaper	4
 scripts/orphan-process-reaper-mutations	8
 scripts/plugin-delivery-canary	7

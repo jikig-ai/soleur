@@ -2261,10 +2261,10 @@ check("G6c-ifp: no root declares a doppler_secret / doppler_service_token / data
       len(g6_tf) >= 1 and g6_ifp_decl == G6_IFP_DECL_WANT and not g6_ifp_bad,
       "tf=%d missing-declarations=%s bad=%s" % (len(g6_tf), sorted(G6_IFP_DECL_WANT - g6_ifp_decl), g6_ifp_bad[:5]))
 
-# G6c3 (ADR-350, #14422) -- customer GitHub App signing key, App ID, and Gate-A bindings map never enter Terraform state.
+# G6c3 (ADR-350, #14422, #14426) -- customer GitHub App signing key (live and retired), App ID, and Gate-A bindings map never enter Terraform state.
 # Scans comment-scrubbed *.tf (catching inline comments, locals, for_each, github_actions_secret,
 # output, terraform_data, doppler_*) AND *.tf.json across all Terraform roots.
-G6_CUST_IDENTITY = re.compile(r'"CUSTOMER_GITHUB_APP_(?:PRIVATE_KEY|ID|BINDINGS)"')
+G6_CUST_IDENTITY = re.compile(r'"CUSTOMER_GITHUB_APP_(?:PRIVATE_KEY(?:_RETIRED)?|ID|BINDINGS)"')
 g6_bad_c3 = []
 for r, fl in sorted(tf_root_files.items()):
     for p in fl:
@@ -2280,8 +2280,8 @@ for r, fl in sorted(tf_root_files.items()):
             raw = open(os.path.join(root_dir, f), encoding="utf-8", errors="replace").read()
             if G6_CUST_IDENTITY.search(raw):
                 g6_bad_c3.append("%s/%s" % (r, f))
-check("G6c3: no root declares CUSTOMER_GITHUB_APP_PRIVATE_KEY, CUSTOMER_GITHUB_APP_ID, or CUSTOMER_GITHUB_APP_BINDINGS in Terraform "
-      "(.tf or .tf.json; customer PEM lives in Tier-B soleur-github-app/prd; ADR-350) [%d .tf files]" % len(g6_tf),
+check("G6c3: no root declares CUSTOMER_GITHUB_APP_PRIVATE_KEY, CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED, CUSTOMER_GITHUB_APP_ID, or CUSTOMER_GITHUB_APP_BINDINGS in Terraform "
+      "(.tf or .tf.json; customer PEM lives in Tier-B soleur-github-app/prd and prd_retired; ADR-350) [%d .tf files]" % len(g6_tf),
       len(g6_tf) >= 1 and not g6_bad_c3, g6_bad_c3[:5])
 
 # G6d -- nothing in CI mints a token on the project (runbook R2 is the one, operator-run, mint).
@@ -9163,6 +9163,32 @@ if fixture_written g6c3-tfjson "$MUTDIR/tree/apps/web-platform/infra/zz-cust.tf.
   mutant_red g6c3-tfjson wf_row "$T/mut/g6c3-tfjson.tsv" "G6c3:"
 fi
 
+# G6c3 retired-key mutation controls (#14426, ADR-350): .tf, .tf.json, and comment-only must-PASS control.
+MUTDIR="$(fixcopy g6c3-retired-tf)"; assert_fixture_dir "$MUTDIR"
+printf '\nresource "doppler_secret" "zz_cust_ret" {\n  project = "soleur"\n  config  = "prd"\n  name    = "CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED"\n  value   = "x"\n}\n' >> "$MUTDIR/tree/apps/web-platform/infra/github-app.tf"
+if fixture_written g6c3-retired-tf "$MUTDIR/tree/apps/web-platform/infra/github-app.tf"; then
+  fixcensus "$MUTDIR" "$T/mut/g6c3-retired-tf.tsv" ""
+  mutant_red g6c3-retired-tf wf_row "$T/mut/g6c3-retired-tf.tsv" "G6c3:"
+fi
+
+MUTDIR="$(fixcopy g6c3-retired-tfjson)"; assert_fixture_dir "$MUTDIR"
+printf '{"resource":{"doppler_secret":{"zz_cust_ret":{"project":"soleur","config":"prd","name":"CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED","value":"x"}}}}\n' > "$MUTDIR/tree/apps/web-platform/infra/zz-cust-ret.tf.json"
+if fixture_written g6c3-retired-tfjson "$MUTDIR/tree/apps/web-platform/infra/zz-cust-ret.tf.json"; then
+  fixcensus "$MUTDIR" "$T/mut/g6c3-retired-tfjson.tsv" ""
+  mutant_red g6c3-retired-tfjson wf_row "$T/mut/g6c3-retired-tfjson.tsv" "G6c3:"
+fi
+
+MUTDIR="$(fixcopy g6c3-retired-comment-pass)"; assert_fixture_dir "$MUTDIR"
+printf '\n# CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED lives in soleur-github-app/prd_retired only\n' >> "$MUTDIR/tree/apps/web-platform/infra/github-app.tf"
+if fixture_written g6c3-retired-comment-pass "$MUTDIR/tree/apps/web-platform/infra/github-app.tf"; then
+  fixcensus "$MUTDIR" "$T/mut/g6c3-retired-comment-pass.tsv" ""
+  if grep -q $'^ok\tG6c3:' "$T/mut/g6c3-retired-comment-pass.tsv"; then
+    pass "G6c3 must-PASS: comment mentioning CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED stays GREEN"
+  else
+    fail "G6c3 must-PASS: comment mentioning CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED went RED" "$(grep $'\tG6c3:' "$T/mut/g6c3-retired-comment-pass.tsv" | cut -c1-240)"
+  fi
+fi
+
 # ── G6c-ifp (#12158, plan Guard 4, ADR-241 D3) -- no Terraform write into the Tier-B carrier ──────────
 # Every RED row writes ONE new file naming the Tier-B project by one spelling (rows 1-4, plus the config address and
 # the .tf.json twin), and must red G6c-ifp, the row's own prefix, so the github-app matcher (G6c:) cannot be what
@@ -9390,7 +9416,8 @@ fi
 #   spelling of inngest-flip-read-token). G1j now reads through with_ci(). Measured on a /var/tmp copy with with_ci()
 #   reverted to exact match: 8 RED verdicts turn GREEN (G8k x3, G8b non-loader, G6q, G8a, G8c, G1j); the two G8b
 #   spelling verdicts stay RED by design. Measured: 376 ran.
-MUTANT_FLOOR=376
+# 376 -> 379 (2026-12-24, #14426 G6c3 retired-key widening): +3 landings (g6c3-retired-tf, g6c3-retired-tfjson, g6c3-retired-comment-pass).
+MUTANT_FLOOR=379
 if [ "$MUTANTS_RUN" -lt "$MUTANT_FLOOR" ]; then
   printf 'FAIL MUTANT FLOOR: only %s mutants executed, floor is %s — a matrix row did not land or was deleted.\n' "$MUTANTS_RUN" "$MUTANT_FLOOR" >&2
   exit 1
@@ -9512,7 +9539,8 @@ _ran=$((passes + fails))
 #   G8c, G1j) for the case-insensitive loader-input walker. Measured: 953 ran.
 # 953 -> 956 (2026-12-17, #12158 review fix round 2, SEC-9): 1 landing + 2 RED verdicts (G8k, G8b) for the
 #   U+0131/U+017F opt-in spelling that `.lower()` missed and the `.upper()` ci_key() catches. Measured: 956 ran.
-FLOOR=956
+# 956 -> 962 (2026-12-24, #14426 G6c3 retired-key widening): +3 landings + 2 RED verdicts + 1 must-PASS verdict = +6.
+FLOOR=962
 if [ "$_ran" -lt "$FLOOR" ]; then
   printf 'FAIL ANTI-VACUITY: only %s assertions ran, floor is %s — cases were deleted or the suite exited early.\n' "$_ran" "$FLOOR" >&2
   exit 1
