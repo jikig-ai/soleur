@@ -4635,17 +4635,6 @@ AFFECTED_SCRIPTS_REQUIRED_CHECK_SINGLE_HOP_14320_PATHS=(
   "scripts/lib/test-affected-paths.sh"
 )
 
-# scripts/serial-source-ready-14252 (#14252, Guard 3) — the probe suite drives the probe through a stub gh; the probe
-# imports regen's qualifying_runs/drift_violations and runs regen per window, and regen reads both workflows' matrices.
-AFFECTED_SCRIPTS_SERIAL_SOURCE_READY_14252_PATHS=(
-  ".github/workflows/ci.yml"
-  ".github/workflows/main-health-monitor.yml"
-  "scripts/followthroughs/serial-source-ready-14252.sh"
-  "scripts/followthroughs/serial-source-ready-14252.test.sh"
-  "scripts/regenerate-shard-manifest.py"
-  "scripts/lib/test-affected-paths.sh"
-)
-
 # scripts/live-verify-runner-pin-13706 (#13706, Guard 2) — the probe suite pins the probe's argv, its harness-step
 # name and its runner label; the release workflow is where those literals come from.
 AFFECTED_SCRIPTS_LIVE_VERIFY_RUNNER_PIN_13706_PATHS=(

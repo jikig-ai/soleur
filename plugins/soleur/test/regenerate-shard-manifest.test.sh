@@ -2679,7 +2679,7 @@ else
   fi
 fi
 
-# Importable seam: the precondition probe (Guard 3) imports regen via
+# Importable seam: follow-through probes import regen via
 # importlib — the import must have no side effects and expose the one
 # qualification function and drift_violations.
 if python3 - "$GEN" > "$FRM/imp-out.txt" 2> "$FRM/imp-err.txt" <<'PYEOF'
