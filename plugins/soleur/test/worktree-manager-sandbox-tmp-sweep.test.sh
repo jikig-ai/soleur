@@ -155,5 +155,24 @@ else
   echo "  PASS: second run is a clean no-op"; PASS=$((PASS + 1))
 fi
 
+echo "Test 13: a listing cut inside a path deletes nothing"
+# find dies while it writes ".../claude-creds-copy-ab-old1"; what is left names a live directory, or the root.
+# shellcheck disable=SC2317,SC2329 # called by the sweep in place of find
+find() {
+  [[ " $* " == *" -regextype "* ]] || { command find "$@"; return; }
+  printf '%s' "$CUT_AT"
+  return 137
+}
+CUT_ROOT="$TMP/cut"
+mkdir -p "$CUT_ROOT/claude-creds-copy-ab/live" "$CUT_ROOT/repo"
+for CUT_AT in "$CUT_ROOT/claude-creds-copy-ab" "$CUT_ROOT/"; do
+  SOLEUR_SANDBOX_TMP_ROOT="$CUT_ROOT" cleanup_stale_sandbox_tmp >/dev/null 2>&1 || true
+  assert_eq "true" "$(exists "$CUT_ROOT/claude-creds-copy-ab/live")" "live directory kept (cut at '${CUT_AT#"$TMP"/}')"
+done
+CUT_AT="$CUT_ROOT/claude-creds-copy-ab"$'\n'
+SOLEUR_SANDBOX_TMP_ROOT="$CUT_ROOT" cleanup_stale_sandbox_tmp >/dev/null 2>&1 || true
+assert_eq "false" "$(exists "$CUT_ROOT/claude-creds-copy-ab")" "control: a whole record from the same stand-in is reaped"
+unset -f find
+
 echo ""
 print_results
