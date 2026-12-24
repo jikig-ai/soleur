@@ -556,6 +556,22 @@ run_relay --stage preflight
 r=1; [[ "$RC" -eq 0 ]] && has 'SOLEUR_RELAY_PREFLIGHT tierb_key=present' && r=0
 check "$r" "pf.2 preflight reports the Tier-B key present from a names-only read"
 
+# (TDR2-3) Every state the PR 1 loader can log is proof that the PR 1 loader ran, `delivered` included: after #12158
+# PR 2 the newest finished Tier-B run may be the opted-in host replace itself.
+for st in withheld withheld_copy delivered; do  # pf.1 covers absent, the default world
+  new_case "pf-state-$st"; make_clone; assert_fixture_dir "$D"
+  write_log 9001 "$st"
+  run_relay --stage preflight
+  r=1; [[ "$RC" -eq 0 ]] && has 'SOLEUR_BOOTSTRAP_STAGE_OK stage=preflight changed=0' && no_writes && r=0
+  check "$r" "pf.13 (TDR2-3) the newest finished Tier-B run reported ${st}: the seed order holds and preflight passes"
+done
+
+new_case pf-state-unknown; make_clone; assert_fixture_dir "$D"
+write_log 9001 zz-unknown
+run_relay --stage preflight
+r=1; [[ "$RC" -ne 0 ]] && ! has 'SOLEUR_BOOTSTRAP_STAGE_OK' && no_writes && r=0
+check "$r" "pf.14 (TDR-4) a state word the PR 1 loader never logs is no proof that it ran: preflight refuses"
+
 for var in DOPPLER_TOKEN DOPPLER_API_HOST DOPPLER_VERIFY_TLS; do
   new_case "pf-env-$var"; make_clone; assert_fixture_dir "$D"
   EXTRA_ENV=("$var=synth-steering-value")
@@ -894,7 +910,7 @@ r=1
 [[ "$PLAN_RC" -eq 0 ]] \
   && ! has 'SOLEUR_BOOTSTRAP_UNKNOWN_STAGE' && ! has 'SOLEUR_BOOTSTRAP_STAGE_FAILED' \
   && has 'SOLEUR_BOOTSTRAP_IMPACT stage=relay-tierb-secret text=Copies the inngest-ci-flip-read' \
-  && has 'SOLEUR_BOOTSTRAP_ROLLBACK stage=relay-tierb-secret text=Delete the key' \
+  && has 'SOLEUR_BOOTSTRAP_ROLLBACK stage=relay-tierb-secret text=Revert the pull request that opted inngest_host_replace in (#12158 PR 2)' \
   && [[ "$DIG" =~ ^[0-9a-f]{64}$ ]] \
   && [[ "$(grep -cF "\"event\":\"plan_value_hash\",\"plan_digest\":\"${DIG}\"," "$LEDGER")" -eq 1 ]] \
   && no_writes && r=0
@@ -965,18 +981,42 @@ r=1; [[ "$RC" -eq 0 ]] && has 'SOLEUR_RELAY_VERIFY tierb_copy=equal' && has 'SOL
   && ! grep -qF -- '--workflow scheduled-inngest-health.yml' "$D/argv.log" && r=0
 check "$r" "v.2 (D2) a post-seed run on a PR 1 head logged withheld and an exporting notice without the stem: confirmed (rc 0, no verdict line, narrow arm not listed)"
 
+# relay_remedy: the output says what is broken now (the host replace) and the exact command that repairs it.
+relay_remedy() { has 'host replace is blocked' && has "bash ${SUT} --stage relay-tierb-secret"; }
+
+seeded_case v-delivered-newest; assert_fixture_dir "$D"
+add_post_seed_run 521 "$PR1_SHA" 1 withheld "" "2099-01-01T00:00:00Z" "2099-01-01T00:09:00Z"
+add_post_seed_run 522 "$PR1_SHA" 1 delivered "" "2099-01-02T00:00:00Z" "2099-01-02T00:09:00Z"
+run_relay --stage verify
+r=1; [[ "$RC" -eq 0 ]] && has 'SOLEUR_RELAY_VERIFY evidence=confirmed' && has 'SOLEUR_RELAY_VERIFY run=521 ' && r=0
+check "$r" "v.2b (PERF-3) the newest run delivered the key to the opted-in job, an older one withheld it: confirmed from the older run"
+
+# `delivered` alone is not proof that the other jobs withhold the key: it must never read as confirmed.
+seeded_case v-delivered-only; assert_fixture_dir "$D"
+add_post_seed_run 523 "$PR1_SHA" 1 delivered "" "2099-01-02T00:00:00Z" "2099-01-02T00:09:00Z"
+run_relay --stage verify
+r=1; [[ "$RC" -eq 1 ]] && has 'SOLEUR_RELAY_VERIFY tierb_copy=equal' && ! has 'evidence=confirmed' && r=0
+check "$r" "v.2c (TDR-2) the only post-seed run delivered the key: not confirmed, rc 1"
+
 seeded_case v-unequal; assert_fixture_dir "$D"
 printf '%s' "$S_OTHER" > "$D/store/DOPPLER_TOKEN_INNGEST_FLIP_READ"
 run_relay --stage verify
-r=1; [[ "$RC" -eq 1 ]] && has 'SOLEUR_RELAY_VERIFY tierb_copy=unequal' && r=0
-check "$r" "v.3 a stale Tier-B copy reads unequal and fails"
+r=1; [[ "$RC" -eq 1 ]] && has 'SOLEUR_RELAY_VERIFY tierb_copy=unequal' && relay_remedy && r=0
+check "$r" "v.3 (AN-3, AN-4) a stale Tier-B copy reads unequal and fails, says the host replace is blocked and names the exact relay command"
+
+# No row covered an absent copy after the seed (deleted by hand, or the wrong config read).
+seeded_case v-copy-absent; assert_fixture_dir "$D"
+rm -f "$D/store/DOPPLER_TOKEN_INNGEST_FLIP_READ"
+run_relay --stage verify
+r=1; [[ "$RC" -eq 1 ]] && has 'SOLEUR_RELAY_VERIFY tierb_copy=absent' && relay_remedy && r=0
+check "$r" "v.3b (AN-3, AN-4) the key gone after the seed: tierb_copy=absent fails, says the host replace is blocked and names the exact relay command"
 
 seeded_case v-rerun-old; assert_fixture_dir "$D"
 add_post_seed_run 503 "$PRE_SHA" 2 withheld
 run_relay --stage verify
 r=1; [[ "$RC" -eq 1 ]] && has 'SOLEUR_RELAY_VERIFY evidence=key_removal' && has 'doppler secrets delete DOPPLER_TOKEN_INNGEST_FLIP_READ' \
-  && has "SOLEUR_RELAY_VERIFY run=503 workflow=scheduled-terraform-drift.yml attempt=2 head=${PRE_SHA:0:10} head_predates_pr1=yes" && r=0
-check "$r" "v.4 (D2) a post-seed re-run (attempt 2) on a pre-PR-1 head prints the key-removal sentence"
+  && has "SOLEUR_RELAY_VERIFY run=503 workflow=scheduled-terraform-drift.yml attempt=2 head=${PRE_SHA:0:10} head_predates_pr1=yes" && relay_remedy && r=0
+check "$r" "v.4 (D2, AN-4) a post-seed re-run (attempt 2) on a pre-PR-1 head prints the key-removal sentence, and that the host replace is blocked until the named relay command seeds again"
 
 seeded_case v-exported; assert_fixture_dir "$D"
 add_post_seed_run 504 "$PR1_SHA" 1 withheld "DOPPLER_TOKEN_SYNTH_OTHER,DOPPLER_TOKEN_INNGEST_FLIP_READ"
@@ -1007,7 +1047,7 @@ seeded_case v-loader-absent; assert_fixture_dir "$D"
 add_post_seed_run 508 "$PR1_SHA" 1 absent
 run_relay --stage verify
 r=1; [[ "$RC" -eq 1 ]] && has 'SOLEUR_RELAY_VERIFY tierb_copy=equal' && has 'SOLEUR_RELAY_VERIFY evidence=loader_absent' && verdict verify evidence_loader_absent \
-  && has "PR 2's consumer will not find it" && has 'DOPPLER_TOKEN_INFRA_PRIVILEGED reads another config' && r=0
+  && relay_remedy && ! has 'PR 2' && has 'DOPPLER_TOKEN_INFRA_PRIVILEGED reads another config' && r=0
 check "$r" "v.9 (OBS-1) a post-seed run reporting absent is loader_absent: Tier B does not hold the key where the loader reads, named with its causes"
 
 # drop_seed_record: verify from a checkout whose ledger holds no tierb_seeded line (DI-1).
@@ -1032,7 +1072,7 @@ check "$r" "v.11 (DI-1, DI-8) no seed record: the exposure scan still runs over 
 seeded_case v-undated-absent; assert_fixture_dir "$D"; drop_seed_record
 add_post_seed_run 511 "$PR1_SHA" 1 absent
 run_relay --stage verify
-r=1; [[ "$RC" -eq 1 ]] && has 'SOLEUR_RELAY_VERIFY evidence=absent_undated' && verdict verify evidence_absent_undated && has 'gh workflow run scheduled-terraform-drift.yml' && r=0
+r=1; [[ "$RC" -eq 1 ]] && has 'SOLEUR_RELAY_VERIFY evidence=absent_undated' && verdict verify evidence_absent_undated && has 'gh workflow run scheduled-terraform-drift.yml' && has 'host replace is blocked' && r=0
 check "$r" "v.12 no seed record and the newest run reported absent: absent_undated, naming the fresh-run step"
 
 seeded_case v-rerun-updated; assert_fixture_dir "$D"
@@ -1051,7 +1091,7 @@ seeded_case v-copy-only; assert_fixture_dir "$D"
 add_post_seed_run 513 "$PR1_SHA" 1 withheld_copy DOPPLER_TOKEN_SYNTH_OTHER
 run_relay --stage verify
 r=1; [[ "$RC" -eq 1 ]] && has 'SOLEUR_RELAY_VERIFY evidence=copy_only' && verdict verify evidence_copy_only \
-  && has 'Tier B holds only a non-canonical copy' && has "PR 2's consumer will not find DOPPLER_TOKEN_INNGEST_FLIP_READ" && ! has 'evidence=confirmed' && r=0
+  && has 'Tier B holds only a non-canonical copy' && relay_remedy && ! has 'PR 2' && ! has 'evidence=confirmed' && r=0
 check "$r" "v.15 (OBS-5, DI-7, SEC-8) a post-seed run reporting withheld_copy (only a non-canonical stem copy holds a value): copy_only, rc 1, never confirmed"
 
 seeded_case v-in-flight; assert_fixture_dir "$D"
@@ -1198,9 +1238,9 @@ r=1; [[ -z "$refused" ]] && r=0
 check "$r" "lk.3 zero unmodelled stub calls across all runs (no -json, no TF_LOG reaching terraform)${refused:+ (refused:$refused)}"
 
 printf '\nrelay-inngest-flip-read-token: %d passed, %d failed\n' "$PASS" "$FAIL"
-# Measured: 106 cases (#14383 added w.19 and st.5r to the 104 of #14328). Exact, no slack: a
+# Measured: 113 cases (#12158 PR 2 added pf.13 x3, pf.14, v.2b, v.2c and v.3b to the 106 of #14383). Exact, no slack: a
 # vanished row reds the floor. Raise it in the same edit that adds a row.
-MIN_CASES=106
+MIN_CASES=113
 if [[ "$((PASS + FAIL))" -lt "$MIN_CASES" ]]; then
   printf '[VACUITY] only %d cases ran, floor %d\n' "$((PASS + FAIL))" "$MIN_CASES" >&2
   exit 1
