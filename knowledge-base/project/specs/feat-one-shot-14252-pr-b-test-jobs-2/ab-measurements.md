@@ -59,7 +59,9 @@ A row is added when the run is dispatched and completed when it ends. Discarded 
 | 11 | W2 | S2 smoke | 51445563232 | 2f1821774bedd4d817e10571e2057aafa0c837ba | 2026-12-23T21:45:53Z | green, not counted | 1647 | 1.885 | none | 1 |
 | 12 | W1 | S2-1 | 51451002399 | 92f2b1b638feb360bc7a7b5859a0c1223bbf52fa | 2026-12-23T22:15:20Z | ok | 2834 | 1.817 | none | 2 |
 | 13 | W2 | S2-1 | 51469632795 | 2f1821774bedd4d817e10571e2057aafa0c837ba | 2026-12-24T00:05:30Z | ok | 1638 | 1.774 | none | 2 |
-| 14 | W1 | S2-2 | 51475034101 | 92f2b1b638feb360bc7a7b5859a0c1223bbf52fa | 2026-12-24T00:39:29Z | running | | | | |
+| 14 | W1 | S2-2 | 51475034101 | 92f2b1b638feb360bc7a7b5859a0c1223bbf52fa | 2026-12-24T00:39:29Z | ok | 2791 | 1.685 | none | 2 |
+| 15 | W2 | S2-2 | 51482681361 | 2f1821774bedd4d817e10571e2057aafa0c837ba | 2026-12-24T01:28:22Z | red, discarded; replaced by the next row (retry 1 of 2) | | | 6/12: `tests/scripts/scratch-residue`, tabled flake #13330, same signature (22 of 224, `wait_for: No record of process`) | 2 |
+| 16 | W2 | S2-2 | 51486535756 | 2f1821774bedd4d817e10571e2057aafa0c837ba | 2026-12-24T01:53:57Z | running | | | | |
 
 ## Gate table
 
