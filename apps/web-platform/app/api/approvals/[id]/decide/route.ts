@@ -8,7 +8,7 @@ import { decideTargetReader, resolveVendGate } from "@/server/approval/vend-gate
 import { ApprovalServiceError } from "@/server/approval/service";
 import { toApprovalRpcClient } from "@/server/approval/rpc-client";
 import { isUuid } from "@/lib/is-uuid";
-import { APPROVAL_SHA256_HEX_RE } from "@/lib/approval-wire";
+import { APPROVAL_SHA256_HEX_RE, APPROVAL_WEB_SESSION_REQUIRED } from "@/lib/approval-wire";
 import { logApprovalMarker, reportApprovalOp } from "@/server/approval/ops";
 import { wakeWaiter } from "@/server/approval/waiters";
 import { classifyAccessToken } from "@/lib/session-claims";
@@ -31,8 +31,8 @@ import { classifyAccessToken } from "@/lib/session-claims";
  * rendered (echoed, never recomputed); a tool-call decision sends none.
  * `approval` carries ids, status and timestamps only: never the action text.
  *
- * The session is read once and only classed (`lib/session-claims.ts`) for the decided marker and the typed 403. This route never
- * refreshes a session. `uiSurface` comes from the browser and can be forged: it is logged as `ui_surface`, it authorises nothing.
+ * The session is read once and only classed (`lib/session-claims.ts`) for the decided marker and the typed 403. This route asks for no
+ * refresh, but reading a session whose token has just expired can refresh it. `uiSurface` comes from the browser and can be forged: it is logged as `ui_surface`, it authorises nothing.
  *
  * Thin HTTP-only export (cq-nextjs-route-files-http-only-exports). After a recorded decision it wakes the agent that waits in
  * this process (`server/approval/waiters.ts`, one registry for both bundles). When the agent waits on the other host, its own
@@ -117,7 +117,7 @@ async function decideHandler(req: Request, user: VerifiedUser): Promise<Response
         userId: user.id,
         tags: { surface: "http", ...(err.refusal ? { refusal: err.refusal } : {}) },
       });
-      if (session.audience === "runtime") return NextResponse.json({ error: "web_session_required" }, { status: 403 });
+      if (session.audience === "runtime") return NextResponse.json({ error: APPROVAL_WEB_SESSION_REQUIRED }, { status: 403 });
       return NextResponse.json({ error: "Not found" }, { status: 404 });
     }
     reportApprovalOp("decideFailed", err, { approvalId: id, userId: user.id, tags: { surface: "http" } });

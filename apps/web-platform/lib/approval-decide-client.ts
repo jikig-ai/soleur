@@ -1,9 +1,9 @@
 // The one browser client of `POST /api/approvals/<id>/decide` (#14596): the chat card and the away-user landing page both
-// use it, so an Owner's decision always travels with the Owner's own web session. It returns a closed result and never
+// use it, so an Owner's decision always travels with the Owner's own browser session. It returns a closed result and never
 // guesses: only `settled`, `stale` and `broker_off` are the server's word about the request.
 
 import { isAuthRetryableFetchError } from "@supabase/supabase-js";
-import { isApprovalDecideOutcomeWire, isApprovalWireStatus } from "@/lib/approval-wire";
+import { APPROVAL_WEB_SESSION_REQUIRED, isApprovalDecideOutcomeWire, isApprovalWireStatus } from "@/lib/approval-wire";
 import { isRevocationBounce } from "@/lib/auth/revocation-bounce";
 import { warnSilentFallback } from "@/lib/client-observability";
 import { classifyAccessToken } from "@/lib/session-claims";
@@ -53,12 +53,13 @@ export interface ApprovalDecideRequest {
 const FAILED: ApprovalDecideResult = { kind: "failed" };
 const SIGNED_OUT: ApprovalDecideResult = { kind: "signed_out" };
 
-/** One report per decision that was not confirmed: the reason only, never a message, a body or an id. */
+/** One report per decision that was not confirmed. This code adds a fixed message and one closed reason, never a body or an error text. The Sentry SDK can add the page and request addresses, which hold ids. */
+// The reason is part of the message, because the SDK drops an event that equals the one before it and does not compare `extra`.
 function report(result: ApprovalDecideResult, reason: ApprovalDecideFailureReason): ApprovalDecideResult {
   warnSilentFallback(null, {
     feature: "approval-queue",
     op: "approval-decide-client-failed",
-    message: "Approval card: a decision was not confirmed by the server",
+    message: `Approval card: a decision was not confirmed by the server (${reason})`,
     extra: { reason },
   });
   return result;
@@ -109,10 +110,15 @@ async function readAnswer(res: Response): Promise<ApprovalDecideResult> {
   if (res.status === 409) return body?.outcome === "stale" ? { kind: "stale" } : report(FAILED, "bad_response");
   if (res.status === 403) {
     if (body?.outcome === "broker_off") return { kind: "broker_off" };
-    if (body?.error === "web_session_required") return report(SIGNED_OUT, "web_session_required");
+    if (body?.error === APPROVAL_WEB_SESSION_REQUIRED) return report(SIGNED_OUT, "web_session_required");
     return report(FAILED, "forbidden");
   }
   return parseSettled(body) ?? report(FAILED, "bad_response");
+}
+
+/** Where an Owner signs in again: the login form checks `redirectTo` and brings them back to this request, still undecided. */
+export function approvalSignInPath(approvalId: string): string {
+  return `/login?redirectTo=${encodeURIComponent(`/dashboard/approvals/${approvalId}`)}`;
 }
 
 /** Send one decision. Never throws, and answers within `SESSION_REFRESH_TIMEOUT_MS` plus `APPROVAL_DECIDE_TIMEOUT_MS`. */
@@ -127,16 +133,19 @@ export async function sendApprovalDecision(req: ApprovalDecideRequest): Promise<
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         decision: req.decision,
-        ...(req.shownActionSha256 !== undefined ? { shownActionSha256: req.shownActionSha256 } : {}),
-        ...(req.uiSurface ? { uiSurface: req.uiSurface } : {}),
+        // Absent fields are not sent: `JSON.stringify` leaves out `undefined`.
+        shownActionSha256: req.shownActionSha256,
+        uiSurface: req.uiSurface,
       }),
       signal: controller.signal,
+      // A click just before the tab closes still arrives.
+      keepalive: true,
     });
     return await readAnswer(res);
   } catch (err) {
     if (controller.signal.aborted) return report(FAILED, "timeout");
     // A body that is not JSON throws a SyntaxError; everything else is the network.
-    return report(FAILED, (err as { name?: unknown } | null)?.name === "SyntaxError" ? "bad_response" : "network");
+    return report(FAILED, err instanceof Error && err.name === "SyntaxError" ? "bad_response" : "network");
   } finally {
     clearTimeout(timer);
   }

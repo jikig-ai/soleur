@@ -494,11 +494,12 @@ export function ChatSurface({
 
   // #4672 — the Owner's decision on a durable approval card. False = no usable answer: the card shows a static error. Never an
   // optimistic state: the card settles only from the server's answer, which the hook has applied when this resolves.
+  // Do not await a render in here: the card runs this inside a transition, which holds the render back until it resolves.
   const handleApprovalDecide = useCallback(
-    async (input: ApprovalDecideInput): Promise<boolean> => {
+    async (input: ApprovalDecideInput): Promise<boolean | "leaving"> => {
       const kind = await sendApprovalDecide(input);
       if (kind === "settled") setShowNotificationPrompt(true);
-      return kind !== "failed" && kind !== "signed_out";
+      return kind === "signed_out" ? "leaving" : kind !== "failed";
     },
     [sendApprovalDecide],
   );
@@ -1388,9 +1389,11 @@ export function ChatSurface({
                       viewerRole={msg.viewerRole}
                       requester={msg.requester}
                       agentWaiting={msg.agentWaiting}
+                      agentWaitUnknown={msg.agentWaitUnknown}
                       decideOutcome={msg.decideOutcome}
                       approvalUnusable={msg.approvalUnusable}
                       newerRequestExists={hasNewerPendingRequest(messages, idx)}
+                      decidedByViewer={msg.decideOutcome === "decided" || msg.decideOutcome === "unchanged"}
                       decidedLabel={
                         msg.decideOutcome === "decided" || msg.decideOutcome === "unchanged"
                           ? "by you"

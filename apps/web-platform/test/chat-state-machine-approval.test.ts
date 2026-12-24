@@ -86,6 +86,14 @@ describe("approval_request", () => {
     expect(r3.messages[0]).toMatchObject({ status: "rejected" });
   });
 
+  // #14596: the re-send can be built from a read that is older than the decision.
+  test("a stale re-send never walks an approved card back to pending, and brings the server's wait flag", () => {
+    const r1 = applyStreamEvent([], streams(), req());
+    const r2 = applyStreamEvent(r1.messages, r1.activeStreams, status("approved", "decided"));
+    const r3 = applyStreamEvent(r2.messages, r2.activeStreams, req({ agentWaiting: true }));
+    expect(r3.messages[0]).toMatchObject({ status: "approved", decideOutcome: "decided", agentWaiting: true });
+  });
+
   test("two different requests make two cards", () => {
     const a = applyStreamEvent([], streams(), req());
     const b = applyStreamEvent(a.messages, a.activeStreams, req({ approvalId: "00000000-0000-4000-8000-0000000000cc" }));
@@ -221,6 +229,16 @@ describe("agentWaiting (honest approved states, wireframes 04C vs 04D)", () => {
     expect(b.messages[0]).toMatchObject({ agentWaiting: false, status: "pending" });
     const c = applyStreamEvent(a.messages, a.activeStreams, status("approved"));
     expect(c.messages[0]).toMatchObject({ agentWaiting: true, status: "approved" });
+  });
+
+  test("an unknown wait stays unknown until a frame says something about the wait", () => {
+    const a = applyStreamEvent([], streams(), req({ agentWaiting: true }));
+    const b = applyStreamEvent(a.messages, a.activeStreams, { ...status("approved", "decided"), agentWaiting: false, agentWaitUnknown: true });
+    expect(b.messages[0]).toMatchObject({ agentWaiting: false, agentWaitUnknown: true });
+    const kept = applyStreamEvent(b.messages, b.activeStreams, status("approved"));
+    expect(kept.messages[0]).toMatchObject({ agentWaitUnknown: true });
+    const known = applyStreamEvent(b.messages, b.activeStreams, { ...status("approved"), agentWaiting: false });
+    expect((known.messages[0] as { agentWaitUnknown?: boolean }).agentWaitUnknown).toBeUndefined();
   });
 
   test("a stale re-send of a card whose request already reached a terminal status is not 'waiting'", () => {

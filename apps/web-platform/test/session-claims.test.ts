@@ -3,12 +3,17 @@
  * before it sends a decision; the decide route logs both. No raw claim ever leaves the reader.
  */
 import { describe, expect, it } from "vitest";
+import { JWT_AUDIENCE } from "@/lib/supabase/tenant";
 import { SESSION_AUDIENCE_CLASSES, SIGN_IN_CLASSES, classifyAccessToken } from "@/lib/session-claims";
 
 const b64url = (v: unknown) => Buffer.from(JSON.stringify(v), "utf8").toString("base64url");
 const token = (claims: unknown) => `${b64url({ alg: "ES256" })}.${b64url(claims)}.synthetic-signature`;
 
 describe("classifyAccessToken: audience", () => {
+  it("knows the audience the server really mints", () => {
+    expect(classifyAccessToken(token({ aud: JWT_AUDIENCE })).audience).toBe("runtime");
+  });
+
   it.each([
     ["authenticated", "web"],
     ["soleur-runtime", "runtime"],

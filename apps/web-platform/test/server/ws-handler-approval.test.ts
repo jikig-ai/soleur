@@ -248,7 +248,7 @@ describe("approval_decide", () => {
     expect(h.logWarn.mock.calls.some((c) => String(c[1]).startsWith(`SOLEUR_APPROVAL_DECIDED approval_id=${APPROVAL_ID}`))).toBe(true);
   });
 
-  // #14596: arrivals over the socket are counted, whatever becomes of them.
+  // #14596: every decision that reaches the handler's case is counted, recorded or not.
   const markers = (name: string) => h.logWarn.mock.calls.filter((c) => String(c[1]).split(" ")[0] === name);
 
   it("logs the arrival first, with the approval id and path=ws only, and path=ws on the decided marker", async () => {
@@ -275,6 +275,13 @@ describe("approval_decide", () => {
     sessions.set(USER_ID, makeSession());
     await send(USER_ID, decideFrame());
     expect(markers("SOLEUR_APPROVAL_DECIDE_RECEIVED")).toHaveLength(1);
+  });
+
+  it("an id that is not a UUID never reaches the log", async () => {
+    sessions.set(USER_ID, makeSession(CONVERSATION_ID));
+    await send(USER_ID, decideFrame({ approvalId: "x marker=forged path=http" }));
+    const received = markers("SOLEUR_APPROVAL_DECIDE_RECEIVED");
+    expect(received.map((c) => c[1])).toEqual(["SOLEUR_APPROVAL_DECIDE_RECEIVED approval_id=invalid path=ws"]);
   });
 
   it("a forged user id in the payload cannot change the actor (and the wire schema refuses it outright)", async () => {

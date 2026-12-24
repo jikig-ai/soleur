@@ -53,6 +53,9 @@ import type {
   ApprovalWireStatus,
 } from "@/lib/types";
 
+/** What a decision came to for the card: applied, no usable answer, or the page is being left. */
+export type ApprovalDecideReply = boolean | "leaving";
+
 export interface ApprovalRequestCardProps {
   approvalId: string;
   /**
@@ -72,6 +75,11 @@ export interface ApprovalRequestCardProps {
   requester?: string;
   /** True while the agent is still inside its in-session wait (server truth, never guessed client-side). */
   agentWaiting: boolean;
+  /**
+   * Nobody can tell this card whether the agent still waits: always on the landing page, and in the chat after a decision that
+   * was saved while the socket was down. The card then makes no claim about it and states no duration.
+   */
+  agentWaitUnknown?: boolean;
   /** The server's reply to THIS viewer's own decide, when there was one (conflict, already_decided, revoked, expired and closed). */
   decideOutcome?: ApprovalDecideOutcomeWire;
   /** Approved, but the server found it can never be used (decider lost Owner standing, or requester left): no "ask again". */
@@ -88,15 +96,18 @@ export interface ApprovalRequestCardProps {
    * was the schedule; any other case (early removal on account erasure, unknown end) reads the neutral variant.
    */
   endedAt?: string | null;
+  /** False when somebody else decided, or nobody knows who did: the denied card then does not say "you". */
+  decidedByViewer?: boolean;
   /** Right-hand meta of a resolved card, e.g. "Today 10:42 · by you". Built by the caller from data it holds. */
   decidedLabel?: string;
   /** Name and role of whoever decided first, for the loser state. Absent = the neutral wording (the wire does not carry it). */
   alreadyDecidedBy?: { name: string; role: string } | null;
   /**
    * Sends the decision and resolves when the server's answer is applied to this card's props. Return false (or throw) when
-   * there is no usable answer: the card then shows the static error.
+   * there is no usable answer: the card then shows the static error. Return "leaving" when the page is being left (sign-in):
+   * the buttons stay locked and no error shows.
    */
-  onDecide: (decision: ApprovalDecisionWire, shownActionSha256?: string) => boolean | Promise<boolean>;
+  onDecide: (decision: ApprovalDecisionWire, shownActionSha256?: string) => ApprovalDecideReply | Promise<ApprovalDecideReply>;
   /**
    * The vend row's bound `action_sha256`, as the server sent it with this view. Echoed as `onDecide`'s second argument on
    * Approve only, and only when the view is a vend view; the caller passes it for vend rows only.
@@ -444,12 +455,14 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
     viewerRole,
     requester,
     agentWaiting,
+    agentWaitUnknown = false,
     decideOutcome,
     approvalUnusable,
     expiredAfterApproval,
     revoked,
     newerRequestExists,
     endedAt,
+    decidedByViewer = true,
     decidedLabel,
     alreadyDecidedBy,
     onDecide,
@@ -501,10 +514,14 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
   // What the card showed when the decision was sent. Once the server says something else, the error line is out of date.
   const [sentFrom, setSentFrom] = useState<{ status: ApprovalWireStatus; decideOutcome?: ApprovalDecideOutcomeWire } | null>(null);
 
-  const { run, pending: locked, error } = usePendingAction(async (decision: ApprovalDecisionWire) => {
+  const { run, pending: locked, error, latch } = usePendingAction(async (decision: ApprovalDecisionWire): Promise<void> => {
     // The hash goes with a vend Approve only, exactly as received; every other decide is the one-argument call.
     const shown = decision === "approve" && vend !== undefined ? actionSha256 : undefined;
     const sent = await (shown !== undefined ? onDecide(decision, shown) : onDecide(decision));
+    if (sent === "leaving") {
+      latch();
+      return;
+    }
     if (!sent) throw new Error("approval decide was not confirmed");
   });
   const showError = error !== null && sentFrom !== null && sentFrom.status === status && sentFrom.decideOutcome === decideOutcome;
@@ -559,9 +576,8 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
       infoIcon = "check";
       break;
     case "approved_late":
-      // The landing page cannot see the agent's wait, so it makes no claim about it and states no duration.
-      title = layout === "landing" ? APPROVAL_COPY.approvedLateNeutral : APPROVAL_COPY.approvedLate;
-      infoLine = layout === "landing" ? APPROVAL_STATE_COPY.approvedLateNeutralLine : APPROVAL_STATE_COPY.approvedLateLine(AGENT_WAIT_MINUTES);
+      title = agentWaitUnknown ? APPROVAL_COPY.approvedLateNeutral : APPROVAL_COPY.approvedLate;
+      infoLine = agentWaitUnknown ? APPROVAL_STATE_COPY.approvedLateNeutralLine : APPROVAL_STATE_COPY.approvedLateLine(AGENT_WAIT_MINUTES);
       // The row stays approved but can never be applied: "ask again" would be false.
       if (approvalUnusable) {
         title = APPROVAL_COPY.approvedUnusable;
@@ -570,7 +586,7 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
       infoIcon = "warn";
       break;
     case "denied":
-      title = APPROVAL_STATE_COPY.deniedTitle(noun);
+      title = decidedByViewer ? APPROVAL_STATE_COPY.deniedTitle(noun) : APPROVAL_STATE_COPY.deniedTitleNeutral(noun);
       infoLine = APPROVAL_COPY.resolvedNothing;
       infoIcon = "x";
       break;
@@ -631,7 +647,7 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
         break;
       case "approved_late":
         if (!approvalUnusable) {
-          title = layout === "landing" ? VEND_CARD_COPY.approvedLateNeutral(what) : VEND_CARD_COPY.approvedTitle(what);
+          title = agentWaitUnknown ? VEND_CARD_COPY.approvedLateNeutral(what) : VEND_CARD_COPY.approvedTitle(what);
           infoLine = VEND_CARD_COPY.approvedLine(what);
           infoIcon = "check";
         }
@@ -766,7 +782,7 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
         )}
         {showSubline && (
           <p data-testid="approval-subline" className="mt-1 text-sm text-soleur-text-secondary">
-            {landing ? APPROVAL_STATE_COPY.pendingSublineNeutral : APPROVAL_COPY.pendingSubline(AGENT_WAIT_MINUTES)}
+            {agentWaitUnknown ? APPROVAL_STATE_COPY.pendingSublineNeutral : APPROVAL_COPY.pendingSubline(AGENT_WAIT_MINUTES)}
           </p>
         )}
       </div>
@@ -871,7 +887,7 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
             variant="outlined"
             type="button"
             disabled={locked}
-            loading={locked}
+            loading={locked && choice === "deny"}
             loadingLabel={APPROVAL_STATE_COPY.revoking}
             onClick={() => decide("deny")}
             className={landing ? "min-h-12 w-full" : "min-h-10 px-5 py-2"}

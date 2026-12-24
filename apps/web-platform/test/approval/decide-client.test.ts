@@ -9,8 +9,9 @@ const h = vi.hoisted(() => ({ client: { value: null as unknown }, warn: vi.fn(),
 vi.mock("@/lib/supabase/client", () => ({ createClient: () => h.client.value }));
 vi.mock("@/lib/client-observability", () => ({ warnSilentFallback: h.warn, reportSilentFallback: h.report }));
 
-import { APPROVAL_DECIDE_TIMEOUT_MS, SESSION_REFRESH_TIMEOUT_MS, sendApprovalDecision } from "@/lib/approval-decide-client";
+import { APPROVAL_DECIDE_TIMEOUT_MS, SESSION_REFRESH_TIMEOUT_MS, approvalSignInPath, sendApprovalDecision } from "@/lib/approval-decide-client";
 import { PENDING_WATCHDOG_MS } from "@/lib/pending-timing";
+import { safeReturnTo } from "@/lib/safe-return-to";
 import { APPROVAL_ID } from "./fixtures";
 
 const STORAGE_KEY = "synthetic-auth";
@@ -81,7 +82,7 @@ const send = (over: Partial<Parameters<typeof sendApprovalDecision>[0]> = {}) =>
 /** Exactly one report, with the closed reason and nothing else. */
 const expectReport = (reason: string) => {
   expect(h.warn.mock.calls).toEqual([
-    [null, { feature: "approval-queue", op: "approval-decide-client-failed", message: "Approval card: a decision was not confirmed by the server", extra: { reason } }],
+    [null, { feature: "approval-queue", op: "approval-decide-client-failed", message: `Approval card: a decision was not confirmed by the server (${reason})`, extra: { reason } }],
   ]);
   expect(h.report).not.toHaveBeenCalled();
 };
@@ -95,6 +96,17 @@ describe("the request", () => {
     expect(decideCalls[0].init.method).toBe("POST");
     expect(JSON.parse(decideCalls[0].init.body as string)).toEqual({ decision: "approve" });
     expect(h.warn).not.toHaveBeenCalled();
+  });
+
+  it("is sent even when the page is closed right after the click", async () => {
+    await send();
+    expect(decideCalls[0].init.keepalive).toBe(true);
+  });
+
+  it("the sign-in address brings the Owner back to this request: the login form accepts it", () => {
+    const url = new URL(approvalSignInPath(APPROVAL_ID), "https://app.example.test");
+    expect(url.pathname).toBe("/login");
+    expect(safeReturnTo(url.searchParams.get("redirectTo"))).toBe(`/dashboard/approvals/${APPROVAL_ID}`);
   });
 
   it("adds the shown hash and the page only when given", async () => {
@@ -204,6 +216,8 @@ describe("the answer", () => {
     ["400", async () => json({ error: "Invalid id" }, 400), "unexpected_status"],
     ["500", async () => json({ error: "Internal error" }, 500), "server_error"],
     ["503 with a page", async () => new Response("<html>", { status: 503 }), "server_error"],
+    ["409 with a page", async () => new Response("<html>", { status: 409 }), "bad_response"],
+    ["403 with a page", async () => new Response("<html>", { status: 403 }), "bad_response"],
     ["409 without the outcome", async () => json({ error: "x" }, 409), "bad_response"],
     ["409 with a null body", async () => json(null, 409), "bad_response"],
     ["an unknown outcome", async () => json({ ...settledBody, outcome: "banana" }), "bad_response"],

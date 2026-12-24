@@ -8,8 +8,8 @@
  *    an event to the row (the same id is in every marker).
  *  - Better Stack carries the lifecycle as `SOLEUR_APPROVAL_*` markers (information, not faults). The app
  *    container source ships a pino line only at level >= 40 (`app_container_warn_filter` in infra/vector.toml), so a
- *    marker is logged at WARN: it is the level that reaches the aggregator, not a severity claim. Markers carry ids and
- *    the tool name only, never action text (the Vector user-content key drop is a backstop, not the control).
+ *    marker is logged at WARN: it is the level that reaches the aggregator, not a severity claim. Markers carry ids,
+ *    the tool name, closed values and counts, never action text (the Vector user-content key drop is a backstop, not the control).
  *
  * The ops registry is the single place a message string lives; a test fails when two ops share an op name or a message.
  * Ops fired by the expiry cron are registered here too so the uniqueness check covers the whole family.
@@ -430,7 +430,7 @@ export function reportLegalOp(key: LegalOpKey, err: unknown, ctx: ApprovalOpCont
 
 export const APPROVAL_MARKERS = [
   "SOLEUR_APPROVAL_REQUESTED",
-  // #14596: one line per decision that arrives over the WebSocket, whatever becomes of it. Approval id and `path=ws` only.
+  // #14596: one line per decision that reaches the WebSocket handler's case, recorded or not. Approval id and `path=ws` only.
   "SOLEUR_APPROVAL_DECIDE_RECEIVED",
   "SOLEUR_APPROVAL_DECIDED",
   "SOLEUR_APPROVAL_CONSUMED",

@@ -120,25 +120,35 @@ describe("ApprovalLanding", () => {
     });
   }
 
-  // #14596: the reload goes through the middleware, which brings the Owner back to this request after sign-in.
+  // #14596: not a reload. A session the database refused can still open this page, so a reload would show it again without a word.
   it.each([
     ["401", { error: "Unauthorized" }, 401],
     ["the typed refusal", { error: "web_session_required" }, 403],
-  ])("signed out (%s): the page reloads, the card stays pending", async (_name, body, status) => {
-    const reload = vi.fn();
+  ])("signed out (%s): the page goes to sign-in and back to this request; the card stays locked, without an error", async (_name, body, status) => {
+    const assign = vi.fn();
     const original = Object.getOwnPropertyDescriptor(window, "location") as PropertyDescriptor;
-    Object.defineProperty(window, "location", { configurable: true, value: { ...window.location, reload } });
+    Object.defineProperty(window, "location", { configurable: true, value: { ...window.location, assign } });
     try {
       fetchMock.mockResolvedValue(json(body, false, status));
       render(<ApprovalLanding approvalId={ID} view={view} initial={initial} requestCount={1} />);
       await act(async () => {
         fireEvent.click(screen.getByRole("button", { name: "Approve" }));
       });
-      await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(assign).toHaveBeenCalledWith(`/login?redirectTo=${encodeURIComponent(`/dashboard/approvals/${ID}`)}`));
       expect(state()).toBe("pending_owner");
+      expect(screen.queryByTestId("approval-decide-error")).toBeNull();
+      expect((screen.getByRole("button", { name: "Deny" }) as HTMLButtonElement).disabled).toBe(true);
     } finally {
       Object.defineProperty(window, "location", original);
     }
+  });
+
+  it.each([
+    [true, "You denied this email"],
+    [false, "This email was denied"],
+  ])("a denied row names the viewer only when they decided (%s)", (decidedByViewer, title) => {
+    render(<ApprovalLanding approvalId={ID} view={view} initial={{ ...initial, status: "rejected", decidedByViewer }} requestCount={1} />);
+    expect(screen.getByRole("heading").textContent).toBe(title);
   });
 
   it("renders the details-removed card for a scrubbed row (no buttons)", () => {

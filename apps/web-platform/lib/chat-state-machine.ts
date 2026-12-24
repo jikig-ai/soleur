@@ -228,6 +228,8 @@ export interface ChatApprovalMessage extends ChatMessageBase {
   requester?: string;
   /** True while the agent is still inside its in-session wait; false once it stopped waiting. */
   agentWaiting: boolean;
+  /** The decision was saved while the socket was down: `agentWaiting` is not known. The next server frame about it clears this. */
+  agentWaitUnknown?: boolean;
   /** Set from the answer to this viewer's own decision (conflict / expired / closed explain a refusal). */
   decideOutcome?: ApprovalDecideOutcomeWire;
   /** The row stays approved but can never be used (decider no longer an Owner, or requester left): the card must not say "ask again". */
@@ -1608,15 +1610,21 @@ export function applyStreamEvent(
       };
       if (existingIdx !== -1) {
         const old = prev[existingIdx];
-        // A terminal status already folded in (rejected / expired / consumed) is never walked back by a stale re-send.
-        const keepStatus = old.type === "approval_request" && old.status !== "pending" && old.status !== "approved";
+        // A status already folded in is never walked back by a stale re-send: a terminal one (rejected / expired / consumed)
+        // stays, and `approved` never goes back to `pending` (#14596: the re-send can be built from a read before the decision).
+        const keepStatus = old.type === "approval_request" && old.status !== "pending" && (old.status !== "approved" || card.status === "pending");
         const updated = prev.slice();
         // #11637 PR-3b2 review (nextjs P2-1): `broker_off` is never carried onto a re-send. Reattach re-sends a vend card only
         // when the broker reads on again, so the stale refusal would leave the card Deny-only with no way out.
         const keepOutcome = old.type === "approval_request" && old.decideOutcome !== "broker_off" ? old.decideOutcome : undefined;
         updated[existingIdx] =
           keepStatus && old.type === "approval_request"
-            ? { ...card, status: old.status, decideOutcome: keepOutcome, agentWaiting: false }
+            ? {
+                ...card,
+                status: old.status,
+                decideOutcome: keepOutcome,
+                agentWaiting: old.status === "approved" && card.agentWaiting,
+              }
             : { ...card, decideOutcome: keepOutcome };
         return {
           messages: updated,
@@ -1665,6 +1673,7 @@ export function applyStreamEvent(
         status: refused ? old.status : event.status,
         decideOutcome: refused ? (old.decideOutcome ?? (nothingRecorded ? undefined : event.outcome)) : (event.outcome ?? old.decideOutcome),
         agentWaiting: event.agentWaiting ?? old.agentWaiting,
+        agentWaitUnknown: event.agentWaitUnknown ?? (event.agentWaiting === undefined ? old.agentWaitUnknown : undefined),
         approvalUnusable: event.unusable ?? old.approvalUnusable,
       };
       return { messages: updated, activeStreams, workflow: priorWorkflow, spawnIndex: priorSpawnIndex };

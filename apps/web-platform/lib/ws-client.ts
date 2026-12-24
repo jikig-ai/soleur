@@ -36,7 +36,7 @@ import {
   sessionEndedCopy,
 } from "@/lib/session-ended-copy";
 import { reportSilentFallback, warnSilentFallback } from "@/lib/client-observability";
-import { sendApprovalDecision, type ApprovalDecideRequest, type ApprovalDecideResult } from "@/lib/approval-decide-client";
+import { approvalSignInPath, sendApprovalDecision, type ApprovalDecideRequest, type ApprovalDecideResult } from "@/lib/approval-decide-client";
 import * as Sentry from "@sentry/nextjs";
 import { STUCK_TIMEOUT_MS, CONVERSATION_NOT_FOUND_MESSAGE } from "@/lib/ws-constants";
 import { CC_ROUTER_LEADER_ID } from "@/lib/cc-router-id";
@@ -118,7 +118,7 @@ interface UseWebSocketReturn {
   sendMessage: (content: string, attachments?: AttachmentRef[]) => boolean;
   /** `false` = the frame was NOT sent (closed/torn-down socket): the card stays actionable. */
   sendReviewGateResponse: (gateId: string, selection: string) => boolean;
-  /** #4672, #14596 — the Owner's decision on a durable approval request, sent over HTTP with the Owner's own web session. The
+  /** #4672, #14596 — the Owner's decision on a durable approval request, sent over HTTP with the Owner's own browser session. The
    *  card changes only from the server's answer, which is applied before this resolves. Never throws. */
   sendApprovalDecide: (req: ApprovalDecideInput) => Promise<ApprovalDecideResult["kind"]>;
   /** feat-bash-autonomous-default-on: client→server ack for the first-run
@@ -2319,11 +2319,11 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
     const answer = await sendApprovalDecision({ ...req, uiSurface: "chat" });
     if (!onScreenRef.current || answer.kind === "failed") return answer.kind;
     if (answer.kind === "signed_out") {
-      window.location.assign("/login");
+      window.location.assign(approvalSignInPath(req.approvalId));
       return answer.kind;
     }
     // `stale` and `broker_off` recorded nothing: the request is still pending. A card that is not on screen is not touched
-    // (the reducer finds it by approval id). With no open socket nobody can say that the agent still waits.
+    // (the reducer finds it by approval id). With no open socket nobody can say whether the agent still waits or has already gone on.
     dispatch({
       type: "stream_event",
       msg: {
@@ -2331,7 +2331,7 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
         approvalId: req.approvalId,
         conversationId: cardConversationId,
         ...(answer.kind === "settled" ? { status: answer.status, outcome: answer.outcome } : { status: "pending", outcome: answer.kind }),
-        ...(wsRef.current?.readyState === WebSocket.OPEN ? {} : { agentWaiting: false }),
+        ...(wsRef.current?.readyState === WebSocket.OPEN ? {} : { agentWaiting: false, agentWaitUnknown: true }),
       },
     });
     return answer.kind;

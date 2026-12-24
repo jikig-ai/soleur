@@ -108,6 +108,7 @@ describe("resolved states (wireframe 04)", () => {
   const cases: Array<[string, Partial<ApprovalRequestCardProps>, string, RegExp]> = [
     ["released (consumed)", { status: "consumed", agentWaiting: false }, "released", /Released, your agent is continuing/],
     ["denied (04E)", { status: "rejected" }, "denied", /You denied this email/],
+    ["denied by somebody else", { status: "rejected", decidedByViewer: false }, "denied", /^This email was denied$/],
     ["expired unanswered (04F)", { status: "expired" }, "expired", /Nobody decided in time/],
     ["expired after approval (04H)", { status: "expired", expiredAfterApproval: true }, "expired_after_approval", /You approved this, but your agent never asked again/],
     ["already decided (04I)", { status: "approved", decideOutcome: "conflict" }, "already_decided", /Already decided/],

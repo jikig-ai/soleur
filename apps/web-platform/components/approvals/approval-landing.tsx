@@ -7,7 +7,7 @@
 import { useCallback, useState } from "react";
 import { ApprovalRequestCard } from "@/components/chat/approval-request-card";
 import { formatExpiryDateTimeTz } from "@/lib/approval-copy";
-import { sendApprovalDecision } from "@/lib/approval-decide-client";
+import { approvalSignInPath, sendApprovalDecision } from "@/lib/approval-decide-client";
 import type { ApprovalCardView, ApprovalDecideOutcomeWire, ApprovalDecisionWire, ApprovalWireStatus } from "@/lib/types";
 
 export interface ApprovalLandingRow {
@@ -55,12 +55,12 @@ export function ApprovalLanding({
   const [outcome, setOutcome] = useState<ApprovalDecideOutcomeWire | undefined>(undefined);
 
   const onDecide = useCallback(
-    async (decision: ApprovalDecisionWire, shownActionSha256?: string): Promise<boolean> => {
+    async (decision: ApprovalDecisionWire, shownActionSha256?: string): Promise<boolean | "leaving"> => {
       const answer = await sendApprovalDecision({ approvalId, decision, shownActionSha256 });
       if (answer.kind === "signed_out") {
-        // The middleware brings the Owner back to this request after sign-in.
-        window.location.reload();
-        return false;
+        // Not a reload: a session the database refused can still open this page, so the Owner would see it again without a word.
+        window.location.assign(approvalSignInPath(approvalId));
+        return "leaving";
       }
       if (answer.kind === "failed") return false;
       // `stale`: this page did not show the current request (AP409); the card shows the out-of-date alert and offers a reload.
@@ -102,10 +102,12 @@ export function ApprovalLanding({
       // The landing page has no live socket and cannot see the agent's wait: it never claims the agent is waiting or
       // continuing. An approved request is "ask your agent again" until the row says it was used (`consumed`).
       agentWaiting={false}
+      agentWaitUnknown
       decideOutcome={outcome}
       endedAt={row.endedAt}
       expiredAfterApproval={row.status === "expired" && row.decidedAt !== null}
       revoked={row.revoked}
+      decidedByViewer={row.decidedByViewer}
       decidedLabel={decidedLabel}
       actionSha256={actionSha256}
       canApprove={canApprove}

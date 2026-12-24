@@ -568,8 +568,8 @@ export type WSMessage =
        */
       actionSha256?: string;
     }
-  // #4672 — a status change of an approval request (server→client). `outcome` is set only on the reply to the socket
-  // that sent `approval_decide`.
+  // #4672 — a status change of an approval request (server→client). `outcome` is set only for the viewer who sent the decision:
+  // by the chat hook from the HTTP answer (#14596), or by the server on the reply to a socket that sent `approval_decide`.
   | {
       type: "approval_status";
       approvalId: string;
@@ -578,6 +578,11 @@ export type WSMessage =
       outcome?: ApprovalDecideOutcomeWire;
       /** Set when the agent's in-session wait state changed (false once it stopped waiting). Absent = unchanged. */
       agentWaiting?: boolean;
+      /**
+       * Set by the chat hook only, never on the wire (the strict schema refuses it): the socket was down when the decision was
+       * saved, so the card must not say whether the agent stopped waiting (#14596).
+       */
+      agentWaitUnknown?: boolean;
       /** True when the row stays approved but can never be used (its decider or requester lost their standing). Absent = unchanged. */
       unusable?: boolean;
     }

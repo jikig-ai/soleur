@@ -9,7 +9,8 @@ import type { DomainLeaderId } from "@/server/domain-leaders";
 import type { ChatMessage } from "@/lib/chat-state-machine";
 import { createUseTeamNamesMock } from "./mocks/use-team-names";
 import { createWebSocketMock } from "./mocks/use-websocket";
-import { canonicalizeAction } from "@/server/approval/canonical";
+import { APPROVAL_COPY, APPROVAL_STATE_COPY } from "@/lib/approval-copy";
+import { canonicalizeAction, canonicalizeVendAction } from "@/server/approval/canonical";
 import { renderApprovalView } from "@/server/approval/render";
 import { SAMPLES, TOOLS } from "./approval/fixtures";
 
@@ -101,8 +102,55 @@ describe("approval card in the thread", () => {
     expect(wsReturn.sendApprovalDecide).toHaveBeenCalledWith({ approvalId: ID1, conversationId: "test-id", decision: "deny" });
   });
 
-  it.each([["failed"], ["signed_out"]] as const)("a decision that ends in %s shows the static error, no optimistic state and no notification prompt", async (kind) => {
-    await renderStreaming([userMsg, card(ID1)], { sendApprovalDecide: vi.fn(async () => kind) });
+  it("signed out: the page is being left, so the buttons stay locked and no error shows", async () => {
+    await renderStreaming([userMsg, card(ID1)], { sendApprovalDecide: vi.fn(async () => "signed_out" as const) });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    });
+    expect(screen.queryByTestId("approval-decide-error")).toBeNull();
+    expect((screen.getByRole("button", { name: "Deny" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByTestId("notification-prompt")).toBeNull();
+  });
+
+  it("a vend card sends the shown hash with Approve, and never with Deny", async () => {
+    const action = canonicalizeVendAction("git-push", "github.com", {
+      repository: "example-org/site",
+      updates: [{ ref: "refs/heads/main", old: "a".repeat(40), new: "b".repeat(40), fast_forward: "yes" }],
+      capabilities: ["report-status"],
+      push_options: [],
+    });
+    const vend = { toolName: action.tool, view: renderApprovalView(action), actionSha256: "ab".repeat(32) };
+    const base = { approvalId: ID1, conversationId: "test-id" };
+    for (const [label, sent] of [
+      [vend.view.approveLabel, { ...base, decision: "approve", shownActionSha256: "ab".repeat(32) }],
+      [vend.view.denyLabel, { ...base, decision: "deny" }],
+    ] as const) {
+      const { unmount } = await renderStreaming([userMsg, card(ID1, vend)]);
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: label }));
+      });
+      expect(wsReturn.sendApprovalDecide).toHaveBeenCalledTimes(1);
+      expect(wsReturn.sendApprovalDecide).toHaveBeenCalledWith(sent);
+      unmount();
+    }
+  });
+
+  it("an approval saved while the socket was down makes no claim about the agent's wait", async () => {
+    await renderStreaming([userMsg, card(ID1, { status: "approved", decideOutcome: "decided", agentWaiting: false, agentWaitUnknown: true })]);
+    expect(screen.getByRole("heading", { level: 3 }).textContent).toBe(APPROVAL_COPY.approvedLateNeutral);
+    expect(screen.getByTestId("approval-info").textContent).toBe(APPROVAL_STATE_COPY.approvedLateNeutralLine);
+  });
+
+  it.each([
+    ["decided", "You denied this email"],
+    [undefined, "This email was denied"],
+  ] as const)("a denied card names the viewer only when they decided here (%s)", async (decideOutcome, title) => {
+    await renderStreaming([userMsg, card(ID1, { status: "rejected", decideOutcome, viewerRole: decideOutcome ? "owner" : "member" })]);
+    expect(screen.getByRole("heading", { level: 3 }).textContent).toBe(title);
+  });
+
+  it("a decision that failed shows the static error, no optimistic state and no notification prompt", async () => {
+    await renderStreaming([userMsg, card(ID1)], { sendApprovalDecide: vi.fn(async () => "failed" as const) });
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     });

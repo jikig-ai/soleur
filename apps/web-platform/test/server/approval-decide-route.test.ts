@@ -390,6 +390,19 @@ describe("POST /api/approvals/[id]/decide: session classes and the typed refusal
     expect(decided()[0]).toMatchObject({ audience: "other", sign_in: "missing" });
   });
 
+  it("a session read that never ends does not hold the decision back", async () => {
+    vi.useFakeTimers();
+    try {
+      h.getSession.mockImplementation(() => new Promise(() => {}));
+      const pending = POST(req({ decision: "deny" }));
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect((await pending).status).toBe(200);
+      expect(decided()[0]).toMatchObject({ audience: "other", sign_in: "missing" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("the route refreshes nothing, also for a short runtime session", async () => {
     withSession({ aud: "soleur-runtime", amr: [{ method: "otp" }] });
     const res = await POST(req({ decision: "approve" }));

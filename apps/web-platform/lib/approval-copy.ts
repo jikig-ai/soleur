@@ -96,6 +96,8 @@ export const APPROVAL_STATE_COPY = {
     withheldSettled: "Not waiting",
   },
   deniedTitle: (noun: string) => `You denied this ${noun}`,
+  /** For a viewer who did not decide: the requester, or another Owner (#14596). */
+  deniedTitleNeutral: (noun: string) => `This ${noun} was denied`,
   expiredTitle: "Nobody decided in time",
   expiredLine: (noun: string) => `This request expired and ran nothing. Ask your agent again if you still want this ${noun}.`,
   expiredAfterApprovalLine:

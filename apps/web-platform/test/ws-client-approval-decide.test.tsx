@@ -74,8 +74,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function openWithCard() {
-  const hook = renderHook(() => useWebSocket(CONVERSATION_ID));
+async function openWithCard(options: { reactStrictMode?: boolean } = {}) {
+  const hook = renderHook(() => useWebSocket(CONVERSATION_ID), options);
   await waitFor(() => expect(ws).not.toBeNull());
   deliver({ type: "auth_ok" });
   deliver({ type: "session_started", conversationId: CONVERSATION_ID });
@@ -145,12 +145,15 @@ describe("sendApprovalDecide (real hook)", () => {
     expect(card()).toMatchObject({ status: "pending", decideOutcome: outcome });
   });
 
-  it("with the socket closed the decision is still sent, and the card does not say that the agent goes on", async () => {
+  it("with the socket closed the decision is still sent, and the card makes no claim about the agent's wait", async () => {
     const { card, send } = await openWithCard();
     (ws as MockWebSocket).readyState = MockWebSocket.CLOSED;
     expect(await send()).toBe("settled");
     expect(decide).toHaveBeenCalledTimes(1);
-    expect(card()).toMatchObject({ status: "approved", agentWaiting: false });
+    expect(card()).toMatchObject({ status: "approved", agentWaiting: false, agentWaitUnknown: true });
+    // The next frame about the agent is the server's word again.
+    deliver({ type: "approval_status", approvalId: APPROVAL_ID, conversationId: CONVERSATION_ID, status: "approved", agentWaiting: true });
+    await waitFor(() => expect(card()).toMatchObject({ agentWaiting: true, agentWaitUnknown: undefined }));
   });
 
   it("the agent's own frame can come first: the card stays consumed", async () => {
@@ -172,11 +175,11 @@ describe("sendApprovalDecide (real hook)", () => {
     expect(assign).not.toHaveBeenCalled();
   });
 
-  it("signed out: the chat goes to the sign-in page and the card stays pending", async () => {
+  it("signed out: the chat goes to the sign-in page, which leads back to this request, and the card stays pending", async () => {
     const { card, send } = await openWithCard();
     decide.mockImplementation(async () => answer({ error: "Unauthorized" }, 401));
     expect(await send()).toBe("signed_out");
-    expect(assign).toHaveBeenCalledWith("/login");
+    expect(assign).toHaveBeenCalledWith(`/login?redirectTo=${encodeURIComponent(`/dashboard/approvals/${APPROVAL_ID}`)}`);
     expect(card()).toMatchObject({ status: "pending" });
   });
 
@@ -190,6 +193,12 @@ describe("sendApprovalDecide (real hook)", () => {
     finish(answer({ error: "Unauthorized" }, 401));
     await pending;
     expect(assign).not.toHaveBeenCalled();
+  });
+
+  it("an effect that ran, was cleaned up and ran again still takes the answer (StrictMode)", async () => {
+    const { card, send } = await openWithCard({ reactStrictMode: true });
+    expect(await send()).toBe("settled");
+    expect(card()).toMatchObject({ status: "approved" });
   });
 
   it("an answer for a request that is not on screen adds no card", async () => {
