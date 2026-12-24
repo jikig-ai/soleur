@@ -57,6 +57,8 @@ const MIXED = [
   `https://app.soleur.ai/shared/${PLANTED.share}?q=${PLANTED.query}#${PLANTED.hash}`,
   `/api/kb/share/${PLANTED.share}`,
   `/invite/${PLANTED.invite}`,
+  `https://app.soleur.ai/chat?code=${PLANTED.query}`,
+  `/api/search?q=${PLANTED.query}#${PLANTED.hash}`,
   `/workspaces/${PLANTED.uuid}/x`,
   `/dashboard/approvals/legal/${PLANTED.legal}`,
 ].join(" ") + `\nGET /api/kb/content/legal/${PLANTED.document}`;
