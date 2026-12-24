@@ -705,7 +705,38 @@ has "CF_API_TOKEN is empty or absent" "D-mint message names CF_API_TOKEN"
 run "$MOCKPATH" --dry-run
 cp "$OUTFILE" "$WORK/noflag.txt"
 run "$MOCKPATH" --profile rulesets --dry-run
-if cmp -s "$WORK/noflag.txt" "$OUTFILE"; then ok "D10 --profile rulesets dry-run identical to no-flag"; else no "D10 explicit rulesets dry-run diverged from no-flag"; fi
+if cmp -s "$WORK/noflag.txt" "$OUTFILE"; then
+  ok "D10 --profile rulesets dry-run identical to no-flag"
+else
+  no "D10 explicit rulesets dry-run diverged from no-flag"
+  diff "$WORK/noflag.txt" "$OUTFILE" | head -20
+fi
+
+# --- D10b (#13380): mig_uses_settings_json reads every row. Returning on the first match
+# closed the pipe under the writer; with SIGPIPE ignored, bash then printed "printf: write
+# error: Broken pipe" into the dry-run output that D10 compares. The stub writer pauses
+# after the matching row, so an early return always loses the race.
+awk '/^mig_uses_settings_json\(\)/,/^}/' "$SUT" >"$WORK/uses-settings.sh"
+d10b_rows=("a|PATCH|u|g|d|settings-json" "b|PUT|u|g|d|invalid")
+(
+  trap '' PIPE
+  # shellcheck disable=SC1091  # extracted from the SUT just above
+  source "$WORK/uses-settings.sh"
+  mig_write_rows() { printf '%s\n' "${d10b_rows[0]}"; sleep 0.3; printf '%s\n' "${d10b_rows[1]}"; }
+  mig_uses_settings_json any
+  rc=$?
+  wait "$!"  # the writer's last write, and any error from it, lands before the subshell ends
+  exit "$rc"
+) 2>"$WORK/d10b.err"
+assert_eq "D10b a profile with a settings-json row -> 0" 0 "$?"
+if [[ ! -s "$WORK/d10b.err" ]]; then ok "D10b the row writer is read to its end (no broken pipe)"; else no "D10b the row writer hit a closed pipe: $(head -1 "$WORK/d10b.err")"; fi
+(
+  # shellcheck disable=SC1091
+  source "$WORK/uses-settings.sh"
+  mig_write_rows() { printf '%s\n' "${d10b_rows[1]}"; }
+  mig_uses_settings_json any
+)
+assert_eq "D10b a profile without a settings-json row -> 1" 1 "$?"
 
 # --- D11: parameterized table-size pins (Guard 1 M3 detector; never a hard-coded 6) ---
 run "$MOCKPATH" --dry-run
@@ -1684,7 +1715,8 @@ fi
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 # 681 -> 679 (#12931 Phase 5 cleanup): the two M5h rows that read the deleted migration wrapper (its filter and its
 # 2>&1 capture) left with it; every M5h row assertion stays, now read from stdout alone.
-MIN_ASSERTIONS=679
+# 679 -> 682 (#13380): the three D10b assertions.
+MIN_ASSERTIONS=682
 if [[ "$((pass + fail))" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'ANTI-VACUITY FLOOR: only %s assertions ran, floor is %s\n' "$((pass + fail))" "$MIN_ASSERTIONS" >&2
   exit 1
