@@ -36,6 +36,7 @@ assert_fixture_dir() {
   esac
 }
 cleanup() { assert_fixture_dir "$TESTROOT"; rm -rf "$TESTROOT" "${DISK_BASE:-}"; }
+DISK_BASE=""   # before the trap: an inherited value must never reach its rm
 trap cleanup EXIT
 # Isolate the purge ledger/state from the operator home: unisolated arms appended rows naming this
 # suite fixtures to the real ~/.local/state/soleur/tmp-purge-ledger.log (review of #9339).
@@ -50,14 +51,16 @@ git_fixture_env "$TESTROOT" || { echo "FATAL: git_fixture_env refused fixture ro
 # Under the battery, test-all.sh exports its OWN session root — the nested
 # no-op is correct behaviour, but every begin arm below must start un-nested
 # or it measures the parent's root, not the allocation under test.
-unset SOLEUR_SCRATCH_SESSION_ROOT SOLEUR_SCRATCH_OWNER_PID SOLEUR_SCRATCH_BASE SWEEP_BASES
+unset SOLEUR_SCRATCH_SESSION_ROOT SOLEUR_SCRATCH_OWNER_PID SOLEUR_SCRATCH_BASE
+# The helpers below read these as optional per-case settings, so an exported one would change every
+# case. SCRATCH_BASES and SWEEP_BASES choose the directories that get DELETED from.
+unset SCRATCH_BASES SWEEP_BASES DRY_RUN AGE_FLOOR TC_FLOOR QUAR_TTL TC_PROC_OVERRIDE SOLEUR_SWEEP_TIMEBOX_S SOLEUR_SWEEP_WT_CAP
 
 [[ -f "$GUARD" && -f "$LIB" ]] || { echo "ERROR: fixture targets missing" >&2; exit 1; }
 
 # TESTROOT lives under /tmp — tmpfs on the reference host → exercises the
 # direct-delete arm. DISK_BASE sits on a real filesystem to exercise the
 # quarantine arm; if no non-tmpfs writable dir exists the arm is skipped.
-DISK_BASE=""
 for cand in /var/tmp "${XDG_CACHE_HOME:-$HOME/.cache}" "$HOME"; do
   # SCRATCH_TEST_NO_DISK=1 forces the tmpfs-only path (what a CI box with no disk-class dir runs),
   # so the conditional-block floor below can be measured instead of assumed.
@@ -355,8 +358,9 @@ cases=$((cases + 1)); [[ -d "$FAKE_TMP/random-dir" && -d "$FAKE_TMP/tmp.nonschem
 WM="$REPO_ROOT/plugins/soleur/skills/git-worktree/scripts/worktree-manager.sh"
 SWEEP_STATE="$TESTROOT/sweep-state"
 GITROOT_SWEEP="$TESTROOT/sweep-gitrepos"
+# The limit is for a sweep that waits on a held lock: it must fail its own case, not hang the suite.
 sweep() {
-  env -i PATH="$PATH" HOME="$HOME" SOLEUR_PURGE_LEDGER="$SOLEUR_PURGE_LEDGER" \
+  timeout -k 5 60 env -i PATH="$PATH" HOME="$HOME" SOLEUR_PURGE_LEDGER="$SOLEUR_PURGE_LEDGER" \
     SOLEUR_SWEEP_BASES="${SWEEP_BASES:-$FAKE_TMP}" SOLEUR_SWEEP_AGE_MIN=0 \
     SOLEUR_SWEEP_WT_AGE_MIN=0 SOLEUR_SWEEP_WT_CAP="${SOLEUR_SWEEP_WT_CAP:-50}" \
     SOLEUR_SWEEP_TIMEBOX_S="${SOLEUR_SWEEP_TIMEBOX_S:-600}" \
@@ -458,7 +462,7 @@ case "${FX_MODE:-}" in
               tc_reap_decide() { sleep 1; _orig_tc_reap_decide "$@"; } ;;
   # Read a constant clock, not the real one: once unset, EPOCHSECONDS is an ordinary variable, and the
   # sweep prefers it to `date`, so a PATH shim for `date` would do nothing. The literal 1000 makes box=
-  # the exact budget, and about 1.8e9 if the sweep or this line ever reads the live clock (#13568).
+  # the exact budget, and off by about 1.8e9 if the sweep or this line reads the live clock (#13568).
   argprobe)   unset EPOCHSECONDS; EPOCHSECONDS=1000
               tc_drain_quarantine() { echo "ARGS dry=$2 sttl=$3 wttl=$4 box=$(( $5 - 1000 )) cap=$6" >> "${FX_LOG:?}"; TC_DRAINED=0; TC_DRAINED_BYTES=0; } ;;
   handleflip) eval "$(declare -f tc_tree_has_live_handles | sed '1s/tc_tree_has_live_handles/_orig_tc_tree_has_live_handles/')"
@@ -472,7 +476,7 @@ esac
 WRAP
 # sweep_fx [VAR=val ...]: like sweep(), but against the fixture script tree; later assignments win.
 sweep_fx() {
-  env -i PATH="$PATH" HOME="$HOME" SOLEUR_PURGE_LEDGER="$SOLEUR_PURGE_LEDGER" \
+  timeout -k 5 60 env -i PATH="$PATH" HOME="$HOME" SOLEUR_PURGE_LEDGER="$SOLEUR_PURGE_LEDGER" \
     SOLEUR_SWEEP_BASES="${SWEEP_BASES:-$FAKE_TMP}" SOLEUR_SWEEP_AGE_MIN=0 SOLEUR_SWEEP_WT_AGE_MIN=0 \
     SOLEUR_SWEEP_TIMEBOX_S=600 XDG_STATE_HOME="$SWEEP_STATE" TMP_CLASSIFY_PROC="${TC_PROC_OVERRIDE:-/proc}" \
     TMP_CLASSIFY_RETAIN_DIR="$TESTROOT/retain" REAL_TC="$REAL_TC" FX_LOG="$FX_LOG" "$@" \
@@ -585,12 +589,12 @@ cases=$((cases + 1)); grep -q 'AFTER drained=2 ' <<<"$out" \
   && pass "T6 a failing du does not abort a bare caller under set -euo pipefail; both entries drained" || fail "T6: $out"
 
 # T7: the drain's own bounds, driven on the real library: a cap of 1 deletes one of three expired
-# entries, and a deadline that is now, on a constant clock, deletes none.
+# entries. On a constant clock, a deadline that is now deletes none and one a second later deletes.
 reset_fixtures; Q7="$FAKE_TMP/soleur-quarantine.$Q_UID"; mkdir -p "$Q7/scratch/c1" "$Q7/scratch/c2" "$Q7/scratch/c3"; chmod 0700 "$Q7"
 out="$(env -i PATH="$PATH" HOME="$HOME" SOLEUR_PURGE_LEDGER="$SOLEUR_PURGE_LEDGER" XDG_STATE_HOME="$SWEEP_STATE" \
-  bash -c 'source "$1"; tc_drain_quarantine "$2" 0 0 0 0 1; echo "CAP drained=$TC_DRAINED"; unset EPOCHSECONDS; EPOCHSECONDS=1000; tc_drain_quarantine "$2" 0 0 0 1000 0; echo "DEADLINE drained=$TC_DRAINED"' _ "$REAL_TC" "$FAKE_TMP" 2>&1 || true)"
-cases=$((cases + 1)); grep -q 'CAP drained=1' <<<"$out" && grep -q 'DEADLINE drained=0' <<<"$out" && [[ "$(find "$Q7/scratch" -mindepth 1 -maxdepth 1 | wc -l)" == "2" ]] \
-  && pass "T7 max_entries=1 drains exactly one entry; a deadline of now drains none" || fail "T7: $out"
+  bash -c 'source "$1"; tc_drain_quarantine "$2" 0 0 0 0 1; echo "CAP drained=$TC_DRAINED"; unset EPOCHSECONDS; EPOCHSECONDS=1000; tc_drain_quarantine "$2" 0 0 0 1000 0; echo "DEADLINE drained=$TC_DRAINED"; tc_drain_quarantine "$2" 0 0 0 1001 1; echo "LATER drained=$TC_DRAINED"' _ "$REAL_TC" "$FAKE_TMP" 2>&1 || true)"
+cases=$((cases + 1)); grep -q 'CAP drained=1' <<<"$out" && grep -q 'DEADLINE drained=0' <<<"$out" && grep -q 'LATER drained=1' <<<"$out" && [[ "$(find "$Q7/scratch" -mindepth 1 -maxdepth 1 | wc -l)" == "1" ]] \
+  && pass "T7 max_entries=1 drains exactly one entry; a deadline of now drains none, one a second later drains" || fail "T7: $out"
 rm -rf "$Q6" "$Q7"
 
 # --- drain (needs a disk-class base: tmpfs bases direct-delete, so quarantine never forms there) ---
