@@ -97,3 +97,18 @@ No P1. Two P2s and nine raw P3s, all in the new prose. No code changed after `18
 | ANR-2, ANR-3 | bullet omits the deadline and `wait`; invites a delay as the fix | agent-native-reviewer | fixed |
 | DOC-2, DOC-3, DOC-4, DOC-5 | learning claims wider than the evidence | code-quality-analyst | fixed |
 | DOC-6, DOC-7 | plan note, and the V-2 and V-3 sentences | code-quality-analyst | fixed in the plan |
+
+### Escalated panel (`18e0127359..cb73399cc1`, 5 of 5 seats)
+
+No P1 or P2. All earlier findings are closed. Nine raw P3s, all in prose.
+
+| raw finding | canonical defect key | reporting seat(s) | disposition |
+|---|---|---|---|
+| SEC-1 | bullet does not say the guard needs a cleanup function | security-sentinel | fixed |
+| ANR-4 | `bounded_wait()` copied into a `set -e` suite | agent-native-reviewer | fixed; the variant was run on bash 5.3.20 and 5.2.21 |
+| PR-1 | KILL can leave the watchdog's `sleep` running | pattern-recognition-specialist | fixed |
+| PR-2 | plan wording and file list; older records count two siblings | pattern-recognition-specialist | plan fixed; the older records stay as written: there were two at planning time, and review added the census suite |
+| PR-3 | learning has no `category:` | pattern-recognition-specialist | fixed |
+| DOC-9 | the number beside "the line is rare" does not support it | code-quality-analyst | fixed |
+| history 1 | learning dropped the load figure | git-history-analyzer | fixed |
+| history 2, 3 | two commit messages omit part of their diff | git-history-analyzer | not changed: pushed history is not rewritten |

@@ -76,7 +76,7 @@ container still lost the directory in 529 of 20,946 calls.
 | `_tc_stop_heartbeat`, `scripts/lib/test-contention.sh`, under the EXIT trap of `scripts/test-all.sh` | none: skipped when `CI` is set; 0 losses in 4,399 real calls on 5.2.21. KILL would leak its `sleep`. An owner guard inside `_soleur_scratch_cleanup` would break the runner's watchdog, which deletes the root from a subshell on purpose. A guard at the head of the runner's EXIT trap might fit better (not tested), but is not worth a change to the runner for a loss nobody has seen |
 | `stop_load_sampler`, `scripts/pre-push-ratchet-lane.sh` | none: a whole member run sits in between; not measured. KILL would leak its `sleep` |
 
-The guard is the wrong fix for the two siblings. Both also trap TERM, so a guarded child would return from the handler and
+The guard is the wrong fix for `_wait_bound` and T14. Both also trap TERM, so a guarded child would return from the handler and
 keep sleeping. Measured on the `_wait_bound` shape, 15 s per form, bash 5.2.21: TERM lost the directory 203 times in 682
 calls and gave 9 false timeouts; KILL gave 0 and 0 in 4,556. KILL adds no orphan, because TERM already leaves the
 watchdog's `sleep` behind.
@@ -102,6 +102,7 @@ follow-up issue for the siblings (fixed here instead).
 - `scripts/test-all-affected.test.sh`
 - `.claude/hooks/memory-backstop.test.sh`
 - `scripts/ci-demand-census.test.sh` (added after review)
+- `scripts/lib/scratch-root.sh` (added after review; one comment)
 
 ## Files to Create
 

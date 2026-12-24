@@ -1,6 +1,7 @@
 ---
 title: A watchdog killed right after its fork ran the suite's own EXIT trap
 date: 2026-12-24
+category: test-failures
 module: tests/scripts/test-scratch-residue.sh
 problem_type: test_failure
 component: testing_framework
@@ -43,11 +44,13 @@ where about 11 were expected at the old rate.
 
 The numbers here were measured on bash 5.2.21, not on a GitHub runner.
 
-- **Do not TERM a child you have just forked while the parent has a destructive trap.** Poll without a child, or use KILL.
+- **Do not TERM a child you have just forked while the parent has a destructive trap.** Poll without a
+  watchdog, or use KILL, which can leave the watchdog's own `sleep` running until it ends.
 - **Write the owner guard with `[[ ]]`, not `[ ]`.** Inside the leaked trap a false `[ ]` sometimes returned 0, and that
   form still lost the directory 887 times in 5,380 calls. This is measured behaviour; the bash source was not checked.
 - **The guard alone is not enough.** It protects the directory, but the child still enters the trap and sometimes prints the
-  same error line (206 times in 21,583 calls). The line is rare, so its absence does not mean the directory survived.
+  same error line (206 times in 21,583 calls). The line is no measure of damage: without the guard, 2,073
+  directories were lost in 17,713 calls and the line never appeared.
 - **A plain background command is exposed too.** `sleep 60 & kill $!` lost the directory 185 times in 194.
 - **Work between the fork and the TERM narrows the window but does not close it.** With one external command in between, a
   loaded container still lost it 529 times in 20,946.
@@ -70,8 +73,8 @@ Sites with the same shape that were left alone, with reasons, are in the plan's 
 4. **The PR body kept saying the 50 runner runs differed only in log output after the rows had been tightened.** Recovery:
    the body now says which version those runs covered. **Prevention:** when a commit changes measured code, re-read every
    sentence that cites the measurement.
-5. **Nine checks run together gave one red** (`scripts/test-all-orphan-log-retention.test.sh`, 2 of 77), most likely from
-   load; not proven. Recovery: 77 of 77 alone. **Prevention:** run signal and timing suites alone. Its mid-suite
+5. **Nine checks run together gave one red** (`scripts/test-all-orphan-log-retention.test.sh`, 2 of 77, load about 34),
+   most likely from load; not proven. Recovery: 77 of 77 alone. **Prevention:** run signal and timing suites alone. Its mid-suite
    termination arm sends TERM after 15 s even if the suite never started, so load could fail it; not changed here.
 6. **Hook refusals:** commit text mixed with a heredoc or a pipe in one call, and a PR command run with unpushed commits.
    Recovery: separate calls, and scan and push first. **Prevention:** already hook-enforced.
