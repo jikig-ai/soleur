@@ -29,9 +29,10 @@
 #   end                   — trailer; a truncated record never carries it, so a cut file can never
 #                         serve a PARTIAL edge set as a hit. Must be last; nothing follows it.
 #
-# The recording state (_ADC_REC, _ADC_REC_PROBES, _ADC_REC_READS and the two shadow sets) is written
+# The recording state (_ADC_REC, _ADC_REC_PROBES, _ADC_REC_READS and the read set's shadow) is written
 # by the runner's _affected_probe/_affected_rec_read, which live INSIDE the runner's derive span so
-# the extraction harness carries them.
+# the extraction harness carries them. The probe list is append-only: an element is one probe, or a
+# memo slice of many, newline-separated. _adc_store splits, checks and deduplicates it once.
 #
 # Bash 3.2-safe: no declare -A/declare -n; eval-by-name for array indirection; no sha256sum/date -d/
 # readlink -f — `git hash-object` is already a runner dependency.
@@ -60,7 +61,6 @@ _ADC_REC=0
 _ADC_REC_BAD=0       # set by _affected_probe on an operand that can never be written faithfully
 _ADC_REC_PROBES=()
 _ADC_REC_READS=()
-_ADC_REC_PSET=$'\n'
 _ADC_REC_RSET=$'\n'
 
 # The derive code these records were computed by. An edit to any of them changes every record's key.
@@ -262,7 +262,10 @@ _adc_lookup() { # <key> <label>
 _adc_store() { # <label> <key>
   local _label="$1" _key="$2"
   local _rec="$_ADC_DIR/$_key.rec" _tmp="$_ADC_DIR/.$_key.tmp.$$"
-  local _p
+  local _p _i
+  # A poisoned input (a probe operand carrying \n/\t) can never be written faithfully — one bad
+  # operand refuses the whole record rather than store an under-recorded input set.
+  if (( ${_ADC_REC_BAD:-0} == 1 )); then return 0; fi
   # A path carrying a tab or newline would misparse on read — refuse the whole record rather than
   # write a subset (an under-recorded input set would serve a stale hit later). Symlinked reads
   # need no special case: hash-object follows the link and hashes the target's bytes, so a
@@ -270,15 +273,20 @@ _adc_store() { # <label> <key>
   for _p in ${_AC_EDGES[@]+"${_AC_EDGES[@]}"} ${_ADC_REC_READS[@]+"${_ADC_REC_READS[@]}"}; do
     case "$_p" in *$'\t'*|*$'\n'*) return 0 ;; esac
   done
-  for _p in ${_ADC_REC_PROBES[@]+"${_ADC_REC_PROBES[@]}"}; do
-    case "$_p" in *$'\n'*) return 0 ;; esac
-    # The entry is kind<TAB>rc<TAB>path — a tab inside the PATH would misparse on read.
-    local _pp_rest="${_p#*$'\t'}"
-    case "${_pp_rest#*$'\t'}" in *$'\t'*) return 0 ;; esac
-  done
-  # A poisoned input (a probe operand carrying \n/\t) can never be written faithfully — one bad
-  # operand refuses the whole record rather than store an under-recorded input set.
-  if (( ${_ADC_REC_BAD:-0} == 1 )); then return 0; fi
+  # The probe list in one pass: every line must be kind<TAB>rc<TAB>path (a poison marker, replayed from
+  # the memo or not, has one field), one kind+path must have ONE result (two mean the tree moved during
+  # the walk), and each is kept once. Any failure, awk's own included, refuses the record. An empty list
+  # is complete, not broken: an always_on registration probes nothing.
+  local _plines=""
+  if (( ${#_ADC_REC_PROBES[@]} > 0 )); then
+    _plines="$( { set -o pipefail
+      printf '%s\n' "${_ADC_REC_PROBES[@]}" | LC_ALL=C awk -F'\t' '
+        NF != 3 { exit 1 }
+        { k = $1 FS $3 }
+        k in rc { if (rc[k] != $2) exit 1; next }
+        { rc[k] = $2; print "probe\t" $0 }'
+    } 2>/dev/null )" || return 0
+  fi
   # Writability first, once per process: hashing below is wasted work when the dir won't take
   # the file, and mkdir+chmod per record is ~1200 hoisted forks across a cold pass.
   if (( _ADC_DIRREADY == 0 )); then
@@ -298,13 +306,13 @@ _adc_store() { # <label> <key>
   # file in one process. Bounded to a mid-walk edit (a race the uncached derive also carries,
   # though it self-heals next run); hashing at read time would cost the per-file forks the design
   # exists to avoid. Documented residual, ADR-242 decision 21.
-  local _rhashes=""
+  local _rhashes="" _rh=() IFS=$' \t\n'
   if (( ${#_ADC_REC_READS[@]} > 0 )); then
     _rhashes="$(printf '%s\n' "${_ADC_REC_READS[@]}" | _adc_git hash-object --no-filters --stdin-paths)" || return 0
     # A short hash output would mint a record that under-records its inputs — refuse it.
-    local _rh_n
-    _rh_n=$(printf '%s\n' "$_rhashes" | wc -l | tr -d ' ')
-    (( _rh_n == ${#_ADC_REC_READS[@]} )) || return 0
+    # shellcheck disable=SC2206 # split on purpose: hex ids, one per line
+    _rh=( $_rhashes )
+    (( ${#_rh[@]} == ${#_ADC_REC_READS[@]} )) || return 0
   fi
   {
     printf 'schema\t%s\n' "$_ADC_SCHEMA"
@@ -316,14 +324,10 @@ _adc_store() { # <label> <key>
     for _p in ${_AC_EDGES[@]+"${_AC_EDGES[@]}"}; do
       printf 'edge\t%s\n' "$_p"
     done
-    local _i=0
-    while IFS= read -r _h && (( _i < ${#_ADC_REC_READS[@]} )); do
-      printf 'read\t%s\t%s\n' "${_ADC_REC_READS[$_i]}" "$_h"
-      _i=$((_i + 1))
-    done <<< "$_rhashes"
-    for _p in ${_ADC_REC_PROBES[@]+"${_ADC_REC_PROBES[@]}"}; do
-      printf 'probe\t%s\n' "$_p"
+    for (( _i=0; _i<${#_rh[@]}; _i++ )); do
+      printf 'read\t%s\t%s\n' "${_ADC_REC_READS[$_i]}" "${_rh[$_i]}"
     done
+    [[ -z "$_plines" ]] || printf '%s\n' "$_plines"
   } > "$_tmp" 2>/dev/null || { rm -f "$_tmp"; _adc_note "record write failed"; return 0; }
   # Integrity trailer: cksum over the body (everything before the sum line), then end. The read
   # side recomputes over the same bytes; a mismatch is a structural reject, never a partial serve.
@@ -381,7 +385,6 @@ _affected_classify_cached() { # <label> <argv...>
   _ADC_REC_BAD=0
   _ADC_REC_PROBES=()
   _ADC_REC_READS=()
-  _ADC_REC_PSET=$'\n'
   _ADC_REC_RSET=$'\n'
   _affected_classify "$_label" "$@"
   _ADC_REC=0

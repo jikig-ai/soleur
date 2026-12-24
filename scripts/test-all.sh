@@ -3627,7 +3627,7 @@ _affected_resolve_edges() {
 # (degrade-never-block, the _AFF_LIB class of contract). The `[[ -d "$PWD" ]]` liveness probe
 # (_wt_missing_die) is named-exempt: it is not an edge input.
 _affected_probe() { # <e|f|d> <path> — evaluate the [[ -<k> path ]] test; record it when caching
-  local _k="$1" _pp="$2" _rc=0 _nl=$'\n'
+  local _k="$1" _pp="$2" _rc=0
   case "$_k" in
     e) [[ -e "$_pp" ]] || _rc=$? ;;
     f) [[ -f "$_pp" ]] || _rc=$? ;;
@@ -3636,19 +3636,14 @@ _affected_probe() { # <e|f|d> <path> — evaluate the [[ -<k> path ]] test; reco
   esac
   if (( ${_ADC_REC:-0} )); then
     case "$_pp" in
-      # An operand carrying \n or \t could never be written into a record faithfully — and via the
-      # _FE_PROBESETS slice it would split into FORGED entries on memo replay. Record nothing and
-      # poison the record so the store refuses it whole rather than write an under-recorded set.
-      *$'\n'*|*$'\t'*) _ADC_REC_BAD=1 ;;
-      *)
-        case "${_ADC_REC_PSET:-$_nl}" in
-          *"${_nl}${_k}|${_pp}${_nl}"*) : ;;   # same run, same answer — first record stands
-          *)
-            _ADC_REC_PSET+="${_k}|${_pp}${_nl}"
-            _ADC_REC_PROBES+=("${_k}"$'\t'"${_rc}"$'\t'"${_pp}")
-            ;;
-        esac
-        ;;
+      # An operand carrying \n or \t could never be written into a record faithfully, so poison the
+      # record: the store refuses it whole rather than write an under-recorded set. The one-field entry
+      # is the poison that TRAVELS: it lands in this file's _FE_PROBESETS slice, so every memo consumer
+      # replays it and its store refuses too.
+      *$'\n'*|*$'\t'*) _ADC_REC_BAD=1; _ADC_REC_PROBES+=("unrecordable") ;;
+      # Append only. A "seen already?" test here costs the whole list per probe, and it hid probes from the
+      # slice of the second file that made them (#13221); _adc_store drops the repeats once.
+      *) _ADC_REC_PROBES+=("${_k}"$'\t'"${_rc}"$'\t'"${_pp}") ;;
     esac
   fi
   return $_rc
@@ -3927,7 +3922,7 @@ _affected_edge_token() {
 # between seconds and minutes. Parallel arrays, not assoc: bash 3.2.
 _FE_FILES=()
 _FE_EDGES=()
-# _FE_PROBESETS is the #9812 parallel memo: the probe slice a file's extraction consumed. A memo hit
+# _FE_PROBESETS is the #9812 parallel memo: EVERY probe a file's extraction made, newline-separated. A memo hit
 # must hand the consumer's cache record the SAME input set the extractor's record carries — without
 # it, a path that probed-miss inside a shared helper validates forever for every memo consumer, and
 # creating that file later would narrow their selection silently (review P1).
@@ -3996,9 +3991,8 @@ _affected_file_edges() {
   local _ci
   for (( _ci=0; _ci<${#_FE_FILES[@]}; _ci++ )); do
     if [[ "${_FE_FILES[$_ci]}" == "$_f" ]]; then
-      # Replay the file's probe slice into the current record: pure string copies, no syscalls.
-      # The slice entries are the probe lines the extractor recorded (kind \t rc \t path); PSET
-      # dedup keeps the kind|path key shape _affected_probe writes.
+      # Replay the file's probe slice into the current record as ONE element: a string copy, no syscalls.
+      # Its lines are the entries the extractor recorded (kind \t rc \t path); _adc_store splits them.
       # A memo entry populated under _ADC_REC=0 has NO slice (_FE_RECTRACKED) — replaying it into
       # a record would mint an under-recorded input set. Poison the record instead: the edges are
       # still correct for this process, the record is just never stored. (Unreachable today —
@@ -4007,20 +4001,7 @@ _affected_file_edges() {
         _ADC_REC_BAD=1
       fi
       if (( ${_ADC_REC:-0} )) && [[ -n "${_FE_PROBESETS[$_ci]:-}" ]]; then
-        local _pe _pk _ppath _prest _nl2=$'\n'
-        while IFS= read -r _pe; do
-          [[ -n "$_pe" ]] || continue
-          _pk="${_pe%%$'\t'*}"
-          _prest="${_pe#*$'\t'}"
-          _ppath="${_prest#*$'\t'}"
-          case "${_ADC_REC_PSET:-$_nl2}" in
-            *"${_nl2}${_pk}|${_ppath}${_nl2}"*) : ;;
-            *)
-              _ADC_REC_PSET+="${_pk}|${_ppath}${_nl2}"
-              _ADC_REC_PROBES+=("$_pe")
-              ;;
-          esac
-        done <<< "${_FE_PROBESETS[$_ci]}"
+        _ADC_REC_PROBES+=("${_FE_PROBESETS[$_ci]}")
       fi
       local _ce
       while IFS= read -r _ce; do
@@ -4043,11 +4024,12 @@ _affected_file_edges() {
   # _FE_RECTRACKED marks whether the extraction ran under recording (its slice is trustworthy); a
   # legitimately empty slice (a file with no candidate tokens) stays distinguishable this way.
   if (( ${_ADC_REC:-0} )); then
-    local _fe_ps="" _fe_pe
-    for _fe_pe in ${_ADC_REC_PROBES[@]+"${_ADC_REC_PROBES[@]:$_fe_ps_start}"}; do
-      _fe_ps+="$_fe_pe"$'\n'
-    done
-    _FE_PROBESETS+=("$_fe_ps")
+    local _fe_ps=""
+    # Only when something was recorded: printf with no operand would still write one blank line.
+    if (( ${#_ADC_REC_PROBES[@]} > _fe_ps_start )); then
+      printf -v _fe_ps '%s\n' "${_ADC_REC_PROBES[@]:$_fe_ps_start}"
+    fi
+    _FE_PROBESETS+=("${_fe_ps%$'\n'}")
     _FE_RECTRACKED+=("1")
   else
     _FE_PROBESETS+=("")
