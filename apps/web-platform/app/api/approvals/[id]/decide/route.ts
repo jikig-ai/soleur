@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { validateOrigin, rejectCsrf } from "@/lib/auth/validate-origin";
-import type { VerifiedUser } from "@/server/request-auth";
+import { boundedAuthGetSession, type VerifiedUser } from "@/server/request-auth";
 import { withUserRateLimit } from "@/server/with-user-rate-limit";
 import { APPROVAL_DECISIONS, ApprovalBrokerOffError, ApprovalVendUnshownError, decideApproval, type ApprovalDecision } from "@/server/approval/decide";
 import { decideTargetReader, resolveVendGate } from "@/server/approval/vend-gate";
@@ -10,9 +10,11 @@ import { toApprovalRpcClient } from "@/server/approval/rpc-client";
 import { isUuid } from "@/lib/is-uuid";
 import { APPROVAL_SHA256_HEX_RE } from "@/lib/approval-wire";
 import { logApprovalMarker, reportApprovalOp } from "@/server/approval/ops";
+import { wakeWaiter } from "@/server/approval/waiters";
+import { classifyAccessToken } from "@/lib/session-claims";
 
 /**
- * POST /api/approvals/[id]/decide — the Owner's decision from the away-user landing page (#4672).
+ * POST /api/approvals/[id]/decide — the Owner's decision, from the away-user landing page (#4672) and the chat card (#14596).
  *
  * Auth posture (cookie session, so NOT a PUBLIC_PATHS entry): CSRF origin check, then `withUserRateLimit` (401 when
  * unauthenticated), then the decision runs on the USER-CONTEXT client. The actor is `auth.uid()` inside
@@ -23,14 +25,18 @@ import { logApprovalMarker, reportApprovalOp } from "@/server/approval/ops";
  * found OR not an Owner (the RPC raises one error for both, so the response is not an existence oracle) · 409
  * { outcome: "stale" } a credential vend approve without the hash of the current request (AP409, mig 198; nothing
  * recorded) · 403 { outcome: "broker_off" } a credential vend approve while the credential broker is off (or its flag could
- * not be read) for the row's workspace (#11637 PR-3b2, AC-B16; refused before the RPC, nothing recorded) · 429 (wrapper) ·
- * 500. The body's optional `shownActionSha256` is the vend row's `action_sha256` the page
+ * not be read) for the row's workspace (#11637 PR-3b2, AC-B16; refused before the RPC, nothing recorded) · 403
+ * { error: "web_session_required" } the database refused and the session is a short runtime one: sign in again (#14596) · 429
+ * (wrapper) · 500. The body's optional `shownActionSha256` is the vend row's `action_sha256` the page
  * rendered (echoed, never recomputed); a tool-call decision sends none.
  * `approval` carries ids, status and timestamps only: never the action text.
  *
- * Thin HTTP-only export (cq-nextjs-route-files-http-only-exports). Unlike the WebSocket path this route cannot wake the
- * in-process waiter (a different module instance than the socket server): the waiter's own poll sees the row within
- * one interval, which is the designed cross-host path.
+ * The session is read once and only classed (`lib/session-claims.ts`) for the decided marker and the typed 403. This route never
+ * refreshes a session. `uiSurface` comes from the browser and can be forged: it is logged as `ui_surface`, it authorises nothing.
+ *
+ * Thin HTTP-only export (cq-nextjs-route-files-http-only-exports). After a recorded decision it wakes the agent that waits in
+ * this process (`server/approval/waiters.ts`, one registry for both bundles). When the agent waits on the other host, its own
+ * poll sees the row within one interval.
  */
 
 export const dynamic = "force-dynamic";
@@ -40,7 +46,7 @@ async function decideHandler(req: Request, user: VerifiedUser): Promise<Response
   const id = new URL(req.url).pathname.split("/").filter(Boolean).at(-2) ?? "";
   if (!isUuid(id)) return NextResponse.json({ error: "Invalid id" }, { status: 400 });
 
-  const body = (await req.json().catch(() => null)) as { decision?: unknown; shownActionSha256?: unknown } | null;
+  const body = (await req.json().catch(() => null)) as { decision?: unknown; shownActionSha256?: unknown; uiSurface?: unknown } | null;
   const decision = body?.decision;
   if (typeof decision !== "string" || !(APPROVAL_DECISIONS as readonly string[]).includes(decision)) {
     return NextResponse.json({ error: "Invalid decision" }, { status: 400 });
@@ -50,8 +56,10 @@ async function decideHandler(req: Request, user: VerifiedUser): Promise<Response
     return NextResponse.json({ error: "Invalid shown hash" }, { status: 400 });
   }
 
+  let session = classifyAccessToken(null);
   try {
     const supabase = await createClient();
+    session = classifyAccessToken((await boundedAuthGetSession<{ access_token?: string }>(supabase))?.session?.access_token);
     const result = await decideApproval(
       toApprovalRpcClient(supabase),
       {
@@ -71,7 +79,12 @@ async function decideHandler(req: Request, user: VerifiedUser): Promise<Response
       outcome: result.outcome,
       status: row.status,
       path: "http",
+      ui_surface: body?.uiSurface === "chat" ? "chat" : "unspecified",
+      audience: session.audience,
+      sign_in: session.signIn,
     });
+    // A hint that causes one database read, and only for a status the database holds.
+    if (row.status !== "pending") wakeWaiter(row.id, row.status);
     return NextResponse.json({
       outcome: result.outcome,
       approval: {
@@ -96,13 +109,15 @@ async function decideHandler(req: Request, user: VerifiedUser): Promise<Response
       return NextResponse.json({ outcome: "stale" }, { status: 409 });
     }
     // 42501: a missing row, a non-owner and a call the database refused get the same response. Reported as a refusal (ids and
-    // the closed `refusal` tag only), not a fault.
+    // the closed `refusal` tag only), not a fault. A short runtime session is told apart, so its Owner is asked to sign in again
+    // instead of reading "Not found"; that answer depends on the session alone and says nothing about the request.
     if (err instanceof ApprovalServiceError && err.code === "42501") {
       reportApprovalOp("decideRefused", err, {
         approvalId: id,
         userId: user.id,
         tags: { surface: "http", ...(err.refusal ? { refusal: err.refusal } : {}) },
       });
+      if (session.audience === "runtime") return NextResponse.json({ error: "web_session_required" }, { status: 403 });
       return NextResponse.json({ error: "Not found" }, { status: 404 });
     }
     reportApprovalOp("decideFailed", err, { approvalId: id, userId: user.id, tags: { surface: "http" } });

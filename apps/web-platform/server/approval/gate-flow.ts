@@ -567,6 +567,8 @@ export async function runApprovalGate(a: RunApprovalGateArgs): Promise<Permissio
           return allowWithGrant();
         }
         case "rejected":
+          // The requester can be another person than the Owner who decided: without this their card stays on "waiting" (#14596).
+          emitStatus(approvalId, "rejected", false);
           a.logDecision(a.toolName, "deny", "approval rejected by the owner");
           return deny(APPROVAL_REJECTED_DENY);
         case "timeout":

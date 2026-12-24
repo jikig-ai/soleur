@@ -430,6 +430,8 @@ export function reportLegalOp(key: LegalOpKey, err: unknown, ctx: ApprovalOpCont
 
 export const APPROVAL_MARKERS = [
   "SOLEUR_APPROVAL_REQUESTED",
+  // #14596: one line per decision that arrives over the WebSocket, whatever becomes of it. Approval id and `path=ws` only.
+  "SOLEUR_APPROVAL_DECIDE_RECEIVED",
   "SOLEUR_APPROVAL_DECIDED",
   "SOLEUR_APPROVAL_CONSUMED",
   "SOLEUR_APPROVAL_EXPIRED",

@@ -12,17 +12,17 @@ Publication limit (rows F10 and L7): the private notes for #14596 hold the full 
 
 ## 1. Measurement
 
-- [ ] 1.1 `server/approval/ops.ts`: marker `SOLEUR_APPROVAL_DECIDE_RECEIVED`; update the pinned list in `test/approval/ops.test.ts`
-- [ ] 1.2 `server/ws-handler.ts` `approval_decide`: arrival line first (approval id, `path=ws`); `path=ws` on the decided marker. Keep the decide call and the wake line byte-identical (`G1-WS1` to `G1-WS3`)
-- [ ] 1.3 `lib/session-claims.ts`: audience class and sign-in class of an access token, client-safe, closed sets; `test/session-claims.test.ts`
+- [x] 1.1 `server/approval/ops.ts`: marker `SOLEUR_APPROVAL_DECIDE_RECEIVED`; update the pinned list in `test/approval/ops.test.ts`
+- [x] 1.2 `server/ws-handler.ts` `approval_decide`: arrival line first (approval id, `path=ws`); `path=ws` on the decided marker. Keep the decide call and the wake line byte-identical (`G1-WS1` to `G1-WS3`)
+- [x] 1.3 `lib/session-claims.ts`: audience class and sign-in class of an access token, client-safe, closed sets; `test/session-claims.test.ts`
 
 ## 2. Server side
 
-- [ ] 2.1 `server/approval/waiters.ts`: map on `globalThis` under `Symbol.for`; two-copies test
-- [ ] 2.2 `server/approval/gate-flow.ts`: `emitStatus(approvalId, "rejected", false)`; turn the existing test around
-- [ ] 2.3 Decide route: read the session token once, log `ui_surface`, `audience`, `sign_in`; no refresh here
-- [ ] 2.4 Decide route: 42501 with audience `runtime` answers 403 `web_session_required`; every other 42501 stays 404
-- [ ] 2.5 Decide route: wake the waiter after a recorded decision, not for a pending row; rewrite the header comment
+- [x] 2.1 `server/approval/waiters.ts`: map on `globalThis` under `Symbol.for`; two-copies test
+- [x] 2.2 `server/approval/gate-flow.ts`: `emitStatus(approvalId, "rejected", false)`; turn the existing test around
+- [x] 2.3 Decide route: read the session token once, log `ui_surface`, `audience`, `sign_in`; no refresh here
+- [x] 2.4 Decide route: 42501 with audience `runtime` answers 403 `web_session_required`; every other 42501 stays 404
+- [x] 2.5 Decide route: wake the waiter after a recorded decision, not for a pending row; rewrite the header comment
 
 ## 3. Browser side
 

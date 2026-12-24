@@ -248,6 +248,35 @@ describe("approval_decide", () => {
     expect(h.logWarn.mock.calls.some((c) => String(c[1]).startsWith(`SOLEUR_APPROVAL_DECIDED approval_id=${APPROVAL_ID}`))).toBe(true);
   });
 
+  // #14596: arrivals over the socket are counted, whatever becomes of them.
+  const markers = (name: string) => h.logWarn.mock.calls.filter((c) => String(c[1]).split(" ")[0] === name);
+
+  it("logs the arrival first, with the approval id and path=ws only, and path=ws on the decided marker", async () => {
+    sessions.set(USER_ID, makeSession(CONVERSATION_ID));
+    await send(USER_ID, decideFrame());
+    const received = markers("SOLEUR_APPROVAL_DECIDE_RECEIVED");
+    expect(received).toEqual([
+      [{ sec: true, marker: "SOLEUR_APPROVAL_DECIDE_RECEIVED", approval_id: APPROVAL_ID, path: "ws" }, `SOLEUR_APPROVAL_DECIDE_RECEIVED approval_id=${APPROVAL_ID} path=ws`],
+    ]);
+    const decided = markers("SOLEUR_APPROVAL_DECIDED");
+    expect(decided).toHaveLength(1);
+    expect(decided[0][0]).toMatchObject({ path: "ws", outcome: "decided" });
+    expect(h.logWarn.mock.calls.indexOf(received[0])).toBeLessThan(h.logWarn.mock.calls.indexOf(decided[0]));
+  });
+
+  it("an arrival that is not recorded is logged too: refused by the database, and no bound conversation", async () => {
+    h.tenantRpc.mockImplementation(async () => ({ data: null, error: { message: "approval: not authorized", code: "42501" } }));
+    sessions.set(USER_ID, makeSession(CONVERSATION_ID));
+    await send(USER_ID, decideFrame());
+    expect(markers("SOLEUR_APPROVAL_DECIDE_RECEIVED")).toHaveLength(1);
+    expect(markers("SOLEUR_APPROVAL_DECIDED")).toHaveLength(0);
+
+    h.logWarn.mockClear();
+    sessions.set(USER_ID, makeSession());
+    await send(USER_ID, decideFrame());
+    expect(markers("SOLEUR_APPROVAL_DECIDE_RECEIVED")).toHaveLength(1);
+  });
+
   it("a forged user id in the payload cannot change the actor (and the wire schema refuses it outright)", async () => {
     const s = makeSession(CONVERSATION_ID);
     sessions.set(USER_ID, s);

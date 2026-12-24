@@ -99,6 +99,7 @@ describe("markers and the Vector allowlist", () => {
     expect(log.warn.mock.calls[0][1]).toBe(`SOLEUR_APPROVAL_DECIDED approval_id=${APPROVAL_ID} decision=approve`);
     expect([...APPROVAL_MARKERS]).toEqual([
       "SOLEUR_APPROVAL_REQUESTED",
+      "SOLEUR_APPROVAL_DECIDE_RECEIVED",
       "SOLEUR_APPROVAL_DECIDED",
       "SOLEUR_APPROVAL_CONSUMED",
       "SOLEUR_APPROVAL_EXPIRED",

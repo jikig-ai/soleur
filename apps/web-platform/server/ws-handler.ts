@@ -3082,6 +3082,8 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
     // only the approval decide path: it never resolves a review gate, and `review_gate_response` never reaches it.
     // ------------------------------------------------------------------
     case "approval_decide": {
+      // #14596: first, so that every arrival is counted, also one that is not recorded.
+      logApprovalMarker("SOLEUR_APPROVAL_DECIDE_RECEIVED", { approval_id: msg.approvalId, path: "ws" });
       if (!session.conversationId) {
         sendToClient(userId, { type: "error", message: "No active session." });
         return;
@@ -3110,6 +3112,7 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
           decision: msg.decision,
           outcome: result.outcome,
           status: row.status,
+          path: "ws",
         });
         // Wake the waiter on THIS host only as a hint, and only for a status the database holds. A decide that lands
         // on another host is seen by the waiter's own poll within one interval.
