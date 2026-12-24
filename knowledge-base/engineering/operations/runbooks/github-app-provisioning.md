@@ -187,11 +187,11 @@ fails closed `401` on every delivery.
 **Primary procedure — Automated Tier-B alignment (`#14427`):**
 
 ```bash
+# Optional read-only preflight (verifies Doppler + GET /app slug=soleur-ai without PATCH):
+bash scripts/ops-github-app-webhook-align.sh --dry-run
+
 # Production (https://app.soleur.ai/api/webhooks/github):
 bash scripts/ops-github-app-webhook-align.sh
-
-# Development (https://app.dev.soleur.ai/api/webhooks/github):
-bash scripts/ops-github-app-webhook-align.sh --domain app.dev.soleur.ai
 ```
 
 `scripts/ops-github-app-webhook-align.sh` reads `GITHUB_APP_PRIVATE_KEY` from the isolated
@@ -200,7 +200,8 @@ from `soleur/prd`), verifies `GET /app` identity (`slug=soleur-ai`, `id=GITHUB_A
 sends an idempotent `PATCH /app/hook/config` via `scripts/lib/bearer-curl.sh` (`bc_curl`
 stdin `--config -`, bounded 401-only retry up to 3 attempts, zero secrets on argv/stdout),
 and shreds its `0600` RAM tmpfs workdir on exit. It is strictly partitioned from customer
-App credentials.
+App credentials. (Note: `--domain app.dev.soleur.ai` is supported only for explicitly
+retargeting this single `soleur-ai` App to dev during staging, not for a separate dev App.)
 
 **Fallback — Manual paste (only if the script cannot run):**
 

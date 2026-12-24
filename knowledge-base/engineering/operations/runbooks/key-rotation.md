@@ -359,16 +359,17 @@ After a good redeploy, `customer_github_webhook_secret` also ends `owner_step_pe
    ```bash
    # Dry-run first (zero POSTs; verifies live active Gate-A bindings & DPA status):
    bash scripts/bootstrap-customer-github-app.sh --stage redeliver-webhooks \
-     --since <YYYY-MM-DDTHH:MM:SSZ> [--audit-log /tmp/cust-redeliver-dry.jsonl]
+     --since <YYYY-MM-DDTHH:MM:SSZ> [--audit-log /dev/shm/cust-redeliver-dry.jsonl]
 
    # After reviewing dry-run counts, explicitly apply under per-command go-ahead:
    bash scripts/bootstrap-customer-github-app.sh --stage redeliver-webhooks \
-     --since <YYYY-MM-DDTHH:MM:SSZ> --apply [--audit-log /tmp/cust-redeliver-apply.jsonl]
+     --since <YYYY-MM-DDTHH:MM:SSZ> --apply [--audit-log /dev/shm/cust-redeliver-apply.jsonl]
    ```
    - Unbound, suspended, unknown, or revoked-DPA installations are **never** replayed automatically, and `/api/webhooks/github-customer`'s binding gate is never weakened.
    - To recover cutover-dropped `2xx` deliveries for ONE already-bound installation, pass `--include-2xx --installation-id <ID> --since <ISO> --until <ISO>` (window `<= 72h`, dry-run first, then `--apply`).
-   - If output reports `cap_truncated=true`, resume from `last_queued_delivered_at=<ISO>` in a narrowed window.
-   - Delete any local `0600` `--audit-log` file (which is always stored outside any git repository/worktree) once the rotation or incident issue is closed.
+   - Do not run overlapping `--stage redeliver-webhooks --apply` invocations; if output reports `cap_truncated=true` or `partial_failure`, wait briefly for async `202` redelivery attempts to settle in `/app/hook/deliveries` and then resume from `last_queued_delivered_at=<ISO>` in a narrowed window.
+   - **Audit-log storage & workstation FDE non-assumption (CLO L2–L3):** Prefer RAM tmpfs (`/dev/shm` or `$XDG_RUNTIME_DIR`) over disk-backed `/tmp` for `--audit-log`; do not assume workstation full-disk encryption (treat any disk-written audit file as unencrypted at rest until deleted). Delete any local `0600` `--audit-log` file (which is always stored outside any git repository/worktree) once the rotation or incident issue is closed.
+   - **Non-waiver (CLO L4–L6):** Automated redelivery does not waive Gate A onboarding prerequisites, `#14422` CLO Ruling L2 (`Doppler Inc` Art. 28(3) DPA + Chapter V + secret-version-history + `sub-processors.md`/Schedule 2 alignment before writing any `User` `account_id`), or the separate open review in `#14380`.
    - GitHub does not retry failed or `2xx`-acknowledged deliveries on its own. How long GitHub keeps deliveries available for redelivery is **UNVERIFIED** here (the CLI emits `retention_warning=since_older_than_72h` when `--since` is older than 72 hours): read GitHub's "Handling failed webhook deliveries" documentation before relying on any retention figure.
 3. Close the customer `owner_step_pending` issue. A second `customer_github_webhook_secret` rotate is refused (`owner_step_open`) while
    that customer issue is open; an ops `github_webhook_secret` owner issue is independent and does not block the customer rotate.

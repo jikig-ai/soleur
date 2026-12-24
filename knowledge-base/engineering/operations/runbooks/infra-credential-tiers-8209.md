@@ -841,8 +841,13 @@ Every stage below runs via `scripts/bootstrap-customer-github-app.sh` (using `sc
      ```
    - Trigger the customer drift guard over HTTP (`POST https://app.soleur.ai/api/internal/trigger-cron` with `{"event":"cron/github-app-drift-guard.manual-trigger"}` via `soleur:trigger-cron`) and confirm `scheduled-github-app-drift-guard` reports `ok` with zero `ci/auth-broken` / `ci/guard-broken` issues and zero Sentry errors for `feature:cron-github-app-drift-guard`.
 5. **Revoke the old key on GitHub (`soleur-customer`):** `[human-only: org owner via GitHub UI]` confirm the row's fingerprint matches `retired_fingerprint` from Step 3 and differs from `new_fingerprint`, then delete that old key row.
-6. **Prove exact `401` revocation and prune `prd_retired`:**
+6. **Prove exact `401` revocation (read-only first) and prune `prd_retired`:**
    ```bash
+   # Read-only verification first (proves live 200, 0 tokens on prd_retired, and exact 401 on retired key):
+   bash scripts/bootstrap-customer-github-app.sh --stage rotate-key-verify \
+     --expect-retired-revoked --expected-retired-fingerprint <retired_fingerprint>
+
+   # After confirming retired_revoked=verified, prune prd_retired under per-command go-ahead:
    bash scripts/bootstrap-customer-github-app.sh --stage rotate-key-verify \
      --expect-retired-revoked --expected-retired-fingerprint <retired_fingerprint> \
      --prune-retired --apply-doppler
@@ -856,8 +861,18 @@ Every stage below runs via `scripts/bootstrap-customer-github-app.sh` (using `sc
 - **CoW/SSD `shred` honesty:** Stage cleanup runs `shred -u -z -n 1` on RAM tmpfs (`/dev/shm` or `XDG_RUNTIME_DIR`). On disk-backed CoW filesystems or SSDs (such as a browser download directory or `--allow-disk-tmp`), `shred` cannot overwrite underlying physical blocks — keep downloaded `.pem` files strictly on RAM tmpfs and treat GitHub revocation as the security boundary.
 
 **Rollback & emergency recovery:**
-- **Before Step 5 (old key still valid on GitHub):** Re-install the parked key from `soleur-github-app/prd_retired` into `soleur-github-app/prd` and redeploy the fleet.
-- **After Step 5 (wrong key deleted on GitHub):** Immediately generate a fresh key on GitHub (`soleur-customer`), store it via Step 3 (`--stage rotate-key-install`), ship a release, verify `class=customer_ok` on both hosts + drift-guard `ok`, and recover any dropped customer webhook deliveries using `bash scripts/bootstrap-customer-github-app.sh --stage redeliver-webhooks --since <ISO-8601-UTC>` (see [key-rotation.md](./key-rotation.md)).
+- **Before Step 5 (old key still valid on GitHub):** Re-install the parked rollback key from `soleur-github-app/prd_retired` back into `soleur-github-app/prd` (dry-run first, then `--apply-doppler`) and redeploy the fleet:
+  ```bash
+  bash scripts/bootstrap-customer-github-app.sh --stage rotate-key-install --rollback-from-retired
+  bash scripts/bootstrap-customer-github-app.sh --stage rotate-key-install --rollback-from-retired --apply-doppler
+  ```
+  Verifies `GET /app` `200` (`slug=soleur-customer`) on the parked key and `soleur/prd` non-leakage before writing `soleur-github-app/prd`, then verifies read-back SPKI fingerprint + `GET /app` `200`.
+- **After Step 5 (wrong key deleted on GitHub):** Immediately generate a fresh replacement key on GitHub (`soleur-customer`) saved to RAM tmpfs (`chmod 600`), install it via `--emergency-replace` (dry-run first, then `--apply-doppler`), ship a release, verify `class=customer_ok` on both hosts + drift-guard `ok`, and recover any dropped customer webhook deliveries using `bash scripts/bootstrap-customer-github-app.sh --stage redeliver-webhooks --since <ISO-8601-UTC>` (see [key-rotation.md](./key-rotation.md)):
+  ```bash
+  bash scripts/bootstrap-customer-github-app.sh --stage rotate-key-install --pem-file <ram-tmpfs-path.pem> --emergency-replace
+  bash scripts/bootstrap-customer-github-app.sh --stage rotate-key-install --pem-file <ram-tmpfs-path.pem> --emergency-replace --apply-doppler
+  ```
+  `--emergency-replace` is gated on proving the current live key in `soleur-github-app/prd` returns exact HTTP `401` (`retry_401=0`) on `GET /app` (preventing bypass of normal Step 1 parking while a live key still works) while still verifying `soleur/prd` non-leakage, replacement PEM `GET /app` `200` (`slug=soleur-customer`), and post-write read-back parity.
 
 ## R2 account tokens: withheld by default (#13199 P3)
 

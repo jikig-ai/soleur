@@ -9179,7 +9179,7 @@ if fixture_written g6c3-retired-tfjson "$MUTDIR/tree/apps/web-platform/infra/zz-
 fi
 
 MUTDIR="$(fixcopy g6c3-retired-comment-pass)"; assert_fixture_dir "$MUTDIR"
-printf '\n# CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED lives in soleur-github-app/prd_retired only\n' >> "$MUTDIR/tree/apps/web-platform/infra/github-app.tf"
+printf '\n# "CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED" lives in soleur-github-app/prd_retired only\n' >> "$MUTDIR/tree/apps/web-platform/infra/github-app.tf"
 if fixture_written g6c3-retired-comment-pass "$MUTDIR/tree/apps/web-platform/infra/github-app.tf"; then
   fixcensus "$MUTDIR" "$T/mut/g6c3-retired-comment-pass.tsv" ""
   if grep -q $'^ok\tG6c3:' "$T/mut/g6c3-retired-comment-pass.tsv"; then

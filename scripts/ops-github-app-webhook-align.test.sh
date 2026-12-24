@@ -302,12 +302,14 @@ assert_no_secrets() {
   ! grep -qE "BEGIN [A-Z ]*PRIVATE KEY|Authorization: Bearer|eyJ[A-Za-z0-9_-]{10,}|${SYNTH_SECRET}" "$@"
 }
 
-# T1: Syntax + shellcheck -x
+# T1: Syntax + shellcheck -x (fail in CI if shellcheck missing)
 check "T1a: script exists and passes bash -n" bash -c "test -f '$SUT' && test -x '$SUT' && bash -n '$SUT'"
 if command -v shellcheck >/dev/null 2>&1; then
   check "T1b: script passes shellcheck -x" shellcheck -x "$SUT"
+elif [[ "${GITHUB_ACTIONS:-}" == "true" ]]; then
+  check "T1b: shellcheck required in CI" false
 else
-  check "T1b: shellcheck unavailable fallback syntax check" bash -n "$SUT"
+  check "T1b: shellcheck unavailable local fallback syntax check" bash -n "$SUT"
 fi
 
 # T2: Happy path + idempotent repeat + dev domain + neutral stdout + zero tmpfs residue + RS256 JWT verify
@@ -369,12 +371,26 @@ write_state "happy"
 : > "$LOG_FILE"
 T2D_RC=0
 run_sut "t2d.out" "t2d.err" "$TMP/synth-ops.pem" --domain app.dev.soleur.ai || T2D_RC=$?
-check "T2d: --domain app.dev.soleur.ai patches dev webhook URL" python3 -I - "$LOG_FILE" "$T2D_RC" "$TMP/t2d.out" <<'PY'
+check "T2d: --domain app.dev.soleur.ai patches dev webhook URL and emits prod-target warning" python3 -I - "$LOG_FILE" "$T2D_RC" "$TMP/t2d.out" "$TMP/t2d.err" <<'PY'
 import json, sys
 reqs = [json.loads(line) for line in open(sys.argv[1], "r", encoding="utf-8") if line.strip()]
 assert int(sys.argv[2]) == 0
 assert reqs[1]["body"]["url"] == "https://app.dev.soleur.ai/api/webhooks/github", reqs[1]["body"]
 assert "domain=app.dev.soleur.ai" in open(sys.argv[3]).read()
+assert "WARNING:" in open(sys.argv[4]).read()
+PY
+
+write_state "happy"
+: > "$LOG_FILE"
+T2E_RC=0
+run_sut "t2e.out" "t2e.err" "$TMP/synth-ops.pem" --dry-run || T2E_RC=$?
+check "T2e: --dry-run verifies GET /app without PATCH, prints webhook_align=dry_run, shreds tmpfs" python3 -I - "$LOG_FILE" "$T2E_RC" "$TMP/t2e.out" "$MOCK_TMPFS" <<'PY'
+import json, os, sys
+reqs = [json.loads(line) for line in open(sys.argv[1], "r", encoding="utf-8") if line.strip()]
+assert int(sys.argv[2]) == 0
+assert [r["method"] for r in reqs] == ["GET"], reqs
+assert "webhook_align=dry_run" in open(sys.argv[3]).read()
+assert os.listdir(sys.argv[4]) == []
 PY
 
 # T3: Bounded 401-only retry (2x401->200 passes; 3x401 fails; 403/500/transport fail on attempt 1)
@@ -426,7 +442,31 @@ PATH="$MOCK_BIN:$PATH" MOCK_PEM_FILE="$TMP/synth-ops.pem" MOCK_DOPPLER_STATE="$D
   OPS_WEBHOOK_ALIGN_ALLOW_INSECURE_API_BASE=1 OPS_WEBHOOK_ALIGN_GITHUB_API_BASE="http://127.0.0.1:1" \
   OPS_WEBHOOK_ALIGN_RETRY_SLEEP=0 bash "$SUT" >"$TMP/t3e.out" 2>"$TMP/t3e.err" || T3E_RC=$?
 check "T3e: curl transport error fails non-zero and shreds tmpfs" bash -c "
-  [[ '$T3E_RC' -ne 0 ]] && test -z \"\$(ls -A '$MOCK_TMPFS')\"
+  [[ '$T3E_RC' -ne 0 ]] && grep -q 'curl rc=' '$TMP/t3e.err' && test -z \"\$(ls -A '$MOCK_TMPFS')\"
+"
+
+# T3f: GET /app HTTP 500 fails before any PATCH
+write_state "happy"
+python3 -I - "$STATE_FILE" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1]))
+s["app_statuses"] = [500]
+json.dump(s, open(sys.argv[1], "w"))
+PY
+: > "$LOG_FILE"
+T3F_RC=0
+run_sut "t3f.out" "t3f.err" "$TMP/synth-ops.pem" || T3F_RC=$?
+check "T3f: GET /app HTTP 500 fails before any PATCH and shreds tmpfs" bash -c "
+  [[ '$T3F_RC' -ne 0 ]] && [[ \$(grep -c '\"PATCH\"' '$LOG_FILE') -eq 0 ]] && grep -q 'GET /app returned HTTP 500' '$TMP/t3f.err' && test -z \"\$(ls -A '$MOCK_TMPFS')\"
+"
+
+# T3g: Doppler PEM fetch failure aborts before any HTTP call
+write_state "happy"
+: > "$LOG_FILE"
+T3G_RC=0
+MOCK_FAIL_PEM=1 run_sut "t3g.out" "t3g.err" "$TMP/synth-ops.pem" || T3G_RC=$?
+check "T3g: Doppler PEM fetch failure aborts before any HTTP call and shreds tmpfs" bash -c "
+  [[ '$T3G_RC' -ne 0 ]] && test ! -s '$LOG_FILE' && grep -q 'GITHUB_APP_PRIVATE_KEY' '$TMP/t3g.err' && test -z \"\$(ls -A '$MOCK_TMPFS')\"
 "
 
 # T4: GET /app identity verification refuses wrong slug, wrong id, or bool id BEFORE any PATCH
@@ -460,37 +500,66 @@ for sec_mode in empty_secret whitespace_secret ctrl_secret inner_newline_secret 
   "
 done
 
-# T6: CLI args, origin pinning, tmpfs gating, xtrace (exit 78) + braceexpand (must-PASS)
+# T5b: verify tmpfs workdir is 0700 and normalized ops-app.pem is 0600 during execution
+MODE_PROBE_BIN="$TMP/mode-probe-bin"
+mkdir -p "$MODE_PROBE_BIN"
+MODE_LOG="$TMP/mode-probe.txt"
+cat > "$MODE_PROBE_BIN/doppler" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "\${3:-}" == "GITHUB_APP_WEBHOOK_SECRET" ]]; then
+  find "$MOCK_TMPFS" -maxdepth 1 -mindepth 1 -type d -exec stat -c 'dir=%a' {} \; >> "$MODE_LOG" 2>/dev/null || true
+  find "$MOCK_TMPFS" -maxdepth 2 -name 'ops-app.pem' -exec stat -c 'pem=%a' {} \; >> "$MODE_LOG" 2>/dev/null || true
+fi
+exec "$MOCK_BIN/doppler" "\$@"
+EOF
+chmod +x "$MODE_PROBE_BIN/doppler"
+: > "$MODE_LOG"
+write_state "happy"
+T5B_RC=0
+PATH="$MODE_PROBE_BIN:$MOCK_BIN:$PATH" MOCK_PEM_FILE="$TMP/synth-ops.pem" MOCK_DOPPLER_STATE="$DOPPLER_STATE" \
+  MOCK_DOPPLER_LOG="$DOPPLER_LOG" OPS_WEBHOOK_ALIGN_TMPFS_DIR="$MOCK_TMPFS" \
+  OPS_WEBHOOK_ALIGN_ALLOW_INSECURE_API_BASE=1 OPS_WEBHOOK_ALIGN_GITHUB_API_BASE="$API_BASE" \
+  OPS_WEBHOOK_ALIGN_RETRY_SLEEP=0 bash "$SUT" >"$TMP/t5b.out" 2>"$TMP/t5b.err" || T5B_RC=$?
+check "T5b: live RAM tmpfs workdir is 0700 and PEM file is 0600" bash -c "
+  [[ '$T5B_RC' -eq 0 ]] && grep -qx 'dir=700' '$MODE_LOG' && grep -qx 'pem=600' '$MODE_LOG' && test -z \"\$(ls -A '$MOCK_TMPFS')\"
+"
+
+# T6: CLI args, origin pinning, tmpfs gating, octal RETRY_SLEEP, xtrace (exit 78) + braceexpand (must-PASS)
 T6A_RC=0
 bash "$SUT" --domain evil.example.com >"$TMP/t6a.out" 2>"$TMP/t6a.err" || T6A_RC=$?
-check "T6a: invalid --domain exits 2" test "$T6A_RC" -eq 2
+check "T6a: invalid --domain exits 2 with message" bash -c "[[ '$T6A_RC' -eq 2 ]] && grep -q 'ERROR: --domain' '$TMP/t6a.err'"
 
 T6B_RC=0
 bash "$SUT" --unknown-flag >"$TMP/t6b.out" 2>"$TMP/t6b.err" || T6B_RC=$?
-check "T6b: unknown flag exits 2" test "$T6B_RC" -eq 2
+check "T6b: unknown flag exits 2 with message" bash -c "[[ '$T6B_RC' -eq 2 ]] && grep -q 'unknown argument' '$TMP/t6b.err'"
 
 T6C_RC=0
 OPS_WEBHOOK_ALIGN_GITHUB_API_BASE="https://evil.example" \
   bash "$SUT" >"$TMP/t6c.out" 2>"$TMP/t6c.err" || T6C_RC=$?
-check "T6c: non-canonical API base without test seam exits 2" test "$T6C_RC" -eq 2
+check "T6c: non-canonical API base without test seam exits 2 with message" bash -c "[[ '$T6C_RC' -eq 2 ]] && grep -q 'non-canonical API URL' '$TMP/t6c.err'"
 
 T6D_RC=0
 OPS_WEBHOOK_ALIGN_ALLOW_INSECURE_API_BASE=1 OPS_WEBHOOK_ALIGN_GITHUB_API_BASE="https://evil.example" \
   bash "$SUT" >"$TMP/t6d.out" 2>"$TMP/t6d.err" || T6D_RC=$?
-check "T6d: non-loopback non-canonical API base with test seam exits 2" test "$T6D_RC" -eq 2
+check "T6d: non-loopback non-canonical API base with test seam exits 2 with message" bash -c "[[ '$T6D_RC' -eq 2 ]] && grep -q 'requires loopback' '$TMP/t6d.err'"
 
 T6E_RC=0
 OPS_WEBHOOK_ALIGN_TMPFS_DIR="$MOCK_TMPFS" \
   bash "$SUT" >"$TMP/t6e.out" 2>"$TMP/t6e.err" || T6E_RC=$?
-check "T6e: OPS_WEBHOOK_ALIGN_TMPFS_DIR without test seam exits 2" test "$T6E_RC" -eq 2
+check "T6e: OPS_WEBHOOK_ALIGN_TMPFS_DIR without test seam exits 2 with message" bash -c "[[ '$T6E_RC' -eq 2 ]] && grep -q 'OPS_WEBHOOK_ALIGN_TMPFS_DIR override refused' '$TMP/t6e.err'"
 
 T6F_RC=0
 bash -x "$SUT" >"$TMP/t6f.out" 2>"$TMP/t6f.err" || T6F_RC=$?
-check "T6f: bash -x exits 78 before reading credentials" test "$T6F_RC" -eq 78
+check "T6f: bash -x exits 78 before reading credentials" bash -c "[[ '$T6F_RC' -eq 78 ]] && grep -q 'refusing to run under xtrace' '$TMP/t6f.err'"
 
 T6G_RC=0
 env SHELLOPTS=xtrace bash "$SUT" >"$TMP/t6g.out" 2>"$TMP/t6g.err" || T6G_RC=$?
-check "T6g: SHELLOPTS=xtrace exits 78 before reading credentials" test "$T6G_RC" -eq 78
+check "T6g: SHELLOPTS=xtrace exits 78 before reading credentials" bash -c "[[ '$T6G_RC' -eq 78 ]] && grep -q 'refusing to run under xtrace' '$TMP/t6g.err'"
+
+T6I_RC=0
+OPS_WEBHOOK_ALIGN_RETRY_SLEEP=08 bash "$SUT" >"$TMP/t6i.out" 2>"$TMP/t6i.err" || T6I_RC=$?
+check "T6i: leading-zero OPS_WEBHOOK_ALIGN_RETRY_SLEEP=08 exits 2" bash -c "[[ '$T6I_RC' -eq 2 ]] && grep -q 'leading zeros' '$TMP/t6i.err'"
 
 write_state "happy"
 : > "$LOG_FILE"
@@ -504,8 +573,8 @@ check "T6h: SHELLOPTS=braceexpand must-PASS (no false xtrace refusal)" test "$T6
 
 # T7: S4 bc_curl self-check (verifies lib/bearer-curl.sh sourcing + refused argv flags return 64)
 check "T7: S4 bc_curl sourced and refuses Authorization header / --config on argv" bash -c "
-  grep -qF 'source \"\$SCRIPT_DIR/lib/bearer-curl.sh\"' '$SUT' \
-    && grep -qE '^[[:space:]]*code=\"\\\$\(bc_curl ops-github-app-webhook-align' '$SUT' \
+  grep -qE '^[[:space:]]*source \"\\\$SCRIPT_DIR/lib/bearer-curl\\.sh\"' '$SUT' \
+    && grep -qE '^[[:space:]]*code=\"\\\$\\(bc_curl ops-github-app-webhook-align' '$SUT' \
     && (
       source '$REPO_ROOT/scripts/lib/bearer-curl.sh'
       _T='synth-token-123'
@@ -540,7 +609,7 @@ check "T8b: static partition scanner negative control rejects dirty fixture" tes
 check "T8c: ops-github-app-webhook-align.sh has zero customer credential/endpoint references" scan_ops_partition "$SUT"
 
 # Assertion-count floor (ADR-193: direct printf + exit 1, never through check()).
-MIN_TOTAL=32
+MIN_TOTAL=38
 if [[ "$TOTAL" -lt "$MIN_TOTAL" ]]; then
   printf 'FATAL: assertion floor violated (%d < %d)\n' "$TOTAL" "$MIN_TOTAL" >&2
   exit 1

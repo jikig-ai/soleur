@@ -1012,7 +1012,6 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
 import urllib.parse
 
 STATE_PATH = sys.argv[1]
@@ -1021,9 +1020,10 @@ PORT_PATH = sys.argv[3]
 KEY_A_PATH = sys.argv[4]
 KEY_B_PATH = sys.argv[5]
 KEY_C_PATH = sys.argv[6]
+PUB_DIR = sys.argv[7]
+os.makedirs(PUB_DIR, exist_ok=True)
 
 PUB_FILES = {}
-PUB_DIR = tempfile.mkdtemp(prefix="loop-pubs-")
 for label, path in (("A", KEY_A_PATH), ("B", KEY_B_PATH), ("C", KEY_C_PATH)):
     pub = os.path.join(PUB_DIR, f"{label}.pub")
     subprocess.run(["openssl", "pkey", "-in", path, "-pubout", "-out", pub], check=True, capture_output=True)
@@ -1110,6 +1110,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if parsed.path == "/app/installations":
             if signer in st.get("revoked_keys", []):
                 return self._send(401, {"message": "Bad credentials"})
+            inst_list_status = st.get("installations_list_status", 200)
+            if inst_list_status != 200:
+                return self._send(inst_list_status, {"message": f"status {inst_list_status}"})
             return self._send(200, st.get("installations_list", []))
 
         if parsed.path.startswith("/app/installations/"):
@@ -1125,6 +1128,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         if parsed.path == "/app/hook/deliveries":
             cursor = qs.get("cursor", ["1"])[0]
+            if st.get("delivery_global_status"):
+                return self._send(st["delivery_global_status"], {"message": "delivery status"}, st.get("delivery_global_headers"))
+            if st.get("infinite_pages"):
+                n = int(cursor)
+                nxt = f'<{st["api_base"]}/app/hook/deliveries?per_page=100&cursor={n + 1}>; rel="next"'
+                item = {"id": 10000 + n, "guid": f"g-{n}", "delivered_at": "2026-12-24T03:30:00Z", "redelivery": False, "status": "500", "status_code": 500, "event": "push", "action": None, "installation_id": 5001, "repository_id": 8801}
+                return self._send(200, [item], {"Link": nxt})
             pages = st.get("delivery_pages", {})
             items = pages.get(cursor, [])
             headers = {}
@@ -1175,7 +1185,7 @@ server.serve_forever()
 EOF
 
 python3 -I "$TMP/loop_server.py" "$LOOP_SERVER_STATE" "$LOOP_SERVER_LOG" "$LOOP_PORT_FILE" \
-  "$TMP/synth-key-a.pem" "$TMP/synth-key-b.pem" "$TMP/synth-key-c.pem" &
+  "$TMP/synth-key-a.pem" "$TMP/synth-key-b.pem" "$TMP/synth-key-c.pem" "$TMP/loop-pubs" &
 SERVER_PID=$!
 for _ in $(seq 1 50); do
   [[ -s "$LOOP_PORT_FILE" ]] && break
@@ -1210,6 +1220,7 @@ dop = {
     },
 }
 srv = {
+    "api_base": api_base,
     "app": {"id": 987654, "slug": "soleur-customer"},
     "accepted_keys": ["A", "B"],
     "revoked_keys": [],
@@ -1284,14 +1295,15 @@ run_loop_sut() {
     BOOTSTRAP_TMPFS_DIR="$MOCK_PEM_DIR" \
     BOOTSTRAP_ALLOW_INSECURE_API_BASE=1 \
     BOOTSTRAP_GITHUB_API_BASE="$LOOP_API_BASE" \
+    BOOTSTRAP_NOW_UTC="${MOCK_NOW_UTC:-2026-12-24T05:00:00Z}" \
     BOOTSTRAP_RETRY_SLEEP=0 \
     bash "$SUT" "$@" >"$out_file" 2>"$err_file"
 }
 
 # T21: S4 bc_curl check + static ops-credential partition scanner (positive + negative controls)
 check "T21a: S4 bc_curl sourced in bootstrap-customer-github-app.sh and refuses Authorization/-K on argv" bash -c "
-  grep -qF 'source \"\$SCRIPT_DIR/lib/bearer-curl.sh\"' '$SUT' \
-    && grep -qE 'bc_curl bootstrap-customer-github-app' '$SUT' \
+  grep -qE '^[[:space:]]*source \"\\\$SCRIPT_DIR/lib/bearer-curl\\.sh\"' '$SUT' \
+    && grep -qE '^[[:space:]]*code=\"\\\$\\(bc_curl bootstrap-customer-github-app' '$SUT' \
     && ! grep -q 'curl-auth\.cfg' '$SUT' \
     && (
       source '$REPO_ROOT/scripts/lib/bearer-curl.sh'
@@ -1306,21 +1318,25 @@ scan_customer_partition() {
   python3 -I - "$1" <<'PY'
 import re, sys
 text = open(sys.argv[1], "r", encoding="utf-8").read()
-pat = re.compile(r"(?<![A-Z0-9_])GITHUB_APP_(?:PRIVATE_KEY|WEBHOOK_SECRET|ID)\b")
+pat = re.compile(r"(?<![A-Z0-9_])GITHUB_APP_(?:PRIVATE_KEY|WEBHOOK_SECRET|ID)\b|\bsoleur-ai\b|/api/webhooks/github(?![-A-Za-z0-9_])")
 hits = [f"line {i}: {line.strip()}" for i, line in enumerate(text.splitlines(), 1) if pat.search(line)]
 if hits:
     sys.stderr.write("PARTITION_VIOLATION:\n" + "\n".join(hits) + "\n")
     sys.exit(1)
 PY
 }
-printf '#!/usr/bin/env bash\nCUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED=ok\n' > "$TMP/cpart-clean.sh"
+printf '#!/usr/bin/env bash\nCUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED=ok\nurl=/api/webhooks/github-customer\n' > "$TMP/cpart-clean.sh"
 printf '#!/usr/bin/env bash\nfoo=GITHUB_APP_PRIVATE_KEY\n' > "$TMP/cpart-dirty.sh"
-check "T21b: customer static partition scanner positive control allows CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED" scan_customer_partition "$TMP/cpart-clean.sh"
-cpart_neg_rc=0; scan_customer_partition "$TMP/cpart-dirty.sh" >/dev/null 2>&1 || cpart_neg_rc=$?
-check "T21c: customer static partition scanner negative control rejects bare GITHUB_APP_PRIVATE_KEY" test "$cpart_neg_rc" -ne 0
-check "T21d: bootstrap-customer-github-app.sh contains zero bare ops GITHUB_APP_* references" scan_customer_partition "$SUT"
+printf '#!/usr/bin/env bash\nslug=soleur-ai\n' > "$TMP/cpart-dirty-slug.sh"
+printf '#!/usr/bin/env bash\nurl=https://app.soleur.ai/api/webhooks/github\n' > "$TMP/cpart-dirty-ep.sh"
+check "T21b: customer static partition scanner positive control allows customer tokens & endpoint" scan_customer_partition "$TMP/cpart-clean.sh"
+cpart_neg1=0; scan_customer_partition "$TMP/cpart-dirty.sh" >/dev/null 2>&1 || cpart_neg1=$?
+cpart_neg2=0; scan_customer_partition "$TMP/cpart-dirty-slug.sh" >/dev/null 2>&1 || cpart_neg2=$?
+cpart_neg3=0; scan_customer_partition "$TMP/cpart-dirty-ep.sh" >/dev/null 2>&1 || cpart_neg3=$?
+check "T21c: customer static partition scanner negative controls reject ops key, slug, and endpoint" bash -c "[[ '$cpart_neg1' -ne 0 && '$cpart_neg2' -ne 0 && '$cpart_neg3' -ne 0 ]]"
+check "T21d: bootstrap-customer-github-app.sh contains zero ops key, slug, or endpoint references" scan_customer_partition "$SUT"
 
-# T22: Hardened webhook-align rejects wrong App slug, non-canonical API base, and ungated BOOTSTRAP_TMPFS_DIR
+# T22: Hardened webhook-align rejects wrong App slug, non-canonical API base, ungated BOOTSTRAP_TMPFS_DIR, and supports --dry-run + structured tokens
 T22A_RC=0
 PATH="$MOCK_BIN:$PATH" BOOTSTRAP_ALLOW_INSECURE_API_BASE=1 BOOTSTRAP_TMPFS_DIR="$MOCK_PEM_DIR" BOOTSTRAP_RETRY_SLEEP=0 \
   MOCK_APP_SLUG=soleur-ai bash "$SUT" --stage webhook-align >"$TMP/t22a.out" 2>"$TMP/t22a.err" || T22A_RC=$?
@@ -1329,10 +1345,24 @@ check "T22a: webhook-align refuses wrong GET /app slug (soleur-ai) before PATCH"
 "
 T22B_RC=0
 BOOTSTRAP_GITHUB_API_BASE="https://evil.example" bash "$SUT" --stage webhook-align >"$TMP/t22b.out" 2>"$TMP/t22b.err" || T22B_RC=$?
-check "T22b: non-canonical BOOTSTRAP_GITHUB_API_BASE without test seam exits 2" test "$T22B_RC" -eq 2
+check "T22b: non-canonical BOOTSTRAP_GITHUB_API_BASE without test seam exits 2" bash -c "[[ '$T22B_RC' -eq 2 ]] && grep -q 'non-canonical' '$TMP/t22b.err'"
 T22C_RC=0
 BOOTSTRAP_TMPFS_DIR="$MOCK_PEM_DIR" bash "$SUT" --stage webhook-align >"$TMP/t22c.out" 2>"$TMP/t22c.err" || T22C_RC=$?
-check "T22c: BOOTSTRAP_TMPFS_DIR without test seam exits 2" test "$T22C_RC" -eq 2
+check "T22c: BOOTSTRAP_TMPFS_DIR without test seam exits 2" bash -c "[[ '$T22C_RC' -eq 2 ]] && grep -q 'BOOTSTRAP_TMPFS_DIR override refused' '$TMP/t22c.err'"
+
+init_loop_state "base"
+: > "$LOOP_SERVER_LOG"
+T22D1_RC=0; run_loop_sut "t22d1.out" "t22d1.err" --stage webhook-align --dry-run || T22D1_RC=$?
+T22D2_RC=0; run_loop_sut "t22d2.out" "t22d2.err" --stage webhook-align || T22D2_RC=$?
+check "T22d: webhook-align --dry-run skips PATCH and emits structured tokens; apply emits webhook_align=ok" python3 -I - "$T22D1_RC" "$T22D2_RC" "$TMP/t22d1.out" "$TMP/t22d2.out" "$LOOP_SERVER_LOG" <<'PY'
+import json, sys
+assert int(sys.argv[1]) == 0 and int(sys.argv[2]) == 0
+o1, o2 = open(sys.argv[3]).read(), open(sys.argv[4]).read()
+assert "webhook_align=dry_run" in o1 and "app=soleur-customer" in o1 and "endpoint=/api/webhooks/github-customer" in o1, o1
+assert "webhook_align=ok" in o2 and "app=soleur-customer" in o2, o2
+reqs = [json.loads(l) for l in open(sys.argv[5]) if l.strip()]
+assert [r["method"] for r in reqs] == ["GET", "GET", "PATCH"], reqs
+PY
 
 # T23: #14426 full happy path: park (dry-run + apply) -> install (dry-run + lag read-back + apply) -> verify + revoke 401 + prune
 init_loop_state "base"
@@ -1367,6 +1397,18 @@ check "T23c: rotate-key-park refuses retired_matches_live without --resume, succ
   [[ '$T23C1_RC' -ne 0 ]] && grep -q 'retired_matches_live' '$TMP/t23c1.err' \
     && [[ '$T23C2_RC' -eq 0 ]] && grep -q 'retired_status=already_parked' '$TMP/t23c2.out'
 "
+
+# T23d0: rotate-key-install dry-run writes nothing, refuses unaccepted candidate (401), refuses retired != live
+T23D0A_RC=0; run_loop_sut "t23d0a.out" "t23d0a.err" --stage rotate-key-install --pem-file "$TMP/synth-key-b.pem" || T23D0A_RC=$?
+T23D0B_RC=0; run_loop_sut "t23d0b.out" "t23d0b.err" --stage rotate-key-install --pem-file "$TMP/synth-key-c.pem" --apply-doppler || T23D0B_RC=$?
+check "T23d0: rotate-key-install dry-run leaves live key untouched; candidate 401 refused before Doppler write" python3 -I - "$T23D0A_RC" "$T23D0B_RC" "$TMP/t23d0a.out" "$TMP/t23d0b.err" "$LOOP_DOPPLER_STATE" "$TMP/synth-key-a.pem" <<'PY'
+import json, sys
+assert int(sys.argv[1]) == 0 and int(sys.argv[2]) != 0
+assert "rotate_key_install=dry_run" in open(sys.argv[3]).read()
+assert "GET /app returned HTTP 401" in open(sys.argv[4]).read()
+dop = json.load(open(sys.argv[5]))
+assert dop["secrets"]["soleur-github-app/prd"]["CUSTOMER_GITHUB_APP_PRIVATE_KEY"] == open(sys.argv[6]).read()
+PY
 
 # T23d: rotate-key-install with 1 simulated read-back lag succeeds, updates prd to Key B, preserves caller --pem-file
 python3 -I - "$LOOP_DOPPLER_STATE" "$TMP/synth-key-a.pem" <<'PY'
@@ -1415,6 +1457,51 @@ check "T23e: post-write verify failure emits doppler_write=committed_verify_fail
     && [[ '$T23E3_RC' -eq 0 ]] && grep -q 'rotate_key_install=resumed_ok' '$TMP/t23e3.out'
 "
 
+# T23f0: non-401 (500 and 403) on retired key MUST fail closed and MUST NOT prune prd_retired (P1)
+python3 -I - "$LOOP_SERVER_STATE" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1]))
+s["app_status_queue"] = {"A": [500]}
+json.dump(s, open(sys.argv[1], "w"))
+PY
+T23F0A_RC=0; run_loop_sut "t23f0a.out" "t23f0a.err" --stage rotate-key-verify --expect-retired-revoked --expected-retired-fingerprint "$FP_A" --prune-retired --apply-doppler || T23F0A_RC=$?
+python3 -I - "$LOOP_SERVER_STATE" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1]))
+s["app_status_queue"] = {"A": [403]}
+json.dump(s, open(sys.argv[1], "w"))
+PY
+T23F0B_RC=0; run_loop_sut "t23f0b.out" "t23f0b.err" --stage rotate-key-verify --expect-retired-revoked --expected-retired-fingerprint "$FP_A" --prune-retired --apply-doppler || T23F0B_RC=$?
+python3 -I - "$LOOP_SERVER_STATE" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1]))
+s.pop("app_status_queue", None)
+json.dump(s, open(sys.argv[1], "w"))
+PY
+check "T23f0: rotate-key-verify refuses non-401 (500/403) on retired key and does NOT prune prd_retired" python3 -I - "$T23F0A_RC" "$T23F0B_RC" "$TMP/t23f0a.err" "$TMP/t23f0b.err" "$LOOP_DOPPLER_STATE" <<'PY'
+import json, sys
+assert int(sys.argv[1]) != 0 and int(sys.argv[2]) != 0
+assert "expected exact HTTP 401" in open(sys.argv[3]).read()
+assert "expected exact HTTP 401" in open(sys.argv[4]).read()
+dop = json.load(open(sys.argv[5]))
+assert "CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED" in dop["secrets"]["soleur-github-app/prd_retired"]
+PY
+
+# T23g: --rollback-from-retired restores parked Key A into prd before Step 5 (P1)
+T23G1_RC=0; run_loop_sut "t23g1.out" "t23g1.err" --stage rotate-key-install --rollback-from-retired || T23G1_RC=$?
+T23G2_RC=0; run_loop_sut "t23g2.out" "t23g2.err" --stage rotate-key-install --rollback-from-retired --apply-doppler || T23G2_RC=$?
+check "T23g: --rollback-from-retired dry-run and --apply-doppler restore parked Key A into prd" python3 -I - "$T23G1_RC" "$T23G2_RC" "$TMP/t23g1.out" "$TMP/t23g2.out" "$LOOP_DOPPLER_STATE" "$TMP/synth-key-a.pem" "$FP_A" <<'PY'
+import json, sys
+assert int(sys.argv[1]) == 0 and int(sys.argv[2]) == 0
+assert "rotate_key_install=dry_run" in open(sys.argv[3]).read()
+o2 = open(sys.argv[4]).read()
+assert "rotate_key_install=rollback_ok" in o2 and f"new_fingerprint={sys.argv[7]}" in o2, o2
+dop = json.load(open(sys.argv[5]))
+assert dop["secrets"]["soleur-github-app/prd"]["CUSTOMER_GITHUB_APP_PRIVATE_KEY"] == open(sys.argv[6]).read()
+PY
+# Re-install Key B so T23f revocation proof runs cleanly from Key B live + Key A retired
+run_loop_sut "t23g-reinstall.out" "t23g-reinstall.err" --stage rotate-key-install --pem-file "$TMP/synth-key-b.pem" --apply-doppler
+
 # T23f: rotate-key-verify rejects unrevoked retired key (200) and mismatched fingerprint, then passes after Key A returns 401 and prunes
 T23F1_RC=0; run_loop_sut "t23f1.out" "t23f1.err" --stage rotate-key-verify --expect-retired-revoked --expected-retired-fingerprint "$FP_A" --prune-retired --apply-doppler || T23F1_RC=$?
 T23F2_RC=0; run_loop_sut "t23f2.out" "t23f2.err" --stage rotate-key-verify --expect-retired-revoked --expected-retired-fingerprint "$FP_C" || T23F2_RC=$?
@@ -1443,6 +1530,46 @@ a_reqs = [r for r in reqs if r["signer"] == "A"]
 assert len(a_reqs) == 1, a_reqs
 PY
 
+# T23h: --emergency-replace refuses while live key returns 200, then recovers when live key is 401 even with empty prd_retired (P1)
+python3 -I - "$LOOP_SERVER_STATE" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1]))
+s["accepted_keys"] = ["B", "C"]
+json.dump(s, open(sys.argv[1], "w"))
+PY
+T23H1_RC=0; run_loop_sut "t23h1.out" "t23h1.err" --stage rotate-key-install --pem-file "$TMP/synth-key-c.pem" --emergency-replace --apply-doppler || T23H1_RC=$?
+python3 -I - "$LOOP_SERVER_STATE" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1]))
+s["accepted_keys"] = ["C"]
+s["revoked_keys"] = ["A", "B"]
+json.dump(s, open(sys.argv[1], "w"))
+PY
+T23H2_RC=0; run_loop_sut "t23h2.out" "t23h2.err" --stage rotate-key-install --pem-file "$TMP/synth-key-c.pem" --emergency-replace || T23H2_RC=$?
+T23H3_RC=0; run_loop_sut "t23h3.out" "t23h3.err" --stage rotate-key-install --pem-file "$TMP/synth-key-c.pem" --emergency-replace --apply-doppler || T23H3_RC=$?
+check "T23h: --emergency-replace refuses while live key is 200, succeeds when live key is 401 with empty prd_retired" python3 -I - "$T23H1_RC" "$T23H2_RC" "$T23H3_RC" "$TMP/t23h1.err" "$TMP/t23h2.out" "$TMP/t23h3.out" "$LOOP_DOPPLER_STATE" "$TMP/synth-key-c.pem" "$FP_C" <<'PY'
+import json, sys
+assert int(sys.argv[1]) != 0 and "did not return HTTP 401" in open(sys.argv[4]).read()
+assert int(sys.argv[2]) == 0 and "rotate_key_install=dry_run" in open(sys.argv[5]).read()
+assert int(sys.argv[3]) == 0 and "rotate_key_install=emergency_ok" in open(sys.argv[6]).read()
+assert f"new_fingerprint={sys.argv[9]}" in open(sys.argv[6]).read()
+dop = json.load(open(sys.argv[7]))
+assert dop["secrets"]["soleur-github-app/prd"]["CUSTOMER_GITHUB_APP_PRIVATE_KEY"] == open(sys.argv[8]).read()
+PY
+
+# T23i: rotate-key-verify fails closed on non-200 GET /app/installations?per_page=1
+init_loop_state "base"
+python3 -I - "$LOOP_SERVER_STATE" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1]))
+s["installations_list_status"] = 500
+json.dump(s, open(sys.argv[1], "w"))
+PY
+T23I_RC=0; run_loop_sut "t23i.out" "t23i.err" --stage rotate-key-verify || T23I_RC=$?
+check "T23i: rotate-key-verify fails closed when GET /app/installations?per_page=1 returns 500" bash -c "
+  [[ '$T23I_RC' -ne 0 ]] && grep -q 'GET /app/installations?per_page=1 failed' '$TMP/t23i.err'
+"
+
 # T24: #14426 fail-closed edge cases (soleur/prd leaks, empty --only-names, prd_retired error/stale, symlink/EVICTED pem, prd_retired tokens, flag cross-hints)
 init_loop_state "base"
 python3 -I - "$LOOP_DOPPLER_STATE" <<'PY'
@@ -1452,7 +1579,7 @@ d["secrets"]["soleur/prd"]["CUSTOMER_GITHUB_APP_PRIVATE_KEY"] = "leak"
 json.dump(d, open(sys.argv[1], "w"))
 PY
 T24A_RC=0; run_loop_sut "t24a.out" "t24a.err" --stage rotate-key-park || T24A_RC=$?
-check "T24a: refuses when CUSTOMER_GITHUB_APP_PRIVATE_KEY exists in soleur/prd" test "$T24A_RC" -ne 0
+check "T24a: refuses when CUSTOMER_GITHUB_APP_PRIVATE_KEY exists in soleur/prd" bash -c "[[ '$T24A_RC' -ne 0 ]] && grep -q 'leaked into Tier-A soleur/prd' '$TMP/t24a.err'"
 
 init_loop_state "base"
 python3 -I - "$LOOP_DOPPLER_STATE" <<'PY'
@@ -1462,7 +1589,7 @@ d["secrets"]["soleur/prd"]["CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED"] = "leak"
 json.dump(d, open(sys.argv[1], "w"))
 PY
 T24B_RC=0; run_loop_sut "t24b.out" "t24b.err" --stage rotate-key-verify || T24B_RC=$?
-check "T24b: refuses when CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED exists in soleur/prd" test "$T24B_RC" -ne 0
+check "T24b: refuses when CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED exists in soleur/prd" bash -c "[[ '$T24B_RC' -ne 0 ]] && grep -q 'leaked into Tier-A soleur/prd' '$TMP/t24b.err'"
 
 init_loop_state "base"
 python3 -I - "$LOOP_DOPPLER_STATE" <<'PY'
@@ -1472,7 +1599,7 @@ d["only_names_raw"] = {"soleur/prd": "{}"}
 json.dump(d, open(sys.argv[1], "w"))
 PY
 T24C_RC=0; run_loop_sut "t24c.out" "t24c.err" --stage rotate-key-park || T24C_RC=$?
-check "T24c: refuses when soleur/prd --only-names --json returns empty dict {}" test "$T24C_RC" -ne 0
+check "T24c: refuses when soleur/prd --only-names --json returns empty dict {}" bash -c "[[ '$T24C_RC' -ne 0 ]] && grep -q 'empty or non-object payload' '$TMP/t24c.err'"
 
 init_loop_state "base"
 python3 -I - "$LOOP_DOPPLER_STATE" "$TMP/synth-key-c.pem" <<'PY'
@@ -1492,16 +1619,24 @@ d["fail_only_names"] = "soleur-github-app/prd_retired"
 json.dump(d, open(sys.argv[1], "w"))
 PY
 T24E_RC=0; run_loop_sut "t24e.out" "t24e.err" --stage rotate-key-park || T24E_RC=$?
-check "T24e: rotate-key-park refuses transient prd_retired --only-names error" test "$T24E_RC" -ne 0
+check "T24e: rotate-key-park refuses transient prd_retired --only-names error" bash -c "[[ '$T24E_RC' -ne 0 ]] && grep -q 'failed to list secret names in Doppler soleur-github-app/prd_retired' '$TMP/t24e.err'"
 
+# T24f: split non-vacuous checks: park Key A first so symlink/EVICTED cannot fail on unparked state!
 init_loop_state "base"
 ln -sf "$TMP/synth-key-b.pem" "$TMP/symlink-key.pem"
 printf 'EVICTED_SEE_ADR_241\n' > "$TMP/evicted-cust.pem"
-T24F1_RC=0; run_loop_sut "t24f1.out" "t24f1.err" --stage rotate-key-install --pem-file "$TMP/symlink-key.pem" || T24F1_RC=$?
-T24F2_RC=0; run_loop_sut "t24f2.out" "t24f2.err" --stage rotate-key-install --pem-file "$TMP/evicted-cust.pem" || T24F2_RC=$?
 T24F3_RC=0; run_loop_sut "t24f3.out" "t24f3.err" --stage rotate-key-install --pem-file "$TMP/synth-key-b.pem" || T24F3_RC=$?
-check "T24f: rotate-key-install refuses symlink, EVICTED sentinel, and unparked state" bash -c "
-  [[ '$T24F1_RC' -ne 0 && '$T24F2_RC' -ne 0 && '$T24F3_RC' -ne 0 ]]
+check "T24f3: rotate-key-install refuses unparked state with explicit message" bash -c "
+  [[ '$T24F3_RC' -ne 0 ]] && grep -q 'CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED is absent' '$TMP/t24f3.err'
+"
+run_loop_sut "t24f-park.out" "t24f-park.err" --stage rotate-key-park --apply-doppler
+T24F1_RC=0; run_loop_sut "t24f1.out" "t24f1.err" --stage rotate-key-install --pem-file "$TMP/symlink-key.pem" || T24F1_RC=$?
+check "T24f1: rotate-key-install refuses symlink --pem-file (O_NOFOLLOW) on parked state" bash -c "
+  [[ '$T24F1_RC' -ne 0 ]] && grep -q 'regular non-symlink file' '$TMP/t24f1.err'
+"
+T24F2_RC=0; run_loop_sut "t24f2.out" "t24f2.err" --stage rotate-key-install --pem-file "$TMP/evicted-cust.pem" || T24F2_RC=$?
+check "T24f2: rotate-key-install refuses EVICTED_SEE_ADR_241 --pem-file on parked state" bash -c "
+  [[ '$T24F2_RC' -ne 0 ]] && grep -q 'eviction sentinel' '$TMP/t24f2.err'
 "
 
 init_loop_state "base"
@@ -1512,15 +1647,15 @@ d["tokens"]["soleur-github-app/prd_retired"] = [{"slug": "tok-1"}]
 json.dump(d, open(sys.argv[1], "w"))
 PY
 T24G_RC=0; run_loop_sut "t24g.out" "t24g.err" --stage rotate-key-verify || T24G_RC=$?
-check "T24g: rotate-key-verify refuses non-zero prd_retired service tokens" test "$T24G_RC" -ne 0
+check "T24g: rotate-key-verify refuses non-zero prd_retired service tokens" bash -c "[[ '$T24G_RC' -ne 0 ]] && grep -q 'must have 0 service tokens' '$TMP/t24g.err'"
 
 T24H1_RC=0; bash "$SUT" --stage rotate-key-park --apply >"$TMP/t24h1.out" 2>"$TMP/t24h1.err" || T24H1_RC=$?
 T24H2_RC=0; bash "$SUT" --stage redeliver-webhooks --since 2026-12-24T00:00:00Z --apply-doppler >"$TMP/t24h2.out" 2>"$TMP/t24h2.err" || T24H2_RC=$?
 T24H3_RC=0; bash "$SUT" --stage rotate-key-verify --expected-retired-fingerprint "$FP_A" >"$TMP/t24h3.out" 2>"$TMP/t24h3.err" || T24H3_RC=$?
-T24H4_RC=0; bash "$SUT" --stage rotate-key-verify --prune-retired >"$TMP/t24h4.out" 2>"$TMP/t24h4.err" || T24H4_RC=$?
+T24H4_RC=0; bash "$SUT" --stage rotate-key-verify --prune-retired --expect-retired-revoked --expected-retired-fingerprint "$FP_A" >"$TMP/t24h4.out" 2>"$TMP/t24h4.err" || T24H4_RC=$?
 T24H5_RC=0; bash "$SUT" --stage rotate-key-verify --apply-doppler >"$TMP/t24h5.out" 2>"$TMP/t24h5.err" || T24H5_RC=$?
 T24H6_RC=0; bash "$SUT" --stage rotate-key-park --status failed >"$TMP/t24h6.out" 2>"$TMP/t24h6.err" || T24H6_RC=$?
-check "T24h: cross-stage hints, rotate-key-verify flag deps, and unknown --status flag exit 2" bash -c "
+check "T24h: cross-stage hints, rotate-key-verify --prune-retired without --apply-doppler, and unknown --status flag exit 2" bash -c "
   [[ '$T24H1_RC' -eq 2 ]] && grep -qF -- '--apply-doppler' '$TMP/t24h1.err' \
     && [[ '$T24H2_RC' -eq 2 ]] && grep -qF -- '--apply' '$TMP/t24h2.err' \
     && [[ '$T24H3_RC' -eq 2 && '$T24H4_RC' -eq 2 && '$T24H5_RC' -eq 2 && '$T24H6_RC' -eq 2 ]]
@@ -1582,38 +1717,51 @@ T25B_RC=0
 run_loop_sut "t25b.out" "t25b.err" --stage redeliver-webhooks --apply \
   --since 2026-12-24T03:00:00Z --until 2026-12-24T04:00:00Z \
   --register "$VB_REG" --bindings "$VB_BIND_TWO" --audit-log "$AUDIT_APPLY" || T25B_RC=$?
-check "T25b: redeliver-webhooks --apply replays exactly the 4 bound candidates oldest-first (905,906,907,909)" \
-  python3 -I - "$T25B_RC" "$TMP/t25b.out" "$TMP/t25b.err" "$LOOP_SERVER_STATE" <<'PY'
-import json, sys
+check "T25b: redeliver-webhooks --apply replays exactly the 4 bound candidates oldest-first (905,906,907,909) and writes 0600 apply audit log" \
+  python3 -I - "$T25B_RC" "$TMP/t25b.out" "$TMP/t25b.err" "$LOOP_SERVER_STATE" "$AUDIT_APPLY" <<'PY'
+import json, os, stat, sys
 assert int(sys.argv[1]) == 0, open(sys.argv[3]).read()
 out = open(sys.argv[2]).read()
 srv = json.load(open(sys.argv[4]))
+audit_path = sys.argv[5]
 assert srv["redelivered_ids"] == ["905", "906", "907", "909"], srv["redelivered_ids"]
 assert "redelivery_status=ok" in out, out
 assert "redelivered_count=4" in out, out
+assert "retention_warning=" not in out, out
+assert stat.S_IMODE(os.stat(audit_path).st_mode) == 0o600
+rows = [json.loads(l) for l in open(audit_path, "r", encoding="utf-8") if l.strip()]
+redeliv = [r for r in rows if r.get("decision") == "redelivered"]
+assert [r["delivery_id"] for r in redeliv] == [905, 906, 907, 909], redeliv
+assert all(r["redelivery_http_status"] == 202 and r["mode"] == "apply" for r in redeliv)
+summary = rows[-1]
+assert summary.get("record_type") == "summary" and summary.get("redelivered_count") == 4
 PY
 
-# T26: Optional --installation-id filter in failed-only mode + --include-2xx gating & bound 2xx replay
+# T26: Optional --installation-id filter in failed-only mode + --include-2xx gating & bound 2xx replay + --event filter
 init_loop_state "redeliver_multi"
 T26A_RC=0
 run_loop_sut "t26a.out" "t26a.err" --stage redeliver-webhooks --apply \
   --since 2026-12-24T03:00:00Z --until 2026-12-24T04:00:00Z --installation-id 5001 \
   --register "$VB_REG" --bindings "$VB_BIND_TWO" || T26A_RC=$?
-check "T26a: optional --installation-id in failed-only mode filters strictly to bound 5001 (905, 909)" \
-  python3 -I - "$T26A_RC" "$LOOP_SERVER_STATE" <<'PY'
+check "T26a: optional --installation-id in failed-only mode filters strictly to bound 5001 (905, 909) with separate filter counter" \
+  python3 -I - "$T26A_RC" "$LOOP_SERVER_STATE" "$TMP/t26a.out" <<'PY'
 import json, sys
 assert int(sys.argv[1]) == 0
 srv = json.load(open(sys.argv[2]))
+out = open(sys.argv[3]).read()
 assert srv["redelivered_ids"] == ["905", "909"], srv["redelivered_ids"]
+assert "skipped_installation_filter_count=" in out and "skipped_installation_filter_count=0" not in out, out
 PY
 
 T26B1_RC=0; run_loop_sut "t26b1.out" "t26b1.err" --stage redeliver-webhooks --since 2026-12-24T03:00:00Z --until 2026-12-24T04:00:00Z --include-2xx --register "$VB_REG" --bindings "$VB_BIND_TWO" || T26B1_RC=$?
 T26B2_RC=0; run_loop_sut "t26b2.out" "t26b2.err" --stage redeliver-webhooks --since 2026-12-24T03:00:00Z --include-2xx --installation-id 5001 --register "$VB_REG" --bindings "$VB_BIND_TWO" || T26B2_RC=$?
 T26B3_RC=0; run_loop_sut "t26b3.out" "t26b3.err" --stage redeliver-webhooks --since 2026-12-20T00:00:00Z --until 2026-12-24T00:00:00Z --include-2xx --installation-id 5001 --register "$VB_REG" --bindings "$VB_BIND_TWO" || T26B3_RC=$?
 init_loop_state "redeliver_multi"
+: > "$LOOP_SERVER_LOG"
 T26B4_RC=0; run_loop_sut "t26b4.out" "t26b4.err" --stage redeliver-webhooks --since 2026-12-24T03:00:00Z --until 2026-12-24T04:00:00Z --include-2xx --installation-id 5004 --apply --register "$VB_REG" --bindings "$VB_BIND_TWO" || T26B4_RC=$?
-check "T26b: --include-2xx enforces --installation-id + --until <= 72h and aborts on unbound target before scan" bash -c "
-  [[ '$T26B1_RC' -eq 2 && '$T26B2_RC' -eq 2 && '$T26B3_RC' -eq 2 && '$T26B4_RC' -ne 0 ]]
+check "T26b: --include-2xx enforces --installation-id + --until <= 72h and aborts on unbound target before any /app/hook/deliveries fetch" bash -c "
+  [[ '$T26B1_RC' -eq 2 && '$T26B2_RC' -eq 2 && '$T26B3_RC' -eq 2 && '$T26B4_RC' -ne 0 ]] \
+    && ! grep -q '/app/hook/deliveries' '$LOOP_SERVER_LOG'
 "
 
 init_loop_state "redeliver_multi"
@@ -1627,6 +1775,19 @@ import json, sys
 assert int(sys.argv[1]) == 0
 srv = json.load(open(sys.argv[2]))
 assert srv["redelivered_ids"] == ["903", "905", "909"], srv["redelivered_ids"]
+PY
+
+init_loop_state "redeliver_multi"
+T26D_RC=0
+run_loop_sut "t26d.out" "t26d.err" --stage redeliver-webhooks --apply --event push \
+  --since 2026-12-24T03:00:00Z --until 2026-12-24T04:00:00Z \
+  --register "$VB_REG" --bindings "$VB_BIND_TWO" || T26D_RC=$?
+check "T26d: --event push filters strictly to push deliveries (907 only)" \
+  python3 -I - "$T26D_RC" "$LOOP_SERVER_STATE" <<'PY'
+import json, sys
+assert int(sys.argv[1]) == 0
+srv = json.load(open(sys.argv[2]))
+assert srv["redelivered_ids"] == ["907"], srv["redelivered_ids"]
 PY
 
 # T27: Healthy empty committed_ids baseline + corrupted Doppler preserving DOGFOOD_ACCOUNT_IDS + installation lookup 429 abort
@@ -1689,6 +1850,56 @@ import json, sys
 assert int(sys.argv[1]) != 0
 assert "redelivery_status=rate_limited" in open(sys.argv[2]).read()
 assert json.load(open(sys.argv[3]))["redelivered_ids"] == []
+PY
+
+# T27d: Gate-A active-set parity (P1): uncommitted --supersedes staging key sharing account_id does NOT degrade active committed records;
+# and one missing committed record degrades config while preserving valid sibling committed record!
+init_loop_state "redeliver_multi"
+python3 -I - "$LOOP_DOPPLER_STATE" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+# Add uncommitted DPA-2026-SUPER sharing account_id 770001 (supersession staging!)
+d["secrets"]["soleur/prd"]["CUSTOMER_GITHUB_APP_BINDINGS"] = json.dumps({
+    "DPA-2026-001": {"account_id": 770001, "installation_id": 5001},
+    "DPA-2026-002": {"account_id": 770002},
+    "DPA-2026-SUPER": {"account_id": 770001, "installation_id": 5001},
+}, separators=(",", ":"))
+json.dump(d, open(sys.argv[1], "w"))
+PY
+T27D1_RC=0
+run_loop_sut "t27d1.out" "t27d1.err" --stage redeliver-webhooks --apply \
+  --since 2026-12-24T03:00:00Z --until 2026-12-24T04:00:00Z \
+  --register "$VB_REG" --bindings "$VB_BIND_TWO" || T27D1_RC=$?
+check "T27d1: uncommitted supersession staging key sharing account_id does NOT degrade Gate-A redelivery" \
+  python3 -I - "$T27D1_RC" "$TMP/t27d1.out" "$LOOP_SERVER_STATE" <<'PY'
+import json, sys
+assert int(sys.argv[1]) == 0
+out = open(sys.argv[2]).read()
+assert "gate_a_config_degraded=false" in out, out
+assert json.load(open(sys.argv[3]))["redelivered_ids"] == ["905", "906", "907", "909"]
+PY
+
+init_loop_state "redeliver_multi"
+python3 -I - "$LOOP_DOPPLER_STATE" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+# DPA-2026-002 missing from Doppler while DPA-2026-001 is valid
+d["secrets"]["soleur/prd"]["CUSTOMER_GITHUB_APP_BINDINGS"] = json.dumps({
+    "DPA-2026-001": {"account_id": 770001, "installation_id": 5001},
+}, separators=(",", ":"))
+json.dump(d, open(sys.argv[1], "w"))
+PY
+T27D2_RC=0
+run_loop_sut "t27d2.out" "t27d2.err" --stage redeliver-webhooks --apply \
+  --since 2026-12-24T03:00:00Z --until 2026-12-24T04:00:00Z \
+  --register "$VB_REG" --bindings "$VB_BIND_TWO" || T27D2_RC=$?
+check "T27d2: missing committed record degrades config while preserving valid sibling committed record (905,906,909)" \
+  python3 -I - "$T27D2_RC" "$TMP/t27d2.out" "$LOOP_SERVER_STATE" <<'PY'
+import json, sys
+assert int(sys.argv[1]) == 0
+out = open(sys.argv[2]).read()
+assert "gate_a_config_degraded=true" in out, out
+assert json.load(open(sys.argv[3]))["redelivered_ids"] == ["905", "906", "909"]
 PY
 
 # T28: Mid-batch 401/429/500, --max-redeliveries cap + last_queued_delivered_at, 72h warning, malicious Link, --audit-log containment
@@ -1766,8 +1977,17 @@ T28E1_RC=0; run_loop_sut "t28e1.out" "t28e1.err" --stage redeliver-webhooks --si
 T28E2_RC=0; run_loop_sut "t28e2.out" "t28e2.err" --stage redeliver-webhooks --since 2026-12-24T03:00:00Z --audit-log "$TMP/sym-audit.jsonl" --register "$VB_REG" --bindings "$VB_BIND_EMPTY" || T28E2_RC=$?
 T28E3_RC=0; run_loop_sut "t28e3.out" "t28e3.err" --stage redeliver-webhooks --since 2026-12-24T03:00:00Z --audit-log "$REPO_ROOT/audit-should-refuse.jsonl" --register "$VB_REG" --bindings "$VB_BIND_EMPTY" || T28E3_RC=$?
 T28E4_RC=0; run_loop_sut "t28e4.out" "t28e4.err" --stage redeliver-webhooks --since 2026-12-24T03:00:00Z --audit-log "$TMP/fake-wt/sub/audit.jsonl" --register "$VB_REG" --bindings "$VB_BIND_EMPTY" || T28E4_RC=$?
-check "T28e: --audit-log refuses existing file (O_EXCL), symlink, REPO_ROOT, and worktree .git file (rc=2)" bash -c "
-  [[ '$T28E1_RC' -eq 2 && '$T28E2_RC' -eq 2 && '$T28E3_RC' -eq 2 && '$T28E4_RC' -eq 2 ]]
+check "T28e: --audit-log refuses existing file (O_EXCL), symlink, REPO_ROOT, worktree .git, missing parent, and trailing slash (rc=2)" bash -c "
+  [[ '$T28E1_RC' -eq 2 ]] && grep -q 'O_EXCL' '$TMP/t28e1.err' \
+    && [[ '$T28E2_RC' -eq 2 ]] && grep -q 'refuses symlinks' '$TMP/t28e2.err' \
+    && [[ '$T28E3_RC' -eq 2 ]] && grep -q 'outside the git repository' '$TMP/t28e3.err' \
+    && [[ '$T28E4_RC' -eq 2 ]] && grep -q 'inside any git repository' '$TMP/t28e4.err'
+"
+T28E5_RC=0; run_loop_sut "t28e5.out" "t28e5.err" --stage redeliver-webhooks --since 2026-12-24T03:00:00Z --audit-log "$TMP/no-such-parent/audit.jsonl" --register "$VB_REG" --bindings "$VB_BIND_EMPTY" || T28E5_RC=$?
+T28E6_RC=0; run_loop_sut "t28e6.out" "t28e6.err" --stage redeliver-webhooks --since 2026-12-24T03:00:00Z --audit-log "$TMP/trailing/" --register "$VB_REG" --bindings "$VB_BIND_EMPTY" || T28E6_RC=$?
+check "T28e2: --audit-log preflight rejects missing parent dir and trailing slash before any POST (rc=2)" bash -c "
+  [[ '$T28E5_RC' -eq 2 ]] && grep -q 'parent directory does not exist' '$TMP/t28e5.err' \
+    && [[ '$T28E6_RC' -eq 2 ]] && grep -q 'not a directory' '$TMP/t28e6.err'
 "
 
 init_loop_state "base"
@@ -1775,12 +1995,146 @@ T28F_RC=0
 run_loop_sut "t28f.out" "t28f.err" --stage redeliver-webhooks \
   --since 2026-12-10T00:00:00Z --until 2026-12-10T01:00:00Z \
   --register "$VB_REG" --bindings "$VB_BIND_EMPTY" || T28F_RC=$?
-check "T28f: --since older than 72h emits retention_warning=since_older_than_72h" bash -c "
+check "T28f: --since older than 72h emits retention_warning=since_older_than_72h (frozen clock)" bash -c "
   [[ '$T28F_RC' -eq 0 ]] && grep -q '^retention_warning=since_older_than_72h$' '$TMP/t28f.out'
 "
 
+# T28g: mid-batch 401 retry recovery ([401, 202]) and 3x401 auth_aborted with safe contiguous watermark (P1)
+init_loop_state "redeliver_multi"
+python3 -I - "$LOOP_SERVER_STATE" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1]))
+s["post_status_by_id"] = {"906": [401, 202]}
+json.dump(s, open(sys.argv[1], "w"))
+PY
+T28G1_RC=0
+run_loop_sut "t28g1.out" "t28g1.err" --stage redeliver-webhooks --apply \
+  --since 2026-12-24T03:00:00Z --until 2026-12-24T04:00:00Z \
+  --register "$VB_REG" --bindings "$VB_BIND_TWO" || T28G1_RC=$?
+check "T28g1: mid-batch [401, 202] recovers via fresh-JWT retry and delivers all 4 items" bash -c "
+  [[ '$T28G1_RC' -eq 0 ]] && grep -q '^redelivery_status=ok$' '$TMP/t28g1.out' && grep -q '^redelivered_count=4$' '$TMP/t28g1.out'
+"
+
+init_loop_state "redeliver_multi"
+python3 -I - "$LOOP_SERVER_STATE" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1]))
+s["post_status_by_id"] = {"906": [401, 401, 401]}
+json.dump(s, open(sys.argv[1], "w"))
+PY
+T28G2_RC=0
+run_loop_sut "t28g2.out" "t28g2.err" --stage redeliver-webhooks --apply \
+  --since 2026-12-24T03:00:00Z --until 2026-12-24T04:00:00Z \
+  --register "$VB_REG" --bindings "$VB_BIND_TWO" || T28G2_RC=$?
+check "T28g2: mid-batch 3x401 aborts batch (auth_aborted, not_attempted_count=2, watermark stops at 905)" bash -c "
+  [[ '$T28G2_RC' -ne 0 ]] \
+    && grep -q '^redelivery_status=auth_aborted$' '$TMP/t28g2.out' \
+    && grep -q '^not_attempted_count=2$' '$TMP/t28g2.out' \
+    && grep -q '^last_queued_delivered_at=2026-12-24T03:20:00Z$' '$TMP/t28g2.out'
+"
+
+# T28h: mid-batch 404 continues remaining items (partial_failure) and stops watermark before failed 906
+init_loop_state "redeliver_multi"
+python3 -I - "$LOOP_SERVER_STATE" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1]))
+s["post_status_by_id"] = {"906": [404]}
+json.dump(s, open(sys.argv[1], "w"))
+PY
+T28H_RC=0
+run_loop_sut "t28h.out" "t28h.err" --stage redeliver-webhooks --apply \
+  --since 2026-12-24T03:00:00Z --until 2026-12-24T04:00:00Z \
+  --register "$VB_REG" --bindings "$VB_BIND_TWO" || T28H_RC=$?
+check "T28h: mid-batch 404 continues remaining items (partial_failure) and stops watermark at 905" bash -c "
+  [[ '$T28H_RC' -ne 0 ]] \
+    && grep -q '^redelivery_status=partial_failure$' '$TMP/t28h.out' \
+    && grep -q '^redelivered_count=3$' '$TMP/t28h.out' \
+    && grep -q '^last_queued_delivered_at=2026-12-24T03:20:00Z$' '$TMP/t28h.out'
+"
+
+# T28i: GET /app/hook/deliveries HTTP 403 rate-limit vs non-rate-limit
+init_loop_state "base"
+python3 -I - "$LOOP_SERVER_STATE" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1]))
+s["delivery_global_status"] = 403
+s["delivery_global_headers"] = {"X-RateLimit-Remaining": "0"}
+json.dump(s, open(sys.argv[1], "w"))
+PY
+T28I1_RC=0; run_loop_sut "t28i1.out" "t28i1.err" --stage redeliver-webhooks --since 2026-12-24T03:00:00Z --register "$VB_REG" --bindings "$VB_BIND_EMPTY" || T28I1_RC=$?
+python3 -I - "$LOOP_SERVER_STATE" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1]))
+s["delivery_global_status"] = 403
+s["delivery_global_headers"] = {}
+json.dump(s, open(sys.argv[1], "w"))
+PY
+T28I2_RC=0; run_loop_sut "t28i2.out" "t28i2.err" --stage redeliver-webhooks --since 2026-12-24T03:00:00Z --register "$VB_REG" --bindings "$VB_BIND_EMPTY" || T28I2_RC=$?
+check "T28i: GET /app/hook/deliveries 403+X-RateLimit-Remaining:0 emits rate_limited; plain 403 emits HTTP 403 error" bash -c "
+  [[ '$T28I1_RC' -ne 0 ]] && grep -q '^redelivery_status=rate_limited$' '$TMP/t28i1.out' \
+    && [[ '$T28I2_RC' -ne 0 ]] && ! grep -q 'rate_limited' '$TMP/t28i2.out' && grep -q 'returned HTTP 403' '$TMP/t28i2.err'
+"
+
+# T28j: MAX_DELIVERY_PAGES cap and pagination cycle fail closed
+init_loop_state "base"
+python3 -I - "$LOOP_SERVER_STATE" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1]))
+s["infinite_pages"] = True
+json.dump(s, open(sys.argv[1], "w"))
+PY
+T28J1_RC=0; run_loop_sut "t28j1.out" "t28j1.err" --stage redeliver-webhooks --since 2026-12-24T03:00:00Z --register "$VB_REG" --bindings "$VB_BIND_EMPTY" || T28J1_RC=$?
+init_loop_state "redeliver_multi"
+python3 -I - "$LOOP_SERVER_STATE" "$LOOP_API_BASE" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1]))
+s["delivery_next_links"] = {"1": f'<{sys.argv[2]}/app/hook/deliveries?per_page=100>; rel="next"'}
+json.dump(s, open(sys.argv[1], "w"))
+PY
+T28J2_RC=0; run_loop_sut "t28j2.out" "t28j2.err" --stage redeliver-webhooks --since 2026-12-24T03:00:00Z --register "$VB_REG" --bindings "$VB_BIND_EMPTY" || T28J2_RC=$?
+check "T28j: MAX_DELIVERY_PAGES emits pagination_cap_reached with hint; Link cycle aborts" bash -c "
+  [[ '$T28J1_RC' -ne 0 ]] && grep -q '^redelivery_status=pagination_cap_reached$' '$TMP/t28j1.out' && grep -q 'narrow --since/--until' '$TMP/t28j1.err' \
+    && [[ '$T28J2_RC' -ne 0 ]] && grep -q 'pagination cycle' '$TMP/t28j2.err'
+"
+
+# T28k: fractional-second delivered_at ordering, --until exclusion of .500Z, whole-second normalized watermark,
+# future --since, ungated BOOTSTRAP_NOW_UTC, and 64-bit integer wraparound on --max-redeliveries
+init_loop_state "base"
+python3 -I - "$LOOP_SERVER_STATE" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1]))
+s["delivery_pages"] = {
+    "1": [
+        # .500Z after --until 04:00:00Z MUST be excluded by --until!
+        {"id": 953, "guid": "g-after-until", "delivered_at": "2026-12-24T04:00:00.500Z", "redelivery": False, "status": "500", "status_code": 500, "event": "push", "action": None, "installation_id": 5001, "repository_id": 8801},
+        # .500Z 2xx recovery AFTER 03:10:00Z failure MUST suppress the failure!
+        {"id": 952, "guid": "g-subsec-ok", "delivered_at": "2026-12-24T03:10:00.500Z", "redelivery": True, "status": "OK", "status_code": 200, "event": "push", "action": None, "installation_id": 5001, "repository_id": 8801},
+        {"id": 951, "guid": "g-subsec-ok", "delivered_at": "2026-12-24T03:10:00Z", "redelivery": False, "status": "500", "status_code": 500, "event": "push", "action": None, "installation_id": 5001, "repository_id": 8801},
+        # Two fractional failures -> cap 1 emits normalized whole-second last_queued_delivered_at
+        {"id": 950, "guid": "g-f2", "delivered_at": "2026-12-24T03:20:00.750Z", "redelivery": False, "status": "500", "status_code": 500, "event": "push", "action": None, "installation_id": 5001, "repository_id": 8801},
+        {"id": 949, "guid": "g-f1", "delivered_at": "2026-12-24T03:15:00.250Z", "redelivery": False, "status": "500", "status_code": 500, "event": "push", "action": None, "installation_id": 5001, "repository_id": 8801},
+    ]
+}
+json.dump(s, open(sys.argv[1], "w"))
+PY
+T28K1_RC=0; run_loop_sut "t28k1.out" "t28k1.err" --stage redeliver-webhooks --max-redeliveries 1 \
+  --since 2026-12-24T03:00:00Z --until 2026-12-24T04:00:00Z \
+  --register "$VB_REG" --bindings "$VB_BIND_TWO" || T28K1_RC=$?
+T28K2_RC=0; run_loop_sut "t28k2.out" "t28k2.err" --stage redeliver-webhooks --since 2026-12-25T00:00:00Z --register "$VB_REG" --bindings "$VB_BIND_EMPTY" || T28K2_RC=$?
+T28K3_RC=0; BOOTSTRAP_NOW_UTC=2026-12-24T05:00:00Z bash "$SUT" --stage redeliver-webhooks --since 2026-12-24T03:00:00Z >"$TMP/t28k3.out" 2>"$TMP/t28k3.err" || T28K3_RC=$?
+T28K4_RC=0; bash "$SUT" --stage redeliver-webhooks --since 2026-12-24T03:00:00Z --max-redeliveries 18446744073709551617 >"$TMP/t28k4.out" 2>"$TMP/t28k4.err" || T28K4_RC=$?
+check "T28k: sub-second timestamps exact, watermark normalized, future --since/ungated clock/2^64+1 cap rejected (rc=2)" bash -c "
+  [[ '$T28K1_RC' -eq 0 ]] \
+    && grep -q '^eligible_count=2$' '$TMP/t28k1.out' \
+    && grep -q '^skipped_already_succeeded_count=1$' '$TMP/t28k1.out' \
+    && grep -q '^last_queued_delivered_at=2026-12-24T03:15:00Z$' '$TMP/t28k1.out' \
+    && [[ '$T28K2_RC' -eq 2 ]] && grep -q 'cannot be in the future' '$TMP/t28k2.err' \
+    && [[ '$T28K3_RC' -eq 2 ]] && grep -q 'BOOTSTRAP_NOW_UTC override refused' '$TMP/t28k3.err' \
+    && [[ '$T28K4_RC' -eq 2 ]] && grep -q 'between 1 and 200' '$TMP/t28k4.err'
+"
+
 echo "=== Results: $PASS/$TOTAL passed, $FAIL failed ==="
-MIN_TOTAL=123
+MIN_TOTAL=141
 if [[ "$TOTAL" -lt "$MIN_TOTAL" ]]; then
   printf '[FATAL] anti-vacuity floor: only %d/%d checks ran\n' "$TOTAL" "$MIN_TOTAL" >&2
   exit 1

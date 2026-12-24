@@ -8,7 +8,7 @@
 # bc_curl stdin transport and shredded 0600 RAM tmpfs. Strictly ops-only.
 #
 # Usage:
-#   bash scripts/ops-github-app-webhook-align.sh [--domain app.soleur.ai|app.dev.soleur.ai]
+#   bash scripts/ops-github-app-webhook-align.sh [--domain app.soleur.ai|app.dev.soleur.ai] [--dry-run]
 set -euo pipefail
 
 # Refuse to run under xtrace (#7797): must fire BEFORE sourcing libraries or reading Doppler.
@@ -31,11 +31,12 @@ readonly OPS_APP_SLUG="soleur-ai"
 readonly CANONICAL_GITHUB_API_BASE="https://api.github.com"
 
 APP_DOMAIN="app.soleur.ai"
+DRY_RUN=0
 
 usage() {
   cat <<'EOF'
 Usage:
-  ops-github-app-webhook-align.sh [--domain app.soleur.ai|app.dev.soleur.ai]
+  ops-github-app-webhook-align.sh [--domain app.soleur.ai|app.dev.soleur.ai] [--dry-run]
 EOF
 }
 
@@ -45,6 +46,10 @@ while [[ $# -gt 0 ]]; do
       [[ $# -ge 2 ]] || { printf 'ERROR: --domain requires a value\n' >&2; exit 2; }
       APP_DOMAIN="$2"
       shift 2
+      ;;
+    --dry-run)
+      DRY_RUN=1
+      shift
       ;;
     -h|--help)
       usage
@@ -59,7 +64,10 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "$APP_DOMAIN" in
-  app.soleur.ai|app.dev.soleur.ai) ;;
+  app.soleur.ai) ;;
+  app.dev.soleur.ai)
+    printf 'WARNING: --domain app.dev.soleur.ai targets the single production soleur-ai App from soleur-github-app/prd\n' >&2
+    ;;
   *)
     printf 'ERROR: --domain must be app.soleur.ai or app.dev.soleur.ai (got: %s)\n' "$APP_DOMAIN" >&2
     exit 2
@@ -69,8 +77,8 @@ esac
 # Strict canonical origin pinning (loopback-only or canonical https://api.github.com under test seam).
 GITHUB_API_BASE="${OPS_WEBHOOK_ALIGN_GITHUB_API_BASE:-$CANONICAL_GITHUB_API_BASE}"
 RETRY_SLEEP="${OPS_WEBHOOK_ALIGN_RETRY_SLEEP:-2}"
-if [[ ! "$RETRY_SLEEP" =~ ^[0-9]+$ ]]; then
-  printf 'ERROR: OPS_WEBHOOK_ALIGN_RETRY_SLEEP must be a non-negative integer\n' >&2
+if [[ ! "$RETRY_SLEEP" =~ ^(0|[1-9][0-9]*)$ ]]; then
+  printf 'ERROR: OPS_WEBHOOK_ALIGN_RETRY_SLEEP must be a non-negative integer without leading zeros\n' >&2
   exit 2
 fi
 
@@ -88,8 +96,13 @@ if any(ord(c) < 0x20 or ord(c) == 0x7f for c in api_base) or "\\" in api_base:
     sys.stderr.write("ERROR: invalid characters in OPS_WEBHOOK_ALIGN_GITHUB_API_BASE\n")
     sys.exit(2)
 if api_base.rstrip("/") != canonical:
-    p = urllib.parse.urlsplit(api_base)
-    if p.scheme != "http" or p.hostname not in ("127.0.0.1", "localhost") or p.port is None:
+    try:
+        p = urllib.parse.urlsplit(api_base)
+        port = p.port
+    except ValueError:
+        sys.stderr.write("ERROR: invalid port in OPS_WEBHOOK_ALIGN_GITHUB_API_BASE\n")
+        sys.exit(2)
+    if p.scheme != "http" or p.hostname not in ("127.0.0.1", "localhost") or port is None:
         sys.stderr.write("ERROR: test seam requires loopback http://127.0.0.1:<port> or http://localhost:<port>\n")
         sys.exit(2)
     if p.username is not None or p.password is not None or p.fragment:
@@ -224,7 +237,8 @@ with os.fdopen(fd, "w", encoding="utf-8") as f:
 PY
 shred_file "$RAW_PEM_FILE"
 
-if ! openssl pkey -in "$PEM_FILE" -check -noout >/dev/null 2>&1; then
+if ! env -u OPENSSL_CONF -u OPENSSL_MODULES -u OPENSSL_ENGINES -u LD_PRELOAD -u LD_AUDIT \
+  openssl pkey -in "$PEM_FILE" -passin pass: -check -noout </dev/null >/dev/null 2>&1; then
   printf 'ERROR: GITHUB_APP_PRIVATE_KEY failed openssl pkey validation\n' >&2
   exit 1
 fi
@@ -282,7 +296,8 @@ header = b64url(json.dumps({"alg": "RS256", "typ": "JWT"}, separators=(",", ":")
 payload = b64url(json.dumps({"iss": app_id, "iat": now - 60, "exp": now + 300}, separators=(",", ":")).encode("utf-8"))
 signing_input = f"{header}.{payload}".encode("ascii")
 proc = subprocess.run(
-    ["openssl", "dgst", "-sha256", "-sign", pem_path],
+    ["env", "-u", "OPENSSL_CONF", "-u", "OPENSSL_MODULES", "-u", "OPENSSL_ENGINES", "-u", "LD_PRELOAD", "-u", "LD_AUDIT",
+     "openssl", "dgst", "-sha256", "-sign", pem_path],
     input=signing_input,
     stdout=subprocess.PIPE,
     stderr=subprocess.PIPE,
@@ -312,7 +327,7 @@ ops_gh_api() {
 
   local attempt=1 code="" rc=0
   while true; do
-    _GH_JWT="$(mint_ops_jwt)"
+    _GH_JWT="$(mint_ops_jwt)" || return 1
     if [[ "$body_name" != "/dev/null" ]]; then
       : > "$WORK_DIR/$body_name"
     fi
@@ -380,6 +395,16 @@ PY
 }
 
 verify_ops_app_identity
+
+if [[ "$DRY_RUN" -eq 1 ]]; then
+  shred_file "$HOOK_FILE"
+  shred_file "$PEM_FILE"
+  printf 'webhook_align=dry_run\n'
+  printf 'app=%s\n' "$OPS_APP_SLUG"
+  printf 'domain=%s\n' "$APP_DOMAIN"
+  printf 'endpoint=/api/webhooks/github\n'
+  exit 0
+fi
 
 if ! ops_gh_api "PATCH" "${GITHUB_API_BASE}/app/hook/config" "/dev/null" "$HOOK_FILE"; then
   exit 1
