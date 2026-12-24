@@ -848,10 +848,21 @@ else
   fail "19: rc1=$_r19_rc1 rc2=$_r19_rc2 err1=[$(cat "$TESTROOT/r19-1.err")] err2=[$(cat "$TESTROOT/r19-2.err")]"
 fi
 
+# ---- Row 20 (#13221): the compatibility level is part of the key ------------------------------------
+# BASH_COMPAT changes what the extraction patterns match, so a selection made under one level is not served to another.
+cases=$((cases + 1))
+_r20="$( unset BASH_COMPAT
+  # shellcheck source=/dev/null
+  source "$CACHELIB"; _SC_ROOT="$R2_DIR"
+  _a="$(_sc_key tree README.md)"; _b="$(_sc_key tree README.md)"; BASH_COMPAT=4.2; _c="$(_sc_key tree README.md)"
+  [[ -n "$_a" && "$_a" == "$_b" && -n "$_c" ]] || { echo "no stable key: '$_a' '$_b' '$_c'"; exit 0; }
+  [[ "$_a" != "$_c" ]] && echo differs || echo same )"
+if [[ "$_r20" == "differs" ]]; then pass "20: another BASH_COMPAT gives another selection key"; else fail "20: ${_r20:0:200}"; fi
+
 printf '\n=== Results: %s passed, %s failed (%s cases) ===\n' "$PASS" "$FAIL" "$cases"
 
 # ANTI-VACUITY FLOOR (AP-023) — call-site `cases` count; raise in lockstep when adding rows.
-MIN_CASES=19
+MIN_CASES=20
 if (( cases < MIN_CASES )); then
   printf 'FAIL: only %s cases ran (expected >= %s)\n' "$cases" "$MIN_CASES" >&2
   exit 1
