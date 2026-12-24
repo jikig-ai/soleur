@@ -4383,12 +4383,13 @@ export const realSdkQueryFactory: QueryFactory = async (
       }
       // CPO fix-round P1: the read text offers the web-access-off remedy only at broker posture `off` (flag 0).
       if (webEgress !== undefined && webEgressEntitled) {
-        // A fork-network refusal already showed that the repository is not public, so "a new conversation tries again" is wrong.
-        const reason =
-          brokerRefusedForkNetwork && readRegistration.reason === "visibility-unknown" ? "repo-private" : readRegistration.reason;
         const text = readRegistration.registered
           ? ccGithubReadPromptAddendum(brokerPosture.kind)
-          : ccGithubReadUnavailableLine(reason, brokerPosture.kind);
+          : ccGithubReadUnavailableLine(
+              // A fork-network refusal already showed that the repository is not public, so "a new conversation tries again" is wrong.
+              brokerRefusedForkNetwork && readRegistration.reason === "visibility-unknown" ? "repo-private" : readRegistration.reason,
+              brokerPosture.kind,
+            );
         if (text) githubReadPromptSuffix = `\n\n${text}`;
       }
     }

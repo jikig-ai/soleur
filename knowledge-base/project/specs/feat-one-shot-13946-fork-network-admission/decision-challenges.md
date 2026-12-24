@@ -42,4 +42,21 @@
 
 **Notes for the confirmation (review, 2026-12-24).** On point 1: a public repository passes even when its fork fields are missing, so "missing fork fields refuse" holds for every repository that is not explicitly public. On point 6: Flagsmith decides whether the broker is on; `FLAG_CREDENTIAL_BROKER` is only its mirror, so both are read.
 
-**Result:** pending until the diff exists.
+**Result (CLO, 2026-12-24, at `945490be51`): confirmed with conditions.** Internal sign-off, not external counsel.
+
+1. Confirmed with a correction: read "every repository not explicitly public". A public repository that passes without its fork fields is acceptable, because only a literal `private: false` passes and the token exposes nothing there that is not already public.
+2. Confirmed with a correction: the revoke is tried once and not waited for. There is no fallback to an unscoped token.
+3. Confirmed with a correction: the Sentry event also carries constant `feature`, `op` and fingerprint. No unlisted data field.
+4. Confirmed.
+5. Confirmed.
+6. Confirmed by diff. The lead read the flag: `credential-broker` is off in Flagsmith and the mirror reads 0 in dev and prd.
+
+Neither attestation re-opens, and no legal document changes in this PR. **The CLO corrects their earlier ruling that every line of the attestations stays true:** the B-11 internal notice (s.1.1, s.1.4) says allowlisted private repositories can be read with the token, which will be false for those this check refuses.
+
+Conditions:
+
+- Before ready: this result is recorded, with the correction above.
+- Before the merge: the #13946 text says FR-S2 closes only once the check is live in production, and carries the notice correction as a line that blocks any flag-on.
+- Before any flag-on, dev included: the notice is corrected before anyone receives `b11-v1` (if someone already has, the CLO rules on a new version), DPIA memo section 15 item 10 is amended, and the check is live. Before prd: one admitted private dev session.
+
+These record edits need no new confirmation. A further server change does.

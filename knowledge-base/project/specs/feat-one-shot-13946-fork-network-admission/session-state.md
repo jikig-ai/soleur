@@ -96,3 +96,19 @@ A fix after the verification pass, so it escalates: `fix-round-cap: escalate esc
 
 Production role check (data-integrity's open question): the role bypasses row-level security and the join returns rows, so no row
 means no such conversation. Read-only, no row contents read.
+
+### Second escalated panel at 945490be51 (9 of 9 seats: P1 0, P2 0, P3 16)
+
+| defect key | seats | disposition |
+|---|---|---|
+| "The Action above does not apply" also drops "resolve the Sentry issue; never archive it" | 8 of 9 | filed on #13946 (PR 2 line); the runbook's opening section still states the rule for every issue |
+| Exception no longer points to the lookup, says the field is unlogged, or names our own schema change as a cause | user-impact, architecture, code-quality | filed on #13946 (PR 2 line) |
+| Lookup: newest event only, time match, `extra` path, `--redact` | git-history, security | filed on #13946 (PR 2 line) |
+| Plan edited in place | git-history | not changed: the plan is new on this branch |
+
+CLO confirmation at the same head: confirmed with conditions, recorded in `decision-challenges.md`.
+
+### Affected gate at 945490be51: 2 unit failures, stopped after that
+
+- `test/cc-github-read-prompt.test.ts` pins the shape of the block that appends the read-tools text. `ae536f9c9b` put a line inside it, and the lead's own test list did not include that file. Fixed by moving the logic, no behaviour change.
+- `test/git-auth.test.ts` failed on this machine only: a review seat had left a file at `/tmp/x`, the path that test uses as a folder. File removed.
