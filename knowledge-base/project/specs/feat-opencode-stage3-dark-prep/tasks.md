@@ -69,13 +69,13 @@
 
 ## Phase 5: Architecture, WBS v2.5 Accounting & Final Verification
 
-- [ ] 5.1 Update architecture and WBS records:
-  - [ ] 5.1.1 Append `2026-12-24` Stage-2.5b addendum to `knowledge-base/engineering/architecture/decisions/ADR-349-opencode-vendor-neutral-sandbox-engine.md` (keeping `status: adopting`).
-  - [ ] 5.1.2 Update `knowledge-base/engineering/architecture/diagrams/model.c4` and `knowledge-base/engineering/architecture/nfr-register.md` (`64 MiB -> 512 MiB`, `207-211 -> 207-212`, W38/W31 dark status).
-  - [ ] 5.1.3 Append distinct `§Stage-2.5b` actuals window to `knowledge-base/engineering/operations/references/opencode-stage3-wbs-v2.5.md` preserving 45-package conservation, `W29`/`W45`/`D7` `UNESTIMATED` locks, `$0.00` spend, `#14417` unenrolled, and `OPENCODE_PRODUCTION_ROUTES` `UNVERIFIED`.
-- [ ] 5.2 Verify frozen legal files (`git diff --quiet origin/main...HEAD -- docs/legal/terms-and-conditions.md docs/legal/sub-processors.md knowledge-base/legal/article-30-register.md knowledge-base/legal/article-30-2-register.md knowledge-base/legal/customer-dpa-register.md`) and `TC_VERSION === "2.6.2"`.
-- [ ] 5.3 Run build, typecheck, C4 parity, and affected verification gates:
-  - [ ] 5.3.1 Run `cd apps/web-platform && npx next typegen && ./node_modules/.bin/tsc --noEmit && npm run lint && npm run build`.
-  - [ ] 5.3.2 Run `bash plugins/soleur/test/c4-count-parity.test.sh` (13/13) and Vitest `test/c4-code-syntax.test.ts test/c4-render.test.ts`.
-  - [ ] 5.3.3 Run the local affected gate (`bash scripts/test-all.sh --affected`; note exit `4` if a sibling worktree holds the lock) and verify CI's required `test` check (sharded `VITEST_SHARD=1/2` & `2/2`) on the pushed head, plus work Phase 2 exit `soleur:gdpr-gate`.
-- [ ] 5.4 Create Phase 5 commit and push branch `feat-opencode-stage3-dark-prep` to draft PR `#14629`.
+- [x] 5.1 Update architecture and WBS records:
+  - [x] 5.1.1 Append `2026-12-24` Stage-2.5b addendum to `knowledge-base/engineering/architecture/decisions/ADR-349-opencode-vendor-neutral-sandbox-engine.md` (keeping `status: adopting`).
+  - [x] 5.1.2 Update `knowledge-base/engineering/architecture/diagrams/model.c4` and `knowledge-base/engineering/architecture/nfr-register.md` (`64 MiB -> 512 MiB`, `207-211 -> 207-212`, W38/W31 dark status).
+  - [x] 5.1.3 Append distinct `§Stage-2.5b` actuals window to `knowledge-base/engineering/operations/references/opencode-stage3-wbs-v2.5.md` preserving 45-package conservation, `W29`/`W45`/`D7` `UNESTIMATED` locks, `$0.00` spend, `#14417` unenrolled, and `OPENCODE_PRODUCTION_ROUTES` `UNVERIFIED`.
+- [x] 5.2 Verify frozen legal files (`git diff --quiet origin/main...HEAD -- docs/legal/terms-and-conditions.md docs/legal/sub-processors.md knowledge-base/legal/article-30-register.md knowledge-base/legal/article-30-2-register.md knowledge-base/legal/customer-dpa-register.md`) and `TC_VERSION === "2.6.2"`.
+- [x] 5.3 Run build, typecheck, C4 parity, and affected verification gates:
+  - [x] 5.3.1 Run `cd apps/web-platform && npx next typegen && ./node_modules/.bin/tsc --noEmit && npm run lint && npm run build`.
+  - [x] 5.3.2 Run `bash plugins/soleur/test/c4-count-parity.test.sh` (13/13) and Vitest `test/c4-code-syntax.test.ts test/c4-render.test.ts`.
+  - [x] 5.3.3 Run the local affected gate (`bash scripts/test-all.sh --affected`; note exit `4` if a sibling worktree holds the lock) and verify CI's required `test` check (sharded `VITEST_SHARD=1/2` & `2/2`) on the pushed head, plus work Phase 2 exit `soleur:gdpr-gate`.
+- [x] 5.4 Create Phase 5 commit and push branch `feat-opencode-stage3-dark-prep` to draft PR `#14629`.
