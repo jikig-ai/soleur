@@ -272,13 +272,6 @@ discoverability_test:
 **Mutation matrix.** Rows 1-7 were run on bash 5.2.21 and 5.3.20, using the exact code from Phases 1 and 2 in a small
 harness. The fixed code turned no row red. Row 8 was run on the full suite in Phase 3: 235 cases against 236.
 
-**Review amendment (2026-12-24).** The row count is unchanged, but the rows check more than the Phase 1 code shows. H4 also
-requires at least 0.9 s and no new background job; H5a uses a child that runs 2.5 s and exits 7; H5c also requires that the
-owner kills its background job. Before the floor, the suite checks that the EXIT trap is still `cleanup`, and a count above
-`FULL_CASES` now fails too. The old functions therefore fail H4 as well as H5a, H5b and H5d. On bash 5.3.20, in a 10-row slice of the
-suite, these mutants each went red: `>=` for `>`, a bound fixed at 1 s, a wrong exit status, a fork on the timeout path, no
-kill loop, no guard, a late inline trap, one row added, one row dropped.
-
 | # | Mutation | Must go red |
 |---|---|---|
 | 1 | Restore the watchdog in `bounded_wait`, keep the guard | H5a |
@@ -294,6 +287,13 @@ kill loop, no guard, a late inline trap, one row added, one row dropped.
 
 **Anchor.** The floor and the rows sit in the same file, so one edit can change both. What stands outside is the diff review
 and the stress job, which runs both functions as committed.
+
+**Review amendment (2026-12-24).** The row count is unchanged, but the rows check more than the Phase 1 code shows. H4 also
+requires at least 0.9 s and no new background job; H5a uses a child that runs 2.5 s and exits 7; H5c also requires that the
+owner kills its background job. Before the floor, the suite checks that the EXIT trap is still `cleanup`, and a count above
+`FULL_CASES` now fails too. The old functions therefore fail H4 as well as H5a, H5b and H5d. On bash 5.3.20, in a 10-row slice of the
+suite, these mutants each went red: `>=` for `>`, a bound fixed at 1 s, a wrong exit status, a fork on the timeout path, no
+kill loop, no guard, a late inline trap, one row added, one row dropped.
 
 ## Scope Check
 

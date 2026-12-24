@@ -112,3 +112,17 @@ No P1 or P2. All earlier findings are closed. Nine raw P3s, all in prose.
 | DOC-9 | the number beside "the line is rare" does not support it | code-quality-analyst | fixed |
 | history 1 | learning dropped the load figure | git-history-analyzer | fixed |
 | history 2, 3 | two commit messages omit part of their diff | git-history-analyzer | not changed: pushed history is not rewritten |
+
+### Second escalated panel (`cb73399cc1..f7d1568be6`, 5 of 5 seats)
+
+No P1 or P2; one P3. All earlier findings are closed.
+
+- ANR-5: in a `set -e` suite, the `kill -KILL` line of a copied `bounded_wait()` could also end the suite if the child exits just before it. Shown only with a stand-in `kill`; it would give a false red, never a false pass. Not changed: this suite does not use `set -e`, and the seat judged it not worth a round.
+
+### Affected gate, second run (on `18e0127359` and the documentation commits made while it ran)
+
+rc 1: it hit the 2400 s budget after recording one failure, so it is not a pass. CI's `test` check is the authoritative gate.
+
+- `scripts/lint-guard-contract-live` failed for a real reason. The review amendment sat between the "Mutation matrix" label and its table, so the lint counted 0 rows. The paragraph now follows the Guard Contract's Anchor; no word in it changed.
+- Four suites were killed and all pass alone: `argv-bearer-sweep` and `pre-push-ratchet-lane` (checked after the first run), `pr-fanout-ledger.test.sh` and `r2-p4-fence.test.sh` (checked now).
+- 158 suites were never measured.
