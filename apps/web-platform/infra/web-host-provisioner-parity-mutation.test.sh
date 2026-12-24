@@ -375,19 +375,16 @@ run_guard() { SOLEUR_INFRA_DIR="$SANDBOX" SOLEUR_TF_REPO="$TF_REPO" bash "$GUARD
 # produced by a broken harness. Measured while /tmp sat at 94% under sibling test-all.sh runs:
 # three different failure sets across three consecutive runs of an unchanged tree.
 #
-# One recursive copy, not one `cp` per file: that was ~144 processes, twice per case (#14278).
-# `cp -R` returns 0 when a file is missing from its source and leaves the mutated copy in place,
-# so completeness is checked first. It also copies anything extra in PRISTINE_REPO: leave nothing
-# there when restore() runs.
+# One `cp` for the whole list, not one per file: that was ~144 processes, twice per case (#14278).
+# Naming the files keeps a missing one an error (`cp -R` of the tree would skip it and return 0)
+# and leaves anything else in PRISTINE_REPO, such as X24's target, uncopied.
 restore() {
-  local f missing=""
-  for f in "${SANDBOX_FILES[@]}"; do [[ -f "$PRISTINE/$f" ]] || missing="$f"; done
-  if [[ -n "$missing" ]] || ! cp -R "$PRISTINE_REPO/." "$TF_REPO/"; then
-    echo "FATAL: could not restore ${missing:-the sandbox} (disk pressure? $TMPDIR)." >&2
+  (cd "$PRISTINE" && cp --parents -t "$SANDBOX" -- "${SANDBOX_FILES[@]}") || {
+    echo "FATAL: could not restore the file(s) cp names above (disk pressure? $TMPDIR)." >&2
     echo "  Every result after this point would be measured against the previous case's" >&2
     echo "  mutation, so the run is void rather than red." >&2
     exit 2
-  fi
+  }
 }
 
 apply_mutation() {
@@ -1295,8 +1292,8 @@ s = s.replace(anchor, anchor + """
   }""", 1)
 '
 
-# The braced spelling is the one written_by() token no real file uses, so nothing else here would
-# notice if its line filter stopped looking for it (#14278).
+# No real fresh-boot writer uses the braced spelling, so nothing else here would notice if
+# written_by()'s line filter stopped looking for it (#14278).
 expect_green "control-E (a fresh-boot writer that spells its destination \${CFG})" soleur-host-bootstrap.sh '
 old = """install -m 0644 /opt/soleur/vector.toml "$CFG\""""
 assert s.count(old) == 1
@@ -2304,8 +2301,7 @@ expect_ext_probe_red "X23 (EXT probe: hygiene iterates EVERY file entry -- a pha
 # is_symlink() and is_file() both pass, only the resolve() bound rejects it.
 # The escape target lives under PRISTINE_REPO: per-run (no shared-TMPDIR name
 # collision), outside REPO (the discrimination the row needs), and inside the
-# EXIT trap's cleanup set. It is removed below BEFORE the next restore(), which
-# would otherwise copy it into the sandbox of every later row.
+# EXIT trap's cleanup set.
 cases=$((cases + 1))
 restore
 ext_probes_run=$((ext_probes_run + 1))
