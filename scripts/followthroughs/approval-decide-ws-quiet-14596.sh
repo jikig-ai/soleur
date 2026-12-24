@@ -1,12 +1,18 @@
 #!/usr/bin/env bash
 # Quiet-period probe for #14596: may the WebSocket decide path of the approval queue be removed?
 #
-# PROPERTY. It prints QUIET and exits 0 only when, over the last 7 days, no decision arrived over the WebSocket, no
-# recorded decision came from an older release, the app log of both web hosts covers the window, and the HTTP path was
-# really used by a web session. A false QUIET is the costly error, so everything that is not proven is NOT YET or CANNOT
-# ESTABLISH. It covers decisions made through the web app.
-# Limits: both hosts ran the release at the start of the window (see EVIDENCE GATE); a later rollback could hide only
-# arrivals that were not recorded. An arrival merged into a multi-line dump and cut off with it would not be seen.
+# PROPERTY. It prints QUIET and exits 0 only when, over the last 7 days and as far as the log shows at the time of the run, no
+# decision reached the WebSocket handler's case, no recorded decision came from an older release, the app log of both web
+# hosts covers the window, and the HTTP path was really used by a browser session. A false QUIET is the costly error, so what
+# these checks do not prove is NOT YET or CANNOT ESTABLISH, apart from the limits below. It covers decisions made through the
+# web app.
+# Limits:
+#   - Both hosts ran the release at the start of the window (see EVIDENCE GATE). A later rollback could hide only arrivals that
+#     were not recorded, or whose database answer was lost.
+#   - A frame refused before the handler's case (no session, an outdated consent) is not logged and records nothing.
+#   - Coverage is sampled. An outage shorter than an hour, or one dark hour on a host with the partly dark hours around it,
+#     could hide an arrival.
+#   - An arrival merged into a multi-line dump and cut off or redacted with it would not be seen.
 #
 # WHAT IT READS. The approval markers of apps/web-platform/server/approval/ops.ts, written by the web app only:
 #   SOLEUR_APPROVAL_DECIDE_RECEIVED  one per decision that reaches the WebSocket handler's case, recorded or not
@@ -14,12 +20,12 @@
 #                                    line without ui_surface, audience or sign_in, comes from an older release.
 #                                    audience `other` includes a session that could not be read in time
 #   SOLEUR_APPROVAL_SWEEP            every 5 minutes, flag on or off: proves that a marker of this kind reaches the log
-# A second query asks whether the app container of each web host logged its `relay_probe` line (every minute) in every hour:
+# A second query asks whether the app container of each web host logged its `relay_probe` line (every minute) in 167 of the 168 hours:
 # the sweep runs on one host at a time, so it says nothing about the other one.
 #
 # FIELD ISOLATION. A row counts only when the decoded record's CONTAINER_NAME field is the app container. The log source
 # is shared with webhook logs, which quote issue and PR text (this tracker's too). An app row that names a decision marker
-# but cannot be read is never skipped, and neither is a decision marker from another container: CANNOT ESTABLISH.
+# but cannot be read is never skipped, and neither is a structured decision marker from another container: CANNOT ESTABLISH.
 #
 # EVIDENCE GATE. SOLEUR_FT_EARLIEST (the sweeper forwards the directive's earliest=) is the end of the release run's
 # verify-peer-deploy job plus 7 days, so the window never starts before both hosts ran the release.
@@ -36,7 +42,7 @@
 # CREDENTIAL POSTURE: BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD}, read-only log queries. Nothing else.
 # Test seam: APPROVAL_QUIET_14596_BQ (the sweeper's scrubbed environment does not forward it).
 #
-# `sign_in` leaves the log when the database check is live, or by 2027-01-31 at the latest. If it goes while this probe still
+# `sign_in` leaves the log when PR-2 of #14596 merges, or by 2027-01-31 at the latest. If it goes while this probe still
 # runs, remove every read of it here in the same PR: a line without it counts as an older release.
 #
 # RETIREMENT, when its tracker is closed and the WebSocket decide path is gone: this file, its .test.sh, its run_suite
@@ -111,7 +117,7 @@ FACTS="$(printf '%s\n' "$OUT" | jq -R -n -r --arg c "$APP_CONTAINER" --argjson s
                 if $p.path == "ws" then {k: "ws"}
                 elif $p.path != "http" or $p.ui_surface == null or $p.audience == null or $p.sign_in == null then {k: "old"}
                 else {k: "http", p: $p} end
-              elif ($m | tostring | contains("SOLEUR_APPROVAL_DECIDE")) then {k: "unreadable"}
+              elif ($row.raw | contains("SOLEUR_APPROVAL_DECIDE")) then {k: "unreadable"}
               else {k: "foreign"} end end
           end
       else {k: "unreadable"} end] as $r
@@ -139,7 +145,7 @@ COUNTS="$(printf 'websocket=%s older_release=%s http=%s http_not_web=%s sign_in_
 # --- what speaks against it -------------------------------------------------------------------------------------
 (( WS == 0 )) || not_yet "decisions still arrive over the WebSocket. ${COUNTS}"
 (( OLD == 0 )) || not_yet "a decision was logged by an older release. ${COUNTS}"
-(( NOT_WEB == 0 )) || not_yet "an HTTP decision came without a web session. ${COUNTS}"
+(( NOT_WEB == 0 )) || not_yet "an HTTP decision came without a browser session. ${COUNTS}"
 (( ODD_SIGN_IN == 0 )) || not_yet "an HTTP decision has a sign-in class that needs an explanation. ${COUNTS}"
 
 # --- what makes the zeros mean something -------------------------------------------------------------------------
@@ -148,7 +154,8 @@ COUNTS="$(printf 'websocket=%s older_release=%s http=%s http_not_web=%s sign_in_
 (( GAP <= MAX_GAP_S )) || cannot "the regular sweep line is missing for more than an hour, so the log does not cover the window."
 
 # --- read 2: does the app log of every web host cover the window? ------------------------------------------------
-HOST_PRED="dt >= '${SINCE}' AND dt < '${UNTIL}' AND JSONExtractString(raw, 'host_name') LIKE 'soleur-web-%' AND JSONExtractString(raw, 'CONTAINER_NAME') = '${APP_CONTAINER}' AND startsWith(JSONExtractString(raw, 'message', 'msg'), 'relay_probe proxy_state=')"
+# The plain LIKE comes first: it spares the JSON functions most rows.
+HOST_PRED="dt >= '${SINCE}' AND dt < '${UNTIL}' AND raw LIKE '%relay_probe proxy_state=%' AND JSONExtractString(raw, 'host_name') LIKE 'soleur-web-%' AND JSONExtractString(raw, 'CONTAINER_NAME') = '${APP_CONTAINER}' AND startsWith(JSONExtractString(raw, 'message', 'msg'), 'relay_probe proxy_state=')"
 HOSTS_OUT="$(bash "$QUERY" "SELECT host, uniqExact(intDiv(toUnixTimestamp(dt) - ${START}, 3600)) AS hours FROM (SELECT dt, JSONExtractString(raw, 'host_name') AS host FROM remote(\$BS_TABLE) WHERE ${HOST_PRED} UNION ALL SELECT dt, JSONExtractString(raw, 'host_name') AS host FROM s3Cluster(primary, \$BS_TABLE_S3) WHERE _row_type = 1 AND ${HOST_PRED}) GROUP BY host FORMAT JSONEachRow" 2>/dev/null)" \
   || cannot "the host query failed (its output is withheld)."
 # "<host> <hours>" per line; a line that is no such row becomes "? 0".
@@ -161,10 +168,10 @@ while read -r host _; do
 done <<<"$HOURS"
 for host in $WEB_HOSTS; do
   LIVE="$(awk -v h="$host" -v m="$MIN_HOURS" '$1 == h && $2 + 0 >= m { n++ } END { print n + 0 }' <<<"$HOURS")"
-  [[ "$LIVE" == "1" ]] || cannot "the app log of web host ${host} does not cover every hour of the window."
+  [[ "$LIVE" == "1" ]] || cannot "the app log of web host ${host} covers fewer than ${MIN_HOURS} of the 168 hours of the window."
 done
 
 (( CHAT > 0 )) || not_yet "nobody recorded a decision from the chat over HTTP, so the zeros prove nothing. ${COUNTS}"
 
-echo "QUIET: for ${WINDOW_DAYS} days no approval decision arrived over the WebSocket, and the HTTP path was used by a web session. ${COUNTS}"
+echo "QUIET: for ${WINDOW_DAYS} days, as far as the log shows now, no approval decision reached the WebSocket handler, and the HTTP path was used by a browser session. ${COUNTS}"
 exit 0

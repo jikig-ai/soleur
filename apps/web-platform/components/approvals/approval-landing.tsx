@@ -5,9 +5,9 @@
 // server's last word about the row; the card changes state when that word changes, never optimistically.
 
 import { useCallback, useState } from "react";
-import { ApprovalRequestCard } from "@/components/chat/approval-request-card";
+import { ApprovalRequestCard, type ApprovalDecideReply } from "@/components/chat/approval-request-card";
 import { formatExpiryDateTimeTz } from "@/lib/approval-copy";
-import { approvalSignInPath, sendApprovalDecision } from "@/lib/approval-decide-client";
+import { sendApprovalDecision } from "@/lib/approval-decide-client";
 import type { ApprovalCardView, ApprovalDecideOutcomeWire, ApprovalDecisionWire, ApprovalWireStatus } from "@/lib/types";
 
 export interface ApprovalLandingRow {
@@ -55,13 +55,9 @@ export function ApprovalLanding({
   const [outcome, setOutcome] = useState<ApprovalDecideOutcomeWire | undefined>(undefined);
 
   const onDecide = useCallback(
-    async (decision: ApprovalDecisionWire, shownActionSha256?: string): Promise<boolean | "leaving"> => {
+    async (decision: ApprovalDecisionWire, shownActionSha256?: string): Promise<ApprovalDecideReply> => {
       const answer = await sendApprovalDecision({ approvalId, decision, shownActionSha256 });
-      if (answer.kind === "signed_out") {
-        // Not a reload: a session the database refused can still open this page, so the Owner would see it again without a word.
-        window.location.assign(approvalSignInPath(approvalId));
-        return "leaving";
-      }
+      if (answer.kind === "signed_out") return "signed_out";
       if (answer.kind === "failed") return false;
       // `stale`: this page did not show the current request (AP409); the card shows the out-of-date alert and offers a reload.
       // `broker_off` (AC-B16, frame 03C-L): the page was drawn with Approve, but the credential broker is off for this

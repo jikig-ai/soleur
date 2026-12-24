@@ -36,7 +36,7 @@ import {
   sessionEndedCopy,
 } from "@/lib/session-ended-copy";
 import { reportSilentFallback, warnSilentFallback } from "@/lib/client-observability";
-import { approvalSignInPath, sendApprovalDecision, type ApprovalDecideRequest, type ApprovalDecideResult } from "@/lib/approval-decide-client";
+import { sendApprovalDecision, type ApprovalDecideRequest, type ApprovalDecideResult } from "@/lib/approval-decide-client";
 import * as Sentry from "@sentry/nextjs";
 import { STUCK_TIMEOUT_MS, CONVERSATION_NOT_FOUND_MESSAGE } from "@/lib/ws-constants";
 import { CC_ROUTER_LEADER_ID } from "@/lib/cc-router-id";
@@ -2306,22 +2306,9 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
     [sendGateFrame],
   );
 
-  // False once the chat is left. Not `mountedRef`: a torn-down socket clears that one while the card is still on screen.
-  const onScreenRef = useRef(true);
-  useEffect(() => {
-    onScreenRef.current = true;
-    return () => {
-      onScreenRef.current = false;
-    };
-  }, []);
-
   const sendApprovalDecide = useCallback(async ({ conversationId: cardConversationId, ...req }: ApprovalDecideInput) => {
     const answer = await sendApprovalDecision({ ...req, uiSurface: "chat" });
-    if (!onScreenRef.current || answer.kind === "failed") return answer.kind;
-    if (answer.kind === "signed_out") {
-      window.location.assign(approvalSignInPath(req.approvalId));
-      return answer.kind;
-    }
+    if (answer.kind === "failed" || answer.kind === "signed_out") return answer.kind;
     // `stale` and `broker_off` recorded nothing: the request is still pending. A card that is not on screen is not touched
     // (the reducer finds it by approval id). With no open socket nobody can say whether the agent still waits or has already gone on.
     dispatch({

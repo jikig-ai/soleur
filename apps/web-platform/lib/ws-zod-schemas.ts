@@ -877,7 +877,10 @@ export function wsMessageTypeLiterals(): ReadonlySet<string> {
 // Bidirectional drift guard — every `WSMessage` variant must be covered by
 // the schema, and every schema-inferred variant must appear in `WSMessage`.
 // The two `_check` consts assert structural equivalence in both directions:
-// either side gaining/losing a field on any variant fails compilation here.
+// either side gaining/losing a field on any variant fails compilation here,
+// except an OPTIONAL field that only `WSMessage` has: it stays assignable. The
+// strict client schema then drops the whole frame, so no server may send one
+// (`agentWaitUnknown` on `approval_status` is set in the browser only).
 // ---------------------------------------------------------------------------
 
 type SchemaInferred = z.infer<typeof wsMessageSchema>;

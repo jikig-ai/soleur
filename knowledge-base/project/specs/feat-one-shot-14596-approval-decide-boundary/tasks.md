@@ -2,7 +2,7 @@
 lane: cross-domain
 ---
 
-# Tasks: chat approvals with the Owner's own web session (PR-1, Ref #14596)
+# Tasks: chat approvals with the Owner's own browser session (PR-1, Ref #14596)
 
 Plan: `knowledge-base/project/plans/2026-12-24-fix-approval-decide-boundary-plan.md`. The plan holds the detail; this list holds the order. Rulings: `decision-challenges.md` in this directory.
 
@@ -28,9 +28,9 @@ Publication limit (rows F10 and L7): the private notes for #14596 hold the full 
 
 - [x] 3.1 `lib/chat-state-machine.ts`: final status stays, `approved` never back to `pending`, outcome rule; property test
 - [x] 3.2 `lib/approval-decide-client.ts`: refresh once when the audience is runtime (5 s bound), POST (20 s bound), closed result, one report per failure; test with the real auth client and a stubbed fetch
-- [x] 3.3 `components/approvals/approval-landing.tsx` onto the shared client; `signed_out` reloads the page
+- [x] 3.3 `components/approvals/approval-landing.tsx` onto the shared client; `signed_out` shows the sign-in line
 - [x] 3.4 `components/chat/approval-request-card.tsx`: remove the second lock phase; error line only while the card is unchanged since the failure
-- [x] 3.5 `lib/ws-client.ts` and `components/chat/chat-surface.tsx`: `sendApprovalDecide` over HTTP with the card's conversation id; `agentWaiting: false` when the socket is not open; `signed_out` goes to `/login`; `test/ws-client-approval-decide.test.tsx`
+- [x] 3.5 `lib/ws-client.ts` and `components/chat/chat-surface.tsx`: `sendApprovalDecide` over HTTP with the card's conversation id; `agentWaiting: false` and `agentWaitUnknown: true` when the socket is not open; `signed_out` shows the sign-in line, and the chat stays; `test/ws-client-approval-decide.test.tsx`
 
 ## 4. Quiet-period probe
 

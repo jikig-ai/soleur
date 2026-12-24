@@ -24,7 +24,7 @@ import { runFirstRunSend } from "@/lib/first-run-send";
 import { MessageBubble } from "@/components/chat/message-bubble";
 import { ReviewGateCard } from "@/components/chat/review-gate-card";
 import type { RefusalContext } from "@/components/chat/refused-send-notice";
-import { ApprovalRequestCard } from "@/components/chat/approval-request-card";
+import { ApprovalRequestCard, type ApprovalDecideReply } from "@/components/chat/approval-request-card";
 import { hasNewerPendingRequest } from "@/lib/approval-card-state";
 import { StatusIndicator } from "@/components/chat/status-indicator";
 import { AutoRunChip } from "@/components/chat/auto-run-chip";
@@ -494,12 +494,11 @@ export function ChatSurface({
 
   // #4672 — the Owner's decision on a durable approval card. False = no usable answer: the card shows a static error. Never an
   // optimistic state: the card settles only from the server's answer, which the hook has applied when this resolves.
-  // Do not await a render in here: the card runs this inside a transition, which holds the render back until it resolves.
   const handleApprovalDecide = useCallback(
-    async (input: ApprovalDecideInput): Promise<boolean | "leaving"> => {
+    async (input: ApprovalDecideInput): Promise<ApprovalDecideReply> => {
       const kind = await sendApprovalDecide(input);
       if (kind === "settled") setShowNotificationPrompt(true);
-      return kind === "signed_out" ? "leaving" : kind !== "failed";
+      return kind === "signed_out" ? kind : kind !== "failed";
     },
     [sendApprovalDecide],
   );
@@ -1393,6 +1392,7 @@ export function ChatSurface({
                       decideOutcome={msg.decideOutcome}
                       approvalUnusable={msg.approvalUnusable}
                       newerRequestExists={hasNewerPendingRequest(messages, idx)}
+                      expiredAfterApproval={msg.status === "expired" && (msg.decideOutcome === "decided" || msg.decideOutcome === "unchanged")}
                       decidedByViewer={msg.decideOutcome === "decided" || msg.decideOutcome === "unchanged"}
                       decidedLabel={
                         msg.decideOutcome === "decided" || msg.decideOutcome === "unchanged"

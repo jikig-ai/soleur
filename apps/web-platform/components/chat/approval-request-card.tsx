@@ -1,7 +1,7 @@
 "use client";
 
 // Durable approval request card (#4672, wireframes 01-05 and 07). ONE component for the in-thread card (WebSocket) and
-// the away-user landing page: only `layout` differs.
+// the away-user landing page. `layout` changes the looks only; the caller's props say what it knows about the agent.
 //
 // Trust boundary (single-user-incident class):
 //   - Every value shown comes from `view`, which the SERVER built from the canonical action that is also hashed
@@ -34,6 +34,7 @@ import {
   formatExpiry,
   formatExpiryDateTimeTz,
 } from "@/lib/approval-copy";
+import { approvalSignInPath } from "@/lib/approval-decide-client";
 import {
   BLOCK_VISIBLE_LINES,
   deriveApprovalCardState,
@@ -53,8 +54,8 @@ import type {
   ApprovalWireStatus,
 } from "@/lib/types";
 
-/** What a decision came to for the card: applied, no usable answer, or the page is being left. */
-export type ApprovalDecideReply = boolean | "leaving";
+/** What a decision came to for the card: applied, no usable answer, or not recorded because the Owner must sign in again. */
+export type ApprovalDecideReply = boolean | "signed_out";
 
 export interface ApprovalRequestCardProps {
   approvalId: string;
@@ -73,11 +74,11 @@ export interface ApprovalRequestCardProps {
    * a plain-text line for an Owner only; absent when the server sent none (a failed lookup omits it).
    */
   requester?: string;
-  /** True while the agent is still inside its in-session wait (server truth, never guessed client-side). */
+  /** True while the agent is still inside its in-session wait (server truth, except when `agentWaitUnknown` is set). */
   agentWaiting: boolean;
   /**
-   * Nobody can tell this card whether the agent still waits: always on the landing page, and in the chat after a decision that
-   * was saved while the socket was down. The card then makes no claim about it and states no duration.
+   * Nobody can tell this card whether the agent still waits: always on the landing page, and in the chat after an answer that
+   * came while the socket was down. The card then makes no claim about it and states no duration.
    */
   agentWaitUnknown?: boolean;
   /** The server's reply to THIS viewer's own decide, when there was one (conflict, already_decided, revoked, expired and closed). */
@@ -104,8 +105,9 @@ export interface ApprovalRequestCardProps {
   alreadyDecidedBy?: { name: string; role: string } | null;
   /**
    * Sends the decision and resolves when the server's answer is applied to this card's props. Return false (or throw) when
-   * there is no usable answer: the card then shows the static error. Return "leaving" when the page is being left (sign-in):
-   * the buttons stay locked and no error shows.
+   * there is no usable answer: the card then shows the static error. Return "signed_out" when the decision was not recorded
+   * because the Owner must sign in again: the card says so instead, with a link. It never leaves the page by itself, because the
+   * chat can hold a message that was not sent yet.
    */
   onDecide: (decision: ApprovalDecisionWire, shownActionSha256?: string) => ApprovalDecideReply | Promise<ApprovalDecideReply>;
   /**
@@ -514,15 +516,15 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
   // What the card showed when the decision was sent. Once the server says something else, the error line is out of date.
   const [sentFrom, setSentFrom] = useState<{ status: ApprovalWireStatus; decideOutcome?: ApprovalDecideOutcomeWire } | null>(null);
 
-  const { run, pending: locked, error, latch } = usePendingAction(async (decision: ApprovalDecisionWire): Promise<void> => {
+  // The last decision was refused because the Owner must sign in again.
+  const [signInAgain, setSignInAgain] = useState(false);
+
+  const { run, pending: locked, error } = usePendingAction(async (decision: ApprovalDecisionWire): Promise<void> => {
     // The hash goes with a vend Approve only, exactly as received; every other decide is the one-argument call.
     const shown = decision === "approve" && vend !== undefined ? actionSha256 : undefined;
     const sent = await (shown !== undefined ? onDecide(decision, shown) : onDecide(decision));
-    if (sent === "leaving") {
-      latch();
-      return;
-    }
-    if (!sent) throw new Error("approval decide was not confirmed");
+    setSignInAgain(sent === "signed_out");
+    if (sent !== true) throw new Error("approval decide was not confirmed");
   });
   const showError = error !== null && sentFrom !== null && sentFrom.status === status && sentFrom.decideOutcome === decideOutcome;
 
@@ -565,11 +567,11 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
       infoLine = APPROVAL_STATE_COPY.memberLine;
       break;
     case "released":
-      // The landing page has no live socket: it never says the agent "is continuing", only what the server recorded.
+      // With no word about the agent's wait the card never says the agent "is continuing", only what the server recorded.
       // A revoke that lost to the agent's repeat says so (the Owner's tap otherwise vanishes without a word).
       title = isRevokeTooLate(status, decideOutcome, choice)
         ? APPROVAL_COPY.revokeTooLate
-        : layout === "landing"
+        : agentWaitUnknown
           ? APPROVAL_COPY.releasedTitleNeutral
           : APPROVAL_COPY.releasedTitle;
       infoLine = `${APPROVAL_COPY.releasedBadge}. ${APPROVAL_STATE_COPY.releasedLine}`;
@@ -729,7 +731,9 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
                 ? VEND_CARD_COPY.badge.used
                 : vend && (state === "approved_late" || state === "released")
                   ? VEND_CARD_COPY.badge.approved
-                  : BADGE_TEXT[state]}
+                  : state === "approved_late" && agentWaitUnknown
+                    ? APPROVAL_STATE_COPY.badge.approvedNeutral
+                    : BADGE_TEXT[state]}
         </span>
         {pendingState && expiry.text ? (
           <span
@@ -899,7 +903,23 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
 
       {showError && (
         <p role="alert" data-testid="approval-decide-error" className="mt-3 text-sm text-red-400">
-          {APPROVAL_STATE_COPY.decideFailed}
+          {signInAgain ? (
+            <>
+              {APPROVAL_STATE_COPY.signInAgain.before}
+              {/* The chat keeps its page, and with it a message that was not sent yet. */}
+              <a
+                href={approvalSignInPath(approvalId)}
+                className="font-medium underline underline-offset-2"
+                {...(landing ? {} : { target: "_blank", rel: "noopener noreferrer" })}
+              >
+                {APPROVAL_STATE_COPY.signInAgain.link}
+                {!landing && <span className="sr-only">{APPROVAL_STATE_COPY.signInAgain.newTab}</span>}
+              </a>
+              {APPROVAL_STATE_COPY.signInAgain.after}
+            </>
+          ) : (
+            APPROVAL_STATE_COPY.decideFailed
+          )}
         </p>
       )}
     </section>

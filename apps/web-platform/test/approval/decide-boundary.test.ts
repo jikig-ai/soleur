@@ -264,18 +264,23 @@ describe("the decide path is unreachable from anything the agent can reach", () 
  * #14596: `SOLEUR_APPROVAL_DECIDED` is written by the two callers, not by decide.ts. A third call, or a call under another name,
  * would record a decision that no marker reports, and the quiet-period probe would count zero.
  */
-describe("every recorded decision passes a marker", () => {
+describe("every decision that decideApproval returns passes a marker", () => {
   const count = (file: string, re: RegExp) => [...fileCode(join(ROOT, file)).matchAll(re)].length;
+  const ERRORS_AND_CALL = ["ApprovalBrokerOffError", "ApprovalVendUnshownError", "decideApproval"];
 
-  test.each(["app/api/approvals/[id]/decide/route.ts", "server/ws-handler.ts"])("%s names decideApproval twice (import, one call) and logs once after it", (file) => {
+  test.each([
+    ["app/api/approvals/[id]/decide/route.ts", ["APPROVAL_DECISIONS", ...ERRORS_AND_CALL]],
+    ["server/ws-handler.ts", ERRORS_AND_CALL],
+  ])("%s imports exactly the known names, names decideApproval twice (import, one call) and logs once after it", (file, names) => {
     const code = fileCode(join(ROOT, file));
     expect(count(file, /\bdecideApproval\b/g)).toBe(2);
     expect(count(file, /\bawait decideApproval\(/g)).toBe(1);
     expect(count(file, /\bdecideApproval\s+as\b/g)).toBe(0);
     const edges = fileEdges(join(ROOT, file)).filter((e) => resolveImport(join(ROOT, file), e.spec) === DECIDE);
     expect(edges).toHaveLength(1);
-    expect(edges[0].names).not.toContain("*");
+    expect([...edges[0].names].sort()).toEqual(names);
     expect(count(file, /"SOLEUR_APPROVAL_DECIDED"/g)).toBe(1);
+    expect(count(file, /\blogApprovalMarker\(\s*"SOLEUR_APPROVAL_DECIDED"/g)).toBe(1);
     expect(code.indexOf('"SOLEUR_APPROVAL_DECIDED"')).toBeGreaterThan(code.indexOf("await decideApproval("));
   });
 

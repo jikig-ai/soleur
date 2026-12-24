@@ -1,5 +1,5 @@
 ---
-title: "fix(approval): record chat approvals with the Owner's own web session (first step of cohort limb iii)"
+title: "fix(approval): record chat approvals with the Owner's own browser session (first step of cohort limb iii)"
 type: fix
 date: 2026-12-24
 slug: fix-approval-decide-boundary
@@ -14,7 +14,7 @@ brand_survival_threshold: single-user incident
 requires_cpo_signoff: true
 ---
 
-# Record chat approvals with the Owner's own web session (first step of cohort limb iii)
+# Record chat approvals with the Owner's own browser session (first step of cohort limb iii)
 
 ## Enhancement Summary
 
@@ -35,7 +35,7 @@ The CTO agent ruled for a real check in the database: refuse any decision that c
 
 | | PR-1 (this branch, #14613) | PR-2 (later, own plan and PR) |
 |---|---|---|
-| What | The chat card sends the decision over HTTP with the Owner's own web session. Adds measurement. | A migration makes the database refuse server-minted tokens. The WebSocket decide path goes away. |
+| What | The chat card sends the decision over HTTP with the Owner's own browser session. Adds measurement. | A migration makes the database refuse server-minted tokens. The WebSocket decide path goes away. |
 | Boundary? | **No.** It closes nothing. | **Yes, a narrow one:** a database-enforced check of the token's audience and of how the session was signed in. |
 | Migration, secret, new principal | None | One migration, no secret, no new principal |
 | Operator | Confirms before merge (live approval behaviour changes) | Typed go before merge (the merge runs the migration in production) |
@@ -75,7 +75,7 @@ Nothing was measured in production. Paths are under `apps/web-platform/`.
 
 These are the only questions for the operator. None is technical.
 
-1. **Before PR-1 merges:** "Do you agree to merge a change to how approval clicks in chat are recorded, in every workspace? It does not yet stop the agent's side from approving its own request; that comes in a second change, at least a week later."
+1. **Before PR-1 merges:** "Do you agree to merge a change to how approval clicks in chat are recorded, in every workspace? It does not yet stop the agent's side from approving its own request; that comes in a second change, at least a week later. This also adds one email alert in Sentry."
 2. **One count, any time before PR-2:** "May the agent run one read-only production count of workspaces with more than one member, returning numbers only?" It does not block PR-1.
 3. **Only if that count is above zero:** "Do you keep the queue on for those workspaces until PR-2, or switch it off for them?" The CTO agent must first write down what "off" falls back to. "Off" has not been shown to be safer.
 4. **Before PR-2 merges:** a typed go for the migration.
@@ -86,27 +86,28 @@ These are the only questions for the operator. None is technical.
    - Read the browser's own session. Only if its audience is `soleur-runtime`, call `auth.refreshSession()` once, for at most 5 seconds. The precedent is `components/dashboard/org-switcher-container.tsx`. If it times out or fails in a retryable way, send the decision anyway. If it fails for good, the auth client has deleted the session: the result is `signed_out`.
    - POST the decision and stop waiting after 20 seconds. That is below the button's 30-second watchdog (`PENDING_WATCHDOG_MS`), which would unlock without a message.
    - Return a closed result: `settled` (outcome, status, decided time), `stale` (409), `broker_off` (403 with that outcome), `signed_out`, or `failed`. `signed_out` covers a 401, a redirect to `/login` (`isRevocationBounce` in `lib/auth/revocation-bounce.ts`) and the typed refusal of Design 4. Everything else is `failed`: 404, 429, an unpaid workspace's 403, a redirect to the terms page, 5xx, a bad body, no network, no answer.
-   - Report each `failed` or `signed_out` once to Sentry with one reason from a closed list, no message and no body.
-2. **The chat card uses it.** `sendApprovalDecide` in `lib/ws-client.ts` becomes a promise and takes the card's `conversationId`. On an answer it dispatches the existing `approval_status` event. `stale` and `broker_off` dispatch `status: "pending"` with that outcome, as the WebSocket handler does now. If the socket is not open at that moment, the event carries `agentWaiting: false`, so the card never claims that the agent goes on. A late answer for a card that is not on screen changes nothing. The notification prompt appears only after `settled`.
+   - Report each `failed` or `signed_out` to Sentry under one op: a fixed message with one reason from a closed list, no error text and no body. These reports leave the browser only once #14616 is repaired.
+2. **The chat card uses it.** `sendApprovalDecide` in `lib/ws-client.ts` becomes a promise and takes the card's `conversationId`. On an answer it dispatches the existing `approval_status` event. `stale` and `broker_off` dispatch `status: "pending"` with that outcome, as the WebSocket handler does now. If the socket is not open at that moment, the event carries `agentWaiting: false` and `agentWaitUnknown: true`, so the card makes no claim about the agent's wait. A late answer for a card that is not on screen changes nothing. The notification prompt appears only after `settled`.
    - `failed`: the existing line shows ("We couldn't confirm your decision. Reload to see this request's current state…"). No new text.
-   - `signed_out`: the chat goes to `/login`, as other pages do. The landing page does the same. Both pass `redirectTo`, so the Owner comes back to the request, still undecided.
-3. **The card's lock becomes simpler.** `components/chat/approval-request-card.tsx` has a second phase that waits for a socket reply (`sentAt`, `awaitingReply`, `timedOut`, `APPROVAL_DECIDE_REPLY_TIMEOUT_MS`). Both callers now return only after the answer is applied, so this phase is removed. It can also lock the card again by mistake today. The error line shows only while the card is still in the state in which the send failed. If the agent's frame settles the card, the line goes.
+   - `signed_out`: the card unlocks and says "This decision was not recorded. Sign in again to decide.", with a link to `/login` that leads back to the request. The page does not leave by itself, because the chat can hold a message that was not sent yet; in the chat the link opens a new tab. **Known limit:** when the auth client gives the session up, the dashboard's own sign-out listener (`use-sign-out.ts`, ADR-067) still goes to `/login`, and unsent text is lost, as today. From reading the code, not run.
+3. **The card's lock becomes simpler.** `components/chat/approval-request-card.tsx` has a second phase that waits for a socket reply (`sentAt`, `awaitingReply`, `timedOut`, `APPROVAL_DECIDE_REPLY_TIMEOUT_MS`). Both callers now return only after the answer is applied, so this phase is removed. It can also lock the card again by mistake today. The error or sign-in line shows only while the card is still in the state in which the send failed. If the agent's frame settles the card, the line goes.
 4. **The route.** `app/api/approvals/[id]/decide/route.ts` does not refresh anything.
+   - The browser refreshes a short runtime session before it sends (Design 1).
    - It reads the session token once (`boundedAuthGetSession`) and logs two classes: the audience and the sign-in method. The two readers go to `lib/session-claims.ts`, the existing client-safe home for session claims, because the browser needs the first one too.
    - If the database refuses (42501) and the audience is `runtime`, it answers 403 `{ "error": "web_session_required" }` instead of 404. PR-1 needs this already: in PR-2 the migration lands before the new servers do.
    - After a recorded decision it wakes the waiting agent.
    - Its header comment says today that it "cannot wake the in-process waiter". That is rewritten.
 5. **The waiter map is shared.** The `waiters` map in `server/approval/waiters.ts` moves to `globalThis` under `Symbol.for`, as in `server/agent-session-registry.ts`, because the route and the socket server are two bundles in one process. A wake is only a hint that causes one database read. If the request lands on the other host, the poll sees the decision within 5 to 12 seconds.
-6. **Two channels, one card.** The agent can use an approval before the HTTP answer arrives, so `consumed` can come before `approved`. In `lib/chat-state-machine.ts` the `approval_status` case gets the rule that the `approval_request` case already has: a final status (`rejected`, `expired`, `consumed`) stays, and `approved` never goes back to `pending`. When the status of an event is refused this way, its outcome is used only if the card has none, and never if it is `stale` or `broker_off`.
+6. **Two channels, one card.** The agent can use an approval before the HTTP answer arrives, so `consumed` can come before `approved`. In `lib/chat-state-machine.ts` the `approval_status` case gets the rule that the `approval_request` case already has: a final status (`rejected`, `expired`, `consumed`) stays, and `approved` never goes back to `pending`. When the status of an event is refused this way, its outcome is used only if the card has none, and never if it is `stale` or `broker_off`. When an approval is taken back (`approved` and `rejected`, in either order), the answer to the earlier Approve is dropped, so the card does not say that this viewer denied it. A re-sent card keeps the mark "can no longer be used".
 7. **The gate tells the requester about a Deny.** In `server/approval/gate-flow.ts`, `case "rejected"` after the wait gets `emitStatus(approvalId, "rejected", false)`. Approve already sends `consumed`. Today only the WebSocket path tells the requester.
-8. **The WebSocket case keeps working** for tabs opened before the deploy. It logs each arrival. Its decide call and its wake line stay byte-identical, because rows `G1-WS1` to `G1-WS3` of `test/approval-guard1-mutation.test.sh` anchor on them.
+8. **The WebSocket case keeps working** for tabs opened before the deploy. It logs each arrival that reaches the case. Its decide call and its wake line stay byte-identical, because rows `G1-WS1` to `G1-WS3` of `test/approval-guard1-mutation.test.sh` anchor on them.
 9. **Log fields** (conditions in CLO rows L3 and L6). Closed values only. Never the token, a raw claim, a session id, a provider name.
    - `SOLEUR_APPROVAL_DECIDED` on HTTP gains `ui_surface` (`chat` or `unspecified`), `audience` (`web`, `runtime`, `other`) and `sign_in` (`oauth`, `otp`, `password`, `other`, `missing`). On the WebSocket side it gains `path=ws`.
    - New marker `SOLEUR_APPROVAL_DECIDE_RECEIVED`: approval id and `path=ws` only, written first in the WebSocket case.
    - `ui_surface` comes from the browser as the optional body field `uiSurface`. A signed-in user can forge it. It never authorises anything and is never called evidence.
    - `sign_in` exists only to size PR-2's allow-list. It is removed when PR-2 merges or by 2027-01-31, whichever is first.
 
-**Known changes in behaviour, accepted by the CTO agent.** The requester, when that is another person than the Owner, is told by the gate and only while the agent waits. After a Deny or a revoke that comes later, the requester's card stays old until a page reload. The same holds for the Owner's other tabs.
+**Known changes in behaviour, accepted by the CTO agent.** The requester, when that is another person than the Owner, is told by the gate and only while the agent waits. After a Deny, a revoke or an Approve that comes later, the requester's card stays old until a page reload; after an Approve they must ask the agent again. The same holds for the Owner's other tabs.
 
 ## Downtime & Cutover
 
@@ -121,12 +122,13 @@ No Owner who can sign in, has accepted the current terms and is not suspended fo
 
 ## Outline of PR-2 (not in this branch; it gets its own plan)
 
-PR-2's plan must first read the maintainer's private notes for #14596.
+PR-2's plan must first read the maintainer's private notes for #14596. PR-2 does not merge before #14616 is live or the server alerts on `web_session_required` (CTO agent, 2026-12-24).
 
 - **Gate, all of it measured.** PR-1 is confirmed on both hosts. Then, for 7 days in a row:
   - zero WebSocket arrivals, whatever their outcome, and no decision line from an older release;
   - at least one chat decision over HTTP with outcome `decided` or `revoked` and audience `web`, so that the zero means something;
   - zero HTTP decisions with audience `runtime`, and zero refreshes that failed for good (read from Sentry; browser reports can be lost, so the server's line is the stronger signal);
+  - a missing or lost browser report proves nothing: browser reports start only with #14616;
   - no sign-in class other than `oauth`, `otp` or `password` without an explanation.
   - If only the WebSocket zero is missing on 2027-01-24, PR-2 ships anyway: an old tab gets the "reload the page" text and nothing is recorded.
 - **Migration** (next free number; 211 is the latest on `main` today). It re-creates the migration 198 body and adds a refusal with SQLSTATE `42501` unless `auth.jwt() ->> 'aud'` is exactly `authenticated` and every method in `amr` is on the allow-list (`oauth`, `otp`). A missing or malformed value is refused. A down file restores the 198 body.
@@ -143,7 +145,7 @@ PR-1's one guard is the quiet-period probe. PR-2 relies on its answer, so a fals
 
 ### Guard 1 — quiet-period probe
 
-**Property.** The probe prints `QUIET` and exits 0 only when, over the whole window, no decision arrived over the WebSocket, no recorded decision came from an older release, the app log of both web hosts covers the window (row F12), and the HTTP path was really used by a web session. Both hosts ran the release at the start of the window (`verify-peer-deploy`); a later rollback could hide only arrivals that were not recorded.
+**Property.** The probe prints `QUIET` and exits 0 only when, over the whole window and as far as the log shows at the time of the run, no decision reached the WebSocket handler's case, no recorded decision came from an older release, the app log of both web hosts covers the window (167 of 168 hours, row F12), and the HTTP path was really used by a browser session. Both hosts ran the release at the start of the window (`verify-peer-deploy`); a later rollback could hide only arrivals that were not recorded, or whose database answer was lost. The script's header lists the other limits.
 
 **Assembly.** Every `SOLEUR_APPROVAL_DECIDED` and `SOLEUR_APPROVAL_DECIDE_RECEIVED` line of the window, from the hot table and the archive, read through the one entry point `scripts/betterstack-query.sh`. Both markers are written only by `logApprovalMarker` in `server/approval/ops.ts`. A decision line without `path` can only come from a release older than PR-1, so it exposes a rollback. A source test pins one decision line per caller (row F13).
 
@@ -198,6 +200,8 @@ Product code, under `apps/web-platform/`:
 - `server/approval/waiters.ts` — map on `globalThis`
 - `server/approval/gate-flow.ts` — the `rejected` frame
 - `server/approval/ops.ts` — one marker
+- `lib/approval-copy.ts`, `lib/approval-card-state.ts`, `lib/types.ts`, `lib/ws-zod-schemas.ts` — the sign-in line, the neutral badge, comments
+- `infra/sentry/issue-alerts.tf`, `infra/sentry/alert-reference.json`, `infra/sentry/README.md` — the rule of row F11
 
 Tests, under `apps/web-platform/test/`: `approval/waiters.test.ts`, `approval/ops.test.ts`, `approval/gate-flow.test.ts` (its case "a rejected request sends no wait-state frame of its own" turns around), `server/approval-decide-route.test.ts`, `server/ws-handler-approval.test.ts`, `chat-surface-approval.test.tsx`, `chat-state-machine-approval.test.ts`, `components/approval-request-card.test.tsx`, `components/approval-landing.test.tsx`, `mocks/use-websocket.ts`
 
@@ -211,6 +215,7 @@ Records:
 ## Files to Create
 
 - `apps/web-platform/lib/approval-decide-client.ts`
+- `apps/web-platform/test/sentry-approval-decide-failed-alert-op-contract.test.ts`
 - `apps/web-platform/test/approval/decide-client.test.ts`
 - `apps/web-platform/test/session-claims.test.ts`
 - `apps/web-platform/test/ws-client-approval-decide.test.tsx` — the real hook; `chat-surface-approval.test.tsx` uses a mock of it
@@ -236,7 +241,7 @@ Amend ADR-309 with a dated addendum (no new ordinal), plus a dated forward point
 
 ### C4 views
 
-`model.c4`, `views.c4` and `spec.c4` were searched for the approval store, the Owner, the web app and the engine. No new actor, vendor, store or edge. One edge description changes: `webapp -> approvalStore` says the Owner decides "as the authenticated user (chat card, inbox landing page, decide route)". It gains: from this change the chat card uses the HTTP route with the Owner's web session, and the WebSocket path with a server-minted token remains for old tabs until PR-2. That edge and the description of `approvalStore` both still say the flag is "default off"; both are corrected to match ADR-309's addendum of 2026-11-09. Run the C4 tests and `plugins/soleur/test/c4-count-parity.test.sh`.
+`model.c4`, `views.c4` and `spec.c4` were searched for the approval store, the Owner, the web app and the engine. No new actor, vendor, store or edge. One edge description changes: `webapp -> approvalStore` says the Owner decides "as the authenticated user (chat card, inbox landing page, decide route)". It gains: from this change the chat card uses the HTTP route with the Owner's browser session, and the WebSocket path with a server-minted token remains for old tabs until PR-2. That edge and the description of `approvalStore` both still say the flag is "default off"; both are corrected to match ADR-309's addendum of 2026-11-09. Run the C4 tests and `plugins/soleur/test/c4-count-parity.test.sh`.
 
 ### Sequencing
 
@@ -244,7 +249,7 @@ The addendum says "adopting": the database check is not in force until PR-2.
 
 ## User-Brand Impact
 
-- **If this lands broken, the user experiences:** an Owner presses Approve or Deny on the chat card and it does not record, or the card shows a wrong state (for example "approved" after the action already ran). The agent then waits and gives up. Or an Owner is signed out in the middle of a decision. Or a requester's card still says "waiting" after a later Deny, until the page is reloaded (accepted for PR-1).
+- **If this lands broken, the user experiences:** an Owner presses Approve or Deny on the chat card and it does not record, or the card shows a wrong state (for example "approved" after the action already ran). The agent then waits and gives up. Or an Owner is signed out in the middle of a decision. Or a requester's card still says "waiting" after a later Deny or Approve, until the page is reloaded (accepted for PR-1).
 - **If this leaks, the user's workflow is exposed via:** an approval no Owner gave. Then the agent sends an email, pushes code or shares a file in the user's name. PR-1 neither adds nor removes that exposure.
 - **Brand-survival threshold:** single-user incident
 - **Threshold decision (challengeable):** one false or lost approval on one workspace is enough to break trust in the queue.
@@ -262,8 +267,8 @@ error_reporting:
   fail_loud: "approval-decide-failed (error); approval-decide-refused (warn); the browser report approval-decide-client-failed"
 failure_modes:
   - mode: "a session refresh in the browser fails, or does not help"
-    detection: "audience=runtime on the decided marker; the browser's own report with reason refresh_failed, unauthorized or web_session_required"
-    alert_route: "Sentry rule approval-decide-failed (email); the quiet-period probe answers NOT YET, which blocks PR-2"
+    detection: "audience=runtime on the decided marker; the browser's own report with reason refresh_failed, unauthorized or web_session_required, only once the browser SDK starts (#14616)"
+    alert_route: "none until #14616, then Sentry rule approval-decide-failed (email); the quiet-period probe answers NOT YET, which blocks PR-2"
   - mode: "a browser still decides over the WebSocket"
     detection: "SOLEUR_APPROVAL_DECIDE_RECEIVED path=ws in Better Stack"
     alert_route: "quiet-period probe comment on its tracker"
@@ -271,7 +276,10 @@ failure_modes:
     detection: "op approval-decide-failed with tag surface=http"
     alert_route: "Sentry rule approval-decide-failed (email)"
   - mode: "the chat card gets no usable answer (network, 401, 404, 429)"
-    detection: "the shared client reports each failed decide once, op approval-decide-client-failed, with one closed reason"
+    detection: "the Owner sees the card's error line; the shared client reports it, op approval-decide-client-failed, with one closed reason (a repeat with the same reason in the same tab is dropped by the SDK), only once the browser SDK starts (#14616)"
+    alert_route: "none until #14616, then Sentry rule approval-decide-failed (email)"
+  - mode: "the database refuses every decision because the call lost its privilege"
+    detection: "op approval-decide-refused with tag refusal=privilege, from the server"
     alert_route: "Sentry rule approval-decide-failed (email)"
 logs:
   where: "pino at warn, container to Vector to Better Stack; Sentry"
@@ -292,7 +300,7 @@ No new store and no new connection. The browser already talks to this route over
 
 ## GDPR and legal
 
-The CLO agent ruled (rows L1 to L7). No published text becomes untrue, so none is edited. No Article 30 change in PR-1. PR-1 fires trigger 1 of `2026-12-counsel-review-11534.md` trigger 1 of `2026-12-counsel-review-11637-pr3b2.md` and, for the posture row only, trigger 1 of `2026-12-counsel-review-11637-pr3c.md`. The CLO agent writes one record at ship, `knowledge-base/legal/audits/2026-12-counsel-review-14596.md`, against the final head and before the merge, with a pointer in the three earlier records. It must list `sign_in`, the class derived from the session's `amr` claim. PR-2 gets its own record.
+The CLO agent ruled (rows L1 to L7). No published text becomes untrue, so none is edited. No Article 30 change in PR-1. PR-1 fires trigger 1 of `2026-12-counsel-review-11534.md`, trigger 1 of `2026-12-counsel-review-11637-pr3b2.md` and, for the posture row only, trigger 1 of `2026-12-counsel-review-11637-pr3c.md`. The CLO agent writes one record at ship, `knowledge-base/legal/audits/2026-12-counsel-review-14596.md`, against the final head and before the merge, with a pointer in the three earlier records. It must list `sign_in`, the class derived from the session's `amr` claim. PR-2 gets its own record.
 
 ## Scope Check
 
@@ -330,16 +338,16 @@ PR-1, before merge:
 - [x] AC1. Approve, Deny and Revoke on the chat card send one `POST /api/approvals/<id>/decide` and no `approval_decide` frame, tested on the real hook. A vend Approve still sends the shown hash.
 - [x] AC2. The card changes only from a server answer. Each of these gives the result named in Design 1 and 2: 409, 403 broker off, 401, redirect to `/login`, redirect to the terms page, 403 unpaid, 403 `web_session_required`, 404, 429, 5xx, a bad body, no network, no answer in 20 seconds.
 - [x] AC3. For any order of events, a final status stays, `approved` never becomes `pending`, and a refused event does not replace an outcome the card already has.
-- [x] AC4. A session with the audience `soleur-runtime` is refreshed once in the browser, and any other session never. After a timeout or a 503 the decision is still sent with the old session. After a 400 or 429 the Owner is sent to sign in. The test uses the real auth client with a stubbed fetch, because a hand-made fake hides that a failed refresh deletes the session.
+- [x] AC4. A session with the audience `soleur-runtime` is refreshed once in the browser, and any other session never. After a timeout or a 503 the decision is still sent with the old session. After a 400 or 429 the card asks the Owner to sign in again (Design 2, with its known limit). The test uses the real auth client with a stubbed fetch, because a hand-made fake hides that a failed refresh deletes the session.
 - [x] AC5. A recorded HTTP decision wakes a waiter registered through a second copy of the module. A row that is still `pending` wakes nothing.
 - [x] AC6. The WebSocket case still records a decision, and writes `SOLEUR_APPROVAL_DECIDE_RECEIVED` with only the approval id and `path=ws`. The mutation battery's rows and floors are unchanged.
 - [x] AC7. No log line or report holds a token, a raw claim, a session id, a provider name, or a `uiSurface`, audience or sign-in value outside its closed set.
 - [x] AC7a. After a Deny while the agent waits, the requester's card shows it as denied.
 - [x] AC7b. The error line disappears when the agent's own frame settles the card. A card is never locked without a request in flight.
 - [x] AC8. The sentinel test passes with its importer list unchanged (two importers).
-- [x] AC9. `git diff --name-only origin/main...HEAD` lists no file under `supabase/`, `docs/legal/` or `infra/`, and no new environment variable.
+- [x] AC9. `git diff --name-only origin/main...HEAD` lists no file under `supabase/` or `docs/legal/`, under `infra/` only the Sentry rule of row F11, and no new environment variable.
 - [ ] AC10. ADR-309, the posture row and the PR body say that PR-1 is not a boundary and that limb (iii) and #14596 stay open. No closing keyword stands next to an issue number in the commits, title or body.
-- [ ] AC11. The CLO record exists for the final head, with pointers in the two earlier records.
+- [ ] AC11. The CLO record exists for the final head, with pointers in the three earlier records.
 - [ ] AC12. CI is green on the pushed head. The operator has confirmed the merge.
 
 After merge (agent work):
@@ -372,7 +380,7 @@ After merge (agent work):
 
 **CPO sign-off:** given on condition of four changes. All four are in this plan: the failed refresh (Design 1, AC4), the stale error line (Design 3, AC7b), two more cases in User-Brand Impact, and the wording of operator question 1.
 
-The three component files change how a click is sent and when the existing error line shows. No layout, text or state is added. Committed wireframes: `knowledge-base/product/design/approvals/approval-request.pen` for the card's states, and `knowledge-base/product/design/approvals/credential-vend-approval.pen` for the vend card and the error line.
+The three component files change how a click is sent and when the existing error line shows. No layout or state is added; the review added one line of text ("sign in again", Design 2) and one neutral badge. Committed wireframes: `knowledge-base/product/design/approvals/approval-request.pen` for the card's states, and `knowledge-base/product/design/approvals/credential-vend-approval.pen` for the vend card and the error line.
 
 ## Test Scenarios
 
@@ -391,9 +399,11 @@ The acceptance criteria are the scenarios. These add the cases that are easy to 
 ## Risks
 
 - **An unpaid workspace** gets the general "could not confirm" text for a Deny or Revoke, which does not name the cause. Accepted: the billing page names it, and the old path closed for such a workspace too.
-- **An auth-server stall can look like a sign-out.** The middleware then sends the request to the sign-in page. The Owner comes back to the same request, still undecided.
+- **An auth-server stall can look like a sign-out.** The middleware then sends the request to the sign-in page, and the card asks the Owner to sign in again. The link leads back to the same request, still undecided.
 - **A decision is recorded for the user who is signed in in the browser at the click,** as on the landing page, and not for the user of an older socket. The database checks that this user is an Owner.
 - **PR-1 leaves the hole open for at least a week.** Accepted by the CTO agent: refusing at once breaks live approvals.
 - **A browser refresh can fail and sign the Owner out.** The browser's own refresh carries the same risk within 10 minutes of an email-code login, so PR-1 moves the moment and does not add one.
 - **What a real session's `amr` holds is not verified,** neither for each login type nor after a refresh. The PR-1 log answers it before PR-2 relies on it.
+- **A credential approval can still read "can be used once" after the agent may have used it,** when the socket was down at the answer. Accepted: the landing page has the same text today, and a second use is refused by the database.
+- **Browser reports do not arrive today (#14616).** Until that is repaired, a timeout or a network failure shows only on the Owner's card.
 - **A quiet log can mean nobody used the queue.** The probe needs at least one recorded chat decision.

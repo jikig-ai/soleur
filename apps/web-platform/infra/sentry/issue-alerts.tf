@@ -3853,12 +3853,15 @@ resource "sentry_alert" "approval_vend_unshown" {
   }
 }
 
-# (#14596) An Owner's decision was not recorded. Two ops, one condition for the Owner ("my click did nothing"):
+# (#14596) An Owner's decision was not confirmed, or the server failed to record it. Three reports:
 #   approval-decide-client-failed  sent by the browser (lib/approval-decide-client.ts): no usable answer from the decide
-#                                  route, with one closed reason in the message
+#                                  route, with one closed reason in the message. A decision reported here can still have been
+#                                  recorded. Silent until the browser SDK starts in the production build (#14616)
 #   approval-decide-failed         sent by the server (server/approval/ops.ts): the RPC failed
+#   approval-decide-refused        sent by the server, only with refusal=privilege: the call itself was refused (a lost grant
+#                                  would stop every Owner)
 # A failed revoke matters most: the approval then stays usable until it expires, and only the Owner who clicked sees it.
-# approval-decide-refused is not here: the browser reports the same click.
+# approval-decide-refused with refusal=rpc_refused is not here: one user can cause it with made-up ids.
 #
 # Empty trigger group: it pages on every matching event, throttled per issue by `frequency_minutes = 57` (unused elsewhere
 # in the root). No threshold on purpose: Sentry refuses the native one on create (README.md, #13559), and the browser client
@@ -3878,6 +3881,17 @@ resource "sentry_alert" "approval_decide_failed" {
       conditions = [
         { tagged_event = { key = "feature", match = "eq", value = "approval-queue" } },
         { tagged_event = { key = "op", match = "in", value = "approval-decide-client-failed,approval-decide-failed" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "feature", match = "eq", value = "approval-queue" } },
+        { tagged_event = { key = "op", match = "eq", value = "approval-decide-refused" } },
+        { tagged_event = { key = "refusal", match = "eq", value = "privilege" } },
       ]
       actions = [
         { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },

@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ApprovalRequestCard, type ApprovalRequestCardProps } from "@/components/chat/approval-request-card";
+import { APPROVAL_STATE_COPY } from "@/lib/approval-copy";
 import { canonicalizeAction } from "@/server/approval/canonical";
 import { renderApprovalView } from "@/server/approval/render";
 import { SAMPLES, TOOLS } from "../approval/fixtures";
@@ -276,6 +277,34 @@ describe("deciding (fail closed)", () => {
     expect(screen.getByTestId("approval-decide-error").textContent).toContain("couldn't confirm your decision");
     expect(state()).toBe("pending_owner");
     expect((screen.getByRole("button", { name: "Approve" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("the sign-in line goes when the next decision starts, and a failure then shows its own line", async () => {
+    const onDecide = vi.fn<(d: string) => "signed_out" | false>().mockReturnValueOnce("signed_out").mockReturnValueOnce(false);
+    render(<ApprovalRequestCard {...props({ onDecide })} />);
+    const approve = () =>
+      act(async () => {
+        const button = screen.getByRole("button", { name: "Approve" });
+        button.focus();
+        fireEvent.click(button);
+      });
+    await approve();
+    expect(screen.getByTestId("approval-decide-error").textContent).toContain("This decision was not recorded.");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Approve" }));
+    await approve();
+    expect(screen.getByTestId("approval-decide-error").textContent).toBe(APPROVAL_STATE_COPY.decideFailed);
+    expect(screen.queryByRole("link", { name: /Sign in again/ })).toBeNull();
+  });
+
+  it("Deny in flight: Deny is the busy button, Approve is only disabled", async () => {
+    let finish: (ok: boolean) => void = () => {};
+    render(<ApprovalRequestCard {...props({ onDecide: () => new Promise<boolean>((r) => (finish = r)) })} />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Deny" }));
+    });
+    expect(screen.getAllByRole("button").filter((b) => b.getAttribute("aria-busy") === "true").map((b) => b.textContent)).toEqual([expect.stringMatching(/^Deny/)]);
+    expect((screen.getByRole("button", { name: "Approve" }) as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => finish(true));
   });
 
   it("a thrown onDecide is the same static error (never the error message)", async () => {

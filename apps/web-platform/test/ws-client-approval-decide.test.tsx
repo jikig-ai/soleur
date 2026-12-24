@@ -175,24 +175,12 @@ describe("sendApprovalDecide (real hook)", () => {
     expect(assign).not.toHaveBeenCalled();
   });
 
-  it("signed out: the chat goes to the sign-in page, which leads back to this request, and the card stays pending", async () => {
+  it("signed out: the hook says so, the chat stays on its page (it can hold unsent text) and the card stays pending", async () => {
     const { card, send } = await openWithCard();
     decide.mockImplementation(async () => answer({ error: "Unauthorized" }, 401));
     expect(await send()).toBe("signed_out");
-    expect(assign).toHaveBeenCalledWith(`/login?redirectTo=${encodeURIComponent(`/dashboard/approvals/${APPROVAL_ID}`)}`);
-    expect(card()).toMatchObject({ status: "pending" });
-  });
-
-  it("an answer that arrives after the chat was left changes nothing, also when it says signed out", async () => {
-    let finish: (r: Response) => void = () => {};
-    const { result, unmount } = await openWithCard();
-    decide.mockImplementation(() => new Promise<Response>((r) => (finish = r)));
-    const pending = result.current.sendApprovalDecide({ approvalId: APPROVAL_ID, conversationId: CONVERSATION_ID, decision: "approve" });
-    await waitFor(() => expect(decide).toHaveBeenCalledTimes(1));
-    unmount();
-    finish(answer({ error: "Unauthorized" }, 401));
-    await pending;
     expect(assign).not.toHaveBeenCalled();
+    expect(card()).toMatchObject({ status: "pending" });
   });
 
   it("an effect that ran, was cleaned up and ran again still takes the answer (StrictMode)", async () => {

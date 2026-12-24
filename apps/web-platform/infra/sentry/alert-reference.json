@@ -193,6 +193,43 @@
           }
         ],
         "logicType": "all"
+      },
+      {
+        "actions": [
+          {
+            "fallthroughType": "ActiveMembers",
+            "targetIdentifier": null,
+            "targetType": "issue_owners",
+            "type": "email"
+          }
+        ],
+        "conditions": [
+          {
+            "comparison": {
+              "key": "feature",
+              "match": "eq",
+              "value": "approval-queue"
+            },
+            "type": "tagged_event"
+          },
+          {
+            "comparison": {
+              "key": "op",
+              "match": "eq",
+              "value": "approval-decide-refused"
+            },
+            "type": "tagged_event"
+          },
+          {
+            "comparison": {
+              "key": "refusal",
+              "match": "eq",
+              "value": "privilege"
+            },
+            "type": "tagged_event"
+          }
+        ],
+        "logicType": "all"
       }
     ],
     "detectorIds": [

@@ -42,11 +42,11 @@ export const REQUESTER_LABEL_MAX_LENGTH = 320;
 export const APPROVAL_COPY = {
   releasedBadge: "Released to your agent",
   releasedTitle: "Released, your agent is continuing",
-  /** Landing page (no live socket): what the server can honestly say about a consumed request. */
+  /** No word about the agent's wait (the landing page; the chat with its socket down): what the server can honestly say about a consumed request. */
   releasedTitleNeutral: "Released. If your agent is still waiting it will continue.",
   approvedLate: "Approved. Ask your agent again.",
   /**
-   * Landing page (no live socket, so the page cannot know whether the agent is still inside its wait): state-neutral, no
+   * The landing page, and the chat with its socket down: nobody knows whether the agent is still inside its wait. State-neutral, no
    * numeric claim. A push-notified Owner often opens the page within seconds, while the agent is still waiting.
    */
   approvedLateNeutral: "Approved. If your agent is still waiting it will continue; if not, ask it again in this conversation.",
@@ -84,6 +84,8 @@ export const APPROVAL_STATE_COPY = {
     waitingForOwner: "Waiting for owner",
     released: "Released to your agent",
     approvedLate: "Approved · ask again",
+    /** When nobody can tell whether the agent still waits: no "ask again". */
+    approvedNeutral: "Approved",
     approvedUnusable: "Approved · unusable",
     denied: "Denied",
     revoked: "Revoked",
@@ -107,9 +109,9 @@ export const APPROVAL_STATE_COPY = {
   /** Approved row that can never be consumed: ask the Owner to revoke it or let it expire, then start a new request. */
   approvedUnusableLine:
     "Workspace membership or roles changed after it was approved, so your agent cannot use it. Ask a workspace Owner to revoke it, or wait for it to expire, then start a new request.",
-  /** Landing-page variant of `approvedLateLine`: no wait duration, because the page cannot see the agent's wait. */
+  /** Variant of `approvedLateLine` with no wait duration, for a page that cannot see the agent's wait. */
   approvedLateNeutralLine: "Saved for your agent. Asking again with the same arguments is allowed.",
-  /** Landing-page pending sub-line: the page cannot tell whether the agent is still inside its wait. */
+  /** Pending sub-line for a page that cannot tell whether the agent is still inside its wait. */
   pendingSublineNeutral: "If your agent has stopped waiting, ask it again in this conversation once you have decided.",
   /** Offered on an approved request the agent has not used yet; the deny decision on an approved request is a revoke. */
   revokeHint: "Changed your mind? Revoking stops your agent from using this approval.",
@@ -137,6 +139,8 @@ export const APPROVAL_STATE_COPY = {
   recordingDecision: "Recording your decision…",
   /** Static: a decide failure never shows an optimistic state (the reply may have been lost, so it does not claim nothing was recorded). */
   decideFailed: "We couldn't confirm your decision. Reload to see this request's current state, then try again if it still needs you.",
+  /** Shown instead of `decideFailed` when the Owner must sign in again: this decision was refused before it was recorded. */
+  signInAgain: { before: "This decision was not recorded. ", link: "Sign in again", after: " to decide.", newTab: " (opens in a new tab)" },
   /** The expiry line for a stored request; the countdown itself is formatted by `formatExpiry`. */
   expired: "Expired",
 } as const;

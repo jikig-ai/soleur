@@ -450,12 +450,19 @@ The `row_without_event` rule is inert until the PR-D verify endpoint emits `row_
 in one PR; they are not live until `apply-sentry-infra.yml` has applied them. The op set is held equal to the server source by
 `test/sentry-legal-acceptance-alert-op-contract.test.ts`.
 
-### Approval decision not recorded (#14596)
+### Approval decision not confirmed (#14596)
 
-`approval-decide-failed` emails when an Owner's Approve, Deny or Revoke was not recorded (`feature=approval-queue` AND `op` in
-`approval-decide-client-failed,approval-decide-failed`, empty trigger group, `frequency_minutes = 57`). The first op comes from the
-browser and carries one closed reason in its message; the second comes from the server. `approval-decide-refused` is left out: the
-browser reports the same click. The ops are held equal to the source by
+`approval-decide-failed` emails when the browser got no confirmation of an Owner's Approve, Deny or Revoke, or the server failed
+to record it. Two filter groups, empty trigger group, `frequency_minutes = 57`:
+
+- `feature=approval-queue` AND `op` in `approval-decide-client-failed,approval-decide-failed`. The first op comes from the browser
+  and carries one closed reason in its message; it is silent until the browser SDK starts in the production build (#14616). The
+  second comes from the server.
+- `feature=approval-queue` AND `op=approval-decide-refused` AND `refusal=privilege`: the database refused the call itself, for
+  example after a lost grant. `refusal=rpc_refused` is left out: one user can cause it with made-up ids.
+
+Check the row before you say that nothing was recorded: an answer can come too late. The server's line for a recorded decision is
+`scripts/betterstack-query.sh --grep SOLEUR_APPROVAL_DECIDED`. The ops and tags are held equal to the source by
 `test/sentry-approval-decide-failed-alert-op-contract.test.ts`.
 
 ### Git-data erasure re-drive paging (#10914)

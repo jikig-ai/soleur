@@ -43,7 +43,7 @@ if [[ "$1" == SELECT* ]]; then
     [[ "$1" == *"$want"* ]] || { echo "stub: host query lacks $want" >&2; exit 64; }
   done
   # The conditions stand in both halves of the query: the hot table and the archive.
-  for want in "AND dt < '" "'host_name') LIKE 'soleur-web-%'" "'CONTAINER_NAME') = 'soleur-web-platform'" "startsWith(JSONExtractString(raw, 'message', 'msg'), 'relay_probe proxy_state=')"; do
+  for want in "AND dt < '" "AND raw LIKE '%relay_probe proxy_state=%'" "'host_name') LIKE 'soleur-web-%'" "'CONTAINER_NAME') = 'soleur-web-platform'" "startsWith(JSONExtractString(raw, 'message', 'msg'), 'relay_probe proxy_state=')"; do
     rest="${1#*"$want"}"
     [[ "$rest" != "$1" && "$rest" == *"$want"* ]] || { echo "stub: host query lacks $want twice" >&2; exit 64; }
   done
@@ -143,8 +143,8 @@ clean; { sweeps; decided 90000 '.ui_surface = "unspecified"'; } > "$WORK/rows"; 
 clean; { sweeps; decided 90000 '.outcome = "expired"'; } > "$WORK/rows"; run 2 "NOT YET: nobody recorded a decision from the chat" "5b: only the outcome expired"
 clean; sweeps > "$WORK/rows"; run 2 "NOT YET: nobody recorded a decision from the chat" "5c: a covered window with no decision"
 # row 6
-with decided 80000 '.audience = "runtime"'; run 2 "NOT YET: an HTTP decision came without a web session" "6: a clean decision, then one with audience runtime"
-with decided 80000 '.audience = "other"'; run 2 "NOT YET: an HTTP decision came without a web session" "6b: an audience outside the set"
+with decided 80000 '.audience = "runtime"'; run 2 "NOT YET: an HTTP decision came without a browser session" "6: a clean decision, then one with audience runtime"
+with decided 80000 '.audience = "other"'; run 2 "NOT YET: an HTTP decision came without a browser session" "6b: an audience outside the set"
 for c in other missing; do
   with decided 80000 ".sign_in = \"$c\""; run 2 "NOT YET: an HTTP decision has a sign-in class" "6c: sign-in class $c"
 done
@@ -154,6 +154,16 @@ clean; { decided 90000 '.outcome = "revoked" | .new_field = {a: 1} | .sign_in = 
 run 0 "QUIET: for 7 days" "8: unknown fields, mixed order and another service quoting the marker"
 [[ "$OUT" == *"websocket=no older_release=no http=yes http_not_web=no sign_in_unknown=no sign_in_password=yes chat_recorded=yes"* ]] && pass "8b: yes or no, never a number" || fail "8b: yes or no, never a number :: $OUT"
 clean; { sweeps; decided 90000; } | jq -c '.raw |= (fromjson | .message |= tostring | tostring)' > "$WORK/rows"; run 0 "QUIET: for 7 days" "8c: the message stored as text"
+
+with received 80000; jq -c 'if (.raw | contains("DECIDE_RECEIVED")) then .raw |= (fromjson | .message = "cut" | .rest = "SOLEUR_APPROVAL_DECIDE_RECEIVED" | tostring) else . end' "$WORK/rows" > "$WORK/moved" && mv "$WORK/moved" "$WORK/rows"
+run 3 "CANNOT ESTABLISH: a row could not be read" "4x: an app row that names the marker outside its message"
+
+# The probe's host list is the web_hosts map, under the names of local.web_host_name (server.tf).
+cases=$((cases + 1))
+TF="$(dirname "$SUT")/../../apps/web-platform/infra"
+WANT="$(awk '/^variable "web_hosts"/ { v = 1 } v && /^  default = \{/ { d = 1; next } d && /^  \}/ { exit } d && match($0, /^    "[^"]+"/) { k = substr($0, 6, RLENGTH - 6); print (k == "web-1" ? "soleur-web-platform" : "soleur-" k) }' "$TF/variables.tf" | sort | tr '\n' ' ')"
+HAVE="$(sed -n 's/^readonly WEB_HOSTS="\(.*\)"$/\1/p' "$SUT" | tr ' ' '\n' | sort | tr '\n' ' ')"
+if [[ -n "$WANT" && "$WANT" == "$HAVE" ]] && grep -qF 'k == "web-1" ? "soleur-web-platform" : "soleur-${k}"' "$TF/server.tf"; then pass "the probe knows exactly the hosts of web_hosts"; else fail "hosts: probe '$HAVE', web_hosts '$WANT'"; fi
 
 # the evidence gate and the environment
 clean; run 2 "NOT YET: the 7 days after the release are not over" "earliest in the future" SOLEUR_FT_EARLIEST="$FUTURE"
@@ -183,7 +193,7 @@ mutant '[[ "$LIVE" == "1" ]]' && { clean; : > "$WORK/hosts"; run 0 "QUIET" "7h: 
 mutant '(( ROWS < ROW_LIMIT ))' && { at_limit; run 0 "QUIET" "7i: without the row-limit check"; }
 
 # The floor literal sits directly above the floor (scripts/guard-vacuity-floor.test.sh slices this block): raise it with every new row.
-MIN_CASES=53
+MIN_CASES=55
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] vacuity guard: only %s cases ran (floor %s)\n' "$cases" "$MIN_CASES" >&2
   exit 1

@@ -19,8 +19,9 @@ import {
   type Group,
 } from "./helpers/sentry-alert-rule";
 
-// #14596: the cross-artifact contract of the approval-decide-failed alert. One rule routes the two reports of a decision
-// that was not recorded: the browser's (lib/approval-decide-client.ts) and the server's (APPROVAL_OPS.decideFailed). The
+// #14596: the cross-artifact contract of the approval-decide-failed alert. One rule routes three reports: a
+// decision without confirmation (the browser, lib/approval-decide-client.ts), one that the server failed to record
+// (APPROVAL_OPS.decideFailed), and one that the database refused for a missing privilege (APPROVAL_OPS.decideRefused). The
 // literals are read from the source, so a rename on either side fails here instead of silencing the rule.
 
 const RULE_LABEL = "approval_decide_failed";
@@ -31,12 +32,23 @@ const read = (rel: string): string => stripComments(readFileSync(join(APP_ROOT, 
 const SERVER_FEATURE = read("server/approval/ops.ts").match(/^const FEATURE = "([^"]+)";$/m)?.[1];
 const clientReports = [...read("lib/approval-decide-client.ts").matchAll(/warnSilentFallback\(null,\s*\{\s*feature:\s*"([^"]+)",\s*op:\s*"([^"]+)"/g)].map((m) => ({ feature: m[1], op: m[2] }));
 
-const expectedGroups = (ops = `${clientReports[0]?.op},${APPROVAL_OPS.decideFailed.op}`): Group[] => [
+const REFUSALS = [...(read("server/approval/service.ts").match(/^export type DecisionRefusal = ([^;]+);$/m)?.[1] ?? "").matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+
+const expectedGroups = (ops = `${clientReports[0]?.op},${APPROVAL_OPS.decideFailed.op}`, refusal = "privilege"): Group[] => [
   {
     logic: "all",
     conditions: [
       { key: "feature", match: "eq", value: SERVER_FEATURE ?? "" },
       { key: "op", match: "in", value: ops },
+    ],
+    actions: ["email:issue_owners:ActiveMembers"],
+  },
+  {
+    logic: "all",
+    conditions: [
+      { key: "feature", match: "eq", value: SERVER_FEATURE ?? "" },
+      { key: "op", match: "eq", value: APPROVAL_OPS.decideRefused.op },
+      { key: "refusal", match: "eq", value: refusal },
     ],
     actions: ["email:issue_owners:ActiveMembers"],
   },
@@ -57,7 +69,14 @@ describe("approval-decide-failed", () => {
     expect(clientReports).toEqual([{ feature: SERVER_FEATURE, op: "approval-decide-client-failed" }]);
   });
 
-  it("the rule routes exactly the browser's op and the server's, with an empty trigger group at frequency 57", () => {
+  it("both server callers send the refusal as a tag, from the closed set that holds the routed value", () => {
+    expect(REFUSALS).toEqual(["rpc_refused", "privilege"]);
+    for (const f of ["app/api/approvals/[id]/decide/route.ts", "server/ws-handler.ts"]) {
+      expect([...read(f).matchAll(/tags: \{ surface: "\w+", \.\.\.\(err\.refusal \? \{ refusal: err\.refusal \} : \{\}\) \}/g)], f).toHaveLength(1);
+    }
+  });
+
+  it("the rule routes exactly the browser's op, the server's and a missing privilege, with an empty trigger group at frequency 57", () => {
     expect(violations(tf)).toEqual([]);
     expect(frequencies(allSentryTf()).filter((f) => f === FREQUENCY)).toHaveLength(1);
   });
@@ -75,5 +94,7 @@ describe("approval-decide-failed", () => {
     expect(violations(render({ triggers: LIFECYCLE_ONLY_TRIGGERS }))).not.toEqual([]);
     expect(violations(render({ groups: expectedGroups(APPROVAL_OPS.decideFailed.op) }))).not.toEqual([]);
     expect(violations(render({ groups: expectedGroups(`${clientReports[0]?.op},${APPROVAL_OPS.decideRefused.op}`) }))).not.toEqual([]);
+    expect(violations(render({ groups: expectedGroups().slice(0, 1) }))).not.toEqual([]);
+    expect(violations(render({ groups: expectedGroups(undefined, "rpc_refused") }))).not.toEqual([]);
   });
 });

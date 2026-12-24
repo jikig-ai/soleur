@@ -98,7 +98,7 @@ describe("the request", () => {
     expect(h.warn).not.toHaveBeenCalled();
   });
 
-  it("is sent even when the page is closed right after the click", async () => {
+  it("asks the browser to finish a request that has started when the page closes", async () => {
     await send();
     expect(decideCalls[0].init.keepalive).toBe(true);
   });

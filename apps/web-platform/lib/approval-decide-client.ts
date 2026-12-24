@@ -53,8 +53,9 @@ export interface ApprovalDecideRequest {
 const FAILED: ApprovalDecideResult = { kind: "failed" };
 const SIGNED_OUT: ApprovalDecideResult = { kind: "signed_out" };
 
-/** One report per decision that was not confirmed. This code adds a fixed message and one closed reason, never a body or an error text. The Sentry SDK can add the page and request addresses, which hold ids. */
+/** One call per decision that was not confirmed. This code adds a fixed message and one closed reason, never a body or an error text. The Sentry SDK can add the page and request addresses, which hold ids. */
 // The reason is part of the message, because the SDK drops an event that equals the one before it and does not compare `extra`.
+// Two failures in a row with the same reason in one tab are therefore one event.
 function report(result: ApprovalDecideResult, reason: ApprovalDecideFailureReason): ApprovalDecideResult {
   warnSilentFallback(null, {
     feature: "approval-queue",
@@ -138,7 +139,7 @@ export async function sendApprovalDecision(req: ApprovalDecideRequest): Promise<
         uiSurface: req.uiSurface,
       }),
       signal: controller.signal,
-      // A click just before the tab closes still arrives.
+      // A request that has started survives the tab closing.
       keepalive: true,
     });
     return await readAnswer(res);

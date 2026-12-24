@@ -102,13 +102,18 @@ describe("approval card in the thread", () => {
     expect(wsReturn.sendApprovalDecide).toHaveBeenCalledWith({ approvalId: ID1, conversationId: "test-id", decision: "deny" });
   });
 
-  it("signed out: the page is being left, so the buttons stay locked and no error shows", async () => {
+  it("signed out: the card says that this decision was not recorded and links to sign-in in a new tab; the chat stays", async () => {
     await renderStreaming([userMsg, card(ID1)], { sendApprovalDecide: vi.fn(async () => "signed_out" as const) });
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     });
-    expect(screen.queryByTestId("approval-decide-error")).toBeNull();
-    expect((screen.getByRole("button", { name: "Deny" }) as HTMLButtonElement).disabled).toBe(true);
+    const line = screen.getByTestId("approval-decide-error");
+    expect(line.textContent).toBe("This decision was not recorded. Sign in again (opens in a new tab) to decide.");
+    const link = within(line).getByRole("link");
+    expect(link.getAttribute("href")).toBe(`/login?redirectTo=${encodeURIComponent(`/dashboard/approvals/${ID1}`)}`);
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+    expect((screen.getByRole("button", { name: "Deny" }) as HTMLButtonElement).disabled).toBe(false);
     expect(screen.queryByTestId("notification-prompt")).toBeNull();
   });
 
@@ -139,10 +144,22 @@ describe("approval card in the thread", () => {
     await renderStreaming([userMsg, card(ID1, { status: "approved", decideOutcome: "decided", agentWaiting: false, agentWaitUnknown: true })]);
     expect(screen.getByRole("heading", { level: 3 }).textContent).toBe(APPROVAL_COPY.approvedLateNeutral);
     expect(screen.getByTestId("approval-info").textContent).toBe(APPROVAL_STATE_COPY.approvedLateNeutralLine);
+    expect(screen.getByTestId("approval-request-card").textContent).toContain(APPROVAL_STATE_COPY.badge.approvedNeutral);
+    expect(screen.getByTestId("approval-request-card").textContent).not.toContain("ask again");
+  });
+
+  it.each([
+    ["decided", "expired_after_approval"],
+    ["unchanged", "expired_after_approval"],
+    [undefined, "expired"],
+  ] as const)("an expired card whose viewer had approved it (%s) does not say that nobody decided", async (decideOutcome, state) => {
+    await renderStreaming([userMsg, card(ID1, { status: "expired", decideOutcome })]);
+    expect(screen.getByTestId("approval-request-card").getAttribute("data-approval-state")).toBe(state);
   });
 
   it.each([
     ["decided", "You denied this email"],
+    ["unchanged", "You denied this email"],
     [undefined, "This email was denied"],
   ] as const)("a denied card names the viewer only when they decided here (%s)", async (decideOutcome, title) => {
     await renderStreaming([userMsg, card(ID1, { status: "rejected", decideOutcome, viewerRole: decideOutcome ? "owner" : "member" })]);

@@ -1617,6 +1617,8 @@ export function applyStreamEvent(
         // #11637 PR-3b2 review (nextjs P2-1): `broker_off` is never carried onto a re-send. Reattach re-sends a vend card only
         // when the broker reads on again, so the stale refusal would leave the card Deny-only with no way out.
         const keepOutcome = old.type === "approval_request" && old.decideOutcome !== "broker_off" ? old.decideOutcome : undefined;
+        // The re-sent card has no field for it: an approval that can never be used stays marked as such.
+        const keepUnusable = old.type === "approval_request" && old.status === "approved" ? old.approvalUnusable : undefined;
         updated[existingIdx] =
           keepStatus && old.type === "approval_request"
             ? {
@@ -1624,8 +1626,9 @@ export function applyStreamEvent(
                 status: old.status,
                 decideOutcome: keepOutcome,
                 agentWaiting: old.status === "approved" && card.agentWaiting,
+                approvalUnusable: keepUnusable,
               }
-            : { ...card, decideOutcome: keepOutcome };
+            : { ...card, decideOutcome: keepOutcome, approvalUnusable: keepUnusable };
         return {
           messages: updated,
           activeStreams,
@@ -1663,15 +1666,18 @@ export function applyStreamEvent(
       }
       // #14596: the answer to a decision comes over HTTP and the agent's frames over the socket, in any order. A final status
       // stays, and `approved` never goes back to `pending`. The outcome of an event refused this way fills an empty place only,
-      // and never says "nothing was recorded" (`stale`, `broker_off`) on a request that is decided.
+      // and never says "nothing was recorded" (`stale`, `broker_off`) on a request that is decided. When an approval is
+      // taken back, the answer to the earlier Approve does not describe that end, in whichever order the two arrive.
       const isFinal = old.status !== "pending" && old.status !== "approved";
       const refused = event.status !== old.status && (isFinal || (old.status === "approved" && event.status === "pending"));
       const nothingRecorded = event.outcome === "stale" || event.outcome === "broker_off";
+      const takenBack = old.status === "approved" && event.status === "rejected";
+      const wasTakenBack = old.status === "rejected" && event.status === "approved";
       const updated = prev.slice();
       updated[idx] = {
         ...old,
         status: refused ? old.status : event.status,
-        decideOutcome: refused ? (old.decideOutcome ?? (nothingRecorded ? undefined : event.outcome)) : (event.outcome ?? old.decideOutcome),
+        decideOutcome: refused ? (old.decideOutcome ?? (nothingRecorded || wasTakenBack ? undefined : event.outcome)) : (event.outcome ?? (takenBack ? undefined : old.decideOutcome)),
         agentWaiting: event.agentWaiting ?? old.agentWaiting,
         agentWaitUnknown: event.agentWaitUnknown ?? (event.agentWaiting === undefined ? old.agentWaitUnknown : undefined),
         approvalUnusable: event.unusable ?? old.approvalUnusable,
