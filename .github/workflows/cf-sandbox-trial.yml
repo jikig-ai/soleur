@@ -3,7 +3,7 @@
 # Ships UNFIRED (`workflow_dispatch` only, zero PR push fan-out).
 # Guardrails:
 # - Default `dry_run: true` runs in a credential-free job (no environment gate) for offline
-#   validation + `terraform plan` only ($0, zero cloud writes).
+#   validation + guardrail tests only ($0, zero cloud writes).
 # - Rejects `dry_run: true` + `teardown_only: true` fail-closed so an operator can never think
 #   a dry run tore down live containers.
 # - Live deploy/probe/teardown requires `dry_run: false`, exact confirm token `RUN-CF-SANDBOX-TRIAL`,
@@ -21,7 +21,7 @@ on:
         required: true
         type: string
       dry_run:
-        description: "true = offline validate + terraform plan only ($0, zero live resources). Leave true unless launching or tearing down the 14-day trial."
+        description: "true = offline validate + guardrail tests only ($0, zero live resources). Leave true unless launching or tearing down the 14-day trial."
         required: true
         type: boolean
         default: true
@@ -94,17 +94,18 @@ jobs:
       - name: Run offline guardrail suite
         run: bash apps/web-platform/infra/cf-sandbox-trial/main.test.sh
 
-      - name: Dry-run Terraform validation (zero cloud mutations)
+      - name: Dry-run spend-cap verification for dispatched duration (zero cloud mutations)
         working-directory: apps/web-platform/infra/cf-sandbox-trial
         env:
-          TF_DATA_DIR: ${{ runner.temp }}/cf-sandbox-trial-dry-tf
-          TF_VAR_enable_live_deploy: "false"
-          TF_VAR_trial_duration_hours: ${{ inputs.trial_duration_hours }}
+          INPUT_HOURS: ${{ inputs.trial_duration_hours }}
         run: |
           set -euo pipefail
-          terraform init -backend=false -input=false
-          terraform validate -no-color
-          terraform test -no-color
+          node --input-type=module -e '
+            import { assertTrialSpendWithinCap } from "./worker/src/spend-guard.mjs";
+            const hours = Number(process.env.INPUT_HOURS);
+            const res = assertTrialSpendWithinCap({ instanceType: "basic", maxInstances: 2, trialDurationHours: hours });
+            console.log(JSON.stringify({ event: "cf_trial.dry_run_budget_ok", ...res }));
+          '
           echo "Dry-run validation passed ($0 spent, zero live resources touched)."
 
   live_trial:
