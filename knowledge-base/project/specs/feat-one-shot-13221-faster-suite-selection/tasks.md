@@ -27,24 +27,24 @@ ratchet lane, the full battery, an `--affected` run (this diff turns it into the
 - [x] 3.1 Fork-free `_affected_normpath`, with `sed` kept for non-ASCII input.
 - [x] 3.2 Three prefilters in `_affected_edge_token`.
 - [x] 3.3 One existence probe per token instead of two.
-- [ ] 3.4 Cost gate, CI first: push and take one provisional reading. While above 2.2, add the other two prefilters, then the assignment-line parser with its own line-by-line
+- [x] 3.4 Cost gate, CI first: push and take one provisional reading. While above 2.2, add the other two prefilters, then the assignment-line parser with its own line-by-line
       comparison, reading CI after each.
-- [ ] 3.5 Cost gate, local: one full walk per side in alternating one-minute slices, at least 3.0.
-- [ ] 3.6 If a target is still missed after the parser: stop, do not merge, ask the CTO agent for a new ruling.
+- [x] 3.5 Cost gate, local: one full walk per side in alternating one-minute slices, at least 3.0.
+- [x] 3.6 (not needed: both targets met) If a target is still missed after the parser: stop, do not merge, ask the CTO agent for a new ruling.
 
 ## 4. Prove identity (the derive span and cache lib are frozen; any later edit repeats this section)
 
-- [ ] 4.1 Per-file differential on bash 5 (edges and probe sets), in one-minute slices, UTF-8 for all files and `C` for a sample.
-- [ ] 4.2 One base and one head stream in two throwaway worktrees of the PR head, `--compare-only` exits 0, head `hits=0`; then one warm head pass.
-- [ ] 4.3 Compare the stored records of the two worktrees, then remove the worktrees.
-- [ ] 4.4 bash 3.2.57 container: per-file differential, then both derive suites with the merge-base control (one slow harness line replaced in both scratch copies).
+- [x] 4.1 Per-file differential on bash 5 (edges and probe sets), in one-minute slices, UTF-8 for all files and `C` for a sample.
+- [x] 4.2 One base and one head stream in two throwaway worktrees of the PR head, `--compare-only` exits 0, head `hits=0`; then one warm head pass.
+- [x] 4.3 Compare the stored records of the two worktrees, then remove the worktrees.
+- [x] 4.4 bash 3.2.57 container: per-file differential, then both derive suites with the merge-base control (one slow harness line replaced in both scratch copies).
 - [x] 4.5 Apply each Guard Contract mutation once and record the row that went RED.
-- [ ] 4.6 Record peak memory for both sides. Finish `measurements.md`.
+- [x] 4.6 Record peak memory for both sides. Finish `measurements.md`.
 
 ## 5. Record and ship
 
 - [x] 5.1 Amend ADR-242 decisions 16, 18 and 21. Correct the bench recipe comment.
-- [ ] 5.2 Run the two derive suites directly, capped (4.4 s and 1.4 s in CI), and the credential-trace lint on the changed files.
+- [x] 5.2 Run the two derive suites directly, capped (4.4 s and 1.4 s in CI), and the credential-trace lint on the changed files.
 - [ ] 5.3 Push and rely on CI's required `test` check on the pushed head.
 - [ ] 5.4 Take three CI readings on the final head before arming auto-merge. Median above 2.2: do not merge. Otherwise decide `Closes` or `Ref` per AC10.
 - [ ] 5.5 Put both ratios, every run id, the identity counts and peak memory in the PR body.

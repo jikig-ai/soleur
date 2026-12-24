@@ -96,3 +96,42 @@ So the levers held in reserve were added in the ruled order. Instructions over e
 
 The fast path was compared with the two regexes over 6,024 files and 126,345 assignments, 452 of them non-ASCII, in a UTF-8 and in the C
 locale: no difference.
+
+## Second cost gate, at `2f7b951567` (synced with main)
+
+| Reading | Before | After | Ratio | Target |
+|---|---|---|---|---|
+| CI, run 51582778060 | 7.22 | 1.97 (109.7 s / 55.7 s) | - | 2.2 or less: met |
+| Local CPU, one cold pass per side | 652.0 CPU-s | 209.5 CPU-s | 3.11 | 3.0 or more: met |
+| Local user-mode instructions, same passes | 3,172G | 528G | 6.0 | none set |
+
+Peak memory of that pass: 115 MB before, 122 MB after. Across the three walks it read 91, 66 and 115 MB before, and 61, 34 and 122 MB after. The
+figure includes file cache, so it moves with the host and shows no difference between the sides.
+
+A first walk at this commit read 1,090.5 / 326.6 = 3.34. It is not used: the new side ended early, so the old side ran its last part
+unpaired and beside the bash 3.2 containers. The walk above uses 60 s slices for the old side and 18 s for the new one, so both ended in the
+same minute, and nothing else of this work ran beside it.
+
+## Identity
+
+| Check | Compared | Differences |
+|---|---|---|
+| Per file, bash 5, UTF-8 | 2,053 files, 3,070 edges, 63,392 probes | 0 |
+| Per file, bash 5, `LC_ALL=C`, every eighth file | 256 files, 316 edges, 7,999 probes | 0 |
+| Per file, bash 3.2.57 (musl, `C.UTF-8`), files with a `/..` path, a non-ASCII assignment or over 100 assignments | 1,145 files, 2,656 edges, 55,293 probes | 0 |
+| Whole stream, cold, both sides `hits=0`, two walks | 894 rows | 0 (`--compare-only` exits 0) |
+| Whole stream, warm new side | 894 rows, `derived=0`, 2 misses | 0 |
+| Stored records | 892 on both sides | see below |
+
+Records, all explained:
+
+- The new side stores no record for `.claude/hooks/pre-closing-technical-fork-gate.test.sh`; the old side does. This is the cache bug on a real
+  suite. `.claude/hooks/devin-dispositions.tsv` yields a path with a tab, which a record cannot hold. The first suite that reads the file
+  refuses to store, on both sides. The second took its probes from the memo, where the old code kept no sign of the refusal, and stored an
+  incomplete record. The refusal costs one more derive on a warm pass.
+- 1,349 probes are on the new side only. Each one is in the per-file probe set of a file that record reads. They are the probes the old dedupe
+  left out.
+- Two records read `.git`, the pointer file that names its own worktree.
+
+Both derive suites pass under bash 3.2.57 on the new code: 30 of 30, and 165 with two rows skipped for a missing host feature. The merge base
+passes there as well: 20 of 20, and 138 with one row skipped.
