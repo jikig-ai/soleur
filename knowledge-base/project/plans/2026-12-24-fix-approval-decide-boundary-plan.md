@@ -346,15 +346,15 @@ PR-1, before merge:
 - [x] AC7b. The error line disappears when the agent's own frame settles the card. A card is never locked without a request in flight.
 - [x] AC8. The sentinel test passes with its importer list unchanged (two importers).
 - [x] AC9. `git diff --name-only origin/main...HEAD` lists no file under `supabase/` or `docs/legal/`, under `infra/` only the Sentry rule of row F11, and no new environment variable.
-- [ ] AC10. ADR-309, the posture row and the PR body say that PR-1 is not a boundary and that limb (iii) and #14596 stay open. No closing keyword stands next to an issue number in the commits, title or body.
-- [ ] AC11. The CLO record exists for the final head, with pointers in the three earlier records.
+- [x] AC10. ADR-309, the posture row and the PR body say that PR-1 is not a boundary and that limb (iii) and #14596 stay open. No closing keyword stands next to an issue number in the commits, title or body.
+- [x] AC11. The CLO record exists for the final head, with pointers in the three earlier records.
 - [ ] AC12. CI is green on the pushed head. The operator has confirmed the merge.
 
 After merge (agent work):
 
 - [ ] AC13. `build_sha` on `https://app.soleur.ai/health` is the merge commit, and the `verify-peer-deploy` job of that release run succeeded (not skipped, not superseded). The health endpoint does not name its host.
 - [ ] AC14. The follow-through tracker is filed. A dated comment on #9601 says what landed and what moved. #14596 stays open.
-- [ ] AC15. An issue is filed for the mint-hook finding, after a duplicate check. It says that the repair is planned together with #14596.
+- [x] AC15. An issue is filed for the mint-hook finding, after a duplicate check (#14619). It says that the repair is planned together with #14596.
 
 ## Domain Review
 

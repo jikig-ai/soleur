@@ -45,10 +45,10 @@ Publication limit (rows F10 and L7): the private notes for #14596 hold the full 
 
 ## 6. Ship
 
-- [ ] 6.1 CLO agent writes `knowledge-base/legal/audits/2026-12-counsel-review-14596.md` against the final head; pointers in the three earlier records
-- [ ] 6.2 PR body with CLO text (iii); the operator rows O-1 to O-4 stated plainly
+- [x] 6.1 CLO agent writes `knowledge-base/legal/audits/2026-12-counsel-review-14596.md` against the final head; pointers in the three earlier records
+- [x] 6.2 PR body with CLO text (iii); the operator rows O-1 to O-4 stated plainly
 - [ ] 6.3 STOP before merge: operator confirmation (row O-1)
-- [ ] 6.4 After merge: AC13; file the probe's tracker issue and the mint-hook issue after a duplicate check; dated comment on #9601; #14596 stays open
+- [ ] 6.4 After merge: AC13; file the probe's tracker issue (the mint-hook issue is filed: #14619); dated comment on #9601; #14596 stays open
 - [ ] 6.5 Ask for the one read-only count (row O-2)
 - [ ] 6.6 `sign_in` ends when PR-2 merges or by 2027-01-31, whichever is first (row L6). If PR-2 has not merged by then, one PR removes `sign_in` from the decide route and the sign-in class from `lib/session-claims.ts`, and removes every `sign_in` read from `scripts/followthroughs/approval-decide-ws-quiet-14596.sh`. Without the second part the probe counts every new line as an older release. The tracker issue of 6.4 names this date.
 
