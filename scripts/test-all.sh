@@ -3810,19 +3810,34 @@ _affected_add_edge() {
 # recursive; a path that escapes the repo root is dropped by the caller's
 # `-e` test (or by the leading-`/`/`..` rejection below).
 _affected_normpath() {
-  # Result via _NP, not stdout: this runs per extracted source line, and a
-  # command-substitution call would fork once per line for a transform that is
-  # pure bash except in the (rare) dotdot case.
+  # Result via _NP, not stdout: this runs per extracted token, and a command-substitution call would fork each time.
   _NP="$1"
   _NP="${_NP#./}"
-  local _i
+  local _i _pre _post _seg _out
   for _i in 1 2 3 4 5 6; do
+    case "$_NP" in *../*|*/..) ;; *) break ;; esac
     case "$_NP" in
-      *../*|*/..)
+      *[![:ascii:]]*|*$'\n'*)
+        # sed decides here: what `[^/]` matches in a non-ASCII byte depends on the locale.
         _NP="$(printf '%s' "$_NP" | sed -e 's|^\./||' -e 's|/\./|/|g' -e 's|[^/][^/]*/\.\./||g' -e 's|[^/][^/]*/\.\.$||')"
+        continue
         ;;
-      *) break ;;
     esac
+    # The same four expressions in bash, one pass each, INCLUDING what they leave alone: one pass never looks at text
+    # it has already produced, so it takes every second `..` of a run, and an empty segment (`a//..`) is not removed.
+    # Selection depends on both (rows N1 to N14 of scripts/test-affected-derive.test.sh).
+    _NP="${_NP#./}"
+    _NP="${_NP//\/.\///}"
+    _out="" _post="$_NP"
+    while [[ "$_post" == *"/../"* ]]; do
+      _pre="${_post%%/../*}"; _post="${_post#*/../}"; _seg="${_pre##*/}"
+      if [[ -n "$_seg" ]]; then _out+="${_pre%"$_seg"}"; else _out+="$_pre/"; _post="../$_post"; fi
+    done
+    _NP="$_out$_post"
+    if [[ "$_NP" == *"/.." ]]; then
+      _pre="${_NP%/..}"; _seg="${_pre##*/}"
+      [[ -z "$_seg" ]] || _NP="${_pre%"$_seg"}"
+    fi
   done
 }
 
@@ -3856,7 +3871,9 @@ _affected_edge_token() {
   # fallback for any spelling this pattern does not match. A redirect between the target and `&& pwd`
   # is tolerated — the probe idiom `source "$(cd "<dir>" 2>/dev/null && pwd)/x.sh"` carries `2>/dev/null`
   # or `2>&1` there (the unwalked-SUT learning, 2026-11-02); any other spelling falls to the greedy arm.
-  if (( _ET_NOD1 == 0 )) && [[ "$_p" =~ \$\(cd[[:space:]]+\"?([^\"\&\)]+)\"?([[:space:]]+2[>](/dev/null|&1))?[[:space:]]*\&\&[[:space:]]*pwd([[:space:]]+-P)?\) ]]; then
+  # Here and below, a plain string test in front of a pattern asks for a literal the pattern cannot match without.
+  # It only saves the match attempt (a regex costs a compile per token); it must never be narrower than the pattern.
+  if (( _ET_NOD1 == 0 )) && [[ "$_p" == *'$(cd'* ]] && [[ "$_p" =~ \$\(cd[[:space:]]+\"?([^\"\&\)]+)\"?([[:space:]]+2[>](/dev/null|&1))?[[:space:]]*\&\&[[:space:]]*pwd([[:space:]]+-P)?\) ]]; then
     local _cdm="${BASH_REMATCH[0]}" _cdt="${BASH_REMATCH[1]}"
     # Only a FULLY resolved target is normalised: `cd "$REPO_ROOT/.." && pwd` (a variable rebuilt from a
     # variable) cannot be resolved here, and normpath would collapse its `$REPO_ROOT/..` to `.`, a path that
@@ -3872,19 +3889,23 @@ _affected_edge_token() {
   # `$(cd "$(dirname …)" && pwd -P)/rest` — the physical-path idiom — resolves
   # to the file's own directory too. The glob is greedy; on the single-`$(cd)`
   # tokens the extractor emits that is exactly the span to replace.
-  _p="${_p//\$\(cd*pwd*-P\)/$_fdir}"
-  _p="${_p//\$\(cd*pwd\)/$_fdir}"
+  if [[ "$_p" == *'$(cd'* ]]; then
+    _p="${_p//\$\(cd*pwd*-P\)/$_fdir}"
+    _p="${_p//\$\(cd*pwd\)/$_fdir}"
+  fi
   _p="${_p#\"}"; _p="${_p#\'}"
   _p="${_p%%[\"\']*}"
-  _p="${_p//\$HERE/$_fdir}"
-  _p="${_p//\$\{HERE\}/$_fdir}"
-  _p="${_p//\$SCRIPT_DIR/$_fdir}"
-  _p="${_p//\$\{SCRIPT_DIR\}/$_fdir}"
-  _p="${_p//\$REPO_ROOT/.}"
-  _p="${_p//\$\{REPO_ROOT\}/.}"
-  _p="${_p//\$ROOT_DIR/.}"
-  _p="${_p//\$\(dirname \"\$\{BASH_SOURCE\[0\]\}\"\)/$_fdir}"
-  _p="${_p//\$\(dirname \"\$0\"\)/$_fdir}"
+  if [[ "$_p" == *'$'* ]]; then
+    _p="${_p//\$HERE/$_fdir}"
+    _p="${_p//\$\{HERE\}/$_fdir}"
+    _p="${_p//\$SCRIPT_DIR/$_fdir}"
+    _p="${_p//\$\{SCRIPT_DIR\}/$_fdir}"
+    _p="${_p//\$REPO_ROOT/.}"
+    _p="${_p//\$\{REPO_ROOT\}/.}"
+    _p="${_p//\$ROOT_DIR/.}"
+    _p="${_p//\$\(dirname \"\$\{BASH_SOURCE\[0\]\}\"\)/$_fdir}"
+    _p="${_p//\$\(dirname \"\$0\"\)/$_fdir}"
+  fi
   _p="${_p#"$PWD"/}"
   # A rejected spelling becomes the empty string (which _affected_buf_add ignores) instead of returning here, so the
   # D1 fallback below also runs for a token D1 resolved to the repo root or outside it.
@@ -3895,10 +3916,14 @@ _affected_edge_token() {
       case "$_p" in ../*|..|.) _p="" ;; esac
       ;;
   esac
-  if [[ -n "$_p" ]] && ! _affected_probe e "$_p" && [[ "$_p" =~ ^[a-zA-Z0-9_]+(\.[a-zA-Z0-9_]+)+$ ]]; then
-    _p="$(printf '%s' "$_p" | tr '.' '/').py"
+  if [[ -n "$_p" ]]; then
+    if _affected_probe e "$_p"; then
+      _affected_buf_add "$_p" 1
+    elif [[ "$_p" != */* && "$_p" == *.* ]] && [[ "$_p" =~ ^[a-zA-Z0-9_]+(\.[a-zA-Z0-9_]+)+$ ]]; then
+      _p="$(printf '%s' "$_p" | tr '.' '/').py"
+      _affected_buf_add "$_p"
+    fi
   fi
-  _affected_buf_add "$_p"
   # The D1 target resolved to a path that names nothing (`R="$(cd "$(dirname "$0")/../.." && pwd)"; bash "$R/other/y.sh"` on
   # one line carries the whole line as one token, so `$R` expands to a value that ends in the rest of the line): the greedy
   # collapse D1 pre-empted gave that token the file's own directory, and dropping it would NARROW selection. D1 may only
@@ -3943,9 +3968,10 @@ unset -v $(compgen -v _vx_) $(compgen -v _fx_) _have_vx || true
 # would silently drop edges another suite already contributed, and replaying
 # that for a later suite would under-edge it.
 _FE_BUF=()
-_affected_buf_add() {
+_affected_buf_add() { # <path> [1 = the caller has just probed it and it exists]
   local _p="$1"
-  [[ -n "$_p" ]] && _affected_probe e "$_p" || return 0
+  [[ -n "$_p" ]] || return 0
+  [[ "${2-}" == 1 ]] || _affected_probe e "$_p" || return 0
   _EB_HIT=1
   _affected_in_list "$_p" ${_FE_BUF[@]+"${_FE_BUF[@]}"} && return 0
   _FE_BUF+=("$_p")
