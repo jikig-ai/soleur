@@ -1238,6 +1238,7 @@ CZ_PATHS=(.github scripts apps plugins/soleur/skills)
 CZ_CLASSES=(
   '.github/scripts/tf-init-retry.sh|census-helper|called only by apply-web-platform-infra.yml (CENSUS)'
   '.github/workflows/apply-git-data-root-key.yml|excluded|privileged bucket, not this group'
+  '.github/workflows/cf-sandbox-trial.yml|excluded|Soleur-native trial root (SHARED_NATIVE_KEYS), workflow_dispatch-only (#9859)'
   '.github/workflows/bastion-host-create.yml|excluded|workflow_call-only from apply-web-platform-infra.yml'
   '.github/workflows/bastion-host-replace.yml|excluded|workflow_call-only from apply-web-platform-infra.yml'
   '.github/workflows/workspaces-luks-recut.yml|excluded|exits before its init'

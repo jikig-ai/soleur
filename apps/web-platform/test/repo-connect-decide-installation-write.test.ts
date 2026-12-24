@@ -1,14 +1,13 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
-const { mockResolveOwning, mockResolveReachable, mockReportSilentFallback } = vi.hoisted(() => ({
-  mockResolveOwning: vi.fn(),
-  mockResolveReachable: vi.fn(),
+const { mockCheckBindingAuthority, mockReportSilentFallback } = vi.hoisted(() => ({
+  mockCheckBindingAuthority: vi.fn(),
   mockReportSilentFallback: vi.fn(),
 }));
 
 vi.mock("@/server/reachable-installations", () => ({
-  resolveOwningInstallationForRepoDetailed: mockResolveOwning,
-  resolveReachableInstallationIdsDetailed: mockResolveReachable,
+  BINDING_AUTHORITY_DEADLINE_MS: 20_000,
+  checkBindingAuthority: mockCheckBindingAuthority,
 }));
 vi.mock("@/server/observability", () => ({
   reportSilentFallback: mockReportSilentFallback,
@@ -35,21 +34,31 @@ const base = {
   feature: "repo-detect",
 };
 
-describe("decideInstallationWriteForWorkspace — identity read", () => {
+describe("decideInstallationWriteForWorkspace — checkBindingAuthority delegation", () => {
   beforeEach(() => vi.clearAllMocks());
 
-  test("a failed identity read is indeterminate, never a refusal, and runs no GitHub check", async () => {
+  test("a failed identity read is indeterminate, never a refusal", async () => {
+    mockCheckBindingAuthority.mockResolvedValue({ outcome: "identity-unavailable" });
     const decision = await decideInstallationWriteForWorkspace({
       ...base,
       service: serviceWithRepoUrl("https://github.com/synthetic-owner/synthetic-repo"),
       identity: { ok: false },
     });
     expect(decision).toEqual({ kind: "indeterminate", stage: "identity" });
-    expect(mockResolveReachable).not.toHaveBeenCalled();
-    expect(mockResolveOwning).not.toHaveBeenCalled();
+    expect(mockCheckBindingAuthority).toHaveBeenCalledWith(
+      "customer",
+      expect.objectContaining({
+        userId: "user-synthetic",
+        owner: "synthetic-owner",
+        repo: "synthetic-repo",
+        feature: "repo-detect",
+        identity: { ok: false },
+      }),
+    );
   });
 
   test("a verified absence of a login is still a refusal", async () => {
+    mockCheckBindingAuthority.mockResolvedValue({ outcome: "identity-required" });
     const decision = await decideInstallationWriteForWorkspace({
       ...base,
       service: serviceWithRepoUrl("https://github.com/synthetic-owner/synthetic-repo"),
@@ -59,8 +68,7 @@ describe("decideInstallationWriteForWorkspace — identity read", () => {
   });
 
   test("a covered-probe fault is refused like not-visible and reported to Sentry", async () => {
-    mockResolveReachable.mockResolvedValue({ ids: [1], membershipIds: [1], membershipDegraded: false });
-    mockResolveOwning.mockResolvedValue({ outcome: "indeterminate", stage: "covered-probe" });
+    mockCheckBindingAuthority.mockResolvedValue({ outcome: "indeterminate", stage: "covered-probe" });
     const decision = await decideInstallationWriteForWorkspace({
       ...base,
       service: serviceWithRepoUrl("https://github.com/synthetic-owner/synthetic-repo"),
@@ -74,13 +82,35 @@ describe("decideInstallationWriteForWorkspace — identity read", () => {
   });
 
   test("another indeterminate stage stays indeterminate", async () => {
-    mockResolveReachable.mockResolvedValue({ ids: [1], membershipIds: [1], membershipDegraded: false });
-    mockResolveOwning.mockResolvedValue({ outcome: "indeterminate", stage: "lookup" });
+    mockCheckBindingAuthority.mockResolvedValue({ outcome: "indeterminate", stage: "lookup" });
     const decision = await decideInstallationWriteForWorkspace({
       ...base,
       service: serviceWithRepoUrl("https://github.com/synthetic-owner/synthetic-repo"),
       identity: { ok: true, login: "synthetic-user" },
     });
     expect(decision).toEqual({ kind: "indeterminate", stage: "lookup" });
+  });
+
+  test("threads caller-provided signal to checkBindingAuthority and matches owned installId", async () => {
+    const ac = new AbortController();
+    mockCheckBindingAuthority.mockResolvedValue({ outcome: "owned", installId: 4242 });
+    const decision = await decideInstallationWriteForWorkspace({
+      ...base,
+      service: serviceWithRepoUrl("https://github.com/Synthetic-Owner/Synthetic-Repo"),
+      identity: { ok: true, login: "synthetic-user" },
+      signal: ac.signal,
+    });
+    expect(decision).toEqual({
+      kind: "write",
+      repoUrl: "https://github.com/Synthetic-Owner/Synthetic-Repo",
+    });
+    expect(mockCheckBindingAuthority).toHaveBeenCalledWith(
+      "customer",
+      expect.objectContaining({
+        signal: ac.signal,
+        owner: "Synthetic-Owner",
+        repo: "Synthetic-Repo",
+      }),
+    );
   });
 });

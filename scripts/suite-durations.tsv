@@ -1,7 +1,7 @@
 # suite-durations.tsv — aggregated per-suite durations (ADR-240 amd.)
 # group=light
 # generated-from-runs=local:49216741884,49206999248,49201971520,49195417995,49188793201
-# default-weight-ms=1729
+# default-weight-ms=1723
 # generated-at=2026-12-14T09:50:41Z
 # generator=regenerate-shard-manifest.py v3
 # growth-acked=7f7af42fe44528dc6feeb4a4733b0760e0e10062e3143e3a8af8609982870bbf
@@ -417,6 +417,7 @@ plugins/soleur/test/worktree-manager-feature-spec-dir.test.sh	241	measured
 plugins/soleur/test/worktree-manager-heal-stale-branch.test.sh	10710	measured
 plugins/soleur/test/worktree-manager-hook-deps.test.sh	300	measured
 plugins/soleur/test/worktree-manager-install-bounded.test.sh	5540	measured
+plugins/soleur/test/worktree-manager-no-dev-fd.test.sh	1723	floor
 plugins/soleur/test/worktree-manager-porcelain-sigpipe.test.sh	1239	measured
 plugins/soleur/test/worktree-manager-safe-branch-sanitization.test.sh	3119	measured
 plugins/soleur/test/worktree-manager-sandbox-tmp-sweep.test.sh	102	measured
@@ -432,6 +433,7 @@ scripts/allowlist-diff	577	measured
 scripts/always-on-ledger	67	measured
 scripts/anthropic-admin-key-6297	1729	measured
 scripts/anthropic-double-bill-8611	78	measured
+scripts/approval-decide-ws-quiet-14596	1723	floor
 scripts/arm-token-revisit-12229	1340	measured
 scripts/assert-dependabot-drain-live	157	measured
 scripts/assert-dependabot-drain-unit	4717	measured
@@ -676,6 +678,8 @@ scripts/monitor-streak-state	11222	measured
 scripts/no-dangling-committed-symlinks	20	measured
 scripts/opencode-telemetry-deadman	1729	floor
 scripts/opencode-telemetry-quota-monitor	1729	floor
+scripts/openrouter-cwv-field-rum-14417	1723	floor
+scripts/openrouter-dpa-transition-14416	1723	floor
 scripts/orphan-process-reaper	8515	measured
 scripts/orphan-process-reaper-mutations	86243	measured
 scripts/plugin-delivery-canary	3009	measured
@@ -705,7 +709,6 @@ scripts/sentry-events-dataset-pins	1740	floor
 scripts/sentry-issue	341	measured
 scripts/sentry-issue-discover	181	measured
 scripts/sentry-uptime-billing-12911	1590	measured
-scripts/serial-source-ready-14252	1734	floor
 scripts/ship-incident-pir-gate-mutations	2069	measured
 scripts/ship-merge-mergebase-verdict-8151	124	measured
 scripts/skill-freshness-aggregate	420	measured

@@ -5,9 +5,9 @@
 // server's last word about the row; the card changes state when that word changes, never optimistically.
 
 import { useCallback, useState } from "react";
-import { ApprovalRequestCard } from "@/components/chat/approval-request-card";
+import { ApprovalRequestCard, type ApprovalDecideReply } from "@/components/chat/approval-request-card";
 import { formatExpiryDateTimeTz } from "@/lib/approval-copy";
-import { isApprovalDecideOutcomeWire, isApprovalWireStatus } from "@/lib/approval-wire";
+import { sendApprovalDecision } from "@/lib/approval-decide-client";
 import type { ApprovalCardView, ApprovalDecideOutcomeWire, ApprovalDecisionWire, ApprovalWireStatus } from "@/lib/types";
 
 export interface ApprovalLandingRow {
@@ -20,20 +20,6 @@ export interface ApprovalLandingRow {
   endedAt?: string | null;
   /** True when the request was approved and then taken back (status `rejected` with `revoked_at` set). */
   revoked: boolean;
-}
-
-interface DecideResponse {
-  outcome: ApprovalDecideOutcomeWire;
-  approval: { status: ApprovalWireStatus; decided_at: string | null };
-}
-
-function parseDecideResponse(v: unknown): DecideResponse | null {
-  if (!v || typeof v !== "object") return null;
-  const o = v as { outcome?: unknown; approval?: { status?: unknown; decided_at?: unknown } };
-  if (!isApprovalDecideOutcomeWire(o.outcome)) return null;
-  if (!o.approval || !isApprovalWireStatus(o.approval.status)) return null;
-  const decidedAt = typeof o.approval.decided_at === "string" ? o.approval.decided_at : null;
-  return { outcome: o.outcome, approval: { status: o.approval.status, decided_at: decidedAt } };
 }
 
 export function ApprovalLanding({
@@ -69,46 +55,26 @@ export function ApprovalLanding({
   const [outcome, setOutcome] = useState<ApprovalDecideOutcomeWire | undefined>(undefined);
 
   const onDecide = useCallback(
-    async (decision: ApprovalDecisionWire, shownActionSha256?: string): Promise<boolean> => {
-      let res: Response;
-      try {
-        res = await fetch(`/api/approvals/${approvalId}/decide`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(shownActionSha256 !== undefined ? { decision, shownActionSha256 } : { decision }),
-        });
-      } catch {
-        return false;
-      }
-      // 409 = the vend approve was refused because this page did not show the current request (AP409). Nothing was
-      // recorded and the row is unchanged: the card shows the out-of-date alert and offers a reload.
-      if (res.status === 409) {
-        const body = (await res.json().catch(() => null)) as { outcome?: unknown } | null;
-        if (body?.outcome !== "stale") return false;
-        setOutcome("stale");
+    async (decision: ApprovalDecisionWire, shownActionSha256?: string): Promise<ApprovalDecideReply> => {
+      const answer = await sendApprovalDecision({ approvalId, decision, shownActionSha256 });
+      if (answer.kind === "signed_out") return "signed_out";
+      if (answer.kind === "failed") return false;
+      // `stale`: this page did not show the current request (AP409); the card shows the out-of-date alert and offers a reload.
+      // `broker_off` (AC-B16, frame 03C-L): the page was drawn with Approve, but the credential broker is off for this
+      // workspace; the card shows the broker alert, drops Approve and keeps Deny. Nothing was recorded in either case.
+      if (answer.kind !== "settled") {
+        setOutcome(answer.kind);
         return true;
       }
-      // 403 { outcome: "broker_off" } (AC-B16, frame 03C-L): the page was drawn with Approve, but the credential broker is
-      // off for this workspace. Nothing was recorded: the card shows the broker alert, drops Approve and keeps Deny. Any
-      // other 403 (the CSRF refusal) is the static error.
-      if (res.status === 403) {
-        const body = (await res.json().catch(() => null)) as { outcome?: unknown } | null;
-        if (body?.outcome !== "broker_off") return false;
-        setOutcome("broker_off");
-        return true;
-      }
-      if (!res.ok) return false;
-      const parsed = parseDecideResponse(await res.json().catch(() => null));
-      if (!parsed) return false;
       setRow((r) => ({
         ...r,
-        status: parsed.approval.status,
-        decidedAt: parsed.approval.decided_at,
+        status: answer.status,
+        decidedAt: answer.decidedAt,
         decidedByViewer:
-          parsed.outcome === "decided" || parsed.outcome === "unchanged" || parsed.outcome === "revoked" ? true : r.decidedByViewer,
-        revoked: parsed.outcome === "revoked" ? true : r.revoked,
+          answer.outcome === "decided" || answer.outcome === "unchanged" || answer.outcome === "revoked" ? true : r.decidedByViewer,
+        revoked: answer.outcome === "revoked" ? true : r.revoked,
       }));
-      setOutcome(parsed.outcome);
+      setOutcome(answer.outcome);
       return true;
     },
     [approvalId],
@@ -132,10 +98,12 @@ export function ApprovalLanding({
       // The landing page has no live socket and cannot see the agent's wait: it never claims the agent is waiting or
       // continuing. An approved request is "ask your agent again" until the row says it was used (`consumed`).
       agentWaiting={false}
+      agentWaitUnknown
       decideOutcome={outcome}
       endedAt={row.endedAt}
       expiredAfterApproval={row.status === "expired" && row.decidedAt !== null}
       revoked={row.revoked}
+      decidedByViewer={row.decidedByViewer}
       decidedLabel={decidedLabel}
       actionSha256={actionSha256}
       canApprove={canApprove}

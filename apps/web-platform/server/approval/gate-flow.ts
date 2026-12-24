@@ -30,6 +30,7 @@ import {
   type CanonicalValue,
 } from "./canonical";
 import { computeActionHash } from "./hash-key";
+import type { ApprovalToolName } from "./tools";
 import { isVerifiedRequester } from "./card-visibility";
 import type { ApprovalGateDeps } from "./gate-types";
 import { putGrant } from "./grants";
@@ -50,8 +51,12 @@ export const APPROVAL_CONSUME_REJECTED_DENY =
   "The approval could not be applied to this call (the arguments changed, or it was already used), so the action was not performed. An approval covers byte-identical arguments, and for a push also the commit the server derives from the workspace HEAD. Do not retry with different arguments. Tell the user the exact action needs a new approval.";
 export const APPROVAL_PRINCIPAL_CHANGED_DENY =
   "The approval can no longer be applied because workspace membership or roles changed after it was granted, so the action was not performed. Do not retry. Tell the user the action needs a new approval from a current workspace Owner.";
+/** A database cap refused the request (per conversation, per workspace or per requester): nothing was saved. */
 export const APPROVAL_TOO_MANY_PENDING_DENY =
-  "Too many approval requests are already waiting for the workspace Owner, so this one was not saved. Do not retry. Tell the user to answer or decline the pending requests first.";
+  "Too many approval requests are already waiting for a workspace Owner, so this one was not saved and the action was not performed. Do not retry on your own. Tell the user that a workspace Owner must approve or decline waiting requests in the inbox, or wait for them to expire (within 24 hours), then ask how they want to proceed.";
+/** The session's own cap (`MAX_PENDING_GATES` in permission-callback.ts): cards held plus slots reserved. */
+export const APPROVAL_SESSION_FULL_DENY =
+  "Too many approvals are already waiting or being prepared in this session, so this action was not performed. Do not retry on your own. Tell the user that a place opens when one of them is answered, declined, times out or ends without a card (some can only be decided by a workspace Owner), then ask whether to retry. If a workspace Owner already approved this exact action, this refusal did not use that approval: until it expires or is withdrawn, it applies when the action is repeated with identical arguments (for a push, also the same commit).";
 export const APPROVAL_ABORTED_DENY =
   "The session ended before the approval was applied, so the action was not performed. The request stays saved for the workspace Owner. Do not retry unless the user asks.";
 /** The abort landed AFTER the approval was consumed: the request is no longer saved, it is spent. */
@@ -60,7 +65,29 @@ export const APPROVAL_ABORTED_SPENT_DENY =
 export const APPROVAL_UNAVAILABLE_DENY =
   "Approval is unavailable right now, so the action was not performed. Do not retry in this conversation. Tell the user the action was not performed.";
 export const APPROVAL_INVALID_INPUT_DENY =
-  "The arguments for this action cannot be approved as given (a field is missing, invalid or not part of the action), so it was not performed. Correct the arguments and ask again.";
+  "The arguments for this action cannot be approved as given (a field is missing, invalid or not part of the action, or a text holds a character that cannot be saved: a null character or half of an emoji), so it was not performed. Correct only that and call this tool once more; never remove, shorten or invent a required disclosure. If it is refused again, stop and tell the user.";
+
+/**
+ * Tools with no named compliance field among their inputs: the agent may correct text it wrote itself. Free text can still
+ * hold a disclosure, so the text protects it. A closed list; any other tool gets the strict text.
+ */
+const SELF_CORRECTABLE_TOOLS: ReadonlySet<string> = new Set<ApprovalToolName>([
+  "mcp__soleur_platform__github_push_branch",
+  "mcp__soleur_platform__create_pull_request",
+  "mcp__soleur_platform__github_trigger_workflow",
+  "mcp__soleur_platform__kb_share_create",
+]);
+
+/** A field over its cap (`overCapField`). The default never says "shorten it": some fields are legal disclosures (#11534, CLO L8). */
+export const approvalOverCapDeny = (tool: string, over: { field: string; limit: string }): string =>
+  `The ${over.field} is over its limit of ${over.limit}, so the action was not performed. ` +
+  (SELF_CORRECTABLE_TOOLS.has(tool)
+    ? "Tell the user the limit was hit. If you wrote this text yourself, correct it and call this tool once more. If it came from the user or names something that already exists, do not cut it: ask the user how to proceed. Never remove or shorten a required disclosure to make it fit."
+    : "Tell the user the limit was hit and ask how to proceed. Do not cut the text on your own.");
+
+/** The model named an inbound email that cannot be replied to. One text for every cause: it never says which. */
+export const APPROVAL_REPLY_TARGET_DENY =
+  "The inbound email to reply to could not be used (the id is not valid, the item is not available to this user, or it has no sender address), so nothing was sent. Check the id once with email_triage_get. If it is not found, or the reply is refused again, stop and tell the user.";
 
 /** What the wait resolves to: a decided status (never `pending`), or the wait's own end. */
 type WaitSelection = Exclude<WaitStatus, "pending"> | "timeout" | "aborted";
@@ -75,6 +102,12 @@ export interface RunApprovalGateArgs {
   conversationId: string;
   approval: ApprovalGateDeps;
   sendToClient: (userId: string, payload: WSMessage) => boolean;
+  /**
+   * Take one of the session's card slots before the request is created (#12657): the calls above it are awaited, so
+   * without a reservation two calls could both pass the caller's cap check. False = the session is full; nothing was
+   * taken. The caller gives the slot back: when `hold` starts (the held card then counts) or when this function returns.
+   */
+  reserveSlot: () => boolean;
   /** `holdForUser` with the approval wait as the verdict source: null = aborted or failed. */
   hold: (approvalId: string, signal: AbortSignal, wait: () => Promise<string>) => Promise<string | null>;
   allow: (input: Record<string, unknown>) => PermissionResult;
@@ -126,18 +159,28 @@ export function consumeRejectedIsUnusable(reason: string): boolean {
 /** The `onRequested` dispatch (a push/email) is best effort: the gate never waits on it longer than this. */
 export const ON_REQUESTED_DEADLINE_MS = 10_000;
 
-/** Run `fn`, but stop waiting for it when the signal aborts or the deadline passes. Resolves "ok" | "aborted" | "timeout"; a throw of `fn` rejects. */
-async function boundedByAbort(fn: () => Promise<void>, signal: AbortSignal, deadlineMs: number): Promise<"ok" | "aborted" | "timeout"> {
+/**
+ * Two of the reads the gate makes with a session slot held (the role read before the card, the status read after a refused
+ * consume) wait at most this long and stop on an abort; the wait loop's reads have their own limit (waiters.ts). Two WRITES made with a slot held have no such bound and end
+ * only with the network layer: `submit` (#12657), and the `waiting_for_user` write of `holdForUser` (#14602,
+ * permission-callback.ts). A client deadline cannot cancel a write, and a late hold write could land after the restore.
+ */
+export const GATE_READ_DEADLINE_MS = 5_000;
+
+type Bounded<T> = { kind: "ok"; value: T } | { kind: "aborted" } | { kind: "timeout" };
+
+/** Run `fn`, but stop waiting for it when the signal aborts or the deadline passes. A late value is dropped; a throw of `fn` rejects. */
+async function boundedByAbort<T>(fn: () => Promise<T>, signal: AbortSignal, deadlineMs: number): Promise<Bounded<T>> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let onAbort: (() => void) | undefined;
-  const limit = new Promise<"aborted" | "timeout">((resolve) => {
-    timer = setTimeout(() => resolve("timeout"), deadlineMs);
-    onAbort = () => resolve("aborted");
-    if (signal.aborted) resolve("aborted");
+  const limit = new Promise<Bounded<T>>((resolve) => {
+    timer = setTimeout(() => resolve({ kind: "timeout" }), deadlineMs);
+    onAbort = () => resolve({ kind: "aborted" });
+    if (signal.aborted) onAbort();
     else signal.addEventListener("abort", onAbort, { once: true });
   });
   try {
-    return await Promise.race([fn().then(() => "ok" as const), limit]);
+    return await Promise.race([fn().then((value): Bounded<T> => ({ kind: "ok", value })), limit]);
   } finally {
     if (timer) clearTimeout(timer);
     if (onAbort) signal.removeEventListener("abort", onAbort);
@@ -208,6 +251,7 @@ export async function runApprovalGate(a: RunApprovalGateArgs): Promise<Permissio
     userId: a.userId,
   };
   const aborted = () => a.callSignal?.aborted === true || a.controllerSignal.aborted;
+  const signal = combineSignals(a.callSignal, a.controllerSignal);
   const denyAborted = (spent = false): PermissionResult => {
     a.logDecision(a.toolName, "deny", "approval wait aborted");
     return deny(spent ? APPROVAL_ABORTED_SPENT_DENY : APPROVAL_ABORTED_DENY);
@@ -231,13 +275,18 @@ export async function runApprovalGate(a: RunApprovalGateArgs): Promise<Permissio
   };
 
   // `not_approved` means the row is no longer approved: a revoke (rejected) or the sweep (expired). One best-effort read
-  // tells them apart so an expired request is not reported to the agent and the card as "Owner denied". A failed read
-  // keeps the safe default (the denial text).
+  // tells them apart so an expired request is not reported to the agent and the card as "Owner denied". A failed, slow or
+  // aborted read keeps the safe default (the denial text); a failed or slow one is reported, because that text may then be wrong.
   const refineConsumeReason = async (approvalId: string, reason: string): Promise<string> => {
     if (reason !== "not_approved") return reason;
+    const failed = (err: unknown, extra?: Record<string, unknown>) =>
+      reportApprovalOp("waitReadFailed", err, { ...op, approvalId, extra: { stage: "refine-consume", ...extra } });
     try {
-      return (await a.approval.readStatus(approvalId)) === "expired" ? "expired" : reason;
-    } catch {
+      const read = await boundedByAbort(() => a.approval.readStatus(approvalId), signal, a.approval.readDeadlineMs ?? GATE_READ_DEADLINE_MS);
+      if (read.kind === "timeout") failed(null, { cause: "timeout", code: "read_timeout" });
+      return read.kind === "ok" && read.value === "expired" ? "expired" : reason;
+    } catch (err) {
+      failed(err);
       return reason;
     }
   };
@@ -254,6 +303,12 @@ export async function runApprovalGate(a: RunApprovalGateArgs): Promise<Permissio
     try {
       derived = await a.approval.resolveServerDerived(a.toolName, snapshot);
     } catch (err) {
+      // Only email_reply raises this (gate.ts): the reply target the model named is not usable. Not a server fault.
+      if (err instanceof ApprovalCanonicalError && err.code === "invalid_input") {
+        reportApprovalOp("invalidInput", null, { ...op, extra: { stage: "bind" } });
+        a.logDecision(a.toolName, "deny", "reply target not usable");
+        return deny(APPROVAL_REPLY_TARGET_DENY);
+      }
       reportApprovalOp("bindFailed", err, op);
       a.logDecision(a.toolName, "deny", "approval bind failed");
       return deny(APPROVAL_UNAVAILABLE_DENY);
@@ -295,6 +350,12 @@ export async function runApprovalGate(a: RunApprovalGateArgs): Promise<Permissio
     if (aborted()) return denyAborted();
 
     // 3. Create-or-find the live request. An already-approved live row is consumed inside submit (no card, no wait).
+    //    The session slot is taken first, with nothing awaited between: a refused call has saved nothing and spent nothing.
+    if (!a.reserveSlot()) {
+      reportApprovalOp("capReached", null, { ...op, extra: { scope: "session" } });
+      a.logDecision(a.toolName, "deny", "too many approvals waiting in this session");
+      return deny(APPROVAL_SESSION_FULL_DENY);
+    }
     let submitted: Awaited<ReturnType<ApprovalGateDeps["submit"]>>;
     try {
       submitted = await a.approval.submit({
@@ -387,12 +448,14 @@ export async function runApprovalGate(a: RunApprovalGateArgs): Promise<Permissio
         request_count: submitted.requestCount,
       });
 
-      let viewerRole: "owner" | "member";
+      let viewerRole: "owner" | "member" = "member"; // read-only card is the safe default
       try {
-        viewerRole = await a.approval.viewerRole();
+        const read = await boundedByAbort(() => a.approval.viewerRole(), signal, a.approval.readDeadlineMs ?? GATE_READ_DEADLINE_MS);
+        if (read.kind === "ok") viewerRole = read.value;
+        // `code` is the spelling the legacy card uses for the same timeout (permission-callback.ts), so one search finds both.
+        else if (read.kind === "timeout") reportApprovalOp("viewerRoleFailed", null, { ...ctx, extra: { cause: "timeout", code: "role_read_timeout" } });
       } catch (err) {
         reportApprovalOp("viewerRoleFailed", err, ctx);
-        viewerRole = "member"; // read-only card is the safe default
       }
       // The requester line (#9601): ONLY the literal "you", and only for the verified requester. This first send goes to the
       // proposing session user (their own agent's freshly canonicalised action) and never reads another member's identity:
@@ -419,7 +482,6 @@ export async function runApprovalGate(a: RunApprovalGateArgs): Promise<Permissio
         reportApprovalOp("notifyFailed", err, { ...ctx, extra: { channel: "ws-card" } });
       }
 
-      const signal = combineSignals(a.callSignal, a.controllerSignal);
       if (a.approval.onRequested) {
         // Bounded: a slow push provider can neither hold the agent's turn open nor outlive an abort.
         try {
@@ -434,7 +496,7 @@ export async function runApprovalGate(a: RunApprovalGateArgs): Promise<Permissio
             signal,
             a.approval.onRequestedDeadlineMs ?? ON_REQUESTED_DEADLINE_MS,
           );
-          if (dispatched === "timeout") reportApprovalOp("notifyFailed", null, { ...ctx, extra: { channel: "onRequested", cause: "timeout" } });
+          if (dispatched.kind === "timeout") reportApprovalOp("notifyFailed", null, { ...ctx, extra: { channel: "onRequested", cause: "timeout" } });
         } catch (err) {
           reportApprovalOp("notifyFailed", err, { ...ctx, extra: { channel: "onRequested" } });
         }
@@ -450,10 +512,9 @@ export async function runApprovalGate(a: RunApprovalGateArgs): Promise<Permissio
           woken: reg.woken,
           ...a.approval.waitOptions,
         });
-        if (outcome.kind === "decided") return outcome.status;
         readErrors = outcome.readErrors;
         lastReadError = outcome.lastReadError;
-        return outcome.kind; // "timeout" | "aborted"
+        return outcome.kind === "decided" ? outcome.status : outcome.kind;
       };
       const selection = (await a.hold(approvalId, a.callSignal ?? a.controllerSignal, wait)) as WaitSelection | null;
       // ONE event per wait with the count, never one per poll.
@@ -506,6 +567,9 @@ export async function runApprovalGate(a: RunApprovalGateArgs): Promise<Permissio
           return allowWithGrant();
         }
         case "rejected":
+          // The requester can be another person than the Owner who decided. A decision over HTTP sends no frame of its own, so
+          // without this one their card stays on "waiting" (#14596).
+          emitStatus(approvalId, "rejected", false);
           a.logDecision(a.toolName, "deny", "approval rejected by the owner");
           return deny(APPROVAL_REJECTED_DENY);
         case "timeout":

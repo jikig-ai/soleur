@@ -33,6 +33,7 @@ import {
   EMAIL_RAW_ADDR_MAX,
   EMAIL_SUBJECT_MAX,
 } from "@/server/email-triage/outbound-compliance";
+import { TOOL_INPUT_CAPS } from "@/server/approval/canonical";
 import { untrustedRowsResponse as sharedUntrustedRowsResponse } from "@/server/untrusted-content";
 
 function sha256(s: string): string {
@@ -43,19 +44,20 @@ function sha256(s: string): string {
 // supplies the C1–C4 + Art.14 disclosure fields; the chokepoint mechanically
 // asserts their presence (the human approver owns semantic correctness — every
 // send is gated). Mirrors OutboundComplianceRequest's camelCase fields.
+const CAPS = TOOL_INPUT_CAPS.mcp__soleur_platform__email_send;
 const COMPLIANCE_FIELDS = {
   jurisdiction: z.enum(["us", "eu_uk", "unknown"]).optional().default("unknown"),
-  postalAddress: z.string().optional(),
-  optOut: z.string().optional(),
-  ftcDisclosure: z.string().optional(),
+  postalAddress: z.string().max(CAPS.postalAddress).optional(),
+  optOut: z.string().max(CAPS.optOut).optional(),
+  ftcDisclosure: z.string().max(CAPS.ftcDisclosure).optional(),
   art14: z
     .object({
-      identity: z.string().optional(),
-      purpose: z.string().optional(),
-      legalBasis: z.string().optional(),
-      dataSource: z.string().optional(),
-      retention: z.string().optional(),
-      rights: z.string().optional(),
+      identity: z.string().max(CAPS["art14.identity"]).optional(),
+      purpose: z.string().max(CAPS["art14.purpose"]).optional(),
+      legalBasis: z.string().max(CAPS["art14.legalBasis"]).optional(),
+      dataSource: z.string().max(CAPS["art14.dataSource"]).optional(),
+      retention: z.string().max(CAPS["art14.retention"]).optional(),
+      rights: z.string().max(CAPS["art14.rights"]).optional(),
     })
     .optional(),
 } as const;

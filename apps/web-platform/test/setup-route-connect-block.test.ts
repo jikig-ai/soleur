@@ -17,8 +17,7 @@ const mockValidateOrigin = vi.fn();
 const mockProvisionWorkspaceWithRepo = vi.fn();
 const mockWriteRepoColsToWorkspace = vi.fn();
 const mockWriteRepoCloningFlipToWorkspace = vi.fn();
-const mockResolveReachable = vi.fn();
-const mockResolveOwning = vi.fn();
+const mockCheckBindingAuthority = vi.fn();
 const mockResolveActiveWorkspace = vi.fn();
 const mockEvaluateRepoConnect = vi.fn();
 
@@ -76,10 +75,9 @@ vi.mock("@sentry/nextjs", () => ({
   getCurrentScope: () => ({ setUser: vi.fn() }),
 }));
 vi.mock("@/server/reachable-installations", () => ({
-  resolveReachableInstallationIdsDetailed: (...a: unknown[]) =>
-    mockResolveReachable(...a),
-  resolveOwningInstallationForRepoDetailed: (...a: unknown[]) =>
-    mockResolveOwning(...a),
+  BINDING_AUTHORITY_DEADLINE_MS: 20_000,
+  checkBindingAuthority: (...a: unknown[]) =>
+    mockCheckBindingAuthority(...a),
 }));
 vi.mock("@/server/auto-sync-trigger", () => ({
   triggerHeadlessSync: vi.fn(async () => {}),
@@ -154,13 +152,7 @@ describe("POST /api/repo/setup — connect-time block mapping", () => {
       ok: true,
       workspaceId: "user-1",
     });
-    mockResolveReachable.mockResolvedValue({
-      ids: [42],
-      membershipIds: [],
-      membershipDegraded: false,
-      loginLookupDegraded: false,
-    });
-    mockResolveOwning.mockResolvedValue({ outcome: "owned", installId: 42 });
+    mockCheckBindingAuthority.mockResolvedValue({ outcome: "owned", installId: 42 });
     mockProvisionWorkspaceWithRepo.mockResolvedValue("/workspaces/user-1");
     mockWriteRepoColsToWorkspace.mockResolvedValue(undefined);
     mockWriteRepoCloningFlipToWorkspace.mockImplementation(
@@ -246,8 +238,7 @@ describe("POST /api/repo/setup — connect-time block mapping", () => {
     expect(mockResolveActiveWorkspace).not.toHaveBeenCalled();
     expect(mockRpc).not.toHaveBeenCalled();
     expect(mockServiceFrom).not.toHaveBeenCalled();
-    expect(mockResolveReachable).not.toHaveBeenCalled();
-    expect(mockResolveOwning).not.toHaveBeenCalled();
+    expect(mockCheckBindingAuthority).not.toHaveBeenCalled();
     expect(mockEvaluateRepoConnect).not.toHaveBeenCalled();
     expect(mockProvisionWorkspaceWithRepo).not.toHaveBeenCalled();
     expect(mockWriteRepoColsToWorkspace).not.toHaveBeenCalled();

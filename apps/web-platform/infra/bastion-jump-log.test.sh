@@ -145,7 +145,7 @@ if [[ $# -eq 5 && "$1" == --cursor=* && "$2" == -o && "$3" == export && "$4" == 
   emit_from at "${1#--cursor=}" | sed -n '/^__CURSOR=/p'
   exit 0
 fi
-want=(_EXE=/usr/sbin/sshd _EXE=/usr/lib/openssh/sshd-session + _TRANSPORT=kernel + MESSAGE_ID=a596d6fe7bfa4994828e72309e95d61e MESSAGE_ID=e9bf28e6e834481bb6f48f548ad13606 -o export --no-pager "$BJL_FIELDS_ARG")
+want=(_EXE=/usr/sbin/sshd _EXE=/usr/lib/openssh/sshd-session _EXE=/usr/lib/openssh/sshd-auth + _TRANSPORT=kernel + MESSAGE_ID=a596d6fe7bfa4994828e72309e95d61e MESSAGE_ID=e9bf28e6e834481bb6f48f548ad13606 -o export --no-pager "$BJL_FIELDS_ARG")
 got=("$@")
 after=""
 if [[ "${#got[@]}" -eq $((${#want[@]} + 1)) && "${got[-1]}" == --after-cursor=* ]]; then after="${got[-1]#--after-cursor=}"; unset 'got[-1]'; fi
@@ -199,10 +199,11 @@ reset_fx() {
 }
 cur() { printf 's=%s;i=%x;b=%s;m=%x;t=%x;x=%016x' "$SEQID" "$1" "$BOOT_A" "$((1000 + $1))" "$((1796600000000000 + $1))" "$1"; }
 ts_of() { printf '%s' "$((1796600000000000 + $1))"; }
-ent() { # <seq> <ssh|sess|kernel|other|driver> <message> [pid]: append one export entry to the fixture journal
+ent() { # <seq> <ssh|sess|auth|kernel|other|driver> <message> [pid]: append one export entry to the fixture journal
   local tr=syslog unit=ssh.service exe=/usr/sbin/sshd
   case "$2" in
-    sess) unit=session-3.scope ;;
+    sess) unit=session-3.scope; exe=/usr/lib/openssh/sshd-session ;;
+    auth) unit=ssh.service; exe=/usr/lib/openssh/sshd-auth ;;
     kernel) tr=kernel; unit=""; exe="" ;;
     other) unit=cron.service; exe=/usr/bin/python3.12 ;;
     driver) tr=driver; unit=systemd-journald.service; exe=/usr/lib/systemd/systemd-journald ;;
@@ -241,6 +242,9 @@ reset_fx; ent 1 ssh "$(acc)" 777; run_bjl
 eq "first run: exit 0" "$RC" "0"
 eq "first run: start then accept" "$(events)" "start cursor=fresh
 accept src=$SRC key_fp=$FP pid=777"
+reset_fx; ent 1 auth "$(acc)" 888; run_bjl
+eq "OpenSSH 10.2p1 sshd-auth split binary: accept maps cleanly" "$RC/$(events | sed -n 2p)" "0/accept src=$SRC key_fp=$FP pid=888"
+reset_fx; ent 1 ssh "$(acc)" 777; run_bjl
 eq "first run: the accept line carries the entry's own timestamp" "$(msgs | sed -n 2p)" "$H ts=$(ts_of 1) event=accept src=$SRC key_fp=$FP pid=777"
 ok "first run: the start line carries a µs timestamp" "$([[ "$(msgs | sed -n 1p)" =~ ^"$H"\ ts=[0-9]{16}\ event=start\ cursor=fresh$ ]]; echo $?)"
 eq "first run: the cursor is the accept entry's" "$(stored_cursor)" "$(cur 1)"
@@ -250,7 +254,7 @@ eq "first run: stderr is empty" "$ERR" ""
 eq "first run: the read had no --after-cursor (the journal head)" "$(grep -c -- '--after-cursor' "$FX/journalctl.calls")" "0"
 new_run; run_bjl
 eq "second run: exit 0 and nothing posted" "$RC/$(cat "$FX/curl.n" 2>/dev/null || echo 0)" "0/0"
-eq "second run: the read starts after the stored cursor" "$(tail -n 1 "$FX/journalctl.calls")" "_EXE=/usr/sbin/sshd _EXE=/usr/lib/openssh/sshd-session + _TRANSPORT=kernel + MESSAGE_ID=a596d6fe7bfa4994828e72309e95d61e MESSAGE_ID=e9bf28e6e834481bb6f48f548ad13606 -o export --no-pager $FIELDS_ARG --after-cursor=$(cur 1)"
+eq "second run: the read starts after the stored cursor" "$(tail -n 1 "$FX/journalctl.calls")" "_EXE=/usr/sbin/sshd _EXE=/usr/lib/openssh/sshd-session _EXE=/usr/lib/openssh/sshd-auth + _TRANSPORT=kernel + MESSAGE_ID=a596d6fe7bfa4994828e72309e95d61e MESSAGE_ID=e9bf28e6e834481bb6f48f548ad13606 -o export --no-pager $FIELDS_ARG --after-cursor=$(cur 1)"
 eq "second run: the cursor was looked up first" "$(sed -n 2p "$FX/journalctl.calls" 2>/dev/null; true)" "--cursor=$(cur 1) -o export --no-pager --output-fields=__CURSOR"
 
 echo "=== the transport (the kernel marker's post) ==="
@@ -438,7 +442,7 @@ reset_fx; for i in 5 6; do ent "$i" ssh "$(acc "4000$i")"; done
 printf '%s\n' "$BOOT_A" > "$STATE/boot_id"; printf '%s\n' "$(cur 2)" > "$STATE/cursor"
 run_bjl
 eq "gap: one gap line naming the stored cursor's time, then the head read" "$RC/$(events | cut -d' ' -f1-2 | tr '\n' '|')" "0/gap since=$(ts_of 2)|accept src=$SRC|accept src=$SRC|"
-eq "gap: the read after the gap had no --after-cursor" "$(tail -n 1 "$FX/journalctl.calls")" "_EXE=/usr/sbin/sshd _EXE=/usr/lib/openssh/sshd-session + _TRANSPORT=kernel + MESSAGE_ID=a596d6fe7bfa4994828e72309e95d61e MESSAGE_ID=e9bf28e6e834481bb6f48f548ad13606 -o export --no-pager $FIELDS_ARG"
+eq "gap: the read after the gap had no --after-cursor" "$(tail -n 1 "$FX/journalctl.calls")" "_EXE=/usr/sbin/sshd _EXE=/usr/lib/openssh/sshd-session _EXE=/usr/lib/openssh/sshd-auth + _TRANSPORT=kernel + MESSAGE_ID=a596d6fe7bfa4994828e72309e95d61e MESSAGE_ID=e9bf28e6e834481bb6f48f548ad13606 -o export --no-pager $FIELDS_ARG"
 eq "gap: the cursor is after the last entry" "$(stored_cursor)" "$(cur 6)"
 new_run; run_bjl
 eq "gap: posted once (the next run posts nothing)" "$RC/$(cat "$FX/curl.n" 2>/dev/null || echo 0)" "0/0"
@@ -613,10 +617,11 @@ row_alive() { reset_fx; printf '%s\n' "$BOOT_A" > "$STATE/boot_id"; printf '%s\n
 row_cut_read() { reset_fx; ent 1 ssh "$(acc)"; cp "$FX/journal" "$FX/journal.raw"; printf '__CURSOR=%s\n_TRANSPORT=syslog\n_SYSTEMD_UN' "$(cur 2)" >> "$FX/journal.raw"; BJL_SUT="$1" run_bjl; [[ "$RC" -eq 0 && "$(stored_cursor)" == "$(cur 1)" ]]; }
 row_pipe() { reset_fx; ent 1 ssh "$(acc)"; ent 3 ssh "$(acc)"; printf '%s\n' "$BOOT_A" > "$STATE/boot_id"; printf '%s\n' "$(cur 1)" > "$STATE/cursor"; BJL_IGNPIPE=1 BJL_SUT="$1" run_bjl; pipe_ok; }
 row_session() { reset_fx; ent 1 sess "Received request from $SRC port 1 to connect to host 6.6.6.6 port 22, but the request was denied."; BJL_SUT="$1" run_bjl; [[ "$(events | sed -n 2p)" == "denied src=$SRC" ]]; }
+row_sshd_auth() { reset_fx; ent 1 auth "$(acc)" 888; BJL_SUT="$1" run_bjl; [[ "$RC" -eq 0 && "$(events | sed -n 2p)" == "accept src=$SRC key_fp=$FP pid=888" ]]; }
 row_exe_gate() { reset_fx; ent 1 other "$(acc)"; BJL_SUT="$1" run_bjl; [[ "$RC" -eq 0 && "$(events)" == "start cursor=fresh" ]]; }
 row_file_token_unexported() { reset_fx; ent 1 ssh "$(acc)"; BJL_SUT="$1" run_bjl LOGS_TOKEN=t0kenFromTheEnvironment LOGS_INGEST_URL=https://elsewhere.invalid/; [[ "$RC" -eq 0 ]] && ! grep -qF -- "$TOKEN" "$FX/curl.env"; }
 row_budget() { reset_fx; for i in 1 2 3 4 5; do ent "$i" ssh "$(acc "4000$i")"; done; printf '1.2' > "$FX/curl.sleep"; BJL_SUT="$1" run_bjl BJL_BUDGET_S=2; [[ "$RC" -eq 0 && "$(cat "$FX/curl.n")" -lt 5 ]]; }
-INSTRUMENT_ROWS=(row_quote_refused row_one_curl row_cursor_after_2xx row_second_refused row_accept_maps row_per_line_cursor row_gap row_start_once row_denied_enum row_binary_stop row_src_from_right row_budget row_alive row_cut_read row_suppressed row_probe_75 row_alive_complete row_pipe row_session row_exe_gate row_file_token_unexported)
+INSTRUMENT_ROWS=(row_quote_refused row_one_curl row_cursor_after_2xx row_second_refused row_accept_maps row_per_line_cursor row_gap row_start_once row_denied_enum row_binary_stop row_src_from_right row_budget row_alive row_cut_read row_suppressed row_probe_75 row_alive_complete row_pipe row_session row_sshd_auth row_exe_gate row_file_token_unexported)
 # Each row in its own subshell; the first failing row is named, so a failure here says which row to read.
 inst_fail="$(for r in "${INSTRUMENT_ROWS[@]}"; do ( "$r" "$SUT" ) > /dev/null 2>&1 || { printf '%s' "$r"; break; }; done)"
 eq "mutation instrument: every row passes on the real emitter" "${inst_fail:-none}" "none"
@@ -646,8 +651,9 @@ mut_row "a delivered post does not record last_post" 'then save last_post "$EPOC
 mut_row "a cut final line read as a field" 'while IFS= read -r l; do' 'while IFS= read -r l || [[ -n "$l" ]]; do' row_cut_read
 mut_row "the cursor lookup inherits an ignored SIGPIPE" 'found="$(timeout -k 2 5 env --default-signal=PIPE journalctl' 'found="$(timeout -k 2 5 env journalctl' row_pipe
 mut_row "the journal read inherits an ignored SIGPIPE" 'timeout -k 2 5 env --default-signal=PIPE journalctl "${args[@]}"' 'timeout -k 2 5 env journalctl "${args[@]}"' row_pipe
-mut_row "sshd selected by its unit (misses session-N.scope)" 'args=(_EXE=/usr/sbin/sshd _EXE=/usr/lib/openssh/sshd-session' 'args=(_SYSTEMD_UNIT=ssh.service' row_session
-mut_row "the mapper admits any executable" '  [[ "$E_EXE" =~ ^/usr/(sbin/sshd|lib/openssh/sshd-session)$ ]] || { printf skip; return; }' '  :' row_exe_gate
+mut_row "sshd selected by its unit (misses session-N.scope)" 'args=(_EXE=/usr/sbin/sshd _EXE=/usr/lib/openssh/sshd-session _EXE=/usr/lib/openssh/sshd-auth' 'args=(_SYSTEMD_UNIT=ssh.service' row_session
+mut_row "the mapper drops OpenSSH 10.2p1 sshd-auth" '  [[ "$E_EXE" =~ ^/usr/(sbin/sshd|lib/openssh/sshd-(session|auth))$ ]] || { printf skip; return; }' '  [[ "$E_EXE" =~ ^/usr/(sbin/sshd|lib/openssh/sshd-session)$ ]] || { printf skip; return; }' row_sshd_auth
+mut_row "the mapper admits any executable" '  [[ "$E_EXE" =~ ^/usr/(sbin/sshd|lib/openssh/sshd-(session|auth))$ ]] || { printf skip; return; }' '  :' row_exe_gate
 mut_row "the early unset of an inherited export dropped" 'unset LOGS_TOKEN LOGS_INGEST_URL
 ' ': removed
 ' row_file_token_unexported
@@ -658,7 +664,7 @@ eq "no real-emitter run was refused by the modelled-argv stubs" "$(cat "$WORK/re
 
 echo
 # MIN_CASES is the measured count; a `-lt` floor (only a removed assertion trips it), moved up by hand when rows are added.
-MIN_CASES=176
+MIN_CASES=178
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'bastion-jump-log: FAIL (only %d assertions ran; floor %d - the suite may have been truncated)\n' "$cases" "$MIN_CASES" >&2
   exit 1

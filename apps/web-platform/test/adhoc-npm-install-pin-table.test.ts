@@ -98,6 +98,12 @@ const PIN_TABLE: PinRow[] = [
   { kind: "bare-npx", file: ".github/workflows/ci.yml", pkg: "playwright", resolves: ["apps/web-platform/package-lock.json"] },
   { kind: "bare-npx", file: ".github/workflows/ci.yml", pkg: "@11ty/eleventy", resolves: ["package-lock.json"] },
   { kind: "bare-npx", file: ".github/workflows/ci.yml", pkg: "http-server", resolves: ["same-file-install"] },
+  // ---- .github/workflows/cf-sandbox-trial.yml (#9859 Arm D) ----
+  { kind: "literal", file: ".github/workflows/cf-sandbox-trial.yml", pkg: "wrangler", expect: "4.141.0" },
+  // ---- apps/web-platform/infra/cf-sandbox-trial/main.tf (#9859 Arm D) ----
+  { kind: "literal", file: "apps/web-platform/infra/cf-sandbox-trial/main.tf", pkg: "wrangler", expect: "4.141.0" },
+  // ---- apps/web-platform/infra/cf-sandbox-trial/worker/Dockerfile (#9859 Arm D) ----
+  { kind: "env", file: "apps/web-platform/infra/cf-sandbox-trial/worker/Dockerfile", pkg: "@anthropic-ai/claude-code", envVar: "CLAUDE_VERSION" },
   // ---- .github/workflows/deploy-docs.yml ----
   { kind: "literal", file: ".github/workflows/deploy-docs.yml", pkg: "playwright", expect: "1.60.0" },
   { kind: "literal", file: ".github/workflows/deploy-docs.yml", pkg: "http-server", expect: "14.1.1" },

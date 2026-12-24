@@ -31,6 +31,8 @@ on:
       - "!apps/web-platform/infra/git-data-root-key/**"
       # (#11181 F3) lb-staging/: own root, own state key, cf-lb-overlay.yml only.
       - "!apps/web-platform/infra/lb-staging/**"
+      # (#9859 Arm D, ADR-325) cf-sandbox-trial/: own root, own state key, synthetic trial only.
+      - "!apps/web-platform/infra/cf-sandbox-trial/**"
       - ".github/workflows/apply-web-platform-infra.yml"
       # Defense-in-depth: re-fire on filter mutations so a PR that mutates
       # the destroy-guard filter without touching infra still runs the
@@ -407,6 +409,8 @@ jobs:
         # SSH-provisioned resource here bakes `agent = true` and dies on
         # SSH_AUTH_SOCK. Those belong in the post-bridge apply step below.
         # Enforcement: Guard 1 of plugins/soleur/test/terraform-target-parity.test.ts.
+        # The flip-read repo secret's `-target` (github_actions_secret, #12158) has no resource block ON PURPOSE: it is
+        # kept so the PR 2 merge apply plans the destroy. The follow-up PR removes it. No comment may go INSIDE the list.
         # Rationale: knowledge-base/engineering/operations/runbooks/apply-web-platform-infra-job-rationale.md §MAIN plan step: the allow-list history (#7539)
         run: |
           # We capture terraform plan's exit code in $rc so a legitimate failure surfaces
@@ -1849,6 +1853,7 @@ jobs:
           doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
           doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
           doppler-token-tf: true
+          inngest-flip-read-token: true
 
       - name: Public sdk_url strict-SSL preflight (#12742)
         env:
@@ -1871,14 +1876,12 @@ jobs:
           fi
 
       - name: 'Preflight - inherited-done check, fails closed on a blind instrument (#8252, #9927)'
-        env:
-          DOPPLER_TOKEN_INNGEST_FLIP_READ: ${{ secrets.DOPPLER_TOKEN_INNGEST_FLIP_READ }}
         run: |
           case "$-" in *x*) echo "::error::xtrace refused on a credential-bearing step (#7797)"; exit 78;; esac
           set -uo pipefail
           RECOVER="gh workflow run cutover-inngest.yml -f op=resume  (then APPROVE the inngest-cutover environment gate in the Actions UI -- the run holds in Waiting and executes no step until someone does; verify with: gh run list -w cutover-inngest.yml -L 1)"
           if [[ -z "${DOPPLER_TOKEN_INNGEST_FLIP_READ:-}" ]]; then
-            echo "::error::inherited-done preflight cannot run: DOPPLER_TOKEN_INNGEST_FLIP_READ is empty. Repair: re-run the apply-web-platform-infra push run if one failed, otherwise dispatch it with its default target, then re-dispatch the replace (never -replace on a partial apply). Runbook: knowledge-base/engineering/operations/runbooks/inngest-server.md, section 'The inherited-done preflight'."
+            echo "::error::inherited-done preflight cannot run: DOPPLER_TOKEN_INNGEST_FLIP_READ is empty. Repair: read the verdict in this job's step 'Load infra credentials (tiered)'. The owner then re-runs apps/web-platform/infra/scripts/relay-inngest-flip-read-token.sh, stage relay-tierb-secret and then stage verify, and re-dispatches the replace. Re-running the apply does not repair this: the value comes from Tier B. Runbook: knowledge-base/engineering/operations/runbooks/inngest-server.md, section 'The inherited-done preflight'."
             exit 1
           fi
           blind() { local t=""; case "$1" in *"exit 124") t=" - timed out after 30s" ;; esac; echo "::error::inherited-done preflight: no verdict could be formed (${1}${t}); replace not cleared. Runbook: knowledge-base/engineering/operations/runbooks/inngest-server.md, section 'The inherited-done preflight'."; exit 1; }
@@ -1946,7 +1949,6 @@ jobs:
       - name: 'Pre-destroy interlocks (#10544, #13204, #13535, #13663)'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          DOPPLER_TOKEN_INNGEST_FLIP_READ: ${{ secrets.DOPPLER_TOKEN_INNGEST_FLIP_READ }}
           INNGEST_PREFLIGHT_REHEARSAL: ${{ inputs.plan_only }}
         run: bash tests/scripts/lib/inngest-replace-preflight.sh all
 
