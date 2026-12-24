@@ -416,6 +416,7 @@ leaf_tail() {
   echo "    | [$1] $2 run, rc=$3, last 40 log lines:"
   tail -n 40 "$4" 2>&1 | sed 's/^/    | /'
 }
+assert_fixture_dir "$BASE"
 echo "== delta arm (TMPDIR=<private base>, SOLEUR_SCRATCH_SESSION_ROOT unset) and counting arm"
 for i in "${!LEAF_NAMES[@]}"; do
   n="${LEAF_NAMES[$i]}"; c="${LEAF_CMDS[$i]}"
