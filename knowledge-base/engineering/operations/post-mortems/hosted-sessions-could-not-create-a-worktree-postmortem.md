@@ -21,7 +21,7 @@ art_33_deadline: "n/a — availability outage, no personal-data breach"
 
 # Incident Overview
 
-For 16 hours, a hosted session that started feature work could not create its worktree. The worktree script stopped with an error before it did anything. No data was lost or exposed: the script stopped before it changed or deleted anything. That follows from the code; production logs were not read.
+For 16 hours, a hosted session that started feature work could not create its worktree. The worktree script stopped with an error before it ran the requested command. No data was lost or exposed: it stopped before any step that creates, changes or deletes a worktree, a branch or a user's file, and it printed only an error. That follows from the code; production logs were not read.
 
 ## Status
 

@@ -43,7 +43,7 @@ Copy everything under **Brief** below WHOLE into every review seat brief and eve
    Then a `Not verified:` list naming what was not run or not read; a seat that wrote a findings file ends with `WROTE <path>` as its last line.
 6. **Run discipline.**
    Never start background shell work or a Monitor, and never end a turn while your own background work runs.
-   Write scratch files only below your own `mktemp -d` folder, never at a fixed path such as `/tmp/x`: suites and other seats use those paths.
+   Write scratch files only below a folder you allocated (`mktemp -d /var/tmp/<seat>.XXXXXXXX`, or the sandbox your brief names), never at a fixed path such as `/tmp/x`: suites and other seats use those paths.
    Run each suite in one foreground Bash call with a timeout of at most 300000 ms; a suite that does not finish is `UNVERIFIED: <suite> (timeout under load=<1m>/<cores>)` in your Not verified: list, never waited on.
    Run only the suites your question names; the battery, group or affected runs and ratchet-lane members belong to the lead, which runs each once per head.
    Write the final reply only after the findings file exists.

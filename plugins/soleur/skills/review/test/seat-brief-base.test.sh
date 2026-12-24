@@ -89,6 +89,7 @@ PINS=(
   'nobg|Never start background shell work|Never start background shell work or a Monitor, and never end a turn while your own background work runs.'
   'fgsuite|Run each suite in one foreground Bash call|Run each suite in one foreground Bash call with a timeout of at most 300000 ms; a suite that does not finish is `UNVERIFIED: <suite> (timeout under load=<1m>/<cores>)` in your Not verified: list, never waited on.'
   'onlynamed|Run only the suites your question names|Run only the suites your question names; the battery, group or affected runs and ratchet-lane members belong to the lead, which runs each once per head.'
+  'scratch|Write scratch files only below|Write scratch files only below a folder you allocated (`mktemp -d /var/tmp/<seat>.XXXXXXXX`, or the sandbox your brief names), never at a fixed path such as `/tmp/x`: suites and other seats use those paths.'
   'findings|Write the final reply only after|Write the final reply only after the findings file exists.'
 )
 NUM_ITEMS=6
@@ -121,7 +122,7 @@ TOTAL_PINS=$(( ${#PINS[@]} + 1 ))
 
 # ── B: the real template ────────────────────────────────────────────────────────────────────────
 REAL="$(pin_check "$TEMPLATE")"
-for id in canary noprefix execute evidence unsupported abort prefix prodwrite denysub output nobg fgsuite onlynamed findings items; do
+for id in canary noprefix execute evidence unsupported abort prefix prodwrite denysub output nobg fgsuite onlynamed scratch findings items; do
   assert "B-$id pinned whole and exactly once" 'grep -qx "ok $id" <<<"$REAL"' "$(grep -E "^bad $id( |$)" <<<"$REAL")"
 done
 
@@ -287,7 +288,7 @@ if [[ $((passes + fails)) -ne "$CASES" ]]; then
 fi
 
 # ── Anti-vacuity floor (ADR-193 #1) — reads the INDEPENDENT counter ──────────────────────────────
-SEATBRIEF_MIN_ASSERTIONS=59
+SEATBRIEF_MIN_ASSERTIONS=60
 if (( CASES < SEATBRIEF_MIN_ASSERTIONS )); then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
     "$CASES" "$SEATBRIEF_MIN_ASSERTIONS" >&2
