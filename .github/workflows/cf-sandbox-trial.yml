@@ -30,6 +30,11 @@ on:
         required: false
         type: boolean
         default: false
+      run_probes:
+        description: "true = after deploy, run zero-public-route Arm D synthetic probes via local remote-binding proxy (requires dry_run=false, teardown_only=false)."
+        required: false
+        type: boolean
+        default: false
       trial_duration_hours:
         description: "Max trial lifetime in hours (1..336, capped at 14 days and <= $50 worst-case spend)."
         required: false
@@ -63,6 +68,7 @@ jobs:
         env:
           INPUT_CONFIRM: ${{ inputs.confirm }}
           INPUT_TEARDOWN_ONLY: ${{ inputs.teardown_only }}
+          INPUT_RUN_PROBES: ${{ inputs.run_probes }}
           INPUT_HOURS: ${{ inputs.trial_duration_hours }}
         run: |
           set -euo pipefail
@@ -72,6 +78,10 @@ jobs:
           fi
           if [[ "$INPUT_TEARDOWN_ONLY" == "true" ]]; then
             echo "::error::teardown_only=true cannot run with dry_run=true (would be a silent no-op). Set dry_run=false to tear down live resources."
+            exit 1
+          fi
+          if [[ "$INPUT_RUN_PROBES" == "true" ]]; then
+            echo "::error::run_probes=true cannot run with dry_run=true. Set dry_run=false to run live probes."
             exit 1
           fi
           if ! [[ "$INPUT_HOURS" =~ ^[1-9][0-9]*$ ]] || (( 10#$INPUT_HOURS < 1 || 10#$INPUT_HOURS > 336 )); then
@@ -123,6 +133,7 @@ jobs:
         env:
           INPUT_CONFIRM: ${{ inputs.confirm }}
           INPUT_TEARDOWN_ONLY: ${{ inputs.teardown_only }}
+          INPUT_RUN_PROBES: ${{ inputs.run_probes }}
           INPUT_HOURS: ${{ inputs.trial_duration_hours }}
         run: |
           set -euo pipefail
@@ -130,11 +141,15 @@ jobs:
             echo "::error::Invalid confirm token (expected RUN-CF-SANDBOX-TRIAL)."
             exit 1
           fi
+          if [[ "$INPUT_TEARDOWN_ONLY" == "true" && "$INPUT_RUN_PROBES" == "true" ]]; then
+            echo "::error::teardown_only=true cannot be combined with run_probes=true."
+            exit 1
+          fi
           if ! [[ "$INPUT_HOURS" =~ ^[1-9][0-9]*$ ]] || (( 10#$INPUT_HOURS < 1 || 10#$INPUT_HOURS > 336 )); then
             echo "::error::trial_duration_hours must be an integer in 1..336."
             exit 1
           fi
-          echo "Live dispatch validated: teardown_only=$INPUT_TEARDOWN_ONLY hours=$INPUT_HOURS"
+          echo "Live dispatch validated: teardown_only=$INPUT_TEARDOWN_ONLY run_probes=$INPUT_RUN_PROBES hours=$INPUT_HOURS"
 
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -154,6 +169,7 @@ jobs:
         working-directory: apps/web-platform/infra/cf-sandbox-trial
         env:
           INPUT_TEARDOWN_ONLY: ${{ inputs.teardown_only }}
+          INPUT_RUN_PROBES: ${{ inputs.run_probes }}
           TF_DATA_DIR: ${{ runner.temp }}/cf-sandbox-trial-live-tf
           TF_VAR_enable_live_deploy: "true"
           TF_VAR_trial_duration_hours: ${{ inputs.trial_duration_hours }}
@@ -195,6 +211,19 @@ jobs:
             exit 0
           fi
           terraform apply -auto-approve -no-color -input=false
+          if [[ "$INPUT_RUN_PROBES" == "true" ]]; then
+            WRANGLER_PREFIX="$(mktemp -d)"
+            trap 'rm -rf -- "$WRANGLER_PREFIX"' EXIT
+            npm install --no-save --ignore-scripts --no-audit --no-fund --prefix "$WRANGLER_PREFIX" wrangler@4.141.0 >/dev/null
+            WRANGLER_BIN="$WRANGLER_PREFIX/node_modules/.bin/wrangler"
+            printf '%s' "$TF_VAR_trial_control_token" | "$WRANGLER_BIN" secret put TRIAL_CONTROL_TOKEN \
+              --config worker/wrangler.jsonc \
+              --name soleur-cf-sandbox-trial
+            TRIAL_CONTROL_TOKEN="$TF_VAR_trial_control_token" \
+              WRANGLER_BIN="$WRANGLER_BIN" \
+              TRIAL_WORKER_NAME="soleur-cf-sandbox-trial" \
+              node worker/src/run-probes.mjs
+          fi
 
       - name: Cleanup trial resources on failure
         if: ${{ failure() }}
