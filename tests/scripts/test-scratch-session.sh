@@ -451,7 +451,10 @@ case "${FX_MODE:-}" in
   badmap)     tc_build_inuse_map() { return 1; } ;;
   slowdecide) eval "$(declare -f tc_reap_decide | sed '1s/tc_reap_decide/_orig_tc_reap_decide/')"
               tc_reap_decide() { sleep 1; _orig_tc_reap_decide "$@"; } ;;
-  argprobe)   tc_drain_quarantine() { echo "ARGS dry=$2 sttl=$3 wttl=$4 box=$(( $5 - $(date +%s) )) cap=$6" >> "${FX_LOG:?}"; TC_DRAINED=0; TC_DRAINED_BYTES=0; } ;;
+  # The clock is frozen here: once unset, EPOCHSECONDS is an ordinary variable, and the sweep's now_s
+  # reads it. So box= is the exact budget, however long the runner stalls before the call (#13568).
+  argprobe)   _fx_now="$(date +%s)"; unset EPOCHSECONDS; EPOCHSECONDS="$_fx_now"
+              tc_drain_quarantine() { sleep "${FX_STALL_S:-0}"; echo "ARGS dry=$2 sttl=$3 wttl=$4 box=$(( $5 - ${EPOCHSECONDS:-$(date +%s)} )) cap=$6" >> "${FX_LOG:?}"; TC_DRAINED=0; TC_DRAINED_BYTES=0; } ;;
   handleflip) eval "$(declare -f tc_tree_has_live_handles | sed '1s/tc_tree_has_live_handles/_orig_tc_tree_has_live_handles/')"
               tc_tree_has_live_handles() { echo x >> "${FX_LOG:?}.flip"; (( $(wc -l < "${FX_LOG:?}.flip") >= 2 )) && return 0; _orig_tc_tree_has_live_handles "$@"; } ;;  # tc_reap_decide runs in a $(...) subshell: count in a file
   drainprobe) eval "$(declare -f tc_drain_quarantine | sed '1s/tc_drain_quarantine/_orig_tc_drain_quarantine/')"
@@ -534,7 +537,7 @@ argprobe() { # VAR=val ... -> the ARGS line the library would have received
   grep '^ARGS' "$FX_LOG" | head -n 1 || true      # no ARGS line = a named T4 failure, not a silent abort
 }
 a="$(argprobe)"
-cases=$((cases + 1)); [[ "$a" == "ARGS dry=0 sttl=10080 wttl=43200 box="[45]" cap=200" ]] \
+cases=$((cases + 1)); [[ "$a" == "ARGS dry=0 sttl=10080 wttl=43200 box=5 cap=200" ]] \
   && pass "T4a defaults reach the library: TTLs 10080/43200 min, 5 s box, cap 200" || fail "T4a: $a"
 a="$(argprobe SOLEUR_SWEEP_QUAR_SCRATCH_TTL_MIN=08 SOLEUR_SWEEP_QUAR_WT_TTL_MIN=09)"
 cases=$((cases + 1)); [[ "$a" == "ARGS dry=0 sttl=1440 wttl=1440 "* ]] \
@@ -552,7 +555,8 @@ cases=$((cases + 1)); [[ "$a" == *" cap=7" ]] && pass "T4e a valid cap is passed
 a="$(argprobe SOLEUR_SWEEP_QUAR_TTL_FLOOR_MIN=08 SOLEUR_SWEEP_QUAR_SCRATCH_TTL_MIN=5)"
 cases=$((cases + 1)); [[ "$a" == "ARGS dry=0 sttl=8 "* ]] \
   && pass "T4f floor=08 is decimal 8: a 5-minute TTL is raised to it" || fail "T4f: $a"
-a="$(argprobe SOLEUR_SWEEP_DRAIN_TIMEBOX_S=0)"
+# FX_STALL_S makes the second boundary certain: read from a live clock, box would be -1 or lower here.
+a="$(argprobe SOLEUR_SWEEP_DRAIN_TIMEBOX_S=0 FX_STALL_S=1.1)"
 cases=$((cases + 1)); [[ "$a" == *"box=0 cap="* ]] && pass "T4g a zero drain timebox is honoured (drains nothing), not read as unbounded" || fail "T4g: $a"
 
 # T5: a hostile or sloppy timebox must not abort the sweep before it prints its summary, and must
