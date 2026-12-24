@@ -92,7 +92,7 @@ jobs:
           terraform_wrapper: false
 
       - name: Run offline guardrail suite
-        run: bash "${TRIAL_DIR}/main.test.sh"
+        run: bash apps/web-platform/infra/cf-sandbox-trial/main.test.sh
 
       - name: Dry-run Terraform plan (zero cloud mutations)
         working-directory: apps/web-platform/infra/cf-sandbox-trial
@@ -146,7 +146,7 @@ jobs:
           terraform_wrapper: false
 
       - name: Run offline guardrail suite
-        run: bash "${TRIAL_DIR}/main.test.sh"
+        run: bash apps/web-platform/infra/cf-sandbox-trial/main.test.sh
 
       - name: Live trial apply or teardown (gated on dry_run=false and scoped tokens)
         working-directory: apps/web-platform/infra/cf-sandbox-trial

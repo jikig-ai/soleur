@@ -1353,15 +1353,14 @@ jobs:
 
       # (#9859 Arm D, ADR-325) Same gap a fifth time: cf-sandbox-trial nests under
       # apps/web-platform/infra so the validate matrix collapses it to the parent root.
-      # Validate + run its offline guardrail suite here with TF_DATA_DIR out of tree.
-      - name: Terraform validate and test the cf-sandbox-trial root
+      # Validate here with TF_DATA_DIR out of tree (main.test.sh runs in deploy-script-tests).
+      - name: Terraform validate the cf-sandbox-trial root
         working-directory: apps/web-platform/infra/cf-sandbox-trial
         env:
           TF_DATA_DIR: ${{ runner.temp }}/cf-sandbox-trial-tf
         run: |
           terraform init -backend=false -input=false
           terraform validate
-          bash main.test.sh
 
 
       # (#7025, R11) THE RUNG-2 GATE AS A PR CHECK, active only once evidence exists.
