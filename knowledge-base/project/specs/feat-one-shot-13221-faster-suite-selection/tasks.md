@@ -16,31 +16,35 @@ ratchet lane, the full battery, an `--affected` run (this diff turns it into the
 
 ## 2. Remove the quadratic costs (one commit each, re-time after each)
 
-- [ ] 2.1 Append-only recording, poison marker in the slice, dedupe and shape check in `_adc_store`, remove `_ADC_REC_PSET`.
+- [ ] 2.0 Create `measurements.md` in the spec directory.
+- [ ] 2.1 Append-only recording, poison marker in the slice, slice building with `printf -v`, dedupe and shape check in `_adc_store`, hash count by array split, remove `_ADC_REC_PSET`.
 - [ ] 2.2 Memo index with a path check and linear fallback. Clear inherited slots at load.
 - [ ] 2.3 Variable index, filled from last to first, with a flag for "index exists". No `${!name}`.
+- [ ] 2.4 Correct the stale comments the plan lists, in these commits (two are inside the hashed code).
 
 ## 3. Remove the constant costs, then the cost gate
 
 - [ ] 3.1 Fork-free `_affected_normpath`, with `sed` kept for non-ASCII input.
 - [ ] 3.2 Three prefilters in `_affected_edge_token`.
-- [ ] 3.3 Write the registration list and k into `measurements.md`.
-- [ ] 3.4 Cost gate: push, read the CI ratio, run the local ratio.
-- [ ] 3.5 Only if a ratio is missed: the other two prefilters, then the assignment-line parser with its own line-by-line comparison.
+- [ ] 3.3 One existence probe per token instead of two.
+- [ ] 3.4 Cost gate, CI first: push and take one provisional reading. While above 2.2, add the other two prefilters, then the assignment-line parser with its own line-by-line
+      comparison, reading CI after each.
+- [ ] 3.5 Cost gate, local: one full walk per side in alternating one-minute slices, at least 3.0.
+- [ ] 3.6 If a target is still missed after the parser: stop, do not merge, ask the CTO agent for a new ruling.
 
 ## 4. Prove identity (the derive span and cache lib are frozen; any later edit repeats this section)
 
 - [ ] 4.1 Per-file differential on bash 5 (edges and probe sets), in one-minute slices, UTF-8 for all files and `C` for a sample.
 - [ ] 4.2 One base and one head stream in two throwaway worktrees of the PR head, `--compare-only` exits 0, head `hits=0`; then one warm head pass.
 - [ ] 4.3 Compare the stored records of the two worktrees, then remove the worktrees.
-- [ ] 4.4 bash 3.2.57 container: per-file differential, then both derive suites with the merge-base control.
+- [ ] 4.4 bash 3.2.57 container: per-file differential, then both derive suites with the merge-base control (one slow harness line replaced in both scratch copies).
 - [ ] 4.5 Apply each Guard Contract mutation once and record the row that went RED.
 - [ ] 4.6 Record peak memory for both sides. Finish `measurements.md`.
 
 ## 5. Record and ship
 
-- [ ] 5.1 Amend ADR-242 decisions 16, 18 and 21. Correct the stale comments the plan lists, and the bench recipe comment.
+- [ ] 5.1 Amend ADR-242 decisions 16, 18 and 21. Correct the bench recipe comment.
 - [ ] 5.2 Run the two derive suites directly, capped (4.4 s and 1.4 s in CI), and the credential-trace lint on the changed files.
 - [ ] 5.3 Push and rely on CI's required `test` check on the pushed head.
-- [ ] 5.4 Read `select+enum` and `tail` from the CI log of the final head. Ratio missed: do not merge. Otherwise decide `Closes` or `Ref` per AC10.
+- [ ] 5.4 Take three CI readings on the final head before arming auto-merge. Median above 2.2: do not merge. Otherwise decide `Closes` or `Ref` per AC10.
 - [ ] 5.5 Put both ratios, every run id, the identity counts and peak memory in the PR body.

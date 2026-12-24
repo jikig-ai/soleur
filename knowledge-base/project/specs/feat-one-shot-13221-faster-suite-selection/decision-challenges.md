@@ -1,6 +1,6 @@
 # Decisions: feat-one-shot-13221-faster-suite-selection
 
-All rows below are technical and were ruled during planning (2026-12-23 and 2026-12-24). D9 to D17 refine D2, D3, D5 and D6 after the plan review. Nothing here waits on the operator.
+All rows below are technical and were ruled during planning (2026-12-23 and 2026-12-24). D9 to D17 refine D2, D3, D5 and D6 after the plan review. D18 to D21 followed a performance review; where they differ from an earlier row, the later row holds. Nothing here waits on the operator.
 
 ## Decision Classes
 
@@ -23,3 +23,7 @@ All rows below are technical and were ruled during planning (2026-12-23 and 2026
 | D15 which prefilters (refines D2) | technical | Ruled by CTO agent, 2026-12-24: `$(cd`, `$`, and no-slash-and-a-dot are in; `$(dirname "$` and `" \|\| ` only if the cost gate is missed, before the parser - timing shows the `$` guard is worth as much as the regex one |
 | D16 ADR and bench comment | technical | Ruled by CTO agent, 2026-12-24: amend ADR-242 decisions 16, 18 and 21 in one section and add `SOLEUR_AFFECTED_DERIVE_CACHE=0` to the bench's re-runnable recipe - decision 18 repeats the old contract, and the recipe's second side can replay the first side's records |
 | D17 the 3.0x target | technical | Ruled by CTO agent, 2026-12-24: it stands; if it is still missed after the parser, the PR does not merge and the question returns for a new ruling - lowering a target before measuring defeats it |
+| D18 extra levers up front (refines D2, D15 and D17) | technical | Ruled by CTO agent, 2026-12-24: keep both targets and add slice building with `printf -v`, a fork-free hash count by array split, and one existence probe per token instead of two; the label `tr` stays - the plan's own table predicted a CI ratio of about 2.3, and planning for a known miss wastes a round |
+| D19 local ratio (replaces D14's formula) | technical | Ruled by CTO agent, 2026-12-24: one full walk per side in alternating slices that carry the file memo, summed base over head at least 3.0, measured from the scope's `cpu.stat` - a fresh process per slice re-extracts shared files and reads about 2.7x for a true 3.1x |
+| D20 CI readings (refines D3 and D7) | technical | Ruled by CTO agent, 2026-12-24: exactly three on the final head, median counts, 135 s is read from the median run; one provisional reading at the cost gate comes before the local walk - a number fixed in advance removes the choice of when to stop |
+| D21 bash 3.2 suites (settles D13) | technical | Ruled by CTO agent, 2026-12-24: the two suites are the check and the 40-registration fallback is dropped; one slow harness line is replaced in the scratch copies of both sides - the merge-base suites were run on 3.2.57 and pass |

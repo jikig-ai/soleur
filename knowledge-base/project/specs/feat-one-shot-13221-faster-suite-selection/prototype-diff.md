@@ -10,7 +10,9 @@ This is the scratch prototype that produced the planning numbers, limited to the
 - **Non-ASCII names.** `local "_vx_<name>=…"` aborts on a non-ASCII identifier. Skip such names.
 - **Poisoned extractions.** The tab and newline arm of `_affected_probe` must append a one-field marker entry.
 - **Prefilters.** The prototype has five. Only `$(cd`, `$` and the dotted-module one go in at first (D15).
-- **The store.** `_adc_store` still needs the matching change: dedupe and shape check in one awk, refuse on any failure, skip an empty list.
+- **The store.** `_adc_store` still needs the matching change: dedupe and shape check in one awk, refuse on any failure, skip an empty list, count
+  hashes by array split.
+- **Not in the prototype:** slice building with `printf -v`, and one existence probe per token instead of two (D18).
 - **Comments and names.** The comments removed from `_affected_normpath` are to be rewritten, the new guards indented, and the unused `_nl`
   in `_affected_probe` dropped.
 
