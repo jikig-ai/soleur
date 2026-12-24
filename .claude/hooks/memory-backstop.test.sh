@@ -1140,7 +1140,8 @@ sys.exit(0)
     ( sleep 90; touch "$kdir/timedout"; kill -9 "$ALLOC" 2>/dev/null ) >/dev/null 2>&1 &
     WATCHDOG=$!
     wait "$ALLOC" 2>/dev/null; alloc_rc=$?
-    kill "$WATCHDOG" 2>/dev/null
+    # KILL, not TERM: on bash 5.2 a TERM can make a fresh fork run this suite's EXIT trap (#13330).
+    kill -KILL "$WATCHDOG" 2>/dev/null
     alloc_dead=0
     # 137 = 128+SIGKILL, which is what a cgroup OOM kill delivers.
     if [[ -f "$kdir/timedout" ]]; then

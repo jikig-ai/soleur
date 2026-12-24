@@ -5,23 +5,23 @@ lane: cross-domain
 
 ## 1. Failing rows first
 
-- [ ] 1.1 Add rows H5a-H5d after H4 in `tests/scripts/test-scratch-residue.sh`.
-- [ ] 1.2 Run the suite once: H5a, H5b and H5d red, H5c green.
+- [x] 1.1 Add rows H5a-H5d after H4 in `tests/scripts/test-scratch-residue.sh`.
+- [x] 1.2 Run the suite once: H5a, H5b and H5d red, H5c green.
 
 ## 2. The fix
 
-- [ ] 2.1 Make the `[[ "$BASHPID" == "$$" ]]` guard the first command of `cleanup`.
-- [ ] 2.2 Replace the `bounded_wait` watchdog with the poll loop (`>`, not `>=`) and rewrite its comment.
-- [ ] 2.3 Set `FULL_CASES=236` and correct the header comment about the floor.
-- [ ] 2.4 Use `kill -KILL` for the watchdog in `_wait_bound` (`scripts/test-all-affected.test.sh`) and in T14
+- [x] 2.1 Make the `[[ "$BASHPID" == "$$" ]]` guard the first command of `cleanup`.
+- [x] 2.2 Replace the `bounded_wait` watchdog with the poll loop (`>`, not `>=`) and rewrite its comment.
+- [x] 2.3 Set `FULL_CASES=236` and correct the header comment about the floor.
+- [x] 2.4 Use `kill -KILL` for the watchdog in `_wait_bound` (`scripts/test-all-affected.test.sh`) and in T14
       (`.claude/hooks/memory-backstop.test.sh`).
 
 ## 3. Local checks
 
-- [ ] 3.1 Full suite on the dev host (about 2 minutes): `OK: 236/236`.
-- [ ] 3.2 H5 rows and the old-against-new stress in Docker `ubuntu:24.04`.
+- [x] 3.1 Full suite on the dev host (about 2 minutes): `OK: 236/236`.
+- [x] 3.2 H5 rows and the old-against-new stress in Docker `ubuntu:24.04`.
 - [ ] 3.3 Mutation rows 1-8, restoring the file after each.
-- [ ] 3.4 `scripts/test-all-affected.test.sh --rows 28-28`, and `memory-backstop.test.sh` with T14 live.
+- [x] 3.4 `scripts/test-all-affected.test.sh --rows 28-28`, and `memory-backstop.test.sh` with T14 live.
 - [ ] 3.5 `shellcheck`, `scripts/lint-trap-tempfile-ownership.py`, then the affected gate.
 
 ## 4. Runner evidence

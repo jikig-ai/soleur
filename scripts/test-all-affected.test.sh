@@ -1928,7 +1928,9 @@ _wait_bound() { # $1 = pid, $2 = seconds, $3 = markerfile
   local _k=$!
   WAIT_RC=0
   wait "$_p" 2>/dev/null || WAIT_RC=$?
-  kill "$_k" 2>/dev/null
+  # KILL, not TERM: on bash 5.2 a TERM that lands before this fresh fork drops the inherited EXIT trap
+  # makes the child run this suite's own cleanup (#13330). KILL cannot run a trap.
+  kill -KILL "$_k" 2>/dev/null
   wait "$_k" 2>/dev/null
   [[ -f "$_m" ]] && WAIT_RC=124
   return 0
