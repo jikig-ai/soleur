@@ -1233,6 +1233,19 @@ export function capturedCallsRejection(projected, raw, apiKey) {
   return null;
 }
 
+/** The lines only one side has, `-` committed and `+` fresh, at most `max`: what a stale capture prints. Both sides are projected. */
+export function staleLines(committed, fresh, max = 40) {
+  const count = (text) => {
+    const n = new Map();
+    for (const line of text.split("\n").map((l) => l.trim().replace(/,$/, ""))) n.set(line, (n.get(line) ?? 0) + 1);
+    return n;
+  };
+  const [a, b] = [count(committed), count(fresh)];
+  const only = (x, y, sign) => [...x].filter(([line, n]) => n > (y.get(line) ?? 0)).map(([line, n]) => `${sign} ${n - (y.get(line) ?? 0)}x ${line}`);
+  const all = [...only(a, b, "-"), ...only(b, a, "+")];
+  return all.length > max ? [...all.slice(0, max), `... ${all.length - max} more`] : all;
+}
+
 /** One option per line, so a changed mount is one changed line. */
 export function formatCapturedCalls({ runs, ...head }) {
   const rows = (list) => (list ? `[\n${list.map((r) => `          ${JSON.stringify(r)}`).join(",\n")}\n        ]` : "null");
@@ -2115,13 +2128,17 @@ async function runCapture(fixtureUrl, { verify = false } = {}) {
       prepDirs: captured.prepDirs,
     });
     let committedRuns = null;
+    let committedText = "";
     try {
-      committedRuns = JSON.parse(readFileSync(CAPTURED_CALLS_URL, "utf8")).runs;
+      committedText = readFileSync(CAPTURED_CALLS_URL, "utf8");
+      committedRuns = JSON.parse(committedText).runs;
     } catch {
       /* absent or unreadable: drift below */
     }
     const stale = a !== b ? "sandbox-canary-argv.json" : JSON.stringify(committedRuns) !== JSON.stringify(runs) ? "sandbox-captured-calls.json" : null;
     if (stale) {
+      const lines = a !== b ? staleLines(JSON.stringify(JSON.parse(a), null, 1), JSON.stringify(JSON.parse(b), null, 1)) : staleLines(committedText, formatCapturedCalls(capturedCalls));
+      process.stderr.write(`sandbox-canary: ${stale} differs from a fresh capture (- committed, + fresh)\n${lines.join("\n")}\n`);
       emitVerdict({
         verdict: "canary_infra_error",
         reason: "argv_drift",

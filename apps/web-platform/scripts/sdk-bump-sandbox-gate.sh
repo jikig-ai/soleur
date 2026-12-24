@@ -235,7 +235,7 @@ if [[ "$capture_trigger" -eq 1 ]]; then
     v_verdict="$(printf '%s' "$verdict_json" | jq -r '.verdict // ""' 2>/dev/null || echo "")"
     v_reason="$(printf '%s' "$verdict_json" | jq -r '.reason // ""' 2>/dev/null || echo "")"
     if [[ "$v_reason" == "argv_drift" ]]; then
-      echo "::error::sdk-bump-gate: a committed capture (infra/sandbox-canary-argv.json or infra/sandbox-captured-calls.json) is STALE vs a fresh SDK capture (argv_drift; the verdict above names the file). Re-run --capture and commit both refreshed files."
+      echo "::error::sdk-bump-gate: a committed capture (infra/sandbox-canary-argv.json or infra/sandbox-captured-calls.json) is STALE vs a fresh SDK capture (argv_drift; the lines above name the file and the difference). Re-run --capture and commit both refreshed files."
       fail=1
     elif [[ "$v_verdict" == "smoke_fail" ]]; then
       # #5863 T3.6: the vendored CLI failed to launch inside the real outer

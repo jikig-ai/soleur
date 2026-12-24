@@ -13,6 +13,7 @@ import {
   CAPTURE_ROOT,
   bwrapOptionRows,
   isUsernsSelfTest,
+  staleLines,
   captureRecorder,
   capturedCallsRejection,
   doCapture,
@@ -186,6 +187,14 @@ describe("projectCapturedCall", () => {
     expect(() => bwrapOptionRows(["--bind", "/a"])).toThrow(/projection error/);
     expect(() => project(["--tmpfs", "/tmp/new-0123456789abcdef"])).toThrow(/random name/);
     expect(() => project([], ["--", "/bin/bash", "-c", "other"])).toThrow(/changed the command/);
+  });
+});
+
+describe("staleLines", () => {
+  it("names the lines that only one side has, a repeated one included, and is bounded", () => {
+    expect(staleLines("a,\nb\nc", "a\nb\nc")).toEqual([]);
+    expect(staleLines('["--tmpfs","/a"],\nx\nx', 'x\n["--tmpfs","/b"]')).toEqual(['- 1x ["--tmpfs","/a"]', "- 1x x", '+ 1x ["--tmpfs","/b"]']);
+    expect(staleLines("1\n2\n3", "", 2)).toEqual(["- 1x 1", "- 1x 2", "... 2 more"]);
   });
 });
 
