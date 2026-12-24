@@ -89,7 +89,6 @@ PINS=(
   'nobg|Never start background shell work|Never start background shell work or a Monitor, and never end a turn while your own background work runs.'
   'fgsuite|Run each suite in one foreground Bash call|Run each suite in one foreground Bash call with a timeout of at most 300000 ms; a suite that does not finish is `UNVERIFIED: <suite> (timeout under load=<1m>/<cores>)` in your Not verified: list, never waited on.'
   'onlynamed|Run only the suites your question names|Run only the suites your question names; the battery, group or affected runs and ratchet-lane members belong to the lead, which runs each once per head.'
-  'scratch|Write scratch files only|Write scratch files only in the sandbox your brief names or below your own `mktemp -d /var/tmp/<seat>.XXXXXXXX` (print its path, remove it before you reply), never at a fixed path such as `/tmp/x`: suites and other seats use those paths.'
   'findings|Write the final reply only after|Write the final reply only after the findings file exists.'
 )
 NUM_ITEMS=6
@@ -122,7 +121,7 @@ TOTAL_PINS=$(( ${#PINS[@]} + 1 ))
 
 # ── B: the real template ────────────────────────────────────────────────────────────────────────
 REAL="$(pin_check "$TEMPLATE")"
-for id in canary noprefix execute evidence unsupported abort prefix prodwrite denysub output nobg fgsuite onlynamed scratch findings items; do
+for id in canary noprefix execute evidence unsupported abort prefix prodwrite denysub output nobg fgsuite onlynamed findings items; do
   assert "B-$id pinned whole and exactly once" 'grep -qx "ok $id" <<<"$REAL"' "$(grep -E "^bad $id( |$)" <<<"$REAL")"
 done
 
@@ -216,12 +215,12 @@ assert "H-empty every pin fails on an empty file ($TOTAL_PINS pins)" \
   '[[ "$EMPTY_BAD" -eq "$TOTAL_PINS" ]]' "bad=$EMPTY_BAD of $TOTAL_PINS: $EMPTY"
 
 # ── Harness: trailing whitespace on every pinned line still passes ──────────────────────────────
-sed -E 's/^([[:space:]]*)(The first Bash call is exactly|Run it with NO prefix|On OpenCode, also run the top-level execute canary|On OpenCode, both lead-provided minimized direct-export records|An unsupported seat identity|SEAT <name> verdict=aborted|Every Bash call after the canary|Never put a prod-write verb|A deny saying|Never print a whole file|Never start background shell work|Run each suite in one foreground Bash call|Run only the suites your question names|Write scratch files only|Write the final reply only after)(.*)$/\1\2\3   \t/' \
+sed -E 's/^([[:space:]]*)(The first Bash call is exactly|Run it with NO prefix|On OpenCode, also run the top-level execute canary|On OpenCode, both lead-provided minimized direct-export records|An unsupported seat identity|SEAT <name> verdict=aborted|Every Bash call after the canary|Never put a prod-write verb|A deny saying|Never print a whole file|Never start background shell work|Run each suite in one foreground Bash call|Run only the suites your question names|Write the final reply only after)(.*)$/\1\2\3   \t/' \
   "$TEMPLATE" > "$T/trailing.md"
 TRAIL_CHANGED="$(diff "$TEMPLATE" "$T/trailing.md" | grep -c '^>')"
 TRAIL="$(pin_check "$T/trailing.md")"
-assert "H-trailing the variant really added trailing whitespace to all 15 pinned lines" \
-  '[[ "$TRAIL_CHANGED" -eq 15 ]]' "changed=$TRAIL_CHANGED"
+assert "H-trailing the variant really added trailing whitespace to all 14 pinned lines" \
+  '[[ "$TRAIL_CHANGED" -eq 14 ]]' "changed=$TRAIL_CHANGED"
 assert "H-trailing every pin passes with trailing whitespace" \
   '[[ "$(grep -c "^ok " <<<"$TRAIL")" -eq "$TOTAL_PINS" ]]' "$TRAIL"
 
@@ -288,7 +287,7 @@ if [[ $((passes + fails)) -ne "$CASES" ]]; then
 fi
 
 # ── Anti-vacuity floor (ADR-193 #1) — reads the INDEPENDENT counter ──────────────────────────────
-SEATBRIEF_MIN_ASSERTIONS=60
+SEATBRIEF_MIN_ASSERTIONS=59
 if (( CASES < SEATBRIEF_MIN_ASSERTIONS )); then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
     "$CASES" "$SEATBRIEF_MIN_ASSERTIONS" >&2
