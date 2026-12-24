@@ -89,7 +89,7 @@ PINS=(
   'nobg|Never start background shell work|Never start background shell work or a Monitor, and never end a turn while your own background work runs.'
   'fgsuite|Run each suite in one foreground Bash call|Run each suite in one foreground Bash call with a timeout of at most 300000 ms; a suite that does not finish is `UNVERIFIED: <suite> (timeout under load=<1m>/<cores>)` in your Not verified: list, never waited on.'
   'onlynamed|Run only the suites your question names|Run only the suites your question names; the battery, group or affected runs and ratchet-lane members belong to the lead, which runs each once per head.'
-  'scratch|Write scratch files only below|Write scratch files only in the sandbox your brief names or below your own `mktemp -d /var/tmp/<seat>.XXXXXXXX` (print its path, remove it before you reply), never at a fixed path such as `/tmp/x`: suites and other seats use those paths.'
+  'scratch|Write scratch files only|Write scratch files only in the sandbox your brief names or below your own `mktemp -d /var/tmp/<seat>.XXXXXXXX` (print its path, remove it before you reply), never at a fixed path such as `/tmp/x`: suites and other seats use those paths.'
   'findings|Write the final reply only after|Write the final reply only after the findings file exists.'
 )
 NUM_ITEMS=6
