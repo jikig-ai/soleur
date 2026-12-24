@@ -5,10 +5,10 @@ module: scripts/regenerate-shard-manifest.py
 problem_type: test_failure
 component: testing_framework
 symptoms:
-  - "A one-off probe and its suite are deleted, every remaining suite stays green, and two refusal paths of a live library are untested"
+  - "A one-off probe and its suite are deleted, every remaining suite stays green, and two results of a live library function are untested"
   - "A replacement test passes because the program crashed, not because it refused"
   - "Comments still name the deleted probe as a caller"
-root_cause: test_isolation
+root_cause: missing_workflow_step
 resolution_type: test_fix
 severity: medium
 tags: [follow-through, deletion, coverage, ci-sharding, ab-measurement, review]
@@ -25,19 +25,21 @@ synced_to: [plan]
 verdict, the plan ordered it and its suite deleted. The deletion list was complete for registrations: the runner, the
 affected paths, two shard tables and the workflow census.
 
-It did not ask what the deleted suite was testing. Every remaining suite was green after the deletion, but two paths
-of the live library had lost their only test:
+It did not ask what the deleted suite was testing. Every remaining suite was green after the deletion, but two results
+of `qualifying_runs` had lost their only test: an empty list, and a list shorter than requested. The deleted suite saw
+them only through the probe. No gate reports lost coverage, because a deleted test cannot fail.
 
-- a monitor window with no qualifying run, which must exit 2 and write nothing;
-- a window shorter than requested, which must price the runs that qualify and warn `only 1/2 requested`.
+The search for a replacement showed a second gap. When the shards are repriced with
+`--workflow main-health-monitor.yml`, how the command line handles those two results had never been tested in any suite:
 
-Both run when the shards are repriced with `--workflow main-health-monitor.yml`. No gate reports lost coverage,
-because a deleted test cannot fail.
+- with no qualifying run it must exit 2 and write nothing;
+- with a short window it must price the runs that qualify and warn `only 1/2 requested`.
 
 ## Solution
 
-Two RM11 rows in `plugins/soleur/test/regenerate-shard-manifest.test.sh` now drive the library directly. The first
-draft of the empty-window row was satisfied by a crash. The final row requires all three facts:
+Two RM11 rows in `plugins/soleur/test/regenerate-shard-manifest.test.sh` now run the command line with an empty and
+with a short window, so they cover both gaps. The first draft of the empty-window row was satisfied by a crash. The
+final row requires all three facts:
 
 ```bash
 [[ "$_rm_rc" -eq 2 ]] \
@@ -45,7 +47,7 @@ draft of the empty-window row was satisfied by a crash. The final row requires a
   && [[ "$(cat "$FRM/m3-durations.tsv")" == SENTINEL && ! -e "$FRM/m3-manifest.tsv" ]]
 ```
 
-Two mutants in a sandbox, one per path, each turned exactly one new row red. The suite's floor also moved from 208 to
+Two mutants in a sandbox, one per row, each turned exactly one new row red. The suite's floor also moved from 208 to
 239, the number of cases that really run.
 
 ## Key Insight
@@ -91,8 +93,9 @@ the next attempt:
     evidence. **Prevention:** keep evidence in the run folder, not in `/tmp`.
 11. **Planning: a noise script ran too long, and the full deepen-plan sweep was skipped.** Recovery: a smaller script,
     three reviewers and two CTO rulings. **Prevention:** none needed beyond recording it, as was done.
-12. **The first draft of this learning said a weekly job uses the two paths.** No scheduled job does. Recovery: a
-    search for callers before saving. **Prevention:** run the command that would disprove a claim before writing it.
+12. **The first draft of this learning said a weekly job uses the two paths.** No scheduled job does. The committed text
+    then said the deleted suite had tested the command line, which it never ran. Recovery: a search for callers before
+    saving, and a fix in review. **Prevention:** run the command that would disprove a claim before writing it.
 
 ## Related
 
