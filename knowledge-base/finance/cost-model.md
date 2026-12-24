@@ -129,3 +129,4 @@ The pre-realignment `$49/mo` BYOK break-even tables (`8` users COGS / `27–28` 
 - `knowledge-base/product/pricing-strategy.md` — Segment B commercial principles and 5 pricing gates.
 - `knowledge-base/engineering/architecture/decisions/ADR-004-byok-encryption-model.md` — technical encryption architecture (BYOK remains an exception path).
 - `knowledge-base/finance/memos/archive/2026-04-19-conversation-slot-economics-cfo-reconsult.md` — archived legacy `$0/$49/$149/$499` slot-economics decision record.
+- **[2026-12-24 OpenRouter BYOK Exception Addendum (`W39`, Ref `#14404`)]** `knowledge-base/finance/opencode-byok-exception-unit-economics.md` — parameterized `$50/$100/$150/h` shadow-labor and `$100/$250/$500/mo` sensitivity analysis for the dark-at-merge OpenRouter BYOK exception path (`$0.00` spend authorized; preserves the Segment B void notice above and retains the `W10` Supabase EBS `WARN` verdict unpromoted).
