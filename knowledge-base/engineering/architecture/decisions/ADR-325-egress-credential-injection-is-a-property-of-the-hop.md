@@ -237,7 +237,7 @@ Takes effect on the merge of PR #13948 (PR-3c of #11637). Appended; the dated te
 
 ## Amendment — 2026-12-24 (#13946 item 4): fork-network admission at the scoped mint
 
-Takes effect on the merge of PR #14634. Appended; the dated text above is not edited. Rulings: `knowledge-base/project/specs/feat-one-shot-13946-fork-network-admission/decision-challenges.md` (CTO main ruling, T1-T7 and the plan-review rulings; CLO Q1-Q3 and L9b; CPO). The broker stays off: Flagsmith turns it on per workspace, and `FLAG_CREDENTIAL_BROKER`, its environment mirror, stays 0 in dev and prd. Status stays `adopting`.
+Takes effect on the merge of PR #14634. Appended; the dated text above is not edited. Rulings: `knowledge-base/project/specs/archive/20261224-145522-feat-one-shot-13946-fork-network-admission/decision-challenges.md` (CTO main ruling, T1-T7 and the plan-review rulings; CLO Q1-Q3 and L9b; CPO). The broker stays off: Flagsmith turns it on per workspace, and `FLAG_CREDENTIAL_BROKER`, its environment mirror, stays 0 in dev and prd. Status stays `adopting`.
 
 It amends item 5 (accepted risk: fork objects read by SHA) of "Amendment — 2026-12-10 (PR #13848 fix round 2)", and item 5 (readback conditions), item 6 (refused sessions) and the "Not measured" bullet of "Amendment — 2026-12-11 (#11637, PR-3b2)".
 
