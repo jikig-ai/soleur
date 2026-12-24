@@ -2,7 +2,7 @@
 title: "Browser error reports did not leave the browser in production"
 date: 2026-12-24
 incident_pr: 14646
-incident_window: "2026-09-03T14:31:56Z (first release tag that contains the framework upgrade; probable start) → ongoing at the time of writing"
+incident_window: "2026-09-03T14:31:56Z (first web release tag that contains the framework upgrade; probable start) → ongoing at the time of writing"
 recovery_at: "pending: the release that carries PR #14646"
 suspected_change: "PR #7756, commit 2d5d19088f, upgrade to Next 16"
 brand_survival_threshold: single-user incident
@@ -21,7 +21,7 @@ art_33_deadline: "n/a: loss of monitoring, no personal-data breach. A separate f
 
 # Incident Overview
 
-Errors that only the browser sees were reported to nobody. The file that starts the browser error reporter is ignored by the build tool that Next 16 uses, and nothing said so. The app itself kept working, and server errors were still reported.
+Errors that only the browser sees were reported to nobody. The file that starts the browser error reporter is ignored by the build tool that Next 16 uses, and nothing said so. The app itself kept working. Server error reports do not use this file.
 
 ## Status
 
@@ -29,11 +29,11 @@ ongoing. It ends with the release that carries PR #14646. The recovery time and 
 
 ## Symptom
 
-None that anyone could see. The scripts of the production sign-in page held no address of the error tool and none of the strings of our own configuration. Signed-in pages and the Sentry project itself were not measured.
+None that anyone could see. The scripts of the production sign-in page held no address of the error tool and neither of the two strings of our own configuration that we searched for. Signed-in pages and the Sentry project itself were not measured.
 
 ## Incident Timeline
 
-- **Start time (probable):** 2026-09-03T14:31:56Z, tag `web-v0.257.2`, the first that contains the upgrade. When that release went live was not read.
+- **Start time (probable):** 2026-09-03T14:31:56Z, tag `web-v0.257.2`, the first web release tag that contains the upgrade. When that release went live was not read.
 - **End time (recovered):** pending
 - **Duration (MTTR):** pending
 
@@ -80,7 +80,7 @@ Pending. After the release, `bash apps/web-platform/scripts/assert-browser-sentr
 1. Why did no browser error arrive? The reporter was never started in the browser.
 2. Why? Its start was in a file that only Sentry's webpack plugin reads, and Next 16 builds with Turbopack.
 3. Why did the upgrade not show it? The build ignores the file without an error, and the file's unit tests load it directly, so they stayed green.
-4. Why did nobody notice the silence? No errors and no reporter look the same in Sentry. Alert rules that match a browser event looked healthy.
+4. Why did nobody notice the silence? No errors and no reporter look the same in Sentry. An alert rule that waits for a browser event stays silent in both cases.
 5. Why was there no check? Nothing compared the built scripts with what the configuration promised.
 
 ## Versions of Components
@@ -92,7 +92,7 @@ Pending. After the release, `bash apps/web-platform/scripts/assert-browser-sentr
 
 ### Services Impacted
 
-Error reports from the browser, for the whole hosted app. Server error reports were not affected.
+Error reports from the browser, for the whole hosted app. Server error reports do not use this file; whether middleware reports arrive is not established (#14658).
 
 ### Customer Impact (by role)
 
@@ -103,7 +103,7 @@ The number of lost reports is unknown, because nothing recorded them.
 - Legal-document signer: none known.
 - Admin via Access: none.
 - Billing customer: none beyond the row for app users.
-- OAuth installation owner: none known.
+- OAuth installation owner: a failed repository reconnect that only the browser saw was reported to nobody.
 
 ### Revenue Impact
 
@@ -111,7 +111,7 @@ Unknown / N/A
 
 ### Team Impact
 
-The second change of #14596 waits for these reports.
+The second change of #14596 waits for these reports or for a server alert on `web_session_required`.
 
 ## Lessons Learned
 
@@ -122,11 +122,11 @@ The second change of #14596 waits for these reports.
 ### What went well
 
 - The new build check was seen to fail before it was seen to pass.
-- The review compared the published privacy texts with what the app really sends, and the texts are corrected in the same pull request.
+- The review compared the published privacy texts with what the app really sends. The statements about browser error reports are corrected in the same pull request; an older one about server reports is tracked in #14662.
 
 ### What went wrong
 
-- A framework upgrade switched off monitoring for about 111 days without a word.
+- A framework upgrade probably switched off browser error reporting, and nobody noticed for about 111 days.
 - The unit tests tested the file, not the built product.
 - A first version of our own check after the release could not have failed. See the learning `2026-12-24-the-browser-start-file-was-ignored-and-my-live-check-could-not-fail.md`.
 
