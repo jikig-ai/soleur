@@ -39,7 +39,7 @@
 
 ## Review Phase
 
-- Panel: 9 of 9 seats at `ed49d3c81b`, class code, tier none (plan). No P1. Raw findings 26, unique 16.
+- Panel: 9 of 9 seats at `ed49d3c81b`, class code, tier none (plan). No P1. Raw findings 35; GH-2 confirmed the new text and needs no action.
 - Dissent from a CTO ruling: none.
 
 | raw finding | canonical defect key | reporting seat(s) | disposition |
@@ -57,6 +57,22 @@
 | TD-1 | bound and exit status not checked | test-design-reviewer | fixed |
 | TD-3, CS-1 | canary: no positive control, or not needed | test-design-reviewer, code-simplicity-reviewer | fixed by moving the control into H5c; the helper function stays, because an assignment inside `( )` makes shellcheck flag later uses of BASE |
 | TD-4, TD-5 | trap read once; one-sided floor | test-design-reviewer, git-history-analyzer | fixed |
-| F1, F2, F5 | three unlisted sites of the same shape | pattern-recognition-specialist | census suite fixed; the runner heartbeat and lane sampler recorded in the plan with reasons, no issue filed |
+| F1, F2 | three unlisted sites of the same shape | pattern-recognition-specialist | census suite fixed; the runner heartbeat and lane sampler recorded in the plan with reasons, no issue filed |
+| F5 | `scratch-root.sh` comment claims owner-only deletion; a forked subshell passes too | pattern-recognition-specialist | comment corrected, code unchanged |
 | TD-6 | no row for the sibling KILL edits | test-design-reviewer | not changed: the seat did not ask to reopen the "add none" ruling |
 | SEC-1, GH-3 | reaped pids stay in BG_PIDS; orphaned watchdog `sleep` | security-sentinel, git-history-analyzer | the new canary no longer enters the list; the rest predates this PR |
+
+### Fix round 1 (`ed49d3c81b..7c33097c4a`, 7 of 7 seats)
+
+No P1. One P2 and 17 raw P3s; earlier findings closed except the plan leftovers below.
+
+| raw finding | canonical defect key | reporting seat(s) | disposition |
+|---|---|---|---|
+| FR-1 | PR body: the 50 runs no longer match the tightened suite | code-quality-analyst | fixed in the PR body |
+| FR-2, FR1-TD-1, FR-ARCH-1 | H5c prints a "Killed" line on a green run | code-quality-analyst, test-design-reviewer, architecture-strategist | fixed |
+| FR1-TD-2, FR1-1 | exact-count message hides real failures | test-design-reviewer, code-simplicity-reviewer | fixed: failures are reported first |
+| FR1-3 | why 2.5 s is not said | code-simplicity-reviewer | fixed |
+| FR-3, FR-ARCH-2, G2, G3 | plan still counts two siblings, and other leftovers | code-quality-analyst, architecture-strategist, pattern-recognition-specialist | fixed |
+| FR-4, FR-5, G1, G4 | ledger count and the F5 row | code-quality-analyst, pattern-recognition-specialist | fixed |
+| FR1-2 | H5d and the closing check both read the trap | code-simplicity-reviewer | not changed: they read it at different times, and the seat marked it optional |
+| history F1, F2 | two removed comment sentences | git-history-analyzer | not changed: removed on purpose, because the panel found them false or overstated |

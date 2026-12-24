@@ -324,13 +324,14 @@ sleep 30 & h4_pid=$!; BG_PIDS+=("$h4_pid")
 h4_t0=${EPOCHREALTIME/[.,]/}; bounded_wait "$h4_pid" 1; h4_ms=$(( (${EPOCHREALTIME/[.,]/} - h4_t0) / 1000 ))
 verdict "$([[ "$BW_RC" == "137" && "$h4_ms" -ge 900 && "$h4_ms" -le 5000 && "$!" == "$h4_pid" ]] && echo 0 || echo 1)" "H4: bounded_wait kills a hung child, not before its 1 s bound, and starts no background job to do it (rc=$BW_RC after ${h4_ms} ms)"
 # H5 (#13330): only this process may run cleanup's body, and bounded_wait starts no background job of its own.
+# 2.5 s: longer than a bound wrongly fixed at 1 s can last (2 s).
 bash -c 'sleep 2.5; exit 7' & h5_pid=$!; bounded_wait "$h5_pid" 10
 verdict "$([[ "$!" == "$h5_pid" && "$BW_RC" == "7" ]] && echo 0 || echo 1)" "H5a: bounded_wait starts no background job, lets a child finish inside its bound and keeps its exit status (rc=$BW_RC)"
 mkdir -p "$BASE/h5/forked" "$BASE/h5/owner"; sleep 20 & h5_canary=$!
 h5_forked_cleanup() { local BASE="$1" BG_PIDS=("$h5_canary"); ( cleanup ); }; h5_forked_cleanup "$BASE/h5/forked"
 verdict "$([[ -d "$BASE/h5/forked" ]] && kill -0 "$h5_canary" 2>/dev/null && echo 0 || echo 1)" "H5b: cleanup in a forked child deletes nothing and kills nothing"
-BASE="$BASE/h5/owner" bash -c "$(declare -f assert_fixture_dir cleanup); BG_PIDS=($h5_canary); trap cleanup EXIT"
-wait "$h5_canary" 2>/dev/null; h5_rc=$?
+{ BASE="$BASE/h5/owner" bash -c "$(declare -f assert_fixture_dir cleanup); BG_PIDS=($h5_canary); trap cleanup EXIT" 2>&3
+  wait "$h5_canary"; h5_rc=$?; } 3>&2 2>/dev/null   # drops only this shell's "Killed" notice
 verdict "$([[ -d "$BASE/h5" && ! -e "$BASE/h5/owner" && "$h5_rc" == "137" ]] && echo 0 || echo 1)" "H5c: control: the owning process still kills its background jobs and deletes its base (canary rc=$h5_rc)"
 h5_first="$(declare -f cleanup | sed -n 3p)"
 verdict "$([[ "$h5_first" == *'[[ "$BASHPID" == "$$" ]] || return 0'* && "$(trap -p EXIT)" == "trap -- 'cleanup' EXIT" ]] && echo 0 || echo 1)" "H5d: the EXIT trap is cleanup, and cleanup starts with the [[ ]] owner guard (a [ ] guard does not hold on bash 5.2: ${h5_first:-<none>})"
@@ -769,11 +770,11 @@ MIN_CASES=$((FULL_CASES - 4 * N_SKIPPED))
 if [[ "$CASES" -lt "$MIN_CASES" ]]; then
   echo "[FATAL] vacuity floor: $CASES cases executed, expected at least $MIN_CASES" >&2; exit 1
 fi
-if [[ "$CASES" -gt "$MIN_CASES" ]]; then
-  echo "[FATAL] $CASES cases executed but FULL_CASES accounts for $MIN_CASES: raise FULL_CASES with the new row" >&2; exit 1
-fi
 if [[ $((PASS + FAIL)) -ne "$CASES" ]]; then
   echo "[FATAL] accounting: PASS+FAIL=$((PASS + FAIL)) but CASES=$CASES" >&2; exit 1
 fi
 if [[ "$FAIL" -gt 0 ]]; then echo "FAILED: $FAIL/$CASES"; exit 1; fi
+if [[ "$CASES" -gt "$MIN_CASES" ]]; then
+  echo "[FATAL] $CASES cases executed but FULL_CASES accounts for $MIN_CASES: raise FULL_CASES with the new row" >&2; exit 1
+fi
 echo "OK: $PASS/$CASES"

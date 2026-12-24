@@ -28,7 +28,7 @@ Fix:
 1. `bounded_wait()` polls and starts no watchdog, so nothing that carries the suite's trap is ever signalled.
 2. `cleanup()` returns at once unless it runs in the suite's own process.
 3. Four new rows cover this. Three fail on the old code on any bash version; the fourth is a control.
-4. Two other suites kill a watchdog the same way. They change one word each: TERM becomes KILL.
+4. Three other suites stop a watchdog the same way: TERM becomes KILL. T14 also gains a `wait`.
 
 Retrying #14252 is a separate, later PR.
 
@@ -61,7 +61,7 @@ counter used a `[ ]` test inside the trap, which is the form that misreports, so
 
 | Class | Scripts | Action |
 |---|---|---|
-| TERM to a just-forked subshell, destructive trap, parent continues | `_wait_bound` in `scripts/test-all-affected.test.sh`; the T14 watchdog in `.claude/hooks/memory-backstop.test.sh` | fix here |
+| TERM to a recently forked subshell, destructive trap, parent continues (in T14 the fork is older, so that edit is a precaution) | `_wait_bound` in `scripts/test-all-affected.test.sh`; the T14 watchdog in `.claude/hooks/memory-backstop.test.sh` | fix here |
 | Signals only while already exiting, so the parent deletes the same state anyway | `scripts/test-all.sh` disarm functions, `scripts/workflow-consumer-suites.sh`, `zot-fill-rate-standing-wiring`, kills inside `cleanup` | none |
 | Waits for a readiness file, a marker or a long step before TERM | `monitor-lock`, `shellcheck-polite`, `review-scan-gate`, `audit-suite-reads`, `ci-head-verdict`, `workspaces-luks-provision`, `test-all-orphan-log-retention`, `agent-token-tee`, `teardown`, `bastion-runcmd-rehearsal`, `cloudflare-readonly` tests | none |
 | Uses KILL, which cannot run a trap, or sends no such signal | `orphan-process-reaper`, `git-commit-secret-scan`, `run-registered-suites`, `key-rotate-workflow`, `kb-semantic-stage2`, `inngest-luks-key-probe` tests | none |
@@ -73,7 +73,7 @@ container still lost the directory in 529 of 20,946 calls.
 | Site | Action |
 |---|---|
 | `signal_run` watchdog, `scripts/ci-demand-census.test.sh` | changed to KILL here; the suite runs in CI |
-| `_tc_stop_heartbeat`, `scripts/lib/test-contention.sh`, under the EXIT trap of `scripts/test-all.sh` | none: skipped when `CI` is set; 0 losses in 4,399 real calls on 5.2.21. KILL would leak its `sleep`, and an owner guard inside `_soleur_scratch_cleanup` would break the runner's watchdog, which deletes the root from a subshell on purpose |
+| `_tc_stop_heartbeat`, `scripts/lib/test-contention.sh`, under the EXIT trap of `scripts/test-all.sh` | none: skipped when `CI` is set; 0 losses in 4,399 real calls on 5.2.21. KILL would leak its `sleep`. An owner guard inside `_soleur_scratch_cleanup` would break the runner's watchdog, which deletes the root from a subshell on purpose. A guard at the head of the runner's EXIT trap would work, but is not worth a change to the runner for a loss nobody has seen |
 | `stop_load_sampler`, `scripts/pre-push-ratchet-lane.sh` | none: a whole member run sits in between; not measured. KILL would leak its `sleep` |
 
 The guard is the wrong fix for the two siblings. Both also trap TERM, so a guarded child would return from the handler and
@@ -161,7 +161,7 @@ bounded_wait() {
 - In `_wait_bound`, change `kill "$_k"` to `kill -KILL "$_k"`. In T14, change `kill "$WATCHDOG"` to
   `kill -KILL "$WATCHDOG"`. Add a one-line reason to each.
 
-The two sibling edits have no row of their own: changing KILL back to TERM there turns nothing red. Only the comment
+The three sibling edits have no row of their own: changing KILL back to TERM there turns nothing red. Only the comment
 protects them.
 
 ### Phase 3 - local checks
@@ -173,7 +173,7 @@ Run the independent parts together, at most three heavy ones at a time.
   `origin/main`.
 - `bash scripts/test-all-affected.test.sh --rows 28-28`, the block that calls `_wait_bound`.
 - `bash .claude/hooks/memory-backstop.test.sh` on a host where the live arm runs. T14 must report a pass, not a skip.
-- `shellcheck` and `scripts/lint-trap-tempfile-ownership.py` on the three files, then the affected gate.
+- `shellcheck` and `scripts/lint-trap-tempfile-ownership.py` on the changed scripts, then the affected gate.
 
 ### Phase 4 - evidence on a GitHub runner
 
@@ -227,7 +227,7 @@ Neither comment gets an issue now. If either shows up again, including in the 50
 
 - **If this lands broken, the user experiences:** nothing directly. A Soleur contributor would see a red required `test`
   check on an unrelated PR, or a hung test leg.
-- **If this leaks, the user's data is exposed via:** no path. The change is confined to three test scripts that work in
+- **If this leaks, the user's data is exposed via:** no path. The change is confined to four test scripts (and one comment in `scripts/lib/scratch-root.sh`) that work in
   private temporary directories.
 - **Brand-survival threshold:** none
 - **Threshold decision (challengeable):** test-only shell code, with no production path, credential or user data.
