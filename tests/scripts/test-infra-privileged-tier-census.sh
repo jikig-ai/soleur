@@ -990,8 +990,9 @@ G1J_USES = re.compile(r"^[ \t]*-?[ \t]*uses:[ \t]*\./\.github/actions/infra-cred
 # including the unbound `|| ''` one that binds no environment, where ENV-scoped secrets are
 # unreachable but these three are not. The name set: DOPPLER_TOKEN_WRITE and
 # DOPPLER_TOKEN_GIT_DATA_ROOT, plus DOPPLER_TOKEN_INNGEST_ARM — a third repo-scoped read/write
-# Doppler token (github_actions_secret, inngest-arm-write-token.tf) — and DOPPLER_TOKEN_INNGEST_FLIP_READ,
-# the repo-scoped READ-ONLY flip-flag token (#9927): read-only, but repo-scoped, so an unbound `|| ''` consumer still resolves it. Case-insensitive: the
+# Doppler token (github_actions_secret, inngest-arm-write-token.tf). DOPPLER_TOKEN_INNGEST_FLIP_READ stays in the set
+# as a RE-ADD GUARD: #12158 PR 2 retires that repo secret (its one consumer reads the Tier-B copy; the secret is gone
+# once PR 2's merge apply has logged the destroy), and a workflow that reads it again must meet this rule. Case-insensitive: the
 # secrets context resolves `secrets.doppler_token_write` as happily as the canonical spelling.
 REPO_SCOPED_PRIV = re.compile(
     r"(?<![A-Za-z0-9_])(?:DOPPLER_TOKEN_WRITE|DOPPLER_TOKEN_GIT_DATA_ROOT|DOPPLER_TOKEN_INNGEST_ARM|DOPPLER_TOKEN_INNGEST_FLIP_READ)(?![A-Za-z0-9_])",
@@ -2538,10 +2539,12 @@ check("G6n: no workflow, action, reachable script, .tf, .tmpl or cloud-init file
 # G7e -- no Doppler cross-project reference to a narrow D11 project (`${soleur-infra-app.prd.X}`,
 # `${soleur-deploy-channel.prd.X}`): a reference resolves with the READER's permissions, which would copy
 # the value into a project a branch-reachable token reads.
-G7_XREF = re.compile(r"\$\$?\{\s*(?:%s)\." % "|".join(G7_PROJECTS))
+# The broad carrier joins this scan ONLY (#12158): G7c, G7d and G7k read G7_PROJECTS and hold narrow-project properties.
+G7E_PROJECTS = G7_PROJECTS + ("soleur-infra-privileged",)
+G7_XREF = re.compile(r"\$\$?\{\s*(?:%s)\." % "|".join(G7E_PROJECTS))
 g7_bad_e = sorted({rel for rel, t in g6_scan if G7_XREF.search(t)})
 check("G7e: no workflow, action, reachable script, .tf, .tmpl or cloud-init file carries a Doppler reference "
-      "%s [%d files scanned]" % (" or ".join("`${%s.`" % p for p in G7_PROJECTS), len(g6_scan)),
+      "%s [%d files scanned]" % (" or ".join("`${%s.`" % p for p in G7E_PROJECTS), len(g6_scan)),
       not g7_bad_e, g7_bad_e[:5])
 
 # G7k (#13623-A, ADR-241 D11) -- a narrow D11 project and its environment cannot be destroyed by a plan. Each
@@ -2929,8 +2932,8 @@ def raw_steps(j):
 # opts a job in exactly as `inngest-flip-read-token: true` does. with_ci() is the ONE case-folded `with:`/`inputs:`
 # key VALUE reader for every loader-input row (G1j legacy fallback, G6q, G8a, G8c, G8k via loader_optins, and G8b's
 # opt-in-to-a-non-loader check). ci_key() and with_ci() are defined above G1j, which runs first, with the SEC-9
-# note on why the fold is .upper(). G8b's separate spelling check refuses any spelling of an opt-in key that is
-# not byte-equal to the declared input name, and folds with the same ci_key(). Two case variants on one step
+# note on why the fold is .upper(). G8b refuses any loader `with:` key that is not byte-equal to an input the loader
+# declares, with no fold at all, so a spelling this fold misses (U+212A) is still refused. Two case variants on one step
 # (`x: false` + `X: true`) collapse to their joined values, which is never a mapped value, so they red.
 def loader_optins(key):
     got = {}
@@ -3357,17 +3360,16 @@ check("G8d: the doppler-token-tf opt-ins equal the needs set derived from the tr
 # soleur-inngest/prd key: the Redis LUKS passphrase, the TLS key, the Inngest signing and event keys) only to a
 # job that opts in. Same walker as G6q/G8a/G8c (loader_optins: present and anything but the literal `false`
 # counts, compared by exact string under the bool-free _G8StrLoader, so `true`, "true" and 'true' are all the
-# string true), and the same reviewed-map shape as G8c. EMPTY in PR 1 on the live tree and the fixture: no job
-# opts in until PR 2 opts inngest_host_replace in, which adds that one job here AND the `with:` line on its loader
-# step, in the same PR (runbook infra-credential-tiers-8209.md). Values must be the literal true: an
-# `${{ ... }}` expression (or yes/1) reds, here and in the map itself. One literal for the live tree and the fixture
-# (no `if CHECK_GIT` split, review CS-2/PAT-4): both are empty in PR 1. PR 2 introduces the CHECK_GIT split (as
-# DTF_OPTIN_EXPECTED has) only if its live job and the fixture's job differ.
-IFR_OPTIN_EXPECTED = {}
+# string true), and the same reviewed-map shape as G8c. The live tree has ONE member, inngest_host_replace, whose
+# inherited-done check and pre-destroy interlocks read the token (#12158 PR 2). A second job needs a line here AND the
+# `with:` line on its loader step, in the same PR (runbook infra-credential-tiers-8209.md). Values must be the literal
+# true: an `${{ ... }}` expression (or yes/1) reds, here and in the map itself. The CHECK_GIT split is the one
+# DTF_OPTIN_EXPECTED has: no fixture job opts in.
+IFR_OPTIN_EXPECTED = {"workflows/apply-web-platform-infra.yml::inngest_host_replace": "true"} if CHECK_GIT else {}
 ifr_optin = loader_optins("inngest-flip-read-token")
 g8k_bad = ["map value %s=%r is not the literal true" % (k, v) for k, v in sorted(IFR_OPTIN_EXPECTED.items()) if v != "true"]
 g8k_bad += ["opt-in value %s=%r is not the literal true" % (k, v) for k, v in sorted(ifr_optin.items()) if v != "true"]
-check("G8k: exactly the jobs in IFR_OPTIN_EXPECTED (none in PR 1, #12158) opt in to inngest-flip-read-token, each "
+check("G8k: exactly the jobs in IFR_OPTIN_EXPECTED (one live job, #12158) opt in to inngest-flip-read-token, each "
       "with the literal value true [%d opted in, %d expected]" % (len(ifr_optin), len(IFR_OPTIN_EXPECTED)),
       ifr_optin == IFR_OPTIN_EXPECTED and not g8k_bad,
       "%s %s" % (optin_diff(ifr_optin, IFR_OPTIN_EXPECTED), g8k_bad[:5]))
@@ -4087,10 +4089,16 @@ check("G8j: every CI Doppler CLI tar extraction runs `unset TAR_OPTIONS` immedia
 # remote pin or a `..` path would run a different loader than the one this suite tests); (iii) no
 # step passes an opt-in input to anything but the loader (a renamed copy); (iv) no composite action
 # at ANY depth under actions/, other than the loader, uses the loader or carries its R2 names, read
-# from parsed YAML. Reusable (workflow_call) workflows are walked as jobs already and are not banned.
+# from parsed YAML. Reusable (workflow_call) workflows are walked as jobs already and are not banned. (v) every
+# `with:` key of a loader step is byte-equal to an input the loader itself declares (#12158 PR 2, CTO ruling C11): a
+# case variant, a look-alike letter (U+0131, U+017F, U+212A) and a typo are all refused, whichever way the runner would
+# read them. The declared list comes from the loader's own `inputs:`; an empty list is a failure, not a pass.
 g8b_pop = set(r2_optin) | set(g6_optin) | set(dtf_optin) | set(ifr_optin)
 g8b_want = set(R2_OPTIN_EXPECTED) | set(G6_OPTIN_EXPECTED) | set(DTF_OPTIN_EXPECTED) | set(IFR_OPTIN_EXPECTED)
-g8b_bad = []
+g8b_loader_doc = (docs.get(LOADER_REL) or ({}, ""))[0]
+g8b_inputs = g8b_loader_doc.get("inputs") if isinstance(g8b_loader_doc, dict) else None
+g8b_declared = set(g8b_inputs) if isinstance(g8b_inputs, dict) else set()
+g8b_bad = [] if g8b_declared else ["the loader declares no inputs"]
 for j in jobs:
     for st in raw_steps(j):
         u = str(st.get("uses") or "")
@@ -4100,10 +4108,9 @@ for j in jobs:
         if not is_loader(u) and any(with_ci(w, k) for k in G8_OPTIN_KEYS):
             g8b_bad.append("%s passes an opt-in input to %r, not the loader" % (j.id, u))
         # SE-1: the runner folds input-name case, so a non-canonical spelling is the same opt-in in a form every
-        # byte-equal grep (runbook, review, the loader's own tests) misses. Only the declared spelling is admitted.
+        # byte-equal grep (runbook, review, the loader's own tests) misses; an unknown name is a silent no-op.
         if is_loader(u) and isinstance(w, dict):
-            g8b_bad.extend("%s spells the loader input %r, not %s" % (j.id, k, c) for k in w if isinstance(k, str)
-                           for c in G8_OPTIN_KEYS if ci_key(k) == ci_key(c) and k != c)
+            g8b_bad.extend("%s passes undeclared loader input %a" % (j.id, k) for k in w if k not in g8b_declared)
     if j.id in g8b_pop:
         k = sum(1 for st in raw_steps(j) if is_loader(st.get("uses")))
         if k != 1:
@@ -4120,8 +4127,8 @@ for rel, (doc, text) in sorted(docs.items()):
     if any(with_ci(ins, k) for k in G8_OPTIN_KEYS) or "CF_API_TOKEN_R2" in text:
         g8b_bad.append("composite %s carries the loader's R2 opt-in or names (a copy?)" % rel)
 check("G8b: every opted-in job (r2-account-tokens, github-app-runtime-token, doppler-token-tf or inngest-flip-read-token) has exactly one loader step, every "
-      "loader step is spelled %s, and no other action wraps or copies the loader [%d opted-in jobs, %d expected]"
-      % (G8_LOADER_CANON, len(g8b_pop), len(g8b_want)),
+      "loader step is spelled %s and passes only inputs the loader declares, and no other action wraps or copies the loader "
+      "[%d opted-in jobs, %d expected, %d declared inputs]" % (G8_LOADER_CANON, len(g8b_pop), len(g8b_want), len(g8b_declared)),
       g8b_pop == g8b_want and not g8b_bad,
       "missing=%s extra=%s %s" % (sorted(g8b_want - g8b_pop), sorted(g8b_pop - g8b_want), g8b_bad[:5]))
 
@@ -4354,6 +4361,25 @@ inputs:
   doppler-token-deploy-channel:
     required: false
     default: ""
+  # G8b reads this list: every input a fixture loader step passes is declared, as on the live loader.
+  doppler-token-legacy:
+    required: false
+    default: ""
+  github-app-runtime-token:
+    required: false
+    default: "false"
+  r2-account-tokens:
+    required: false
+    default: "false"
+  doppler-token-tf:
+    required: false
+    default: "false"
+  doppler-token-r2-account-tokens:
+    required: false
+    default: ""
+  inngest-flip-read-token:
+    required: false
+    default: "false"
 runs:
   using: composite
   steps:
@@ -5582,8 +5608,8 @@ if mutate g1-2j-empty-arm-inngest-arm-token "$MUTDIR/tree/.github/workflows/tier
   fixcensus "$MUTDIR" "$T/mut/g1-2j.tsv" ""
   mutant_red g1-2j-empty-arm-inngest-arm-token wf_row "$T/mut/g1-2j.tsv" "G1j:"
 fi
-# Row 2k — DOPPLER_TOKEN_INNGEST_FLIP_READ (the repo-scoped read-only flip-flag token, #9927) is in the
-# same ban set: a job OUTSIDE the one that binds it, running on an unbound `|| ''` dispatch, must not consume it.
+# Row 2k — DOPPLER_TOKEN_INNGEST_FLIP_READ stays in the same ban set as a re-add guard (#12158 PR 2 retired the
+# repo secret): a job on an unbound `|| ''` dispatch that reads the name again must red.
 MUTDIR="$(fixcopy g1-2k)"; assert_fixture_dir "$MUTDIR"
 if mutate g1-2k-empty-arm-inngest-flip-read-token "$MUTDIR/tree/.github/workflows/tierb-conditional.yml" 4 '/- run: echo done/a\      - name: Privileged noop\n        env:\n          X: ${{ secrets.DOPPLER_TOKEN_INNGEST_FLIP_READ }}\n        run: echo x'; then
   fixcensus "$MUTDIR" "$T/mut/g1-2k.tsv" ""
@@ -8092,12 +8118,12 @@ if mutate g8b-dtf-input-to-non-loader "$MUTDIR/tree/.github/workflows/marketplac
   mutant_red g8b-dtf-input-to-non-loader wf_row "$T/mut/g8b-dtf-input.tsv" "G8b:"
 fi
 # ── G8k (#12158, plan Guard 3) -- the inngest-flip-read-token opt-in map ──────────────
-# IFR_OPTIN_EXPECTED is EMPTY in PR 1, on the live tree and the fixture alike, so any opt-in reds whatever its
+# IFR_OPTIN_EXPECTED is EMPTY on the fixture (its one member is a live job), so any fixture opt-in reds whatever its
 # spelling (row 1: bare true; row 1b: "true" and 'true', which YAML hands over as the same string), and an
-# expression value reds (row 2). Row 3 is PR 2-shaped: a checker copy whose fixture map names ONE job
+# expression value reds (row 2). Row 3 has the live map's shape: a checker copy whose fixture map names ONE job
 # (zz-ifr.yml::host_replace) while a second job opts in. Row 4 drives the census code: the input passed to a
 # non-loader step reds G8b (dropping the key from G8_OPTIN_KEYS turns that green), an IFR-only job with a second
-# loader step reds G8b (dropping the IFR map from both g8b sets turns that green), and the PR 2-shaped must-PASS
+# loader step reds G8b (dropping the IFR map from both g8b sets turns that green), and the one-member must-PASS
 # holds G8k AND G8b green (dropping the map from only one g8b set reds it). Row 5: `false` is not an opt-in.
 MUTDIR="$(fixcopy g8k-true)"; assert_fixture_dir "$MUTDIR"
 if mutate g8k-opt-in-true "$MUTDIR/tree/.github/workflows/tierb-apply.yml" 1 '/^          doppler-token-tf: true$/a\          inngest-flip-read-token: true'; then
@@ -8139,8 +8165,8 @@ fi
 # `true` collision on one step, G8b on a case-variant opt-in passed to a non-loader, and the pre-existing siblings of
 # the same class: G6q, G8a and G8c on a case-variant opt-in in a job none of their maps name, and G1j on a
 # case-variant doppler-token-legacy fallback under an empty `||` arm (G1j now reads through with_ci()). The two G8b
-# SPELLING verdicts (`Inngest-Flip-Read-Token`, `ınngeſt-flip-read-token`) stay RED under that revert by design: the
-# byte-equality spelling check folds with ci_key() directly, not through with_ci().
+# SPELLING verdicts (`Inngest-Flip-Read-Token`, `ınngeſt-flip-read-token`) stay RED under that revert by design: G8b
+# compares every loader `with:` key byte for byte with the loader's own declared inputs and folds nothing.
 MUTDIR="$(fixcopy g8k-case)"; assert_fixture_dir "$MUTDIR"
 if mutate g8k-opt-in-mixed-case-key "$MUTDIR/tree/.github/workflows/tierb-apply.yml" 1 '/^          doppler-token-tf: true$/a\          Inngest-Flip-Read-Token: true'; then
   fixcensus "$MUTDIR" "$T/mut/g8k-case.tsv" ""
@@ -8150,12 +8176,32 @@ fi
 # SEC-9: a key spelled with U+0131 (dotless i) and U+017F (long s). The runner's OrdinalIgnoreCase upper-cases them to
 # `I` and `S`, so this IS the opt-in at run time; `.lower()` / `.casefold()` leave them unmatched, so both rows stay
 # GREEN with ci_key() set back to `.lower()` (measured on a /var/tmp copy). ci_key() is `.upper()`, so G8k (via with_ci)
-# and G8b (its spelling check) red.
+# and G8b (its declared-inputs check) red.
 MUTDIR="$(fixcopy g8k-dotless)"; assert_fixture_dir "$MUTDIR"
 if mutate g8k-opt-in-dotless-long-s-key "$MUTDIR/tree/.github/workflows/tierb-apply.yml" 1 '/^          doppler-token-tf: true$/a\          ınngeſt-flip-read-token: true'; then
   fixcensus "$MUTDIR" "$T/mut/g8k-dotless.tsv" ""
   mutant_red g8k-opt-in-dotless-long-s-key wf_row "$T/mut/g8k-dotless.tsv" "G8k:"
   mutant_red g8b-loader-input-dotless-long-s-spelling wf_row "$T/mut/g8k-dotless.tsv" "G8b:"
+fi
+# (#12158 PR 2, CTO ruling C11) `toKen` with U+212A (Kelvin sign): no fold maps it to `K` here (`.upper()` leaves it), so
+# G8k does not see an opt-in and stays GREEN, as it should; G8b refuses the key because the loader declares no such input.
+MUTDIR="$(fixcopy g8b-kelvin)"; assert_fixture_dir "$MUTDIR"
+if mutate g8b-kelvin-sign-input "$MUTDIR/tree/.github/workflows/tierb-apply.yml" 1 $'/^          doppler-token-tf: true$/a\\          inngest-flip-read-to\u212aen: true'; then
+  fixcensus "$MUTDIR" "$T/mut/g8b-kelvin.tsv" ""
+  mutant_red g8b-kelvin-sign-input wf_row "$T/mut/g8b-kelvin.tsv" "G8b:"
+  g8_cause g8b-kelvin-sign-input "$T/mut/g8b-kelvin.tsv" "G8b:" "undeclared loader input 'inngest-flip-read-to\\\\u212aen'"
+fi
+MUTDIR="$(fixcopy g8b-typo)"; assert_fixture_dir "$MUTDIR"
+if mutate g8b-mistyped-loader-input "$MUTDIR/tree/.github/workflows/tierb-apply.yml" 1 '/^          doppler-token-tf: true$/a\          inngest-flipread-token: true'; then
+  fixcensus "$MUTDIR" "$T/mut/g8b-typo.tsv" ""
+  mutant_red g8b-mistyped-loader-input wf_row "$T/mut/g8b-typo.tsv" "G8b:"
+  g8_cause g8b-mistyped-loader-input "$T/mut/g8b-typo.tsv" "G8b:" "undeclared loader input 'inngest-flipread-token'"
+fi
+MUTDIR="$(fixcopy g8b-noinputs)"; assert_fixture_dir "$MUTDIR"
+if mutate g8b-declared-inputs-read-empty "$MUTDIR/tree/.github/actions/infra-credentials/action.yml" 2 's/^inputs:$/inputz:/'; then
+  fixcensus "$MUTDIR" "$T/mut/g8b-noinputs.tsv" ""
+  mutant_red g8b-declared-inputs-read-empty wf_row "$T/mut/g8b-noinputs.tsv" "G8b:"
+  g8_cause g8b-declared-inputs-read-empty "$T/mut/g8b-noinputs.tsv" "G8b:" "the loader declares no inputs"
 fi
 MUTDIR="$(fixcopy g8k-collide)"; assert_fixture_dir "$MUTDIR"
 if mutate g8k-case-variant-collision "$MUTDIR/tree/.github/workflows/tierb-apply.yml" 2 '/^          doppler-token-tf: true$/a\          inngest-flip-read-token: false\n          INNGEST-FLIP-READ-TOKEN: true'; then
@@ -8181,22 +8227,22 @@ if mutate g1-2b-mixed-case-legacy-fallback "$MUTDIR/tree/.github/workflows/tierb
   fixcensus "$MUTDIR" "$T/mut/g1-2b-case.tsv" ""
   mutant_red g1-2b-mixed-case-legacy-fallback wf_row "$T/mut/g1-2b-case.tsv" "G1j:"
 fi
-# The PR 2-shaped checker: its fixture map names exactly zz-ifr.yml::host_replace (one landing, shared by rows 3, 4b
+# The one-member checker (the live map's shape): its fixture map names exactly zz-ifr.yml::host_replace (one landing, shared by rows 3, 4b
 # and 4c). g8k_ifr_wf <dir> <extra-step-yaml> writes that job, opted in with the quoted spelling "true".
 cp "$T/ipt.py" "$T/ipt-g8k-pr2.py" || { printf 'FAIL SETUP: g8k-pr2 checker copy\n' >&2; exit 1; }
 g8k_ifr_wf() {
   printf 'name: zz ifr\non: workflow_dispatch\njobs:\n  host_replace:\n    runs-on: ubuntu-24.04\n    environment: infra-privileged\n    steps:\n      - uses: ./.github/actions/infra-credentials\n        with:\n          doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}\n          inngest-flip-read-token: "true"\n%b' "$2" > "$1/tree/.github/workflows/zz-ifr.yml"
 }
-if mutate g8k-pr2-shaped-map "$T/ipt-g8k-pr2.py" 2 's/^IFR_OPTIN_EXPECTED = \{\}$/IFR_OPTIN_EXPECTED = {"workflows\/zz-ifr.yml::host_replace": "true"}/'; then
+if mutate g8k-pr2-shaped-map "$T/ipt-g8k-pr2.py" 2 's/^IFR_OPTIN_EXPECTED = \{"workflows\/apply-web-platform-infra\.yml::inngest_host_replace": "true"\} if CHECK_GIT else \{\}$/IFR_OPTIN_EXPECTED = {"workflows\/zz-ifr.yml::host_replace": "true"}/'; then
   MUTDIR="$(fixcopy g8k-pr2-pass)"; assert_fixture_dir "$MUTDIR"
   g8k_ifr_wf "$MUTDIR" ""
   if fixture_written g8k-pr2-one-member-must-pass "$MUTDIR/tree/.github/workflows/zz-ifr.yml"; then
     python3 "$T/ipt-g8k-pr2.py" "$MUTDIR/tree/.github" "$MUTDIR/tree" "" "$MUTDIR/base" > "$T/mut/g8k-pr2-pass.tsv" 2> "$T/mut/g8k-pr2-pass.tsv.err"
     _g8k_bad="$(awk -F'\t' '$1 != "ok" { print $2 }' "$T/mut/g8k-pr2-pass.tsv")"
     if grep -q $'^ok\tG8k:' "$T/mut/g8k-pr2-pass.tsv" && grep -q $'^ok\tG8b:' "$T/mut/g8k-pr2-pass.tsv" && [ -z "$_g8k_bad" ]; then
-      pass "G8k must-PASS (PR 2 shape): the one mapped job opted in with \"true\" is GREEN on G8k, G8b and every other row"
+      pass "G8k must-PASS (one-member map): the one mapped job opted in with \"true\" is GREEN on G8k, G8b and every other row"
     else
-      fail "G8k must-PASS (PR 2 shape): the mapped opt-in went RED" "bad=$(printf '%s' "$_g8k_bad" | tr '\n' ' ' | cut -c1-200) $(grep -E $'\tG8[kb]:' "$T/mut/g8k-pr2-pass.tsv" | cut -c1-200)"
+      fail "G8k must-PASS (one-member map): the mapped opt-in went RED" "bad=$(printf '%s' "$_g8k_bad" | tr '\n' ' ' | cut -c1-200) $(grep -E $'\tG8[kb]:' "$T/mut/g8k-pr2-pass.tsv" | cut -c1-200)"
     fi
   fi
   MUTDIR="$(fixcopy g8k-second)"; assert_fixture_dir "$MUTDIR"
@@ -8346,6 +8392,11 @@ MUTDIR="$(fixcopy g7e-xref)"; assert_fixture_dir "$MUTDIR"
 if mutate g7e-cross-project-reference "$MUTDIR/tree/.github/workflows/tiera.yml" 1 '$a\          doppler secrets set K='"'"'${soleur-infra-app.prd.GITHUB_INFRA_APP_PRIVATE_KEY}'"'"' -p soleur -c prd_terraform --silent'; then
   fixcensus "$MUTDIR" "$T/mut/g7e-xref.tsv" ""
   mutant_red g7e-cross-project-reference wf_row "$T/mut/g7e-xref.tsv" "G7e:"
+fi
+MUTDIR="$(fixcopy g7e-xref-broad)"; assert_fixture_dir "$MUTDIR"
+if mutate g7e-cross-project-reference-broad "$MUTDIR/tree/.github/workflows/tiera.yml" 1 '$a\          echo '"'"'K=${soleur-infra-privileged.prd.DOPPLER_TOKEN_INNGEST_FLIP_READ}'"'"' | doppler secrets upload -p soleur -c prd_terraform > /dev/null'; then
+  fixcensus "$MUTDIR" "$T/mut/g7e-xref-broad.tsv" ""
+  mutant_red g7e-cross-project-reference-broad wf_row "$T/mut/g7e-xref-broad.tsv" "G7e:"
 fi
 # Row d, second tranche -- a mint with the project QUOTED, one inside a composite action, and the three stores a one-line
 # `gh secret set --env` grep did not see (a trailing comment carrying `--env`, the library's repository-level helper, a REST PUT).
@@ -9391,7 +9442,10 @@ fi
 #   spelling of inngest-flip-read-token). G1j now reads through with_ci(). Measured on a /var/tmp copy with with_ci()
 #   reverted to exact match: 8 RED verdicts turn GREEN (G8k x3, G8b non-loader, G6q, G8a, G8c, G1j); the two G8b
 #   spelling verdicts stay RED by design. Measured: 376 ran.
-MUTANT_FLOOR=376
+# 376 -> 379 (2026-12-22, #12158 PR 2): +3 landings on G8b's declared-inputs check: g8b-kelvin-sign-input (U+212A, which the
+#   retired fold-based spelling check missed), g8b-mistyped-loader-input, g8b-declared-inputs-read-empty. Measured: 379 ran.
+# 379 -> 380 (2026-12-23, #12158 PR 2 review): g7e-cross-project-reference-broad (a Doppler reference to the Tier-B carrier).
+MUTANT_FLOOR=380
 if [ "$MUTANTS_RUN" -lt "$MUTANT_FLOOR" ]; then
   printf 'FAIL MUTANT FLOOR: only %s mutants executed, floor is %s — a matrix row did not land or was deleted.\n' "$MUTANTS_RUN" "$MUTANT_FLOOR" >&2
   exit 1
@@ -9513,7 +9567,10 @@ _ran=$((passes + fails))
 #   G8c, G1j) for the case-insensitive loader-input walker. Measured: 953 ran.
 # 953 -> 956 (2026-12-17, #12158 review fix round 2, SEC-9): 1 landing + 2 RED verdicts (G8k, G8b) for the
 #   U+0131/U+017F opt-in spelling that `.lower()` missed and the `.upper()` ci_key() catches. Measured: 956 ran.
-FLOOR=956
+# 956 -> 965 (2026-12-22, #12158 PR 2): 3 landings + 3 RED verdicts + 3 g8_cause checks for the G8b declared-inputs
+#   mutants. Measured: 965 ran.
+# 965 -> 967 (2026-12-23, #12158 PR 2 review): 1 landing + 1 RED verdict for g7e-cross-project-reference-broad.
+FLOOR=967
 if [ "$_ran" -lt "$FLOOR" ]; then
   printf 'FAIL ANTI-VACUITY: only %s assertions ran, floor is %s — cases were deleted or the suite exited early.\n' "$_ran" "$FLOOR" >&2
   exit 1

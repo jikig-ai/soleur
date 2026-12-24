@@ -209,7 +209,7 @@ resource "hcloud_server" "rehearsal" {
   name        = local.rehearsal_host_name
   server_type = var.git_data_server_type
   location    = var.location
-  image       = "ubuntu-24.04"
+  image       = "ubuntu-26.04"
   ssh_keys    = [hcloud_ssh_key.rehearsal.id]
 
   # Public IPv4/IPv6 for EGRESS only. A no-public-IP host has NO internet in this account (no

@@ -248,6 +248,42 @@ describe("approval_decide", () => {
     expect(h.logWarn.mock.calls.some((c) => String(c[1]).startsWith(`SOLEUR_APPROVAL_DECIDED approval_id=${APPROVAL_ID}`))).toBe(true);
   });
 
+  // #14596: every decision that reaches the handler's case is counted, recorded or not.
+  const markers = (name: string) => h.logWarn.mock.calls.filter((c) => String(c[1]).split(" ")[0] === name);
+
+  it("logs the arrival first, with the approval id and path=ws only, and path=ws on the decided marker", async () => {
+    sessions.set(USER_ID, makeSession(CONVERSATION_ID));
+    await send(USER_ID, decideFrame());
+    const received = markers("SOLEUR_APPROVAL_DECIDE_RECEIVED");
+    expect(received).toEqual([
+      [{ sec: true, marker: "SOLEUR_APPROVAL_DECIDE_RECEIVED", approval_id: APPROVAL_ID, path: "ws" }, `SOLEUR_APPROVAL_DECIDE_RECEIVED approval_id=${APPROVAL_ID} path=ws`],
+    ]);
+    const decided = markers("SOLEUR_APPROVAL_DECIDED");
+    expect(decided).toHaveLength(1);
+    expect(decided[0][0]).toMatchObject({ path: "ws", outcome: "decided" });
+    expect(h.logWarn.mock.calls.indexOf(received[0])).toBeLessThan(h.logWarn.mock.calls.indexOf(decided[0]));
+  });
+
+  it("an arrival that is not recorded is logged too: refused by the database, and no bound conversation", async () => {
+    h.tenantRpc.mockImplementation(async () => ({ data: null, error: { message: "approval: not authorized", code: "42501" } }));
+    sessions.set(USER_ID, makeSession(CONVERSATION_ID));
+    await send(USER_ID, decideFrame());
+    expect(markers("SOLEUR_APPROVAL_DECIDE_RECEIVED")).toHaveLength(1);
+    expect(markers("SOLEUR_APPROVAL_DECIDED")).toHaveLength(0);
+
+    h.logWarn.mockClear();
+    sessions.set(USER_ID, makeSession());
+    await send(USER_ID, decideFrame());
+    expect(markers("SOLEUR_APPROVAL_DECIDE_RECEIVED")).toHaveLength(1);
+  });
+
+  it("an id that is not a UUID never reaches the log", async () => {
+    sessions.set(USER_ID, makeSession(CONVERSATION_ID));
+    await send(USER_ID, decideFrame({ approvalId: "x marker=forged path=http" }));
+    const received = markers("SOLEUR_APPROVAL_DECIDE_RECEIVED");
+    expect(received.map((c) => c[1])).toEqual(["SOLEUR_APPROVAL_DECIDE_RECEIVED approval_id=invalid path=ws"]);
+  });
+
   it("a forged user id in the payload cannot change the actor (and the wire schema refuses it outright)", async () => {
     const s = makeSession(CONVERSATION_ID);
     sessions.set(USER_ID, s);
@@ -275,16 +311,52 @@ describe("approval_decide", () => {
     await expect(reg.woken).resolves.toBe("approved");
   });
 
-  it("a refused decision (non-owner, unknown id, RPC error) wakes nothing, reports one op and tells the client in static text", async () => {
+  // #11534 (R6): the database refused the decision (42501: not an Owner, or no such request). A refusal, not a fault.
+  it.each([
+    ["approval: not authorized", "rpc_refused"],
+    ["row echo: secret body", "privilege"],
+  ])("a refused decision (non-owner or unknown id) wakes nothing, reports one warn-level op and tells the client in one static text (%s)", async (message, refusal) => {
     const reg = registerWaiter(APPROVAL_ID);
-    h.tenantRpc.mockImplementation(async () => ({ data: null, error: { message: "row echo: secret body", code: "42501" } }));
+    h.tenantRpc.mockImplementation(async () => ({ data: null, error: { message, code: "42501" } }));
     const s = makeSession(CONVERSATION_ID);
     sessions.set(USER_ID, s);
     await send(USER_ID, decideFrame());
 
     const woken = await Promise.race([reg.woken, new Promise((r) => setTimeout(() => r("not woken"), 20))]);
     expect(woken).toBe("not woken");
-    expect(h.report.mock.calls.some((c) => (c[1] as { op?: string }).op === "approval-decide-failed")).toBe(true);
+    const refused = h.warn.mock.calls.filter((c) => (c[1] as { op?: string }).op === "approval-decide-refused");
+    expect(refused).toHaveLength(1);
+    const report = refused[0][1] as { tags: Record<string, string>; extra: Record<string, unknown> };
+    expect(refused[0][0]).toBeNull();
+    // The user id travels only in `extra.userId`, which the emit boundary hashes; never in a tag.
+    expect(report.tags).toEqual({ approval_id: APPROVAL_ID, surface: "ws", refusal });
+    expect(report.extra).toMatchObject({ conversationId: CONVERSATION_ID, userId: USER_ID, code: "42501" });
+    expect(JSON.stringify(refused)).not.toContain(message);
+    expect(h.report.mock.calls.some((c) => (c[1] as { op?: string }).op === "approval-decide-failed")).toBe(false);
+    const out = frames(s);
+    expect(out.some((f) => f.type === "approval_status")).toBe(false);
+    // Exactly these keys: no code, no cause, nothing that says whether the request exists.
+    expect(out.filter((f) => f.type === "error")).toEqual([
+      {
+        type: "error",
+        message:
+          "Your decision was not recorded. The request may no longer be available, or you may not be able to decide it; only a workspace Owner can. Reload the page to see its current state.",
+      },
+    ]);
+  });
+
+  it("a decision that could not be recorded (another RPC error) wakes nothing, reports the error-level op and tells the client in static text", async () => {
+    const reg = registerWaiter(APPROVAL_ID);
+    h.tenantRpc.mockImplementation(async () => ({ data: null, error: { message: "row echo: secret body", code: "40P01" } }));
+    const s = makeSession(CONVERSATION_ID);
+    sessions.set(USER_ID, s);
+    await send(USER_ID, decideFrame());
+
+    const woken = await Promise.race([reg.woken, new Promise((r) => setTimeout(() => r("not woken"), 20))]);
+    expect(woken).toBe("not woken");
+    const failed = h.report.mock.calls.filter((c) => (c[1] as { op?: string }).op === "approval-decide-failed");
+    expect(failed.map((c) => (c[1] as { tags: unknown }).tags)).toEqual([{ approval_id: APPROVAL_ID, surface: "ws" }]);
+    expect(h.warn.mock.calls.some((c) => (c[1] as { op?: string }).op === "approval-decide-refused")).toBe(false);
     const out = frames(s);
     expect(out.some((f) => f.type === "approval_status")).toBe(false);
     expect(JSON.stringify(out)).not.toContain("secret body");

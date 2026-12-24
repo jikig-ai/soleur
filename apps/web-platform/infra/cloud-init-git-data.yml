@@ -113,7 +113,7 @@ write_files:
       MaxSessions 4
       AuthorizedKeysFile .ssh/authorized_keys
       HostKey /etc/ssh/ssh_host_ed25519_key
-      KexAlgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521
+      KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521
     owner: root:root
     permissions: '0644'
 
@@ -872,7 +872,7 @@ runcmd:
       _sshd_absent=""
       printf '%s\n' "$_sshd_T_dump" | grep -qx "passwordauthentication no" || _sshd_absent="passwordauthentication no; "
       printf '%s\n' "$_sshd_T_dump" | grep -qxE "permitrootlogin (prohibit-password|without-password)" || _sshd_absent="$${_sshd_absent}permitrootlogin prohibit-password; "
-      printf '%s\n' "$_sshd_T_dump" | grep -cE '^kexalgorithms (sntrup761x25519-sha512(@openssh\.com)?|mlkem768x25519-sha256)(,[a-z0-9@._-]+)*$' >/dev/null || _sshd_absent="$${_sshd_absent}kexalgorithms hybrid-pq-first; "
+      printf '%s\n' "$_sshd_T_dump" | grep -cE '^kexalgorithms mlkem768x25519-sha256(,[a-z0-9@._-]+)*$' >/dev/null || _sshd_absent="$${_sshd_absent}kexalgorithms hybrid-pq-first; "
       if [ -n "$_sshd_absent" ]; then
         _sshd_T_detail=/run/git-data-sshd-T.err
         ( umask 077; printf 'absent from sshd -T effective config: %s\n' "$_sshd_absent" > "$_sshd_T_detail" ) 2>/dev/null || true
@@ -915,11 +915,12 @@ runcmd:
         exit 1
       fi
     fi
-      # (#8211) THE CLIENT-ENVIRONMENT PATH IS CLOSED — ENFORCED HERE, not only linted. The store
-      # scripts' test seams (GIT_DATA_STORE_*, GIT_DATA_MOUNT_ROOT) are environment variables, so a
-      # client that could set one would point the Art. 17 erasure at a store of its choosing.
-      # AcceptEnv may carry only LANG and LC_* (the image default), and PermitUserEnvironment must
-      # read exactly `no`. Same FATAL shape and already-routed stage as the host-key proof above.
+      # (#8211, CTO T7 #13777) THE CLIENT-ENVIRONMENT PATH IS CLOSED — ENFORCED HERE, not only linted.
+      # The store scripts' test seams (GIT_DATA_STORE_*, GIT_DATA_MOUNT_ROOT) are environment variables,
+      # so a client that could set one would point the Art. 17 erasure at a store of its choosing.
+      # AcceptEnv may carry only the Ubuntu 26.04 stock defaults (LANG, LC_*, COLORTERM, NO_COLOR —
+      # exact literals, zero wildcards beyond LC_*), and PermitUserEnvironment must read exactly `no`.
+      # Same FATAL shape and already-routed stage as the host-key proof above.
       if [ "$_sshd_T_rc" -ne 0 ]; then
         # A check that cannot run is not a check that passed. The rc!=0 arm above WARNS and
         # continues, which is right for "the effective config was not measured" in general —
@@ -928,7 +929,7 @@ runcmd:
         # whenever sshd -T failed, and the comment above claimed ENFORCED.
         _env_bad="sshd -T unavailable (rc=$_sshd_T_rc); client-environment path unverified; "
       else
-      _env_bad=$(printf '%s\n' "$_sshd_T_dump" | awk '$1=="acceptenv"{for(i=2;i<=NF;i++) if($i!="lang" && $i!~/^lc_/) printf "acceptenv %s; ", $i}')
+      _env_bad=$(printf '%s\n' "$_sshd_T_dump" | awk '$1=="acceptenv"{for(i=2;i<=NF;i++) if($i!="lang" && $i!~/^lc_/ && $i!="colorterm" && $i!="no_color") printf "acceptenv %s; ", $i}')
       printf '%s\n' "$_sshd_T_dump" | grep -qx 'permituserenvironment no' || _env_bad="$${_env_bad}permituserenvironment not no; "
       fi
       if [ -n "$_env_bad" ]; then
@@ -936,7 +937,7 @@ runcmd:
         ( umask 077; printf 'sshd client-environment path open: %s\n' "$_env_bad" > "$_env_detail" ) 2>/dev/null || true
         [ -s "$_env_detail" ] || _env_detail="sshd client-environment path open: $_env_bad"
         /usr/local/bin/git-data-emit "git-data sshd client-environment path open" sshd_config fatal "$_env_detail" || true
-        echo "[git-data] FATAL: sshd accepts client environment beyond LANG/LC_* ($_env_bad)." >&2
+        echo "[git-data] FATAL: sshd accepts client environment beyond LANG/LC_*/COLORTERM/NO_COLOR ($_env_bad)." >&2
         ( printf 'sshd client-environment path open: %s\n' "$_env_bad" >> "$GIT_DATA_RUNCMD_DETAIL" ) 2>/dev/null || true
         exit 1
       fi
@@ -1210,11 +1211,14 @@ runcmd:
       0) : ;;
       1)
         _blk_rc=0; _blk_type="$(/usr/sbin/blkid -o value -s TYPE "$DEV" 2>/dev/null)" || _blk_rc=$?
-        { [ "$_blk_rc" -eq 0 ] || [ "$_blk_rc" -eq 2 ]; } || { echo "[git-data-luks] FATAL: blkid could not read the device (rc=$_blk_rc) — refusing to write to a device whose contents are unknown" | tee -a "$GIT_DATA_LUKS_DETAIL"; exit 1; }
-        [ "$_blk_type" != "crypto_LUKS" ] || { echo "[git-data-luks] FATAL: status probe rc=1 but blkid still reports crypto_LUKS — a DAMAGED header, not a blank volume. Refusing to overwrite a populated store." | tee -a "$GIT_DATA_LUKS_DETAIL"; exit 1; }
+        # Refusing to write to a device whose contents are unknown.
+        { [ "$_blk_rc" -eq 0 ] || [ "$_blk_rc" -eq 2 ]; } || { echo "[git-data-luks] FATAL: blkid could not read the device (rc=$_blk_rc)" | tee -a "$GIT_DATA_LUKS_DETAIL"; exit 1; }
+        # A damaged LUKS header is not a blank volume; refusing to overwrite a populated store.
+        [ "$_blk_type" != "crypto_LUKS" ] || { echo "[git-data-luks] FATAL: status probe rc=1 but blkid still reports crypto_LUKS" | tee -a "$GIT_DATA_LUKS_DETAIL"; exit 1; }
         printf '%s' "$GIT_DATA_LUKS_KEY" | cryptsetup luksFormat --batch-mode --type luks2 --cipher aes-xts-plain64 --key-size 512 --key-file - "$DEV" 2>>"$GIT_DATA_LUKS_DETAIL"
         _luks_created_now=1 ;;
-      *) { echo "[git-data-luks] FATAL: the LUKS-status probe could not run (rc=$_isluks_rc; 4=device absent, 126/127=cryptsetup unusable) — refusing to write to a device whose status is unknown" | tee -a "$GIT_DATA_LUKS_DETAIL"; exit 1; } ;;
+      # 4=device absent, 126/127=cryptsetup unusable; refusing to write to a device whose status is unknown.
+      *) { echo "[git-data-luks] FATAL: the LUKS-status probe could not run (rc=$_isluks_rc)" | tee -a "$GIT_DATA_LUKS_DETAIL"; exit 1; } ;;
     esac
     if [ ! -e /dev/mapper/git-data ]; then
       printf '%s' "$GIT_DATA_LUKS_KEY" | cryptsetup luksOpen --key-file - "$DEV" git-data 2>>"$GIT_DATA_LUKS_DETAIL"
@@ -1230,7 +1234,8 @@ runcmd:
     # Reachable otherwise by every replace the runbook orders and by a hard reset before
     # cloud-final's semaphore. Absolute blkid path for the same reason as B18.
     _fs_rc=0; _fs_type="$(/usr/sbin/blkid -o value -s TYPE /dev/mapper/git-data 2>/dev/null)" || _fs_rc=$?
-    { [ "$_fs_rc" -eq 0 ] || [ "$_fs_rc" -eq 2 ]; } || { echo "[git-data-luks] FATAL: blkid could not read the opened mapper (rc=$_fs_rc) — refusing to format a store whose contents are unknown" | tee -a "$GIT_DATA_LUKS_DETAIL"; exit 1; }
+    # Refusing to format a store whose contents are unknown.
+    { [ "$_fs_rc" -eq 0 ] || [ "$_fs_rc" -eq 2 ]; } || { echo "[git-data-luks] FATAL: blkid could not read the opened mapper (rc=$_fs_rc)" | tee -a "$GIT_DATA_LUKS_DETAIL"; exit 1; }
     if [ -z "$_fs_type" ] && [ "$_luks_created_now" -ne 1 ]; then
       echo "[git-data-luks] FATAL: the LUKS container already existed (not created by this run) and blkid finds no filesystem inside it — a damaged superblock or an aborted first birth. Refusing to mkfs over the only copy; this is the ADR-068 backup/rebuild path, not a replace." | tee -a "$GIT_DATA_LUKS_DETAIL"; exit 1
     fi

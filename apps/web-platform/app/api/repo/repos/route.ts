@@ -3,8 +3,11 @@ import { createServiceClient } from "@/lib/supabase/server";
 import { listInstallationRepos, type Repo } from "@/server/github-app";
 import { resolveReachableInstallationIds } from "@/server/reachable-installations";
 import { filterBoundInstallationIds } from "@/server/github/customer-bindings";
-import { installationNotBoundRefusal } from "@/server/repo-connect-responses";
-import { resolveGithubLogin } from "@/server/github-login";
+import {
+  githubIdentityUnavailable,
+  installationNotBoundRefusal,
+} from "@/server/repo-connect-responses";
+import { resolveGithubLoginForUser } from "@/server/github-login";
 import { verifiedUserId } from "@/server/request-auth";
 import logger from "@/server/logger";
 
@@ -25,17 +28,15 @@ export async function GET(request: Request) {
   }
 
   const serviceClient = createServiceClient();
-  const { data: userData } = await serviceClient
-    .from("users")
-    .select("github_username")
-    .eq("id", userId)
-    .single();
-
-  const githubLogin = await resolveGithubLogin(
+  const identity = await resolveGithubLoginForUser(
     serviceClient,
     userId,
-    userData?.github_username,
+    "repo-repos",
   );
+  if (!identity.ok) {
+    return githubIdentityUnavailable();
+  }
+  const githubLogin = identity.login;
 
   const reachable = await resolveReachableInstallationIds(
     "customer",

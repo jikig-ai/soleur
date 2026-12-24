@@ -139,16 +139,20 @@ fi
 echo egress-probe-positive-ok
 
 #    negative: a NON-allowlisted host must be DROPPED. The loader's default rule is nftables
-#    `drop` (silent discard), so an ENFORCING ruleset makes the connect hang until --max-time
-#    → curl exit 28 (timeout). Discriminate exit codes so ONLY exit 28 counts as "enforcing":
-#      - exit 0  → reachable → ruleset is INERT (the exfil hole)      → fail-closed poweroff
-#      - exit 28 → timed out → dropped by the firewall (enforcing)    → healthy pass
-#      - other   → DNS(6)/refused(7)/docker-exec-infra(125/126)/…     → INCONCLUSIVE, cannot
-#                  prove a DROP → fail-closed (an inert ruleset coincident with a transient
-#                  example.com failure must NOT slip through as a silent pass).
+#    `drop` (silent discard), so an ENFORCING ruleset resolves DNS (`time_namelookup > 0`)
+#    and then hangs before TCP SYN/ACK (`time_connect == 0`) until --max-time → curl exit 28.
+#    Discriminate exit codes AND curl connect/DNS timing (CTO T47c) so ONLY a proven
+#    pre-connect timeout counts as "enforcing":
+#      - exit 0                             → reachable → ruleset is INERT        → fail-closed poweroff
+#      - exit 28 + time_connect > 0         → TCP connected before timeout (INERT)→ fail-closed poweroff
+#      - exit 28 + time_namelookup == 0     → DNS hung before SYN (cannot prove   → fail-closed poweroff
+#                                              firewall DROP)
+#      - exit 28 + time_namelookup > 0 +    → DNS resolved & SYN dropped          → healthy pass
+#        time_connect == 0
+#      - other (6/7/125/126/malformed)      → DNS/refused/docker-exec/parse err   → INCONCLUSIVE → fail-closed
 #    Single-shot on purpose (NO --retry): a retry could mask a real open path.
 neg_rc=0
-docker exec "$CONTAINER" curl -s -o /dev/null --max-time 8 https://example.com || neg_rc=$?
+neg_timing=$(docker exec "$CONTAINER" curl -s -o /dev/null --max-time 8 -w '%{time_namelookup}:%{time_connect}' https://example.com) || neg_rc=$?
 if [ "$neg_rc" -eq 0 ]; then
   PROBE_RESULT=negative_fail
   echo 'ASSERT-FAILED: egress-probe-negative (ruleset INERT — non-allowlisted host reachable from container)'
@@ -157,6 +161,26 @@ if [ "$neg_rc" -eq 0 ]; then
 elif [ "$neg_rc" -ne 28 ]; then
   PROBE_RESULT=negative_inconclusive
   echo "ASSERT-FAILED: egress-probe-negative-inconclusive (curl exit $neg_rc != 28/timeout — cannot prove DROP; fail-closed)"
+  emit_fail
+  exit 1
+fi
+neg_dns="${neg_timing%%:*}"
+neg_connect="${neg_timing#*:}"
+if [[ "$neg_timing" != *:* ]] || [[ ! "$neg_dns" =~ ^[0-9]+(\.[0-9]+)?$ ]] || [[ ! "$neg_connect" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+  PROBE_RESULT=negative_inconclusive
+  echo "ASSERT-FAILED: egress-probe-negative-inconclusive (malformed curl timing '$neg_timing' — cannot prove DROP; fail-closed)"
+  emit_fail
+  exit 1
+fi
+if [[ ! "$neg_connect" =~ ^0(\.0+)?$ ]]; then
+  PROBE_RESULT=negative_fail
+  echo "ASSERT-FAILED: egress-probe-negative (ruleset INERT — TCP connect succeeded time_connect=$neg_connect before timeout)"
+  emit_fail
+  exit 1
+fi
+if [[ "$neg_dns" =~ ^0(\.0+)?$ ]]; then
+  PROBE_RESULT=negative_inconclusive
+  echo "ASSERT-FAILED: egress-probe-negative-inconclusive (DNS timeout time_namelookup=$neg_dns — cannot prove firewall DROP; fail-closed)"
   emit_fail
   exit 1
 fi

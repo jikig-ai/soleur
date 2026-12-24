@@ -70,6 +70,10 @@ export const PUBLIC_PATHS = [
   // [key] segment): every handler under it must check the bearer first (test/legal-acceptance/verify-route-census.test.ts
   // enforces it). `/api/internal/legal-acceptance-foo` is not covered — do NOT broaden to /api/internal.
   "/api/internal/legal-acceptance",
+  // /api/internal/opencode-telemetry-synthetic: dedicated-JWT POST for W41
+  // independent synthetic heartbeat (#14404 Stage-2 PR C, TS M3). Cookieless
+  // caller — narrow exact path only; never broaden to /api/internal.
+  "/api/internal/opencode-telemetry-synthetic",
   "/ws",
   "/manifest.webmanifest",
   // /robots.txt: Next.js robots.ts metadata route (Disallow: /). Public-by-design,

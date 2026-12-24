@@ -433,6 +433,10 @@ export default function ConnectRepoPage() {
               setState("github_resolve");
               return;
             }
+            if (createRes.status === 429) {
+              showRetryableError(retryableErrorMessage(createRes, data?.error));
+              return;
+            }
             setSetupError(data?.error ?? "Failed to create repository");
             setSetupErrorCode(passThroughCreateCode(data?.code));
             setState("failed");
@@ -633,7 +637,13 @@ export default function ConnectRepoPage() {
             setState("github_resolve");
             return;
           }
-          setSetupError(data?.error ?? "Failed to start project setup");
+          if (res.status === 429) {
+            showRetryableError(retryableErrorMessage(res, data?.error));
+            return;
+          }
+          setSetupError(
+            typeof data?.error === "string" ? data.error : "Failed to start project setup",
+          );
           // Connect-time block (409): `code` selects the switch/decline copy in
           // FailedState; `existingWorkspaceId` (switch only) drives its CTA.
           setSetupErrorCode(data?.code ?? null);
@@ -694,6 +704,31 @@ export default function ConnectRepoPage() {
   // ---------------------------------------------------------------------------
   // Handlers
   // ---------------------------------------------------------------------------
+  function showRetryableError(message?: unknown) {
+    setupErrorCodeRef.current = null;
+    setSetupErrorCode(null);
+    setExistingWorkspaceId(null);
+    setSetupError(typeof message === "string" ? message : null);
+    setState("failed");
+  }
+
+  function retryableErrorMessage(res: Response, bodyError: unknown): string | null {
+    const serverMessage = typeof bodyError === "string" ? bodyError : null;
+    if (res.status === 429) {
+      const retryAfterRaw = res.headers?.get?.("retry-after");
+      const retryAfterSec = retryAfterRaw ? Number(retryAfterRaw) : NaN;
+      if (Number.isFinite(retryAfterSec) && retryAfterSec > 0) {
+        const waitText =
+          retryAfterSec >= 60
+            ? `about ${Math.ceil(retryAfterSec / 60)} minute${Math.ceil(retryAfterSec / 60) === 1 ? "" : "s"}`
+            : `${Math.ceil(retryAfterSec)} second${Math.ceil(retryAfterSec) === 1 ? "" : "s"}`;
+        return `Too many requests. Please wait ${waitText} before trying again.`;
+      }
+      return serverMessage ?? "Too many requests. Please wait before trying again.";
+    }
+    return serverMessage;
+  }
+
   async function handleConnectExisting() {
     if (loadingRef.current || navPending) return;
     loadingRef.current = true;
@@ -723,6 +758,10 @@ export default function ConnectRepoPage() {
           setState("github_resolve");
           return;
         }
+        if (res.status >= 500 || res.status === 429) {
+          showRetryableError(retryableErrorMessage(res, reposError?.error));
+          return;
+        }
 
         // 2. Try auto-detection (app installed on GitHub but not registered in DB)
         const detectRes = await fetch("/api/repo/detect-installation", {
@@ -744,6 +783,10 @@ export default function ConnectRepoPage() {
           setState("github_resolve");
           return;
         }
+        if (detectRes.status >= 500 || detectRes.status === 429) {
+          showRetryableError(retryableErrorMessage(detectRes, detectData?.error));
+          return;
+        }
         if (detectRes.ok) {
           if (detectData.installed && detectData.repos) {
             if (detectData.repos.length > 0) {
@@ -756,7 +799,9 @@ export default function ConnectRepoPage() {
           }
         }
       } catch {
-        // Network error — fall through to pre-redirect eligibility check
+        // Network error — show retryable recovery instead of "Install GitHub App" (#14377).
+        showRetryableError(null);
+        return;
       }
 
       // 3. Not installed — check pre-redirect eligibility before GitHub redirect
@@ -841,6 +886,10 @@ export default function ConnectRepoPage() {
         setState("github_resolve");
         return;
       }
+      if (createRes.status === 429) {
+        showRetryableError(retryableErrorMessage(createRes, errorData?.error));
+        return;
+      }
       // 400 with "not installed" → try auto-detection before GitHub redirect
       if (createRes.status === 400) {
         const detectRes = await fetch("/api/repo/detect-installation", {
@@ -860,6 +909,10 @@ export default function ConnectRepoPage() {
         ) {
           clearCreateIntent();
           setState("github_resolve");
+          return;
+        }
+        if (detectRes.status >= 500 || detectRes.status === 429) {
+          showRetryableError(retryableErrorMessage(detectRes, detectData?.error));
           return;
         }
         if (detectRes.ok) {
@@ -887,6 +940,10 @@ export default function ConnectRepoPage() {
               setState("github_resolve");
               return;
             }
+            if (retryRes.status === 429) {
+              showRetryableError(retryableErrorMessage(retryRes, retryData?.error));
+              return;
+            }
             setSetupError(retryData?.error ?? "Failed to create repository");
             setSetupErrorCode(passThroughCreateCode(retryData?.code));
             setState("failed");
@@ -902,7 +959,9 @@ export default function ConnectRepoPage() {
         return;
       }
     } catch {
-      // Network error — fall back to pre-redirect eligibility check
+      // Network error — show retryable recovery instead of "Install GitHub App" (#14377).
+      showRetryableError(null);
+      return;
     }
     const eligibilityEpoch = eligibilityEpochRef.current;
     const decision = await runPreRedirectEligibility();

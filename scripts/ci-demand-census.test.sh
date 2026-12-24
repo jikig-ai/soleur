@@ -1547,7 +1547,7 @@ os.execvp(sys.argv[1], sys.argv[1:])' "${CENSUS_ENV[@]}" -u GITHUB_ACTIONS PATH=
   if [ -n "$dbl" ]; then "$REAL_SLEEP" 0.3; kill -"$sig" "$pid" 2>/dev/null; fi   # the second signal, to the script alone, 0.3 s into a 1 s cleanup
   wait "$pid"; SIG_RC=$?
   t1=$EPOCHREALTIME
-  kill "$wd" >/dev/null 2>&1; wait "$wd" 2>/dev/null
+  kill -KILL "$wd" >/dev/null 2>&1; wait "$wd" 2>/dev/null   # KILL: a TERM can make a recent fork run the inherited EXIT trap (#13330)
   SIG_MS=$(( ($(epoch_us "$t1") - $(epoch_us "$t0")) / 1000 )); SIG_WAITED=$waited
 }
 chk L9 "EPOCHREALTIME with a dot radix reads as integer microseconds" [ "$(epoch_us 1791492514.757580)" = 1791492514757580 ]

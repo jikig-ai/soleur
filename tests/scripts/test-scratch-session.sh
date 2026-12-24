@@ -101,7 +101,8 @@ drain() { guard_env "$@" bash -c "source '$GUARD'; drain_scratch_quarantine" 2>&
 # foreign-namespace marker vetoes even a matching schema name).
 FAKE_NS='pid:[42424242]'
 mk_fake_proc() {
-  rm -rf "$FAKE_PROC"; mkdir -p "$FAKE_PROC/self/ns"
+  # pid 1: with no process at all the classifier calls everything live (#14608).
+  rm -rf "$FAKE_PROC"; mkdir -p "$FAKE_PROC/self/ns" "$FAKE_PROC/1"
   ln -s "$FAKE_NS" "$FAKE_PROC/self/ns/pid"
 }
 mk_marker() { # dir pid [ns]

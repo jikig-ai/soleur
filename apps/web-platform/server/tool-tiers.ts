@@ -401,7 +401,8 @@ export const EMAIL_DENY_REPLY_TO =
   `The reply-to address could not be shown in full for review, so the email was not sent. Fix the reply-to and try again. ${ASCII_HINT}`;
 export const EMAIL_DENY_DISPLAY_NAME =
   "Remove any comma, semicolon or @ from the display name, or send to the bare address, and try again.";
-export const EMAIL_DENY_BODY = `Shorten the body to ${EMAIL_BODY_MAX.toLocaleString("en-US")} characters or fewer and try again. Tell the user the limit was hit; do not silently truncate the email.`;
+/** No "shorten it" here: the body is the only text a recipient gets, so a required disclosure can sit in it (#11534, CLO L8). */
+export const EMAIL_DENY_BODY = `The email body is over its limit of ${EMAIL_BODY_MAX.toLocaleString("en-US")} characters, so the email was not sent. Tell the user the limit was hit; do not silently truncate the email. Ask the user how to proceed before you change the body, and never remove or shorten a required disclosure to make it fit.`;
 export const EMAIL_DENY_SUBJECT = `Shorten the subject to ${EMAIL_SUBJECT_MAX} characters or fewer and try again. Tell the user the limit was hit; do not silently truncate the email.`;
 export const EMAIL_DENY_FIELDS =
   "The email could not be shown in full for review, so it was not sent. Fix the email fields and try again.";

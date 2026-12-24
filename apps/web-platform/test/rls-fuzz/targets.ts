@@ -112,6 +112,34 @@ export const EXCLUDED_ISOLATION: Record<string, string> = {
     "internal-test B-1 workspace & repo allowlist (mig 202, #11637 PR-3c, PA-43): carries workspace_id FK, RLS ENABLED with ZERO policies and ALL privileges revoked from PUBLIC/anon/authenticated/service_role (access only through service_role-only SECURITY DEFINER RPCs) → every direct read or write is denied by grant (42501), so a co-member positive control is schema-impossible; fuzzed in credential-broker-b1-b11.integration.test.ts",
   credential_broker_b11_notices:
     "internal-test B-11 prior-information notice record store (mig 202, #11637 PR-3c, PA-43): carries (user_id, workspace_id) FKs, RLS ENABLED with ZERO policies and ALL privileges revoked from PUBLIC/anon/authenticated (service_role holds SELECT ONLY for Art. 15 DSAR export; writes are RPC-only) → every anon/authenticated read or write is denied by grant (42501), so a co-member positive control is schema-impossible; fuzzed in credential-broker-b1-b11.integration.test.ts",
+  api_key_versions:
+    "hosted-OpenCode sole BYOK credential version store (mig 207, #14404 Stage-2 PR C, T44): RLS ENABLED with ZERO policies and ALL table privileges revoked from PUBLIC/anon/authenticated/service_role (service_role holds column-level SELECT ONLY on 20 non-ciphertext metadata columns for Art. 15 DSAR export; all writes/reads are service_role RPC-only) → every anon/authenticated read or write is denied by grant (42501)",
+  api_key_leases:
+    "hosted-OpenCode ephemeral broker leases (mig 207, #14404): RLS ENABLED with ZERO policies and ALL privileges revoked from PUBLIC/anon/authenticated/service_role (service_role RPC-only) → every direct read or write is denied by grant (42501)",
+  api_key_lifecycle_events:
+    "hosted-OpenCode WORM credential lifecycle audit log (mig 207, #14404): RLS ENABLED with ZERO policies and ALL privileges revoked from PUBLIC/anon/authenticated/service_role (service_role RPC-only) → every direct read or write is denied by grant (42501)",
+  opencode_residency_policies:
+    "hosted-OpenCode authoritative residency policy (mig 208, #14404): RLS ENABLED with ZERO policies and ALL privileges revoked from PUBLIC/anon/authenticated/service_role (service_role RPC-only) → every direct read or write is denied by grant (42501)",
+  opencode_residency_events:
+    "hosted-OpenCode WORM residency audit log (mig 208, #14404): RLS ENABLED with ZERO policies and ALL privileges revoked from PUBLIC/anon/authenticated/service_role (service_role RPC-only) → every direct read or write is denied by grant (42501)",
+  customer_authorization_grants:
+    "hosted-OpenCode W42 customer authorization grants (mig 209, #14404): RLS ENABLED with ZERO policies and ALL privileges revoked from PUBLIC/anon/authenticated/service_role (service_role RPC-only) → every direct read or write is denied by grant (42501)",
+  customer_authorization_events:
+    "hosted-OpenCode W42 WORM hash-chained authorization events (mig 209, #14404): RLS ENABLED with ZERO policies and ALL privileges revoked from PUBLIC/anon/authenticated/service_role (service_role RPC-only) → every direct read or write is denied by grant (42501)",
+  customer_authorization_receipts:
+    "hosted-OpenCode W42 WORM authorization receipts (mig 209, #14404): RLS ENABLED with ZERO policies and ALL privileges revoked from PUBLIC/anon/authenticated/service_role (service_role RPC-only) → every direct read or write is denied by grant (42501)",
+  opencode_budget_policies:
+    "hosted-OpenCode authoritative micro-USD budget policy (mig 211, #14404): RLS ENABLED with ZERO policies and ALL privileges revoked from PUBLIC/anon/authenticated/service_role (service_role RPC-only) → every direct read or write is denied by grant (42501)",
+  opencode_cap_reservations:
+    "hosted-OpenCode request-cap reservation ledger (mig 211, #14404): RLS ENABLED with ZERO policies and ALL privileges revoked from PUBLIC/anon/authenticated/service_role (service_role RPC-only) → every direct read or write is denied by grant (42501)",
+  opencode_cap_events:
+    "hosted-OpenCode WORM cap transition log (mig 211, #14404): RLS ENABLED with ZERO policies and ALL privileges revoked from PUBLIC/anon/authenticated/service_role (service_role RPC-only) → every direct read or write is denied by grant (42501)",
+  opencode_usage_events:
+    "hosted-OpenCode sole WORM financial usage store (mig 211, #14404): RLS ENABLED with ZERO policies and ALL privileges revoked from PUBLIC/anon/authenticated/service_role (service_role RPC-only) → every direct read or write is denied by grant (42501)",
+  opencode_offboarding_states:
+    "hosted-OpenCode W38 offboarding state machine & legal-hold store (mig 212, #14404): RLS ENABLED with ZERO policies and ALL privileges revoked from PUBLIC/anon/authenticated/service_role (service_role RPC-only) → every direct read or write is denied by grant (42501)",
+  opencode_offboarding_events:
+    "hosted-OpenCode W38 WORM offboarding audit log (mig 212, #14404): RLS ENABLED with ZERO policies and ALL privileges revoked from PUBLIC/anon/authenticated/service_role (service_role RPC-only) → every direct read or write is denied by grant (42501)",
 };
 
 /**

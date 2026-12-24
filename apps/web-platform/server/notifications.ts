@@ -1119,12 +1119,28 @@ export async function dispatchInboxPush(
     if (row.source === "approval_required") {
       // Only the two interpolated values the copy deck allows: the workspace name and the expiry date-time (passed in).
       let workspaceName: string | null = null;
+      let nameReadFailed: "threw" | "error" | null = null;
       try {
         const ws = await supabase.from("workspaces").select("name").eq("id", row.workspace_id).maybeSingle();
         const n = (ws.data as { name?: unknown } | null)?.name;
         workspaceName = typeof n === "string" && n.length > 0 ? n : null;
+        if (ws.error) nameReadFailed = "error";
       } catch {
-        // The copy degrades to "your workspace"; it never blocks the nudge.
+        nameReadFailed = "threw";
+      }
+      // The copy degrades to "your workspace" and the nudge is never blocked, but a failed read is visible (#11534). No error
+      // object: it would put database text in the log. A missing row with no error stays silent.
+      if (nameReadFailed) {
+        try {
+          warnSilentFallback(null, {
+            feature: "inbox",
+            op: "inbox-workspace-name-lookup",
+            message: "Approval nudge: the workspace name could not be read; the copy says your workspace",
+            extra: { inboxItemId: row.id, cause: nameReadFailed },
+          });
+        } catch {
+          // Observability must never drop the nudge.
+        }
       }
       payload.approvalCopy = {
         kind: opts.kind ?? "requested",

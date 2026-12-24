@@ -333,6 +333,7 @@ import { abortableReviewGate, type AgentSession } from "./review-gate";
 import { sendToClient as defaultSendToClient } from "./ws-handler";
 import { notifyOfflineUser, notifyTaskCompleted } from "./notifications";
 import { createChildLogger } from "./logger";
+import { requireModelRelay } from "./model-relay";
 
 const log = createChildLogger("cc-dispatcher");
 
@@ -2507,6 +2508,7 @@ export const realSdkQueryFactory: QueryFactory = async (
 ): Promise<Query> => {
   // Before the key lease, the worktree lease and the egress processes, so a refused session starts none of them.
   assertShimEnforced();
+  requireModelRelay();
   // PR-C §2.11 (#3244): wrap body in `runWithByokLease` so the plaintext
   // Anthropic key is zeroized on exit and captured-leak attempts throw
   // `ByokLeaseError{cause:"escape"}`. Mirrors agent-runner.ts's

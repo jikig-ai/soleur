@@ -1175,8 +1175,8 @@ Kill switch: include `[skip-web-platform-apply]` on its own line in the merge
 commit message to skip auto-apply for that merge. Any-commit reach (CTO-ruled
 2026-11-09): the token counts on its own line in ANY of the push's commit
 messages, not only the tip — a merge-queue coalesce cannot bury it. A
-wrongly-suppressed apply is recoverable via the `manual-rerun` dispatch (on
-dispatch `head_commit` is absent so the token cannot arm). Note the carrier is
+wrongly-suppressed apply is recoverable only through § Re-running in
+`apply-web-platform-infra-red-run.md` (on dispatch `head_commit` is absent so the token cannot arm). Note the carrier is
 the whole message: a bare token line inside a code fence DOES fire (only
 `>`-quoted lines and mid-line text are protected by the own-line anchor).
 
@@ -1195,9 +1195,70 @@ line and its files for the push paths. A page cap can cut either list short: tre
 `files` or `commits` page reports `hasNextPage`, or whose nodes read fall short of `changedFiles`
 or `commits.totalCount`, as qualifying. A sibling carrying `[skip-web-platform-apply]` in the
 same group suppresses the whole apply, acked destroy included; one carrying its own deletes rides
-the ack. If any entry qualifies, dequeue yours (`dequeuePullRequest`) and
-re-arm after that entry lands. **Why:** #12878 — the read for #13218 checked one of three entries
+the ack. If any entry AHEAD of yours qualifies, dequeue yours (`dequeuePullRequest`). Its landing is not enough to
+re-arm: your apply plans the whole of `main`, so a delete that was refused, skipped or displaced is still pending, and
+your ack would release it.
+
+**Why:** #12878 — the read for #13218 checked one of three entries
 and missed #13208, which carried push paths and the skip token; caught only by a later re-read.
+
+Before you enqueue or re-arm any acked PR, read the newest push run on `main` of every ack-reading workflow whose push
+paths your PR touches (the four are listed below). It must have finished with its `apply` job at `success`. Read the job,
+not the run: a run suppressed by a skip token is green with `apply` skipped. If it is still running, wait and read again.
+A later dispatch from `main` whose `apply` job succeeded also counts.
+
+If it finished and the job is not at `success`, do not enqueue: a destroy may be pending.
+
+- Web-platform: § Re-running in `apply-web-platform-infra-red-run.md` is the only way to a new apply. Treat a run that a
+  skip token suppressed as evicted, but its cause is cleared only when the owner has decided on the change it held back:
+  any new apply releases that change.
+- Sentry, GitHub, rundevoo: follow the failure issue if the run filed one. Otherwise clear the cause, land a PR without an
+  ack on a push path of that workflow, and read its run: it succeeds, or it stops at the destroy guard and shows what is
+  pending (Sentry and rundevoo: already in the destroy check on the PR). If a skip token held a change back, the owner
+  decides on that change first, because that apply releases it.
+- Never ack while a reboot-forcing update or a host retirement is pending. The exception below does not cover it.
+
+Only exception: the owner's go for your PR names every pending destroy, replacement and nested removal.
+
+- Web-platform: your PR is the one fix PR of § Re-running, and the names are those on its drift list not marked "will not
+  run".
+- The other three: the names match the count in the error line of the newest push run, or of the destroy check on the PR
+  without an ack. The list under that line can leave out replacements and nested removals. If you cannot name them all,
+  stop.
+
+An entry that joins BEHIND an acked PR: what decides is whether it can share your push. Keep your place, and
+record the read, when all three hold on a live read:
+(1) `mergeQueue.configuration` reads `maximumEntriesToBuild` 1 and `mergingStrategy` `ALLGREEN`;
+(2) the entry's `position` is after yours and its `state` is `QUEUED`;
+(3) no run is queued, pending, waiting or in progress in the concurrency group `terraform-apply-web-platform-host`:
+`apply-web-platform-infra.yml`, `apply-deploy-pipeline-fix.yml`, `cf-lb-overlay.yml`, `inngest-provision-rehearsal.yml`,
+`inngest-key-rotate.yml` and `key-rotate.yml` (current list:
+`git grep -l 'group: terraform-apply-web-platform-host' .github/workflows`).
+
+If (3) fails, dequeue yours and wait for the group to be idle, whatever the other two say. If (1) or (2) fails and the
+entry qualifies, dequeue yours. Here "qualifies" covers the push paths of every workflow that reads the ack:
+`apply-web-platform-infra.yml`, `apply-sentry-infra.yml`, `apply-github-infra.yml` and `apply-rundevoo-infra.yml`. Each
+reads `[ack-destroy]` from every commit of the push, so a separate Terraform root and state is no protection.
+`maximumEntriesToMerge` 3 does not change the rule: with one build at a time the later entry gets no checks until yours
+has landed, so it cannot be in your group.
+
+After the merge, check two things:
+
+- The push carried one commit. If it carried more, do not cancel a running apply. Read the destroy list of every apply the
+  push started, and report to the owner any destroy that the go did not name.
+- Your apply is in progress, not pending. An idle group normally lets it start at once, but if your PR also touches a push
+  path of `apply-deploy-pipeline-fix.yml` (for example `server.tf`), that run usually goes first and yours waits. While it
+  is pending, a later push can displace it: merge and dispatch nothing into the group, and watch until it starts. Read it to
+  the end. If it is displaced or fails, take the route for a run not at `success` above (web-platform: never the Re-run
+  button). Check first whether the destroy happened: read the run's apply step, or read the resource itself. If it did, the
+  next PR carries no ack. If it did not, the destroy is still pending and later applies stop at the destroy guard.
+  Web-platform: the fix PR carries the ack again. GitHub and rundevoo: the PR without an ack goes first, and the count in
+  its refusal is what the acked PR's go must match. Sentry: follow its failure issue; if the run filed none, do as for
+  GitHub and rundevoo.
+
+**Why:** #14562 — #14613 joined behind it twice. Measured 2026-12-24: all 606 pushes to `main` from 2026-11-10 to that
+reading carried one commit (build limit 1 since 2026-11-09, `58b1bdb77a`); the nine two-commit pushes of that quarter
+date from when the limit was 2.
 
 Residual (both tokens): `event.commits` is capped at 20 entries, so a token
 older than the window in a giant coalesced push still misses — fail-OPEN for
@@ -1205,7 +1266,8 @@ the skip (the apply runs), fail-CLOSED for the ack (the apply refuses; re-merge
 carrying the token inside the window, or run the supervised apply).
 
 Manual escape hatch: `workflow_dispatch` is kept for re-runs after a transient
-failure or for ad-hoc applies (still target-scoped to the allow-list below).
+failure or for ad-hoc applies (still target-scoped to the allow-list below),
+only through § Re-running in `apply-web-platform-infra-red-run.md`.
 
 Untrusted-input handling: HEAD_MSG and REASON are routed through env vars
 (never interpolated directly into `run:` blocks) per the github.blog
@@ -1555,7 +1617,7 @@ The safe resolution is to skip THAT merge's apply and let the supervised operato
 
 **HCL evaluates `file()` at plan-time regardless of `-target=`** — the userdata render must parse even for scoped targets.
 
-**INHERITED-`done` PREFLIGHT (#8252, 2026-09-17).** A replace of this host strands the scheduler when `INNGEST_CUTOVER_FLIP` is `done` (the root-disk marker is destroyed, the Doppler flag is not). This step does not block that; it makes the recovery known BEFORE the outage. It does FAIL CLOSED when it cannot measure (empty token, blind instrument, failed read of a present key): a skipped guard is not a cleared one (#9927). Rationale, the rc-capture reasoning and the non-`done` stranding values live in runbook inngest-server.md, inherited-done section; the token is inngest-flip-read-token.tf.
+**INHERITED-`done` PREFLIGHT (#8252, 2026-09-17).** A replace of this host strands the scheduler when `INNGEST_CUTOVER_FLIP` is `done` (the root-disk marker is destroyed, the Doppler flag is not). This step does not block that; it makes the recovery known BEFORE the outage. It does FAIL CLOSED when it cannot measure (empty token, blind instrument, failed read of a present key): a skipped guard is not a cleared one (#9927). Rationale, the rc-capture reasoning and the non-`done` stranding values live in runbook inngest-server.md, inherited-done section. The token is declared in inngest-flip-read-token.tf and reaches this job from Tier B: the `Load infra credentials (tiered)` step delivers `DOPPLER_TOKEN_INNGEST_FLIP_READ` from `soleur-infra-privileged/prd` because the job sets `inngest-flip-read-token: true` (#12158 PR 2). No step may bind that name in `env:`, because a binding, even an empty one, would shadow the delivered value.
 
 **Pre-destroy user_data size gate (CTO N9).** On the first replace after the flip-token split both token keys are unknown at plan time, so the user_data length precondition is deferred to APPLY (after the destroy). This offline step is the only pre-destroy size gate; see runbooks/inngest-server.md.
 

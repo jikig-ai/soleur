@@ -234,6 +234,7 @@ describe("approval-key-unavailable: an unset SENTRY_USERID_PEPPER", () => {
       conversationId: CONVERSATION_ID,
       approval,
       sendToClient: () => true,
+      reserveSlot: () => true,
       hold: async (_i, _s, wait) => wait(),
       allow: (i) => ({ behavior: "allow", updatedInput: i }),
       logDecision: () => {},

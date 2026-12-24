@@ -28,7 +28,7 @@ import {
 // AP409 (a vend approve whose card did not show the current request) reports APPROVAL_OPS.vendUnshown through
 // reportApprovalOp -> warnSilentFallback(null, ...): a message event with one static message, so without a fingerprint
 // every row would share one Sentry issue and the rule would page once per frequency window for all rows together. The
-// op carries `fingerprintBy: "approvalId"` (the only op that does), so the event's fingerprint is
+// op carries `fingerprintBy: "approvalId"` (the only op with that value), so the event's fingerprint is
 // ["approval-vend-unshown", approvalId]: one issue per row, counted per row. The approval id is a row UUID (CLO L6: an
 // existing B-4 field); anything that is not a UUID gets no fingerprint. The rule filters on feature + op with an empty
 // trigger group at frequency_minutes 53.
@@ -77,7 +77,7 @@ describe("approval-vend-unshown: the op and its emitter", () => {
     const all: ApprovalOp[] = [...Object.values(APPROVAL_OPS), ...Object.values(LEGAL_OPS)];
     expect(all.filter((o) => o.op === def.op)).toHaveLength(1);
     expect(all.filter((o) => o.message === def.message)).toHaveLength(1);
-    expect(all.filter((o) => o.fingerprintBy !== undefined).map((o) => o.op)).toEqual([RULE_NAME]);
+    expect(all.filter((o) => o.fingerprintBy === "approvalId").map((o) => o.op)).toEqual([RULE_NAME]);
   });
 
   it("reportApprovalOp sends it through warnSilentFallback(null, ...) with feature, op, the approval_id tag and the per-row fingerprint", () => {

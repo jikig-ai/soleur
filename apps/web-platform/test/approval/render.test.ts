@@ -82,7 +82,9 @@ describe("renderApprovalView: the card is built from the SAME canonical object t
   it("a 100 KB body is rendered in full (no ellipsis, no +N more)", () => {
     const s = SAMPLES[TOOLS.emailSend];
     const big = "word ".repeat(20_000);
-    const v = renderApprovalView(canonicalizeAction(TOOLS.emailSend, { ...s.input, body: big }, {}));
+    // Over the 4,000-character cap (#11534): such a row can only have been stored before the cap, so it is built by hand.
+    const stored = canonicalizeAction(TOOLS.emailSend, s.input, {});
+    const v = renderApprovalView({ ...stored, fields: { ...stored.fields, body: big } });
     const row = v.fields.find((f) => f.label === "BODY");
     expect(row?.value).toBe(big);
   });
@@ -157,8 +159,9 @@ describe("the inbox title reveals invisible direction controls (like the card)",
   it("control characters beyond direction marks are revealed in the inbox title; a long value is not cut", () => {
     const s = SAMPLES[TOOLS.emailSend];
     const subject = "x".repeat(500) + "\u0001" + "\u3164";
-    const action = canonicalizeAction(TOOLS.emailSend, { ...s.input, subject }, s.server);
-    const title = renderApprovalInboxTitle(action, "pending", "fallback");
+    // Over the 200-character subject cap (#11534): a row stored before the cap, built by hand.
+    const stored = canonicalizeAction(TOOLS.emailSend, s.input, s.server);
+    const title = renderApprovalInboxTitle({ ...stored, fields: { ...stored.fields, subject } }, "pending", "fallback");
     expect(title).toContain("<U+0001><U+3164>");
     expect(title).toContain("x".repeat(500));
   });

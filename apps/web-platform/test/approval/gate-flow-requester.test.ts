@@ -77,6 +77,7 @@ async function runGate(o: Opts) {
       frames.push(payload);
       return true;
     },
+    reserveSlot: () => true,
     hold: async (_id, _signal, wait) => wait(),
     allow: (i) => ({ behavior: "allow", updatedInput: i }),
     logDecision: () => undefined,

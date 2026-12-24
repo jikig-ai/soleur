@@ -69,7 +69,7 @@ vi.mock("@/server/workspace-resolver", () => ({ resolveCurrentWorkspaceId: vi.fn
 import { createApprovalGateDeps } from "@/server/approval/gate";
 import { runApprovalGate, APPROVAL_UNAVAILABLE_DENY } from "@/server/approval/gate-flow";
 import { ExecutionGrants } from "@/server/approval/grants";
-import { canonicalizeAction } from "@/server/approval/canonical";
+import { ApprovalCanonicalError, canonicalizeAction } from "@/server/approval/canonical";
 import { computeActionHash } from "@/server/approval/hash-key";
 import { buildKbShareTools } from "@/server/kb-share-tools";
 import type { ApprovalRpcClient, RpcResult } from "@/server/approval/service";
@@ -178,6 +178,7 @@ describe("createApprovalGateDeps: the grants object", () => {
       conversationId: CONVERSATION_ID,
       approval: deps,
       sendToClient: () => true,
+      reserveSlot: () => true,
       hold: async (_id, _s, wait) => wait(),
       allow: (input) => ({ behavior: "allow", updatedInput: input }),
       logDecision: () => {},
@@ -286,6 +287,43 @@ describe("createApprovalGateDeps: resolveServerDerived", () => {
       tenant.senderRow = { data, error: null };
       await expect(deps.resolveServerDerived(TOOLS.emailReply, { messageId: MESSAGE_ID })).rejects.toThrow();
     }
+  });
+
+  // #11534 (R7): what the model got wrong is an input fault; what the platform could not read is a server fault.
+  it.each([
+    ["a malformed id", { messageId: "not-a-uuid" }, null],
+    ["no matching row", { messageId: MESSAGE_ID }, { data: null, error: null }],
+    ["an empty sender", { messageId: MESSAGE_ID }, { data: { sender: "" }, error: null }],
+    ["a null sender", { messageId: MESSAGE_ID }, { data: { sender: null }, error: null }],
+  ])("email_reply: %s is an invalid_input canonical error", async (_name, snapshot, senderRow) => {
+    const { deps, tenant } = makeDeps();
+    if (senderRow) tenant.senderRow = senderRow;
+    await expect(deps.resolveServerDerived(TOOLS.emailReply, snapshot)).rejects.toSatisfy(
+      (e: unknown) => e instanceof ApprovalCanonicalError && e.code === "invalid_input",
+    );
+    // A malformed id is refused before any database call.
+    expect(tenant.fromCalls).toHaveLength(senderRow ? 1 : 0);
+  });
+
+  it("email_reply: a malformed id is refused before the tenant client is opened, so a denied client cannot change the outcome", async () => {
+    const tenantClient = vi.fn(() => Promise.reject(new Error("denied")));
+    const { deps } = makeDeps({ tenantClient });
+    await expect(deps.resolveServerDerived(TOOLS.emailReply, { messageId: "not-a-uuid" })).rejects.toMatchObject({ code: "invalid_input" });
+    expect(tenantClient).not.toHaveBeenCalled();
+  });
+
+  it("email_reply: a read error (with or without a row) and a failed tenant client are server faults, never invalid input", async () => {
+    const plain = (e: unknown) => e instanceof Error && !(e instanceof ApprovalCanonicalError);
+    const withCode = (code: string) => (e: unknown) => plain(e) && (e as { code?: unknown }).code === code;
+    const { deps, tenant } = makeDeps();
+    for (const data of [null, { sender: "ok@example.test" }]) {
+      tenant.senderRow = { data, error: { code: "XX000" } };
+      await expect(deps.resolveServerDerived(TOOLS.emailReply, { messageId: MESSAGE_ID })).rejects.toSatisfy(withCode("XX000"));
+    }
+    const denied = makeDeps({ tenantClient: () => Promise.reject(new Error("denied")) });
+    await expect(denied.deps.resolveServerDerived(TOOLS.emailReply, { messageId: MESSAGE_ID })).rejects.toSatisfy(plain);
+    const none = makeDeps({ tenantClient: async () => null });
+    await expect(none.deps.resolveServerDerived(TOOLS.emailReply, { messageId: MESSAGE_ID })).rejects.toSatisfy(withCode("no_tenant"));
   });
 
   it("push: the connected repository and the workspace HEAD resolved FROM THE WORKSPACE PATH", async () => {
@@ -450,13 +488,13 @@ describe("createApprovalGateDeps: viewerRole", () => {
     expect(await deps.viewerRole()).toBe("member");
     for (const data of [null, undefined, "true", 1, { owner: true }]) {
       tenant.rpcAnswer = { data, error: null };
-      await expect(deps.viewerRole(), String(data)).rejects.toThrow("viewer role read failed");
+      await expect(deps.viewerRole(), String(data)).rejects.toMatchObject({ message: "viewer role read failed", code: "not_boolean" });
     }
   });
 
   it("a null tenant (a denied principal) is a failed read, never a silent member", async () => {
     const { deps } = makeDeps({ tenantClient: async () => null as never });
-    await expect(deps.viewerRole()).rejects.toThrow("viewer role read failed");
+    await expect(deps.viewerRole()).rejects.toMatchObject({ message: "viewer role read failed", code: "no_tenant" });
   });
 
   it("a read error is thrown (the gate reports it and shows the read-only card); it is never an owner", async () => {
@@ -553,6 +591,7 @@ describe("composed: factory deps -> gate -> the real kb_share_create handler, ov
       conversationId: CONVERSATION_ID,
       approval: deps,
       sendToClient: () => true,
+      reserveSlot: () => true,
       hold: async (_id, _s, wait) => wait(),
       allow: (i) => ({ behavior: "allow", updatedInput: i }),
       logDecision: () => {},

@@ -2,7 +2,7 @@
 # n=12
 # generated-from-run=incremental
 # generated-from-runs=incremental
-# default-weight-ms=1729
+# default-weight-ms=1723
 # generated-at=2026-12-14T09:50:41Z
 # generator=regenerate-shard-manifest.py v3
 # regen: python3 scripts/regenerate-shard-manifest.py --incremental --write   # suite added/removed; --runs 5 --write rebalances
@@ -419,6 +419,7 @@ plugins/soleur/test/worktree-manager-feature-spec-dir.test.sh	8
 plugins/soleur/test/worktree-manager-heal-stale-branch.test.sh	2
 plugins/soleur/test/worktree-manager-hook-deps.test.sh	11
 plugins/soleur/test/worktree-manager-install-bounded.test.sh	1
+plugins/soleur/test/worktree-manager-no-dev-fd.test.sh	8
 plugins/soleur/test/worktree-manager-porcelain-sigpipe.test.sh	4
 plugins/soleur/test/worktree-manager-safe-branch-sanitization.test.sh	3
 plugins/soleur/test/worktree-manager-sandbox-tmp-sweep.test.sh	10
@@ -434,6 +435,7 @@ scripts/allowlist-diff	6
 scripts/always-on-ledger	10
 scripts/anthropic-admin-key-6297	5
 scripts/anthropic-double-bill-8611	6
+scripts/approval-decide-ws-quiet-14596	8
 scripts/arm-token-revisit-12229	5
 scripts/assert-dependabot-drain-live	10
 scripts/assert-dependabot-drain-unit	6
@@ -528,7 +530,6 @@ scripts/followthroughs/pr-battery-gate-saving-9323	2
 scripts/followthroughs/registry-clientip-alert-7530	2
 scripts/followthroughs/sdk-bash-smoke-verdict-10548	1
 scripts/followthroughs/soleur-repo-owner-13473	9
-scripts/followthroughs/ssh-pq-kex-13771	9
 scripts/followthroughs/t5-skip-persistence-bound-7510	5
 scripts/followthroughs/tty-ack-migration-9387	7
 scripts/ga-lb-pool-soak-6027	12
@@ -677,6 +678,10 @@ scripts/measure-plan-sharp-edges-turns	3
 scripts/merge-bypass-audit	2
 scripts/monitor-streak-state	1
 scripts/no-dangling-committed-symlinks	5
+scripts/opencode-telemetry-deadman	8
+scripts/opencode-telemetry-quota-monitor	8
+scripts/openrouter-cwv-field-rum-14417	8
+scripts/openrouter-dpa-transition-14416	8
 scripts/orphan-process-reaper	4
 scripts/orphan-process-reaper-mutations	8
 scripts/plugin-delivery-canary	7
@@ -706,7 +711,6 @@ scripts/sentry-events-dataset-pins	1
 scripts/sentry-issue	3
 scripts/sentry-issue-discover	7
 scripts/sentry-uptime-billing-12911	12
-scripts/serial-source-ready-14252	8
 scripts/ship-incident-pir-gate-mutations	5
 scripts/ship-merge-mergebase-verdict-8151	7
 scripts/skill-freshness-aggregate	12

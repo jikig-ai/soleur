@@ -36,7 +36,8 @@ import {
 } from "./review-gate";
 import { getToolTier, buildGateCard, buildOfflineGateMessage, pluginToolPrefix, type ToolTier } from "./tool-tiers";
 import { isApprovalRequiredTool } from "./approval/tools";
-import { APPROVAL_UNAVAILABLE_DENY, runApprovalGate } from "./approval/gate-flow";
+import { APPROVAL_SESSION_FULL_DENY, APPROVAL_UNAVAILABLE_DENY, approvalOverCapDeny, runApprovalGate } from "./approval/gate-flow";
+import { overCapField } from "./approval/canonical";
 import { reportApprovalOp } from "./approval/ops";
 import type { ApprovalGateDeps } from "./approval/gate-types";
 import {
@@ -431,10 +432,9 @@ const PLATFORM_GATE_REJECTED_MESSAGE =
   "User rejected the action. Do not retry unless the user asks. Tell the user the action was not performed and ask how they want to proceed.";
 const PLATFORM_GATE_NON_INTERACTIVE_MESSAGE =
   "This action needs interactive approval and is not available in background sync. Do not retry.";
-const PLATFORM_GATE_TOO_MANY_PENDING_MESSAGE =
-  "Too many approvals are already waiting for the user, so this action was not performed. Tell the user to answer or decline the pending ones, then ask whether to retry. Do not retry on your own.";
-// Gated platform cards and Bash cards share ONE pending counter; past this many open cards a further gated platform call
-// is denied rather than stacking another card in front of the user.
+// Gated platform cards and Bash cards share ONE pending counter; past this many open cards (plus the slots reserved by
+// approval requests that have no card yet, #12657) a further gated platform call is denied with APPROVAL_SESSION_FULL_DENY
+// rather than stacking another card in front of the user.
 const MAX_PENDING_GATES = 5;
 const AUTONOMOUS_NOTICE_EXPIRED_MESSAGE =
   "The autonomous-mode notice was not answered, so this command was held and NOT run. Ask the user to open the notice and choose, then retry once.";
@@ -543,6 +543,11 @@ export function createCanUseTool(ctx: CanUseToolContext): CanUseTool {
   //     while another card is still waiting);
   //   - a status write that fails is mirrored to Sentry and never replaces the verdict.
   let pendingGates = 0;
+  // #12657: slots taken by approval calls that passed the cap and are creating their request, before their card is held. A
+  // separate counter on purpose: `pendingGates` decides the first and last status write, which a reservation must not move.
+  // Each call moves its own slot from here to `pendingGates` in one step (see `releaseSlot` in the gated branch).
+  let reservedGates = 0;
+  const openGates = () => pendingGates + reservedGates;
   // #11303 — the platform-tool gate reuses this helper (one lifecycle path, shared pending counter). `gateClass` only
   // selects the Sentry op labels (`GATE_STATUS_OPS`); the status policy is the same for both classes (ADR-305):
   //   - the hold write is a compare-and-set (active|waiting_for_user -> waiting_for_user) so it can never revive a
@@ -1710,40 +1715,112 @@ export function createCanUseTool(ctx: CanUseToolContext): CanUseTool {
         const gateCard = buildGateCard(toolName, toolInput);
         if ("deny" in gateCard) {
           log.warn(
-            { sec: true, tool: toolName, tier, decision: "platform-gate-unreviewable", repo: `${ctx.repoOwner}/${ctx.repoName}` },
+            {
+              sec: true,
+              tool: toolName,
+              tier,
+              decision: "platform-gate-unreviewable",
+              // The first field over its cap, by name. A hint, not the deny reason: the card counts UTF-16 units, so it can refuse
+              // a text of many emoji that is under the cap here, and a malformed address is refused first.
+              overCapField: isApprovalRequiredTool(toolName) ? (overCapField(toolName, toolInput)?.field ?? null) : null,
+              conversationId: ctx.conversationId,
+              repo: `${ctx.repoOwner}/${ctx.repoName}`,
+            },
             "Platform tool gate refused: the input could not be shown in full for review",
           );
           logPermissionDecision("canUseTool-platform-gated", toolName, "deny", "input not reviewable");
           return { behavior: "deny" as const, message: gateCard.deny };
         }
 
-        // Stacked cards are bounded: Bash and platform gates count together.
-        if (pendingGates >= MAX_PENDING_GATES) {
+        // #11534: an input over its cap is refused before a card exists, with the approval queue on or off, so nobody approves
+        // a card the tool would then refuse. The report names the field, never the value or its length.
+        const overCap = isApprovalRequiredTool(toolName) ? overCapField(toolName, toolInput) : null;
+        if (overCap) {
+          reportApprovalOp("invalidInput", null, {
+            toolName,
+            conversationId: ctx.conversationId,
+            workspaceId: deps.approval?.workspaceId,
+            userId: ctx.userId,
+            extra: { stage: "cap", field: overCap.field },
+          });
+          logPermissionDecision("canUseTool-platform-gated", toolName, "deny", "input over its limit");
+          return { behavior: "deny" as const, message: approvalOverCapDeny(toolName, overCap) };
+        }
+
+        // Stacked cards are bounded: Bash and platform gates count together, and so do reserved slots.
+        if (openGates() >= MAX_PENDING_GATES) {
           log.warn(
-            { sec: true, tool: toolName, tier, decision: "platform-gate-too-many-pending", repo: `${ctx.repoOwner}/${ctx.repoName}` },
+            {
+              sec: true,
+              tool: toolName,
+              tier,
+              decision: "platform-gate-too-many-pending",
+              held: pendingGates,
+              reserved: reservedGates,
+              conversationId: ctx.conversationId,
+              repo: `${ctx.repoOwner}/${ctx.repoName}`,
+            },
             "Platform tool gate refused: too many approvals are already waiting",
           );
           logPermissionDecision("canUseTool-platform-gated", toolName, "deny", "too many pending approvals");
-          return { behavior: "deny" as const, message: PLATFORM_GATE_TOO_MANY_PENDING_MESSAGE };
+          return { behavior: "deny" as const, message: APPROVAL_SESSION_FULL_DENY };
         }
 
         // #4672 — the durable, action-bound approval flow for the slice-1 tools. `null` = flag off or unreadable: fall
         // through to the in-memory review gate below (Owner only, #12597). Anything else is the final verdict (allow only on a
         // consumed approval; every error, timeout and abort is a static deny).
         if (deps.approval && isApprovalRequiredTool(toolName)) {
-          const approvalVerdict = await runApprovalGate({
-            toolName,
-            toolInput,
-            callSignal: options.signal,
-            controllerSignal: ctx.controllerSignal,
-            userId: ctx.userId,
-            conversationId: ctx.conversationId,
-            approval: deps.approval,
-            sendToClient: deps.sendToClient,
-            hold: (approvalId, signal, wait) => holdForUser(approvalId, signal, [], { gateClass: "platform", wait }),
-            allow,
-            logDecision: (name, decision, reason) => logPermissionDecision("canUseTool-platform-gated", name, decision, reason),
-          });
+          // This call's reserved slot (#12657). Given back exactly once: when its card is held, or on any earlier exit.
+          let reserved = false;
+          const releaseSlot = () => {
+            if (!reserved) return;
+            reserved = false;
+            reservedGates -= 1;
+          };
+          let approvalVerdict: PermissionResult | null;
+          try {
+            approvalVerdict = await runApprovalGate({
+              toolName,
+              toolInput,
+              callSignal: options.signal,
+              controllerSignal: ctx.controllerSignal,
+              userId: ctx.userId,
+              conversationId: ctx.conversationId,
+              approval: deps.approval,
+              sendToClient: deps.sendToClient,
+              reserveSlot: () => {
+                if (openGates() >= MAX_PENDING_GATES) {
+                  log.warn(
+                    {
+                      sec: true,
+                      tool: toolName,
+                      tier,
+                      decision: "platform-gate-too-many-pending",
+                      stage: "reserve",
+                      held: pendingGates,
+                      reserved: reservedGates,
+                      // No `repo`: Privacy Policy 4.15 does not list it (counsel review #11534, C1).
+                      conversationId: ctx.conversationId,
+                    },
+                    "Platform tool gate refused: too many approvals are already waiting",
+                  );
+                  return false;
+                }
+                reservedGates += 1;
+                reserved = true;
+                return true;
+              },
+              // The reservation becomes the held card: holdForUser counts it before its first await.
+              hold: (approvalId, signal, wait) => {
+                releaseSlot();
+                return holdForUser(approvalId, signal, [], { gateClass: "platform", wait });
+              },
+              allow,
+              logDecision: (name, decision, reason) => logPermissionDecision("canUseTool-platform-gated", name, decision, reason),
+            });
+          } finally {
+            releaseSlot();
+          }
           if (approvalVerdict !== null) return approvalVerdict;
         }
 
@@ -1849,7 +1926,7 @@ export function createCanUseTool(ctx: CanUseToolContext): CanUseTool {
           }
           // The role read is an await, so a call that passed the cap check above may find the cap full when it resumes (CTO
           // F10). Nothing is awaited from here to holdForUser's increment, so this re-check is exact; keep it that way.
-          if (pendingGates >= MAX_PENDING_GATES) {
+          if (openGates() >= MAX_PENDING_GATES) {
             log.warn(
               {
                 sec: true,
@@ -1857,13 +1934,15 @@ export function createCanUseTool(ctx: CanUseToolContext): CanUseTool {
                 tier,
                 decision: "platform-gate-too-many-pending",
                 stage: "after-role-read",
+                held: pendingGates,
+                reserved: reservedGates,
                 conversationId: ctx.conversationId,
                 repo: `${ctx.repoOwner}/${ctx.repoName}`,
               },
               "Platform tool gate refused: too many approvals are already waiting",
             );
             logPermissionDecision("canUseTool-platform-gated", toolName, "deny", "too many pending approvals");
-            return { behavior: "deny" as const, message: PLATFORM_GATE_TOO_MANY_PENDING_MESSAGE };
+            return { behavior: "deny" as const, message: APPROVAL_SESSION_FULL_DENY };
           }
           ownerCheckedDeps = approvalDeps;
           // Card emission is otherwise logged only at info (not shipped): this warn is the production trace of every legacy

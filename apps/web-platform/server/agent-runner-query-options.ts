@@ -37,6 +37,7 @@ import { buildAgentEnv, type AgentCredential } from "./agent-env";
 import { agentSessionTmpDir } from "./agent-session-tmp";
 import { makeSandboxedSpawn, outerWrapEnabled } from "./agent-outer-wrap";
 import { assertShimEnforced } from "./agent-shim-enforcement";
+import { applyModelRelay } from "./model-relay";
 import { resolveWorkspaceMode, type WorkspaceMode } from "./workspace-mode";
 import { assertTrustedPluginPath, getPluginPath } from "./plugin-path";
 import { mirrorWarnWithDebounce, warnSilentFallback } from "./observability";
@@ -421,6 +422,7 @@ export function buildAgentQueryOptions(
     // sandbox config below, and `checkSeccompAgreement` checks the pair before the query is built.
     sandboxUnixDeny: args.sandboxUnixDeny,
   });
+  applyModelRelay(agentEnv);
   const buildAgentEnvHome = agentEnv.HOME ?? "/home/soleur";
 
   const opts: any = {
