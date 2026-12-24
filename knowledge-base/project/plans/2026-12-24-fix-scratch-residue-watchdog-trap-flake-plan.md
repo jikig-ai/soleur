@@ -311,17 +311,17 @@ None. No open code-review issue names `test-scratch-residue`.
 
 ## Acceptance Criteria
 
-- [ ] H5a, H5b and H5d are red and H5c is green on the old functions; all four are green on the new ones. Shown on the dev
+- [x] H5a, H5b and H5d are red and H5c is green on the old functions; all four are green on the new ones. Shown on the dev
       host and on bash 5.2.21.
-- [ ] The full suite prints `OK: 236/236` on the dev host. The CI leg prints `OK: 228/228`, because the two vitest leaves are
+- [x] The full suite prints `OK: 236/236` on the dev host. The CI leg prints `OK: 228/228`, because the two vitest leaves are
       skipped there.
-- [ ] Mutation rows 1-8 each turn the named row red, and the file is restored after each one.
-- [ ] The runner stress job shows at least one loss for the `origin/main` functions, and 0 losses in at least 300 calls for
+- [x] Mutation rows 1-8 each turn the named row red, and the file is restored after each one.
+- [x] The runner stress job shows at least one loss for the `origin/main` functions, and 0 losses in at least 300 calls for
       the PR's functions, with an expected old-code loss count of at least 5 over the same number of calls.
-- [ ] All 50 matrix runs are reported in the PR body, and any red one is handled by the Phase 4 table.
-- [ ] `--rows 28-28` passes, and T14 passes on a host where its live arm runs.
-- [ ] The PR's diff has no file under `.github/workflows/`, and the probe branch is deleted.
-- [ ] The PR body says `Closes #13330`, names both out-of-scope comments, and says #14252 is retried separately.
+- [x] All 50 matrix runs are reported in the PR body, and any red one is handled by the Phase 4 table.
+- [x] `--rows 28-28` passes, and T14 passes on a host where its live arm runs.
+- [x] The PR's diff has no file under `.github/workflows/`, and the probe branch is deleted.
+- [x] The PR body says `Closes #13330`, names both out-of-scope comments, and says #14252 is retried separately.
 
 ## Domain Review
 

@@ -20,21 +20,21 @@ lane: cross-domain
 
 - [x] 3.1 Full suite on the dev host (about 2 minutes): `OK: 236/236`.
 - [x] 3.2 H5 rows and the old-against-new stress in Docker `ubuntu:24.04`.
-- [ ] 3.3 Mutation rows 1-8, restoring the file after each.
+- [x] 3.3 Mutation rows 1-8, restoring the file after each.
 - [x] 3.4 `scripts/test-all-affected.test.sh --rows 28-28`, and `memory-backstop.test.sh` with T14 live.
-- [ ] 3.5 `shellcheck`, `scripts/lint-trap-tempfile-ownership.py`, then the affected gate.
+- [x] 3.5 `shellcheck`, `scripts/lint-trap-tempfile-ownership.py`, then the affected gate.
 
 ## 4. Runner evidence
 
-- [ ] 4.1 Prepush secret scan, then push the PR branch.
-- [ ] 4.2 Build the probe workflow on `probe-13330-scratch-residue`, with the leaf-log tail edit, run `actionlint` and the secret scan, and push once.
-- [ ] 4.3 Watch the run with Monitor. Record the stress counts (expected old-code losses at least 5) and all 50
+- [x] 4.1 Prepush secret scan, then push the PR branch.
+- [x] 4.2 Build the probe workflow on `probe-13330-scratch-residue`, with the leaf-log tail edit, run `actionlint` and the secret scan, and push once.
+- [x] 4.3 Watch the run with Monitor. Record the stress counts (expected old-code losses at least 5) and all 50
       results.
-- [ ] 4.4 Handle any red run by the plan's Phase 4 table. Delete the probe branch.
+- [x] 4.4 Handle any red run by the plan's Phase 4 table. Delete the probe branch.
 
 ## 5. Close-out
 
 - [ ] 5.1 Write the learning file in the compound step.
-- [ ] 5.2 PR body: measurements, probe link, both out-of-scope notes, `Closes #13330`.
+- [x] 5.2 PR body: measurements, probe link, both out-of-scope notes, `Closes #13330`.
 - [ ] 5.3 CI's required `test` check is green on the pushed head.
 - [ ] 5.4 After merge, comment on #13330 naming the two other mechanisms.

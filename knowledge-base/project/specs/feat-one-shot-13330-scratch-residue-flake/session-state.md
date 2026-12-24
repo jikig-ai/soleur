@@ -30,3 +30,9 @@
 - constraint: issues need the meta/machinery label plus User-Impact:/Fix-Size:/Mandated-By: lines, with bodies under .soleur/runs/<run>/
 - constraint: dispatch workflows one at a time, each watched with Monitor
 - constraint: after it merges, retry #14252 from branch feat-one-shot-14252-pr-b-test-jobs-2; merge main first, then re-measure both arms; do not reuse the old numbers or adopt W=2 prices
+
+## Work Phase
+- Status: complete. PR #14627 (draft).
+- Affected gate: rc 6, budget-deferred (queued behind another session, then hit the 2400 s budget with no red recorded). This is not a pass: CI's `test` check is the authoritative gate. The two suites it killed pass on their own.
+- Runner evidence: suite 50/50 (run 51552313798). Stress, pooled over runs 51552313798 and 51555129085: old 283 lost of 179,305 calls; new 0 of 6,980 (about 11 expected at the old rate). The first stress run alone was inconclusive.
+- The probe branch is deleted, local and remote.
