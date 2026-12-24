@@ -4934,7 +4934,7 @@ cleanup_claude_tmp() {
   fi
 
   if ! _proc_lists_processes; then
-    echo "SOLEUR_CLAUDE_TMP skipped reason=no-process-list — cannot tell which sessions are running"
+    echo "cleanup-tmp skipped: no process list, so it cannot tell which sessions are running"
     return 0
   fi
 
@@ -4943,7 +4943,7 @@ cleanup_claude_tmp() {
   local -a _claude_pids=()
   # pgrep: 1 = no match, anything above = it did not run, and then every session would look finished.
   _read_output _claude_pids $'\n' pgrep -u "$uid" -x claude 2>/dev/null || (( $? == 1 )) || {
-    echo "SOLEUR_CLAUDE_TMP skipped reason=pgrep-failed — cannot tell which sessions are running"
+    echo "cleanup-tmp skipped: pgrep failed, so it cannot tell which sessions are running"
     return 0
   }
   for pid in "${_claude_pids[@]}"; do
