@@ -4,7 +4,7 @@ import React, { useState, useRef, useEffect, useCallback, useMemo } from "react"
 import { useSearchParams, usePathname } from "next/navigation";
 import { usePendingRouter } from "@/hooks/use-pending-router";
 import { NavLink } from "@/components/ui/nav-link";
-import { useWebSocket } from "@/lib/ws-client";
+import { useWebSocket, type ApprovalDecideInput } from "@/lib/ws-client";
 import type { ConversationContext, AttachmentRef } from "@/lib/types";
 import { ErrorCard } from "@/components/ui/error-card";
 import { DelegationErrorCard, isDelegationError } from "@/components/chat/delegation-error-card";
@@ -492,15 +492,13 @@ export function ChatSurface({
     [sendReviewGateResponse],
   );
 
-  // #4672 — the Owner's decision on a durable approval card. False = nothing was sent (socket not open): the card shows
-  // a static error. Never an optimistic state: the card settles only from the server's approval_status reply.
+  // #4672 — the Owner's decision on a durable approval card. False = no usable answer: the card shows a static error. Never an
+  // optimistic state: the card settles only from the server's answer, which the hook has applied when this resolves.
   const handleApprovalDecide = useCallback(
-    (approvalId: string, decision: "approve" | "deny", shownActionSha256?: string): boolean => {
-      // The three-argument call only for a vend Approve; every other decide keeps its two-argument shape.
-      const sent =
-        shownActionSha256 !== undefined ? sendApprovalDecide(approvalId, decision, shownActionSha256) : sendApprovalDecide(approvalId, decision);
-      if (sent) setShowNotificationPrompt(true);
-      return sent;
+    async (input: ApprovalDecideInput): Promise<boolean> => {
+      const kind = await sendApprovalDecide(input);
+      if (kind === "settled") setShowNotificationPrompt(true);
+      return kind !== "failed" && kind !== "signed_out";
     },
     [sendApprovalDecide],
   );
@@ -1399,7 +1397,15 @@ export function ChatSurface({
                           : undefined
                       }
                       actionSha256={msg.actionSha256}
-                      onDecide={(decision, shown) => handleApprovalDecide(msg.approvalId, decision, shown)}
+                      onDecide={(decision, shown) =>
+                        handleApprovalDecide({
+                          approvalId: msg.approvalId,
+                          conversationId: msg.conversationId,
+                          decision,
+                          // Only a vend Approve carries the hash that was on screen.
+                          ...(shown !== undefined ? { shownActionSha256: shown } : {}),
+                        })
+                      }
                     />
                   );
                   break;

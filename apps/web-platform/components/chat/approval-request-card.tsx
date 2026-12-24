@@ -53,9 +53,6 @@ import type {
   ApprovalWireStatus,
 } from "@/lib/types";
 
-/** How long the card waits for the server's reply to a decide before it stops waiting and shows the static error. */
-export const APPROVAL_DECIDE_REPLY_TIMEOUT_MS = 20_000;
-
 export interface ApprovalRequestCardProps {
   approvalId: string;
   /**
@@ -96,8 +93,8 @@ export interface ApprovalRequestCardProps {
   /** Name and role of whoever decided first, for the loser state. Absent = the neutral wording (the wire does not carry it). */
   alreadyDecidedBy?: { name: string; role: string } | null;
   /**
-   * Sends the decision. Return false (or throw) when it could not be sent at all. A true result means "accepted, the
-   * outcome will arrive as a prop change" (status / decideOutcome): the buttons stay locked until then.
+   * Sends the decision and resolves when the server's answer is applied to this card's props. Return false (or throw) when
+   * there is no usable answer: the card then shows the static error.
    */
   onDecide: (decision: ApprovalDecisionWire, shownActionSha256?: string) => boolean | Promise<boolean>;
   /**
@@ -498,36 +495,19 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
   }, [pendingState]);
   const expiry = formatExpiry(expiresAt, now());
 
-  // --- decide. Two phases, both fail closed:
-  //   1. SEND (usePendingAction: double-submit guard, 30 s watchdog, focus restore): onDecide returns false or throws =>
-  //      static error, buttons unlock, card unchanged.
-  //   2. AWAIT THE SERVER'S WORD: the buttons stay locked while this card's status / decideOutcome still equal what they
-  //      were when the decision was sent. The lock is DERIVED from props (no effect to clear), so a reply that lands at
-  //      any moment unlocks it, and a reply that never arrives ends in the static error after the reply timeout. The wait
-  //      is deliberately NOT inside the transition: React holds state updates made inside a transition's async action
-  //      until the action finishes, so waiting there for a prop change would deadlock.
+  // --- decide (usePendingAction: double-submit guard, 30 s watchdog, focus restore). Fails closed: onDecide returns false or
+  // throws => static error, buttons unlock, card unchanged. The buttons are locked only while a request is in flight.
   const [choice, setChoice] = useState<ApprovalDecisionWire | null>(null);
-  const [sentAt, setSentAt] = useState<{ status: ApprovalWireStatus; decideOutcome?: ApprovalDecideOutcomeWire } | null>(null);
-  const [timedOut, setTimedOut] = useState(false);
-  const awaitingReply = sentAt !== null && sentAt.status === status && sentAt.decideOutcome === decideOutcome;
+  // What the card showed when the decision was sent. Once the server says something else, the error line is out of date.
+  const [sentFrom, setSentFrom] = useState<{ status: ApprovalWireStatus; decideOutcome?: ApprovalDecideOutcomeWire } | null>(null);
 
-  useEffect(() => {
-    if (!awaitingReply) return;
-    const t = setTimeout(() => {
-      setSentAt(null);
-      setTimedOut(true);
-    }, APPROVAL_DECIDE_REPLY_TIMEOUT_MS);
-    return () => clearTimeout(t);
-  }, [awaitingReply]);
-
-  const { run, pending, error } = usePendingAction(async (decision: ApprovalDecisionWire) => {
+  const { run, pending: locked, error } = usePendingAction(async (decision: ApprovalDecisionWire) => {
     // The hash goes with a vend Approve only, exactly as received; every other decide is the one-argument call.
     const shown = decision === "approve" && vend !== undefined ? actionSha256 : undefined;
     const sent = await (shown !== undefined ? onDecide(decision, shown) : onDecide(decision));
-    if (!sent) throw new Error("approval decide was not sent");
-    setSentAt({ status, decideOutcome });
+    if (!sent) throw new Error("approval decide was not confirmed");
   });
-  const locked = pending || awaitingReply;
+  const showError = error !== null && sentFrom !== null && sentFrom.status === status && sentFrom.decideOutcome === decideOutcome;
 
   // AC-B16 (frame 03C): when the broker refusal lands, the Approve the Owner pressed is gone; focus moves to Deny once it is
   // enabled again, so a keyboard or screen-reader user is not left on the page body. The role=alert node announces itself.
@@ -544,7 +524,7 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
   }, [brokerOff, locked]);
   const decide = (decision: ApprovalDecisionWire) => {
     setChoice(decision);
-    setTimedOut(false);
+    setSentFrom({ status, decideOutcome });
     run(decision);
   };
 
@@ -901,7 +881,7 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
         </div>
       )}
 
-      {(error || timedOut) && (
+      {showError && (
         <p role="alert" data-testid="approval-decide-error" className="mt-3 text-sm text-red-400">
           {APPROVAL_STATE_COPY.decideFailed}
         </p>

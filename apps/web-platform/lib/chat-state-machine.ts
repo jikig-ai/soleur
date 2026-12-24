@@ -228,7 +228,7 @@ export interface ChatApprovalMessage extends ChatMessageBase {
   requester?: string;
   /** True while the agent is still inside its in-session wait; false once it stopped waiting. */
   agentWaiting: boolean;
-  /** Set on the reply to this socket's own `approval_decide` (conflict / expired / closed explain a refusal). */
+  /** Set from the answer to this viewer's own decision (conflict / expired / closed explain a refusal). */
   decideOutcome?: ApprovalDecideOutcomeWire;
   /** The row stays approved but can never be used (decider no longer an Owner, or requester left): the card must not say "ask again". */
   approvalUnusable?: boolean;
@@ -1653,11 +1653,17 @@ export function applyStreamEvent(
       if (!old || old.type !== "approval_request") {
         return { messages: prev, activeStreams, workflow: priorWorkflow, spawnIndex: priorSpawnIndex };
       }
+      // #14596: the answer to a decision comes over HTTP and the agent's frames over the socket, in any order. A final status
+      // stays, and `approved` never goes back to `pending`. The outcome of an event refused this way fills an empty place only,
+      // and never says "nothing was recorded" (`stale`, `broker_off`) on a request that is decided.
+      const isFinal = old.status !== "pending" && old.status !== "approved";
+      const refused = event.status !== old.status && (isFinal || (old.status === "approved" && event.status === "pending"));
+      const nothingRecorded = event.outcome === "stale" || event.outcome === "broker_off";
       const updated = prev.slice();
       updated[idx] = {
         ...old,
-        status: event.status,
-        decideOutcome: event.outcome ?? old.decideOutcome,
+        status: refused ? old.status : event.status,
+        decideOutcome: refused ? (old.decideOutcome ?? (nothingRecorded ? undefined : event.outcome)) : (event.outcome ?? old.decideOutcome),
         agentWaiting: event.agentWaiting ?? old.agentWaiting,
         approvalUnusable: event.unusable ?? old.approvalUnusable,
       };

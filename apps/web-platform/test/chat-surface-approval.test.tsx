@@ -20,6 +20,9 @@ vi.mock("@/hooks/use-team-names", () => ({
   useTeamNames: () => createUseTeamNamesMock({ getDisplayName: (id: DomainLeaderId) => id.toUpperCase() }),
   TeamNamesProvider: ({ children }: { children: React.ReactNode }) => children,
 }));
+vi.mock("@/components/chat/notification-prompt", () => ({
+  NotificationPrompt: ({ visible }: { visible: boolean }) => (visible ? <div data-testid="notification-prompt" /> : null),
+}));
 const mockSearchParams = new URLSearchParams();
 vi.mock("next/navigation", () => ({
   useSearchParams: () => mockSearchParams,
@@ -82,12 +85,12 @@ describe("approval card in the thread", () => {
     expect(screen.getByText("Waiting for the workspace Owner")).toBeInTheDocument();
   });
 
-  it("Approve sends approval_decide through the hook with the approval id and the closed enum", async () => {
+  it("Approve goes to the hook with the approval id, the card's conversation and the closed enum", async () => {
     await renderStreaming([userMsg, card(ID1)]);
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     });
-    expect(wsReturn.sendApprovalDecide).toHaveBeenCalledWith(ID1, "approve");
+    expect(wsReturn.sendApprovalDecide).toHaveBeenCalledWith({ approvalId: ID1, conversationId: "test-id", decision: "approve" });
   });
 
   it("Deny sends the deny decision", async () => {
@@ -95,16 +98,31 @@ describe("approval card in the thread", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Deny" }));
     });
-    expect(wsReturn.sendApprovalDecide).toHaveBeenCalledWith(ID1, "deny");
+    expect(wsReturn.sendApprovalDecide).toHaveBeenCalledWith({ approvalId: ID1, conversationId: "test-id", decision: "deny" });
   });
 
-  it("a socket that is not open (hook returns false) shows the static error and no optimistic state", async () => {
-    await renderStreaming([userMsg, card(ID1)], { sendApprovalDecide: vi.fn(() => false) });
+  it.each([["failed"], ["signed_out"]] as const)("a decision that ends in %s shows the static error, no optimistic state and no notification prompt", async (kind) => {
+    await renderStreaming([userMsg, card(ID1)], { sendApprovalDecide: vi.fn(async () => kind) });
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     });
     expect(screen.getByTestId("approval-decide-error")).toBeInTheDocument();
     expect(screen.getByTestId("approval-request-card").getAttribute("data-approval-state")).toBe("pending_owner");
+    expect(screen.queryByTestId("notification-prompt")).toBeNull();
+  });
+
+  it.each([
+    ["settled", true],
+    ["stale", false],
+    ["broker_off", false],
+  ] as const)("a decision that ends in %s shows no error; the notification prompt appears: %s", async (kind, prompted) => {
+    await renderStreaming([userMsg, card(ID1)], { sendApprovalDecide: vi.fn(async () => kind) });
+    expect(screen.queryByTestId("notification-prompt")).toBeNull();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    });
+    expect(screen.queryByTestId("approval-decide-error")).toBeNull();
+    expect(screen.queryByTestId("notification-prompt") !== null).toBe(prompted);
   });
 
   it("the older of two pending cards for the same tool shows the newer-request banner, the newer one does not", async () => {
@@ -131,7 +149,7 @@ describe("approval card in the thread", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Revoke approval" }));
     });
-    expect(wsReturn.sendApprovalDecide).toHaveBeenCalledWith(ID1, "deny");
+    expect(wsReturn.sendApprovalDecide).toHaveBeenCalledWith({ approvalId: ID1, conversationId: "test-id", decision: "deny" });
   });
 
   it("a revoked card renders the revoked state with no buttons", async () => {

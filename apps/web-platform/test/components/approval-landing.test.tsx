@@ -22,6 +22,10 @@ const initial = {
   revoked: false,
 };
 
+// The shared client reads the browser's session before it sends (#14596). Its own test runs the real auth client.
+vi.mock("@/lib/supabase/client", () => ({ createClient: () => ({ auth: { getSession: async () => ({ data: { session: null } }) } }) }));
+vi.mock("@/lib/client-observability", () => ({ warnSilentFallback: vi.fn(), reportSilentFallback: vi.fn() }));
+
 let fetchMock: ReturnType<typeof vi.fn>;
 beforeEach(() => {
   fetchMock = vi.fn();
@@ -115,6 +119,27 @@ describe("ApprovalLanding", () => {
       expect((screen.getByRole("button", { name: "Approve" }) as HTMLButtonElement).disabled).toBe(false);
     });
   }
+
+  // #14596: the reload goes through the middleware, which brings the Owner back to this request after sign-in.
+  it.each([
+    ["401", { error: "Unauthorized" }, 401],
+    ["the typed refusal", { error: "web_session_required" }, 403],
+  ])("signed out (%s): the page reloads, the card stays pending", async (_name, body, status) => {
+    const reload = vi.fn();
+    const original = Object.getOwnPropertyDescriptor(window, "location") as PropertyDescriptor;
+    Object.defineProperty(window, "location", { configurable: true, value: { ...window.location, reload } });
+    try {
+      fetchMock.mockResolvedValue(json(body, false, status));
+      render(<ApprovalLanding approvalId={ID} view={view} initial={initial} requestCount={1} />);
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      });
+      await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+      expect(state()).toBe("pending_owner");
+    } finally {
+      Object.defineProperty(window, "location", original);
+    }
+  });
 
   it("renders the details-removed card for a scrubbed row (no buttons)", () => {
     render(<ApprovalLanding approvalId={ID} view={null} initial={{ ...initial, status: "expired", decidedAt: null }} requestCount={1} />);

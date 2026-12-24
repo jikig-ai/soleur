@@ -7,7 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { ApprovalRequestCard, APPROVAL_DECIDE_REPLY_TIMEOUT_MS, type ApprovalRequestCardProps } from "@/components/chat/approval-request-card";
+import { ApprovalRequestCard, type ApprovalRequestCardProps } from "@/components/chat/approval-request-card";
 import { canonicalizeAction } from "@/server/approval/canonical";
 import { renderApprovalView } from "@/server/approval/render";
 import { SAMPLES, TOOLS } from "../approval/fixtures";
@@ -240,7 +240,8 @@ describe("deciding (fail closed)", () => {
   });
 
   it("locks both buttons while the decision is in flight and shows 'Approving…' with no optimistic state", async () => {
-    const onDecide = vi.fn(() => true);
+    let finish: (ok: boolean) => void = () => {};
+    const onDecide = vi.fn(() => new Promise<boolean>((r) => (finish = r)));
     render(<ApprovalRequestCard {...props({ onDecide })} />);
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Approve" }));
@@ -250,6 +251,8 @@ describe("deciding (fail closed)", () => {
     expect(approve.getAttribute("aria-busy")).toBe("true");
     expect((screen.getByRole("button", { name: "Deny" }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText("Recording your decision…")).toBeTruthy();
+    // React ties later transitions to an unfinished one, also across tests: end it.
+    await act(async () => finish(true));
   });
 
   it("a double click sends one decision", async () => {
@@ -286,22 +289,44 @@ describe("deciding (fail closed)", () => {
     expect(state()).toBe("pending_owner");
   });
 
-  it("a reply that never arrives ends in the static error after the reply timeout (no hang, no approved state)", async () => {
-    vi.useFakeTimers();
-    const onDecide = vi.fn(() => true);
-    render(<ApprovalRequestCard {...props({ onDecide })} />);
+  // #14596: a true result means the answer is already applied, so nothing is left to wait for.
+  it("is never locked without a request in flight: a settled send whose card did not change unlocks at once, with no error", async () => {
+    render(<ApprovalRequestCard {...props({ onDecide: vi.fn(async () => true) })} />);
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     });
+    expect((screen.getByRole("button", { name: "Approve" }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole("button", { name: "Deny" }) as HTMLButtonElement).disabled).toBe(false);
     expect(screen.queryByTestId("approval-decide-error")).toBeNull();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(APPROVAL_DECIDE_REPLY_TIMEOUT_MS + 200);
-    });
-    expect(screen.getByTestId("approval-decide-error")).toBeTruthy();
-    expect(state()).toBe("pending_owner");
   });
 
-  it("a reply that lands BEFORE the wait starts is not missed (async onDecide that settles the card itself)", async () => {
+  it("the error line goes when the card changes after the failed send, and stays while it does not", async () => {
+    const onDecide = vi.fn(async () => false);
+    const { rerender } = render(<ApprovalRequestCard {...props({ onDecide })} />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    });
+    rerender(<ApprovalRequestCard {...props({ onDecide, requestCount: 2 })} />);
+    expect(screen.getByTestId("approval-decide-error")).toBeTruthy();
+    rerender(<ApprovalRequestCard {...props({ onDecide, status: "consumed", agentWaiting: false })} />);
+    expect(state()).toBe("released");
+    expect(screen.queryByTestId("approval-decide-error")).toBeNull();
+  });
+
+  it("a send that fails after the agent's own frame settled the card shows no error line", async () => {
+    let finish: (ok: boolean) => void = () => {};
+    const onDecide = vi.fn(() => new Promise<boolean>((r) => (finish = r)));
+    const { rerender } = render(<ApprovalRequestCard {...props({ onDecide })} />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    });
+    rerender(<ApprovalRequestCard {...props({ onDecide, status: "consumed", agentWaiting: false })} />);
+    await act(async () => finish(false));
+    expect(state()).toBe("released");
+    expect(screen.queryByTestId("approval-decide-error")).toBeNull();
+  });
+
+  it("an async onDecide that settles the card itself ends in the settled state, with no error", async () => {
     let setProps: (p: Partial<ApprovalRequestCardProps>) => void = () => {};
     function Harness() {
       const [over, set] = useState<Partial<ApprovalRequestCardProps>>({});

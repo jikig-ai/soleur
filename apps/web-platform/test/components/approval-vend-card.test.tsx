@@ -304,6 +304,8 @@ describe("broker off (AC-B16, CPO P-e, frame 03C)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(onDecide).toHaveBeenCalledTimes(1));
     rerender(<ApprovalRequestCard {...props({ onDecide, decideOutcome: "broker_off" })} />);
+    // #14596: with nothing in flight the button is not locked again, also when the same card is sent once more.
+    expect((screen.getByRole("button", { name: "Deny" }) as HTMLButtonElement).disabled).toBe(false);
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Deny" })));
     fireEvent.click(screen.getByRole("button", { name: "Deny" }));
     await waitFor(() => expect(onDecide).toHaveBeenCalledTimes(2));

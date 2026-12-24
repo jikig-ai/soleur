@@ -36,6 +36,7 @@ import {
   sessionEndedCopy,
 } from "@/lib/session-ended-copy";
 import { reportSilentFallback, warnSilentFallback } from "@/lib/client-observability";
+import { sendApprovalDecision, type ApprovalDecideRequest, type ApprovalDecideResult } from "@/lib/approval-decide-client";
 import * as Sentry from "@sentry/nextjs";
 import { STUCK_TIMEOUT_MS, CONVERSATION_NOT_FOUND_MESSAGE } from "@/lib/ws-constants";
 import { CC_ROUTER_LEADER_ID } from "@/lib/cc-router-id";
@@ -104,6 +105,9 @@ export interface ResumedFrom {
   messageCount: number;
 }
 
+/** One decision from a chat card, with the conversation the card belongs to. */
+export type ApprovalDecideInput = Omit<ApprovalDecideRequest, "uiSurface"> & { conversationId: string };
+
 interface UseWebSocketReturn {
   messages: ChatMessage[];
   startSession: (optsOrLeaderId?: StartSessionOptions | DomainLeaderId, context?: ConversationContext) => void;
@@ -114,9 +118,9 @@ interface UseWebSocketReturn {
   sendMessage: (content: string, attachments?: AttachmentRef[]) => boolean;
   /** `false` = the frame was NOT sent (closed/torn-down socket): the card stays actionable. */
   sendReviewGateResponse: (gateId: string, selection: string) => boolean;
-  /** #4672 — the Owner's decision on a durable approval request. Returns false when the socket is not open (nothing was
-   *  sent): the card then shows a static error and never an optimistic state. The reply arrives as `approval_status`. */
-  sendApprovalDecide: (approvalId: string, decision: "approve" | "deny", shownActionSha256?: string) => boolean;
+  /** #4672, #14596 — the Owner's decision on a durable approval request, sent over HTTP with the Owner's own web session. The
+   *  card changes only from the server's answer, which is applied before this resolves. Never throws. */
+  sendApprovalDecide: (req: ApprovalDecideInput) => Promise<ApprovalDecideResult["kind"]>;
   /** feat-bash-autonomous-default-on: client→server ack for the first-run
    *  autonomous-mode disclosure soft-gate. Selection is "Got it" /
    *  "Keep autonomous on" / "Ask me each time". Releases the held command. */
@@ -2302,24 +2306,36 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
     [sendGateFrame],
   );
 
-  const sendApprovalDecide = useCallback(
-    (approvalId: string, decision: "approve" | "deny", shownActionSha256?: string): boolean => {
-      const ws = wsRef.current;
-      if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-      // No optimistic dispatch: the card settles only from the server's approval_status reply (fail closed). The shown hash
-      // is a key only when the vend card sent one (#11637 PR-3a): a tool-call decide frame is unchanged.
-      ws.send(
-        JSON.stringify({
-          type: "approval_decide",
-          approvalId,
-          decision,
-          ...(shownActionSha256 !== undefined ? { shownActionSha256 } : {}),
-        } satisfies WSMessage),
-      );
-      return true;
-    },
-    [],
-  );
+  // False once the chat is left. Not `mountedRef`: a torn-down socket clears that one while the card is still on screen.
+  const onScreenRef = useRef(true);
+  useEffect(() => {
+    onScreenRef.current = true;
+    return () => {
+      onScreenRef.current = false;
+    };
+  }, []);
+
+  const sendApprovalDecide = useCallback(async ({ conversationId: cardConversationId, ...req }: ApprovalDecideInput) => {
+    const answer = await sendApprovalDecision({ ...req, uiSurface: "chat" });
+    if (!onScreenRef.current || answer.kind === "failed") return answer.kind;
+    if (answer.kind === "signed_out") {
+      window.location.assign("/login");
+      return answer.kind;
+    }
+    // `stale` and `broker_off` recorded nothing: the request is still pending. A card that is not on screen is not touched
+    // (the reducer finds it by approval id). With no open socket nobody can say that the agent still waits.
+    dispatch({
+      type: "stream_event",
+      msg: {
+        type: "approval_status",
+        approvalId: req.approvalId,
+        conversationId: cardConversationId,
+        ...(answer.kind === "settled" ? { status: answer.status, outcome: answer.outcome } : { status: "pending", outcome: answer.kind }),
+        ...(wsRef.current?.readyState === WebSocket.OPEN ? {} : { agentWaiting: false }),
+      },
+    });
+    return answer.kind;
+  }, []);
 
   const sendAutonomousDisclosureResponse = useCallback(
     (gateId: string, selection: string): boolean => {
