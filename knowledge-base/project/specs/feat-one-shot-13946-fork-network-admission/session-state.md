@@ -57,3 +57,18 @@ cto_spawns=1
 | No test ties the notice's three conditions, or the runbook's log line, to the code | pattern | not changed: the mint rows pin the conditions and the log text separately |
 
 dedup: 57 raw (12 findings files) -> 15 rows; the "fixed" row before the last three groups the small wording and test items
+
+### Fix round 1 seats at ae536f9c9b (13 seats: P1 0, P2 2)
+
+| defect key | seats | disposition |
+|---|---|---|
+| Plan's discoverability command broken by the merged catch | pattern | fixed (P2) |
+| Planner dispositions overwritten by the CTO rulings | git-history | fixed: restored beside them (P2) |
+| Runbook lookup: creation-time repository, session not read-only, no route to the conversation id, unlogged reply | security, code-quality, data-integrity, performance, simplicity | fixed; query run read-only on prd with a non-existent id, rc 0 |
+| Old wording left in the plan, two older runbook lines and one comment | pattern, architecture, simplicity, code-quality, data-integrity, user-impact, agent-native | fixed |
+| ADR residual 6, item 1 and the alternatives row overstated | architecture, simplicity | fixed |
+| Seam row generation unseeded, reset outside `beforeEach`, untyped stage and reason | test-design, typescript, simplicity | fixed; `brokerRow.chain` literals not changed: a renamed stage fails to compile in the server |
+| CLO item 1 says the check covers every repository (GH-1) | git-history | not changed: the note under the list corrects it, and the CLO's own text is not edited |
+| #13946 text must land before the merge (ARCH-4) | architecture | open: task 5.1 |
+| Held-files line and fork notice give different reasons for a missing push (AN-6) | agent-native | not changed: both say the push fails now, and it needs held files, no push tool and this refusal together |
+| Live section replaces only statements "in this prompt" (AN-3, second half) | agent-native | not changed: predates this PR, and replay of an old notice is unverified |

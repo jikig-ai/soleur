@@ -25,6 +25,12 @@
 | REVIEW-4 sessions without the broker (architecture review) | technical | Ruled by CTO agent, 2026-12-24: the sixth ADR residual plus the runbook warning is enough, and this PR must not change the fallback - with the flag off, `cc-dispatcher.ts` mints today's unscoped token for every session, so changing that would alter live behaviour for all users, and an unreadable flag already refuses once the environment mirror is 1. Dissent: flag-off stays a real bypass that only a document guards, so rule again before State C. |
 | REVIEW-5 notice text (review UI-1, AN-3, AN-4, AN-5) | taste | Ruled by CPO agent, 2026-12-24: CPO-TEXT amended on all four dissents (read tools dropped, missing push tool disclosed before work starts, "from this conversation right now", who can change the setting and the personal-account caveat); REVIEW-3 stands. Dissent against my own ruling: the notice no longer shares the siblings' platform-tools sentence, so it can drift from them, and an early "can't be pushed" may put a user off work that is still useful unpushed. |
 
+**Planner dispositions the CTO rulings replaced** (restored from `8aebf89d77`; the rulings above stand):
+
+- REVIEW-1: "Not adopted: T2 ruled two reasons, and the `reason` value is the only signal that separates a changed fork field from any other bad reply."
+- REVIEW-2: "Not adopted. The founder ruled out private test repositories and any install change, so the check happens in the first dev flag-on session, a blocking line on #13946. The CPO and CLO rulings keep the repository out of the text, the log and Sentry."
+- REVIEW-4: "Adopted as a sixth ADR residual: with the flag off, or unreadable while its mirror is 0, a session gets today's unscoped token without this check. That fallback is an earlier CTO ruling (R1) and does not change here. The runbook will say not to use flag-off as a remedy for a fork refusal."
+
 ## CLO diff-level confirmation, due before the PR is marked ready
 
 1. Every existing readback refusal is unchanged. The new check covers every repository in the reply. Missing visibility counts as not public, and missing fork fields refuse.

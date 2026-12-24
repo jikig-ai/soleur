@@ -122,7 +122,7 @@ A missing field pages because it can refuse every private repository at once: Gi
 One constant, `EGRESS_CHAIN_NOTICES.refusedForkNetwork`, used twice:
 
 1. By `egressChainNoticeFor`, for the new stage.
-2. As the body of the `## GitHub access unavailable in this session` prompt section in `cc-dispatcher.ts`, for the new stage only. Today's body forbids the commands and says "right now". The notice fires only after a command, so an obedient agent would never learn the cause (CTO T6).
+2. As the body of the `## GitHub access unavailable in this session` prompt section in `cc-dispatcher.ts`, for the new stage only. The dispatcher adds one sentence after it that retracts the earlier `gh`, git and retry statements. Today's body forbids the commands and says "right now". The notice fires only after a command, so an obedient agent would never learn the cause (CTO T6).
 
 For the new stage, that section goes where `BROKER_LIVE_PROMPT_ADDENDUM` goes today: after `githubReadPromptSuffix`. That suffix tells the agent that reads are limited to public repositories while web access is on. If it came last, the agent could blame web access.
 
@@ -176,7 +176,7 @@ None in the product. Planning records: this plan, and `tasks.md`, `decision-chal
 1. **ADR-325 amendment**, dated and appended, naming its targets by amendment date, because both amendments have an item 5: item 5 (accepted risk) of "Amendment — 2026-12-10 (PR #13848 fix round 2)"; and item 5 (readback conditions), item 6 (refused sessions) and the "Not measured" bullet of "Amendment — 2026-12-11 (#11637, PR-3b2)". Content is under Architecture Decision.
 2. **Runbook.**
    - Add the new stage under "Egress-chain Sentry issues with no alert rule". Say that a new conversation is refused again until the repository changes, and that deleting a fork is not a fix because its objects may stay readable.
-   - In the `mint-failed` row, add: search Better Stack for `Scoped installation token readback refused` in the event's time window and read `reason`. The line carries no conversation id. `repository-fork-fields-missing` means GitHub's reply changed.
+   - In the `mint-failed` row, add: search Better Stack for `Scoped installation token readback refused` in the event's time window and read `reason`. The line carries no conversation id. `repository-fork-fields-missing` means GitHub's reply lacks a field the check needs: it changed, or a private reply never carried it.
    - In the "Action" paragraph, add: this reason repeats in every new conversation until the check or GitHub's reply changes.
    - For both the new stage and the missing-field reason, say not to turn `credential-broker` off as a remedy. With the flag off, the session gets today's unscoped token without this check. The "Action" paragraph recommends that step today for repeated `mint-failed` events.
 3. **#13946.** At ship, apply the prepared text in `issue-13946-update.md`.
@@ -194,7 +194,7 @@ Amend ADR-325; no new ADR. The amendment says:
 - **Decision.** The check above, in place of the private measurement. It discharges FR-S2 for State B only.
 - **Readback and stage.** The new condition joins the readback list, and the new non-paging stage joins the refused-session stages.
 - **Basis.** GitHub documents that git data may be accessed across a fork network. It does not say how a repository-scoped installation token behaves there, and Jikigai has not measured it on a private network. The public pair was measured (run 51468034918, `no_token_delta`), and it cannot discharge FR-S2. The check assumes the read succeeds.
-- **Why not at the hop.** The core cannot tell whether a SHA is reachable from the allowed repository: it has no GitHub read of its own, and `rest-read` accepts any path tail and query.
+- **Why not at the hop.** The core cannot tell whether a SHA is reachable from the allowed repository: it has no GitHub read of its own, and `rest-read` accepts any path tail and query except a compare that names another repository.
 - **What fails closed.** A missing or wrong-typed field. A present but wrong value, such as `forks_count: 0` on a repository that has forks, would admit.
 - **Residuals, accepted for State B and ruled on again before State C:**
   1. Objects of a deleted private fork may stay readable, and `forks_count` does not show them.
@@ -202,7 +202,7 @@ Amend ADR-325; no new ADR. The amendment says:
   3. The check runs once per mint. A fork made, or a setting changed, during the token's life of up to about 1 hour is not seen.
   4. The revoke of a refused token is one best-effort attempt. The token never reaches the sandbox, and lapses at GitHub's expiry if the revoke fails.
   5. The private reply shape is inferred from a public one.
-  6. The check covers brokered sessions only. With the flag off, or when the flag read fails while its environment mirror is 0, a session gets today's unscoped token without it.
+  6. The check covers only the token a brokered session gets (the merged ADR text also names the other tokens). With the flag off, or when the flag read fails while its environment mirror is 0, a session gets today's unscoped token without it.
 - **Assumptions about visibility, not measured.** A public repository passes because anyone can already read its network's public path without a token. GitHub is taken to report an organization's internal repositories as `private: true`; Jikigai has none on its current plan.
 - **State C.** Customers whose private repositories allow forking would be refused. That is a CPO question then.
 
@@ -254,7 +254,7 @@ The amendment is true at merge. ADR-325 stays `adopting`.
   - A deleted fork, or one the App cannot see, still shares objects: accepted for State B, ruled on again before State C (CTO).
   - A fork made during the token's life of up to about 1 hour: accepted for State B (CTO T4).
   - A session outside the broker, or a failed flag read at mirror 0, gets today's unscoped token: accepted (CTO REVIEW-4).
-  - Work done in a refused session cannot be pushed: the notice makes the agent say so before the work starts (CPO, 2026-12-24).
+  - Work done in a session refused over the fork network cannot be pushed when `github_push_branch` is missing: the notice makes the agent say so before the work starts (CPO, 2026-12-24). A missing-field refusal gets the generic text without that warning.
   - A policy refusal pages nobody: accepted (CTO T3); #13946 asks who reads that issue once the flag is on.
 - **Brand-survival threshold:** single-user incident
 - **Threshold decision (challengeable):** one private fork's content reaching one person it was not shared with is already a breach of trust.
@@ -266,7 +266,7 @@ CPO signed off at plan time, for State B only (`decision-challenges.md`). `soleu
 ```yaml
 liveness_signal:
   what: Sentry event feature egress-chain, op chain-refused, tag stage repository-fork-network, one per refused session
-  cadence: per refused cold dispatch; none while FLAG_CREDENTIAL_BROKER is 0
+  cadence: per refused cold dispatch; none while the credential-broker flag is off in Flagsmith
   alert_target: none for the policy refusal; the existing egress-chain-refused alert for a missing field (stage mint-failed)
   configured_in: apps/web-platform/server/egress-chain.ts (reportEgressChainRefused); apps/web-platform/infra/sentry/issue-alerts.tf (unchanged)
 error_reporting:
@@ -286,11 +286,11 @@ logs:
   where: Better Stack, through the web-platform container log pipeline
   retention: 90 days (measured, ADR-284)
 discoverability_test:
-  command: grep -o -m1 SpawnFailure..repository-fork-network apps/web-platform/server/egress-chain.ts
+  command: grep -o -m1 err.reason.===..repository-fork-network apps/web-platform/server/egress-chain.ts
   expected_output: "repository-fork-network"
 ```
 
-No live signal exists while the flag is 0, so the command shows only that the mint refusal maps to the new stage. The behaviour is proved by the `egress-chain.test.ts` mapping row.
+No live signal exists while the flag is off in Flagsmith, so the command shows only that the mint refusal maps to the new stage. The behaviour is proved by the `egress-chain.test.ts` mapping row.
 
 ## Scope Check
 
@@ -358,7 +358,7 @@ No live signal exists while the flag is 0, so the command shows only that the mi
 ### Post-merge (agent)
 
 - [ ] AC9: #13946 carries the text from `issue-13946-update.md`, and #14393 carries the PR 2 and PR 3 split. Applied just before the merge, because the ADR points at the new #13946 line (review ARCH-4).
-- [ ] AC10: no Flagsmith override turns `credential-broker` on, and `FLAG_CREDENTIAL_BROKER` still reads 0 in dev and prd.
+- [ ] AC10: `credential-broker` is off in Flagsmith (default off, no override on), and `FLAG_CREDENTIAL_BROKER` still reads 0 in dev and prd.
 
 ## Domain Review
 

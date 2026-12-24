@@ -2986,7 +2986,7 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
     // Its last sentence is the dispatcher's own: with no live forwarder, no other section corrects those statements.
     const FORK_SECTION =
       `## GitHub access unavailable in this session\n${EGRESS_CHAIN_NOTICES.refusedForkNetwork}` +
-      " This replaces any earlier statement that `gh` is authenticated or that the platform will retry a GitHub command.";
+      " This replaces any earlier statement that `gh` is authenticated, that git is credentialed automatically, or that the platform will retry a GitHub command.";
     it("admitted, the chain refused repository-fork-network: the cause once, after the public-repositories-only sentence, no generic body", async () => {
       mockGetCurrentRepoUrl.mockResolvedValue(REPO);
       mockResolveInstallationId.mockResolvedValue(987654);

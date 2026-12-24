@@ -225,7 +225,7 @@ export type CcBrokerPostureKind = "off" | "refused" | "admitted";
  *
  * #11637 PR-3b2 (CPO fix-round P1): the "turn Agent web access off ... restores `gh`" remedy is true only at broker posture
  * `off`. With the broker flag on, turning web access off gives the `web-off` refusal, so every other posture drops that
- * sentence and adds nothing in its place (GH_UNAVAILABLE, GH_FORK_NETWORK or BROKER_LIVE already says what to do). `off` is today's text.
+ * sentence and adds nothing in its place (the session's GitHub-unavailable or BROKER_LIVE section already says what to do). `off` is today's text.
  */
 export function ccGithubReadPromptAddendum(brokerPostureKind: CcBrokerPostureKind): string {
   const webOffRemedy =

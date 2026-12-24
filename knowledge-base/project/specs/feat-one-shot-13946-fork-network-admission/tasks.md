@@ -43,4 +43,4 @@ The plan holds the detail. Section names in parentheses refer to it.
 ## 5. At ship and after merge
 
 - [ ] 5.1 Apply `issue-13946-update.md` to #13946 and #14393, just before the merge.
-- [ ] 5.2 Confirm that no Flagsmith override turns `credential-broker` on and that `FLAG_CREDENTIAL_BROKER` reads 0 in dev and prd.
+- [ ] 5.2 Confirm that `credential-broker` is off in Flagsmith (default off, no override on) and that `FLAG_CREDENTIAL_BROKER` reads 0 in dev and prd.

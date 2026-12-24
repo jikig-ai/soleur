@@ -17,7 +17,7 @@ const h = vi.hoisted(() => ({
   mirrorThrows: false,
   refusals: [] as Array<[string, string, unknown]>,
   spawns: 0,
-  chainStage: "spawn-failed",
+  chainStage: "spawn-failed" as Extract<BrokerChainOutcome, { kind: "refused" }>["stage"],
   generation: 0,
   flagThrows: false,
   configured: false,
@@ -83,6 +83,7 @@ vi.mock("@/server/egress-chain", () => ({
   }),
 }));
 
+import type { BrokerChainOutcome } from "@/server/credential-broker/b1-seam";
 import {
   B1_REFUSAL_CONDITIONS,
   b1Admit,
@@ -132,6 +133,7 @@ beforeEach(() => {
   h.errorReports.length = 0;
   h.warnReports.length = 0;
   h.spawns = 0;
+  h.chainStage = "spawn-failed";
   h.b1Decision = { admit: false, condition: "store-absent" };
   h.b1Reads.length = 0;
   h.b1Throws = false;
@@ -332,6 +334,7 @@ describe("the cold-dispatch posture", () => {
   // #13946 item 4 (CTO T6): the dispatcher picks the prompt section from this stage, so the seam must not collapse it.
   it("the stage the chain refused with reaches the dispatcher unchanged, with the tombstone's generation", async () => {
     h.chainStage = "repository-fork-network";
+    h.generation = 7;
     h.b1Decision = { admit: true };
     const p = await resolveBrokerPosture(session(), reads(ON));
     if (p.kind !== "admitted") throw new Error("expected admitted");
@@ -342,11 +345,10 @@ describe("the cold-dispatch posture", () => {
         armForwarder: vi.fn(async () => {}),
         channelDepsFactory: vi.fn(() => ({}) as never),
       });
-      expect(out).toEqual({ kind: "refused", stage: "repository-fork-network", generation: h.generation });
+      expect(out).toEqual({ kind: "refused", stage: "repository-fork-network", generation: 7 });
       expect(h.spawns).toBe(1);
     } finally {
       vi.unstubAllEnvs();
-      h.chainStage = "spawn-failed";
     }
   });
 });

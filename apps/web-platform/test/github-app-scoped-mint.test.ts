@@ -51,6 +51,7 @@ import {
   revokeInstallationToken,
   ScopedMintError,
 } from "../server/github-app";
+import type { ScopedMintRefusal } from "../server/github-app";
 import { InstallationNotBoundError } from "../server/github/installation-errors";
 
 // The broker's map, spelled here rather than imported: github-app.ts imports nothing from credential-broker/, and this
@@ -104,7 +105,7 @@ const mint = (id = uniqueId(), over: Partial<Parameters<typeof mintScopedInstall
 const mintCalls = () => mockFetch.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method !== "DELETE");
 const revokeCalls = () => mockFetch.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === "DELETE");
 
-async function expectRefused(p: Promise<unknown>, reason: string) {
+async function expectRefused(p: Promise<unknown>, reason: ScopedMintRefusal) {
   const err = await p.then(
     () => null,
     (e: unknown) => e,
@@ -299,7 +300,7 @@ describe("mintScopedInstallationToken: fork-network admission (FR-S2)", () => {
     );
   });
 
-  test("a missing field on any repository outranks a fork refusal on an earlier one", async () => {
+  test("a missing field on any private repository outranks a fork refusal on an earlier one", async () => {
     await expectRefused(mintWith([widgets({ forks_count: 3 }), without(gadgets(), "allow_forking")]), "repository-fork-fields-missing");
   });
 

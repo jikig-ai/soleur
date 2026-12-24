@@ -25,8 +25,8 @@ Sentry issue (52, 53, 51, 54 and 55). Every emitter sets a fingerprint, so each 
 `(reason, subreason)`, the approval row, the chain stage, or `(mirror, subreason)`. **Resolve an issue after triage. Never archive it:** an
 archived issue stops paging.
 
-The broker ships dark: `FLAG_CREDENTIAL_BROKER` is off in dev and prd, so none of these alerts can fire until the flag is
-turned on for a workspace. A session's environment and chain are fixed when the session starts, so a flip to on
+The broker ships dark: the `credential-broker` flag is off in Flagsmith, so none of these alerts can fire until it is turned
+on for a workspace. `FLAG_CREDENTIAL_BROKER` is only its environment mirror: reading 0 there does not prove the broker is off. A session's environment and chain are fixed when the session starts, so a flip to on
 takes effect at each conversation's NEXT session. A flip to off also reaches a running session in two ways: the hook
 re-reads the flag on every credentialed request and refuses it (`flag-off`), and a warm re-resolve that reads the flag
 as off disposes the live chain (cause `flag-off`), which sends one notice to the agent and no `egress-chain-dead`.
@@ -173,7 +173,7 @@ doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 2
 doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 2h --grep '<conversationId>'
 ```
 
-**Meaning.** A cold-dispatched session had `FLAG_CREDENTIAL_BROKER` on and passed B-1/B-11 admission, but no credential
+**Meaning.** A cold-dispatched session had the `credential-broker` flag on and passed B-1/B-11 admission, but no credential
 chain started. The session took the mint-failed posture (no in-sandbox GitHub egress; platform tools and running sessions
 are unaffected), and the agent received a one-time refusal notice. Non-paging `b1-refused` and
 `repository-fork-network` events reach Sentry under their own `["egress-chain-refused", <stage>]` issues and are excluded from
@@ -195,9 +195,10 @@ after triage; never archive it.
 **Exception: `reason: repository-fork-fields-missing`.** GitHub's reply for a repository that is not public does not carry
 `private`, `fork`, `forks_count` or `allow_forking` in the expected type. Either the reply changed, or private repositories
 never had the field: their reply was not measured before the check shipped (ADR-325, amendment of 2026-12-24, residual 5). It
-repeats in every new conversation on such a repository. If no private repository has been admitted yet, the prd flag stays off
-and the CTO rules again (#13946 item 4). Otherwise compare the reply with GitHub's current API description and fix the check in
-`mintScopedInstallationToken`. Never treat a missing field as safe. Do not turn `credential-broker` off to clear it: with the
+repeats in every new conversation on such a repository, and every restart of an idle one. If #13946 item 4 records no admitted
+private repository yet, the prd flag stays off and the CTO rules again. Otherwise compare GitHub's current API description with
+the check in `mintScopedInstallationToken` and fix the check. The reply and the missing field are not logged; the
+`repository-fork-network` entry below shows how to find the repository. Never treat a missing field as safe. Do not turn `credential-broker` off to clear it: with the
 flag off, the session gets today's unscoped token without the fork-network check.
 
 ## egress-chain-flag-unreadable
@@ -254,17 +255,20 @@ These events reach Sentry under `feature:egress-chain` but page nobody. Read the
   fork, has forks or allows forking (ADR-325, amendment of 2026-12-24). A failed revoke reports on its own as
   `feature:github-app op:revoke-installation-token`. This is a policy refusal, not an outage. Every new conversation on that
   repository, and every restart of an idle one, is refused again until the repository changes, so events outnumber
-  conversations. The agent's notice tells the user why. The matching Better Stack line is `Scoped installation token readback
+  conversations. The agent gets the reason in its prompt and tells the user when their request needs GitHub. The matching Better Stack line is `Scoped installation token readback
   refused` with `reason: repository-fork-network` and `installationId`; neither names the repository or the failing condition.
-  To find both, take `extra.conversationId` from the event and read the one repository the conversation was created with, then
-  its three settings (keep the name out of issues and pull requests):
+  To find both, add `field=issue.id` to the events query, read `extra.conversationId` with
+  `scripts/sentry-issue.sh --latest-event <issue-id>`, then read the repository and its settings (keep the name out of issues
+  and pull requests):
 
   ```bash
-  doppler run -p soleur -c prd -- bash -c 'psql "$DATABASE_URL_POOLER" -At -v ON_ERROR_STOP=1 -c "$0"' \
-    "SELECT repo_url FROM public.conversations WHERE id = '<conversationId>'"
+  doppler run -p soleur -c prd -- bash -c 'psql "$DATABASE_URL_POOLER" -At -v ON_ERROR_STOP=1 -c "BEGIN TRANSACTION READ ONLY" -c "$0" -c "ROLLBACK"' \
+    "SELECT w.repo_url, c.repo_url FROM public.conversations c JOIN public.workspaces w ON w.id = c.workspace_id WHERE c.id = '<conversationId>'"
   gh api "repos/<owner>/<repo>" --jq '{private, fork, forks_count, allow_forking}'
   ```
 
+  The first URL is the workspace's repository now, the one a new session uses; the second is the one the conversation was
+  created with. If they differ, check both. An `allow_forking` of `null` means your login can't read it, not that forking is off.
   Turning forking off helps only if the repository is not a fork and has no forks. Deleting a fork is not a fix: its objects
   may stay readable. Do not turn `credential-broker` off to clear it: with the flag off, the session gets today's unscoped
   token without this check.

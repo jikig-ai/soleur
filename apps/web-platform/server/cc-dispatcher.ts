@@ -790,11 +790,11 @@ const GH_UNAVAILABLE_PROMPT_ADDENDUM =
 // #13946 item 4 (CTO T6): an admitted session whose mint refused a private repository that is a fork, has forks or allows
 // forking. Unlike GH_UNAVAILABLE (CPO P4) it names the cause, in the notice's own text: GH_UNAVAILABLE forbids the commands
 // that trigger the notice, so an obedient agent would never learn it. The last sentence is for a session whose forwarder also
-// failed: it has no read-tools line to correct the earlier `gh` and retry statements.
+// failed: it has neither the web-access section nor the read-tools line, which correct those earlier statements.
 const GH_FORK_NETWORK_PROMPT_ADDENDUM =
   "## GitHub access unavailable in this session\n" +
   EGRESS_CHAIN_NOTICES.refusedForkNetwork +
-  " This replaces any earlier statement that `gh` is authenticated or that the platform will retry a GitHub command.";
+  " This replaces any earlier statement that `gh` is authenticated, that git is credentialed automatically, or that the platform will retry a GitHub command.";
 
 // feat-open-web-egress (#9534) — appended ONLY to an entitled session (the
 // webEgress handle's presence is the entitled+forwarder-verified condition).
@@ -4325,7 +4325,7 @@ export const realSdkQueryFactory: QueryFactory = async (
       }
     }
     // An admitted session whose chain did not go live is today's no-token session (F2): it gets the no-network addendum, or,
-    // when the mint refused over the repository's fork network, the section that names that cause.
+    // when the mint gave the fork-network refusal, the section that names its cause.
     const brokerForkNetworkSuffix = brokerRefusedForkNetwork ? `\n\n${GH_FORK_NETWORK_PROMPT_ADDENDUM}` : "";
     const brokerNoNetworkSuffix =
       brokerPosture.kind === "admitted" && !(brokerChain && brokerCaBundlePath) && !brokerRefusedForkNetwork
