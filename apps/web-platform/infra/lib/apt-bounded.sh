@@ -26,7 +26,7 @@
 # HOST-DERIVED MIRRORLIST + SHARED LISTS/ARCHIVES + WARM-LISTS SKIP (#10781, #12549). Every container of one
 # suite shares `-o Dir::State::lists=<state>/lists -o Dir::Cache::archives=<state>/archives` inside the host-owned
 # state dir (`Dir::State::status` stays per container). When `APT_CONFIG` is unset and the container is Ubuntu
-# `noble` on x86 (`x86_64|i686|i386`), `gd_apt_state_arm` stages sanitized `http://`-only `<state>/mirrors.txt`
+# `resolute` on x86 (`x86_64|i686|i386`), `gd_apt_state_arm` stages sanitized `http://`-only `<state>/mirrors.txt`
 # (derived from `${GD_APT_HOST_MIRRORS_FILE:-/etc/apt/apt-mirrors.txt}` with explicit `priority:<n>` ordering and
 # `archive`/`security` fallbacks) plus `<state>/ubuntu.sources` (`URIs: mirror+file:/work/apt/mirrors.txt`,
 # `Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg`, zero `Trusted:`), and both apt calls pass
@@ -113,7 +113,7 @@ _GD_APT_LIB_SELF="${BASH_SOURCE[0]}"
 _gd_apt_spent() { awk '/^[0-9]+$/ {s += $1} END {printf "%.0f\n", s + 0}' "$1/spent" 2>/dev/null; }
 
 # Stage sanitized http://-only mirrorlist and deb822 ubuntu.sources inside the state dir (#12549).
-# Accepts ONLY http:// URIs (pinned stock ubuntu:24.04 ships no /etc/ssl/certs/ca-certificates.crt);
+# Accepts ONLY http:// URIs (pinned stock ubuntu:26.04 ships no /etc/ssl/certs/ca-certificates.crt);
 # GPG authenticity comes from Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg (never Trusted:).
 # Explicit `\tpriority:<n>` on every line prevents apt methods/mirror.cc from random-shuffling unprioritized entries.
 _gd_apt_write_sources() {
@@ -184,7 +184,7 @@ _gd_apt_write_sources() {
   cat > "$dir/ubuntu.sources" <<'EOF' || return 2
 Types: deb
 URIs: mirror+file:/work/apt/mirrors.txt
-Suites: noble noble-updates noble-backports noble-security
+Suites: resolute resolute-updates resolute-backports resolute-security
 Components: main universe restricted multiverse
 Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
 EOF
@@ -332,7 +332,7 @@ _gd_apt_install_bounded_cycle() {
   budget=$(( 10#$budget ))
   local log="${GD_APT_LOG:-/tmp/apt-fixture.log}"
   assert_fixture_dir "$dir"; assert_fixture_dir "$log"
-  # Read container OS/arch as plain data (never sourced) so ubuntu.sources activates ONLY for Ubuntu noble x86
+  # Read container OS/arch as plain data (never sourced) so ubuntu.sources activates ONLY for Ubuntu resolute x86
   # with APT_CONFIG unset (preserving bastion HTTPS APT_CONFIG, Debian bookworm containers, and local arm64).
   local _os_file="${GD_APT_OS_RELEASE:-/etc/os-release}" _os_id="unknown" _os_code="unknown" _os_line="" _arch
   if [ -f "$_os_file" ] && [ -r "$_os_file" ]; then
@@ -345,7 +345,7 @@ _gd_apt_install_bounded_cycle() {
   fi
   _arch="${GD_APT_ARCH:-$(uname -m)}"
   local use_src=0
-  if [ -z "${APT_CONFIG:-}" ] && [ "$_os_id" = "ubuntu" ] && [ "$_os_code" = "noble" ]; then
+  if [ -z "${APT_CONFIG:-}" ] && [ "$_os_id" = "ubuntu" ] && [ "$_os_code" = "resolute" ]; then
     case "$_arch" in
       x86_64|i686|i386) use_src=1 ;;
     esac
