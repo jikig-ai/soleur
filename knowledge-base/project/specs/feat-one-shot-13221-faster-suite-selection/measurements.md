@@ -69,3 +69,30 @@ Each was applied once to a scratch copy after the unmutated suites passed. The r
 | 4.5 | non-ASCII names not skipped | I4 | not a valid identifier |
 | 4.6 | empty slot treated as a mismatch | W2 | 12,698 and 36,188 |
 | 4.h | slot exported after the load | I1 | NOSLOT |
+| 5.1 | quoted value cut at the first closing quote | P1 | `A=x` |
+| 5.2 | empty unquoted value kept | P1 | extra `C=;D=;` |
+| 5.3 | non-ASCII line on the fast path | P2 | `Q=` appears |
+| 5.4 | fast path switched off | P3 | 3 and 2 regex matches |
+
+Mutation 5.3 passed at first: GNU grep drops a line with an invalid byte in a UTF-8 locale, so the row never reached the check. The
+row now reads with `grep -a`.
+
+## First cost gate, at `6822176f05`
+
+| Reading | Before | After | Ratio | Target |
+|---|---|---|---|---|
+| CI, run 51554898998, `select+enum` over tail | 7.22 (281.3 s / 39.0 s, run 51379084922) | 1.91 (94.8 s / 49.5 s) | - | 2.2 or less: met |
+| Local, one cold pass per side, alternating minutes, one core | 796.4 CPU-s, 91 MB peak | 306.4 CPU-s, 61 MB peak | 2.60 | 3.0 or more: missed |
+
+The local streams were byte-identical over all 891 rows, both sides with `hits=0`. A warm pass on the new side costs 44.5 CPU-s. Both sides pay that part.
+
+So the levers held in reserve were added in the ruled order. Instructions over every tenth file the walk reaches (203 files):
+
+| Version | Instructions |
+|---|---|
+| At the first gate | 47.39G |
+| Two more prefilters | 46.59G |
+| Assignment fast path | 39.51G |
+
+The fast path was compared with the two regexes over 6,024 files and 126,345 assignments, 452 of them non-ASCII, in a UTF-8 and in the C
+locale: no difference.

@@ -3854,15 +3854,19 @@ _affected_edge_token() {
   # `$(dirname …)` substitutions run BEFORE the quote-strip: the token may
   # legitimately carry quotes inside `$(dirname "$0")`, and stripping first
   # would cut it to `$(dirname` — which is how these tokens arrive.
-  _p="${_p//\$\(dirname \"\$\{BASH_SOURCE\[0\]\}\"\)/$_fdir}"
-  _p="${_p//\$\(dirname \"\$0\"\)/$_fdir}"
+  # Here and below, a plain string test in front of a pattern asks for a literal the pattern cannot match without.
+  # It only saves the match attempt; it must never be narrower than the pattern.
+  if [[ "$_p" == *'$(dirname "$'* ]]; then
+    _p="${_p//\$\(dirname \"\$\{BASH_SOURCE\[0\]\}\"\)/$_fdir}"
+    _p="${_p//\$\(dirname \"\$0\"\)/$_fdir}"
+  fi
   # `X="$(cmd)" || X=""` fallback assignments: the var map's greedy quoted capture carries the
   # ` || X="` tail into the value, so a resolved operand arrives as `<val>" || <name>="<rest>`
   # (the probe idiom `libdir="$(cd …)" || libdir=""` in the stem-minted SUT learning). Remove the
   # residue before any arm runs — the quote-strip below would otherwise cut the token at that `"`
   # and drop `<rest>` (widen-only: `" || <name>="` is never a path byte, and a token whose residue
   # was already absent is untouched).
-  _p="${_p//\" || [A-Za-z_]*=\"/}"
+  if [[ "$_p" == *'" || '* ]]; then _p="${_p//\" || [A-Za-z_]*=\"/}"; fi
   # `$(cd "<dir>[/..]" && pwd[ -P])` resolves to its cd TARGET, normalised (D1, #9307): the dirname
   # substitutions above have already turned `<dir>` into the file's own directory, so
   # `REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"` names the repo root two levels up.
@@ -3871,8 +3875,6 @@ _affected_edge_token() {
   # fallback for any spelling this pattern does not match. A redirect between the target and `&& pwd`
   # is tolerated — the probe idiom `source "$(cd "<dir>" 2>/dev/null && pwd)/x.sh"` carries `2>/dev/null`
   # or `2>&1` there (the unwalked-SUT learning, 2026-11-02); any other spelling falls to the greedy arm.
-  # Here and below, a plain string test in front of a pattern asks for a literal the pattern cannot match without.
-  # It only saves the match attempt (a regex costs a compile per token); it must never be narrower than the pattern.
   if (( _ET_NOD1 == 0 )) && [[ "$_p" == *'$(cd'* ]] && [[ "$_p" =~ \$\(cd[[:space:]]+\"?([^\"\&\)]+)\"?([[:space:]]+2[>](/dev/null|&1))?[[:space:]]*\&\&[[:space:]]*pwd([[:space:]]+-P)?\) ]]; then
     local _cdm="${BASH_REMATCH[0]}" _cdt="${BASH_REMATCH[1]}"
     # Only a FULLY resolved target is normalised: `cd "$REPO_ROOT/.." && pwd` (a variable rebuilt from a
@@ -4119,8 +4121,26 @@ _affected_file_edges_uncached() {
   # _affected_edge_token to resolve); invocation sites carrying a $VAR then
   # substitute against that map. Unresolvable vars die at the -e filter.
   local -a _vn=() _vv=()
-  local _vl
+  local _vl _an _av
   while IFS= read -r _vl; do
+    # A plain line (ASCII, only blanks before the name) is split with string operations, because two regex matches per
+    # line were a fifth of the extraction. The grep below has already proved the shape `<blanks>NAME=`, so the text before the
+    # first `=` IS the name, and the value follows the same two rules as the regexes: up to the LAST quote on the
+    # line, else up to the first blank or quote and not empty. Anything else (`export`, `declare`, a non-ASCII byte: `.`
+    # refuses an invalid one, if grep let it through) falls to the regexes, which stay the definition of the answer.
+    _an="${_vl#"${_vl%%[![:space:]]*}"}"; _an="${_an%%=*}"
+    case "$_vl" in *[![:ascii:]]*) _an=" " ;; esac
+    if [[ "$_an" != *[[:space:]]* ]]; then
+      _av="${_vl#*=}"
+      case "$_av" in
+        \"*\"*) _av="${_av#\"}"; _vn+=("$_an"); _vv+=("${_av%\"*}") ;;
+        *)
+          _av="${_av%%[[:space:]\"\']*}"
+          if [[ -n "$_av" ]]; then _vn+=("$_an"); _vv+=("$_av"); fi
+          ;;
+      esac
+      continue
+    fi
     # Greedy `"(.*)"` so a nested quote inside `$(dirname "$0")` survives —
     # `[^"]*` would cut the value at the inner quote. The unquoted fallback
     # stops at whitespace; `$(dirname "$0")`-style values are always quoted.

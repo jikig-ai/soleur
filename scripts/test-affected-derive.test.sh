@@ -419,6 +419,51 @@ printf 'A1="lib/helper.sh"\nB1="lib/second.sh"\nbash "$B1"\nbash "$A1"\n' > "$FX
 _i5="$(derive_run "$FXW" 'set -euo pipefail; for f in distinct.sh misses.sh a-b.sh; do _affected_reset_edges; _affected_file_edges "$f"; printf "%s;" "${_AC_EDGES[*]-}"; done; printf END' 2>&1)"
 if [[ "$_i5" == "^lib/second.sh ^lib/helper.sh;;^lib/helper.sh;END" ]]; then pass "I5: distinct names, and files without variables, resolve under errexit"; else fail "I5: '${_i5:0:200}'"; fi
 
+# ---- #13221: the assignment fast path reads a line exactly as the two regexes do ---------------------------------
+# The regexes stay in the function as the definition, so the oracle is the SAME function with the fast path switched off. Both
+# sides print the variable map where it is complete. The expected map is also written out, so a fault in both cannot pass.
+cases=$((cases + 1))
+printf '%s\n' 'A="x" y "z" t' 'B=plain rest' 'C=' 'D="open' 'E=a"b' "F='q'" $'\t G="tab"' 'export H="exp"' 'declare -r I="dec"' \
+  'J="k=v=w"' 'K=v"w"' 'L=""' 'M=1 N="2"' "O=a'b" $'Q="a\xffb"' $'S=a\xffb' > "$FXW/assign.sh"
+_asg_fast='case "$_vl" in *[![:ascii:]]*) _an=" " ;; esac'
+_asg_n="$(grep -cF "$_asg_fast" "$DERIVE_SRC" || true)/$(grep -c '^  # Index the map for _affected_resolve_vars' "$DERIVE_SRC" || true)"
+asg_map() { # asg_map <locale> <fast|regex>
+  local _src="$FXW/assign-src.$2"
+  awk -v off="$2" -v fast="$_asg_fast" '
+    /^  # Index the map for _affected_resolve_vars/ {print "  for (( _k=0; _k<${#_vn[@]}; _k++ )); do printf \"%s=%s;\" \"${_vn[$_k]}\" \"${_vv[$_k]}\"; done; return 0"}
+    off == "regex" && index($0, fast) {print "    _an=\" \""; next}
+    {print}' "$DERIVE_SRC" > "$_src"
+  LC_ALL="$1" derive_run "$FXW" 'grep() { command grep -a "$@"; }; eval "$(cat "assign-src.'"$2"'")"; _affected_file_edges_uncached assign.sh' 2>&1
+}
+_asg_want='A=x" y "z;B=plain;E=a;G=tab;H=exp;I=dec;J=k=v=w;K=v;L=;M=1;O=a;'
+_asg_c="$(asg_map C fast)"; _asg_cr="$(asg_map C regex)"
+if [[ "$_asg_n" == "1/1" && "$_asg_c" == "$_asg_cr" && "$_asg_c" == "$_asg_want"$'Q=a\xffb;S=a\xffb;' ]]; then
+  pass "P1: the assignment fast path and the regexes build one map"
+else
+  fail "P1: anchors $_asg_n, fast $(printf '%q' "$_asg_c") regex $(printf '%q' "$_asg_cr")"
+fi
+# In a UTF-8 locale `.` refuses an invalid byte, so such a line belongs to the regexes. GNU grep drops the line there, a grep
+# that does not look for binary text passes it on; asg_map reads with `-a` so the line reaches the loop.
+if [[ -z "$_r3d_loc" ]]; then
+  skip_or_fail "P2" "a UTF-8 locale (C.UTF-8, en_US.UTF-8)"
+else
+  cases=$((cases + 1))
+  _asg_u="$(asg_map "$_r3d_loc" fast)"; _asg_ur="$(asg_map "$_r3d_loc" regex)"
+  if [[ "$_asg_u" == "$_asg_ur" && "$_asg_u" == "$_asg_want"* && "$_asg_u" != *Q=* ]]; then
+    pass "P2: with an invalid byte in a UTF-8 locale the regexes still decide"
+  else
+    fail "P2: fast $(printf '%q' "$_asg_u") regex $(printf '%q' "$_asg_ur")"
+  fi
+fi
+# P3: the fast path is really taken. A file of plain lines runs neither regex; one `export` line runs one.
+cases=$((cases + 1))
+printf 'A="x"\nB=y\n' > "$FXW/plain.sh"
+printf 'A="x"\nexport B="y"\n' > "$FXW/exported.sh"
+_p3="$(derive_run "$FXW" 'for f in plain.sh exported.sh; do
+    exec 9> trace.out; BASH_XTRACEFD=9; PS4="+@T "; set -x; _affected_file_edges_uncached "$f"; { set +x; } 2>/dev/null; exec 9>&-; unset BASH_XTRACEFD
+    printf "%s;" "$(grep -c "=~ .*declare" trace.out)"; done' 2>/dev/null)"
+if [[ "$_p3" == "0;1;" ]]; then pass "P3: plain assignment lines never reach the regexes"; else fail "P3: regex matches '${_p3:0:160}' (want '0;1;')"; fi
+
 # ---- the bench: compare logic and dispatch ----------------------------------------------------------
 # A stream is N AFFECTED_SELECTED rows (label, bit, class, edges) and a summary whose of= is N.
 mk_stream() { # mk_stream <out> <n> [extra-label]
@@ -1616,7 +1661,7 @@ if (( PASS + FAIL != cases )); then
   echo "[FATAL] verdict mismatch: PASS($PASS)+FAIL($FAIL) != cases($cases) — a row was skipped" >&2
   exit 2
 fi
-MIN_CASES=142
+MIN_CASES=145
 if (( cases + SKIPPED < MIN_CASES )); then
   echo "[FATAL] only $cases cases ran (+$SKIPPED skipped) — below the $MIN_CASES floor" >&2
   exit 2
