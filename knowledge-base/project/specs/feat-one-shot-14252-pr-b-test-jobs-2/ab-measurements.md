@@ -71,6 +71,9 @@ A row is added when the run is dispatched and completed when it ends. Discarded 
 
 | # | Arm | Pair | Run | headSha | Dispatched (UTC) | Result | Slowest leg (s) | Ratio | Red legs | merge_group runs active |
 |---|---|---|---|---|---|---|---|---|---|---|
+| 19 | W2 | S3 smoke | 51667082727 | d41bdea015f89b27d12458cf83efd03a8038826a | 2026-12-24T21:06:52Z | ok, not counted: the review of the #13380 fix changed its test, so the head moved before the freeze | 1489 | 1.604 | none | 1 |
+
+In row 19 `tests/scripts/scratch-residue` was green on leg 6 after 188 s. Both red runs of series 2 took 182 s and 184 s, so the #13330 fix held here at the duration that went red before. One run does not prove the flake is gone.
 
 ## Gate table
 

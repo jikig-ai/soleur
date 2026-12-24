@@ -50,7 +50,7 @@ Plan: `knowledge-base/project/plans/2026-12-23-ci-flip-test-jobs-2-after-ab-plan
 Sections 4.3 to 6.3 above are superseded by this list.
 
 - [x] 7.1 Merge main, fix #13380 (PR #14664, same commit here), refresh the flake table, point the probe at #14663.
-- [ ] 7.2 Affected gate, secret scan, push. Review of the branch before the freeze.
+- [x] 7.2 Secret scan, push. The D10 fix is reviewed before the freeze (P15); the rest of the branch after a PASS, because probe and document edits void nothing (R4).
 - [ ] 7.3 W=2 smoke until 12 legs are green. Record the frozen SHA, build `ab-14252-w1`, secret scan, push it.
 - [ ] 7.4 Run 5 pairs, W1 then W2, one run at a time. If Gate 1 is inconclusive, exactly 3 more pairs, once.
 - [ ] 7.5 Run `ab_gates.py`, write the gate table, delete the W=1 branch and worktree.
