@@ -37,6 +37,15 @@ soleur:plan, soleur:plan-review, soleur:deepen-plan, CTO, CLO and CPO agents
 - Left as they are, all P3: two alternating errors never reach the page limit, so each later one costs a clean-up (6.7 ms measured; at 60 errors a second about 40% of a core); the text of a Safari or Firefox stack line can be taken for an email address and be removed, which loses detail and leaks nothing; `web_session_required` after a successful renewal is not reported (L11).
 - One test seat deleted `/var/tmp/none`, a path it had written by mistake, without checking whether it had existed before.
 
+## QA Phase
+
+- The plan's scenarios are Given/When/Then rows, covered by the unit suites. The dashboard layout check (`nav-states`) is left to the `e2e` job in CI.
+- One production build with made-up values (`next build`, `next start`), opened on `/login` in headless Chromium, every outside request answered or stopped locally:
+  - Visitor: hydrated (the `value` attribute equals the typed text), no envelope, none on leaving for `about:blank`, no console error.
+  - Visitor with a planted error: exactly one `event` envelope, with the text `planted for <email-redacted> [HTMLElement]`.
+  - Probe: exactly one `transaction` envelope within 35 seconds.
+- The same script serves steps 7.2 and 7.3 on the live page. Its marker script must skip `about:blank`, where `sessionStorage` is not allowed.
+
 ## Operator Constraints
 
 - constraint: no prod apply, workflow dispatch, flag flip or credential change without my typed go
