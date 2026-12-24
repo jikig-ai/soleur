@@ -162,6 +162,8 @@ One more limit: neither the probe value nor anything derived from it may be put 
 - `apps/web-platform/test/helpers/sentry-envelope-harness.ts`
 - `apps/web-platform/test/instrumentation-client-envelope.test.ts` (visitor)
 - `apps/web-platform/test/instrumentation-client-envelope-armed.test.ts` (probe)
+- `apps/web-platform/test/sentry-client-address-census.test.ts` (added at review: every address with a changing part goes through the clean-up)
+- `apps/web-platform/test/signed-out-reports.test.tsx` (added at review: step 3.11b)
 - `knowledge-base/legal/legitimate-interest-assessments/2026-12-24-browser-error-reporting-lia.md`
 - `knowledge-base/legal/audits/2026-12-counsel-review-14616.md` (written by the CLO agent)
 - `knowledge-base/legal/audits/2026-12-24-csp-report-destination-determination-14616.md` (written by the CLO agent)
@@ -179,17 +181,27 @@ One more limit: neither the probe value nor anything derived from it may be put 
 
 **Client and response header**
 
-- `apps/web-platform/lib/sentry-url-sanitize.ts`: `/api/kb/share/` in the shared token prefixes; a browser-only document prefix list; the string scrub
+- `apps/web-platform/lib/sentry-url-sanitize.ts`: `/api/kb/share/` in the shared token prefixes. The document prefix list and the string scrub live in `instrumentation-client.ts`, their only user
 - `apps/web-platform/middleware.ts`, `apps/web-platform/lib/csp.ts`, `apps/web-platform/.env.example`: remove the violation-report option. The stored setting itself is left alone
 - `apps/web-platform/next.config.ts`: `routeManifestInjection: false`, and the comments that name webpack or the old file
 - `apps/web-platform/components/repo/use-reconnect.ts`: remove one report (step 3.11)
 - `apps/web-platform/public/sw.js`: `CACHE_NAME` to v11
-- `apps/web-platform/lib/client-observability.ts`, `apps/web-platform/server/sentry-scrub.ts`: comments that name the old file; the C10 comment in the first one
+- `apps/web-platform/lib/client-observability.ts`, `apps/web-platform/server/sentry-scrub.ts`: comments that name the old file; the C10 comment in the first one, and both helpers there drop a `SignedOutError`
+
+**Expected answers are not reported (step 3.11b, added at review)**
+
+These files lose a report call or gain a check for an ended session. No text, layout or control changes, so there is nothing to draw and no wireframe.
+
+- `apps/web-platform/lib/auth/revocation-bounce.ts` (`SignedOutError`, `throwIfSignedOut`, `responseError`), `apps/web-platform/lib/auth/error-messages.ts` (`isExpectedAuthAnswer`), `apps/web-platform/lib/auth/useOtpFlow.ts`
+- `apps/web-platform/lib/approval-decide-client.ts`, `apps/web-platform/lib/first-run-send.ts`, `apps/web-platform/lib/upload-attachments.ts`, `apps/web-platform/lib/swr-config.ts`, `apps/web-platform/lib/workstream-feed.ts`, `apps/web-platform/lib/ws-client.ts`
+- `apps/web-platform/components/chat/attachment-display.tsx`, `apps/web-platform/components/chat/task-completed-card.tsx`, `apps/web-platform/components/command-palette/command-palette.tsx`, `apps/web-platform/components/concurrency/upgrade-at-capacity-modal.tsx`, `apps/web-platform/components/inbox/inbox-surface.tsx`, `apps/web-platform/components/releases/releases-surface.tsx`, `apps/web-platform/components/settings/delegation-acceptance-modal.tsx`
+- `apps/web-platform/components/dashboard/`: `conversations-nav-badge.tsx`, `leader-loop-status.tsx`, `no-api-key-banner.tsx`, `pending-invite-banner.tsx`, `pending-invite-banner-recovery.tsx`
 
 **Tests**
 
 - `apps/web-platform/test/sentry-client-webvitals.test.ts`, `apps/web-platform/test/sentry-client-jwt-scrub.test.ts`, `apps/web-platform/test/sentry-client-strip-user-context.test.ts`
 - `apps/web-platform/test/components/repo/use-reconnect.test.tsx`
+- For step 3.11b: `apps/web-platform/test/approval/decide-client.test.ts`, `apps/web-platform/test/command-palette.test.tsx`, `apps/web-platform/test/components/login-form-verify-error.test.tsx`, `apps/web-platform/test/first-run-send.test.ts`, `apps/web-platform/test/kb-chat-resume-hydration.test.tsx`, `apps/web-platform/test/lib/revocation-bounce.test.ts`, `apps/web-platform/test/pending-invite-banner.test.tsx`
 - `apps/web-platform/test/csp.test.ts`, `apps/web-platform/test/middleware.csp.test.ts`
 - `apps/web-platform/test/pwa/sw-source.test.ts`, `apps/web-platform/test/pwa/sw-reset.test.tsx`
 - `apps/web-platform/test/approval/source-scan.ts` (`PRODUCTION_FILES`), `apps/web-platform/test/approval/render-sink-scan.test.ts` (comment)
@@ -203,14 +215,15 @@ One more limit: neither the probe value nor anything derived from it may be put 
 
 **Architecture and legal**
 
-- `knowledge-base/engineering/architecture/decisions/ADR-259-field-rum-cwv-via-sentry-webvitals.md`
+- `knowledge-base/engineering/architecture/decisions/ADR-259-field-rum-cwv-via-sentry-webvitals.md`; one sentence each in `ADR-031-sentry-as-iac.md` and `ADR-309-durable-action-bound-approval-requests.md`
 - `knowledge-base/engineering/architecture/diagrams/model.c4` and `knowledge-base/engineering/architecture/diagrams/model.likec4.json`
 - `docs/legal/privacy-policy.md`, `docs/legal/gdpr-policy.md`, `docs/legal/data-protection-disclosure.md`, `docs/legal/cookie-policy.md`
 - `plugins/soleur/docs/pages/legal/privacy-policy.md`, `plugins/soleur/docs/pages/legal/gdpr-policy.md`, `plugins/soleur/docs/pages/legal/data-protection-disclosure.md`, `plugins/soleur/docs/pages/legal/cookie-policy.md`
+- `docs/legal/sub-processors.md` and `plugins/soleur/docs/pages/legal/sub-processors.md` (added at review: request timing in the Sentry row)
 - `apps/web-platform/lib/legal/legal-doc-shas.ts`
 - `knowledge-base/legal/article-30-register.md` (PA8), `knowledge-base/legal/breach-register.md` (one row), `knowledge-base/legal/compliance-posture.md`
 
-**Left alone on purpose:** three files name the old file in a comment and stay as they are. The OAuth button component and `lib/auth/useOtpFlow.ts` are sign-in files, and `scripts/live-verify/perf-probe.ts` would start the blocking live check for a comment. The next real change there fixes it. `message-bubble.tsx` also stays as it is: the CLO asked to reword one comment there ("success metric"), but a component file in the diff calls for a wireframe, which a comment does not justify. The C10 comment beside the helper says the same; the CLO can object at attestation. Old plans, learnings and records keep the old name.
+**Left alone on purpose:** two files name the old file in a comment and stay as they are. The OAuth button component is a sign-in file, and `scripts/live-verify/perf-probe.ts` would start the blocking live check for a comment. The next real change there fixes it. `message-bubble.tsx` also stays as it is: the CLO asked to reword one comment there ("success metric"), and the CLO accepted that it waits for the next real change of that file. The C10 comment beside the helper says the same; the CLO can object at attestation. Old plans, learnings and records keep the old name.
 
 ## Implementation Phases
 
@@ -282,7 +295,7 @@ The browser-only document prefixes are `/dashboard/kb/`, `/api/kb/content/`, `/a
 
 3.7 Breadcrumbs: drop `console` before anything else. For `ui.*`, set the message to the target's lower-case tag name when it is a string, otherwise `element`, and delete the component name. Work on a copy: `data` belongs to the caller.
 
-3.8 One wrapper, `failClosed`, goes around every hook: on an error it logs once to the console and returns `null`. `beforeSendSpan` may not return `null`, so it returns the span with description and data emptied.
+3.8 One wrapper, `failClosed`, goes around every hook: on an error it logs once to the console and returns `null`. `beforeSendSpan` may not return `null`, so it returns the span with description and data emptied. In `beforeSend` a fixed notice goes out once per page load in place of the dropped report (review ruling R5, CLO ruling C): built new, nothing taken from the report.
 
 As a second line, register a `beforeSendEvent` handler on the client that `init` returns. It acts only when `hint?.data?.__sentry__ === true`, which marks the SDK's own error events. It deletes `request`, `transaction`, `breadcrumbs`, `extra`, `contexts` and `tags`, and sets `message` and every exception `value` to a fixed text. It cannot drop the event, and it must never throw: wrap its body in `try/catch` without rethrowing.
 
@@ -291,6 +304,8 @@ As a second line, register a `beforeSendEvent` handler on the client that `init`
 3.10 Remove the violation-report option from `middleware.ts`, `lib/csp.ts` and `.env.example`. Nothing else in the policy changes.
 
 3.11 Remove the report that `components/repo/use-reconnect.ts` sends when the server answers `installed: false`, with its comment, and update its test. That answer is expected, and the visitor is redirected as designed. Keep the HTTP-error and catch reports there. The CLO read six other sites that report without a plain failure and kept them: the chat path clean-up, the history 404, the unknown action label, the invalid theme value, and the two 30-second watchdogs. Beside the helper in `lib/client-observability.ts`, add a short comment with condition C10. If the diff or a search finds another report for an expected outcome, tell `soleur:legal:clo`.
+
+3.11b Added at review (CLO rulings B1 to B3). No report for a wrong or expired sign-in code, a rate limit on signing in, an ended session, or an invitation that was answered, withdrawn or has expired. What the person sees does not change at any of these places. An ended session is one error type, `SignedOutError` in `lib/auth/revocation-bounce.ts`, which both report helpers drop. In the approval client only the report goes: the request, the result and the card stay the same.
 
 3.12 Run the client, envelope and header tests and `tsc`. Push; `web-platform-build` goes green.
 
@@ -342,7 +357,9 @@ Bump `CACHE_NAME` to v11 with its two tests. Apply the reference sweep and check
 
 | Failure | Action |
 |---|---|
-| 7.3 shows a page that does not hydrate, or 7.2 shows the wrong organisation or project | Open a PR at once that turns the browser start off in code |
+| 7.3 shows a page that does not hydrate, or 7.2 shows the wrong organisation or project | Open a PR at once that sets `enabled: false` in `instrumentation-client.ts` and keeps the file. The image check stays green and `--url` still prints `present` while reporting is off. The envelope tests expect events, so the same PR skips them by name, with the issue number |
+| Pages still fail with `enabled: false` | Remove the `Sentry.init` call and the `RUN` line of the check in the `Dockerfile` together, with the wiring rows of its suite. Without the second part no image can be built |
+| The docs deploy fails and the app release succeeds | Browser reports then run without the text that describes them. Fix the docs deploy the same day; if it is not live within a day, set `enabled: false` |
 | The app release fails after the texts are published | Fix forward. If that takes more than a day, use the "never reached production" text |
 | Any rollback | Never revert the whole PR: that would republish false text and restart the violation reports. Follow "Rollback" in `legal-texts.md` |
 
@@ -352,7 +369,7 @@ Threat model for both guards: accidental drift, such as a framework upgrade, a r
 
 ### Guard 1 — bundle start check
 
-**Property.** No web-platform image can be built unless the scripts every page loads contain the browser SDK start, configured with the DSN and release of that build.
+**Property.** No web-platform image can be built unless the scripts every page loads hold this build's DSN, version and SHA, which only the start module reads. The check does not show that the SDK is enabled or that a report arrives; steps 7.2 and 7.3 do.
 
 **Assembly.** Every image comes from the one Dockerfile builder stage, so the check sits there, directly after `npm run build`. It reads `rootMainFiles` from `.next/build-manifest.json`, the list Next itself uses at run time for every App Router page, and opens each file named there. The whole DSN value, the version and the SHA must each be in at least one of them. Only the start module reads the DSN, so its value marks that module; the fixture suite asserts that no other client file reads it. The check fails on a missing manifest, an empty list, a missing chunk, a non-empty `rootMainFilesTree` (another list this check does not know), a DSN that is empty or not DSN-shaped, and a version or SHA that is empty or `dev`. Messages name the missing part and never print the DSN.
 
@@ -410,7 +427,8 @@ The probe file also asserts that a same-origin `fetch` **does** carry a trace he
 - **If this lands broken, the user experiences:** every page of app.soleur.ai failing to hydrate, because the start module runs before React on each page. The `try/catch` lowers the chance, and step 7.3 checks the live page. In the milder case nothing visible changes and browser failures stay unreported.
 - **If this leaks, the user's data is exposed via:** a Sentry event that holds an invitation or share token, a line of a conversation, a document name, a member's email or the account id. Our team would see it in a shared project and in alert mails.
 - **If the text is wrong, the user is misled:** for a privacy policy, one false sentence is itself the incident. The CLO therefore attests the final diff, and a rollback keeps the corrections.
-- **What this does not fix for the user:** an approval that was not confirmed still looks the same on their screen. The team now gets a mail, and the mail names no request.
+- **What this does not fix for the user:** an approval that was not confirmed still looks the same on their screen. The team now gets a mail, at most about one per failure reason per 57 minutes, and the mail names no request.
+- **Shared allowance:** browser and server events use one Sentry allowance. The browser caps restart on each page load, so a broken release seen by many visitors could use it up and delay the mails about server faults. Accepted: the allowance and any limit on the key were not measured.
 - **Brand-survival threshold:** single-user incident
 
 `soleur:engineering:review:user-impact-reviewer` runs at review time.
@@ -434,20 +452,26 @@ failure_modes:
     detection: the same check, which refuses empty and dev values
     alert_route: failed release run; production keeps its current version
   - mode: the DSN points at the wrong organisation or project
-    detection: step 7.2 after this deploy; the advisory Sentry audit gate on later changes
+    detection: step 7.2 after this deploy; later only the advisory Sentry audit gate, which compares the organisation and runs only on a PR that touches these files
     alert_route: the postmerge agent, which turns the start off
   - mode: init or a hook throws in some browser
     detection: console.error in that browser only; the page keeps working. Sentry may stay dark there, and this is an accepted gap
     alert_route: none
   - mode: a page loops on errors
-    detection: the first report of each issue; the cap stops the rest
+    detection: 5 reports per key and 50 per page load; the 50th carries the tag `cap=page-load`, and after it new errors in that tab are not reported
     alert_route: the vendor default rule, once per new issue
+  - mode: an ad blocker or a company proxy blocks the Sentry host
+    detection: none; the events of that visitor are lost, and this is an accepted gap
+    alert_route: none
+  - mode: the key is disabled, the quota is used up, or reports stop arriving for another reason
+    detection: none after step 7.2; a follow-up issue asks for a recurring check
+    alert_route: none
 logs:
   where: Sentry project events; build logs in GitHub Actions
   retention: 90 days for both
 discoverability_test:
   command: bash apps/web-platform/scripts/assert-browser-sentry-start.sh --url https://app.soleur.ai
-  expected_output: "present or missing"
+  expected_output: "present or missing"  # after the deploy of #14616 only `present` is right
 ```
 
 The probe reads a state, so before the deploy it truthfully prints `missing`. Step 7.1 requires exactly `present`. Measured by hand on 2026-12-24: 13 scripts, under two seconds.
@@ -540,15 +564,15 @@ What the merge does start, all of it normal: the app release and deploy, the doc
 - [ ] AC4. Both envelope files pass on the real browser build of the SDK and cover every row of Guard 2.
 - [ ] AC5. Visitor: one planted error gives exactly one event envelope, and no transaction, session, client report, culture context or trace header. Probe: one transaction leaves although the page says "not sampled".
 - [ ] AC6. `git diff --name-only origin/main...HEAD -- apps/web-platform/infra apps/web-platform/supabase` prints nothing.
-- [ ] AC7. `git grep -nE 'sentry[.\\]+client|\{server,client\}' -- ':!knowledge-base'` returns only the two comments left alone (the third, in `useOtpFlow.ts`, was corrected with the K1 change of the CLO review); and `instrumentation-client` appears in the audit-gate path filter, the preflight Check 8 regex and the PR template.
-- [ ] AC8. The four legal documents, their mirrors, PA8 and the breach register hold the text of `legal-texts.md` word for word. `apps/web-platform/scripts/check-tc-document-sha.sh`, `legal-doc-shas-guard.test.ts`, `legal-doc-consistency.test.ts` and `scripts/lint-legal-registers.sh` pass. `TC_VERSION` is unchanged.
+- [ ] AC7. `git grep -nE 'sentry[.\\]+client|\{server,client\}' -- ':!knowledge-base'` returns only the two comments left alone and the two notes that name it for webpack on purpose (`webapp-cwv-observability.md`, `observability-coverage-reviewer.md`); and `instrumentation-client` appears in the audit-gate path filter, the preflight Check 8 regex and the PR template.
+- [ ] AC8. The four legal documents, their mirrors, PA8 and the breach register hold the text of `legal-texts.md` word for word. The rulings of the second review (section 12 of the counsel record) are applied too, including the sub-processors page. `apps/web-platform/scripts/check-tc-document-sha.sh`, `legal-doc-shas-guard.test.ts`, `legal-doc-consistency.test.ts` and `scripts/lint-legal-registers.sh` pass. `TC_VERSION` is unchanged.
 - [ ] AC9. The two audit files hold the CLO's attestation of the final diff and the determination on the violation reports.
 - [ ] AC10. ADR-259 and `model.c4` name the new file and say that visitors are not traced; the rendered model matches its source.
 - [ ] AC11. No DSN or key value appears in the diff, the PR body or a log line of the check. Placeholder and test DSNs are the only DSN-shaped strings.
 - [ ] AC12. #9178 has no `follow-through` label and no sweeper directive before the merge.
 - [ ] AC13. The PR body uses `Ref #14616` and `Ref #9601`, has the `## Changelog` line, and has the gzipped size before and after.
 - [ ] AC14. The header tests assert that the content policy has no `report-uri`, and that its other directives are unchanged.
-- [ ] AC15. The reconnect test shows the redirect and no report for `installed: false`.
+- [ ] AC15. The reconnect test shows the redirect and no report for `installed: false`. `signed-out-reports.test.tsx` shows no report for an ended session and one for a 500 at each place.
 
 ### Post-merge (agent)
 

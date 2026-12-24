@@ -14,6 +14,7 @@ import useSWR from "swr";
 import { NavLink } from "@/components/ui/nav-link";
 import { swrKeys } from "@/lib/swr-config";
 import { reportSilentFallback } from "@/lib/client-observability";
+import { throwIfSignedOut } from "@/lib/auth/revocation-bounce";
 
 interface EffectiveStatus {
   hasEffectiveKey: boolean;
@@ -28,6 +29,7 @@ interface EffectiveStatus {
 async function fetchEffectiveStatus(): Promise<EffectiveStatus> {
   try {
     const res = await fetch("/api/byok/effective-status");
+    throwIfSignedOut(res);
     if (!res.ok) {
       // Server-error path is a real silent fallback (a persistent 500 hides
       // the banner from every keyless user) — mirror it, then degrade.

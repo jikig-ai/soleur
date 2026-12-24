@@ -167,7 +167,7 @@ export default withSentryConfig(nextConfig, {
   // Suppress noisy logs outside CI
   silent: !process.env.CI,
   // Otherwise the plugin writes the list of all page routes into instrumentation-client.ts. Only
-  // tracing of client-side navigations reads it.
+  // tracing reads it (page loads and navigations), to group addresses by route.
   routeManifestInjection: false,
   disableLogger: true,
 });

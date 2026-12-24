@@ -161,6 +161,7 @@ assert_fixture_dir "$WEB"
 mkdir -p "$WEB/bin" || exit 2
 cat > "$WEB/bin/curl" <<'STUB'
 #!/usr/bin/env bash
+[[ " $* " == *" --globoff "* ]] || exit 3  # else a script name could make curl fetch a range
 for last; do :; done
 name="${last##*/}"
 cat "${STUB_WEB:?}/${name%%\?*}" 2>/dev/null || exit 22

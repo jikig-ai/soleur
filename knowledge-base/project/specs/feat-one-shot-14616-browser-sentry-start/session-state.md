@@ -22,6 +22,11 @@ None open. Limits: deepen-plan ran with two fresh reviewers and a further CLO ru
 
 soleur:plan, soleur:plan-review, soleur:deepen-plan, CTO, CLO and CPO agents
 
+## Review Phase
+
+- Panel: 14 seats at da5b5f0d3b, all returned. One P1 (published text about viewers of shared links), corrected.
+- cto_spawns=1 for the review rulings R1 to R11; the CLO agent gave L10 to L13 and still has to confirm the final diff.
+
 ## Operator Constraints
 
 - constraint: no prod apply, workflow dispatch, flag flip or credential change without my typed go

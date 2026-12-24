@@ -12,9 +12,9 @@ reviewed_head: "34cca8003ea7fa8044d0e110ba8650a997323160"
 merge_base: "1a74304b07be5d9abaa42add8a064122b845d954"
 disposition: "DISCHARGED for the merge of PR #14646, on conditions K1 to K6. The published texts are the approved wording, word for word. One report in the sign-in flow contradicts condition C10 and must go (K1). Two internal records need small corrections (K2, K3)."
 pre_merge_conditions:
-  - "K1 — lib/auth/useOtpFlow.ts: no report when the sign-in address has no account. Exact change in section 4."
-  - "K2 — PA-8 (g): two corrections. Exact text in section 6."
-  - "K3 — the legitimate-interest assessment: four corrections. Exact text in section 6."
+  - "K1 — lib/auth/useOtpFlow.ts: no report when the sign-in address has no account. Exact change in section 4. DONE in 82398840fa."
+  - "K2 — PA-8 (g): two corrections. Exact text in section 6. DONE in 82398840fa."
+  - "K3 — the legitimate-interest assessment: four corrections. Exact text in section 6. DONE in 82398840fa."
   - "K4 — before the merge: #9178 is off the sweeper (plan step 6.3). The ADR-259 amendment already says so in the present tense."
   - "K5 — the merge happens on 2026-12-24, or the dates are updated as 'Dates' in legal-texts.md says."
   - "K6 — CI is green on the final head. The PR body has the CLO's legal-tier line, uses Ref and not Closes, and makes no security claim. Neither was checked here."
@@ -54,7 +54,7 @@ The CLO agent also wrote the approved wording. This record therefore checks the 
 | C7 | A test on the final payload | both envelope files replace the transport and use the real browser build | Met |
 | C8 | The raw chat-frame field never leaves | `CONTENT_KEY` holds `rawPrefix` and `shape` | Met |
 | C9 | No `report-uri` | `buildCspHeader` has no such option; `middleware.ts` passes none | Met in code. Live only after the release |
-| C10 | No report for an expected outcome or for counting | `use-reconnect.ts` report removed; the rule is written beside the helper | **Not met in one place. See section 4** |
+| C10 | No report for an expected outcome or for counting | `use-reconnect.ts` report removed; the rule is written beside the helper | **Not met in one place. See section 4** *(Superseded 2026-12-24: K1 is applied; the second review found more places, see section 12)* |
 
 **The extra limit also holds.** The probe marker is read once and compared. Its value goes on no event. Only `scripts/live-verify/perf-probe.ts` sets it.
 
@@ -75,7 +75,7 @@ The CLO agent also wrote the approved wording. This record therefore checks the 
 | No cookies, and nothing stored on the device | the SDK writes to storage only with tracing or its offline transport; visitors have neither | True |
 | Server timing for about 2 in 100 requests | `tracesSampler` in `sentry.server.config.ts` | True |
 | Dates in the correction note | commits `90b5b7fd54`, `2d5d19088f`, `e1736b2fef`, `9b6b03940a` | The commits match. The note says that nothing was measured |
-| Violation reports went to a closed account and have been stopped | live header, PA-8 (d), `buildCspHeader` | True from the release. The documents can go live some minutes earlier; accepted |
+| Violation reports went to a closed account and have been stopped | live header, PA-8 (d), `buildCspHeader` | True from the release. The documents can go live some minutes earlier; accepted *(Superseded 2026-12-24: no longer accepted; the wording changes, see section 12)* |
 
 **Texts that the CLO agent did not write.**
 
@@ -125,9 +125,13 @@ Add a test: the redirect happens and no report is sent. What the person sees doe
 
 **What stays.** A wrong or expired code, a rate limit and a transport error are failures of what the person asked for. Their reports stay.
 
+> **Superseded 2026-12-24 (#14616), as to a wrong or expired code and a rate limit:** these are expected answers and are not reported. Transport errors stay. See section 12.
+
 ## 5. The other call sites
 
 The remaining browser reports were read. Each is a failed request, a thrown error, a timeout, or a state that the code did not expect and worked around. Expected answers are already left out in several places: 429 on reconnect, 409 at checkout, cancelled uploads and aborted requests.
+
+> **Superseded 2026-12-24 (#14616):** this reading missed the ended session and the designed refusals of an invitation. Both were reported at several sites. See section 12.
 
 **`message-bubble.tsx` is unchanged on purpose. Accepted.** The report there means that a path shape got through the text clean-up, which is an unexpected state. `CONTENT_KEY` removes the `shape` field, so no text from the conversation leaves with it. Only the comment is wrong, because it calls the report a "success metric". C10 is about what is sent and why. The rule now stands beside the helper, and the comment can wait for the next real change (N1).
 
@@ -178,11 +182,11 @@ See `2026-12-24-csp-report-destination-determination-14616.md`, indexed as the 2
 | `instrumentation-client.ts` and both envelope tests | APPROVED |
 | `lib/csp.ts`, `middleware.ts` and the header tests | APPROVED |
 | `use-reconnect.ts`, `lib/client-observability.ts`, `lib/sentry-url-sanitize.ts` | APPROVED |
-| `lib/auth/useOtpFlow.ts` | CHANGE REQUIRED (K1) |
+| `lib/auth/useOtpFlow.ts` | CHANGE REQUIRED (K1) *(K1 done in `82398840fa`; a further change in section 12)* |
 | Four legal documents, their published copies and the pins | APPROVED (K5 for the dates) |
 | PA-8 (b), (c), (d), (f) and lawful basis | APPROVED |
-| PA-8 (g) | CHANGE REQUIRED (K2) |
-| Legitimate-interest assessment | CHANGE REQUIRED (K3) |
+| PA-8 (g) | CHANGE REQUIRED (K2) *(done in `82398840fa`; a further change in section 12)* |
+| Legitimate-interest assessment | CHANGE REQUIRED (K3) *(done in `82398840fa`; a further change in section 12)* |
 | Breach register row, `compliance-posture.md` comment | APPROVED |
 | ADR-259 amendment and C4 edge | APPROVED (K4) |
 
@@ -207,3 +211,28 @@ This covers the merge of PR #14646 only, at head `34cca8003e`. It also covers th
 - a merge of main that changes none of the files in trigger 1.
 
 Any other change to those files comes back to the CLO agent.
+
+## 12. Addition of 2026-12-24: K1 to K3, and the rulings after the second review
+
+**K1 to K3 are done.** They were applied in commit `82398840fa`, which was read. Commit `da5b5f0d3b` adds one blank line to both copies of the Privacy Policy and updates the pin. It is layout only and is covered. K4, K5 and K6 stay open.
+
+**The second review** (14 seats, at `da5b5f0d3b`) found points that this record had missed or accepted. The CLO agent ruled as follows. The rulings bind this PR; whether they were carried out is recorded separately.
+
+| Subject | Ruling |
+|---|---|
+| Viewers of shared links | Privacy Policy 4.8, GDPR Policy 3.8 and 10, and PA-4 (c) said that only access logs are collected. That is untrue and is corrected |
+| Older browser reports | The correction note and PA-8 (c) now also name invitation and share tokens and document names |
+| Server timing sample | Added to limb (a) of the balancing in GDPR Policy 3.7 and to the Sentry row of the sub-processors page. No new sub-processor |
+| Typing entries in the trail | Dropped in code, so that the published list is complete |
+| Violation reports | The texts now say that they stop with the app release, not with the publication. A rollback text covers a release that does not happen |
+| Trigger in PA-8 (c) and the assessment | Time limits are 10 to 45 seconds; background requests and extension errors are named |
+| Rollback | `enabled: false`; the start stays in the file, because the image build fails without it |
+| C10, sign-in code | No report for a wrong or expired code or a rate limit. Server faults, thrown errors and unknown errors stay |
+| C10, ended session | No report at any browser call site. In the approval client only the report goes; the card, the request and the server's records do not change |
+| C10, invitation banner | No report for 401, 404 and 409. A 403 stays, because the banner is shown only to the invited person |
+| C10, `resume-refused` | Stays: an unexpected state with a fallback |
+| Clean-up failure | One fixed notice per page load is allowed, built new, with nothing from the original report |
+
+**Correction to sections 4 and 5.** Section 4 kept the reports about a wrong code and a rate limit, and section 5 said that the remaining reports are failures or unexpected states. Both were wrong for the cases above. The test is now: an answer that the service gives by design, and that the page handles, is not reported.
+
+**Section 7 stands.** The approval card's report still carries a fixed message and one closed reason; three reasons for an ended session leave the list.

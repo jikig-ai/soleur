@@ -145,7 +145,7 @@ describe("the session before the request", () => {
     onDecide = async () => json({ error: "Unauthorized" }, 401);
     expect(await send()).toEqual({ kind: "signed_out" });
     expect(authCalls).toBe(0);
-    expectReport("unauthorized");
+    expect(h.warn).not.toHaveBeenCalled();
   });
 
   it.each([[400], [429]])("a refresh answered %i deletes the session: nothing is sent, the Owner signs in again", async (status) => {
@@ -154,7 +154,7 @@ describe("the session before the request", () => {
     expect(await send()).toEqual({ kind: "signed_out" });
     expect(storedAudience()).toBeNull();
     expect(decideCalls).toHaveLength(0);
-    expectReport("refresh_failed");
+    expect(h.warn).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -198,13 +198,13 @@ describe("the answer", () => {
   });
 
   it.each([
-    ["401", async () => json({ error: "Unauthorized" }, 401), "unauthorized"],
-    ["a redirect to the sign-in page", async () => landedOn("https://app.example.test/login"), "unauthorized"],
-    ["the typed refusal", async () => json({ error: "web_session_required" }, 403), "web_session_required"],
-  ] as Array<[string, Impl, string]>)("%s means signed out", async (_name, impl, reason) => {
+    ["401", async () => json({ error: "Unauthorized" }, 401)],
+    ["a redirect to the sign-in page", async () => landedOn("https://app.example.test/login")],
+    ["the typed refusal", async () => json({ error: "web_session_required" }, 403)],
+  ] as Array<[string, Impl]>)("%s means signed out, which the card shows: no report", async (_name, impl) => {
     onDecide = impl;
     expect(await send()).toEqual({ kind: "signed_out" });
-    expectReport(reason);
+    expect(h.warn).not.toHaveBeenCalled();
   });
 
   it.each([

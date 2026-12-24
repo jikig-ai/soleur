@@ -1,5 +1,6 @@
 "use client";
 
+import { responseError, throwIfSignedOut } from "@/lib/auth/revocation-bounce";
 import {
   GITHUB_IDENTITY_REQUIRED_CODE,
   INSTALLATION_NOT_BOUND_CODE,
@@ -109,6 +110,7 @@ export function useReconnect(
       });
 
       if (res.ok) {
+        throwIfSignedOut(res);
         const data = (await res.json()) as {
           installed?: boolean;
           repos?: Array<{ fullName: string }>;
@@ -154,7 +156,7 @@ export function useReconnect(
       } else {
         if (res.status !== 429) {
           warnSilentFallback(
-            new Error(`detect-installation returned HTTP ${res.status}`),
+            responseError(res, `detect-installation returned HTTP ${res.status}`),
             { feature: "kb-reconnect", op: "detect-installation-fallback" },
           );
         }
@@ -259,7 +261,7 @@ async function attemptResetup(
       // Fall LOUD via the browser Sentry SDK (server reportSilentFallback is
       // server-only). Still resolve — no dead button (#4712).
       reportSilentFallback(
-        new Error(`/api/repo/setup returned HTTP ${res.status}`),
+        responseError(res, `/api/repo/setup returned HTTP ${res.status}`),
         { feature: "kb-reconnect", op: "reconnect-resetup" },
       );
       handlers.onResetupError("retryable");

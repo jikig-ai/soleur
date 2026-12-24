@@ -16,6 +16,7 @@ export interface FirstRunLive {
 export interface FirstRunUploadOpts {
   signal?: AbortSignal;
   onUploaded?: (ref: AttachmentRef) => void;
+  onSignedOut?: () => void;
 }
 
 export interface FirstRunSendDeps {
@@ -113,6 +114,7 @@ export async function runFirstRunSend(
     // Refs are collected as each file finishes so a deadline or a mid-batch
     // throw does not discard the files that already made it to storage.
     const salvaged: AttachmentRef[] = [];
+    let signedOut = false; // expected, so a file that is missing for that reason is not reported
     // async wrapper: a synchronous throw from `upload` becomes a rejection and
     // takes the all-failed path (text still sent) instead of the batch catch.
     const uploadPromise = (async () =>
@@ -120,6 +122,9 @@ export async function runFirstRunSend(
         signal: controller.signal,
         onUploaded: (ref) => {
           salvaged.push(ref);
+        },
+        onSignedOut: () => {
+          signedOut = true;
         },
       }))();
     // A late rejection after the deadline must not surface as unhandled.
@@ -140,7 +145,9 @@ export async function runFirstRunSend(
         });
       } else {
         uploaded = raced;
-        if (uploaded.length === 0) {
+        if (signedOut) {
+          // Nothing to report.
+        } else if (uploaded.length === 0) {
           reportSilentFallback(new Error("[kb-chat] first-run upload failed (no file uploaded)"), {
             feature: FEATURE,
             op: "first-run-batch-failed",

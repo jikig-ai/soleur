@@ -136,6 +136,18 @@ export function mapSupabaseAuthError(
   return mapFreetextMessage(message ?? "");
 }
 
+/**
+ * True for an answer that the sign-in service gives by design and that {@link mapSupabaseAuthError} has a
+ * text for: a wrong or expired code, or a rate limit. Such an answer is not reported (condition C10 of
+ * #14616). A server fault comes first, whatever its text says. "No account" is left out: the login form
+ * handles it before this is asked, and on the signup form it would mean that signups are switched off.
+ */
+export function isExpectedAuthAnswer({ code, status, message = "" }: AuthErrorLike): boolean {
+  if (typeof status === "number" && status >= 500) return false;
+  if (status === 429 || code === "over_request_rate_limit" || code === "otp_expired") return true;
+  return SUPABASE_ERROR_PATTERNS.some(([pattern]) => pattern !== NO_ACCOUNT_PATTERN && pattern.test(message));
+}
+
 export function isNoAccountError(error: {
   code?: string;
   message: string;

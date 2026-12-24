@@ -16,7 +16,7 @@
 #
 # Runs the 4-gate destination-controllability audit (PR-β §10 / Branch-C C5)
 # against the prod Sentry org on every PR that diffs:
-#   - sentry.*.config.ts (client/server Sentry SDK init)
+#   - sentry.*.config.ts and instrumentation-client.ts (server and browser Sentry SDK init)
 #   - next.config.ts (Sentry block — sentry-cli source-map upload config)
 #   - infra/sentry/**/*.tf (Terraform provider, monitors, alerts)
 #   - sentry-monitors-audit.sh (the audit script itself)

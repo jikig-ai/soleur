@@ -167,6 +167,25 @@ describe("useReconnect", () => {
   // ---------------------------------------------------------------------------
   // FIX 1b — reconnect re-triggers /api/repo/setup when repo_status != ready
   // ---------------------------------------------------------------------------
+  test("an ended session is not reported, and the screen stays as it was (C10 of #14616)", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 401 })));
+    const { result } = renderHook(() => useReconnect(vi.fn(), { repoUrl: "https://github.com/o/r", repoStatus: "error" }));
+    await act(async () => result.current.reconnect());
+    expect(assignSpy).toHaveBeenCalledTimes(1);
+    expect(result.current.resetupError).toBe(false);
+
+    const login = new Response("<!doctype html>", { status: 200 });
+    Object.defineProperties(login, { redirected: { value: true }, url: { value: "https://app.example.test/login" } });
+    vi.stubGlobal("fetch", vi.fn(async () => login));
+    await act(async () => result.current.reconnect());
+    expect(assignSpy).toHaveBeenCalledTimes(1);
+    expect(result.current.resetupError).toBe("retryable");
+
+    // The helpers drop a `SignedOutError`; anything else that reaches them is a report.
+    const reported = [...mockReport.mock.calls, ...mockWarn.mock.calls].filter(([error]) => error?.name !== "SignedOutError");
+    expect(reported).toEqual([]);
+  });
+
   describe("re-setup on repo_status != ready (FIX 1b)", () => {
     const REPO_URL = "https://github.com/owner/repo";
 

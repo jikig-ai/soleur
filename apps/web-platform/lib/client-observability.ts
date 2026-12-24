@@ -23,10 +23,12 @@
  * What to report (condition C10 of #14616): something that failed. Do not report
  * an expected outcome, and do not add a report whose purpose is to count how
  * often something happens. The published privacy texts describe error reports
- * only, and each of these comes from a visitor's browser.
+ * only, and each of these comes from a visitor's browser. An ended session is such an outcome: both
+ * helpers drop a `SignedOutError`, so no `onError` handler has to know about it.
  */
 
 import * as Sentry from "@sentry/nextjs";
+import { SignedOutError } from "@/lib/auth/revocation-bounce";
 
 // Anchored regex — matches `userId`, `user_id`, `email` case-insensitively.
 // Does NOT match `customerId`, `tenantId`, `userIdentifier`, `userEmail` etc.
@@ -93,10 +95,26 @@ export interface SilentFallbackOptions {
   message?: string;
 }
 
+/**
+ * Differs from the server helper, which leaves `op` out: the browser SDK drops a message that equals the
+ * one before it and does not compare tags, so two failures of one feature would arrive as one.
+ */
+function defaultMessage(feature: string, op?: string): string {
+  return op ? `${feature}: ${op} silent fallback` : `${feature} silent fallback`;
+}
+
+/** A plain object can carry free text (a database error quotes the row), so only its fixed fields are sent. */
+function withoutTexts(err: unknown): unknown {
+  if (typeof err !== "object" || err === null) return err;
+  const { code, name, status } = err as Record<string, unknown>;
+  return { code, name, status };
+}
+
 export function reportSilentFallback(
   err: unknown,
   options: SilentFallbackOptions,
 ): void {
+  if (err instanceof SignedOutError) return;
   const { feature, op, extra, message } = options;
   const tags: Record<string, string> = { feature };
   if (op) tags.op = op;
@@ -105,10 +123,10 @@ export function reportSilentFallback(
   if (err instanceof Error) {
     Sentry.captureException(err, { tags, extra: cleanExtra });
   } else {
-    Sentry.captureMessage(message ?? `${feature} silent fallback`, {
+    Sentry.captureMessage(message ?? defaultMessage(feature, op), {
       level: "error",
       tags,
-      extra: { err, ...(cleanExtra ?? {}) },
+      extra: { err: withoutTexts(err), ...(cleanExtra ?? {}) },
     });
   }
 }
@@ -117,6 +135,7 @@ export function warnSilentFallback(
   err: unknown,
   options: SilentFallbackOptions,
 ): void {
+  if (err instanceof SignedOutError) return;
   const { feature, op, extra, message } = options;
   const tags: Record<string, string> = { feature };
   if (op) tags.op = op;
@@ -125,10 +144,10 @@ export function warnSilentFallback(
   if (err instanceof Error) {
     Sentry.captureException(err, { level: "warning", tags, extra: cleanExtra });
   } else {
-    Sentry.captureMessage(message ?? `${feature} silent fallback`, {
+    Sentry.captureMessage(message ?? defaultMessage(feature, op), {
       level: "warning",
       tags,
-      extra: { err, ...(cleanExtra ?? {}) },
+      extra: { err: withoutTexts(err), ...(cleanExtra ?? {}) },
     });
   }
 }

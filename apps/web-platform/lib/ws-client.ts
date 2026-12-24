@@ -2,6 +2,8 @@
 
 import { useState, useEffect, useReducer, useMemo, useRef, useCallback } from "react";
 import { createClient } from "@/lib/supabase/client";
+import { isAuthRetryableFetchError } from "@supabase/supabase-js";
+import { isRevocationBounce } from "@/lib/auth/revocation-bounce";
 import {
   WS_CLOSE_CODES,
   isAuthModeErrorCode,
@@ -1881,15 +1883,19 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
     if (!/^[0-9a-zA-Z-]+$/.test(targetId)) return null;
 
     const supabase = createClient();
-    const { data: { session } } = await supabase.auth.getSession();
+    const { data: { session }, error: sessionError } = await supabase.auth.getSession();
     if (!session?.access_token) {
-      // Distinct op disambiguates from `history-fetch-failed` (4xx/5xx) and
-      // `history-fetch-error` (network throw). See #3267 learning.
-      reportSilentFallback(null, {
-        feature: "kb-chat",
-        op: "history-fetch-no-session",
-        extra: { conversationId: targetId },
-      });
+      // An ended session is expected and not reported (C10 of #14616). One that a
+      // network fault kept from being renewed is. Distinct op disambiguates from
+      // `history-fetch-failed` (4xx/5xx) and `history-fetch-error` (network
+      // throw). See #3267 learning.
+      if (isAuthRetryableFetchError(sessionError)) {
+        reportSilentFallback(sessionError, {
+          feature: "kb-chat",
+          op: "history-fetch-no-session",
+          extra: { conversationId: targetId },
+        });
+      }
       return null;
     }
 
@@ -1905,12 +1911,13 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
         signal,
       },
     );
+    if (isRevocationBounce(res)) return null; // the session ended: see above
     if (!res.ok) {
       // A 404 on the deferred-creation path is an expected, recoverable
       // state (FR1 eliminates it at the source for fresh KB-chat opens; a
       // residual 404 is a stale deep-link or multi-tab race). Mirror it at
       // WARNING level so it stays observable without paging. Genuine
-      // failures (401 invalid-token, 500 messages-load) keep ERROR level
+      // failures (500 messages-load) keep ERROR level
       // and continue to page. Op string + HTTP handling unchanged (FR4).
       const mirror = res.status === 404 ? warnSilentFallback : reportSilentFallback;
       mirror(null, {

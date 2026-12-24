@@ -35,8 +35,8 @@ ARG BUILD_VERSION=dev
 ARG BUILD_SHA=dev
 
 RUN npm run build
-# #14616: fails the image when the scripts every page loads do not start the browser Sentry SDK with
-# this build's DSN and release. It reads the three build arguments above from the environment.
+# #14616: fails the image when the scripts every page loads do not hold the browser Sentry start, that is
+# this build's DSN and release. It does not show that the SDK is enabled. It reads the three build arguments above from the environment.
 RUN bash scripts/assert-browser-sentry-start.sh
 # R3 (feat-dev-signin-bypass): post-build tripwire that fails the prd
 # image if dev-only sign-in symbols leak into client chunks or the RSC

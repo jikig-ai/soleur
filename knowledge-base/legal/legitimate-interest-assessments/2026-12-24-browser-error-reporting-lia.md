@@ -39,7 +39,7 @@ The interest is lawful, concrete and present. It also serves the person whose pa
 
 ## 2. Necessity
 
-A browser report is sent only when something the visitor asked for fails, is still pending after 30 seconds, or ends in an unexpected state that the code had to work around. No report is sent for an expected outcome or for counting; one such report (GitHub app not installed, in `use-reconnect.ts`) was removed for that reason. On this basis we rely on the strictly-necessary exemption of ePrivacy Art. 5(3) / French Art. 82. We found no regulator text that names error reporting; the slow-action reports and the fallback reports are the least certain part of this position.
+A browser report is sent only when something on the page fails, is still pending after the time limit set for it in the code (10 to 45 seconds), or ends in an unexpected state that the code had to work around. This includes requests that the page makes in the background, such as the counts in the navigation. It can also include an error thrown by a visitor's browser extension, which is not a fault of our service. No report is sent for an expected outcome or for counting. Reports of these outcomes were removed for that reason: the GitHub app is not installed; the sign-in address has no account; a sign-in code is wrong or expired; a rate limit refuses a sign-in request; the session has ended; an invitation was already answered, was withdrawn, has expired or no longer exists. On this basis we rely on the strictly-necessary exemption of ePrivacy Art. 5(3) / French Art. 82. We found no regulator text that names error reporting; the slow-action reports, the fallback reports and the reports about background requests are the least certain part of this position.
 
 One sessionStorage key, `soleur.perf-probe`, is read at page load to decide whether tracing is armed. Only our own test tool sets it. For visitors it is absent, and neither it nor anything derived from it is sent (EDPB Guidelines 2/2023, para 44).
 
@@ -67,7 +67,7 @@ Less intrusive options were considered:
 **Safeguards.**
 
 - The controls C1 to C10 listed in PA-8 (g), held by tests that read the whole outgoing payload.
-- A report whose cleaning fails is dropped. The reporting software's reports about its own internal errors cannot be dropped; they are emptied instead.
+- A report whose cleaning fails is dropped. At most once per page load, a fixed notice without any data from that report is sent in its place. The reporting software's reports about its own internal errors cannot be dropped; they are emptied instead.
 - At most 50 reports per page load, and 5 of one kind.
 - Sentry is told not to derive or store the IP address. It sees the address in transit.
 - 90 days of retention at Sentry, DE region. Parts copied into alert emails to the team are not covered by that period; a period for them is still to be set.

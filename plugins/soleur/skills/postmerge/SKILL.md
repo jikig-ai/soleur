@@ -270,7 +270,7 @@ Compare against expectations from the PR description and review. Flag if any fil
 
 ## Phase 5: Browser Verification (Conditional)
 
-**Skip if:** The PR has no UI changes (no `.tsx`, `.css`, `.html` files in the diff).
+**Skip if:** The PR has no UI changes (no `.tsx`, `.css`, `.html` file and no content-policy file such as `lib/csp.ts` or `middleware.ts` in the diff).
 
 **If UI changes exist:**
 
@@ -279,6 +279,14 @@ Compare against expectations from the PR description and review. Flag if any fil
 3. Take screenshots of key states
 4. Check browser console for errors (especially CSP violations)
 5. Verify no broken resources or layout regressions
+
+**Browser error reports (this repository).** If the diff touches `instrumentation-client.ts`, `next.config.ts`, `lib/csp.ts`, `middleware.ts` or the `Dockerfile` under `apps/web-platform`, run after the deploy:
+
+```bash
+bash apps/web-platform/scripts/assert-browser-sentry-start.sh --url https://app.soleur.ai
+```
+
+Expect exactly `present`: the DSN is in the live scripts. That does not show that reports arrive (#14616).
 
 If Playwright MCP is unavailable, do NOT warn-and-skip — **fall through to the
 committed harness path** (Phase 5.5 below), which drives the deployed app via the

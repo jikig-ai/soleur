@@ -15,11 +15,8 @@ export const SESSION_REFRESH_TIMEOUT_MS = 5_000;
 /** The request, body included. Together with the refresh it stays below `PENDING_WATCHDOG_MS`, which unlocks without a message. */
 export const APPROVAL_DECIDE_TIMEOUT_MS = 20_000;
 
-/** Why a decision was not confirmed: the closed list a Sentry report can carry. */
+/** Why a decision was not confirmed: the closed list a Sentry report can carry. A sign-out is not on it: the card asks the Owner to sign in again, and an ended session is not reported (condition C10 of #14616). */
 export type ApprovalDecideFailureReason =
-  | "refresh_failed"
-  | "unauthorized"
-  | "web_session_required"
   | "forbidden"
   | "not_found"
   | "rate_limited"
@@ -53,10 +50,10 @@ export interface ApprovalDecideRequest {
 const FAILED: ApprovalDecideResult = { kind: "failed" };
 const SIGNED_OUT: ApprovalDecideResult = { kind: "signed_out" };
 
-/** One call per decision that was not confirmed. This code adds a fixed message and one closed reason, never a body or an error text. The Sentry SDK can add the page and request addresses, which hold ids. */
+/** One call per decision that was not confirmed, a sign-out excepted. This code adds a fixed message and one closed reason, never a body or an error text. The Sentry SDK can add the page and request addresses, which hold ids. */
 // The reason is part of the message, because the SDK drops an event that equals the one before it and does not compare `extra`.
 // Two failures in a row with the same reason in one tab are therefore one event.
-function report(result: ApprovalDecideResult, reason: ApprovalDecideFailureReason): ApprovalDecideResult {
+function report(result: typeof FAILED, reason: ApprovalDecideFailureReason): ApprovalDecideResult {
   warnSilentFallback(null, {
     feature: "approval-queue",
     op: "approval-decide-client-failed",
@@ -99,7 +96,7 @@ function parseSettled(v: unknown): ApprovalDecideResult | null {
 }
 
 async function readAnswer(res: Response): Promise<ApprovalDecideResult> {
-  if (isRevocationBounce(res)) return report(SIGNED_OUT, "unauthorized");
+  if (isRevocationBounce(res)) return SIGNED_OUT;
   // Any other redirect (the terms page): fetch followed it, so a 200 here is a page and not an answer.
   if (res.redirected) return report(FAILED, "redirected");
   if (res.status === 404) return report(FAILED, "not_found");
@@ -111,7 +108,7 @@ async function readAnswer(res: Response): Promise<ApprovalDecideResult> {
   if (res.status === 409) return body?.outcome === "stale" ? { kind: "stale" } : report(FAILED, "bad_response");
   if (res.status === 403) {
     if (body?.outcome === "broker_off") return { kind: "broker_off" };
-    if (body?.error === APPROVAL_WEB_SESSION_REQUIRED) return report(SIGNED_OUT, "web_session_required");
+    if (body?.error === APPROVAL_WEB_SESSION_REQUIRED) return SIGNED_OUT;
     return report(FAILED, "forbidden");
   }
   return parseSettled(body) ?? report(FAILED, "bad_response");
@@ -124,7 +121,7 @@ export function approvalSignInPath(approvalId: string): string {
 
 /** Send one decision. Never throws, and answers within `SESSION_REFRESH_TIMEOUT_MS` plus `APPROVAL_DECIDE_TIMEOUT_MS`. */
 export async function sendApprovalDecision(req: ApprovalDecideRequest): Promise<ApprovalDecideResult> {
-  if (!(await ensureWebSession())) return report(SIGNED_OUT, "refresh_failed");
+  if (!(await ensureWebSession())) return SIGNED_OUT;
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), APPROVAL_DECIDE_TIMEOUT_MS);

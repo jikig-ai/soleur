@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
-# assert-browser-sentry-start.sh — fails a build whose pages do not start the browser Sentry SDK (#14616).
+# assert-browser-sentry-start.sh — fails a build whose pages do not load the browser Sentry start (#14616).
 #
 # WHY. The start used to sit in a config file that only Sentry's webpack plugin reads. `next build` runs on
 # Turbopack, which ignored it without a word: the build was green, and no browser error was ever
 # reported. Nothing but the built files can show that.
 #
-# PROPERTY. The scripts EVERY page loads hold the SDK start of THIS build. `rootMainFiles` in
+# PROPERTY. The scripts EVERY page loads hold this build's DSN, version and SHA, which only the start
+# module reads. It does NOT show that the SDK is enabled or that a report arrives. `rootMainFiles` in
 # `.next/build-manifest.json` is the list Next itself uses for every App Router page, so a start that
-# sits only in some page's own chunk does not count. The start module is the only client file that reads
-# the DSN, so the DSN's value marks it; the version and the SHA show that its release name is this
-# build's and not `dev`.
+# sits only in some page's own chunk does not count. The version and the SHA show that the release name
+# is this build's and not `dev`.
+#
+# To switch reporting off, set `enabled: false` in instrumentation-client.ts and keep the file. This
+# check then stays green, and `--url` still says `present`.
 #
 # There is no switch that skips the check. No message prints the DSN.
 #
@@ -20,7 +23,7 @@
 #     visible to RUN as environment). Exit 0 = found, 1 = missing, 2 = no build to look at.
 #   bash scripts/assert-browser-sentry-start.sh --url <page>
 #     Reads a deployed page. It has no DSN, so it looks for the SHAPE of one. Prints exactly `present`
-#     or `missing` with exit 0. When it cannot measure it exits 2 and prints no state. A reader, not a gate.
+#     or `missing` (of the DSN) with exit 0. When it cannot measure it exits 2 and prints no state. A reader, not a gate.
 #
 # The builder image has node but neither jq nor curl; only --url uses curl.
 set -uo pipefail
@@ -31,7 +34,8 @@ if [[ "${1:-}" == "--url" ]]; then
     echo "usage: assert-browser-sentry-start.sh --url <http(s) page address>" >&2
     exit 2
   fi
-  fetch() { curl -fsSL --proto '=http,https' --max-time 30 --url "$1"; }
+  # --globoff: the page names the scripts, and curl would expand a range such as [1-999] into requests.
+  fetch() { curl -fsSL --globoff --proto '=http,https' --max-time 30 --max-filesize 20000000 --url "$1"; }
 
   if ! html="$(fetch "$page")"; then
     echo "cannot measure: the page could not be fetched" >&2
@@ -133,5 +137,5 @@ if (problems.length > 0) {
   console.log("::error::The start lives in instrumentation-client.ts. Without it no browser error is reported (#14616).");
   process.exit(1);
 }
-console.log(`::notice::Browser Sentry start found in the ${chunks.length} scripts every page loads.`);
+console.log(`::notice::The ${chunks.length} scripts every page loads hold this build's Sentry DSN and release.`);
 JS

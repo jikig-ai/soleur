@@ -67,6 +67,12 @@ function expectClean(raw: string): void {
   for (const needle of NEEDLES) expect(raw).not.toContain(needle);
 }
 
+/** Every integration that runs for a visitor. */
+const INTEGRATIONS = [
+  "Breadcrumbs", "BrowserApiErrors", "ConversationId", "Dedupe", "FunctionToString",
+  "GlobalHandlers", "HttpContext", "InboundFilters", "LinkedErrors", "NextjsClientStackFrameNormalization",
+];
+
 let fetches: FetchCall[];
 
 beforeEach(() => {
@@ -98,6 +104,66 @@ describe("an ordinary report arrives", () => {
     expect(event.sdk.settings.infer_ip).toBe("never");
     expect(event.contexts?.culture).toBeUndefined();
     expect(event.contexts?.trace?.data).toBeUndefined();
+    // Exact lists: an SDK update that adds a field or an integration must be looked at, because the
+    // published privacy texts say what a report holds.
+    expect(Object.keys(event).sort()).toEqual([
+      "contexts", "environment", "event_id", "exception", "level", "platform", "release", "request", "sdk",
+      "timestamp",
+    ]);
+    expect(Object.keys(event.contexts).sort()).toEqual(["react", "trace"]); // `react` is its version
+    expect(Object.keys(event.request.headers)).toEqual(["User-Agent"]);
+    expect([...event.sdk.integrations].sort()).toEqual(INTEGRATIONS);
+  });
+
+  it("keeps what makes a report usable", async () => {
+    const sdk = await loadPage("https://app.soleur.ai/dashboard");
+    await fetch("/api/dashboard/today");
+    function loadToday(): never {
+      throw new TypeError("today.items is not iterable");
+    }
+    try {
+      loadToday();
+    } catch (error) {
+      sdk.captureException(error, { tags: { feature: "dashboard", op: "load-today" } });
+    }
+    const [{ payload }] = await flushed(sdk);
+
+    const [exception] = payload.exception.values;
+    expect(exception.type).toBe("TypeError");
+    const frame = exception.stacktrace.frames.at(-1);
+    expect(frame.function).toContain("loadToday");
+    expect(frame.lineno).toBeGreaterThan(0);
+    expect(frame.colno).toBeGreaterThan(0);
+    expect(payload.tags).toEqual({ feature: "dashboard", op: "load-today" });
+    expect(payload.breadcrumbs[0].data).toMatchObject({
+      method: "GET",
+      url: "/api/dashboard/today",
+      status_code: 200,
+    });
+    expect(payload.request.headers["User-Agent"]).toBe(navigator.userAgent);
+  });
+
+  // Most reports start here and not at one of our own calls: nobody caught the error.
+  it("reports uncaught errors and unhandled rejections, cleaned", async () => {
+    const sdk = await loadPage("https://app.soleur.ai/dashboard");
+    window.onerror!("ignored", "https://app.soleur.ai/x.js", 1, 1, new Error(`uncaught ${MIXED}`));
+    for (const reason of [new Error(`rejected ${MIXED}`), { note: MIXED, email: PLANTED.email }, `text ${MIXED}`]) {
+      window.onunhandledrejection!({ reason } as PromiseRejectionEvent);
+    }
+    const events = eventsOf(await flushed(sdk));
+
+    expect(events).toHaveLength(4);
+    for (const { raw, payload } of events) {
+      expectClean(raw);
+      expect(payload.exception.values.at(-1).mechanism.handled).toBe(false);
+    }
+  });
+
+  it("sends no log and no metric: neither passes the clean-up", async () => {
+    const sdk = await loadPage("https://app.soleur.ai/dashboard");
+    sdk.logger.info(MIXED);
+    sdk.metrics.count("canary", 1, { attributes: { who: PLANTED.email } });
+    expect(await flushed(sdk)).toEqual([]);
   });
 
   it("sends nothing on a visit without an error, and adds no trace header", async () => {
@@ -132,7 +198,8 @@ describe("no forbidden value leaves", () => {
     sdk.setUser({ id: PLANTED.account, email: PLANTED.email, username: PLANTED.account, ip_address: "192.0.2.1" });
     sdk.setTag("route", MIXED);
     sdk.setTag("feature", "kept");
-    sdk.setContext("custom", { text: MIXED, inner: { list: [MIXED], fileName: "kept-key", filename: PLANTED.fileName } });
+    sdk.setTag("userId", PLANTED.account);
+    sdk.setContext("custom", { text: MIXED, inner: { list: [MIXED], fileName: PLANTED.fileName, filename: PLANTED.fileName } });
     sdk.addBreadcrumb({ category: "app", message: MIXED, data: { note: MIXED, inner: { href: MIXED } } });
     sdk.addBreadcrumb({
       category: "ws",
@@ -172,6 +239,7 @@ describe("no forbidden value leaves", () => {
     await fetch(`/api/kb/file/legal/${PLANTED.document}`);
     await fetch(`/api/search?q=${PLANTED.query} Jane Doe#${PLANTED.hash}`);
     await fetch(`/api/legal-acceptance/${PLANTED.legal}`);
+    await fetch(`/api/kb/c4/legal/${PLANTED.document}`);
     history.pushState({}, "", `/shared/${PLANTED.share}?q=${PLANTED.query}`);
     history.pushState({}, "", `/workspaces/${PLANTED.uuid}`);
     document.body.innerHTML = `<button aria-label="${PLANTED.label} ${PLANTED.email}" title="${PLANTED.label}">x</button>`;
@@ -184,9 +252,9 @@ describe("no forbidden value leaves", () => {
     const crumbs = sent[0].payload.breadcrumbs as Array<{ category: string; message?: string }>;
     // The trail must be there, or the absence of the planted values proves nothing.
     expect(crumbs.map((c) => c.category)).toEqual([
-      "fetch", "fetch", "fetch", "navigation", "navigation", "ui.click",
+      "fetch", "fetch", "fetch", "fetch", "navigation", "navigation", "ui.click",
     ]);
-    expect(crumbs[5].message).toBe("button");
+    expect(crumbs[6].message).toBe("button");
   });
 
   it("cleans a frame that points at a page, and leaves built files alone", async () => {
@@ -224,11 +292,13 @@ describe("no forbidden value leaves", () => {
     }
     expect(quoted).toContain("is not valid JSON");
     sdk.captureMessage(quoted);
+    // Safari's wording for the same failure.
+    sdk.captureMessage(`JSON Parse error: Unexpected identifier "${PLANTED.chat}"`);
     sdk.captureMessage(`bad target [HTMLElement: button[aria-label="${PLANTED.label}"]]`);
     const events = eventsOf(await flushed(sdk));
-    expect(events).toHaveLength(2);
+    expect(events).toHaveLength(3);
     for (const { raw } of events) expectClean(raw);
-    expect(events[1].payload.message).toBe("bad target [HTMLElement]");
+    expect(events[2].payload.message).toBe("bad target [HTMLElement]");
   });
 
   it("keeps a conversation id, and only as a whole value under that name", async () => {
@@ -287,18 +357,33 @@ describe("no forbidden value leaves", () => {
 });
 
 describe("a failure in the clean-up itself", () => {
-  it("drops the event instead of sending it raw", async () => {
+  it("sends one fixed notice per page load, with nothing of the event", async () => {
     const sdk = await loadPage(PAGE);
     const odd = {
       get broken(): string {
         throw new Error(PLANTED.chat);
       },
     };
-    sdk.captureException(new Error(MIXED), (scope) => {
-      scope.addEventProcessor((event) => ({ ...event, tags: { odd: odd as unknown as string } }));
-      return scope;
+    for (const text of [MIXED, `${MIXED} again`]) {
+      sdk.captureException(new Error(text), (scope) => {
+        scope.addEventProcessor((event) => ({ ...event, tags: { odd: odd as unknown as string } }));
+        return scope;
+      });
+    }
+    const sent = await flushed(sdk);
+    expect(sent.map((item) => item.type)).toEqual(["event"]);
+    expectClean(sent[0].raw);
+    expect(sent[0].payload).toEqual({
+      event_id: expect.stringMatching(/^[0-9a-f]{32}$/),
+      timestamp: expect.any(Number),
+      platform: "javascript",
+      level: "error",
+      message: "An error report was dropped because its clean-up failed.",
+      environment: "production",
+      release: expect.any(String),
+      tags: { feature: "error-reporting", op: "clean-up-failed" },
+      sdk: expect.any(Object),
     });
-    expect(await flushed(sdk)).toEqual([]);
     expect(console.error).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(vi.mocked(console.error).mock.calls)).not.toContain("canary");
   });
@@ -308,7 +393,11 @@ describe("a failure in the clean-up itself", () => {
     const sdk = await loadPage(PAGE);
     let thrown = false;
     sdk.getClient()!.addEventProcessor((event) => {
-      if (thrown) return event;
+      if (thrown) {
+        // The frame of an inline script is named after the page address.
+        event.exception!.values![0].stacktrace!.frames![0].filename = PAGE;
+        return event;
+      }
       thrown = true;
       throw new Error(MIXED);
     });
@@ -366,6 +455,34 @@ describe("a failure in the clean-up itself", () => {
   });
 });
 
+describe("two failures of one feature, one after the other", () => {
+  it("both arrive: the SDK drops a message that equals the one before it, and does not compare tags", async () => {
+    const sdk = await loadPage("https://app.soleur.ai/dashboard");
+    const { reportSilentFallback, warnSilentFallback } = await import("@/lib/client-observability");
+    reportSilentFallback(null, { feature: "chat", op: "parse" });
+    reportSilentFallback(null, { feature: "chat", op: "unknown-frame" });
+    warnSilentFallback(null, { feature: "chat", op: "slow" });
+    warnSilentFallback(null, { feature: "chat" });
+    expect(eventsOf(await flushed(sdk)).map((i) => i.payload.message)).toEqual([
+      "chat: parse silent fallback",
+      "chat: unknown-frame silent fallback",
+      "chat: slow silent fallback",
+      "chat silent fallback",
+    ]);
+  });
+});
+
+describe("typing", () => {
+  it("leaves no entry in the trail: that somebody typed does not help to find a fault", async () => {
+    const sdk = await loadPage("https://app.soleur.ai/dashboard");
+    sdk.addBreadcrumb({ category: "ui.input", message: PLANTED.label });
+    sdk.addBreadcrumb({ category: "ui.click", message: PLANTED.label });
+    sdk.captureMessage("after");
+    const [{ payload }] = await flushed(sdk);
+    expect(payload.breadcrumbs.map((crumb: { category: string }) => crumb.category)).toEqual(["ui.click"]);
+  });
+});
+
 describe("the caps", () => {
   const texts = (items: ReturnType<typeof eventsOf>) =>
     items.map((i) => i.payload.message ?? i.payload.exception.values.at(-1).value);
@@ -401,5 +518,8 @@ describe("the caps", () => {
     expect(sent).toHaveLength(50);
     expect(sent.filter((t) => t === "the same")).toHaveLength(5);
     expect(sent.at(-1)).toBe("different 39");
+    // Whoever reads that last event can tell that the tab went quiet after it.
+    const marked = recorder.sent.map((i) => i.payload.tags?.cap);
+    expect(marked).toEqual([...Array(49).fill(undefined), "page-load"]);
   });
 });

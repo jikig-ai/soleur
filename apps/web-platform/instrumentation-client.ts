@@ -14,10 +14,12 @@ import { TOKEN_PATH_PREFIXES } from "@/lib/sentry-url-sanitize";
 // token, email, document name, label or conversation text in it.
 
 // ---------------------------------------------------------------------------------------------------
-// String clean-up. Every step is linear in the length of the string: this runs on the main thread.
+// String clean-up. Every step is linear in the length of the string: this runs on the main thread. So no
+// pattern may search to the end of the text from each place where it could start.
 // ---------------------------------------------------------------------------------------------------
 
-const JWT = /eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g;
+const DOTTED_RUN = /[\w-]+(?:\.[\w-]+)*/g;
+const JWT_START = /eyJ[\w-]/;
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 const WHOLE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -45,7 +47,7 @@ const DOCUMENT_PATH = new RegExp(`${prefixSource(DOCUMENT_PATH_PREFIXES)}[^\\n\\
 const TOKEN_PATH = new RegExp(`${prefixSource(TOKEN_PATH_PREFIXES)}[^\\s"'<>()]+`, "gi");
 
 // Our own built files. Their names hold nothing of a visitor's, and a changed name would no longer match
-// its source map.
+// its source map. Today's names would pass unchanged anyway; this guards against another naming scheme.
 const BUILT_FILE = /^(?:app:\/\/|https?:\/\/[^/?#\s]+)?\/_next\/static\/[^?#\s]+$/;
 
 /** Cuts `?` or `#` and the rest off each address in the text; "React error #418" is not an address. */
@@ -69,15 +71,26 @@ function dropQuotedJson(text: string): string {
   return text;
 }
 
+/** Cuts a run from the first part that opens a JWT (`eyJ…`) and has two more parts behind it. */
+function dropJwt(run: string): string {
+  const parts = run.split(".");
+  const first = parts.findIndex((part, i) => i + 2 < parts.length && JWT_START.test(part));
+  if (first < 0) return run;
+  const before = parts[first].slice(0, parts[first].search(JWT_START));
+  return [...parts.slice(0, first), `${before}<jwt-redacted>`].join(".");
+}
+
+/** The SDK writes elements as `[HTMLElement: button[aria-label="…"]]`, labels included. */
+function dropElements(text: string): string {
+  const start = text.indexOf("[HTMLElement:");
+  const end = text.lastIndexOf("]");
+  return start < 0 || end < start ? text : `${text.slice(0, start)}[HTMLElement]${text.slice(end + 1)}`;
+}
+
 export function scrubString(text: string): string {
   if (BUILT_FILE.test(text)) return text;
-  return cutAddressTails(
-    dropQuotedJson(text)
-      // The SDK writes elements as `[HTMLElement: button[aria-label="…"]]`, labels included.
-      .replace(/\[HTMLElement:[\s\S]*\]/g, "[HTMLElement]")
-      .replace(DOCUMENT_PATH, "$1<path>"),
-  )
-    .replace(JWT, "<jwt-redacted>")
+  return cutAddressTails(dropElements(dropQuotedJson(text)).replace(DOCUMENT_PATH, "$1<path>"))
+    .replace(DOTTED_RUN, dropJwt)
     .replace(TOKEN_PATH, "$1<token>")
     .replace(EMAIL_RUN, (run) => (HAS_AT.test(run) ? "<email-redacted>" : run))
     .replace(UUID, "<uuid>");
@@ -135,6 +148,7 @@ const UNTOUCHED = new Set([
 ]);
 const SCOPES: Record<string, Scope> = {
   extra: REPORT_FIELDS,
+  tags: FIELDS,
   breadcrumbs: REPORT_FIELDS,
   contexts: FIELDS,
   request: FIELDS,
@@ -154,6 +168,7 @@ export function scrubEvent<T extends Sentry.Event>(event: T): T {
     delete extra.__serialized__;
   }
   if (request) delete request.query_string;
+  // Safe: only optional fields are removed, and every other value keeps its kind.
   return clean as T;
 }
 
@@ -161,12 +176,36 @@ export function scrubEvent<T extends Sentry.Event>(event: T): T {
 // Hooks.
 // ---------------------------------------------------------------------------------------------------
 
+const CLEAN_UP_FAILED = "An error report was dropped because its clean-up failed.";
+
 let cleanUpFailureLogged = false;
 function logCleanUpFailure(): void {
   if (cleanUpFailureLogged) return;
   cleanUpFailureLogged = true;
   // Never the error itself: its text may be the value that could not be cleaned.
-  console.error("An error report was dropped because its clean-up failed.");
+  console.error(CLEAN_UP_FAILED);
+}
+
+let cleanUpNoticeSent = false;
+/**
+ * Goes out once in place of the dropped report. Without it, a clean-up that fails in every browser would
+ * look the same as no errors at all. Built new: it takes nothing from the report, not even its id.
+ */
+function cleanUpNotice(): Sentry.ErrorEvent | null {
+  if (cleanUpNoticeSent || sentInTotal >= MAX_PER_PAGE_LOAD) return null;
+  cleanUpNoticeSent = true;
+  sentInTotal += 1;
+  return {
+    type: undefined,
+    event_id: crypto.randomUUID().replaceAll("-", ""),
+    timestamp: Date.now() / 1000,
+    platform: "javascript",
+    level: "error",
+    message: CLEAN_UP_FAILED,
+    environment: process.env.NODE_ENV,
+    release,
+    tags: { feature: "error-reporting", op: "clean-up-failed" },
+  };
 }
 
 /**
@@ -206,7 +245,8 @@ function cleanBreadcrumb(
   breadcrumb: Sentry.Breadcrumb,
   hint?: Sentry.BreadcrumbHint,
 ): Sentry.Breadcrumb | null {
-  if (breadcrumb.category === "console") return null;
+  // Console text can hold anything; and that somebody typed does not help to find a fault.
+  if (breadcrumb.category === "console" || breadcrumb.category === "ui.input") return null;
   if (!breadcrumb.category?.startsWith("ui.")) return breadcrumb;
   // The SDK's text for a click holds the element's labels: file names, companies, member emails.
   const tagName: unknown = hint?.event?.target?.tagName;
@@ -274,17 +314,30 @@ try {
     // A function, not a rate: the server marks most pages "not sampled", and the SDK follows that mark
     // before it reads a rate. For visitors neither option may exist, not even as 0.
     ...(probeArmed ? { tracesSampler: () => 1 } : {}),
-    // Otherwise the SDK sends a small request about every event that the caps dropped.
+    // Otherwise the SDK also sends counts of the events that were dropped here.
     sendClientReports: false,
+    // Both are on by default and pass neither the clean-up nor the caps.
+    enableLogs: false,
+    enableMetrics: false,
     beforeSend: failClosed((event: Sentry.ErrorEvent) => {
-      const clean = scrubEvent(event);
-      return withinCaps(clean) ? clean : null;
+      if (sentInTotal >= MAX_PER_PAGE_LOAD) return null; // before the clean-up: a stuck page keeps throwing
+      let clean: Sentry.ErrorEvent;
+      try {
+        clean = scrubEvent(event);
+      } catch {
+        logCleanUpFailure();
+        return cleanUpNotice();
+      }
+      if (!withinCaps(clean)) return null;
+      // Says on the last event that this tab reports nothing more.
+      if (sentInTotal === MAX_PER_PAGE_LOAD) clean.tags = { ...clean.tags, cap: "page-load" };
+      return clean;
     }),
     // Probe only. Transactions and spans do not pass through `beforeSend`.
     beforeSendTransaction: failClosed(scrubEvent),
     beforeSendSpan: (span) => {
       try {
-        return scrubValue(span, FIELDS) as typeof span;
+        return scrubValue(span, FIELDS) as typeof span; // safe: the required fields are not dropped by name
       } catch {
         logCleanUpFailure();
         return { ...span, description: undefined, data: {} }; // may not return null

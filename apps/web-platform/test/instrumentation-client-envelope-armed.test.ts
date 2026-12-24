@@ -10,6 +10,7 @@ import {
   flushed,
   hidePage,
   loadPage,
+  recorder,
   stubFetch,
 } from "./helpers/sentry-envelope-harness";
 
@@ -28,7 +29,8 @@ it("traces the probe's page load although the server said not to sample it", asy
   const sdk = await loadPage("https://app.soleur.ai/invite/armedcanary?code=armedcanary");
   await fetch("/api/dashboard/today?q=armedcanary");
   expect(fetches[0].headers.get("sentry-trace")).toMatch(/^1{32}-/);
-  await new Promise((resolve) => setTimeout(resolve, 1500));
+  // The SDK closes the page-load span by itself once the page has been quiet for a while.
+  await vi.waitFor(() => expect(recorder.sent).not.toEqual([]), { timeout: 10_000 });
   await hidePage();
   const sent = await flushed(sdk);
 

@@ -7,6 +7,7 @@ import { usePendingAction } from "@/hooks/use-pending-action";
 import { OTP_RESEND_COOLDOWN_MS } from "@/lib/auth/constants";
 import {
   type AuthErrorLike,
+  isExpectedAuthAnswer,
   mapSupabaseAuthError,
 } from "@/lib/auth/error-messages";
 
@@ -124,15 +125,17 @@ export function useOtpFlow({
       // The raw error is still captured via Sentry.captureException, so the
       // message-borne email is scrubbed by the beforeSend filter in
       // instrumentation-client.ts, not omitted here.
-      reportSilentFallback(error, {
-        feature: "auth",
-        op: "signInWithOtp",
-        extra: {
-          errorCode: error.code,
-          errorName: error.name,
-          status: error.status,
-        },
-      });
+      if (!isExpectedAuthAnswer(error)) {
+        reportSilentFallback(error, {
+          feature: "auth",
+          op: "signInWithOtp",
+          extra: {
+            errorCode: error.code,
+            errorName: error.name,
+            status: error.status,
+          },
+        });
+      }
       setError(mapSupabaseAuthError(error));
       return;
     }
@@ -170,15 +173,17 @@ export function useOtpFlow({
       return;
     }
     console.error("[auth] Supabase error:", error.message);
-    reportSilentFallback(error, {
-      feature: "auth",
-      op: "verifyOtp",
-      extra: {
-        errorCode: error.code,
-        errorName: error.name,
-        status: error.status,
-      },
-    });
+    if (!isExpectedAuthAnswer(error)) {
+      reportSilentFallback(error, {
+        feature: "auth",
+        op: "verifyOtp",
+        extra: {
+          errorCode: error.code,
+          errorName: error.name,
+          status: error.status,
+        },
+      });
+    }
     setError(mapSupabaseAuthError(error));
   });
 

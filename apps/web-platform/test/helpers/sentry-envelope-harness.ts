@@ -14,6 +14,7 @@ type BrowserSdk = typeof import("@sentry/nextjs");
 
 export interface SentItem {
   type: string;
+  // Untyped on purpose: the suites assert on fields that must NOT be there.
   payload: Record<string, any>;
   /** The whole envelope, as it would go over the wire. */
   raw: string;
@@ -42,22 +43,28 @@ export function loadBrowserSdk(): BrowserSdk {
 function record(body: string | Uint8Array): void {
   const raw = typeof body === "string" ? body : new TextDecoder().decode(body);
   const lines = raw.split("\n");
-  for (let i = 1; i + 1 < lines.length; i += 2) {
-    recorder.sent.push({ type: JSON.parse(lines[i]).type, payload: JSON.parse(lines[i + 1]), raw });
+  for (let i = 1; i < lines.length && lines[i] !== ""; i += 2) {
+    // An attachment is not JSON. A throw here would vanish inside the transport, and the suite would
+    // read "nothing else was sent". So whatever cannot be read is recorded as such.
+    try {
+      recorder.sent.push({ type: JSON.parse(lines[i]).type, payload: JSON.parse(lines[i + 1]), raw });
+    } catch {
+      recorder.sent.push({ type: "unreadable", payload: {}, raw });
+    }
   }
 }
 
 /** The factory for `vi.mock("@sentry/nextjs")`: the real SDK, with `init` given a recording transport. */
 export function recordingSdk() {
-  const sdk = loadBrowserSdk() as any;
+  const sdk = loadBrowserSdk();
   return {
     ...sdk,
-    init(options: Record<string, unknown>) {
+    init(options: NonNullable<Parameters<BrowserSdk["init"]>[0]>) {
       if (recorder.initError) throw recorder.initError;
       return sdk.init({
         ...options,
-        transport: (transportOptions: unknown) =>
-          sdk.createTransport(transportOptions, async (request: { body: string | Uint8Array }) => {
+        transport: (transportOptions: Parameters<BrowserSdk["createTransport"]>[0]) =>
+          sdk.createTransport(transportOptions, async (request) => {
             record(request.body);
             return { statusCode: 200 };
           }),
@@ -74,7 +81,7 @@ export async function loadPage(url: string, env: Record<string, string> = {}) {
   vi.stubEnv("BUILD_VERSION", VERSION);
   vi.stubEnv("BUILD_SHA", SHA);
   for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
-  (window as any).happyDOM.setURL(url);
+  (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL(url);
   recorder.sent.length = 0;
   const sdk = (await import("@sentry/nextjs")) as BrowserSdk;
   sdk.getCurrentScope().clear();

@@ -4,7 +4,7 @@
 
 | Item | Class | Ruling |
 |---|---|---|
-| D1 file shape | technical | Ruled by CTO agent, 2026-12-24: `git mv` to `instrumentation-client.ts`, helpers stay exported there, new string scrub in `lib/sentry-url-sanitize.ts` - a split adds churn and no gain |
+| D1 file shape | technical | Ruled by CTO agent, 2026-12-24: `git mv` to `instrumentation-client.ts`, the helpers and the new string scrub live there; `lib/sentry-url-sanitize.ts` only gains `/api/kb/share/` - a split adds churn and no gain (amended at review to match the code) |
 | D2 bundle check | technical | Ruled by CTO agent, 2026-12-24: in the Dockerfile builder stage, the whole DSN, the version and the SHA must each be in a script every page loads; fail closed, no skip switch, placeholder values in CI, proven by fixtures and one red CI run - warn-only would recreate the bug |
 | D3 release tag | technical | Ruled by CTO agent, 2026-12-24: add both build arguments to the builder stage and fail on empty or `dev` - a lost argument would otherwise pass silently |
 | D4 scrub width | technical | Ruled by CTO agent, 2026-12-24: one string scrub over the whole event, `extra` included, a whole-value `conversationId` kept - follows the CLO conditions |
@@ -25,5 +25,23 @@
 | L7 past violation reports to the old organisation | technical | Ruled by CLO agent, 2026-12-24: one breach-register row and a determination file; not a breach on the facts known - whether Sentry kept any report stays open and gets its own issue |
 | L8 rollback | technical | Ruled by CLO agent, 2026-12-24: roll back the start in code only; the corrections and the header change stay - a full revert would republish false text |
 | L9 reports without a plain failure | technical | Ruled by CLO agent, 2026-12-24: stop the `installed: false` report, keep six others, widen the wording to "fails, takes far too long or does not work as expected" - an expected outcome or a count does not pass the strictly-necessary test |
+| R1 noticing that browser reports stop | technical | Ruled by CTO agent, 2026-12-24: name `--url` in the postmerge skill now; a recurring live check is one follow-up issue - only a live request shows a dead key or a used-up quota |
+| R2 keep the `--url` mode | technical | Ruled by CTO agent, 2026-12-24: uphold D9 and ruling (d) - it is the only answer that needs no browser |
+| R3 what the bundle check proves | technical | Ruled by CTO agent, 2026-12-24: correct the wording, name `enabled: false` as the supported rollback, do not detect `enabled` in built text - minified code changes with the compiler |
+| R4 default message of a browser report | technical | Ruled by CTO agent, 2026-12-24: put the op in it, in the browser helper only - the SDK drops a message that equals the one before it and does not compare tags |
+| R5 a fixed event when the clean-up throws | technical | Ruled by CTO agent, 2026-12-24: do it if the CLO allows it - a clean-up that fails everywhere is the silent state of #14616 again |
+| R6 a mark on the 50th event | technical | Ruled by CTO agent, 2026-12-24: tag `cap=page-load` and correct the plan row - otherwise a loop reads as unrelated reports and then silence |
+| R7 reports about a signed-out answer | technical | Ruled by CTO agent, 2026-12-24: removing a report call does not change approval behaviour; if the CLO agrees, drop them through one shared error type, and keep `refresh_failed` and `web_session_required` - those two mean that a renewal failed |
+| R8 address lists | technical | Ruled by CTO agent, 2026-12-24: a census test over every dynamic address, through `scrubString`; the list stays in the start file; server events and document names are the second follow-up issue - it changes every server event |
+| R9 import gate | technical | Ruled by CTO agent, 2026-12-24: no config change, one import test - the runner does not scan the start file, so a rule would catch nothing |
+| R10 simplifications | technical | Ruled by CTO agent, 2026-12-24: none in the filter - 18 lines saved are not worth changing a reviewed privacy filter |
+| R11 tags, ingest host, bundle size | technical | Ruled by CTO agent, 2026-12-24: field rules for tags now; the narrower ingest host goes with the recurring check; the size is accepted - a mistake in the host would silence every report |
+| L10 texts after the second review | technical | Ruled by CLO agent, 2026-12-24: correct the statement about viewers of shared links, name tokens and document names in the correction note, add the timing sample, and say that violation reports stop with the app release - the texts must be true on the day they are published |
+| L11 expected answers | technical | Ruled by CLO agent, 2026-12-24: no report for a wrong or expired code, a sign-in rate limit, an ended session or a settled invitation; in the approval client all three signed-out reasons go, which supersedes the exception in R7 - an answer the service gives by design is not a fault |
+| L12 fixed notice after a failed clean-up | technical | Ruled by CLO agent, 2026-12-24: allowed, built new, once per page load, counted toward the 50 - it reports a fault of our own filter |
+| L13 typing entries in the trail | technical | Ruled by CLO agent, 2026-12-24: drop them in code - they do not help to find a fault |
+| L14 wording of the note on the sub-processors page | technical | Ruled by CLO agent, 2026-12-24: name request timing in the Sentry row and in the note - the issue number was left out of the note, because `scripts/lint-subprocessors-parity.py` refuses issue references on that page; to be confirmed in the extended attestation |
 | P1 plan sign-off by the CPO | operator (scope) | Approved by CPO agent, 2026-12-24, with nine conditions, all taken into the plan; nothing is open for the operator |
 | P2 move #14616 from "Post-MVP / Later" to the milestone of its epic | operator (priority) | Suggested by the CPO agent; not needed for this PR and not done |
+
+Review finding DI-2 (the report about a bad chat frame does not say which field failed) led to no change and to no ruling. A change was tried and taken back: for this schema the place of the fault is always empty, so there is nothing to send.

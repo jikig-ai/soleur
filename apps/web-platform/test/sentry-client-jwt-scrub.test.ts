@@ -30,6 +30,16 @@ describe("instrumentation-client scrubEvent, JWTs", () => {
     expect(value).toContain("<jwt-redacted>");
   });
 
+  it.each([
+    [`a.${fakeJwt()} b`, "a.<jwt-redacted> b"],
+    [`token=${fakeJwt()}.`, "token=<jwt-redacted>."],
+    [`x${fakeJwt()}, y`, "x<jwt-redacted>, y"],
+    ["eyJonly.two and eyJ.a.b", "eyJonly.two and eyJ.a.b"],
+    ["file.min.js 1.2.3", "file.min.js 1.2.3"],
+  ])("%j becomes %j", (input, expected) => {
+    expect((scrubEvent({ message: input } as never) as { message: string }).message).toBe(expected);
+  });
+
   it("leaves events without JWT-shaped strings unchanged", () => {
     const event = {
       message: "plain error",
@@ -102,10 +112,10 @@ describe("instrumentation-client scrubEvent, addresses", () => {
     expect(message(expected)).toBe(expected);
   });
 
-  it("stays fast on a long string without a space", () => {
+  // Slower than linear means seconds here, on the main thread of the page. Linear means milliseconds.
+  it.each(["a", "/?", "eyJ", "eyJa.", "[HTMLElement:", "%25", "@", "/shared/"])("stays fast on a long run of %j", (unit) => {
     const start = performance.now();
-    message("a".repeat(300_000));
-    message("/?".repeat(150_000));
+    message(unit.repeat(300_000 / unit.length));
     expect(performance.now() - start).toBeLessThan(2_000);
   });
 });
