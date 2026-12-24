@@ -260,6 +260,38 @@ describe("the decide path is unreachable from anything the agent can reach", () 
   });
 });
 
+/**
+ * #14596: `SOLEUR_APPROVAL_DECIDED` is written by the two callers, not by decide.ts. A third call, or a call under another name,
+ * would record a decision that no marker reports, and the quiet-period probe would count zero.
+ */
+describe("every decision that decideApproval returns passes a marker", () => {
+  const count = (file: string, re: RegExp) => [...fileCode(join(ROOT, file)).matchAll(re)].length;
+  const ERRORS_AND_CALL = ["ApprovalBrokerOffError", "ApprovalVendUnshownError", "decideApproval"];
+
+  test.each([
+    ["app/api/approvals/[id]/decide/route.ts", ["APPROVAL_DECISIONS", ...ERRORS_AND_CALL]],
+    ["server/ws-handler.ts", ERRORS_AND_CALL],
+  ])("%s imports exactly the known names, names decideApproval twice (import, one call) and logs once after it", (file, names) => {
+    const code = fileCode(join(ROOT, file));
+    expect(count(file, /\bdecideApproval\b/g)).toBe(2);
+    expect(count(file, /\bawait decideApproval\(/g)).toBe(1);
+    expect(count(file, /\bdecideApproval\s+as\b/g)).toBe(0);
+    const edges = fileEdges(join(ROOT, file)).filter((e) => resolveImport(join(ROOT, file), e.spec) === DECIDE);
+    expect(edges).toHaveLength(1);
+    expect([...edges[0].names].sort()).toEqual(names);
+    expect(count(file, /"SOLEUR_APPROVAL_DECIDED"/g)).toBe(1);
+    expect(count(file, /\blogApprovalMarker\(\s*"SOLEUR_APPROVAL_DECIDED"/g)).toBe(1);
+    expect(code.indexOf('"SOLEUR_APPROVAL_DECIDED"')).toBeGreaterThan(code.indexOf("await decideApproval("));
+  });
+
+  test("decide.ts makes one RPC call, decide_approval, and decideApproval is its only exported function declaration", () => {
+    const code = fileCode(DECIDE);
+    expect([...code.matchAll(/\.rpc\(\s*([^,)\s]+)/g)].map((m) => m[1])).toEqual(['"decide_approval"']);
+    expect([...code.matchAll(/\brpc\b/g)]).toHaveLength(1); // also `rpc<T>(` and `["rpc"](`
+    expect([...code.matchAll(/\bexport (?:async )?function (\w+)/g)].map((m) => m[1])).toEqual(["decideApproval"]);
+  });
+});
+
 describe("the hub (ws-handler) is not a back door", () => {
   const SOURCES = walkSources(["server", "app", "lib", "components"]).concat(existsSync(join(ROOT, "server.ts")) ? [join(ROOT, "server.ts")] : []);
   const hubImports = (file: string): ImportEdge[] =>
