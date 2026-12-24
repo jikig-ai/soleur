@@ -628,10 +628,10 @@ in_transit:
 
 ## References & Research
 
-- Brainstorm: [2026-12-24-opencode-stage3-dark-prep-brainstorm.md](../brainstorms/2026-12-24-opencode-stage3-dark-prep-brainstorm.md)
-- Spec: [spec.md](../specs/feat-opencode-stage3-dark-prep/spec.md)
-- Wireframe (Gate 4): [openrouter-connection-and-managed-onboarding-delta-v2.pen](../../product/design/hosted-opencode/openrouter-connection-and-managed-onboarding-delta-v2.pen)
-- WBS v2.5: [opencode-stage3-wbs-v2.5.md](../../engineering/operations/references/opencode-stage3-wbs-v2.5.md)
-- W10 Capacity Results: [opencode-w10-capacity-results.md](../../engineering/operations/references/opencode-w10-capacity-results.md)
-- Live OD-12 Backup Proof: [2026-12-23-od12-backup-window-verification-14404.md](../../legal/audits/2026-12-23-od12-backup-window-verification-14404.md)
+- Brainstorm: [2026-12-24-opencode-stage3-dark-prep-brainstorm.md](../../brainstorms/2026-12-24-opencode-stage3-dark-prep-brainstorm.md)
+- Spec: [spec.md](../../specs/feat-opencode-stage3-dark-prep/spec.md)
+- Wireframe (Gate 4): [openrouter-connection-and-managed-onboarding-delta-v2.pen](../../../product/design/hosted-opencode/openrouter-connection-and-managed-onboarding-delta-v2.pen)
+- WBS v2.5: [opencode-stage3-wbs-v2.5.md](../../../engineering/operations/references/opencode-stage3-wbs-v2.5.md)
+- W10 Capacity Results: [opencode-w10-capacity-results.md](../../../engineering/operations/references/opencode-w10-capacity-results.md)
+- Live OD-12 Backup Proof: [2026-12-23-od12-backup-window-verification-14404.md](../../../legal/audits/2026-12-23-od12-backup-window-verification-14404.md)
 - Issue `#14404` | Draft PR `#14629` | Related `#13980`, `#9773`, `#14514`, `#14416`, `#14417`, `#14491`

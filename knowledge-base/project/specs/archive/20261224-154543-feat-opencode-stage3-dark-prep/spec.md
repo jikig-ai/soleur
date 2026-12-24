@@ -40,7 +40,7 @@ However, four high-value Stage-3 packages (`W38` offboarding state machine & aut
 
 ### FR1: Dark-Gated Customer UI Surfaces (`W31`)
 
-Wireframe reference: [openrouter-connection-and-managed-onboarding-delta-v2.pen](../../../product/design/hosted-opencode/openrouter-connection-and-managed-onboarding-delta-v2.pen) (`6ef57ccd…`, 18 frames / 18 Retina PNGs in `knowledge-base/product/design/hosted-opencode/delta-v2-screenshots/`).
+Wireframe reference: [openrouter-connection-and-managed-onboarding-delta-v2.pen](../../../../product/design/hosted-opencode/openrouter-connection-and-managed-onboarding-delta-v2.pen) (`6ef57ccd…`, 18 frames / 18 Retina PNGs in `knowledge-base/product/design/hosted-opencode/delta-v2-screenshots/`).
 
 - Gate all OpenRouter customer UI mounts server-side in `app/(dashboard)/dashboard/settings/services/page.tsx` (and related settings/chat surfaces) via `isOpencodeOpenRouterByokEnabled(organizationId)`. When false (default dark posture), render **zero** OpenRouter DOM, copy, or client fetches, and keep `PROVIDER_CONFIG.openrouter.rolloutHidden = true` / `CONNECTED_SERVICES_UI_PROVIDERS` (13 visible providers) unchanged.
 - Implement the 9 `W31` UI surfaces covering all 18 `delta-v2.pen` states (`01` R1 Unavailable, `02`/`02b`/`02c` two-step connect & 7-boundary inference authorization with Layer 1 uncollapsed notices, `03` version rotation without server-side rollback, `04`/`04b` R2 invalid/unvalidated, `05`/`05b` R3 residency/non-EU refusal, `06` local deletion with immediate ciphertext NULL, `07` R4 revoked/expired/superseded, `08`/`08b` R5 broker/runtime unavailable + `Check saved status`, `09` cohort lifecycle & 4-layer offboarding read-back, `10`/`11`/`11b` R6 cap/overage `A` / `A−R` / `R−A` / `UNKNOWN` / `402` / `429`, and isolated `12` `Soleur-Managed Execution (Coming Later / Not Available)` with zero active CTA).
@@ -51,14 +51,14 @@ Wireframe reference: [openrouter-connection-and-managed-onboarding-delta-v2.pen]
 
 ### FR2: WebSocket & Chat Refusal / Usage-Provenance Projections (`W31`)
 
-Wireframe reference: [openrouter-connection-and-managed-onboarding-delta-v2.pen](../../../product/design/hosted-opencode/openrouter-connection-and-managed-onboarding-delta-v2.pen) (Frames `08`, `10`, `11`, `11b`).
+Wireframe reference: [openrouter-connection-and-managed-onboarding-delta-v2.pen](../../../../product/design/hosted-opencode/openrouter-connection-and-managed-onboarding-delta-v2.pen) (Frames `08`, `10`, `11`, `11b`).
 
 - Extend `apps/web-platform/lib/ws-zod-schemas.ts`, `lib/ws-client.ts`, and `lib/chat-state-machine.ts` to project OpenCode R1–R6 refusal codes, `opencode.usage.v1` provenance metadata (`costProvenance`, `tokensProvenance`, `upstreamAttempts`, `attemptId`, `reservationId`, `usageEventId`), and `UNKNOWN_EXPOSURE` / `cap_check_unavailable` states distinctly from `byok_cap_exceeded`.
 - Never treat `W31` UI/WS projections as a second financial authority (`W09` `opencode_usage_events` remains sole financial source of truth).
 
 ### FR3: End-to-End Offboarding Completion State Machine & 4-Layer Read-Back (`W38`)
 
-Wireframe reference: [openrouter-connection-and-managed-onboarding-delta-v2.pen](../../../product/design/hosted-opencode/openrouter-connection-and-managed-onboarding-delta-v2.pen) (Frames `06`, `09`).
+Wireframe reference: [openrouter-connection-and-managed-onboarding-delta-v2.pen](../../../../product/design/hosted-opencode/openrouter-connection-and-managed-onboarding-delta-v2.pen) (Frames `06`, `09`).
 
 - Track workspace offboarding through explicit persisted states (`requested`, `pending`, `confirmed`, `failed`, `unknown`) without requiring an inference grant or decrypting any credential.
 - Compose existing `W43` (`revokeOrDeleteLocal` / `readAuthoritative`), `W14`/`W15` (dispatch cancel + tenant-root erase + `account-delete.ts` reverse-FK `anonymise_opencode_*`), and `W09` (`opencode_cap_reservations` settlement verification) to emit independent `confirmed` / `partial` / `unknown` read-back across all 4 layers:

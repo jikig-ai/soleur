@@ -1,6 +1,6 @@
 # Tasks: Stage-3 Dark Prep (`§Stage-2.5b`) — OpenRouter Hosted OpenCode
 
-**Plan:** [2026-12-24-feat-opencode-stage3-dark-prep-plan.md](../../plans/2026-12-24-feat-opencode-stage3-dark-prep-plan.md)
+**Plan:** [2026-12-24-feat-opencode-stage3-dark-prep-plan.md](../../../plans/2026-12-24-feat-opencode-stage3-dark-prep-plan.md)
 **Spec:** [spec.md](./spec.md)
 **Issue:** Ref `#14404` (do not close) | **PR:** `#14629` | **Branch:** `feat-opencode-stage3-dark-prep`
 
