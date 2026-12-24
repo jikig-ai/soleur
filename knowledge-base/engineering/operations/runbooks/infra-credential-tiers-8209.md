@@ -107,7 +107,7 @@ reads Doppler" is the wrong discriminator and the inventory has to show that it 
 | `apply-web-platform-infra.yml::apply` | push, workflow_dispatch | **(none)** — removed deliberately (PR #4220 note in the file) | `DOPPLER_TOKEN` → `prd_terraform` (`--name-transformer tf-var` ×3), `DOPPLER_TOKEN_WRITE`, R2 state `AWS_*` | **write** — 11 apply invocations plus 6 plans | **B** — production apply of the web-platform root, and it holds a read/write Doppler token |
 | `::inngest_host` | workflow_dispatch | (none) | `DOPPLER_TOKEN` tf-var, R2 state `AWS_*` | **write** — plan ×6 then apply ×2 | **B** — apply |
 | `::inngest_host_replace` | workflow_dispatch | (none) | `DOPPLER_TOKEN`, `HCLOUD_TOKEN`, R2 state `AWS_*` | **write** — plan then apply/`-replace` | **B** — replaces a production host |
-| `::inngest_host_replace` (flip-read token, row added 2026-12-17, #12158) | workflow_dispatch | **`infra-privileged`** | `DOPPLER_TOKEN_INNGEST_FLIP_READ`, the read-only `inngest-ci-flip-read` token on `soleur-inngest/prd`. It is the Tier-B key of that name, delivered by the loader opt-in `inngest-flip-read-token: true` (#12158 PR 2, 2026-12-22) and read by `Preflight - inherited-done check, fails closed on a blind instrument (#8252, #9927)` and `Pre-destroy interlocks (#10544, #13204, #13535, #13663)`. No step binds the name in `env:`; a binding would shadow the loader's value | **read** — a names list in each step and one flag `get`; the token itself reads the whole config, LUKS passphrase included | **B** (until 2026-12-22 a repo secret, ADR-282 addendum 2026-11-05). See §Inngest flip-read token: withheld by default (#12158) |
+| `::inngest_host_replace` (flip-read token, row added 2026-12-17, #12158) | workflow_dispatch | **`infra-privileged`** | `DOPPLER_TOKEN_INNGEST_FLIP_READ`, the read-only `inngest-ci-flip-read` token on `soleur-inngest/prd`. It is the Tier-B key of that name, delivered by the loader opt-in `inngest-flip-read-token: true` (#12158 PR 2, 2026-12-24) and read by `Preflight - inherited-done check, fails closed on a blind instrument (#8252, #9927)` and `Pre-destroy interlocks (#10544, #13204, #13535, #13663)`. No step binds the name in `env:`; a binding would shadow the loader's value | **read** — a names list in each step and one flag `get`; the token itself reads the whole config, LUKS passphrase included | **B** (until 2026-12-24 a repo secret, ADR-282 addendum 2026-11-05). See §Inngest flip-read token: withheld by default (#12158) |
 | `::registry_host_replace` | workflow_dispatch | (none) | `DOPPLER_TOKEN`, `HCLOUD_TOKEN`, R2 state `AWS_*` | **write** | **B** — apply |
 | `::registry_region_migrate` | workflow_dispatch | (none) | `DOPPLER_TOKEN`, `HCLOUD_TOKEN`, R2 state `AWS_*` | **write** | **B** — apply |
 | `::registry_pull_path_gate` | workflow_dispatch (gated on `apply_target == registry-luks-recut`) | (none) | `DOPPLER_TOKEN` → `HCLOUD_TOKEN`, `api.hetzner.cloud` GETs | **read** — the job carries no `-target` and performs no Terraform action at all (its own header says so) | **A** — read-only existence probe → `HCLOUD_TOKEN_READONLY` |
@@ -1641,11 +1641,12 @@ written before the cutover):
    line, or the create is never planned.
 2. Confirm that the repo secret exists again, whatever the apply's result was (a newer run can displace it, or can
    already have created the secret):
-   `gh secret list --repo jikig-ai/soleur | grep -c '^DOPPLER_TOKEN_INNGEST_FLIP_READ'` prints `1`. Dispatch no host
-   replace before it does: the reverted job would read an empty secret. If it prints `0`, dispatch the whole per-merge
-   plan from `main`, on its own owner go; a create needs no ack:
-   `gh workflow run apply-web-platform-infra.yml --repo jikig-ai/soleur --ref main -f apply_target=manual-rerun -f reason='recreate the flip-read repo secret after the PR 2 revert'`.
-   Do not re-run the old run: it would apply an older tree over a newer one.
+   `gh secret list --repo jikig-ai/soleur --json name --jq '[.[]|select(.name=="DOPPLER_TOKEN_INNGEST_FLIP_READ")]|length'`
+   must print `1`. No output means the read failed: read again. Dispatch no host replace before it prints `1`: the reverted
+   job would read an empty secret. If it prints `0` and the revert did not restore the
+   `-target` line (step 1), a PR restores it, on its own owner go, and its apply creates the secret. If the line is there,
+   follow § Re-running in `apply-web-platform-infra-red-run.md`. It is the only way to a new apply; a create needs no ack,
+   so the dispatch it allows is enough. Do not re-run the old run.
 3. Delete the Tier-B key with the command below, then confirm with a names-only read that the name is absent.
 4. Revert PR 1.
 
@@ -1662,12 +1663,28 @@ run `break-glass-apply.sh` from an older checkout. An old apply creates the repo
 needs no `[ack-destroy]`. An old host-replace run reads an empty secret, and its message still advises
 re-running the apply. Dispatch a fresh run from `main` instead.
 
-**If PR 2's merge apply did not delete the repo secret** (its queued run was displaced by a newer one, it failed,
-or the ack was missing): the ack is read from the commits of that one push, so no later push carries it. Every
-later infra merge then stops at the destroy guard, and the secret stays readable from any pushed branch. If the
-run was displaced or failed and `main` has not moved, re-run that run. Otherwise merge a small PR that touches one
-of the apply's push paths, with `[ack-destroy]` alone on a line of a commit body, on a new owner go, after its plan
-shows exactly this one address. A `manual-rerun` dispatch cannot carry an ack.
+**PR 2's merge apply deleted the repo secret** on 2026-12-24 (run 51562837430), and a follow-up PR removed its `-target`
+line and its census `INTENDED_DESTROYS` entry. If an old run creates it again, no alert names it. The 12-hour drift check
+may list it in the general drift report, but absence there proves nothing: the report can be cut at 60,000 bytes and never
+shows a secret that Terraform state does not hold. After such a run,
+`gh secret list --repo jikig-ai/soleur --json name --jq '[.[]|select(.name=="DOPPLER_TOKEN_INNGEST_FLIP_READ")]|length'`
+must print `0`; no output means the read failed. (While PR 2 is reverted, `1` is right: Revert rule, step 2.)
+
+If it prints `1`, a PR must restore the bare `-target` line and carry `[ack-destroy]` alone on a line of a commit body, on a
+new owner go. A PR that also deletes the resource block (PR 2 landed again after a revert) needs the census entry too. The
+ack counts only for that one push, and a `manual-rerun` dispatch cannot carry it.
+
+If that push's apply is displaced or fails, do not re-run it: follow § Re-running in `apply-web-platform-infra-red-run.md`.
+Run the command above again first, because it decides what the fix PR carries:
+
+- `0`: the secret is gone. No ack is needed for it; a follow-up PR removes the `-target` line again.
+- `1`: later infrastructure applies stop at the destroy guard. The fix PR is another acked PR on a push path. It releases
+  every pending destroy, so the owner's go must name each one on the drift list not marked "will not run". Never ack while
+  a reboot-forcing update or a host retirement is on that list and not marked "will not run".
+
+If the apply is green but planned no destroy and the command still prints `1`, state does not hold the secret: delete it with
+`gh secret delete DOPPLER_TOKEN_INNGEST_FLIP_READ --repo jikig-ai/soleur`, on its own owner go. Once the command prints
+`0`, a follow-up PR removes the line again.
 
 **If a post-seed Tier-B run is red with the key named** (a refuser's `doppler_cli_env_refused`, or a
 `verify` that prints the key-removal sentence), act in this order:

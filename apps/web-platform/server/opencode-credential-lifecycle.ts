@@ -127,6 +127,9 @@ export interface OpencodeCredentialLifecycleDb {
   readAuthoritativeVersion(
     apiKeyVersionId: string,
   ): Promise<{ data: ApiKeyVersionRow | null; error: DbErrorLike | null }>;
+  listWorkspaceVersions?(
+    workspaceId: string,
+  ): Promise<{ data: readonly ApiKeyVersionRow[] | null; error: DbErrorLike | null }>;
   expireStaleCandidates(): Promise<{ data: number | null; error: DbErrorLike | null }>;
 }
 
@@ -486,6 +489,26 @@ export function createOpencodeCredentialLifecycleService(deps: {
       if (!data) return { ok: false, code: "not_found" };
       return { ok: true, version: toSummary(data) };
     },
+
+    async listWorkspaceVersions(workspaceId: string): Promise<
+      | { readonly ok: true; readonly versions: readonly ApiKeyVersionSummary[] }
+      | { readonly ok: false; readonly code: "read_back_unknown" }
+    > {
+      if (!db.listWorkspaceVersions) {
+        return { ok: true, versions: [] };
+      }
+      const { data, error } = await db.listWorkspaceVersions(workspaceId);
+      if (error || !data) {
+        reportSilentFallback(null, {
+          feature: "opencode-credential-lifecycle",
+          op: "list-workspace-versions",
+          message: "Failed to list workspace OpenCode credential versions",
+          extra: { code: error?.code ?? "empty" },
+        });
+        return { ok: false, code: "read_back_unknown" };
+      }
+      return { ok: true, versions: data.map(toSummary) };
+    },
   };
 }
 
@@ -558,6 +581,17 @@ function createSupabaseCredentialLifecycleDb(): OpencodeCredentialLifecycleDb {
         .eq("id", apiKeyVersionId)
         .maybeSingle();
       return { data: (data as ApiKeyVersionRow | null) ?? null, error };
+    },
+    async listWorkspaceVersions(workspaceId) {
+      const { data, error } = await service
+        .from("api_key_versions")
+        .select(API_KEY_VERSIONS_NON_CIPHERTEXT_COLUMNS)
+        .eq("workspace_id", workspaceId)
+        .order("created_at", { ascending: false });
+      return {
+        data: Array.isArray(data) ? (data as ApiKeyVersionRow[]) : null,
+        error,
+      };
     },
     async expireStaleCandidates() {
       const { data, error } = await service.rpc(

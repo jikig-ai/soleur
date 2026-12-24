@@ -371,6 +371,7 @@ export type WorkflowLifecycleState =
       workflow: WorkflowName;
       phase?: string;
       cumulativeCostUsd?: number;
+      costProvenance?: "reported" | "estimated" | "unavailable";
     }
   | {
       state: "ended";

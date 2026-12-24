@@ -3,7 +3,7 @@ title: "Fractional CTO vs. Dev Agency vs. AI CTO: Which Fits an Early-Stage SaaS
 type: pillar
 publish_date: 2026-12-24
 channels: discord, x, bluesky, linkedin-company
-status: scheduled
+status: published
 ---
 
 ## Discord

@@ -1639,9 +1639,9 @@
 "style": {
 "shape": "component"
 },
-"technology": "Supabase migrations 207-211 + RFC 8785 canonicalizer (Stage-2 PR C, flag-off)",
+"technology": "Supabase migrations 207-213 + RFC 8785 canonicalizer (Stage-2.5b, flag-off)",
 "description": {
-"txt": "Topological schema and server stores: api_key_versions sole store (T44/T45, SBYK v1 envelope + tuple AAD), opencode_residency_policies (default eu_eligible=false), W42 customer authorization grants/hash-chained events/receipts, canonical binding provenance v2, and micro-USD request-cap reservation/usage ledger with CFO variance SQL CHECKs and Art-17 anonymisation RPCs. Dark at merge."
+"txt": "Topological schema and server stores: api_key_versions sole store (T44/T45, SBYK v1 envelope + tuple AAD), opencode_residency_policies (default eu_eligible=false), W42 customer authorization grants/hash-chained events/receipts, canonical binding provenance v2, micro-USD request-cap reservation/usage ledger with CFO variance SQL CHECKs, opencode_offboarding_states + WORM opencode_offboarding_events (26 WORM parity), STABLE read-back RPCs, CLO GDPR Art. 17(3)(e) legal-hold pause, and atomic advisory-locked Art-17 anonymisation RPCs. Dark at merge."
 },
 "title": "OpenCode Custody, Auth, Residency & Cap Ledger",
 "kind": "component",
@@ -1652,9 +1652,9 @@
 "style": {
 "shape": "component"
 },
-"technology": "Synchronous fsync JSONL outbox + workflow_dispatch monitors (Stage-2 PR C, $0)",
+"technology": "Synchronous fsync JSONL outbox + workflow_dispatch monitors (w17-outbox-v2, $0)",
 "description": {
-"txt": "Crash-safe host-local JSONL outbox (64 MiB fail-closed cap, escape-only control/Unicode separator scrubbing), sole synthetic telemetry producer (W41), and unarmed workflow_dispatch deadman/quota monitors (W18). Zero external spend while flag-off."
+"txt": "Crash-safe host-local JSONL outbox (512 MiB fail-closed cap, 32 MiB drained-segment rotation, escape-only control/Unicode separator scrubbing), sole synthetic telemetry producer (W41), and unarmed workflow_dispatch deadman/quota monitors (W18). Zero external spend while flag-off."
 },
 "title": "OpenCode Host-Local Outbox & Born-Paused Monitors",
 "kind": "component",
@@ -40148,11 +40148,11 @@
 "size": "md"
 },
 "description": {
-"txt": "Topological schema and server stores: api_key_versions sole store (T44/T45, SBYK v1 envelope + tuple AAD), opencode_residency_policies (default eu_eligible=false), W42 customer authorization grants/hash-chained events/receipts, canonical binding provenance v2, and micro-USD request-cap reservation/usage ledger with CFO variance SQL CHECKs and Art-17 anonymisation RPCs. Dark at merge."
+"txt": "Topological schema and server stores: api_key_versions sole store (T44/T45, SBYK v1 envelope + tuple AAD), opencode_residency_policies (default eu_eligible=false), W42 customer authorization grants/hash-chained events/receipts, canonical binding provenance v2, micro-USD request-cap reservation/usage ledger with CFO variance SQL CHECKs, opencode_offboarding_states + WORM opencode_offboarding_events (26 WORM parity), STABLE read-back RPCs, CLO GDPR Art. 17(3)(e) legal-hold pause, and atomic advisory-locked Art-17 anonymisation RPCs. Dark at merge."
 },
 "tags": [],
 "notation": "Component",
-"technology": "Supabase migrations 207-211 + RFC 8785 canonicalizer (Stage-2 PR C, flag-off)",
+"technology": "Supabase migrations 207-213 + RFC 8785 canonicalizer (Stage-2.5b, flag-off)",
 "kind": "component",
 "x": 973,
 "y": 587,
@@ -40256,11 +40256,11 @@
 "size": "md"
 },
 "description": {
-"txt": "Crash-safe host-local JSONL outbox (64 MiB fail-closed cap, escape-only control/Unicode separator scrubbing), sole synthetic telemetry producer (W41), and unarmed workflow_dispatch deadman/quota monitors (W18). Zero external spend while flag-off."
+"txt": "Crash-safe host-local JSONL outbox (512 MiB fail-closed cap, 32 MiB drained-segment rotation, escape-only control/Unicode separator scrubbing), sole synthetic telemetry producer (W41), and unarmed workflow_dispatch deadman/quota monitors (W18). Zero external spend while flag-off."
 },
 "tags": [],
 "notation": "Component",
-"technology": "Synchronous fsync JSONL outbox + workflow_dispatch monitors (Stage-2 PR C, $0)",
+"technology": "Synchronous fsync JSONL outbox + workflow_dispatch monitors (w17-outbox-v2, $0)",
 "kind": "component",
 "x": 2615,
 "y": 1158,

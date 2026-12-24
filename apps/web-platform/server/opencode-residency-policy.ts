@@ -2,6 +2,7 @@ import { createServiceClient } from "@/lib/supabase/service";
 import { hashOpencodeCanonicalPayload } from "./opencode-canonicalization";
 import { hashUserIdValue } from "./userid-pseudonymize";
 import { reportSilentFallback } from "./observability";
+import { unwrapSetofSingleRow } from "./opencode-offboarding";
 
 export type OpencodeResidencyDataClass =
   | "UNKNOWN"
@@ -211,10 +212,18 @@ export function createOpencodeResidencyPolicyService(deps: {
 function createSupabaseResidencyPolicyDb(): OpencodeResidencyPolicyDb {
   const service = createServiceClient();
   return {
-    async readActivePolicy(_workspaceId: string) {
-      // RPC-only table (zero service_role table privileges per migration 208):
-      // while flag-off and no dedicated read RPC is provisioned yet, fail closed to UNKNOWN.
-      return { data: null, error: null };
+    async readActivePolicy(workspaceId: string) {
+      const { data, error } = await service.rpc(
+        "read_opencode_active_residency_policy",
+        { p_workspace_id: workspaceId },
+      );
+      if (error) {
+        return { data: null, error };
+      }
+      return {
+        data: unwrapSetofSingleRow<OpencodeResidencyPolicyRow>(data),
+        error: null,
+      };
     },
     async upsertPolicy(p) {
       const { data, error } = await service.rpc(

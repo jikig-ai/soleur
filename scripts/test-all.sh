@@ -7140,6 +7140,11 @@ if want_scripts; then
   # allow-sets fail closed). Registered HERE for the same reason as the rung2 and
   # inngest-provision entries above: nothing auto-discovers tests/scripts/.
   run_suite "tests/scripts/cf-lb-overlay-gate" bash tests/scripts/test-cf-lb-overlay-gate.sh
+  # (Ref #14081, Vehicle 4 management failover prerequisite) RFC 8785 (JCS) command manifest,
+  # management failover saved-plan/readback gates, and manual-only AP-024 workflow invariants.
+  run_suite "tests/scripts/command-manifest" bash tests/scripts/test-command-manifest.sh
+  run_suite "tests/scripts/web1-mgmt-failover-gate" bash tests/scripts/test-web1-mgmt-failover-gate.sh
+  run_suite "tests/scripts/web1-mgmt-failover-workflow" bash tests/scripts/test-web1-mgmt-failover-workflow.sh
   # (#13351, Guard 4) The serve-only pre-dispatch audit gate of cf-lb-overlay.yml and its workflow step body.
   # scripts/*.test.sh is not globbed, so this line is its only registration.
   run_suite "scripts/cf-lb-predispatch-audit-check" bash scripts/cf-lb-predispatch-audit-check.test.sh

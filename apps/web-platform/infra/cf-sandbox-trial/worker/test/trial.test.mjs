@@ -12,7 +12,10 @@ import {
   MAX_INSTANCES,
   MAX_TRIAL_HOURS,
   MAX_TRIAL_SPEND_USD,
+  parseMaxInstances,
   SAFETY_BUFFER_USD,
+  startBoundedSession,
+  stopBoundedSession,
   WORKERS_AND_DO_CEILING_USD,
 } from "../src/spend-guard.mjs";
 
@@ -55,6 +58,55 @@ function parseJsonc(raw) {
   return JSON.parse(out);
 }
 
+function extractHclVariableBlock(src, varName) {
+  // Strip HCL line (#, //) and block (/* */) comments while respecting double-quoted strings.
+  let clean = "";
+  let inString = false;
+  let escape = false;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    const next = src[i + 1];
+    if (inString) {
+      clean += ch;
+      if (escape) escape = false;
+      else if (ch === "\\") escape = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      clean += ch;
+    } else if (ch === "#" || (ch === "/" && next === "/")) {
+      while (i < src.length && src[i] !== "\n") i++;
+      clean += "\n";
+    } else if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < src.length && !(src[i] === "*" && src[i + 1] === "/")) i++;
+      i++;
+    } else {
+      clean += ch;
+    }
+  }
+  const headerRe = /^\s*variable\s+"([^"]+)"\s*\{/gm;
+  let m = null;
+  for (let cand = headerRe.exec(clean); cand; cand = headerRe.exec(clean)) {
+    if (cand[1] === varName) {
+      m = cand;
+      break;
+    }
+  }
+  if (!m) return null;
+  let depth = 1;
+  let pos = m.index + m[0].length;
+  const start = pos;
+  while (pos < clean.length && depth > 0) {
+    if (clean[pos] === "{") depth++;
+    else if (clean[pos] === "}") depth--;
+    pos++;
+  }
+  return depth === 0 ? clean.slice(start, pos - 1) : null;
+}
+
 test("spend-guard enforces #9859 USD 50 / 336h / 2-instance cap and rejects prototype keys", () => {
   const ok = assertTrialSpendWithinCap({ instanceType: "basic", maxInstances: 2, trialDurationHours: 336 });
   assert.equal(ok.withinCap, true);
@@ -94,15 +146,91 @@ test("main.tf / variables.tf / wrangler.jsonc stay in exact parity with spend-gu
   assert.ok(varsTf.includes(`var.max_instances <= ${MAX_INSTANCES}`), "variables.tf missing max_instances bound");
   assert.ok(varsTf.includes(`var.trial_duration_hours <= ${MAX_TRIAL_HOURS}`), "variables.tf missing trial_duration_hours bound");
 
-  const cfg = parseJsonc(readFileSync(wranglerPath, "utf8"));
+  const instanceTypeBlock = extractHclVariableBlock(varsTf, "instance_type");
+  const maxInstancesBlock = extractHclVariableBlock(varsTf, "max_instances");
+  assert.ok(instanceTypeBlock, "variables.tf missing variable \"instance_type\" block");
+  assert.ok(maxInstancesBlock, "variables.tf missing variable \"max_instances\" block");
+
+  const defaultInstanceType = instanceTypeBlock.match(/^\s*default\s*=\s*"([^"]+)"\s*$/m)?.[1];
+  const defaultMaxInstances = Number(maxInstancesBlock.match(/^\s*default\s*=\s*(\d+)\s*$/m)?.[1]);
   const checked = assertTrialSpendWithinCap({
-    instanceType: cfg.containers[0].instance_type,
-    maxInstances: cfg.containers[0].max_instances,
+    instanceType: defaultInstanceType,
+    maxInstances: defaultMaxInstances,
     trialDurationHours: MAX_TRIAL_HOURS,
   });
   assert.equal(checked.withinCap, true);
-  assert.equal(cfg.containers[0].instance_type, "basic");
-  assert.equal(cfg.containers[0].max_instances, 2);
+  assert.equal(defaultInstanceType, "basic");
+  assert.equal(defaultMaxInstances, 2);
+  assert.ok(mainTf.includes('--var "TRIAL_MAX_INSTANCES:$TRIAL_MAX_INSTANCES"'), "main.tf must pass TRIAL_MAX_INSTANCES");
+
+  // Confirm main.tf's line-comment stripper parses wrangler.jsonc identically to parseJsonc.
+  const rawWrangler = readFileSync(wranglerPath, "utf8");
+  const cfgFromMainTfStripper = JSON.parse(rawWrangler.replace(/^\s*\/\/.*$/gm, ""));
+  assert.deepEqual(cfgFromMainTfStripper, parseJsonc(rawWrangler));
+});
+
+test("runtime slot pool enforces TRIAL_MAX_INSTANCES fail-closed without clobbering sibling slots", async () => {
+  assert.equal(parseMaxInstances("1"), 1);
+  assert.equal(parseMaxInstances("2"), 2);
+  assert.equal(parseMaxInstances(2), 2);
+  for (const bad of ["", "0", "3", "1.5", "abc", undefined, null]) {
+    assert.throws(() => parseMaxInstances(bad), /invalid_max_instances/);
+  }
+
+  const slotState = new Map();
+  const getSlot = (name) => ({
+    async activeSession() {
+      return slotState.get(name) ?? null;
+    },
+    async startSession({ sessionId }) {
+      const current = slotState.get(name);
+      if (current) {
+        const code = current === sessionId ? "session_already_running" : "slot_busy";
+        const err = new Error(code);
+        err.code = code;
+        throw err;
+      }
+      slotState.set(name, sessionId);
+      return { started: true };
+    },
+    async stopSession(expectedSessionId) {
+      if (slotState.get(name) !== expectedSessionId) return { stopped: false };
+      slotState.delete(name);
+      return { stopped: true };
+    },
+  });
+
+  const s1 = await startBoundedSession({ maxInstances: "2", getSlot, sessionId: "sess-1", tenantId: "t1" });
+  const s2 = await startBoundedSession({ maxInstances: "2", getSlot, sessionId: "sess-2", tenantId: "t2" });
+  assert.equal(s1.slot, "trial-slot-1");
+  assert.equal(s2.slot, "trial-slot-2");
+
+  // Duplicate sessionId rejected with 409-mapped session_already_running.
+  await assert.rejects(
+    () => startBoundedSession({ maxInstances: "2", getSlot, sessionId: "sess-1", tenantId: "t1" }),
+    (err) => err.code === "session_already_running",
+  );
+  // 3rd distinct session rejected with 429-mapped max_instances_reached.
+  await assert.rejects(
+    () => startBoundedSession({ maxInstances: "2", getSlot, sessionId: "sess-3", tenantId: "t3" }),
+    (err) => err.code === "max_instances_reached",
+  );
+
+  // Stopping sess-1 frees slot 1 while leaving sess-2 untouched.
+  const stopped = await stopBoundedSession({ maxInstances: "2", getSlot, sessionId: "sess-1" });
+  assert.deepEqual(stopped, { stopped: true, slot: "trial-slot-1" });
+  assert.equal(slotState.get("trial-slot-2"), "sess-2");
+
+  const s3 = await startBoundedSession({ maxInstances: "2", getSlot, sessionId: "sess-3", tenantId: "t3" });
+  assert.equal(s3.slot, "trial-slot-1");
+
+  // Cap of 1 refuses a 2nd session even when slot 2 is empty.
+  slotState.clear();
+  await startBoundedSession({ maxInstances: "1", getSlot, sessionId: "solo-1", tenantId: "t1" });
+  await assert.rejects(
+    () => startBoundedSession({ maxInstances: "1", getSlot, sessionId: "solo-2", tenantId: "t2" }),
+    (err) => err.code === "max_instances_reached",
+  );
 });
 
 test("wrangler.jsonc upholds CLO zero-public-route, non-logging, and zero-prod-binding guardrails", () => {
@@ -125,8 +253,10 @@ test("wrangler.jsonc upholds CLO zero-public-route, non-logging, and zero-prod-b
   }
   assert.equal(cfg.observability?.logs?.invocation_logs, false);
   assert.equal(cfg.containers?.length, 1);
-  assert.equal(Number.isInteger(cfg.containers[0].max_instances), true);
-  assert.ok(cfg.containers[0].max_instances >= 1 && cfg.containers[0].max_instances <= MAX_INSTANCES);
+  assert.equal(cfg.containers[0].scheduling_policy, "durable_object");
+  // Wrangler 4.141+ rejects instance_type/max_instances in Durable Object-managed containers[].
+  assert.equal(cfg.containers[0].instance_type, undefined);
+  assert.equal(cfg.containers[0].max_instances, undefined);
   assert.equal(cfg.containers[0].ssh?.enabled, false);
 });
 

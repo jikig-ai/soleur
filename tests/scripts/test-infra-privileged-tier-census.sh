@@ -1673,7 +1673,6 @@ INTENDED_DESTROYS = {
         "doppler_secret.ghcr_read_token": "#8714 ADR-096 5.4",
         "doppler_service_token.ghcr_minter": "#8714 ADR-096 5.4",
         "doppler_secret.ghcr_minter_doppler_token": "#8714 ADR-096 5.4",
-        "github_actions_secret.doppler_token_inngest_flip_read": "#12158 D2-3 PR 2",
     },
 }
 # RETIRED, STATE-ABSENT. A resource block deleted because its resource was already gone: a count-gated throwaway
@@ -3287,7 +3286,8 @@ DTF_OPTIN_EXPECTED = ({"workflows/%s::%s" % (f, jn): "true" for f, jns in (
                           ("inngest-key-rotate.yml", ("apply1", "reboot", "apply2")),
                           ("key-rotate.yml", ("apply", "clear")),
                           ("mint-origin-ca-cert.yml", ("mint",)),
-                          ("web-host-escrow-diagnose.yml", ("escrow-check",)))
+                          ("web-host-escrow-diagnose.yml", ("escrow-check",)),
+                          ("web1-mgmt-failover.yml", ("actuate",)))
                        for jn in jns}
                       if CHECK_GIT else {"workflows/tierb-apply.yml::apply": "true"})
 DTF_OPTIN_EXPECTED["workflows/%s::drift-check" % ("scheduled-terraform-drift.yml" if CHECK_GIT else "tierb-drift.yml")] = R2_DRIFT_EXPR

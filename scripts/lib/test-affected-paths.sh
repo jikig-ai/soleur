@@ -1704,6 +1704,7 @@ AFFECTED_PLUGINS_SOLEUR_PATHS=(
   ".github/workflows/workspaces-luks-recut.yml"  # plugins/soleur/test/terraform-target-parity.test.ts + web-host-escrow-preflight-census.test.ts (#13782)
   "apps/web-platform/infra/webhook-tls.tf"  # plugins/soleur/test/terraform-target-parity.test.ts BRIDGE_REACHED (#13782)
   "apps/web-platform/infra/factory-runner-heartbeat.tf"  # heartbeat-reprovision-parity / terraform-target-parity discover it over infra/*.tf (#14504)
+  ".github/workflows/web1-mgmt-failover.yml"  # plugins/soleur/test/terraform-target-parity.test.ts MAIN_ROOT_TF_WORKFLOWS (Ref #14081)
   ".github/workflows/apply-deploy-pipeline-fix.yml"  # plugins/soleur/test/ship-deploy-pipeline-fix-gate.test.ts:24
   ".github/actions/notify-ops-email/action.yml"  # plugins/soleur/scripts/admin-merge-ready.test.sh:345
   ".devin/config.json"  # plugins/soleur/skills/constraint-scaffold/test/bite-proof.test.sh:286
@@ -6378,5 +6379,37 @@ AFFECTED_PLUGINS_SOLEUR_SKILLS_REVIEW_TEST_SEAT_GUARD_LIVE_EVIDENCE_TEST_SH_PATH
   "plugins/soleur/skills/review/test/seat-guard-live-evidence.test.sh"
   "plugins/soleur/scripts/run-health-emit.sh"
   "plugins/soleur/skills/one-shot/references/run-health-schema.md"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# tests/scripts/test-command-manifest.sh (Ref #14081, Vehicle 4 management failover prerequisite)
+AFFECTED_TESTS_SCRIPTS_COMMAND_MANIFEST_PATHS=(
+  "scripts/lib/command-manifest.py"
+  "tests/scripts/fixtures/command-manifest-vectors.json"
+  "tests/scripts/test-command-manifest.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# tests/scripts/test-web1-mgmt-failover-gate.sh (Ref #14081, Vehicle 4 management failover prerequisite)
+AFFECTED_TESTS_SCRIPTS_WEB1_MGMT_FAILOVER_GATE_PATHS=(
+  "tests/scripts/lib/web1-mgmt-failover-gate.sh"
+  "tests/scripts/lib/plan-gate-preamble.sh"
+  "scripts/lib/tunnel-config-read.sh"
+  "scripts/tunnel-connector-census.sh"
+  "apps/web-platform/infra/tunnel-connector-holders.lock"
+  "apps/web-platform/infra/bastion.tf"
+  "apps/web-platform/infra/variables.tf"
+  "apps/web-platform/infra/zot-registry.tf"
+  "apps/web-platform/infra/tunnel.tf"
+  "tests/scripts/test-web1-mgmt-failover-gate.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# tests/scripts/test-web1-mgmt-failover-workflow.sh (Ref #14081, Vehicle 4 management failover prerequisite)
+AFFECTED_TESTS_SCRIPTS_WEB1_MGMT_FAILOVER_WORKFLOW_PATHS=(
+  ".github/workflows/web1-mgmt-failover.yml"
+  "scripts/lib/command-manifest.py"
+  "tests/scripts/lib/web1-mgmt-failover-gate.sh"
+  "tests/scripts/test-web1-mgmt-failover-workflow.sh"
   "scripts/lib/test-affected-paths.sh"
 )

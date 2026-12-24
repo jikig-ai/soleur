@@ -33,6 +33,8 @@ export const EGRESS_CHAIN_NOTICES = Object.freeze({
     "Soleur notice: this session has no GitHub access for `git` or `gh`, so commands that reach GitHub will fail here, including reads such as `git clone`, `git fetch` and `gh api`. The Owner's GitHub access can't be used from the command line in this session. Do not retry those commands or try to work around the failure. Use the platform tools instead if they are in your tool list: `github_push_branch` for a push, and the `github_read_*` and `github_list_*` tools to read. After a push, the user opens the pull request for that branch on GitHub. If the user's request needs something these tools can't do, tell the user it can't be done from this conversation right now; otherwise you do not need to mention this.",
   refusedNoRepository:
     "Soleur notice: this conversation is not connected to a GitHub repository, so `git` and `gh` commands that reach GitHub will fail here, including reads such as `git clone` and `gh api`. The Owner's GitHub access can't be used in this session. Do not retry those commands or try to work around the failure. If the user's request needs GitHub, tell the user this conversation is not connected to a GitHub repository; to work on one, the workspace owner selects Set Up Project in the Project section of the workspace settings, and then the user starts a new conversation.",
+  refusedForkNetwork:
+    "Soleur notice: this session has no GitHub access for `git` or `gh`, so commands that reach GitHub will fail here, including reads such as `git clone`, `git fetch` and `gh api`. The reason is a safety rule: a private repository connected to this conversation is a fork, has forks, or allows forking, and GitHub may serve content from another fork through a repository like that. Do not run or retry those commands, and do not try to work around this; a new conversation is refused too while any of these is still true. For a push, use `github_push_branch` if it is in your tool list. After a push, the user opens the pull request for that branch on GitHub. If `github_push_branch` is not in your tool list, tell the user before you start work that would need a push that it can't be pushed from this conversation right now, and give the reason above. If the user's request needs something else from GitHub that your tools can't do, tell the user it can't be done from this conversation right now and give the reason above; otherwise you do not need to mention this. If the user asks what they can change: turning off forking on GitHub can help only if the repository is not a fork and has no forks, and not in this session; a new conversation picks up the change. It takes someone who can change that repository's settings. GitHub documents that setting for private repositories an organization owns; a private repository on a personal account may not have it. Do not suggest deleting a fork to get past this rule.",
 } as const);
 
 type ChainStatus = NonNullable<ReturnType<typeof egressChainStatus>>;
@@ -51,8 +53,10 @@ export function egressChainNoticeFor(s: ChainStatus): string | null {
     case "refused":
       // CPO Q5 (AC-B27), narrowed by CPO P4 and CTO R8: the no-connected-repository variant only for an empty scope whose
       // tombstone carries the `repoNotConnected` marker (no repository connected, read not degraded). An empty scope for any
-      // other reason (a connected repository with no App installation, a degraded read) and every other stage get the default
-      // text, which is true in every case: a path that forgets the marker fails safe.
+      // other reason (a connected repository with no App installation, a degraded read) and the remaining stages get the default
+      // text, which is true in every case: a path that forgets the marker fails safe. A fork-network refusal names its cause,
+      // because a new conversation is refused too until the repository changes.
+      if (s.stage === "repository-fork-network") return EGRESS_CHAIN_NOTICES.refusedForkNetwork;
       return s.stage === "scope-empty" && s.repoNotConnected === true ? EGRESS_CHAIN_NOTICES.refusedNoRepository : EGRESS_CHAIN_NOTICES.refused;
     case "session-end":
     case "factory-throw":

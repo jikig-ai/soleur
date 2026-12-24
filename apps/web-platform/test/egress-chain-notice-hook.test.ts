@@ -51,6 +51,7 @@ describe("which cause gets which notice (the end-cause table)", () => {
     ["refused", "b1-refused", "refused"],
     ["refused", "mint-failed", "refused"],
     ["refused", "spawn-failed", "refused"],
+    ["refused", "repository-fork-network", "refusedForkNetwork"],
     // CPO P4, CTO R8: an empty scope is not "no repository connected" unless the tombstone carries the marker (fail-safe).
     ["refused", "scope-empty", "refused"],
   ] as const)("%s (stage %s) -> %s", (cause, stage, key) => {
@@ -185,6 +186,7 @@ describe("the texts: constant copy-deck rows (AC-L17, CLO L8)", () => {
     ["web-off, flag-off (F1; opens with the `session-restart-required` cause sentence, session block shared with token-expiry; CPO ruling and copywriter sign-off 2026-12-11, C4)", "sessionRestart"],
     ["refused, default (F1, F2; copywriter sign-off owed, C4)", "refused"],
     ["refused, no connected repository (F1, CPO Q5, P-h variant b; copywriter sign-off owed, C4)", "refusedNoRepository"],
+    ["refused, private repository in a fork network (#13946 item 4; CPO text 2026-12-24)", "refusedForkNetwork"],
   ];
 
   it.each(BY_LABEL)("%s equals the deck row byte for byte", (label, key) => {
@@ -224,6 +226,11 @@ describe("the texts: constant copy-deck rows (AC-L17, CLO L8)", () => {
     const TOOLS =
       "Use the platform tools instead if they are in your tool list: `github_push_branch` for a push, and the `github_read_*` and `github_list_*` tools to read. After a push, the user opens the pull request for that branch on GitHub.";
     for (const key of ["chainDead", "tokenExpiry", "sessionRestart", "refused"] as const) expect(EGRESS_CHAIN_NOTICES[key], key).toContain(TOOLS);
+    // CPO 2026-12-24: the read tools never register for a private repository, and a missing push tool is said before the work starts.
+    const fork = EGRESS_CHAIN_NOTICES.refusedForkNetwork;
+    expect(fork).toContain("For a push, use `github_push_branch` if it is in your tool list. After a push, the user opens the pull request for that branch on GitHub.");
+    expect(fork).toContain("If `github_push_branch` is not in your tool list, tell the user before you start work that would need a push");
+    expect(fork).not.toMatch(/github_(read|list)_/);
     expect(EGRESS_CHAIN_NOTICES.refusedNoRepository).not.toContain("github_push_branch");
   });
 

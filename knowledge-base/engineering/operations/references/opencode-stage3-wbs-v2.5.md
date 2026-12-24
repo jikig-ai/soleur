@@ -84,3 +84,16 @@ Refreshed from live `knowledge-base/operations/expenses.md` (`2026-12-22`, PR `#
 | `OD-12` | Live read-only Supabase (7-day daily physical backups, `pitr_enabled=false`) + Hetzner (`backup_window=null`, `0` snapshots/backups) verification record | Complete in PR #14603 (`2026-12-23-od12-backup-window-verification-14404.md`) |
 | `D2` (WBS v2.5) | Stage-3 WBS v2.5 recalibration (`W27`–`W40`, `W29`/`W45` locked `UNESTIMATED`, CFO/CTO guardrails, `expenses.md` refresh) | Complete in PR #14603 (this document) |
 | `W37` (dark slice) | `cwv-field-rum-9178.sh` profiles + `T47b` exit-3 auth unification + `openrouter-cwv-field-rum-14417.sh` wrapper + tests/dataset pins (`#14417` unenrolled) | Complete in PR #14603; live `0.5–1.25d` residual stays in Stage-3 |
+
+---
+
+## Distinct `§Stage-2.5b` Actuals Window (Append-Only; Never Mixed Into `§PR D`, `§Stage-2.5a`, or Archived `§PR C`)
+
+Preserves 45-package conservation (`W29`/`W45`/`D7` remain `UNESTIMATED`), `$0.00` incremental spend, `#14417` unenrolled, `OPENCODE_PRODUCTION_ROUTES` `UNVERIFIED`, and `TC_VERSION = "2.6.2"` untouched.
+
+| Deliverable | Scope Covered (Dark, `$0.00` Spend) | Status |
+|---|---|---|
+| `W38` | Migration `212_opencode_offboarding_state.sql` (2 tables, 26 WORM parity, 6 `STABLE` read-back RPCs, 3 mutating/atomic RPCs) + `server/opencode-offboarding.ts` + `account-delete.ts` step `1.1` CLO Art. 17(3)(e) legal-hold pause & step `3.9997` atomic advisory-locked anonymisation + consolidated `GET /api/services/opencode/status` & zero-row-guarded `safe_lifecycle` API routes + 5 census gates & CLO `C1` DSAR metadata lockstep | Complete (dark-at-merge) in PR #14629 |
+| `W31` | Server-owned `server/opencode-ui-copy-projection.ts` + dark-gated `/dashboard/settings/services` SSR (`rolloutEnabled \|\| presence.hasAnyRows`) + 7 modular `components/settings/opencode/*` surfaces (18 frames) + `<OpencodeRefusalBanner>` + `"PR D"` API scrub + StrictMode-safe WS provenance lattice (`unavailable > estimated > reported`) & 7-code OpenCode refusals across all 4 chat surfaces | Complete (dark-at-merge) in PR #14629; live enablement waits on Stage-3 PR D (`#9773`, `#14514`, `#14416`) |
+| `W39` | Live-recomputed `knowledge-base/finance/opencode-byok-exception-unit-economics.md` (`$50/$100/$150/h` shadow labor, `$100/$250/$500/mo` `OD-10` bands, `<40%` cost-to-serve check, Segment B warning, `attempts>1` defect treatment, vendor headroom cliffs, `W10` EBS `WARN` unpromoted) + `cost-model.md` cross-link | Complete (`$0.00` spend) in PR #14629; exact founder figure-lock residual stays deferred until `W28` live run measurement |
+| `W40` | Zero-SSH `opencode-byok-support.md` runbook (CET/CEST non-SLA subordinate to Art. 33 72h & Art. 12(3)/(4)), 4 placeholder-only customer templates with `Say / Never say` tables, `opencode-w40-dark-dry-run-evidence.md`, and repo-wide `test/opencode-w40-support-dry-run.test.ts` | Complete (dark tabletop + synthetic dry run) in PR #14629 |

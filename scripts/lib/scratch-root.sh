@@ -166,9 +166,11 @@ _soleur_scratch_cleanup() {
   local root="${_SOLEUR_SCRATCH_OWN_ROOT:-}"
   [[ -n "$root" ]] || return 0
   # Ownership conjunct: `_SOLEUR_SCRATCH_FD` is `declare -g`, deliberately NOT
-  # exported — only the process that ran begin() holds it. The exported
+  # exported — only the process that ran begin() and its forked subshells hold
+  # it (test-all.sh's watchdog deletes the root from such a subshell on
+  # purpose); a child started with exec does not. The exported
   # SOLEUR_SCRATCH_* vars make the session visible to children; this
-  # non-exported holder-fd variable is what makes the DELETE path owner-only,
+  # non-exported holder-fd variable is what keeps the DELETE path from them,
   # so a nested suite's EXIT trap can never reap the parent's live root.
   # ($$-based ownership collapses under command-substitution wrappers that
   #  bind $$ to the session shell — the variable's absence is kernel-safe.)

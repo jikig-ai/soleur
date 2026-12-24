@@ -10,6 +10,7 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { handleInterceptedFetch, probeWorkerdZlib } from "./egress-adapter.mjs";
 import { verifyTrialClean } from "./inventory.mjs";
+import { startBoundedSession, stopBoundedSession } from "./spend-guard.mjs";
 
 const DEFAULT_IDLE_MS = 5 * 60_000;
 const MAX_SESSION_TTL_MS = 15 * 60_000;
@@ -139,6 +140,14 @@ export class TrialSandbox extends DurableObject {
     }
   }
 
+  async activeSession() {
+    if (!this.ctx.container?.running) {
+      return null;
+    }
+    const current = await this.ctx.storage.get("activeSessionId");
+    return typeof current === "string" ? current : null;
+  }
+
   async startSession({ sessionId, tenantId, decoyCredential }) {
     return this.ctx.blockConcurrencyWhile(async () => {
       const expiresAt = Number(this.env.TRIAL_EXPIRES_AT);
@@ -158,8 +167,10 @@ export class TrialSandbox extends DurableObject {
         throw new Error("container_binding_unavailable");
       }
       if (container.running) {
-        const err = new Error("session_already_running");
-        err.code = "session_already_running";
+        const current = await this.ctx.storage.get("activeSessionId");
+        const code = current === sessionId ? "session_already_running" : "slot_busy";
+        const err = new Error(code);
+        err.code = code;
         throw err;
       }
       if (typeof container.interceptOutboundHttps !== "function") {
@@ -170,6 +181,7 @@ export class TrialSandbox extends DurableObject {
       const idleMs = parseSleepMs(this.env.TRIAL_SLEEP_AFTER);
       const startedAt = Date.now();
 
+      await this.ctx.storage.put("activeSessionId", sessionId);
       await this.ctx.storage.setAlarm(Date.now() + MAX_SESSION_TTL_MS);
 
       const bridge = this.ctx.exports.OutboundEgressBridge({
@@ -190,6 +202,7 @@ export class TrialSandbox extends DurableObject {
         await container.setInactivityTimeout(idleMs);
       } catch (err) {
         await container.destroy().catch(() => {});
+        await this.ctx.storage.delete("activeSessionId").catch(() => {});
         throw err;
       }
 
@@ -202,11 +215,18 @@ export class TrialSandbox extends DurableObject {
     });
   }
 
-  async stopSession() {
+  async stopSession(expectedSessionId) {
     return this.ctx.blockConcurrencyWhile(async () => {
+      if (typeof expectedSessionId === "string") {
+        const current = await this.ctx.storage.get("activeSessionId");
+        if (current !== expectedSessionId) {
+          return { stopped: false };
+        }
+      }
       if (this.ctx.container?.running) {
         await this.ctx.container.destroy();
       }
+      await this.ctx.storage.delete("activeSessionId");
       await this.ctx.storage.deleteAlarm();
       return { stopped: true };
     });
@@ -242,9 +262,10 @@ export default {
             typeof body?.tenantId !== "string" || !ID_RE.test(body.tenantId)) {
           return jsonNoStore({ error: "invalid_session_payload" }, 400);
         }
-        const stub = getSandboxStub(env, body.sessionId);
         try {
-          return jsonNoStore(await stub.startSession({
+          return jsonNoStore(await startBoundedSession({
+            maxInstances: env.TRIAL_MAX_INSTANCES,
+            getSlot: (slotName) => getSandboxStub(env, slotName),
             sessionId: body.sessionId,
             tenantId: body.tenantId,
             decoyCredential: typeof body.decoyCredential === "string" ? body.decoyCredential : undefined,
@@ -255,6 +276,9 @@ export default {
           }
           if (err?.code === "session_already_running" || err?.message === "session_already_running") {
             return jsonNoStore({ error: "session_already_running" }, 409);
+          }
+          if (err?.code === "max_instances_reached" || err?.message === "max_instances_reached") {
+            return jsonNoStore({ error: "max_instances_reached" }, 429);
           }
           throw err;
         }
@@ -270,8 +294,11 @@ export default {
         if (typeof body?.sessionId !== "string" || !ID_RE.test(body.sessionId)) {
           return jsonNoStore({ error: "invalid_session_id" }, 400);
         }
-        const stub = getSandboxStub(env, body.sessionId);
-        return jsonNoStore(await stub.stopSession());
+        return jsonNoStore(await stopBoundedSession({
+          maxInstances: env.TRIAL_MAX_INSTANCES,
+          getSlot: (slotName) => getSandboxStub(env, slotName),
+          sessionId: body.sessionId,
+        }));
       }
 
       if (request.method === "GET" && url.pathname === "/probe/inventory-clean") {

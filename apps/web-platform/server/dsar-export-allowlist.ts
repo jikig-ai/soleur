@@ -712,8 +712,18 @@ export const DSAR_TABLE_EXCLUSIONS: Readonly<Record<string, string>> = {
   opencode_usage_events:
     "Migration 211 (#14404) dark-at-merge RPC-only WORM financial usage event store " +
     "(zero api-role table privileges; empty while flag-off). Art. 17 nulls actor_user_id " +
-    "under WORM carve-out via anonymise_opencode_cap_ledger (account-delete.ts); " +
+    "under WORM carve-out via anonymise_opencode_all_with_legal_hold_guard (account-delete.ts); " +
     "manual Art. 15 via legal@jikigai.com until PR D promotion.",
+  opencode_offboarding_states:
+    "Migration 212 (#14404 Stage-2.5b / W38) dark-at-merge RPC-only workspace offboarding " +
+    "state and Art. 17(3)(e) legal-hold store (zero api-role table privileges; empty while flag-off). " +
+    "Art. 17 checks active legal hold at step 1.1 and nulls requested_by_user_id via " +
+    "anonymise_opencode_all_with_legal_hold_guard (account-delete.ts); manual Art. 15 via legal@jikigai.com.",
+  opencode_offboarding_events:
+    "Migration 212 (#14404 Stage-2.5b / W38) dark-at-merge RPC-only WORM offboarding audit log " +
+    "(zero api-role table privileges; empty while flag-off). Art. 17 nulls actor_user_id under " +
+    "WORM carve-out via anonymise_opencode_all_with_legal_hold_guard (account-delete.ts); " +
+    "manual Art. 15 via legal@jikigai.com.",
 };
 
 /**
