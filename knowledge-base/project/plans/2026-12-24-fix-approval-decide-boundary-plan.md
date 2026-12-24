@@ -329,17 +329,17 @@ The CLO agent ruled (rows L1 to L6). No published text becomes untrue, so none i
 
 PR-1, before merge:
 
-- [ ] AC1. Approve, Deny and Revoke on the chat card send one `POST /api/approvals/<id>/decide` and no `approval_decide` frame, tested on the real hook. A vend Approve still sends the shown hash.
-- [ ] AC2. The card changes only from a server answer. Each of these gives the result named in Design 1 and 2: 409, 403 broker off, 401, redirect to `/login`, redirect to the terms page, 403 unpaid, 403 `web_session_required`, 404, 429, 5xx, a bad body, no network, no answer in 20 seconds.
-- [ ] AC3. For any order of events, a final status stays, `approved` never becomes `pending`, and a refused event does not replace an outcome the card already has.
-- [ ] AC4. A session with the audience `soleur-runtime` is refreshed once in the browser, and any other session never. After a timeout or a 503 the decision is still sent with the old session. After a 400 or 429 the Owner is sent to sign in. The test uses the real auth client with a stubbed fetch, because a hand-made fake hides that a failed refresh deletes the session.
-- [ ] AC5. A recorded HTTP decision wakes a waiter registered through a second copy of the module. A row that is still `pending` wakes nothing.
-- [ ] AC6. The WebSocket case still records a decision, and writes `SOLEUR_APPROVAL_DECIDE_RECEIVED` with only the approval id and `path=ws`. The mutation battery's rows and floors are unchanged.
-- [ ] AC7. No log line or report holds a token, a raw claim, a session id, a provider name, or a `uiSurface`, audience or sign-in value outside its closed set.
-- [ ] AC7a. After a Deny while the agent waits, the requester's card shows it as denied.
-- [ ] AC7b. The error line disappears when the agent's own frame settles the card. A card is never locked without a request in flight.
-- [ ] AC8. The sentinel test passes with its importer list unchanged (two importers).
-- [ ] AC9. `git diff --name-only origin/main...HEAD` lists no file under `supabase/`, `docs/legal/` or `infra/`, and no new environment variable.
+- [x] AC1. Approve, Deny and Revoke on the chat card send one `POST /api/approvals/<id>/decide` and no `approval_decide` frame, tested on the real hook. A vend Approve still sends the shown hash.
+- [x] AC2. The card changes only from a server answer. Each of these gives the result named in Design 1 and 2: 409, 403 broker off, 401, redirect to `/login`, redirect to the terms page, 403 unpaid, 403 `web_session_required`, 404, 429, 5xx, a bad body, no network, no answer in 20 seconds.
+- [x] AC3. For any order of events, a final status stays, `approved` never becomes `pending`, and a refused event does not replace an outcome the card already has.
+- [x] AC4. A session with the audience `soleur-runtime` is refreshed once in the browser, and any other session never. After a timeout or a 503 the decision is still sent with the old session. After a 400 or 429 the Owner is sent to sign in. The test uses the real auth client with a stubbed fetch, because a hand-made fake hides that a failed refresh deletes the session.
+- [x] AC5. A recorded HTTP decision wakes a waiter registered through a second copy of the module. A row that is still `pending` wakes nothing.
+- [x] AC6. The WebSocket case still records a decision, and writes `SOLEUR_APPROVAL_DECIDE_RECEIVED` with only the approval id and `path=ws`. The mutation battery's rows and floors are unchanged.
+- [x] AC7. No log line or report holds a token, a raw claim, a session id, a provider name, or a `uiSurface`, audience or sign-in value outside its closed set.
+- [x] AC7a. After a Deny while the agent waits, the requester's card shows it as denied.
+- [x] AC7b. The error line disappears when the agent's own frame settles the card. A card is never locked without a request in flight.
+- [x] AC8. The sentinel test passes with its importer list unchanged (two importers).
+- [x] AC9. `git diff --name-only origin/main...HEAD` lists no file under `supabase/`, `docs/legal/` or `infra/`, and no new environment variable.
 - [ ] AC10. ADR-309, the posture row and the PR body say that PR-1 is not a boundary and that limb (iii) and #14596 stay open. No closing keyword stands next to an issue number in the commits, title or body.
 - [ ] AC11. The CLO record exists for the final head, with pointers in the two earlier records.
 - [ ] AC12. CI is green on the pushed head. The operator has confirmed the merge.
