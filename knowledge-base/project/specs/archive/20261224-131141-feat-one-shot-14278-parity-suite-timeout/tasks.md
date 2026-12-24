@@ -1,7 +1,7 @@
 ---
 feature: feat-one-shot-14278-parity-suite-timeout
 lane: single-domain
-plan: knowledge-base/project/plans/2026-12-24-fix-provisioner-parity-mutation-suite-bound-plan.md
+plan: knowledge-base/project/plans/archive/20261224-131141-2026-12-24-fix-provisioner-parity-mutation-suite-bound-plan.md
 ---
 
 # Tasks

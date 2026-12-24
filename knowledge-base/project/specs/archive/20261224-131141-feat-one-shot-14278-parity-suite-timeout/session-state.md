@@ -1,7 +1,7 @@
 # Session State
 
 ## Plan Phase
-- Plan file: knowledge-base/project/plans/2026-12-24-fix-provisioner-parity-mutation-suite-bound-plan.md
+- Plan file: knowledge-base/project/plans/archive/20261224-131141-2026-12-24-fix-provisioner-parity-mutation-suite-bound-plan.md
 - Status: complete
 - run_health_dir: .soleur/runs/feat-one-shot-14278-parity-suite-timeout-20261224T091412Z
 - cto_spawns=1
