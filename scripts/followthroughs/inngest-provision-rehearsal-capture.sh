@@ -119,7 +119,8 @@ fi
 
 # THE RUN COUPLING: --evidence-url must name the same run the host name encodes — the pair
 # binds a measured rehearsal to the run whose log proves it (#8010 Guard-4 precedent).
-if [[ ! "$EVIDENCE_URL" =~ ^https://github\.com/jikig-ai/soleur/actions/runs/[0-9]+ ]]; then
+# End-anchored and whitespace-free so a crafted CLI URL cannot inject extra lines into OUT.
+if [[ ! "$EVIDENCE_URL" =~ ^https://github\.com/jikig-ai/soleur/actions/runs/[0-9]+(/[^[:space:]]*)?$ ]]; then
   echo "refusing: --evidence-url must be an Actions run URL for this repository (https://github.com/jikig-ai/soleur/actions/runs/<id>). Got: ${EVIDENCE_URL}" >&2
   exit 64
 fi
@@ -138,9 +139,9 @@ if [[ ! "$WINDOW" =~ ^[0-9]+[[:space:]]+(MINUTE|HOUR|DAY|WEEK|MONTH)$ ]]; then
   exit 64
 fi
 # FLOOR: inngest-server-probe.timer emits SOLEUR_SYSTEMD_JOURNALD_CONTROL hourly
-# (OnUnitActiveSec=1h), so a --window under 60 minutes can end below the emit period on
-# manual --window-only (no --since) captures. The workflow's default '2 HOUR' clears this;
-# refuse smaller.
+# (OnUnitActiveSec=1h + AccuracySec=1min), so a --window under 61 minutes can end below
+# the worst emit gap on manual --window-only (no --since) captures. The workflow's default
+# '2 HOUR' clears this; refuse smaller.
 _win_n="${WINDOW%%[[:space:]]*}"
 _win_unit="${WINDOW##*[[:space:]]}"
 case "$_win_unit" in
@@ -308,7 +309,7 @@ want() { note "WAIT: $1"; missing="${missing}$1; "; }
 # always-on --since bound is what excludes a prior life's storm rows on a re-capture. This is
 # DETECTION, not prevention — the unit conditions are the preventive layer; the observed
 # storm's rows demonstrably shipped to this source (run 38031062344) — the delivery path
-# is now pinned and documented (#9963, ADR-286): Source 1's PRIORITY<=4 OR-arm admits the
+# is now pinned and documented (#9963, ADR-286): Source 1's PRIORITY 3-4 OR-arm admits the
 # SYSLOG_IDENTIFIER=systemd rows, and systemd_path_check below attests it stays live in
 # phase-b and post-reboot (where inngest-server-probe and vector.service exist).
 # SYSTEMD-ROW SCOPED, not needle-text alone: the phrase also rides inside unrelated log
@@ -345,12 +346,16 @@ count_inngest_failed() {  # note: intentionally TEXT-level (the sibling control 
     grep -E 'Failed to start (inngest|vector|soleur-inngest)' |
     grep -cE 'SYSLOG_IDENTIFIER.{0,8}systemd|[="]UNIT.{0,12}(inngest|vector|soleur-inngest)|systemd\[[0-9]+\]' 2>/dev/null || true
 }
-inngest_failed_check() { # <row-set> — viol on any `Failed to start <tracked-unit>*` row
+inngest_failed_check() { # <row-set> [violation-only] — viol on any `Failed to start <tracked-unit>*` row
   local n_inngest_failed
   n_inngest_failed="$(count_inngest_failed "$1")"
-  (( n_inngest_failed > 0 )) \
-    && viol "${n_inngest_failed} 'Failed to start (inngest|vector|soleur-inngest)*' journal row(s) — a tracked unit failed to start (pre-staging ordering noise or a genuine start failure; both are verdicts, #9939+#9962)" \
-    || ok "zero 'Failed to start' journal rows for tracked units"
+  if (( n_inngest_failed > 0 )); then
+    viol "${n_inngest_failed} 'Failed to start (inngest|vector|soleur-inngest)*' journal row(s) — a tracked unit failed to start (pre-staging ordering noise or a genuine start failure; both are verdicts, #9939+#9962)"
+  elif [[ "${2:-}" == "violation-only" ]]; then
+    note "info: zero 'Failed to start' rows observed (systemd-path control check deferred to phase-b/post-reboot; inngest-server-probe + vector.service install during phase-b bootstrap)"
+  else
+    ok "zero 'Failed to start' journal rows for tracked units"
+  fi
 }
 
 # FORBIDDEN IN EVERY MODE (#9786): the first-boot LUKS stage's unpointed-arm refusal. A rehearsal host
@@ -377,7 +382,7 @@ unpointed_refused_check() { # <row-set> — viol on any stage=unpointed_raw_refu
 # phase-b and post-reboot capture. The control row is emitted by inngest-server-probe.service
 # (installed by inngest-bootstrap.sh PROBESCRIPTEOF and shipped by vector.service VECTOREOF
 # during phase-b) as `logger -t systemd -p err "SOLEUR_SYSTEMD_JOURNALD_CONTROL ..."` and
-# rides the SAME inngest_journald PRIORITY<=4 admission arm a real failure row does, so its
+# rides the SAME inngest_journald PRIORITY 3-4 admission arm a real failure row does, so its
 # presence in the mode's bounded window proves the discriminated path is live. The stage set
 # mirrors count_inngest_failed's exclusions — marker grep + BOOT_STAGE filter — but the
 # decisive stage is own-field extraction, not a text fragment: a doppler/inngest row
@@ -388,19 +393,18 @@ unpointed_refused_check() { # <row-set> — viol on any stage=unpointed_raw_refu
 # tag bind.
 count_systemd_path_control() { # <row-set> — control rows carried on the systemd tag
   # FIELD-TRUE binding, not a text anchor: each candidate row's own SYSLOG_IDENTIFIER
-  # field is extracted with jq (`fromjson` on the JSONEachRow line, then on `raw` for
-  # the JSON-shaped journald rows). A doppler/webhook payload row can quote the marker,
-  # the field pair, and even this repo's own recipe verbatim — its OWN field is still
-  # `doppler` (the measured contamination class, and the security-review P2 the text-
-  # level anchor could not close). Non-JSON raws (BOOT_STAGE phone-home lines, plain
-  # markers) fail the inner fromjson and drop out; the explicit BOOT_STAGE grep stays
-  # as documented defense for embedded journalctl excerpts. `grep -cxF` makes the
-  # comparison exact — `systemd-journald` and `SYSLOG_IDENTIFIER_X` cannot qualify.
+  # field is compared inside jq (`select(.SYSLOG_IDENTIFIER == "systemd") | "1"`) so JSON
+  # `\n` escapes cannot split across lines into a spurious `systemd` line before grep. A
+  # doppler/webhook payload row can quote the marker, the field pair, and even this repo's
+  # own recipe verbatim — its OWN field is still `doppler` (the measured contamination class,
+  # and the security-review P2 the text-level anchor could not close). Non-JSON raws
+  # (BOOT_STAGE phone-home lines, plain markers) fail the inner fromjson and drop out; the
+  # explicit BOOT_STAGE grep stays as documented defense for embedded journalctl excerpts.
   printf '%s\n' "$1" |
     grep -F 'SOLEUR_SYSTEMD_JOURNALD_CONTROL' |
     grep -v 'SOLEUR_INNGEST_BOOT_STAGE' |
-    jq -Rr 'try (fromjson | .raw | fromjson | .SYSLOG_IDENTIFIER) // empty' 2>/dev/null |
-    grep -cxF 'systemd' || true
+    jq -Rr 'try (fromjson | .raw | fromjson | select(.SYSLOG_IDENTIFIER == "systemd") | "1") // empty' 2>/dev/null |
+    grep -cxF '1' || true
 }
 systemd_path_check() { # <row-set> — want while the systemd path is unproven in this window
   local n_control
@@ -436,15 +440,12 @@ case "$MODE" in
     # NO systemd_path_check in phase-a (ADR-286 / #13777): neither inngest-server-probe.*
     # (inngest-bootstrap.sh PROBESCRIPTEOF) nor vector.service (inngest-bootstrap.sh VECTOREOF)
     # exists on disk until phase-b runs inngest-bootstrap.sh after NIC attach; all phase-a
-    # markers ride direct-HTTP inngest-boot-phone-home.sh. Per ADR-286 Decision §2, keep
-    # count_inngest_failed violation-only here — never emit PASS: zero 'Failed to start' on
-    # an unshipped journald channel; phase-b and post-reboot enforce systemd_path_check.
-    n_inngest_failed_a="$(count_inngest_failed "$HOST_ROWS")"
-    if (( n_inngest_failed_a > 0 )); then
-      viol "${n_inngest_failed_a} 'Failed to start (inngest|vector|soleur-inngest)*' journal row(s) — a tracked unit failed to start (pre-staging ordering noise or a genuine start failure; both are verdicts, #9939+#9962)"
-    else
-      note "info: zero 'Failed to start' rows observed (systemd-path control check deferred to phase-b/post-reboot; inngest-server-probe + vector.service install during phase-b bootstrap)"
-    fi
+    # markers ride direct-HTTP inngest-boot-phone-home.sh. Per ADR-286 Decision §2, run
+    # inngest_failed_check in violation-only mode here — never emit PASS: zero 'Failed to
+    # start' on an unshipped journald channel; phase-b and post-reboot enforce
+    # systemd_path_check. Residual (#14638): journald rows logged during [phase-a-since,
+    # phase-b-since] carry Phase-A __REALTIME_TIMESTAMP when Vector backfills in phase-b.
+    inngest_failed_check "$HOST_ROWS" violation-only
     unpointed_refused_check "$HOST_ROWS"
     KEY=REHEARSAL_PHASE_A_OBSERVED
     ;;
@@ -466,9 +467,11 @@ case "$MODE" in
     note "info: ${n_exit} provision-attempt-exit-* row(s) in window (retries before convergence are expected); private_nic_ok n=${n_ok} (informational — emitted only when the wait actually ran)"
     # Bound to --since-scoped HOST_ROWS (same-run-id re-run isolation): inngest-bootstrap.sh
     # starts inngest-server-probe.service and vector.service strictly after phase-b-since.txt
-    # and before bootstrap-done, and vector.toml ([transforms.tag_journald]) leaves .dt to
-    # Better Stack ingest time (so fresh phase-b probe/control rows land inside HOST_ROWS).
-    # Evaluates BEFORE inngest_failed_check so WAIT dominates zero-failed on a dark channel.
+    # and before bootstrap-done, so both the control row's journald .timestamp and Better
+    # Stack ingest_time land strictly > phase-b-since.txt (and pre-since rows from a prior
+    # attempt are excluded). Evaluates BEFORE inngest_failed_check so WAIT dominates
+    # zero-failed on a dark channel. (Cross-phase [phase-a-since, phase-b-since] backfill
+    # coverage is tracked in #14638.)
     systemd_path_check "$HOST_ROWS"
     inngest_failed_check "$HOST_ROWS"
     unpointed_refused_check "$HOST_ROWS"
