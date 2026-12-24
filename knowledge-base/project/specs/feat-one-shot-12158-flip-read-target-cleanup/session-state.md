@@ -1,20 +1,24 @@
 # Session State
 
 ## Plan Phase
+
 - Plan file: knowledge-base/project/plans/2026-12-24-chore-drop-flip-read-leftover-target-plan.md
 - Status: complete
 - run_health_dir: .soleur/runs/feat-one-shot-12158-flip-read-target-cleanup-20261224T135006Z
-- cto_spawns=1
+- cto_spawns=2
 
 ### Errors
+
 - deepen-plan was scaled down to two review seats (four deleted lines); no test suite was run in planning.
 
 ### Decisions
+
 - Four deleted lines, one runbook paragraph, one learning file. No .tf file, no destroy, no ack.
 - Rulings D1 to D7 are in decision-challenges.md.
 - Two load-only time limits (four web-platform source-walk tests, opencode-npm-package) have no issue: green alone, seen only at load 24-31.
 
 ### Components Invoked
+
 - soleur:plan, soleur:deepen-plan (scaled down), soleur:engineering:cto
 
 ## Operator Constraints
@@ -27,3 +31,9 @@
 - constraint: Leave .worktrees/owner-12158-tierb-seed locked and untouched until step 1 is merged. Leave other sessions' worktrees alone.
 - constraint: Always export PU_TIERB=0 for local test runs.
 - constraint: Technical questions go to the CTO agent, not to the owner.
+
+## Review Phase
+
+- Panel head: `4d6d28a64c`. Class code, tier none, 8 of 8 seats reported: 0 P1. Findings are in the run directory, `seats/`.
+- CTO rulings on the findings: rows R1 to R6 of `decision-challenges.md`. Rejected: F3 and F4.
+- Owed after this PR: TDR-2 and the relay rollback text go on #12158, SEC-2b goes on #13337.

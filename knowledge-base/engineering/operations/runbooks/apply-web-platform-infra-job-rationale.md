@@ -1195,9 +1195,25 @@ line and its files for the push paths. A page cap can cut either list short: tre
 `files` or `commits` page reports `hasNextPage`, or whose nodes read fall short of `changedFiles`
 or `commits.totalCount`, as qualifying. A sibling carrying `[skip-web-platform-apply]` in the
 same group suppresses the whole apply, acked destroy included; one carrying its own deletes rides
-the ack. If any entry qualifies, dequeue yours (`dequeuePullRequest`) and
-re-arm after that entry lands. **Why:** #12878 — the read for #13218 checked one of three entries
+the ack. If any entry AHEAD of yours qualifies, dequeue yours (`dequeuePullRequest`) and
+re-arm after that entry lands: your apply plans the whole of `main`, so its deletes would ride your ack
+even from an earlier push. **Why:** #12878 — the read for #13218 checked one of three entries
 and missed #13208, which carried push paths and the skip token; caught only by a later re-read.
+
+An entry that joins BEHIND an acked PR: what decides is whether it can share your push. Keep your place, and
+record the read, when all three hold on a live read:
+(1) `mergeQueue.configuration` reads `maximumEntriesToBuild` 1 and `mergingStrategy` `ALLGREEN`;
+(2) the entry's `position` is after yours and its `state` is `QUEUED`;
+(3) no run is queued, pending, waiting or in progress in the concurrency group `terraform-apply-web-platform-host`,
+so your apply starts at once and a later push cannot displace it.
+`maximumEntriesToMerge` 3 does not change this: with one build at a time the later entry gets no checks until yours
+has landed, so it cannot be in your group. If (1) or (2) fails and the entry qualifies, dequeue yours. If only (3)
+fails, dequeue yours and wait for the group to be idle. For an entry that can share your push, "qualifies" covers the
+push paths of every workflow that reads the ack: `apply-web-platform-infra.yml`, `apply-sentry-infra.yml`,
+`apply-github-infra.yml` and `apply-rundevoo-infra.yml`. Each reads `[ack-destroy]` from every commit of the push, so a
+separate Terraform root and state is no protection. After the merge, confirm that the push carried one commit.
+**Why:** #14562 — #14613 joined behind it twice. Measured 2026-12-24: all 606 pushes to `main` since 2026-11-10 (build
+limit 1) carried one commit; the nine two-commit pushes of that quarter date from when the limit was 2.
 
 Residual (both tokens): `event.commits` is capped at 20 entries, so a token
 older than the window in a giant coalesced push still misses — fail-OPEN for
