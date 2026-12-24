@@ -776,7 +776,7 @@ fixtures = {
     "r-phaseb-dup-outer-raw.json": [wrap_raw(boot_done), wrap_raw(ctrl_row), '{"dt":' + jdump(dt) + ',"raw":' + jdump(tls_fail) + ',"raw":' + jdump(valid_prov_no_job_result) + '}'],
     "r-phaseb-dup-syslog-ident.json": [wrap_raw(boot_done), wrap_raw(ctrl_row), wrap_raw('{"SYSLOG_IDENTIFIER":"doppler","SYSLOG_IDENTIFIER":"systemd","UNIT":"soleur-inngest-provision.service","JOB_RESULT":"failed","message":"Failed to start soleur-inngest-provision.service.","host":"' + host + '"}')],
     "r-phaseb-dup-job-result.json": [wrap_raw(boot_done), wrap_raw(ctrl_row), wrap_raw('{"SYSLOG_IDENTIFIER":"systemd","UNIT":"soleur-inngest-provision.service","JOB_RESULT":"timeout","JOB_RESULT":"failed","message":"Failed to start soleur-inngest-provision.service.","host":"' + host + '"}')],
-    "r-phaseb-nonstring-message.json": [wrap_raw(boot_done), wrap_raw(ctrl_row), wrap_raw(prov(message=None, extra="Failed to start soleur-inngest-tls.service."))],
+    "r-phaseb-nonstring-message.json": [wrap_raw(boot_done), wrap_raw(ctrl_row), wrap_raw(prov(message=["Failed to start soleur-inngest-provision.service."]))],
     "r-phaseb-multiline-lf.json": [wrap_raw(boot_done), wrap_raw(ctrl_row), wrap_raw(prov(message="Failed to start soleur-inngest-provision.service - ok\nFailed to start soleur-inngest-tls.service"))],
     "r-phaseb-multiline-cr.json": [wrap_raw(boot_done), wrap_raw(ctrl_row), wrap_raw(prov(message="Failed to start soleur-inngest-provision.service - ok\rFailed to start soleur-inngest-tls.service"))],
     "r-phaseb-singleline-dual.json": [wrap_raw(boot_done), wrap_raw(ctrl_row), wrap_raw(prov(message="Failed to start soleur-inngest-provision.service - ok Failed to start soleur-inngest-tls.service"))],
@@ -864,7 +864,7 @@ for _pb_fail_pair in \
   "phaseb-dup-outer-raw:phase-b FAIL: duplicate outer raw key smuggling is NOT exempted" \
   "phaseb-dup-syslog-ident:phase-b FAIL: duplicate SYSLOG_IDENTIFIER key smuggling is NOT exempted" \
   "phaseb-dup-job-result:phase-b FAIL: duplicate JOB_RESULT key smuggling is NOT exempted" \
-  "phaseb-nonstring-message:phase-b FAIL: non-string null message with sibling failure fails closed as VIOLATION (never jq crash)" \
+  "phaseb-nonstring-message:phase-b FAIL: non-string array message reaches type guard and fails closed as VIOLATION (never jq crash)" \
   "phaseb-multiline-lf:phase-b FAIL: multi-line LF dual-message smuggling is NOT exempted" \
   "phaseb-multiline-cr:phase-b FAIL: multi-line CR dual-message smuggling is NOT exempted" \
   "phaseb-singleline-dual:phase-b FAIL: single-line dual Failed to start message is NOT exempted" \
@@ -875,6 +875,11 @@ for _pb_fail_pair in \
   ; do
   _fkind="${_pb_fail_pair%%:*}"; _flbl="${_pb_fail_pair#*:}"
   run "$_flbl" 1 "${BASE_ENV[@]}" STUB_ROWS="$TMP/r-${_fkind}.json" -- "${BASE_ARGS[@]}" --mode phase-b
+  if grep -qF "VIOLATION: 1 'Failed to start" < <(printf '%s' "$LAST_OUT"); then
+    pass "${_fkind} reports VIOLATION: 1 'Failed to start'"
+  else
+    fail "${_fkind} reports VIOLATION: 1 'Failed to start'" "$LAST_OUT"
+  fi
 done
 
 # 5. Non-vacuous PATH-shimmed jq and sed fault-injection arms (rc=2 TRANSIENT, never false-PASS)
@@ -959,7 +964,7 @@ run "post-reboot FAIL: exact same valid soleur-inngest-provision.service row is 
 # initializes counters (`X=$((X+1))` increments) but not the FAILURES array — a floor on
 # `${#FAILURES[@]}` dies unbound under set -u and scores CONSTRUCTION, not FIRES. And MIN
 # must sit ADJACENT to the `if` — the mutant builder's walk-back stops at any comment.
-MIN=121
+MIN=148
 if (( passes + fails < MIN )); then
   printf '[FATAL] anti-vacuity floor: only %s assertions ran, floor is %s\n' "$((passes + fails))" "$MIN" >&2
   exit 1

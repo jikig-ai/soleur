@@ -383,10 +383,10 @@ def c_tls_parity():
     r_uses = set(parse_string_list(attr_val(r_cert, 'allowed_uses')))
     assert p_uses and r_uses == p_uses, f"allowed_uses mismatch: {sorted(r_uses)} != {sorted(p_uses)}"
 
-def c_tls_wiring():
-    r_cert = state['reh_res'].get(('tls_self_signed_cert', 'rehearsal_tls'))
-    r_skey = state['reh_res'].get(('doppler_secret', 'rehearsal_tls_key'))
-    r_scert = state['reh_res'].get(('doppler_secret', 'rehearsal_tls_cert'))
+def c_tls_wiring(st=state):
+    r_cert = st['reh_res'].get(('tls_self_signed_cert', 'rehearsal_tls'))
+    r_skey = st['reh_res'].get(('doppler_secret', 'rehearsal_tls_key'))
+    r_scert = st['reh_res'].get(('doppler_secret', 'rehearsal_tls_cert'))
     assert r_cert and r_skey and r_scert, "missing rehearsal TLS cert or doppler_secret resources"
     assert attr_val(r_cert, 'private_key_pem') == 'tls_private_key.rehearsal_tls.private_key_pem', "cert private_key_pem mismatch"
     ip_v = re.sub(r'\s+', '', attr_val(r_cert, 'ip_addresses') or '')
@@ -397,38 +397,38 @@ def c_tls_wiring():
     assert attr_val(r_scert, 'name') == '"INNGEST_TLS_CERT"', "rehearsal_tls_cert name mismatch"
     assert attr_val(r_scert, 'visibility') == '"masked"', "rehearsal_tls_cert not masked"
     assert attr_val(r_scert, 'value') == 'tls_self_signed_cert.rehearsal_tls.cert_pem', "rehearsal_tls_cert value mismatch"
-    for label, body in state['reh_secrets']:
+    for label, body in st['reh_secrets']:
         assert attr_val(body, 'count') is None and attr_val(body, 'for_each') is None, f"doppler_secret.{label} must be unconditional"
-    for t, label, body in state['reh_tls_blocks']:
+    for t, label, body in st['reh_tls_blocks']:
         assert attr_val(body, 'count') is None and attr_val(body, 'for_each') is None, f"{t}.{label} must be unconditional"
 
-def c_env_binding():
-    assert len(state['reh_secrets']) == 8 and len(state['reh_tokens']) >= 1
-    for kind, items in (('doppler_secret', state['reh_secrets']), ('doppler_service_token', state['reh_tokens'])):
+def c_env_binding(st=state):
+    assert len(st['reh_secrets']) == 8 and len(st['reh_tokens']) >= 1
+    for kind, items in (('doppler_secret', st['reh_secrets']), ('doppler_service_token', st['reh_tokens'])):
         for label, body in items:
             assert attr_val(body, 'project') == 'doppler_environment.rehearsal.project', f"{kind}.{label} project mismatch"
             assert attr_val(body, 'config') == 'doppler_environment.rehearsal.slug', f"{kind}.{label} config mismatch"
 
-def c_depends_on():
-    assert len(state['reh_secrets']) == 8
-    dep_set = set(state['depends_tokens'])
-    for label, _ in state['reh_secrets']:
+def c_depends_on(st=state):
+    assert len(st['reh_secrets']) == 8
+    dep_set = set(st['depends_tokens'])
+    for label, _ in st['reh_secrets']:
         tok = f'doppler_secret.{label}'
         assert tok in dep_set, f"missing {tok} from hcloud_server.rehearsal depends_on"
 
-def c_parent_parity():
-    unexpected_gated = state['parent_gated'] - state['optional_allowlist']
+def c_parent_parity(st=state):
+    unexpected_gated = st['parent_gated'] - st['optional_allowlist']
     assert not unexpected_gated, f"unexpected gated secret(s) in soleur-inngest: {sorted(unexpected_gated)}"
-    expected = state['parent_uncond'] | {'INNGEST_DIAGNOSTIC_BOOT'}
-    assert state['reh_secret_names'] == expected, f"parity drift: rehearsal={sorted(state['reh_secret_names'])} expected={sorted(expected)}"
+    expected = st['parent_uncond'] | {'INNGEST_DIAGNOSTIC_BOOT'}
+    assert st['reh_secret_names'] == expected, f"parity drift: rehearsal={sorted(st['reh_secret_names'])} expected={sorted(expected)}"
 
-def c_forbidden_tokens():
+def c_forbidden_tokens(st=state):
     for tok in ('INNGEST_TLS_CA', 'prevent_destroy', 'early_renewal_hours'):
-        assert not re.search(r'(?<![A-Za-z0-9_])' + re.escape(tok) + r'(?![A-Za-z0-9_])', state['reh_all_stripped']), f"forbidden token {tok} found"
+        assert not re.search(r'(?<![A-Za-z0-9_])' + re.escape(tok) + r'(?![A-Za-z0-9_])', st['reh_all_stripped']), f"forbidden token {tok} found"
 
-def c_user_data_non_coupling():
-    assert len(state['user_data_plain_expr']) > 0
-    assert 'rehearsal_tls' not in state['user_data_plain_expr'], "rehearsal_user_data_plain must not reference rehearsal_tls"
+def c_user_data_non_coupling(st=state):
+    assert len(st['user_data_plain_expr']) > 0
+    assert 'rehearsal_tls' not in st['user_data_plain_expr'], "rehearsal_user_data_plain must not reference rehearsal_tls"
 
 emit("HCL extractor non-empty floors (user_data_plain, depends_on, >=7 parent unconditional secrets, 8 rehearsal secrets, no override/json files)", c_floors)
 emit("rehearsal TLS key/cert crypto, validity, subject, and allowed_uses match inngest-tls.tf", c_tls_parity)
@@ -439,37 +439,55 @@ emit("rehearsal secret names equal parent unconditional soleur-inngest secrets +
 emit("INNGEST_TLS_CA, prevent_destroy, and early_renewal_hours are absent from comment-/heredoc-stripped rehearsal HCL", c_forbidden_tokens)
 emit("rehearsal_user_data_plain (extracted via locals block) does not reference rehearsal_tls", c_user_data_non_coupling)
 
-# ── Guard-1 mutant self-tests (prove extractor catches heredoc/string/count/depends/prevent_destroy mutations) ──
+# ── Guard-1 mutant self-tests (drive actual checker fns + positive trailing controls) ──
+def assert_fails(fn, label):
+    try:
+        fn()
+    except AssertionError:
+        return
+    raise AssertionError(f"{label}: expected checker AssertionError, but passed")
+
 def m_heredoc_decoy():
-    decoy = 'locals {\n  sql = <<-SQL\n    unpaired " quote\n    resource "doppler_secret" "decoy" {\n      project = "soleur-inngest"\n      name = "INNGEST_DECOY"\n    }\n  SQL\n}\n'
+    decoy = (
+        'locals {\n  sql = <<-SQL\n    unpaired " quote\n'
+        '    resource "doppler_secret" "decoy" {\n      project = "soleur-inngest"\n      name = "INNGEST_DECOY"\n    }\n'
+        '  SQL\n}\n'
+        'resource "doppler_secret" "real_after" {\n  project = "soleur-inngest"\n  name = "INNGEST_REAL_AFTER"\n}\n'
+    )
     u, g = parse_parent_inngest_secrets([('decoy.tf', decoy)])
+    assert 'INNGEST_REAL_AFTER' in u, f"heredoc with unpaired quote desynchronized trailing resource: {u}"
     assert 'INNGEST_DECOY' not in u and 'INNGEST_DECOY' not in g, f"heredoc decoy leaked: {u} {g}"
 
 def m_string_decoy():
-    decoy = 'locals { note = "resource \\"doppler_secret\\" \\"decoy\\" { project = \\"soleur-inngest\\" name = \\"INNGEST_STR\\" }" }\n'
+    decoy = (
+        'locals { note = "{ resource \\"doppler_secret\\" \\"decoy\\" { project = \\"soleur-inngest\\" name = \\"INNGEST_STR\\" }" }\n'
+        'resource "doppler_secret" "real_after" {\n  project = "soleur-inngest"\n  name = "INNGEST_REAL_AFTER"\n}\n'
+    )
     u, g = parse_parent_inngest_secrets([('str.tf', decoy)])
+    assert 'INNGEST_REAL_AFTER' in u, f"unbalanced brace in string desynchronized trailing resource: {u}"
     assert 'INNGEST_STR' not in u and 'INNGEST_STR' not in g, f"string decoy leaked: {u} {g}"
 
 def m_count_zero():
     mut = reh_all_stripped.replace('name       = "INNGEST_TLS_KEY"', 'count = 0\n  name       = "INNGEST_TLS_KEY"', 1)
     ms = check_rehearsal_root(mut, tls_stripped, parent_uncond, parent_gated)
-    found_count = any(attr_val(b, 'count') is not None for _, b in ms['reh_secrets'])
-    assert found_count, "count = 0 mutant was not detected"
+    assert_fails(lambda: c_tls_wiring(ms), "m_count_zero")
 
 def m_missing_depends():
     mut = reh_all_stripped.replace('doppler_secret.rehearsal_tls_cert,', '', 1)
     ms = check_rehearsal_root(mut, tls_stripped, parent_uncond, parent_gated)
-    assert 'doppler_secret.rehearsal_tls_cert' not in set(ms['depends_tokens']), "missing depends_on mutant was not detected"
+    assert_fails(lambda: c_depends_on(ms), "m_missing_depends")
 
 def m_prevent_destroy():
-    mut = reh_all_stripped.replace('ecdsa_curve = "P256"', 'ecdsa_curve = "P256"\n  lifecycle { prevent_destroy = true }', 1)
-    assert re.search(r'(?<![A-Za-z0-9_])prevent_destroy(?![A-Za-z0-9_])', mut), "prevent_destroy mutant was not detected"
+    raw_reh = '\n'.join(open(p, encoding='utf-8').read() for p in reh_tf_files)
+    mut_raw = raw_reh.replace('ecdsa_curve = "P256"', 'ecdsa_curve = "P256"\n  lifecycle { prevent_destroy = true }', 1)
+    ms = check_rehearsal_root(strip_hcl(mut_raw), tls_stripped, parent_uncond, parent_gated)
+    assert_fails(lambda: c_forbidden_tokens(ms), "m_prevent_destroy")
 
-emit("Guard-1 mutant 1 (heredoc with unpaired quote + doppler_secret decoy) ignored", m_heredoc_decoy)
-emit("Guard-1 mutant 2 (string-literal resource decoy) ignored", m_string_decoy)
-emit("Guard-1 mutant 3 (count = 0 on rehearsal secret) detected", m_count_zero)
-emit("Guard-1 mutant 4 (dropped depends_on edge) detected", m_missing_depends)
-emit("Guard-1 mutant 5 (planted prevent_destroy) detected", m_prevent_destroy)
+emit("Guard-1 mutant 1 (heredoc with unpaired quote + doppler_secret decoy + trailing real secret) handled", m_heredoc_decoy)
+emit("Guard-1 mutant 2 (unbalanced-brace string-literal decoy + trailing real secret) handled", m_string_decoy)
+emit("Guard-1 mutant 3 (count = 0 on rehearsal secret rejected by c_tls_wiring)", m_count_zero)
+emit("Guard-1 mutant 4 (dropped depends_on edge rejected by c_depends_on)", m_missing_depends)
+emit("Guard-1 mutant 5 (planted prevent_destroy rejected by strip_hcl -> c_forbidden_tokens)", m_prevent_destroy)
 PYEOF
 )
 
