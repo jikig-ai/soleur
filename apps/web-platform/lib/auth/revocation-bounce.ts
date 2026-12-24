@@ -39,10 +39,10 @@ export class SignedOutError extends Error {
 
 /**
  * True when a missing session is not the person's own sign-out: the renewal got no usable answer. The auth
- * client deletes the session for a 429, a 500 and an answer that is not JSON too, and calls none of them
- * retryable. A 4xx is the service's refusal, `AuthSessionMissingError` (400) included.
+ * client deletes the session for a 429, a 500 and an error answer that is not JSON too, and calls none of
+ * them retryable. A 4xx is the service's refusal, `AuthSessionMissingError` (400) included.
  */
-export function isSessionFault(error: { name?: string; status?: number } | null | undefined): boolean {
+export function isSessionFault(error: { status?: number } | null | undefined): boolean {
   if (!error) return false;
   const { status } = error;
   return !(status !== undefined && status >= 400 && status < 500 && status !== 429);

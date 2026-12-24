@@ -25,7 +25,10 @@ soleur:plan, soleur:plan-review, soleur:deepen-plan, CTO, CLO and CPO agents
 ## Review Phase
 
 - Panel: 14 seats at da5b5f0d3b, all returned. One P1 (published text about viewers of shared links), corrected.
-- cto_spawns=1 for the review rulings R1 to R11; the CLO agent gave L10 to L13 and still has to confirm the final diff.
+- cto_spawns=2 (the maximum): R1 to R11 at the panel, R12 to R18 in fix round 1. The CLO agent gave L10 to L18 and still has to confirm the final diff.
+- Fix round 1 (da5b5f0d3b..1b10bdfea1, 10 seats): no P1. Fix round 2 (1b10bdfea1..636b4c7dd5, 10 seats): no P1; the one shared P2 was that the approval client dropped the error of an expired session, now reported.
+- Left as they are, all P3: two alternating errors never reach the page limit, so each later one costs a clean-up (0.03 ms); the text of a Safari or Firefox stack line can be taken for an email address and be removed, which loses detail and leaks nothing; `web_session_required` after a successful renewal is not reported (L11).
+- One test seat deleted `/var/tmp/none`, a path it had written by mistake, without checking whether it had existed before.
 
 ## Operator Constraints
 

@@ -509,7 +509,11 @@ describe("the caps", () => {
   it("sends nothing about an ended session, also when no report helper is involved (C10)", async () => {
     const sdk = await loadPage("https://app.soleur.ai/dashboard");
     const { SignedOutError } = await import("@/lib/auth/revocation-bounce");
-    sdk.captureException(new SignedOutError("signed out"));
+    // More than the page limit: what is dropped does not use it up.
+    for (let i = 0; i < 60; i++) {
+      sdk.captureException(new SignedOutError(`signed out ${i}`));
+      if (i % 30 === 29) await sdk.flush(2000);
+    }
     window.dispatchEvent(Object.assign(new Event("unhandledrejection"), { reason: new SignedOutError("signed out") }));
     sdk.captureMessage("after");
     expect(texts(await flushed(sdk))).toEqual(["after"]);

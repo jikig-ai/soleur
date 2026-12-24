@@ -75,6 +75,7 @@ describe("instrumentation-client scrubEvent, emails", () => {
 
   it("drops an element label that was cut off before its closing bracket", () => {
     expect(scrubString('clicked [HTMLElement: button[aria-label="Jane Example')).toBe("clicked [HTMLElement]");
+    expect(scrubString('from [HTMLElement: a[title="x"]] to [HTMLElement: button[aria-label="Jane Example')).toBe("from [HTMLElement]");
   });
 
   it("scrubs email addresses from event.message", () => {

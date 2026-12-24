@@ -55,4 +55,4 @@
 | P1 plan sign-off by the CPO | operator (scope) | Approved by CPO agent, 2026-12-24, with nine conditions, all taken into the plan; nothing is open for the operator |
 | P2 move #14616 from "Post-MVP / Later" to the milestone of its epic | operator (priority) | Suggested by the CPO agent; not needed for this PR and not done |
 
-Review finding DI-2 (the report about a bad chat frame does not say which field failed) got no ruling. The first field name is now sent as text. For a wrong type it is empty, because the schema is a union.
+Review finding DI-2 (the report about a bad chat frame does not say which field failed) got no ruling. The schema is a union, so its error names no field: the path was empty in every bad frame tried. The report now sends the frame type and the error code only.

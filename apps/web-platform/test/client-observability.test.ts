@@ -168,14 +168,14 @@ describe("client-observability stripPiiKeys", () => {
 
 describe("a failure that is not an Error", () => {
   // The shape of a database error. Its texts can hold a person's name, which no pattern recognises.
-  const databaseError = { code: "23505", status: 409, details: "Key (name)=(Jane Example) exists", message: "Jane Example", hint: "x" };
+  const databaseError = { name: "PostgrestError", code: "23505", status: 409, details: "Key (name)=(Jane Example) exists", message: "Jane Example", hint: "x" };
 
   it.each([
     ["reportSilentFallback", reportSilentFallback],
     ["warnSilentFallback", warnSilentFallback],
   ])("%s sends its code, name and status only", (_name, report) => {
     report(databaseError, { feature: "test" });
-    expect(lastMessageExtra()?.err).toEqual({ code: "23505", status: 409 });
+    expect(lastMessageExtra()?.err).toEqual({ name: "PostgrestError", code: "23505", status: 409 });
   });
 
   it("sends only the kind of a thrown text", () => {

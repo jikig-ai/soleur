@@ -15,7 +15,7 @@ export const SESSION_REFRESH_TIMEOUT_MS = 5_000;
 /** The request, body included. Together with the refresh it stays below `PENDING_WATCHDOG_MS`, which unlocks without a message. */
 export const APPROVAL_DECIDE_TIMEOUT_MS = 20_000;
 
-/** Why a decision was not confirmed: the closed list a Sentry report can carry. A sign-out is not on it: the card asks the Owner to sign in again, and an ended session is not reported (condition C10 of #14616). */
+/** Why a decision was not confirmed: the closed list a Sentry report can carry. A session that simply ended is not on it: the card asks the Owner to sign in again, and nothing is reported (condition C10 of #14616). */
 export type ApprovalDecideFailureReason =
   | "refresh_failed"
   | "forbidden"
@@ -76,7 +76,10 @@ async function ensureWebSession(): Promise<"usable" | "ended" | "fault"> {
   });
   const refresh = async () => {
     const { auth } = createClient();
-    const { data } = await auth.getSession();
+    const { data, error: readError } = await auth.getSession();
+    // Reading an expired session renews it. A fault there has deleted the session: say so, and send the decision
+    // as before. The server then answers that the Owner must sign in, which is not reported.
+    if (readError && !isAuthRetryableFetchError(readError) && isSessionFault(readError)) report("refresh_failed");
     if (classifyAccessToken(data.session?.access_token).audience !== "runtime") return "usable";
     const { error } = await auth.refreshSession();
     if (!error || isAuthRetryableFetchError(error)) return "usable";

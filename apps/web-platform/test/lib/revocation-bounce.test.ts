@@ -93,10 +93,11 @@ describe("the error for an ended session (C10 of #14616)", () => {
 });
 
 describe("isSessionFault", () => {
-  it.each([
+  it.each<[string, { name: string; status?: number } | null, boolean]>([
     ["no error", null, false],
     ["a missing session", { name: "AuthSessionMissingError", status: 400 }, false],
     ["a refused renewal", { name: "AuthApiError", status: 400 }, false],
+    ["a renewal that is not allowed", { name: "AuthApiError", status: 403 }, false],
     ["a rate limit", { name: "AuthApiError", status: 429 }, true],
     ["a server fault", { name: "AuthApiError", status: 500 }, true],
     ["a page in place of an answer", { name: "AuthUnknownError" }, true],

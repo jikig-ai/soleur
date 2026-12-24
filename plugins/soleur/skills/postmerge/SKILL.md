@@ -155,13 +155,13 @@ on — a ship tweet must only be drafted for a feature confirmed live. Track it 
 a literal `true`/`false`; do NOT infer "verified" from "reached this line" (the
 warn-and-proceed branch also falls through to the next phase).
 
-**Browser error reports (this repository).** If the diff touches `instrumentation-client.ts`, `next.config.ts`, `lib/csp.ts`, `middleware.ts` or the `Dockerfile` under `apps/web-platform`, run after the deploy:
+**Browser error reports (this repository).** If the diff touches `instrumentation-client.ts`, `next.config.ts`, `lib/csp.ts`, `middleware.ts` or the `Dockerfile` under `apps/web-platform`, run once `served` says `CONTAINS` (else UNVERIFIED):
 
 ```bash
 bash apps/web-platform/scripts/assert-browser-sentry-start.sh --url https://app.soleur.ai
 ```
 
-Expect exactly `present`: the DSN is in the live scripts. `missing` is a FAILURE; exit 2 is UNVERIFIED. `present` does not show that reports arrive (#14616).
+Expect exactly `present`: the DSN is in the live scripts. `missing` is a FAILURE (`HEALTH_VERIFIED=false`); exit 2 is UNVERIFIED. `present` does not show that reports arrive (#14616).
 
 ## Phase 3.5: Sentry Cron Monitor Health
 

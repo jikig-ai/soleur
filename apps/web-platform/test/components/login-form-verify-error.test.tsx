@@ -171,6 +171,7 @@ const ANSWERS: Array<[string, Record<string, unknown>, boolean]> = [
   ["a rate limit by code", { code: "over_request_rate_limit", message: "limit" }, false],
   ["one person's mail limit", { code: "over_email_send_rate_limit", status: 429, message: "For security purposes, you can only request this after 42 seconds." }, false],
   // The service has one counter for all mail and this text for it: nobody can sign in by mail until it recovers.
+  ["the mail limit of the whole project, older answer", { status: 400, message: "Email rate limit exceeded" }, true],
   ["the mail limit of the whole project", { code: "over_email_send_rate_limit", status: 429, message: "email rate limit exceeded" }, true],
   ["a server fault", { status: 500, message: "internal error" }, true],
   ["a server fault that quotes an expected text", { code: "otp_expired", status: 503, message: "Invalid OTP" }, true],

@@ -1067,13 +1067,10 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
         // breadcrumbing — Zod 4 includes the offending payload value in
         // each issue's `input` field, which would exfiltrate frame data
         // through Sentry on a malformed-frame storm (CWE-201). Keep only
-        // the field name + message + code.
+        // the code: the message can quote a key of the frame, and the path
+        // is empty because the schema is a union.
         const sanitizedIssues = parseResult.error.issues.map((issue) => ({
-          // One text, since the SDK flattens a list at this depth. The first part only: it is a field
-          // of the schema, while a deeper one can be a key that came with the frame.
-          path: String(issue.path[0] ?? ""),
           code: issue.code,
-          message: issue.message,
         }));
         reportSilentFallback(null, {
           feature: "command-center",

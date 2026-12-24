@@ -77,7 +77,7 @@ export async function GET(
   const logoPath = (wsRes.data as { logo_path: string | null } | null)?.logo_path ?? null;
   if (wsRes.error) {
     // The page falls back to the monogram and reports nothing, so this is the only trace.
-    reportSilentFallback(wsRes.error, { feature: FEATURE, op: "read-logo-path", extra: { userId, workspaceId: id } });
+    reportSilentFallback(wsRes.error, { feature: FEATURE, op: "read-logo-path", extra: { userId } });
   }
   if (wsRes.error || !logoPath) {
     return NextResponse.json({ error: "Not found" }, { status: 404 });

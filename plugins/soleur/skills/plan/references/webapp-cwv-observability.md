@@ -161,7 +161,8 @@ first-party beacon endpoint:
   sampling option exists (or, with a ruling, the low rate applies), (c) a transaction payload survives
   the scrub chain with no PII keys.
 - **Post-deploy, probe only (the default):** run the probe once and read that
-  one transaction in Sentry. Enroll no follow-through: no visitor sends one.
+  one transaction in Sentry. INP is not in it: the SDK sends it as its own
+  span after an interaction. Enroll no follow-through: no visitor sends one.
 - **Post-deploy, with a ruling for visitors:** the Sentry Web Vitals dashboard (Performance →
   Web Vitals) shows LCP/INP/CLS/FCP/TTFB for the route within 24 h; the
   plan enrolls a follow-through script that reads Sentry for

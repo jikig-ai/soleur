@@ -198,6 +198,9 @@ const NON_DOCUMENT_DESTS = new Set([
 // redirect carries a return target.
 const APPROVAL_LANDING_PATH_RE = /^\/dashboard\/approvals\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+const AUTH_FAULT_REPORT_INTERVAL_MS = 60_000;
+let lastAuthFaultReport = 0;
+
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
@@ -562,8 +565,10 @@ export async function middleware(request: NextRequest) {
     // Both errors: a renewal that fails deletes the session, and `getUser()` then only says "missing".
     const sessionError = sessionOutcome.kind === "ok" ? sessionOutcome.error : null;
     const fault = [authOutcome.result.error, sessionError].find(isSessionFault);
-    if (fault) {
-      await reportEdgeSilentFallback(new Error("mw-auth: the auth server gave no usable answer"), {
+    // At most one a minute per process: an outage hits every request, and a made-up cookie can look like one.
+    if (fault && Date.now() - lastAuthFaultReport >= AUTH_FAULT_REPORT_INTERVAL_MS) {
+      lastAuthFaultReport = Date.now();
+      await reportEdgeSilentFallback(new Error("mw-auth: no usable answer about the session"), {
         feature: "middleware",
         op: "mw_auth.error",
         extra: { errorName: fault.name, status: fault.status, code: fault.code },

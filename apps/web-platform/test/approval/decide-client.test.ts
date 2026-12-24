@@ -158,6 +158,16 @@ describe("the session before the request", () => {
     if (reports) expect(h.warn.mock.calls[0][1].extra).toEqual({ reason: "refresh_failed" });
   });
 
+  it.each([[400, 0], [429, 1], [500, 1]])("reading an expired session renews it; an answer %i ends it: the decision still goes out, %i reports", async (status, reports) => {
+    store.set(STORAGE_KEY, JSON.stringify({ ...session("authenticated"), expires_at: 1 }));
+    onRefresh = async () => json({ code: "synthetic", message: "synthetic text" }, status);
+    onDecide = async () => json({ error: "Unauthorized" }, 401);
+    expect(await send()).toEqual({ kind: "signed_out" });
+    expect(decideCalls).toHaveLength(1);
+    if (reports) expectReport("refresh_failed");
+    else expect(h.warn).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["a 503", async () => json({}, 503)],
     ["no answer", never],

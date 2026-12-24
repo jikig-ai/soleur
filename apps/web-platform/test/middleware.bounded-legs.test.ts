@@ -222,6 +222,16 @@ describe("bounded Supabase legs (Guard 1)", () => {
     expect(calls.length).toBe(1);
   });
 
+  // One report a minute per process, so each row gets its own time.
+  let clock = Date.now();
+  beforeEach(() => {
+    clock += 120_000;
+    vi.useFakeTimers({ toFake: ["Date"], now: clock });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   // A renewal that fails on the server deletes the session, so `getUser()` then only says that it is missing.
   const missing = { data: { user: null }, error: new AuthSessionMissingError() };
   const fault = new AuthApiError("synthetic text", 500, undefined);
@@ -237,7 +247,20 @@ describe("bounded Supabase legs (Guard 1)", () => {
     expect(res.headers.get("location") ?? "").toContain("/login");
     const calls = mockReportEdgeSilentFallback.mock.calls.filter((c) => (c[1] as { op?: string }).op === "mw_auth.error");
     expect(calls).toHaveLength(reports);
+    if (reports) expect(calls[0][1]).toEqual({ feature: "middleware", op: "mw_auth.error", extra: { errorName: "AuthApiError", status: 500, code: undefined } });
     expect(JSON.stringify(calls.map((c) => [String(c[0]), c[1]]))).not.toContain("synthetic text");
+  });
+
+  test("a fault on every request is reported once a minute", async () => {
+    mockGetSession.mockResolvedValue({ data: { session: null }, error: fault });
+    mockGetUser.mockResolvedValue(missing);
+    const faults = () => mockReportEdgeSilentFallback.mock.calls.filter((c) => (c[1] as { op?: string }).op === "mw_auth.error").length;
+    await middleware(makeAuthRequest("/dashboard"));
+    await middleware(makeAuthRequest("/dashboard"));
+    expect(faults()).toBe(1);
+    vi.setSystemTime(clock + 60_000);
+    await middleware(makeAuthRequest("/dashboard"));
+    expect(faults()).toBe(2);
   });
 
   test("dedup: 6 concurrent cold misses on the same (sub,iat) issue exactly ONE RPC", async () => {

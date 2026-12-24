@@ -84,9 +84,11 @@ function dropJwt(run: string): string {
 /** The SDK writes elements as `[HTMLElement: button[aria-label="…"]]`, labels included. */
 function dropElements(text: string): string {
   const start = text.indexOf("[HTMLElement:");
-  const end = text.lastIndexOf("]");
   if (start < 0) return text;
-  return `${text.slice(0, start)}[HTMLElement]${end < start ? "" : text.slice(end + 1)}`; // cut off: drop the rest
+  // A label can hold a `]`, so only the last one is safe. Cut off (an element opens after it): drop the rest.
+  const end = text.lastIndexOf("]");
+  const rest = end < text.lastIndexOf("[HTMLElement:") ? "" : text.slice(end + 1);
+  return `${text.slice(0, start)}[HTMLElement]${rest}`;
 }
 
 export function scrubString(text: string): string {

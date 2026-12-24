@@ -87,7 +87,7 @@ const delegation = (alreadyAccepted: boolean) => (
 );
 
 // At the three delegation places and the read mark, the redirect is not told from a success, so that row
-// cannot fail there. That fault is older and has its own issue; the 401 row is the proof.
+// cannot fail there. That fault is older and step 6.4 of the plan gives it an issue; the 401 row is the proof.
 // Not in the list: the upgrade checkout. No plan offers that button today, so the page cannot reach it.
 const SITES: Array<[string, () => Promise<unknown>]> = [
   ["the key banner", mount(<NoApiKeyBanner />)],
