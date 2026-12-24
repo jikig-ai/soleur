@@ -3571,8 +3571,8 @@ fi
 # through eval (the linter uses the same idiom), and per-registration state is
 # ordinal-indexed on `_shard_ordinal`.
 
-# ANY change from here through `_affected_derive` must keep selection byte-identical: run
-# `bash scripts/affected-prepass-bench.sh --base <rev>` (exit 0 required; ADR-242 decision 16).
+# ANY change from here through `_affected_derive` must keep selection byte-identical. ADR-242 decision 16 owns the proof:
+# `bash scripts/affected-prepass-bench.sh --base <rev>` (exit 0), or the per-file and whole-stream comparison of its #13221 amendment.
 _AC_CLASS=""
 # bash >= 5.2 turns `patsub_replacement` on (`&` in a `${v//pat/repl}` replacement expands to the match), which
 # made a captured value containing `&` resolve differently from bash 3.2. Off = literal everywhere. It applies
@@ -3930,6 +3930,12 @@ _FE_PROBESETS=()
 # _FE_RECTRACKED: parallel flag — 1 when the entry's extraction ran under _ADC_REC=1 (slice exists),
 # 0 when it ran cold. A memo consumer recording under REC=1 refuses to store on a 0-flagged entry.
 _FE_RECTRACKED=()
+# Index slots (#13221). `_fx_<key>` holds a file's position in _FE_FILES, `_vx_<name>` (local to one extraction) a
+# variable's position in _vn: a scalar per name is what bash 3.2 has instead of an associative array. A slot is used as an array
+# index, which EVALUATES it, so none may come from the environment: clear both families, and the flag that says a
+# variable index exists, before the first lookup.
+# shellcheck disable=SC2046 # one word per name on purpose
+unset -v $(compgen -v _vx_) $(compgen -v _fx_) _have_vx || true
 
 # `_FE_BUF` is the per-file accumulator: _affected_file_edges_uncached and
 # _affected_edge_token append through _affected_buf_add so the _FE_ memo records
@@ -3955,31 +3961,40 @@ _affected_buf_add() {
 # runs and one pass can overshoot it. LIMIT: a trip stops resolution, so a LATER variable on the same line stays
 # `$VAR` and dies at the caller's `-e` filter -- an edge behind a value that large is not minted (the 12-pass
 # cap alone would have resolved it). Selection is identical on today's corpus (scripts/affected-prepass-bench.sh);
-# a future line that trips the cap can under-select, which is why the bench is the gate for this function.
+# a future line that trips the cap can under-select, which is why a change here needs ADR-242 decision 16's identity proof.
 _RV=""
 _affected_resolve_vars() {
   _RV="$1"
-  local LC_ALL=C _want _found _vi _iter=0 _cap
+  local LC_ALL=C _want _vi _iter=0 _cap
   # A separate statement on purpose: `local` expands its arguments BEFORE it applies LC_ALL=C, so computing
   # the cap on the `local` line counted characters in the caller's locale against a byte-counted loop test.
   _cap=$(( ${#1} + 4096 ))
   while [[ "$_RV" =~ \$\{?([A-Za-z_][A-Za-z0-9_]*) ]] && (( _iter < 12 && ${#_RV} <= _cap )); do
     _iter=$(( _iter + 1 ))
     _want="${BASH_REMATCH[1]}"
-    _found=0
-    for (( _vi=0; _vi<${#_vn[@]}; _vi++ )); do
-      if [[ "${_vn[$_vi]}" == "$_want" ]]; then
-        _RV="${_RV//\$${_want}/${_vv[$_vi]}}"
-        _RV="${_RV//\$\{${_want}\}/${_vv[$_vi]}}"
-        _found=1
-        break
-      fi
-    done
-    (( _found == 0 )) && break
+    if (( ${_have_vx:-0} )); then
+      # The regex above limits $_want to [A-Za-z0-9_], so it is safe inside the eval. An empty slot = not defined.
+      eval "_vi=\${_vx_$_want-}"
+      [[ -n "$_vi" && "${_vn[$_vi]-}" == "$_want" ]] || break
+    else
+      for (( _vi=0; _vi<${#_vn[@]}; _vi++ )); do
+        if [[ "${_vn[$_vi]}" == "$_want" ]]; then break; fi
+      done
+      (( _vi < ${#_vn[@]} )) || break
+    fi
+    _RV="${_RV//\$${_want}/${_vv[$_vi]}}"
+    _RV="${_RV//\$\{${_want}\}/${_vv[$_vi]}}"
   done
   # The while exits on a FALSE `=~` — status 1 — which under `set -e` aborts
   # any caller using this as a plain statement. Always return 0.
   return 0
+}
+
+# The slot name for a path, via _MK. Two paths can share one (`a-b.sh`, `a_b.sh`), so a slot only suggests a position and
+# the reader checks the path there. C locale: every byte outside the class becomes `_`, whatever the caller's locale.
+_affected_memo_key() {
+  local LC_ALL=C
+  _MK="_fx_${1//[!A-Za-z0-9]/_}"
 }
 
 _affected_file_edges() {
@@ -3988,8 +4003,13 @@ _affected_file_edges() {
   # Record the read BEFORE the memo check: a _FE_FILES replay still consumed the file's content —
   # the memo carries an earlier read of the same bytes the validator will re-hash.
   _affected_rec_read "$_f"
-  local _ci
-  for (( _ci=0; _ci<${#_FE_FILES[@]}; _ci++ )); do
+  # Every append below sets its slot, so an empty slot means "not seen yet" and skips the scan. A slot that names
+  # another path was taken over by a path with the same key: scan from the start.
+  local _ci _mk
+  _affected_memo_key "$_f"; _mk="$_MK"
+  eval "_ci=\${$_mk-}"
+  if [[ -z "$_ci" ]]; then _ci=${#_FE_FILES[@]}; elif [[ "${_FE_FILES[$_ci]-}" != "$_f" ]]; then _ci=0; fi
+  for (( ; _ci<${#_FE_FILES[@]}; _ci++ )); do
     if [[ "${_FE_FILES[$_ci]}" == "$_f" ]]; then
       # Replay the file's probe slice into the current record as ONE element: a string copy, no syscalls.
       # Its lines are the entries the extractor recorded (kind \t rc \t path); _adc_store splits them.
@@ -4019,6 +4039,7 @@ _affected_file_edges() {
     _affected_add_edge "$_j"
     _joined+="$_j"$'\n'
   done
+  printf -v "$_mk" '%s' "${#_FE_FILES[@]}"
   _FE_FILES+=("$_f")
   _FE_EDGES+=("$_joined")
   # _FE_RECTRACKED marks whether the extraction ran under recording (its slice is trustworthy); a
@@ -4085,6 +4106,14 @@ _affected_file_edges_uncached() {
       _vv+=("${BASH_REMATCH[3]}")
     fi
   done < <(grep -hE '^[[:space:]]*(export[[:space:]]+)?(declare[[:space:]]+-[a-zA-Z]+[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*=' "$_f" 2>/dev/null)
+  # Index the map for _affected_resolve_vars. Last to first, so the FIRST definition of a name wins, as in a scan. It must stay in this
+  # function: a helper's locals would be gone when it returned. A name with a non-ASCII letter (some locales match one
+  # in `[A-Za-z_]`) is no identifier and would abort the `local`; the resolver matches in the C locale and never asks for it.
+  local _have_vx=1 _vi
+  for (( _vi=${#_vn[@]}-1; _vi>=0; _vi-- )); do
+    case "${_vn[$_vi]}" in *[![:ascii:]]*) continue ;; esac
+    local "_vx_${_vn[$_vi]}=$_vi"
+  done
   # Pass 2: every WHITESPACE-SEPARATED token on an invocation line, not just
   # the first argv — `python3 - "$REPO_ROOT/lefthook.yml"` carries its edge in
   # position 2. `(`, `&`, `|` and `;` in the prefix class catch invocations

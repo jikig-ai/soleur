@@ -4,7 +4,7 @@
 # PROPERTY. The source/import closure derive in scripts/test-all.sh (`_affected_derive` and the helpers
 # it calls) is bounded and deterministic: a captured variable value resolves literally whatever the
 # bash version, a pathological value cannot multiply a token, and edge-set membership agrees with the
-# edge array. scripts/affected-prepass-bench.sh is the acceptance contract for any change to that code,
+# edge array. scripts/affected-prepass-bench.sh is one way ADR-242 decision 16 accepts a change to that code,
 # so its compare logic is exercised here against fake runners and synthesized streams.
 #
 # ASSEMBLY. The derive block is EXTRACTED from the runner by content anchor — from the column-0
