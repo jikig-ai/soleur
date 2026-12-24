@@ -12,7 +12,7 @@ run_health_dir: .soleur/runs/feat-one-shot-14596-approval-decide-boundary-202612
 
 ## Plan Phase
 
-- Plan file: knowledge-base/project/plans/2026-12-24-fix-approval-decide-boundary-plan.md
+- Plan file: knowledge-base/project/plans/archive/20261224-070006-2026-12-24-fix-approval-decide-boundary-plan.md
 - Status: complete
 - run_health_dir: .soleur/runs/feat-one-shot-14596-approval-decide-boundary-20261224T025038Z
 - Overlap check after planning: exit 13, shared file names with draft PR 9051 only; no duplicate work

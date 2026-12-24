@@ -25,7 +25,7 @@ re_evaluation_triggers: "1. A commit after 08e26e3509 that touches the decide ro
 
 # Counsel review audit — PR #14613 (Ref #14596): chat approvals over HTTP
 
-This is the record that ruling L4 of `knowledge-base/project/specs/feat-one-shot-14596-approval-decide-boundary/decision-challenges.md` requires. The CLO agent wrote it. No outside counsel has read it. It is a v1 internal position and draft material, not legal advice. The operator keeps a veto.
+This is the record that ruling L4 of `knowledge-base/project/specs/archive/20261224-070006-feat-one-shot-14596-approval-decide-boundary/decision-challenges.md` requires. The CLO agent wrote it. No outside counsel has read it. It is a v1 internal position and draft material, not legal advice. The operator keeps a veto.
 
 "PR-1" is PR #14613. "PR-2" is the later pull request that the rulings describe. Row numbers (L, F, O) are rows of `decision-challenges.md`.
 

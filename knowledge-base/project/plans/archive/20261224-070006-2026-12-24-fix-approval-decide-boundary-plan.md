@@ -31,7 +31,7 @@ requires_cpo_signoff: true
 
 An Owner's approval is recorded by the database function `decide_approval`. The server can mint a database token for any user, with no user present, and the function accepts it. The agent's code runs in the same server process. So code on the agent's side that holds such a token can approve its own request.
 
-The CTO agent ruled for a real check in the database: refuse any decision that carries a server-minted token (rows F1 to F9 in `knowledge-base/project/specs/feat-one-shot-14596-approval-decide-boundary/decision-challenges.md`). That check cannot ship first, because the chat card itself decides with a server-minted token today. Two PRs are needed:
+The CTO agent ruled for a real check in the database: refuse any decision that carries a server-minted token (rows F1 to F9 in `knowledge-base/project/specs/archive/20261224-070006-feat-one-shot-14596-approval-decide-boundary/decision-challenges.md`). That check cannot ship first, because the chat card itself decides with a server-minted token today. Two PRs are needed:
 
 | | PR-1 (this branch, #14613) | PR-2 (later, own plan and PR) |
 |---|---|---|

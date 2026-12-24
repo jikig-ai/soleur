@@ -1,6 +1,6 @@
 # Decision record: approval decide boundary (Ref #14596)
 
-Plan: `knowledge-base/project/plans/2026-12-24-fix-approval-decide-boundary-plan.md`. The plan cites these rows by id.
+Plan: `knowledge-base/project/plans/archive/20261224-070006-2026-12-24-fix-approval-decide-boundary-plan.md`. The plan cites these rows by id.
 
 ## Decision Classes
 

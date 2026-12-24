@@ -4,7 +4,7 @@ lane: cross-domain
 
 # Tasks: chat approvals with the Owner's own browser session (PR-1, Ref #14596)
 
-Plan: `knowledge-base/project/plans/2026-12-24-fix-approval-decide-boundary-plan.md`. The plan holds the detail; this list holds the order. Rulings: `decision-challenges.md` in this directory.
+Plan: `knowledge-base/project/plans/archive/20261224-070006-2026-12-24-fix-approval-decide-boundary-plan.md`. The plan holds the detail; this list holds the order. Rulings: `decision-challenges.md` in this directory.
 
 Standing limits: no migration, no secret, no flag change, no workflow dispatch, no secret read, no production database call. PR-1 is not a boundary: never write that it is. `Ref #14596`, never a closing keyword. CI is the test gate; run only the touched test files on this host. Failing tests first.
 
