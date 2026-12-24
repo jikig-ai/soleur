@@ -346,12 +346,64 @@ count_inngest_failed() {  # note: intentionally TEXT-level (the sibling control 
     grep -E 'Failed to start (inngest|vector|soleur-inngest)' |
     grep -cE 'SYSLOG_IDENTIFIER.{0,8}systemd|[="]UNIT.{0,12}(inngest|vector|soleur-inngest)|systemd\[[0-9]+\]' 2>/dev/null || true
 }
-inngest_failed_check() { # <row-set> [violation-only] — viol on any `Failed to start <tracked-unit>*` row
-  local n_inngest_failed
-  n_inngest_failed="$(count_inngest_failed "$1")"
+inngest_failed_check() { # <row-set> [violation-only|phase-b-exempt-provision] — viol on any `Failed to start <tracked-unit>*` row
+  local rows="$1" mode="${2:-}" n_inngest_failed n_prov_exempt=0 tagged prov_exempt_jq
+  case "$mode" in
+    ""|violation-only|phase-b-exempt-provision) ;;
+    *) echo "refusing: unknown inngest_failed_check mode: ${mode}" >&2; exit 64 ;;
+  esac
+  if [[ "$mode" == "phase-b-exempt-provision" ]]; then
+    # (#14638, CTO Item 2 + Item 2-r2 Option 2A-r2): Phase-B Vector startup backfills Phase-A
+    # journald rows with ingest-time dt > phase-b-since.txt (and an in-flight pre-convergence
+    # retry can also finish after phase-b-since.txt). Exempt ONLY rows whose outer/inner JSON
+    # and raw-line invariants prove a single genuine SYSLOG_IDENTIFIER=="systemd" /
+    # UNIT=="soleur-inngest-provision.service" retry with no \uXXXX, sibling, Unicode/NEL, or
+    # duplicate-key smuggling. Single-pass jq -Rr partition emits "E" (exempt) or "K:"+.
+    # (keep); both jq and LC_ALL=C sed exit codes fail closed to TRANSIENT (exit 2) in the
+    # main shell.
+    # shellcheck disable=SC2016
+    prov_exempt_jq='
+      def outer_obj: (try (fromjson | objects) catch null) // null;
+      def inner_obj($o): (try ($o.raw | strings | fromjson | objects) catch null) // null;
+      def is_prov_retry:
+        (contains("SOLEUR_INNGEST_BOOT_STAGE") | not)
+        and (test("\\\\u[0-9A-Fa-f]{4}") | not)
+        and test("Failed to start soleur-inngest-provision\\.service")
+        and (([scan("Failed to start[[:space:]]")] | length) == 1)
+        and (([scan("\\\\\"UNIT\\\\\"")] | length) <= 1)
+        and (([scan("\\\\\"SYSLOG_IDENTIFIER\\\\\"")] | length) <= 1)
+        and (([scan("\\\\\"JOB_RESULT\\\\\"")] | length) <= 1)
+        and (([scan("(^|[{,])[[:space:]]*\"raw\"[[:space:]]*:")] | length) == 1)
+        and (outer_obj as $o | if $o == null or (($o | keys) != ["dt","raw"]) then false else
+          inner_obj($o) as $r | if $r == null then false else
+            ($r.SYSLOG_IDENTIFIER == "systemd")
+            and ($r.UNIT == "soleur-inngest-provision.service")
+            and ((($r | has("JOB_RESULT")) | not) or $r.JOB_RESULT == "failed")
+            and (($r.message | type) == "string")
+            and (($r | del(.message) | tojson | test("Failed to start[[:space:]]")) | not)
+            and (($r.message | test("[\\x{00}-\\x{1f}\\x{7f}\\x{85}\\x{2028}\\x{2029}]")) | not)
+            and ($r.message | test("\\AFailed to start soleur-inngest-provision\\.service(\\.| - [^\\x{00}-\\x{1f}\\x{7f}\\x{85}\\x{2028}\\x{2029}]*)?\\z"))
+          end
+        end);
+      if is_prov_retry then "E" else "K:" + . end
+    '
+    if ! tagged="$(printf '%s\n' "$rows" | jq -Rr -- "$prov_exempt_jq")"; then
+      echo "TRANSIENT: phase-b provision-retry partition failed (jq error)." >&2
+      exit 2
+    fi
+    if ! rows="$(printf '%s\n' "$tagged" | LC_ALL=C sed -n 's/^K://p')"; then
+      echo "TRANSIENT: phase-b provision-retry strip failed (sed error)." >&2
+      exit 2
+    fi
+    n_prov_exempt="$(printf '%s\n' "$tagged" | grep -cxF 'E' || true)"
+    if (( n_prov_exempt > 0 )); then
+      note "info: exempted ${n_prov_exempt} Phase-B 'Failed to start soleur-inngest-provision.service' retry row(s) (expected forced-race Phase-A backfill / pre-convergence retries; other tracked units and post-reboot stay strict, #14638)"
+    fi
+  fi
+  n_inngest_failed="$(count_inngest_failed "$rows")"
   if (( n_inngest_failed > 0 )); then
     viol "${n_inngest_failed} 'Failed to start (inngest|vector|soleur-inngest)*' journal row(s) — a tracked unit failed to start (pre-staging ordering noise or a genuine start failure; both are verdicts, #9939+#9962)"
-  elif [[ "${2:-}" == "violation-only" ]]; then
+  elif [[ "$mode" == "violation-only" ]]; then
     note "info: zero 'Failed to start' rows observed (systemd-path control check deferred to phase-b/post-reboot; inngest-server-probe + vector.service install during phase-b bootstrap)"
   else
     ok "zero 'Failed to start' journal rows for tracked units"
@@ -441,10 +493,10 @@ case "$MODE" in
     # (inngest-bootstrap.sh PROBESCRIPTEOF) nor vector.service (inngest-bootstrap.sh VECTOREOF)
     # exists on disk until phase-b runs inngest-bootstrap.sh after NIC attach; all phase-a
     # markers ride direct-HTTP inngest-boot-phone-home.sh. Per ADR-286 Decision §2, run
-    # inngest_failed_check in violation-only mode here — never emit PASS: zero 'Failed to
+    # inngest_failed_check() in violation-only mode here — never emit PASS: zero 'Failed to
     # start' on an unshipped journald channel; phase-b and post-reboot enforce
-    # systemd_path_check. Residual (#14638): journald rows logged during [phase-a-since,
-    # phase-b-since] carry Phase-A __REALTIME_TIMESTAMP when Vector backfills in phase-b.
+    # systemd_path_check(). Phase-A journald rows backfilled when Vector starts in phase-b
+    # are disambiguated inside inngest_failed_check() under phase-b-exempt-provision (#14638).
     inngest_failed_check "$HOST_ROWS" violation-only
     unpointed_refused_check "$HOST_ROWS"
     KEY=REHEARSAL_PHASE_A_OBSERVED
@@ -469,11 +521,13 @@ case "$MODE" in
     # starts inngest-server-probe.service and vector.service strictly after phase-b-since.txt
     # and before bootstrap-done, so both the control row's journald .timestamp and Better
     # Stack ingest_time land strictly > phase-b-since.txt (and pre-since rows from a prior
-    # attempt are excluded). Evaluates BEFORE inngest_failed_check so WAIT dominates
-    # zero-failed on a dark channel. (Cross-phase [phase-a-since, phase-b-since] backfill
-    # coverage is tracked in #14638.)
+    # attempt are excluded). Evaluates BEFORE inngest_failed_check() so WAIT dominates
+    # zero-failed on a dark channel. inngest_failed_check() runs with
+    # phase-b-exempt-provision (#14638) to exempt genuine forced-race
+    # soleur-inngest-provision.service retries while keeping every other tracked unit and
+    # post-reboot strict.
     systemd_path_check "$HOST_ROWS"
-    inngest_failed_check "$HOST_ROWS"
+    inngest_failed_check "$HOST_ROWS" phase-b-exempt-provision
     unpointed_refused_check "$HOST_ROWS"
     KEY=REHEARSAL_PHASE_B_RECOVERY
     ;;

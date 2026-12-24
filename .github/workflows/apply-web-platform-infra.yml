@@ -409,8 +409,6 @@ jobs:
         # SSH-provisioned resource here bakes `agent = true` and dies on
         # SSH_AUTH_SOCK. Those belong in the post-bridge apply step below.
         # Enforcement: Guard 1 of plugins/soleur/test/terraform-target-parity.test.ts.
-        # The flip-read repo secret's `-target` (github_actions_secret, #12158) has no resource block ON PURPOSE: it is
-        # kept so the PR 2 merge apply plans the destroy. The follow-up PR removes it. No comment may go INSIDE the list.
         # Rationale: knowledge-base/engineering/operations/runbooks/apply-web-platform-infra-job-rationale.md §MAIN plan step: the allow-list history (#7539)
         run: |
           # We capture terraform plan's exit code in $rc so a legitimate failure surfaces
@@ -571,7 +569,6 @@ jobs:
               -target=doppler_service_token.workspaces_luks_marker_write \
               -target=github_actions_secret.doppler_token_workspaces_luks_marker \
               -target=github_actions_secret.doppler_token_inngest_arm \
-              -target=github_actions_secret.doppler_token_inngest_flip_read \
               -target=doppler_secret.ghcr_read_user \
               -target=doppler_secret.ghcr_read_token \
               -target=doppler_service_token.ghcr_minter \

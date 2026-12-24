@@ -28,6 +28,7 @@ vi.mock("@/lib/supabase/service", () => ({
     from: mockFrom,
     rpc: (name: string, args: unknown) => {
       if (name === REVOKE_RPC) return mockRevoke(name, args);
+      if (name === "has_active_opencode_legal_hold_for_user") return Promise.resolve({ data: false, error: null });
       if (name === "factory_erase_tenant_state") return Promise.resolve({ data: { tenantErased: true }, error: null });
       return mockRpc(name, args);
     },

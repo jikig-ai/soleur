@@ -2,6 +2,7 @@ import { createServiceClient } from "@/lib/supabase/service";
 import { hashOpencodeCanonicalPayload } from "./opencode-canonicalization";
 import { hashUserIdValue } from "./userid-pseudonymize";
 import { reportSilentFallback } from "./observability";
+import { unwrapSetofSingleRow } from "./opencode-offboarding";
 
 /**
  * Closed set of 7 executable content-processing boundaries enforced by W42 / F18 / DS-01.
@@ -167,8 +168,12 @@ export interface CustomerAuthorizationDb {
     payloadSha256: string;
     eventSha256: string;
   }): Promise<{ data: CustomerAuthorizationGrantRow | null; error: { code?: string; message: string } | null }>;
-  readGrant(grantId: string): Promise<{
+  readGrant(workspaceId: string, grantId: string): Promise<{
     data: CustomerAuthorizationGrantRow | null;
+    error: { code?: string; message: string } | null;
+  }>;
+  listWorkspaceGrants?(workspaceId: string): Promise<{
+    data: readonly CustomerAuthorizationGrantRow[] | null;
     error: { code?: string; message: string } | null;
   }>;
 }
@@ -376,7 +381,10 @@ export function createCustomerAuthorizationService(deps: {
         return { ok: false, code: "MEMBERSHIP_UNKNOWN" };
       }
 
-      const { data: grant, error } = await db.readGrant(input.grantId);
+      const { data: grant, error } = await db.readGrant(
+        input.workspaceId,
+        input.grantId,
+      );
       if (error) {
         reportSilentFallback(null, {
           feature: "customer-authorization",
@@ -425,6 +433,26 @@ export function createCustomerAuthorizationService(deps: {
       }
 
       return { ok: true, grant, role: membership.role };
+    },
+
+    async listWorkspaceGrants(workspaceId: string): Promise<
+      | { readonly ok: true; readonly grants: readonly CustomerAuthorizationGrantRow[] }
+      | { readonly ok: false; readonly code: "authorization_error" }
+    > {
+      if (!db.listWorkspaceGrants) {
+        return { ok: true, grants: [] };
+      }
+      const { data, error } = await db.listWorkspaceGrants(workspaceId);
+      if (error || !data) {
+        reportSilentFallback(null, {
+          feature: "customer-authorization",
+          op: "list-grants",
+          message: "Failed to list workspace customer authorization grants",
+          extra: { code: error?.code ?? "empty" },
+        });
+        return { ok: false, code: "authorization_error" };
+      }
+      return { ok: true, grants: data };
     },
   };
 }
@@ -570,10 +598,33 @@ function createSupabaseCustomerAuthorizationDb(): CustomerAuthorizationDb {
       );
       return { data: (data as CustomerAuthorizationGrantRow | null) ?? null, error };
     },
-    async readGrant(_grantId: string) {
-      // RPC-only table (zero service_role table privileges per migration 209);
-      // fails closed while flag-off until dedicated read RPC is provisioned in PR D.
-      return { data: null, error: null };
+    async readGrant(workspaceId: string, grantId: string) {
+      const { data, error } = await service.rpc(
+        "read_opencode_authorization_grants",
+        { p_workspace_id: workspaceId, p_grant_id: grantId },
+      );
+      if (error) {
+        return { data: null, error };
+      }
+      return {
+        data: unwrapSetofSingleRow<CustomerAuthorizationGrantRow>(data),
+        error: null,
+      };
+    },
+    async listWorkspaceGrants(workspaceId: string) {
+      const { data, error } = await service.rpc(
+        "read_opencode_authorization_grants",
+        { p_workspace_id: workspaceId, p_grant_id: null },
+      );
+      if (error) {
+        return { data: null, error };
+      }
+      const rows = Array.isArray(data)
+        ? (data as CustomerAuthorizationGrantRow[]).filter(
+            (r) => typeof r === "object" && r !== null && typeof r.id === "string",
+          )
+        : [];
+      return { data: rows, error: null };
     },
   };
 }

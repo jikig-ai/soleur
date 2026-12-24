@@ -260,12 +260,12 @@ model {
           description "Isolated inference broker (soleur-opencode-broker, CTO T43): sole holder of OPENCODE_BROKER_ENCRYPTION_KEY, esbuild-bundled supervisor/sidecar/plugin, per-attempt binary UDS framing (0x01-0x08), single-use capabilityToken, decrypt+zeroize in finally, single upstream attempt, zero same-attempt respawn. Web container fails closed at boot if broker key is present. Dark at merge (FLAG_OPENCODE_OPENROUTER_BYOK=0)."
         }
         opencodeControlPlane = component "OpenCode Custody, Auth, Residency & Cap Ledger" {
-          technology "Supabase migrations 207-211 + RFC 8785 canonicalizer (Stage-2 PR C, flag-off)"
-          description "Topological schema and server stores: api_key_versions sole store (T44/T45, SBYK v1 envelope + tuple AAD), opencode_residency_policies (default eu_eligible=false), W42 customer authorization grants/hash-chained events/receipts, canonical binding provenance v2, and micro-USD request-cap reservation/usage ledger with CFO variance SQL CHECKs and Art-17 anonymisation RPCs. Dark at merge."
+          technology "Supabase migrations 207-213 + RFC 8785 canonicalizer (Stage-2.5b, flag-off)"
+          description "Topological schema and server stores: api_key_versions sole store (T44/T45, SBYK v1 envelope + tuple AAD), opencode_residency_policies (default eu_eligible=false), W42 customer authorization grants/hash-chained events/receipts, canonical binding provenance v2, micro-USD request-cap reservation/usage ledger with CFO variance SQL CHECKs, opencode_offboarding_states + WORM opencode_offboarding_events (26 WORM parity), STABLE read-back RPCs, CLO GDPR Art. 17(3)(e) legal-hold pause, and atomic advisory-locked Art-17 anonymisation RPCs. Dark at merge."
         }
         opencodeOutbox = component "OpenCode Host-Local Outbox & Born-Paused Monitors" {
-          technology "Synchronous fsync JSONL outbox + workflow_dispatch monitors (Stage-2 PR C, $0)"
-          description "Crash-safe host-local JSONL outbox (64 MiB fail-closed cap, escape-only control/Unicode separator scrubbing), sole synthetic telemetry producer (W41), and unarmed workflow_dispatch deadman/quota monitors (W18). Zero external spend while flag-off."
+          technology "Synchronous fsync JSONL outbox + workflow_dispatch monitors (w17-outbox-v2, $0)"
+          description "Crash-safe host-local JSONL outbox (512 MiB fail-closed cap, 32 MiB drained-segment rotation, escape-only control/Unicode separator scrubbing), sole synthetic telemetry producer (W41), and unarmed workflow_dispatch deadman/quota monitors (W18). Zero external spend while flag-off."
         }
         opencodeTenantRoots = component "Per-Tenant OpenCode Roots" {
           technology "HOME + XDG config/data/cache/state (0700)"

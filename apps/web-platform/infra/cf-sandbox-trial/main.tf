@@ -147,8 +147,6 @@ resource "terraform_data" "trial_worker" {
         const raw = fs.readFileSync(process.env.WRANGLER_CONFIG, "utf8").replace(/^\s*\/\/.*$/gm, "");
         const cfg = JSON.parse(raw);
         cfg.name = process.env.TRIAL_WORKER_NAME;
-        cfg.containers[0].instance_type = process.env.TRIAL_INSTANCE_TYPE;
-        cfg.containers[0].max_instances = Number(process.env.TRIAL_MAX_INSTANCES);
         fs.writeFileSync(process.argv[1], JSON.stringify(cfg, null, 2));
       ' "$RENDERED_CFG"
       "$WRANGLER_BIN" deploy \
@@ -156,6 +154,7 @@ resource "terraform_data" "trial_worker" {
         --name "$TRIAL_WORKER_NAME" \
         --var "TRIAL_WORKER_NAME:$TRIAL_WORKER_NAME" \
         --var "TRIAL_INSTANCE_TYPE:$TRIAL_INSTANCE_TYPE" \
+        --var "TRIAL_MAX_INSTANCES:$TRIAL_MAX_INSTANCES" \
         --var "TRIAL_EXPIRES_AT:$TRIAL_EXPIRES_AT" \
         --var "TRIAL_JURISDICTION:$TRIAL_JURISDICTION" \
         --var "TRIAL_SLEEP_AFTER:$TRIAL_SLEEP_AFTER"

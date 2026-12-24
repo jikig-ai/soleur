@@ -29,6 +29,7 @@ import {
   INTERACTIVE_PROMPT_KINDS,
   CONTEXT_RESET_REASONS,
   WORKSPACE_STORAGE_NOTICE_VARIANTS,
+  OPENCODE_REFUSAL_ERROR_CODES,
 } from "@/lib/types";
 
 // ---------------------------------------------------------------------------
@@ -639,6 +640,7 @@ const errorSchema = z.strictObject({
       "auth_mode_unresolved",
       "auth_mode_unavailable",
       "agent_sessions_paused",
+      ...OPENCODE_REFUSAL_ERROR_CODES,
     ])
     .optional(),
   gateId: z.string().optional(),

@@ -234,10 +234,17 @@ mb17() {
 }
 run_case "MB-17 DROP TRIGGER ... CASCADE drops guarded ledger -> A17" 1 17 mb17
 
+# -- MB-18: dropping opencode_offboarding_events_worm drops guarded ledgers 26 -> 25 -> A17.
+mb18() {
+  printf '\nDROP TRIGGER opencode_offboarding_events_worm ON public.opencode_offboarding_events;\n' \
+    >> "$1/$MIGDIR/212_opencode_offboarding_state.sql"
+}
+run_case "MB-18 opencode_offboarding_events_worm dropped -> A17" 1 17 mb18
+
 # ------------------------------------------------------------------ verdict
 # Floor and summary emit with printf + an explicit exit, never through the
 # pass()/fail() helpers they backstop (ADR-193).
-FLOOR=18
+FLOOR=19
 TOTAL=$((PASSED + FAILED))
 if [[ $TOTAL -lt $FLOOR ]]; then
   printf 'ASSERTION FLOOR: only %d of %d cases executed. A partial run is not a pass.\n' "$TOTAL" "$FLOOR" >&2

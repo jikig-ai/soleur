@@ -9,6 +9,7 @@ const OPENCODE_SERVER_FILES = [
   "server/customer-authorization.ts",
   "server/opencode-cap-ledger.ts",
   "server/opencode-telemetry-outbox.ts",
+  "server/opencode-offboarding.ts",
   "app/api/internal/opencode-telemetry-synthetic/route.ts",
 ];
 

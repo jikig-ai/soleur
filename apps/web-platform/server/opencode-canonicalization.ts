@@ -20,7 +20,8 @@ export type OpencodeCanonicalDomain =
   | "opencode.budget.v1"
   | "opencode.aad.v1"
   | "opencode.broker.v1"
-  | "opencode.outbox.v1";
+  | "opencode.outbox.v1"
+  | "opencode.offboarding.v1";
 
 const MAX_NESTING_DEPTH = 64;
 const MAX_RAW_JSON_BYTES = 1_048_576; // 1 MiB fail-closed ceiling

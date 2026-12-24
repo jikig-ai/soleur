@@ -84,6 +84,28 @@ export function computeCfoCapAccounting(input: {
   });
 }
 
+export interface OpencodeCapStatusSnapshot {
+  readonly billingPeriodYyyymm: string;
+  readonly policy: {
+    readonly id: string;
+    readonly policyVersion: number;
+    readonly currency: "USD";
+    readonly monthlyCapMicroUsd: number;
+    readonly cohortCeilingMicroUsd: number;
+    readonly createdAt: string;
+  } | null;
+  readonly effectiveExposureMicroUsd: number;
+  readonly settledActualMicroUsd: number;
+  readonly aboveReservationMicroUsd: number;
+  readonly headroomDeltaMicroUsd: number;
+  readonly overageAboveMonthlyCapMicroUsd: number;
+  readonly periodReservedCount: number;
+  readonly periodDispatchedCount: number;
+  readonly periodUnknownExposureCount: number;
+  readonly crossPeriodUnsettledCount: number;
+  readonly crossPeriodUnknownExposureCount: number;
+}
+
 export interface OpencodeCapLedgerDb {
   upsertBudgetPolicy(params: {
     organizationId: string;
@@ -137,6 +159,13 @@ export interface OpencodeCapLedgerDb {
     payloadSha256: string;
   }): Promise<{
     data: OpencodeCapReservationRow | null;
+    error: { code?: string; message: string } | null;
+  }>;
+  readCapStatus?(params: {
+    workspaceId: string;
+    billingPeriodYyyymm: string;
+  }): Promise<{
+    data: OpencodeCapStatusSnapshot | null;
     error: { code?: string; message: string } | null;
   }>;
 }
@@ -386,6 +415,32 @@ export function createOpencodeCapLedgerService(deps: {
       }
       return { ok: true, reservation: data };
     },
+
+    async loadCapStatus(
+      workspaceId: string,
+      billingPeriodYyyymm: string,
+    ): Promise<
+      | { readonly ok: true; readonly status: OpencodeCapStatusSnapshot }
+      | { readonly ok: false; readonly code: "ledger_error" }
+    > {
+      if (!db.readCapStatus) {
+        return { ok: false, code: "ledger_error" };
+      }
+      const { data, error } = await db.readCapStatus({
+        workspaceId,
+        billingPeriodYyyymm,
+      });
+      if (error || !data) {
+        reportSilentFallback(null, {
+          feature: "opencode-cap-ledger",
+          op: "read-cap-status",
+          message: "Failed to read OpenCode cap status snapshot",
+          extra: { code: error?.code ?? "empty" },
+        });
+        return { ok: false, code: "ledger_error" };
+      }
+      return { ok: true, status: data };
+    },
   };
 }
 
@@ -451,6 +506,22 @@ function createSupabaseCapLedgerDb(): OpencodeCapLedgerDb {
         p_payload_sha256: p.payloadSha256,
       });
       return { data: (data as OpencodeCapReservationRow | null) ?? null, error };
+    },
+    async readCapStatus(p) {
+      const { data, error } = await service.rpc("read_opencode_cap_status", {
+        p_workspace_id: p.workspaceId,
+        p_billing_period_yyyymm: p.billingPeriodYyyymm,
+      });
+      if (error) {
+        return { data: null, error };
+      }
+      if (typeof data !== "object" || data === null || Array.isArray(data)) {
+        return {
+          data: null,
+          error: { code: "malformed", message: "malformed cap status jsonb" },
+        };
+      }
+      return { data: data as OpencodeCapStatusSnapshot, error: null };
     },
   };
 }
