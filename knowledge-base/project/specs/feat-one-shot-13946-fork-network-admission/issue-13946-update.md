@@ -15,7 +15,7 @@ New:
 Do not tick the old line as measured. Replace it with:
 
 > - [ ] **Blocking: fork-network admission check live in production (`<PR>`).** It replaces the private-pair measurement (founder decision and CTO ruling, 2026-12-24) and covers State B only. CLO L9b screened the measurement only and lapses unused.
-> - [ ] **Blocking before the prd flag goes on:** one brokered dev session on a private organization repository is admitted. This proves that GitHub's reply for a private repository carries `allow_forking`; until now only a public reply was measured. If it is refused with `repository-fork-fields-missing`, the CTO rules again.
+> - [ ] **Blocking before the prd flag goes on:** one brokered dev session is admitted on an organization repository confirmed private, not a fork, with zero forks and forking off. It uses an App installation that already exists: no install or repository change. Evidence: the "Minted scoped installation token" log line. This proves that GitHub's reply for a private repository carries `allow_forking`; until now only a public reply was measured. If the session is refused with `repository-fork-fields-missing`, or dev has no such installation (not checked), this line stays unmet, the prd flag stays off, and the CTO rules again.
 > - [ ] **PR 2: retire the FR-S2 probe.** Only after the check is live: run `scripts/fr-s2-fixture-bootstrap.sh retire`, then delete the workflow, both scripts and the suite, and restore TR4 to zero binders. Keep the fork. Includes TS-7, TS-8 and the TR4 file split from #14393.
 > - [ ] **PR 3: test-helper fix.** TS-E1, FR1-3 and FR1-5 from #14393.
 > - [ ] **Next DPIA memo amendment (CLO, 2026-12-24):** add the fork-network condition to section 15 item 10.

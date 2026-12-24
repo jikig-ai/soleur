@@ -331,7 +331,7 @@ No live signal exists while the flag is 0, so the command shows only that the mi
 
 ## Risks
 
-- **The private reply lacks `allow_forking`.** Every private repository is then refused with a page. Nothing leaks. A new blocking line on #13946 requires one admitted dev session on a private org repository before the prd flag goes on.
+- **The private reply lacks `allow_forking`.** Every private repository is then refused with a page. Nothing leaks. A new blocking line on #13946 requires one admitted dev session before the prd flag goes on, through an App installation that already exists, on an organization repository confirmed private, not a fork, with zero forks and forking off (CTO, REVIEW-2). If dev has no such installation, the line stays unmet and returns to the CTO.
 - **Natural repairs that reopen the hole.** Treating a missing field as safe is Guard row 3. Deleting a fork, or turning the broker flag off, to get past the check is ruled out in the runbook; the notice also rules out deleting a fork.
 - **Legal triggers.** `server/egress-chain*` and `server/credential-broker/` are on the CLO's re-evaluation paths. The CLO ruled that this change does not re-open either attestation, because it refuses more and emits no new field. Phase 4 confirms that on the diff.
 
