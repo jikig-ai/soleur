@@ -73,7 +73,7 @@ container still lost the directory in 529 of 20,946 calls.
 | Site | Action |
 |---|---|
 | `signal_run` watchdog, `scripts/ci-demand-census.test.sh` | changed to KILL here; the suite runs in CI |
-| `_tc_stop_heartbeat`, `scripts/lib/test-contention.sh`, under the EXIT trap of `scripts/test-all.sh` | none: skipped when `CI` is set; 0 losses in 4,399 real calls on 5.2.21. KILL would leak its `sleep`. An owner guard inside `_soleur_scratch_cleanup` would break the runner's watchdog, which deletes the root from a subshell on purpose. A guard at the head of the runner's EXIT trap would work, but is not worth a change to the runner for a loss nobody has seen |
+| `_tc_stop_heartbeat`, `scripts/lib/test-contention.sh`, under the EXIT trap of `scripts/test-all.sh` | none: skipped when `CI` is set; 0 losses in 4,399 real calls on 5.2.21. KILL would leak its `sleep`. An owner guard inside `_soleur_scratch_cleanup` would break the runner's watchdog, which deletes the root from a subshell on purpose. A guard at the head of the runner's EXIT trap might fit better (not tested), but is not worth a change to the runner for a loss nobody has seen |
 | `stop_load_sampler`, `scripts/pre-push-ratchet-lane.sh` | none: a whole member run sits in between; not measured. KILL would leak its `sleep` |
 
 The guard is the wrong fix for the two siblings. Both also trap TERM, so a guarded child would return from the handler and
@@ -191,7 +191,8 @@ A temporary workflow on a throwaway branch, `probe-13330-scratch-residue`. It is
   `scripts/check-web-host-escrow-config.test.sh`, the suite it ran next to in both failures of the #14252 trial. Each run
   prints its result line. A job takes about 17 minutes, so the matrix takes about 20.
 - The probe branch also edits the suite to print the log tail of any failing leaf, for both arms (`d.<leaf>.log` and
-  `c.<leaf>.log`), because the suite deletes those logs on exit. That is the only difference from the PR's suite.
+  `c.<leaf>.log`), because the suite deletes those logs on exit. At the time that was the only difference from the PR's suite;
+  the rows were tightened after review and have not had these 50 runs.
   `fetch-depth: 0` comes with the copied checkout step, and the stress job needs it to read `origin/main`.
 - Push once, watch the run with Monitor, and delete the branch afterwards. The run's logs stay available.
 
@@ -343,8 +344,8 @@ None. No open code-review issue names `test-scratch-residue`.
 - [x] The PR body says `Closes #13330`, names both out-of-scope comments, and says #14252 is retried separately.
 
 <!-- no-test-scenarios -->
-Note, 2026-12-24 (no-test-scenarios): this plan has no browser or API scenarios. The change is to test scripts only, and
-the suites named above are its functional check.
+Note, 2026-12-24 (no-test-scenarios): this plan has no browser or API scenarios. The behaviour change is in test
+scripts only (`scripts/lib/scratch-root.sh` changes in a comment), and the suites named above are its functional check.
 
 ## Domain Review
 

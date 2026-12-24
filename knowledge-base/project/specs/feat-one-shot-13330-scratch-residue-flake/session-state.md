@@ -85,3 +85,15 @@ No P1 or P2. The code findings are closed and no new defect was found. Four P3s:
 - V-2, correction 2026-12-24: plan Phase 4 calls the extra log output "the only difference from the PR's suite". That was true of the suite the 50 runs used. The rows were tightened afterwards and have not had 50 runner runs.
 - V-3, correction 2026-12-24: the plan says a guard at the head of the runner's EXIT trap "would work". Nobody tested that; read it as "might fit better".
 - V-4: `scripts/test-all-orphan-log-retention.test.sh` failed 2 of 77 once, with load around 34, and passed 77 of 77 alone. Load is the likely cause, not a proven one. This PR is ruled out: the only file of its that the suite loads differs in a comment. That arm sends TERM after 15 s even if its suite never started.
+
+### Documentation commit pass (`d1055fce41..d63506789e`, 2 of 2 seats)
+
+No P1. Two P2s and nine raw P3s, all in the new prose. No code changed after `18e0127359`.
+
+| raw finding | canonical defect key | reporting seat(s) | disposition |
+|---|---|---|---|
+| ANR-1, DOC-8 | skill bullet gives the owner guard without its limits | agent-native-reviewer, code-quality-analyst | fixed: the three exceptions are named |
+| DOC-1 | learning symptom names `<no sandbox>` for all 22 rows | code-quality-analyst | fixed |
+| ANR-2, ANR-3 | bullet omits the deadline and `wait`; invites a delay as the fix | agent-native-reviewer | fixed |
+| DOC-2, DOC-3, DOC-4, DOC-5 | learning claims wider than the evidence | code-quality-analyst | fixed |
+| DOC-6, DOC-7 | plan note, and the V-2 and V-3 sentences | code-quality-analyst | fixed in the plan |
