@@ -106,12 +106,22 @@ describe("pending, non-owner (wireframe 05)", () => {
 });
 
 describe("resolved states (wireframe 04)", () => {
+  it("expired after approval: only an Owner is told about the inbox item, because only an Owner has one", () => {
+    const { rerender } = render(<ApprovalRequestCard {...props({ status: "expired", expiredAfterApproval: true })} />);
+    expect(card().textContent).toContain("This appears in your inbox");
+    rerender(<ApprovalRequestCard {...props({ status: "expired", expiredAfterApproval: true, viewerRole: "member" })} />);
+    expect(state()).toBe("expired_after_approval");
+    expect(card().textContent).not.toContain("inbox");
+    expect(card().textContent).toContain("This request expired and ran nothing.");
+  });
+
   const cases: Array<[string, Partial<ApprovalRequestCardProps>, string, RegExp]> = [
     ["released (consumed)", { status: "consumed", agentWaiting: false }, "released", /Released, your agent is continuing/],
     ["denied (04E)", { status: "rejected" }, "denied", /You denied this email/],
     ["denied by somebody else", { status: "rejected", decidedByViewer: false }, "denied", /^This email was denied$/],
     ["expired unanswered (04F)", { status: "expired" }, "expired", /Nobody decided in time/],
     ["expired after approval (04H)", { status: "expired", expiredAfterApproval: true }, "expired_after_approval", /This was approved, but it expired before your agent used it/],
+    ["expired after another Owner approved", { status: "expired", expiredAfterApproval: true, decideOutcome: "already_decided" }, "expired_after_approval", /This was approved, but it expired/],
     ["already decided (04I)", { status: "approved", decideOutcome: "conflict" }, "already_decided", /Already decided/],
     ["already decided by another Owner", { status: "approved", decideOutcome: "already_decided" }, "already_decided", /Already decided by another Owner/],
     ["revoked", { status: "rejected", decideOutcome: "revoked" }, "revoked", /Approval revoked/],

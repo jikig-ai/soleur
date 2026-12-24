@@ -606,7 +606,8 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
       break;
     case "expired_after_approval":
       title = APPROVAL_COPY.approvedThenExpired;
-      infoLine = APPROVAL_STATE_COPY.expiredAfterApprovalLine;
+      // Only Owners have the inbox item (its row has no user, and the read policy admits Owners only).
+      infoLine = viewerRole === "owner" ? APPROVAL_STATE_COPY.expiredAfterApprovalLine : APPROVAL_STATE_COPY.expiredLine(noun);
       infoIcon = "x";
       break;
     case "already_decided":

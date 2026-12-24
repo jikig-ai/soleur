@@ -55,6 +55,8 @@ export function deriveApprovalCardState(i: ApprovalCardStateInput): ApprovalCard
   // they fall through to the row's own status (still `pending`), and the card itself hides Approve for them.
   if (i.detailsRemoved) return "details_removed";
   if (i.decideOutcome === "closed") return "conversation_closed";
+  // Before the outcomes: whoever approved it, and whatever this viewer's click was answered, the approval lapsed unused.
+  if (i.status === "expired" && i.expiredAfterApproval) return "expired_after_approval";
   // A conflict on a request that was meanwhile used is not a lost race the Owner needs explained: it was released.
   if (i.decideOutcome === "conflict" && i.status !== "consumed") return "already_decided";
   if (i.decideOutcome === "already_decided") return "already_decided";
@@ -67,7 +69,7 @@ export function deriveApprovalCardState(i: ApprovalCardStateInput): ApprovalCard
     case "approved":
       return i.agentWaiting ? "released" : "approved_late";
     case "expired":
-      return i.expiredAfterApproval ? "expired_after_approval" : "expired";
+      return "expired";
     case "pending":
       return i.viewerRole === "owner" ? "pending_owner" : "pending_member";
   }

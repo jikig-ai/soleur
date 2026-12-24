@@ -317,7 +317,8 @@ export function reportApprovalOp(key: ApprovalOpKey, err: unknown, ctx: Approval
     op: def.op,
     message: def.message,
     ...(fingerprint ? { fingerprint } : {}),
-    tags: ctx.approvalId || ctx.tags ? { ...(ctx.approvalId ? { approval_id: ctx.approvalId } : {}), ...ctx.tags } : undefined,
+    // A browser can send any text as the id of a decision: only a UUID may become a tag.
+    tags: ctx.approvalId || ctx.tags ? { ...(ctx.approvalId ? { approval_id: isUuid(ctx.approvalId) ? ctx.approvalId : "invalid" } : {}), ...ctx.tags } : undefined,
     extra: {
       ...(ctx.toolName ? { tool: ctx.toolName } : {}),
       ...(ctx.conversationId ? { conversationId: ctx.conversationId } : {}),

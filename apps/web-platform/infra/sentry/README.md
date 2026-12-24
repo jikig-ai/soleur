@@ -471,9 +471,11 @@ the database; choose a window that starts before the email:
 doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 24h --grep SOLEUR_APPROVAL_DECIDED
 ```
 
-Take the line whose `approval_id` equals the event's `approval_id` tag (the browser's report has none: go by the time). Read its
-`outcome` and `status`: `decided`, `revoked` and `unchanged` mean that the decision stands; any other outcome recorded
-nothing for this click. No line does not prove that nothing was recorded: the database's answer can be lost before the line is
+An event from the server has an `approval_id` tag, but its click has no line: the line is written only after the database
+answered. A line with the same `approval_id` belongs to another click. Only one written after the event, with the `decision`
+the Owner wanted, shows that a later try was recorded. The browser's report has no id: look for a line near its time.
+`outcome` says what a click did: `decided`, `revoked` and `unchanged` mean that this decision stands; any other outcome
+recorded nothing for this click. No line does not prove that nothing was recorded: the database's answer can be lost before the line is
 written. The request's own page shows its current state. The ops and tags are held equal to the source by
 `test/sentry-approval-decide-failed-alert-op-contract.test.ts`.
 

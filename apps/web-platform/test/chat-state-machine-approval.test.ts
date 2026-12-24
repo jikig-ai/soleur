@@ -224,7 +224,7 @@ describe("approval_status: two channels, one card", () => {
   test("for every order of up to three events: a final status stays, approved never becomes pending, a refused event replaces no outcome", () => {
     const FINAL: Status[] = ["rejected", "expired", "consumed"];
     const events: Frame[] = (["pending", "approved", ...FINAL] as Status[]).flatMap((s) =>
-      ([undefined, "decided", "revoked", "conflict", "stale", "broker_off"] as const).map((o) => status(s, o)),
+      ([undefined, "decided", "revoked", "conflict", "already_decided", "stale", "broker_off"] as const).map((o) => status(s, o)),
     );
     let checked = 0;
     for (const a of events) for (const b of events) for (const c of events) {

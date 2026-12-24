@@ -64,6 +64,11 @@ describe("Sentry ops", () => {
   });
 });
 
+test("an approval id that is not a UUID (a browser can send any text) never reaches a Sentry tag", () => {
+  reportApprovalOp("decideRefused", null, { approvalId: "free text of a user", tags: { surface: "ws" } });
+  expect(mockWarn.mock.calls[0][1].tags).toEqual({ approval_id: "invalid", surface: "ws" });
+});
+
 describe("a refused decision: one Sentry issue per kind of refusal (#14596)", () => {
   test.each([
     ["rpc_refused", { fingerprint: ["approval-decide-refused", "rpc_refused"] }],

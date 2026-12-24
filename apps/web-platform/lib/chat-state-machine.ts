@@ -228,7 +228,7 @@ export interface ChatApprovalMessage extends ChatMessageBase {
   requester?: string;
   /** True while the agent is still inside its in-session wait; false once it stopped waiting. */
   agentWaiting: boolean;
-  /** The decision was saved while the socket was down: `agentWaiting` is not known. The next server frame about it clears this. */
+  /** The socket was down when the answer to a click came: `agentWaiting` is not known. The next server frame about it clears this. */
   agentWaitUnknown?: boolean;
   /** Set from the answer to this viewer's own decision (conflict / expired / closed explain a refusal). */
   decideOutcome?: ApprovalDecideOutcomeWire;

@@ -117,7 +117,7 @@ async function readAnswer(res: Response): Promise<ApprovalDecideResult> {
   return parseSettled(body) ?? report(FAILED, "bad_response");
 }
 
-/** Where an Owner signs in again: the login form checks `redirectTo` and brings them back to this request, still undecided. */
+/** Where an Owner signs in again: the login form checks `redirectTo` and brings them back to this request, in its current state. */
 export function approvalSignInPath(approvalId: string): string {
   return `/login?redirectTo=${encodeURIComponent(`/dashboard/approvals/${approvalId}`)}`;
 }

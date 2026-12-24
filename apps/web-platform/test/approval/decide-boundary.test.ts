@@ -287,6 +287,7 @@ describe("every decision that decideApproval returns passes a marker", () => {
   test("decide.ts makes one RPC call, decide_approval, and decideApproval is its only exported function declaration", () => {
     const code = fileCode(DECIDE);
     expect([...code.matchAll(/\.rpc\(\s*([^,)\s]+)/g)].map((m) => m[1])).toEqual(['"decide_approval"']);
+    expect([...code.matchAll(/\brpc\b/g)]).toHaveLength(1); // also `rpc<T>(` and `["rpc"](`
     expect([...code.matchAll(/\bexport (?:async )?function (\w+)/g)].map((m) => m[1])).toEqual(["decideApproval"]);
   });
 });

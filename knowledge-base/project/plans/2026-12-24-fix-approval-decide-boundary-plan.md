@@ -200,7 +200,7 @@ Product code, under `apps/web-platform/`:
 - `server/approval/waiters.ts` — map on `globalThis`
 - `server/approval/gate-flow.ts` — the `rejected` frame
 - `server/approval/ops.ts` — one marker
-- `lib/approval-copy.ts`, `lib/approval-card-state.ts`, `lib/types.ts`, `lib/ws-zod-schemas.ts` — the sign-in line, the neutral badge, comments
+- `lib/approval-copy.ts`, `lib/approval-card-state.ts`, `lib/types.ts`, `lib/ws-zod-schemas.ts` — the sign-in line, the neutral badge, the title `approvedThenExpired`, comments
 - `infra/sentry/issue-alerts.tf`, `infra/sentry/alert-reference.json`, `infra/sentry/README.md` — the rule of row F11
 
 Tests, under `apps/web-platform/test/`: `approval/waiters.test.ts`, `approval/ops.test.ts`, `approval/gate-flow.test.ts` (its case "a rejected request sends no wait-state frame of its own" turns around), `server/approval-decide-route.test.ts`, `server/ws-handler-approval.test.ts`, `chat-surface-approval.test.tsx`, `chat-state-machine-approval.test.ts`, `components/approval-request-card.test.tsx`, `components/approval-landing.test.tsx`, `mocks/use-websocket.ts`
@@ -380,7 +380,7 @@ After merge (agent work):
 
 **CPO sign-off:** given on condition of four changes. All four are in this plan: the failed refresh (Design 1, AC4), the stale error line (Design 3, AC7b), two more cases in User-Brand Impact, and the wording of operator question 1.
 
-The three component files change how a click is sent and when the existing error line shows. No layout or state is added; the review added one line of text ("sign in again", Design 2) and one neutral badge. Committed wireframes: `knowledge-base/product/design/approvals/approval-request.pen` for the card's states, and `knowledge-base/product/design/approvals/credential-vend-approval.pen` for the vend card and the error line.
+The three component files change how a click is sent and when the existing error line shows. No layout is added. The review added one line of text ("sign in again", Design 2), one neutral badge and a new title for a request that was approved and then expired, a state that the chat now shows too. Committed wireframes: `knowledge-base/product/design/approvals/approval-request.pen` for the card's states, and `knowledge-base/product/design/approvals/credential-vend-approval.pen` for the vend card and the error line.
 
 ## Test Scenarios
 
@@ -399,7 +399,7 @@ The acceptance criteria are the scenarios. These add the cases that are easy to 
 ## Risks
 
 - **An unpaid workspace** gets the general "could not confirm" text for a Deny or Revoke, which does not name the cause. Accepted: the billing page names it, and the old path closed for such a workspace too.
-- **An auth-server stall can look like a sign-out.** The middleware then sends the request to the sign-in page, and the card asks the Owner to sign in again. The link leads back to the same request, still undecided.
+- **An auth-server stall can look like a sign-out.** The middleware then sends the request to the sign-in page, and the card asks the Owner to sign in again. The link leads back to the same request. This click changed nothing: after a refused Revoke the approval is still in force.
 - **A decision is recorded for the user who is signed in in the browser at the click,** as on the landing page, and not for the user of an older socket. The database checks that this user is an Owner.
 - **PR-1 leaves the hole open for at least a week.** Accepted by the CTO agent: refusing at once breaks live approvals.
 - **A browser refresh can fail and sign the Owner out.** The browser's own refresh carries the same risk within 10 minutes of an email-code login, so PR-1 moves the moment and does not add one.

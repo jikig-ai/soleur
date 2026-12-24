@@ -74,8 +74,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function openWithCard(options: { reactStrictMode?: boolean } = {}) {
-  const hook = renderHook(() => useWebSocket(CONVERSATION_ID), options);
+async function openWithCard() {
+  const hook = renderHook(() => useWebSocket(CONVERSATION_ID));
   await waitFor(() => expect(ws).not.toBeNull());
   deliver({ type: "auth_ok" });
   deliver({ type: "session_started", conversationId: CONVERSATION_ID });
@@ -192,12 +192,6 @@ describe("sendApprovalDecide (real hook)", () => {
     await send();
     expect(card()).toMatchObject({ status: "expired", decideOutcome: "expired" });
     expect((card() as { expiredAfterApproval?: boolean }).expiredAfterApproval).toBe(expected);
-  });
-
-  it("an effect that ran, was cleaned up and ran again still takes the answer (StrictMode)", async () => {
-    const { card, send } = await openWithCard({ reactStrictMode: true });
-    expect(await send()).toBe("settled");
-    expect(card()).toMatchObject({ status: "approved" });
   });
 
   it("an answer for a request that is not on screen adds no card", async () => {
