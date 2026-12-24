@@ -6,6 +6,9 @@ plan: knowledge-base/project/plans/archive/20261224-131141-2026-12-24-fix-provis
 
 # Tasks
 
+> 1.2 and 2.2 record the first version. Review changed `restore()` to one `cp --parents` over the file list and
+> added `control-E`, so the battery is now 144 cases; see the plan's amendment.
+
 ## 1. Implementation
 
 - [x] 1.1 `web-host-provisioner-parity.test.sh`: add the `tokens` line filter as the first statement of the line loop in `written_by()`, with its reason comment.

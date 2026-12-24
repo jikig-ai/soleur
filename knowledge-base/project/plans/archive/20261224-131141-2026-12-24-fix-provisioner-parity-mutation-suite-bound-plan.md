@@ -190,7 +190,7 @@ failure_modes:
     detection: "rc=124 and the elapsed time in the RED line; durations in the timings artifact"
     alert_route: "red leg 1/4"
   - mode: "sandbox restore fails"
-    detection: "FATAL: could not restore the sandbox, exit 2"
+    detection: "FATAL: could not restore the file(s) cp names above, exit 2"
     alert_route: "red leg 1/4"
 logs:
   where: "Actions job log and leg artifact"
