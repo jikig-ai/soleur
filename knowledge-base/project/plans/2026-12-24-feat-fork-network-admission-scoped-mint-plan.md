@@ -339,12 +339,12 @@ No live signal exists while the flag is 0, so the command shows only that the mi
 
 ### Pre-merge (PR)
 
-- [ ] AC1: every Guard Contract row exists as a test and passes. Mutations 1, 3 (each field), 4, 6 and 10 were applied once and turned the named row red.
-- [ ] AC2: in `apps/web-platform`, `./node_modules/.bin/tsc --noEmit` passes, and `./node_modules/.bin/vitest run` passes on the five edited test files plus `test/github-app-kind-isolation.test.ts` and `test/credential-broker/`.
-- [ ] AC3: the refused-session prompt holds the new text once and not the generic body. It comes after the public-repositories-only sentence, in a row with a private repository. `spawn-failed` and `mint-failed` sessions still get the generic body.
-- [ ] AC4: `git diff --quiet origin/main...HEAD -- docs/legal knowledge-base/legal apps/web-platform/infra apps/web-platform/supabase apps/web-platform/server/credential-broker/b1-notice-version.ts` exits 0.
-- [ ] AC5: `git diff origin/main...HEAD -- apps/web-platform/server/credential-broker` shows comment lines only.
-- [ ] AC6: the ADR-325 amendment carries the decision, the basis, why not at the hop, the wrong-value limit, the six residuals and the State C line. It does not say GitHub documents the token case, or that fork content is unreachable.
+- [x] AC1: every Guard Contract row exists as a test and passes. Mutations 1, 3 (each field), 4, 6 and 10 were applied once and turned the named row red.
+- [x] AC2: in `apps/web-platform`, `./node_modules/.bin/tsc --noEmit` passes, and `./node_modules/.bin/vitest run` passes on the five edited test files plus `test/github-app-kind-isolation.test.ts` and `test/credential-broker/`.
+- [x] AC3: the refused-session prompt holds the new text once and not the generic body. It comes after the public-repositories-only sentence, in a row with a private repository. `spawn-failed` and `mint-failed` sessions still get the generic body.
+- [x] AC4: `git diff --quiet origin/main...HEAD -- docs/legal knowledge-base/legal apps/web-platform/infra apps/web-platform/supabase apps/web-platform/server/credential-broker/b1-notice-version.ts` exits 0.
+- [x] AC5: `git diff origin/main...HEAD -- apps/web-platform/server/credential-broker` shows comment lines only.
+- [x] AC6: the ADR-325 amendment carries the decision, the basis, why not at the hop, the wrong-value limit, the six residuals and the State C line. It does not say GitHub documents the token case, or that fork content is unreachable.
 - [ ] AC7: the CLO's diff-level confirmation is recorded in `decision-challenges.md` and the PR body.
 - [ ] AC8: the PR body, commits and issue text name no private repository and use no closing keyword for #13946 or #11637.
 
