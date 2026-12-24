@@ -3,15 +3,14 @@
 This is the scratch prototype that produced the planning numbers, limited to the levers ruled in (D2 in
 `decision-challenges.md`). It was never applied to `scripts/test-all.sh`. Start from it, then add what it lacks:
 
-- **Variable slot checks.** The `_vx_` branch trusts its slot. The final code accepts a slot only if it is all digits, in
-  range and `_vn[idx]` equals the wanted name. It treats "no slot" as "no such variable" only when the indexed count equals
-  `${#_vn[@]}`. In every other case it runs the linear scan.
-- **Memo slot checks.** The `_fx_` branch verifies the path but not the shape of the slot. An inherited environment variable with a
-  large number would abort under `set -u`. Apply the same digits-and-range check.
-- **Non-ASCII names.** `local "_vx_<name>=…"` aborts on a non-ASCII identifier. Skip the index for such names, which leaves the count
-  short and so selects the linear scan.
-- **Poisoned extractions.** An extraction that hits a tab or newline operand must leave its memo entry marked `_FE_RECTRACKED=0`.
-- **The store.** `_adc_store` still needs the matching change: dedupe and shape check in one awk, refuse on any failure.
+- **Slot reads.** Do not copy `${!_vk-}` or any other `${!name}`. It puts the runner in scope of `scripts/lint-shell-trace-credential-refusal.py` and CI then fails. Use
+  `eval "_vi=\${_vx_$_want-}"`.
+- **Inherited slots.** The prototype trusts `_vx_*` and `_fx_*` variables from the environment. Clear both families once at load.
+- **Fill order.** Fill the variable index in one loop from last to first after collection, not with "set only if unset".
+- **Non-ASCII names.** `local "_vx_<name>=…"` aborts on a non-ASCII identifier. Skip such names.
+- **Poisoned extractions.** The tab and newline arm of `_affected_probe` must append a one-field marker entry.
+- **Prefilters.** The prototype has five. Only `$(cd`, `$` and the dotted-module one go in at first (D15).
+- **The store.** `_adc_store` still needs the matching change: dedupe and shape check in one awk, refuse on any failure, skip an empty list.
 - **Comments and names.** The comments removed from `_affected_normpath` are to be rewritten, the new guards indented, and the unused `_nl`
   in `_affected_probe` dropped.
 

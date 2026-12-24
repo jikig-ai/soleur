@@ -53,12 +53,12 @@ absolute figures are inflated, and the same code varied by up to 2x between runs
 | Hot spot | Evidence, untraced | Grows with |
 |---|---|---|
 | Probe recording: `_affected_probe` and the memo replay search `_ADC_REC_PSET`, a string that grows with every probe | One real record's 3,673 probes through the committed function: 0.48 s with recording off, 20.0 s with it on. The largest record has 8,568 probes. | probes², per registration |
-| Variable scan in `_affected_resolve_vars` | About 9.5M possible steps over 94,831 assignment lines. On the file sample, 3.4 s fell to 0.8 s with an index. | variables × tokens, per file |
+| Variable scan in `_affected_resolve_vars` | About 9.5M possible steps over 94,831 assignment lines. On the file sample, 3.4 s fell to 0.8 to 1.1 s with an index (separate runs, not interleaved). | variables × tokens, per file |
 | Memo scan of `_FE_FILES` in `_affected_file_edges` | 6,193 lookups in a list that reaches 2,022 files, at about 15 µs per step. The brief's 45 s trace covered only 56 registrations, so it could not show this. | files² |
 | Regex compile on every token | About 225 µs per `[[ =~ ]]` in a UTF-8 locale, 40 µs in the C locale | constant |
 | `sed` fork in `_affected_normpath` | 400 fuzz inputs through the committed function: about 6 CPU-s in forks | constant |
 
-Eight registrations took 888 s of the committed run's 1,691 s wall. They are the ones with the largest recorded probe sets:
+Eight registrations took 888 s of the committed run's 1,691 s wall. The four largest recorded probe sets are among them:
 `scripts/pre-push-ratchet-lane`, `scripts/ci-parked-hold`, `ship-battery-owed`, `scratch-residue`, `ready-ratchet-lane-fence`, `ci-kb-archive-gate`,
 `argv-bearer-sweep` and `infra-credentials-loader`.
 
@@ -101,9 +101,12 @@ selection is still served. Reproduced with two one-line files: the second record
 - Mutation arms pin exact source lines. In the functions edited here these are the `2[>](/dev/null|&1)` group in `_affected_edge_token` and
   `_inv_words=`. Neither may change.
 - The R2, R3 and R3e rows set `_vn` and `_vv` directly and have no index. They must pass unedited.
+- **No `${!name}` anywhere in the runner.** That form puts `scripts/test-all.sh` in scope of `scripts/lint-shell-trace-credential-refusal.py`, which CI runs on
+  changed files and which the runner would then fail. The prototype uses it at every slot read, so do not copy those lines.
 - `_adc_init` hashes the derive code from the repo root, not from the runner being run. Two runners in one worktree therefore share cache keys, and
   the second can replay the first one's records. An identity check done that way proves nothing.
 - `scripts/test-all.sh` is on the CI oracle surface, so the PR needs the admin review that `oracle-review-required` checks.
+- An `always_on` registration makes no probe at all (103 of the 639 stored records). An empty probe list is normal and must still be stored.
 - A diff that edits the runner turns a local `--affected` run into the full battery (`_aff_fallback="runner-changed"`). Do not run it locally on this branch.
 
 ### Relevant learnings
@@ -136,21 +139,29 @@ Two ratios bind. Absolute CPU-seconds do not (ruling D3).
      pass plus the 1 s enumerate.
    - `tail` runs from there to `[ok] scripts/test-affected-kb-consumers`. This change does not touch that code, so it cancels runner speed.
    - On main it is 281.3 s / 39.0 s = 7.2 at this branch's base (run 51379084922, read from the log). Seven main runs range from 5.5 to 7.3.
-2. **Local:** base CPU / head CPU is at least **3.0** over the same registrations, cold, recording on, key and store forks included. Sum over
-   alternating slices, because one slice can be off by 2x.
+2. **Local:** base CPU / head CPU is at least **3.0**, cold, recording on, key and store forks included. The formula is
+   (heavy subtotal + k × sample subtotal) for base, divided by the same for head.
+   - "Heavy" is the eight registrations named above. "Sample" is every k-th of the rest.
+   - Write the list and k into `measurements.md` before the first measurement, so the choice cannot follow the result.
+   - Each slice is a fresh process with an empty cache, base and head alternating. Report both subtotals. The sample alone must not be slower than base.
+   - Do not compare this with the 1,266 CPU-s run: a fresh process per slice rescans shared files.
 
-**Why this is reachable.** Rough shares of the committed run's 1,266 CPU-s:
+A CI reading counts only if row 1 of the suite does not print `cache=hit` and the log has no `[parallel] mode engaged` line. Quote every reading taken on the
+final head. If there is more than one, the median counts.
 
-| Part | Committed (s) | After (s) |
-|---|---|---|
-| Probe recording | about 400 | about 5 |
-| Memo scan | about 50 | about 2 |
-| Scan of each file's text | about 700 | about 300 |
-| Edge replay, key and store forks | about 100 | about 100 |
-| Total | about 1,250 | about 410 |
+**Why this is reachable.** Only two figures here are measured: the committed total (1,266 CPU-s, 639 registrations, not finished) and the prototype's
+309 CPU-s for the same registrations. The rest are estimates.
 
-That is about 3x, with little margin locally. If either ratio is missed, add the assignment-line parser from the prototype (Phase 3, step 6)
-before anything else.
+| Part | Committed (s) | After (s) | Basis |
+|---|---|---|---|
+| Probe recording | about 400 | about 5 | 5.3 GB of string scanning, computed from the stored records, times the measured cost per byte |
+| Memo scan | 50 to 90 | about 2 | up to 6M steps at 15 µs |
+| Text scan and edge replay | about 700 | about 300 | committed: what is left over; after: the prototype walk, which included the assignment parser |
+| Key and store forks | about 100 | about 100 | assumed; the prototype walk left them out |
+| Total | about 1,266 | about 410 | |
+
+That is about 3x, with little margin, and the first reading will probably be somewhat worse, because the 309 CPU-s included the parser and two
+prefilters that are now left out. The target is not lowered for that (ruling D17). If a ratio is missed, Phase 3 step 6 says what to add, in order.
 
 **Confirming each hot spot untraced.** Before each lever, read `/proc/self/schedstat` around the function in a harness that sources the extracted
 derive span, and run committed and new code alternately on the same input. Do not use `bash -x` timings: tracing inflates cheap lines.
@@ -169,7 +180,7 @@ derive span, and run committed and new code alternately on the same input. Do no
 liveness_signal:
   what: "AFFECTED_DERIVE_CACHE state=/hits=/misses=/derived= line on stderr at the end of every selection walk (existing, unchanged)"
   cadence: "per selection run"
-  alert_target: "the person or agent running the gate; CI log of test-affected-kb-consumers"
+  alert_target: "the person or agent running the gate (stderr of that run)"
   configured_in: "scripts/test-all.sh, the walk's cache telemetry line"
 error_reporting:
   destination: "stderr of the run; cache degradation prints one [affected-cache] note per process"
@@ -182,7 +193,7 @@ failure_modes:
     detection: "the work-count rows in scripts/test-affected-derive.test.sh"
     alert_route: "required CI test check on the pull request"
 logs:
-  where: "stderr of the run; CI job log"
+  where: "stderr of the run. CI prints the per-row results of the two derive suites"
   retention: "GitHub Actions log retention"
 discoverability_test:
   command: grep -cF 'AFFECTED_DERIVE_CACHE\tstate=%s' scripts/test-all.sh
@@ -192,15 +203,19 @@ discoverability_test:
 ## Files to Edit
 
 - `scripts/test-all.sh`: `_affected_probe`, `_affected_normpath`, `_affected_edge_token`, `_affected_resolve_vars`, `_affected_file_edges`, `_affected_file_edges_uncached`,
-  and one new helper, `_affected_memo_key`. All inside the derive span.
+  the slot reset beside `_FE_FILES=()`, and one new helper, `_affected_memo_key`. All inside the derive span. Also two comments that call the full bench
+  mandatory: above `_AC_CLASS=""` and above `_RV=""`.
 - `scripts/lib/test-affected-derive-cache.sh`: `_adc_store` (dedupe and shape check), `_affected_classify_cached` and the slot declarations (drop
-  `_ADC_REC_PSET`). Revert the uncommitted prototype first.
-- `scripts/test-affected-derive.test.sh`: normpath oracle rows, index safety rows, work-count rows.
-- `scripts/test-affected-derive-cache.test.sh`: two rows for the under-recorded slice, one for the store's shape check.
+  `_ADC_REC_PSET`), and the header comment about two shadow sets. Revert the uncommitted prototype first.
+- `scripts/test-affected-derive.test.sh`: normpath oracle rows, index safety rows, work-count and recording rows, `MIN_CASES`, the header line about
+  the bench.
+- `scripts/test-affected-derive-cache.test.sh`: T13b to T13e and `MIN_CASES`.
+- `scripts/affected-prepass-bench.sh`: one comment. Its re-runnable recipe runs both sides in one worktree, so the second can replay the first one's
+  records. Prefix the command with `SOLEUR_AFFECTED_DERIVE_CACHE=0`, and add no new path to the comment, because file text can mint edges.
 - `knowledge-base/engineering/architecture/decisions/ADR-242-the-local-gate-defaults-to-affected-suites-and-always-on-ratchets.md`: amendment.
 - `knowledge-base/project/specs/feat-one-shot-13221-faster-suite-selection/measurements.md` (created in Phase 4): run identifiers, counts and hashes.
 
-Not edited: `scripts/lib/test-affected-paths.sh` (both open PRs touch it, and an edit flushes every record), `scripts/affected-prepass-bench.sh`,
+Not edited: `scripts/lib/test-affected-paths.sh` (both open PRs touch it; its comment on the bench contract stays as it is),
 `scripts/suite-durations.tsv` (its generator owns it) and `scripts/pre-push-ratchet-lane.sh`.
 
 ## Open Code-Review Overlap
@@ -218,67 +233,99 @@ Phase 4 are the exception and run as capped background units, one after the othe
 ### Phase 1: failing tests first
 
 1. Revert `scripts/lib/test-affected-derive-cache.sh` to `HEAD` (the patch stays in `.soleur/prof/prototype-shared-tier.patch`).
-2. In `scripts/test-affected-derive-cache.test.sh`, next to T13:
-   - **T13b:** suite 1 reaches A then B, and both name one missing path. Suite 2 reaches only B. Create the path. Suite 2 must re-derive and gain the edge.
-     This fails today.
-   - **T13c:** a file whose extraction meets a tab operand is replayed for a second suite. The second suite must not store a record. The CTO found this
-     route by reading the code. If the row passes on today's code, record that and keep it as a guard.
-   - **T13d:** a probe entry that does not have exactly three fields makes `_adc_store` write no record.
+2. In `scripts/test-affected-derive-cache.test.sh`, next to T13, with one shared fixture helper:
+   - **T13b, RED today.** `suite.test.sh` sources `lib/a.sh` then `lib/b.sh`; `other.test.sh` sources only `lib/b.sh`. Both libs hold `source lib/missing.sh`. Classify
+     both suites in one `cache_run`, `suite` first. A warm run of `other` must hit (control). Create `lib/missing.sh`. `other` must then re-derive and gain the edge.
+   - **T13c, RED today.** `lib/bad.sh` holds `load 'lib/x<TAB>y.sh'`, `lib/good.sh` is clean. Suite 1 sources bad then good, suite 2 only bad, suite 3 only good, all in
+     one process. The record count after each must be 0, 0, 1. Today it is 0, 1, 2. The last 1 shows that a poisoned file does not stop clean ones from caching.
+   - **T13d.** Call `_adc_store` directly. It must refuse a valid entry followed by a two-field one (RED today), a slice whose second line is short, one path with two
+     different results (RED today), and a valid entry while `awk` is stubbed to return 2. It must store one valid entry, and a two-line slice (RED today).
+   - **T13e.** An `always_on` label stores a record and hits when warm.
 3. In `scripts/test-affected-derive.test.sh`:
-   - **Work count:** count `bash -x` trace lines for one file with N and 2N variables, and for a walk over N and 2N memo files. Growth must be at most 2.5x. The
-     fixture must make every lookup hit late in the list, or the committed code passes too. This fails today.
-   - **Recording:** assert that no code line of the runner's derive span or the cache lib assigns or reads `_ADC_REC_PSET`. This fails today.
-   - **Normpath oracle:** keep the old `sed` body in the test and compare over a table: `../../x`, `//../x`, `a/././b`, `a/b/..`, `a//../b`, a non-ASCII path, and
-     segments that contain `*`, `[`, `&` and `\`.
-   - **Index safety:** an inherited `_vx_NAME` or `_fx_KEY` environment variable holding a wrong, huge or non-numeric value changes no edge and does not abort
-     under `set -euo pipefail`. Two paths with one mangled key (`a-b.sh` and `a_b.sh`) keep their own edges. A name defined twice resolves to its first
-     value. A non-ASCII name falls back to the scan.
+   - **Work count, RED today.** Count trace lines with a `PS4` prefix, not `wc -l`, and trace only the call. Limit: growth of at most 2.5x, compared in integers, plus a
+     minimum count so an empty trace fails.
+     - Variables: N assignments and N lookups of the last one, all resolving to one existing file, at N = 40 and 80. Committed 3.1x, indexed 2.0x. With a fixed
+       number of lookups the committed code passes too, so lookups must scale.
+     - Memo: N new files, then N replays of the last, at N = 60 and 120, with the extraction stubbed. Committed 3.4x, indexed 2.0x. Do not fill `_FE_FILES` by hand.
+     - Store: `_adc_store` with 100 and 200 probes, growth at most 1.2x.
+   - **Recording, RED today.** With recording on, probing one path twice leaves two entries, and replaying one memo entry adds exactly one element. This checks the
+     behaviour, so a renamed dedupe string fails too. Also assert that `_ADC_REC_PSET` is gone from the runner and the lib.
+   - **Normpath oracle.** The old `sed` body and a literal expected value for each row:
+     - structure: `../../x`, `//../x`, `a/././b/../c`, `a/b/..`, `a//../b`, `a/b/c/../../../x` (the committed answer is `a/b/x`, and it must stay so), and one path eight levels up;
+     - pattern characters: `a/*/../b`, `a/[ab]/../b`, `a/b\c/../d`, `a/m&n/../b`;
+     - the invalid byte `a/\xff/../b` in a UTF-8 locale;
+     - a counting `sed` stub: called for non-ASCII input, not called for ASCII.
+   - **Index safety.** Export `_vx_X=1` before the span is loaded, with X assigned twice: the first value must win. The same for a huge number, for
+     `a[$(touch PWN)]` (no file may appear) and for `_fx_`. Then: `a-b.sh` and `a_b.sh` keep their own edges; a non-ASCII name does not abort (needs a locale where it matches, else
+     `skip_or_fail`). Put `set -euo pipefail` inside the snippet and end it with a marker, because the helper turns `set -e` off.
+4. Raise `MIN_CASES` in both suites by the number of rows added.
 
 ### Phase 2: the three quadratic costs (one commit each)
 
-Start from `prototype-diff.md`. Re-time after each commit.
+Start from `prototype-diff.md`, but not from its slot reads (see the list at its top). Re-time after each commit.
 
-1. **Recording.** `_affected_probe` appends every probe. The memo replay appends the saved slice as one element. `_adc_store` pipes everything through one
-   `LC_ALL=C awk -F'\t'`, which refuses the record unless every line has exactly three fields and prints the first line for each kind and path.
-   An awk failure refuses the store. This replaces both per-probe loops there. Remove `_ADC_REC_PSET`.
+1. **Recording.** `_affected_probe` appends every probe. The memo replay appends the saved slice as one element. Remove `_ADC_REC_PSET`.
    - A slice is now everything the extraction probed, which fixes the bug.
-   - An extraction that sets `_ADC_REC_BAD` marks its memo entry `_FE_RECTRACKED=0`.
-2. **Memo index.** `_affected_memo_key` turns a path into an identifier under `LC_ALL=C`. `printf -v` stores the array index under it. A lookup counts only if the
-   slot is all digits, in range, and names the same path. A mismatch falls back to the linear scan.
-3. **Variable index.** While `_affected_file_edges_uncached` fills `_vn`, it also sets a function-local `_vx_<name>` to the first index for that name.
-   `_affected_resolve_vars` checks the slot the same way (digits, range, `_vn[idx]` equals the name). An empty slot means "no such variable" only when the indexed
-   count equals `${#_vn[@]}`. Otherwise it scans.
+   - **Poison travels with the slice.** On a tab or newline operand, keep `_ADC_REC_BAD=1` and also append a one-field marker entry. The slice carries it, a replay copies
+     it, and the store refuses it. `_FE_RECTRACKED` does not change. (Marking the memo entry instead was the first design. The flag covers a whole registration, so it
+     would either miss a second poisoned file or mark clean files as poisoned.)
+   - **The store.** Before the temp file is opened and before the hash fork, and only when the list is not empty, pipe it through one `LC_ALL=C awk -F'\t'` in a subshell
+     that sets `pipefail` itself. The awk fails on a line without exactly three fields, and on one kind and path with two different results (the tree moved during the
+     walk). It prints each distinct line once. Any failure refuses the record. This replaces both per-probe loops.
+2. **Memo index.** `_affected_memo_key` turns a path into an identifier under `LC_ALL=C`, and `printf -v` stores the array index under `_fx_<key>`. A lookup counts only if
+   `"${_FE_FILES[$i]-}"` equals the path. Anything else falls back to the scan. Every append to `_FE_FILES` also sets its slot.
+3. **Variable index.** After `_affected_file_edges_uncached` has collected `_vn`, one loop from the last index to the first sets a function-local `_vx_<name>`, so the first
+   definition wins as today.
+   - Keep the loop in that function. In a helper, the locals would vanish on return.
+   - Skip names matching `*[![:ascii:]]*`. `_affected_resolve_vars` matches under `LC_ALL=C` and can never ask for one.
+   - An index flag tells `_affected_resolve_vars` that an index exists. Without it (rows R2, R3, R3e) the scan runs as today. A hit still checks `"${_vn[$i]-}"` against the name.
+4. **Both indexes.**
+   - Read a slot with `eval "_vi=\${_vx_$_want-}"`, never `${!name}`. The name is already restricted to letters, digits and `_`.
+   - Clear inherited slots once at load, beside `_FE_FILES=()`: `unset -v $(compgen -v _vx_) $(compgen -v _fx_) || true`, plus the flag. This is what makes slots safe to trust,
+     so no digit, range or completeness checks are needed. The flag's name must not start with either prefix.
 
-### Phase 3: the two constant costs (one commit each)
+### Phase 3: the two constant costs, then the cost gate
 
 4. **Normpath without a fork.** Pure bash for ASCII input. The committed `sed` stays for anything else.
-5. **Prefilters in `_affected_edge_token`.** Put a plain string test in front of an existing pattern, only where the tested literal must be present for the
-   pattern to match: `$(dirname "$`, `" || `, `$(cd`, `$`, and "no slash and a dot" before the dotted-module regex. No pattern is changed or removed.
-6. **Only if a target is missed:** the assignment-line parser from the prototype. It replaces two regexes with a second parser, so it needs its own
-   line-by-line comparison against those regexes over every assignment line in the tree, including the 221 files with non-ASCII ones.
+5. **Three prefilters in `_affected_edge_token`.** A plain string test in front of an existing pattern, only where that literal must be present for the pattern to match: `$(cd`,
+   `$`, and "no slash and a dot" before the dotted-module regex. No pattern is changed or removed.
+6. **Cost gate.** Push to the draft PR and read the CI ratio. Then run the local ratio. If either is missed, add in this order and measure again:
+   1. the other two prefilters (`$(dirname "$` and `" || `);
+   2. the assignment-line parser from the prototype. It replaces two regexes with a second parser, so it needs its own line-by-line comparison against them over
+      every assignment line in the tree, including the 221 files with non-ASCII ones.
+
+   If the target is still missed after the parser, the PR does not merge and the CTO agent rules again. Once the gate passes, the derive span and the cache lib are frozen. Any
+   later edit to them reruns Phase 4.
 
 ### Phase 4: prove identity without the full local bench
 
 Ruling D5. Write run ids, counts and hashes to `measurements.md`. **One unexplained difference stops the work, and the full bench then runs before merge.**
 
-1. **Per file, bash 5.** Committed functions against new ones over every file the walk reaches (about 2,020) on the same tree, in resumable
-   one-minute slices.
-   - Compare the ordered edge list, and the deduplicated `(kind, rc, path)` probe set starting from empty state. Both must be equal.
+1. **Per file, bash 5.** Committed functions against new ones over every file the walk reaches (about 2,020) on the same tree, in resumable one-minute slices.
+   - Compare the ordered edge list, and the deduplicated `(kind, rc, path)` probe set starting from empty state. Leave the poison marker out of the comparison.
    - Run all files in the host's UTF-8 locale and a sample under `LC_ALL=C`.
    - A path that is normalised wrongly but does not exist changes no edge. It does corrupt the cache record, which is why probes are compared.
-2. **Per registration.** Class and ordered edges equal. Head's probes may only be a superset, and each extra must come from a replayed slice.
-3. **Whole stream.** One base pass and one head pass of `--print-selection --paths=README.md`, compared with `scripts/affected-prepass-bench.sh --compare-only`, which runs
-   no pass itself.
-   - Use two separate worktrees of the merge-base tree. Head differs only in the runner and the cache lib.
-   - Set `SOLEUR_SELECTION_CACHE=0` on both, and raise `SOLEUR_ENUM_DEADLINE_S` (the default killed the planning run).
-   - Head must report `hits=0`. Base may resume from its own worktree's records.
-   - The two trees differ in the text of the two edited files. Any row that differs must be explained by a path named in that text and nothing else.
+2. **Whole stream.** Two throwaway worktrees of the PR head commit, so both sides read identical text. Never use this feature worktree.
+   - Copy each side's `scripts/test-all.sh` and `scripts/lib/*.sh` to a scratch directory and run that copy from its own worktree root. The runner finds its libs from its own path.
+   - One base pass and one head pass of `--print-selection --paths=README.md`, in the same environment, `SOLEUR_SELECTION_CACHE=0`, `SOLEUR_ENUM_DEADLINE_S` raised (the default
+     killed the planning run). Head must report `hits=0`. Base may resume from its own worktree's records.
+   - `scripts/affected-prepass-bench.sh --compare-only` must exit 0. There are no allowed differences. It runs no pass itself.
+   - Then one warm head pass: `derived=0`, the same stream, and `misses=0` apart from labels that have no record on the base side either.
    - This is the only step that runs the new code under the runner's own `set -euo pipefail`.
-4. **bash 3.2.57.** Same per-file comparison in the `bash:3.2` container with GNU grep, sed and coreutils, `--cpus=1`, repository mounted read-only.
-   - Cover every file with a `/..` path (1,044), a non-ASCII assignment line (221) or more than 100 assignments (261). The groups overlap.
-   - Add 40 registrations through `_affected_classify_cached`, cold and then warm.
-   - The container cannot `source <(…)`. Extract the span to a file first.
-5. **Local ratio.** Alternate the base and head slices of steps 1 and 3 and sum each side. Record peak memory for both.
+3. **Records.** Compare the two worktrees' `.rec` files. No extra walk is needed.
+   - The file names must be the same set. Explain any name found on one side only.
+   - Class, suite file, ordered edges and read lines must be equal. Shared probes must have equal results.
+   - An extra probe on the head side must appear in step 1's probe set for a file that record reads.
+4. **bash 3.2.57**, in the `bash:3.2` container with `--cpus=1` and the repository mounted read-only.
+   - Per-file comparison as in step 1, over every file with a `/..` path (1,044), a non-ASCII assignment line (221) or more than 100 assignments (261). The groups
+     overlap. Record the container's locale. It must have a UTF-8 one. The container cannot `source <(…)`, so extract the span to a file first.
+   - Run the two derive suites there on a writable tmpfs. They need git (with `safe.directory`), python3, and GNU awk, comm, grep and sed. Leave `CI` unset. Run the
+     merge-base versions first as a control. A row that fails on both sides is recorded as pre-existing. T1, T13 to T13e and every other new row must pass on the head.
+   - Nobody has run these suites on 3.2 yet. If the control cannot pass T1, use 40 registrations through `_affected_classify_cached` in a writable copy instead, cold
+     and then warm, with the warm hits asserted.
+5. **Mutations.** Apply each Guard Contract mutation once to a scratch copy, after the unmutated suite has passed. Record the edit, the row and its message.
+
+Remove the throwaway worktrees at the end. Record peak memory for both sides of step 2.
 
 **Where the full bench belongs.** It stays an operator-run tool with no CI job. It is still the contract for changes that are meant to alter selection
 (`--leaf-files` mode) and for changes with no function-level oracle.
@@ -288,7 +335,8 @@ Ruling D5. Write run ids, counts and hashes to `measurements.md`. **One unexplai
 1. Amend ADR-242 (see below).
 2. Run `scripts/test-affected-derive.test.sh` and `scripts/test-affected-derive-cache.test.sh` directly, capped. CI measures them at 4.4 s and 1.4 s. Everything else
    runs in CI on the pushed head.
-3. Read the CI ratio from the PR's own run at one test job at a time. #14581 changes that setting, so compare only runs with the same one.
+3. Read the CI ratio again on the final head, under the conditions in the acceptance target. #14581 raises the number of parallel jobs. If it merges first, take
+   the reading from a temporary commit on the draft PR that sets `SOLEUR_TEST_JOBS=1` for that job, and revert it before the PR is marked ready.
 4. Put both ratios, the run id and the identity counts in the PR body.
 
 ## Architecture Decision (ADR/C4)
@@ -297,16 +345,18 @@ Ruling D5. Write run ids, counts and hashes to `measurements.md`. **One unexplai
 
 Amend ADR-242 with a dated section (#13221):
 
-- **Decision 16:** a pre-pass change that keeps selection identical may be certified by the function-level differential, one compared stream pair and the
-  bash 3.2 differential. The full bench stays the contract for the two cases named in Phase 4. Record two traps: runners started in one worktree
-  share cache keys, and the bench's median mixes warm repeats with its one cold run.
+- **Decision 16:** a pre-pass change that keeps selection identical may be certified without the full bench, on four conditions: every walked file is compared and not
+  a sample, probe sets are compared as well as edges, both sides read identical tree text, and any unexplained difference brings the full bench back. Record two
+  traps: runners started in one worktree share cache keys, and the bench's median mixes warm repeats with its one cold run.
+- **Decision 18** says the bench stays the contract "for every non-narrowing change". Point it at the amended decision 16.
 - **Decision 21:** the per-worktree cache stands. The shared tier was considered again and rejected, with the reasons in the Overview. Recording is append-only and
-  deduplicated at store time, and a memo slice carries every probe its extraction made.
+  deduplicated at store time, and a memo slice carries every probe its extraction made. Correct the two claims this bug disproves: that the
+  slice already covered memo consumers, and that the cache "can never narrow a selection".
 
 ### C4 views
 
 No C4 change. The change stays inside a local developer script. It adds no external person, no vendor, no data store and no access path. `model.c4`,
-`views.c4` and `spec.c4` have no element for the test runner, the ratchet lane or the selection cache (searched by those names). The model's
+`views.c4` and `spec.c4` have no element for the test runner, the ratchet lane or the selection cache (all three checked for those names; `contributor` in `model.c4` covers PR authors in CI and is unaffected). The model's
 embedded counts do not move, because no workflow, monitor or skill is added. `plugins/soleur/test/c4-count-parity.test.sh` passes, 13 of 13.
 
 ### Sequencing
@@ -315,24 +365,27 @@ The amendment ships in this PR.
 
 ## Guard Contract
 
+Threat model: accidental drift by a later edit. A deliberate evader can edit the tests too, and is out of scope.
+
 ### Guard 1: lookup and recording work grows linearly
 
-**Property.** Doubling the variables in a file, the files in a walk, or the probes in a record at most about doubles the work done on them. The edge and read
+**Property.** Doubling the variables and lookups in a file, the files in a walk, or the probes in a record at most about doubles the work done on them. The edge and read
 sets (`_AC_ESET`, `_ADC_REC_RSET`) are outside this property: they stay small and are not changed (ruling D2).
 
-**Assembly.** Every loop or string search in the derive span whose length depends on an accumulator that grows during the walk: the variable map, the
-file memo and the recorded probe list. The entry points are the two lookup functions and the one probe function. The span is extracted by content
-anchor, so a helper added inside it is covered.
+**Assembly.** Every loop or string search whose length depends on an accumulator that grows during the walk: the variable map, the file memo and the recorded probe
+list. The entry points are the two lookup functions, the one probe function, the memo replay and the store. The derive span is extracted by content anchor,
+so a helper added inside it is covered.
 
 **Mutation matrix.**
 
 | # | Mutation | Expected |
 |---|---|---|
-| 1 | Make the variable lookup always take the linear scan | RED: variable work count |
-| 2 | Make the memo lookup always take the linear scan | RED: memo work count |
-| 3 | Bring back a growing dedupe string in the probe function only | RED: recording row |
-| 4 | Keep the probe function clean and bring the string back in the memo replay, the second member | RED: recording row |
-| 5 | Point the extraction at an anchor that matches nothing | RED: the suite's extraction floor, not "0 checked" |
+| 1 | Make the variable lookup always take the scan | RED: variable work count |
+| 2 | Make the memo lookup always take the scan | RED: memo work count |
+| 3 | Bring back a growing dedupe string in the probe function, under a new name | RED: recording row, two entries expected |
+| 4 | Keep the probe function clean and put the string in the memo replay, the second member | RED: recording row, one element per replay |
+| 5 | Put a per-probe loop back into the store | RED: store work count |
+| 6 | Point the extraction at an anchor that matches nothing | RED: the suite's extraction floor, not "0 checked" |
 
 **Harness rows.** Shrinking the 2N fixture to N must turn the suite RED (the row asserts both sizes and a minimum trace count). Must pass: a file with no
 variables, and a walk with one memo file.
@@ -351,13 +404,16 @@ log of a suite this PR does not edit.
 | # | Mutation | Expected |
 |---|---|---|
 | 1 | Save only the probes not seen earlier in the record | RED: T13b |
-| 2 | Mark a poisoned extraction as tracked | RED: T13c |
-| 3 | Drop the three-field check in the store | RED: T13d |
-| 4 | Ignore the awk exit status in the store | RED: T13d |
-| 5 | Take the slice's start position after the extraction instead of before it (reorder) | RED: T13 and T13b |
+| 2 | Do not append the poison marker | RED: T13c, second count |
+| 3 | Mark every file extracted after a poisoned one as poisoned too | RED: T13c, third count |
+| 4 | Drop the three-field check in the store | RED: T13d |
+| 5 | Ignore the awk exit status in the store | RED: T13d, stubbed awk |
+| 6 | Keep the first result when one path has two | RED: T13d |
+| 7 | Run the shape check on an empty list | RED: T13e |
+| 8 | Take the slice's start position after the extraction instead of before it (reorder) | RED: T13 and T13b |
 
-**Harness rows.** Removing the step that creates the missing file must turn T13b RED, because it asserts a re-derive. Must pass: a record with no probe
-misses still gives a warm hit.
+**Harness rows.** Removing the step that creates the missing file must turn T13b RED, because it asserts a re-derive. Must pass: T13b's control, a warm hit before
+the file is created.
 
 **Anchor.** T13 and the census row T10 predate this change and stay unedited.
 
@@ -372,15 +428,38 @@ misses still gives a warm hit.
 | # | Mutation | Expected |
 |---|---|---|
 | 1 | Skip the empty-segment case (`//../x`) | RED: oracle table |
-| 2 | Treat `..` as not removable (`../../x`) | RED: oracle table |
+| 2 | Treat `..` as removable (`../../x`) | RED: oracle table |
 | 3 | Leave out the trailing `/..` step | RED: oracle table |
-| 4 | Drop the quotes around the removed segment, so `*` or `[` acts as a pattern | RED: oracle table |
-| 5 | Send non-ASCII input through the bash branch and break it there, a second branch after a correct first | RED: the non-ASCII row, which also asserts that the branch taken was `sed` |
+| 4 | Drop the quotes around the removed segment, so `*` or `[ab]` acts as a pattern | RED: oracle table |
+| 5 | Collapse every level instead of stopping where the committed code stops | RED: the three-level and eight-level rows |
+| 6 | Send non-ASCII input through the bash branch, the second branch | RED: the invalid-byte row and the `sed` stub |
+| 7 | Leave the committed `sed` in place for ASCII | RED: the `sed` stub |
 
-**Harness rows.** Replacing the oracle body with a call to the function under test must turn the suite RED (the row asserts that the two bodies differ).
-Must pass: `a/b/c.sh`, which neither implementation changes.
+**Harness rows.** Replacing the oracle body with a call to the function under test must leave the literal expected values to catch a fault, so mutation 1 must still be
+RED. Must pass: `a/b/c.sh`, which neither implementation changes.
 
-**Anchor.** The oracle is a copy of the committed `sed` line, and Phase 4 step 1 compares against the merge base itself.
+**Anchor.** The literal expected values come from the committed `sed`, and Phase 4 step 1 compares against the merge base itself.
+
+### Guard 4: an index never changes a lookup's result
+
+**Property.** For every file and every environment, an indexed lookup returns what the linear scan returned: the first definition, or nothing.
+
+**Assembly.** The two slot families, each with one place that clears it, one that fills it and one that reads it.
+
+**Mutation matrix.**
+
+| # | Mutation | Expected |
+|---|---|---|
+| 1 | Do not clear inherited slots at load | RED: index safety, `_vx_X=1` with X assigned twice |
+| 2 | Fill from first to last, so the last definition wins | RED: index safety, repeated name |
+| 3 | Drop the path check on a memo hit, the second family | RED: the `a-b.sh` / `a_b.sh` row |
+| 4 | Ignore the index flag and trust an empty slot | RED: existing rows R2, R3 and R3e |
+| 5 | Do not skip non-ASCII names | RED: the non-ASCII row, which aborts |
+
+**Harness rows.** Exporting the slot after the span is loaded must turn the row's own precondition check RED. Must pass: a file whose names are all different.
+
+**Anchor.** R2, R3 and R3e predate this change and stay unedited. The name check on a variable hit is a second line of defence that no row can reach, because the slot name is
+the variable name.
 
 ## Scope Check
 
@@ -404,34 +483,36 @@ Must pass: `a/b/c.sh`, which neither implementation changes.
 |-----------|-----------------------------------|---------|
 | `scripts/test-all.sh` derive edits | asks 1, 7 and 8 | asked |
 | `scripts/lib/test-affected-derive-cache.sh` store edit | ask 1 | asked |
-| Under-recorded slice fix (T13b, T13c, T13d) | — | inferred — justification: the recording change rewrites these exact lines, and leaving the bug would keep a route to stale, narrower selection |
+| Under-recorded slice fix (T13b to T13e) | — | inferred — justification: the recording change rewrites these exact lines, and leaving the bug would keep a route to stale, narrower selection |
 | Tests in the two derive suites | ask 5 | asked |
 | Work-count rows | — | inferred — justification: without them a later edit can bring back the quadratic scan unnoticed, as #13221 did |
 | ADR-242 amendment | — | inferred — justification: decision 16 names the full bench as the contract, and this PR proves identity another way |
+| Bench recipe comment | — | inferred — justification: the recipe is the retained contract, and as written its second side can replay the first side's records |
 | `measurements.md` | "Selection output must be byte-identical before and after" | asked |
 
 ### Split Assessment
 
 - Subsystems touched: 2 — `scripts`, `knowledge-base`
-- Planned files: 6 | Estimated changed lines: 450
+- Planned files: 7 | Estimated changed lines: 450
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
 - Recommendation: single PR
 
 ## Acceptance Criteria
 
-- [ ] **AC1 (CI cost).** On the PR head, `select+enum / tail` for `scripts/test-affected-kb-consumers` is at most 2.2. The PR body quotes both times and the run id.
-- [ ] **AC2 (local cost).** Summed base CPU / head CPU over alternating slices of the same registrations is at least 3.0, cold, recording on.
-- [ ] **AC3 (identity, bash 5).** Zero differences in ordered edges and in probe sets over every file the walk reaches, and `affected-prepass-bench.sh --compare-only` exits 0
-      on the stream pair with head `hits=0`. Any difference caused by the two edited files' own text is listed path by path.
-- [ ] **AC4 (identity, bash 3.2.57).** Zero differences over the file groups in Phase 4 step 4, and over 40 registrations cold and warm.
-- [ ] **AC5 (cache bug).** T13b fails on the merge base and passes on the head. T13c and T13d pass on the head.
-- [ ] **AC6 (no regrowth).** The work-count and recording rows fail on the merge base and pass on the head. Each mutation in the Guard Contract was applied once
-      and turned its row RED.
-- [ ] **AC7 (nothing weakened).** No existing row in the two derive suites, `scripts/test-all-affected.test.sh` or `scripts/test-affected-kb-consumers.test.sh` is edited or removed.
-- [ ] **AC8 (memory).** Head's peak memory for one pass is recorded next to base's and stays under 150 MB (base: 60 MB).
-- [ ] **AC9 (overlap).** The PR diff does not touch `scripts/lib/test-affected-paths.sh`.
-- [ ] **AC10 (issue link).** `Closes #13221` only if AC1, AC3 and AC4 hold and `select+enum` is at most 135 s. If the ratio holds and the seconds do not, use
-      `Ref #13221` and leave the issue open. `Ref #14170` in either case.
+- [ ] **AC1 (CI cost).** On the final PR head, `select+enum / tail` for `scripts/test-affected-kb-consumers` is at most 2.2, with no selection-cache hit and no parallel mode. The PR body
+      quotes both times and the run id of every reading. The median counts.
+- [ ] **AC2 (local cost).** (heavy + k × sample) for base, divided by the same for head, is at least 3.0, over the list written down before the first measurement. The sample alone is
+      not slower than base.
+- [ ] **AC3 (identity, bash 5).** Zero differences in ordered edges and probe sets over every file the walk reaches. `affected-prepass-bench.sh --compare-only` exits 0 on the
+      stream pair with head `hits=0`. The record comparison and the warm pass hold as described in Phase 4 steps 2 and 3.
+- [ ] **AC4 (identity, bash 3.2.57).** Zero differences over the file groups in Phase 4 step 4, and both derive suites pass in the container apart from rows that also fail on the merge base.
+- [ ] **AC5 (cache bug).** T13b, T13c and the three T13d cases marked RED fail on the merge base. T13b to T13e pass on the head.
+- [ ] **AC6 (no regrowth).** The variable, memo and recording rows fail on the merge base and pass on the head. `measurements.md` lists every Guard Contract mutation with the row that went RED.
+- [ ] **AC7 (nothing weakened).** No existing row in the two derive suites, `scripts/test-all-affected.test.sh` or `scripts/test-affected-kb-consumers.test.sh` is edited or removed. `MIN_CASES` only goes up.
+- [ ] **AC8 (memory).** Peak memory for one pass is recorded for base and head in the PR body (base: 60 MB).
+- [ ] **AC9 (lint).** `python3 scripts/lint-shell-trace-credential-refusal.py --changed --base origin/main` passes.
+- [ ] **AC10 (issue link).** If the CI ratio is missed, the PR does not merge. `Closes #13221` only if AC1, AC3 and AC4 hold and `select+enum` is at most 135 s. If the ratio holds and the
+      seconds do not, use `Ref #13221` and leave the issue open. `Ref #14170` in either case.
 
 ## What stays with #14170
 
@@ -447,7 +528,7 @@ This PR makes the timeout less likely by making the pass cheaper. It does not ch
 ### Engineering
 
 **Status:** reviewed
-**Assessment:** The CTO agent ruled on every technical fork (`decision-challenges.md`, D1 to D8). The risks it raised are carried into Phase 2 and the table below.
+**Assessment:** The CTO agent ruled on every technical fork (`decision-challenges.md`, D1 to D17). The risks it raised are carried into Phase 2 and the table below.
 
 No other domain is affected. This is a local developer tool with no UI, no regulated data, no new infrastructure and no new data store.
 
@@ -455,17 +536,18 @@ No other domain is affected. This is a local developer tool with no UI, no regul
 
 | Risk | Mitigation |
 |---|---|
-| A wrong index slot is trusted, for example one inherited from the environment | Every slot is checked for shape, range and name. Anything else falls back to the scan. |
-| "No slot" is read as "no variable" when the index is incomplete | Valid only when the indexed count equals the array length |
-| A replayed slice contains newlines, which the current store check refuses, so nothing would be cached | The shape check moves into the store's awk and the old loop goes. A warm rerun must show hits. |
+| A slot inherited from the environment is trusted | Slots are cleared once at load, and a memo hit must name the same path (Guard 4) |
+| `compgen` or an empty `unset` behaves differently on bash 3.2 | Checked in the container run, Phase 4 step 4, before merge |
+| The derive suites do not run on 3.2 at all | The merge-base control shows it, and Phase 4 step 4 names the fallback |
+| A replayed slice contains newlines, which the current store check refuses, so nothing would be cached | The shape check moves into the store's awk and the old loop goes. T13d stores a two-line slice, and the warm pass must show hits. |
 | Append-only recording holds more entries (18,000 instead of 8,500 at the largest) | Strings are freed per registration. AC8 bounds the peak. |
-| The local ratio lands under 3.0 | Phase 3 step 6 is the named fallback, with its own proof |
-| #14592 or #14581 merges first | Their hunks in `scripts/test-all.sh` are thousands of lines away from the derive span. Merge main and rerun Phase 4 steps 1 and 3 if the span changed. |
+| The local ratio lands under 3.0 | Phase 3 step 6 names what to add, in order, before the identity proof runs |
+| #14592 or #14581 merges first | Their hunks in `scripts/test-all.sh` are thousands of lines away from the derive span. Merge main and rerun Phase 4 if the span or the cache lib changed. |
 
 ## Test Scenarios
 
 1. Given two suites that share a helper and a missing path, when the path is created, then both re-derive (T13b).
 2. Given a poisoned environment variable named like an index slot, when a file is scanned, then its edges do not change.
-3. Given a file with 2N variables, when it is scanned, then the trace is at most 2.5 times that of N.
-4. Given a warm cache after the change, when the walk reruns, then it reports `misses=0`.
+3. Given a file with 2N variables and 2N lookups, when it is scanned, then the trace is at most 2.5 times that of N and N.
+4. Given a warm cache after the change, when the walk reruns, then it reports `misses=0` apart from labels that never had a record.
 5. Given bash 3.2.57, when the same files are scanned by the old and the new code, then the edge lists match.

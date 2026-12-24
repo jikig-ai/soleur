@@ -1,6 +1,6 @@
 # Decisions: feat-one-shot-13221-faster-suite-selection
 
-All rows below are technical and were ruled during planning (2026-12-23). Nothing here waits on the operator.
+All rows below are technical and were ruled during planning (2026-12-23 and 2026-12-24). D9 to D17 refine D2, D3, D5 and D6 after the plan review. Nothing here waits on the operator.
 
 ## Decision Classes
 
@@ -14,3 +14,12 @@ All rows below are technical and were ruled during planning (2026-12-23). Nothin
 | D6 the under-recorded probe slice | technical | Ruled by CTO agent, 2026-12-23: in scope with its own failing-first tests, including the poisoned-extraction route - it can serve a stale, narrower selection and the recording change rewrites exactly those lines |
 | D7 closing #13221 | technical | Ruled by CTO agent, 2026-12-23: `Closes #13221` if the PR's own CI run shows ratio at most 2.2 and `select+enum` at most 135 s and D5 passes; ratio met but seconds not met means `Ref #13221` and the issue stays open; ratio not met means the PR does not merge - the issue is about CI headroom, so a CI reading closes it |
 | D8 the uncommitted shared-tier prototype | technical | Ruled by CTO agent, 2026-12-23: revert it in the working tree before the first implementation commit; the patch stays saved in `.soleur/prof/prototype-shared-tier.patch` - follows from D1 |
+| D9 how a poisoned extraction is remembered (refines D6) | technical | Ruled by CTO agent, 2026-12-24: append a one-field marker to the recorded probes and let the store refuse it; `_FE_RECTRACKED` stays as it is - the poison travels with the slice, so no per-registration flag has to be interpreted |
+| D10 store checks | technical | Ruled by CTO agent, 2026-12-24: refuse a record where one kind and path has two results, skip the check for an empty list, set `pipefail` inside the store's own subshell - refusing costs one cache entry, and 103 of 639 records have no probes |
+| D11 index design (refines D2) | technical | Ruled by CTO agent, 2026-12-24: clear slots once at load, fill from last to first, skip non-ASCII names, drop the digit, range and completeness checks, read slots with a restricted `eval` and never `${!name}` - an inherited slot passed all three checks, and `${!name}` puts the runner in scope of the credential-trace lint |
+| D12 stream comparison (refines D5) | technical | Ruled by CTO agent, 2026-12-24: two throwaway worktrees of the PR head commit, runner copies outside the trees, exit 0 with no exceptions, one warm head pass, then compare the stored records - identical text removes every explained difference |
+| D13 registration cover on bash 3.2 (refines D5) | technical | Ruled by CTO agent, 2026-12-24: run the two derive suites in the 3.2 container with the merge-base versions as control; the 40 registrations are the fallback if the control cannot pass T1 - the suites test the new guards and the per-file comparison covers real files |
+| D14 local ratio formula and order of work (refines D3) | technical | Ruled by CTO agent, 2026-12-24: (heavy + k × sample) base over head at least 3.0, list and k fixed before measuring; the cost gate comes before the identity proof - two subtotals without a rule let the reader choose |
+| D15 which prefilters (refines D2) | technical | Ruled by CTO agent, 2026-12-24: `$(cd`, `$`, and no-slash-and-a-dot are in; `$(dirname "$` and `" \|\| ` only if the cost gate is missed, before the parser - timing shows the `$` guard is worth as much as the regex one |
+| D16 ADR and bench comment | technical | Ruled by CTO agent, 2026-12-24: amend ADR-242 decisions 16, 18 and 21 in one section and add `SOLEUR_AFFECTED_DERIVE_CACHE=0` to the bench's re-runnable recipe - decision 18 repeats the old contract, and the recipe's second side can replay the first side's records |
+| D17 the 3.0x target | technical | Ruled by CTO agent, 2026-12-24: it stands; if it is still missed after the parser, the PR does not merge and the question returns for a new ruling - lowering a target before measuring defeats it |
