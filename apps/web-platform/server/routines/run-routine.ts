@@ -21,6 +21,7 @@ import { randomUUID } from "node:crypto";
 import { ROUTINE_METADATA } from "@/server/inngest/routine-metadata";
 import { sendInngestWithRetry } from "@/server/inngest/send-with-retry";
 import { assertLegacyEngineBinding } from "@/server/agent-engine-route-guard";
+import { reportSilentFallback } from "@/server/observability";
 
 export type RunRoutineActorClass = "system" | "human" | "agent";
 
@@ -109,7 +110,9 @@ export async function runRoutine(
       });
       // The RPC returns the run row; its nullable `binding` column (migration 210) is not the engine.
       assertLegacyEngineBinding(persistedBinding);
-    } catch {
+    } catch (err) {
+      // The caller only gets a code back, so nothing downstream reports the cause.
+      reportSilentFallback(err, { feature, op: "engine-binding", extra: { fnId, workspaceId } });
       return { ok: false, code: "engine_binding_failed", status: 503 };
     }
     eventData = { ...data, engine_run_id: boundRoutineRunId };

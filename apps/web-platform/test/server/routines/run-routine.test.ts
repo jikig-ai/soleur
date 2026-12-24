@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { mockInngestSend, mockSendInngestWithRetry } = vi.hoisted(() => ({
+const { mockInngestSend, mockReportSilentFallback, mockSendInngestWithRetry } = vi.hoisted(() => ({
+  mockReportSilentFallback: vi.fn(),
   mockInngestSend: vi.fn(),
   mockSendInngestWithRetry: vi.fn(async (thunk: () => Promise<unknown>) => {
     await thunk();
@@ -13,6 +14,7 @@ vi.mock("@/server/inngest/client", () => ({
 vi.mock("@/server/inngest/send-with-retry", () => ({
   sendInngestWithRetry: mockSendInngestWithRetry,
 }));
+vi.mock("@/server/observability", () => ({ reportSilentFallback: mockReportSilentFallback }));
 
 import { runRoutine } from "@/server/routines/run-routine";
 
@@ -20,6 +22,7 @@ beforeEach(() => {
   mockInngestSend.mockReset();
   mockInngestSend.mockResolvedValue({ ids: ["evt"] });
   mockSendInngestWithRetry.mockClear();
+  mockReportSilentFallback.mockClear();
 });
 
 describe("runRoutine — policy", () => {
@@ -75,11 +78,15 @@ describe("runRoutine — policy", () => {
       fnId: "cron-daily-triage", actorClass: "human", workspaceId: "ws-1", bindRun,
     });
     expect(r).toEqual({ ok: false, code: "engine_binding_failed", status: 503 });
+    expect(mockReportSilentFallback).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ message: "db unavailable" }),
+      expect.objectContaining({ op: "engine-binding", extra: { fnId: "cron-daily-triage", workspaceId: "ws-1" } }),
+    );
     expect(mockInngestSend).not.toHaveBeenCalled();
   });
 
   it("creates an application run id when manual dispatch has no provider id", async () => {
-    const bindRun = vi.fn().mockResolvedValue({ id: "engine-run-2", engine_id: "claude-code" });
+    const bindRun = vi.fn().mockResolvedValue({ id: "engine-run-2", engine_id: "claude-code", binding: null });
     const r = await runRoutine({
       fnId: "cron-daily-triage", actorClass: "human", workspaceId: "ws-1", bindRun,
     });
