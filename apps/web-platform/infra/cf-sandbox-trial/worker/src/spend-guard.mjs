@@ -52,3 +52,79 @@ export function assertTrialSpendWithinCap({
     withinCap: true,
   };
 }
+
+/**
+ * Parses and bounds TRIAL_MAX_INSTANCES fail-closed to an integer in 1..MAX_INSTANCES.
+ */
+export function parseMaxInstances(raw) {
+  const s = typeof raw === "number" ? String(raw) : typeof raw === "string" ? raw.trim() : "";
+  if (!/^[1-9]\d*$/.test(s)) {
+    const err = new Error(`invalid_max_instances: ${String(raw)}`);
+    err.code = "invalid_max_instances";
+    throw err;
+  }
+  const n = Number(s);
+  if (!Number.isInteger(n) || n < 1 || n > MAX_INSTANCES) {
+    const err = new Error(`invalid_max_instances: ${n} outside 1..${MAX_INSTANCES}`);
+    err.code = "invalid_max_instances";
+    throw err;
+  }
+  return n;
+}
+
+export function slotNames(maxInstances) {
+  const cap = parseMaxInstances(maxInstances);
+  const out = [];
+  for (let i = 1; i <= cap; i++) out.push(`trial-slot-${i}`);
+  return out;
+}
+
+/**
+ * Bounds concurrent TrialSandbox Durable Objects to at most `maxInstances` fixed slots
+ * (`trial-slot-1` .. `trial-slot-<cap>`), making >cap concurrent containers structurally impossible.
+ */
+export async function startBoundedSession({
+  maxInstances,
+  getSlot,
+  sessionId,
+  tenantId,
+  decoyCredential,
+}) {
+  const names = slotNames(maxInstances);
+  for (const name of names) {
+    const slot = getSlot(name);
+    const active = await slot.activeSession();
+    if (active === sessionId) {
+      const err = new Error("session_already_running");
+      err.code = "session_already_running";
+      throw err;
+    }
+  }
+  for (const name of names) {
+    const slot = getSlot(name);
+    try {
+      const started = await slot.startSession({ sessionId, tenantId, decoyCredential });
+      return { ...started, slot: name };
+    } catch (err) {
+      if (err?.code === "slot_busy" || err?.message === "slot_busy") {
+        continue;
+      }
+      throw err;
+    }
+  }
+  const err = new Error("max_instances_reached");
+  err.code = "max_instances_reached";
+  throw err;
+}
+
+export async function stopBoundedSession({ maxInstances, getSlot, sessionId }) {
+  const names = slotNames(maxInstances);
+  for (const name of names) {
+    const slot = getSlot(name);
+    const res = await slot.stopSession(sessionId);
+    if (res?.stopped) {
+      return { stopped: true, slot: name };
+    }
+  }
+  return { stopped: false };
+}
