@@ -1880,7 +1880,8 @@ resource "sentry_alert" "masked_dir_precreate_failed" {
 # feature "agent-sandbox", op "shim-not-enforced" and tag `check`, once at boot and then at most once per fault and 5
 # minutes; the literal `null` keeps it on the MESSAGE path (#8629, see masked_dir_precreate_failed).
 # `check` names the failed property: content | owner | mode | extra_dir | unreadable, or shim_binary (boot only: the settings are right
-# but no usable shim is at the path). It is in the message too, so each fault is its own issue. The event carries no user content.
+# but no usable shim is at the path), or model_relay (server/model-relay.ts is not listening).
+# It is in the message too, so each fault is its own issue. The event carries no user content.
 # Contract: test/sentry-shim-not-enforced-alert-op-contract.test.ts and test/shim-not-enforced-sentry-path.test.ts.
 # Response: runbooks/canary-probe-set.md, "Sentry rule `shim-not-enforced`". Distinct frequency_minutes = 56 (50-55 are taken).
 resource "sentry_alert" "shim_not_enforced" {

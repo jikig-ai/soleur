@@ -22,12 +22,14 @@ import { describe, test, expect, vi, beforeEach, afterEach } from "vitest";
 const {
   mockReportSilentFallback,
   mockWarnSilentFallback,
+  mockMirrorWithDebounce,
   mockLogInfo,
   mockLogWarn,
   mockReadPausedDetailed,
 } = vi.hoisted(() => ({
   mockReportSilentFallback: vi.fn(),
   mockWarnSilentFallback: vi.fn(),
+  mockMirrorWithDebounce: vi.fn(),
   mockLogInfo: vi.fn(),
   mockLogWarn: vi.fn(),
   mockReadPausedDetailed: vi.fn<() => Promise<{ status: "authoritative"; paused: boolean } | { status: "unknown"; reason: "no-client" | "fallback" | "stale" | "error" }>>(
@@ -40,12 +42,13 @@ vi.mock("@/lib/feature-flags/server", async (importOriginal) => ({
   readNewAgentSessionsPausedDetailed: mockReadPausedDetailed,
 }));
 
-// Override only `reportSilentFallback` and `warnSilentFallback`; keep the rest (notably `hashUserId`,
+// Override only the three reporters; keep the rest (notably `hashUserId`,
 // which `userid-pseudonymize` re-imports for the Sentry user-scope hash).
 vi.mock("@/server/observability", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/server/observability")>()),
   reportSilentFallback: mockReportSilentFallback,
   warnSilentFallback: mockWarnSilentFallback,
+  mirrorWithDebounce: mockMirrorWithDebounce,
 }));
 
 vi.mock("@/server/logger", () => ({
@@ -383,6 +386,24 @@ describe("triggerHeadlessSync — quiet-window kill-switch (#8211, Vehicle #3 Re
     expect(outcome).toBe("started");
     expect(inserts).toHaveLength(1);
     expect(startAgentSession).toHaveBeenCalledTimes(1);
+  });
+
+  test("model relay down: refused in production even when the shim gate passes, with no INSERT and no session", async () => {
+    const start = vi.fn().mockResolvedValue(undefined);
+    vi.mocked(assertShimEnforced).mockClear().mockImplementationOnce(() => {});
+    vi.stubEnv("NODE_ENV", "production");
+    try {
+      const { inserts, seams } = baseSeams(start);
+      expect(await triggerHeadlessSync(USER_ID, REPO_URL, seams)).toBe("skipped-sessions-paused");
+      expect(assertShimEnforced).toHaveBeenCalledTimes(1);
+      expect(inserts).toHaveLength(0);
+      expect(start).not.toHaveBeenCalled();
+      expect(mockMirrorWithDebounce).toHaveBeenCalledTimes(1); // the relay's own event, and no second one
+      expect(mockMirrorWithDebounce.mock.calls[0][1]).toMatchObject({ tags: { check: "model_relay" } });
+      expect(mockReportSilentFallback).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   test("shim not enforced: refused in production without the settings file, with no key read, no INSERT and no session", async () => {
