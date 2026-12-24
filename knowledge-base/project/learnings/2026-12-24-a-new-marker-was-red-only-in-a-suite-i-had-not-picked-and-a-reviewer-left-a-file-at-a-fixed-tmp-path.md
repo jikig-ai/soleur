@@ -23,6 +23,6 @@ Two failures in the fix for the hosted worktree outage (PR #14610) had nothing t
 
 ## Prevention
 
-- Before printing a new `SOLEUR_*` line, decide whether the server must recognise it. If yes, add it to `MARKER_RE` in the same commit. If no, do not use the prefix. In both cases run `git-lock-marker-telemetry.test.ts`.
+- Before adding a new `SOLEUR_*` marker, decide whether the server must recognise it. If yes, add it to `MARKER_RE` in the same commit. If no, do not use the prefix. In both cases run `git-lock-marker-telemetry.test.ts`.
 - The base brief for review and fix agents (`plugins/soleur/skills/review/references/seat-brief-base.md`) now says: write scratch files only below a folder you allocated, never at a fixed path such as `/tmp/x`.
 - When a test fails on code the change did not touch, look for a leftover file at a path the test hard-codes before suspecting the change.
