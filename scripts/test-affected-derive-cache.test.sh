@@ -353,6 +353,105 @@ else
   fail "T13: memo-consumer warm=[${_k//$'\n'/|}]"
 fi
 
+# T13b to T13e (#13221): a record lists EVERY probe its result depended on, however the probe reached it.
+mk_cache_fx() { # mk_cache_fx <dir>: an empty fixture repo with the four code-hash marker files
+  assert_fixture_dir "$1"
+  mkdir -p "$1/scripts/lib" "$1/lib"
+  git -C "$1" init -q
+  local _m
+  for _m in scripts/test-all.sh scripts/lib/test-affected-paths.sh scripts/lib/test-relevance-paths.sh scripts/lib/test-affected-derive-cache.sh; do
+    printf 'marker v1\n' > "$1/$_m"
+  done
+}
+# Records written so far in the fixture the snippet runs in.
+_RECN='recn() { find .soleur/cache/affected-derive -name "*.rec" -type f 2>/dev/null | wc -l | tr -d " "; }'
+
+# T13b: lib/a.sh and lib/b.sh name the SAME missing file. `suite` reaches a then b, so the probe is already in its
+# record when b is extracted; `other` reaches only b and replays b's saved slice. That slice must still carry the
+# probe, or `other` keeps serving its cached, narrower edge set after the file is created. The warm hit before the
+# file exists is the control: without it a record that never validates would pass the re-derive assertion.
+cases=$((cases + 1))
+FX13B="$TESTROOT/fx13b"
+mk_cache_fx "$FX13B"
+printf 'source lib/a.sh\nsource lib/b.sh\n' > "$FX13B/suite.test.sh"
+printf 'source lib/b.sh\n'                  > "$FX13B/other.test.sh"
+printf 'source lib/missing.sh\n' > "$FX13B/lib/a.sh"
+printf 'source lib/missing.sh\n' > "$FX13B/lib/b.sh"
+cache_run "$FX13B" "_affected_classify_cached suite bash suite.test.sh; _affected_classify_cached other bash other.test.sh" >/dev/null 2>&1
+_t13b1="$(cache_run "$FX13B" "_affected_classify_cached other bash other.test.sh; $_SNAP" 2>/dev/null)"
+: > "$FX13B/lib/missing.sh"
+_t13b2="$(cache_run "$FX13B" "_affected_classify_cached other bash other.test.sh; $_SNAP" 2>/dev/null)"
+if grep -q '^H=1 M=0 D=0$' <<<"$_t13b1" && grep -q '^H=0 M=0 D=1$' <<<"$_t13b2" && grep -q 'lib/missing\.sh' <<<"$_t13b2"; then
+  pass "T13b: a helper's saved slice keeps a probe an earlier helper already made (created file re-derives the consumer)"
+else
+  fail "T13b: control=[${_t13b1//$'\n'/|}] after=[${_t13b2//$'\n'/|}]"
+fi
+
+# T13c: a tab operand cannot be written into a record, so every registration that reaches lib/bad.sh must refuse to
+# store, including the second one, which only REPLAYS it from the memo. The last count is the other direction: a
+# poisoned file must not stop a clean one, extracted in the same registration, from being cached later.
+cases=$((cases + 1))
+FX13C="$TESTROOT/fx13c"
+mk_cache_fx "$FX13C"
+printf "load 'lib/x\ty.sh'\n"       > "$FX13C/lib/bad.sh"
+printf 'source lib/leaf.sh\n'       > "$FX13C/lib/good.sh"
+: > "$FX13C/lib/leaf.sh"
+printf 'source lib/bad.sh\nsource lib/good.sh\n' > "$FX13C/both.test.sh"
+printf 'source lib/bad.sh\n'                     > "$FX13C/badonly.test.sh"
+printf 'source lib/good.sh\n'                    > "$FX13C/goodonly.test.sh"
+_t13c="$(cache_run "$FX13C" "$_RECN"'
+  _affected_classify_cached both bash both.test.sh;         printf "%s," "$(recn)"
+  _affected_classify_cached badonly bash badonly.test.sh;   printf "%s," "$(recn)"
+  _affected_classify_cached goodonly bash goodonly.test.sh; printf "%s" "$(recn)"' 2>/dev/null)"
+if [[ "$_t13c" == "0,0,1" ]]; then
+  pass "T13c: a poisoned helper blocks its extractor AND its memo consumer, and nothing else (records 0,0,1)"
+else
+  fail "T13c: records after each classify '$_t13c' (want 0,0,1)"
+fi
+
+# T13d: the store itself, driven directly. store_one <pre-command> <entry...> prints STORED:<probe lines>|<distinct
+# probe lines> or REFUSED. An entry is kind<TAB>rc<TAB>path; one array element may hold several, newline-separated.
+FX13D="$TESTROOT/fx13d"
+mk_cache_fx "$FX13D"
+store_one() {
+  local _pre="$1"; shift
+  assert_fixture_dir "$FX13D"
+  rm -rf "$FX13D/.soleur"
+  T13D_PRE="$_pre" cache_run "$FX13D" '
+    _adc_init || { echo NOINIT; exit 0; }
+    _AC_CLASS=edge:derived; _AC_EDGES=(^lib/x.sh); _AC_SUITE_FILE=x.sh
+    _ADC_REC_BAD=0; _ADC_REC_READS=(); _ADC_REC_PROBES=('"$(printf '%q ' "$@")"')
+    eval "$T13D_PRE"
+    _adc_store lbl abc123
+    unset -f awk
+    r="$_ADC_DIR/abc123.rec"
+    if [[ -f "$r" ]]; then echo "STORED:$(grep -c "^probe" "$r")|$(grep "^probe" "$r" | sort -u | wc -l | tr -d " ")"; else echo REFUSED; fi' 2>/dev/null
+}
+_T=$'\t' _N=$'\n'
+t13d() { # t13d <id> <want> <what> <pre-command> <entry...>
+  local _id="$1" _want="$2" _what="$3" _got; shift 3
+  _got="$(store_one "$@")"
+  if [[ "$_got" == "$_want" ]]; then pass "$_id: $_what ($_got)"; else fail "$_id: $_what: got '$_got' (want '$_want')"; fi
+}
+cases=$((cases + 1)); t13d T13d-1 'STORED:1|1' "one valid entry is stored" : "e${_T}0${_T}lib/a.sh"
+cases=$((cases + 1)); t13d T13d-2 'STORED:2|2' "a two-line slice is stored as two probes" : "e${_T}0${_T}lib/a.sh${_N}e${_T}1${_T}lib/b.sh"
+cases=$((cases + 1)); t13d T13d-3 REFUSED "a two-field entry after a valid one refuses the record" : "e${_T}0${_T}lib/a.sh" "e${_T}1"
+cases=$((cases + 1)); t13d T13d-4 REFUSED "a slice whose second line is short refuses the record" : "e${_T}0${_T}lib/a.sh${_N}e${_T}1"
+cases=$((cases + 1)); t13d T13d-5 REFUSED "one path with two results refuses the record" : "e${_T}0${_T}lib/a.sh" "e${_T}1${_T}lib/a.sh"
+cases=$((cases + 1)); t13d T13d-6 REFUSED "a failing awk refuses the record even when it printed everything" 'awk() { command awk "$@"; return 2; }' "e${_T}0${_T}lib/a.sh"
+cases=$((cases + 1)); t13d T13d-7 'STORED:2|2' "a repeated entry is written once, and another kind on that path is not a conflict" : "e${_T}0${_T}lib/a.sh" "f${_T}1${_T}lib/a.sh" "e${_T}0${_T}lib/a.sh"
+
+# T13e: an always_on registration makes no probe at all. An empty probe list is a complete list, so it must be stored.
+cases=$((cases + 1))
+_t13e1="$(cache_run "$FX13D" "$_RECN"'; ALWAYS_ON_SUITES=(ratchet); a="$(recn)"; _affected_classify_cached ratchet bash x.sh; printf "%s>%s %s" "$a" "$(recn)" "${#_ADC_REC_PROBES[@]}"' 2>/dev/null)"
+_t13e2="$(cache_run "$FX13D" "ALWAYS_ON_SUITES=(ratchet); _affected_classify_cached ratchet bash x.sh; $_SNAP" 2>/dev/null)"
+if [[ "$_t13e1" =~ ^([0-9]+)\>([0-9]+)\ 0$ ]] && (( BASH_REMATCH[2] == BASH_REMATCH[1] + 1 )) \
+  && grep -q '^CLASS=always_on$' <<<"$_t13e2" && grep -q '^H=1 M=0 D=0$' <<<"$_t13e2"; then
+  pass "T13e: a registration with no probe stores a record and hits when warm"
+else
+  fail "T13e: records/probes '$_t13e1', warm=[${_t13e2//$'\n'/|}]"
+fi
+
 # T14 — dispatch guards: the wrapper must bypass the cache (and write nothing) outside the
 # all-group selection-walk context — TEST_GROUP≠all, and receipt mode (_PRINT_AFFECTED=1), whose
 # edge set is deliberately partial and must never be minted into a record.
@@ -459,7 +558,7 @@ if (( PASS + FAIL != cases )); then
   echo "[FATAL] verdict mismatch: PASS($PASS)+FAIL($FAIL) != cases($cases) — a row was skipped" >&2
   exit 2
 fi
-MIN_CASES=20
+MIN_CASES=30
 if (( cases < MIN_CASES )); then
   echo "[FATAL] only $cases cases ran — below the $MIN_CASES floor" >&2
   exit 2

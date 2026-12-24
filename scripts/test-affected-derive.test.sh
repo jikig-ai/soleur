@@ -234,6 +234,190 @@ cases=$((cases + 1))
 _r4i="$(grep -vE '^[[:space:]]*#' "$DERIVE_SRC" | grep -c '_AC_EDGES=(' || true)"
 if [[ "$_r4i" == "3" ]]; then pass "R4i: exactly three sites assign _AC_EDGES (init, reset, resolve_edges)"; else fail "R4i: $_r4i assignment sites in the derive block"; fi
 
+# ---- #13221: lookup and recording work grows linearly (ADR-242 decision 21) -----------------------------
+# A row counts the trace lines of ONE call at size N and 2N. Work, not time: a loaded host cannot move the count. Each
+# row also needs a minimum count, so a trace that captured nothing fails instead of reading as "no growth".
+CACHELIB="$REPO_ROOT/scripts/lib/test-affected-derive-cache.sh"
+FXW="$TESTROOT/fx-work"
+assert_fixture_dir "$FXW"
+mkdir -p "$FXW/lib" "$FXW/m" "$FXW/scripts/lib"
+: > "$FXW/lib/helper.sh"
+# traced <setup> <call> <after>: run <call> with a prefixed trace and print "<trace lines>|<output of after>".
+traced() {
+  TR_CALL="$2" derive_run "$FXW" "$1"'
+    exec 9> trace.out; BASH_XTRACEFD=9; PS4="+@T "
+    set -x; eval "$TR_CALL"; { set +x; } 2>/dev/null
+    exec 9>&-; unset BASH_XTRACEFD
+    printf "%s|" "$(grep -cE "^\++@T " trace.out)"; '"$3" 2>/dev/null
+}
+# grows <id> <what> <min lines at N> <limit x100> <result N> <result 2N> <want after "|">
+grows() {
+  local _id="$1" _what="$2" _min="$3" _lim="$4" _a="$5" _b="$6" _want="$7"
+  local _na="${_a%%|*}" _nb="${_b%%|*}"
+  if [[ "$_na" =~ ^[0-9]+$ && "$_nb" =~ ^[0-9]+$ && "${_a#*|}" == "$_want" && "${_b#*|}" == "$_want" ]] \
+    && (( _na >= _min && _nb > _na * 9 / 10 && _nb * 100 <= _na * _lim )); then
+    pass "$_id: $_what ($_na trace lines, $_nb at twice the size)"
+  else
+    fail "$_id: $_what: N='${_a:0:120}' 2N='${_b:0:120}' (want at least $_min lines, growth at most $_lim/100, result '$_want')"
+  fi
+}
+
+# W1: N assignments and N lookups of the LAST one. With a fixed number of lookups a linear scan passes too.
+mk_vars() { # mk_vars <n>
+  local _i
+  assert_fixture_dir "$FXW"
+  for (( _i=1; _i<=$1; _i++ )); do printf 'V%03d="lib/helper.sh"\n' "$_i"; done > "$FXW/vars$1.sh"
+  for (( _i=1; _i<=$1; _i++ )); do printf 'bash "$V%03d"\n' "$1"; done >> "$FXW/vars$1.sh"
+}
+mk_vars 40; mk_vars 80
+vars_work() { traced '_affected_reset_edges' "_affected_file_edges vars$1.sh" 'printf "%s" "${_AC_EDGES[*]-}"'; }
+cases=$((cases + 1))
+grows W1 "variable lookups grow with the lookups, not with variables x lookups" 400 250 "$(vars_work 40)" "$(vars_work 80)" "^lib/helper.sh"
+
+# W2: N new files, then N replays of the last. The extraction is stubbed: this counts the memo's own work.
+for (( _i=1; _i<=120; _i++ )); do : > "$FXW/m/f$_i"; done
+memo_work() {
+  traced "_affected_reset_edges; _affected_file_edges_uncached() { _FE_BUF=(lib/helper.sh); }; MN=$1" \
+    'for (( i=1; i<=MN; i++ )); do _affected_file_edges "m/f$i"; done; for (( i=1; i<=MN; i++ )); do _affected_file_edges "m/f$MN"; done' \
+    'printf "%s/%s" "$(( ${#_FE_FILES[@]} == MN ))" "${_AC_EDGES[*]-}"'
+}
+cases=$((cases + 1))
+grows W2 "memo lookups grow with the lookups, not with files x lookups" 600 250 "$(memo_work 60)" "$(memo_work 120)" "1/^lib/helper.sh"
+
+# W3: the store does no per-probe work in bash.
+git -C "$FXW" init -q
+for _cf in scripts/test-all.sh scripts/lib/test-affected-paths.sh scripts/lib/test-relevance-paths.sh scripts/lib/test-affected-derive-cache.sh; do
+  printf 'marker v1\n' > "$FXW/$_cf"
+done
+store_work() {
+  traced "source '$CACHELIB'; _adc_init; _AC_CLASS=edge:derived; _AC_EDGES=(^lib/helper.sh); _AC_SUITE_FILE=x.sh
+    for (( i=1; i<=$1; i++ )); do _ADC_REC_PROBES+=(\"e\"\$'\\t'\"1\"\$'\\t'\"p/\$i\"); done; SN=$1" \
+    '_adc_store lbl "abc$SN"' 'printf "%s" "$(( $(grep -c "^probe" "$_ADC_DIR/abc$SN.rec") == SN ))"'
+}
+store_work 1 >/dev/null 2>&1   # the once-per-process mkdir and prune happen at every size alike
+cases=$((cases + 1))
+grows W3 "storing a record costs the same at 100 and at 200 probes" 20 120 "$(store_work 100)" "$(store_work 200)" "1"
+
+# W4/W5: a trace cannot see bytes scanned, so the append-only recording is asserted by what it leaves behind. A
+# dedupe string under ANY name drops the second entry, or turns the one replayed element into none or several.
+cases=$((cases + 1))
+_w4="$(derive_run "$FXW" '_ADC_REC=1; _ADC_REC_PROBES=(); _affected_probe e lib/first.sh; _affected_probe e lib/none.sh; _affected_probe e lib/none.sh; printf "%s" "${#_ADC_REC_PROBES[@]}"' 2>&1)"
+# The first path is there because a newline-bracketed string that starts out unset cannot match its own first entry.
+if [[ "$_w4" == "3" ]]; then pass "W4: probing one path twice records it twice (no dedupe while recording)"; else fail "W4: ${_w4:0:120} entries (want 3)"; fi
+cases=$((cases + 1))
+printf 'source lib/n1.sh\nsource lib/n2.sh\nsource lib/n3.sh\n' > "$FXW/misses.sh"
+# The replay itself probes the file (-f) once and mints no edge, so exactly one more element is the slice.
+_w5="$(derive_run "$FXW" '_ADC_REC=1; _ADC_REC_PROBES=(); _ADC_REC_READS=(); _affected_file_edges misses.sh; _ADC_REC_PROBES=(); _affected_file_edges misses.sh
+  printf "%s %s" "${#_ADC_REC_PROBES[@]}" "$(printf "%s\n" "${_ADC_REC_PROBES[@]}" | grep -cE "lib/n[123]\.sh$")"' 2>&1)"
+if [[ "${_w5%% *}" == "2" ]] && (( ${_w5##* } >= 3 )); then
+  pass "W5: replaying a memo entry appends its whole slice as one element (2 elements, ${_w5##* } probe lines)"
+else
+  fail "W5: elements/probe lines '${_w5:0:120}' (want 2 elements, at least 3 lines)"
+fi
+cases=$((cases + 1))
+_w6="$(cat "$RUNNER" "$CACHELIB" | grep -c '_ADC_REC_PSET' || true)"
+if [[ "$_w6" == "0" ]]; then pass "W6: the growing dedupe string _ADC_REC_PSET is gone from the runner and the cache lib"; else fail "W6: $_w6 line(s) still name _ADC_REC_PSET"; fi
+
+# ---- #13221: _affected_normpath equals the sed chain it replaced ------------------------------------------
+# Each row holds a literal expected value taken from the committed sed AND re-runs that sed, so neither an oracle that
+# drifts nor an oracle wired to the function under test can pass a fault. Three rows look wrong and are right: one sed
+# pass skips every second `..` of a run, and an empty segment is never removed. Selection depends on both.
+NP_ORACLE='old_np() { _OLD="$1"; _OLD="${_OLD#./}"; local _i
+  for _i in 1 2 3 4 5 6; do case "$_OLD" in
+    *../*|*/..) _OLD="$(printf "%s" "$_OLD" | command sed -e "s|^\./||" -e "s|/\./|/|g" -e "s|[^/][^/]*/\.\./||g" -e "s|[^/][^/]*/\.\.\$||")" ;;
+    *) break ;; esac; done; }'
+np_row() { # np_row <id> <input> <expected> [locale]
+  local _got
+  _got="$(NPI="$2" LC_ALL="${4:-C}" derive_run "$FXW" "$NP_ORACLE"'; _affected_normpath "$NPI"; old_np "$NPI"; printf "%s\n%s" "$_NP" "$_OLD"' 2>&1)"
+  if [[ "$_got" == "$3"$'\n'"$3" ]]; then
+    pass "$1: normpath $(printf '%q' "$2") -> $(printf '%q' "$3"), as sed did"
+  else
+    fail "$1: normpath $(printf '%q' "$2"): new/old $(printf '%q' "$_got") (want $(printf '%q' "$3") twice)"
+  fi
+}
+cases=$((cases + 1)); np_row N1 '../../x' 'x'
+cases=$((cases + 1)); np_row N2 '//../x' '//../x'
+cases=$((cases + 1)); np_row N3 'a/././b/../c' 'a/./c'
+cases=$((cases + 1)); np_row N4 'a/b/..' 'a/'
+cases=$((cases + 1)); np_row N5 'a//../b' 'a//../b'
+cases=$((cases + 1)); np_row N6 'a/b/c/../../../x' 'a/b/x'
+cases=$((cases + 1)); np_row N7 'a/b/c/d/e/f/g/h/../../../../../../../../x' 'a/b/c/d/e/f/x'
+cases=$((cases + 1)); np_row N8 'a/*/../b' 'a/b'
+cases=$((cases + 1)); np_row N9 'a/[ab]/../b' 'a/b'
+cases=$((cases + 1)); np_row N10 'a/b\c/../d' 'a/d'
+cases=$((cases + 1)); np_row N11 'a/m&n/../b' 'a/b'
+cases=$((cases + 1)); np_row N12 'a/b/c.sh' 'a/b/c.sh'
+if [[ -z "$_r3d_loc" ]]; then
+  skip_or_fail "N13" "a UTF-8 locale (C.UTF-8, en_US.UTF-8)"
+  skip_or_fail "N14" "a UTF-8 locale (C.UTF-8, en_US.UTF-8)"
+else
+  # sed's `[^/]` does not match an invalid byte in a UTF-8 locale, so the committed answer leaves the path alone.
+  cases=$((cases + 1)); np_row N13 $'a/\xff/../b' $'a/\xff/../b' "$_r3d_loc"
+  cases=$((cases + 1))
+  _n14="$(LC_ALL="$_r3d_loc" derive_run "$FXW" 'sed() { echo x >> sed.calls; command sed "$@"; }; : > sed.calls
+    _affected_normpath "a/b/../c"; a="$_NP $(wc -l < sed.calls | tr -d " ")"; _affected_normpath $'"'"'a/\xc3\xa9/../c'"'"'; printf "%s|%s %s" "$a" "$_NP" "$(( $(wc -l < sed.calls) > 0 ))"' 2>&1)"
+  if [[ "$_n14" == "a/c 0|a/c 1" ]]; then
+    pass "N14: an ASCII path forks no sed; a non-ASCII one still goes through it"
+  else
+    fail "N14: ascii|non-ascii as 'result sed-calls': '${_n14:0:120}' (want 'a/c 0|a/c 1')"
+  fi
+fi
+
+# ---- #13221: an index slot never changes a lookup's result --------------------------------------------------
+# I1: a slot inherited from the environment is cleared before anything reads it. Both names are REFERENCED and never
+# filled, because a fill would overwrite the bad value: $NAME is not assigned in the file, and the file is not in the
+# memo yet. The value runs a command if it is ever used as an array index. NOSLOT is the row's precondition: the bad
+# values must be there BEFORE the span loads, or the row would prove nothing.
+cases=$((cases + 1))
+printf 'bash "$NAME/x.sh"\nbash "lib/helper.sh"\n' > "$FXW/slot.sh"
+rm -f "$FXW/PWN"
+_i1="$( export _vx_NAME='a[$(touch PWN)]' _fx_slot_sh='a[$(touch PWN)]'
+  cd "$FXW" && set -uo pipefail && _PRINT_AFFECTED=0 && source "$REPO_ROOT/scripts/lib/affected-glob.sh"
+  [[ "${_vx_NAME-}" == 'a['* && "${_fx_slot_sh-}" == 'a['* ]] || { echo NOSLOT; exit 0; }
+  eval "$(cat "$DERIVE_SRC")"
+  _affected_reset_edges; _affected_file_edges slot.sh
+  printf '%s ' "${_AC_EDGES[*]-}"; if [[ -e PWN ]]; then echo PWNED; else echo CLEAN; fi 2>&1 )"
+if [[ "$_i1" == "^lib/helper.sh CLEAN" ]]; then
+  pass "I1: index slots inherited from the environment are cleared at load (no command runs, edges unchanged)"
+else
+  fail "I1: '${_i1:0:200}' (want '^lib/helper.sh CLEAN')"
+fi
+# I2: a name assigned twice resolves to its FIRST value, as the scan did.
+cases=$((cases + 1))
+: > "$FXW/lib/second.sh"
+printf 'X="lib/helper.sh"\nX="lib/second.sh"\nbash "$X"\n' > "$FXW/twice.sh"
+_i2="$(derive_run "$FXW" '_affected_reset_edges; _affected_file_edges twice.sh; printf "%s" "${_AC_EDGES[*]-}"' 2>&1)"
+if [[ "$_i2" == "^lib/helper.sh" ]]; then pass "I2: a name assigned twice keeps its first value"; else fail "I2: '${_i2:0:200}'"; fi
+# I3: two paths that turn into ONE memo key keep their own edges, fresh and replayed.
+cases=$((cases + 1))
+printf 'source lib/helper.sh\n' > "$FXW/a-b.sh"
+printf 'source lib/second.sh\n' > "$FXW/a_b.sh"
+_i3="$(derive_run "$FXW" 'for f in a-b.sh a_b.sh a-b.sh a_b.sh; do _affected_reset_edges; _affected_file_edges "$f"; printf "%s;" "${_AC_EDGES[*]-}"; done; printf "%s" "${#_FE_FILES[@]}"' 2>&1)"
+if [[ "$_i3" == "^lib/helper.sh;^lib/second.sh;^lib/helper.sh;^lib/second.sh;2" ]]; then
+  pass "I3: a-b.sh and a_b.sh share a memo key and keep their own edges"
+else
+  fail "I3: '${_i3:0:200}'"
+fi
+# I4: a non-ASCII name cannot be an identifier, so the index must skip it. Whether `[A-Za-z_]` matches an accented
+# letter depends on the locale, so the row looks for one where it does. The end marker shows errexit did not fire.
+_i4_loc=""
+for _l in en_US.UTF-8 en_US.utf8 fr_FR.UTF-8 C.UTF-8; do
+  if LC_ALL=$_l bash -c '[[ "$1=" =~ ^[A-Za-z_]= ]]' _ $'\xc3\xa9' 2>/dev/null && [[ "$(printf '\303\251="x"\n' | LC_ALL=$_l grep -cE '^[A-Za-z_][A-Za-z0-9_]*=')" == "1" ]]; then _i4_loc="$_l"; break; fi
+done
+if [[ -z "$_i4_loc" ]]; then
+  skip_or_fail "I4" "a locale where [A-Za-z_] matches an accented letter (en_US.UTF-8)"
+else
+  cases=$((cases + 1))
+  printf '\303\251="lib/second.sh"\nX="lib/helper.sh"\nbash "$X"\n' > "$FXW/accent.sh"
+  _i4="$(LC_ALL=$_i4_loc derive_run "$FXW" 'set -euo pipefail; _affected_reset_edges; _affected_file_edges accent.sh; printf "%s END" "${_AC_EDGES[*]-}"' 2>&1)"
+  if [[ "$_i4" == "^lib/helper.sh END" ]]; then pass "I4: a non-ASCII variable name is skipped, not fatal ($_i4_loc)"; else fail "I4($_i4_loc): '${_i4:0:200}'"; fi
+fi
+# I5 (must-PASS): all names different, and a file with no variables, resolve as before under errexit.
+cases=$((cases + 1))
+printf 'A1="lib/helper.sh"\nB1="lib/second.sh"\nbash "$B1"\nbash "$A1"\n' > "$FXW/distinct.sh"
+_i5="$(derive_run "$FXW" 'set -euo pipefail; for f in distinct.sh misses.sh a-b.sh; do _affected_reset_edges; _affected_file_edges "$f"; printf "%s;" "${_AC_EDGES[*]-}"; done; printf END' 2>&1)"
+if [[ "$_i5" == "^lib/second.sh ^lib/helper.sh;;^lib/helper.sh;END" ]]; then pass "I5: distinct names, and files without variables, resolve under errexit"; else fail "I5: '${_i5:0:200}'"; fi
+
 # ---- the bench: compare logic and dispatch ----------------------------------------------------------
 # A stream is N AFFECTED_SELECTED rows (label, bit, class, edges) and a summary whose of= is N.
 mk_stream() { # mk_stream <out> <n> [extra-label]
@@ -1431,7 +1615,7 @@ if (( PASS + FAIL != cases )); then
   echo "[FATAL] verdict mismatch: PASS($PASS)+FAIL($FAIL) != cases($cases) — a row was skipped" >&2
   exit 2
 fi
-MIN_CASES=117
+MIN_CASES=142
 if (( cases + SKIPPED < MIN_CASES )); then
   echo "[FATAL] only $cases cases ran (+$SKIPPED skipped) — below the $MIN_CASES floor" >&2
   exit 2
