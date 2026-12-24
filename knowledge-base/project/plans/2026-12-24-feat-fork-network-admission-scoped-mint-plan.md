@@ -247,7 +247,7 @@ The amendment is true at merge. ADR-325 stays `adopting`.
 
 ## User-Brand Impact
 
-- **If this lands broken, the user experiences:** either every session on a private repository loses `git` and `gh`, or a session is admitted that should have been refused. Neither reaches a user before flag-on: it takes a Flagsmith override and an entry on the B-1 lists (review UI-2).
+- **If this lands broken, the user experiences:** either every session on a private repository loses `git` and `gh`, or a session is admitted that should have been refused. Neither reaches a user before flag-on: it takes Flagsmith answering on for the workspace and an entry on the B-1 lists (review UI-2).
 - **If this leaks, the user's data is exposed via:** a brokered read of their private repository's path that returns content from another person's private fork, or the reverse.
 - **Other failure modes (review UI-3):**
   - GitHub's reply lacks a field, so every private repository is refused: pages; one admitted dev session is required before the prd flag (CTO T1, REVIEW-2). The user gets the generic text with no cause (accepted, CTO T3).

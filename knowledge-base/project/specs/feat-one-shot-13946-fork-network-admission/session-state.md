@@ -72,3 +72,14 @@ dedup: 57 raw (12 findings files) -> 15 rows; the "fixed" row before the last th
 | #13946 text must land before the merge (ARCH-4) | architecture | open: task 5.1 |
 | Held-files line and fork notice give different reasons for a missing push (AN-6) | agent-native | not changed: both say the push fails now, and it needs held files, no push tool and this refusal together |
 | Live section replaces only statements "in this prompt" (AN-3, second half) | agent-native | not changed: predates this PR, and replay of an old notice is unverified |
+
+### Verification seat at c93dbb5dc4 (P1 0, P2 1, P3 3)
+
+| defect key | disposition |
+|---|---|
+| V-1 runbook states an unmeasured cause for a `null` `allow_forking` | fixed (P2) |
+| V-2 missing-field exception gives two opposite instructions for a prd page | fixed; regraded P1 by the lead (two instructions for one state) |
+| V-3 lookup finds the newest refusal in prd only, unsaid | fixed |
+| V-4 plan impact section still required a Flagsmith override | fixed |
+
+A fix after the verification pass, so it escalates: `fix-round-cap: escalate escalations=0 cap=2`.

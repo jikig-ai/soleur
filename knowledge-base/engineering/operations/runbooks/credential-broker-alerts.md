@@ -195,11 +195,14 @@ after triage; never archive it.
 **Exception: `reason: repository-fork-fields-missing`.** GitHub's reply for a repository that is not public does not carry
 `private`, `fork`, `forks_count` or `allow_forking` in the expected type. Either the reply changed, or private repositories
 never had the field: their reply was not measured before the check shipped (ADR-325, amendment of 2026-12-24, residual 5). It
-repeats in every new conversation on such a repository, and every restart of an idle one. If #13946 item 4 records no admitted
-private repository yet, the prd flag stays off and the CTO rules again. Otherwise compare GitHub's current API description with
-the check in `mintScopedInstallationToken` and fix the check. The reply and the missing field are not logged; the
-`repository-fork-network` entry below shows how to find the repository. Never treat a missing field as safe. Do not turn `credential-broker` off to clear it: with the
-flag off, the session gets today's unscoped token without the fork-network check.
+repeats in every new conversation on such a repository, and every restart of an idle one. Never treat a missing field as safe,
+and leave `credential-broker` as you find it, on or off: with the flag off, the session gets today's unscoped token without the
+fork-network check. The reply and the missing field are not logged; the `repository-fork-network` entry below shows how to find
+the repository. Then, in dev or prd:
+
+- **#13946's FR-S2 checklist records no admitted private repository yet:** add the refusal to #13946, without the repository's name, and
+  get a CTO ruling. Until then, do not turn the flag on for any further workspace.
+- **It records one:** compare GitHub's current API description with the check in `mintScopedInstallationToken` and fix the check.
 
 ## egress-chain-flag-unreadable
 
@@ -255,8 +258,9 @@ These events reach Sentry under `feature:egress-chain` but page nobody. Read the
   fork, has forks or allows forking (ADR-325, amendment of 2026-12-24). A failed revoke reports on its own as
   `feature:github-app op:revoke-installation-token`. This is a policy refusal, not an outage. Every new conversation on that
   repository, and every restart of an idle one, is refused again until the repository changes, so events outnumber
-  conversations. The agent gets the reason in its prompt and tells the user when their request needs GitHub. The matching Better Stack line is `Scoped installation token readback
-  refused` with `reason: repository-fork-network` and `installationId`; neither names the repository or the failing condition.
+  conversations. The agent gets the reason in its prompt and tells the user when their request needs GitHub. The matching
+  Better Stack line is `Scoped installation token readback refused` with `reason: repository-fork-network` and
+  `installationId`; neither names the repository or the failing condition.
   To find both, add `field=issue.id` to the events query, read `extra.conversationId` with
   `scripts/sentry-issue.sh --latest-event <issue-id>`, then read the repository and its settings (keep the name out of issues
   and pull requests):
@@ -267,8 +271,11 @@ These events reach Sentry under `feature:egress-chain` but page nobody. Read the
   gh api "repos/<owner>/<repo>" --jq '{private, fork, forks_count, allow_forking}'
   ```
 
-  The first URL is the workspace's repository now, the one a new session uses; the second is the one the conversation was
-  created with. If they differ, check both. An `allow_forking` of `null` means your login can't read it, not that forking is off.
+  This finds the newest refusal only. When you come from a `mint-failed` page, check that the event's time matches the Better
+  Stack line. No row means the conversation is not in the prd database, or was deleted. The first URL is the workspace's
+  repository now, the one a new session uses; the second is the one the conversation was created with. If they differ, check
+  both. An `allow_forking` of `null` means this reply did not carry it: your login may not be allowed to read it, or GitHub may
+  not send it for this repository. It never means that forking is off.
   Turning forking off helps only if the repository is not a fork and has no forks. Deleting a fork is not a fix: its objects
   may stay readable. Do not turn `credential-broker` off to clear it: with the flag off, the session gets today's unscoped
   token without this check.
