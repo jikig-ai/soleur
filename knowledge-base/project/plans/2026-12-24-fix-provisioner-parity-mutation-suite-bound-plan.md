@@ -239,8 +239,7 @@ None. No open `code-review` issue names either file.
 - [x] AC5. `git diff --name-only origin/main...HEAD` lists only the two files in "Files to Edit" and planning artifacts under `knowledge-base/`.
 
 > **Amended 2026-12-24 (review of #14631):** AC1 and AC2 describe the first version. The review added one green
-> row, `control-E`, so the battery now ends at 144 cases. It is the only departure from AC2 as written, apart from a
-> reworded comment in the guard: no existing row, anchor, `[FAIL]` text or floor is changed or removed.
+> row, `control-E`, so the battery now ends at 144 cases. It is the only departure from AC2 as written: no existing row, anchor, `[FAIL]` text or floor is changed or removed.
 > `restore()` copies the explicit file list with one `cp --parents`, not the whole tree with `cp -R`.
 >
 > **AC4 result:** run 51557484823, attempt 1, head f37e886dcb (before the review fixes): PASS, 269000 ms.
