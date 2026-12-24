@@ -227,6 +227,10 @@ const INTERNAL: Record<string, string> = {
   opencode_cap_events: "service-role RPC-only WORM OpenCode cap audit events (migration 211, #14404): no api-role table privilege",
   opencode_cap_events_id_seq: "owned by RPC-only WORM table opencode_cap_events (migration 211, #14404): no api-role sequence privilege",
   opencode_usage_events: "service-role RPC-only WORM financial usage store (migration 211, #14404): no api-role table privilege",
+  // Migration 212 (Stage-2.5b / W38, #14404, dark behind flag): hosted OpenCode offboarding state machine and WORM audit log.
+  opencode_offboarding_states: "service-role RPC-only OpenCode offboarding state machine (migration 212, #14404): no api-role table privilege",
+  opencode_offboarding_events: "service-role RPC-only WORM OpenCode offboarding audit log (migration 212, #14404): no api-role table privilege",
+  opencode_offboarding_events_id_seq: "owned by RPC-only WORM table opencode_offboarding_events (migration 212, #14404): no api-role sequence privilege",
 };
 
 /**

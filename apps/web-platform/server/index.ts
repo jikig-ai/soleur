@@ -69,6 +69,7 @@ import {
 import { hasProxyMarkers, isLoopbackHost } from "./loopback";
 import { verifyC4RenderSandboxOnce } from "./c4-render";
 import { verifyAgentSandboxHardening } from "./agent-runner-sandbox-config";
+import { startModelRelayAtBoot } from "./model-relay";
 import { verifyOuterWrapInterpose } from "./agent-runner-query-options";
 import { verifyOuterWrapRealizedIsolation } from "./agent-outer-wrap";
 import { verifyBrokerMirrorBootPosture } from "./credential-broker/b1-seam";
@@ -121,6 +122,7 @@ const handle = app.getRequestHandler();
 
 app.prepare().then(() => {
   assertSingleReplicaInvariant();
+  const relayStarted = startModelRelayAtBoot();
   verifyPluginMountOnce();
   // #5966 — one-shot boot-time deep-readiness mirror. verifyPluginMountOnce
   // above checks the PLUGIN mount, not /workspaces; this covers the host-local
@@ -456,8 +458,9 @@ app.prepare().then(() => {
       // #5863: the outer-wrap interpose is installed ONLY when the rollout
       // flag is on — a flag-on-but-unwired build would silently run the CLI
       // unwrapped (the file-tool tier exposed). Same report-only fork.
-      void Promise.resolve()
-        .then(verifyOuterWrapInterpose)
+      // It builds real session options, which need the relay; one that did not start has reported itself.
+      void relayStarted
+        .then((up) => (up ? verifyOuterWrapInterpose() : undefined))
         .catch((err) =>
           reportSilentFallback(null, {
             feature: "agent-sandbox",

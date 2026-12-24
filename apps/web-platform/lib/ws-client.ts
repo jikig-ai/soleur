@@ -5,6 +5,8 @@ import { createClient } from "@/lib/supabase/client";
 import {
   WS_CLOSE_CODES,
   isAuthModeErrorCode,
+  isOpencodeRefusalErrorCode,
+  type OpencodeRefusalErrorCode,
   isCredentialErrorCode,
   type WSMessage,
   type ConversationContext,
@@ -82,6 +84,8 @@ export interface WebSocketError {
 // ChatMessage type is now re-exported from chat-state-machine (see import above)
 // to ensure the pure reducer and the hook share the same shape. See #2124.
 
+export type UsageMetricProvenance = "reported" | "estimated" | "unavailable";
+
 export interface UsageData {
   totalCostUsd: number;
   inputTokens: number;
@@ -91,7 +95,103 @@ export interface UsageData {
   // total-input semantics the dashboard's API Usage section does.
   cacheReadInputTokens: number;
   cacheCreationInputTokens: number;
+  /** Sticky provenance lattice: unavailable > estimated > reported. */
+  costProvenance?: UsageMetricProvenance;
+  tokensProvenance?: UsageMetricProvenance;
+  /** Bounded FIFO dedup buffer for versioned usageEventId frames (StrictMode-safe). */
+  seenUsageEventIds?: readonly string[];
 }
+
+const MAX_SEEN_USAGE_EVENT_IDS = 500;
+
+function mergeProvenance(
+  prev: UsageMetricProvenance | undefined,
+  next: UsageMetricProvenance | undefined,
+): UsageMetricProvenance | undefined {
+  if (prev === "unavailable" || next === "unavailable") return "unavailable";
+  if (prev === "estimated" || next === "estimated") return "estimated";
+  if (prev === "reported" || next === "reported") return "reported";
+  return undefined;
+}
+
+/**
+ * Pure, React-StrictMode-safe reducer for incoming `usage_update` frames.
+ * Deduplicates by `usageEventId` within a bounded FIFO window and enforces
+ * the monotonic sticky provenance lattice (`unavailable > estimated > reported`).
+ */
+export function reduceUsageUpdate(
+  prev: UsageData | null,
+  msg: {
+    totalCostUsd: number;
+    inputTokens: number;
+    outputTokens: number;
+    cacheReadInputTokens?: number;
+    cacheCreationInputTokens?: number;
+    costProvenance?: UsageMetricProvenance;
+    tokensProvenance?: UsageMetricProvenance;
+    usageEventId?: string;
+  },
+): UsageData {
+  if (
+    msg.usageEventId &&
+    prev?.seenUsageEventIds &&
+    prev.seenUsageEventIds.includes(msg.usageEventId)
+  ) {
+    return prev;
+  }
+  let nextSeen = prev?.seenUsageEventIds;
+  if (msg.usageEventId) {
+    const base = prev?.seenUsageEventIds ?? [];
+    const appended = [...base, msg.usageEventId];
+    nextSeen =
+      appended.length > MAX_SEEN_USAGE_EVENT_IDS
+        ? appended.slice(appended.length - MAX_SEEN_USAGE_EVENT_IDS)
+        : appended;
+  }
+  return {
+    totalCostUsd: (prev?.totalCostUsd ?? 0) + msg.totalCostUsd,
+    inputTokens: (prev?.inputTokens ?? 0) + msg.inputTokens,
+    outputTokens: (prev?.outputTokens ?? 0) + msg.outputTokens,
+    cacheReadInputTokens:
+      (prev?.cacheReadInputTokens ?? 0) + (msg.cacheReadInputTokens ?? 0),
+    cacheCreationInputTokens:
+      (prev?.cacheCreationInputTokens ?? 0) +
+      (msg.cacheCreationInputTokens ?? 0),
+    costProvenance: mergeProvenance(prev?.costProvenance, msg.costProvenance),
+    tokensProvenance: mergeProvenance(prev?.tokensProvenance, msg.tokensProvenance),
+    seenUsageEventIds: nextSeen,
+  };
+}
+
+/**
+ * Reconciles persisted history cost while preserving sticky live provenance
+ * (`unavailable`/`estimated`) and the deduplication buffer.
+ */
+export function reconcileUsageWithHistory(
+  prev: UsageData | null,
+  reconciledCost: UsageData,
+): UsageData {
+  return {
+    ...reconciledCost,
+    costProvenance: mergeProvenance(
+      prev?.costProvenance,
+      reconciledCost.costProvenance,
+    ),
+    tokensProvenance: mergeProvenance(
+      prev?.tokensProvenance,
+      reconciledCost.tokensProvenance,
+    ),
+    seenUsageEventIds: prev?.seenUsageEventIds,
+  };
+}
+
+const PRE_DISPATCH_OPENCODE_REFUSALS = new Set<OpencodeRefusalErrorCode>([
+  "opencode_unavailable",
+  "opencode_credential_rejected",
+  "opencode_route_mismatch",
+  "opencode_safety_check_unavailable",
+  "opencode_byok_cap_exceeded",
+]);
 
 export interface StartSessionOptions {
   leaderId?: DomainLeaderId;
@@ -982,7 +1082,6 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
     dispatch({ type: "clear_streams" });
     clearAllTimeouts();
     setSessionConfirmed(false);
-    setUsageData(null);
 
     // Clean up any existing connection
     if (wsRef.current) {
@@ -1357,6 +1456,21 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
             return;
           }
 
+          if (isOpencodeRefusalErrorCode(msg.errorCode)) {
+            if (PRE_DISPATCH_OPENCODE_REFUSALS.has(msg.errorCode)) {
+              dispatch({ type: "mark_last_user_unanswered" });
+            }
+            setLastError({
+              code: msg.errorCode,
+              message: msg.message,
+              action: {
+                label: "View status",
+                href: "/dashboard/settings/services",
+              },
+            });
+            return;
+          }
+
           // #11525 — the rebind `resume_session` was REFUSED: ONLY the genuine
           // "Conversation not found" counts. Drop the id, show no extra bubble,
           // mirror once, and let the surface fall back ONCE to `startSession`
@@ -1554,6 +1668,12 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
 
         case "session_started": {
           if (msg.conversationId) {
+            if (
+              realConversationIdRef.current &&
+              msg.conversationId !== realConversationIdRef.current
+            ) {
+              setUsageData(null);
+            }
             setRealConversationId(msg.conversationId);
             // #3448 PR2 (review fix): mirror to ref synchronously so a
             // first-turn Stop click that races the realConversationId
@@ -1592,6 +1712,12 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
         }
 
         case "session_resumed": {
+          if (
+            realConversationIdRef.current &&
+            msg.conversationId !== realConversationIdRef.current
+          ) {
+            setUsageData(null);
+          }
           setRealConversationId(msg.conversationId);
           // feat-stream-since-disconnect (#5273) — full transcript resume
           // rehydrates from persisted history; reset the replay cursor.
@@ -1625,19 +1751,7 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
         }
 
         case "usage_update": {
-          setUsageData((prev) => ({
-            totalCostUsd: (prev?.totalCostUsd ?? 0) + msg.totalCostUsd,
-            inputTokens: (prev?.inputTokens ?? 0) + msg.inputTokens,
-            outputTokens: (prev?.outputTokens ?? 0) + msg.outputTokens,
-            // `?? 0` coerces frames from old-shape servers (cache fields
-            // absent) during a rolling deploy. Tighten to required when
-            // the Zod schema flips back to non-optional.
-            cacheReadInputTokens:
-              (prev?.cacheReadInputTokens ?? 0) + (msg.cacheReadInputTokens ?? 0),
-            cacheCreationInputTokens:
-              (prev?.cacheCreationInputTokens ?? 0) +
-              (msg.cacheCreationInputTokens ?? 0),
-          }));
+          setUsageData((prev) => reduceUsageUpdate(prev, msg));
           break;
         }
 
@@ -2109,7 +2223,7 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
       // default `prev ?? costData` seed so a racing live `usage_update` wins.
       const reconciledCost = result.costData;
       if (opts?.reconcileCost && reconciledCost) {
-        setUsageData(() => reconciledCost);
+        setUsageData((prev) => reconcileUsageWithHistory(prev, reconciledCost));
       } else {
         seedCostData(result.costData);
       }
@@ -2173,6 +2287,7 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
     setRebindRefused(false);
     setDisconnectReason(undefined);
     setSessionConfirmed(false);
+    setUsageData(null);
     connect();
 
     return () => {
@@ -2249,7 +2364,10 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
       // #11599 — a new turn supersedes the authentication-mode card of the previous one. Scoped to those two codes: every
       // other error keeps its existing lifecycle. After the refusals above, so a send that never leaves keeps the card.
       setLastError((prev) =>
-        prev && isAuthModeErrorCode(prev.code) ? null : prev,
+        prev &&
+        (isAuthModeErrorCode(prev.code) || isOpencodeRefusalErrorCode(prev.code))
+          ? null
+          : prev,
       );
       // Order is deliberate: the not-OPEN refusal above returns BEFORE
       // `reset_connection`. `unrecoverable` is entered from a non-transient close

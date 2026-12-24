@@ -33,14 +33,12 @@ const { mockRpc, mockStartAgentSession, mockCaptureException, mockLogInfo, mockL
     name === "bind_agent_engine_run"
       ? {
           data: {
-            binding: {
-              workspaceId: String(args?.p_workspace_id ?? "ws-mock-workspace-1"),
-              execution: { kind: "conversation", conversationId: String(args?.p_conversation_id ?? "conv-1") },
-              engineId: "claude-code",
-              authMode: "managed",
-              adapterVersion: "claude-code-v1",
-              boundAt: new Date().toISOString(),
-            },
+            // The run row itself, as the RPC returns it; `binding` (migration 210) is null for a Claude run.
+            id: "engine-run-1",
+            conversation_id: String(args?.p_conversation_id ?? "conv-1"),
+            engine_id: "claude-code",
+            auth_mode: "managed",
+            binding: null,
           },
           error: null,
         }

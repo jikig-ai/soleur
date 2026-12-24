@@ -63,6 +63,10 @@ export const OPENCODE_OBSERVABILITY_OP_REGISTRY = Object.freeze([
   }),
   Object.freeze({
     feature: "opencode-credential-lifecycle",
+    op: "list-workspace-versions",
+  }),
+  Object.freeze({
+    feature: "opencode-credential-lifecycle",
     op: "expire-stale-candidates",
   }),
   Object.freeze({
@@ -80,6 +84,10 @@ export const OPENCODE_OBSERVABILITY_OP_REGISTRY = Object.freeze([
   Object.freeze({
     feature: "customer-authorization",
     op: "read-grant",
+  }),
+  Object.freeze({
+    feature: "customer-authorization",
+    op: "list-grants",
   }),
   Object.freeze({
     feature: "customer-authorization",
@@ -122,6 +130,10 @@ export const OPENCODE_OBSERVABILITY_OP_REGISTRY = Object.freeze([
     op: "release-cap",
   }),
   Object.freeze({
+    feature: "opencode-cap-ledger",
+    op: "read-cap-status",
+  }),
+  Object.freeze({
     feature: "opencode-telemetry-outbox",
     op: "init-dir-failed",
   }),
@@ -140,6 +152,34 @@ export const OPENCODE_OBSERVABILITY_OP_REGISTRY = Object.freeze([
   Object.freeze({
     feature: "opencode-telemetry-outbox",
     op: "synthetic-heartbeat-failed",
+  }),
+  Object.freeze({
+    feature: "opencode-offboarding",
+    op: "read-presence",
+  }),
+  Object.freeze({
+    feature: "opencode-offboarding",
+    op: "read-offboarding-state",
+  }),
+  Object.freeze({
+    feature: "opencode-offboarding",
+    op: "upsert-offboarding-state",
+  }),
+  Object.freeze({
+    feature: "opencode-offboarding",
+    op: "set-legal-hold",
+  }),
+  Object.freeze({
+    feature: "opencode-offboarding",
+    op: "check-legal-hold",
+  }),
+  Object.freeze({
+    feature: "opencode-offboarding",
+    op: "ssr-gate-fallback",
+  }),
+  Object.freeze({
+    feature: "opencode-offboarding",
+    op: "status-route-error",
   }),
 ] as const);
 

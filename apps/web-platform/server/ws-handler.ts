@@ -1212,11 +1212,8 @@ async function createConversation(
   // The legacy runner is the only handler currently wired for conversations.
   // Refuse a future non-Claude default here rather than silently sending that
   // turn to Claude while Codex qualification/runtime wiring is incomplete.
-  assertLegacyEngineBinding(
-    persistedBinding && typeof persistedBinding === "object" && "binding" in persistedBinding
-      ? (persistedBinding as { binding: unknown }).binding
-      : persistedBinding,
-  );
+  // The RPC returns the run row; its nullable `binding` column (migration 210) is not the engine.
+  assertLegacyEngineBinding(persistedBinding);
 
   return id;
 }

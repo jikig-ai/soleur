@@ -200,7 +200,31 @@ export type WSErrorCode =
   // The server refuses every agent session because a safety check on our side failed. Retry later; nothing for the user to fix.
   // Accepted here but NOT sent yet: a tab opened before this release rejects a frame with an unknown code and would show nothing.
   // The two send sites (agent-runner.ts, cc-dispatcher.ts) add it one release later (#14551).
-  | "agent_sessions_paused";
+  | "agent_sessions_paused"
+  | OpencodeRefusalErrorCode;
+
+export const OPENCODE_REFUSAL_ERROR_CODES = [
+  "opencode_unavailable",
+  "opencode_credential_rejected",
+  "opencode_route_mismatch",
+  "opencode_lifecycle_incomplete",
+  "opencode_safety_check_unavailable",
+  "opencode_byok_cap_exceeded",
+  "opencode_unknown_exposure",
+] as const;
+
+export type OpencodeRefusalErrorCode =
+  (typeof OPENCODE_REFUSAL_ERROR_CODES)[number];
+
+const OPENCODE_REFUSAL_ERROR_CODE_SET = new Set<string>(
+  OPENCODE_REFUSAL_ERROR_CODES,
+);
+
+export function isOpencodeRefusalErrorCode(
+  code: string | null | undefined,
+): code is OpencodeRefusalErrorCode {
+  return typeof code === "string" && OPENCODE_REFUSAL_ERROR_CODE_SET.has(code);
+}
 
 /** Single predicate for the credential-blocked pair (#11525): the chat is
  *  blocked (composer disabled, sends refused) iff the error code is one of
