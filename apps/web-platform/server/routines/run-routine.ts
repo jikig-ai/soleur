@@ -107,11 +107,8 @@ export async function runRoutine(
         routineRunId: boundRoutineRunId,
         createdBy: actorId ?? delegatingPrincipal ?? "system",
       });
-      assertLegacyEngineBinding(
-        persistedBinding && typeof persistedBinding === "object" && "binding" in persistedBinding
-          ? (persistedBinding as { binding: unknown }).binding
-          : persistedBinding,
-      );
+      // The RPC returns the run row; its nullable `binding` column (migration 210) is not the engine.
+      assertLegacyEngineBinding(persistedBinding);
     } catch {
       return { ok: false, code: "engine_binding_failed", status: 503 };
     }

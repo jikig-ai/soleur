@@ -53,7 +53,7 @@ describe("runRoutine — policy", () => {
   });
 
   it("binds a routine before sending its Inngest event", async () => {
-    const bindRun = vi.fn().mockResolvedValue({ id: "engine-run-1", engine_id: "claude-code" });
+    const bindRun = vi.fn().mockResolvedValue({ id: "engine-run-1", engine_id: "claude-code", binding: null });
     const r = await runRoutine({
       fnId: "cron-daily-triage",
       actorClass: "human",
@@ -92,7 +92,7 @@ describe("runRoutine — policy", () => {
   });
 
   it("fails closed when a routine binds to a non-Claude engine", async () => {
-    const bindRun = vi.fn().mockResolvedValue({ id: "engine-run-codex", engine_id: "codex" });
+    const bindRun = vi.fn().mockResolvedValue({ id: "engine-run-codex", engine_id: "codex", binding: null });
     const r = await runRoutine({
       fnId: "cron-daily-triage", actorClass: "human", workspaceId: "ws-1", bindRun,
     });
