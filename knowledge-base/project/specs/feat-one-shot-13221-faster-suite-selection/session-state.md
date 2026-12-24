@@ -27,7 +27,7 @@ run_health_dir: .soleur/runs/feat-one-shot-13221-faster-suite-selection-20261223
 - Causes, not instances: (a) ST-1, ST-2, ST-3, ARCH-1: an input that shapes edges was not part of the key of a stored result. (b) TD-1,
   TD-3 to TD-6: the mutation list came from the plan's Guard Contract, which has no row for the prefilters.
 - Rulings D22 to D30. Fixed on the branch: E1, E2, E4, E6, E7 (comments), E9, ARCH-3, ARCH-4, SIMP-1, SIMP-4, CQ-1, CQ-2, CQ-4, CQ-5. Recorded as a
-  limit: E3, TD-7. Follow-up PR: E5 with PAT-1. Dismissed: SIMP-2, PERF-4/CQ-3, PAT-3, PAT-4.
+  limit: E3, TD-7. Follow-up PR (#14651): E5 with PAT-1. Dismissed: SIMP-2, PERF-4/CQ-3, PAT-3, PAT-4.
 - ARCH-2 (a comment in `scripts/lib/test-affected-paths.sh`) is left alone: open PR #14592 edits that file, and any edit flushes every record.
 - cto_spawns=1 (this phase)
 
