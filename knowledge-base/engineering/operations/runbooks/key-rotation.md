@@ -330,9 +330,9 @@ remaining action, run under per-command operator authorization (the App private 
    `GITHUB_APP_WEBHOOK_SECRET` in `soleur/prd` (see [github-app-provisioning.md](./github-app-provisioning.md) Step 4; uses `bc_curl`
    stdin transport, `GET /app` identity verification, bounded 401-only retry, and shredded `0600` RAM tmpfs — never paste secrets into
    argv or a log).
-2. Redeliver failed ops deliveries from the App's Advanced settings if needed, starting at the timestamp of the first container swap in
-   the run. GitHub does not retry on its own. How long it keeps deliveries available for redelivery is **UNVERIFIED** here: read GitHub's
-   "Handling failed webhook deliveries" documentation before relying on any retention figure.
+2. Redeliver nothing. The ops App's route has only acknowledged and dropped events since #14324, so a failed delivery loses nothing.
+   (Corrected 2026-12-23, #12158. The issue text of `scripts/key-rotate.sh` still asks for a redelivery: skip that part. The
+   customer App is different, see its own section below.)
 3. Close the `owner_step_pending` issue. A second `github_webhook_secret` rotate is refused (`owner_step_open`) while that issue is open.
 
 If the redeploy failed instead (`rotated_redeploy_failed`), do NOT update the App secret yet: re-dispatch the rotate first. The one

@@ -842,11 +842,19 @@ Time to effect: the push apply (109 to 370 s on this workflow) plus edge propaga
 What users see if `strict` goes wrong: Cloudflare error pages on every page, API call and WebSocket of `app.soleur.ai`, 525 (SSL handshake failed) or 526 (invalid SSL
 certificate). Browser-to-edge TLS is unaffected.
 
-**After any 525/526 window (rollback or break-glass): redeliver failed GitHub webhook deliveries.** GitHub does not retry a failed delivery, so every webhook that hit
-`app.soleur.ai` during the window is lost until it is redelivered (the App's Advanced tab, or `gh api` on the app hook's `deliveries` and `.../attempts` endpoints, for each
-delivery with a non-2xx status inside the window). Those endpoints (`GET /app/hook/deliveries`, `POST /app/hook/deliveries/{id}/attempts`) accept only a GitHub App
-JWT, not the CLI user token (a plain `gh api` gets 401): mint one with the inline Option B recipe in `github-app-provisioning.md` (no helper script exists yet),
-then call both with `-H "Authorization: Bearer <jwt>"`. The dashboard Advanced tab is the fallback.
+**After any 525/526 window (rollback or break-glass): redeliver the customer App's failed GitHub webhook deliveries.** GitHub does not retry a failed delivery, so
+every customer event that hit `app.soleur.ai` during the window (a push, a pull request, a CI run or an issue) is lost until it is redelivered. Rewritten
+2026-12-23 (#12158): the earlier text gave an API recipe that worked for the ops App only.
+
+- **Where:** `https://github.com/organizations/jikig-ai/settings/apps/soleur-customer`, section Advanced, Recent Deliveries.
+- **Who:** an agent opens the page with Playwright and lists the failed deliveries inside the window. The redelivery needs the owner's go. If GitHub asks for a
+  login or a 2FA code, the owner does the step in the browser.
+- **How long:** GitHub lists and redelivers only the deliveries of the past 3 days (GitHub docs, "Redelivering webhooks", read 2026-12-23). After that the event is
+  lost.
+- **Not the ops App:** its route (`/api/webhooks/github`) has only acknowledged and dropped events since #14324, so nothing in its list needs a redelivery,
+  whatever status the list shows.
+- **Not by API today:** Option B in `github-app-provisioning.md` reads the ops App's key and rewrites the live webhook secret. `scripts/bootstrap-customer-github-app.sh`
+  can sign for the customer App, but has no stage that lists or redelivers deliveries; do not run its `webhook-align` stage for this, it changes the webhook.
 
 ## Break-glass (OWNER ONLY; not agent-runnable)
 

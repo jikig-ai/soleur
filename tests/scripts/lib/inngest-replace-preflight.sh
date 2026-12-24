@@ -479,6 +479,9 @@ check_names() {
     for f in ${fs//.foreign=/ }; do foreign+=("$f"); done  # each already matched [A-Z0-9_]{1,64} in re_out
     if [ "$rc" -eq 0 ]; then
       [ "${#foreign[@]}" -eq 0 ] || { fault names-exec "the extracted check passed but reported foreign names" 0 "$berr"; return; }
+      # The boot check counts names and never asks for this one, but a boot without it is FATAL: refuse only what is doomed.
+      jq -e 'has("INNGEST_REDIS_LUKS_KEY")' "$PRIV/names.json" >/dev/null 2>&1 \
+        || { refuse names-luks-key "soleur-inngest/prd holds no INNGEST_REDIS_LUKS_KEY. A replace now would destroy the host, and the new one would stop at boot because it cannot open the Redis volume. Do not set a value by hand: follow runbook inngest-luks-cutover-6894.md section 5c, Doppler secret deleted."; return; }
       DETAIL="n_total=$n_total n_inngest=$n_inngest"
       return
     fi
