@@ -126,6 +126,9 @@ describe("W31 OpenCode BYOK settings surfaces (18 frames)", () => {
     await waitFor(() => {
       expect(screen.getByText(/Status could not be confirmed/i)).toBeTruthy();
     });
+    // Failed refresh must NOT hide an active legal hold or claim offboarding is "not started"
+    expect(screen.getByText(/Legal preservation hold active/i)).toBeTruthy();
+    expect(screen.getAllByText(/Status:\s*unconfirmed/i)).toHaveLength(4);
   });
 
   it("OpencodeConnectWizard enforces Layer 1 uncollapsed, Layer 2 aria-expanded region, key hygiene, 7 unchecked Step-2 boxes, and omits Start fresh validation on 04b", () => {
@@ -255,12 +258,14 @@ describe("W31 OpenCode BYOK settings surfaces (18 frames)", () => {
     );
   });
 
-  it("OpencodeBudgetPanel shows Spend unavailable instead of $0.00 when cap status is unavailable and renders stop new requests copy", () => {
-    render(
+  it("OpencodeBudgetPanel shows Spend unavailable across all tiles when statusUnavailable (even with monthlyCapMicroUsd=null) and formats negative currency cleanly", () => {
+    const { rerender } = render(
       <OpencodeBudgetPanel
         cap={{
           ...makeStatus().cap,
+          monthlyCapMicroUsd: null,
           effectiveExposureMicroUsd: 0,
+          settledActualMicroUsd: 0,
           statusUnavailable: true,
           periodUnknownExposureCount: 1,
         }}
@@ -268,10 +273,19 @@ describe("W31 OpenCode BYOK settings surfaces (18 frames)", () => {
       />,
     );
 
-    expect(screen.getAllByText("Spend unavailable")).toHaveLength(3);
+    expect(screen.getAllByText("Spend unavailable")).toHaveLength(4);
     expect(screen.queryByText("$0.00")).toBeNull();
     expect(screen.getByText(/stop new requests/i)).toBeTruthy();
     expect(screen.getByText(/Usage above reservation/i)).toBeTruthy();
-    expect(screen.getByText(/Remaining headroom/i)).toBeTruthy();
+    expect(screen.getByText(/Reservation headroom delta/i)).toBeTruthy();
+
+    rerender(
+      <OpencodeBudgetPanel
+        cap={makeStatus().cap}
+        policyProjection={projection}
+      />,
+    );
+    expect(screen.getByText("-$0.50")).toBeTruthy();
+    expect(screen.queryByText("$-0.50")).toBeNull();
   });
 });

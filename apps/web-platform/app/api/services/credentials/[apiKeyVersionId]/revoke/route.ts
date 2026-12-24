@@ -10,6 +10,7 @@ import {
 import { getDefaultOpencodeCredentialLifecycleService } from "@/server/opencode-credential-lifecycle";
 import {
   assertSafeLifecycleAllowed,
+  EMPTY_OPENCODE_WORKSPACE_PRESENCE,
   getDefaultOpencodeOffboardingService,
   reportOpencodeOffboardingFallback,
 } from "@/server/opencode-offboarding";
@@ -121,17 +122,7 @@ export async function POST(
     rolloutEnabled,
     presence: presenceResult.ok
       ? presenceResult.presence
-      : {
-          hasAnyRows: false,
-          hasCredentialVersions: false,
-          hasLeases: false,
-          hasResidencyPolicies: false,
-          hasAuthorizationGrants: false,
-          hasBudgetPolicies: false,
-          hasCapReservations: false,
-          hasUsageEvents: false,
-          hasOffboardingState: false,
-        },
+      : EMPTY_OPENCODE_WORKSPACE_PRESENCE,
   });
   if (!gate.allowed) {
     return noStoreJson(

@@ -14,6 +14,7 @@ interface OpencodeNoticeCardProps {
   policyProjection: OpencodeUiCopyProjection;
   hasActiveRun?: boolean;
   checkedAtIso?: string | null;
+  checkingStatus?: boolean;
   onReviewBinding?: () => void;
   onCheckStatus?: () => void;
   onCancelRun?: () => void;
@@ -26,6 +27,7 @@ export function OpencodeNoticeCard({
   policyProjection,
   hasActiveRun = false,
   checkedAtIso = null,
+  checkingStatus = false,
   onReviewBinding,
   onCheckStatus,
   onCancelRun,
@@ -144,6 +146,8 @@ export function OpencodeNoticeCard({
         <Button
           variant="outlined"
           type="button"
+          loading={checkingStatus}
+          loadingLabel="Checking saved status"
           onClick={onCheckStatus}
           className="min-h-11 px-3 py-2 text-sm"
         >

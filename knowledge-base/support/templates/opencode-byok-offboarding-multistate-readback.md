@@ -10,6 +10,7 @@ status: dark-at-merge
 
 > **OPERATOR-ONLY PREAMBLE (DO NOT COPY INTO CUSTOMER MESSAGE):**
 > **STOP: GDPR Art. 33 72-hour breach check & Art. 12(4) legal-hold check.**
+>
 > 1. Never report offboarding as `confirmed` unless ALL FOUR independent layers are `confirmed` AND `legalHoldActive === false`.
 > 2. If `legalHoldActive === true`, use the **Legal-Hold Pause Variant** below and NEVER disclose `legal_hold_reason_code`, `legal_hold_reference_id`, raw user IDs, or HMAC pseudonyms. Include `legal@jikigai.com` and `"Jikigai operates Soleur"` verbatim.
 
@@ -63,7 +64,7 @@ Current independent layer status:
 
 Erasure of affected workspace records is temporarily paused because a legal preservation obligation applies under applicable data-protection law. Local key access in Soleur can still be disabled, and you may revoke your API key directly in your OpenRouter dashboard at any time.
 
-To request details about this preservation hold or to exercise your rights (including your right to lodge a complaint with a supervisory authority such as CNIL), please contact legal@jikigai.com (Jikigai operates Soleur). Our operational support hours are Monday to Friday, 09:00–18:00 CET/CEST, and statutory data-protection response deadlines apply independently.
+To request details about this preservation hold or to exercise your rights (including your right to lodge a complaint with a supervisory authority such as CNIL or to seek a judicial remedy), please contact legal@jikigai.com (Jikigai operates Soleur). Our operational support hours are Monday to Friday, 09:00–18:00 CET/CEST, and statutory data-protection response deadlines apply independently.
 
 Best regards,
 The Soleur team (hello@soleur.ai)

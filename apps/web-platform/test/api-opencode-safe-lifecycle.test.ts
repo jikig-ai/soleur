@@ -524,6 +524,46 @@ describe("W38 + W31 consolidated status, safe_lifecycle API, and server copy pro
     const startRaw = await startRes.text();
     expect(startRaw).not.toContain("CASE-2026-CONFIDENTIAL");
     expect(startRaw).not.toContain("litigation_hold");
+
+    // 4. Recheck NEVER preserves stale layer1_local_state="confirmed" when a live credential exists
+    mockReadPresence.mockResolvedValueOnce({ ok: true, presence: NON_EMPTY_PRESENCE });
+    mockReadState.mockResolvedValueOnce({
+      ok: true,
+      state: makeOffboardingRow({
+        legal_hold_active: false,
+        layer1_local_state: "confirmed",
+      }),
+    });
+    mockListWorkspaceVersions.mockResolvedValueOnce({
+      ok: true,
+      versions: [
+        {
+          id: VERSION_ID,
+          workspaceId: WS_ID,
+          organizationId: ORG_ID,
+          status: "ACTIVE",
+        },
+      ],
+    });
+    mockListWorkspaceGrants.mockResolvedValueOnce({ ok: true, grants: [] });
+    mockRecordOffboardingTransition.mockResolvedValueOnce({
+      ok: true,
+      state: makeOffboardingRow({
+        legal_hold_active: false,
+        layer1_local_state: "pending",
+      }),
+    });
+    const recheckRes = await offboardPost(
+      new Request("https://app.soleur.ai/api/services/opencode/offboard", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ workspaceId: WS_ID, action: "recheck" }),
+      }),
+    );
+    expect(recheckRes.status).toBe(200);
+    expect(mockRecordOffboardingTransition).toHaveBeenLastCalledWith(
+      expect.objectContaining({ layer1LocalState: "pending" }),
+    );
   });
 
   it("POST /api/services/candidates/[credentialId] scrubs internal 'PR D' token while preserving code and 503", async () => {

@@ -50,7 +50,7 @@ export function buildOpencodeUiCopyProjection(): OpencodeUiCopyProjection {
     capAccountingLabels: Object.freeze({
       actual: "Settled spend",
       aboveReservation: "Usage above reservation",
-      headroomDelta: "Remaining headroom",
+      headroomDelta: "Reservation headroom delta",
       overageRule:
         "If settled spend exceeds a reservation, new requests remain paused until all four clearance steps pass: the request settles, any unknown-spend hold clears, monthly exposure returns within your cap (or your cap is raised), and your workspace status is re-checked.",
       unavailableLabel: "Spend unavailable",

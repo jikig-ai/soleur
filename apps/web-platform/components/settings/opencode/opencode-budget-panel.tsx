@@ -17,7 +17,7 @@ interface OpencodeBudgetPanelProps {
 
 function formatMicroUsd(microUsd: number): string {
   const usd = microUsd / 1_000_000;
-  return `$${usd.toFixed(2)}`;
+  return usd < 0 ? `-$${Math.abs(usd).toFixed(2)}` : `$${usd.toFixed(2)}`;
 }
 
 export function OpencodeBudgetPanel({
@@ -32,8 +32,11 @@ export function OpencodeBudgetPanel({
     cap.statusUnavailable ||
     cap.periodUnknownExposureCount > 0 ||
     cap.crossPeriodUnknownExposureCount > 0;
-  const monthlyCapUsd =
-    cap.monthlyCapMicroUsd !== null ? formatMicroUsd(cap.monthlyCapMicroUsd) : "$0.00";
+  const monthlyCapUsd = cap.statusUnavailable
+    ? policyProjection.capAccountingLabels.unavailableLabel
+    : cap.monthlyCapMicroUsd !== null
+      ? formatMicroUsd(cap.monthlyCapMicroUsd)
+      : "Not configured";
   const capExceeded =
     cap.monthlyCapMicroUsd === null ||
     cap.monthlyCapMicroUsd === 0 ||
@@ -74,7 +77,7 @@ export function OpencodeBudgetPanel({
                 {policyProjection.capAccountingLabels.unavailableLabel}
               </span>
             ) : (
-              formatMicroUsd(cap.effectiveExposureMicroUsd)
+              formatMicroUsd(cap.settledActualMicroUsd)
             )}
           </dd>
         </div>

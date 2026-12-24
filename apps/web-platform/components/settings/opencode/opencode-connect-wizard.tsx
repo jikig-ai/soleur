@@ -197,7 +197,7 @@ export function OpencodeConnectWizard({
           value={rawKey}
           onChange={(e) => setRawKey(e.target.value)}
           disabled={!hasConnectedRepo || submitting}
-          className="w-full rounded-lg border border-soleur-border-default bg-soleur-bg-base px-3 py-2.5 text-sm text-soleur-text-primary placeholder:text-soleur-text-muted"
+          className="w-full rounded-lg border border-soleur-border-default bg-soleur-bg-base px-3 py-2.5 text-base text-soleur-text-primary placeholder:text-soleur-text-muted md:text-sm"
         />
       </div>
 

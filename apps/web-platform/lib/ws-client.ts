@@ -1082,7 +1082,6 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
     dispatch({ type: "clear_streams" });
     clearAllTimeouts();
     setSessionConfirmed(false);
-    setUsageData(null);
 
     // Clean up any existing connection
     if (wsRef.current) {
@@ -1669,6 +1668,12 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
 
         case "session_started": {
           if (msg.conversationId) {
+            if (
+              realConversationIdRef.current &&
+              msg.conversationId !== realConversationIdRef.current
+            ) {
+              setUsageData(null);
+            }
             setRealConversationId(msg.conversationId);
             // #3448 PR2 (review fix): mirror to ref synchronously so a
             // first-turn Stop click that races the realConversationId
@@ -1707,6 +1712,12 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
         }
 
         case "session_resumed": {
+          if (
+            realConversationIdRef.current &&
+            msg.conversationId !== realConversationIdRef.current
+          ) {
+            setUsageData(null);
+          }
           setRealConversationId(msg.conversationId);
           // feat-stream-since-disconnect (#5273) — full transcript resume
           // rehydrates from persisted history; reset the replay cursor.
@@ -2276,6 +2287,7 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
     setRebindRefused(false);
     setDisconnectReason(undefined);
     setSessionConfirmed(false);
+    setUsageData(null);
     connect();
 
     return () => {

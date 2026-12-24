@@ -34,7 +34,7 @@ Recomputed directly from `knowledge-base/operations/expenses.md` (45 active rows
   - **Hetzner compute/disk delta:** `$0.00/mo` (`512 MiB` outbox is `2.50%` of the existing `20 GiB` `workspaces-luks` volume).
   - **Supabase compute delta:** `$0.00/mo` (`W10` measured `soleur-dev` Micro WAL at `0.0438 MiB/s` and disk I/O at `0.0344 MB/s`, `<2.5%` of Micro limits).
   - **W10 Capacity Verdict Preservation:** Host-local outbox is **`PASS`** (`429.3h` S1 / `143.1h` S2 at measured `579 B/ev`; `202.3h` S1 / `67.4h` S2 at conservative `1.2 KiB/ev`). Live Supabase EBS remains **`WARN`** (`rpcCommitP99Ms=344.913 ms > 200 ms` WARN threshold over WAN RTT; checkpoint sync `UNMEASURED`) — explicitly **not** promoted to `PASS` and must be re-verified from Hetzner `hel1` before live enablement.
-  - **Variable observability (Better Stack Logs Europe PAYG):** `$0.60–$1.20/mo` nominal per partner (`$1.56–$3.00/mo` armed worst-case ceiling if a full `512 MiB` outage buffer drains).
+  - **Variable observability (`W18` envelope):** Better Stack Logs Europe PAYG is `$0.60–$1.20/mo` nominal per partner (a full `512 MiB` outage drain fits within 1–2 whole-GB increments); the combined `W18` armed observability ceiling (Better Stack Logs + Sentry cron monitors) is `$1.56–$3.00/mo`, gated on separate CFO + `OD-09` approval.
   - **Variable LLM inference:** `$0.00` on Soleur's P&L (customer contracts and pays OpenRouter directly under BYOK; excluded from Soleur revenue/COGS to avoid EU VAT pass-through distortion on Jikigai SARL).
 
 ---
@@ -42,6 +42,7 @@ Recomputed directly from `knowledge-base/operations/expenses.md` (45 active rows
 ## 2. Parameterized Per-Partner Cost-to-Serve Sensitivity Matrix
 
 Evaluated against the `OD-06` **`<40%` cost-to-serve** hypothesis across:
+
 - **Illustrative internal platform fee bands (`OD-10`, not public prices):** `$100/mo`, `$250/mo`, `$500/mo`
 - **Shadow-priced engineering/support labor:** `$50/h`, `$100/h`, `$150/h`
 - **Monthly operational & support touch-time per partner:** `1.0h` (low), `2.5h` (base), `5.0h` (high)
@@ -78,3 +79,5 @@ Evaluated against the `OD-06` **`<40%` cost-to-serve** hypothesis across:
 2. **Minimum viable touch-time ceiling:** At `$100/h` shadow labor, clearing `<40%` at `$250/mo` requires `<= 0.91h/mo` of support/ops time; at `$500/mo`, clearing `<40%` requires `<= 1.84h/mo` (`<= 1.22h/mo` at `$150/h`).
 3. **Why `W38` + `W31` + `W40` self-service is load-bearing:** Self-service local revocation, four-layer offboarding read-back, and placeholder-ready support templates exist specifically to drive partner touch-time below `1.0h/mo`.
 4. **Fixed-floor amortization remains separate:** The `$380.74/mo` fixed platform COGS floor is shared across all workspaces and is not allocated to individual dark-phase BYOK exception trials. Revisit fixed-floor allocation and Wave 3 tooling step-ups (Better Stack seats, Doppler paid, GitHub Team 4 seats) before Paid Partner #2+.
+5. **`attempts>1` mismatch accounting & defect treatment:** Any run where upstream attempts exceed `1` (`upstreamAttempts !== 1`) is classified as an internal reliability defect, never silently billed as normal billable usage, and routed to CTO incident review + `UNKNOWN_EXPOSURE` settlement reconciliation before resuming new requests.
+6. **Vendor headroom cliffs (`opencode-stage3-wbs-v2.5.md`):** Live `expenses.md` headroom cliffs remain active constraints prior to Paid Partner #2+: Better Stack heartbeats at `18/23` (moving to `19/20` active slots once `factory_runner_stg` arms, leaving `1` slot before a `+$20.00/mo` 10-pack cliff), Better Stack uptime monitors at `10/10` (`0` headroom), Sentry cron monitors at `29` declared (`28` billable within `$75/mo` shared PAYG cap), and standby `web-2` (`$22.83/mo`) remaining `approved-not-billing`. Exact founder figure lock remains deferred until `W28` measures live cost per run before Partner #1.

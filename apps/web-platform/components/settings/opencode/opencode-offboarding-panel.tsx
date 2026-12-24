@@ -3,10 +3,10 @@
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import type {
+  OpencodeOffboardingCustomerSummary,
   OpencodeUiCopyProjection,
   OpencodeViewerRole,
 } from "@/lib/opencode-ui-types";
-import type { OpencodeOffboardingCustomerSummary } from "@/server/opencode-offboarding";
 
 export type OffboardingAction =
   | "start"
@@ -18,6 +18,7 @@ interface OpencodeOffboardingPanelProps {
   workspaceId: string;
   viewerRole: OpencodeViewerRole;
   offboarding: OpencodeOffboardingCustomerSummary | null;
+  statusConfirmed?: boolean;
   policyProjection: OpencodeUiCopyProjection;
   onAction: (action: OffboardingAction) => Promise<void>;
 }
@@ -32,6 +33,7 @@ export function OpencodeOffboardingPanel({
   workspaceId,
   viewerRole,
   offboarding,
+  statusConfirmed = true,
   policyProjection,
   onAction,
 }: OpencodeOffboardingPanelProps) {
@@ -101,8 +103,10 @@ export function OpencodeOffboardingPanel({
           <div className="font-medium text-soleur-text-primary">
             Layer 1 — Local Soleur keys &amp; grants
           </div>
-          <div className={`mt-1 text-xs font-medium ${layerTone(offboarding?.layer1LocalState ?? "pending")}`}>
-            Status: {offboarding?.layer1LocalState ?? "not started"}
+          <div
+            className={`mt-1 text-xs font-medium ${layerTone(statusConfirmed ? (offboarding?.layer1LocalState ?? "pending") : "unknown")}`}
+          >
+            Status: {statusConfirmed ? (offboarding?.layer1LocalState ?? "not started") : "unconfirmed"}
           </div>
         </div>
 
@@ -110,8 +114,13 @@ export function OpencodeOffboardingPanel({
           <div className="font-medium text-soleur-text-primary">
             Layer 2 — OpenRouter provider revocation
           </div>
-          <div className={`mt-1 text-xs font-medium ${layerTone(offboarding?.layer2ProviderState ?? "pending")}`}>
-            Status: {offboarding?.layer2ProviderState ?? "pending customer action"}
+          <div
+            className={`mt-1 text-xs font-medium ${layerTone(statusConfirmed ? (offboarding?.layer2ProviderState ?? "pending") : "unknown")}`}
+          >
+            Status:{" "}
+            {statusConfirmed
+              ? (offboarding?.layer2ProviderState ?? "pending customer action")
+              : "unconfirmed"}
           </div>
           <p className="mt-1 text-xs text-soleur-text-secondary">
             Revoke your key in your OpenRouter dashboard (allow{" "}
@@ -123,8 +132,10 @@ export function OpencodeOffboardingPanel({
           <div className="font-medium text-soleur-text-primary">
             Layer 3 — Spend settlement &amp; open holds
           </div>
-          <div className={`mt-1 text-xs font-medium ${layerTone(offboarding?.layer3SettlementState ?? "pending")}`}>
-            Status: {offboarding?.layer3SettlementState ?? "pending check"}
+          <div
+            className={`mt-1 text-xs font-medium ${layerTone(statusConfirmed ? (offboarding?.layer3SettlementState ?? "pending") : "unknown")}`}
+          >
+            Status: {statusConfirmed ? (offboarding?.layer3SettlementState ?? "pending check") : "unconfirmed"}
           </div>
         </div>
 
@@ -132,8 +143,10 @@ export function OpencodeOffboardingPanel({
           <div className="font-medium text-soleur-text-primary">
             Layer 4 — Continuing backup &amp; audit retention
           </div>
-          <div className={`mt-1 text-xs font-medium ${layerTone(offboarding?.layer4RetentionState ?? "pending")}`}>
-            Status: {offboarding?.layer4RetentionState ?? "disclosed"}
+          <div
+            className={`mt-1 text-xs font-medium ${layerTone(statusConfirmed ? (offboarding?.layer4RetentionState ?? "pending") : "unknown")}`}
+          >
+            Status: {statusConfirmed ? (offboarding?.layer4RetentionState ?? "disclosed") : "unconfirmed"}
           </div>
           <p className="mt-1 text-xs text-soleur-text-secondary">
             {policyProjection.auditRetention.layer4Summary}

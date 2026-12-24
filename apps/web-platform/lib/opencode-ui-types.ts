@@ -8,6 +8,7 @@ import type {
   OpencodeOffboardingCustomerSummary,
   OpencodeWorkspacePresence,
 } from "@/server/opencode-offboarding";
+export type { OpencodeOffboardingCustomerSummary };
 import type {
   OpencodeAllowedRegion,
   OpencodeResidencyDataClass,

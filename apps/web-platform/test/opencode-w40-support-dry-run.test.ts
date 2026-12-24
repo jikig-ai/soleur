@@ -73,6 +73,7 @@ describe("W40 support readiness & W39 unit economics dark dry run", () => {
     expect(md).toMatch(/09:00[–-]18:00\s+CET\/CEST/);
     expect(md).toMatch(/Art\.\s*33.*72/i);
     expect(md).toMatch(/Art\.\s*12\(3\)/i);
+    expect(md).toMatch(/judicial remedy/i);
     expect(md).toMatch(/30-day/i);
     expect(md).toMatch(/CTO/i);
     expect(md).toMatch(/zero-SSH|without SSH|no SSH/i);
@@ -107,6 +108,7 @@ describe("W40 support readiness & W39 unit economics dark dry run", () => {
     const offboardingMd = readFileSync(TEMPLATE_PATHS[3], "utf8");
     expect(offboardingMd).toContain("legal@jikigai.com");
     expect(offboardingMd).toContain("Jikigai operates Soleur");
+    expect(offboardingMd).toMatch(/judicial remedy/i);
     expect(offboardingMd).toMatch(/Layer 1/i);
     expect(offboardingMd).toMatch(/Layer 2/i);
     expect(offboardingMd).toMatch(/Layer 3/i);

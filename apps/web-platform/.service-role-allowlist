@@ -467,3 +467,9 @@ apps/web-platform/server/opencode-credential-lifecycle.ts
 apps/web-platform/server/opencode-residency-policy.ts
 apps/web-platform/server/customer-authorization.ts
 apps/web-platform/server/opencode-cap-ledger.ts
+
+# 2026-12-24 (#14404 Stage-2.5b, W38) — PERMANENT: OpenCode 4-layer offboarding & presence read-back store
+# (migration 212, dark behind feature flag). Calls strictly service_role-only SECURITY DEFINER RPCs
+# (`read_opencode_workspace_presence`, `read_opencode_offboarding_state`, `upsert_opencode_offboarding_state`,
+# `set_opencode_legal_hold`, `has_active_opencode_legal_hold_for_user`) over zero-policy RLS tables.
+apps/web-platform/server/opencode-offboarding.ts

@@ -15,6 +15,7 @@ import {
 } from "@/server/opencode-credential-lifecycle";
 import {
   assertSafeLifecycleAllowed,
+  EMPTY_OPENCODE_WORKSPACE_PRESENCE,
   getDefaultOpencodeOffboardingService,
   reportOpencodeOffboardingFallback,
   toCustomerOffboardingSummary,
@@ -135,17 +136,7 @@ export async function POST(request: Request) {
     rolloutEnabled,
     presence: presenceResult.ok
       ? presenceResult.presence
-      : {
-          hasAnyRows: false,
-          hasCredentialVersions: false,
-          hasLeases: false,
-          hasResidencyPolicies: false,
-          hasAuthorizationGrants: false,
-          hasBudgetPolicies: false,
-          hasCapReservations: false,
-          hasUsageEvents: false,
-          hasOffboardingState: false,
-        },
+      : EMPTY_OPENCODE_WORKSPACE_PRESENCE,
   });
   if (!gate.allowed) {
     return noStoreJson(
@@ -225,10 +216,17 @@ export async function POST(request: Request) {
       layer1LocalState = "failed";
     }
   } else {
-    layer1LocalState =
-      liveVersions.length === 0 && activeGrants.length === 0
-        ? "confirmed"
-        : existing?.layer1_local_state ?? "pending";
+    if (liveVersions.length === 0 && activeGrants.length === 0) {
+      layer1LocalState = "confirmed";
+    } else if (
+      existing?.layer1_local_state === "partial" ||
+      existing?.layer1_local_state === "failed"
+    ) {
+      layer1LocalState = existing.layer1_local_state;
+    } else {
+      // Never preserve stale 'confirmed' when live credentials or ACTIVE grants exist.
+      layer1LocalState = "pending";
+    }
   }
 
   let layer2ProviderState: OpencodeLayerState;

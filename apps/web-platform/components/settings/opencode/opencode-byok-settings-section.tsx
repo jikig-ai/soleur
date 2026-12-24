@@ -2,6 +2,7 @@
 
 import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { PENDING_WATCHDOG_MS } from "@/lib/pending-timing";
 import type {
   OpencodeCustomerCredentialVersion,
   OpencodeSettingsMode,
@@ -43,6 +44,7 @@ export function OpencodeByokSettingsSection({
   );
   const [statusConfirmed, setStatusConfirmed] = useState(true);
   const [checkingStatus, setCheckingStatus] = useState(false);
+  const checkingStatusRef = useRef(false);
   const [activeSubPanel, setActiveSubPanel] = useState<"summary" | "details">(
     "details",
   );
@@ -51,13 +53,22 @@ export function OpencodeByokSettingsSection({
     mode: "revoke_local" | "delete_local";
   } | null>(null);
 
-  const checkSavedStatus = async () => {
+  const createWatchdogSignal = () =>
+    typeof AbortSignal !== "undefined" &&
+    typeof AbortSignal.timeout === "function"
+      ? AbortSignal.timeout(PENDING_WATCHDOG_MS)
+      : undefined;
+
+  const checkSavedStatus = async (signal?: AbortSignal) => {
+    if (checkingStatusRef.current) return;
+    checkingStatusRef.current = true;
     setCheckingStatus(true);
     try {
       const res = await fetch("/api/services/opencode/status", {
         method: "GET",
         headers: { "x-soleur-workspace-id": workspaceId },
         cache: "no-store",
+        signal: signal ?? createWatchdogSignal(),
       });
       if (!res.ok) {
         // Clear stale green badges on failed read-back.
@@ -74,11 +85,12 @@ export function OpencodeByokSettingsSection({
     } catch {
       setStatusConfirmed(false);
     } finally {
+      checkingStatusRef.current = false;
       setCheckingStatus(false);
     }
   };
 
-  const handleConfirmRevokeOrDelete = async () => {
+  const handleConfirmRevokeOrDelete = async (signal?: AbortSignal) => {
     if (!dialogTarget) {
       return { ok: false as const, message: "No credential selected." };
     }
@@ -91,6 +103,7 @@ export function OpencodeByokSettingsSection({
           workspaceId,
           mode: dialogTarget.mode,
         }),
+        signal: signal ?? createWatchdogSignal(),
       },
     );
     if (!res.ok) {
@@ -103,7 +116,7 @@ export function OpencodeByokSettingsSection({
       localState: string;
       providerState: string;
     };
-    await checkSavedStatus();
+    await checkSavedStatus(signal);
     return {
       ok: true as const,
       localState: data.localState,
@@ -112,15 +125,17 @@ export function OpencodeByokSettingsSection({
   };
 
   const handleOffboardAction = async (action: OffboardingAction) => {
+    const signal = createWatchdogSignal();
     const res = await fetch("/api/services/opencode/offboard", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ workspaceId, action }),
+      signal,
     });
     if (!res.ok) {
       throw new Error("offboard_failed");
     }
-    await checkSavedStatus();
+    await checkSavedStatus(signal);
   };
 
   const handleReturnToServices = () => {
@@ -257,7 +272,8 @@ export function OpencodeByokSettingsSection({
             <OpencodeOffboardingPanel
               workspaceId={workspaceId}
               viewerRole={status?.viewerRole ?? "member"}
-              offboarding={statusConfirmed ? (status?.offboarding ?? null) : null}
+              offboarding={status?.offboarding ?? null}
+              statusConfirmed={statusConfirmed}
               policyProjection={policyProjection}
               onAction={handleOffboardAction}
             />
@@ -281,7 +297,8 @@ export function OpencodeByokSettingsSection({
               variant="safety_pause"
               policyProjection={policyProjection}
               checkedAtIso={status?.checkedAtIso ?? null}
-              onCheckStatus={checkSavedStatus}
+              checkingStatus={checkingStatus}
+              onCheckStatus={() => void checkSavedStatus()}
               onErase={handleErase}
               onReturnToServices={handleReturnToServices}
             />

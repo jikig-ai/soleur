@@ -72,6 +72,7 @@ CREATE TABLE IF NOT EXISTS public.opencode_offboarding_states (
     )
     OR (
       legal_hold_active = true
+      AND layer4_retention_state <> 'confirmed'
       AND legal_hold_reason_code IS NOT NULL
       AND legal_hold_reference_id IS NOT NULL
       AND legal_hold_set_at IS NOT NULL
@@ -493,6 +494,7 @@ DECLARE
   v_existing public.opencode_offboarding_states;
   v_row public.opencode_offboarding_states;
   v_effective_overall text;
+  v_effective_layer4 text;
   v_completed_at timestamptz;
 BEGIN
   IF auth.uid() IS NOT NULL THEN
@@ -519,15 +521,24 @@ BEGIN
    FOR UPDATE;
 
   v_effective_overall := p_overall_status;
-  IF FOUND AND v_existing.legal_hold_active = true AND v_effective_overall = 'confirmed' THEN
-    RAISE EXCEPTION 'opencode_offboarding: cannot confirm while legal hold is active' USING ERRCODE = '42501';
+  v_effective_layer4 := p_layer4_retention_state;
+  IF FOUND AND v_existing.legal_hold_active = true THEN
+    IF v_effective_overall = 'confirmed' THEN
+      RAISE EXCEPTION 'opencode_offboarding: cannot confirm while legal hold is active' USING ERRCODE = '42501';
+    END IF;
+    -- Under advisory lock + FOR UPDATE, never let a stale pre-lock read overwrite
+    -- an active legal hold's layer4_retention_state='pending' or promote overall_status.
+    v_effective_layer4 := 'pending';
+    IF v_effective_overall <> 'failed' THEN
+      v_effective_overall := 'pending';
+    END IF;
   END IF;
 
   IF v_effective_overall = 'confirmed' THEN
     IF p_layer1_local_state <> 'confirmed'
        OR p_layer2_provider_state <> 'confirmed'
        OR p_layer3_settlement_state <> 'confirmed'
-       OR p_layer4_retention_state <> 'confirmed' THEN
+       OR v_effective_layer4 <> 'confirmed' THEN
       RAISE EXCEPTION 'opencode_offboarding: all 4 layers must be confirmed' USING ERRCODE = '22023';
     END IF;
     v_completed_at := now();
@@ -541,9 +552,13 @@ BEGIN
            layer1_local_state = p_layer1_local_state,
            layer2_provider_state = p_layer2_provider_state,
            layer3_settlement_state = p_layer3_settlement_state,
-           layer4_retention_state = p_layer4_retention_state,
+           layer4_retention_state = v_effective_layer4,
            provider_revocation_target_at = COALESCE(v_existing.provider_revocation_target_at, p_provider_revocation_target_at),
-           provider_revocation_confirmed_at = COALESCE(p_provider_revocation_confirmed_at, v_existing.provider_revocation_confirmed_at),
+           provider_revocation_confirmed_at = CASE
+             WHEN p_layer2_provider_state = 'confirmed'
+               THEN COALESCE(p_provider_revocation_confirmed_at, v_existing.provider_revocation_confirmed_at)
+             ELSE NULL
+           END,
            payload_sha256 = p_payload_sha256,
            updated_at = now(),
            completed_at = v_completed_at

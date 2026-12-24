@@ -15,13 +15,14 @@ status: dark-at-merge
 ## 1. Operating Hours, Non-SLA Targets & Statutory Supremacy
 
 - **Operational Support Hours:** Monday to Friday, `09:00–18:00 CET/CEST` (France public holidays observe reduced coverage; no weekend operational rotation during evaluation cohorts).
-- **Non-SLA Operational Targets (Best-Effort Only):**
-  - Initial acknowledgment: within `4 business hours` (`09:00–18:00 CET/CEST`).
+- **Non-SLA Operational Targets (Best-Effort Only — extends `knowledge-base/engineering/operations/runbooks/segment-b-takeover-offboarding.md`):**
+  - Initial acknowledgment: within `<= 1 business day` (target `4 business hours`, `09:00–18:00 CET/CEST`).
   - Incident status update cadence: every `4 hours` during active mitigation (during business hours, or continuously for Sev-1 security/privacy incidents).
+  - Offboarding coordination target: `5 business days` (best-effort operational target; local Soleur key revocation is immediate, and OpenRouter dashboard revocation propagation target is `300 seconds`).
   - Cohort evaluation window: **`30-day`** fixed cohort clock with scheduled Day-14 midpoint check-in and Day-30 exit/renewal checkpoint.
 - **Statutory Supremacy (Non-Negotiable):** Operational support hours and non-SLA targets are **strictly subordinate** to statutory GDPR timelines:
   - **GDPR Art. 33 (Personal Data Breach):** `72-hour` supervisory authority notification clock runs **24/7** regardless of CET/CEST business hours or holidays. Any suspected credential exposure, cross-tenant read, or unapproved data egress immediately triggers CTO + CLO escalation.
-  - **GDPR Art. 12(3) / Art. 12(4) (Data Subject Rights & Legal-Hold Refusal/Pause):** `1-month` statutory response clock runs continuously; legal-hold pauses must issue an Art. 12(4) notice citing `legal@jikigai.com` (`Jikigai operates Soleur`) and the right to lodge a complaint with CNIL.
+  - **GDPR Art. 12(3) / Art. 12(4) (Data Subject Rights & Legal-Hold Refusal/Pause):** `1-month` statutory response clock runs continuously; legal-hold pauses must issue an Art. 12(4) notice citing `legal@jikigai.com` (`Jikigai operates Soleur`), the right to lodge a complaint with a supervisory authority (CNIL), and the right to seek a judicial remedy.
 
 ---
 

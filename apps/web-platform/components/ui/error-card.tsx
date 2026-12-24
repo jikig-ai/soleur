@@ -28,7 +28,7 @@ export function ErrorCard({
   onDismiss,
 }: ErrorCardProps) {
   return (
-    <div role="alert" className="relative rounded-xl border border-red-900/50 bg-red-950/20 p-5">
+    <div role="alert" className="relative rounded-xl border border-red-300 bg-red-50/80 p-5 dark:border-red-900/50 dark:bg-red-950/20">
       {onDismiss && (
         <Button
           variant="ghost"
@@ -53,7 +53,7 @@ export function ErrorCard({
           </svg>
         </Button>
       )}
-      <h3 className="mb-1 pr-8 text-sm font-semibold text-red-700 dark:text-red-400">{title}</h3>
+      <h3 className="mb-1 pr-8 text-sm font-semibold text-red-800 dark:text-red-400">{title}</h3>
       <p className="pr-8 text-sm text-soleur-text-secondary">{message}</p>
       <div className="mt-3 flex gap-2">
         {onRetry && (
