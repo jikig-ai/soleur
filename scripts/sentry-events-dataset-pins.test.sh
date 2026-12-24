@@ -175,7 +175,7 @@ direct|scripts/followthroughs/phase3-ga-soak-5274.sh|/organizations/${ORG}/event
 direct|scripts/followthroughs/reconcile-ff-only-sentry-4977.sh|/organizations/${ORG}/events/?dataset=errors&query=${QUERY_ENC}&statsPeriod=24h&per_page=10&field=title&field=timestamp&field=level&sort=-timestamp|1
 direct|scripts/followthroughs/workspaces-luks-soak-6604.sh|/organizations/${ORG}/events/?dataset=errors&query=${QUERY_ENC}&statsPeriod=${SOAK_DAYS}d&per_page=10&field=title&field=timestamp&sort=-timestamp|1
 direct|scripts/followthroughs/zot-soak-6122.sh|/organizations/${ORG}/events/?dataset=errors&query=${enc}&start=${START}&end=${END}&per_page=100&field=title&field=timestamp|1
-spans|scripts/followthroughs/cwv-field-rum-9178.sh|/organizations/${ORG}/events/?dataset=spans&query=${QUERY_ENC}&start=${START}&end=${END}&per_page=100&field=transaction&field=timestamp&field=transaction.op&field=measurements.lcp&field=measurements.fcp&field=measurements.cls&field=measurements.inp&field=measurements.ttfb|1
+spans|scripts/followthroughs/cwv-field-rum-9178.sh|/organizations/${ORG}/events/?dataset=spans&query=${QUERY_ENC}&start=${START}&end=${END}&per_page=100&field=transaction&field=timestamp&field=transaction.op&field=measurements.lcp&field=measurements.fcp&field=measurements.cls&field=measurements.inp&field=measurements.ttfb&field=release&field=user.email&field=user.ip&field=user.id&sort=-timestamp|1
 spans|scripts/followthroughs/dashboard-cold-tiers-8978.sh|/organizations/${ORG}/events/?dataset=spans&query=${QUERY_ENC}&statsPeriod=24h&per_page=10&field=transaction&field=timestamp&field=span.duration&sort=-timestamp|1
 control|scripts/followthroughs/dispatch-recovery-sweeper-11211.sh|/organizations/jikigai-eu/events/?query=feature%3Aspawn-agent|2
 control|tests/scripts/lib/bastion-host-replace-gate.sh|/organizations/jikigai-eu/events/?query=${enc}&statsPeriod=48h&dataset=errors&per_page=100&sort=-timestamp&field=timestamp&field=stage&field=host_name&field=host_id&field=detail|1
@@ -552,7 +552,7 @@ python3 - "$WORK/cwv-query-rebound/cwv-field-rum-9178.sh" <<'PY'
 import sys
 p = sys.argv[1]
 s = open(p, encoding="utf-8").read()
-needle = "QUERY='transaction:/dashboard is_transaction:true (transaction.op:pageload OR transaction.op:navigation)'\n"
+needle = 'QUERY="${ROUTE_FILTER}${RELEASE_FILTER:+ ${RELEASE_FILTER}} is_transaction:true ${OP_CLAUSE}"\n'
 s = s.replace(needle, needle + "QUERY='transaction:/other'\n", 1)
 open(p, "w", encoding="utf-8").write(s)
 PY
@@ -565,7 +565,7 @@ python3 - "$WORK/cwv-query-printf-rebound/cwv-field-rum-9178.sh" <<'PY'
 import sys
 p = sys.argv[1]
 s = open(p, encoding="utf-8").read()
-needle = "QUERY='transaction:/dashboard is_transaction:true (transaction.op:pageload OR transaction.op:navigation)'\n"
+needle = 'QUERY="${ROUTE_FILTER}${RELEASE_FILTER:+ ${RELEASE_FILTER}} is_transaction:true ${OP_CLAUSE}"\n'
 s = s.replace(needle, needle + 'printf -v QUERY "%s" "transaction:/other"\n', 1)
 open(p, "w", encoding="utf-8").write(s)
 PY
@@ -1470,9 +1470,9 @@ python3 - "$WORK/cwv-ansi-c-retired-title/cwv-field-rum-9178.sh" <<'PY'
 import sys
 p = sys.argv[1]
 s = open(p, encoding="utf-8").read()
-needle = 'field=measurements.ttfb"'
+needle = '&field=user.id&sort=-timestamp"'
 ansi = "$" + chr(39) + r"&fie\x6cd=title" + chr(39)
-replacement = 'field=measurements.ttfb"' + ansi
+replacement = '&field=user.id&sort=-timestamp"' + ansi
 assert needle in s
 s = s.replace(needle, replacement, 1)
 open(p, "w", encoding="utf-8").write(s)

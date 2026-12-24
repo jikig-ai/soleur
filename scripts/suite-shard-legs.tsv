@@ -2,7 +2,7 @@
 # n=12
 # generated-from-run=incremental
 # generated-from-runs=incremental
-# default-weight-ms=1729
+# default-weight-ms=1723
 # generated-at=2026-12-14T09:50:41Z
 # generator=regenerate-shard-manifest.py v3
 # regen: python3 scripts/regenerate-shard-manifest.py --incremental --write   # suite added/removed; --runs 5 --write rebalances
@@ -678,6 +678,8 @@ scripts/monitor-streak-state	1
 scripts/no-dangling-committed-symlinks	5
 scripts/opencode-telemetry-deadman	8
 scripts/opencode-telemetry-quota-monitor	8
+scripts/openrouter-cwv-field-rum-14417	8
+scripts/openrouter-dpa-transition-14416	8
 scripts/orphan-process-reaper	4
 scripts/orphan-process-reaper-mutations	8
 scripts/plugin-delivery-canary	7
