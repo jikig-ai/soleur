@@ -40,3 +40,4 @@
 - Fix round 1 on `6bf5ad719b`: 7 of 7 seats reported, 0 P1. Answers: rows A1 to A7. The build-limit date was corrected too.
 - Verification seat on `d3e6d9800e`: 0 P1, 1 P2, 2 P3. Answers: rows V-1 to V-3. An escalated panel over the fix range follows.
 - Escalated panel on `85715ad8e3`: 4 of 4 seats, 0 P1. The new dispatch steps contradicted the red-run runbook and are gone. Answers: rows W-1 to W-5.
+- Second escalated panel on `bdcb8d2467`: 4 of 4 seats, 0 P1, 3 P2. Answers: rows X-1 to X-8. The escalation cap is reached; one seat reads the last edit.

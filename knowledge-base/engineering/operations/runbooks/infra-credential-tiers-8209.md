@@ -1568,9 +1568,10 @@ written before the cutover):
    already have created the secret):
    `gh secret list --repo jikig-ai/soleur --json name --jq '[.[]|select(.name=="DOPPLER_TOKEN_INNGEST_FLIP_READ")]|length'`
    must print `1`. No output means the read failed: read again. Dispatch no host replace before it prints `1`: the reverted
-   job would read an empty secret. If it prints `0`, check that the revert restored the `-target` line (step 1), then follow
-   § Re-running in `apply-web-platform-infra-red-run.md`. It is the only way to a new apply; a create needs no ack, so the
-   dispatch it allows is enough. Do not re-run the old run.
+   job would read an empty secret. If it prints `0` and the revert did not restore the
+   `-target` line (step 1), a PR restores it, on its own owner go, and its apply creates the secret. If the line is there,
+   follow § Re-running in `apply-web-platform-infra-red-run.md`. It is the only way to a new apply; a create needs no ack,
+   so the dispatch it allows is enough. Do not re-run the old run.
 3. Delete the Tier-B key with the command below, then confirm with a names-only read that the name is absent.
 4. Revert PR 1.
 
@@ -1601,9 +1602,10 @@ ack counts only for that one push, and a `manual-rerun` dispatch cannot carry it
 If that push's apply is displaced or fails, do not re-run it: follow § Re-running in `apply-web-platform-infra-red-run.md`.
 Run the command above again first, because it decides what the fix PR carries:
 
-- `0`: the secret is gone. No ack is needed for it; go to the last sentence for the line.
+- `0`: the secret is gone. No ack is needed for it; a follow-up PR removes the `-target` line again.
 - `1`: later infrastructure applies stop at the destroy guard. The fix PR is another acked PR on a push path. It releases
-  every pending destroy, so the owner's go must name each one on the drift list not marked "will not run".
+  every pending destroy, so the owner's go must name each one on the drift list not marked "will not run". Never ack while
+  a reboot-forcing update or a host retirement is on that list and not marked "will not run".
 
 If the apply is green but planned no destroy and the command still prints `1`, state does not hold the secret: delete it with
 `gh secret delete DOPPLER_TOKEN_INNGEST_FLIP_READ --repo jikig-ai/soleur`, on its own owner go. Once the command prints

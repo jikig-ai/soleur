@@ -155,7 +155,9 @@ from `ruleset-ci-required.tf` **and** re-add the `CodeQL` `required_check` (with
 `integration_id = var.codeql_integration_id`). Auto-apply reverts to the pre-queue
 behaviour. Adding a required check and dropping the queue block are both `0 destroy`, so
 leave `[ack-destroy]` out: it would release any destroy still pending from an earlier
-apply. The ADR-032 2026-06-30 kill switch ran in about
+apply. If the apply stops at the destroy guard, that older destroy is why: see "Enqueue
+read" in `knowledge-base/engineering/operations/runbooks/apply-web-platform-infra-job-rationale.md`.
+The ADR-032 2026-06-30 kill switch ran in about
 four minutes. If the queue is stalled, merge the rollback with `gh pr merge --admin`
 (`plugins/soleur/scripts/admin-merge-ready.sh` is the readiness gate); if the admin
 bypass also fails, PUT the queue-less payload (the DR script's jq-built payload minus the

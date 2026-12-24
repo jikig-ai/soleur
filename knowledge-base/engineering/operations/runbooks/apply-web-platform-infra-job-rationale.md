@@ -1175,8 +1175,8 @@ Kill switch: include `[skip-web-platform-apply]` on its own line in the merge
 commit message to skip auto-apply for that merge. Any-commit reach (CTO-ruled
 2026-11-09): the token counts on its own line in ANY of the push's commit
 messages, not only the tip — a merge-queue coalesce cannot bury it. A
-wrongly-suppressed apply is recoverable via the `manual-rerun` dispatch (on
-dispatch `head_commit` is absent so the token cannot arm). Note the carrier is
+wrongly-suppressed apply is recoverable only through § Re-running in
+`apply-web-platform-infra-red-run.md` (on dispatch `head_commit` is absent so the token cannot arm). Note the carrier is
 the whole message: a bare token line inside a code fence DOES fire (only
 `>`-quoted lines and mid-line text are protected by the own-line anchor).
 
@@ -1213,15 +1213,18 @@ If it finished and the job is not at `success`, do not enqueue: a destroy may be
   skip token suppressed as evicted, but its cause is cleared only when the owner has decided on the change it held back:
   any new apply releases that change.
 - Sentry, GitHub, rundevoo: follow the failure issue if the run filed one. Otherwise clear the cause, land a PR without an
-  ack on a push path of that workflow, and read its run. That apply also releases what a skip token held back.
-- Never ack a reboot-forcing update or a host retirement that the guard refuses.
+  ack on a push path of that workflow, and read its run: it succeeds, or it stops at the destroy guard and shows what is
+  pending (Sentry and rundevoo: already in the destroy check on the PR). If a skip token held a change back, the owner
+  decides on that change first, because that apply releases it.
+- Never ack while a reboot-forcing update or a host retirement is pending. The exception below does not cover it.
 
 Only exception: the owner's go for your PR names every pending destroy, replacement and nested removal.
 
 - Web-platform: your PR is the one fix PR of § Re-running, and the names are those on its drift list not marked "will not
   run".
-- The other three: the names match the count in the error line of the newest push run. The list under that line can leave
-  out replacements and nested removals.
+- The other three: the names match the count in the error line of the newest push run, or of the destroy check on the PR
+  without an ack. The list under that line can leave out replacements and nested removals. If you cannot name them all,
+  stop.
 
 An entry that joins BEHIND an acked PR: what decides is whether it can share your push. Keep your place, and
 record the read, when all three hold on a live read:
@@ -1247,8 +1250,11 @@ After the merge, check two things:
   path of `apply-deploy-pipeline-fix.yml` (for example `server.tf`), that run usually goes first and yours waits. While it
   is pending, a later push can displace it: merge and dispatch nothing into the group, and watch until it starts. Read it to
   the end. If it is displaced or fails, take the route for a run not at `success` above (web-platform: never the Re-run
-  button). Check first whether the destroy happened. If it did not, it is still pending and later applies stop at the
-  destroy guard: the fix PR must carry the ack again. If it did, the fix PR carries no ack.
+  button). Check first whether the destroy happened: read the run's apply step, or read the resource itself. If it did, the
+  next PR carries no ack. If it did not, the destroy is still pending and later applies stop at the destroy guard.
+  Web-platform: the fix PR carries the ack again. GitHub and rundevoo: the PR without an ack goes first, and the count in
+  its refusal is what the acked PR's go must match. Sentry: follow its failure issue; if the run filed none, do as for
+  GitHub and rundevoo.
 
 **Why:** #14562 — #14613 joined behind it twice. Measured 2026-12-24: all 606 pushes to `main` from 2026-11-10 to that
 reading carried one commit (build limit 1 since 2026-11-09, `58b1bdb77a`); the nine two-commit pushes of that quarter
@@ -1260,7 +1266,8 @@ the skip (the apply runs), fail-CLOSED for the ack (the apply refuses; re-merge
 carrying the token inside the window, or run the supervised apply).
 
 Manual escape hatch: `workflow_dispatch` is kept for re-runs after a transient
-failure or for ad-hoc applies (still target-scoped to the allow-list below).
+failure or for ad-hoc applies (still target-scoped to the allow-list below),
+only through § Re-running in `apply-web-platform-infra-red-run.md`.
 
 Untrusted-input handling: HEAD_MSG and REASON are routed through env vars
 (never interpolated directly into `run:` blocks) per the github.blog

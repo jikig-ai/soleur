@@ -37,6 +37,14 @@ Branch `feat-one-shot-12158-flip-read-target-cleanup`. Written during planning, 
 | W-3 The repair apply is displaced or fails (withdraws V-3 and the re-run in R3 and A5) | technical | Ruled by CTO agent, 2026-12-24: no re-run and no dispatch; the names come from the drift list. |
 | W-4 Revert rule step 2 (older than this PR) | technical | Ruled by CTO agent, 2026-12-24: point it to § Re-running here - this PR already rewrote that step, and leaving it would ship a known contradiction. Dissent: it can wait for the next drift run. |
 | W-5 Two older texts (PR-5, PR-6) | technical | Ruled by CTO agent, 2026-12-24: PR-5 goes to #13225, which already lists those remedies; PR-6 is fixed here, because the spare ack in `infra/github/README.md` is not needed and that file is on no push path. |
+| X-1 Held change in the other three applies (amends W-1) | technical | Ruled by CTO agent, 2026-12-24: the owner decides before a held change is released - `b6a9003d69` carried all four skip tokens. The refusal can come on the PR itself, from the Sentry and rundevoo destroy checks. |
+| X-2 Ack after a failed acked apply (amends W-2) | technical | Ruled by CTO agent, 2026-12-24: say per workflow whether the next PR carries the ack - the two texts disagreed. Dissent: GitHub and rundevoo now need two PRs where one might do. |
+| X-3 Older `manual-rerun` advice in the same section | technical | Ruled by CTO agent, 2026-12-24: both paragraphs point to § Re-running - they contradicted the new rule. |
+| X-4 Pending reboot or host retirement | technical | Ruled by CTO agent, 2026-12-24: never ack while one is pending; lines marked "will not run" do not count - the ack covers the whole plan. |
+| X-5 Names that cannot be matched | technical | Ruled by CTO agent, 2026-12-24: stop - and the count may come from the destroy check on the PR. |
+| X-6 Revert rule step 2 without the `-target` line (amends W-4) | technical | Ruled by CTO agent, 2026-12-24: a PR restores it on its own owner go - its apply publishes a branch-readable secret. |
+| X-7 Bullet `0` of the repair steps | technical | Ruled by CTO agent, 2026-12-24: say what to do instead of pointing at another sentence. |
+| X-8 Kill switch in `infra/github/README.md` | technical | Ruled by CTO agent, 2026-12-24: say why an apply can stop at the guard - the reader may be in an emergency. |
 
 "These" in the merge row are the five merge conditions in the plan's pre-merge acceptance criteria. The plan cites that row as D6.
 
@@ -45,3 +53,4 @@ Rows R1 to R6 answer the review panel on `4d6d28a64c` (8 seats, no P1). Rejected
 Rows A1 to A7 answer fix round 1 on `6bf5ad719b`; they are a follow-up to the same CTO consultation, not a third one.
 Rows V-1 to V-3 answer the verification seat on `d3e6d9800e`.
 Rows W-1 to W-5 answer the escalated panel on `85715ad8e3`; where they withdraw an earlier row, they replace it.
+Rows X-1 to X-8 answer the second escalated panel on `bdcb8d2467`.
