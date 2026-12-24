@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { isRevocationBounce, responseError, SignedOutError, throwIfSignedOut } from "@/lib/auth/revocation-bounce";
+import { isRevocationBounce, isSessionFault, responseError, SignedOutError, throwIfSignedOut } from "@/lib/auth/revocation-bounce";
 
 // GAP F (ADR-067 staleTimes amendment): the client-side revocation-bounce
 // detector must catch BOTH a direct 401 AND the #4307 middleware 302→/login
@@ -89,5 +89,19 @@ describe("the error for an ended session (C10 of #14616)", () => {
     expect(responseError(ended, "x")).toBeInstanceOf(SignedOutError);
     expect(responseError(broken, "inbox 500")).not.toBeInstanceOf(SignedOutError);
     expect(responseError(broken, "inbox 500").message).toBe("inbox 500");
+  });
+});
+
+describe("isSessionFault", () => {
+  it.each([
+    ["no error", null, false],
+    ["a missing session", { name: "AuthSessionMissingError", status: 400 }, false],
+    ["a refused renewal", { name: "AuthApiError", status: 400 }, false],
+    ["a rate limit", { name: "AuthApiError", status: 429 }, true],
+    ["a server fault", { name: "AuthApiError", status: 500 }, true],
+    ["a page in place of an answer", { name: "AuthUnknownError" }, true],
+    ["no answer", { name: "AuthRetryableFetchError", status: 0 }, true],
+  ])("%s", (_name, error, expected) => {
+    expect(isSessionFault(error)).toBe(expected);
   });
 });

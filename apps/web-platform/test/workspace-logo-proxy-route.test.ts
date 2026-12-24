@@ -101,6 +101,13 @@ describe("GET /api/workspace/[id]/logo (AC6)", () => {
     vi.unstubAllEnvs();
   });
 
+  it("404 with a report when the workspace row cannot be read: the page itself reports nothing", async () => {
+    mockSelectMaybeSingle.mockResolvedValue({ data: null, error: { message: "read failed" } });
+    const res = await GET(req(), ctx());
+    expect(res.status).toBe(404);
+    expect(mockReport).toHaveBeenCalledTimes(1);
+  });
+
   it("502 + reportSilentFallback when signed-URL mint fails", async () => {
     mockCreateSignedUrl.mockResolvedValue({ data: null, error: { message: "mint failed" } });
     const res = await GET(req(), ctx());

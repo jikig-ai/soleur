@@ -79,6 +79,10 @@ org `jikigai-eu` on the DE ingest cluster).
    });
    ```
 
+   That form fits `@sentry/nextjs`. With `@sentry/browser` the integration is
+   not a default, so add it for the probe instead:
+   `integrations: probeArmed ? [Sentry.browserTracingIntegration()] : []`.
+
    Only with a recorded legal ruling for visitors: keep the integration for
    everybody and return `probeArmed ? 1 : 0.1`.
 
@@ -156,7 +160,9 @@ first-party beacon endpoint:
   runs under the probe marker, (b) without the marker neither it nor a
   sampling option exists (or, with a ruling, the low rate applies), (c) a transaction payload survives
   the scrub chain with no PII keys.
-- **Post-deploy:** the Sentry Web Vitals dashboard (Performance →
+- **Post-deploy, probe only (the default):** run the probe once and read that
+  one transaction in Sentry. Enroll no follow-through: no visitor sends one.
+- **Post-deploy, with a ruling for visitors:** the Sentry Web Vitals dashboard (Performance →
   Web Vitals) shows LCP/INP/CLS/FCP/TTFB for the route within 24 h; the
   plan enrolls a follow-through script that reads Sentry for
   vital-bearing pageload transactions rather than eyeballing the

@@ -2,8 +2,7 @@
 
 import { useState, useEffect, useReducer, useMemo, useRef, useCallback } from "react";
 import { createClient } from "@/lib/supabase/client";
-import { isAuthRetryableFetchError } from "@supabase/supabase-js";
-import { isRevocationBounce } from "@/lib/auth/revocation-bounce";
+import { isRevocationBounce, isSessionFault } from "@/lib/auth/revocation-bounce";
 import {
   WS_CLOSE_CODES,
   isAuthModeErrorCode,
@@ -1068,9 +1067,11 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
         // breadcrumbing — Zod 4 includes the offending payload value in
         // each issue's `input` field, which would exfiltrate frame data
         // through Sentry on a malformed-frame storm (CWE-201). Keep only
-        // the issue path + message + code.
+        // the field name + message + code.
         const sanitizedIssues = parseResult.error.issues.map((issue) => ({
-          path: issue.path,
+          // One text, since the SDK flattens a list at this depth. The first part only: it is a field
+          // of the schema, while a deeper one can be a key that came with the frame.
+          path: String(issue.path[0] ?? ""),
           code: issue.code,
           message: issue.message,
         }));
@@ -1886,10 +1887,10 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
     const { data: { session }, error: sessionError } = await supabase.auth.getSession();
     if (!session?.access_token) {
       // An ended session is expected and not reported (C10 of #14616). One that a
-      // network fault kept from being renewed is. Distinct op disambiguates from
+      // fault kept from being renewed is. Distinct op disambiguates from
       // `history-fetch-failed` (4xx/5xx) and `history-fetch-error` (network
       // throw). See #3267 learning.
-      if (isAuthRetryableFetchError(sessionError)) {
+      if (isSessionFault(sessionError)) {
         reportSilentFallback(sessionError, {
           feature: "kb-chat",
           op: "history-fetch-no-session",
@@ -1911,7 +1912,7 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
         signal,
       },
     );
-    if (isRevocationBounce(res)) return null; // the session ended: see above
+    if (isRevocationBounce(res)) return null; // no session for the server either; it reports its own faults
     if (!res.ok) {
       // A 404 on the deferred-creation path is an expected, recoverable
       // state (FR1 eliminates it at the source for fresh KB-chat opens; a

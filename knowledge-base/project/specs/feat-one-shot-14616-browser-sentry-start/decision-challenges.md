@@ -40,8 +40,19 @@
 | L11 expected answers | technical | Ruled by CLO agent, 2026-12-24: no report for a wrong or expired code, a sign-in rate limit, an ended session or a settled invitation; in the approval client all three signed-out reasons go, which supersedes the exception in R7 - an answer the service gives by design is not a fault |
 | L12 fixed notice after a failed clean-up | technical | Ruled by CLO agent, 2026-12-24: allowed, built new, once per page load, counted toward the 50 - it reports a fault of our own filter |
 | L13 typing entries in the trail | technical | Ruled by CLO agent, 2026-12-24: drop them in code - they do not help to find a fault |
-| L14 wording of the note on the sub-processors page | technical | Ruled by CLO agent, 2026-12-24: name request timing in the Sentry row and in the note - the issue number was left out of the note, because `scripts/lint-subprocessors-parity.py` refuses issue references on that page; to be confirmed in the extended attestation |
+| R12 a renewal that a fault stopped | technical | Ruled by CTO agent, 2026-12-24: report it again at all three places through one check, `isSessionFault` - the auth client deletes the session for a 429, a 500 and an unreadable answer too, and calls none of them retryable |
+| R13 the middleware does not read the auth error | technical | Ruled by CTO agent, 2026-12-24: fix it here, one report under `mw_auth.error` with a fixed text - this PR removes the browser report that showed it |
+| R14 the mail limit of the whole project | technical | Ruled by CTO agent, 2026-12-24: report it from the browser if the CLO agrees - the service has another text for one person's waiting time, and our server never sees the call |
+| R15 the logo report | technical | Ruled by CTO agent, 2026-12-24: drop it, and let the logo route report a failed read - an image error cannot tell a sign-out from a fault |
+| R16 the sign-out report | technical | Ruled by CTO agent, 2026-12-24: use the check of R12 for the error that `signOut()` returns - the local clean-up still runs for every error |
+| R17 captures that skip the helpers | technical | Ruled by CTO agent, 2026-12-24: drop `SignedOutError` in `beforeSend` too - one line covers direct captures and unhandled rejections |
+| R18 thrown values that are not errors | technical | Ruled by CTO agent, 2026-12-24: a text goes as its type, and `code`, `name` and `status` only when short - the clean-up cannot recognise names in free text |
+| L14 no issue number in the note on the sub-processors page | technical | Ruled by CLO agent, 2026-12-24: accepted - the reference has no legal role |
+| L15 the mail limit of the whole project | technical | Ruled by CLO agent, 2026-12-24: may be reported when the answer proves that it is that limit - a limit that stops everyone is our fault, not an expected answer |
+| L16 a renewal that a fault stopped | technical | Ruled by CLO agent, 2026-12-24: fits C10 and replaces "all three reasons" in L11 - a fault that ends a session is no sign-out |
+| L17 the logo report | technical | Ruled by CLO agent, 2026-12-24: drop it - an image error gives no cause |
+| L18 consent shown as withdrawn when it is not | technical | Ruled by CLO agent, 2026-12-24: its own issue before the merge, P2, due 2027-01-15 - it is older, and the record on the server stays correct |
 | P1 plan sign-off by the CPO | operator (scope) | Approved by CPO agent, 2026-12-24, with nine conditions, all taken into the plan; nothing is open for the operator |
 | P2 move #14616 from "Post-MVP / Later" to the milestone of its epic | operator (priority) | Suggested by the CPO agent; not needed for this PR and not done |
 
-Review finding DI-2 (the report about a bad chat frame does not say which field failed) led to no change and to no ruling. A change was tried and taken back: for this schema the place of the fault is always empty, so there is nothing to send.
+Review finding DI-2 (the report about a bad chat frame does not say which field failed) got no ruling. The first field name is now sent as text. For a wrong type it is empty, because the schema is a union.

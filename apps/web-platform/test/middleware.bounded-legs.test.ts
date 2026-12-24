@@ -9,6 +9,7 @@ import { readFileSync } from "fs";
 import { resolve } from "path";
 import { describe, test, expect, vi, beforeEach, afterEach } from "vitest";
 import { NextRequest } from "next/server";
+import { AuthApiError, AuthSessionMissingError } from "@supabase/supabase-js";
 
 const {
   mockGetUser,
@@ -219,6 +220,24 @@ describe("bounded Supabase legs (Guard 1)", () => {
       (c) => (c[1] as { op?: string }).op === "mw_auth.timeout",
     );
     expect(calls.length).toBe(1);
+  });
+
+  // A renewal that fails on the server deletes the session, so `getUser()` then only says that it is missing.
+  const missing = { data: { user: null }, error: new AuthSessionMissingError() };
+  const fault = new AuthApiError("synthetic text", 500, undefined);
+  test.each([
+    ["getUser() answers a server fault", { data: { session: null }, error: null }, { data: { user: null }, error: fault }, 1],
+    ["the renewal answers a server fault", { data: { session: null }, error: fault }, missing, 1],
+    ["there is no session", { data: { session: null }, error: null }, missing, 0],
+    ["the renewal is refused", { data: { session: null }, error: new AuthApiError("x", 400, "refresh_token_not_found") }, missing, 0],
+  ])("%s: /login redirect, and a report only for a fault", async (_name, session, user, reports) => {
+    mockGetSession.mockResolvedValue(session);
+    mockGetUser.mockResolvedValue(user);
+    const res = await middleware(makeAuthRequest("/dashboard"));
+    expect(res.headers.get("location") ?? "").toContain("/login");
+    const calls = mockReportEdgeSilentFallback.mock.calls.filter((c) => (c[1] as { op?: string }).op === "mw_auth.error");
+    expect(calls).toHaveLength(reports);
+    expect(JSON.stringify(calls.map((c) => [String(c[0]), c[1]]))).not.toContain("synthetic text");
   });
 
   test("dedup: 6 concurrent cold misses on the same (sub,iat) issue exactly ONE RPC", async () => {

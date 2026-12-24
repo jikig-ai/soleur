@@ -8,7 +8,7 @@ import { PENDING_WATCHDOG_MS } from "@/hooks/use-pending-action";
 import type { PlanTier, ConcurrencyCapHitPreamble } from "@/lib/types";
 import { OPEN_UPGRADE_MODAL_EVENT } from "@/lib/ws-client";
 import { PLAN_LIMITS } from "@/lib/plan-limits";
-import { SignedOutError, throwIfSignedOut } from "@/lib/auth/revocation-bounce";
+import { isRevocationBounce, SignedOutError, throwIfSignedOut } from "@/lib/auth/revocation-bounce";
 import { ResponsiveModal } from "@/components/ui/responsive-modal";
 import {
   LOADING_COPY,
@@ -119,7 +119,6 @@ export function UpgradeAtCapacityModal() {
           AbortSignal.timeout(PENDING_WATCHDOG_MS),
         ]),
       });
-      throwIfSignedOut(res);
       if (!res.ok) {
         const body = (await res.json().catch(() => null)) as {
           error?: string;
@@ -133,14 +132,18 @@ export function UpgradeAtCapacityModal() {
           setState("error");
           return;
         }
-        Sentry.captureMessage(
-          `/api/checkout returned ${res.status} ${res.statusText}`,
-          { level: "warning", tags: { feature: "concurrency", op: "upgrade-checkout" } },
-        );
+        // An ended session shows the same card, unreported (C10 of #14616).
+        if (!isRevocationBounce(res)) {
+          Sentry.captureMessage(
+            `/api/checkout returned ${res.status} ${res.statusText}`,
+            { level: "warning", tags: { feature: "concurrency", op: "upgrade-checkout" } },
+          );
+        }
         setErrorBody(body?.error ?? null);
         setState("error");
         return;
       }
+      throwIfSignedOut(res); // the redirect to the sign-in page, which is a 200
       const body = (await res.json()) as { url?: string | null; clientSecret?: string | null };
       if (body.url) {
         window.location.href = body.url;
@@ -155,8 +158,7 @@ export function UpgradeAtCapacityModal() {
     } catch (err) {
       // Swallowing here used to be silent; mirror to Sentry so transient
       // network failures on the upgrade path are observable. Aborts from
-      // unmount / close are expected and intentional — skip those. An ended
-      // session shows the same error card, unreported (C10 of #14616).
+      // unmount / close are expected and intentional — skip those.
       if ((err as { name?: string } | null)?.name !== "AbortError") {
         if (!(err instanceof SignedOutError)) {
           Sentry.captureException(err, {

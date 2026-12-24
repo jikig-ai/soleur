@@ -37,6 +37,17 @@ export class SignedOutError extends Error {
   override name = "SignedOutError";
 }
 
+/**
+ * True when a missing session is not the person's own sign-out: the renewal got no usable answer. The auth
+ * client deletes the session for a 429, a 500 and an answer that is not JSON too, and calls none of them
+ * retryable. A 4xx is the service's refusal, `AuthSessionMissingError` (400) included.
+ */
+export function isSessionFault(error: { name?: string; status?: number } | null | undefined): boolean {
+  if (!error) return false;
+  const { status } = error;
+  return !(status !== undefined && status >= 400 && status < 500 && status !== 429);
+}
+
 /** Call it before `res.ok` and before parsing: the followed redirect is a 200 with an HTML page. */
 export function throwIfSignedOut(res: Response): void {
   if (isRevocationBounce(res)) throw new SignedOutError("signed out");

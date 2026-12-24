@@ -155,6 +155,14 @@ on — a ship tweet must only be drafted for a feature confirmed live. Track it 
 a literal `true`/`false`; do NOT infer "verified" from "reached this line" (the
 warn-and-proceed branch also falls through to the next phase).
 
+**Browser error reports (this repository).** If the diff touches `instrumentation-client.ts`, `next.config.ts`, `lib/csp.ts`, `middleware.ts` or the `Dockerfile` under `apps/web-platform`, run after the deploy:
+
+```bash
+bash apps/web-platform/scripts/assert-browser-sentry-start.sh --url https://app.soleur.ai
+```
+
+Expect exactly `present`: the DSN is in the live scripts. `missing` is a FAILURE; exit 2 is UNVERIFIED. `present` does not show that reports arrive (#14616).
+
 ## Phase 3.5: Sentry Cron Monitor Health
 
 Verify scheduled functions are healthy post-deploy by querying Sentry cron monitors.
@@ -279,14 +287,6 @@ Compare against expectations from the PR description and review. Flag if any fil
 3. Take screenshots of key states
 4. Check browser console for errors (especially CSP violations)
 5. Verify no broken resources or layout regressions
-
-**Browser error reports (this repository).** If the diff touches `instrumentation-client.ts`, `next.config.ts`, `lib/csp.ts`, `middleware.ts` or the `Dockerfile` under `apps/web-platform`, run after the deploy:
-
-```bash
-bash apps/web-platform/scripts/assert-browser-sentry-start.sh --url https://app.soleur.ai
-```
-
-Expect exactly `present`: the DSN is in the live scripts. That does not show that reports arrive (#14616).
 
 If Playwright MCP is unavailable, do NOT warn-and-skip — **fall through to the
 committed harness path** (Phase 5.5 below), which drives the deployed app via the

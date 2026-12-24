@@ -5,6 +5,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AuthApiError, AuthRetryableFetchError } from "@supabase/supabase-js";
 import { SwrTestProvider } from "./helpers/swr-wrapper";
 
 const h = vi.hoisted(() => ({ report: vi.fn(), session: { value: null as unknown } }));
@@ -85,6 +86,8 @@ const delegation = (alreadyAccepted: boolean) => (
   />
 );
 
+// At the three delegation places and the read mark, the redirect is not told from a success, so that row
+// cannot fail there. That fault is older and has its own issue; the 401 row is the proof.
 // Not in the list: the upgrade checkout. No plan offers that button today, so the page cannot reach it.
 const SITES: Array<[string, () => Promise<unknown>]> = [
   ["the key banner", mount(<NoApiKeyBanner />)],
@@ -141,9 +144,18 @@ describe("the conversation badge, which asks the auth client instead", () => {
     expect(h.report).not.toHaveBeenCalled();
   });
 
-  it("reports a session that could not be renewed because of a network fault", async () => {
-    const { AuthRetryableFetchError } = await import("@supabase/supabase-js");
-    h.session.value = { data: { session: null }, error: new AuthRetryableFetchError("synthetic", 503) };
+  it("does not report a renewal that was refused", async () => {
+    h.session.value = { data: { session: null }, error: new AuthApiError("synthetic", 400, "refresh_token_not_found") };
+    await mount(<Badge />)();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(h.report).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a network fault", new AuthRetryableFetchError("synthetic", 503)],
+    ["a server fault", new AuthApiError("synthetic", 500, undefined)],
+  ])("reports a session that could not be renewed because of %s", async (_name, error) => {
+    h.session.value = { data: { session: null }, error };
     await mount(<Badge />)();
     await waitFor(() => expect(h.report).toHaveBeenCalled());
   });

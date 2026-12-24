@@ -148,13 +148,14 @@ describe("the session before the request", () => {
     expect(h.warn).not.toHaveBeenCalled();
   });
 
-  it.each([[400], [429]])("a refresh answered %i deletes the session: nothing is sent, the Owner signs in again", async (status) => {
+  it.each([[400, 0], [429, 1], [500, 1]])("a refresh answered %i deletes the session: nothing is sent, the Owner signs in again, %i reports", async (status, reports) => {
     signIn("soleur-runtime");
     onRefresh = async () => json({ code: "synthetic", message: "synthetic text" }, status);
     expect(await send()).toEqual({ kind: "signed_out" });
     expect(storedAudience()).toBeNull();
     expect(decideCalls).toHaveLength(0);
-    expect(h.warn).not.toHaveBeenCalled();
+    expect(h.warn).toHaveBeenCalledTimes(reports);
+    if (reports) expect(h.warn.mock.calls[0][1].extra).toEqual({ reason: "refresh_failed" });
   });
 
   it.each([

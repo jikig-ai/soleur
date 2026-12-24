@@ -169,7 +169,9 @@ const ANSWERS: Array<[string, Record<string, unknown>, boolean]> = [
   ["the older text for an expired code", { status: 400, message: "Token has expired" }, false],
   ["a rate limit by status", { status: 429, message: "slow down" }, false],
   ["a rate limit by code", { code: "over_request_rate_limit", message: "limit" }, false],
-  ["the older text for the mail limit", { status: 400, message: "email rate limit exceeded" }, false],
+  ["one person's mail limit", { code: "over_email_send_rate_limit", status: 429, message: "For security purposes, you can only request this after 42 seconds." }, false],
+  // The service has one counter for all mail and this text for it: nobody can sign in by mail until it recovers.
+  ["the mail limit of the whole project", { code: "over_email_send_rate_limit", status: 429, message: "email rate limit exceeded" }, true],
   ["a server fault", { status: 500, message: "internal error" }, true],
   ["a server fault that quotes an expected text", { code: "otp_expired", status: 503, message: "Invalid OTP" }, true],
   ["a network failure", { name: "TypeError", message: "Failed to fetch" }, true],

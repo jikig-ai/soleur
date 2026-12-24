@@ -65,7 +65,7 @@ describe("dynamic addresses of the app", () => {
 // `server/` here would put server code into the script that every page loads.
 describe("the start file and what it imports", () => {
   const importsOf = (file: string) =>
-    [...readFileSync(file, "utf8").matchAll(/^(?:import|export)\s+(?!type\b)[^;]*?from\s+"([^"]+)"/gm)].map((m) => m[1]);
+    [...readFileSync(file, "utf8").matchAll(/^(?:(?:import|export)\s+(?!type\b)[^;"]*?from|import)\s*"([^"]+)"/gm)].map((m) => m[1]);
 
   it("reaches no server module", () => {
     const queue = [join(ROOT, "instrumentation-client.ts")];

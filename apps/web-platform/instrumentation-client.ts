@@ -1,4 +1,5 @@
 import * as Sentry from "@sentry/nextjs";
+import { SignedOutError } from "@/lib/auth/revocation-bounce";
 import { PII_KEY_RE } from "@/lib/client-observability";
 import { TOKEN_PATH_PREFIXES } from "@/lib/sentry-url-sanitize";
 
@@ -84,7 +85,8 @@ function dropJwt(run: string): string {
 function dropElements(text: string): string {
   const start = text.indexOf("[HTMLElement:");
   const end = text.lastIndexOf("]");
-  return start < 0 || end < start ? text : `${text.slice(0, start)}[HTMLElement]${text.slice(end + 1)}`;
+  if (start < 0) return text;
+  return `${text.slice(0, start)}[HTMLElement]${end < start ? "" : text.slice(end + 1)}`; // cut off: drop the rest
 }
 
 export function scrubString(text: string): string {
@@ -195,6 +197,7 @@ function cleanUpNotice(): Sentry.ErrorEvent | null {
   if (cleanUpNoticeSent || sentInTotal >= MAX_PER_PAGE_LOAD) return null;
   cleanUpNoticeSent = true;
   sentInTotal += 1;
+  const last = sentInTotal === MAX_PER_PAGE_LOAD ? { cap: "page-load" } : {};
   return {
     type: undefined,
     event_id: crypto.randomUUID().replaceAll("-", ""),
@@ -204,7 +207,7 @@ function cleanUpNotice(): Sentry.ErrorEvent | null {
     message: CLEAN_UP_FAILED,
     environment: process.env.NODE_ENV,
     release,
-    tags: { feature: "error-reporting", op: "clean-up-failed" },
+    tags: { feature: "error-reporting", op: "clean-up-failed", ...last },
   };
 }
 
@@ -319,7 +322,9 @@ try {
     // Both are on by default and pass neither the clean-up nor the caps.
     enableLogs: false,
     enableMetrics: false,
-    beforeSend: failClosed((event: Sentry.ErrorEvent) => {
+    beforeSend: failClosed((event: Sentry.ErrorEvent, hint?: Sentry.EventHint) => {
+      // The report helpers drop it too; this covers a direct capture and an unhandled rejection.
+      if (hint?.originalException instanceof SignedOutError) return null;
       if (sentInTotal >= MAX_PER_PAGE_LOAD) return null; // before the clean-up: a stuck page keeps throwing
       let clean: Sentry.ErrorEvent;
       try {

@@ -103,11 +103,19 @@ function defaultMessage(feature: string, op?: string): string {
   return op ? `${feature}: ${op} silent fallback` : `${feature} silent fallback`;
 }
 
-/** A plain object can carry free text (a database error quotes the row), so only its fixed fields are sent. */
+const MAX_FIELD = 64;
+
+/**
+ * What is thrown and is not an `Error` can hold free text: a database error quotes the row. So a text goes as
+ * its type, and an object as its `code`, `name` and `status`, each only when it is a number or a short text.
+ */
 function withoutTexts(err: unknown): unknown {
+  if (typeof err === "string") return "string";
   if (typeof err !== "object" || err === null) return err;
-  const { code, name, status } = err as Record<string, unknown>;
-  return { code, name, status };
+  const fields = ["code", "name", "status"].map((key) => [key, (err as Record<string, unknown>)[key]] as const);
+  return Object.fromEntries(
+    fields.filter(([, value]) => typeof value === "number" || (typeof value === "string" && value.length <= MAX_FIELD)),
+  );
 }
 
 export function reportSilentFallback(

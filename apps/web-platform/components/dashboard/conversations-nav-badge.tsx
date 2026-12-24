@@ -25,9 +25,8 @@
 // NOTE: the badge sits on the `/dashboard` nav item, so its testId + Sentry
 // `feature` tag are "dashboard-nav-badge" (not "conversations-*").
 
-import { isAuthRetryableFetchError } from "@supabase/supabase-js";
 import useSWR from "swr";
-import { SignedOutError } from "@/lib/auth/revocation-bounce";
+import { isSessionFault, SignedOutError } from "@/lib/auth/revocation-bounce";
 import { createClient } from "@/lib/supabase/client";
 import { jsonFetcher, swrKeys } from "@/lib/swr-config";
 import { usePostFcp } from "@/hooks/use-post-fcp";
@@ -54,8 +53,8 @@ export async function fetchConversationAttentionCount([, repoUrl, workspaceId]: 
   // "0" — matches how the dashboard list treats no-user as a hard error.
   if (!sessionData.session?.user) {
     const text = "conversation attention count: not authenticated";
-    // Only a renewal that a network fault prevented is a failure (C10 of #14616).
-    throw isAuthRetryableFetchError(sessionError) ? new Error(text) : new SignedOutError(text);
+    // Only a renewal that a fault prevented is a failure (C10 of #14616).
+    throw isSessionFault(sessionError) ? new Error(text) : new SignedOutError(text);
   }
   // Scope EXACTLY as the dashboard list (hooks/use-conversations.ts): active
   // repo + active workspace + not archived. RLS additionally scopes to the

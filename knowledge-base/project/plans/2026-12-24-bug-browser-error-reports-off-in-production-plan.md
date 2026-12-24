@@ -305,7 +305,15 @@ As a second line, register a `beforeSendEvent` handler on the client that `init`
 
 3.11 Remove the report that `components/repo/use-reconnect.ts` sends when the server answers `installed: false`, with its comment, and update its test. That answer is expected, and the visitor is redirected as designed. Keep the HTTP-error and catch reports there. The CLO read six other sites that report without a plain failure and kept them: the chat path clean-up, the history 404, the unknown action label, the invalid theme value, and the two 30-second watchdogs. Beside the helper in `lib/client-observability.ts`, add a short comment with condition C10. If the diff or a search finds another report for an expected outcome, tell `soleur:legal:clo`.
 
-3.11b Added at review (CLO rulings B1 to B3). No report for a wrong or expired sign-in code, a rate limit on signing in, an ended session, or an invitation that was answered, withdrawn or has expired. What the person sees does not change at any of these places. An ended session is one error type, `SignedOutError` in `lib/auth/revocation-bounce.ts`, which both report helpers drop. In the approval client only the report goes: the request, the result and the card stay the same.
+3.11b Added at review (CLO rulings B1 to B3). No report for a wrong or expired sign-in code, a rate limit on signing in, an ended session, or an invitation that was answered, withdrawn or has expired. What the person sees does not change at any of these places. An ended session is one error type, `SignedOutError` in `lib/auth/revocation-bounce.ts`, which both report helpers and `beforeSend` drop. In the approval client only the report changes: the request, the result and the card stay the same.
+
+Added in the fix round (CTO rulings R12 to R18, CLO rulings L15 to L18):
+
+- A session that a fault kept from being renewed is reported again (`isSessionFault`: a 429, a 5xx, no answer or an unreadable one), in the approval client as `refresh_failed`.
+- The middleware reports the same fault under `mw_auth.error`; until now it redirected without a word.
+- The mail limit of the whole project is reported, because it stops every sign-in by mail. One person's waiting time is not.
+- The report about a workspace logo that does not load is gone. The logo route now reports a failed read instead.
+- A thrown text is sent as its type only, and a plain object as short fields only.
 
 3.12 Run the client, envelope and header tests and `tsc`. Push; `web-platform-build` goes green.
 
@@ -337,7 +345,13 @@ Bump `CACHE_NAME` to v11 with its two tests. Apply the reference sweep and check
 
 6.3 Before merge, take #9178 off the sweeper: remove its label and its directive, and comment why. Otherwise our own probe on `/dashboard` would make it report that field data from users is landing. The comment also says that visitor tracing needs consent or a cleared design, and a tag that tells probes from visitors. Comment on #14417 that the same block applies.
 
-6.4 File two follow-up issues from the CLO: ask Sentry support whether the old organisation kept any violation report after 2026-05-21, with a deletion request; and set a retention period for alert emails in team mailboxes.
+6.4 File the follow-up issues before the merge:
+
+- From the CLO: ask Sentry support whether the old organisation kept any violation report after 2026-05-21, with a deletion request.
+- From the CLO: set a retention period for alert emails in team mailboxes.
+- From the CLO (P2, due 2027-01-15): the delegation window and the invitation banner take a followed redirect to the sign-in page for a success, so a withdrawal can look recorded when it is not.
+- From the CTO (F1): a recurring live check that Sentry accepts a request, and a narrower ingest host in the content policy.
+- From the CTO (F2): server events keep document names in `request.url`. Carries the two operator texts under `infra/sentry` that still imply a mail for every sign-out, and an alert for the mail limit of the whole project.
 
 6.5 If the merge is not on the date in the texts, follow "Dates" in `legal-texts.md`.
 
@@ -464,7 +478,7 @@ failure_modes:
     detection: none; the events of that visitor are lost, and this is an accepted gap
     alert_route: none
   - mode: the key is disabled, the quota is used up, or reports stop arriving for another reason
-    detection: none after step 7.2; a follow-up issue asks for a recurring check
+    detection: none after step 7.2; the follow-up issue F1 of step 6.4 asks for a recurring check
     alert_route: none
 logs:
   where: Sentry project events; build logs in GitHub Actions
@@ -572,9 +586,9 @@ What the merge does start, all of it normal: the app release and deploy, the doc
 - [ ] AC12. #9178 has no `follow-through` label and no sweeper directive before the merge.
 - [ ] AC13. The PR body uses `Ref #14616` and `Ref #9601`, has the `## Changelog` line, and has the gzipped size before and after.
 - [ ] AC14. The header tests assert that the content policy has no `report-uri`, and that its other directives are unchanged.
-- [ ] AC15. The reconnect test shows the redirect and no report for `installed: false`. `signed-out-reports.test.tsx` shows no report for an ended session and one for a 500 at each place.
+- [ ] AC15. The reconnect test shows the redirect and no report for `installed: false`. `signed-out-reports.test.tsx` shows no report for an ended session and one for a 500 at the places it lists; the command palette, the chat history, the sign-in forms and the sign-out have their own tests. The upgrade checkout has none, because no plan offers that button today.
 
-### Post-merge (agent)
+### Post-merge (agent-run, prose steps)
 
 - [ ] AC16. The live check prints exactly `present`, and the live header has no `report-uri`.
 - [ ] AC17. The probe load gets a 200 with the deployed release, the right organisation and the right project.

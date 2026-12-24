@@ -1,4 +1,4 @@
-import { AuthRetryableFetchError } from "@supabase/supabase-js";
+import { AuthApiError, AuthRetryableFetchError } from "@supabase/supabase-js";
 import { describe, it, expect, vi, type MockInstance, beforeEach, afterEach } from "vitest";
 import { renderHook, act, waitFor } from "@testing-library/react";
 
@@ -344,6 +344,8 @@ describe("useWebSocket — continuing-from regression #3267 (H1/H2/H5)", () => {
   it.each([
     ["no session", { data: { session: null }, error: null }, undefined, 0],
     ["no session after a network fault", { data: { session: null }, error: new AuthRetryableFetchError("synthetic", 503) }, undefined, 1],
+    ["no session after a server fault", { data: { session: null }, error: new AuthApiError("synthetic", 500, undefined) }, undefined, 1],
+    ["no session after a refused renewal", { data: { session: null }, error: new AuthApiError("synthetic", 400, "refresh_token_not_found") }, undefined, 0],
     ["a 401", null, () => new Response("{}", { status: 401 }), 0],
     ["a redirect to the sign-in page", null, () => {
       const page = new Response("<!doctype html>", { status: 200 });

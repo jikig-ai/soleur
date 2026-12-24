@@ -506,6 +506,15 @@ describe("the caps", () => {
     expect((await flushed(sdk)).map((i) => i.type)).toEqual(Array(11).fill("event"));
   });
 
+  it("sends nothing about an ended session, also when no report helper is involved (C10)", async () => {
+    const sdk = await loadPage("https://app.soleur.ai/dashboard");
+    const { SignedOutError } = await import("@/lib/auth/revocation-bounce");
+    sdk.captureException(new SignedOutError("signed out"));
+    window.dispatchEvent(Object.assign(new Event("unhandledrejection"), { reason: new SignedOutError("signed out") }));
+    sdk.captureMessage("after");
+    expect(texts(await flushed(sdk))).toEqual(["after"]);
+  });
+
   it("sends 50 events in one page load, and does not count what it dropped", async () => {
     const sdk = await loadPage("https://app.soleur.ai/dashboard");
     // One at a time: the SDK itself refuses more than 64 events that are still being processed.
@@ -521,5 +530,20 @@ describe("the caps", () => {
     // Whoever reads that last event can tell that the tab went quiet after it.
     const marked = recorder.sent.map((i) => i.payload.tags?.cap);
     expect(marked).toEqual([...Array(49).fill(undefined), "page-load"]);
+  });
+
+  it("marks the last event also when that is the notice about a failed clean-up", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const sdk = await loadPage("https://app.soleur.ai/dashboard");
+    for (let i = 0; i < 49; i++) sdk.captureMessage(`different ${i}`);
+    await sdk.flush(2000);
+    sdk.captureException(new Error("the 50th"), (scope) => {
+      const odd = { get broken(): string { throw new Error("no"); } };
+      scope.addEventProcessor((event) => ({ ...event, tags: { odd: odd as unknown as string } }));
+      return scope;
+    });
+    const sent = await flushed(sdk);
+    expect(sent).toHaveLength(50);
+    expect(sent[49].payload.tags).toEqual({ feature: "error-reporting", op: "clean-up-failed", cap: "page-load" });
   });
 });

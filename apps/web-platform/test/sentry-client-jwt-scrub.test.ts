@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { scrubEvent } from "@/instrumentation-client";
+import { scrubEvent, scrubString } from "@/instrumentation-client";
 
 function fakeJwt(): string {
   // 3 dot-separated base64url segments, eyJ-prefixed (matches validator output).
@@ -71,6 +71,10 @@ describe("instrumentation-client scrubEvent, emails", () => {
     const value = out.exception?.values?.[0]?.value;
     expect(value).not.toContain("ops@jikigai.com");
     expect(value).toContain("<email-redacted>");
+  });
+
+  it("drops an element label that was cut off before its closing bracket", () => {
+    expect(scrubString('clicked [HTMLElement: button[aria-label="Jane Example')).toBe("clicked [HTMLElement]");
   });
 
   it("scrubs email addresses from event.message", () => {

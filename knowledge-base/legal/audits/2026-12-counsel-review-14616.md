@@ -227,12 +227,12 @@ Any other change to those files comes back to the CLO agent.
 | Violation reports | The texts now say that they stop with the app release, not with the publication. A rollback text covers a release that does not happen |
 | Trigger in PA-8 (c) and the assessment | Time limits are 10 to 45 seconds; background requests and extension errors are named |
 | Rollback | `enabled: false`; the start stays in the file, because the image build fails without it |
-| C10, sign-in code | No report for a wrong or expired code or a rate limit. Server faults, thrown errors and unknown errors stay |
-| C10, ended session | No report at any browser call site. In the approval client only the report goes; the card, the request and the server's records do not change |
+| C10, sign-in code | No report for a wrong or expired code or a rate limit. Server faults, thrown errors and unknown errors stay. A limit that stops sign-in mail for everyone is a fault of the service and may be reported, but only if the answer shows beyond doubt that it is that limit |
+| C10, ended session | No report at any browser call site when the session has ended: a 401, a redirect to `/login`, or a missing session with no error, with `AuthSessionMissingError` or with a 4xx other than 429. A 429, a server fault or a network error during renewal is reported, in the approval client too (`refresh_failed`). The report about a workspace logo that does not load is removed, because an image error does not say why it failed. In the approval client only the report changes; the card, the request and the server's records do not |
 | C10, invitation banner | No report for 401, 404 and 409. A 403 stays, because the banner is shown only to the invited person |
 | C10, `resume-refused` | Stays: an unexpected state with a fallback |
 | Clean-up failure | One fixed notice per page load is allowed, built new, with nothing from the original report |
 
 **Correction to sections 4 and 5.** Section 4 kept the reports about a wrong code and a rate limit, and section 5 said that the remaining reports are failures or unexpected states. Both were wrong for the cases above. The test is now: an answer that the service gives by design, and that the page handles, is not reported.
 
-**Section 7 stands.** The approval card's report still carries a fixed message and one closed reason; three reasons for an ended session leave the list.
+**Section 7 stands.** The approval card's report still carries a fixed message and one closed reason; two reasons for an ended session leave the list, and `refresh_failed` stays only for a fault during the renewal of the session. Trigger 1 of that record fires too, because `lib/approval-decide-client.ts` changes. It is answered here: only the browser report changes, and the request, the result, the card and the server's records do not.

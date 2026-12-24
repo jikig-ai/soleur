@@ -8,6 +8,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { TC_VERSION } from "@/lib/legal/tc-version";
 import { buildCspHeader } from "@/lib/csp";
 import { resolveOrigin } from "@/lib/auth/resolve-origin";
+import { isSessionFault } from "@/lib/auth/revocation-bounce";
 import { PUBLIC_PATHS, TC_EXEMPT_PATHS } from "@/lib/routes";
 import { safeReturnTo } from "@/lib/safe-return-to";
 // Edge middleware cannot import `@/server/observability` (pulls `node:crypto`
@@ -340,7 +341,7 @@ export async function middleware(request: NextRequest) {
   const sessionOutcome = await Promise.race([
     supabase.auth
       .getSession()
-      .then((r) => ({ kind: "ok" as const, data: r.data }))
+      .then((r) => ({ kind: "ok" as const, data: r.data, error: r.error }))
       .catch((err) => ({ kind: "threw" as const, error: err as unknown })),
     new Promise<{ kind: "timeout" }>((resolve) => {
       _sessionTimer = setTimeout(
@@ -556,6 +557,19 @@ export async function middleware(request: NextRequest) {
   }
   const user =
     authOutcome.kind === "resolved" ? authOutcome.result.data.user : null;
+  if (!user && authOutcome.kind === "resolved") {
+    // The browser drops the redirect that follows as an ended session, so this is the only trace of a fault.
+    // Both errors: a renewal that fails deletes the session, and `getUser()` then only says "missing".
+    const sessionError = sessionOutcome.kind === "ok" ? sessionOutcome.error : null;
+    const fault = [authOutcome.result.error, sessionError].find(isSessionFault);
+    if (fault) {
+      await reportEdgeSilentFallback(new Error("mw-auth: the auth server gave no usable answer"), {
+        feature: "middleware",
+        op: "mw_auth.error",
+        extra: { errorName: fault.name, status: fault.status, code: fault.code },
+      });
+    }
+  }
 
   // Server-Timing stage descriptors — emitted on EVERY authenticated
   // passthrough (documents AND /api/*, #8978; success path only —

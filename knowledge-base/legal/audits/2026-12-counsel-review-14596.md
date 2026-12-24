@@ -219,3 +219,11 @@ None of these adds personal data to a log or a store. This review found no code 
 Disposition: DISCHARGED
 
 This covers the merge of PR #14613 only, at head `08e26e3509`, on conditions C1 to C3. It also covers later commits that carry only this record, its pointers and other documentation, and a merge of main that changes none of the files in trigger 1. It accepts no gap, discharges no enabling condition of the approval queue, and gives no permission to keep or to widen a non-canary ON.
+
+## Note of 2026-12-24 (PR #14646, Ref #14616)
+
+Effective on the merge of that PR; void if it does not merge. The text above is unchanged and describes the reviewed head.
+
+- **Trigger 1 fires**, because PR #14646 changes `lib/approval-decide-client.ts`. The change is limited to the browser report `approval-decide-client-failed`. The request, the result, the card and the server's records do not change.
+- **The report has 10 reasons, not 12.** `unauthorized` and `web_session_required` are gone, because an ended session is not reported. `refresh_failed` stays, only for a fault during the renewal of the session. The report still holds a fixed message and one closed reason, so L3 is still met.
+- The review is in section 12 of `2026-12-counsel-review-14616.md`. The disposition, the conditions and the open items of this record stand.
