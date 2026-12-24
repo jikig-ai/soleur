@@ -487,7 +487,7 @@ run "phase-a FAIL without --since: the same fixture's prior-life systemd failure
 # ── #9963 systemd-path positive-control arms (phase-b and post-reboot) ────────
 # The zero-'Failed to start' count is only as good as the channel that would carry such a
 # row: a silently dead SYSLOG_IDENTIFIER=systemd delivery path reads as a green zero. The
-# control row ($CTRL_ROW above) rides the SAME PRIORITY<=4 admission arm a real failure row
+# control row ($CTRL_ROW above) rides the SAME PRIORITY 3-4 admission arm a real failure row
 # does, so marker AND systemd-tag must both be present before phase-b or post-reboot passes
 # — the discriminator under test is that field shape, not the marker alone. Both units
 # (inngest-server-probe.service and vector.service) install during phase-b bootstrap.
@@ -555,7 +555,7 @@ extra_raws = [
         "_COMM": "inngest",
         "message": 'SOLEUR_SYSTEMD_JOURNALD_CONTROL plus the verbatim fragment "SYSLOG_IDENTIFIER":"systemd" quoted from the repo',
         "host": host,
-    }),
+    }, separators=(",", ":")),
     # (v) BOOT_STAGE row embedding escaped journalctl excerpt in jl=
     f'SOLEUR_INNGEST_BOOT_STAGE stage=post-boot-health jl="journalctl excerpt: \\"SYSLOG_IDENTIFIER\\":\\"systemd\\" SOLEUR_SYSTEMD_JOURNALD_CONTROL embedded" "host":"{host}"',
     # (vi) newline-split SYSLOG_IDENTIFIER attempting line-oriented grep bypass
@@ -564,11 +564,11 @@ extra_raws = [
         "_COMM": "inngest",
         "message": "SOLEUR_SYSTEMD_JOURNALD_CONTROL newline-split ident forgery",
         "host": host,
-    }),
+    }, separators=(",", ":")),
 ]
 with open(path, "a") as fh:
     for raw in extra_raws:
-        fh.write(json.dumps({"dt": now, "raw": raw}) + "\n")
+        fh.write(json.dumps({"dt": now, "raw": raw}, separators=(",", ":")) + "\n")
 PYEOF
 if python3 - "$TMP/r-ctrlforge.json" "$HOST" <<'PYEOF'
 import json, sys
@@ -577,13 +577,14 @@ inner_json_count = 0
 found_iv = False
 found_v = False
 found_vi = False
+sql_host_needle = f'"host":"{host}"'
 for i, line in enumerate(open(path), 1):
     line = line.strip()
     if not line:
         continue
     o = json.loads(line)
     raw = o["raw"]
-    assert host in raw, f"line {i} missing host {host}"
+    assert sql_host_needle in raw, f"line {i} missing SQL host predicate {sql_host_needle}"
     if raw.startswith("SOLEUR_INNGEST_BOOT_STAGE"):
         if "jl=" in raw and "SOLEUR_SYSTEMD_JOURNALD_CONTROL" in raw and r'\"SYSLOG_IDENTIFIER\":\"systemd\"' in raw:
             found_v = True
