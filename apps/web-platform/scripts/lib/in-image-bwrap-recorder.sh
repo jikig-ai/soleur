@@ -13,6 +13,9 @@
 #
 # Any `--args` is refused: its payload could hold a mount this capture would miss.
 set -euo pipefail
+case "$-" in
+  *x*) printf '[FATAL] refusing to run under xtrace: this script handles a live credential and -x would print it (see #7797)\n' >&2; exit 78 ;;
+esac
 
 APP_DIR="${1:?usage: in-image-bwrap-recorder.sh APP_DIR [--record-env NAME]}"
 RECORD_ENV=""
@@ -49,7 +52,7 @@ refuse() { printf '%s\n' "\$1" >> "\$OUT/refused"; printf 'soleur-capture: %s\n'
 for tok in "\$@"; do
   case "\$tok" in --) break ;; --args) refuse args_payload ;; esac
 done
-rec="\$(mktemp "\$OUT/call.XXXXXXXXXX")" || exit 65
+rec="\$(mktemp "\$OUT/call.XXXXXXXXXX")" || exit 65 # lint-trap-ownership: ok the record must outlive this process, in a throwaway container
 printf '%s\0' "\$@" > "\$rec.vendor" || exit 65
 export SOLEUR_BWRAP_REAL="\$NEXT" SOLEUR_BWRAP_SECCOMP_BPF='$BPF' SOLEUR_CAPTURE_CALL="\${rec##*/}"
 exec '$SHIM' "\$@"

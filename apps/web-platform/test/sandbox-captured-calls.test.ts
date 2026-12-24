@@ -1,4 +1,4 @@
-// What the Claude CLI's sandbox builder does, read from the calls it made: test/fixtures/sandbox-captured-calls.json holds every
+// What the Claude CLI's sandbox builder does, read from the calls it made: infra/sandbox-captured-calls.json holds every
 // sandbox call of a real SDK session under our config, without and with web access (scripts/sandbox-canary.mjs --capture; the
 // SDK-bump gate in ci.yml captures again and compares). The bundle is bytecode from 2.1.354 on, so its source cannot be scanned.
 //
@@ -25,7 +25,7 @@ interface Captured {
 }
 
 const APP_ROOT = join(import.meta.dirname, "..");
-const captured = JSON.parse(readFileSync(join(APP_ROOT, "test/fixtures/sandbox-captured-calls.json"), "utf8")) as Captured;
+const captured = JSON.parse(readFileSync(join(APP_ROOT, "infra/sandbox-captured-calls.json"), "utf8")) as Captured;
 const commandCalls = (allowWebEgress: boolean): Call[] =>
   captured.runs.filter((r) => r.allowWebEgress === allowWebEgress).flatMap((r) => r.calls.filter((c) => c.command.includes("user-command")));
 const callOf = (allowWebEgress: boolean): Call => structuredClone(commandCalls(allowWebEgress)[0]);
@@ -36,7 +36,7 @@ const callOf = (allowWebEgress: boolean): Call => structuredClone(commandCalls(a
 const WS = "${CANARY_WS}";
 const HOME = "${HOME}";
 const TMP = "/tmp/claude-0";
-const SESSIONS = `${TMP}/-tmp-soleur-sandbox-canary-00000000-0000-4000-8000-0000000000ca`;
+const SESSIONS = `${TMP}/-tmp-soleur-sandbox-canary-00000000-0000-4000-8000-0000000000a1`;
 const BRIDGE_SOCKET = "/tmp/claude-http-<RANDOM>.sock";
 const under = (dir: string, names: string[]) => names.map((n) => `${dir}/${n}`);
 

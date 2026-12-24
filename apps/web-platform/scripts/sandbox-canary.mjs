@@ -52,7 +52,7 @@ const DEFAULT_FIXTURE_URL = new URL(
   import.meta.url,
 );
 // Every sandbox call of one captured session, read by tests only (production replays DEFAULT_FIXTURE_URL and never this file).
-const CAPTURED_CALLS_URL = new URL("../test/fixtures/sandbox-captured-calls.json", import.meta.url);
+const CAPTURED_CALLS_URL = new URL("../infra/sandbox-captured-calls.json", import.meta.url);
 const DEFAULT_OUTER_FIXTURE_URL = new URL(
   "../infra/agent-outer-wrap-argv.json",
   import.meta.url,
@@ -688,7 +688,7 @@ const CANARY_ROOT_BASE = "/tmp";
 // A constant UUID for the own workspace so the captured argv never embeds a
 // mktemp-random token (the byte-reproducibility crux). Valid v4 shape so it
 // passes any UUID id-guard the SDK/config might apply.
-const CANARY_WORKSPACE_UUID = "00000000-0000-4000-8000-0000000000ca";
+const CANARY_WORKSPACE_UUID = "00000000-0000-4000-8000-0000000000a1";
 // The single new predicate over `validateFixture` (which already checks
 // array/non-empty/all-strings): a real bwrap SETUP argv carries a userns unshare.
 const UNSHARE_TOKEN_RE = /^--unshare-/;
@@ -1134,7 +1134,7 @@ export function argvSecretRejection(argv, secretValue, opts = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// Captured calls (test/fixtures/sandbox-captured-calls.json). The canonical fixture above drops what cannot be replayed; this
+// Captured calls (infra/sandbox-captured-calls.json). The canonical fixture above drops what cannot be replayed; this
 // projection keeps EVERY option of the argv the CLI passed and of the argv our shim passed on, so a test can read the complete mount
 // table. Only values are replaced: paths of the capture host and random names by a placeholder, each `--setenv` value by a marker.
 
@@ -1179,6 +1179,15 @@ function projectRow([opt, ...values], roots) {
     }
     return out;
   })];
+}
+
+/**
+ * The CLI's own check whether bubblewrap may create a user namespace. It runs once, only on a host whose kernel restricts them
+ * (`kernel.apparmor_restrict_unprivileged_userns`: Ubuntu, so CI but not every workstation), and sandboxes nothing. Matched whole:
+ * a call that differs in any option is captured.
+ */
+export function isUsernsSelfTest(vendor) {
+  return /^--unshare-user --unshare-net --dev-bind \/ \/ (?:-- )?(?:\/usr)?\/bin\/true$/.test(vendor.join(" "));
 }
 
 /** What the command part starts, in order: each proxy bridge and the scripted command. Never its text. */
@@ -2011,7 +2020,7 @@ async function runCapture(fixtureUrl, { verify = false } = {}) {
     ];
     let calls;
     try {
-      calls = r.calls.map((c) => projectCapturedCall(c, roots));
+      calls = r.calls.filter((c) => !isUsernsSelfTest(c.vendor)).map((c) => projectCapturedCall(c, roots));
     } catch (err) {
       emitVerdict({ verdict: "canary_infra_error", reason: "projection_error:captured_call" });
       process.stderr.write(`sandbox-canary: ${err?.message ?? err}\n`);

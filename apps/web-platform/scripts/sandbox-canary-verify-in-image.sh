@@ -49,7 +49,7 @@ fi
 
 # Run the whole verify inside the base image. `--verify` re-captures and byte-diffs
 # the two committed fixtures the branch carries (infra/sandbox-canary-argv.json, which the
-# deploy replays, and test/fixtures/sandbox-captured-calls.json, which only tests read).
+# deploy replays, and infra/sandbox-captured-calls.json, which only tests read).
 # stdout carries the verdict.
 # The in-image bun is the CI-pinned one (.bun-version, consumed by setup-bun in
 # ci.yml): bun.sh/install takes a `bun-v<version>` argument, so the canary runs on
@@ -64,7 +64,7 @@ export BUN_VERSION # `docker run -e NAME` reads the client ENVIRONMENT, not shel
 MODE="${SANDBOX_CANARY_MODE:-verify}"
 case "$MODE" in
   verify) OUT_MOUNT=() ;;
-  capture) OUT_MOUNT=(-v "$PWD/$APP_DIR/infra:/out" -v "$PWD/$APP_DIR/test/fixtures:/out-calls") ;;
+  capture) OUT_MOUNT=(-v "$PWD/$APP_DIR/infra:/out") ;;
   *) printf 'sandbox-canary-verify-in-image: unknown SANDBOX_CANARY_MODE %s\n' "$MODE" >&2; exit 2 ;;
 esac
 export SANDBOX_CANARY_MODE="$MODE"
@@ -122,7 +122,7 @@ docker run --rm \
         exit 0
       fi
       cp infra/sandbox-canary-argv.json /out/sandbox-canary-argv.json
-      cp test/fixtures/sandbox-captured-calls.json /out-calls/sandbox-captured-calls.json
+      cp infra/sandbox-captured-calls.json /out/sandbox-captured-calls.json
     else
       # The gate reads tail -1 only. Capture stdout so a crash cannot leave the
       # gate parsing an apt/npm progress line — but NEVER mask a verdict the

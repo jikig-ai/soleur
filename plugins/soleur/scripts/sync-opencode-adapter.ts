@@ -423,6 +423,7 @@ function instructions(): string {
     "| SendMessage / ListAgents | No equivalent. `subagent` starts a child and, in the background form, notifies on completion — there is no message-without-a-turn and no enumeration. Pass the returned `sessionID` to continue that same child |",
     "| TaskCreate / TaskGet / TaskList / TaskUpdate / TaskStop | No equivalent, and no inventory of running children exists. Track steps in the skill's own Markdown or a project file |",
     "| RemoteTrigger / PushNotification / ScheduleWakeup / CronCreate / CronDelete / CronList | No equivalent. Report the unsupported gate rather than simulating it — a scheduled or push-triggered step that silently does not fire is worse than one that refuses |",
+    "| EnterWorktree / ExitWorktree | No equivalent, and normally not needed: `worktree-manager.sh` creates the worktree itself. Only its exit code 75 asks for them (Claude Code's sandbox keeps `.git/worktrees` read-only). If that exit appears here, report the unsupported gate; do not commit on the main checkout |",
     "| NotebookEdit | No equivalent; edit the file with `edit` |",
     "| Workflow scripts | Translate the orchestration into `subagent` calls; do not execute Claude tool calls as shell JavaScript |",
     "",

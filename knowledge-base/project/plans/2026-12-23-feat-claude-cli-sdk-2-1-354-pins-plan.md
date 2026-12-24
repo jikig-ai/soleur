@@ -263,7 +263,7 @@ A valid "no" needs the positive control to pass in the same run. A failed contro
 
 - **Census.** A test lists every file under `test/` and `scripts/` that imports the SDK's real `query`, `doCapture` or the network-cache harness, each marked "wrapper", "own admin file" or "unshimmed, with reason". An unlisted file fails.
 - **Plugin-root probe.** "No sandbox spawn captured" becomes a failure instead of an infra skip whenever the model did issue a Bash call.
-- **Capture (J4).** Record every invocation in a new file, `test/fixtures/sandbox-captured-calls.json`: the vendor argv and the argv the shim passes on, with and without web access. `infra/sandbox-canary-argv.json` and its schema stay as they are, because production replays it.
+- **Capture (J4).** Record every invocation in a new file, `infra/sandbox-captured-calls.json`: the vendor argv and the argv the shim passes on, with and without web access. `infra/sandbox-canary-argv.json` and its schema stay as they are, because production replays it.
   - The recorder runs the production shim with `SOLEUR_BWRAP_REAL` set to a second recorder that exits 0, so no command runs. `doCapture` gets an `allowWebEgress` parameter and no longer stops at the first call.
   - **Beside a real key, the recorder must not be the only barrier.** Today both harnesses auto-allow Bash and approve any input, and a real `bwrap` is installed in the container. In `sandbox-canary.mjs` and the plugin-root probe: set `tools: ["Bash"]`, drop `allowedTools`, and let `canUseTool` allow only the exact scripted command. Before any model turn, remove `/usr/bin/bwrap` from the container, check that it is gone, and compare the admin file byte for byte. The first recorder exits non-zero unless the second is an absolute, executable path; the shim's default would be the real `bwrap`.
   - The in-image shell scripts write the admin file. `sandbox-canary.mjs` ships in the production image, so it only reads and compares that file.
@@ -412,7 +412,7 @@ The merge needs an attended window: see "Operator Holds". Then, without SSH (all
 - `apps/web-platform/scripts/install-test-bwrap-wrapper.sh` (used by CI and by the local runner)
 - `apps/web-platform/scripts/run-with-test-bwrap-wrapper.sh` (the local runner)
 - `apps/web-platform/test/bwrap-test-wrapper.test.ts` (wrapper, both workflows, census)
-- `apps/web-platform/test/fixtures/sandbox-captured-calls.json`
+- `apps/web-platform/infra/sandbox-captured-calls.json`
 - `knowledge-base/project/specs/feat-one-shot-claude-cli-sdk-2-1-354-pins/pr-evidence.md`
 
 ## Files to Edit

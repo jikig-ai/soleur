@@ -390,7 +390,7 @@ describe("argvSecretRejection — secret-scrub before writing the image-baked fi
 });
 
 describe("normalizeCapturedArgv — canonical projection (ADR-079 amend / CTO Option A)", () => {
-  const WS = "/tmp/soleur-sandbox-canary/00000000-0000-4000-8000-0000000000ca";
+  const WS = "/tmp/soleur-sandbox-canary/00000000-0000-4000-8000-0000000000a1";
   // A faithful slice of the real 0.3.197 SDK argv (empirically captured #5913).
   const RAW = [
     "--new-session",
@@ -550,7 +550,7 @@ describe("source contract — imports the SDK config, does not re-specify option
 // #8623 — the C4 re-render staging root is a server-private denyRead entry;
 // ADR-079 amendment "server-private deny roots are placeholdered".
 describe("C4 staging root placeholder (#8623)", () => {
-  const WS = "/tmp/soleur-sandbox-canary/00000000-0000-4000-8000-0000000000ca";
+  const WS = "/tmp/soleur-sandbox-canary/00000000-0000-4000-8000-0000000000a1";
   const C4 = "/tmp/soleur-canary-c4-AbC123";
   const RAW = ["--ro-bind", "/", "/", "--bind", WS, WS, "--tmpfs", "/proc", "--tmpfs", C4];
 
@@ -601,7 +601,7 @@ describe("C4 staging root placeholder (#8623)", () => {
 // #10445 — the session-transcript dir (`$HOME/.claude/projects`) is added to denyRead for every
 // session, and is HOME-based, so the host_path census needs a capture-computed placeholder.
 describe("transcripts placeholder (#10445)", () => {
-  const WS = "/tmp/soleur-sandbox-canary/00000000-0000-4000-8000-0000000000ca";
+  const WS = "/tmp/soleur-sandbox-canary/00000000-0000-4000-8000-0000000000a1";
   const TR = "/root/.claude/projects";
   const RAW = ["--ro-bind", "/", "/", "--bind", WS, WS, "--tmpfs", "/proc", "--tmpfs", TR];
 
@@ -643,7 +643,7 @@ describe("transcripts placeholder (#10445)", () => {
 
 // #12026 — claude-code 2.1.311 / SDK 0.3.311 (still 2.1.321 / 0.3.321, 2026-11-10 capture) covers the config-dir `seed-admin` (default `$HOME/.claude/seed-admin`) with a --tmpfs in every per-command argv.
 describe("seed-admin placeholder (#12026)", () => {
-  const WS = "/tmp/soleur-sandbox-canary/00000000-0000-4000-8000-0000000000ca";
+  const WS = "/tmp/soleur-sandbox-canary/00000000-0000-4000-8000-0000000000a1";
   const SA = "/root/.claude/seed-admin";
   const RAW = ["--ro-bind", "/", "/", "--bind", WS, WS, "--tmpfs", "/proc", "--tmpfs", SA];
 
@@ -698,7 +698,7 @@ describe("seed-admin placeholder (#12026)", () => {
 // override); ADR-079 2026-10-06 amendment: SDK-internal HOME-derived dirs are
 // placeholdered via a capture-computed root.
 describe("bridge-spawn placeholder (#9614/#9618)", () => {
-  const WS = "/tmp/soleur-sandbox-canary/00000000-0000-4000-8000-0000000000ca";
+  const WS = "/tmp/soleur-sandbox-canary/00000000-0000-4000-8000-0000000000a1";
   const BSP = "/root/.claude/bridge-spawn";
   const RAW = ["--ro-bind", "/", "/", "--bind", WS, WS, "--tmpfs", "/proc", "--tmpfs", BSP];
 
@@ -1550,8 +1550,8 @@ describe("committed fixture sdkVersion equals the claude-agent-sdk pin (#12514)"
     expect(fixtureSdkPinViolation(fixture, pkg)).toBeNull();
   });
 
-  it("test/fixtures/sandbox-captured-calls.json carries the same pin", () => {
-    const calls = JSON.parse(readFileSync(fileURLToPath(new URL("./fixtures/sandbox-captured-calls.json", import.meta.url)), "utf8"));
+  it("infra/sandbox-captured-calls.json carries the same pin", () => {
+    const calls = JSON.parse(readFileSync(fileURLToPath(new URL("../infra/sandbox-captured-calls.json", import.meta.url)), "utf8"));
     const pkg = JSON.parse(readFileSync(fileURLToPath(new URL("../package.json", import.meta.url)), "utf8"));
     expect(fixtureSdkPinViolation(calls, pkg)).toBeNull();
   });

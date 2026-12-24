@@ -311,9 +311,10 @@ describe("census of the files that start the real SDK", () => {
   });
 
   it(`only the credential-deny control arm sets ${SWITCH}`, () => {
-    const workflows = readdirSync(join(REPO_ROOT, ".github", "workflows")).map((f) => join(REPO_ROOT, ".github", "workflows", f));
+    const workflowDir = join(REPO_ROOT, ".github", "workflows");
+    const workflows = readdirSync(workflowDir, { withFileTypes: true }).filter((f) => f.isFile()).map((f) => join(workflowDir, f.name));
     const users = [...all.map((p) => join(APP_ROOT, p)), ...workflows]
-      .filter((p) => statSync(p).isFile() && readFileSync(p, "utf8").includes(SWITCH))
+      .filter((p) => readFileSync(p, "utf8").includes(SWITCH))
       .map((p) => relative(APP_ROOT, p));
     expect(users.sort()).toEqual(["test/helpers/bwrap-test-wrapper.sh", "test/sandbox-credential-deny-runtime.test.ts"]);
   });

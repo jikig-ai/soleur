@@ -502,7 +502,18 @@ describe.runIf(!directProbe.skip)("sandbox-isolation: direct bwrap (tier 4)", ()
 });
 
 // Records each sandbox call of the query() tier (test/helpers/bwrap-log.ts), so a run that missed our shim fails.
-let bwrapLog: import("./helpers/bwrap-log").BwrapLog | undefined;
+// Its type is spelled out: the image build type-checks this file without the helper (.dockerignore).
+interface QueryTierLog {
+  readonly dir: string;
+  expectRan(marker: string): unknown;
+  clear(): void;
+  dispose(): void;
+}
+interface QueryTierHelper {
+  BwrapLog: new () => QueryTierLog;
+  realSandboxReady(suite: string): boolean;
+}
+let bwrapLog: QueryTierLog | undefined;
 
 describe.runIf(!queryProbe.skip)("sandbox-isolation: SDK query() (full stack)", () => {
   const pairs: WorkspacePair[] = [];
@@ -512,7 +523,7 @@ describe.runIf(!queryProbe.skip)("sandbox-isolation: SDK query() (full stack)", 
     // By computed path, only here: this file also runs inside the image (direct tier), where the helper does not exist, and vite
     // resolves a literal import() when it loads the file.
     const helper = path.join(APP_ROOT, "test", "helpers", "bwrap-log.ts");
-    const { BwrapLog, realSandboxReady } = (await import(/* @vite-ignore */ helper)) as typeof import("./helpers/bwrap-log");
+    const { BwrapLog, realSandboxReady } = (await import(/* @vite-ignore */ helper)) as QueryTierHelper;
     if (!realSandboxReady("sandbox-isolation query() tier")) throw new Error("the query() tier needs the test wrapper (reason above)");
     bwrapLog = new BwrapLog();
     process.env.SOLEUR_TEST_BWRAP_LOG = bwrapLog.dir;

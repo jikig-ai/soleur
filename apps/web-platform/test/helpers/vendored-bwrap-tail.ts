@@ -146,7 +146,7 @@ export const UNSETENV_VAR = "<UNSETENV_VAR>";
 
 /** The one supported way to refresh the committed canary fixtures, and what to do without credentials. */
 export const FIXTURE_REGEN_HINT =
-  "To refresh infra/sandbox-canary-argv.json and test/fixtures/sandbox-captured-calls.json run, from the repo root with docker and ANTHROPIC_API_KEY set, " +
+  "To refresh infra/sandbox-canary-argv.json and infra/sandbox-captured-calls.json run, from the repo root with docker and ANTHROPIC_API_KEY set, " +
   "`SANDBOX_CANARY_MODE=capture bash apps/web-platform/scripts/sandbox-canary-verify-in-image.sh` (it captures INSIDE the " +
   "deploy base image; a bare `sandbox-canary.mjs --capture` on a dev host bakes in host-conditional tokens and is the wrong " +
   "fixture for production). The SDK-bump CI gate runs the same script. Without credentials, stop and report this failure: " +

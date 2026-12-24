@@ -1224,7 +1224,7 @@ jobs:
           if [ "$rc" -ne 0 ]; then
             echo "::warning::sandbox-canary-capture-gate: git diff failed (rc=$rc) - cannot prove no capture-input change; running the gate."
             echo "hit=1" >> "$GITHUB_OUTPUT"
-          elif printf '%s\n' "$CHANGED" | grep -cE 'apps/web-platform/(package-lock\.json|Dockerfile|server/agent-runner-sandbox-config\.ts|server/agent-auth-env-vars\.ts|server/c4-staging-root\.ts|server/agent-outer-wrap\.ts|server/agent-runner-query-options\.ts|scripts/sandbox-canary\.mjs|scripts/sandbox-canary-verify-in-image\.sh|scripts/lib/in-image-bwrap-recorder\.sh|infra/bwrap-shim/bwrap|scripts/tenant-isolation-inner-probe\.sh|infra/sandbox-canary-argv\.json|test/fixtures/sandbox-captured-calls\.json|infra/agent-outer-wrap-argv\.json)' >/dev/null; then
+          elif printf '%s\n' "$CHANGED" | grep -cE 'apps/web-platform/(package-lock\.json|Dockerfile|server/agent-runner-sandbox-config\.ts|server/agent-auth-env-vars\.ts|server/c4-staging-root\.ts|server/agent-outer-wrap\.ts|server/agent-runner-query-options\.ts|scripts/sandbox-canary\.mjs|scripts/sandbox-canary-verify-in-image\.sh|scripts/lib/in-image-bwrap-recorder\.sh|infra/bwrap-shim/bwrap|scripts/tenant-isolation-inner-probe\.sh|infra/sandbox-canary-argv\.json|infra/sandbox-captured-calls\.json|infra/agent-outer-wrap-argv\.json)' >/dev/null; then
             echo "hit=1" >> "$GITHUB_OUTPUT"
           else
             echo "hit=0" >> "$GITHUB_OUTPUT"

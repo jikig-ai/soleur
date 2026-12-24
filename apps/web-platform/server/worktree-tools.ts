@@ -35,10 +35,16 @@ const deny = (reason: string, message: string): WorktreeToolDecision => ({ behav
 
 /** `gitdir: <path>` of a linked worktree's `.git` file, made absolute. Null when it is not one. */
 function readGitdirPointer(worktree: string): string | null {
-  const dotGit = path.join(worktree, ".git");
-  if (!fs.lstatSync(dotGit).isFile()) return null;
-  const match = /^gitdir: (.+)\n?$/.exec(fs.readFileSync(dotGit, "utf8"));
-  return match ? path.resolve(worktree, match[1]) : null;
+  // The agent can write this file. One open, then only the handle, so what is checked is what is read; a symlink fails the open,
+  // and a pipe cannot block it.
+  const fd = fs.openSync(path.join(worktree, ".git"), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  try {
+    if (!fs.fstatSync(fd).isFile()) return null;
+    const match = /^gitdir: (.+)\n?$/.exec(fs.readFileSync(fd, "utf8"));
+    return match ? path.resolve(worktree, match[1]) : null;
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 /**

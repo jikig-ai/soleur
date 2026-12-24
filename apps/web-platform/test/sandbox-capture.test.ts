@@ -1,6 +1,6 @@
 // The capture side of scripts/sandbox-canary.mjs that runs beside a real API key: it must not start a model turn unless both
 // recorders are in place, it must let the model run nothing but the scripted command, and it must not write a secret into
-// test/fixtures/sandbox-captured-calls.json. No SDK, no key and no container here; the in-image scripts run the real thing.
+// infra/sandbox-captured-calls.json. No SDK, no key and no container here; the in-image scripts run the real thing.
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -12,6 +12,7 @@ import {
   CAPTURE_COMMAND,
   CAPTURE_ROOT,
   bwrapOptionRows,
+  isUsernsSelfTest,
   captureRecorder,
   capturedCallsRejection,
   doCapture,
@@ -188,6 +189,25 @@ describe("projectCapturedCall", () => {
   });
 });
 
+describe("isUsernsSelfTest", () => {
+  const probe = ["--unshare-user", "--unshare-net", "--dev-bind", "/", "/", "/bin/true"];
+
+  it("matches the CLI's user-namespace check and no other call", () => {
+    expect(isUsernsSelfTest(probe)).toBe(true);
+    expect(isUsernsSelfTest([...probe.slice(0, -1), "--", "/usr/bin/true"])).toBe(true);
+    for (const other of [
+      probe.slice(0, -1),
+      [...probe, "x"],
+      ["--bind", "/a", "/b", ...probe],
+      [...probe.slice(0, -1), "/bin/bash"],
+      probe.map((a) => (a === "--unshare-net" ? "--unshare-pid" : a)),
+      ["--version"],
+    ]) {
+      expect(isUsernsSelfTest(other), other.join(" ")).toBe(false);
+    }
+  });
+});
+
 describe("capturedCallsRejection", () => {
   const clean = [{ command: [], vendor: [["--setenv", "A", "<DROPPED>"]], passed: null }];
   const raw = (...vendor: string[]) => [{ vendor, passed: null }];
@@ -207,7 +227,7 @@ describe("capturedCallsRejection", () => {
 });
 
 describe("the committed capture and its triggers", () => {
-  const CALLS = "test/fixtures/sandbox-captured-calls.json";
+  const CALLS = "infra/sandbox-captured-calls.json";
 
   it("the committed file is what the formatter writes", () => {
     expect(formatCapturedCalls(JSON.parse(read(CALLS)))).toBe(read(CALLS));

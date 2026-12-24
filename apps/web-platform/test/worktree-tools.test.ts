@@ -49,6 +49,13 @@ beforeAll(() => {
   // A directory that borrows the admin directory of a real worktree.
   fs.mkdirSync(at(".worktrees", "forged"));
   fs.copyFileSync(at(".worktrees", "feat-a", ".git"), at(".worktrees", "forged", ".git"));
+  // Real worktrees whose `.git` is no longer a plain file: a link to the right pointer, and a pipe that nobody writes to.
+  for (const name of ["linked-git", "piped-git"]) {
+    git(ws, "worktree", "add", "-q", at(".worktrees", name), "-b", name);
+    fs.renameSync(at(".worktrees", name, ".git"), at(".worktrees", name, "pointer"));
+  }
+  fs.symlinkSync("pointer", at(".worktrees", "linked-git", ".git"));
+  execFileSync("mkfifo", [at(".worktrees", "piped-git", ".git")]);
   fs.mkdirSync(at(".worktrees", "clone"));
   repo(at(".worktrees", "clone"));
 });
@@ -68,6 +75,8 @@ const CASES: Case[] = [
   ["a registered worktree in another place", "EnterWorktree", () => ({ path: at("elsewhere") }), "deny"],
   ["a directory that is no worktree", "EnterWorktree", () => ({ path: at(".worktrees", "plain") }), "deny"],
   ["a forged pointer", "EnterWorktree", () => ({ path: at(".worktrees", "forged") }), "deny"],
+  ["a worktree whose .git is a symlink", "EnterWorktree", () => ({ path: at(".worktrees", "linked-git") }), "deny"],
+  ["a worktree whose .git is a pipe", "EnterWorktree", () => ({ path: at(".worktrees", "piped-git") }), "deny"],
   ["a repository of its own", "EnterWorktree", () => ({ path: at(".worktrees", "clone") }), "deny"],
   ["a missing directory", "EnterWorktree", () => ({ path: at(".worktrees", "gone") }), "deny"],
   ["the workspace itself", "EnterWorktree", () => ({ path: ws }), "deny"],
