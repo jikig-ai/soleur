@@ -136,6 +136,10 @@ export const EXCLUDED_ISOLATION: Record<string, string> = {
     "hosted-OpenCode WORM cap transition log (mig 211, #14404): RLS ENABLED with ZERO policies and ALL privileges revoked from PUBLIC/anon/authenticated/service_role (service_role RPC-only) → every direct read or write is denied by grant (42501)",
   opencode_usage_events:
     "hosted-OpenCode sole WORM financial usage store (mig 211, #14404): RLS ENABLED with ZERO policies and ALL privileges revoked from PUBLIC/anon/authenticated/service_role (service_role RPC-only) → every direct read or write is denied by grant (42501)",
+  opencode_offboarding_states:
+    "hosted-OpenCode W38 offboarding state machine & legal-hold store (mig 212, #14404): RLS ENABLED with ZERO policies and ALL privileges revoked from PUBLIC/anon/authenticated/service_role (service_role RPC-only) → every direct read or write is denied by grant (42501)",
+  opencode_offboarding_events:
+    "hosted-OpenCode W38 WORM offboarding audit log (mig 212, #14404): RLS ENABLED with ZERO policies and ALL privileges revoked from PUBLIC/anon/authenticated/service_role (service_role RPC-only) → every direct read or write is denied by grant (42501)",
 };
 
 /**

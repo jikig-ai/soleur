@@ -220,6 +220,8 @@ SHAPE_IV = {  # TOM 4 shape (iv): RLS enabled, ZERO policies, Customer Data
     "opencode_cap_reservations",  # ADR-349 hosted OpenCode per-run cap reservations, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 211, Ref #14404)
     "opencode_usage_events",  # ADR-349 hosted OpenCode micro-USD usage ledger, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 211, Ref #14404)
     "opencode_cap_events",  # ADR-349 hosted OpenCode cap-policy audit events, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 211, Ref #14404)
+    "opencode_offboarding_states",  # ADR-349 hosted OpenCode W38 offboarding state machine & Art. 17(3)(e) legal-hold store, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 212, Ref #14404)
+    "opencode_offboarding_events",  # ADR-349 hosted OpenCode W38 WORM offboarding audit events, dark zero-row while FLAG_OPENCODE_OPENROUTER_BYOK=0 (migration 212, Ref #14404)
 }
 # Zero-policy tables that hold no Customer Data. Assertion 4 requires every
 # zero-policy table to sit in exactly one of these two lists, so a NEW
@@ -462,8 +464,8 @@ for m in MIGRATIONS:
 worm_tables = {tab for (tab, _tr) in live_worm_triggers if tab in tables}
 named_in_tom7 = set(re.findall(
     r'`([a-z_]+_(?:no_mutate|no_update|no_delete)|guard_[a-z_]+_worm)`', dpa_text))
-check("17", len(worm_fns) == 25 and len(worm_tables) == 25 and named_in_tom7 <= worm_fns,
-      "WORM trigger functions number 25 across 25 ledgers (trigger-replay net of drops), and every function TOM 7 names exists",
+check("17", len(worm_fns) == 26 and len(worm_tables) == 26 and named_in_tom7 <= worm_fns,
+      "WORM trigger functions number 26 across 26 ledgers (trigger-replay net of drops), and every function TOM 7 names exists",
       "corpus has %d functions over %d ledgers; TOM 7 names these that do not "
       "exist: %s" % (len(worm_fns), len(worm_tables), sorted(named_in_tom7 - worm_fns)))
 

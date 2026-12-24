@@ -41,7 +41,11 @@ import { TaskCompletedCard } from "@/components/chat/task-completed-card";
 import { ActivityTrail } from "@/components/chat/activity-trail";
 import { useOptionalFeatureFlag } from "@/components/feature-flags/provider";
 import { CC_ROUTER_LEADER_ID } from "@/lib/cc-router-id";
-import { isAuthModeErrorCode } from "@/lib/types";
+import {
+  isAuthModeErrorCode,
+  isOpencodeRefusalErrorCode,
+} from "@/lib/types";
+import { OpencodeRefusalBanner } from "@/components/chat/opencode-refusal-banner";
 import type {
   InteractivePromptResponsePayload,
   InteractivePromptPayload,
@@ -1148,7 +1152,11 @@ export function ChatSurface({
       <WorkflowLifecycleBar
         lifecycle={
           workflow.state === "active" && usageData
-            ? { ...workflow, cumulativeCostUsd: usageData.totalCostUsd }
+            ? {
+                ...workflow,
+                cumulativeCostUsd: usageData.totalCostUsd,
+                costProvenance: usageData.costProvenance,
+              }
             : workflow
         }
         onStartNewConversation={() => router.push("/dashboard")}
@@ -1169,6 +1177,12 @@ export function ChatSurface({
           >
             {isDelegationError(lastError.code) ? (
               <DelegationErrorCard errorCode={lastError.code} message={lastError.message} />
+            ) : isOpencodeRefusalErrorCode(lastError.code) ? (
+              <OpencodeRefusalBanner
+                errorCode={lastError.code}
+                message={lastError.message}
+                onDismiss={() => setDismissedErrorKey(activeErrorKey)}
+              />
             ) : (
               <ErrorCard
                 title={cardCopy.title}
@@ -1541,19 +1555,29 @@ export function ChatSurface({
         </div>
       </div>
 
-      {isFull && (activeLeaderIds.length > 0 || (usageData && usageData.totalCostUsd > 0)) && (
+      {isFull &&
+        (activeLeaderIds.length > 0 ||
+          (usageData &&
+            (usageData.costProvenance === "unavailable" ||
+              usageData.totalCostUsd > 0))) && (
         <div className="hidden border-t border-soleur-border-default/50 px-4 py-1.5 md:block md:px-6">
           <p className="text-xs text-soleur-text-muted">
             {activeLeaderIds.length > 0 && (
               <>{activeLeaderIds.length} leaders responding</>
             )}
-            {usageData && usageData.totalCostUsd > 0 && (
-              <span className="text-soleur-text-secondary">
-                {activeLeaderIds.length > 0 && " · "}
-                ~${usageData.totalCostUsd.toFixed(4)}
-                <span className="text-soleur-text-muted ml-1">estimated</span>
-              </span>
-            )}
+            {usageData &&
+              (usageData.costProvenance === "unavailable" ? (
+                <span className="font-medium text-amber-800 dark:text-amber-400">
+                  {activeLeaderIds.length > 0 && " · "}
+                  Spend unavailable
+                </span>
+              ) : usageData.totalCostUsd > 0 ? (
+                <span className="text-soleur-text-secondary">
+                  {activeLeaderIds.length > 0 && " · "}
+                  ~${usageData.totalCostUsd.toFixed(4)}
+                  <span className="text-soleur-text-muted ml-1">estimated</span>
+                </span>
+              ) : null)}
           </p>
         </div>
       )}
@@ -1680,23 +1704,35 @@ export function ChatSurface({
             )}
           </div>
         </div>
-        {!isFull && usageData && usageData.totalCostUsd > 0 && (
-          <div className="mt-1 px-1 text-xs text-soleur-text-muted">
-            ~${usageData.totalCostUsd.toFixed(4)} estimated
-          </div>
-        )}
+        {!isFull &&
+          usageData &&
+          (usageData.costProvenance === "unavailable" ? (
+            <div className="mt-1 px-1 text-xs font-medium text-amber-800 dark:text-amber-400">
+              Spend unavailable
+            </div>
+          ) : usageData.totalCostUsd > 0 ? (
+            <div className="mt-1 px-1 text-xs text-soleur-text-muted">
+              ~${usageData.totalCostUsd.toFixed(4)} estimated
+            </div>
+          ) : null)}
         {isFull && (
           <div className="mx-auto mt-1 flex max-w-3xl items-center justify-between text-xs text-soleur-text-secondary">
             <span className="md:hidden">
               {activeLeaderIds.length > 0 && (
                 <>{activeLeaderIds.length} leaders responding</>
               )}
-              {usageData && usageData.totalCostUsd > 0 && (
-                <span className="text-soleur-text-secondary">
-                  {activeLeaderIds.length > 0 && " · "}
-                  ~${usageData.totalCostUsd.toFixed(4)} est.
-                </span>
-              )}
+              {usageData &&
+                (usageData.costProvenance === "unavailable" ? (
+                  <span className="font-medium text-amber-800 dark:text-amber-400">
+                    {activeLeaderIds.length > 0 && " · "}
+                    Spend unavailable
+                  </span>
+                ) : usageData.totalCostUsd > 0 ? (
+                  <span className="text-soleur-text-secondary">
+                    {activeLeaderIds.length > 0 && " · "}
+                    ~${usageData.totalCostUsd.toFixed(4)} est.
+                  </span>
+                ) : null)}
             </span>
           </div>
         )}

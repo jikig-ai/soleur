@@ -134,7 +134,7 @@ export async function POST(
 
   return noStoreJson(
     {
-      error: "Broker validation execution requires PR D provider qualification enablement",
+      error: "Credential validation is not enabled for this workspace yet.",
       code: "broker_validation_not_armed",
     },
     503,
