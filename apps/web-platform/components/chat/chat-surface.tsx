@@ -1392,7 +1392,7 @@ export function ChatSurface({
                       decideOutcome={msg.decideOutcome}
                       approvalUnusable={msg.approvalUnusable}
                       newerRequestExists={hasNewerPendingRequest(messages, idx)}
-                      expiredAfterApproval={msg.status === "expired" && (msg.decideOutcome === "decided" || msg.decideOutcome === "unchanged")}
+                      expiredAfterApproval={msg.expiredAfterApproval}
                       decidedByViewer={msg.decideOutcome === "decided" || msg.decideOutcome === "unchanged"}
                       decidedLabel={
                         msg.decideOutcome === "decided" || msg.decideOutcome === "unchanged"

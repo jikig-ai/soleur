@@ -10,8 +10,8 @@
 #   - Both hosts ran the release at the start of the window (see EVIDENCE GATE). A later rollback could hide only arrivals that
 #     were not recorded, or whose database answer was lost.
 #   - A frame refused before the handler's case (no session, an outdated consent) is not logged and records nothing.
-#   - Coverage is sampled. An outage shorter than an hour, or one dark hour on a host with the partly dark hours around it,
-#     could hide an arrival.
+#   - Coverage is sampled: one line proves an hour. An outage of almost two hours on one host can pass, or of almost three with
+#     the one spare hour, and shorter ones can repeat. An arrival in such a gap would not be seen.
 #   - An arrival merged into a multi-line dump and cut off or redacted with it would not be seen.
 #
 # WHAT IT READS. The approval markers of apps/web-platform/server/approval/ops.ts, written by the web app only:

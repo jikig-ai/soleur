@@ -102,13 +102,13 @@ describe("approval card in the thread", () => {
     expect(wsReturn.sendApprovalDecide).toHaveBeenCalledWith({ approvalId: ID1, conversationId: "test-id", decision: "deny" });
   });
 
-  it("signed out: the card says that this decision was not recorded and links to sign-in in a new tab; the chat stays", async () => {
+  it("signed out: the card says that the last click was not recorded and links to sign-in in a new tab; the chat stays", async () => {
     await renderStreaming([userMsg, card(ID1)], { sendApprovalDecide: vi.fn(async () => "signed_out" as const) });
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     });
     const line = screen.getByTestId("approval-decide-error");
-    expect(line.textContent).toBe("This decision was not recorded. Sign in again (opens in a new tab) to decide.");
+    expect(line.textContent).toBe("Your last click was not recorded. Sign in again (opens in a new tab) to see this request's current state.");
     const link = within(line).getByRole("link");
     expect(link.getAttribute("href")).toBe(`/login?redirectTo=${encodeURIComponent(`/dashboard/approvals/${ID1}`)}`);
     expect(link.getAttribute("target")).toBe("_blank");
@@ -149,12 +149,22 @@ describe("approval card in the thread", () => {
   });
 
   it.each([
-    ["decided", "expired_after_approval"],
-    ["unchanged", "expired_after_approval"],
-    [undefined, "expired"],
-  ] as const)("an expired card whose viewer had approved it (%s) does not say that nobody decided", async (decideOutcome, state) => {
-    await renderStreaming([userMsg, card(ID1, { status: "expired", decideOutcome })]);
+    ["approved here", { decideOutcome: "decided", expiredAfterApproval: true }, "expired_after_approval"],
+    ["approved here, then a Revoke that came too late", { decideOutcome: "expired", expiredAfterApproval: true }, "expired_after_approval"],
+    ["nobody approved it", {}, "expired"],
+  ] as const)("an expired card (%s) says that nobody decided only when that is so", async (_name, over, state) => {
+    await renderStreaming([userMsg, card(ID1, { status: "expired", ...over })]);
     expect(screen.getByTestId("approval-request-card").getAttribute("data-approval-state")).toBe(state);
+    const title = screen.getByRole("heading", { level: 3 }).textContent;
+    expect(title).toBe(state === "expired" ? APPROVAL_STATE_COPY.expiredTitle : APPROVAL_COPY.approvedThenExpired);
+  });
+
+  it.each([
+    [true, APPROVAL_COPY.releasedTitleNeutral],
+    [undefined, APPROVAL_COPY.releasedTitle],
+  ] as const)("a used approval says that the agent continues only when its wait is known (unknown: %s)", async (agentWaitUnknown, title) => {
+    await renderStreaming([userMsg, card(ID1, { status: "consumed", agentWaiting: false, agentWaitUnknown })]);
+    expect(screen.getByRole("heading", { level: 3 }).textContent).toBe(title);
   });
 
   it.each([

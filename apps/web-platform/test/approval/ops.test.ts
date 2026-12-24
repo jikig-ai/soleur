@@ -64,6 +64,24 @@ describe("Sentry ops", () => {
   });
 });
 
+describe("a refused decision: one Sentry issue per kind of refusal (#14596)", () => {
+  test.each([
+    ["rpc_refused", { fingerprint: ["approval-decide-refused", "rpc_refused"] }],
+    ["privilege", { fingerprint: ["approval-decide-refused", "privilege"] }],
+  ])("%s", (refusal, expected) => {
+    reportApprovalOp("decideRefused", null, { approvalId: APPROVAL_ID, tags: { surface: "http", refusal } });
+    expect(mockWarn.mock.calls[0][1]).toMatchObject(expected);
+  });
+
+  test("no tag, another value, or the same tag on another op: Sentry's default grouping", () => {
+    reportApprovalOp("decideRefused", null, { approvalId: APPROVAL_ID, tags: { surface: "ws" } });
+    reportApprovalOp("decideRefused", null, { tags: { refusal: "something else" } });
+    reportApprovalOp("consumeRejected", null, { tags: { refusal: "privilege" } });
+    expect(mockWarn).toHaveBeenCalledTimes(3);
+    for (const call of mockWarn.mock.calls) expect(call[1]).not.toHaveProperty("fingerprint");
+  });
+});
+
 describe("markers and the Vector allowlist", () => {
   const vector = readFileSync(join(__dirname, "../../infra/vector.toml"), "utf8");
   const block = (name: string) => {

@@ -234,6 +234,8 @@ export interface ChatApprovalMessage extends ChatMessageBase {
   decideOutcome?: ApprovalDecideOutcomeWire;
   /** The row stays approved but can never be used (decider no longer an Owner, or requester left): the card must not say "ask again". */
   approvalUnusable?: boolean;
+  /** The request was approved and then expired unused. Kept, because the answer to a Revoke that came too late says only `expired`. */
+  expiredAfterApproval?: boolean;
 }
 
 /** Stage 4 (#2886): subagent group bubble — parent leader's assessment +
@@ -1619,6 +1621,7 @@ export function applyStreamEvent(
         const keepOutcome = old.type === "approval_request" && old.decideOutcome !== "broker_off" ? old.decideOutcome : undefined;
         // The re-sent card has no field for it: an approval that can never be used stays marked as such.
         const keepUnusable = old.type === "approval_request" && old.status === "approved" ? old.approvalUnusable : undefined;
+        const keepExpired = old.type === "approval_request" && (old.expiredAfterApproval || (old.status === "approved" && card.status === "expired")) ? true : undefined;
         updated[existingIdx] =
           keepStatus && old.type === "approval_request"
             ? {
@@ -1627,8 +1630,9 @@ export function applyStreamEvent(
                 decideOutcome: keepOutcome,
                 agentWaiting: old.status === "approved" && card.agentWaiting,
                 approvalUnusable: keepUnusable,
+                expiredAfterApproval: keepExpired,
               }
-            : { ...card, decideOutcome: keepOutcome, approvalUnusable: keepUnusable };
+            : { ...card, decideOutcome: keepOutcome, approvalUnusable: keepUnusable, expiredAfterApproval: keepExpired };
         return {
           messages: updated,
           activeStreams,
@@ -1673,14 +1677,16 @@ export function applyStreamEvent(
       const nothingRecorded = event.outcome === "stale" || event.outcome === "broker_off";
       const takenBack = old.status === "approved" && event.status === "rejected";
       const wasTakenBack = old.status === "rejected" && event.status === "approved";
+      const status = refused ? old.status : event.status;
       const updated = prev.slice();
       updated[idx] = {
         ...old,
-        status: refused ? old.status : event.status,
+        status,
         decideOutcome: refused ? (old.decideOutcome ?? (nothingRecorded || wasTakenBack ? undefined : event.outcome)) : (event.outcome ?? (takenBack ? undefined : old.decideOutcome)),
         agentWaiting: event.agentWaiting ?? old.agentWaiting,
         agentWaitUnknown: event.agentWaitUnknown ?? (event.agentWaiting === undefined ? old.agentWaitUnknown : undefined),
         approvalUnusable: event.unusable ?? old.approvalUnusable,
+        expiredAfterApproval: old.expiredAfterApproval || (status === "expired" && (old.status === "approved" || event.status === "approved")) ? true : undefined,
       };
       return { messages: updated, activeStreams, workflow: priorWorkflow, spawnIndex: priorSpawnIndex };
     }

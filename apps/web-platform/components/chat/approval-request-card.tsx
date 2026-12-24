@@ -1,7 +1,8 @@
 "use client";
 
 // Durable approval request card (#4672, wireframes 01-05 and 07). ONE component for the in-thread card (WebSocket) and
-// the away-user landing page. `layout` changes the looks only; the caller's props say what it knows about the agent.
+// the away-user landing page. `layout` changes the looks and how the sign-in link opens; the caller's props say what it
+// knows about the agent.
 //
 // Trust boundary (single-user-incident class):
 //   - Every value shown comes from `view`, which the SERVER built from the canonical action that is also hashed
@@ -85,7 +86,7 @@ export interface ApprovalRequestCardProps {
   decideOutcome?: ApprovalDecideOutcomeWire;
   /** Approved, but the server found it can never be used (decider lost Owner standing, or requester left): no "ask again". */
   approvalUnusable?: boolean;
-  /** Expired after the Owner approved it and the agent never asked again. The wire cannot say; the landing page can. */
+  /** Approved, then expired unused. The landing page knows it from the row, the chat only when it saw the approval. */
   expiredAfterApproval?: boolean;
   /** A rejected request that was an approval taken back (revoked). The landing page can tell from the row; the live wire says `revoked` as the outcome. */
   revoked?: boolean;
@@ -544,6 +545,7 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
   const decide = (decision: ApprovalDecisionWire) => {
     setChoice(decision);
     setSentFrom({ status, decideOutcome });
+    setSignInAgain(false);
     run(decision);
   };
 
@@ -603,7 +605,7 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
       infoIcon = "x";
       break;
     case "expired_after_approval":
-      title = APPROVAL_COPY.approvedNeverAsked;
+      title = APPROVAL_COPY.approvedThenExpired;
       infoLine = APPROVAL_STATE_COPY.expiredAfterApprovalLine;
       infoIcon = "x";
       break;
@@ -909,6 +911,7 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
               {/* The chat keeps its page, and with it a message that was not sent yet. */}
               <a
                 href={approvalSignInPath(approvalId)}
+                data-nav-exempt="sign-in boundary: hard navigation, a new tab in the chat"
                 className="font-medium underline underline-offset-2"
                 {...(landing ? {} : { target: "_blank", rel: "noopener noreferrer" })}
               >

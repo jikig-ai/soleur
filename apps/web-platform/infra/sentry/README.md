@@ -459,10 +459,21 @@ to record it. Two filter groups, empty trigger group, `frequency_minutes = 57`:
   and carries one closed reason in its message; it is silent until the browser SDK starts in the production build (#14616). The
   second comes from the server.
 - `feature=approval-queue` AND `op=approval-decide-refused` AND `refusal=privilege`: the database refused the call itself, for
-  example after a lost grant. `refusal=rpc_refused` is left out: one user can cause it with made-up ids.
+  example after a lost grant. `refusal=rpc_refused` is left out: one user can cause it with made-up ids. Each refusal is its own
+  Sentry issue.
 
-Check the row before you say that nothing was recorded: an answer can come too late. The server's line for a recorded decision is
-`scripts/betterstack-query.sh --grep SOLEUR_APPROVAL_DECIDED`. The ops and tags are held equal to the source by
+Resolve an issue of this rule after triage, never archive it: an archived issue fires no trigger.
+
+An answer can come too late, so do not say that nothing was recorded from the email alone. The server writes one line per answer of
+the database; choose a window that starts before the email:
+
+```bash
+doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 24h --grep SOLEUR_APPROVAL_DECIDED
+```
+
+Read `outcome` and `status` in the line: `decided`, `revoked` and `unchanged` mean that the decision stands; any other outcome recorded
+nothing for this click. No line does not prove that nothing was recorded: the database's answer can be lost before the line is
+written. The request's own page shows its current state. The ops and tags are held equal to the source by
 `test/sentry-approval-decide-failed-alert-op-contract.test.ts`.
 
 ### Git-data erasure re-drive paging (#10914)

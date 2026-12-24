@@ -89,9 +89,9 @@ These are the only questions for the operator. None is technical.
    - Report each `failed` or `signed_out` to Sentry under one op: a fixed message with one reason from a closed list, no error text and no body. These reports leave the browser only once #14616 is repaired.
 2. **The chat card uses it.** `sendApprovalDecide` in `lib/ws-client.ts` becomes a promise and takes the card's `conversationId`. On an answer it dispatches the existing `approval_status` event. `stale` and `broker_off` dispatch `status: "pending"` with that outcome, as the WebSocket handler does now. If the socket is not open at that moment, the event carries `agentWaiting: false` and `agentWaitUnknown: true`, so the card makes no claim about the agent's wait. A late answer for a card that is not on screen changes nothing. The notification prompt appears only after `settled`.
    - `failed`: the existing line shows ("We couldn't confirm your decision. Reload to see this request's current state…"). No new text.
-   - `signed_out`: the card unlocks and says "This decision was not recorded. Sign in again to decide.", with a link to `/login` that leads back to the request. The page does not leave by itself, because the chat can hold a message that was not sent yet; in the chat the link opens a new tab. **Known limit:** when the auth client gives the session up, the dashboard's own sign-out listener (`use-sign-out.ts`, ADR-067) still goes to `/login`, and unsent text is lost, as today. From reading the code, not run.
+   - `signed_out`: the card unlocks and says "Your last click was not recorded. Sign in again to see this request's current state.", with a link to `/login` that leads back to the request. The page does not leave by itself, because the chat can hold a message that was not sent yet; in the chat the link opens a new tab. **Known limits,** from reading the code, not run. (a) When the auth client gives the session up, the dashboard's own sign-out listener (`use-sign-out.ts`, ADR-067) still goes to a bare `/login`: unsent text, the card's line and the way back to the request are lost. The listener is as before, but a click on the card can now cause this, because the click starts the refresh. The way back is its own issue (#14617). (b) In the installed web app the new tab may open outside the app window; no device was checked. If one is seen doing that, the link uses the same tab there.
 3. **The card's lock becomes simpler.** `components/chat/approval-request-card.tsx` has a second phase that waits for a socket reply (`sentAt`, `awaitingReply`, `timedOut`, `APPROVAL_DECIDE_REPLY_TIMEOUT_MS`). Both callers now return only after the answer is applied, so this phase is removed. It can also lock the card again by mistake today. The error or sign-in line shows only while the card is still in the state in which the send failed. If the agent's frame settles the card, the line goes.
-4. **The route.** `app/api/approvals/[id]/decide/route.ts` does not refresh anything.
+4. **The route.** `app/api/approvals/[id]/decide/route.ts` asks for no refresh.
    - The browser refreshes a short runtime session before it sends (Design 1).
    - It reads the session token once (`boundedAuthGetSession`) and logs two classes: the audience and the sign-in method. The two readers go to `lib/session-claims.ts`, the existing client-safe home for session claims, because the browser needs the first one too.
    - If the database refuses (42501) and the audience is `runtime`, it answers 403 `{ "error": "web_session_required" }` instead of 404. PR-1 needs this already: in PR-2 the migration lands before the new servers do.
@@ -107,7 +107,7 @@ These are the only questions for the operator. None is technical.
    - `ui_surface` comes from the browser as the optional body field `uiSurface`. A signed-in user can forge it. It never authorises anything and is never called evidence.
    - `sign_in` exists only to size PR-2's allow-list. It is removed when PR-2 merges or by 2027-01-31, whichever is first.
 
-**Known changes in behaviour, accepted by the CTO agent.** The requester, when that is another person than the Owner, is told by the gate and only while the agent waits. After a Deny, a revoke or an Approve that comes later, the requester's card stays old until a page reload; after an Approve they must ask the agent again. The same holds for the Owner's other tabs.
+**Known changes in behaviour, accepted by the CTO agent.** The requester, when that is another person than the Owner, is told by the gate and only while the agent waits. After a Deny, a revoke or an Approve that comes later, the requester's card stays old until a page reload; after an Approve they must ask the agent again. The same holds for the Owner's other tabs, also for the chat card whose sign-in link they followed: it keeps its line until the next click or a frame about the request.
 
 ## Downtime & Cutover
 
@@ -264,7 +264,7 @@ liveness_signal:
   configured_in: "apps/web-platform/server/approval/ops.ts"
 error_reporting:
   destination: "Sentry web-platform via SENTRY_DSN, feature approval-queue"
-  fail_loud: "approval-decide-failed (error); approval-decide-refused (warn); the browser report approval-decide-client-failed"
+  fail_loud: "approval-decide-failed (error); approval-decide-refused (warn); the browser report approval-decide-client-failed (silent until #14616)"
 failure_modes:
   - mode: "a session refresh in the browser fails, or does not help"
     detection: "audience=runtime on the decided marker; the browser's own report with reason refresh_failed, unauthorized or web_session_required, only once the browser SDK starts (#14616)"
@@ -338,7 +338,7 @@ PR-1, before merge:
 - [x] AC1. Approve, Deny and Revoke on the chat card send one `POST /api/approvals/<id>/decide` and no `approval_decide` frame, tested on the real hook. A vend Approve still sends the shown hash.
 - [x] AC2. The card changes only from a server answer. Each of these gives the result named in Design 1 and 2: 409, 403 broker off, 401, redirect to `/login`, redirect to the terms page, 403 unpaid, 403 `web_session_required`, 404, 429, 5xx, a bad body, no network, no answer in 20 seconds.
 - [x] AC3. For any order of events, a final status stays, `approved` never becomes `pending`, and a refused event does not replace an outcome the card already has.
-- [x] AC4. A session with the audience `soleur-runtime` is refreshed once in the browser, and any other session never. After a timeout or a 503 the decision is still sent with the old session. After a 400 or 429 the card asks the Owner to sign in again (Design 2, with its known limit). The test uses the real auth client with a stubbed fetch, because a hand-made fake hides that a failed refresh deletes the session.
+- [x] AC4. A session with the audience `soleur-runtime` is refreshed once in the browser, and any other session never. After a timeout or a 503 the decision is still sent with the old session. After a 400 or 429 the card asks the Owner to sign in again; in the dashboard that line lasts only until the sign-out listener leaves the page (Design 2, known limits). The test uses the real auth client with a stubbed fetch, because a hand-made fake hides that a failed refresh deletes the session.
 - [x] AC5. A recorded HTTP decision wakes a waiter registered through a second copy of the module. A row that is still `pending` wakes nothing.
 - [x] AC6. The WebSocket case still records a decision, and writes `SOLEUR_APPROVAL_DECIDE_RECEIVED` with only the approval id and `path=ws`. The mutation battery's rows and floors are unchanged.
 - [x] AC7. No log line or report holds a token, a raw claim, a session id, a provider name, or a `uiSurface`, audience or sign-in value outside its closed set.

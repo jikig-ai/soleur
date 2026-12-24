@@ -3077,7 +3077,7 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
 
     // ------------------------------------------------------------------
     // approval_decide (#4672): the authenticated workspace Owner's decision on a durable approval request.
-    // `userId` is the verified socket user, NEVER a payload field (the strict schema refuses a frame that brings one); the actor inside
+    // `userId` is the verified socket user, NEVER a payload field (the frame type has none and this case reads none); the actor inside
     // the RPC is `auth.uid()` of the tenant client minted for that user, so a forged frame cannot decide as someone
     // else, and no agent tool is given this path (code discipline, not a boundary: ADR-309, "Residual risk: sentinel
     // discipline"). This case touches only the approval decide path: it never resolves a review gate, and `review_gate_response` never reaches it.

@@ -44,7 +44,7 @@ export interface ApprovalCardStateInput {
   decideOutcome?: ApprovalDecideOutcomeWire;
   /** The stored action text was removed by the retention scrub (or never verifiable): no details, no buttons. */
   detailsRemoved?: boolean;
-  /** Expired after the Owner approved it and the agent never asked again (landing/inbox; the chat knows it only for this viewer's own Approve). */
+  /** Approved, then expired unused. The landing page knows it from the row, the chat only when it saw the approval. */
   expiredAfterApproval?: boolean;
   /** A rejected request that was an approval an Owner took back (landing/inbox only; the live wire says `revoked` as an outcome). */
   revoked?: boolean;

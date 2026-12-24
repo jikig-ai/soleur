@@ -284,9 +284,9 @@ describe("every decision that decideApproval returns passes a marker", () => {
     expect(code.indexOf('"SOLEUR_APPROVAL_DECIDED"')).toBeGreaterThan(code.indexOf("await decideApproval("));
   });
 
-  test("decide.ts calls the RPC once, from decideApproval, and exports no other function", () => {
+  test("decide.ts makes one RPC call, decide_approval, and decideApproval is its only exported function declaration", () => {
     const code = fileCode(DECIDE);
-    expect([...code.matchAll(/\.rpc\(\s*"decide_approval"/g)]).toHaveLength(1);
+    expect([...code.matchAll(/\.rpc\(\s*([^,)\s]+)/g)].map((m) => m[1])).toEqual(['"decide_approval"']);
     expect([...code.matchAll(/\bexport (?:async )?function (\w+)/g)].map((m) => m[1])).toEqual(["decideApproval"]);
   });
 });

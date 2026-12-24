@@ -95,7 +95,7 @@ run() {
     pass "$desc (exit=$rc)"
   fi
 }
-# hosts <hours of web-1> <hours of web-2> [another line]
+# hosts <hours of the first web host> <hours of the second> [another line]
 hosts() { { printf '{"host":"soleur-web-platform","hours":%s}\n{"host":"soleur-web-2","hours":%s}\n' "$1" "$2"; [[ -z "${3:-}" ]] || printf '%s\n' "$3"; } > "$WORK/hosts"; }
 hosts_ok() { hosts '"168"' 167; }
 clean() { hosts_ok; { sweeps; decided 90000; } > "$WORK/rows"; }
@@ -161,9 +161,11 @@ run 3 "CANNOT ESTABLISH: a row could not be read" "4x: an app row that names the
 # The probe's host list is the web_hosts map, under the names of local.web_host_name (server.tf).
 cases=$((cases + 1))
 TF="$(dirname "$SUT")/../../apps/web-platform/infra"
-WANT="$(awk '/^variable "web_hosts"/ { v = 1 } v && /^  default = \{/ { d = 1; next } d && /^  \}/ { exit } d && match($0, /^    "[^"]+"/) { k = substr($0, 6, RLENGTH - 6); print (k == "web-1" ? "soleur-web-platform" : "soleur-" k) }' "$TF/variables.tf" | sort | tr '\n' ' ')"
+# server.tf: one host key has a name of its own, every other key K is soleur-K.
+MAP="$(sed -nE 's/^  web_host_name = \{ for k, _ in var\.web_hosts : k => k == "([a-z0-9-]+)" \? "([a-z0-9-]+)" : "soleur-\$\{k\}" \}$/\1 \2/p' "$TF/server.tf")"
+WANT="$(awk -v key="${MAP% *}" -v name="${MAP#* }" '/^variable "web_hosts"/ { v = 1 } v && /^  default = \{/ { d = 1; next } d && /^  \}/ { exit } d && match($0, /^    "[^"]+"/) { k = substr($0, 6, RLENGTH - 6); print (k == key ? name : "soleur-" k) }' "$TF/variables.tf" | sort | tr '\n' ' ')"
 HAVE="$(sed -n 's/^readonly WEB_HOSTS="\(.*\)"$/\1/p' "$SUT" | tr ' ' '\n' | sort | tr '\n' ' ')"
-if [[ -n "$WANT" && "$WANT" == "$HAVE" ]] && grep -qF 'k == "web-1" ? "soleur-web-platform" : "soleur-${k}"' "$TF/server.tf"; then pass "the probe knows exactly the hosts of web_hosts"; else fail "hosts: probe '$HAVE', web_hosts '$WANT'"; fi
+if [[ -n "$MAP" && -n "$WANT" && "$WANT" == "$HAVE" ]]; then pass "the probe knows exactly the hosts of web_hosts"; else fail "hosts: probe '$HAVE', web_hosts '$WANT'"; fi
 
 # the evidence gate and the environment
 clean; run 2 "NOT YET: the 7 days after the release are not over" "earliest in the future" SOLEUR_FT_EARLIEST="$FUTURE"

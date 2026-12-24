@@ -3148,8 +3148,8 @@ resource "sentry_alert" "haiku_no_text_block_rate" {
 # it was created while still pending (sweep_approvals() marks `unanswered_flagged_at`, so a request flags at most once).
 # The agent has stopped waiting at 5 minutes, so a request this old means the Owner's push/inbox nudge did not land.
 # The approval alerts are this one, approval_key_unavailable, approval_vend_unshown, approval_decide_failed and the Art. 17
-# anonymise alert: every other approval op is a Sentry warn event whose rate is the rollout metric reviewed at the enabling
-# gate, not a page. The op has its own static message (server/approval/ops.ts),
+# anonymise alert: every other approval op is a Sentry event that emails nobody; its rate is the rollout metric reviewed at
+# the enabling gate. The op has its own static message (server/approval/ops.ts),
 # so the group is one condition; `approval_id` is a row UUID tag, not personal data.
 #
 # Triggers: the event is a message event with no stack trace, so Sentry groups it by message text and EVERY unanswered
@@ -3861,7 +3861,9 @@ resource "sentry_alert" "approval_vend_unshown" {
 #   approval-decide-refused        sent by the server, only with refusal=privilege: the call itself was refused (a lost grant
 #                                  would stop every Owner)
 # A failed revoke matters most: the approval then stays usable until it expires, and only the Owner who clicked sees it.
-# approval-decide-refused with refusal=rpc_refused is not here: one user can cause it with made-up ids.
+# approval-decide-refused with refusal=rpc_refused is not here: one user can cause it with made-up ids. The two refusals are
+# separate Sentry issues (server/approval/ops.ts, `fingerprintBy`), so that noise can be archived without silencing this rule.
+# Resolve an issue of this rule after triage, never archive it: an archived issue fires no trigger.
 #
 # Empty trigger group: it pages on every matching event, throttled per issue by `frequency_minutes = 57` (unused elsewhere
 # in the root). No threshold on purpose: Sentry refuses the native one on create (README.md, #13559), and the browser client

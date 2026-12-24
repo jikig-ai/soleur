@@ -124,13 +124,13 @@ describe("ApprovalLanding", () => {
   it.each([
     ["401", { error: "Unauthorized" }, 401],
     ["the typed refusal", { error: "web_session_required" }, 403],
-  ])("signed out (%s): the card says that this decision was not recorded, links to sign-in and back in the same tab, and unlocks", async (_name, body, status) => {
+  ])("signed out (%s): the card says that the last click was not recorded, links to sign-in and back in the same tab, and unlocks", async (_name, body, status) => {
     fetchMock.mockResolvedValue(json(body, false, status));
     render(<ApprovalLanding approvalId={ID} view={view} initial={initial} requestCount={1} />);
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     });
-    await waitFor(() => expect(screen.getByTestId("approval-decide-error").textContent).toBe("This decision was not recorded. Sign in again to decide."));
+    await waitFor(() => expect(screen.getByTestId("approval-decide-error").textContent).toBe("Your last click was not recorded. Sign in again to see this request's current state."));
     const link = screen.getByRole("link", { name: "Sign in again" });
     expect(link.getAttribute("href")).toBe(`/login?redirectTo=${encodeURIComponent(`/dashboard/approvals/${ID}`)}`);
     expect(link.getAttribute("target")).toBeNull();

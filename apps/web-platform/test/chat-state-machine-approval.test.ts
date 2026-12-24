@@ -183,6 +183,20 @@ describe("approval_status: two channels, one card", () => {
     for (const seq of [[approve, revoke, gate], [approve, gate, revoke]]) expect(last(seq)).toMatchObject({ status: "rejected", decideOutcome: "revoked" });
   });
 
+  test("approved, then expired: the card knows it in both orders, and a late Revoke does not undo that", () => {
+    const approve = status("approved", "decided");
+    const gate = { ...status("expired"), agentWaiting: false };
+    const lateRevoke = status("expired", "expired");
+    for (const seq of [[approve, gate], [gate, approve], [approve, lateRevoke], [approve, gate, lateRevoke], [gate, approve, lateRevoke]]) {
+      expect(last(seq)).toMatchObject({ status: "expired", expiredAfterApproval: true });
+    }
+    // A re-sent card keeps it. A request that nobody approved never gets it.
+    let r = applyStreamEvent([], streams(), req());
+    for (const f of [approve, lateRevoke, req()]) r = applyStreamEvent(r.messages, r.activeStreams, f);
+    expect(r.messages[0]).toMatchObject({ status: "expired", expiredAfterApproval: true });
+    for (const seq of [[gate], [lateRevoke], [gate, lateRevoke]]) expect(last(seq).expiredAfterApproval).toBeFalsy();
+  });
+
   test("an approved card whose agent stopped waiting stays approved and is no longer 'waiting'", () => {
     expect(last([status("approved", "decided"), { ...status("pending"), agentWaiting: false }])).toMatchObject({
       status: "approved",
@@ -220,6 +234,10 @@ describe("approval_status: two channels, one card", () => {
           : { status: e.status, outcome: e.outcome ?? (takenBack ? undefined : prev.decideOutcome) };
         if (card.status !== expected.status || card.decideOutcome !== expected.outcome) {
           throw new Error(`after ${JSON.stringify(seq.slice(0, i + 1))}: ${card.status}/${card.decideOutcome}`);
+        }
+        const lapsed = card.status === "expired" && seq.slice(0, i + 1).some((x) => x.status === "approved");
+        if ((card.expiredAfterApproval === true) !== lapsed) {
+          throw new Error(`after ${JSON.stringify(seq.slice(0, i + 1))}: expiredAfterApproval ${card.expiredAfterApproval}`);
         }
         prev = { status: card.status, decideOutcome: card.decideOutcome };
         checked += 1;

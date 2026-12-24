@@ -56,7 +56,9 @@ export const APPROVAL_COPY = {
   revokeTooLate: "Your revoke came too late: your agent had already used this approval",
   revoke: "Revoke approval",
   revokedTitle: "Approval revoked",
+  /** The inbox line. The card uses `approvedThenExpired`: there the agent can have been waiting, and another Owner can have approved. */
   approvedNeverAsked: "You approved this, but your agent never asked again",
+  approvedThenExpired: "This was approved, but it expired before your agent used it",
   resolvedNothing: "This request ran nothing. Saved for your agent. Asking again with the same arguments is allowed.",
   newerRequestBanner: "A newer request from your agent exists",
   newerRequestBannerDetail: "Check which one you mean to approve.",
@@ -140,7 +142,7 @@ export const APPROVAL_STATE_COPY = {
   /** Static: a decide failure never shows an optimistic state (the reply may have been lost, so it does not claim nothing was recorded). */
   decideFailed: "We couldn't confirm your decision. Reload to see this request's current state, then try again if it still needs you.",
   /** Shown instead of `decideFailed` when the Owner must sign in again: this decision was refused before it was recorded. */
-  signInAgain: { before: "This decision was not recorded. ", link: "Sign in again", after: " to decide.", newTab: " (opens in a new tab)" },
+  signInAgain: { before: "Your last click was not recorded. ", link: "Sign in again", after: " to see this request's current state.", newTab: " (opens in a new tab)" },
   /** The expiry line for a stored request; the countdown itself is formatted by `formatExpiry`. */
   expired: "Expired",
 } as const;

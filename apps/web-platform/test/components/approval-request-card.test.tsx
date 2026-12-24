@@ -111,7 +111,7 @@ describe("resolved states (wireframe 04)", () => {
     ["denied (04E)", { status: "rejected" }, "denied", /You denied this email/],
     ["denied by somebody else", { status: "rejected", decidedByViewer: false }, "denied", /^This email was denied$/],
     ["expired unanswered (04F)", { status: "expired" }, "expired", /Nobody decided in time/],
-    ["expired after approval (04H)", { status: "expired", expiredAfterApproval: true }, "expired_after_approval", /You approved this, but your agent never asked again/],
+    ["expired after approval (04H)", { status: "expired", expiredAfterApproval: true }, "expired_after_approval", /This was approved, but it expired before your agent used it/],
     ["already decided (04I)", { status: "approved", decideOutcome: "conflict" }, "already_decided", /Already decided/],
     ["already decided by another Owner", { status: "approved", decideOutcome: "already_decided" }, "already_decided", /Already decided by another Owner/],
     ["revoked", { status: "rejected", decideOutcome: "revoked" }, "revoked", /Approval revoked/],
@@ -280,7 +280,9 @@ describe("deciding (fail closed)", () => {
   });
 
   it("the sign-in line goes when the next decision starts, and a failure then shows its own line", async () => {
-    const onDecide = vi.fn<(d: string) => "signed_out" | false>().mockReturnValueOnce("signed_out").mockReturnValueOnce(false);
+    const onDecide = vi.fn<(d: string) => "signed_out" | false>().mockReturnValueOnce("signed_out").mockReturnValueOnce(false).mockReturnValueOnce("signed_out").mockImplementationOnce(() => {
+      throw new Error("no answer");
+    });
     render(<ApprovalRequestCard {...props({ onDecide })} />);
     const approve = () =>
       act(async () => {
@@ -289,11 +291,35 @@ describe("deciding (fail closed)", () => {
         fireEvent.click(button);
       });
     await approve();
-    expect(screen.getByTestId("approval-decide-error").textContent).toContain("This decision was not recorded.");
+    expect(screen.getByTestId("approval-decide-error").textContent).toContain("Your last click was not recorded.");
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Approve" }));
     await approve();
     expect(screen.getByTestId("approval-decide-error").textContent).toBe(APPROVAL_STATE_COPY.decideFailed);
     expect(screen.queryByRole("link", { name: /Sign in again/ })).toBeNull();
+    // The same when the next decision throws: nobody knows whether that one was recorded.
+    await approve();
+    expect(screen.getByRole("link", { name: /Sign in again/ })).toBeTruthy();
+    await approve();
+    expect(screen.getByTestId("approval-decide-error").textContent).toBe(APPROVAL_STATE_COPY.decideFailed);
+  });
+
+  it("Revoke is the busy button only for a Revoke, not while an Approve that settled the card is still open", async () => {
+    let finish: (ok: boolean) => void = () => {};
+    const onDecide = () => new Promise<boolean>((r) => (finish = r));
+    const busy = () => screen.getAllByRole("button").filter((b) => b.getAttribute("aria-busy") === "true").length;
+    const { rerender } = render(<ApprovalRequestCard {...props({ onDecide })} />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    });
+    rerender(<ApprovalRequestCard {...props({ onDecide, status: "approved", decideOutcome: "decided" })} />);
+    expect(screen.getByRole("button", { name: "Revoke approval" })).toBeTruthy();
+    expect(busy()).toBe(0);
+    await act(async () => finish(true));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Revoke approval" }));
+    });
+    expect(busy()).toBe(1);
+    await act(async () => finish(true));
   });
 
   it("Deny in flight: Deny is the busy button, Approve is only disabled", async () => {

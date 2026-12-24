@@ -232,6 +232,14 @@ describe("decided states say what happened to the GitHub access (AC-A6)", () => 
     expect(screen.getByTestId("approval-revoke").textContent).toContain(VEND_CARD_COPY.revokeHint("push"));
   });
 
+  it.each([
+    [true, VEND_CARD_COPY.approvedLateNeutral("push")],
+    [false, VEND_CARD_COPY.approvedTitle("push")],
+  ])("an approved vend card the agent does not wait for: the title follows what is known about the wait (unknown: %s)", (agentWaitUnknown, title) => {
+    render(<ApprovalRequestCard {...props({ status: "approved", agentWaitUnknown })} />);
+    expect(screen.getByRole("heading").textContent).toBe(title);
+  });
+
   it("an approved row whose agent is still waiting (state `released`) is NOT 'used': approved title, line and badge", () => {
     render(<ApprovalRequestCard {...props({ status: "approved", agentWaiting: true })} />);
     expect(text()).not.toContain(VEND_CARD_COPY.usedLine("push"));
