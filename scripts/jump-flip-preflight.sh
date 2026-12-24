@@ -1572,7 +1572,8 @@ it_zero_drift() {
     ':(exclude)apps/web-platform/infra/rung2-rehearsal' \
     ':(exclude)apps/web-platform/infra/inngest-provision-rehearsal' \
     ':(exclude)apps/web-platform/infra/git-data-root-key' \
-    ':(exclude)apps/web-platform/infra/lb-staging' 2> /dev/null || rc=$?
+    ':(exclude)apps/web-platform/infra/lb-staging' \
+    ':(exclude)apps/web-platform/infra/cf-sandbox-trial' 2> /dev/null || rc=$?
   if [[ "$rc" == 0 ]]; then
     ok "apply run=$aid event=$aev sha=${asha:0:10} age_s=$age no_changes=2 plan_lines=0 infra-parity main=${MAIN_SHA:0:10}"
   elif [[ "$rc" == 1 ]]; then

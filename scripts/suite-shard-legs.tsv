@@ -435,6 +435,7 @@ scripts/allowlist-diff	6
 scripts/always-on-ledger	10
 scripts/anthropic-admin-key-6297	5
 scripts/anthropic-double-bill-8611	6
+scripts/approval-decide-ws-quiet-14596	8
 scripts/arm-token-revisit-12229	5
 scripts/assert-dependabot-drain-live	10
 scripts/assert-dependabot-drain-unit	6

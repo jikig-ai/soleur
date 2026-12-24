@@ -8,8 +8,8 @@
  *    an event to the row (the same id is in every marker).
  *  - Better Stack carries the lifecycle as `SOLEUR_APPROVAL_*` markers (information, not faults). The app
  *    container source ships a pino line only at level >= 40 (`app_container_warn_filter` in infra/vector.toml), so a
- *    marker is logged at WARN: it is the level that reaches the aggregator, not a severity claim. Markers carry ids and
- *    the tool name only, never action text (the Vector user-content key drop is a backstop, not the control).
+ *    marker is logged at WARN: it is the level that reaches the aggregator, not a severity claim. Markers carry ids,
+ *    the tool name, closed values and counts, never action text (the Vector user-content key drop is a backstop, not the control).
  *
  * The ops registry is the single place a message string lives; a test fails when two ops share an op name or a message.
  * Ops fired by the expiry cron are registered here too so the uniqueness check covers the whole family.
@@ -29,11 +29,11 @@ export interface ApprovalOp {
   readonly message: string;
   readonly level: "error" | "warn";
   /**
-   * #11637 PR-3b2 (CTO G9): set the Sentry fingerprint `[op, <ctx value>]` so each value is its own issue (an alert that
-   * counts per row). Only `"approvalId"` (a row UUID, CLO L6), and only when the context's id is a UUID; otherwise the
-   * event keeps Sentry's default grouping. Unset on every op but `vendUnshown`.
+   * Set the Sentry fingerprint `[op, <value>]` so each value is its own issue; any other value keeps Sentry's default
+   * grouping. `"approvalId"` (#11637 PR-3b2, CTO G9; a row UUID, CLO L6) is for an alert that counts per row.
+   * `"refusal"` (#14596) takes the tag of that name when it is one of the closed set.
    */
-  readonly fingerprintBy?: "approvalId";
+  readonly fingerprintBy?: "approvalId" | "refusal";
 }
 
 export const APPROVAL_OPS = {
@@ -93,12 +93,14 @@ export const APPROVAL_OPS = {
    * design), or the call itself was refused. Nothing was recorded. `tags.surface` is `ws` or `http`.
    * `tags.refusal` is `rpc_refused` (the function refused the caller) or `privilege` (the call itself was refused: the RPC
    * lost its grant, or the client had no signed-in user's role). It is a tag, so it is in
-   * Sentry and not in the log line. A burst of `rpc_refused` proves nothing: one user can cause it with made-up ids.
+   * Sentry and not in the log line. A burst of `rpc_refused` proves nothing: one user can cause it with made-up ids. Each
+   * value is its own Sentry issue, so archiving that noise does not silence `privilege`, which emails.
    */
   decideRefused: {
     op: "approval-decide-refused",
     message: "Approval gate: the database refused a decision; the refusal tag says whether the function or a missing privilege did",
     level: "warn",
+    fingerprintBy: "refusal",
   },
   /** A decision could not be recorded (any other RPC error on the decide path). */
   decideFailed: {
@@ -294,6 +296,13 @@ function describeError(err: unknown): { code?: string; fn?: string; errName?: st
   };
 }
 
+function fingerprintOf(def: ApprovalOp, ctx: ApprovalOpContext): string[] | undefined {
+  if (def.fingerprintBy === "approvalId" && isUuid(ctx.approvalId)) return [def.op, ctx.approvalId];
+  const refusal = ctx.tags?.refusal;
+  if (def.fingerprintBy === "refusal" && (refusal === "rpc_refused" || refusal === "privilege")) return [def.op, refusal];
+  return undefined;
+}
+
 /**
  * Report one approval op. `err` is the caught error or null for a condition with no error object. The Error object is
  * NEVER handed to the Sentry helper: with an Error the pino mirror (logger.error) captures it first, without the
@@ -302,13 +311,14 @@ function describeError(err: unknown): { code?: string; fn?: string; errName?: st
  */
 export function reportApprovalOp(key: ApprovalOpKey, err: unknown, ctx: ApprovalOpContext = {}): void {
   const def: ApprovalOp = APPROVAL_OPS[key];
-  const fingerprint = def.fingerprintBy === "approvalId" && isUuid(ctx.approvalId) ? [def.op, ctx.approvalId] : undefined;
+  const fingerprint = fingerprintOf(def, ctx);
   const options = {
     feature: FEATURE,
     op: def.op,
     message: def.message,
     ...(fingerprint ? { fingerprint } : {}),
-    tags: ctx.approvalId || ctx.tags ? { ...(ctx.approvalId ? { approval_id: ctx.approvalId } : {}), ...ctx.tags } : undefined,
+    // A browser can send any text as the id of a decision: only a UUID may become a tag.
+    tags: ctx.approvalId || ctx.tags ? { ...(ctx.approvalId ? { approval_id: isUuid(ctx.approvalId) ? ctx.approvalId : "invalid" } : {}), ...ctx.tags } : undefined,
     extra: {
       ...(ctx.toolName ? { tool: ctx.toolName } : {}),
       ...(ctx.conversationId ? { conversationId: ctx.conversationId } : {}),
@@ -430,6 +440,8 @@ export function reportLegalOp(key: LegalOpKey, err: unknown, ctx: ApprovalOpCont
 
 export const APPROVAL_MARKERS = [
   "SOLEUR_APPROVAL_REQUESTED",
+  // #14596: one line per decision that reaches the WebSocket handler's case, recorded or not. Approval id and `path=ws` only.
+  "SOLEUR_APPROVAL_DECIDE_RECEIVED",
   "SOLEUR_APPROVAL_DECIDED",
   "SOLEUR_APPROVAL_CONSUMED",
   "SOLEUR_APPROVAL_EXPIRED",
