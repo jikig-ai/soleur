@@ -867,9 +867,9 @@ doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 1
 
 **`shim_binary`:** follow its row above; the rest of this section is for the other values.
 
-**`model_relay`:** the table under "Where did it start?" does not apply, because no file is involved. The relay starts once, with the server process. A `refusal` within seconds of a container start, with no `boot` event, is a session that arrived before the listener was up; it heals by itself. With a `boot` event and a `boot` row in Better Stack, redeploy `main` as in step 3 above (owner's approval). If it returns after that, revert the change as in step 3. A `boot` event without a row came from a canary that never served anyone: check that production's own start then wrote `SOLEUR_MODEL_RELAY state=listening`. A later `refusal` without a `boot` event is not expected; redeploy too, and open an issue.
+**`model_relay`:** the table under "Where did it start?" does not apply, because no file is involved. This finds the rows named here, for a window that reaches back past the last server start: `doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 14d --limit 5000 --grep shim-not-enforced --grep SOLEUR_MODEL_RELAY`. The relay starts once, with the server process. A `refusal` within seconds of a container start, with no `boot` event, is a session that arrived before the listener was up; it heals by itself. With a `boot` event and a `boot` row in Better Stack, redeploy `main` as in step 3 above (owner's approval). If it returns after that, revert the change as in step 3. A `boot` event without a row came from a canary that never served anyone: check that production's own start then wrote `SOLEUR_MODEL_RELAY state=listening`. A later `refusal` without a `boot` event is not expected; redeploy too, and open an issue.
 
-**The relay runs, but model calls fail.** Sessions are not paused. Sentry gets a warning with `op=model-relay-upstream` (no alert rule, at most one per kind and 5 minutes); Better Stack has a row per call. `SOLEUR_MODEL_RELAY state=listening` is written once per server start.
+**The relay runs, but model calls fail.** Sessions are not paused. Sentry gets a warning with `op=model-relay-upstream` (no alert rule, at most one per kind and 5 minutes); Better Stack has a row per call, and one more with `op=model-relay-upstream` for each warning. `SOLEUR_MODEL_RELAY state=listening` is written once per server start.
 
 ```bash
 doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 1h --limit 200 --grep model-relay
@@ -877,11 +877,12 @@ doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 1
 
 | Row | Meaning |
 |---|---|
-| `upstream request failed` with a `code` | the API could not be reached from this host, or dropped the connection |
+| `upstream request failed` with a `code` | no answer: the API could not be reached from this host, or dropped the connection first |
 | `refused an invalid upstream reply` with a `status` | the API, or something between it and the host, sent a reply that is no answer to a model call |
-| `upstream reply cut short` with a `status` | the connection ended in the middle of a reply |
+| `upstream reply cut short` with a `status` | the connection ended in the middle of a reply. The user may have an incomplete answer, with an error message below it |
+| none | the API answered with an error status (401, 429, 529), which the relay passes on without a row, or went silent until the CLI gave up |
 
-A few rows are normal, because the CLI retries. If they continue, check the API's status page and the host's outgoing traffic first: a redeploy does not repair a fault outside the server.
+A few rows of the first two kinds are normal, because the CLI retries those calls. If rows continue, check the API's status page and the host's outgoing traffic first: a redeploy does not repair a fault outside the server.
 
 **Where did it start?** List both kinds of row, for a window that reaches back past the host's last deploy:
 

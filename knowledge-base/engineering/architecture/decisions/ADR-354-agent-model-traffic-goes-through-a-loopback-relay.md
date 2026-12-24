@@ -29,8 +29,10 @@ The web server starts the Claude CLI for each agent session and for the PDF chap
 - The credential crosses the container's loopback interface in plain HTTP. Sandboxed commands run in their own network namespace
   and cannot reach the listener.
 - A reply that cannot be passed on (a protocol switch, or a status Node will not write) and an API that cannot be reached both become a
-  502 `api_error`. A reply cut in the middle breaks the client's stream. Each writes one log line with the status or error code only, and
-  Sentry gets a warning (op `model-relay-upstream`) at most every five minutes per kind, with no alert rule: the CLI retries, through the relay.
+  502 `api_error`. A reply cut in the middle breaks the client's stream. Each is logged with the status or error code only, and
+  Sentry gets a warning (op `model-relay-upstream`) at most every five minutes per kind. There is no alert rule: the CLI retries a 502 and a
+  stream cut before any output, and a reply cut later stays as a partial answer, followed by an error message that says so (read in the code
+  of 2.1.321, not run). An error status from the API is passed on and not logged.
 - The relay sets no time limit on a reply, because long model calls are normal. If the API goes silent, the wait ends when the CLI gives up
   or the session's own limits end the turn. The CLI's limits depend on the address. Measured on 2.1.321 and 2.1.354 against a silent local
   server: a stream that stops is dropped after 300 s at a custom address, where its code has 180 s for the vendor's. The relay's environment

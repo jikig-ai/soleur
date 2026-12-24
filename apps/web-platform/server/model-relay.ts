@@ -50,13 +50,16 @@ function refuse(res: ServerResponse, status: number, type: string, message: stri
   res.end(body);
 }
 
-/** A model call that failed between this relay and the API. One log line each, and a Sentry warning at most every five minutes per
- *  kind: the CLI retries, and a fault that lasts ends the session with an error of its own. */
+/** A model call that failed between this relay and the API: a log line each time, and a Sentry warning (which logs once more) at most
+ *  every five minutes per kind. No alert: the CLI tries again, or shows the person an error (ADR-354). */
 function upstreamFailed(what: string, detail: { code?: string; status?: number }): void {
   const message = `model-relay: ${what}`;
   log.warn(detail, message);
   mirrorWarnWithDebounce(null, { feature: "model-relay", op: "model-relay-upstream", message, extra: detail }, "model-relay", what);
 }
+
+/** A reset arrives as an error on the request, an orderly close only as `close` on the reply. */
+const CUT_SHORT = "upstream reply cut short";
 
 function relay(upstream: URL, agent: HttpsAgent, req: IncomingMessage, res: ServerResponse): void {
   const target = req.url ?? "";
@@ -102,7 +105,7 @@ function relay(upstream: URL, agent: HttpsAgent, req: IncomingMessage, res: Serv
     // A reply cut short must break the client's stream too: ending it cleanly would pass a partial answer off as a whole one.
     reply.on("close", () => {
       if (reply.complete || res.destroyed) return;
-      upstreamFailed("upstream reply cut short", { status });
+      upstreamFailed(CUT_SHORT, { status });
       res.destroy();
     });
     reply.pipe(res);
@@ -123,7 +126,7 @@ function relay(upstream: URL, agent: HttpsAgent, req: IncomingMessage, res: Serv
   });
   out.on("error", (err) => {
     if (res.destroyed) return; // the client left first; this is our own abort
-    upstreamFailed("upstream request failed", { code: (err as NodeJS.ErrnoException).code });
+    upstreamFailed(res.headersSent ? CUT_SHORT : "upstream request failed", { code: (err as NodeJS.ErrnoException).code, status });
     if (res.headersSent) res.destroy();
     else refuse(res, 502, "api_error", "The model API could not be reached");
   });

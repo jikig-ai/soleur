@@ -2,6 +2,7 @@ import { Agent, createServer, request, type IncomingHttpHeaders, type Server } f
 import { readFileSync } from "node:fs";
 import { createServer as createNetServer, Server as NetServer, type AddressInfo, type Socket } from "node:net";
 import path from "node:path";
+import { inspect } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const obs = vi.hoisted(() => ({ mirrorWarnWithDebounce: vi.fn(), mirrorWithDebounce: vi.fn(), reportSilentFallback: vi.fn() }));
@@ -45,7 +46,8 @@ const base = () => {
   return env.ANTHROPIC_BASE_URL;
 };
 
-/** Sent with every request below; no test may find it in a log line or a report. */
+/** Sent by `send`, and by the raw requests whose failure is logged. `afterEach` looks for it in what the relay's own logger and the
+ *  mocked reports were given, not in `console` or other loggers. */
 const SECRET = "dummy-secret";
 
 function send(path: string, opts: { method?: string; headers?: Record<string, string>; body?: string } = {}) {
@@ -68,7 +70,9 @@ afterEach(async () => {
     s.close();
   }
   vi.unstubAllEnvs();
-  const written = JSON.stringify([...Object.values(logger), ...Object.values(obs)].map((f) => f.mock.calls));
+  // `inspect`, because JSON leaves out what an Error says.
+  const calls = [...Object.values(logger), ...Object.values(obs)].map((f) => f.mock.calls);
+  const written = inspect(calls, { depth: null, maxArrayLength: null, maxStringLength: null });
   vi.clearAllMocks();
   expect(written).not.toContain(SECRET);
 });
@@ -96,7 +100,7 @@ describe("model relay", () => {
     const srv = open.pop()!;
     srv.closeAllConnections();
     await new Promise((r) => srv.close(r));
-    expect((await send("/v1/messages", opts)).status).toBe(502);
+    expect((await send(`/v1/messages?k=${SECRET}`, opts)).status).toBe(502);
     const logged = JSON.stringify(logger.warn.mock.calls); // the refusal and the failure did log something; afterEach reads it all
     expect(logged).toContain("refused a request");
     expect(logged).toContain("upstream request failed");
@@ -310,8 +314,8 @@ describe("model relay", () => {
       expect(JSON.parse(out.body)).toMatchObject({ type: "error", error: { type: "api_error" } });
       const message = "model-relay: refused an invalid upstream reply";
       expect(logger.warn.mock.calls).toEqual([[{ status }, message]]);
-      expect(obs.mirrorWarnWithDebounce.mock.calls.map((c) => c[1])).toEqual([
-        { feature: "model-relay", op: "model-relay-upstream", message, extra: { status } },
+      expect(obs.mirrorWarnWithDebounce.mock.calls).toEqual([
+        [null, { feature: "model-relay", op: "model-relay-upstream", message, extra: { status } }, "model-relay", "refused an invalid upstream reply"],
       ]);
       await upstreamClosed;
       expect((await send("/v1/models")).status).toBe(404);
@@ -330,15 +334,21 @@ describe("model relay", () => {
     expect(JSON.parse(out.body)).toMatchObject({ type: "error", error: { type: "api_error" } });
   });
 
+  const close = (s: Socket) => void s.end();
+  const reset = (s: Socket) => void s.resetAndDestroy();
+  const sized = "content-length: 100\r\n\r\nabc";
+  const chunked = "transfer-encoding: chunked\r\n\r\n3\r\nabc\r\n"; // as a streamed answer comes
   it.each([
-    ["closes", (s: Socket) => void s.end()],
-    ["resets", (s: Socket) => void s.resetAndDestroy()],
-  ])("breaks the client's stream and says so once when the upstream %s in the middle, so a cut reply is never read as complete", async (_name, cut) => {
+    ["closes", "sized", close, sized, { status: 200 }],
+    ["closes", "chunked", close, chunked, { status: 200 }],
+    ["resets", "sized", reset, sized, { status: 200, code: "ECONNRESET" }],
+    ["resets", "chunked", reset, chunked, { status: 200, code: "ECONNRESET" }],
+  ])("breaks the client's stream and says so once when the upstream %s in the middle of a %s reply", async (_how, _framing, cut, reply, detail) => {
     let socket!: Socket;
     const raw = createNetServer((s) => {
       socket = s;
       s.on("error", () => {});
-      s.once("data", () => s.write("HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\nabc"));
+      s.once("data", () => s.write(`HTTP/1.1 200 OK\r\n${reply}`));
     });
     await new Promise<void>((r) => raw.listen(0, "127.0.0.1", r));
     try {
@@ -346,7 +356,7 @@ describe("model relay", () => {
       logger.warn.mockClear(); // the start logs too
       await expect(
         new Promise((resolve, reject) => {
-          const req = request(`${base()}/v1/messages`, { method: "POST" }, (res) => {
+          const req = request(`${base()}/v1/messages`, { method: "POST", headers: { "x-api-key": SECRET } }, (res) => {
             res.once("data", () => cut(socket)); // only once the relay has passed the beginning on
             res.on("end", resolve);
             res.on("error", reject);
@@ -355,8 +365,11 @@ describe("model relay", () => {
           req.end("{}");
         }),
       ).rejects.toThrow();
-      expect(logger.warn).toHaveBeenCalledTimes(1);
-      expect(obs.mirrorWarnWithDebounce).toHaveBeenCalledTimes(1);
+      const message = "model-relay: upstream reply cut short";
+      expect(logger.warn.mock.calls).toEqual([[detail, message]]);
+      expect(obs.mirrorWarnWithDebounce.mock.calls).toEqual([
+        [null, { feature: "model-relay", op: "model-relay-upstream", message, extra: detail }, "model-relay", "upstream reply cut short"],
+      ]);
     } finally {
       raw.close();
     }

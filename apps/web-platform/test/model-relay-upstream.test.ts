@@ -52,7 +52,9 @@ it("calls api.anthropic.com over verified HTTPS, whatever address the server's e
     expect(sent.https).toHaveLength(1);
     const { agent, ...call } = sent.https[0];
     expect(call).toMatchObject({ hostname: "api.anthropic.com", port: 443, path: "/v1/messages", headers: { host: "api.anthropic.com" } });
-    expect({ ...call, ...(agent as unknown as { options: object }).options }).not.toHaveProperty("rejectUnauthorized");
+    const tls = { ...call, ...(agent as unknown as { options: object }).options };
+    // Node's defaults check the certificate and the host name. None of these may be there to change that.
+    for (const name of ["rejectUnauthorized", "checkServerIdentity", "ca", "servername"]) expect(tls, name).not.toHaveProperty(name);
   } finally {
     standIn.closeAllConnections();
     standIn.close();
