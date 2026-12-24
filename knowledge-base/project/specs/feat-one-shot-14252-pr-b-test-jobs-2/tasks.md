@@ -51,9 +51,10 @@ Sections 4.3 to 6.3 above are superseded by this list.
 
 - [x] 7.1 Merge main, fix #13380 (PR #14664, same commit here), refresh the flake table, point the probe at #14663.
 - [x] 7.2 Secret scan, push. The D10 fix is reviewed before the freeze (P15); the rest of the branch after a PASS, because probe and document edits void nothing (R4).
-- [ ] 7.3 W=2 smoke until 12 legs are green. Record the frozen SHA, build `ab-14252-w1`, secret scan, push it.
+- [x] 7.3 W=2 smoke until 12 legs are green. Record the frozen SHA, build `ab-14252-w1`, secret scan, push it.
 - [ ] 7.4 Run 5 pairs, W1 then W2, one run at a time. If Gate 1 is inconclusive, exactly 3 more pairs, once.
 - [ ] 7.5 Run `ab_gates.py`, write the gate table, delete the W=1 branch and worktree.
+- [ ] 7.5b With the verdict docs: in the #13380 learning, "Only a test that reads combined output strictly does" becomes "Of the existing tests, only those that read combined output strictly do" (review of #14664, optional).
 - [ ] 7.6 FAIL: post every series on #14252, close #14663, correct ADR-238 and the two runbooks in a small PR, stop.
 - [ ] 7.7 PASS: compute the baseline, write it into the probe, amend ADR-238, ADR-240, ADR-242 and the runbooks, enroll #14252, run the probe once (expect exit 2), mark ready.
 - [ ] 7.8 After the merge: 6.1 to 6.3 above.

@@ -66,12 +66,14 @@ A row is added when the run is dispatched and completed when it ends. Discarded 
 
 ## Run ledger, series 3 (attempt 2)
 
-- **Series 3 frozen SHA (W=2 head):** not set yet.
-- **Series 3 W=1 tip:** not set yet.
+- **Series 3 frozen SHA (W=2 head):** `7b37bba739972a00f06c277fa40c854edb957800` (smoke 51672073463: 12 of 12 legs green).
+- **Series 3 W=1 tip:** `1ad95f80e1c5e3e20bd9a33f5671af6c50ff8ca2` (the frozen SHA minus the one flip line).
 
 | # | Arm | Pair | Run | headSha | Dispatched (UTC) | Result | Slowest leg (s) | Ratio | Red legs | merge_group runs active |
 |---|---|---|---|---|---|---|---|---|---|---|
 | 19 | W2 | S3 smoke | 51667082727 | d41bdea015f89b27d12458cf83efd03a8038826a | 2026-12-24T21:06:52Z | ok, not counted: the review of the #13380 fix changed its test, so the head moved before the freeze | 1489 | 1.604 | none | 1 |
+| 20 | W2 | S3 smoke | 51672073463 | 7b37bba739972a00f06c277fa40c854edb957800 | 2026-12-24T21:42:23Z | ok, not counted: this head is frozen | 1273 | 1.527 | none | 1 |
+| 21 | W1 | S3 pair 1 | 51677581030 | 1ad95f80e1c5e3e20bd9a33f5671af6c50ff8ca2 | 2026-12-24T22:22:11Z | in flight | | | | 1 |
 
 In row 19 `tests/scripts/scratch-residue` was green on leg 6 after 188 s. Both red runs of series 2 took 182 s and 184 s, so the #13330 fix held here at the duration that went red before. One run does not prove the flake is gone.
 
