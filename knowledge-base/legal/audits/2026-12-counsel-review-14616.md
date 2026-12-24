@@ -33,7 +33,7 @@ re_evaluation_triggers: "1. (Counts from the commit that adds section 14; that s
 
 This is the record that step 5.4 of `2026-12-24-bug-browser-error-reports-off-in-production-plan.md` (in `knowledge-base/project/plans/archive/` since the merge) requires. The CLO agent wrote it. No outside counsel has read it. It is a v1 internal position and draft material, not legal advice. The operator keeps a veto.
 
-C1 to C10 are the CLO conditions in that plan. K1 to K6 are the conditions of this record. "legal-texts.md" is the approved wording in `knowledge-base/project/specs/feat-one-shot-14616-browser-sentry-start/`.
+C1 to C10 are the CLO conditions in that plan. K1 to K6 are the conditions of this record. "legal-texts.md" is the approved wording in the spec folder of this branch (in `knowledge-base/project/specs/archive/` since the merge).
 
 The CLO agent also wrote the approved wording. This record therefore checks the wording against the code. It is not a second opinion on the legal position.
 
