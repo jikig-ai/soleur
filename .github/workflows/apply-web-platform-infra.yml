@@ -31,6 +31,8 @@ on:
       - "!apps/web-platform/infra/git-data-root-key/**"
       # (#11181 F3) lb-staging/: own root, own state key, cf-lb-overlay.yml only.
       - "!apps/web-platform/infra/lb-staging/**"
+      # (#9859 Arm D, ADR-325) cf-sandbox-trial/: own root, own state key, synthetic trial only.
+      - "!apps/web-platform/infra/cf-sandbox-trial/**"
       - ".github/workflows/apply-web-platform-infra.yml"
       # Defense-in-depth: re-fire on filter mutations so a PR that mutates
       # the destroy-guard filter without touching infra still runs the

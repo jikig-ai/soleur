@@ -41,12 +41,14 @@ import { safeVendFields, VEND_REASONS } from "@/server/credential-broker/vend-au
 
 import { APP_ROOT, diskReader, importClosure, overlay, parseSource, type SourceReader } from "../../approval/source-scan";
 import { CASES, OPERATOR_ROW_IDS, type ConformanceRow } from "./cases";
+import { harness as cloudflareHarness } from "./harness-cloudflare";
 import { coreHarness, harness as coreHarnessInstance } from "./harness-core";
 import { harness as ironProxyHarness } from "./harness-iron-proxy";
 import { TABLE_ONLY_CAPABILITIES, type Harness, type HarnessObservation, type RowInput, type TableCapability } from "./world";
 
 /** Every registered harness, by file. Asserted equal to the `harness-*.ts` files on disk. */
 const HARNESSES: ReadonlyArray<{ file: string; harness: Harness }> = [
+  { file: "harness-cloudflare.ts", harness: cloudflareHarness },
   { file: "harness-core.ts", harness: coreHarnessInstance },
   { file: "harness-iron-proxy.ts", harness: ironProxyHarness },
 ];
@@ -433,21 +435,23 @@ describe("the table and its registry (Guard 9)", () => {
   });
 
   it("every harness declares every test-side name and only those, as booleans; each name tags some row (rows 1-7 never: see above)", () => {
-    expect([...TABLE_ONLY_CAPABILITIES].sort()).toEqual(["connectRoutesBySni", "rawAuthority", "rawHeaderNames", "rawMethod", "rawTarget"]);
+    expect([...TABLE_ONLY_CAPABILITIES].sort()).toEqual(["connectRoutesBySni", "emptyHeaderKeys", "rawAuthority", "rawHeaderNames", "rawMethod", "rawTarget"]);
     for (const { harness: h } of HARNESSES) {
       expect(Object.keys(h.expresses).sort(), h.name).toEqual([...TABLE_ONLY_CAPABILITIES].sort());
       for (const c of TABLE_ONLY_CAPABILITIES) expect(typeof h.expresses[c], `${h.name} ${c}`).toBe("boolean");
     }
     for (const c of TABLE_ONLY_CAPABILITIES) expect(CASES.some((r) => r.requires.includes(c)), c).toBe(true);
-    // CTO R2/R3: the core and iron-proxy harnesses declare every test-side name but iron-proxy's `connectRoutesBySni`.
-    expect(coreHarnessInstance.expresses).toEqual({ rawTarget: true, rawMethod: true, rawAuthority: true, rawHeaderNames: true, connectRoutesBySni: true });
-    expect(ironProxyHarness.expresses).toEqual({ rawTarget: true, rawMethod: true, rawAuthority: true, rawHeaderNames: true, connectRoutesBySni: false });
+    // CTO R2/R3 + #9859 Arm D: core declares every test-side name; iron-proxy drops connectRoutesBySni; cloudflare (WHATWG Fetch) drops raw wire/emptyHeaderKeys names.
+    expect(coreHarnessInstance.expresses).toEqual({ rawTarget: true, rawMethod: true, rawAuthority: true, rawHeaderNames: true, connectRoutesBySni: true, emptyHeaderKeys: true });
+    expect(ironProxyHarness.expresses).toEqual({ rawTarget: true, rawMethod: true, rawAuthority: true, rawHeaderNames: true, connectRoutesBySni: false, emptyHeaderKeys: true });
+    expect(cloudflareHarness.expresses).toEqual({ rawTarget: false, rawMethod: false, rawAuthority: false, rawHeaderNames: false, connectRoutesBySni: true, emptyHeaderKeys: false });
     expect(CASES.find((r) => r.id === "12g")?.requires).toEqual(["connect", "sni", "connectRoutesBySni"]);
+    expect(CASES.find((r) => r.id === "12k")?.requires).toEqual(["emptyHeaderKeys"]);
   });
 
   // Guard 9: a harness declares what its adapter really passes. A test-side name declared false must not hide a row the
   // harness passes, so each row it excludes (and only it) runs here and must fail through the shared assertion.
-  it("a row a harness's false test-side name excludes really fails through that harness (iron-proxy: row 12g)", async () => {
+  it("a row a harness's false test-side name excludes really fails through that harness (iron-proxy: row 12g; cloudflare: row 12k)", async () => {
     const checked: string[] = [];
     for (const { harness: h } of HARNESSES) {
       for (const row of excludedByTestSideName(h)) {
@@ -463,6 +467,8 @@ describe("the table and its registry (Guard 9)", () => {
       }
     }
     expect(checked).toContain("iron-proxy:12g"); // anti-vacuity: the check ran on the row R3 names
+    expect(checked).toContain("cloudflare:12j"); // anti-vacuity: WHATWG https URL cannot represent empty authority
+    expect(checked).toContain("cloudflare:12k"); // anti-vacuity: WHATWG Fetch cannot express valueless header keys
   });
 
   it("control: a constant-deny interceptor fails at least 30 rows (the table discriminates)", async () => {

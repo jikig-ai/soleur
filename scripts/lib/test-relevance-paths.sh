@@ -198,6 +198,7 @@ LINT_ORPHAN_BATTERY_PATHS=(
   ".github/workflows/build-inngest-config-bundle.yml"
   ".github/workflows/cancel-superseded-pr-runs.yml"
   ".github/workflows/cf-lb-overlay.yml"
+  ".github/workflows/cf-sandbox-trial.yml"
   ".github/workflows/check-inngest-bootstrap-build.yml"
   ".github/workflows/ci.yml"                                # also rides PR_GATE_MACHINERY_PATHS — listed because the enumeration must stay byte-identical to the .txt
   ".github/workflows/cla-evidence-timestamp.yml"
