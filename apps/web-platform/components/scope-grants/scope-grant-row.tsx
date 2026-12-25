@@ -246,10 +246,12 @@ export function ScopeGrantRow({
         </p>
       ) : null}
 
-      <footer className="mt-4 flex items-center justify-between">
+      <footer className="mt-4 flex items-center justify-between gap-4">
         <p className="text-xs text-soleur-text-muted">
-          Cost disclosure: Soleur runs use your BYOK Anthropic key. You set the
-          spending cap.
+          Cost disclosure: Runs use your BYOK Anthropic key and bill directly to
+          your Anthropic account. Soleur spending limits stop new requests once
+          reached, but cannot abort turns already in progress — set a
+          provider-side limit in your Anthropic Console too.
         </p>
         {/* bg-soleur-gold / text-soleur-bg-page reference tokens absent from
             the @theme map (dead classes — the CTA rendered unstyled).

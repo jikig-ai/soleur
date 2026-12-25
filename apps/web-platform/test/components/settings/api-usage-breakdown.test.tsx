@@ -163,10 +163,11 @@ describe("ApiUsageSection — per-workflow cost breakdown (#1055)", () => {
 
       const text = sectionText(container);
       expect(text).toContain(BLOCK_HEADER);
-      // §11b subhead — states the attribution rule before any number is read.
-      expect(text).toContain(
-        "Your spend this month, split by the workflow each conversation started in. Nothing is left out.",
+      // §11b subhead (reconciled in #14514 OD-08 — drops unqualified "Nothing is left out").
+      expect(text.replace(/\s+/g, " ")).toContain(
+        "Your recorded spend this month, split by the workflow each conversation started in.",
       );
+      expect(text).not.toContain("Nothing is left out");
 
       // Labels present, in spend-descending DOM order.
       const order = [
@@ -563,30 +564,24 @@ describe("ApiUsageSection — per-workflow cost breakdown (#1055)", () => {
       return sectionText(container).replace(/\s+/g, " ");
     }
 
-    test("`match to the cent` survives byte-unchanged", async () => {
-      expect(await footnoteText()).toContain(
-        "the numbers will match to the cent.",
-      );
-    });
-
-    test("adds the sentence enumerating what the Console CAN confirm", async () => {
-      // CORRECTED AT REVIEW. The original sentence claimed the Console "can
-      // confirm the total". It cannot: this page's month groups a conversation
-      // by when it STARTED (`created_at >= since` in both RPCs), while the
-      // Console groups spend by the day it was INCURRED. A conversation opened
-      // 2026-08-28 that burns $50 on 2026-09-05 is absent from this page's
-      // September total and present in the Console's — ordinary use on a
-      // product where one conversation spans days. The old copy told the user
-      // to read that difference as Soleur being wrong.
-      //
-      // Per-conversation cross-check still holds, so the promise is narrowed
-      // rather than dropped, and the window semantics are stated outright.
+    test("OD-08 (#14514): removes 'match to the cent' and 'no middle layer', stating settled SDK usage and Anthropic Console as source of truth", async () => {
       const text = await footnoteText();
       expect(text).toContain(
-        "it can confirm each conversation, not the split",
+        "Figures reflect settled token usage returned by the Anthropic SDK for completed turns.",
       );
-      expect(text).toContain("groups a conversation into the month it");
-      expect(text).toContain("STARTED");
+      expect(text).toContain(
+        "Your Anthropic Console and invoice are the billing source of truth — totals here exclude in-flight turns, direct usage outside Soleur, and late provider adjustments or taxes.",
+      );
+      expect(text).not.toContain("match to the cent");
+      expect(text).not.toContain("no middle layer");
+      expect(text).not.toContain("Actual spend");
+    });
+
+    test("scopes what the Console cannot confirm and explains monthly grouping divergence", async () => {
+      const text = await footnoteText();
+      expect(text).toContain(
+        "The Console has no workflow dimension, so it cannot confirm the workflow split, and monthly totals can differ because this page groups a conversation into the month it started while Anthropic groups by day incurred.",
+      );
       // The superseded over-claim must not survive anywhere in the footnote.
       expect(text).not.toContain("can confirm the total and each conversation");
     });
@@ -600,10 +595,10 @@ describe("ApiUsageSection — per-workflow cost breakdown (#1055)", () => {
       expect(text).not.toContain("may under-report");
     });
 
-    test("`any row` is narrowed to `any conversation` now a second kind of row exists", async () => {
+    test("never references the retired `Cross-check any row` phrasing", async () => {
       const text = await footnoteText();
-      expect(text).toContain("Cross-check any conversation in your Anthropic Console");
       expect(text).not.toContain("Cross-check any row");
+      expect(text).not.toContain("the numbers will match to the cent");
     });
   });
 

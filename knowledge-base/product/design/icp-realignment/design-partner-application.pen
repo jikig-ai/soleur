@@ -153,12 +153,12 @@
                       "cornerRadius": 10,
                       "stroke": "$border",
                       "strokeWidth": 1,
+                      "layout": "vertical",
+                      "gap": 4,
                       "padding": [
                         12,
                         16
                       ],
-                      "layout": "vertical",
-                      "gap": 4,
                       "children": [
                         {
                           "type": "text",
@@ -562,7 +562,7 @@
                           "fill": "$text-secondary",
                           "textGrowth": "fixed-width",
                           "width": "fill_container",
-                          "content": "One monthly plan includes a set amount of AI CTO work. Extra work is billed by use, only after you approve it, and never above the monthly limit you set. Hosting, domains and email services stay in your name, or pass through at cost.",
+                          "content": "One monthly plan includes a set amount of AI CTO work. Extra work is billed by use, only after you approve it; new work pauses once you reach your monthly limit until you approve raising it. Hosting, domains and email services stay in your own accounts.",
                           "lineHeight": 1.5,
                           "fontFamily": "Inter",
                           "fontSize": 14,
@@ -710,7 +710,7 @@
                         {
                           "type": "frame",
                           "id": "Adtog",
-                          "name": "Boundary - Spend over the limit you set",
+                          "name": "Boundary - Start new paid work past your monthly limit",
                           "width": "fill_container",
                           "gap": 10,
                           "alignItems": "center",
@@ -732,7 +732,7 @@
                               "fill": "$text-primary",
                               "textGrowth": "fixed-width",
                               "width": "fill_container",
-                              "content": "We never: Spend over the limit you set",
+                              "content": "We never: Start new paid work past the monthly spending limit you set without your approval",
                               "lineHeight": 1.4,
                               "fontFamily": "Inter",
                               "fontSize": 14,
@@ -828,7 +828,7 @@
                               "fill": "$text-secondary",
                               "textGrowth": "fixed-width",
                               "width": "fill_container",
-                              "content": "We are onboarding 3 to 5 Beta Testers and agree scope, monthly cap and terms one to one on a call before any paid work.",
+                              "content": "We are onboarding 3 to 5 Beta Testers and agree scope, monthly spending limit and terms one to one on a call before any paid work.",
                               "lineHeight": 1.45,
                               "fontFamily": "Inter",
                               "fontSize": 13,
@@ -2455,8 +2455,8 @@
                           "cornerRadius": 10,
                           "stroke": "$border",
                           "strokeWidth": 1,
-                          "padding": 14,
                           "gap": 12,
+                          "padding": 14,
                           "alignItems": "center",
                           "children": [
                             {
@@ -2682,12 +2682,12 @@
                   "cornerRadius": 10,
                   "stroke": "$border",
                   "strokeWidth": 1,
+                  "layout": "vertical",
+                  "gap": 4,
                   "padding": [
                     12,
                     16
                   ],
-                  "layout": "vertical",
-                  "gap": 4,
                   "children": [
                     {
                       "type": "text",
@@ -3119,7 +3119,7 @@
                       "fill": "$text-secondary",
                       "textGrowth": "fixed-width",
                       "width": "fill_container",
-                      "content": "One monthly plan includes a set amount of AI CTO work. Extra work is billed by use, only after you approve it, and never above the monthly limit you set. Hosting, domains and email services stay in your name, or pass through at cost.",
+                      "content": "One monthly plan includes a set amount of AI CTO work. Extra work is billed by use, only after you approve it; new work pauses once you reach your monthly limit until you approve raising it. Hosting, domains and email services stay in your own accounts.",
                       "lineHeight": 1.5,
                       "fontFamily": "Inter",
                       "fontSize": 14,
@@ -3267,7 +3267,7 @@
                     {
                       "type": "frame",
                       "id": "e78Aow",
-                      "name": "Boundary - Spend over the limit you set",
+                      "name": "Boundary - Start new paid work past your monthly limit",
                       "width": "fill_container",
                       "gap": 10,
                       "alignItems": "center",
@@ -3289,7 +3289,7 @@
                           "fill": "$text-primary",
                           "textGrowth": "fixed-width",
                           "width": "fill_container",
-                          "content": "We never: Spend over the limit you set",
+                          "content": "We never: Start new paid work past the monthly spending limit you set without your approval",
                           "lineHeight": 1.4,
                           "fontFamily": "Inter",
                           "fontSize": 14,
@@ -3385,7 +3385,7 @@
                           "fill": "$text-secondary",
                           "textGrowth": "fixed-width",
                           "width": "fill_container",
-                          "content": "We are onboarding 3 to 5 Beta Testers and agree scope, monthly cap and terms one to one on a call before any paid work.",
+                          "content": "We are onboarding 3 to 5 Beta Testers and agree scope, monthly spending limit and terms one to one on a call before any paid work.",
                           "lineHeight": 1.45,
                           "fontFamily": "Inter",
                           "fontSize": 13,
@@ -5004,8 +5004,8 @@
                       "cornerRadius": 10,
                       "stroke": "$border",
                       "strokeWidth": 1,
-                      "padding": 14,
                       "gap": 12,
+                      "padding": 14,
                       "alignItems": "center",
                       "children": [
                         {
@@ -5377,8 +5377,8 @@
               "fill": "$text-tertiary",
               "textGrowth": "fixed-width",
               "width": "fill_container",
-              "textAlign": "center",
               "content": "Questions? hello@soleur.ai",
+              "textAlign": "center",
               "fontFamily": "Inter",
               "fontSize": 13,
               "fontWeight": "normal"
@@ -6257,7 +6257,6 @@
               "name": "Beta updates opt-in (unchecked by default)",
               "width": "fill_container",
               "gap": 12,
-              "alignItems": "start",
               "children": [
                 {
                   "type": "frame",
@@ -6349,9 +6348,9 @@
               "fill": "$text-tertiary",
               "textGrowth": "fixed-width",
               "width": "fill_container",
-              "textAlign": "center",
               "content": "Label switches to \"Notify me when regulated support opens\" (and email becomes required) when the beta-updates box is checked. The 2-business-day reply footnote is hidden.",
               "lineHeight": 1.45,
+              "textAlign": "center",
               "fontFamily": "Inter",
               "fontSize": 12,
               "fontWeight": "normal"
@@ -6597,8 +6596,8 @@
               "fill": "$text-secondary",
               "textGrowth": "fixed-width",
               "width": "fill_container",
-              "textAlign": "center",
               "content": "Still stuck? Write to hello@soleur.ai",
+              "textAlign": "center",
               "fontFamily": "Inter",
               "fontSize": 13,
               "fontWeight": "normal"

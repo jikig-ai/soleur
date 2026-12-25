@@ -1,6 +1,6 @@
 ---
-last_updated: 2026-12-12
-last_reviewed: 2026-12-12
+last_updated: 2026-12-25
+last_reviewed: 2026-12-25
 review_cadence: quarterly
 owner: CPO
 depends_on:
@@ -25,14 +25,15 @@ For the **Segment B beachhead (Your AI Engineering Department, led by a persiste
 Every Segment B engagement follows three structural principles, described in plain words on `/pricing/` without public dollar figures:
 
 1. **Monthly AI CTO plan (base continuity):** Covers the persistent AI CTO relationship, ongoing architectural memory in the founder's repository, readiness tracking, planning, and scoped business-hours support (Mon–Fri, CET). Includes a defined bundle of execution work.
-2. **Capped metered engineering execution:** Additional engineering work beyond the monthly bundle is billed by usage — **only after founder approval** of an upfront plain-language plan and estimate, and **never above the monthly hard spending limit the founder sets**. No automatic overages.
-3. **Transparent third-party infrastructure:** Hosting, domains, databases, monitoring, and transactional email stay in **founder-owned accounts billed directly to the founder** (or passed through transparently at cost). Direct founder billing preserves founder ownership and avoids EU VAT pass-through distortion on Jikigai SARL.
+2. **Approval-gated metered engineering execution (future Soleur-Managed Execution / Model 1 — Coming Later / Not Available):** Additional engineering work beyond the monthly bundle is billed by usage — **only after founder approval** of an upfront plain-language plan and estimate, and **pausing new billable work once recorded spend and active reservations reach the monthly spending limit the founder sets**, until the founder approves raising it. Soleur does not silently bill unapproved overage fees on managed plans (already-dispatched upstream inference turns may complete; Model 1 commercial tail-absorption rules are finalized in Wave 3 MSA/ToS v3). By contrast, on **Customer-BYOK** accounts, the customer pays their upstream model provider directly for all dispatched, in-flight, and late-reported usage (including any resulting overage).
+3. **Transparent third-party infrastructure:** Hosting, domains, databases, monitoring, and transactional email stay in **founder-owned accounts billed directly to the founder** under each provider's own billing and spend limits, with **zero pass-through billing** from Soleur. Direct founder billing preserves founder ownership and avoids EU VAT pass-through distortion on Jikigai SARL.
 
 ### Hard Commercial Rules
 
-- **Founder-set hard cap:** Every partner sets a monthly hard spend limit. Once reached, execution stops until the founder explicitly approves raising it (enforced server-side by the Wave 3 real-time credit ledger + kill switch; white-glove enforced during initial partner onboarding).
-- **No automatic overages and no revenue share:** Unlike autonomous CaaS platforms that take a 20% revenue cut, founders keep 100% of their revenue and 100% of their IP and infrastructure.
-- **Unbillable retry separation:** Internal agent retry waste is tracked separately from customer-billable execution so founders do not pay for Soleur's internal failures.
+- **Founder-set monthly spending limit (Model 1 — new-request stop):** Every Model 1 partner sets a monthly spending limit. Once recorded spend plus reserved/in-flight exposure reaches the limit, Soleur pauses starting new billable work until the founder explicitly approves raising it (enforced server-side by the Wave 3 reservation-aware credit/spend ledger + kill switch, failing closed on unknown exposure; white-glove monitored during initial partner onboarding). Reaching the limit stops **new requests** — Soleur does not promise instantaneous mid-turn cutoffs or a guaranteed ceiling on final settled provider charges when already-dispatched upstream model calls or late provider adjustments settle.
+- **BYOK separation (existing Anthropic BYOK, self-hosted BSL 1.1 CLI & gated design-partner exceptions):** For Customer-BYOK accounts (existing Anthropic BYOK accounts, self-hosted BSL 1.1 CLI, and time-bounded customer-BYOK design-partner exceptions such as `#14404` PR D), Soleur spending limits are **stop-new-requests** checks only (`$0` Soleur inference revenue / `$0` Soleur inference COGS). The customer pays their upstream model provider directly for all dispatched, in-flight, and late-reported usage and taxes — including any overage past the configured limit — and should also configure an independent provider-side spend limit in their provider console.
+- **No silent Soleur overage billing and no revenue share:** Unlike autonomous CaaS platforms that take a 20% revenue cut, founders approve extra work before it starts and keep 100% of their revenue, IP, and infrastructure. Soleur never silently bills unapproved overage fees on managed plans, and never promises zero overage on Customer-BYOK third-party provider invoices (see `brand-guide.md` §Banned claims).
+- **Unbillable retry separation (Model 1 vs. Customer-BYOK):** On future **Soleur-Managed (Model 1)** plans (Soleur-owned keys), internal tooling-fault retry waste is tracked separately as Jikigai COGS so internal retries do not consume the founder's monthly technical usage quota. On **Customer-BYOK** accounts, the customer pays their upstream provider directly for every dispatched request; hosted OpenCode BYOK prohibits automatic upstream retries and treats any `attempts > 1` event as an internal reliability defect (`W39`, routed to CTO incident review + `UNKNOWN_EXPOSURE` settlement reconciliation) rather than promising non-billing by a third-party provider.
 - **Commercial terms per partner:** Whether an engagement includes a paid readiness assessment (e.g., credited toward Month 1) and exact monthly figures are negotiated individually per design partner until 3–5 paid pilots validate fully loaded direct COGS.
 - **Internal budget hypothesis (NOT a public price):** Notion's internal Segment B working hypothesis is roughly `~$1,000/month` total founder spend (unvalidated). Do not publish this figure on `soleur.ai`.
 - **Self-hosted CLI plugin (BSL 1.1):** Free to self-host under the BSL 1.1 license (founder supplies their own model key / coding harness). Positioned in the site footer and GitHub for technical builders — not as the primary commercial funnel.
@@ -57,7 +58,7 @@ Segment B founders do **not** anchor Soleur against `$20/mo` IDE autocomplete su
 
 ## Unit Economics & Underwriting Guardrails (Finance Alignment)
 
-Moving from BYOK to **Soleur-managed execution** fundamentally changes Soleur's cost structure (see `knowledge-base/finance/cost-model.md`):
+Moving from BYOK to **Soleur-managed execution** fundamentally changes Soleur's cost structure (see `knowledge-base/finance/cost-model.md`; for the Customer-BYOK exception path, see `knowledge-base/finance/opencode-byok-exception-unit-economics.md`, `W39`):
 
 - **Managed COGS now includes variable costs:** LLM inference, isolated sandbox compute, observability, internal retry overhead, and **shadow-priced human engineering/review time** during beta.
 - **Underwrite at 100% credit redemption:** Never price bundled credits assuming breakage; model gross margin assuming partners consume 100% of included work.
@@ -65,7 +66,7 @@ Moving from BYOK to **Soleur-managed execution** fundamentally changes Soleur's 
   1. Direct COGS split per partner (inference + sandbox + observability + shadow-priced human hours)
   2. Unbillable retry percentage
   3. Net gross margin at 100% credit redemption (target cost-to-serve `<40%` — current working hypothesis to validate)
-  4. Cap-hit and voluntary cap-raise rate
+  4. Spend-limit hit, voluntary limit-raise, and post-stop settled variance rate
   5. Time-to-first-merged-feature and Month-2/Month-3 retention
 
 ---
@@ -79,7 +80,7 @@ Do not restore public price tiers on `soleur.ai` until all five Segment B valida
 | **1. Acceptance test proven** | 3–5 true Segment B design partners (excluding non-ICP learning exceptions) pass the end-to-end takeover acceptance test | Not started |
 | **2. Managed unit economics verified** | Direct COGS (inference + sandbox + human time + retries) measured across live partner months at 100% credit redemption | Not started |
 | **3. Willingness-to-pay validated** | 3+ design partners convert to paid ongoing monthly terms under the 3-part model | Not started |
-| **4. Runtime spend governance live** | Internal real-time credit ledger, hard stop at founder cap, and persistent kill switch deployed (Wave 3) | Not started |
+| **4. Runtime spend governance live** | Internal reservation-aware credit/spend ledger, fail-closed stop-new-requests gate at founder spending limit (`UNKNOWN` exposure != `$0`, with in-flight reservation and late-settlement reconciliation), and persistent kill switch deployed (Wave 3) | Not started |
 | **5. Legal & tax gates cleared** | French-counsel Segment B MSA/ToS v3, Customer DPA, Anthropic ZDR, and EU/US VAT/tax treatment confirmed (Wave 3) | Not started |
 
 ---

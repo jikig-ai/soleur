@@ -67,6 +67,7 @@ export const REPO_WIDE_SUITES: readonly string[] = [
   "test/ensure-workspace-repo-ancestry-real-git.test.ts",
   "test/eslint-config.test.ts",
   "test/eslint-test-dirs-ratchet.test.ts",
+  "test/financial-claim-census-guard.test.ts",
   "test/git-auth-hardened.test.ts",
   "test/git-config-atomic.test.ts",
   "test/git-data-availability-real-git.test.ts",
