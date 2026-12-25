@@ -19,28 +19,30 @@ are its "Proposed Solution" sections. Write the failing test first in every task
 
 ## Phase 1: Transport and resolver (sections 1 and 2)
 
-- [ ] 1.1 `github-api.ts`: `opts.signal`, `opts.retry`, phase on a thrown error; tests in `test/github-api-retry.test.ts`
+- [ ] 1.1 `github-api.ts`: `opts.signal`, `opts.retry`, `opts.scrub`, `opts.redirect`, phase on a thrown error; tests in `test/github-api-retry.test.ts`
 - [ ] 1.2 `WorkflowRefError` in `server/approval/canonical.ts` (six codes, closed `stage`)
 - [ ] 1.3 `server/workflow-ref.ts` and `test/workflow-ref.test.ts`
   - [ ] 1.3.1 Every code and stage, a mint failure included
-  - [ ] 1.3.2 Branch, branch with slashes, lightweight tag, annotated tag; both present; raw sha; `refs/` path
+  - [ ] 1.3.2 Branch, branch with slashes, lightweight tag, annotated tag; both present; raw sha; `refs/`, `heads/` and `tags/` forms
   - [ ] 1.3.3 Deadline over mint, query and body, with a transport that ignores the signal; own timer cleared
 - [ ] 1.4 Read the published schema of `return_run_details` again; start no workflow
 
 ## Phase 2: Canonical action and gate (section 3)
 
 - [ ] 2.1 `headSha` in the workflow spec; fixtures; the pinned hash of this tool only
-- [ ] 2.2 `gate-types.ts`, `gate.ts`, `agent-runner.ts`, `cc-dispatcher.ts`: required `installationId`, optional `signal`
+- [ ] 2.2 `gate-types.ts`, `gate.ts`, `agent-runner.ts`, `cc-dispatcher.ts` (pinned in `runner-census.test.ts`): required `installationId`, optional `signal`
   - [ ] 2.2.1 `gate-deps.test.ts`: module mocked, exact arguments of the default resolver
 - [ ] 2.3 `gate-flow.ts`: record of texts by code, `stage` and `status` in the report, three reworded texts
   - [ ] 2.3.1 Update `permission-callback-platform-gate-expiry.test.ts` (literal copy of one text)
 
 ## Phase 3: Handler and start (section 4)
 
-- [ ] 3.1 `ops.ts`: `ref_moved`, `ref_unverified`, two ops; `grants.ts`: texts and comments; `grants.test.ts`
-- [ ] 3.2 `github-tools.ts`: grant, limit, second read, start, read-back, tool descriptions
-- [ ] 3.3 `trigger-workflow.ts`: one start shape, no run lookup, run read by id, three notes
-- [ ] 3.4 `test/github-tools-workflow-grant.test.ts`: call order, two grants with a moved name, exact text of every row
+- [ ] 3.1 `ops.ts`: `ref_moved`, `ref_unverified`, three ops, two comments; `grants.ts`: texts, detail fields, comments; `grants.test.ts`
+- [ ] 3.2 `github-tools.ts`: grant, reserved slot, second read, session check, start, read-back, reports, tool descriptions;
+      `controller.signal` from `agent-runner.ts`
+- [ ] 3.3 `trigger-workflow.ts`: one start shape, no run lookup, checked run read by id, three notes, log line at WARN
+- [ ] 3.4 `test/github-tools-workflow-grant.test.ts`: deferred second read, two grants, last slot, stopped session, hung run
+      read, exact text of every row
 
 ## Phase 4: Card and old requests (section 5)
 
@@ -51,13 +53,14 @@ are its "Proposed Solution" sections. Write the failing test first in every task
 ## Phase 5: Mutation battery
 
 - [ ] 5.1 Re-anchor `G1-C11`, `G1-GD11`, `G1-8e`; check `G1-GD14`, `G1-X7`, `G1-PG1`
-- [ ] 5.2 Add `G1-WR1` to `G1-WR20`; recompute the census from the battery (expected 460 rows, 454 must-kill)
-- [ ] 5.3 Update every CI mirror (last arm `286-460`) and the three easily missed literals named in the plan
+- [ ] 5.2 Add `G1-WR1` to `G1-WR26` and six control files; recompute every literal in the plan's table (expected 466 rows, 460
+      must-kill)
+- [ ] 5.3 Update every CI mirror (last arm `286-466`), run `ci-webplat-mutations-kb-census.py` for the two new suites, and the three easily missed literals named in the plan
 - [ ] 5.4 Locally only `--check-anchors` and the `--only` pattern of the plan; CI's required `test` check runs the rest
 
 ## Phase 6: Records and the wording fix
 
-- [ ] 6.1 ADR-309 (table, counts, rollback, consequences, dated addendum); runbook count history
+- [ ] 6.1 ADR-309 (table, counts, rollback, consequences, pointer on item (g), dated addendum); runbook count history
 - [ ] 6.2 `compliance-posture.md`: the CLO's dated insert, word for word
 - [ ] 6.3 `postmerge/SKILL.md`: "a production page in Phase 5 or 5.5"; at most 48,000 bytes
 - [ ] 6.4 `approval-request.pen` through `soleur:product:design:ux-design-lead`: one new frame, one corrected block

@@ -1,7 +1,7 @@
 # Decision challenges: feat-one-shot-14595-workflow-approval-commit-sha
 
 Plan: `knowledge-base/project/plans/2026-12-25-feat-bind-workflow-approval-to-commit-plan.md`. One CTO spawn (T1 to T14 in
-one batch, T15 to T25 after plan review in the same agent), one CLO spawn, one CPO spawn, all on 2026-12-25.
+one batch, T15 to T30 after the reviews in the same agent), one CLO spawn, one CPO spawn, all on 2026-12-25.
 
 ## Decision Classes
 
@@ -16,7 +16,7 @@ one batch, T15 to T25 after plan review in the same agent), one CLO spawn, one C
 | T7 read-back after the start (amended by T19 and T22) | technical | Ruled by CTO agent, 2026-12-25: `return_run_details`, read that exact run in 10 s, report same, different or not confirmed, no cancel, never the first run of a list on this path - a cancel is a second write nobody approved. Dissent: the path without the approval flow can still report an unrelated run; file an issue |
 | T8 re-sending the start request (amended by T16) | technical | Ruled by CTO agent, 2026-12-25: send once, on both paths, in this PR; an unknown outcome is reported as may or may not have started - one approval must not start two runs. Dissent: more transient failures reach the user |
 | T9 a refusal after consume spends the approval | technical | Ruled by CTO agent, 2026-12-25: accept - a check before consume would still need the handler check. Dissent: the row reads consumed though nothing ran |
-| T10 observability (amended by T17) | technical | Ruled by CTO agent, 2026-12-25: two ops, commit differs at error and run unconfirmed at warn with a closed cause; no alert rule in this PR, file an issue - without the second op the comparison could stop working unnoticed. Dissent: an alert on the first op is justified soon |
+| T10 observability (amended by T17 and T26) | technical | Ruled by CTO agent, 2026-12-25: two ops, commit differs at error and run unconfirmed at warn with a closed cause; no alert rule in this PR, file an issue - without the second op the comparison could stop working unnoticed. Dissent: an alert on the first op is justified soon |
 | T11 migration | technical | Ruled by CTO agent, 2026-12-25: none - the action column is jsonb and only checked to be an object, and the tool name is unchanged |
 | T12 requests stored before the release (amended by T18) | technical | Ruled by CTO agent, 2026-12-25: a shared predicate after hash verification; a pending one shows no Approve button and gets no card on reconnect, the landing op does not fire for it - a button that cannot work misleads the Owner. Dissent: permanent code for a one-day window |
 | T13 gate texts by cause (amended by T17) | technical | Ruled by CTO agent, 2026-12-25: a typed error with a closed code and one record of texts in gate-flow; missing and shared names warn, an unreachable GitHub is a bind failure, any other throw keeps the generic text. Dissent: a second error class beside the canonical one |
@@ -31,7 +31,12 @@ one batch, T15 to T25 after plan review in the same agent), one CLO spawn, one C
 | T22 result shape | technical | Ruled by CTO agent, 2026-12-25: keep `runCommit` and `note`, drop the boolean - two fields for one fact can disagree. Dissent: a code consumer would have to read the note; none exists |
 | T23 deploy overlap and app-only rollback | technical | Ruled by CTO agent, 2026-12-25: accept and record in ADR-309, check after the deploy that both servers run the release - a hash that does not match denies. Dissent: the commit is not visible for requests an old process draws |
 | T24 shared request limits | technical | Ruled by CTO agent, 2026-12-25: accept and record, no new test - the limit text is already pinned and is not tool-specific. Dissent: a busy branch can use all five places of a conversation; if that shows, replacing older requests needs a migration of its own |
-| T25 mutation rows | technical | Ruled by CTO agent, 2026-12-25: twenty rows: seventeen minus two plus five - the rows for the unused cache and the undefined grant proved nothing, five consumers had none |
+| T25 mutation rows (amended by T30) | technical | Ruled by CTO agent, 2026-12-25: twenty rows: seventeen minus two plus five - the rows for the unused cache and the undefined grant proved nothing, five consumers had none |
+| T26 a third op | technical | Ruled by CTO agent, 2026-12-25: `approval-workflow-not-started` for the limit, an unsent request, 3xx and 4xx, plus closed fields on the other two - a used approval with no start left no trace. Dissent: three ops for one tool |
+| T27 a session that ends during the second read | technical | Ruled by CTO agent, 2026-12-25: pass the session signal to the handler and check it directly before the start - nothing should start for a stopped session. The aborted text moves to `grants.ts` and does not mention an approval when there was none |
+| T28 parallel calls and the session limit | technical | Ruled by CTO agent, 2026-12-25: reserve with the check, release once in one finally on every uncharged exit - all parallel calls could pass the check otherwise |
+| T29 scrubbed errors, redirects, name forms, answer checks | technical | Ruled by CTO agent, 2026-12-25: adopt all; the text for a refused form must not claim that no such branch exists. Dissent: a renamed repository is refused until it is connected again |
+| T30 final mutation table | technical | Ruled by CTO agent, 2026-12-25: twenty-six rows, 466 in total, 460 must-kill, floors as in the plan. Dissent: T28 and the answer checks have plain tests only |
 | L1 public documents and register | operator (legal-risk) | Ruled by CLO agent, 2026-12-25: no edit - PA-38 lists the exact fields by example and push approvals already store a commit id; messages to the agent must not repeat the stored action |
 | L2 records that would become false | operator (legal-risk) | Ruled by CLO agent, 2026-12-25: one dated insert in the approval-queue row of the compliance posture file, wording in the plan - human review owed |
 | L3 card text | operator (legal-risk) | Ruled by CLO agent, 2026-12-25: the text must say that the start is by name and that the commit is read back afterwards, with an outcome that can be not confirmed - human review owed |
@@ -39,7 +44,7 @@ one batch, T15 to T25 after plan review in the same agent), one CLO spawn, one C
 | P1 final card wording and single-use line | taste |  |
 | P2 show the workflow name beside its id | taste |  |
 | P3 move issue 14595 to the Phase 4 milestone | operator (priority) | Decide whether to move it; the CPO recommends it because the queue is live |
-| M1 merge of PR 14681 | operator (production-mutating) | Authorise merging PR 14681, which changes what a workflow approval covers for every workspace with the flag on (cites T1 to T25) |
+| M1 merge of PR 14681 | operator (production-mutating) | Authorise merging PR 14681, which changes what a workflow approval covers for every workspace with the flag on (cites T1 to T30) |
 
 ## Taste items applied after CPO confirmation, 2026-12-25
 

@@ -19,6 +19,20 @@ requires_cpo_signoff: true
 
 Spec lacks valid lane: defaulted to cross-domain (TR2 fail-closed). No spec.md exists on this branch.
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-25. **Agents used:** plan review (TypeScript, simplicity, architecture, flow, design, advisor) and
+the deepen pass (security, test design, observability, a consistency audit). Reviewers for other stacks (Rails, data
+migrations, infrastructure) were not run: the plan has no such files.
+
+Main improvements:
+
+1. A failed start says how far the request got, so "may or may not have started" is said only when it is true.
+2. One start shape on both paths; the lookup that could name another workflow's run is deleted.
+3. A session stopped during the second read starts nothing, and the session limit cannot be passed by parallel calls.
+4. Every refusal after an approval was used now reaches Sentry, and names stay out of logs and events.
+5. The mutation table covers every consumer: 26 rows, with all derived floors worked out.
+
 ## Overview
 
 An Owner who approves "start workflow X on `main`" today approves a name. If the branch moves before the run starts, a
@@ -140,8 +154,7 @@ Reports pass `null` or a coded error, never a raw Error message (`ops.ts`). Fail
 - soleur:nextjs-react (stack=nextjs, app_dirs=apps/web-platform): one server-component condition changes in
   `approvals/[id]/page.tsx`; no client component, no layout change.
 
-Functional-overlap search in outside registries was not run: it would send a description of an internal, unreleased
-approval change to third parties. The in-repo search found no existing ref resolver to reuse.
+Functional-overlap search in outside registries was not run. The in-repo search found no existing ref resolver to reuse.
 
 ## Proposed Solution
 
@@ -159,8 +172,10 @@ export async function resolveWorkflowRefCommit(a: {
 ```
 
 - `ref` is checked first (a non-empty string within `TOOL_INPUT_CAPS`), because the gate calls this before the canonical
-  parse. A failure here is `ref_not_found`, with no network call.
-- One GraphQL query through `githubApiPost`, variables only, never string-built. Each answer counts only if
+  parse. A name that starts with `refs/`, `heads/` or `tags/`, or that is 40 hexadecimal characters, is refused as well, even
+  if such a branch exists: GitHub does not document how a dispatch reads those forms. A failure here is `ref_not_found`, with
+  no network call.
+- One GraphQL query through `githubApiPost`, variables only, never string-built, with `followRenames: false`. Each answer counts only if
   `prefix + name` equals the qualified name that was asked for.
 - Exactly one of branch or tag must exist. Both present is `ref_ambiguous`, even when both point to the same commit,
   because either can move later and GitHub does not document which one a dispatch uses.
@@ -187,6 +202,11 @@ fired, the caller's first, never by the error that was thrown.
 `fetchWithRetry`) and `opts.retry` (default true; `false` sends the request once). `githubApiGet` also passes its signal
 to the mint; only callers that already give a signal are affected, and only their mint becomes bounded.
 
+Two more options reuse what exists: `opts.scrub` is passed to `handleErrorResponse`, whose scrubbed mode reports the status
+only, and `opts.redirect: "manual"` returns a 3xx as it is. The query and the start use `scrub`; the start and the run read
+use `redirect: "manual"` (for `githubApiGet` that already implies scrubbing). So no ref, repository name or GitHub message
+reaches a log or an event on these calls.
+
 With `retry: false` only, a thrown error says how far the request got. One local variable holds the phase: `not_sent`, then
 `sent` just before `fetchWithRetry`, then `accepted` after `response.ok`. A non-2xx answer keeps `GitHubApiError`; any other
 throw is wrapped in an error with `phase`. Callers match by `name` and numeric `statusCode`, not by `instanceof`, as the
@@ -206,14 +226,15 @@ push handler does. All other callers are unchanged.
 
 | Codes | Agent text (static) | Report |
 |---|---|---|
-| `ref_not_found` | "No branch or tag has that name. Nothing was started. Use a short branch or tag name, not a full refs/ path or a commit. Ask the user which one to use." | `approval-invalid-input` (warn), `stage: "bind"` |
+| `ref_not_found` | "That is not a branch or tag name that can be used here. Nothing was started. Ask the user for the short name. A full refs/ path or a commit does not work." | `approval-invalid-input` (warn), `stage: "bind"` and `code` |
 | `ref_ambiguous` | "A branch and a tag share this name. Nothing was started. Ask the user to rename one or choose another." | same |
 | `aborted` (or the session signal is aborted) | the existing session-ended text | none |
 | `no_installation`, `github_timeout`, `github_failed` | "GitHub could not be reached or did not give a usable answer. Nothing was started. Tell the user they can ask again in a few minutes. If it keeps failing, they should check the GitHub connection in Settings." | `approval-bind-failed` (error) with `code`, `stage`, `status` in `extra` (`describeError` drops the last two) |
 
-  Any other throw keeps today's path. The email-reply text stays bound to `ApprovalCanonicalError`.
-- The two texts that name only a push get the workflow case: `APPROVAL_CONSUME_REJECTED_DENY` ("for a push or a workflow
-  start, also the commit…") and `APPROVAL_SESSION_FULL_DENY` (same; `TOO_MANY_DENY` in
+Any other throw keeps today's path. The email-reply text stays bound to `ApprovalCanonicalError`.
+
+- The two texts that name only a push get the workflow case: `APPROVAL_CONSUME_REJECTED_DENY` ("for a push also the
+  commit the server derives from the workspace HEAD, and for a workflow start the commit the branch or tag points to") and `APPROVAL_SESSION_FULL_DENY` (same; `TOO_MANY_DENY` in
   `permission-callback-platform-gate-expiry.test.ts` is a literal copy of it).
 - `APPROVAL_PENDING_DENY`, which the agent reads after every late approval, gains (CPO wording): "For a workflow start, the
   approval also covers the commit the branch or tag points to. If that changes, a new request is needed."
@@ -228,14 +249,22 @@ Order on the grant path: grant, session limit, re-resolve, start, read back.
 1. `checkGrant(grants, github_trigger_workflow, args)`. `refuse` returns `grant_missing`.
 2. A grant without a commit is refused with `ref_unverified`, with no network call. The schema prevents this state; the
    check stays because a comparison with `undefined` would answer `ref_moved`, which would be untrue.
-3. The session limiter is checked before the network call. A refusal does not use up a slot.
+3. A session slot is reserved in the same step as the limit check, before the network call. It is released at most once, in
+   one `finally`, on every exit that is not charged, so parallel calls cannot share the last slot.
 4. `resolveWorkflowRefCommit` runs again and is compared with the commit in the consumed grant, never with tool input.
    Another commit, `ref_not_found` or `ref_ambiguous` is refused with `ref_moved`. Any other failure is refused with
-   `ref_unverified`. No start request is sent. The read has just minted the installation token, so the start normally uses
-   a cached one.
-5. The start request carries `return_run_details: true` and is sent once.
-6. The run named by the returned id is read: 10 s in total, up to three tries, repeated on 404 only, with abortable waits.
+   `ref_unverified`. No start request is sent. `reportGrantRefused` gets an optional closed detail: `code` (`moved`,
+   `no_commit` or the resolver's code), `stage`, `status`. The read has just minted the
+   installation token, so the start normally uses a cached one.
+5. The session's signal is checked directly before the start (see "Session closes midway").
+6. The start request carries `return_run_details: true` and is sent once.
+7. The run named by the returned id is read: 10 s in total, up to three tries, repeated on 404 only, with abortable waits.
    The number of tries goes into the unconfirmed op.
+
+The answers are checked before use. The run id is a positive safe integer before it enters a path. The run's own id and
+`workflow_id` equal the returned id and the approved workflow, `head_sha` matches `COMMIT_SHA_RE`, and `status` is one of
+GitHub's published values. Otherwise the result is "not confirmed" (`bad_shape`). A link that is not an `https://github.com/`
+URL of the approved repository becomes `null`.
 
 New members of `GRANT_REFUSED_REASONS`: `ref_moved`, `ref_unverified`, both 409, both reported once as
 `approval-grant-refused`.
@@ -249,24 +278,27 @@ wording) is used only when no start request was accepted or left unanswered:
 
 | Case | Opening |
 |---|---|
-| `grant_missing` / `grant_error`, this tool only | "The approval could not be applied to this call, so nothing was started." |
+| `grant_missing` / `grant_error`, this tool only | see below |
 | session limit | "The limit of workflow starts for this session is reached, so nothing was started." |
 | `ref_moved` | "The name no longer points to the approved commit, or it is now missing or shared by a branch and a tag, so nothing was started." |
 | `ref_unverified` | "Which commit the branch or tag points to could not be confirmed, so nothing was started." |
 | request not sent | "The start request could not be sent, so nothing was started." |
 | 404, 422 | "GitHub refused the start, so nothing was started. The workflow may not exist on this branch or tag, may not allow manual starts, or may not accept these inputs." |
 | 401, 403, 429 | "GitHub refused the start because of access or a rate limit, so nothing was started. The user can check the GitHub connection in Settings or try later." |
-| other 4xx except 408 | "GitHub refused the start, so nothing was started." |
+| other 4xx except 408, and 3xx | "GitHub refused the start, so nothing was started." |
 
 The existing `grant_missing` text sends the user to a new conversation; new conversations do not have this tool, so this
-tool gets its own text. The other three grant-checked tools keep theirs. The flow-off path uses the openings of the last
-four rows without the ending.
+tool gets its own text, without the shared ending, because of two parallel identical calls one can have used the approval:
+"The approval could not be applied to this call, so this call started nothing. An identical call may have started a run. Tell
+the user, and ask them to check the workflow's runs before asking again." The other three grant-checked
+tools keep theirs. The path without the approval flow uses the openings of the session limit and of the last four rows,
+without the ending.
 
 **Outcome of the start request, on both paths:**
 
 | Outcome | Said | Session slot |
 |---|---|---|
-| not sent, or 4xx except 408 | not started | not charged |
+| not sent, 3xx, or 4xx except 408 | not started | not charged |
 | sent without an answer, 5xx, 408 | "The workflow may or may not have started. Ask the user to check the workflow's runs. Do not call again until the user decides." | charged |
 | accepted, but the answer could not be read | started, commit not confirmed (`bad_shape`) | charged |
 
@@ -282,8 +314,23 @@ read; the result is `{ runId, status: "dispatched", url }` from GitHub's own ans
 are deleted, so the tool can no longer report another workflow's run. The sentence in `grants.ts` that handlers behave
 "exactly as before" in this case is amended.
 
-**Session closes midway.** The handler has no session signal. Once the grant is taken it finishes inside its bounds; a result
-nobody reads in the chat is still visible in the two ops and the "Workflow dispatched" log line.
+**Session closes midway.** `agent-runner.ts` passes `controller.signal` to the builder; the second read and the check before the
+start use it. If the session has ended, nothing is started: on the grant path the existing aborted-and-spent text is returned
+and `consumedAborted` is reported with `path: "handler"`; without a grant the text does not mention an approval. That text
+moves to `grants.ts`, which `gate-flow.ts` already imports, so `github-tools.ts` does not import the gate. After the request
+is sent, the read-back finishes inside its bounds and its result stays visible in the ops and the log line.
+
+**Reports.** `wrapToolHandler` returns an error text and reports nothing, so the outcomes report themselves:
+
+| Outcome | Op | Closed fields |
+|---|---|---|
+| `grant_missing`, `ref_moved`, `ref_unverified` | `approval-grant-refused` (warn, existing) | `reason`, `code`, `stage`, `status` |
+| session limit, not sent, 3xx, 4xx except 408 | `approval-workflow-not-started` (warn, new) | `cause` (`session_limit`, `not_sent`, `refused`), `status`, `path` (`grant`, `legacy`) |
+| unknown outcome, unreadable answer, unreadable run | `approval-workflow-run-unconfirmed` (warn, new) | `cause`, `stage` (`start`, `read`), `status`, `tries`, `path` |
+| another commit | `approval-workflow-commit-differs` (error, new) | none |
+
+Start-stage causes are reported on both paths. The "Workflow dispatched" line moves to WARN, because lower levels are not
+shipped, and carries `workflowId`, `runId`, `outcome` and `path` only.
 
 The tool description of `ref` says "short branch or tag name, for example main; not a full refs/ path and not a commit". The
 tool description adds "If an earlier start has no recorded result, read the workflow's runs before asking again."
@@ -316,12 +363,13 @@ a request.
   `{ kind: "unverifiable", cause: "superseded" }`. The landing page then shows its existing text ("This request cannot be
   shown right now. Nothing was approved. Ask your agent again.") and no Approve button. The CPO keeps that text: a second one
   for a one-day state is not worth it.
-- An `approved` one keeps its landing page as today: Revoke must stay, and "Nothing was approved" would be untrue.
+- An `approved` one keeps its landing page: Revoke must stay, and "Nothing was approved" would be untrue. It shows the old
+  texts and "Not recorded".
 - `reattach.ts`: sends no card for a pending or an approved one, and reports nothing. Without this, an approved old card would
   say "Ask your agent again" for an approval that cannot be used.
 - `approvals/[id]/page.tsx`: one condition, so that `approval-landing-unverifiable` does not report a hash failure that did
   not happen.
-- `inbox-enrich.ts`: no edit; the row falls back to its stored fixed title.
+- `inbox-enrich.ts`: no edit; a pending one falls back to its stored fixed title, any other shows the old inbox text.
 
 A chat tab that was open during the release keeps the card it already shows; approving it there leads to a new request at the
 next ask. This arm is needed for one day after the release (the 24 h life of a request). A `SOLEUR-DEBT` marker names its
@@ -354,6 +402,7 @@ Only for "start this workflow" requests, today reachable in older conversations 
   can draw a new request without its COMMIT row; a new handler still checks that request. After an app-only rollback,
   approvals are by name again and approvals that carry a commit go unused until they expire. A hash that does not match
   always denies.
+- A renamed repository is refused until it is connected again under its new name.
 - Hidden old pending requests cannot be declined and count toward the limits for up to 24 h.
 
 ### 8. Folded-in wording fix
@@ -369,19 +418,23 @@ in the file is trimmed; `soleur:ship` measures it again on the head it readies.
   included); `workflow-ref.ts` imports `github-api.ts` and `approval/canonical.ts` only.
 - **Performance.** One extra GraphQL request (cost 1) at the gate, one in the handler, one run read. In the handler at most
   about 35 s after the grant: 10 s read, 15 s start, 10 s run read in total, not per try.
-- **Test determinism.** Deadline tests use injected `deadlineMs` and fake timers, never wall-clock waits.
+- **Test determinism.** Deadline tests use injected `deadlineMs` and fake timers, never wall-clock waits. Pattern: attach the
+  result handlers first, advance with `vi.advanceTimersByTimeAsync` to one step before and then onto the deadline, assert a
+  settled flag directly (a mutant must fail there, not by test timeout), assert `vi.getTimerCount()` is 0, and restore real
+  timers in `afterEach`. Import the resolver statically and mock `githubApiPost`, so no backoff timer is counted.
 - **NFR.** Availability of this one tool now depends on GitHub answering at ask time; it already depended on GitHub to
   start. Record under "NFR Impacts" of the ADR addendum.
 
 ### Attack Surface Enumeration
 
-All code paths that reach the start request:
+Paths through this tool. Other lanes to a workflow start are recorded in ADR-309 and are unchanged by this plan:
 
 | Path | Checked by this change |
 |---|---|
 | Agent call, approval flow on (cards, live approval) | Yes: gate and handler |
 | Agent call, approval flow on, re-ask of an approved request | Yes: same gate, same handler |
-| Agent call, approval flow never on in the turn (Owner-only card, #12597) | No commit check and no run read; one request, and the run id comes from GitHub's own answer. Allowed as today because the Owner answered that card directly in the same turn. Recorded residual |
+| Agent call, approval flow never on in the turn, or its flag could not be read (Owner-only card, #12597) | No commit check and no run read; one request, and the run id comes from GitHub's own answer. Allowed as today because the Owner answered that card directly in the same turn. Recorded residual |
+| A request served by the earlier version during the deploy or after a rollback | No; see section 7 |
 | Any other caller of `triggerWorkflow` | None exists (`git grep triggerWorkflow` over `server/`: `github-tools.ts` only). Scheduled jobs that start workflows are not approvals |
 
 ## User-Brand Impact
@@ -402,7 +455,7 @@ runs at review. Another CPO look is needed only if the consequence text changes 
 
 ```yaml
 liveness_signal:
-  what: "existing log markers SOLEUR_APPROVAL_* per gated call, plus the Workflow dispatched log line; no new recurring process is added"
+  what: "existing log markers SOLEUR_APPROVAL_* per gated call, plus the Workflow dispatched log line at WARN; no new recurring process is added"
   cadence: "per call"
   alert_target: "Sentry project web-platform, feature tag approval-queue"
   configured_in: "apps/web-platform/server/approval/ops.ts"
@@ -417,13 +470,16 @@ failure_modes:
     detection: "op approval-invalid-input, extra.stage bind, extra.code ref_not_found or ref_ambiguous"
     alert_route: "Sentry issue (warn)"
   - mode: "the ref moved, or could not be confirmed, between approval and start"
-    detection: "op approval-grant-refused, extra.reason ref_moved or ref_unverified"
+    detection: "op approval-grant-refused, extra.reason ref_moved or ref_unverified, extra.code, extra.stage, extra.status"
     alert_route: "Sentry issue (warn)"
   - mode: "a run used another commit than the approved one"
     detection: "op approval-workflow-commit-differs, emitted by the handler process itself"
     alert_route: "Sentry issue (error); an email rule is a tracked follow-up"
   - mode: "a start or its commit could not be confirmed"
-    detection: "op approval-workflow-run-unconfirmed, extra.cause one of dispatch_unknown, no_run_details, run_read_failed, bad_shape; extra.tries"
+    detection: "op approval-workflow-run-unconfirmed, extra.cause one of dispatch_unknown, no_run_details, run_read_failed, bad_shape; extra.stage start or read; extra.status, extra.tries, extra.path"
+    alert_route: "Sentry issue (warn)"
+  - mode: "an approval was used but no start was made: session limit, request not sent, or GitHub refused"
+    detection: "op approval-workflow-not-started, extra.cause one of session_limit, not_sent, refused; extra.status, extra.path"
     alert_route: "Sentry issue (warn)"
 logs:
   where: "container stdout, shipped to Better Stack"
@@ -435,7 +491,8 @@ discoverability_test:
 
 The gate and the handler run inside the web container; every probe above is emitted from there, and the closed `code`,
 `reason` and `cause` values separate the competing causes in one event. Ref names, repository names and commits are not
-put in events.
+put in events. A failed token mint produces two reports, the existing `generate-installation-token` one and the approval op;
+both stay. Nobody is emailed for a differing commit until the follow-up rule exists.
 
 ## Encryption Posture
 
@@ -474,9 +531,9 @@ Amend ADR-309 (no new ADR; it extends an existing decision):
   verification": the same two counts, and "An app-only rollback … is safe" gets the effect from section 7. "Consequences":
   "Three tools keep stated residuals (… workflow file at the ref)". Dated text gets a dated forward pointer instead.
 - New dated addendum "2026-12-25 (Closes #14595…)": the resolver, both-names rule, deadline, the two shapes under version
-  1, the two new refusal reasons, the single send, the read-back, the one start shape on both paths, the shared request limits, the residuals, the battery count, and the
-  rejected alternatives: a hash version bump, a new field name, REST reads, cancelling the run, re-reading before consume, falling
-  back to a name-only approval. "Ruled by the CTO agent" with the path of `decision-challenges.md`.
+  1, the two new refusal reasons, the single send, the read-back, the one start shape on both paths, the
+  shared request limits, the residuals, the battery count, and the rejected alternatives: a hash version bump, a new field
+  name, REST reads, cancelling the run, re-reading before consume, falling back to a name-only approval. "Ruled by the CTO agent" with the path of `decision-challenges.md`.
 - Item (g) of the 2026-12-23 addendum gets a dated forward pointer; dated text is not rewritten.
 
 ### C4 views
@@ -496,13 +553,14 @@ The amendment is true on merge. Nothing waits for a soak.
 
 ### Guard 1 — a workflow start happens only for the commit the Owner approved, as last read
 
-**Property.** While the approval flow is on, no start request is sent unless the commit in the Owner-approved canonical
+**Property.** Once the approval flow has run in the turn (`grants.enforcing`), `github_trigger_workflow` sends no start
+request unless the commit in the Owner-approved canonical
 action equals the commit the approved name resolved to in the last read before that request.
 
 **Assembly.** Three chokepoints, each a single place that all calls go through. (1) `resolveServerDerived` in `gate.ts`, the
 only producer of server-derived fields, feeding `SPECS[tool].server` in `canonical.ts`, which refuses an action without the
-field. (2) `putGrant` in `gate-flow.ts`, the only writer of grants, on both allow paths. (3) the grant branch of the
-workflow handler, the only caller of the start request. `resolveWorkflowRefCommit` is the one function that turns a name
+field. (2) `putGrant` in `gate-flow.ts`, the only writer of grants, on both allow paths. (3) the workflow handler, the only
+caller of the start request; its branch without a grant is row 3 of the attack-surface table. `resolveWorkflowRefCommit` is the one function that turns a name
 into a commit for (1) and (3). `builder-grants-required.test.ts` finds grant-reading builders by import, so a new builder
 cannot skip the grant argument.
 
@@ -516,23 +574,33 @@ cannot skip the grant argument.
 | WR4 | branch and tag both present: the branch wins | workflow-ref |
 | WR5 | the `prefix + name` check is removed | workflow-ref |
 | WR6 | an annotated tag yields the tag object's id | workflow-ref |
-| WR7 | GraphQL `errors` or a null repository reads as "not found" | workflow-ref |
-| WR8 | the race with the deadline is removed | workflow-ref (transport that ignores the signal) |
-| WR9 | the handler ignores a `refuse` from `checkGrant` | workflow-grant |
-| WR10 | the comparison with the approved commit is always true | workflow-grant |
-| WR11 | a failed second read starts the run | workflow-grant |
-| WR12 | REORDER: the start request is sent before the second read | workflow-grant (asserts call order, and that no start was sent when the read refuses) |
-| WR13 | the note always says "same" | trigger-workflow |
-| WR14 | the transport ignores `retry: false` | github-api-retry |
-| WR15 | `triggerWorkflow` no longer passes `retry: false` | trigger-workflow |
-| WR16 | the old-request check in `view-model.ts` is removed | landing-page |
-| WR17 | `reattach.ts` ignores the old-request predicate | reattach-redaction (one pending and one approved row) |
-| WR18 | the card drops the COMMIT row | render |
-| WR19 | the default resolver gets a wrong installation, repository, ref or signal | gate-deps (module mocked, exact arguments asserted; the injected seam skips this wiring) |
-| WR20 | a GitHub failure gets the not-found text | gate-flow |
+| WR7 | a GraphQL answer with `errors` and a valid repository is used | workflow-ref |
+| WR8 | a null repository without `errors` reads as "not found" | workflow-ref |
+| WR9 | the refusal of `refs/`, `heads/`, `tags/` and 40-hex names is removed | workflow-ref (such a ref exists in the fixture) |
+| WR10 | the race with the deadline is removed | workflow-ref (transport that ignores the signal; settled flag) |
+| WR11 | the handler ignores a `refuse` from `checkGrant` | workflow-grant (the mutant must reach the start request) |
+| WR12 | the comparison with the approved commit is always true | workflow-grant |
+| WR13 | a failed second read starts the run | workflow-grant |
+| WR14 | REORDER: the start request is sent before the second read has finished | workflow-grant (the read is held on a deferred promise: no start before its release, one after) |
+| WR15 | the session check before the start is removed | workflow-grant |
+| WR16 | the note always says "same" | trigger-workflow |
+| WR17 | the transport ignores `retry: false` | github-api-retry |
+| WR18 | `triggerWorkflow` no longer passes `retry: false` | trigger-workflow |
+| WR19 | the old-request check in `view-model.ts` is removed | landing-page |
+| WR20 | `reattach.ts` ignores the old-request predicate | reattach-redaction (one pending and one approved row, Owner viewer) |
+| WR21 | the card drops the COMMIT row | render |
+| WR22 | the default resolver gets a wrong installation | gate-deps (module mocked; the injected seam skips this wiring) |
+| WR23 | the default resolver gets a wrong repository | gate-deps (as above) |
+| WR24 | the default resolver gets a wrong ref | gate-deps (as above) |
+| WR25 | the default resolver gets no signal | gate-deps (as above) |
+| WR26 | a GitHub failure gets the not-found text | gate-flow |
 
-Second member: two grants for the same arguments, with the name moving between them, is a plain test in workflow-grant (the
-second call must read again). It has no row, because the design has no cache to mutate.
+Case titles of parameterised tests carry the code or status, because the battery attributes a kill by exact title count. The
+session-slot reservation and the checks on the run answer have plain tests and no row.
+
+Second member: two plain tests in workflow-grant, without a row because the design has no cache to mutate. Grant, call,
+grant, call with the name moving in between: the second call reads again and refuses. Two grants before two calls: one start
+and one refusal, because a second grant for the same arguments replaces the first.
 
 **Harness rows.** The battery already mutates itself (19 harness checks, exact kill attribution, a named detector per row,
 an exact census, and a floor on its own dispatch). Must-pass inputs that are not the usual branch: a lightweight tag, an
@@ -560,7 +628,8 @@ TDD in every phase: the failing test first, then the code.
 ### Phase 1: Transport and resolver
 
 1. `github-api.ts`: `opts.signal`, `opts.retry`. Tests: a 5xx with `retry: false` sends once; the default still sends three
-   times; an aborted signal stops the mint and the request; one test per phase (`not_sent`, `sent`, `accepted`).
+   times; an aborted signal stops the mint and the request; a scrubbed 403 gives no path and no message; a 3xx
+   is returned as it is; one test per phase (`not_sent`, `sent`, `accepted`).
 2. `WorkflowRefError` in `canonical.ts`, `workflow-ref.ts` and `test/workflow-ref.test.ts`: every code and stage, both
    must-pass tag shapes, both-present, exact-name check, null repository, `errors`, slow mint, slow query, slow body, a
    transport that ignores the signal, caller abort, a mint failure, and the resolver's own timer cleared.
@@ -576,11 +645,13 @@ TDD in every phase: the failing test first, then the code.
 
 ### Phase 3: Handler and start
 
-1. `ops.ts`: two reasons, two ops. `grants.ts`: texts, refusal entries, comments ("four grant-checked tools").
+1. `ops.ts`: two reasons, three ops, and the comments of `bindFailed` and `invalidInput`, which name only a reply target.
+   `grants.ts`: texts, refusal entries, comments ("four grant-checked tools").
 2. `trigger-workflow.ts` and `github-tools.ts` per section 4. New `test/github-tools-workflow-grant.test.ts`. It mocks
    `workflow-ref` explicitly and keeps the real `trigger-workflow` over a mocked `github-api`. The mocks of
    `github-tools-push-grant.test.ts` must not be copied: `github-app` as `{}` makes the second read fail for the wrong reason.
-   Exact text for every row of the tables in section 4.
+   Exact text for every row of the tables in section 4, a hung run read, two calls on the last session slot, and a session
+   that ends during the second read and after the start.
 
 ### Phase 4: Card and old requests
 
@@ -590,15 +661,29 @@ TDD in every phase: the failing test first, then the code.
 ### Phase 5: Mutation battery
 
 1. Re-anchor `G1-C11` (its anchor now occurs twice: include the push spec's own line), `G1-GD11` (split: PR and workflow no
-   longer share a return) and `G1-8e` (its anchor is the two-argument `resolveServerDerived` call). `G1-GD14`, `G1-X7` and
+   longer share a return; update its `kill` title) and `G1-8e` (its anchor is the two-argument `resolveServerDerived` call). `G1-GD14`, `G1-X7` and
    `G1-PG1` keep unique anchors only if the new code does not copy the push spelling; check each and widen the anchor if it
    does.
-2. Add WR1 to WR20 as `G1-WR1`…`G1-WR20`: 460 rows, 454 must-kill, recomputed from the battery itself. New control files for
-   the new test paths move the base of unconditional checks. Follow step 6 of "Adding a row" in
-   `knowledge-base/engineering/operations/runbooks/ci-test-scripts-sharding.md` for every mirror; the last arm becomes
-   `286-460`. Easily missed literals: `--rows 1-441` and `MIN_UNCONDITIONAL_CHECKS=500` in
-   `ci-webplat-mutations-skip.test.sh`, and `DECLARED_TOTAL=441` in `scripts-shard-totality-mutations.sh`.
+2. Add WR1 to WR26 as `G1-WR1`…`G1-WR26`. Six suites are new to the battery and each needs a `T_*` constant and a `FLOOR`
+   entry: `workflow-ref`, `github-tools-workflow-grant`, `trigger-workflow`, `github-api-retry`, `landing-page.test.tsx`,
+   `reattach-redaction`. Recompute the numbers from the battery itself; expected, all of them with one more change if the
+   number of rows or control files changes:
+
+   | Literal | Now | After |
+   |---|---|---|
+   | `DECLARED_TOTAL`, `MIN_MUTANTS` | 440 | 466 |
+   | must-kill census, `MIN_KILLED` | 434 | 460 |
+   | `MIN_UNCONDITIONAL_CHECKS` | 500 | 532 |
+   | `MIN_CHECKS` | 942 | 1000 |
+   | last arm | `286-440` | `286-466` |
+   | out-of-bounds probe | `1-441` | `1-467` |
+
+   Follow step 6 of "Adding a row" in `knowledge-base/engineering/operations/runbooks/ci-test-scripts-sharding.md` for every
+   mirror, `EXPECTED_LEGS` in the main-health monitor included. Easily missed literals: `--rows 1-441` and
+   `MIN_UNCONDITIONAL_CHECKS=500` in `ci-webplat-mutations-skip.test.sh`, and `DECLARED_TOTAL=441` in
+   `scripts-shard-totality-mutations.sh`. CI does not check `MIN_KILLED` or `MIN_CHECKS`.
 3. Locally run only `--check-anchors` and `--only 'G1-WR|G1-C11|G1-GD11|G1-GD14|G1-8e|G1-X7|G1-PG1'`; CI runs the arms.
+   Run `python3 plugins/soleur/test/ci-webplat-mutations-kb-census.py` once the two new suites exist and act on what it names.
 
 ### Phase 6: Records and the folded-in fix
 
@@ -654,6 +739,7 @@ Tests:
 - `apps/web-platform/test/approval/gate-deps.test.ts`
 - `apps/web-platform/test/approval/gate-flow.test.ts`
 - `apps/web-platform/test/approval/gate-notify.test.ts`
+- `apps/web-platform/test/approval/runner-census.test.ts` (pins `installationId` and `effectiveInstallationId` at the two calls)
 - `apps/web-platform/test/approval/cc-push-boundaries.test.ts`
 - `apps/web-platform/test/approval/approval-ops-real-sink.test.ts`
 - `apps/web-platform/test/approval/grants.test.ts`
@@ -729,7 +815,7 @@ in would widen a change that needs a narrow review.
 ### Split Assessment
 
 - Subsystems touched: 4 — `apps/web-platform`, `plugins/soleur`, `.github` and `scripts`, `knowledge-base`
-- Planned files: 48 | Estimated changed lines: about 1,300, two thirds of them tests and records
+- Planned files: 49 | Estimated changed lines: about 1,300, two thirds of them tests and records
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
 - Recommendation: single PR. The brief says "One PR". The product change is 17 server files; the rest are pinned mirrors,
   tests and records that go red or untrue if they ship apart. The gate and the handler cannot be split: a gate that binds
@@ -756,13 +842,15 @@ in would widen a change that needs a narrow review.
 - [ ] AC2. The resolver returns the commit for a branch, a branch with slashes, a lightweight tag and an annotated tag; it
       refuses a missing name, a shared name, a raw sha and a `refs/` path (`workflow-ref.test.ts`).
 - [ ] AC3. With GitHub silent, the gate denies within the deadline, creates no request, holds no session slot and shows no
-      card; the agent text says the user can ask again (`gate-flow.test.ts`, injected deadline).
+      card; the agent text says the user can ask again (`gate-flow.test.ts` with a resolver that calls the real
+      `resolveWorkflowRefCommit`, a small `deadlineMs` and a `githubApiPost` that never settles).
 - [ ] AC4. The handler sends no start request when the grant is missing, the grant has no commit, the name points to
       another commit, the name is gone or shared, or the second read fails (`github-tools-workflow-grant.test.ts`).
-- [ ] AC5. In every accepted start on the grant path the second read finished before the start request was sent.
+- [ ] AC5. On the grant path the start request is sent only after the second read has finished, and not at all when the
+      session ended meanwhile (`github-tools-workflow-grant.test.ts`, deferred promise).
 - [ ] AC6. The start request is sent exactly once for a 5xx, a timeout and a network error, and the text says the workflow
       may or may not have started. A failure before sending, and a 4xx other than 408, say that nothing was started and use no
-      session slot.
+      session slot. Each of these reports once.
 - [ ] AC7. After a start on the grant path the tool result reports same, different or not confirmed, from the run GitHub
       named. `trigger-workflow.ts` no longer reads a list of runs on any path. A difference emits one `approval-workflow-commit-differs` at error level.
 - [ ] AC8. The card shows the full commit and the agreed texts; the inbox line shows the short commit. A finished request
@@ -770,23 +858,29 @@ in would widen a change that needs a narrow review.
 - [ ] AC9. A pending request from before the release shows no Approve button on a freshly loaded landing page and raises no
       `approval-landing-unverifiable`. A pending or approved one sends no card on reconnect. An approved one keeps Revoke on
       its landing page (`landing-page.test.tsx`, `reattach-redaction.test.ts`).
-- [ ] AC10. In `hash-key.test.ts` and `canonical-schema-drift.test.ts` only the values of `github_trigger_workflow` change
-      in the diff.
-- [ ] AC11. The battery has every row of the matrix, `--check-anchors` is clean, and the three CI arms are green.
-- [ ] AC12. No text in the diff says a run is certain to use the approved commit, makes a public security claim, or
-      describes how a check could be avoided (read by the review seats).
+- [ ] AC10. In the pinned maps of `hash-key.test.ts` and `canonical-schema-drift.test.ts` only the value of
+      `github_trigger_workflow` changes; the other seven stay as they are in each.
+- [ ] AC11. The battery has every row of the matrix, its literals equal the table in Phase 5, `--check-anchors` is clean, and
+      the three CI arms are green on the pushed head.
 - [ ] AC13. ADR-309, `compliance-posture.md` and the design source match the shipped texts; the single-use string is
       identical in `render.ts` and the posture row.
 - [ ] AC14. `postmerge/SKILL.md` contains "a production page in Phase 5 or 5.5" once, no longer contains "an app page in
       Phase 5 or 5.5", and is at most 48,000 bytes.
-- [ ] AC15. No file under `apps/web-platform/supabase/migrations/` or `apps/web-platform/infra/` is in the diff.
+- [ ] AC15. `git diff --name-only origin/main...HEAD` lists no file under `apps/web-platform/supabase/migrations/` or
+      `apps/web-platform/infra/`.
+
+### Process gates
+
+- [ ] AC12. No text in the diff says a run is certain to use the approved commit, makes a public security claim, or
+      describes how a check could be avoided (read by the review seats).
 - [ ] AC16. The two follow-up issues exist and are linked in the PR body.
 - [ ] AC17. PR #14681 is not merged and auto-merge is not armed until the operator's typed go is in the session.
 
 ### Post-merge (automated)
 
 - [ ] AC18. `soleur:postmerge` confirms the release on both servers and that both run the new version, and
-      reads Sentry for `approval-bind-failed`, `approval-workflow-run-unconfirmed` and `approval-cap-reached` since the deploy. No production workflow is started to test this.
+      reads Sentry since the deploy for `approval-bind-failed`, `approval-grant-refused`, `approval-workflow-not-started`,
+      `approval-workflow-run-unconfirmed`, `approval-workflow-commit-differs` and `approval-cap-reached`. No production workflow is started to test this.
 
 ## Domain Review
 
@@ -795,8 +889,8 @@ in would widen a change that needs a narrow review.
 ### Engineering (CTO)
 
 **Status:** reviewed
-**Assessment:** Rulings T1 to T25, 2026-12-25 (T15 to T25 after plan review). The first batch amended the draft in six places: split texts by cause, a reason for a grant
-without a commit, the unchanged path when the flow did not run, a single send with an "unknown" outcome, a second op, and
+**Assessment:** Rulings T1 to T30, 2026-12-25 (T15 to T25 after plan review, T26 to T30 after the deepen pass). The first batch amended the draft in six places: split texts by cause, a reason for a grant
+without a commit, the path when the flow did not run, a single send with an "unknown" outcome, a second op, and
 the page condition. Disqualified: any claim of certainty, any claim about actions named by the workflow, `runs[0]` as the
 approved run, a name-only fallback.
 
@@ -841,7 +935,10 @@ button on old pending requests, records). Follow-up kept: show the workflow's na
 | an approval was given late, `main` moved | the agent asks again and nobody answers in time | the pending text says a changed commit needs a new request |
 | the token mint fails before the start | - | "could not be sent, so nothing was started", no slot used |
 | GitHub accepts the start, its answer cannot be read | - | started, commit not confirmed |
-| two grants for the same arguments | the name moves between them | the second call reads again and refuses |
+| two grants for the same arguments, one after the other | the name moves between them | the second call reads again and refuses |
+| the session is stopped during the second read | - | nothing started, the aborted-and-spent text |
+| one session slot is left | two calls run at once | one start, one limit refusal |
+| the repository was renamed | the agent asks | no request, the "no usable answer" text |
 | a request from before the release is pending | the Owner opens the link | the fixed text, no Approve button |
 | a request from before the release is approved | the agent asks again | a new request with a commit; no old card on reconnect |
 | the session ends while GitHub is slow | - | the session-ended text, no bind failure report |
@@ -859,7 +956,7 @@ button on old pending requests, records). Follow-up kept: show the workflow's na
   user decides after an unknown outcome.
 - **Precedents.** Signal plus race: `resolve-protected-branches.ts`. GraphQL through `githubApiPost`: `github-read-tools.ts`.
   Grant check in a handler: the push handler. No precedent for the phase on a thrown error; reviewers should look there.
-- **CI time.** 20 more rows in the last arm add about one to two minutes under a 20-minute step limit.
+- **CI time.** 26 more rows in the last arm add about one to two minutes under a 20-minute step limit.
 
 ## Dependencies
 
