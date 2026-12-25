@@ -710,7 +710,7 @@
                         {
                           "type": "frame",
                           "id": "Adtog",
-                          "name": "Boundary - Spend over the limit you set",
+                          "name": "Boundary - Start new paid work past your monthly limit",
                           "width": "fill_container",
                           "gap": 10,
                           "alignItems": "center",
@@ -3267,7 +3267,7 @@
                     {
                       "type": "frame",
                       "id": "e78Aow",
-                      "name": "Boundary - Spend over the limit you set",
+                      "name": "Boundary - Start new paid work past your monthly limit",
                       "width": "fill_container",
                       "gap": 10,
                       "alignItems": "center",
