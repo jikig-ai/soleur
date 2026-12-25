@@ -94,9 +94,13 @@ In row 19 `tests/scripts/scratch-residue` was green on leg 6 after 188 s. Both r
 
 ## Run ledger, series 4 (the one restart)
 
+Frozen head (W=2): `04e947120a613288e12118ac7b66096ef13e844a`. W=1 arm: `f3df2c91e51fcb9b7ab407354675bd7735fefba9`, the same head without the `SOLEUR_TEST_JOBS` line. All seven tabled issues were open at 02:39 UTC.
+
 | # | Arm | Pair | Run | headSha | Dispatched (UTC) | Result | Slowest leg (s) | Ratio | Red legs | merge_group runs active |
 |---|---|---|---|---|---|---|---|---|---|---|
 | 1 | W=2 | smoke | 51706524251 | 99edb4b2fc | 02:04:59 | cancelled by hand, not counted: `boundary-prefix` fails on every run of this head, at any width (an exempted line had moved from 869 to 870) | - | - | - | 1 |
+| 2 | W=2 | smoke | 51707789013 | 04e947120a | 02:14:56 | green, not counted | 1336 | 1.611 | - | 1 |
+| 3 | W=1 | 1 | 51710903193 | f3df2c91e5 | 02:39:08 | running | - | - | - | 1 |
 
 ## Gate table
 
