@@ -358,7 +358,10 @@ cases=$((cases + 1)); [[ -d "$FAKE_TMP/random-dir" && -d "$FAKE_TMP/tmp.nonschem
 WM="$REPO_ROOT/plugins/soleur/skills/git-worktree/scripts/worktree-manager.sh"
 SWEEP_STATE="$TESTROOT/sweep-state"
 GITROOT_SWEEP="$TESTROOT/sweep-gitrepos"
-# The limit is for a sweep that waits on a held lock: it must fail its own case, not hang the suite.
+# The limit is for a sweep that waits on a held lock: it must fail its own case, not hang the suite. A case that
+# only looks for a surviving directory also needs swept(), or a sweep that was cut off would pass it.
+cut_off() { case "$1" in 124 | 137) echo "SWEEP CUT OFF at its 60 s limit" ;; esac; }
+swept() { grep -q '^SOLEUR_TMP_SWEEP bases=' <<<"$out" && ! grep -q '^SWEEP CUT OFF' <<<"$out"; }
 sweep() {
   timeout -k 5 60 env -i PATH="$PATH" HOME="$HOME" SOLEUR_PURGE_LEDGER="$SOLEUR_PURGE_LEDGER" \
     SOLEUR_SWEEP_BASES="${SWEEP_BASES:-$FAKE_TMP}" SOLEUR_SWEEP_AGE_MIN=0 \
@@ -366,7 +369,7 @@ sweep() {
     SOLEUR_SWEEP_TIMEBOX_S="${SOLEUR_SWEEP_TIMEBOX_S:-600}" \
     XDG_STATE_HOME="$SWEEP_STATE" TMP_CLASSIFY_PROC="${TC_PROC_OVERRIDE:-/proc}" \
     TMP_CLASSIFY_RETAIN_DIR="$TESTROOT/retain" \
-    bash -c "source '$WM' >/dev/null 2>&1 || true; sweep_orphan_scratch_dirs" 2>&1 || true
+    bash -c "source '$WM' >/dev/null 2>&1 || true; sweep_orphan_scratch_dirs" 2>&1 || cut_off $?
 }
 
 # dead schema root reclaimed; protected/unattributable untouched
@@ -425,7 +428,7 @@ cases=$((cases + 1)); [[ -d "$FAKE_TMP/soleur-run.${DEAD}.timeboxxx1" ]] \
 reset_fixtures
 mkdir -p "$FAKE_TMP/soleur-run.${DEAD}.swpnsveto"; mk_marker "$FAKE_TMP/soleur-run.${DEAD}.swpnsveto" "$DEAD" 'pid:[99999999]'
 out="$(TC_PROC_OVERRIDE="$FAKE_PROC" sweep)"
-cases=$((cases + 1)); [[ -d "$FAKE_TMP/soleur-run.${DEAD}.swpnsveto" ]] \
+cases=$((cases + 1)); swept && [[ -d "$FAKE_TMP/soleur-run.${DEAD}.swpnsveto" ]] \
   && pass "sweep honors foreign-ns marker veto" || fail "sweep reaped foreign-ns root: $out"
 
 # a marker-bearing .git-FILE dir takes the worktree arm, never the marker arm —
@@ -437,7 +440,7 @@ git init -q "$GITROOT_SWEEP/main" && git -C "$GITROOT_SWEEP/main" commit -qm ini
 SWEEP_WT="$FAKE_TMP/wt-marked"; git -C "$GITROOT_SWEEP/main" worktree add -q "$SWEEP_WT" >/dev/null 2>&1
 mk_marker "$SWEEP_WT" "$DEAD"   # registered worktree ALSO bearing a marker
 out="$(TC_PROC_OVERRIDE="$FAKE_PROC" sweep)"
-cases=$((cases + 1)); [[ -d "$SWEEP_WT" ]] \
+cases=$((cases + 1)); swept && [[ -d "$SWEEP_WT" ]] \
   && pass "marker-bearing worktree kept on the worktree arm (registry first)" \
   || fail "marker-bearing worktree left the registry arm: $out"
 
@@ -480,7 +483,7 @@ sweep_fx() {
     SOLEUR_SWEEP_BASES="${SWEEP_BASES:-$FAKE_TMP}" SOLEUR_SWEEP_AGE_MIN=0 SOLEUR_SWEEP_WT_AGE_MIN=0 \
     SOLEUR_SWEEP_TIMEBOX_S=600 XDG_STATE_HOME="$SWEEP_STATE" TMP_CLASSIFY_PROC="${TC_PROC_OVERRIDE:-/proc}" \
     TMP_CLASSIFY_RETAIN_DIR="$TESTROOT/retain" REAL_TC="$REAL_TC" FX_LOG="$FX_LOG" "$@" \
-    bash -c "source '$WM' >/dev/null 2>&1 || true; SCRIPT_DIR='$FX_SD'; sweep_orphan_scratch_dirs; echo \"SPACE_LOGICAL=\${_SPACE_LOGICAL_BYTES:-unset}\"" 2>&1 || true
+    bash -c "source '$WM' >/dev/null 2>&1 || true; SCRIPT_DIR='$FX_SD'; sweep_orphan_scratch_dirs; echo \"SPACE_LOGICAL=\${_SPACE_LOGICAL_BYTES:-unset}\"" 2>&1 || cut_off $?
 }
 
 # T1: a map build slower than the timebox (4 s against 3 s) must not starve every later candidate.
@@ -638,7 +641,7 @@ if [[ -n "$DISK_BASE" ]]; then
   # T2c: an exported recovery seam of 0 must not drain entries younger than the default floor.
   mk_quar young-scratch young-wt
   out="$(SWEEP_BASES="$DISK_BASE" sweep_fx SOLEUR_QUARANTINE_DRAIN=1 SOLEUR_SWEEP_QUAR_SCRATCH_TTL_MIN=0 SOLEUR_SWEEP_QUAR_WT_TTL_MIN=0)"
-  cases=$((cases + 1)); [[ -d "$QR/scratch/young-scratch" && -d "$QR/worktrees/young-wt" ]] \
+  cases=$((cases + 1)); swept && [[ -d "$QR/scratch/young-scratch" && -d "$QR/worktrees/young-wt" ]] \
     && pass "T2c TTL=0 is floored (default 1440 min): fresh quarantine entries survive" || fail "T2c: $out"
 
   # T3: opt-in — unset / 0 / yes drain nothing and the 'holds entries' note prints; =1 drains.
