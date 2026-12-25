@@ -614,7 +614,7 @@ git_commit_push sets-restore
 sb_restore() { # back to origin/main, stray files gone, the mutant directory kept
   local flag # one flag per call: update-index applies only the first kind when given both
   for flag in --no-assume-unchanged --no-skip-worktree; do git -C "$REPO" update-index "$flag" apps/factory-orchestrator/infra/worker.tf; done
-  git -C "$REPO" fetch -q origin main && git -C "$REPO" reset -q --hard origin/main
+  git -C "$REPO" fetch -q --no-tags origin main && git -C "$REPO" reset -q --hard origin/main
   git -C "$REPO" clean -fdxq -e .terraform -- apps/factory-orchestrator
 }
 no_plan_left() { [ -z "$(find "$T/xdg/factory-runner-apply" -mindepth 1 -maxdepth 1 -name 'plan.*' 2>/dev/null)" ]; }
