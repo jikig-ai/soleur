@@ -6,16 +6,18 @@ the feature description mentions `FCP`, `LCP`, `CLS`, `INP`, `TTFB`,
 `Core Web Vitals`, `web vitals`, `field RUM`, `real-user monitoring`,
 `first paint`, `page speed` (case-insensitive).
 
-When triggered, the plan MUST wire **field** (real-user) Core Web Vitals
-into the `## Observability` section — a synthetic lab probe is not a
-substitute: it measures one machine on one network. The recipe below is
-the default; a plan that deviates must say why in Alternatives.
+When triggered, the plan's `## Observability` section MUST do one of two
+things: wire **field** (real-user) Core Web Vitals under a recorded legal
+ruling (next section but one), or say that they wait for that ruling and
+wire the probe only. A synthetic lab probe is not a substitute for field
+data: it measures one machine on one network. A plan that deviates from the
+recipe below must say why in Alternatives.
 
 ## Why this exists
 
 Synthetic probes cannot see the field distribution. #9178 / #8985: the
 dashboard's only perf evidence was the lab `perf-probe` (one headless
-shell, `x-perf-probe`-armed) while `sentry.client.config.ts` set
+shell, `x-perf-probe`-armed) while the client Sentry config set
 `tracesSampleRate: 0` — every real session's LCP/INP/CLS/FCP/TTFB was
 dark, so the warm-FCP regression was measured on a machine that is not
 the user population. The mechanism details below are verified against
@@ -24,33 +26,65 @@ the installed SDK source (`@sentry/browser` 10.59.0,
 webVitals.d.ts`), not docs — re-verify against the installed version
 before reusing them.
 
+## Before either recipe — may the app measure its visitors at all?
+
+Field vitals read the visitor's device to measure the product. That is not
+needed to deliver the page, so in the EU it needs the visitor's consent or a
+measurement design that the legal domain has cleared. A plan that turns on
+tracing for visitors MUST carry the legal lead's ruling. Until then trace only
+your own probe, and leave the tracing integration out for everybody else: a
+rate of `0` still patches `fetch` and adds trace headers. Here (#14616)
+visitors are not traced, and #9178 holds the question.
+
+Also check that the SDK start is in the built app: look for your DSN in a
+script that every page loads. A start file that the bundler does not read
+fails without a warning. With Next, `instrumentation-client.ts` is loaded by
+both bundlers, while `sentry.client.config.ts` is read only by Sentry's
+webpack plugin, so Turbopack ignores it. With other frameworks the start
+belongs in the client entry file. Example of such a check, from the Soleur
+repository: `apps/web-platform/scripts/assert-browser-sentry-start.sh`.
+
 ## Recipe 1 — Sentry installed (`@sentry/nextjs` or `@sentry/browser`)
 
 Prefer this when the repo already vendors Sentry (our edge: ADR-031,
 org `jikigai-eu` on the DE ingest cluster).
 
-1. **Add `Sentry.browserTracingIntegration()` to `integrations`** in the
-   client config. It auto-registers `webVitalsIntegration`; vitals are
+1. **Let `Sentry.browserTracingIntegration()` run only where tracing is
+   allowed**: for the probe, and for visitors only with the ruling above.
+   `@sentry/nextjs` adds it by itself, so remove it for everybody else. It
+   auto-registers `webVitalsIntegration`; vitals are
    attached to the **pageload/navigation transaction** as measurements
-   (LCP, CLS, INP, FCP, TTFB) via the SDK's `afterStartPageLoadSpan` /
+   (LCP, CLS, FCP, TTFB; INP goes as its own span) via the SDK's `afterStartPageLoadSpan` /
    `spanEnd` hooks — which only fire because tracing creates a pageload
    span.
-2. **Use `tracesSampler`, not `tracesSampleRate`** — the sampler lets a
-   perf probe fully sample its own runs while real sessions stay cheap:
+2. **Use `tracesSampler`, not `tracesSampleRate`** — the SDK follows the
+   server's "not sampled" mark before it reads a rate. The default form
+   traces the probe and nobody else:
 
    ```ts
-   tracesSampler: () => {
-     // Storage getters can throw where cookies are disabled — the
-     // floor (0.1) must be the failure mode, never an exception.
+   // Read once, at load. Storage getters can throw where cookies are disabled.
+   const probeArmed = (() => {
      try {
-       return sessionStorage.getItem("soleur.perf-probe") === "1"
-         ? 1.0
-         : 0.1;
+       return sessionStorage.getItem("soleur.perf-probe") === "1";
      } catch {
-       return 0.1;
+       return false;
      }
-   },
+   })();
+
+   Sentry.init({
+     integrations: (defaults) =>
+       defaults.filter(({ name }) => probeArmed || name !== "BrowserTracing"),
+     // For visitors the option must be absent, not 0.
+     ...(probeArmed ? { tracesSampler: () => 1 } : {}),
+   });
    ```
+
+   That form fits `@sentry/nextjs`. With `@sentry/browser` the integration is
+   not a default, so add it for the probe instead:
+   `integrations: probeArmed ? [Sentry.browserTracingIntegration()] : []`.
+
+   Only with a recorded legal ruling for visitors: keep the integration for
+   everybody and return `probeArmed ? 1 : 0.1`.
 
    The probe marker MUST be client-side state (`sessionStorage` —
    tab-scoped so it never outlives the probe session), armed via
@@ -58,8 +92,8 @@ org `jikigai-eu` on the DE ingest cluster).
    not work: `tracesSampler` receives no request headers in the browser.
 3. **Extend the scrub boundary to the new event classes.** Transaction
    and span payloads bypass `beforeSend`. Reuse the same scrub helpers
-   (`scrubJwtFromEvent` / `stripUserContextFromEvent` / `stripPiiFromRecord`
-   or their local equivalents) in `beforeSendTransaction` and
+   (`scrubEvent` in `apps/web-platform/instrumentation-client.ts`, or your
+   local equivalent) in `beforeSendTransaction` and
    `beforeSendSpan` — both hooks exist on the installed SDK
    (`options.d.ts`). `sendDefaultPii` stays unset. Add a test asserting a
    captured transaction/vital payload carries no `user` id, email, or IP
@@ -107,7 +141,8 @@ first-party beacon endpoint:
 
 ## Sampling and quota
 
-- Real sessions at `0.1` (10%) is the default posture — enough volume for
+- Where a legal ruling allows visitor tracing, start real sessions at `0.1`
+  (10%) — enough volume for
   p50/p75 vitals dashboards, bounded ingest spend. State the expected
   transaction volume against the project's Sentry quota in the plan's
   `## Observability` block; quota headroom is a plan-time check, not a
@@ -122,10 +157,13 @@ first-party beacon endpoint:
 ## Verification
 
 - **Plan-time:** a unit test asserting (a) `browserTracingIntegration`
-  is in `integrations`, (b) the sampler returns `1.0` under the probe
-  marker and the low rate otherwise, (c) a transaction payload survives
+  runs under the probe marker, (b) without the marker neither it nor a
+  sampling option exists (or, with a ruling, the low rate applies), (c) a transaction payload survives
   the scrub chain with no PII keys.
-- **Post-deploy:** the Sentry Web Vitals dashboard (Performance →
+- **Post-deploy, probe only (the default):** run the probe once and read that
+  one transaction in Sentry. INP is not in it: the SDK sends it as its own
+  span after an interaction. Enroll no follow-through: no visitor sends one.
+- **Post-deploy, with a ruling for visitors:** the Sentry Web Vitals dashboard (Performance →
   Web Vitals) shows LCP/INP/CLS/FCP/TTFB for the route within 24 h; the
   plan enrolls a follow-through script that reads Sentry for
   vital-bearing pageload transactions rather than eyeballing the
@@ -139,5 +177,5 @@ first-party beacon endpoint:
 
 - Decision record: `knowledge-base/engineering/architecture/decisions/ADR-259-field-rum-cwv-via-sentry-webvitals.md`
 - Installed-SDK source of truth: `apps/web-platform/node_modules/@sentry/browser/build/npm/esm/dev/integrations/webVitals.js` (`setup()`)
-- Client config this recipe was extracted from: `apps/web-platform/sentry.client.config.ts`
+- Client config this recipe was extracted from: `apps/web-platform/instrumentation-client.ts` (it traces the probe only)
 - Mount-path defect class it pairs with: `apps/web-platform/test/dashboard-mount-fetch-dedup.test.tsx` (census guard; ADR-067 amendment 2026-09-28)

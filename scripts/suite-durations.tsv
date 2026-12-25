@@ -87,6 +87,7 @@ apps/keyward/bin/keyward-custody-audit.test.sh	26297	measured
 apps/keyward/infra/main-guard3	5565	measured
 apps/web-platform/infra/inngest-luks-sole-copy	24697	measured
 apps/web-platform/scripts/anthropic-key-distinctness.test.sh	449	measured
+apps/web-platform/scripts/assert-browser-sentry-start.test.sh	1723	floor
 apps/web-platform/scripts/assert-byok-rules-exist.test.sh	278	measured
 apps/web-platform/scripts/buildkit-cache-ab.test.sh	1740	floor
 apps/web-platform/scripts/dev-ledger-parity.test.sh	41830	measured
@@ -680,6 +681,7 @@ scripts/opencode-telemetry-deadman	1729	floor
 scripts/opencode-telemetry-quota-monitor	1729	floor
 scripts/openrouter-cwv-field-rum-14417	1723	floor
 scripts/openrouter-dpa-transition-14416	1723	floor
+scripts/ops-github-app-webhook-align	1740	floor
 scripts/orphan-process-reaper	8515	measured
 scripts/orphan-process-reaper-mutations	86243	measured
 scripts/plugin-delivery-canary	3009	measured

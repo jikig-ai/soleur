@@ -20,6 +20,7 @@ import { PendingInviteBanner } from "@/components/dashboard/pending-invite-banne
 import { segmentToDrillLevel } from "@/hooks/segment-to-drill-level";
 import { swrKeys } from "@/lib/swr-config";
 import { reportSilentFallback } from "@/lib/client-observability";
+import { throwIfSignedOut } from "@/lib/auth/revocation-bounce";
 
 interface PendingInvite {
   id: string;
@@ -33,6 +34,7 @@ interface PendingInvite {
 async function fetchPendingInvites(): Promise<{ invites?: PendingInvite[] }> {
   try {
     const res = await fetch("/api/workspace/pending-invites");
+    throwIfSignedOut(res);
     if (!res.ok) {
       // A persistent 500 hides the recovery path from every abandoned
       // invitee — mirror it, then degrade to no banner.

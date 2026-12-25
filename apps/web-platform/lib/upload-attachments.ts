@@ -1,6 +1,7 @@
 import type { AttachmentRef } from "@/lib/types";
 import { uploadWithProgress } from "@/lib/upload-with-progress";
 import { reportSilentFallback } from "@/lib/client-observability";
+import { isRevocationBounce, responseError, SignedOutError } from "@/lib/auth/revocation-bounce";
 import { sanitizeAttachmentFilename } from "@/lib/attachment-constants";
 
 export interface UploadPendingFilesOptions {
@@ -13,6 +14,8 @@ export interface UploadPendingFilesOptions {
   /** Invoked with each ref as soon as its file finishes, so a caller that stops
    *  waiting (deadline) can salvage the files that already made it. */
   onUploaded?: (ref: AttachmentRef) => void;
+  /** Invoked when a file was refused because the session ended. Not a fault, so not reported. */
+  onSignedOut?: () => void;
 }
 
 // Filenames reaching console.warn / Sentry payloads go through
@@ -74,10 +77,12 @@ export async function uploadPendingFiles(
         signal,
       });
 
-      if (!presignRes.ok) {
-        const sanitized = new Error(
+      if (!presignRes.ok || isRevocationBounce(presignRes)) {
+        const sanitized = responseError(
+          presignRes,
           `[kb-chat] presign failed (status ${presignRes.status})`,
         );
+        if (sanitized instanceof SignedOutError) opts?.onSignedOut?.();
         console.warn("[kb-chat] pending upload failed (presign)", {
           err: sanitized,
           filename: safeFilename,

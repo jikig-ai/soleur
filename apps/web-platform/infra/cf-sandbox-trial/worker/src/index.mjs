@@ -10,7 +10,17 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { handleInterceptedFetch, probeWorkerdZlib } from "./egress-adapter.mjs";
 import { verifyTrialClean } from "./inventory.mjs";
-import { startBoundedSession, stopBoundedSession } from "./spend-guard.mjs";
+import {
+  createSyntheticProbeUpstreamFetch,
+  getProbeSpec,
+  isSyntheticProbeUrl,
+  SYNTHETIC_PROBE_HOST,
+} from "./probes.mjs";
+import {
+  execBoundedSession,
+  startBoundedSession,
+  stopBoundedSession,
+} from "./spend-guard.mjs";
 
 const DEFAULT_IDLE_MS = 5 * 60_000;
 const MAX_SESSION_TTL_MS = 15 * 60_000;
@@ -68,13 +78,64 @@ function jsonNoStore(data, status = 200) {
   return Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
 }
 
+async function readBoundedText(stream, maxBytes = 32_768) {
+  if (!stream) return "";
+  const reader = stream.getReader();
+  const chunks = [];
+  let total = 0;
+  let truncated = false;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const bytes = value instanceof Uint8Array
+        ? value
+        : ArrayBuffer.isView(value)
+          ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+          : value instanceof ArrayBuffer
+            ? new Uint8Array(value)
+            : new TextEncoder().encode(String(value));
+      if (total + bytes.byteLength > maxBytes) {
+        const keep = maxBytes - total;
+        if (keep > 0) chunks.push(bytes.slice(0, keep));
+        truncated = true;
+        await reader.cancel().catch(() => {});
+        break;
+      }
+      chunks.push(bytes);
+      total += bytes.byteLength;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(chunks.reduce((acc, c) => acc + c.byteLength, 0));
+  let offset = 0;
+  for (const c of chunks) {
+    merged.set(c, offset);
+    offset += c.byteLength;
+  }
+  const text = new TextDecoder().decode(merged);
+  return truncated ? `${text}\n[truncated]` : text;
+}
+
 export class OutboundEgressBridge extends WorkerEntrypoint {
   async fetch(request) {
     const session = this.ctx.props?.session;
     const approvalUrl = this.env.SYNTHETIC_APPROVAL_URL;
     const approvalToken = this.env.SYNTHETIC_APPROVAL_TOKEN;
     const decoyStore = this.ctx.props?.decoyCredential;
-    const injectHosts = parseInjectHosts(this.env.TRIAL_INJECT_HOSTS);
+    const configuredHosts = parseInjectHosts(this.env.TRIAL_INJECT_HOSTS);
+    const injectHosts = configuredHosts.includes(SYNTHETIC_PROBE_HOST)
+      ? configuredHosts
+      : [...configuredHosts, SYNTHETIC_PROBE_HOST];
+    let reqUrl = null;
+    try {
+      reqUrl = new URL(request.url);
+    } catch {
+      reqUrl = null;
+    }
+    const isSyntheticHost = isSyntheticProbeUrl(reqUrl);
+    const clientAuthSeen = request.headers.get("authorization");
 
     return handleInterceptedFetch({
       request,
@@ -85,7 +146,28 @@ export class OutboundEgressBridge extends WorkerEntrypoint {
         if (boundSession.sessionId !== session?.sessionId) return null;
         return decoyStore ?? null;
       },
+      upstreamFetch: isSyntheticHost
+        ? createSyntheticProbeUpstreamFetch({
+            session,
+            decoyCredential: decoyStore,
+            clientAuthSeen,
+          })
+        : undefined,
       decide: async (intercepted, boundSession) => {
+        if (isSyntheticHost) {
+          if (reqUrl.pathname === "/deny") {
+            return {
+              outcome: "deny",
+              reason: "synthetic-approval-denied",
+              reply: {
+                status: 403,
+                contentType: "application/json",
+                body: JSON.stringify({ reason: "synthetic-approval-denied", sessionId: boundSession.sessionId }),
+              },
+            };
+          }
+          return { outcome: "inject", reason: "synthetic-trial-probe" };
+        }
         if (!isValidHttpsApprovalUrl(approvalUrl) || !approvalToken) {
           return {
             outcome: "deny",
@@ -140,6 +222,23 @@ export class TrialSandbox extends DurableObject {
     }
   }
 
+  async inspectRuntime() {
+    const c = this.ctx.container;
+    const proto = c ? Object.getPrototypeOf(c) : null;
+    const methods = proto ? Object.getOwnPropertyNames(proto).sort() : [];
+    return {
+      hasContainer: Boolean(c),
+      running: Boolean(c?.running),
+      containerMethods: methods,
+      hasInterceptOutboundHttps: typeof c?.interceptOutboundHttps === "function",
+      hasInterceptOutboundHttp: typeof c?.interceptOutboundHttp === "function",
+      hasExec: typeof c?.exec === "function",
+      jurisdiction: this.env.TRIAL_JURISDICTION ?? "eu",
+      instanceType: this.env.TRIAL_INSTANCE_TYPE ?? null,
+      maxInstances: this.env.TRIAL_MAX_INSTANCES ?? null,
+    };
+  }
+
   async activeSession() {
     if (!this.ctx.container?.running) {
       return null;
@@ -184,25 +283,28 @@ export class TrialSandbox extends DurableObject {
       await this.ctx.storage.put("activeSessionId", sessionId);
       await this.ctx.storage.setAlarm(Date.now() + MAX_SESSION_TTL_MS);
 
-      const bridge = this.ctx.exports.OutboundEgressBridge({
-        props: { session: { sessionId, tenantId }, decoyCredential },
-      });
-      await container.interceptOutboundHttps(bridge);
-
-      container.start({
-        image: container.images.trial,
-        instance: instanceType,
-        enableInternet: true,
-        env: {
-          TRIAL_SESSION_ID: sessionId,
-          TRIAL_TENANT_ID: tenantId,
-        },
-      });
       try {
+        const bridge = this.ctx.exports.OutboundEgressBridge({
+          props: { session: { sessionId, tenantId }, decoyCredential },
+        });
+        await container.interceptOutboundHttps(SYNTHETIC_PROBE_HOST, bridge);
+
+        container.start({
+          image: container.images.trial,
+          instance: instanceType,
+          enableInternet: true,
+          env: {
+            TRIAL_SESSION_ID: sessionId,
+            TRIAL_TENANT_ID: tenantId,
+          },
+        });
         await container.setInactivityTimeout(idleMs);
       } catch (err) {
-        await container.destroy().catch(() => {});
+        if (container.running) {
+          await container.destroy().catch(() => {});
+        }
         await this.ctx.storage.delete("activeSessionId").catch(() => {});
+        await this.ctx.storage.deleteAlarm().catch(() => {});
         throw err;
       }
 
@@ -211,8 +313,63 @@ export class TrialSandbox extends DurableObject {
         coldStartMs: Date.now() - startedAt,
         instanceType,
         jurisdiction: this.env.TRIAL_JURISDICTION ?? "eu",
+        interceptedHost: SYNTHETIC_PROBE_HOST,
       };
     });
+  }
+
+  async execProbe(expectedSessionId, probeId) {
+    const spec = getProbeSpec(probeId);
+    if (!spec) {
+      const err = new Error("invalid_probe_id");
+      err.code = "invalid_probe_id";
+      throw err;
+    }
+    const container = this.ctx.container;
+    if (!container?.running) {
+      const err = new Error("session_not_found");
+      err.code = "session_not_found";
+      throw err;
+    }
+    const current = await this.ctx.storage.get("activeSessionId");
+    if (current !== expectedSessionId) {
+      const err = new Error("session_not_found");
+      err.code = "session_not_found";
+      throw err;
+    }
+    const startedAt = Date.now();
+    const controller = new AbortController();
+    let exited = false;
+    const timer = setTimeout(() => {
+      if (!exited) controller.abort();
+    }, 45_000);
+    try {
+      const proc = await container.exec(spec.argv, {
+        cwd: "/home/node",
+        user: "1000:1000",
+        env: spec.env,
+        pty: false,
+        signal: controller.signal,
+      });
+      const [stdout, stderr, exitCode] = await Promise.all([
+        readBoundedText(proc.stdout),
+        readBoundedText(proc.stderr),
+        proc.exitCode.then((code) => {
+          exited = true;
+          return code;
+        }),
+      ]);
+      return {
+        probeId,
+        exitCode,
+        durationMs: Date.now() - startedAt,
+        stdout: stdout.trim(),
+        stderr: stderr.trim(),
+      };
+    } finally {
+      exited = true;
+      clearTimeout(timer);
+    }
   }
 
   async stopSession(expectedSessionId) {
@@ -249,6 +406,45 @@ export default {
       const url = new URL(request.url);
       if (request.method === "GET" && url.pathname === "/probe/zlib") {
         return jsonNoStore(probeWorkerdZlib());
+      }
+
+      if (request.method === "GET" && url.pathname === "/probe/runtime") {
+        const stub = getSandboxStub(env, "trial-slot-1");
+        const doRuntime = await stub.inspectRuntime();
+        return jsonNoStore({
+          workerColo: request.cf?.colo ?? null,
+          workerCountry: request.cf?.country ?? null,
+          doRuntime,
+        });
+      }
+
+      if (request.method === "POST" && url.pathname === "/probe/session/exec") {
+        let body;
+        try {
+          body = await request.json();
+        } catch {
+          return jsonNoStore({ error: "invalid_json" }, 400);
+        }
+        if (typeof body?.sessionId !== "string" || !ID_RE.test(body.sessionId) ||
+            typeof body?.probeId !== "string" || !getProbeSpec(body.probeId)) {
+          return jsonNoStore({ error: "invalid_exec_payload" }, 400);
+        }
+        try {
+          return jsonNoStore(await execBoundedSession({
+            maxInstances: env.TRIAL_MAX_INSTANCES,
+            getSlot: (slotName) => getSandboxStub(env, slotName),
+            sessionId: body.sessionId,
+            probeId: body.probeId,
+          }));
+        } catch (err) {
+          if (err?.code === "session_not_found" || err?.message === "session_not_found") {
+            return jsonNoStore({ error: "session_not_found" }, 404);
+          }
+          if (err?.code === "invalid_probe_id" || err?.message === "invalid_probe_id") {
+            return jsonNoStore({ error: "invalid_probe_id" }, 400);
+          }
+          throw err;
+        }
       }
 
       if (request.method === "POST" && url.pathname === "/probe/session/start") {
@@ -314,8 +510,19 @@ export default {
       }
 
       return new Response(null, { status: 404, headers: { "Cache-Control": "no-store" } });
-    } catch {
-      return jsonNoStore({ error: "internal_error" }, 500);
+    } catch (err) {
+      const SAFE_ERRORS = new Set([
+        "egress_interception_unavailable",
+        "invalid_instance_type",
+        "container_binding_unavailable",
+        "invalid_max_instances",
+      ]);
+      const code = SAFE_ERRORS.has(err?.code)
+        ? err.code
+        : SAFE_ERRORS.has(err?.message)
+          ? err.message
+          : "internal_error";
+      return jsonNoStore({ error: code }, 500);
     }
   },
 };

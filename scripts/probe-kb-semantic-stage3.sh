@@ -37,7 +37,8 @@ grep -qF 'FLAG_KB_SEMANTIC_SEARCH=0' apps/web-platform/.env.example
 
 # 3. Dockerfile weight-bake ordering above ARG BUILD_VERSION
 bake_line="$(grep -m1 -n 'bake-kb-semantic-weights.mjs /usr/local/share/soleur/models' apps/web-platform/Dockerfile | cut -d: -f1)" || true
-ver_line="$(grep -m1 -n '^ARG BUILD_VERSION' apps/web-platform/Dockerfile | cut -d: -f1)" || true
+# The runner stage's line, not the builder stage's: the builder declares its own pair for the client bundle.
+ver_line="$(awk '/^FROM .* AS runner$/ {r=1} r && /^ARG BUILD_VERSION/ {print NR; exit}' apps/web-platform/Dockerfile)" || true
 if [[ -z "$bake_line" || -z "$ver_line" || "$bake_line" -ge "$ver_line" ]]; then
   echo "FAIL: Dockerfile weight-bake ($bake_line) must precede ARG BUILD_VERSION ($ver_line)" >&2
   exit 1

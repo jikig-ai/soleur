@@ -279,7 +279,9 @@ gap. Don't.
 
 ## Rotation (key compromise OR routine rotation)
 
-This section covers **private-key rotation only** — same App, new PEM.
+> **Customer GitHub App (`soleur-customer` / `CUSTOMER_GITHUB_APP_PRIVATE_KEY`, `#14426`):** Do **NOT** follow the legacy `GH_APP_DRIFTGUARD_PRIVATE_KEY_B64` `soleur/prd` steps below when triaging a `soleur-customer` `401` drift alert. `CUSTOMER_GITHUB_APP_PRIVATE_KEY` lives exclusively in Tier-B `soleur-github-app/prd` (with retired copies in `soleur-github-app/prd_retired`) and rotates via the enrolled staged procedure in [infra-credential-tiers-8209.md](./infra-credential-tiers-8209.md) §`Customer GitHub App private-key rotation (#14426)` (`bash scripts/bootstrap-customer-github-app.sh --stage rotate-key-{park,install,verify}`).
+
+This section covers **ops drift-guard private-key rotation only** (`GH_APP_DRIFTGUARD_PRIVATE_KEY_B64`) — same App, new PEM.
 For App-identity rotation (replacing the App entirely with a new
 client_id / database ID), see **App-identity rotation** below.
 

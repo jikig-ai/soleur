@@ -89,6 +89,7 @@ apps/keyward/bin/keyward-custody-audit.test.sh	2
 apps/keyward/infra/main-guard3	2
 apps/web-platform/infra/inngest-luks-sole-copy	12
 apps/web-platform/scripts/anthropic-key-distinctness.test.sh	10
+apps/web-platform/scripts/assert-browser-sentry-start.test.sh	8
 apps/web-platform/scripts/assert-byok-rules-exist.test.sh	2
 apps/web-platform/scripts/buildkit-cache-ab.test.sh	6
 apps/web-platform/scripts/dev-ledger-parity.test.sh	2
@@ -682,6 +683,7 @@ scripts/opencode-telemetry-deadman	8
 scripts/opencode-telemetry-quota-monitor	8
 scripts/openrouter-cwv-field-rum-14417	8
 scripts/openrouter-dpa-transition-14416	8
+scripts/ops-github-app-webhook-align	8
 scripts/orphan-process-reaper	4
 scripts/orphan-process-reaper-mutations	8
 scripts/plugin-delivery-canary	7

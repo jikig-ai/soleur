@@ -21,6 +21,7 @@ non_blocking:
   - "N3 — session-state.md of this branch still says 'the Owner's own web session' in its log of decisions. Text (i) as amended says 'browser session' and governs. No edit is owed."
 corrects: "The last sentence of section 3 of 2026-12-counsel-review-11534.md, as to the WebSocket. See section 4 below."
 re_evaluation_triggers: "1. A commit after 08e26e3509 that touches the decide route, lib/session-claims.ts, server/approval/, the approval_decide case of ws-handler.ts, lib/approval-decide-client.ts or the Sentry rule approval-decide-failed. OR 2. PR-2 of #14596, which needs its own record. OR 3. 2027-01-31: the end of sign_in, the review of the withholding (row L7) and the legal PR of section 5. OR 4. The repair of the browser error reports (#14616). OR 5. Any evidence that an approval was recorded that no Owner gave: assess the breach-notification duty at once, with the 72 hours counted from awareness of that evidence. OR 6. Any edit to Privacy Policy 4.15, 5.10 or 5.14, GDPR Policy 3.17, Data Protection Disclosure 2.3(ah) or register entry PA-38. OR 7. A change of the approval-queue flag, or a request to accept the gap (row L1). OR 8. First arms-length account, EEA-out deployment or regulated-industry scope (external counsel). The triggers of the earlier records stay in force."
+later_review: "knowledge-base/legal/audits/2026-12-counsel-review-14616.md (2026-12-24, PR #14646 (Ref #14616); trigger 4 and note N2 above are answered there)"
 ---
 
 # Counsel review audit — PR #14613 (Ref #14596): chat approvals over HTTP
@@ -218,3 +219,11 @@ None of these adds personal data to a log or a store. This review found no code 
 Disposition: DISCHARGED
 
 This covers the merge of PR #14613 only, at head `08e26e3509`, on conditions C1 to C3. It also covers later commits that carry only this record, its pointers and other documentation, and a merge of main that changes none of the files in trigger 1. It accepts no gap, discharges no enabling condition of the approval queue, and gives no permission to keep or to widen a non-canary ON.
+
+## Note of 2026-12-24 (PR #14646, Ref #14616)
+
+Effective on the merge of that PR; void if it does not merge. The text above is unchanged and describes the reviewed head.
+
+- **Trigger 1 fires**, because PR #14646 changes `lib/approval-decide-client.ts`. The change is limited to the browser report `approval-decide-client-failed`. The request, the result, the card and the server's records do not change.
+- **The report has 10 reasons, not 12.** `unauthorized` and `web_session_required` are gone, because an ended session is not reported. `refresh_failed` stays, only for a fault during the renewal of the session. The report still holds a fixed message and one closed reason, so L3 is still met.
+- The review is in section 12 of `2026-12-counsel-review-14616.md`. The disposition, the conditions and the open items of this record stand.

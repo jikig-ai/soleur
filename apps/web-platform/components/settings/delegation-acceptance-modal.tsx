@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { reportSilentFallback } from "@/lib/client-observability";
+import { responseError } from "@/lib/auth/revocation-bounce";
 import { Button } from "@/components/ui/button";
 import { ResponsiveModal } from "@/components/ui/responsive-modal";
 import { usePendingAction } from "@/hooks/use-pending-action";
@@ -62,7 +63,7 @@ export function DelegationAcceptanceModal({
             onAccepted();
           } else {
             reportSilentFallback(
-              new Error(`delegation accept returned ${res.status}`),
+              responseError(res, `delegation accept returned ${res.status}`),
               { feature: "byok-delegation", op: "accept" },
             );
             setActionError("Couldn't accept the delegation. Please try again.");
@@ -77,7 +78,7 @@ export function DelegationAcceptanceModal({
             onDeclined();
           } else {
             reportSilentFallback(
-              new Error(`delegation decline returned ${res.status}`),
+              responseError(res, `delegation decline returned ${res.status}`),
               { feature: "byok-delegation", op: "decline" },
             );
             setActionError("Couldn't decline the delegation. Please try again.");
@@ -94,7 +95,7 @@ export function DelegationAcceptanceModal({
             onWithdrawn?.();
           } else {
             reportSilentFallback(
-              new Error(`delegation withdraw returned ${res.status}`),
+              responseError(res, `delegation withdraw returned ${res.status}`),
               { feature: "byok-delegation", op: "withdraw" },
             );
             setActionError("Couldn't withdraw consent. Please try again.");

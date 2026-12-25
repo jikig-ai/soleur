@@ -69,7 +69,7 @@ describe("useReconnect", () => {
     expect(mockWarn).not.toHaveBeenCalled();
   });
 
-  test("{ installed: false } warns, persists return_to, and redirects", async () => {
+  test("{ installed: false } persists return_to and redirects, without a report", async () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValue(
@@ -85,21 +85,15 @@ describe("useReconnect", () => {
     });
 
     expect(onReconnected).not.toHaveBeenCalled();
-    expect(mockWarn).toHaveBeenCalledTimes(1);
-    expect(mockWarn.mock.calls[0][1]).toMatchObject({
-      feature: "kb-reconnect",
-      op: "detect-installation-fallback",
-    });
+    // An expected answer, not a failure (#14616, condition C10).
+    expect(mockWarn).not.toHaveBeenCalled();
+    expect(mockReport).not.toHaveBeenCalled();
     expect(sessionStorage.getItem("soleur_return_to")).toBe(
       "/dashboard/kb/some/file",
     );
     expect(assignSpy).toHaveBeenCalledWith(
       "/connect-repo?return_to=" +
         encodeURIComponent("/dashboard/kb/some/file"),
-    );
-    // warn fired BEFORE redirect
-    expect(mockWarn.mock.invocationCallOrder[0]).toBeLessThan(
-      assignSpy.mock.invocationCallOrder[0],
     );
   });
 
@@ -173,6 +167,25 @@ describe("useReconnect", () => {
   // ---------------------------------------------------------------------------
   // FIX 1b — reconnect re-triggers /api/repo/setup when repo_status != ready
   // ---------------------------------------------------------------------------
+  test("an ended session is not reported, and the screen stays as it was (C10 of #14616)", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 401 })));
+    const { result } = renderHook(() => useReconnect(vi.fn(), { repoUrl: "https://github.com/o/r", repoStatus: "error" }));
+    await act(async () => result.current.reconnect());
+    expect(assignSpy).toHaveBeenCalledTimes(1);
+    expect(result.current.resetupError).toBe(false);
+
+    const login = new Response("<!doctype html>", { status: 200 });
+    Object.defineProperties(login, { redirected: { value: true }, url: { value: "https://app.example.test/login" } });
+    vi.stubGlobal("fetch", vi.fn(async () => login));
+    await act(async () => result.current.reconnect());
+    expect(assignSpy).toHaveBeenCalledTimes(1);
+    expect(result.current.resetupError).toBe("retryable");
+
+    // The helpers drop a `SignedOutError`; anything else that reaches them is a report.
+    const reported = [...mockReport.mock.calls, ...mockWarn.mock.calls].filter(([error]) => error?.name !== "SignedOutError");
+    expect(reported).toEqual([]);
+  });
+
   describe("re-setup on repo_status != ready (FIX 1b)", () => {
     const REPO_URL = "https://github.com/owner/repo";
 

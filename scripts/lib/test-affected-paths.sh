@@ -463,6 +463,14 @@ AFFECTED_APPS_WEB_PLATFORM_SCRIPTS_BUILDKIT_CACHE_AB_TEST_SH_PATHS=(
   "apps/web-platform/scripts/buildkit-cache-ab.test.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
+
+# apps/web-platform/scripts/assert-browser-sentry-start.test.sh (#14616): besides its own check and the
+# Dockerfile it greps every client source file of the app for a second reader of the DSN, so the app tree is
+# its scope. It takes a few seconds.
+AFFECTED_APPS_WEB_PLATFORM_SCRIPTS_ASSERT_BROWSER_SENTRY_START_TEST_SH_PATHS=(
+  "apps/web-platform/"
+  "scripts/lib/test-affected-paths.sh"
+)
 AFFECTED_CLAUDE_HOOKS_IAC_PLAN_WRITE_GUARD_TEST_SH_PATHS=(
   ".claude/hooks/iac-plan-write-guard.test.sh"
   ".claude/settings.json"  # .claude/hooks/iac-plan-write-guard.test.sh:235
@@ -6289,6 +6297,7 @@ AFFECTED_SCRIPTS_BOOTSTRAP_CUSTOMER_GITHUB_APP_PATHS=(
   "scripts/bootstrap-customer-github-app.sh"
   "scripts/bootstrap-customer-github-app.test.sh"
   "scripts/customer-dpa-register-guard.sh"
+  "scripts/lib/bearer-curl.sh"
   "apps/web-platform/infra/github-app-customer-manifest.json"
   "apps/web-platform/server/github/customer-bindings.ts"
   "apps/web-platform/server/github/gate-a-binding-records.json"
@@ -6301,6 +6310,15 @@ AFFECTED_SCRIPTS_BOOTSTRAP_CUSTOMER_GITHUB_APP_PATHS=(
 AFFECTED_SCRIPTS_RESTRICT_OPS_GITHUB_APP_PATHS=(
   "scripts/restrict-ops-github-app.sh"
   "scripts/restrict-ops-github-app.test.sh"
+  "scripts/lib/bearer-curl.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# scripts/ops-github-app-webhook-align (#14427, ADR-350): Tier-B ops App webhook-secret
+# alignment parity (bc_curl, canonical origin pinning, bounded 401 retry, strict ops partition).
+AFFECTED_SCRIPTS_OPS_GITHUB_APP_WEBHOOK_ALIGN_PATHS=(
+  "scripts/ops-github-app-webhook-align.sh"
+  "scripts/ops-github-app-webhook-align.test.sh"
   "scripts/lib/bearer-curl.sh"
   "scripts/lib/test-affected-paths.sh"
 )

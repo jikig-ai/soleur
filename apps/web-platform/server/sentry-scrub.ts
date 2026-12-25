@@ -174,7 +174,7 @@ function scrubRecursive(
 
 // Token-bearing public path prefixes and the URL/transaction-name
 // sanitizers live in `../lib/sentry-url-sanitize` — a single source of truth
-// shared with `sentry.client.config.ts` (browser tracing envelopes, #9178).
+// shared with `instrumentation-client.ts` (browser events, #14616).
 // Duplicating the prefix list here is the replicated-literal parity-drift
 // class: a prefix added on one side only reopens the leak the other closed.
 import {

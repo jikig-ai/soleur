@@ -14,6 +14,11 @@ brand_survival_threshold: single-user incident
 
 ## Status
 
+> **Amended 2026-12-24 (#14616).** Visitors are not traced; only our own probe is. The amendment at the end
+> replaces the 10 percent visitor sample, the file name and two sentences under Consequences. The status
+> stays `adopting`: no field data from visitors exists, and `accepted` now needs their consent or a
+> measurement design that the CLO has cleared.
+
 **Adopting — 2026-09-28 (#9178).** The decision is true of the client config
 (`apps/web-platform/sentry.client.config.ts`) at merge; it is true of the
 *telemetry* only after the next deploy. The status flips to `accepted` when the
@@ -84,7 +89,8 @@ against `@sentry/browser` 10.59.0 source
   full-sampling probe runs. Quota headroom against the project's transaction
   allocation is the open variable, checked during implementation; the descope
   lever is the sampler's fallthrough rate or per-route sampling.
-- **The privacy posture is unchanged in kind.** The payload goes to the same
+- *(Superseded 2026-12-24, #14616: "unchanged in kind" and "aggregate-grade telemetry" below were wrong. See the amendment.)*
+  **The privacy posture is unchanged in kind.** The payload goes to the same
   EU-resident Sentry edge (Art. 30 PA8 §(e)) under the same scrub helpers; the
   new obligations are the two extra `beforeSend*` sinks, pinned by the payload
   test. No user identifier is ever sent — vitals are aggregate-grade telemetry,
@@ -123,3 +129,30 @@ No new element or relationship. The existing `webapp -> sentry` edge in
 class: sampled pageload/navigation transactions carrying
 LCP/CLS/INP/FCP/TTFB measurements via the `@sentry/nextjs` SDK
 (`tracesSampler` 0.1 real sessions / 1.0 under the `soleur.perf-probe` marker).
+
+## Amendment 2026-12-24 (#14616): only the probe is traced
+
+**What was found.** Next 16 builds with Turbopack. It ignored the client config file named above, which only
+Sentry's webpack plugin reads. So the browser SDK did not start, and the decision above never took effect for
+visitors.
+
+**What changes.**
+
+1. **The start lives in `apps/web-platform/instrumentation-client.ts`**, the file that Next itself loads before
+   a page becomes interactive. `apps/web-platform/scripts/assert-browser-sentry-start.sh` fails the image build
+   when the start is not in the scripts that every page loads.
+2. **The 10 percent visitor sample is withheld.** Reading a visitor's device to measure our product is not
+   needed to deliver the page, so ePrivacy Art. 5(3) asks for consent (CLO, 2026-12-24). `BrowserTracing` is left
+   out unless the probe marker is set. A rate of 0 is not enough: the integration still changes `fetch` and adds
+   trace headers.
+3. **The probe is sampled by a function, not by a rate.** The server marks most pages "not sampled", and the SDK
+   follows that mark before it reads a rate.
+4. **No session pings and no reports about dropped events.** Visitors send error events only.
+5. **Two sentences above are replaced.** A trace is not "aggregate-grade telemetry": it is a record of one
+   ordinary visit, with its address, times and device. And adding it does change the privacy posture in kind.
+
+**What stays.** The mechanism: when tracing runs, vitals still travel on the pageload transaction, and
+`beforeSendTransaction` and `beforeSendSpan` clean what bypasses `beforeSend`. Today that covers the probe only.
+
+**What is open.** #9178 holds the question of field data. Its automatic check is switched off, because our own
+probe would make it report that visitor data is arriving.

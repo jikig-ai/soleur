@@ -63,12 +63,16 @@ export type AuthErrorLike = {
   message?: string;
 };
 
+// The service's text for its one mail counter, shared by everybody. One person's own waiting time has another
+// text ("For security purposes, you can only request this after N seconds") under the same code and status.
+const PROJECT_MAIL_LIMIT = /email rate limit exceeded/i;
+
 const SUPABASE_ERROR_PATTERNS: [RegExp, string][] = [
   [
     NO_ACCOUNT_PATTERN,
     "No Soleur account found for this email. Sign up instead.",
   ],
-  [/email rate limit exceeded/i, EMAIL_SEND_RATE_LIMIT_MESSAGE],
+  [PROJECT_MAIL_LIMIT, EMAIL_SEND_RATE_LIMIT_MESSAGE],
   [
     /invalid otp/i,
     "That code is incorrect or has expired. Please request a new one.",
@@ -134,6 +138,19 @@ export function mapSupabaseAuthError(
 
   // Back-compat: fall through to the freetext regex table.
   return mapFreetextMessage(message ?? "");
+}
+
+/**
+ * True for an answer that the sign-in service gives by design and that {@link mapSupabaseAuthError} has a
+ * text for: a wrong or expired code, or a rate limit. Such an answer is not reported (condition C10 of
+ * #14616). A server fault comes first, whatever its text says. So does the mail limit of the whole project,
+ * which stops every sign-in by mail. "No account" is left out: the login form
+ * handles it before this is asked, and on the signup form it would mean that signups are switched off.
+ */
+export function isExpectedAuthAnswer({ code, status, message = "" }: AuthErrorLike): boolean {
+  if ((typeof status === "number" && status >= 500) || PROJECT_MAIL_LIMIT.test(message)) return false;
+  if (status === 429 || code === "over_request_rate_limit" || code === "otp_expired") return true;
+  return SUPABASE_ERROR_PATTERNS.some(([pattern]) => pattern !== NO_ACCOUNT_PATTERN && pattern.test(message));
 }
 
 export function isNoAccountError(error: {
