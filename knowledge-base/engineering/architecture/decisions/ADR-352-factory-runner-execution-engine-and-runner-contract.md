@@ -750,6 +750,8 @@ repository ADR convention. Read each "will" and "PLANNED" in the design text thr
   `runner-acknowledged` or `runner-unacknowledged`, and emits `runner_purge_acknowledged` or
   `runner_purge_unacknowledged` (also from its final catch).
 - The path cannot run before #14327 binds the runner purge URL; its alert belongs to #14327's precondition (viii).
+- **[Amended 2026-12-25 (#14460):** when a receipt may replace another one is in the
+  [2026-12-25 addendum](#addendum--2026-12-25-14460-receipt-callback-cap-and-canonical-fields).**]**
 
 ### A11 — D11 Lifetime (CTO T14)
 
@@ -1108,6 +1110,28 @@ stays accidental regression.
   provider 1.63.0 against a loopback server. Applying a saved plan with the variable unset sends the planned token.
 - The security gain on `apply` is small, because the plan file holds the same values in the 0700 tmpfs directory.
 - An edit between the last tree check and Terraform's read of the file is not caught.
+
+## Addendum — 2026-12-25 (#14460): receipt, callback cap and canonical fields
+
+- **Amends A10 (D10 Purge): the receipt.** `lastAt` is the start of the last purge attempt. An acknowledged receipt
+  stands within its erasure cycle, that is, while the tombstone's `erasedAtIso <= lastAt`. An acknowledgement of a purge
+  that started before the current erase is stored as `runner-unacknowledged`, and the event has reason
+  `acknowledged_before_erase`. Without a readable tombstone or receipt the new write wins, because losing an
+  acknowledgement is safe and hiding an unacknowledged erase is not. Receipt writes are conditional on the etag that was
+  read. A refused one emits `runner_purge_receipt_conflict`, and the Workflow step retries and reads again.
+  `runner_purge_unacknowledged` can therefore fire while the receipt reads `runner-acknowledged`; its `storedResult`
+  says what the receipt reads.
+- **Amends A5 (D5 callbacks): the send cap.** At most 8 callback sends run at once (`CALLBACK_MAX_IN_FLIGHT`, twice the
+  admission cap), shared by all tenants, in arrival order. A backoff wait and a terminal cleanup hold no slot. The
+  escalation of the backoff past 60 s counts from stage completion, so a restart does not start a new 15-minute window
+  of fast retries.
+- **Amends D4 (HMAC module): canonical fields and vectors.** The verifier refuses control characters and separators in
+  method, path and domain, as it already did in the other fields. The shared fixture has 18 vectors, 10 with
+  `credentialGrade: false` and 8 with `true`. This corrects "8 primitive vectors plus 9 credential-grade vectors" in the
+  2026-12-20 addendum: the file held 10 and 7 before this change. web-platform's test is a third consumer of the file. It
+  reads the vectors only and imports no contract code.
+
+**Known limit.** The conditional R2 write is untested against live R2 until Apply 0.
 
 ## References
 

@@ -221,7 +221,7 @@ evidence for the runner. Each item below is false as of 2026-12-17; the runbook 
 | (v) | Closed `source` enum on `workflow_tenant_erased_cancelled`: `worker_precheck`, `runner_dispatch_410`, `runner_reconcile_410`, `commit_tombstone` (CTO F5-2) | The enum is in `telemetry.ts` with a test; without it a `workflow_tenant_erased_cancelled` event cannot be attributed to the runner | #14327 |
 | (vi) | Reconcile-410 `tenant_erased` mapping in the Worker, and the runner's tombstone-before-purge obligation (CTO F5-2) | A reconcile 410 with `code: "tenant_erased"` commits `cancelled` / `tenant_erased` in tests only when the Worker's own tombstone (`isTenantErased`) confirms, and `probe_error` otherwise (ADR-352 D10); a dispatch `410` the tombstone does not confirm commits `failed` (the dispatch rule in ADR-344 §2.3.1) | #14326 |
 | (vii) | Runner-host cloudflared and runner-service journald ship to Better Stack, each `SyslogIdentifier` in the Vector allowlist with its drift fixture, credential-shape scrubbed (design: ADR-352 D12 Logs) | A test marker emitted on the runner host is returned by `scripts/betterstack-query.sh` | #14326 |
-| (viii) | `runner_bridge_config_refused`, `dispatch_failed` (reason `unexpected_status` or `redispatch_unexpected_status`), `dispatch_runner_erased_unconfirmed` and `workflow_tenant_erased_cancelled` reach an alert routed to a person (a Worker `tail_consumer` -> Sentry, or a Workers Observability alert); the read token used in [Diagnosis (no SSH)](#diagnosis-no-ssh) has Workers Observability read scope | A synthetic refusal produces a delivered alert | #14327 |
+| (viii) | `runner_bridge_config_refused`, `dispatch_failed` (reason `unexpected_status` or `redispatch_unexpected_status`), `dispatch_runner_erased_unconfirmed`, `workflow_tenant_erased_cancelled` and (added 2026-12-25, #14460) `runner_purge_unacknowledged` reach an alert routed to a person (a Worker `tail_consumer` -> Sentry, or a Workers Observability alert). For `runner_purge_unacknowledged`, `storedResult=runner-acknowledged`, or reason `purge_workflow_threw` with `instanceResult=runner-acknowledged`, is the lower-urgency case; the read token used in [Diagnosis (no SSH)](#diagnosis-no-ssh) has Workers Observability read scope | A synthetic refusal produces a delivered alert | #14327 |
 | (ix) | In `hetzner_tunnel` mode the Worker refuses dispatch for any tenantId outside `tenant-staging-*` with a named reason that alerts | A non-synthetic tenantId is refused | #14327 |
 
 **[Updated 2026-12-20 (#14326, PR #14442):** the five #14326 rows are built in code, and each `Gate:` predicate is
@@ -237,7 +237,8 @@ The #14327 rows are unchanged.**]**
 **Tenant admission precondition.** Apply B, every §6 run, and all runner traffic until production authorization admit
 synthetic `tenant-staging-*` tenants only. A customer tenant's repository must not be cloned onto this host while PA-42
 is not live. Admission for customer tenants stays refused until PA-42 is LIVE and the production-authorization PR
-merges.
+merges. All tenants share the runner's 8 callback send slots (ADR-352, addendum of 2026-12-25), so that PR also decides
+a per-tenant share of them before it admits customer tenants.
 
 Also required before §7 R-compromise can complete step 8: an accepted-callback signal. Today the Worker emits only
 `callback_refusal` for `/v1/callbacks/stage` (no accepted-callback event), so #14327 adds an accepted-callback event
@@ -1216,7 +1217,8 @@ Cited above as "Diagnosis (no SSH)" with a step number. Run in this order. Every
    `dispatch_410_unparseable_body`, `dispatch_runner_erased_unconfirmed` and `workflow_tenant_erased_cancelled`, and
    (added 2026-12-20, #14326) `dispatch_response_signature_invalid`, `reconcile_response_signature_invalid`,
    `dispatch_runner_busy_exhausted`, `dispatch_attempt_in_flight`, `timeout_ms_exceeds_hetzner_tunnel_cap`,
-   `runner_purge_acknowledged` and `runner_purge_unacknowledged`. Worker
+   `runner_purge_acknowledged`, `runner_purge_unacknowledged` and (added 2026-12-25, #14460)
+   `runner_purge_receipt_conflict`. Worker
    events reach Cloudflare Workers Logs only (no `tail_consumer`, logpush or DSN in `worker.tf`), so this API is the read
    path; assert on the returned `reason`, never read a dashboard:
 
@@ -1225,7 +1227,7 @@ Cited above as "Diagnosis (no SSH)" with a step number. Run in this order. Every
    to=$(( $(date +%s) * 1000 )); from=$(( to - 3600000 ))
    for ev in runner_bridge_config_refused dispatch_failed dispatch_410_unparseable_body dispatch_runner_erased_unconfirmed workflow_tenant_erased_cancelled \
      dispatch_response_signature_invalid reconcile_response_signature_invalid dispatch_runner_busy_exhausted dispatch_attempt_in_flight \
-     timeout_ms_exceeds_hetzner_tunnel_cap runner_purge_acknowledged runner_purge_unacknowledged; do
+     timeout_ms_exceeds_hetzner_tunnel_cap runner_purge_acknowledged runner_purge_unacknowledged runner_purge_receipt_conflict; do
      jq -n --arg ev "$ev" --argjson from "$from" --argjson to "$to" '{
        queryId: "factory-runner-cutover", view: "events", limit: 100,
        timeframe: {from: $from, to: $to},
@@ -1235,7 +1237,9 @@ Cited above as "Diagnosis (no SSH)" with a step number. Run in this order. Every
      doppler run --no-fallback -p soleur-infra-privileged -c prd -- bash -c 'printf "Authorization: Bearer %s\nContent-Type: application/json\n" "$CF_FACTORY_API_TOKEN"' \
        | curl -fsS -H @- -X POST --data-binary @"$obs_query" \
            https://api.cloudflare.com/client/v4/accounts/66d4f93f7397f196544e9fe84c3557c2/workers/observability/telemetry/query \
-       | jq -r --arg ev "$ev" '[.. | objects | select(.event? == $ev) | .reason // "none"] | "\($ev): \(length) event(s), reasons \(unique)"'
+       | jq -r --arg ev "$ev" '[.. | objects | select((.tags? | objects | .event?) == $ev)
+           | "\(.tags.reason // "none") storedResult=\(.extra.storedResult // "none") instanceResult=\(.extra.instanceResult // "none")"]
+           | "\($ev): \(length) event(s), \(unique)"'
    done
    rm -f "$obs_query"
    ```
@@ -1254,12 +1258,17 @@ Cited above as "Diagnosis (no SSH)" with a step number. Run in this order. Every
    runner's claim as false) or `tombstone_unavailable` (no tombstone dependency wired). A
    `dispatch_response_signature_invalid` or `reconcile_response_signature_invalid` event is a runner response whose
    `runner-to-worker-response` signature failed (forged, replayed, or a secret mismatch after a rotation). A
-   `runner_purge_unacknowledged` event means `RunnerPurgeWorkflow` gave up after 23 h 30 min without a verified
-   signed purge `200`; the R2 receipt `v1/erased-tenants/<tenantIdHash>.runner-receipt.json` then reads
-   `result=runner-unacknowledged`. The other new events are named for their cause: a busy runner past the retry
+   `runner_purge_unacknowledged` event with reason `deadline_exceeded` means `RunnerPurgeWorkflow` gave up after
+   23 h 30 min without a verified signed purge `200`; other reasons have other causes. When the event carries
+   `storedResult`, the R2 receipt `v1/erased-tenants/<tenantIdHash>.runner-receipt.json` reads that value, which can be
+   `runner-acknowledged` from an earlier instance of the same erase. Reason `acknowledged_before_erase` means the
+   acknowledged purge started before the current erase, so that erase has no acknowledgement. Without `storedResult`
+   (`purge_workflow_threw`, `reschedule_cap_exhausted`, a parameter refusal) the event says nothing about the receipt:
+   read the R2 object. One `runner_purge_receipt_conflict` is a harmless race that the step retries. The other new events are named for their cause: a busy runner past the retry
    budget, an attempt already in flight, and a stage timeout above the tunnel cap. The request body shape and filter keys follow the Cloudflare Workers Observability API
    reference and were not exercised against the live API on 2026-12-17; precondition (viii) pins this call in a
-   committed script.
+   committed script. Workers Logs nest the event name and `reason` under `tags`, so the request's `event` filter key is
+   unverified (`tags.event` is likely): "0 event(s)" is no proof that the event did not fire.
 
 3. **Cloudflare API tunnel-connections endpoint** for the runner tunnel: the §3.3 command. An empty `conns` list with
    the host running means cloudflared cannot read its token (check step 4) or the tunnel secret was rotated.
