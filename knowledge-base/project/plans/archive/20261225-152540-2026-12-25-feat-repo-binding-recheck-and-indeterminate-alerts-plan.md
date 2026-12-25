@@ -436,7 +436,7 @@ tasks:
 | 1 | Add `service.from("workspaces").update({ github_installation_id: null })` inside `server/repo-binding-recheck.ts` or `cron-repo-binding-recheck.ts` | RED |
 | 2 | Feed empty source (`""`) or missing file (`null`) to `scanScript`, `scanCron`, or `scanModule` (anti-vacuity dispatch check: 0 statements or missing `runRepoBindingRecheck`/`checkBindingAuthority` call must never pass) | RED |
 | 3 | Add a SECOND import (`import { writeRepoColsToWorkspace } from "@/server/workspace-repo-mirror"`) after a compliant first import in `cron-repo-binding-recheck.ts` or `server/repo-binding-recheck.ts` | RED |
-| 4 | Satisfy the import allowlist precondition while failing the write property: call `inngest.send(...)`, `new Function("return fetch")()`, `import { createRepo } from "@/server/github-app"`, `pino.destination(...)`, or `service.from("workspaces")["upd" + "ate"]({})` | RED |
+| 4 | Satisfy the import allowlist precondition while failing the write property: call `inngest.send(...)`, `new Function("return fetch")()`, `import { createRepo } from "@/server/github-app"`, `pino.destination(...)`, or `service.from("workspaces")["upd" + "ate"](../{})` | RED |
 | 5 | Suite-harness mutation: drop one entry from `DENIED_NAMES` or `SCANNED_MODULES` — the committed-constants harness assertion must go RED; plus must-PASS non-canonical input: comment mentioning `update` and string literal `"delete by 2099-01-01"` pass AST identifier scan | RED (harness) / PASS (non-canonical) |
 
 ### Guard 2 — Cross-artifact Sentry indeterminate-alert op-contract guard (`test/sentry-repo-indeterminate-alert-op-contract.test.ts`)
