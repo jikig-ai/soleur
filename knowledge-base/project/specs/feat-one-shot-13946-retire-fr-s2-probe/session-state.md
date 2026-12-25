@@ -58,3 +58,13 @@ run_health_dir: .soleur/runs/feat-one-shot-13946-retire-fr-s2-probe-20261225T104
 - Fix round 1: 11 of 11 seats at 0daa622ca7, P1 0, P2 0, seven P3s after dedup; all first-panel findings closed.
 - Fixed after round 1: rows for comments and allowlisted files, a message on the directory check, recovery and re-read text in the plan, the dataset rule in `followthrough-convention.md`, and the event list in the broker runbook (Sentry returns at most ten events a page and ignores `per_page`, so the command now takes a time window).
 - Not changed: FR-CS-1 (the #13946 line asks for the newest-event command), FR-CS-2 (the filter stays, with a message), FR-STR-1 (YAML escapes are named in the test header as not seen), the snippet in the learning of 2026-10-29 (a dated record; the convention that links to it has the rule).
+- Verification pass at 5196b703d7: P1 0, P2 0, two P3s on plan wording (V-1, V-2). Their corrected text goes into the #13946 note, not into a commit.
+- Lead gate: time budget ran out at 172 of 479 suites; four red tests, none from this PR (#14699). Ratchet lane 19 of 20 pass, one timed out here and on main.
+- Trailers: ddccadefd5 (panel 13/13), 4a16cd0000 (fix round 12/12).
+
+## QA and Compound
+
+- QA: unit and integration scenarios pass. The live checks (AC10, AC12, AC13) wait for the two goes and the merge.
+- Compound: learning of 2026-12-25 and one bullet in the review reference. Issues #14699 and #14700.
+- Archival of this folder is left to ship, after its last live read.
+- The merge freeze ended at 14:08 UTC (message of the session that asked for it).
