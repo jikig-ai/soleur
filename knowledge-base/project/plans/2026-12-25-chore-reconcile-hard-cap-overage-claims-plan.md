@@ -76,7 +76,7 @@ Enforce a single, consistent **Three-Way Offering Split** across every canonical
 
 Checked live on 2026-12-25 in worktree `/data/git-repositories/jikig-ai/soleur/.worktrees/feat-one-shot-14514-od08-hard-cap-claims` at `HEAD` `1c00153a4a` (branched from `origin/main` `a80a0d4aba`):
 
-- **Cited issues & PRs:** `#14514` (`OPEN`, `milestone: null`, labels `priority/p1-high`, `type/chore`, `domain/product`), `#14404` (`OPEN`), `#13980` (`OPEN`), `#14417` (`OPEN`, unenrolled), PR `#14403` (`MERGED` `2026-12-23T16:05:58Z`), PR `#14685` (`OPEN` draft for this branch).
+- **Cited issues & PRs:** `#14514` (`OPEN`, `milestone: null`, labels `priority/p1-high`, `type/chore`, `domain/product`), `#14404` (`OPEN`), `#13980` (`OPEN`), `#14417` (`OPEN`, unenrolled), PR `#14403` (`MERGED` `2026-12-23T14:02:13Z`, `061aeb2b00`), PR `#14685` (`OPEN` draft for this branch).
 - **Collision pre-check:** `gh pr list --state open --search "14514"` returns only this branch's draft PR `#14685`; zero foreign PR collisions.
 - **Cited files & symbols:** Every file named in `#14514` §1–§6 exists on `origin/main`. `apps/web-platform/test/opencode-ui-copy-guard.test.ts` already exists (app-local, scanning 13+ W31/W38 OpenCode files). `plugins/soleur/test/segment-b-positioning-guard.test.ts` (Guard 1) already exists and scans built Eleventy `_site/`, `segment-b-outreach-templates.md`, `distribution-content/`, and `seo-refresh-queue.md`.
 - **Legal CI gates baseline:** `scripts/lint-legal-registers.sh` (11 assertions PASS), `apps/web-platform/scripts/check-tc-document-sha.sh` (PASS), `scripts/check-pa-22.sh` (PASS), and `plugins/soleur/test/c4-count-parity.test.sh` (13/13 PASS) all pass cleanly at HEAD.

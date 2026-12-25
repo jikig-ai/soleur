@@ -169,7 +169,7 @@ describe("W31 WebSocket provenance lattice, StrictMode dedup, and 7-code OpenCod
     }
   });
 
-  it("WorkflowLifecycleBar renders 'Spend unavailable' when costProvenance is unavailable even with $0.00 cost", () => {
+  it("WorkflowLifecycleBar renders 'Spend unavailable (not $0)' when costProvenance is unavailable even with $0.00 cost", () => {
     render(
       <WorkflowLifecycleBar
         lifecycle={{
@@ -181,7 +181,7 @@ describe("W31 WebSocket provenance lattice, StrictMode dedup, and 7-code OpenCod
         }}
       />,
     );
-    expect(screen.getByText("Spend unavailable")).toBeTruthy();
+    expect(screen.getByText("Spend unavailable (not $0)")).toBeTruthy();
     expect(screen.queryByText(/\$0\.0000/)).toBeNull();
   });
 });

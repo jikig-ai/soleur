@@ -4,10 +4,12 @@
 // docs (`docs/legal/**`), active strategy/brand/sales/finance/legal/design KB roots
 // (`knowledge-base/{marketing,sales,product,overview,finance,legal}/**`,
 // `knowledge-base/engineering/architecture/domain-model.md`, and active `.pen` files),
-// or live-app UI/disclosure modules (`apps/web-platform/{components,lib/legal}/**`)
-// introduces an unqualified "hard cap", "never above the monthly limit",
-// "no automatic overage", "no surprise overage", "stops in-flight billing within one turn",
-// "no middle layer", "match to the cent", or stale "$2.00" leader-loop spawn ceiling claim.
+// or live-app UI/disclosure/email modules (`apps/web-platform/{app,components,lib/legal,supabase/templates}/**`)
+// introduces an unqualified "hard cap" / "hard monthly spend cap" / "hard monthly spend limit",
+// "never above the monthly limit" / "We never: Spend over the limit you set",
+// "no/zero automatic overage", "no/zero surprise overage", "stops in-flight billing within one turn" /
+// "billed back to you within one turn", "no middle layer", "match to the cent",
+// `monthly_hard_cap(_usd)`, or stale "$2.00" leader-loop spawn ceiling claim.
 //
 // ASSEMBLY. Registered in `apps/web-platform/test/repo-wide-suites.ts` (enforced by
 // `test/repo-wide-containment.test.ts`), so this suite runs ALWAYS on every PR including
@@ -16,9 +18,13 @@
 
 import { describe, expect, it } from "vitest";
 import {
+  closeSync,
+  constants as fsConstants,
+  fstatSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
   rmSync,
@@ -26,7 +32,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { extname, join, relative, resolve } from "node:path";
+import { extname, join, relative, resolve, sep } from "node:path";
 
 const REPO_ROOT = resolve(__dirname, "../../..");
 const BLOG_CUTOFF = "2026-12-13";
@@ -35,33 +41,36 @@ export interface FinancialClaimRule {
   readonly id: string;
   readonly re: RegExp;
   readonly sampleOffender: string;
+  /** True ONLY for positive-polarity noun-phrase rules (e.g. "hard cap") that can legitimately appear immediately after "not a" / "rather than a". */
+  readonly descriptivelyNegatable?: boolean;
   readonly scopedPaths?: readonly string[];
 }
 
 export const OD08_BANNED_CLAIM_RULES: readonly FinancialClaimRule[] = [
   {
     id: "od08-hard-cap",
-    re: /\bhard\s+(?:monthly\s+|spend(?:ing)?\s+)?cap\b/i,
+    re: /\bhard\s+(?:(?:monthly|daily|hourly|spend(?:ing)?|billing|cost|budget)\s+){0,2}caps?\b|\bhard\s+(?:monthly\s+)?spend(?:ing)?\s+limits?\b|\b(?:monthly|spend(?:ing)?|billing)\s+hard-caps?\b/i,
     sampleOffender: "You set a monthly hard cap on spend.",
+    descriptivelyNegatable: true,
   },
   {
     id: "od08-never-above-monthly-limit",
-    re: /\bnever\s+above\s+the\s+monthly\s+limit\b|\bspend\s+over\s+the\s+(?:monthly\s+)?limit\s+you\s+set\b/i,
+    re: /\bnever\s+above\s+the\s+monthly\s+limit\b|\b(?:we\s+never\s*:?\s+)?spend\s+over\s+the\s+(?:monthly\s+)?limit\s+you\s+set\b/i,
     sampleOffender: "We are never above the monthly limit you configure.",
   },
   {
     id: "od08-no-automatic-overage",
-    re: /\bno\s+automatic\s+overages?\b/i,
+    re: /\b(?:no|zero)\s+automatic\s+overages?\b/i,
     sampleOffender: "Every workspace includes no automatic overage on AI usage.",
   },
   {
     id: "od08-no-surprise-overage",
-    re: /\bno\s+surprise\s+overages?\b/i,
+    re: /\b(?:no|zero)\s+surprise\s+overages?\b/i,
     sampleOffender: "Budget enforcement guarantees no surprise overages.",
   },
   {
     id: "od08-stops-in-flight-billing",
-    re: /\bstops?\s+(?:any\s+)?in-flight\s+(?:run['’]s\s+)?billing\s+within\s+one\s+turn\b/i,
+    re: /\bstops?\s+(?:any\s+)?in-flight\s+(?:run['’]s\s+)?billing\s+within\s+one\s+turn\b|\bbilled\s+back\s+to\s+you\s+within\s+one\s+turn\b/i,
     sampleOffender: "Withdrawal stops in-flight billing within one turn.",
   },
   {
@@ -91,6 +100,24 @@ export const OD08_BANNED_CLAIM_RULES: readonly FinancialClaimRule[] = [
   },
 ];
 
+// Precompiled global regex cache keyed by rule.re — avoids per-line RegExp compilation
+// and eliminates non-literal RegExp construction inside loops.
+const GLOBAL_RE_CACHE = new WeakMap<RegExp, RegExp>();
+function globalRegexFor(re: RegExp): RegExp {
+  let cached = GLOBAL_RE_CACHE.get(re);
+  if (!cached) {
+    const flags = re.flags.includes("g") ? re.flags : `${re.flags}g`;
+    cached = new RegExp(re.source, flags);
+    GLOBAL_RE_CACHE.set(re, cached);
+  }
+  return cached;
+}
+
+// Pre-warm cache for all default rules at module load.
+for (const rule of OD08_BANNED_CLAIM_RULES) {
+  globalRegexFor(rule.re);
+}
+
 export interface ScanRoot {
   readonly id: string;
   readonly relPath: string;
@@ -113,10 +140,16 @@ export const ACTIVE_SCAN_ROOTS: readonly ScanRoot[] = [
     extensions: [".md"],
     singleFile: true,
   },
+  { id: "webapp-app", relPath: "apps/web-platform/app", extensions: [".tsx"] },
   { id: "webapp-components", relPath: "apps/web-platform/components", extensions: [".ts", ".tsx"] },
   { id: "webapp-legal-lib", relPath: "apps/web-platform/lib/legal", extensions: [".ts", ".tsx"] },
+  { id: "webapp-email-templates", relPath: "apps/web-platform/supabase/templates", extensions: [".html"] },
 ];
 
+// Excluded immutable archival/historical/published-social records and server API handlers:
+// - `knowledge-base/marketing/distribution-content/` holds dated historical social posts (`status: published`)
+//   already covered for post-cutoff scheduling by `segment-b-positioning-guard.test.ts` (`scanDistribution`).
+// - `apps/web-platform/app/api/` holds server route handlers (no rendered page JSX; covered by `lib/legal`).
 const EXCLUDED_PATH_PATTERNS: readonly RegExp[] = [
   /(?:^|\/)archive\//,
   /(?:^|\/)_site\//,
@@ -124,66 +157,58 @@ const EXCLUDED_PATH_PATTERNS: readonly RegExp[] = [
   /^knowledge-base\/legal\/audits\//,
   /^knowledge-base\/marketing\/(?:audits|distribution-content|copy)\//,
   /^knowledge-base\/product\/design\/hosted-opencode\//,
-  /^knowledge-base\/project\//,
-  /^knowledge-base\/operations\/expenses\.md$/,
+  /^apps\/web-platform\/app\/api\//,
 ];
 
 const LEGAL_LAST_UPDATED_FILES = /^(?:docs\/legal|plugins\/soleur\/docs\/pages\/legal)\/[^/]+\.md$/;
+
+const POLICY_PROHIBITION_RE =
+  /\b(?:never\s+(?:promise|claim|say|use|write|state)|do\s+not\s+(?:promise|claim|say|use|write)|prohibit(?:ed)?|banned\s+claims?)\b/i;
+
+// Strictly descriptive noun-phrase negation immediately before a positive-polarity rule
+// (e.g. "not a hard spending cap", "**not** a hard billing cap", "(no hard billing cap)",
+// "never a hard billing cap", "rather than a preventative hard spending cap").
+// Never crosses commas, colons, semicolons, or dashes.
+const DESCRIPTIVE_NEGATION_RE =
+  /\b(?:not|no|never|rather\s+than)[*_]{0,2}\s+(?:a\s+|an\s+|any\s+)?(?:(?:preventative|unqualified|provider-side|provider)\s+){0,2}$/i;
+
+const RAISED_FROM_200_RE = /\braised\s+from\s+`?\$2\.00(?:`|(?=\b|\W))/i;
 
 /**
  * Strip append-only `Previous: ...` changelog history STRICTLY inside the `**Last Updated:**`
  * header paragraph of canonical/mirror legal markdown files (never strips body prose or the
  * current top-level amendment note before `Previous:`).
  */
-export function stripLegalLastUpdatedHistory(content: string): string {
-  return content
-    .split("\n")
-    .map((line) => {
-      if (!/^\*\*Last Updated:\*\*/.test(line)) return line;
-      const prevIdx = line.search(/\bPrevious:\s/);
-      if (prevIdx === -1) return line;
-      return line.slice(0, prevIdx).trimEnd();
-    })
-    .join("\n");
+export function stripLegalLastUpdatedHistoryLine(line: string): string {
+  if (!/^\*\*Last Updated:\*\*/.test(line)) return line;
+  const prevIdx = line.search(/\bPrevious:\s/);
+  if (prevIdx === -1) return line;
+  return line.slice(0, prevIdx).trimEnd();
 }
 
 /**
- * Strip `//` line comments in `.ts`/`.tsx` files so non-rendered internal comments
- * (such as concurrency-slot comments) do not masquerade as user-facing copy while
- * keeping every string literal, JSX text node, and template literal fully scanned.
+ * Check whether the specific match at `matchIndex` on `text` sits inside:
+ * (1) an explicit meta-policy prohibition clause (e.g., "Never promise 'hard cap'"), OR
+ * (2) for `descriptivelyNegatable` positive-polarity rules ONLY, an immediate descriptive
+ *     negation directly governing the noun phrase (e.g., "not a hard spending cap",
+ *     "rather than a preventative hard spending cap").
  */
-function stripTsLineComments(content: string): string {
-  return content
-    .split("\n")
-    .map((line) => (/^\s*\/\//.test(line) ? "" : line))
-    .join("\n");
-}
-
-/**
- * Check whether the specific match at `matchIndex` on `line` sits inside an explicit
- * negation or policy-prohibition clause (e.g., "Never promise 'hard cap'",
- * "not a hard spending cap", "rather than a preventative hard spending cap",
- * "never 'no automatic overage'"). Scoped to the clause immediately preceding the match.
- */
-export function isClauseNegatedOrProhibited(line: string, matchIndex: number): boolean {
-  const before = line.slice(0, matchIndex);
-  // Find the nearest clause boundary before the match.
+export function isClauseNegatedOrProhibited(
+  text: string,
+  matchIndex: number,
+  descriptivelyNegatable = false,
+): boolean {
+  const before = text.slice(0, matchIndex);
   const clauseStart = Math.max(
     before.lastIndexOf("."),
     before.lastIndexOf(";"),
     before.lastIndexOf("\n"),
   );
   const clause = before.slice(clauseStart + 1);
-  // Policy prohibition in brand-guide / content-strategy / guardrails ("Never promise ...", "banned ...").
-  if (
-    /\b(?:never\s+(?:promise|claim|say|use|write|state)|do\s+not\s+(?:promise|claim|say|use|write)|prohibit(?:ed)?|banned\s+claims?|instead\s+of|rather\s+than)\b/i.test(
-      clause,
-    )
-  ) {
+  if (POLICY_PROHIBITION_RE.test(clause)) {
     return true;
   }
-  // Local negation immediately governing the matched noun phrase (<= 36 chars before match).
-  if (/\b(?:not|no|never|isn't|aren't|without|nor)\b[^.!?;]{0,36}$/i.test(clause)) {
+  if (descriptivelyNegatable && DESCRIPTIVE_NEGATION_RE.test(clause)) {
     return true;
   }
   return false;
@@ -205,48 +230,59 @@ export interface Violation {
   readonly excerpt: string;
 }
 
-export function scanFinancialClaimsInFile(
-  relPath: string,
-  rawContent: string,
-  rules: readonly FinancialClaimRule[] = OD08_BANNED_CLAIM_RULES,
+function scanTextLines(
+  normalizedPath: string,
+  lines: string[],
+  rules: readonly FinancialClaimRule[],
 ): Violation[] {
-  const normalizedPath = relPath.split("\\").join("/");
-  if (isPreCutoffBlogPost(normalizedPath, rawContent)) return [];
-
-  let text = rawContent.replace(/\r\n?/g, "\n");
-  if (LEGAL_LAST_UPDATED_FILES.test(normalizedPath)) {
-    text = stripLegalLastUpdatedHistory(text);
-  }
-  if (normalizedPath.endsWith(".ts") || normalizedPath.endsWith(".tsx")) {
-    text = stripTsLineComments(text);
-  }
-
   const violations: Violation[] = [];
-  const lines = text.split("\n");
+  const isLegalLastUpdated = LEGAL_LAST_UPDATED_FILES.test(normalizedPath);
+  const isTs = normalizedPath.endsWith(".ts") || normalizedPath.endsWith(".tsx");
+  const isCompliancePosture = normalizedPath === "knowledge-base/legal/compliance-posture.md";
+  const flaggedRules = new Set<string>();
+
+  // Track cleaned lines for the multi-line/wrapped paragraph pass below.
+  const cleanedLines: string[] = new Array(lines.length);
+
   for (let idx = 0; idx < lines.length; idx++) {
-    const line = lines[idx];
+    let line = lines[idx];
+    // Intentional conservative `//`-only strip in `.ts`/`.tsx` so non-rendered internal
+    // comments (such as concurrency-slot comments) do not false-positive while all JSX
+    // text nodes, string literals, and template literals remain scanned.
+    if (isTs && /^\s*\/\//.test(line)) {
+      cleanedLines[idx] = "";
+      continue;
+    }
+    if (isLegalLastUpdated) {
+      line = stripLegalLastUpdatedHistoryLine(line);
+    }
     // Append-only compliance-posture historical #4625 row carrying an explicit 2026-12-25
     // CORRECTION marker and its sibling Superseded blockquote are audit history, not live claims.
     if (
-      normalizedPath === "knowledge-base/legal/compliance-posture.md" &&
+      isCompliancePosture &&
       (line.includes("[2026-12-25 CORRECTION (#14514") ||
         line.startsWith("> **Superseded 2026-12-25 (#14514"))
     ) {
+      cleanedLines[idx] = "";
       continue;
     }
+    cleanedLines[idx] = line;
 
     for (const rule of rules) {
-      if (rule.scopedPaths && !rule.scopedPaths.includes(normalizedPath)) continue;
-      const g = new RegExp(rule.re.source, rule.re.flags.includes("g") ? rule.re.flags : `${rule.re.flags}g`);
+      const g = globalRegexFor(rule.re);
+      g.lastIndex = 0;
       let m: RegExpExecArray | null;
       while ((m = g.exec(line)) !== null) {
         if (
           rule.id === "od08-stale-200-spawn-ceiling" &&
-          /\braised\s+from\s+`?\$2\.00`?\b/i.test(line.slice(Math.max(0, m.index - 20), m.index + 10))
+          RAISED_FROM_200_RE.test(line.slice(Math.max(0, m.index - 20), m.index + 10))
         ) {
           continue;
         }
-        if (isClauseNegatedOrProhibited(line, m.index)) continue;
+        if (isClauseNegatedOrProhibited(line, m.index, rule.descriptivelyNegatable === true)) {
+          continue;
+        }
+        flaggedRules.add(rule.id);
         violations.push({
           file: normalizedPath,
           line: idx + 1,
@@ -257,7 +293,133 @@ export function scanFinancialClaimsInFile(
       }
     }
   }
+
+  // Paragraph / wrapped-line & TS string-concatenation pass: catches multi-word claims
+  // wrapped across consecutive lines (e.g., 80-col Markdown/JSX `"match\n  to the cent"`
+  // or TS `"monthly hard " +\n  "cap"`) or `\n` inside `.pen` JSON content strings.
+  const isPen = normalizedPath.endsWith(".pen");
+  let paraStart = -1;
+  let paraBuf: string[] = [];
+
+  const flushParagraph = (): void => {
+    if (paraBuf.length <= 1 && !isPen) {
+      paraStart = -1;
+      paraBuf = [];
+      return;
+    }
+    let joined = paraBuf.join(" ");
+    if (isTs) {
+      // Collapse JS/TS string-concat joins (`"foo " + "bar"` -> `"foo bar"`).
+      joined = joined.replace(/["'`]\s*\+\s*["'`]/g, "");
+    }
+    if (isPen) {
+      joined = joined.replace(/\\n/g, " ");
+    }
+    joined = joined.replace(/\s+/g, " ");
+
+    for (const rule of rules) {
+      if (flaggedRules.has(rule.id)) continue;
+      const g = globalRegexFor(rule.re);
+      g.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = g.exec(joined)) !== null) {
+        if (
+          rule.id === "od08-stale-200-spawn-ceiling" &&
+          RAISED_FROM_200_RE.test(joined.slice(Math.max(0, m.index - 20), m.index + 10))
+        ) {
+          continue;
+        }
+        if (isClauseNegatedOrProhibited(joined, m.index, rule.descriptivelyNegatable === true)) {
+          continue;
+        }
+        flaggedRules.add(rule.id);
+        violations.push({
+          file: normalizedPath,
+          line: paraStart + 1,
+          rule: rule.id,
+          excerpt: joined.slice(Math.max(0, m.index - 40), m.index + 140).trim(),
+        });
+        break;
+      }
+    }
+    paraStart = -1;
+    paraBuf = [];
+  };
+
+  for (let idx = 0; idx < cleanedLines.length; idx++) {
+    const trimmed = cleanedLines[idx].trim();
+    if (trimmed === "") {
+      if (paraBuf.length > 0) flushParagraph();
+    } else {
+      if (paraStart === -1) paraStart = idx;
+      paraBuf.push(trimmed);
+    }
+  }
+  if (paraBuf.length > 0) flushParagraph();
+
   return violations;
+}
+
+export function scanFinancialClaimsInFile(
+  relPath: string,
+  rawContent: string,
+  rules: readonly FinancialClaimRule[] = OD08_BANNED_CLAIM_RULES,
+): Violation[] {
+  const normalizedPath = relPath.split("\\").join("/");
+  if (isPreCutoffBlogPost(normalizedPath, rawContent)) return [];
+
+  const applicableRules = rules.filter(
+    (r) => !r.scopedPaths || r.scopedPaths.includes(normalizedPath),
+  );
+  if (applicableRules.length === 0) return [];
+
+  // Fast file-level pre-check on whitespace-normalized content (catches both single-line
+  // and wrapped multi-line candidates while skipping ~97% of clean files in O(1) passes).
+  const isTs = normalizedPath.endsWith(".ts") || normalizedPath.endsWith(".tsx");
+  const isPen = normalizedPath.endsWith(".pen");
+  let fastProbe = rawContent;
+  if (isTs && fastProbe.includes("+")) {
+    fastProbe = fastProbe.replace(/["'`]\s*\+\s*\r?\n\s*["'`]/g, "");
+  }
+  if (isPen && fastProbe.includes("\\n")) {
+    fastProbe = fastProbe.replace(/\\n/g, " ");
+  }
+  const candidateRules = applicableRules.filter((r) => {
+    if (r.re.test(fastProbe)) return true;
+    // Also test with single newlines folded so wrapped phrases pass the pre-check.
+    return r.re.test(fastProbe.replace(/\r?\n[ \t]*/g, " "));
+  });
+  if (candidateRules.length === 0) return [];
+
+  const text = rawContent.includes("\r") ? rawContent.replace(/\r\n?/g, "\n") : rawContent;
+  return scanTextLines(normalizedPath, text.split("\n"), candidateRules);
+}
+
+/** Assert no intermediate path segment between `baseRoot` and `relPath` is a symlink. */
+function assertNoSymlinkAncestors(baseRoot: string, relPath: string): void {
+  const parts = relPath.split("/").filter(Boolean);
+  let cur = baseRoot;
+  for (const part of parts) {
+    cur = join(cur, part);
+    const st = lstatSync(cur);
+    if (st.isSymbolicLink()) {
+      throw new Error(`symlink-disallowed: ${relative(baseRoot, cur).split(sep).join("/")}`);
+    }
+  }
+}
+
+/** Open and read a regular file with `O_NOFOLLOW` + `fstatSync` (closes lstat->open TOCTOU). */
+function readRegularFileNoFollow(absPath: string, baseRoot: string): string {
+  const fd = openSync(absPath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      throw new Error(`non-regular-file: ${relative(baseRoot, absPath).split(sep).join("/")}`);
+    }
+    return readFileSync(fd, "utf8");
+  } finally {
+    closeSync(fd);
+  }
 }
 
 function collectFilesFailClosed(
@@ -265,15 +427,19 @@ function collectFilesFailClosed(
   baseRoot: string,
   extensions: readonly string[],
   out: string[],
+  singleFile = false,
 ): void {
   const st = lstatSync(absPath);
   if (st.isSymbolicLink()) {
-    throw new Error(`symlink-disallowed: ${relative(baseRoot, absPath)}`);
+    throw new Error(`symlink-disallowed: ${relative(baseRoot, absPath).split(sep).join("/")}`);
+  }
+  if (singleFile && !st.isFile()) {
+    throw new Error(`single-file-root-not-file: ${relative(baseRoot, absPath).split(sep).join("/")}`);
   }
   if (st.isDirectory()) {
     for (const entry of readdirSync(absPath).sort()) {
       const childAbs = join(absPath, entry);
-      const childRel = relative(baseRoot, childAbs).split("\\").join("/");
+      const childRel = relative(baseRoot, childAbs).split(sep).join("/");
       if (EXCLUDED_PATH_PATTERNS.some((re) => re.test(`${childRel}/`) || re.test(childRel))) {
         continue;
       }
@@ -282,7 +448,7 @@ function collectFilesFailClosed(
     return;
   }
   if (!st.isFile()) return;
-  const rel = relative(baseRoot, absPath).split("\\").join("/");
+  const rel = relative(baseRoot, absPath).split(sep).join("/");
   if (EXCLUDED_PATH_PATTERNS.some((re) => re.test(rel))) return;
   if (extensions.includes(extname(absPath).toLowerCase())) {
     out.push(rel);
@@ -299,16 +465,17 @@ export function scanFinancialClaimsInDir(
   let totalFiles = 0;
 
   for (const root of roots) {
+    assertNoSymlinkAncestors(baseRoot, root.relPath);
     const absTarget = resolve(baseRoot, root.relPath);
     const files: string[] = [];
-    collectFilesFailClosed(absTarget, baseRoot, root.extensions, files);
+    collectFilesFailClosed(absTarget, baseRoot, root.extensions, files, root.singleFile === true);
     if (files.length === 0) {
       throw new Error(`non-vacuity-floor-failed: root '${root.id}' (${root.relPath}) scanned 0 files`);
     }
     filesByRoot[root.id] = files.length;
     totalFiles += files.length;
     for (const rel of files) {
-      const raw = readFileSync(resolve(baseRoot, rel), "utf8");
+      const raw = readRegularFileNoFollow(resolve(baseRoot, rel), baseRoot);
       violations.push(...scanFinancialClaimsInFile(rel, raw, rules));
     }
   }
@@ -455,5 +622,50 @@ describe("OD-08 repo-wide §5A/§5B financial-claim census guard (#14514)", () =
       "We pause new work at your monthly limit until you approve more. Running work finishes; your own providers bill directly.\n" +
       "We never: Start new paid work past the monthly spending limit you set without your approval.\n";
     expect(scanFinancialClaimsInFile("plugins/soleur/docs/index.njk", remediationCopy)).toEqual([]);
+  });
+
+  // Review regression pins (negation-bypass closure, widened forms, multi-line & TS concat).
+  it("catches literal pre-PR offenders that negative-polarity/comma negation or line wrapping would otherwise bypass", () => {
+    expect(
+      scanFinancialClaimsInFile(
+        "plugins/soleur/docs/pages/pricing.njk",
+        "We never: Spend over the monthly limit you set.\n",
+      ).map((v) => v.rule),
+    ).toContain("od08-never-above-monthly-limit");
+
+    expect(
+      scanFinancialClaimsInFile(
+        "apps/web-platform/components/settings/api-usage-section.tsx",
+        'const s = "No markup, no middle layer — you pay the API directly.";\n',
+      ).map((v) => v.rule),
+    ).toContain("od08-no-middle-layer");
+
+    expect(
+      scanFinancialClaimsInFile(
+        "knowledge-base/sales/battlecards/tier-0-devin-cofounder.md",
+        "Instead of agency retainers, you get a hard monthly spend cap with zero automatic overages.\n",
+      ).map((v) => v.rule),
+    ).toEqual(expect.arrayContaining(["od08-hard-cap", "od08-no-automatic-overage"]));
+
+    expect(
+      scanFinancialClaimsInFile(
+        "apps/web-platform/components/settings/delegation-acceptance-modal.tsx",
+        '<p>Any in-flight run is billed back to you within one turn.</p>\n',
+      ).map((v) => v.rule),
+    ).toContain("od08-stops-in-flight-billing");
+
+    expect(
+      scanFinancialClaimsInFile(
+        "apps/web-platform/components/settings/api-usage-section.tsx",
+        "<p>\n  Recorded totals match to\n  the cent.\n</p>\n",
+      ).map((v) => v.rule),
+    ).toContain("od08-match-to-the-cent");
+
+    expect(
+      scanFinancialClaimsInFile(
+        "apps/web-platform/lib/legal/disclosures.ts",
+        'export const X =\n  "You set a monthly hard " +\n  "cap on all usage.";\n',
+      ).map((v) => v.rule),
+    ).toContain("od08-hard-cap");
   });
 });

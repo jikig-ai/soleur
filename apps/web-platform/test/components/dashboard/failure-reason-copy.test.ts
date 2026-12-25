@@ -1,6 +1,8 @@
 // PR-B (#4379) AC10 — exhaustive coverage of `FAILURE_REASON_COPY` and
 // Retry-eligibility per reason.
 
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -157,5 +159,15 @@ describe("FAILURE_REASON_COPY", () => {
     expect(copy).toMatch(/in-flight turn finished before stopping/i);
     expect(copy).toMatch(/still bills to your Anthropic account/i);
     expect(copy).toMatch(/undo/i);
+  });
+
+  it("pins the zero-import leaf invariant on lib/leader-loop-constants.ts (CTO T2 dissent)", () => {
+    const leafPath = join(__dirname, "../../..", "lib", "leader-loop-constants.ts");
+    const raw = readFileSync(leafPath, "utf8");
+    const stripped = raw.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+    expect(stripped).toMatch(/^\s*export\s+const\s+PER_SPAWN_COST_CEILING_CENTS\s*=\s*260\b/m);
+    expect(stripped).not.toMatch(/^\s*import\b/m);
+    expect(stripped).not.toMatch(/^\s*export\b[^;]*\bfrom\b/m);
+    expect(stripped).not.toMatch(/\brequire\s*\(/);
   });
 });

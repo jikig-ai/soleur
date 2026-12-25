@@ -91,17 +91,22 @@ function FundedPaneInner({ workspaceId }: { workspaceId: string }) {
       <div className="border-b border-soleur-border-default px-6 py-4">
         <h2 className="text-base font-semibold text-soleur-text-primary">Funded for Others</h2>
         <p className="mt-0.5 text-xs text-soleur-text-muted">
-          Members running on your API key via BYOK delegation. Limits pause new
-          requests once recorded spend reaches the cap; in-flight turns and late
-          provider adjustments still bill to your Anthropic account.
+          Members running on your API key via BYOK delegation. Configured daily
+          and hourly thresholds are recorded post-hoc for accounting and audit
+          attribution — they do not block requests before dispatch or cap
+          billing at Anthropic. Revoking a delegation blocks new delegated key
+          leases; in-flight turns and late provider adjustments still bill to
+          your Anthropic account.
         </p>
         {spendUnavailable && (
           <p className="mt-2 text-xs text-soleur-accent-gold-text" role="status">
             Spend figures are temporarily unavailable — dashes below mean
-            unknown, not zero. Pre-request spend checks remain active for new
-            requests (and fail closed if spend cannot be verified), but already
-            in-flight turns may finish and bill to your Anthropic account. Try
-            again shortly.
+            unknown, not zero. Revoking a delegation still blocks new delegated
+            key leases, while delegation thresholds remain post-hoc accounting
+            controls only; all usage on your key (including in-flight turns and
+            late adjustments) bills directly to your Anthropic account. Set a
+            provider-side limit in your Anthropic Console, and try again
+            shortly.
           </p>
         )}
       </div>
@@ -203,8 +208,10 @@ function FundedPaneInner({ workspaceId }: { workspaceId: string }) {
       )}
       <p className="border-t border-soleur-border-default px-6 py-3 text-xs text-soleur-text-muted">
         Settled spend only — excludes in-flight turns and late provider
-        adjustments. Dashes (—) mean unknown, not $0. Limits stop new requests
-        only; set a provider-side limit in your Anthropic Console too.
+        adjustments. Dashes (—) mean unknown, not $0. Delegation thresholds are
+        post-hoc accounting and attribution controls only (not pre-request
+        spend blocks or provider billing caps); set a provider-side limit in
+        your Anthropic Console.
       </p>
     </section>
   );

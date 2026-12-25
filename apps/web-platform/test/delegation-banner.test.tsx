@@ -128,16 +128,17 @@ describe("DelegationBanner — active (alreadyAccepted) variant", () => {
 
   // #7829 + #14514 (OD-08): a failed spend read arrives as `todaySpentCents: null`.
   // The degraded copy must say unknown (never "$0.00 of ...") and describe the
-  // daily limit accurately as stop-new-requests only (in-flight turns may bill).
-  it("todaySpentCents null renders the unavailable copy with stop-new-requests wording, never $0.00 or 'daily cap still applies'", () => {
+  // delegated daily threshold accurately as post-hoc accounting/attribution only.
+  it("todaySpentCents null renders the unavailable copy with post-hoc accounting wording, never $0.00 or 'daily cap still applies'", () => {
     render(<DelegationBanner {...activeProps} todaySpentCents={null} />);
     const status = screen.getByRole("status");
     expect(screen.getByText(/spend is unavailable/i)).toBeInTheDocument();
     expect(screen.getByText(/unknown, not \$0\.00/i)).toBeInTheDocument();
-    expect(status.textContent).toMatch(
-      /\$20 daily spending limit stops new requests only \(in-flight turns may finish and bill\)/i,
+    expect(status.textContent?.replace(/\s+/g, " ")).toMatch(
+      /\$20 daily delegation threshold is tracked post-hoc for accounting and attribution only \(all usage, including in-flight turns and late adjustments, bills directly to Jean's Anthropic account\)/i,
     );
     expect(status.textContent).not.toMatch(/daily cap still applies/i);
+    expect(status.textContent).not.toMatch(/stops new requests/i);
     expect(screen.queryByText(/\$0\.00 of/)).toBeNull();
   });
 

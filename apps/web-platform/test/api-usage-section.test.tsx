@@ -190,6 +190,7 @@ describe("ApiUsageSection", () => {
     // OD-08 (#14514): hosted Jikigai truthful copy replaces retired overclaims.
     expect(text).not.toContain("Actual spend");
     expect(text).not.toContain("no middle layer");
+    expect(text).not.toContain("Nothing is left out");
     expect(text).not.toContain("match to the cent");
     expect(text).toContain(
       "Recorded spend on your Anthropic API key from Soleur runs. Soleur adds no markup — Anthropic bills you directly for all usage on your key, including in-flight turns and any late adjustments.",

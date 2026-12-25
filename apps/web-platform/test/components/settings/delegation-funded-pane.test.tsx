@@ -38,7 +38,7 @@ describe("DelegationFundedPane — OD-08 (#14514) spend-limit and unknown-spend 
     vi.restoreAllMocks();
   });
 
-  it("desktop renders stop-new-requests subtitle, 'Est. Limit Left' header (not 'Cap Left'), and settled-spend footer legend", async () => {
+  it("desktop renders post-hoc accounting subtitle, 'Est. Limit Left' header (not 'Cap Left'), and settled-spend footer legend", async () => {
     stubDelegations([baseDelegation]);
     render(<DelegationFundedPane workspaceId="ws-1" flagEnabled={true} />);
 
@@ -48,7 +48,7 @@ describe("DelegationFundedPane — OD-08 (#14514) spend-limit and unknown-spend 
 
     expect(
       screen.getByText(
-        /Limits pause new requests once recorded spend reaches the cap; in-flight turns and late provider adjustments still bill to your Anthropic account\./,
+        /Configured daily and hourly thresholds are recorded post-hoc for accounting and audit attribution — they do not block requests before dispatch or cap billing at Anthropic\. Revoking a delegation blocks new delegated key leases; in-flight turns and late provider adjustments still bill to your Anthropic account\./,
       ),
     ).toBeInTheDocument();
 
@@ -57,7 +57,7 @@ describe("DelegationFundedPane — OD-08 (#14514) spend-limit and unknown-spend 
 
     expect(
       screen.getByText(
-        /Settled spend only — excludes in-flight turns and late provider adjustments\. Dashes \(—\) mean unknown, not \$0\. Limits stop new requests only; set a provider-side limit in your Anthropic Console too\./,
+        /Settled spend only — excludes in-flight turns and late provider adjustments\. Dashes \(—\) mean unknown, not \$0\. Delegation thresholds are post-hoc accounting and attribution controls only \(not pre-request spend blocks or provider billing caps\); set a provider-side limit in your Anthropic Console\./,
       ),
     ).toBeInTheDocument();
   });
@@ -76,7 +76,7 @@ describe("DelegationFundedPane — OD-08 (#14514) spend-limit and unknown-spend 
     ).toBeInTheDocument();
   });
 
-  it("spendUnavailable renders '—' (never '$0.00') and honest fail-closed / in-flight status banner", async () => {
+  it("spendUnavailable renders '—' (never '$0.00') and honest post-hoc delegation / revoke status banner", async () => {
     stubDelegations([
       {
         ...baseDelegation,
@@ -89,9 +89,10 @@ describe("DelegationFundedPane — OD-08 (#14514) spend-limit and unknown-spend 
 
     const status = await screen.findByRole("status");
     expect(status.textContent?.replace(/\s+/g, " ")).toContain(
-      "Spend figures are temporarily unavailable — dashes below mean unknown, not zero. Pre-request spend checks remain active for new requests (and fail closed if spend cannot be verified), but already in-flight turns may finish and bill to your Anthropic account. Try again shortly.",
+      "Spend figures are temporarily unavailable — dashes below mean unknown, not zero. Revoking a delegation still blocks new delegated key leases, while delegation thresholds remain post-hoc accounting controls only; all usage on your key (including in-flight turns and late adjustments) bills directly to your Anthropic account. Set a provider-side limit in your Anthropic Console, and try again shortly.",
     );
     expect(status.textContent).not.toContain("Your caps still apply");
+    expect(status.textContent).not.toContain("Pre-request spend checks remain active");
     expect(screen.queryByText("$0.00")).toBeNull();
     expect(screen.getAllByText("—").length).toBeGreaterThanOrEqual(3);
   });

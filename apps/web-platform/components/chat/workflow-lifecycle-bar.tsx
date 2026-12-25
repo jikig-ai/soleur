@@ -52,9 +52,8 @@ export function WorkflowLifecycleBar({
             <span
               className="text-xs font-medium text-amber-800 dark:text-amber-400"
               title="Spend unknown (not $0). Check your provider console for billed usage."
-              aria-label="Spend unavailable — unknown, not zero"
             >
-              Spend unavailable
+              Spend unavailable (not $0)
             </span>
           ) : typeof lifecycle.cumulativeCostUsd === "number" ? (
             <span

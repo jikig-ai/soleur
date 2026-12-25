@@ -1740,7 +1740,7 @@ export function ChatSurface({
                     title="Spend unknown — not $0. Check your provider console for billed usage."
                   >
                     {activeLeaderIds.length > 0 && " · "}
-                    Spend unavailable
+                    Spend unavailable (not $0)
                   </span>
                 ) : usageData.totalCostUsd > 0 ? (
                   <span

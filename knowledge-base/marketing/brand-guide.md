@@ -93,7 +93,7 @@ Grounded, reassuring, concrete, and precise. We speak like a seasoned CTO who re
 - Takes over ongoing engineering → **You keep full ownership of your code, GitHub repo, cloud accounts, and domains.**
 - Watches your app and fixes what breaks → **Mon–Fri, CET business-hours response during beta.**
 
-**Banned claims (never use outside explicitly badged Phase 2+ vision pages; enforced by Guard 1 in Wave 2b):**
+**Always-banned claims (never use on any surface, including Phase 2+ vision pages; enforced by Guard 1 & the OD-08 census guard):**
 
 - `"fully autonomous"` — Soleur is founder-approved and human-reviewed during beta.
 - `"24/7"` — beta escalation is Mon–Fri, CET business hours (negated mentions like *"in business hours, not 24/7"* are permitted).
@@ -101,10 +101,13 @@ Grounded, reassuring, concrete, and precise. We speak like a seasoned CTO who re
 - `"automatic rollback"` — Soleur uses feature flags and fix-forward in founder UX; backend safety nets are not promised as founder-facing automatic rollback.
 - Compliance certifications (`"SOC 2 certified"`, `"ISO 27001"`, `"HIPAA compliant"`, `"GDPR certified"`) — Soleur identifies technical readiness gaps and never certifies legal or regulatory compliance.
 - Uncontrolled absolute verbs (`"secures your SaaS"`, `"runs your company"` / `"runs your SaaS"`) — use founder-directed assistance verbs (`"help you ship, operate and maintain your SaaS"`, paired to founder release approval and Mon–Fri CET business-hours boundaries and logged for Wave 3 French-counsel confirmation).
-- Legacy CaaS primary copy on non-vision pages: `"billion-dollar"`, `"Stop hiring"`, `"8 departments"`, `"60+ agents"`, `"Company-as-a-Service"` presented as the current beta offer.
 - Public prices (`$49`, `$149`, `$499`, `$95,000/mo`, `"founder pricing"`) — no public prices during beta; commercial terms are agreed per partner.
 - Never promise unqualified hard-cap or zero-overage guarantees (`"hard cap"`, `"hard monthly cap"`, `"hard spend cap"`, `"hard spending cap"`, `"never above the monthly limit"`, `"no automatic overage"`, or `"no surprise overage"` for metered or BYOK/external-provider execution) — Soleur pauses starting new work at the founder-set monthly limit until the founder approves more, but cannot guarantee an atomic mid-flight cutoff or cap charges billed directly by external model/cloud providers. Always pair spending-limit claims with the boundary (new work pauses; work already running still finishes; external provider accounts follow that provider's own billing and spend limits).
 - Never promise execution-cutoff or billing-precision overclaims (`"stops in-flight billing within one turn"`, `"no middle layer"`, or `"match to the cent"` on hosted flows) — hosted orchestration sits between user intent and upstream model providers, running requests finish before a pause takes effect, and external provider metering/rounding is authoritative on direct or BYOK provider bills.
+
+**Segment B positioning claims (never use outside explicitly badged Phase 2+ vision pages; enforced by Guard 1 in Wave 2b):**
+
+- Legacy CaaS primary copy on non-vision pages: `"billion-dollar"`, `"Stop hiring"`, `"8 departments"`, `"60+ agents"`, `"Company-as-a-Service"` presented as the current beta offer.
 
 ### Do's and Don'ts
 

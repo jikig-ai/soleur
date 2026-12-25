@@ -61,6 +61,7 @@ Every approval card (the 4 approval types: initial assessment scope, feature/bug
   },
   "budget_snapshot": {
     "billing_mode": "soleur_managed | customer_byok",
+    "billing_authority": "jikigai | customer_provider",
     "monthly_spend_limit_usd": 1000,
     "settled_spend_this_month_usd": 310,
     "in_flight_reserved_usd": 45,
@@ -71,8 +72,8 @@ Every approval card (the 4 approval types: initial assessment scope, feature/bug
 }
 ```
 
-- **Spend-limit & reservation rule:** Enforcement runs in an **internal reservation-aware credit/spend ledger** synced asynchronously to Stripe (Wave 3), because Stripe metered billing is asynchronous. The ledger enforces **pre-execution reservation + fail-closed stop-new-requests gating**: it cannot instantaneously abort an already-dispatched upstream inference turn mid-flight, and pauses starting new work whenever `would_exceed_limit` is `true` or `exposure_status` is `"unknown"` until the founder approves raising the limit or spend reconciles. Distinguish `soleur_managed` (future Model 1 — Wave 3 MSA/ToS v3 governs commercial settlement) from `customer_byok` (upstream model provider bills the customer directly for all usage on their key, including already-dispatched/in-flight turns and late-reported provider adjustments).
-- **UI contract for `exposure_status: "unknown"`:** When `exposure_status === "unknown"`, `remaining_before_pause_usd` is `null` and **MUST render as `—` ("Unknown — not $0") with a fail-closed pause banner**, never as `$0` or the full monthly limit.
+- **Spend-limit & reservation rule:** Enforcement runs in an **internal reservation-aware credit/spend ledger** synced asynchronously to Stripe (Wave 3), because Stripe metered billing is asynchronous. The ledger enforces **pre-execution reservation + fail-closed stop-new-requests gating**: it cannot instantaneously abort an already-dispatched upstream inference turn mid-flight, and pauses starting new work whenever `would_exceed_limit === true` or `exposure_status === "unknown"` until the founder approves raising the limit or spend reconciles. Distinguish `soleur_managed` (`billing_authority: "jikigai"` — future Model 1, Wave 3 MSA/ToS v3 governs commercial settlement) from `customer_byok` (`billing_authority: "customer_provider"` — `estimate.credits_min` / `estimate.credits_max` are `null`, `usd_equivalent_*` are estimated upstream provider charges rather than Jikigai-billed credits, and the upstream model provider bills the customer directly for all usage on their key, including already-dispatched/in-flight turns and late-reported provider adjustments).
+- **UI contract for `exposure_status: "unknown"`:** When `exposure_status === "unknown"`, `in_flight_reserved_usd`, `remaining_before_pause_usd`, and `would_exceed_limit` are `null` (and `settled_spend_this_month_usd` is `null` if ledger reads fail). Pause gating evaluates `exposure_status === "unknown" || would_exceed_limit === true`, and the UI **MUST render `—` ("Unknown — not $0") with a fail-closed pause banner**, never `$0` or the full monthly limit.
 - **Unbillable retries (Model 1 vs. Customer-BYOK):** Under `soleur_managed` (Model 1), internal Soleur tooling-fault retry spend on Soleur-owned keys is tracked separately as Jikigai COGS and does not consume the founder's monthly budget bar. Under `customer_byok`, automatic upstream retries are forbidden in hosted OpenCode BYOK (any `attempts > 1` is treated as an internal reliability defect routed to CTO incident review + `UNKNOWN_EXPOSURE` reconciliation), and the customer's upstream provider remains billing authority for all dispatched usage.
 
 ### Q10 — Mobile Strategy & Approval Channels

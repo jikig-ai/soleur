@@ -149,11 +149,13 @@ describe("ChatSurface variant=\"sidebar\"", () => {
       costProvenance: "unavailable",
     };
     render(<ChatSurface variant="full" conversationId="abc" />);
-    expect(screen.getByText("Spend unavailable (not $0)")).toBeInTheDocument();
-    const mobileUnavailable = screen.getByText("Spend unavailable");
-    expect(mobileUnavailable.getAttribute("title")).toBe(
-      "Spend unknown — not $0. Check your provider console for billed usage.",
-    );
+    const unavailableEls = screen.getAllByText("Spend unavailable (not $0)");
+    expect(unavailableEls).toHaveLength(2);
+    for (const el of unavailableEls) {
+      expect(el.getAttribute("title")).toBe(
+        "Spend unknown — not $0. Check your provider console for billed usage.",
+      );
+    }
   });
 
   it("does NOT render cost estimate when usageData is null", async () => {

@@ -157,22 +157,31 @@ export const BANNED: Rule[] = [
   { id: "stop-hiring", re: /\bstop\s+hiring\b/i },
   { id: "8-departments", re: /\b(?:8|eight)\s+(?:business\s+)?departments\b/i },
   { id: "60-agents", re: /\b60\+\s*(?:AI\s+)?(?:agents|specialists)\b/i },
-  // OD-08 (#14514): financial spending-limit / overage / mid-turn-halt / precision overclaims.
-  { id: "od08-hard-cap", re: /\bhard\s+(?:monthly\s+|spend(?:ing)?\s+)?cap\b/i, negatable: true },
+];
+
+/**
+ * OD-08 (#14514) financial spending-limit / overage / mid-turn-halt / precision overclaims.
+ * Enforced unconditionally on EVERY built page (including marked Phase 2+ vision pages),
+ * outreach templates, distribution content, and open SEO queue rows.
+ */
+export const OD08_BANNED: Rule[] = [
+  {
+    id: "od08-hard-cap",
+    re: /\bhard\s+(?:(?:monthly|daily|hourly|spend(?:ing)?|billing|cost|budget)\s+){0,2}caps?\b|\bhard\s+(?:monthly\s+)?spend(?:ing)?\s+limits?\b|\b(?:monthly|spend(?:ing)?|billing)\s+hard-caps?\b/i,
+    negatable: true,
+  },
   {
     id: "od08-never-above-monthly-limit",
-    re: /\bnever\s+above\s+the\s+monthly\s+limit\b|\bspend\s+over\s+the\s+(?:monthly\s+)?limit\s+you\s+set\b/i,
-    negatable: true,
+    re: /\bnever\s+above\s+the\s+monthly\s+limit\b|\b(?:we\s+never\s*:?\s+)?spend\s+over\s+the\s+(?:monthly\s+)?limit\s+you\s+set\b/i,
   },
-  { id: "od08-no-automatic-overage", re: /\bno\s+automatic\s+overages?\b/i, negatable: true },
-  { id: "od08-no-surprise-overage", re: /\bno\s+surprise\s+overages?\b/i, negatable: true },
+  { id: "od08-no-automatic-overage", re: /\b(?:no|zero)\s+automatic\s+overages?\b/i },
+  { id: "od08-no-surprise-overage", re: /\b(?:no|zero)\s+surprise\s+overages?\b/i },
   {
     id: "od08-stops-in-flight-billing",
-    re: /\bstops?\s+(?:any\s+)?in-flight\s+(?:run['’]s\s+)?billing\s+within\s+one\s+turn\b/i,
-    negatable: true,
+    re: /\bstops?\s+(?:any\s+)?in-flight\s+(?:run['’]s\s+)?billing\s+within\s+one\s+turn\b|\bbilled\s+back\s+to\s+you\s+within\s+one\s+turn\b/i,
   },
-  { id: "od08-no-middle-layer", re: /\bno\s+middle\s+layer\b/i, negatable: true },
-  { id: "od08-match-to-the-cent", re: /\bmatch\s+to\s+the\s+cent\b/i, negatable: true },
+  { id: "od08-no-middle-layer", re: /\bno\s+middle\s+layer\b/i },
+  { id: "od08-match-to-the-cent", re: /\bmatch\s+to\s+the\s+cent\b/i },
 ];
 
 /** Company-as-a-Service, with any hyphen-class separator (U+2010 hyphen, U+2011 non-breaking hyphen, U+2013 en dash). */
@@ -237,8 +246,10 @@ const EXCUSE_REACH = 40;
 /** Two amounts form one range ("from $500 to $20 per month"): they share an excuse. */
 const RANGE_GAP = new RegExp(String.raw`^(?:${RECURRING})?\s*(?:to|-|\u2013|\u2014|or|and)\s*$`, "i");
 
-const NEGATION = /\b(?:not|no|never|isn't|aren't|without|nor|rather\s+than)\b[^.!?]{0,28}$/i;
+// Clause-bounded local negation: never crosses commas, colons, semicolons, dashes, or tags.
+const NEGATION = /\b(?:not|no|never|isn't|aren't|without|nor|rather\s+than)\b[^.!?,:;\u2014\u2013<>]{0,28}$/i;
 const BANNED_G = BANNED.map((r) => ({ ...r, g: new RegExp(r.re.source, r.re.flags.includes("g") ? r.re.flags : r.re.flags + "g") }));
+const OD08_BANNED_G = OD08_BANNED.map((r) => ({ ...r, g: new RegExp(r.re.source, r.re.flags.includes("g") ? r.re.flags : r.re.flags + "g") }));
 
 function hasDigit1to9(v: unknown): boolean {
   return /[1-9]/.test(String(v ?? ""));
@@ -354,6 +365,16 @@ export function scanSentences(sentences: string[], where: string, opts: ScanOpts
     // (MRR band, hire cost, agency fee) sits in THAT amount's own clause.
     else if (SOLEUR_OFFER_NOUN.test(s) && hasUnexcusedAmount(s)) {
       out.push({ where, rule: RECURRING_PRICE.test(s) ? "soleur-recurring-price" : "soleur-price", text: s });
+    }
+    // OD-08 financial-claim rules apply unconditionally (including on marked Phase 2+ vision pages).
+    for (const { g, negatable, id } of OD08_BANNED_G) {
+      g.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = g.exec(s))) {
+        if (negatable && NEGATION.test(s.slice(0, m.index))) continue;
+        out.push({ where, rule: id, text: s });
+        break;
+      }
     }
     if (!opts.claims) continue;
     for (const { g, negatable, id } of BANNED_G) {
@@ -544,13 +565,20 @@ export function scanHtmlPage(html: string, rel: string, datedRecord: Set<string>
   const strictMoney = OFFER_PAGES.has(rel) || rel === PRICING_PAGE;
   let src = rel === PRICING_PAGE ? withoutMrrBand(html) : html;
   if (rel.startsWith("legal/")) {
-    // Strip append-only `Previous: ...` changelog history strictly inside the leading
-    // `<p><strong>Last Updated:</strong>...</p>` paragraph on published legal pages
-    // (never touches legal body sections).
-    src = src.replace(
-      /(<p>\s*<strong>Last Updated:<\/strong>[\s\S]*?)Previous:[\s\S]*?(<\/p>)/i,
-      "$1$2",
-    );
+    // Strip append-only `Previous: ...` changelog history strictly inside the single leading
+    // `<p><strong>Last Updated:</strong>...</p>` paragraph (O(N), cannot cross `</p>` into body).
+    const openMatch = /<p>\s*<strong>Last Updated:<\/strong>/i.exec(src);
+    if (openMatch) {
+      const pStart = openMatch.index;
+      const pEnd = src.indexOf("</p>", pStart + openMatch[0].length);
+      if (pEnd !== -1) {
+        const para = src.slice(pStart, pEnd);
+        const prevIdx = para.search(/\bPrevious:\s/);
+        if (prevIdx !== -1) {
+          src = src.slice(0, pStart) + para.slice(0, prevIdx) + src.slice(pEnd);
+        }
+      }
+    }
   }
   if (rel.startsWith("blog/") && datedRecord.size > 0) src = withoutDatedQuotes(src, datedRecord);
   const copy = withoutInert(src, { keepNoscript: true });
@@ -1875,8 +1903,30 @@ describe("Guard 1 harness", () => {
   });
 
   describe("OD-08 financial-claim guard extension (#14514)", () => {
-    test("Mutation Row 1: rendered HTML and FAQPage JSON-LD carrying banned OD-08 claims go RED", () => {
-      const html =
+    test("Mutation Row 1: rendered HTML, JSON-LD, vision pages, and all 7 OD-08 rules go RED independently (including 'We never: Spend over...' and comma-preceded 'No markup, no middle layer')", () => {
+      // HTML-only test (no JSON-LD) proving "We never: Spend over..." is caught directly.
+      const htmlOnly =
+        "<html><head><title>Pricing</title></head><body><main>" +
+        "<p>We never: Spend over the monthly limit you set.</p>" +
+        "<p>No markup, no middle layer — totals match to the cent.</p>" +
+        "<p>You get a hard monthly spend cap with zero automatic overages and zero surprise overages.</p>" +
+        "<p>Withdrawal stops in-flight billing within one turn.</p>" +
+        "</main></body></html>";
+      const htmlRules = scanHtmlPage(htmlOnly, "pricing/index.html").map((v) => v.rule);
+      expect(htmlRules).toEqual(
+        expect.arrayContaining([
+          "od08-never-above-monthly-limit",
+          "od08-no-middle-layer",
+          "od08-match-to-the-cent",
+          "od08-hard-cap",
+          "od08-no-automatic-overage",
+          "od08-no-surprise-overage",
+          "od08-stops-in-flight-billing",
+        ]),
+      );
+
+      // JSON-LD-only test.
+      const jsonLdOnly =
         '<html><head><title>Pricing</title><script type="application/ld+json">' +
         JSON.stringify({
           "@context": "https://schema.org",
@@ -1889,14 +1939,42 @@ describe("Guard 1 harness", () => {
             },
           ],
         }) +
-        "</script></head><body><main><p>We never: Spend over the monthly limit you set.</p><p>No automatic overage.</p></main></body></html>";
-      const rules = scanHtmlPage(html, "pricing/index.html").map((v) => v.rule);
-      expect(rules).toContain("od08-never-above-monthly-limit");
-      expect(rules).toContain("od08-no-automatic-overage");
+        "</script></head><body><main><p>Clean body.</p></main></body></html>";
+      expect(scanHtmlPage(jsonLdOnly, "pricing/index.html").map((v) => v.rule)).toContain(
+        "od08-never-above-monthly-limit",
+      );
+
+      // Marked Phase 2+ vision page must STILL fail RED on OD-08 financial overclaims.
+      const visionHtml =
+        '<html><head><title>Vision</title><meta name="description" content="Phase 2+ vision"></head><body>' +
+        '<div data-phase2-vision>Phase 2+ vision — see <a href="/ai-cto/">AI CTO</a></div>' +
+        "<main><p>Monthly hard cap with no automatic overage.</p></main></body></html>";
+      expect(scanHtmlPage(visionHtml, "company-as-a-service/index.html").map((v) => v.rule)).toEqual(
+        expect.arrayContaining(["od08-hard-cap", "od08-no-automatic-overage"]),
+      );
+
+      // Legal body paragraph carrying `Previous:` after a `Last Updated` without `Previous:` must NOT be stripped.
+      const legalBodyTrick =
+        "<html><head><title>Privacy</title></head><body><main>" +
+        "<p><strong>Last Updated:</strong> December 25, 2026</p>" +
+        "<p>Section 2. Previous: Spend is never above the monthly limit with a monthly hard cap.</p>" +
+        "</main></body></html>";
+      expect(scanHtmlPage(legalBodyTrick, "legal/privacy-policy/index.html").map((v) => v.rule)).toEqual(
+        expect.arrayContaining(["od08-never-above-monthly-limit", "od08-hard-cap"]),
+      );
+
+      // Existing 24-7 rule must NOT be bypassed across a comma.
+      expect(
+        scanSentences(["We are not an agency, we are 24/7."], "index.html", { claims: true, caasAny: false }).map(
+          (v) => v.rule,
+        ),
+      ).toContain("24-7");
     });
 
-    test("Mutation Row 2: empty built site directory fails REQUIRED_PAGES dispatch check", () => {
+    test("Mutation Row 2: empty built site directory fails scanSite dispatch and REQUIRED_PAGES check", () => {
       withTempDir("od08-guard2-empty-", (dir) => {
+        const res = scanSite(dir);
+        expect(res.scanned).toEqual([]);
         const missing = REQUIRED_PAGES.filter((p) => !existsSync(join(dir, p)));
         expect(missing).toEqual(REQUIRED_PAGES);
       });
@@ -1950,6 +2028,24 @@ describe("Guard 1 harness", () => {
         "<p>Start new paid work past the monthly spending limit you set without your approval.</p>" +
         "</main></body></html>";
       expect(scanHtmlPage(html, "ai-cto/index.html")).toEqual([]);
+
+      withTempDir("od08-guard2-clean-outreach-", (dir) => {
+        const p = join(dir, "outreach.md");
+        writeFileSync(
+          p,
+          "**Subject:** Keeping engineering spend predictable\n\n> We pause new work at your monthly limit until you approve more. Running work finishes; your own providers bill directly.\n",
+        );
+        expect(scanOutreach(p).violations).toEqual([]);
+      });
+
+      const cleanQueue = [
+        "## Segment B Topics",
+        "",
+        "| Topic | Angle | generated_date |",
+        "|---|---|---|",
+        "| Upfront estimates and spending limits | Pause new work at your monthly limit until you approve more | |",
+      ].join("\n");
+      expect(scanQueue(cleanQueue, []).violations).toEqual([]);
     });
   });
 });
