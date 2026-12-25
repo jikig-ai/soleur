@@ -505,11 +505,15 @@ describe("exportFactoryTenantManifest & buildFactoryOrchestratorDsarArtifact", (
     };
     const looserSegment = "export const SEGMENT_ID_RE = /^.*$/;";
     const looserDomain = 'export const PRIVACY_HMAC_DOMAIN = "soleur-factory/v1";';
-    for (const comment of [(line: string) => `// ${line}`, (line: string) => `/*\n${line}\n*/`]) {
-      const segmentEdit = edited(runnerWire, segmentLine, `${comment(segmentLine)}\n${looserSegment}`);
-      expect(exportConstLines(segmentEdit, "SEGMENT_ID_RE")).not.toEqual([segmentLine]);
-      const domainEdit = edited(workerIndex, domainLine, `${comment(domainLine)}\n${looserDomain}`);
-      expect(exportConstLines(domainEdit, "PRIVACY_HMAC_DOMAIN")).not.toEqual([domainLine]);
+    const parityCases = [
+      { source: runnerWire, name: "SEGMENT_ID_RE", right: segmentLine, looser: looserSegment },
+      { source: workerIndex, name: "PRIVACY_HMAC_DOMAIN", right: domainLine, looser: looserDomain },
+    ];
+    for (const { source, name, right, looser } of parityCases) {
+      const lineComment = edited(source, right, `// ${right}\n${looser}`);
+      expect(exportConstLines(lineComment, name)).toEqual([looser]);
+      const blockComment = edited(source, right, `/*\n${right}\n*/\n${looser}`);
+      expect(exportConstLines(blockComment, name)).toEqual([right, looser]);
     }
     const directionEdit = edited(workerIndex, directionLine, `// ${directionLine}\ndirection: "worker-to-do",`);
     expect(trimmedLines(directionEdit)).not.toContain(directionLine);
