@@ -199,5 +199,5 @@ or runner size), under a new plan that starts at 8 pairs. This closes point 4(a)
 of the 2026-12-15 amendment. The results are on `#14252`, which stays open. The
 plan with its gates, the ledger (`ab-measurements.md`) and the rulings (P10,
 P16 and P20 in `decision-challenges.md`) are on the branch of `#14663`
-(`refs/pull/14663/head`), the last two in
+(`refs/pull/14663/head`), the ledger and the rulings in
 `knowledge-base/project/specs/feat-one-shot-14252-pr-b-test-jobs-2/`.
