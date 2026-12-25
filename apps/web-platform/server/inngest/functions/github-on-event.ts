@@ -94,6 +94,10 @@ function deriveSourceRef(
       if (!repoFullName || typeof issue?.number !== "number") return null;
       return `${prefix}${repoFullName}:${issue.number}`;
     }
+    default: {
+      const _exhaustive: never = actionClass;
+      return _exhaustive;
+    }
   }
 }
 
@@ -115,6 +119,10 @@ function extractRawPreview(actionClass: GitHubActionClass, body: Record<string, 
     case "triage.p0p1_issue": {
       const issue = body.issue as { title?: string; body?: string } | undefined;
       return `${issue?.title ?? "<no title>"}\n\n${issue?.body ?? ""}`;
+    }
+    default: {
+      const _exhaustive: never = actionClass;
+      return _exhaustive;
     }
   }
 }

@@ -1917,7 +1917,9 @@ describe("stop_reason other than end_turn/tool_use is terminal", () => {
     expect(JSON.stringify(deadletterCall())).not.toContain("SENTINEL");
     expect(JSON.stringify(deadletterCall())).toContain("stop_reason=unknown");
   });
+});
 
+describe("retired and unknown action classes fail closed (#14420)", () => {
   it("fails closed with leader_class_disabled for retired security.cve_alert without Anthropic, Octokit, or BYOK calls", async () => {
     const prevDisabled = process.env.LEADER_CLASSES_DISABLED;
     delete process.env.LEADER_CLASSES_DISABLED;
@@ -1939,13 +1941,18 @@ describe("stop_reason other than end_turn/tool_use is terminal", () => {
         acknowledged: false,
         failureReason: "leader_class_disabled",
       });
-      expect(
-        updateCalls.some(
-          (u) =>
-            u.table === "action_sends" &&
-            (u.patch as Record<string, unknown>).failure_reason === "leader_class_disabled",
+      expect(updateCalls).toContainEqual(
+        expect.objectContaining({
+          table: "action_sends",
+          patch: expect.objectContaining({ failure_reason: "leader_class_disabled" }),
+        }),
+      );
+      expect(deadletterTags()).toEqual({ reason: "leader_class_disabled" });
+      expect(deadletterCall()?.[0]).toMatchObject({
+        message: expect.stringContaining(
+          "no leader module for class security.cve_alert",
         ),
-      ).toBe(true);
+      });
       expect(step.calls.map((c) => c.name)).not.toContain("turn-1-claude");
       expect(anthropicCreateSpy).not.toHaveBeenCalled();
       expect(createGitHubAppClientSpy).not.toHaveBeenCalled();
@@ -1960,4 +1967,45 @@ describe("stop_reason other than end_turn/tool_use is terminal", () => {
       }
     }
   });
+
+  it.each(["toString", "constructor"])(
+    "fails closed with leader_class_disabled on Object.prototype key %s",
+    async (protoKey) => {
+      const prevDisabled = process.env.LEADER_CLASSES_DISABLED;
+      delete process.env.LEADER_CLASSES_DISABLED;
+      try {
+        const { agentOnSpawnRequestedHandler } = await import(
+          "@/server/inngest/functions/agent-on-spawn-requested"
+        );
+        const step = makeStep();
+        const result = await agentOnSpawnRequestedHandler({
+          event: makeEvent({
+            sourceRef: "pr-acme:repo:1",
+            actionClass: protoKey,
+          }),
+          step,
+          logger,
+        });
+
+        expect(result).toEqual({
+          acknowledged: false,
+          failureReason: "leader_class_disabled",
+        });
+        expect(deadletterTags()).toEqual({ reason: "leader_class_disabled" });
+        expect(deadletterCall()?.[0]).toMatchObject({
+          message: expect.stringContaining(
+            `no leader module for class ${protoKey}`,
+          ),
+        });
+        expect(anthropicCreateSpy).not.toHaveBeenCalled();
+        expect(runWithByokLeaseSpy).not.toHaveBeenCalled();
+      } finally {
+        if (prevDisabled === undefined) {
+          delete process.env.LEADER_CLASSES_DISABLED;
+        } else {
+          process.env.LEADER_CLASSES_DISABLED = prevDisabled;
+        }
+      }
+    },
+  );
 });

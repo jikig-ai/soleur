@@ -60,12 +60,15 @@ export const LEADER_PROMPTS: Record<LeaderActionClass, LeaderPromptModule> = {
   "knowledge.kb_drift": knowledgeKbDrift,
 } as const;
 
+export function isKnownLeaderActionClass(s: string): s is LeaderActionClass {
+  return Object.prototype.hasOwnProperty.call(LEADER_PROMPTS, s);
+}
+
 export function getLeaderPromptModule(
   actionClass: LeaderActionClass,
 ): LeaderPromptModule {
-  const module = LEADER_PROMPTS[actionClass];
-  if (!module) {
-    throw new Error(`leader-prompts: unknown action class ${actionClass}`);
+  if (!isKnownLeaderActionClass(actionClass)) {
+    throw new Error(`leader-prompts: unknown action class ${String(actionClass)}`);
   }
-  return module;
+  return LEADER_PROMPTS[actionClass];
 }

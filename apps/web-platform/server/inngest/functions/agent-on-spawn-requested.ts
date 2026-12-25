@@ -64,7 +64,10 @@ import {
   type LeaderActionClass,
   type LeaderPromptModule,
 } from "@/server/inngest/leader-prompts";
-import { LEADER_PROMPTS } from "@/server/inngest/leader-prompts";
+import {
+  LEADER_PROMPTS,
+  isKnownLeaderActionClass,
+} from "@/server/inngest/leader-prompts";
 
 // UUIDv5 namespace for the per-spawn conversationId (AC6). LOAD-BEARING —
 // regenerating this constant silently shifts every in-flight loop's
@@ -417,9 +420,11 @@ export async function agentOnSpawnRequestedHandler({
     .split(",")
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
-  const leaderModule = LEADER_PROMPTS[actionClass as LeaderActionClass] as
-    | LeaderPromptModule
-    | undefined;
+  const leaderModule: LeaderPromptModule | undefined = isKnownLeaderActionClass(
+    actionClass,
+  )
+    ? LEADER_PROMPTS[actionClass]
+    : undefined;
   if (!leaderModule || disabledClasses.includes(actionClass)) {
     return persistFailure(step, {
       actionSendId,
@@ -1159,42 +1164,6 @@ async function executeTool(
         return {
           content: JSON.stringify({ sha: data.sha }),
           isError: false,
-        };
-      }
-      case "createPullRequest": {
-        const params = input as {
-          owner: string;
-          repo: string;
-          title?: string;
-          head: string;
-          base: string;
-          body?: string;
-          draft?: boolean;
-        };
-        const { owner, repo } = params;
-        const { data } = (await octokit.request(
-          "POST /repos/{owner}/{repo}/pulls",
-          params,
-        )) as {
-          data: {
-            number: number;
-            html_url: string;
-            head: { ref: string };
-          };
-        };
-        return {
-          content: JSON.stringify({
-            number: data.number,
-            html_url: data.html_url,
-          }),
-          isError: false,
-          handle: {
-            kind: "pr",
-            owner,
-            repo,
-            prNumber: data.number,
-            branchRef: data.head.ref,
-          },
         };
       }
       default:

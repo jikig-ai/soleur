@@ -104,12 +104,13 @@ beforeEach(() => {
 
 describe("retired action class fail-closed boundaries (#14420)", () => {
   describe("RETIRED_ACTION_CLASSES, isRetiredActionClass, and isDenied", () => {
-    it("marks security.cve_alert as retired and denied, with active class as positive control", () => {
+    it("marks security.cve_alert as retired and denied", () => {
       expect(RETIRED_ACTION_CLASSES.has("security.cve_alert")).toBe(true);
       expect(isRetiredActionClass("security.cve_alert")).toBe(true);
       expect(isDenied("security.cve_alert")).toBe(true);
+    });
 
-      // Positive control: active class is neither retired nor denied.
+    it("does not mark active class engineering.pr_review_pending as retired or denied (positive control)", () => {
       expect(RETIRED_ACTION_CLASSES.has("engineering.pr_review_pending")).toBe(false);
       expect(isRetiredActionClass("engineering.pr_review_pending")).toBe(false);
       expect(isDenied("engineering.pr_review_pending")).toBe(false);

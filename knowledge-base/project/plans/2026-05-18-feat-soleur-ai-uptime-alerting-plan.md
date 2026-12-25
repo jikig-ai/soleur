@@ -11,7 +11,7 @@ related:
 
 # feat(infra): alerting/monitoring for soleur.ai (PR-β of 2026-05-18 cert outage post-mortem)
 
-> **Historical note (2026-12-25, #14421):** This May 2026 plan is preserved at its original path because `apps/web-platform/infra/uptime-alerts.tf` references it. Both Sentry cron and uptime resources are now full-root auto-applied by `.github/workflows/apply-sentry-infra.yml`, and marketing-site uptime monitoring moved to Better Stack under ADR-328.
+> **Historical note (2026-12-25, #14421):** This May 2026 plan is preserved at its original path because `apps/web-platform/infra/uptime-alerts.tf` references it. Both Sentry cron and uptime resources are now full-root auto-applied by `.github/workflows/apply-sentry-infra.yml` (`#6582` / `#4591`), and marketing-site uptime monitoring moved to Better Stack under ADR-328.
 
 ## Background
 
@@ -57,7 +57,7 @@ Add four monitoring/alerting resources to the existing `apps/web-platform/infra/
 - **Sentry provider is pinned to `0.15.0-beta2`** (beta). `sentry_uptime_monitor` is documented as beta-status in the provider docs but is supported and has a stable resource schema (all required attributes available: `url`, `method`, `interval_seconds`, `timeout_ms`, `environment`, `assertion_json`). Beta-status note must appear in the `.tf` file header so a future maintainer knows the schema may shift on provider stable release.
 - **BetterStack provider already declared** at `apps/web-platform/infra/main.tf:35-38` (`betterstackhq/better-uptime ~> 0.20`). Reuse — do not re-declare.
 - **Doppler credentials live at `prd_terraform / BETTERSTACK_API_TOKEN`** (already wired through `variables.tf:142-146` → `main.tf:47-49`). No new credentials needed.
-<!-- lint-infra-ignore start: 2026-12-25 (#14421) — historical May 2026 plan prose superseded by full-root apply-sentry-infra.yml (ADR-328); path pinned by apps/web-platform/infra/uptime-alerts.tf -->
+<!-- lint-infra-ignore start: 2026-12-25 (#14421) — historical May 2026 prose superseded by #6582 / ADR-328 (see Historical note above) -->
 - **Auto-apply boundary is conservative.** `.github/workflows/apply-sentry-infra.yml` auto-applies *only* `sentry_cron_monitor.*` resources via explicit `-target=` flags. `sentry_uptime_monitor.*` is NOT auto-applied — operator runs `terraform apply` manually after merge, same posture as `sentry_issue_alert.*`. Document this in the new file's header. Extending auto-apply to uptime monitors is a clean follow-up, deferred per `wg-when-deferring-a-capability-create-a`.
 <!-- lint-infra-ignore end -->
 - **Cite #3976 / #3974 / #3986 in the PR description** as the precedent for why this PR exists.
@@ -224,7 +224,7 @@ Expected: `HTTP/2 404`. If it returns 200 or 301 today, the ACME carve-out is AL
 
 ### TS-4: Each Sentry uptime monitor visible in dashboard (post-apply)
 
-<!-- lint-infra-ignore start: 2026-12-25 (#14421) — historical May 2026 plan prose superseded by full-root apply-sentry-infra.yml (ADR-328); path pinned by apps/web-platform/infra/uptime-alerts.tf -->
+<!-- lint-infra-ignore start: 2026-12-25 (#14421) — historical May 2026 prose superseded by #6582 / ADR-328 (see Historical note above) -->
 After `terraform apply` in `apps/web-platform/infra/sentry/`, the operator navigates to `https://jikigai-eu.sentry.io/insights/uptime/` (or whatever the current dashboard URL is — Sentry uptime is in beta per the provider docs) and confirms 4 monitors listed with the expected URLs, intervals, and "Active" status. `hr-no-dashboard-eyeball-pull-data-yourself` — also pull via:
 <!-- lint-infra-ignore end -->
 
@@ -270,7 +270,7 @@ Confirmed:
 - `apps/web-platform/infra/seo-rulesets.tf:240-254` is Rule 10 of `seo_page_redirects` — the ACME carve-out we are guarding.
 - `apps/web-platform/infra/sentry/` is an existing Terraform root (separate state key per `main.tf:7`).
 - `apps/web-platform/infra/sentry/cron-monitors.tf` is the precedent shape for Sentry resources in this root.
-<!-- lint-infra-ignore start: 2026-12-25 (#14421) — historical May 2026 plan prose superseded by full-root apply-sentry-infra.yml (ADR-328); path pinned by apps/web-platform/infra/uptime-alerts.tf -->
+<!-- lint-infra-ignore start: 2026-12-25 (#14421) — historical May 2026 prose superseded by #6582 / ADR-328 (see Historical note above) -->
 - `.github/workflows/apply-sentry-infra.yml` auto-applies `sentry_cron_monitor.*` ONLY (via explicit `-target=` flags) — uptime monitors will be operator-applied, same posture as issue alerts.
 <!-- lint-infra-ignore end -->
 - `sentry_uptime_monitor` schema verified against `terraform providers schema -json` against pinned provider v0.15.0-beta2.
@@ -315,7 +315,7 @@ Runs TS-1 and TS-2 inline. TS-3 (live ACME probe) MUST run. TS-4/5/6 run post-ap
 
 ### Phase 7: Ship (soleur:ship)
 
-<!-- lint-infra-ignore start: 2026-12-25 (#14421) — historical May 2026 plan prose superseded by full-root apply-sentry-infra.yml (ADR-328); path pinned by apps/web-platform/infra/uptime-alerts.tf -->
+<!-- lint-infra-ignore start: 2026-12-25 (#14421) — historical May 2026 prose superseded by #6582 / ADR-328 (see Historical note above) -->
 Standard ship flow. After merge to main, **the operator** runs `terraform apply` in `apps/web-platform/infra/sentry/` AND `apps/web-platform/infra/` to materialize the new resources. (Cron monitors auto-apply; uptime monitors do not, per the existing workflow's `-target=` scope.)
 
 Post-apply, runbook the operator through TS-4/5/6 to confirm the resources are live and reporting.
@@ -324,7 +324,7 @@ Post-apply, runbook the operator through TS-4/5/6 to confirm the resources are l
 ## Open Questions / Deferred
 
 - **Q1:** Should we also add a `sentry_uptime_monitor` on `https://www.soleur.ai/changelog/` (in addition to apex+changelog)? **Decision:** No, deferred. The apex+www pair plus the one deep path covers the "apex breaks but www works" and "root 200 but content 404" classes. A second deep-path probe on www adds marginal signal and a 4th line item to the Sentry dashboard noise. Re-evaluate after 30 days of operating data.
-<!-- lint-infra-ignore start: 2026-12-25 (#14421) — historical May 2026 plan prose superseded by full-root apply-sentry-infra.yml (ADR-328); path pinned by apps/web-platform/infra/uptime-alerts.tf -->
+<!-- lint-infra-ignore start: 2026-12-25 (#14421) — historical May 2026 prose superseded by #6582 / ADR-328 (see Historical note above) -->
 - **Q2:** Should we extend `.github/workflows/apply-sentry-infra.yml` to auto-apply uptime monitors? **Decision:** Deferred per `wg-when-deferring-a-capability-create-a`. Open a follow-up issue post-merge titled "auto-apply sentry_uptime_monitor in apply-sentry-infra.yml" and capture the same `-target=` enumeration pattern. Why deferred: extending CI is its own review surface (gate-call-graph closure, kill-switch coverage) and would bloat this PR's diff. The operator-driven apply path is documented in the new file's header.
 <!-- lint-infra-ignore end -->
 - **Q3:** Should we add Slack/PagerDuty mechanisms to the Cloudflare notification policy? **Decision:** No, follow precedent. The existing `service_token_expiry` policy in `tunnel.tf` uses `email_integration` only. Same posture here. Multi-channel is an org-wide upgrade, not a per-policy decision.
