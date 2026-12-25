@@ -485,9 +485,11 @@ cmd_post() {
     exit 1
   fi
 
-  # Validate length (codepoint count as grapheme approximation)
+  # Validate length (codepoint count as grapheme approximation). Dropping UTF-8
+  # continuation bytes counts code points in any locale; `wc -m` counts bytes
+  # under LC_ALL=C.
   local char_count
-  char_count=$(printf '%s' "$text" | wc -m)
+  char_count=$(printf '%s' "$text" | LC_ALL=C tr -d '\200-\277' | wc -c)
   if (( char_count > 300 )); then
     echo "Error: Post exceeds 300 character limit (${char_count} characters)." >&2
     exit 1
