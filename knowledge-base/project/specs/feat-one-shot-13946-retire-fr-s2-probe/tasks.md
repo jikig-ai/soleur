@@ -20,9 +20,9 @@ The plan holds the exact text, commands and expected values. Rulings are in `dec
 
 ## 2. Commit B: small fixes
 
-- [ ] 2.1 TS-7: write the test, then `unparsedUnroutedEntries` in `sentry-cron-monitor-routing-parity.test.ts`
-- [ ] 2.2 Runbook: missing-field exception and lookup
-- [ ] 2.3 Learning (commit count and session error 8) and the review bullet
+- [x] 2.1 TS-7: write the test, then `unparsedUnroutedEntries` in `sentry-cron-monitor-routing-parity.test.ts`
+- [x] 2.2 Runbook: missing-field exception and lookup
+- [x] 2.3 Learning (commit count and session error 8) and the review bullet
 
 ## 3. Commit C: destroy the environment
 

@@ -193,9 +193,13 @@ workspace (`soleur:flag-set-role`) if needed, and roll back through the normal r
 after triage; never archive it.
 
 **Exception: `reason: repository-fork-fields-missing`.** GitHub's reply for a repository that is not explicitly public lacks
-`private`, `fork`, `forks_count` or `allow_forking`, or sends one in another type. Either the reply changed, or GitHub never sent
-the field for that repository (ADR-325, amendment of 2026-12-24, residual 5). It repeats in every new conversation on such a
-repository, and every restart of an idle one. The Action above does not apply. Leave the check, the `credential-broker` flag and
+`private`, `fork`, `forks_count` or `allow_forking`, or sends one in another type. There are three possible causes: the reply
+changed, GitHub never sent the field for that repository (ADR-325, amendment of 2026-12-24, residual 5), or a change to our own
+reply schema (`ScopedTokenReplySchema` in `server/github-app.ts`) dropped or retyped it. The missing field is not logged. To find
+the repository and its current settings, use the lookup under `chain-refused` (`stage: repository-fork-network`) below with this
+issue's id. It repeats in every new conversation on such a
+repository, and every restart of an idle one. The Action above does not apply, except its last sentence: resolve the Sentry issue
+after triage; never archive it. Leave the check, the `credential-broker` flag and
 the release as they are: changing any of them can give the session a token that never passed the fork-network check. Add the
 refusal to #13946, without the repository's name, and get a CTO ruling. Until then, turn the flag on for no further workspace.
 
@@ -257,10 +261,11 @@ These events reach Sentry under `feature:egress-chain` but page nobody. Read the
   Better Stack line is `Scoped installation token readback refused` with `reason: repository-fork-network` and
   `installationId`; neither names the repository or the failing condition.
   To find both for a production refusal, add `field=issue.id` to the events query, then read `conversationId` from the newest
-  event, the repository, and its settings (keep the name out of issues and pull requests):
+  event, the repository, and its settings (keep the name out of issues and pull requests). The first command reads the
+  newest event only, so its time should match the page; if it does not, a later refusal replaced the one that paged:
 
   ```bash
-  doppler run -p soleur -c prd -- scripts/sentry-issue.sh --latest-event <issue-id>
+  doppler run -p soleur -c prd -- scripts/sentry-issue.sh --latest-event --redact <issue-id>
   doppler run -p soleur -c prd -- bash -c 'psql "$DATABASE_URL_POOLER" -At -v ON_ERROR_STOP=1 -c "BEGIN TRANSACTION READ ONLY" -c "$0" -c "ROLLBACK"' \
     "SELECT w.repo_url, c.repo_url FROM public.conversations c JOIN public.workspaces w ON w.id = c.workspace_id WHERE c.id = '<conversationId>'"
   gh api "repos/<owner>/<repo>" --jq '{private, fork, forks_count, allow_forking}'
