@@ -32,6 +32,9 @@ const CHANNEL_TO_SECTION: Record<string, string> = {
 
 const X_TWEET_MAX = 280; // X hard limit; URLs count as 23 (t.co) — approximated below.
 const TCO_LEN = 23;
+// Bluesky hard limit; URLs count in full. Counted in code points, as
+// post_bluesky() does. Over it, the publisher refuses the post.
+const BLUESKY_MAX = 300;
 
 interface DistFile {
   name: string;
@@ -114,12 +117,27 @@ function tweetLen(tweet: string): number {
   return withoutUrls.length + urlCount * TCO_LEN;
 }
 
+function blueskyLength(body: string): number {
+  // extract_section drops `---` separator lines before posting.
+  const section = (extractSection(body, "Bluesky") ?? "")
+    .split("\n")
+    .filter((line) => line !== "---")
+    .join("\n")
+    .trim();
+  return [...section].length;
+}
+
 const files = loadActionableFiles();
 
 describe("distribution-content publish-format guard (status: scheduled|draft)", () => {
   test("guard self-check: CHANNEL_TO_SECTION covers the cron channels", () => {
     expect(Object.keys(CHANNEL_TO_SECTION)).toContain("x");
     expect(CHANNEL_TO_SECTION["linkedin-company"]).toBe("LinkedIn Company Page");
+  });
+
+  test("guard self-check: blueskyLength counts the whole multi-line section", () => {
+    const post = `${"x".repeat(249)}\n${"x".repeat(60)}—`;
+    expect(blueskyLength(`## Bluesky\n\n${post}\n\n---\n\n## Discord\n\nother`)).toBe(311);
   });
 
   if (files.length === 0) {
@@ -155,6 +173,16 @@ describe("distribution-content publish-format guard (status: scheduled|draft)", 
           `relative blog links in posted body (use https://soleur.ai/blog/...): ${relative.join(", ")}`,
         ).toEqual([]);
       });
+
+      if (f.channels.includes("bluesky")) {
+        test("Bluesky post is within the 300-character limit", () => {
+          const length = blueskyLength(f.body);
+          expect(
+            length,
+            `Bluesky section is ${length} characters; shorten it to ${BLUESKY_MAX} or fewer, keeping the link`,
+          ).toBeLessThanOrEqual(BLUESKY_MAX);
+        });
+      }
 
       if (f.channels.includes("x")) {
         const xSection = extractSection(f.body, "X/Twitter Thread");

@@ -774,12 +774,16 @@ post_bluesky() {
     return 3
   fi
 
+  # Refuse an over-long post instead of shortening it: the link sits at the end,
+  # so any cut drops it. Count code points by dropping UTF-8 continuation bytes;
+  # `wc -m` counts bytes under the C locale this runs in. Same count as cmd_post
+  # in bsky-community.sh. CI catches it earlier (distribution-content-format.test.ts).
   local char_count
-  char_count=$(printf '%s' "$content" | wc -m)
+  char_count=$(printf '%s' "$content" | LC_ALL=C tr -d '\200-\277' | wc -c)
   if (( char_count > 300 )); then
-    content=$(printf '%s' "$content" | cut -c1-297)
-    content="${content}..."
-    echo "Warning: Bluesky content truncated from ${char_count} to 300 characters." >&2
+    echo "Error: Bluesky post is ${char_count} characters, over the 300 limit. Not posted. Creating fallback issue." >&2
+    create_bluesky_fallback_issue "$file" "Not sent: the post is ${char_count} characters and Bluesky allows 300. Shorten it, keep the link, then post it."
+    return 1
   fi
 
   local stderr_file

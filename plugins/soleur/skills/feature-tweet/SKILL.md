@@ -88,7 +88,7 @@ Follow `knowledge-base/marketing/brand-guide.md` → `### X/Twitter` and its
 - **Bluesky shape + limit:** a **single post**, **300 characters total** for the
   whole `## Bluesky` section. The publisher (`post_bluesky`) posts the entire
   section as ONE Bluesky post — it does NOT split a numbered thread (no
-  `extract_tweets` equivalent), and truncates the section at 300 chars. So write
+  `extract_tweets` equivalent), and refuses a section over 300 chars. So write
   one self-contained post; do NOT use `2/`/`3/` prefixes here. Adapt the copy to
   Bluesky — do NOT clone the X hook verbatim: Bluesky carries no hashtags
   (brand-guide `### Bluesky`). Lead the same one buyer benefit in plainer register.

@@ -330,6 +330,59 @@ assert_eq "bluesky-gate-off-rc3" "3" \
 assert_eq "bluesky-empty-section-rc3" "3" \
   "$(BSKY_HANDLE=h BSKY_APP_PASSWORD=p BSKY_ALLOW_POST=true; export BSKY_HANDLE BSKY_APP_PASSWORD BSKY_ALLOW_POST; rc_of post_bluesky "$empty_fixture")"
 
+# --- Bluesky length: refuse over 300 characters, never shorten (#11450) ---
+# Every case runs under LC_ALL=C, the publisher's production locale, where
+# `wc -m` counts BYTES. Bluesky's limit is on characters, so the 300-character
+# fixture carries multi-byte characters: a byte count would refuse it.
+BSKY_ARGS_FILE="$SUITE_TMP/bsky-args"
+BSKY_ISSUE_FILE="$SUITE_TMP/bsky-issue"
+bsky_stub="$SUITE_TMP/bsky-stub.sh"
+printf '#!/usr/bin/env bash\nprintf "%%s" "$2" > "%s"\n' "$BSKY_ARGS_FILE" > "$bsky_stub"
+
+# bsky_len_case <post text> -- drive the real post_bluesky, echo its rc.
+bsky_len_case() {
+  local fx="$SUITE_TMP/bsky-len.md"
+  rm -f "$BSKY_ARGS_FILE" "$BSKY_ISSUE_FILE"
+  printf -- '---\ntitle: "T"\n---\n\n## Bluesky\n\n%s\n' "$1" > "$fx"
+  (
+    export LC_ALL=C BSKY_HANDLE=h BSKY_APP_PASSWORD=p BSKY_ALLOW_POST=true
+    # shellcheck disable=SC2034  # read by the sourced post_bluesky and its fallback issue
+    BSKY_SCRIPT="$bsky_stub" CASE_NAME="Length case"
+    create_dedup_issue() { printf '%s\n%s\n' "$1" "$2" > "$BSKY_ISSUE_FILE"; }
+    rc_of post_bluesky "$fx"
+  )
+}
+x_run() { printf 'x%.0s' $(seq 1 "$1"); }
+
+# Two lines, 311 characters, neither line over 297: the shape of the
+# 10 November post, which a per-line cut left whole and then lengthened.
+long_multi="$(x_run 249)"$'\n'"$(x_run 61)"
+assert_eq "bluesky-over-limit-rc1" "1" "$(bsky_len_case "$long_multi")"
+assert_eq "bluesky-over-limit-not-sent" "absent" "$([[ -e "$BSKY_ARGS_FILE" ]] && echo sent || echo absent)"
+assert_contains "bluesky-over-limit-issue-names-count" "$(cat "$BSKY_ISSUE_FILE" 2>/dev/null)" "311 characters"
+assert_contains "bluesky-over-limit-issue-keeps-text" "$(cat "$BSKY_ISSUE_FILE" 2>/dev/null)" "$long_multi"
+
+assert_eq "bluesky-301-rc1" "1" "$(bsky_len_case "$(x_run 301)")"
+assert_eq "bluesky-301-not-sent" "absent" "$([[ -e "$BSKY_ARGS_FILE" ]] && echo sent || echo absent)"
+
+exact_300="$(x_run 298)—’"
+assert_eq "bluesky-300-multibyte-rc0" "0" "$(bsky_len_case "$exact_300")"
+assert_eq "bluesky-300-multibyte-sent-whole" "$exact_300" "$(cat "$BSKY_ARGS_FILE" 2>/dev/null)"
+
+# The poster applies the same limit, so it must count the same way. Its session
+# call is stubbed: reaching it means the length check let the text through.
+bsky_poster_case() {
+  (
+    export LC_ALL=C BSKY_HANDLE=h BSKY_APP_PASSWORD=p BSKY_ALLOW_POST=true
+    # shellcheck source=../plugins/soleur/skills/community/scripts/bsky-community.sh
+    source "$REPO_ROOT/plugins/soleur/skills/community/scripts/bsky-community.sh"
+    create_session() { echo "session-reached"; exit 0; }
+    cmd_post "$1"
+  ) 2>&1 || true
+}
+assert_eq "bsky-poster-300-multibyte-passes" "session-reached" "$(bsky_poster_case "$exact_300")"
+assert_contains "bsky-poster-301-refused" "$(bsky_poster_case "$(x_run 301)")" "(301 characters)"
+
 rm -f "$full_fixture" "$empty_fixture"
 
 # ============================================================
