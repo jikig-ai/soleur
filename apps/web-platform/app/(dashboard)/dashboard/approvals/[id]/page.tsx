@@ -53,10 +53,11 @@ export default async function ApprovalPage({ params }: { params: Promise<{ id: s
   const read = readStoredApproval(row);
   if (read.kind === "unverifiable") {
     // Fail closed (no Approve/Deny below), and never silently (CTO F62): a key fault is the gate's own alert; any other cause
-    // means the stored action no longer re-hashes to the bound one. Ids and the cause token only.
+    // means the stored action no longer re-hashes to the bound one, except `superseded` (#14595), which is no fault. Ids and the
+    // cause token only.
     if (read.cause === "key-unavailable") {
       reportApprovalOp("keyUnavailable", null, { approvalId: id, userId: user.id, toolName: row.tool_name, extra: { code: "key_unavailable", stage: "landing" } });
-    } else {
+    } else if (read.cause !== "superseded") {
       reportApprovalOp("landingUnverifiable", null, { approvalId: id, userId: user.id, toolName: row.tool_name, extra: { cause: read.cause } });
     }
   }

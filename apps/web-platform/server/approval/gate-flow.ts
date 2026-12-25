@@ -28,12 +28,14 @@ import {
   canonicalizeAction,
   type CanonicalAction,
   type CanonicalValue,
+  WorkflowRefError,
+  type WorkflowRefCode,
 } from "./canonical";
 import { computeActionHash } from "./hash-key";
 import type { ApprovalToolName } from "./tools";
 import { isVerifiedRequester } from "./card-visibility";
 import type { ApprovalGateDeps } from "./gate-types";
-import { putGrant } from "./grants";
+import { APPROVAL_ABORTED_SPENT_DENY, putGrant } from "./grants";
 import { logApprovalMarker, reportApprovalOp, type ApprovalOpContext } from "./ops";
 import { renderApprovalView } from "./render";
 import { approvalRequestFrame } from "./card-frame";
@@ -42,13 +44,13 @@ import { isObj } from "./is-obj";
 
 // Static deny texts: no tool input, no database text. The agent reads these.
 export const APPROVAL_PENDING_DENY =
-  "This action needs the workspace Owner's approval. The request is saved for the Owner. Do not retry now. Once the user says it is approved, call this tool again with byte-identical arguments (a regenerated or reworded body is a different action and needs a new approval). Tell the user the action was not performed yet.";
+  "This action needs the workspace Owner's approval. The request is saved for the Owner. Do not retry now. Once the user says it is approved, call this tool again with byte-identical arguments (a regenerated or reworded body is a different action and needs a new approval). For a workflow start, the approval also covers the commit the branch or tag points to. If that changes, a new request is needed. Tell the user the action was not performed yet.";
 export const APPROVAL_REJECTED_DENY =
   "The workspace Owner denied this action, so it was not performed. Do not retry or rephrase it. Tell the user and ask how they want to proceed.";
 export const APPROVAL_EXPIRED_DENY =
   "The approval request expired before it was used, so the action was not performed. Do not retry unless the user asks. Tell the user the action was not performed and ask how they want to proceed.";
 export const APPROVAL_CONSUME_REJECTED_DENY =
-  "The approval could not be applied to this call (the arguments changed, or it was already used), so the action was not performed. An approval covers byte-identical arguments, and for a push also the commit the server derives from the workspace HEAD. Do not retry with different arguments. Tell the user the exact action needs a new approval.";
+  "The approval could not be applied to this call (the arguments changed, or it was already used), so the action was not performed. An approval covers byte-identical arguments, and for a push also the commit the server derives from the workspace HEAD, and for a workflow start the commit the branch or tag points to. Do not retry with different arguments. Tell the user the exact action needs a new approval.";
 export const APPROVAL_PRINCIPAL_CHANGED_DENY =
   "The approval can no longer be applied because workspace membership or roles changed after it was granted, so the action was not performed. Do not retry. Tell the user the action needs a new approval from a current workspace Owner.";
 /** A database cap refused the request (per conversation, per workspace or per requester): nothing was saved. */
@@ -56,16 +58,43 @@ export const APPROVAL_TOO_MANY_PENDING_DENY =
   "Too many approval requests are already waiting for a workspace Owner, so this one was not saved and the action was not performed. Do not retry on your own. Tell the user that a workspace Owner must approve or decline waiting requests in the inbox, or wait for them to expire (within 24 hours), then ask how they want to proceed.";
 /** The session's own cap (`MAX_PENDING_GATES` in permission-callback.ts): cards held plus slots reserved. */
 export const APPROVAL_SESSION_FULL_DENY =
-  "Too many approvals are already waiting or being prepared in this session, so this action was not performed. Do not retry on your own. Tell the user that a place opens when one of them is answered, declined, times out or ends without a card (some can only be decided by a workspace Owner), then ask whether to retry. If a workspace Owner already approved this exact action, this refusal did not use that approval: until it expires or is withdrawn, it applies when the action is repeated with identical arguments (for a push, also the same commit).";
+  "Too many approvals are already waiting or being prepared in this session, so this action was not performed. Do not retry on your own. Tell the user that a place opens when one of them is answered, declined, times out or ends without a card (some can only be decided by a workspace Owner), then ask whether to retry. If a workspace Owner already approved this exact action, this refusal did not use that approval: until it expires or is withdrawn, it applies when the action is repeated with identical arguments (for a push or a workflow start, also the same commit).";
 export const APPROVAL_ABORTED_DENY =
   "The session ended before the approval was applied, so the action was not performed. The request stays saved for the workspace Owner. Do not retry unless the user asks.";
-/** The abort landed AFTER the approval was consumed: the request is no longer saved, it is spent. */
-export const APPROVAL_ABORTED_SPENT_DENY =
-  "The session ended after the approval was used but before the action ran, so the action was not performed and that approval is spent. Do not retry unless the user asks; the action needs a new approval.";
 export const APPROVAL_UNAVAILABLE_DENY =
   "Approval is unavailable right now, so the action was not performed. Do not retry in this conversation. Tell the user the action was not performed.";
 export const APPROVAL_INVALID_INPUT_DENY =
   "The arguments for this action cannot be approved as given (a field is missing, invalid or not part of the action, or a text holds a character that cannot be saved: a null character or half of an emoji), so it was not performed. Correct only that and call this tool once more; never remove, shorten or invent a required disclosure. If it is refused again, stop and tell the user.";
+
+const GITHUB_UNUSABLE = {
+  message:
+    "GitHub could not be reached or did not give a usable answer. Nothing was started. Tell the user they can ask again in a few minutes. If it keeps failing, they should check the GitHub connection in Settings.",
+  op: "bindFailed",
+  decision: "approval bind failed",
+} as const;
+/**
+ * What the agent reads and what is reported when a workflow's branch or tag gives no commit (#14595). A name is the user's to
+ * correct (warn); a failed read is a server fault. `aborted` has no row: it is the ended session's own text.
+ */
+const WORKFLOW_REF_DENY: Record<
+  Exclude<WorkflowRefCode, "aborted">,
+  { message: string; op: "invalidInput" | "bindFailed"; decision: string }
+> = {
+  ref_not_found: {
+    message:
+      "That is not a branch or tag name that can be used here. Nothing was started. Ask the user for the short name. A full refs/ path or a commit does not work.",
+    op: "invalidInput",
+    decision: "workflow ref not usable",
+  },
+  ref_ambiguous: {
+    message: "A branch and a tag share this name. Nothing was started. Ask the user to rename one or choose another.",
+    op: "invalidInput",
+    decision: "workflow ref not usable",
+  },
+  no_installation: GITHUB_UNUSABLE,
+  github_timeout: GITHUB_UNUSABLE,
+  github_failed: GITHUB_UNUSABLE,
+};
 
 /**
  * Tools with no named compliance field among their inputs: the agent may correct text it wrote itself. Free text can still
@@ -301,8 +330,18 @@ export async function runApprovalGate(a: RunApprovalGateArgs): Promise<Permissio
     // 1. The fields the model cannot supply but the executed action depends on.
     let derived: Awaited<ReturnType<ApprovalGateDeps["resolveServerDerived"]>>;
     try {
-      derived = await a.approval.resolveServerDerived(a.toolName, snapshot);
+      derived = await a.approval.resolveServerDerived(a.toolName, snapshot, signal);
     } catch (err) {
+      if (err instanceof WorkflowRefError) {
+        if (err.code === "aborted" || aborted()) return denyAborted();
+        const refused = WORKFLOW_REF_DENY[err.code];
+        const { code, stage, status } = err;
+        // `describeError` keeps the code only; where the read failed is a closed stage and a number, never GitHub's text.
+        const extra = refused.op === "invalidInput" ? { stage: "bind", code } : { code, stage, status };
+        reportApprovalOp(refused.op, refused.op === "invalidInput" ? null : err, { ...op, extra });
+        a.logDecision(a.toolName, "deny", refused.decision);
+        return deny(refused.message);
+      }
       // Only email_reply raises this (gate.ts): the reply target the model named is not usable. Not a server fault.
       if (err instanceof ApprovalCanonicalError && err.code === "invalid_input") {
         reportApprovalOp("invalidInput", null, { ...op, extra: { stage: "bind" } });

@@ -23,9 +23,10 @@ export interface ApprovalGateDeps {
   grants: ExecutionGrants;
   /**
    * Fields the model cannot supply and the executed action depends on (email_reply recipient, repository, workspace
-   * HEAD). A throw denies: an action whose bound fields cannot be resolved is never approvable.
+   * HEAD, the commit behind a workflow's branch or tag). A throw denies: an action whose bound fields cannot be resolved is
+   * never approvable. `signal` is the session's: an aborted session stops a read that is still running.
    */
-  resolveServerDerived(toolName: string, snapshot: Record<string, unknown>): Promise<ServerDerived | undefined>;
+  resolveServerDerived(toolName: string, snapshot: Record<string, unknown>, signal?: AbortSignal): Promise<ServerDerived | undefined>;
   /** Create-or-find the live request; an already-approved live row is consumed at once (service client). */
   submit(p: CreateApprovalParams): Promise<SubmitResult>;
   /** One indexed read of the row status; null = not found (treated as still pending by the wait loop). */

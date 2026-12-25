@@ -69,7 +69,7 @@ vi.mock("@/server/workspace-resolver", () => ({ resolveCurrentWorkspaceId: vi.fn
 import { createApprovalGateDeps } from "@/server/approval/gate";
 import { runApprovalGate, APPROVAL_UNAVAILABLE_DENY } from "@/server/approval/gate-flow";
 import { ExecutionGrants } from "@/server/approval/grants";
-import { ApprovalCanonicalError, canonicalizeAction } from "@/server/approval/canonical";
+import { ApprovalCanonicalError, canonicalizeAction, WorkflowRefError } from "@/server/approval/canonical";
 import { computeActionHash } from "@/server/approval/hash-key";
 import { buildKbShareTools } from "@/server/kb-share-tools";
 import type { ApprovalRpcClient, RpcResult } from "@/server/approval/service";
@@ -140,23 +140,29 @@ function tenantFake(): TenantFake {
   return t;
 }
 
+/** The commit the injected resolver answers with; different from HEAD so a workflow start can never pass on the workspace's own commit. */
+const REF_COMMIT = "c".repeat(40);
+
 function makeDeps(over: Partial<Parameters<typeof createApprovalGateDeps>[0]> = {}) {
   const grants = new ExecutionGrants();
   const rpc = rpcRecorder(() => ({ data: null, error: null }));
   const tenant = tenantFake();
   const headSha = vi.fn(async (_p: string) => HEAD);
+  const workflowRefSha = vi.fn(async (_a: unknown) => REF_COMMIT);
   const deps = createApprovalGateDeps({
     userId: USER_ID,
     workspaceId: WORKSPACE_ID,
     repoSlug: REPO,
     workspacePath: "/tmp/ws-gate-deps",
+    installationId: 77,
     grants,
     serviceClient: () => rpc.client,
     tenantClient: tenant.client,
     headSha,
+    workflowRefSha,
     ...over,
   });
-  return { deps, grants, rpc, tenant, headSha };
+  return { deps, grants, rpc, tenant, headSha, workflowRefSha };
 }
 
 describe("createApprovalGateDeps: the grants object", () => {
@@ -333,11 +339,31 @@ describe("createApprovalGateDeps: resolveServerDerived", () => {
     expect(headSha).toHaveBeenCalledWith("/tmp/ws-gate-deps");
   });
 
-  it("PR and workflow trigger: the connected repository only", async () => {
-    const { deps, headSha } = makeDeps();
+  it("PR: the connected repository only", async () => {
+    const { deps, headSha, workflowRefSha } = makeDeps();
     expect(await deps.resolveServerDerived(TOOLS.createPr, {})).toEqual({ repo: REPO });
-    expect(await deps.resolveServerDerived(TOOLS.triggerWorkflow, {})).toEqual({ repo: REPO });
     expect(headSha).not.toHaveBeenCalled();
+    expect(workflowRefSha).not.toHaveBeenCalled();
+  });
+
+  it("workflow trigger: the repository and the commit the named branch or tag points to, read on GitHub, never the workspace HEAD", async () => {
+    const { deps, headSha, workflowRefSha } = makeDeps();
+    const signal = new AbortController().signal;
+    expect(await deps.resolveServerDerived(TOOLS.triggerWorkflow, { workflow_id: 1, ref: "release" }, signal)).toEqual({ repo: REPO, headSha: REF_COMMIT });
+    const [owner, repo] = REPO.split("/");
+    expect(workflowRefSha.mock.calls).toEqual([[{ installationId: 77, owner, repo, ref: "release", signal }]]);
+    expect(headSha).not.toHaveBeenCalled();
+  });
+
+  it("workflow trigger: a name that does not resolve is rethrown as it is, so there is no request without a commit", async () => {
+    const refused = new WorkflowRefError({ code: "ref_ambiguous" });
+    const { deps } = makeDeps({ workflowRefSha: () => Promise.reject(refused) });
+    await expect(deps.resolveServerDerived(TOOLS.triggerWorkflow, { ref: "v1" })).rejects.toBe(refused);
+  });
+
+  it("workflow trigger: without the seam the real resolver runs, with the session's installation", async () => {
+    const { deps } = makeDeps({ workflowRefSha: undefined, installationId: null });
+    await expect(deps.resolveServerDerived(TOOLS.triggerWorkflow, { ref: "main" })).rejects.toMatchObject({ name: "WorkflowRefError", code: "no_installation" });
   });
 
   it("push / PR / trigger with NO connected repository throw (nothing to bind)", async () => {
@@ -384,7 +410,7 @@ describe("createApprovalGateDeps: the DEFAULT workspace HEAD reader (real git, n
     const b = repo(2);
     expect(a.head).not.toBe(b.head);
     const deps = (dir: string) =>
-      createApprovalGateDeps({ userId: USER_ID, workspaceId: WORKSPACE_ID, repoSlug: REPO, workspacePath: dir, grants: new ExecutionGrants(), tenantClient: tenantFake().client });
+      createApprovalGateDeps({ userId: USER_ID, workspaceId: WORKSPACE_ID, repoSlug: REPO, workspacePath: dir, installationId: 1, grants: new ExecutionGrants(), tenantClient: tenantFake().client });
     expect(await deps(a.dir).resolveServerDerived(TOOLS.pushBranch, { branch: "feat-x" })).toEqual({ repo: REPO, headSha: a.head });
     expect(await deps(b.dir).resolveServerDerived(TOOLS.pushBranch, { branch: "feat-x" })).toEqual({ repo: REPO, headSha: b.head });
   });
@@ -392,12 +418,12 @@ describe("createApprovalGateDeps: the DEFAULT workspace HEAD reader (real git, n
   it("a workspace that is not a git repository (or has no commit) is not approvable: the resolver throws", async () => {
     const empty = mkdtempSync(join(tmpdir(), "gate-deps-nogit-"));
     roots.push(empty);
-    const d = createApprovalGateDeps({ userId: USER_ID, workspaceId: WORKSPACE_ID, repoSlug: REPO, workspacePath: empty, grants: new ExecutionGrants(), tenantClient: tenantFake().client });
+    const d = createApprovalGateDeps({ userId: USER_ID, workspaceId: WORKSPACE_ID, repoSlug: REPO, workspacePath: empty, installationId: 1, grants: new ExecutionGrants(), tenantClient: tenantFake().client });
     await expect(d.resolveServerDerived(TOOLS.pushBranch, {})).rejects.toThrow();
   });
 
   const depsFor = (dir: string) =>
-    createApprovalGateDeps({ userId: USER_ID, workspaceId: WORKSPACE_ID, repoSlug: REPO, workspacePath: dir, grants: new ExecutionGrants(), tenantClient: tenantFake().client });
+    createApprovalGateDeps({ userId: USER_ID, workspaceId: WORKSPACE_ID, repoSlug: REPO, workspacePath: dir, installationId: 1, grants: new ExecutionGrants(), tenantClient: tenantFake().client });
   const bindingFor = (dir: string) => depsFor(dir).resolveServerDerived(TOOLS.pushBranch, { branch: "feat-x" });
 
   it("ADR-309 9b: a planted .git/commondir naming another repository does not redirect the bound sha (control: git itself is redirected)", async () => {

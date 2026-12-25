@@ -37,7 +37,7 @@ const KAT: Readonly<Record<string, string>> = {
   [TOOLS.emailSuppress]: "5fb993f65a977aea85990d325bd4dc3a3912c7da8eff792fd8fa30645780056c",
   [TOOLS.pushBranch]: "b10eb3d7ec0c486d6791b04ea831c4e7344337e65b3b4d6ad560e8a98101e018",
   [TOOLS.createPr]: "7276ba8757cf4d83f09c38e6996497925417507604b8cd2fae55350f7dd48e8f",
-  [TOOLS.triggerWorkflow]: "791b6960d454b2f8fce504fe3ac4a866d8a162d2269cc9f7b46b87a25631d6b4",
+  [TOOLS.triggerWorkflow]: "eafaa9d1f45680c105291c1e4292b76eeabb7973c6c740c691b2fc1a9a97b82f", // #14595: now binds the commit of `ref`
   [TOOLS.kbShareCreate]: "0bd74cf8ae8ce885dce3e5d9f294c517b939a8f80450e48fc5c99f8babe299c6",
   [TOOLS.setAutonomous]: "1edd098308cdd7c5dd873c02d3e66d0d8c514d56a00bff8652f894b5aa201265",
   "vend:git-push": "22cc286ee7c91c2810b2d92167bbae50b709c566c11401d8dedb7fa2dd41b00a",

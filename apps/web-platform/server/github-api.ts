@@ -51,6 +51,7 @@ async function fetchWithRetry(
   url: string,
   init: RequestInit,
   callerSignal?: AbortSignal,
+  maxRetries: number = MAX_RETRIES,
 ): Promise<Response> {
   // Self-enforcing chokepoint: a future caller that skips githubApiUrl() still
   // cannot reach fetch with an unpinned URL — the last line before egress
@@ -60,7 +61,7 @@ async function fetchWithRetry(
   let lastError: Error | null = null;
   // The cc read tools (redirect: "manual") may hold a PRIVATE repo's name in the URL: their retry breadcrumbs carry no url.
   const logUrl = init?.redirect === "manual" ? {} : { url };
-  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
     // A caller that has given up (a staging deadline, #8623) gets no further
     // attempts — without this a deadline would leave the retry loop running on.
     if (callerSignal?.aborted) {
@@ -76,7 +77,7 @@ async function fetchWithRetry(
         signal: callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout,
       });
       // Retry on 5xx (GitHub transient errors)
-      if (response.status >= 500 && attempt < MAX_RETRIES) {
+      if (response.status >= 500 && attempt < maxRetries) {
         lastError = new Error(`GitHub API ${response.status}`);
         // Drain response body to prevent socket keep-alive issues
         await response.text().catch(() => {});
@@ -90,7 +91,7 @@ async function fetchWithRetry(
       return response;
     } catch (err) {
       lastError = err instanceof Error ? err : new Error(String(err));
-      if (attempt < MAX_RETRIES && isRetryable(err) && !callerSignal?.aborted) {
+      if (attempt < maxRetries && isRetryable(err) && !callerSignal?.aborted) {
         log.warn(
           { attempt: attempt + 1, err: lastError.message, ...logUrl },
           "GitHub API fetch failed — retrying",
@@ -103,6 +104,13 @@ async function fetchWithRetry(
   }
   // TypeScript exhaustiveness guard — loop always exits via return or throw above
   throw lastError;
+}
+
+/** The installation token; a caller's signal also bounds the mint. Without one the call is the historical two-argument one. */
+function mintToken(installationId: number, signal?: AbortSignal): Promise<string> {
+  return signal
+    ? generateInstallationToken("customer", installationId, { signal })
+    : generateInstallationToken("customer", installationId);
 }
 
 /** Options of `githubApiGet`. `redirect: "manual"` makes any 3xx fail closed (see the call body). */
@@ -122,7 +130,7 @@ export async function githubApiGet<T = unknown>(
   opts?: GithubGetOpts,
 ): Promise<T> {
   const url = resolveApiUrl(path);
-  const token = await generateInstallationToken("customer", installationId);
+  const token = await mintToken(installationId, opts?.signal);
 
   const response = await fetchWithRetry(
     url,
@@ -174,6 +182,34 @@ export async function githubApiGetText(
   return response.text();
 }
 
+/** How far a single-send request got before it failed. */
+export type GitHubRequestPhase = "not_sent" | "sent" | "accepted";
+
+/**
+ * A `retry: false` request that failed without a non-2xx answer (that case keeps `GitHubApiError`). The message is static;
+ * the original error is the `cause`. Callers match by `name` and `phase`, not by `instanceof`.
+ */
+export class GitHubRequestPhaseError extends Error {
+  readonly phase: GitHubRequestPhase;
+  constructor(phase: GitHubRequestPhase, cause: unknown) {
+    super(`GitHub API request failed: ${phase}`, { cause });
+    this.name = "GitHubRequestPhaseError";
+    this.phase = phase;
+  }
+}
+
+/** Options of `githubApiPost`. Without them a call behaves as it always did. */
+export interface GithubPostOpts {
+  /** Abandons the token mint, the request, its retries and the body read. */
+  signal?: AbortSignal;
+  /** `false` sends the request once and reports how far it got (`GitHubRequestPhaseError`). Default true. */
+  retry?: boolean;
+  /** Error logs and messages carry the status only: no path, no GitHub text. */
+  scrub?: boolean;
+  /** A 3xx comes back as a failed answer instead of being followed with the token attached. */
+  redirect?: "manual";
+}
+
 /**
  * Make an authenticated POST (or other method) request to the GitHub API.
  * DELETE method is rejected unconditionally as a safety guard.
@@ -183,35 +219,52 @@ export async function githubApiPost<T = unknown>(
   path: string,
   body: Record<string, unknown>,
   method: string = "POST",
+  opts?: GithubPostOpts,
 ): Promise<T | null> {
   if (method.toUpperCase() === "DELETE") {
     throw new Error("DELETE method is not allowed from cloud agents");
   }
 
-  const url = resolveApiUrl(path);
-  const token = await generateInstallationToken("customer", installationId);
+  let phase: GitHubRequestPhase = "not_sent";
+  try {
+    const url = resolveApiUrl(path);
+    const token = await mintToken(installationId, opts?.signal);
 
-  const response = await fetchWithRetry(url, {
-    method: method.toUpperCase(),
-    headers: {
-      Authorization: `token ${token}`,
-      Accept: "application/vnd.github+json",
-      "X-GitHub-Api-Version": "2022-11-28",
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(body),
-  });
+    phase = "sent";
+    const response = await fetchWithRetry(
+      url,
+      {
+        method: method.toUpperCase(),
+        headers: {
+          Authorization: `token ${token}`,
+          Accept: "application/vnd.github+json",
+          "X-GitHub-Api-Version": "2022-11-28",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(body),
+        ...(opts?.redirect === "manual" ? { redirect: "manual" as const } : {}),
+      },
+      opts?.signal,
+      opts?.retry === false ? 0 : MAX_RETRIES,
+    );
 
-  if (!response.ok) {
-    await handleErrorResponse(response, path);
+    if (!response.ok) {
+      await handleErrorResponse(response, path, opts?.scrub);
+    }
+    phase = "accepted";
+
+    // 204 No Content (e.g., workflow_dispatch) returns no body
+    if (response.status === 204) {
+      return null;
+    }
+
+    return (await response.json()) as T;
+  } catch (err) {
+    if (opts?.retry !== false) throw err;
+    // A failed token mint can also throw GitHubApiError; its status is not an answer to THIS request.
+    if (phase === "sent" && err instanceof GitHubApiError) throw err;
+    throw new GitHubRequestPhaseError(phase, err);
   }
-
-  // 204 No Content (e.g., workflow_dispatch) returns no body
-  if (response.status === 204) {
-    return null;
-  }
-
-  return response.json() as Promise<T>;
 }
 
 /**

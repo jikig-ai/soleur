@@ -1792,6 +1792,7 @@ if it says the request is waiting for the Owner, say so and follow its instructi
           workspacePath,
           workflowRateLimiter,
           grants: approvalGrants,
+          sessionSignal: controller.signal,
         });
         platformTools.push(...github.tools);
         platformToolNames.push(...github.toolNames);
@@ -2342,6 +2343,7 @@ are the requirements to implement.`;
               workspaceId: activeWorkspaceId,
               repoSlug: repoOwner && repoName ? `${repoOwner}/${repoName}` : "",
               workspacePath,
+              installationId,
               grants: approvalGrants,
             }),
             // Closure captures `userId` from the enclosing runAgentSession

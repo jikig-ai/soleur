@@ -47,6 +47,9 @@ describe("runner registration census", () => {
     const block = createCanUseToolBlock("server/agent-runner.ts");
     expect(block).toMatch(new RegExp(String.raw`createApprovalGateDeps\(\{[\s\S]{0,600}?` + GRANTS_ARG.source));
     expect(runner).toMatch(new RegExp(String.raw`buildGithubTools\(\{[^}]*` + GRANTS_ARG.source, 's'));
+    // #14595: the workflow start needs the installation at the gate and the session's signal at the handler.
+    expect(block).toMatch(/createApprovalGateDeps\(\{[\s\S]{0,600}?\binstallationId,/);
+    expect(runner).toMatch(/buildGithubTools\(\{[^}]*\bsessionSignal: controller\.signal\b/s);
     expect(runner).toMatch(new RegExp(String.raw`buildKbShareTools\(\{[^}]*` + GRANTS_ARG.source, 's'));
     expect(runner).toMatch(new RegExp(String.raw`buildWorkspaceSettingsTools\(\{[^}]*` + GRANTS_ARG.source, 's'));
   });

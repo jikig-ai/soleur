@@ -107,7 +107,7 @@ afterEach(() => {
 describe("approval-grant-refused: registry", () => {
   it("is a warn op with its own op name and a unique static message; the reasons are a closed set", () => {
     expect(APPROVAL_OPS.grantRefused).toMatchObject({ op: "approval-grant-refused", level: "warn" });
-    expect(GRANT_REFUSED_REASONS).toEqual(["grant_missing", "workspace_changed", "commit_mismatch", "commit_unavailable", "grant_error"]);
+    expect(GRANT_REFUSED_REASONS).toEqual(["grant_missing", "workspace_changed", "commit_mismatch", "commit_unavailable", "grant_error", "ref_moved", "ref_unverified"]);
     const others: Array<{ op: string; message: string }> = Object.values(APPROVAL_OPS).filter((o) => o.op !== "approval-grant-refused");
     expect(others.some((o) => o.message === APPROVAL_OPS.grantRefused.message)).toBe(false);
   });

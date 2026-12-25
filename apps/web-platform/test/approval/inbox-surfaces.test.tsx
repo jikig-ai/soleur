@@ -8,7 +8,7 @@ import { countOutstandingActionRequired, mergeAndRank, type InboxItemRowData } f
 import { canonicalizeAction } from "@/server/approval/canonical";
 import { computeActionHash } from "@/server/approval/hash-key";
 import { enrichApprovalInboxRows } from "@/server/approval/inbox-enrich";
-import { APPROVAL_ID, CONVERSATION_ID, SAMPLES, TOOLS, WORKSPACE_ID } from "./fixtures";
+import { APPROVAL_ID, CONVERSATION_ID, SAMPLES, TOOLS, WORKSPACE_ID, withoutCommit } from "./fixtures";
 
 const mockPush = vi.fn();
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: mockPush }) }));
@@ -194,6 +194,19 @@ describe("enrichApprovalInboxRows (GET /api/inbox)", () => {
     tampered.fields.to = "someone.else@example.test";
     const [out] = await enrichApprovalInboxRows(client([stored({ canonical_action: tampered })]).c, [row()]);
     expect(out.title).toBe(STATIC_TITLE);
+  });
+
+  it("a pending workflow request saved without its commit falls back to the static title; a finished one keeps its text (#14595)", async () => {
+    const old = withoutCommit(canonicalizeAction(TOOLS.triggerWorkflow, SAMPLES[TOOLS.triggerWorkflow].input, SAMPLES[TOOLS.triggerWorkflow].server));
+    const oldRow = stored({
+      tool_name: TOOLS.triggerWorkflow,
+      canonical_action: old,
+      action_sha256: computeActionHash({ toolName: TOOLS.triggerWorkflow, workspaceId: WORKSPACE_ID, conversationId: CONVERSATION_ID, action: old }),
+    });
+    const [superseded] = await enrichApprovalInboxRows(client([oldRow]).c, [row()]);
+    expect(superseded.title).toBe(STATIC_TITLE);
+    const [finished] = await enrichApprovalInboxRows(client([{ ...oldRow, status: "consumed" }]).c, [row()]);
+    expect(finished.title).toBe("Released to your agent: start workflow 4242 on feat/pricing in example-org/example-repo");
   });
 
   it("keeps the static title for a scrubbed row, and for a row the viewer cannot read (RLS returns nothing)", async () => {

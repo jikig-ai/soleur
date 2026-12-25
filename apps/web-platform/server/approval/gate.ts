@@ -20,6 +20,7 @@ import type { ExecutionGrants } from "./grants";
 import { consumeApproval, getApprovalStatus, submitApprovalRequest, type ApprovalRpcClient } from "./service";
 import { toApprovalRpcClient } from "./rpc-client";
 import type { WaitStatus } from "./waiters";
+import type { resolveWorkflowRefCommit } from "../workflow-ref";
 import { readWorkspaceHeadSha, WorkspaceHeadUnreadable } from "./workspace-head";
 
 /**
@@ -62,6 +63,8 @@ export interface CreateApprovalGateDepsArgs {
   /** `owner/name` of the connected repository, or "" when none is connected. */
   repoSlug: string;
   workspacePath: string;
+  /** The connected GitHub installation, for the commit behind a workflow's branch or tag; null = none, which denies that tool. */
+  installationId: number | null;
   /** The execution grants: one per user message in agent-runner, one per Query in the cc dispatcher; shared with the tool builders. */
   grants: ExecutionGrants;
   /** Test seams. */
@@ -69,6 +72,7 @@ export interface CreateApprovalGateDepsArgs {
   serviceClient?: () => ApprovalRpcClient;
   tenantClient?: () => Promise<TenantLike | null>;
   headSha?: (workspacePath: string) => Promise<string>;
+  workflowRefSha?: typeof resolveWorkflowRefCommit;
   /** Push/email dispatch for a newly created request; false = nothing reached the Owner. */
   notifyRequested?: (approvalId: string, workspaceId: string, expiresAt: string | null) => Promise<boolean>;
 }
@@ -79,6 +83,9 @@ export function createApprovalGateDeps(args: CreateApprovalGateDepsArgs): Approv
   const tenant = (): Promise<TenantLike | null> =>
     args.tenantClient ? args.tenantClient() : (getFreshTenantClient(args.userId) as unknown as Promise<TenantLike | null>);
   const headSha = args.headSha ?? gitHeadSha;
+  // Imported on use: the GitHub App client stays out of the module graph of everything that only builds a gate.
+  const workflowRefSha: typeof resolveWorkflowRefCommit =
+    args.workflowRefSha ?? (async (a) => (await import("../workflow-ref")).resolveWorkflowRefCommit(a));
   const requireRepo = (): string => {
     if (!args.repoSlug) throw new Error("no connected repository to bind");
     return args.repoSlug;
@@ -89,7 +96,7 @@ export function createApprovalGateDeps(args: CreateApprovalGateDepsArgs): Approv
     workspaceId: args.workspaceId,
     grants: args.grants,
 
-    async resolveServerDerived(toolName, snapshot): Promise<ServerDerived | undefined> {
+    async resolveServerDerived(toolName, snapshot, signal): Promise<ServerDerived | undefined> {
       switch (toolName) {
         case "mcp__soleur_platform__email_reply": {
           // The recipient is the stored sender of the inbound item, owner-scoped, exactly as the handler derives it.
@@ -109,8 +116,13 @@ export function createApprovalGateDeps(args: CreateApprovalGateDepsArgs): Approv
         case "mcp__soleur_platform__github_push_branch":
           return { repo: requireRepo(), headSha: await headSha(args.workspacePath) };
         case "mcp__soleur_platform__create_pull_request":
-        case "mcp__soleur_platform__github_trigger_workflow":
           return { repo: requireRepo() };
+        case "mcp__soleur_platform__github_trigger_workflow": {
+          const slug = requireRepo();
+          const [owner = "", repo = ""] = slug.split("/");
+          const headSha = await workflowRefSha({ installationId: args.installationId, owner, repo, ref: snapshot.ref, signal });
+          return { repo: slug, headSha };
+        }
         default:
           return undefined;
       }

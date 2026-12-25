@@ -24,6 +24,7 @@ import {
   WORKSPACE_ID,
   makeLabelerClient,
   type FakeLabelerWorld,
+  withoutCommit,
 } from "./fixtures";
 
 const h = vi.hoisted(() => ({
@@ -287,6 +288,39 @@ describe("rendering", () => {
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  describe("a workflow request saved before its commit was part of the approval (#14595)", () => {
+    const old = withoutCommit(canonicalizeAction(TOOLS.triggerWorkflow, SAMPLES[TOOLS.triggerWorkflow].input, SAMPLES[TOOLS.triggerWorkflow].server));
+    const oldRow = (over: Parameters<typeof stored>[0] = {}) =>
+      stored({
+        tool_name: TOOLS.triggerWorkflow,
+        canonical_action: old,
+        action_sha256: computeActionHash({ toolName: TOOLS.triggerWorkflow, workspaceId: WORKSPACE_ID, conversationId: CONVERSATION_ID, action: old }),
+        ...over,
+      });
+
+    it("pending: the fixed text, no Approve button, and no fault report", async () => {
+      h.row.value = oldRow();
+      render(await run());
+      expect(screen.getByTestId("approval-unverifiable")).toBeTruthy();
+      expect(screen.queryAllByRole("button")).toHaveLength(0);
+      expect(h.report).not.toHaveBeenCalled();
+    });
+
+    it("pending and changed since: still a hash fault that is reported", async () => {
+      h.row.value = oldRow({ action_sha256: "0".repeat(64) });
+      render(await run());
+      expect(h.report).toHaveBeenCalledWith("landingUnverifiable", null, expect.objectContaining({ extra: { cause: "hash-mismatch" } }));
+    });
+
+    it("approved: Revoke stays and the commit reads as not recorded", async () => {
+      h.row.value = oldRow({ status: "approved", decided_at: "2026-10-28T10:01:00Z", decided_by: USER_ID });
+      render(await run());
+      expect(screen.getByRole("button", { name: "Revoke approval" })).toBeTruthy();
+      expect(document.body.textContent).toContain("Not recorded");
+      expect(h.report).not.toHaveBeenCalled();
+    });
   });
 
   it("a row for a different conversation than the one it was hashed for does not verify either", async () => {
