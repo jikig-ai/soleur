@@ -1177,6 +1177,16 @@ if [[ ! -f "$_REL_LIB" ]]; then
   echo "summary still reported green." >&2
   exit 2
 fi
+# The lists the two declaration libs own must come from them. `declare -p` also answers for a string exported by the
+# caller, so one left in a shell would stand in for a suite's declaration, and the derive cache would store the result
+# under a key that does not name it. Only these names: suites read other AFFECTED_ variables (AFFECTED_TESTS_SUT).
+for _rel_v in $(compgen -v AFFECTED_ || true); do
+  case "$_rel_v" in
+    *[!A-Za-z0-9_]*) ;;   # bash 3.2 lists exported names that are no identifiers; `unset -v` would fail on one
+    AFFECTED_*_PATHS|AFFECTED_CONSUMED_EDGES) unset -v "$_rel_v" ;;
+  esac
+done
+unset -v ALWAYS_ON_SUITES CLOSURE_LEAF_FILES _rel_v
 # shellcheck source=scripts/lib/test-relevance-paths.sh
 source "$_REL_LIB"
 
@@ -1234,6 +1244,7 @@ fi
 # reaches `_diff_edge_hit` OUTSIDE the `_AFF_LIB_OK` gate for hand-placed
 # `^glob:` relevance entries.
 _AFF_GLOB_LIB="$(dirname "${BASH_SOURCE[0]}")/lib/affected-glob.sh"
+unset -f _affected_glob_split 2>/dev/null || true   # an exported function must not stand in for an absent lib
 if [[ -f "$_AFF_GLOB_LIB" ]]; then
   # shellcheck source=scripts/lib/affected-glob.sh
   source "$_AFF_GLOB_LIB" || true
@@ -1249,6 +1260,8 @@ fi
 # plain-classify arm. The lib itself is advisory-only — every failure falls back to a fresh derive.
 _ADC_LIB="$(dirname "${BASH_SOURCE[0]}")/lib/test-affected-derive-cache.sh"
 _ADC_LIB_OK=0
+_ADC_REC=0   # an exported 1 would switch recording on in a run that has no cache lib to reset it
+unset -f _affected_classify_cached 2>/dev/null || true   # an exported function must not stand in for an absent lib
 if [[ -f "$_ADC_LIB" ]]; then
   # shellcheck source=scripts/lib/test-affected-derive-cache.sh
   source "$_ADC_LIB" || true
@@ -3571,8 +3584,8 @@ fi
 # through eval (the linter uses the same idiom), and per-registration state is
 # ordinal-indexed on `_shard_ordinal`.
 
-# ANY change from here through `_affected_derive` must keep selection byte-identical: run
-# `bash scripts/affected-prepass-bench.sh --base <rev>` (exit 0 required; ADR-242 decision 16).
+# ANY change from here through `_affected_derive` must keep selection byte-identical. ADR-242 decision 16 owns the proof:
+# `bash scripts/affected-prepass-bench.sh --base <rev>` (exit 0), or the per-file and whole-stream comparison of its #13221 amendment.
 _AC_CLASS=""
 # bash >= 5.2 turns `patsub_replacement` on (`&` in a `${v//pat/repl}` replacement expands to the match), which
 # made a captured value containing `&` resolve differently from bash 3.2. Off = literal everywhere. It applies
@@ -3627,7 +3640,7 @@ _affected_resolve_edges() {
 # (degrade-never-block, the _AFF_LIB class of contract). The `[[ -d "$PWD" ]]` liveness probe
 # (_wt_missing_die) is named-exempt: it is not an edge input.
 _affected_probe() { # <e|f|d> <path> — evaluate the [[ -<k> path ]] test; record it when caching
-  local _k="$1" _pp="$2" _rc=0 _nl=$'\n'
+  local _k="$1" _pp="$2" _rc=0
   case "$_k" in
     e) [[ -e "$_pp" ]] || _rc=$? ;;
     f) [[ -f "$_pp" ]] || _rc=$? ;;
@@ -3636,19 +3649,14 @@ _affected_probe() { # <e|f|d> <path> — evaluate the [[ -<k> path ]] test; reco
   esac
   if (( ${_ADC_REC:-0} )); then
     case "$_pp" in
-      # An operand carrying \n or \t could never be written into a record faithfully — and via the
-      # _FE_PROBESETS slice it would split into FORGED entries on memo replay. Record nothing and
-      # poison the record so the store refuses it whole rather than write an under-recorded set.
-      *$'\n'*|*$'\t'*) _ADC_REC_BAD=1 ;;
-      *)
-        case "${_ADC_REC_PSET:-$_nl}" in
-          *"${_nl}${_k}|${_pp}${_nl}"*) : ;;   # same run, same answer — first record stands
-          *)
-            _ADC_REC_PSET+="${_k}|${_pp}${_nl}"
-            _ADC_REC_PROBES+=("${_k}"$'\t'"${_rc}"$'\t'"${_pp}")
-            ;;
-        esac
-        ;;
+      # An operand carrying \n or \t could never be written into a record faithfully, so poison the
+      # record: the store refuses it whole rather than write an under-recorded set. The one-field entry
+      # is the poison that TRAVELS: it lands in this file's _FE_PROBESETS slice, so every memo consumer
+      # replays it and its store refuses too.
+      *$'\n'*|*$'\t'*) _ADC_REC_BAD=1; _ADC_REC_PROBES+=("unrecordable") ;;
+      # Append only. A "seen already?" test here costs the whole list per probe, and it hid probes from the
+      # slice of the second file that made them (#13221); _adc_store drops the repeats once.
+      *) _ADC_REC_PROBES+=("${_k}"$'\t'"${_rc}"$'\t'"${_pp}") ;;
     esac
   fi
   return $_rc
@@ -3815,19 +3823,34 @@ _affected_add_edge() {
 # recursive; a path that escapes the repo root is dropped by the caller's
 # `-e` test (or by the leading-`/`/`..` rejection below).
 _affected_normpath() {
-  # Result via _NP, not stdout: this runs per extracted source line, and a
-  # command-substitution call would fork once per line for a transform that is
-  # pure bash except in the (rare) dotdot case.
+  # Result via _NP, not stdout: this runs per extracted token, and a command-substitution call would fork each time.
   _NP="$1"
   _NP="${_NP#./}"
-  local _i
+  local _i _pre _post _seg _out
   for _i in 1 2 3 4 5 6; do
+    case "$_NP" in *../*|*/..) ;; *) break ;; esac
     case "$_NP" in
-      *../*|*/..)
+      *[![:ascii:]]*|*$'\n'*)
+        # sed decides here: what `[^/]` matches in a non-ASCII byte depends on the locale.
         _NP="$(printf '%s' "$_NP" | sed -e 's|^\./||' -e 's|/\./|/|g' -e 's|[^/][^/]*/\.\./||g' -e 's|[^/][^/]*/\.\.$||')"
+        continue
         ;;
-      *) break ;;
     esac
+    # The same four expressions in bash, one pass each, INCLUDING what they leave alone: one pass never looks at text
+    # it has already produced, so it takes every second `..` of a run, and an empty segment (`a//..`) is not removed.
+    # Selection depends on both (the N rows of scripts/test-affected-derive.test.sh).
+    _NP="${_NP#./}"
+    _NP="${_NP//\/.\///}"
+    _out="" _post="$_NP"
+    while [[ "$_post" == *"/../"* ]]; do
+      _pre="${_post%%/../*}"; _post="${_post#*/../}"; _seg="${_pre##*/}"
+      if [[ -n "$_seg" ]]; then _out+="${_pre%"$_seg"}"; else _out+="$_pre/"; _post="../$_post"; fi
+    done
+    _NP="$_out$_post"
+    if [[ "$_NP" == *"/.." ]]; then
+      _pre="${_NP%/..}"; _seg="${_pre##*/}"
+      [[ -z "$_seg" ]] || _NP="${_pre%"$_seg"}"
+    fi
   done
 }
 
@@ -3844,15 +3867,19 @@ _affected_edge_token() {
   # `$(dirname …)` substitutions run BEFORE the quote-strip: the token may
   # legitimately carry quotes inside `$(dirname "$0")`, and stripping first
   # would cut it to `$(dirname` — which is how these tokens arrive.
-  _p="${_p//\$\(dirname \"\$\{BASH_SOURCE\[0\]\}\"\)/$_fdir}"
-  _p="${_p//\$\(dirname \"\$0\"\)/$_fdir}"
+  # Here and below, a plain string test in front of a pattern asks for a literal the pattern cannot match without.
+  # It only saves the match attempt; it must never be narrower than the pattern.
+  if [[ "$_p" == *'$(dirname "$'* ]]; then
+    _p="${_p//\$\(dirname \"\$\{BASH_SOURCE\[0\]\}\"\)/$_fdir}"
+    _p="${_p//\$\(dirname \"\$0\"\)/$_fdir}"
+  fi
   # `X="$(cmd)" || X=""` fallback assignments: the var map's greedy quoted capture carries the
   # ` || X="` tail into the value, so a resolved operand arrives as `<val>" || <name>="<rest>`
   # (the probe idiom `libdir="$(cd …)" || libdir=""` in the stem-minted SUT learning). Remove the
   # residue before any arm runs — the quote-strip below would otherwise cut the token at that `"`
   # and drop `<rest>` (widen-only: `" || <name>="` is never a path byte, and a token whose residue
   # was already absent is untouched).
-  _p="${_p//\" || [A-Za-z_]*=\"/}"
+  if [[ "$_p" == *'" || '* ]]; then _p="${_p//\" || [A-Za-z_]*=\"/}"; fi
   # `$(cd "<dir>[/..]" && pwd[ -P])` resolves to its cd TARGET, normalised (D1, #9307): the dirname
   # substitutions above have already turned `<dir>` into the file's own directory, so
   # `REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"` names the repo root two levels up.
@@ -3861,7 +3888,7 @@ _affected_edge_token() {
   # fallback for any spelling this pattern does not match. A redirect between the target and `&& pwd`
   # is tolerated — the probe idiom `source "$(cd "<dir>" 2>/dev/null && pwd)/x.sh"` carries `2>/dev/null`
   # or `2>&1` there (the unwalked-SUT learning, 2026-11-02); any other spelling falls to the greedy arm.
-  if (( _ET_NOD1 == 0 )) && [[ "$_p" =~ \$\(cd[[:space:]]+\"?([^\"\&\)]+)\"?([[:space:]]+2[>](/dev/null|&1))?[[:space:]]*\&\&[[:space:]]*pwd([[:space:]]+-P)?\) ]]; then
+  if (( _ET_NOD1 == 0 )) && [[ "$_p" == *'$(cd'* ]] && [[ "$_p" =~ \$\(cd[[:space:]]+\"?([^\"\&\)]+)\"?([[:space:]]+2[>](/dev/null|&1))?[[:space:]]*\&\&[[:space:]]*pwd([[:space:]]+-P)?\) ]]; then
     local _cdm="${BASH_REMATCH[0]}" _cdt="${BASH_REMATCH[1]}"
     # Only a FULLY resolved target is normalised: `cd "$REPO_ROOT/.." && pwd` (a variable rebuilt from a
     # variable) cannot be resolved here, and normpath would collapse its `$REPO_ROOT/..` to `.`, a path that
@@ -3877,19 +3904,23 @@ _affected_edge_token() {
   # `$(cd "$(dirname …)" && pwd -P)/rest` — the physical-path idiom — resolves
   # to the file's own directory too. The glob is greedy; on the single-`$(cd)`
   # tokens the extractor emits that is exactly the span to replace.
-  _p="${_p//\$\(cd*pwd*-P\)/$_fdir}"
-  _p="${_p//\$\(cd*pwd\)/$_fdir}"
+  if [[ "$_p" == *'$(cd'* ]]; then
+    _p="${_p//\$\(cd*pwd*-P\)/$_fdir}"
+    _p="${_p//\$\(cd*pwd\)/$_fdir}"
+  fi
   _p="${_p#\"}"; _p="${_p#\'}"
   _p="${_p%%[\"\']*}"
-  _p="${_p//\$HERE/$_fdir}"
-  _p="${_p//\$\{HERE\}/$_fdir}"
-  _p="${_p//\$SCRIPT_DIR/$_fdir}"
-  _p="${_p//\$\{SCRIPT_DIR\}/$_fdir}"
-  _p="${_p//\$REPO_ROOT/.}"
-  _p="${_p//\$\{REPO_ROOT\}/.}"
-  _p="${_p//\$ROOT_DIR/.}"
-  _p="${_p//\$\(dirname \"\$\{BASH_SOURCE\[0\]\}\"\)/$_fdir}"
-  _p="${_p//\$\(dirname \"\$0\"\)/$_fdir}"
+  if [[ "$_p" == *'$'* ]]; then
+    _p="${_p//\$HERE/$_fdir}"
+    _p="${_p//\$\{HERE\}/$_fdir}"
+    _p="${_p//\$SCRIPT_DIR/$_fdir}"
+    _p="${_p//\$\{SCRIPT_DIR\}/$_fdir}"
+    _p="${_p//\$REPO_ROOT/.}"
+    _p="${_p//\$\{REPO_ROOT\}/.}"
+    _p="${_p//\$ROOT_DIR/.}"
+    _p="${_p//\$\(dirname \"\$\{BASH_SOURCE\[0\]\}\"\)/$_fdir}"
+    _p="${_p//\$\(dirname \"\$0\"\)/$_fdir}"
+  fi
   _p="${_p#"$PWD"/}"
   # A rejected spelling becomes the empty string (which _affected_buf_add ignores) instead of returning here, so the
   # D1 fallback below also runs for a token D1 resolved to the repo root or outside it.
@@ -3900,10 +3931,14 @@ _affected_edge_token() {
       case "$_p" in ../*|..|.) _p="" ;; esac
       ;;
   esac
-  if [[ -n "$_p" ]] && ! _affected_probe e "$_p" && [[ "$_p" =~ ^[a-zA-Z0-9_]+(\.[a-zA-Z0-9_]+)+$ ]]; then
-    _p="$(printf '%s' "$_p" | tr '.' '/').py"
+  if [[ -n "$_p" ]]; then
+    if _affected_probe e "$_p"; then
+      _affected_buf_add "$_p" 1
+    elif [[ "$_p" != */* && "$_p" == *.* ]] && [[ "$_p" =~ ^[a-zA-Z0-9_]+(\.[a-zA-Z0-9_]+)+$ ]]; then
+      _p="$(printf '%s' "$_p" | tr '.' '/').py"
+      _affected_buf_add "$_p"
+    fi
   fi
-  _affected_buf_add "$_p"
   # The D1 target resolved to a path that names nothing (`R="$(cd "$(dirname "$0")/../.." && pwd)"; bash "$R/other/y.sh"` on
   # one line carries the whole line as one token, so `$R` expands to a value that ends in the rest of the line): the greedy
   # collapse D1 pre-empted gave that token the file's own directory, and dropping it would NARROW selection. D1 may only
@@ -3927,7 +3962,7 @@ _affected_edge_token() {
 # between seconds and minutes. Parallel arrays, not assoc: bash 3.2.
 _FE_FILES=()
 _FE_EDGES=()
-# _FE_PROBESETS is the #9812 parallel memo: the probe slice a file's extraction consumed. A memo hit
+# _FE_PROBESETS is the #9812 parallel memo: EVERY probe a file's extraction made, newline-separated. A memo hit
 # must hand the consumer's cache record the SAME input set the extractor's record carries — without
 # it, a path that probed-miss inside a shared helper validates forever for every memo consumer, and
 # creating that file later would narrow their selection silently (review P1).
@@ -3935,6 +3970,12 @@ _FE_PROBESETS=()
 # _FE_RECTRACKED: parallel flag — 1 when the entry's extraction ran under _ADC_REC=1 (slice exists),
 # 0 when it ran cold. A memo consumer recording under REC=1 refuses to store on a 0-flagged entry.
 _FE_RECTRACKED=()
+# Index slots (#13221). `_fx_<key>` holds a file's position in _FE_FILES, `_vx_<name>` (local to one extraction) a
+# variable's position in _vn: a scalar per name is what bash 3.2 has instead of an associative array. A slot is used as an array
+# index, which EVALUATES it, so none may come from the environment: clear both families, and the flag that says a
+# variable index exists, before the first lookup.
+# shellcheck disable=SC2046 # one word per name on purpose
+unset -v $(compgen -v _vx_) $(compgen -v _fx_) _have_vx || true
 
 # `_FE_BUF` is the per-file accumulator: _affected_file_edges_uncached and
 # _affected_edge_token append through _affected_buf_add so the _FE_ memo records
@@ -3942,9 +3983,10 @@ _FE_RECTRACKED=()
 # would silently drop edges another suite already contributed, and replaying
 # that for a later suite would under-edge it.
 _FE_BUF=()
-_affected_buf_add() {
+_affected_buf_add() { # <path> [1 = the caller has just probed it and it exists]
   local _p="$1"
-  [[ -n "$_p" ]] && _affected_probe e "$_p" || return 0
+  [[ -n "$_p" ]] || return 0
+  [[ "${2-}" == 1 ]] || _affected_probe e "$_p" || return 0
   _EB_HIT=1
   _affected_in_list "$_p" ${_FE_BUF[@]+"${_FE_BUF[@]}"} && return 0
   _FE_BUF+=("$_p")
@@ -3960,31 +4002,41 @@ _affected_buf_add() {
 # runs and one pass can overshoot it. LIMIT: a trip stops resolution, so a LATER variable on the same line stays
 # `$VAR` and dies at the caller's `-e` filter -- an edge behind a value that large is not minted (the 12-pass
 # cap alone would have resolved it). Selection is identical on today's corpus (scripts/affected-prepass-bench.sh);
-# a future line that trips the cap can under-select, which is why the bench is the gate for this function.
+# a future line that trips the cap can under-select.
 _RV=""
 _affected_resolve_vars() {
   _RV="$1"
-  local LC_ALL=C _want _found _vi _iter=0 _cap
+  local LC_ALL=C _want _vi _iter=0 _cap
   # A separate statement on purpose: `local` expands its arguments BEFORE it applies LC_ALL=C, so computing
   # the cap on the `local` line counted characters in the caller's locale against a byte-counted loop test.
   _cap=$(( ${#1} + 4096 ))
   while [[ "$_RV" =~ \$\{?([A-Za-z_][A-Za-z0-9_]*) ]] && (( _iter < 12 && ${#_RV} <= _cap )); do
     _iter=$(( _iter + 1 ))
     _want="${BASH_REMATCH[1]}"
-    _found=0
-    for (( _vi=0; _vi<${#_vn[@]}; _vi++ )); do
-      if [[ "${_vn[$_vi]}" == "$_want" ]]; then
-        _RV="${_RV//\$${_want}/${_vv[$_vi]}}"
-        _RV="${_RV//\$\{${_want}\}/${_vv[$_vi]}}"
-        _found=1
-        break
-      fi
-    done
-    (( _found == 0 )) && break
+    if (( ${_have_vx:-0} )); then
+      # The regex above limits $_want to [A-Za-z0-9_], so it is safe inside the eval. An empty slot = not defined.
+      eval "_vi=\${_vx_$_want-}"
+      [[ -n "$_vi" && "${_vn[$_vi]-}" == "$_want" ]] || break
+    else
+      # No index: only a caller that brings its own _vn/_vv gets here (test rows R2 to R3e), never the extraction.
+      for (( _vi=0; _vi<${#_vn[@]}; _vi++ )); do
+        if [[ "${_vn[$_vi]}" == "$_want" ]]; then break; fi
+      done
+      (( _vi < ${#_vn[@]} )) || break
+    fi
+    _RV="${_RV//\$${_want}/${_vv[$_vi]}}"
+    _RV="${_RV//\$\{${_want}\}/${_vv[$_vi]}}"
   done
   # The while exits on a FALSE `=~` — status 1 — which under `set -e` aborts
   # any caller using this as a plain statement. Always return 0.
   return 0
+}
+
+# The slot name for a path, via _MK. Two paths can share one (`a-b.sh`, `a_b.sh`), so a slot only suggests a position and
+# the reader checks the path there. C locale: every byte outside the class becomes `_`, whatever the caller's locale.
+_affected_memo_key() {
+  local LC_ALL=C
+  _MK="_fx_${1//[!A-Za-z0-9]/_}"
 }
 
 _affected_file_edges() {
@@ -3993,12 +4045,16 @@ _affected_file_edges() {
   # Record the read BEFORE the memo check: a _FE_FILES replay still consumed the file's content —
   # the memo carries an earlier read of the same bytes the validator will re-hash.
   _affected_rec_read "$_f"
-  local _ci
-  for (( _ci=0; _ci<${#_FE_FILES[@]}; _ci++ )); do
+  # Every append below sets its slot, so an empty slot means "not seen yet" and skips the scan. A slot that names
+  # another path was taken over by a path with the same key: scan from the start.
+  local _ci _mk
+  _affected_memo_key "$_f"; _mk="$_MK"
+  eval "_ci=\${$_mk-}"
+  if [[ -z "$_ci" ]]; then _ci=${#_FE_FILES[@]}; elif [[ "${_FE_FILES[$_ci]-}" != "$_f" ]]; then _ci=0; fi
+  for (( ; _ci<${#_FE_FILES[@]}; _ci++ )); do
     if [[ "${_FE_FILES[$_ci]}" == "$_f" ]]; then
-      # Replay the file's probe slice into the current record: pure string copies, no syscalls.
-      # The slice entries are the probe lines the extractor recorded (kind \t rc \t path); PSET
-      # dedup keeps the kind|path key shape _affected_probe writes.
+      # Replay the file's probe slice into the current record as ONE element: a string copy, no syscalls.
+      # Its lines are the entries the extractor recorded (kind \t rc \t path); _adc_store splits them.
       # A memo entry populated under _ADC_REC=0 has NO slice (_FE_RECTRACKED) — replaying it into
       # a record would mint an under-recorded input set. Poison the record instead: the edges are
       # still correct for this process, the record is just never stored. (Unreachable today —
@@ -4007,20 +4063,7 @@ _affected_file_edges() {
         _ADC_REC_BAD=1
       fi
       if (( ${_ADC_REC:-0} )) && [[ -n "${_FE_PROBESETS[$_ci]:-}" ]]; then
-        local _pe _pk _ppath _prest _nl2=$'\n'
-        while IFS= read -r _pe; do
-          [[ -n "$_pe" ]] || continue
-          _pk="${_pe%%$'\t'*}"
-          _prest="${_pe#*$'\t'}"
-          _ppath="${_prest#*$'\t'}"
-          case "${_ADC_REC_PSET:-$_nl2}" in
-            *"${_nl2}${_pk}|${_ppath}${_nl2}"*) : ;;
-            *)
-              _ADC_REC_PSET+="${_pk}|${_ppath}${_nl2}"
-              _ADC_REC_PROBES+=("$_pe")
-              ;;
-          esac
-        done <<< "${_FE_PROBESETS[$_ci]}"
+        _ADC_REC_PROBES+=("${_FE_PROBESETS[$_ci]}")
       fi
       local _ce
       while IFS= read -r _ce; do
@@ -4038,16 +4081,18 @@ _affected_file_edges() {
     _affected_add_edge "$_j"
     _joined+="$_j"$'\n'
   done
+  printf -v "$_mk" '%s' "${#_FE_FILES[@]}"
   _FE_FILES+=("$_f")
   _FE_EDGES+=("$_joined")
   # _FE_RECTRACKED marks whether the extraction ran under recording (its slice is trustworthy); a
   # legitimately empty slice (a file with no candidate tokens) stays distinguishable this way.
   if (( ${_ADC_REC:-0} )); then
-    local _fe_ps="" _fe_pe
-    for _fe_pe in ${_ADC_REC_PROBES[@]+"${_ADC_REC_PROBES[@]:$_fe_ps_start}"}; do
-      _fe_ps+="$_fe_pe"$'\n'
-    done
-    _FE_PROBESETS+=("$_fe_ps")
+    local _fe_ps=""
+    # Only when something was recorded: printf with no operand would still write one blank line.
+    if (( ${#_ADC_REC_PROBES[@]} > _fe_ps_start )); then
+      printf -v _fe_ps '%s\n' "${_ADC_REC_PROBES[@]:$_fe_ps_start}"
+    fi
+    _FE_PROBESETS+=("${_fe_ps%$'\n'}")
     _FE_RECTRACKED+=("1")
   else
     _FE_PROBESETS+=("")
@@ -4090,8 +4135,26 @@ _affected_file_edges_uncached() {
   # _affected_edge_token to resolve); invocation sites carrying a $VAR then
   # substitute against that map. Unresolvable vars die at the -e filter.
   local -a _vn=() _vv=()
-  local _vl
+  local _vl _an _av
   while IFS= read -r _vl; do
+    # A plain line (ASCII, only blanks before the name) is split with string operations, which cost less than two regex
+    # matches per line. The grep below has already proved the shape `<blanks>NAME=`, so the text before the
+    # first `=` IS the name, and the value follows the same two rules as the regexes: up to the LAST quote on the
+    # line, else up to the first blank or quote and not empty. Anything else (`export`, `declare`, a non-ASCII byte: `.`
+    # refuses an invalid one, if grep let it through) falls to the regexes, which stay the definition of the answer.
+    _an="${_vl#"${_vl%%[![:space:]]*}"}"; _an="${_an%%=*}"
+    case "$_vl" in *[![:ascii:]]*) _an=" " ;; esac
+    if [[ "$_an" != *[[:space:]]* ]]; then
+      _av="${_vl#*=}"
+      case "$_av" in
+        \"*\"*) _av="${_av#\"}"; _vn+=("$_an"); _vv+=("${_av%\"*}") ;;
+        *)
+          _av="${_av%%[[:space:]\"\']*}"
+          if [[ -n "$_av" ]]; then _vn+=("$_an"); _vv+=("$_av"); fi
+          ;;
+      esac
+      continue
+    fi
     # Greedy `"(.*)"` so a nested quote inside `$(dirname "$0")` survives —
     # `[^"]*` would cut the value at the inner quote. The unquoted fallback
     # stops at whitespace; `$(dirname "$0")`-style values are always quoted.
@@ -4103,6 +4166,14 @@ _affected_file_edges_uncached() {
       _vv+=("${BASH_REMATCH[3]}")
     fi
   done < <(grep -hE '^[[:space:]]*(export[[:space:]]+)?(declare[[:space:]]+-[a-zA-Z]+[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*=' "$_f" 2>/dev/null)
+  # Index the map for _affected_resolve_vars. Last to first, so the FIRST definition of a name wins, as in a scan. It must stay in this
+  # function: a helper's locals would be gone when it returned. A name with a non-ASCII letter (some locales match one
+  # in `[A-Za-z_]`) is no identifier and would abort the `local`; the resolver matches in the C locale and never asks for it.
+  local _have_vx=1 _vi
+  for (( _vi=${#_vn[@]}-1; _vi>=0; _vi-- )); do
+    case "${_vn[$_vi]}" in *[![:ascii:]]*) continue ;; esac
+    local "_vx_${_vn[$_vi]}=$_vi"
+  done
   # Pass 2: every WHITESPACE-SEPARATED token on an invocation line, not just
   # the first argv — `python3 - "$REPO_ROOT/lefthook.yml"` carries its edge in
   # position 2. `(`, `&`, `|` and `;` in the prefix class catch invocations
@@ -7141,6 +7212,11 @@ if want_scripts; then
   # allow-sets fail closed). Registered HERE for the same reason as the rung2 and
   # inngest-provision entries above: nothing auto-discovers tests/scripts/.
   run_suite "tests/scripts/cf-lb-overlay-gate" bash tests/scripts/test-cf-lb-overlay-gate.sh
+  # (Ref #14081, Vehicle 4 management failover prerequisite) RFC 8785 (JCS) command manifest,
+  # management failover saved-plan/readback gates, and manual-only AP-024 workflow invariants.
+  run_suite "tests/scripts/command-manifest" bash tests/scripts/test-command-manifest.sh
+  run_suite "tests/scripts/web1-mgmt-failover-gate" bash tests/scripts/test-web1-mgmt-failover-gate.sh
+  run_suite "tests/scripts/web1-mgmt-failover-workflow" bash tests/scripts/test-web1-mgmt-failover-workflow.sh
   # (#13351, Guard 4) The serve-only pre-dispatch audit gate of cf-lb-overlay.yml and its workflow step body.
   # scripts/*.test.sh is not globbed, so this line is its only registration.
   run_suite "scripts/cf-lb-predispatch-audit-check" bash scripts/cf-lb-predispatch-audit-check.test.sh

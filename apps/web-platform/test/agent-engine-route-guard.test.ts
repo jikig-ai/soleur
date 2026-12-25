@@ -7,6 +7,16 @@ describe("legacy engine route guard", () => {
     expect(() => assertLegacyEngineBinding({ engine_id: "claude-code" })).not.toThrow();
   });
 
+  // The bind RPC returns the agent_engine_runs row, which has a nullable `binding` column since migration 210.
+  it("reads engine_id from a run row whatever its binding column holds", () => {
+    for (const binding of [null, { bindingSchemaVersion: "opencode.binding.v1" }]) {
+      expect(() => assertLegacyEngineBinding({ id: "run-1", engine_id: "claude-code", binding })).not.toThrow();
+      expect(() => assertLegacyEngineBinding({ id: "run-1", engine_id: "codex", binding })).toThrowError(
+        expect.objectContaining({ code: "engine_dispatch_required" }),
+      );
+    }
+  });
+
   it("fails closed for a persisted Codex binding instead of falling back", () => {
     expect(() => assertLegacyEngineBinding({ engineId: "codex" })).toThrowError(
       expect.objectContaining({ code: "engine_dispatch_required" }),

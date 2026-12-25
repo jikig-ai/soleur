@@ -3286,7 +3286,8 @@ DTF_OPTIN_EXPECTED = ({"workflows/%s::%s" % (f, jn): "true" for f, jns in (
                           ("inngest-key-rotate.yml", ("apply1", "reboot", "apply2")),
                           ("key-rotate.yml", ("apply", "clear")),
                           ("mint-origin-ca-cert.yml", ("mint",)),
-                          ("web-host-escrow-diagnose.yml", ("escrow-check",)))
+                          ("web-host-escrow-diagnose.yml", ("escrow-check",)),
+                          ("web1-mgmt-failover.yml", ("actuate",)))
                        for jn in jns}
                       if CHECK_GIT else {"workflows/tierb-apply.yml::apply": "true"})
 DTF_OPTIN_EXPECTED["workflows/%s::drift-check" % ("scheduled-terraform-drift.yml" if CHECK_GIT else "tierb-drift.yml")] = R2_DRIFT_EXPR

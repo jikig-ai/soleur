@@ -85,6 +85,8 @@ Second proof point for the same piece (PR #14358, CMO ship-gate 2026-12-18): the
 
 Scheduled proof point for *"All Clear" From Your AI: Did It Actually Check, or Did It Just Not Look?* (PR #14418, CMO ship-gate 2026-12-21; brief #14494): passing rehearsed mock checks is not enough when live runtime behavior diverges from assumptions; pair the plain-language lesson with founder approval controls and keep technical details in the GitHub PR/ADR link. Hold publication until PR #14418 merges.
 
+Second proof point for the same explainer (PR #14646, CMO ship-gate 2026-12-24; brief #14494): a quiet error inbox can mean that nothing broke, or that nothing is listening, so make your alarm ring once on purpose. Tell it as a general founder example, not as our own incident. No standalone post, no security or privacy claim, and no link to the PR. Hold until PR #14646 is merged and its live check has passed.
+
 ### Pillar 4: Phase 2+ Vision & Secondary Technical Surfaces
 
 - **Phase 2+ Vision pages (`/vision/`, `/company-as-a-service/`, `/agents/`, `/skills/`):** Maintained as dated/badged long-term vision surfaces linking back to `/ai-cto/`. No new CaaS pillar posts are queued until Segment B validates.

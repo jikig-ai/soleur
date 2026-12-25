@@ -145,16 +145,27 @@ describe("the session before the request", () => {
     onDecide = async () => json({ error: "Unauthorized" }, 401);
     expect(await send()).toEqual({ kind: "signed_out" });
     expect(authCalls).toBe(0);
-    expectReport("unauthorized");
+    expect(h.warn).not.toHaveBeenCalled();
   });
 
-  it.each([[400], [429]])("a refresh answered %i deletes the session: nothing is sent, the Owner signs in again", async (status) => {
+  it.each([[400, 0], [429, 1], [500, 1]])("a refresh answered %i deletes the session: nothing is sent, the Owner signs in again, %i reports", async (status, reports) => {
     signIn("soleur-runtime");
     onRefresh = async () => json({ code: "synthetic", message: "synthetic text" }, status);
     expect(await send()).toEqual({ kind: "signed_out" });
     expect(storedAudience()).toBeNull();
     expect(decideCalls).toHaveLength(0);
-    expectReport("refresh_failed");
+    expect(h.warn).toHaveBeenCalledTimes(reports);
+    if (reports) expect(h.warn.mock.calls[0][1].extra).toEqual({ reason: "refresh_failed" });
+  });
+
+  it.each([[400, 0], [429, 1], [500, 1]])("reading an expired session renews it; an answer %i ends it: the decision still goes out, %i reports", async (status, reports) => {
+    store.set(STORAGE_KEY, JSON.stringify({ ...session("authenticated"), expires_at: 1 }));
+    onRefresh = async () => json({ code: "synthetic", message: "synthetic text" }, status);
+    onDecide = async () => json({ error: "Unauthorized" }, 401);
+    expect(await send()).toEqual({ kind: "signed_out" });
+    expect(decideCalls).toHaveLength(1);
+    if (reports) expectReport("refresh_failed");
+    else expect(h.warn).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -180,6 +191,12 @@ describe("the session before the request", () => {
     expect(h.warn).not.toHaveBeenCalled();
   });
 
+  it("a passing failure while the session is read is not reported, and the decision is sent", async () => {
+    h.client.value = { auth: { getSession: async () => ({ data: { session: null }, error: new AuthRetryableFetchError("synthetic", 503) }) } };
+    expect((await send()).kind).toBe("settled");
+    expect(h.warn).not.toHaveBeenCalled();
+  });
+
   it("an auth client that throws does not stop the decision", async () => {
     h.client.value = { auth: { getSession: () => Promise.reject(new Error("storage blocked")) } };
     expect((await send()).kind).toBe("settled");
@@ -198,13 +215,13 @@ describe("the answer", () => {
   });
 
   it.each([
-    ["401", async () => json({ error: "Unauthorized" }, 401), "unauthorized"],
-    ["a redirect to the sign-in page", async () => landedOn("https://app.example.test/login"), "unauthorized"],
-    ["the typed refusal", async () => json({ error: "web_session_required" }, 403), "web_session_required"],
-  ] as Array<[string, Impl, string]>)("%s means signed out", async (_name, impl, reason) => {
+    ["401", async () => json({ error: "Unauthorized" }, 401)],
+    ["a redirect to the sign-in page", async () => landedOn("https://app.example.test/login")],
+    ["the typed refusal", async () => json({ error: "web_session_required" }, 403)],
+  ] as Array<[string, Impl]>)("%s means signed out, which the card shows: no report", async (_name, impl) => {
     onDecide = impl;
     expect(await send()).toEqual({ kind: "signed_out" });
-    expectReport(reason);
+    expect(h.warn).not.toHaveBeenCalled();
   });
 
   it.each([

@@ -60,13 +60,13 @@ describe("WorkspaceIdentityTile", () => {
       expect(queryByText("A")).toBeNull(); // monogram suppressed while logo shows
     });
 
-    it("falls back to the monogram + reports to Sentry on img onError (AC7)", () => {
+    it("falls back to the monogram on img onError, without a report: an image error does not say why", () => {
       const { getByTestId } = render(
         <WorkspaceIdentityTile name="Acme" size="md" workspaceId={WS} hasLogo />,
       );
       fireEvent.error(getByTestId("workspace-logo-img"));
       expect(getByTestId("workspace-identity-tile").textContent).toBe("A");
-      expect(mockCaptureMessage).toHaveBeenCalled();
+      expect(mockCaptureMessage).not.toHaveBeenCalled();
     });
 
     it("resets the error state when workspaceId changes (rerender, not remount)", () => {

@@ -30,7 +30,7 @@ function makeTenant(
   // #11591: the support conversation is bound before dispatch via bind_agent_engine_run. The mock MUST carry
   // rpc, or the (non-fatal) bind throws a TypeError that is swallowed and the bind tests pass vacuously.
   // The RPC returns the bound run row (RETURNING *); assertLegacyEngineBinding reads its engine_id.
-  const rpc = vi.fn().mockResolvedValue({ data: rpcError ? null : { engine_id: boundEngine }, error: rpcError });
+  const rpc = vi.fn().mockResolvedValue({ data: rpcError ? null : { engine_id: boundEngine, binding: null }, error: rpcError });
   // First maybeSingle = the conversations SELECT; any later one = the sticky-bound engine re-check's run read.
   const maybeSingle = vi
     .fn()
