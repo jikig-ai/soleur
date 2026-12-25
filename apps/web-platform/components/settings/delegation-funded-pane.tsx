@@ -51,7 +51,11 @@ function FundedPaneInner({ workspaceId }: { workspaceId: string }) {
   // supplies disabled + aria-busy + a terminating pending episode.
   const { run: handleRevoke, pending: revokePending } = usePendingAction(
     async (delegationId: string) => {
-      if (!window.confirm("Revoke this delegation? The member will lose funded access immediately.")) {
+      if (
+        !window.confirm(
+          "Revoke this delegation? New requests will be blocked immediately, though any turn already in progress may finish and bill to your Anthropic account.",
+        )
+      ) {
         return;
       }
       let res: Response;
@@ -87,12 +91,17 @@ function FundedPaneInner({ workspaceId }: { workspaceId: string }) {
       <div className="border-b border-soleur-border-default px-6 py-4">
         <h2 className="text-base font-semibold text-soleur-text-primary">Funded for Others</h2>
         <p className="mt-0.5 text-xs text-soleur-text-muted">
-          Members running on your API key via BYOK delegation.
+          Members running on your API key via BYOK delegation. Limits pause new
+          requests once recorded spend reaches the cap; in-flight turns and late
+          provider adjustments still bill to your Anthropic account.
         </p>
         {spendUnavailable && (
           <p className="mt-2 text-xs text-soleur-accent-gold-text" role="status">
-            Spend figures are temporarily unavailable — the amounts below are
-            unknown, not zero. Your caps still apply. Try again shortly.
+            Spend figures are temporarily unavailable — dashes below mean
+            unknown, not zero. Pre-request spend checks remain active for new
+            requests (and fail closed if spend cannot be verified), but already
+            in-flight turns may finish and bill to your Anthropic account. Try
+            again shortly.
           </p>
         )}
       </div>
@@ -130,7 +139,7 @@ function FundedPaneInner({ workspaceId }: { workspaceId: string }) {
                 </div>
                 <div className="rounded-md border border-soleur-border-default bg-soleur-bg-surface-2 p-2">
                   <p className="text-[11px] font-medium uppercase tracking-wider text-soleur-text-muted">
-                    Cap Left
+                    Est. Limit Left
                   </p>
                   <p className="mt-0.5 text-sm font-semibold text-soleur-accent-gold-text">
                     {formatUsd(d.capRemainingCents)}
@@ -164,7 +173,7 @@ function FundedPaneInner({ workspaceId }: { workspaceId: string }) {
             <span>Member</span>
             <span>Today</span>
             <span>MTD</span>
-            <span>Cap Left</span>
+            <span>Est. Limit Left</span>
             <span>Last Run</span>
             <span className="w-16" />
           </div>
@@ -192,6 +201,11 @@ function FundedPaneInner({ workspaceId }: { workspaceId: string }) {
           ))}
         </div>
       )}
+      <p className="border-t border-soleur-border-default px-6 py-3 text-xs text-soleur-text-muted">
+        Settled spend only — excludes in-flight turns and late provider
+        adjustments. Dashes (—) mean unknown, not $0. Limits stop new requests
+        only; set a provider-side limit in your Anthropic Console too.
+      </p>
     </section>
   );
 }

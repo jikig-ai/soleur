@@ -11,9 +11,13 @@
 
 export const RUNTIME_COST_DISCLOSURE =
   "Soleur disclaims warranty for runtime cost. Autonomous drafts call the " +
-  "Anthropic API against your own key; per-tenant hourly cost caps apply " +
-  "and trips pause the runtime. Drafts shown here have NOT been sent — " +
-  "you decide whether to send, edit, or discard each one.";
+  "Anthropic API against your own key. Best-effort per-tenant hourly " +
+  "spending safeguards pause new automated requests when recorded spend " +
+  "trips the threshold, but are not a hard billing cap — Anthropic bills " +
+  "your account directly for all usage, including already-dispatched, " +
+  "in-flight, and late-reported calls and any resulting overage. Drafts " +
+  "shown here have NOT been sent — you decide whether to send, edit, or " +
+  "discard each one.";
 
 // PR-B (#4379) — autonomous AI runtime disclosure for PA-22.
 //

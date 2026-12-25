@@ -172,4 +172,19 @@ describe("ScopeGrantRow — router.refresh after Authorize/Revoke (#4048)", () =
       screen.getByRole("button", { name: /authorize/i }),
     ).toBeEnabled();
   });
+
+  test("OD-08 (#14514): footer cost disclosure states stop-new-requests limit, in-progress turns, and provider-side console limit", () => {
+    render(
+      <ScopeGrantRow
+        actionClass="finance.payment_failed"
+        currentTier={null}
+        grantedAt={null}
+      />,
+    );
+    const footer = screen.getByText(/Cost disclosure:/i);
+    const normalized = (footer.textContent ?? "").replace(/\s+/g, " ");
+    expect(normalized).toBe(
+      "Cost disclosure: Runs use your BYOK Anthropic key and bill directly to your Anthropic account. Soleur spending limits stop new requests once reached, but cannot abort turns already in progress — set a provider-side limit in your Anthropic Console too.",
+    );
+  });
 });

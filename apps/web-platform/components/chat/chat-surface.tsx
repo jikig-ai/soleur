@@ -1567,15 +1567,21 @@ export function ChatSurface({
             )}
             {usageData &&
               (usageData.costProvenance === "unavailable" ? (
-                <span className="font-medium text-amber-800 dark:text-amber-400">
+                <span
+                  className="font-medium text-amber-800 dark:text-amber-400"
+                  title="Spend unknown — not $0. Check your provider console for billed usage."
+                >
                   {activeLeaderIds.length > 0 && " · "}
-                  Spend unavailable
+                  Spend unavailable (not $0)
                 </span>
               ) : usageData.totalCostUsd > 0 ? (
-                <span className="text-soleur-text-secondary">
+                <span
+                  className="text-soleur-text-secondary"
+                  title="Estimated settled spend for completed turns; excludes in-flight turns and late provider adjustments."
+                >
                   {activeLeaderIds.length > 0 && " · "}
                   ~${usageData.totalCostUsd.toFixed(4)}
-                  <span className="text-soleur-text-muted ml-1">estimated</span>
+                  <span className="text-soleur-text-muted ml-1">est. (settled turns)</span>
                 </span>
               ) : null)}
           </p>
@@ -1707,12 +1713,18 @@ export function ChatSurface({
         {!isFull &&
           usageData &&
           (usageData.costProvenance === "unavailable" ? (
-            <div className="mt-1 px-1 text-xs font-medium text-amber-800 dark:text-amber-400">
-              Spend unavailable
+            <div
+              className="mt-1 px-1 text-xs font-medium text-amber-800 dark:text-amber-400"
+              title="Spend unknown — not $0. Check your provider console for billed usage."
+            >
+              Spend unavailable (not $0)
             </div>
           ) : usageData.totalCostUsd > 0 ? (
-            <div className="mt-1 px-1 text-xs text-soleur-text-muted">
-              ~${usageData.totalCostUsd.toFixed(4)} estimated
+            <div
+              className="mt-1 px-1 text-xs text-soleur-text-muted"
+              title="Estimated settled spend for completed turns; excludes in-flight turns and late provider adjustments."
+            >
+              ~${usageData.totalCostUsd.toFixed(4)} est.
             </div>
           ) : null)}
         {isFull && (
@@ -1723,12 +1735,18 @@ export function ChatSurface({
               )}
               {usageData &&
                 (usageData.costProvenance === "unavailable" ? (
-                  <span className="font-medium text-amber-800 dark:text-amber-400">
+                  <span
+                    className="font-medium text-amber-800 dark:text-amber-400"
+                    title="Spend unknown — not $0. Check your provider console for billed usage."
+                  >
                     {activeLeaderIds.length > 0 && " · "}
                     Spend unavailable
                   </span>
                 ) : usageData.totalCostUsd > 0 ? (
-                  <span className="text-soleur-text-secondary">
+                  <span
+                    className="text-soleur-text-secondary"
+                    title="Estimated settled spend for completed turns; excludes in-flight turns and late provider adjustments."
+                  >
                     {activeLeaderIds.length > 0 && " · "}
                     ~${usageData.totalCostUsd.toFixed(4)} est.
                   </span>

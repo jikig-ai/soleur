@@ -49,12 +49,19 @@ export function WorkflowLifecycleBar({
             <span className="text-xs text-soleur-text-secondary">{lifecycle.phase}</span>
           ) : null}
           {lifecycle.costProvenance === "unavailable" ? (
-            <span className="text-xs font-medium text-amber-800 dark:text-amber-400">
+            <span
+              className="text-xs font-medium text-amber-800 dark:text-amber-400"
+              title="Spend unknown (not $0). Check your provider console for billed usage."
+              aria-label="Spend unavailable — unknown, not zero"
+            >
               Spend unavailable
             </span>
           ) : typeof lifecycle.cumulativeCostUsd === "number" ? (
-            <span className="text-xs text-soleur-text-muted">
-              ~${lifecycle.cumulativeCostUsd.toFixed(4)}
+            <span
+              className="text-xs text-soleur-text-muted"
+              title="Estimated settled spend for completed turns in this conversation; excludes in-flight turns and late provider adjustments."
+            >
+              ~${lifecycle.cumulativeCostUsd.toFixed(4)} est.
             </span>
           ) : null}
           {onSwitchWorkflow !== undefined ? (

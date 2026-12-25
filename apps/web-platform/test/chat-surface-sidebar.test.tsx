@@ -93,7 +93,7 @@ describe("ChatSurface variant=\"sidebar\"", () => {
     expect(mockResumeSession).toHaveBeenCalledWith("abc");
   });
 
-  it("renders cost estimate when usageData.totalCostUsd > 0", async () => {
+  it("renders cost estimate with est. and settled-turns tooltip when usageData.totalCostUsd > 0 (OD-08)", async () => {
     wsReturn.usageData = {
       totalCostUsd: 0.0123,
       inputTokens: 0,
@@ -102,7 +102,58 @@ describe("ChatSurface variant=\"sidebar\"", () => {
       cacheCreationInputTokens: 0,
     };
     await renderSidebar();
-    expect(screen.getByText(/~\$0\.0123/)).toBeInTheDocument();
+    const costEl = screen.getByText("~$0.0123 est.");
+    expect(costEl).toBeInTheDocument();
+    expect(costEl.getAttribute("title")).toBe(
+      "Estimated settled spend for completed turns; excludes in-flight turns and late provider adjustments.",
+    );
+  });
+
+  it("renders 'Spend unavailable (not $0)' on sidebar when costProvenance is unavailable (OD-08)", async () => {
+    wsReturn.usageData = {
+      totalCostUsd: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadInputTokens: 0,
+      cacheCreationInputTokens: 0,
+      costProvenance: "unavailable",
+    };
+    await renderSidebar();
+    const unavailableEl = screen.getByText("Spend unavailable (not $0)");
+    expect(unavailableEl).toBeInTheDocument();
+    expect(unavailableEl.getAttribute("title")).toBe(
+      "Spend unknown — not $0. Check your provider console for billed usage.",
+    );
+  });
+
+  it("renders desktop 'est. (settled turns)' and unavailable '(not $0)' cues in full variant (OD-08)", async () => {
+    const { ChatSurface } = await import("@/components/chat/chat-surface");
+    wsReturn.usageData = {
+      totalCostUsd: 0.0456,
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadInputTokens: 0,
+      cacheCreationInputTokens: 0,
+    };
+    const { unmount } = render(<ChatSurface variant="full" conversationId="abc" />);
+    expect(screen.getByText("est. (settled turns)")).toBeInTheDocument();
+    expect(screen.getByText("~$0.0456 est.")).toBeInTheDocument();
+    unmount();
+
+    wsReturn.usageData = {
+      totalCostUsd: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadInputTokens: 0,
+      cacheCreationInputTokens: 0,
+      costProvenance: "unavailable",
+    };
+    render(<ChatSurface variant="full" conversationId="abc" />);
+    expect(screen.getByText("Spend unavailable (not $0)")).toBeInTheDocument();
+    const mobileUnavailable = screen.getByText("Spend unavailable");
+    expect(mobileUnavailable.getAttribute("title")).toBe(
+      "Spend unknown — not $0. Check your provider console for billed usage.",
+    );
   });
 
   it("does NOT render cost estimate when usageData is null", async () => {

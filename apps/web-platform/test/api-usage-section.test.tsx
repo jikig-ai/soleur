@@ -158,7 +158,7 @@ describe("ApiUsageSection", () => {
     expect(screen.getByRole("button", { name: /Retry/i })).toBeInTheDocument();
   });
 
-  test("no 'estimated', 'approximate', 'around', 'roughly', or '~' in rendered DOM", async () => {
+  test("no 'estimated', 'approximate', 'around', 'roughly', '~', or retired overclaims in rendered DOM", async () => {
     mockLoad.mockResolvedValueOnce({
       // #1055: `[]` = the per-workflow aggregate SUCCEEDED with no buckets.
       // `null` (the failure case) is covered in api-usage-breakdown.test.tsx.
@@ -181,12 +181,38 @@ describe("ApiUsageSection", () => {
 
     const container = screen.getByText("API Usage").closest("section");
     expect(container).not.toBeNull();
-    const text = container!.textContent ?? "";
+    const text = (container!.textContent ?? "").replace(/\s+/g, " ");
     expect(text).not.toMatch(/estimated/i);
     expect(text).not.toMatch(/approximate/i);
     expect(text).not.toMatch(/around/i);
     expect(text).not.toMatch(/roughly/i);
     expect(text).not.toContain("~");
+    // OD-08 (#14514): hosted Jikigai truthful copy replaces retired overclaims.
+    expect(text).not.toContain("Actual spend");
+    expect(text).not.toContain("no middle layer");
+    expect(text).not.toContain("match to the cent");
+    expect(text).toContain(
+      "Recorded spend on your Anthropic API key from Soleur runs. Soleur adds no markup — Anthropic bills you directly for all usage on your key, including in-flight turns and any late adjustments.",
+    );
+  });
+
+  test("empty state clarifies recorded spend after completed responses and late settlement (OD-08)", async () => {
+    mockLoad.mockResolvedValueOnce({
+      byWorkflow: [],
+      mtdTotalUsd: 0,
+      mtdCount: 0,
+      rows: [],
+    });
+
+    await renderSection();
+
+    const container = screen.getByText("API Usage").closest("section");
+    expect(container).not.toBeNull();
+    const text = (container!.textContent ?? "").replace(/\s+/g, " ");
+    expect(text).toContain(
+      "Conversations you run here bill directly to your Anthropic account. Recorded spend appears here after each completed response; in-flight turns and provider adjustments may settle slightly later.",
+    );
+    expect(text).not.toContain("the moment the response lands");
   });
 
   test("tooltip summaries render as accessible info triggers", async () => {
