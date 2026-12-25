@@ -75,7 +75,7 @@ PR body uses `Ref #13946` and `Ref #14393`. Both issues stay open. The broker fl
 - `squash_merge_commit_message` is `COMMIT_MESSAGES`. `[ack-destroy]` therefore works only from a **branch commit message**, on
   its own line. The PR body does not reach the merge commit.
 - `terraform-target-parity.test.ts` is 1,000,066 bytes, over semgrep's 1,000,000 limit, and declares exactly 600 tests
-  (`TEST_FLOOR = 600`). Removing the TR4 scanner and the `fr-s2-probe` describe leaves 990,542 bytes and 596 tests.
+  (`TEST_FLOOR = 600`). Removing the TR4 scanner and the `fr-s2-probe` describe leaves 989,871 bytes and 595 tests (measured at commit C).
 - `sentry-issue.sh --redact` masks emails and bearer values only. `conversationId` survives, so the runbook lookup still works.
 - The suite holds 280 s of leg 7 (1,259 s summed; the slowest leg is 1,760 s). Removing it needs no rebalance.
 - Every `bearer-curl.sh` function that the probe calls (`bc_curl`, `bc_ok_var`) is used by other suites (21 and 4 files). The
@@ -162,7 +162,7 @@ After the 404, a later PR removes the two `-target` lines and the two census ent
 ### New TR4 file (commit A)
 
 `plugins/soleur/test/workflow-environment-binders.test.ts`. One pure function, `binderFindings(files)`, returns a list of findings
-over `[file name, text]` pairs; an empty list means clean. The "too few files" floor (20 or fewer) and the stale-exemption check are
+over `[file name, text]` pairs; an empty list means clean. The stale-exemption check is
 inside it. The header states why it exists: a workflow that names a deleted environment makes GitHub recreate it with no reviewers and
 any branch allowed. It must not claim that a secret is at stake, and it cites ADRs by name, not by a `knowledge-base/` path (such a path
 would add a row to the kb-consumers baseline).
@@ -306,8 +306,19 @@ the environment to exist.
 Between the merge and the apply the environment is unused and holds no secrets. If the apply is refused, it stays live, empty and
 protected, and the drift job lists both addresses as pending deletes, which is expected. Recovery: `apply-web-platform-infra-red-run.md`, section "Re-running". Never press a re-run button.
 
+**If the apply fails after the acknowledgement, whole or in part,** do not dispatch `manual-rerun`: a dispatch has no commit message, so
+it cannot carry `[ack-destroy]` and stops at the guard again. Until the destroy finishes, every web-platform apply stops there. Recover
+with a fix PR that touches a push path, keeps both `-target` lines and carries the token on its own line. Never remove the two `-target`
+lines to unblock applies. Remove them and the two census entries only after `fr-s2-probe` reads 404 while `infra-privileged` reads 200,
+and quote both reads in the cleanup PR.
+
+**A revert after the merge** must restore the `.tf` file first and the workflow in a later PR, after the apply has created the
+environment. Restoring both at once lets the workflow run against an environment that does not exist (#6780). The three secrets do not
+come back with a revert.
+
 **Do not re-run the old probe runs 51468034918 or 51358576317 after the destroy.** Such a run could recreate the environment
-unprotected. It would hold no secrets. This is inferred from the #6780 behaviour, not tested.
+unprotected. It would hold no secrets. This is inferred from the #6780 behaviour, not tested. GitHub allows a re-run for 30 days, so the
+cleanup PR waits until 30 days after the last probe run and repeats the 404 read.
 
 ### Vendor-tier reality check
 
@@ -367,33 +378,34 @@ Write the rows of each guard before its code.
 
 ### Guard 1 — TR4: no workflow binds the retired environment
 
-**Property.** No workflow job can run in an environment named `fr-s2-probe`, and every job's environment can be read from the file.
+**Property.** No top-level workflow file mentions `fr-s2-probe`, comments included, and every job's environment can be read from the
+file. Not seen: composite actions, scripts, other branches, and names put together at run time. (Widened at review: STR-1-r.)
 
 **Assembly.** One walk: every `*.yml` and `*.yaml` in `.github/workflows/` goes through `binderFindings`, which visits every entry of
 `jobs`. Each job reaches an environment in one of three ways, and all three are judged there: its own `environment:` (string or
-mapping), an expression in that value, or a reusable workflow it calls with `uses:`. A raw text match that the YAML walk did not see
-is also a finding, so a parser gap cannot hide a binder. The allowlist is an exact set of two (file, expression) pairs.
+mapping), an expression in that value, or a reusable workflow it calls with `uses:`. In a file without another finding, any mention of
+the name, ignoring case, is also a finding, so a parser gap or an API call cannot hide it. The live test also asserts that the files it
+read equal the full directory listing. The allowlist is an exact set of two (file, expression) pairs.
 
-**Mutation matrix.** Rows start from a synthetic base of 21 clean files that includes both allowlisted files with their live
+**Mutation matrix.** Rows start from a synthetic base of one clean file and both allowlisted files with their live
 expressions. First assert `binderFindings(base)` equals `[]`. Each row changes one thing and asserts the exact findings list.
 
 | # | Mutation | Expected |
 |---|---|---|
 | 1 | A job binds the name: plain, quoted, `FR-S2-Probe`, or as `{ name: ... }` (four rows) | RED |
-| 2 | The input is empty, or one non-allowlisted file is removed so that 20 remain | RED |
+| 2 | Removed at review (CS-1-r): the live test compares its files with the full directory listing instead | - |
 | 3 | A second job binds the name after a compliant first job in the same file | RED |
 | 4 | Each of the six bad expressions of today's test, as an extra job inside each allowlisted file | RED |
 | 5 | An allowlisted expression used in a third file, and in the other allowlisted file | RED |
 | 6 | `uses:` names another repository, or this repository at another ref | RED |
 | 7 | A file is not valid YAML | RED |
-| 8 | The name is an `environment:` line inside a block scalar, which the YAML walk does not see | RED |
+| 8 | The name is in an API call in a `run:` step, or reaches a job through a merge key | RED |
 | 9 | An allowlisted file loses its exempt job (stale exemption) | RED |
 | 10 | `environment:` is a list, or a mapping without a string `name` | RED |
 | 11 | `jobs` is a list, or a job is a list or a scalar (today's scan skips these) | RED |
 
 Finding strings: `<file>:<job>` followed by `(binder)`, `(templated)`, `(non-local uses)`, `(unreadable environment)` or
-`(unreadable job)`; `<file>` followed by `(yaml-parse-error)`, `(raw-only)`, `(unreadable jobs)` or `(stale exemption)`; and
-`too few files: <n>`.
+`(unreadable job)`; `<file>` followed by `(yaml-parse-error)`, `(mention)`, `(unreadable jobs)` or `(stale exemption)`.
 
 Row 4 must sit inside the allowlisted files. In a third file the rows stay red even if the exact match is weakened to a substring match,
 which a prototype showed.
@@ -513,11 +525,14 @@ the deletion.
 ### Issue notes (phase 5)
 
 - **#13946:** tick the PR 2 line and, on the read-back, the `expires_on` line. Add one line for the later PR: remove both `-target`
-  lines and both census entries, only after the environment reads 404. It can ride PR 3.
+  lines and both census entries, only after `fr-s2-probe` reads 404 while `infra-privileged` reads 200, with both reads quoted, and no
+  earlier than 30 days after the last probe run. Never remove them to unblock applies: a partly failed destroy needs a fix PR that carries
+  `[ack-destroy]`, because a manual dispatch cannot.
 - **#14393:** TS-7, TS-8 and the TR4 split are done. TS-E1, FR1-3 and FR1-5 remain for PR 3; TS-E1 names the same removed function as
   TS-7. Every other finding concerns only the deleted scripts, workflow or suite and is moot, the bootstrap `relay` comment of
   2026-12-18 included.
-- **#14436:** TS-7's function was removed by 21bfdd73f9. When routing returns, use `checkRouting`; do not restore
+- **#14436:** the review found four contrived HCL forms that `unroutedEntries` still skips (seat report STR-4); they predate this PR.
+  TS-7's function was removed by 21bfdd73f9. When routing returns, use `checkRouting`; do not restore
   `cronFailureRouting`.
 - **#14394:** closable. All three approvals already happened: #14350 merged on 2026-12-23, the bootstrap ran, and probe run
   51468034918 was approved and finished. This PR removes everything the issue refers to. **Do not close it here**; say so in a comment.
@@ -532,14 +547,15 @@ the deletion.
 - [x] AC3: `bun test plugins/soleur/test/terraform-target-parity.test.ts` passes; `wc -c` on the file is below 1,000,000; `TEST_FLOOR`
       equals `grep -cE '^\s*test\('` (595 expected).
 - [x] AC4: `git grep -nIiE 'fr[-_]s2' -- ':!knowledge-base'` returns only: the two `-target` lines, the census entries, the new test
-      file, the parity test's history comments, `github-app-scoped-mint.test.ts`, the reworded `egress-chain-measure.yml` comment, the
-      two injector-watch comments and their census row, and the `PJ_TRIPLES` history note in `grep-q-pipe-guard.test.sh`. Every other
+      file, the parity test's history comments, `github-app-scoped-mint.test.ts`, the
+      injector-watch comment and its census row, and the `PJ_TRIPLES` history note in `grep-q-pipe-guard.test.sh`. Every other
       hit is a miss.
 - [x] AC5: These pass: `regenerate-shard-manifest`, `scripts-shard-manifest`, `test-affected-kb-consumers`, `fixture-relative-assert`,
       `grep-q-pipe-guard`, the argv-bearer sweep, `test-infra-privileged-tier-census.sh`, `workflow-consumer-suites.sh --census-check`,
       `c4-count-parity`, and the orphan-suite lint. The two shard tables each lose exactly one row.
 - [x] AC6: The routing-parity suite passes with the Guard 2 test; removing the new field from `isClean` turns it red.
-- [x] AC7: The runbook diff touches only the exception paragraph and the lookup. "never archive it" is in the exception, `--redact` is in
+- [x] AC7: The runbook diff touches only the exception paragraph, the lookup and, since the review, `dataset=errors` in the four events
+      queries (without it Sentry answers 410). "never archive it" is in the exception, `--redact` is in
       the command, and the three causes, "not logged" and "newest event only" are present.
 - [x] AC8: The learning's diff changes only the commit-count sentence and session error 8; the review bullet changes only the count.
 - [ ] AC9: The PR's `Terraform Plan: apps/web-platform/infra` comment for the archive commit succeeded, is not cut off, and has a "will be

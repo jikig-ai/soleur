@@ -585,7 +585,7 @@ describe("cron-monitor routing parity (Guard 1, #8630)", () => {
     expect(isClean(f)).toBe(false);
   });
 
-  it("row 16: whatever cannot be read in the unrouted map, or a map that is not a literal, is RED", () => {
+  it("row 23: whatever cannot be read in the unrouted map, or a map that is not a literal, is RED", () => {
     // Every monitor is routed or readably unrouted, so the unparsed value is the only finding.
     const findings = (routed: string[], map: string) =>
       checkRouting({

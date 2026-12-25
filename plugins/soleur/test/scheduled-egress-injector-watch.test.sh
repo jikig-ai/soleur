@@ -7,10 +7,9 @@
 #      closed-set (contents: read, packages: read; zero id-token, zero issues: write),
 #      exact Grype version + SHA256 pin parity with image-cve-scan.yml, zero artifact
 #      upload, schedule-only Sentry heartbeat, and zero pin digest / binary-sha256 literals.
-#   2. (TR4 moved out: the rule that no workflow binds environment fr-s2-probe is in workflow-environment-binders.test.ts.)
-#   3. Instrument self-tests: mutating permissions (issues: write / id-token: write) or
+#   2. Instrument self-tests: mutating permissions (issues: write / id-token: write) or
 #      Grype SHA256 trips the YAML checker RED.
-#   4. Execution fixtures for scripts/egress-injector-watch.sh via real scripts/lib/bearer-curl.sh
+#   3. Execution fixtures for scripts/egress-injector-watch.sh via real scripts/lib/bearer-curl.sh
 #      and stubbed curl/grype binaries: clean pass, dual-package GHCR visibility fail-closed
 #      (both arms), planted sentinel CVE-2099-99999 / planted-secret-pkg counts-only redaction,
 #      open GHSA fail-closed, newer/stale_90d upstream release status, HTTP 500 / Grype error

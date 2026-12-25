@@ -46,7 +46,7 @@ with the same read-only token (runbook `sentry-issue-read.md`):
 
 ```bash
 doppler run -p soleur -c prd -- sh -c 'curl -sS -H "Authorization: Bearer $SENTRY_ISSUE_RO_TOKEN" \
-  "https://jikigai-eu.sentry.io/api/0/organizations/jikigai-eu/events/?query=op:egress-chain-dead&field=id&field=timestamp&field=stage&statsPeriod=24h"'
+  "https://jikigai-eu.sentry.io/api/0/organizations/jikigai-eu/events/?dataset=errors&query=op:egress-chain-dead&field=id&field=timestamp&field=stage&statsPeriod=24h"'
 ```
 
 **Better Stack layer.** Only pino lines at warn or above reach Better Stack (`app_container_warn_filter` in
@@ -115,7 +115,7 @@ after a deploy, or an action builder that drifted. List the rows:
 
 ```bash
 doppler run -p soleur -c prd -- sh -c 'curl -sS -H "Authorization: Bearer $SENTRY_ISSUE_RO_TOKEN" \
-  "https://jikigai-eu.sentry.io/api/0/organizations/jikigai-eu/events/?query=op:approval-vend-unshown&field=approval_id&field=timestamp&statsPeriod=24h"'
+  "https://jikigai-eu.sentry.io/api/0/organizations/jikigai-eu/events/?dataset=errors&query=op:approval-vend-unshown&field=approval_id&field=timestamp&statsPeriod=24h"'
 ```
 
 Then compare the first timestamp with the latest web-platform deploy (`gh run list --workflow web-platform-release.yml --event workflow_run -L 5`).
@@ -168,7 +168,7 @@ lines (`egress chain child line`):
 
 ```bash
 doppler run -p soleur -c prd -- sh -c 'curl -sS -H "Authorization: Bearer $SENTRY_ISSUE_RO_TOKEN" \
-  "https://jikigai-eu.sentry.io/api/0/organizations/jikigai-eu/events/?query=feature:egress-chain+op:chain-refused&field=id&field=timestamp&field=stage&statsPeriod=24h"'
+  "https://jikigai-eu.sentry.io/api/0/organizations/jikigai-eu/events/?dataset=errors&query=feature:egress-chain+op:chain-refused&field=id&field=timestamp&field=stage&statsPeriod=24h"'
 doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 2h --grep 'spawn-step-failed'
 doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 2h --grep '<conversationId>'
 ```
@@ -192,16 +192,19 @@ event's timestamp with the latest `web-platform-release.yml` deploy, turn off `c
 workspace (`soleur:flag-set-role`) if needed, and roll back through the normal release path. Resolve the Sentry issue
 after triage; never archive it.
 
-**Exception: `reason: repository-fork-fields-missing`.** GitHub's reply for a repository that is not explicitly public lacks
-`private`, `fork`, `forks_count` or `allow_forking`, or sends one in another type. There are three possible causes: the reply
+**Exception: `reason: repository-fork-fields-missing`.** The parsed reply for a repository that is not explicitly public lacks
+`private`, `fork`, `forks_count` or `allow_forking`, or holds one in another type. There are three possible causes: the reply
 changed, GitHub never sent the field for that repository (ADR-325, amendment of 2026-12-24, residual 5), or a change to our own
-reply schema (`ScopedTokenReplySchema` in `server/github-app.ts`) dropped or retyped it. The missing field is not logged. To find
-the repository and its current settings, use the lookup under `chain-refused` (`stage: repository-fork-network`) below with this
-issue's id. It repeats in every new conversation on such a
-repository, and every restart of an idle one. The Action above does not apply, except its last sentence: resolve the Sentry issue
-after triage; never archive it. Leave the check, the `credential-broker` flag and
-the release as they are: changing any of them can give the session a token that never passed the fork-network check. Add the
-refusal to #13946, without the repository's name, and get a CTO ruling. Until then, turn the flag on for no further workspace.
+reply schema (`ScopedTokenReplySchema` in `server/github-app.ts`) dropped, renamed or converted it. (A stricter type in the
+schema reports `malformed-reply` instead.) The missing field is not logged. To find the repository and its current settings, use
+the lookup under `chain-refused` (`stage: repository-fork-network`) below with this issue's id. Every `mint-failed` cause shares
+this issue, so use only an event whose time matches the page and a Better Stack `Scoped installation token readback refused` line
+with this reason. The lookup's `gh api` call reads another endpoint with your own login, so it shows the settings, not which
+field the App's reply lacked. The refusal repeats in every new conversation on such a repository, and every restart of an idle one. The Action
+above does not apply, except its last sentence: resolve the Sentry issue after triage; never archive it. Leave the check, the
+`credential-broker` flag and the release as they are: changing any of them can give the session a token that never passed the
+fork-network check. Whatever the lookup finds, add the refusal to #13946, without the repository's name, and get a CTO ruling.
+Until then, turn the flag on for no further workspace.
 
 ## egress-chain-flag-unreadable
 
@@ -214,7 +217,7 @@ alert. The per-session `chain-refused` lines at stage `flag-unreadable` are info
 
 ```bash
 doppler run -p soleur -c prd -- sh -c 'curl -sS -H "Authorization: Bearer $SENTRY_ISSUE_RO_TOKEN" \
-  "https://jikigai-eu.sentry.io/api/0/organizations/jikigai-eu/events/?query=feature:egress-chain+op:flag-unreadable&field=id&field=timestamp&field=mirror&field=subreason&statsPeriod=24h"'
+  "https://jikigai-eu.sentry.io/api/0/organizations/jikigai-eu/events/?dataset=errors&query=feature:egress-chain+op:flag-unreadable&field=id&field=timestamp&field=mirror&field=subreason&statsPeriod=24h"'
 ```
 
 **User effect** (CPO fix-round-2 P6, P6-c):
@@ -262,10 +265,14 @@ These events reach Sentry under `feature:egress-chain` but page nobody. Read the
   `installationId`; neither names the repository or the failing condition.
   To find both for a production refusal, add `field=issue.id` to the events query, then read `conversationId` from the newest
   event, the repository, and its settings (keep the name out of issues and pull requests). The first command reads the
-  newest event only, so its time should match the page; if it does not, a later refusal replaced the one that paged:
+  newest event only. If its time is not the time of the refusal you are looking at, a later one replaced it: take the
+  `conversationId` at the right time from the second command, which lists the issue's events of the last 24 hours:
 
   ```bash
   doppler run -p soleur -c prd -- scripts/sentry-issue.sh --latest-event --redact <issue-id>
+  doppler run -p soleur -c prd -- bash -c 'curl -sS -H "Authorization: Bearer $SENTRY_ISSUE_RO_TOKEN" \
+    "https://jikigai-eu.sentry.io/api/0/organizations/jikigai-eu/issues/$0/events/?statsPeriod=24h&full=true" \
+    | jq -r ".[] | [.dateCreated, .context.conversationId] | @tsv"' <issue-id>
   doppler run -p soleur -c prd -- bash -c 'psql "$DATABASE_URL_POOLER" -At -v ON_ERROR_STOP=1 -c "BEGIN TRANSACTION READ ONLY" -c "$0" -c "ROLLBACK"' \
     "SELECT w.repo_url, c.repo_url FROM public.conversations c JOIN public.workspaces w ON w.id = c.workspace_id WHERE c.id = '<conversationId>'"
   gh api "repos/<owner>/<repo>" --jq '{private, fork, forks_count, allow_forking}'
@@ -273,8 +280,8 @@ These events reach Sentry under `feature:egress-chain` but page nobody. Read the
 
   The first URL is the repository that the conversation's workspace has now; the second is the one the conversation was created
   with. The refused session used the repository of the user's active workspace, which can be another one after a switch. An
-  `allow_forking` of `null` means this reply did not carry it, not that forking is off. The lookup only explains the refusal: if
-  it finds nothing, or settings that would have passed, no on-call step is missing, because the refusal needs none.
+  `allow_forking` of `null` means this reply did not carry it, not that forking is off. For this stage the lookup only explains
+  the refusal: if it finds nothing, or settings that would have passed, no on-call step is missing, because the refusal needs none.
   Turning forking off helps only if the repository is not a fork and has no forks. Deleting a fork is not a fix: its objects
   may stay readable. Do not turn `credential-broker` off to clear it: with the flag off, the session gets today's unscoped
   token without this check.
