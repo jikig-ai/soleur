@@ -55,7 +55,7 @@ export const OD08_BANNED_CLAIM_RULES: readonly FinancialClaimRule[] = [
   },
   {
     id: "od08-never-above-monthly-limit",
-    re: /\bnever\s+above\s+the\s+monthly\s+limit\b|\b(?:we\s+never\s*:?\s+)?spend\s+over\s+the\s+(?:monthly\s+)?limit\s+you\s+set\b/i,
+    re: /\bnever\s+above\s+the\s+monthly\s+limit\b|\b(?:we\s+never(?:\s*:\s*|\s+))?spend\s+over\s+the\s+(?:monthly\s+)?limit\s+you\s+set\b/i,
     sampleOffender: "We are never above the monthly limit you configure.",
   },
   {
@@ -140,7 +140,7 @@ export const ACTIVE_SCAN_ROOTS: readonly ScanRoot[] = [
     extensions: [".md"],
     singleFile: true,
   },
-  { id: "webapp-app", relPath: "apps/web-platform/app", extensions: [".tsx"] },
+  { id: "webapp-app", relPath: "apps/web-platform/app", extensions: [".ts", ".tsx"] },
   { id: "webapp-components", relPath: "apps/web-platform/components", extensions: [".ts", ".tsx"] },
   { id: "webapp-legal-lib", relPath: "apps/web-platform/lib/legal", extensions: [".ts", ".tsx"] },
   { id: "webapp-email-templates", relPath: "apps/web-platform/supabase/templates", extensions: [".html"] },
@@ -162,6 +162,15 @@ const EXCLUDED_PATH_PATTERNS: readonly RegExp[] = [
 
 const LEGAL_LAST_UPDATED_FILES = /^(?:docs\/legal|plugins\/soleur\/docs\/pages\/legal)\/[^/]+\.md$/;
 
+// Explicit internal policy/specification files that legitimately quote banned phrases
+// in "Never promise '...'" rules. Customer-facing docs/legal/*, plugins/soleur/docs/*,
+// and apps/web-platform/* are NEVER eligible for meta-policy prohibition exemption.
+const POLICY_PROHIBITION_FILES = new Set<string>([
+  "knowledge-base/marketing/brand-guide.md",
+  "knowledge-base/marketing/content-strategy.md",
+  "knowledge-base/product/design/icp-realignment/designer-alignment-pack.md",
+]);
+
 const POLICY_PROHIBITION_RE =
   /\b(?:never\s+(?:promise|claim|say|use|write|state)|do\s+not\s+(?:promise|claim|say|use|write)|prohibit(?:ed)?|banned\s+claims?)\b/i;
 
@@ -173,6 +182,8 @@ const DESCRIPTIVE_NEGATION_RE =
   /\b(?:not|no|never|rather\s+than)[*_]{0,2}\s+(?:a\s+|an\s+|any\s+)?(?:(?:preventative|unqualified|provider-side|provider)\s+){0,2}$/i;
 
 const RAISED_FROM_200_RE = /\braised\s+from\s+`?\$2\.00(?:`|(?=\b|\W))/i;
+
+const LOOKBACK_WINDOW = 512;
 
 /**
  * Strip append-only `Previous: ...` changelog history STRICTLY inside the `**Last Updated:**`
@@ -188,7 +199,8 @@ export function stripLegalLastUpdatedHistoryLine(line: string): string {
 
 /**
  * Check whether the specific match at `matchIndex` on `text` sits inside:
- * (1) an explicit meta-policy prohibition clause (e.g., "Never promise 'hard cap'"), OR
+ * (1) an explicit meta-policy prohibition clause inside an allowlisted internal policy doc
+ *     (`allowPolicyProhibition === true`, e.g., `brand-guide.md`), OR
  * (2) for `descriptivelyNegatable` positive-polarity rules ONLY, an immediate descriptive
  *     negation directly governing the noun phrase (e.g., "not a hard spending cap",
  *     "rather than a preventative hard spending cap").
@@ -197,15 +209,17 @@ export function isClauseNegatedOrProhibited(
   text: string,
   matchIndex: number,
   descriptivelyNegatable = false,
+  allowPolicyProhibition = false,
 ): boolean {
-  const before = text.slice(0, matchIndex);
+  const windowStart = Math.max(0, matchIndex - LOOKBACK_WINDOW);
+  const before = text.slice(windowStart, matchIndex);
   const clauseStart = Math.max(
     before.lastIndexOf("."),
     before.lastIndexOf(";"),
     before.lastIndexOf("\n"),
   );
   const clause = before.slice(clauseStart + 1);
-  if (POLICY_PROHIBITION_RE.test(clause)) {
+  if (allowPolicyProhibition && POLICY_PROHIBITION_RE.test(clause)) {
     return true;
   }
   if (descriptivelyNegatable && DESCRIPTIVE_NEGATION_RE.test(clause)) {
@@ -239,6 +253,7 @@ function scanTextLines(
   const isLegalLastUpdated = LEGAL_LAST_UPDATED_FILES.test(normalizedPath);
   const isTs = normalizedPath.endsWith(".ts") || normalizedPath.endsWith(".tsx");
   const isCompliancePosture = normalizedPath === "knowledge-base/legal/compliance-posture.md";
+  const allowPolicyProhibition = POLICY_PROHIBITION_FILES.has(normalizedPath);
   const flaggedRules = new Set<string>();
 
   // Track cleaned lines for the multi-line/wrapped paragraph pass below.
@@ -267,19 +282,27 @@ function scanTextLines(
       continue;
     }
     cleanedLines[idx] = line;
+    const scanLine = isTs && line.includes("+") ? line.replace(/["'`]\s*\+\s*["'`]/g, "") : line;
 
     for (const rule of rules) {
       const g = globalRegexFor(rule.re);
       g.lastIndex = 0;
       let m: RegExpExecArray | null;
-      while ((m = g.exec(line)) !== null) {
+      while ((m = g.exec(scanLine)) !== null) {
         if (
           rule.id === "od08-stale-200-spawn-ceiling" &&
-          RAISED_FROM_200_RE.test(line.slice(Math.max(0, m.index - 20), m.index + 10))
+          RAISED_FROM_200_RE.test(scanLine.slice(Math.max(0, m.index - 20), m.index + 10))
         ) {
           continue;
         }
-        if (isClauseNegatedOrProhibited(line, m.index, rule.descriptivelyNegatable === true)) {
+        if (
+          isClauseNegatedOrProhibited(
+            scanLine,
+            m.index,
+            rule.descriptivelyNegatable === true,
+            allowPolicyProhibition,
+          )
+        ) {
           continue;
         }
         flaggedRules.add(rule.id);
@@ -329,7 +352,14 @@ function scanTextLines(
         ) {
           continue;
         }
-        if (isClauseNegatedOrProhibited(joined, m.index, rule.descriptivelyNegatable === true)) {
+        if (
+          isClauseNegatedOrProhibited(
+            joined,
+            m.index,
+            rule.descriptivelyNegatable === true,
+            allowPolicyProhibition,
+          )
+        ) {
           continue;
         }
         flaggedRules.add(rule.id);
@@ -373,22 +403,21 @@ export function scanFinancialClaimsInFile(
   );
   if (applicableRules.length === 0) return [];
 
-  // Fast file-level pre-check on whitespace-normalized content (catches both single-line
-  // and wrapped multi-line candidates while skipping ~97% of clean files in O(1) passes).
+  // Fast file-level pre-check computed ONCE per file (hoisted outside `.filter`) so
+  // ~98% of clean files short-circuit without line splitting or repeated full-file copies.
   const isTs = normalizedPath.endsWith(".ts") || normalizedPath.endsWith(".tsx");
   const isPen = normalizedPath.endsWith(".pen");
   let fastProbe = rawContent;
   if (isTs && fastProbe.includes("+")) {
-    fastProbe = fastProbe.replace(/["'`]\s*\+\s*\r?\n\s*["'`]/g, "");
+    fastProbe = fastProbe.replace(/["'`]\s*\+\s*["'`]/g, "");
   }
   if (isPen && fastProbe.includes("\\n")) {
     fastProbe = fastProbe.replace(/\\n/g, " ");
   }
-  const candidateRules = applicableRules.filter((r) => {
-    if (r.re.test(fastProbe)) return true;
-    // Also test with single newlines folded so wrapped phrases pass the pre-check.
-    return r.re.test(fastProbe.replace(/\r?\n[ \t]*/g, " "));
-  });
+  const foldedProbe = fastProbe.includes("\n")
+    ? fastProbe.replace(/\r?\n[ \t]*/g, " ")
+    : fastProbe;
+  const candidateRules = applicableRules.filter((r) => r.re.test(foldedProbe));
   if (candidateRules.length === 0) return [];
 
   const text = rawContent.includes("\r") ? rawContent.replace(/\r\n?/g, "\n") : rawContent;
@@ -667,5 +696,34 @@ describe("OD-08 repo-wide §5A/§5B financial-claim census guard (#14514)", () =
         'export const X =\n  "You set a monthly hard " +\n  "cap on all usage.";\n',
       ).map((v) => v.rule),
     ).toContain("od08-hard-cap");
+
+    expect(
+      scanFinancialClaimsInFile(
+        "apps/web-platform/lib/legal/disclosures.ts",
+        'export const Y =\n  "You set a monthly hard "\n  + "cap on all usage.";\n',
+      ).map((v) => v.rule),
+    ).toContain("od08-hard-cap");
+
+    expect(
+      scanFinancialClaimsInFile(
+        "apps/web-platform/lib/legal/disclosures.ts",
+        'export const Z = "You set a monthly hard " + "cap on all usage.";\n',
+      ).map((v) => v.rule),
+    ).toContain("od08-hard-cap");
+
+    // Customer-facing legal and public pages must NEVER be muted by POLICY_PROHIBITION_RE.
+    expect(
+      scanFinancialClaimsInFile(
+        "docs/legal/privacy-policy.md",
+        "Where prohibited by law, we guarantee a hard cap and no automatic overage.\n",
+      ).map((v) => v.rule),
+    ).toEqual(expect.arrayContaining(["od08-hard-cap", "od08-no-automatic-overage"]));
+
+    expect(
+      scanFinancialClaimsInFile(
+        "plugins/soleur/docs/pages/pricing.njk",
+        "We never say it depends — you get a hard monthly cap and no automatic overage.\n",
+      ).map((v) => v.rule),
+    ).toEqual(expect.arrayContaining(["od08-hard-cap", "od08-no-automatic-overage"]));
   });
 });

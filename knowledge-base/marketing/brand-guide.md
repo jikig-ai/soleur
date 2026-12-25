@@ -93,7 +93,7 @@ Grounded, reassuring, concrete, and precise. We speak like a seasoned CTO who re
 - Takes over ongoing engineering → **You keep full ownership of your code, GitHub repo, cloud accounts, and domains.**
 - Watches your app and fixes what breaks → **Mon–Fri, CET business-hours response during beta.**
 
-**Always-banned claims (never use on any surface, including Phase 2+ vision pages; enforced by Guard 1 & the OD-08 census guard):**
+**Always-banned claims (never use on any surface, including Phase 2+ vision pages; enforced unconditionally by Guard 1, with the OD-08 financial-claim rules also enforced repo-wide by the OD-08 census guard):**
 
 - `"fully autonomous"` — Soleur is founder-approved and human-reviewed during beta.
 - `"24/7"` — beta escalation is Mon–Fri, CET business hours (negated mentions like *"in business hours, not 24/7"* are permitted).

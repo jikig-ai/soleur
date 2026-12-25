@@ -141,8 +141,12 @@ const MUST_SCAN_NAMES = new Set(["_headers", "_redirects"]);
 
 type Rule = { id: string; re: RegExp; negatable?: boolean };
 
-/** Banned claims (brand guide §Banned claims). Case-insensitive, matched per sentence. */
-export const BANNED: Rule[] = [
+/**
+ * Always-banned claims (brand guide §Always-banned claims). Enforced unconditionally on
+ * EVERY built page (including marked Phase 2+ vision pages), outreach templates, distribution
+ * content, and open SEO queue rows.
+ */
+export const ALWAYS_BANNED: Rule[] = [
   { id: "fully-autonomous", re: /\bfully[\s-]+autonomous/i, negatable: true },
   { id: "24-7", re: /\b24\s*\/\s*7\b/i, negatable: true },
   { id: "replace-your-cto", re: /\breplaces?\s+(?:your|a|the)\s+(?:\w+\s+)?CTO\b/i },
@@ -153,6 +157,10 @@ export const BANNED: Rule[] = [
   },
   { id: "secures", re: /\bsecures\b/i },
   { id: "runs-your", re: /\bruns\s+your\s+(?:company|business|engineering|startup)\b/i },
+];
+
+/** Segment B positioning claims banned outside explicitly badged Phase 2+ vision pages. */
+export const BANNED: Rule[] = [
   { id: "billion-dollar", re: /\bbillion[\s-]+dollar\b/i },
   { id: "stop-hiring", re: /\bstop\s+hiring\b/i },
   { id: "8-departments", re: /\b(?:8|eight)\s+(?:business\s+)?departments\b/i },
@@ -172,7 +180,7 @@ export const OD08_BANNED: Rule[] = [
   },
   {
     id: "od08-never-above-monthly-limit",
-    re: /\bnever\s+above\s+the\s+monthly\s+limit\b|\b(?:we\s+never\s*:?\s+)?spend\s+over\s+the\s+(?:monthly\s+)?limit\s+you\s+set\b/i,
+    re: /\bnever\s+above\s+the\s+monthly\s+limit\b|\b(?:we\s+never(?:\s*:\s*|\s+))?spend\s+over\s+the\s+(?:monthly\s+)?limit\s+you\s+set\b/i,
   },
   { id: "od08-no-automatic-overage", re: /\b(?:no|zero)\s+automatic\s+overages?\b/i },
   { id: "od08-no-surprise-overage", re: /\b(?:no|zero)\s+surprise\s+overages?\b/i },
@@ -248,6 +256,12 @@ const RANGE_GAP = new RegExp(String.raw`^(?:${RECURRING})?\s*(?:to|-|\u2013|\u20
 
 // Clause-bounded local negation: never crosses commas, colons, semicolons, dashes, or tags.
 const NEGATION = /\b(?:not|no|never|isn't|aren't|without|nor|rather\s+than)\b[^.!?,:;\u2014\u2013<>]{0,28}$/i;
+// Strict immediate noun-phrase descriptive negation for `od08-hard-cap` only
+// (matches "not a hard billing cap" / "rather than a preventative hard spending cap",
+// rejects "Never overpay with a hard monthly cap" or "No hidden fees and a hard cap").
+const OD08_DESCRIPTIVE_NEGATION =
+  /\b(?:not|no|never|rather\s+than)\s+(?:a\s+|an\s+|any\s+)?(?:(?:preventative|unqualified|provider-side|provider)\s+){0,2}$/i;
+const ALWAYS_BANNED_G = ALWAYS_BANNED.map((r) => ({ ...r, g: new RegExp(r.re.source, r.re.flags.includes("g") ? r.re.flags : r.re.flags + "g") }));
 const BANNED_G = BANNED.map((r) => ({ ...r, g: new RegExp(r.re.source, r.re.flags.includes("g") ? r.re.flags : r.re.flags + "g") }));
 const OD08_BANNED_G = OD08_BANNED.map((r) => ({ ...r, g: new RegExp(r.re.source, r.re.flags.includes("g") ? r.re.flags : r.re.flags + "g") }));
 
@@ -366,12 +380,21 @@ export function scanSentences(sentences: string[], where: string, opts: ScanOpts
     else if (SOLEUR_OFFER_NOUN.test(s) && hasUnexcusedAmount(s)) {
       out.push({ where, rule: RECURRING_PRICE.test(s) ? "soleur-recurring-price" : "soleur-price", text: s });
     }
-    // OD-08 financial-claim rules apply unconditionally (including on marked Phase 2+ vision pages).
-    for (const { g, negatable, id } of OD08_BANNED_G) {
+    // Always-banned & OD-08 financial-claim rules apply unconditionally (including on marked Phase 2+ vision pages).
+    for (const { g, negatable, id } of ALWAYS_BANNED_G) {
       g.lastIndex = 0;
       let m: RegExpExecArray | null;
       while ((m = g.exec(s))) {
         if (negatable && NEGATION.test(s.slice(0, m.index))) continue;
+        out.push({ where, rule: id, text: s });
+        break;
+      }
+    }
+    for (const { g, negatable, id } of OD08_BANNED_G) {
+      g.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = g.exec(s))) {
+        if (negatable && OD08_DESCRIPTIVE_NEGATION.test(s.slice(0, m.index))) continue;
         out.push({ where, rule: id, text: s });
         break;
       }
@@ -570,8 +593,10 @@ export function scanHtmlPage(html: string, rel: string, datedRecord: Set<string>
     const openMatch = /<p>\s*<strong>Last Updated:<\/strong>/i.exec(src);
     if (openMatch) {
       const pStart = openMatch.index;
-      const pEnd = src.indexOf("</p>", pStart + openMatch[0].length);
-      if (pEnd !== -1) {
+      const tail = src.slice(pStart + openMatch[0].length);
+      const closeRel = tail.search(/<\/p>/i);
+      if (closeRel !== -1) {
+        const pEnd = pStart + openMatch[0].length + closeRel;
         const para = src.slice(pStart, pEnd);
         const prevIdx = para.search(/\bPrevious:\s/);
         if (prevIdx !== -1) {

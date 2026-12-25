@@ -167,6 +167,7 @@ describe("FAILURE_REASON_COPY", () => {
     const stripped = raw.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
     expect(stripped).toMatch(/^\s*export\s+const\s+PER_SPAWN_COST_CEILING_CENTS\s*=\s*260\b/m);
     expect(stripped).not.toMatch(/^\s*import\b/m);
+    expect(stripped).not.toMatch(/\bimport\s*\(/);
     expect(stripped).not.toMatch(/^\s*export\b[^;]*\bfrom\b/m);
     expect(stripped).not.toMatch(/\brequire\s*\(/);
   });
