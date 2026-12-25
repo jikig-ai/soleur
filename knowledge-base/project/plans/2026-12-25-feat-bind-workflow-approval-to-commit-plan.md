@@ -476,7 +476,7 @@ failure_modes:
     detection: "op approval-workflow-commit-differs, emitted by the handler process itself"
     alert_route: "Sentry issue (error); an email rule is a tracked follow-up"
   - mode: "a start or its commit could not be confirmed"
-    detection: "op approval-workflow-run-unconfirmed, extra.cause one of dispatch_unknown, no_run_details, run_read_failed, bad_shape; extra.stage start or read; extra.status, extra.tries, extra.path"
+    detection: "op approval-workflow-run-unconfirmed, extra.cause one of no_answer, http, timeout, transport, bad_shape; extra.stage start or read; extra.status, extra.tries, extra.path"
     alert_route: "Sentry issue (warn)"
   - mode: "an approval was used but no start was made: session limit, request not sent, or GitHub refused"
     detection: "op approval-workflow-not-started, extra.cause one of session_limit, not_sent, refused; extra.status, extra.path"

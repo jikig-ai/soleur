@@ -27,6 +27,8 @@ const m = vi.hoisted(() => ({
   tenantRpc: vi.fn(async (_fn: string, _args?: Record<string, unknown>) => ({ data: true, error: null }) as { data: unknown; error: unknown }),
   getFreshTenantClient: vi.fn(),
   notifyApprovalRequested: vi.fn(async (_id: string, _ws: string, _exp: string | null) => true),
+  // Set by one case to answer for the DEFAULT commit resolver; otherwise the real module runs.
+  defaultWorkflowRef: { value: null as null | ((a: unknown) => Promise<string>) },
 }));
 
 // A spawn counter over child_process (delegating to the real one): the gate's HEAD read must execute no process at all.
@@ -48,6 +50,10 @@ vi.mock("node:child_process", async () => {
 });
 vi.mock("@/lib/supabase/service", () => ({ createServiceClient: (...a: unknown[]) => m.createServiceClient(...a) }));
 vi.mock("@/lib/supabase/tenant", () => ({ getFreshTenantClient: (...a: unknown[]) => m.getFreshTenantClient(...a) }));
+vi.mock("@/server/workflow-ref", async (orig) => {
+  const real = await orig<typeof import("@/server/workflow-ref")>();
+  return { ...real, resolveWorkflowRefCommit: (a: never) => (m.defaultWorkflowRef.value ?? (real.resolveWorkflowRefCommit as (x: unknown) => Promise<string>))(a) };
+});
 vi.mock("@/server/approval/notify", () => ({ notifyApprovalRequested: (...a: unknown[]) => (m.notifyApprovalRequested as (...x: unknown[]) => Promise<boolean>)(...a) }));
 vi.mock("@/lib/feature-flags/server", () => ({ getRuntimeFlag: (...a: unknown[]) => m.getRuntimeFlag(...a) }));
 vi.mock("@/server/logger", () => {
@@ -364,6 +370,21 @@ describe("createApprovalGateDeps: resolveServerDerived", () => {
   it("workflow trigger: without the seam the real resolver runs, with the session's installation", async () => {
     const { deps } = makeDeps({ workflowRefSha: undefined, installationId: null });
     await expect(deps.resolveServerDerived(TOOLS.triggerWorkflow, { ref: "main" })).rejects.toMatchObject({ name: "WorkflowRefError", code: "no_installation" });
+  });
+
+  it("workflow trigger: the default resolver gets this session's installation, repository, name and signal", async () => {
+    const asked = vi.fn(async (_a: unknown) => REF_COMMIT);
+    m.defaultWorkflowRef.value = asked;
+    try {
+      const { deps } = makeDeps({ workflowRefSha: undefined });
+      const signal = new AbortController().signal;
+      expect(await deps.resolveServerDerived(TOOLS.triggerWorkflow, { ref: "release" }, signal)).toEqual({ repo: REPO, headSha: REF_COMMIT });
+      const [owner, repo] = REPO.split("/");
+      expect(asked.mock.calls).toEqual([[{ installationId: 77, owner, repo, ref: "release", signal }]]);
+      expect((asked.mock.calls[0][0] as { signal: unknown }).signal).toBe(signal);
+    } finally {
+      m.defaultWorkflowRef.value = null;
+    }
   });
 
   it("push / PR / trigger with NO connected repository throw (nothing to bind)", async () => {
