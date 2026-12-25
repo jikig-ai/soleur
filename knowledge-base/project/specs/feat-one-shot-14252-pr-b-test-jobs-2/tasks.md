@@ -55,9 +55,10 @@ Sections 4.3 to 6.3 above are superseded by this list.
 - [x] 7.3a Series 3 ended as NO VERDICT at its first W=1 run. Record it, and report it on #14252.
 - [x] 7.3b Series 4 preparation (P23): T4g fix reviewed (#14670), red-leg sweep triaged, main merged, T4g commit here, old W=1 branch deleted, secret scan, push.
 - [x] 7.3c Series 4 W=2 smoke until 12 legs are green, not before 00:05 UTC. Record the frozen SHA, build `ab-14252-w1`, secret scan, push it.
-- [ ] 7.4 Run 5 pairs, W1 then W2, one run at a time. If Gate 1 is inconclusive, exactly 3 more pairs, once.
-- [ ] 7.5 Run `ab_gates.py`, write the gate table, delete the W=1 branch and worktree.
+- [x] 7.4 Stopped in pair 3: NO VERDICT (untabled W=1 red, `tests/scripts/tmp-purge`). Was: run 5 pairs, W1 then W2, one run at a time. If Gate 1 is inconclusive, exactly 3 more pairs, once.
+- [x] 7.5 Run `ab_gates.py`, write the gate table, delete the W=1 branch and worktree.
 - [ ] 7.5b With the verdict docs: in the #13380 learning, "Only a test that reads combined output strictly does" becomes "Of the existing tests, only those that read combined output strictly do" (review of #14664, optional).
-- [ ] 7.6 FAIL: post every series on #14252, close #14663, correct ADR-238 and the two runbooks in a small PR, stop.
-- [ ] 7.7 PASS: compute the baseline, write it into the probe, amend ADR-238, ADR-240, ADR-242 and the runbooks, enroll #14252, run the probe once (expect exit 2), mark ready.
-- [ ] 7.8 After the merge: 6.1 to 6.3 above.
+- [ ] 7.5c With the verdict docs, once #14671 is on main: in the #14391 learning, "The stub world … now has a `git`" becomes "`operator-agent-runnable` now adds its own `git` to that world"; `pipefail` reports 141 only "when the program exits 0"; and the counts of what each review round added go. In `work-test-harness-sharp-edges.md` the bullet about unread pipes moves out of the policy-hook list to a heading of its own.
+- [ ] 7.6 FAIL, or a second NO VERDICT (this is the case): post every series on #14252, close #14663, correct ADR-238 and the two runbooks in a small PR, stop.
+- [ ] 7.7 (does not apply) PASS: compute the baseline, write it into the probe, amend ADR-238, ADR-240, ADR-242 and the runbooks, enroll #14252, run the probe once (expect exit 2), mark ready.
+- [ ] 7.8 (does not apply) After the merge: 6.1 to 6.3 above.

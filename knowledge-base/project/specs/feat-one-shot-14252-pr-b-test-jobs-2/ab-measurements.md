@@ -100,7 +100,11 @@ Frozen head (W=2): `04e947120a613288e12118ac7b66096ef13e844a`. W=1 arm: `f3df2c9
 |---|---|---|---|---|---|---|---|---|---|---|
 | 1 | W=2 | smoke | 51706524251 | 99edb4b2fc | 02:04:59 | cancelled by hand, not counted: `boundary-prefix` fails on every run of this head, at any width (an exempted line had moved from 869 to 870) | - | - | - | 1 |
 | 2 | W=2 | smoke | 51707789013 | 04e947120a | 02:14:56 | green, not counted | 1336 | 1.611 | - | 1 |
-| 3 | W=1 | 1 | 51710903193 | f3df2c91e5 | 02:39:08 | running | - | - | - | 1 |
+| 3 | W=1 | 1 | 51710903193 | f3df2c91e5 | 02:39:08 | green | 2014 | 1.371 | - | 1 |
+| 4 | W=2 | 1 | 51715260762 | 04e947120a | 03:13:35 | green | 1523 | 1.805 | - | 1 |
+| 5 | W=1 | 2 | 51718584467 | f3df2c91e5 | 03:39:49 | green | 2174 | 1.562 | - | 1 |
+| 6 | W=2 | 2 | 51723193731 | 04e947120a | 04:17:07 | green | 1143 | 1.329 | - | 1 |
+| 7 | W=1 | 3 | 51725813784 | f3df2c91e5 | 04:38:12 | red, not counted; NO VERDICT, series stopped (remaining legs cancelled by hand at 05:05 UTC) | - | - | 7/12: `tests/scripts/tmp-purge` (17 of 112), not in the table | 0 |
 
 ## Gate table
 
@@ -158,6 +162,23 @@ Both reds are the slowest of these eight runs. That fits a timing-dependent fail
 `tests/scripts/scratch-session` went red in the first W=1 run, on test T4g (`box=-1`). Its flake (#13568) was not in the table, and an untabled W=1 red is NO VERDICT (P8). No pair was completed, so no gate was evaluated and nothing here speaks for or against width 2.
 
 The cause is a defect in the test: a second can pass between the sweep's deadline calculation and the stub's subtraction. PR #14670 fixes it, and the same commit is on this branch. Series 4 is the one restart that P10 allows (ruling P20).
+
+### Series 4 (seven ledger rows, 1 to 7 of its own table): NO VERDICT
+
+`ab_gates.py gates` over the two complete pairs with the red declared, 2026-12-25, exit 3. `ab_gates.py` was unchanged since the freeze.
+
+| Gate | Result | Measured |
+|---|---|---|
+| 1 speed | NO VERDICT | n=2 of 5, series not complete. The two cuts are 0.244 and 0.474 |
+| 2 reliability | NO VERDICT | untabled red in the W=1 arm, pair 3: `tests/scripts/tmp-purge` |
+| 3 balance | PASS | mean ratio 1.466 -> 1.567, change +0.101 (limit 0.15); new price-drift labels: none |
+| 4 completeness | PASS | 4 runs, 12 complete files each, stamped with their arm's width |
+
+Information only, Q2 window ratio: 1.433 -> 1.420.
+
+The finished pairs make no gate unreachable, so this is NO VERDICT and not FAIL (P10). It is the second one, so the flip ends under this plan (P10, P20).
+
+**Cause of the red.** It is a defect in the test and has nothing to do with width. Arm 6 commits in a scratch repository and then creates an empty `.git/worktrees/phantom`. The commit starts `git maintenance run --auto --detach`, and that prunes worktree entries that have no `gitdir` file. When the prune runs last, the entry is gone, the purge answers `unverifiable`, and the later cases that use the same entry fail too. Measured with git 2.56.1, the runner's version: the entry was lost in 82 of 200 tries, and in 0 of 200 with `maintenance.auto=false`.
 
 ## Serial baseline for the AC4 probe
 
