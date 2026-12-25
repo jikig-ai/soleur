@@ -1695,8 +1695,9 @@ export async function findRepoInstallation(kind: AppKind, args: {
   owner: string;
   repo: string;
   signal?: AbortSignal;
+  quiet?: boolean;
 }): Promise<RepoInstallationLookup> {
-  const { owner, repo, signal } = args;
+  const { owner, repo, signal, quiet } = args;
   try {
     const url = `${GITHUB_API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/installation`;
     const response = await fetchWithTransientRetry(
@@ -1737,7 +1738,9 @@ export async function findRepoInstallation(kind: AppKind, args: {
     if (response.status >= 300 && response.status < 400) return { status: "not-found" };
     return { status: "indeterminate" };
   } catch (err) {
-    log.warn({ errName: (err as Error)?.name }, "findRepoInstallation: lookup failed");
+    if (!quiet) {
+      log.warn({ errName: (err as Error)?.name }, "findRepoInstallation: lookup failed");
+    }
     return { status: "indeterminate" };
   }
 }
@@ -1761,8 +1764,9 @@ export async function checkCallerRepoWriteAccess(kind: AppKind, args: {
   repo: string;
   login: string;
   signal?: AbortSignal;
+  quiet?: boolean;
 }): Promise<CallerRepoWriteStatus> {
-  const { installationId, owner, repo, login, signal } = args;
+  const { installationId, owner, repo, login, signal, quiet } = args;
   if (!HELPER_LOGIN_RE.test(login)) return "no-write";
   if (signal?.aborted) return "indeterminate";
   try {
@@ -1792,7 +1796,9 @@ export async function checkCallerRepoWriteAccess(kind: AppKind, args: {
     return "indeterminate";
   } catch (err) {
     if (isInstallationBindingRefusalError(err)) throw err;
-    log.warn({ installationId, errName: (err as Error)?.name }, "checkCallerRepoWriteAccess: check failed");
+    if (!quiet) {
+      log.warn({ installationId, errName: (err as Error)?.name }, "checkCallerRepoWriteAccess: check failed");
+    }
     return "indeterminate";
   }
 }

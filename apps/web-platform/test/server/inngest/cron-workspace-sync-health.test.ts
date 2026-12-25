@@ -44,6 +44,13 @@ let USERS_ROWS: {
   github_username?: string | null;
 }[] = [];
 let USERS_QUERY_ERROR: { message: string } | null = null;
+// #14378 Part 2: arm-1 solo verification reads `workspace_members`.
+// When null (default), derives solo-owner rows from USERS_ROWS so existing
+// arm-1 fixtures keep working; tests can set explicit rows or an error.
+let WORKSPACE_MEMBERS_ROWS:
+  | { workspace_id: string; user_id: string; role: string }[]
+  | null = null;
+let WORKSPACE_MEMBERS_QUERY_ERROR: { message: string } | null = null;
 // #5470: per-row install is resolved from the user's solo WORKSPACE via
 // resolveInstallationIdForWorkspace (from("workspaces").eq("id", id).maybeSingle()).
 // Backfilled-solo invariant (mig 080): the solo workspace install mirrors the
@@ -128,6 +135,28 @@ const serviceFrom = vi.fn((table: string) => {
     } as Record<string, unknown>;
     return chain;
   }
+  if (table === "workspace_members") {
+    const chain: Record<string, unknown> = {};
+    for (const m of ["select", "in", "order", "range", "eq"]) {
+      chain[m] = () => chain;
+    }
+    chain.then = (resolve: (v: unknown) => unknown) => {
+      const err = WORKSPACE_MEMBERS_QUERY_ERROR ?? USERS_QUERY_ERROR;
+      const rows =
+        WORKSPACE_MEMBERS_ROWS !== null
+          ? WORKSPACE_MEMBERS_ROWS
+          : USERS_ROWS.map((u) => ({
+              workspace_id: u.id,
+              user_id: u.id,
+              role: "owner",
+            }));
+      return Promise.resolve({
+        data: err ? null : rows,
+        error: err,
+      }).then(resolve);
+    };
+    return chain;
+  }
   throw new Error(`unexpected service table ${table}`);
 });
 
@@ -139,6 +168,11 @@ const assertCustomerInstallationBoundSpy = vi.fn();
 vi.mock("@/server/github/customer-bindings", () => ({
   assertCustomerInstallationBound: (...args: unknown[]) =>
     assertCustomerInstallationBoundSpy(...args),
+}));
+
+const notifyInboxItemSpy = vi.fn(async () => "inbox-item-id");
+vi.mock("@/server/notifications", () => ({
+  notifyInboxItem: (...args: unknown[]) => notifyInboxItemSpy(...(args as [])),
 }));
 
 const addBreadcrumbSpy = vi.fn();
@@ -292,8 +326,12 @@ beforeEach(() => {
   READY_WORKSPACE_QUERY_ERROR = null;
   USERS_ROWS = [];
   USERS_QUERY_ERROR = null;
+  WORKSPACE_MEMBERS_ROWS = null;
+  WORKSPACE_MEMBERS_QUERY_ERROR = null;
   WORKSPACE_INSTALL_BY_ID = {};
   serviceFrom.mockClear();
+  notifyInboxItemSpy.mockClear();
+  notifyInboxItemSpy.mockResolvedValue("inbox-item-id");
   assertCustomerInstallationBoundSpy.mockReset();
   assertCustomerInstallationBoundSpy.mockResolvedValue(undefined);
   addBreadcrumbSpy.mockReset();
@@ -1484,5 +1522,117 @@ describe("cron-workspace-sync-health — arm-1 immediate re-sync after backfill 
         error_class: "installation_not_bound",
       }),
     );
+  });
+});
+
+describe("cron-workspace-sync-health — arm-1 solo-owner reconnect notification (#14378 Part 2)", () => {
+  const SOLO_URL = "https://github.com/synthetic-owner/synthetic-repo";
+
+  it.each([
+    ["owner-login-unresolved", { outcome: "identity-required" as const }, SOLO_URL],
+    ["owner-lacks-repo-write", { outcome: "no-write" as const }, SOLO_URL],
+    ["needs-reauth", { outcome: "not-visible" as const }, SOLO_URL],
+    ["malformed-repo-url", { outcome: "not-visible" as const }, "https://example.invalid/not/github"],
+  ])(
+    "verified solo owner skipped for %s: emits action_required inbox notification with static title, #project deep link, and monthly dedup key",
+    async (reason, authorityOutcome, repoUrl) => {
+      WORKSPACE_ROWS = [{ id: "solo-notify-1", repo_url: repoUrl }];
+      WORKSPACE_MEMBERS_ROWS = [
+        { workspace_id: "solo-notify-1", user_id: "solo-notify-1", role: "owner" },
+      ];
+      checkBindingAuthoritySpy.mockResolvedValue(authorityOutcome);
+      const mod = await import(
+        "@/server/inngest/functions/cron-workspace-sync-health"
+      );
+      await mod.cronWorkspaceSyncHealthHandler({ step: makeStep(), logger });
+
+      expect(notifyInboxItemSpy).toHaveBeenCalledTimes(1);
+      expect(notifyInboxItemSpy).toHaveBeenCalledWith({
+        workspaceId: "solo-notify-1",
+        userId: "solo-notify-1",
+        severity: "action_required",
+        source: "system",
+        title: "Reconnect GitHub in Settings so Soleur can keep your project up to date.",
+        sourceRef: { path: "/dashboard/settings#project" },
+        deepLinkPath: "/dashboard/settings#project",
+        dedupKey: mod.soloReconnectDedupKey(),
+      });
+      // Existing ready-null-installation Sentry signal still fires unchanged.
+      expect(reportSilentFallbackSpy).toHaveBeenCalledWith(
+        null,
+        expect.objectContaining({
+          feature: "workspace-sync-health",
+          op: "ready-null-installation",
+          tags: { reason },
+        }),
+      );
+    },
+  );
+
+  it("does NOT notify on installation-not-bound (authority refusal or write-sentinel throw)", async () => {
+    WORKSPACE_ROWS = [{ id: "solo-hold", repo_url: SOLO_URL }];
+    WORKSPACE_MEMBERS_ROWS = [
+      { workspace_id: "solo-hold", user_id: "solo-hold", role: "owner" },
+    ];
+    checkBindingAuthoritySpy.mockResolvedValue({ outcome: "installation-not-bound" });
+    const handler = await importHandler();
+    await handler({ step: makeStep(), logger });
+    expect(notifyInboxItemSpy).not.toHaveBeenCalled();
+
+    // Also on InstallationNotBoundError thrown from writeRepoColsToWorkspace.
+    checkBindingAuthoritySpy.mockResolvedValue({ outcome: "owned", installId: 501 });
+    writeRepoColsSpy.mockRejectedValueOnce(new InstallationNotBoundError(501));
+    await handler({ step: makeStep(), logger });
+    expect(notifyInboxItemSpy).not.toHaveBeenCalled();
+  });
+
+  it("does NOT notify when an N2 workspace gained a second member or demoted the founder (not solo)", async () => {
+    WORKSPACE_ROWS = [
+      { id: "n2-team", repo_url: SOLO_URL },
+      { id: "n2-demoted", repo_url: SOLO_URL },
+    ];
+    WORKSPACE_MEMBERS_ROWS = [
+      { workspace_id: "n2-team", user_id: "n2-team", role: "owner" },
+      { workspace_id: "n2-team", user_id: "other-user", role: "member" },
+      { workspace_id: "n2-demoted", user_id: "n2-demoted", role: "member" },
+    ];
+    checkBindingAuthoritySpy.mockResolvedValue({ outcome: "no-write" });
+    const handler = await importHandler();
+    await handler({ step: makeStep(), logger });
+
+    expect(checkBindingAuthoritySpy).not.toHaveBeenCalled();
+    expect(notifyInboxItemSpy).not.toHaveBeenCalled();
+  });
+
+  it("does NOT notify for team workspaces, transient outcomes, reconciled outcomes, or owner-lookup errors", async () => {
+    const handler = await importHandler();
+
+    // Team workspace
+    WORKSPACE_ROWS = [{ id: "team-ws", repo_url: SOLO_URL }];
+    WORKSPACE_MEMBERS_ROWS = [
+      { workspace_id: "team-ws", user_id: "owner-u1", role: "owner" },
+    ];
+    await handler({ step: makeStep(), logger });
+    expect(notifyInboxItemSpy).not.toHaveBeenCalled();
+
+    // Transient outcome
+    WORKSPACE_ROWS = [{ id: "solo-trans", repo_url: SOLO_URL }];
+    WORKSPACE_MEMBERS_ROWS = [
+      { workspace_id: "solo-trans", user_id: "solo-trans", role: "owner" },
+    ];
+    checkBindingAuthoritySpy.mockResolvedValue({ outcome: "indeterminate", stage: "lookup" });
+    await handler({ step: makeStep(), logger });
+    expect(notifyInboxItemSpy).not.toHaveBeenCalled();
+
+    // Reconciled outcome
+    checkBindingAuthoritySpy.mockResolvedValue({ outcome: "owned", installId: 501 });
+    await handler({ step: makeStep(), logger });
+    expect(notifyInboxItemSpy).not.toHaveBeenCalled();
+
+    // workspace_members query error (fail-closed -> non-solo -> no notification)
+    WORKSPACE_MEMBERS_QUERY_ERROR = { message: "db down" };
+    checkBindingAuthoritySpy.mockResolvedValue({ outcome: "no-write" });
+    await handler({ step: makeStep(), logger });
+    expect(notifyInboxItemSpy).not.toHaveBeenCalled();
   });
 });

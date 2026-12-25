@@ -799,5 +799,69 @@ describe("notifications", () => {
       // One push per Owner (each Owner has one subscription in this fixture).
       expect(mockSendNotification).toHaveBeenCalledTimes(2);
     });
+
+    test("CLO HC-3: error/bad-deeplink Sentry emits carry workspaceIdHash and never raw workspaceId, and reject /\\ and control chars", async () => {
+      const { buildInboxDeepLink } = await import("@/lib/inbox-severity");
+      expect(buildInboxDeepLink("system", { path: "/\\evil.example" })).toBe("/dashboard");
+      expect(buildInboxDeepLink("system", { path: "/dashboard\r\nSet-Cookie: a=1" })).toBe("/dashboard");
+      expect(buildInboxDeepLink("system", { path: "/dashboard/settings#project" })).toBe(
+        "/dashboard/settings#project",
+      );
+
+      // 1. Bad deepLinkPath (/\ and control char) rejected with hashed workspaceId only.
+      const rawWsId = "11111111-1111-4111-8111-111111111111";
+      await notifyInboxItem({
+        workspaceId: rawWsId,
+        userId: rawWsId,
+        severity: "action_required",
+        source: "system",
+        title: "Reconnect",
+        deepLinkPath: "/\\evil.example",
+      });
+      await notifyInboxItem({
+        workspaceId: rawWsId,
+        userId: rawWsId,
+        severity: "action_required",
+        source: "system",
+        title: "Reconnect",
+        deepLinkPath: "/dashboard\nInjected",
+      });
+
+      // 2. Non-23505 insert error hashes workspaceId.
+      routeFrom({
+        insert: { data: null, error: { code: "23502", message: "not null" } },
+      });
+      await notifyInboxItem({
+        workspaceId: rawWsId,
+        userId: rawWsId,
+        severity: "action_required",
+        source: "system",
+        title: "Reconnect",
+        deepLinkPath: "/dashboard/settings#project",
+      });
+
+      // 3. Outer throw hashes workspaceId.
+      mockFrom.mockImplementation(() => {
+        throw new Error("db boom");
+      });
+      await notifyInboxItem({
+        workspaceId: rawWsId,
+        userId: rawWsId,
+        severity: "action_required",
+        source: "system",
+        title: "Reconnect",
+        deepLinkPath: "/dashboard/settings#project",
+      });
+
+      const allCalls = [...mockCaptureMessage.mock.calls, ...mockCaptureException.mock.calls];
+      expect(allCalls.length).toBeGreaterThanOrEqual(4);
+      for (const call of allCalls) {
+        const extra = (call[1] as { extra?: Record<string, unknown> })?.extra;
+        expect(extra).toBeDefined();
+        expect(extra).not.toHaveProperty("workspaceId");
+        expect(typeof extra?.workspaceIdHash).toBe("string");
+      }
+      expect(JSON.stringify(allCalls)).not.toContain(rawWsId);
+    });
   });
 });

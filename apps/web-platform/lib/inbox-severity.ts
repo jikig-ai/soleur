@@ -136,6 +136,14 @@ export function deriveEmailSeverity(row: EmailTriageItem): InboxItemSeverity {
   return isStatutoryEmail(row) ? "action_required" : "info";
 }
 
+function hasControlChar(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
 /**
  * Deep link built from source_ref ids AT RENDER (never a stored URL). Returns
  * null when the target does not exist yet (a source whose child hasn't shipped)
@@ -153,10 +161,18 @@ export function buildInboxDeepLink(
     }
     case "system": {
       // A system item may carry an explicit same-origin relative path; else it
-      // lands on the dashboard. Reject protocol-relative `//host` (open-redirect
-      // via router.push) — `startsWith("/")` alone would accept it.
+      // lands on the dashboard. Reject protocol-relative `//host`, `/\host`, and
+      // control characters (open-redirect / header injection).
       const path = sourceRef?.path;
-      if (path && path.startsWith("/") && !path.startsWith("//")) return path;
+      if (
+        path &&
+        path.startsWith("/") &&
+        !path.startsWith("//") &&
+        !path.startsWith("/\\") &&
+        !hasControlChar(path)
+      ) {
+        return path;
+      }
       return "/dashboard";
     }
     case "approval_required": {

@@ -64,6 +64,10 @@ locals {
     # (scheduled-egress-injector-watch.yml), added under the two-PR rule; PR 2 moves it
     # into monitor_ids and regenerates alert-reference.json after first apply.
     scheduled_egress_injector_watch = "route after first apply (#13946)"
+    # #14378 (Ref #13980) — daily read-only repo-binding re-verification cron
+    # (cron-repo-binding-recheck.ts), added under the two-PR rule; PR 2 moves it
+    # into monitor_ids and regenerates alert-reference.json after first apply.
+    cron_repo_binding_recheck = "route after first apply (#14378)"
   }
 }
 

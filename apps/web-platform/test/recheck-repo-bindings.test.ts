@@ -20,6 +20,8 @@ import type { RecheckDeps } from "@/scripts/recheck-repo-bindings";
 
 const APP_ROOT = resolve(__dirname, "..");
 const SCRIPT_PATH = join(APP_ROOT, "scripts/recheck-repo-bindings.ts");
+const CORE_PATH = join(APP_ROOT, "server/repo-binding-recheck.ts");
+const CRON_PATH = join(APP_ROOT, "server/inngest/functions/cron-repo-binding-recheck.ts");
 const SCANNED_MODULES = [
   join(APP_ROOT, "server/github-login.ts"),
   join(APP_ROOT, "server/reachable-installations.ts"),
@@ -29,7 +31,9 @@ const SCANNED_MODULES = [
 // Guard 1 — committed constants
 // ---------------------------------------------------------------------------
 
-const SCRIPT_IMPORT_ALLOWLIST: Readonly<Record<string, readonly string[] | null>> = {
+type AllowlistSpec = readonly string[] | null | { readonly defaultOnly: true };
+
+const SCRIPT_IMPORT_ALLOWLIST: Readonly<Record<string, AllowlistSpec>> = {
   "node:fs": ["openSync", "writeSync", "closeSync", "realpathSync"],
   "node:path": null,
   "node:os": ["tmpdir"],
@@ -38,6 +42,33 @@ const SCRIPT_IMPORT_ALLOWLIST: Readonly<Record<string, readonly string[] | null>
   "@/server/github-app": ["checkAppAuth"],
   "@/server/userid-pseudonymize": ["hashUserIdValue"],
   "@/lib/supabase/service": ["createServiceClient"],
+  "@/server/repo-binding-recheck": [
+    "bindingOwners",
+    "checkBinding",
+    "runRepoBindingRecheck",
+    "BindingVerdict",
+    "FailClass",
+  ],
+};
+
+const CORE_IMPORT_ALLOWLIST: Readonly<Record<string, AllowlistSpec>> = {
+  "@/server/reachable-installations": [
+    "BINDING_AUTHORITY_DEADLINE_MS",
+    "checkBindingAuthority",
+  ],
+  "@/server/github-repo-parse": ["parseGithubOwnerRepoStrict"],
+};
+
+const CRON_IMPORT_ALLOWLIST: Readonly<Record<string, AllowlistSpec>> = {
+  pino: { defaultOnly: true },
+  "@/server/inngest/client": ["inngest"],
+  "@/lib/supabase/service": ["createServiceClient"],
+  "@/server/github-app": ["checkAppAuth"],
+  "@/server/reachable-installations": ["checkBindingAuthority"],
+  "@/server/github-repo-parse": ["parseGithubOwnerRepoStrict"],
+  "@/server/observability": ["reportSilentFallback"],
+  "@/server/repo-binding-recheck": ["runRepoBindingRecheck", "RecheckRunResult"],
+  "./_cron-shared": ["postSentryHeartbeat", "HandlerArgs"],
 };
 
 const DENIED_NAMES: readonly string[] = [
@@ -50,9 +81,24 @@ const DENIED_NAMES: readonly string[] = [
   "Reflect",
   "call",
   "apply",
+  "eval",
+  "Function",
+  "globalThis",
+  "global",
+  "constructor",
+  "bind",
+  "deleteUser",
+  "updateUserById",
+  "createUser",
+  "inviteUserByEmail",
+  "generateLink",
+  "storage",
+  "upload",
+  "destination",
+  "transport",
 ];
 
-const MODULE_IMPORT_ALLOWLIST: Readonly<Record<string, Readonly<Record<string, readonly string[] | null>>>> = {
+const MODULE_IMPORT_ALLOWLIST: Readonly<Record<string, Readonly<Record<string, AllowlistSpec>>>> = {
   "server/github-login.ts": {
     "@/server/logger": null,
     "@/server/observability": ["reportSilentFallback"],
@@ -119,10 +165,17 @@ function denyListViolations(sf: ts.SourceFile, extraDenied: readonly string[]): 
 }
 
 const SCRIPT_ONLY_DENIED_NAMES: readonly string[] = ["fetch", "githubFetch"];
+const CORE_ONLY_DENIED_NAMES: readonly string[] = [
+  "fetch",
+  "githubFetch",
+  "createServiceClient",
+  "getServiceClient",
+];
+const CRON_ONLY_DENIED_NAMES: readonly string[] = ["fetch", "githubFetch", "send"];
 
 function importViolationsForAllowlist(
   sf: ts.SourceFile,
-  allowlist: Readonly<Record<string, readonly string[] | null>>,
+  allowlist: Readonly<Record<string, AllowlistSpec>>,
 ): string[] {
   const out: string[] = [];
   for (const stmt of sf.statements) {
@@ -139,6 +192,16 @@ function importViolationsForAllowlist(
       out.push(`side-effect import ${spec}`);
       continue;
     }
+    const isDefaultOnly =
+      allowed !== null &&
+      typeof allowed === "object" &&
+      "defaultOnly" in allowed &&
+      allowed.defaultOnly === true;
+    if (isDefaultOnly) {
+      if (!clause.name) out.push(`non-default import from ${spec}`);
+      if (clause.namedBindings) out.push(`named/namespace import from ${spec}`);
+      continue;
+    }
     if (clause.name && allowed !== null) out.push(`default import from ${spec}`);
     const bindings = clause.namedBindings;
     if (!bindings) continue;
@@ -148,7 +211,7 @@ function importViolationsForAllowlist(
     }
     for (const el of bindings.elements) {
       const imported = (el.propertyName ?? el.name).text;
-      if (allowed !== null && !allowed.includes(imported)) {
+      if (Array.isArray(allowed) && !allowed.includes(imported)) {
         out.push(`import ${imported} from ${spec}`);
       }
     }
@@ -156,10 +219,10 @@ function importViolationsForAllowlist(
   return out;
 }
 
-function callsResolver(sf: ts.SourceFile): boolean {
+function callsNamedCallee(sf: ts.SourceFile, name: string): boolean {
   let found = false;
   const visit = (node: ts.Node) => {
-    if (ts.isCallExpression(node) && calleeName(node.expression) === "checkBindingAuthority") {
+    if (ts.isCallExpression(node) && calleeName(node.expression) === name) {
       found = true;
     }
     if (!found) ts.forEachChild(node, visit);
@@ -173,10 +236,40 @@ function scanScript(source: string | null): string[] {
   if (source === null) return ["script missing"];
   const { sf, syntaxErrors } = parse(source, "recheck-repo-bindings.ts");
   const out: string[] = [];
-  if (syntaxErrors > 0) out.push("script does not parse");
-  if (!callsResolver(sf)) out.push("script does not call checkBindingAuthority");
+  if (syntaxErrors > 0 || sf.statements.length === 0) out.push("script does not parse");
+  if (!callsNamedCallee(sf, "runRepoBindingRecheck")) {
+    out.push("script does not call runRepoBindingRecheck");
+  }
   out.push(...importViolationsForAllowlist(sf, SCRIPT_IMPORT_ALLOWLIST));
   out.push(...denyListViolations(sf, SCRIPT_ONLY_DENIED_NAMES));
+  return out;
+}
+
+/** Guard 1 over the shared read-only core; `null` = the file is missing. */
+function scanCore(source: string | null): string[] {
+  if (source === null) return ["core missing"];
+  const { sf, syntaxErrors } = parse(source, "repo-binding-recheck.ts");
+  const out: string[] = [];
+  if (syntaxErrors > 0 || sf.statements.length === 0) out.push("core does not parse");
+  if (!callsNamedCallee(sf, "checkBindingAuthority")) {
+    out.push("core does not call checkBindingAuthority");
+  }
+  out.push(...importViolationsForAllowlist(sf, CORE_IMPORT_ALLOWLIST));
+  out.push(...denyListViolations(sf, CORE_ONLY_DENIED_NAMES));
+  return out;
+}
+
+/** Guard 1 over the scheduled Inngest cron; `null` = the file is missing. */
+function scanCron(source: string | null): string[] {
+  if (source === null) return ["cron missing"];
+  const { sf, syntaxErrors } = parse(source, "cron-repo-binding-recheck.ts");
+  const out: string[] = [];
+  if (syntaxErrors > 0 || sf.statements.length === 0) out.push("cron does not parse");
+  if (!callsNamedCallee(sf, "runRepoBindingRecheck")) {
+    out.push("cron does not call runRepoBindingRecheck");
+  }
+  out.push(...importViolationsForAllowlist(sf, CRON_IMPORT_ALLOWLIST));
+  out.push(...denyListViolations(sf, CRON_ONLY_DENIED_NAMES));
   return out;
 }
 
@@ -199,8 +292,10 @@ function readOrNull(path: string): string | null {
   return existsSync(path) ? readFileSync(path, "utf8") : null;
 }
 
-describe("Guard 1 — the re-check script performs zero writes", () => {
+describe("Guard 1 — the re-check script, core, cron, and helpers perform zero writes", () => {
   const script = readOrNull(SCRIPT_PATH);
+  const core = readOrNull(CORE_PATH);
+  const cron = readOrNull(CRON_PATH);
 
   test("harness: the committed constants are the reviewed literals and non-empty", () => {
     expect(DENIED_NAMES).toEqual([
@@ -213,8 +308,30 @@ describe("Guard 1 — the re-check script performs zero writes", () => {
       "Reflect",
       "call",
       "apply",
+      "eval",
+      "Function",
+      "globalThis",
+      "global",
+      "constructor",
+      "bind",
+      "deleteUser",
+      "updateUserById",
+      "createUser",
+      "inviteUserByEmail",
+      "generateLink",
+      "storage",
+      "upload",
+      "destination",
+      "transport",
     ]);
     expect(SCRIPT_ONLY_DENIED_NAMES).toEqual(["fetch", "githubFetch"]);
+    expect(CORE_ONLY_DENIED_NAMES).toEqual([
+      "fetch",
+      "githubFetch",
+      "createServiceClient",
+      "getServiceClient",
+    ]);
+    expect(CRON_ONLY_DENIED_NAMES).toEqual(["fetch", "githubFetch", "send"]);
     expect(Object.keys(SCRIPT_IMPORT_ALLOWLIST)).toEqual([
       "node:fs",
       "node:path",
@@ -224,6 +341,22 @@ describe("Guard 1 — the re-check script performs zero writes", () => {
       "@/server/github-app",
       "@/server/userid-pseudonymize",
       "@/lib/supabase/service",
+      "@/server/repo-binding-recheck",
+    ]);
+    expect(Object.keys(CORE_IMPORT_ALLOWLIST)).toEqual([
+      "@/server/reachable-installations",
+      "@/server/github-repo-parse",
+    ]);
+    expect(Object.keys(CRON_IMPORT_ALLOWLIST)).toEqual([
+      "pino",
+      "@/server/inngest/client",
+      "@/lib/supabase/service",
+      "@/server/github-app",
+      "@/server/reachable-installations",
+      "@/server/github-repo-parse",
+      "@/server/observability",
+      "@/server/repo-binding-recheck",
+      "./_cron-shared",
     ]);
     expect(Object.keys(MODULE_IMPORT_ALLOWLIST)).toEqual([
       "server/github-login.ts",
@@ -242,9 +375,15 @@ describe("Guard 1 — the re-check script performs zero writes", () => {
     expect(Object.keys(SCRIPT_IMPORT_ALLOWLIST).length).toBeGreaterThan(0);
   });
 
-  test("the committed script passes the guard", () => {
+  test("the committed script, shared core, and Inngest cron pass the guard", () => {
     expect(script).not.toBeNull();
+    expect(core).not.toBeNull();
+    expect(cron).not.toBeNull();
     expect(scanScript(script)).toEqual([]);
+    expect(scanCore(core)).toEqual([]);
+    expect(scanCron(cron)).toEqual([]);
+    // service-role-allowlist-gate.sh forbids any raw token occurrence in server/repo-binding-recheck.ts.
+    expect(core).not.toMatch(/createServiceClient|getServiceClient/);
   });
 
   test.each(SCANNED_MODULES)("the allowlisted module %s passes the deny-list", (path) => {
@@ -274,17 +413,44 @@ describe("Guard 1 — the re-check script performs zero writes", () => {
     ["12: an element-access call building the method name", (s) => `${s}\nservice.from("workspaces")["upd" + "ate"]({});\n`],
     ["13: a dynamic import of the write helper", (s) => `${s}\nawait import("@/server/workspace-repo-mirror");\n`],
     ["14: a destructured update invoked reflectively", (s) => `${s}\nconst { update } = q;\nupdate.call(q, {});\n`],
+    ["18: new Function escape", (s) => `${s}\nnew Function("return fetch")();\n`],
   ];
 
-  test.each(mutations)("mutation %s goes red", (_label, mutate) => {
+  test.each(mutations)("mutation %s goes red on script", (_label, mutate) => {
     expect(script).not.toBeNull();
     const mutated = mutate(script!);
     expect(mutated).not.toBe(script);
     expect(scanScript(mutated).length).toBeGreaterThan(0);
   });
 
+  test("core & cron mutations go red (DB update, disallowed import, inngest.send, pino.destination, empty/missing)", () => {
+    expect(scanCore("")).toContain("core does not call checkBindingAuthority");
+    expect(scanCore(null)).toEqual(["core missing"]);
+    expect(scanCron("")).toContain("cron does not call runRepoBindingRecheck");
+    expect(scanCron(null)).toEqual(["cron missing"]);
+
+    expect(
+      scanCore(`${core}\nservice.from("workspaces").update({ github_installation_id: null });\n`).length,
+    ).toBeGreaterThan(0);
+    expect(
+      scanCore(`import { writeRepoColsToWorkspace } from "@/server/workspace-repo-mirror";\n${core}`).length,
+    ).toBeGreaterThan(0);
+    expect(
+      scanCron(`${cron}\ninngest.send({ name: "foo", data: {} });\n`).length,
+    ).toBeGreaterThan(0);
+    expect(
+      scanCron(`${cron}\npino.destination("/tmp/out");\n`).length,
+    ).toBeGreaterThan(0);
+    expect(
+      scanCron(`import { destination } from "pino";\n${cron}`).length,
+    ).toBeGreaterThan(0);
+    expect(
+      scanCron(`${cron}\nservice.from("workspaces")["upd" + "ate"]({});\n`).length,
+    ).toBeGreaterThan(0);
+  });
+
   test("mutation 10: an empty or missing script goes red", () => {
-    expect(scanScript("")).toContain("script does not call checkBindingAuthority");
+    expect(scanScript("")).toContain("script does not call runRepoBindingRecheck");
     expect(scanScript(null)).toEqual(["script missing"]);
     expect(scanScript(readOrNull(join(APP_ROOT, "scripts/does-not-exist.ts")))).toEqual(["script missing"]);
   });

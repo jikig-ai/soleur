@@ -473,3 +473,10 @@ apps/web-platform/server/opencode-cap-ledger.ts
 # (`read_opencode_workspace_presence`, `read_opencode_offboarding_state`, `upsert_opencode_offboarding_state`,
 # `set_opencode_legal_hold`, `has_active_opencode_legal_hold_for_user`) over zero-policy RLS tables.
 apps/web-platform/server/opencode-offboarding.ts
+
+# 2026-12-25 (#14378, Ref #13980) — PERMANENT: cron-repo-binding-recheck.ts is a daily platform-wide
+# read-only sweep that re-verifies stored repository bindings via the shared pure leaf
+# `server/repo-binding-recheck.ts`. Runs inside a scheduled Inngest function with no user JWT in scope;
+# performs zero tenant/binding DB writes (proven by Guard 1 AST scan in test/recheck-repo-bindings.test.ts)
+# and emits aggregate counts only (zero workspace IDs, user IDs, GitHub logins, or repo URLs).
+apps/web-platform/server/inngest/functions/cron-repo-binding-recheck.ts
