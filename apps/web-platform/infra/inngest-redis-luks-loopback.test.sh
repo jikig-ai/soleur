@@ -838,22 +838,26 @@ umount "$SH_DIR/mnt" >/dev/null 2>&1
 cryptsetup close inngest-redis >/dev/null 2>&1
 
 # ── SH8: stacked wrong-top absolute block device rc=32 race -> fail closed (Ref #13777) ───────
-# Hook mounts mapper -o ro then stacks real absolute block device $L_EXT4 (/dev/loopN) on top so
-# real `mount "$2"` (rw via fstab) returns kernel EBUSY (rc=32) while the top layer is an absolute
-# block device ($L_EXT4 != mapper) — exercising BOTH tail -1 AND [ "$_em_rs" = "$_em_rw" ] at runtime.
-printf '%s' "$KEY" | cryptsetup luksOpen --key-file - "$L_RAW" inngest-redis >/dev/null 2>&1 || unavailable "could not re-open the mapper for SH8"
+# Uses unformatted LUKS mapper L_E (isolated $SH_DIR/byid8 + reopen8.sh) so real `mount "$2"`
+# deterministically exits 32 (EINVAL) instead of stacking a 3rd ext4 layer on Linux 6.8+, while
+# the daemon-reload hook builds a real 2-layer stack (tmpfs bottom, real absolute block device
+# $L_EXT4 top) — exercising BOTH tail -1 AND [ "$_em_rs" = "$_em_rw" ] against a real kernel mount.
+mkdir -p "$SH_DIR/byid8"
+ln -sf "$L_E" "$SH_DIR/byid8/scsi-0HC_Volume_${LUKS_ID}"
+render_reopen "$SH_DIR/byid8" "$SH_DIR/mnt" "$SH_FSTAB" "$SH_DIR/reopen8.sh"
+printf '%s' "$KEY" | cryptsetup luksOpen --key-file - "$L_E" inngest-redis >/dev/null 2>&1 || unavailable "could not open unformatted L_E for SH8"
 SH8_HOOK="$SH_DIR/sh8-hook.sh"
-printf '#!/usr/bin/env bash\nset -euo pipefail\nmount -o ro /dev/mapper/inngest-redis "%s"\nmount "%s" "%s"\n' "$SH_DIR/mnt" "$L_EXT4" "$SH_DIR/mnt" > "$SH8_HOOK"
+printf '#!/usr/bin/env bash\nset -euo pipefail\nmount -t tmpfs tmpfs "%s"\nmount "%s" "%s"\n' "$SH_DIR/mnt" "$L_EXT4" "$SH_DIR/mnt" > "$SH8_HOOK"
 chmod 0755 "$SH8_HOOK"
 rm -f "${SH8_HOOK}.fired"
 : > "$TMPROOT/logger.log"; : > "$TMPROOT/systemctl.log"
 R_RC=0
-INNGEST_REDIS_LUKS_KEY="$KEY" INNGEST_LUKS_ACTIVE_VOLUME_ID="" LIBMOUNT_FSTAB="$SH_FSTAB" INNGEST_TEST_SYSTEMCTL_HOOK="$SH8_HOOK" bash "$SH_DIR/reopen.sh" > "$SH_DIR/run8.log" 2>&1 || R_RC=$?
+INNGEST_REDIS_LUKS_KEY="$KEY" INNGEST_LUKS_ACTIVE_VOLUME_ID="" LIBMOUNT_FSTAB="$SH_FSTAB" INNGEST_TEST_SYSTEMCTL_HOOK="$SH8_HOOK" bash "$SH_DIR/reopen8.sh" > "$SH_DIR/run8.log" 2>&1 || R_RC=$?
 _sh8_stack="$(findmnt -no SOURCE "$SH_DIR/mnt" 2>/dev/null || true)"
 _sh8_bot="$(printf '%s\n' "$_sh8_stack" | sed -n '1p')"
 _sh8_top="$(printf '%s\n' "$_sh8_stack" | tail -1)"
-if [ -f "${SH8_HOOK}.fired" ] && [ "$_sh8_bot" = "/dev/mapper/inngest-redis" ] && [ "$_sh8_top" = "$L_EXT4" ] && [ "$_sh8_top" != "$_sh8_bot" ]; then ok "SH8 hook fired and stacked absolute block device $L_EXT4 over ro mapper (top!=bottom verified)"; else no "SH8 stacked mount fixture mismatch (fired=$([ -f "${SH8_HOOK}.fired" ] && echo yes || echo no) bot='${_sh8_bot}' top='${_sh8_top}' want='${L_EXT4}')"; fi
-if [ "$R_RC" -ne 0 ]; then ok "SH8 stacked wrong-top rc=32 race failed closed (rc=$R_RC)"; else no "SH8 FAIL-OPEN: stacked $L_EXT4 over mapper accepted as congruent"; fi
+if [ -f "${SH8_HOOK}.fired" ] && [ "$_sh8_bot" = "tmpfs" ] && [ "$_sh8_top" = "$L_EXT4" ] && [ "$_sh8_top" != "$_sh8_bot" ]; then ok "SH8 hook fired and stacked absolute block device $L_EXT4 over tmpfs (top!=bottom verified)"; else no "SH8 stacked mount fixture mismatch (fired=$([ -f "${SH8_HOOK}.fired" ] && echo yes || echo no) bot='${_sh8_bot}' top='${_sh8_top}' want='${L_EXT4}')"; fi
+if [ "$R_RC" -ne 0 ]; then ok "SH8 stacked wrong-top rc=32 race failed closed (rc=$R_RC)"; else no "SH8 FAIL-OPEN: stacked $L_EXT4 accepted as congruent"; fi
 if grep -qE "stage=reopen_mount rc=32 .*top=${L_EXT4}" "$TMPROOT/logger.log"; then ok "SH8 logger recorded stage=reopen_mount rc=32 with top=${L_EXT4}"; else no "SH8 missing stage=reopen_mount rc=32 top=${L_EXT4} in logger.log"; fi
 _u8=0
 while [ "$_u8" -lt 4 ] && mountpoint -q "$SH_DIR/mnt" 2>/dev/null; do
