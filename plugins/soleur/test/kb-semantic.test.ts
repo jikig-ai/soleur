@@ -1,6 +1,6 @@
 import { describe, test, expect, afterEach } from "bun:test";
 import { createHash } from "node:crypto";
-import {
+import fs, {
   chmodSync,
   existsSync,
   mkdirSync,
@@ -15,7 +15,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { createRequire } from "node:module";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { Readable } from "node:stream";
 
@@ -399,6 +399,99 @@ describe("kb-semantic: paths & containment (Guard 1 & Guard 3)", () => {
       expect.unreachable("expected E_SYMLINK_REFUSED");
     } catch (err) {
       expect((err as KbSemanticError).code).toBe("E_SYMLINK_REFUSED");
+    }
+  });
+});
+
+describe("kb-semantic: the index covers files inside the workspace", () => {
+  const learnings = "knowledge-base/project/learnings";
+  /** A workspace with notes, and a directory next to it with files of the same names. */
+  const fixture = () => {
+    const base = realpathSync(makeTempDir());
+    const ws = path.join(base, "ws");
+    const outside = path.join(base, "outside");
+    for (const [dir, text] of [[path.join(ws, learnings), "own note"], [outside, "foreign note"]]) {
+      mkdirSync(path.join(dir, "sub"), { recursive: true });
+      for (const name of ["a.md", "b.md", "sub/c.md"]) writeFileSync(path.join(dir, name), `# ${text}\n\n${text}\n`, "utf8");
+    }
+    const swap = () => {
+      rmSync(path.join(ws, learnings), { recursive: true });
+      symlinkSync(outside, path.join(ws, learnings));
+    };
+    return { ws, swap };
+  };
+  const codeOf = async (run: () => unknown) => {
+    try {
+      await run();
+      return "none";
+    } catch (err) {
+      return (err as KbSemanticError).code;
+    }
+  };
+
+  test("readFileNoFollow with a root refuses a file outside it", async () => {
+    const { ws, swap } = fixture();
+    const file = path.join(ws, learnings, "a.md");
+    expect(readFileNoFollow(file, { realRoot: ws }).toString("utf8")).toContain("own note");
+    swap();
+    expect(await codeOf(() => readFileNoFollow(file, { realRoot: ws }))).toBe("E_OUTSIDE_WORKSPACE");
+  });
+
+  test("a knowledge base over the work limit is refused as too large", async () => {
+    const { ws } = fixture();
+    const dir = path.join(ws, learnings, ...Array(64).fill("d"));
+    mkdirSync(dir, { recursive: true });
+    for (let i = 0; i < 3_100; i++) writeFileSync(path.join(dir, `${i}.md`), "", "utf8");
+    expect(await codeOf(() => collectIndexableMarkdownFiles(ws, "learnings"))).toBe("E_INDEX_SIZE_CAP");
+  });
+
+  test("files deeper than the index covers are left out", () => {
+    const { ws } = fixture();
+    for (const depth of [64, 65]) {
+      const dir = path.join(ws, learnings, ...Array(depth).fill("d"));
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(path.join(dir, `at-${depth}.md`), "x", "utf8");
+    }
+    const names = collectIndexableMarkdownFiles(ws, "learnings").map((f: { relPath: string }) => path.basename(f.relPath));
+    expect(names).toContain("at-64.md");
+    expect(names).not.toContain("at-65.md");
+  });
+
+  test("the walk stops at a directory that is not inside the workspace", async () => {
+    const { ws, swap } = fixture();
+    const lstat = fs.lstatSync;
+    let done = false;
+    fs.lstatSync = ((p: string, ...rest: []) => {
+      const st = lstat(p, ...rest);
+      if (!done && p.endsWith("/sub")) {
+        done = true;
+        swap();
+      }
+      return st;
+    }) as typeof fs.lstatSync;
+    syncBuiltinESMExports();
+    try {
+      expect(await codeOf(() => collectIndexableMarkdownFiles(ws, "learnings"))).toBe("E_OUTSIDE_WORKSPACE");
+      expect(done).toBe(true);
+    } finally {
+      fs.lstatSync = lstat;
+      syncBuiltinESMExports();
+    }
+  });
+
+  test("a sync stops at a file that is not inside the workspace", async () => {
+    const { ws, swap } = fixture();
+    const store = openStore({ workspaceRoot: ws, modelId: DEFAULT_MODEL_ID });
+    try {
+      let batches = 0;
+      const embedDocuments = async (texts: string[]) => {
+        if (++batches === 1) swap();
+        return texts.map(() => new Float32Array(384).fill(0.05));
+      };
+      expect(await codeOf(() => syncCorpus(store, { scope: "learnings", embedDocuments, batchSize: 1 }))).toBe("E_OUTSIDE_WORKSPACE");
+      expect(batches).toBe(1);
+    } finally {
+      store.close();
     }
   });
 });

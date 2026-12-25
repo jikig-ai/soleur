@@ -66,6 +66,18 @@ describe("createSandboxHook - file tools", () => {
     expectDenied(result, "workspace");
   });
 
+  test("the refusal says that a path which cannot be resolved is refused too", async () => {
+    const result = (await invokeHook("Read", { file_path: "/etc/passwd" })) as { systemMessage?: string; hookSpecificOutput?: { permissionDecisionReason?: string } };
+    expect(result.systemMessage).toContain("cannot be resolved");
+    expect(result.hookSpecificOutput?.permissionDecisionReason).toContain("cannot be resolved");
+  });
+
+  test("the refusal of a pattern says that it must be relative", async () => {
+    const result = (await invokeHook("Glob", { pattern: "/workspaces/user1/*.md" })) as { systemMessage?: string; hookSpecificOutput?: { permissionDecisionReason?: string } };
+    expect(result.systemMessage).toContain("A pattern must be relative");
+    expect(result.hookSpecificOutput?.permissionDecisionReason).toContain("A pattern must be relative");
+  });
+
   test("denies Read of /proc/1/environ at hook layer (defense-in-depth)", async () => {
     const result = await invokeHook("Read", {
       file_path: "/proc/1/environ",

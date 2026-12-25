@@ -2224,6 +2224,11 @@ describe("Write confinement — allow-by-root (#12824, CTO S1)", () => {
   // A link inside the clone to a directory outside it, and a DANGLING link pointing outside.
   symlinkSync(OUTSIDE, join(SPAWN, "link"));
   symlinkSync(join(BASE, "nope", "file"), join(SPAWN, "dang"));
+  // Two chains of 30 links, one behind the other, both to directories of the clone.
+  for (const dir of [SPAWN, join(SPAWN, "chained")]) {
+    mkdirSync(join(dir, "chained"), { recursive: true });
+    for (let i = 0; i < 30; i++) symlinkSync(i === 0 ? "chained" : `c${i - 1}`, join(dir, `c${i}`));
+  }
 
   const ROOTS = deriveWriteRoots(SPAWN, HOME);
   const OPTS = { writeRoots: ROOTS };
@@ -2259,6 +2264,7 @@ describe("Write confinement — allow-by-root (#12824, CTO S1)", () => {
     ["a HOME child whose name extends the TMPDIR root's", join(HOME, "tmp-evil", "y")],
     ["a write through a symlink to a dir outside", join(SPAWN, "link", "x")],
     ["a write to a dangling symlink pointing outside", join(SPAWN, "dang")],
+    ["a path through more symlinks than the kernel follows", join(SPAWN, "c29", "c29", "x")],
   ];
   const ALLOWED: ReadonlyArray<readonly [string, string]> = [
     ["a new file in the clone", join(SPAWN, "x")],
@@ -2273,6 +2279,7 @@ describe("Write confinement — allow-by-root (#12824, CTO S1)", () => {
     expect(out.permissionDecision).toBe("deny");
     expect(out.permissionDecisionReason).toMatch(OUTSIDE_REASON);
     expect(out.permissionDecisionReason).toContain("write outside run roots");
+    expect(out.permissionDecisionReason).toContain("cannot be resolved is refused too");
     // #12847 fix round — the literal temp root: the Write tool does not expand `$TMPDIR`.
     expect(out.permissionDecisionReason).toContain(`write under the working directory or under ${join(HOME, "tmp")} instead`);
     expect(out.permissionDecisionReason).not.toContain("$TMPDIR");

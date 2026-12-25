@@ -364,11 +364,25 @@ describe("kb-semantic-service (Stage 3 hosted runtime, founder KB & Guard 3)", (
         st.db!.prepare(
           "INSERT INTO documents (path, content_sha256, title, tags, chunk_count, indexed_at) VALUES (?, 'h', 'Outside', '', 0, 1)",
         ).run("knowledge-base/project/linkdir/secret.md");
+        // A link inside the workspace, a directory with a note's name, and a row deeper than any note.
+        const project = path.join(symSubWs, "knowledge-base", "project");
+        mkdirSync(path.join(project, "archive"));
+        writeFileSync(path.join(project, "archive", "old.md"), "# Old\n");
+        symlinkSync("archive", path.join(project, "alias"));
+        mkdirSync(path.join(project, "dir.md"));
+        const deep = [...Array<string>(70).fill("d"), "deep.md"];
+        mkdirSync(path.join(project, ...deep.slice(0, -1)), { recursive: true });
+        writeFileSync(path.join(project, ...deep), "# Deep\n");
+        for (const row of ["alias/old.md", "dir.md", deep.join("/")]) {
+          st.db!.prepare(
+            "INSERT INTO documents (path, content_sha256, title, tags, chunk_count, indexed_at) VALUES (?, 'h', 'Row', '', 0, 1)",
+          ).run(`knowledge-base/project/${row}`);
+        }
         const genBefore = String((st.db!.prepare("SELECT value FROM meta WHERE key = 'write_gen'").get() as { value?: string })?.value ?? "");
         st.close();
 
         const prunedSymSub = await pruneDeletedKbSemanticDocs(symSubWs, "ws-sym-sub");
-        expect(prunedSymSub).toEqual({ pruned: true, deleted: 1 });
+        expect(prunedSymSub).toEqual({ pruned: true, deleted: 4 });
         const checkSt = mods.store.openStore({ workspaceRoot: symSubWs, modelId: mods.embedder.DEFAULT_MODEL_ID });
         const remaining = checkSt.db!.prepare("SELECT path FROM documents").all().map((r) => String(r.path));
         const genAfter = String((checkSt.db!.prepare("SELECT value FROM meta WHERE key = 'write_gen'").get() as { value?: string })?.value ?? "");

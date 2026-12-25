@@ -226,17 +226,20 @@ function rethrowInstallationNotBound(
 }
 
 /**
- * Recursively count .md files in a directory.
- * Returns 0 if the directory does not exist.
+ * Recursively count .md files in a directory, down to `levels` levels below it.
+ * Returns 0 if the directory does not exist. Stops counting when `work` is used up: each entry costs its level, because the
+ * kernel walks each path from `/`.
  */
-export function countMdFiles(dirPath: string): number {
+export function countMdFiles(dirPath: string, levels = 64, work = { left: 200_000 }): number {
   let count = 0;
   try {
     const entries = readdirSync(dirPath, { withFileTypes: true });
     for (const entry of entries) {
+      work.left -= 65 - levels;
+      if (work.left < 0) break;
       const fullPath = join(dirPath, entry.name);
       if (entry.isDirectory()) {
-        count = count + countMdFiles(fullPath);
+        if (levels > 0) count = count + countMdFiles(fullPath, levels - 1, work);
       } else if (entry.isFile() && entry.name.endsWith(".md")) {
         count = count + 1;
       }
