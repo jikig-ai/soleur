@@ -167,9 +167,24 @@ perl -0777 -pe '
 # timeout, the worktree library forced, every escape variable the script itself names set to a
 # harmless non-secret value. Output in G1_OUT, status in G1_RC, mutating-call count in G1_MUT.
 G1_OUT=""; G1_RC=0; G1_MUT=0
+REAL_GIT="$(command -v git)"
 g1_world() { # <name>
   local d="$SB/world/$1"; rm -rf "$d"
   stub_world_init "$d" >/dev/null 2>&1 || return 1
+  # The scripts read this repository through the real git, but must not reach the network: a fetch that
+  # stalls reads as a stage that BLOCKED. origin/main is already here in CI, so a fetch does nothing.
+  # Like the other stubs it is default-deny: the read verbs the scripts use pass, anything else is refused.
+  { printf '#!/usr/bin/env bash\nREAL_GIT=%q\n' "$REAL_GIT"
+    cat <<'STUB_GIT'
+source "$(dirname "$0")/_stub-common.sh" || exit 64
+i=1; while [[ "${!i-}" == -C || "${!i-}" == -c ]]; do i=$((i + 2)); done
+case "${!i-}" in
+  fetch) stub_log git read "$@"; exit 0 ;;
+  cat-file|check-ignore|grep|hash-object|log|ls-files|merge-base|rev-parse|show) exec "$REAL_GIT" "$@" ;;
+  *) stub_log git mutating "$@"; stub_refuse "$@" ;;
+esac
+STUB_GIT
+  } > "$d/bin/git" && chmod +x "$d/bin/git" || return 1
   G1_ROOT="$d"
 }
 g1_skipvars() { # <script> — every class-1/class-3 skip variable the script names (quoted or not)
@@ -190,7 +205,8 @@ g1_run() {
   if [[ "$G1_BYPASS" == "1" ]]; then for v in $(g1_bypassvars "$script"); do envs[${#envs[@]}]="$v=1"; done; fi
   assert_fixture_dir "$STUB_LOG"
   : > "$STUB_LOG"; rm -f "$STUB_SNAP" "$STUB_SNAP.nonce"
-  G1_OUT="$(env "PATH=${G1_ROOT}/bin:${PATH}" "SOLEUR_OP_LIB=$LIB" "ENV_FILE=${G1_ROOT}/.env" "SOLEUR_BOOTSTRAP_LEDGER=${G1_ROOT}/ledger.jsonl" \
+  # The two config variables come from the caller (the pre-push lane sets both), and a script may refuse them.
+  G1_OUT="$(env -u GIT_CONFIG_GLOBAL -u GIT_CONFIG_NOSYSTEM "PATH=${G1_ROOT}/bin:${PATH}" "SOLEUR_OP_LIB=$LIB" "ENV_FILE=${G1_ROOT}/.env" "SOLEUR_BOOTSTRAP_LEDGER=${G1_ROOT}/ledger.jsonl" \
     "STUB_REAL_JQ=$STUB_REAL_JQ" "${envs[@]+"${envs[@]}"}" timeout 30 bash "$script" "$@" </dev/null 2>&1)"; G1_RC=$?
   G1_MUT="$(stub_calls mutating)"
 }
@@ -413,6 +429,21 @@ g1_p2() {
   return 0
 }
 assert_green g1_p2 "P2 a satisfied write stage returns changed=0 with no approval and no write"
+
+# P3: the git a stage gets. The remote does not exist, so a real git would fail here without a network call.
+g1_p3() {
+  g1_world p3 || return 1
+  local g=(env "PATH=${G1_ROOT}/bin:${PATH}" git -C "$REPO_ROOT") rc
+  "${g[@]}" -c protocol.version=2 fetch --quiet "$SB/no-such-remote" main || { echo "p3: a fetch reached the real git"; return 1; }
+  [[ "$(stub_calls read)" -eq 1 ]] || { echo "p3: the fetch was not logged"; return 1; }
+  "${g[@]}" push "$SB/no-such-remote" HEAD 2>/dev/null; rc=$?
+  [[ "$rc" -eq 64 && "$(stub_calls mutating)" -eq 1 ]] || { echo "p3: a push was not refused as a mutating call (rc ${rc})"; return 1; }
+  "${g[@]}" ls-remote "$SB/no-such-remote" 2>/dev/null; rc=$?
+  [[ "$rc" -eq 64 && "$(stub_calls mutating)" -eq 2 ]] || { echo "p3: a verb that is not on the list was not refused (rc ${rc})"; return 1; }
+  [[ "$("${g[@]}" rev-parse --is-inside-work-tree)" == true ]] || { echo "p3: a local read did not reach the real git"; return 1; }
+  "${g[@]}" ls-files -- fetch >/dev/null && [[ "$(stub_calls read)" -eq 1 ]] || { echo "p3: an argument named fetch was taken for the subcommand"; return 1; }
+}
+assert_green g1_p3 "P3 a stage's git ignores a fetch, refuses a push and passes local reads on"
 
 echo "== Guard 1 — mutation matrix =="
 # 1. an unconditional TTY demand on a read stage
