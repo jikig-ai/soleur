@@ -4467,7 +4467,7 @@ assert "#9927 G2 no FLUSH_LATCH_SINCE mapping or reader remains (its only consum
 _g2_name_n() { grep -vE '^[[:space:]]*#' "$2" | grep -oiF -- "$1" | wc -l | tr -d ' '; }
 _g2_inherit_n() { grep -vE '^[[:space:]]*#' "$1" | grep -cE "^[[:space:]]*secrets:[[:space:]]*[\"']?inherit[\"']?([[:space:]]|$)" || true; }
 # Dynamic whole-context spellings that reach a write credential without naming it.
-_g2_dynamic_n() { grep -vE '^[[:space:]]*#' "$1" | grep -ciE 'tojson\(secrets\)|join\(secrets|secrets\[[[:space:]]*format\(' || true; }
+_g2_dynamic_n() { grep -vE '^[[:space:]]*#' "$1" | grep -ciE "tojson[[:space:]]*\([[:space:]]*secrets[[:space:]]*\)|join[[:space:]]*\([[:space:]]*secrets|secrets[[:space:]]*\[[[:space:]]*[^'[:space:]]" || true; } # the pattern of scan_viol in inngest-host-replace-preflight.test.sh
 assert "#12158 G2 no non-comment line of the workflow names the arm token (any spelling, any letter case)" \
   "[[ \"\$(_g2_name_n DOPPLER_TOKEN_INNGEST_ARM '$WF_YAML')\" == 0 ]]"
 assert "#12158 G2 no non-comment line of the orchestrator script names the arm token" \
