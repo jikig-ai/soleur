@@ -955,7 +955,7 @@ button on old pending requests, records). Follow-up kept: show the workflow's na
 
 - **Busy branches ask more often** and can fill the shared request limits. Accepted by the CPO and the CTO; the text explains
   it before approval. If `approval-cap-reached` appears for this tool, replacing an older request gets its own migration.
-- **GitHub outage blocks this tool.** It already could not start a run without GitHub. The text invites a later retry.
+- **When GitHub does not answer, this tool cannot be used.** It already could not start a run without GitHub. The text invites a later retry.
 - **Two shapes under one version.** Recorded in ADR-309; the old-request arm is marked for removal.
 - **The read-back depends on `return_run_details`.** If GitHub returns no details, the result is "not confirmed" and the
   warn op makes it visible. The start itself is not affected.
