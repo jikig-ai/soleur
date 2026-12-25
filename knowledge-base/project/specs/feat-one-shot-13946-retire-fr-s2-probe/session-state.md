@@ -36,3 +36,12 @@ run_health_dir: .soleur/runs/feat-one-shot-13946-retire-fr-s2-probe-20261225T104
 ## Operator Constraints
 
 - constraint: retire the FR-S2 probe, the admission check from PR 14634 is live
+
+## Work Phase
+
+- Commits A, B and C are pushed. AC1 to AC8 hold at 16698b70d2.
+- Affected gate at 16698b70d2: NOT passed. The 2400 s budget expired (`reason=failed-before-budget`) on a contended host; 366 suites never ran and are owed to CI's full battery at ready.
+- Its one red, `tests/scripts/scratch-residue`, is the open flake #14644: the leaf `ship-unpushed-commits-gate.test.sh` hits its time limit under load. Alone it passes 279 of 279, in 223 s against 57 s recorded. The diff does not touch it.
+- Run by hand and green: every suite of AC5, the argv-bearer sweep (831 of 831) included.
+- CI on the draft: `test` is red by design ("full battery owed at ready").
+- The Terraform plan comment at 16698b70d2 has a "will be destroyed" line for each of the two addresses. AC9 is read again for the archive commit.

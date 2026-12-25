@@ -526,22 +526,22 @@ the deletion.
 
 ### Pre-merge (PR)
 
-- [ ] AC1: The five files under Files to Delete are gone from the tree.
-- [ ] AC2: `bun test plugins/soleur/test/workflow-environment-binders.test.ts` passes, with every row of Guard 1 present, and a strict
+- [x] AC1: The five files under Files to Delete are gone from the tree.
+- [x] AC2: `bun test plugins/soleur/test/workflow-environment-binders.test.ts` passes, with every row of Guard 1 present, and a strict
       `tsc --noEmit` on the file reports nothing.
-- [ ] AC3: `bun test plugins/soleur/test/terraform-target-parity.test.ts` passes; `wc -c` on the file is below 1,000,000; `TEST_FLOOR`
+- [x] AC3: `bun test plugins/soleur/test/terraform-target-parity.test.ts` passes; `wc -c` on the file is below 1,000,000; `TEST_FLOOR`
       equals `grep -cE '^\s*test\('` (595 expected).
-- [ ] AC4: `git grep -nIiE 'fr[-_]s2' -- ':!knowledge-base'` returns only: the two `-target` lines, the census entries, the new test
+- [x] AC4: `git grep -nIiE 'fr[-_]s2' -- ':!knowledge-base'` returns only: the two `-target` lines, the census entries, the new test
       file, the parity test's history comments, `github-app-scoped-mint.test.ts`, the reworded `egress-chain-measure.yml` comment, the
       two injector-watch comments and their census row, and the `PJ_TRIPLES` history note in `grep-q-pipe-guard.test.sh`. Every other
       hit is a miss.
-- [ ] AC5: These pass: `regenerate-shard-manifest`, `scripts-shard-manifest`, `test-affected-kb-consumers`, `fixture-relative-assert`,
+- [x] AC5: These pass: `regenerate-shard-manifest`, `scripts-shard-manifest`, `test-affected-kb-consumers`, `fixture-relative-assert`,
       `grep-q-pipe-guard`, the argv-bearer sweep, `test-infra-privileged-tier-census.sh`, `workflow-consumer-suites.sh --census-check`,
       `c4-count-parity`, and the orphan-suite lint. The two shard tables each lose exactly one row.
-- [ ] AC6: The routing-parity suite passes with the Guard 2 test; removing the new field from `isClean` turns it red.
-- [ ] AC7: The runbook diff touches only the exception paragraph and the lookup. "never archive it" is in the exception, `--redact` is in
+- [x] AC6: The routing-parity suite passes with the Guard 2 test; removing the new field from `isClean` turns it red.
+- [x] AC7: The runbook diff touches only the exception paragraph and the lookup. "never archive it" is in the exception, `--redact` is in
       the command, and the three causes, "not logged" and "newest event only" are present.
-- [ ] AC8: The learning's diff changes only the commit-count sentence and session error 8; the review bullet changes only the count.
+- [x] AC8: The learning's diff changes only the commit-count sentence and session error 8; the review bullet changes only the count.
 - [ ] AC9: The PR's `Terraform Plan: apps/web-platform/infra` comment for the archive commit succeeded, is not cut off, and has a "will be
       destroyed" line for each of the two addresses. If either is missing, stop. Its total will not be 2: that plan covers the whole root,
       standing drift included. Commit D cites the run.
