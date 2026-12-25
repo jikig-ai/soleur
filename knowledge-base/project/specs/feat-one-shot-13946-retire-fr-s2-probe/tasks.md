@@ -39,8 +39,8 @@ The plan holds the exact text, commands and expected values. Rulings are in `dec
 
 - [ ] 5.1 Merge freeze in `session-state.md` lifted (read it before archiving); review done; both holds in the PR body as standing; archive commit pushed, CI green, no probe run open
 - [ ] 5.2 Go 1: `retire`; read back zero secrets (AC10)
-- [ ] 5.3 Create commit D locally; show both addresses and the merge block with its SHA
-- [ ] 5.4 Go 2: push D, CI green, `soleur:review` evidence that names D, full enqueue read, merge block unchanged; read AC11 again
+- [ ] 5.3 Create commit D locally and run its fix-round review there, which adds the empty commit T; show both addresses, the merge block and the SHAs of D and T
+- [ ] 5.4 Go 2: push D and T, evidence comment with `head=T`, CI green, full enqueue read, merge block unchanged; read AC11 again
 
 ## 6. After the merge
 

@@ -26,7 +26,8 @@ The first three also served as the plan-review panel. The full agent and skill f
 
 1. Two proposed guards were cut and the four commits were reordered, so no commit is red on purpose.
 2. The merge go now approves one exact head, and both destroyed addresses are read from the PR's Terraform plan before it is asked for.
-3. The acknowledgement commit needs its own review evidence. Without it ship's arm check refuses the merge.
+3. The acknowledgement commit needs its own review evidence. Without it ship's arm check refuses the merge. It is reviewed locally, before
+   the merge go (CTO, REVIEW-5).
 4. A merge freeze from a peer session is now a step of the ship phase.
 
 **Still open:** the items under "Not verified in planning" in Risks.
@@ -181,7 +182,8 @@ Accepted gap: a PR that only adds a workflow may not select this test in the loc
 
 `unroutedEntries` gains a list of what it could not read: entries its regex does not match, and a map value that is not a literal (such
 as `merge(...)`), which is skipped today as well. `checkRouting` exposes it as `unparsedUnroutedEntries`, and `isClean` and
-`formatFindings` use it. The regex does not learn parentheses. All six live entries parse, so the real tree stays green. If this grows
+`formatFindings` use it; the message says to write an inline literal map with plain keys and string reasons. `merge(...)` is never
+evaluated. The regex does not learn parentheses. All six live entries parse, so the real tree stays green. If this grows
 past one field and one test, drop it and only record it on #14436 (CTO).
 
 ### Runbook text (commit B)
@@ -258,7 +260,7 @@ archived plans, specs and brainstorm, and the learnings of 2026-12-18 and 2026-1
 ## Operator Holds
 
 - Hold: Operator-authorizes: run `retire` from `origin/main`'s copy of `scripts/fr-s2-fixture-bootstrap.sh`, which deletes the three secrets of the GitHub environment `fr-s2-probe`
-- Hold: Operator-authorizes: push the acknowledgement commit and run ship's merge command for PR #14682 with `--match-head-commit` set to that commit, which deletes exactly `github_repository_environment.fr_s2_probe` and `github_repository_environment_deployment_policy.fr_s2_probe_main`
+- Hold: Operator-authorizes: push the acknowledgement commit D and its empty review commit T, and run ship's merge command for PR #14682 with `--match-head-commit` set to T, which deletes exactly `github_repository_environment.fr_s2_probe` and `github_repository_environment_deployment_policy.fr_s2_probe_main`
 
 One go does not cover the other. Ask for them separately: the merge block does not exist until commit D does. Exact command for the
 first, from the worktree root:
@@ -271,10 +273,10 @@ It needs a signed-in `gh` user session and a Doppler session, so the lead sessio
 `FR_S2_BOOTSTRAP retire=ok`. Undo while `main` has the script and the environment exists: the same copy with `relay`, which restores the
 secrets from Doppler `dev_scheduled` and needs its own go. The Doppler source values are not touched: the nightly MU1 test uses them.
 
-Exact command for the second: `git push`, then, after review evidence for D exists, ship's whole arm block from
+Exact command for the second: `git push`, then, after the review evidence comment names T, ship's whole arm block from
 `review-evidence-comment.md`, section "Arm check". It ends in `gh pr merge 14682 --squash --auto --match-head-commit` with the head it
-has just read. Show the operator the block and D's SHA, and arm only if the block reads that same SHA. If the head moves for any reason,
-rebuild D and ask again.
+has just read. Show the operator the block and the SHAs of D and T, and arm only if the block reads T. If the head moves for any reason,
+a main sync included, rebuild D and T and ask again.
 
 ## User-Brand Impact
 
@@ -493,10 +495,14 @@ the deletion.
    3. No probe run is open:
       `gh run list -R jikig-ai/soleur --workflow fr-s2-probe.yml -L 20 --json databaseId,status --jq '[.[]|select(.status!="completed")]'` prints `[]`.
    4. Get the go for `retire`, run it, read back zero secrets (AC10). Any other count: stop.
-   5. Create commit D locally. Show the operator both addresses, the two "will be destroyed" lines of the plan comment, the merge block
-      and D's SHA.
-   6. On the typed go: push D and wait for CI. Run `soleur:review` so that the latest `Review-Evidence:` comment names D: the arm check
-      refuses any non-merge commit after the evidence head, an empty one included. If the review adds a commit, rebuild D and ask again.
+   5. Create commit D locally and review it there: `soleur:review 14682 --fix-round --since <head of the latest passing evidence comment>`,
+      zero path-mapped seats and one verification seat. The seat confirms that the range changes no file, that D's body names exactly
+      the two addresses and the plan run, and that `[ack-destroy]` stands alone on one line. The round adds an empty attestation commit,
+      T, the final head; `git diff <archive commit> <T>` is empty. Show the operator both addresses, the two "will be destroyed" lines
+      of the plan comment, the merge block and the SHAs of D and T.
+   6. On the typed go: push D and T together, then post the `Review-Evidence:` comment with `head=T`, `coverage=full` and the main
+      panel's real seat list, only if that panel was full and no P1 or P2 is open. The arm check refuses any non-merge commit after the
+      evidence head, an empty one included. Wait for green CI.
    7. Do the full enqueue read of `apply-web-platform-infra-job-rationale.md`: every queue entry,
       the newest push run's `apply` job at `success`, and an idle `terraform-apply-web-platform-host` group. Re-read the head SHA, run the
       block unchanged, and read the SHA again once queued.
