@@ -73,10 +73,10 @@ export const CALLBACK_EVENT_TYPE = "stage.completed";
  */
 export const CALLBACK_BACKOFF_ESCALATE_AFTER_MS = 900_000;
 
-/** Backoff ceiling for a callback that has failed past `CALLBACK_BACKOFF_ESCALATE_AFTER_MS`. */
+/** Backoff ceiling for a callback older than `CALLBACK_BACKOFF_ESCALATE_AFTER_MS`. */
 export const CALLBACK_BACKOFF_PERSISTENT_MAX_MS = 900_000;
 
-/** A run of same-reason `callback_retry` lines is logged on its first retry and every Nth one. */
+/** A delivery logs `callback_retry` on its first retry of each reason and every Nth one of that reason. */
 export const CALLBACK_RETRY_LOG_EVERY = 20;
 
 /** Most callback sends in flight at once: two full admissions' worth. */

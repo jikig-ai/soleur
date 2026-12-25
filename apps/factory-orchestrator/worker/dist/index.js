@@ -1455,6 +1455,10 @@ function adaptCfR2Bucket(bucket, jurisdiction) {
       await bucket.put(key, value);
       return { key, size: UTF8_ENCODER.encode(value).byteLength };
     },
+    putIfUnchanged: async (key, value, etag) => {
+      const onlyIf = etag === null ? new Headers({ "If-None-Match": "*" }) : { etagMatches: etag };
+      return await bucket.put(key, value, { onlyIf }) !== null;
+    },
     get: (key) => bucket.get(key),
     delete: (keys) => bucket.delete(typeof keys === "string" ? keys : [...keys]),
     list: (options) => bucket.list(options)
@@ -1576,7 +1580,7 @@ async function createCanonicalHmacHeader(input) {
   return bytesToHex(new Uint8Array(sigBuf));
 }
 async function verifyCanonicalHmacSignature(input) {
-  if (!/^\d{9,12}$/.test(input.timestampSec) || input.nonce.length === 0 || input.nonce.length > NONCE_MAX_LENGTH || CONTROL_OR_SEP_RE.test(input.nonce) || CONTROL_OR_SEP_RE.test(input.opKey) || CONTROL_OR_SEP_RE.test(input.executionEpoch)) {
+  if (!/^\d{9,12}$/.test(input.timestampSec) || input.nonce.length === 0 || input.nonce.length > NONCE_MAX_LENGTH || CONTROL_OR_SEP_RE.test(input.domain ?? DEFAULT_HMAC_DOMAIN) || CONTROL_OR_SEP_RE.test(input.method) || CONTROL_OR_SEP_RE.test(input.path) || CONTROL_OR_SEP_RE.test(input.nonce) || CONTROL_OR_SEP_RE.test(input.opKey) || CONTROL_OR_SEP_RE.test(input.executionEpoch)) {
     return { ok: false, reason: "invalid_signature" };
   }
   const tsMs = Number.parseInt(input.timestampSec, 10) * 1000;
@@ -1683,6 +1687,26 @@ function assertTenantIdHash(tenantIdHash) {
 }
 function buildRunnerPurgeReceiptKey(tenantIdHash) {
   return `${TOMBSTONE_PREFIX}${assertTenantIdHash(tenantIdHash)}.runner-receipt.json`;
+}
+function parseRunnerPurgeReceipt(text, tenantIdHash) {
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!isRecord(parsed) || parsed["tenantIdHash"] !== tenantIdHash)
+    return null;
+  const { result, attempts, firstAt, lastAt } = parsed;
+  if (result !== "runner-acknowledged" && result !== "runner-unacknowledged")
+    return null;
+  if (typeof attempts !== "number" || !Number.isSafeInteger(attempts) || attempts < 0)
+    return null;
+  if (typeof firstAt !== "string" || !Number.isFinite(Date.parse(firstAt)))
+    return null;
+  if (typeof lastAt !== "string" || !Number.isFinite(Date.parse(lastAt)))
+    return null;
+  return { tenantIdHash, result, attempts, firstAt, lastAt };
 }
 function buildArtifactKey(retentionClass, tenantId, projectId, runId, artifactId) {
   if (!isRetentionClass(retentionClass)) {
@@ -1881,7 +1905,9 @@ class CloudflareR2ArtifactStore {
     if (!Number.isFinite(expiresAtMs)) {
       return { state: "corrupt" };
     }
-    return { state: "valid", expiresAtIso, expiresAtMs };
+    const erasedAtIso = parsed["erasedAtIso"];
+    const erasedAt = typeof erasedAtIso === "string" ? Date.parse(erasedAtIso) : Number.NaN;
+    return { state: "valid", expiresAtIso, expiresAtMs, erasedAtMs: Number.isFinite(erasedAt) ? erasedAt : undefined };
   }
   assertCanonicalTenantKey(key, expectedClass, cleanTenant, tenantIdHash) {
     const parts = key.split("/");
@@ -1919,25 +1945,36 @@ class CloudflareR2ArtifactStore {
     return this.nowMs() < res.expiresAtMs;
   }
   async writeRunnerPurgeReceipt(input) {
-    const key = buildRunnerPurgeReceiptKey(input.tenantIdHash);
-    let firstAt = input.firstAtIso;
-    const prior = await this.bucket.get(key);
-    if (prior !== null) {
-      try {
-        const parsed = JSON.parse(await prior.text());
-        if (isRecord(parsed) && parsed["tenantIdHash"] === input.tenantIdHash && typeof parsed["firstAt"] === "string" && Number.isFinite(Date.parse(parsed["firstAt"])) && Date.parse(parsed["firstAt"]) < Date.parse(firstAt)) {
-          firstAt = parsed["firstAt"];
-        }
-      } catch {}
+    const { tenantIdHash } = input;
+    const key = buildRunnerPurgeReceiptKey(tenantIdHash);
+    const obj = await this.bucket.get(key);
+    const prior = obj === null ? null : parseRunnerPurgeReceipt(await obj.text(), tenantIdHash);
+    const tombstone = await this.readVerifiedTombstone(`${TOMBSTONE_PREFIX}${tenantIdHash}.tombstone`, tenantIdHash);
+    const cycleStartMs = tombstone.state === "valid" ? tombstone.erasedAtMs : undefined;
+    const beforeCycle = cycleStartMs !== undefined && Date.parse(input.lastAtIso) < cycleStartMs;
+    const result = beforeCycle ? "runner-unacknowledged" : input.result;
+    const sameCycle = prior !== null && cycleStartMs !== undefined && cycleStartMs <= Date.parse(prior.lastAt);
+    if (sameCycle && prior.result === "runner-acknowledged" && result === "runner-unacknowledged") {
+      return prior;
     }
+    const keepsFirstAt = sameCycle && Date.parse(prior.firstAt) < Date.parse(input.firstAtIso);
     const receipt = {
-      tenantIdHash: input.tenantIdHash,
-      result: input.result,
+      tenantIdHash,
+      result,
       attempts: input.attempts,
-      firstAt,
+      firstAt: keepsFirstAt ? prior.firstAt : input.firstAtIso,
       lastAt: input.lastAtIso
     };
-    await this.bucket.put(key, JSON.stringify(receipt));
+    if (!await this.bucket.putIfUnchanged(key, JSON.stringify(receipt), obj?.etag ?? null)) {
+      this.telemetry?.emit({
+        event: "runner_purge_receipt_conflict",
+        level: "warning",
+        reason: "runner_purge_receipt_conflict",
+        surface: "runner_purge",
+        extra: { tenantIdHash, mode: obj === null ? "create" : "replace" }
+      });
+      throw new Error("runner purge receipt changed during the write");
+    }
     return receipt;
   }
   async deleteDeterministicArtifact(input) {
@@ -4295,10 +4332,14 @@ class RunnerPurgeWorkflow {
   }
   async run(rawParams, step) {
     let attempts = 0;
+    let tenantIdHash;
+    let instanceResult;
     try {
       const params = parseRunnerPurgeParams(rawParams);
+      tenantIdHash = params.tenantIdHash;
       const firstAtIso = await step.do("purge-start", async () => new Date(this.nowMs()).toISOString());
       const firstAtMs = Date.parse(firstAtIso);
+      let lastAtIso = firstAtIso;
       let sleptMs = 0;
       let lastReason = "purge_not_attempted";
       for (let i = 1;; i += 1) {
@@ -4314,18 +4355,24 @@ class RunnerPurgeWorkflow {
           break;
         }
         attempts = i;
-        const outcome = await step.do(`purge-attempt-${i}`, async () => {
-          if (this.purgeClient === undefined) {
-            return { kind: "unacknowledged", reason: this.unconfiguredReason };
-          }
-          try {
-            return await this.purgeClient.purge(params.tenantIdHash);
-          } catch {
-            return { kind: "unacknowledged", reason: "purge_call_threw" };
-          }
+        const { outcome, startedAtIso } = await step.do(`purge-attempt-${i}`, async () => {
+          const startedAt = new Date(this.nowMs()).toISOString();
+          return { outcome: await this.attempt(params.tenantIdHash), startedAtIso: startedAt };
         });
+        lastAtIso = startedAtIso;
         if (outcome.kind === "acknowledged") {
-          await this.finish(step, params.tenantIdHash, "runner-acknowledged", attempts, firstAtIso);
+          instanceResult = "runner-acknowledged";
+          const storedResult = await this.finish(step, params.tenantIdHash, instanceResult, attempts, firstAtIso, lastAtIso);
+          if (storedResult !== "runner-acknowledged") {
+            this.telemetry.emit({
+              event: "runner_purge_unacknowledged",
+              level: "error",
+              reason: "acknowledged_before_erase",
+              surface: "runner_purge",
+              extra: { tenantIdHash: params.tenantIdHash, attempts, storedResult }
+            });
+            return { result: instanceResult, attempts };
+          }
           this.telemetry.emit({
             event: "runner_purge_acknowledged",
             level: "info",
@@ -4338,7 +4385,7 @@ class RunnerPurgeWorkflow {
               workspacesDeleted: outcome.workspacesDeleted
             }
           });
-          return { result: "runner-acknowledged", attempts };
+          return { result: instanceResult, attempts };
         }
         lastReason = outcome.reason;
         const backoffMs = runnerPurgeBackoffMs(i);
@@ -4349,36 +4396,46 @@ class RunnerPurgeWorkflow {
         await step.sleep(`purge-backoff-${i}`, backoffMs);
         sleptMs += backoffMs;
       }
-      await this.finish(step, params.tenantIdHash, "runner-unacknowledged", attempts, firstAtIso);
+      instanceResult = "runner-unacknowledged";
+      const storedResult = await this.finish(step, params.tenantIdHash, instanceResult, attempts, firstAtIso, lastAtIso);
       this.telemetry.emit({
         event: "runner_purge_unacknowledged",
         level: "error",
         reason: lastReason.startsWith("deadline_exceeded") ? "deadline_exceeded" : lastReason,
         surface: "runner_purge",
-        extra: { tenantIdHash: params.tenantIdHash, attempts }
+        extra: { tenantIdHash: params.tenantIdHash, attempts, storedResult }
       });
-      return { result: "runner-unacknowledged", attempts };
+      return { result: instanceResult, attempts };
     } catch (err) {
       this.telemetry.emit({
         event: "runner_purge_unacknowledged",
         level: "error",
         reason: err instanceof GuardRefusalError ? err.reason : "purge_workflow_threw",
         surface: "runner_purge",
-        extra: { attempts, errName: err instanceof Error ? err.name : typeof err }
+        extra: {
+          attempts,
+          errName: err instanceof Error ? err.name : typeof err,
+          ...tenantIdHash !== undefined ? { tenantIdHash } : {},
+          ...instanceResult !== undefined ? { instanceResult } : {}
+        }
       });
       throw err;
     }
   }
-  async finish(step, tenantIdHash, result, attempts, firstAtIso) {
-    await step.do("purge-receipt", async () => {
-      await this.writeReceipt({
-        tenantIdHash,
-        result,
-        attempts,
-        firstAtIso,
-        lastAtIso: new Date(this.nowMs()).toISOString()
-      });
-      return null;
+  async attempt(tenantIdHash) {
+    if (this.purgeClient === undefined) {
+      return { kind: "unacknowledged", reason: this.unconfiguredReason };
+    }
+    try {
+      return await this.purgeClient.purge(tenantIdHash);
+    } catch {
+      return { kind: "unacknowledged", reason: "purge_call_threw" };
+    }
+  }
+  async finish(step, tenantIdHash, result, attempts, firstAtIso, lastAtIso) {
+    return step.do("purge-receipt", async () => {
+      const stored = await this.writeReceipt({ tenantIdHash, result, attempts, firstAtIso, lastAtIso });
+      return stored.result;
     });
   }
 }

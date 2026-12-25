@@ -36,6 +36,36 @@ function walk(dir: string, out: string[] = []): string[] {
   return out;
 }
 
+/**
+ * Every module specifier in `text`, and the ones the runner may not use: anything but `node:*`
+ * (without `node:child_process`), a `.ts` file inside `src` and an existing `.ts` file directly in
+ * `contract/`. An `import(` without a plain quoted literal, `require(` and `createRequire(` are
+ * offenders by themselves. The scan is lexical, so it also reads comments.
+ */
+function scanImports(file: string, text: string): { readonly specifiers: number; readonly offenders: string[] } {
+  const specifierRe =
+    /(?:^|[\n;])\s*(?:import|export)\b[^;"'`]*?\bfrom\s*["']([^"']+)["']|(?:^|[\n;])\s*import\s*["']([^"']+)["']|\bimport\s*\(\s*["']([^"']+)["']\s*\)/g;
+  const specifiers = [...text.matchAll(specifierRe)].map((m) => m[1] ?? m[2] ?? m[3] ?? "");
+  const offenders = specifiers.filter((spec) => {
+    if (spec.startsWith("node:")) return spec === "node:child_process";
+    if (!spec.endsWith(".ts")) return true;
+    const target = resolve(dirname(file), spec);
+    return !target.startsWith(`${SRC}/`) && !(dirname(target) === CONTRACT && existsSync(target));
+  });
+  for (const [call] of text.matchAll(/\b(?:createRequire|require)\s*\(|\bimport\s*\((?!\s*["'][^"']+["']\s*\))/g)) {
+    offenders.push(call);
+  }
+  return { specifiers: specifiers.length, offenders };
+}
+
+/** The `test/` files Node runs itself: neither a bun test nor a helper shared by the bun tests. */
+function nodeRunFiles(names: ReadonlyArray<string>): string[] {
+  return names
+    .filter((n) => n.endsWith(".ts") && !n.endsWith(".test.ts") && n !== "helpers.ts" && n !== "no-network.ts")
+    .map((n) => `test/${n}`)
+    .sort();
+}
+
 function assertAllowlisted(lines: ReadonlyArray<string>, forbidden: ReadonlyArray<string>): void {
   const keys: ReadonlyArray<string> = LOG_KEYS;
   const events: ReadonlyArray<string> = LOG_EVENTS;
@@ -186,27 +216,57 @@ describe("source scans", () => {
   });
 
   test("NFR-1 / FR-1: src imports only node:*, src-relative .ts files and ../../factory-orchestrator/contract/*.ts; never node:child_process", () => {
-    const importRe = /(?:^|\n)\s*(?:import|export)\s[^;]*?from\s+["']([^"']+)["']|import\(\s*["']([^"']+)["']\s*\)/g;
     let count = 0;
     for (const f of files) {
       const text = readFileSync(f, "utf8");
-      for (const m of text.matchAll(importRe)) {
-        const spec = m[1] ?? m[2] ?? "";
-        count += 1;
-        if (spec.startsWith("node:")) {
-          expect(spec === "node:child_process" ? `${f} imports child_process` : "ok").toBe("ok");
-          continue;
-        }
-        expect(spec.endsWith(".ts") ? "ok" : `${relative(RUNNER_ROOT, f)}: ${spec}`).toBe("ok");
-        const target = resolve(dirname(f), spec);
-        const inSrc = target.startsWith(`${SRC}/`);
-        const inContract = dirname(target) === CONTRACT;
-        expect(inSrc || inContract ? "ok" : `${relative(RUNNER_ROOT, f)}: ${spec}`).toBe("ok");
-        if (inContract) expect(existsSync(target)).toBe(true);
-      }
+      const scan = scanImports(f, text);
+      count += scan.specifiers;
+      expect({ file: relative(RUNNER_ROOT, f), offenders: scan.offenders }).toEqual({ file: relative(RUNNER_ROOT, f), offenders: [] });
       expect(/child_process/.test(text)).toBe(false);
     }
     expect(count).toBeGreaterThan(40);
+  });
+
+  test.each<[string, string, string]>([
+    ["node:child_process", 'import { spawn } from "node:child_process";', "node:child_process"],
+    ["a bare package", 'import express from "express";', "express"],
+    ["a relative path outside both roots", 'import { x } from "../../factory-orchestrator/worker/src/index.ts";', "../../factory-orchestrator/worker/src/index.ts"],
+    ["a contract file that does not exist", 'import { x } from "../../factory-orchestrator/contract/missing.ts";', "../../factory-orchestrator/contract/missing.ts"],
+    ["a side-effect import", 'import "express";', "express"],
+    ["a re-export", 'export * from "express";', "express"],
+    ["a quoted dynamic import", 'const m = await import("express");', "express"],
+    ["a template-literal dynamic import", "const m = await import(`express`);", "import("],
+    ["require(", 'const m = require("express");', "require("],
+    ["createRequire(", "const load = createRequire(import.meta.url);", "createRequire("],
+    ["a forbidden import after a compliant one", 'import { join } from "node:path";\nimport express from "express";', "express"],
+  ])("A1: the import scan refuses %s", (_name, text, offender) => {
+    expect(scanImports(join(SRC, "case.ts"), text).offenders).toEqual([offender]);
+  });
+
+  test("A1: the import scan passes compliant text, a multi-line import, a node: subpath and a quoted type import", () => {
+    const compliant = [
+      'import "./log.ts";',
+      'import { join } from "node:path";',
+      'import { setTimeout as sleep } from "node:timers/promises";',
+      "import {",
+      "  LOG_EVENTS,",
+      "  LOG_KEYS,",
+      '} from "../../factory-orchestrator/contract/runner-wire.ts";',
+      'export type { LogFn } from "./log.ts";',
+    ].join("\n");
+    expect(scanImports(join(SRC, "case.ts"), compliant)).toEqual({ specifiers: 5, offenders: [] });
+    const globals = join(SRC, "types", "web-globals.d.ts");
+    expect(scanImports(globals, readFileSync(globals, "utf8"))).toEqual({ specifiers: 1, offenders: [] });
+  });
+
+  test("TS-2: every Node-run file under test/ is in the tsconfig include", () => {
+    const config: { readonly include: ReadonlyArray<string> } = JSON.parse(readFileSync(join(RUNNER_ROOT, "tsconfig.json"), "utf8"));
+    const included = config.include.filter((p) => p.startsWith("test/")).sort();
+    const names = readdirSync(join(RUNNER_ROOT, "test"));
+    expect(config.include).toContain("src");
+    expect(included).toEqual(nodeRunFiles(names));
+    // Self-check: one more driver on disk is a difference.
+    expect(included).not.toEqual(nodeRunFiles([...names, "second.driver.ts"]));
   });
 
   test("NFR-1: package.json has no dependencies and the package has no lockfile", () => {
