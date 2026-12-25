@@ -38,3 +38,4 @@
 - Series 3: NO VERDICT (scratch-session T4g, #13568). T4g fix: PR #14670. Series 4 is the last restart.
 - Plan reused with an "Attempt 2" section; no new planning subagent (plan artifact was complete).
 - Series 4: NO VERDICT in pair 3 (tests/scripts/tmp-purge, W=1, run 51725813784). Second one, so the flip ends (P10, P20). PR #14663 is closed unmerged.
+- Verdict docs and the tmp-purge fixture fix: PR #14676, merged 2026-12-25 as `a80a0d4aba`. #14252 stays open; nothing else is left to do under this plan.
