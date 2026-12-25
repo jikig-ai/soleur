@@ -201,6 +201,7 @@ jobs:
               --prefix "soleur-cf-sandbox-trial"
             exit 0
           fi
+          echo "apply_started=true" >> "$GITHUB_OUTPUT"
           terraform apply -auto-approve -no-color -input=false
           echo "apply_succeeded=true" >> "$GITHUB_OUTPUT"
           if [[ "$INPUT_RUN_PROBES" == "true" ]]; then
@@ -218,7 +219,7 @@ jobs:
           fi
 
       - name: Cleanup trial resources on apply failure
-        if: ${{ failure() && steps.live_run.outcome == 'failure' && steps.live_run.outputs.apply_succeeded != 'true' }}
+        if: ${{ failure() && steps.live_run.outcome == 'failure' && steps.live_run.outputs.apply_started == 'true' && steps.live_run.outputs.apply_succeeded != 'true' }}
         working-directory: apps/web-platform/infra/cf-sandbox-trial
         env:
           TF_DATA_DIR: ${{ runner.temp }}/cf-sandbox-trial-live-tf

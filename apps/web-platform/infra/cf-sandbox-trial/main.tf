@@ -143,11 +143,14 @@ resource "terraform_data" "trial_worker" {
         --wait-seconds 60 \
         --account "$CLOUDFLARE_ACCOUNT_ID" \
         --prefix "$TRIAL_WORKER_NAME"
+      WRANGLER_PREFIX=""
+      RENDERED_CFG=""
+      DEPLOY_LOG=""
+      cleanup() { rm -rf -- "$WRANGLER_PREFIX" "$RENDERED_CFG" "$DEPLOY_LOG"; }
+      trap cleanup EXIT
       WRANGLER_PREFIX="$(mktemp -d)"
       RENDERED_CFG="$(dirname "$WRANGLER_CONFIG")/.wrangler.rendered.$$.json"
       DEPLOY_LOG="$(mktemp)"
-      cleanup() { rm -rf -- "$WRANGLER_PREFIX" "$RENDERED_CFG" "$DEPLOY_LOG"; }
-      trap cleanup EXIT
       npm install --no-save --ignore-scripts --no-audit --no-fund --prefix "$WRANGLER_PREFIX" wrangler@4.141.0 >/dev/null
       WRANGLER_BIN="$WRANGLER_PREFIX/node_modules/.bin/wrangler"
       TRIAL_EXPIRES_AT="$(node -e 'const h = Number(process.env.TRIAL_DURATION_HOURS); console.log(Date.now() + h * 3600 * 1000);')"
@@ -162,9 +165,11 @@ resource "terraform_data" "trial_worker" {
       # Durable Object-managed Container application settings on a fresh DO class; retry up
       # to 3 attempts strictly on that transient message before failing closed.
       DEPLOY_OK=0
+      DEPLOY_RC=1
       for attempt in 1 2 3; do
         : > "$DEPLOY_LOG"
-        if "$WRANGLER_BIN" deploy \
+        DEPLOY_RC=0
+        NO_COLOR=1 FORCE_COLOR=0 "$WRANGLER_BIN" deploy \
           --config "$RENDERED_CFG" \
           --name "$TRIAL_WORKER_NAME" \
           --var "TRIAL_WORKER_NAME:$TRIAL_WORKER_NAME" \
@@ -172,21 +177,29 @@ resource "terraform_data" "trial_worker" {
           --var "TRIAL_MAX_INSTANCES:$TRIAL_MAX_INSTANCES" \
           --var "TRIAL_EXPIRES_AT:$TRIAL_EXPIRES_AT" \
           --var "TRIAL_JURISDICTION:$TRIAL_JURISDICTION" \
-          --var "TRIAL_SLEEP_AFTER:$TRIAL_SLEEP_AFTER" >"$DEPLOY_LOG" 2>&1; then
+          --var "TRIAL_SLEEP_AFTER:$TRIAL_SLEEP_AFTER" >"$DEPLOY_LOG" 2>&1 || DEPLOY_RC=$?
+        if [[ "$DEPLOY_RC" -eq 0 ]]; then
           cat "$DEPLOY_LOG"
           DEPLOY_OK=1
           break
         fi
         cat "$DEPLOY_LOG" >&2
-        if [[ "$attempt" -lt 3 ]] && tr '\r\n' '  ' < "$DEPLOY_LOG" | grep -qiE 'could not finish applying its Durable Object-managed[[:space:]]+Container application settings'; then
+        if [[ "$attempt" -lt 3 ]] && node -e '
+          const fs = require("node:fs");
+          const text = fs.readFileSync(process.argv[1], "utf8")
+            .replace(/\x1b\[[0-9;]*m/g, "")
+            .replace(/\s+/g, " ")
+            .toLowerCase();
+          process.exit(text.includes("could not finish applying its durable object-managed container application settings") ? 0 : 1);
+        ' "$DEPLOY_LOG"; then
           echo "cf-sandbox-trial: wrangler container settings propagation retry $attempt/2 after 6s..." >&2
           sleep 6
           continue
         fi
-        exit 1
+        exit "$DEPLOY_RC"
       done
       if [[ "$DEPLOY_OK" -ne 1 ]]; then
-        exit 1
+        exit "$DEPLOY_RC"
       fi
       printf '%s' "$TRIAL_CONTROL_TOKEN" | "$WRANGLER_BIN" secret put TRIAL_CONTROL_TOKEN \
         --config "$RENDERED_CFG" \
@@ -200,7 +213,6 @@ resource "terraform_data" "trial_worker" {
     environment = {
       CLOUDFLARE_ACCOUNT_ID = self.input.account_id
       ENABLE_LIVE_DEPLOY    = tostring(self.input.enable_live_deploy)
-      WRANGLER_CONFIG       = self.input.wrangler_config
       TRIAL_WORKER_NAME     = self.input.worker_name
       INVENTORY_SCRIPT      = self.input.inventory_script
     }
