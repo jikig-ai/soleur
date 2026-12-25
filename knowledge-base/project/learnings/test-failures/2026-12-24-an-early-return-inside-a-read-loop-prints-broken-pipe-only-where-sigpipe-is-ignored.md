@@ -32,8 +32,8 @@ What the writer does next depends on a setting the script does not control:
   and prints `printf: write error: Broken pipe` on stderr.
 
 There is no `pipefail` involved and the return value is right either way, so the known
-`producer | grep -q` checks do not see it. Only a test that reads combined output
-strictly does: a byte compare (D10) or a line-order check (M10).
+`producer | grep -q` checks do not see it. Of the existing tests, only those that read
+combined output strictly do: a byte compare (D10) or a line-order check (M10).
 
 Measured, all on one development machine: with `trap '' PIPE`, 4 of 300 dry runs of the old script
 differed in one batch, 1 of 400 in two others and 0 of 600 in a fourth; with the default, 0 of 300.

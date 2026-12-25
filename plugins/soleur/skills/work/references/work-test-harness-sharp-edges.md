@@ -1,7 +1,7 @@
 # Test-harness sharp edges (work)
 
-Loaded from `work/SKILL.md` §9 on demand. Three measured traps from #10161's
-affected-shard cycle — each cost a full gate run before it surfaced.
+Loaded from `work/SKILL.md` §9 on demand. Measured traps, as sections and bullets; most
+name the issue they come from.
 
 ## Mid-run commits trip the repo-write boundary, not only mid-run edits
 
@@ -39,10 +39,6 @@ lives in
   (one edit to the single canonical line there; on merge conflict keep main's
   set plus yours), never raise `MAX_DEFERRED` (#12146)
 - no `producer | grep -q` in a policy hook (`grep-q-pipe-guard`)
-- no pipe into a program under test that may exit before it reads (a kill switch, a missing tool): a late writer
-  gets SIGPIPE and `pipefail` reports 141 as the program's status. Use `prog < <(printf '%s' "$in" 2>/dev/null)`,
-  and find siblings by that question, not by the first case's spelling (#14391). See
-  `knowledge-base/project/learnings/test-failures/2026-12-25-a-pipe-into-a-program-that-may-exit-unread-is-a-random-red.md`
 - `mktemp` needs an owning EXIT trap (`lint-trap-tempfile-ownership`)
 - `assert_fixture_dir` on same-function `git -C "${work}"` fixture writes
   (`fixture-dir-operand-assert`)
@@ -62,6 +58,21 @@ lives in
 
 **Why:** #10161 — the hook suite was 84/84 green at the first shard and still
 produced six separate shard-discovered surfaces, one FAIL per cycle.
+
+## A pipe into a program that may exit unread is a random red
+
+A program under test may exit before it reads its input (a kill switch, a missing tool). A late writer then gets
+SIGPIPE, and `pipefail` reports 141 (or 1 with `Broken pipe` where SIGPIPE is ignored, as in CI) although the program
+exited 0. Use `prog < <(printf '%s' "$in" 2>/dev/null)`, and find siblings by that question, not by the first case's
+spelling (#14391). See
+`knowledge-base/project/learnings/test-failures/2026-12-25-a-pipe-into-a-program-that-may-exit-unread-is-a-random-red.md`.
+
+## A commit in a fixture repository starts background maintenance that edits `.git`
+
+`git commit` starts a detached `git maintenance run --auto`. It can run after your next line, and it prunes a hand-made
+`.git/worktrees/<name>` that has no `gitdir` file. Set `maintenance.auto false` and `gc.auto 0` in the fixture before its
+first commit whenever the test then writes to, copies or lists `.git` (#14252). See
+`knowledge-base/project/learnings/test-failures/2026-12-25-a-commit-in-a-fixture-starts-maintenance-that-prunes-hand-made-worktree-entries.md`.
 
 ## A nested `test-all.sh` sandbox inherits whatever selection env its parent exported
 

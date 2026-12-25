@@ -23,7 +23,7 @@ Three suites went red now and then in CI and passed on a second attempt of the s
 ## Solution
 
 **The pipe.** If the writer starts late, the reader is already gone and the writer dies of SIGPIPE. `pipefail` then reports
-141 in place of the reader's status. The known rule covers `producer | grep -q`. The same thing happens with any program
+141, even when the reader exits 0. The known rule covers `producer | grep -q`. The same thing happens with any program
 under test that has an early exit: a kill switch, a missing tool, an answer that needs no input.
 
 ```bash
@@ -40,15 +40,15 @@ To see the failure on every run, delay the writer: `{ sleep 0.3; printf '%s' "$r
 **The name.** `$RANDOM` has 32,768 values, so two draws in one run are sometimes equal. Use `mktemp -d`. To confirm the
 cause, replace each draw with the same number: the case that failed in CI must fail again.
 
-**The network.** The stub world replaced every vendor command except `git`. It now has a `git` that refuses by default: a
-fetch does nothing, the read commands the scripts need reach the real one, and everything else is logged as a change.
+**The network.** The stub world replaced every vendor command except `git`. `operator-agent-runnable` now adds its own
+`git` to that world, which refuses by default: a fetch does nothing, the read commands the scripts need reach the real
+one, and everything else is logged as a change.
 
 ## Key Insight
 
-Search for a cause by its shape and not by the spelling of the first case. The first fix commit changed three suites with
-this pipe, the second added two, the third five, and the fourth one more plus two with a weaker form. The question that
-finds them all at once is: which program under test can exit before it reads, and who feeds it through a pipe while its
-status counts?
+Search for a cause by its shape and not by the spelling of the first case. The search by spelling missed most of the
+suites with this pipe, one review round after another. The question that finds them all at once is: which program under
+test can exit before it reads, and who feeds it through a pipe while its status counts?
 
 Random reds can be found before they hurt. A red leg on a commit where the same leg also passed is a flake. Reading two
 weeks of `pull_request` runs that way (1,307 runs, 120 red legs) gave these three suites.
@@ -56,7 +56,7 @@ weeks of `pull_request` runs that way (1,307 runs, 120 red legs) gave these thre
 ## Session Errors
 
 1. **The sibling search was too narrow three times.** Recovery: the review seats found most of the rest. **Prevention:** the
-   question above, now a bullet in `work-test-harness-sharp-edges.md`.
+   question above, now a section in `work-test-harness-sharp-edges.md`.
 2. **`operator-agent-runnable` was red in the pre-push lane and green when run alone.** The lane sets `GIT_CONFIG_GLOBAL`,
    and one driven script refuses to run with it. Recovery: the suite drops the variable. **Prevention:** run the lane before
    the last review step, because it has its own environment.
