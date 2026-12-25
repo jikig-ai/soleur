@@ -1673,6 +1673,9 @@ INTENDED_DESTROYS = {
         "doppler_secret.ghcr_read_token": "#8714 ADR-096 5.4",
         "doppler_service_token.ghcr_minter": "#8714 ADR-096 5.4",
         "doppler_secret.ghcr_minter_doppler_token": "#8714 ADR-096 5.4",
+        # Remove these two, and their two `-target=` lines, only after the environment reads 404.
+        "github_repository_environment.fr_s2_probe": "#13946 PR 2",
+        "github_repository_environment_deployment_policy.fr_s2_probe_main": "#13946 PR 2",
     },
 }
 # RETIRED, STATE-ABSENT. A resource block deleted because its resource was already gone: a count-gated throwaway

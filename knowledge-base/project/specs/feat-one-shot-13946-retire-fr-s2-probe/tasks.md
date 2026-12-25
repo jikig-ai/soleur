@@ -26,9 +26,9 @@ The plan holds the exact text, commands and expected values. Rulings are in `dec
 
 ## 3. Commit C: destroy the environment
 
-- [ ] 3.1 Delete `fr-s2-probe-environment.tf`; keep both `-target` lines
-- [ ] 3.2 Add both addresses to `INTENDED_DESTROYS` with the "404 first" comment
-- [ ] 3.3 Remove the remaining `fr_s2_probe` pins from the parity test; `TEST_FLOOR` 595
+- [x] 3.1 Delete `fr-s2-probe-environment.tf`; keep both `-target` lines
+- [x] 3.2 Add both addresses to `INTENDED_DESTROYS` with the "404 first" comment
+- [x] 3.3 Remove the remaining `fr_s2_probe` pins from the parity test; `TEST_FLOOR` 595
 
 ## 4. Verify
 
