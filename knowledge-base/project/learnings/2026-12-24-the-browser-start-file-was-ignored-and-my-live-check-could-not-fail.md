@@ -6,7 +6,7 @@ tags: [sentry, turbopack, nextjs, observability, hydration, post-merge-check, sc
 module: apps/web-platform
 problem_type: integration_issue
 severity: high
-synced_to: [plan]
+synced_to: [plan, postmerge]
 ---
 
 # Learning: The browser start file was ignored without a word, and my live check for it could not fail
@@ -71,3 +71,18 @@ context. `next build` with its own `distDir` adds two lines to `tsconfig.json`: 
    same call as every push.
 7. **The first local browser check failed**, because the app refuses placeholder addresses in production. Recovery: values
    of the right shape. Prevention: the recipe above.
+8. **The first live checks after the deploy ran before the second web server was confirmed on the new build.** The start
+   check printed `missing`, and a visitor page was dead: two script files answered 404. `DEPLOY=success` from
+   `deploy-arm.sh` covers the first server only. Recovery: both checks passed when run again after `verify-peer-deploy`.
+   Prevention: the wait for the second server in `postmerge` Phase 3. The gap itself is #14674.
+9. **The first draft of the recovery section said that Sentry had accepted a report.** The probe had sent a page-load
+   trace, and no error was sent. Recovery: the section names the trace and says what is not yet shown live. Prevention:
+   read the item type in the recorded request before writing what was proved.
+10. **The new wait was first written into `postmerge` Phase 5, but the check that had failed runs in Phase 3.** Recovery:
+    the review found it and the wait moved. Prevention: put a new wait before the first step that needs it, not beside
+    the step where the failure was noticed.
+11. **A commit that made `postmerge` too long was pushed**, because the size check ran in the same call as the commit and
+    its failure stopped nothing. Recovery: a shorter text. Prevention: join the size check and the commit with `&&`.
+12. **Filing the follow-up issue was refused twice**: the body file did not exist yet, and then the size line held a
+    guess. Recovery: the body was written first, and the guess was replaced by the rule that asks for the filing.
+    Prevention: give a size only when it was measured.
