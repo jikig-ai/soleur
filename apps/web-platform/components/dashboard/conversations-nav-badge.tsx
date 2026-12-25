@@ -26,6 +26,7 @@
 // `feature` tag are "dashboard-nav-badge" (not "conversations-*").
 
 import useSWR from "swr";
+import { isSessionFault, SignedOutError } from "@/lib/auth/revocation-bounce";
 import { createClient } from "@/lib/supabase/client";
 import { jsonFetcher, swrKeys } from "@/lib/swr-config";
 import { usePostFcp } from "@/hooks/use-post-fcp";
@@ -46,11 +47,15 @@ export async function fetchConversationAttentionCount([, repoUrl, workspaceId]: 
   // getSession() is the local cookie read — the former getUser() was a
   // browser→Supabase RTT for an id-only read (Phase 5); authorization stays
   // server-side (middleware + RLS).
-  const { data: sessionData } = await supabase.auth.getSession();
+  const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
   // Throw (not `return 0`) on no-user so a transient auth blip routes to
   // cold-omit / warm-last-good rather than blanking a warm badge to a false
   // "0" — matches how the dashboard list treats no-user as a hard error.
-  if (!sessionData.session?.user) throw new Error("conversation attention count: not authenticated");
+  if (!sessionData.session?.user) {
+    const text = "conversation attention count: not authenticated";
+    // Only a renewal that a fault prevented is a failure (C10 of #14616).
+    throw isSessionFault(sessionError) ? new Error(text) : new SignedOutError(text);
+  }
   // Scope EXACTLY as the dashboard list (hooks/use-conversations.ts): active
   // repo + active workspace + not archived. RLS additionally scopes to the
   // owner, matching the list. `head: true` returns only the count.

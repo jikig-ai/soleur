@@ -98,8 +98,8 @@ _sc_envfp() {
       _opts="${_opts}${_o}=0,"
     fi
   done
-  printf '%s|%s|%s|%s|%s|%s|%s|%s|%s' \
-    "${BASH_VERSION:-}" "${LC_ALL:-}" "${LC_COLLATE:-}" "${LC_CTYPE:-}" \
+  printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s' \
+    "${BASH_VERSION:-}" "${BASH_COMPAT-}" "${LC_ALL:-}" "${LC_COLLATE:-}" "${LC_CTYPE:-}" \
     "${LC_MESSAGES:-}" "${LANG:-}" "$-" "$_opts" "${IFS}"
 }
 

@@ -64,6 +64,7 @@ locals {
     filesha256("${local.worker_dir}/src/index.mjs"),
     filesha256("${local.worker_dir}/src/egress-adapter.mjs"),
     filesha256("${local.worker_dir}/src/inventory.mjs"),
+    filesha256("${local.worker_dir}/src/probes.mjs"),
     filesha256("${local.worker_dir}/src/spend-guard.mjs"),
   ]))
 }

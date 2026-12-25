@@ -17,6 +17,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useShortcuts, buildCommands, type Command as Cmd } from "./use-shortcuts";
 import { Button } from "@/components/ui/button";
 import { reportSilentFallback } from "@/lib/client-observability";
+import { responseError } from "@/lib/auth/revocation-bounce";
 
 // Mirrors the routines route payload (routines-surface.tsx). Only the fields the
 // palette disambiguates on (FR3): domain + scheduleLabel + lastRun + the
@@ -185,7 +186,7 @@ export function CommandPalette() {
         } catch {
           /* non-JSON error body — keep the status code */
         }
-        reportSilentFallback(new Error(`routine dispatch failed: ${code}`), {
+        reportSilentFallback(responseError(res, `routine dispatch failed: ${code}`), {
           feature: "command-palette.run-routine",
           extra: { fnId: item.fnId, status: res.status },
         });

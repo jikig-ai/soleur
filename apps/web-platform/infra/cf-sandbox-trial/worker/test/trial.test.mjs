@@ -7,7 +7,15 @@ import { fileURLToPath } from "node:url";
 import { handleInterceptedFetch, makeBoundedBodyReader, probeWorkerdZlib } from "../src/egress-adapter.mjs";
 import { verifyTrialClean } from "../src/inventory.mjs";
 import {
+  ALLOWED_PROBES,
+  createSyntheticProbeUpstreamFetch,
+  getProbeSpec,
+  handleSyntheticProbeUpstream,
+  SYNTHETIC_PROBE_HOST,
+} from "../src/probes.mjs";
+import {
   assertTrialSpendWithinCap,
+  execBoundedSession,
   INSTANCE_HOURLY_USD,
   MAX_INSTANCES,
   MAX_TRIAL_HOURS,
@@ -167,6 +175,14 @@ test("main.tf / variables.tf / wrangler.jsonc stay in exact parity with spend-gu
   const rawWrangler = readFileSync(wranglerPath, "utf8");
   const cfgFromMainTfStripper = JSON.parse(rawWrangler.replace(/^\s*\/\/.*$/gm, ""));
   assert.deepEqual(cfgFromMainTfStripper, parseJsonc(rawWrangler));
+
+  // Pin every local module imported by worker/src/index.mjs in main.tf's worker_bundle_sha.
+  const indexSrc = readFileSync(resolve(here, "../src/index.mjs"), "utf8");
+  const localImports = [...indexSrc.matchAll(/from\s+"\.\/([^"]+\.mjs)"/g)].map((m) => m[1]);
+  assert.ok(localImports.length >= 4, "expected local imports in worker/src/index.mjs");
+  for (const mod of ["index.mjs", ...localImports]) {
+    assert.ok(mainTf.includes(`filesha256("\${local.worker_dir}/src/${mod}")`), `main.tf worker_bundle_sha missing ${mod}`);
+  }
 });
 
 test("runtime slot pool enforces TRIAL_MAX_INSTANCES fail-closed without clobbering sibling slots", async () => {
@@ -558,4 +574,139 @@ test("probeWorkerdZlib verifies inflateRawSync/inflateSync bytesWritten, ERR_BUF
   assert.equal(probe.maxOutputLengthEnforced, true);
   assert.equal(probe.crc32Available, true);
   assert.deepEqual(probe.errors, []);
+});
+
+test("allowlisted probe catalog, end-to-end intercepted synthetic echo/deny/stream/git upstream, and execBoundedSession stay fail-closed and secret-free", async () => {
+  assert.ok(getProbeSpec("env-secret-check"));
+  assert.ok(getProbeSpec("ca-inspect"));
+  assert.ok(getProbeSpec("https-curl-ca"));
+  assert.ok(getProbeSpec("https-curl-deny"));
+  assert.ok(getProbeSpec("https-node-stream"));
+  assert.equal(getProbeSpec("toString"), null);
+  assert.equal(getProbeSpec("constructor"), null);
+  assert.equal(getProbeSpec("arbitrary-shell"), null);
+  for (const [id, spec] of Object.entries(ALLOWED_PROBES)) {
+    assert.ok(Array.isArray(spec.argv) && spec.argv.length > 0, `probe ${id} missing argv`);
+  }
+
+  // End-to-end through handleInterceptedFetch -> createSyntheticProbeUpstreamFetch (verifies 2-arg (url, init) contract!).
+  const decoyA = "trial-decoy-a-secret-value-never-echoed";
+  const decoyB = "trial-decoy-b-secret-value-never-echoed";
+  const runBridge = (request, { session, decoy }) =>
+    handleInterceptedFetch({
+      request,
+      session,
+      injectHosts: [SYNTHETIC_PROBE_HOST],
+      resolveCredential: async () => decoy,
+      upstreamFetch: createSyntheticProbeUpstreamFetch({
+        session,
+        decoyCredential: decoy,
+        clientAuthSeen: request.headers.get("authorization"),
+      }),
+      decide: async (intercepted) => {
+        if (intercepted.requestTarget === "/deny") {
+          return {
+            outcome: "deny",
+            reason: "synthetic-approval-denied",
+            reply: { status: 403, contentType: "application/json", body: JSON.stringify({ reason: "synthetic-approval-denied" }) },
+          };
+        }
+        return { outcome: "inject", reason: "synthetic-trial-probe" };
+      },
+    });
+
+  // POST /echo with client-forged Authorization and body.
+  const echoRes = await runBridge(
+    new Request(`https://${SYNTHETIC_PROBE_HOST}/echo?hold_ms=5`, {
+      method: "POST",
+      headers: { Authorization: "Bearer client-forged-token", "Content-Type": "text/plain" },
+      body: "hello-arm-d",
+    }),
+    { session: { sessionId: "sess-a", tenantId: "tenant-a" }, decoy: decoyA },
+  );
+  assert.equal(echoRes.status, 200);
+  const rawEcho = await echoRes.text();
+  assert.equal(rawEcho.includes(decoyA), false, "echo must never leak raw decoy credential");
+  const echoJson = JSON.parse(rawEcho);
+  assert.equal(echoJson.ok, true);
+  assert.equal(echoJson.method, "POST");
+  assert.equal(echoJson.injectedAuthPresent, true);
+  assert.equal(echoJson.authMatchesSessionDecoy, true);
+  assert.equal(echoJson.clientAuthReplaced, true);
+  assert.equal(echoJson.bodyBytes, 11);
+  assert.equal(echoJson.tenantId, "tenant-a");
+
+  // GET /api/v3/echo (gh api --hostname non-github.com path) + Tenant B isolation.
+  const ghEchoRes = await runBridge(
+    new Request(`https://${SYNTHETIC_PROBE_HOST}/api/v3/echo`, {
+      method: "GET",
+      headers: { Authorization: "Bearer client-forged-gh-token" },
+    }),
+    { session: { sessionId: "sess-b", tenantId: "tenant-b" }, decoy: decoyB },
+  );
+  assert.equal(ghEchoRes.status, 200);
+  const ghJson = await ghEchoRes.json();
+  assert.equal(ghJson.path, "/api/v3/echo");
+  assert.equal(ghJson.authMatchesSessionDecoy, true);
+  assert.equal(ghJson.clientAuthReplaced, true);
+  assert.notEqual(ghJson.decoySha256Prefix, echoJson.decoySha256Prefix);
+
+  // POST /deny returns 403 without calling upstream.
+  const denyRes = await runBridge(
+    new Request(`https://${SYNTHETIC_PROBE_HOST}/deny`, { method: "POST", body: "blocked" }),
+    { session: { sessionId: "sess-a", tenantId: "tenant-a" }, decoy: decoyA },
+  );
+  assert.equal(denyRes.status, 403);
+  assert.equal((await denyRes.json()).reason, "synthetic-approval-denied");
+
+  // Unexpected host or non-default port fails closed with 403 + Cache-Control: no-store.
+  const badHostRes = await handleSyntheticProbeUpstream(new Request("https://example.invalid/echo"));
+  assert.equal(badHostRes.status, 403);
+  assert.equal(badHostRes.headers.get("cache-control"), "no-store");
+  const badPortRes = await handleSyntheticProbeUpstream(new Request(`https://${SYNTHETIC_PROBE_HOST}:8443/echo`));
+  assert.equal(badPortRes.status, 403);
+
+  // Streaming endpoint emits exact NDJSON chunk count through handleInterceptedFetch.
+  const streamRes = await runBridge(
+    new Request(`https://${SYNTHETIC_PROBE_HOST}/stream?chunks=3&delay_ms=0`),
+    { session: { sessionId: "sess-a", tenantId: "tenant-a" }, decoy: decoyA },
+  );
+  assert.equal(streamRes.status, 200);
+  const lines = (await streamRes.text()).trim().split("\n");
+  assert.equal(lines.length, 3);
+  assert.equal(JSON.parse(lines[2]).chunk, 3);
+
+  // Git smart-HTTP refs advertisement returns valid packet-line payload through handleInterceptedFetch.
+  const gitRes = await runBridge(
+    new Request(`https://${SYNTHETIC_PROBE_HOST}/git/synthetic-repo.git/info/refs?service=git-upload-pack`),
+    { session: { sessionId: "sess-a", tenantId: "tenant-a" }, decoy: decoyA },
+  );
+  assert.equal(gitRes.status, 200);
+  assert.equal(gitRes.headers.get("content-type"), "application/x-git-upload-pack-advertisement");
+  assert.ok((await gitRes.text()).includes("# service=git-upload-pack"));
+
+  // Unknown path returns 404 + Cache-Control: no-store.
+  const notFoundRes = await runBridge(
+    new Request(`https://${SYNTHETIC_PROBE_HOST}/unknown`),
+    { session: { sessionId: "sess-a", tenantId: "tenant-a" }, decoy: decoyA },
+  );
+  assert.equal(notFoundRes.status, 404);
+  assert.equal(notFoundRes.headers.get("cache-control"), "no-store");
+
+  // execBoundedSession routes only to the slot owning sessionId and rejects missing sessions.
+  const slotState = new Map([["trial-slot-2", "sess-b"]]);
+  const getSlot = (name) => ({
+    async activeSession() {
+      return slotState.get(name) ?? null;
+    },
+    async execProbe(sid, pid) {
+      return { sessionId: sid, probeId: pid, exitCode: 0 };
+    },
+  });
+  const ran = await execBoundedSession({ maxInstances: "2", getSlot, sessionId: "sess-b", probeId: "ca-inspect" });
+  assert.deepEqual(ran, { sessionId: "sess-b", probeId: "ca-inspect", exitCode: 0, slot: "trial-slot-2" });
+  await assert.rejects(
+    () => execBoundedSession({ maxInstances: "2", getSlot, sessionId: "sess-missing", probeId: "ca-inspect" }),
+    (err) => err.code === "session_not_found",
+  );
 });

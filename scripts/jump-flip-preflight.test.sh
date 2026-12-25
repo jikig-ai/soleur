@@ -1063,19 +1063,19 @@ ok "the act names are exactly the six" "$([[ "$(sed -n 's/^ACTS_RE=.\^(\(.*\))\$
 ok "the seams sit behind JFP_TEST=1" "$([[ "$(grep -c 'JFP_TEST:-' "$SUT")" == 1 ]]; echo $?)"
 FX="$WORK/fx.seam"; rm -rf "$FX"; mkdir -p "$FX/api"; : > "$FX/calls"
 out="$(env -i PATH="$STUB:/usr/bin:/bin" HOME="$WORK" JFP_ROOT="$FX/root" JFP_FX="$FX" "$BASH" "$SUT" --print-f7 2>/dev/null)"
-eq "without JFP_TEST=1, JFP_ROOT is ignored (the real workflows are read)" "$(wc -l <<< "$out" | tr -d ' ')" "12"
+eq "without JFP_TEST=1, JFP_ROOT is ignored (the real workflows are read)" "$(wc -l <<< "$out" | tr -d ' ')" "13"
 
 echo "=== F7: derived from .github/workflows (plan U4) ==="
-F7_WANT="apply-deploy-pipeline-fix apply-web-platform-infra cf-lb-overlay git-data-cutover inngest-key-rotate inngest-provision-rehearsal jump-dial-probe key-rotate scheduled-terraform-drift web-platform-release workspaces-luks-cutover workspaces-luks-verify "
-pin12() { [[ "$(grep -c . <<< "$1")" == 12 && "$(tr '\n' ' ' <<< "$1")" == "$F7_WANT" ]]; }
+F7_WANT="apply-deploy-pipeline-fix apply-web-platform-infra cf-lb-overlay git-data-cutover inngest-key-rotate inngest-provision-rehearsal jump-dial-probe key-rotate scheduled-terraform-drift web-platform-release web1-mgmt-failover workspaces-luks-cutover workspaces-luks-verify "
+pin13() { [[ "$(grep -c . <<< "$1")" == 13 && "$(tr '\n' ' ' <<< "$1")" == "$F7_WANT" ]]; }
 f7() { env -i PATH=/usr/bin:/bin HOME="$WORK" "$BASH" "$SUT" --print-f7 "$@" 2> "$WORK/f7.err"; }
 REAL="$(f7)"; RC=$?
 eq "--print-f7 over the real repo exits 0" "$RC" "0"
-eq "--print-f7 over the real repo prints the 12 members, sorted" "$(tr '\n' ' ' <<< "$REAL")" "$F7_WANT"
-eq "the F7 count is pinned at 12" "$(grep -c . <<< "$REAL")" "12"
-ok "the pin row is green over the real repo" "$(pin12 "$REAL"; echo $?)"
+eq "--print-f7 over the real repo prints the 13 members, sorted" "$(tr '\n' ' ' <<< "$REAL")" "$F7_WANT"
+eq "the F7 count is pinned at 13" "$(grep -c . <<< "$REAL")" "13"
+ok "the pin row is green over the real repo" "$(pin13 "$REAL"; echo $?)"
 SBX="$WORK/wf"; rm -rf "$SBX"; mkdir -p "$SBX"; assert_fixture_dir "$SBX"; cp -a "$REPO_ROOT/.github/workflows/." "$SBX/"
-eq "(control) the sandbox copy derives the same 12" "$(f7 --workflows-dir "$SBX" | tr '\n' ' ')" "$F7_WANT"
+eq "(control) the sandbox copy derives the same 13" "$(f7 --workflows-dir "$SBX" | tr '\n' ' ')" "$F7_WANT"
 cat > "$SBX/zz-swap-sharer.yml" <<'Y'
 name: fixture swap sharer
 on:
@@ -1088,9 +1088,9 @@ jobs:
     steps:
       - run: echo shares the swap group only
 Y
-OUT13="$(f7 --workflows-dir "$SBX")"
-eq "(a) a new workflow that only shares concurrency.group web-1-swap is counted (13)" "$(grep -c . <<< "$OUT13")/$(grep -cx zz-swap-sharer <<< "$OUT13")" "13/1"
-ok "(a) ... and the pin row goes red" "$(! pin12 "$OUT13"; echo $?)"
+OUT14="$(f7 --workflows-dir "$SBX")"
+eq "(a) a new workflow that only shares concurrency.group web-1-swap is counted (14)" "$(grep -c . <<< "$OUT14")/$(grep -cx zz-swap-sharer <<< "$OUT14")" "14/1"
+ok "(a) ... and the pin row goes red" "$(! pin13 "$OUT14"; echo $?)"
 rm -f "$SBX/zz-swap-sharer.yml"
 cat > "$SBX/zz-callee.yml" <<'Y'
 name: fixture callee
@@ -1111,7 +1111,7 @@ jobs:
     uses: ./.github/workflows/zz-callee.yml
 Y
 OUTC="$(f7 --workflows-dir "$SBX")"
-eq "(b) a workflow_call-only bridge user maps to its caller, not itself" "$(grep -cx zz-caller <<< "$OUTC")/$(grep -cx zz-callee <<< "$OUTC")/$(grep -c . <<< "$OUTC")" "1/0/13"
+eq "(b) a workflow_call-only bridge user maps to its caller, not itself" "$(grep -cx zz-caller <<< "$OUTC")/$(grep -cx zz-callee <<< "$OUTC")/$(grep -c . <<< "$OUTC")" "1/0/14"
 rm -f "$SBX/zz-callee.yml" "$SBX/zz-caller.yml"
 eq "(c) infra-validation stays out over the real file" "$(f7 --workflows-dir "$SBX" | grep -cx infra-validation)" "0"
 python3 -I - "$SBX/infra-validation.yml" <<'PY'
@@ -1153,7 +1153,7 @@ eq "(c, control) a plan at a sub-root is not" "$(f7 --workflows-dir "$SBX" | gre
 EMPTY="$WORK/wf-empty"; mkdir -p "$EMPTY"
 OUT0="$(f7 --workflows-dir "$EMPTY")"; RC=$?
 eq "(d) an empty workflows dir derives 0 members" "$RC/$(grep -c . <<< "$OUT0")" "0/0"
-ok "(d) ... and the pin row goes red (anti-vacuity)" "$(! pin12 "$OUT0"; echo $?)"
+ok "(d) ... and the pin row goes red (anti-vacuity)" "$(! pin13 "$OUT0"; echo $?)"
 f7 --workflows-dir "$WORK/does-not-exist" > /dev/null; RC=$?
 ok "a missing workflows dir fails (non-zero), never an empty set" "$([[ "$RC" -ne 0 ]]; echo $?)"
 printf 'on: [push\n' > "$EMPTY/broken.yml"
