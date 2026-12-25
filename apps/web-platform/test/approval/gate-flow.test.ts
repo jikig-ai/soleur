@@ -1245,8 +1245,6 @@ describe("silent paths are now observable", () => {
 
 describe("R1: the execution grant is written right before allow(), on both allow paths, and never on a deny", () => {
   const input = () => sampleInput(TOOLS.pushBranch);
-  const key = () => handlerArgsKey(TOOLS.pushBranch, input());
-  const headSha = SAMPLES[TOOLS.pushBranch].server.headSha as string;
 
   test("the flag turning on marks the session enforcing; a flag-off call leaves it untouched", async () => {
     const off = makeHarness({ enabled: false });
