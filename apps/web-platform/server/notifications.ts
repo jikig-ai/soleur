@@ -15,9 +15,15 @@ import {
   reportSilentFallback,
   warnSilentFallback,
 } from "@/server/observability";
+import { hashUserIdValue } from "@/server/userid-pseudonymize";
 import { sanitizeDisplayString } from "@/lib/sanitize-display";
 import { NOT_LEGAL_ADVICE_NOTICE } from "@/lib/email-triage/statutory-rules";
-import { buildInboxDeepLink, type InboxItemSeverity, type InboxItemSource } from "@/lib/inbox-severity";
+import {
+  buildInboxDeepLink,
+  isSafeRelativePath,
+  type InboxItemSeverity,
+  type InboxItemSource,
+} from "@/lib/inbox-severity";
 import {
   APPROVAL_NOTIFY_COPY,
   approvalEmailFootnote,
@@ -76,7 +82,7 @@ function renderBrandedNotificationEmail(opts: {
         <h2 style="margin: 0 0 16px; font-size: 18px; color: ${BRAND_EMAIL_COLORS.textHeading};">${opts.heading}</h2>
         <p style="margin: 0 0 16px; color: ${BRAND_EMAIL_COLORS.textBody}; line-height: 1.5;">${opts.bodyHtml}</p>
         <div style="text-align: center; margin: 8px 0 0;">
-          <a href="${opts.deepLink}" style="${EMAIL_CTA_STYLE}">${opts.ctaLabel}</a>
+          <a href="${escapeHtml(opts.deepLink)}" style="${EMAIL_CTA_STYLE}">${opts.ctaLabel}</a>
         </div>${footnote}
       </div>
     `;
@@ -888,11 +894,6 @@ async function sendInboxItemEmailNotification(
 // Operational inbox emit (feat-severity-ranked-inbox #6007)
 // ---------------------------------------------------------------------------
 
-/** Same-origin relative path only: a `//evil.host` or absolute URL must never reach a push or an email CTA. */
-function isSafeRelativePath(path: string): boolean {
-  return path.startsWith("/") && !path.startsWith("//");
-}
-
 /** Dispatch one payload to the row's recipient (targeted) or to every Owner of the workspace (broadcast). */
 async function dispatchToRecipients(
   supabase: ReturnType<typeof createServiceClient>,
@@ -916,7 +917,7 @@ async function dispatchToRecipients(
       feature: "inbox",
       op: failOp,
       message: "inbox_item broadcast owner lookup failed",
-      extra: { workspaceId: target.workspaceId },
+      extra: { workspaceIdHash: hashUserIdValue(target.workspaceId) },
     });
     return false;
   }
@@ -981,7 +982,10 @@ export async function notifyInboxItem(opts: {
       feature: "inbox",
       op: "inbox-item-bad-deeplink",
       message: "notifyInboxItem rejected a non-relative deepLinkPath",
-      extra: { workspaceId: opts.workspaceId, source: opts.source },
+      extra: {
+        workspaceIdHash: hashUserIdValue(opts.workspaceId),
+        source: opts.source,
+      },
     });
     return null;
   }
@@ -1014,7 +1018,10 @@ export async function notifyInboxItem(opts: {
         feature: "inbox",
         op: failOp,
         message: "inbox_item insert failed",
-        extra: { workspaceId: opts.workspaceId, source: opts.source },
+        extra: {
+          workspaceIdHash: hashUserIdValue(opts.workspaceId),
+          source: opts.source,
+        },
       });
       return null;
     }
@@ -1041,7 +1048,7 @@ export async function notifyInboxItem(opts: {
       feature: "inbox",
       op: failOp,
       message: "notifyInboxItem failed",
-      extra: { workspaceId: opts.workspaceId },
+      extra: { workspaceIdHash: hashUserIdValue(opts.workspaceId) },
     });
     return null;
   }
@@ -1103,7 +1110,10 @@ export async function dispatchInboxPush(
         feature: "inbox",
         op: "inbox-item-bad-deeplink",
         message: "dispatchInboxPush rejected a missing or non-relative deep link",
-        extra: { workspaceId: row.workspace_id, source: row.source },
+        extra: {
+          workspaceIdHash: hashUserIdValue(row.workspace_id),
+          source: row.source,
+        },
       });
       return false;
     }

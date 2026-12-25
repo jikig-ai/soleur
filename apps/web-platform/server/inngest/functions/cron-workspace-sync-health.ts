@@ -32,8 +32,10 @@
 // per run. It NEVER flips `repo_status` (a state flip to 'error'
 // would 409 the /api/kb/tree read and BLANK the user's tree — strictly worse
 // than a stale-but-visible tree), carrying forward only that narrow ADR-044
-// sub-rule. No migration, no UI change; the only write is the entitlement-scoped
-// solo-only credential backfill.
+// sub-rule. No migration, no UI change; arm-1 writes are limited to the
+// entitlement-scoped solo-only credential backfill (plus its kb_sync_history
+// audit row) and the monthly-deduped solo-owner reconnect inbox notification
+// (#14378).
 //
 // ADR-033 invariants: I1 (all IO inside step.run), I2 (no claude/BYOK),
 // I5 (deterministic step.run return shapes), I6 (emits no Inngest events).
@@ -42,6 +44,8 @@ import * as Sentry from "@sentry/nextjs";
 import { inngest } from "@/server/inngest/client";
 import { assertCustomerInstallationBound } from "@/server/github/customer-bindings";
 import { isInstallationNotBoundError } from "@/server/github/installation-errors";
+import { notifyInboxItem } from "@/server/notifications";
+import { selectWorkspaceMembers } from "@/server/repo-binding-recheck";
 import { reportSilentFallback } from "@/server/observability";
 import { getDefaultBranchHeadCommitAt } from "@/server/github-app";
 import { checkBindingAuthority } from "@/server/reachable-installations";
@@ -196,6 +200,47 @@ type Arm1Outcome =
   | { kind: "skip"; reason: Arm1SkipReason }
   | { kind: "transient"; stage: string };
 
+/**
+ * Compile-time static, PII-free reconnect prompt for verified solo owners
+ * skipped by arm-1 (#14378, CPO + CLO sign-off).
+ */
+const SOLO_OWNER_RECONNECT_TITLE =
+  "Reconnect GitHub in Settings so Soleur can keep your project up to date.";
+
+/** Direct anchor to the Settings project card so mobile founders land on Reconnect (#14429). */
+const SOLO_OWNER_RECONNECT_PATH = "/dashboard/settings#project";
+
+/**
+ * Notify a verified solo owner ONLY for owner-actionable skip reasons.
+ * Excludes `installation-not-bound` (#14580 / Gate-A hold) and
+ * `team-workspace-never-auto-detect`.
+ */
+function shouldNotifySoloOwnerOnArm1Skip(
+  isSolo: boolean,
+  reason: Arm1SkipReason,
+): boolean {
+  if (!isSolo) return false;
+  switch (reason) {
+    case "owner-login-unresolved":
+    case "owner-lacks-repo-write":
+    case "needs-reauth":
+    case "malformed-repo-url":
+      return true;
+    case "installation-not-bound":
+    case "team-workspace-never-auto-detect":
+      return false;
+    default: {
+      const unreachable: never = reason;
+      return unreachable;
+    }
+  }
+}
+
+/** Monthly workspace-scoped dedup key for solo-owner reconnect notifications (UTC YYYY-MM). */
+export function soloReconnectDedupKey(now: Date = new Date()): string {
+  return `repo-reconnect:${now.toISOString().slice(0, 7)}`;
+}
+
 // Minimal service shape `decideArm1Reconcile` needs: the service accepted by
 // checkBindingAuthority — avoids a full SupabaseClient dependency here. The
 // caller passes the same client to writeRepoColsToWorkspace separately (its own
@@ -294,32 +339,73 @@ export async function cronWorkspaceSyncHealthHandler({
   // install and backfill it; team/unresolvable findings keep the visible folded
   // signal; a degraded probe no-ops. NEVER flips repo_status.
   if (scan.ok && scan.findings.length > 0) {
-    // Solo classification. Solo workspaces satisfy workspaces.id == users.id
-    // (ADR-038 N2); a finding id that is NOT a users.id is a team workspace.
-    // The owner's login is read per finding through resolveGithubLoginForUser.
+    // Solo classification (#14378, P1-1): verify true solo ownership against
+    // `workspace_members` — strictly 1 member row whose `user_id === workspace_id`
+    // AND `role === "owner"`. Checking `users` alone would treat an N2 workspace
+    // that added members or transferred ownership as solo, risking a targeted
+    // reconnect notification to a demoted or former member.
     // On a lookup error we fall back to null → every finding is treated as
-    // non-solo (skip + keep the visible signal) — fail-safe, never a wrong write.
-    const ownerById = await step.run(
+    // non-solo (skip + keep the visible signal, zero notifications, zero writes).
+    const ownerScan = await step.run(
       "scan-arm1-owners",
-      async (): Promise<Record<string, string | null> | null> => {
+      async (): Promise<{
+        soloIds: Record<string, null>;
+        dedupKey: string;
+      } | null> => {
         const { createServiceClient } = await import("@/lib/supabase/service");
         const service = createServiceClient();
-        const ids = scan.findings.map((f) => f.workspaceId);
-        const { data, error } = await service
-          .from("users")
-          .select("id")
-          .in("id", ids);
-        if (error) {
-          reportSilentFallback(error, {
-            feature: SENTRY_FEATURE,
-            op: "scan-arm1-owners",
-            message:
-              "Arm-1 owner lookup failed — treating all findings as non-solo (skip + keep signal)",
-          });
+        const ids = [...new Set(scan.findings.map((f) => f.workspaceId))];
+        const soloIds: Record<string, null> = {};
+        const result = await selectWorkspaceMembers(service, ids, {
+          onChunk: (chunkIds, chunkByWorkspace) => {
+            for (const wsId of chunkIds) {
+              const rows = chunkByWorkspace.get(wsId) ?? [];
+              if (
+                rows.length === 1 &&
+                rows[0].user_id === wsId &&
+                rows[0].role === "owner"
+              ) {
+                soloIds[wsId] = null;
+              }
+            }
+          },
+        });
+        if (!result.ok) {
+          switch (result.reason) {
+            case "error":
+              reportSilentFallback(result.error, {
+                feature: SENTRY_FEATURE,
+                op: "scan-arm1-owners",
+                message:
+                  "Arm-1 owner lookup failed — treating all findings as non-solo (skip + keep signal)",
+              });
+              break;
+            case "page-limit":
+              reportSilentFallback(null, {
+                feature: SENTRY_FEATURE,
+                op: "scan-arm1-owners",
+                message:
+                  "Arm-1 owner lookup exceeded page bound — treating all findings as non-solo (skip + keep signal)",
+              });
+              break;
+            case "budget":
+              reportSilentFallback(null, {
+                feature: SENTRY_FEATURE,
+                op: "scan-arm1-owners",
+                message:
+                  "Arm-1 owner lookup exceeded budget — treating all findings as non-solo (skip + keep signal)",
+              });
+              break;
+            default: {
+              const unreachable: never = result;
+              return unreachable;
+            }
+          }
           return null;
         }
-        const rows = (data as { id: string }[] | null) ?? [];
-        return Object.fromEntries(rows.map((r) => [r.id, null]));
+        // Memoize the UTC YYYY-MM dedup key once per run so a step retry
+        // crossing a month boundary cannot emit a second notification.
+        return { soloIds, dedupKey: soloReconnectDedupKey() };
       },
     );
 
@@ -350,7 +436,8 @@ export async function cronWorkspaceSyncHealthHandler({
               reason: "installation-not-bound" as const,
             };
           };
-          const isSolo = ownerById !== null && f.workspaceId in ownerById;
+          const isSolo =
+            ownerScan !== null && Object.hasOwn(ownerScan.soloIds, f.workspaceId);
           const decision = await decideArm1Reconcile(service, f, isSolo);
           let didSync: boolean | undefined;
           if (decision.kind === "reconciled") {
@@ -453,6 +540,20 @@ export async function cronWorkspaceSyncHealthHandler({
               extra: { workspaceId: f.workspaceId },
               message: "workspace has a repository but no installation binding",
             });
+            // #14378 Part 2: notify verified solo owners on owner-actionable skips
+            // so they can reconnect in Settings (deduplicated monthly per workspace).
+            if (ownerScan !== null && shouldNotifySoloOwnerOnArm1Skip(isSolo, reason)) {
+              await notifyInboxItem({
+                workspaceId: f.workspaceId,
+                userId: f.workspaceId,
+                severity: "action_required",
+                source: "system",
+                title: SOLO_OWNER_RECONNECT_TITLE,
+                sourceRef: { path: SOLO_OWNER_RECONNECT_PATH },
+                deepLinkPath: SOLO_OWNER_RECONNECT_PATH,
+                dedupKey: ownerScan.dedupKey,
+              });
+            }
           }
           return { ...decision, synced: didSync };
         },

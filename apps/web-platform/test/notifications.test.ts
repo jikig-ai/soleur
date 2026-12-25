@@ -8,15 +8,21 @@ const {
   mockAdminGetUserById,
   mockCaptureException,
   mockCaptureMessage,
-} = vi.hoisted(() => ({
-  mockSendNotification: vi.fn(),
-  mockSetVapidDetails: vi.fn(),
-  mockResendSend: vi.fn(),
-  mockFrom: vi.fn(),
-  mockAdminGetUserById: vi.fn(),
-  mockCaptureException: vi.fn(),
-  mockCaptureMessage: vi.fn(),
-}));
+} = vi.hoisted(() => {
+  // observability.ts captures SENTRY_USERID_PEPPER once at module init; set a
+  // synthetic test pepper here so hashUserIdValue produces deterministic HMAC
+  // digests instead of the "pepper_unset" sentinel.
+  process.env.SENTRY_USERID_PEPPER = "synthetic-test-pepper-for-notifications-unit";
+  return {
+    mockSendNotification: vi.fn(),
+    mockSetVapidDetails: vi.fn(),
+    mockResendSend: vi.fn(),
+    mockFrom: vi.fn(),
+    mockAdminGetUserById: vi.fn(),
+    mockCaptureException: vi.fn(),
+    mockCaptureMessage: vi.fn(),
+  };
+});
 
 vi.mock("web-push", () => ({
   default: {
@@ -798,6 +804,147 @@ describe("notifications", () => {
 
       // One push per Owner (each Owner has one subscription in this fixture).
       expect(mockSendNotification).toHaveBeenCalledTimes(2);
+    });
+
+    describe("CLO HC-3: relative-path safety and workspaceIdHash pseudonymization across all 5 emit sites", () => {
+      const RAW_WS_ID = "11111111-1111-4111-8111-111111111111";
+
+      function expectOnlyHashedWorkspaceId(expectedCount: number) {
+        const allCalls = [...mockCaptureMessage.mock.calls, ...mockCaptureException.mock.calls];
+        expect(allCalls).toHaveLength(expectedCount);
+        for (const call of allCalls) {
+          const extra = (call[1] as { extra?: Record<string, unknown> })?.extra;
+          expect(extra).toBeDefined();
+          expect(extra).not.toHaveProperty("workspaceId");
+          expect(typeof extra?.workspaceIdHash).toBe("string");
+          expect(extra?.workspaceIdHash).not.toBe("");
+          expect(extra?.workspaceIdHash).not.toBe("pepper_unset");
+          expect(extra?.workspaceIdHash).toMatch(/^[0-9a-f]{16,}$/);
+        }
+        expect(JSON.stringify(allCalls)).not.toContain(RAW_WS_ID);
+      }
+
+      test("isSafeRelativePath & buildInboxDeepLink reject /\\, control chars, whitespace, HTML quotes, and non-strings", async () => {
+        const { buildInboxDeepLink, isSafeRelativePath } = await import("@/lib/inbox-severity");
+        expect(isSafeRelativePath("/dashboard/settings#project")).toBe(true);
+        expect(isSafeRelativePath("//evil.example")).toBe(false);
+        expect(isSafeRelativePath("/\\evil.example")).toBe(false);
+        expect(isSafeRelativePath("/dashboard\r\nSet-Cookie: a=1")).toBe(false);
+        expect(isSafeRelativePath('/dashboard"onclick="x')).toBe(false);
+        expect(isSafeRelativePath("/dashboard'<script>")).toBe(false);
+        expect(isSafeRelativePath("/dashboard space")).toBe(false);
+        expect(isSafeRelativePath(123)).toBe(false);
+
+        expect(buildInboxDeepLink("system", { path: "/\\evil.example" })).toBe("/dashboard");
+        expect(buildInboxDeepLink("system", { path: "/dashboard\r\nSet-Cookie: a=1" })).toBe("/dashboard");
+        expect(buildInboxDeepLink("system", { path: '/dashboard"x' })).toBe("/dashboard");
+        expect(buildInboxDeepLink("system", { path: 42 as unknown as string })).toBe("/dashboard");
+        expect(buildInboxDeepLink("system", { path: "/dashboard/settings#project" })).toBe(
+          "/dashboard/settings#project",
+        );
+      });
+
+      test("site 1: notifyInboxItem bad deepLinkPath returns null without touching DB and hashes workspaceId", async () => {
+        const res1 = await notifyInboxItem({
+          workspaceId: RAW_WS_ID,
+          userId: RAW_WS_ID,
+          severity: "action_required",
+          source: "system",
+          title: "Reconnect",
+          deepLinkPath: "/\\evil.example",
+        });
+        const res2 = await notifyInboxItem({
+          workspaceId: RAW_WS_ID,
+          userId: RAW_WS_ID,
+          severity: "action_required",
+          source: "system",
+          title: "Reconnect",
+          deepLinkPath: '/dashboard"onclick="evil',
+        });
+        expect(res1).toBeNull();
+        expect(res2).toBeNull();
+        expect(mockFrom).not.toHaveBeenCalled();
+        expectOnlyHashedWorkspaceId(2);
+      });
+
+      test("site 2: notifyInboxItem non-23505 insert error hashes workspaceId", async () => {
+        routeFrom({
+          insert: { data: null, error: { code: "23502", message: "not null" } },
+        });
+        const res = await notifyInboxItem({
+          workspaceId: RAW_WS_ID,
+          userId: RAW_WS_ID,
+          severity: "action_required",
+          source: "system",
+          title: "Reconnect",
+          deepLinkPath: "/dashboard/settings#project",
+        });
+        expect(res).toBeNull();
+        expectOnlyHashedWorkspaceId(1);
+      });
+
+      test("site 3: notifyInboxItem outer catch throw hashes workspaceId", async () => {
+        mockFrom.mockImplementation(() => {
+          throw new Error("db boom");
+        });
+        const res = await notifyInboxItem({
+          workspaceId: RAW_WS_ID,
+          userId: RAW_WS_ID,
+          severity: "action_required",
+          source: "system",
+          title: "Reconnect",
+          deepLinkPath: "/dashboard/settings#project",
+        });
+        expect(res).toBeNull();
+        expectOnlyHashedWorkspaceId(1);
+      });
+
+      test("site 4: dispatchToRecipients broadcast ownersErr hashes workspaceId", async () => {
+        routeFrom({
+          ownersError: { message: "owners read failed" },
+        });
+        await notifyInboxItem({
+          workspaceId: RAW_WS_ID,
+          userId: null,
+          severity: "action_required",
+          source: "system",
+          title: "Broadcast notice",
+          deepLinkPath: "/dashboard/settings#project",
+        });
+        expectOnlyHashedWorkspaceId(1);
+      });
+
+      test("site 5: dispatchInboxPush missing/bad deep link hashes workspaceId", async () => {
+        const { dispatchInboxPush } = await import("@/server/notifications");
+        mockFrom.mockImplementation((table: string) => {
+          if (table === "inbox_item") {
+            return {
+              select: () => ({
+                eq: () => ({
+                  maybeSingle: () =>
+                    Promise.resolve({
+                      data: {
+                        id: "ii-bad-link",
+                        workspace_id: RAW_WS_ID,
+                        user_id: RAW_WS_ID,
+                        severity: "action_required",
+                        source: "task_completed",
+                        title: "Missing conversationId",
+                        source_ref: null,
+                      },
+                      error: null,
+                    }),
+                }),
+              }),
+            };
+          }
+          throw new Error(`unexpected table ${table}`);
+        });
+
+        const sent = await dispatchInboxPush("ii-bad-link");
+        expect(sent).toBe(false);
+        expectOnlyHashedWorkspaceId(1);
+      });
     });
   });
 });

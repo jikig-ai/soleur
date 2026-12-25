@@ -1,6 +1,6 @@
 ---
-last_updated: 2026-12-12
-last_reviewed: 2026-12-12
+last_updated: 2026-12-25
+last_reviewed: 2026-12-25
 review_cadence: monthly
 owner: cfo
 depends_on:
@@ -15,7 +15,7 @@ Derived view over the authoritative expense ledger at `knowledge-base/operations
 > **[2026-12-12 Segment B Realignment — BYOK Per-User Model VOID]**
 > **The prior BYOK per-user cost model (`$0` variable LLM inference, `$0.94/user/mo` marginal cost, `$49/mo` break-even of 8 COGS / 27–28 all-in users, and `85%` COGS / `47%` all-in margin at 50 users) is VOID as a pricing and unit-economics basis for Segment B (`#13980`).**
 >
-> Under the Segment B commercial model (Soleur-managed AI CTO execution with bundled credits + founder-set hard spend cap; BYOK retained only as an exception path / encryption architecture under `ADR-004`), **direct Product COGS per partner now includes variable LLM inference, isolated sandbox compute, observability, unbillable internal retry overhead, and shadow-priced human engineering/review time during beta.** Fixed platform burn from `expenses.md` remains accurate as our baseline infrastructure floor, but per-customer break-even and gross margin **cannot** be extrapolated from the voided BYOK model and must be measured empirically across the first 3–5 Segment B design partners.
+> Under the Segment B commercial model (future Soleur-Managed AI CTO execution / Model 1 with bundled credits + founder-set monthly spending limit — a new-request stop, not a guaranteed maximum final spend; in-flight/late-settled inference on Soleur-owned keys is Jikigai COGS exposure; BYOK retained only as an exception path / encryption architecture under `ADR-004`), **direct Product COGS per partner now includes variable LLM inference, isolated sandbox compute, observability, unbillable internal retry overhead, and shadow-priced human engineering/review time during beta.** On the **Customer-BYOK exception path** (active Anthropic BYOK + dark OpenRouter BYOK exception under `#14404`), the customer contracts with and pays the upstream provider directly for all dispatched, in-flight, and late-reported usage (excluded from Soleur revenue and inference COGS — `$0` Soleur inference revenue / `$0` Soleur inference COGS; see `knowledge-base/finance/opencode-byok-exception-unit-economics.md`). Fixed platform burn from `expenses.md` remains accurate as our baseline infrastructure floor, but per-customer break-even and gross margin **cannot** be extrapolated from the voided BYOK model and must be measured empirically across the first 3–5 Segment B design partners.
 
 ---
 
@@ -81,12 +81,12 @@ Not counted (free-tier, test-mode, or sub-cent metered): Stripe (fees deducted p
 
 ## 2. Segment B Variable Delivery Cost Model (Managed Execution)
 
-Because Segment B replaces customer BYOK with **Soleur-managed execution on per-tenant Soleur-owned API keys under a founder-set monthly hard spend cap**, every active design partner introduces four new variable delivery COGS components alongside transaction payment fees (five total variable lines):
+For **future Soleur-Managed Execution (Model 1 — Coming Later / Not Available; gated on CLO L4 / `OD-03`)**, which replaces customer BYOK with **Soleur-managed execution on per-tenant Soleur-owned API keys under a founder-set monthly spending limit that stops new requests** (Jikigai does not silently bill unapproved overage fees on managed plans, while in-flight/late-settled upstream charges on Soleur-owned keys are tracked as Jikigai COGS exposure), every active design partner introduces four new variable delivery COGS components alongside transaction payment fees (five total variable lines):
 
 | Variable COGS Component | Driver | Key Risk / Underwriting Rule |
 |---|---|---|
 | **1. LLM inference (managed Anthropic API + ZDR)** | Assessment scans, planning, coding, multi-agent code review, and security checks per task | **Underwrite at 100% bundled credit redemption** — never assume breakage. Anthropic Commercial + ZDR is a Wave 3 P0 gate before Paid Partner #2+. |
-| **2. Unbillable internal retry overhead** | Failed tool runs, flaky test loops, or agent recovery retries | Historical internal fleet waste reached 51% before `#8611` hardening. Must be tracked separately from billable work so founders are never billed for Soleur's internal retries. |
+| **2. Unbillable internal retry overhead** | Failed tool runs, flaky test loops, or agent recovery retries | Historical internal fleet waste reached 51% before `#8611` hardening. **Future Soleur-Managed (Model 1):** internal tooling-fault retry waste on Soleur-owned keys is tracked separately as Jikigai COGS so internal retries do not consume the founder's monthly technical usage quota. **Customer-BYOK (active Anthropic BYOK & dark OpenRouter BYOK exception):** do not claim founders are never billed for internal retries — the customer pays the upstream provider directly for every dispatched request (including in-flight and late-reported usage); hosted OpenCode BYOK prohibits automatic upstream retries and logs any `attempts > 1` event as an internal reliability defect (`W39`), routed to CTO incident review + `UNKNOWN_EXPOSURE` settlement reconciliation rather than promising non-billing by a third-party provider. |
 | **3. Sandbox & compute isolation** | Per-workspace compute, memory, disk, and future gVisor/managed-sandbox execution (`#9842`, `ADR-325` at 5+ concurrent tenants) | Shared host (`web-1`) suffices for partners 1–5 with cross-tenant read canary; step-up compute triggers at `>5` concurrent tenants. |
 | **4. Human engineering & review time (shadow-priced)** | White-glove onboarding, beta human code/plan review, and Mon–Fri CET business-hours incident escalation across the 4-person team | Must be shadow-priced in pilot unit economics; omitting founder/engineer hours hides whether gross margin actually clears the `<40%` cost-to-serve hypothesis. |
 | **5. Payment processing (Stripe fees)** | `1.5% + €0.25` EU / `2.9% + $0.30` US on collected revenue | Deducted from gross revenue; third-party customer infra is billed directly to the founder to avoid EU VAT distortion on Jikigai SARL and exclude pass-through from Soleur revenue/COGS. |
@@ -116,7 +116,7 @@ Instrument and report these five metrics across every Segment B design partner (
 1. **Direct COGS split per partner:** LLM inference + sandbox compute + observability + shadow-priced human hours.
 2. **Unbillable retry percentage:** Share of total inference spend consumed by internal retries vs. billable approved work.
 3. **Net gross margin at 100% credit redemption:** `(Collected revenue − Stripe fees − Direct COGS) / Collected revenue`.
-4. **Cap-hit and voluntary raise rate:** Share of partner months hitting the founder-set hard cap, and share voluntarily authorizing a cap increase.
+4. **Spend-limit hit, voluntary raise, and post-stop variance rate:** Share of partner months hitting the founder-set monthly spending limit (new-request stop), share voluntarily authorizing a limit increase, and post-stop settled variance (`A - R` / late-adjustment overage) to measure dispatched/in-flight exposure under both Model 1 (Jikigai COGS risk) and Customer-BYOK (customer-paid direct exposure).
 5. **Time-to-first-merged-feature & Month-2/Month-3 retention:** Time from repo connect to first approved production merge, plus partner retention with explicit numerator/denominator.
 
 ---

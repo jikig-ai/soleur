@@ -71,8 +71,10 @@ provider "cloudflare" {
 }
 
 # Zone.DNS:Edit on soleur.ai only (F7). Its one consumer is cloudflare_dns_record.factory_runner;
-# runner_guard requires the token from runner_stage = host on. With the token null the provider is
-# never configured, because no resource uses it below that stage.
+# runner_guard requires the token from runner_stage = host on. Set rollback-host-to-access needs it below
+# that stage too: it deletes the record. For any other set below `host` the token may be null: measured on
+# Terraform 1.10.5 with provider 5.30.0, a plan with a null token and a zero-count `cloudflare_dns_record`
+# succeeds.
 provider "cloudflare" {
   alias     = "dns"
   api_token = var.cf_api_token_dns_edit
