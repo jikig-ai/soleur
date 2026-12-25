@@ -454,7 +454,7 @@ describe("audit-cron effort pin — #8603 Guard 1", () => {
     expect(unnamed).toEqual([]);
   });
 
-  it("G1-h: every spawnClaudeEval call passes that array whole, with the model before its '--'", () => {
+  it("G1-h: every call of spawnClaudeEval by that name passes that array whole, with the model before its '--'", () => {
     // spawnClaudeEval refuses at run time; suites that mock it would not notice, and a scheduled job would stop.
     const bad: string[] = [];
     let calls = 0;

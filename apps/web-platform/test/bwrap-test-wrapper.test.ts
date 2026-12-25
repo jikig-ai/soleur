@@ -6,8 +6,8 @@
 //   - a suite that reaches the SDK only through a module of server/, lib/ or app/ (test/sdk-query-sites.test.ts lists those modules) or
 //     through a listed file under another name (it starts a listed script, or imports a helper that re-exports the SDK),
 //   - a package or binary name that is put together at run time or read from the environment (`$CLAUDE_BIN`),
-//   - a file with a mock of the SDK that still loads the real one: in a child process, or through `spy: true`, `require` or a constant,
-//   - a CLI start that no pattern in CLI_STARTS knows, for example with cross-spawn in TypeScript,
+//   - a file with a mock of the SDK that still loads the real one: in a child process, or through `spy: true`, a typed or `function` factory, `require` or a constant,
+//   - a CLI start that CLI_STARTS and CLI_COMMAND do not know: cross-spawn in TypeScript, `if claude …` or `env X=y claude …` in shell,
 //   - other languages, files without an extension, and files outside those three directories,
 //   - whether a row's class is true. "wrapper" rows are checked for `expectRan`, once per file; "no session" rows only for an import by name.
 
@@ -303,7 +303,7 @@ const CLI_STARTS = [
   /\/claude["']?\s+-{1,2}[a-z]/, // the same with a path
   /\bnpx\s+(?:-\S+\s+)*@anthropic-ai\/claude-code/,
 ];
-/** Shell only: `claude` as the command, before a prompt, a redirect or nothing. A word after it is prose or a subcommand. */
+/** Shell only: `claude` at the start of a command, before a prompt, a redirect or nothing. A word after it is prose or a subcommand. */
 const CLI_COMMAND = /(?:^|[|;&(]|\b(?:exec|then|do|else)\s|\btimeout\s[\w. -]+\s)\s*(?:\w+=\S*\s+)*claude(?=[ \t]*(?:$|["'$\\<>|;)&]))/m;
 /** A string that is `claude` or ends in `/claude`, in a file that starts processes. */
 const CLI_LITERAL = /["'`](?:[^"'`\s]*\/)?claude["'`]/;

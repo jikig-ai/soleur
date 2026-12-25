@@ -84,3 +84,16 @@ Class ledger:
 - R1: class=gate text round=2 class-fix=landed run-time-binding=n/a
 
 Left: DIG-R3, DIG-R4, CQ9, UI-9, UI-10, ANR2-3 (needs no change after ANR2-1), R3, the subshell per worktree in `_load_linked_worktrees`. Follow-up: PR13 joins AS-4.
+
+### Targeted round 2 (`5e72726c1..4f706f381`)
+
+6 of 7 seats returned: P1 1, P2 1, P3 14. `security-sentinel` did not run (same gap).
+
+| Raw finding | Canonical defect | Reporting seats | Fix |
+|---|---|---|---|
+| TS-4 | the worktree check still resolves paths in user space | typescript-reviewer | uses `server/kernel-realpath.mjs` once that is on main (own PR) |
+| ANR3-1 | compound could remove the worktree the session is in | agent-native-reviewer | fixed |
+| DIG-S1 to DIG-S3, AS-10 | `adopt` took the placeholder's starting point for the user's commits | data-integrity-guardian, architecture-strategist | fixed, three cases |
+| R2, R2-1 to R2-3, AS-7 to AS-9, ANR3-2 | shared fixture, wordings, one date | test-design-reviewer, structural-enumeration, architecture-strategist, agent-native-reviewer | fixed |
+
+Left: ANR3-3.

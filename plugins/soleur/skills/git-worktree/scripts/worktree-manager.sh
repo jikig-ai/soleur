@@ -934,6 +934,9 @@ _emit_root_unresolved() {
           create|feature|feat|switch|go)
             echo "Remedy: $_WT_EXIT_FIRST Then run the same command from the main checkout."
             ;;
+          copy-env)
+            echo "Remedy: run 'adopt <branch> create <main-checkout>' here instead. It copies the environment files too."
+            ;;
           *)
             echo "Remedy: '$verb_safe' works only from the main checkout. To go on working in this worktree, it is not needed."
             ;;
@@ -2516,9 +2519,12 @@ adopt_worktree() {
     fi
     # Commits made before adopt must not stay behind on the placeholder. Only the default branch counts as a
     # place that has them: a push under any other name does not bring them to the prepared branch.
+    # What the placeholder started from is not such a commit (oldest reflog entry; no reflog, no entry).
     for ref in "refs/heads/$branch" refs/remotes/origin/HEAD refs/remotes/origin/main refs/remotes/origin/master; do
       if git rev-parse --verify --quiet "$ref^{commit}" >/dev/null; then known+=("$ref"); fi
     done
+    ref="$(git rev-list -g "refs/heads/$placeholder" 2>/dev/null | tail -n 1)" || ref=""
+    [[ -z "$ref" ]] || known+=("$ref")
     extra="$(git rev-list --count "refs/heads/$placeholder" --not "${known[@]}")"
     if (( extra > 0 )); then
       if ! git merge-base --is-ancestor "refs/heads/$branch" "refs/heads/$placeholder"; then

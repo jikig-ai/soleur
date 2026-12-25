@@ -213,6 +213,33 @@ for pushed in no worktree-feat-p feat-p wip; do
 done
 echo ""
 
+echo "adopt leaves commits that the placeholder only started from"
+# The prepared branch has its own commit, and the placeholder starts at a newer or another branch.
+for start in with-head no-head other; do
+  new_ws "start-$start"
+  git clone -q --bare "$TEST_DIR/seed" "$TEST_DIR/origin-$start.git"
+  git -C "$TEST_DIR/origin-$start.git" branch -q -m main develop
+  git -C "$WS" remote set-url origin "$TEST_DIR/origin-$start.git"
+  git -C "$WS" fetch -q --prune origin
+  git -C "$WS" remote set-head origin develop >/dev/null
+  git -C "$WS" switch -q --no-track -c feat-p origin/develop
+  git -C "$WS" commit -q --allow-empty -m "own work"
+  own="$(branch_at feat-p)"
+  git -C "$WS" switch -q --no-track -c next origin/develop
+  git -C "$WS" commit -q --allow-empty -m "newer"
+  if [[ "$start" == other ]]; then git -C "$WS" push -q origin next; else git -C "$WS" push -q origin next:develop; fi
+  [[ "$start" == with-head ]] || git -C "$WS" remote set-head origin -d
+  git -C "$WS" worktree add -q --no-track "$WS/.claude/worktrees/feat-p" -b worktree-feat-p next
+  IN="$WS/.claude/worktrees/feat-p"
+  # Without its reflog, only origin/HEAD tells that the newer commit is not the user's.
+  [[ "$start" != with-head ]] || rm "$WS/.git/logs/refs/heads/worktree-feat-p"
+  run "$IN" "" adopt feat-p create "$WS"
+  assert_eq "0" "$RC" "adopt exits 0 ($start)"
+  assert_eq "$own" "$(branch_at feat-p)" "the prepared branch is unchanged"
+  assert_eq "feat-p" "$(git -C "$IN" symbolic-ref --short HEAD)" "and checked out"
+done
+echo ""
+
 echo "adopt refuses when the two branches went different ways"
 entered diverged origin/main
 work
@@ -398,6 +425,9 @@ echo ""
 
 echo "cleanup-merged outside the sandbox skips .claude/worktrees"
 new_ws reap
+# Its own origin: this case rewrites main there.
+git clone -q --bare "$TEST_DIR/seed" "$TEST_DIR/origin-reap.git"
+git -C "$WS" remote set-url origin "$TEST_DIR/origin-reap.git"
 printf '.claude/worktrees/\n.worktrees\n' > "$WS/.git/info/exclude"
 SS="$WS/.git/soleur-session-state"
 mkdir -p "$SS"
