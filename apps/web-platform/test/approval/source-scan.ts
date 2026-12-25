@@ -602,7 +602,7 @@ export const PRODUCTION_FILES: readonly string[] = Object.freeze([
   "next.config.ts",
   "sentry.server.config.ts",
   "sentry.edge.config.ts",
-  "sentry.client.config.ts",
+  "instrumentation-client.ts",
 ]);
 
 /** Every code file under `root/dir` (node_modules and dot-directories skipped), as paths relative to `root`. */

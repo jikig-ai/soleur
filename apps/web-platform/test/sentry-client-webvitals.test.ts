@@ -1,33 +1,17 @@
-// #9178 Phase 2 — client field-RUM wiring + transaction/span scrub boundary.
+// The options that `instrumentation-client.ts` hands to the SDK, and the transaction and span clean-up
+// (#9178, #14616).
 //
-// `sentry.client.config.ts` gains `browserTracingIntegration()` (which
-// auto-registers webVitalsIntegration — pageload/navigation transactions carry
-// LCP/CLS/INP/FCP/TTFB as measurements; the standalone webVitalsIntegration
-// cannot emit FCP/TTFB at all) plus a `tracesSampler` armed by a client-side
-// sessionStorage marker (a client sampler cannot see the `x-perf-probe` header
-// the server sampler reads — the perf probe arms `soleur.perf-probe` via
-// page.addInitScript before navigation).
-//
-// The second gate is the same #3829-class interaction the server suite pins:
-// transaction envelopes and span payloads DO NOT flow through `beforeSend` —
-// they flow through `beforeSendTransaction` and `beforeSendSpan`. Enabling
-// tracing without those sinks would ship un-scrubbed vitals payloads
-// (user context, URL query strings in `http.url` span data) to Sentry.
+// Transactions and spans do not pass through `beforeSend`; they pass through `beforeSendTransaction` and
+// `beforeSendSpan`. The performance probe is the only page load that produces them (ADR-259), and it
+// needs both sinks. What really leaves the browser is tested in instrumentation-client-envelope*.test.ts.
 
-import { describe, it, expect, vi, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
-const { initSpy, browserTracingSpy, fakeBrowserTracing } = vi.hoisted(() => {
-  const fakeBrowserTracing = { name: "BrowserTracing" };
-  return {
-    initSpy: vi.fn(),
-    browserTracingSpy: vi.fn(() => fakeBrowserTracing),
-    fakeBrowserTracing,
-  };
-});
+const { initSpy } = vi.hoisted(() => ({ initSpy: vi.fn() }));
 
 vi.mock("@sentry/nextjs", () => ({
   init: initSpy,
-  browserTracingIntegration: browserTracingSpy,
+  captureRouterTransitionStart: vi.fn(),
 }));
 
 // Synthesized fake JWT (3 base64url segments, "eyJ"-prefixed). Same shape used
@@ -40,80 +24,67 @@ const OPAQUE_SECRET = "pk_sk_opaque_secret_0123456789abcdef"; // gitleaks:allow 
 const INVITE_TOKEN = "invite-token-AbCdEf012345"; // gitleaks:allow issue:#9178 synthesized fixture
 
 interface ClientInitOptions {
-  integrations?: unknown;
+  integrations: (defaults: Array<{ name: string }>) => Array<{ name: string }>;
   tracesSampleRate?: number;
   tracesSampler?: (ctx: unknown) => number;
   sendDefaultPii?: boolean;
+  sendClientReports?: boolean;
   beforeSend?: (event: unknown) => unknown;
   beforeSendTransaction?: (event: unknown) => unknown;
   beforeSendSpan?: (span: unknown) => unknown;
   beforeBreadcrumb?: (bc: unknown) => unknown;
 }
 
-async function loadOptions(): Promise<ClientInitOptions> {
-  await import("@/sentry.client.config");
+/** Loads the start module as a new page would. The probe marker is read once, at load. */
+async function loadOptions(marker: string | null = null): Promise<ClientInitOptions> {
+  vi.stubGlobal("sessionStorage", {
+    getItem: (key: string) => (key === "soleur.perf-probe" ? marker : null),
+  });
+  await import("@/instrumentation-client");
   expect(initSpy).toHaveBeenCalledTimes(1);
   return initSpy.mock.calls[0][0] as ClientInitOptions;
 }
+
+const DEFAULTS = ["Breadcrumbs", "CultureContext", "BrowserSession", "BrowserTracing"].map((name) => ({ name }));
+
+beforeEach(() => {
+  vi.resetModules();
+  initSpy.mockReset();
+});
 
 afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("sentry.client.config web-vitals wiring (#9178)", () => {
-  it("registers browserTracingIntegration in init options", async () => {
-    const opts = await loadOptions();
-    expect(browserTracingSpy).toHaveBeenCalledTimes(1);
-    expect(opts.integrations).toContain(fakeBrowserTracing);
+describe("instrumentation-client options", () => {
+  it("exports the navigation hook that Next calls", async () => {
+    await loadOptions();
+    const { onRouterTransitionStart } = await import("@/instrumentation-client");
+    expect(onRouterTransitionStart).toBeTypeOf("function");
   });
 
-  it("samples at 1.0 when the sessionStorage perf-probe marker is armed", async () => {
-    const opts = await loadOptions();
-    vi.stubGlobal("sessionStorage", {
-      getItem: (key: string) => (key === "soleur.perf-probe" ? "1" : null),
-    });
-    expect(opts.tracesSampler!({ name: "GET /dashboard" })).toBe(1);
+  it.each([null, "yes"])("does not trace when the probe marker is %j", async (marker) => {
+    const opts = await loadOptions(marker);
+    expect(opts.integrations(DEFAULTS).map((i) => i.name)).toEqual(["Breadcrumbs"]);
+    // Absent, not 0: the SDK treats a rate of 0 as tracing switched on.
+    expect(opts).not.toHaveProperty("tracesSampler");
+    expect(opts).not.toHaveProperty("tracesSampleRate");
   });
 
-  it("applies the 0.1 floor when the marker is absent or wrong-valued", async () => {
-    const opts = await loadOptions();
-    // Exact-value pin: a silent floor drift multiplies transaction volume —
-    // the ceiling comparison would stay green (mirrors the server sampler
-    // test's 0.02 pin).
-    vi.stubGlobal("sessionStorage", { getItem: () => null });
-    expect(opts.tracesSampler!({ name: "GET /dashboard" })).toBe(0.1);
-    vi.stubGlobal("sessionStorage", {
-      getItem: (key: string) => (key === "soleur.perf-probe" ? "yes" : null),
-    });
-    expect(opts.tracesSampler!({ name: "GET /dashboard" })).toBe(0.1);
+  it("traces every load when the probe marker is set", async () => {
+    const opts = await loadOptions("1");
+    expect(opts.integrations(DEFAULTS).map((i) => i.name)).toEqual(["Breadcrumbs", "BrowserTracing"]);
+    expect(opts.tracesSampler!({ name: "GET /dashboard", parentSampled: false })).toBe(1);
   });
 
-  it("applies the floor when sessionStorage is absent (node/SSR-shaped env)", async () => {
+  it("sends no client reports and keeps sendDefaultPii unset", async () => {
     const opts = await loadOptions();
-    // Unit env runs under node with webstorage disabled — `sessionStorage` is
-    // simply undefined here; no stub needed.
-    expect(opts.tracesSampler!({ name: "GET /dashboard" })).toBe(0.1);
-  });
-
-  it("applies the floor when storage access throws", async () => {
-    const opts = await loadOptions();
-    vi.stubGlobal("sessionStorage", {
-      getItem: () => {
-        throw new Error("SecurityError: access denied");
-      },
-    });
-    expect(opts.tracesSampler!({ name: "GET /dashboard" })).toBe(0.1);
-  });
-
-  it("has no tracesSampleRate fallback above 0.1 and keeps sendDefaultPii unset", async () => {
-    const opts = await loadOptions();
-    // NFR4: no fallback rate may exceed 0.1 — the key is removed entirely.
-    expect(opts.tracesSampleRate).toBeUndefined();
+    expect(opts.sendClientReports).toBe(false);
     expect(opts.sendDefaultPii).toBeUndefined();
   });
 });
 
-describe("sentry.client.config transaction/span scrub boundary (#9178)", () => {
+describe("instrumentation-client transaction and span clean-up", () => {
   function dirtyTransaction() {
     return {
       type: "transaction",
@@ -232,7 +203,7 @@ describe("sentry.client.config transaction/span scrub boundary (#9178)", () => {
 
     // string fields carrying JWT/email substrings.
     expect(out.transaction).not.toContain("victim@example.com");
-    expect(out.transaction).toContain("<email-redacted>");
+    expect(out.transaction).toBe("pageload /cb");
     expect(out.message).toContain("<jwt-redacted>");
     // request.url's query tail is STRIPPED (shape-driven sanitize — OAuth
     // codes and hash fragments never reach Sentry), not substring-scrubbed.
@@ -244,7 +215,7 @@ describe("sentry.client.config transaction/span scrub boundary (#9178)", () => {
     // A string request.data body still gets substring scrub.
     expect(out.request?.data).toContain("<jwt-redacted>");
     expect(out.request?.data).toContain(OPAQUE_SECRET);
-    expect(out.request?.headers?.referer).toContain("<jwt-redacted>");
+    expect(out.request?.headers?.referer).toBe("https://x.example/");
     expect(out.request?.headers?.host).toBe("app.soleur.ai");
     expect(out.request?.cookies?.["sb-auth-token"]).toContain(
       "<jwt-redacted>",
@@ -255,9 +226,8 @@ describe("sentry.client.config transaction/span scrub boundary (#9178)", () => {
     expect(span?.data?.user_id).toBeUndefined();
     expect(span?.data?.email).toBeUndefined();
     expect(span?.data?.["http.method"]).toBe("GET");
-    expect(String(span?.data?.["http.url"])).toContain("<jwt-redacted>");
-    expect(span?.description).not.toContain("victim@example.com");
-    expect(span?.description).toContain("<email-redacted>");
+    expect(span?.data?.["http.url"]).toBe("https://api.example/x");
+    expect(span?.description).toBe("fetch /api/x");
   });
 
   it("strips PII keys and scrubs JWT/email substrings in beforeSendSpan", async () => {
@@ -270,9 +240,8 @@ describe("sentry.client.config transaction/span scrub boundary (#9178)", () => {
     expect(out.data?.user_id).toBeUndefined();
     expect(out.data?.email).toBeUndefined();
     expect(out.data?.["http.method"]).toBe("GET");
-    expect(String(out.data?.["http.url"])).toContain("<jwt-redacted>");
-    expect(out.description).not.toContain("victim@example.com");
-    expect(out.description).toContain("<email-redacted>");
+    expect(out.data?.["http.url"]).toBe("https://api.example/x");
+    expect(out.description).toBe("fetch /api/x");
   });
 
   it("reduces bearer-token path tails and unrouted transaction names (#9180 review P1)", async () => {
@@ -302,10 +271,9 @@ describe("sentry.client.config transaction/span scrub boundary (#9178)", () => {
     expect(out.request?.query_string).toBeUndefined();
   });
 
-  it("scrubs navigation breadcrumbs (from/to URL tails + message)", async () => {
+  it("scrubs the breadcrumbs of an event (from/to URL tails + message)", async () => {
     const opts = await loadOptions();
-    expect(typeof opts.beforeBreadcrumb).toBe("function");
-    const out = opts.beforeBreadcrumb!({
+    const event = opts.beforeSend!({ message: "after", breadcrumbs: [{
       category: "navigation",
       message: `nav to /invite/${INVITE_TOKEN} by victim@example.com`,
       data: {
@@ -318,7 +286,8 @@ describe("sentry.client.config transaction/span scrub boundary (#9178)", () => {
         nested: { href: `/api/account/export/${INVITE_TOKEN}` },
         userId: "u1",
       },
-    }) as { message?: string; data?: Record<string, unknown> };
+    }] }) as { breadcrumbs: Array<{ message?: string; data?: Record<string, unknown> }> };
+    const out = event.breadcrumbs[0];
 
     expect(out.message).toContain("<email-redacted>");
     expect(out.message).not.toContain(INVITE_TOKEN);

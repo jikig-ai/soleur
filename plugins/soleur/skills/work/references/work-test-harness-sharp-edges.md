@@ -1,7 +1,7 @@
 # Test-harness sharp edges (work)
 
-Loaded from `work/SKILL.md` §9 on demand. Three measured traps from #10161's
-affected-shard cycle — each cost a full gate run before it surfaced.
+Loaded from `work/SKILL.md` §9 on demand. Measured traps, as sections and bullets; most
+name the issue they come from.
 
 ## Mid-run commits trip the repo-write boundary, not only mid-run edits
 
@@ -59,6 +59,21 @@ lives in
 **Why:** #10161 — the hook suite was 84/84 green at the first shard and still
 produced six separate shard-discovered surfaces, one FAIL per cycle.
 
+## A pipe into a program that may exit unread is a random red
+
+A program under test may exit before it reads its input (a kill switch, a missing tool). A late writer then gets
+SIGPIPE, and `pipefail` reports 141 (or 1 with `Broken pipe` where SIGPIPE is ignored, as in CI) although the program
+exited 0. Use `prog < <(printf '%s' "$in" 2>/dev/null)`, and find siblings by that question, not by the first case's
+spelling (#14391). See
+`knowledge-base/project/learnings/test-failures/2026-12-25-a-pipe-into-a-program-that-may-exit-unread-is-a-random-red.md`.
+
+## A commit in a fixture repository starts background maintenance that edits `.git`
+
+`git commit` starts a detached `git maintenance run --auto`. It can run after your next line, and it prunes a hand-made
+`.git/worktrees/<name>` that has no `gitdir` file. Set `maintenance.auto false` and `gc.auto 0` in the fixture before its
+first commit whenever the test then writes to, copies or lists `.git` (#14252). See
+`knowledge-base/project/learnings/test-failures/2026-12-25-a-commit-in-a-fixture-starts-maintenance-that-prunes-hand-made-worktree-entries.md`.
+
 ## A nested `test-all.sh` sandbox inherits whatever selection env its parent exported
 
 A suite's own `bash sandbox/test-all.sh` inherits the selection env its parent process exported.
@@ -90,6 +105,7 @@ already carries — see
 - **An empty `$(…)` file list handed to a test runner that defaults to "run everything" runs EVERYTHING.** `vitest run $(git grep -ln … -- test)` with no match is `vitest run`: the whole suite, which loads the machine and can void a concurrent mutation battery (its unmutated control reads red). Capture the list first, `[ -n "$files" ] || { echo none; exit 1; }`, then run. **Why:** #10194 — a stray full run turned a 7-row battery's control red and cost a re-run. See `knowledge-base/project/learnings/2026-10-25-a-framing-guard-for-a-channel-nobody-feeds-ships-green-and-inert.md`.
 
 - **An empty operand array handed to `awk`/`sed`/`grep`/`cat` reads STDIN (`grep -r` instead searches `.`), and inside a `while read … done < <(…)` loop that is the rest of the loop's input: the remaining items vanish with no error.** Guard the empty array, fixture it with two loop items, and before a mutation battery tabulate the fixture AXES (position, key kind, holder, duplicates) so no cell is empty. **Why:** #14399 — a 7/7-red battery missed four contract breaks and this swallow; see `knowledge-base/project/learnings/test-failures/2026-12-20-my-mutation-battery-mutated-the-code-and-never-moved-the-fixtures.md`.
+- **Before writing "none found among N", read the scan's exit status and stderr, and plant one known hit as its LAST input.** `git check-ignore --stdin` stops at the first path that starts with `:!`, so a count taken from its output looked complete. **Why:** #13221/PR #14605 — a ruling and an ADR limit rested on 25 hits; the full scan had 772. See `knowledge-base/project/learnings/2026-12-24-none-found-came-from-a-scan-that-had-stopped-early-and-the-prefilters-had-no-guard-row.md`.
 
 - **A section-only fast runner is an iteration tool, never a verdict, and a shared helper's cleanup glob must match only what its own section creates.** A harness helper that `rm -f`s a broad pattern (`ERR4*RL_*`) deletes fixtures an EARLIER section creates for a LATER one; the later row then stays green on a stub miss (which also retries) and its mutant survives, visible only in the full-file run (469 of 470) and never in the section-only runner. Before committing a change to a shared helper's cleanup or fixture set, run the whole file once; scope the glob to the section's own marker paths. **Why:** #10865 probe fix, 2026-10-27 — see `knowledge-base/project/learnings/2026-10-27-a-section-only-runner-cannot-see-a-cleanup-glob-deleting-another-sections-fixture.md`.
 
@@ -100,6 +116,7 @@ already carries — see
 - **A bash regex RANGE follows the locale, and a probe that tests a LINE must prove the token is absent from that line's prose.** `[[ x =~ ^[0-9a-f]{40}$ ]]` accepted 39 hex digits plus an accented letter under `LC_ALL=en_US.utf8` (bash 5.3) and rejected it under `C`/`C.UTF-8`: pin `LC_ALL=C` function-locally for any security-relevant validation and fixture a non-ASCII letter under a collating locale (a mutant that deletes the pin is killable only where that locale exists, so fail rather than skip on CI). A follow-through probe grepping a command line for `headSha` returned PASS on the unfixed tree because the same line carries the prose "by headSha/createdAt": parse the `--json` field list, require exactly one matching line, and run the probe once against the real file expecting the UNFIXED verdict plus a lookalike and a decoy-comment fixture. **Why:** #12320/PR #12350 — see `knowledge-base/project/learnings/2026-11-08-a-locale-ordered-regex-range-and-a-probe-that-matched-the-prose-on-its-own-line.md`.
 
 - **When a verification's VERDICT is the deliverable, do not bound its wall — a timeout kill is `unknown`, never pass or fail.** A `ratchet`/suite verify re-run under a self-imposed `timeout`/bounded exec was killed at 120 s mid-run and could have been misread either direction; re-run unbounded and let it finish. Bound the SUT's per-invocation calls (a `REPLAY_SUT_TIMEOUT`-style knob), never the verification harness itself. **Why:** PR #12419 — see `knowledge-base/project/learnings/performance-issues/mutant-side-runaway-read-as-pristine-site-cost-ci-replay-20261108.md` session error 4.
+- **A test that compares times must own the clock, and a check that replaces another must fail for everything the old one caught.** In bash, `unset EPOCHSECONDS; EPOCHSECONDS=1000` freezes it for code that reads the variable; give cases that are not about a limit one that no slow machine reaches. When you swap a per-case check for a suite-wide one, mutate with the old check's failures (a crash) as well as the new one's subject (a hang). **Why:** PR #14670 — see `knowledge-base/project/learnings/test-failures/2026-12-25-a-timed-test-is-only-stable-when-the-clock-it-compares-against-is-its-own.md`.
 - **Never edit a bash script while a background run of it is in flight — bash reads the file as it executes, so the run parses your new bytes at a shifted offset.** Commit first, `git fetch origin main` if the script reads main's tip, then start the run and leave the file alone until it exits. **Why:** PR #14495 — a live preflight died with `syntax error near unexpected token ';'` (RC=2) after review fixes landed mid-run. See `knowledge-base/project/learnings/2026-12-21-i-edited-the-script-my-live-run-was-still-reading.md`.
 - **A deny-by-default TEXT guard scans the repository, so the PR that adds it is its own first input — re-run its always-on/live suites after the LAST commit, not after the guard's commit.** Ledger rows, ADRs, runbooks and comments that explain the guard quote the very phrase it forbids; when one does, describe the forbidden token instead of quoting it, or keep the text where the guard's scope ends. **Why:** #14288/PR #14289 — the `always-on-justifications.tsv` row registering Guard 1 named the hand-rolled builder-creation command it forbids and tripped clause 5, so the always-on live suite was red at HEAD until a review seat ran it. See `knowledge-base/project/learnings/2026-12-17-my-guard-reddened-on-its-own-ledger-row-and-each-fix-round-found-the-next-spelling.md`.
 

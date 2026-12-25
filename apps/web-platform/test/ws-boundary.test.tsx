@@ -90,6 +90,7 @@ describe("useWebSocket — boundary admission (#9515)", () => {
       ([, opts]) => (opts as { op?: string }).op === "ws-unknown-event",
     );
     expect(unknownCalls.length).toBe(1);
+    expect(unknownCalls[0][1].extra).toEqual({ rawType: "zz_does_not_exist", issues: [{ code: expect.any(String) }] });
     expect(result.current.liveNarration).toBeNull();
   });
 
@@ -108,6 +109,8 @@ describe("useWebSocket — boundary admission (#9515)", () => {
       ([, opts]) => (opts as { op?: string }).op === "ws-unknown-event",
     );
     expect(parseCalls.length).toBe(1);
+    // The code only: a message can quote a key of the frame.
+    expect(parseCalls[0][1].extra).toEqual({ rawType: "stream", issues: [{ code: expect.any(String) }] });
     expect(unknownCalls.length).toBe(0);
   });
 

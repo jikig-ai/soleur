@@ -680,6 +680,20 @@ describe("fail closed at each step, nothing left behind (F2, CTO Q6)", () => {
     expect(egressChainStatus(CID)).toMatchObject({ state: "ended", cause: "refused", stage: "mint-failed" });
   });
 
+  // ADR-325, amendment of 2026-12-24: the policy refusal has its own stage; a reply without a needed field stays mint-failed, which pages.
+  it.each([
+    ["repository-fork-network", "repository-fork-network"],
+    ["repository-fork-fields-missing", "mint-failed"],
+  ] as const)("the mint refuses %s -> %s (a Sentry event), no hook spawned", async (reason, stage) => {
+    world.mint.mockRejectedValueOnce(new ScopedMintError(reason));
+    const out = await settle(spawnEgressChain(input(world), world.io()));
+    expect(out).toEqual({ ok: false, stage });
+    expect(world.spawns).toEqual([]);
+    assertNothingLeft({ revoked: false, hook: false });
+    expect(refusedEvents()).toEqual([expect.objectContaining({ feature: "egress-chain", tags: { stage }, extra: { conversationId: CID } })]);
+    expect(egressChainStatus(CID)).toMatchObject({ state: "ended", cause: "refused", stage });
+  });
+
   it("an empty scope -> scope-empty, a pino line only (R14), no directory and no mint", async () => {
     const out = await settle(spawnEgressChain(input(world, { repositories: [], tokenRepositoryNames: [] }), world.io()));
     expect(out).toEqual({ ok: false, stage: "scope-empty" });
@@ -1701,7 +1715,7 @@ describe("socketpair in-flight request cap (CTO T4, S-F4 / CLO L31(c))", () => {
 });
 
 describe("reportEgressChainRefused per-stage fingerprint (CTO T5)", () => {
-  it.each(["b1-refused", "mint-failed", "spawn-failed"] as const)("emits fingerprint ['egress-chain-refused', %s]", (stage) => {
+  it.each(["b1-refused", "mint-failed", "spawn-failed", "repository-fork-network"] as const)("emits fingerprint ['egress-chain-refused', %s]", (stage) => {
     reportEgressChainRefused(CID, stage);
     expect(refusedEvents().at(-1)).toMatchObject({
       feature: "egress-chain",

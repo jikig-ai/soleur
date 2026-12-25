@@ -165,7 +165,8 @@ source=<ci.yml|main-health-monitor.yml|timings-dir> files=<n>` (stdout for
 `--drift-report`, stderr otherwise). `--drift-report` never refuses. Once
 ci.yml runs W>1, every full regen must pass `--workflow
 main-health-monitor.yml`; until then the newest merge_group runs stay serial
-and priceable.
+and priceable. The flip was tried twice and not merged (ADR-238, amendments of
+2026-12-24 and 2026-12-25).
 
 **Lane derivation (#14252).** A suite derives `lock:test-all` only when
 `test-all.sh` appears on a line that is not a full-line `#` comment
@@ -986,7 +987,9 @@ span to the NEXT registered mark.
     and `.github/workflows/main-health-monitor.yml` remain serial today, and
     `scripts/suite-durations.tsv` / `scripts/suite-shard-legs.tsv` are NOT
     re-priced from A/B parallel timings (serial durations remain the canonical
-    manifest baseline while `ci.yml` stays serial). Follow-up `#14252` tracks:
+    manifest baseline while `ci.yml` stays serial). Follow-up `#14252` tracks
+    (the flip was tried twice since and not merged: `ADR-238`, amendments of
+    2026-12-24 and 2026-12-25):
     flipping fixed integer `SOLEUR_TEST_JOBS: "2"` (not `auto`, via step `env:`
     to preserve `run: bash scripts/test-all.sh scripts` verbatim for G2f) after
     `#14159` splits Leg 8/12, settling the post-rollout ADR-240 provenance split

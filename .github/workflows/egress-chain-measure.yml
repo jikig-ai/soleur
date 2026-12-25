@@ -186,6 +186,9 @@ jobs:
           build-args: |
             NEXT_PUBLIC_SUPABASE_URL=https://placeholder.supabase.co
             NEXT_PUBLIC_SUPABASE_ANON_KEY=placeholder
+            NEXT_PUBLIC_SENTRY_DSN=https://00000000000000000000000000000000@o0.ingest.de.sentry.io/0
+            BUILD_VERSION=0.0.0-ci-placeholder
+            BUILD_SHA=ci-placeholder-sha
 
       # The baked binary is the fetched bytes, root-owned 0755 at the constant spawn path, alone in /app/bin.
       - name: Check /app/bin/egress-injector in the runner image

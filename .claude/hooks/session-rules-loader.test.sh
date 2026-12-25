@@ -208,7 +208,8 @@ out11=$(invoke_hook "$T11")
 ctx11=$(printf '%s' "$out11" | jq -r '.hookSpecificOutput.additionalContext')
 # head -2: the operator-glanceable header is STAMP(1) + manifest(2). It was
 # head -3 until ADR-151 removed the HINT line.
-max_line=$(printf '%s' "$ctx11" | head -2 | awk '{ print length }' | sort -n | tail -1)
+# A herestring, because `head` exits early and a pipe's writer could then end the suite (#14391).
+max_line=$(head -2 <<<"$ctx11" | awk '{ print length }' | sort -n | tail -1)
 if (( max_line <= 200 )); then
   echo "PASS: header lines ≤ 200 bytes (max=$max_line)"
   PASS=$((PASS+1))
@@ -637,7 +638,7 @@ TOTAL=$((TOTAL+1))
 T25=$(mktemp -d); LATE_TMPDIRS+=("$T25"); setup_repo "$T25" mixed
 out25=$(invoke_hook "$T25")
 ctx25=$(printf '%s' "$out25" | jq -r '.hookSpecificOutput.additionalContext' 2>/dev/null)
-stamp25=$(printf '%s' "$ctx25" | head -1)
+stamp25=$(head -1 <<<"$ctx25")
 # Tolerate trailing stamp fields (byte figure, notes); `|| true` so a
 # non-match reports a clear FAIL instead of aborting the suite under `set -e`.
 den25=$(printf '%s' "$stamp25" | sed -nE 's/.*loaded: [0-9]+ of ([0-9]+) rules.*/\1/p' || true)

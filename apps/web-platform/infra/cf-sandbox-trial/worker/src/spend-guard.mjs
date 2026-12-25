@@ -128,3 +128,18 @@ export async function stopBoundedSession({ maxInstances, getSlot, sessionId }) {
   }
   return { stopped: false };
 }
+
+export async function execBoundedSession({ maxInstances, getSlot, sessionId, probeId }) {
+  const names = slotNames(maxInstances);
+  for (const name of names) {
+    const slot = getSlot(name);
+    const active = await slot.activeSession();
+    if (active === sessionId) {
+      const res = await slot.execProbe(sessionId, probeId);
+      return { ...res, slot: name };
+    }
+  }
+  const err = new Error("session_not_found");
+  err.code = "session_not_found";
+  throw err;
+}

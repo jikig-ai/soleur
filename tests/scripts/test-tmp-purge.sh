@@ -250,7 +250,13 @@ cases=$((cases + 1)); [[ -d "$FAKE_A/rung2-archive.LiveFd99" ]] \
 reset_fixtures
 GITROOT="$TESTROOT/gitrepos"; mkdir -p "$GITROOT"
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
-git init -q "$GITROOT/main" && git -C "$GITROOT/main" commit -qm init --allow-empty
+# No background maintenance: a commit starts a detached `git maintenance run --auto`, which prunes
+# the phantom entry below when it runs after the mkdir (the entry has no gitdir file).
+git init -q -b main "$GITROOT/main" && git -C "$GITROOT/main" config maintenance.auto false \
+  && git -C "$GITROOT/main" config gc.auto 0
+# In the first commit, so that every worktree below has it.
+echo '*.local' > "$GITROOT/main/.gitignore"
+git -C "$GITROOT/main" add .gitignore && git -C "$GITROOT/main" commit -qm init
 # Worktrees are created IN the sweep base — a worktree's .git file and registry
 # entry both name its real path, so relocating it post-add would falsify the
 # fixture (and matches the real backlog: /var/tmp worktrees never moved).
@@ -259,17 +265,23 @@ git -C "$GITROOT/main" worktree add -q -b wt-ok "$WT_OK" >/dev/null 2>&1
 git -C "$GITROOT/main" worktree add -q "$WT_DIRTY" >/dev/null 2>&1
 git -C "$GITROOT/main" worktree add -q "$WT_UNPUSHED" >/dev/null 2>&1
 git -C "$GITROOT/main" worktree add -q "$WT_IGNORED" >/dev/null 2>&1
-# wt-ok: clean, merged (HEAD == main tip), upstream → a local branch so ahead==0.
-git -C "$WT_OK" branch --set-upstream-to=main >/dev/null 2>&1 || true
+# wt-ok: clean, merged (one commit behind main, below), upstream → a local branch so ahead==0.
+git -C "$WT_OK" branch --set-upstream-to=main >/dev/null 2>&1
 # wt-dirty: untracked file.
 : > "$WT_DIRTY/dirty.txt"
 # wt-unpushed: a commit ahead of main with no upstream covering it.
 git -C "$WT_UNPUSHED" checkout -qb feature >/dev/null 2>&1
 git -C "$WT_UNPUSHED" commit -qm wip --allow-empty
 # wt-ignored: only an ignored file (the .env.local defect class).
-echo '*.local' > "$GITROOT/main/.gitignore"
-git -C "$GITROOT/main" add .gitignore >/dev/null 2>&1 && git -C "$GITROOT/main" commit -qm gitignore
 : > "$WT_IGNORED/secret.local"
+# wt-ahead: merged into main, but one commit ahead of its own upstream. Only the upstream check retains it.
+WT_AHEAD="$FAKE_A/wt-ahead-src"
+git -C "$GITROOT/main" branch old-up main
+git -C "$GITROOT/main" worktree add -q -b wt-ahead "$WT_AHEAD" >/dev/null 2>&1
+git -C "$WT_AHEAD" commit -qm local --allow-empty
+git -C "$WT_AHEAD" branch --set-upstream-to=old-up >/dev/null 2>&1
+git -C "$GITROOT/main" merge -q --ff-only wt-ahead
+git -C "$GITROOT/main" commit -qm later --allow-empty
 # phantom: .git FILE pointing at a real but non-registering gitdir → proven unregistered.
 mkdir -p "$GITROOT/main/.git/worktrees/phantom"
 mkdir -p "$FAKE_A/phantom-wt-src"
@@ -289,6 +301,8 @@ cases=$((cases + 1)); [[ -d "$FAKE_A/wt-unpushed-src" ]] \
   && pass "unpushed-commit worktree retained" || fail "unpushed worktree removed"
 cases=$((cases + 1)); [[ -d "$FAKE_A/wt-ignored-src" ]] \
   && pass "ignored-file-only worktree retained (clean includes ignored)" || fail "ignored-file worktree removed"
+cases=$((cases + 1)); [[ -d "$FAKE_A/wt-ahead-src" ]] \
+  && pass "merged worktree ahead of its own upstream retained" || fail "ahead-of-upstream worktree removed"
 cases=$((cases + 1)); [[ -d "$FAKE_A/soleur-quarantine.$(id -u)/worktrees/phantom-wt-src" ]] \
   && pass "proven-unregistered worktree quarantined" || fail "phantom worktree: $out"
 cases=$((cases + 1)); [[ -d "$FAKE_A/stale-wt-src" ]] \
@@ -672,7 +686,7 @@ cases=$((cases + 1)); [[ "$REAL_SIG_BEFORE" == "$REAL_SIG_AFTER" ]] \
   && pass "the operator's real ledger(s) are byte-size-identical across the whole run" || fail "REAL LEDGER CHANGED during the suite: before=[$REAL_SIG_BEFORE] after=[$REAL_SIG_AFTER]"
 
 # --- Conservation -------------------------------------------------------------------
-EXPECTED_CASES=112   # exact case count — a dropped arm or truncated run cannot pass; bump in lockstep
+EXPECTED_CASES=113   # exact case count — a dropped arm or truncated run cannot pass; bump in lockstep
 echo ""
 echo "test-tmp-purge: $pass_n passed, $fails failed ($cases cases)"
 # Exact compare + exit, deliberately not routed through pass()/fail().

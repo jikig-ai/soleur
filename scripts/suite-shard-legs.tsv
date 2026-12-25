@@ -89,6 +89,7 @@ apps/keyward/bin/keyward-custody-audit.test.sh	2
 apps/keyward/infra/main-guard3	2
 apps/web-platform/infra/inngest-luks-sole-copy	12
 apps/web-platform/scripts/anthropic-key-distinctness.test.sh	10
+apps/web-platform/scripts/assert-browser-sentry-start.test.sh	8
 apps/web-platform/scripts/assert-byok-rules-exist.test.sh	2
 apps/web-platform/scripts/buildkit-cache-ab.test.sh	6
 apps/web-platform/scripts/dev-ledger-parity.test.sh	2
@@ -683,6 +684,7 @@ scripts/opencode-telemetry-deadman	8
 scripts/opencode-telemetry-quota-monitor	8
 scripts/openrouter-cwv-field-rum-14417	8
 scripts/openrouter-dpa-transition-14416	8
+scripts/ops-github-app-webhook-align	8
 scripts/orphan-process-reaper	4
 scripts/orphan-process-reaper-mutations	8
 scripts/plugin-delivery-canary	7
@@ -801,6 +803,7 @@ tests/scripts/cf-lb-overlay-gate	11
 tests/scripts/cf-old-login-token-remint-bootstrap	4
 tests/scripts/cf-old-login-token-remint-browser	10
 tests/scripts/cleanup-merged-space	10
+tests/scripts/command-manifest	8
 tests/scripts/deploy-access-token-forget	10
 tests/scripts/destroy-guard-counter-github	11
 tests/scripts/destroy-guard-counter-rundevoo	7
@@ -888,6 +891,8 @@ tests/scripts/weakness-miner	7
 tests/scripts/web-host-birth-gate	6
 tests/scripts/web-host-replace-gate	11
 tests/scripts/web-platform-plan-time-data	2
+tests/scripts/web1-mgmt-failover-gate	8
+tests/scripts/web1-mgmt-failover-workflow	8
 tests/scripts/workspaces-luks-cutover-gate	12
 tests/scripts/workspaces-luks-recut-gate	10
 tests/scripts/write-known-hosts	12

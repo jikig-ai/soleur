@@ -9,8 +9,8 @@ import { describe, test, expect } from "vitest";
 const SW = readFileSync(resolve(__dirname, "../../public/sw.js"), "utf8");
 
 describe("public/sw.js invariants", () => {
-  test("CACHE_NAME bumped to v10 (purges old-version caches on activate)", () => {
-    expect(SW).toContain('const CACHE_NAME = "soleur-app-shell-v10"');
+  test("CACHE_NAME bumped to v11 (purges old-version caches on activate)", () => {
+    expect(SW).toMatch(/^const CACHE_NAME = "soleur-app-shell-v11";?$/m);
   });
 
   test("/offline.html is precached in SHELL_ASSETS", () => {

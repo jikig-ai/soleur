@@ -33,7 +33,7 @@ afterAll(() => {
   globalThis.fetch = originalFetch;
 });
 
-const { reportSilentFallback } = vi.hoisted(() => ({ reportSilentFallback: vi.fn() }));
+const { reportSilentFallback, logWarn } = vi.hoisted(() => ({ reportSilentFallback: vi.fn(), logWarn: vi.fn() }));
 vi.mock("../server/observability", () => ({ reportSilentFallback }));
 vi.mock("../server/github/ops-bindings", () => ({
   assertOpsInstallationAllowed: vi.fn().mockResolvedValue(undefined),
@@ -41,7 +41,7 @@ vi.mock("../server/github/ops-bindings", () => ({
 }));
 
 vi.mock("../server/logger", () => {
-  const l = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
+  const l = { info: vi.fn(), warn: logWarn, error: vi.fn(), debug: vi.fn() };
   return { createChildLogger: () => ({ ...l, child: () => l }) };
 });
 
@@ -51,6 +51,7 @@ import {
   revokeInstallationToken,
   ScopedMintError,
 } from "../server/github-app";
+import type { ScopedMintRefusal } from "../server/github-app";
 import { InstallationNotBoundError } from "../server/github/installation-errors";
 
 // The broker's map, spelled here rather than imported: github-app.ts imports nothing from credential-broker/, and this
@@ -80,6 +81,9 @@ function reply(body: unknown, status = 201) {
   };
 }
 
+/** The fork fields of a compliant private repository. The types were measured on a public repository's mint reply (2026-12-24); a private reply is inferred. */
+const NO_FORKS = { private: true, fork: false, forks_count: 0, allow_forking: false };
+
 function good(over: Record<string, unknown> = {}) {
   return {
     token: TOKEN,
@@ -87,8 +91,8 @@ function good(over: Record<string, unknown> = {}) {
     repository_selection: "selected",
     permissions: { ...PERMS },
     repositories: [
-      { id: 101, full_name: "acme/widgets", name: "widgets", private: true },
-      { id: 102, full_name: "Acme/Gadgets", name: "gadgets", private: true },
+      { id: 101, full_name: "acme/widgets", name: "widgets", ...NO_FORKS },
+      { id: 102, full_name: "Acme/Gadgets", name: "gadgets", ...NO_FORKS },
     ],
     ...over,
   };
@@ -101,7 +105,7 @@ const mint = (id = uniqueId(), over: Partial<Parameters<typeof mintScopedInstall
 const mintCalls = () => mockFetch.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method !== "DELETE");
 const revokeCalls = () => mockFetch.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === "DELETE");
 
-async function expectRefused(p: Promise<unknown>, reason: string) {
+async function expectRefused(p: Promise<unknown>, reason: ScopedMintRefusal) {
   const err = await p.then(
     () => null,
     (e: unknown) => e,
@@ -116,6 +120,7 @@ async function expectRefused(p: Promise<unknown>, reason: string) {
 beforeEach(() => {
   mockFetch.mockReset();
   reportSilentFallback.mockReset();
+  logWarn.mockReset();
 });
 
 describe("mintScopedInstallationToken: the request", () => {
@@ -247,6 +252,81 @@ describe("mintScopedInstallationToken: the readback fails closed (Guard 13)", ()
     const [url, init] = revokeCalls()[0] as [string, RequestInit];
     expect(url).toBe("https://api.github.com/installation/token");
     expect((init.headers as Record<string, string>).Authorization).toBe(`Bearer ${TOKEN}`);
+  });
+});
+
+// ADR-325, amendment of 2026-12-24 (#13946 item 4): GitHub may serve a fork network's objects through any repository in it, so
+// a repository that is not explicitly public is admitted only when it is not a fork, reports no forks and allows no forking.
+describe("mintScopedInstallationToken: fork-network admission (FR-S2)", () => {
+  type Repo = Record<string, unknown>;
+  const widgets = (over: Repo = {}): Repo => ({ id: 101, full_name: "acme/widgets", ...NO_FORKS, ...over });
+  const gadgets = (over: Repo = {}): Repo => ({ id: 102, full_name: "acme/gadgets", ...NO_FORKS, ...over });
+  const without = (repo: Repo, field: string): Repo => Object.fromEntries(Object.entries(repo).filter(([k]) => k !== field));
+  const mintWith = (repositories: Repo[], over: Repo = {}) => {
+    mockFetch.mockResolvedValueOnce(reply(good({ repositories, ...over })));
+    mockFetch.mockResolvedValueOnce(reply(null, 204)); // the revoke, when there is one
+    return mint();
+  };
+  const FIELDS = ["private", "fork", "forks_count", "allow_forking"] as const;
+
+  test.each([
+    ["is a fork", { fork: true }],
+    ["has one fork", { forks_count: 1 }],
+    ["has several forks", { forks_count: 2 }],
+    ["allows forking", { allow_forking: true }],
+  ] as const)("a private repository that %s is refused", async (_label, over) => {
+    await expectRefused(mintWith([widgets(over)]), "repository-fork-network");
+  });
+
+  test.each(FIELDS)("a private repository whose reply lacks `%s` is refused as missing", async (field) => {
+    await expectRefused(mintWith([without(widgets(), field)]), "repository-fork-fields-missing");
+  });
+
+  test.each(FIELDS.flatMap((f) => (["false", "0", null] as const).map((v) => [f, v] as const)))(
+    "`%s` of a wrong type (%j) is refused as missing, never coerced",
+    async (field, value) => {
+      await expectRefused(mintWith([widgets({ [field]: value })]), "repository-fork-fields-missing");
+    },
+  );
+
+  test("every private repository is checked: a compliant one first does not admit a forkable one second", async () => {
+    await expectRefused(mintWith([widgets(), gadgets({ allow_forking: true })]), "repository-fork-network");
+  });
+
+  test("a public repository first does not admit a forkable private one second", async () => {
+    await expectRefused(
+      mintWith([widgets({ private: false, fork: true, forks_count: 9, allow_forking: true }), gadgets({ allow_forking: true })]),
+      "repository-fork-network",
+    );
+  });
+
+  test("a missing field on any private repository outranks a fork refusal on an earlier one", async () => {
+    await expectRefused(mintWith([widgets({ forks_count: 3 }), without(gadgets(), "allow_forking")]), "repository-fork-fields-missing");
+  });
+
+  test("a permission excess is reported ahead of the non-paging fork refusal", async () => {
+    await expectRefused(mintWith([widgets({ allow_forking: true })], { permissions: { ...PERMS, administration: "write" } }), "permission-excess");
+  });
+
+  test.each([
+    ["repository-fork-network", () => widgets({ allow_forking: true })],
+    ["repository-fork-fields-missing", () => without(widgets(), "allow_forking")],
+  ] as const)("%s revokes the token once and logs the reason, naming no repository", async (reason, repo) => {
+    await expectRefused(mintWith([repo()]), reason);
+    await vi.waitFor(() => expect(revokeCalls()).toHaveLength(1));
+    expect((revokeCalls()[0][1].headers as Record<string, string>).Authorization).toBe(`Bearer ${TOKEN}`);
+    expect(logWarn.mock.calls).toEqual([[{ installationId: expect.any(Number), reason }, "Scoped installation token readback refused"]]);
+  });
+
+  test.each([
+    ["a public fork with forks", [widgets({ private: false, fork: true, forks_count: 9, allow_forking: true })]],
+    ["a public repository with no fork fields", [{ id: 101, full_name: "acme/widgets", private: false }]],
+    ["a public repository with forks beside a compliant private one", [widgets({ private: false, forks_count: 9, allow_forking: true }), gadgets()]],
+  ] as ReadonlyArray<readonly [string, Repo[]]>)("must-PASS: %s", async (_label, repositories) => {
+    const out = await mintWith(repositories);
+    expect(out.token).toBe(TOKEN);
+    expect(out.repositories).toHaveLength(repositories.length);
+    expect(revokeCalls()).toHaveLength(0);
   });
 });
 

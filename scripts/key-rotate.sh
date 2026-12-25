@@ -363,8 +363,8 @@ kk_consequence() {
 kk_degrade() {
   local k="${EFF_KEY:-${INPUT_KEY:-}}"
   case "$1:$k" in
-    owner_step_pending:github_webhook_secret) printf 'Owner step: update the GitHub App webhook secret with the new value of GITHUB_APP_WEBHOOK_SECRET (runbook key-rotation.md, then github-app-provisioning.md Step 4), redeliver failed deliveries from the App advanced settings, then close this issue.' ;;
-    owner_step_pending:customer_github_webhook_secret) printf 'Owner step: run bash scripts/bootstrap-customer-github-app.sh --stage webhook-align to align the customer GitHub App webhook secret with the new value of CUSTOMER_GITHUB_APP_WEBHOOK_SECRET, redeliver failed deliveries from the App advanced settings, then close this issue.' ;;
+    owner_step_pending:github_webhook_secret) printf 'Owner step: run bash scripts/ops-github-app-webhook-align.sh to align the ops GitHub App webhook secret with the new value of GITHUB_APP_WEBHOOK_SECRET, redeliver failed deliveries if needed, then close this issue.' ;;
+    owner_step_pending:customer_github_webhook_secret) printf 'Owner step: run bash scripts/bootstrap-customer-github-app.sh --stage webhook-align to align the customer GitHub App webhook secret with the new value of CUSTOMER_GITHUB_APP_WEBHOOK_SECRET, run bash scripts/bootstrap-customer-github-app.sh --stage redeliver-webhooks --since <YYYY-MM-DDTHH:MM:SSZ> (review dry-run, then re-run with --apply) to redeliver failed deliveries, then close this issue.' ;;
     rotated_redeploy_failed:github_webhook_secret|rotated_redeploy_failed:customer_github_webhook_secret) printf 'Do NOT update the GitHub App webhook secret yet; re-dispatch the rotate first.' ;;
     job_cancelled:github_webhook_secret|job_cancelled:customer_github_webhook_secret) printf 'Check the run; do not update the GitHub App webhook secret until you have read the verdict.' ;;
     rotated_redeploy_failed:kb_drift_ingest_signing_key) printf 'Until a redeploy lands, the next 03:00 UTC kb-drift walker run is rejected.' ;;

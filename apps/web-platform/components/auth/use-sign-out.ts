@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSWRConfig } from "swr";
+import { isSessionFault } from "@/lib/auth/revocation-bounce";
 import { createClient } from "@/lib/supabase/client";
 import { clearSwrCache } from "@/lib/swr-config";
 import { reportSilentFallback } from "@/lib/client-observability";
@@ -110,11 +111,14 @@ export function useSignOut() {
           try {
             const { error } = await supabase.auth.signOut();
             if (error) {
-              reportSilentFallback(error, {
-                feature: "auth",
-                op: "signOut",
-                extra: { stage: "signOut.resultError" },
-              });
+              // The session had already ended: expected, not reported (C10 of #14616).
+              if (isSessionFault(error)) {
+                reportSilentFallback(error, {
+                  feature: "auth",
+                  op: "signOut",
+                  extra: { stage: "signOut.resultError" },
+                });
+              }
               await forceLocalSignOut(supabase);
             }
           } catch (err) {
