@@ -142,11 +142,11 @@ rc_is "R3e no row at all -> rc 0 (never fails the replace)" 0 "$(in_step "$d" "k
 have "R3e no row -> ::warning" "::warning title=keyward enroll readback::"
 if [[ "$(wc -l < "$d/count")" == 2 ]]; then _report "R3f polls exactly max_polls times" ok; else _report "R3f polls exactly max_polls times" bad "$(wc -l < "$d/count")"; fi
 # K2.6: a fake clock, not runner speed (#14559): SECONDS moves READ_S per read and the interval per `sleep`. With
-# 125 s reads in a 10 x 30 s budget, reads start at 0 and 155 s and a third would start at 310 s, past the 300 s end.
+# 120 s reads in a 10 x 30 s budget, reads start at 0 and 150 s and a third would start at 300 s, the end of the budget.
 # shellcheck disable=SC2016  # expanded by the row's own shell
 CLOCK='sleep() { SECONDS=$(( SECONDS + $1 )); }; eval "real_$(declare -f kwrb_read)"; kwrb_read() { SECONDS=$(( SECONDS + READ_S )); real_kwrb_read "$@"; }'
 d=$(mkshim "0|")
-rc_is "R3g a slow read path still ends rc 0" 0 "$(in_step "$d" "READ_S=125; $CLOCK; keyward_enroll_readback prd 4242 $SINCE 10 30")"
+rc_is "R3g a slow read path still ends rc 0" 0 "$(in_step "$d" "READ_S=120; $CLOCK; keyward_enroll_readback prd 4242 $SINCE 10 30")"
 if [[ "$(wc -l < "$d/count")" == 2 ]]; then _report "R3g no read starts past max_polls x interval_s" ok; else _report "R3g no read starts past max_polls x interval_s" bad "reads=$(wc -l < "$d/count")"; fi
 have "R3h the timeout warning counts the reads actually made, not max_polls (FR-F2)" "within 2 reads over "
 d=$(mkshim "0|")

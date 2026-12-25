@@ -24,7 +24,8 @@ failure has removed unrelated PRs from the merge queue (runs 51158264226 and 517
 The fix runs these rows on a fake clock. After the library is sourced, the script replaces `sleep` and wraps the
 library's `kwrb_read`, so bash's `SECONDS` moves by the interval per sleep and by a set number of seconds per read,
 and nothing waits. The library reads its deadline from `SECONDS`, so the count stays exactly 2 and no longer depends
-on runner speed. The headroom goes from 1 s to about 145 s. This is the form after review; see "Review amendment".
+on runner speed. The headroom goes from 1 s to about 45 s in one read (the library's own read cap) and
+about 100 s in total across the fast row. This is the form after review; see "Review amendment".
 
 ## User-Brand Impact
 
@@ -55,11 +56,11 @@ Ruled by CTO agent, 2026-12-25: design C, and delete the two leftovers in this P
 
      ```bash
      # K2.6: a fake clock, not runner speed (#14559): SECONDS moves READ_S per read and the interval per `sleep`. With
-     # 125 s reads in a 10 x 30 s budget, reads start at 0 and 155 s and a third would start at 310 s, past the 300 s end.
+     # 120 s reads in a 10 x 30 s budget, reads start at 0 and 150 s and a third would start at 300 s, the end of the budget.
      # shellcheck disable=SC2016  # expanded by the row's own shell
      CLOCK='sleep() { SECONDS=$(( SECONDS + $1 )); }; eval "real_$(declare -f kwrb_read)"; kwrb_read() { SECONDS=$(( SECONDS + READ_S )); real_kwrb_read "$@"; }'
      d=$(mkshim "0|")
-     rc_is "R3g a slow read path still ends rc 0" 0 "$(in_step "$d" "READ_S=125; $CLOCK; keyward_enroll_readback prd 4242 $SINCE 10 30")"
+     rc_is "R3g a slow read path still ends rc 0" 0 "$(in_step "$d" "READ_S=120; $CLOCK; keyward_enroll_readback prd 4242 $SINCE 10 30")"
      if [[ "$(wc -l < "$d/count")" == 2 ]]; then _report "R3g no read starts past max_polls x interval_s" ok; else _report "R3g no read starts past max_polls x interval_s" bad "reads=$(wc -l < "$d/count")"; fi
      have "R3h the timeout warning counts the reads actually made, not max_polls (FR-F2)" "within 2 reads over "
      d=$(mkshim "0|")
@@ -67,7 +68,7 @@ Ruled by CTO agent, 2026-12-25: design C, and delete the two leftovers in this P
      if [[ "$(wc -l < "$d/count")" == 4 ]]; then _report "R3g fast reads use every poll" ok; else _report "R3g fast reads use every poll" bad "reads=$(wc -l < "$d/count")"; fi
      ```
 
-     The slow row (125 s reads, 10 x 30 s, the production interval) makes 2 reads. The fast row (0 s reads,
+     The slow row (120 s reads, 10 x 30 s, the production interval) makes 2 reads. The fast row (0 s reads,
      4 x 100 s) makes all 4, so a deadline that is too short fails too.
   2. Delete what this leaves unused: the `delay` line in the `mkshim` reader, and the inline `assert_fixture_dir`
      copy with its comment. Its only call was on the replaced fixture line.
@@ -102,14 +103,14 @@ None.
 
 - **Helper deletion:** in a scratch clone with the full edit, `plugins/soleur/test/fixture-dir-operand-assert.test.sh`,
   which pins the inline copies, passed 71 of 71. `shellcheck` reports the same 7 SC2015 notes before and after.
-- **Worst case:** if the library ever bypassed the fake (for example `command sleep`), the two
-  rows would really sleep for about 270 s and 300 s and R3g would fail. `max_polls` bounds the loop, so it cannot hang.
+- **Worst case:** if the library ever bypassed the fake `sleep` (for example `command sleep`), the rows would still
+  pass but take about 330 s longer. If it bypassed the clock or the read wrapper, R3g fails with reads=10.
 - **Not checked:** the new rows on a CI runner, and `fixture-env-adoption` with the helper deleted (it ran past 55 s
   without a verdict). The PR's own CI run must show both green before merge.
 
 **Deepened on 2026-12-25.** Reviewers: CTO (design ruling and fault search) and code-simplicity. Both re-ran the
 mutations and found no mechanism to cut. Two acceptance criteria were tightened. Per-section research agents were not
-spawned: the change is about 20 lines in one shell test and was measured directly.
+spawned: the change is about 26 lines in one shell test and was measured directly.
 
 ## Review amendment (2026-12-25)
 
@@ -118,8 +119,12 @@ deadline that ignores read time passed, and the old row would have caught it. No
 gaps closed with it: a deadline of `(max_polls - 1) x interval_s` (new fast row), and a check skipped at intervals of
 30 s or less (the slow row now uses the production interval). The final form passes 119 of 119.
 
-Still not caught, as on `main`: a check skipped only for failed reads or only before the last poll, a sleep longer
-than the interval, and `<=` for `<` (that read starts at the deadline, not past it).
+The second review round changed the slow reads from 125 s to 120 s, so a deadline a few seconds too long now
+fails as well (measured with 9 s). `<=` for `<` fails only if under 1 s of real time passes before the second check;
+on the loaded host used here it passed.
+
+Still not caught: a check skipped only for failed reads, only before the last poll, or only at intervals above 30 s
+or small poll counts; a sleep less than about 1.5 times the interval; and a deadline short by less than one interval.
 
 ## Out of Scope
 
@@ -131,8 +136,9 @@ than the interval, and `<=` for `<` (that read starts at the deadline, not past 
 
 ### Guard 1 — R3g and R3h, the poll deadline rows
 
-**Property.** When every read answers with no matching row, `keyward_enroll_readback` starts no read past
-`max_polls x interval_s`, uses every poll that fits, and its timeout warning reports the number of reads it made.
+**Property.** `keyward_enroll_readback` starts no read past `max_polls x interval_s`, and its timeout warning reports
+the number of reads it made. The rows show this for two set-ups in which every read answers with no matching row:
+slow reads that must stop early, and fast reads that must use all four polls.
 
 **Assembly.** The single poll loop in `keyward_enroll_readback` is the chokepoint: its one deadline check, its one
 `sleep`, and the one timeout warning after the loop.
@@ -149,7 +155,7 @@ than the interval, and `<=` for `<` (that read starts at the deadline, not past 
 | 6 | Library: skip the check at intervals of 30 s or less | RED (R3g, R3h: reads=10) |
 | 7 | Library: deadline of `(max_polls - 1) x interval_s` | RED (fast row: reads=3) |
 | 8 | Suite: slow row with 0 s reads | RED (R3g, R3h: reads=10) |
-| 9 | Suite: 150 s reads instead of 125 s (allowed variation) | GREEN |
+| 9 | Suite: 150 s reads instead of 120 s (allowed variation) | GREEN |
 
 All nine were run on scratch copies with the results shown; 5 to 7 on the suite cut after these rows.
 
