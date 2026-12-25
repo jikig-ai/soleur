@@ -40,3 +40,7 @@ soleur:plan, soleur:plan-review, soleur:deepen-plan and the planning agents.
 
 - 2026-12-25: panel of 12 seats on 13e95f74f8, 0 P1. The CTO agent ruled R1 to R11 (`decision-challenges.md`); all fixes are in one fix round.
 - For the revoke PR: remove the arm token from the "Credentials." line of the LUKS key restore (`inngest-luks-cutover-6894.md`). It does not silence the #12229 probe; the cleanup PR does.
+- 2026-12-25, fix round 1 (range 13e95f74f8..3a60466d93, 12 seats): 0 P1, 3 P2, all in documentation text; no finding contradicts a ruling. All were fixed inline. The recovery order now also covers a waiting or pending run, the workflow that starts an apply by itself, a replace that fails half way, and a stop after one replace. The `rc 0` message of R2 now says to dispatch once more, as the runbook already did.
+- Declined from the first round: GH-3 (short provenance labels in comments; `git blame` has them) and TD-6 (print the captured output of an older row that went red once under load; not touched by this PR). S7 needs no change (R5).
+- For the `hold` check PR: the hold lookup in `tests/scripts/lib/inngest-host-replace-gate.sh` and in `apps/web-platform/infra/inngest-bootstrap.sh` (an image input).
+- `inngest-host.test.sh` was red on this machine and on `origin/main` alike: a one-day certificate was made and checked in the same second. This PR adds a two-second wait to that row; no other change to the suite.

@@ -376,14 +376,14 @@ for rel in sorted(texts):
     if got != here: token_bad.append("%s: %s has %d mentions, %d narrow loads" % (rel, CHANNEL_TOKEN, got, here))
 for d, _, fs in os.walk(os.path.join(repo_root, ".github")):
     reld = os.path.relpath(d, repo_root)
-    if reld == ".github/actions/infra-credentials": continue
+    loader = reld == ".github/actions/infra-credentials"  # it names the deploy-channel token; nothing may name the arm token
     for n in sorted(fs):
         if reld == ".github/workflows" and n.endswith((".yml", ".yaml")) and not n.startswith("."): continue
         if not os.path.isfile(os.path.join(d, n)): continue
         with open(os.path.join(d, n), errors="replace") as fh:
             raw = fh.read().upper()
             if ARM_TOKEN in raw: arm_bad.append("%s/%s" % (reld, n))
-            if CHANNEL_TOKEN in raw: token_bad.append("%s/%s: mentions %s outside a workflow" % (reld, n, CHANNEL_TOKEN))
+            if CHANNEL_TOKEN in raw and not loader: token_bad.append("%s/%s: mentions %s outside a workflow" % (reld, n, CHANNEL_TOKEN))
 for f in sorted(glob.glob(os.path.join(repo_root, ".github/actions/*/action.y*ml"))):
     comp = yaml.load(open(f).read(), Loader=Loader) or {}
     for i, s in enumerate(((comp.get("runs") or {}).get("steps")) or []):
@@ -756,10 +756,12 @@ mut_row "a workflow reads the arm token"             A12-arm-token        auto-l
 mut_row "a workflow reads the arm token by an escaped name" A12-arm-token auto-label-security.yml 's#^jobs:$#env: {X: "${{ secrets.doppler_token_inngest\\x5farm }}"}\njobs:#'
 
 # The .github walk reads the repo root, which no row above replaces.
-mkdir -p "$WORK/walk/.github/actions/w"
+mkdir -p "$WORK/walk/.github/actions/w" "$WORK/walk/.github/actions/infra-credentials"
 printf 'echo "$doppler_token_deploy_channel"\n' > "$WORK/walk/.github/actions/w/x.sh"
+for f in w/x.sh infra-credentials/y.sh; do printf 'echo "$doppler_token_inngest_arm"\n' >> "$WORK/walk/.github/actions/$f"; done
 o="$(run_analyzer "$WFDIR" "$ACTION" "$WORK/walk")"
 if grep -q "^RED A12-token .*actions/w/x.sh: mentions DOPPLER_TOKEN_DEPLOY_CHANNEL outside a workflow" <<<"$o"; then ok "MUT a file beside the workflows names the token: A12-token RED"; else no "MUT a file beside the workflows names the token: stayed green ($(grep -m1 -E ' A12-token |^CRASH' <<<"$o"))"; fi
+if grep -q "^RED A12-arm-token .*actions/w/x.sh" <<<"$o" && grep -q "^RED A12-arm-token .*actions/infra-credentials/y.sh" <<<"$o"; then ok "MUT an action's script and the loader's own folder name the arm token: A12-arm-token RED"; else no "MUT an action's script and the loader's own folder name the arm token: stayed green ($(grep -m1 -E ' A12-arm-token |^CRASH' <<<"$o"))"; fi
 
 # ── verdict ────────────────────────────────────────────────────────────────────────────────
 printf '\ntest-cf-account-migration-scope.sh: %s passed, %s failed (%s cases)\n' "$PASS" "$FAIL" "$CASES"
@@ -770,8 +772,8 @@ fi
 # 82 rows ran when measured (2026-12-02): the 74 of the #12931 Phase 5 trim, plus the PR #13300 review
 # rows (four on the mixed cutover job, one unused MIXED_OK extra, three A11 conjunct drive rows).
 # 82 -> 83 (2026-12-07, #13627): the load step back on the builtin bash is refused. Measured: 83 ran.
-# 83 -> 86 (#14686): the A12-arm-token check and its two mutation rows.
-MIN_ASSERTIONS=86
+# 83 -> 87 (#14686): the A12-arm-token check and its three mutation rows.
+MIN_ASSERTIONS=87
 TOTAL=$((PASS + FAIL))
 if [[ "$TOTAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'ANTI-VACUITY FLOOR: only %s assertions ran, floor is %s\n' "$TOTAL" "$MIN_ASSERTIONS" >&2

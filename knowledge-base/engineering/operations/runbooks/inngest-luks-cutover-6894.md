@@ -294,7 +294,7 @@ production write and needs the operator's per-command go-ahead:
 
 | Signal | What it means now | Route |
 | --- | --- | --- |
-| Host dark / probe silent, volume intact (if an issue whose title starts with "Inngest host replace on hold" is open, stop and escalate; then first read `GET /v1/servers/<id>` with the read-only token, §5b read-backs: the LUKS volume must still be attached, else stop and escalate) | Host or shipper failure, store not implicated | `gh workflow run apply-web-platform-infra.yml -f apply_target=inngest-host-replace -f confirm=REPLACE-INNGEST-HOST -f expected_inngest_server_id=<id the rehearsal printed> -f reason="<why>"` (typo-guard token and strict-SSL preflight, #12742; run the plan-only rehearsal first, without the id the dispatch is refused) (keeps the LUKS volume by omission), then `gh workflow run cutover-inngest.yml -f op=resume` (#7228) |
+| Host dark / probe silent, volume intact (if an issue whose title starts with "Inngest host replace on hold" is open, stop and escalate; the command is in "Before any replace, rehearse" in `inngest-server.md`; then first read `GET /v1/servers/<id>` with the read-only token, §5b read-backs: the LUKS volume must still be attached, else stop and escalate) | Host or shipper failure, store not implicated | `gh workflow run apply-web-platform-infra.yml -f apply_target=inngest-host-replace -f confirm=REPLACE-INNGEST-HOST -f expected_inngest_server_id=<id the rehearsal printed> -f reason="<why>"` (typo-guard token and strict-SSL preflight, #12742; run the plan-only rehearsal first, without the id the dispatch is refused) (keeps the LUKS volume by omission), then `gh workflow run cutover-inngest.yml -f op=resume` (#7228) |
 | `data_mount_src` is not `/dev/mapper/inngest-redis`, or the wrong-volume alert fires | The store is on a device the ledger does not claim | Incident (`soleur:incident`); do NOT replace the host until the probe row says which device is mounted |
 | `op=luks-cutover` dispatched again | The verb no longer exists (deleted 2026-11-05, §5a-2): GitHub rejects the dispatch as an invalid `op` input. Before that it was refused on this host (durable pointer set, flag `done`, G1/G2) | Nothing to do |
 
@@ -901,8 +901,8 @@ the pointer resolver, the dispatch target, the emitted stage rows), but no run h
 sequence end to end.
 
 **First look for the hold issue** ("Before any replace, rehearse" in `inngest-server.md`). If one is open, stop before the
-preconditions. If a hold appears later, do procedure step 5 now and restore any lifted protection: `prd` must not stay admitted
-to the format path.
+preconditions. If a hold appears later: first restore any lifted protection, then do procedure step 5 (`prd` must not stay
+admitted to the format path), then put `INNGEST_LUKS_ACTIVE_VOLUME_ID` back to its old value if step 1 deleted it.
 
 ### Preconditions
 
@@ -921,7 +921,7 @@ to the format path.
 
 ### Procedure
 
-1. **Delete `INNGEST_LUKS_ACTIVE_VOLUME_ID` in the `soleur-inngest` `prd` Doppler config.** A stale or
+1. **Delete `INNGEST_LUKS_ACTIVE_VOLUME_ID` in the `soleur-inngest` `prd` Doppler config.** Note its old value first. A stale or
    foreign pointer refuses at `STAGE=resolve` ("the pointer names volume N, which is not this host's
    volume") — and on boot ≥2 at `reopen_pointer` — *before* the unpointed arm and its format allowlist
    are ever reached. The pointer must be absent for the resolver to take `mode=unpointed` at all.

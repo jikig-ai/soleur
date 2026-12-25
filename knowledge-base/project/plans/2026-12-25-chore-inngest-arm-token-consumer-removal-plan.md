@@ -487,7 +487,8 @@ of where the key is read more accurate.
   `soleur-inngest/prd` config (the volume key, the Postgres connection string, the signing and event keys) and can write to it. Guard 3 covers this: neither the token nor Doppler's stderr is printed.
 - **Brand-survival threshold:** `aggregate pattern`
 - **Threshold decision (challengeable):** not `single-user incident`, because no user data path changes, the check refuses before any
-  write, and the effect is a delay for all users, not a loss for one; not `none`, because the check guards a production recovery step.
+  write, and its effect is a delay for all users. The one loss named above, a replace under an open hold, would hit every user with
+  queued jobs, and no replace is allowed before the `hold` check PR. Not `none`, because the check guards a production recovery step.
 
 ## Domain Review
 

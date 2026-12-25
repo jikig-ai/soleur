@@ -210,7 +210,7 @@ jobs:
             exit 4
           fi
           if [[ "$rc" -ne 0 ]] || ! grep -qxF 'soleur-inngest' <<<"$out"; then
-            echo "::error::verdict=write_token_unverified — This read does not show whether the token is good (rc=$rc). rc 124, 126, 127 or 137: the read did not run or finish; do not touch the token, dispatch again; if it repeats, check Doppler's status or the runner's install step. rc 0: Doppler accepted the token but the answer was not the project name; suspect the comparison in this check, do not touch the token. Any other rc: dispatch again once; if it repeats while Doppler is healthy, go to step 2 of $rb. Refusing BEFORE any write."
+            echo "::error::verdict=write_token_unverified — This read does not show whether the token is good (rc=$rc). rc 124, 126, 127 or 137: the read did not run or finish; do not touch the token, dispatch again; if it repeats, check Doppler's status or the runner's install step. rc 0: Doppler accepted the token but the answer was not the project name; suspect the comparison in this check, do not touch the token, dispatch again once; if it repeats, fix the comparison in a PR. Any other rc: dispatch again once; if it repeats while Doppler is healthy, go to step 2 of $rb. Refusing BEFORE any write."
             exit 5
           fi
           echo "::notice::write-token check OK — the inngest-cutover environment secret reads soleur-inngest/prd. Write access was not tested."

@@ -1581,7 +1581,8 @@ of the outage.
    again, and leave out repair 1. Step 6 waits until PR 2 is back and the relay has run.
 2. Run `verify`. `tierb_copy=equal` with evidence `confirmed` or `pending` is enough to go on. Any
    other evidence follows its own remedy above first.
-3. First check that no issue whose title starts with "Inngest host replace on hold" is open; if one is, stop and escalate to the owner,
+3. First check that no issue whose title starts with "Inngest host replace on hold" is open (the command is in
+   "Before any replace, rehearse" in `inngest-server.md`); if one is, stop and escalate to the owner,
    because the replace can destroy the last working volume key (`inngest-luks-cutover-6894.md`, "Before any host replace
    after a restore from state"). Then dispatch the plan-only rehearsal, which applies nothing. It must show
    `inngest_flip_read_token=delivered` and a green inherited-done step, and it prints the server id

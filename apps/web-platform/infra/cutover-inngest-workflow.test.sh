@@ -4408,15 +4408,14 @@ assert "#7777 the off-host transition reader keys on the new emit reasons (parit
 # GUARD 2 (#9927 item 8) — the retired verbs stay retired; the credentialed op sets agree.
 # op=arm, op=reflush and op=luks-cutover were retired BY DELETION (their flags are terminal);
 # op=rollback and op=resume are KEPT (CTO rulings F1/F2) and are the only consumers of the cutover
-# write token. Since the consumer PR of #12158 no job receives the older arm token.
+# write token. Since #14686 (#12158) no job receives the older arm token.
 # The expected sets below are LITERALS, never derived from the workflow: a set derived
 # from the artifact under test shrinks with the deleted payload and still passes (the learning
 # 2026-07-29-every-guard-i-fixed-this-session-was-narrower-than-the-claim-it-carried).
 # Assembly: the options list, the `environment:` ternary, the Tier-B loader ternary, and the case labels
-# of the orchestrator. The write token's own env ternary and `if:` are pinned in the D2-2 block below.
+# of the orchestrator. The write token's own env ternary and `if:` are pinned by the Guard 3 wiring rows below.
 # =============================================================================================
 _G2_RETIRED="arm reflush luks-cutover"
-_G2_TOKEN_OPS="resume rollback"
 _G2_ENV_OPS="archive-stale-apps backup resume rollback"
 _G2_LABELS="archive-stale-apps archive-stale-apps-dry-run backup capture doublefire-probe enumerate execute inventory quiesce-web rearm registry-probe resume rollback verify verify-wiped-volume"
 # Non-comment YAML lines only, so a retained comment naming a verb neither masks nor fakes a hit.
@@ -4495,6 +4494,7 @@ awk '
 { cat "$_G2_YAML_CODE"; echo "          EXTRA_TOK: \${{ secrets['doppler_token_inngest_arm'] }}"; } > "$G2M_DIR/wf-bracket.yml"
 { cat "$_G2_YAML_CODE"; echo '    secrets: "inherit"'; } > "$G2M_DIR/wf-inherit-quoted.yml"
 { cat "$_G2_YAML_CODE"; echo "          ALL: \${{ toJSON(secrets) }}"; } > "$G2M_DIR/wf-tojson.yml"
+{ cat "$_G2_YAML_CODE"; echo "          ONE: \${{ secrets[inputs.name] }}"; echo "          ALL: \${{ toJSON( secrets ) }}"; } > "$G2M_DIR/wf-dynamic.yml"
 { cat "$_G2_YAML_CODE"; echo "    # secrets: inherit  (a comment, must not count)"; echo "    # secrets.DOPPLER_TOKEN_INNGEST_ARM (comment)"; } > "$G2M_DIR/wf-comment-only.yml"
 assert "#12158 G2 MUTATION: the deleted arm export step put back whole is counted (judged RED)" \
   "[[ \"\$(_g2_name_n DOPPLER_TOKEN_INNGEST_ARM '$G2M_DIR/wf-step-back.yml')\" -ge 1 ]]"
@@ -4504,6 +4504,8 @@ assert "#9927 G2 MUTATION: a quoted 'secrets: \"inherit\"' is detected" \
   "[[ \"\$(_g2_inherit_n '$G2M_DIR/wf-inherit-quoted.yml')\" == 1 ]]"
 assert "#9927 G2 MUTATION: an added toJSON(secrets) is detected" \
   "[[ \"\$(_g2_dynamic_n '$G2M_DIR/wf-tojson.yml')\" == 1 ]]"
+assert "#12158 G2 MUTATION: an unquoted secrets[inputs.name] and a spaced toJSON( secrets ) are both detected" \
+  "[[ \"\$(_g2_dynamic_n '$G2M_DIR/wf-dynamic.yml')\" == 2 ]]"
 assert "#9927 G2 MUTATION: an added 'secrets: inherit' is detected (count=1)" \
   "[[ \"\$(_g2_inherit_n '$G2M_DIR/wf-inherit.yml')\" == 1 ]]"
 assert "#9927 G2 MUTATION: comment-only mentions of the secret or 'secrets: inherit' do not count (neither masks nor fakes a hit)" \
@@ -4525,12 +4527,8 @@ assert "#9927 G2 MUTATION: a one-line combined/quoted arm '  \"quoted-op\"|other
 # #9927 step D2-2 / #12158 — the NEW write path: DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE, an
 # `inngest-cutover` ENVIRONMENT secret (main-only + required-reviewer). The rollback/resume arms
 # consume it, and the first credential step of those ops refuses fail-closed (Guard 3 below runs it).
-# The older arm token has had no reader here since the consumer PR of #12158; its revoke is a later PR.
+# The older arm token has had no reader here since #14686 (#12158); its revoke is a later PR.
 # =============================================================================================
-G2W_TOK_LINE=$(grep -E '^[[:space:]]+DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE:' "$_G2_YAML_CODE" | sed -n '1p' || true)
-G2W_TOK_SET=$(printf '%s' "$G2W_TOK_LINE" | _g2_ops) || true  # here and below: a renamed step must fail its row by name, not end the suite
-G2W_IF_LINE=$(awk '/- name: Export Inngest write token/{f=1;next} f && /^[[:space:]]+if:/{print;exit}' "$_G2_YAML_CODE")
-G2W_IF_SET=$(printf '%s' "$G2W_IF_LINE" | _g2_ops) || true
 G2W_RB="$(mktemp)"; SCRATCH+=("$G2W_RB")
 awk '/^            rollback\)$/,/^              ;;$/' "$WF" > "$G2W_RB"
 G2W_RS="$(mktemp)"; SCRATCH+=("$G2W_RS")
@@ -4538,16 +4536,6 @@ awk '/^            resume\)$/,/^              ;;$/' "$WF" > "$G2W_RS"
 _g2w_secret_n() { grep -vE '^[[:space:]]*#' "$1" | grep -oiE "secrets(\.|\[[^]]*)doppler_token_inngest_cutover_write" | wc -l | tr -d ' '; }
 assert "#9927 D2-2 the write-token secret is consumed EXACTLY once in the workflow (non-comment): the one scoped env ternary" \
   "[[ \"\$(_g2w_secret_n '$WF_YAML')\" == 1 ]]"
-assert "#9927 D2-2 the write-token env ternary names EXACTLY the literal set: $_G2_TOKEN_OPS" \
-  "[[ '$G2W_TOK_SET' == '$_G2_TOKEN_OPS' ]]"
-assert "#9927 D2-2 the write-token export step's own if: names EXACTLY the literal set: $_G2_TOKEN_OPS" \
-  "[[ '$G2W_IF_SET' == '$_G2_TOKEN_OPS' ]]"
-G2W_CHK_IF=$(awk '/- name: Write-token freshness check/{f=1;next} f && /^[[:space:]]+if:/{print;exit}' "$_G2_YAML_CODE")
-G2W_CHK_SET=$(printf '%s' "$G2W_CHK_IF" | _g2_ops) || true
-assert "#9927 D2-2 the freshness check step is gated to the same literal op set (extracted, not assumed)" \
-  "[[ '$G2W_CHK_SET' == '$_G2_TOKEN_OPS' ]]"
-assert "#9927 D2-2 the freshness check sits between the export step and the op run step" \
-  "awk '/- name: Export Inngest write token/{e=NR} /- name: Write-token freshness check/{c=NR} /- name: Run cutover host op/{r=NR} END{exit !(e && c && r && e<c && c<r)}' '$WF_YAML'"
 assert "#9927 D2-2 rollback) arm reads the NEW write token (non-empty extraction first)" \
   "[[ -s '$G2W_RB' ]] && grep -qF 'DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE' '$G2W_RB'"
 assert "#9927 D2-2 resume) arm reads the NEW write token (non-empty extraction first)" \
@@ -4558,8 +4546,6 @@ assert "#9927 D2-2 no terraform resource publishes the new key as a GitHub secre
   "! grep -rhE 'secret_name[[:space:]]*=[[:space:]]*\"DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE\"' apps/web-platform/infra/*.tf apps/*/infra/*.tf 2>/dev/null"
 assert "#9927 D2-2 the new token is declared read/write by-reference with a name distinct from inngest-cutover-arm" \
   "grep -q 'name    = \"inngest-cutover-write\"' < <(awk '/resource \"doppler_service_token\" \"inngest_cutover_write\"/,/^}/' apps/web-platform/infra/inngest-arm-write-token.tf) && grep -q 'access  = \"read/write\"' < <(awk '/resource \"doppler_service_token\" \"inngest_cutover_write\"/,/^}/' apps/web-platform/infra/inngest-arm-write-token.tf)"
-assert "#9927 D2-2 non-vacuity: a widened write-token ternary is no longer equal to the literal set (judged RED)" \
-  "[[ \"\$(printf '%s' \"DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE: \\\${{ (inputs.op == 'rollback' || inputs.op==\\\"backup\\\" || inputs.op == 'resume') && 1 }}\" | _g2_ops)\" != '$_G2_TOKEN_OPS' ]]"
 
 # --- #12158 GUARD 3 — the write-token check tells its outcomes apart. The step's body is taken from the parsed YAML by step
 # name and RUN as the runner runs it (`bash -e`), so the test judges the code that ships. `env -i` plus a PATH of ONE directory
@@ -4590,7 +4576,6 @@ fi
 case "$STUB_MODE" in
   ok-warning)    echo "Warning: stub-output-marker HTTP 401 unauthorized" >&2; echo "soleur-inngest" ;;
   text:*)        printf '%s\n' "Unable to fetch secrets" "stub-output-marker" "Doppler Error: ${STUB_MODE#text:}" >&2; exit 1 ;;
-  rejected)      printf '%s\n' "Unable to fetch secrets" "stub-output-marker" "Doppler Error: Invalid Auth token" >&2; exit 1 ;;
   unclassified)  printf '%s\n' "Unable to fetch secrets" "Doppler Error: stub-output-marker" >&2; exit 1 ;;
   refused)       printf '%s\n' "Unable to fetch secrets" 'Doppler Error: Get "https://stub-output-marker.invalid": dial tcp 127.0.0.1:9: connect: connection refused' >&2; exit 1 ;;
   empty-output)  : ;;
@@ -4602,7 +4587,9 @@ chmod +x "$G3W_DIR/bin/doppler"
 : > "$G3W_DIR/wiring"
 python3 - "$WF_YAML" "$G3W_DIR/body.sh" "$G3W_DIR/wiring" .github/actions/infra-credentials/action.yml <<'G3W_PY' || true
 import re, sys, yaml
-steps = yaml.safe_load(open(sys.argv[1]))["jobs"]["cutover"]["steps"]
+wf = yaml.safe_load(open(sys.argv[1]))
+job = wf["jobs"]["cutover"]
+steps = job["steps"]
 def one(name):
     hits = [s for s in steps if s.get("name") == name]
     return hits[0] if len(hits) == 1 else {}
@@ -4610,6 +4597,9 @@ chk, exp, run = one("Write-token freshness check (gated ops only)"), one("Export
 body = chk.get("run") or ""
 open(sys.argv[2], "w").write(body)
 GATE, NAME = "inputs.op == 'rollback' || inputs.op == 'resume'", "DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE"
+at = {s.get("name"): i for i, s in enumerate(steps)}
+pos = [at.get(n, -1) for n in ("Load deploy-channel credentials", exp.get("name"), chk.get("name"), run.get("name"))]
+# Limit: a step that runs the script without spelling its name (a glob, a composite action) is not seen here.
 runners = [s for s in steps if "cutover-inngest.sh" in (s.get("run") or "")]
 auth = [re.findall(r"-e '([^']+)'", l) for l in open(sys.argv[4]) if "then echo auth" in l]
 rows = {
@@ -4617,6 +4607,8 @@ rows = {
     "export-env": exp.get("env") == {NAME: "${{ (%s) && secrets.%s || '' }}" % (GATE, NAME)},
     "export-run": (exp.get("run") or "").strip() == 'echo "%s=$%s" >> "$GITHUB_ENV"' % (NAME, NAME),
     "check-if": chk.get("if") == GATE,
+    "order": -1 not in pos and pos == sorted(set(pos)),
+    "no-shell": not any("defaults" in x or "BASH_ENV" in (x.get("env") or {}) for x in (wf, job)),
     "check-keys": set(chk) == {"name", "if", "run"},
     "run-no-if": bool(run) and "if" not in run,
     "one-runner": len(runners) == 1 and runners[0] is run,
@@ -4634,7 +4626,9 @@ export-if|the export step's if: is exactly the two gated ops
 export-env|the export step's env is exactly the gated ternary (C5: the op condition comes before the secret)
 export-run|the export step writes the token to GITHUB_ENV and nothing else
 check-if|the check step's if: is exactly the two gated ops
-check-keys|the check step has only name, if and run (no continue-on-error, no other shell)
+order|the steps run in the order CLI install, export, check, op run
+no-shell|neither the workflow nor the job sets a default shell or BASH_ENV
+check-keys|the check step has only name, if and run (no continue-on-error, no shell of its own)
 run-no-if|the op run step has no if:, so a refusal stops the job before it
 one-runner|exactly one step runs cutover-inngest.sh, the op run step
 auth-parity|the check body carries both auth patterns of read_cause in infra-credentials
@@ -4654,16 +4648,18 @@ _g3w_case() {
   if [[ "$ok" -ne 1 ]]; then echo "    seen: ${_G3W_SEEN//"$G3W_TOKEN"/<token>}"; fi
 }
 _G3W_STALE="::error::verdict=write_token_stale "; _G3W_UNV="::error::verdict=write_token_unverified "
-_g3w_case "an empty secret refuses with write_token_stale, exit 3" ok-warning bin "" 3 "$_G3W_STALE"
-_g3w_case "a token that the CLI rejects refuses with write_token_stale, exit 4" rejected bin "$G3W_TOKEN" 4 "$_G3W_STALE"
-for _x in "Unauthorized" "Invalid service token" "HTTP 401" "HTTP 403"; do
-  _g3w_case "a rejection worded '$_x' refuses with write_token_stale, exit 4" "text:$_x" bin "$G3W_TOKEN" 4 "$_G3W_STALE"
+_G3W_RB="'Recovery order' in knowledge-base/engineering/operations/runbooks/inngest-server.md"
+assert "#12158 G3 the runbook heading that the refusal messages name still exists" \
+  "grep -q '^\*\*Recovery order\*\*' '$REPO_ROOT/knowledge-base/engineering/operations/runbooks/inngest-server.md'"
+_g3w_case "an empty secret refuses with write_token_stale, exit 3" ok-warning bin "" 3 "$_G3W_STALE" "Follow $_G3W_RB."
+for _x in "Invalid Auth token" "Unauthorized" "Invalid service token" "HTTP 401" "HTTP 403"; do
+  _g3w_case "a rejection worded '$_x' refuses with write_token_stale, exit 4" "text:$_x" bin "$G3W_TOKEN" 4 "$_G3W_STALE" "Do not replace the token yet. Follow $_G3W_RB."
 done
 for _x in "HTTP 500" "HTTP 429" "HTTP 4010"; do
   _g3w_case "a Doppler fault worded '$_x' refuses with write_token_unverified, exit 5" "text:$_x" bin "$G3W_TOKEN" 5 "$_G3W_UNV" "(rc=1)"
 done
 _g3w_case "a read that times out refuses with write_token_unverified, exit 5" timed-out bin "$G3W_TOKEN" 5 "$_G3W_UNV" "(rc=124)"
-_g3w_case "an unclassified error refuses with write_token_unverified, exit 5" unclassified bin "$G3W_TOKEN" 5 "$_G3W_UNV" "(rc=1)"
+_g3w_case "an unclassified error refuses with write_token_unverified, exit 5" unclassified bin "$G3W_TOKEN" 5 "$_G3W_UNV" "go to step 2 of $_G3W_RB."
 _g3w_case "a refused connection refuses with write_token_unverified, exit 5" refused bin "$G3W_TOKEN" 5 "$_G3W_UNV" "(rc=1)"
 _g3w_case "a missing CLI refuses with write_token_unverified, exit 5" ok-warning bin-nocli "$G3W_TOKEN" 5 "$_G3W_UNV" "(rc=127)"
 _g3w_case "exit code 0 with no output refuses with write_token_unverified, exit 5" empty-output bin "$G3W_TOKEN" 5 "$_G3W_UNV" "(rc=0)"
@@ -5192,7 +5188,10 @@ _DISPATCHED=$((PASS + FAIL))
 #   bounded-read row, and Guard 3 (the extraction row and eight executed cases).
 # 1055 -> 1070 (+15) at the review round of #14686: the bounded-read text row is gone (-1, the timeout stub judges the bound), plus
 #   eight Guard 3 wiring rows and eight executed cases (four rejection wordings, three Doppler faults, one timeout).
-_EXACT_FLOOR=1070
+# 1070 -> 1069 (-1) at the fix round of #14686: five D2-2 text rows are gone (the ternary, both if: rows, their non-vacuity row and the
+#   step-order row; the parsed wiring rows judge the same properties), and four are new (step order, no default shell, the runbook
+#   heading, the unquoted and spaced secrets spellings).
+_EXACT_FLOOR=1069
 if [[ "$_DISPATCHED" -lt "$_EXACT_FLOOR" ]]; then
   printf '\n[FATAL] anti-deletion floor: suite dispatched %d assertions, floor is %d — an assertion was removed or skipped.\n' "$_DISPATCHED" "$_EXACT_FLOOR" >&2
   echo ""

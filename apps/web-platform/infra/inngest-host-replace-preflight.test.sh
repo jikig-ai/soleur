@@ -357,7 +357,7 @@ scan_viol() {
   # Live control: the write token has exactly one reader, found by the same function that must find none for the other two.
   f="$(readers_of "$gh" doppler_token_inngest_cutover_write)"
   [ "$f" = "cutover-inngest.yml " ] || printf 'VIOL:write-token-readers\n'
-  # Zero readers: no workflow has read the arm secret since the consumer PR of #12158, and its revoke is a later PR.
+  # Zero readers: no workflow has read the arm secret since #14686 (#12158), and its revoke is a later PR.
   f="$(readers_of "$gh" doppler_token_inngest_arm)"
   [ -z "$f" ] || printf 'VIOL:arm-secret-readers\n'
   # Zero readers: the repo secret is gone.
