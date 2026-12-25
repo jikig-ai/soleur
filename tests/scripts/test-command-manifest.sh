@@ -42,7 +42,7 @@ _cm_floor() {
   local rc="${_cm_rc:-0}"
   assert_fixture_dir "$TMPD"
   rm -rf -- "$TMPD"
-  MIN_CASES=81
+  MIN_CASES=99
   if [[ "$rc" -eq 0 && $((PASS + FAIL)) -ne "$CASES" ]]; then
     printf 'test-command-manifest: FAIL (counter conservation violated: PASS=%d FAIL=%d CASES=%d)\n' "$PASS" "$FAIL" "$CASES" >&2
     exit 1
@@ -516,6 +516,223 @@ assert_cm_reject "ATT-1d: primary_render.no_format=false rejected" "no_format_re
 jq '.primary_render.volume_id = "400000099"' "$TMPD/attestation.json" > "$TMPD/att_vol_mm.json"
 assert_cm_reject "ATT-1e: primary_render.volume_id != volume_id rejected" "volume_id_mismatch" validate-attestation "$TMPD/att_vol_mm.json"
 
+echo "=== 4b. HOSTKEY_PREP & HOSTKEY_CAPTURE multi-phase allowlist & kind isolation ==="
+
+# Synthesized evidence JSON and its exact JCS SHA-256
+cat > "$TMPD/hk_evidence.json" <<'EOF'
+{"stage":"hostkey_evidence","verified":true,"items":38}
+EOF
+HK_EV_SHA=$(python3 -I "$CM_PY" canonicalize "$TMPD/hk_evidence.json" | sha256sum | awk '{print $1}')
+ATT_SHA=$(python3 -I "$CM_PY" canonicalize "$TMPD/attestation.json" | sha256sum | awk '{print $1}')
+SYNTH_FP="SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+
+cat > "$TMPD/manifest_hk_prep.json" <<EOF
+{
+  "schema_version": "soleur.command_manifest.v1",
+  "phase": "HOSTKEY_PREP",
+  "command_index": 4,
+  "command": {
+    "kind": "hostkey_verify",
+    "workflow": ".github/workflows/web1-hostkey-capture.yml",
+    "ref": "refs/heads/main",
+    "commit_sha": "$COMMIT_SHA",
+    "inputs": {
+      "stage": "prep_containment_check",
+      "pin_path": "apps/web-platform/infra/web-1-ssh-host-key.pub",
+      "allow_tofu": false,
+      "expected_web1_provisioners": 28,
+      "expected_web2_provisioners": 10
+    },
+    "targets": [],
+    "saved_plan_sha256": null,
+    "secret_refs": []
+  },
+  "identity": {
+    "identity_phase": "existing",
+    "old_server_id": "100000001",
+    "new_server_id": null,
+    "computed_server_ref": null,
+    "config_sha": "$COMMIT_SHA",
+    "workflow_sha256": "$WF_SHA",
+    "rendered_template_sha256": null,
+    "app_image_digest": null,
+    "hetzner_image_id": null,
+    "provider_pins": {"hcloud": "1.63.0"}
+  },
+  "evidence_bundle": {
+    "bundle_id": "hk-prep-2026-12-25",
+    "bundle_sha256": "$HK_EV_SHA",
+    "collected_at": "2026-12-23T11:30:00Z",
+    "valid_until": "2026-12-23T18:00:00Z"
+  },
+  "parent_run_id": null,
+  "prior_run_id": null,
+  "prior_attestation_sha256": null
+}
+EOF
+
+# Permute key order in HOSTKEY_PREP
+jq '{prior_attestation_sha256, prior_run_id, parent_run_id, evidence_bundle, identity, command, command_index, phase, schema_version}' \
+  "$TMPD/manifest_hk_prep.json" > "$TMPD/manifest_hk_prep_perm.json"
+
+d_hkp1=$(python3 -I "$CM_PY" digest "$TMPD/manifest_hk_prep.json" 2>/dev/null || true)
+d_hkp2=$(python3 -I "$CM_PY" digest "$TMPD/manifest_hk_prep_perm.json" 2>/dev/null || true)
+CASES=$((CASES + 1))
+if [[ "$d_hkp1" =~ ^[0-9a-f]{64}$ && "$d_hkp1" == "$d_hkp2" ]]; then
+  pass "HK-1a: HOSTKEY_PREP digest is 64-hex and invariant under key-order permutation"
+else
+  fail "HK-1a: digest invalid or mismatch (d1='$d_hkp1' d2='$d_hkp2')"
+fi
+
+rc=0
+out=$(python3 -I "$CM_PY" grade "$TMPD/manifest_hk_prep.json" \
+  --expected-sha256 "$d_hkp1" --phase HOSTKEY_PREP --expected-kind hostkey_verify \
+  --commit-sha "$COMMIT_SHA" --workflow-sha256 "$WF_SHA" \
+  --evidence-file "$TMPD/hk_evidence.json" --now "$NOW_FRESH" 2>&1) || rc=$?
+CASES=$((CASES + 1))
+if [[ "$rc" -eq 0 && "$out" == *"PASS phase=HOSTKEY_PREP"* ]]; then
+  pass "HK-1b: HOSTKEY_PREP full grade passes with --expected-kind hostkey_verify and --evidence-file"
+else
+  fail "HK-1b: expected PASS, got rc=$rc out='$out'"
+fi
+
+cat > "$TMPD/manifest_hk_cap.json" <<EOF
+{
+  "schema_version": "soleur.command_manifest.v1",
+  "phase": "HOSTKEY_CAPTURE",
+  "command_index": 12,
+  "command": {
+    "kind": "hostkey_verify",
+    "workflow": ".github/workflows/web1-hostkey-capture.yml",
+    "ref": "refs/heads/main",
+    "commit_sha": "$COMMIT_SHA",
+    "inputs": {
+      "stage": "post_r_parity_verify",
+      "pin_path": "apps/web-platform/infra/web-1-ssh-host-key.pub",
+      "pin_pr_number": 14999,
+      "expected_fingerprint_sha256": "$SYNTH_FP",
+      "admin_ips_vantage_ipv4": "198.51.100.10",
+      "allow_tofu": false,
+      "expected_web1_provisioners": 28,
+      "expected_web2_provisioners": 10
+    },
+    "targets": [],
+    "saved_plan_sha256": null,
+    "secret_refs": []
+  },
+  "identity": {
+    "identity_phase": "post_create",
+    "old_server_id": "100000001",
+    "new_server_id": "200000001",
+    "computed_server_ref": null,
+    "config_sha": "$COMMIT_SHA",
+    "workflow_sha256": "$WF_SHA",
+    "rendered_template_sha256": "$BUNDLE_SHA",
+    "app_image_digest": "$IMG_DIGEST",
+    "hetzner_image_id": "300000001",
+    "provider_pins": {"hcloud": "1.63.0"}
+  },
+  "evidence_bundle": {
+    "bundle_id": "hk-cap-2026-12-25",
+    "bundle_sha256": "$HK_EV_SHA",
+    "collected_at": "2026-12-23T11:30:00Z",
+    "valid_until": "2026-12-23T18:00:00Z"
+  },
+  "parent_run_id": "50000000002",
+  "prior_run_id": null,
+  "prior_attestation_sha256": "$ATT_SHA"
+}
+EOF
+d_hkc=$(python3 -I "$CM_PY" digest "$TMPD/manifest_hk_cap.json" 2>/dev/null || true)
+
+rc=0
+out=$(python3 -I "$CM_PY" grade "$TMPD/manifest_hk_cap.json" \
+  --expected-sha256 "$d_hkc" --phase HOSTKEY_CAPTURE --expected-kind hostkey_verify \
+  --commit-sha "$COMMIT_SHA" --workflow-sha256 "$WF_SHA" \
+  --attestation-file "$TMPD/attestation.json" \
+  --evidence-file "$TMPD/hk_evidence.json" --now "$NOW_FRESH" 2>&1) || rc=$?
+CASES=$((CASES + 1))
+if [[ "$rc" -eq 0 && "$out" == *"PASS phase=HOSTKEY_CAPTURE"* ]]; then
+  pass "HK-1c (must-PASS non-canonical): HOSTKEY_CAPTURE passes with RFC 5737 198.51.100.10 + attestation + evidence bindings"
+else
+  fail "HK-1c: expected PASS, got rc=$rc out='$out'"
+fi
+
+# Cross-kind isolation
+assert_cm_reject "HK-2a: hostkey_verify rejected when --expected-kind terraform_saved_plan_apply" "command_kind_mismatch" \
+  grade "$TMPD/manifest_hk_cap.json" --expected-sha256 "$d_hkc" --phase HOSTKEY_CAPTURE \
+  --expected-kind terraform_saved_plan_apply --now "$NOW_FRESH"
+
+assert_cm_reject "HK-2b: hostkey_verify rejected when plan hashes supplied" "command_kind_mismatch" \
+  grade "$TMPD/manifest_hk_cap.json" --expected-sha256 "$d_hkc" --phase HOSTKEY_CAPTURE \
+  --graded-plan-sha256 "$PLAN_SHA" --applied-plan-sha256 "$PLAN_SHA" --now "$NOW_FRESH"
+
+assert_cm_reject "HK-2c: terraform_saved_plan_apply rejected when --expected-kind hostkey_verify" "command_kind_mismatch" \
+  grade "$TMPD/manifest_deploy.json" --expected-sha256 "$d1" --phase MGMT_DEPLOY \
+  --expected-kind hostkey_verify --now "$NOW_FRESH"
+
+# HOSTKEY_PREP semantic allowlist rejections
+jq '.command.inputs.allow_tofu = true' "$TMPD/manifest_hk_prep.json" > "$TMPD/m_hkp_tofu.json"
+d_hkp_tofu=$(python3 -I "$CM_PY" digest "$TMPD/m_hkp_tofu.json" 2>/dev/null || echo "0000000000000000000000000000000000000000000000000000000000000000")
+assert_cm_reject "HK-3a: HOSTKEY_PREP allow_tofu=true rejected" "semantic_allowlist" \
+  grade "$TMPD/m_hkp_tofu.json" --expected-sha256 "$d_hkp_tofu" --phase HOSTKEY_PREP --expected-kind hostkey_verify --now "$NOW_FRESH"
+
+jq '.command.inputs.pin_path = "apps/web-platform/infra/web-2-ssh-host-key.pub"' "$TMPD/manifest_hk_prep.json" > "$TMPD/m_hkp_pin.json"
+d_hkp_pin=$(python3 -I "$CM_PY" digest "$TMPD/m_hkp_pin.json" 2>/dev/null || echo "0000000000000000000000000000000000000000000000000000000000000000")
+assert_cm_reject "HK-3b: HOSTKEY_PREP non-web-1 pin_path rejected" "semantic_allowlist" \
+  grade "$TMPD/m_hkp_pin.json" --expected-sha256 "$d_hkp_pin" --phase HOSTKEY_PREP --expected-kind hostkey_verify --now "$NOW_FRESH"
+
+jq '.command.inputs.expected_web1_provisioners = 27' "$TMPD/manifest_hk_prep.json" > "$TMPD/m_hkp_cnt.json"
+d_hkp_cnt=$(python3 -I "$CM_PY" digest "$TMPD/m_hkp_cnt.json" 2>/dev/null || echo "0000000000000000000000000000000000000000000000000000000000000000")
+assert_cm_reject "HK-3c: HOSTKEY_PREP wrong expected_web1_provisioners=27 rejected" "semantic_allowlist" \
+  grade "$TMPD/m_hkp_cnt.json" --expected-sha256 "$d_hkp_cnt" --phase HOSTKEY_PREP --expected-kind hostkey_verify --now "$NOW_FRESH"
+
+jq '.command.secret_refs = ["DOPPLER_TOKEN"]' "$TMPD/manifest_hk_prep.json" > "$TMPD/m_hkp_sec.json"
+d_hkp_sec=$(python3 -I "$CM_PY" digest "$TMPD/m_hkp_sec.json" 2>/dev/null || echo "0000000000000000000000000000000000000000000000000000000000000000")
+assert_cm_reject "HK-3d: HOSTKEY_PREP non-empty secret_refs rejected" "semantic_allowlist" \
+  grade "$TMPD/m_hkp_sec.json" --expected-sha256 "$d_hkp_sec" --phase HOSTKEY_PREP --expected-kind hostkey_verify --now "$NOW_FRESH"
+
+jq '.command.targets = ["terraform_data.web_1_host_key_probe"]' "$TMPD/manifest_hk_prep.json" > "$TMPD/m_hkp_tgt.json"
+d_hkp_tgt=$(python3 -I "$CM_PY" digest "$TMPD/m_hkp_tgt.json" 2>/dev/null || echo "0000000000000000000000000000000000000000000000000000000000000000")
+assert_cm_reject "HK-3e: HOSTKEY_PREP non-empty targets rejected" "semantic_allowlist" \
+  grade "$TMPD/m_hkp_tgt.json" --expected-sha256 "$d_hkp_tgt" --phase HOSTKEY_PREP --expected-kind hostkey_verify --now "$NOW_FRESH"
+
+# HOSTKEY_CAPTURE semantic allowlist + attestation/evidence bindings
+jq '.prior_attestation_sha256 = null' "$TMPD/manifest_hk_cap.json" > "$TMPD/m_hkc_noatt.json"
+d_hkc_noatt=$(python3 -I "$CM_PY" digest "$TMPD/m_hkc_noatt.json" 2>/dev/null || echo "0000000000000000000000000000000000000000000000000000000000000000")
+assert_cm_reject "HK-4a: HOSTKEY_CAPTURE missing prior_attestation_sha256 rejected" "semantic_allowlist" \
+  grade "$TMPD/m_hkc_noatt.json" --expected-sha256 "$d_hkc_noatt" --phase HOSTKEY_CAPTURE --expected-kind hostkey_verify --now "$NOW_FRESH"
+
+jq '.command.inputs.admin_ips_vantage_ipv4 = "10.0.1.10"' "$TMPD/manifest_hk_cap.json" > "$TMPD/m_hkc_priv.json"
+d_hkc_priv=$(python3 -I "$CM_PY" digest "$TMPD/m_hkc_priv.json" 2>/dev/null || echo "0000000000000000000000000000000000000000000000000000000000000000")
+assert_cm_reject "HK-4b: HOSTKEY_CAPTURE private RFC1918 vantage IP rejected" "semantic_allowlist" \
+  grade "$TMPD/m_hkc_priv.json" --expected-sha256 "$d_hkc_priv" --phase HOSTKEY_CAPTURE --expected-kind hostkey_verify --now "$NOW_FRESH"
+
+jq '.command.inputs.expected_web2_provisioners = 9' "$TMPD/manifest_hk_cap.json" > "$TMPD/m_hkc_w2.json"
+d_hkc_w2=$(python3 -I "$CM_PY" digest "$TMPD/m_hkc_w2.json" 2>/dev/null || echo "0000000000000000000000000000000000000000000000000000000000000000")
+assert_cm_reject "HK-4c: HOSTKEY_CAPTURE wrong expected_web2_provisioners=9 rejected" "semantic_allowlist" \
+  grade "$TMPD/m_hkc_w2.json" --expected-sha256 "$d_hkc_w2" --phase HOSTKEY_CAPTURE --expected-kind hostkey_verify --now "$NOW_FRESH"
+
+jq '.run_id = "50000000099"' "$TMPD/attestation.json" > "$TMPD/att_other_hash.json"
+assert_cm_reject "HK-4d: --attestation-file JCS SHA-256 mismatch rejected" "attestation_hash_mismatch" \
+  grade "$TMPD/manifest_hk_cap.json" --expected-sha256 "$d_hkc" --phase HOSTKEY_CAPTURE --expected-kind hostkey_verify \
+  --attestation-file "$TMPD/att_other_hash.json" --evidence-file "$TMPD/hk_evidence.json" --now "$NOW_FRESH"
+
+jq '.new_server_id = "200000099" | .primary_ip.attachment = "200000099"' "$TMPD/attestation.json" > "$TMPD/att_wrong_srv.json"
+ATT_WRONG_SHA=$(python3 -I "$CM_PY" canonicalize "$TMPD/att_wrong_srv.json" | sha256sum | awk '{print $1}')
+jq --arg sha "$ATT_WRONG_SHA" '.prior_attestation_sha256 = $sha' "$TMPD/manifest_hk_cap.json" > "$TMPD/m_hkc_srv_mm.json"
+d_hkc_smm=$(python3 -I "$CM_PY" digest "$TMPD/m_hkc_srv_mm.json" 2>/dev/null || echo "0000000000000000000000000000000000000000000000000000000000000000")
+assert_cm_reject "HK-4e: --attestation-file identity tuple mismatch (new_server_id) rejected even with matching hash" "attestation_identity_mismatch" \
+  grade "$TMPD/m_hkc_srv_mm.json" --expected-sha256 "$d_hkc_smm" --phase HOSTKEY_CAPTURE --expected-kind hostkey_verify \
+  --attestation-file "$TMPD/att_wrong_srv.json" --evidence-file "$TMPD/hk_evidence.json" --now "$NOW_FRESH"
+
+cat > "$TMPD/hk_evidence_bad.json" <<'EOF'
+{"stage":"hostkey_evidence","verified":false,"items":37}
+EOF
+assert_cm_reject "HK-4f: --evidence-file JCS SHA-256 mismatch rejected" "evidence_hash_mismatch" \
+  grade "$TMPD/manifest_hk_cap.json" --expected-sha256 "$d_hkc" --phase HOSTKEY_CAPTURE --expected-kind hostkey_verify \
+  --attestation-file "$TMPD/attestation.json" --evidence-file "$TMPD/hk_evidence_bad.json" --now "$NOW_FRESH"
+
 echo "=== 5. Script-copy mutation controls (cmp-verified) ==="
 # M1: break UTF-16 key sort back to Python code-point sort — must diverge cleanly (exit 0, non-empty output) on astral vs BMP vector
 sed 's/key=lambda kv: kv\[0\]\.encode("utf-16-be")/key=lambda kv: kv[0]/' "$CM_PY" > "$TMPD/mut_sort.py"
@@ -556,6 +773,21 @@ else
     pass "CM-MUT2: cmp-verified mutant flipping CANONICAL_WEB2_DEPLOY_SERVICE to 10.0.1.20 caught with exact mismatch"
   else
     fail "CM-MUT2: IP mutant was not caught (rc=$mut_rc out='$mut_out')"
+  fi
+fi
+
+# M3: weaken CANONICAL_HOSTKEY_PIN_PATH — canonical HOSTKEY_PREP manifest must now fail with semantic_allowlist
+sed 's|CANONICAL_HOSTKEY_PIN_PATH = "apps/web-platform/infra/web-1-ssh-host-key.pub"|CANONICAL_HOSTKEY_PIN_PATH = "apps/web-platform/infra/web-2-ssh-host-key.pub"|' "$CM_PY" > "$TMPD/mut_hkpin.py"
+CASES=$((CASES + 1))
+if cmp -s "$CM_PY" "$TMPD/mut_hkpin.py"; then
+  fail "CM-MUT3: hostkey pin mutant did not alter command-manifest.py"
+else
+  mut_rc=0
+  mut_out=$(python3 -I "$TMPD/mut_hkpin.py" grade "$TMPD/manifest_hk_prep.json" --expected-sha256 "$d_hkp1" --phase HOSTKEY_PREP --expected-kind hostkey_verify --now "$NOW_FRESH" 2>&1) || mut_rc=$?
+  if [[ "$mut_rc" -eq 1 && "$mut_out" == *"semantic_allowlist"* ]]; then
+    pass "CM-MUT3: cmp-verified mutant flipping CANONICAL_HOSTKEY_PIN_PATH caught cleanly"
+  else
+    fail "CM-MUT3: hostkey pin mutant was not caught (rc=$mut_rc out='$mut_out')"
   fi
 fi
 

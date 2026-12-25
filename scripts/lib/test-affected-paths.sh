@@ -6421,3 +6421,26 @@ AFFECTED_TESTS_SCRIPTS_WEB1_MGMT_FAILOVER_WORKFLOW_PATHS=(
   "tests/scripts/test-web1-mgmt-failover-workflow.sh"
   "scripts/lib/test-affected-paths.sh"
 )
+
+# tests/scripts/test-web1-hostkey-gate.sh (Ref #14081, Vehicle 5 host-key automation & containment prerequisite)
+AFFECTED_TESTS_SCRIPTS_WEB1_HOSTKEY_GATE_PATHS=(
+  "tests/scripts/lib/web1-hostkey-gate.sh"
+  "scripts/lib/command-manifest.py"
+  ".github/actions/cf-tunnel-ssh-bridge/write-known-hosts.sh"
+  "apps/web-platform/infra/ci-ssh-key.tf"
+  "apps/web-platform/infra/server.tf"
+  "apps/web-platform/infra/workspaces-luks.tf"
+  "apps/web-platform/infra/web-1-ssh-host-key.pub"
+  "apps/web-platform/infra/web-2-ssh-host-key.pub"
+  "tests/scripts/test-web1-hostkey-gate.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# tests/scripts/test-web1-hostkey-workflow.sh (Ref #14081, Vehicle 5 host-key automation & containment prerequisite)
+AFFECTED_TESTS_SCRIPTS_WEB1_HOSTKEY_WORKFLOW_PATHS=(
+  ".github/workflows/web1-hostkey-capture.yml"
+  "scripts/lib/command-manifest.py"
+  "tests/scripts/lib/web1-hostkey-gate.sh"
+  "tests/scripts/test-web1-hostkey-workflow.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
