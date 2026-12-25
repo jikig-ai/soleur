@@ -75,7 +75,7 @@ All Stage-3 PR D frozen surfaces remain **100% untouched (zero diff)** in PR `#1
 - `docs/legal/sub-processors.md`, `plugins/soleur/docs/pages/legal/sub-processors.md`, and all other `docs/legal/*.md`, Eleventy mirrors, and `apps/web-platform/lib/legal/legal-doc-shas.ts`
 - `knowledge-base/legal/article-30-register.md`, `knowledge-base/legal/article-30-2-register.md`, and `knowledge-base/legal/customer-dpa-register.md`
 - `knowledge-base/legal/compliance-posture.md` `## Vendor DPA Status`, `## Active Compliance Items`, `### Agent-engine processing`, and the `#8159 / PR #8155` row
-- `knowledge-base/operations/expenses.md` (`$0.00` spend), `.env.example`, and all OpenCode feature flags and route tables
+- `knowledge-base/operations/expenses.md` (`$0.00` spend), `apps/web-platform/.env.example`, and all OpenCode feature flags and route tables
 
 ## 5. External Counsel & `clo.md` Threshold Check
 
@@ -88,9 +88,17 @@ All Stage-3 PR D frozen surfaces remain **100% untouched (zero diff)** in PR `#1
 | OSS license classification | Not triggered | No OSS dependency added |
 | External French legal counsel | Not triggered today (0 arms-length customers; internal v1 CLO attestation suffices) | Reserved for Paid Customer `#2`, first enterprise DPA request, EEA-out deployment, regulated-industry/HIPAA scope, or Phase 2 / Model 1 (`CLO L4`) |
 
-## 6. Decision Record
+## 6. Conditions Verified (`C1`–`C5`) & Decision Record
 
-- **Disposition:** **`DISCHARGED`** for the merge of PR `#14708` (conditioned on merge; void if unmerged; in-PR conditions `C1`–`C5` satisfied).
-- **Cross-record effect:** On merge of PR `#14708`, the `#14491` prerequisite cited in `knowledge-base/legal/audits/2026-12-counsel-review-14404.md` and `knowledge-base/legal/audits/2026-12-counsel-review-14404-stage25b.md` (re-evaluation trigger 1) is **discharged** without editing those signed historical records. All remaining Stage-3 PR D blockers (`D7` `#9773`, post-`2027-01-10` CLO live public OpenRouter DPA read-back `#14416`, `OD-08` `#14514` live verification, `OD-09`/`OD-10`/`OD-12`/`OD-13`, `W32` lockstep, Gate A execution) and Phase 2 / Model 1 (`CLO L4`) remain intact and hard-blocked.
+| Condition | Requirement | Verification Evidence on PR `#14708` | Status |
+|---|---|---|---|
+| **C1** | Commit signed v1 internal CLO determination at `knowledge-base/legal/audits/2026-12-counsel-review-14491.md` quoting founder's verbatim `2026-12-25` classification, recording `N1`–`N2`, and conditioning state transitions on PR `#14708` merge | `knowledge-base/legal/audits/2026-12-counsel-review-14491.md` committed with `pr: 14708`, verbatim quotes, `N1`–`N2`, `art_33_triggered: false`, `art_34_triggered: false`, and explicit merge-condition guards | **SATISFIED** |
+| **C2** | Update `knowledge-base/legal/compliance-posture.md` (top-of-file dated HTML ledger comment + `## Completed Compliance Work` row) while keeping `## Vendor DPA Status`, `## Active Compliance Items`, `### Agent-engine processing`, and `#8159` untouched | `knowledge-base/legal/compliance-posture.md` updated with dated `#14491` / PR `#14708` ledger comment and top `## Completed Compliance Work` row; zero diff on untouched tables/sections | **SATISFIED** |
+| **C3** | Add synchronized `NOT_TRANSCRIBED` waiver entry (restating count `thirty-five` → `thirty-six`) in both `knowledge-base/legal/breach-register.md` (`§Excluded records`) and `scripts/lint-legal-registers.sh` (`NOT_TRANSCRIBED`), keeping `## Index of determinations` untouched | Row 36 added in `knowledge-base/legal/breach-register.md` (`thirty-six`, `## Index of determinations` untouched) and matching entry 36 appended to `scripts/lint-legal-registers.sh` | **SATISFIED** |
+| **C4** | Verify zero diff on all Stage-3 PR D frozen legal files (`docs/legal/*`, Eleventy mirrors, `LEGAL_DOC_SHAS`, `TC_VERSION = "2.6.2"`, `article-30*-register.md`, `customer-dpa-register.md`, `## Vendor DPA Status`, `expenses.md`, and OpenCode feature flags / routes) | `git diff --name-status origin/main...HEAD` confirms strictly 4 files (`2026-12-counsel-review-14491.md`, `compliance-posture.md`, `breach-register.md`, `lint-legal-registers.sh`); `FLAG_OPENCODE_OPENROUTER_BYOK=0`, `FLAG_OPENCODE_ENGINE=0`, `OPENCODE_PRODUCTION_ROUTE_ROWS` `opencode-openrouter-byok` `UNVERIFIED`, `$0.00` spend | **SATISFIED** |
+| **C5** | Pass `scripts/lint-legal-registers.sh` (`waived=36 waiver-parity=ok`), its unit suite, parity linters, and `markdownlint-cli2` (and check `scripts/generate-kb-index.sh`) | `bash scripts/lint-legal-registers.sh` (`11/11`, `waived=36 waiver-parity=ok`), `bash scripts/lint-legal-registers.test.sh` (`57/57`), `lint-subprocessors-parity.py`, `lint-encryption-posture.py`, `lint-credential-path-literals.py`, and `markdownlint-cli2` (`0` issues) all green (`knowledge-base/INDEX.md` gitignored) | **SATISFIED** |
+
+- **Disposition:** **`DISCHARGED`** for the merge of PR `#14708` (conditioned on merge; void if unmerged; in-PR conditions `C1`–`C5` satisfied above).
+- **Cross-record effect:** On merge of PR `#14708`, the `#14491` prerequisite cited in `disposition` and `re_evaluation_triggers` item 1 of `knowledge-base/legal/audits/2026-12-counsel-review-14404-stage25b.md` (and cross-referenced in `related_issues` of `knowledge-base/legal/audits/2026-12-counsel-review-14404.md`) is **discharged** without editing those signed historical records. All remaining Stage-3 PR D blockers (`D7` `#9773`, post-`2027-01-10` CLO live public OpenRouter DPA read-back `#14416`, `OD-08` `#14514` live verification, `OD-09`/`OD-10`/`OD-12`/`OD-13`, `W32` lockstep, Gate A execution) and Phase 2 / Model 1 (`CLO L4`) remain intact and hard-blocked.
 
 *Draft material prepared by `soleur:legal:clo` requiring professional legal review; not legal advice.*
