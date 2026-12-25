@@ -6427,11 +6427,7 @@ AFFECTED_TESTS_SCRIPTS_WEB1_HOSTKEY_GATE_PATHS=(
   "tests/scripts/lib/web1-hostkey-gate.sh"
   "scripts/lib/command-manifest.py"
   ".github/actions/cf-tunnel-ssh-bridge/write-known-hosts.sh"
-  "apps/web-platform/infra/ci-ssh-key.tf"
-  "apps/web-platform/infra/server.tf"
-  "apps/web-platform/infra/workspaces-luks.tf"
-  "apps/web-platform/infra/web-1-ssh-host-key.pub"
-  "apps/web-platform/infra/web-2-ssh-host-key.pub"
+  "apps/web-platform/infra/"
   "tests/scripts/test-web1-hostkey-gate.sh"
   "scripts/lib/test-affected-paths.sh"
 )

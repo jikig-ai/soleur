@@ -41,7 +41,7 @@ _whkw_floor() {
   local rc="${_whkw_rc:-0}"
   assert_fixture_dir "$TMPD"
   rm -rf -- "$TMPD"
-  MIN_CASES=20
+  MIN_CASES=23
   if [[ "$rc" -eq 0 && $((PASS + FAIL)) -ne "$CASES" ]]; then
     printf 'test-web1-hostkey-workflow: FAIL (counter conservation violated: PASS=%d FAIL=%d CASES=%d)\n' "$PASS" "$FAIL" "$CASES" >&2
     exit 1
@@ -153,8 +153,14 @@ require_code_patterns(
         (r"command-manifest\.py\s+grade\b", "command-manifest.py grade call"),
         (r"--expected-kind\s+hostkey_verify\b", "--expected-kind hostkey_verify pin"),
         (r"--evidence-file\b", "--evidence-file binding"),
+        (r"--attestation-file\b", "--attestation-file binding"),
+        (r"--web2-identity-file\b", "--web2-identity-file binding"),
+        (r"RUNNER_TEMP", "RUNNER_TEMP scratch location"),
+        (r"shred -u", "preview scratch shredding"),
         (r"web1-hostkey-gate\.sh", "web1-hostkey-gate.sh source"),
         (r"web1_hostkey_verify_committed_pin", "committed pin validation via canonical writer"),
+        (r"web1_hostkey_verify_prep_evidence", "HOSTKEY_PREP evidence schema check"),
+        (r"VERDICT=HOLD", "fail-closed HOLD verdict emission"),
     ),
 )
 
@@ -163,7 +169,7 @@ verify = jobs["verify"]
 if verify.get("needs") != ["preview"]:
     sys.exit(f"verify must depend on [preview], got {verify.get('needs')!r}")
 verify_if = str(verify.get("if", ""))
-for needle in ("workflow_dispatch", "inputs.mode == 'verify'", "needs.preview.outputs.verdict == 'PASS'"):
+for needle in ("github.event_name == 'workflow_dispatch'", "inputs.mode == 'verify'", "needs.preview.outputs.verdict == 'PASS'"):
     if needle not in verify_if:
         sys.exit(f"verify.if missing {needle!r}: {verify_if!r}")
 if verify.get("environment") != "web-platform-infra-apply":
@@ -178,8 +184,9 @@ if not isinstance(ver_conc, dict) or "github.run_id" not in str(ver_conc.get("gr
     sys.exit(f"verify concurrency must be per-run with cancel-in-progress=false, got {ver_conc!r}")
 
 ver_gate = step_by_id(verify, "verify_manifest")
+ver_gate_lines = code_lines(ver_gate.get("run", ""))
 require_code_patterns(
-    code_lines(ver_gate.get("run", "")),
+    ver_gate_lines,
     "verify.verify_manifest",
     (
         (r'case "\$-" in \*x\*\)', "xtrace refusal"),
@@ -189,8 +196,16 @@ require_code_patterns(
         (r"PREVIEW_RUN_ID", "preview_run_id binding"),
         (r"command-manifest\.py\s+grade\b", "independent command-manifest.py grade"),
         (r"--expected-kind\s+hostkey_verify\b", "--expected-kind hostkey_verify pin"),
+        (r"--evidence-file\b", "--evidence-file binding"),
+        (r"--attestation-file\b", "--attestation-file binding"),
+        (r"--web2-identity-file\b", "--web2-identity-file binding"),
     ),
 )
+# work_dir must be exported BEFORE command-manifest.py grade so cleanup_and_verdict shreds even on failure
+wd_idx = next((i for i, l in enumerate(ver_gate_lines) if "work_dir=" in l), -1)
+gr_idx = next((i for i, l in enumerate(ver_gate_lines) if "command-manifest.py grade" in l), -1)
+if wd_idx < 0 or gr_idx < 0 or wd_idx >= gr_idx:
+    sys.exit("verify.verify_manifest must emit work_dir before command-manifest.py grade")
 
 ver_api = step_by_id(verify, "verify_containment")
 require_code_patterns(
@@ -201,6 +216,11 @@ require_code_patterns(
         (r"gh api\b", "read-only gh api containment check"),
         (r"web-platform-release\.yml", "release workflow exclusion check"),
         (r"apply-web-platform-infra\.yml", "apply workflow exclusion check"),
+        (r'\.status != "completed"', "non-completed status exclusion (catches waiting/pending/queued/in_progress)"),
+        (r"check-runs", "live pin-PR check-runs readback"),
+        (r"compare/", "live pin-PR merge ancestry readback"),
+        (r"web1_hostkey_verify_prep_evidence", "HOSTKEY_PREP evidence schema check"),
+        (r"web1_hostkey_verify_live_pin_pr_readback", "live GitHub API pin-PR readback verifier"),
         (r"web1_hostkey_derive_provisioner_census", "live 28/10 census check"),
         (r"web1_hostkey_grade_chronology", "full chronology & parity check"),
     ),
@@ -302,6 +322,9 @@ run_mutant "HKW-M15: sharing R2 concurrency group rejected" "shared R2 concurren
 run_mutant "HKW-M16: removing --expected-kind hostkey_verify in preview rejected" "--expected-kind hostkey_verify" 'd["jobs"]["preview"]["steps"][-1]["run"] = d["jobs"]["preview"]["steps"][-1]["run"].replace("--expected-kind hostkey_verify", "--expected-kind readback_verify")'
 run_mutant "HKW-M17: removing refs/heads/main guard in verify rejected" "refs/heads/main" 'out_raw = raw.replace("refs/heads/main", "refs/heads/other")'
 run_mutant "HKW-M18: removing if: always() on cleanup step rejected" "if: always()" 'd["jobs"]["verify"]["steps"][-1]["if"] = "success()"'
+run_mutant "HKW-M19: weakening non-completed run filter to in_progress only rejected" 'status != "completed"' 'out_raw = raw.replace(".status != \"completed\"", ".status == \"in_progress\"")'
+run_mutant "HKW-M20: removing live pin-PR readback verifier rejected" "web1_hostkey_verify_live_pin_pr_readback" 'out_raw = raw.replace("web1_hostkey_verify_live_pin_pr_readback", "true # bypassed")'
+run_mutant "HKW-M21: removing --web2-identity-file binding in verify rejected" "--web2-identity-file" 'd["jobs"]["verify"]["steps"][1]["run"] = d["jobs"]["verify"]["steps"][1]["run"].replace("--web2-identity-file", "--unused-flag")'
 
 echo ""
 echo "=== Results: PASS=$PASS FAIL=$FAIL CASES=$CASES ==="

@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Hermetic TDD suite for tests/scripts/lib/web1-hostkey-gate.sh (Ref #14081, Vehicle #5).
 # Covers:
-#   1. Dynamic 28 web-1 / 10 web-2 SSH terraform_data HCL census (live repo + reordered sandbox)
-#   2. Non-dial / no-writer proof before host-key capture
-#   3. Off-host ECDSA-P256 fingerprint + ADMIN_IPS direct vantage + write-known-hosts.sh + H1 parity + CRLF must-PASS
-#   4. Reviewed pin-PR single-file containment + concluded merge + continuous release exclusion during freeze
+#   0. Committed pin validator + HOSTKEY_PREP evidence validator
+#   1. Dynamic 28 web-1 / 10 web-2 SSH terraform_data HCL census (live repo + heredocs + missing host_key)
+#   2. Non-dial / no-writer proof before host-key capture (+ duplicate JSON keys & invalid calendar date)
+#   3. Off-host ECDSA-P256 fingerprint + ADMIN_IPS direct vantage + write-known-hosts.sh + H1 parity + CRLF must-PASS + web-2 pin anchor
+#   4. Reviewed pin-PR single-file containment (incl. standalone ED25519 reject) + live GitHub API readback (4b)
 #   5. Fresh strictly post-merge freeze revalidation
-#   6. Authenticated pinned 28 web-1 / 10 web-2 parity + 5-axis web-2 anti-substitution
-#   7. Monotonic 7-stage chronology grading + cmp-verified library-copy mutation controls
+#   6. Authenticated pinned 28 web-1 / 10 web-2 parity + pre-freeze-revalidation item reject + 5-axis web-2 anti-substitution
+#   7. Monotonic chronology grading (post_r_pin_verify & post_r_parity_verify) + freshness bounds + cmp-verified mutation controls
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -49,7 +50,7 @@ _whkg_floor() {
   local rc="${_whkg_rc:-0}"
   assert_fixture_dir "$TMPD"
   rm -rf -- "$TMPD"
-  MIN_CASES=48
+  MIN_CASES=69
   if [[ "$rc" -eq 0 && $((PASS + FAIL)) -ne "$CASES" ]]; then
     printf 'test-web1-hostkey-gate: FAIL (counter conservation violated: PASS=%d FAIL=%d CASES=%d)\n' "$PASS" "$FAIL" "$CASES" >&2
     exit 1
@@ -103,6 +104,9 @@ PIN_OK_SHA=$(sha256sum "$PIN_OK" | awk '{print $1}')
 PIN_CRLF="$TMPD/web1.crlf.pub"
 write_pin_file "$PIN_CRLF" "$W1_FP" "$W1_KEY" 1
 
+W2_PIN_SYNTH="$TMPD/web2.pin.pub"
+write_pin_file "$W2_PIN_SYNTH" "$W2_FP" "$W2_KEY" 0
+
 COMMIT_SHA="1111111111111111111111111111111111111111"
 PIN_MERGE_SHA="2222222222222222222222222222222222222222"
 WF_SHA="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -113,6 +117,7 @@ W1_BOOT_ID="11111111-2222-4333-8444-555555555555"
 W2_BOOT_ID="66666666-7777-4888-8999-aaaaaaaaaaaa"
 W1_INV_SHA="eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
 W2_INV_SHA="ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+W2_SYNTH_SRV="200000002"
 
 assert_hold() {
   local label="$1" want="$2"
@@ -120,10 +125,10 @@ assert_hold() {
   CASES=$((CASES + 1))
   local rc=0 out=""
   out=$("$@" 2>&1) || rc=$?
-  if [[ "$rc" -ne 0 && "$out" == *"$want"* ]]; then
+  if [[ "$rc" -ne 0 && "$out" == *"$want"* && "$out" != *"Traceback"* ]]; then
     pass "$label"
   else
-    fail "$label (want rc!=0 + '$want', got rc=$rc out='$out')"
+    fail "$label (want rc!=0 + '$want' + no Traceback, got rc=$rc out='$out')"
   fi
 }
 
@@ -140,12 +145,26 @@ assert_pass() {
   fi
 }
 
-echo "=== 0. Committed pin validator ==="
+echo "=== 0. Committed pin validator & HOSTKEY_PREP evidence ==="
 write_pin_file "$TMPD/pin_bad_h1_early.pub" "$OTHER_FP" "$W1_KEY" 0
 assert_pass "HKG-0a: committed repo web-1-ssh-host-key.pub passes write-known-hosts + H1 parity" "PASS stage=committed_pin" \
   web1_hostkey_verify_committed_pin "$INFRA_DIR/web-1-ssh-host-key.pub"
 assert_hold "HKG-0b: drifted H1 fingerprint header rejected by committed pin validator" "header_fingerprint_mismatch" \
   web1_hostkey_verify_committed_pin "$TMPD/pin_bad_h1_early.pub"
+
+cat > "$TMPD/prep_ev_ok.json" <<'EOF'
+{"prep_ready":true,"non_dial_verified":true,"tofu_disabled":true,"freeze_exclusion_configured":true,"verified_at":"2026-12-25T10:00:00Z"}
+EOF
+assert_pass "HKG-0c: valid HOSTKEY_PREP readiness evidence passes" "PASS stage=prep_evidence" \
+  web1_hostkey_verify_prep_evidence "$TMPD/prep_ev_ok.json"
+
+printf '{}' > "$TMPD/prep_ev_empty.json"
+assert_hold "HKG-0d: empty {} HOSTKEY_PREP evidence rejected" "schema_mismatch" \
+  web1_hostkey_verify_prep_evidence "$TMPD/prep_ev_empty.json"
+
+printf '{"prep_ready":false,"prep_ready":true,"non_dial_verified":true,"tofu_disabled":true,"freeze_exclusion_configured":true,"verified_at":"2026-12-25T10:00:00Z"}' > "$TMPD/prep_ev_dup.json"
+assert_hold "HKG-0e: duplicate JSON keys rejected in HOSTKEY_PREP evidence" "malformed_json" \
+  web1_hostkey_verify_prep_evidence "$TMPD/prep_ev_dup.json"
 
 echo "=== 1. Live 28 web-1 / 10 web-2 HCL provisioner census ==="
 
@@ -153,41 +172,86 @@ rc=0
 CENSUS_JSON=$(web1_hostkey_derive_provisioner_census "$INFRA_DIR" 2>&1) || rc=$?
 CASES=$((CASES + 1))
 if [[ "$rc" -eq 0 ]] && printf '%s' "$CENSUS_JSON" | jq -e '.web1_count == 28 and .web2_count == 10 and .other_count == 0' >/dev/null 2>&1; then
-  pass "HKG-1a: live HCL sweep derives exact 28 web-1, 10 web-2, 0 other SSH terraform_data resources"
+  pass "HKG-1a: live HCL sweep derives exact 28 web-1, 10 web-2, 0 other SSH terraform_data resources (all host_key pinned)"
 else
   fail "HKG-1a: live HCL census failed (rc=$rc out='$CENSUS_JSON')"
 fi
 
-# Reordered synthetic sandbox infra_dir must also derive exact 28/10
+# Reordered synthetic sandbox with heredocs containing odd quotes, #, }, and ${...} interpolation
 mkdir -p "$TMPD/synth_infra"
 python3 -I - "$TMPD/synth_infra" <<'PY'
 import os, sys
 d = sys.argv[1]
 blocks = []
+# Heredoc decoy file with odd quotes, #, }, and fake resource/connection text
+blocks.append('''resource "local_file" "heredoc_decoy" {
+  content = <<-SQL
+    SELECT * FROM logs WHERE msg LIKE '{"message":"SOLEUR_ZOT_DISK ' # comment }
+    resource "terraform_data" "fake_inside_heredoc" { connection { type = "ssh" host = local.web_1_host } }
+  SQL
+}
+''')
 for i in range(10):
-    blocks.append(f'resource "terraform_data" "synth_w2_{i:02d}" {{\n  connection {{\n    type = "ssh"\n    host = local.web_2_host\n  }}\n}}\n')
+    blocks.append(f'''resource "terraform_data" "synth_w2_{i:02d}" {{
+  triggers_replace = {{ a = "${{join(",", ["x", "y"])}}" }}
+  connection {{
+    type = "ssh"
+    host = local.web_2_host
+    host_key = local.web_2_ssh_host_key
+  }}
+}}
+''')
 for i in range(28):
-    blocks.append(f'resource "terraform_data" "synth_w1_{i:02d}" {{\n  connection {{\n    type = "ssh"\n    host = local.web_1_host\n  }}\n}}\n')
-# Comment decoy must be ignored
-blocks.append('# resource "terraform_data" "commented_decoy" { connection { type = "ssh" } }\n')
+    blocks.append(f'''resource "terraform_data" "synth_w1_{i:02d}" {{
+  provisioner "remote-exec" {{
+    script_path = "/tmp/verify-web-2-from-web1-{i}.sh"
+  }}
+  connection {{
+    type = "ssh"
+    host = local.web_1_host
+    host_key = local.web_1_ssh_host_key
+  }}
+}}
+''')
+blocks.append('# resource "terraform_data" "commented_decoy" { connection { type = "ssh" host = local.web_1_host host_key = local.web_1_ssh_host_key } }\n')
 with open(os.path.join(d, "b_reordered.tf"), "w", encoding="utf-8") as fh:
     fh.write("\n".join(reversed(blocks)))
 PY
-assert_pass "HKG-1b (must-PASS non-canonical): reordered synthetic HCL sandbox derives 28 web-1 / 10 web-2" '"web1_count":28' \
-  web1_hostkey_derive_provisioner_census "$TMPD/synth_infra"
+rc=0
+s_out=$(web1_hostkey_derive_provisioner_census "$TMPD/synth_infra" 2>&1) || rc=$?
+CASES=$((CASES + 1))
+if [[ "$rc" -eq 0 && "$s_out" == *'"web1_count":28'* && "$s_out" == *'"web2_count":10'* && "$s_out" == *'"other_count":0'* ]]; then
+  pass "HKG-1b (must-PASS non-canonical): reordered HCL sandbox with heredocs, odd quotes, and nested interpolation derives 28/10/0"
+else
+  fail "HKG-1b: sandbox census failed (rc=$rc out='$s_out')"
+fi
 
-# Drop 1 resource from synthetic infra_dir -> must fail closed
+# Drop 1 web-1 resource (27 web-1, 10 web-2, 0 other) -> exact count anchor
 mkdir -p "$TMPD/synth_infra_short"
 python3 -I - "$TMPD/synth_infra_short" <<'PY'
 import os, sys
 d = sys.argv[1]
-blocks = [f'resource "terraform_data" "w1_{i}" {{ connection {{ type = "ssh" }} }}\n' for i in range(27)]
-blocks += [f'resource "terraform_data" "w2_{i}_web2" {{ connection {{ type = "ssh" }} }}\n' for i in range(10)]
+blocks = [f'resource "terraform_data" "w1_{i}" {{\n  connection {{\n    type = "ssh"\n    host = local.web_1_host\n    host_key = local.web_1_ssh_host_key\n  }}\n}}\n' for i in range(27)]
+blocks += [f'resource "terraform_data" "w2_{i}_web2" {{\n  connection {{\n    type = "ssh"\n    host = local.web_2_host\n    host_key = local.web_2_ssh_host_key\n  }}\n}}\n' for i in range(10)]
 with open(os.path.join(d, "short.tf"), "w", encoding="utf-8") as fh:
     fh.write("\n".join(blocks))
 PY
-assert_hold "HKG-1c: HCL census with 27 web-1 fails closed" "provisioner_census_count_mismatch" \
+assert_hold "HKG-1c: HCL census with 27 web-1 / 10 web-2 / 0 other fails closed with exact counts" "got_web1=27 want_web1=28 got_web2=10 want_web2=10 other=0" \
   web1_hostkey_derive_provisioner_census "$TMPD/synth_infra_short"
+
+# Missing host_key in 1 web-1 SSH connection block (Terraform TOFU) -> rejected
+mkdir -p "$TMPD/synth_infra_unpinned"
+python3 -I - "$TMPD/synth_infra_unpinned" <<'PY'
+import os, sys
+d = sys.argv[1]
+blocks = [f'resource "terraform_data" "w1_{i}" {{\n  connection {{\n    type = "ssh"\n    host = local.web_1_host\n    host_key = local.web_1_ssh_host_key\n  }}\n}}\n' for i in range(27)]
+blocks.append('resource "terraform_data" "w1_unpinned" {\n  connection {\n    type = "ssh"\n    host = local.web_1_host\n  }\n}\n')
+blocks += [f'resource "terraform_data" "w2_{i}_web2" {{\n  connection {{\n    type = "ssh"\n    host = local.web_2_host\n    host_key = local.web_2_ssh_host_key\n  }}\n}}\n' for i in range(10)]
+with open(os.path.join(d, "unpinned.tf"), "w", encoding="utf-8") as fh:
+    fh.write("\n".join(blocks))
+PY
+assert_hold "HKG-1d: SSH terraform_data missing host_key (silent TOFU) rejected" "unpinned_or_wrong_host_key" \
+  web1_hostkey_derive_provisioner_census "$TMPD/synth_infra_unpinned"
 
 echo "=== 2. Non-dial / no-writer proof ==="
 
@@ -221,6 +285,9 @@ assert_hold "HKG-2e: exempt_configured=true rejected" "exempt_configured" web1_h
 
 jq '.adhoc_ssh_parity_detected = true' "$TMPD/nondial_ok.json" > "$TMPD/nd_adhoc.json"
 assert_hold "HKG-2f: adhoc_ssh_parity_detected=true rejected" "adhoc_ssh_parity" web1_hostkey_verify_nondial_nowriter "$TMPD/nd_adhoc.json"
+
+jq '.verified_at = "2026-02-30T10:00:00Z"' "$TMPD/nondial_ok.json" > "$TMPD/nd_badcal.json"
+assert_hold "HKG-2g: invalid calendar date 2026-02-30 rejected cleanly without traceback" "invalid_timestamp" web1_hostkey_verify_nondial_nowriter "$TMPD/nd_badcal.json"
 
 echo "=== 3. Identity attestation, off-host emission, ADMIN_IPS comparison & pin validation ==="
 
@@ -299,7 +366,7 @@ EOF
 
 cat > "$TMPD/web2_identity.json" <<EOF
 {
-  "server_id": "181190882",
+  "server_id": "$W2_SYNTH_SRV",
   "boot_id": "$W2_BOOT_ID",
   "host_key_fp": "$W2_FP",
   "inventory_sha256": "$W2_INV_SHA",
@@ -308,51 +375,63 @@ cat > "$TMPD/web2_identity.json" <<EOF
 EOF
 
 assert_pass "HKG-3a: valid attestation + off-host + ADMIN_IPS + write-known-hosts pin passes" "PASS stage=offhost_admin_ips" \
-  web1_hostkey_verify_offhost_and_admin_ips "$TMPD/attestation_ok.json" "$TMPD/offhost_ok.json" "$TMPD/admin_ips_ok.json" "$PIN_OK" "$TMPD/web2_identity.json"
+  web1_hostkey_verify_offhost_and_admin_ips "$TMPD/attestation_ok.json" "$TMPD/offhost_ok.json" "$TMPD/admin_ips_ok.json" "$PIN_OK" "$TMPD/web2_identity.json" "$W2_PIN_SYNTH"
 
 assert_pass "HKG-3b (must-PASS non-canonical): CRLF-terminated pin with ephemeral key + RFC 5737 203.0.113.42 passes" "PASS stage=offhost_admin_ips" \
-  web1_hostkey_verify_offhost_and_admin_ips "$TMPD/attestation_ok.json" "$TMPD/offhost_ok.json" "$TMPD/admin_ips_ok.json" "$PIN_CRLF" "$TMPD/web2_identity.json"
+  web1_hostkey_verify_offhost_and_admin_ips "$TMPD/attestation_ok.json" "$TMPD/offhost_ok.json" "$TMPD/admin_ips_ok.json" "$PIN_CRLF" "$TMPD/web2_identity.json" "$W2_PIN_SYNTH"
 
 jq --arg k "$OTHER_KEY" --arg fp "$OTHER_FP" '.key_line = $k | .fingerprint_sha256 = $fp' "$TMPD/admin_ips_ok.json" > "$TMPD/adm_mismatch.json"
 assert_hold "HKG-3c: ADMIN_IPS fingerprint mismatch vs off-host rejected" "fingerprint_mismatch" \
-  web1_hostkey_verify_offhost_and_admin_ips "$TMPD/attestation_ok.json" "$TMPD/offhost_ok.json" "$TMPD/adm_mismatch.json" "$PIN_OK" "$TMPD/web2_identity.json"
+  web1_hostkey_verify_offhost_and_admin_ips "$TMPD/attestation_ok.json" "$TMPD/offhost_ok.json" "$TMPD/adm_mismatch.json" "$PIN_OK" "$TMPD/web2_identity.json" "$W2_PIN_SYNTH"
 
 jq '.ran_in_ci = true' "$TMPD/admin_ips_ok.json" > "$TMPD/adm_ci.json"
 assert_hold "HKG-3d: ADMIN_IPS capture ran_in_ci=true rejected (CI keyscan is TOFU)" "ci_keyscan_forbidden" \
-  web1_hostkey_verify_offhost_and_admin_ips "$TMPD/attestation_ok.json" "$TMPD/offhost_ok.json" "$TMPD/adm_ci.json" "$PIN_OK" "$TMPD/web2_identity.json"
+  web1_hostkey_verify_offhost_and_admin_ips "$TMPD/attestation_ok.json" "$TMPD/offhost_ok.json" "$TMPD/adm_ci.json" "$PIN_OK" "$TMPD/web2_identity.json" "$W2_PIN_SYNTH"
 
 jq '.via_cloudflare_tunnel = true' "$TMPD/admin_ips_ok.json" > "$TMPD/adm_tunnel.json"
 assert_hold "HKG-3e: ADMIN_IPS capture via Cloudflare tunnel rejected" "tunnel_vantage_forbidden" \
-  web1_hostkey_verify_offhost_and_admin_ips "$TMPD/attestation_ok.json" "$TMPD/offhost_ok.json" "$TMPD/adm_tunnel.json" "$PIN_OK" "$TMPD/web2_identity.json"
+  web1_hostkey_verify_offhost_and_admin_ips "$TMPD/attestation_ok.json" "$TMPD/offhost_ok.json" "$TMPD/adm_tunnel.json" "$PIN_OK" "$TMPD/web2_identity.json" "$W2_PIN_SYNTH"
 
 jq '.target_ipv4 = "10.0.1.10"' "$TMPD/admin_ips_ok.json" > "$TMPD/adm_priv.json"
 assert_hold "HKG-3f: private RFC1918 target_ipv4 rejected" "private_ipv4_forbidden" \
-  web1_hostkey_verify_offhost_and_admin_ips "$TMPD/attestation_ok.json" "$TMPD/offhost_ok.json" "$TMPD/adm_priv.json" "$PIN_OK" "$TMPD/web2_identity.json"
+  web1_hostkey_verify_offhost_and_admin_ips "$TMPD/attestation_ok.json" "$TMPD/offhost_ok.json" "$TMPD/adm_priv.json" "$PIN_OK" "$TMPD/web2_identity.json" "$W2_PIN_SYNTH"
 
 write_pin_file "$TMPD/pin_ed.pub" "$ED_FP" "$ED_KEY" 0
-assert_hold "HKG-3g: ED25519 candidate pin rejected by write-known-hosts.sh" "pin_shape_invalid" \
-  web1_hostkey_verify_offhost_and_admin_ips "$TMPD/attestation_ok.json" "$TMPD/offhost_ok.json" "$TMPD/admin_ips_ok.json" "$TMPD/pin_ed.pub" "$TMPD/web2_identity.json"
+assert_hold "HKG-3g: ED25519 candidate pin rejected" "pin_shape_invalid" \
+  web1_hostkey_verify_offhost_and_admin_ips "$TMPD/attestation_ok.json" "$TMPD/offhost_ok.json" "$TMPD/admin_ips_ok.json" "$TMPD/pin_ed.pub" "$TMPD/web2_identity.json" "$W2_PIN_SYNTH"
 
 write_pin_file "$TMPD/pin_rsa.pub" "$RSA_FP" "$RSA_KEY" 0
 assert_hold "HKG-3h: RSA candidate pin rejected by write-known-hosts.sh" "pin_shape_invalid" \
-  web1_hostkey_verify_offhost_and_admin_ips "$TMPD/attestation_ok.json" "$TMPD/offhost_ok.json" "$TMPD/admin_ips_ok.json" "$TMPD/pin_rsa.pub" "$TMPD/web2_identity.json"
+  web1_hostkey_verify_offhost_and_admin_ips "$TMPD/attestation_ok.json" "$TMPD/offhost_ok.json" "$TMPD/admin_ips_ok.json" "$TMPD/pin_rsa.pub" "$TMPD/web2_identity.json" "$W2_PIN_SYNTH"
 
 printf '# fingerprint: %s\n%s\n%s\n' "$W1_FP" "$W1_KEY" "$OTHER_KEY" > "$TMPD/pin_multi.pub"
 assert_hold "HKG-3i: multi-key candidate pin rejected by write-known-hosts.sh" "pin_shape_invalid" \
-  web1_hostkey_verify_offhost_and_admin_ips "$TMPD/attestation_ok.json" "$TMPD/offhost_ok.json" "$TMPD/admin_ips_ok.json" "$TMPD/pin_multi.pub" "$TMPD/web2_identity.json"
+  web1_hostkey_verify_offhost_and_admin_ips "$TMPD/attestation_ok.json" "$TMPD/offhost_ok.json" "$TMPD/admin_ips_ok.json" "$TMPD/pin_multi.pub" "$TMPD/web2_identity.json" "$W2_PIN_SYNTH"
 
 write_pin_file "$TMPD/pin_bad_h1.pub" "$OTHER_FP" "$W1_KEY" 0
 assert_hold "HKG-3j: H1 # fingerprint header drift vs key line rejected" "header_fingerprint_mismatch" \
-  web1_hostkey_verify_offhost_and_admin_ips "$TMPD/attestation_ok.json" "$TMPD/offhost_ok.json" "$TMPD/admin_ips_ok.json" "$TMPD/pin_bad_h1.pub" "$TMPD/web2_identity.json"
+  web1_hostkey_verify_offhost_and_admin_ips "$TMPD/attestation_ok.json" "$TMPD/offhost_ok.json" "$TMPD/admin_ips_ok.json" "$TMPD/pin_bad_h1.pub" "$TMPD/web2_identity.json" "$W2_PIN_SYNTH"
 
-# Web-2 key substitution into web-1 pin
 jq --arg k "$W2_KEY" --arg fp "$W2_FP" '.key_line = $k | .fingerprint_sha256 = $fp' "$TMPD/offhost_ok.json" > "$TMPD/off_w2.json"
 jq --arg k "$W2_KEY" --arg fp "$W2_FP" '.key_line = $k | .fingerprint_sha256 = $fp' "$TMPD/admin_ips_ok.json" > "$TMPD/adm_w2.json"
 write_pin_file "$TMPD/pin_w2.pub" "$W2_FP" "$W2_KEY" 0
 assert_hold "HKG-3k: web-2 host key substituted for web-1 rejected" "web2_substitution_detected" \
-  web1_hostkey_verify_offhost_and_admin_ips "$TMPD/attestation_ok.json" "$TMPD/off_w2.json" "$TMPD/adm_w2.json" "$TMPD/pin_w2.pub" "$TMPD/web2_identity.json"
+  web1_hostkey_verify_offhost_and_admin_ips "$TMPD/attestation_ok.json" "$TMPD/off_w2.json" "$TMPD/adm_w2.json" "$TMPD/pin_w2.pub" "$TMPD/web2_identity.json" "$W2_PIN_SYNTH"
 
-echo "=== 4. Pin-PR containment & continuous release exclusion ==="
+# Dummy web2_identity_json + float apply_epoch + missing web2 pin fail closed
+printf '{"server_id":"dummy","boot_id":"dummy","host_key_fp":"dummy","inventory_sha256":"dummy","serve_row_id":"dummy"}' > "$TMPD/web2_dummy.json"
+assert_hold "HKG-3l: dummy web2_identity_json rejected in Stage 3" "web2_identity_schema_mismatch" \
+  web1_hostkey_verify_offhost_and_admin_ips "$TMPD/attestation_ok.json" "$TMPD/offhost_ok.json" "$TMPD/admin_ips_ok.json" "$PIN_OK" "$TMPD/web2_dummy.json" "$W2_PIN_SYNTH"
+
+jq --arg fp "$OTHER_FP" '.host_key_fp = $fp' "$TMPD/web2_identity.json" > "$TMPD/web2_wrong_fp.json"
+assert_hold "HKG-3m: web2_identity host_key_fp differing from committed web-2 pin rejected" "web2_identity_pin_mismatch" \
+  web1_hostkey_verify_offhost_and_admin_ips "$TMPD/attestation_ok.json" "$TMPD/offhost_ok.json" "$TMPD/admin_ips_ok.json" "$PIN_OK" "$TMPD/web2_wrong_fp.json" "$W2_PIN_SYNTH"
+
+sed 's/"apply_epoch": 1766656800/"apply_epoch": 1766656800.0/' "$TMPD/offhost_ok.json" > "$TMPD/off_float.json"
+assert_hold "HKG-3n: float apply_epoch rejected in Stage 3" "offhost_attestation_mismatch" \
+  web1_hostkey_verify_offhost_and_admin_ips "$TMPD/attestation_ok.json" "$TMPD/off_float.json" "$TMPD/admin_ips_ok.json" "$PIN_OK" "$TMPD/web2_identity.json" "$W2_PIN_SYNTH"
+
+echo "=== 4. Pin-PR containment, standalone ED25519 reject & live GitHub API readback ==="
 
 cat > "$TMPD/pin_pr_ok.json" <<EOF
 {
@@ -399,6 +478,11 @@ jq '.unapproved_infra_apply_runs = 1' "$TMPD/release_runs_ok.json" > "$TMPD/app_
 assert_hold "HKG-4e: unapproved infra apply run during freeze rejected" "uncontained_apply_run" \
   web1_hostkey_verify_pin_pr_containment "$TMPD/pin_pr_ok.json" "$TMPD/app_leak.json" "$W1_FP" "$PIN_OK"
 
+ED_PIN_SHA=$(sha256sum "$TMPD/pin_ed.pub" | awk '{print $1}')
+jq --arg fp "$ED_FP" --arg sha "$ED_PIN_SHA" '.pr_body_fingerprint_sha256 = $fp | .pin_file_sha256 = $sha' "$TMPD/pin_pr_ok.json" > "$TMPD/pr_ed.json"
+assert_hold "HKG-4f: standalone Stage 4 rejects ssh-ed25519 candidate pin" "pin_shape_invalid" \
+  web1_hostkey_verify_pin_pr_containment "$TMPD/pr_ed.json" "$TMPD/release_runs_ok.json" "$ED_FP" "$TMPD/pin_ed.pub"
+
 echo "=== 5. Fresh post-merge freeze revalidation ==="
 
 cat > "$TMPD/freeze_ok.json" <<'EOF'
@@ -432,10 +516,10 @@ assert_hold "HKG-5d: freeze revalidation with fallback_used=true rejected" "free
 
 echo "=== 6. Authenticated pinned 28/10 parity & 5-axis web-2 anti-substitution ==="
 
-python3 -I - "$CENSUS_JSON" "$TMPD/parity_ok.json" "$W1_FP" "$W2_FP" "$W1_BOOT_ID" "$W2_BOOT_ID" "$PIN_MERGE_SHA" "$W1_INV_SHA" "$W2_INV_SHA" <<'PY'
+python3 -I - "$CENSUS_JSON" "$TMPD/parity_ok.json" "$W1_FP" "$W2_FP" "$W1_BOOT_ID" "$W2_BOOT_ID" "$PIN_MERGE_SHA" "$W1_INV_SHA" "$W2_INV_SHA" "$W2_SYNTH_SRV" <<'PY'
 import json, sys
 census = json.loads(sys.argv[1])
-out_path, w1_fp, w2_fp, w1_boot, w2_boot, merge_sha, w1_inv, w2_inv = sys.argv[2:]
+out_path, w1_fp, w2_fp, w1_boot, w2_boot, merge_sha, w1_inv, w2_inv, w2_srv = sys.argv[2:]
 doc = {
     "verified_at": "2026-12-25T10:15:00Z",
     "web1_inventory_sha256": w1_inv,
@@ -462,7 +546,7 @@ doc = {
             "auth_mode": "pinned_host_key",
             "tofu_used": False,
             "adhoc_ssh": False,
-            "server_id": "181190882",
+            "server_id": w2_srv,
             "boot_id": w2_boot,
             "host_key_fp": w2_fp,
             "pin_merge_sha": merge_sha,
@@ -476,58 +560,57 @@ with open(out_path, "w", encoding="utf-8") as fh:
 PY
 
 assert_pass "HKG-6a: complete 28 web-1 / 10 web-2 authenticated pinned parity passes" "web1_parity=28/28 web2_parity=10/10" \
-  web1_hostkey_grade_parity "$TMPD/parity_ok.json" "$TMPD/attestation_ok.json" "$TMPD/web2_identity.json" "$W1_FP" "$PIN_MERGE_SHA" "2026-12-25T10:10:00Z" "$INFRA_DIR"
+  web1_hostkey_grade_parity "$TMPD/parity_ok.json" "$TMPD/attestation_ok.json" "$TMPD/web2_identity.json" "$W1_FP" "$PIN_MERGE_SHA" "2026-12-25T10:10:00Z" "$INFRA_DIR" "2026-12-25T10:12:00Z" "$W2_PIN_SYNTH"
 
-# Omit 1 of 28 web-1 items
 jq '.web1_items |= map(select(.resource != "terraform_data.workspaces_boot_unlock_install"))' "$TMPD/parity_ok.json" > "$TMPD/par_missing_w1.json"
 assert_hold "HKG-6b: omitting 1 of 28 web-1 items fails exact set check" "web1_parity_set_mismatch" \
-  web1_hostkey_grade_parity "$TMPD/par_missing_w1.json" "$TMPD/attestation_ok.json" "$TMPD/web2_identity.json" "$W1_FP" "$PIN_MERGE_SHA" "2026-12-25T10:10:00Z" "$INFRA_DIR"
+  web1_hostkey_grade_parity "$TMPD/par_missing_w1.json" "$TMPD/attestation_ok.json" "$TMPD/web2_identity.json" "$W1_FP" "$PIN_MERGE_SHA" "2026-12-25T10:10:00Z" "$INFRA_DIR" "2026-12-25T10:12:00Z" "$W2_PIN_SYNTH"
 
-# Duplicate 1 web-1 item to keep count 28 while dropping another
 jq '.web1_items |= (map(select(.resource != "terraform_data.workspaces_boot_unlock_install")) + [.[0]])' "$TMPD/parity_ok.json" > "$TMPD/par_dup_w1.json"
 assert_hold "HKG-6c: duplicated web-1 item masking missing resource rejected" "web1_parity_duplicate_or_missing" \
-  web1_hostkey_grade_parity "$TMPD/par_dup_w1.json" "$TMPD/attestation_ok.json" "$TMPD/web2_identity.json" "$W1_FP" "$PIN_MERGE_SHA" "2026-12-25T10:10:00Z" "$INFRA_DIR"
+  web1_hostkey_grade_parity "$TMPD/par_dup_w1.json" "$TMPD/attestation_ok.json" "$TMPD/web2_identity.json" "$W1_FP" "$PIN_MERGE_SHA" "2026-12-25T10:10:00Z" "$INFRA_DIR" "2026-12-25T10:12:00Z" "$W2_PIN_SYNTH"
 
-# Omit 1 of 10 web-2 items
 jq '.web2_items |= map(select(.resource != "terraform_data.root_authorized_keys_web2"))' "$TMPD/parity_ok.json" > "$TMPD/par_missing_w2.json"
 assert_hold "HKG-6d: omitting 1 of 10 web-2 items fails exact set check" "web2_parity_set_mismatch" \
-  web1_hostkey_grade_parity "$TMPD/par_missing_w2.json" "$TMPD/attestation_ok.json" "$TMPD/web2_identity.json" "$W1_FP" "$PIN_MERGE_SHA" "2026-12-25T10:10:00Z" "$INFRA_DIR"
+  web1_hostkey_grade_parity "$TMPD/par_missing_w2.json" "$TMPD/attestation_ok.json" "$TMPD/web2_identity.json" "$W1_FP" "$PIN_MERGE_SHA" "2026-12-25T10:10:00Z" "$INFRA_DIR" "2026-12-25T10:12:00Z" "$W2_PIN_SYNTH"
 
-# TOFU / adhoc_ssh / pre-merge parity item rejected
 jq '.web1_items[0].tofu_used = true' "$TMPD/parity_ok.json" > "$TMPD/par_tofu.json"
 assert_hold "HKG-6e: parity item with tofu_used=true rejected" "parity_item_invalid" \
-  web1_hostkey_grade_parity "$TMPD/par_tofu.json" "$TMPD/attestation_ok.json" "$TMPD/web2_identity.json" "$W1_FP" "$PIN_MERGE_SHA" "2026-12-25T10:10:00Z" "$INFRA_DIR"
+  web1_hostkey_grade_parity "$TMPD/par_tofu.json" "$TMPD/attestation_ok.json" "$TMPD/web2_identity.json" "$W1_FP" "$PIN_MERGE_SHA" "2026-12-25T10:10:00Z" "$INFRA_DIR" "2026-12-25T10:12:00Z" "$W2_PIN_SYNTH"
 
 jq '.web1_items[0].adhoc_ssh = true' "$TMPD/parity_ok.json" > "$TMPD/par_adhoc.json"
 assert_hold "HKG-6f: parity item with adhoc_ssh=true rejected" "parity_item_invalid" \
-  web1_hostkey_grade_parity "$TMPD/par_adhoc.json" "$TMPD/attestation_ok.json" "$TMPD/web2_identity.json" "$W1_FP" "$PIN_MERGE_SHA" "2026-12-25T10:10:00Z" "$INFRA_DIR"
+  web1_hostkey_grade_parity "$TMPD/par_adhoc.json" "$TMPD/attestation_ok.json" "$TMPD/web2_identity.json" "$W1_FP" "$PIN_MERGE_SHA" "2026-12-25T10:10:00Z" "$INFRA_DIR" "2026-12-25T10:12:00Z" "$W2_PIN_SYNTH"
 
 jq '.web1_items[0].verified_at = "2026-12-25T10:09:00Z"' "$TMPD/parity_ok.json" > "$TMPD/par_premerge.json"
 assert_hold "HKG-6g: parity item verified before pin merge rejected" "parity_item_pre_merge" \
-  web1_hostkey_grade_parity "$TMPD/par_premerge.json" "$TMPD/attestation_ok.json" "$TMPD/web2_identity.json" "$W1_FP" "$PIN_MERGE_SHA" "2026-12-25T10:10:00Z" "$INFRA_DIR"
+  web1_hostkey_grade_parity "$TMPD/par_premerge.json" "$TMPD/attestation_ok.json" "$TMPD/web2_identity.json" "$W1_FP" "$PIN_MERGE_SHA" "2026-12-25T10:10:00Z" "$INFRA_DIR" "2026-12-25T10:12:00Z" "$W2_PIN_SYNTH"
 
-# 5-axis web-2 -> web-1 anti-substitution tests
+jq '.web1_items[0].verified_at = "2026-12-25T10:11:00Z"' "$TMPD/parity_ok.json" > "$TMPD/par_prefrz.json"
+assert_hold "HKG-6g2: parity item verified before post-merge freeze revalidation rejected" "parity_item_pre_freeze_revalidation" \
+  web1_hostkey_grade_parity "$TMPD/par_prefrz.json" "$TMPD/attestation_ok.json" "$TMPD/web2_identity.json" "$W1_FP" "$PIN_MERGE_SHA" "2026-12-25T10:10:00Z" "$INFRA_DIR" "2026-12-25T10:12:00Z" "$W2_PIN_SYNTH"
+
 jq --arg fp "$W2_FP" '.web1_items[0].host_key_fp = $fp' "$TMPD/parity_ok.json" > "$TMPD/par_sub_fp.json"
 assert_hold "HKG-6h: web-2 host_key_fp substituted in web-1 parity rejected" "web2_substitution_detected" \
-  web1_hostkey_grade_parity "$TMPD/par_sub_fp.json" "$TMPD/attestation_ok.json" "$TMPD/web2_identity.json" "$W1_FP" "$PIN_MERGE_SHA" "2026-12-25T10:10:00Z" "$INFRA_DIR"
+  web1_hostkey_grade_parity "$TMPD/par_sub_fp.json" "$TMPD/attestation_ok.json" "$TMPD/web2_identity.json" "$W1_FP" "$PIN_MERGE_SHA" "2026-12-25T10:10:00Z" "$INFRA_DIR" "2026-12-25T10:12:00Z" "$W2_PIN_SYNTH"
 
 jq --arg b "$W2_BOOT_ID" '.web1_items[0].boot_id = $b' "$TMPD/parity_ok.json" > "$TMPD/par_sub_boot.json"
 assert_hold "HKG-6i: web-2 boot_id substituted in web-1 parity rejected" "web2_substitution_detected" \
-  web1_hostkey_grade_parity "$TMPD/par_sub_boot.json" "$TMPD/attestation_ok.json" "$TMPD/web2_identity.json" "$W1_FP" "$PIN_MERGE_SHA" "2026-12-25T10:10:00Z" "$INFRA_DIR"
+  web1_hostkey_grade_parity "$TMPD/par_sub_boot.json" "$TMPD/attestation_ok.json" "$TMPD/web2_identity.json" "$W1_FP" "$PIN_MERGE_SHA" "2026-12-25T10:10:00Z" "$INFRA_DIR" "2026-12-25T10:12:00Z" "$W2_PIN_SYNTH"
 
-jq '.web1_items[0].server_id = "181190882"' "$TMPD/parity_ok.json" > "$TMPD/par_sub_srv.json"
+jq --arg s "$W2_SYNTH_SRV" '.web1_items[0].server_id = $s' "$TMPD/parity_ok.json" > "$TMPD/par_sub_srv.json"
 assert_hold "HKG-6j: web-2 server_id substituted in web-1 parity rejected" "web2_substitution_detected" \
-  web1_hostkey_grade_parity "$TMPD/par_sub_srv.json" "$TMPD/attestation_ok.json" "$TMPD/web2_identity.json" "$W1_FP" "$PIN_MERGE_SHA" "2026-12-25T10:10:00Z" "$INFRA_DIR"
+  web1_hostkey_grade_parity "$TMPD/par_sub_srv.json" "$TMPD/attestation_ok.json" "$TMPD/web2_identity.json" "$W1_FP" "$PIN_MERGE_SHA" "2026-12-25T10:10:00Z" "$INFRA_DIR" "2026-12-25T10:12:00Z" "$W2_PIN_SYNTH"
 
 jq --arg inv "$W2_INV_SHA" '.web1_inventory_sha256 = $inv' "$TMPD/parity_ok.json" > "$TMPD/par_sub_inv.json"
 assert_hold "HKG-6k: web-2 inventory_sha256 substituted for web-1 rejected" "web2_substitution_detected" \
-  web1_hostkey_grade_parity "$TMPD/par_sub_inv.json" "$TMPD/attestation_ok.json" "$TMPD/web2_identity.json" "$W1_FP" "$PIN_MERGE_SHA" "2026-12-25T10:10:00Z" "$INFRA_DIR"
+  web1_hostkey_grade_parity "$TMPD/par_sub_inv.json" "$TMPD/attestation_ok.json" "$TMPD/web2_identity.json" "$W1_FP" "$PIN_MERGE_SHA" "2026-12-25T10:10:00Z" "$INFRA_DIR" "2026-12-25T10:12:00Z" "$W2_PIN_SYNTH"
 
 jq '.web1_serve_row_id = "serve-row-web2-001"' "$TMPD/parity_ok.json" > "$TMPD/par_sub_serve.json"
 assert_hold "HKG-6l: web-2 serve_row_id substituted for web-1 rejected" "web2_substitution_detected" \
-  web1_hostkey_grade_parity "$TMPD/par_sub_serve.json" "$TMPD/attestation_ok.json" "$TMPD/web2_identity.json" "$W1_FP" "$PIN_MERGE_SHA" "2026-12-25T10:10:00Z" "$INFRA_DIR"
+  web1_hostkey_grade_parity "$TMPD/par_sub_serve.json" "$TMPD/attestation_ok.json" "$TMPD/web2_identity.json" "$W1_FP" "$PIN_MERGE_SHA" "2026-12-25T10:10:00Z" "$INFRA_DIR" "2026-12-25T10:12:00Z" "$W2_PIN_SYNTH"
 
-echo "=== 7. Full 7-stage chronology grading & mutation controls ==="
+echo "=== 7. Chronology grading, live GitHub API readback & mutation controls ==="
 
 jq -n \
   --arg att_at "2026-12-25T10:01:00Z" \
@@ -549,27 +632,84 @@ jq -n \
     parity: $par[0]
   }' > "$TMPD/bundle_ok.json"
 
-assert_pass "HKG-7a: full 7-stage post-R chronology emits ELIGIBLE_FOR_SERVE_GATE" "VERDICT=ELIGIBLE_FOR_SERVE_GATE" \
-  web1_hostkey_grade_chronology "$TMPD/bundle_ok.json" "$TMPD/attestation_ok.json" "$PIN_OK" "$TMPD/web2_identity.json" "$INFRA_DIR"
+assert_pass "HKG-7a: full 7-stage post_r_parity_verify emits ELIGIBLE_FOR_SERVE_GATE" "VERDICT=ELIGIBLE_FOR_SERVE_GATE" \
+  web1_hostkey_grade_chronology "$TMPD/bundle_ok.json" "$TMPD/attestation_ok.json" "$PIN_OK" "$TMPD/web2_identity.json" "$INFRA_DIR" "post_r_parity_verify" "$W1_FP" "14999" "2026-12-25T10:20:00Z" "$W2_PIN_SYNTH"
 
-# Invert timestamp ordering (admin_ips compared before offhost emitted)
+jq 'del(.freeze_revalidation, .parity)' "$TMPD/bundle_ok.json" > "$TMPD/bundle_pin_stage.json"
+assert_pass "HKG-7a2: 4-stage post_r_pin_verify emits PIN_VERIFIED_AWAITING_PARITY" "VERDICT=PIN_VERIFIED_AWAITING_PARITY" \
+  web1_hostkey_grade_chronology "$TMPD/bundle_pin_stage.json" "$TMPD/attestation_ok.json" "$PIN_OK" "$TMPD/web2_identity.json" "$INFRA_DIR" "post_r_pin_verify" "$W1_FP" "14999" "2026-12-25T10:20:00Z" "$W2_PIN_SYNTH"
+
 jq '.admin_ips_comparison.compared_at = "2026-12-25T10:01:30Z"' "$TMPD/bundle_ok.json" > "$TMPD/bundle_inv_ts.json"
 assert_hold "HKG-7b: inverted chronology timestamps (admin_ips < offhost) rejected" "chronology_order_violation" \
-  web1_hostkey_grade_chronology "$TMPD/bundle_inv_ts.json" "$TMPD/attestation_ok.json" "$PIN_OK" "$TMPD/web2_identity.json" "$INFRA_DIR"
+  web1_hostkey_grade_chronology "$TMPD/bundle_inv_ts.json" "$TMPD/attestation_ok.json" "$PIN_OK" "$TMPD/web2_identity.json" "$INFRA_DIR" "post_r_parity_verify" "$W1_FP" "14999" "2026-12-25T10:20:00Z" "$W2_PIN_SYNTH"
 
-# Library-copy mutation controls (cmp -s verified)
-sed 's/web2_substitution_detected/DISABLED_SUB_CHECK/g; s/if w1_fp == w2_fp or/if False and/g' "$GATE_LIB" > "$TMPD/mut_sub.sh"
+assert_hold "HKG-7b2: manifest expected_fp mismatch rejected by chronology grader" "manifest_fingerprint_mismatch" \
+  web1_hostkey_grade_chronology "$TMPD/bundle_ok.json" "$TMPD/attestation_ok.json" "$PIN_OK" "$TMPD/web2_identity.json" "$INFRA_DIR" "post_r_parity_verify" "$OTHER_FP" "14999" "2026-12-25T10:20:00Z" "$W2_PIN_SYNTH"
+
+assert_hold "HKG-7b3: stale inner evidence (>24h older than manifest collected_at) rejected" "evidence_timestamp_stale_vs_manifest" \
+  web1_hostkey_grade_chronology "$TMPD/bundle_ok.json" "$TMPD/attestation_ok.json" "$PIN_OK" "$TMPD/web2_identity.json" "$INFRA_DIR" "post_r_parity_verify" "$W1_FP" "14999" "2026-12-27T10:20:00Z" "$W2_PIN_SYNTH"
+
+# Live GitHub API readback verifier fixtures
+cat > "$TMPD/live_pr_ok.json" <<EOF
+{"number":14999,"state":"closed","merged":true,"base":{"ref":"main"},"changed_files":1,"merge_commit_sha":"$PIN_MERGE_SHA","merged_at":"2026-12-25T10:10:00Z","body":"Reviewed pin PR fingerprint: $W1_FP"}
+EOF
+cat > "$TMPD/live_files_ok.json" <<'EOF'
+[{"filename":"apps/web-platform/infra/web-1-ssh-host-key.pub","status":"modified"}]
+EOF
+cat > "$TMPD/live_checks_ok.json" <<'EOF'
+[{"name":"CI","status":"completed","conclusion":"success"}]
+EOF
+cat > "$TMPD/live_compare_ok.json" <<'EOF'
+{"status":"identical"}
+EOF
+cat > "$TMPD/live_runs_ok.json" <<'EOF'
+[{"id":1,"status":"completed","conclusion":"success","created_at":"2026-12-25T09:00:00Z"},{"id":2,"status":"completed","conclusion":"skipped","created_at":"2026-12-25T10:10:05Z"}]
+EOF
+
+assert_pass "HKG-7d: live GitHub API readback passes when PR, files, checks, ancestry, and runs align" "PASS stage=live_readback" \
+  web1_hostkey_verify_live_pin_pr_readback "$TMPD/live_pr_ok.json" "$TMPD/live_files_ok.json" "$TMPD/live_checks_ok.json" "$TMPD/live_compare_ok.json" "$TMPD/live_runs_ok.json" "$TMPD/bundle_ok.json" "$W1_FP" "14999"
+
+jq '.base.ref = "staging"' "$TMPD/live_pr_ok.json" > "$TMPD/live_pr_base.json"
+assert_hold "HKG-7e: live pin PR merged into non-main branch rejected" "live_pr_wrong_base_branch" \
+  web1_hostkey_verify_live_pin_pr_readback "$TMPD/live_pr_base.json" "$TMPD/live_files_ok.json" "$TMPD/live_checks_ok.json" "$TMPD/live_compare_ok.json" "$TMPD/live_runs_ok.json" "$TMPD/bundle_ok.json" "$W1_FP" "14999"
+
+jq '.merge_commit_sha = "3333333333333333333333333333333333333333"' "$TMPD/live_pr_ok.json" > "$TMPD/live_pr_sha.json"
+assert_hold "HKG-7f: live pin PR merge_commit_sha mismatch vs evidence rejected" "live_pr_merge_sha_mismatch" \
+  web1_hostkey_verify_live_pin_pr_readback "$TMPD/live_pr_sha.json" "$TMPD/live_files_ok.json" "$TMPD/live_checks_ok.json" "$TMPD/live_compare_ok.json" "$TMPD/live_runs_ok.json" "$TMPD/bundle_ok.json" "$W1_FP" "14999"
+
+jq '.[0].status = "renamed" | .[0].previous_filename = "apps/web-platform/infra/other.pub"' "$TMPD/live_files_ok.json" > "$TMPD/live_files_ren.json"
+assert_hold "HKG-7g: live pin PR rename smuggling rejected" "live_pr_files_violation" \
+  web1_hostkey_verify_live_pin_pr_readback "$TMPD/live_pr_ok.json" "$TMPD/live_files_ren.json" "$TMPD/live_checks_ok.json" "$TMPD/live_compare_ok.json" "$TMPD/live_runs_ok.json" "$TMPD/bundle_ok.json" "$W1_FP" "14999"
+
+jq '.[0].conclusion = "failure"' "$TMPD/live_checks_ok.json" > "$TMPD/live_checks_fail.json"
+assert_hold "HKG-7h: live pin PR failed check-run rejected" "live_pr_checks_not_concluded" \
+  web1_hostkey_verify_live_pin_pr_readback "$TMPD/live_pr_ok.json" "$TMPD/live_files_ok.json" "$TMPD/live_checks_fail.json" "$TMPD/live_compare_ok.json" "$TMPD/live_runs_ok.json" "$TMPD/bundle_ok.json" "$W1_FP" "14999"
+
+printf '{"status":"behind"}' > "$TMPD/live_compare_behind.json"
+assert_hold "HKG-7i: live pin PR merge commit not ancestor of HEAD rejected" "live_pr_merge_not_ancestor_of_head" \
+  web1_hostkey_verify_live_pin_pr_readback "$TMPD/live_pr_ok.json" "$TMPD/live_files_ok.json" "$TMPD/live_checks_ok.json" "$TMPD/live_compare_behind.json" "$TMPD/live_runs_ok.json" "$TMPD/bundle_ok.json" "$W1_FP" "14999"
+
+printf '[{"id":9,"status":"waiting","conclusion":null,"created_at":"2026-12-25T10:11:00Z"}]' > "$TMPD/live_runs_waiting.json"
+assert_hold "HKG-7j: live workflow run in waiting status rejected" "live_uncontained_active_run" \
+  web1_hostkey_verify_live_pin_pr_readback "$TMPD/live_pr_ok.json" "$TMPD/live_files_ok.json" "$TMPD/live_checks_ok.json" "$TMPD/live_compare_ok.json" "$TMPD/live_runs_waiting.json" "$TMPD/bundle_ok.json" "$W1_FP" "14999"
+
+printf '[{"id":10,"status":"completed","conclusion":"success","created_at":"2026-12-25T10:10:05Z"}]' > "$TMPD/live_runs_leaked.json"
+assert_hold "HKG-7k: completed non-skipped release/apply run during freeze window rejected" "live_uncontained_freeze_window_run" \
+  web1_hostkey_verify_live_pin_pr_readback "$TMPD/live_pr_ok.json" "$TMPD/live_files_ok.json" "$TMPD/live_checks_ok.json" "$TMPD/live_compare_ok.json" "$TMPD/live_runs_leaked.json" "$TMPD/bundle_ok.json" "$W1_FP" "14999"
+
+# Library-copy mutation controls (cmp -s verified, condition-only mutation with exact PASS oracle)
+sed 's/if w1_fp == w2_fp or .*:/if False:/' "$GATE_LIB" > "$TMPD/mut_sub.sh"
 CASES=$((CASES + 1))
 if cmp -s "$GATE_LIB" "$TMPD/mut_sub.sh"; then
   fail "HKG-MUT1: substitution mutant did not alter gate library"
 else
   mut_rc=0
-  mut_out=$(bash -c 'set -euo pipefail; source "$1"; web1_hostkey_grade_parity "$2" "$3" "$4" "$5" "$6" "$7" "$8"' _ \
-    "$TMPD/mut_sub.sh" "$TMPD/par_sub_inv.json" "$TMPD/attestation_ok.json" "$TMPD/web2_identity.json" "$W1_FP" "$PIN_MERGE_SHA" "2026-12-25T10:10:00Z" "$INFRA_DIR" 2>&1) || mut_rc=$?
-  if [[ "$mut_rc" -eq 0 || "$mut_out" != *"web2_substitution_detected"* ]]; then
-    pass "HKG-MUT1: cmp-verified mutant neutering web-2 anti-substitution changes oracle verdict"
+  mut_out=$(bash -c 'set -euo pipefail; source "$1"; web1_hostkey_grade_parity "$2" "$3" "$4" "$5" "$6" "$7" "$8" "$9" "${10}"' _ \
+    "$TMPD/mut_sub.sh" "$TMPD/par_sub_inv.json" "$TMPD/attestation_ok.json" "$TMPD/web2_identity.json" "$W1_FP" "$PIN_MERGE_SHA" "2026-12-25T10:10:00Z" "$INFRA_DIR" "2026-12-25T10:12:00Z" "$W2_PIN_SYNTH" 2>&1) || mut_rc=$?
+  if [[ "$mut_rc" -eq 0 && "$mut_out" == *"PASS stage=parity"* ]]; then
+    pass "HKG-MUT1: cmp-verified condition-only mutant neutering web-2 anti-substitution flips verdict to PASS"
   else
-    fail "HKG-MUT1: substitution mutant unexpectedly kept exact failure (rc=$mut_rc out='$mut_out')"
+    fail "HKG-MUT1: substitution mutant did not cleanly flip verdict to PASS (rc=$mut_rc out='$mut_out')"
   fi
 fi
 

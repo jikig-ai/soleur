@@ -808,6 +808,7 @@ def check_semantic_allowlist(manifest: dict[str, Any]) -> None:
                 "pin_pr_number",
                 "expected_fingerprint_sha256",
                 "admin_ips_vantage_ipv4",
+                "web2_identity_sha256",
                 "allow_tofu",
                 "expected_web1_provisioners",
                 "expected_web2_provisioners",
@@ -833,6 +834,12 @@ def check_semantic_allowlist(manifest: dict[str, Any]) -> None:
                 inputs["admin_ips_vantage_ipv4"],
                 "semantic_allowlist",
                 "HOSTKEY_CAPTURE admin_ips_vantage_ipv4",
+            )
+            _require_regex(
+                inputs["web2_identity_sha256"],
+                HEX64_RE,
+                "semantic_allowlist",
+                "HOSTKEY_CAPTURE web2_identity_sha256",
             )
         if inputs["pin_path"] != CANONICAL_HOSTKEY_PIN_PATH:
             raise ManifestError(
@@ -898,6 +905,7 @@ def main(argv: list[str]) -> int:
     p_gr.add_argument("--eligibility-file", default=None)
     p_gr.add_argument("--attestation-file", default=None)
     p_gr.add_argument("--evidence-file", default=None)
+    p_gr.add_argument("--web2-identity-file", default=None)
     p_gr.add_argument("--graded-plan-sha256", default=None)
     p_gr.add_argument("--applied-plan-sha256", default=None)
     p_gr.add_argument("--now", default=None)
@@ -1016,7 +1024,11 @@ def main(argv: list[str]) -> int:
                     mismatches.append("app_image_digest")
                 if att["new_hetzner_image_id"] != ident["hetzner_image_id"]:
                     mismatches.append("new_hetzner_image_id")
+                if att["provider_pins"] != ident["provider_pins"]:
+                    mismatches.append("provider_pins")
                 if manifest["phase"] == "HOSTKEY_CAPTURE":
+                    if att["host_name"] not in {"web-1", "soleur-web-1"}:
+                        mismatches.append("host_name")
                     if att["primary_ip"]["address"] != manifest["command"]["inputs"]["admin_ips_vantage_ipv4"]:
                         mismatches.append("primary_ip.address")
                 if mismatches:
@@ -1032,6 +1044,39 @@ def main(argv: list[str]) -> int:
                     raise ManifestError(
                         "evidence_hash_mismatch",
                         f"sha256(jcs(evidence)) {ev_sha} != evidence_bundle.bundle_sha256 {want_ev_sha}",
+                    )
+                if manifest["phase"] == "HOSTKEY_CAPTURE":
+                    if type(ev_parsed) is not dict:
+                        raise ManifestError(
+                            "evidence_manifest_mismatch",
+                            "HOSTKEY_CAPTURE evidence must be an object",
+                        )
+                    hk_in = manifest["command"]["inputs"]
+                    off_ev = ev_parsed.get("offhost_emission")
+                    adm_ev = ev_parsed.get("admin_ips_comparison")
+                    pr_ev = ev_parsed.get("pin_pr")
+                    if (
+                        type(off_ev) is not dict
+                        or type(adm_ev) is not dict
+                        or type(pr_ev) is not dict
+                        or off_ev.get("fingerprint_sha256") != hk_in["expected_fingerprint_sha256"]
+                        or adm_ev.get("fingerprint_sha256") != hk_in["expected_fingerprint_sha256"]
+                        or adm_ev.get("target_ipv4") != hk_in["admin_ips_vantage_ipv4"]
+                        or pr_ev.get("pr_body_fingerprint_sha256") != hk_in["expected_fingerprint_sha256"]
+                        or pr_ev.get("pr_number") != hk_in["pin_pr_number"]
+                    ):
+                        raise ManifestError(
+                            "evidence_manifest_mismatch",
+                            "HOSTKEY_CAPTURE evidence fingerprint, vantage IPv4, or pin_pr_number disagrees with manifest inputs",
+                        )
+            if args.web2_identity_file is not None:
+                w2_parsed = strict_parse_bytes(_read_bytes(args.web2_identity_file))
+                w2_sha = hashlib.sha256(jcs_canonicalize(w2_parsed)).hexdigest()
+                want_w2_sha = manifest["command"]["inputs"].get("web2_identity_sha256")
+                if want_w2_sha is None or w2_sha != want_w2_sha:
+                    raise ManifestError(
+                        "web2_identity_hash_mismatch",
+                        f"sha256(jcs(web2_identity)) {w2_sha} != command.inputs.web2_identity_sha256 {want_w2_sha!r}",
                     )
 
             if args.graded_plan_sha256 is not None or args.applied_plan_sha256 is not None:

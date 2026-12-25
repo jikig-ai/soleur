@@ -42,7 +42,7 @@ _cm_floor() {
   local rc="${_cm_rc:-0}"
   assert_fixture_dir "$TMPD"
   rm -rf -- "$TMPD"
-  MIN_CASES=99
+  MIN_CASES=107
   if [[ "$rc" -eq 0 && $((PASS + FAIL)) -ne "$CASES" ]]; then
     printf 'test-command-manifest: FAIL (counter conservation violated: PASS=%d FAIL=%d CASES=%d)\n' "$PASS" "$FAIL" "$CASES" >&2
     exit 1
@@ -518,13 +518,31 @@ assert_cm_reject "ATT-1e: primary_render.volume_id != volume_id rejected" "volum
 
 echo "=== 4b. HOSTKEY_PREP & HOSTKEY_CAPTURE multi-phase allowlist & kind isolation ==="
 
-# Synthesized evidence JSON and its exact JCS SHA-256
-cat > "$TMPD/hk_evidence.json" <<'EOF'
-{"stage":"hostkey_evidence","verified":true,"items":38}
-EOF
-HK_EV_SHA=$(python3 -I "$CM_PY" canonicalize "$TMPD/hk_evidence.json" | sha256sum | awk '{print $1}')
-ATT_SHA=$(python3 -I "$CM_PY" canonicalize "$TMPD/attestation.json" | sha256sum | awk '{print $1}')
+# Synthesized prep evidence, capture evidence, and web-2 identity JSON with exact JCS SHA-256
 SYNTH_FP="SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+cat > "$TMPD/hk_prep_evidence.json" <<'EOF'
+{"prep_ready":true,"non_dial_verified":true,"tofu_disabled":true,"freeze_exclusion_configured":true,"verified_at":"2026-12-23T11:30:00Z"}
+EOF
+cat > "$TMPD/hk_evidence.json" <<EOF
+{
+  "offhost_emission": {"fingerprint_sha256": "$SYNTH_FP"},
+  "admin_ips_comparison": {"fingerprint_sha256": "$SYNTH_FP", "target_ipv4": "198.51.100.10"},
+  "pin_pr": {"pr_number": 14999, "pr_body_fingerprint_sha256": "$SYNTH_FP"}
+}
+EOF
+cat > "$TMPD/hk_web2_id.json" <<'EOF'
+{
+  "server_id": "200000002",
+  "boot_id": "66666666-7777-4888-8999-aaaaaaaaaaaa",
+  "host_key_fp": "SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+  "inventory_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+  "serve_row_id": "serve-row-web2-001"
+}
+EOF
+HK_PREP_EV_SHA=$(python3 -I "$CM_PY" canonicalize "$TMPD/hk_prep_evidence.json" | sha256sum | awk '{print $1}')
+HK_EV_SHA=$(python3 -I "$CM_PY" canonicalize "$TMPD/hk_evidence.json" | sha256sum | awk '{print $1}')
+HK_W2_SHA=$(python3 -I "$CM_PY" canonicalize "$TMPD/hk_web2_id.json" | sha256sum | awk '{print $1}')
+ATT_SHA=$(python3 -I "$CM_PY" canonicalize "$TMPD/attestation.json" | sha256sum | awk '{print $1}')
 
 cat > "$TMPD/manifest_hk_prep.json" <<EOF
 {
@@ -561,7 +579,7 @@ cat > "$TMPD/manifest_hk_prep.json" <<EOF
   },
   "evidence_bundle": {
     "bundle_id": "hk-prep-2026-12-25",
-    "bundle_sha256": "$HK_EV_SHA",
+    "bundle_sha256": "$HK_PREP_EV_SHA",
     "collected_at": "2026-12-23T11:30:00Z",
     "valid_until": "2026-12-23T18:00:00Z"
   },
@@ -588,7 +606,7 @@ rc=0
 out=$(python3 -I "$CM_PY" grade "$TMPD/manifest_hk_prep.json" \
   --expected-sha256 "$d_hkp1" --phase HOSTKEY_PREP --expected-kind hostkey_verify \
   --commit-sha "$COMMIT_SHA" --workflow-sha256 "$WF_SHA" \
-  --evidence-file "$TMPD/hk_evidence.json" --now "$NOW_FRESH" 2>&1) || rc=$?
+  --evidence-file "$TMPD/hk_prep_evidence.json" --now "$NOW_FRESH" 2>&1) || rc=$?
 CASES=$((CASES + 1))
 if [[ "$rc" -eq 0 && "$out" == *"PASS phase=HOSTKEY_PREP"* ]]; then
   pass "HK-1b: HOSTKEY_PREP full grade passes with --expected-kind hostkey_verify and --evidence-file"
@@ -612,6 +630,7 @@ cat > "$TMPD/manifest_hk_cap.json" <<EOF
       "pin_pr_number": 14999,
       "expected_fingerprint_sha256": "$SYNTH_FP",
       "admin_ips_vantage_ipv4": "198.51.100.10",
+      "web2_identity_sha256": "$HK_W2_SHA",
       "allow_tofu": false,
       "expected_web1_provisioners": 28,
       "expected_web2_provisioners": 10
@@ -650,12 +669,28 @@ out=$(python3 -I "$CM_PY" grade "$TMPD/manifest_hk_cap.json" \
   --expected-sha256 "$d_hkc" --phase HOSTKEY_CAPTURE --expected-kind hostkey_verify \
   --commit-sha "$COMMIT_SHA" --workflow-sha256 "$WF_SHA" \
   --attestation-file "$TMPD/attestation.json" \
-  --evidence-file "$TMPD/hk_evidence.json" --now "$NOW_FRESH" 2>&1) || rc=$?
+  --evidence-file "$TMPD/hk_evidence.json" \
+  --web2-identity-file "$TMPD/hk_web2_id.json" --now "$NOW_FRESH" 2>&1) || rc=$?
 CASES=$((CASES + 1))
 if [[ "$rc" -eq 0 && "$out" == *"PASS phase=HOSTKEY_CAPTURE"* ]]; then
-  pass "HK-1c (must-PASS non-canonical): HOSTKEY_CAPTURE passes with RFC 5737 198.51.100.10 + attestation + evidence bindings"
+  pass "HK-1c (must-PASS non-canonical): HOSTKEY_CAPTURE passes with RFC 5737 198.51.100.10 + attestation + evidence + web2 bindings"
 else
   fail "HK-1c: expected PASS, got rc=$rc out='$out'"
+fi
+
+# post_r_pin_verify stage also accepted
+jq '.command.inputs.stage = "post_r_pin_verify"' "$TMPD/manifest_hk_cap.json" > "$TMPD/manifest_hk_pin_stage.json"
+d_hkpst=$(python3 -I "$CM_PY" digest "$TMPD/manifest_hk_pin_stage.json")
+rc=0
+out=$(python3 -I "$CM_PY" grade "$TMPD/manifest_hk_pin_stage.json" \
+  --expected-sha256 "$d_hkpst" --phase HOSTKEY_CAPTURE --expected-kind hostkey_verify \
+  --attestation-file "$TMPD/attestation.json" --evidence-file "$TMPD/hk_evidence.json" \
+  --web2-identity-file "$TMPD/hk_web2_id.json" --now "$NOW_FRESH" 2>&1) || rc=$?
+CASES=$((CASES + 1))
+if [[ "$rc" -eq 0 && "$out" == *"PASS phase=HOSTKEY_CAPTURE"* ]]; then
+  pass "HK-1d: HOSTKEY_CAPTURE stage=post_r_pin_verify passes"
+else
+  fail "HK-1d: expected PASS, got rc=$rc out='$out'"
 fi
 
 # Cross-kind isolation
@@ -732,6 +767,51 @@ EOF
 assert_cm_reject "HK-4f: --evidence-file JCS SHA-256 mismatch rejected" "evidence_hash_mismatch" \
   grade "$TMPD/manifest_hk_cap.json" --expected-sha256 "$d_hkc" --phase HOSTKEY_CAPTURE --expected-kind hostkey_verify \
   --attestation-file "$TMPD/attestation.json" --evidence-file "$TMPD/hk_evidence_bad.json" --now "$NOW_FRESH"
+
+# Manifest-to-evidence semantic binding + web2_identity hash + provider_pins + pin_pr_number edge cases
+jq '.offhost_emission.fingerprint_sha256 = "SHA256:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"' "$TMPD/hk_evidence.json" > "$TMPD/hk_ev_fp_mm.json"
+HK_EV_FPMM_SHA=$(python3 -I "$CM_PY" canonicalize "$TMPD/hk_ev_fp_mm.json" | sha256sum | awk '{print $1}')
+jq --arg sha "$HK_EV_FPMM_SHA" '.evidence_bundle.bundle_sha256 = $sha' "$TMPD/manifest_hk_cap.json" > "$TMPD/m_hkc_fpmm.json"
+d_hkc_fpmm=$(python3 -I "$CM_PY" digest "$TMPD/m_hkc_fpmm.json")
+assert_cm_reject "HK-4g: HOSTKEY_CAPTURE evidence fingerprint mismatch vs manifest rejected even with valid bundle_sha256" "evidence_manifest_mismatch" \
+  grade "$TMPD/m_hkc_fpmm.json" --expected-sha256 "$d_hkc_fpmm" --phase HOSTKEY_CAPTURE --expected-kind hostkey_verify \
+  --attestation-file "$TMPD/attestation.json" --evidence-file "$TMPD/hk_ev_fp_mm.json" --web2-identity-file "$TMPD/hk_web2_id.json" --now "$NOW_FRESH"
+
+jq '.pin_pr.pr_number = 15000' "$TMPD/hk_evidence.json" > "$TMPD/hk_ev_pr_mm.json"
+HK_EV_PRMM_SHA=$(python3 -I "$CM_PY" canonicalize "$TMPD/hk_ev_pr_mm.json" | sha256sum | awk '{print $1}')
+jq --arg sha "$HK_EV_PRMM_SHA" '.evidence_bundle.bundle_sha256 = $sha' "$TMPD/manifest_hk_cap.json" > "$TMPD/m_hkc_prmm.json"
+d_hkc_prmm=$(python3 -I "$CM_PY" digest "$TMPD/m_hkc_prmm.json")
+assert_cm_reject "HK-4h: HOSTKEY_CAPTURE evidence pin_pr.pr_number mismatch vs manifest rejected" "evidence_manifest_mismatch" \
+  grade "$TMPD/m_hkc_prmm.json" --expected-sha256 "$d_hkc_prmm" --phase HOSTKEY_CAPTURE --expected-kind hostkey_verify \
+  --attestation-file "$TMPD/attestation.json" --evidence-file "$TMPD/hk_ev_pr_mm.json" --web2-identity-file "$TMPD/hk_web2_id.json" --now "$NOW_FRESH"
+
+jq '.server_id = "200000099"' "$TMPD/hk_web2_id.json" > "$TMPD/hk_web2_swapped.json"
+assert_cm_reject "HK-4i: swapped --web2-identity-file rejected by web2_identity_sha256 pin" "web2_identity_hash_mismatch" \
+  grade "$TMPD/manifest_hk_cap.json" --expected-sha256 "$d_hkc" --phase HOSTKEY_CAPTURE --expected-kind hostkey_verify \
+  --attestation-file "$TMPD/attestation.json" --evidence-file "$TMPD/hk_evidence.json" --web2-identity-file "$TMPD/hk_web2_swapped.json" --now "$NOW_FRESH"
+
+jq '.provider_pins = {"hcloud": "1.62.0"}' "$TMPD/attestation.json" > "$TMPD/att_wrong_pins.json"
+ATT_WP_SHA=$(python3 -I "$CM_PY" canonicalize "$TMPD/att_wrong_pins.json" | sha256sum | awk '{print $1}')
+jq --arg sha "$ATT_WP_SHA" '.prior_attestation_sha256 = $sha' "$TMPD/manifest_hk_cap.json" > "$TMPD/m_hkc_wp.json"
+d_hkc_wp=$(python3 -I "$CM_PY" digest "$TMPD/m_hkc_wp.json")
+assert_cm_reject "HK-4j: attestation provider_pins mismatch vs manifest rejected" "attestation_identity_mismatch" \
+  grade "$TMPD/m_hkc_wp.json" --expected-sha256 "$d_hkc_wp" --phase HOSTKEY_CAPTURE --expected-kind hostkey_verify \
+  --attestation-file "$TMPD/att_wrong_pins.json" --evidence-file "$TMPD/hk_evidence.json" --web2-identity-file "$TMPD/hk_web2_id.json" --now "$NOW_FRESH"
+
+jq '.command.inputs.pin_pr_number = 0' "$TMPD/manifest_hk_cap.json" > "$TMPD/m_hkc_pr0.json"
+d_hkc_pr0=$(python3 -I "$CM_PY" digest "$TMPD/m_hkc_pr0.json")
+assert_cm_reject "HK-4k: pin_pr_number=0 rejected" "must_be_safe_int" \
+  grade "$TMPD/m_hkc_pr0.json" --expected-sha256 "$d_hkc_pr0" --phase HOSTKEY_CAPTURE --expected-kind hostkey_verify --now "$NOW_FRESH"
+
+jq '.command.inputs.pin_pr_number = true' "$TMPD/manifest_hk_cap.json" > "$TMPD/m_hkc_prbool.json"
+d_hkc_prb=$(python3 -I "$CM_PY" digest "$TMPD/m_hkc_prbool.json")
+assert_cm_reject "HK-4l: boolean pin_pr_number=true rejected" "must_be_safe_int" \
+  grade "$TMPD/m_hkc_prbool.json" --expected-sha256 "$d_hkc_prb" --phase HOSTKEY_CAPTURE --expected-kind hostkey_verify --now "$NOW_FRESH"
+
+jq '.command.inputs.expected_fingerprint_sha256 = "MD5:deadbeef"' "$TMPD/manifest_hk_cap.json" > "$TMPD/m_hkc_badfp.json"
+d_hkc_bfp=$(python3 -I "$CM_PY" digest "$TMPD/m_hkc_badfp.json")
+assert_cm_reject "HK-4m: invalid expected_fingerprint_sha256 rejected" "semantic_allowlist" \
+  grade "$TMPD/m_hkc_badfp.json" --expected-sha256 "$d_hkc_bfp" --phase HOSTKEY_CAPTURE --expected-kind hostkey_verify --now "$NOW_FRESH"
 
 echo "=== 5. Script-copy mutation controls (cmp-verified) ==="
 # M1: break UTF-16 key sort back to Python code-point sort — must diverge cleanly (exit 0, non-empty output) on astral vs BMP vector
