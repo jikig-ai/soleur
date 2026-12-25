@@ -1,0 +1,39 @@
+# Session State
+
+## Plan Phase
+
+- Plan file: knowledge-base/project/plans/2026-12-25-feat-bind-workflow-approval-to-commit-plan.md
+- Status: complete
+- cto_spawns=1
+
+run_health_dir: .soleur/runs/feat-one-shot-14595-workflow-approval-commit-sha-20261225T104732Z
+
+### Errors
+
+- None blocking. Only the deepen-plan reviewers relevant to this plan were run. The outside-registry overlap search was not run. plan-sharp-edges.md was read in part.
+
+### Decisions
+
+- The gate reads the commit the name points to (10 s limit) into the server-derived field headSha. Hash version stays 1, no migration.
+- The handler reads again just before the start, refuses on a change or no answer, sends the start once, and reads the run's commit back.
+- Requests pending from before the release show no Approve button.
+- Rulings T1 to T30 (CTO) and L1 to L4 (CLO) are in decision-challenges.md. Three rows wait for the operator.
+
+### Components Invoked
+
+- soleur:plan, soleur:plan-review, soleur:deepen-plan, soleur:engineering:cto, soleur:legal:clo, soleur:product:cpo
+
+## Merge Hold (peer session)
+
+- 2026-12-25T11:09Z: the "Admin Server/Bastion Epic" session asked for no merges to main, no auto-merge and no dispatch of apply-web-platform-infra, apply-deploy-pipeline-fix or cutover workflows until it says the hold is over (up to about 5 hours; PR 14397, back-out PR 14398, epic 9421). It reports the owner approved this in that session. Coding, pushes and PR checks are fine. Before any merge: confirm the hold is lifted, in addition to the typed go for this PR.
+
+## Operator Constraints
+
+- constraint: One PR at a time through the normal pipeline.
+- constraint: 14595 changes what an approval covers, so stop before its merge for my typed go.
+- constraint: No prod apply, workflow dispatch, flag flip or credential change without my typed go. Never read secrets. Never open doppler.json.
+- constraint: Stop before merging anything that carries a migration or new secret, or changes live approval behaviour.
+- constraint: Never describe in public text how the check could be got around. No public security claim.
+- constraint: Technical questions go to the CTO agent, legal ones to the CLO agent. After each merge, post a short dated comment on 9601.
+- constraint: Do not start 9543 or 10196.
+- ci-is-the-gate: CI is the test gate, keep local runs small.
