@@ -1027,7 +1027,7 @@ def main(argv: list[str]) -> int:
                 if att["provider_pins"] != ident["provider_pins"]:
                     mismatches.append("provider_pins")
                 if manifest["phase"] == "HOSTKEY_CAPTURE":
-                    if att["host_name"] not in {"web-1", "soleur-web-1"}:
+                    if att["host_name"] not in {'web-1', 'soleur-web-1'}:
                         mismatches.append("host_name")
                     if att["primary_ip"]["address"] != manifest["command"]["inputs"]["admin_ips_vantage_ipv4"]:
                         mismatches.append("primary_ip.address")

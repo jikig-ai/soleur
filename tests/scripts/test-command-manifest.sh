@@ -738,7 +738,7 @@ d_hkc_noatt=$(python3 -I "$CM_PY" digest "$TMPD/m_hkc_noatt.json" 2>/dev/null ||
 assert_cm_reject "HK-4a: HOSTKEY_CAPTURE missing prior_attestation_sha256 rejected" "semantic_allowlist" \
   grade "$TMPD/m_hkc_noatt.json" --expected-sha256 "$d_hkc_noatt" --phase HOSTKEY_CAPTURE --expected-kind hostkey_verify --now "$NOW_FRESH"
 
-jq '.command.inputs.admin_ips_vantage_ipv4 = "10.0.1.10"' "$TMPD/manifest_hk_cap.json" > "$TMPD/m_hkc_priv.json"
+jq '.command.inputs.admin_ips_vantage_ipv4 = "10.0.1.12"' "$TMPD/manifest_hk_cap.json" > "$TMPD/m_hkc_priv.json"
 d_hkc_priv=$(python3 -I "$CM_PY" digest "$TMPD/m_hkc_priv.json" 2>/dev/null || echo "0000000000000000000000000000000000000000000000000000000000000000")
 assert_cm_reject "HK-4b: HOSTKEY_CAPTURE private RFC1918 vantage IP rejected" "semantic_allowlist" \
   grade "$TMPD/m_hkc_priv.json" --expected-sha256 "$d_hkc_priv" --phase HOSTKEY_CAPTURE --expected-kind hostkey_verify --now "$NOW_FRESH"

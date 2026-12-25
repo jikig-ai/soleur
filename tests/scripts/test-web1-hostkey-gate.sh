@@ -89,7 +89,7 @@ RSA_FP=$(ssh-keygen -lf "$TMPD/web1_rsa.pub" | awk '{print $2}')
 
 write_pin_file() {
   local dest="$1" fp="$2" keyline="$3" crlf="${4:-0}"
-  assert_fixture_dir "$TMPD"
+  assert_fixture_dir "$dest"
   if [[ "$crlf" == "1" ]]; then
     printf '# synthesized web-1 pin\r\n# captured: 2026-12-25T10:05:00Z by scripts/capture-web-1-host-key.sh\r\n# fingerprint: %s\r\n%s\r\n' "$fp" "$keyline" > "$dest"
   else
@@ -253,6 +253,23 @@ PY
 assert_hold "HKG-1d: SSH terraform_data missing host_key (silent TOFU) rejected" "unpinned_or_wrong_host_key" \
   web1_hostkey_derive_provisioner_census "$TMPD/synth_infra_unpinned"
 
+# Escaped HCL2 $${VAR:-"default"} inside remote-exec must not desync scan_quoted and hide a trailing unpinned block
+mkdir -p "$TMPD/synth_infra_escaped_interp"
+python3 -I - "$TMPD/synth_infra_escaped_interp" <<'PY'
+import os, sys
+d = sys.argv[1]
+blocks = [
+    'resource "terraform_data" "w1_escaped_0" {\n  provisioner "remote-exec" {\n    inline = ["echo \\"$${VAR:-\\"default\\"}\\" && echo \\"%%{if cond}\\""]\n  }\n  connection {\n    type = "ssh"\n    host = local.web_1_host\n    host_key = local.web_1_ssh_host_key\n  }\n}\n'
+]
+blocks += [f'resource "terraform_data" "w1_{i}" {{\n  connection {{\n    type = "ssh"\n    host = local.web_1_host\n    host_key = local.web_1_ssh_host_key\n  }}\n}}\n' for i in range(1, 27)]
+blocks.append('resource "terraform_data" "w1_trailing_unpinned" {\n  connection {\n    type = "ssh"\n    host = local.web_1_host\n  }\n}\n')
+blocks += [f'resource "terraform_data" "w2_{i}_web2" {{\n  connection {{\n    type = "ssh"\n    host = local.web_2_host\n    host_key = local.web_2_ssh_host_key\n  }}\n}}\n' for i in range(10)]
+with open(os.path.join(d, "escaped.tf"), "w", encoding="utf-8") as fh:
+    fh.write("\n".join(blocks))
+PY
+assert_hold "HKG-1e: escaped HCL2 \$\${...} with escaped quotes does not desync tokenizer or hide trailing unpinned block" "unpinned_or_wrong_host_key" \
+  web1_hostkey_derive_provisioner_census "$TMPD/synth_infra_escaped_interp"
+
 echo "=== 2. Non-dial / no-writer proof ==="
 
 cat > "$TMPD/nondial_ok.json" <<'EOF'
@@ -392,7 +409,7 @@ jq '.via_cloudflare_tunnel = true' "$TMPD/admin_ips_ok.json" > "$TMPD/adm_tunnel
 assert_hold "HKG-3e: ADMIN_IPS capture via Cloudflare tunnel rejected" "tunnel_vantage_forbidden" \
   web1_hostkey_verify_offhost_and_admin_ips "$TMPD/attestation_ok.json" "$TMPD/offhost_ok.json" "$TMPD/adm_tunnel.json" "$PIN_OK" "$TMPD/web2_identity.json" "$W2_PIN_SYNTH"
 
-jq '.target_ipv4 = "10.0.1.10"' "$TMPD/admin_ips_ok.json" > "$TMPD/adm_priv.json"
+jq '.target_ipv4 = "10.0.1.12"' "$TMPD/admin_ips_ok.json" > "$TMPD/adm_priv.json"
 assert_hold "HKG-3f: private RFC1918 target_ipv4 rejected" "private_ipv4_forbidden" \
   web1_hostkey_verify_offhost_and_admin_ips "$TMPD/attestation_ok.json" "$TMPD/offhost_ok.json" "$TMPD/adm_priv.json" "$PIN_OK" "$TMPD/web2_identity.json" "$W2_PIN_SYNTH"
 
@@ -696,6 +713,33 @@ assert_hold "HKG-7j: live workflow run in waiting status rejected" "live_unconta
 printf '[{"id":10,"status":"completed","conclusion":"success","created_at":"2026-12-25T10:10:05Z"}]' > "$TMPD/live_runs_leaked.json"
 assert_hold "HKG-7k: completed non-skipped release/apply run during freeze window rejected" "live_uncontained_freeze_window_run" \
   web1_hostkey_verify_live_pin_pr_readback "$TMPD/live_pr_ok.json" "$TMPD/live_files_ok.json" "$TMPD/live_checks_ok.json" "$TMPD/live_compare_ok.json" "$TMPD/live_runs_leaked.json" "$TMPD/bundle_ok.json" "$W1_FP" "14999"
+
+printf '[{"id":11,"status":"completed","conclusion":"success","created_at":"2026-12-25T09:58:00Z","updated_at":"2026-12-25T10:02:00Z"}]' > "$TMPD/live_runs_spanning.json"
+assert_hold "HKG-7l: completed run starting before freeze_start_dt and finishing during freeze window rejected" "live_uncontained_freeze_window_run" \
+  web1_hostkey_verify_live_pin_pr_readback "$TMPD/live_pr_ok.json" "$TMPD/live_files_ok.json" "$TMPD/live_checks_ok.json" "$TMPD/live_compare_ok.json" "$TMPD/live_runs_spanning.json" "$TMPD/bundle_ok.json" "$W1_FP" "14999"
+
+# Direct non-subshell invocation + functrace + caller EXIT/RETURN trap preservation (ADR-129)
+CASES=$((CASES + 1))
+trap_rc=0
+trap_out=$(bash -c '
+  set -euo pipefail
+  set -T
+  caller_exit_ok=0
+  trap '\''echo CALLER_EXIT_OK'\'' EXIT
+  source "$1"
+  wrapper() {
+    web1_hostkey_verify_committed_pin "$2" >/dev/null
+    web1_hostkey_grade_chronology "$3" "$4" "$2" "$5" "$6" "post_r_parity_verify" "$7" "14999" "2026-12-25T10:20:00Z" "$8" >/dev/null
+  }
+  wrapper "$@"
+  source /dev/null
+  echo "DIRECT_CALL_OK"
+' _ "$GATE_LIB" "$PIN_OK" "$TMPD/bundle_ok.json" "$TMPD/attestation_ok.json" "$TMPD/web2_identity.json" "$INFRA_DIR" "$W1_FP" "$W2_PIN_SYNTH" 2>&1) || trap_rc=$?
+if [[ "$trap_rc" -eq 0 && "$trap_out" == *"DIRECT_CALL_OK"* && "$trap_out" == *"CALLER_EXIT_OK"* ]]; then
+  pass "HKG-7m: direct non-subshell calls under set -euo pipefail + set -T leak zero traps and preserve caller EXIT trap"
+else
+  fail "HKG-7m: direct non-subshell trap isolation failed (rc=$trap_rc out='$trap_out')"
+fi
 
 # Library-copy mutation controls (cmp -s verified, condition-only mutation with exact PASS oracle)
 sed 's/if w1_fp == w2_fp or .*:/if False:/' "$GATE_LIB" > "$TMPD/mut_sub.sh"

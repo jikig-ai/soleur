@@ -3,7 +3,8 @@
 # and 28/10 parity gate library for Vehicle #5 (Ref #14081, CTO conflict ruling Item 10 +
 # CTO follow-up Items 6 & 8).
 #
-# Sourced library ONLY: never installs an EXIT trap (ADR-129), refuses xtrace (rc 78),
+# Sourced library ONLY: never installs caller-visible EXIT or RETURN traps (ADR-129;
+# web1_hostkey_grade_chronology runs in an isolated subshell), refuses xtrace (rc 78),
 # makes zero network/SSH calls, prints SHA256 fingerprints only (never raw key bodies),
 # and delegates pin-file shape validation directly to
 # .github/actions/cf-tunnel-ssh-bridge/write-known-hosts.sh.
@@ -36,36 +37,38 @@ web1_hostkey_verify_committed_pin() {
     echo "VERDICT=HOLD stage=committed_pin reason=pin_file_missing" >&2
     return 1
   fi
-  local repo_root writer scratch rc=0
+  local repo_root writer
   repo_root="$(_whkg_repo_root)"
   writer="$repo_root/.github/actions/cf-tunnel-ssh-bridge/write-known-hosts.sh"
   if [[ ! -r "$writer" ]]; then
     echo "VERDICT=HOLD stage=committed_pin reason=pin_writer_missing" >&2
     return 1
   fi
-  # Per-function RETURN trap owns the scratch dir cleanly without touching EXIT (ADR-129).
-  scratch="$(mktemp -d)" || { echo "VERDICT=HOLD stage=committed_pin reason=scratch_dir_failed" >&2; return 1; }
-  if [[ -z "$scratch" || ! -d "$scratch" ]]; then
-    echo "VERDICT=HOLD stage=committed_pin reason=scratch_dir_failed" >&2
-    return 1
-  fi
-  trap 'rm -rf -- "$scratch"' RETURN
-  if ! bash "$writer" web-1 "$pin_file" "$scratch/known_hosts" >/dev/null 2>&1; then
-    echo "VERDICT=HOLD stage=committed_pin reason=pin_shape_invalid" >&2
-    return 1
-  fi
-  python3 -I - "$pin_file" "$WHKG_ECDSA_RE" <<'PY' || rc=$?
+  python3 -I - "$pin_file" "$WHKG_ECDSA_RE" "$writer" <<'PY'
+import os
 import re
 import subprocess
 import sys
+import tempfile
 
-pin_path, pat = sys.argv[1:3]
+pin_path, pat, writer_path = sys.argv[1:4]
 ecdsa_re = re.compile(pat)
 fp_re = re.compile(r"\ASHA256:[A-Za-z0-9+/]{43}\Z")
 
 def hold(reason: str) -> None:
     print(f"VERDICT=HOLD stage=committed_pin reason={reason}", file=sys.stderr)
     sys.exit(1)
+
+with tempfile.TemporaryDirectory() as td:
+    kh_path = os.path.join(td, "known_hosts")
+    w = subprocess.run(
+        ["bash", writer_path, 'web-1', pin_path, kh_path],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+    if w.returncode != 0:
+        hold("pin_shape_invalid")
 
 try:
     raw = open(pin_path, "rb").read().decode("utf-8", errors="strict").replace("\r", "")
@@ -106,8 +109,6 @@ if len(fps) != 1 or fps[0] != real_fp:
     hold("header_fingerprint_mismatch")
 print(f"PASS stage=committed_pin fingerprint={real_fp}")
 PY
-  rm -rf -- "$scratch"
-  return "$rc"
 }
 
 # 0b. Pre-Q HOSTKEY_PREP readiness evidence validator (refuses empty {} or malformed JSON)
@@ -227,7 +228,11 @@ def mask_hcl(src: str) -> tuple[str, str]:
                 blank(masked, j, j + 2)
                 j += 2
                 continue
-            if c == "$" and j + 1 < n and src[j + 1] == "{":
+            if (c == "$" and src[j:j + 3] == "$${") or (c == "%" and src[j:j + 3] == "%%{"):
+                blank(masked, j, j + 3)
+                j += 3
+                continue
+            if (c == "$" or c == "%") and j + 1 < n and src[j + 1] == "{":
                 blank(masked, j, j + 2)
                 j += 2
                 interp_depth = 1
@@ -321,7 +326,7 @@ ssh_re = re.compile(r'\btype\s*=\s*"ssh"')
 host_attr_re = re.compile(r'(?m)^\s*host\s*=\s*(.+)$')
 hostkey_attr_re = re.compile(r'(?m)^\s*host_key\s*=\s*(.+)$')
 w2_host_re = re.compile(r'web_2|web-2|"web-2"')
-w1_host_re = re.compile(r'web_1|web-1|"web-1"|hcloud_server\.web\b|var\.web_hosts')
+w1_host_re = re.compile(r'web_1|web-1|hcloud_server\.web\b|var\.web_hosts')
 w1_key_re = re.compile(r'\blocal\.web_1_ssh_host_key\b')
 w2_key_re = re.compile(r'\blocal\.web_2_ssh_host_key\b')
 
@@ -607,7 +612,7 @@ off = strict_load(off_path)
 adm = strict_load(adm_path)
 w2 = strict_load(w2_id_path)
 
-if att.get("host_name") not in {"web-1", "soleur-web-1"}:
+if att.get("host_name") not in {'web-1', 'soleur-web-1'}:
     hold("attestation_wrong_host")
 
 want_off = {
@@ -937,7 +942,13 @@ for r in run_list:
     if st != "completed":
         hold("live_uncontained_active_run")
     r_created = parse_ts(r.get("created_at"))
-    if r_created >= freeze_start_dt and r.get("conclusion") != "skipped":
+    r_latest = r_created
+    upd = r.get("updated_at")
+    if upd is not None:
+        r_updated = parse_ts(upd)
+        if r_updated > r_latest:
+            r_latest = r_updated
+    if r_latest >= freeze_start_dt and r.get("conclusion") != "skipped":
         hold("live_uncontained_freeze_window_run")
 
 print(f"PASS stage=live_readback pr={exp_pr} merge_sha={pr['merge_commit_sha']} checks={len(check_list)}")
@@ -1214,26 +1225,26 @@ PY
 }
 
 # 7. Full post-R chronology grader (supports stage=post_r_pin_verify [stages 1-4] and post_r_parity_verify [all 7 stages])
-web1_hostkey_grade_chronology() {
-  _whkg_no_xtrace || return $?
+#    Subshell function `( ... )` isolates its scratch EXIT trap from the caller shell (ADR-129).
+web1_hostkey_grade_chronology() (
+  _whkg_no_xtrace || exit $?
   local bundle_json="${1:-}" att_json="${2:-}" candidate_pin="${3:-}" web2_id_json="${4:-}" infra_dir="${5:-$(_whkg_repo_root)/apps/web-platform/infra}" stage="${6:-post_r_parity_verify}" expected_fp="${7:-}" expected_pr_num="${8:-}" manifest_collected_at="${9:-}" web2_pin_file="${10:-}"
   if [[ -z "$bundle_json" || ! -r "$bundle_json" || -z "$att_json" || ! -r "$att_json" || -z "$candidate_pin" || ! -r "$candidate_pin" || -z "$web2_id_json" || ! -r "$web2_id_json" ]]; then
     echo "VERDICT=HOLD stage=chronology reason=missing_input" >&2
-    return 1
+    exit 1
   fi
   if [[ "$stage" != "post_r_pin_verify" && "$stage" != "post_r_parity_verify" ]]; then
     echo "VERDICT=HOLD stage=chronology reason=invalid_stage" >&2
-    return 1
+    exit 1
   fi
 
   local scratch rc=0
-  # Per-function RETURN trap owns the scratch dir cleanly without touching EXIT (ADR-129).
-  scratch="$(mktemp -d)" || { echo "VERDICT=HOLD stage=chronology reason=scratch_dir_failed" >&2; return 1; }
+  scratch="$(mktemp -d)" || { echo "VERDICT=HOLD stage=chronology reason=scratch_dir_failed" >&2; exit 1; }
   if [[ -z "$scratch" || ! -d "$scratch" ]]; then
     echo "VERDICT=HOLD stage=chronology reason=scratch_dir_failed" >&2
-    return 1
+    exit 1
   fi
-  trap 'rm -rf -- "$scratch"' RETURN
+  trap 'rm -rf -- "$scratch"' EXIT
 
   local meta
   meta=$(python3 -I - "$bundle_json" "$scratch" "$stage" "$expected_fp" "$expected_pr_num" "$manifest_collected_at" <<'PY'
@@ -1345,45 +1356,37 @@ PY
   ) || rc=$?
 
   if [[ "$rc" -ne 0 ]]; then
-    rm -rf -- "$scratch"
-    return "$rc"
+    exit "$rc"
   fi
 
   local fp msha mts frz_ts srv boot
   IFS=$'\t' read -r fp msha mts frz_ts <<< "$meta"
 
   if ! web1_hostkey_verify_nondial_nowriter "$scratch/nondial_nowriter.json" >/dev/null; then
-    rm -rf -- "$scratch"
-    return 1
+    exit 1
   fi
   if ! web1_hostkey_verify_offhost_and_admin_ips "$att_json" "$scratch/offhost_emission.json" "$scratch/admin_ips_comparison.json" "$candidate_pin" "$web2_id_json" "$web2_pin_file" >/dev/null; then
-    rm -rf -- "$scratch"
-    return 1
+    exit 1
   fi
   if ! web1_hostkey_verify_pin_pr_containment "$scratch/pin_pr.json" "$scratch/release_runs.json" "$fp" "$candidate_pin" >/dev/null; then
-    rm -rf -- "$scratch"
-    return 1
+    exit 1
   fi
 
   srv=$(jq -r '.new_server_id' "$att_json")
   boot=$(jq -r '.boot_id' "$att_json")
 
   if [[ "$stage" == "post_r_pin_verify" ]]; then
-    rm -rf -- "$scratch"
     echo "VERDICT=PIN_VERIFIED_AWAITING_PARITY phase=HOSTKEY_CAPTURE server_id=${srv} boot_id=${boot} fingerprint=${fp}"
-    return 0
+    exit 0
   fi
 
   if ! web1_hostkey_verify_fresh_freeze_revalidation "$scratch/freeze_revalidation.json" "$mts" >/dev/null; then
-    rm -rf -- "$scratch"
-    return 1
+    exit 1
   fi
   if ! web1_hostkey_grade_parity "$scratch/parity.json" "$att_json" "$web2_id_json" "$fp" "$msha" "$mts" "$infra_dir" "$frz_ts" "$web2_pin_file" >/dev/null; then
-    rm -rf -- "$scratch"
-    return 1
+    exit 1
   fi
 
-  rm -rf -- "$scratch"
   echo "VERDICT=ELIGIBLE_FOR_SERVE_GATE phase=HOSTKEY_CAPTURE server_id=${srv} boot_id=${boot} fingerprint=${fp} web1_parity=${WHKG_EXPECTED_WEB1_PROVISIONERS}/${WHKG_EXPECTED_WEB1_PROVISIONERS} web2_parity=${WHKG_EXPECTED_WEB2_PROVISIONERS}/${WHKG_EXPECTED_WEB2_PROVISIONERS}"
-  return 0
-}
+  exit 0
+)

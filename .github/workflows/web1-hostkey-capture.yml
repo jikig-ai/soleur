@@ -351,7 +351,7 @@ jobs:
             echo "::error::live pin PR #${pin_pr_num} missing valid 40-hex head or merge commit SHA"
             exit 1
           fi
-          if ! gh api --paginate "repos/${REPO}/commits/${live_head_sha}/check-runs?per_page=100" --jq '.check_runs' | jq -s 'add // []' > "${WORK_DIR}/live_checks.json" 2>/dev/null; then
+          if ! gh api --paginate "repos/${REPO}/commits/${live_head_sha}/check-runs?per_page=100" --jq '.check_runs' 2>/dev/null | jq -s 'add // []' > "${WORK_DIR}/live_checks.json" 2>/dev/null; then
             echo "::error::read-only GitHub API query failed for pin PR #${pin_pr_num} check-runs"
             exit 1
           fi
