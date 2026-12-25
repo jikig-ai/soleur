@@ -40,6 +40,6 @@ The plan holds the design, the scenarios and the acceptance criteria. Task numbe
 ## Phase 5: Records and checks
 
 - [x] 5.1 Amend ADR-033 (runtime JWT) and ADR-068.
-- [ ] 5.2 Set `BASELINE_DECLARED_PROBES` to main's value plus one, with its comment; run the commands in AC10 and AC11.
-- [ ] 5.3 Open the five follow-up issues and comment on #14619, using the text in the plan.
+- [x] 5.2 Set `BASELINE_DECLARED_PROBES` to main's value plus one, with its comment; run the commands in AC10 and AC11.
+- [x] 5.3 Open the five follow-up issues and comment on #14619, using the text in the plan.
 - [ ] AC13. After the release, run the log query and record the counts on #14696.

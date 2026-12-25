@@ -55,6 +55,16 @@ The controls passed: 12 (4 cases), 14, 16c, "any other error" of 5 and the case-
 - `tenant-jwt-refresh.test.ts` needed no edit: its second user already sets the matching `sub`.
 - Added one log line, op `git-data-user-gone`: a missing user found by the email lookup would otherwise leave no trace.
 
+### Checks
+- The 10 test files of AC10: 262 of 262 pass at `e9a088f28f`. Typecheck and lint pass.
+- `preflight-discoverability-test`: 178 of 179 pass; G1 went over bun's 5 s limit on the loaded machine and passes with a longer limit.
+- Affected gate: stopped at its 40-minute limit with tests left over, so CI's full battery at ready is the authoritative run.
+- Its one red, `scratch-residue`, is a time cap on `ship-unpushed-commits-gate.test.sh`, which passes alone (279 of 279, 142 s). Not touched by this branch.
+- GDPR gate: no changed path matches the canonical regex, so it was skipped. The CLO agent ruled on the erasure gap at plan time.
+
+### Follow-up issues
+#14711 (erasure race, due 2027-01-25), #14712, #14713, #14714, #14715, and a comment on #14619.
+
 ## Operator Constraints
 
 - constraint: Way back 14398 is open and green, merge only on my typed go.
