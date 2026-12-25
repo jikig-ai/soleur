@@ -56,17 +56,17 @@ are its "Proposed Solution" sections. Write the failing test first in every task
 - [x] 5.2 Add `G1-WR1` to `G1-WR26` and six control files; recompute every literal in the plan's table (expected 466 rows, 460
       must-kill)
 - [x] 5.3 Update every CI mirror (last arm `286-466`), run `ci-webplat-mutations-kb-census.py` for the two new suites, and the three easily missed literals named in the plan
-- [ ] 5.4 Locally only `--check-anchors` and the `--only` pattern of the plan; CI's required `test` check runs the rest
+- [x] 5.4 Locally only `--check-anchors` and the `--only` pattern of the plan; CI's required `test` check runs the rest
 
 ## Phase 6: Records and the wording fix
 
 - [x] 6.1 ADR-309 (table, counts, rollback, consequences, pointer on item (g), dated addendum); runbook count history
 - [x] 6.2 `compliance-posture.md`: the CLO's dated insert, word for word
 - [x] 6.3 `postmerge/SKILL.md`: "a production page in Phase 5 or 5.5"; at most 48,000 bytes
-- [ ] 6.4 `approval-request.pen` through `soleur:product:design:ux-design-lead`: one new frame, one corrected block
+- [x] 6.4 `approval-request.pen` through `soleur:product:design:ux-design-lead`: one new frame, one corrected block
 
 ## Phase 7: Follow-ups and PR
 
-- [ ] 7.1 File the two follow-up issues with neutral text
-- [ ] 7.2 PR body per the plan; `Closes #14595`, `Ref #9601`, `Ref #11534`; label `semver:minor`
+- [x] 7.1 File the two follow-up issues with neutral text
+- [x] 7.2 PR body per the plan; `Closes #14595`, `Ref #9601`, `Ref #11534`; label `semver:minor`
 - [ ] 7.3 Stop at the hold

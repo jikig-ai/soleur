@@ -1908,11 +1908,11 @@
       "type": "frame",
       "id": "CPQhv",
       "x": 2440,
-      "y": 0,
+      "y": -182,
       "name": "03 Bound-action catalog (slice 1)",
       "clip": true,
       "width": 1440,
-      "height": 1140,
+      "height": 1322,
       "fill": "$bg",
       "layout": "vertical",
       "gap": 20,
@@ -2860,18 +2860,18 @@
                         {
                           "type": "frame",
                           "id": "x0IwB",
-                          "name": "Row Workflow",
+                          "name": "Row Workflow id",
                           "width": "fill_container",
                           "gap": 12,
                           "children": [
                             {
                               "type": "text",
                               "id": "Cvbuo",
-                              "name": "Label Workflow",
+                              "name": "Label Workflow id",
                               "fill": "$text-muted",
                               "textGrowth": "fixed-width",
                               "width": 96,
-                              "content": "WORKFLOW",
+                              "content": "WORKFLOW ID",
                               "fontFamily": "$font-ui",
                               "fontSize": 11,
                               "fontWeight": "600",
@@ -2880,11 +2880,11 @@
                             {
                               "type": "text",
                               "id": "WfXfF",
-                              "name": "Value Workflow",
+                              "name": "Value Workflow id",
                               "fill": "$text-primary",
                               "textGrowth": "fixed-width",
                               "width": "fill_container",
-                              "content": "Deploy preview (deploy-preview.yml)",
+                              "content": "4242",
                               "lineHeight": 1.45,
                               "fontFamily": "$font-mono",
                               "fontSize": 13,
@@ -2895,18 +2895,18 @@
                         {
                           "type": "frame",
                           "id": "sHSOH",
-                          "name": "Row On branch",
+                          "name": "Row On ref",
                           "width": "fill_container",
                           "gap": 12,
                           "children": [
                             {
                               "type": "text",
                               "id": "Ys4Qr",
-                              "name": "Label On branch",
+                              "name": "Label On ref",
                               "fill": "$text-muted",
                               "textGrowth": "fixed-width",
                               "width": 96,
-                              "content": "ON BRANCH",
+                              "content": "ON REF",
                               "fontFamily": "$font-ui",
                               "fontSize": 11,
                               "fontWeight": "600",
@@ -2915,11 +2915,46 @@
                             {
                               "type": "text",
                               "id": "IjG38",
-                              "name": "Value On branch",
+                              "name": "Value On ref",
                               "fill": "$text-primary",
                               "textGrowth": "fixed-width",
                               "width": "fill_container",
-                              "content": "feat/pricing-copy-q4 at a91c3e2",
+                              "content": "feat/pricing-copy-q4",
+                              "lineHeight": 1.45,
+                              "fontFamily": "$font-mono",
+                              "fontSize": 13,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "qdOmS",
+                          "name": "Row Commit",
+                          "width": "fill_container",
+                          "gap": 12,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "U4wURw",
+                              "name": "Label Commit",
+                              "fill": "$text-muted",
+                              "textGrowth": "fixed-width",
+                              "width": 96,
+                              "content": "COMMIT",
+                              "fontFamily": "$font-ui",
+                              "fontSize": 11,
+                              "fontWeight": "600",
+                              "letterSpacing": 1
+                            },
+                            {
+                              "type": "text",
+                              "id": "ZOhdx",
+                              "name": "Value Commit",
+                              "fill": "$text-primary",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "a91c3e2a91c3e2a91c3e2a91c3e2a91c3e2a91c3",
                               "lineHeight": 1.45,
                               "fontFamily": "$font-mono",
                               "fontSize": 13,
@@ -2958,11 +2993,11 @@
                                 {
                                   "type": "text",
                                   "id": "uGn3e",
-                                  "name": "environment = preview",
+                                  "name": "environment input",
                                   "fill": "$text-primary",
                                   "textGrowth": "fixed-width",
                                   "width": "fill_container",
-                                  "content": "environment = preview",
+                                  "content": "\"environment\" = \"preview\"",
                                   "lineHeight": 1.45,
                                   "fontFamily": "$font-mono",
                                   "fontSize": 13,
@@ -2971,11 +3006,11 @@
                                 {
                                   "type": "text",
                                   "id": "UJr48",
-                                  "name": "notify = false",
+                                  "name": "notify input",
                                   "fill": "$text-primary",
                                   "textGrowth": "fixed-width",
                                   "width": "fill_container",
-                                  "content": "notify = false",
+                                  "content": "\"notify\" = \"false\"",
                                   "lineHeight": 1.45,
                                   "fontFamily": "$font-mono",
                                   "fontSize": 13,
@@ -3007,17 +3042,30 @@
                         {
                           "type": "text",
                           "id": "eA9pL",
-                          "name": "If you approve, the workflow",
+                          "name": "Consequence paragraph",
                           "fill": "$text-secondary",
                           "textGrowth": "fixed-width",
                           "width": "fill_container",
-                          "content": "Your agent can start this workflow once, with exactly these inputs, if you ask it to try again. Valid in this conversation only.",
+                          "content": "Your agent can start this workflow once, if you ask it to try again. Valid in this conversation only. Starts the workflow by branch or tag name, not by commit. The commit shown is the saved version of your code that name pointed to when your agent asked. Soleur checks it again just before the start: if the name points to another commit, or the check cannot be made, nothing starts and your agent has to ask you again. After the start, Soleur tries to read from GitHub which commit the run used, and gives the result to your agent to report in the conversation where the request was made. The workflow's steps are not shown here.",
                           "lineHeight": 1.45,
                           "fontFamily": "$font-ui",
                           "fontSize": 13,
                           "fontWeight": "normal"
                         }
                       ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "IvVnP",
+                      "name": "Single-use line",
+                      "fill": "$text-muted",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "One-time · this workflow, branch or tag, and commit",
+                      "lineHeight": 1.45,
+                      "fontFamily": "$font-ui",
+                      "fontSize": 11,
+                      "fontWeight": "normal"
                     }
                   ]
                 },
@@ -21618,6 +21666,508 @@
                       "fontWeight": "normal"
                     }
                   ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "h8JTW1",
+      "x": 2260,
+      "y": 9266,
+      "name": "34 Owner pending card - workflow start (mobile landing 390)",
+      "clip": true,
+      "width": 390,
+      "fill": "$bg",
+      "cornerRadius": 28,
+      "stroke": "$border",
+      "strokeWidth": 1,
+      "layout": "vertical",
+      "children": [
+        {
+          "type": "frame",
+          "id": "i9lPxo",
+          "name": "App bar",
+          "width": "fill_container",
+          "height": 56,
+          "padding": [
+            0,
+            16
+          ],
+          "justifyContent": "space_between",
+          "alignItems": "center",
+          "children": [
+            {
+              "type": "icon",
+              "id": "Sjhu6",
+              "name": "menu",
+              "width": 22,
+              "height": 22,
+              "icon": "menu",
+              "library": "lucide",
+              "fill": "$text-secondary"
+            },
+            {
+              "type": "text",
+              "id": "KKUDr",
+              "name": "Approval request",
+              "fill": "$text-primary",
+              "content": "Approval request",
+              "fontFamily": "$font-ui",
+              "fontSize": 14,
+              "fontWeight": "600"
+            },
+            {
+              "type": "icon",
+              "id": "k3Mue",
+              "name": "bell",
+              "width": 22,
+              "height": 22,
+              "icon": "bell",
+              "library": "lucide",
+              "fill": "$text-secondary"
+            }
+          ]
+        },
+        {
+          "type": "rectangle",
+          "id": "SAoWD",
+          "name": "bar rule",
+          "fill": "$border",
+          "width": "fill_container",
+          "height": 1
+        },
+        {
+          "type": "frame",
+          "id": "jURcK",
+          "width": "fill_container",
+          "layout": "vertical",
+          "gap": 12,
+          "padding": 16,
+          "children": [
+            {
+              "type": "text",
+              "id": "FtHIu",
+              "name": "Landing header line",
+              "fill": "$text-muted",
+              "textGrowth": "fixed-width",
+              "width": "fill_container",
+              "content": "From your agent",
+              "lineHeight": 1.45,
+              "fontFamily": "$font-ui",
+              "fontSize": 12,
+              "fontWeight": "normal"
+            },
+            {
+              "type": "frame",
+              "id": "e3WnZ",
+              "name": "Approval request card",
+              "width": "fill_container",
+              "fill": "$card-bg",
+              "cornerRadius": 12,
+              "stroke": "$gold",
+              "strokeWidth": 2,
+              "layout": "vertical",
+              "gap": 12,
+              "padding": 16,
+              "children": [
+                {
+                  "type": "frame",
+                  "id": "HtXm2",
+                  "name": "Card header",
+                  "width": "fill_container",
+                  "justifyContent": "space_between",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "iB2AT",
+                      "name": "Badge",
+                      "fill": "$gold",
+                      "cornerRadius": 4,
+                      "gap": 6,
+                      "padding": [
+                        4,
+                        8
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "buz40",
+                          "name": "APPROVAL NEEDED",
+                          "fill": "$on-gold",
+                          "content": "APPROVAL NEEDED",
+                          "fontFamily": "$font-ui",
+                          "fontSize": 10,
+                          "fontWeight": "600",
+                          "letterSpacing": 1.5
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "lqR7b",
+                      "name": "Expiry countdown",
+                      "gap": 5,
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "icon",
+                          "id": "WKaNx",
+                          "name": "timer",
+                          "width": 13,
+                          "height": 13,
+                          "icon": "timer",
+                          "library": "lucide",
+                          "fill": "$gold"
+                        },
+                        {
+                          "type": "text",
+                          "id": "IReF9",
+                          "name": "Expires in 23h 41m",
+                          "fill": "$gold",
+                          "content": "Expires in 23h 41m",
+                          "fontFamily": "$font-ui",
+                          "fontSize": 11,
+                          "fontWeight": "500"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "id": "ewcu5",
+                  "name": "Requester line",
+                  "fill": "$text-secondary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Requested by you",
+                  "lineHeight": 1.45,
+                  "fontFamily": "$font-ui",
+                  "fontSize": 12,
+                  "fontWeight": "normal"
+                },
+                {
+                  "type": "text",
+                  "id": "fEA6O",
+                  "name": "Card title",
+                  "fill": "$text-primary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "Your agent wants to start this workflow",
+                  "lineHeight": 1.45,
+                  "fontFamily": "$font-ui",
+                  "fontSize": 16,
+                  "fontWeight": "500"
+                },
+                {
+                  "type": "text",
+                  "id": "EhAjh",
+                  "name": "Agent wait sub-line",
+                  "fill": "$text-secondary",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "If your agent has stopped waiting, ask it again in this conversation once you have decided.",
+                  "lineHeight": 1.45,
+                  "fontFamily": "$font-ui",
+                  "fontSize": 13,
+                  "fontWeight": "normal"
+                },
+                {
+                  "type": "frame",
+                  "id": "PePn8",
+                  "name": "Bound action (exact)",
+                  "width": "fill_container",
+                  "fill": "$bg-inset",
+                  "cornerRadius": 8,
+                  "stroke": "$border",
+                  "strokeWidth": 1,
+                  "layout": "vertical",
+                  "gap": 10,
+                  "padding": 12,
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "euhmF",
+                      "name": "Row REPOSITORY",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "gap": 3,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "oCNDy",
+                          "name": "Label REPOSITORY",
+                          "fill": "$text-muted",
+                          "content": "REPOSITORY",
+                          "fontFamily": "$font-ui",
+                          "fontSize": 10,
+                          "fontWeight": "600",
+                          "letterSpacing": 1
+                        },
+                        {
+                          "type": "text",
+                          "id": "ugEqX",
+                          "name": "Value REPOSITORY",
+                          "fill": "$text-primary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "example-org/example-repo",
+                          "lineHeight": 1.45,
+                          "fontFamily": "$font-mono",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "h16pr",
+                      "name": "Row WORKFLOW ID",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "gap": 3,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "GJlj6",
+                          "name": "Label WORKFLOW ID",
+                          "fill": "$text-muted",
+                          "content": "WORKFLOW ID",
+                          "fontFamily": "$font-ui",
+                          "fontSize": 10,
+                          "fontWeight": "600",
+                          "letterSpacing": 1
+                        },
+                        {
+                          "type": "text",
+                          "id": "N3FsIR",
+                          "name": "Value WORKFLOW ID",
+                          "fill": "$text-primary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "4242",
+                          "lineHeight": 1.45,
+                          "fontFamily": "$font-mono",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "qzMjE",
+                      "name": "Row ON REF",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "gap": 3,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "Y7pqFL",
+                          "name": "Label ON REF",
+                          "fill": "$text-muted",
+                          "content": "ON REF",
+                          "fontFamily": "$font-ui",
+                          "fontSize": 10,
+                          "fontWeight": "600",
+                          "letterSpacing": 1
+                        },
+                        {
+                          "type": "text",
+                          "id": "z23zC5",
+                          "name": "Value ON REF",
+                          "fill": "$text-primary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "feat/pricing",
+                          "lineHeight": 1.45,
+                          "fontFamily": "$font-mono",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "hhxgT",
+                      "name": "Row COMMIT",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "gap": 3,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "Eltk4",
+                          "name": "Label COMMIT",
+                          "fill": "$text-muted",
+                          "content": "COMMIT",
+                          "fontFamily": "$font-ui",
+                          "fontSize": 10,
+                          "fontWeight": "600",
+                          "letterSpacing": 1
+                        },
+                        {
+                          "type": "text",
+                          "id": "G6z4G",
+                          "name": "Value COMMIT",
+                          "fill": "$text-primary",
+                          "textGrowth": "fixed-width",
+                          "width": "fill_container",
+                          "content": "a91c3e2a91c3e2a91c3e2a91c3e2a91c3e2a91c3",
+                          "lineHeight": 1.45,
+                          "fontFamily": "$font-mono",
+                          "fontSize": 13,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "TAImn",
+                      "name": "Row INPUTS",
+                      "width": "fill_container",
+                      "layout": "vertical",
+                      "gap": 3,
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "jPuGe",
+                          "name": "Label INPUTS",
+                          "fill": "$text-muted",
+                          "content": "INPUTS",
+                          "fontFamily": "$font-ui",
+                          "fontSize": 10,
+                          "fontWeight": "600",
+                          "letterSpacing": 1
+                        },
+                        {
+                          "type": "frame",
+                          "id": "Xa2n3",
+                          "name": "Inputs block",
+                          "width": "fill_container",
+                          "fill": "$surface-1",
+                          "cornerRadius": 6,
+                          "layout": "vertical",
+                          "gap": 6,
+                          "padding": 10,
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "BklFp",
+                              "name": "Value INPUTS",
+                              "fill": "$text-secondary",
+                              "textGrowth": "fixed-width",
+                              "width": "fill_container",
+                              "content": "\"env\" = \"staging\"",
+                              "lineHeight": 1.45,
+                              "fontFamily": "$font-ui",
+                              "fontSize": 13,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "a8tknT",
+                  "name": "Consequence",
+                  "width": "fill_container",
+                  "gap": 8,
+                  "children": [
+                    {
+                      "type": "icon",
+                      "id": "cTGbb",
+                      "name": "info",
+                      "width": 16,
+                      "height": 16,
+                      "icon": "info",
+                      "library": "lucide",
+                      "fill": "$gold"
+                    },
+                    {
+                      "type": "text",
+                      "id": "c3F8o",
+                      "name": "Consequence paragraph",
+                      "fill": "$text-secondary",
+                      "textGrowth": "fixed-width",
+                      "width": "fill_container",
+                      "content": "Your agent can start this workflow once, if you ask it to try again. Valid in this conversation only. Starts the workflow by branch or tag name, not by commit. The commit shown is the saved version of your code that name pointed to when your agent asked. Soleur checks it again just before the start: if the name points to another commit, or the check cannot be made, nothing starts and your agent has to ask you again. After the start, Soleur tries to read from GitHub which commit the run used, and gives the result to your agent to report in the conversation where the request was made. The workflow's steps are not shown here.",
+                      "lineHeight": 1.45,
+                      "fontFamily": "$font-ui",
+                      "fontSize": 13,
+                      "fontWeight": "normal"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "eAV5r",
+                  "name": "Approve",
+                  "width": "fill_container",
+                  "height": 48,
+                  "fill": "$gold",
+                  "cornerRadius": 8,
+                  "justifyContent": "center",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "E259Kx",
+                      "name": "Approve label",
+                      "fill": "$on-gold",
+                      "content": "Approve",
+                      "fontFamily": "$font-ui",
+                      "fontSize": 14,
+                      "fontWeight": "600"
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "TOIZF",
+                  "name": "Deny",
+                  "width": "fill_container",
+                  "height": 48,
+                  "cornerRadius": 8,
+                  "stroke": "$border",
+                  "strokeWidth": 1,
+                  "justifyContent": "center",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "text",
+                      "id": "Leqns",
+                      "name": "Deny",
+                      "fill": "$text-primary",
+                      "content": "Deny",
+                      "fontFamily": "$font-ui",
+                      "fontSize": 14,
+                      "fontWeight": "500"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "id": "JI34W",
+                  "name": "Single-use line",
+                  "fill": "$text-muted",
+                  "textGrowth": "fixed-width",
+                  "width": "fill_container",
+                  "content": "One-time · this workflow, branch or tag, and commit",
+                  "lineHeight": 1.45,
+                  "textAlign": "center",
+                  "fontFamily": "$font-ui",
+                  "fontSize": 11,
+                  "fontWeight": "normal"
                 }
               ]
             }
