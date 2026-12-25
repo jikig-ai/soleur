@@ -2,7 +2,7 @@
 # lint-distribution-content.sh -- reject distribution content files whose body
 # contains unrendered Liquid/Jinja template markers ({{, }}, {%, %}), or whose
 # Bluesky post is longer than the publisher will send. The length is not checked
-# on a file that has already run (status published or stale).
+# on a file the publisher will not send again (status published or stale).
 #
 # Distribution content is piped to third-party APIs verbatim (Discord webhook,
 # X/Twitter, LinkedIn, Bluesky). Template markers in the body will be posted

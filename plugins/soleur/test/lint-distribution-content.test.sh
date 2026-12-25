@@ -236,5 +236,12 @@ cp "$LINT_SCRIPT" "$TMPDIR_BASE/lint-alone.sh"
 LINT_SCRIPT="$TMPDIR_BASE/lint-alone.sh"
 lint_case 2 "an unmeasurable length exits 2" "$clean"
 assert_contains "$stderr" "could not measure" "stderr says the length was not measured"
+# A publisher whose section reader or count fails is just as unknown.
+for broken in extract_section char_count; do
+  printf 'BLUESKY_MAX_CHARS=300\nextract_section() { echo x; }\nchar_count() { echo 1; }\n%s() { return 1; }\n' "$broken" > "$TMPDIR_BASE/content-publisher.sh"
+  lint_case 2 "a failing $broken exits 2" "$clean"
+done
+printf 'BLUESKY_MAX_CHARS=300\nextract_section() { echo x; }\nchar_count() { echo 1; }\n' > "$TMPDIR_BASE/content-publisher.sh"
+lint_case 0 "control: the same stand-in with nothing failing passes" "$clean"
 
 print_results

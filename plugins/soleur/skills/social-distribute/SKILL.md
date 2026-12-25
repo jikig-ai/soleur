@@ -224,13 +224,13 @@ If the brand guide's `### Blog` or `### Hacker News` note says not to submit blo
 
 Before presenting variants (Phase 6), scan every generated section for unresolved Liquid/Jinja template markers: `{{`, `}}`, `{%`, `%}`.
 
-You MUST run the committed linter on the assembled variant text (write it to a temp file with a minimal `---\n---\n` frontmatter preamble, then `bash scripts/lint-distribution-content.sh <tmpfile>`). Do NOT substitute an LLM visual inspection — the rule is "delegate to the deterministic tool that `lefthook` and `content-publisher.sh` both enforce against." Exit code 0 means clean; exit 1 means markers found or a Bluesky post over 300 characters.
+You MUST run the committed linter on the assembled variant text (write it to a temp file with a minimal `---\n---\n` frontmatter preamble, then `bash scripts/lint-distribution-content.sh <tmpfile>`). Do NOT substitute an LLM visual inspection — the rule is "delegate to the deterministic tool that `lefthook` and `content-publisher.sh` both enforce against." Exit code 0 means clean; exit 1 means markers found or a Bluesky post over 300 characters; exit 2 means it could not check.
 
 **Procedure:**
 
 1. Assemble each generated variant into a `tmpfile` with a minimal frontmatter preamble. Keep each section heading exact (`## Bluesky`, no character count): the length check reads that heading.
 2. Run `bash scripts/lint-distribution-content.sh <tmpfile>`.
-3. If exit 1, do NOT proceed to Phase 6. If it names the Bluesky length, shorten that post and re-run. For markers, regenerate the offending section with explicit substitution of `site.url` (resolved value: `https://soleur.ai`) and any `{{ stats.* }}` placeholders using Phase 2 values. Re-run the linter against the new output.
+3. If exit 1, do NOT proceed to Phase 6. If it names the Bluesky length, shorten that post and re-run. For markers, regenerate the offending section with explicit substitution of `site.url` (resolved value: `https://soleur.ai`) and any `{{ stats.* }}` placeholders using Phase 2 values. Re-run the linter against the new output. If exit 2, STOP and report the linter's message: nothing was checked.
 4. If the re-generation still produces markers, STOP and surface to the user: "Auto-regeneration did not resolve Liquid markers -- manual intervention required." Do not loop further.
 
 Template markers in distribution content files are always a bug.

@@ -163,7 +163,7 @@ bash scripts/lint-distribution-content.sh <file>
 ```
 
 If it reports the Bluesky length, shorten that post and run it again. Exit 2
-means it could not check: keep the file and report that. On any other non-zero
+means it could not check the file, markers included: keep it and report that. On any other non-zero
 exit, delete the file and abort.
 
 ## Output
