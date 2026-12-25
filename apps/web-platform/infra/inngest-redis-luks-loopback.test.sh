@@ -69,7 +69,7 @@ unavailable() {
   # an unavailable run measured nothing, and a floor that cannot see that is decorative.
   # (This is also what lets the vacuity-guard mutation battery score the floor FIRES on a
   # non-sudo host — the neutered mutant exits here and the sentinel still prints.)
-  printf 'FAIL - ANTI-VACUITY: only %s assertions ran, floor is 117. The suite exited before executing.\n' "$executed" >&2
+  printf 'FAIL - ANTI-VACUITY: only %s assertions ran, floor is 133. The suite exited before executing.\n' "$executed" >&2
   exit 2
 }
 
@@ -112,9 +112,13 @@ export TMPDIR="${TMPDIR:-/var/tmp}"
 TMPROOT="$(mktemp -d -t inngest-luks.XXXXXXXX)" || unavailable "mktemp -d failed"
 CLEAN_MOUNTS=(); CLEAN_MAPPERS=(); CLEAN_LOOPS=()
 teardown() {
-  local i
+  local i _u
   for ((i = ${#CLEAN_MOUNTS[@]} - 1; i >= 0; i--)); do
-    mountpoint -q "${CLEAN_MOUNTS[$i]}" 2>/dev/null && { umount "${CLEAN_MOUNTS[$i]}" >/dev/null 2>&1 || umount -l "${CLEAN_MOUNTS[$i]}" >/dev/null 2>&1; }
+    _u=0
+    while [ "$_u" -lt 8 ] && mountpoint -q "${CLEAN_MOUNTS[$i]}" 2>/dev/null; do
+      umount "${CLEAN_MOUNTS[$i]}" >/dev/null 2>&1 || umount -l "${CLEAN_MOUNTS[$i]}" >/dev/null 2>&1 || break
+      _u=$((_u + 1))
+    done
   done
   for ((i = ${#CLEAN_MAPPERS[@]} - 1; i >= 0; i--)); do
     cryptsetup status "${CLEAN_MAPPERS[$i]}" >/dev/null 2>&1 && cryptsetup close "${CLEAN_MAPPERS[$i]}" >/dev/null 2>&1
@@ -199,11 +203,12 @@ chmod 0755 "$TMPROOT/bin/logger"
 # a container may not have the binary at all.
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s/udevadm.log"\nexit 0\n' "$TMPROOT" > "$TMPROOT/bin/udevadm"
 chmod 0755 "$TMPROOT/bin/udevadm"
-# `systemctl` RECORDER (#10217 self-heal): ensure_mount calls `systemctl daemon-reload` after the
-# fstab install so the fstab generator re-reads the line THIS boot. Under the real runner's systemd
-# it would succeed harmlessly; under a container it would fail and convert every convergence arm
-# into reopen_fstab. Recorded, never delegated — the arms assert it ran.
-printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s/systemctl.log"\nexit 0\n' "$TMPROOT" > "$TMPROOT/bin/systemctl"
+# `systemctl` RECORDER (#10217 self-heal; Ref #13777 TOCTOU race hook): ensure_mount calls
+# `systemctl daemon-reload` after the fstab install so the fstab generator re-reads the line THIS
+# boot. Under a container real systemctl fails; recorded here, plus optional INNGEST_TEST_SYSTEMCTL_HOOK
+# invoked strictly on daemon-reload (stamping .fired only after hook exit 0) so SH7/SH8/SH10 can
+# inject deterministic kernel mounts inside the daemon-reload -> mount "$2" TOCTOU window.
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s/systemctl.log"\nif [ "${1:-}" = "daemon-reload" ] && [ -n "${INNGEST_TEST_SYSTEMCTL_HOOK:-}" ] && [ -x "${INNGEST_TEST_SYSTEMCTL_HOOK}" ]; then\n  "${INNGEST_TEST_SYSTEMCTL_HOOK}" || exit $?\n  : > "${INNGEST_TEST_SYSTEMCTL_HOOK}.fired"\nfi\nexit 0\n' "$TMPROOT" > "$TMPROOT/bin/systemctl"
 chmod 0755 "$TMPROOT/bin/systemctl"
 # `sleep` DELEGATING RECORDER: the counted `sleep 1` passes are the wait's clock — the bound-0 arm
 # asserts ZERO sleeps ran. It delegates to the real binary (captured BEFORE the PATH prepend) so
@@ -811,6 +816,90 @@ if grep -qF 'daemon-reload' "$TMPROOT/systemctl.log"; then ok "SH6 daemon-reload
 umount "$SH_DIR/mnt" >/dev/null 2>&1
 cryptsetup close inngest-redis >/dev/null 2>&1
 
+# ── SH7: benign congruent TOCTOU race during daemon-reload -> mount "$2" (Ref #13777) ─────────
+# Reproduces Ubuntu 26.04 run 51847316775 on a real kernel: mapper is open, $SH_DIR/mnt is
+# unmounted at T0, then mnt-data.mount wins the race during daemon-reload so real `mount "$2"`
+# exits 32 (already mounted). ensure_mount must re-verify congruent top-layer mount and exit 0.
+printf '%s' "$KEY" | cryptsetup luksOpen --key-file - "$L_RAW" inngest-redis >/dev/null 2>&1 || unavailable "could not re-open the mapper for SH7"
+SH7_HOOK="$SH_DIR/sh7-hook.sh"
+printf '#!/usr/bin/env bash\nset -euo pipefail\nmount /dev/mapper/inngest-redis "%s"\n' "$SH_DIR/mnt" > "$SH7_HOOK"
+chmod 0755 "$SH7_HOOK"
+rm -f "${SH7_HOOK}.fired"
+: > "$TMPROOT/logger.log"; : > "$TMPROOT/systemctl.log"
+R_RC=0
+INNGEST_REDIS_LUKS_KEY="$KEY" INNGEST_LUKS_ACTIVE_VOLUME_ID="" LIBMOUNT_FSTAB="$SH_FSTAB" INNGEST_TEST_SYSTEMCTL_HOOK="$SH7_HOOK" bash "$SH_DIR/reopen.sh" > "$SH_DIR/run7.log" 2>&1 || R_RC=$?
+if [ -f "${SH7_HOOK}.fired" ]; then ok "SH7 daemon-reload race hook fired inside the TOCTOU window"; else no "SH7 daemon-reload race hook did not fire"; fi
+if [ "$R_RC" -eq 0 ]; then ok "SH7 reopen.sh converged on benign rc=32 mount race (exit 0)"; else no "SH7 benign rc=32 race failed rc=$R_RC"; sed -n '1,12p' "$SH_DIR/run7.log" >&2; fi
+_sh7_top="$(findmnt -no SOURCE "$SH_DIR/mnt" 2>/dev/null | tail -1 || true)"
+if mountpoint -q "$SH_DIR/mnt" && [ -n "$_sh7_top" ] && [ "$(readlink -f -- "$_sh7_top")" = "$(readlink -f -- /dev/mapper/inngest-redis)" ] && [ -f "$SH_DIR/mnt/canary" ]; then ok "SH7 /mnt/data stayed congruently mounted from the mapper with canary readable"; else no "SH7 mount state invalid after race (top='${_sh7_top}')"; fi
+if grep -qE 'stage=reopen_mount rc=0 .*already mounted at .* \(raced\)' "$TMPROOT/logger.log"; then ok "SH7 logger recorded stage=reopen_mount rc=0 with (raced) detail"; else no "SH7 missing (raced) reopen_mount emit in logger.log"; fi
+if [ "$(fstab_count "$SH_FSTAB" "$SH_DIR/mnt")" -eq 1 ]; then ok "SH7 fstab stayed at exactly one line"; else no "SH7 fstab count=$(fstab_count "$SH_FSTAB" "$SH_DIR/mnt")"; fi
+umount "$SH_DIR/mnt" >/dev/null 2>&1
+cryptsetup close inngest-redis >/dev/null 2>&1
+
+# ── SH8: stacked wrong-top rc=32 race -> fail closed (Ref #13777) ─────────────────────────────
+# Hook mounts mapper -o ro then stacks tmpfs on top so real `mount "$2"` (rw via fstab) returns
+# kernel EBUSY (rc=32) while the kernel-served top layer is tmpfs != mapper. Must fail closed.
+printf '%s' "$KEY" | cryptsetup luksOpen --key-file - "$L_RAW" inngest-redis >/dev/null 2>&1 || unavailable "could not re-open the mapper for SH8"
+SH8_HOOK="$SH_DIR/sh8-hook.sh"
+printf '#!/usr/bin/env bash\nset -euo pipefail\nmount -o ro /dev/mapper/inngest-redis "%s"\nmount -t tmpfs tmpfs "%s"\n' "$SH_DIR/mnt" "$SH_DIR/mnt" > "$SH8_HOOK"
+chmod 0755 "$SH8_HOOK"
+rm -f "${SH8_HOOK}.fired"
+: > "$TMPROOT/logger.log"; : > "$TMPROOT/systemctl.log"
+R_RC=0
+INNGEST_REDIS_LUKS_KEY="$KEY" INNGEST_LUKS_ACTIVE_VOLUME_ID="" LIBMOUNT_FSTAB="$SH_FSTAB" INNGEST_TEST_SYSTEMCTL_HOOK="$SH8_HOOK" bash "$SH_DIR/reopen.sh" > "$SH_DIR/run8.log" 2>&1 || R_RC=$?
+_sh8_stack="$(findmnt -no SOURCE "$SH_DIR/mnt" 2>/dev/null || true)"
+_sh8_bot="$(printf '%s\n' "$_sh8_stack" | sed -n '1p')"
+_sh8_top="$(printf '%s\n' "$_sh8_stack" | tail -1)"
+if [ -f "${SH8_HOOK}.fired" ] && [ "$_sh8_bot" = "/dev/mapper/inngest-redis" ] && [ "$_sh8_top" = "tmpfs" ] && [ "$_sh8_top" != "$_sh8_bot" ]; then ok "SH8 hook fired and stacked tmpfs over ro mapper (top!=bottom verified)"; else no "SH8 stacked mount fixture mismatch (fired=$([ -f "${SH8_HOOK}.fired" ] && echo yes || echo no) bot='${_sh8_bot}' top='${_sh8_top}')"; fi
+if [ "$R_RC" -ne 0 ]; then ok "SH8 stacked wrong-top rc=32 race failed closed (rc=$R_RC)"; else no "SH8 FAIL-OPEN: stacked tmpfs over mapper accepted as congruent"; fi
+if grep -qE 'stage=reopen_mount rc=32 .*top=tmpfs' "$TMPROOT/logger.log"; then ok "SH8 logger recorded stage=reopen_mount rc=32 with top=tmpfs"; else no "SH8 missing stage=reopen_mount rc=32 top=tmpfs in logger.log"; fi
+_u8=0
+while [ "$_u8" -lt 4 ] && mountpoint -q "$SH_DIR/mnt" 2>/dev/null; do
+  umount "$SH_DIR/mnt" >/dev/null 2>&1 || break
+  _u8=$((_u8 + 1))
+done
+if ! mountpoint -q "$SH_DIR/mnt"; then ok "SH8 bounded double-umount cleared stacked mount cleanly"; else no "SH8 stacked mount survived bounded umount cleanup"; fi
+cryptsetup close inngest-redis >/dev/null 2>&1
+
+# ── SH9: genuine unmounted rc=32 failure (unformatted LUKS mapper) -> fail closed (Ref #13777) ─
+# Isolated $SH_DIR/byid9 + reopen9.sh points LUKS_ID at unformatted L_E so open_as backing_is
+# validates L_E without poisoning $SH_DIR/byid; real `mount "$2"` fails rc=32 while unmounted.
+mkdir -p "$SH_DIR/byid9"
+ln -sf "$L_E" "$SH_DIR/byid9/scsi-0HC_Volume_${LUKS_ID}"
+render_reopen "$SH_DIR/byid9" "$SH_DIR/mnt" "$SH_FSTAB" "$SH_DIR/reopen9.sh"
+printf '%s' "$KEY" | cryptsetup luksOpen --key-file - "$L_E" inngest-redis >/dev/null 2>&1 || unavailable "could not open unformatted L_E for SH9"
+: > "$TMPROOT/logger.log"; : > "$TMPROOT/systemctl.log"
+R_RC=0
+INNGEST_REDIS_LUKS_KEY="$KEY" INNGEST_LUKS_ACTIVE_VOLUME_ID="" LIBMOUNT_FSTAB="$SH_FSTAB" bash "$SH_DIR/reopen9.sh" > "$SH_DIR/run9.log" 2>&1 || R_RC=$?
+if [ "$R_RC" -ne 0 ]; then ok "SH9 unformatted mapper rc=32 mount failure failed closed (rc=$R_RC)"; else no "SH9 FAIL-OPEN: unformatted mapper rc=32 exited 0"; fi
+if ! mountpoint -q "$SH_DIR/mnt"; then ok "SH9 target stayed unmounted on genuine rc=32 failure"; else no "SH9 target unexpectedly mounted"; fi
+if grep -qE 'stage=reopen_mount rc=32 .*top=unmounted' "$TMPROOT/logger.log"; then ok "SH9 logger recorded stage=reopen_mount rc=32 with top=unmounted"; else no "SH9 missing stage=reopen_mount rc=32 top=unmounted in logger.log"; fi
+cryptsetup close inngest-redis >/dev/null 2>&1
+
+# ── SH10: non-32 exit code while congruently mounted -> fail closed (Ref #13777) ──────────────
+# Capture real mount BEFORE adding $SH10_BIN so the daemon-reload hook mounts the real mapper
+# while ensure_mount's `mount "$2"` hits an exact-argv stub returning rc=2 (scoped inline PATH).
+_REAL_MOUNT="$(command -v mount)" || unavailable "command -v mount failed for SH10"
+printf '%s' "$KEY" | cryptsetup luksOpen --key-file - "$L_RAW" inngest-redis >/dev/null 2>&1 || unavailable "could not re-open the mapper for SH10"
+SH10_BIN="$SH_DIR/sh10-bin"; mkdir -p "$SH10_BIN"
+SH10_HOOK="$SH_DIR/sh10-hook.sh"
+printf '#!/usr/bin/env bash\nset -euo pipefail\n"%s" /dev/mapper/inngest-redis "%s"\n' "$_REAL_MOUNT" "$SH_DIR/mnt" > "$SH10_HOOK"
+chmod 0755 "$SH10_HOOK"
+printf '#!/usr/bin/env bash\n[ "$#" -eq 1 ] && [ "$1" = "%s" ] || exit 64\n: > "%s/sh10-mount.fired"\nexit 2\n' "$SH_DIR/mnt" "$SH_DIR" > "$SH10_BIN/mount"
+chmod 0755 "$SH10_BIN/mount"
+rm -f "${SH10_HOOK}.fired" "$SH_DIR/sh10-mount.fired"
+: > "$TMPROOT/logger.log"; : > "$TMPROOT/systemctl.log"
+R_RC=0
+PATH="$SH10_BIN:$PATH" INNGEST_REDIS_LUKS_KEY="$KEY" INNGEST_LUKS_ACTIVE_VOLUME_ID="" LIBMOUNT_FSTAB="$SH_FSTAB" INNGEST_TEST_SYSTEMCTL_HOOK="$SH10_HOOK" bash "$SH_DIR/reopen.sh" > "$SH_DIR/run10.log" 2>&1 || R_RC=$?
+if [ -f "${SH10_HOOK}.fired" ] && [ -f "$SH_DIR/sh10-mount.fired" ]; then ok "SH10 daemon-reload hook and exact-argv mount rc=2 stub both fired"; else no "SH10 missing fired marker (hook=$([ -f "${SH10_HOOK}.fired" ] && echo yes || echo no) mount=$([ -f "$SH_DIR/sh10-mount.fired" ] && echo yes || echo no))"; fi
+if [ "$R_RC" -ne 0 ]; then ok "SH10 non-32 mount exit rc=2 failed closed even while congruently mounted (rc=$R_RC)"; else no "SH10 FAIL-OPEN: non-32 rc=2 accepted as congruent race"; fi
+_sh10_top="$(findmnt -no SOURCE "$SH_DIR/mnt" 2>/dev/null | tail -1 || true)"
+if mountpoint -q "$SH_DIR/mnt" && [ -n "$_sh10_top" ] && [ "$(readlink -f -- "$_sh10_top")" = "$(readlink -f -- /dev/mapper/inngest-redis)" ]; then ok "SH10 mount was congruently active during rc=2 refusal (proves rc=32 gate is load-bearing)"; else no "SH10 target was not congruently mounted (top='${_sh10_top}')"; fi
+if grep -qE 'stage=reopen_mount rc=2 ' "$TMPROOT/logger.log"; then ok "SH10 logger recorded stage=reopen_mount rc=2"; else no "SH10 missing stage=reopen_mount rc=2 in logger.log"; fi
+umount "$SH_DIR/mnt" >/dev/null 2>&1
+cryptsetup close inngest-redis >/dev/null 2>&1
+
 # ── The mount guard's two states, behaviourally ─────────────────────────────────
 # Extracted from inngest-redis-bootstrap.sh and driven directly. A guard that only ever runs on a
 # host is a guard nothing can falsify.
@@ -955,12 +1044,14 @@ cryptsetup close inngest-redis >/dev/null 2>&1
 # its mount/canary pair was netted against the restored survival assertions on the ensure_mount path. The
 # account: stale block carried reopen+mount+canary+absent = 4 assert sites, the dedup kept reopen + restored
 # canary/mount pair + absent-volume arm = 117 measured (the mountpoint if/else emits exactly one assertion per run). Floor moved to the MEASURED 117.
-if [ "$executed" -lt 117 ]; then
+# Ref #13777: 117 -> 133, PROJECTED by per-arm accounting (+16: SH7 +5, SH8 +4, SH9 +3, SH10 +4;
+# confirmed on the privileged deploy-script-tests-fixed CI run).
+if [ "$executed" -lt 133 ]; then
   fail=$((fail + 1))
-  printf 'FAIL - ANTI-VACUITY: only %s assertions ran, floor is 117. Arms were deleted, skipped, or the suite exited early.\n' "$executed" >&2
+  printf 'FAIL - ANTI-VACUITY: only %s assertions ran, floor is 133. Arms were deleted, skipped, or the suite exited early.\n' "$executed" >&2
   exit 1
 else
-  printf 'ok   - anti-vacuity floor: %s assertions ran (floor 117)\n' "$executed"
+  printf 'ok   - anti-vacuity floor: %s assertions ran (floor 133)\n' "$executed"
 fi
 
 echo ""
