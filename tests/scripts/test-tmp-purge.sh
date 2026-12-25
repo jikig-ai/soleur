@@ -253,7 +253,10 @@ export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER
 # No background maintenance: a commit starts a detached `git maintenance run --auto`, which prunes
 # the phantom entry below when it runs after the mkdir (the entry has no gitdir file).
 git init -q "$GITROOT/main" && git -C "$GITROOT/main" config maintenance.auto false \
-  && git -C "$GITROOT/main" config gc.auto 0 && git -C "$GITROOT/main" commit -qm init --allow-empty
+  && git -C "$GITROOT/main" config gc.auto 0
+# In the first commit, so that every worktree below has it.
+echo '*.local' > "$GITROOT/main/.gitignore"
+git -C "$GITROOT/main" add .gitignore && git -C "$GITROOT/main" commit -qm init
 # Worktrees are created IN the sweep base — a worktree's .git file and registry
 # entry both name its real path, so relocating it post-add would falsify the
 # fixture (and matches the real backlog: /var/tmp worktrees never moved).
@@ -262,7 +265,7 @@ git -C "$GITROOT/main" worktree add -q -b wt-ok "$WT_OK" >/dev/null 2>&1
 git -C "$GITROOT/main" worktree add -q "$WT_DIRTY" >/dev/null 2>&1
 git -C "$GITROOT/main" worktree add -q "$WT_UNPUSHED" >/dev/null 2>&1
 git -C "$GITROOT/main" worktree add -q "$WT_IGNORED" >/dev/null 2>&1
-# wt-ok: clean, merged (HEAD == main tip), upstream → a local branch so ahead==0.
+# wt-ok: clean, merged (one commit behind main, below), upstream → a local branch so ahead==0.
 git -C "$WT_OK" branch --set-upstream-to=main >/dev/null 2>&1 || true
 # wt-dirty: untracked file.
 : > "$WT_DIRTY/dirty.txt"
@@ -270,9 +273,8 @@ git -C "$WT_OK" branch --set-upstream-to=main >/dev/null 2>&1 || true
 git -C "$WT_UNPUSHED" checkout -qb feature >/dev/null 2>&1
 git -C "$WT_UNPUSHED" commit -qm wip --allow-empty
 # wt-ignored: only an ignored file (the .env.local defect class).
-echo '*.local' > "$GITROOT/main/.gitignore"
-git -C "$GITROOT/main" add .gitignore >/dev/null 2>&1 && git -C "$GITROOT/main" commit -qm gitignore
 : > "$WT_IGNORED/secret.local"
+git -C "$GITROOT/main" commit -qm later --allow-empty
 # phantom: .git FILE pointing at a real but non-registering gitdir → proven unregistered.
 mkdir -p "$GITROOT/main/.git/worktrees/phantom"
 mkdir -p "$FAKE_A/phantom-wt-src"

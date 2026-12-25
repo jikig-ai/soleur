@@ -25,23 +25,28 @@ git init -q "$repo" && git -C "$repo" config maintenance.auto false && git -C "$
 # only now the first commit
 ```
 
-The setting belongs in the repository and not in the environment, because this test runs the purge under `env -i`.
+Set it in the repository and before the first commit: it then covers every later commit and every worktree. After the first
+commit is too late.
 
 To see the failure on every run, delay only that child: point `GIT_EXEC_PATH` at a directory of links to the real
-`git-core`, with a `git` wrapper that sleeps 20 ms before `maintenance run`. The old test then failed the same 17 cases as
-CI, 5 of 5 times. The fixed one passed 5 of 5.
+`git-core`, with a `git` wrapper that returns at once for `maintenance run` and starts the real command in the background
+20 ms later. A `sleep` in the foreground only makes the commit slower and shows nothing. The old test then failed the same
+17 cases as CI, 5 of 5 times. The fixed one passed 5 of 5.
 
 ## Key Insight
 
 A race has two sides, and a wait only widens it on the right one. A `sleep` after the entry was created changed nothing (8 of
-8 green), because the child had already looked. Forty runs on one busy core also stayed green. Delay the step that has to
-come late, and compare the names of the failing cases with the CI log.
+8 green), because the child had already looked. Forty runs on one busy core, stopped after the first case that uses the
+entry, also stayed green. Delay the step that has to come late, and compare the names of the failing cases with the CI log.
 
-This is the second suite with this race. `scripts/markdown-lint.test.sh` had it through `cp -a` of a `.git`.
+This is not the only suite where that child matters. `scripts/markdown-lint.test.sh` had the race
+[through `cp -a` of a `.git`](../2026-09-17-the-sentence-i-wrote-to-prevent-the-close-is-what-assigned-it.md). Two more suites
+compare the files in `.git/objects`, where the child puts a lock file for a moment: `git-fixture-containment.test.sh` and
+`watch-brand-hex-triggers-11177.test.sh`. Nobody saw them fail, but a model of their steps did, so they have the setting now.
 
 ## Session Errors
 
-1. **The cause was posted on #14252 before it was shown in the suite.** A loop outside the suite lost the entry in 82 of 200
+1. **The cause was posted on #14252 before it was shown in the suite.** A loop outside the suite lost the entry in many
    tries, but the suite itself did not fail that way. Recovery: the delayed child reproduced the exact CI failure, and the
    comment was corrected. **Prevention:** post a cause only after the real test fails with the same case names.
 2. **`worktree-manager.sh create`, run from inside a worktree, nested the new one under it.** Recovery: `git worktree move`.
@@ -49,7 +54,6 @@ This is the second suite with this race. `scripts/markdown-lint.test.sh` had it 
 
 ## Related
 
-- [The sentence I wrote to prevent the close is what assigned it](../2026-09-17-the-sentence-i-wrote-to-prevent-the-close-is-what-assigned-it.md)
 - [A timed test is only stable when the clock it compares against is its own](2026-12-25-a-timed-test-is-only-stable-when-the-clock-it-compares-against-is-its-own.md)
 - #14252, #14663
 

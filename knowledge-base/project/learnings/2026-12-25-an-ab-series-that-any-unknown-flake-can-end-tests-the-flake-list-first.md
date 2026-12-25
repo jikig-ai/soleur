@@ -20,8 +20,8 @@ series 3, and `tmp-purge` in pair 3 of series 4. Neither red said anything about
 The rules were fixed in advance and were followed. The rule that ended both series was: a red in the serial arm from a suite
 outside the table is NO VERDICT, and a second NO VERDICT ends the attempt.
 
-Before series 4, two weeks of red legs were read to complete the table. That found three more flaky suites, but not
-`tmp-purge`. A history of red runs cannot show a flake that has not fired yet.
+Before series 4, two weeks of red legs were read to look for more flakes. That found three more flaky suites, which were
+fixed first (#14671), but not `tmp-purge`. A history of red runs cannot show a flake that has not fired yet.
 
 ## Key Insight
 
@@ -33,10 +33,6 @@ flake list first and the change second. For a new plan, decide these points befo
 - Work out the chance that a series ends early from the measured rate of red serial runs, and size the retry budget for it.
 
 This is advice for a new plan. It is not a reason to reopen a finished series after its result is known.
-
-## Session Errors
-
-None beyond those in the two learnings below.
 
 ## Related
 

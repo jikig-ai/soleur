@@ -56,7 +56,7 @@ weeks of `pull_request` runs that way (1,307 runs, 120 red legs) gave these thre
 ## Session Errors
 
 1. **The sibling search was too narrow three times.** Recovery: the review seats found most of the rest. **Prevention:** the
-   question above, now a bullet in `work-test-harness-sharp-edges.md`.
+   question above, now a section in `work-test-harness-sharp-edges.md`.
 2. **`operator-agent-runnable` was red in the pre-push lane and green when run alone.** The lane sets `GIT_CONFIG_GLOBAL`,
    and one driven script refuses to run with it. Recovery: the suite drops the variable. **Prevention:** run the lane before
    the last review step, because it has its own environment.

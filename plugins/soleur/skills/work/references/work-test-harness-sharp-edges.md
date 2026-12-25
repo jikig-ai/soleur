@@ -1,7 +1,7 @@
 # Test-harness sharp edges (work)
 
-Loaded from `work/SKILL.md` §9 on demand. Three measured traps from #10161's
-affected-shard cycle — each cost a full gate run before it surfaced.
+Loaded from `work/SKILL.md` §9 on demand. Measured traps, one per section; the first
+ones come from #10161's affected-shard cycle.
 
 ## Mid-run commits trip the repo-write boundary, not only mid-run edits
 
@@ -62,8 +62,9 @@ produced six separate shard-discovered surfaces, one FAIL per cycle.
 ## A pipe into a program that may exit unread is a random red
 
 A program under test may exit before it reads its input (a kill switch, a missing tool). A late writer then gets
-SIGPIPE, and `pipefail` reports 141 although the program exited 0. Use `prog < <(printf '%s' "$in" 2>/dev/null)`, and
-find siblings by that question, not by the first case's spelling (#14391). See
+SIGPIPE, and `pipefail` reports 141 although the program exited 0 (1 with `Broken pipe` where SIGPIPE is ignored, as in
+CI). Use `prog < <(printf '%s' "$in" 2>/dev/null)`, and find siblings by that question, not by the first case's
+spelling (#14391). See
 `knowledge-base/project/learnings/test-failures/2026-12-25-a-pipe-into-a-program-that-may-exit-unread-is-a-random-red.md`.
 
 ## A commit in a fixture repository starts background maintenance that edits `.git`

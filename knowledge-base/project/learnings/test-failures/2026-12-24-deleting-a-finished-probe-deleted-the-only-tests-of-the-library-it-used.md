@@ -66,7 +66,8 @@ the next attempt:
   re-measurement rule before any data existed, so rejecting a passing series was not a judgement call.
 - **Fix a known flake before a reliability gate that counts it.** `tests/scripts/scratch-residue` (#13330) was first
   seen red in a serial leg, then went red in two `W=2` runs and failed the gate. The counts are too small to show that
-  running two at a time makes it more frequent. The next attempt needs #13330 fixed first.
+  running two at a time makes it more frequent. (#13330 was fixed before the second attempt, which gave no verdict: ADR-238,
+  amendment of 2026-12-25.)
 
 ## Session Errors
 
