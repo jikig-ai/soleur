@@ -58,11 +58,15 @@ The card text (L3, L4) keeps its shorter form. In that case the agent is given t
 | Consent (Art. 6(1)(a), Art. 7) | Not raised. The Owner's approval authorises an action; it is not consent to processing |
 | Retention and erasure | No new period. The commit id is stored in `canonical_action` and follows its rule: removed 30 days after the final state, or on the requester's erasure |
 | Recipients and transfers | No new recipient. GitHub is asked about the connected repository. The agent gets the commit that GitHub reports for the run, not the stored one |
-| Logs and reports | Matches L5: closed values, the workspace id and, in the start log line and the report of a differing commit, the run id. No branch or tag name, commit or workflow id. The public wording on workspace ids is older than this change and stays with #14695 |
+| Logs and reports | Matches L5: closed values, numbers, the code and class name of an underlying fault, the workspace id and, in the start log line and the report of a differing commit, the run id. No branch or tag name, commit or workflow id. The public wording on workspace ids is older than this change and stays with #14695 |
 
 ## 5. Earlier records and notes
 
-- The merge fires trigger 1 of `2026-12-counsel-review-14596.md` and of `2026-12-counsel-review-11534.md` (changes under `server/approval/`). This record answers both for this change only. Their dispositions do not change.
+- The merge fires the triggers below. Each is answered here for this change only. No disposition changes.
+  - Trigger 1 of `2026-12-counsel-review-14596.md` and `2026-12-counsel-review-11534.md` (`server/approval/`): cleared in sections 3 and 4.
+  - `2026-10-counsel-review-4672.md` (`canonical.ts`, `grants.ts`): cleared. The action text gains the commit id, and the workflow start gains a grant check. The fingerprint method, readers and retention do not change. Its triggers on people and workspaces were not measured again.
+  - Trigger 1 of `2026-12-counsel-review-11637-pr3b2.md`: cleared. Refuses less: no. Injects more: no. Unlisted fields: yes, on workflow starts only, not on credential requests (section 4). The re-screen outcome does not change.
+  - Trigger 1 of `2026-12-counsel-review-11637-pr3c.md`: fires for the approval-queue row of `compliance-posture.md` only. The insert widens no admission.
 - **N1, not blocking.** PA-38 (d) lists the identifiers that reports carry and does not name the run id. Add it with the legal edit for #14695.
 
 **Disposition: DISCHARGED for the merge of PR #14681, on condition C1.**
