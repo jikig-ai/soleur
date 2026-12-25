@@ -1970,7 +1970,7 @@ FORK_ONLY_SHA="$(rgit -C "$GITW/fork" rev-parse HEAD)"
 PARENT_SHA="$(rgit -C "$GITW/parent" rev-parse HEAD)"
 mirror_rc() { # <url> <sha> -> prints the function's return code
   env -u RUNNER_DEBUG bash -c 'source "$1" >/dev/null 2>&1 || exit 99; STATE_DIR="$2"; mkdir -p "$STATE_DIR"; rc=0
-    fr_s2_sha_absent_from_mirror "$3" "$4" || rc=$?; printf "%s" "$rc"' _ "$PROBE" "$GITW/state-$RANDOM" "$1" "$2"
+    fr_s2_sha_absent_from_mirror "$3" "$4" || rc=$?; printf "%s" "$rc"' _ "$PROBE" "$(mktemp -d "$GITW/state-XXXXXXXX")" "$1" "$2"
 }
 assert_eq "0" "$(mirror_rc "file://$GITW/parent" "$FORK_ONLY_SHA")" "real git: a fork-only commit is ABSENT from the parent's full mirror"
 assert_eq "1" "$(mirror_rc "file://$GITW/parent" "$PARENT_SHA")" "real git: a parent commit is PRESENT (control, non-vacuous)"

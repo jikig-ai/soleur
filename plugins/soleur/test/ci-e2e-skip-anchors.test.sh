@@ -59,8 +59,8 @@ FAIL=0
 expect_verdict() {
   local desc="$1" expected="$2" event="$3" rows="$4"
   local actual rc
-  # Not a pipe: the classifier may answer without reading its input, and under pipefail the writer's
-  # SIGPIPE would then fail a correct verdict (#14391).
+  # Not a pipe: a classifier that answers unread gives the writer a SIGPIPE, which pipefail reports (#14391).
+  # Not <<<: its added newline would hide a classifier that drops an unterminated last row.
   actual="$(bash "$CLASSIFIER" "$event" 2>/dev/null < <(printf '%s' "$rows" 2>/dev/null))"
   rc=$?
   if [ "$rc" -eq 0 ] && [ "$actual" = "$expected" ]; then
@@ -302,7 +302,8 @@ anchor_absent "no trigger-level paths: on e2e/CI"       "paths-ignore"
 # proof, not on that premise). scripts/ci-push-dedupe.test.sh evaluates the condition over the event x output truth table.
 E2E_ELIDE_NEEDS="needs: [push-dedupe]"
 E2E_ELIDE_IF="if: \${{ !cancelled() && (github.event_name == 'merge_group' || github.event_name != 'push' || needs.push-dedupe.outputs.elide != 'true') }}"
-if printf '%s\n' "$e2e_section" | awk -v en="    $E2E_ELIDE_NEEDS" -v ei="    $E2E_ELIDE_IF" '/^    steps:/{exit} /^    (if|needs):/{ if ($0 != en && $0 != ei) bad=1 } END{exit bad}'; then
+# <<<, not a pipe: awk stops at steps:, so a late writer would get a SIGPIPE (#14391).
+if awk -v en="    $E2E_ELIDE_NEEDS" -v ei="    $E2E_ELIDE_IF" '/^    steps:/{exit} /^    (if|needs):/{ if ($0 != en && $0 != ei) bad=1 } END{exit bad}' <<<"$e2e_section"; then
   PASS=$((PASS + 1)); echo "ok   e2e job carries no job-level if:/needs: other than the push-dedupe elision pair"
 else
   FAIL=$((FAIL + 1)); echo "FAIL e2e job has a job-level if:/needs: (skipped required check posts green)"

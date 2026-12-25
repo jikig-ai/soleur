@@ -88,8 +88,9 @@ TRACE="$SB/trace.log"
 hook_run() {
   local json="$1"; shift
   : > "$TRACE"
-  HOOK_OUT="$(printf '%s' "$json" | env -u SOLEUR_DISABLE_OPERATOR_STAGE_APPROVAL_HOOK \
-    "XDG_STATE_HOME=$XDG_STATE_HOME" "SOLEUR_OPERATOR_STAGE_APPROVAL_TRACE=$TRACE" "CLAUDE_CODE_ENTRYPOINT=cli" "$@" bash "$HOOK" 2>/dev/null)"; HOOK_RC=$?
+  # Not a pipe: the opt-out exits unread, and the writer's SIGPIPE would become HOOK_RC (#14391).
+  HOOK_OUT="$(env -u SOLEUR_DISABLE_OPERATOR_STAGE_APPROVAL_HOOK \
+    "XDG_STATE_HOME=$XDG_STATE_HOME" "SOLEUR_OPERATOR_STAGE_APPROVAL_TRACE=$TRACE" "CLAUDE_CODE_ENTRYPOINT=cli" "$@" bash "$HOOK" 2>/dev/null < <(printf '%s' "$json" 2>/dev/null))"; HOOK_RC=$?
 }
 # bash_json <command> [permission_mode] [cwd]
 bash_json() {
@@ -100,7 +101,8 @@ bash_json() {
 path_json() { # <tool> <path>
   jq -nc --arg t "$1" --arg p "$2" '{tool_name:$t,tool_input:{file_path:$p,content:"x"},permission_mode:"default",session_id:"s-1",cwd:"/",hook_event_name:"PreToolUse"}'
 }
-fresh_world() { stub_world_init "$SB/world-$1" >/dev/null 2>&1 || return 1; }
+# Starts from nothing: the mutation rows name their worlds with $RANDOM, and a repeat must not find old records.
+fresh_world() { rm -rf "$SB/world-$1"; stub_world_init "$SB/world-$1" >/dev/null 2>&1 || return 1; }
 records() { ls -A "$XDG_STATE_HOME/soleur/approvals" 2>/dev/null | grep -vc '\.consumed$' || true; }
 
 # A plan digest for a fixture script, taken from the SCRIPT (the way an agent gets it).

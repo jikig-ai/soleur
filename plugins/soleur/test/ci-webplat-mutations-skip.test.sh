@@ -39,8 +39,8 @@ PASS=$_p0; FAIL=$_f0
 
 expect_verdict() { # <desc> <true|false> <event> <stdin-rows>
   local desc="$1" expected="$2" event="$3" rows="$4" actual rc
-  # Not a pipe: the classifier may answer without reading its input, and under pipefail the writer's
-  # SIGPIPE would then fail a correct verdict (#14391).
+  # Not a pipe: a classifier that answers unread gives the writer a SIGPIPE, which pipefail reports (#14391).
+  # Not <<<: its added newline would hide a classifier that drops an unterminated last row.
   actual="$(bash "$CLASSIFIER" "$event" 2>/dev/null < <(printf '%s' "$rows" 2>/dev/null))"
   rc=$?
   if [ "$rc" -eq 0 ] && [ "$actual" = "$expected" ]; then

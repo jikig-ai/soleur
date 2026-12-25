@@ -50,8 +50,8 @@ PASS=$_p0; FAIL=$_f0
 
 expect_verdict() { # <desc> <true|false> <event> <stdin-rows>
   local desc="$1" expected="$2" event="$3" rows="$4" actual rc
-  # Not a pipe: the classifier may answer without reading its input, and under pipefail the writer's
-  # SIGPIPE would then fail a correct verdict (#14391).
+  # Not a pipe: a classifier that answers unread gives the writer a SIGPIPE, which pipefail reports (#14391).
+  # Not <<<: its added newline would hide a classifier that drops an unterminated last row.
   actual="$(bash "$CLASSIFIER" "$event" 2>/dev/null < <(printf '%s' "$rows" 2>/dev/null))"
   rc=$?
   if [ "$rc" -eq 0 ] && [ "$actual" = "$expected" ]; then
@@ -338,7 +338,7 @@ for c in "${CLASSIFIERS[@]}"; do
     mutate "$id" "$ctl" "$mut"
     if cmp -s "$ctl" "$mut"; then fail "$cname/$id: mutation did NOT land (file unchanged)"; continue; fi
     if ! bash -n "$mut" 2>/dev/null; then fail "$cname/$id: mutant is not valid bash"; continue; fi
-    if ! { printf '%s' "$(arow knowledge-base/a.md)" | bash "$mut" pull_request >/dev/null 2>&1; }; then fail "$cname/$id: mutant crashes on an ordinary row (would count RED for the wrong reason)"; continue; fi
+    if ! bash "$mut" pull_request >/dev/null 2>&1 < <(arow knowledge-base/a.md 2>/dev/null); then fail "$cname/$id: mutant crashes on an ordinary row (would count RED for the wrong reason)"; continue; fi
     mm="$(probe_mismatches "$mut")"; arms="$(path_arm_count "$mut")"
     if [ "$mm" -gt 0 ] || [ "$arms" -ne 3 ]; then pass "$cname/$id: RED (mismatches=$mm arms=$arms)"; else fail "$cname/$id: SURVIVED (mismatches=0 arms=3)"; fi
   done
