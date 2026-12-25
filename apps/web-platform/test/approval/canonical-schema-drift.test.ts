@@ -56,6 +56,7 @@ buildGithubTools({
   repo: "example-repo",
   defaultBranch: "main",
   workspacePath: "/nonexistent/workspace",
+  sessionSignal: new AbortController().signal,
   workflowRateLimiter: {} as never,
   grants: new ExecutionGrants(),
 });

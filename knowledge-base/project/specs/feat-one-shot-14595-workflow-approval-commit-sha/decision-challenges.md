@@ -41,6 +41,18 @@ one batch, T15 to T30 after the reviews in the same agent), one CLO spawn, one C
 | L2 records that would become false | operator (legal-risk) | Ruled by CLO agent, 2026-12-25: one dated insert in the approval-queue row of the compliance posture file, wording in the plan - human review owed |
 | L3 card text | operator (legal-risk) | Ruled by CLO agent, 2026-12-25: the text must say that the start is by name and that the commit is read back afterwards, with an outcome that can be not confirmed - human review owed |
 | L4 last words of the card text and the posture note | operator (legal-risk) | Ruled by CLO agent, 2026-12-25: say the result, and the conversation where the request was made; the posture note gains a clause on requests of the earlier version - human review owed |
+| T31 a run status that is not listed (amends T29) | technical | Ruled by CTO agent, 2026-12-25: keep the commit and show the status as dispatched - the status is only shown, and dropping a valid commit would hide a differing one. Dissent: an unlisted status reads as dispatched |
+| T32 workspace on the handler reports (amends T10 and T26) | technical | Ruled by CTO agent, 2026-12-25: pass the workspace of the consumed grant, and the run id when the commit differs - a report without them cannot be followed. Dissent: a run id leads to a repository for anyone with access. The workflow id is left out, see L5 |
+| T33 what kind of network fault (amends T10 and T26) | technical | Ruled by CTO agent, 2026-12-25: no new field; pass the innermost cause, of which the reporter keeps the code and the class name - the reporter already does this safely. Dissent: the codes are not a closed list, and the name read stays merged under transport |
+| T34 rate limit on the name read (amends T17) | technical | Ruled by CTO agent, 2026-12-25: one more stage, `rate_limit`; everything else stays `graphql` - the type comes from a community report, and an unknown type stays as it was. Dissent: lost access and passing GitHub errors stay merged |
+| T35 the last session check (amends the words of T4 and T27) | technical | Ruled by CTO agent, 2026-12-25: say checked just before the start is prepared, the token mint follows, and record the estimate of 88 s - no code change. Dissent: without an approval, a session that ends during an uncached mint still starts a run |
+| T36 one grant place per tool and arguments (adds to T9) | technical | Ruled by CTO agent, 2026-12-25: accept and record in ADR-309 - at most one start, the rest is refused. Dissent: two approvals can be spent with nothing started |
+| T37 scope sentence in ADR-309 | technical | Ruled by CTO agent, 2026-12-25: one sentence that the addendum covers `github_trigger_workflow` only. Dissent: without a list a later reader must search for the other paths |
+| T38 a 404 on the first run read is logged as an error | technical | Ruled by CTO agent, 2026-12-25: no change, T21 stands - it makes no Sentry event. Dissent: a healthy start can log error lines; frequent ones in production would flip this |
+| L5 fields of the reports and of the start log line | operator (legal-risk) | Ruled by CLO agent, 2026-12-25: workspace id and run id may be sent, the workflow id not, also not in the log line, because it is a field of the stored action - the public wording on raw workspace ids predates this change and is corrected in issue 14695; human review owed |
+| L6 posture row on reading the run back (amends L2) | operator (legal-risk) | Ruled by CLO agent, 2026-12-25: say that Soleur tries to read it back and that this can fail - human review owed |
+| L7 page line for an old approved workflow request | operator (legal-risk) | Ruled by CLO agent, 2026-12-25: "This approval does not cover a commit, so this version of Soleur does not accept it. To start the workflow, ask your agent again; that needs a new approval." - the CPO's wording said more than is certain after a rollback; human review owed |
+| P4 agent, page and inbox texts after the review | taste | CPO agent, 2026-12-25: wording for the refused workflow, the unknown outcome, both run notes, the name form, the ended session, the expired inbox line and the title of the old approved request, applied as given; the line of the last one follows L7 |
 | P1 final card wording and single-use line | taste |  |
 | P2 show the workflow name beside its id | taste |  |
 | P3 move issue 14595 to the Phase 4 milestone | operator (priority) | Decide whether to move it; the CPO recommends it because the queue is live |
@@ -59,3 +71,13 @@ one batch, T15 to T30 after the reviews in the same agent), one CLO spawn, one C
   contradicts a ruling and was put to the CTO again (T15, T18, T20) or is a CPO condition.
 - Raise the hash version (advisor): T5 stands. The advisor's reason was a check that each consumer must remember; the check is
   one predicate, and both places that use it have a mutation row.
+
+Not taken in the code review of `68c7ccf57a`, with the reason:
+
+- A second wrapper around the workflow handler (pattern seat): every failure it could catch already has its own answer.
+- A list of grants per key (data-integrity seat): T36.
+- Shorter abort helper and one status reader for both files (simplicity seat): the two files treat the same error differently.
+- The session check of the push handler and the inbox badge count: both predate this change.
+- Coverage consult, reads of the name are not counted by a limit: true, and the same as the read tools that need no approval
+  (`github_read_ci_status` and the others), so it is not a new exposure.
+- Coverage consult, a differing commit reaches only the requesting conversation: the card says so (L4); now also in ADR-309 (e).

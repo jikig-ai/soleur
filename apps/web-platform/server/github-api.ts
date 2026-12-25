@@ -81,10 +81,13 @@ async function fetchWithRetry(
         lastError = new Error(`GitHub API ${response.status}`);
         // Drain response body to prevent socket keep-alive issues
         await response.text().catch(() => {});
-        log.warn(
-          { attempt: attempt + 1, status: response.status, ...logUrl },
-          "GitHub API fetch failed — retrying",
-        );
+        // A caller that has given up gets no further attempt, so the log must not announce one.
+        if (!callerSignal?.aborted) {
+          log.warn(
+            { attempt: attempt + 1, status: response.status, ...logUrl },
+            "GitHub API fetch failed — retrying",
+          );
+        }
         await delay(BASE_DELAY_MS * 2 ** attempt);
         continue;
       }
@@ -106,13 +109,6 @@ async function fetchWithRetry(
   throw lastError;
 }
 
-/** The installation token; a caller's signal also bounds the mint. Without one the call is the historical two-argument one. */
-function mintToken(installationId: number, signal?: AbortSignal): Promise<string> {
-  return signal
-    ? generateInstallationToken("customer", installationId, { signal })
-    : generateInstallationToken("customer", installationId);
-}
-
 /** Options of `githubApiGet`. `redirect: "manual"` makes any 3xx fail closed (see the call body). */
 export interface GithubGetOpts {
   signal?: AbortSignal;
@@ -130,7 +126,7 @@ export async function githubApiGet<T = unknown>(
   opts?: GithubGetOpts,
 ): Promise<T> {
   const url = resolveApiUrl(path);
-  const token = await mintToken(installationId, opts?.signal);
+  const token = await generateInstallationToken("customer", installationId, { signal: opts?.signal });
 
   const response = await fetchWithRetry(
     url,
@@ -189,7 +185,7 @@ export type GitHubRequestPhase = "not_sent" | "sent" | "accepted";
  * A `retry: false` request that failed without a non-2xx answer (that case keeps `GitHubApiError`). The message is static;
  * the original error is the `cause`. Callers match by `name` and `phase`, not by `instanceof`.
  */
-export class GitHubRequestPhaseError extends Error {
+class GitHubRequestPhaseError extends Error {
   readonly phase: GitHubRequestPhase;
   constructor(phase: GitHubRequestPhase, cause: unknown) {
     super(`GitHub API request failed: ${phase}`, { cause });
@@ -199,7 +195,7 @@ export class GitHubRequestPhaseError extends Error {
 }
 
 /** Options of `githubApiPost`. Without them a call behaves as it always did. */
-export interface GithubPostOpts {
+interface GithubPostOpts {
   /** Abandons the token mint, the request, its retries and the body read. */
   signal?: AbortSignal;
   /** `false` sends the request once and reports how far it got (`GitHubRequestPhaseError`). Default true. */
@@ -228,7 +224,7 @@ export async function githubApiPost<T = unknown>(
   let phase: GitHubRequestPhase = "not_sent";
   try {
     const url = resolveApiUrl(path);
-    const token = await mintToken(installationId, opts?.signal);
+    const token = await generateInstallationToken("customer", installationId, { signal: opts?.signal });
 
     phase = "sent";
     const response = await fetchWithRetry(

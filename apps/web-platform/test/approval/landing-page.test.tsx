@@ -314,11 +314,14 @@ describe("rendering", () => {
       expect(h.report).toHaveBeenCalledWith("landingUnverifiable", null, expect.objectContaining({ extra: { cause: "hash-mismatch" } }));
     });
 
-    it("approved: Revoke stays and the commit reads as not recorded", async () => {
+    it("approved: Revoke stays, the commit reads as not recorded, and the page does not say to use it", async () => {
       h.row.value = oldRow({ status: "approved", decided_at: "2026-10-28T10:01:00Z", decided_by: USER_ID });
       render(await run());
       expect(screen.getByRole("button", { name: "Revoke approval" })).toBeTruthy();
       expect(document.body.textContent).toContain("Not recorded");
+      expect(document.body.textContent).toContain("Approved, but this approval can no longer be used");
+      expect(document.body.textContent).toContain("ask your agent again; that needs a new approval");
+      expect(document.body.textContent).not.toContain("Asking again with the same arguments is allowed");
       expect(h.report).not.toHaveBeenCalled();
     });
   });

@@ -42,6 +42,7 @@ function pushTool(grants: ExecutionGrants): ToolStub {
     repo: "r",
     defaultBranch: "main",
     workspacePath: "/w",
+    sessionSignal: new AbortController().signal,
     workflowRateLimiter: {} as never,
     grants,
   });

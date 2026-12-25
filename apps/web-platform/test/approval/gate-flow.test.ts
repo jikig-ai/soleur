@@ -42,6 +42,7 @@ import {
 import { APPROVAL_TOOL_CALL_TOOLS } from "@/server/approval/tools";
 import {
   APPROVAL_ABORTED_DENY,
+  APPROVAL_ABORTED_UNSAVED_DENY,
   APPROVAL_CONSUME_REJECTED_DENY,
   APPROVAL_EXPIRED_DENY,
   APPROVAL_INVALID_INPUT_DENY,
@@ -876,7 +877,7 @@ describe("Guard 1: terminal outcomes and abort edges are denies, and the release
     });
     abort = () => h.controller.abort();
     const res = await h.call(TOOLS.emailSend, sampleInput(TOOLS.emailSend));
-    expect(res).toEqual({ behavior: "deny", message: APPROVAL_ABORTED_DENY });
+    expect(res).toEqual({ behavior: "deny", message: APPROVAL_ABORTED_UNSAVED_DENY });
     expect(h.approval.submit).not.toHaveBeenCalled();
     expect(h.db.rows).toEqual([]);
   });
@@ -980,7 +981,7 @@ describe("a reply target the model got wrong", () => {
 
 describe("a workflow start whose branch or tag gives no commit (#14595)", () => {
   const tool = TOOLS.triggerWorkflow;
-  const NAME = "That is not a branch or tag name that can be used here. Nothing was started. Ask the user for the short name. A full refs/ path or a commit does not work.";
+  const NAME = "That is not a branch or tag name that can be used here. Nothing was started. If you passed a full refs/ path, call once more with only the short name. Otherwise, ask the user for the short name of the branch or tag. A commit does not work.";
   const SHARED = "A branch and a tag share this name. Nothing was started. Ask the user to rename one or choose another.";
   const GITHUB =
     "GitHub could not be reached or did not give a usable answer. Nothing was started. Tell the user they can ask again in a few minutes. If it keeps failing, they should check the GitHub connection in Settings.";
@@ -1019,14 +1020,14 @@ describe("a workflow start whose branch or tag gives no commit (#14595)", () => 
 
   test("a session that ended during the read gets the session-ended text and no fault report", async () => {
     const ended = makeHarness({ serverDerived: () => Promise.reject(new WorkflowRefError({ code: "aborted" })) });
-    expect(await ended.call(tool, sampleInput(tool))).toEqual({ behavior: "deny", message: APPROVAL_ABORTED_DENY });
+    expect(await ended.call(tool, sampleInput(tool))).toEqual({ behavior: "deny", message: APPROVAL_ABORTED_UNSAVED_DENY });
     const raced = makeHarness({
       serverDerived: async () => {
         raced.controller.abort();
         throw new WorkflowRefError({ code: "github_timeout" });
       },
     });
-    expect(await raced.call(tool, sampleInput(tool))).toEqual({ behavior: "deny", message: APPROVAL_ABORTED_DENY });
+    expect(await raced.call(tool, sampleInput(tool))).toEqual({ behavior: "deny", message: APPROVAL_ABORTED_UNSAVED_DENY });
     expect(mockReport).not.toHaveBeenCalled();
     expect(mockWarn).not.toHaveBeenCalled();
   });
@@ -1258,24 +1259,32 @@ describe("R1: the execution grant is written right before allow(), on both allow
     expect(on.grants.enforcing).toBe(true);
   });
 
-  test("live approved path: the grant carries the approved headSha and workspace, keyed by the handler args, and is in place when allow() runs", async () => {
-    const h = makeHarness({ deadlineMs: 2000 });
-    const pending = h.call(TOOLS.pushBranch, input());
-    await decideWhenCardArrives(h, "approved");
-    const res = await pending;
-    expect(res.behavior).toBe("allow");
-    expect(h.grants.take(TOOLS.pushBranch, key())).toEqual({ workspaceId: WORKSPACE_ID, headSha });
-    expect(h.grants.take(TOOLS.pushBranch, key())).toBeNull(); // one-shot
-  });
+  // Both commit-bound tools: a grant that loses the commit makes the workflow handler refuse every approved start (#14595).
+  describe.each([["push", TOOLS.pushBranch], ["workflow start", TOOLS.triggerWorkflow]] as const)("%s", (_label, tool) => {
+    const args = () => sampleInput(tool);
+    const argsKey = () => handlerArgsKey(tool, args());
+    const approvedSha = SAMPLES[tool].server.headSha as string;
 
-  test("released (re-proposal) path: the same grant is written", async () => {
-    const db = new FakeDb();
-    const h1 = makeHarness({ db, deadlineMs: 40 });
-    await h1.call(TOOLS.pushBranch, input());
-    db.decide(db.rows[0].id, "approved");
-    const h2 = makeHarness({ db, deadlineMs: 5000 });
-    expect((await h2.call(TOOLS.pushBranch, input())).behavior).toBe("allow");
-    expect(h2.grants.take(TOOLS.pushBranch, key())).toEqual({ workspaceId: WORKSPACE_ID, headSha });
+    test("live approved path: the grant carries the approved headSha and workspace, keyed by the handler args, and is in place when allow() runs", async () => {
+      expect(approvedSha).toMatch(/^[0-9a-f]{40}$/);
+      const h = makeHarness({ deadlineMs: 2000 });
+      const pending = h.call(tool, args());
+      await decideWhenCardArrives(h, "approved");
+      const res = await pending;
+      expect(res.behavior).toBe("allow");
+      expect(h.grants.take(tool, argsKey())).toEqual({ workspaceId: WORKSPACE_ID, headSha: approvedSha });
+      expect(h.grants.take(tool, argsKey())).toBeNull(); // one-shot
+    });
+
+    test("released (re-proposal) path: the same grant is written", async () => {
+      const db = new FakeDb();
+      const h1 = makeHarness({ db, deadlineMs: 40 });
+      await h1.call(tool, args());
+      db.decide(db.rows[0].id, "approved");
+      const h2 = makeHarness({ db, deadlineMs: 5000 });
+      expect((await h2.call(tool, args())).behavior).toBe("allow");
+      expect(h2.grants.take(tool, argsKey())).toEqual({ workspaceId: WORKSPACE_ID, headSha: approvedSha });
+    });
   });
 
   test("a tool without a server-derived commit gets a grant with only the workspace", async () => {

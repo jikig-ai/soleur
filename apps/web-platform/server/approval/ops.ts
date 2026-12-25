@@ -237,8 +237,8 @@ export const APPROVAL_OPS = {
     level: "warn",
   },
   /**
-   * A workflow start did not happen (#14595). `extra.cause`: `session_limit`, `not_sent` or `refused` (GitHub answered 3xx or
-   * 4xx, with `status`); `extra.path`: `grant` (an approval was used) or `legacy`.
+   * A workflow start did not happen (#14595). `extra.cause`: `session_limit`, `session_ended`, `not_sent` or `refused` (GitHub
+   * answered 3xx or 4xx, with `status`); `extra.path`: `grant` (an approval was used) or `legacy`.
    */
   workflowNotStarted: {
     op: "approval-workflow-not-started",
@@ -248,7 +248,8 @@ export const APPROVAL_OPS = {
   /**
    * A workflow start whose outcome or commit is not known (#14595). `extra.stage` `start`: the answer to the start
    * (`no_answer`, `http`, `bad_shape`); `read`: the read of the run GitHub named (`timeout`, `http`, `transport`, `bad_shape`,
-   * with `tries`). A steady rate at `start`/`bad_shape` means GitHub no longer returns the run's details.
+   * with `tries`). A steady rate at `start`/`bad_shape` means GitHub no longer returns the run's details, or that its answer
+   * cannot be read. A network fault adds its `code` and `errName`.
    */
   workflowRunUnconfirmed: {
     op: "approval-workflow-run-unconfirmed",

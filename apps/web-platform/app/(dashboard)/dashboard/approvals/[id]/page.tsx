@@ -20,6 +20,7 @@ import { reportApprovalOp } from "@/server/approval/ops";
 import { isVerifiedRequester } from "@/server/approval/card-visibility";
 import { createRequesterLabeler } from "@/server/approval/requester-label";
 import { readStoredApproval, type StoredApprovalRowWithRequester } from "@/server/approval/view-model";
+import { isSupersededWorkflowAction } from "@/server/approval/superseded";
 import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import { isVendFlagReadFailure, resolveVendGate } from "@/server/approval/vend-gate";
 import { ApprovalLanding } from "@/components/approvals/approval-landing";
@@ -120,6 +121,7 @@ export default async function ApprovalPage({ params }: { params: Promise<{ id: s
           // The echo is for a vend row only, and only once its stored action verified against the bound hash.
           actionSha256={vend ? row.action_sha256 : undefined}
           canApprove={canApprove}
+          withoutCommit={read.kind === "ok" && isSupersededWorkflowAction(read.action)}
           view={read.kind === "ok" ? read.view : null}
           requestCount={requestCount}
           requester={requester}

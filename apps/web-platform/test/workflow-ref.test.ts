@@ -2,6 +2,7 @@
  * The resolver behind a workflow approval (#14595, ADR-309): one branch or tag name to one commit, or a closed refusal.
  * `githubApiPost` is the only seam; nothing here reaches GitHub.
  */
+import { buildSchema, graphql } from "graphql";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 const { post } = vi.hoisted(() => ({ post: vi.fn() }));
@@ -68,6 +69,42 @@ describe("the query", () => {
   });
 });
 
+describe("the query, run against a small copy of GitHub's schema", () => {
+  const schema = buildSchema(`
+    interface GitObject { oid: String! }
+    type Commit implements GitObject { oid: String! }
+    type Tag implements GitObject { oid: String! target: GitObject! }
+    type Ref { prefix: String! name: String! target: GitObject }
+    type Repository { ref(qualifiedName: String!): Ref }
+    type Query { repository(owner: String!, name: String!, followRenames: Boolean): Repository }
+  `);
+  const refs: Record<string, Ref> = {
+    "refs/heads/main": branch("main"),
+    "refs/tags/v1": tag("v1"),
+    "refs/tags/v2": tag("v2", { __typename: "Tag", oid: B, target: commit(A) }),
+    "refs/heads/both": branch("both"),
+    "refs/tags/both": tag("both"),
+  };
+  beforeEach(() => {
+    post.mockImplementation(async (_id: number, _path: string, body: { query: string; variables: Record<string, string> }) => {
+      const out = await graphql({
+        schema,
+        source: body.query,
+        variableValues: body.variables,
+        rootValue: { repository: () => ({ ref: (q: { qualifiedName: string }) => refs[q.qualifiedName] ?? null }) },
+      });
+      return JSON.parse(JSON.stringify(out));
+    });
+  });
+  test.each([["a branch", "main"], ["a lightweight tag", "v1"], ["an annotated tag", "v2"]])("%s", async (_label, ref) => {
+    await expect(resolve({ ref })).resolves.toBe(A);
+  });
+  test("a shared name and a missing name are refused", async () => {
+    expect(await refusal(resolve({ ref: "both" }))).toEqual({ code: "ref_ambiguous" });
+    expect(await refusal(resolve({ ref: "gone" }))).toEqual({ code: "ref_not_found" });
+  });
+});
+
 describe("refused without asking GitHub", () => {
   test.each([
     ["not a string", 7],
@@ -110,14 +147,23 @@ describe("answers that are refused", () => {
     expect(await refusal(resolve())).toEqual({ code: "ref_not_found" });
   });
   test.each([
+    ["a tag of a tag", tag("main", { __typename: "Tag", oid: B, target: { __typename: "Tag", oid: B } })],
+    ["a tag of a tree", tag("main", { __typename: "Tree", oid: B })],
+  ])("%s is a name that cannot be used", async (_label, t) => {
+    post.mockResolvedValue(answer(null, t));
+    expect(await refusal(resolve())).toEqual({ code: "ref_not_found" });
+  });
+  test.each([
     ["errors, even beside data", { ...answer(branch("main"), null), errors: [{ message: "x" }] }, "graphql"],
+    ["a rate limit", { data: null, errors: [{ type: "RATE_LIMITED", message: "x" }] }, "rate_limit"],
+    ["errors without a list", { data: null, errors: {} }, "graphql"],
     ["a null repository", { data: { repository: null } }, "graphql"],
     ["no answer body", null, "shape"],
     ["no data", {}, "shape"],
     ["a repository without the two names", { data: { repository: {} } }, "shape"],
     ["a branch target that is not a commit", answer(branch("main", { __typename: "Tree", oid: A }), null), "shape"],
     ["a branch target that is a tag object", answer(branch("main", { __typename: "Tag", oid: B, target: commit(A) }), null), "shape"],
-    ["a tag of a tag", answer(null, tag("main", { __typename: "Tag", oid: B, target: { __typename: "Tag", oid: B } })), "shape"],
+    ["a node without its name", { data: { repository: { branch: { prefix: "refs/heads/", target: commit(A) }, tag: null } } }, "shape"],
     ["an oid that is not a commit id", answer(branch("main", commit("abc")), null), "shape"],
     ["a missing target", answer(branch("main", null), null), "shape"],
   ])("%s is a failed read", async (_label, a, stage) => {

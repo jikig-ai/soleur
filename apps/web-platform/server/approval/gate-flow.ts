@@ -61,6 +61,9 @@ export const APPROVAL_SESSION_FULL_DENY =
   "Too many approvals are already waiting or being prepared in this session, so this action was not performed. Do not retry on your own. Tell the user that a place opens when one of them is answered, declined, times out or ends without a card (some can only be decided by a workspace Owner), then ask whether to retry. If a workspace Owner already approved this exact action, this refusal did not use that approval: until it expires or is withdrawn, it applies when the action is repeated with identical arguments (for a push or a workflow start, also the same commit).";
 export const APPROVAL_ABORTED_DENY =
   "The session ended before the approval was applied, so the action was not performed. The request stays saved for the workspace Owner. Do not retry unless the user asks.";
+/** The session ended before this call reached the store: unlike `APPROVAL_ABORTED_DENY`, it saved nothing. */
+export const APPROVAL_ABORTED_UNSAVED_DENY =
+  "The session ended before the approval step was finished, so the action was not performed and no new request was saved. Do not retry unless the user asks.";
 export const APPROVAL_UNAVAILABLE_DENY =
   "Approval is unavailable right now, so the action was not performed. Do not retry in this conversation. Tell the user the action was not performed.";
 export const APPROVAL_INVALID_INPUT_DENY =
@@ -82,7 +85,7 @@ const WORKFLOW_REF_DENY: Record<
 > = {
   ref_not_found: {
     message:
-      "That is not a branch or tag name that can be used here. Nothing was started. Ask the user for the short name. A full refs/ path or a commit does not work.",
+      "That is not a branch or tag name that can be used here. Nothing was started. If you passed a full refs/ path, call once more with only the short name. Otherwise, ask the user for the short name of the branch or tag. A commit does not work.",
     op: "invalidInput",
     decision: "workflow ref not usable",
   },
@@ -281,9 +284,11 @@ export async function runApprovalGate(a: RunApprovalGateArgs): Promise<Permissio
   };
   const aborted = () => a.callSignal?.aborted === true || a.controllerSignal.aborted;
   const signal = combineSignals(a.callSignal, a.controllerSignal);
+  let reachedStore = false;
   const denyAborted = (spent = false): PermissionResult => {
     a.logDecision(a.toolName, "deny", "approval wait aborted");
-    return deny(spent ? APPROVAL_ABORTED_SPENT_DENY : APPROVAL_ABORTED_DENY);
+    if (spent) return deny(APPROVAL_ABORTED_SPENT_DENY);
+    return deny(reachedStore ? APPROVAL_ABORTED_DENY : APPROVAL_ABORTED_UNSAVED_DENY);
   };
 
   // Tell the card what the agent is doing now, so it never claims "your agent is continuing" or "stopped waiting" from a
@@ -396,6 +401,7 @@ export async function runApprovalGate(a: RunApprovalGateArgs): Promise<Permissio
       return deny(APPROVAL_SESSION_FULL_DENY);
     }
     let submitted: Awaited<ReturnType<ApprovalGateDeps["submit"]>>;
+    reachedStore = true;
     try {
       submitted = await a.approval.submit({
         workspaceId: a.approval.workspaceId,

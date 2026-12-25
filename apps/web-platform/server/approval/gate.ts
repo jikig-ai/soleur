@@ -120,8 +120,8 @@ export function createApprovalGateDeps(args: CreateApprovalGateDepsArgs): Approv
         case "mcp__soleur_platform__github_trigger_workflow": {
           const slug = requireRepo();
           const [owner = "", repo = ""] = slug.split("/");
-          const headSha = await workflowRefSha({ installationId: args.installationId, owner, repo, ref: snapshot.ref, signal });
-          return { repo: slug, headSha };
+          const refCommit = await workflowRefSha({ installationId: args.installationId, owner, repo, ref: snapshot.ref, signal });
+          return { repo: slug, headSha: refCommit };
         }
         default:
           return undefined;

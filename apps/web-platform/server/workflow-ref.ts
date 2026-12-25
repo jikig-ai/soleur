@@ -39,7 +39,7 @@ interface Answer {
   errors?: unknown;
 }
 
-export interface WorkflowRefArgs {
+interface WorkflowRefArgs {
   installationId: number | null;
   owner: string;
   repo: string;
@@ -79,11 +79,14 @@ function commitFrom(answer: Answer | null, asked: { branch: string; tag: string 
   const shape = () => new WorkflowRefError({ code: "github_failed", stage: "shape" });
   // A failed read, never "not found": GitHub answers a repository it cannot show this way.
   if (answer?.errors !== undefined || answer?.data?.repository === null) {
-    throw new WorkflowRefError({ code: "github_failed", stage: "graphql" });
+    const limited = Array.isArray(answer?.errors) && (answer.errors[0] as { type?: unknown } | null)?.type === "RATE_LIMITED";
+    throw new WorkflowRefError({ code: "github_failed", stage: limited ? "rate_limit" : "graphql" });
   }
   const repository = answer?.data?.repository;
   if (!repository || repository.branch === undefined || repository.tag === undefined) throw shape();
 
+  const readable = (n: RefNode | null) => n === null || (typeof n.prefix === "string" && typeof n.name === "string");
+  if (!readable(repository.branch) || !readable(repository.tag)) throw shape();
   const branch = named(repository.branch, asked.branch);
   const tag = named(repository.tag, asked.tag);
   // Even at one commit: either can move later, and GitHub does not document which one a start uses.
@@ -92,6 +95,8 @@ function commitFrom(answer: Answer | null, asked: { branch: string; tag: string 
 
   let target = (branch ?? tag)?.target;
   if (tag && target?.__typename === "Tag") target = target.target;
+  // A tag may point to another tag, a tree or a blob. That does not change by asking again: the name cannot be used here.
+  if (tag && typeof target?.__typename === "string" && target.__typename !== "Commit") throw new WorkflowRefError({ code: "ref_not_found" });
   if (target?.__typename !== "Commit" || typeof target.oid !== "string" || !COMMIT_SHA_RE.test(target.oid)) throw shape();
   return target.oid;
 }

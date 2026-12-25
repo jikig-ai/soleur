@@ -41,9 +41,9 @@ const B = "b".repeat(40);
 const TOOL = "mcp__soleur_platform__github_trigger_workflow";
 const SAME = "GitHub reports that this run used the approved commit. Tell the user.";
 const DIFFERENT =
-  "GitHub reports that this run used a different commit than the approved one. Tell the user now and give them the run link. Do not start another run unless the user asks.";
+  "GitHub reports that this run used a different commit than the approved one. Tell the user now: give them runCommit and the run link, or the run id if there is no link. The approved commit is COMMIT on the card. Do not start another run unless the user asks.";
 const UNCONFIRMED =
-  "The run was started, but the commit it used could not be confirmed. Give the user the run link if there is one; otherwise point to the workflow's runs on GitHub. They can compare the run's commit with COMMIT on the card.";
+  "The run was started, but the commit it used could not be confirmed. Give the user the run link if there is one; otherwise point to the workflow's runs on GitHub. They can compare the run's commit with COMMIT on the card. If there is a runId, you can look for that run with github_read_ci_status, which lists recent runs only, and tell the user its commit.";
 const URL_200 = "https://github.com/alice/my-repo/actions/runs/200";
 
 type Reply = { status: number; body?: unknown } | Error;
@@ -73,7 +73,7 @@ function github(start: Reply, reads: Array<Reply | "hang"> = []) {
 }
 const calls = (part: string) => mockFetch.mock.calls.filter((c) => String(c[0]).includes(part));
 const trigger = (over: Partial<Parameters<typeof triggerWorkflow>[0]> = {}) =>
-  triggerWorkflow({ installationId: installationId++, owner: "alice", repo: "my-repo", workflowId: 42, ref: "main", ...over });
+  triggerWorkflow({ installationId: installationId++, owner: "alice", repo: "my-repo", workflowId: 42, ref: "main", approvedCommit: undefined, ...over });
 const ops = () => reportOp.mock.calls.map(([op, , ctx]) => [op, (ctx as { extra?: unknown }).extra]);
 /** Runs `p` to its end under fake timers, so the waits between reads take no real time. */
 async function settle<T>(p: Promise<T>): Promise<T> {
@@ -124,6 +124,15 @@ describe("the start request", () => {
     expect(await settle(trigger({ approvedCommit: A }))).toEqual({ kind: "unknown" });
     expect(calls("/dispatches")).toHaveLength(1);
     expect(ops()).toEqual([["workflowRunUnconfirmed", { cause: "no_answer", stage: "start", path: "grant" }]]);
+  });
+
+  test("a network fault is reported with the innermost cause and the workspace", async () => {
+    const dns = Object.assign(new Error("getaddrinfo"), { code: "ENOTFOUND" });
+    github(new TypeError("fetch failed", { cause: dns }));
+    await settle(trigger({ approvedCommit: A, workspaceId: "ws-1" }));
+    expect(reportOp.mock.calls).toHaveLength(1);
+    expect(reportOp.mock.calls[0][1]).toBe(dns);
+    expect(reportOp.mock.calls[0][2]).toMatchObject({ workspaceId: "ws-1" });
   });
 
   test.each([307, 400, 401, 403, 404, 422, 429])("HTTP %i: refused, nothing started", async (status) => {
@@ -184,7 +193,7 @@ describe("the run's commit against the approved one", () => {
   test("different: said in the result and one error op with no commit in it", async () => {
     github({ status: 200, body: started }, [{ status: 200, body: run({ head_sha: B }) }]);
     expect(await go()).toEqual({ kind: "started", result: { runId: 200, status: "queued", url: URL_200, runCommit: B, note: DIFFERENT } });
-    expect(reportOp.mock.calls).toEqual([["workflowCommitDiffers", null, { toolName: TOOL }]]);
+    expect(reportOp.mock.calls).toEqual([["workflowCommitDiffers", null, { toolName: TOOL, workspaceId: undefined, extra: { runId: 200 } }]]);
   });
 
   const unconfirmed = { kind: "started", result: { runId: 200, status: "dispatched", url: URL_200, runCommit: null, note: UNCONFIRMED } };
@@ -225,11 +234,16 @@ describe("the run's commit against the approved one", () => {
     ["another workflow", { workflow_id: 43 }],
     ["a commit that is not a full id", { head_sha: "abc123" }],
     ["no commit", { head_sha: undefined }],
-    ["an unknown status", { status: "done <b>" }],
   ])("%s is not a confirmation", async (_name, over) => {
     github({ status: 200, body: started }, [{ status: 200, body: run(over) }]);
     expect(await go()).toEqual(unconfirmed);
     expect(ops()).toEqual([["workflowRunUnconfirmed", { cause: "bad_shape", stage: "read", tries: 1, path: "grant" }]]);
+  });
+
+  test("a status that is not listed is not shown and does not hide the commit", async () => {
+    github({ status: 200, body: started }, [{ status: 200, body: run({ status: "done <b>", head_sha: B }) }]);
+    expect(await go()).toMatchObject({ result: { status: "dispatched", runCommit: B, note: DIFFERENT } });
+    expect(reportOp.mock.calls.map((c) => c[0])).toEqual(["workflowCommitDiffers"]);
   });
 
   test("a start whose answer names no run: started, not confirmed, nothing read", async () => {
@@ -248,8 +262,8 @@ describe("the log line of a start", () => {
     const dispatched = (calls: unknown[][]) => calls.filter((c) => c[1] === "Workflow dispatched").map((c) => c[0]);
     const lines = dispatched(log.warn.mock.calls);
     expect(lines).toEqual([
-      { workflowId: 42, runId: 200, outcome: "different", path: "grant" },
-      { workflowId: 42, runId: 200, outcome: "not_checked", path: "legacy" },
+      { runId: 200, outcome: "different", path: "grant" },
+      { runId: 200, outcome: "not_checked", path: "legacy" },
     ]);
     expect(dispatched(log.info.mock.calls)).toEqual([]);
     expect(JSON.stringify([log.warn.mock.calls, log.error.mock.calls])).not.toMatch(/secret-branch/);

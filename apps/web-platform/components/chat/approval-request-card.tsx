@@ -86,6 +86,8 @@ export interface ApprovalRequestCardProps {
   decideOutcome?: ApprovalDecideOutcomeWire;
   /** Approved, but the server found it can never be used (decider lost Owner standing, or requester left): no "ask again". */
   approvalUnusable?: boolean;
+  /** Why, when it is not a change of membership or roles. */
+  approvalUnusableLine?: string;
   /** Approved, then expired unused. The landing page knows it from the row; the chat when it saw the approval or a decide answer says so. */
   expiredAfterApproval?: boolean;
   /** A rejected request that was an approval taken back (revoked). The landing page can tell from the row; the live wire says `revoked` as the outcome. */
@@ -461,6 +463,7 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
     agentWaitUnknown = false,
     decideOutcome,
     approvalUnusable,
+    approvalUnusableLine = APPROVAL_STATE_COPY.approvedUnusableLine,
     expiredAfterApproval,
     revoked,
     newerRequestExists,
@@ -585,7 +588,7 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
       // The row stays approved but can never be applied: "ask again" would be false.
       if (approvalUnusable) {
         title = APPROVAL_COPY.approvedUnusable;
-        infoLine = APPROVAL_STATE_COPY.approvedUnusableLine;
+        infoLine = approvalUnusableLine;
       }
       infoIcon = "warn";
       break;

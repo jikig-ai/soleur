@@ -31,6 +31,7 @@ import {
   grantRefusalResponse,
   reportGrantRefused,
   WORKFLOW_APPROVAL_SPENT,
+  WORKFLOW_APPROVAL_SPENT_CORRECT_FIRST,
   WORKFLOW_GRANT_MISSING_MESSAGE,
   type ExecutionGrants,
   type GrantRefusedDetail,
@@ -56,8 +57,8 @@ interface BuildGithubToolsOpts {
    * approved commit is what gets pushed. An instance that never becomes enforcing (flag never on) = legacy behaviour.
    */
   grants: ExecutionGrants;
-  /** The session's signal: a workflow is not started once the session has ended (#14595). */
-  sessionSignal?: AbortSignal;
+  /** The session's signal, checked just before the start is prepared; the token mint follows (#14595). */
+  sessionSignal: AbortSignal;
 }
 
 /**
@@ -502,7 +503,7 @@ export function buildGithubReadTools(opts: BuildGithubReadHardenedOpts): BuildGi
 
 const errorText = (text: string): ToolTextResponse => ({ content: [{ type: "text", text }], isError: true });
 
-// Workflow starts that did not happen. On the approval path `WORKFLOW_APPROVAL_SPENT` follows.
+// Workflow starts that did not happen. On the approval path an ending that says the approval is spent follows.
 const WORKFLOW_LIMIT_REACHED = "The limit of workflow starts for this session is reached, so nothing was started.";
 const WORKFLOW_NOT_SENT = "The start request could not be sent, so nothing was started.";
 const WORKFLOW_REFUSED = "GitHub refused the start, so nothing was started.";
@@ -510,7 +511,8 @@ const WORKFLOW_NOT_ACCEPTED = `${WORKFLOW_REFUSED} The workflow may not exist on
 const WORKFLOW_NO_ACCESS =
   "GitHub refused the start because of access or a rate limit, so nothing was started. The user can check the GitHub connection in Settings or try later.";
 const WORKFLOW_OUTCOME_UNKNOWN =
-  "The workflow may or may not have started. Ask the user to check the workflow's runs. Do not call again until the user decides.";
+  "The workflow may or may not have started. Read the recent runs with github_read_ci_status and tell the user what you find. Not finding a run does not prove that nothing started. Do not start the workflow again until the user decides.";
+const WORKFLOW_APPROVAL_USED = "The approval is used: another start needs a new one.";
 const WORKFLOW_SESSION_ENDED =
   "The session ended before the workflow was started, so nothing was started. Do not retry unless the user asks.";
 
@@ -531,29 +533,38 @@ async function startWorkflow(
   args: { workflow_id: number; ref: string; inputs?: Record<string, string> },
 ): Promise<ToolTextResponse> {
   const { installationId, owner, repo, sessionSignal: signal } = o;
-  const tool = GITHUB_TRIGGER_WORKFLOW_TOOL;
-  const grant = checkGrant(o.grants, tool, args);
+  const toolName = GITHUB_TRIGGER_WORKFLOW_TOOL;
+  const grant = checkGrant(o.grants, toolName, args);
   if (grant.kind === "refuse") return grantRefusalResponse("grant_missing", WORKFLOW_GRANT_MISSING_MESSAGE);
 
-  const refuse = (reason: "ref_moved" | "ref_unverified", detail: GrantRefusedDetail): ToolTextResponse => {
-    reportGrantRefused(tool, reason, null, detail);
+  // The refusal report is the only record that an approval was used and nothing ran, so it says whose.
+  const workspaceId = grant.kind === "granted" ? grant.binding.workspaceId : undefined;
+  const refuse = (reason: "ref_moved" | "ref_unverified", detail: GrantRefusedDetail, cause: unknown = null): ToolTextResponse => {
+    reportGrantRefused(toolName, reason, cause, detail, workspaceId);
     return grantRefusalResponse(reason);
   };
   const approvedCommit = grant.kind === "granted" ? grant.binding.headSha : undefined;
   // The schema prevents this state. Without the check the comparison below would say the name moved, which would be untrue.
   if (grant.kind === "granted" && !approvedCommit) return refuse("ref_unverified", { code: "no_commit" });
 
-  const notStarted = (text: string) => errorText(approvedCommit ? `${text} ${WORKFLOW_APPROVAL_SPENT}` : text);
+  const notStarted = (text: string) => {
+    if (!approvedCommit) return errorText(text);
+    return errorText(`${text} ${text === WORKFLOW_NOT_ACCEPTED ? WORKFLOW_APPROVAL_SPENT_CORRECT_FIRST : WORKFLOW_APPROVAL_SPENT}`);
+  };
   const sessionEnded = (): ToolTextResponse => {
-    if (!approvedCommit) return errorText(WORKFLOW_SESSION_ENDED);
-    reportApprovalOp("consumedAborted", null, { toolName: tool, extra: { path: "handler" } });
+    if (!approvedCommit) {
+      reportApprovalOp("workflowNotStarted", null, { toolName, extra: { cause: "session_ended", path: "legacy" } });
+      return errorText(WORKFLOW_SESSION_ENDED);
+    }
+    reportApprovalOp("consumedAborted", null, { toolName, workspaceId, extra: { path: "handler" } });
     return errorText(APPROVAL_ABORTED_SPENT_DENY);
   };
 
   const release = o.workflowRateLimiter.reserve();
   if (!release) {
     reportApprovalOp("workflowNotStarted", null, {
-      toolName: tool,
+      toolName,
+      workspaceId,
       extra: { cause: "session_limit", path: approvedCommit ? "grant" : "legacy" },
     });
     return notStarted(WORKFLOW_LIMIT_REACHED);
@@ -565,7 +576,7 @@ async function startWorkflow(
       try {
         current = await resolveWorkflowRefCommit({ installationId, owner, repo, ref: args.ref, signal });
       } catch (err) {
-        if (!(err instanceof WorkflowRefError)) return refuse("ref_unverified", { code: "unexpected" });
+        if (!(err instanceof WorkflowRefError)) return refuse("ref_unverified", { code: "unexpected" }, err);
         const { code, stage, status } = err;
         if (code === "aborted") return sessionEnded();
         if (code === "ref_not_found" || code === "ref_ambiguous") return refuse("ref_moved", { code });
@@ -573,19 +584,21 @@ async function startWorkflow(
       }
       if (current !== approvedCommit) return refuse("ref_moved", { code: "moved" });
     }
-    if (signal?.aborted) return sessionEnded();
+    if (signal.aborted) return sessionEnded();
 
     // Charged from here: only an outcome that says nothing was started gives the slot back.
     charged = true;
     const outcome = await triggerWorkflow({
-      installationId, owner, repo, approvedCommit,
+      installationId, owner, repo, approvedCommit, workspaceId,
       workflowId: args.workflow_id, ref: args.ref, inputs: args.inputs,
     });
     if (outcome.kind === "not_started") {
       charged = false;
       return notStarted(notStartedText(outcome));
     }
-    if (outcome.kind === "unknown") return errorText(WORKFLOW_OUTCOME_UNKNOWN);
+    if (outcome.kind === "unknown") {
+      return errorText(approvedCommit ? `${WORKFLOW_OUTCOME_UNKNOWN} ${WORKFLOW_APPROVAL_USED}` : WORKFLOW_OUTCOME_UNKNOWN);
+    }
     return { content: [{ type: "text", text: JSON.stringify(outcome.result, null, 2) }] };
   } finally {
     if (!charged) release();

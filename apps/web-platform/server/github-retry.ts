@@ -42,7 +42,7 @@ export function delay(ms: number): Promise<void> {
 }
 
 /** How a read that ran under `underDeadline` ended. */
-export type DeadlineResult<T> =
+type DeadlineResult<T> =
   | { kind: "done"; value: T }
   | { kind: "aborted" }
   | { kind: "timeout" }

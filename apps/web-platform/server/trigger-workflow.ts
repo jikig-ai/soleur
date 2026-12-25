@@ -8,7 +8,7 @@
 import { reportApprovalOp } from "./approval/ops";
 import { COMMIT_SHA_RE } from "./approval/canonical";
 import { GITHUB_TRIGGER_WORKFLOW_TOOL } from "./approval/tools";
-import { githubApiGet, githubApiPost } from "./github-api";
+import { githubApiGet, githubApiPost, type GitHubRequestPhase } from "./github-api";
 import { delay, underDeadline } from "./github-retry";
 import { createChildLogger } from "./logger";
 
@@ -56,7 +56,7 @@ export function createRateLimiter(max: number = MAX_TRIGGERS_PER_SESSION): RateL
 // The start
 // ---------------------------------------------------------------------------
 
-export interface TriggerWorkflowArgs {
+interface TriggerWorkflowArgs {
   installationId: number;
   owner: string;
   repo: string;
@@ -64,40 +64,42 @@ export interface TriggerWorkflowArgs {
   /** Sent exactly as it was approved. */
   ref: string;
   inputs?: Record<string, string>;
-  /** The commit in the consumed grant. Absent = the approval flow did not run in this turn: no run read, no commit check. */
-  approvedCommit?: string;
+  /** The commit in the consumed grant. Undefined = the approval flow did not run in this turn: no run read, no commit check. */
+  approvedCommit: string | undefined;
+  /** For the reports only: the workspace of the consumed grant. */
+  workspaceId?: string;
 }
 
-export interface StartedRun {
+interface StartedRun {
   runId: number | null;
   status: string;
   url: string | null;
 }
 /** With an approved commit the result also says which commit GitHub reports for the run. */
-export interface ComparedRun extends StartedRun {
+interface ComparedRun extends StartedRun {
   runCommit: string | null;
   note: string;
 }
 
 export type TriggerOutcome =
   | { kind: "not_started"; cause: "not_sent" | "refused"; status?: number }
-  /** The request left and no usable answer came: the run may exist. */
+  /** The request may have left and no usable answer came: the run may exist. */
   | { kind: "unknown" }
   | { kind: "started"; result: StartedRun | ComparedRun };
 
 const NOTE = {
   same: "GitHub reports that this run used the approved commit. Tell the user.",
   different:
-    "GitHub reports that this run used a different commit than the approved one. Tell the user now and give them the run link. Do not start another run unless the user asks.",
+    "GitHub reports that this run used a different commit than the approved one. Tell the user now: give them runCommit and the run link, or the run id if there is no link. The approved commit is COMMIT on the card. Do not start another run unless the user asks.",
   unconfirmed:
-    "The run was started, but the commit it used could not be confirmed. Give the user the run link if there is one; otherwise point to the workflow's runs on GitHub. They can compare the run's commit with COMMIT on the card.",
+    "The run was started, but the commit it used could not be confirmed. Give the user the run link if there is one; otherwise point to the workflow's runs on GitHub. They can compare the run's commit with COMMIT on the card. If there is a runId, you can look for that run with github_read_ci_status, which lists recent runs only, and tell the user its commit.",
 } as const;
 
 /** Sends one start request and reports every outcome but a plain success. It does not throw. */
 export async function triggerWorkflow(a: TriggerWorkflowArgs): Promise<TriggerOutcome> {
   const path = a.approvedCommit === undefined ? "legacy" : "grant";
-  const report = (op: "workflowNotStarted" | "workflowRunUnconfirmed", extra: Record<string, unknown>) =>
-    reportApprovalOp(op, null, { toolName: GITHUB_TRIGGER_WORKFLOW_TOOL, extra: { ...extra, path } });
+  const report = (op: "workflowNotStarted" | "workflowRunUnconfirmed", extra: Record<string, unknown>, fault: unknown = null) =>
+    reportApprovalOp(op, fault, { toolName: GITHUB_TRIGGER_WORKFLOW_TOOL, workspaceId: a.workspaceId, extra: { ...extra, path } });
 
   let answer: StartAnswer | null = null;
   try {
@@ -110,10 +112,10 @@ export async function triggerWorkflow(a: TriggerWorkflowArgs): Promise<TriggerOu
       { retry: false, scrub: true, redirect: "manual" },
     );
   } catch (err) {
-    const { phase } = (err ?? {}) as { phase?: unknown };
+    const { phase } = (err ?? {}) as { phase?: GitHubRequestPhase };
     const status = httpStatus(err);
     if (phase === "not_sent") {
-      report("workflowNotStarted", { cause: "not_sent" });
+      report("workflowNotStarted", { cause: "not_sent" }, innermostCause(err));
       return { kind: "not_started", cause: "not_sent" };
     }
     if (status !== undefined && status < 500 && status !== 408) {
@@ -121,7 +123,8 @@ export async function triggerWorkflow(a: TriggerWorkflowArgs): Promise<TriggerOu
       return { kind: "not_started", cause: "refused", status };
     }
     if (phase !== "accepted") {
-      report("workflowRunUnconfirmed", { stage: "start", ...(status === undefined ? { cause: "no_answer" } : { cause: "http", status }) });
+      if (status === undefined) report("workflowRunUnconfirmed", { stage: "start", cause: "no_answer" }, innermostCause(err));
+      else report("workflowRunUnconfirmed", { stage: "start", cause: "http", status });
       return { kind: "unknown" };
     }
   }
@@ -130,17 +133,23 @@ export async function triggerWorkflow(a: TriggerWorkflowArgs): Promise<TriggerOu
   if (runId === null) report("workflowRunUnconfirmed", { cause: "bad_shape", stage: "start" });
   const started: StartedRun = { runId, status: "dispatched", url: runId === null ? null : runUrl(answer?.html_url, a) };
   const logStart = (outcome: string) =>
-    // WARN is the level that reaches the log store (infra/vector.toml), not a severity. Ids and closed values only.
-    log.warn({ workflowId: a.workflowId, runId, outcome, path }, "Workflow dispatched");
+    // WARN is the level that reaches the log store (apps/web-platform/infra/vector.toml), not a severity. Ids and closed values only.
+    log.warn({ runId, outcome, path }, "Workflow dispatched");
 
   if (a.approvedCommit === undefined) {
     logStart("not_checked");
     return { kind: "started", result: started };
   }
 
-  const run = runId === null ? null : await readRun(a, runId, (extra) => report("workflowRunUnconfirmed", { ...extra, stage: "read" }));
+  const run = runId === null ? null : await readRun(a, runId, (extra, fault) => report("workflowRunUnconfirmed", { ...extra, stage: "read" }, fault));
   const outcome = run === null ? "unconfirmed" : run.commit === a.approvedCommit ? "same" : "different";
-  if (outcome === "different") reportApprovalOp("workflowCommitDiffers", null, { toolName: GITHUB_TRIGGER_WORKFLOW_TOOL });
+  if (outcome === "different") {
+    reportApprovalOp("workflowCommitDiffers", null, {
+      toolName: GITHUB_TRIGGER_WORKFLOW_TOOL,
+      workspaceId: a.workspaceId,
+      extra: { runId },
+    });
+  }
   logStart(outcome);
   return {
     kind: "started",
@@ -163,7 +172,7 @@ interface RunAnswer {
 async function readRun(
   a: TriggerWorkflowArgs,
   runId: number,
-  unconfirmed: (extra: Record<string, unknown>) => void,
+  unconfirmed: (extra: Record<string, unknown>, fault?: unknown) => void,
 ): Promise<{ commit: string; status: string } | null> {
   let tries = 0;
   const read = await underDeadline(async (signal) => {
@@ -185,21 +194,31 @@ async function readRun(
 
   if (read.kind !== "done") {
     const status = read.kind === "failed" ? httpStatus(read.error) : undefined;
-    unconfirmed({ cause: read.kind !== "failed" ? "timeout" : status === undefined ? "transport" : "http", ...(status === undefined ? {} : { status }), tries });
+    if (read.kind !== "failed") unconfirmed({ cause: "timeout", tries });
+    else if (status === undefined) unconfirmed({ cause: "transport", tries }, innermostCause(read.error));
+    else unconfirmed({ cause: "http", status, tries });
     return null;
   }
   const { id, workflow_id, head_sha, status } = read.value ?? {};
-  if (id !== runId || workflow_id !== a.workflowId || typeof head_sha !== "string" || !COMMIT_SHA_RE.test(head_sha) || !RUN_STATUSES.has(status)) {
+  if (id !== runId || workflow_id !== a.workflowId || typeof head_sha !== "string" || !COMMIT_SHA_RE.test(head_sha)) {
     unconfirmed({ cause: "bad_shape", tries });
     return null;
   }
-  return { commit: head_sha, status: status as string };
+  // The status is only shown. One that is not listed must not hide the commit.
+  return { commit: head_sha, status: RUN_STATUSES.has(status) ? (status as string) : "dispatched" };
 }
 
 /** The status of an HTTP answer, by name and number (a module double of the class must not change the outcome). */
 function httpStatus(err: unknown): number | undefined {
   const { name, statusCode } = (err ?? {}) as { name?: unknown; statusCode?: unknown };
   return name === "GitHubApiError" && typeof statusCode === "number" ? statusCode : undefined;
+}
+
+/** The fault under the wrappers: the reports keep its code and class name only, never its message. */
+function innermostCause(err: unknown): unknown {
+  let at = err;
+  for (let depth = 0; depth < 5 && at instanceof Error && at.cause !== undefined; depth += 1) at = at.cause;
+  return at;
 }
 
 const isRunId = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) > 0;

@@ -179,6 +179,20 @@ describe("enrichApprovalInboxRows (GET /api/inbox)", () => {
     expect(b.title.startsWith("You approved this, but your agent never asked again: ")).toBe(true);
   });
 
+  it.each([TOOLS.pushBranch, TOOLS.triggerWorkflow])("%s approved, then expired: no claim that the agent never asked again, because a moved commit makes another request", async (tool) => {
+    const own = canonicalizeAction(tool, SAMPLES[tool].input, SAMPLES[tool].server);
+    const bound = stored({
+      tool_name: tool,
+      canonical_action: own,
+      action_sha256: computeActionHash({ toolName: tool, workspaceId: WORKSPACE_ID, conversationId: CONVERSATION_ID, action: own }),
+      status: "expired",
+      decided_at: "2026-10-28T11:00:00Z",
+    });
+    const [out] = await enrichApprovalInboxRows(client([bound]).c, [row()]);
+    expect(out.title.startsWith("This was approved, but it expired before your agent used it: ")).toBe(true);
+    expect(out.title.endsWith("This request ran nothing.")).toBe(true);
+  });
+
   it("a revoked row (rejected with revoked_at) reads 'You revoked', a plain denial reads 'You denied'", async () => {
     const [rev] = await enrichApprovalInboxRows(
       client([stored({ status: "rejected", decided_at: "2026-10-28T11:00:00Z", revoked_at: "2026-10-28T11:30:00Z" })]).c,

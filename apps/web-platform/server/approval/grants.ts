@@ -121,8 +121,8 @@ export interface GrantRefusedDetail {
 }
 
 /** Report one refused execution (op `approval-grant-refused`). Never throws. */
-export function reportGrantRefused(tool: string, reason: GrantRefusedReason, cause: unknown = null, detail?: GrantRefusedDetail): void {
-  reportApprovalOp("grantRefused", cause, { toolName: tool, extra: { reason, ...detail } });
+export function reportGrantRefused(tool: string, reason: GrantRefusedReason, cause: unknown = null, detail?: GrantRefusedDetail, workspaceId?: string): void {
+  reportApprovalOp("grantRefused", cause, { toolName: tool, workspaceId, extra: { reason, ...detail } });
 }
 
 // The refusal texts are TERMINAL: the action was NOT performed and a retry in this conversation cannot succeed (the
@@ -142,6 +142,9 @@ export const WORKFLOW_GRANT_MISSING_MESSAGE =
 /** Follows every text that says an approved start did not happen; never one where a start may have happened. */
 export const WORKFLOW_APPROVAL_SPENT =
   "The approval is spent, but the card still says this was released to you. Tell the user that no workflow was started. Do not call again unless the user asks. If they do, call with the same arguments: this asks for a new approval for the commit the name points to then.";
+/** The ending after GitHub refused the workflow, the name or the inputs: the same call would be refused again. */
+export const WORKFLOW_APPROVAL_SPENT_CORRECT_FIRST =
+  "The approval is spent, but the card still says this was released to you. Tell the user that no workflow was started. The same call would probably be refused again. Ask the user what to correct (the workflow, the branch or tag, or the inputs), and do not call again until they answer. A corrected call needs a new approval.";
 const REF_MOVED_MESSAGE = `The name no longer points to the approved commit, or it is now missing or shared by a branch and a tag, so nothing was started. ${WORKFLOW_APPROVAL_SPENT}`;
 const REF_UNVERIFIED_MESSAGE = `Which commit the branch or tag points to could not be confirmed, so nothing was started. ${WORKFLOW_APPROVAL_SPENT}`;
 

@@ -30,7 +30,10 @@ const ARGS = { workflow_id: 42, ref: "main", inputs: { env: "preview" } };
 const ENDING =
   "The approval is spent, but the card still says this was released to you. Tell the user that no workflow was started. Do not call again unless the user asks. If they do, call with the same arguments: this asks for a new approval for the commit the name points to then.";
 const MAYBE =
-  "The workflow may or may not have started. Ask the user to check the workflow's runs. Do not call again until the user decides.";
+  "The workflow may or may not have started. Read the recent runs with github_read_ci_status and tell the user what you find. Not finding a run does not prove that nothing started. Do not start the workflow again until the user decides.";
+const USED = "The approval is used: another start needs a new one.";
+const CORRECT_FIRST =
+  "The approval is spent, but the card still says this was released to you. Tell the user that no workflow was started. The same call would probably be refused again. Ask the user what to correct (the workflow, the branch or tag, or the inputs), and do not call again until they answer. A corrected call needs a new approval.";
 const LIMIT = "The limit of workflow starts for this session is reached, so nothing was started.";
 const NOT_SENT = "The start request could not be sent, so nothing was started.";
 const NOT_FOUND =
@@ -182,6 +185,7 @@ describe("refused before the start", () => {
       status: 409,
     });
     expect(ops()).toEqual([["grantRefused", { reason: "ref_moved", code: "moved" }]]);
+    expect(m.op.mock.calls[0][2]).toMatchObject({ workspaceId: "ws" });
     nothing(s);
   });
 
@@ -218,6 +222,7 @@ describe("refused before the start", () => {
     expect(r.isError).toBe(true);
     expect(text(r)).toBe(`${LIMIT} ${ENDING}`);
     expect(ops()).toEqual([["workflowNotStarted", { cause: "session_limit", path: "grant" }]]);
+    expect(m.op.mock.calls[0][2]).toMatchObject({ workspaceId: "ws" });
     expect(m.resolve).not.toHaveBeenCalled();
     expect(m.post).not.toHaveBeenCalled();
   });
@@ -267,7 +272,7 @@ describe("a session that ends", () => {
     const r = await s.call();
     expect(text(r)).toBe("The session ended before the workflow was started, so nothing was started. Do not retry unless the user asks.");
     expect(m.post).not.toHaveBeenCalled();
-    expect(m.op).not.toHaveBeenCalled();
+    expect(ops()).toEqual([["workflowNotStarted", { cause: "session_ended", path: "legacy" }]]);
     expect(s.limiter.remaining()).toBe(10);
   });
 });
@@ -296,8 +301,9 @@ describe("what the answer to the start means", () => {
       if (enforcing) s.approve();
       const r = await s.call();
       expect(r.isError).toBe(true);
-      // The ending belongs to an approval, and only when no start can have happened.
-      expect(text(r)).toBe(enforcing && !charged ? `${opening} ${ENDING}` : opening);
+      // The ending belongs to an approval, and says what is left of it.
+      const ending = charged ? USED : opening === NOT_FOUND ? CORRECT_FIRST : ENDING;
+      expect(text(r)).toBe(enforcing ? `${opening} ${ending}` : opening);
       expect(m.post).toHaveBeenCalledTimes(1);
       expect(s.limiter.remaining()).toBe(charged ? 9 : 10);
       expect(m.op).toHaveBeenCalledTimes(1);

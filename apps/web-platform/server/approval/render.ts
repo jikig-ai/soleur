@@ -9,7 +9,7 @@
  */
 
 import { isZeroCommitSha, type CanonicalAction, type CanonicalValue, type VendCanonicalAction } from "./canonical";
-import { CREDENTIAL_VEND_TOOL, isToolCallApprovalTool, type ApprovalRequiredName, type ApprovalToolName } from "./tools";
+import { CREDENTIAL_VEND_TOOL, GITHUB_PUSH_BRANCH_TOOL, GITHUB_TRIGGER_WORKFLOW_TOOL, isToolCallApprovalTool, type ApprovalRequiredName, type ApprovalToolName } from "./tools";
 import { APPROVAL_COPY, AUTONOMOUS_CARD_COPY_PROVISIONAL as AUTONOMOUS, VEND_CARD_COPY as VEND, type VendWhat } from "@/lib/approval-copy";
 import { revealInvisible } from "@/lib/approval-card-state";
 import { isSupersededWorkflowAction } from "./superseded";
@@ -495,6 +495,8 @@ function vendInboxTitle(action: VendCanonicalAction, state: ApprovalInboxState):
   }
 }
 
+const COMMIT_BOUND_TOOLS: ReadonlySet<string> = new Set([GITHUB_PUSH_BRANCH_TOOL, GITHUB_TRIGGER_WORKFLOW_TOOL]);
+
 /** The inbox row title. `null` canonical (details removed) falls back to the static, content-free stored title. */
 export function renderApprovalInboxTitle(action: CanonicalAction | VendCanonicalAction | null, state: ApprovalInboxState, fallback: string): string {
   if (!action) return fallback;
@@ -515,6 +517,8 @@ export function renderApprovalInboxTitle(action: CanonicalAction | VendCanonical
     case "expired":
       return `Approval expired: ${what}. This request ran nothing.`;
     case "expired_after_approval":
-      return `${APPROVAL_COPY.approvedNeverAsked}: ${what}. This request ran nothing.`;
+      // A push and a workflow start are bound to a commit: when it moves, the agent's repeat is another request, so "never
+      // asked again" can be untrue for this one.
+      return `${COMMIT_BOUND_TOOLS.has(action.tool) ? APPROVAL_COPY.approvedThenExpired : APPROVAL_COPY.approvedNeverAsked}: ${what}. This request ran nothing.`;
   }
 }

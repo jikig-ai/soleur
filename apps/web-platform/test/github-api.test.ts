@@ -474,15 +474,14 @@ describe("github-api fetch wrapper", () => {
       expect(mockFetch).toHaveBeenCalledTimes(2);
     }, 10_000);
 
-    test("an already-aborted signal makes no API request", async () => {
+    test("an already-aborted signal makes no request at all, not even for a token", async () => {
       const installationId = uniqueInstallationId();
-      mockTokenResponse();
       const ac = new AbortController();
       ac.abort(new Error("gone"));
       await expect(
         githubApiGet(installationId, "/repos/o/r/contents/x", { signal: ac.signal }),
       ).rejects.toThrow("gone");
-      expect(mockFetch).toHaveBeenCalledTimes(1); // token only
+      expect(mockFetch).not.toHaveBeenCalled();
     });
   });
 

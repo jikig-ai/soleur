@@ -93,7 +93,7 @@ export class ApprovalCanonicalError extends Error {
 /** Why the commit behind a workflow start's branch or tag could not be read (server/workflow-ref.ts, #14595). */
 export type WorkflowRefCode = "ref_not_found" | "ref_ambiguous" | "no_installation" | "github_timeout" | "github_failed" | "aborted";
 /** Where a `github_failed` read failed. */
-export type WorkflowRefStage = "http" | "graphql" | "shape" | "transport";
+export type WorkflowRefStage = "http" | "graphql" | "rate_limit" | "shape" | "transport";
 type WorkflowRefFailure =
   | { code: Exclude<WorkflowRefCode, "github_failed"> }
   | { code: "github_failed"; stage: "http"; status: number }
