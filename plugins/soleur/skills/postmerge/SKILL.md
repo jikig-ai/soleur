@@ -155,6 +155,8 @@ on — a ship tweet must only be drafted for a feature confirmed live. Track it 
 a literal `true`/`false`; do NOT infer "verified" from "reached this line" (the
 warn-and-proceed branch also falls through to the next phase).
 
+**Wait for the second server (this repository).** `DEPLOY=success` and `served` each cover one server. Before the check below, and before Phase 5 or 5.5 loads a production page, wait until the `verify-peer-deploy` job in the run `ARM=` names has concluded `success`; if it failed, was skipped or there is no such run, those checks are UNVERIFIED. Until then a page from one server can ask the other for scripts it lacks (404, dead page; #14674).
+
 **Browser error reports (this repository).** If the diff touches `instrumentation-client.ts`, `next.config.ts`, `lib/csp.ts`, `middleware.ts` or the `Dockerfile` under `apps/web-platform`, run once `served` says `CONTAINS` (else UNVERIFIED):
 
 ```bash
@@ -283,7 +285,6 @@ Compare against expectations from the PR description and review. Flag if any fil
 **If UI changes exist:**
 
 1. Start the dev server if not running (or use the production URL if available)
-   - Against production, first wait until `verify-peer-deploy` in the run `ARM=` names has finished: `DEPLOY=success` covers one server, and a page from it can ask the other for scripts it lacks (404, dead page; #14674).
 2. Use Playwright MCP to navigate to affected pages
 3. Take screenshots of key states
 4. Check browser console for errors (especially CSP violations)

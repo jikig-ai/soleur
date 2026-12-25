@@ -6,7 +6,7 @@ tags: [sentry, turbopack, nextjs, observability, hydration, post-merge-check, sc
 module: apps/web-platform
 problem_type: integration_issue
 severity: high
-synced_to: [plan]
+synced_to: [plan, postmerge]
 ---
 
 # Learning: The browser start file was ignored without a word, and my live check for it could not fail
@@ -71,7 +71,7 @@ context. `next build` with its own `distDir` adds two lines to `tsconfig.json`: 
    same call as every push.
 7. **The first local browser check failed**, because the app refuses placeholder addresses in production. Recovery: values
    of the right shape. Prevention: the recipe above.
-8. **The first live check after the deploy ran while the second web server was still on the old build.** The page came up
-   dead: two script files answered 404. `DEPLOY=success` covers the first server only. Recovery: the start check and
-   the visitor loads were run again after `verify-peer-deploy`, and passed. The gap itself is #14674. Prevention: the
-   bullet on `verify-peer-deploy` in `postmerge` Phase 5.
+8. **The first live checks after the deploy ran before the second web server was confirmed on the new build.** The start
+   check printed `missing`, and a visitor page was dead: two script files answered 404. `DEPLOY=success` from
+   `deploy-arm.sh` covers the first server only. Recovery: both checks passed when run again after `verify-peer-deploy`.
+   Prevention: the wait for the second server in `postmerge` Phase 3. The gap itself is #14674.
