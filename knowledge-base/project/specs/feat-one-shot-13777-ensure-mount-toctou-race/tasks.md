@@ -43,5 +43,5 @@ Standing local constraint: always set `PU_TIERB=0` locally.
   - [x] 3.4.5 `PU_TIERB=0 bash apps/web-platform/infra/cloud-init-inngest-provision-unit.test.sh`
   - [x] 3.4.6 `PU_TIERB=0 bash apps/web-platform/infra/inngest-carrier-vocabulary.test.sh`
   - [x] 3.4.7 `PU_TIERB=0 bash plugins/soleur/test/fixture-relative-assert.test.sh`, `PU_TIERB=0 bash .claude/hooks/grep-q-pipe-guard.test.sh`, and `PU_TIERB=0 bash scripts/guard-vacuity-floor.test.sh`
-- [ ] 3.5 Push branch and verify CI required `test` check + `infra-validation.yml` (`deploy-script-tests`, `deploy-script-tests-fixed` privileged loopback `inngest-redis-luks-loopback.test.sh`, `inngest-userdata-budget`) all pass green on the pushed head (reconcile loopback floor if CI's real measured count differs, accounting arm-by-arm).
-- [ ] 3.6 Confirm PR `#14710` title, body, and commits carry `Ref #13777` only and zero `Closes #13777` tokens.
+- [x] 3.5 Push branch and verify CI required `test` check + `infra-validation.yml` (`deploy-script-tests`, `deploy-script-tests-fixed` privileged loopback `inngest-redis-luks-loopback.test.sh`, `inngest-userdata-budget`) all pass green on the pushed head (reconcile loopback floor if CI's real measured count differs, accounting arm-by-arm).
+- [x] 3.6 Confirm PR `#14710` title, body, and commits carry `Ref #13777` only and zero `Closes #13777` tokens.
