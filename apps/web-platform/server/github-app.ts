@@ -1779,7 +1779,10 @@ export async function checkCallerRepoWriteAccess(kind: AppKind, args: {
   try {
     let token: string;
     try {
-      token = await generateInstallationToken(kind, installationId, { signal, quiet });
+      token = await generateInstallationToken(kind, installationId, {
+        signal,
+        ...(quiet ? { quiet: true } : {}),
+      });
     } catch (err) {
       if (isInstallationBindingRefusalError(err)) throw err;
       return "indeterminate";

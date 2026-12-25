@@ -744,7 +744,19 @@ describe("cron-repo-binding-recheck (#14378 Part 1)", () => {
     if (!nullRes.ok) expect(nullRes.reason).toBe("error");
   });
 
-  it("quiet:false positive control emits Sentry/logs on DB/GoTrue/token-mint faults, while quiet:true suppresses all per-binding emits", async () => {
+  it("registration pins dedicated account lane and 10m finish timeout (never shared cron-platform)", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+    const src = readFileSync(
+      resolve(__dirname, "../../../server/inngest/functions/cron-repo-binding-recheck.ts"),
+      "utf8",
+    );
+    expect(src).toContain(`key: '"cron-repo-binding-recheck"'`);
+    expect(src).not.toMatch(/key:\s*'"cron-platform"'/);
+    expect(src).toMatch(/timeouts:\s*\{\s*finish:\s*"10m"\s*\}/);
+  });
+
+  it("quiet:false positive control emits Sentry/logs on DB/GoTrue/membership/token-mint faults, while quiet:true suppresses all per-binding emits", async () => {
     const actualReachable = await vi.importActual<
       typeof import("@/server/reachable-installations")
     >("@/server/reachable-installations");
@@ -779,7 +791,27 @@ describe("cron-repo-binding-recheck (#14378 Part 1)", () => {
       },
     };
 
-    // 1. Positive control (quiet: false): DB + GoTrue faults DO emit to Sentry.
+    const gotrueBrokenService = {
+      auth: {
+        admin: {
+          getUserById: async () => ({
+            data: null,
+            error: { message: "gotrue 503" },
+          }),
+        },
+      },
+      from() {
+        return {
+          select: () => ({
+            eq: () => ({
+              single: async () => ({ data: { github_username: null }, error: null }),
+            }),
+          }),
+        };
+      },
+    };
+
+    // 1. Positive controls (quiet: false): users DB, membership DB, and GoTrue faults DO emit Sentry/logs.
     pinoLines.length = 0;
     reportSilentFallbackSpy.mockClear();
     const loudOutcome = await actualReachable.checkBindingAuthority("customer", {
@@ -791,9 +823,36 @@ describe("cron-repo-binding-recheck (#14378 Part 1)", () => {
       quiet: false,
     });
     expect(loudOutcome).toEqual({ outcome: "identity-unavailable" });
-    expect(reportSilentFallbackSpy).toHaveBeenCalled();
+    expect(reportSilentFallbackSpy).toHaveBeenCalledTimes(1);
 
-    // 2. quiet: true on users error + membership error: zero Sentry emits, zero pino lines.
+    reportSilentFallbackSpy.mockClear();
+    const loudMembership = await actualReachable.checkBindingAuthority("customer", {
+      service: brokenService,
+      userId: WS_A,
+      owner: "org",
+      repo: "repo",
+      feature: "repo-binding-recheck",
+      identity: { ok: true, login: "synthetic-owner" },
+      quiet: false,
+    });
+    expect(loudMembership).toEqual({ outcome: "indeterminate", stage: "membership-degraded" });
+    expect(reportSilentFallbackSpy).toHaveBeenCalledTimes(1);
+
+    pinoLines.length = 0;
+    reportSilentFallbackSpy.mockClear();
+    const loudGotrue = await actualReachable.checkBindingAuthority("customer", {
+      service: gotrueBrokenService,
+      userId: WS_A,
+      owner: "org",
+      repo: "repo",
+      feature: "repo-binding-recheck",
+      quiet: false,
+    });
+    expect(loudGotrue).toEqual({ outcome: "identity-unavailable" });
+    expect(reportSilentFallbackSpy).toHaveBeenCalledTimes(1);
+    expect(pinoLines.length).toBeGreaterThan(0);
+
+    // 2. quiet: true on users error + membership error + GoTrue error: zero Sentry emits AND zero pino lines.
     pinoLines.length = 0;
     reportSilentFallbackSpy.mockClear();
     const quietIdentity = await actualReachable.checkBindingAuthority("customer", {
@@ -806,6 +865,7 @@ describe("cron-repo-binding-recheck (#14378 Part 1)", () => {
     });
     expect(quietIdentity).toEqual({ outcome: "identity-unavailable" });
     expect(reportSilentFallbackSpy).not.toHaveBeenCalled();
+    expect(pinoLines).toEqual([]);
 
     const quietMembership = await actualReachable.checkBindingAuthority("customer", {
       service: brokenService,
@@ -821,27 +881,9 @@ describe("cron-repo-binding-recheck (#14378 Part 1)", () => {
       stage: "membership-degraded",
     });
     expect(reportSilentFallbackSpy).not.toHaveBeenCalled();
+    expect(pinoLines).toEqual([]);
 
-    // 3. quiet: true on GoTrue fallback error (users returns null github_login, GoTrue fails).
-    const gotrueBrokenService = {
-      auth: {
-        admin: {
-          getUserById: async () => ({
-            data: null,
-            error: { message: "gotrue 503" },
-          }),
-        },
-      },
-      from() {
-        return {
-          select: () => ({
-            eq: () => ({
-              single: async () => ({ data: { github_login: null }, error: null }),
-            }),
-          }),
-        };
-      },
-    };
+    // 3. quiet: true on GoTrue fallback error (users returns null github_username, GoTrue fails).
     const quietGotrue = await actualReachable.checkBindingAuthority("customer", {
       service: gotrueBrokenService,
       userId: WS_A,
@@ -852,6 +894,7 @@ describe("cron-repo-binding-recheck (#14378 Part 1)", () => {
     });
     expect(quietGotrue).toEqual({ outcome: "identity-unavailable" });
     expect(reportSilentFallbackSpy).not.toHaveBeenCalled();
+    expect(pinoLines).toEqual([]);
 
     // 4. generateInstallationToken: quiet:false positive control emits log.error + reportSilentFallback,
     //    while quiet:true suppresses both on HTTP 500 mint failure.

@@ -27,27 +27,28 @@ const {
 }));
 
 vi.mock("@/server/github-app", () => ({
-  awaitWithSignal: async (promise: Promise<void>, signal?: AbortSignal) => {
+  awaitWithSignal: async <T,>(promise: Promise<T>, signal?: AbortSignal): Promise<T> => {
     const safePromise = Promise.resolve(promise);
     if (!signal) {
-      await safePromise;
-      return;
+      return await safePromise;
     }
     if (signal.aborted) {
       void safePromise.catch(() => {});
       throw new DOMException("Aborted", "AbortError");
     }
     void safePromise.catch(() => {});
-    await Promise.race([
-      safePromise,
-      new Promise<never>((_, reject) => {
-        signal.addEventListener(
-          "abort",
-          () => reject(new DOMException("Aborted", "AbortError")),
-          { once: true },
-        );
-      }),
-    ]);
+    let onAbort: (() => void) | undefined;
+    try {
+      return await Promise.race([
+        safePromise,
+        new Promise<never>((_, reject) => {
+          onAbort = () => reject(new DOMException("Aborted", "AbortError"));
+          signal.addEventListener("abort", onAbort, { once: true });
+        }),
+      ]);
+    } finally {
+      if (onAbort) signal.removeEventListener("abort", onAbort);
+    }
   },
   findInstallationForLoginDetailed: mockFindInstallationForLoginDetailed,
   findRepoInstallation: mockFindRepoInstallation,
@@ -782,5 +783,82 @@ describe("checkBindingAuthority", () => {
         feature: "repo-setup",
       }),
     ).resolves.toEqual({ outcome: "not-visible" });
+  });
+
+  test("returns indeterminate/deadline when signal aborts while resolveGithubLoginForUser or membership lookup is pending", async () => {
+    const ac1 = new AbortController();
+    mockResolveGithubLoginForUser.mockImplementationOnce(
+      () =>
+        new Promise(() => {
+          queueMicrotask(() => ac1.abort());
+        }),
+    );
+    await expect(
+      checkBindingAuthority("customer", {
+        service: makeService({ memberships: [] }),
+        userId: USER_ID,
+        owner: "synthetic-org",
+        repo: "synthetic-repo",
+        feature: "repo-binding-recheck",
+        signal: ac1.signal,
+      }),
+    ).resolves.toEqual({ outcome: "indeterminate", stage: "deadline" });
+
+    const ac2 = new AbortController();
+    const hangingService = {
+      from: () => ({
+        select: () => ({
+          eq: () =>
+            new Promise(() => {
+              queueMicrotask(() => ac2.abort());
+            }),
+        }),
+      }),
+    };
+    await expect(
+      checkBindingAuthority("customer", {
+        service: hangingService as unknown as Parameters<typeof checkBindingAuthority>[1]["service"],
+        userId: USER_ID,
+        owner: "synthetic-org",
+        repo: "synthetic-repo",
+        feature: "repo-binding-recheck",
+        identity: { ok: true, login: "synthetic-user" },
+        signal: ac2.signal,
+      }),
+    ).resolves.toEqual({ outcome: "indeterminate", stage: "deadline" });
+  });
+
+  test("rethrows non-deadline errors from resolveGithubLoginForUser and forwards quiet:true to generateInstallationToken", async () => {
+    mockResolveGithubLoginForUser.mockRejectedValueOnce(new Error("unexpected login throw"));
+    await expect(
+      checkBindingAuthority("customer", {
+        service: makeService({ memberships: [] }),
+        userId: USER_ID,
+        owner: "synthetic-org",
+        repo: "synthetic-repo",
+        feature: "repo-binding-recheck",
+      }),
+    ).rejects.toThrow("unexpected login throw");
+
+    const ac = new AbortController();
+    mockFindRepoInstallation.mockResolvedValueOnce(
+      found(956, { login: "synthetic-org", type: "Organization" }),
+    );
+    mockProbeOrgMembership.mockResolvedValueOnce("member");
+    mockCheckCallerRepoWriteAccess.mockResolvedValueOnce("write");
+    const r = await checkBindingAuthority("customer", {
+      service: makeService({ memberships: [] }),
+      userId: USER_ID,
+      owner: "synthetic-org",
+      repo: "synthetic-repo",
+      feature: "repo-binding-recheck",
+      signal: ac.signal,
+      quiet: true,
+    });
+    expect(r).toEqual({ outcome: "owned", installId: 956 });
+    expect(mockGenerateInstallationToken).toHaveBeenCalledWith("customer", 956, {
+      signal: ac.signal,
+      quiet: true,
+    });
   });
 });

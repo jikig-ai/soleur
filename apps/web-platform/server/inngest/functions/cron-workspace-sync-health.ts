@@ -371,20 +371,35 @@ export async function cronWorkspaceSyncHealthHandler({
           },
         });
         if (!result.ok) {
-          if (result.reason === "error") {
-            reportSilentFallback(result.error, {
-              feature: SENTRY_FEATURE,
-              op: "scan-arm1-owners",
-              message:
-                "Arm-1 owner lookup failed — treating all findings as non-solo (skip + keep signal)",
-            });
-          } else {
-            reportSilentFallback(null, {
-              feature: SENTRY_FEATURE,
-              op: "scan-arm1-owners",
-              message:
-                "Arm-1 owner lookup exceeded page bound — treating all findings as non-solo (skip + keep signal)",
-            });
+          switch (result.reason) {
+            case "error":
+              reportSilentFallback(result.error, {
+                feature: SENTRY_FEATURE,
+                op: "scan-arm1-owners",
+                message:
+                  "Arm-1 owner lookup failed — treating all findings as non-solo (skip + keep signal)",
+              });
+              break;
+            case "page-limit":
+              reportSilentFallback(null, {
+                feature: SENTRY_FEATURE,
+                op: "scan-arm1-owners",
+                message:
+                  "Arm-1 owner lookup exceeded page bound — treating all findings as non-solo (skip + keep signal)",
+              });
+              break;
+            case "budget":
+              reportSilentFallback(null, {
+                feature: SENTRY_FEATURE,
+                op: "scan-arm1-owners",
+                message:
+                  "Arm-1 owner lookup exceeded budget — treating all findings as non-solo (skip + keep signal)",
+              });
+              break;
+            default: {
+              const unreachable: never = result;
+              return unreachable;
+            }
           }
           return null;
         }

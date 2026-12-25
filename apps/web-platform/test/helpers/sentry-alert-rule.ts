@@ -59,31 +59,68 @@ export function ruleBlock(tf: string, label: string): string {
 
 function bracketed(src: string, from: number): string {
   let depth = 0;
+  let inString = false;
   for (let i = from; i < src.length; i++) {
-    if (src[i] === "[") depth++;
-    else if (src[i] === "]" && --depth === 0) return src.slice(from, i + 1);
+    const ch = src[i];
+    if (inString) {
+      if (ch === "\\") {
+        i++;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === "[") {
+      depth++;
+    } else if (ch === "]" && --depth === 0) {
+      return src.slice(from, i + 1);
+    }
   }
   return src.slice(from);
 }
 
-function countTopLevelObjectsInBracketed(src: string): number {
+/** Split top-level comma-separated elements inside a `[ ... ]` HCL list, ignoring quoted strings. */
+function splitTopLevelListElements(listSrc: string): string[] {
+  const inner = listSrc.trim();
+  if (!inner.startsWith("[") || !inner.endsWith("]")) return [];
+  const body = inner.slice(1, -1);
+  const out: string[] = [];
   let depth = 0;
-  let count = 0;
-  for (let i = 0; i < src.length; i++) {
-    const ch = src[i];
-    if (ch === "{") {
-      if (depth === 1) count++;
+  let inString = false;
+  let start = 0;
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (inString) {
+      if (ch === "\\") {
+        i++;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === "{" || ch === "[" || ch === "(") {
       depth++;
-    } else if (ch === "}") {
+    } else if (ch === "}" || ch === "]" || ch === ")") {
       depth--;
-    } else if (ch === "[") {
-      depth++;
-    } else if (ch === "]") {
-      depth--;
+    } else if (ch === "," && depth === 0) {
+      const piece = body.slice(start, i).trim();
+      if (piece) out.push(piece);
+      start = i + 1;
     }
   }
-  return count;
+  const tail = body.slice(start).trim();
+  if (tail) out.push(tail);
+  return out;
 }
+
+const EXACT_TAGGED_EVENT_RE =
+  /^\{\s*tagged_event\s*=\s*\{\s*key\s*=\s*"([^"]*)"\s*,\s*match\s*=\s*"([^"]*)"\s*,\s*value\s*=\s*"([^"]*)"\s*,?\s*\}\s*,?\s*\}$/;
+const EXACT_EMAIL_ACTION_RE =
+  /^\{\s*email\s*=\s*\{\s*target_type\s*=\s*"([^"]*)"\s*,\s*fallthrough_type\s*=\s*"([^"]*)"\s*,?\s*\}\s*,?\s*\}$/;
 
 export function parseRule(tf: string, label: string): Rule | null {
   const block = ruleBlock(tf, label);
@@ -99,23 +136,28 @@ export function parseRule(tf: string, label: string): Rule | null {
     .split(/logic_type\s*=\s*/)
     .slice(1)
     .map((seg) => {
-      const actionsAt = seg.search(/actions\s*=/);
+      const actionsAt = seg.search(/\bactions\s*=/);
       const condText = actionsAt === -1 ? seg : seg.slice(0, actionsAt);
       const actText = actionsAt === -1 ? "" : seg.slice(actionsAt);
-      const condBracketAt = condText.indexOf("[");
+      const condKeyAt = condText.search(/\bconditions\s*=/);
+      const condBracketAt = condKeyAt === -1 ? -1 : condText.indexOf("[", condKeyAt);
       const actBracketAt = actText.indexOf("[");
-      const totalCondObjs =
-        condBracketAt === -1 ? 0 : countTopLevelObjectsInBracketed(bracketed(condText, condBracketAt));
-      const totalActObjs =
-        actBracketAt === -1 ? 0 : countTopLevelObjectsInBracketed(bracketed(actText, actBracketAt));
-      const conditions = [
-        ...condText.matchAll(/tagged_event\s*=\s*\{\s*key\s*=\s*"([^"]*)"\s*,\s*match\s*=\s*"([^"]*)"\s*,\s*value\s*=\s*"([^"]*)"\s*\}/g),
-      ].map((m) => ({ key: m[1], match: m[2], value: m[3] }));
-      const actions = [
-        ...actText.matchAll(/email\s*=\s*\{\s*target_type\s*=\s*"([^"]*)"\s*,\s*fallthrough_type\s*=\s*"([^"]*)"\s*\}/g),
-      ].map((m) => `email:${m[1]}:${m[2]}`);
-      extraConditionCount += Math.max(0, totalCondObjs - conditions.length);
-      extraActionCount += Math.max(0, totalActObjs - actions.length);
+      const condItems =
+        condBracketAt === -1 ? [] : splitTopLevelListElements(bracketed(condText, condBracketAt));
+      const actItems =
+        actBracketAt === -1 ? [] : splitTopLevelListElements(bracketed(actText, actBracketAt));
+      const conditions: Cond[] = [];
+      for (const item of condItems) {
+        const m = item.match(EXACT_TAGGED_EVENT_RE);
+        if (m) conditions.push({ key: m[1], match: m[2], value: m[3] });
+        else extraConditionCount++;
+      }
+      const actions: string[] = [];
+      for (const item of actItems) {
+        const m = item.match(EXACT_EMAIL_ACTION_RE);
+        if (m) actions.push(`email:${m[1]}:${m[2]}`);
+        else extraActionCount++;
+      }
       return {
         logic: seg.match(/^"([^"]*)"/)?.[1] ?? "",
         conditions,

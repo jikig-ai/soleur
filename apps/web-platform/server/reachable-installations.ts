@@ -247,7 +247,10 @@ async function checkFoundInstallationReachable(
   if (account.type !== "Organization") return "not-reachable";
   let token: string;
   try {
-    token = await generateInstallationToken(kind, found.installationId, { signal, quiet });
+    token = await generateInstallationToken(kind, found.installationId, {
+      signal,
+      ...(quiet ? { quiet: true } : {}),
+    });
   } catch (err) {
     if (isInstallationBindingRefusalError(err)) throw err;
     return "fault";

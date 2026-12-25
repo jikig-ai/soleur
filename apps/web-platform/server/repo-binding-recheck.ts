@@ -19,7 +19,8 @@ import { parseGithubOwnerRepoStrict } from "@/server/github-repo-parse";
 const PAGE_SIZE = 1000;
 const MAX_PAGES = 100;
 const MEMBER_CHUNK = 100;
-const LOGIN_FEATURE = "repo-binding-recheck";
+export const RECHECK_SENTRY_FEATURE = "repo-binding-recheck";
+const LOGIN_FEATURE = RECHECK_SENTRY_FEATURE;
 
 type BindingAuthorityService = Parameters<typeof checkBindingAuthority>[1]["service"];
 
@@ -138,23 +139,30 @@ type MemberSelectChain = {
   };
 };
 
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
 async function raceWithBudget<T>(
   promise: PromiseLike<T>,
   remainingMs?: () => number | undefined,
 ): Promise<{ readonly timedOut: false; readonly value: T } | { readonly timedOut: true }> {
+  const safePromise = Promise.resolve(promise);
   const rem = remainingMs?.();
   if (rem === undefined) {
-    return { timedOut: false, value: await promise };
+    return { timedOut: false, value: await safePromise };
   }
   if (rem <= 0) {
+    void safePromise.catch(() => {});
     return { timedOut: true };
   }
+  // Absorb late rejections if the budget timer wins the race first.
+  void safePromise.catch(() => {});
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
+    const delayMs = Math.min(MAX_TIMEOUT_MS, Math.max(1, rem));
     return await Promise.race([
-      Promise.resolve(promise).then((value) => ({ timedOut: false as const, value })),
+      safePromise.then((value) => ({ timedOut: false as const, value })),
       new Promise<{ readonly timedOut: true }>((resolve) => {
-        timer = setTimeout(() => resolve({ timedOut: true }), Math.max(1, rem));
+        timer = setTimeout(() => resolve({ timedOut: true }), delayMs);
       }),
     ]);
   } finally {
@@ -236,9 +244,10 @@ export async function selectWorkspaceMembers(
 ): Promise<SelectWorkspaceMembersResult> {
   const retainAll = opts?.onChunk === undefined;
   const byWorkspace = new Map<string, MemberRow[]>();
+  const uniqueIds = [...new Set(workspaceIds)];
   try {
-    for (let i = 0; i < workspaceIds.length; i += MEMBER_CHUNK) {
-      const chunk = workspaceIds.slice(i, i + MEMBER_CHUNK);
+    for (let i = 0; i < uniqueIds.length; i += MEMBER_CHUNK) {
+      const chunk = uniqueIds.slice(i, i + MEMBER_CHUNK);
       const chunkTarget = retainAll ? byWorkspace : new Map<string, MemberRow[]>();
       const seen = new Set<string>();
       let chunkDone = false;
@@ -419,6 +428,9 @@ export async function runRepoBindingRecheck(
       ? Math.floor(rawConcurrency)
       : 1;
   const quiet = opts?.quiet === true;
+  if (limit === 0) {
+    return { status: "empty-selection", total: 0, pass: 0, fail: 0, indeterminate: 0 };
+  }
 
   const selected = await selectBindings(deps.service, { limit, remainingMs });
   if (!selected.ok) {

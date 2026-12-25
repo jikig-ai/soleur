@@ -1,7 +1,8 @@
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
+import { RECHECK_SENTRY_FEATURE } from "@/server/repo-binding-recheck";
 import { INDETERMINATE_REPORT } from "@/server/repo-connect-responses";
 import {
   APP_ROOT,
@@ -102,7 +103,7 @@ function expectedCreateGroups(feature = CREATE_FEATURE, op = CREATE_OP): Group[]
   ];
 }
 
-function expectedRecheckGroups(feature = "repo-binding-recheck"): Group[] {
+function expectedRecheckGroups(feature = RECHECK_SENTRY_FEATURE): Group[] {
   return [
     {
       logic: "all",
@@ -189,19 +190,33 @@ describe("repo indeterminate & recheck Sentry alert rules (#14379, #14378)", () 
     }
   });
 
-  it("no production file outside server/repo-connect-responses.ts emits caller-write-indeterminate or caller-create-indeterminate directly", () => {
+  it("no production file emits caller-write-indeterminate or caller-create-indeterminate outside INDETERMINATE_REPORT", () => {
     const allowedPath = join(APP_ROOT, "server/repo-connect-responses.ts");
     const offenders: string[] = [];
-    for (const sub of ["app", "server", "lib"]) {
-      for (const file of collectTsFiles(join(APP_ROOT, sub))) {
-        if (file === allowedPath) continue;
-        const text = readFileSync(file, "utf8");
-        if (
-          text.includes("caller-write-indeterminate") ||
-          text.includes("caller-create-indeterminate")
-        ) {
-          offenders.push(file);
-        }
+    const scanDirs = ["app", "server", "lib", "scripts", "components", "hooks"];
+    const files: string[] = [];
+    for (const sub of scanDirs) {
+      const dir = join(APP_ROOT, sub);
+      if (existsSync(dir)) files.push(...collectTsFiles(dir));
+    }
+    for (const rootFile of ["middleware.ts", "instrumentation.ts"]) {
+      const full = join(APP_ROOT, rootFile);
+      if (existsSync(full)) files.push(full);
+    }
+    for (const file of files) {
+      const text = readFileSync(file, "utf8");
+      if (file === allowedPath) {
+        // Inside repo-connect-responses.ts, each op literal may appear only inside INDETERMINATE_REPORT
+        // (3 write routes + 1 create route = 3 and 1 occurrences, zero direct bypass emits).
+        expect((text.match(/"caller-write-indeterminate"/g) ?? []).length).toBe(3);
+        expect((text.match(/"caller-create-indeterminate"/g) ?? []).length).toBe(1);
+        continue;
+      }
+      if (
+        text.includes("caller-write-indeterminate") ||
+        text.includes("caller-create-indeterminate")
+      ) {
+        offenders.push(file);
       }
     }
     expect(offenders).toEqual([]);
@@ -242,6 +257,7 @@ describe("repo indeterminate & recheck Sentry alert rules (#14379, #14378)", () 
   });
 
   it("repo_binding_recheck routes all cron-repo-binding-recheck Sentry signals with empty triggers and unique frequency 64 (#14378)", () => {
+    expect(RECHECK_SENTRY_FEATURE).toBe("repo-binding-recheck");
     expect(
       violations(tf, RECHECK_RULE_LABEL, {
         name: RECHECK_RULE_NAME,
@@ -253,7 +269,7 @@ describe("repo indeterminate & recheck Sentry alert rules (#14379, #14378)", () 
 
     const rule = requireRule(tf, RECHECK_RULE_LABEL);
     for (const op of ["recheck-failed", "bindings-failed", "bindings-indeterminate"]) {
-      expect(groupAdmits(rule.groups[0], { feature: "repo-binding-recheck", op })).toBe(true);
+      expect(groupAdmits(rule.groups[0], { feature: RECHECK_SENTRY_FEATURE, op })).toBe(true);
     }
     expect(groupAdmits(rule.groups[0], { feature: "workspace-sync-health", op: "scan" })).toBe(false);
   });
@@ -373,7 +389,8 @@ describe("repo indeterminate & recheck Sentry alert rules (#14379, #14378)", () 
       }).join("\n"),
     ).toContain("actions ");
 
-    // Mutation 5: wrong monitor_ids OR extra non-tagged_event condition -> RED for each specific reason.
+    // Mutation 5: wrong monitor_ids, extra non-tagged_event condition, sibling attribute inside condition,
+    // extra non-email action, and wrong repo_binding_recheck feature -> RED for each specific reason.
     const wrongMonitorTf = renderWrite({}).replace(
       EXPECTED_MONITOR_IDS,
       "[]",
@@ -397,6 +414,43 @@ describe("repo indeterminate & recheck Sentry alert rules (#14379, #14378)", () 
         groups: expectedCreateGroups(),
       }).join("\n"),
     ).toContain("non-tagged_event condition");
+
+    const siblingAttrCondTf = renderCreate({}).replace(
+      '{ tagged_event = { key = "feature", match = "eq", value = "repo-create" } }',
+      '{ tagged_event = { key = "feature", match = "eq", value = "repo-create" }, level = { match = "eq", level = 50 } }',
+    );
+    expect(
+      violations(siblingAttrCondTf, CREATE_RULE_LABEL, {
+        name: CREATE_RULE_NAME,
+        frequency: CREATE_FREQUENCY,
+        groups: expectedCreateGroups(),
+      }).join("\n"),
+    ).toContain("non-tagged_event condition");
+
+    const extraActionTf = renderCreate({}).replace(
+      "      actions = [\n",
+      '      actions = [\n        { webhook = { target_type = "specific" } },\n',
+    );
+    expect(
+      violations(extraActionTf, CREATE_RULE_LABEL, {
+        name: CREATE_RULE_NAME,
+        frequency: CREATE_FREQUENCY,
+        groups: expectedCreateGroups(),
+      }).join("\n"),
+    ).toContain("non-email action");
+
+    const badRecheckTf = renderRule(RECHECK_RULE_LABEL, {
+      name: RECHECK_RULE_NAME,
+      frequency: RECHECK_FREQUENCY,
+      groups: expectedRecheckGroups("renamed-feature"),
+    });
+    expect(
+      violations(badRecheckTf, RECHECK_RULE_LABEL, {
+        name: RECHECK_RULE_NAME,
+        frequency: RECHECK_FREQUENCY,
+        groups: expectedRecheckGroups(),
+      }).join("\n"),
+    ).toContain("groups ");
 
     // Mutation 6 (must-PASS non-canonical): reordered conditions (op before feature)
     // AND reordered comma-separated `in` values ("repo-detect,repo-install,repo-setup").

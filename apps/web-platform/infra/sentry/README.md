@@ -494,6 +494,13 @@ Measured 2026-12-25 (7 days post-#14353 deploy): 0 events over 14d in Sentry Dis
 Stack. Both use `trigger_conditions = []` per Guard 5 (`#13559`; see `#13563` for action-filter count thresholds) and
 are pinned against `INDETERMINATE_REPORT` by `test/sentry-repo-indeterminate-alert-op-contract.test.ts`.
 
+### Periodic repo-binding re-verification (#14378)
+
+`repo-binding-recheck` (`frequency_minutes = 64`, `trigger_conditions = []`, `feature=repo-binding-recheck`) emails org
+`ActiveMembers` when `server/inngest/functions/cron-repo-binding-recheck.ts` emits a counts-only drift or probe-failure
+signal (`recheck-failed`, `bindings-failed`, `bindings-indeterminate`), mirroring `workspace-sync-health` (#4882).
+Pinned against `RECHECK_SENTRY_FEATURE` by `test/sentry-repo-indeterminate-alert-op-contract.test.ts`.
+
 ### Git-data erasure re-drive paging (#10914)
 
 Two rules in `issue-alerts.tf` email the cron's Art. 17 signals: `git-data-erasure-redrive-escalation`

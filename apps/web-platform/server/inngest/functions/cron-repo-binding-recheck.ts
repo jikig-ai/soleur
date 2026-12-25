@@ -30,6 +30,7 @@ import { checkBindingAuthority } from "@/server/reachable-installations";
 import { parseGithubOwnerRepoStrict } from "@/server/github-repo-parse";
 import { reportSilentFallback } from "@/server/observability";
 import {
+  RECHECK_SENTRY_FEATURE,
   runRepoBindingRecheck,
   type RecheckRunResult,
 } from "@/server/repo-binding-recheck";
@@ -41,7 +42,7 @@ import {
 
 const FUNCTION_NAME = "cron-repo-binding-recheck";
 const SENTRY_MONITOR_SLUG = "cron-repo-binding-recheck";
-const SENTRY_FEATURE = "repo-binding-recheck";
+const SENTRY_FEATURE = RECHECK_SENTRY_FEATURE;
 const RECHECK_BUDGET_MS = 120_000;
 const RECHECK_CONCURRENCY = 4;
 

@@ -16,12 +16,14 @@ import type { RecheckDeps } from "@/scripts/recheck-repo-bindings";
 //      strict per-file import allowlists plus a deny-list of DB/Auth/Storage/
 //      Functions/Inngest/Node-builtin mutating names, dynamic/reflective calls,
 //      and string-keyed or assertion-wrapped element-access escapes.
-//      Threat model: accidental regression across the 5 scanned files; deeper
-//      shared infrastructure modules (`server/github-app.ts`, `_cron-shared.ts`,
-//      `customer-bindings.ts`, `ops-bindings.ts`, `client.ts`) are governed by
-//      `github-app-kind-isolation.test.ts` and `cron-safe-commit-parity.test.ts`
-//      (their ephemeral `POST /access_tokens`, heartbeat, and `routine_runs`
-//      substrate writes are intentionally outside this 5-file scan).
+//      Threat model: accidental regression across the 5 directly scanned files.
+//      Deeper shared infrastructure modules (`server/github-app.ts`,
+//      `_cron-shared.ts`, `customer-bindings.ts`, `ops-bindings.ts`,
+//      `client.ts`, plus leaf/logging modules `event-id.ts`, `github-repo-parse.ts`,
+//      `userid-pseudonymize.ts`, `service.ts`, `observability.ts`, `logger.ts`)
+//      are intentionally outside this 5-file AST scan (they perform bounded
+//      substrate writes such as ephemeral `POST /access_tokens`, Sentry
+//      heartbeats, and `routine_runs` telemetry).
 //   2. The script's behaviour, run in-process through `main()` with injected
 //      helpers, synthetic ids and synthetic repository URLs.
 
@@ -71,7 +73,11 @@ const CRON_IMPORT_ALLOWLIST: Readonly<Record<string, AllowlistSpec>> = {
   "@/server/reachable-installations": ["checkBindingAuthority"],
   "@/server/github-repo-parse": ["parseGithubOwnerRepoStrict"],
   "@/server/observability": ["reportSilentFallback"],
-  "@/server/repo-binding-recheck": ["runRepoBindingRecheck", "RecheckRunResult"],
+  "@/server/repo-binding-recheck": [
+    "RECHECK_SENTRY_FEATURE",
+    "runRepoBindingRecheck",
+    "RecheckRunResult",
+  ],
   "@/server/inngest/event-id": ["eventIdOf"],
   "./_cron-shared": ["postSentryHeartbeat", "HandlerArgs"],
 };
@@ -212,12 +218,25 @@ function denyListViolations(sf: ts.SourceFile, extraDenied: readonly string[]): 
     if ((ts.isIdentifier(node) || ts.isPrivateIdentifier(node)) && denied.has(node.text)) {
       out.push(`denied name ${node.text}`);
     }
-    if (ts.isCallExpression(node)) {
+    if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
       if (node.expression.kind === ts.SyntaxKind.ImportKeyword) out.push("dynamic import");
       if (ts.isElementAccessExpression(unwrapExpr(node.expression))) out.push("element-access call");
     }
+    if (
+      ts.isTaggedTemplateExpression(node) &&
+      ts.isElementAccessExpression(unwrapExpr(node.tag))
+    ) {
+      out.push("element-access call");
+    }
     if (ts.isElementAccessExpression(node) && isStringLikeExpr(node.argumentExpression)) {
       out.push("string-keyed element-access");
+    }
+    if (
+      ts.isBindingElement(node) &&
+      node.propertyName &&
+      (ts.isStringLiteral(node.propertyName) || ts.isComputedPropertyName(node.propertyName))
+    ) {
+      out.push("string/computed destructuring");
     }
     if (ts.isImportEqualsDeclaration(node)) out.push("import-equals");
     ts.forEachChild(node, visit);
@@ -463,7 +482,11 @@ describe("Guard 1 — the re-check script, core, cron, and helpers perform zero 
       "@/server/reachable-installations": ["checkBindingAuthority"],
       "@/server/github-repo-parse": ["parseGithubOwnerRepoStrict"],
       "@/server/observability": ["reportSilentFallback"],
-      "@/server/repo-binding-recheck": ["runRepoBindingRecheck", "RecheckRunResult"],
+      "@/server/repo-binding-recheck": [
+        "RECHECK_SENTRY_FEATURE",
+        "runRepoBindingRecheck",
+        "RecheckRunResult",
+      ],
       "@/server/inngest/event-id": ["eventIdOf"],
       "./_cron-shared": ["postSentryHeartbeat", "HandlerArgs"],
     });
@@ -576,6 +599,9 @@ describe("Guard 1 — the re-check script, core, cron, and helpers perform zero 
     expect(
       scanCron(`${cron}\nconst q = (service as Record<string, unknown>)["stor" + "age"];\nvoid q;\n`),
     ).toContain("string-keyed element-access");
+    expect(
+      scanCore(`${core}\nconst { ["upd" + "ate"]: mut } = service.from("workspaces") as Record<string, unknown>;\nvoid mut;\n`),
+    ).toContain("string/computed destructuring");
     expect(
       scanCron(`${cron}\npino.destination("/tmp/out");\n`),
     ).toContain("denied name destination");

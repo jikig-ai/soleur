@@ -1680,7 +1680,9 @@ describe("cron-workspace-sync-health — arm-1 solo-owner reconnect notification
 
   it("scan-arm1-owners paginates workspace_members past 1000 rows and deduplicates cross-page rows", async () => {
     WORKSPACE_ROWS = [{ id: "solo-page2", repo_url: SOLO_URL }];
-    const extraMembers = Array.from({ length: 1000 }, (_, i) => ({
+    // 999 filler rows place the two copies of solo-page2 at indices 999 (end of
+    // page 1) and 1000 (start of page 2), exercising cross-page deduplication.
+    const extraMembers = Array.from({ length: 999 }, (_, i) => ({
       workspace_id: "other-ws",
       user_id: `other-u-${i}`,
       role: "member",
