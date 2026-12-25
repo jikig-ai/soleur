@@ -44,7 +44,7 @@ interface GoldenVector {
 const CONTRACT_DIR = resolve(import.meta.dir, "..", "..", "factory-orchestrator", "contract");
 const FIXTURE_PATH = join(CONTRACT_DIR, "fixtures", "canonical-hmac-golden-vectors.json");
 /** Committed count floor (Guard 5 row 2); adding a vector raises it in the same diff. */
-const VECTOR_COUNT_FLOOR = 17;
+const VECTOR_COUNT_FLOOR = 18;
 const fixture = JSON.parse(readFileSync(FIXTURE_PATH, "utf8")) as { readonly vectors: ReadonlyArray<GoldenVector> };
 
 describe("Guard 5: golden-vector conformance on the runner side (FR-4)", () => {

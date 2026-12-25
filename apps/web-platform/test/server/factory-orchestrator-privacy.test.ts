@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { createHmac, createHash } from "node:crypto";
+import { createHmac, createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import {
@@ -14,8 +14,33 @@ import {
   resolveFactoryPrivacyConfig,
 } from "../../server/factory-orchestrator-privacy";
 
+vi.mock("node:crypto", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:crypto")>();
+  return { ...actual, randomUUID: vi.fn(actual.randomUUID) };
+});
+
 const WORKER_ORIGIN = "https://soleur-factory-orchestrator-staging.soleur.workers.dev";
 const PRIVACY_SECRET = "privacy-hmac-secret-test-32-chars-minimum";
+const REPO_ROOT = path.resolve(__dirname, "../../../..");
+
+type Uuid = ReturnType<typeof randomUUID>;
+
+function isUuid(value: string): value is Uuid {
+  return /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
+}
+
+function trimmedLines(source: string): string[] {
+  return source.split("\n").map((line) => line.trim());
+}
+
+/**
+ * Every line that starts with `export const <name> =`. Comparing the whole list with the one
+ * expected line fails on a looser live line even when a commented-out copy still holds the right
+ * one, which a substring match does not (#14501 CV4-1).
+ */
+function exportConstLines(source: string, name: string): string[] {
+  return trimmedLines(source).filter((line) => line.startsWith(`export const ${name} =`));
+}
 
 describe("factory-orchestrator-privacy 3-state config gating", () => {
   afterEach(() => {
@@ -154,6 +179,77 @@ describe("eraseFactoryTenant", () => {
     expect(res.status).toBe("erased");
     expect(attempts).toBe(3);
     expect(new Set(nonces).size).toBe(3);
+  });
+
+  test("the signed erase request equals the shared golden vector (openssl value)", async () => {
+    const fixture = JSON.parse(
+      readFileSync(
+        path.join(REPO_ROOT, "apps/factory-orchestrator/contract/fixtures/canonical-hmac-golden-vectors.json"),
+        "utf8",
+      ),
+    ) as { readonly vectors: ReadonlyArray<Record<string, unknown>> };
+    const privacyVectors = fixture.vectors.filter((v) => v["domain"] === PRIVACY_HMAC_DOMAIN);
+    expect(privacyVectors.map((v) => v["id"])).toEqual(["privacy-erase-01"]);
+    const field = (name: string): string => {
+      const value = privacyVectors[0]?.[name];
+      if (typeof value !== "string") throw new Error(`privacy-erase-01: ${name} is not a string`);
+      return value;
+    };
+    const nonce = field("nonce");
+    if (!isUuid(nonce)) throw new Error("privacy-erase-01: nonce is not a UUID");
+    const tenantId = /^\/v1\/privacy\/tenants\/([^/]+)\/erase$/.exec(field("path"))?.[1] ?? "";
+
+    vi.stubEnv("FACTORY_ORCHESTRATOR_URL", WORKER_ORIGIN);
+    vi.stubEnv("PRIVACY_HMAC_SECRET", field("hmacMaterial"));
+    const mockedUuid = vi.mocked(randomUUID);
+    mockedUuid.mockClear();
+    mockedUuid.mockReturnValueOnce(nonce);
+    const fetcher = vi.fn(async (_url: string, _init?: RequestInit) =>
+      new Response(
+        JSON.stringify({
+          status: "erased",
+          tenantId,
+          deletedCount: 0,
+          pagesScanned: 1,
+          verifiedEmpty: true,
+          tombstoneInstalled: true,
+          tombstoneExpiresAtIso: "2027-01-15T00:00:00.000Z",
+          cancelledRunCount: 0,
+          postgresRowsDeleted: 0,
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+
+    const res = await eraseFactoryTenant(tenantId, {
+      fetcher,
+      retryDelayMs: 0,
+      nowMs: () => Number(field("timestampSec")) * 1000,
+    });
+    expect(res.status).toBe("erased");
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(mockedUuid).toHaveBeenCalledTimes(1);
+    const [url, init] = fetcher.mock.calls[0]!;
+    const headers = new Headers(init?.headers);
+    expect({
+      url,
+      method: init?.method,
+      timestampSec: headers.get("x-soleur-timestamp"),
+      nonce: headers.get("x-soleur-nonce"),
+      opKey: headers.get("soleur-op-key"),
+      executionEpoch: headers.get("x-soleur-execution-epoch"),
+      body: init?.body,
+      signature: headers.get("x-soleur-signature"),
+    }).toEqual({
+      url: `${WORKER_ORIGIN}${field("path")}`,
+      method: field("method"),
+      timestampSec: field("timestampSec"),
+      nonce,
+      opKey: field("opKey"),
+      executionEpoch: field("executionEpoch"),
+      body: field("body"),
+      signature: field("expectedHex"),
+    });
   });
 
   test("fails closed if 503 art17_purge_incomplete persists past retry budget, does not retry 401, and refuses malformed 200 or private/prod SSRF hosts", async () => {
@@ -379,25 +475,44 @@ describe("exportFactoryTenantManifest & buildFactoryOrchestratorDsarArtifact", (
   });
 
   test("cross-package parity: protocol constants match Worker index.ts and contracts.ts verbatim", () => {
-    const repoRoot = path.resolve(__dirname, "../../../..");
     const workerIndex = readFileSync(
-      path.join(repoRoot, "apps/factory-orchestrator/worker/src/index.ts"),
+      path.join(REPO_ROOT, "apps/factory-orchestrator/worker/src/index.ts"),
       "utf8",
     );
     const workerContracts = readFileSync(
-      path.join(repoRoot, "apps/factory-orchestrator/worker/src/contracts.ts"),
+      path.join(REPO_ROOT, "apps/factory-orchestrator/worker/src/contracts.ts"),
       "utf8",
     );
-    expect(workerIndex).toContain(`export const PRIVACY_HMAC_DOMAIN = "${PRIVACY_HMAC_DOMAIN}"`);
-    expect(workerIndex).toContain(`direction: "${PRIVACY_HMAC_DIRECTION}"`);
+    const domainLine = `export const PRIVACY_HMAC_DOMAIN = "${PRIVACY_HMAC_DOMAIN}";`;
+    const directionLine = `direction: "${PRIVACY_HMAC_DIRECTION}",`;
+    expect(exportConstLines(workerIndex, "PRIVACY_HMAC_DOMAIN")).toEqual([domainLine]);
+    // index.ts signs three directions, so the exact line has to be present, not alone.
+    expect(trimmedLines(workerIndex)).toContain(directionLine);
     // ADR-352 D4: the Worker's SEGMENT_ID_RE is defined once in the shared runner contract and
     // imported (then re-exported) by contracts.ts, so the literal is pinned where it lives and the
     // import is pinned at the consumer.
     const runnerWire = readFileSync(
-      path.join(repoRoot, "apps/factory-orchestrator/contract/runner-wire.ts"),
+      path.join(REPO_ROOT, "apps/factory-orchestrator/contract/runner-wire.ts"),
       "utf8",
     );
-    expect(runnerWire).toContain(`export const SEGMENT_ID_RE = ${SEGMENT_ID_RE.toString()};`);
+    const segmentLine = `export const SEGMENT_ID_RE = ${SEGMENT_ID_RE.toString()};`;
+    expect(exportConstLines(runnerWire, "SEGMENT_ID_RE")).toEqual([segmentLine]);
+    // Self-check: a right line kept only in a comment, above a looser live one, is not accepted.
+    const edited = (source: string, from: string, to: string): string => {
+      const out = source.replace(from, () => to);
+      expect(out).not.toBe(source);
+      return out;
+    };
+    const looserSegment = "export const SEGMENT_ID_RE = /^.*$/;";
+    const looserDomain = 'export const PRIVACY_HMAC_DOMAIN = "soleur-factory/v1";';
+    for (const comment of [(line: string) => `// ${line}`, (line: string) => `/*\n${line}\n*/`]) {
+      const segmentEdit = edited(runnerWire, segmentLine, `${comment(segmentLine)}\n${looserSegment}`);
+      expect(exportConstLines(segmentEdit, "SEGMENT_ID_RE")).not.toEqual([segmentLine]);
+      const domainEdit = edited(workerIndex, domainLine, `${comment(domainLine)}\n${looserDomain}`);
+      expect(exportConstLines(domainEdit, "PRIVACY_HMAC_DOMAIN")).not.toEqual([domainLine]);
+    }
+    const directionEdit = edited(workerIndex, directionLine, `// ${directionLine}\ndirection: "worker-to-do",`);
+    expect(trimmedLines(directionEdit)).not.toContain(directionLine);
     expect(workerContracts).toMatch(/import \{[^}]*\bSEGMENT_ID_RE,[^}]*\} from "\.\.\/\.\.\/contract\/runner-wire\.ts";/);
     expect(workerContracts).not.toMatch(/(?:const|let|var)\s+SEGMENT_ID_RE\s*=/);
     const extractQuotedLiterals = (src: string, anchor: string): string[] => {

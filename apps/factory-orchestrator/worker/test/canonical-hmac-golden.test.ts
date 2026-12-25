@@ -44,7 +44,7 @@ interface GoldenVector {
 
 const FIXTURE_PATH = join(import.meta.dir, "..", "..", "contract", "fixtures", "canonical-hmac-golden-vectors.json");
 /** Committed vector count floor (Guard 5 row 2): adding a vector requires raising this in the same diff. */
-const VECTOR_COUNT_FLOOR = 17;
+const VECTOR_COUNT_FLOOR = 18;
 /** ADR-352 D4 credential-path minimum: the runner refuses any secret shorter than this. */
 const CREDENTIAL_GRADE_MIN_BYTES = MIN_RUNNER_SECRET_BYTES;
 const fixture = JSON.parse(readFileSync(FIXTURE_PATH, "utf8")) as {
@@ -52,6 +52,7 @@ const fixture = JSON.parse(readFileSync(FIXTURE_PATH, "utf8")) as {
   readonly vectors: ReadonlyArray<GoldenVector>;
 };
 const DOCUMENTED_DEFAULT_DOMAIN = "soleur-factory/v1";
+const DOCUMENTED_PRIVACY_DOMAIN = "soleur-factory/v1/privacy";
 
 /** Independent reference: documented field order, joined by "\n", no trailing newline. */
 function referenceCanonicalInput(v: GoldenVector): string {
@@ -80,7 +81,8 @@ describe("Guard 4: canonical HMAC golden vectors (Test 13)", () => {
     expect(fixture.vectors.length).toBeGreaterThanOrEqual(VECTOR_COUNT_FLOOR);
     expect(new Set(fixture.vectors.map((v) => v.id)).size).toBe(fixture.vectors.length);
     for (const v of fixture.vectors) {
-      expect(v.domain).toBe(DOCUMENTED_DEFAULT_DOMAIN);
+      // Closed set of domains: one privacy vector, everything else on the default domain.
+      expect(v.domain).toBe(v.id === "privacy-erase-01" ? DOCUMENTED_PRIVACY_DOMAIN : DOCUMENTED_DEFAULT_DOMAIN);
       expect(v.timestampSec).toMatch(/^\d{9,12}$/);
       expect(v.expectedHex).toMatch(/^[0-9a-f]{64}$/);
       expect(typeof v.credentialGrade).toBe("boolean");
@@ -98,6 +100,7 @@ describe("Guard 4: canonical HMAC golden vectors (Test 13)", () => {
     }
     expect(fixture.vectors.some((v) => v.method !== v.method.toUpperCase())).toBe(true);
     expect(fixture.vectors.some((v) => v.body === "")).toBe(true);
+    expect(fixture.vectors.filter((v) => v.domain === DOCUMENTED_PRIVACY_DOMAIN).map((v) => v.id)).toEqual(["privacy-erase-01"]);
   });
 
   test("(d)/H1 direction coverage equals exported HMAC_DIRECTIONS, and each direction has an omit-domain vector", () => {
