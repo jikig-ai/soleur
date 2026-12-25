@@ -58,7 +58,7 @@
    Validation report: knowledge-base/product/business-validation.md
    Issue: #N (using existing) | #N (created)
    Branch: feat-<name> (if worktree created)
-   Working directory: .worktrees/feat-<name>/ (if worktree created)
+   Working directory: <WORKTREE_PATH> (if worktree created)
 
    Next: Review the validation report. If verdict is GO, run soleur:plan to start building.
    ```

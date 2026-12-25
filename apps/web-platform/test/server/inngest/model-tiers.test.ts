@@ -21,7 +21,7 @@
 //   (e) #8603 audit-cron effort pin — "Guard 1", walks G1-a…G1-f below:
 //       every audit-tier argv routes its model AND effort through the one
 //       AUDIT_CLI_ARGS tuple, spread before the `"--"` end-of-options marker,
-//       in exactly the six AUDIT_CRONS; every other `--model` argv names
+//       in exactly the AUDIT_CRONS; every other `--model` argv names
 //       EXECUTION_MODEL, no argv carries a raw `--effort`, and no other
 //       model/effort channel is used. Plus identity pins on AUDIT_EFFORT and
 //       the tuple shape.
@@ -464,7 +464,7 @@ describe("audit-cron effort pin — #8603 Guard 1", () => {
       if (n === 0) continue;
       calls += n;
       const array = /\bCLAUDE_CODE_FLAGS\b[^=]*=\s*\[([\s\S]*?)\n\]/.exec(src)?.[1] ?? "";
-      const options = array.split(/^\s*"--",/m)[0];
+      const options = array.split(/["'`]--["'`]\s*,/)[0];
       const whole = src.match(/^\s*flags: CLAUDE_CODE_FLAGS,$/gm)?.length ?? 0;
       if (whole !== n || !/"--model",\s*EXECUTION_MODEL,|\.\.\.AUDIT_CLI_ARGS,/.test(options)) bad.push(f);
     }

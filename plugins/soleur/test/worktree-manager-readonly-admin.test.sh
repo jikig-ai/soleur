@@ -195,10 +195,13 @@ work() {
 }
 
 echo "adopt brings commits on the placeholder along"
-for pushed in no yes; do
+# The commits may be on origin already, under any name: the prepared branch still needs them.
+for pushed in no worktree-feat-p feat-p wip; do
   entered "carry-$pushed" origin/main
+  git clone -q --bare "$TEST_DIR/seed" "$TEST_DIR/origin-$pushed.git"
+  git -C "$WS" remote set-url origin "$TEST_DIR/origin-$pushed.git"
   work
-  [[ "$pushed" == no ]] || git -C "$IN" push -q -u origin worktree-feat-p
+  [[ "$pushed" == no ]] || git -C "$IN" push -q -u origin "HEAD:$pushed"
   tip="$(branch_at worktree-feat-p)"
   run "$IN" "" adopt feat-p create "$WS"
   assert_eq "0" "$RC" "adopt exits 0 (pushed: $pushed)"
@@ -222,6 +225,19 @@ assert_eq "true" "$(has "'worktree-feat-p' has 1 commit(s)")" "names the placeho
 assert_eq "worktree-feat-p" "$(git -C "$IN" symbolic-ref --short HEAD)" "nothing is switched"
 assert_eq "$tip $other" "$(branch_at worktree-feat-p) $(branch_at feat-p)" "both branches are where they were"
 assert_eq "work unsaved staged" "$(cat "$IN/user-work.txt" "$IN/unsaved.txt" "$IN/staged.txt" | xargs)" "every file is still there"
+echo ""
+
+echo "adopt does not overwrite an ignored file that the prepared branch tracks"
+entered ignored-file origin/main
+blob="$(printf 'tracked\n' | git -C "$WS" hash-object -w --stdin)"
+tree="$( { git -C "$WS" ls-tree feat-p; printf '100644 blob %s\tlocal.cfg\n' "$blob"; } | git -C "$WS" mktree)"
+git -C "$WS" update-ref refs/heads/feat-p "$(git -C "$WS" commit-tree -p feat-p -m "tracks local.cfg" "$tree")"
+printf 'local.cfg\n' >> "$WS/.git/info/exclude"
+printf 'mine\n' > "$IN/local.cfg"
+run "$IN" "" adopt feat-p create "$WS"
+assert_eq "1" "$RC" "adopt exits 1"
+assert_eq "mine" "$(cat "$IN/local.cfg")" "the file keeps the user's text"
+assert_eq "worktree-feat-p" "$(git -C "$IN" symbolic-ref --short HEAD)" "nothing is switched"
 echo ""
 
 echo "adopt keeps a placeholder that git calls unmerged"
@@ -417,6 +433,14 @@ for verb in cleanup-merged cleanup; do
   assert_eq "0" "$RC" "$verb exits 0"
   assert_eq "true" "$(has 'SOLEUR_WORKTREE_CLEANUP_SKIPPED reason=admin-readonly')" "$verb says that it skipped"
 done
+# Inside an entered worktree the main checkout is unknown. There is nothing to clean up here either, and leaving would not help.
+git -C "$WS" config --unset soleur.mainworktree || true
+for verb in cleanup-merged cleanup clean; do
+  run "$WS/.claude/worktrees/feat-new" "$RO" "$verb"
+  assert_eq "0 true false" "$RC $(has 'SOLEUR_WORKTREE_CLEANUP_SKIPPED reason=admin-readonly') $(has ExitWorktree)" "$verb inside a worktree skips too, and does not send the session out"
+done
+run "$WS/.claude/worktrees/feat-new" "$RO" copy-env
+assert_eq "1 true false" "$RC $(has 'reason=mainworktree-unpinned') $(has ExitWorktree)" "copy-env refuses, and does not send the session out"
 after="$(git -C "$WS" worktree list --porcelain; git -C "$WS" for-each-ref; find "$WS/.worktrees" "$WS/.claude" -type f | sort)"
 assert_eq "$before" "$after" "worktrees, branches and files are unchanged"
 echo ""

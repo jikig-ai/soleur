@@ -930,7 +930,14 @@ _emit_root_unresolved() {
   case "$reason" in
     mainworktree-unpinned)
       if _worktree_admin_readonly; then
-        echo "Remedy: $_WT_EXIT_FIRST Then run the same command from the main checkout."
+        case "$verb_raw" in
+          create|feature|feat|switch|go)
+            echo "Remedy: $_WT_EXIT_FIRST Then run the same command from the main checkout."
+            ;;
+          *)
+            echo "Remedy: '$verb_safe' works only from the main checkout. To go on working in this worktree, it is not needed."
+            ;;
+        esac
       else
         echo "Remedy: non-bare linked worktree has no pinned main checkout (common after upgrade or raw git worktree add / external worktree creation); run 'git config soleur.mainworktree <abs-path-to-main-checkout>', run worktree-manager create once from the main checkout, or if .git/config is masked/read-only run commands from the main checkout."
       fi
@@ -1452,6 +1459,11 @@ if [[ "$SHARED_ROOT_STATE" != "resolved" && ( "${BASH_SOURCE[0]}" == "${0}" || "
       ;;
     *)
       if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+        # No cleanup can finish in this sandbox, so a session inside a worktree need not leave it to be told that.
+        if [[ "$_INIT_CLI_VERB" =~ ^(cleanup|clean|cleanup-merged)$ ]] && _worktree_admin_readonly; then
+          echo "SOLEUR_WORKTREE_CLEANUP_SKIPPED reason=admin-readonly"
+          exit 0
+        fi
         _emit_root_unresolved "$_INIT_CLI_VERB" refused
       fi
       exit 1
@@ -2460,7 +2472,8 @@ _handover_new() {
 # way create and feature do. Runs inside that worktree.
 # $1 branch, $2 "create" or "feature", $3 the main checkout (needed when the shared config names none).
 adopt_worktree() {
-  local branch="${1:-}" kind="${2:-create}" main_arg="${3:-}" common current placeholder main_phys extra
+  local branch="${1:-}" kind="${2:-create}" main_arg="${3:-}" common current placeholder main_phys extra ref
+  local -a known=()
   if [[ -z "$branch" || "$branch" == -* || ( "$kind" != "create" && "$kind" != "feature" ) ]]; then
     echo -e "${RED}Usage: worktree-manager.sh adopt <branch> [create|feature] [main-checkout]${NC}" >&2
     exit 1
@@ -2501,9 +2514,12 @@ adopt_worktree() {
       echo -e "${RED}Refusing: $LOCAL_ROOT holds branch '${current:-detached}', not '$placeholder'.${NC}" >&2
       exit 1
     fi
-    # Commits made before adopt must not stay behind on the placeholder. Its own remote branch does not count
-    # as a safe place, because nothing else points there.
-    extra="$(git rev-list --count "refs/heads/$placeholder" --not "refs/heads/$branch" --exclude="origin/$placeholder" --remotes=origin)"
+    # Commits made before adopt must not stay behind on the placeholder. Only the default branch counts as a
+    # place that has them: a push under any other name does not bring them to the prepared branch.
+    for ref in "refs/heads/$branch" refs/remotes/origin/HEAD refs/remotes/origin/main refs/remotes/origin/master; do
+      if git rev-parse --verify --quiet "$ref^{commit}" >/dev/null; then known+=("$ref"); fi
+    done
+    extra="$(git rev-list --count "refs/heads/$placeholder" --not "${known[@]}")"
     if (( extra > 0 )); then
       if ! git merge-base --is-ancestor "refs/heads/$branch" "refs/heads/$placeholder"; then
         echo -e "${RED}Refusing: '$placeholder' has $extra commit(s) that '$branch' does not have, and '$branch' has moved on. Nothing was changed.${NC}" >&2
@@ -2514,7 +2530,8 @@ adopt_worktree() {
       git branch --no-track -f -- "$branch" "refs/heads/$placeholder"
       echo "Moved $extra commit(s) from '$placeholder' to '$branch'."
     fi
-    git switch "$branch"
+    # An ignored file of the user that the prepared branch tracks stops the switch instead of being replaced.
+    git switch --no-overwrite-ignore "$branch"
     # -d, not -D: git keeps a placeholder that it does not see as merged.
     git branch -d -- "$placeholder" >/dev/null 2>&1 || true
   fi

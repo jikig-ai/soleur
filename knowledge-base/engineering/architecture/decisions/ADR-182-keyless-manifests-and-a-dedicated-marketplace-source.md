@@ -382,6 +382,6 @@ the first exercise of the canary on this CLI; the follow-through probe
 `scripts/followthroughs/claude-cli-fable-bump-12514.sh` reads it. Until it is read green, whether the canary still
 parses this CLI's output is unverified.
 
-## Addendum — 2026-12-24 (#14551)
+## Addendum — 2026-12-25 (#14551)
 
-The canary now installs CLI 2.1.354. Nothing above was re-measured on it, and the delivery canary was not run before `CLI_VERSION` moved. The first scheduled run on `main` after the merge is its first exercise; until that run is green, whether the canary still parses this CLI's output is unverified.
+From the merge of #14551 the canary installs CLI 2.1.354. Nothing above was re-measured on it, and the delivery canary was not run before `CLI_VERSION` moved. The first scheduled run on `main` after the merge is its first exercise; until that run is green, whether the canary still parses this CLI's output is unverified.

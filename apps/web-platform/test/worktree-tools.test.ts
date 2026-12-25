@@ -21,6 +21,7 @@ import { gitFixtureEnv } from "../../../plugins/soleur/test/lib/git-fixture-env"
 
 let base: string;
 let ws: string;
+let farPath: string;
 const at = (...p: string[]) => path.join(ws, ...p);
 
 function git(cwd: string, ...args: string[]) {
@@ -64,6 +65,18 @@ beforeAll(() => {
   // A real worktree whose pointer is correct, but far longer than any path.
   git(ws, "worktree", "add", "-q", at(".worktrees", "long-git"), "-b", "long-git");
   fs.writeFileSync(at(".worktrees", "long-git", ".git"), `gitdir: ${at(".git", "worktrees")}${"/.".repeat(20_000)}/long-git\n`);
+  // Two chains of 30 symlinks each: more than the 40 that the kernel follows in one path, so git cannot use such a path either.
+  const chain = (dir: string, name: string, target: string) => {
+    for (let i = 0; i < 30; i++) fs.symlinkSync(i === 0 ? target : `${name}${i - 1}`, path.join(dir, `${name}${i}`));
+    return `${name}29`;
+  };
+  const far = (dir: string) => {
+    const [parent, name] = [path.dirname(dir), path.basename(dir)];
+    return at(chain(ws, `${name}-parent`, parent), chain(parent, `${name}-link`, name));
+  };
+  farPath = far(at(".worktrees", "feat-a"));
+  git(ws, "worktree", "add", "-q", at(".worktrees", "far-git"), "-b", "far-git");
+  fs.writeFileSync(at(".worktrees", "far-git", ".git"), `gitdir: ${far(at(".git", "worktrees", "far-git"))}\n`);
   fs.mkdirSync(at(".worktrees", "clone"));
   repo(at(".worktrees", "clone"));
 });
@@ -85,6 +98,8 @@ const CASES: Case[] = [
   ["a forged pointer", "EnterWorktree", () => ({ path: at(".worktrees", "forged") }), "deny"],
   ["an admin directory outside .git/worktrees", "EnterWorktree", () => ({ path: at(".worktrees", "own-admin") }), "deny"],
   ["a worktree whose .git is far too long", "EnterWorktree", () => ({ path: at(".worktrees", "long-git") }), "deny"],
+  ["a path through 60 symlinks", "EnterWorktree", () => ({ path: farPath }), "deny"],
+  ["a worktree whose .git names a path through 60 symlinks", "EnterWorktree", () => ({ path: at(".worktrees", "far-git") }), "deny"],
   ["a worktree whose .git is a symlink", "EnterWorktree", () => ({ path: at(".worktrees", "linked-git") }), "deny"],
   ["a worktree whose .git is a pipe", "EnterWorktree", () => ({ path: at(".worktrees", "piped-git") }), "deny"],
   ["a repository of its own", "EnterWorktree", () => ({ path: at(".worktrees", "clone") }), "deny"],
@@ -161,7 +176,8 @@ describe("the hint after a git command that failed on the read-only directory", 
   it("a worktree that could not be created gets the script instead", async () => {
     const text = (await hint("PostToolUseFailure", add))?.additionalContext;
     expect(text).toContain("worktree-manager.sh");
-    expect(text).toContain('call ExitWorktree with {"action": "keep"} first');
+    // Only to start another branch: a session that failed at something else stays where it works.
+    expect(text).toContain('To start another branch: if this session already works in a worktree, call ExitWorktree with {"action": "keep"} first. Then run');
     expect(text).not.toContain("EnterWorktree with");
   });
 
@@ -206,7 +222,7 @@ describe("the hint after a git command that failed on the read-only directory", 
 
   it("takes linear time on a long line", async () => {
     const start = performance.now();
-    expect(await hint("PostToolUse", `.git/worktrees/${"a".repeat(80_000)}`)).toBeUndefined();
+    expect(await hint("PostToolUse", `.git/worktrees/${"a".repeat(190_000)}`)).toBeUndefined();
     expect(performance.now() - start).toBeLessThan(3_000); // a few ms; the backtracking pattern took seconds
   });
 

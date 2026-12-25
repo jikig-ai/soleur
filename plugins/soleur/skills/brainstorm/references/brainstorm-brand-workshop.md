@@ -153,7 +153,7 @@ a.1. **Commit the `.pen` source immediately after first save (recover-from-wipe 
    Founder approval: <date> on mockup set <path> (if Visual Direction changed)
    Issue: #N (using existing) | #N (created)
    Branch: feat-<name> (if worktree created)
-   Working directory: .worktrees/feat-<name>/ (if worktree created)
+   Working directory: <WORKTREE_PATH> (if worktree created)
 
    Next: The brand guide is now available for discord-content and other marketing skills.
    ```

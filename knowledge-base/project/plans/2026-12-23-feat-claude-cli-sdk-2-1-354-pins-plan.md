@@ -102,7 +102,9 @@ This plan re-uses the measurements and rulings of the first plan, called "the pa
 
 **Longer chats:** the assistant also works from a summary earlier, so details from the start of a long chat are lost sooner. Accepted; the transcript stays complete.
 
-**Feature branches and unsaved files:** git can commit only in a worktree that the session entered. A missed step means a refused commit, or work on the branch `worktree-<name>`. Tests: `worktree-enter-sandbox.test.ts` and `worktree-manager-readonly-admin.test.sh`; the script carries such commits over or refuses.
+**Feature branches and unsaved files:** git can commit only in a worktree that the session entered. A missed step means a refused commit, or work on the branch `worktree-<name>`. Tests: `worktree-enter-sandbox.test.ts` and `worktree-manager-readonly-admin.test.sh`; the script carries such commits over or refuses, also when they were pushed under another name. A branch name with a slash or with more than 64 characters is refused with a hint. Finished worktrees stay on the hosted disk, because nothing in the session can remove them; reclaiming them is a follow-up.
+
+**Scheduled jobs:** a job whose flags name no model now stops with an error before it starts, instead of running on the CLI's default model. All 18 jobs name one; `model-tiers.test.ts` (G1-h) fails for a new one that does not.
 
 **Saved chats:** a deploy or a rollback must not lose the history. Measured for a plain chat and for one that entered a worktree (`pr-evidence.md`).
 

@@ -296,7 +296,7 @@ describe("claude pin lockstep (#12102)", () => {
     expect(cliVersions("ARG V=2.1.321\nARG V=2.1.354\nRUN npm i -g @anthropic-ai/claude-code@$V")).toEqual(["unresolved"]);
   });
 
-  it("every Dockerfile of this app that installs the CLI is on the app's pin or is a listed lag at its listed version", () => {
+  it("every Dockerfile of this app that names @anthropic-ai/claude-code is on the app's pin or is a listed lag at its listed version", () => {
     const pinned: string = JSON.parse(read("apps/web-platform/package.json")).dependencies["@anthropic-ai/claude-code"];
     const found = Object.fromEntries(
       appDockerfiles()

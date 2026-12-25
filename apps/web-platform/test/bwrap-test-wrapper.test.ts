@@ -6,9 +6,10 @@
 //   - a suite that reaches the SDK only through a module of server/, lib/ or app/ (test/sdk-query-sites.test.ts lists those modules) or
 //     through a listed file under another name (it starts a listed script, or imports a helper that re-exports the SDK),
 //   - a package or binary name that is put together at run time or read from the environment (`$CLAUDE_BIN`),
-//   - a file with the mock of the SDK whose child process loads the real one by package name,
+//   - a file with a mock of the SDK that still loads the real one: in a child process, or through `spy: true`, `require` or a constant,
+//   - a CLI start that no pattern in CLI_STARTS knows, for example with cross-spawn in TypeScript,
 //   - other languages, files without an extension, and files outside those three directories,
-//   - whether a row's class is true. "wrapper" rows are checked for `expectRan`, once per file; "no session" rows only for an import.
+//   - whether a row's class is true. "wrapper" rows are checked for `expectRan`, once per file; "no session" rows only for an import by name.
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
@@ -300,7 +301,10 @@ const CLI_STARTS = [
   /\.bin\/claude\b/,
   /(?<![\w.\/-])claude["']?\s+-{1,2}[a-z]/, // a command line: claude -p
   /\/claude["']?\s+-{1,2}[a-z]/, // the same with a path
+  /\bnpx\s+(?:-\S+\s+)*@anthropic-ai\/claude-code/,
 ];
+/** Shell only: `claude` as the command, before a prompt, a redirect or nothing. A word after it is prose or a subcommand. */
+const CLI_COMMAND = /(?:^|[|;&(]|\b(?:exec|then|do|else)\s|\btimeout\s[\w. -]+\s)\s*(?:\w+=\S*\s+)*claude(?=[ \t]*(?:$|["'$\\<>|;)&]))/m;
 /** A string that is `claude` or ends in `/claude`, in a file that starts processes. */
 const CLI_LITERAL = /["'`](?:[^"'`\s]*\/)?claude["'`]/;
 const STARTS_PROCESSES = /child_process|\bBun\.spawn|\bexeca\b|\bnode-pty\b/;
@@ -321,6 +325,7 @@ function needsRow(path: string, src: string): boolean {
   const code = runtimeCode(src);
   if (/\bnetns-egress-harness\.m[tj]s\b/.test(code) || path.endsWith("netns-egress-harness.mts")) return true;
   if (/\bdoCapture\b/.test(code) || /sandbox-canary\.mjs["'\s,]*--(?:capture|verify)\b/.test(code)) return true;
+  if (/\.(?:ba)?sh$/.test(path) && CLI_COMMAND.test(code)) return true;
   if (CLI_STARTS.some((re) => re.test(code)) || (STARTS_PROCESSES.test(code) && CLI_LITERAL.test(code))) return true;
   return NAMES_SDK.test(code) && (!MOCKS_SDK.test(code) || KEEPS_REAL_SDK.test(code));
 }
@@ -344,7 +349,7 @@ describe("census of the files that name the real SDK or CLI", () => {
     expect(all.filter((p) => needsRow(p, read(p))).sort()).toEqual(Object.keys(REAL_SDK_FILES).sort());
   });
 
-  it("sees each way to start it, and ignores a type, a mock and a comment", () => {
+  it("sees these ways to start it, and ignores a type, a mock and a comment", () => {
     const sdk = "@anthropic-ai/claude-agent-sdk";
     for (const src of [
       `import { query } from "${sdk}";`,
@@ -373,8 +378,15 @@ describe("census of the files that name the real SDK or CLI", () => {
       `vi.mock("${sdk}", () => ({ query: vi.fn() }));\nexecSync("/usr/local/bin/claude -p hi");`,
       `claude -p hi`,
       `"$dir/claude" -p hi`,
+      `npx -y @anthropic-ai/claude-code -p hi`,
     ]) {
       expect(needsRow("test/new.test.ts", src), src).toBe(true);
+    }
+    for (const src of [`claude "$PROMPT"`, `echo hi | claude`, `claude \\\n  -p hi`, `out="$(HOME=/x claude "$P")"`, `if x; then claude; fi`, `timeout -k 5 60 claude "$P"`]) {
+      expect(needsRow("test/new.test.sh", src), src).toBe(true);
+    }
+    for (const src of [`# claude "$PROMPT"`, `cp x ~/.claude/y`, `for f in claude codex; do :; done`, `echo "the claude binary"`]) {
+      expect(needsRow("test/new.test.sh", src), src).toBe(false);
     }
     for (const src of [
       `import type { SDKMessage } from "${sdk}";`,
@@ -410,7 +422,7 @@ describe("census of the files that name the real SDK or CLI", () => {
     }
   });
 
-  it(`only the credential-deny control arm sets ${SWITCH}`, () => {
+  it(`in test/, scripts/, infra/ and the workflows, only the credential-deny control arm sets ${SWITCH}`, () => {
     const workflowDir = join(REPO_ROOT, ".github", "workflows");
     const workflows = readdirSync(workflowDir, { withFileTypes: true }).filter((f) => f.isFile()).map((f) => join(workflowDir, f.name));
     const users = [...all.map((p) => join(APP_ROOT, p)), ...workflows]

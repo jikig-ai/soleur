@@ -61,3 +61,11 @@ Two coupled defects resulted:
 - Positive: Eliminates SEC-01 out-of-repository recursive deletion across all 7 mutation sites, eliminates nested `.worktrees/` creation from linked non-bare worktrees, handles `--separate-git-dir` safely without suffix guessing, and makes degraded/refused states observable and operator-actionable without leaking local paths to telemetry.
 - Negative / watch: Linked non-bare worktrees created outside `worktree-manager.sh` (raw `git worktree add` / `EnterWorktree`) require a one-time `git config soleur.mainworktree <abs-path-to-main-checkout>` (or running `create` once from main) before mutating `worktree-manager.sh` verbs will run inside them.
 - Constraint (#14608): root resolution runs first in every verb, so it must work where `/proc` is empty (hosted sessions) and where the temp directory is full. Root resolution reads `git worktree list` through `_read_output`, never through process substitution or a temporary file. `plugins/soleur/test/worktree-manager-no-dev-fd.test.sh` enforces it.
+
+## Addendum — 2026-12-25 (#14551): a second parent directory
+
+From Claude Code 2.1.323 a hosted session gets its worktrees from `EnterWorktree`, in `<SHARED_ROOT>/.claude/worktrees` (ADR-099 addendum of 2026-12-23). The decision above names one parent. It now reads:
+
+- `adopt` and `copy-env` accept a direct child of either parent, with the same checks. `_use_worktree_parent_of` selects the second parent for the whole process and never goes back. So no verb that deletes may run after it, and a new caller must keep to that.
+- `list`, `switch`, `create` and `feature` find a worktree through `git worktree list`, in any place where git has registered it. They write nothing there except a lease, so they do not check its parent. A path that `switch` prints is therefore not a validated path.
+- Deletion stays inside `.worktrees`. `cleanup-merged` skips `.claude/worktrees` before its first write.

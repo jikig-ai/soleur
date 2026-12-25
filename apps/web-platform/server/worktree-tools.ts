@@ -64,20 +64,21 @@ function readGitdirPointer(worktree: string): string | null {
  *
  * Registered means that both sides agree: the worktree names an admin directory in the workspace's own `.git/worktrees`, and that
  * directory names the worktree. The first file is writable by the agent, the second is not (on a CLI with the read-only directory).
+ * `.native` keeps the kernel's limit of 40 symlinks in one path, as git does.
  */
 export function registeredWorktree(candidate: string, workspacePath: string): string | null {
   try {
-    const workspace = fs.realpathSync(workspacePath);
-    const real = fs.realpathSync(candidate);
+    const workspace = fs.realpathSync.native(workspacePath);
+    const real = fs.realpathSync.native(candidate);
     if (!WORKTREE_PARENTS.some((parent) => path.dirname(real) === path.join(workspace, parent))) return null;
     const pointer = readGitdirPointer(real);
     if (!pointer) return null;
-    const admin = fs.realpathSync(pointer);
+    const admin = fs.realpathSync.native(pointer);
     if (path.dirname(admin) !== path.join(workspace, ".git", "worktrees")) return null;
     const target = readPointerFile(path.join(admin, "gitdir"));
     if (!target) return null;
     const back = path.resolve(admin, target.trim());
-    return fs.realpathSync(path.dirname(back)) === real && path.basename(back) === ".git" ? real : null;
+    return fs.realpathSync.native(path.dirname(back)) === real && path.basename(back) === ".git" ? real : null;
   } catch {
     return null; // missing, unreadable or a symlink loop: not a worktree that we can vouch for
   }
@@ -170,8 +171,7 @@ export function worktreeEnterHint(output: string, workspacePath: string): string
   }
   return (
     "This sandbox keeps .git/worktrees read-only, so `git worktree add` and `git worktree remove` cannot work. " +
-    `${LEAVE_FIRST} ` +
-    `To start a branch, run the git-worktree skill's worktree-manager.sh from ${root} and follow the steps that it prints. Leave finished worktrees in place.`
+    `To start another branch: ${LEAVE_FIRST[0].toLowerCase()}${LEAVE_FIRST.slice(1)} Then run the git-worktree skill's worktree-manager.sh from ${root} and follow the steps that it prints. Leave finished worktrees in place.`
   );
 }
 

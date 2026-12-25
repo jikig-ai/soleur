@@ -283,7 +283,8 @@ gh issue edit <N> --add-label "bot-fix/attempted"
 3. If a worktree was created, clean up. Emit literal worktree/branch paths (the
    hook denies bare `cd` and `2>/dev/null` redirects; `git worktree`/`git
    branch` operate on the explicit paths, so neither is needed — the substrate
-   bounds and ships stderr):
+   bounds and ships stderr). After exit code 75, skip this: leave the worktree
+   and the branch in place.
 
 ```bash
 git worktree remove .worktrees/bot-fix-<N>-<SLUG> --force

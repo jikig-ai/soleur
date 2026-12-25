@@ -61,3 +61,26 @@ Class ledger (pin and wiring tests):
 - SE-4: class=widens or narrows round=1 class-fix=landed run-time-binding=yes — `spawnClaudeEval` throws without a model; feeders=claude-eval-single-flight, cron-claude-eval-mcp-flags, cron-claude-eval-substrate, cron-claude-eval-substrate-exit, cron-spawn-isolation, cron-untrusted-preamble
 
 Left as they are: S1 to S5, S7, T7, PR5, PR8, SE-5 to SE-9, DIG-3, ANR-5, NX-1, NX-2, CQ7. Follow-up: PERF-2, AS-4, UI-6, TS-3.
+
+### Targeted round 1 (`938d16e38..5e72726c1`)
+
+10 of 11 seats returned: P1 1, P2 7, P3 24. `security-sentinel` did not run (same gap as in the panel).
+
+| Raw finding | Canonical defect | Reporting seats | Fix |
+|---|---|---|---|
+| TS-4 | path resolution in the worktree check has no link limit | typescript-reviewer | round 2 |
+| DIG-R1, UI-7 | `adopt` counts a push under another name as safe | data-integrity-guardian, user-impact-reviewer | round 2 |
+| DIG-R2 | `adopt` replaces an ignored file | data-integrity-guardian | round 2 |
+| ANR2-1 | cleanup inside a worktree tells the session to leave | agent-native-reviewer | round 2 |
+| SR-1 to SR-7 | guard names and headers wider than the guard | structural-enumeration | round 2 |
+| PR9 to PR12, ANR2-2, ANR2-4, AS-5, AS-6, UI-8 | texts that name one directory, old dates, missing impact lines | pattern-recognition-specialist, agent-native-reviewer, architecture-strategist, user-impact-reviewer | round 2 |
+| R1, R2, CQ8 | test limit too close, shared fixture, untested default | test-design-reviewer, code-quality-analyst | round 2 |
+
+Class ledger:
+
+- TS-4: class=several readers round=2 class-fix=landed run-time-binding=yes — all four calls use the bounded form; two rows go red without it
+- DIG-R1: class=sibling shapes round=2 class-fix=landed run-time-binding=yes — `adopt` counts against the default branch only, so no push name matters
+- SR-1: class=hand-written lexer round=2 class-fix=landed run-time-binding=no — as SE-1; the header names the residual
+- R1: class=gate text round=2 class-fix=landed run-time-binding=n/a
+
+Left: DIG-R3, DIG-R4, CQ9, UI-9, UI-10, ANR2-3 (needs no change after ANR2-1), R3, the subshell per worktree in `_load_linked_worktrees`. Follow-up: PR13 joins AS-4.

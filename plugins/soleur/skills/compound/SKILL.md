@@ -511,7 +511,7 @@ If no artifacts are found for the feature slug, consolidation is skipped silentl
 **If user says yes:**
 
 ```bash
-git worktree remove .worktrees/feat-<name>
+git worktree remove <worktree-path>
 ```
 
 **If user says no:** Done
