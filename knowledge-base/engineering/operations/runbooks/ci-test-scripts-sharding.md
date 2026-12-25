@@ -988,7 +988,8 @@ span to the NEXT registered mark.
     `scripts/suite-durations.tsv` / `scripts/suite-shard-legs.tsv` are NOT
     re-priced from A/B parallel timings (serial durations remain the canonical
     manifest baseline while `ci.yml` stays serial). Follow-up `#14252` tracks
-    (the flip was tried twice since and not merged: `ADR-238`, amendment of 2026-12-25):
+    (the flip was tried twice since and not merged: `ADR-238`, amendments of
+    2026-12-24 and 2026-12-25):
     flipping fixed integer `SOLEUR_TEST_JOBS: "2"` (not `auto`, via step `env:`
     to preserve `run: bash scripts/test-all.sh scripts` verbatim for G2f) after
     `#14159` splits Leg 8/12, settling the post-rollout ADR-240 provenance split

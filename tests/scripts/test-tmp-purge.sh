@@ -252,7 +252,7 @@ GITROOT="$TESTROOT/gitrepos"; mkdir -p "$GITROOT"
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 # No background maintenance: a commit starts a detached `git maintenance run --auto`, which prunes
 # the phantom entry below when it runs after the mkdir (the entry has no gitdir file).
-git init -q "$GITROOT/main" && git -C "$GITROOT/main" config maintenance.auto false \
+git init -q -b main "$GITROOT/main" && git -C "$GITROOT/main" config maintenance.auto false \
   && git -C "$GITROOT/main" config gc.auto 0
 # In the first commit, so that every worktree below has it.
 echo '*.local' > "$GITROOT/main/.gitignore"
@@ -266,7 +266,7 @@ git -C "$GITROOT/main" worktree add -q "$WT_DIRTY" >/dev/null 2>&1
 git -C "$GITROOT/main" worktree add -q "$WT_UNPUSHED" >/dev/null 2>&1
 git -C "$GITROOT/main" worktree add -q "$WT_IGNORED" >/dev/null 2>&1
 # wt-ok: clean, merged (one commit behind main, below), upstream → a local branch so ahead==0.
-git -C "$WT_OK" branch --set-upstream-to=main >/dev/null 2>&1 || true
+git -C "$WT_OK" branch --set-upstream-to=main >/dev/null 2>&1
 # wt-dirty: untracked file.
 : > "$WT_DIRTY/dirty.txt"
 # wt-unpushed: a commit ahead of main with no upstream covering it.

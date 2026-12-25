@@ -28,9 +28,10 @@ git init -q "$repo" && git -C "$repo" config maintenance.auto false && git -C "$
 Set it in the repository and before the first commit: it then covers every later commit and every worktree. After the first
 commit is too late.
 
-To see the failure on every run, delay only that child: point `GIT_EXEC_PATH` at a directory of links to the real
-`git-core`, with a `git` wrapper that returns at once for `maintenance run` and starts the real command in the background
-20 ms later. A `sleep` in the foreground only makes the commit slower and shows nothing. The old test then failed the same
+To see the failure on every run, delay only that child. Make a directory with links to everything in the real `git-core`
+except `git`, and write a `git` wrapper there: it returns at once for `maintenance run` and starts the real command in the
+background 20 ms later. (Writing over a link named `git` would overwrite the real program.) Export `GIT_EXEC_PATH` in a copy
+of the test, after its `git_fixture_env` call, which clears inherited `GIT_*` variables. A `sleep` in the foreground only makes the commit slower and shows nothing. The old test then failed the same
 17 cases as CI, 5 of 5 times. The fixed one passed 5 of 5.
 
 ## Key Insight
@@ -40,7 +41,7 @@ A race has two sides, and a wait only widens it on the right one. A `sleep` afte
 entry, also stayed green. Delay the step that has to come late, and compare the names of the failing cases with the CI log.
 
 This is not the only suite where that child matters. `scripts/markdown-lint.test.sh` had the race
-[through `cp -a` of a `.git`](../2026-09-17-the-sentence-i-wrote-to-prevent-the-close-is-what-assigned-it.md). Two more suites
+through `cp -a` of a `.git` (see the comment there). Two more suites
 compare the files in `.git/objects`, where the child puts a lock file for a moment: `git-fixture-containment.test.sh` and
 `watch-brand-hex-triggers-11177.test.sh`. Nobody saw them fail, but a model of their steps did, so they have the setting now.
 
