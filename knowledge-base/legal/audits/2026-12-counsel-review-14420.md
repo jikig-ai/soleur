@@ -24,7 +24,7 @@ This is the internal v1 counsel-review attestation under the `soleur:ship` Phase
 
 ## 1. Scope and method
 
-Audited strictly inside worktree `/data/git-repositories/jikig-ai/soleur/.worktrees/feat-one-shot-14421-14420-wave3b-pr5-cron-routing` at `HEAD` `0678464bf20af6f10242a3b88fd916a8590037d4` against `origin/main` merge-base `f8830f4a3ac1c77d75a3bc8c3937433593616452`.
+Audited strictly inside feature worktree `feat-one-shot-14421-14420-wave3b-pr5-cron-routing` at `HEAD` `0678464bf20af6f10242a3b88fd916a8590037d4` against `origin/main` merge-base `f8830f4a3ac1c77d75a3bc8c3937433593616452`.
 
 - **Legal diff scope verified via `git diff --name-only origin/main...HEAD`:** exactly 4 internal files under `knowledge-base/legal/` changed:
   - `knowledge-base/legal/article-30-register.md` (PA-17 `(b) Purposes`, PA-17 `(g) TOMs` item (9), and PA-22 `(b) Purposes`)
