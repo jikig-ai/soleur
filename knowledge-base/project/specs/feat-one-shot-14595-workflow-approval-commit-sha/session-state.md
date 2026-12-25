@@ -42,3 +42,5 @@ run_health_dir: .soleur/runs/feat-one-shot-14595-workflow-approval-commit-sha-20
 
 - Panel at 68c7ccf57a: 16 of 16 seats, fixes in c788571b2c. First fix round at 6f1058ba1c: 16 of 16 seats, no P1, one P2 (two seats), fixed.
 - Rulings now T1 to T38, L1 to L7, P5. Follow-up issues: 14689, 14690, 14695.
+- Verification pass at 20d687d1f8 (one seat): no P1, no P2, six P3, fixed in ba7183257d. Panel of 11 seats over all review fixes at ba7183257d: no P1, no P2. Its wording points are fixed in the commit after it, because AC13 asks that the ADR match the texts.
+- QA: the scenarios have no browser or API steps; the nav-states browser gate passed (43 of 43).

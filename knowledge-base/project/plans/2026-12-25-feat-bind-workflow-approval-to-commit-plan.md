@@ -192,7 +192,7 @@ export async function resolveWorkflowRefCommit(a: {
 
 `WorkflowRefError` sits beside `ApprovalCanonicalError` in `canonical.ts`, with a closed `code`: `ref_not_found`,
 `ref_ambiguous`, `no_installation`, `github_timeout`, `github_failed`, `aborted`. `github_failed` requires a closed `stage`:
-`http` (plus a numeric `status`), `graphql`, `shape`, `transport`. Everything the transport throws is wrapped, token-mint
+`http` (plus a numeric `status`), `rate_limit` (T34), `graphql`, `shape`, `transport`. Everything the transport throws is wrapped, token-mint
 failures included (`transport`), and a `null` answer is `shape`. `aborted` or `github_timeout` is chosen by which signal
 fired, the caller's first, never by the error that was thrown.
 
@@ -228,7 +228,7 @@ push handler does. All other callers are unchanged.
 |---|---|---|
 | `ref_not_found` | "That is not a branch or tag name that can be used here. Nothing was started. If you passed a path that starts with refs/, heads/ or tags/, call once more with only the short name. Otherwise, ask the user for another branch or tag. A commit, or a tag that does not lead directly to a commit, does not work." | `approval-invalid-input` (warn), `stage: "bind"` and `code` |
 | `ref_ambiguous` | "A branch and a tag share this name. Nothing was started. Ask the user to rename one or choose another." | same |
-| `aborted` (or the session signal is aborted) | the existing session-ended text | none |
+| `aborted` (or the session signal is aborted) | a session-ended text that says no new request was saved | none |
 | `no_installation`, `github_timeout`, `github_failed` | "GitHub could not be reached or did not give a usable answer. Nothing was started. Tell the user they can ask again in a few minutes. If it keeps failing, they should check the GitHub connection in Settings." | `approval-bind-failed` (error) with `code`, `stage`, `status` in `extra` (`describeError` drops the last two) |
 
 Any other throw keeps today's path. The email-reply text stays bound to `ApprovalCanonicalError`.
@@ -258,7 +258,7 @@ Order on the grant path: grant, session limit, re-resolve, start, read back.
    installation token, so the start normally uses a cached one.
 5. The session's signal is checked just before the start is prepared; the token mint follows it (see "Session closes midway").
 6. The start request carries `return_run_details: true` and is sent once.
-7. The run named by the returned id is read: 10 s in total, up to three tries, repeated on 404 only, with abortable waits.
+7. The run named by the returned id is read: 10 s in total, up to three tries, repeated on 404 only; the time limit also ends a wait.
    The number of tries goes into the unconfirmed op.
 
 The answers are checked before use. The run id is a positive safe integer before it enters a path. The run's own id and
@@ -305,7 +305,8 @@ without the ending.
 | accepted, but the answer could not be read | started, commit not confirmed (`bad_shape`) | charged |
 
 **Result of a start on the grant path:** `{ runId, status, url, runCommit, note }`. `runCommit` is the value GitHub returned.
-The stored approved commit is not repeated to the agent (CLO condition). `note` is one of three static sentences:
+The stored approved commit is not repeated to the agent (CLO condition). `note` is one of three static
+sentences (`NOTE` in `server/trigger-workflow.ts` holds the final wording, P4):
 
 - same: "GitHub reports that this run used the approved commit. Tell the user."
 - different: "GitHub reports that this run used a different commit than the approved one. Tell the user now and give them the run link. Do not start another run unless the user asks."
@@ -327,7 +328,7 @@ is sent, the read-back finishes inside its bounds and its result stays visible i
 | Outcome | Op | Closed fields |
 |---|---|---|
 | `grant_missing`, `ref_moved`, `ref_unverified` | `approval-grant-refused` (warn, existing) | `reason`, `code`, `stage`, `status` |
-| session limit, not sent, 3xx, 4xx except 408 | `approval-workflow-not-started` (warn, new) | `cause` (`session_limit`, `not_sent`, `refused`), `status`, `path` (`grant`, `legacy`) |
+| session limit, not sent, 3xx, 4xx except 408 | `approval-workflow-not-started` (warn, new) | `cause` (`session_limit`, `session_ended`, `not_sent`, `refused`), `status`, `path` (`grant`, `legacy`) |
 | unknown outcome, unreadable answer, unreadable run | `approval-workflow-run-unconfirmed` (warn, new) | `cause`, `stage` (`start`, `read`), `status`, `tries`, `path` |
 | another commit | `approval-workflow-commit-differs` (error, new) | `runId` |
 
@@ -365,7 +366,8 @@ a request.
   `{ kind: "unverifiable", cause: "superseded" }`. The landing page then shows its existing text ("This request cannot be
   shown right now. Nothing was approved. Ask your agent again.") and no Approve button. The CPO keeps that text: a second one
   for a one-day state is not worth it.
-- An `approved` one keeps its landing page: Revoke must stay, and "Nothing was approved" would be untrue. It shows the old
+- An `approved` one keeps its landing page: Revoke must stay, and "Nothing was approved" would be untrue. A line says that the
+  approval cannot be used (L7). It shows the old
   texts and "Not recorded".
 - `reattach.ts`: sends no card for a pending or an approved one, and reports nothing. Without this, an approved old card would
   say "Ask your agent again" for an approval that cannot be used.
@@ -843,43 +845,43 @@ in would widen a change that needs a narrow review.
 
 ### Pre-merge (PR)
 
-- [ ] AC1. An approval request for this tool stores a 40-character commit in `canonical_action.fields.headSha`, and a
+- [x] AC1. An approval request for this tool stores a 40-character commit in `canonical_action.fields.headSha`, and a
       request without one cannot be built (`canonical.test.ts`, `gate-deps.test.ts`).
-- [ ] AC2. The resolver returns the commit for a branch, a branch with slashes, a lightweight tag and an annotated tag; it
+- [x] AC2. The resolver returns the commit for a branch, a branch with slashes, a lightweight tag and an annotated tag; it
       refuses a missing name, a shared name, a raw sha and a `refs/` path (`workflow-ref.test.ts`).
-- [ ] AC3. With GitHub silent, the gate denies within the deadline, creates no request, holds no session slot and shows no
+- [x] AC3. With GitHub silent, the gate denies within the deadline, creates no request, holds no session slot and shows no
       card; the agent text says the user can ask again (`gate-flow.test.ts` with a resolver that calls the real
       `resolveWorkflowRefCommit`, a small `deadlineMs` and a `githubApiPost` that never settles).
-- [ ] AC4. The handler sends no start request when the grant is missing, the grant has no commit, the name points to
+- [x] AC4. The handler sends no start request when the grant is missing, the grant has no commit, the name points to
       another commit, the name is gone or shared, or the second read fails (`github-tools-workflow-grant.test.ts`).
-- [ ] AC5. On the grant path the start request is sent only after the second read has finished, and not at all when the
+- [x] AC5. On the grant path the start request is sent only after the second read has finished, and not at all when the
       session ended meanwhile (`github-tools-workflow-grant.test.ts`, deferred promise).
-- [ ] AC6. The start request is sent exactly once for a 5xx, a timeout and a network error, and the text says the workflow
+- [x] AC6. The start request is sent exactly once for a 5xx, a timeout and a network error, and the text says the workflow
       may or may not have started. A failure before sending, and a 4xx other than 408, say that nothing was started and use no
       session slot. Each of these reports once.
-- [ ] AC7. After a start on the grant path the tool result reports same, different or not confirmed, from the run GitHub
+- [x] AC7. After a start on the grant path the tool result reports same, different or not confirmed, from the run GitHub
       named. `trigger-workflow.ts` no longer reads a list of runs on any path. A difference emits one `approval-workflow-commit-differs` at error level.
-- [ ] AC8. The card shows the full commit and the agreed texts; the inbox line shows the short commit. A finished request
+- [x] AC8. The card shows the full commit and the agreed texts; the inbox line shows the short commit. A finished request
       from before the release shows "Not recorded" (`render.test.ts`).
-- [ ] AC9. A pending request from before the release shows no Approve button on a freshly loaded landing page and raises no
+- [x] AC9. A pending request from before the release shows no Approve button on a freshly loaded landing page and raises no
       `approval-landing-unverifiable`. A pending or approved one sends no card on reconnect. An approved one keeps Revoke on
       its landing page (`landing-page.test.tsx`, `reattach-redaction.test.ts`).
-- [ ] AC10. In the pinned maps of `hash-key.test.ts` and `canonical-schema-drift.test.ts` only the value of
+- [x] AC10. In the pinned maps of `hash-key.test.ts` and `canonical-schema-drift.test.ts` only the value of
       `github_trigger_workflow` changes; the other seven stay as they are in each.
 - [ ] AC11. The battery has every row of the matrix, its literals equal the table in Phase 5, `--check-anchors` is clean, and
       the three CI arms are green on the pushed head.
-- [ ] AC13. ADR-309, `compliance-posture.md` and the design source match the shipped texts; the single-use string is
+- [x] AC13. ADR-309, `compliance-posture.md` and the design source match the shipped texts; the single-use string is
       identical in `render.ts` and the posture row.
-- [ ] AC14. `postmerge/SKILL.md` contains "a production page in Phase 5 or 5.5" once, no longer contains "an app page in
+- [x] AC14. `postmerge/SKILL.md` contains "a production page in Phase 5 or 5.5" once, no longer contains "an app page in
       Phase 5 or 5.5", and is at most 48,000 bytes.
-- [ ] AC15. `git diff --name-only origin/main...HEAD` lists no file under `apps/web-platform/supabase/migrations/` or
+- [x] AC15. `git diff --name-only origin/main...HEAD` lists no file under `apps/web-platform/supabase/migrations/` or
       `apps/web-platform/infra/`.
 
 ### Process gates
 
-- [ ] AC12. No text in the diff says a run is certain to use the approved commit, makes a public security claim, or
+- [x] AC12. No text in the diff says a run is certain to use the approved commit, makes a public security claim, or
       describes how a check could be avoided (read by the review seats).
-- [ ] AC16. The two follow-up issues exist and are linked in the PR body.
+- [x] AC16. The two follow-up issues exist and are linked in the PR body.
 - [ ] AC17. PR #14681 is not merged and auto-merge is not armed until the operator's typed go is in the session.
 
 ### Post-merge (automated)

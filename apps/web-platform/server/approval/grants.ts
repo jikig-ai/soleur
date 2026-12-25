@@ -142,7 +142,7 @@ export const WORKFLOW_CHECK_RUNS =
   "Read the recent runs with github_read_ci_status and tell the user what you find. A run you find can be an older one or one started another way: the list does not show when or how a run started, so give the user its link to check. Not finding a run does not prove that nothing started. Do not start the workflow again until the user decides.";
 /** Workflow starts only: a new conversation does not have this tool, and of two identical calls the other one can have run. */
 export const WORKFLOW_GRANT_MISSING_MESSAGE = `The approval could not be applied to this call, so this call started nothing. An identical call may have started a run. ${WORKFLOW_CHECK_RUNS}`;
-/** Follows every text that says an approved start did not happen; never one where a start may have happened. */
+/** The ending of a text that says an approved start did not happen, unless GitHub refused it (the two endings below) or the session ended (its own text). Never used where a start may have happened. */
 export const WORKFLOW_APPROVAL_SPENT =
   "The approval is spent, but the card still says this was released to you. Tell the user that no workflow was started. Do not call again unless the user asks. If they do, call with the same arguments: this asks for a new approval for the commit the name points to then.";
 /** The ending after GitHub refused the workflow, the name or the inputs: the same call would be refused again. */
