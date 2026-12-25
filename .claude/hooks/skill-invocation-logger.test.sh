@@ -73,8 +73,9 @@ rm -rf "$ROOT"
 # ------------------------------------------------------------------------
 echo "Test 2: kill-switch honored"
 ROOT=$(make_root); ROOTS+=("$ROOT")
-echo '{"tool_name":"Skill","tool_input":{"skill":"soleur:should-not-log"}}' \
-  | SOLEUR_DISABLE_SKILL_LOGGER=1 SKILL_LOGGER_REPO_ROOT="$ROOT" bash "$HOOK"
+# Not a pipe: the kill switch exits unread, and under pipefail the writer's SIGPIPE would stop the suite (#14391).
+SOLEUR_DISABLE_SKILL_LOGGER=1 SKILL_LOGGER_REPO_ROOT="$ROOT" bash "$HOOK" \
+  < <(echo '{"tool_name":"Skill","tool_input":{"skill":"soleur:should-not-log"}}' 2>/dev/null)
 LOG=$(logfile_for "$ROOT")
 if [[ -f "$LOG" ]]; then
   fail "log file created despite kill-switch (contents: $(cat "$LOG"))"

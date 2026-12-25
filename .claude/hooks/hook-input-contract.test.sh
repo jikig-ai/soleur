@@ -361,8 +361,10 @@ rc_for() { # <hook-basename | /abs/path.sh> <payload> [extra-env...]
   # A1 scans by directory and would report as an offender.
   if [[ "$hook" == /* ]]; then target="$hook"; else target="$SCRIPT_DIR/$hook.sh"; fi
   tmp="$(mktemp -d -p "$HIC_TMPROOT")"
-  ( cd "$tmp" && printf '%s' "$payload" \
-      | env INCIDENTS_REPO_ROOT="$tmp" "$@" bash "$target" >/dev/null 2>&1 )
+  # Not a pipe: some hooks exit before they read stdin (no jq), and under pipefail a late
+  # writer's SIGPIPE would then become the row's rc 141 (#14391).
+  ( cd "$tmp" && env INCIDENTS_REPO_ROOT="$tmp" "$@" bash "$target" >/dev/null 2>&1 \
+      < <(printf '%s' "$payload" 2>/dev/null) )
   rc=$?
   rm -rf "$tmp"
   echo "$rc"

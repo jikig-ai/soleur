@@ -446,7 +446,7 @@ out=$(STUB_SQL_FILE="$STUB_SQL_FILE" BETTERSTACK_QUERY_SCRIPT="$TMP/stub-ctl-fie
 eq "--control-require-field composes (exit 0)" "0" "$rc"
 # The stub records EVERY read (control then absence) — the field terms belong to the
 # control read, which is the one carrying the marker.
-field_sql="$(printf '%s' "$(cat "$STUB_SQL_FILE")" | awk '/===READ===/{exit} 1')"
+field_sql="$(awk '/===READ===/{exit} 1' "$STUB_SQL_FILE")"
 if [[ "$field_sql" == *"JSONExtractString(raw,'SYSLOG_IDENTIFIER') = 'systemd'"* ]]; then
   ok "control predicate binds SYSLOG_IDENTIFIER via JSONExtractString — the row's own field"
 else

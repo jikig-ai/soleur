@@ -77,7 +77,8 @@ hook_run() { # <payload> [extra env assignments...]
 hook_rc() { # <payload> [extra env...] -> exit code only
   local payload="$1"; shift
   local d; d="$(mktemp -d -p "$ROOT")"
-  ( cd "$d" && printf '%s' "$payload" | env INCIDENTS_REPO_ROOT="$d" "$@" "$HOOK" >/dev/null 2>&1 )
+  # Not a pipe: the kill switch exits unread, and the writer's SIGPIPE would become the exit code (#14391).
+  ( cd "$d" && env INCIDENTS_REPO_ROOT="$d" "$@" "$HOOK" >/dev/null 2>&1 < <(printf '%s' "$payload" 2>/dev/null) )
   echo $?
 }
 payload() { jq -nc --arg c "$1" '{tool_name:"Bash", tool_input:{command:$c}}'; }

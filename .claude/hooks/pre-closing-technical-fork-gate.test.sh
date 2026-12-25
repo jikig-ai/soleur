@@ -453,7 +453,8 @@ TOTAL=$((TOTAL+1))
 NOJQ="$WORK/nojq"; assert_fixture_dir "$NOJQ"; mkdir -p "$NOJQ"
 f5_json="$(closing_json "$B1")"
 SPAWNS=$((SPAWNS+1))
-f5_out="$(printf '%s' "$f5_json" | env SOLEUR_HOOK_TRACE=1 PATH="$NOJQ" "$BASH" "$HOOK" 2>"$WORK/stderr")"; f5_rc=$?
+# Not a pipe: without jq the hook exits unread, and the writer's SIGPIPE would become f5_rc (#14391).
+f5_out="$(env SOLEUR_HOOK_TRACE=1 PATH="$NOJQ" "$BASH" "$HOOK" 2>"$WORK/stderr" < <(printf '%s' "$f5_json" 2>/dev/null))"; f5_rc=$?
 f5_err="$(cat "$WORK/stderr")"
 while IFS= read -r l; do [[ "$l" == "SOLEUR_HOOK_RAN" ]] && RAN=$((RAN+1)); done <<<"$f5_err"
 if [[ -z "$f5_out" && "$f5_rc" -eq 0 ]] && grep -qF 'jq unavailable' <<<"$f5_err"; then echo "  PASS: F5 jq absent (PATH stripped): fail open with a stderr line"; PASS=$((PASS+1))
