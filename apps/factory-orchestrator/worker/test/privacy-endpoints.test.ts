@@ -641,6 +641,9 @@ describe("EC-4 Worker Privacy Endpoints (/v1/privacy/tenants/:tenantId/{erase,ex
       put: async () => {
         throw new Error("simulated R2 outage for tenant-secret-xyz");
       },
+      putIfUnchanged: async () => {
+        throw new Error("simulated R2 outage for tenant-secret-xyz");
+      },
       get: async () => {
         throw new Error("simulated R2 outage for tenant-secret-xyz");
       },
@@ -782,6 +785,7 @@ describe("EC-4 Worker Privacy Endpoints (/v1/privacy/tenants/:tenantId/{erase,ex
     const stickyBucket: R2BucketPort = {
       jurisdiction: "eu",
       put: (k, v) => rawBucket.put(k, v),
+      putIfUnchanged: (k, v, etag) => rawBucket.putIfUnchanged(k, v, etag),
       get: (k) => rawBucket.get(k),
       delete: async () => undefined,
       list: (opts) => rawBucket.list(opts),

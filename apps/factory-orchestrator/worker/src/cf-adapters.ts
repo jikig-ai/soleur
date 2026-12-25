@@ -685,7 +685,11 @@ export interface CfNativeR2BucketLike {
   put(
     key: string,
     value: string | ArrayBuffer | ArrayBufferView,
-    options?: { readonly customMetadata?: Record<string, string> },
+    options?: {
+      readonly customMetadata?: Record<string, string>;
+      /** A refused condition makes `put` resolve `null`. `etagMatches` takes `etag`, not `httpEtag`. */
+      readonly onlyIf?: { readonly etagMatches?: string } | Headers;
+    },
   ): Promise<unknown>;
   get(key: string): Promise<R2ObjectPort | null>;
   delete(keys: string | string[]): Promise<void>;
@@ -702,6 +706,10 @@ export function adaptCfR2Bucket(bucket: CfNativeR2BucketLike, jurisdiction: "eu"
     put: async (key: string, value: string): Promise<{ readonly key: string; readonly size: number }> => {
       await bucket.put(key, value);
       return { key, size: UTF8_ENCODER.encode(value).byteLength };
+    },
+    putIfUnchanged: async (key: string, value: string, etag: string | null): Promise<boolean> => {
+      const onlyIf = etag === null ? new Headers({ "If-None-Match": "*" }) : { etagMatches: etag };
+      return (await bucket.put(key, value, { onlyIf })) !== null;
     },
     get: (key: string) => bucket.get(key),
     delete: (keys: string | ReadonlyArray<string>) =>
