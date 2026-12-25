@@ -109,7 +109,8 @@ OUT=""; ERR=""; RC=0
 run_hook() { # <envelope-json> [env assignments...]
   local envelope="$1"; shift
   local ef; ef="$(mktemp -t csh-err.XXXXXXXX)" || { echo "FATAL: mktemp failed" >&2; exit 2; }
-  OUT="$(printf '%s' "$envelope" | env "$@" bash "$SUT" 2>"$ef")"
+  # Not a pipe: with the kill switch set the hook exits unread, and the writer's SIGPIPE would become RC (#14391).
+  OUT="$(env "$@" bash "$SUT" 2>"$ef" < <(printf '%s' "$envelope" 2>/dev/null))"
   RC=$?
   ERR="$(cat "$ef")"
   rm -f "$ef"
