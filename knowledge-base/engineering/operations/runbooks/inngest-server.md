@@ -202,8 +202,8 @@ that the recovery is known BEFORE the outage rather than after.
 `inngest-ci-flip-read` (`access = "read"`, project `soleur-inngest`, config `prd`; Terraform:
 `doppler_service_token.inngest_flip_read` in `apps/web-platform/infra/inngest-flip-read-token.tf`).
 The job gets it as `DOPPLER_TOKEN_INNGEST_FLIP_READ` from its step `Load infra credentials (tiered)`,
-which reads the Tier-B key of that name in `soleur-infra-privileged/prd` (#12158 PR 2). It stops
-being a repo secret when PR 2's merge apply logs the destroy. Before #9927 item 8 the same read
+which reads the Tier-B key of that name in `soleur-infra-privileged/prd` (#12158 PR 2). It stopped
+being a repo secret on 2026-12-24, when PR 2's merge apply destroyed it (run 51562837430). Before #9927 item 8 the same read
 used the read/write arm token and silently skipped when that secret was empty. A read token still
 reaches the WHOLE config (`INNGEST_REDIS_LUKS_KEY`, `INNGEST_TLS_KEY`, `INNGEST_SIGNING_KEY` and
 `INNGEST_EVENT_KEY` live there), so the token bounds writes, not reads.
@@ -344,10 +344,10 @@ They were deleted from `.github/workflows/cutover-inngest.yml` and `scripts/cuto
 at the time of retirement). **Still in force:** `op=rollback` and `op=resume` stay, because
 `op=resume`'s G1 accepts `done` only (so it is the recovery for every inherited-`done` host
 replace, above) and `op=rollback` is the only documented re-enable of the web scheduler. Since #9927
-step D2-2 both write with `DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE`. The workflow still exports the
-read/write arm token (repo secret `DOPPLER_TOKEN_INNGEST_ARM`, `doppler_service_token.inngest_arm_write`)
-to them, but nothing reads it any longer. **That token is not revoked, and its revoke is not part of this
-retirement**: it remains an owner-reserved act, tracked in #12229.
+step D2-2 both write with `DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE`. Since the consumer PR
+of #12158 (#14686, 2026-12-25) no workflow exports the read/write arm token (repo secret
+`DOPPLER_TOKEN_INNGEST_ARM`, `doppler_service_token.inngest_arm_write`). **That token is not revoked**: it stays
+minted and published until the revoke PR of #12158, which needs the owner's go. The date bound is tracked in #12229.
 
 **A re-cutover, or a deliberate second FLUSHALL, now needs a reviewed re-introduction of the
 verb**, that is a revert of the #9927 item 8 retirement PR (and with it the G1 to G6 gate sequences
@@ -357,11 +357,10 @@ gates restored.** Do not hand-write `INNGEST_CUTOVER_FLIP` values in the Doppler
 approximate it: a malformed or mistimed value can drive the on-host FSM to `aborted`, which is
 terminal and has no CI exit. There is still no SSH anywhere in this path.
 
-**What blocks the arm-token revoke, and the tracker.** `op=rollback` and `op=resume` still need a
-write credential, so the revoke of `doppler_service_token.inngest_arm_write` stays blocked until a
-replacement exists. The single follow-up tracker is #12158: the replacement write credential for
-rollback/resume (the Tier-B move before the arm revoke, optionally a canary) and removal of the arm
-`-target` lines in the revoke PR.
+**What blocks the arm-token revoke, and the tracker** (corrected 2026-12-25). Nothing in the workflows any more:
+`op=rollback` and `op=resume` have their own write credential, and no workflow reads the arm token. The revoke of
+`doppler_service_token.inngest_arm_write` is the next PR of #12158 and needs the owner's go. That PR keeps both arm
+`-target` lines, so that its apply plans the destroy; a later cleanup PR removes them.
 
 *Dated note, 2026-11-13 (#9927 step D2-2):* the replacement exists. `op=rollback` and `op=resume`
 now write with `DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE`, an `inngest-cutover` **environment** secret
@@ -371,21 +370,35 @@ staged script `knowledge-base/project/specs/archive/20261113-090857-feat-one-sho
 longer exists; a standing relay now lives beside its root, ADR-228 amendment log).
 The first credential step of both ops refuses `verdict=write_token_stale` when the secret is unset
 or no longer authenticates — a `-replace` of the token mints a new key and strands the environment
-secret. **Recovery order** (rewritten 2026-12-23, #12158; the earlier text began with the replace). Each step needs its own
-owner go:
+secret. When the read does not show whether the token is good, it refuses `verdict=write_token_unverified`.
 
-1. The message says "is empty": go to step 2. Otherwise dispatch again first, because the check does not keep the exit code
-   and a Doppler fault prints the same verdict.
-2. It repeats while Doppler is healthy: re-run the relay script. It cannot run from its archived folder: it looks for the
+<!-- lint-infra-ignore start: owner-reserved recovery of a failed owner-gated dispatch; each step needs its own owner go, and there is no CI rotation path for this token (#7263) -->
+**Recovery order** (rewritten 2026-12-25, #12158). Each step needs its own owner go:
+
+1. Read the verdict and the exit code.
+   - `write_token_stale`, exit 3 or 4: the secret is empty, or Doppler rejected the token. Go to step 2.
+   - `write_token_unverified`, exit 5: do what the message says for its `rc`. If a healthy token ever gives `rc=0` here,
+     suspect the project-name comparison in the check first.
+2. Re-run the relay script. It cannot run from its archived folder: it looks for the
    repository root four levels up, and the archive move added a level. In a checkout of `main`, copy it to a new folder
    directly under `knowledge-base/project/specs/` and run its `preflight` stage there first. (Read from the code on
-   2026-12-23; the copy was not run.) **If the relay itself fails, do not replace the token:** a relay that delivered
-   nothing says nothing about the token. Fix the relay first.
-3. The relay has delivered, and the dispatch still refuses while Doppler is healthy: the token is dead. Replace it, re-run the
-   relay, and dispatch again.
+   2026-12-23; the copy was not run.)
+   A fresh checkout needs `terraform init` before that. Without it `preflight` says that the output is not readable, which
+   looks as if the token had never been created:
+   `doppler run -p soleur -c prd_terraform --only-secrets AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY -- terraform -chdir=apps/web-platform/infra init -input=false -lockfile=readonly`
 
-The arm token stays minted and exported until the step-4 revoke change; there is never a fallback to it
-inside the ops.
+   **If the relay itself fails, do not replace the token:** a relay that delivered nothing says nothing about the token.
+   Fix the relay first.
+3. Only when the relay has reported its write, and the next dispatch refuses with exit 4, or with exit 5 and `rc=1`: the
+   token is dead. The relay's `verify` reads names only and does not prove that the token works. Replace the token with the
+   two-loader form of the flip-read repair above, with both `-replace=` and `-target=` on
+   `doppler_service_token.inngest_cutover_write`. Never without `-target`: that plans the whole root and can replace the host.
+   Stop unless the plan reads "Plan: 1 to add, 0 to change, 1 to destroy" on that address only. The old key dies at once, so
+   rollback and resume refuse until the relay has run again. Then re-run the relay and dispatch again.
+<!-- lint-infra-ignore end -->
+
+The arm token stays minted and published until the revoke PR of #12158. No workflow exports it, and there is never a
+fallback to it inside the ops.
 
 **Host-side log text.** The on-host `SOLEUR_INNGEST_CUTOVER_REFLUSH_REFUSED` line still says
 `op=reflush writes both`. That verb is retired. The text is part of the sha256-compared
@@ -916,8 +929,11 @@ reads the same state as `FAIL reason=degraded` while that follow-through is open
 
 ### Replace triggers
 
+First do "Before any replace, rehearse" below: look for the hold issue, then rehearse to get the server id.
+
 A replace (the same `inngest-host-replace` dispatch plus `op=resume`) is the answer only when a
 retry cannot fix the cause:
+
 
 - `isolation-check-FAILED` on **every** attempt (as read above). The boot credential's scope is
   wrong, and retries cannot change it. Fix the Doppler scope first, then replace.
@@ -2877,7 +2893,8 @@ prints one `::error::[<tag>] public sdk_url boot refused (#12742): <message>` li
 The replace takes a typed token, `-f confirm=REPLACE-INNGEST-HOST`; without it the job refuses before the preflight. It is a
 typo-guard, not authorization. The birth takes none. The `infra-privileged` environment has no reviewers
 (`apps/web-platform/infra/infra-privileged-environment.tf`), so nothing waits for an approval after the dispatch: the
-owner's go comes before it. The dispatch:
+owner's go comes before it. First do "Before any replace, rehearse" below: look for the hold issue, then rehearse to get the server id.
+The dispatch:
 
 ```bash
 gh workflow run apply-web-platform-infra.yml --ref main -f apply_target=inngest-host-replace -f confirm=REPLACE-INNGEST-HOST -f expected_inngest_server_id=<id the rehearsal printed> -f reason='<why>'
@@ -2976,7 +2993,12 @@ The carrier comment in `inngest-bootstrap.sh` (it said the server "polls the co-
 
 Why these exist: ADR-100 addendum 2026-12-08. This section is the operator recipe.
 
-**Before any replace, rehearse.** The rehearsal is read-only (it stops before any apply) and is the only place the
+**Before any replace, rehearse.** First check that no open issue has a title that starts with "Inngest host replace on
+hold". A failed lookup is not a clean one. If such an issue is open, stop and escalate to the owner: the replace can destroy
+the last working volume key (`inngest-luks-cutover-6894.md`, "Before any host replace after a restore from state"). The
+rehearsal does not check this.
+
+The rehearsal is read-only (it stops before any apply) and is the only place the
 exact real-dispatch command is printed. It still needs the operator's go for this exact command:
 
 ```bash
@@ -3967,7 +3989,8 @@ ADR-100, amendment 2026-09-14.
      complete the cutover onto a host that serves nothing — reporting success while production crons
      stop. **Remediation:** clear `INNGEST_DIAGNOSTIC_BOOT` on `soleur-inngest/prd`, **then replace the
      host** (`apply_target=inngest-host-replace`) so it re-renders its ExecStart, then re-run
-     `op=arm`. No SSH.
+     `op=arm`. No SSH. Before that replace:
+     first do "Before any replace, rehearse" above: look for the hold issue, then rehearse to get the server id.
 
      > **Corrected 2026-08-25 (#7674).** This step previously read "clear the flag, let the host
      > re-render its ExecStart". That is not performable: `inngest-bootstrap.sh` consumes
@@ -4111,11 +4134,14 @@ ADR-100, amendment 2026-09-14.
    > **Superseded 2026-12-23 (#12158), as to what those two verbs consume:** since #9927 step D2-2 both write with
    > `DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE`, so that design exists and a revoke no longer breaks them. The revoke is
    > still owner-reserved (#12229).
+   > **Superseded 2026-12-25 (#12158, consumer PR #14686):** no workflow exports or reads the arm token any more.
 
    Once `op=verify` confirms exactly-once on the dedicated host, `DOPPLER_TOKEN_INNGEST_ARM` is a
    **standing read+write handle to the now-armed prod `INNGEST_POSTGRES_URI`** on
    `soleur-inngest/prd`. Rotate + revoke it (no-SSH); there is **no seed to delete** (reads are
    read-through):
+
+   **2026-12-25: Do not run. The revoke is the next PR of #12158.**
 
    ```bash
    # (a) mint a fresh key + orphan the old one (propagates to the env secret in the same apply):
@@ -4351,7 +4377,8 @@ the production scheduler host. To empty a pre-arm dark registry and re-run (all 
    hand-writing the soleur-dev DSN back into a guarded secret, which is explicitly not the fix.
 2. Stop whatever dev/test backend is re-syncing functions into the dark server (typically a
    stray `--sdk-url` pointing at the dark host), so nothing re-registers after you clear it.
-3. Clear the dark registry (re-provision the dark host via the
+3. First do "Before any replace, rehearse" above: look for the hold issue, then rehearse to get the server id.
+   Then clear the dark registry (re-provision the dark host via the
    `apply_target=inngest-host-replace` dispatch with `-f confirm=REPLACE-INNGEST-HOST -f expected_inngest_server_id=<id the rehearsal printed>`, which force-replaces onto the empty dark
    backend), then re-dispatch `op=execute`. The 2.0 probe must report `registry_empty:true`
    before the SEAM is reachable.

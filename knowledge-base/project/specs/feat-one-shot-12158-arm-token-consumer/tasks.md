@@ -14,36 +14,36 @@ destroy-ack or apply-skip marker in a commit message or the PR body.
 
 ## Phase 1: tests first
 
-- [ ] 1.1 File 2, Guard 1: zero rows for the arm name in the workflow and in `scripts/cutover-inngest.sh`, through one count function; delete
+- [x] 1.1 File 2, Guard 1: zero rows for the arm name in the workflow and in `scripts/cutover-inngest.sh`, through one count function; delete
   the arm copies and the ungated loop; parity row reads the write token with an anchored key; three suite rows of the matrix
-- [ ] 1.2 File 2, Guard 3: run the check's body under `bash -e` and `env -i` with a stub `doppler`; eight cases
-- [ ] 1.3 File 3, Guard 2: one shared reader function, three names, widened patterns, a mutant for each
-- [ ] 1.4 File 4: remove the arm name from `MIXED_OK`, correct both comments, keep `REPO_SCOPED_PRIV`
-- [ ] 1.5 File 5: `PRODUCER_JOIN` row for the `doppler` stub
-- [ ] 1.6 Run the five suites and record which rows fail against the unchanged workflow
+- [x] 1.2 File 2, Guard 3: run the check's body under `bash -e` and `env -i` with a stub `doppler`; eight cases
+- [x] 1.3 File 3, Guard 2: one shared reader function, three names, widened patterns, a mutant for each
+- [x] 1.4 File 4: remove the arm name from `MIXED_OK`, correct both comments, keep `REPO_SCOPED_PRIV`
+- [x] 1.5 File 5: `PRODUCER_JOIN` row for the `doppler` stub
+- [x] 1.6 Run the five suites and record which rows fail against the unchanged workflow
 
 ## Phase 2: workflow
 
-- [ ] 2.1 File 1: delete the export step and its comment block; correct the three comments
-- [ ] 2.2 File 1: rewrite the body of "Write-token freshness check"
-- [ ] 2.3 The five suites pass; set `_EXACT_FLOOR`, the preflight floors and `PJ_TRIPLES` from measured runs
-- [ ] 2.4 Run the matrix rows that are not suite rows on a scratch copy; record each result for the PR
+- [x] 2.1 File 1: delete the export step and its comment block; correct the three comments
+- [x] 2.2 File 1: rewrite the body of "Write-token freshness check"
+- [x] 2.3 The five suites pass; set `_EXACT_FLOOR`, the preflight floors and `PJ_TRIPLES` from measured runs
+- [x] 2.4 Run the matrix rows that are not suite rows on a scratch copy; record each result for the PR
 
 ## Phase 3: scripts and `.tf` comments
 
-- [ ] 3.1 Files 6 to 9: comments only, then criterion 5
-- [ ] 3.2 Files 10 and 11: relay clause without backticks, and row w.19
-- [ ] 3.3 Files 12 to 15: replace messages; `confirm` stays directly after `apply_target`
-- [ ] 3.4 File 16: key-rotate message
-- [ ] 3.5 Run their suites from "Test Scenarios"
+- [x] 3.1 Files 6 to 9: comments only, then criterion 5
+- [x] 3.2 Files 10 and 11: relay clause without backticks, and row w.19
+- [x] 3.3 Files 12 to 15: replace messages; `confirm` stays directly after `apply_target`
+- [x] 3.4 File 16: key-rotate message
+- [x] 3.5 Run their suites from "Test Scenarios"
 
 ## Phase 4: runbooks and records
 
-- [ ] 4.1 Files 17 to 22 and 24: runbook text, hold sentence once, pointer line at each route
-- [ ] 4.2 Files 23, 25 and 26: wording from comments 8037621314, 8037786223 and 8038157523
-- [ ] 4.3 Files 27 to 29: ADR-241 entry, C4 edge, regenerated JSON
-- [ ] 4.4 `python3 scripts/lint-infra-no-human-steps.py` on the edited runbooks
-- [ ] 4.5 Sweep by claim with the phrases in the plan; settle each hit
+- [x] 4.1 Files 17 to 22 and 24: runbook text, hold sentence once, pointer line at each route
+- [x] 4.2 Files 23, 25 and 26: wording from comments 8037621314, 8037786223 and 8038157523
+- [x] 4.3 Files 27 to 29: ADR-241 entry, C4 edge, regenerated JSON
+- [x] 4.4 `python3 scripts/lint-infra-no-human-steps.py` on the edited runbooks
+- [x] 4.5 Sweep by claim with the phrases in the plan; settle each hit
 
 ## Phase 5: evidence and merge
 

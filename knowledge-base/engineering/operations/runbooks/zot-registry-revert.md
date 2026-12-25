@@ -326,7 +326,7 @@ A `401` here is a **healthy** result: it is zot's own auth challenge
     Its detail is `zot miss ep=… rc=… tail=…` (or `no zot endpoint baked`). Then rule out the
     private NIC (below), then repair zot (`apply_target=registry-host-replace`) or backfill the
     missing tag (`build-inngest-bootstrap-image.yml -f mirror_only=true`), then run
-    `inngest-host-replace` again.
+    `inngest-host-replace` again. First do "Before any replace, rehearse" in `inngest-server.md`: look for the hold issue, then rehearse to get the server id.
     (**Addendum 2026-09-28, #8562:** on a host born from the #8562 template, the unit retries
     (120 s at first, backing off to 15 minutes), so repair zot first and wait for `bootstrap-done` with the same `iid` before
     dispatching another replace; see [`inngest-server.md` § Provision unit (#8562)](./inngest-server.md#provision-unit-8562). The live host keeps the old behavior until its next

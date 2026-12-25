@@ -12,9 +12,9 @@
 #
 # What `access = "read"` buys and does not buy. It bounds WRITES. It does not narrow READS: a Doppler token
 # is scoped to a config, not to a key, so this token can read every secret in soleur-inngest/prd
-# (INNGEST_REDIS_LUKS_KEY, INNGEST_TLS_KEY, INNGEST_SIGNING_KEY, INNGEST_EVENT_KEY and the rest). Once the
-# merge apply of PR 2 of #12158 has logged the destroy of the repo secret, a workflow on a pushed branch can
-# no longer resolve it by name. One branch-reachable path to it remains: this resource's `.key` (and four
+# (INNGEST_REDIS_LUKS_KEY, INNGEST_TLS_KEY, INNGEST_SIGNING_KEY, INNGEST_EVENT_KEY and the rest). Since the
+# merge apply of PR 2 of #12158 destroyed the repo secret (run 51562837430, 2026-12-24), a workflow on a
+# pushed branch can no longer resolve it by name. One branch-reachable path to it remains: this resource's `.key` (and four
 # sibling tokens on the same config) sits in web-platform/terraform.tfstate, which the Tier-A state credentials in soleur/prd_terraform can read from a
 # pull-request job (ADR-241: Tier A is branch-reachable, and its residual R2 records that this state is
 # Tier-A readable; ADR-320 is the rule that stops new Terraform-minted secrets landing there; eviction

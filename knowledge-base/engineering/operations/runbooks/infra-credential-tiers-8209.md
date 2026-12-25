@@ -1590,9 +1590,8 @@ of the outage.
    `expected_inngest_server_id` the dispatch is refused.
 5. If `INNGEST_CUTOVER_FLIP` was `done`, the new host does not start the scheduler. Dispatch
    `gh workflow run cutover-inngest.yml --repo jikig-ai/soleur --ref main -f op=resume`, get the `inngest-cutover` environment
-   approval, and confirm that the scheduler runs. The outage is not over before this step. If it refuses with
-   `write_token_stale`, a Doppler fault prints that too: dispatch it again before any repair (`inngest-server.md`, dated
-   note of 2026-11-13). Then, in this order, because the first limit is the shorter one:
+   approval, and confirm that the scheduler runs. The outage is not over before this step. If it refuses,
+   follow "Recovery order" in `inngest-server.md`. Then, in this order, because the first limit is the shorter one:
    - Run the replay check in `inngest-server.md`, "Window controls". Only the user can send an approval again, by
      clicking it again within 23 hours of the first click, so give the owner the list of affected users at once. An
      older approval is lost: a click after that archives the draft.

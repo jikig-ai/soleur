@@ -129,7 +129,8 @@ update the host verify identity regexp to the config-bundle workflow. There is n
 impractical at the cutover Phase-0 probe and the static-key fallback is adopted instead, note that
 static keys have no revocation — a leaked signing key requires an emergency host replace
 (`gh workflow run apply-web-platform-infra.yml -f apply_target=inngest-host-replace -f confirm=REPLACE-INNGEST-HOST -f expected_inngest_server_id=<id the rehearsal printed> -f reason=<why>`; the job checks that typo-guard token and runs the strict-SSL preflight in [inngest-server.md](inngest-server.md) first, read #12742 first)
-with a freshly baked public key. That residual does not apply to the chosen keyless path.
+with a freshly baked public key. First do "Before any replace, rehearse" in [inngest-server.md](inngest-server.md): look for the hold issue, then rehearse to get the server id.
+That residual does not apply to the chosen keyless path.
 
 ## Failure modes → where they surface (all off-box)
 
