@@ -199,6 +199,13 @@ describe("deferIfTier2Cron (Tier-2 deferral guard)", () => {
     expect(TIER2_DEFERRED_CRONS.has("cron-keyward-deploy-watch")).toBe(false);
   });
 
+  // #14378 (Ref #13980): cron-repo-binding-recheck is the daily read-only re-verification of stored repository bindings
+  // (no git, no PR, counts-only summary + Sentry check-in). Never Tier-2 deferred.
+  it("repo-binding-recheck (#14378, read-only recheck) is NOT in the deferred set", () => {
+    expect(EXPECTED_CRON_FUNCTIONS).toContain("cron-repo-binding-recheck");
+    expect(TIER2_DEFERRED_CRONS.has("cron-repo-binding-recheck")).toBe(false);
+  });
+
   // #6657: cron-gh-pages-cert-reissue is an event-triggered live-infra
   // remediation (no schedule, no git, no PR) — never Tier-2 deferred. Asserted
   // here so the sibling-set sweep sees this dependent when EXPECTED_CRON_FUNCTIONS

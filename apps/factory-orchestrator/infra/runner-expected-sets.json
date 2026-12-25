@@ -6,6 +6,7 @@
     "Data sources read during plan are not resource_changes rows: the A3 tunnel-token read is not deferred",
     "because the tunnel has no planned change (measured on Terraform 1.17.3, 2026-12-20).",
     "steady: zero changes to any runner_owned address; changes elsewhere are allowed and printed (F24).",
+    "revert-worker: the plan after a PR that reverts the Worker change of Apply 0 (runbook 3.1); it touches no runner_owned address.",
     "Every set except steady must compare at least one row (Guard 1 mutation row 2)."
   ],
   "runner_owned": [
@@ -444,6 +445,26 @@
       },
       {
         "address": "random_password.runner_dispatch_hmac_secret[0]",
+        "actions": [
+          "delete"
+        ]
+      }
+    ],
+    "revert-worker": [
+      {
+        "address": "cloudflare_workers_script.factory_dispatch_sink",
+        "actions": [
+          "update"
+        ]
+      },
+      {
+        "address": "cloudflare_workers_script.factory_orchestrator",
+        "actions": [
+          "update"
+        ]
+      },
+      {
+        "address": "cloudflare_workflow.runner_purge",
         "actions": [
           "delete"
         ]

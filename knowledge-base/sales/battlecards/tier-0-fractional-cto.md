@@ -1,6 +1,6 @@
 ---
-last_updated: 2026-12-12
-last_reviewed: 2026-12-12
+last_updated: 2026-12-25
+last_reviewed: 2026-12-25
 review_cadence: monthly
 owner: CRO
 depends_on:
@@ -32,7 +32,7 @@ convergence_risk: Low-Medium
 | Dimension | Fractional CTO | Soleur (AI Engineering Department) | Advantage |
 |---|---|---|---|
 | **Advisory vs. execution** | Advises on strategy and architecture; rarely builds features or fixes bugs hands-on | **Both:** persistent AI CTO translates business needs into plans + coordinated engineering agents actually implement, test, review, and deploy approved changes | Soleur (end-to-end delivery) |
-| **Total monthly spend** | Fractional CTO fee **plus** separate agency/freelancer build budget | Single accountable AI Engineering Department under one founder-set hard monthly cap (commercial terms agreed per partner during beta) | Soleur |
+| **Total monthly spend** | Fractional CTO fee **plus** separate agency/freelancer build budget | Single accountable AI Engineering Department with upfront estimates and a founder-set monthly spending limit that pauses new work until you approve more (running work finishes; connected provider accounts follow their own billing limits; commercial terms agreed per partner during beta) | Soleur |
 | **Response & availability** | Scheduled weekly check-in (2–10 hrs/week) | Continuous AI CTO context across every task + human Soleur team review & escalation during Mon–Fri, CET business hours | Soleur |
 | **Persistent codebase memory** | Lives mostly in the advisor's head and call notes | Git-tracked engineering knowledge base in the founder's own repo — every readiness finding, architecture decision, and fix recorded | Soleur |
 | **Fundraising & board meetings** | Human executive credibility in VC meetings and hiring loops | Not a human board executive — Soleur provides evidence-backed readiness reports, not a human co-founder | Fractional CTO (for human executive presence) |
@@ -41,7 +41,7 @@ convergence_risk: Low-Medium
 
 ### "Why shouldn't I just hire a fractional CTO?"
 
-**Response:** "A fractional CTO gives you great advice for a few hours a week — and then hands you a list of work you still need to hire developers to build. Soleur isn't trying to replace a human board advisor; we give you an AI Engineering Department led by a persistent AI CTO that both builds your read-only production-readiness roadmap *and* executes the approved fixes and features through automated tests, security checks, and human review by our team during beta. You approve every change before it ships and control a hard monthly spend limit."
+**Response:** "A fractional CTO gives you great advice for a few hours a week — and then hands you a list of work you still need to hire developers to build. Soleur isn't trying to replace a human board advisor; we give you an AI Engineering Department led by a persistent AI CTO that both builds your read-only production-readiness roadmap *and* executes the approved fixes and features through automated tests, security checks, and human review by our team during beta. You approve every production release before it ships and set a monthly spending limit so we pause starting new work once you reach it until you approve more (work already running still finishes, and any provider accounts you connect follow their own billing limits)."
 
 ### "I already have a technical advisor / fractional CTO."
 
@@ -51,4 +51,4 @@ convergence_risk: Low-Medium
 
 - **Never say "replace your CTO"** (banned claim in `brand-guide.md`). Say *"the technical co-founder you never had to hire"* or *"your AI Engineering Department"*.
 - **Treat fractional CTOs as potential referral partners** — many fractional CTOs dislike hands-on MVP maintenance and welcome an accountable execution layer for early-stage advisees.
-- **No public prices** during beta; never promise `"24/7"` or `"fully autonomous"` operation.
+- **No public prices** during beta; never promise `"24/7"`, `"fully autonomous"`, or unqualified spend-ceiling / zero-overage guarantees (see `brand-guide.md` §Banned claims).

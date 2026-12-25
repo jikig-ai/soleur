@@ -1,6 +1,6 @@
 ---
-last_updated: 2026-12-12
-last_reviewed: 2026-12-12
+last_updated: 2026-12-25
+last_reviewed: 2026-12-25
 review_cadence: monthly
 owner: CRO
 depends_on:
@@ -28,7 +28,7 @@ Target for the initial design-partner cohort: **10–17 external readiness asses
 | **Stack (Partners 1–5)** | TypeScript/JavaScript or Python web monolith (or conventional frontend/backend) | Complex distributed architectures and unsupported runtimes are out of scope for partners 1–5. |
 | **Hosting / Deploy Plane** | Deployed via tenant-owned **GitHub Actions + Environments** (`ADR-030` Approach A) | Soleur holds zero customer cloud credentials. (`"I don't know"` is reviewed during read-only assessment.) |
 | **Data Classification** | **Non-regulated business data only** | **HARD DISQUALIFIER during beta:** government, health/HIPAA, or fintech/crypto regulated workloads → polite `"not a fit yet"` state. |
-| **Support & Governance** | Founder agrees to written service boundaries, approvals, hard monthly spend cap, and Mon–Fri CET business-hours escalation | Legal **Gate A** (signed design-partner agreement, executed Art. 28 DPA in `tenant-dpa-register.md`, access/authorization schedule) must clear **before any partner touches production, paid or not**. |
+| **Support & Governance** | Founder agrees to written service boundaries, approvals, a monthly spending limit (pausing new work at the limit; running work finishes and any connected external provider accounts follow their own billing and spend limits), and Mon–Fri CET business-hours escalation | Legal **Gate A** (signed design-partner agreement, executed Art. 28 DPA in `tenant-dpa-register.md`, access/authorization schedule) must clear **before any partner touches production, paid or not**. |
 
 ---
 

@@ -9,6 +9,7 @@
 #   steady                                         every other apply from A1 on (CTO ruling F24)
 #   host-replace generation-rotation callback-rotation
 #   rollback-tunnel_up-to-host rollback-host-to-access rollback-access-to-none
+#   revert-worker                                  a revert of the Worker change of Apply 0 (runbook 3.1)
 #
 # Rule (follows scripts/git-data-rung2-plan-shape.sh, stricter on pairs):
 #   - an unparseable plan, a plan without resource_changes, or one with zero rows is refused;

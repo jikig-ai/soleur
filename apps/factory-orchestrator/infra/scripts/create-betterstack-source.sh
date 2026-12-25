@@ -14,11 +14,12 @@
 #
 # Credentials (environment only, curl configs on a pipe, never argv): BETTERSTACK_API_TOKEN
 # (soleur/prd_terraform) and DOPPLER_TOKEN_TF (soleur-infra-privileged/prd). Invocation:
-#   doppler run -p soleur -c prd_terraform --only-secrets BETTERSTACK_API_TOKEN -- \
-#     doppler run -p soleur-infra-privileged -c prd -- apps/factory-orchestrator/infra/scripts/create-betterstack-source.sh
+#   doppler run --no-fallback -p soleur -c prd_terraform --only-secrets BETTERSTACK_API_TOKEN -- \
+#     doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets DOPPLER_TOKEN_TF -- apps/factory-orchestrator/infra/scripts/create-betterstack-source.sh
 #
 # CLOSED ENVIRONMENT as plugins/soleur/scripts/cloudflare-readonly.sh.
-# Exit: 0 ok | 1 refused or api error | 10 missing credential | 64 usage | 78 xtrace with a credential.
+# Exit: 0 ok | 1 refused or api error | 2 the HTTP helper could not be loaded | 10 missing credential |
+#       64 usage or a refused environment or input | 78 xtrace with a credential.
 set -uo pipefail
 
 case "$-" in
@@ -87,9 +88,7 @@ if [ "$PAUSE" -eq 1 ]; then
   exit 0
 fi
 [ -n "${DOPPLER_TOKEN_TF:-}" ] || die 10 'no-credential (DOPPLER_TOKEN_TF)'
-# The infra-credentials loader's withheld DOPPLER_TOKEN_TF stand-in (#13626) has the dp.pt. shape on purpose:
-# refused by name, before any use, instead of dying on an opaque Doppler 401.
-[ "$DOPPLER_TOKEN_TF" != 'dp.pt.tierAplaceholderNotARealToken0000000000' ] \
+[ "$DOPPLER_TOKEN_TF" != "$DTF_STANDIN" ] \
   || die 10 "refused: DOPPLER_TOKEN_TF is the infra-credentials loader's withheld stand-in (export the real token)"
 
 # Source: find or create (Vector platform).
@@ -108,7 +107,7 @@ unset r SRC
 SRC_ID="$(printf '%s' "$SRC_JSON" | "$JQ" -r '.id')"
 INGEST_HOST="$(printf '%s' "$SRC_JSON" | "$JQ" -r '.attributes.ingesting_host // empty')"
 TABLE="$(printf '%s' "$SRC_JSON" | "$JQ" -r '"t\(.attributes.team_id)_\(.attributes.table_name)_logs"')"
-[[ "$SRC_ID" =~ ^[0-9]+$ ]] && [[ "$INGEST_HOST" =~ ^[a-z0-9.-]+$ ]] || die 1 'bad-response (source id or ingest host)'
+{ [[ "$SRC_ID" =~ ^[0-9]+$ ]] && [[ "$INGEST_HOST" =~ ^[a-z0-9.-]+$ ]]; } || die 1 'bad-response (source id or ingest host)'
 
 # Write the two values into soleur-factory-runner/stg. Each value goes from the API response through jq on a
 # pipe into curl's stdin body; it is never a shell argument and never printed.

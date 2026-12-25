@@ -880,3 +880,13 @@ Not all **51 scenarios** run during the 1–2 day Gate 1 feasibility spike. Gate
 | **Adopt Mastra Workflows** | Not installed; duplicates durable orchestration; fast-churn framework lock-in. |
 | **Adopt Temporal (Self-Hosted or Cloud)** | Heavy multi-service self-hosted ops footprint for a 4-person team; strict replay-determinism + `Continue-As-New` boilerplate; Temporal Cloud adds a net-new US sub-processor and action-metered cost (revisit only if technical/economic workload scale justifies it). |
 | **Adopt DBOS on primary Supabase Postgres** | Directly risks `Ref #5736` Postgres WAL saturation unless isolated onto a separate dedicated HA Postgres instance; weaker virtual-object lock ergonomics than Cloudflare DO / Restate. |
+
+## Amendment — 2026-12-25 (#14514)
+
+Clarifies the scope of `BudgetLedger` enforcement in `§1.5` (`Pre-consumption hard budget invariant`), `§2.1` (`Soleur-Owned Security Policy` real-time spending limits / `Trusted Execution Boundary` credit-cap checks), and `§4` (`Concurrent tasks attempt to exceed the tenant's hard credit cap (BudgetLedger atomic hold blocks overage)`) per `#14514` (OD-08):
+
+1. **Pre-dispatch admission boundary, not mid-flight provider cutoff:** The atomic `BudgetLedger` reservation invariant (`SettledSpend + OutstandingReservations <= AuthorizedBudget`, fail-closed when exposure is `UNKNOWN`) blocks **new task and stage admissions** once recorded spend plus active reservations reach the configured spending limit. It does **not** instantaneously abort an upstream model call, sandbox turn, or external provider charge that has already been dispatched, nor does it prevent late-reported provider adjustments or taxes from settling after dispatch.
+2. **Billing-model separation (Model 1 vs. BYOK):**
+   - **Soleur-Managed Execution (Model 1 / `soleur_managed`):** Pausing new task admissions at the monthly spending limit prevents starting unapproved work; commercial treatment of any residual in-flight inference tail is a Wave 3 MSA/ToS v3 decision (deferred, CPO Decision #2) and MUST NOT be advertised as zero automatic overage prior to contracting.
+   - **Customer BYOK (`customer_byok`):** Pre-dispatch checks stop new requests only; the customer pays their model provider directly for all usage billed on their key, including already-dispatched/in-flight turns and late adjustments.
+3. **Historical text preserved:** Sections `§1.5`, `§2.1`, and `§4` above remain intact as the architectural specification for atomic pre-dispatch reservation; references to `"hard credit cap"` or `"blocks overage"` in those sections refer strictly to blocking new pre-dispatch reservations/admissions, not eliminating already-dispatched provider charges.

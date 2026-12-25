@@ -82,6 +82,18 @@ describe("DelegationAcceptanceModal — withdraw affordance (Phase 5)", () => {
     render(<DelegationAcceptanceModal {...baseProps} alreadyAccepted onWithdrawn={vi.fn()} />);
     expect(screen.queryByRole("button", { name: /i accept/i })).toBeNull();
   });
+
+  it("OD-08 (#14514): states post-hoc accounting thresholds and honest withdrawal billing semantics (never 'billed back to you within one turn')", () => {
+    render(<DelegationAcceptanceModal {...baseProps} alreadyAccepted onWithdrawn={vi.fn()} />);
+    const dialogText = (screen.getByRole("dialog").textContent ?? "").replace(/\s+/g, " ");
+    expect(dialogText).toContain(
+      "Daily spending threshold: $10 / Hourly spending threshold: $2 (post-hoc accounting and attribution thresholds — not a provider billing cap)",
+    );
+    expect(dialogText).toContain(
+      "After withdrawal, new runs stop using alice's key; any turn already in progress may still finish and bill to alice's Anthropic account, while subsequent recorded turns are attributed to you in Soleur's internal audit log.",
+    );
+    expect(dialogText).not.toMatch(/billed back to you within one turn/i);
+  });
 });
 
 describe("DelegationAcceptanceModal — failure surface (#9053)", () => {

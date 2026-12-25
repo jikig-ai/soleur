@@ -19,13 +19,14 @@
 # remap), so the jq select reads `.SYSLOG_IDENTIFIER // .syslog_identifier`: a doppler event-log row, or any
 # other emitter quoting the needle, never counts as a runner emission.
 #
-# Invocation: doppler run -p soleur -c prd_terraform -- apps/factory-orchestrator/infra/scripts/runner-observability-probe.sh
+# Invocation:
+#   doppler run --no-fallback -p soleur -c prd_terraform --only-secrets BETTERSTACK_QUERY_HOST,BETTERSTACK_QUERY_USERNAME,BETTERSTACK_QUERY_PASSWORD -- apps/factory-orchestrator/infra/scripts/runner-observability-probe.sh
 #
 # The table identifier is a committed constant (F16), landed by the post-A1 PR that also adds the log
 # alerts, once create-betterstack-source.sh has printed it. Until then the probe exits 3.
 #
 # Exit: 0 rows found | 2 no rows | 3 unknown table (constant unset or the table does not exist) |
-#       10 missing credentials | 1 query error | 64 usage or a query host other than the pinned one |
+#       10 missing credentials | 1 query error | 64 usage or a refused environment or input (such as a query host other than the pinned one) |
 #       78 xtrace with a credential.
 set -uo pipefail
 
@@ -71,7 +72,7 @@ while [ "$#" -gt 0 ]; do
           exit 64 ;;
       esac
       SELECTORS+=("$2"); shift 2 ;;
-    --since) [ "$#" -ge 2 ] && [ -n "$2" ] || usage; SINCE="$2"; shift 2 ;;
+    --since) { [ "$#" -ge 2 ] && [ -n "$2" ]; } || usage; SINCE="$2"; shift 2 ;;
     *) usage ;;
   esac
 done
@@ -80,7 +81,7 @@ if [ "${#SELECTORS[@]}" -eq 0 ]; then
 fi
 
 if [ -z "${BETTERSTACK_QUERY_HOST:-}" ] || [ -z "${BETTERSTACK_QUERY_USERNAME:-}" ] || [ -z "${BETTERSTACK_QUERY_PASSWORD:-}" ]; then
-  printf 'runner-observability-probe: BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} not set: re-run under doppler run -p soleur -c prd_terraform\n' >&2
+  printf 'runner-observability-probe: BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} not set: re-run as doppler run --no-fallback -p soleur -c prd_terraform --only-secrets BETTERSTACK_QUERY_HOST,BETTERSTACK_QUERY_USERNAME,BETTERSTACK_QUERY_PASSWORD -- apps/factory-orchestrator/infra/scripts/runner-observability-probe.sh\n' >&2
   exit 10
 fi
 if [ "$BETTERSTACK_QUERY_HOST" != "$RUNNER_BS_QUERY_HOST" ]; then

@@ -74,7 +74,9 @@ export async function resolveMembershipInstallationIdsDetailed(
   kind: AppKind,
   service: ServiceClientLike,
   userId: string,
+  opts?: { quiet?: boolean },
 ): Promise<MembershipInstallationSet> {
+  const quiet = opts?.quiet === true;
   const membershipIds = new Set<number>();
   let membershipDegraded = false;
 
@@ -98,12 +100,14 @@ export async function resolveMembershipInstallationIdsDetailed(
           .eq("user_id", userId);
         if (error) {
           membershipDegraded = true;
-          reportSilentFallback(null, {
-            feature: "reachable-installations",
-            op: "membership-installs",
-            extra: { userId },
-            message: "workspace_members install enumeration failed",
-          });
+          if (!quiet) {
+            reportSilentFallback(null, {
+              feature: "reachable-installations",
+              op: "membership-installs",
+              extra: { userId },
+              message: "workspace_members install enumeration failed",
+            });
+          }
         } else {
           for (const row of data ?? []) {
             // PostgREST embed may be object or array depending on cardinality
@@ -118,12 +122,14 @@ export async function resolveMembershipInstallationIdsDetailed(
         }
       } catch (err) {
         membershipDegraded = true;
-        reportSilentFallback(null, {
-          feature: "reachable-installations",
-          op: "membership-installs",
-          extra: { userId, errName: err instanceof Error ? err.name : undefined },
-          message: "workspace_members install enumeration threw",
-        });
+        if (!quiet) {
+          reportSilentFallback(null, {
+            feature: "reachable-installations",
+            op: "membership-installs",
+            extra: { userId, errName: err instanceof Error ? err.name : undefined },
+            message: "workspace_members install enumeration threw",
+          });
+        }
       }
       break;
     }
@@ -229,6 +235,7 @@ async function checkFoundInstallationReachable(
   found: { installationId: number; account: { login: string; type: string } },
   callerLogin: string,
   signal?: AbortSignal,
+  quiet?: boolean,
 ): Promise<Reachability> {
   if (reachable.membershipIds.includes(found.installationId)) return "reachable";
   const { account } = found;
@@ -240,7 +247,10 @@ async function checkFoundInstallationReachable(
   if (account.type !== "Organization") return "not-reachable";
   let token: string;
   try {
-    token = await generateInstallationToken(kind, found.installationId, { signal });
+    token = await generateInstallationToken(kind, found.installationId, {
+      signal,
+      ...(quiet ? { quiet: true } : {}),
+    });
   } catch (err) {
     if (isInstallationBindingRefusalError(err)) throw err;
     return "fault";
@@ -295,8 +305,9 @@ export async function resolveOwningInstallationForRepoDetailed(kind: AppKind, ar
   repo: string;
   callerLogin: string;
   signal?: AbortSignal;
+  quiet?: boolean;
 }): Promise<OwningInstallationOutcome> {
-  const { reachable, owner, repo, callerLogin, signal } = args;
+  const { reachable, owner, repo, callerLogin, signal, quiet } = args;
   const deadline: OwningInstallationOutcome = { outcome: "indeterminate", stage: "deadline" };
 
   if (reachable.membershipDegraded) {
@@ -304,7 +315,7 @@ export async function resolveOwningInstallationForRepoDetailed(kind: AppKind, ar
   }
   if (signal?.aborted) return deadline;
 
-  const lookup = await findRepoInstallation(kind, { owner, repo, signal });
+  const lookup = await findRepoInstallation(kind, { owner, repo, signal, quiet });
   if (signal?.aborted) return deadline;
   switch (lookup.status) {
     case "not-found":
@@ -349,7 +360,7 @@ export async function resolveOwningInstallationForRepoDetailed(kind: AppKind, ar
 
   let reach: Awaited<ReturnType<typeof checkFoundInstallationReachable>>;
   try {
-    reach = await checkFoundInstallationReachable(kind, reachable, lookup, callerLogin, signal);
+    reach = await checkFoundInstallationReachable(kind, reachable, lookup, callerLogin, signal, quiet);
   } catch (err) {
     if (isInstallationBindingRefusalError(err)) return { outcome: "installation-not-bound" };
     throw err;
@@ -378,6 +389,7 @@ export async function resolveOwningInstallationForRepoDetailed(kind: AppKind, ar
       repo,
       login: callerLogin,
       signal,
+      quiet,
     });
   } catch (err) {
     if (isInstallationBindingRefusalError(err)) return { outcome: "installation-not-bound" };
@@ -426,23 +438,41 @@ export async function checkBindingAuthority(
     feature: string;
     identity?: GithubLoginForUserResult;
     signal?: AbortSignal;
+    quiet?: boolean;
   },
 ): Promise<BindingAuthorityOutcome> {
-  const { service, userId, owner, repo, feature } = args;
+  const { service, userId, owner, repo, feature, quiet } = args;
   const deadline = args.signal ?? AbortSignal.timeout(BINDING_AUTHORITY_DEADLINE_MS);
   if (deadline.aborted) return { outcome: "indeterminate", stage: "deadline" };
 
-  const identity =
-    args.identity ?? (await resolveGithubLoginForUser(service, userId, feature));
+  let identity: GithubLoginForUserResult;
+  if (args.identity) {
+    identity = args.identity;
+  } else {
+    try {
+      identity = await awaitWithSignal(
+        resolveGithubLoginForUser(service, userId, feature, { quiet }),
+        deadline,
+      );
+    } catch (err) {
+      if (deadline.aborted) return { outcome: "indeterminate", stage: "deadline" };
+      throw err;
+    }
+  }
   if (!identity.ok) return { outcome: "identity-unavailable" };
   if (!identity.login) return { outcome: "identity-required" };
   if (deadline.aborted) return { outcome: "indeterminate", stage: "deadline" };
 
-  const membership = await resolveMembershipInstallationIdsDetailed(
-    kind,
-    service,
-    userId,
-  );
+  let membership: MembershipInstallationSet;
+  try {
+    membership = await awaitWithSignal(
+      resolveMembershipInstallationIdsDetailed(kind, service, userId, { quiet }),
+      deadline,
+    );
+  } catch (err) {
+    if (deadline.aborted) return { outcome: "indeterminate", stage: "deadline" };
+    throw err;
+  }
   if (deadline.aborted) return { outcome: "indeterminate", stage: "deadline" };
 
   return resolveOwningInstallationForRepoDetailed(kind, {
@@ -451,5 +481,6 @@ export async function checkBindingAuthority(
     repo: repo.toLowerCase(),
     callerLogin: identity.login,
     signal: deadline,
+    quiet,
   });
 }

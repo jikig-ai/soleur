@@ -1,6 +1,6 @@
 ---
-last_updated: 2026-12-21
-last_reviewed: 2026-12-12
+last_updated: 2026-12-25
+last_reviewed: 2026-12-25
 review_cadence: weekly
 owner: CMO
 depends_on:
@@ -24,8 +24,8 @@ This document defines what content Soleur produces, for whom, in what search lan
 Every new blog post and public guide follows `knowledge-base/marketing/brand-guide.md` → `## Channel Notes > ### Blog`:
 
 - **Reader:** A non-technical founder or small team (`≤5` people) with an existing SaaS MVP who wants to launch safely, fix bugs, and ship features without hiring an agency or full-time engineers.
-- **Language:** Plain business language (General register). Zero unexplained technical jargon, zero inline code/commands/file paths/PR numbers in body copy, zero agent counts (`60+ agents`), zero public prices (`$49/$149/$499`), and zero banned claims (`"fully autonomous"`, `"24/7"`, `"replace your CTO"`, `"automatic rollback"`, compliance certifications, `"billion-dollar"`, `"Stop hiring"`, `"8 departments"`).
-- **Claim-plus-control:** Every engineering capability described in content pairs with its control (founder approval before shipping, founder-set monthly hard spend cap, human review during beta, Mon–Fri CET business-hours escalation, founder retains code and cloud ownership).
+- **Language:** Plain business language (General register). Zero unexplained technical jargon, zero inline code/commands/file paths/PR numbers in body copy, zero agent counts (`60+ agents`), zero public prices (`$49/$149/$499`), and zero banned claims — never promise `"fully autonomous"`, `"24/7"`, `"replace your CTO"`, `"automatic rollback"`, unqualified `"hard cap"` / `"no automatic overage"` / `"never above the monthly limit"` / `"no surprise overage"`, compliance certifications, `"billion-dollar"`, `"Stop hiring"`, or `"8 departments"` (see `brand-guide.md` §Banned claims).
+- **Claim-plus-control:** Every engineering capability described in content pairs with its control (founder approval before production releases ship, upfront estimates plus a founder-set monthly spending limit that pauses new work while noting running-work and direct provider billing boundaries, human review during beta, Mon–Fri CET business-hours escalation, founder retains code and cloud ownership).
 - **Search language:** Target the exact words a Segment B founder searches when they hit the MVP-to-production wall — never developer-only plugin queries on the blog:
   - `"technical cofounder for my SaaS"` / `"find a technical cofounder alternative"`
   - `"fractional CTO alternative"` / `"AI CTO for non-technical founders"`
@@ -65,7 +65,7 @@ Second proof point for the same piece (PR #14358, CMO ship-gate 2026-12-18): the
 | Fractional CTO vs. Dev Agency vs. AI Engineering Department: Which Fits an Early-Stage SaaS? | Comparison guide | 2,000–2,500 | **P1** | Comparing advisory-only fractional CTOs, high-retainer agencies, and continuous AI CTO delivery. |
 | Looking for a Technical Cofounder After Building Your MVP? Compare Your Real Options | Founder guide | 1,500–2,000 | **P1** | Giving away 30–50% equity vs. hiring freelancers vs. keeping ownership with an AI Engineering Department. |
 | Why DIY AI App Builders Plateau After Launch (and How to Transition Without Rewriting From Scratch) | Comparison guide | 1,500–2,000 | **P2** | Lovable/Bolt/Cursor DIY speed turns into regression risk once live customers depend on the app. |
-| Keeping Control of Your Engineering Budget: Why Hard Spending Caps Matter More Than Hourly Rates | Commercial explainer | 1,500–2,000 | **P2** | Surprise agency overruns and unpredictable metered AI bills vs. upfront estimates and hard monthly limits. |
+| Keeping Control of Your Engineering Budget: Why Upfront Estimates and Spending Limits Matter More Than Hourly Rates | Commercial explainer | 1,500–2,000 | **P2** | Surprise agency overruns and unpredictable metered AI bills vs. upfront plain-language estimates, monthly spending limits that pause new work, and provider-side spend limits. |
 
 ### Pillar 3: Founder Control, Trust & Engineering Governance
 

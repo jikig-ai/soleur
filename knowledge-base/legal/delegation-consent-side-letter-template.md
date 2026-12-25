@@ -1,8 +1,8 @@
 ---
 title: "Soleur BYOK Delegation Consent Arrangement (Versioned In-App Consent)"
 type: delegation-consent-side-letter-template
-template_version: 2.0.0
-template_date: 2026-05-29
+template_version: 2.1.0
+template_date: 2026-12-25
 governing_law: France
 jurisdiction: RCS Paris
 custodian: clo
@@ -16,7 +16,7 @@ related:
 
 # BYOK Delegation Consent Arrangement (Versioned In-App Consent)
 
-**Template version:** 2.0.0 — May 29, 2026
+**Template version:** 2.1.0 — December 25, 2026
 **Governing law:** France
 **Jurisdiction:** RCS Paris
 
@@ -59,7 +59,7 @@ is governed by a single server-owned constant — the TypeScript constant
 pins is `1.0.0`.**
 
 This is intentionally distinct from this document's own front-matter
-`template_version` (`2.0.0`), which tracks editorial revisions of the legal
+`template_version` (`2.1.0`), which tracks editorial revisions of the legal
 text. The two are related but not the same field: the system pin
 (`1.0.0`) is the value bound into each acceptance and delegation row, while
 `template_version` versions the document itself. When the CLO determines a
@@ -67,7 +67,7 @@ material change to the consent text warrants re-consent, the server constant
 is bumped; bumping it **fails closed** at the lease gate — acceptances
 carrying a stale `side_letter_version` no longer satisfy the gate, so the
 Grantee must re-accept the current version before further delegated runs are
-authorised.
+authorised. Template version `2.1.0` (December 25, 2026, ref `#14514`) aligns Sections 1.3, 6.2, and 8.2 with the post-hoc accounting and attribution behaviour recorded in Article 30 register Processing Activity 23 (migration 137 / ADR-208); because `FLAG_BYOK_DELEGATIONS` remains OFF with zero active customer delegations, `BYOK_SIDE_LETTER_VERSION` remains pinned at `1.0.0` (if any pre-existing `1.0.0` acceptance ever exists before enablement, `BYOK_SIDE_LETTER_VERSION` must be bumped first to force fail-closed re-consent).
 
 ---
 
@@ -88,7 +88,7 @@ the workspace membership records and the `byok_delegations` row.
 
 WHEREAS the Grantor operates a Soleur Web Platform workspace and holds a valid BYOK (Bring Your Own Key) API key registered with the Platform;
 
-WHEREAS the Grantor wishes to fund the Grantee's AI agent runs within the shared workspace by delegating access to the Grantor's API key, subject to daily and hourly spending caps;
+WHEREAS the Grantor wishes to fund the Grantee's AI agent runs within the shared workspace by delegating access to the Grantor's API key, with configurable daily and hourly spending thresholds recorded for post-hoc accounting and attribution (Section 1.3);
 
 WHEREAS the BYOK delegation feature (runtime flag `byok-delegations`) routes the Grantee's prompt content through the Grantor's API key, creating a joint controllership arrangement under Article 26 of the GDPR for that processing;
 
@@ -100,11 +100,11 @@ NOW, THEREFORE, the Parties agree as follows:
 
 ## 1. Scope of Delegation
 
-1.1 The Grantor grants the Grantee access to the Grantor's API key for the purpose of running AI agent sessions within the shared workspace, subject to the spending caps set by the Grantor.
+1.1 The Grantor grants the Grantee access to the Grantor's API key for the purpose of running AI agent sessions within the shared workspace, subject to the configurable spending thresholds and post-hoc accounting rules set out in Section 1.3.
 
 1.2 The delegation is revocable at any time by either Party. The Grantor may revoke by disabling the delegation in the team settings. The Grantee may withdraw consent at any time (see Section 6).
 
-1.3 The Grantor sets a daily spending cap (in USD) and an optional hourly cap. The Platform enforces these caps automatically.
+1.3 The Grantor configures a daily spending threshold (in USD) and an optional hourly spending threshold. **Post-hoc accounting control only (not a hard spending cap):** the Platform's delegation-use RPC (`check_and_record_byok_delegation_use`, migrations 064 and 137) is a **post-hoc accounting and attribution control, not a preventative spend-blocking cap** (Article 30 register Processing Activity 23 / ADR-208). It records usage after each turn completes and shifts internal accounting attribution in `audit_byok_use` to the Grantee once a threshold is exceeded (`hourly_cap_exceeded` / `daily_cap_exceeded`), rather than blocking provider calls before dispatch or capping billing at the AI provider. Anthropic PBC bills the Grantor's API key account directly for all API usage incurred under the key — including already-dispatched requests, in-flight turns, late-reported usage, and any overage above configured thresholds (Terms & Conditions Section 3a.5). The Grantor remains solely responsible for configuring provider-side spending limits directly with Anthropic and for all charges billed to the Grantor's API key.
 
 ---
 
@@ -176,7 +176,7 @@ This arrangement rests on two **distinct** lawful bases, which must not be confl
 
 6.1 The Grantee may withdraw consent at any time. **Withdrawal is as easy to perform as giving consent** (Article 7(3)): a single in-app action, mirroring the "I accept" affordance.
 
-6.2 Withdrawal is recorded server-side in `byok_delegation_withdrawals` (migration 084). Upon withdrawal, the consent-based processing in Sections 2.1 and 4 ceases; the next delegated run fails closed at the lease gate.
+6.2 Withdrawal is recorded server-side in `byok_delegation_withdrawals` (migration 084). Upon withdrawal, the consent-based processing in Sections 2.1 and 4 ceases for new runs: `resolve_byok_key_owner` fails closed and blocks new delegated key leases. For any turn already dispatched or in flight at the moment of withdrawal, withdrawal is **not** a preventative provider-side billing halt — Anthropic may still bill the Grantor's key for tokens consumed before the run ends, while any post-withdrawal turn recorded by `check_and_record_byok_delegation_use` is attributed to the Grantee in `audit_byok_use` (`attribution_shift_reason = 'consent_withdrawn'`) for internal accounting.
 
 6.3 Withdrawal does not affect the lawfulness of processing carried out before withdrawal, nor the records whose lawful basis is Article 6(1)(b) (Section 2.2), which are retained per Section 7.
 
@@ -196,7 +196,7 @@ This arrangement rests on two **distinct** lawful bases, which must not be confl
 
 8.1 Either Party may terminate this delegation at any time without cause.
 
-8.2 Termination by the Grantor takes effect immediately (the Grantee's next agent run will fail with a "delegation revoked" error, with a 60-second grace window for in-flight sessions).
+8.2 Termination by the Grantor blocks new delegated key leases at `resolve_byok_key_owner` (the Grantee's next agent run will fail with a "delegation revoked" error, subject to a 60-second grace window for in-flight sessions, after which subsequent recorded turns are attributed to the Grantee in `audit_byok_use` with `attribution_shift_reason = 'revoked_post_grace'`). Termination does not retroactively stop or reverse Anthropic API charges already dispatched or in flight against the Grantor's key.
 
 8.3 Termination by the Grantee is effected by withdrawal of consent (Section 6). The delegation row remains but is inactive.
 
@@ -215,7 +215,4 @@ This arrangement rests on two **distinct** lawful bases, which must not be confl
 
 ---
 
-*Template version 2.0.0 — Last updated May 29, 2026. The system-pinned
-consent version (`side_letter_version`) is governed by
-`BYOK_SIDE_LETTER_VERSION` / `current_byok_side_letter_version()` and is
-currently `1.0.0`.*
+*Template version 2.1.0 — Last updated December 25, 2026. The system-pinned consent version (`side_letter_version`) is governed by `BYOK_SIDE_LETTER_VERSION` / `current_byok_side_letter_version()` and is currently `1.0.0`.*

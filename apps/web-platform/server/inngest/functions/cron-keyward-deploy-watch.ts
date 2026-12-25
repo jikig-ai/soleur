@@ -71,7 +71,9 @@ import pino from "pino";
 import { inngest } from "@/server/inngest/client";
 import { keywardModuleHash, type KeywardModule } from "@/server/inngest/_keyward-module-hash";
 import { reportSilentFallback } from "@/server/observability";
+import { eventIdOf } from "@/server/inngest/event-id";
 import { type HandlerArgs, mintInstallationToken, postSentryHeartbeat, REPO_NAME, REPO_OWNER } from "./_cron-shared";
+export { eventIdOf };
 
 const FUNCTION_NAME = "cron-keyward-deploy-watch";
 const SENTRY_MONITOR_SLUG = "cron-keyward-deploy-watch";
@@ -503,13 +505,6 @@ export function verdictOf(failures: readonly Failure[]): Verdict {
   if (failures.some((f) => f.event === "deploy_mismatch")) return "drift";
   if (failures.some((f) => f.event === "watch_blind")) return "blind";
   return "green";
-}
-
-/** The Inngest event id (set on every sent and scheduled event), else the run id, else "unknown": what ties a manual trigger to its verdict line. */
-export function eventIdOf(event: HandlerArgs["event"], runId: string | undefined): string {
-  const id = (event as { id?: unknown } | undefined)?.id;
-  if (typeof id === "string" && id) return id;
-  return runId || "unknown";
 }
 
 export async function cronKeywardDeployWatchHandler({ event, step, logger, runId }: HandlerArgs): Promise<{ ok: boolean; failures: Failure[] }> {

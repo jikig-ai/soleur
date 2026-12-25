@@ -31,7 +31,7 @@ const base = {
   workspaceId: "ws-synthetic",
   userId: "user-synthetic",
   candidateInstallationId: 4242,
-  feature: "repo-detect",
+  feature: "repo-detect" as const,
 };
 
 describe("decideInstallationWriteForWorkspace — checkBindingAuthority delegation", () => {
