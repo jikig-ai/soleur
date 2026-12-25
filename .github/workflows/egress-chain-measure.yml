@@ -33,8 +33,8 @@
 #                            gateway and stub upstream with a random decoy credential. The two P-c route rows reach real
 #                            GitHub (jikig-ai/soleur, public) with this job's own GITHUB_TOKEN, contents: read only: the
 #                            minimum the workflow has; masked, passed to the harness through a 0600 file, never printed,
-#                            never revoked (it is the job token), and scrubbed from the results. FR-S2 is not here: moved
-#                            to #13946 (CTO 2026-12-11).
+#                            never revoked (it is the job token), and scrubbed from the results. FR-S2 is not here: it
+#                            moved to #13946 and ended there on 2026-12-24, replaced by the admission check.
 #
 # No job names the digest or the sha256: each runs the one fetch script (iron-proxy-image-pin.test.ts Guard 5).
 name: Egress chain measure

@@ -21,7 +21,6 @@ census	plugins/soleur/test/codeql-main-alert-gate.test.sh	live-tree: refs=("$ROO
 census	plugins/soleur/test/components.test.ts	live-tree: globs .github/workflows/**/*.yml (a bun suite: the lane prints it SKIP needs-deps on every workflow change and CI runs it)
 census	plugins/soleur/test/cto-interface-selector.test.sh	live-tree: SURFACES = git -C "$ROOT" grep -l 'soleur:engineering:cto' over .github/workflows of the live repo
 exclude	plugins/soleur/test/deploy-arm.test.sh	named-file: reads only RELEASE_WF=web-platform-release.yml; its other workflows path is a fixture seed dir
-exclude	plugins/soleur/test/fr-s2-probe.test.sh	cost: 280000 ms estimate in suite-durations.tsv, measured locally under load ~10-21 on 16 cores (277 s for the full suite; Guard 1 TR4 ~3 s after the memoized parse, PR #14350 F6; the PATH-stubbed probe/bootstrap scenarios, SCEN_FLOOR in the suite, are the rest), CI runs it (reads the live tree: Guard 1 TR4 YAML AST scan walks $REPO_ROOT/.github/workflows for environment: fr-s2-probe and Guard 2 walks .github/ for the FR_S2_* secret names; exceeds the census budget headroom)
 exclude	plugins/soleur/test/heartbeat-reprovision-parity.test.ts	named-file: WEB_PLATFORM_WORKFLOW is the one fixed .github/workflows/apply-web-platform-infra.yml; the other .github/workflows paths are string prefixes and a fixture mkdir
 census	plugins/soleur/test/invocation-axis.test.ts	live-tree: git pathspec :(glob).github/workflows/*.yml (a bun suite: the lane prints it SKIP needs-deps on every workflow change and CI runs it)
 exclude	plugins/soleur/test/lint-bot-synthetic-completeness.test.sh	fixture-only: every lint run is WORKFLOW_DIR="$WF", $WF under $TMPDIR_BASE
@@ -41,7 +40,7 @@ census	plugins/soleur/test/required-checks-canonical-parity.test.sh	live-tree: c
 census	plugins/soleur/test/required-checks-merge-group-coverage.test.sh	live-tree: cp -R live .github/workflows into $PRISTINE, run_engine "$PRISTINE" un-overridden
 census	plugins/soleur/test/reusable-release-caller-permissions.test.sh	live-tree: WF_DIR=$REPO_ROOT/.github/workflows, grep -rlE over it
 exclude	plugins/soleur/test/schedule-task-design.test.sh	string-literal: '.github/workflows/*.yml' is assert_contains needle text
-exclude	plugins/soleur/test/scheduled-egress-injector-watch.test.sh	named-file: reads .github/workflows/scheduled-egress-injector-watch.yml and image-cve-scan.yml by name only; its TR4 directory scan for environment: fr-s2-probe moved to fr-s2-probe.test.sh (PR-3d remainder PR 2, #13946)
+exclude	plugins/soleur/test/scheduled-egress-injector-watch.test.sh	named-file: reads .github/workflows/scheduled-egress-injector-watch.yml and image-cve-scan.yml by name only; its TR4 directory scan for environment: fr-s2-probe lives in workflow-environment-binders.test.ts (#13946)
 census	plugins/soleur/test/scripts-shard-runtime-coverage.test.sh	live-tree: grep -rlE over "$REPO_ROOT/.github/workflows"
 exclude	plugins/soleur/test/ship-battery-owed.test.sh	cost: 43137 ms, CI runs it (summed suite-durations; reads the live tree: CALLERS19 runs grep -rlE 'gate-or-skip|--token-only' over the live .github/workflows; its other workflow paths are in_fixture repos; moved to exclude after 2026-12-14 #14042 reprice pushed census total to 477520 ms > 450000 ms)
 exclude	plugins/soleur/test/ship-battery-refusal-wait.test.sh	fixture-only: workflows written only in infra_fixture repos (IW_WF, IW_CIYML); M29 mutates SUT text
@@ -50,6 +49,7 @@ exclude	plugins/soleur/test/terraform-drift-tunnel-zone-authority.test.sh	named-
 census	plugins/soleur/test/terraform-target-parity.test.ts	live-tree: readdirSync of REPO_ROOT/.github/workflows (a bun suite: the lane prints it SKIP needs-deps on every workflow change and CI runs it)
 exclude	plugins/soleur/test/web-host-escrow-diagnose-workflow.test.sh	named-file: WF=web-host-escrow-diagnose.yml; its EMPTY_TREE is a fixture
 census	plugins/soleur/test/web-host-escrow-preflight-census.test.ts	live-tree: WORKFLOW_DIR = REPO_ROOT/.github/workflows, parses the real workflows (a bun suite: the lane prints it SKIP needs-deps on every workflow change and CI runs it)
+census	plugins/soleur/test/workflow-environment-binders.test.ts	live-tree: readdirSync of .github/workflows, parses every workflow (a bun suite: the lane prints it SKIP needs-deps on every workflow change and CI runs it)
 census	plugins/soleur/test/workflow-file-size.test.ts	live-tree: WORKFLOWS_DIR, git ls-files of .github/workflows (a bun suite: the lane prints it SKIP needs-deps on every workflow change and CI runs it)
 census	plugins/soleur/test/workflow-run-deploy-invariants.test.sh	live-tree: _wr_consumers = git grep -l 'workflow_run:' -- .github/workflows/ in live REPO_ROOT
 exclude	plugins/soleur/test/worktree-manager-bare-sync.test.sh	fixture-only: workflows dirs only in synthesized $SEED/$BARE repos

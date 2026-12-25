@@ -7,7 +7,7 @@
 #      closed-set (contents: read, packages: read; zero id-token, zero issues: write),
 #      exact Grype version + SHA256 pin parity with image-cve-scan.yml, zero artifact
 #      upload, schedule-only Sentry heartbeat, and zero pin digest / binary-sha256 literals.
-#   2. (TR4 moved out in PR-3d remainder PR 2: the FR-S2 binder policy now lives in fr-s2-probe.test.sh.)
+#   2. (TR4 moved out: the rule that no workflow binds environment fr-s2-probe is in workflow-environment-binders.test.ts.)
 #   3. Instrument self-tests: mutating permissions (issues: write / id-token: write) or
 #      Grype SHA256 trips the YAML checker RED.
 #   4. Execution fixtures for scripts/egress-injector-watch.sh via real scripts/lib/bearer-curl.sh
@@ -639,6 +639,6 @@ else
   assert_eq "no-token" "no-token" "case (h) xtrace refusal does not leak token"
 fi
 
-# 65 -> 64: the one TR4 assertion moved to fr-s2-probe.test.sh (PR-3d remainder PR 2, #13946).
+# 65 -> 64: the one TR4 assertion moved out (#13946); it is in workflow-environment-binders.test.ts now.
 MIN_TESTS=64
 print_results "$MIN_TESTS"

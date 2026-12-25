@@ -10,13 +10,13 @@ The plan holds the exact text, commands and expected values. Rulings are in `dec
 
 ## 1. Commit A: delete the probe, move TR4
 
-- [ ] 1.1 Write the Guard 1 rows in `plugins/soleur/test/workflow-environment-binders.test.ts` and see them fail
-- [ ] 1.2 Move the scanner and allowlist there as `binderFindings`; type `jobs` and `job` as `unknown` (TS-8); use the finding strings and the `tsc` command of the plan
-- [ ] 1.3 Remove scanner, allowlist and TR4 test from `terraform-target-parity.test.ts`; `TEST_FLOOR` 599 with a history line
-- [ ] 1.4 Delete the workflow, both scripts and the suite
-- [ ] 1.5 `git add` the new file, then regenerate: shard tables, fixture-relative baseline, kb-consumers baseline
-- [ ] 1.6 Edit by hand: workflow-consumer census (three rows), `PJ_TRIPLES` and its exempt row, `S4_SCRIPT_MANIFEST`
-- [ ] 1.7 Reword comments: `egress-chain-measure.yml`, `scheduled-egress-injector-watch.test.sh`
+- [x] 1.1 Write the Guard 1 rows in `plugins/soleur/test/workflow-environment-binders.test.ts` and see them fail
+- [x] 1.2 Move the scanner and allowlist there as `binderFindings`; type `jobs` and `job` as `unknown` (TS-8); use the finding strings and the `tsc` command of the plan
+- [x] 1.3 Remove scanner, allowlist and TR4 test from `terraform-target-parity.test.ts`; `TEST_FLOOR` 599 with a history line
+- [x] 1.4 Delete the workflow, both scripts and the suite
+- [x] 1.5 `git add` the new file, then regenerate: shard tables, fixture-relative baseline, kb-consumers baseline
+- [x] 1.6 Edit by hand: workflow-consumer census (three rows), `PJ_TRIPLES` and its exempt row, `S4_SCRIPT_MANIFEST`
+- [x] 1.7 Reword comments: `egress-chain-measure.yml`, `scheduled-egress-injector-watch.test.sh`
 
 ## 2. Commit B: small fixes
 
