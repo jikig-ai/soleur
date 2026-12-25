@@ -72,6 +72,11 @@ for cand in /var/tmp "${XDG_CACHE_HOME:-$HOME/.cache}" "$HOME"; do
     fi
   fi
 done
+# The guard and the sweep take their directories as a list split on spaces. With a space or a glob character in
+# TMPDIR, the first word could name a real directory outside this suite, and they delete from what they are given.
+case "$TESTROOT$DISK_BASE" in
+  *[[:space:]]* | *[*?[]*) echo "FATAL: scratch paths need to be free of spaces and glob characters: $TESTROOT $DISK_BASE" >&2; exit 2 ;;
+esac
 
 FAKE_TMP="$TESTROOT/tmpfs-base"
 FAKE_PROC="$TESTROOT/proc"
@@ -358,10 +363,11 @@ cases=$((cases + 1)); [[ -d "$FAKE_TMP/random-dir" && -d "$FAKE_TMP/tmp.nonschem
 WM="$REPO_ROOT/plugins/soleur/skills/git-worktree/scripts/worktree-manager.sh"
 SWEEP_STATE="$TESTROOT/sweep-state"
 GITROOT_SWEEP="$TESTROOT/sweep-gitrepos"
-# The limit is for a sweep that waits on a held lock: it must fail its own case, not hang the suite. A case that
-# only looks for a surviving directory also needs swept(), or a sweep that was cut off would pass it.
-cut_off() { case "$1" in 124 | 137) echo "SWEEP CUT OFF at its 60 s limit" ;; esac; }
-swept() { grep -q '^SOLEUR_TMP_SWEEP bases=' <<<"$out" && ! grep -q '^SWEEP CUT OFF' <<<"$out"; }
+# No sweep should come near the limit: it is there so that a sweep which hangs fails the suite and does not hang it.
+# Some cases only look for a surviving directory, which a sweep that did nothing also leaves. So every cut-off is
+# noted in a file, and one case at the end of the suite requires that file to be empty.
+CUT_OFF="$TESTROOT/cut-off"; : > "$CUT_OFF"
+cut_off() { case "$1" in 124 | 137) echo "line ${BASH_LINENO[1]}" >> "$CUT_OFF" ;; esac; }
 sweep() {
   timeout -k 5 60 env -i PATH="$PATH" HOME="$HOME" SOLEUR_PURGE_LEDGER="$SOLEUR_PURGE_LEDGER" \
     SOLEUR_SWEEP_BASES="${SWEEP_BASES:-$FAKE_TMP}" SOLEUR_SWEEP_AGE_MIN=0 \
@@ -389,10 +395,16 @@ rm -rf "${FAKE_PROC:?}/$LIVE"
 reset_fixtures
 mkdir -p "$FAKE_TMP/soleur-run.${DEAD}.sweeplock1"; : > "$FAKE_TMP/soleur-run.${DEAD}.sweeplock1/x"
 mkdir -p "$SWEEP_STATE/soleur"
+# The shim notes each flock call, so a lock call that waits is seen from its arguments and not from the time it takes.
+mkdir -p "$TESTROOT/flock-shim"; FLOCK_LOG="$TESTROOT/flock.log"; : > "$FLOCK_LOG"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> %q\nexec %q "$@"\n' "$FLOCK_LOG" "$(command -v flock)" > "$TESTROOT/flock-shim/flock"
+chmod +x "$TESTROOT/flock-shim/flock"
 exec 9>"$SWEEP_STATE/soleur/tmp-guard.lock"; flock -n 9   # held here for the whole call, not by a timed job
-out="$(sweep 9>&-)"; exec 9>&-
+out="$(PATH="$TESTROOT/flock-shim:$PATH" sweep 9>&-)"; exec 9>&-
 cases=$((cases + 1)); printf '%s' "$out" | grep -c >/dev/null 'reason=lock-contended' \
   && pass "sweep skips loudly on lock contention" || fail "contention not reported: $out"
+cases=$((cases + 1)); [[ -s "$FLOCK_LOG" ]] && ! grep -qvE '^-n [0-9]+$' "$FLOCK_LOG" \
+  && pass "sweep never waits for the lock (each flock call is -n)" || fail "flock calls: $(tr '\n' ';' < "$FLOCK_LOG")"
 cases=$((cases + 1)); [[ -d "$FAKE_TMP/soleur-run.${DEAD}.sweeplock1" ]] \
   && pass "contended sweep mutates nothing" || fail "contended sweep still reaped"
 
@@ -428,7 +440,7 @@ cases=$((cases + 1)); [[ -d "$FAKE_TMP/soleur-run.${DEAD}.timeboxxx1" ]] \
 reset_fixtures
 mkdir -p "$FAKE_TMP/soleur-run.${DEAD}.swpnsveto"; mk_marker "$FAKE_TMP/soleur-run.${DEAD}.swpnsveto" "$DEAD" 'pid:[99999999]'
 out="$(TC_PROC_OVERRIDE="$FAKE_PROC" sweep)"
-cases=$((cases + 1)); swept && [[ -d "$FAKE_TMP/soleur-run.${DEAD}.swpnsveto" ]] \
+cases=$((cases + 1)); [[ -d "$FAKE_TMP/soleur-run.${DEAD}.swpnsveto" ]] \
   && pass "sweep honors foreign-ns marker veto" || fail "sweep reaped foreign-ns root: $out"
 
 # a marker-bearing .git-FILE dir takes the worktree arm, never the marker arm —
@@ -440,7 +452,7 @@ git init -q "$GITROOT_SWEEP/main" && git -C "$GITROOT_SWEEP/main" commit -qm ini
 SWEEP_WT="$FAKE_TMP/wt-marked"; git -C "$GITROOT_SWEEP/main" worktree add -q "$SWEEP_WT" >/dev/null 2>&1
 mk_marker "$SWEEP_WT" "$DEAD"   # registered worktree ALSO bearing a marker
 out="$(TC_PROC_OVERRIDE="$FAKE_PROC" sweep)"
-cases=$((cases + 1)); swept && [[ -d "$SWEEP_WT" ]] \
+cases=$((cases + 1)); [[ -d "$SWEEP_WT" ]] \
   && pass "marker-bearing worktree kept on the worktree arm (registry first)" \
   || fail "marker-bearing worktree left the registry arm: $out"
 
@@ -640,8 +652,8 @@ if [[ -n "$DISK_BASE" ]]; then
 
   # T2c: an exported recovery seam of 0 must not drain entries younger than the default floor.
   mk_quar young-scratch young-wt
-  out="$(SWEEP_BASES="$DISK_BASE" sweep_fx SOLEUR_QUARANTINE_DRAIN=1 SOLEUR_SWEEP_QUAR_SCRATCH_TTL_MIN=0 SOLEUR_SWEEP_QUAR_WT_TTL_MIN=0)"
-  cases=$((cases + 1)); swept && [[ -d "$QR/scratch/young-scratch" && -d "$QR/worktrees/young-wt" ]] \
+  out="$(SWEEP_BASES="$DISK_BASE" sweep_fx SOLEUR_QUARANTINE_DRAIN=1 SOLEUR_SWEEP_DRAIN_TIMEBOX_S=600 SOLEUR_SWEEP_QUAR_SCRATCH_TTL_MIN=0 SOLEUR_SWEEP_QUAR_WT_TTL_MIN=0)"
+  cases=$((cases + 1)); [[ -d "$QR/scratch/young-scratch" && -d "$QR/worktrees/young-wt" ]] \
     && pass "T2c TTL=0 is floored (default 1440 min): fresh quarantine entries survive" || fail "T2c: $out"
 
   # T3: opt-in — unset / 0 / yes drain nothing and the 'holds entries' note prints; =1 drains.
@@ -655,11 +667,12 @@ if [[ -n "$DISK_BASE" ]]; then
   # T2d: restore after a drain reports the entry gone instead of failing.
   reset_fixtures; assert_fixture_dir "$QR"; rm -rf "$QR"
   assert_fixture_dir "$DISK_BASE"; mkdir -p "$DISK_BASE/soleur-run.${DEAD}.restoreme"; : > "$DISK_BASE/soleur-run.${DEAD}.restoreme/x"
-  SWEEP_BASES="$DISK_BASE" TC_PROC_OVERRIDE="$FAKE_PROC" sweep_fx >/dev/null
-  SWEEP_BASES="$DISK_BASE" TC_PROC_OVERRIDE="$FAKE_PROC" sweep_fx "${DRAIN_ON[@]}" SOLEUR_SWEEP_QUAR_SCRATCH_TTL_MIN=0 >/dev/null
+  qout="$(SWEEP_BASES="$DISK_BASE" TC_PROC_OVERRIDE="$FAKE_PROC" sweep_fx)"
+  out="$(SWEEP_BASES="$DISK_BASE" TC_PROC_OVERRIDE="$FAKE_PROC" sweep_fx "${DRAIN_ON[@]}" SOLEUR_SWEEP_QUAR_SCRATCH_TTL_MIN=0)"
   rout="$(env -i PATH="$PATH" HOME="$HOME" SOLEUR_PURGE_LEDGER="$SOLEUR_PURGE_LEDGER" SOLEUR_PURGE_BASES="$DISK_BASE" XDG_STATE_HOME="$SWEEP_STATE" bash "$REPO_ROOT/scripts/soleur-tmp-purge.sh" --restore all 2>&1 || true)"
-  cases=$((cases + 1)); [[ ! -d "$DISK_BASE/soleur-run.${DEAD}.restoreme" ]] && grep -q 'already gone' <<<"$rout" \
-    && pass "T2d restore after a drain says 'already gone' and resurrects nothing" || fail "T2d: $rout"
+  cases=$((cases + 1)); grep -q ' quarantined=1 ' <<<"$qout" && grep -q ' drained=1 ' <<<"$out" \
+    && [[ ! -d "$DISK_BASE/soleur-run.${DEAD}.restoreme" ]] && grep -q 'already gone' <<<"$rout" \
+    && pass "T2d restore after a drain says 'already gone' and resurrects nothing" || fail "T2d: $rout | $qout | $out"
 
   # T14: the drain runs INSIDE the tmp-guard lock window (serialised against the guard and purge).
   mk_quar lockwin-scratch lockwin-wt; : > "$FX_LOG"
@@ -676,9 +689,12 @@ if [[ -n "$DISK_BASE" ]]; then
   rm -rf "$QR"
 fi
 
+cases=$((cases + 1)); [[ ! -s "$CUT_OFF" ]] \
+  && pass "no sweep was cut off at its 60 s limit" || fail "sweeps cut off, called from: $(tr '\n' ';' < "$CUT_OFF")"
+
 # --- Conservation ----------------------------------------------------------------------
-MIN_ASSERTIONS_NODISK=60    # measured with SCRATCH_TEST_NO_DISK=1 (the unconditional assertions)
-MIN_ASSERTIONS_DISK=76        # measured with a disk-class base: the disk-class block adds the rest
+MIN_ASSERTIONS_NODISK=62    # measured with SCRATCH_TEST_NO_DISK=1 (the unconditional assertions)
+MIN_ASSERTIONS_DISK=78        # measured with a disk-class base: the disk-class block adds the rest
 MIN_ASSERTIONS="$MIN_ASSERTIONS_NODISK"; [[ -n "$DISK_BASE" ]] && MIN_ASSERTIONS="$MIN_ASSERTIONS_DISK"
 # anti-vacuity floor — a truncated run can't pass at 0/0; set to the FULL current count so a deleted
 # assertion is a failure, not slack.
