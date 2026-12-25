@@ -6,11 +6,11 @@
       "display_name": "Cloudflare",
       "repo": "cloudflare/skills",
       "license": "Apache-2.0",
-      "commit_sha": "26a7b484ceb2a820a38febe110d190e8cefc7913",
-      "archive_sha256": "99a54a2724012c96a23263338cda4632570fae30454385fde083568f0cbc94b2",
+      "commit_sha": "632f781b4a1f889050af7dbf70e83375135ba1ad",
+      "archive_sha256": "e61eb7fb427b0c5ac1bc8cff21ea5d141af93d0704c69c0a35725981d2cd5f12",
       "license_sha256": "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd",
       "notice_sha256": null,
-      "last_verified": "2026-12-15",
+      "last_verified": "2026-12-22",
       "include_globs": [
         "skills/**/*.md"
       ],
@@ -131,11 +131,11 @@
       "display_name": "AWS Core",
       "repo": "aws/agent-toolkit-for-aws",
       "license": "Apache-2.0",
-      "commit_sha": "3d2612997c6e4d2741f9d9c01f26d24590cbd8aa",
-      "archive_sha256": "1eee9323cdfc21327a93ee930d516697f242d02efbf4a1aecb08b195f41fc5c0",
+      "commit_sha": "a3d724ceaeef745546240d3df0542f1c459874f2",
+      "archive_sha256": "e8ccd678b6780e042499325c3e1387c6ccf23f3b72b3e303556b8233131f6661",
       "license_sha256": "09e8a9bcec8067104652c168685ab0931e7868f9c8284b66f5ae6edae5f1130b",
       "notice_sha256": "d4290ed64c2edd0fce1d84e3f9dfb2881240fe534def76b8cd29ed6af683e287",
-      "last_verified": "2026-12-13",
+      "last_verified": "2026-12-22",
       "include_globs": [
         "plugins/aws-core/skills/**/*.md"
       ],
@@ -191,8 +191,8 @@
       "id": "google-cloud",
       "display_name": "Google Cloud",
       "repo": "google/skills",
-      "commit_sha": "2a7e990315e95c9d68ea0898e268faeefa08713f",
-      "archive_sha256": "6f5b5c03ca05853a26a833f6188f1acc9730eed37857d57d3c3f221d0866cefa",
+      "commit_sha": "800a8dc94c0853ddf23b9efd788eb95390b3f8e6",
+      "archive_sha256": "d27c4b0393833f86953f6423c3ff22e0a482cdbc22441b3b0a48553f223fd98e",
       "license": "Apache-2.0",
       "license_sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
       "notice_sha256": null,
@@ -211,7 +211,7 @@
         "google-reporting-issues-sections"
       ],
       "entry_skill": null,
-      "last_verified": "2026-12-15",
+      "last_verified": "2026-12-22",
       "scan_allowlist": [
         {
           "path": "skills/cloud/agent-platform-tuning/references/hf_datasets.md",
@@ -261,8 +261,8 @@
       "id": "azure",
       "display_name": "Microsoft Azure",
       "repo": "microsoft/azure-skills",
-      "commit_sha": "6ba8673946c3571c5b0dcf51fe0422cc26d2ada6",
-      "archive_sha256": "baeaf2cb74063de2ddc5250ceba45afc10ca1842c7ddfa5c0f3d612e9a7e0f21",
+      "commit_sha": "0d4ddd407ee765b60b432b58b725ee0a7094e19e",
+      "archive_sha256": "31669192a3fc9b7f0a23d2fee00be88e5e9295c763eab42ddddf26759b03a71c",
       "license": "MIT",
       "license_sha256": "8a5d8efb70942e65032f930c761d097feeb41a7517ebd04c9d2e4ec3764071c5",
       "notice_sha256": null,
@@ -276,7 +276,7 @@
         "azure-reporting-issues-sections"
       ],
       "entry_skill": null,
-      "last_verified": "2026-12-13",
+      "last_verified": "2026-12-22",
       "scan_allowlist": [
         {
           "path": "skills/azure-aigateway/SKILL.md",
