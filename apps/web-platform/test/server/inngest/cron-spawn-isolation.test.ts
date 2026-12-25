@@ -141,7 +141,7 @@ function run(spawnCwd: string, extra: Partial<Parameters<typeof spawnClaudeEval>
     loadPlugin: false,
     spawnCwd,
     installationToken: "tok-test",
-    flags: ["--print", "--max-turns", "3", "--"],
+    flags: ["--print", "--model", "test-model", "--max-turns", "3", "--"],
     prompt: "/soleur:fix-issue 1",
     maxTurnDurationMs: 60_000,
     cronName: "cron-bug-fixer",

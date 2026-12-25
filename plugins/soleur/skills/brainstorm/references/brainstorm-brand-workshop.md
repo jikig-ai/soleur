@@ -17,7 +17,7 @@
 
 3. **Navigate to worktree and create draft PR:**
 
-   Run `cd` to the worktree path from step 1 (e.g., `.worktrees/feat-<name>`), then run `pwd` to verify the path shows `.worktrees/feat-<name>`.
+   Run `cd` to `WORKTREE_PATH` from step 1, then verify that `pwd` prints `WORKTREE_PATH`.
 
    After verifying the path, create a draft PR:
 

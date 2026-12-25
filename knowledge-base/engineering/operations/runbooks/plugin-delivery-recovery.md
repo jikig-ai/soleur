@@ -311,8 +311,8 @@ before merge (running the new CLI on a credentialed host was ruled out until it 
 `scheduled-marketplace-drift.yml` run after merge is the first measurement. Until it is green, treat every statement above
 as measured on 2.1.311 or earlier.
 
-## Addendum 2026-12-24 (#14551)
+## Addendum 2026-12-25 (#14551)
 
-The scheduled canary installs CLI 2.1.354 from this date (it was 2.1.321). The delivery canary was not re-run on it before the merge.
+The scheduled canary installs CLI 2.1.354 from the merge of the pin change for #14551 (it was 2.1.321). The delivery canary was not re-run on it before the merge.
 Until the first scheduled `scheduled-marketplace-drift.yml` run after the merge is green, treat every statement above as measured on
 2.1.321 or earlier.

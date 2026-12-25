@@ -454,6 +454,24 @@ describe("audit-cron effort pin — #8603 Guard 1", () => {
     expect(unnamed).toEqual([]);
   });
 
+  it("G1-h: every spawnClaudeEval call passes that array whole, with the model before its '--'", () => {
+    // spawnClaudeEval refuses at run time; suites that mock it would not notice, and a scheduled job would stop.
+    const bad: string[] = [];
+    let calls = 0;
+    for (const [f, lines] of code) {
+      const src = lines.join("\n");
+      const n = src.match(/(?<!function )\bspawnClaudeEval\(/g)?.length ?? 0;
+      if (n === 0) continue;
+      calls += n;
+      const array = /\bCLAUDE_CODE_FLAGS\b[^=]*=\s*\[([\s\S]*?)\n\]/.exec(src)?.[1] ?? "";
+      const options = array.split(/^\s*"--",/m)[0];
+      const whole = src.match(/^\s*flags: CLAUDE_CODE_FLAGS,$/gm)?.length ?? 0;
+      if (whole !== n || !/"--model",\s*EXECUTION_MODEL,|\.\.\.AUDIT_CLI_ARGS,/.test(options)) bad.push(f);
+    }
+    expect(calls).toBeGreaterThanOrEqual(15);
+    expect(bad).toEqual([]);
+  });
+
   it("G1-e: in each audit cron the spread sits inside CLAUDE_CODE_FLAGS, once, before the single '--'", () => {
     for (const f of AUDIT_CRONS) {
       const lines = code.get(f);

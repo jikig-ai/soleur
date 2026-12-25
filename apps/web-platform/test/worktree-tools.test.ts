@@ -1,6 +1,6 @@
 // #14551 (ADR-099 addendum): which EnterWorktree and ExitWorktree calls a hosted session may make, and the hint after a git command
 // that failed on the read-only .git/worktrees. Real git repositories; the real CLI is covered by worktree-enter-sandbox.test.ts.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -56,6 +56,14 @@ beforeAll(() => {
   }
   fs.symlinkSync("pointer", at(".worktrees", "linked-git", ".git"));
   execFileSync("mkfifo", [at(".worktrees", "piped-git", ".git")], { env: gitFixtureEnv(base) });
+  // A directory whose admin directory points back at it, but is not one of git's.
+  fs.mkdirSync(at("own-admin"));
+  fs.mkdirSync(at(".worktrees", "own-admin"));
+  fs.writeFileSync(at("own-admin", "gitdir"), `${at(".worktrees", "own-admin", ".git")}\n`);
+  fs.writeFileSync(at(".worktrees", "own-admin", ".git"), `gitdir: ${at("own-admin")}\n`);
+  // A real worktree whose pointer is correct, but far longer than any path.
+  git(ws, "worktree", "add", "-q", at(".worktrees", "long-git"), "-b", "long-git");
+  fs.writeFileSync(at(".worktrees", "long-git", ".git"), `gitdir: ${at(".git", "worktrees")}${"/.".repeat(20_000)}/long-git\n`);
   fs.mkdirSync(at(".worktrees", "clone"));
   repo(at(".worktrees", "clone"));
 });
@@ -75,6 +83,8 @@ const CASES: Case[] = [
   ["a registered worktree in another place", "EnterWorktree", () => ({ path: at("elsewhere") }), "deny"],
   ["a directory that is no worktree", "EnterWorktree", () => ({ path: at(".worktrees", "plain") }), "deny"],
   ["a forged pointer", "EnterWorktree", () => ({ path: at(".worktrees", "forged") }), "deny"],
+  ["an admin directory outside .git/worktrees", "EnterWorktree", () => ({ path: at(".worktrees", "own-admin") }), "deny"],
+  ["a worktree whose .git is far too long", "EnterWorktree", () => ({ path: at(".worktrees", "long-git") }), "deny"],
   ["a worktree whose .git is a symlink", "EnterWorktree", () => ({ path: at(".worktrees", "linked-git") }), "deny"],
   ["a worktree whose .git is a pipe", "EnterWorktree", () => ({ path: at(".worktrees", "piped-git") }), "deny"],
   ["a repository of its own", "EnterWorktree", () => ({ path: at(".worktrees", "clone") }), "deny"],
@@ -141,12 +151,17 @@ describe("the hint after a git command that failed on the read-only directory", 
     const out = await hint(event, `Exit code 128\n${lock()}\n`);
     expect(out?.hookEventName).toBe(event);
     expect(out?.additionalContext).toContain(JSON.stringify({ path: at(".worktrees", "feat-a") }).replace(":", ": "));
-    expect(out!.additionalContext.indexOf(`cd ${JSON.stringify(ws)}`)).toBeLessThan(out!.additionalContext.indexOf("EnterWorktree"));
+    // The order in which the steps work: leave the entered worktree, go to the root, enter the other one.
+    const steps = ['call ExitWorktree with {"action": "keep"} first', `cd ${JSON.stringify(ws)}`, "EnterWorktree with"];
+    for (const step of steps) expect(out!.additionalContext).toContain(step);
+    const order = steps.map((step) => out!.additionalContext.indexOf(step));
+    expect(order).toEqual([...order].sort((a, b) => a - b));
   });
 
   it("a worktree that could not be created gets the script instead", async () => {
     const text = (await hint("PostToolUseFailure", add))?.additionalContext;
     expect(text).toContain("worktree-manager.sh");
+    expect(text).toContain('call ExitWorktree with {"action": "keep"} first');
     expect(text).not.toContain("EnterWorktree with");
   });
 
@@ -161,6 +176,38 @@ describe("the hint after a git command that failed on the read-only directory", 
     const id = path.basename(fs.readFileSync(path.join(base, "outside", ".git"), "utf8").trim());
     const text = (await hint("PostToolUseFailure", lock().replace("feat-a", id)))?.additionalContext;
     expect(text).not.toContain(path.join(base, "outside"));
+  });
+
+  it.each([".", ".."])("does not read outside .git/worktrees for the name %s", async (name) => {
+    const decoy = at(".git", "worktrees", name, "gitdir");
+    fs.writeFileSync(decoy, `${at(".worktrees", "feat-a", ".git")}\n`);
+    try {
+      expect((await hint("PostToolUseFailure", lock().replace("feat-a", name)))?.additionalContext).not.toContain("EnterWorktree with");
+    } finally {
+      fs.rmSync(decoy);
+    }
+  });
+
+  // A blocking open would stop this process too, so a writer opens the pipe after a while. It can only finish if a reader waits.
+  it("does not wait for a pipe in place of the gitdir file", async () => {
+    const admin = at(".git", "worktrees", "piped-admin");
+    fs.mkdirSync(admin);
+    execFileSync("mkfifo", [path.join(admin, "gitdir")], { env: gitFixtureEnv(base) });
+    const met = path.join(base, "reader-waited");
+    const writer = spawn("sh", ["-c", 'sleep 2; : > "$1"; : > "$2"', "sh", path.join(admin, "gitdir"), met], { stdio: "ignore", detached: true });
+    try {
+      expect((await hint("PostToolUseFailure", lock().replace("feat-a", "piped-admin")))?.additionalContext).toContain("worktree-manager.sh");
+      expect(fs.existsSync(met)).toBe(false);
+    } finally {
+      process.kill(-writer.pid!, "SIGKILL");
+      fs.rmSync(admin, { recursive: true });
+    }
+  });
+
+  it("takes linear time on a long line", async () => {
+    const start = performance.now();
+    expect(await hint("PostToolUse", `.git/worktrees/${"a".repeat(80_000)}`)).toBeUndefined();
+    expect(performance.now() - start).toBeLessThan(3_000); // a few ms; the backtracking pattern took seconds
   });
 
   it.each([

@@ -32,7 +32,7 @@ skill invocations and slash commands.
 | SendMessage / ListAgents | `send_message` (messaging specific subagent by `Recipient` conversation ID) / `manage_subagents` (`list`, `kill`, `kill_all`) |
 | TaskCreate / TaskGet / TaskList / TaskUpdate / TaskStop | `manage_subagents` (`kill`, `list`) / `manage_task` (`kill`, `list`, `status`) / Artifact task lists |
 | RemoteTrigger / PushNotification / ScheduleWakeup / CronCreate / CronDelete / CronList | `schedule` tool (supports one-shot timers with `DurationSeconds` and `TimerCondition`, or recurring cron via `CronExpression` with `MaxIterations`) |
-| EnterWorktree / ExitWorktree | No equivalent, and normally not needed: `worktree-manager.sh` creates the worktree itself. Only its exit code 75 asks for them (Claude Code's sandbox keeps `.git/worktrees` read-only). If that exit appears here, report the unsupported gate; do not commit on the main checkout |
+| EnterWorktree / ExitWorktree | No equivalent, and normally not needed: `worktree-manager.sh` creates the worktree itself. Only its exit code 75 asks for them, when a sandbox keeps `.git/worktrees` read-only. If that exit appears here, rerun the same command outside the sandbox, with approval where that is needed. Report the unsupported gate only if that is refused or not possible; do not commit on the main checkout |
 | Workflow scripts | Translate orchestration to native Antigravity tool calls; do not execute Claude tool calls as shell JavaScript |
 
 ## Domain agents

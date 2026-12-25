@@ -495,4 +495,4 @@ the [ADR-083 addendum](ADR-083-scoped-strong-model-consult-at-decision-gates.md)
 > [ADR-083 2026-11-10 addendum](ADR-083-scoped-strong-model-consult-at-decision-gates.md). The prices above are
 > still list prices; no spend figure is claimed.
 >
-> **Pin moved 2026-12-24 (#14551):** the pair is now 2.1.354 / 0.3.354 and `fable` still resolves to `claude-fable-5-2`.
+> **Pin moved 2026-12-25 (#14551):** the pair is now 2.1.354 / 0.3.354 and `fable` still resolves to `claude-fable-5-2`.

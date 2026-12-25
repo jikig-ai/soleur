@@ -67,8 +67,10 @@ From Claude Code 2.1.323 the sandbox mounts `<git-common-dir>/worktrees` read-on
 
 **Decision** (Ruled by CTO agent, 2026-12-23):
 
-- `worktree-manager.sh` probes the directory. It never compares versions, because the plugin also runs with older CLIs and outside a sandbox, where nothing changes. When the directory is read-only, `create`, `feature` and `switch` prepare the branch, print `SOLEUR_WORKTREE_ENTER_REQUIRED` with the next steps and exit 75. The new verb `adopt` then puts the entered worktree on the prepared branch. Cleanup is skipped before its first write.
-- Two directories hold worktrees now: `.worktrees/` and `.claude/worktrees/`. Find a worktree through `git worktree list`, never by building its path.
+- `worktree-manager.sh` probes the directory. It never compares versions, because the plugin also runs with older CLIs and outside a sandbox, where nothing changes. When the directory is read-only, `create`, `feature` and `switch` prepare the branch, print `SOLEUR_WORKTREE_ENTER_REQUIRED` with the next steps and exit 75. The new verb `adopt` then puts the entered worktree on the prepared branch. Commits already made on `worktree-<name>` move to the prepared branch by fast-forward; when that is not possible, `adopt` refuses and changes nothing. Cleanup is skipped before its first write in the repository.
+- `EnterWorktree` refuses a second worktree in one session, so the first printed step is `ExitWorktree` with `keep`.
+- The script hides `.claude/worktrees/` through `info/exclude` of the common directory. A changed `.gitignore` in the main checkout would block later pulls there.
+- Two directories hold worktrees now: `.worktrees/` and `.claude/worktrees/`. Find a worktree through `git worktree list`, never by building its path; `list`, `switch`, `copy-env` and a repeated `create` or `feature` do. `cleanup-merged` removes worktrees in `.worktrees/` only and skips the others in `.claude/worktrees/` with a line that names the path.
 - Hosted sessions allow `EnterWorktree` for a new name and for the path of a registered worktree in one of the two directories, and `ExitWorktree` only with `keep`. One function (`apps/web-platform/server/worktree-tools.ts`) gives the verdict in `canUseTool` and in a deny-only `PreToolUse` hook, because the CLI does not ask `canUseTool` for `{name}`.
 - A Bash call that fails on the read-only directory gets a hint that names the right call, so a session that resumes with unsaved work in an old worktree can commit it.
 

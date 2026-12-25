@@ -34,6 +34,16 @@ const printed = (text: string, re: RegExp): string => {
   return m[1];
 };
 
+// The steps that worktree-manager.sh prints, taken from its text.
+const ENTER = "SOLEUR_WORKTREE_ENTER_REQUIRED";
+const exitFirst = (text: string): Call => ({
+  name: "ExitWorktree",
+  input: JSON.parse(printed(text, /If this session already works in a worktree, call ExitWorktree with (\{.+?\}) first\./)) as Record<string, unknown>,
+});
+const goToRoot = (text: string) => bash(printed(text, /2\. In Bash, go to the workspace root: (cd .+)/));
+const enterPrinted = (text: string) => enter(printed(text, /3\. Call the EnterWorktree tool with (\{.+\})/));
+const adoptPrinted = (text: string) => bash(printed(text, /4\. In Bash: (bash .+ adopt .+)/));
+
 describe.skipIf(!SANDBOX_OK)("feature work in a hosted session (#14551)", () => {
   let root: string;
   let ws: string;
@@ -57,7 +67,7 @@ describe.skipIf(!SANDBOX_OK)("feature work in a hosted session (#14551)", () => 
     git(ws, "init", "-q", "-b", "main");
     git(ws, "config", "user.name", "Owner");
     git(ws, "config", "user.email", "owner@example.invalid");
-    writeFileSync(join(ws, ".gitignore"), ".worktrees\n.claude/worktrees/\n.origin.git\n");
+    writeFileSync(join(ws, ".gitignore"), ".worktrees\n.origin.git\n");
     git(ws, "add", ".");
     git(ws, "commit", "-qm", "one");
     git(ws, "init", "-q", "--bare", "-b", "main", join(ws, ".origin.git"));
@@ -138,15 +148,15 @@ describe.skipIf(!SANDBOX_OK)("feature work in a hosted session (#14551)", () => 
 
   it("create, enter, adopt, commit and push land on the feature branch, and main stays as it was", async () => {
     let create = "";
-    const readOnly = () => create.includes("SOLEUR_WORKTREE_ENTER_REQUIRED");
+    const readOnly = () => create.includes(ENTER);
     const { results, patch } = await session([
       bash(`${MANAGER} --no-install create feat-x 2>&1; echo "rc=$?"`),
       ([first]) => {
         create = first;
-        return bash(readOnly() ? printed(create, /1\. In Bash, go to the workspace root: (cd .+)/) : "cd .worktrees/feat-x");
+        return readOnly() ? goToRoot(create) : bash("cd .worktrees/feat-x");
       },
-      () => (readOnly() ? enter(printed(create, /2\. Call the EnterWorktree tool with (\{.+\})/)) : bash("true")),
-      () => bash(readOnly() ? printed(create, /3\. In Bash: (bash .+ adopt .+)/) : "true"),
+      () => (readOnly() ? enterPrinted(create) : bash("true")),
+      () => (readOnly() ? adoptPrinted(create) : bash("true")),
       commit("a1"),
       { name: "ExitWorktree", input: { action: "remove" } },
       bash("git branch --show-current"),
@@ -162,6 +172,8 @@ describe.skipIf(!SANDBOX_OK)("feature work in a hosted session (#14551)", () => 
     expect(git(ws, "log", "--format=%s", "main")).toBe("one");
     expect(git(ws, "log", "--format=%s", "origin/main")).toBe("one");
     expect(existsSync(join(ws, readOnly() ? ".claude/worktrees" : ".worktrees", "feat-x", "a1")), "`remove` must keep the files").toBe(true);
+    expect(git(ws, "status", "--porcelain", "--untracked-files=no"), "the main checkout stays clean").toBe("");
+    expect(git(ws, "check-ignore", ".claude/worktrees/feat-x/a1")).toContain("a1");
   }, 180_000);
 
   it("a new session continues an older worktree with unsaved work", async () => {
@@ -172,6 +184,7 @@ describe.skipIf(!SANDBOX_OK)("feature work in a hosted session (#14551)", () => 
       ([first]) => bash(first.includes("Read-only file system") ? "git add unsaved.txt && git commit -qm pre1; echo done" : "true"),
     ]);
 
+    log.expectRan("git add unsaved.txt");
     expect(results[0].includes("Read-only file system"), `CLI patch ${patch}: ${results[0]}`).toBe(patch >= 323);
     if (patch >= 323) {
       // The hint names the tool and the path the steps above used, and sends the shell to the root first.
@@ -180,6 +193,42 @@ describe.skipIf(!SANDBOX_OK)("feature work in a hosted session (#14551)", () => 
     }
     expect(git(ws, "log", "--format=%s", "-1", "pre")).toBe("pre1");
     expect(readFileSync(join(ws, ".worktrees", "pre", "unsaved.txt"), "utf8")).toBe("unsaved\n");
+  }, 180_000);
+
+  // One session, twice into a worktree: the second hand-over starts inside the first one.
+  it.each([
+    { second: "create feat-z", branch: "feat-z", dir: ".claude/worktrees/feat-z" },
+    { second: "switch older", branch: "older", dir: ".worktrees/older" },
+  ])("after one worktree, the printed steps lead to the next: $second", async ({ second, branch, dir }) => {
+    const first = `first-${branch}`;
+    if (branch === "older") git(ws, "worktree", "add", "-q", dir, "-b", branch);
+    const command = bash(`${MANAGER} --no-install ${second} 2>&1; echo "rc=$?"`);
+    let hosted = false;
+    const step = (next: (results: string[]) => Call): Step => (results) => (hosted ? next(results) : bash("true"));
+    const { results, patch } = await session([
+      bash(`${MANAGER} --no-install create ${first} 2>&1; echo "rc=$?"`),
+      ([create]) => {
+        hosted = create.includes(ENTER);
+        return hosted ? goToRoot(create) : bash("true");
+      },
+      step(([create]) => enterPrinted(create)),
+      step(([create]) => adoptPrinted(create)),
+      command, // 4: from inside the first worktree
+      step((r) => exitFirst(r[4])),
+      command, // 6: from the main checkout
+      step((r) => goToRoot(r[6])),
+      step((r) => enterPrinted(r[6])),
+      step((r) => (branch === "feat-z" ? adoptPrinted(r[6]) : bash("true"))),
+      (r) => (r[6].includes(ENTER) ? commit(branch) : bash(`cd ${ws}/.worktrees/${branch} && echo ${branch} > ${branch} && git add ${branch} && git commit -qm ${branch} && git push -q origin HEAD; echo "rc=$?"`)),
+    ]);
+
+    log.expectRan(second);
+    expect(hosted, `CLI patch ${patch}: ${results[0].slice(-600)}`).toBe(patch >= 323);
+    if (hosted) expect(results[6], results[6].slice(-600)).toContain("rc=75");
+    expect(results.at(-1), results.slice(4).join("\n---\n").slice(-3000)).toContain("rc=0");
+    expect(git(ws, "log", "--format=%s", "-1", `origin/${branch}`)).toBe(branch);
+    expect(existsSync(join(ws, hosted ? dir : `.worktrees/${branch}`, branch))).toBe(true);
+    expect(git(ws, "log", "--format=%s", "main")).toBe("one");
   }, 180_000);
 
   it("a worktree outside the workspace is refused", async () => {

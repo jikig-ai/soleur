@@ -34,7 +34,8 @@
 // `plugin-root-propagation-verify-in-image.sh`. Running on a dev machine/CI
 // runner is NOT authoritative per the ADR-079 capture-env==replay-env invariant.
 // Emits a one-line verdict JSON on stdout; exits non-zero on `does_not_propagate`
-// (fail-closed) so a CI gate reddens on a propagation regression.
+// (fail-closed) so a CI gate reddens on a propagation regression, and on
+// `harness_error`, which means that it cannot tell (`reason` says why).
 //
 // Auth: drives ONE real (paid) Haiku turn; ANTHROPIC_API_KEY must be exported.
 import { mkdirSync, realpathSync } from "node:fs";
@@ -159,8 +160,14 @@ try {
     }
   }
 
-  const refused = recorder.refused();
-  const setups = commandCalls().map(seenByCommand);
+  // Calls that say nothing about the property: a payload may hide an environment change, and a call that the shim refused never
+  // reached bubblewrap.
+  const calls = commandCalls();
+  const refused =
+    recorder.refused() ??
+    (recorder.calls().some(({ vendor }) => parseShimSetupArgv(vendor).includes("--args")) ? "args_payload" : null) ??
+    (calls.some(({ passed }) => passed === null) ? "shim_refused" : null);
+  const setups = calls.map(seenByCommand);
   if (refused || (setups.length === 0 && bashRequests > 0)) {
     emit("harness_error", { reason: refused ?? "bash_requested_but_no_sandbox_call", bashRequests });
     process.exit(1);

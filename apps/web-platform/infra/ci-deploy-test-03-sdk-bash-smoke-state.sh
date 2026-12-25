@@ -102,16 +102,27 @@ assert_sdk_bash_smoke() {
   sbs_check "SBS-2d" "the bounded DIAG bundle follows the page (every row carries trigger=sdk_smoke)" \
     "$([[ -n "$pg" && -n "$dg" && "$pg" -lt "$dg" && "$(grep -F 'SOLEUR_CANARY_SANDBOX_DIAG:' "$d/logger.txt" | grep -vc 'trigger=sdk_smoke' || true)" == 0 ]] && echo 0 || echo 1)" "page=$pg diag=$dg"
   # SBS-2e/2f: at least one Bash call ran without isolation. The line is the probe's own (pinned to its output by
-  # test/sdk-bash-probe-parity.test.ts); it takes the same page and soak reset, and still does not block the deploy.
-  local d2s
+  # test/sdk-bash-probe-parity.test.ts); it takes the same page and soak reset, and does not block a deploy while the gate is disarmed.
+  # Rows whose result depends on SDK_BASH_GATE_ARMED run one of two copies of ci-deploy.sh, one per value, never the shipped file: so
+  # arming the gate is a change of that one line and of no row here.
+  local d2s gate_dir gate_value disarmed armed
   d2s=$(mktemp -d)
+  gate_dir=$(mktemp -d)
+  assert_fixture_dir "$gate_dir"
+  for gate_value in 0 1; do
+    mkdir "$gate_dir/$gate_value"
+    cp "$(dirname "$DEPLOY_SCRIPT")/sdk-bash-verdict.sh" "$gate_dir/$gate_value/sdk-bash-verdict.sh"
+    sed -E "s/^(readonly SDK_BASH_GATE_ARMED=)[01]\$/\\1$gate_value/" "$DEPLOY_SCRIPT" > "$gate_dir/$gate_value/ci-deploy.sh"
+  done
+  disarmed="DEPLOY_SCRIPT='$gate_dir/0/ci-deploy.sh'"
+  armed="DEPLOY_SCRIPT='$gate_dir/1/ci-deploy.sh'"
   run_sbs_deploy "export SDK_BASH_SMOKE_STATE_FILE=\"$d2s/sb.json\"" >/dev/null 2>&1 || true
   sbs_check "SBS-2e/precondition" "the ledger holds one green before the bypass" \
     "$([[ "$(sbs_jq "$d2s/sb.json" '.consecutive_pass')" == 1 ]] && echo 0 || echo 1)" "state: $(cat "$d2s/sb.json" 2>/dev/null)"
   local bypass_line='SDK_BASH_RESULT {"verdict":"sdk_bash_smoke_failed","reason":"shim_bypassed userns_denied=0 proc_pid_count=7","coverage":"replay_only"}'
-  out=$(run_sbs_deploy "export SDK_BASH_SMOKE_STATE_FILE=\"$d2s/sb.json\"; export MOCK_SMOKE_OUT='$bypass_line'") && rc=0 || rc=$?
+  out=$(run_sbs_deploy "$disarmed; export SDK_BASH_SMOKE_STATE_FILE=\"$d2s/sb.json\"; export MOCK_SMOKE_OUT='$bypass_line'") && rc=0 || rc=$?
   d=$(sbs_dir "$out")
-  sbs_check "SBS-2e" "a bypassed shim is recorded as sdk_bash_smoke_failed with both fields, resets the soak, and the deploy still swaps" \
+  sbs_check "SBS-2e" "disarmed: a bypassed shim is recorded as sdk_bash_smoke_failed with both fields, resets the soak, and the deploy still swaps" \
     "$([[ "$rc" -eq 0 && "$out" == *"$swap_msg"* && "$(sbs_jq "$d2s/sb.json" '[.verdict,.reason,.coverage,.consecutive_pass,.consecutive_infra_error]|@tsv')" == $'sdk_bash_smoke_failed\tshim_bypassed userns_denied=0 proc_pid_count=7\treplay_only\t0\t0' ]] && echo 0 || echo 1)" \
     "rc=$rc state: $(cat "$d2s/sb.json" 2>/dev/null)"
   sbs_check "SBS-2f" "a bypassed shim pages with exactly one row in the alert's shape" \
@@ -518,17 +529,12 @@ PY2
     "$([[ "$(grep -A1 'state\.dispatched = true;' "$probe_src" | grep -c 'SDK_BASH_DISPATCHED' || true)" -ge 1 \
         && "$(grep -cF 'SDK_BASH_DISPATCHED' "$verdict_lib" || true)" -ge 1 \
         && "$(awk '/^run_sdk_bash_smoke\(\) \{/{f=1} f{print} f&&/^\}/{exit}' "$DEPLOY_SCRIPT" | grep -cF 'sdk_bash_map_result' || true)" -ge 1 ]] && echo 0 || echo 1)"
-  # SBS-13: the deploy gate for a bypassed shim. It ships DISARMED: every row says what an armed gate would have done, and nothing is
-  # blocked. The armed rows run a COPY of ci-deploy.sh with the one constant flipped, which is exactly the arming change.
-  local bypass_out="export MOCK_SMOKE_OUT='$bypass_line'" gate_dir gate_row armed gate_case gate_want gate_env
-  gate_dir=$(mktemp -d)
-  assert_fixture_dir "$gate_dir"
-  armed="DEPLOY_SCRIPT='$gate_dir/ci-deploy.sh'"
-  cp "$verdict_lib" "$gate_dir/sdk-bash-verdict.sh"
-  sed 's/^readonly SDK_BASH_GATE_ARMED=0$/readonly SDK_BASH_GATE_ARMED=1/' "$DEPLOY_SCRIPT" > "$gate_dir/ci-deploy.sh"
-  sbs_check "SBS-13a" "the gate ships disarmed: one readonly constant, 0, with no environment override; the armed copy differs in that line only" \
-    "$([[ "$(grep -cE '^readonly SDK_BASH_GATE_ARMED=0$' "$DEPLOY_SCRIPT" || true)" == 1 && "$(grep -cE 'SDK_BASH_GATE_ARMED=' "$DEPLOY_SCRIPT" || true)" == 1 \
-        && "$({ diff "$DEPLOY_SCRIPT" "$gate_dir/ci-deploy.sh" || true; } | grep -c '^[<>]' || true)" == 2 ]] && echo 0 || echo 1)"
+  # SBS-13: the deploy gate for a bypassed shim, on the two copies made for SBS-2e. Disarmed, every row says what an armed gate would
+  # have done and nothing is blocked; armed, only a bypass is blocked.
+  local bypass_out="export MOCK_SMOKE_OUT='$bypass_line'" gate_case gate_want gate_env
+  sbs_check "SBS-13a" "the gate is one readonly constant, 0 or 1, with no environment override; the disarmed and the armed copy differ in that line only" \
+    "$([[ "$(grep -cE '^readonly SDK_BASH_GATE_ARMED=[01]$' "$DEPLOY_SCRIPT" || true)" == 1 && "$(grep -cE 'SDK_BASH_GATE_ARMED[:=?+-]' "$DEPLOY_SCRIPT" || true)" == 1 \
+        && "$({ diff "$gate_dir/0/ci-deploy.sh" "$gate_dir/1/ci-deploy.sh" || true; } | grep '^[<>]' || true)" == $'< readonly SDK_BASH_GATE_ARMED=0\n> readonly SDK_BASH_GATE_ARMED=1' ]] && echo 0 || echo 1)"
   gate_row() { { grep -F 'SDK_BASH_SMOKE: verdict=' "$1/logger.txt" || true; } | sed -n 's/.* coverage=[^ ]* \(gate_armed=[01] would_block=[01]\) image_tag=.*/\1/p'; }
   # One case per verdict class: <name>|<would_block>|<extra env>. Disarmed AND armed, only shim_bypassed may ever block.
   local -a gate_cases=(
@@ -542,7 +548,7 @@ PY2
   )
   for gate_case in "${gate_cases[@]}"; do
     gate_want="${gate_case#*|}"; gate_env="${gate_want#*|}"; gate_want="${gate_want%%|*}"; gate_case="${gate_case%%|*}"
-    out=$(run_sbs_deploy "$gate_env") && rc=0 || rc=$?
+    out=$(run_sbs_deploy "$disarmed; $gate_env") && rc=0 || rc=$?
     d=$(sbs_dir "$out")
     sbs_check "SBS-13b/$gate_case" "disarmed: the deploy swaps and the row says gate_armed=0 would_block=$gate_want" \
       "$([[ "$rc" -eq 0 && "$out" == *"$swap_msg"* && "$(gate_row "$d")" == "gate_armed=0 would_block=$gate_want" && "$(sbs_count "$d/logger.txt" 'canary_shim_bypassed')" == 0 ]] && echo 0 || echo 1)" \

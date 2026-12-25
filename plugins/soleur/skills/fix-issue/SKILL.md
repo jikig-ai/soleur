@@ -154,7 +154,7 @@ bash "${CLAUDE_PLUGIN_ROOT}/skills/git-worktree/scripts/worktree-manager.sh" --y
 
 Exit code 75 is not a failure: do the steps it prints, then work in the directory `EnterWorktree` printed. Never use the fallback below for it.
 
-If `worktree-manager.sh` exits with another non-zero code (e.g., exit 128 "fatal: this operation must be run in a work tree" on bare repos where the script's internal `git fetch` fails), fall back to: `git worktree add .worktrees/bot-fix-<ISSUE_NUMBER>-<SLUG> -b bot-fix/<ISSUE_NUMBER>-<SLUG> origin/main`. Then `cd` into the worktree path printed by the script (or the fallback `.worktrees/` path).
+If it refuses the name, retry with a shorter slug. If `worktree-manager.sh` exits with another non-zero code (e.g., exit 128 "fatal: this operation must be run in a work tree" on bare repos where the script's internal `git fetch` fails), fall back to: `git worktree add .worktrees/bot-fix-<ISSUE_NUMBER>-<SLUG> -b bot-fix/<ISSUE_NUMBER>-<SLUG> origin/main`. Then `cd` into the worktree path printed by the script (or the fallback `.worktrees/` path).
 
 Derive `<SLUG>` from the issue title: lowercase, spaces to hyphens, strip non-alphanumeric characters, truncate to 40 characters.
 

@@ -3,16 +3,24 @@
 //
 // One payload, two ends of a single faithfulness pipeline (ADR-079 hybrid):
 //
-//   --capture  (CI only, PR3, creds-gated): put a bwrap-intercepting shim on
-//              PATH, import the REAL `buildAgentSandboxConfig`, feed that exact
-//              options object into the SDK `query()`, run one no-op Bash op so
-//              the SDK builds+spawns its real split-unshare bwrap argv, then
-//              snapshot the SETUP argv to the committed fixture. The argv is a
-//              pure function of (SDK version, sandbox config) — both in-tree —
-//              so re-capture on any change keeps the fixture from going stale.
+//   --capture  (creds-gated, only in the throwaway container started by
+//              scripts/sandbox-canary-verify-in-image.sh): there
+//              scripts/lib/in-image-bwrap-recorder.sh has removed the real
+//              bwrap and written an admin file (/etc/claude-code/
+//              managed-settings.json) that names a recorder as the CLI's sandbox
+//              binary; a bwrap on PATH is not used. `captureRecorder()` checks
+//              this before a model turn. Then import the REAL
+//              `buildAgentSandboxConfig`, feed that exact options object into the
+//              SDK `query()`, run one no-op Bash op per session (one without web
+//              access, one with) and write two fixtures:
+//              infra/sandbox-canary-argv.json (the SETUP argv that --replay runs)
+//              and infra/sandbox-captured-calls.json (every sandbox call of both
+//              sessions, read by tests only). Re-capture on any change of the SDK
+//              version or the sandbox config.
 //
-//   --verify   (CI, PR3): re-capture and byte-diff against the committed
-//              fixture; non-zero on drift (forces the dev to commit the refresh).
+//   --verify   (CI, same container): re-capture and byte-diff against both
+//              committed fixtures; non-zero on drift (forces the dev to commit
+//              the refresh).
 //
 //   --replay   (DEFAULT, deploy-time, PR2): read the committed fixture and run
 //              `bwrap <captured-setup-argv> -- true` INSIDE the running canary
@@ -676,8 +684,7 @@ export function runArgsFdTransportProbe(setupArgv) {
 // GH-hosted ubuntu-latest runner `/tmp` is a real directory (not a symlink like
 // macOS `/private/var` or `$RUNNER_TEMP`), so a fixed `/tmp`-rooted path is
 // realpath-stable and the captured argv is byte-reproducible for `--verify`.
-// SECURITY (review #5913 L2): unlike the shim dir (`mkdtemp`, unpredictable),
-// this root is GUESSABLE, and cleanup `rmSync`s it recursively. That is safe
+// SECURITY (review #5913 L2): this root is GUESSABLE, and cleanup `rmSync`s it recursively. That is safe
 // ONLY on a single-tenant, ephemeral runner (no second local user to pre-seed a
 // `/tmp/soleur-sandbox-canary` symlink). If `--capture`/`--verify` ever runs on a
 // shared or self-hosted runner, switch this to a per-run `mkdtemp` base and
@@ -2010,7 +2017,7 @@ async function runCapture(fixtureUrl, { verify = false } = {}) {
     result = await doCapture();
     webResult = result.ok ? await doCapture({ allowWebEgress: true }) : result;
   } catch (err) {
-    // Top-level catch (query()/import throw, shim-write error): route through a
+    // Top-level catch (query()/import throw): route through a
     // structured verdict so the in-surface probe fires on EVERY path.
     emitVerdict({
       verdict: "canary_infra_error",

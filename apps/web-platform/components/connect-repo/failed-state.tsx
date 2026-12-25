@@ -84,14 +84,12 @@ export const CREATE_FAILED_ERROR_CODE = "CREATE_FAILED" as const;
 // Partial because CLONE_UNKNOWN intentionally falls through to the
 // generic copy (same shape as legacy plain-stderr rows).
 const ERROR_COPY: Record<string, ErrorCopy> = {
-  // #8211 quiet-window: a planned, short maintenance window — not a failure of the user's project.
+  // #8211 quiet-window: new work is paused — not a failure of the user's project. Like QUIET_WINDOW_MESSAGE in
+  // server/quiet-window.ts, the copy names no duration: a pause can last hours.
   [QUIET_WINDOW_CODE]: {
-    headline: "Soleur is briefly paused for maintenance",
-    body: "We're not starting new projects for a few minutes. Nothing was created or changed, and your existing work is safe.",
-    steps: [
-      "Wait a few minutes.",
-      "Then click Try Again.",
-    ],
+    headline: "Soleur isn't starting new projects right now",
+    body: "Nothing was created or changed, and your existing work is safe.",
+    steps: ["Please try again later."],
     primaryCta: { label: "Try Again", action: "retry" },
   },
   // POST /api/repo/setup and /api/repo/create refuse with this one code whenever the caller's GitHub

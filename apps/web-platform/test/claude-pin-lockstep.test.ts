@@ -16,7 +16,8 @@ import path from "node:path";
 //     that reads it), the Dockerfile `npm install -g @anthropic-ai/claude-code@…`
 //     and this app's package.json name the same claude-code version
 //     (adhoc-npm-install-pin-table only checks the first is an exact semver,
-//     deliberately not which one);
+//     deliberately not which one); any other Dockerfile of this app that
+//     installs the CLI is listed in LAGGING_CLI_SITES with its own version;
 //   - every `@anthropic-ai/claude-agent-sdk*` entry in the pen-cli lock equals
 //     this app's SDK pin, and the pen-cli override names it.
 //
@@ -43,6 +44,13 @@ const DIGEST_ASSET =
   "plugins/soleur/skills/operator-digest/assets/operator-digest.workflow.yml";
 const DRIFT_WORKFLOW = ".github/workflows/scheduled-marketplace-drift.yml";
 const DOCKERFILE = "apps/web-platform/Dockerfile";
+// Dockerfiles whose CLI is behind the app's pin on purpose. The version is checked, so a change of it is a change here too.
+const LAGGING_CLI_SITES: Readonly<Record<string, { version: string; why: string }>> = {
+  "apps/web-platform/infra/cf-sandbox-trial/worker/Dockerfile": {
+    version: "2.1.321",
+    why: "a synthetic trial that is not paired with production (#14551)",
+  },
+};
 const PEN_CLI_DIR = "plugins/soleur/skills/pencil-setup/scripts/pen-cli";
 
 const EXPECTED_CARRIERS: readonly string[] = [
@@ -111,6 +119,24 @@ function exactlyOne(text: string, re: RegExp, what: string): string {
   const all = [...text.matchAll(re)];
   expect(all.length, `expected exactly one ${what}`).toBe(1);
   return all[0][1];
+}
+
+function appDockerfiles(dir = "apps/web-platform"): string[] {
+  return readdirSync(path.join(REPO_ROOT, dir), { withFileTypes: true }).flatMap((e) => {
+    if (e.isDirectory()) return /^(node_modules|\.next|\.terraform)$/.test(e.name) ? [] : appDockerfiles(`${dir}/${e.name}`);
+    return /^(.+\.)?dockerfile(\.(?!test\.).+)?$/i.test(e.name) ? [`${dir}/${e.name}`] : [];
+  });
+}
+
+// The version of every claude-code mention outside comments; one that is neither exact nor a single ARG/ENV default is "unresolved".
+function cliVersions(dockerfile: string): string[] {
+  const text = dockerfile.replace(/^\s*#.*$/gm, "");
+  return [...text.matchAll(/@anthropic-ai\/claude-code(?![\w-])(?:@([^\s"'\\;&|]+))?/g)].map(([, spec = ""]) => {
+    const name = /^\$\{?(\w+)\}?$/.exec(spec)?.[1];
+    const defaults = name ? [...text.matchAll(new RegExp(String.raw`^\s*(?:ARG|ENV)\s+${name}(?:=|\s+)["']?([^\s"']+)`, "gm"))] : [];
+    const version = name ? (defaults.length === 1 ? defaults[0][1] : "") : spec;
+    return /^\d+\.\d+\.\d+$/.test(version) ? version : "unresolved";
+  });
 }
 
 const tagTuple = (tag: string): number[] => tag.slice(1).split(".").map(Number);
@@ -260,6 +286,28 @@ describe("claude pin lockstep (#12102)", () => {
       "Dockerfile claude-code install",
     );
     expect({ CLI_VERSION: cli, Dockerfile: docker }).toEqual({ CLI_VERSION: pinned, Dockerfile: pinned });
+  });
+
+  it("positive control: the Dockerfile reader resolves literal and ARG pins and refuses anything else", () => {
+    expect(cliVersions("# @anthropic-ai/claude-code@2.1.1\nRUN npm install -g @anthropic-ai/claude-code@2.1.354")).toEqual(["2.1.354"]);
+    expect(cliVersions('ARG V=2.1.321\nRUN npm i -g "@anthropic-ai/claude-code@${V}"')).toEqual(["2.1.321"]);
+    expect(cliVersions("RUN npm i -g @anthropic-ai/claude-code")).toEqual(["unresolved"]);
+    expect(cliVersions("RUN npm i -g @anthropic-ai/claude-code@latest")).toEqual(["unresolved"]);
+    expect(cliVersions("ARG V=2.1.321\nARG V=2.1.354\nRUN npm i -g @anthropic-ai/claude-code@$V")).toEqual(["unresolved"]);
+  });
+
+  it("every Dockerfile of this app that installs the CLI is on the app's pin or is a listed lag at its listed version", () => {
+    const pinned: string = JSON.parse(read("apps/web-platform/package.json")).dependencies["@anthropic-ai/claude-code"];
+    const found = Object.fromEntries(
+      appDockerfiles()
+        .map((file) => [file, cliVersions(read(file))] as const)
+        .filter(([, versions]) => versions.length > 0),
+    );
+    const lagging = Object.entries(LAGGING_CLI_SITES).map(([file, { version }]) => [file, [version]]);
+    expect(
+      found,
+      "a CLI pin in a Dockerfile changed, appeared or disappeared: put it on the app's pin, or edit LAGGING_CLI_SITES with the reason",
+    ).toEqual({ [DOCKERFILE]: [pinned], ...Object.fromEntries(lagging) });
   });
 
   it("positive control: the CLI/SDK pairing rule refuses an unpaired, re-lined or ranged pin", () => {

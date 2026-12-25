@@ -1,6 +1,14 @@
 // The real-SDK suites prove that their command ran through OUR bwrap shim (test/helpers/bwrap-log.ts). This file proves the proof: the
 // wrapper records and starts what it says, the installer never touches a person's machine, CI installs it wherever the suites run, and
-// no file starts the real SDK without being listed here.
+// every file under test/, scripts/ and infra/ that names the SDK package in code, or starts a `claude` binary, has a row here.
+//
+// What the census cannot see:
+//   - a suite that reaches the SDK only through a module of server/, lib/ or app/ (test/sdk-query-sites.test.ts lists those modules) or
+//     through a listed file under another name (it starts a listed script, or imports a helper that re-exports the SDK),
+//   - a package or binary name that is put together at run time or read from the environment (`$CLAUDE_BIN`),
+//   - a file with the mock of the SDK whose child process loads the real one by package name,
+//   - other languages, files without an extension, and files outside those three directories,
+//   - whether a row's class is true. "wrapper" rows are checked for `expectRan`, once per file; "no session" rows only for an import.
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
@@ -217,8 +225,14 @@ describe("CI installs the wrapper before it runs the suites", () => {
 
 // ---- every file that starts the real SDK -----------------------------------------------------------------------------------------
 
-type Class = "wrapper" | "own admin file" | "unshimmed";
-/** `unshimmed` needs its reason. A new file that starts the real SDK goes here, normally as "wrapper". */
+/**
+ * - wrapper: its command runs through test/helpers/bwrap-test-wrapper.sh, and it asserts that (`expectRan`).
+ * - own admin file: another admin file selects the shim, or a recorder in front of it.
+ * - unshimmed: it starts a session without either; `why` says what makes that right.
+ * - no session: it names the package or the binary and starts no session; `why` says what it does with the name.
+ */
+type Class = "wrapper" | "own admin file" | "unshimmed" | "no session";
+/** A new file that starts the real SDK goes here, normally as "wrapper". Every class but the first two needs its reason. */
 const REAL_SDK_FILES: Record<string, { class: Class; why?: string }> = {
   "test/agent-sandbox-credential-deny-behavioural.test.ts": { class: "wrapper" },
   "test/broker-mechanism-spike.test.ts": { class: "wrapper" },
@@ -232,7 +246,7 @@ const REAL_SDK_FILES: Record<string, { class: Class; why?: string }> = {
   "scripts/remeasure-sdk-sandbox-network-cache.sh": { class: "own admin file" },
   "scripts/sandbox-canary.mjs": { class: "own admin file" },
   "test/helpers/netns-egress-harness.mts": { class: "own admin file" },
-  "test/sandbox-capture.test.ts": { class: "own admin file", why: "unit rows of the capture: it stops before the SDK is loaded" },
+  "test/sandbox-capture.test.ts": { class: "own admin file", why: "unit rows of the capture and of the plugin-root probe, on a stand-in SDK" },
   "test/sandbox-network-access-runtime.test.ts": { class: "own admin file" },
   "test/sandbox-network-cache-verdict.test.ts": { class: "own admin file", why: "unit rows of the harness: they load a stand-in SDK" },
   "scripts/dev-probe-approval-gate.ts": { class: "unshimmed", why: "a developer's probe of the approval callback, run by hand" },
@@ -241,20 +255,78 @@ const REAL_SDK_FILES: Record<string, { class: Class; why?: string }> = {
   "test/canusertool-caching.test.ts": { class: "unshimmed", why: "asks for Read only: Bash is disallowed" },
   "test/model-relay-cli-traffic.test.ts": { class: "unshimmed", why: "watches where the CLI connects; the stub answers with text, so no Bash runs" },
   "test/infra/egress-chain/sdk-sandbox-driver.mts": { class: "unshimmed", why: "measures the egress chain, not the sandbox's masks" },
+  "test/agent-auth-cli-contract.test.ts": { class: "unshimmed", why: "reads the CLI's answer to a refused login: no model turn, so no Bash runs" },
+  "test/server/inngest/claude-cli-pin-knows-models.test.ts": { class: "unshimmed", why: "reads which model the CLI asks for; the stub answers with text, so no Bash runs" },
+  "infra/lib/sdk-bash-probe.mjs": {
+    class: "own admin file",
+    why: "runs in the production image, whose admin file names the shim; its verdict passes only when every call shows the shim's effect from inside the sandbox (shimEvidence)",
+  },
+  "scripts/sandbox-canary-verify-in-image.sh": { class: "own admin file", why: "starts the capture after scripts/lib/in-image-bwrap-recorder.sh" },
+  "scripts/real-sdk-ask-probe.sh": { class: "unshimmed", why: "starts scripts/dev-probe-destroy-ask.ts, which has its own row" },
+  "scripts/sdk-bump-sandbox-gate.sh": { class: "own admin file", why: "starts the capture, which stops unless its recorders are in place" },
+  "infra/cf-sandbox-trial/worker/src/probes.mjs": { class: "no session", why: "asks the CLI for its version" },
+  "scripts/real-sdk-ask-probe.test.sh": { class: "no session", why: "writes a lockfile fixture" },
+  "scripts/sdk-bump-sandbox-gate.test.sh": { class: "no session", why: "writes a lockfile fixture" },
+  "test/agent-sandbox-seccomp-selector.test.ts": { class: "no session", why: "searches the sources for the name" },
+  "test/approval-guard1-mutation.test.sh": { class: "no session", why: "rewrites an import line in a copy" },
+  "test/approval/decide-boundary.test.ts": { class: "no session", why: "searches import graphs for the name" },
+  "test/claude-pin-lockstep.test.ts": { class: "no session", why: "compares versions; stand-in binaries print them" },
+  "test/dockerfile-vitest-version-pin.test.ts": { class: "no session", why: "reads the package list" },
+  "test/egress-audit-agent-surface-absence.test.ts": { class: "no session", why: "searches the sources for the name" },
+  "test/helpers/vendored-bwrap-tail.ts": { class: "no session", why: "reads the bytes of the vendored binaries" },
+  "test/model-relay-wiring.test.ts": { class: "no session", why: "keeps the real module but replaces `query`" },
+  "test/plugin-pretooluse-hooks-web-parity.test.ts": { class: "no session", why: "source text for its own detector" },
+  "test/remeasure-sdk-sandbox-network-cache.test.sh": { class: "no session", why: "runs the script on a stand-in SDK, harness and binary" },
+  "test/sandbox-canary.test.ts": { class: "no session", why: "compares the pin with the fixture; its live arm runs bwrap itself, without the SDK" },
+  "test/sandbox-startup-classifier.test.ts": { class: "no session", why: "reads the bytes of the vendored binaries" },
+  "test/sandbox-vendored-argv-tail.test.ts": { class: "no session", why: "reads the bytes of the vendored binaries" },
+  "test/sdk-query-sites.test.ts": { class: "no session", why: "searches the sources for the name" },
+  "test/server/cron-no-byok-lease-sweep.test.ts": { class: "no session", why: "source text for its own detector" },
+  "test/server/inngest/cron-bug-fixer.test.ts": { class: "no session", why: "`spawn` is mocked" },
+  "test/server/inngest/cron-claude-eval-mcp-flags.test.ts": { class: "no session", why: "`spawn` is mocked" },
+  "test/server/inngest/cron-claude-eval-substrate-exit.test.ts": { class: "no session", why: "starts a stand-in binary" },
+  "test/server/inngest/execution-placement.test.ts": { class: "no session", why: "source text for its own detector" },
 };
 
 const SELF = "test/bwrap-test-wrapper.test.ts";
-const MOCKS_SDK = /vi\.(?:do)?[mM]ock\(\s*["']@anthropic-ai\/claude-agent-sdk["']/;
+const PKG = String.raw`["'\`]@anthropic-ai/claude-agent-sdk(?:/[\w./-]+)?["'\`]`;
+const NAMES_SDK = /@anthropic-ai\/claude-agent-sdk|["'`]claude-agent-sdk/;
+const MOCKS_SDK = new RegExp(String.raw`vi\.(?:do)?[mM]ock\(\s*${PKG}`);
+/** The real module next to its mock: importActual, an unmock, or a mock factory that takes the original. */
+const KEEPS_REAL_SDK = new RegExp(
+  String.raw`importActual\s*(?:<[^(]*>)?\(\s*${PKG}|[uU]nmock\(\s*${PKG}|[mM]ock\(\s*${PKG}\s*,\s*(?:async\s*)?\(?\s*\w+\s*\)?\s*=>`,
+);
+const CLI_STARTS = [
+  /\.bin\/claude\b/,
+  /(?<![\w.\/-])claude["']?\s+-{1,2}[a-z]/, // a command line: claude -p
+  /\/claude["']?\s+-{1,2}[a-z]/, // the same with a path
+];
+/** A string that is `claude` or ends in `/claude`, in a file that starts processes. */
+const CLI_LITERAL = /["'`](?:[^"'`\s]*\/)?claude["'`]/;
+const STARTS_PROCESSES = /child_process|\bBun\.spawn|\bexeca\b|\bnode-pty\b/;
 
-/** Does this source start the real SDK: its `query`, the canary's `doCapture`, or the network-cache harness? */
-function startsRealSdk(path: string, src: string): boolean {
-  const code = src.replace(/^\s*(?:\/\/|#|\*).*$/gm, "");
-  if (/\bnetns-egress-harness\.m[tj]s\b/.test(code) || path.endsWith("netns-egress-harness.mts")) return !path.endsWith(".test.sh");
-  if (/^import\s*\{[^}]*\bdoCapture\b[^}]*\}\s*from/m.test(code)) return true;
-  if (MOCKS_SDK.test(code)) return false;
-  if (/^import\s*\{[^}]*(?<!type )\bquery\b[^}]*\}\s*from\s*["']@anthropic-ai\/claude-agent-sdk["']/m.test(code)) return true;
-  return /\bquery\b[^;]*\bawait import\(\s*(?:["']@anthropic-ai\/claude-agent-sdk["']|SDK_PACKAGE)\s*\)/.test(code);
+/** Source without comment lines and without references to the SDK that TypeScript erases. */
+function runtimeCode(src: string): string {
+  return src
+    .replace(/^\s*(?:\/\/|#|\*).*$/gm, "")
+    .replace(/^\s*\/\*.*\*\/\s*$/gm, "")
+    .replace(new RegExp(String.raw`\b(?:import|export)\s+type\b[^;"'\`]*\bfrom\s*${PKG}`, "g"), "")
+    .replace(new RegExp(String.raw`\bimport\s*\{(?:\s*type\s+[\w$]+(?:\s+as\s+[\w$]+)?\s*,?)+\s*\}\s*from\s*${PKG}`, "g"), "")
+    .replace(new RegExp(String.raw`\btypeof\s+import\(\s*${PKG}\s*\)`, "g"), "")
+    .replace(new RegExp(String.raw`\bimport\(\s*${PKG}\s*\)\.[A-Z]`, "g"), "");
 }
+
+/** Must this file have a row: does it name the SDK, the `claude` binary, the canary's capture or the network-cache harness? */
+function needsRow(path: string, src: string): boolean {
+  const code = runtimeCode(src);
+  if (/\bnetns-egress-harness\.m[tj]s\b/.test(code) || path.endsWith("netns-egress-harness.mts")) return true;
+  if (/\bdoCapture\b/.test(code) || /sandbox-canary\.mjs["'\s,]*--(?:capture|verify)\b/.test(code)) return true;
+  if (CLI_STARTS.some((re) => re.test(code)) || (STARTS_PROCESSES.test(code) && CLI_LITERAL.test(code))) return true;
+  return NAMES_SDK.test(code) && (!MOCKS_SDK.test(code) || KEEPS_REAL_SDK.test(code));
+}
+
+/** An import of the SDK that runs. */
+const IMPORTS_SDK = new RegExp(String.raw`^(?:import|export)\b[^;"'\`]*${PKG}|\b(?:import|require)\(\s*(?:require\.resolve\(\s*)?${PKG}`, "m");
 
 function sources(dir: string): string[] {
   return readdirSync(join(APP_ROOT, dir), { withFileTypes: true }).flatMap((e) => {
@@ -264,12 +336,12 @@ function sources(dir: string): string[] {
   });
 }
 
-describe("census of the files that start the real SDK", () => {
-  const all = [...sources("test"), ...sources("scripts")].filter((p) => p !== SELF);
+describe("census of the files that name the real SDK or CLI", () => {
+  const all = ["test", "scripts", "infra"].flatMap(sources).filter((p) => p !== SELF);
 
   it("lists every one of them, and nothing else", () => {
     expect(all.length).toBeGreaterThan(500);
-    expect(all.filter((p) => startsRealSdk(p, read(p))).sort()).toEqual(Object.keys(REAL_SDK_FILES).sort());
+    expect(all.filter((p) => needsRow(p, read(p))).sort()).toEqual(Object.keys(REAL_SDK_FILES).sort());
   });
 
   it("sees each way to start it, and ignores a type, a mock and a comment", () => {
@@ -281,21 +353,49 @@ describe("census of the files that start the real SDK", () => {
       `const { query } = await import("${sdk}");`,
       `import { doCapture } from "../scripts/sandbox-canary.mjs";`,
       `spawnSync("tsx", ["test/helpers/netns-egress-harness.mts"]);`,
+      `import * as sdk from "${sdk}";\nsdk.query({});`,
+      `const sdk = await import("${sdk}");`,
+      `import("${sdk}").then((m) => m.query({}));`,
+      `const { query } = await import(require.resolve("${sdk}"));`,
+      `const PKG = "${sdk}";\nconst { query } = await import(PKG);`,
+      `import { startup } from "${sdk}";`,
+      `import { type Options, unstable_v2_createSession } from "${sdk}";`,
+      `import { query } from "${sdk}/sdk.mjs";`,
+      `export { query } from "${sdk}";`,
+      `vi.mock("${sdk}", () => ({ query: vi.fn() }));\nconst real = await vi.importActual("${sdk}");`,
+      `vi.mock("${sdk}", async (importOriginal) => ({ ...(await importOriginal()) }));`,
+      `const { doCapture } = await import("../scripts/sandbox-canary.mjs");`,
+      `spawnSync("bun", ["scripts/sandbox-canary.mjs", "--capture"]);`,
+      `import { spawnSync } from "node:child_process";\nspawnSync("claude", ["-p", "hi"]);`,
+      `import { spawn } from "node:child_process";\nconst bin = join(dir, "claude");\nspawn(bin, []);`,
+      `spawnSync("node_modules/.bin/claude", ["-p", "hi"]);`,
+      `execSync("claude --print hi");`,
+      `vi.mock("${sdk}", () => ({ query: vi.fn() }));\nexecSync("/usr/local/bin/claude -p hi");`,
+      `claude -p hi`,
+      `"$dir/claude" -p hi`,
     ]) {
-      expect(startsRealSdk("test/new.test.ts", src), src).toBe(true);
+      expect(needsRow("test/new.test.ts", src), src).toBe(true);
     }
     for (const src of [
       `import type { SDKMessage } from "${sdk}";`,
-      `import { tool } from "${sdk}";`,
+      `import type * as Sdk from "${sdk}";\nlet q: Sdk.Query;`,
+      `import { type Query, type Options as O } from "${sdk}";`,
+      `let q: typeof import("${sdk}");\nlet m: import("${sdk}").SDKMessage;`,
+      `const author = "app/claude";`,
+      `cp x ~/.claude/settings.json`,
       `// import { query } from "${sdk}";`,
       `import { query } from "${sdk}";\nvi.mock("${sdk}", () => ({ query: vi.fn() }));`,
     ]) {
-      expect(startsRealSdk("test/new.test.ts", src), src).toBe(false);
+      expect(needsRow("test/new.test.ts", src), src).toBe(false);
     }
   });
 
-  it("gives a reason for each unshimmed file", () => {
-    for (const [path, row] of Object.entries(REAL_SDK_FILES)) if (row.class === "unshimmed") expect(row.why, path).toBeTruthy();
+  it("gives a reason for each file that is not shimmed, and a file without a session does not import the SDK", () => {
+    for (const [path, row] of Object.entries(REAL_SDK_FILES)) {
+      if (row.class === "unshimmed" || row.class === "no session") expect(row.why, path).toBeTruthy();
+      if (row.class === "no session") expect(IMPORTS_SDK.test(runtimeCode(read(path))), `${path} imports the SDK`).toBe(false);
+    }
+    expect(IMPORTS_SDK.test(runtimeCode(read("infra/lib/sdk-bash-probe.mjs")))).toBe(true);
   });
 
   it("every wrapper suite asserts on its own command, and none puts a shim on PATH", () => {

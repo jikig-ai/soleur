@@ -9,7 +9,7 @@ set -euo pipefail
 [[ $# -gt 0 ]] || { echo "usage: run-with-test-bwrap-wrapper.sh <command> [args...]" >&2; exit 2; }
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-layer="$(mktemp -d)"
+layer="$(mktemp -d -p /tmp)" # not TMPDIR: the installer refuses /dev, so /dev/shm too
 trap 'rm -rf -- "$layer"' EXIT
 # As the top layer it also gives /etc its mode, and mktemp made it 0700.
 chmod 0755 "$layer"

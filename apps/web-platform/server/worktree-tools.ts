@@ -33,18 +33,30 @@ export type WorktreeToolDecision = { behavior: "allow" } | { behavior: "deny"; r
 
 const deny = (reason: string, message: string): WorktreeToolDecision => ({ behavior: "deny", reason, message });
 
-/** `gitdir: <path>` of a linked worktree's `.git` file, made absolute. Null when it is not one. */
-function readGitdirPointer(worktree: string): string | null {
-  // The agent can write this file. One open, then only the handle, so what is checked is what is read; a symlink fails the open,
-  // and a pipe cannot block it.
-  const fd = fs.openSync(path.join(worktree, ".git"), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+// Longer than any path (PATH_MAX is 4096), so no real pointer is cut.
+const MAX_POINTER_BYTES = 8192;
+
+/**
+ * Text of a small regular file, or null. The agent can write some of these files, and this runs in the server process, which every
+ * session on the host shares. One open, then only the handle, so what is checked is what is read: a symlink fails the open, a pipe
+ * cannot block it, and a huge file is not read.
+ */
+function readPointerFile(file: string): string | null {
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
   try {
     if (!fs.fstatSync(fd).isFile()) return null;
-    const match = /^gitdir: (.+)\n?$/.exec(fs.readFileSync(fd, "utf8"));
-    return match ? path.resolve(worktree, match[1]) : null;
+    const buf = Buffer.alloc(MAX_POINTER_BYTES + 1);
+    const length = fs.readSync(fd, buf, 0, buf.length, 0);
+    return length > MAX_POINTER_BYTES ? null : buf.toString("utf8", 0, length);
   } finally {
     fs.closeSync(fd);
   }
+}
+
+/** `gitdir: <path>` of a linked worktree's `.git` file, made absolute. Null when it is not one. */
+function readGitdirPointer(worktree: string): string | null {
+  const match = /^gitdir: (.+)\n?$/.exec(readPointerFile(path.join(worktree, ".git")) ?? "");
+  return match ? path.resolve(worktree, match[1]) : null;
 }
 
 /**
@@ -62,7 +74,9 @@ export function registeredWorktree(candidate: string, workspacePath: string): st
     if (!pointer) return null;
     const admin = fs.realpathSync(pointer);
     if (path.dirname(admin) !== path.join(workspace, ".git", "worktrees")) return null;
-    const back = path.resolve(admin, fs.readFileSync(path.join(admin, "gitdir"), "utf8").trim());
+    const target = readPointerFile(path.join(admin, "gitdir"));
+    if (!target) return null;
+    const back = path.resolve(admin, target.trim());
     return fs.realpathSync(path.dirname(back)) === real && path.basename(back) === ".git" ? real : null;
   } catch {
     return null; // missing, unreadable or a symlink loop: not a worktree that we can vouch for
@@ -107,11 +121,26 @@ export function createWorktreeToolGuardHook(workspacePath: string): HookCallback
   };
 }
 
-// git quotes the path or prints it bare, absolute or relative; the reason is on the same line.
-const READ_ONLY_ADMIN_RE = /\.git\/worktrees\/([A-Za-z0-9._-]+)[^\n]*Read-only file system/;
+const READ_ONLY_MESSAGE = "Read-only file system";
+const ADMIN_NAME_RE = /\.git\/worktrees\/([A-Za-z0-9._-]+)/;
 // The sandbox puts device files such as .bash_profile and .mcp.json into the session's directory; `git add -A` stops at the first.
 const STAND_IN_FILE_RE = /^error: \S+: can only add regular files, symbolic links or git-directories$/m;
 const MAX_SCAN_CHARS = 200_000;
+
+/**
+ * The admin directory in git's read-only error, or null. git quotes the path or prints it bare, absolute or relative; the reason is
+ * on the same line. Two steps instead of one pattern: a pattern for the whole line backtracks quadratically on a long one.
+ */
+function readOnlyAdminName(text: string): string | null {
+  for (const line of text.split("\n")) {
+    const match = ADMIN_NAME_RE.exec(line.slice(0, Math.max(0, line.lastIndexOf(READ_ONLY_MESSAGE))));
+    if (match) return match[1];
+  }
+  return null;
+}
+
+// EnterWorktree refuses a second worktree, and Bash resets a `cd` out of the entered one.
+const LEAVE_FIRST = 'If this session already works in a worktree, call ExitWorktree with {"action": "keep"} first.';
 
 /** What to tell the agent after this Bash output, or null. */
 export function worktreeEnterHint(output: string, workspacePath: string): string | null {
@@ -122,24 +151,26 @@ export function worktreeEnterHint(output: string, workspacePath: string): string
       "They are not part of the repository. Stage your own files by name with `git add <path>`, not with `git add -A` or `git add .`."
     );
   }
-  const match = READ_ONLY_ADMIN_RE.exec(text);
-  if (!match) return null;
+  const name = readOnlyAdminName(text);
+  if (!name) return null;
   const root = JSON.stringify(workspacePath);
   let existing: string | null = null;
   try {
-    const gitdir = fs.readFileSync(path.join(workspacePath, ".git", "worktrees", match[1], "gitdir"), "utf8").trim();
-    existing = registeredWorktree(path.dirname(gitdir), workspacePath);
+    const gitdir = name === "." || name === ".." ? null : readPointerFile(path.join(workspacePath, ".git", "worktrees", name, "gitdir"));
+    if (gitdir) existing = registeredWorktree(path.dirname(gitdir.trim()), workspacePath);
   } catch {
     // no such worktree: the failed command tried to create it
   }
   if (existing) {
     return (
       "This sandbox keeps .git/worktrees read-only, so git can commit only in a worktree that the session has entered. " +
+      `${LEAVE_FIRST} ` +
       `Nothing is lost: run \`cd ${root}\` in Bash first, then call EnterWorktree with {"path": ${JSON.stringify(existing)}}, and repeat the git command there.`
     );
   }
   return (
     "This sandbox keeps .git/worktrees read-only, so `git worktree add` and `git worktree remove` cannot work. " +
+    `${LEAVE_FIRST} ` +
     `To start a branch, run the git-worktree skill's worktree-manager.sh from ${root} and follow the steps that it prints. Leave finished worktrees in place.`
   );
 }

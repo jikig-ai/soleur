@@ -1075,7 +1075,8 @@ SDK_BASH_SMOKE_STATE_FILE="${SDK_BASH_SMOKE_STATE_FILE:-/mnt/data/ci-deploy-sdk-
 readonly SDK_BASH_SMOKE_LEDGER_STAMP="sdk-bash-smoke-shim"
 # The deploy gate for ONE smoke verdict: `sdk_bash_smoke_failed` with a `shim_bypassed` reason, i.e. Bash works in the new image but
 # without its isolation. 0 = the smoke row says what the gate would have done (`would_block=`) and the deploy goes on; 1 = the canary
-# is rolled back. A constant, so a host environment cannot arm or disarm it. When to set it to 1: #10548, step 1.
+# is rolled back. A constant: this value is not read from the environment. It decides only what happens after a verdict; a smoke that
+# is skipped (the ledger-alias check below) or finds no probe gives no failed verdict to act on. When to set it to 1: #10548, step 1.
 readonly SDK_BASH_GATE_ARMED=0
 # The probe baked into the image (Dockerfile `COPY --from=builder /app/infra/lib/sdk-bash-probe.mjs`). An image that predates
 # it is `smoke_infra_error reason=probe_absent`; test/sdk-bash-probe-parity.test.ts pins this path to the Dockerfile COPY.

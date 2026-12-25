@@ -117,6 +117,7 @@ No override was used. The three-day floor had lapsed (0.3.354 published 2026-12-
 | `broker-mechanism-spike.test.ts`, `agent-auth-cli-contract.test.ts` | pass |
 | Host git after a sandboxed Bash turn (#13347) | accepted: `alternates` absent or an empty single-link file |
 | Session written by 0.3.354, resumed on 0.3.321, then on 0.3.354 again | both resume with the whole history |
+| Chat that entered a worktree on 0.3.354, resumed on 0.3.354 and on 0.3.321 | both keep the history, stand in the worktree on the feature branch, commit and push. The transcript moves to the worktree's own folder under `projects/`; account erasure covers that folder too |
 | Bash input field `allowed_domains`, new in this SDK | ignored in our permission mode: the same refusal with and without it, and nothing reaches the host |
 | Needless Bash prompts (changelog 2.1.354) | a fix that removes prompts. It does apply to us now, because our API address is the loopback relay; the 495 approval commands of 1b.4 ran against a loopback address too |
 | `engine-contract-probe.sh` (pen-cli) | second run green, 145 checks. The first stopped after 127 passes on a missing file, cause not established |

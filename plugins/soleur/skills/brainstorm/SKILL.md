@@ -599,8 +599,8 @@ Do NOT record a "skipped" outcome and proceed — the only terminal states are `
    **IMPORTANT:** All subsequent work for this feature should happen in the worktree, not the main repository. Announce the switch clearly to the user.
 
 9. **Announce:**
-   - If using existing issue: "Spec saved. **Using existing issue: #N.** Now working in worktree: `.worktrees/feat-<name>`. Use `skill: soleur:plan` to create tasks."
-   - If created new issue: "Spec saved. GitHub issue #N created. **Now working in worktree:** `.worktrees/feat-<name>`. Use `skill: soleur:plan` to create tasks."
+   - If using existing issue: "Spec saved. **Using existing issue: #N.** Now working in worktree: `<worktree-path>`. Use `skill: soleur:plan` to create tasks."
+   - If created new issue: "Spec saved. GitHub issue #N created. **Now working in worktree:** `<worktree-path>`. Use `skill: soleur:plan` to create tasks."
 
 **If knowledge-base/ does NOT exist:**
 
@@ -645,7 +645,7 @@ Replace placeholders with actual values from the session. Render the `soleur:<sk
 
 ```text
 Resume prompt (copy-paste after /clear):
-soleur:plan #<issue-number> — <feature title>. Brainstorm: <brainstorm-path>. Spec: <spec-path>. Branch: feat-<name>. Worktree: .worktrees/feat-<name>/. PR: #<pr-number>. Brainstorm complete, plan next.
+soleur:plan #<issue-number> — <feature title>. Brainstorm: <brainstorm-path>. Spec: <spec-path>. Branch: feat-<name>. Worktree: <worktree-path>. PR: #<pr-number>. Brainstorm complete, plan next.
 ```
 
 Render the `soleur:<skill>` entry as the active harness's **operator-typed form** per `formatSkillInvocation` (`plugins/soleur/lib/harness.ts`) before printing — the operator types it into a fresh session where no routing contract is in context; no agent reads it.
@@ -671,7 +671,7 @@ Document: knowledge-base/project/brainstorms/YYYY-MM-DD-<topic>-brainstorm.md
 Spec: knowledge-base/project/specs/feat-<name>/spec.md
 Issue: #N (using existing) | #N (created) | none
 Branch: feat-<name> (if worktree created)
-Working directory: .worktrees/feat-<name>/ (if worktree created)
+Working directory: <worktree-path> (if worktree created)
 
 Key decisions:
 - [Decision 1]

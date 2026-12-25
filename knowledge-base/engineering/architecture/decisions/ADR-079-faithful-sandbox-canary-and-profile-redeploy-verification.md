@@ -920,3 +920,5 @@ web-bash-synthetic.timer` line is reached (so no `|| soleur-boot-emit` was added
 - The ledger stamp stays `sdk-bash-smoke-shim`, so the soak is not restarted.
 
 **Arming (#10548, step 1).** The soak is complete on both hosts; each host has a pass with evidence on the new CLI with `gate_armed=0 would_block=0`; no `shim_bypassed` since the stamp changed. Only a `gate_armed=1` row from each host proves it. Promoting all other failures is step 2 and still needs the memory evidence.
+
+**Capture (J4).** `--capture` no longer puts an intercepting `bwrap` on `PATH`: from CLI 2.1.346 that is not used. In the throwaway deploy-base container, `scripts/lib/in-image-bwrap-recorder.sh` removes the real `bwrap` and writes an admin file that names a recorder as the sandbox binary; the capture checks this before a model turn and stops without it. It now also writes a second fixture, `infra/sandbox-captured-calls.json`: every sandbox call of one session without and one with web access, as the CLI passed it and as the shim passed it on. Only tests read that file; the deploy still replays `infra/sandbox-canary-argv.json`.

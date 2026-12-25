@@ -89,14 +89,29 @@ run "$WS" "$RO" create feat-a
 assert_eq "75" "$RC" "create exits 75"
 assert_eq "true" "$(has 'SOLEUR_WORKTREE_ENTER_REQUIRED name=feat-a branch=feat-a')" "marker names worktree and branch"
 assert_eq "true" "$(has "adopt feat-a create $WS")" "next step names adopt and the main checkout"
+assert_eq "true" "$(has '1. If this session already works in a worktree, call ExitWorktree with {"action": "keep"} first.')" "the first step leaves an entered worktree"
 assert_eq "$(git -C "$WS" rev-parse origin/main)" "$(branch_at feat-a)" "branch starts at origin/main"
 assert_eq "" "$(git -C "$WS" config branch.feat-a.merge || true)" "branch does not track main"
 assert_eq "main" "$(git -C "$WS" symbolic-ref --short HEAD)" "main checkout keeps its branch"
 assert_eq "false" "$([[ -e "$WS/.worktrees/feat-a" ]] && echo true || echo false)" "no half-made worktree"
 assert_eq "true" "$([[ -f "$WS/.git/soleur-session-state/leases/feat-a.lease" ]] && echo true || echo false)" "lease is taken"
 assert_eq "true" "$(git -C "$WS" check-ignore -q .claude/worktrees/feat-a/x && echo true || echo false)" ".claude/worktrees is ignored"
+assert_eq "" "$(git -C "$WS" status --porcelain)" "the main checkout stays clean"
+assert_eq "true" "$([[ "$(git -C "$WS" check-ignore -v .claude/worktrees/feat-a/x)" == .git/info/exclude:* ]] && echo true || echo false)" "the entry is in info/exclude"
 run "$WS" "$RO" create feat-a
 assert_eq "75" "$RC" "a second create hands over again"
+# A repository that un-ignores the directory never passes check-ignore; the entry is still written once.
+printf '!.claude/worktrees/\n' > "$WS/.gitignore"
+run "$WS" "$RO" create feat-a
+assert_eq "1" "$(grep -cxF '.claude/worktrees/' "$WS/.git/info/exclude")" "one entry, however often it runs"
+new_ws ignored
+printf '.claude/worktrees/\n' > "$WS/.gitignore"
+run "$WS" "$WS/.git/worktrees" create feat-a
+assert_eq "0" "$(grep -cF '.claude/worktrees' "$WS/.git/info/exclude" || true)" "nothing is added when .gitignore has it"
+new_ws no-newline
+printf '*.log' > "$WS/.git/info/exclude"
+run "$WS" "$WS/.git/worktrees" create feat-a
+assert_eq "true" "$(git -C "$WS" check-ignore -q x.log && git -C "$WS" check-ignore -q .claude/worktrees/feat-a/x && echo true || echo false)" "a last line without a newline survives"
 echo ""
 
 echo "Read-only: feature hands over and keeps its kind"
@@ -114,7 +129,20 @@ for bad in "ci/foo" "feat+x" "$long"; do
   run "$WS" "$WS/.git/worktrees" create "$bad"
   assert_eq "1" "$RC" "refused: ${bad:0:12}"
   assert_eq "none" "$(branch_at "$bad")" "no branch: ${bad:0:12}"
+  assert_eq "true" "$(has 'Use a shorter name without a slash')" "says what works: ${bad:0:12}"
 done
+echo ""
+
+echo "Read-only: a branch that already has commits is reused, and the output says so"
+new_ws reuse
+git -C "$WS" branch --no-track feat-r origin/main
+old="$(git -C "$WS" commit-tree -p feat-r -m "old work" 'feat-r^{tree}')"
+git -C "$WS" update-ref refs/heads/feat-r "$old"
+run "$WS" "$WS/.git/worktrees" create feat-r main
+assert_eq "75" "$RC" "create exits 75"
+assert_eq "$old" "$(branch_at feat-r)" "the commits are kept"
+assert_eq "true" "$(has "Branch 'feat-r' already exists and is 1 commit(s) ahead of origin/main")" "says how far ahead it is"
+assert_eq "true" "$(has "'main' is not used as its base")" "says that the base is not used"
 echo ""
 
 echo "Any other probe error is not a read-only sandbox"
@@ -149,6 +177,79 @@ run "$IN" "" adopt feat-acme feature "$WS"
 assert_eq "0" "$RC" "adopt can run twice"
 echo ""
 
+# entered <case> <base>: a prepared feat-p and, in the worktree IN, EnterWorktree's own branch, started at <base>.
+entered() {
+  new_ws "$1"
+  RO="$WS/.git/worktrees"
+  run "$WS" "$RO" create feat-p
+  git -C "$WS" worktree add -q --no-track "$WS/.claude/worktrees/feat-p" -b worktree-feat-p "$2"
+  IN="$WS/.claude/worktrees/feat-p"
+}
+work() {
+  printf 'work\n' > "$IN/user-work.txt"
+  git -C "$IN" add user-work.txt
+  git -C "$IN" commit -q -m "user work"
+  printf 'unsaved\n' > "$IN/unsaved.txt"
+  printf 'staged\n' > "$IN/staged.txt"
+  git -C "$IN" add staged.txt
+}
+
+echo "adopt brings commits on the placeholder along"
+for pushed in no yes; do
+  entered "carry-$pushed" origin/main
+  work
+  [[ "$pushed" == no ]] || git -C "$IN" push -q -u origin worktree-feat-p
+  tip="$(branch_at worktree-feat-p)"
+  run "$IN" "" adopt feat-p create "$WS"
+  assert_eq "0" "$RC" "adopt exits 0 (pushed: $pushed)"
+  assert_eq "feat-p" "$(git -C "$IN" symbolic-ref --short HEAD)" "on the prepared branch"
+  assert_eq "$tip" "$(branch_at feat-p)" "the prepared branch has the commit"
+  assert_eq "true" "$(has "Moved 1 commit(s) from 'worktree-feat-p' to 'feat-p'")" "and the output says so"
+  assert_eq "work unsaved staged" "$(cat "$IN/user-work.txt" "$IN/unsaved.txt" "$IN/staged.txt" | xargs)" "committed, unsaved and staged files are there"
+  assert_eq "A  staged.txt" "$(git -C "$IN" status --porcelain staged.txt)" "the staged file is still staged"
+done
+echo ""
+
+echo "adopt refuses when the two branches went different ways"
+entered diverged origin/main
+work
+other="$(git -C "$WS" commit-tree -p feat-p -m "other work" 'feat-p^{tree}')"
+git -C "$WS" update-ref refs/heads/feat-p "$other"
+tip="$(branch_at worktree-feat-p)"
+run "$IN" "" adopt feat-p create "$WS"
+assert_eq "1" "$RC" "adopt exits 1"
+assert_eq "true" "$(has "'worktree-feat-p' has 1 commit(s)")" "names the placeholder and the count"
+assert_eq "worktree-feat-p" "$(git -C "$IN" symbolic-ref --short HEAD)" "nothing is switched"
+assert_eq "$tip $other" "$(branch_at worktree-feat-p) $(branch_at feat-p)" "both branches are where they were"
+assert_eq "work unsaved staged" "$(cat "$IN/user-work.txt" "$IN/unsaved.txt" "$IN/staged.txt" | xargs)" "every file is still there"
+echo ""
+
+echo "adopt keeps a placeholder that git calls unmerged"
+entered newer origin/main
+newer="$(git -C "$WS" commit-tree -p origin/main -m "newer main" 'origin/main^{tree}')"
+git -C "$WS" update-ref refs/remotes/origin/main "$newer"
+git -C "$IN" reset -q --hard "$newer"
+run "$IN" "" adopt feat-p create "$WS"
+assert_eq "0" "$RC" "a newer origin/main is not work of its own"
+assert_eq "feat-p" "$(git -C "$IN" symbolic-ref --short HEAD)" "on the prepared branch"
+assert_eq "$newer" "$(branch_at worktree-feat-p)" "the placeholder is not deleted by force"
+echo ""
+
+echo "EnterWorktree was called before create: the branch does not exist yet"
+for verb in "adopt feat-p create" "create feat-p"; do
+  entered "early-${verb%% *}" origin/main
+  work
+  tip="$(branch_at worktree-feat-p)"
+  git -C "$WS" branch -q -D feat-p
+  git -C "$WS" config soleur.mainworktree "$WS"
+  # shellcheck disable=SC2086 # words on purpose
+  run "$IN" "$([[ "$verb" == create* ]] && echo "$WS/.git/worktrees/other")" $verb
+  assert_eq "0" "$RC" "$verb exits 0"
+  assert_eq "feat-p $tip" "$(git -C "$IN" symbolic-ref --short HEAD) $(branch_at feat-p)" "$verb: the branch starts from the work in the worktree"
+  assert_eq "work unsaved staged" "$(cat "$IN/user-work.txt" "$IN/unsaved.txt" "$IN/staged.txt" | xargs)" "$verb: every file is still there"
+done
+echo ""
+
 echo "adopt refuses the wrong place"
 run "$WS" "" adopt feat-acme
 assert_eq "1" "$RC" "main checkout"
@@ -177,6 +278,9 @@ for verb in "create feat-old" "feature old" "switch feat-old"; do
   run "$WS" "$RO" $verb
   assert_eq "75" "$RC" "$verb exits 75"
   assert_eq "true" "$(has "SOLEUR_WORKTREE_ENTER_REQUIRED path=$WS/.worktrees/feat-old branch=feat-old")" "$verb prints the path"
+  assert_eq "true" "$(has "Worktree already exists: $WS/.worktrees/feat-old")" "$verb says that it exists"
+  # The first of the three calls takes the lease.
+  assert_eq "$([[ "$verb" == "create feat-old" ]] && echo false || echo true)" "$(has 'has an active lease')" "$verb: lease warning"
 done
 assert_eq "true" "$(has "cd $WS")" "the shell is sent to the workspace root first"
 git -C "$WS" worktree add -q "$WS/.claude/worktrees/feat-new" -b worktree-feat-new origin/main
@@ -195,7 +299,117 @@ run "$WS/.claude/worktrees/feat-in" "$RO" create feat-next
 assert_eq "true" "$(has "cd $WS"$'\n')" "from inside a worktree, the root is still the main checkout"
 echo ""
 
+# The hosted shared config can be masked; then a command inside a worktree cannot find the main checkout.
+git -C "$WS" config --unset soleur.mainworktree
+run "$WS/.claude/worktrees/feat-in" "$RO" create feat-next
+assert_eq "1" "$RC" "from inside a worktree, without the pin"
+assert_eq "true" "$(has 'If this session already works in a worktree, call ExitWorktree with {"action": "keep"} first.')" "the remedy leaves the worktree first"
+run "$WS/.claude/worktrees/feat-in" "" create feat-next
+assert_eq "false" "$(has ExitWorktree)" "no such remedy outside the sandbox"
+run "$WS/.claude/worktrees/feat-in" "$RO/feat-old" create feat-in
+assert_eq "0" "$RC" "the branch this session is in needs nothing, even without the pin"
+assert_eq "true" "$(has "Worktree already exists: $WS/.claude/worktrees/feat-in")" "and its path is named"
+echo ""
+
+echo "Worktrees outside .worktrees are found"
+new_ws elsewhere
+printf 'SECRET=1\n' > "$WS/.env"
+git -C "$WS" worktree add -q "$WS/.claude/worktrees/feat-in" -b feat-in origin/main
+git -C "$WS" worktree add -q "$WS/.claude/worktrees/feat-half" -b worktree-feat-half origin/main
+git -C "$WS" worktree add -q "$TEST_DIR/far" -b feat-far origin/main
+IN="$WS/.claude/worktrees/feat-in"
+run "$WS" "" list
+assert_eq "true" "$(has "feat-in → branch: feat-in ($IN)")" "list shows .claude/worktrees with its path"
+assert_eq "true" "$(has "branch: feat-far ($TEST_DIR/far)")" "list shows a worktree outside the repository"
+assert_eq "true" "$(has 'Total: 3 worktree(s)')" "list counts each once, without the main checkout"
+assert_eq "false" "$(has 'No worktrees found')" "list does not say that there are none"
+git -C "$WS" worktree add -q "$WS/.worktrees/feat-old" -b feat-old origin/main
+run "$WS" "" list
+assert_eq "true" "$(has 'Total: 4 worktree(s)')" "both directories are counted"
+run "$WS" "" switch feat-in
+assert_eq "0" "$RC" "switch finds it"
+assert_eq "true" "$(has "Now in: $IN")" "switch names its path"
+run "$WS" "$WS/.git/worktrees" switch feat-in
+assert_eq "75" "$RC" "switch hands over in the sandbox"
+assert_eq "true" "$(has "SOLEUR_WORKTREE_ENTER_REQUIRED path=$IN branch=feat-in")" "with its path"
+run "$WS" "" switch feat-nope
+assert_eq "1" "$RC" "switch still refuses an unknown name"
+run "$WS" "" switch main
+assert_eq "1" "$RC" "the main checkout is not a worktree to switch to"
+run "$WS" "" copy-env feat-in
+assert_eq "0 true" "$RC $([[ -f "$IN/.env" ]] && echo true || echo false)" "copy-env by name"
+rm "$IN/.env"
+run "$IN" "" copy-env
+assert_eq "0 true" "$RC $([[ -f "$IN/.env" ]] && echo true || echo false)" "copy-env from inside"
+run "$WS" "" copy-env feat-far
+assert_eq "1 false" "$RC $([[ -e "$TEST_DIR/far/.env" ]] && echo true || echo false)" "copy-env does not write outside the repository"
+refs="$(git -C "$WS" for-each-ref; git -C "$WS" worktree list)"
+for verb in "create feat-in" "feature in"; do
+  # Entered in the sandbox: only this worktree's admin directory is writable, so the shared one still reads read-only.
+  for ro in "" "$WS/.git/worktrees/.soleur-probe.XXXXXX"; do
+    for dir in "$WS" "$IN"; do
+      # shellcheck disable=SC2086 # two words on purpose
+      run "$dir" "$ro" $verb
+      assert_eq "0" "$RC" "$verb from ${dir##*/} (shared read-only: ${ro:+yes})"
+      assert_eq "true" "$(has "Worktree already exists: $IN")" "it names the path"
+      assert_eq "false" "$(has SOLEUR_WORKTREE_ENTER_REQUIRED)" "and does not hand over"
+    done
+  done
+done
+assert_eq "$refs" "$(git -C "$WS" for-each-ref; git -C "$WS" worktree list)" "no branch and no worktree was made"
+git -C "$WS" switch -q -c feat-main
+run "$WS" "$WS/.git/worktrees" create feat-main
+assert_eq "1" "$RC" "a branch that the main checkout holds is refused"
+assert_eq "true" "$(has "'feat-main' is checked out in the main checkout: $WS")" "and the output says where"
+git -C "$WS" switch -q main
+git -C "$WS" branch --no-track feat-half origin/main
+run "$WS/.claude/worktrees/feat-half" "$WS/.git/worktrees/.soleur-probe.XXXXXX" create feat-half
+assert_eq "0" "$RC" "create inside an entered worktree finishes it"
+assert_eq "feat-half" "$(git -C "$WS/.claude/worktrees/feat-half" symbolic-ref --short HEAD)" "it is on the branch now"
+echo ""
+
+echo "The main checkout is not listed as a worktree when its git directory is elsewhere"
+WS="$TEST_DIR/ws-separate"
+mkdir -p "$TEST_DIR/admin"
+git clone -q --separate-git-dir "$TEST_DIR/admin/.git" "$TEST_DIR/origin.git" "$WS"
+git -C "$WS" worktree add -q "$WS/.claude/worktrees/feat-in" -b feat-in origin/main
+run "$WS" "" list
+assert_eq "true" "$(has 'Total: 1 worktree(s)')" "only the linked worktree is counted"
+run "$WS" "" create main
+assert_eq "1" "$RC" "a branch that the main checkout holds is refused"
+assert_eq "true" "$(has "'main' is checked out in the main checkout: $WS")" "with its real path"
+echo ""
+
+echo "cleanup-merged outside the sandbox skips .claude/worktrees"
+new_ws reap
+printf '.claude/worktrees/\n.worktrees\n' > "$WS/.git/info/exclude"
+SS="$WS/.git/soleur-session-state"
+mkdir -p "$SS"
+touch "$SS/reaper-armed"
+old_date="2020-01-01T00:00:00Z"
+base="$(GIT_COMMITTER_DATE="$old_date" GIT_AUTHOR_DATE="$old_date" git -C "$WS" commit-tree -m old 'main^{tree}')"
+git -C "$WS" reset -q --hard "$base"
+git -C "$WS" push -q -f origin main
+for wt in .claude/worktrees/feat-in .worktrees/feat-old; do
+  git -C "$WS" worktree add -q --no-track "$WS/$wt" -b "${wt##*/}" main
+done
+run "$WS" "" cleanup-merged
+assert_eq "0" "$RC" "it exits 0"
+assert_eq "true" "$(grep -qF "(skip) feat-in" <<<"$OUT" && has "$WS/.claude/worktrees/feat-in")" "a skip line names the path"
+assert_eq "false" "$(has SOLEUR_WORKTREE_CONTAINMENT_REFUSED)" "no containment failure"
+assert_eq "true" "$([[ -e "$WS/.claude/worktrees/feat-in/.git" ]] && echo true || echo false)" "the worktree stays"
+assert_eq "none" "$(branch_at feat-old)" "a merged worktree in .worktrees is still removed"
+git -C "$WS" worktree add -q --no-track "$WS/away" -b feat-away main
+run "$WS" "" cleanup-merged
+assert_eq "1" "$RC" "any other place still fails"
+assert_eq "true" "$(has 'SOLEUR_WORKTREE_CONTAINMENT_REFUSED reason=candidate-outside-root')" "with the containment marker"
+assert_eq "true" "$([[ -e "$WS/away/.git" ]] && echo true || echo false)" "and stays"
+echo ""
+
 echo "Cleanup leaves everything alone"
+new_ws cleanup
+RO="$WS/.git/worktrees"
+git -C "$WS" worktree add -q "$WS/.claude/worktrees/feat-new" -b feat-new origin/main
 git -C "$WS" worktree add -q "$WS/.worktrees/feat-done" -b feat-done origin/main
 before="$(git -C "$WS" worktree list --porcelain; git -C "$WS" for-each-ref; find "$WS/.worktrees" "$WS/.claude" -type f | sort)"
 for verb in cleanup-merged cleanup; do

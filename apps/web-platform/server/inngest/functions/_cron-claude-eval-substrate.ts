@@ -929,6 +929,14 @@ export function buildClaudeArgv(
   ];
 }
 
+/** True when the flags hold `--model <value>` before the `--` separator (after it, everything is prompt text). */
+function namesModel(flags: readonly string[]): boolean {
+  const end = flags.indexOf("--");
+  const options = end === -1 ? flags : flags.slice(0, end);
+  const value = options[options.indexOf("--model") + 1];
+  return options.includes("--model") && !!value && !value.startsWith("-");
+}
+
 /** True for a caller flag that names a plugin dir in either the `--plugin-dir X` or `--plugin-dir=X` form. */
 export function isPluginDirFlag(flag: string): boolean {
   return flag === "--plugin-dir" || flag.startsWith("--plugin-dir=");
@@ -1818,6 +1826,10 @@ async function spawnClaudeEvalUnguarded(args: {
       `claude-eval ${cronName}: loadPlugin ${String(loadPlugin)} needs ${cronName} in CRON_PLUGIN_LOADERS (#12824), ` +
         `so setup resolves the read-only plugin root before the clone`,
     );
+  }
+  // Without a model the CLI picks its own default, so a pin bump would change the model and the price unseen.
+  if (!namesModel(flags)) {
+    throw new Error(`claude-eval ${cronName}: flags must name a model: --model <value> before the "--" separator`);
   }
   // Before any side effect: a refused root reports once and throws NonRetriableError.
   const plugin = loadPlugin ? await resolveCronPluginRootOrFail(cronName) : null;

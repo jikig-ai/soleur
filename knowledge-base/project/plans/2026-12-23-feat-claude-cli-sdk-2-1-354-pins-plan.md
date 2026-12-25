@@ -100,6 +100,14 @@ This plan re-uses the measurements and rulings of the first plan, called "the pa
 
 **Founder's own key:** the new pin compacts long sessions earlier, at about 367K tokens instead of 967K (measured 2026-12-23, `pr-evidence.md`). Returning to a long chat after the cache expired writes the whole context again: at most about $0.95 on Sonnet 5.5 and $1.90 on Opus 5.5, down from about $2.45 and $4.90. Session caps stay at $2 and $5.
 
+**Longer chats:** the assistant also works from a summary earlier, so details from the start of a long chat are lost sooner. Accepted; the transcript stays complete.
+
+**Feature branches and unsaved files:** git can commit only in a worktree that the session entered. A missed step means a refused commit, or work on the branch `worktree-<name>`. Tests: `worktree-enter-sandbox.test.ts` and `worktree-manager-readonly-admin.test.sh`; the script carries such commits over or refuses.
+
+**Saved chats:** a deploy or a rollback must not lose the history. Measured for a plain chat and for one that entered a worktree (`pr-evidence.md`).
+
+**Pause message:** a browser tab loaded before web-v0.475.0 shows no text when sessions are paused. Accepted; a reload fixes it.
+
 **Aliases move:** workflow steps with the tier `standard` or `strong`, the `opus` fallback for advisor calls, and a run-time choice of `opus` reach 5.6 with this PR. A subagent started with `sonnet` in a Sonnet 5.5 session stays on 5.5 (measured). No plugin agent names either alias. Token prices are the same; Sonnet 5.6 may cost about 10% more per task.
 
 **Accepted window:** from this deploy until the gate is armed under #10548, a bypassed shim pages by email but does not stop the deploy. The runtime synthetic pages within 15 minutes, sessions continue until someone acts, and nothing bounds that time. New sessions can be paused with `new-sessions-paused`. The merge therefore needs an attended window ("Operator Holds"). Two controls reduce the risk before it: the docker suite must pass on the new pin with in-sandbox evidence, and its "file removed" control must report the bypass.

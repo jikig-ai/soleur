@@ -24,3 +24,40 @@ soleur:plan, soleur:plan-review, soleur:deepen-plan, soleur:engineering:cto
 - constraint: Ref 14551, do not close it, PR 2 follows. Model ids stay on 5.5 in this PR.
 - constraint: Release-age floor waived once on 2026-12-23 for claude-code 2.1.354 and claude-agent-sdk 0.3.354 and their platform packages, lockfile regeneration only.
 - constraint: Task 1b.1 settings precedence blocks shipping. Finished 2026-12-24.
+
+## Review Phase
+
+Panel on `938d16e38` (`PANEL_SHA`), tier `single-user incident`: 14 of 15 seats returned. `security-sentinel` did not run; that gap is open and goes to the owner before the merge.
+
+dedup: 47 raw → 38 unique
+
+| Raw finding | Canonical defect | Reporting seats | Fix |
+|---|---|---|---|
+| TS-1, TS-2, PERF-1 | hook code reads agent-written input without a bound | typescript-reviewer, performance-oracle | round 1 |
+| DIG-1, T4 | `adopt` leaves commits on the placeholder branch | data-integrity-guardian, test-design-reviewer | round 1 |
+| CQ1, AS-2 | worktree verbs know one parent directory only | code-quality-analyst, architecture-strategist | round 1 |
+| CQ2, CQ4 | `cleanup-merged` on worktrees that EnterWorktree owns | code-quality-analyst | round 1 |
+| CQ3, DIG-2 | the hand-over reuses a branch or worktree without saying so | code-quality-analyst, data-integrity-guardian | round 1 |
+| UI-1 | the hand-over changes the tracked `.gitignore` | user-impact-reviewer | round 1 |
+| ANR-1, ANR-2, ANR-4, AS-3, UI-5 | printed steps and skill texts fail inside a worktree or name the old directory | agent-native-reviewer, architecture-strategist, user-impact-reviewer | round 1 |
+| ANR-3 | exit 75 on other harnesses tells the agent to stop | agent-native-reviewer | round 1 |
+| AS-1 | the suite pins the disarmed gate value | architecture-strategist | round 1 |
+| T1, T2, T3, T5, T6 | tests that pass without the property | test-design-reviewer | round 1 |
+| SE-1 to SE-4 | census and lockstep guards narrower than their claim | structural-enumeration | round 1 |
+| PR1, ANR-6 | connect-repo text still promises minutes | pattern-recognition-specialist, agent-native-reviewer | round 1 |
+| PR2, CQ5, PR3, PR4, PR6, PR7, S6, SAST-1 | stale comments, headers, defaults and dates | pattern-recognition-specialist, code-quality-analyst, code-simplicity-reviewer, semgrep-sast | round 1 |
+| GHA-1, CQ6 | the propagation probe reports a harness fault as a verdict | git-history-analyzer, code-quality-analyst | round 1 |
+| UI-2, UI-3 | missing impact lines and resume evidence | user-impact-reviewer | round 1 |
+
+Class ledger (pin and wiring tests):
+
+- T1: class=several readers round=1 class-fix=landed run-time-binding=yes — the hook refuses a foreign admin directory; the row drives the hook
+- T2: class=gate text round=1 class-fix=landed run-time-binding=n/a
+- T3: class=sibling shapes round=1 class-fix=landed run-time-binding=yes — the replay runs the recorded calls in a real sandbox
+- T4: class=sibling shapes round=1 class-fix=landed run-time-binding=yes — `adopt` itself refuses or moves the commits
+- AS-1: class=gate text round=1 class-fix=landed run-time-binding=yes — the rows run the deploy script at 0 and at 1
+- SE-1, SE-2: class=hand-written lexer round=1 class-fix=landed run-time-binding=no — a test cannot see a file that never runs; the header lists what the census misses
+- SE-3: class=sibling shapes round=1 class-fix=landed run-time-binding=n/a
+- SE-4: class=widens or narrows round=1 class-fix=landed run-time-binding=yes — `spawnClaudeEval` throws without a model; feeders=claude-eval-single-flight, cron-claude-eval-mcp-flags, cron-claude-eval-substrate, cron-claude-eval-substrate-exit, cron-spawn-isolation, cron-untrusted-preamble
+
+Left as they are: S1 to S5, S7, T7, PR5, PR8, SE-5 to SE-9, DIG-3, ANR-5, NX-1, NX-2, CQ7. Follow-up: PERF-2, AS-4, UI-6, TS-3.

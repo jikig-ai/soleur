@@ -91,7 +91,7 @@ FROM mirror.gcr.io/library/node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7
 # Install Claude Code CLI (needed by Agent SDK)
 # KEEP IN SYNC with the `@anthropic-ai/claude-code` pin in package.json: the
 # CLI carries a bundled per-model table, and a model ID absent from it silently
-# falls back to half the max_tokens (measured 64000 → 32000 on #6934), so a
+# gets 32000 max_tokens instead of 128000 (re-measured 2026-12-23, #6934), so a
 # stale pin degrades whichever cron resolves this copy. This was skewed at
 # 2.1.79 vs package.json's 2.1.197 until #6934. The crons spawn the package.json
 # copy (/app/node_modules/.bin/claude, installed by `npm ci` below); this global

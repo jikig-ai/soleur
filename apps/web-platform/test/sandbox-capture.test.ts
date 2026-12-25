@@ -1,9 +1,10 @@
 // The capture side of scripts/sandbox-canary.mjs that runs beside a real API key: it must not start a model turn unless both
 // recorders are in place, it must let the model run nothing but the scripted command, and it must not write a secret into
-// infra/sandbox-captured-calls.json. No SDK, no key and no container here; the in-image scripts run the real thing.
+// infra/sandbox-captured-calls.json. No real SDK, no key and no container here; the in-image scripts run the real thing.
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -108,6 +109,128 @@ describe("captureRecorder", () => {
     expect(sh).toContain(`\nROOT=${CAPTURE_ROOT}\n`);
     expect(sh).toContain(`printf '{"sandbox":{"bwrapPath":"%s"}}\\n' "$ROOT/bwrap" > /etc/claude-code/managed-settings.json`);
     expect(CAPTURE_ADMIN_FILE_TEXT).toBe(`{"sandbox":{"bwrapPath":"${CAPTURE_ROOT}/bwrap"}}\n`);
+  });
+});
+
+// The two recorders as the installer writes them, in a temporary directory, with a stand-in for the shim. The SDK is a stand-in too:
+// its session is the list of sandbox calls that a test gives it.
+describe.skipIf(process.platform !== "linux")("a sandbox call that cannot be read", () => {
+  const COMMAND_CALL = (command: string) => ["--unshare-user", "--ro-bind", "/", "/", "--", "/bin/bash", "-c", command];
+  const PROBE_COMMAND = "echo SOLEUR_PLUGIN_ROOT_PROBE";
+  const SENTINEL = "/app/__plugin_root_propagation_probe__/plugins/soleur";
+  let dir: string;
+  let records: string;
+  let opts: NonNullable<Parameters<typeof captureRecorder>[0]>;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "soleur-recorder-"));
+    records = join(dir, "records");
+    for (const d of ["records", "empty"]) mkdirSync(join(dir, d));
+    const heredocs = read("scripts/lib/in-image-bwrap-recorder.sh").match(/^cat > "\$ROOT\/bwrap(?:-real)?" <<EOF\n[\s\S]*?\nEOF$/gm) ?? [];
+    expect(heredocs).toHaveLength(2);
+    writeFileSync(join(dir, "shim"), `#!/bin/bash\n[ ! -e ${dir}/shim-refuses ] || exit 1\nexec "$SOLEUR_BWRAP_REAL" "$@"\n`, { mode: 0o755 });
+    const r = spawnSync("bash", ["-euc", `${heredocs.join("\n")}\nchmod 0755 "$ROOT/bwrap" "$ROOT/bwrap-real"`], {
+      encoding: "utf8",
+      env: { NODE_ENV: "test", PATH: "/usr/bin:/bin", ROOT: dir, SHIM: join(dir, "shim"), BPF: "/none", RECORD_ENV: "CLAUDE_PLUGIN_ROOT" },
+    });
+    expect(r.status, r.stderr).toBe(0);
+    writeFileSync(join(dir, "admin.json"), CAPTURE_ADMIN_FILE_TEXT);
+    opts = { root: dir, adminFile: join(dir, "admin.json"), systemBinDirs: [join(dir, "empty")], path: "" };
+  });
+  afterEach(() => {
+    for (const m of ["node:fs", "@anthropic-ai/claude-agent-sdk", "../scripts/sandbox-canary.mjs"]) vi.doUnmock(m);
+    vi.resetModules();
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const bwrap = (argv: string[], pluginRoot: string | null = SENTINEL) =>
+    spawnSync(join(dir, "bwrap"), argv, {
+      encoding: "utf8",
+      env: { NODE_ENV: "test", PATH: "/usr/bin:/bin", ...(pluginRoot === null ? {} : { CLAUDE_PLUGIN_ROOT: pluginRoot }) },
+    });
+
+  /** The SDK's session makes these calls. The fixed canary directory under /tmp moves to `dir`: another suite uses the real one. */
+  function standIns(session: () => void) {
+    vi.resetModules();
+    vi.doMock("node:fs", async (original) => {
+      const fs = await original<typeof import("node:fs")>();
+      const to = (p: unknown) => String(p).replace(/^\/tmp\/soleur-sandbox-canary/, join(dir, "canary"));
+      const moved = {
+        mkdirSync: (p: string, o?: object) => fs.mkdirSync(to(p), o),
+        realpathSync: Object.assign((p: string) => fs.realpathSync(to(p)), { native: fs.realpathSync.native }),
+        rmSync: (p: string, o?: object) => fs.rmSync(to(p), o),
+      };
+      return { ...fs, ...moved, default: { ...fs, ...moved } };
+    });
+    const query = vi.fn(async function* () {
+      session();
+      yield { type: "assistant", message: { content: [{ type: "tool_use", name: "Bash" }] } };
+    });
+    vi.doMock("@anthropic-ai/claude-agent-sdk", () => ({ query }));
+    return query;
+  }
+
+  it("the recorder refuses --args before the shim runs, and only as an option", () => {
+    const refused = bwrap(["--unshare-user", "--args", "3", "--", "/bin/true"]);
+    expect(refused.status).toBe(65);
+    expect(readFileSync(join(records, "refused"), "utf8")).toBe("args_payload\n");
+    expect(readdirSync(records)).toEqual(["refused"]);
+    rmSync(join(records, "refused"));
+    expect(bwrap(["--unshare-user", "--", "tool", "--args", "3"]).status).toBe(0);
+    expect(existsSync(join(records, "refused"))).toBe(false);
+    expect(captureRecorder(opts).calls()).toHaveLength(1);
+  });
+
+  it.each([
+    ["accepts a session whose calls were all recorded", false],
+    ["fails on one refused call, although the command's own call was recorded", true],
+  ])("doCapture %s", async (_name, withArgs) => {
+    const query = standIns(() => {
+      bwrap(COMMAND_CALL(CAPTURE_COMMAND));
+      if (withArgs) bwrap(["--unshare-user", "--args", "3", "--", "/bin/true"]);
+    });
+    const canary = await import("../scripts/sandbox-canary.mjs");
+    const result = await canary.doCapture({ attempts: 2, recorder: canary.captureRecorder(opts) });
+    expect(result).toMatchObject(withArgs ? { ok: false, reason: "capture_refused:args_payload" } : { ok: true });
+    expect(query).toHaveBeenCalledTimes(1);
+  });
+
+  /** Runs the plugin-root probe in this process and returns its verdict and exit code. */
+  async function probe(session: () => void) {
+    standIns(session);
+    vi.stubEnv("ANTHROPIC_API_KEY", "test-key");
+    vi.doMock("../scripts/sandbox-canary.mjs", async (original) => {
+      const canary = await original<typeof import("../scripts/sandbox-canary.mjs")>();
+      return { ...canary, captureRecorder: () => canary.captureRecorder(opts) };
+    });
+    let out = "";
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk) => ((out += String(chunk)), true));
+    vi.spyOn(process, "exit").mockImplementation((code) => {
+      throw new Error(`exit ${code}`);
+    });
+    const end = await import("../scripts/plugin-root-sandbox-propagation-probe.mjs" as string).then(() => "no exit", (e: Error) => e.message);
+    vi.restoreAllMocks();
+    return { ...(JSON.parse(out) as { verdict: string; reason?: string }), end };
+  }
+  /** A call that the recorder let through although its options hold a payload. */
+  const recordUnread = () => {
+    const argv = ["--unshare-user", "--args", "3", "--", "/bin/bash", "-c", PROBE_COMMAND];
+    writeFileSync(join(records, "call.x.vendor"), argv.map((a) => `${a}\0`).join(""));
+    writeFileSync(join(records, "call.x.passed"), "x\0");
+    writeFileSync(join(records, "call.x.env"), SENTINEL);
+  };
+
+  it.each<[string, () => void, object]>([
+    ["passes when the command sees the root", () => bwrap(COMMAND_CALL(PROBE_COMMAND)), { verdict: "propagates", end: "exit 0" }],
+    ["fails when the command does not see it", () => bwrap(["--clearenv", ...COMMAND_CALL(PROBE_COMMAND)]), { verdict: "does_not_propagate", end: "exit 1" }],
+    ["fails when bubblewrap itself does not get it", () => bwrap(COMMAND_CALL(PROBE_COMMAND), null), { verdict: "does_not_propagate", end: "exit 1" }],
+    ["cannot tell after a payload that the recorder refused", () => (bwrap(["--args", "3", ...COMMAND_CALL(PROBE_COMMAND)]), bwrap(COMMAND_CALL(PROBE_COMMAND))), { verdict: "harness_error", reason: "args_payload", end: "exit 1" }],
+    ["cannot tell from a recorded payload", recordUnread, { verdict: "harness_error", reason: "args_payload", end: "exit 1" }],
+    ["cannot tell when the shim refused the call", () => (writeFileSync(join(dir, "shim-refuses"), ""), bwrap(COMMAND_CALL(PROBE_COMMAND))), { verdict: "harness_error", reason: "shim_refused", end: "exit 1" }],
+  ])("the plugin-root probe %s", async (_name, session, expected) => {
+    expect(await probe(session)).toMatchObject(expected);
   });
 });
 

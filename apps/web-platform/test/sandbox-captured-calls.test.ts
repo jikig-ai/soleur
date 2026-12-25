@@ -43,14 +43,13 @@ const under = (dir: string, names: string[]) => names.map((n) => `${dir}/${n}`);
 const WRITABLE = [WS, TMP, `${HOME}/.npm/_logs`, BRIDGE_SOCKET];
 // Without web access the CLI binds this one writable and then read-only on top (from 2.1.354); decidingMount shows the last one.
 const DEBUG_LOGS = `${HOME}/.claude/debug`;
-const READ_ONLY = [
-  "/",
-  `${WS}/.claude`,
-  `${WS}/.claude/.cc-writes`,
-  SESSIONS,
-  `${SESSIONS}/<SESSION>`,
-  `${SESSIONS}/<SESSION>/tasks`,
-  `${TMP}/plugin-tool-staging`,
+const READ_ONLY = ["/", `${WS}/.claude/.cc-writes`, `${SESSIONS}/<SESSION>/tasks`, `${TMP}/plugin-tool-staging`];
+// The CLI binds these read-only first and then binds a directory above them writable, on 2.1.321 as well, so they are writable.
+// Git worktrees live in `.claude/worktrees`. The names in `.claude` that must not be written are in EMPTY_FILES.
+const READ_ONLY_THEN_WRITABLE: [path: string, writable: string][] = [
+  [`${WS}/.claude`, WS],
+  [SESSIONS, TMP],
+  [`${SESSIONS}/<SESSION>`, TMP],
 ];
 const EMPTY_DIRS = [
   "/proc",
@@ -93,7 +92,7 @@ const expectedMounts = (web: boolean, side: "vendor" | "passed"): string[] =>
   [
     ...[...WRITABLE, ...(web ? [] : [DEBUG_LOGS])].map(bind("--bind")),
     ...(side === "vendor" ? ["--bind /proc /proc"] : []),
-    ...[...READ_ONLY, ...(web ? [] : [DEBUG_LOGS])].map(bind("--ro-bind")),
+    ...[...READ_ONLY, ...READ_ONLY_THEN_WRITABLE.map(([p]) => p), ...(web ? [] : [DEBUG_LOGS])].map(bind("--ro-bind")),
     ...(web ? WEB_REMOUNTED : []).map((p) => `--remount-ro ${p}`),
     ...[...EMPTY_DIRS, ...(web ? WEB_DIRS : NO_WEB_DIRS)].map((p) => `--tmpfs ${p}`),
     ...[...EMPTY_FILES, ...(web ? WEB_FILES : [])].map((p) => `--ro-bind /dev/null ${p}`),
@@ -131,6 +130,17 @@ function hiddenFindings(rows: Row[], web: boolean): string[] {
   const dirs = [...EMPTY_DIRS, ...(web ? WEB_DIRS : NO_WEB_DIRS)].map((p) => [p, `--tmpfs ${p}`]);
   const files = [...EMPTY_FILES, ...(web ? WEB_FILES : [])].map((p) => [p, `--ro-bind /dev/null ${p}`]);
   return [...dirs, ...files].filter(([p, want]) => decidingMount(rows, p) !== want).map(([p]) => `exposed: ${p}`);
+}
+
+/** A read-only path must be decided by its own read-only mount: a writable mount after it, on it or above it, undoes it. */
+function readOnlyFindings(rows: Row[]): string[] {
+  return [
+    ...READ_ONLY.map((p) => [p, bind("--ro-bind")(p)]),
+    ...READ_ONLY_THEN_WRITABLE.map(([p, writable]) => [p, bind("--bind")(writable)]),
+  ].flatMap(([p, want]) => {
+    const got = decidingMount(rows, p);
+    return got === want ? [] : [`${p}: ${got}`];
+  });
 }
 
 function namespaceFindings(rows: Row[]): string[] {
@@ -198,6 +208,10 @@ describe("sandbox-captured-calls: the committed capture", () => {
         expect(hiddenFindings(callOf(web).passed!, web)).toEqual([]);
       });
 
+      it("no later mount makes a read-only path writable (after our shim)", () => {
+        expect(readOnlyFindings(callOf(web).passed!)).toEqual([]);
+      });
+
       it("leaves the CLI's debug logs read-only", () => {
         const want = web ? `--tmpfs ${HOME}/.claude` : `--ro-bind ${DEBUG_LOGS} ${DEBUG_LOGS}`;
         expect(decidingMount(callOf(web).passed!, DEBUG_LOGS)).toBe(want);
@@ -252,6 +266,16 @@ describe("sandbox-captured-calls: each check finds its own defect", () => {
     expect(mountFindings([...r, tmp], expected)).toEqual([]);
     expect(hiddenFindings([...r, tmp], false)).toContain(`exposed: ${TMP}/bash-edit-diff`);
     expect(hiddenFindings(callOf(false).vendor, false)).toEqual(["exposed: /proc"]);
+  });
+
+  it("each read-only mount ahead of the writable one above it", () => {
+    for (const path of READ_ONLY.filter((p) => p !== "/")) {
+      const r = rows();
+      const [mount] = r.splice(at(r, bind("--ro-bind")(path)), 1);
+      expect(mountFindings([mount, ...r], expected)).toEqual([]);
+      expect(readOnlyFindings([mount, ...r]), path).toEqual([expect.stringContaining(`${path}: --bind `)]);
+    }
+    expect(readOnlyFindings([...rows(), ["--bind", "/", "/"]])).toContain("/: --bind / /");
   });
 
   it("a namespace no longer unshared, a kept capability, an added one", () => {
