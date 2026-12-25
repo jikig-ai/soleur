@@ -35,3 +35,8 @@ soleur:plan, soleur:plan-review, soleur:deepen-plan and the planning agents.
 - constraint: Leave other sessions' worktrees alone.
 - constraint: Always export PU_TIERB=0 for local test runs.
 - constraint: PRs use Ref, never Closes, for #12158, #9927 and #10390.
+
+## Review phase
+
+- 2026-12-25: panel of 12 seats on 13e95f74f8, 0 P1. The CTO agent ruled R1 to R11 (`decision-challenges.md`); all fixes are in one fix round.
+- For the revoke PR: remove the arm token from the "Credentials." line of the LUKS key restore (`inngest-luks-cutover-6894.md`). It does not silence the #12229 probe; the cleanup PR does.

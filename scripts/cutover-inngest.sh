@@ -1239,7 +1239,7 @@ case "$OP" in
               echo "registry-probe: this reading is the HOURLY probe row, ${RPG_ROW_AGE}s old — it can lag reality by up to 90 minutes (the gate admits rows up to 5400s old), so a rollback you performed minutes ago would not appear here yet."
               echo "registry-probe: 1. read the latest watchdog verdict first — gh run list --workflow scheduled-inngest-health.yml --limit 1, then gh run view <id> --log | grep '#7674 dedicated host'."
               echo "registry-probe: 2. read the host's own current state — bash scripts/lib/doppler-read.sh bs bash scripts/inngest-host-state.sh (needs BETTERSTACK_QUERY_* from prd_terraform; it is a local read, not dispatchable)."
-              echo "registry-probe: 3. if the watchdog also reports the host down, recovery is a host replace — see the dedicated-host cutover runbook (knowledge-base/engineering/operations/runbooks/inngest-server.md) for the dispatch and its preconditions."
+              echo "registry-probe: 3. if the watchdog also reports the host down, recovery is a host replace: first do 'Before any replace, rehearse' in knowledge-base/engineering/operations/runbooks/inngest-server.md (look for the hold issue, then rehearse to get the server id)."
               echo "registry-probe: Do NOT SSH the host."
               exit 1
             fi
@@ -1249,7 +1249,7 @@ case "$OP" in
             echo "::error::registry-probe REFUSED (flag_armed/done): the dedicated host is NOT ANSWERING and the flip FSM's newest same-boot heartbeat (${RPG_HB_AGE}s old — a live sample, not the hourly row) reads INNGEST_CUTOVER_FLIP='$RPG_HB_FLAG'. Since cutover step 2.4 this host owns production cron scheduling, so scheduling may be DOWN — the numbered registry-probe: next steps are in this step's log."
             echo "registry-probe: 1. read the latest watchdog verdict first — gh run list --workflow scheduled-inngest-health.yml --limit 1, then gh run view <id> --log | grep '#7674 dedicated host'."
             echo "registry-probe: 2. read the host's own current state — bash scripts/lib/doppler-read.sh bs bash scripts/inngest-host-state.sh (needs BETTERSTACK_QUERY_* from prd_terraform; it is a local read, not dispatchable)."
-            echo "registry-probe: 3. if the watchdog also reports the host down, recovery is a host replace — see the dedicated-host cutover runbook (knowledge-base/engineering/operations/runbooks/inngest-server.md) for the dispatch and its preconditions."
+            echo "registry-probe: 3. if the watchdog also reports the host down, recovery is a host replace: first do 'Before any replace, rehearse' in knowledge-base/engineering/operations/runbooks/inngest-server.md (look for the hold issue, then rehearse to get the server id)."
             echo "registry-probe: Do NOT SSH the host."
             exit 1
           fi
@@ -1963,7 +1963,7 @@ case "$OP" in
         stale_row)
           echo "::error::2.0 REFUSED (stale_row): the dedicated host's newest probe row is older than the gate's bound (or future-dated). Wait for the next hourly probe and re-dispatch op=execute; if it stays stale, treat it as silent (see that remedy). There is no no-SSH way to fire the probe early."; exit 1 ;;
         stale_schema)
-          echo "::error::2.0 REFUSED (stale_schema): the dedicated host's probe row is not probe_schema=${_IHDG_EXPECTED_SCHEMA} — the emitter is BAKED, so it needs a host replace on a pin that carries the schema-${_IHDG_EXPECTED_SCHEMA} emitter. Confirm first: git show vinngest-<pin>:apps/web-platform/infra/inngest-bootstrap.sh | grep -c \"^probe_schema=${_IHDG_EXPECTED_SCHEMA}\$\" (a replace on an unbumped pin re-delivers the same bytes). Then first do 'Before any replace, rehearse' in knowledge-base/engineering/operations/runbooks/inngest-server.md (look for the hold issue, then rehearse to get the server id), then gh workflow run apply-web-platform-infra.yml -f apply_target=inngest-host-replace -f confirm=REPLACE-INNGEST-HOST -f expected_inngest_server_id=<id the rehearsal printed> -f reason=<why> (read #12742 first)."; exit 1 ;;
+          echo "::error::2.0 REFUSED (stale_schema): the dedicated host's probe row is not probe_schema=${_IHDG_EXPECTED_SCHEMA} — the emitter is BAKED, so it needs a host replace on a pin that carries the schema-${_IHDG_EXPECTED_SCHEMA} emitter. Confirm first: git show vinngest-<pin>:apps/web-platform/infra/inngest-bootstrap.sh | grep -c \"^probe_schema=${_IHDG_EXPECTED_SCHEMA}\$\" (a replace on an unbumped pin re-delivers the same bytes). Next do 'Before any replace, rehearse' in knowledge-base/engineering/operations/runbooks/inngest-server.md (look for the hold issue, then rehearse to get the server id), then gh workflow run apply-web-platform-infra.yml -f apply_target=inngest-host-replace -f confirm=REPLACE-INNGEST-HOST -f expected_inngest_server_id=<id the rehearsal printed> -f reason=<why> (read #12742 first)."; exit 1 ;;
         host_serving)
           echo "::error::2.0 REFUSED (host_serving): the dedicated host's own row says it is serving (loopback 200 or unit active) while the webhook returned HTTP $CODE — the row and the webhook disagree. Check the WEBHOOK path first: gh workflow run cutover-inngest.yml -f op=registry-probe (CF Access / WAF / web host). If that run prints a registry_empty= line the host IS serving: gh workflow run cutover-inngest.yml -f op=doublefire-probe -f cron_period_seconds=1200; a double-fire means op=rollback; clean means re-dispatch op=execute. Do NOT SSH the host."; exit 1 ;;
         flag_armed)
@@ -2680,7 +2680,7 @@ case "$OP" in
     # Half (A) is value-silent + behind the inngest-cutover environment required-reviewer gate +
     # conditional DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE (consumed only by op=rollback and op=resume
     # since #9927 step D2-2; the workflow's write-token freshness check has already refused
-    # write_token_stale when the environment secret is unset or dead); it writes ONLY the flip value (never POSTGRES_URI/HEARTBEAT). This is also the
+    # a secret that is unset, rejected or not readable); it writes ONLY the flip value (never POSTGRES_URI/HEARTBEAT). This is also the
     # P0-3 `aborted`-state recovery (the DBSIZE gate disabled the web schedulers; (B) restores them).
     if [[ -z "${CUTOVER_HOSTS:-}" ]]; then
       echo "::error::CUTOVER_HOSTS is empty — refusing to run rollback against an empty host-set"; exit 1
@@ -2692,7 +2692,7 @@ case "$OP" in
 
     # ---- Half (A): the no-SSH reverse flip write (#6369). Behind the environment gate.
     if [[ -z "${DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE:-}" ]]; then
-      echo "::error::op=rollback: DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE is empty — the inngest-cutover ENVIRONMENT secret did not resolve (approve the environment's required-reviewer gate on this dispatch; if it is genuinely unset, run the relay script knowledge-base/project/specs/archive/20261113-090857-feat-one-shot-9927-d2-2-new-write-path/relay-inngest-write-token.sh). Refusing the reverse flip write — never a fallback to the arm token."; exit 1
+      echo "::error::op=rollback: DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE is empty — the inngest-cutover ENVIRONMENT secret did not resolve. Follow 'Recovery order' in knowledge-base/engineering/operations/runbooks/inngest-server.md. Refusing the reverse flip write — never a fallback to the arm token."; exit 1
     fi
     # G1' decides ONLY whether to WRITE the reverse flip — it must NOT gate Half (B). Half (B),
     # the web re-enable, is the pre-#6369 UNCONDITIONAL reverse of 2.2 quiesce and the documented
@@ -2937,7 +2937,7 @@ case "$OP" in
     #     recuts /mnt/data, inngest-volume-recut was retired by #8285). The latch is what stops a
     #     second FLUSHALL, so that is correct; recovery from `aborted` is not a dispatch of this op.
     if [[ -z "${DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE:-}" ]]; then
-      echo "::error::op=resume: DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE is empty — the inngest-cutover ENVIRONMENT secret did not resolve (approve the environment's required-reviewer gate on this dispatch; if it is genuinely unset, run the relay script knowledge-base/project/specs/archive/20261113-090857-feat-one-shot-9927-d2-2-new-write-path/relay-inngest-write-token.sh). Refusing the post-flush re-entry write — never a fallback to the arm token."; exit 1
+      echo "::error::op=resume: DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE is empty — the inngest-cutover ENVIRONMENT secret did not resolve. Follow 'Recovery order' in knowledge-base/engineering/operations/runbooks/inngest-server.md. Refusing the post-flush re-entry write — never a fallback to the arm token."; exit 1
     fi
     RS_CUR=$(DOPPLER_TOKEN="$DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE" doppler secrets get INNGEST_CUTOVER_FLIP -p soleur-inngest -c prd --plain --raw 2>/dev/null || echo "__READ_FAILED__")
     # SCOPED TO `done`, and that scoping IS the safety argument. `done` is the only value that
@@ -3010,7 +3010,7 @@ case "$OP" in
       proceed)
         echo "::notice::op=resume: G4 — the current host generation's cloud-init instance-id reached bootstrap-done ($RS_G4_OUT); the post-flush re-entry may proceed." ;;
       refuse-degraded)
-        echo "::error::op=resume: G4 REFUSING — the current host generation's provisioning completed only DEGRADED ($RS_G4_OUT): soleur-inngest-provision.service reached bootstrap-done-DEGRADED (SQLite-only; Redis inactive or no durable ExecStart) for this iid, so it wrote no latch and retries only at the next boot. Starting a prod scheduler here would adopt a queue on a host that is NOT durably provisioned. Read the inngest-luks-* and post-boot-health stages for the same iid (runbook: inngest-server.md, Provision unit), then replace the host if the cause is not transient. Refusing BEFORE the write; nothing was changed. Do NOT SSH the host."; exit 1 ;;
+        echo "::error::op=resume: G4 REFUSING — the current host generation's provisioning completed only DEGRADED ($RS_G4_OUT): soleur-inngest-provision.service reached bootstrap-done-DEGRADED (SQLite-only; Redis inactive or no durable ExecStart) for this iid, so it wrote no latch and retries only at the next boot. Starting a prod scheduler here would adopt a queue on a host that is NOT durably provisioned. Read the inngest-luks-* and post-boot-health stages for the same iid (runbook: inngest-server.md, Provision unit), then, if the cause is not transient, first do 'Before any replace, rehearse' in the same runbook (look for the hold issue, then rehearse to get the server id) and replace the host. Refusing BEFORE the write; nothing was changed. Do NOT SSH the host."; exit 1 ;;
       refuse-failed)
         echo "::error::op=resume: G4 REFUSING — provisioning for the current host generation did NOT reach bootstrap-done ($RS_G4_OUT; the probe's stderr detail above gives the per-stage counts). Starting a prod scheduler against an unprovisioned host risks a cutover-flip / bootstrap collision the unit's own quiesce was built to prevent — and this gate exists so a regression there cannot flip traffic onto it. Read the named stages for the same iid (runbook: inngest-server.md, Provision unit). Refusing BEFORE the write; nothing was changed. Do NOT SSH the host."; exit 1 ;;
       refuse-in-progress)

@@ -348,6 +348,9 @@ static_viol() {
 # the plain dotted spelling would miss).
 readers_of() { grep -rIlEi "secrets([[:space:]]*\.[[:space:]]*|[[:space:]]*\[[^]]*)$2" "$1" 2>/dev/null | sed 's#.*/##' | sort | tr '\n' ' '; }
 # scan_viol <github-dir>: who may read the three secrets, repo-wide.
+# This suite runs only on the paths infra-validation.yml lists. In every PR, A12-arm-token (test-cf-account-migration-scope.sh) judges
+# the arm token's name on parsed YAML, folded and escaped spellings included, and G3g (test-git-data-root-token-census.sh) judges
+# dynamic and split `secrets` expressions.
 scan_viol() {
   local gh="$1" f n
   [ -d "$gh/workflows" ] || { printf 'VIOL:scan-missing\n'; return 0; }
@@ -376,6 +379,8 @@ scan_viol() {
 # else that opens soleur-inngest/prd is published, in every .tf and .tf.json file of the tree. <tf> stands in for the infra
 # dir's own token file, so a mutated copy is read in its place. Only WHOLE-LINE comments are dropped, and one that holds
 # an interpolation stays (it is a heredoc's own line): a comment after code is read, which fails in the safe direction.
+# Residual until the revoke PR of #12158 removes the arm token: a second outlet for its key inside inngest-arm-write-token.tf itself
+# (an output, a doppler_secret, another secret_name) is not judged.
 tf_refs() {
   python3 - "$1" "$2" "$3" "$SECRET_NAME" <<'PYT'
 import os, re, sys
@@ -725,20 +730,21 @@ yaml.dump(d, open(sys.argv[2], "w"), Dumper=getattr(yaml, "CSafeDumper", yaml.Sa
 PYM
   MUTANTS_RUN=$((MUTANTS_RUN + 1)); need "$(static_viol "$m" m25)" 'VIOL:replace-job-unguarded' "G1 m25: a second job replacing the host with the space-separated -replace spelling -> RED"
   ghm="$SANDBOX/ghm"; assert_fixture_dir "$ghm"; mkdir -p "$ghm"; cp -r "$ROOT/.github/workflows" "$ghm/"; cp -r "$ROOT/.github/actions" "$ghm/"
-  printf 'name: zz\non: workflow_dispatch\njobs:\n  j:\n    runs-on: ubuntu-latest\n    env:\n      X: ${{ secrets['"'"'doppler_token_inngest_arm'"'"'] }}\n    steps:\n      - run: "true"\n' > "$ghm/workflows/zz-arm.yml"
+  zz_wf() { printf 'name: zz\non: workflow_dispatch\njobs:\n  j:\n    runs-on: ubuntu-latest\n    env:\n      X: %s\n    steps:\n      - run: "true"\n' "$2" > "$ghm/workflows/$1"; } # <file> <expression>
+  zz_wf zz-arm.yml '${{ secrets['\''doppler_token_inngest_arm'\''] }}'
   MUTANTS_RUN=$((MUTANTS_RUN + 1)); need_only "$(scan_viol "$ghm")" 'VIOL:arm-secret-readers' "G1 m19: a new workflow reading the arm secret (lowercase bracket spelling) -> RED"
-  printf 'name: zz\non: workflow_dispatch\njobs:\n  j:\n    runs-on: ubuntu-latest\n    env:\n      X: ${{ secrets . DOPPLER_TOKEN_INNGEST_ARM }}\n    steps:\n      - run: "true"\n' > "$ghm/workflows/zz-arm.yml"
+  zz_wf zz-arm.yml '${{ secrets . DOPPLER_TOKEN_INNGEST_ARM }}'
   MUTANTS_RUN=$((MUTANTS_RUN + 1)); need_only "$(scan_viol "$ghm")" 'VIOL:arm-secret-readers' "G1 m19b: the arm secret read with spaces around the dot -> RED"
-  printf 'name: zz\non: workflow_dispatch\njobs:\n  j:\n    runs-on: ubuntu-latest\n    env:\n      X: ${{ secrets.DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE }}\n    steps:\n      - run: "true"\n' > "$ghm/workflows/zz-arm.yml"
+  zz_wf zz-arm.yml '${{ secrets.DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE }}'
   MUTANTS_RUN=$((MUTANTS_RUN + 1)); need_only "$(scan_viol "$ghm")" 'VIOL:write-token-readers' "G1 m19c: a second workflow reading the write token, after the compliant first -> RED"
-  printf 'name: zz\non: workflow_dispatch\njobs:\n  j:\n    runs-on: ubuntu-latest\n    env:\n      X: ${{ toJSON( secrets ) }}\n    steps:\n      - run: "true"\n' > "$ghm/workflows/zz-arm.yml"
+  zz_wf zz-arm.yml '${{ toJSON( secrets ) }}'
   MUTANTS_RUN=$((MUTANTS_RUN + 1)); need_only "$(scan_viol "$ghm")" 'VIOL:dynamic-secrets' "G1 m19d: the whole secrets context with spaces inside toJSON( ) -> RED"
-  printf 'name: zz\non: workflow_dispatch\njobs:\n  j:\n    runs-on: ubuntu-latest\n    env:\n      X: ${{ secrets[inputs.name] }}\n    steps:\n      - run: "true"\n' > "$ghm/workflows/zz-arm.yml"
+  zz_wf zz-arm.yml '${{ secrets[inputs.name] }}'
   MUTANTS_RUN=$((MUTANTS_RUN + 1)); need_only "$(scan_viol "$ghm")" 'VIOL:dynamic-secrets' "G1 m19e: an unquoted index into the secrets context -> RED"
   rm -f "$ghm/workflows/zz-arm.yml"
-  printf 'name: zz\non: workflow_dispatch\njobs:\n  j:\n    runs-on: ubuntu-latest\n    env:\n      X: ${{ secrets.DOPPLER_TOKEN_INNGEST_FLIP_READ }}\n    steps:\n      - run: "true"\n' > "$ghm/workflows/zz-flip.yml"
+  zz_wf zz-flip.yml '${{ secrets.DOPPLER_TOKEN_INNGEST_FLIP_READ }}'
   MUTANTS_RUN=$((MUTANTS_RUN + 1)); need "$(scan_viol "$ghm")" 'VIOL:flip-read-secret-readers' "G1 m20: a new workflow reading the flip-read secret -> RED"
-  printf 'name: zz\non: workflow_dispatch\njobs:\n  j:\n    runs-on: ubuntu-latest\n    env:\n      X: ${{ secrets['"'"'doppler_token_inngest_flip_read'"'"'] }}\n    steps:\n      - run: "true"\n' > "$ghm/workflows/zz-flip.yml"
+  zz_wf zz-flip.yml '${{ secrets['\''doppler_token_inngest_flip_read'\''] }}'
   MUTANTS_RUN=$((MUTANTS_RUN + 1)); need "$(scan_viol "$ghm")" 'VIOL:flip-read-secret-readers' "G1 d7: a new workflow reading it by the lowercase bracket spelling -> RED"
   rm -f "$ghm/workflows/zz-flip.yml"
   printf 'name: zz\non: workflow_dispatch\njobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n      - run: gh secret set DOPPLER_TOKEN_INNGEST_FLIP_READ --body "$X"\n' > "$ghm/workflows/zz-set.yml"

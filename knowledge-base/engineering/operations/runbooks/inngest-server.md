@@ -375,13 +375,15 @@ secret. When the read does not show whether the token is good, it refuses `verdi
 <!-- lint-infra-ignore start: owner-reserved recovery of a failed owner-gated dispatch; each step needs its own owner go, and there is no CI rotation path for this token (#7263) -->
 **Recovery order** (rewritten 2026-12-25, #12158). Each step needs its own owner go:
 
-1. Read the verdict and the exit code.
+1. Read the verdict and the exit code: `gh run view <run-id> --log-failed | grep -F '##[error]'`.
    - `write_token_stale`, exit 3 or 4: the secret is empty, or Doppler rejected the token. Go to step 2.
-   - `write_token_unverified`, exit 5: do what the message says for its `rc`. If a healthy token ever gives `rc=0` here,
-     suspect the project-name comparison in the check first.
+   - `write_token_unverified`, exit 5: do what the message says for its `rc`; go to step 2 only where it says so.
+     `rc=0` twice: stop, do not touch the token; fix the comparison in a PR.
+   - The refusal covers this run only. If an earlier rollback run already wrote the flag, no scheduler may be running: treat
+     it as an outage.
 2. Re-run the relay script. It cannot run from its archived folder: it looks for the
    repository root four levels up, and the archive move added a level. In a checkout of `main`, copy it to a new folder
-   directly under `knowledge-base/project/specs/` and run its `preflight` stage there first. (Read from the code on
+   directly under `knowledge-base/project/specs/` and run its stages there in order: `preflight`, `relay-env-secret`, `verify`. (Read from the code on
    2026-12-23; the copy was not run.)
    A fresh checkout needs `terraform init` before that. Without it `preflight` says that the output is not readable, which
    looks as if the token had never been created:
@@ -389,12 +391,17 @@ secret. When the read does not show whether the token is good, it refuses `verdi
 
    **If the relay itself fails, do not replace the token:** a relay that delivered nothing says nothing about the token.
    Fix the relay first.
-3. Only when the relay has reported its write, and the next dispatch refuses with exit 4, or with exit 5 and `rc=1`: the
-   token is dead. The relay's `verify` reads names only and does not prove that the token works. Replace the token with the
-   two-loader form of the flip-read repair above, with both `-replace=` and `-target=` on
-   `doppler_service_token.inngest_cutover_write`. Never without `-target`: that plans the whole root and can replace the host.
-   Stop unless the plan reads "Plan: 1 to add, 0 to change, 1 to destroy" on that address only. The old key dies at once, so
-   rollback and resume refuse until the relay has run again. Then re-run the relay and dispatch again.
+3. Only when the relay has reported its write, and two dispatches in a row then refuse with exit 4, or with exit 5 and
+   `rc=1`, while Doppler is healthy. (`verify` reads names only; it does not prove the token.)
+   - Exit 3 after a reported write: stop, do not replace the token. The environment binding is at fault; fix it in a PR.
+   - A merge apply created the token after the relay ran (its log: `inngest_cutover_write: Creation complete`): go back to
+     step 2.
+   - Otherwise the token is dead. The state has no lock: check that no workflow with the concurrency group
+     `terraform-apply-web-platform-host` has a run queued or in progress, and merge nothing until the apply ends. The owner
+     runs the two-loader form above at a terminal, with `-replace=` and `-target=` on
+     `doppler_service_token.inngest_cutover_write`. Never without `-target` (it can replace the host), never with
+     `-auto-approve`. Answer yes only to 1 to add, 0 to change, 1 to destroy (0 to destroy if Doppler no longer lists the
+     token), on that address only. The old key dies at once: re-run the relay, then dispatch again.
 <!-- lint-infra-ignore end -->
 
 The arm token stays minted and published until the revoke PR of #12158. No workflow exports it, and there is never a
@@ -933,7 +940,6 @@ First do "Before any replace, rehearse" below: look for the hold issue, then reh
 
 A replace (the same `inngest-host-replace` dispatch plus `op=resume`) is the answer only when a
 retry cannot fix the cause:
-
 
 - `isolation-check-FAILED` on **every** attempt (as read above). The boot credential's scope is
   wrong, and retries cannot change it. Fix the Doppler scope first, then replace.
@@ -2000,7 +2006,7 @@ Built and merged but NOT delivered to any host until the owner-gated A1-class `a
   5. If the step 3 row exists, dispatch `op=resume` (a fresh owner go), then confirm a JSON row with `reason` `flushed-resume-no-reflush` and flag `done`. If neither that row nor an `unexpected-exit` row appears within 10 minutes, treat the unit as not ticking: do not re-dispatch `op=resume`; read the `SOLEUR_INNGEST_SERVER_PROBE` row (it carries `server_active` and `cutover_flag`) before choosing a route.
   6. If `unexpected-exit(from=flushed)` rows repeat, the flip write is rejected: the flag stays `flushed` and the server is already started. Do NOT re-dispatch resume (its G1 refuses `flushed`). The only route is the same owner-run rotation plus the gated replace, on the expectation (UNVERIFIED) that a replaced host re-enters `flushed` and completes to `done` (the flag lives in the Doppler config, so a replaced host inherits `flushed`). Decision rule: that replace STOPS the working scheduler for the window above (15 to 60 minutes plus approval), and the cost of waiting is that the flip FSM cannot reach `done` and the LUKS key-continuity probe stays silent (each tick fails, nothing alerts); any user-visible cost beyond that is UNKNOWN. So do not replace in a hurry: pick a low-traffic window, do the "Window controls" first, and weigh a stuck FSM that does not stop the serving scheduler against 15 to 60 minutes of none.
   7. If a single `unexpected-exit` row is followed by `noop-aborted` rows, the flag is `aborted` (the script writes it best-effort when it exits unexpectedly). That is the KNOWN DEAD END recorded in `scripts/cutover-inngest.sh` (op=resume, G1 accepts `done` only; `op=arm` was refused by G3.7 while the flush latch stands and is now retired, #9927 item 8): there is no dispatchable path forward and a replace does not obviously help, because the replaced host would inherit `aborted` from Doppler. STOP and escalate to the CTO for a flag repair; do not improvise a flag write. Whether a replace recovers `aborted` is UNVERIFIED.
-- **State to dispatch matrix (after a partial failure).** Every route below is production-mutating. "Dispatch" is `gh workflow run apply-web-platform-infra.yml -f apply_target=<x>` and needs the owner's fresh in-session go. For `inngest-host-replace`, first check that no issue titled "Inngest host replace on hold" is open; if one is, stop and escalate to the owner, because the replace can destroy the last working volume key (`inngest-luks-cutover-6894.md`, "Before any host replace after a restore from state"). Then dispatch the rehearsal, `-f confirm=REPLACE-INNGEST-HOST -f plan_only=true -f reason="rehearsal"`: when every check passes, it prints the full command, server id included. "Owner-run" is a local apply the owner runs under their own Doppler credentials (commands below); it is not delegable. The gate outcomes come from a synthetic plan JSON, not a live plan. The recovery read for the dispatch routes is `stock_recovery_report` in the apply run's log.
+- **State to dispatch matrix (after a partial failure).** Every route below is production-mutating. "Dispatch" is `gh workflow run apply-web-platform-infra.yml -f apply_target=<x>` and needs the owner's fresh in-session go. For `inngest-host-replace`, first check that no issue whose title starts with "Inngest host replace on hold" is open; if one is, stop and escalate to the owner, because the replace can destroy the last working volume key (`inngest-luks-cutover-6894.md`, "Before any host replace after a restore from state"). Then dispatch the rehearsal, `-f confirm=REPLACE-INNGEST-HOST -f plan_only=true -f reason="rehearsal"`: when every check passes, it prints the full command, server id included. "Owner-run" is a local apply the owner runs under their own Doppler credentials (commands below); it is not delegable. The gate outcomes come from a synthetic plan JSON, not a live plan. The recovery read for the dispatch routes is `stock_recovery_report` in the apply run's log.
 
   | State after a partial failure | Plan shape | Route that passes | Who |
   |---|---|---|---|
@@ -2037,7 +2043,7 @@ Built and merged but NOT delivered to any host until the owner-gated A1-class `a
   ```
 
 - **Owner-only, production-mutating routes** (CTO N4; no dispatch exists for them, `ci-ssh-token-replace` is the precedent for building one):
-  1. Rotating the flip token alone: the owner-run flip rotation above, then the gated host replace straight away. The `inngest_host_replace` dispatch re-embeds the EXISTING flip key unchanged.
+  1. Rotating the flip token alone: first do "Before any replace, rehearse" below, before the rotation (a hold found later leaves a dead flip token). Then the owner-run flip rotation above, then the gated host replace straight away. The `inngest_host_replace` dispatch re-embeds the EXISTING flip key unchanged.
   2. Recovering from a revoked flip token: the same route (re-dispatching the replace alone re-embeds the dead key). Unverified on a live host: a revoked token fails `doppler run` before the script starts, so there is no FSM marker and a mid-FSM rollback is dead. The `op=resume` liveness gate does not catch it (nor did the retired `op=arm` one; they count the unit's tagged error rows as audible); after `done` it is unalarmed (follow-up #11820).
   3. Recovering from a guard refusal (signals: an `inngest-doppler-write-REFUSED` row and no `provision-unit-armed` row): the same route; re-dispatching alone repeats the refusal. The guard message names neither token, so if the refusal repeats after the flip rotation, rotate BOTH: add `-replace=doppler_service_token.inngest -target=doppler_service_token.inngest` to the flip rotation command, then the gated replace.
   Cost and decision rule for routes 1 and 2: on a host that is already in `done` and serving, a revoked or rotated flip token costs a flip FSM that only the silence alert watches (it emails when no JSON row arrives for 15 minutes) and a silent key-continuity probe, not user traffic (any further cost is UNKNOWN), while the cure replaces the working scheduler and darkens it for 15 to 60 minutes plus approval. Choose a low-traffic window, run the "Window controls" first, and do not treat a dead flip FSM on a serving host as an emergency replace. Pick the window BEFORE starting the rotation, because the rotation and the replace must follow each other straight away (below).
@@ -2282,7 +2288,7 @@ certificate are fetched at the unit's start from a template that is replace-only
 **no overlap window**: an https fleet fails closed between the host replace and the web side picking up the new CA. The order that
 never lets the fleet dial a mismatched pair:
 
-1. `inngest-link-flip.yml -f action=off` (the fleet is back on `http://10.0.1.40:8288`, which stays open through the whole sequence). After a key rotation this `off` also needs `-f confirm_off_after_rotation=OFF-AFTER-ROTATION` (see "Rollback" step 3), and the new key crosses plaintext `:8288` while the fleet is back on it.
+1. First do "Before any replace, rehearse" below: look for the hold issue, then rehearse to get the server id for step 3. Then `inngest-link-flip.yml -f action=off` (the fleet is back on `http://10.0.1.40:8288`, which stays open through the whole sequence). After a key rotation this `off` also needs `-f confirm_off_after_rotation=OFF-AFTER-ROTATION` (see "Rollback" step 3), and the new key crosses plaintext `:8288` while the fleet is back on it.
 2. Publish the new certificate (the three Doppler copies change together, because they come from one Terraform resource). Both
    resources carry `prevent_destroy`, so a re-mint is a reviewed code change that lifts the guard for one apply, not a dispatch; no
    apply route exists for it (#10540 covers the signing and event keys only).
@@ -2994,9 +3000,15 @@ The carrier comment in `inngest-bootstrap.sh` (it said the server "polls the co-
 Why these exist: ADR-100 addendum 2026-12-08. This section is the operator recipe.
 
 **Before any replace, rehearse.** First check that no open issue has a title that starts with "Inngest host replace on
-hold". A failed lookup is not a clean one. If such an issue is open, stop and escalate to the owner: the replace can destroy
-the last working volume key (`inngest-luks-cutover-6894.md`, "Before any host replace after a restore from state"). The
-rehearsal does not check this.
+hold". The lookup is read-only and needs no go:
+
+```bash
+gh issue list --repo jikig-ai/soleur --state open --limit 20000 --json number,title --jq '[.[] | select(.title | startswith("Inngest host replace on hold"))]'
+```
+
+Only exit code 0 with `[]` is clean; anything else is a stop. If such an issue is open, escalate to the owner: the replace can
+destroy the last working volume key (`inngest-luks-cutover-6894.md`, "Before any host replace after a restore from state").
+The rehearsal does not check this.
 
 The rehearsal is read-only (it stops before any apply) and is the only place the
 exact real-dispatch command is printed. It still needs the operator's go for this exact command:

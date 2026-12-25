@@ -1,6 +1,6 @@
 # Closes #6369. Read/write Doppler service token, minted for the no-SSH cutover-flip writes in
-# `.github/workflows/cutover-inngest.yml`. NO WORKFLOW READS IT since the consumer PR of #12158
-# (2026-12-25): `op=rollback` and `op=resume` write with `inngest_cutover_write` (below in this file),
+# `.github/workflows/cutover-inngest.yml`. NO WORKFLOW READS IT since #14686:
+# `op=rollback` and `op=resume` write with `inngest_cutover_write` (below in this file),
 # `op=arm`, `op=reflush` and `op=luks-cutover` were retired by #9927 item 8 (their flags are terminal
 # `done`), and the inherited-done preflight reads with the read-only DOPPLER_TOKEN_INNGEST_FLIP_READ
 # (inngest-flip-read-token.tf). Its revoke is the next PR of #12158. The paragraphs below describe the
@@ -142,8 +142,6 @@ resource "github_repository_environment_deployment_policy" "inngest_cutover_main
 # /etc/default/inngest-flip and consumed as an EnvironmentFile only by inngest-cutover-flip.service, and it is NEVER published
 # to a github_actions_secret. DOPPLER_TOKEN_INNGEST_FLIP_READ is the CI-side READ token that replaced
 # this token for the preflight (former consumer 3).
-#
-# NO lifecycle.ignore_changes: do NOT add ignore_changes = [plaintext_value].
 resource "github_actions_secret" "doppler_token_inngest_arm" {
   repository      = "soleur"
   secret_name     = "DOPPLER_TOKEN_INNGEST_ARM"
@@ -177,9 +175,9 @@ resource "github_actions_secret" "doppler_token_inngest_arm" {
 # deliberate -replace, re-run the relay script before re-dispatching op=rollback or op=resume; until then
 # the workflow's write-token check refuses, fail closed, with verdict=write_token_stale (empty or rejected
 # by Doppler) or verdict=write_token_unverified (the read could not tell). For a refusal nobody caused,
-# follow "Recovery order" in the runbook inngest-server.md: replacing the token is its LAST step. Revoke of THIS token: remove this resource, its
-# -target line in apply-web-platform-infra.yml, the credential step in cutover-inngest.yml and
-# the census name, then an owner-gated destroy (or `doppler configs tokens revoke`) plus
+# follow "Recovery order" in the runbook inngest-server.md: replacing the token is its LAST step. Revoke of THIS token: remove this resource,
+# the credential step in cutover-inngest.yml and the census name, keep its -target line in
+# apply-web-platform-infra.yml until the destroy is proven, then an owner-gated destroy (or `doppler configs tokens revoke`) plus
 # `gh secret delete DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE --env inngest-cutover` — record date
 # and evidence on #12158. Revisit coverage: follow-through tracker #12738 and
 # scripts/followthroughs/inngest-write-token-revisit-12738.sh (the arm-token probe keeps

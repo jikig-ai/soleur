@@ -248,6 +248,9 @@ out="$(DOPPLER_TOKEN="$DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE" timeout -k 5 30 dopp
 - Each `verdict=<name>` is written out in its own `echo` line, so a text search finds it. Every refusal ends with "Refusing BEFORE any
   write." as today.
 
+**Amended after review (rulings R1 and R2 in `decision-challenges.md`):** step 1, step 3 and the three messages below are
+superseded by the shipped text.
+
 **Recovery order, new text for `inngest-server.md`** (the paragraph above it keeps its first sentence and names both verdicts):
 
 ```text
@@ -477,12 +480,14 @@ of where the key is read more accurate.
 ## User-Brand Impact
 
 - **If this lands broken, the user experiences:** late reminders and scheduled runs. If the new check refused a good token,
-  `op=resume` could not restart the scheduler after a host replace until the check was fixed.
+  `op=resume` could not restart the scheduler after a host replace, and `op=rollback` could not re-enable the web scheduler, so no
+  scheduler might run until the check was fixed. The rewritten replace instructions carry a second risk: a replace under an open
+  hold can destroy the last working key of the redis volume, and with it queued jobs. Only prose guards that until the `hold` check PR.
 - **If this leaks, the user's data is exposed via:** the replacement token in a workflow log, which reads the whole
-  `soleur-inngest/prd` config, including the volume key. Guard 3 covers this: neither the token nor Doppler's stderr is printed.
+  `soleur-inngest/prd` config (the volume key, the Postgres connection string, the signing and event keys) and can write to it. Guard 3 covers this: neither the token nor Doppler's stderr is printed.
 - **Brand-survival threshold:** `aggregate pattern`
-- **Threshold decision (challengeable):** not `single-user incident`, because no user data path changes and harm needs an outage and a
-  defect in the check at the same time; not `none`, because the check guards a production recovery step.
+- **Threshold decision (challengeable):** not `single-user incident`, because no user data path changes, the check refuses before any
+  write, and the effect is a delay for all users, not a loss for one; not `none`, because the check guards a production recovery step.
 
 ## Domain Review
 

@@ -171,8 +171,8 @@ jobs:
       # ENVIRONMENT secret on `inngest-cutover` — the main-only, required-reviewer-gated
       # environment this job already declares for these two ops — so on an unbound `|| ''`
       # dispatch it does not resolve at all (env-scoped secrets are unreachable with no
-      # environment bound). A repo secret would resolve on EVERY dispatch. The `if:` is the delivery gate
-      # the census sees, the `&& secrets … || ''` ternary is the op-set parity anchor and a
+      # environment bound). A repo secret would resolve on EVERY dispatch. The `if:` is the delivery gate because the
+      # Tier-B census can verify it (a masked expression alone it cannot, #9755), the `&& secrets … || ''` ternary is the op-set parity anchor and a
       # second mask, and $GITHUB_ENV carries the value into the run step (a step-env var cannot be
       # `if:`-scoped per key). On every other dispatch this step is SKIPPED and the var stays unset.
       - name: Export Inngest write token (gated ops only)
@@ -197,20 +197,20 @@ jobs:
         # step above, so the environment secret's name appears on exactly one step (the
         # op-set parity anchor the census and the G2 pins count).
         run: |
-          relay="knowledge-base/project/specs/archive/20261113-090857-feat-one-shot-9927-d2-2-new-write-path/relay-inngest-write-token.sh"
+          rb="'Recovery order' in knowledge-base/engineering/operations/runbooks/inngest-server.md"
           if [[ -z "${DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE:-}" ]]; then
-            echo "::error::verdict=write_token_stale — DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE is empty: the inngest-cutover environment secret did not resolve. Approve the environment's required-reviewer gate, or run the relay script $relay if the secret was never set. Refusing BEFORE any write."
+            echo "::error::verdict=write_token_stale — DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE is empty: the inngest-cutover environment secret did not resolve. Follow $rb. Refusing BEFORE any write."
             exit 3
           fi
           rc=0
           out="$(DOPPLER_TOKEN="$DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE" timeout -k 5 30 doppler secrets get DOPPLER_PROJECT -p soleur-inngest -c prd --plain 2>&1)" || rc=$?
           # The auth patterns are those of read_cause in .github/actions/infra-credentials/action.yml, plus `invalid service token`.
           if [[ "$rc" -ne 0 ]] && grep -qiE -e 'invalid auth token|unauthorized|invalid service token' -e 'HTTP 40[13]([^0-9]|$)' <<<"$out"; then
-            echo "::error::verdict=write_token_stale — Doppler rejected the inngest-cutover environment secret: the token is revoked, replaced or mistyped. Re-run the relay script $relay, then dispatch again. Refusing BEFORE any write."
+            echo "::error::verdict=write_token_stale — Doppler rejected the inngest-cutover environment secret. Do not replace the token yet. Follow $rb. Refusing BEFORE any write."
             exit 4
           fi
           if [[ "$rc" -ne 0 ]] || ! grep -qxF 'soleur-inngest' <<<"$out"; then
-            echo "::error::verdict=write_token_unverified — This read does not show whether the token is good (rc=$rc). rc 124, 126, 127 or 137 means the read did not run or did not finish; it says nothing about the token. Dispatch again and do not touch the token. Otherwise dispatch again once; if it repeats while Doppler is healthy, treat the token as stale and re-run the relay ($relay). Refusing BEFORE any write."
+            echo "::error::verdict=write_token_unverified — This read does not show whether the token is good (rc=$rc). rc 124, 126, 127 or 137: the read did not run or finish; do not touch the token, dispatch again; if it repeats, check Doppler's status or the runner's install step. rc 0: Doppler accepted the token but the answer was not the project name; suspect the comparison in this check, do not touch the token. Any other rc: dispatch again once; if it repeats while Doppler is healthy, go to step 2 of $rb. Refusing BEFORE any write."
             exit 5
           fi
           echo "::notice::write-token check OK — the inngest-cutover environment secret reads soleur-inngest/prd. Write access was not tested."
