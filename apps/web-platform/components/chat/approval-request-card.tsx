@@ -84,7 +84,7 @@ export interface ApprovalRequestCardProps {
   agentWaitUnknown?: boolean;
   /** The server's reply to THIS viewer's own decide, when there was one (conflict, already_decided, revoked, expired and closed). */
   decideOutcome?: ApprovalDecideOutcomeWire;
-  /** Approved, but the server found it can never be used (decider lost Owner standing, requester left, or no commit in the request): no "ask again". */
+  /** Approved, but the server found it can never be used (decider lost Owner standing, requester left, or no commit in the request): no "ask again" and no revoke hint. */
   approvalUnusable?: boolean;
   /** Why, when it is not a change of membership or roles. */
   approvalUnusableLine?: string;

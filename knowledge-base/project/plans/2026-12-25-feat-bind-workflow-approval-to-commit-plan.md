@@ -471,7 +471,7 @@ failure_modes:
     detection: "op approval-invalid-input, extra.stage bind, extra.code ref_not_found or ref_ambiguous"
     alert_route: "Sentry issue (warn)"
   - mode: "the ref moved, or could not be confirmed, between approval and start"
-    detection: "op approval-grant-refused, extra.reason ref_moved or ref_unverified, extra.code, extra.stage, extra.status"
+    detection: "op approval-grant-refused, extra.reason ref_moved or ref_unverified; extra.code moved, no_commit or the code of the failed read; extra.stage of that read, or unexpected with the fault's own code; extra.status"
     alert_route: "Sentry issue (warn)"
   - mode: "a run used another commit than the approved one"
     detection: "op approval-workflow-commit-differs, extra.runId and the workspace id, emitted by the handler process itself"
