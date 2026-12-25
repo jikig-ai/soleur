@@ -39,6 +39,10 @@ lives in
   (one edit to the single canonical line there; on merge conflict keep main's
   set plus yours), never raise `MAX_DEFERRED` (#12146)
 - no `producer | grep -q` in a policy hook (`grep-q-pipe-guard`)
+- no pipe into a program under test that may exit before it reads (a kill switch, a missing tool): a late writer
+  gets SIGPIPE and `pipefail` reports 141 as the program's status. Use `prog < <(printf '%s' "$in" 2>/dev/null)`,
+  and find siblings by that question, not by the first case's spelling (#14391). See
+  `knowledge-base/project/learnings/test-failures/2026-12-25-a-pipe-into-a-program-that-may-exit-unread-is-a-random-red.md`
 - `mktemp` needs an owning EXIT trap (`lint-trap-tempfile-ownership`)
 - `assert_fixture_dir` on same-function `git -C "${work}"` fixture writes
   (`fixture-dir-operand-assert`)
