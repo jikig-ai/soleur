@@ -824,7 +824,7 @@ jobs:
   #              upload/notice + cancel margin) — check (6) of the suite named
   #              below. That margin holds only against DECLARED ceilings.
   #              Every leg also runs untimed steps: checkout and the setup
-  #              actions (setup-node with `cache: npm` in the webplat and bun
+  #              actions (setup-node, with `cache: npm` in the webplat and bun
   #              legs, setup-terraform), the `npm ci` / `npm install -g`
   #              installs, the gitleaks curl, test-infra's `Install
   #              cloud-init` (bare apt-get, no timeout), and the webplat legs'
@@ -858,6 +858,12 @@ jobs:
         with:
           terraform_version: ${{ env.TERRAFORM_VERSION }}
           terraform_wrapper: false
+
+      # As in infra-validation.yml's deploy-script-tests job (#13769): on the runner's preinstalled Node 22 the key
+      # exchange group reads `unknown`, and ci-deploy-pqc-probes.test.sh fails on every run (#13929).
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
 
       - name: Install cloud-init
         run: |
