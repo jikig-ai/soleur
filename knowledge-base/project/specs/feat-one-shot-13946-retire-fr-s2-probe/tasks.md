@@ -11,7 +11,7 @@ The plan holds the exact text, commands and expected values. Rulings are in `dec
 ## 1. Commit A: delete the probe, move TR4
 
 - [ ] 1.1 Write the Guard 1 rows in `plugins/soleur/test/workflow-environment-binders.test.ts` and see them fail
-- [ ] 1.2 Move the scanner and allowlist there as `binderFindings`; type `jobs` and `job` as `unknown` (TS-8); run one strict `tsc --noEmit`
+- [ ] 1.2 Move the scanner and allowlist there as `binderFindings`; type `jobs` and `job` as `unknown` (TS-8); use the finding strings and the `tsc` command of the plan
 - [ ] 1.3 Remove scanner, allowlist and TR4 test from `terraform-target-parity.test.ts`; `TEST_FLOOR` 599 with a history line
 - [ ] 1.4 Delete the workflow, both scripts and the suite
 - [ ] 1.5 `git add` the new file, then regenerate: shard tables, fixture-relative baseline, kb-consumers baseline
@@ -22,7 +22,7 @@ The plan holds the exact text, commands and expected values. Rulings are in `dec
 
 - [ ] 2.1 TS-7: write the test, then `unparsedUnroutedEntries` in `sentry-cron-monitor-routing-parity.test.ts`
 - [ ] 2.2 Runbook: missing-field exception and lookup
-- [ ] 2.3 Learning (two sentences) and the review bullet
+- [ ] 2.3 Learning (commit count and session error 8) and the review bullet
 
 ## 3. Commit C: destroy the environment
 
@@ -33,14 +33,14 @@ The plan holds the exact text, commands and expected values. Rulings are in `dec
 ## 4. Verify
 
 - [ ] 4.1 AC1 to AC8 and AC11, the affected gate, and CI's required `test` check on the pushed head
-- [ ] 4.2 AC9: the PR's Terraform plan comment names both addresses as destroyed
+- [ ] 4.2 AC9: the PR's Terraform plan comment names both addresses as destroyed; read it again for the archive commit
 
 ## 5. Ship (two operator goes)
 
-- [ ] 5.1 Review done, archive commit pushed, CI green, no probe run open
+- [ ] 5.1 Merge freeze in `session-state.md` lifted (read it before archiving); review done; both holds in the PR body as standing; archive commit pushed, CI green, no probe run open
 - [ ] 5.2 Go 1: `retire`; read back zero secrets (AC10)
 - [ ] 5.3 Create commit D locally; show both addresses and the merge block with its SHA
-- [ ] 5.4 Go 2: push D, CI green, full enqueue read, merge command unchanged
+- [ ] 5.4 Go 2: push D, CI green, `soleur:review` evidence that names D, full enqueue read, merge block unchanged; read AC11 again
 
 ## 6. After the merge
 

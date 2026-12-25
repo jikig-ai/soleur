@@ -17,6 +17,20 @@ brand_survival_threshold: none
 
 Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-25. **Reviewers:** code-simplicity, TypeScript, deployment-verification and architecture, plus CTO rulings.
+The first three also served as the plan-review panel. The full agent and skill fan-out was not run: this is a deletion PR.
+
+**What changed**
+
+1. Two proposed guards were cut and the four commits were reordered, so no commit is red on purpose.
+2. The merge go now approves one exact head, and both destroyed addresses are read from the PR's Terraform plan before it is asked for.
+3. The acknowledgement commit needs its own review evidence. Without it ship's arm check refuses the merge.
+4. A merge freeze from a peer session is now a step of the ship phase.
+
+**Still open:** the items under "Not verified in planning" in Risks.
+
 ## Overview
 
 **Merging this PR changes production.** It deletes the unused GitHub environment `fr-s2-probe` and its deployment policy
@@ -77,7 +91,7 @@ PR body uses `Ref #13946` and `Ref #14393`. Both issues stay open. The broker fl
 - `2026-07-17-workflow-env-gate-references-unprovisioned-environment-auto-approves.md`: why TR4 stays after the destroy.
 - `2026-10-04-a-new-suite-is-invisible-to-repo-ratchets-until-tracked-...md`: `git add` the new test file before running ratchets.
 - `2026-12-10-every-fix-i-made-to-the-alias-check-was-checked-against-one-byte.md` says to append to dated records. The
-  checklist line orders two in-place corrections of our own learning, so those two sentences are edited and nothing else in it.
+  checklist line orders in-place corrections of our own learning, so only the commit-count sentence and session error 8 are edited.
 
 ### Property List
 
@@ -120,15 +134,16 @@ was not run.
 - **A. Delete the probe and move TR4.** The four files go; the scanner, allowlist and TR4 test leave the parity file for the new
   one; every registration is swept. One commit, because the deleted suite reads the allowlist out of the parity file.
   `TEST_FLOOR` 600 -> 599, with a history line.
-- **B. Small fixes:** TS-7, runbook, learning, review bullet, comments.
+- **B. Small fixes:** TS-7, runbook, learning, review bullet.
 - **C. Destroy the environment:** delete the `.tf`, add the census entries, remove the pins. `TEST_FLOOR` 599 -> 595.
 - **D. Empty commit** whose body names both addresses and the plan run, and carries `[ack-destroy]` alone on a line. It is created
-  locally and pushed only on the operator's go. `git diff <reviewed head> <D>` must be empty.
+  locally and pushed only on the operator's go. `git diff <archive commit> <D>` must be empty.
 
 **If the merge go is withheld:** drop the unpushed D, revert C and ship A and B. Then four files are deleted, `TEST_FLOOR` is 599,
 AC4 also allows the `.tf` and its pins, AC9, AC12 and AC13 do not apply, and the second hold is removed. #13946 records that the empty
 environment and its stale comment remain (editing the comment would itself start an apply). If D was already pushed, move to a new
-branch without it: a revert leaves the token in the squash message.
+branch without it: a revert leaves the token in the squash message. The revert is a new commit, so run `soleur:review` again before
+arming. AC1 then means four files, and AC3 expects 599.
 
 ### Terraform retirement (commit C)
 
@@ -152,7 +167,13 @@ any branch allowed. It must not claim that a secret is at stake, and it cites AD
 would add a row to the kb-consumers baseline).
 
 TS-8: `jobs` and `job` are `unknown`, narrowed by a type predicate that excludes arrays. No `any`, and no cast that hides the narrowing.
-Nothing type-checks this folder, so verify with one strict `tsc --noEmit` run on the new file.
+Nothing type-checks this folder and no Bun types are installed. Write a scratch `bun-test.d.ts` that declares `test`, `describe` and
+`expect` for the module `bun:test`, do not import `./helpers` (it imports `bun`), and run from `apps/web-platform`:
+
+```bash
+node_modules/.bin/tsc --noEmit --strict --skipLibCheck --module esnext --moduleResolution bundler --target es2022 --types node \
+  ../../plugins/soleur/test/workflow-environment-binders.test.ts <scratch>/bun-test.d.ts
+```
 
 Accepted gap: a PR that only adds a workflow may not select this test in the local affected run. CI's required `test` check runs it.
 
@@ -181,11 +202,12 @@ Lookup: add `--redact` to the `sentry-issue.sh --latest-event` command, and befo
 only, so its time should match the page; if it does not, a later refusal replaced the one that paged. The
 lookup also works for a `mint-failed` event: `reportEgressChainRefused` puts `conversationId` in `extra` for every Sentry stage.
 
-### Corrections (commit B)
+### Corrections (commit B; the last two bullets ride commit A)
 
 - Learning of 2026-12-24 (affected-test list): "Four more commits landed before anyone saw it:" becomes "Five more commits, two of
   them empty, landed before anyone saw it:". Session error 8: "so that token could not be revoked" becomes "so any token minted
-  there could not be revoked", and the next sentence is worded to fit ("It would have been read-only, ...").
+  there could not be revoked", and the next sentence becomes "It would
+  have been read-only, for one public repository, and expired within an hour."
 - `risk-tier-and-fix-rounds.md`: "passed through four commits" becomes "passed through five commits, two of them empty,".
 - `scheduled-egress-injector-watch.test.sh`, two comments, and census row 44: point to the new TR4 file.
 - `egress-chain-measure.yml` comment: FR-S2 was moved to #13946 and ended there on 2026-12-24, replaced by the admission check.
@@ -231,14 +253,15 @@ archived plans, specs and brainstorm, and the learnings of 2026-12-18 and 2026-1
 - #13854 (pin every graded apply line for host-creating jobs) names `terraform-target-parity.test.ts` and
   `apply-web-platform-infra.yml`. **Acknowledge:** a different concern, and it would add to a file this PR has to shrink.
 - #7098 (audit `run:` bodies for `set -e`) names `apply-web-platform-infra.yml`. **Acknowledge:** no `run:` body changes here.
+- #8881 (rebalance of the test legs) names `scripts/suite-shard-legs.tsv`. **Acknowledge:** one row leaves; no leg count changes.
 
 ## Operator Holds
 
 - Hold: Operator-authorizes: run `retire` from `origin/main`'s copy of `scripts/fr-s2-fixture-bootstrap.sh`, which deletes the three secrets of the GitHub environment `fr-s2-probe`
 - Hold: Operator-authorizes: push the acknowledgement commit and run ship's merge command for PR #14682 with `--match-head-commit` set to that commit, which deletes exactly `github_repository_environment.fr_s2_probe` and `github_repository_environment_deployment_policy.fr_s2_probe_main`
 
-One go does not cover the other. Both can be asked for in one message, but each needs its own typed go. Exact command for the first,
-from the worktree root:
+One go does not cover the other. Ask for them separately: the merge block does not exist until commit D does. Exact command for the
+first, from the worktree root:
 
 ```bash
 T="$(mktemp -d)" && git show origin/main:scripts/fr-s2-fixture-bootstrap.sh > "$T/retire.sh" && bash "$T/retire.sh" retire
@@ -248,9 +271,10 @@ It needs a signed-in `gh` user session and a Doppler session, so the lead sessio
 `FR_S2_BOOTSTRAP retire=ok`. Undo while `main` has the script and the environment exists: the same copy with `relay`, which restores the
 secrets from Doppler `dev_scheduled` and needs its own go. The Doppler source values are not touched: the nightly MU1 test uses them.
 
-Exact command for the second: `git push`, then ship's whole arm block, which ends in
-`gh pr merge 14682 --squash --auto --match-head-commit <SHA of commit D>`. The SHA exists only once D does, so the block is shown to the
-operator at that point with the SHA filled in. If the head moves for any reason, rebuild D and ask again.
+Exact command for the second: `git push`, then, after review evidence for D exists, ship's whole arm block from
+`review-evidence-comment.md`, section "Arm check". It ends in `gh pr merge 14682 --squash --auto --match-head-commit` with the head it
+has just read. Show the operator the block and D's SHA, and arm only if the block reads that same SHA. If the head moves for any reason,
+rebuild D and ask again.
 
 ## User-Brand Impact
 
@@ -363,6 +387,11 @@ expressions. First assert `binderFindings(base)` equals `[]`. Each row changes o
 | 8 | The name is an `environment:` line inside a block scalar, which the YAML walk does not see | RED |
 | 9 | An allowlisted file loses its exempt job (stale exemption) | RED |
 | 10 | `environment:` is a list, or a mapping without a string `name` | RED |
+| 11 | `jobs` is a list, or a job is a list or a scalar (today's scan skips these) | RED |
+
+Finding strings: `<file>:<job>` followed by `(binder)`, `(templated)`, `(non-local uses)`, `(unreadable environment)` or
+`(unreadable job)`; `<file>` followed by `(yaml-parse-error)`, `(raw-only)`, `(unreadable jobs)` or `(stale exemption)`; and
+`too few files: <n>`.
 
 Row 4 must sit inside the allowlisted files. In a third file the rows stay red even if the exact match is weakened to a substring match,
 which a prototype showed.
@@ -381,7 +410,7 @@ the "exactly two" assertion refuses.
 that is not a literal map goes to the unparsed list as its expression.
 
 **Mutation matrix.** One test, two inputs: a map with a readable entry, then `("x") = "reason (#1)"`, then `foo = var.x`; and
-`merge({ ... })`. Each asserts the exact unparsed list, that `isClean` is false, and that the message names the entry.
+`merge({ ... })`, written on one line because `attributeValue` returns only the first line. Each asserts the exact unparsed list, that `isClean` is false, and that the message names the entry.
 
 | # | Mutation | Expected |
 |---|---|---|
@@ -407,7 +436,7 @@ judged not relevant by the planner, without a leader.
 
 ## Architecture Decision (ADR/C4)
 
-None is made or reversed. ADR-325's amendment of 2026-12-24 already records that FR-S2 is discharged by the admission check. No `.c4`
+None is made or reversed. ADR-325's amendment of 2026-12-24 already records that FR-S2 is discharged for State B by the admission check. No `.c4`
 file names the probe, its environment or the fork (searched `model.c4`, `views.c4`, `spec.c4`), and the founder -> GitHub edge
 ("environment secret write") stays true for other environments. `c4-count-parity.test.sh` passes today (13 of 13) and is re-run after
 the deletion.
@@ -443,7 +472,7 @@ the deletion.
 ### Split Assessment
 
 - Subsystems touched: 5 — `.github/`, `apps/web-platform/`, `plugins/soleur/`, `scripts/` with `tests/`, `knowledge-base/`
-- Planned files: 22 | Estimated changed lines: about 4,500, of which about 4,000 are deletions of whole files
+- Planned files: 21 | Estimated changed lines: about 4,200, of which 3,473 are deletions of whole files
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
 - Recommendation: single PR. Two thresholds trip, but on whole-file deletions and one-line registrations that must move together. The
   one risky part, commit C, can be reverted alone before the merge.
@@ -451,20 +480,27 @@ the deletion.
 ## Implementation Phases
 
 1. **Commit A.** Write the Guard 1 rows first and see them fail. `git add` the new file before any ratchet run: untracked files are
-   invisible to them. Regenerate each table with its own command, then run the AC4 sweep.
-2. **Commit B.** The Guard 2 test first, then the code; runbook; learning; review bullet; comments.
+   invisible to them. Regenerate each table with its own command, reword the comments, then run the AC4 sweep:
+   only the `.tf` and commit C's pins may remain. Run it again after commit C.
+2. **Commit B.** The Guard 2 test first, then the code; runbook; learning; review bullet.
 3. **Commit C.** As described above. Read the PR's Terraform plan comment (AC9).
 4. **Ship.**
-   1. Review and CI green. Ship's archive commit is pushed, and CI is green again.
-   2. No probe run is open:
+   1. Read `## Merge freeze (peer request)` in `session-state.md` before the archive commit moves it. Do not push D, arm a merge or
+      dispatch an apply until the "Admin Server/Bastion Epic" session or the owner says that the freeze is over.
+   2. Review and CI green. At ship's Phase 6 step 5 both holds stand: record them in the PR body. They block `retire` and the arm, not
+      the archive commit. Then the archive commit is pushed, its evidence route is run, and CI is green again. Do not edit the plan after
+      it.
+   3. No probe run is open:
       `gh run list -R jikig-ai/soleur --workflow fr-s2-probe.yml -L 20 --json databaseId,status --jq '[.[]|select(.status!="completed")]'` prints `[]`.
-   3. Get the go for `retire`, run it, read back zero secrets (AC10). Any other count: stop.
-   4. Create commit D locally. Show the operator both addresses, the two "will be destroyed" lines of the plan comment, and the full
-      merge block with D's SHA.
-   5. On the typed go: push D and wait for CI. Do the full enqueue read of `apply-web-platform-infra-job-rationale.md`: every queue entry,
+   4. Get the go for `retire`, run it, read back zero secrets (AC10). Any other count: stop.
+   5. Create commit D locally. Show the operator both addresses, the two "will be destroyed" lines of the plan comment, the merge block
+      and D's SHA.
+   6. On the typed go: push D and wait for CI. Run `soleur:review` so that the latest `Review-Evidence:` comment names D: the arm check
+      refuses any non-merge commit after the evidence head, an empty one included. If the review adds a commit, rebuild D and ask again.
+   7. Do the full enqueue read of `apply-web-platform-infra-job-rationale.md`: every queue entry,
       the newest push run's `apply` job at `success`, and an idle `terraform-apply-web-platform-host` group. Re-read the head SHA, run the
       block unchanged, and read the SHA again once queued.
-5. **After the merge.** Confirm that the push carried one commit and that the apply is in progress, not pending. Check AC11 to AC14, and
+5. **After the merge.** Confirm that the push carried one commit and that the apply is in progress, not pending. Check AC12 to AC14, and
    that `gh api repos/jikig-ai/mu1-fixture-fork --jq .fork` prints `true`. Then post the issue notes. If the apply is red, read AC13
    first: a later step can fail after the destroy succeeded.
 
@@ -491,7 +527,7 @@ the deletion.
       equals `grep -cE '^\s*test\('` (595 expected).
 - [ ] AC4: `git grep -nIiE 'fr[-_]s2' -- ':!knowledge-base'` returns only: the two `-target` lines, the census entries, the new test
       file, the parity test's history comments, `github-app-scoped-mint.test.ts`, the reworded `egress-chain-measure.yml` comment, the
-      injector-watch history comment and its census row, and the `PJ_TRIPLES` history note in `grep-q-pipe-guard.test.sh`. Every other
+      two injector-watch comments and their census row, and the `PJ_TRIPLES` history note in `grep-q-pipe-guard.test.sh`. Every other
       hit is a miss.
 - [ ] AC5: These pass: `regenerate-shard-manifest`, `scripts-shard-manifest`, `test-affected-kb-consumers`, `fixture-relative-assert`,
       `grep-q-pipe-guard`, the argv-bearer sweep, `test-infra-privileged-tier-census.sh`, `workflow-consumer-suites.sh --census-check`,
@@ -500,7 +536,7 @@ the deletion.
 - [ ] AC7: The runbook diff touches only the exception paragraph and the lookup. "never archive it" is in the exception, `--redact` is in
       the command, and the three causes, "not logged" and "newest event only" are present.
 - [ ] AC8: The learning's diff changes only the commit-count sentence and session error 8; the review bullet changes only the count.
-- [ ] AC9: The PR's `Terraform Plan: apps/web-platform/infra` comment for the reviewed head succeeded, is not cut off, and has a "will be
+- [ ] AC9: The PR's `Terraform Plan: apps/web-platform/infra` comment for the archive commit succeeded, is not cut off, and has a "will be
       destroyed" line for each of the two addresses. If either is missing, stop. Its total will not be 2: that plan covers the whole root,
       standing drift included. Commit D cites the run.
 - [ ] AC10: After the `retire` go: it printed `FR_S2_BOOTSTRAP retire=ok`, and
@@ -518,7 +554,7 @@ the deletion.
   gh api "repos/jikig-ai/soleur/actions/jobs/$JOB/logs" | sed -n '/##\[group\]Acked destroy/,/##\[endgroup\]/p'
   ```
 
-  Pass: `success`, two "will be destroyed" lines, and a `Plan:` line that ends in `2 to destroy`.
+  Pass: `success`, two "will be destroyed" lines, and a `Plan:` line that ends in `2 to destroy.`
 - [ ] AC13: `gh api repos/jikig-ai/soleur/environments/fr-s2-probe` returns 404, while the same call for `infra-privileged` returns 200 (a
       404 can also mean missing access).
 - [ ] AC14: The four issue notes are posted, and
@@ -539,11 +575,13 @@ the deletion.
   reported to the operator.
 - **A refused destroy blocks later web-platform applies.** Control: the last apply must be green before enqueueing; recovery is in the
   red-run runbook.
+- **Merge freeze.** A peer session asked on 2026-12-25 at 11:09Z for about five hours without merges or applies. It reports owner
+  approval, which this session has not confirmed. Phase 4 step 1 checks it.
 - **Main moves and the generated tables conflict.** Regenerate; never take a side.
-- **First destroy of its kind here.** No precedent removed a GitHub environment or a resource with `prevent_destroy`. AC9 settles whether
+- **First destroy of its kind here.** No earlier PR that we found removed a GitHub environment or a resource with `prevent_destroy`. AC9 settles whether
   the plan accepts it before anything is acknowledged.
 - **Not verified in planning:** the real Terraform plan; whether the Terraform GitHub App may delete an environment (it created this one);
-  whether the merge queue still enforces the pinned head SHA; and that the Doppler source values are still valid.
+  whether the merge queue still enforces the pinned head SHA; whether an earlier PR ever destroyed a `prevent_destroy` resource; and that the Doppler source values are still valid.
 
 ## References
 
