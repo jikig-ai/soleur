@@ -25,7 +25,7 @@ Errors that only the browser sees were reported to nobody. The file that started
 
 ## Status
 
-resolved with release 0.480.0, which carries PR #14646. Shown live: the reporter starts, and Sentry accepts what it sends. Not yet shown live: a stored error report.
+resolved with release 0.480.0, which carries PR #14646. Shown live: the reporter starts, and Sentry accepted one page-load trace. Not yet shown live: a stored error report.
 
 ## Symptom
 
@@ -126,7 +126,7 @@ Unknown / N/A
 
 ### Team Impact
 
-The second change of #14596 waited for these reports or for a server alert on `web_session_required`. The reports have started; its other conditions are in #14596.
+The second change of #14596 waited for these reports or for a server alert on `web_session_required`. The repair is live, although a stored error report is not yet shown. Whether the second change may start is decided in #14596.
 
 ## Lessons Learned
 

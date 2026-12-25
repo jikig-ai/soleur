@@ -155,7 +155,13 @@ on — a ship tweet must only be drafted for a feature confirmed live. Track it 
 a literal `true`/`false`; do NOT infer "verified" from "reached this line" (the
 warn-and-proceed branch also falls through to the next phase).
 
-**Wait for the second server (this repository).** `DEPLOY=success` and `served` each cover one server. Before the check below, and before Phase 5 or 5.5 loads a production page, wait until the `verify-peer-deploy` job in the run `ARM=` names has concluded `success`; if it failed, was skipped or there is no such run, those checks are UNVERIFIED. Until then a page from one server can ask the other for scripts it lacks (404, dead page; #14674).
+**Wait for the second server (this repository).** `DEPLOY=success` and `served` each cover one server. If the check below applies, or Phase 5 or 5.5 will load a page of the app in production, first poll this job until it says `completed` (poller and re-arming as for `find`; the job can take 90 minutes):
+
+```bash
+gh run view <ARM-id> --json jobs --jq '.jobs[] | select(.name == "verify-peer-deploy") | "\(.status) \(.conclusion)"'
+```
+
+`completed success`: go on. Any other conclusion, or no such run: those checks are UNVERIFIED, and a failed job is named in the report. After `DEPLOY=superseded`, run `find` once more first: it names the later run if that one delivered. Until then a page from one server can ask the other for scripts it lacks (404, dead page; #14674).
 
 **Browser error reports (this repository).** If the diff touches `instrumentation-client.ts`, `next.config.ts`, `lib/csp.ts`, `middleware.ts` or the `Dockerfile` under `apps/web-platform`, run once `served` says `CONTAINS` (else UNVERIFIED):
 
@@ -575,7 +581,7 @@ gh issue comment <issue-number> --body "Post-merge verification complete for PR 
 - Alert-channel sweep: <clean/verbatim rows/SKIPPED> (advisory, #10390)
 - Inngest liveness: <verbatim inngest-open-incidents.sh lines> (advisory, #6374)
 - File freshness: <PASSED/N files checked>
-- Browser verification: <PASSED/SKIPPED/DELEGATED-TO-LIVE-VERIFY>
+- Browser verification: <PASSED/SKIPPED/UNVERIFIED:reason/DELEGATED-TO-LIVE-VERIFY>
 - Live verification: <PASS/FAIL/CANT-RUN:reason/SKIPPED/UNVERIFIED:capability> (blocking in CI, #5463)
 - Sole-copy read-back: <protected/not-protected/volume-gone/read-failed/missing-token/no word/SKIPPED> (report-only, #9879)
 - KB archival read-back: <clean/verbatim rows> (report-only)
@@ -606,7 +612,7 @@ Sentry error-count delta: <AUTO-RESOLVED/STOPPED/STILL-FIRING/SKIPPED>
 Alert-channel sweep: <clean/verbatim rows/SKIPPED> (advisory, #10390)
 Inngest liveness: <verbatim inngest-open-incidents.sh lines> (advisory, #6374)
 File freshness: <N files verified>
-Browser verification: <PASSED/SKIPPED/DELEGATED-TO-LIVE-VERIFY>
+Browser verification: <PASSED/SKIPPED/UNVERIFIED:reason/DELEGATED-TO-LIVE-VERIFY>
 Live verification: <PASS/FAIL/CANT-RUN:reason/SKIPPED/UNVERIFIED:capability> (blocking in CI, #5463)
 Sole-copy read-back: <protected/not-protected/volume-gone/read-failed/missing-token/no word/SKIPPED> (report-only, #9879)
 KB archival read-back: <clean/verbatim rows> (report-only)
