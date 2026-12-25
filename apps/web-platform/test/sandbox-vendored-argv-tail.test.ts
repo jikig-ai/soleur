@@ -39,10 +39,10 @@ const SKIP_REAL = shouldSkipRealBinaryRows(process.platform, process.arch, proce
 // A scan of a ~250 MB binary is I/O bound; the vitest default (16 s) is too tight on a cold cache.
 const REAL_BINARY_TIMEOUT_MS = 90_000;
 
-// The installed version each binary was measured on (0.3.321 / 2.1.321: 2026-11-10, #12514).
+// The installed version each binary was measured on (0.3.354 / 2.1.354: 2026-12-24, #14551).
 const PINS = {
-  "claude-agent-sdk": { measuredVersion: "0.3.321" },
-  "claude-code": { measuredVersion: "2.1.321" },
+  "claude-agent-sdk": { measuredVersion: "0.3.354" },
+  "claude-code": { measuredVersion: "2.1.354" },
 } as const;
 type Pkg = keyof typeof PINS;
 const PKGS = Object.keys(PINS) as Pkg[];
@@ -218,12 +218,12 @@ describe("sandbox-vendored-argv-tail: fixture tail equality (synthetic)", () => 
   });
 });
 
-// Measured 2026-11-04 (claude-agent-sdk 0.3.311, claude-code 2.1.311) and re-measured unchanged 2026-11-10 (0.3.321 / 2.1.321 --
-// the versions in PINS above, #12514) with fixed-string scans (`grep -a -o -F <literal> claude | wc -l`).
+// Measured 2026-11-04 (claude-agent-sdk 0.3.311, claude-code 2.1.311) with two hits each, unchanged on 2026-11-10 (0.3.321 / 2.1.321),
+// one hit each on 2026-12-24 (the versions in PINS above, #14551), with fixed-string scans (`grep -a -o -F <literal> claude | wc -l`).
 // The setting's dotted path is a tripwire (SETTINGS_MAPPING_NEEDLES, >= 1 hit), not a count: the wrapped-command arm is the proof.
 const HELPER_PINS: Record<"claude-agent-sdk" | "claude-code", HelperSelectionPins> = {
-  "claude-agent-sdk": { skipLine: 2, applyLine: 2, missingLine: 2 },
-  "claude-code": { skipLine: 2, applyLine: 2, missingLine: 2 },
+  "claude-agent-sdk": { skipLine: 1, applyLine: 1, missingLine: 1 },
+  "claude-code": { skipLine: 1, applyLine: 1, missingLine: 1 },
 };
 
 describe.skipIf(SKIP_REAL)("sandbox-vendored-argv-tail: real vendored binaries", () => {

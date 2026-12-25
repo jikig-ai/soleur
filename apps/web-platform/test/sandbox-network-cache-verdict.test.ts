@@ -183,11 +183,11 @@ function harnessRun(o: {
 }
 
 const baselineRun = (mut?: (s: Rec, a: Map<string, Rec>) => void) =>
-  harnessRun({ sdk: MEASURED_BASELINE.version, cli: "2.1.321", entry: BASE_ENTRY, mut });
+  harnessRun({ sdk: MEASURED_BASELINE.version, cli: "2.1.354", entry: BASE_ENTRY, mut });
 
 function input(over: Partial<{ baseline: string; candidate: string; candCli: string; candSdk: string }> = {}): ClassifyInput {
   return {
-    baseline: { stdout: over.baseline ?? baselineRun(), expectedSdk: MEASURED_BASELINE.version, expectedCli: "2.1.321", expectedEntry: BASE_ENTRY },
+    baseline: { stdout: over.baseline ?? baselineRun(), expectedSdk: MEASURED_BASELINE.version, expectedCli: "2.1.354", expectedEntry: BASE_ENTRY },
     candidate: {
       stdout: over.candidate ?? harnessRun(),
       expectedSdk: over.candSdk ?? CAND_SDK,
@@ -199,8 +199,8 @@ function input(over: Partial<{ baseline: string; candidate: string; candCli: str
 const cand = (o: Parameters<typeof harnessRun>[0]) => input({ candidate: harnessRun(o) });
 
 describe("MEASURED_BASELINE, CACHES_MODEL and DEAD_FORWARDER", () => {
-  it("pin the 0.3.321 reading the runtime suite asserts; the CACHES model lives apart from the pin", () => {
-    expect(MEASURED_BASELINE.version).toBe("0.3.321");
+  it("pin the 0.3.354 reading the runtime suite asserts; the CACHES model lives apart from the pin", () => {
+    expect(MEASURED_BASELINE.version).toBe("0.3.354");
     expect(MEASURED_BASELINE.reading).toBe("CACHES");
     expect(Object.keys(MEASURED_BASELINE).sort()).toEqual(["integrity", "reading", "version"]);
     expect(CACHES_MODEL).toEqual({ fHosts: [DECOY], f2Hosts: [DECOY, "example.test"] });
@@ -387,11 +387,11 @@ describe("INCONCLUSIVE: one case per precondition (one-field change, exact reaso
     ["the negative control's user-namespace sensor is blind", (_s, a) => (a.get("unshimmed")!.shim = [{ usernsDenied: true, pidCount: 3 }]), "candidate:shim-ran"],
     ["the negative control measured nothing", (_s, a) => (a.get("unshimmed")!.shim = [{ usernsDenied: null, pidCount: null }]), "candidate:shim-ran"],
     ["a thrown value", (_s, a) => (a.get("D")!.thrown = "Error: boom"), "candidate:arms-present"],
-    ["the LOADED module says it is the baseline 0.3.321", (s) => (s.sdkLoadedVersion = "0.3.321"), "candidate:versions"],
+    ["the LOADED module says it is the baseline 0.3.354", (s) => (s.sdkLoadedVersion = "0.3.354"), "candidate:versions"],
     ["the loaded module's version is missing", (s) => delete s.sdkLoadedVersion, "candidate:versions"],
     ["the loaded module's version is null", (s) => (s.sdkLoadedVersion = null), "candidate:versions"],
-    ["observed sdkVersion is the baseline 0.3.321", (s) => (s.sdkVersion = "0.3.321"), "candidate:versions"],
-    ["one arm's initClaudeCodeVersion differs", (_s, a) => (a.get("F2")!.initClaudeCodeVersion = "2.1.321"), "candidate:versions"],
+    ["observed sdkVersion is the baseline 0.3.354", (s) => (s.sdkVersion = "0.3.354"), "candidate:versions"],
+    ["one arm's initClaudeCodeVersion differs", (_s, a) => (a.get("F2")!.initClaudeCodeVersion = "2.1.354"), "candidate:versions"],
     ["an arm's initClaudeCodeVersion missing", (_s, a) => delete a.get("B")!.initClaudeCodeVersion, "candidate:versions"],
   ];
   for (const [name, mut, reason] of cases) {
@@ -404,7 +404,7 @@ describe("INCONCLUSIVE: one case per precondition (one-field change, exact reaso
     expect(classify(i)).toMatchObject({ verdict: "INCONCLUSIVE", exit: 2, reason: "candidate:versions" });
   });
   it("baseline: the baseline reading RE-ASKS-AFTER-TEARDOWN is INCONCLUSIVE (baseline)", () => {
-    const b = harnessRun({ sdk: "0.3.321", cli: "2.1.321", entry: BASE_ENTRY, fHosts: [DECOY, DECOY], f2Hosts: [DECOY, DECOY, "example.test"] });
+    const b = harnessRun({ sdk: "0.3.354", cli: "2.1.354", entry: BASE_ENTRY, fHosts: [DECOY, DECOY], f2Hosts: [DECOY, DECOY, "example.test"] });
     const v = classify(input({ baseline: b }));
     expect(v).toMatchObject({ verdict: "INCONCLUSIVE", exit: 2, reason: "baseline:reading" });
     // The candidate fixture is untouched by the baseline mutation (fresh objects).
@@ -603,8 +603,8 @@ describe("CLI: --out, --markdown and sentinel redaction", () => {
     const args: [string, string][] = [
       ["--baseline", join(dir, "baseline.out")],
       ["--candidate", join(dir, "candidate.out")],
-      ["--baseline-sdk", "0.3.321"],
-      ["--baseline-cli", "2.1.321"],
+      ["--baseline-sdk", "0.3.354"],
+      ["--baseline-cli", "2.1.354"],
       ["--candidate-sdk", CAND_SDK],
       ["--candidate-cli", CAND_CLI],
       ["--baseline-entry", BASE_ENTRY],
@@ -1006,7 +1006,7 @@ describe("Markdown drafts: candidate strings are inert", () => {
     expect(md).not.toContain("@");
     expect(md).not.toContain("](http://evil)");
     expect(md).toMatch(/^\| `B` \| `differs` \| `-` \| `198\.51\.100\.1, <invalid>(, [a-z.]+)*` \| `-` \|$/m);
-    expect(md).toContain("| Observed SDK | `0.3.321` | `<mismatch>` |");
+    expect(md).toContain("| Observed SDK | `0.3.354` | `<mismatch>` |");
     // Every data row of every table has exactly its column count of unescaped pipes.
     for (const row of md.split("\n").filter((l) => l.startsWith("| ") && !l.startsWith("| Arm") && !l.startsWith("| |"))) {
       const pipes = row.replace(/\\./g, "").split("|").length - 1;
@@ -1126,7 +1126,7 @@ export function query(p) {
     expect(() => sdk.seen[0].options.spawnClaudeCodeProcess()).toThrow(/no process is spawned/);
   });
   it("loadedSdkVersion never inherits an ambient version: a module that sets nothing, or throws, reads null", async () => {
-    vi.stubEnv("CLAUDE_AGENT_SDK_VERSION", "0.3.321");
+    vi.stubEnv("CLAUDE_AGENT_SDK_VERSION", "0.3.354");
     const quiet = await fakeSdk("fake-quiet", "export async function* query() {}\n");
     const throwing = await fakeSdk("fake-throwing", 'export function query() { throw new Error("x"); }\n');
     expect(await loadedSdkVersion(quiet.query)).toBeNull();
@@ -1134,7 +1134,7 @@ export function query(p) {
     // The installed SDK throws synchronously from query(), after it has set the variable.
     const sync = await fakeSdk("fake-sync", 'export function query() { process.env.CLAUDE_AGENT_SDK_VERSION = "7.6.5"; throw new Error("x"); }\n');
     expect(await loadedSdkVersion(sync.query)).toBe("7.6.5");
-    expect(process.env.CLAUDE_AGENT_SDK_VERSION).toBe("0.3.321");
+    expect(process.env.CLAUDE_AGENT_SDK_VERSION).toBe("0.3.354");
     vi.unstubAllEnvs();
   });
   it("the drain bound holds when nothing else keeps the process alive: a next() that never settles still yields a version", () => {

@@ -598,3 +598,13 @@ The vendored builder carries the same properties this record states at the pinne
 The dormant outer wrap binds the directory strictly and read-only, so a session inside it reads the same file.
 
 **Consequence.** A fault in the file pauses Claude agent sessions instead of running them with less isolation. A bypass while the file is still correct is detected, not prevented, until the deploy gate of the pin bump lands.
+
+## Addendum — 2026-12-25 (#14551): SDK 0.3.354 / CLI 2.1.354
+
+Measured with the real SDK, the production options and our shim, against 0.3.321 / 2.1.321 as the control. The per-command argv is recorded in `apps/web-platform/infra/sandbox-captured-calls.json`; `test/sandbox-captured-calls.test.ts` lists every mount by what it does.
+
+- **More is hidden.** New empty mounts cover `daemon` and `file-history` of the CLI's config directory and the socket directory `/tmp/cc-daemon-<uid>`. The config directory's `debug` is read-only. With web access on, `~/.ssh` and `~/.aws` are also remounted read-only, so a command cannot plant a file there for later.
+- **One new readable file.** `.claude/sessions/<pid>.<start>.<host>.sandboxed` lists the session's writable paths. It holds no credential, prompt or tool output, and the workspace path in it was already readable in `sessions/<pid>.json`. It joins the reviewed list of `test/sandbox-wrapped-command-runtime.test.ts`. The shell snapshot is now named `snapshot-bash-<id>.sh`.
+- **The `apply-seccomp` helper is unchanged:** the same 21 strings. The three log lines of its selection occur once each instead of twice.
+- **Two pipe options.** The CLI now passes `--sync-fd` and `--info-fd`. They isolate nothing. The shim keeps the descriptors that they name, and the deploy replay leaves the options out, because `bwrap` exits 1 when `--info-fd` is closed.
+- **The tests select the shim as production does,** through `/etc/claude-code/managed-settings.json`. A suite fails when its own command is not in the shim's log, so a run on the system `bwrap` cannot pass.

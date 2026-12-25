@@ -120,7 +120,7 @@ Only item 1 is applied by `--fix`. Items 2–7 are reported in the PR body for a
 
    **Every CLI or SDK bump re-measures the `fable` alias (required, #12514).** The alias is
    version-agnostic and resolved by the bundled model table, so a bump can move it with no argv change
-   (2.1.311 / 0.3.311 resolved it to Fable 5.1, 2.1.321 / 0.3.321 to Fable 5.2). Measure both the CLI
+   (2.1.311 / 0.3.311 resolved it to Fable 5.1, 2.1.321 / 0.3.321 to Fable 5.2, unchanged on 2.1.354 / 0.3.354). Measure both the CLI
    and the Agent SDK platform binaries, new pin and old pin as the control, in a throwaway container
    (never on a credentialed host; `--rm -u 1000:1000`, tmpfs `HOME`, no repository mount, no docker socket):
    1. Zero-cost start-up probe with an invalid key:

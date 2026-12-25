@@ -60,21 +60,21 @@ The plan holds the detail and the pass conditions. `Ref #14551`, never `Closes`.
 
 ## 8. Evidence on the old pins
 
-- [ ] 8.1 Push; dispatch `ci.yml` on the branch; record URL and commit
-- [ ] 8.2 Dispatch `main-health-monitor.yml` with `dry_run=true`; record the URL
+- [x] 8.1 Push; dispatch `ci.yml` on the branch; record URL and commit
+- [x] 8.2 Dispatch `main-health-monitor.yml` with `dry_run=true`; record the URL
 
 ## 9. Group G, pins (one commit; only when 1.1 is finished and 8.1 is green)
 
-- [ ] 9.1 (1b.7) Four manifests, both lockfiles, lockfile proof with signatures, image hash check
-- [ ] 9.2 (1b.7) Version-bound literals and the sweep; `npm ci` in both directories
+- [x] 9.1 (1b.7) Four manifests, both lockfiles, lockfile proof with signatures, image hash check
+- [x] 9.2 (1b.7) Version-bound literals and the sweep; `npm ci` in both directories
 
 ## 10. Group H, re-measure
 
 - [ ] 10.1 (1b.8a) The check table, on the installed packages; also needless Bash prompts (changelog 2.1.354, line 94)
-- [ ] 10.2 If it is before 2026-12-24 18:19:03 UTC: write the resume state and stop
-- [ ] 10.3 (1b.8b) Network-cache re-measure; `MEASURED_BASELINE`; ADR-278 addendum
+- [x] 10.2 If it is before 2026-12-24 18:19:03 UTC: write the resume state and stop
+- [x] 10.3 (1b.8b) Network-cache re-measure; `MEASURED_BASELINE`; ADR-278 addendum
 - [ ] 10.4 (1b.8c) ADR amendments; `sdk-bump-verified:` commit
-- [ ] 10.5 (1b.8d) Rollback message and rehearsal
+- [x] 10.5 (1b.8d) Rollback message and rehearsal
 
 ## 11. Merge and after
 

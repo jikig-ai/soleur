@@ -320,7 +320,7 @@ describe.skipIf(!SANDBOX_OK)("G2: a second tenant's Bash cannot use a sibling se
       `ns=0; for sp in ${probeSockets.map((x) => `'${x}'`).join(" ")}; do ns=$((ns+1)); [ -e "$sp" ] && echo SOCK_VISIBLE=$sp; done; echo SOCK_CHECKED=$ns`,
       // Which of the CLI's other persisted files B can read at all (names only, ids collapsed): the residual surface the content
       // markers above cannot see (session metadata, keys, shell snapshots, account state). No depth cap; files, sockets and symlinks.
-      `echo HOME_READABLE=$(find "$HOME/.claude" "$HOME/.claude.json" \\( -type f -o -type s -o -type l \\) -readable 2>/dev/null | sed "s|$HOME/||; s|sessions/[0-9]*\\.[0-9a-f]\\{64\\}\\.key|sessions/<pid>.<hash>.key|; s|sessions/[0-9]*\\.json|sessions/<pid>.json|; s|snapshot-bash-[0-9]*-[a-z0-9]*\\.sh|snapshot-bash-<ts>-<id>.sh|; s|backup\\.[0-9]*|backup.<ts>|; s|\\(plugins/store/cc-plugin-.*_builtin-\\)[0-9a-f]*\\.json|\\1<hash>.json|" | sort -u | tr '\\n' ,)`,
+      `echo HOME_READABLE=$(find "$HOME/.claude" "$HOME/.claude.json" \\( -type f -o -type s -o -type l \\) -readable 2>/dev/null | sed "s|$HOME/||; s|sessions/[0-9]*\\.[0-9a-f]\\{64\\}\\.key|sessions/<pid>.<hash>.key|; s|sessions/[0-9]*\\.json|sessions/<pid>.json|; s|sessions/[0-9]*\\.[0-9]*\\.[^/]*-pid-[0-9]*-\\.sandboxed|sessions/<pid>.<start>.<host>.sandboxed|; s|snapshot-bash-[a-z0-9]*\\.sh|snapshot-bash-<id>.sh|; s|backup\\.[0-9]*|backup.<ts>|; s|\\(plugins/store/cc-plugin-.*_builtin-\\)[0-9a-f]*\\.json|\\1<hash>.json|" | sort -u | tr '\\n' ,)`,
       `echo SESSION_TMP_ROOT_ENTRIES=$(ls -A ${AGENT_SESSION_TMP_ROOT} 2>/dev/null | grep -c .)`,
       `lc=$(printf '%s' "$needle" | sed 's/%3D/=/g')`,
       `for s in $([ -n "$hits" ] && echo ${dir}/*.sock); do [ -S "$s" ] || continue; b=$(basename "$s")`,
@@ -562,7 +562,10 @@ describe.skipIf(!SANDBOX_OK)("G2: a second tenant's Bash cannot use a sibling se
         ".claude.json",
         ".claude/sessions/<pid>.<hash>.key",
         ".claude/sessions/<pid>.json",
-        ".claude/shell-snapshots/snapshot-bash-<ts>-<id>.sh",
+        // From claude-code 2.1.354 (reviewed 2026-12-24, ADR-075 addendum): the NUL-separated list of paths the session's sandbox may write. It names
+        // the writing tenant's workspace path, which sessions/<pid>.json already holds. No credential, prompt or tool output; content-scanned below.
+        ".claude/sessions/<pid>.<start>.<host>.sandboxed",
+        ".claude/shell-snapshots/snapshot-bash-<id>.sh",
       ];
       // `plugins/store/cc-plugin-agents-md_builtin-<hash>.json` (claude-code 2.1.311 / SDK 0.3.311, reviewed 2026-11-04; the same
       // name at 2.1.321 / 0.3.321, 2026-11-10, this suite green, content not re-reviewed): a 92-byte

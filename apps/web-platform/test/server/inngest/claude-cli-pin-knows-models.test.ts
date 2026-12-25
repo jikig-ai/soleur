@@ -1034,15 +1034,15 @@ describe("model ids — where they come from", () => {
 });
 
 describe("installed binaries vs the package.json pins — stale-install messaging (synthetic)", () => {
-  const PINS = { "claude-agent-sdk": "0.3.321", "claude-code": "2.1.321" };
+  const PINS = { "claude-agent-sdk": "0.3.354", "claude-code": "2.1.354" };
 
   it("must-PASS control: both installed versions equal their pins", () => {
-    expect(pinSkewProblems([{ pkg: "claude-agent-sdk", version: "0.3.321" }, { pkg: "claude-code", version: "2.1.321" }], PINS)).toEqual([]);
+    expect(pinSkewProblems([{ pkg: "claude-agent-sdk", version: "0.3.354" }, { pkg: "claude-code", version: "2.1.354" }], PINS)).toEqual([]);
   });
 
   it("row 1: a stale install reds PIN_INSTALL_SKEW with the npm ci remedy, naming only the skewed package", () => {
-    const got = pinSkewProblems([{ pkg: "claude-agent-sdk", version: "0.3.321" }, { pkg: "claude-code", version: "2.1.311" }], PINS);
-    expect(got).toEqual(["PIN_INSTALL_SKEW claude-code installed 2.1.311, pinned 2.1.321 — run: cd apps/web-platform && npm ci"]);
+    const got = pinSkewProblems([{ pkg: "claude-agent-sdk", version: "0.3.354" }, { pkg: "claude-code", version: "2.1.311" }], PINS);
+    expect(got).toEqual(["PIN_INSTALL_SKEW claude-code installed 2.1.311, pinned 2.1.354 — run: cd apps/web-platform && npm ci"]);
   });
 
   it("row 2: both packages are resolved, named and hashed; a skewed or missing one fails even when the other has the same bytes", async () => {
@@ -1053,13 +1053,13 @@ describe("installed binaries vs the package.json pins — stale-install messagin
       writeFileSync(join(dir, "claude"), "same bytes");
       writeFileSync(join(dir, "package.json"), JSON.stringify({ version }));
     };
-    place("claude-agent-sdk", "0.3.321");
-    place("claude-code", "2.1.321");
+    place("claude-agent-sdk", "0.3.354");
+    place("claude-code", "2.1.354");
     const both = await installedBinaries(nm, PINS);
-    expect(both.map((b) => b.label)).toEqual(["claude-agent-sdk@0.3.321", "claude-code@2.1.321"]);
+    expect(both.map((b) => b.label)).toEqual(["claude-agent-sdk@0.3.354", "claude-code@2.1.354"]);
     expect(new Set(both.map((b) => b.sha256)).size).toBe(1);
     place("claude-code", "2.1.311");
-    await expect(installedBinaries(nm, PINS)).rejects.toThrow(/PIN_INSTALL_SKEW claude-code installed 2\.1\.311, pinned 2\.1\.321/);
+    await expect(installedBinaries(nm, PINS)).rejects.toThrow(/PIN_INSTALL_SKEW claude-code installed 2\.1\.311, pinned 2\.1\.354/);
     rmSync(join(nm, "@anthropic-ai", "claude-code-linux-x64"), { recursive: true });
     await expect(installedBinaries(nm, PINS)).rejects.toThrow(/BINARY_MISSING: @anthropic-ai\/claude-code-linux-x64/);
   });

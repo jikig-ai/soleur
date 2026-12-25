@@ -41,6 +41,8 @@ const BRIDGE_SOCKET = "/tmp/claude-http-<RANDOM>.sock";
 const under = (dir: string, names: string[]) => names.map((n) => `${dir}/${n}`);
 
 const WRITABLE = [WS, TMP, `${HOME}/.npm/_logs`, BRIDGE_SOCKET];
+// Without web access the CLI binds this one writable and then read-only on top (from 2.1.354); decidingMount shows the last one.
+const DEBUG_LOGS = `${HOME}/.claude/debug`;
 const READ_ONLY = [
   "/",
   `${WS}/.claude`,
@@ -58,6 +60,7 @@ const EMPTY_DIRS = [
   "${CANARY_C4_STAGING}",
   "/tmp/cc-socks",
   "/tmp/cc-socks-0",
+  "/tmp/cc-daemon-0",
   "/tmp/.cs",
   `${TMP}/bash-edit-diff`,
   "/etc/ssh/ssh_config.d",
@@ -73,10 +76,13 @@ const EMPTY_FILES = [
   ]),
 ];
 // Without web access only these parts of ~/.claude are covered; with it, all of ~/.claude and every credential store is, in both homes.
-const NO_WEB_DIRS = under(`${HOME}/.claude`, ["seed-admin", "bridge-spawn", "projects"]);
+const NO_WEB_DIRS = under(`${HOME}/.claude`, ["seed-admin", "daemon", "file-history", "bridge-spawn", "projects"]);
+// From 2.1.354 the CLI also covers these on their own and makes the two parents read-only, so nothing can be planted in them.
+const WEB_CREDENTIAL_PARTS = under(HOME, [".ssh/agent", ".aws/boto/cache", ".aws/cli/history", ".aws/cli/cache"]);
+const WEB_REMOUNTED = under(HOME, [".ssh", ".aws"]);
 const WEB_DIRS = [HOME, "/home/soleur"].flatMap((h) =>
   under(h, [".ssh", ".gnupg", ".aws", ".docker", ".doppler", ".azure", ".kube", ".claude", ".config/gh", ".config/git", ".config/gcloud"]),
-);
+).concat(WEB_CREDENTIAL_PARTS);
 const WEB_FILES = [HOME, "/home/soleur"].flatMap((h) =>
   under(h, [".netrc", ".git-credentials", ".gitconfig", ".npmrc", ".pypirc", ".claude.json"]),
 );
@@ -85,9 +91,10 @@ const bind = (opt: string) => (p: string) => `${opt} ${p} ${p}`;
 /** `passed` = after our shim, which drops the CLI's `--bind /proc /proc`. */
 const expectedMounts = (web: boolean, side: "vendor" | "passed"): string[] =>
   [
-    ...WRITABLE.map(bind("--bind")),
+    ...[...WRITABLE, ...(web ? [] : [DEBUG_LOGS])].map(bind("--bind")),
     ...(side === "vendor" ? ["--bind /proc /proc"] : []),
-    ...READ_ONLY.map(bind("--ro-bind")),
+    ...[...READ_ONLY, ...(web ? [] : [DEBUG_LOGS])].map(bind("--ro-bind")),
+    ...(web ? WEB_REMOUNTED : []).map((p) => `--remount-ro ${p}`),
     ...[...EMPTY_DIRS, ...(web ? WEB_DIRS : NO_WEB_DIRS)].map((p) => `--tmpfs ${p}`),
     ...[...EMPTY_FILES, ...(web ? WEB_FILES : [])].map((p) => `--ro-bind /dev/null ${p}`),
     "--dev /dev",
@@ -96,7 +103,7 @@ const expectedMounts = (web: boolean, side: "vendor" | "passed"): string[] =>
 // Every option that is not a mount. An option in neither place is an unknown one, and a finding.
 const NOT_A_MOUNT = new Set([
   "--new-session", "--die-with-parent", "--unsetenv", "--setenv", "--unshare-net", "--unshare-pid", "--unshare-user", "--cap-drop",
-  "--cap-add", "--add-seccomp-fd",
+  "--cap-add", "--add-seccomp-fd", "--sync-fd", "--info-fd",
 ]);
 const mountRows = (rows: Row[]) => rows.filter(([opt]) => !NOT_A_MOUNT.has(opt));
 
@@ -114,6 +121,7 @@ function mountFindings(rows: Row[], expected: string[]): string[] {
 /** The last mount that decides what is at `path`: on the path itself or on a directory above it. */
 function decidingMount(rows: Row[], path: string): string | undefined {
   return mountRows(rows).findLast((r) => {
+    if (r[0] === "--remount-ro") return false; // changes the flags of the mount that is there, not what is there
     const target = r[r.length - 1];
     return target === "/" || path === target || path.startsWith(`${target}/`);
   })?.join(" ");
@@ -188,6 +196,11 @@ describe("sandbox-captured-calls: the committed capture", () => {
 
       it("no later mount uncovers a hidden path (after our shim)", () => {
         expect(hiddenFindings(callOf(web).passed!, web)).toEqual([]);
+      });
+
+      it("leaves the CLI's debug logs read-only", () => {
+        const want = web ? `--tmpfs ${HOME}/.claude` : `--ro-bind ${DEBUG_LOGS} ${DEBUG_LOGS}`;
+        expect(decidingMount(callOf(web).passed!, DEBUG_LOGS)).toBe(want);
       });
 
       it("our shim changes two things: it adds the filter and drops the CLI's --bind /proc /proc", () => {

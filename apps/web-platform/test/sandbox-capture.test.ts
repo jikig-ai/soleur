@@ -204,6 +204,10 @@ describe("isUsernsSelfTest", () => {
   it("matches the CLI's user-namespace check and no other call", () => {
     expect(isUsernsSelfTest(probe)).toBe(true);
     expect(isUsernsSelfTest([...probe.slice(0, -1), "--", "/usr/bin/true"])).toBe(true);
+    const asRoot = ["--unshare-user", "--userns-block-fd", "0", "--info-fd", "2", "--dev-bind", "/", "/", "--", "/bin/true"]; // 2.1.354
+    expect(isUsernsSelfTest(asRoot)).toBe(true);
+    expect(isUsernsSelfTest([...asRoot.slice(0, -1), "/bin/sh"])).toBe(false);
+    expect(isUsernsSelfTest(asRoot.filter((a) => a !== "--unshare-user"))).toBe(false);
     for (const other of [
       probe.slice(0, -1),
       [...probe, "x"],

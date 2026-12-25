@@ -315,7 +315,7 @@ export function assertHelperSelection(
       lines.push(`HELPER_SELECTION ${k} want ${pins[k]} got ${counts[k]} (${JSON.stringify(HELPER_SELECTION_NEEDLES[k])})`);
     }
   }
-  // At least one hit per mapping anchor (a tripwire, not a census: its count moves with unrelated edits; 4 hits at 2.1.311 and at 2.1.321).
+  // At least one hit per mapping anchor (a tripwire, not a census: its count moves with unrelated edits; 4 hits at 2.1.311 and 2.1.321, 2 at 2.1.354).
   const mappingKeys = Object.keys(SETTINGS_MAPPING_NEEDLES);
   if (mappingKeys.length === 0) lines.push("HELPER_SELECTION settingsMapping has no anchors (a tripwire over zero needles cannot fire)");
   for (const k of mappingKeys) {
@@ -337,7 +337,7 @@ export function assertHelperSelection(
 // `apply-seccomp: <step>: <strerror>` for each failing step. The step literal sits in the binary's string
 // pool as `apply-seccomp: <step>` followed by NUL. Measured on claude-agent-sdk 0.3.311 (the same binary as
 // claude-code 2.1.311): 21 distinct strings, one occurrence each; re-measured 2026-11-10 on 0.3.321 / 2.1.321 (one
-// byte-identical binary): the same 21. 19 are `<step>` literals that take a
+// byte-identical binary) and 2026-12-25 on 0.3.354 / 2.1.354: the same 21. 19 are `<step>` literals that take a
 // `: <strerror>` suffix; `observe sendmsg failed` and the `user.max_user_namespaces` warning are fixed messages with no
 // errno suffix. (0.3.284 / 2.1.293 carried 17: 16 steps and `observe sendmsg failed`.)
 
@@ -411,7 +411,7 @@ export function assertHelperStepCensus(found: readonly string[], pins: HelperSte
 // compared (numeric, never lexicographic), so a later lower occurrence after a compliant first cannot hide.
 
 export const BUN_FLOOR: readonly [number, number, number] = [1, 4, 4];
-/** Both packages are examined by the same code path, so they can diverge again (they are one byte-identical binary at 0.3.321 / 2.1.321, as at 0.3.311 / 2.1.311). */
+/** Both packages are examined by the same code path, so they can diverge again (they are one byte-identical binary at 0.3.354 / 2.1.354, as at the two pins before). */
 export const BUN_FLOOR_PACKAGES: readonly ("claude-agent-sdk" | "claude-code")[] = ["claude-agent-sdk", "claude-code"];
 const BUN_BANNER_PREFIX = "Bun v";
 const BUN_BANNER_READ_BYTES = 40;

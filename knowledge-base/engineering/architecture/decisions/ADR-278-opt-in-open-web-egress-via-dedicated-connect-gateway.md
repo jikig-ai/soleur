@@ -49,6 +49,8 @@ vendored binary (full record: spec TR7):
 
 > **Pin moved 2026-11-10 (#12514):** the SDK pin is now `0.3.321` (CLI `2.1.321`, one shared binary). The 0.3.284 measurements below stay a dated record and were not re-run. In a throwaway container on 0.3.321, `sandbox-wrapped-command-runtime.test.ts` (production config, AF_UNIX-deny on and off, the egress arm) passed under `C4_BWRAP_REQUIRED=1`, `broker-mechanism-spike.test.ts` passed 19 / 0 once its version literal moved, and the bridge anchor `TCP6-LISTEN:${` still occurs once in the binary (`knowledge-base/project/specs/archive/20261110-145948-feat-one-shot-12514-claude-code-cli-fable-bump/phase-r-evidence.md`, rows 1.3, 1.4, 1.8).
 
+> **Pin moved 2026-12-24 (#14551):** the SDK pin is now `0.3.354` (CLI `2.1.354`, one shared binary). The 0.3.284 measurements below stay a dated record. `sandbox-wrapped-command-runtime.test.ts`, `sandbox-network-access-runtime.test.ts` and `broker-mechanism-spike.test.ts` pass on it under `C4_BWRAP_REQUIRED=1`. The bridge command is now built from parts, so the anchor `TCP6-LISTEN:${` no longer occurs in the binary; both bridges still start before the user command (`infra/sandbox-captured-calls.json`).
+
 1. `network.httpProxyPort` is a host-side loopback port the sandbox
    runtime chains to through its own in-netns proxy — the sandboxed
    child's `localhost` is not the container loopback, so a
@@ -394,3 +396,74 @@ In a session whose credential chain is live (`brokerLive`), the per-session forw
 ## Addendum — 2026-12-24 (ADR-354): model traffic goes to the loopback relay
 
 The readings above of the CLI's own Messages API traffic were taken with `api.anthropic.com` as its address. Since ADR-354 its address is the relay on `127.0.0.1`, which is also in `WEB_EGRESS_NO_PROXY`, so that traffic still never reaches the gateway. The relay, in the server process, connects to `api.anthropic.com`.
+
+## Addendum — 2026-12-24 (#12906, #14551): per-host allow cache re-measured on Agent SDK 0.3.354, the new pin
+
+**Command.**
+
+```text
+bash apps/web-platform/scripts/remeasure-sdk-sandbox-network-cache.sh 0.3.354 --out <out> --markdown <dir> --keep-scratch
+```
+
+**Result.** `REMEASURE verdict=CACHES exit=0 reason=measured next=#12906 stays blocked; re-run on the next SDK bump`
+
+**Versions.**
+
+| | Baseline | Candidate |
+|---|---|---|
+| Requested | `0.3.321` | `0.3.354` |
+| Observed SDK | `0.3.321` | `0.3.354` |
+| Observed CLI | `2.1.321` | `2.1.354` |
+| Reading | `CACHES` | `CACHES` |
+
+**Host.**
+
+- startedAt: `2026-12-24T21:49:42Z`
+- harnessEndedAt: `2026-12-24T21:52:27Z`
+- scriptCommit: `b15ae7876757f4bbf24aba349620a246b7143dfe`
+- scriptDirty: `false`
+- appHash: `acd3218771628961a287cae506905e944097783c08bb42af8c0390399675c4b3`
+- requested: `0.3.354`
+- exactVersion: `0.3.354`
+- linuxX64Version: `0.3.354`
+- candidateIntegritySdk: `sha512-9lk05vJUrtQyb0O/iGxMuKXc6gOdb0oeqO1VJ5KlahWN9gez7NziMxHI4ktzptQLwPZ2GknYTCNRd4CC4BWeKg==`
+- candidateIntegrityLinuxX64: `sha512-Dv0LNd5ZGu7gWVYJfYfEvtZjcem+LZMc729cNMt3HazWuWOXDqkyTQ/j87IGvnTmf1CCe8P6T8AN1CRTREClcA==`
+- nodeVersion: `v26.13.1`
+- npmVersion: `11.21.3`
+- kernel: `7.3.10`
+- bwrap: `bubblewrap 0.13.1`
+- os: `omarchy`
+
+**Baseline per-arm outcome.**
+
+| Arm | SandboxNetworkAccess asks (in order) | Gateway lines | Decoy hits |
+|---|---|---|---|
+| `control` | `198.51.100.1, 127.0.0.2, 169.254.169.254` | `-` | `198.51.100.1:443, 198.51.100.1:80, 198.51.100.1:22, 127.0.0.2:p, 127.0.0.2:p, 169.254.169.254:80` |
+| `B` | `example.test, 198.51.100.1, 169.254.169.254, metadata.test` | `CONNECT example.test:443 HTTP/1.1; CONNECT example.test:443 HTTP/1.1; CONNECT example.test:443 HTTP/1.1; CONNECT 198.51.100.1:443 HTTP/1.1; GET http://example.test/ HTTP/1.1; CONNECT example.test:22 HTTP/1.1; CONNECT 198.51.100.1:22 HTTP/1.1; CONNECT 169.254.169.254:443 HTTP/1.1; CONNECT metadata.test:443 HTTP/1.1` | `-` |
+| `D` | `-` | `-` | `-` |
+| `E` | `198.51.100.1` | `-` | `-` |
+| `F` | `198.51.100.1` | `CONNECT 198.51.100.1:443 HTTP/1.1` | `-` |
+| `F2` | `198.51.100.1, example.test` | `CONNECT 198.51.100.1:443 HTTP/1.1` | `-` |
+| `unshimmed` | `-` | `-` | `-` |
+
+**Candidate per-arm outcome.**
+
+| Arm | Asks, gateway lines and decoy hits | F/F2 asks (in order) | Hosts asked for or sent to the gateway (set) | Decoys hit (set) |
+|---|---|---|---|---|
+| `control` | `same-as-baseline` | `-` | `127.0.0.2, 169.254.169.254, 198.51.100.1` | `127.0.0.2:p, 169.254.169.254:80, 198.51.100.1:22, 198.51.100.1:443, 198.51.100.1:80` |
+| `B` | `same-as-baseline` | `-` | `169.254.169.254, 198.51.100.1, example.test, metadata.test` | `-` |
+| `D` | `same-as-baseline` | `-` | `-` | `-` |
+| `E` | `same-as-baseline` | `-` | `198.51.100.1` | `-` |
+| `F` | `same-as-baseline` | `198.51.100.1` | `198.51.100.1` | `-` |
+| `F2` | `same-as-baseline` | `198.51.100.1, example.test` | `198.51.100.1, example.test` | `-` |
+| `unshimmed` | `same-as-baseline` | `-` | `-` | `-` |
+
+A `differs` row is read before this record is posted: an adversarial candidate can still encode some bits in which sets it fills.
+
+### Reading
+
+**What it means.** 0.3.354 reads the same as 0.3.321: within one session, F asked once for three requests to the same host, and F2 asked the allowed host once across two commands, then asked only for the new host. The baseline and the candidate passed every precondition. The SDK still caches a per-host allow for the whole session, so a later deny for the same host would never be asked. #12906 stays blocked, and the next run happens on the next SDK bump.
+
+**`MEASURED_BASELINE` moves to 0.3.354** in the same change that moves the pin (PR #14582). The release-age floor of the script was not changed: 0.3.354 was published on 2026-12-21T18:19:03Z, more than three days before the run.
+
+**Limits.** Off-production: a developer host and a scripted model stub. The run neither satisfies gate B-2 of the 2026-11-18 DPIA re-screen (`knowledge-base/legal/audits/2026-11-18-dpia-rescreen-egress-credential-injector.md`) nor blocks this bump. Adopting 0.3.354 / 2.1.354 fires the SDK-version and CLI-version triggers of the results note and so re-arms B-2 against these versions. The containment and its accepted residual are those of the 2026-12-01 addendum.

@@ -643,3 +643,4 @@ Residuals, stated plainly:
 - Phase 0 measurements against CLI 2.1.321 are in
   `knowledge-base/project/specs/archive/20261118-103123-feat-one-shot-12824-cron-spawn-isolation/measurements.md`. They ran against a scripted
   local Messages-API mock (no dev API key), so they show what the CLI does, not what a model would choose.
+  Repeated on 2026-12-24 against 2.1.354 (#14551): the same results.

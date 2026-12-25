@@ -200,7 +200,7 @@ function queryControlStubs(): Omit<
 > {
   return {
     interrupt: vi.fn(async () => undefined),
-    setPermissionMode: vi.fn(async () => {}),
+    setPermissionMode: vi.fn(async () => undefined),
     setModel: vi.fn(async () => {}),
     setMaxThinkingTokens: vi.fn(async () => {}),
     applyFlagSettings: vi.fn(async () => {}),

@@ -525,6 +525,11 @@ bump that adds a step surfaces in CI rather than as an unclassified line.
 > `network.allowAllUnixSockets` 4, `TCP6-LISTEN:${` 1). Source: `knowledge-base/project/specs/archive/20261110-145948-feat-one-shot-12514-claude-code-cli-fable-bump/phase-r-evidence.md`
 > row 1.8. The `LD_PRELOAD` runtime order was not re-run on 0.3.321.
 
+> **Re-read 2026-12-25 (#14551; SDK 0.3.354 / CLI 2.1.354, one shared binary).** The same 21 helper strings, so the step counts stand.
+> The bundle no longer holds its source as text: `network.allowAllUnixSockets` occurs 2 times, and `allowAllUnixSockets:` and
+> `TCP6-LISTEN:${` no longer occur. The wrapped-command arm, not a string count, shows that the setting works. The runtime order was not
+> re-run.
+
 In autonomous sessions the streamed `command_stream` text of a Bash result that is, as a whole, ONE error-flagged
 pre-exec sandbox line is replaced by: "Platform notice: command execution
 is temporarily unavailable on our side. This is a platform issue, not a problem with your project." The rewrite needs that single

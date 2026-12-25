@@ -797,11 +797,15 @@ export const CANARY_BRIDGE_SPAWN_PLACEHOLDER = "${CANARY_BRIDGE_SPAWN}";
 // proxy credential printed by `env` can land in a transcript). Derived from the CLI
 // config dir (default `$HOME/.claude`), so without a placeholder the host_path census throws.
 export const CANARY_TRANSCRIPTS_PLACEHOLDER = "${CANARY_TRANSCRIPTS}";
-// #12026: claude-code 2.1.311 / SDK 0.3.311 (still 2.1.321 / 0.3.321, 2026-11-10 capture) covers `$HOME/.claude/seed-admin` (the private git directories of cloud-session
+// #12026: claude-code 2.1.311 / SDK 0.3.311 and later (2.1.354 / 0.3.354 measured 2026-12-25) covers `$HOME/.claude/seed-admin` (the private git directories of cloud-session
 // uploads, "managed by Claude Code") with a `--tmpfs` in its captured per-command argv. Like the transcripts dir above, and unlike
 // bridge-spawn (HOME-only), the bundle derives it from the CLI config dir (default `$HOME/.claude`; `CLAUDE_CONFIG_DIR` would move it;
 // the app's sessions and the canary never set it, only the runtime probe sets it for its own scratch child), so without a placeholder the host_path census throws.
 export const CANARY_SEED_ADMIN_PLACEHOLDER = "${CANARY_SEED_ADMIN}";
+// #14551: claude-code 2.1.354 / SDK 0.3.354 covers two more directories of the CLI config dir the same way. One placeholder stands for
+// the config dir and the list of names is closed, so a directory that a later CLI adds still throws in the host_path census.
+export const CANARY_CLI_STATE_PLACEHOLDER = "${CANARY_CLI_STATE}";
+const CLI_STATE_DIRS = Object.freeze(["daemon", "file-history"]);
 
 // bwrap option arities for the projection parser. `null` = classify as a
 // bind-like 2-arg (src, dest). An unrecognized `--option` throws (fail loud →
@@ -901,11 +905,11 @@ export function isDeterministicConstPath(p) {
  * against the pre-#5874 profile, ADR-079 §2d proof obligation).
  *
  * @param {string[]} rawArgv
- * @param {{ wsRoot: string, c4StagingRoot?: string, bridgeSpawnRoot?: string, transcriptsRoot?: string, seedAdminRoot?: string }} opts - the realpath'd hermetic own-workspace path, the capture's C4 staging root (#8623), and the capture's SDK-internal bridge-spawn root (#9614).
+ * @param {{ wsRoot: string, c4StagingRoot?: string, bridgeSpawnRoot?: string, transcriptsRoot?: string, seedAdminRoot?: string, cliStateRoot?: string }} opts - the realpath'd hermetic own-workspace path, the capture's C4 staging root (#8623), and the capture's SDK-internal bridge-spawn root (#9614).
  * @returns {{ bwrapSetupArgv: string[], prepDirs: string[],
  *   dropped: { setenv: number, hostBind: number, randomSocket: number, randomEmptyDirBind: number } }}
  */
-export function normalizeCapturedArgv(rawArgv, { wsRoot, c4StagingRoot, bridgeSpawnRoot, transcriptsRoot, seedAdminRoot }) {
+export function normalizeCapturedArgv(rawArgv, { wsRoot, c4StagingRoot, bridgeSpawnRoot, transcriptsRoot, seedAdminRoot, cliStateRoot }) {
   const norm = (p) => {
     if (typeof p !== "string") return p;
     // A `..` segment inside a mapped subpath would survive the host_path
@@ -935,6 +939,9 @@ export function normalizeCapturedArgv(rawArgv, { wsRoot, c4StagingRoot, bridgeSp
     if (seedAdminRoot && (p === seedAdminRoot || p.startsWith(`${seedAdminRoot}/`))) {
       return checkNoTraversal(CANARY_SEED_ADMIN_PLACEHOLDER + p.slice(seedAdminRoot.length));
     }
+    if (cliStateRoot && CLI_STATE_DIRS.some((d) => p === `${cliStateRoot}/${d}` || p.startsWith(`${cliStateRoot}/${d}/`))) {
+      return checkNoTraversal(CANARY_CLI_STATE_PLACEHOLDER + p.slice(cliStateRoot.length));
+    }
     return p;
   };
   const isWs = (p) =>
@@ -959,8 +966,10 @@ export function normalizeCapturedArgv(rawArgv, { wsRoot, c4StagingRoot, bridgeSp
     } else if (tok === "--setenv" || tok === "--setenv-try") {
       dropped.setenv += 1;
       i += 3; // NAME VALUE
-    } else if (tok === "--args") {
-      i += 2; // FD — never persisted; parseShimSetupArgv already resolved it
+    } else if (tok === "--args" || tok === "--sync-fd" || tok === "--info-fd") {
+      // FD — never persisted. parseShimSetupArgv already resolved --args. The other two (from CLI 2.1.354, #14551) name pipes to the
+      // running CLI and isolate nothing; at replay nobody opened them, and bwrap exits 1 on a closed --info-fd.
+      i += 2;
     } else if (BWRAP_ONE_ARG_PATH.has(tok)) {
       const n = norm(rawArgv[i + 1]);
       out.push(tok, n);
@@ -1077,10 +1086,10 @@ export function normalizeCapturedArgv(rawArgv, { wsRoot, c4StagingRoot, bridgeSp
  * Applied to `bwrapSetupArgv` AND `prepDirs` before the bwrap spawn.
  *
  * @param {string[]} argv
- * @param {{ ws: string, empty: string, c4Staging?: string, bridgeSpawn?: string, transcripts?: string, seedAdmin?: string }} paths
+ * @param {{ ws: string, empty: string, c4Staging?: string, bridgeSpawn?: string, transcripts?: string, seedAdmin?: string, cliState?: string }} paths
  * @returns {string[]}
  */
-export function substituteCanonicalArgv(argv, { ws, empty, c4Staging, bridgeSpawn, transcripts, seedAdmin }) {
+export function substituteCanonicalArgv(argv, { ws, empty, c4Staging, bridgeSpawn, transcripts, seedAdmin, cliState }) {
   return argv.map((t) => {
     if (typeof t !== "string") return t;
     let out = t.split(CANARY_WS_PLACEHOLDER).join(ws).split(CANARY_EMPTY_PLACEHOLDER).join(empty);
@@ -1088,6 +1097,7 @@ export function substituteCanonicalArgv(argv, { ws, empty, c4Staging, bridgeSpaw
     if (bridgeSpawn !== undefined) out = out.split(CANARY_BRIDGE_SPAWN_PLACEHOLDER).join(bridgeSpawn);
     if (transcripts !== undefined) out = out.split(CANARY_TRANSCRIPTS_PLACEHOLDER).join(transcripts);
     if (seedAdmin !== undefined) out = out.split(CANARY_SEED_ADMIN_PLACEHOLDER).join(seedAdmin);
+    if (cliState !== undefined) out = out.split(CANARY_CLI_STATE_PLACEHOLDER).join(cliState);
     return out;
   });
 }
@@ -1139,6 +1149,7 @@ export function argvSecretRejection(argv, secretValue, opts = {}) {
 // table. Only values are replaced: paths of the capture host and random names by a placeholder, each `--setenv` value by a marker.
 
 export const DROPPED_VALUE = "<DROPPED>";
+const CALL_FD_OPTS = new Set(["--add-seccomp-fd", "--sync-fd", "--info-fd"]);
 const CALL_RANDOM_NAMES = [
   [/\/claude-(http|socks)-[0-9a-f]+\.sock$/, "/claude-$1-<RANDOM>.sock"],
   [/\/claude-settings-[0-9a-f]+\.json$/, "/claude-settings-<RANDOM>.json"],
@@ -1167,7 +1178,7 @@ export function bwrapOptionRows(setupArgv) {
 
 function projectRow([opt, ...values], roots) {
   if (opt === "--setenv") return [opt, values[0], DROPPED_VALUE];
-  if (opt === "--add-seccomp-fd") return [opt, "<FD>"];
+  if (CALL_FD_OPTS.has(opt)) return [opt, "<FD>"];
   if (!BWRAP_ONE_ARG_PATH.has(opt) && !BWRAP_TWO_ARG_BIND.has(opt)) return [opt, ...values];
   return [opt, ...values.map((value) => {
     let out = value;
@@ -1183,11 +1194,11 @@ function projectRow([opt, ...values], roots) {
 
 /**
  * The CLI's own check whether bubblewrap may create a user namespace. It runs once, only on a host whose kernel restricts them
- * (`kernel.apparmor_restrict_unprivileged_userns`: Ubuntu, so CI but not every workstation), and sandboxes nothing. Matched whole:
- * a call that differs in any option is captured.
+ * (`kernel.apparmor_restrict_unprivileged_userns`: Ubuntu, so CI but not every workstation), and sandboxes nothing. From 2.1.354 the
+ * CLI also runs a second form when it is root, as in the capture. Matched whole: a call that differs in any option is captured.
  */
 export function isUsernsSelfTest(vendor) {
-  return /^--unshare-user --unshare-net --dev-bind \/ \/ (?:-- )?(?:\/usr)?\/bin\/true$/.test(vendor.join(" "));
+  return /^--unshare-user (?:--unshare-net|--userns-block-fd 0 --info-fd 2) --dev-bind \/ \/ (?:-- )?(?:\/usr)?\/bin\/true$/.test(vendor.join(" "));
 }
 
 /** What the command part starts, in order: each proxy bridge and the scripted command. Never its text. */
@@ -1297,6 +1308,7 @@ function runReplay(fixtureUrl) {
     const bridgeSpawn = mkdtempSync(join(tmpdir(), "canary-replay-bridge-spawn-"));
     const transcripts = mkdtempSync(join(tmpdir(), "canary-replay-transcripts-"));
     const seedAdmin = mkdtempSync(join(tmpdir(), "canary-replay-seed-admin-"));
+    const cliState = mkdtempSync(join(tmpdir(), "canary-replay-cli-state-"));
     replayFixture = {
       ...fixture,
       bwrapSetupArgv: substituteCanonicalArgv(fixture.bwrapSetupArgv, {
@@ -1306,8 +1318,9 @@ function runReplay(fixtureUrl) {
         bridgeSpawn,
         transcripts,
         seedAdmin,
+        cliState,
       }),
-      prepDirs: substituteCanonicalArgv(fixture.prepDirs, { ws, empty, c4Staging, bridgeSpawn, transcripts, seedAdmin }),
+      prepDirs: substituteCanonicalArgv(fixture.prepDirs, { ws, empty, c4Staging, bridgeSpawn, transcripts, seedAdmin, cliState }),
     };
     // A placeholder this replay does not know would reach bwrap as a literal
     // path — say so instead of spawning.
@@ -1801,7 +1814,7 @@ const runsCaptureCommand = ({ vendor }) => {
  * Returns the RAW calls and SETUP argv (unprojected) + the hermetic `wsRoot`; the caller runs the secret-scrub and the projection
  * (CTO Option A). The raw argv is NOT written anywhere (it carries host paths + env forwarding).
  *
- * @returns {Promise<{ ok: true, calls: { vendor: string[], passed: string[] | null }[], rawSetupArgv: string[], wsRoot: string, c4StagingRoot: string, bridgeSpawnRoot: string, transcriptsRoot: string, seedAdminRoot: string, sdkVersion: string, sdkPackage: string }
+ * @returns {Promise<{ ok: true, calls: { vendor: string[], passed: string[] | null }[], rawSetupArgv: string[], wsRoot: string, c4StagingRoot: string, bridgeSpawnRoot: string, transcriptsRoot: string, seedAdminRoot: string, cliStateRoot: string, sdkVersion: string, sdkPackage: string }
  *                  | { ok: false, reason: string }>}
  */
 export async function doCapture({
@@ -1854,6 +1867,7 @@ export async function doCapture({
   const transcriptsRoot = join(homedir(), ".claude", "projects");
   // #12026: the bundled CLI (2.1.311+) covers the config-dir `seed-admin` (default `$HOME/.claude/seed-admin`) with a --tmpfs; same no-realpath expression.
   const seedAdminRoot = join(homedir(), ".claude", "seed-admin");
+  const cliStateRoot = join(homedir(), ".claude"); // #14551: the directories in CLI_STATE_DIRS, from 2.1.354
 
   try {
     process.env.C4_RENDER_STAGING_ROOT = c4StagingDir;
@@ -1930,6 +1944,7 @@ export async function doCapture({
           bridgeSpawnRoot,
           transcriptsRoot,
           seedAdminRoot,
+          cliStateRoot,
           sdkVersion,
           sdkPackage: SDK_PACKAGE,
         };
@@ -2068,6 +2083,7 @@ async function runCapture(fixtureUrl, { verify = false } = {}) {
       bridgeSpawnRoot: result.bridgeSpawnRoot,
       transcriptsRoot: result.transcriptsRoot,
       seedAdminRoot: result.seedAdminRoot,
+      cliStateRoot: result.cliStateRoot,
     });
   } catch (err) {
     // Unrecognized bwrap option → SDK argv shape changed; fail loud (ack-fallback).

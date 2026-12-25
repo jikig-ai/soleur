@@ -163,7 +163,7 @@ const s = [`NETNS_STEP0 ${JSON.stringify(step0)}`, ...arms.map((a) => `NETNS_ARM
 process.stdout.write(s.replaceAll("SENTINEL", ["decoy", "api", "key", "sentinel"].join("-")) + "\n");
 GEN
 gen() { "$REAL_TSX" "$T/gen.mts" "$@"; }
-gen "$BASE_V" 2.1.321 caches >"$T/outs/baseline"
+gen "$BASE_V" 2.1.354 caches >"$T/outs/baseline"
 gen "$CAND_V" 2.1.325 caches >"$T/outs/cand-caches"
 gen "$CAND_V" 2.1.325 inconclusive >"$T/outs/cand-inconclusive"
 gen "$CAND_V" 2.1.325 leak >"$T/outs/cand-leak"

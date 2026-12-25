@@ -154,7 +154,7 @@ describe("installed SDK matches the measured one (CTO T16)", () => {
         MOVE_RULE,
     ).toBe(MEASURED_ON_SDK);
   });
-  it("the classifier's CACHES model is the F/F2 sequence measured on 0.3.321 (one literal copy, PR #12897)", () => {
+  it("the classifier's CACHES model is the F/F2 sequence measured on 0.3.321 and 0.3.354 (one literal copy, PR #12897)", () => {
     expect(CACHES_MODEL).toEqual({ fHosts: ["198.51.100.1"], f2Hosts: ["198.51.100.1", "example.test"] });
   });
 });

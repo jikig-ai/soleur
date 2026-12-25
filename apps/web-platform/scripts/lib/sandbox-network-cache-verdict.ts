@@ -49,13 +49,13 @@ export const REMEASURE_CMD = "bash apps/web-platform/scripts/remeasure-sdk-sandb
 export const remeasureFlags = (version: string): string => `--out /var/tmp/remeasure-sdk-${version}/verdict.json --markdown /var/tmp/remeasure-sdk-${version}`;
 /** The whole printed command: the script writes only into a directory that exists. */
 export const remeasureCommand = (version: string): string => `mkdir -p /var/tmp/remeasure-sdk-${version} && ${REMEASURE_CMD} ${version} ${remeasureFlags(version)}`;
-/** The answer measured on the production pin (PR #12897, ADR-278 addendum 2026-11-18). It moves only per MOVE_RULE. */
+/** The answer measured on the production pin (PR #14582, ADR-278 addendum 2026-12-24). It moves only per MOVE_RULE. */
 export const MEASURED_BASELINE = {
-  version: "0.3.321",
+  version: "0.3.354",
   reading: "CACHES",
   integrity: {
-    sdk: "sha512-Smer/h/jQLTtT+l4sxaAUwZq7wif/9RzzuqltS5Gy+kAFo/iP89H7JHa8avhVT0xGkPBvBD/1Bbdg3pcArhQcw==",
-    linuxX64: "sha512-i/Y8Ps4q68SRwWB54yFXyItBwn5YHIOYY4R1gla6p4UwF/pM+xxrHycv+yecbC7oU30ShuBYKWN9mRIZ/BCMqw==",
+    sdk: "sha512-9lk05vJUrtQyb0O/iGxMuKXc6gOdb0oeqO1VJ5KlahWN9gez7NziMxHI4ktzptQLwPZ2GknYTCNRd4CC4BWeKg==",
+    linuxX64: "sha512-Dv0LNd5ZGu7gWVYJfYfEvtZjcem+LZMc729cNMt3HazWuWOXDqkyTQ/j87IGvnTmf1CCe8P6T8AN1CRTREClcA==",
   },
 } as const;
 

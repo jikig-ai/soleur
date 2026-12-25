@@ -99,7 +99,7 @@ describe.skipIf(!realSandboxReady("sandbox-credential-deny-argv"))(
       }
       // The deny is exactly the auth set: no blanket scrub, and nothing the
       // SDK adds on its own that would hide a connected-service token.
-      // The one named exception: CLI 2.1.311 / SDK 0.3.311 (and still 2.1.321 / 0.3.321, 2026-11-10) itself unsets its nested-userns
+      // The one named exception: CLI 2.1.311 / SDK 0.3.311 (and still 2.1.354 / 0.3.354, 2026-12-25) itself unsets its nested-userns
       // opt-in after the masked-/proc bind
       // (hardening, ADR-075 addendum 2026-11-04). It is not a connected-service token, and any OTHER SDK-added unset still reds here.
       const SDK_INTERNAL_UNSETS = ["SRT_ALLOW_NESTED_USERNS"];

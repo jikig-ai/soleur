@@ -96,3 +96,58 @@ Real CLI on both pins, production options, real sandbox and shim, stub API, no n
 - `oneshot-f2-defer-gate-review` and `oneshot-recheck-4217-calibration` now name the audit model and effort `high`.
 - A second question in one reply: the skipped Bash call gets a tool result and can be issued again. No code change.
 - `opus` in a subagent call resolves to Opus 5.6 on 2.1.354. Recorded, not pinned back.
+
+## 1b.7 Supply-chain floor override (2026-12-25)
+
+No override was used. The three-day floor had lapsed (0.3.354 published 2026-12-21T18:19:03Z, the last CLI platform package 18:30:01Z) when the lockfiles were regenerated on 2026-12-24 with every `.npmrc` untouched.
+
+- Changed packages: 18 in `apps/web-platform`, 9 in `pen-cli`, all `@anthropic-ai/claude-code*` and `@anthropic-ai/claude-agent-sdk*`. No other package moved.
+- Every integrity value equals `npm view <package>@<version> dist.integrity`; every URL is on `registry.npmjs.org`.
+- `npm audit signatures`: 1301 verified signatures and 380 attestations in `apps/web-platform`, 273 and 81 in `pen-cli`, none invalid. The Claude packages carry registry signatures and no attestation. Only the installed platform packages (linux-x64) are covered by that command.
+- The CLI and the SDK ship one binary, sha256 `90de4f327e39b750d9592f5c5254b398f43b5dbc6faa91dc688b7006966ed7e5`. The image build now stops when the global CLI is not that binary.
+
+## 1b.8a Checks on the installed packages (2026-12-24 and 2026-12-25)
+
+| Check | Result on 2.1.354 / 0.3.354 |
+|---|---|
+| Real-SDK sandbox suites, `C4_BWRAP_REQUIRED=1`, own shim | 16 files pass locally |
+| Captured sandbox calls | re-recorded; every changed row read, see below |
+| Cron denial probe, 8 arms, offline | same result on both pins, denials included |
+| `broker-mechanism-spike.test.ts`, `agent-auth-cli-contract.test.ts` | pass |
+| Host git after a sandboxed Bash turn (#13347) | accepted: `alternates` absent or an empty single-link file |
+| Session written by 0.3.354, resumed on 0.3.321, then on 0.3.354 again | both resume with the whole history |
+| Bash input field `allowed_domains`, new in this SDK | ignored in our permission mode: the same refusal with and without it, and nothing reaches the host |
+| Needless Bash prompts (changelog 2.1.354) | a fix that removes prompts. It does apply to us now, because our API address is the loopback relay; the 495 approval commands of 1b.4 ran against a loopback address too |
+| `engine-contract-probe.sh` (pen-cli) | second run green, 145 checks. The first stopped after 127 passes on a missing file, cause not established |
+| Network cache | `CACHES`, record in ADR-278 |
+
+Changes in the captured calls:
+
+- New empty mounts over `/tmp/cc-daemon-0` and over `daemon` and `file-history` in the CLI's config directory; `debug` there is read-only.
+- With web access: four subdirectories of `~/.ssh` and `~/.aws` get their own empty mount, and both parents are remounted read-only.
+- `--sync-fd` and `--info-fd` are new. The replay fixture leaves them out: `bwrap` fails when nobody opened the `--info-fd` descriptor. Replayed in the production image under the production seccomp profile: the new fixture passes, and with the two options put back the replay hangs.
+- A second form of the CLI's own namespace check, which runs `/bin/true` as root.
+
+Left on 2.1.321 on purpose: `infra/cf-sandbox-trial/worker/Dockerfile`. It is a synthetic trial that is not paired with production.
+
+## 1b.8d Rollback rehearsal (2026-12-25)
+
+In a scratch clone: the branch as one squash commit on the merge base `a80a0d4aba`, then its revert.
+
+- The revert applies without conflicts and its tree is identical to the merge base.
+- `sdk-bump-sandbox-gate.sh` passes on the revert with its own `sdk-bump-verified:` line, and fails without it.
+- A session written by 0.3.354 resumes on 0.3.321 (check table above).
+- After a merge of PR 2, revert PR 2 first: 2.1.321 does not know the 5.6 model ids.
+
+## 1b.6 Full CI on the last commit before the pins (2026-12-25)
+
+Both on `3c0d892ada`, versions still 2.1.321 / 0.3.321:
+
+- `ci.yml`: https://github.com/jikig-ai/soleur/actions/runs/51780156271, success, 40 jobs.
+- `main-health-monitor.yml` with `dry_run=true`: https://github.com/jikig-ai/soleur/actions/runs/51780160121, success, 24 jobs.
+
+Earlier rounds on `9d461623bc` and `ae9bd4f712` were red; what they found is fixed before this commit. One of the findings also kept the monitor red on `main`: its infra leg ran on Node 22, which cannot name the key exchange group.
+
+## Open
+
+- One authenticated turn with the `fable` alias. Offline, 2.1.354 resolves it to `claude-fable-5-2`.

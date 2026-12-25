@@ -18,6 +18,7 @@ import {
   CANARY_BRIDGE_SPAWN_PLACEHOLDER,
   CANARY_TRANSCRIPTS_PLACEHOLDER,
   CANARY_SEED_ADMIN_PLACEHOLDER,
+  CANARY_CLI_STATE_PLACEHOLDER,
   CANARY_C4_STAGING_PLACEHOLDER,
   CANARY_EMPTY_PLACEHOLDER,
   CANARY_WS_PLACEHOLDER,
@@ -590,7 +591,7 @@ describe("C4 staging root placeholder (#8623)", () => {
     expect(argv.some((t) => /^\/(root|home)(\/|$)/.test(t))).toBe(false);
     const tmpfsC4 = argv.filter((t, i) => t === CANARY_C4_STAGING_PLACEHOLDER && argv[i - 1] === "--tmpfs");
     expect(tmpfsC4).toHaveLength(1);
-    const known = [CANARY_WS_PLACEHOLDER, CANARY_EMPTY_PLACEHOLDER, CANARY_C4_STAGING_PLACEHOLDER, CANARY_BRIDGE_SPAWN_PLACEHOLDER, CANARY_TRANSCRIPTS_PLACEHOLDER, CANARY_SEED_ADMIN_PLACEHOLDER];
+    const known = [CANARY_WS_PLACEHOLDER, CANARY_EMPTY_PLACEHOLDER, CANARY_C4_STAGING_PLACEHOLDER, CANARY_BRIDGE_SPAWN_PLACEHOLDER, CANARY_TRANSCRIPTS_PLACEHOLDER, CANARY_SEED_ADMIN_PLACEHOLDER, CANARY_CLI_STATE_PLACEHOLDER];
     for (const t of [...argv, ...fx.prepDirs]) {
       for (const m of t.match(/\$\{CANARY_[A-Z0-9_]*\}/g) ?? []) expect(known).toContain(m);
     }
@@ -641,19 +642,19 @@ describe("transcripts placeholder (#10445)", () => {
   });
 });
 
-// #12026 — claude-code 2.1.311 / SDK 0.3.311 (still 2.1.321 / 0.3.321, 2026-11-10 capture) covers the config-dir `seed-admin` (default `$HOME/.claude/seed-admin`) with a --tmpfs in every per-command argv.
+// #12026 — claude-code 2.1.311 / SDK 0.3.311 and later (2.1.354 / 0.3.354 measured 2026-12-25) covers the config-dir `seed-admin` (default `$HOME/.claude/seed-admin`) with a --tmpfs in every per-command argv.
 describe("seed-admin placeholder (#12026)", () => {
   const WS = "/tmp/soleur-sandbox-canary/00000000-0000-4000-8000-0000000000a1";
   const SA = "/root/.claude/seed-admin";
   const RAW = ["--ro-bind", "/", "/", "--bind", WS, WS, "--tmpfs", "/proc", "--tmpfs", SA];
 
-  it("the committed fixture carries ${CANARY_SEED_ADMIN} and every placeholder in it is substituted by the replay's six roots", () => {
+  it("the committed fixture carries ${CANARY_SEED_ADMIN} and every placeholder in it is substituted by the replay's seven roots", () => {
     const fixture = JSON.parse(
       readFileSync(fileURLToPath(new URL("../infra/sandbox-canary-argv.json", import.meta.url)), "utf8"),
     ) as { bwrapSetupArgv: string[] };
     expect(fixture.bwrapSetupArgv, "the regenerated fixture must name the seed-admin root by placeholder").toContain("${CANARY_SEED_ADMIN}");
     const sub = substituteCanonicalArgv(fixture.bwrapSetupArgv, {
-      ws: "/r/ws", empty: "/r/empty", c4Staging: "/r/c4", bridgeSpawn: "/r/bs", transcripts: "/r/tr", seedAdmin: "/r/sa",
+      ws: "/r/ws", empty: "/r/empty", c4Staging: "/r/c4", bridgeSpawn: "/r/bs", transcripts: "/r/tr", seedAdmin: "/r/sa", cliState: "/r/cs",
     });
     expect(hasUnsubstitutedPlaceholder(sub), "a fixture placeholder has no replay root").toBe(false);
     expect(sub).toContain("/r/sa");
@@ -690,6 +691,43 @@ describe("seed-admin placeholder (#12026)", () => {
     expect(hasUnsubstitutedPlaceholder(out)).toBe(false);
     // Without the substitution arg the token survives and is flagged (a replay that forgot it would hand bwrap a literal path).
     expect(hasUnsubstitutedPlaceholder(substituteCanonicalArgv(["--tmpfs", CANARY_SEED_ADMIN_PLACEHOLDER], { ws: "/w", empty: "/e" }))).toBe(true);
+  });
+});
+
+// #14551: 2.1.354 / 0.3.354 also covers `daemon` and `file-history` of the config dir with a --tmpfs each.
+describe("CLI state placeholder (#14551)", () => {
+  const WS = "/tmp/soleur-sandbox-canary/00000000-0000-4000-8000-0000000000a1";
+  const CONFIG = "/root/.claude";
+  const cover = (...dirs: string[]) => ["--ro-bind", "/", "/", "--bind", WS, WS, "--tmpfs", "/proc", ...dirs.flatMap((d) => ["--tmpfs", d])];
+
+  it("the committed fixture covers both directories", () => {
+    const fixture = JSON.parse(
+      readFileSync(fileURLToPath(new URL("../infra/sandbox-canary-argv.json", import.meta.url)), "utf8"),
+    ) as { bwrapSetupArgv: string[]; prepDirs: string[] };
+    for (const d of ["daemon", "file-history"]) {
+      const at = fixture.bwrapSetupArgv.indexOf(`${CANARY_CLI_STATE_PLACEHOLDER}/${d}`);
+      expect(fixture.bwrapSetupArgv[at - 1], d).toBe("--tmpfs");
+      expect(fixture.prepDirs, d).toContain(`${CANARY_CLI_STATE_PLACEHOLDER}/${d}`);
+    }
+  });
+
+  it("maps each directory and prepares only the ones that the call mounts", () => {
+    const { bwrapSetupArgv, prepDirs } = normalizeCapturedArgv(cover(`${CONFIG}/file-history`), { wsRoot: WS, cliStateRoot: CONFIG });
+    expect(bwrapSetupArgv.slice(-2)).toEqual(["--tmpfs", `${CANARY_CLI_STATE_PLACEHOLDER}/file-history`]);
+    expect(prepDirs.filter((d: string) => d.startsWith(CANARY_CLI_STATE_PLACEHOLDER))).toEqual([`${CANARY_CLI_STATE_PLACEHOLDER}/file-history`]);
+  });
+
+  it("throws on any other path of the config dir, on a look-alike, and without the root", () => {
+    for (const bad of [CONFIG, `${CONFIG}/new-state`, `${CONFIG}/daemon-evil`, `${CONFIG}/.credentials.json`]) {
+      expect(() => normalizeCapturedArgv(cover(bad), { wsRoot: WS, cliStateRoot: CONFIG }), bad).toThrow(/host_path/);
+    }
+    expect(() => normalizeCapturedArgv(cover(`${CONFIG}/daemon`), { wsRoot: WS })).toThrow(/host_path/);
+  });
+
+  it("is replaced at replay, and flagged when the replay forgets it", () => {
+    const argv = ["--tmpfs", `${CANARY_CLI_STATE_PLACEHOLDER}/daemon`];
+    expect(substituteCanonicalArgv(argv, { ws: "/w", empty: "/e", cliState: "/c" })).toEqual(["--tmpfs", "/c/daemon"]);
+    expect(hasUnsubstitutedPlaceholder(substituteCanonicalArgv(argv, { ws: "/w", empty: "/e" }))).toBe(true);
   });
 });
 
@@ -1372,6 +1410,15 @@ describe("countFdValuedOptions — census slack for argv-referenced fds", () => 
     expect(countFdValuedOptions(fx.bwrapSetupArgv)).toBe(0);
   });
 
+  it("the projection drops the CLI's pipe options (#14551): nobody opened them at replay, and bwrap exits 1 on a closed --info-fd", () => {
+    const WS = "/tmp/soleur-sandbox-canary/00000000-0000-4000-8000-0000000000a1";
+    const { bwrapSetupArgv } = normalizeCapturedArgv(
+      ["--new-session", "--sync-fd", "5", "--info-fd", "6", "--ro-bind", "/", "/", "--bind", WS, WS],
+      { wsRoot: WS },
+    );
+    expect(bwrapSetupArgv).toEqual(["--new-session", "--ro-bind", "/", "/", "--bind", "${CANARY_WS}", "${CANARY_WS}"]);
+  });
+
   it("counts every fd-valued option in the shim's preserve vocabulary (bwrap(1) — all 16)", () => {
     expect(
       countFdValuedOptions([
@@ -1513,7 +1560,7 @@ describe("classifyOuterWrapReplayVerdict — three-way discrimination", () => {
 // logs (runReplay's verdict) and what the soak surface reports, but `--verify`
 // compares only the argv — so a fixture left at an old SDK version after a pin
 // bump would keep reporting the old version as the one the canary proved
-// (#12514 review). Tie it to the app's SDK pin. A range pin (`^0.3.321`) can
+// (#12514 review). Tie it to the app's SDK pin. A range pin (`^0.3.354`) can
 // never equal a captured exact version, so it reds through the sdkVersion check.
 const SDK = "@anthropic-ai/claude-agent-sdk";
 
@@ -1533,11 +1580,11 @@ describe("committed fixture sdkVersion equals the claude-agent-sdk pin (#12514)"
   const pkgOf = (v: string) => ({ dependencies: { [SDK]: v } });
 
   it("positive control: a stale, missing or foreign-package fixture is refused", () => {
-    expect(fixtureSdkPinViolation({ sdkPackage: SDK, sdkVersion: "0.3.321" }, pkgOf("0.3.321"))).toBeNull();
-    expect(fixtureSdkPinViolation({ sdkPackage: SDK, sdkVersion: "0.3.311" }, pkgOf("0.3.321"))).toMatch(/0\.3\.311/);
-    expect(fixtureSdkPinViolation({ sdkPackage: SDK }, pkgOf("0.3.321"))).toMatch(/sdkVersion/);
+    expect(fixtureSdkPinViolation({ sdkPackage: SDK, sdkVersion: "0.3.354" }, pkgOf("0.3.354"))).toBeNull();
+    expect(fixtureSdkPinViolation({ sdkPackage: SDK, sdkVersion: "0.3.311" }, pkgOf("0.3.354"))).toMatch(/0\.3\.311/);
+    expect(fixtureSdkPinViolation({ sdkPackage: SDK }, pkgOf("0.3.354"))).toMatch(/sdkVersion/);
     expect(
-      fixtureSdkPinViolation({ sdkPackage: "@anthropic-ai/claude-code", sdkVersion: "0.3.321" }, pkgOf("0.3.321")),
+      fixtureSdkPinViolation({ sdkPackage: "@anthropic-ai/claude-code", sdkVersion: "0.3.354" }, pkgOf("0.3.354")),
     ).toMatch(/sdkPackage/);
   });
 
