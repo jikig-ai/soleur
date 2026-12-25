@@ -37,6 +37,21 @@ The table of series 3. Suites with a confirmed red in a serial `test-scripts` le
 
 Not in the table: `plugins/soleur/skills/mastra/test/privacy-check.test.sh`. Its red (run 48522972247) was #13892, fixed and closed on 2026-12-10, so a new red would be a new defect.
 
+### Red-leg sweep before series 4 (P23)
+
+Serial `test-scripts` legs from 2026-12-10 to 2026-12-24, read on 2026-12-24. The table stays as it is for series 4.
+
+- `merge_group` and `workflow_dispatch`: 37 red legs. Untabled flakes: `scratch-session` (#13568, fixed by #14670), `test-all-orphan-log-retention` (#13902, fixed), `privacy-check` (#13892, fixed) and `scratch-residue` (#13330, fixed; #14644 is open, see P22).
+- `pull_request`: 1307 runs, 120 red legs. A red counts as a flake here when the same head also passed. Besides tabled suites and `scratch-residue`, three suites did:
+
+| Suite | Cause | Fixed by |
+|---|---|---|
+| `plugins/soleur/test/ci-webplat-mutations-skip.test.sh` | a late writer gets SIGPIPE under `pipefail` (#14391); ten more suites had the same shape, and two had a rarer form of it | #14671 |
+| `tests/scripts/test-sentry-alert-drift-workflow.sh` | two temp directories drew the same `$RANDOM` name | #14671 |
+| `plugins/soleur/test/operator-agent-runnable.test.sh` | a real `git fetch` with no time limit stalled | #14671 |
+
+The same commits are on this branch before the smoke, so a red in any suite that #14671 changes counts as untabled. Three more legs (runs 50053147038, 50778241138, 50800110006) stopped with exit code 100 before any suite ran. The other reds were real failures of the PR they ran on.
+
 ## Run ledger
 
 A row is added when the run is dispatched and completed when it ends. Discarded runs stay listed.
