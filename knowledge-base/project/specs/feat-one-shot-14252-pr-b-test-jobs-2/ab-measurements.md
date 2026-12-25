@@ -96,6 +96,7 @@ In row 19 `tests/scripts/scratch-residue` was green on leg 6 after 188 s. Both r
 
 | # | Arm | Pair | Run | headSha | Dispatched (UTC) | Result | Slowest leg (s) | Ratio | Red legs | merge_group runs active |
 |---|---|---|---|---|---|---|---|---|---|---|
+| 1 | W=2 | smoke | 51706524251 | 99edb4b2fc | 02:04:59 | running | - | - | - | 1 |
 
 ## Gate table
 

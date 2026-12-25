@@ -53,7 +53,7 @@ Sections 4.3 to 6.3 above are superseded by this list.
 - [x] 7.2 Secret scan, push. The D10 fix is reviewed before the freeze (P15); the rest of the branch after a PASS, because probe and document edits void nothing (R4).
 - [x] 7.3 W=2 smoke until 12 legs are green. Record the frozen SHA, build `ab-14252-w1`, secret scan, push it.
 - [x] 7.3a Series 3 ended as NO VERDICT at its first W=1 run. Record it, and report it on #14252.
-- [ ] 7.3b Series 4 preparation (P23): T4g fix reviewed (#14670), red-leg sweep triaged, main merged, T4g commit here, old W=1 branch deleted, secret scan, push.
+- [x] 7.3b Series 4 preparation (P23): T4g fix reviewed (#14670), red-leg sweep triaged, main merged, T4g commit here, old W=1 branch deleted, secret scan, push.
 - [ ] 7.3c Series 4 W=2 smoke until 12 legs are green, not before 00:05 UTC. Record the frozen SHA, build `ab-14252-w1`, secret scan, push it.
 - [ ] 7.4 Run 5 pairs, W1 then W2, one run at a time. If Gate 1 is inconclusive, exactly 3 more pairs, once.
 - [ ] 7.5 Run `ab_gates.py`, write the gate table, delete the W=1 branch and worktree.
