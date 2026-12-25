@@ -153,7 +153,7 @@ describe("pure-JS git object writer (FR-1, T3)", () => {
       const target = join(gitDir, "objects", id.slice(0, 2), id.slice(2));
       const code = `
         import { readFileSync } from "node:fs";
-        import { writeLooseObject } from ${JSON.stringify(join(import.meta.dir, "..", "src", "engine", "git-objects.ts"))};
+        const { writeLooseObject } = await import(process.env.T11_MODULE);
         try {
           writeLooseObject(process.env.T11_GIT_DIR, "blob", readFileSync(process.env.T11_CONTENT));
           console.log("written");
@@ -161,10 +161,18 @@ describe("pure-JS git object writer (FR-1, T3)", () => {
           console.log(err.code);
         }`;
       // A 4 KiB file size limit with SIGXFSZ ignored: write(2) stores 4 KiB, then fails with EFBIG.
-      const res = spawnSync("bash", ["-c", `trap "" XFSZ; ulimit -f 4; exec "$0" -e "$1"`, process.execPath, code], {
+      const res = spawnSync("bash", ["-c", 'trap "" XFSZ; ulimit -f 4; exec "$T11_BUN" -e "$T11_CODE"'], {
         encoding: "utf8",
         timeout: 20_000,
-        env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: scratch, T11_GIT_DIR: gitDir, T11_CONTENT: contentPath },
+        env: {
+          PATH: process.env["PATH"] ?? "/usr/bin:/bin",
+          HOME: scratch,
+          T11_BUN: process.execPath,
+          T11_CODE: code,
+          T11_MODULE: join(import.meta.dir, "..", "src", "engine", "git-objects.ts"),
+          T11_GIT_DIR: gitDir,
+          T11_CONTENT: contentPath,
+        },
       });
       expect({ stdout: res.stdout.trim(), status: res.status }).toEqual({ stdout: "EFBIG", status: 0 });
       expect(existsSync(target)).toBe(false);
@@ -205,9 +213,14 @@ describe("pure-JS git object writer (FR-1, T3)", () => {
     try {
       initGitDir(gitDir);
       writeBranchRef(gitDir, "main", "2".repeat(40));
-      expect(readFileSync(fd, "utf8")).toBe(old);
-      expect(fstatSync(fd).ino).not.toBe(statSync(target).ino);
-      expect(readFileSync(target, "utf8")).not.toBe(old);
+      const rewritten = openSync(target, "r");
+      try {
+        expect(readFileSync(fd, "utf8")).toBe(old);
+        expect(fstatSync(rewritten).ino).not.toBe(fstatSync(fd).ino);
+        expect(readFileSync(rewritten, "utf8")).not.toBe(old);
+      } finally {
+        closeSync(rewritten);
+      }
     } finally {
       closeSync(fd);
     }
