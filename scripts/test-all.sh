@@ -7137,6 +7137,8 @@ if want_scripts; then
   run_suite "scripts/bootstrap-customer-github-app" bash scripts/bootstrap-customer-github-app.test.sh
   # ADR-350 (#14428): Tier-B ops GitHub App visibility restriction & verification tests.
   run_suite "scripts/restrict-ops-github-app" bash scripts/restrict-ops-github-app.test.sh
+  # ADR-350 (#14427): Tier-B ops GitHub App webhook-secret alignment parity tests.
+  run_suite "scripts/ops-github-app-webhook-align" bash scripts/ops-github-app-webhook-align.test.sh
   # Stock preflight gate (#6453). Registered HERE because nothing auto-discovers
   # tests/scripts/ — the bash *.test.sh glob further down does NOT include it, and
   # infra-validation.yml dispatches only apps/web-platform/infra/*.test.sh (via the runner glob). Without this line
