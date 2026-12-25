@@ -165,10 +165,10 @@ No cross-domain implications: a test-only change.
 
 ## Acceptance Criteria
 
-- [ ] `bash tests/scripts/test-keyward-enroll-readback.sh` ends `117 passed, 0 failed`.
-- [ ] The R3g script defines the fake `sleep`, and no row in the suite uses a real delay:
+- [x] `bash tests/scripts/test-keyward-enroll-readback.sh` ends `117 passed, 0 failed`.
+- [x] The R3g script defines the fake `sleep`, and no row in the suite uses a real delay:
       `grep -c '/delay"' tests/scripts/test-keyward-enroll-readback.sh` prints `0`.
-- [ ] On a scratch copy of the library that passes 117 of 117 unmutated, Guard Contract rows 1 to 4 each fail exactly
+- [x] On a scratch copy of the library that passes 117 of 117 unmutated, Guard Contract rows 1 to 4 each fail exactly
       the rows the matrix names, with the read count it names, and no other row. (The library sources
       `git-data-boot-signal-poll.sh` from its own directory, so a copy without that file is red for the wrong reason.)
 - [ ] `bash plugins/soleur/test/fixture-dir-operand-assert.test.sh` passes (last measured at 74 s).

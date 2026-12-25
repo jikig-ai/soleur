@@ -39,19 +39,6 @@ exec "$@"
 STUB
 chmod +x "$SANDBOX/bin/doppler"
 
-# Canonical copy of plugins/soleur/test/test-helpers.sh's guard (the fixture-dir-operand-assert suite
-# pins every tracked copy byte-identical). It guards the shim-dir writes below.
-assert_fixture_dir() {
-  case "${1-}" in
-    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
-    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
-    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
-    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
-    /*) : ;;
-    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
-  esac
-}
-
 # mkshim <spec-line>... -> prints the shim dir
 mkshim() {
   local d; d="$(mktemp -d "$SANDBOX/shim.XXXXXX")"
@@ -61,7 +48,6 @@ mkshim() {
 d="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 n=$(( $(wc -l < "$d/count") + 1 )); echo x >> "$d/count"
 total=$(wc -l < "$d/spec"); (( n > total )) && n=$total
-[[ -f "$d/delay" ]] && sleep "$(cat "$d/delay")"
 line="$(sed -n "${n}p" "$d/spec")"
 printf '%s\n' "BS_TABLE=${BS_TABLE:-<unset>}" >> "$d/tables"
 printf '%s\n----\n' "$1" >> "$d/sql"
@@ -155,9 +141,10 @@ d=$(mkshim "0|")
 rc_is "R3e no row at all -> rc 0 (never fails the replace)" 0 "$(in_step "$d" "keyward_enroll_readback prd 4242 $SINCE 2 0")"
 have "R3e no row -> ::warning" "::warning title=keyward enroll readback::"
 if [[ "$(wc -l < "$d/count")" == 2 ]]; then _report "R3f polls exactly max_polls times" ok; else _report "R3f polls exactly max_polls times" bad "$(wc -l < "$d/count")"; fi
-# K2.6: 4 polls x 1 s is a 4 s wall clock; 2 s reads leave room for 2 reads, never 4.
-d=$(mkshim "0|"); assert_fixture_dir "$d" || exit 2; echo 2 > "$d/delay"
-rc_is "R3g a slow read path still ends rc 0" 0 "$(in_step "$d" "keyward_enroll_readback prd 4242 $SINCE 4 1")"
+# K2.6: a fake clock, not runner speed (#14559). `sleep` moves SECONDS by the interval plus a 200 s slow
+# read path, so in a 400 s budget (4 x 100 s) read 2 starts at 300 s and read 3 would start past the end.
+d=$(mkshim "0|")
+rc_is "R3g a slow read path still ends rc 0" 0 "$(in_step "$d" "sleep() { SECONDS=\$(( SECONDS + \$1 + 200 )); }; keyward_enroll_readback prd 4242 $SINCE 4 100")"
 if [[ "$(wc -l < "$d/count")" == 2 ]]; then _report "R3g no read starts past max_polls x interval_s" ok; else _report "R3g no read starts past max_polls x interval_s" bad "reads=$(wc -l < "$d/count")"; fi
 have "R3h the timeout warning counts the reads actually made, not max_polls (FR-F2)" "within 2 reads over "
 # FR-Q2: a leading-zero interval is base-8 in bash arithmetic; refused as a bad budget.
