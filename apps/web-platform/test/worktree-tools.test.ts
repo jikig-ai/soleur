@@ -55,7 +55,7 @@ beforeAll(() => {
     fs.renameSync(at(".worktrees", name, ".git"), at(".worktrees", name, "pointer"));
   }
   fs.symlinkSync("pointer", at(".worktrees", "linked-git", ".git"));
-  execFileSync("mkfifo", [at(".worktrees", "piped-git", ".git")]);
+  execFileSync("mkfifo", [at(".worktrees", "piped-git", ".git")], { env: gitFixtureEnv(base) });
   fs.mkdirSync(at(".worktrees", "clone"));
   repo(at(".worktrees", "clone"));
 });
