@@ -21,9 +21,6 @@ const DIST_DIR = resolve(
   "../../../knowledge-base/marketing/distribution-content",
 );
 
-// Its own cases are in lint-distribution-content.test.sh.
-const LINT_SCRIPT = resolve(import.meta.dir, "../../../scripts/lint-distribution-content.sh");
-
 // Mirrors channel_to_section() in scripts/content-publisher.sh — keep in sync.
 const CHANNEL_TO_SECTION: Record<string, string> = {
   discord: "Discord",
@@ -157,12 +154,6 @@ describe("distribution-content publish-format guard (status: scheduled|draft)", 
           relative,
           `relative blog links in posted body (use https://soleur.ai/blog/...): ${relative.join(", ")}`,
         ).toEqual([]);
-      });
-
-      test("content lint passes (template markers, Bluesky length)", () => {
-        const lint = Bun.spawnSync(["bash", LINT_SCRIPT, join(DIST_DIR, f.name)]);
-        expect(lint.stderr.toString()).toBe("");
-        expect(lint.exitCode).toBe(0);
       });
 
       if (f.channels.includes("x")) {

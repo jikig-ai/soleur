@@ -395,7 +395,7 @@ linkedin_poster_case() {
   ) 2>&1
 }
 assert_eq "linkedin-poster-3000-multibyte-passes" "length-ok" "$(linkedin_poster_case "$(x_run 2999)—")"
-assert_contains "linkedin-poster-3001-refused" "$(linkedin_poster_case "$(x_run 3001)")" "3001 characters"
+assert_eq "linkedin-poster-3001-refused" "Error: Post text is 3001 characters, exceeds LinkedIn's 3000-character limit." "$(linkedin_poster_case "$(x_run 3001)")"
 
 rm -f "$full_fixture" "$empty_fixture"
 

@@ -2,7 +2,7 @@
 # lint-distribution-content.sh -- reject distribution content files whose body
 # contains unrendered Liquid/Jinja template markers ({{, }}, {%, %}), or whose
 # Bluesky post is longer than the publisher will send. The length is not checked
-# on a file that has already run (status other than draft or scheduled).
+# on a file that has already run (status published or stale).
 #
 # Distribution content is piped to third-party APIs verbatim (Discord webhook,
 # X/Twitter, LinkedIn, Bluesky). Template markers in the body will be posted
@@ -14,21 +14,22 @@
 # Exit codes:
 #   0 - All files clean (or no files provided)
 #   1 - At least one file contains Liquid markers in body or an over-long Bluesky post
-#   2 - A provided path does not exist or is not readable
+#   2 - A provided path does not exist or is not readable, or the Bluesky length
+#       could not be measured
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# over_long_bluesky <file> -- print the length when the publisher would refuse the
-# post. Uses the publisher's own section reader, count and limit (in a subshell:
+# over_long_bluesky <file> -- describe the length when the publisher would refuse
+# the post. Uses the publisher's own section reader, count and limit (in a subshell:
 # the publisher sets an EXIT trap), so the two cannot disagree.
 over_long_bluesky() (
   # shellcheck source=content-publisher.sh
-  source "$SCRIPT_DIR/content-publisher.sh"
-  post=$(extract_section "$1" "Bluesky")
-  chars=$(char_count "$post")
-  (( chars <= BLUESKY_MAX_CHARS )) || echo "$chars"
+  source "$SCRIPT_DIR/content-publisher.sh" || exit 2
+  post=$(extract_section "$1" "Bluesky") || exit 2
+  chars=$(char_count "$post") || exit 2
+  (( chars <= BLUESKY_MAX_CHARS )) || echo "$chars characters, over the $BLUESKY_MAX_CHARS limit"
 )
 
 # Strip C0/C1 control bytes and Unicode line separators (U+2028/U+2029) from
@@ -54,7 +55,7 @@ for file in "$@"; do
   fi
 
   # Declared here so ShellCheck doesn't flag them as unset below.
-  body="" offset="" offenders="" hit="" body_lineno="" content="" file_lineno="" safe_content="" status="" chars=""
+  body="" offset="" offenders="" hit="" body_lineno="" content="" file_lineno="" safe_content="" status="" too_long=""
 
   # Body only: bytes after the second `---`. Frontmatter may legitimately
   # contain brace-like strings (JSON-encoded values, URL paths); never posted.
@@ -71,10 +72,13 @@ for file in "$@"; do
   fi
 
   status=$(awk '/^---$/{c++; next} c==1 && /^status:/{gsub(/^status:|["[:space:]]/, ""); print; exit}' "$file")
-  if [[ -z "$status" || "$status" == draft || "$status" == scheduled ]]; then
-    chars=$(over_long_bluesky "$file")
-    if [[ -n "$chars" ]]; then
-      echo "$file: Bluesky post is $chars characters, over the 300 limit. Shorten it, keeping any link." >&2
+  if [[ "$status" != published && "$status" != stale ]]; then
+    too_long=$(over_long_bluesky "$file") || {
+      echo "lint-distribution-content: could not measure the Bluesky post in $file" >&2
+      exit 2
+    }
+    if [[ -n "$too_long" ]]; then
+      echo "$file: Bluesky post is $too_long. Shorten it, keeping any link." >&2
       found_problem=1
     fi
   fi

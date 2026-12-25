@@ -209,7 +209,7 @@ If the brand guide's `### Blog` or `### Hacker News` note says not to submit blo
 
 #### 5.8 Bluesky Post
 
-- Maximum 300 characters (grapheme count; Bluesky uses codepoint counting as approximation)
+- Aim for 250 characters including the full tracked URL; over 300 the publisher refuses the post (it counts code points)
 - Standalone value post (no threads -- single posts perform better for distribution)
 - Match brand voice from `## Voice`
 - Include Bluesky tracked URL
@@ -228,7 +228,7 @@ You MUST run the committed linter on the assembled variant text (write it to a t
 
 **Procedure:**
 
-1. Assemble each generated variant into a `tmpfile` with a minimal frontmatter preamble.
+1. Assemble each generated variant into a `tmpfile` with a minimal frontmatter preamble. Keep each section heading exact (`## Bluesky`, no character count): the length check reads that heading.
 2. Run `bash scripts/lint-distribution-content.sh <tmpfile>`.
 3. If exit 1, do NOT proceed to Phase 6. If it names the Bluesky length, shorten that post and re-run. For markers, regenerate the offending section with explicit substitution of `site.url` (resolved value: `https://soleur.ai`) and any `{{ stats.* }}` placeholders using Phase 2 values. Re-run the linter against the new output.
 4. If the re-generation still produces markers, STOP and surface to the user: "Auto-regeneration did not resolve Liquid markers -- manual intervention required." Do not loop further.

@@ -226,5 +226,15 @@ sed -i '/^status:/d' "$long"
 lint_case 1 "a file with no status (a variant being written) exits 1" "$long"
 sed -i 's/^title:/status: published\n&/' "$long"
 lint_case 0 "a published file is history and passes" "$long"
+sed -i 's/^status: published$/status: stale/' "$long"
+lint_case 0 "a stale file is history and passes" "$long"
+sed -i 's/^status: stale$/status: parked/' "$long"
+lint_case 1 "a parked file can still be scheduled, so it exits 1" "$long"
+
+# Without the publisher the length is unknown: exit 2, never a pass or a content error.
+cp "$LINT_SCRIPT" "$TMPDIR_BASE/lint-alone.sh"
+LINT_SCRIPT="$TMPDIR_BASE/lint-alone.sh"
+lint_case 2 "an unmeasurable length exits 2" "$clean"
+assert_contains "$stderr" "could not measure" "stderr says the length was not measured"
 
 print_results
