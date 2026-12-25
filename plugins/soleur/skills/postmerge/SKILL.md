@@ -155,13 +155,13 @@ on — a ship tweet must only be drafted for a feature confirmed live. Track it 
 a literal `true`/`false`; do NOT infer "verified" from "reached this line" (the
 warn-and-proceed branch also falls through to the next phase).
 
-**Wait for the second server (this repository).** `DEPLOY=success` and `served` each cover one server. If the check below applies, or Phase 5 or 5.5 will load a page of the app in production, first poll this job until it says `completed` (poller and re-arming as for `find`; the job can take 90 minutes):
+**Second server (this repository).** `DEPLOY=success` and `served` cover one server each. Before the check below, or an app page in Phase 5 or 5.5, poll as for `find` (up to 90 min) until `completed`:
 
 ```bash
-gh run view <ARM-id> --json jobs --jq '.jobs[] | select(.name == "verify-peer-deploy") | "\(.status) \(.conclusion)"'
+gh run view <ARM-id> --json jobs --jq '.jobs[]|select(.name=="verify-peer-deploy")|.status+" "+.conclusion'
 ```
 
-`completed success`: go on. Any other conclusion, or no such run: those checks are UNVERIFIED, and a failed job is named in the report. After `DEPLOY=superseded`, run `find` once more first: it names the later run if that one delivered. Until then a page from one server can ask the other for scripts it lacks (404, dead page; #14674).
+Not `completed success`, or no such run: those checks are UNVERIFIED; report a failed job by name. After `DEPLOY=superseded`, run `find` again first. Too early, pages can lack scripts (#14674).
 
 **Browser error reports (this repository).** If the diff touches `instrumentation-client.ts`, `next.config.ts`, `lib/csp.ts`, `middleware.ts` or the `Dockerfile` under `apps/web-platform`, run once `served` says `CONTAINS` (else UNVERIFIED):
 
@@ -639,7 +639,7 @@ per-prerequisite behaviour (skip / warn / poll).
 
 ## Notes
 
-- Always read merged files out of git by **merge commit SHA** (`git show <merge-sha>:<path>`), never the local `main` ref — and `git fetch origin main` FIRST (the merge object may be absent locally, and git's `exists on disk, but not in <sha>` wording reads like a file verdict). See Phase 4 for the full doctrine.
+- Always read merged files out of git by **merge commit SHA** (`git show <merge-sha>:<path>`), never the local `main` ref — and `git fetch origin main` FIRST. See Phase 4 for the full doctrine.
 - `gh run view <id> --log` echoes each `run:` step's script source as `ESC[36;1m` lines before its output, so a verdict grep also matches the script's own `echo "verdict=ok"`: pipe through `grep -vF '36;1m'` first. See `knowledge-base/project/learnings/2026-12-14-r2-p3-pilot-leak-free-mint-and-unmeasured-runbook-claims.md`.
 - MCP tools resolve paths from the repo root. Use absolute paths when in a worktree.
 - This skill is designed to run after `soleur:merge-pr` completes. It can also be invoked standalone with a PR number.
