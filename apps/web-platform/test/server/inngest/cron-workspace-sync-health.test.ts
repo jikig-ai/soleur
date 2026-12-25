@@ -136,13 +136,20 @@ const serviceFrom = vi.fn((table: string) => {
     return chain;
   }
   if (table === "workspace_members") {
+    let rangeFrom: number | null = null;
+    let rangeTo: number | null = null;
     const chain: Record<string, unknown> = {};
-    for (const m of ["select", "in", "order", "range", "eq"]) {
+    for (const m of ["select", "in", "order", "eq"]) {
       chain[m] = () => chain;
     }
+    chain.range = (from: number, to: number) => {
+      rangeFrom = from;
+      rangeTo = to;
+      return chain;
+    };
     chain.then = (resolve: (v: unknown) => unknown) => {
       const err = WORKSPACE_MEMBERS_QUERY_ERROR ?? USERS_QUERY_ERROR;
-      const rows =
+      const allRows =
         WORKSPACE_MEMBERS_ROWS !== null
           ? WORKSPACE_MEMBERS_ROWS
           : USERS_ROWS.map((u) => ({
@@ -150,8 +157,12 @@ const serviceFrom = vi.fn((table: string) => {
               user_id: u.id,
               role: "owner",
             }));
+      const sliced =
+        rangeFrom !== null && rangeTo !== null
+          ? allRows.slice(rangeFrom, rangeTo + 1)
+          : allRows;
       return Promise.resolve({
-        data: err ? null : rows,
+        data: err ? null : sliced,
         error: err,
       }).then(resolve);
     };
@@ -170,9 +181,9 @@ vi.mock("@/server/github/customer-bindings", () => ({
     assertCustomerInstallationBoundSpy(...args),
 }));
 
-const notifyInboxItemSpy = vi.fn(async () => "inbox-item-id");
+const notifyInboxItemSpy = vi.fn(async (..._args: unknown[]) => "inbox-item-id");
 vi.mock("@/server/notifications", () => ({
-  notifyInboxItem: (...args: unknown[]) => notifyInboxItemSpy(...(args as [])),
+  notifyInboxItem: (...args: unknown[]) => notifyInboxItemSpy(...args),
 }));
 
 const addBreadcrumbSpy = vi.fn();
@@ -1534,42 +1545,47 @@ describe("cron-workspace-sync-health — arm-1 solo-owner reconnect notification
     ["needs-reauth", { outcome: "not-visible" as const }, SOLO_URL],
     ["malformed-repo-url", { outcome: "not-visible" as const }, "https://example.invalid/not/github"],
   ])(
-    "verified solo owner skipped for %s: emits action_required inbox notification with static title, #project deep link, and monthly dedup key",
+    "verified solo owner skipped for %s: emits action_required inbox notification with static title, #project deep link, and frozen UTC monthly dedup key",
     async (reason, authorityOutcome, repoUrl) => {
-      WORKSPACE_ROWS = [{ id: "solo-notify-1", repo_url: repoUrl }];
-      WORKSPACE_MEMBERS_ROWS = [
-        { workspace_id: "solo-notify-1", user_id: "solo-notify-1", role: "owner" },
-      ];
-      checkBindingAuthoritySpy.mockResolvedValue(authorityOutcome);
-      const mod = await import(
-        "@/server/inngest/functions/cron-workspace-sync-health"
-      );
-      await mod.cronWorkspaceSyncHealthHandler({ step: makeStep(), logger });
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-12-25T12:00:00Z"));
+      try {
+        WORKSPACE_ROWS = [{ id: "solo-notify-1", repo_url: repoUrl }];
+        WORKSPACE_MEMBERS_ROWS = [
+          { workspace_id: "solo-notify-1", user_id: "solo-notify-1", role: "owner" },
+        ];
+        checkBindingAuthoritySpy.mockResolvedValue(authorityOutcome);
+        const mod = await import(
+          "@/server/inngest/functions/cron-workspace-sync-health"
+        );
+        await mod.cronWorkspaceSyncHealthHandler({ step: makeStep(), logger });
 
-      expect(notifyInboxItemSpy).toHaveBeenCalledTimes(1);
-      expect(notifyInboxItemSpy).toHaveBeenCalledWith({
-        workspaceId: "solo-notify-1",
-        userId: "solo-notify-1",
-        severity: "action_required",
-        source: "system",
-        title: "Reconnect GitHub in Settings so Soleur can keep your project up to date.",
-        sourceRef: { path: "/dashboard/settings#project" },
-        deepLinkPath: "/dashboard/settings#project",
-        dedupKey: mod.soloReconnectDedupKey(),
-      });
-      // Existing ready-null-installation Sentry signal still fires unchanged.
-      expect(reportSilentFallbackSpy).toHaveBeenCalledWith(
-        null,
-        expect.objectContaining({
-          feature: "workspace-sync-health",
-          op: "ready-null-installation",
-          tags: { reason },
-        }),
-      );
+        expect(notifyInboxItemSpy).toHaveBeenCalledTimes(1);
+        expect(notifyInboxItemSpy).toHaveBeenCalledWith({
+          workspaceId: "solo-notify-1",
+          userId: "solo-notify-1",
+          severity: "action_required",
+          source: "system",
+          title: "Reconnect GitHub in Settings so Soleur can keep your project up to date.",
+          sourceRef: { path: "/dashboard/settings#project" },
+          deepLinkPath: "/dashboard/settings#project",
+          dedupKey: "repo-reconnect:2026-12",
+        });
+        expect(reportSilentFallbackSpy).toHaveBeenCalledWith(
+          null,
+          expect.objectContaining({
+            feature: "workspace-sync-health",
+            op: "ready-null-installation",
+            tags: { reason },
+          }),
+        );
+      } finally {
+        vi.useRealTimers();
+      }
     },
   );
 
-  it("does NOT notify on installation-not-bound (authority refusal or write-sentinel throw)", async () => {
+  it("does NOT notify on installation-not-bound authority refusal", async () => {
     WORKSPACE_ROWS = [{ id: "solo-hold", repo_url: SOLO_URL }];
     WORKSPACE_MEMBERS_ROWS = [
       { workspace_id: "solo-hold", user_id: "solo-hold", role: "owner" },
@@ -1578,11 +1594,18 @@ describe("cron-workspace-sync-health — arm-1 solo-owner reconnect notification
     const handler = await importHandler();
     await handler({ step: makeStep(), logger });
     expect(notifyInboxItemSpy).not.toHaveBeenCalled();
+  });
 
-    // Also on InstallationNotBoundError thrown from writeRepoColsToWorkspace.
+  it("does NOT notify on InstallationNotBoundError thrown from writeRepoColsToWorkspace", async () => {
+    WORKSPACE_ROWS = [{ id: "solo-hold-write", repo_url: SOLO_URL }];
+    WORKSPACE_MEMBERS_ROWS = [
+      { workspace_id: "solo-hold-write", user_id: "solo-hold-write", role: "owner" },
+    ];
     checkBindingAuthoritySpy.mockResolvedValue({ outcome: "owned", installId: 501 });
     writeRepoColsSpy.mockRejectedValueOnce(new InstallationNotBoundError(501));
+    const handler = await importHandler();
     await handler({ step: makeStep(), logger });
+    expect(writeRepoColsSpy).toHaveBeenCalledTimes(1);
     expect(notifyInboxItemSpy).not.toHaveBeenCalled();
   });
 
@@ -1604,35 +1627,80 @@ describe("cron-workspace-sync-health — arm-1 solo-owner reconnect notification
     expect(notifyInboxItemSpy).not.toHaveBeenCalled();
   });
 
-  it("does NOT notify for team workspaces, transient outcomes, reconciled outcomes, or owner-lookup errors", async () => {
-    const handler = await importHandler();
-
-    // Team workspace
+  it("does NOT notify for team workspaces", async () => {
     WORKSPACE_ROWS = [{ id: "team-ws", repo_url: SOLO_URL }];
     WORKSPACE_MEMBERS_ROWS = [
       { workspace_id: "team-ws", user_id: "owner-u1", role: "owner" },
     ];
+    const handler = await importHandler();
     await handler({ step: makeStep(), logger });
     expect(notifyInboxItemSpy).not.toHaveBeenCalled();
+  });
 
-    // Transient outcome
+  it.each([
+    ["indeterminate lookup", { outcome: "indeterminate" as const, stage: "lookup" }],
+    ["identity-unavailable", { outcome: "identity-unavailable" as const }],
+  ])("does NOT notify on transient outcome (%s)", async (_label, outcome) => {
     WORKSPACE_ROWS = [{ id: "solo-trans", repo_url: SOLO_URL }];
     WORKSPACE_MEMBERS_ROWS = [
       { workspace_id: "solo-trans", user_id: "solo-trans", role: "owner" },
     ];
-    checkBindingAuthoritySpy.mockResolvedValue({ outcome: "indeterminate", stage: "lookup" });
+    checkBindingAuthoritySpy.mockResolvedValue(outcome);
+    const handler = await importHandler();
     await handler({ step: makeStep(), logger });
     expect(notifyInboxItemSpy).not.toHaveBeenCalled();
+  });
 
-    // Reconciled outcome
+  it("does NOT notify on reconciled outcome", async () => {
+    WORKSPACE_ROWS = [{ id: "solo-ok", repo_url: SOLO_URL }];
+    WORKSPACE_MEMBERS_ROWS = [
+      { workspace_id: "solo-ok", user_id: "solo-ok", role: "owner" },
+    ];
     checkBindingAuthoritySpy.mockResolvedValue({ outcome: "owned", installId: 501 });
+    const handler = await importHandler();
     await handler({ step: makeStep(), logger });
     expect(notifyInboxItemSpy).not.toHaveBeenCalled();
+  });
 
-    // workspace_members query error (fail-closed -> non-solo -> no notification)
+  it("fails closed on workspace_members query error (op=scan-arm1-owners, zero notifications)", async () => {
+    WORKSPACE_ROWS = [{ id: "solo-err", repo_url: SOLO_URL }];
     WORKSPACE_MEMBERS_QUERY_ERROR = { message: "db down" };
     checkBindingAuthoritySpy.mockResolvedValue({ outcome: "no-write" });
+    const handler = await importHandler();
     await handler({ step: makeStep(), logger });
     expect(notifyInboxItemSpy).not.toHaveBeenCalled();
+    expect(reportSilentFallbackSpy).toHaveBeenCalledWith(
+      { message: "db down" },
+      expect.objectContaining({
+        feature: "workspace-sync-health",
+        op: "scan-arm1-owners",
+      }),
+    );
+  });
+
+  it("scan-arm1-owners paginates workspace_members past 1000 rows and deduplicates cross-page rows", async () => {
+    WORKSPACE_ROWS = [{ id: "solo-page2", repo_url: SOLO_URL }];
+    const extraMembers = Array.from({ length: 1000 }, (_, i) => ({
+      workspace_id: "other-ws",
+      user_id: `other-u-${i}`,
+      role: "member",
+    }));
+    WORKSPACE_MEMBERS_ROWS = [
+      ...extraMembers,
+      { workspace_id: "solo-page2", user_id: "solo-page2", role: "owner" },
+      // Duplicate row simulating cross-page shift must not disqualify solo ownership.
+      { workspace_id: "solo-page2", user_id: "solo-page2", role: "owner" },
+    ];
+    checkBindingAuthoritySpy.mockResolvedValue({ outcome: "no-write" });
+    const handler = await importHandler();
+    await handler({ step: makeStep(), logger });
+
+    expect(notifyInboxItemSpy).toHaveBeenCalledTimes(1);
+    expect(notifyInboxItemSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspaceId: "solo-page2",
+        userId: "solo-page2",
+      }),
+    );
   });
 });

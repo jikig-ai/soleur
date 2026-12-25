@@ -10,11 +10,18 @@ import type { RecheckDeps } from "@/scripts/recheck-repo-bindings";
 
 // Post-deploy re-check of existing repo bindings (authorization hardening on the
 // repo-setup path). Two parts:
-//   1. Guard 1 — an AST scan proving the script, and the two server modules it
-//      reaches, contain no statement that can write: an import allowlist for the
-//      script plus a deny-list of mutating names, element-access calls, dynamic
-//      imports and reflective calls. The mutation rows feed deliberate write
-//      attempts to the scanner and require it to go red.
+//   1. Guard 1 — an AST scan proving the script, shared core, scheduled cron,
+//      and the two helper modules they reach (`server/github-login.ts`,
+//      `server/reachable-installations.ts`) contain no statement that can write:
+//      strict per-file import allowlists plus a deny-list of DB/Auth/Storage/
+//      Functions/Inngest/Node-builtin mutating names, dynamic/reflective calls,
+//      and string-keyed or assertion-wrapped element-access escapes.
+//      Threat model: accidental regression across the 5 scanned files; deeper
+//      shared infrastructure modules (`server/github-app.ts`, `_cron-shared.ts`,
+//      `customer-bindings.ts`, `ops-bindings.ts`, `client.ts`) are governed by
+//      `github-app-kind-isolation.test.ts` and `cron-safe-commit-parity.test.ts`
+//      (their ephemeral `POST /access_tokens`, heartbeat, and `routine_runs`
+//      substrate writes are intentionally outside this 5-file scan).
 //   2. The script's behaviour, run in-process through `main()` with injected
 //      helpers, synthetic ids and synthetic repository URLs.
 
@@ -43,11 +50,8 @@ const SCRIPT_IMPORT_ALLOWLIST: Readonly<Record<string, AllowlistSpec>> = {
   "@/server/userid-pseudonymize": ["hashUserIdValue"],
   "@/lib/supabase/service": ["createServiceClient"],
   "@/server/repo-binding-recheck": [
-    "bindingOwners",
-    "checkBinding",
     "runRepoBindingRecheck",
     "BindingVerdict",
-    "FailClass",
   ],
 };
 
@@ -68,6 +72,7 @@ const CRON_IMPORT_ALLOWLIST: Readonly<Record<string, AllowlistSpec>> = {
   "@/server/github-repo-parse": ["parseGithubOwnerRepoStrict"],
   "@/server/observability": ["reportSilentFallback"],
   "@/server/repo-binding-recheck": ["runRepoBindingRecheck", "RecheckRunResult"],
+  "@/server/inngest/event-id": ["eventIdOf"],
   "./_cron-shared": ["postSentryHeartbeat", "HandlerArgs"],
 };
 
@@ -77,6 +82,9 @@ const DENIED_NAMES: readonly string[] = [
   "upsert",
   "delete",
   "rpc",
+  "functions",
+  "invoke",
+  "getBuiltinModule",
   "require",
   "Reflect",
   "call",
@@ -92,8 +100,32 @@ const DENIED_NAMES: readonly string[] = [
   "createUser",
   "inviteUserByEmail",
   "generateLink",
+  "signOut",
+  "deleteFactor",
+  "createClient",
+  "updateClient",
+  "deleteClient",
+  "regenerateClientSecret",
+  "createProvider",
+  "updateProvider",
+  "deleteProvider",
+  "signUp",
+  "updateUser",
+  "signInAnonymously",
+  "resetPasswordForEmail",
+  "linkIdentity",
+  "unlinkIdentity",
+  "resend",
+  "reauthenticate",
   "storage",
   "upload",
+  "uploadToSignedUrl",
+  "remove",
+  "move",
+  "copy",
+  "createBucket",
+  "deleteBucket",
+  "emptyBucket",
   "destination",
   "transport",
 ];
@@ -132,20 +164,47 @@ function parse(source: string, fileName: string): { sf: ts.SourceFile; syntaxErr
   return { sf, syntaxErrors: diagnostics.length };
 }
 
-function unwrapParens(node: ts.Expression): ts.Expression {
+function unwrapExpr(node: ts.Expression): ts.Expression {
   let n = node;
-  while (ts.isParenthesizedExpression(n)) n = n.expression;
-  return n;
+  for (;;) {
+    if (ts.isParenthesizedExpression(n)) {
+      n = n.expression;
+    } else if (
+      ts.isNonNullExpression(n) ||
+      ts.isAsExpression(n) ||
+      ts.isTypeAssertionExpression(n) ||
+      ts.isSatisfiesExpression(n)
+    ) {
+      n = n.expression;
+    } else {
+      return n;
+    }
+  }
+}
+
+function isStringLikeExpr(node: ts.Expression): boolean {
+  const n = unwrapExpr(node);
+  if (
+    ts.isStringLiteral(n) ||
+    ts.isNoSubstitutionTemplateLiteral(n) ||
+    ts.isTemplateExpression(n)
+  ) {
+    return true;
+  }
+  if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    return isStringLikeExpr(n.left) || isStringLikeExpr(n.right);
+  }
+  return false;
 }
 
 function calleeName(expr: ts.Expression): string | null {
-  const e = unwrapParens(expr);
+  const e = unwrapExpr(expr);
   if (ts.isIdentifier(e)) return e.text;
   if (ts.isPropertyAccessExpression(e)) return e.name.text;
   return null;
 }
 
-/** Deny-list violations: mutating names, element-access calls, dynamic imports, reflective calls. */
+/** Deny-list violations: mutating names, element-access escapes, dynamic imports, reflective calls. */
 function denyListViolations(sf: ts.SourceFile, extraDenied: readonly string[]): string[] {
   const denied = new Set([...DENIED_NAMES, ...extraDenied]);
   const out: string[] = [];
@@ -155,7 +214,10 @@ function denyListViolations(sf: ts.SourceFile, extraDenied: readonly string[]): 
     }
     if (ts.isCallExpression(node)) {
       if (node.expression.kind === ts.SyntaxKind.ImportKeyword) out.push("dynamic import");
-      if (ts.isElementAccessExpression(unwrapParens(node.expression))) out.push("element-access call");
+      if (ts.isElementAccessExpression(unwrapExpr(node.expression))) out.push("element-access call");
+    }
+    if (ts.isElementAccessExpression(node) && isStringLikeExpr(node.argumentExpression)) {
+      out.push("string-keyed element-access");
     }
     if (ts.isImportEqualsDeclaration(node)) out.push("import-equals");
     ts.forEachChild(node, visit);
@@ -171,7 +233,15 @@ const CORE_ONLY_DENIED_NAMES: readonly string[] = [
   "createServiceClient",
   "getServiceClient",
 ];
-const CRON_ONLY_DENIED_NAMES: readonly string[] = ["fetch", "githubFetch", "send"];
+const CRON_ONLY_DENIED_NAMES: readonly string[] = [
+  "fetch",
+  "githubFetch",
+  "send",
+  "sendSignal",
+  "sendEvent",
+  "publish",
+];
+const MODULE_ONLY_DENIED_NAMES: readonly string[] = ["fetch", "githubFetch"];
 
 function importViolationsForAllowlist(
   sf: ts.SourceFile,
@@ -284,7 +354,7 @@ function scanModule(source: string, fileName: string): string[] {
   } else {
     out.push(...importViolationsForAllowlist(sf, MODULE_IMPORT_ALLOWLIST[key]));
   }
-  out.push(...denyListViolations(sf, []));
+  out.push(...denyListViolations(sf, MODULE_ONLY_DENIED_NAMES));
   return out;
 }
 
@@ -304,6 +374,9 @@ describe("Guard 1 — the re-check script, core, cron, and helpers perform zero 
       "upsert",
       "delete",
       "rpc",
+      "functions",
+      "invoke",
+      "getBuiltinModule",
       "require",
       "Reflect",
       "call",
@@ -319,8 +392,32 @@ describe("Guard 1 — the re-check script, core, cron, and helpers perform zero 
       "createUser",
       "inviteUserByEmail",
       "generateLink",
+      "signOut",
+      "deleteFactor",
+      "createClient",
+      "updateClient",
+      "deleteClient",
+      "regenerateClientSecret",
+      "createProvider",
+      "updateProvider",
+      "deleteProvider",
+      "signUp",
+      "updateUser",
+      "signInAnonymously",
+      "resetPasswordForEmail",
+      "linkIdentity",
+      "unlinkIdentity",
+      "resend",
+      "reauthenticate",
       "storage",
       "upload",
+      "uploadToSignedUrl",
+      "remove",
+      "move",
+      "copy",
+      "createBucket",
+      "deleteBucket",
+      "emptyBucket",
       "destination",
       "transport",
     ]);
@@ -331,32 +428,48 @@ describe("Guard 1 — the re-check script, core, cron, and helpers perform zero 
       "createServiceClient",
       "getServiceClient",
     ]);
-    expect(CRON_ONLY_DENIED_NAMES).toEqual(["fetch", "githubFetch", "send"]);
-    expect(Object.keys(SCRIPT_IMPORT_ALLOWLIST)).toEqual([
-      "node:fs",
-      "node:path",
-      "node:os",
-      "@/server/reachable-installations",
-      "@/server/github-repo-parse",
-      "@/server/github-app",
-      "@/server/userid-pseudonymize",
-      "@/lib/supabase/service",
-      "@/server/repo-binding-recheck",
+    expect(CRON_ONLY_DENIED_NAMES).toEqual([
+      "fetch",
+      "githubFetch",
+      "send",
+      "sendSignal",
+      "sendEvent",
+      "publish",
     ]);
-    expect(Object.keys(CORE_IMPORT_ALLOWLIST)).toEqual([
-      "@/server/reachable-installations",
-      "@/server/github-repo-parse",
-    ]);
-    expect(Object.keys(CRON_IMPORT_ALLOWLIST)).toEqual([
-      "pino",
-      "@/server/inngest/client",
-      "@/lib/supabase/service",
-      "@/server/github-app",
-      "@/server/reachable-installations",
-      "@/server/github-repo-parse",
-      "@/server/observability",
-      "@/server/repo-binding-recheck",
-      "./_cron-shared",
+    expect(MODULE_ONLY_DENIED_NAMES).toEqual(["fetch", "githubFetch"]);
+    expect(SCRIPT_IMPORT_ALLOWLIST).toEqual({
+      "node:fs": ["openSync", "writeSync", "closeSync", "realpathSync"],
+      "node:path": null,
+      "node:os": ["tmpdir"],
+      "@/server/reachable-installations": ["checkBindingAuthority"],
+      "@/server/github-repo-parse": ["parseGithubOwnerRepoStrict"],
+      "@/server/github-app": ["checkAppAuth"],
+      "@/server/userid-pseudonymize": ["hashUserIdValue"],
+      "@/lib/supabase/service": ["createServiceClient"],
+      "@/server/repo-binding-recheck": ["runRepoBindingRecheck", "BindingVerdict"],
+    });
+    expect(CORE_IMPORT_ALLOWLIST).toEqual({
+      "@/server/reachable-installations": [
+        "BINDING_AUTHORITY_DEADLINE_MS",
+        "checkBindingAuthority",
+      ],
+      "@/server/github-repo-parse": ["parseGithubOwnerRepoStrict"],
+    });
+    expect(CRON_IMPORT_ALLOWLIST).toEqual({
+      pino: { defaultOnly: true },
+      "@/server/inngest/client": ["inngest"],
+      "@/lib/supabase/service": ["createServiceClient"],
+      "@/server/github-app": ["checkAppAuth"],
+      "@/server/reachable-installations": ["checkBindingAuthority"],
+      "@/server/github-repo-parse": ["parseGithubOwnerRepoStrict"],
+      "@/server/observability": ["reportSilentFallback"],
+      "@/server/repo-binding-recheck": ["runRepoBindingRecheck", "RecheckRunResult"],
+      "@/server/inngest/event-id": ["eventIdOf"],
+      "./_cron-shared": ["postSentryHeartbeat", "HandlerArgs"],
+    });
+    expect(SCANNED_MODULES).toEqual([
+      join(APP_ROOT, "server/github-login.ts"),
+      join(APP_ROOT, "server/reachable-installations.ts"),
     ]);
     expect(Object.keys(MODULE_IMPORT_ALLOWLIST)).toEqual([
       "server/github-login.ts",
@@ -423,30 +536,65 @@ describe("Guard 1 — the re-check script, core, cron, and helpers perform zero 
     expect(scanScript(mutated).length).toBeGreaterThan(0);
   });
 
-  test("core & cron mutations go red (DB update, disallowed import, inngest.send, pino.destination, empty/missing)", () => {
+  test("core, cron, & helper mutations go red with specific reasons (DB/Auth/Functions/Inngest/defaultOnly/escapes/empty)", () => {
     expect(scanCore("")).toContain("core does not call checkBindingAuthority");
     expect(scanCore(null)).toEqual(["core missing"]);
     expect(scanCron("")).toContain("cron does not call runRepoBindingRecheck");
     expect(scanCron(null)).toEqual(["cron missing"]);
+    expect(scanModule("", SCANNED_MODULES[0])).toContain("module does not parse");
 
     expect(
-      scanCore(`${core}\nservice.from("workspaces").update({ github_installation_id: null });\n`).length,
-    ).toBeGreaterThan(0);
+      scanCore(`${core}\nservice.from("workspaces").update({ github_installation_id: null });\n`),
+    ).toContain("denied name update");
     expect(
-      scanCore(`import { writeRepoColsToWorkspace } from "@/server/workspace-repo-mirror";\n${core}`).length,
-    ).toBeGreaterThan(0);
+      scanCore(`${core}\ncreateServiceClient();\n`),
+    ).toContain("denied name createServiceClient");
     expect(
-      scanCron(`${cron}\ninngest.send({ name: "foo", data: {} });\n`).length,
-    ).toBeGreaterThan(0);
+      scanCore(`${core}\nimport { writeRepoColsToWorkspace } from "@/server/workspace-repo-mirror";\n`),
+    ).toContain("import from @/server/workspace-repo-mirror");
     expect(
-      scanCron(`${cron}\npino.destination("/tmp/out");\n`).length,
-    ).toBeGreaterThan(0);
+      scanCron(`${cron}\ninngest.send({ name: "foo", data: {} });\n`),
+    ).toContain("denied name send");
     expect(
-      scanCron(`import { destination } from "pino";\n${cron}`).length,
-    ).toBeGreaterThan(0);
+      scanCron(`${cron}\ninngest.sendSignal({ signal: "x", data: {} });\n`),
+    ).toContain("denied name sendSignal");
     expect(
-      scanCron(`${cron}\nservice.from("workspaces")["upd" + "ate"]({});\n`).length,
-    ).toBeGreaterThan(0);
+      scanCron(`${cron}\nstep.sendEvent("emit", { name: "x", data: {} });\n`),
+    ).toContain("denied name sendEvent");
+    expect(
+      scanCron(`${cron}\nservice.functions.invoke("mutate", { body: {} });\n`),
+    ).toEqual(expect.arrayContaining(["denied name functions", "denied name invoke"]));
+    expect(
+      scanCron(`${cron}\nservice.auth.admin.mfa.deleteFactor({ id: "1", userId: "u" });\n`),
+    ).toContain("denied name deleteFactor");
+    expect(
+      scanCore(`${core}\nprocess.getBuiltinModule("node:https");\n`),
+    ).toContain("denied name getBuiltinModule");
+    expect(
+      scanCore(`${core}\n(service.from("workspaces") as Record<string, (v: object) => void>)["upd" + "ate"]!({});\n`),
+    ).toEqual(expect.arrayContaining(["element-access call", "string-keyed element-access"]));
+    expect(
+      scanCron(`${cron}\nconst q = (service as Record<string, unknown>)["stor" + "age"];\nvoid q;\n`),
+    ).toContain("string-keyed element-access");
+    expect(
+      scanCron(`${cron}\npino.destination("/tmp/out");\n`),
+    ).toContain("denied name destination");
+    // Non-denied named & namespace pino imports exercise defaultOnly directly (not DENIED_NAMES).
+    expect(
+      scanCron(`import { multistream } from "pino";\n${cron}`),
+    ).toEqual(expect.arrayContaining(["non-default import from pino", "named/namespace import from pino"]));
+    expect(
+      scanCron(`import * as pinoNs from "pino";\n${cron}`),
+    ).toEqual(expect.arrayContaining(["non-default import from pino", "named/namespace import from pino"]));
+    // Disallowed import placed AFTER a compliant first import still fails.
+    expect(
+      scanCron(`${cron}\nimport { writeRepoColsToWorkspace } from "@/server/workspace-repo-mirror";\n`),
+    ).toContain("import from @/server/workspace-repo-mirror");
+    // Raw fetch inside a scanned helper module goes red.
+    const reachableSrc = readFileSync(SCANNED_MODULES[1], "utf8");
+    expect(
+      scanModule(`${reachableSrc}\nexport async function bad() { await fetch("https://api.github.com", { method: "DELETE" }); }\n`, SCANNED_MODULES[1]),
+    ).toContain("denied name fetch");
   });
 
   test("mutation 10: an empty or missing script goes red", () => {
