@@ -108,15 +108,15 @@ export type RepoConnectRoute =
 // for every binding check; `caller-create-indeterminate` for Start Fresh.
 export type IndeterminateReportRoute = Exclude<RepoConnectRoute, "eligibility">;
 
-const INDETERMINATE_REPORT: Record<
-  IndeterminateReportRoute,
-  { feature: string; op: string }
-> = {
+export const INDETERMINATE_REPORT = {
   connect: { feature: "repo-setup", op: "caller-write-indeterminate" },
   install: { feature: "repo-install", op: "caller-write-indeterminate" },
   detect: { feature: "repo-detect", op: "caller-write-indeterminate" },
   create: { feature: "repo-create", op: "caller-create-indeterminate" },
-};
+} as const satisfies Record<
+  IndeterminateReportRoute,
+  { readonly feature: string; readonly op: string }
+>;
 
 /** Why a repo-connect request was refused — logged, never returned. */
 export type RepoConnectRefusalOutcome =
@@ -355,7 +355,7 @@ export async function decideInstallationWriteForWorkspace(args: {
   workspaceId: string;
   userId: string;
   candidateInstallationId: number;
-  feature: string;
+  feature: (typeof INDETERMINATE_REPORT)["install" | "detect"]["feature"];
   identity?: GithubLoginForUserResult;
   signal?: AbortSignal;
 }): Promise<InstallationWriteDecision> {
@@ -417,12 +417,10 @@ export async function decideInstallationWriteForWorkspace(args: {
       // Refused like not-visible so the route's answer cannot show the
       // repo is covered; the fault itself stays visible in Sentry.
       if (isCoveredProbeFault(owning)) {
-        reportSilentFallback(null, {
-          feature,
-          op: "caller-write-indeterminate",
-          tags: { stage: owning.stage },
-          message: "Could not determine the caller's access to the repository",
-        });
+        reportRepoAccessIndeterminate(
+          feature === "repo-install" ? "install" : "detect",
+          owning.stage,
+        );
         return { kind: "refuse", outcome: "not-visible" };
       }
       return { kind: "indeterminate", stage: owning.stage };

@@ -1,10 +1,10 @@
 # Sentry alerting for the web-platform project.
 #
 # THE COUNT, read from this file and never restated from memory (#11637 PR-3d1):
-# 71 `sentry_alert` resources here and 0 `sentry_issue_alert`
-#   grep -cE '^resource +"sentry_alert"' issue-alerts.tf        -> 71
+# 73 `sentry_alert` resources here and 0 `sentry_issue_alert`
+#   grep -cE '^resource +"sentry_alert"' issue-alerts.tf        -> 73
 #   grep -cE '^resource +"sentry_issue_alert"' issue-alerts.tf  -> 0
-# The root holds 72 (cron-monitor-alerts.tf has one more); README.md's opening
+# The root holds 74 (cron-monitor-alerts.tf has one more); README.md's opening
 # rule-count sentence states the root count and test/sentry-git-data-pin-fault-alert-op-contract.test.ts
 # pins it. The rest of this header is the history of the "28 + 2" count it
 # used to state, kept as a dated record and superseded by the two greps above.
@@ -4008,3 +4008,74 @@ resource "sentry_alert" "egress_chain_flag_unreadable" {
     ignore_changes = [environment]
   }
 }
+
+# repo-setup-caller-write-indeterminate (#14379, Ref #13980): pages when a GitHub or membership fault
+# makes the repo-setup / repo-install / repo-detect binding check indeterminate (caller receives 503
+# Retry-After: 30, or uniform 403 on covered-probe faults). Emitted through `INDETERMINATE_REPORT` in
+# `server/repo-connect-responses.ts`. Measured 2026-12-25 (7 days post-#14353 deploy): 0 events over 14d
+# in Sentry Discover and 0 rows over 168h in Better Stack. Empty trigger group (`trigger_conditions = []`,
+# Guard 5 / #13559; see #13563 to restore a count threshold > 1 once action-filter `event_frequency_count`
+# is projected); throttled per issue by UNUSED frequency_minutes = 58.
+# Contract: test/sentry-repo-indeterminate-alert-op-contract.test.ts.
+resource "sentry_alert" "repo_setup_caller_write_indeterminate" {
+  organization      = var.sentry_org
+  name              = "repo-setup-caller-write-indeterminate"
+  enabled           = true
+  frequency_minutes = 58
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = []
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "feature", match = "in", value = "repo-setup,repo-install,repo-detect" } },
+        { tagged_event = { key = "op", match = "eq", value = "caller-write-indeterminate" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
+# repo-create-caller-create-indeterminate (#14379, Ref #13980): pages when a GitHub fault makes the
+# Start Fresh repo-create check indeterminate (caller receives 503 Retry-After: 30). Emitted through
+# `INDETERMINATE_REPORT.create` in `server/repo-connect-responses.ts`. Measured 2026-12-25 (7 days
+# post-#14353 deploy): 0 events over 14d in Sentry Discover and 0 rows over 168h in Better Stack. Empty
+# trigger group (`trigger_conditions = []`, Guard 5 / #13559; see #13563 to restore a count threshold > 1
+# once action-filter `event_frequency_count` is projected); throttled per issue by UNUSED
+# frequency_minutes = 59.
+# Contract: test/sentry-repo-indeterminate-alert-op-contract.test.ts.
+resource "sentry_alert" "repo_create_caller_create_indeterminate" {
+  organization      = var.sentry_org
+  name              = "repo-create-caller-create-indeterminate"
+  enabled           = true
+  frequency_minutes = 59
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = []
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "feature", match = "eq", value = "repo-create" } },
+        { tagged_event = { key = "op", match = "eq", value = "caller-create-indeterminate" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
