@@ -49,7 +49,7 @@ Guards 1 to 4 are named in the plan.
 ## Phase 6: bundles and verification
 
 - [x] 6.1 Rebuild both Worker bundles with Bun 1.4.4, then `--check`
-- [ ] 6.2 Runner, Worker and web-platform `tsc`; the Node 24 leg (5 s locally)
+- [x] 6.2 Runner, Worker and web-platform `tsc`; the Node 24 leg (5 s locally)
 - [x] 6.3 Mutant battery: one mutant per T row and per guard matrix row; list in the PR body
 - [ ] 6.4 Affected gate locally, then CI's required `test` check on the pushed head
 - [ ] 6.5 PR body: Ref lines only, the mutant list, and the mount-check log note ("same shape, not changed")
