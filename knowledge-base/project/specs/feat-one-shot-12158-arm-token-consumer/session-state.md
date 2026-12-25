@@ -1,0 +1,37 @@
+# Session State
+
+## Plan Phase
+- Plan file: knowledge-base/project/plans/2026-12-25-chore-inngest-arm-token-consumer-removal-plan.md
+- Status: complete
+- run_health_dir: .soleur/runs/feat-one-shot-12158-arm-token-consumer-20261225T105944Z
+- cto_spawns: recorded in decision-challenges.md
+
+### Errors
+None blocking. Reduced review fan-out (5 agents instead of the full deepen set). No test suites were run while planning. The Doppler rejection text was measured with a made-up token only, never with a revoked real one.
+
+### Decisions
+- Premise holds: op=rollback and op=resume pass only the cutover write token; nothing reads the exported arm token.
+- Write-token check outcomes: exit 3 empty, exit 4 rejected, exit 5 unverified, exit 0 success.
+- Two suites the brief did not name must change: the replace preflight suite and the grep-q-pipe-guard suite.
+- The fail-closed hold check goes in its own later PR; this PR carries text only.
+- Ordinary merge if the five CTO conditions hold just before arming.
+
+### Components Invoked
+soleur:plan, soleur:plan-review, soleur:deepen-plan and the planning agents.
+
+## Merge freeze on main (peer request)
+
+- Received 2026-12-25T11:09Z from the "Admin Server/Bastion Epic" session, for PR #14397 / #14398 (epic #9421). Up to about 5 hours, until that session says it is over.
+- Until then: no gh pr merge, no auto-merge arming, no dispatch of apply-web-platform-infra, apply-deploy-pipeline-fix or cutover workflows. Coding, pushes and PR checks are fine.
+- Before arming #14686: confirm the freeze is over, then re-read the newest main infra apply.
+
+## Operator Constraints
+- constraint: No relay stage, not even a plan, without my go quoting the exact command.
+- constraint: Any host replace, op=resume, op=rollback, arm-token revoke or workflow dispatch needs my typed go naming the exact command. A menu pick is not authorization. No standing delegation is in force, and all earlier goes are used up.
+- constraint: Until the blocks are gone nobody runs `doppler configs tokens revoke` or `gh secret delete`.
+- constraint: Both Terraform resources, both -target lines and the repo secret stay. The plan must read 0/0/0; change nothing that renders into user_data. Merging it must not itself revoke the token.
+- constraint: V4 is out of scope (#14448): do not add the infra-credentials loader to any apply workflow on.push.paths. #14449 is separate too.
+- constraint: Never re-run an apply run from before bf5d0914a7: it would recreate the deleted secret.
+- constraint: Leave other sessions' worktrees alone.
+- constraint: Always export PU_TIERB=0 for local test runs.
+- constraint: PRs use Ref, never Closes, for #12158, #9927 and #10390.
