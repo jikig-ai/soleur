@@ -250,7 +250,10 @@ cases=$((cases + 1)); [[ -d "$FAKE_A/rung2-archive.LiveFd99" ]] \
 reset_fixtures
 GITROOT="$TESTROOT/gitrepos"; mkdir -p "$GITROOT"
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
-git init -q "$GITROOT/main" && git -C "$GITROOT/main" commit -qm init --allow-empty
+# No background maintenance: a commit starts a detached `git maintenance run --auto`, which prunes
+# the phantom entry below when it runs after the mkdir (the entry has no gitdir file).
+git init -q "$GITROOT/main" && git -C "$GITROOT/main" config maintenance.auto false \
+  && git -C "$GITROOT/main" config gc.auto 0 && git -C "$GITROOT/main" commit -qm init --allow-empty
 # Worktrees are created IN the sweep base — a worktree's .git file and registry
 # entry both name its real path, so relocating it post-add would falsify the
 # fixture (and matches the real backlog: /var/tmp worktrees never moved).

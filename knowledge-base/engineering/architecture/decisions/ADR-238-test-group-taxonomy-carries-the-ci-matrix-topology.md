@@ -177,3 +177,23 @@ frequent. The gate table is on `#14252`, which stays open.
 
 Point 4(b) of the 2026-12-15 amendment is settled: `main-health-monitor.yml`
 uploads serial timing artifacts since `#14513` (ADR-240, 2026-12-21 amendment).
+
+## Amendment — 2026-12-25 (#14252): the second attempt gave no verdict
+
+`ci.yml` stays serial. After the `scratch-residue` fix (`#14627`) the A/B ran
+again from the start, under the same four gates (`#14663`, closed unmerged):
+
+- **Series 3** stopped in its first serial run: `tests/scripts/scratch-session`
+  went red, a flake that was not in the flake table (`#13568`, fixed by
+  `#14670`).
+- **Series 4**, the one restart the protocol allows, stopped in the serial run
+  of pair 3: `tests/scripts/tmp-purge` went red, again not in the table. Two
+  pairs were complete, with the slowest leg 24% and 47% shorter at `W=2`, and
+  the balance gate passed.
+
+An untabled red in the serial arm is NO VERDICT, not a failure of `W=2`: the
+five `W=2` runs that finished, smokes included, were green. Two pairs do not
+prove it safe either. Under this plan the flip ends here. It can be reopened
+only by a material change to the width-2 design (scheduler, lanes, leg topology
+or runner size), under a new plan that starts at 8 pairs. The results are on
+`#14252`, which stays open.
