@@ -178,7 +178,7 @@ to the restricted Jikigai-managed key.
 Soleur's TOMs that bound Anthropic-side risk under PA-22:
 
 - Per-turn BYOK lease (ALS-scoped; cannot escape).
-- $2.60 per-spawn best-effort cost threshold (`PER_SPAWN_COST_CEILING_CENTS = 260`, raised from `$2.00` in #5849) + 8-turn backstop (`LEADER_MAX_TURNS = 8`, ADR-041) — stops new turns on subsequent checks; not a hard provider-side billing cap (already-dispatched, in-flight, and late-reported Anthropic API usage remains billed directly to the operator's BYOK key per Terms & Conditions §3a.5).
+- $2.60 per-spawn best-effort cost threshold (`PER_SPAWN_COST_CEILING_CENTS = 260`, raised from $2.00 in #5849) + 8-turn backstop (`LEADER_MAX_TURNS = 8`, ADR-041) — stops new turns on subsequent checks; not a hard provider-side billing cap (already-dispatched, in-flight, and late-reported Anthropic API usage remains billed directly to the operator's BYOK key per Terms & Conditions §3a.5).
 - PII-scrub at prompt assembly (email redaction; control-char strip).
 - Prompt caching ON (`cache_control: ephemeral`) reduces cost AND
   reduces the per-call payload sent to Anthropic post-warm-cache.
