@@ -901,8 +901,10 @@ the pointer resolver, the dispatch target, the emitted stage rows), but no run h
 sequence end to end.
 
 **First look for the hold issue** ("Before any replace, rehearse" in `inngest-server.md`). If one is open, stop before the
-preconditions. If a hold appears later: first restore any lifted protection, then do procedure step 5 (`prd` must not stay
-admitted to the format path), then put `INNGEST_LUKS_ACTIVE_VOLUME_ID` back to its old value if step 1 deleted it.
+preconditions. If a hold appears before the replace of step 3 is dispatched: first restore any lifted protection, then do
+procedure step 5 (`prd` must not stay admitted to the format path), then put `INNGEST_LUKS_ACTIVE_VOLUME_ID` back to its old
+value if step 1 deleted it. After that dispatch, finish the procedure (steps 4 to 6) and never restore the old value: it names
+a volume that is no longer on the host, and the next boot would refuse it.
 
 ### Preconditions
 

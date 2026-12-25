@@ -4658,11 +4658,13 @@ done
 for _x in "HTTP 500" "HTTP 429" "HTTP 4010"; do
   _g3w_case "a Doppler fault worded '$_x' refuses with write_token_unverified, exit 5" "text:$_x" bin "$G3W_TOKEN" 5 "$_G3W_UNV" "(rc=1)"
 done
-_g3w_case "a read that times out refuses with write_token_unverified, exit 5" timed-out bin "$G3W_TOKEN" 5 "$_G3W_UNV" "(rc=124)"
+_g3w_case "a read that times out refuses with write_token_unverified, exit 5" timed-out bin "$G3W_TOKEN" 5 "$_G3W_UNV" \
+  "(rc=124). rc 124, 126, 127 or 137: the read did not run or finish; do not touch the token, dispatch again;"
 _g3w_case "an unclassified error refuses with write_token_unverified, exit 5" unclassified bin "$G3W_TOKEN" 5 "$_G3W_UNV" "go to step 2 of $_G3W_RB."
 _g3w_case "a refused connection refuses with write_token_unverified, exit 5" refused bin "$G3W_TOKEN" 5 "$_G3W_UNV" "(rc=1)"
 _g3w_case "a missing CLI refuses with write_token_unverified, exit 5" ok-warning bin-nocli "$G3W_TOKEN" 5 "$_G3W_UNV" "(rc=127)"
-_g3w_case "exit code 0 with no output refuses with write_token_unverified, exit 5" empty-output bin "$G3W_TOKEN" 5 "$_G3W_UNV" "(rc=0)"
+_g3w_case "exit code 0 with no output refuses with write_token_unverified, exit 5" empty-output bin "$G3W_TOKEN" 5 "$_G3W_UNV" \
+  "suspect the comparison in this check, do not touch the token, dispatch again once; if it repeats, fix the comparison in a PR."
 _g3w_case "exit code 0 with another project's name refuses with write_token_unverified, exit 5" other-project bin "$G3W_TOKEN" 5 "$_G3W_UNV" "(rc=0)"
 _g3w_case "a good token passes although the CLI also prints a warning, exit 0" ok-warning bin "$G3W_TOKEN" 0 "::notice::"
 

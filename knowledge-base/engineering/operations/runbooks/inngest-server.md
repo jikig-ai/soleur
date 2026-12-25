@@ -381,7 +381,7 @@ secret. When the read does not show whether the token is good, it refuses `verdi
    - `write_token_unverified`, exit 5: do what the message says for its `rc`; go to step 2 only where it says so.
      `rc=0` twice: stop, do not touch the token; fix the comparison in a PR.
    - The refusal covers this run only. If an earlier rollback run already wrote the flag (its log shows the flag write), no
-     scheduler may be running: escalate to the owner at once and go on with step 2.
+     scheduler may be running: escalate to the owner at once, then go on as the exit code above says.
 2. Re-run the relay script. It cannot run from its archived folder: it looks for the
    repository root four levels up, and the archive move added a level. In a checkout of `main`, copy it to a new folder
    directly under `knowledge-base/project/specs/` and run its stages there in order: `preflight`, `relay-env-secret` (plan,
@@ -399,26 +399,33 @@ secret. When the read does not show whether the token is good, it refuses `verdi
 
    When the relay has reported its write, dispatch the op again. If it refuses with exit 3: stop, do not replace the token.
    The environment binding is at fault; fix it in a PR. If it refuses with exit 4, or with exit 5 and `rc=1`, dispatch once more.
+   Exit 5 with another `rc`: do what the message says for it. If the message sends you back to this step after the relay has
+   reported its write: stop, do not replace the token. The cause is the runner or the check; fix it in a PR.
 3. Go on only when two dispatches in a row after a reported relay write refused with exit 4, or with exit 5 and `rc=1`,
    while Doppler is healthy.
    - A merge apply created the token after the relay ran (its log: `inngest_cutover_write: Creation complete`): go back to
      step 2.
    - Otherwise the token is dead. The state has no lock, so first check that nothing else can write it. From the repository
-     root (read-only; it must print nothing, and a waiting or pending run counts):
+     root (read-only; it must print nothing, and a waiting or pending run counts). It reads every workflow that applies to this
+     state or starts one that does; `inngest-link-flip.yml` is named because it starts its apply from a script:
 
      ```bash
-     for w in $(grep -lE '^[[:space:]]*group:.*terraform-apply-web-platform-host' .github/workflows/*.yml) .github/workflows/apply-delivery-gap-follower.yml; do
+     for w in $(grep -lE '^[[:space:]]*(group:.*terraform-apply-web-platform-host|(run: )?gh workflow run apply-(web-platform-infra|deploy-pipeline-fix)\.yml)' .github/workflows/*.yml) .github/workflows/inngest-link-flip.yml; do
        gh run list --repo jikig-ai/soleur --workflow "${w##*/}" --limit 100 --json status,databaseId,workflowName --jq '.[] | select(.status != "completed")' || echo "READ FAILED: $w"
      done
      ```
 
-     Merge nothing and dispatch nothing until the apply ends. The owner
+     `READ FAILED` is not an empty answer: read that workflow again. If it prints a run, wait until that run ends. A run that
+     waits for an approval does not end by itself: ask the owner to reject or cancel it.
+
+     Merge nothing and dispatch nothing until the new token is in the state. The owner
      runs the two-loader form above at a terminal, with `-replace=` and `-target=` on
      `doppler_service_token.inngest_cutover_write`. Never without `-target` (it can replace the host), never with
      `-auto-approve`. Answer yes only to 1 to add, 0 to change, 1 to destroy (0 to destroy if Doppler no longer lists the
-     token), on that address only. The old key dies at once: re-run the relay, then dispatch again.
-   - The apply fails after the destroy: before the relay, run the same command again. It must plan 1 to add, 0 to change,
-     0 to destroy.
+     token), on that address only, and only after the check above, run again at that prompt, prints nothing. The old key dies at once: re-run the relay, then dispatch again.
+   - The apply fails after the destroy: keep the stop on merges and dispatches. If Terraform says that it could not save the
+     state, or left an `errored.tfstate`: stop and escalate; a second run would create a second live token. Otherwise run the
+     check and then the same command again, before the relay. It must plan 1 to add, 0 to change, 0 to destroy.
    - Replace once. If two dispatches refuse again after the new key was relayed, stop: the token is not the cause.
 <!-- lint-infra-ignore end -->
 
