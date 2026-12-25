@@ -156,13 +156,14 @@ On non-zero exit, **delete the file** (`rm -f <file>`) and abort — leave no
 partial draft. This is the field/heading gate; the Liquid linter validates
 neither.
 
-## Step 7 — Lint (Liquid markers)
+## Step 7 — Lint (Liquid markers, Bluesky length)
 
 ```bash
 bash scripts/lint-distribution-content.sh <file>
 ```
 
-On non-zero exit, delete the file and abort.
+If it reports the Bluesky length, shorten that post and run it again. On any
+other non-zero exit, delete the file and abort.
 
 ## Output
 

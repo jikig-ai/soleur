@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # lint-distribution-content.sh -- reject distribution content files whose body
-# contains unrendered Liquid/Jinja template markers ({{, }}, {%, %}).
+# contains unrendered Liquid/Jinja template markers ({{, }}, {%, %}), or whose
+# Bluesky post is longer than the publisher will send. The length is not checked
+# on a file that has already run (status other than draft or scheduled).
 #
 # Distribution content is piped to third-party APIs verbatim (Discord webhook,
 # X/Twitter, LinkedIn, Bluesky). Template markers in the body will be posted
@@ -11,10 +13,23 @@
 #
 # Exit codes:
 #   0 - All files clean (or no files provided)
-#   1 - At least one file contains Liquid markers in body
+#   1 - At least one file contains Liquid markers in body or an over-long Bluesky post
 #   2 - A provided path does not exist or is not readable
 
 set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# over_long_bluesky <file> -- print the length when the publisher would refuse the
+# post. Uses the publisher's own section reader, count and limit (in a subshell:
+# the publisher sets an EXIT trap), so the two cannot disagree.
+over_long_bluesky() (
+  # shellcheck source=content-publisher.sh
+  source "$SCRIPT_DIR/content-publisher.sh"
+  post=$(extract_section "$1" "Bluesky")
+  chars=$(char_count "$post")
+  (( chars <= BLUESKY_MAX_CHARS )) || echo "$chars"
+)
 
 # Strip C0/C1 control bytes and Unicode line separators (U+2028/U+2029) from
 # content bytes before echoing to stderr. Content files are third-party
@@ -28,7 +43,7 @@ if [[ $# -eq 0 ]]; then
   exit 0
 fi
 
-found_markers=0
+found_problem=0
 missing_file=0
 
 for file in "$@"; do
@@ -39,7 +54,7 @@ for file in "$@"; do
   fi
 
   # Declared here so ShellCheck doesn't flag them as unset below.
-  body="" offset="" offenders="" hit="" body_lineno="" content="" file_lineno="" safe_content=""
+  body="" offset="" offenders="" hit="" body_lineno="" content="" file_lineno="" safe_content="" status="" chars=""
 
   # Body only: bytes after the second `---`. Frontmatter may legitimately
   # contain brace-like strings (JSON-encoded values, URL paths); never posted.
@@ -55,6 +70,15 @@ for file in "$@"; do
     offset=0
   fi
 
+  status=$(awk '/^---$/{c++; next} c==1 && /^status:/{gsub(/^status:|["[:space:]]/, ""); print; exit}' "$file")
+  if [[ -z "$status" || "$status" == draft || "$status" == scheduled ]]; then
+    chars=$(over_long_bluesky "$file")
+    if [[ -n "$chars" ]]; then
+      echo "$file: Bluesky post is $chars characters, over the 300 limit. Shorten it, keeping any link." >&2
+      found_problem=1
+    fi
+  fi
+
   offenders=$(printf '%s\n' "$body" | grep -nF -e '{{' -e '}}' -e '{%' -e '%}' || true)
   if [[ -z "$offenders" ]]; then
     continue
@@ -67,13 +91,13 @@ for file in "$@"; do
     safe_content=$(_strip_controls "$content")
     echo "$file:$file_lineno: unrendered Liquid marker: $safe_content" >&2
   done <<< "$offenders"
-  found_markers=1
+  found_problem=1
 done
 
-if [[ "$missing_file" -eq 1 && "$found_markers" -eq 0 ]]; then
+if [[ "$missing_file" -eq 1 && "$found_problem" -eq 0 ]]; then
   exit 2
 fi
-if [[ "$found_markers" -eq 1 ]]; then
+if [[ "$found_problem" -eq 1 ]]; then
   exit 1
 fi
 exit 0

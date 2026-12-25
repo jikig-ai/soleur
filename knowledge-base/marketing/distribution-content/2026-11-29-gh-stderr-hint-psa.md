@@ -13,8 +13,8 @@ The empty channel list above is what keeps this file from being posted. A draft 
 channel is picked up by the next daily publisher run, which replaces its publish date.
 To hold the file with channels filled in, park it. To publish, set status, date and channels in ONE edit
 (`status: scheduled` with no channels passes CI and posts nothing, with or without a date).
-The second Bluesky post is in its own section, because the publisher cuts the whole Bluesky section to
-one 300-character post. Post it by script as a reply after the first one is live;
+The second Bluesky post is in its own section, because the publisher sends the whole Bluesky section as
+one post and refuses it over 300 characters. Post it by script as a reply after the first one is live;
 the reply needs post 1's uri and cid, from the public feed.
 Before publishing: re-check the latest gh release, and run an open-PR view with and without the agent
 environment variables. If the hint is gone or has an off switch, say so or drop the post.

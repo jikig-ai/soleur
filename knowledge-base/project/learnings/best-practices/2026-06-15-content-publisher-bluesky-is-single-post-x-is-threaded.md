@@ -1,12 +1,13 @@
 # Learning: content-publisher posts Bluesky as ONE post; only X is thread-split
 
 > **Update 2026-12-25 (#11450):** the publisher no longer shortens a Bluesky post.
-> `cut -c1-297` works line by line, so a post of several lines was never shortened
-> and the added "..." made it longer; Bluesky then refused it. `wc -m` also counted
-> bytes in the publisher's locale. A post over 300 characters is now refused before
-> sending, with a manual-posting issue that names the length, and
-> `distribution-content-format.test.ts` fails on it before merge. The rest of this
-> note (one post, no thread splitting) still holds.
+> `cut -c1-297` works line by line, so a post whose lines were each shorter than
+> that was not shortened and the added "..." made it longer; `bsky-community.sh`
+> then refused it. A one-line post was cut and lost its end, usually the link.
+> `wc -m` also counted bytes in the publisher's locale. A post over 300 characters
+> is now refused before sending, with a manual-posting issue that names the length,
+> and `scripts/lint-distribution-content.sh` reports it while the copy is written.
+> The text below describes the old cut; one post with no thread splitting still holds.
 
 ## Problem
 

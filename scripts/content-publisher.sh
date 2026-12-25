@@ -259,6 +259,15 @@ extract_section() {
   echo "$content"
 }
 
+# Bluesky's limit, in characters. lint-distribution-content.sh reads both of these.
+BLUESKY_MAX_CHARS=300
+
+# char_count <text> -- code points, counted by dropping UTF-8 continuation bytes.
+# `wc -m` counts bytes under the C locale this runs in.
+char_count() {
+  printf '%s' "$1" | LC_ALL=C tr -d '\200-\277' | wc -c
+}
+
 extract_tweets() {
   local file="$1"
   local x_section mode
@@ -734,10 +743,11 @@ post_linkedin_company() {
 create_bluesky_fallback_issue() {
   local file="$1"
   local error_reason="${2:-}"
+  local headline="${3:-Bluesky API failed}"
   local bsky_content
   bsky_content=$(extract_section "$file" "Bluesky")
 
-  local title="[Content Publisher] Bluesky API failed -- manual posting required for $CASE_NAME"
+  local title="[Content Publisher] ${headline} -- manual posting required for $CASE_NAME"
   local error_section=""
   if [[ -n "$error_reason" ]]; then
     error_section=$(printf '\n\n**Error:**\n```\n%s\n```' "${error_reason:0:1000}")
@@ -774,15 +784,13 @@ post_bluesky() {
     return 3
   fi
 
-  # Refuse an over-long post instead of shortening it: the link sits at the end,
-  # so any cut drops it. Count code points by dropping UTF-8 continuation bytes;
-  # `wc -m` counts bytes under the C locale this runs in. Same count as cmd_post
-  # in bsky-community.sh. CI catches it earlier (distribution-content-format.test.ts).
-  local char_count
-  char_count=$(printf '%s' "$content" | LC_ALL=C tr -d '\200-\277' | wc -c)
-  if (( char_count > 300 )); then
-    echo "Error: Bluesky post is ${char_count} characters, over the 300 limit. Not posted. Creating fallback issue." >&2
-    create_bluesky_fallback_issue "$file" "Not sent: the post is ${char_count} characters and Bluesky allows 300. Shorten it, keep the link, then post it."
+  # Refuse an over-long post instead of shortening it: a cut drops the end, which
+  # is usually the link. lint-distribution-content.sh reports it when it is written.
+  local chars
+  chars=$(char_count "$content")
+  if (( chars > BLUESKY_MAX_CHARS )); then
+    echo "Error: Bluesky post is ${chars} characters, over the ${BLUESKY_MAX_CHARS} limit. Not posted. Creating fallback issue." >&2
+    create_bluesky_fallback_issue "$file" "Not sent: the post is ${chars} characters and Bluesky allows ${BLUESKY_MAX_CHARS}. Shorten it, keep any link, then post it." "Bluesky post too long"
     return 1
   fi
 

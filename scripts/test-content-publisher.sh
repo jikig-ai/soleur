@@ -337,7 +337,7 @@ assert_eq "bluesky-empty-section-rc3" "3" \
 BSKY_ARGS_FILE="$SUITE_TMP/bsky-args"
 BSKY_ISSUE_FILE="$SUITE_TMP/bsky-issue"
 bsky_stub="$SUITE_TMP/bsky-stub.sh"
-printf '#!/usr/bin/env bash\nprintf "%%s" "$2" > "%s"\n' "$BSKY_ARGS_FILE" > "$bsky_stub"
+printf '#!/usr/bin/env bash\n[[ "$1" == post ]] && printf "%%s" "$2" > "%s"\n' "$BSKY_ARGS_FILE" > "$bsky_stub"
 
 # bsky_len_case <post text> -- drive the real post_bluesky, echo its rc.
 bsky_len_case() {
@@ -359,6 +359,7 @@ x_run() { printf 'x%.0s' $(seq 1 "$1"); }
 long_multi="$(x_run 249)"$'\n'"$(x_run 61)"
 assert_eq "bluesky-over-limit-rc1" "1" "$(bsky_len_case "$long_multi")"
 assert_eq "bluesky-over-limit-not-sent" "absent" "$([[ -e "$BSKY_ARGS_FILE" ]] && echo sent || echo absent)"
+assert_contains "bluesky-over-limit-issue-title" "$(head -1 "$BSKY_ISSUE_FILE" 2>/dev/null)" "Bluesky post too long"
 assert_contains "bluesky-over-limit-issue-names-count" "$(cat "$BSKY_ISSUE_FILE" 2>/dev/null)" "311 characters"
 assert_contains "bluesky-over-limit-issue-keeps-text" "$(cat "$BSKY_ISSUE_FILE" 2>/dev/null)" "$long_multi"
 
@@ -381,7 +382,20 @@ bsky_poster_case() {
   ) 2>&1 || true
 }
 assert_eq "bsky-poster-300-multibyte-passes" "session-reached" "$(bsky_poster_case "$exact_300")"
-assert_contains "bsky-poster-301-refused" "$(bsky_poster_case "$(x_run 301)")" "(301 characters)"
+assert_eq "bsky-poster-301-refused" "Error: Post exceeds 300 character limit (301 characters)." "$(bsky_poster_case "$(x_run 301)")"
+
+# LinkedIn's poster had the same byte count. Its next step is stubbed to stop.
+linkedin_poster_case() {
+  (
+    export LC_ALL=C LINKEDIN_ACCESS_TOKEN=t LINKEDIN_PERSON_URN=urn:li:person:x LINKEDIN_ALLOW_POST=true
+    # shellcheck source=../plugins/soleur/skills/community/scripts/linkedin-community.sh
+    source "$REPO_ROOT/plugins/soleur/skills/community/scripts/linkedin-community.sh"
+    escape_little_text() { echo "length-ok" >&2; return 1; }
+    cmd_post_content --text "$1"
+  ) 2>&1
+}
+assert_eq "linkedin-poster-3000-multibyte-passes" "length-ok" "$(linkedin_poster_case "$(x_run 2999)—")"
+assert_contains "linkedin-poster-3001-refused" "$(linkedin_poster_case "$(x_run 3001)")" "3001 characters"
 
 rm -f "$full_fixture" "$empty_fixture"
 

@@ -188,4 +188,43 @@ else
   FAIL=$((FAIL + 1))
 fi
 
+# Tests 14+: Bluesky section length (#11450). Bluesky allows 300 characters and
+# the publisher refuses more. LC_ALL=C is the publisher's locale: `wc -m` counts
+# bytes there, so the 300-character case carries a three-byte character.
+x_run() { printf 'x%.0s' $(seq 1 "$1"); }
+lint_case() {
+  local want="$1" label="$2" file="$3"
+  set +e
+  stderr=$(LC_ALL=C bash "$LINT_SCRIPT" "$file" 2>&1 >/dev/null)
+  exit_code=$?
+  set -e
+  assert_eq "$want" "$exit_code" "$label"
+}
+two_lines="$(x_run 238)
+$(x_run 59)"
+
+lint_case 0 "300 characters over two lines, with a dash, passes" "$(write_fixture "bsky-300" "## Bluesky
+
+${two_lines}—x
+
+---
+
+## Discord
+
+$(x_run 400)")"
+
+long=$(write_fixture "bsky-301" "## Bluesky
+
+${two_lines}—xx")
+lint_case 1 "301 characters in a draft exits 1" "$long"
+assert_contains "$stderr" "301 characters" "stderr names the length"
+assert_contains "$stderr" "$long" "stderr names the file"
+
+sed -i 's/^status: draft$/status: "scheduled"/' "$long"
+lint_case 1 "a scheduled file, status quoted, exits 1" "$long"
+sed -i '/^status:/d' "$long"
+lint_case 1 "a file with no status (a variant being written) exits 1" "$long"
+sed -i 's/^title:/status: published\n&/' "$long"
+lint_case 0 "a published file is history and passes" "$long"
+
 print_results
