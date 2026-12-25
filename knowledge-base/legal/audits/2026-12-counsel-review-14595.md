@@ -18,7 +18,7 @@ re_evaluation_triggers: "1. A commit after the reviewed head, other than C1, tha
 
 # Counsel review audit — PR #14681 (#14595): a workflow approval covers a commit
 
-The CLO agent wrote this record. No outside counsel has read it. It is a v1 internal position and draft material, not legal advice. The operator keeps a veto. Everything here applies on the merge of PR #14681 and is void if it does not merge. Rows L1 to L7 are in `knowledge-base/project/specs/feat-one-shot-14595-workflow-approval-commit-sha/decision-challenges.md`.
+The CLO agent wrote this record. No outside counsel has read it. It is a v1 internal position and draft material, not legal advice. The operator keeps a veto. Everything here applies on the merge of PR #14681 and is void if it does not merge. Rows L1 to L7 are in `knowledge-base/project/specs/archive/20261225-151144-feat-one-shot-14595-workflow-approval-commit-sha/decision-challenges.md`.
 
 ## 1. Scope
 

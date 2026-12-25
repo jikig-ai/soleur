@@ -1,6 +1,6 @@
 # Decision challenges: feat-one-shot-14595-workflow-approval-commit-sha
 
-Plan: `knowledge-base/project/plans/2026-12-25-feat-bind-workflow-approval-to-commit-plan.md`. Two CTO spawns (T1 to T30
+Plan: `knowledge-base/project/plans/archive/20261225-151144-2026-12-25-feat-bind-workflow-approval-to-commit-plan.md`. Two CTO spawns (T1 to T30
 for the plan and its reviews, T31 to T38 for the code review), and the CLO and CPO spawns behind the L and P rows, all on 2026-12-25.
 
 ## Decision Classes

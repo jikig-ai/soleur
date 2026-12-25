@@ -159,7 +159,7 @@ Functional-overlap search in outside registries was not run. The in-repo search 
 ## Proposed Solution
 
 All decisions below are ruled; rulings are in
-`knowledge-base/project/specs/feat-one-shot-14595-workflow-approval-commit-sha/decision-challenges.md`.
+`knowledge-base/project/specs/archive/20261225-151144-feat-one-shot-14595-workflow-approval-commit-sha/decision-challenges.md`.
 
 ### 1. Resolver: `apps/web-platform/server/workflow-ref.ts` (new)
 

@@ -1,7 +1,7 @@
 ---
 lane: cross-domain
 issue: 14595
-plan: knowledge-base/project/plans/2026-12-25-feat-bind-workflow-approval-to-commit-plan.md
+plan: knowledge-base/project/plans/archive/20261225-151144-2026-12-25-feat-bind-workflow-approval-to-commit-plan.md
 ---
 
 # Tasks: bind workflow-start approvals to the commit

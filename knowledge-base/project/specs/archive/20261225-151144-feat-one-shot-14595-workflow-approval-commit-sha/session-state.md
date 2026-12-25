@@ -2,7 +2,7 @@
 
 ## Plan Phase
 
-- Plan file: knowledge-base/project/plans/2026-12-25-feat-bind-workflow-approval-to-commit-plan.md
+- Plan file: knowledge-base/project/plans/archive/20261225-151144-2026-12-25-feat-bind-workflow-approval-to-commit-plan.md
 - Status: complete
 - cto_spawns=2
 
