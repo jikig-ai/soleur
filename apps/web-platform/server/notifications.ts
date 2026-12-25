@@ -18,7 +18,12 @@ import {
 import { hashUserIdValue } from "@/server/userid-pseudonymize";
 import { sanitizeDisplayString } from "@/lib/sanitize-display";
 import { NOT_LEGAL_ADVICE_NOTICE } from "@/lib/email-triage/statutory-rules";
-import { buildInboxDeepLink, type InboxItemSeverity, type InboxItemSource } from "@/lib/inbox-severity";
+import {
+  buildInboxDeepLink,
+  isSafeRelativePath,
+  type InboxItemSeverity,
+  type InboxItemSource,
+} from "@/lib/inbox-severity";
 import {
   APPROVAL_NOTIFY_COPY,
   approvalEmailFootnote,
@@ -77,7 +82,7 @@ function renderBrandedNotificationEmail(opts: {
         <h2 style="margin: 0 0 16px; font-size: 18px; color: ${BRAND_EMAIL_COLORS.textHeading};">${opts.heading}</h2>
         <p style="margin: 0 0 16px; color: ${BRAND_EMAIL_COLORS.textBody}; line-height: 1.5;">${opts.bodyHtml}</p>
         <div style="text-align: center; margin: 8px 0 0;">
-          <a href="${opts.deepLink}" style="${EMAIL_CTA_STYLE}">${opts.ctaLabel}</a>
+          <a href="${escapeHtml(opts.deepLink)}" style="${EMAIL_CTA_STYLE}">${opts.ctaLabel}</a>
         </div>${footnote}
       </div>
     `;
@@ -888,24 +893,6 @@ async function sendInboxItemEmailNotification(
 // ---------------------------------------------------------------------------
 // Operational inbox emit (feat-severity-ranked-inbox #6007)
 // ---------------------------------------------------------------------------
-
-function hasControlChar(s: string): boolean {
-  for (let i = 0; i < s.length; i++) {
-    const code = s.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) return true;
-  }
-  return false;
-}
-
-/** Same-origin relative path only: a `//evil.host`, `/\evil.host`, control chars, or absolute URL must never reach a push or an email CTA. */
-function isSafeRelativePath(path: string): boolean {
-  return (
-    path.startsWith("/") &&
-    !path.startsWith("//") &&
-    !path.startsWith("/\\") &&
-    !hasControlChar(path)
-  );
-}
 
 /** Dispatch one payload to the row's recipient (targeted) or to every Owner of the workspace (broadcast). */
 async function dispatchToRecipients(

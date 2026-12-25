@@ -417,10 +417,20 @@ export async function decideInstallationWriteForWorkspace(args: {
       // Refused like not-visible so the route's answer cannot show the
       // repo is covered; the fault itself stays visible in Sentry.
       if (isCoveredProbeFault(owning)) {
-        reportRepoAccessIndeterminate(
-          feature === "repo-install" ? "install" : "detect",
-          owning.stage,
-        );
+        let route: "install" | "detect";
+        switch (feature) {
+          case "repo-install":
+            route = "install";
+            break;
+          case "repo-detect":
+            route = "detect";
+            break;
+          default: {
+            const unreachable: never = feature;
+            return unreachable;
+          }
+        }
+        reportRepoAccessIndeterminate(route, owning.stage);
         return { kind: "refuse", outcome: "not-visible" };
       }
       return { kind: "indeterminate", stage: owning.stage };

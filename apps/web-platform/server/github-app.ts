@@ -280,14 +280,13 @@ export function assertInstallationKindAllowed(
   }
 }
 
-export async function awaitWithSignal(
-  promise: Promise<void>,
+export async function awaitWithSignal<T>(
+  promise: Promise<T>,
   signal?: AbortSignal,
-): Promise<void> {
+): Promise<T> {
   const safePromise = Promise.resolve(promise);
   if (!signal) {
-    await safePromise;
-    return;
+    return await safePromise;
   }
   if (signal.aborted) {
     void safePromise.catch(() => {});
@@ -300,7 +299,7 @@ export async function awaitWithSignal(
   void safePromise.catch(() => {});
   let onAbort: (() => void) | undefined;
   try {
-    await Promise.race([
+    return await Promise.race([
       safePromise,
       new Promise<never>((_, reject) => {
         onAbort = () =>
@@ -1433,10 +1432,12 @@ export async function generateInstallationToken(
     repositories?: string[];
     /** Caller deadline: aborts the exchange and its 401 backoff. */
     signal?: AbortSignal;
+    /** Suppress per-installation WARN/ERROR logs and Sentry emits (counts-only callers). */
+    quiet?: boolean;
   } = {},
 ): Promise<string> {
   const minRemainingMs = opts.minRemainingMs ?? TOKEN_SAFETY_MARGIN_MS;
-  const { permissions, repositories, signal } = opts;
+  const { permissions, repositories, signal, quiet } = opts;
   if (signal?.aborted) {
     throw signal.reason instanceof Error
       ? signal.reason
@@ -1502,10 +1503,12 @@ export async function generateInstallationToken(
     response.status === 401 && attempt < INSTALL_TOKEN_MAX_RETRIES;
     attempt++
   ) {
-    log.warn(
-      { installationId, attempt: attempt + 1, status: response.status },
-      "401 on installation token — retrying with backoff",
-    );
+    if (!quiet) {
+      log.warn(
+        { installationId, attempt: attempt + 1, status: response.status },
+        "401 on installation token — retrying with backoff",
+      );
+    }
     await response.text().catch(() => {});
     await abortableDelay(INSTALL_TOKEN_BASE_DELAY_MS * 2 ** attempt, signal);
     // The caller's deadline, not a mint failure: no log, no Sentry event.
@@ -1515,24 +1518,28 @@ export async function generateInstallationToken(
 
   if (!response.ok) {
     const body = await response.text();
-    log.error(
-      {
-        status: response.status,
-        body: body.slice(0, 500),
-        installationId,
-        appId: getAppId(kind),
-        pemFingerprint,
-      },
-      "Failed to generate installation token",
-    );
+    if (!quiet) {
+      log.error(
+        {
+          status: response.status,
+          body: body.slice(0, 500),
+          installationId,
+          appId: getAppId(kind),
+          pemFingerprint,
+        },
+        "Failed to generate installation token",
+      );
+    }
     const err = new Error(
       `GitHub installation token request failed: ${response.status}`,
     );
-    reportSilentFallback(err, {
-      feature: "github-app",
-      op: "generate-installation-token",
-      extra: { installationId, status: response.status },
-    });
+    if (!quiet) {
+      reportSilentFallback(err, {
+        feature: "github-app",
+        op: "generate-installation-token",
+        extra: { installationId, status: response.status },
+      });
+    }
     throw err;
   }
 
@@ -1772,7 +1779,7 @@ export async function checkCallerRepoWriteAccess(kind: AppKind, args: {
   try {
     let token: string;
     try {
-      token = await generateInstallationToken(kind, installationId, { signal });
+      token = await generateInstallationToken(kind, installationId, { signal, quiet });
     } catch (err) {
       if (isInstallationBindingRefusalError(err)) throw err;
       return "indeterminate";

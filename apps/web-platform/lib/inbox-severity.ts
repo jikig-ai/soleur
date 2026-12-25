@@ -145,6 +145,23 @@ function hasControlChar(s: string): boolean {
 }
 
 /**
+ * Same-origin relative path validator shared by client render (`buildInboxDeepLink`)
+ * and server emit/dispatch (`notifyInboxItem`, `dispatchInboxPush`). Rejects
+ * non-strings, protocol-relative `//host`, backslash-relative `/\host`, ASCII
+ * control characters, whitespace, and HTML attribute/tag delimiters (`"`, `'`, `<`, `>`).
+ */
+export function isSafeRelativePath(path: unknown): path is string {
+  return (
+    typeof path === "string" &&
+    path.startsWith("/") &&
+    !path.startsWith("//") &&
+    !path.startsWith("/\\") &&
+    !hasControlChar(path) &&
+    !/["'<>\s]/.test(path)
+  );
+}
+
+/**
  * Deep link built from source_ref ids AT RENDER (never a stored URL). Returns
  * null when the target does not exist yet (a source whose child hasn't shipped)
  * or the ref is missing — the surface renders such a row non-navigating rather
@@ -161,19 +178,9 @@ export function buildInboxDeepLink(
     }
     case "system": {
       // A system item may carry an explicit same-origin relative path; else it
-      // lands on the dashboard. Reject protocol-relative `//host`, `/\host`, and
-      // control characters (open-redirect / header injection).
+      // lands on the dashboard.
       const path = sourceRef?.path;
-      if (
-        path &&
-        path.startsWith("/") &&
-        !path.startsWith("//") &&
-        !path.startsWith("/\\") &&
-        !hasControlChar(path)
-      ) {
-        return path;
-      }
-      return "/dashboard";
+      return isSafeRelativePath(path) ? path : "/dashboard";
     }
     case "approval_required": {
       // The id is interpolated into a path, so it must be exactly a UUID (never a free string from a stored ref).

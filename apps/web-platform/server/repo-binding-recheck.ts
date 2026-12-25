@@ -138,89 +138,166 @@ type MemberSelectChain = {
   };
 };
 
-async function selectBindings(service: RecheckServiceClient): Promise<BindingRow[] | null> {
+async function raceWithBudget<T>(
+  promise: PromiseLike<T>,
+  remainingMs?: () => number | undefined,
+): Promise<{ readonly timedOut: false; readonly value: T } | { readonly timedOut: true }> {
+  const rem = remainingMs?.();
+  if (rem === undefined) {
+    return { timedOut: false, value: await promise };
+  }
+  if (rem <= 0) {
+    return { timedOut: true };
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      Promise.resolve(promise).then((value) => ({ timedOut: false as const, value })),
+      new Promise<{ readonly timedOut: true }>((resolve) => {
+        timer = setTimeout(() => resolve({ timedOut: true }), Math.max(1, rem));
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+type SelectBindingsResult =
+  | { readonly ok: true; readonly rows: BindingRow[] }
+  | { readonly ok: false; readonly reason: "error" | "budget" };
+
+async function selectBindings(
+  service: RecheckServiceClient,
+  opts?: { readonly limit?: number | null; readonly remainingMs?: () => number | undefined },
+): Promise<SelectBindingsResult> {
   const rows: BindingRow[] = [];
   const seen = new Set<string>();
+  const limit = opts?.limit ?? null;
   try {
     for (let pageIndex = 0; pageIndex < MAX_PAGES; pageIndex++) {
+      const rem = opts?.remainingMs?.();
+      if (rem !== undefined && rem <= 0) return { ok: false, reason: "budget" };
       const from = pageIndex * PAGE_SIZE;
-      const { data, error } = await (service.from("workspaces") as BindingSelectChain)
-        .select("id, repo_url, github_installation_id")
-        .not("repo_url", "is", null)
-        .not("github_installation_id", "is", null)
-        .order("id", { ascending: true })
-        .range(from, from + PAGE_SIZE - 1);
-      if (error) return null;
-      const page = (data ?? []) as BindingRow[];
+      const raced = await raceWithBudget(
+        (service.from("workspaces") as BindingSelectChain)
+          .select("id, repo_url, github_installation_id")
+          .not("repo_url", "is", null)
+          .not("github_installation_id", "is", null)
+          .order("id", { ascending: true })
+          .range(from, from + PAGE_SIZE - 1),
+        opts?.remainingMs,
+      );
+      if (raced.timedOut) return { ok: false, reason: "budget" };
+      const { data, error } = raced.value;
+      if (error || !Array.isArray(data)) return { ok: false, reason: "error" };
+      const page = data as BindingRow[];
       for (const row of page) {
         if (!seen.has(row.id)) {
           seen.add(row.id);
           rows.push(row);
+          if (limit !== null && rows.length >= limit) {
+            return { ok: true, rows };
+          }
         }
       }
-      if (page.length < PAGE_SIZE) return rows;
+      if (page.length < PAGE_SIZE) return { ok: true, rows };
     }
     // Exceeded MAX_PAGES without reaching the final partial page: fail closed.
-    return null;
+    return { ok: false, reason: "error" };
   } catch {
-    return null;
+    return { ok: false, reason: "error" };
   }
 }
 
-async function selectMembers(
-  service: RecheckServiceClient,
+export type SelectWorkspaceMembersResult =
+  | { readonly ok: true; readonly byWorkspace: Map<string, MemberRow[]> }
+  | { readonly ok: false; readonly reason: "error"; readonly error: unknown }
+  | { readonly ok: false; readonly reason: "page-limit" }
+  | { readonly ok: false; readonly reason: "budget" };
+
+/**
+ * Chunked (`MEMBER_CHUNK`), paginated (`PAGE_SIZE` / `MAX_PAGES`), deduplicated
+ * `workspace_members` reader shared by `runRepoBindingRecheck` and
+ * `cron-workspace-sync-health` arm-1 solo verification. Fails closed on DB
+ * error, non-array data, page-bound exhaustion, or budget exhaustion.
+ * When `onChunk` is supplied, classifies each chunk immediately without
+ * retaining rows across chunks (`O(MEMBER_CHUNK)` memory).
+ */
+export async function selectWorkspaceMembers(
+  service: { from: (table: string) => unknown },
   workspaceIds: readonly string[],
-): Promise<Map<string, MemberRow[]> | null> {
+  opts?: {
+    readonly remainingMs?: () => number | undefined;
+    readonly onChunk?: (
+      chunkIds: readonly string[],
+      chunkByWorkspace: Map<string, MemberRow[]>,
+    ) => void;
+  },
+): Promise<SelectWorkspaceMembersResult> {
+  const retainAll = opts?.onChunk === undefined;
   const byWorkspace = new Map<string, MemberRow[]>();
   try {
     for (let i = 0; i < workspaceIds.length; i += MEMBER_CHUNK) {
       const chunk = workspaceIds.slice(i, i + MEMBER_CHUNK);
+      const chunkTarget = retainAll ? byWorkspace : new Map<string, MemberRow[]>();
+      const seen = new Set<string>();
       let chunkDone = false;
       for (let pageIndex = 0; pageIndex < MAX_PAGES; pageIndex++) {
+        const rem = opts?.remainingMs?.();
+        if (rem !== undefined && rem <= 0) return { ok: false, reason: "budget" };
         const from = pageIndex * PAGE_SIZE;
-        const { data, error } = await (service.from("workspace_members") as MemberSelectChain)
-          .select("workspace_id, user_id, role")
-          .in("workspace_id", chunk)
-          .order("workspace_id", { ascending: true })
-          .order("user_id", { ascending: true })
-          .range(from, from + PAGE_SIZE - 1);
-        if (error) return null;
-        const page = (data ?? []) as MemberRow[];
+        const raced = await raceWithBudget(
+          (service.from("workspace_members") as MemberSelectChain)
+            .select("workspace_id, user_id, role")
+            .in("workspace_id", chunk)
+            .order("workspace_id", { ascending: true })
+            .order("user_id", { ascending: true })
+            .range(from, from + PAGE_SIZE - 1),
+          opts?.remainingMs,
+        );
+        if (raced.timedOut) return { ok: false, reason: "budget" };
+        const { data, error } = raced.value;
+        if (error || !Array.isArray(data)) {
+          return {
+            ok: false,
+            reason: "error",
+            error: error ?? new Error("workspace_members returned non-array data"),
+          };
+        }
+        const page = data as MemberRow[];
         for (const row of page) {
-          const list = byWorkspace.get(row.workspace_id) ?? [];
+          const key = `${row.workspace_id}:${row.user_id}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const list = chunkTarget.get(row.workspace_id) ?? [];
           list.push(row);
-          byWorkspace.set(row.workspace_id, list);
+          chunkTarget.set(row.workspace_id, list);
         }
         if (page.length < PAGE_SIZE) {
           chunkDone = true;
           break;
         }
       }
-      if (!chunkDone) return null;
+      if (!chunkDone) return { ok: false, reason: "page-limit" };
+      opts?.onChunk?.(chunk, chunkTarget);
     }
-    return byWorkspace;
-  } catch {
-    return null;
+    return { ok: true, byWorkspace };
+  } catch (error) {
+    return { ok: false, reason: "error", error };
   }
 }
 
 /**
- * The owners whose authority a binding rests on.
- * Solo: a single member row whose user_id equals the workspace id AND role is "owner".
- * Team: every owner row, ordered by user id.
+ * The distinct owners whose authority a binding rests on, ordered by user id.
+ * Solo workspaces carry a single `{ user_id: workspaceId, role: "owner" }` row;
+ * team workspaces carry one or more `{ role: "owner" }` rows.
  */
-export function bindingOwners(workspaceId: string, members: readonly MemberRow[]): string[] {
-  if (
-    members.length === 1 &&
-    members[0].user_id === workspaceId &&
-    members[0].role === "owner"
-  ) {
-    return [workspaceId];
+export function bindingOwners(members: readonly MemberRow[]): string[] {
+  const unique = new Set<string>();
+  for (const m of members) {
+    if (m.role === "owner") unique.add(m.user_id);
   }
-  return members
-    .filter((m) => m.role === "owner")
-    .map((m) => m.user_id)
-    .sort();
+  return [...unique].sort();
 }
 
 async function checkOwner(
@@ -263,7 +340,7 @@ async function checkOwner(
   }
 }
 
-export async function checkBinding(
+async function checkBinding(
   deps: Pick<RecheckCoreDeps, "service" | "checkBindingAuthority" | "parseGithubOwnerRepoStrict">,
   row: BindingRow,
   members: readonly MemberRow[],
@@ -271,7 +348,7 @@ export async function checkBinding(
 ): Promise<BindingVerdict> {
   const parsed = deps.parseGithubOwnerRepoStrict(row.repo_url);
   if (!parsed) return { verdict: "FAIL", cls: "malformed-repo-url" };
-  const owners = bindingOwners(row.id, members);
+  const owners = bindingOwners(members);
   if (owners.length === 0) return { verdict: "FAIL", cls: "no-owner" };
   // GitHub path segments are case-insensitive; `checkBindingAuthority` lowercases too.
   const owner = parsed.owner.toLowerCase();
@@ -282,19 +359,31 @@ export async function checkBinding(
     if (rem !== undefined && rem <= 0) {
       return { verdict: "INDETERMINATE", stage: "budget" };
     }
+    const clampedToBudget = rem !== undefined && rem < BINDING_AUTHORITY_DEADLINE_MS;
     const signal =
       rem !== undefined
         ? AbortSignal.timeout(Math.max(1, Math.min(BINDING_AUTHORITY_DEADLINE_MS, rem)))
         : undefined;
-    const v = await checkOwner(
-      deps,
-      ownerId,
-      owner,
-      repo,
-      row.github_installation_id,
-      { quiet: opts?.quiet, signal },
-    );
+    let v: OwnerVerdict;
+    try {
+      v = await checkOwner(
+        deps,
+        ownerId,
+        owner,
+        repo,
+        row.github_installation_id,
+        { quiet: opts?.quiet, signal },
+      );
+    } catch {
+      v = { kind: "indeterminate", stage: "exception" };
+    }
     if (v.kind === "pass") return { verdict: "PASS" };
+    if (
+      v.kind === "indeterminate" &&
+      ((clampedToBudget && signal?.aborted) || (opts?.remainingMs?.() ?? 1) <= 0)
+    ) {
+      return { verdict: "INDETERMINATE", stage: "budget" };
+    }
     verdicts.push(v);
   }
   for (const v of verdicts) {
@@ -312,30 +401,54 @@ export async function runRepoBindingRecheck(
   deps: RecheckCoreDeps,
   opts?: RecheckRunOptions,
 ): Promise<RecheckRunResult> {
-  const selected = await selectBindings(deps.service);
-  if (selected === null) {
-    return { status: "select-failed", total: 0, pass: 0, fail: 0, indeterminate: 0 };
+  const now = deps.now ?? (() => Date.now());
+  const startedAt = now();
+  const rawBudgetMs = opts?.budgetMs;
+  const budgetMs =
+    rawBudgetMs !== undefined && Number.isFinite(rawBudgetMs) ? rawBudgetMs : undefined;
+  const remainingMs =
+    budgetMs === undefined ? undefined : () => budgetMs - (now() - startedAt);
+  const rawLimit = opts?.limit ?? null;
+  const limit =
+    rawLimit !== null && Number.isFinite(rawLimit) && rawLimit >= 0
+      ? Math.floor(rawLimit)
+      : null;
+  const rawConcurrency = opts?.concurrency ?? 1;
+  const concurrency =
+    Number.isFinite(rawConcurrency) && rawConcurrency >= 1
+      ? Math.floor(rawConcurrency)
+      : 1;
+  const quiet = opts?.quiet === true;
+
+  const selected = await selectBindings(deps.service, { limit, remainingMs });
+  if (!selected.ok) {
+    return {
+      status: selected.reason === "budget" ? "budget-exceeded" : "select-failed",
+      total: 0,
+      pass: 0,
+      fail: 0,
+      indeterminate: 0,
+    };
   }
-  const limit = opts?.limit ?? null;
-  const bindings = limit === null ? selected : selected.slice(0, limit);
+  const bindings = limit === null ? selected.rows : selected.rows.slice(0, limit);
   if (bindings.length === 0) {
     return { status: "empty-selection", total: 0, pass: 0, fail: 0, indeterminate: 0 };
   }
-  const members = await selectMembers(
+  const membersResult = await selectWorkspaceMembers(
     deps.service,
     bindings.map((b) => b.id),
+    { remainingMs },
   );
-  if (members === null) {
-    return { status: "select-failed", total: 0, pass: 0, fail: 0, indeterminate: 0 };
+  if (!membersResult.ok) {
+    return {
+      status: membersResult.reason === "budget" ? "budget-exceeded" : "select-failed",
+      total: 0,
+      pass: 0,
+      fail: 0,
+      indeterminate: 0,
+    };
   }
-
-  const now = deps.now ?? (() => Date.now());
-  const startedAt = now();
-  const budgetMs = opts?.budgetMs;
-  const remainingMs =
-    budgetMs === undefined ? undefined : () => budgetMs - (now() - startedAt);
-  const quiet = opts?.quiet === true;
-  const concurrency = Math.max(1, Math.floor(opts?.concurrency ?? 1));
+  const members = membersResult.byWorkspace;
 
   const results: BindingVerdict[] = new Array(bindings.length);
   let nextIndex = 0;
@@ -358,7 +471,10 @@ export async function runRepoBindingRecheck(
     } catch {
       verdict = { verdict: "INDETERMINATE", stage: "exception" };
     }
-    if (verdict.verdict === "INDETERMINATE" && verdict.stage === "budget") {
+    if (
+      verdict.verdict === "INDETERMINATE" &&
+      (verdict.stage === "budget" || (remainingMs?.() ?? 1) <= 0)
+    ) {
       budgetExceeded = true;
     }
     results[idx] = verdict;

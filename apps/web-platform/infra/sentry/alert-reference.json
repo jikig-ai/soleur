@@ -3035,6 +3035,39 @@
     ],
     "triggerLogicType": "any-short"
   },
+  "repo-binding-recheck": {
+    "actionFilters": [
+      {
+        "actions": [
+          {
+            "fallthroughType": "ActiveMembers",
+            "targetIdentifier": null,
+            "targetType": "issue_owners",
+            "type": "email"
+          }
+        ],
+        "conditions": [
+          {
+            "comparison": {
+              "key": "feature",
+              "match": "eq",
+              "value": "repo-binding-recheck"
+            },
+            "type": "tagged_event"
+          }
+        ],
+        "logicType": "all"
+      }
+    ],
+    "detectorIds": [
+      "1213799"
+    ],
+    "enabled": true,
+    "frequency": 64,
+    "name": "repo-binding-recheck",
+    "triggerConditions": [],
+    "triggerLogicType": "single"
+  },
   "repo-create-caller-create-indeterminate": {
     "actionFilters": [
       {

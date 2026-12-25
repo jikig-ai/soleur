@@ -33,7 +33,11 @@ import {
   runRepoBindingRecheck,
   type RecheckRunResult,
 } from "@/server/repo-binding-recheck";
-import { postSentryHeartbeat, type HandlerArgs } from "./_cron-shared";
+import { eventIdOf } from "@/server/inngest/event-id";
+import {
+  postSentryHeartbeat,
+  type HandlerArgs,
+} from "./_cron-shared";
 
 const FUNCTION_NAME = "cron-repo-binding-recheck";
 const SENTRY_MONITOR_SLUG = "cron-repo-binding-recheck";
@@ -59,12 +63,6 @@ export interface CronRecheckSummary {
 export interface CronRecheckReturn extends CronRecheckSummary {
   readonly ok: boolean;
   readonly errorSummary?: CronRecheckStatus;
-}
-
-function eventIdOf(event: HandlerArgs["event"], runId: string | undefined): string {
-  const id = (event as { id?: unknown } | undefined)?.id;
-  if (typeof id === "string" && id) return id;
-  return runId || "unknown";
 }
 
 export async function cronRepoBindingRecheckHandler({
@@ -135,7 +133,6 @@ export async function cronRepoBindingRecheckHandler({
     try {
       summaryLog.warn(
         {
-          fn: FUNCTION_NAME,
           status: summary.status,
           total: summary.total,
           pass: summary.pass,
@@ -212,10 +209,14 @@ export async function cronRepoBindingRecheckHandler({
 export const cronRepoBindingRecheck = inngest.createFunction(
   {
     id: FUNCTION_NAME,
+    // Dedicated account lane: this portable read-only probe spawns no Claude/git
+    // child and must not queue behind 50-60 min claude-eval crons on "cron-platform"
+    // (which would miss its 30-min Sentry cron check-in margin; ADR-033).
     concurrency: [
       { scope: "fn", limit: 1 },
-      { scope: "account", key: '"cron-platform"', limit: 1 },
+      { scope: "account", key: '"cron-repo-binding-recheck"', limit: 1 },
     ],
+    timeouts: { finish: "10m" },
     retries: 1,
     triggers: [
       { cron: "11 7 * * *" },

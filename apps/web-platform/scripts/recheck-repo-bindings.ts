@@ -38,17 +38,26 @@ import { checkAppAuth } from "@/server/github-app";
 import { hashUserIdValue } from "@/server/userid-pseudonymize";
 import { createServiceClient } from "@/lib/supabase/service";
 import {
-  bindingOwners,
-  checkBinding,
   runRepoBindingRecheck,
   type BindingVerdict,
-  type FailClass,
 } from "@/server/repo-binding-recheck";
 
 const DETAIL_RETENTION_DAYS = 30;
 
-export { bindingOwners, checkBinding };
-export type { BindingVerdict, FailClass };
+function formatBindingVerdict(verdict: BindingVerdict): string {
+  switch (verdict.verdict) {
+    case "PASS":
+      return "PASS";
+    case "FAIL":
+      return `FAIL ${verdict.cls}`;
+    case "INDETERMINATE":
+      return `INDETERMINATE ${verdict.stage}`;
+    default: {
+      const unreachable: never = verdict;
+      return unreachable;
+    }
+  }
+}
 
 type ServiceClient = ReturnType<typeof createServiceClient>;
 
@@ -178,13 +187,10 @@ export async function main({ argv, env, stdout, deps: overrides }: MainArgs): Pr
           detailFd === null
             ? undefined
             : (row, verdict) => {
-                const detail =
-                  verdict.verdict === "PASS"
-                    ? "PASS"
-                    : verdict.verdict === "FAIL"
-                      ? `FAIL ${verdict.cls}`
-                      : `INDETERMINATE ${verdict.stage}`;
-                writeSync(detailFd, `${deps.hashUserIdValue(row.id)} ${detail}\n`);
+                writeSync(
+                  detailFd,
+                  `${deps.hashUserIdValue(row.id)} ${formatBindingVerdict(verdict)}\n`,
+                );
               },
       },
     );

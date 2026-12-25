@@ -32,8 +32,10 @@
 // per run. It NEVER flips `repo_status` (a state flip to 'error'
 // would 409 the /api/kb/tree read and BLANK the user's tree — strictly worse
 // than a stale-but-visible tree), carrying forward only that narrow ADR-044
-// sub-rule. No migration, no UI change; the only write is the entitlement-scoped
-// solo-only credential backfill.
+// sub-rule. No migration, no UI change; arm-1 writes are limited to the
+// entitlement-scoped solo-only credential backfill (plus its kb_sync_history
+// audit row) and the monthly-deduped solo-owner reconnect inbox notification
+// (#14378).
 //
 // ADR-033 invariants: I1 (all IO inside step.run), I2 (no claude/BYOK),
 // I5 (deterministic step.run return shapes), I6 (emits no Inngest events).
@@ -43,6 +45,7 @@ import { inngest } from "@/server/inngest/client";
 import { assertCustomerInstallationBound } from "@/server/github/customer-bindings";
 import { isInstallationNotBoundError } from "@/server/github/installation-errors";
 import { notifyInboxItem } from "@/server/notifications";
+import { selectWorkspaceMembers } from "@/server/repo-binding-recheck";
 import { reportSilentFallback } from "@/server/observability";
 import { getDefaultBranchHeadCommitAt } from "@/server/github-app";
 import { checkBindingAuthority } from "@/server/reachable-installations";
@@ -185,7 +188,7 @@ function parseOwnerRepo(repoUrl: string): [string, string] | null {
 //   transient  → an inconclusive answer (identity read, GitHub, membership read
 //                or deadline); no write, no per-finding signal, self-recovers;
 //                folded into one arm1-indeterminate signal per run.
-export type Arm1SkipReason =
+type Arm1SkipReason =
   | "team-workspace-never-auto-detect"
   | "malformed-repo-url"
   | "owner-login-unresolved"
@@ -201,18 +204,18 @@ type Arm1Outcome =
  * Compile-time static, PII-free reconnect prompt for verified solo owners
  * skipped by arm-1 (#14378, CPO + CLO sign-off).
  */
-export const SOLO_OWNER_RECONNECT_TITLE =
+const SOLO_OWNER_RECONNECT_TITLE =
   "Reconnect GitHub in Settings so Soleur can keep your project up to date.";
 
 /** Direct anchor to the Settings project card so mobile founders land on Reconnect (#14429). */
-export const SOLO_OWNER_RECONNECT_PATH = "/dashboard/settings#project";
+const SOLO_OWNER_RECONNECT_PATH = "/dashboard/settings#project";
 
 /**
  * Notify a verified solo owner ONLY for owner-actionable skip reasons.
  * Excludes `installation-not-bound` (#14580 / Gate-A hold) and
  * `team-workspace-never-auto-detect`.
  */
-export function shouldNotifySoloOwnerOnArm1Skip(
+function shouldNotifySoloOwnerOnArm1Skip(
   isSolo: boolean,
   reason: Arm1SkipReason,
 ): boolean {
@@ -237,10 +240,6 @@ export function shouldNotifySoloOwnerOnArm1Skip(
 export function soloReconnectDedupKey(now: Date = new Date()): string {
   return `repo-reconnect:${now.toISOString().slice(0, 7)}`;
 }
-
-const ARM1_OWNER_CHUNK = 100;
-const ARM1_OWNER_PAGE_SIZE = 1000;
-const ARM1_OWNER_MAX_PAGES = 100;
 
 // Minimal service shape `decideArm1Reconcile` needs: the service accepted by
 // checkBindingAuthority — avoids a full SupabaseClient dependency here. The
@@ -347,73 +346,51 @@ export async function cronWorkspaceSyncHealthHandler({
     // reconnect notification to a demoted or former member.
     // On a lookup error we fall back to null → every finding is treated as
     // non-solo (skip + keep the visible signal, zero notifications, zero writes).
-    const ownerById = await step.run(
+    const ownerScan = await step.run(
       "scan-arm1-owners",
-      async (): Promise<Record<string, string | null> | null> => {
+      async (): Promise<{
+        soloIds: Record<string, null>;
+        dedupKey: string;
+      } | null> => {
         const { createServiceClient } = await import("@/lib/supabase/service");
         const service = createServiceClient();
         const ids = [...new Set(scan.findings.map((f) => f.workspaceId))];
-        const membersByWorkspace = new Map<
-          string,
-          { workspace_id: string; user_id: string; role: string }[]
-        >();
-        for (let i = 0; i < ids.length; i += ARM1_OWNER_CHUNK) {
-          const chunk = ids.slice(i, i + ARM1_OWNER_CHUNK);
-          let chunkDone = false;
-          for (let pageIndex = 0; pageIndex < ARM1_OWNER_MAX_PAGES; pageIndex++) {
-            const from = pageIndex * ARM1_OWNER_PAGE_SIZE;
-            const { data, error } = await service
-              .from("workspace_members")
-              .select("workspace_id, user_id, role")
-              .in("workspace_id", chunk)
-              .order("workspace_id", { ascending: true })
-              .order("user_id", { ascending: true })
-              .range(from, from + ARM1_OWNER_PAGE_SIZE - 1);
-            if (error) {
-              reportSilentFallback(error, {
-                feature: SENTRY_FEATURE,
-                op: "scan-arm1-owners",
-                message:
-                  "Arm-1 owner lookup failed — treating all findings as non-solo (skip + keep signal)",
-              });
-              return null;
+        const soloIds: Record<string, null> = {};
+        const result = await selectWorkspaceMembers(service, ids, {
+          onChunk: (chunkIds, chunkByWorkspace) => {
+            for (const wsId of chunkIds) {
+              const rows = chunkByWorkspace.get(wsId) ?? [];
+              if (
+                rows.length === 1 &&
+                rows[0].user_id === wsId &&
+                rows[0].role === "owner"
+              ) {
+                soloIds[wsId] = null;
+              }
             }
-            const page =
-              (data as
-                | { workspace_id: string; user_id: string; role: string }[]
-                | null) ?? [];
-            for (const row of page) {
-              const list = membersByWorkspace.get(row.workspace_id) ?? [];
-              list.push(row);
-              membersByWorkspace.set(row.workspace_id, list);
-            }
-            if (page.length < ARM1_OWNER_PAGE_SIZE) {
-              chunkDone = true;
-              break;
-            }
-          }
-          if (!chunkDone) {
+          },
+        });
+        if (!result.ok) {
+          if (result.reason === "error") {
+            reportSilentFallback(result.error, {
+              feature: SENTRY_FEATURE,
+              op: "scan-arm1-owners",
+              message:
+                "Arm-1 owner lookup failed — treating all findings as non-solo (skip + keep signal)",
+            });
+          } else {
             reportSilentFallback(null, {
               feature: SENTRY_FEATURE,
               op: "scan-arm1-owners",
               message:
                 "Arm-1 owner lookup exceeded page bound — treating all findings as non-solo (skip + keep signal)",
             });
-            return null;
           }
+          return null;
         }
-        const soloIds: Record<string, null> = {};
-        for (const wsId of ids) {
-          const rows = membersByWorkspace.get(wsId) ?? [];
-          if (
-            rows.length === 1 &&
-            rows[0].user_id === wsId &&
-            rows[0].role === "owner"
-          ) {
-            soloIds[wsId] = null;
-          }
-        }
-        return soloIds;
+        // Memoize the UTC YYYY-MM dedup key once per run so a step retry
+        // crossing a month boundary cannot emit a second notification.
+        return { soloIds, dedupKey: soloReconnectDedupKey() };
       },
     );
 
@@ -444,7 +421,8 @@ export async function cronWorkspaceSyncHealthHandler({
               reason: "installation-not-bound" as const,
             };
           };
-          const isSolo = ownerById !== null && f.workspaceId in ownerById;
+          const isSolo =
+            ownerScan !== null && Object.hasOwn(ownerScan.soloIds, f.workspaceId);
           const decision = await decideArm1Reconcile(service, f, isSolo);
           let didSync: boolean | undefined;
           if (decision.kind === "reconciled") {
@@ -549,7 +527,7 @@ export async function cronWorkspaceSyncHealthHandler({
             });
             // #14378 Part 2: notify verified solo owners on owner-actionable skips
             // so they can reconnect in Settings (deduplicated monthly per workspace).
-            if (shouldNotifySoloOwnerOnArm1Skip(isSolo, reason)) {
+            if (ownerScan !== null && shouldNotifySoloOwnerOnArm1Skip(isSolo, reason)) {
               await notifyInboxItem({
                 workspaceId: f.workspaceId,
                 userId: f.workspaceId,
@@ -558,7 +536,7 @@ export async function cronWorkspaceSyncHealthHandler({
                 title: SOLO_OWNER_RECONNECT_TITLE,
                 sourceRef: { path: SOLO_OWNER_RECONNECT_PATH },
                 deepLinkPath: SOLO_OWNER_RECONNECT_PATH,
-                dedupKey: soloReconnectDedupKey(),
+                dedupKey: ownerScan.dedupKey,
               });
             }
           }
