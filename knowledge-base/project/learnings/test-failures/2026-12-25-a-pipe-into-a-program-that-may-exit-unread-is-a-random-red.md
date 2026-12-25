@@ -68,6 +68,10 @@ weeks of `pull_request` runs that way (1,307 runs, 120 red legs) gave these thre
    on the final head. **Prevention:** ship's rule to batch every foreseeable commit before that run.
 6. **A `kill` on the run's process group left the runner alive,** because `timeout` puts it in a group of its own. Recovery:
    a TERM to the `timeout` process. **Prevention:** list the children after a stop.
+7. **A comment line that a fix added moved a line that another test names by number.** `boundary-prefix.test.sh` exempts single
+   lines as `<file>:<line>`, so it failed on every run. The review seats and the single suites did not show it. Recovery: the
+   entry now names line 870. **Prevention:** after a line is added to or removed from a file, search the tests for
+   `<file name>:<number>`.
 
 ## Related
 
