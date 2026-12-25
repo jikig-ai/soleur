@@ -901,11 +901,18 @@ the pointer resolver, the dispatch target, the emitted stage rows), but no run h
 sequence end to end.
 
 **First look for the hold issue** ("Before any replace, rehearse" in `inngest-server.md`). If one is open, stop before the
-preconditions. If a hold appears later, first let a running apply end. While the old server still exists (also after
-a run that refused or failed before it destroyed the server): first restore any lifted protection, then do procedure
-step 5 (`prd` must not stay admitted to the format path), then put `INNGEST_LUKS_ACTIVE_VOLUME_ID` back to its old
-value if step 1 deleted it. Once the old server is destroyed, finish the procedure (steps 4 to 6) and do not restore
-the old value: it names a volume that the new host does not have, and the next replacement host would refuse it.
+preconditions.
+
+If a hold appears later:
+
+- Step 3 has not replaced anything (not dispatched, or its run refused before the apply; a run that has not reached its
+  apply: cancel it first): restore any lifted protection, then do procedure step 5 (`prd` must not stay admitted to the
+  format path), then put `INNGEST_LUKS_ACTIVE_VOLUME_ID` back to its old value if step 1 deleted it.
+- The apply of step 3 has started: let it end, never cancel it. If it replaced the host, finish the procedure (steps 4
+  to 6) and do not restore the old value: it names a volume that the new host does not have, and the next replacement
+  host would refuse it.
+- The apply failed part way: stop and escalate, with the row that fits from the "State to dispatch matrix (after a
+  partial failure)" in `inngest-server.md`. Do not dispatch while the hold is open.
 
 ### Preconditions
 

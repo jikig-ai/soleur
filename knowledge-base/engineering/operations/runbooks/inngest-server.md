@@ -395,7 +395,7 @@ secret. When the read does not show whether the token is good, it refuses `verdi
    `relay-env-secret` again. A green `verify` does not prove that Doppler accepts the token.
 
    **If the relay itself fails, do not replace the token:** a relay that delivered nothing says nothing about the token.
-   Fix the relay first. The one exception is a replace that failed half way (step 3).
+   Fix the relay first.
 
    When the relay has reported its write, dispatch the op again. If it refuses with exit 3: stop, do not replace the token.
    The environment binding is at fault; fix it in a PR. If it refuses with exit 4, or with exit 5 and `rc=1`, dispatch once more.
@@ -407,34 +407,46 @@ secret. When the read does not show whether the token is good, it refuses `verdi
      step 2.
    - Otherwise the token is dead, and the owner replaces it once. The state has no lock, so keep this order:
 
-     **3a.** Stop all merges and dispatches. The stop ends only in 3e.
+     **3a.** Stop all merges and dispatches. Disarm auto-merge on every open PR that has it (the two commands are in
+     step 1 of "Freeze merges to `main`" in `bastion-host.md`; here without its path filter), and wait until the merge
+     queue is empty. The stop ends only in 3e; re-arm the PRs then.
 
-     **3b.** Check that nothing else can write the state. From the repository root (read-only):
+     **3b.** Check that nothing else can write the state. From the repository root (read-only), first note the start
+     time:
+
+     ```bash
+     S=$(date -u +%FT%TZ)
+     ```
+
+     Then run this loop. It prints every run that has not ended, and every run that ended after `S`:
 
      ```bash
      for w in $(grep -lE '^[[:space:]]*(group:.*terraform-apply-web-platform-host|(run: )?gh workflow run apply-(web-platform-infra|deploy-pipeline-fix)\.yml)' .github/workflows/*.yml) .github/workflows/inngest-link-flip.yml; do
-       gh run list --repo jikig-ai/soleur --workflow "${w##*/}" --limit 100 --json status,databaseId,workflowName --jq '.[] | select(.status != "completed")' || echo "READ FAILED: $w"
+       gh run list --repo jikig-ai/soleur --workflow "${w##*/}" --limit 100 --json status,updatedAt,databaseId,workflowName --jq ".[] | select(.status != \"completed\" or .updatedAt > \"$S\")" || echo "READ FAILED: $w"
      done
      ```
 
-     It reads every workflow that applies to this state or starts one that does; `inngest-link-flip.yml` is named because it
-     starts its apply from a script. The check is clear only when it prints nothing: a waiting or pending run counts, and
-     `READ FAILED` is not an empty answer. Not clear: wait until the run ends, then do 3b again. A run that waits for an
-     approval does not end by itself: ask the owner to reject or cancel it.
+     It reads every workflow that applies to this state or starts one that does; `inngest-link-flip.yml` is named
+     because it starts its apply from a script. The check is clear only when it prints nothing. If it prints a run, wait
+     until that run ends, then do 3b again with a new `S`; a run that waits for an approval does not end by itself, so
+     ask the owner to reject or cancel it. If it prints `READ FAILED`, repair the read, then do 3b again; if you cannot
+     repair it, stop and escalate.
 
      **3c.** Clear: the owner runs the two-loader form above at a terminal, with `-replace=` and `-target=` on
      `doppler_service_token.inngest_cutover_write`. Never without `-target` (it can replace the host), never with
      `-auto-approve`.
 
-     **3d.** At Terraform's prompt, do the check of 3b again before you answer. Not clear: answer no and go back to 3b, because
-     the plan on the screen is stale. Clear: answer yes only to 1 to add, 0 to change, 1 to destroy (0 to destroy if Doppler no
-     longer lists the token), on that address only. Any other plan: answer no and escalate.
+     **3d.** At Terraform's prompt, run the loop of 3b again with the same `S` before you answer: a run that ended since
+     then also makes the plan on the screen stale. Not clear: answer no and go back to 3b. Clear: answer yes only to 1
+     to add, 0 to change, 1 to destroy (0 to destroy if Doppler no longer lists the token), on that address only. Any
+     other plan: answer no and escalate.
 
      **3e.** The apply succeeds: the old key is dead. End the stop, re-run the relay, then dispatch the op again. If two
      dispatches refuse again, stop: the token is not the cause.
-     The apply fails: keep the stop, and do not run the relay. If Terraform says that it could not save the state, or left an
-     `errored.tfstate`, or if this is the second failure: stop and escalate, because another run can create a second live
-     token. Otherwise go back to 3b.
+
+     The apply fails: keep the stop, and do not run the relay. If Terraform says that it could not save the state, or
+     left an `errored.tfstate` (it holds live keys: never commit or send it), or if this is the second failure: stop and
+     escalate, because another run can create a second live token. Otherwise go back to 3b.
 <!-- lint-infra-ignore end -->
 
 The arm token stays minted and published until the revoke PR of #12158. No workflow exports it, and there is never a

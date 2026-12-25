@@ -4611,6 +4611,7 @@ rows = {
     "no-shell": not any("defaults" in x or "BASH_ENV" in (x.get("env") or {}) for x in (wf, job)),
     "check-keys": set(chk) == {"name", "if", "run"},
     "run-no-if": bool(run) and "if" not in run,
+    "only-users": [s for s in steps if NAME in str(s)] == [exp, chk],
     "one-runner": len(runners) == 1 and runners[0] is run,
     "auth-parity": len(auth) == 1 and len(auth[0]) == 2 and all(p in body for p in auth[0]),
 }
@@ -4630,6 +4631,7 @@ order|the steps run in the order CLI install, export, check, op run
 no-shell|neither the workflow nor the job sets a default shell or BASH_ENV
 check-keys|the check step has only name, if and run (no continue-on-error, no shell of its own)
 run-no-if|the op run step has no if:, so a refusal stops the job before it
+only-users|only the export and check steps name the write token (no step uses it before the check, none rebinds it)
 one-runner|exactly one step runs cutover-inngest.sh, the op run step
 auth-parity|the check body carries both auth patterns of read_cause in infra-credentials
 G3W_ROWS
@@ -5193,7 +5195,8 @@ _DISPATCHED=$((PASS + FAIL))
 # 1070 -> 1069 (-1) at the fix round of #14686: five D2-2 text rows are gone (the ternary, both if: rows, their non-vacuity row and the
 #   step-order row; the parsed wiring rows judge the same properties), and four are new (step order, no default shell, the runbook
 #   heading, the unquoted and spaced secrets spellings).
-_EXACT_FLOOR=1069
+# 1069 -> 1070 (+1) after the full panel of #14686: the row that only the export and check steps name the write token.
+_EXACT_FLOOR=1070
 if [[ "$_DISPATCHED" -lt "$_EXACT_FLOOR" ]]; then
   printf '\n[FATAL] anti-deletion floor: suite dispatched %d assertions, floor is %d — an assertion was removed or skipped.\n' "$_DISPATCHED" "$_EXACT_FLOOR" >&2
   echo ""
