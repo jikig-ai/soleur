@@ -44,7 +44,8 @@ None that anyone could see. The scripts of the production sign-in page held no a
 | agent | 2026-12-24T04:48:58Z | The gap is found while PR #14613 is reviewed, and #14616 is filed. |
 | agent | 2026-12-24T13:46:12Z | PR #14646 opened. |
 | agent | 2026-12-25T00:53:57Z | PR #14646 merged. |
-| agent | 2026-12-25T01:08:47Z | Release 0.480.0 is on both web servers. Sentry accepts a test load within the next minute. |
+| agent | 2026-12-25T01:08:47Z | Release 0.480.0 is on both web servers. |
+| agent | 2026-12-25T01:08:56Z (at the latest) | Sentry accepts the page-load trace of our own probe. |
 
 ## Participants and Systems Involved
 
@@ -73,11 +74,12 @@ PR #14646 moves the start to `instrumentation-client.ts`, which Next loads on ev
 
 Checked on 2026-12-25, after the release:
 
-- The live start check printed `present`. In the first minute after the deploy it had still printed `missing`.
-- One page load as our own probe sent one report. Sentry answered 200 without a rate limit. The report carried release `0.480.0` and went to the current organisation and project.
+- The live start check printed `present`. While the second server was still being updated, it had printed `missing`.
+- One page load as our own probe sent one page-load trace. Sentry answered 200 without a rate limit. The trace carried release `0.480.0` and went to the current organisation and project.
+- No test error was sent in production, because it would mail the team. That one error sends exactly one report is shown by the tests of PR #14646, not by a live error.
 - Two page loads as a visitor, after both servers had the release, sent nothing to Sentry, had no error and reacted to typing.
 
-Accepted by Sentry; storage was not read back.
+Accepted by Sentry; storage was not read back. The first real browser error, which should mail the team, will be the first proof of a stored report.
 
 An earlier visitor load, at 01:08:25Z, failed: two script files answered 404 and the page did not react. The second server was still being updated. The likely cause is how a release reaches two servers, which is older than PR #14646 (#14674).
 
