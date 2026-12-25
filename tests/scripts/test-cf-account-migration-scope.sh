@@ -757,8 +757,9 @@ mut_row "a workflow reads the arm token by an escaped name" A12-arm-token auto-l
 
 # The .github walk reads the repo root, which no row above replaces.
 mkdir -p "$WORK/walk/.github/actions/w" "$WORK/walk/.github/actions/infra-credentials"
-printf 'echo "$doppler_token_deploy_channel"\n' > "$WORK/walk/.github/actions/w/x.sh"
-for f in w/x.sh infra-credentials/y.sh; do printf 'echo "$doppler_token_inngest_arm"\n' >> "$WORK/walk/.github/actions/$f"; done
+for f in w/x.sh infra-credentials/y.sh; do
+  printf 'echo "$%s"\n' doppler_token_deploy_channel doppler_token_inngest_arm > "$WORK/walk/.github/actions/$f"
+done
 o="$(run_analyzer "$WFDIR" "$ACTION" "$WORK/walk")"
 if grep -q "^RED A12-token .*actions/w/x.sh: mentions DOPPLER_TOKEN_DEPLOY_CHANNEL outside a workflow" <<<"$o"; then ok "MUT a file beside the workflows names the token: A12-token RED"; else no "MUT a file beside the workflows names the token: stayed green ($(grep -m1 -E ' A12-token |^CRASH' <<<"$o"))"; fi
 if grep -q "^RED A12-arm-token .*actions/w/x.sh" <<<"$o" && grep -q "^RED A12-arm-token .*actions/infra-credentials/y.sh" <<<"$o"; then ok "MUT an action's script and the loader's own folder name the arm token: A12-arm-token RED"; else no "MUT an action's script and the loader's own folder name the arm token: stayed green ($(grep -m1 -E ' A12-arm-token |^CRASH' <<<"$o"))"; fi

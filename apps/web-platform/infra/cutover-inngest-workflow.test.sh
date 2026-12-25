@@ -4562,7 +4562,8 @@ G3W_TOKEN="dp.st.synthetic-write-token"
 G3W_MARK="stub-output-marker"
 cat > "$G3W_DIR/bin/timeout" <<'G3W_TIMEOUT'
 #!/bin/bash
-if [[ "$1 $2 $3 $4" != "-k 5 30 doppler" ]]; then echo "stub: unexpected bound" >&2; exit 1; fi
+cli=doppler
+if [[ "$1 $2 $3 $4" != "-k 5 30 $cli" ]]; then echo "stub: unexpected bound" >&2; exit 1; fi
 if [[ "$STUB_MODE" == timed-out ]]; then exit 124; fi
 shift 3
 STUB_BOUNDED=1 exec "$@"

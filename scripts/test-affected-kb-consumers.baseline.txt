@@ -224,7 +224,6 @@ plugins/soleur/test/ux-design-lead-output-path-guard.test.sh	knowledge-base/prod
 plugins/soleur/test/vendor-pin-integrity.test.sh	knowledge-base/engineering/policies/content-vendoring.md
 scripts/betterstack-emitter-read	knowledge-base/engineering/operations/runbooks/betterstack-log-query.md
 scripts/betterstack-emitter-read	knowledge-base/engineering/operations/runbooks/inngest-server.md
-scripts/betterstack-emitter-read	knowledge-base/project/specs/archive/20261113-090857-feat-one-shot-9927-d2-2-new-write-path/relay-inngest-write-token.sh
 scripts/cf-lb-predispatch-audit-check	knowledge-base/legal
 scripts/cf-lb-predispatch-audit-check	knowledge-base/legal/audits
 scripts/ci-draft-light	knowledge-base/engineering/operations/runbooks/cloud-scheduled-tasks.md
@@ -295,7 +294,6 @@ scripts/lib/infra-triggers.test.sh	knowledge-base/project
 scripts/lib/inngest-probe-row.test.sh	knowledge-base
 scripts/lib/inngest-probe-row.test.sh	knowledge-base/engineering/operations/runbooks/betterstack-log-query.md
 scripts/lib/inngest-probe-row.test.sh	knowledge-base/engineering/operations/runbooks/inngest-server.md
-scripts/lib/inngest-probe-row.test.sh	knowledge-base/project/specs/archive/20261113-090857-feat-one-shot-9927-d2-2-new-write-path/relay-inngest-write-token.sh
 scripts/lib/web2-relay-rows.test.sh	knowledge-base/engineering/operations/runbooks/betterstack-log-query.md
 scripts/lint-agents-compound-sync-unit	knowledge-base/engineering/operations/runbooks/compound-promote-runbook.md
 scripts/lint-agents-compound-sync-unit	knowledge-base/project
@@ -376,6 +374,7 @@ scripts/secret-scan-smoke-gate	knowledge-base
 scripts/secret-scan-smoke-gate	knowledge-base/engineering/operations
 scripts/sentry-events-dataset-pins	knowledge-base/engineering/architecture/decisions/ADR-119-luks-at-rest-for-the-live-workspaces-volume.md
 scripts/sentry-events-dataset-pins	knowledge-base/engineering/operations/runbooks/bastion-host.md
+scripts/sentry-events-dataset-pins	knowledge-base/engineering/operations/runbooks/inngest-server.md
 scripts/sentry-events-dataset-pins	knowledge-base/marketing/distribution-content
 scripts/sentry-uptime-billing-12911	knowledge-base/engineering/architecture/decisions/ADR-207-repo-write-boundary-harm-partition.md
 scripts/sentry-uptime-billing-12911	knowledge-base/operations/expenses.md
@@ -436,7 +435,6 @@ tests/scripts/cf-old-login-token-remint-bootstrap	knowledge-base/project/specs
 tests/scripts/git-data-root-token-census	knowledge-base/engineering/operations/runbooks/git-data-luks-cutover-5274.md
 tests/scripts/git-data-rung2-evidence-capture	knowledge-base/project/learnings
 tests/scripts/inngest-host-dark-gate	knowledge-base/engineering/operations/runbooks/inngest-server.md
-tests/scripts/inngest-host-dark-gate	knowledge-base/project/specs/archive/20261113-090857-feat-one-shot-9927-d2-2-new-write-path/relay-inngest-write-token.sh
 tests/scripts/inngest-host-shape-gate	knowledge-base/engineering/operations/runbooks
 tests/scripts/inngest-host-shape-gate	knowledge-base/engineering/operations/runbooks/apply-web-platform-infra-red-run.md
 tests/scripts/inngest-host-shape-gate	knowledge-base/engineering/operations/runbooks/cloudflare-account-migration.md
