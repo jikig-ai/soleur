@@ -218,7 +218,6 @@ export class RunnerPurgeWorkflow {
   }
 
   /** Writes the receipt in its own step and returns the result that is stored afterwards. */
-
   private async finish(
     step: WorkflowStepPort,
     tenantIdHash: string,
