@@ -271,7 +271,7 @@ if [ -z "$_expect_hits" ]; then ok "T1.10 no infra, script or workflow file name
 # as a failed runcmd item and the only off-box signal said the opposite of the truth. Found by the
 # loopback suite's first real execution, where all three mount arms did their work correctly
 # (device mounted, header written, canary intact) and still returned rc 1.
-_T12="$(mktemp -d)"; trap 'rm -rf "$_T12"' EXIT
+_T12="$(mktemp -d)"; _T16Y=""; trap 'rm -rf "${_T12:-}" "${_T16Y:-}"' EXIT
 {
   printf 'set -euo pipefail
 STAGE=luks_open
@@ -861,32 +861,41 @@ if printf '%s\n' "$_EM" | grep -cF '_em_mount=0' >/dev/null && printf '%s\n' "$_
 # on rc=32 only, failing closed on all non-32 exits, relative nodev sources, empty resolutions,
 # unmounted targets, and wrong-source top layers.
 _t116w_ok() {  # _t116w_ok <unitsec> <unitblock>
-  local unitsec="$1" unitblock="$2" _w_rc=0 _w_n="" _br_rc=0 _br_n=""
+  local unitsec="$1" unitblock="$2" _w_rc=0 _w_n="" _dd_rc=0 _dd_n="" _br_rc=0 _br_n=""
   _w_n="$(printf '%s\n' "$unitsec" | grep -vE '^[[:space:]]*#' | grep -cE '^[[:space:]]*Before=(.*[[:space:]])?mnt-data\.mount([[:space:]]|$)')" || _w_rc=$?
   [ "$_w_rc" -eq 0 ] && [ "$_w_n" -ge 1 ] || return 1
-  _br_n="$(printf '%s\n' "$unitblock" | grep -cE '^[[:space:]]*Before=[[:space:]]*$')" || _br_rc=$?
+  _dd_n="$(printf '%s\n' "$unitsec" | grep -vE '^[[:space:]]*#' | grep -cE '^[[:space:]]*DefaultDependencies=no[[:space:]]*$')" || _dd_rc=$?
+  [ "$_dd_rc" -eq 0 ] && [ "$_dd_n" -ge 1 ] || return 1
+  _br_n="$(printf '%s\n' "$unitblock" | grep -cE '^[[:space:]]*Before[[:space:]]*=[[:space:]]*\\?$')" || _br_rc=$?
   [ "$_br_rc" -eq 1 ] && [ "$_br_n" = "0" ]
 }
-if _t116w_ok "$_LUKS_OPEN_UNITSEC" "$_LUKS_OPEN_UNIT"; then
-  ok "T1.16w inngest-luks-open.service declares Before=mnt-data.mount in [Unit] with zero bare Before= resets"
+_w_dropin_rc=0
+_w_dropin_n="$(grep -cF 'inngest-luks-open.service.d' "$CLOUD_INIT")" || _w_dropin_rc=$?
+if _t116w_ok "$_LUKS_OPEN_UNITSEC" "$_LUKS_OPEN_UNIT" && [ "$_w_dropin_rc" -eq 1 ] && [ "$_w_dropin_n" = "0" ]; then
+  ok "T1.16w inngest-luks-open.service declares Before=mnt-data.mount + DefaultDependencies=no in [Unit] with zero bare Before= resets or drop-ins"
 else
-  no "T1.16w inngest-luks-open.service lost Before=mnt-data.mount in [Unit] or carries a bare Before= reset"
+  no "T1.16w inngest-luks-open.service lost Before=mnt-data.mount / DefaultDependencies=no in [Unit], or carries a bare Before= reset or drop-in (dropins=${_w_dropin_n})"
 fi
 # T1.16w2 mutation + must-PASS control through the same _t116w_ok helper.
 _w2_drop="$(printf '%s\n' "$_LUKS_OPEN_UNITSEC" | sed 's/ mnt-data\.mount//g')"
+_w2_nodd="$(printf '%s\n' "$_LUKS_OPEN_UNITSEC" | grep -vF 'DefaultDependencies=no')"
 _w2_reset="$(printf '%s\n      Before=\n' "$_LUKS_OPEN_UNIT")"
+_w2_sp_reset="$(printf '%s\n      Before =\n' "$_LUKS_OPEN_UNIT")"
 _w2_reorder="$(printf '%s\n' "$_LUKS_OPEN_UNITSEC" | sed 's/Before=.*/Before=mnt-data.mount inngest-redis.service local-fs.target/')"
 if ! _t116w_ok "$_w2_drop" "$_LUKS_OPEN_UNIT" \
+   && ! _t116w_ok "$_w2_nodd" "$_LUKS_OPEN_UNIT" \
    && ! _t116w_ok "$_LUKS_OPEN_UNITSEC" "$_w2_reset" \
+   && ! _t116w_ok "$_LUKS_OPEN_UNITSEC" "$_w2_sp_reset" \
    && _t116w_ok "$_w2_reorder" "$_LUKS_OPEN_UNIT"; then
-  ok "T1.16w2 mutation control: dropping mnt-data.mount or adding bare Before= fails _t116w_ok; reordered target list passes"
+  ok "T1.16w2 mutation control: dropping mnt-data.mount, DefaultDependencies=no, or adding bare 'Before='/'Before =' fails _t116w_ok; reordered target list passes"
 else
-  no "T1.16w2 MUTATION CONTROL FAILED: _t116w_ok did not discriminate dropped target / bare reset / reordered targets"
+  no "T1.16w2 MUTATION CONTROL FAILED: _t116w_ok did not discriminate dropped target / dropped DefaultDependencies / bare reset / reordered targets"
 fi
 
 # T1.16x1-x3: Extract ONLY the post-mount sub-window `_EM_MOUNT` from `$_EM` so pre-mount
 # mountpoint/findmnt/tail/readlink/fail tokens cannot vacuously satisfy the race-recovery checks.
 _EM_MOUNT="$(printf '%s\n' "$_EM" | awk '/_em_rc=0; mount "\$2" \|\| _em_rc=\$\?/{f=1} f&&/^        else$/{exit} f{print}')"
+_EM_RACE_IF='if [ "$_em_rc" -eq 32 ] && mountpoint -q "$2" && [ -n "$_em_src" ] && [ -z "$${_em_src##/*}" ] && [ -n "$_em_rs" ] && [ -n "$_em_rw" ] && [ "$_em_rs" = "$_em_rw" ] && [ -w "$2" ]; then'
 _em_race_ok() {  # _em_race_ok <post-mount-block>
   local code
   code="$(printf '%s\n' "$1" | grep -vE '^[[:space:]]*#' || true)"
@@ -896,19 +905,14 @@ _em_race_ok() {  # _em_race_ok <post-mount-block>
   if printf '%s\n' "$code" | grep -cE 'findmnt.*head -1' >/dev/null; then return 1; fi
   printf '%s\n' "$code" | grep -cF 'readlink -f -- "$_em_src"' >/dev/null || return 1
   printf '%s\n' "$code" | grep -cF 'readlink -f -- "$1"' >/dev/null || return 1
-  printf '%s\n' "$code" | grep -cF '[ "$_em_rc" -eq 32 ]' >/dev/null || return 1
-  printf '%s\n' "$code" | grep -cF 'mountpoint -q "$2"' >/dev/null || return 1
-  printf '%s\n' "$code" | grep -cF '[ -n "$_em_src" ]' >/dev/null || return 1
-  printf '%s\n' "$code" | grep -cF '[ -z "$${_em_src##/*}" ]' >/dev/null || return 1
-  printf '%s\n' "$code" | grep -cF '[ -n "$_em_rs" ]' >/dev/null || return 1
-  printf '%s\n' "$code" | grep -cF '[ -n "$_em_rw" ]' >/dev/null || return 1
-  printf '%s\n' "$code" | grep -cF '[ "$_em_rs" = "$_em_rw" ]' >/dev/null || return 1
+  # Exact whole-line &&-joined conditional match closes &&->|| flips and inline-comment bypasses.
+  printf '%s\n' "$code" | sed 's/^[[:space:]]*//' | grep -cxF "$_EM_RACE_IF" >/dev/null || return 1
   printf '%s\n' "$code" | grep -cF 'emit reopen_mount 0 n/a "$1 already mounted at $2 (raced)"' >/dev/null || return 1
   printf '%s\n' "$code" | grep -cF 'fail reopen_mount "$_em_rc" n/a' >/dev/null || return 1
   return 0
 }
 if [ -n "$_EM_MOUNT" ] && _em_race_ok "$_EM_MOUNT"; then
-  ok "T1.16x1 ensure_mount post-mount window satisfies all 7 fail-closed TOCTOU race conjuncts + tail -1 + readlink -f --"
+  ok "T1.16x1 ensure_mount post-mount window satisfies all 8 &&-joined fail-closed TOCTOU race conjuncts + tail -1 + readlink -f --"
 else
   no "T1.16x1 ensure_mount post-mount window failed to extract or is missing a required TOCTOU race conjunct"
 fi
@@ -921,23 +925,30 @@ else
 fi
 _x3_m1="$(printf '%s\n' "$_EM_MOUNT" | sed 's/\[ "\$_em_rc" -eq 32 \] && //')"
 _x3_m2="$(printf '%s\n' "$_EM_MOUNT" | sed 's/tail -1/head -1/')"
-_x3_m3="$(printf '%s\n' "$_EM_MOUNT" | sed 's/\[ -z "\$\${_em_src##\/\*}\" \] && //')"
+_x3_m3="$(printf '%s\n' "$_EM_MOUNT" | sed 's/\[ -z "\$\${_em_src##\/\*}" \] && //')"
 _x3_m4="$(printf '%s\n' "$_EM_MOUNT" | sed 's/\[ -n "\$_em_rs" \] && //')"
+_x3_m5="$(printf '%s\n' "$_EM_MOUNT" | sed 's/ && \[ "\$_em_rs" = "\$_em_rw" \]//')"
+_x3_m6="$(printf '%s\n' "$_EM_MOUNT" | sed 's/ && \[ -w "\$2" \]//')"
+_x3_m7="$(printf '%s\n' "$_EM_MOUNT" | sed 's/mountpoint -q "\$2" &&/mountpoint -q "\$2" ||/')"
 if [ -n "$_EM_MOUNT" ] \
    && ! _em_race_ok "$_x3_m1" \
    && ! _em_race_ok "$_x3_m2" \
    && ! _em_race_ok "$_x3_m3" \
-   && ! _em_race_ok "$_x3_m4"; then
-  ok "T1.16x3 mutation controls: dropping rc=32, swapping tail->head, dropping leading-'/' guard, or dropping -n _em_rs each fail _em_race_ok"
+   && ! _em_race_ok "$_x3_m4" \
+   && ! _em_race_ok "$_x3_m5" \
+   && ! _em_race_ok "$_x3_m6" \
+   && ! _em_race_ok "$_x3_m7"; then
+  ok "T1.16x3 mutation controls: dropping rc=32, tail->head, leading-'/', -n _em_rs, _em_rs=_em_rw, -w, or &&->|| each fail _em_race_ok"
 else
   no "T1.16x3 MUTATION CONTROL FAILED: _em_race_ok missed one or more TOCTOU guard deletions"
 fi
 
-# T1.16y1-y4: Unprivileged extracted-ensure_mount() behavioural driver (no sudo required).
+# T1.16y1-y8: Unprivileged extracted-ensure_mount() behavioural driver (no sudo required).
 # Extracts ensure_mount() verbatim from cloud-init-inngest.yml, renders Terraform's two escapes,
-# rebinds /etc/fstab into a temp fixture dir, and drives it with strict-argv PATH stubs to prove
-# runtime behaviour for benign rc=32 race, relative nodev source dev/dm-0, empty readlink -f,
-# and non-32 rc=2 while congruently mounted.
+# rebinds /etc/fstab into a temp fixture dir (asserting zero /etc/fstab survivors), and drives it
+# with strict-argv PATH stubs (logging any unexpected argv refusal to refusals.log) across benign
+# race, relative nodev dev/dm-0, empty readlink, non-32 rc=2, wrong absolute block device,
+# unmounted rc=32, stacked wrong-top, and read-only mountpoint.
 _T16Y="$(mktemp -d)"
 mkdir -p "${_T16Y:?}/bin" "${_T16Y:?}/mnt"
 : > "${_T16Y:?}/fstab"
@@ -946,44 +957,74 @@ printf '%s\n' "$_EM" \
   | sed -e 's/^      //' -e 's/\$\${/${/g' -e 's/%%{/%{/g' -e "s|/etc/fstab|${_T16Y}/fstab|g" \
   >> "${_T16Y:?}/em-driver.sh"
 printf 'ensure_mount /dev/mapper/inngest-redis "%s/mnt"\n' "${_T16Y:?}" >> "${_T16Y:?}/em-driver.sh"
-# Stubs with strict argv checks; systemctl daemon-reload creates the race marker file so
-# mountpoint -q returns 1 at T0 (fast path skipped) and 0 at T2 (post-mount re-verify).
-printf '#!/usr/bin/env bash\n[ "$#" -eq 1 ] && [ "$1" = "daemon-reload" ] || exit 64\n: > "${T16Y_MOUNTED_FLAG:?}"\nexit 0\n' > "${_T16Y:?}/bin/systemctl"
-printf '#!/usr/bin/env bash\n[ "$#" -eq 2 ] && [ "$1" = "-q" ] && [ "$2" = "${T16Y_MNT:?}" ] || exit 64\n[ -f "${T16Y_MOUNTED_FLAG:?}" ]\n' > "${_T16Y:?}/bin/mountpoint"
-printf '#!/usr/bin/env bash\n[ "$#" -eq 1 ] && [ "$1" = "${T16Y_MNT:?}" ] || exit 64\nexit "${T16Y_MOUNT_RC:?}"\n' > "${_T16Y:?}/bin/mount"
-printf '#!/usr/bin/env bash\n[ "$#" -eq 3 ] && [ "$1" = "-no" ] && [ "$2" = "SOURCE" ] && [ "$3" = "${T16Y_MNT:?}" ] || exit 64\nprintf "%%s\\n" "${T16Y_FINDMNT_OUT:-}"\n' > "${_T16Y:?}/bin/findmnt"
-printf '#!/usr/bin/env bash\n[ "$#" -eq 3 ] && [ "$1" = "-f" ] && [ "$2" = "--" ] || exit 64\nif [ "${T16Y_RL_EMPTY:-0}" = "1" ]; then exit 0; fi\ncase "$3" in\n  /dev/mapper/inngest-redis|dev/dm-0|/dev/dm-0) printf "/dev/dm-0\\n" ;;\n  *) printf "%%s\\n" "$3" ;;\nesac\n' > "${_T16Y:?}/bin/readlink"
+if grep -qF '/etc/fstab' "${_T16Y:?}/em-driver.sh"; then
+  no "T1.16y rebind failed: /etc/fstab survived in em-driver.sh"
+fi
+# Strict-argv stubs; any unexpected argv logs to refusals.log before exit 64 so no negative test
+# can silently pass via a stub refusal.
+printf '#!/usr/bin/env bash\nif [ "$#" -ne 1 ] || [ "$1" != "daemon-reload" ]; then echo "systemctl:$*" >> "${T16Y_REFUSALS:?}"; exit 64; fi\nif [ "${T16Y_NO_MOUNT:-0}" != "1" ]; then : > "${T16Y_MOUNTED_FLAG:?}"; fi\nexit 0\n' > "${_T16Y:?}/bin/systemctl"
+printf '#!/usr/bin/env bash\nif [ "$#" -ne 2 ] || [ "$1" != "-q" ] || [ "$2" != "${T16Y_MNT:?}" ]; then echo "mountpoint:$*" >> "${T16Y_REFUSALS:?}"; exit 64; fi\n[ -f "${T16Y_MOUNTED_FLAG:?}" ]\n' > "${_T16Y:?}/bin/mountpoint"
+printf '#!/usr/bin/env bash\nif [ "$#" -ne 1 ] || [ "$1" != "${T16Y_MNT:?}" ]; then echo "mount:$*" >> "${T16Y_REFUSALS:?}"; exit 64; fi\nexit "${T16Y_MOUNT_RC:?}"\n' > "${_T16Y:?}/bin/mount"
+printf '#!/usr/bin/env bash\nif [ "$#" -ne 3 ] || [ "$1" != "-no" ] || [ "$2" != "SOURCE" ] || [ "$3" != "${T16Y_MNT:?}" ]; then echo "findmnt:$*" >> "${T16Y_REFUSALS:?}"; exit 64; fi\nif [ -n "${T16Y_FINDMNT_OUT:-}" ]; then printf "%%b\\n" "${T16Y_FINDMNT_OUT}"; fi\n' > "${_T16Y:?}/bin/findmnt"
+printf '#!/usr/bin/env bash\nif [ "$#" -ne 3 ] || [ "$1" != "-f" ] || [ "$2" != "--" ]; then echo "readlink:$*" >> "${T16Y_REFUSALS:?}"; exit 64; fi\nif [ "${T16Y_RL_EMPTY:-0}" = "1" ]; then exit 0; fi\ncase "$3" in\n  /dev/mapper/inngest-redis|dev/dm-0|/dev/dm-0) printf "/dev/dm-0\\n" ;;\n  *) printf "%%s\\n" "$3" ;;\nesac\n' > "${_T16Y:?}/bin/readlink"
 chmod 0755 "${_T16Y:?}/bin/systemctl" "${_T16Y:?}/bin/mountpoint" "${_T16Y:?}/bin/mount" "${_T16Y:?}/bin/findmnt" "${_T16Y:?}/bin/readlink"
-_t16y_run() {  # _t16y_run <mount_rc> <findmnt_out> <rl_empty>
+_t16y_run() {  # _t16y_run <mount_rc> <findmnt_out> <rl_empty> [no_mount=0]
   rm -f "${_T16Y:?}/mounted"
   : > "${_T16Y:?}/fstab"
-  T16Y_MNT="${_T16Y}/mnt" T16Y_MOUNTED_FLAG="${_T16Y}/mounted" \
-  T16Y_MOUNT_RC="$1" T16Y_FINDMNT_OUT="$2" T16Y_RL_EMPTY="$3" \
+  : > "${_T16Y:?}/refusals.log"
+  T16Y_MNT="${_T16Y}/mnt" T16Y_MOUNTED_FLAG="${_T16Y}/mounted" T16Y_REFUSALS="${_T16Y}/refusals.log" \
+  T16Y_MOUNT_RC="$1" T16Y_FINDMNT_OUT="$2" T16Y_RL_EMPTY="$3" T16Y_NO_MOUNT="${4:-0}" \
   PATH="${_T16Y}/bin:$PATH" bash "${_T16Y}/em-driver.sh" 2>&1
 }
 _y_rc=0; _y_out="$(_t16y_run 32 "/dev/mapper/inngest-redis" 0)" || _y_rc=$?
-if [ "$_y_rc" -eq 0 ] && printf '%s\n' "$_y_out" | grep -cF '(raced)' >/dev/null; then
-  ok "T1.16y1 extracted ensure_mount converges on benign rc=32 race with congruent absolute top layer and emits (raced)"
+if [ "$_y_rc" -eq 0 ] && [ ! -s "${_T16Y:?}/refusals.log" ] && printf '%s\n' "$_y_out" | grep -cF '(raced)' >/dev/null; then
+  ok "T1.16y1 extracted ensure_mount converges on benign rc=32 race with congruent writable absolute top layer and emits (raced)"
 else
-  no "T1.16y1 extracted ensure_mount failed benign rc=32 race (rc=${_y_rc} out=${_y_out})"
+  no "T1.16y1 extracted ensure_mount failed benign rc=32 race (rc=${_y_rc} refusals=$(cat "${_T16Y:?}/refusals.log") out=${_y_out})"
 fi
 _y_rc=0; _y_out="$(_t16y_run 32 "dev/dm-0" 0)" || _y_rc=$?
-if [ "$_y_rc" -ne 0 ] && printf '%s\n' "$_y_out" | grep -cF 'stage=reopen_mount rc=32' >/dev/null; then
+if [ "$_y_rc" -ne 0 ] && [ ! -s "${_T16Y:?}/refusals.log" ] && printf '%s\n' "$_y_out" | grep -cF 'stage=reopen_mount rc=32' >/dev/null && printf '%s\n' "$_y_out" | grep -cF 'top=dev/dm-0' >/dev/null; then
   ok "T1.16y2 extracted ensure_mount fails closed on relative nodev source dev/dm-0 even when readlink -f resolves to /dev/dm-0"
 else
-  no "T1.16y2 extracted ensure_mount failed OPEN on relative nodev source dev/dm-0 (rc=${_y_rc} out=${_y_out})"
+  no "T1.16y2 extracted ensure_mount failed OPEN or misattributed relative dev/dm-0 (rc=${_y_rc} refusals=$(cat "${_T16Y:?}/refusals.log") out=${_y_out})"
 fi
 _y_rc=0; _y_out="$(_t16y_run 32 "/dev/mapper/inngest-redis" 1)" || _y_rc=$?
-if [ "$_y_rc" -ne 0 ] && printf '%s\n' "$_y_out" | grep -cF 'stage=reopen_mount rc=32' >/dev/null; then
+if [ "$_y_rc" -ne 0 ] && [ ! -s "${_T16Y:?}/refusals.log" ] && printf '%s\n' "$_y_out" | grep -cF 'stage=reopen_mount rc=32' >/dev/null && printf '%s\n' "$_y_out" | grep -cF 'top=/dev/mapper/inngest-redis' >/dev/null; then
   ok "T1.16y3 extracted ensure_mount fails closed when readlink -f -- returns empty (no '' = '' fail-open)"
 else
-  no "T1.16y3 extracted ensure_mount failed OPEN on empty readlink -f -- output (rc=${_y_rc} out=${_y_out})"
+  no "T1.16y3 extracted ensure_mount failed OPEN or misattributed empty readlink (rc=${_y_rc} refusals=$(cat "${_T16Y:?}/refusals.log") out=${_y_out})"
 fi
 _y_rc=0; _y_out="$(_t16y_run 2 "/dev/mapper/inngest-redis" 0)" || _y_rc=$?
-if [ "$_y_rc" -ne 0 ] && printf '%s\n' "$_y_out" | grep -cF 'stage=reopen_mount rc=2' >/dev/null; then
+if [ "$_y_rc" -ne 0 ] && [ ! -s "${_T16Y:?}/refusals.log" ] && printf '%s\n' "$_y_out" | grep -cF 'stage=reopen_mount rc=2' >/dev/null && printf '%s\n' "$_y_out" | grep -cF 'top=/dev/mapper/inngest-redis' >/dev/null; then
   ok "T1.16y4 extracted ensure_mount fails closed on non-32 exit rc=2 even while congruently mounted"
 else
-  no "T1.16y4 extracted ensure_mount failed OPEN on non-32 exit rc=2 while mounted (rc=${_y_rc} out=${_y_out})"
+  no "T1.16y4 extracted ensure_mount failed OPEN or misattributed non-32 rc=2 (rc=${_y_rc} refusals=$(cat "${_T16Y:?}/refusals.log") out=${_y_out})"
+fi
+_y_rc=0; _y_out="$(_t16y_run 32 "/dev/loop99" 0)" || _y_rc=$?
+if [ "$_y_rc" -ne 0 ] && [ ! -s "${_T16Y:?}/refusals.log" ] && printf '%s\n' "$_y_out" | grep -cF 'stage=reopen_mount rc=32' >/dev/null && printf '%s\n' "$_y_out" | grep -cF 'top=/dev/loop99' >/dev/null; then
+  ok "T1.16y5 extracted ensure_mount fails closed on wrong absolute block device /dev/loop99 (exercises _em_rs = _em_rw)"
+else
+  no "T1.16y5 extracted ensure_mount failed OPEN on wrong absolute block device (rc=${_y_rc} refusals=$(cat "${_T16Y:?}/refusals.log") out=${_y_out})"
+fi
+_y_rc=0; _y_out="$(_t16y_run 32 "" 0 1)" || _y_rc=$?
+if [ "$_y_rc" -ne 0 ] && [ ! -s "${_T16Y:?}/refusals.log" ] && printf '%s\n' "$_y_out" | grep -cF 'stage=reopen_mount rc=32' >/dev/null && printf '%s\n' "$_y_out" | grep -cF 'top=unmounted' >/dev/null; then
+  ok "T1.16y6 extracted ensure_mount fails closed when target is unmounted on rc=32"
+else
+  no "T1.16y6 extracted ensure_mount failed OPEN on unmounted rc=32 (rc=${_y_rc} refusals=$(cat "${_T16Y:?}/refusals.log") out=${_y_out})"
+fi
+_y_rc=0; _y_out="$(_t16y_run 32 '/dev/mapper/inngest-redis\n/dev/loop99' 0)" || _y_rc=$?
+if [ "$_y_rc" -ne 0 ] && [ ! -s "${_T16Y:?}/refusals.log" ] && printf '%s\n' "$_y_out" | grep -cF 'stage=reopen_mount rc=32' >/dev/null && printf '%s\n' "$_y_out" | grep -cF 'top=/dev/loop99' >/dev/null; then
+  ok "T1.16y7 extracted ensure_mount reads top layer (tail -1) on stacked wrong-over-right mount and fails closed"
+else
+  no "T1.16y7 extracted ensure_mount failed OPEN on stacked wrong-over-right mount (rc=${_y_rc} refusals=$(cat "${_T16Y:?}/refusals.log") out=${_y_out})"
+fi
+chmod 0555 "${_T16Y:?}/mnt"
+_y_rc=0; _y_out="$(_t16y_run 32 "/dev/mapper/inngest-redis" 0)" || _y_rc=$?
+chmod 0755 "${_T16Y:?}/mnt"
+if [ "$_y_rc" -ne 0 ] && [ ! -s "${_T16Y:?}/refusals.log" ] && printf '%s\n' "$_y_out" | grep -cF 'stage=reopen_mount rc=32' >/dev/null && printf '%s\n' "$_y_out" | grep -cF 'top=/dev/mapper/inngest-redis' >/dev/null; then
+  ok "T1.16y8 extracted ensure_mount fails closed when congruent mountpoint is not writable (exercises [ -w \"\$2\" ])"
+else
+  no "T1.16y8 extracted ensure_mount failed OPEN on read-only mountpoint (rc=${_y_rc} refusals=$(cat "${_T16Y:?}/refusals.log") out=${_y_out})"
 fi
 rm -rf "${_T16Y:?}"
 
@@ -1016,14 +1057,14 @@ rm -rf "${_T16Y:?}"
 # injection / FSM read) and G4.j (no envfile stager) asserted that counters of deleted roles are zero; the dead classifier arms and
 # counters went with them, so a reappearing site is UNCLASSIFIED (G4.b) or a direct write (G4.g3). Four assertions out.
 # Fix round (#10966): 100 -> 101, exact. G4.j returns as the first-boot stager cardinality pin (the FSM stager's own cardinality check retired with it).
-# Ref #13777: 101 -> 111, exact (closes 1 unit of pre-existing slack from #13634 where 102 ran against floor 101, plus +9 new assertions: T1.16w/w2 +2, T1.16x1-x3 +3, T1.16y1-y4 +4 -> 102 + 9 = 111).
+# Ref #13777: 101 -> 115, exact (closes 1 unit of pre-existing slack from #13634 where 102 ran against floor 101, plus +13 new assertions: T1.16w/w2 +2, T1.16x1-x3 +3, T1.16y1-y8 +8 -> 102 + 13 = 115).
 # Self-contained: bash builtins and this suite's own counters only. A floor that lives in a helper
 # is silenced by the same move that silences the arms it guards.
-if [ "$executed" -lt 111 ]; then
+if [ "$executed" -lt 115 ]; then
   fail=$((fail + 1))
-  printf 'FAIL - ANTI-VACUITY: only %s assertions ran, floor is 111. Arms were deleted, skipped, or the suite exited early.\n' "$executed" >&2
+  printf 'FAIL - ANTI-VACUITY: only %s assertions ran, floor is 115. Arms were deleted, skipped, or the suite exited early.\n' "$executed" >&2
 else
-  printf 'ok   - anti-vacuity floor: %s assertions ran (floor 111)\n' "$executed"
+  printf 'ok   - anti-vacuity floor: %s assertions ran (floor 115)\n' "$executed"
 fi
 
 echo ""
