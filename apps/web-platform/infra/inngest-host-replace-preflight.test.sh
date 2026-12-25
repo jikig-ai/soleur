@@ -343,22 +343,29 @@ static_viol() {
   if ! grep -qE '^[[:space:]]*case "\$-" in \*x\*\)' "$od/body.sh"; then printf 'VIOL:xtrace-refusal-missing\n'; fi
 }
 
-# scan_viol <github-dir>: who may read the two secrets, repo-wide (case-insensitive: Actions resolves
-# secret names case-insensitively, and secrets['name'] is a reader the dotted spelling would miss).
+# readers_of <github-dir> <secret name>: the sorted files that read it through the `secrets` context, comments included
+# (case-insensitive: Actions resolves secret names case-insensitively, and secrets['name'] or `secrets . name` is a reader
+# the plain dotted spelling would miss).
+readers_of() { grep -rIlEi "secrets([[:space:]]*\.[[:space:]]*|[[:space:]]*\[[^]]*)$2" "$1" 2>/dev/null | sed 's#.*/##' | sort | tr '\n' ' '; }
+# scan_viol <github-dir>: who may read the three secrets, repo-wide.
 scan_viol() {
   local gh="$1" f n
   [ -d "$gh/workflows" ] || { printf 'VIOL:scan-missing\n'; return 0; }
-  f="$(grep -rIlEi 'secrets(\.|\[[^]]*)doppler_token_inngest_arm' "$gh" 2>/dev/null | sed 's#.*/##' | sort | tr '\n' ' ')"
-  [ "$f" = "cutover-inngest.yml " ] || printf 'VIOL:arm-secret-readers\n'
-  f="$(grep -rIlEi 'secrets(\.|\[[^]]*)doppler_token_inngest_flip_read' "$gh" 2>/dev/null | sed 's#.*/##' | sort | tr '\n' ' ')"
-  # Zero readers, comments included: the repo secret is gone. The arm row above proves this same grep can find one.
+  # Live control: the write token has exactly one reader, found by the same function that must find none for the other two.
+  f="$(readers_of "$gh" doppler_token_inngest_cutover_write)"
+  [ "$f" = "cutover-inngest.yml " ] || printf 'VIOL:write-token-readers\n'
+  # Zero readers: no workflow has read the arm secret since the consumer PR of #12158, and its revoke is a later PR.
+  f="$(readers_of "$gh" doppler_token_inngest_arm)"
+  [ -z "$f" ] || printf 'VIOL:arm-secret-readers\n'
+  # Zero readers: the repo secret is gone.
+  f="$(readers_of "$gh" doppler_token_inngest_flip_read)"
   [ -z "$f" ] || printf 'VIOL:flip-read-secret-readers\n'
   # No workflow or action puts it back either (`gh secret set NAME`, or a REST write to actions/secrets/NAME).
   # Continued lines are joined first, so a wrapped `gh secret set` is read whole.
   # Decided on the output, not the exit status: under pipefail one unreadable file would hide a match.
   [ -z "$(grep -rhI '' "$gh" 2>/dev/null | sed -e ':a' -e '/\\$/{N;s/\\\n/ /;ba' -e '}' | grep -Ei 'gh[[:space:]]+secret[[:space:]]+set[^|;&]*doppler_token_inngest_flip_read|actions/secrets/doppler_token_inngest_flip_read')" ] || printf 'VIOL:flip-read-secret-set\n'
-  # Dynamic whole-context spellings reach either secret without naming it; no workflow uses them today.
-  n="$(grep -rIiEh 'tojson\(secrets\)|join\(secrets|secrets\[[[:space:]]*format\(' "$gh/workflows" "$gh/actions" 2>/dev/null | grep -vcE '^[[:space:]]*#')"
+  # Dynamic spellings reach any of them without naming it (an index that is not a quoted literal included); no workflow uses them today.
+  n="$(grep -rIiEh "tojson[[:space:]]*\([[:space:]]*secrets[[:space:]]*\)|join[[:space:]]*\([[:space:]]*secrets|secrets[[:space:]]*\[[[:space:]]*[^'[:space:]]" "$gh/workflows" "$gh/actions" 2>/dev/null | grep -vcE '^[[:space:]]*#')"
   [ "$n" = "0" ] || printf 'VIOL:dynamic-secrets\n'
   # A host replace of hcloud_server.inngest anywhere in .github/workflows or .github/actions other than the guarded job's file.
   f="$(grep -rIlE -e "-replace(=|[[:space:]]+)['\"]?[^[:space:]'\"]*hcloud_server\.inngest" "$gh/workflows" "$gh/actions" 2>/dev/null | sed 's#.*/##' | sort | tr '\n' ' ')"
@@ -522,7 +529,7 @@ if [ "${#FAILURES[@]}" -eq 0 ]; then
   mutate "$WF_REAL" g1m4 2 's/|| blind "read of INNGEST_CUTOVER_FLIP exit \${FLAG_RC}"/|| exit 0/'; m=$MUT;        need "$(rows "$m" m4)" 'BAD:get-fails' "G1 m4: present-key get failure exit 0 -> RED"
   mutate "$WF_REAL" g1m5 2 "/$S/a\\        env:\\n          ${SECRET_NAME}: ''"; m=$MUT;             need "$(static_viol "$m" m5)" 'VIOL:token-overwrite' "G1 m5: an empty env binding on the preflight step (shadows the loader's value) -> RED"
   mutate "$WF_REAL" g1m6 2 's/|| blind "names list exit \${NAMES_RC}"/|| exit 0/'; m=$MUT; need "$(rows "$m" m6)" 'BAD:names-rc1' "G1 m6: names-list error treated as absent -> RED"
-  mutate "$WF_REAL" g1m7 1 '$a\          X: ${{ secrets.'"$OLD_SECRET"' }}'; m=$MUT;    need "$(static_viol "$m" m7)" 'VIOL:residual-arm-reference' "G1 m7: a second reader of the arm secret -> RED"
+  mutate "$WF_REAL" g1m7 1 '$a\          X: ${{ secrets.'"$OLD_SECRET"' }}'; m=$MUT;    need "$(static_viol "$m" m7)" 'VIOL:residual-arm-reference' "G1 m7: a reader of the arm secret in the guarded workflow -> RED"
   mutate "$WF_REAL" g1m8 3 -e "$RNG{" -e "/jq -e 'type==\"object\" and length>0'/d" -e 's/^\( *\)1)$/\1*)/' -e '}'; m=$MUT; need "$(rows "$m" m8)" 'BAD:names-invalid-json' "G1 m8: jq non-zero treated as absent -> RED"
   mutate "$WF_REAL" g1m9 1 -e "$RNG{" -e '/^          set -uo pipefail$/a\          echo "${{ secrets.OTHER }}"' -e '}'; m=$MUT; need "$(static_viol "$m" m9)" 'VIOL:body-secrets-access' "G1 m9: another secrets access inside the body -> RED"
   mutate "$WF_REAL" g1m10 1 "$RNG{/case \"\$-\" in \*x\*)/d}"; m=$MUT;                           need "$(rows "$m" m10)" 'BAD:xtrace-refused' "G1 m10: xtrace refusal removed -> RED"
@@ -719,7 +726,15 @@ PYM
   MUTANTS_RUN=$((MUTANTS_RUN + 1)); need "$(static_viol "$m" m25)" 'VIOL:replace-job-unguarded' "G1 m25: a second job replacing the host with the space-separated -replace spelling -> RED"
   ghm="$SANDBOX/ghm"; assert_fixture_dir "$ghm"; mkdir -p "$ghm"; cp -r "$ROOT/.github/workflows" "$ghm/"; cp -r "$ROOT/.github/actions" "$ghm/"
   printf 'name: zz\non: workflow_dispatch\njobs:\n  j:\n    runs-on: ubuntu-latest\n    env:\n      X: ${{ secrets['"'"'doppler_token_inngest_arm'"'"'] }}\n    steps:\n      - run: "true"\n' > "$ghm/workflows/zz-arm.yml"
-  MUTANTS_RUN=$((MUTANTS_RUN + 1)); need "$(scan_viol "$ghm")" 'VIOL:arm-secret-readers' "G1 m19: a new workflow reading the arm secret (lowercase bracket spelling) -> RED"
+  MUTANTS_RUN=$((MUTANTS_RUN + 1)); need_only "$(scan_viol "$ghm")" 'VIOL:arm-secret-readers' "G1 m19: a new workflow reading the arm secret (lowercase bracket spelling) -> RED"
+  printf 'name: zz\non: workflow_dispatch\njobs:\n  j:\n    runs-on: ubuntu-latest\n    env:\n      X: ${{ secrets . DOPPLER_TOKEN_INNGEST_ARM }}\n    steps:\n      - run: "true"\n' > "$ghm/workflows/zz-arm.yml"
+  MUTANTS_RUN=$((MUTANTS_RUN + 1)); need_only "$(scan_viol "$ghm")" 'VIOL:arm-secret-readers' "G1 m19b: the arm secret read with spaces around the dot -> RED"
+  printf 'name: zz\non: workflow_dispatch\njobs:\n  j:\n    runs-on: ubuntu-latest\n    env:\n      X: ${{ secrets.DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE }}\n    steps:\n      - run: "true"\n' > "$ghm/workflows/zz-arm.yml"
+  MUTANTS_RUN=$((MUTANTS_RUN + 1)); need_only "$(scan_viol "$ghm")" 'VIOL:write-token-readers' "G1 m19c: a second workflow reading the write token, after the compliant first -> RED"
+  printf 'name: zz\non: workflow_dispatch\njobs:\n  j:\n    runs-on: ubuntu-latest\n    env:\n      X: ${{ toJSON( secrets ) }}\n    steps:\n      - run: "true"\n' > "$ghm/workflows/zz-arm.yml"
+  MUTANTS_RUN=$((MUTANTS_RUN + 1)); need_only "$(scan_viol "$ghm")" 'VIOL:dynamic-secrets' "G1 m19d: the whole secrets context with spaces inside toJSON( ) -> RED"
+  printf 'name: zz\non: workflow_dispatch\njobs:\n  j:\n    runs-on: ubuntu-latest\n    env:\n      X: ${{ secrets[inputs.name] }}\n    steps:\n      - run: "true"\n' > "$ghm/workflows/zz-arm.yml"
+  MUTANTS_RUN=$((MUTANTS_RUN + 1)); need_only "$(scan_viol "$ghm")" 'VIOL:dynamic-secrets' "G1 m19e: an unquoted index into the secrets context -> RED"
   rm -f "$ghm/workflows/zz-arm.yml"
   printf 'name: zz\non: workflow_dispatch\njobs:\n  j:\n    runs-on: ubuntu-latest\n    env:\n      X: ${{ secrets.DOPPLER_TOKEN_INNGEST_FLIP_READ }}\n    steps:\n      - run: "true"\n' > "$ghm/workflows/zz-flip.yml"
   MUTANTS_RUN=$((MUTANTS_RUN + 1)); need "$(scan_viol "$ghm")" 'VIOL:flip-read-secret-readers' "G1 m20: a new workflow reading the flip-read secret -> RED"
@@ -923,13 +938,13 @@ fi
 TOTAL=$((passes + fails))
 printf '\n== %d passed, %d failed (%d assertions, %d stubbed executions in the control, %d mutants)\n' "$passes" "$fails" "$TOTAL" "$CONTROL_ROWS" "$MUTANTS_RUN"
 # Anti-vacuity floors, reported with printf + exit so a neutered pass()/fail() cannot hide them.
-# Measured 2026-12-23 (#12158 PR 2). Raise both in the edit that adds a row.
-MIN_ASSERTIONS=119
+# Measured 2026-12-25 (#12158 consumer PR). Raise both in the edit that adds a row.
+MIN_ASSERTIONS=123
 if [ "$passes" -lt "$MIN_ASSERTIONS" ]; then
   printf 'FAIL: assertion floor: only %d assertions passed, floor %d\n' "$passes" "$MIN_ASSERTIONS" >&2
   exit 1
 fi
-MIN_MUTANTS=109
+MIN_MUTANTS=113
 if [ "$fails" -eq 0 ] && [ "$MUTANTS_RUN" -lt "$MIN_MUTANTS" ]; then
   printf 'FAIL: assertion floor: only %d mutants ran, floor %d\n' "$MUTANTS_RUN" "$MIN_MUTANTS" >&2
   exit 1

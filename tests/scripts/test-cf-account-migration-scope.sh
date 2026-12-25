@@ -19,9 +19,8 @@
 #       ONE reviewed job is mixed: MIXED_OK maps cutover-inngest.yml/cutover to the secrets it may
 #       reference beyond NARROW_SECRETS. It is mixed for more than op=backup: before its narrow load
 #       it installs Doppler and, for op=backup, makes a broad load (secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED);
-#       its webhook run step binds secrets.DOPPLER_TOKEN on every op; its two gated export steps bind
-#       secrets.DOPPLER_TOKEN_INNGEST_ARM and secrets.DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE on
-#       rollback and resume. MIXED_OK relaxes ONE condition for that job (the steps before the load);
+#       its webhook run step binds secrets.DOPPLER_TOKEN on every op; its one gated export step binds
+#       secrets.DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE on rollback and resume. MIXED_OK relaxes ONE condition for that job (the steps before the load);
 #       its secret list stays closed (NARROW_SECRETS plus its extras), every other condition holds, and
 #       it stays counted (A12-floor). A12-mixed-ok: each key is a NARROW_WANT row (so A12-narrow-set's
 #       exact multiset is the one source for the row), and each key's extras are EXACTLY the
@@ -273,13 +272,12 @@ NARROW_WANT = sorted([
 # The ONE reviewed mixed job, mapped to the secrets it may reference beyond NARROW_SECRETS. Before its
 # narrow load, cutover-inngest.yml/cutover installs Doppler and, for op=backup, makes a broad load
 # (secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED). It is mixed on more ops than backup: its webhook run step
-# binds secrets.DOPPLER_TOKEN on every op, and its two gated export steps bind
-# secrets.DOPPLER_TOKEN_INNGEST_ARM and secrets.DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE on rollback and
-# resume. MIXED_OK relaxes ONE condition of A12-narrow-jobs for it (the steps before the narrow load);
+# binds secrets.DOPPLER_TOKEN on every op, and its one gated export step binds
+# secrets.DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE on rollback and resume. MIXED_OK relaxes ONE condition of A12-narrow-jobs for it (the steps before the narrow load);
 # its secret list stays closed (NARROW_SECRETS plus exactly these extras) and every other condition
 # holds. A12-mixed-ok: each key is a reviewed NARROW_WANT row, and each key's extras are EXACTLY the
 # non-NARROW_SECRETS names that job references (an unused extra is RED too).
-MIXED_OK = {("cutover-inngest.yml", "cutover"): {"DOPPLER_TOKEN_INFRA_PRIVILEGED", "DOPPLER_TOKEN", "DOPPLER_TOKEN_INNGEST_ARM", "DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE"}}
+MIXED_OK = {("cutover-inngest.yml", "cutover"): {"DOPPLER_TOKEN_INFRA_PRIVILEGED", "DOPPLER_TOKEN", "DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE"}}
 NARROW_SECRETS = {
     "DOPPLER_TOKEN_DEPLOY_CHANNEL", "GITHUB_TOKEN", "RESEND_API_KEY", "SUPABASE_ACCESS_TOKEN",
     "BETTERSTACK_QUERY_HOST", "BETTERSTACK_QUERY_USERNAME", "BETTERSTACK_QUERY_PASSWORD",
