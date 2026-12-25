@@ -141,12 +141,17 @@ d=$(mkshim "0|")
 rc_is "R3e no row at all -> rc 0 (never fails the replace)" 0 "$(in_step "$d" "keyward_enroll_readback prd 4242 $SINCE 2 0")"
 have "R3e no row -> ::warning" "::warning title=keyward enroll readback::"
 if [[ "$(wc -l < "$d/count")" == 2 ]]; then _report "R3f polls exactly max_polls times" ok; else _report "R3f polls exactly max_polls times" bad "$(wc -l < "$d/count")"; fi
-# K2.6: a fake clock, not runner speed (#14559). `sleep` moves SECONDS by the interval plus a 200 s slow
-# read path, so in a 400 s budget (4 x 100 s) read 2 starts at 300 s and read 3 would start past the end.
+# K2.6: a fake clock, not runner speed (#14559): SECONDS moves READ_S per read and the interval per `sleep`. With
+# 125 s reads in a 10 x 30 s budget, reads start at 0 and 155 s and a third would start at 310 s, past the 300 s end.
+# shellcheck disable=SC2016  # expanded by the row's own shell
+CLOCK='sleep() { SECONDS=$(( SECONDS + $1 )); }; eval "real_$(declare -f kwrb_read)"; kwrb_read() { SECONDS=$(( SECONDS + READ_S )); real_kwrb_read "$@"; }'
 d=$(mkshim "0|")
-rc_is "R3g a slow read path still ends rc 0" 0 "$(in_step "$d" "sleep() { SECONDS=\$(( SECONDS + \$1 + 200 )); }; keyward_enroll_readback prd 4242 $SINCE 4 100")"
+rc_is "R3g a slow read path still ends rc 0" 0 "$(in_step "$d" "READ_S=125; $CLOCK; keyward_enroll_readback prd 4242 $SINCE 10 30")"
 if [[ "$(wc -l < "$d/count")" == 2 ]]; then _report "R3g no read starts past max_polls x interval_s" ok; else _report "R3g no read starts past max_polls x interval_s" bad "reads=$(wc -l < "$d/count")"; fi
 have "R3h the timeout warning counts the reads actually made, not max_polls (FR-F2)" "within 2 reads over "
+d=$(mkshim "0|")
+rc_is "R3g fast reads still end rc 0" 0 "$(in_step "$d" "READ_S=0; $CLOCK; keyward_enroll_readback prd 4242 $SINCE 4 100")"
+if [[ "$(wc -l < "$d/count")" == 4 ]]; then _report "R3g fast reads use every poll" ok; else _report "R3g fast reads use every poll" bad "reads=$(wc -l < "$d/count")"; fi
 # FR-Q2: a leading-zero interval is base-8 in bash arithmetic; refused as a bad budget.
 d=$(mkshim "0|")
 rc_is "R3i interval 08 refused rc 2 (enroll readback)" 2 "$(in_step "$d" "keyward_enroll_readback prd 4242 $SINCE 1 08")"

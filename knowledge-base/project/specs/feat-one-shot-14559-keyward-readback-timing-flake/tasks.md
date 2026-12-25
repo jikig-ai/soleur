@@ -14,9 +14,9 @@ plan: knowledge-base/project/plans/2026-12-25-fix-keyward-enroll-readback-timing
 
 ## 2. Verification
 
-- [x] 2.1 Suite ends `117 passed, 0 failed`
+- [x] 2.1 Suite ends `119 passed, 0 failed`
 - [x] 2.2 In a scratch directory outside the worktree, copy the library with its sibling `git-data-boot-signal-poll.sh`,
-      confirm 117 of 117 unmutated, then confirm Guard Contract rows 1 to 4 fail as listed
-- [ ] 2.3 `fixture-dir-operand-assert.test.sh` passes (last measured at 74 s)
+      confirm 119 of 119 unmutated, then confirm Guard Contract rows 1 to 4 fail as listed
+- [x] 2.3 `fixture-dir-operand-assert.test.sh` passes (71 of 71)
 - [ ] 2.4 Run the affected gate; CI's required `test` check is green on the pushed head, including `fixture-env-adoption`
 - [ ] 2.5 PR body says `Closes #14559`; diff outside `knowledge-base/project/` is the one test file

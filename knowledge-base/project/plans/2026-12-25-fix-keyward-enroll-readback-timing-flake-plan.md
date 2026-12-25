@@ -21,10 +21,10 @@ In `tests/scripts/test-keyward-enroll-readback.sh`, row R3g gives the readback l
 1 s of runner delay turns the count into 1. R3h checks the same count in the warning text and fails with it. The
 failure has removed unrelated PRs from the merge queue (runs 51158264226 and 51753993435).
 
-The fix runs these two rows on a fake clock. After the library is sourced, the script defines a `sleep` function
-that sleeps for no time and moves bash's `SECONDS` forward by the interval plus a 200 s slow read path. The library
-reads its deadline from `SECONDS`, so the count stays exactly 2 and no longer depends on runner speed. The headroom
-goes from 1 s to 299 s.
+The fix runs these rows on a fake clock. After the library is sourced, the script replaces `sleep` and wraps the
+library's `kwrb_read`, so bash's `SECONDS` moves by the interval per sleep and by a set number of seconds per read,
+and nothing waits. The library reads its deadline from `SECONDS`, so the count stays exactly 2 and no longer depends
+on runner speed. The headroom goes from 1 s to about 145 s. This is the form after review; see "Review amendment".
 
 ## User-Brand Impact
 
@@ -40,7 +40,7 @@ goes from 1 s to 299 s.
 |---|---|---|---|
 | A. Accept 1 or 2 reads, match R3h on the real count | no | no, for 1 or 2 | Rejected: a loop that always stops after read 1 passes |
 | B. Widen the budget | no (2 or 3) | yes | Rejected: same flake with more margin, and slower |
-| C. Fake clock | yes | only past 299 s of delay | **Chosen** |
+| C. Fake clock | yes | only past about 100 s of delay | **Chosen** |
 
 C also catches a bug today's rows miss: a deadline check that ignores the interval (`SECONDS < deadline`).
 The repo already fakes a bash clock this way in `tests/scripts/test-scratch-session.sh` (#14670, `EPOCHSECONDS`).
@@ -54,14 +54,21 @@ Ruled by CTO agent, 2026-12-25: design C, and delete the two leftovers in this P
   1. Replace the K2.6 comment, fixture line and R3g call:
 
      ```bash
-     # K2.6: a fake clock, not runner speed (#14559). `sleep` moves SECONDS by the interval plus a 200 s slow
-     # read path, so in a 400 s budget (4 x 100 s) read 2 starts at 300 s and read 3 would start past the end.
+     # K2.6: a fake clock, not runner speed (#14559): SECONDS moves READ_S per read and the interval per `sleep`. With
+     # 125 s reads in a 10 x 30 s budget, reads start at 0 and 155 s and a third would start at 310 s, past the 300 s end.
+     # shellcheck disable=SC2016  # expanded by the row's own shell
+     CLOCK='sleep() { SECONDS=$(( SECONDS + $1 )); }; eval "real_$(declare -f kwrb_read)"; kwrb_read() { SECONDS=$(( SECONDS + READ_S )); real_kwrb_read "$@"; }'
      d=$(mkshim "0|")
-     rc_is "R3g a slow read path still ends rc 0" 0 "$(in_step "$d" "sleep() { SECONDS=\$(( SECONDS + \$1 + 200 )); }; keyward_enroll_readback prd 4242 $SINCE 4 100")"
+     rc_is "R3g a slow read path still ends rc 0" 0 "$(in_step "$d" "READ_S=125; $CLOCK; keyward_enroll_readback prd 4242 $SINCE 10 30")"
+     if [[ "$(wc -l < "$d/count")" == 2 ]]; then _report "R3g no read starts past max_polls x interval_s" ok; else _report "R3g no read starts past max_polls x interval_s" bad "reads=$(wc -l < "$d/count")"; fi
+     have "R3h the timeout warning counts the reads actually made, not max_polls (FR-F2)" "within 2 reads over "
+     d=$(mkshim "0|")
+     rc_is "R3g fast reads still end rc 0" 0 "$(in_step "$d" "READ_S=0; $CLOCK; keyward_enroll_readback prd 4242 $SINCE 4 100")"
+     if [[ "$(wc -l < "$d/count")" == 4 ]]; then _report "R3g fast reads use every poll" ok; else _report "R3g fast reads use every poll" bad "reads=$(wc -l < "$d/count")"; fi
      ```
 
-     The R3g count line and the R3h line do not change. The delay is charged in `sleep` because a read runs in a
-     child process, which cannot move the parent's `SECONDS`.
+     The slow row (125 s reads, 10 x 30 s, the production interval) makes 2 reads. The fast row (0 s reads,
+     4 x 100 s) makes all 4, so a deadline that is too short fails too.
   2. Delete what this leaves unused: the `delay` line in the `mkshim` reader, and the inline `assert_fixture_dir`
      copy with its comment. Its only call was on the replaced fixture line.
 
@@ -81,7 +88,7 @@ None.
 - **Cut list:** none.
 - **Clock use:** `keyward_enroll_readback` reads only `SECONDS` and calls plain `sleep`, so a function defined after
   the library is sourced shadows it. Assigning to `SECONDS` is honoured and it keeps ticking from the new value.
-- **Measured on scratch copies (2026-12-25), worktree untouched:**
+- **Measured on scratch copies (2026-12-25) with the first version of the rows, before review:**
 
   | Run | Current rows | New rows |
   |---|---|---|
@@ -94,15 +101,25 @@ None.
   | Warning prints `max_polls` | FAIL (R3h) | FAIL (R3h) |
 
 - **Helper deletion:** in a scratch clone with the full edit, `plugins/soleur/test/fixture-dir-operand-assert.test.sh`,
-  which pins the inline copies, passed 71 of 71. `shellcheck` reports the same 8 findings before and after.
-- **Worst case:** if the library ever bypassed the fake (for example `command sleep`), R3g would really sleep for
-  about 300 s and then fail with reads=4. `max_polls` bounds the loop, so it cannot hang forever.
+  which pins the inline copies, passed 71 of 71. `shellcheck` reports the same 7 SC2015 notes before and after.
+- **Worst case:** if the library ever bypassed the fake (for example `command sleep`), the two
+  rows would really sleep for about 270 s and 300 s and R3g would fail. `max_polls` bounds the loop, so it cannot hang.
 - **Not checked:** the new rows on a CI runner, and `fixture-env-adoption` with the helper deleted (it ran past 55 s
   without a verdict). The PR's own CI run must show both green before merge.
 
 **Deepened on 2026-12-25.** Reviewers: CTO (design ruling and fault search) and code-simplicity. Both re-ran the
 mutations and found no mechanism to cut. Two acceptance criteria were tightened. Per-section research agents were not
 spawned: the change is about 20 lines in one shell test and was measured directly.
+
+## Review amendment (2026-12-25)
+
+The first version charged the slow time to `sleep`, so reads were free. Three review seats found the same gap: a
+deadline that ignores read time passed, and the old row would have caught it. Now the read is charged. Two smaller
+gaps closed with it: a deadline of `(max_polls - 1) x interval_s` (new fast row), and a check skipped at intervals of
+30 s or less (the slow row now uses the production interval). The final form passes 119 of 119.
+
+Still not caught, as on `main`: a check skipped only for failed reads or only before the last poll, a sleep longer
+than the interval, and `<=` for `<` (that read starts at the deadline, not past it).
 
 ## Out of Scope
 
@@ -114,8 +131,8 @@ spawned: the change is about 20 lines in one shell test and was measured directl
 
 ### Guard 1 — R3g and R3h, the poll deadline rows
 
-**Property.** `keyward_enroll_readback` starts no read past `max_polls x interval_s`, and its timeout warning reports
-the number of reads it made.
+**Property.** When every read answers with no matching row, `keyward_enroll_readback` starts no read past
+`max_polls x interval_s`, uses every poll that fits, and its timeout warning reports the number of reads it made.
 
 **Assembly.** The single poll loop in `keyward_enroll_readback` is the chokepoint: its one deadline check, its one
 `sleep`, and the one timeout warning after the loop.
@@ -124,14 +141,17 @@ the number of reads it made.
 
 | # | Mutation | Expected |
 |---|---|---|
-| 1 | Library: remove the deadline check | RED (R3g, R3h: reads=4) |
-| 2 | Library: always break after the first read | RED (R3g, R3h: reads=1) |
+| 1 | Library: remove the deadline check | RED (R3g, R3h: reads=10) |
+| 2 | Library: always break after the first read | RED (R3g, R3h, fast row: reads=1) |
 | 3 | Library: drop the interval from the check, so one extra read starts late | RED (R3g, R3h: reads=3) |
 | 4 | Library: print `max_polls` in the warning | RED (R3h only) |
-| 5 | Suite: fake `sleep` adds no slow-path time (`+ 0`) | RED (R3g, R3h: reads=4) |
-| 6 | Suite: slow path of 250 s instead of 200 s (allowed variation) | GREEN |
+| 5 | Library: give read time back to the deadline | RED (R3g, R3h: reads=10) |
+| 6 | Library: skip the check at intervals of 30 s or less | RED (R3g, R3h: reads=10) |
+| 7 | Library: deadline of `(max_polls - 1) x interval_s` | RED (fast row: reads=3) |
+| 8 | Suite: slow row with 0 s reads | RED (R3g, R3h: reads=10) |
+| 9 | Suite: 150 s reads instead of 125 s (allowed variation) | GREEN |
 
-All six were run on scratch copies with the results shown.
+All nine were run on scratch copies with the results shown; 5 to 7 on the suite cut after these rows.
 
 ## Scope Check
 
@@ -153,7 +173,7 @@ All six were run on scratch copies with the results shown.
 ### Split Assessment
 
 - Subsystems touched: 1 — `tests/scripts`
-- Planned files: 1 | Estimated changed lines: about 20 (4 added, 17 deleted)
+- Planned files: 1 | Estimated changed lines: about 26 (9 added, 17 deleted)
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
 - Recommendation: single PR
 
@@ -165,13 +185,13 @@ No cross-domain implications: a test-only change.
 
 ## Acceptance Criteria
 
-- [x] `bash tests/scripts/test-keyward-enroll-readback.sh` ends `117 passed, 0 failed`.
+- [x] `bash tests/scripts/test-keyward-enroll-readback.sh` ends `119 passed, 0 failed`.
 - [x] The R3g script defines the fake `sleep`, and no row in the suite uses a real delay:
       `grep -c '/delay"' tests/scripts/test-keyward-enroll-readback.sh` prints `0`.
-- [x] On a scratch copy of the library that passes 117 of 117 unmutated, Guard Contract rows 1 to 4 each fail exactly
+- [x] On a scratch copy of the library that passes 119 of 119 unmutated, Guard Contract rows 1 to 4 each fail exactly
       the rows the matrix names, with the read count it names, and no other row. (The library sources
       `git-data-boot-signal-poll.sh` from its own directory, so a copy without that file is red for the wrong reason.)
-- [ ] `bash plugins/soleur/test/fixture-dir-operand-assert.test.sh` passes (last measured at 74 s).
+- [x] `bash plugins/soleur/test/fixture-dir-operand-assert.test.sh` passes (71 of 71).
 - [ ] `git diff --name-only origin/main...HEAD -- ':!knowledge-base/project/'` prints only
       `tests/scripts/test-keyward-enroll-readback.sh`.
 - [ ] The PR body says `Closes #14559`.
