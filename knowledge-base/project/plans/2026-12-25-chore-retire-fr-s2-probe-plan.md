@@ -206,6 +206,10 @@ lookup also works for a `mint-failed` event: `reportEgressChainRefused` puts `co
 
 ### Corrections (commit B; the last two bullets ride commit A)
 
+Changed at review: the `egress-chain-measure.yml` clause and the injector-watch header comment were removed instead of reworded, the
+runbook text above was reworded further, and the runbooks `spawn-dead-letter-triage.md` (`dataset=errors`), `followthrough-convention.md`
+(the same rule) and `mu1-signup-workspace-verification.md` (the kept fork) were edited too.
+
 - Learning of 2026-12-24 (affected-test list): "Four more commits landed before anyone saw it:" becomes "Five more commits, two of
   them empty, landed before anyone saw it:". Session error 8: "so that token could not be revoked" becomes "so any token minted
   there could not be revoked", and the next sentence becomes "It would
@@ -306,19 +310,23 @@ the environment to exist.
 Between the merge and the apply the environment is unused and holds no secrets. If the apply is refused, it stays live, empty and
 protected, and the drift job lists both addresses as pending deletes, which is expected. Recovery: `apply-web-platform-infra-red-run.md`, section "Re-running". Never press a re-run button.
 
-**If the apply fails after the acknowledgement, whole or in part,** do not dispatch `manual-rerun`: a dispatch has no commit message, so
+**If the apply is red and `fr-s2-probe` does not read 404 (AC13), the destroy did not finish.** Do not dispatch `manual-rerun`: a dispatch has no commit message, so
 it cannot carry `[ack-destroy]` and stops at the guard again. Until the destroy finishes, every web-platform apply stops there. Recover
 with a fix PR that touches a push path, keeps both `-target` lines and carries the token on its own line. Never remove the two `-target`
 lines to unblock applies. Remove them and the two census entries only after `fr-s2-probe` reads 404 while `infra-privileged` reads 200,
 and quote both reads in the cleanup PR.
+
+**If the apply is red and it does read 404,** the destroy is done and a later step failed: follow the runbook and add no `[ack-destroy]`,
+which would approve any other pending delete.
 
 **A revert after the merge** must restore the `.tf` file first and the workflow in a later PR, after the apply has created the
 environment. Restoring both at once lets the workflow run against an environment that does not exist (#6780). The three secrets do not
 come back with a revert.
 
 **Do not re-run the old probe runs 51468034918 or 51358576317 after the destroy.** Such a run could recreate the environment
-unprotected. It would hold no secrets. This is inferred from the #6780 behaviour, not tested. GitHub allows a re-run for 30 days, so the
-cleanup PR waits until 30 days after the last probe run and repeats the 404 read.
+unprotected. It would hold no secrets. This is inferred from the #6780 behaviour, not tested. GitHub allows a re-run for 30 days after
+the first run (2026-12-23 for both), so repeat the 404 read on or after 2027-01-23. The cleanup PR does not wait for it. If that read is
+200, Terraform no longer manages the environment: delete it through the API, on its own typed go.
 
 ### Vendor-tier reality check
 
@@ -379,7 +387,7 @@ Write the rows of each guard before its code.
 ### Guard 1 — TR4: no workflow binds the retired environment
 
 **Property.** No top-level workflow file mentions `fr-s2-probe`, comments included, and every job's environment can be read from the
-file. Not seen: composite actions, scripts, other branches, and names put together at run time. (Widened at review: STR-1-r.)
+file. Not seen: composite actions, scripts, other branches, and names written with YAML escapes or put together at run time. (Widened at review: STR-1-r.)
 
 **Assembly.** One walk: every `*.yml` and `*.yaml` in `.github/workflows/` goes through `binderFindings`, which visits every entry of
 `jobs`. Each job reaches an environment in one of three ways, and all three are judged there: its own `environment:` (string or
@@ -399,7 +407,7 @@ expressions. First assert `binderFindings(base)` equals `[]`. Each row changes o
 | 5 | An allowlisted expression used in a third file, and in the other allowlisted file | RED |
 | 6 | `uses:` names another repository, or this repository at another ref | RED |
 | 7 | A file is not valid YAML | RED |
-| 8 | The name is in an API call in a `run:` step, or reaches a job through a merge key | RED |
+| 8 | The name is in an API call in a `run:` step, in a comment of an allowlisted file, or reaches a job through a merge key | RED |
 | 9 | An allowlisted file loses its exempt job (stale exemption) | RED |
 | 10 | `environment:` is a list, or a mapping without a string `name` | RED |
 | 11 | `jobs` is a list, or a job is a list or a scalar (today's scan skips these) | RED |
@@ -525,9 +533,11 @@ the deletion.
 ### Issue notes (phase 5)
 
 - **#13946:** tick the PR 2 line and, on the read-back, the `expires_on` line. Add one line for the later PR: remove both `-target`
-  lines and both census entries, only after `fr-s2-probe` reads 404 while `infra-privileged` reads 200, with both reads quoted, and no
-  earlier than 30 days after the last probe run. Never remove them to unblock applies: a partly failed destroy needs a fix PR that carries
-  `[ack-destroy]`, because a manual dispatch cannot.
+  lines and both census entries, only after `fr-s2-probe` reads 404 while `infra-privileged` reads 200, with both reads quoted.
+  Never remove them to unblock applies: a partly failed destroy needs a fix PR that carries
+  `[ack-destroy]`, because a manual dispatch cannot. Second line for #13946: do not re-run probe runs
+  51468034918 or 51358576317, which could recreate the environment without protection; read it again on or after 2027-01-23, and if it is
+  200, delete it through the API on its own typed go.
 - **#14393:** TS-7, TS-8 and the TR4 split are done. TS-E1, FR1-3 and FR1-5 remain for PR 3; TS-E1 names the same removed function as
   TS-7. Every other finding concerns only the deleted scripts, workflow or suite and is moot, the bootstrap `relay` comment of
   2026-12-18 included.

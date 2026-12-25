@@ -8,7 +8,8 @@
 // it on synthetic files, and one test runs it on the live `.github/workflows/`. A job reaches an environment
 // through its own `environment:`, an expression in that value, or a reusable workflow it calls. All three are
 // judged, and whatever cannot be read is a finding. Any other mention of the name in a file is a finding too, comments
-// included. Not seen: composite actions, scripts, other branches, and names put together at run time.
+// included. Not seen: composite actions, scripts, other branches, and names written with
+// YAML escapes or put together at run time.
 //
 // Test harness: bun:test (matches sibling tests in plugins/soleur/test/*.ts).
 
@@ -172,6 +173,16 @@ describe("binderFindings", () => {
     });
   }
 
+  // Comments count, and so do the two allowlisted files.
+  for (const { file, expression } of TEMPLATED_ALLOWLIST) {
+    for (const [kind, comment] of [["whole-line", "    # was"], ["trailing", "    timeout-minutes: 5 # was"]] as const) {
+      test(`${file}: the name in a ${kind} comment is a finding`, () => {
+        const text = workflow(exemptJob(expression), `${comment} ${RETIRED}\n`);
+        expect(findingsWith(file, text)).toEqual([`${file} (mention)`]);
+      });
+    }
+  }
+
   for (const { file } of TEMPLATED_ALLOWLIST) {
     test(`${file}: an exemption that no job uses is a finding`, () => {
       expect(findingsWith(file, workflow(CLEAN_JOB))).toEqual([`${file} (stale exemption)`]);
@@ -217,7 +228,10 @@ test("no live workflow names the retired environment, or hides which one it name
     .filter((name) => /\.ya?ml$/.test(name))
     .map((name): WorkflowFile => [name, readFileSync(resolve(WORKFLOWS_DIR, name), "utf8")]);
   // A second, unfiltered listing: whatever the filter above drops was not read.
-  expect(live.map(([name]) => name)).toEqual(readdirSync(WORKFLOWS_DIR));
+  expect(
+    live.map(([name]) => name),
+    "Every entry of .github/workflows must be a .yml or .yaml file, because this scan reads no other: move the listed entry elsewhere.",
+  ).toEqual(readdirSync(WORKFLOWS_DIR));
   expect(
     binderFindings(live),
     [

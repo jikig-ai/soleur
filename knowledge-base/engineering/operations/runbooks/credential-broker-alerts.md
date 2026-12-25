@@ -266,13 +266,14 @@ These events reach Sentry under `feature:egress-chain` but page nobody. Read the
   To find both for a production refusal, add `field=issue.id` to the events query, then read `conversationId` from the newest
   event, the repository, and its settings (keep the name out of issues and pull requests). The first command reads the
   newest event only. If its time is not the time of the refusal you are looking at, a later one replaced it: take the
-  `conversationId` at the right time from the second command, which lists the issue's events of the last 24 hours:
+  `conversationId` at the right time from the second command, which lists the issue's events between two UTC times. Set
+  them a minute before and after the refusal, because Sentry returns at most ten:
 
   ```bash
   doppler run -p soleur -c prd -- scripts/sentry-issue.sh --latest-event --redact <issue-id>
   doppler run -p soleur -c prd -- bash -c 'curl -sS -H "Authorization: Bearer $SENTRY_ISSUE_RO_TOKEN" \
-    "https://jikigai-eu.sentry.io/api/0/organizations/jikigai-eu/issues/$0/events/?statsPeriod=24h&full=true" \
-    | jq -r ".[] | [.dateCreated, .context.conversationId] | @tsv"' <issue-id>
+    "https://jikigai-eu.sentry.io/api/0/organizations/jikigai-eu/issues/$0/events/?start=$1&end=$2&full=true" \
+    | jq -r ".[] | [.dateCreated, .context.conversationId] | @tsv"' <issue-id> <YYYY-MM-DDTHH:MM:SS> <YYYY-MM-DDTHH:MM:SS>
   doppler run -p soleur -c prd -- bash -c 'psql "$DATABASE_URL_POOLER" -At -v ON_ERROR_STOP=1 -c "BEGIN TRANSACTION READ ONLY" -c "$0" -c "ROLLBACK"' \
     "SELECT w.repo_url, c.repo_url FROM public.conversations c JOIN public.workspaces w ON w.id = c.workspace_id WHERE c.id = '<conversationId>'"
   gh api "repos/<owner>/<repo>" --jq '{private, fork, forks_count, allow_forking}'

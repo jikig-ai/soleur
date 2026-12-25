@@ -47,6 +47,7 @@ run_health_dir: .soleur/runs/feat-one-shot-13946-retire-fr-s2-probe-20261225T104
 - The Terraform plan comment at 16698b70d2 has a "will be destroyed" line for each of the two addresses. AC9 is read again for the archive commit.
 
 ## Review Phase
+
 - Panel: 13 of 13 seats at 64d26958e8 (class code, tier none from the plan, design-risk no). P1 0, P2 2, P3 about 15 after dedup.
 - Structural cause: the binder test's checks were narrower than its header (STR-1, STR-3, SEC-2, CQ-5, TD-2; STR-2 and TD-1 for the file read). The structural-enumeration seat found it.
 - Coverage consult: three classes added after checking each one (the lookup reads another endpoint than the check, no revert order after the merge, no live record of the kept fork).
@@ -54,3 +55,6 @@ run_health_dir: .soleur/runs/feat-one-shot-13946-retire-fr-s2-probe-20261225T104
 - Rulings: CS-1-r, STR-1-r, ARCH-2-r. CTO spawns are used up (2 of 2).
 - Dropped: git-history F1 was wrong (both rows are in the new test). PERF-2 (parity file about 1% under its size limit) predates this PR, which improves it. STR-4 goes to the #14436 note.
 - Kept against CS-5: "two of them empty" in the review reference, because the #13946 line asks for it.
+- Fix round 1: 11 of 11 seats at 0daa622ca7, P1 0, P2 0, seven P3s after dedup; all first-panel findings closed.
+- Fixed after round 1: rows for comments and allowlisted files, a message on the directory check, recovery and re-read text in the plan, the dataset rule in `followthrough-convention.md`, and the event list in the broker runbook (Sentry returns at most ten events a page and ignores `per_page`, so the command now takes a time window).
+- Not changed: FR-CS-1 (the #13946 line asks for the newest-event command), FR-CS-2 (the filter stays, with a message), FR-STR-1 (YAML escapes are named in the test header as not seen), the snippet in the learning of 2026-10-29 (a dated record; the convention that links to it has the rule).
