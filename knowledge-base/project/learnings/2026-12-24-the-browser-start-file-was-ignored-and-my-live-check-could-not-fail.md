@@ -71,3 +71,7 @@ context. `next build` with its own `distDir` adds two lines to `tsconfig.json`: 
    same call as every push.
 7. **The first local browser check failed**, because the app refuses placeholder addresses in production. Recovery: values
    of the right shape. Prevention: the recipe above.
+8. **The first live check after the deploy ran while the second web server was still on the old build.** The page came up
+   dead: two script files answered 404. `DEPLOY=success` covers the first server only. Recovery: the checks were run again
+   after `verify-peer-deploy`, and passed. The gap itself is #14674. Prevention: the bullet on `verify-peer-deploy` in
+   `postmerge` Phase 5.

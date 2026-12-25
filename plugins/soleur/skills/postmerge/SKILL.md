@@ -283,6 +283,7 @@ Compare against expectations from the PR description and review. Flag if any fil
 **If UI changes exist:**
 
 1. Start the dev server if not running (or use the production URL if available)
+   - Against production, first wait until `verify-peer-deploy` in the run `ARM=` names has finished: `DEPLOY=success` covers one server, and a page from it can ask the other for scripts it lacks (404, dead page; #14674).
 2. Use Playwright MCP to navigate to affected pages
 3. Take screenshots of key states
 4. Check browser console for errors (especially CSP violations)

@@ -2,11 +2,11 @@
 title: "Browser error reports did not leave the browser in production"
 date: 2026-12-24
 incident_pr: 14646
-incident_window: "2026-09-03T14:31:56Z (first web release tag that contains the framework upgrade; probable start) → ongoing at the time of writing"
-recovery_at: "pending: the release that carries PR #14646"
+incident_window: "2026-09-03T14:31:56Z (first web release tag that contains the framework upgrade; probable start) → 2026-12-25T01:08:47Z (second web server on release 0.480.0)"
+recovery_at: "2026-12-25T01:08:47Z"
 suspected_change: "PR #7756, commit 2d5d19088f, upgrade to Next 16"
 brand_survival_threshold: single-user incident
-status: ongoing
+status: resolved
 triggers: []
 art_33_triggered: false
 art_34_triggered: false
@@ -25,7 +25,7 @@ Errors that only the browser sees were reported to nobody. The file that starts 
 
 ## Status
 
-ongoing. It ends with the release that carries PR #14646. The recovery time and the proof are added afterwards, under #14616.
+resolved with release 0.480.0, which carries PR #14646.
 
 ## Symptom
 
@@ -34,8 +34,8 @@ None that anyone could see. The scripts of the production sign-in page held no a
 ## Incident Timeline
 
 - **Start time (probable):** 2026-09-03T14:31:56Z, tag `web-v0.257.2`, the first web release tag that contains the upgrade. When that release went live was not read.
-- **End time (recovered):** pending
-- **Duration (MTTR):** pending
+- **End time (recovered):** 2026-12-25T01:08:47Z, when the release check for the second web server finished. The first server had the release by 01:07:19Z.
+- **Duration (MTTR):** about 112 days and 11 hours, counted from the probable start.
 
 | Actor | Time (UTC) | Action |
 |---|---|---|
@@ -43,6 +43,8 @@ None that anyone could see. The scripts of the production sign-in page held no a
 | agent | 2026-09-03T11:57:00Z | Upgrade to Next 16 lands (#7756). Its default build tool does not read the start file. |
 | agent | 2026-12-24T04:48:58Z | The gap is found while PR #14613 is reviewed, and #14616 is filed. |
 | agent | 2026-12-24T13:46:12Z | PR #14646 opened. |
+| agent | 2026-12-25T00:53:57Z | PR #14646 merged. |
+| agent | 2026-12-25T01:08:47Z | Release 0.480.0 is on both web servers. Sentry accepts a test load within the next minute. |
 
 ## Participants and Systems Involved
 
@@ -69,7 +71,15 @@ PR #14646 moves the start to `instrumentation-client.ts`, which Next loads on ev
 
 ## Recovery verification
 
-Pending. After the release, `bash apps/web-platform/scripts/assert-browser-sentry-start.sh --url https://app.soleur.ai` must print `present`, and one test load must be accepted by Sentry with the deployed release.
+Checked on 2026-12-25, after the release:
+
+- The live start check printed `present`. In the first minute after the deploy it had still printed `missing`.
+- One page load as our own probe sent one report. Sentry answered 200 without a rate limit. The report carried release `0.480.0` and went to the current organisation and project.
+- Two page loads as a visitor, after both servers had the release, sent nothing to Sentry, had no error and reacted to typing.
+
+Accepted by Sentry; storage was not read back.
+
+An earlier visitor load, at 01:08:25Z, failed: two script files answered 404 and the page did not react. The second server was still being updated. The likely cause is how a release reaches two servers, which is older than PR #14646 (#14674).
 
 ---
 
@@ -134,6 +144,7 @@ The second change of #14596 waits for these reports or for a server alert on `we
 
 | Issue | Action | Status |
 |---|---|---|
-| #14616 | Run the checks after the release, add the recovery time and its proof to this report, and set it to resolved. | open |
+| #14616 | Run the checks after the release, add the recovery time and its proof to this report, and set it to resolved. | done |
 | #14657 | Check regularly that Sentry still accepts browser reports. The build check cannot see that. | open |
 | #14658 | Close the smaller gaps left around browser error reports. | open |
+| #14674 | Stop a page opened during a release from losing its scripts. | open |
