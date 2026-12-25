@@ -2,6 +2,8 @@ import "./no-network.ts";
 
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 import { CALLBACK_DEADLINE_GRACE_MS } from "../../factory-orchestrator/contract/runner-wire.ts";
 import type { CallbackTransport } from "../src/callbacks.ts";
@@ -124,6 +126,10 @@ describe("D7 startup recovery", () => {
       store.completeIfRunning(row, { outcome: "succeeded", headSha: "a".repeat(40) }, now);
     }
     await first.stop();
+    // Without this index SQLite has no reason of its own to return the rows in deadline order.
+    const db = new DatabaseSync(join(dirs.stateDir, "runner.sqlite"));
+    db.exec("DROP INDEX ops_callback_pending");
+    db.close();
 
     const sent: string[] = [];
     const hanging: CallbackTransport = (req) =>
