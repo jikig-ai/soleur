@@ -137,10 +137,10 @@ export const APPROVED_COMMIT_UNAVAILABLE_MESSAGE =
 /** The abort landed AFTER the approval was consumed: the request is no longer saved, it is spent. The gate and the workflow handler use it. */
 export const APPROVAL_ABORTED_SPENT_DENY =
   "The session ended after the approval was used but before the action ran, so the action was not performed and that approval is spent. Do not retry unless the user asks; the action needs a new approval.";
-/** Workflow starts only: a new conversation does not have this tool, and of two identical calls the other one can have run. */
 /** What to do when a run may exist. The list the agent can read has no start time and no trigger. */
 export const WORKFLOW_CHECK_RUNS =
   "Read the recent runs with github_read_ci_status and tell the user what you find. A run you find can be an older one or one started another way: the list does not show when or how a run started, so give the user its link to check. Not finding a run does not prove that nothing started. Do not start the workflow again until the user decides.";
+/** Workflow starts only: a new conversation does not have this tool, and of two identical calls the other one can have run. */
 export const WORKFLOW_GRANT_MISSING_MESSAGE = `The approval could not be applied to this call, so this call started nothing. An identical call may have started a run. ${WORKFLOW_CHECK_RUNS}`;
 /** Follows every text that says an approved start did not happen; never one where a start may have happened. */
 export const WORKFLOW_APPROVAL_SPENT =

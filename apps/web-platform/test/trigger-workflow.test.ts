@@ -174,6 +174,16 @@ describe("a start without an approved commit (the approval flow did not run)", (
     expect(ops()).toEqual([["workflowRunUnconfirmed", { cause: "bad_shape", stage: "start", path: "legacy" }]]);
   });
 
+  test("an answer cut off after GitHub accepted the start: started, and the report keeps the fault", async () => {
+    const cut = Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" });
+    mockFetch.mockImplementation(async (url: string) =>
+      url.includes("/access_tokens")
+        ? res({ status: 201, body: { token: "ghs_test_token", expires_at: new Date(Date.now() + 3_600_000).toISOString() } })
+        : { ...res({ status: 200, body: started }), json: async () => { throw new TypeError("terminated", { cause: cut }); }, text: async () => { throw new TypeError("terminated", { cause: cut }); } });
+    expect(await settle(trigger())).toEqual({ kind: "started", result: { runId: null, status: "dispatched", url: null } });
+    expect(reportOp.mock.calls.map((c) => [c[0], c[1]])).toEqual([["workflowRunUnconfirmed", cut]]);
+  });
+
   test.each([
     ["another repository", "https://github.com/alice/other/actions/runs/200"],
     ["a repository that only starts with the name", "https://github.com/alice/my-repo-2/actions/runs/200"],
@@ -229,7 +239,7 @@ describe("the run's commit against the approved one", () => {
     expect(await go()).toEqual(unconfirmed);
     const [[op, fault, ctx]] = reportOp.mock.calls;
     expect([op, fault]).toEqual(["workflowRunUnconfirmed", reset]);
-    expect(ctx.extra).toMatchObject({ cause: "transport", stage: "read", path: "grant" });
+    expect(ctx.extra).toEqual({ cause: "transport", stage: "read", tries: 1, path: "grant" });
   });
 
   test("a read that hangs ends after ten seconds", async () => {

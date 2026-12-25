@@ -1,6 +1,6 @@
 /**
  * The workflow start behind `github_trigger_workflow` (#1928, #14595): one `workflow_dispatch` request, what its answer
- * means, and the read of the run GitHub named. Limited to 10 starts per session to prevent runaway loops.
+ * means, and the read of the run GitHub named. Limited to 10 starts per turn to prevent runaway loops.
  *
  * The approval checks (grant, second read of the branch or tag, session) are the handler's, in github-tools.ts.
  */

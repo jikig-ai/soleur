@@ -220,13 +220,13 @@ push handler does. All other callers are unchanged.
   `workflowRefSha`. The workflow case returns `{ repo, headSha }`; `create_pull_request` keeps `{ repo }`. The resolver is
   imported lazily, so the GitHub App code stays out of the module graph of every gate test. `agent-runner.ts` passes
   `installationId`; `cc-dispatcher.ts` passes `effectiveInstallationId`.
-- `gate-types.ts`: `resolveServerDerived(toolName, snapshot, signal?)`, optional because tests call it with two arguments;
+- `gate-types.ts`: `resolveServerDerived(toolName, snapshot, signal)`;
   the gate passes its session signal.
 - `gate-flow.ts`: a `WorkflowRefError` picks its text and report from one `Record` keyed by `code`:
 
 | Codes | Agent text (static) | Report |
 |---|---|---|
-| `ref_not_found` | "That is not a branch or tag name that can be used here. Nothing was started. Ask the user for the short name. A full refs/ path or a commit does not work." | `approval-invalid-input` (warn), `stage: "bind"` and `code` |
+| `ref_not_found` | "That is not a branch or tag name that can be used here. Nothing was started. If you passed a path that starts with refs/, heads/ or tags/, call once more with only the short name. Otherwise, ask the user for another branch or tag. A commit, or a tag that does not lead directly to a commit, does not work." | `approval-invalid-input` (warn), `stage: "bind"` and `code` |
 | `ref_ambiguous` | "A branch and a tag share this name. Nothing was started. Ask the user to rename one or choose another." | same |
 | `aborted` (or the session signal is aborted) | the existing session-ended text | none |
 | `no_installation`, `github_timeout`, `github_failed` | "GitHub could not be reached or did not give a usable answer. Nothing was started. Tell the user they can ask again in a few minutes. If it keeps failing, they should check the GitHub connection in Settings." | `approval-bind-failed` (error) with `code`, `stage`, `status` in `extra` (`describeError` drops the last two) |
@@ -262,14 +262,16 @@ Order on the grant path: grant, session limit, re-resolve, start, read back.
    The number of tries goes into the unconfirmed op.
 
 The answers are checked before use. The run id is a positive safe integer before it enters a path. The run's own id and
-`workflow_id` equal the returned id and the approved workflow, `head_sha` matches `COMMIT_SHA_RE`, and `status` is one of
-GitHub's published values. Otherwise the result is "not confirmed" (`bad_shape`). A link that is not an `https://github.com/`
+`workflow_id` equal the returned id and the approved workflow, and `head_sha` matches `COMMIT_SHA_RE`.
+Otherwise the result is "not confirmed" (`bad_shape`). A `status` that is not listed is shown as dispatched (T31). A link that is not an `https://github.com/`
 URL of the approved repository becomes `null`.
 
 New members of `GRANT_REFUSED_REASONS`: `ref_moved`, `ref_unverified`, both 409, both reported once as
 `approval-grant-refused`.
 
-**Texts when nothing was started and an approval was used.** Each is an opening plus one shared ending. The ending (CPO
+**Texts when nothing was started and an approval was used.** The review changed several of these texts (rulings P4, P5, T31);
+`server/github-tools.ts` and `server/approval/grants.ts` hold the final wording, and a refusal by GitHub has its own two
+endings there. Each is an opening plus an ending. The shared ending (CPO
 wording) is used only when no start request was accepted or left unanswered:
 
 > "The approval is spent, but the card still says this was released to you. Tell the user that no workflow was started. Do
@@ -290,7 +292,7 @@ wording) is used only when no start request was accepted or left unanswered:
 The existing `grant_missing` text sends the user to a new conversation; new conversations do not have this tool, so this
 tool gets its own text, without the shared ending, because of two parallel identical calls one can have used the approval:
 "The approval could not be applied to this call, so this call started nothing. An identical call may have started a run. Tell
-the user, and ask them to check the workflow's runs before asking again." The other three grant-checked
+the user, and ask them to check the workflow's runs before asking again." (now with the sentences of P5). The other three grant-checked
 tools keep theirs. The path without the approval flow uses the openings of the session limit and of the last four rows,
 without the ending.
 
@@ -299,7 +301,7 @@ without the ending.
 | Outcome | Said | Session slot |
 |---|---|---|
 | not sent, 3xx, or 4xx except 408 | not started | not charged |
-| sent without an answer, 5xx, 408 | "The workflow may or may not have started. Ask the user to check the workflow's runs. Do not call again until the user decides." | charged |
+| sent without an answer, 5xx, 408 | "The workflow may or may not have started. " and the sentences of P5 on reading the runs | charged |
 | accepted, but the answer could not be read | started, commit not confirmed (`bad_shape`) | charged |
 
 **Result of a start on the grant path:** `{ runId, status, url, runCommit, note }`. `runCommit` is the value GitHub returned.
@@ -327,12 +329,12 @@ is sent, the read-back finishes inside its bounds and its result stays visible i
 | `grant_missing`, `ref_moved`, `ref_unverified` | `approval-grant-refused` (warn, existing) | `reason`, `code`, `stage`, `status` |
 | session limit, not sent, 3xx, 4xx except 408 | `approval-workflow-not-started` (warn, new) | `cause` (`session_limit`, `not_sent`, `refused`), `status`, `path` (`grant`, `legacy`) |
 | unknown outcome, unreadable answer, unreadable run | `approval-workflow-run-unconfirmed` (warn, new) | `cause`, `stage` (`start`, `read`), `status`, `tries`, `path` |
-| another commit | `approval-workflow-commit-differs` (error, new) | none |
+| another commit | `approval-workflow-commit-differs` (error, new) | `runId` |
 
 Start-stage causes are reported on both paths. The "Workflow dispatched" line moves to WARN, because lower levels are not
-shipped, and carries `workflowId`, `runId`, `outcome` and `path` only.
+shipped, and carries `runId`, `outcome` and `path` only (L5).
 
-The tool description of `ref` says "short branch or tag name, for example main; not a full refs/ path and not a commit". The
+The tool description of `ref` says "short branch or tag name, for example main; not a path that starts with refs/, heads/ or tags/, and not a commit". The
 tool description adds "If an earlier start has no recorded result, read the workflow's runs before asking again."
 
 ### 5. Card, inbox and requests made before the release
@@ -858,7 +860,7 @@ in would widen a change that needs a narrow review.
 - [ ] AC7. After a start on the grant path the tool result reports same, different or not confirmed, from the run GitHub
       named. `trigger-workflow.ts` no longer reads a list of runs on any path. A difference emits one `approval-workflow-commit-differs` at error level.
 - [ ] AC8. The card shows the full commit and the agreed texts; the inbox line shows the short commit. A finished request
-      from before the release shows "Not recorded" and the old texts (`render.test.ts`).
+      from before the release shows "Not recorded" (`render.test.ts`).
 - [ ] AC9. A pending request from before the release shows no Approve button on a freshly loaded landing page and raises no
       `approval-landing-unverifiable`. A pending or approved one sends no card on reconnect. An approved one keeps Revoke on
       its landing page (`landing-page.test.tsx`, `reattach-redaction.test.ts`).

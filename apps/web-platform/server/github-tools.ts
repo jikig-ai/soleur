@@ -662,7 +662,7 @@ export function buildGithubTools(opts: BuildGithubToolsOpts): BuildGithubToolsRe
   const triggerWf = tool(
     "github_trigger_workflow",
     "Trigger a workflow_dispatch event on the connected repository. " +
-      "Requires the workspace Owner's approval. Rate limited to 10 triggers per session. " +
+      "Requires the workspace Owner's approval. Rate limited to 10 triggers per turn. " +
       "Use github_read_ci_status first to find workflow IDs. " +
       "If an earlier start has no recorded result, read the workflow's runs before asking again.",
     {

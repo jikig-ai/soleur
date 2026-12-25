@@ -230,7 +230,7 @@ export const APPROVAL_OPS = {
   /**
    * An execution grant was refused at a tool handler (the approval flow ran in the session but the handler could not
    * match what the Owner approved): the action was NOT performed. `extra.reason` is one of GRANT_REFUSED_REASONS (with a
-   * closed `code`, `stage` and `status` for `ref_moved` and `ref_unverified`) and `extra.tool` is the tool; the approval id is not known to the handler. Low volume (a refusal is an abnormal path).
+   * closed `code`, `stage` and `status` for `ref_moved` and `ref_unverified`; for stage `unexpected` the code is that of the fault itself) and `extra.tool` is the tool; the approval id is not known to the handler. Low volume (a refusal is an abnormal path).
    */
   grantRefused: {
     op: "approval-grant-refused",

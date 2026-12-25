@@ -215,6 +215,7 @@ describe("refused before the start", () => {
       status: 409,
     });
     expect(ops()).toEqual([["grantRefused", { reason: "ref_unverified", ...detail }]]);
+    expect(m.op.mock.calls[0][1]).toBe("stage" in detail && detail.stage === "unexpected" ? err : null);
     nothing(s);
   });
 

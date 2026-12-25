@@ -1,7 +1,7 @@
 # Decision challenges: feat-one-shot-14595-workflow-approval-commit-sha
 
-Plan: `knowledge-base/project/plans/2026-12-25-feat-bind-workflow-approval-to-commit-plan.md`. One CTO spawn (T1 to T14 in
-one batch, T15 to T30 after the reviews in the same agent), one CLO spawn, one CPO spawn, all on 2026-12-25.
+Plan: `knowledge-base/project/plans/2026-12-25-feat-bind-workflow-approval-to-commit-plan.md`. Two CTO spawns (T1 to T30
+for the plan and its reviews, T31 to T38 for the code review), and the CLO and CPO spawns behind the L and P rows, all on 2026-12-25.
 
 ## Decision Classes
 
@@ -90,5 +90,10 @@ Not taken in the first fix round (`68c7ccf57a..6f1058ba1c`), with the reason:
 - Start times in `github_read_ci_status`: the text now says that the list has none; a change of that tool is separate work.
 - The reporting fields stay in `extra` and are not Sentry tags: no alert rule selects on them yet (issue 14689 owns the rule).
 - The waiting text names the commit rule for a workflow start only: the push text predates this change.
-- Merging the two reads of the store and a second 5xx branch (simplicity seat, optional): no behaviour change, and mutation rows
-  point at those lines.
+- Simplifications without a change of behaviour (R2 two card props, R3 the flag in `denyAborted`, R5 the 5xx branch, R6 and S3
+  the deny record, R7 and S6 the slot release, S2 the two deadline races): each reads clearly as it is, and mutation rows
+  anchor on R3 and R7.
+- Untyped test doubles (TS-5): the type check covers the code they stand for.
+- The workspace on the refusal reports of the other three tools (PAT-11): those reports predate this change.
+- The error wrapper around the workflow handler (GH-2): same answer as for the second wrapper above.
+- Layer names in the plan's failure modes (rest of OBS-7): each row names its op and its Sentry route.
