@@ -463,6 +463,14 @@ AFFECTED_APPS_WEB_PLATFORM_SCRIPTS_BUILDKIT_CACHE_AB_TEST_SH_PATHS=(
   "apps/web-platform/scripts/buildkit-cache-ab.test.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
+
+# apps/web-platform/scripts/assert-browser-sentry-start.test.sh (#14616): besides its own check and the
+# Dockerfile it greps every client source file of the app for a second reader of the DSN, so the app tree is
+# its scope. It takes a few seconds.
+AFFECTED_APPS_WEB_PLATFORM_SCRIPTS_ASSERT_BROWSER_SENTRY_START_TEST_SH_PATHS=(
+  "apps/web-platform/"
+  "scripts/lib/test-affected-paths.sh"
+)
 AFFECTED_CLAUDE_HOOKS_IAC_PLAN_WRITE_GUARD_TEST_SH_PATHS=(
   ".claude/hooks/iac-plan-write-guard.test.sh"
   ".claude/settings.json"  # .claude/hooks/iac-plan-write-guard.test.sh:235
@@ -1704,6 +1712,7 @@ AFFECTED_PLUGINS_SOLEUR_PATHS=(
   ".github/workflows/workspaces-luks-recut.yml"  # plugins/soleur/test/terraform-target-parity.test.ts + web-host-escrow-preflight-census.test.ts (#13782)
   "apps/web-platform/infra/webhook-tls.tf"  # plugins/soleur/test/terraform-target-parity.test.ts BRIDGE_REACHED (#13782)
   "apps/web-platform/infra/factory-runner-heartbeat.tf"  # heartbeat-reprovision-parity / terraform-target-parity discover it over infra/*.tf (#14504)
+  ".github/workflows/web1-mgmt-failover.yml"  # plugins/soleur/test/terraform-target-parity.test.ts MAIN_ROOT_TF_WORKFLOWS (Ref #14081)
   ".github/workflows/apply-deploy-pipeline-fix.yml"  # plugins/soleur/test/ship-deploy-pipeline-fix-gate.test.ts:24
   ".github/actions/notify-ops-email/action.yml"  # plugins/soleur/scripts/admin-merge-ready.test.sh:345
   ".devin/config.json"  # plugins/soleur/skills/constraint-scaffold/test/bite-proof.test.sh:286
@@ -4635,17 +4644,6 @@ AFFECTED_SCRIPTS_REQUIRED_CHECK_SINGLE_HOP_14320_PATHS=(
   "scripts/lib/test-affected-paths.sh"
 )
 
-# scripts/serial-source-ready-14252 (#14252, Guard 3) — the probe suite drives the probe through a stub gh; the probe
-# imports regen's qualifying_runs/drift_violations and runs regen per window, and regen reads both workflows' matrices.
-AFFECTED_SCRIPTS_SERIAL_SOURCE_READY_14252_PATHS=(
-  ".github/workflows/ci.yml"
-  ".github/workflows/main-health-monitor.yml"
-  "scripts/followthroughs/serial-source-ready-14252.sh"
-  "scripts/followthroughs/serial-source-ready-14252.test.sh"
-  "scripts/regenerate-shard-manifest.py"
-  "scripts/lib/test-affected-paths.sh"
-)
-
 # scripts/live-verify-runner-pin-13706 (#13706, Guard 2) — the probe suite pins the probe's argv, its harness-step
 # name and its runner label; the release workflow is where those literals come from.
 AFFECTED_SCRIPTS_LIVE_VERIFY_RUNNER_PIN_13706_PATHS=(
@@ -5625,17 +5623,6 @@ AFFECTED_SCRIPTS_FOLLOWTHROUGHS_PARKED_GREEN_SYNTHESIS_11362_PATHS=(
   "knowledge-base/marketing/distribution-content/2026-11-19-first-we-made-green-mean-something.md"
   "scripts/lib/test-affected-paths.sh"               # THIS FILE
 )
-AFFECTED_SCRIPTS_FOLLOWTHROUGHS_SSH_PQ_KEX_13771_PATHS=(
-  "scripts/followthroughs/ssh-pq-kex-13771.sh"
-  "scripts/followthroughs/ssh-pq-kex-13771.test.sh"
-  "apps/web-platform/infra/lib/apt-bounded.sh"
-  "apps/web-platform/infra/scripts/jump-dial-probe.sh"
-  ".github/workflows/web-platform-release.yml"
-  ".github/workflows/apply-web-platform-infra.yml"
-  ".github/workflows/bastion-host-replace.yml"
-  ".github/workflows/jump-dial-probe.yml"
-  "scripts/lib/test-affected-paths.sh"               # THIS FILE
-)
 AFFECTED_PLUGINS_SOLEUR_TEST_CLOUDFLARE_PQC_GUARD_TEST_SH_PATHS=(
   "plugins/soleur/test/cloudflare-pqc-guard.test.sh"
   "apps/web-platform/infra/cloudflare-settings.tf"
@@ -6311,6 +6298,7 @@ AFFECTED_SCRIPTS_BOOTSTRAP_CUSTOMER_GITHUB_APP_PATHS=(
   "scripts/bootstrap-customer-github-app.sh"
   "scripts/bootstrap-customer-github-app.test.sh"
   "scripts/customer-dpa-register-guard.sh"
+  "scripts/lib/bearer-curl.sh"
   "apps/web-platform/infra/github-app-customer-manifest.json"
   "apps/web-platform/server/github/customer-bindings.ts"
   "apps/web-platform/server/github/gate-a-binding-records.json"
@@ -6323,6 +6311,15 @@ AFFECTED_SCRIPTS_BOOTSTRAP_CUSTOMER_GITHUB_APP_PATHS=(
 AFFECTED_SCRIPTS_RESTRICT_OPS_GITHUB_APP_PATHS=(
   "scripts/restrict-ops-github-app.sh"
   "scripts/restrict-ops-github-app.test.sh"
+  "scripts/lib/bearer-curl.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# scripts/ops-github-app-webhook-align (#14427, ADR-350): Tier-B ops App webhook-secret
+# alignment parity (bc_curl, canonical origin pinning, bounded 401 retry, strict ops partition).
+AFFECTED_SCRIPTS_OPS_GITHUB_APP_WEBHOOK_ALIGN_PATHS=(
+  "scripts/ops-github-app-webhook-align.sh"
+  "scripts/ops-github-app-webhook-align.test.sh"
   "scripts/lib/bearer-curl.sh"
   "scripts/lib/test-affected-paths.sh"
 )
@@ -6391,5 +6388,37 @@ AFFECTED_PLUGINS_SOLEUR_SKILLS_REVIEW_TEST_SEAT_GUARD_LIVE_EVIDENCE_TEST_SH_PATH
   "plugins/soleur/skills/review/test/seat-guard-live-evidence.test.sh"
   "plugins/soleur/scripts/run-health-emit.sh"
   "plugins/soleur/skills/one-shot/references/run-health-schema.md"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# tests/scripts/test-command-manifest.sh (Ref #14081, Vehicle 4 management failover prerequisite)
+AFFECTED_TESTS_SCRIPTS_COMMAND_MANIFEST_PATHS=(
+  "scripts/lib/command-manifest.py"
+  "tests/scripts/fixtures/command-manifest-vectors.json"
+  "tests/scripts/test-command-manifest.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# tests/scripts/test-web1-mgmt-failover-gate.sh (Ref #14081, Vehicle 4 management failover prerequisite)
+AFFECTED_TESTS_SCRIPTS_WEB1_MGMT_FAILOVER_GATE_PATHS=(
+  "tests/scripts/lib/web1-mgmt-failover-gate.sh"
+  "tests/scripts/lib/plan-gate-preamble.sh"
+  "scripts/lib/tunnel-config-read.sh"
+  "scripts/tunnel-connector-census.sh"
+  "apps/web-platform/infra/tunnel-connector-holders.lock"
+  "apps/web-platform/infra/bastion.tf"
+  "apps/web-platform/infra/variables.tf"
+  "apps/web-platform/infra/zot-registry.tf"
+  "apps/web-platform/infra/tunnel.tf"
+  "tests/scripts/test-web1-mgmt-failover-gate.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# tests/scripts/test-web1-mgmt-failover-workflow.sh (Ref #14081, Vehicle 4 management failover prerequisite)
+AFFECTED_TESTS_SCRIPTS_WEB1_MGMT_FAILOVER_WORKFLOW_PATHS=(
+  ".github/workflows/web1-mgmt-failover.yml"
+  "scripts/lib/command-manifest.py"
+  "tests/scripts/lib/web1-mgmt-failover-gate.sh"
+  "tests/scripts/test-web1-mgmt-failover-workflow.sh"
   "scripts/lib/test-affected-paths.sh"
 )

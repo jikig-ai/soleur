@@ -252,4 +252,15 @@ describe("DashboardLayout — Sign out confirmation modal", () => {
       }),
     );
   });
+
+  it("clears local state but reports nothing when the session had already ended (C10 of #14616)", async () => {
+    signOutMock.mockImplementationOnce(() =>
+      Promise.resolve({ error: Object.assign(new Error("Refresh Token Not Found"), { status: 400 }) }),
+    );
+    await renderDashboard();
+    fireEvent.click(within(openModal()).getByRole("button", { name: "Sign out" }));
+    await waitFor(() => expect(assignMock).toHaveBeenCalledWith("/login"));
+    expect(signOutMock).toHaveBeenNthCalledWith(2, { scope: "local" });
+    expect(reportSilentFallbackMock).not.toHaveBeenCalled();
+  });
 });

@@ -122,6 +122,375 @@ yes "INNGEST_REDIS_LUKS_KEY is seeded in the scratch env (the LUKS stage FATALs 
 yes "INNGEST_DIAGNOSTIC_BOOT is staged true (the rehearsal can never run a live scheduler)" \
   "grep -qE 'value[[:space:]]*=[[:space:]]*\"true\"' < <(awk '/resource \"doppler_secret\" \"rehearsal_diagnostic_boot\"/{f=1} f&&/^}/{print;exit} f' '$REH_CODE' )"
 
+# ── 3b. Rehearsal TLS material & parent-to-rehearsal secret parity (#14638) ───
+# Single-pass brace-depth-aware Python HCL checker reusing
+# lib/hcl-server-image.py › strip_hcl_comments_and_heredocs() and find_override_files().
+# Parses all rehearsal root *.tf files, tracks strings and ()/[]/{} nesting, checks
+# non-empty extraction floors first, pins full TLS/subject/allowed_uses/no-count parity
+# with inngest-tls.tf and parent soleur-inngest secrets, and runs 5 mutant self-tests.
+while IFS='|' read -r _st _lbl _detail; do
+  [[ -n "$_st" ]] || continue
+  cases=$((cases + 1))
+  if [[ "$_st" == "OK" ]]; then
+    pass "$_lbl"
+  else
+    fail "$_lbl" "$_detail"
+  fi
+done < <(python3 - "$DIR" "$REH" <<'PYEOF'
+import glob, importlib.util, os, re, sys
+from pathlib import Path
+
+infra_dir, reh_dir = sys.argv[1], sys.argv[2]
+
+_spec = importlib.util.spec_from_file_location(
+    "hcl_server_image", os.path.join(infra_dir, "lib", "hcl-server-image.py")
+)
+_hcl = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_hcl)
+strip_hcl = _hcl.strip_hcl_comments_and_heredocs
+find_overrides = _hcl.find_override_files
+
+def _skip_str(s, i):
+    i += 1
+    n = len(s)
+    while i < n:
+        c = s[i]
+        if c == '\\' and i + 1 < n:
+            i += 2
+            continue
+        i += 1
+        if c == '"':
+            break
+    return i
+
+def _extract_block_body(s, brace_idx):
+    depth = 1
+    i = brace_idx + 1
+    n = len(s)
+    while i < n and depth > 0:
+        c = s[i]
+        if c == '"':
+            i = _skip_str(s, i)
+            continue
+        if c == '{':
+            depth += 1
+        elif c == '}':
+            depth -= 1
+            if depth == 0:
+                return s[brace_idx + 1 : i], i + 1
+        i += 1
+    raise ValueError("unterminated HCL block")
+
+def extract_resources(stripped, rtype=None):
+    """String-aware top-level resource extractor (depth == 0 outside strings)."""
+    blocks = []
+    hdr_re = re.compile(r'resource\s+"([A-Za-z0-9_-]+)"\s+"([A-Za-z0-9_-]+)"\s*\{')
+    i, n, depth = 0, len(stripped), 0
+    while i < n:
+        c = stripped[i]
+        if c == '"':
+            i = _skip_str(stripped, i)
+            continue
+        if c == '{':
+            depth += 1
+            i += 1
+            continue
+        if c == '}':
+            depth = max(0, depth - 1)
+            i += 1
+            continue
+        if depth == 0 and c == 'r' and (i == 0 or not re.match(r'[A-Za-z0-9_]', stripped[i - 1])):
+            m = hdr_re.match(stripped, i)
+            if m:
+                t, label = m.group(1), m.group(2)
+                body, end_i = _extract_block_body(stripped, m.end() - 1)
+                if rtype is None or t == rtype:
+                    blocks.append((t, label, body))
+                i = end_i
+                continue
+        i += 1
+    return blocks
+
+def extract_named_blocks(stripped, kw):
+    """String-aware extractor for top-level named blocks like locals { ... } or subject { ... }."""
+    bodies = []
+    hdr_re = re.compile(re.escape(kw) + r'\s*\{')
+    i, n, depth = 0, len(stripped), 0
+    while i < n:
+        c = stripped[i]
+        if c == '"':
+            i = _skip_str(stripped, i)
+            continue
+        if c == '{':
+            depth += 1
+            i += 1
+            continue
+        if c == '}':
+            depth = max(0, depth - 1)
+            i += 1
+            continue
+        if depth == 0 and c == kw[0] and (i == 0 or not re.match(r'[A-Za-z0-9_]', stripped[i - 1])):
+            m = hdr_re.match(stripped, i)
+            if m:
+                body, end_i = _extract_block_body(stripped, m.end() - 1)
+                bodies.append(body)
+                i = end_i
+                continue
+        i += 1
+    return bodies
+
+def attr_val(body, key):
+    """Top-level (depth 0 inside block body) attribute extractor tracking (), [], {} and strings."""
+    depth = 0
+    i, n = 0, len(body)
+    lines, buf = [], []
+    while i < n:
+        c = body[i]
+        if c == '"':
+            end = _skip_str(body, i)
+            buf.append(body[i:end])
+            i = end
+            continue
+        if c in '{[(':
+            depth += 1
+            buf.append(c)
+        elif c in '}])':
+            depth = max(0, depth - 1)
+            buf.append(c)
+        elif c == '\n' and depth == 0:
+            lines.append(''.join(buf))
+            buf = []
+        else:
+            buf.append(c)
+        i += 1
+    if buf:
+        lines.append(''.join(buf))
+    pat = re.compile(r'^\s*' + re.escape(key) + r'\s*=\s*(.+?)\s*$', re.S)
+    for ln in lines:
+        m = pat.match(ln)
+        if m:
+            return m.group(1).strip()
+    return None
+
+def parse_string_list(expr):
+    if not expr:
+        return []
+    return re.findall(r'"([^"]+)"', expr)
+
+def parse_parent_inngest_secrets(tf_texts):
+    parent_proj_values = {
+        'doppler_project.inngest.name',
+        'doppler_environment.inngest_prd.project',
+        '"soleur-inngest"',
+    }
+    unconditional, gated = set(), set()
+    for name, src in tf_texts:
+        stripped = strip_hcl(src)
+        for _, label, body in extract_resources(stripped, 'doppler_secret'):
+            proj = attr_val(body, 'project')
+            if proj not in parent_proj_values:
+                continue
+            name_v = attr_val(body, 'name')
+            assert name_v and name_v.startswith('"') and name_v.endswith('"'), f"non-literal name in {name}:{label}"
+            sname = name_v.strip('"')
+            if attr_val(body, 'count') is not None or attr_val(body, 'for_each') is not None:
+                gated.add(sname)
+            else:
+                unconditional.add(sname)
+    return unconditional, gated
+
+def check_rehearsal_root(reh_all_stripped, tls_stripped, parent_uncond, parent_gated):
+    OPTIONAL_ALLOWLIST = {'INNGEST_CONFIG_DIGEST'}
+    reh_res = {(t, l): b for t, l, b in extract_resources(reh_all_stripped)}
+    tls_res = {(t, l): b for t, l, b in extract_resources(tls_stripped)}
+
+    locals_bodies = extract_named_blocks(reh_all_stripped, 'locals')
+    user_data_plain_expr = ''
+    for lb in locals_bodies:
+        v = attr_val(lb, 'rehearsal_user_data_plain')
+        if v:
+            user_data_plain_expr = v
+            break
+
+    server_body = reh_res.get(('hcloud_server', 'rehearsal'), '')
+    depends_tokens = [tok.strip() for tok in re.findall(r'[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+', attr_val(server_body, 'depends_on') or '')]
+    reh_secrets = [(l, b) for (t, l), b in reh_res.items() if t == 'doppler_secret']
+    reh_tokens = [(l, b) for (t, l), b in reh_res.items() if t == 'doppler_service_token']
+    reh_tls_blocks = [(t, l, b) for (t, l), b in reh_res.items() if t.startswith('tls_')]
+
+    reh_secret_names = set()
+    for label, body in reh_secrets:
+        nv = attr_val(body, 'name')
+        assert nv and nv.startswith('"') and nv.endswith('"'), f"non-literal name in rehearsal:{label}"
+        reh_secret_names.add(nv.strip('"'))
+
+    return {
+        'reh_res': reh_res,
+        'tls_res': tls_res,
+        'user_data_plain_expr': user_data_plain_expr,
+        'depends_tokens': depends_tokens,
+        'reh_secrets': reh_secrets,
+        'reh_tokens': reh_tokens,
+        'reh_tls_blocks': reh_tls_blocks,
+        'reh_secret_names': reh_secret_names,
+        'parent_uncond': parent_uncond,
+        'parent_gated': parent_gated,
+        'optional_allowlist': OPTIONAL_ALLOWLIST,
+        'reh_all_stripped': reh_all_stripped,
+    }
+
+def emit(label, fn):
+    try:
+        fn()
+        print(f"OK|{label}|")
+    except Exception as exc:
+        msg = str(exc).replace('|', '/').replace('\n', ' ')
+        print(f"FAIL|{label}|{msg}")
+
+reh_tf_files = sorted(glob.glob(os.path.join(reh_dir, '*.tf')))
+reh_all_stripped = '\n'.join(strip_hcl(open(p, encoding='utf-8').read()) for p in reh_tf_files)
+tls_stripped = strip_hcl(open(os.path.join(infra_dir, 'inngest-tls.tf'), encoding='utf-8').read())
+parent_tf_texts = [(os.path.basename(p), open(p, encoding='utf-8').read()) for p in sorted(glob.glob(os.path.join(infra_dir, '*.tf')))]
+parent_uncond, parent_gated = parse_parent_inngest_secrets(parent_tf_texts)
+state = check_rehearsal_root(reh_all_stripped, tls_stripped, parent_uncond, parent_gated)
+
+def c_floors():
+    assert not find_overrides(Path(reh_dir)), f"override/json tf files in {reh_dir}"
+    assert not find_overrides(Path(infra_dir)), f"override/json tf files in {infra_dir}"
+    assert len(state['user_data_plain_expr']) > 0, "rehearsal_user_data_plain extraction empty"
+    assert len(state['depends_tokens']) > 0, "hcloud_server.rehearsal depends_on extraction empty"
+    assert len(state['parent_uncond']) >= 7, f"parent_unconditional floor failed: {sorted(state['parent_uncond'])}"
+    assert len(state['reh_secrets']) == 8, f"rehearsal_secrets floor failed: got {len(state['reh_secrets'])}"
+    assert len(state['reh_tokens']) >= 1, "doppler_service_token.rehearsal extraction empty"
+
+def c_tls_parity():
+    p_key = state['tls_res'].get(('tls_private_key', 'inngest_link'))
+    r_key = state['reh_res'].get(('tls_private_key', 'rehearsal_tls'))
+    assert p_key and r_key, "missing tls_private_key.inngest_link or tls_private_key.rehearsal_tls"
+    for k in ('algorithm', 'ecdsa_curve'):
+        assert attr_val(r_key, k) == attr_val(p_key, k), f"tls_private_key.{k} mismatch"
+    p_cert = state['tls_res'].get(('tls_self_signed_cert', 'inngest_link'))
+    r_cert = state['reh_res'].get(('tls_self_signed_cert', 'rehearsal_tls'))
+    assert p_cert and r_cert, "missing tls_self_signed_cert.inngest_link or tls_self_signed_cert.rehearsal_tls"
+    for k in ('is_ca_certificate', 'validity_period_hours'):
+        assert attr_val(r_cert, k) == attr_val(p_cert, k), f"tls_self_signed_cert.{k} mismatch"
+    p_subj = extract_named_blocks(p_cert, 'subject')
+    r_subj = extract_named_blocks(r_cert, 'subject')
+    assert len(p_subj) == 1 and len(r_subj) == 1, "expected 1 subject block on both certs"
+    for k in ('common_name', 'organization'):
+        assert attr_val(r_subj[0], k) == attr_val(p_subj[0], k), f"subject.{k} mismatch"
+    p_uses = set(parse_string_list(attr_val(p_cert, 'allowed_uses')))
+    r_uses = set(parse_string_list(attr_val(r_cert, 'allowed_uses')))
+    assert p_uses and r_uses == p_uses, f"allowed_uses mismatch: {sorted(r_uses)} != {sorted(p_uses)}"
+
+def c_tls_wiring(st=state):
+    r_cert = st['reh_res'].get(('tls_self_signed_cert', 'rehearsal_tls'))
+    r_skey = st['reh_res'].get(('doppler_secret', 'rehearsal_tls_key'))
+    r_scert = st['reh_res'].get(('doppler_secret', 'rehearsal_tls_cert'))
+    assert r_cert and r_skey and r_scert, "missing rehearsal TLS cert or doppler_secret resources"
+    assert attr_val(r_cert, 'private_key_pem') == 'tls_private_key.rehearsal_tls.private_key_pem', "cert private_key_pem mismatch"
+    ip_v = re.sub(r'\s+', '', attr_val(r_cert, 'ip_addresses') or '')
+    assert ip_v == '[local.rehearsal_private_ip]', f"cert ip_addresses mismatch: {ip_v}"
+    assert attr_val(r_skey, 'name') == '"INNGEST_TLS_KEY"', "rehearsal_tls_key name mismatch"
+    assert attr_val(r_skey, 'visibility') == '"masked"', "rehearsal_tls_key not masked"
+    assert attr_val(r_skey, 'value') == 'tls_private_key.rehearsal_tls.private_key_pem', "rehearsal_tls_key value mismatch"
+    assert attr_val(r_scert, 'name') == '"INNGEST_TLS_CERT"', "rehearsal_tls_cert name mismatch"
+    assert attr_val(r_scert, 'visibility') == '"masked"', "rehearsal_tls_cert not masked"
+    assert attr_val(r_scert, 'value') == 'tls_self_signed_cert.rehearsal_tls.cert_pem', "rehearsal_tls_cert value mismatch"
+    for label, body in st['reh_secrets']:
+        assert attr_val(body, 'count') is None and attr_val(body, 'for_each') is None, f"doppler_secret.{label} must be unconditional"
+    for t, label, body in st['reh_tls_blocks']:
+        assert attr_val(body, 'count') is None and attr_val(body, 'for_each') is None, f"{t}.{label} must be unconditional"
+
+def c_env_binding(st=state):
+    assert len(st['reh_secrets']) == 8 and len(st['reh_tokens']) >= 1
+    for kind, items in (('doppler_secret', st['reh_secrets']), ('doppler_service_token', st['reh_tokens'])):
+        for label, body in items:
+            assert attr_val(body, 'project') == 'doppler_environment.rehearsal.project', f"{kind}.{label} project mismatch"
+            assert attr_val(body, 'config') == 'doppler_environment.rehearsal.slug', f"{kind}.{label} config mismatch"
+
+def c_depends_on(st=state):
+    assert len(st['reh_secrets']) == 8
+    dep_set = set(st['depends_tokens'])
+    for label, _ in st['reh_secrets']:
+        tok = f'doppler_secret.{label}'
+        assert tok in dep_set, f"missing {tok} from hcloud_server.rehearsal depends_on"
+
+def c_parent_parity(st=state):
+    unexpected_gated = st['parent_gated'] - st['optional_allowlist']
+    assert not unexpected_gated, f"unexpected gated secret(s) in soleur-inngest: {sorted(unexpected_gated)}"
+    expected = st['parent_uncond'] | {'INNGEST_DIAGNOSTIC_BOOT'}
+    assert st['reh_secret_names'] == expected, f"parity drift: rehearsal={sorted(st['reh_secret_names'])} expected={sorted(expected)}"
+
+def c_forbidden_tokens(st=state):
+    for tok in ('INNGEST_TLS_CA', 'prevent_destroy', 'early_renewal_hours'):
+        assert not re.search(r'(?<![A-Za-z0-9_])' + re.escape(tok) + r'(?![A-Za-z0-9_])', st['reh_all_stripped']), f"forbidden token {tok} found"
+
+def c_user_data_non_coupling(st=state):
+    assert len(st['user_data_plain_expr']) > 0
+    assert 'rehearsal_tls' not in st['user_data_plain_expr'], "rehearsal_user_data_plain must not reference rehearsal_tls"
+
+emit("HCL extractor non-empty floors (user_data_plain, depends_on, >=7 parent unconditional secrets, 8 rehearsal secrets, no override/json files)", c_floors)
+emit("rehearsal TLS key/cert crypto, validity, subject, and allowed_uses match inngest-tls.tf", c_tls_parity)
+emit("rehearsal TLS cert binds rehearsal_tls key + local.rehearsal_private_ip, feeds masked INNGEST_TLS_{KEY,CERT}, and all TLS/secret blocks are unconditional", c_tls_wiring)
+emit("every doppler_secret and doppler_service_token in rehearsal root binds doppler_environment.rehearsal", c_env_binding)
+emit("every doppler_secret.<label> in rehearsal root appears as an exact token in hcloud_server.rehearsal depends_on", c_depends_on)
+emit("rehearsal secret names equal parent unconditional soleur-inngest secrets + INNGEST_DIAGNOSTIC_BOOT (closed optional allowlist)", c_parent_parity)
+emit("INNGEST_TLS_CA, prevent_destroy, and early_renewal_hours are absent from comment-/heredoc-stripped rehearsal HCL", c_forbidden_tokens)
+emit("rehearsal_user_data_plain (extracted via locals block) does not reference rehearsal_tls", c_user_data_non_coupling)
+
+# ── Guard-1 mutant self-tests (drive actual checker fns + positive trailing controls) ──
+def assert_fails(fn, label):
+    try:
+        fn()
+    except AssertionError:
+        return
+    raise AssertionError(f"{label}: expected checker AssertionError, but passed")
+
+def m_heredoc_decoy():
+    decoy = (
+        'locals {\n  sql = <<-SQL\n    unpaired " quote\n'
+        '    resource "doppler_secret" "decoy" {\n      project = "soleur-inngest"\n      name = "INNGEST_DECOY"\n    }\n'
+        '  SQL\n}\n'
+        'resource "doppler_secret" "real_after" {\n  project = "soleur-inngest"\n  name = "INNGEST_REAL_AFTER"\n}\n'
+    )
+    u, g = parse_parent_inngest_secrets([('decoy.tf', decoy)])
+    assert 'INNGEST_REAL_AFTER' in u, f"heredoc with unpaired quote desynchronized trailing resource: {u}"
+    assert 'INNGEST_DECOY' not in u and 'INNGEST_DECOY' not in g, f"heredoc decoy leaked: {u} {g}"
+
+def m_string_decoy():
+    decoy = (
+        'locals { note = "{ resource \\"doppler_secret\\" \\"decoy\\" { project = \\"soleur-inngest\\" name = \\"INNGEST_STR\\" }" }\n'
+        'resource "doppler_secret" "real_after" {\n  project = "soleur-inngest"\n  name = "INNGEST_REAL_AFTER"\n}\n'
+    )
+    u, g = parse_parent_inngest_secrets([('str.tf', decoy)])
+    assert 'INNGEST_REAL_AFTER' in u, f"unbalanced brace in string desynchronized trailing resource: {u}"
+    assert 'INNGEST_STR' not in u and 'INNGEST_STR' not in g, f"string decoy leaked: {u} {g}"
+
+def m_count_zero():
+    mut = reh_all_stripped.replace('name       = "INNGEST_TLS_KEY"', 'count = 0\n  name       = "INNGEST_TLS_KEY"', 1)
+    ms = check_rehearsal_root(mut, tls_stripped, parent_uncond, parent_gated)
+    assert_fails(lambda: c_tls_wiring(ms), "m_count_zero")
+
+def m_missing_depends():
+    mut = reh_all_stripped.replace('doppler_secret.rehearsal_tls_cert,', '', 1)
+    ms = check_rehearsal_root(mut, tls_stripped, parent_uncond, parent_gated)
+    assert_fails(lambda: c_depends_on(ms), "m_missing_depends")
+
+def m_prevent_destroy():
+    raw_reh = '\n'.join(open(p, encoding='utf-8').read() for p in reh_tf_files)
+    mut_raw = raw_reh.replace('ecdsa_curve = "P256"', 'ecdsa_curve = "P256"\n  lifecycle { prevent_destroy = true }', 1)
+    ms = check_rehearsal_root(strip_hcl(mut_raw), tls_stripped, parent_uncond, parent_gated)
+    assert_fails(lambda: c_forbidden_tokens(ms), "m_prevent_destroy")
+
+emit("Guard-1 mutant 1 (heredoc with unpaired quote + doppler_secret decoy + trailing real secret) handled", m_heredoc_decoy)
+emit("Guard-1 mutant 2 (unbalanced-brace string-literal decoy + trailing real secret) handled", m_string_decoy)
+emit("Guard-1 mutant 3 (count = 0 on rehearsal secret rejected by c_tls_wiring)", m_count_zero)
+emit("Guard-1 mutant 4 (dropped depends_on edge rejected by c_depends_on)", m_missing_depends)
+emit("Guard-1 mutant 5 (planted prevent_destroy rejected by strip_hcl -> c_forbidden_tokens)", m_prevent_destroy)
+PYEOF
+)
+
 # ── 4. The forced-race toggle ─────────────────────────────────────────────────
 yes "nic_attached is a required variable (no default)" \
   "! grep -q 'default' < <(awk '/variable \"nic_attached\"/{f=1} f&&/^}/{print;exit} f' '$REH_CODE' )"
@@ -164,6 +533,78 @@ for sha in f1954f3717fe4c5b65e906a3c6dfe0d20e97b032af35e43db41250931302e143 9c84
 done
 yes "the render applies the same strip+gzip as prod (byte-fidelity is the evidence)" \
   "grep -qF 'base64gzip' '$REH_CODE' && grep -qF 'inngest_rationale_strip' '$REH_CODE'"
+# (#13777) OS image literal parity between inngest-host.tf and inngest-provision-rehearsal/rehearsal.tf.
+# Uses shared lib/hcl-server-image.py (comment-/heredoc-/string-aware depth == 1 + override/json refusal).
+_INNG_HCL_HELPER="$DIR/lib/hcl-server-image.py"
+_inng_check_image_parity() {
+  local _p _r
+  _p="$(printf '%s' "$1" | python3 "$_INNG_HCL_HELPER" --resource inngest 2>/dev/null)" || return 1
+  _r="$(printf '%s' "$2" | python3 "$_INNG_HCL_HELPER" --resource rehearsal 2>/dev/null)" || return 1
+  [[ -n "$_p" && "$_p" == "$_r" ]] || return 1
+  printf '%s\n' "$_p"
+}
+cases=$((cases + 1))
+_inng_err_dir="$(mktemp -d -t inngimg.XXXXXXXX)" || exit 2
+_inng_p_rc=0; _inng_p="$(python3 "$_INNG_HCL_HELPER" --check-dir "$DIR" --file "$DIR/inngest-host.tf" --resource inngest 2>"$_inng_err_dir/prod.err")" || _inng_p_rc=$?
+_inng_r_rc=0; _inng_r="$(python3 "$_INNG_HCL_HELPER" --check-dir "$REH" --file "$REH/rehearsal.tf" --resource rehearsal 2>"$_inng_err_dir/reh.err")" || _inng_r_rc=$?
+if [[ "$_inng_p_rc" -eq 0 && "$_inng_r_rc" -eq 0 && -n "$_inng_p" && "$_inng_p" == "$_inng_r" && "$_inng_p" == "ubuntu-26.04" ]]; then
+  pass "inngest-host.tf and inngest-provision-rehearsal/rehearsal.tf pin identical OS image (${_inng_p}) with no override/json tf files (#13777)"
+else
+  fail "inngest-host.tf (${_inng_p:-err:$(cat "$_inng_err_dir/prod.err")}) and inngest-provision-rehearsal/rehearsal.tf (${_inng_r:-err:$(cat "$_inng_err_dir/reh.err")}) OS image parity/26.04 or override check failed (#13777)"
+fi
+rm -rf "$_inng_err_dir"
+cases=$((cases + 1))
+if ! _inng_check_image_parity "" 'resource "hcloud_server" "rehearsal" {
+  image = "ubuntu-26.04"
+}' >/dev/null; then
+  pass "image parity mutant 1 (missing hcloud_server block) rejected"
+else
+  fail "image parity mutant 1 (missing hcloud_server block) was not rejected"
+fi
+cases=$((cases + 1))
+if ! _inng_check_image_parity 'resource "hcloud_server" "inngest" {
+  image = "ubuntu-26.04"
+}' 'resource "hcloud_server" "rehearsal" {
+  image = "ubuntu-24.04"
+}' >/dev/null; then
+  pass "image parity mutant 2 (cross-OS drift 26.04 vs 24.04) rejected"
+else
+  fail "image parity mutant 2 (cross-OS drift 26.04 vs 24.04) was not rejected"
+fi
+cases=$((cases + 1))
+if ! _inng_check_image_parity 'resource "hcloud_server" "inngest" {
+  image = "ubuntu-26.04"
+}' 'resource "hcloud_server" "rehearsal" {
+  # image = "ubuntu-26.04"
+  labels = {
+    note  = "}"
+    image = "ubuntu-26.04"
+  }
+}' >/dev/null; then
+  pass "image parity mutant 3 (comment + nested labels string-brace decoy) rejected"
+else
+  fail "image parity mutant 3 (comment + nested labels string-brace decoy) was not rejected"
+fi
+cases=$((cases + 1))
+_inng_ovr_tmp="$(mktemp -d -t inngovr.XXXXXXXX)" || exit 2
+printf '{"resource": {"hcloud_server": {"rehearsal": {"image": "ubuntu-24.04"}}}}\n' > "$_inng_ovr_tmp/override.tf.json"
+_inng_ovr_err="$(python3 "$_INNG_HCL_HELPER" --check-dir "$_inng_ovr_tmp" --file "$REH/rehearsal.tf" --resource rehearsal 2>&1 >/dev/null)"; _inng_ovr_rc=$?
+if [[ "$_inng_ovr_rc" -eq 1 && "$_inng_ovr_err" == *"override/json tf files present"* ]]; then
+  pass "image parity mutant 4 (planted override.tf.json in root) rejected with diagnostic"
+else
+  fail "image parity mutant 4 (planted override.tf.json in root) rc=${_inng_ovr_rc} err=${_inng_ovr_err}"
+fi
+rm -rf "$_inng_ovr_tmp"
+cases=$((cases + 1))
+if _inng_check_image_parity 'resource "hcloud_server" "inngest" {
+  image = "ubuntu-28.04" # pinned
+}' 'resource "hcloud_server" "rehearsal" {
+  image = "ubuntu-28.04" /* mirror */
+}' >/dev/null; then
+  pass "image parity mutant 5 (non-canonical matching ubuntu-28.04 with trailing comments) passes"
+else
+  fail "image parity mutant 5 (non-canonical matching ubuntu-28.04 with trailing comments) unexpectedly failed"
+fi
 yes "inngest_doppler_config threads the scratch config into the render" \
   "grep -qF 'inngest_doppler_config = local.rehearsal_doppler_config' '$REH_CODE'"
 no "the rehearsal render never passes a literal prod config" \
@@ -310,7 +751,7 @@ yes "the passphrase import-rehearsal sibling suite exists and is executable" \
   "[[ -x '$DIR/inngest-redis-luks-import-rehearsal.test.sh' ]] && bash -n '$DIR/inngest-redis-luks-import-rehearsal.test.sh'"
 
 # ── floor (ADR-193) ───────────────────────────────────────────────────────────
-MIN=40
+MIN=110
 if (( cases < MIN )); then
   printf '[FATAL] anti-vacuity floor: only %s assertions ran, floor is %s\n' "$cases" "$MIN" >&2
   exit 1

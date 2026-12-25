@@ -36,6 +36,7 @@ assert_fixture_dir() {
   esac
 }
 cleanup() { assert_fixture_dir "$TESTROOT"; rm -rf "$TESTROOT" "${DISK_BASE:-}"; }
+DISK_BASE=""   # before the trap: an inherited value must never reach its rm
 trap cleanup EXIT
 # Isolate the purge ledger/state from the operator home: unisolated arms appended rows naming this
 # suite fixtures to the real ~/.local/state/soleur/tmp-purge-ledger.log (review of #9339).
@@ -51,13 +52,15 @@ git_fixture_env "$TESTROOT" || { echo "FATAL: git_fixture_env refused fixture ro
 # no-op is correct behaviour, but every begin arm below must start un-nested
 # or it measures the parent's root, not the allocation under test.
 unset SOLEUR_SCRATCH_SESSION_ROOT SOLEUR_SCRATCH_OWNER_PID SOLEUR_SCRATCH_BASE
+# The helpers below read these as optional per-case settings, so an exported one would change every
+# case. SCRATCH_BASES and SWEEP_BASES choose the directories that get DELETED from.
+unset SCRATCH_BASES SWEEP_BASES DRY_RUN AGE_FLOOR TC_FLOOR QUAR_TTL TC_PROC_OVERRIDE SOLEUR_SWEEP_TIMEBOX_S SOLEUR_SWEEP_WT_CAP
 
 [[ -f "$GUARD" && -f "$LIB" ]] || { echo "ERROR: fixture targets missing" >&2; exit 1; }
 
 # TESTROOT lives under /tmp — tmpfs on the reference host → exercises the
 # direct-delete arm. DISK_BASE sits on a real filesystem to exercise the
 # quarantine arm; if no non-tmpfs writable dir exists the arm is skipped.
-DISK_BASE=""
 for cand in /var/tmp "${XDG_CACHE_HOME:-$HOME/.cache}" "$HOME"; do
   # SCRATCH_TEST_NO_DISK=1 forces the tmpfs-only path (what a CI box with no disk-class dir runs),
   # so the conditional-block floor below can be measured instead of assumed.
@@ -69,6 +72,11 @@ for cand in /var/tmp "${XDG_CACHE_HOME:-$HOME/.cache}" "$HOME"; do
     fi
   fi
 done
+# The guard and the sweep take their directories as a list split on spaces. With a space or a glob character in
+# TMPDIR, the first word could name a real directory outside this suite, and they delete from what they are given.
+case "$TESTROOT$DISK_BASE" in
+  *[[:space:]]* | *[*?[]*) echo "FATAL: scratch paths need to be free of spaces and glob characters: $TESTROOT $DISK_BASE" >&2; exit 2 ;;
+esac
 
 FAKE_TMP="$TESTROOT/tmpfs-base"
 FAKE_PROC="$TESTROOT/proc"
@@ -101,7 +109,8 @@ drain() { guard_env "$@" bash -c "source '$GUARD'; drain_scratch_quarantine" 2>&
 # foreign-namespace marker vetoes even a matching schema name).
 FAKE_NS='pid:[42424242]'
 mk_fake_proc() {
-  rm -rf "$FAKE_PROC"; mkdir -p "$FAKE_PROC/self/ns"
+  # pid 1: with no process at all the classifier calls everything live (#14608).
+  rm -rf "$FAKE_PROC"; mkdir -p "$FAKE_PROC/self/ns" "$FAKE_PROC/1"
   ln -s "$FAKE_NS" "$FAKE_PROC/self/ns/pid"
 }
 mk_marker() { # dir pid [ns]
@@ -313,7 +322,7 @@ if [[ -n "$DISK_BASE" ]]; then
   touch -d '-20000 minutes' "$DISK_BASE/soleur-run.${DEAD}.dwellage1/x" "$DISK_BASE/soleur-run.${DEAD}.dwellage1"
   reap3 >/dev/null 2>&1 || true
   [[ -d "$DISK_BASE/soleur-quarantine.$(id -u)/scratch/soleur-run.${DEAD}.dwellage1" ]] || { fail "dwell fixture not quarantined"; }
-  out="$(QUAR_TTL=999999 drain)"
+  out="$(QUAR_TTL=10000 drain)"
   cases=$((cases + 1)); [[ -d "$DISK_BASE/soleur-quarantine.$(id -u)/scratch/soleur-run.${DEAD}.dwellage1" ]] \
     && pass "drain dwell counts from arrival, not content mtime" || fail "drain used content mtime: $out"
 fi
@@ -354,14 +363,19 @@ cases=$((cases + 1)); [[ -d "$FAKE_TMP/random-dir" && -d "$FAKE_TMP/tmp.nonschem
 WM="$REPO_ROOT/plugins/soleur/skills/git-worktree/scripts/worktree-manager.sh"
 SWEEP_STATE="$TESTROOT/sweep-state"
 GITROOT_SWEEP="$TESTROOT/sweep-gitrepos"
+# No sweep should come near the limit: it is there so that a sweep which hangs fails the suite and does not hang it.
+# Some cases only look for a surviving directory, which a sweep that did nothing also leaves. So every cut-off is
+# noted in a file, and one case at the end of the suite requires that file to be empty.
+CUT_OFF="$TESTROOT/cut-off"; : > "$CUT_OFF"
+cut_off() { case "$1" in 124 | 137) echo "line ${BASH_LINENO[1]}" >> "$CUT_OFF" ;; esac; }
 sweep() {
-  env -i PATH="$PATH" HOME="$HOME" SOLEUR_PURGE_LEDGER="$SOLEUR_PURGE_LEDGER" \
+  timeout -k 5 60 env -i PATH="$PATH" HOME="$HOME" SOLEUR_PURGE_LEDGER="$SOLEUR_PURGE_LEDGER" \
     SOLEUR_SWEEP_BASES="${SWEEP_BASES:-$FAKE_TMP}" SOLEUR_SWEEP_AGE_MIN=0 \
     SOLEUR_SWEEP_WT_AGE_MIN=0 SOLEUR_SWEEP_WT_CAP="${SOLEUR_SWEEP_WT_CAP:-50}" \
-    SOLEUR_SWEEP_TIMEBOX_S="${SOLEUR_SWEEP_TIMEBOX_S:-10}" \
+    SOLEUR_SWEEP_TIMEBOX_S="${SOLEUR_SWEEP_TIMEBOX_S:-600}" \
     XDG_STATE_HOME="$SWEEP_STATE" TMP_CLASSIFY_PROC="${TC_PROC_OVERRIDE:-/proc}" \
     TMP_CLASSIFY_RETAIN_DIR="$TESTROOT/retain" \
-    bash -c "source '$WM' >/dev/null 2>&1 || true; sweep_orphan_scratch_dirs" 2>&1 || true
+    bash -c "source '$WM' >/dev/null 2>&1 || true; sweep_orphan_scratch_dirs" 2>&1 || cut_off $?
 }
 
 # dead schema root reclaimed; protected/unattributable untouched
@@ -381,10 +395,16 @@ rm -rf "${FAKE_PROC:?}/$LIVE"
 reset_fixtures
 mkdir -p "$FAKE_TMP/soleur-run.${DEAD}.sweeplock1"; : > "$FAKE_TMP/soleur-run.${DEAD}.sweeplock1/x"
 mkdir -p "$SWEEP_STATE/soleur"
-( flock -n 9 && sleep 5 ) 9>"$SWEEP_STATE/soleur/tmp-guard.lock" & sleep 0.3
-out="$(sweep)"; wait || true
+# The shim notes each flock call, so a lock call that waits is seen from its arguments and not from the time it takes.
+mkdir -p "$TESTROOT/flock-shim"; FLOCK_LOG="$TESTROOT/flock.log"; : > "$FLOCK_LOG"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> %q\nexec %q "$@"\n' "$FLOCK_LOG" "$(command -v flock)" > "$TESTROOT/flock-shim/flock"
+chmod +x "$TESTROOT/flock-shim/flock"
+exec 9>"$SWEEP_STATE/soleur/tmp-guard.lock"; flock -n 9   # held here for the whole call, not by a timed job
+out="$(PATH="$TESTROOT/flock-shim:$PATH" sweep 9>&-)"; exec 9>&-
 cases=$((cases + 1)); printf '%s' "$out" | grep -c >/dev/null 'reason=lock-contended' \
   && pass "sweep skips loudly on lock contention" || fail "contention not reported: $out"
+cases=$((cases + 1)); [[ -s "$FLOCK_LOG" ]] && ! grep -qvE '^-n [0-9]+$' "$FLOCK_LOG" \
+  && pass "sweep never waits for the lock (each flock call is -n)" || fail "flock calls: $(tr '\n' ';' < "$FLOCK_LOG")"
 cases=$((cases + 1)); [[ -d "$FAKE_TMP/soleur-run.${DEAD}.sweeplock1" ]] \
   && pass "contended sweep mutates nothing" || fail "contended sweep still reaped"
 
@@ -446,11 +466,20 @@ assert_fixture_dir "$FX"; mkdir -p "$FX_SD" "$FX/scripts/lib"
 cat > "$FX/scripts/lib/tmp-classify.sh" <<'WRAP'
 source "${REAL_TC:?}"
 case "${FX_MODE:-}" in
-  slowmap)    tc_build_inuse_map() { sleep 4; } ;;
+  # The build takes 4 s on a clock that nothing else moves (see argprobe), so a slow runner cannot
+  # use up the timebox. The sweep calls it in its own shell, so the assignment lasts. The drain stub
+  # logs its deadline against 1004, the time after the build.
+  slowmap)    unset EPOCHSECONDS; EPOCHSECONDS=1000
+              tc_build_inuse_map() { EPOCHSECONDS=$((EPOCHSECONDS + 4)); }
+              tc_drain_quarantine() { echo "BOX=$(( $5 - 1004 ))" >> "${FX_LOG:?}"; TC_DRAINED=0; TC_DRAINED_BYTES=0; } ;;
   badmap)     tc_build_inuse_map() { return 1; } ;;
   slowdecide) eval "$(declare -f tc_reap_decide | sed '1s/tc_reap_decide/_orig_tc_reap_decide/')"
               tc_reap_decide() { sleep 1; _orig_tc_reap_decide "$@"; } ;;
-  argprobe)   tc_drain_quarantine() { echo "ARGS dry=$2 sttl=$3 wttl=$4 box=$(( $5 - $(date +%s) )) cap=$6" >> "${FX_LOG:?}"; TC_DRAINED=0; TC_DRAINED_BYTES=0; } ;;
+  # Read a constant clock, not the real one: once unset, EPOCHSECONDS is an ordinary variable, and the
+  # sweep prefers it to `date`, so a PATH shim for `date` would do nothing. The literal 1000 makes box=
+  # the exact budget, and off by about 1.8e9 if the sweep or this line reads the live clock (#13568).
+  argprobe)   unset EPOCHSECONDS; EPOCHSECONDS=1000
+              tc_drain_quarantine() { echo "ARGS dry=$2 sttl=$3 wttl=$4 box=$(( $5 - 1000 )) cap=$6" >> "${FX_LOG:?}"; TC_DRAINED=0; TC_DRAINED_BYTES=0; } ;;
   handleflip) eval "$(declare -f tc_tree_has_live_handles | sed '1s/tc_tree_has_live_handles/_orig_tc_tree_has_live_handles/')"
               tc_tree_has_live_handles() { echo x >> "${FX_LOG:?}.flip"; (( $(wc -l < "${FX_LOG:?}.flip") >= 2 )) && return 0; _orig_tc_tree_has_live_handles "$@"; } ;;  # tc_reap_decide runs in a $(...) subshell: count in a file
   drainprobe) eval "$(declare -f tc_drain_quarantine | sed '1s/tc_drain_quarantine/_orig_tc_drain_quarantine/')"
@@ -462,24 +491,24 @@ esac
 WRAP
 # sweep_fx [VAR=val ...]: like sweep(), but against the fixture script tree; later assignments win.
 sweep_fx() {
-  env -i PATH="$PATH" HOME="$HOME" SOLEUR_PURGE_LEDGER="$SOLEUR_PURGE_LEDGER" \
+  timeout -k 5 60 env -i PATH="$PATH" HOME="$HOME" SOLEUR_PURGE_LEDGER="$SOLEUR_PURGE_LEDGER" \
     SOLEUR_SWEEP_BASES="${SWEEP_BASES:-$FAKE_TMP}" SOLEUR_SWEEP_AGE_MIN=0 SOLEUR_SWEEP_WT_AGE_MIN=0 \
-    SOLEUR_SWEEP_TIMEBOX_S=10 XDG_STATE_HOME="$SWEEP_STATE" TMP_CLASSIFY_PROC="${TC_PROC_OVERRIDE:-/proc}" \
+    SOLEUR_SWEEP_TIMEBOX_S=600 XDG_STATE_HOME="$SWEEP_STATE" TMP_CLASSIFY_PROC="${TC_PROC_OVERRIDE:-/proc}" \
     TMP_CLASSIFY_RETAIN_DIR="$TESTROOT/retain" REAL_TC="$REAL_TC" FX_LOG="$FX_LOG" "$@" \
-    bash -c "source '$WM' >/dev/null 2>&1 || true; SCRIPT_DIR='$FX_SD'; sweep_orphan_scratch_dirs; echo \"SPACE_LOGICAL=\${_SPACE_LOGICAL_BYTES:-unset}\"" 2>&1 || true
+    bash -c "source '$WM' >/dev/null 2>&1 || true; SCRIPT_DIR='$FX_SD'; sweep_orphan_scratch_dirs; echo \"SPACE_LOGICAL=\${_SPACE_LOGICAL_BYTES:-unset}\"" 2>&1 || cut_off $?
 }
 
-# T1: a map build slower than the timebox must not starve every later candidate. now_s has 1 s
-# granularity, so the margins are whole seconds wide (4 s build vs 3 s timebox) — a 1 s timebox would
-# flake whenever the clock ticked while the three candidates were being decided.
-reset_fixtures; mkdir -p "$SWEEP_STATE/soleur"
+# T1: a map build slower than the timebox (4 s against 3 s) must not starve every later candidate.
+reset_fixtures; mkdir -p "$SWEEP_STATE/soleur"; : > "$FX_LOG"
 for i in 1 2 3; do mkdir -p "$FAKE_TMP/soleur-run.${DEAD}.slowmap$i"; : > "$FAKE_TMP/soleur-run.${DEAD}.slowmap$i/x"; done
-out="$(TC_PROC_OVERRIDE="$FAKE_PROC" sweep_fx FX_MODE=slowmap SOLEUR_SWEEP_TIMEBOX_S=3)"
+out="$(TC_PROC_OVERRIDE="$FAKE_PROC" sweep_fx FX_MODE=slowmap SOLEUR_SWEEP_TIMEBOX_S=3 SOLEUR_QUARANTINE_DRAIN=1)"
 left=0; for i in 1 2 3; do [[ -d "$FAKE_TMP/soleur-run.${DEAD}.slowmap$i" ]] && left=$((left + 1)); done
 cases=$((cases + 1)); [[ "$left" == "0" ]] && grep -q 'deferred=0' <<<"$out" \
   && pass "T1 map build (4s) over the 3s timebox: all 3 dead roots still reclaimed, deferred=0" || fail "T1 left=$left out=$out"
-cases=$((cases + 1)); grep -qE 'drained=0 drained_bytes=0 map_s=[3-9] ' <<<"$out" \
-  && pass "T1s summary carries drained=, drained_bytes=, and the MEASURED map_s (a 4s build reads 3-9, never 0)" || fail "T1s summary shape: $out"
+cases=$((cases + 1)); grep -qE 'drained=0 drained_bytes=0 map_s=4 ' <<<"$out" \
+  && pass "T1s summary carries drained=, drained_bytes=, and the MEASURED map_s (a 4s build reads 4)" || fail "T1s summary shape: $out"
+cases=$((cases + 1)); grep -qx 'BOX=5' "$FX_LOG" \
+  && pass "T1d the drain gets its whole 5 s after a 4 s map build (deadline from now, not the sweep start)" || fail "T1d: $(cat "$FX_LOG")"
 
 # T1b: the rebase must not remove the bound — slow per-candidate work still defers.
 reset_fixtures
@@ -533,7 +562,7 @@ argprobe() { # VAR=val ... -> the ARGS line the library would have received
   grep '^ARGS' "$FX_LOG" | head -n 1 || true      # no ARGS line = a named T4 failure, not a silent abort
 }
 a="$(argprobe)"
-cases=$((cases + 1)); [[ "$a" == "ARGS dry=0 sttl=10080 wttl=43200 box="[45]" cap=200" ]] \
+cases=$((cases + 1)); [[ "$a" == "ARGS dry=0 sttl=10080 wttl=43200 box=5 cap=200" ]] \
   && pass "T4a defaults reach the library: TTLs 10080/43200 min, 5 s box, cap 200" || fail "T4a: $a"
 a="$(argprobe SOLEUR_SWEEP_QUAR_SCRATCH_TTL_MIN=08 SOLEUR_SWEEP_QUAR_WT_TTL_MIN=09)"
 cases=$((cases + 1)); [[ "$a" == "ARGS dry=0 sttl=1440 wttl=1440 "* ]] \
@@ -575,12 +604,12 @@ cases=$((cases + 1)); grep -q 'AFTER drained=2 ' <<<"$out" \
   && pass "T6 a failing du does not abort a bare caller under set -euo pipefail; both entries drained" || fail "T6: $out"
 
 # T7: the drain's own bounds, driven on the real library: a cap of 1 deletes one of three expired
-# entries, and a deadline already in the past deletes none.
+# entries. On a constant clock, a deadline that is now deletes none and one a second later deletes.
 reset_fixtures; Q7="$FAKE_TMP/soleur-quarantine.$Q_UID"; mkdir -p "$Q7/scratch/c1" "$Q7/scratch/c2" "$Q7/scratch/c3"; chmod 0700 "$Q7"
 out="$(env -i PATH="$PATH" HOME="$HOME" SOLEUR_PURGE_LEDGER="$SOLEUR_PURGE_LEDGER" XDG_STATE_HOME="$SWEEP_STATE" \
-  bash -c 'source "$1"; tc_drain_quarantine "$2" 0 0 0 0 1; echo "CAP drained=$TC_DRAINED"; tc_drain_quarantine "$2" 0 0 0 1 0; echo "DEADLINE drained=$TC_DRAINED"' _ "$REAL_TC" "$FAKE_TMP" 2>&1 || true)"
-cases=$((cases + 1)); grep -q 'CAP drained=1' <<<"$out" && grep -q 'DEADLINE drained=0' <<<"$out" && [[ "$(find "$Q7/scratch" -mindepth 1 -maxdepth 1 | wc -l)" == "2" ]] \
-  && pass "T7 max_entries=1 drains exactly one entry; an expired deadline drains none" || fail "T7: $out"
+  bash -c 'source "$1"; tc_drain_quarantine "$2" 0 0 0 0 1; echo "CAP drained=$TC_DRAINED"; unset EPOCHSECONDS; EPOCHSECONDS=1000; tc_drain_quarantine "$2" 0 0 0 1000 0; echo "DEADLINE drained=$TC_DRAINED"; tc_drain_quarantine "$2" 0 0 0 1001 1; echo "LATER drained=$TC_DRAINED"' _ "$REAL_TC" "$FAKE_TMP" 2>&1 || true)"
+cases=$((cases + 1)); grep -q 'CAP drained=1' <<<"$out" && grep -q 'DEADLINE drained=0' <<<"$out" && grep -q 'LATER drained=1' <<<"$out" && [[ "$(find "$Q7/scratch" -mindepth 1 -maxdepth 1 | wc -l)" == "1" ]] \
+  && pass "T7 max_entries=1 drains exactly one entry; a deadline of now drains none, one a second later drains" || fail "T7: $out"
 rm -rf "$Q6" "$Q7"
 
 # --- drain (needs a disk-class base: tmpfs bases direct-delete, so quarantine never forms there) ---
@@ -590,7 +619,7 @@ if [[ -n "$DISK_BASE" ]]; then
     reset_fixtures; assert_fixture_dir "$QR"; rm -rf "$QR"; mkdir -p "$QR/scratch/$1" "$QR/worktrees/$2"; chmod 0700 "$QR"
     head -c 2048 /dev/zero > "$QR/scratch/$1/blob"; head -c 2048 /dev/zero > "$QR/worktrees/$2/blob"
   }
-  DRAIN_ON=(SOLEUR_QUARANTINE_DRAIN=1 SOLEUR_SWEEP_QUAR_TTL_FLOOR_MIN=0)
+  DRAIN_ON=(SOLEUR_QUARANTINE_DRAIN=1 SOLEUR_SWEEP_QUAR_TTL_FLOOR_MIN=0 SOLEUR_SWEEP_DRAIN_TIMEBOX_S=600)
 
   # T2: per-class TTLs — scratch past TTL drains, worktrees inside TTL stays; counts are summed
   # ACROSS bases (the second base has no quarantine, so a last-call-wins counter would read 0).
@@ -623,7 +652,7 @@ if [[ -n "$DISK_BASE" ]]; then
 
   # T2c: an exported recovery seam of 0 must not drain entries younger than the default floor.
   mk_quar young-scratch young-wt
-  out="$(SWEEP_BASES="$DISK_BASE" sweep_fx SOLEUR_QUARANTINE_DRAIN=1 SOLEUR_SWEEP_QUAR_SCRATCH_TTL_MIN=0 SOLEUR_SWEEP_QUAR_WT_TTL_MIN=0)"
+  out="$(SWEEP_BASES="$DISK_BASE" sweep_fx SOLEUR_QUARANTINE_DRAIN=1 SOLEUR_SWEEP_DRAIN_TIMEBOX_S=600 SOLEUR_SWEEP_QUAR_SCRATCH_TTL_MIN=0 SOLEUR_SWEEP_QUAR_WT_TTL_MIN=0)"
   cases=$((cases + 1)); [[ -d "$QR/scratch/young-scratch" && -d "$QR/worktrees/young-wt" ]] \
     && pass "T2c TTL=0 is floored (default 1440 min): fresh quarantine entries survive" || fail "T2c: $out"
 
@@ -638,11 +667,12 @@ if [[ -n "$DISK_BASE" ]]; then
   # T2d: restore after a drain reports the entry gone instead of failing.
   reset_fixtures; assert_fixture_dir "$QR"; rm -rf "$QR"
   assert_fixture_dir "$DISK_BASE"; mkdir -p "$DISK_BASE/soleur-run.${DEAD}.restoreme"; : > "$DISK_BASE/soleur-run.${DEAD}.restoreme/x"
-  SWEEP_BASES="$DISK_BASE" TC_PROC_OVERRIDE="$FAKE_PROC" sweep_fx >/dev/null
-  SWEEP_BASES="$DISK_BASE" TC_PROC_OVERRIDE="$FAKE_PROC" sweep_fx "${DRAIN_ON[@]}" SOLEUR_SWEEP_QUAR_SCRATCH_TTL_MIN=0 >/dev/null
+  qout="$(SWEEP_BASES="$DISK_BASE" TC_PROC_OVERRIDE="$FAKE_PROC" sweep_fx)"
+  out="$(SWEEP_BASES="$DISK_BASE" TC_PROC_OVERRIDE="$FAKE_PROC" sweep_fx "${DRAIN_ON[@]}" SOLEUR_SWEEP_QUAR_SCRATCH_TTL_MIN=0)"
   rout="$(env -i PATH="$PATH" HOME="$HOME" SOLEUR_PURGE_LEDGER="$SOLEUR_PURGE_LEDGER" SOLEUR_PURGE_BASES="$DISK_BASE" XDG_STATE_HOME="$SWEEP_STATE" bash "$REPO_ROOT/scripts/soleur-tmp-purge.sh" --restore all 2>&1 || true)"
-  cases=$((cases + 1)); [[ ! -d "$DISK_BASE/soleur-run.${DEAD}.restoreme" ]] && grep -q 'already gone' <<<"$rout" \
-    && pass "T2d restore after a drain says 'already gone' and resurrects nothing" || fail "T2d: $rout"
+  cases=$((cases + 1)); grep -q ' quarantined=1 ' <<<"$qout" && grep -q ' drained=1 ' <<<"$out" \
+    && [[ ! -d "$DISK_BASE/soleur-run.${DEAD}.restoreme" ]] && grep -q 'already gone' <<<"$rout" \
+    && pass "T2d restore after a drain says 'already gone' and resurrects nothing" || fail "T2d: $rout | $qout | $out"
 
   # T14: the drain runs INSIDE the tmp-guard lock window (serialised against the guard and purge).
   mk_quar lockwin-scratch lockwin-wt; : > "$FX_LOG"
@@ -652,16 +682,19 @@ if [[ -n "$DISK_BASE" ]]; then
 
   # T14b: no drain on the early-return paths — a contended lock drains nothing.
   mk_quar contend-scratch contend-wt; mkdir -p "$SWEEP_STATE/soleur"
-  ( flock -n 9 && sleep 4 ) 9>"$SWEEP_STATE/soleur/tmp-guard.lock" & sleep 0.3
-  out="$(SWEEP_BASES="$DISK_BASE" sweep_fx "${DRAIN_ON[@]}" SOLEUR_SWEEP_QUAR_SCRATCH_TTL_MIN=0)"; wait || true
+  exec 9>"$SWEEP_STATE/soleur/tmp-guard.lock"; flock -n 9
+  out="$(SWEEP_BASES="$DISK_BASE" sweep_fx "${DRAIN_ON[@]}" SOLEUR_SWEEP_QUAR_SCRATCH_TTL_MIN=0 9>&-)"; exec 9>&-
   cases=$((cases + 1)); [[ -d "$QR/scratch/contend-scratch" ]] && grep -q 'reason=lock-contended' <<<"$out" \
     && pass "T14b lock-contended sweep drains nothing" || fail "T14b: $out"
   rm -rf "$QR"
 fi
 
+cases=$((cases + 1)); [[ ! -s "$CUT_OFF" ]] \
+  && pass "no sweep was cut off at its 60 s limit" || fail "sweeps cut off, called from: $(tr '\n' ';' < "$CUT_OFF")"
+
 # --- Conservation ----------------------------------------------------------------------
-MIN_ASSERTIONS_NODISK=59    # measured with SCRATCH_TEST_NO_DISK=1 (the unconditional assertions)
-MIN_ASSERTIONS_DISK=75        # measured with a disk-class base: the disk-class block adds the rest
+MIN_ASSERTIONS_NODISK=62    # measured with SCRATCH_TEST_NO_DISK=1 (the unconditional assertions)
+MIN_ASSERTIONS_DISK=78        # measured with a disk-class base: the disk-class block adds the rest
 MIN_ASSERTIONS="$MIN_ASSERTIONS_NODISK"; [[ -n "$DISK_BASE" ]] && MIN_ASSERTIONS="$MIN_ASSERTIONS_DISK"
 # anti-vacuity floor — a truncated run can't pass at 0/0; set to the FULL current count so a deleted
 # assertion is a failure, not slack.

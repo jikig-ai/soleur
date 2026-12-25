@@ -69,6 +69,7 @@ import {
 import { hasProxyMarkers, isLoopbackHost } from "./loopback";
 import { verifyC4RenderSandboxOnce } from "./c4-render";
 import { verifyAgentSandboxHardening } from "./agent-runner-sandbox-config";
+import { startModelRelayAtBoot } from "./model-relay";
 import { verifyOuterWrapInterpose } from "./agent-runner-query-options";
 import { verifyOuterWrapRealizedIsolation } from "./agent-outer-wrap";
 import { verifyBrokerMirrorBootPosture } from "./credential-broker/b1-seam";
@@ -97,6 +98,18 @@ const log = createChildLogger("startup");
 // OnUncaughtException/OnUnhandledRejection integrations so these report once.
 installCrashHandlers();
 
+// #14404 (CTO T43): OPENCODE_BROKER_ENCRYPTION_KEY belongs EXCLUSIVELY to the
+// sibling `soleur-opencode-broker` container (UID 1002:1002). Fail closed at
+// boot if it ever appears in the app container environment.
+if (
+  typeof process.env.OPENCODE_BROKER_ENCRYPTION_KEY === "string" &&
+  process.env.OPENCODE_BROKER_ENCRYPTION_KEY.trim().length > 0
+) {
+  throw new Error(
+    "FATAL: OPENCODE_BROKER_ENCRYPTION_KEY must never be present in soleur-web-platform environment (CTO T43)",
+  );
+}
+
 // #12289 — read the relay hello keys (current and the verify-only slot, ADR-323 Decision 9) into module memory and
 // delete both from process.env NOW, before the server can spawn any child process (a child spawned with the
 // default or a spread environment would inherit them). Null values when the relay is not configured (dev / single host).
@@ -109,6 +122,7 @@ const handle = app.getRequestHandler();
 
 app.prepare().then(() => {
   assertSingleReplicaInvariant();
+  const relayStarted = startModelRelayAtBoot();
   verifyPluginMountOnce();
   // #5966 — one-shot boot-time deep-readiness mirror. verifyPluginMountOnce
   // above checks the PLUGIN mount, not /workspaces; this covers the host-local
@@ -444,8 +458,9 @@ app.prepare().then(() => {
       // #5863: the outer-wrap interpose is installed ONLY when the rollout
       // flag is on — a flag-on-but-unwired build would silently run the CLI
       // unwrapped (the file-tool tier exposed). Same report-only fork.
-      void Promise.resolve()
-        .then(verifyOuterWrapInterpose)
+      // It builds real session options, which need the relay; one that did not start has reported itself.
+      void relayStarted
+        .then((up) => (up ? verifyOuterWrapInterpose() : undefined))
         .catch((err) =>
           reportSilentFallback(null, {
             feature: "agent-sandbox",

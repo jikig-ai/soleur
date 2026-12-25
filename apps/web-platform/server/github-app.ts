@@ -521,6 +521,7 @@ export async function verifyInstallationOwnership(
   kind: AppKind,
   installationId: number,
   expectedLogin: string,
+  signal?: AbortSignal,
 ): Promise<VerifyResult> {
   const refuse = (reason: VerifyRefusalReason): VerifyResult => {
     log.warn({ installationId, reason }, "Installation ownership refused");
@@ -561,17 +562,20 @@ export async function verifyInstallationOwnership(
 
   try {
     if (!HELPER_LOGIN_RE.test(expectedLogin)) return refuse("invalid-login");
+    if (signal?.aborted) return fault("installation-fetch-failed");
     try {
-      await assertInstallationKindAllowed(kind, installationId);
+      await awaitWithSignal(assertInstallationKindAllowed(kind, installationId), signal);
     } catch (err) {
+      if (signal?.aborted) return fault("installation-fetch-failed");
       if (isInstallationBindingRefusalError(err)) return refuse("not-bound");
       throw err;
     }
 
     let details: InstallationDetails;
     try {
-      details = await getInstallationDetails(kind, installationId);
+      details = await getInstallationDetails(kind, installationId, { signal });
     } catch (err) {
+      if (signal?.aborted) return fault("installation-fetch-failed");
       if (err instanceof InstallationError) {
         if (err.code === "NOT_FOUND") return refuse("not-found");
         if (err.code === "NO_ACCOUNT") return refuse("no-account");
@@ -586,12 +590,13 @@ export async function verifyInstallationOwnership(
     if (account.type === "Organization") {
       let token: string;
       try {
-        token = await generateInstallationToken(kind, installationId);
+        token = await generateInstallationToken(kind, installationId, { signal });
       } catch (err) {
+        if (signal?.aborted) return fault("token-mint-failed");
         if (isInstallationBindingRefusalError(err)) return refuse("not-bound");
         return fault("token-mint-failed", err);
       }
-      const outcome = await probeOrgMembership(account.login, expectedLogin, token);
+      const outcome = await probeOrgMembership(account.login, expectedLogin, token, signal);
       switch (outcome) {
         case "member":
           return { verified: true };
@@ -1960,7 +1965,9 @@ export type ScopedMintRefusal =
   | "selection-not-selected"
   | "repositories-empty"
   | "repository-outside-allowlist"
-  | "permission-excess";
+  | "permission-excess"
+  | "repository-fork-fields-missing"
+  | "repository-fork-network";
 
 export class ScopedMintError extends Error {
   constructor(
@@ -1973,13 +1980,23 @@ export class ScopedMintError extends Error {
 }
 
 // GitHub's access-tokens reply. Non-strict objects: GitHub adds fields (each repository is a full repo object); only the
-// fields read back are checked. `permissions` values stay strings here so an unknown level is a readback refusal.
+// fields read back are checked. `permissions` values stay strings here so an unknown level is a readback refusal, and the
+// four fork-network fields stay unknown so a missing or wrong-typed one never reads as `malformed-reply`.
 const ScopedTokenReplySchema = z.object({
   token: z.string().min(1),
   expires_at: z.string(),
   repository_selection: z.string(),
   permissions: z.record(z.string(), z.string()),
-  repositories: z.array(z.object({ id: z.number().int(), full_name: z.string() })),
+  repositories: z.array(
+    z.object({
+      id: z.number().int(),
+      full_name: z.string(),
+      private: z.unknown().optional(),
+      fork: z.unknown().optional(),
+      forks_count: z.unknown().optional(),
+      allow_forking: z.unknown().optional(),
+    }),
+  ),
 });
 
 /**
@@ -1987,8 +2004,10 @@ const ScopedTokenReplySchema = z.object({
  * and read the scope back (AC-L15). Uncached: it never reads or writes `tokenCache`, so `generateInstallationToken`
  * stays byte-equal (A-1). Fails closed, minting nothing, on an empty scope or a repository name that is no allowlist
  * entry's repo half; after the mint, on `repository_selection !== "selected"`, an empty or off-allowlist repository set,
- * any permission key outside `permissions` or above its level, an unparseable `expires_at`, or a schema miss - and then
- * revokes the token it got, best effort. There is no unscoped fallback (Guard 13 mutation 3). Only caller:
+ * any permission key outside `permissions` or above its level, an unparseable `expires_at`, a schema miss, or a repository
+ * that is not explicitly public and is a fork, has forks, allows forking or lacks one of those fields (GitHub may serve a
+ * fork network's objects through any repository in it: ADR-325, amendment of 2026-12-24) - and then revokes the token it
+ * got, best effort. There is no unscoped fallback (Guard 13 mutation 3). Only caller:
  * `egress-chain.ts` (one mint per chain).
  *
  * The excess check reads the `permissions` ARGUMENT, so this file imports nothing from `credential-broker/`.
@@ -2067,6 +2086,23 @@ export async function mintScopedInstallationToken<P extends string>(
     const want = requestedRank.get(key);
     const got = Object.hasOwn(SCOPED_LEVEL_RANK, level) ? SCOPED_LEVEL_RANK[level as ScopedPermissionLevel] : undefined;
     if (want === undefined || got === undefined || got > want) return refuse("permission-excess");
+  }
+  // Last, because the fork-network refusal does not page and must not hide one that does. For the same reason a missing field
+  // on any repository that is not explicitly public comes before a fork refusal on another. A public one passes unread.
+  const notPublic = data.repositories.filter((r) => r.private !== false);
+  if (
+    notPublic.some(
+      (r) =>
+        typeof r.private !== "boolean" ||
+        typeof r.fork !== "boolean" ||
+        typeof r.forks_count !== "number" ||
+        typeof r.allow_forking !== "boolean",
+    )
+  ) {
+    return refuse("repository-fork-fields-missing");
+  }
+  if (notPublic.some((r) => r.fork !== false || r.forks_count !== 0 || r.allow_forking !== false)) {
+    return refuse("repository-fork-network");
   }
 
   log.info(

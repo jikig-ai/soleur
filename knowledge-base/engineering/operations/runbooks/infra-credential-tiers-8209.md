@@ -107,7 +107,7 @@ reads Doppler" is the wrong discriminator and the inventory has to show that it 
 | `apply-web-platform-infra.yml::apply` | push, workflow_dispatch | **(none)** — removed deliberately (PR #4220 note in the file) | `DOPPLER_TOKEN` → `prd_terraform` (`--name-transformer tf-var` ×3), `DOPPLER_TOKEN_WRITE`, R2 state `AWS_*` | **write** — 11 apply invocations plus 6 plans | **B** — production apply of the web-platform root, and it holds a read/write Doppler token |
 | `::inngest_host` | workflow_dispatch | (none) | `DOPPLER_TOKEN` tf-var, R2 state `AWS_*` | **write** — plan ×6 then apply ×2 | **B** — apply |
 | `::inngest_host_replace` | workflow_dispatch | (none) | `DOPPLER_TOKEN`, `HCLOUD_TOKEN`, R2 state `AWS_*` | **write** — plan then apply/`-replace` | **B** — replaces a production host |
-| `::inngest_host_replace` (flip-read token, row added 2026-12-17, #12158) | workflow_dispatch | **`infra-privileged`** | `DOPPLER_TOKEN_INNGEST_FLIP_READ`, the read-only `inngest-ci-flip-read` token on `soleur-inngest/prd`. Until PR 2, it is the **repo** secret, bound at step level on `Preflight - inherited-done check, fails closed on a blind instrument (#8252, #9927)` and `Pre-destroy interlocks (#10544, #13204, #13535, #13663)`. From PR 2, it is the Tier-B key of the same name, delivered by the loader opt-in `inngest-flip-read-token: true`, with both step bindings removed | **read** — a names list in each step and one flag `get`; the token itself reads the whole config, LUKS passphrase included | **B** from PR 2; until then a repo secret (advisory D2 deviation, ADR-282 addendum 2026-11-05). See §Inngest flip-read token: withheld by default (#12158) |
+| `::inngest_host_replace` (flip-read token, row added 2026-12-17, #12158) | workflow_dispatch | **`infra-privileged`** | `DOPPLER_TOKEN_INNGEST_FLIP_READ`, the read-only `inngest-ci-flip-read` token on `soleur-inngest/prd`. It is the Tier-B key of that name, delivered by the loader opt-in `inngest-flip-read-token: true` (#12158 PR 2, 2026-12-24) and read by `Preflight - inherited-done check, fails closed on a blind instrument (#8252, #9927)` and `Pre-destroy interlocks (#10544, #13204, #13535, #13663)`. No step binds the name in `env:`; a binding would shadow the loader's value | **read** — a names list in each step and one flag `get`; the token itself reads the whole config, LUKS passphrase included | **B** (until 2026-12-24 a repo secret, ADR-282 addendum 2026-11-05). See §Inngest flip-read token: withheld by default (#12158) |
 | `::registry_host_replace` | workflow_dispatch | (none) | `DOPPLER_TOKEN`, `HCLOUD_TOKEN`, R2 state `AWS_*` | **write** | **B** — apply |
 | `::registry_region_migrate` | workflow_dispatch | (none) | `DOPPLER_TOKEN`, `HCLOUD_TOKEN`, R2 state `AWS_*` | **write** | **B** — apply |
 | `::registry_pull_path_gate` | workflow_dispatch (gated on `apply_target == registry-luks-recut`) | (none) | `DOPPLER_TOKEN` → `HCLOUD_TOKEN`, `api.hetzner.cloud` GETs | **read** — the job carries no `-target` and performs no Terraform action at all (its own header says so) | **A** — read-only existence probe → `HCLOUD_TOKEN_READONLY` |
@@ -813,6 +813,81 @@ After the one-time move, rotating the key is R-step 9's sub-sequence without its
 
 **The read token rotates with every key rotation**, never on its own schedule, so one release and one web-2 replace cover both. Mint new before revoking old (learning `security-issues/2026-09-25-doppler-token-rotation-with-a-secret-consumer-and-revoke-first-removes-the-blanket-ack.md`): record the current `web-host-github-app-read` slug (names and slugs only), mint a second token of the same name through R-step 2's pipe, deliver it with R-step 3's dispatch, and ship the release and the web-2 replace. Only then revoke the recorded slug, after confirming it against the name↔slug table as O11 does. Revoking earlier strands web-2, whose credentials change only at a replace. R-step 8's token listing (exactly one `web-host-github-app-read`) is the check that the old one is gone.
 
+### Customer GitHub App private-key rotation (#14426)
+
+`CUSTOMER_GITHUB_APP_PRIVATE_KEY` (`soleur-customer`) shares the `ADR-241` D10 Tier-B custody boundary (`soleur-github-app/prd` for the live PEM; `soleur-github-app/prd_retired` for the parked rollback/proof copy `CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED`; non-secret `CUSTOMER_GITHUB_APP_ID` in `soleur/prd`). It is **strictly distinct** from Terraform-managed `customer_github_webhook_secret` (`key-rotate.yml`, inheriting `ADR-241` Residual R8 `#9277`) and from ops `GITHUB_APP_PRIVATE_KEY` (`soleur-ai`). Never rotate `CUSTOMER_GITHUB_APP_PRIVATE_KEY` via `key-rotate.yml`, and never store either `CUSTOMER_GITHUB_APP_PRIVATE_KEY` or `CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED` in `soleur/prd` or any Terraform file (enforced by `test-infra-privileged-tier-census.sh` `G6c3`).
+
+Every stage below runs via `scripts/bootstrap-customer-github-app.sh` (using `scripts/lib/bearer-curl.sh` stdin `--config -`, canonical `https://api.github.com` origin pinning, `GET /app` `slug=soleur-customer` verification, SPKI public-key DER-SHA-256 base64 fingerprints, and shredded `0600` RAM tmpfs). Every mutating stage defaults to dry-run and requires `--apply-doppler` (under per-command operator authorization per `hr-menu-option-ack-not-prod-write-auth`):
+
+1. **Park the live customer PEM into `soleur-github-app/prd_retired`:**
+
+   ```bash
+   bash scripts/bootstrap-customer-github-app.sh --stage rotate-key-park
+   bash scripts/bootstrap-customer-github-app.sh --stage rotate-key-park --apply-doppler
+   ```
+
+   Records `live_fingerprint=<fp_old>`, verifies `soleur/prd` holds neither `CUSTOMER_GITHUB_APP_PRIVATE_KEY` nor `CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED`, refuses to overwrite a stale retired key (`stale_retired_key_present`), and verifies read-back fingerprint parity. If interrupted after parking, re-run with `--resume`.
+2. **Generate a replacement key on GitHub for `soleur-customer`:** GitHub exposes no REST API to generate or delete App private keys (`[human-only: org owner via GitHub UI]`: `soleur-customer` App settings -> Private keys -> Generate a private key). Save the downloaded `.pem` into RAM tmpfs (`chmod 600`); never commit it or pass PEM bytes on argv.
+3. **Validate and install the new customer PEM into `soleur-github-app/prd`:**
+
+   ```bash
+   bash scripts/bootstrap-customer-github-app.sh --stage rotate-key-install --pem-file <ram-tmpfs-path.pem>
+   bash scripts/bootstrap-customer-github-app.sh --stage rotate-key-install --pem-file <ram-tmpfs-path.pem> --apply-doppler
+   ```
+
+   Requires `CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED` to already match the live key, verifies `GET /app` `200` (`slug=soleur-customer`, `id=CUSTOMER_GITHUB_APP_ID`) **before** writing Doppler, writes via stdin, and verifies read-back SPKI DER-SHA-256 fingerprint + live `GET /app` `200`. Caller's `--pem-file` is never modified or deleted by the script; if post-write verification fails after Doppler accepted the write (`doppler_write=committed_verify_failed`), re-run with `--resume` rather than re-generating a second key.
+4. **Runtime pickup gate (mandatory BEFORE deleting the old key on GitHub):**
+   Because `ci-deploy.sh` intentionally does not abort ops deploys on a customer overlay error and `github-app-key-probe.mjs` probes `soleur-ai` only, you MUST prove both web hosts picked up the new customer PEM before revoking the old key:
+   - Ship a fleet release (`gh workflow run web-platform-release.yml --ref main -f bump_type=patch`) — or, when coupling with a `web-host-github-app-read` token rotation (required if rotating after a suspected host/token compromise; mint new before revoking old per `### Routine rotation (steady state)`), run the R-step 3 generation bump PR, ship the release, replace `web-2` (R-step 5), and re-pin `web-2`'s SSH host key (R-step 5b) before revoking the old token slug.
+   - Verify Better Stack `GITHUB_APP_KEY` overlay logs show `class=customer_ok` (and zero `customer_fetch_failed` / `customer_merge_failed`) for **both** `soleur-web-1` and `soleur-web-2`:
+
+     ```bash
+     doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 2h --grep "GITHUB_APP_KEY"
+     ```
+
+   - Trigger the customer drift guard over HTTP (`POST https://app.soleur.ai/api/internal/trigger-cron` with `{"event":"cron/github-app-drift-guard.manual-trigger"}` via `soleur:trigger-cron`) and confirm `scheduled-github-app-drift-guard` reports `ok` with zero `ci/auth-broken` / `ci/guard-broken` issues and zero Sentry errors for `feature:cron-github-app-drift-guard`.
+5. **Revoke the old key on GitHub (`soleur-customer`):** `[human-only: org owner via GitHub UI]` confirm the row's fingerprint matches `retired_fingerprint` from Step 3 and differs from `new_fingerprint`, then delete that old key row.
+6. **Prove exact `401` revocation (read-only first) and prune `prd_retired`:**
+
+   ```bash
+   # Read-only verification first (proves live 200, 0 tokens on prd_retired, and exact 401 on retired key):
+   bash scripts/bootstrap-customer-github-app.sh --stage rotate-key-verify \
+     --expect-retired-revoked --expected-retired-fingerprint <retired_fingerprint>
+
+   # After confirming retired_revoked=verified, prune prd_retired under per-command go-ahead:
+   bash scripts/bootstrap-customer-github-app.sh --stage rotate-key-verify \
+     --expect-retired-revoked --expected-retired-fingerprint <retired_fingerprint> \
+     --prune-retired --apply-doppler
+   ```
+
+   Verifies live key `GET /app` `200` + `GET /app/installations?per_page=1` `200`, `soleur/prd` clean, `soleur-github-app/prd_retired` holds `0` service tokens, the parked key's SPKI DER-SHA-256 fingerprint equals `<retired_fingerprint>` AND receives exact HTTP `401` (`retry_401=0`), then deletes `CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED` and confirms absence. Remove the local downloaded `.pem` from tmpfs and clear browser download history.
+7. **1-hour watch:** Confirm zero Sentry events for `feature:github-app op:generate-installation-token` over `[delete_time, +1h]`.
+
+**Honesty disclosures (CLO Ruling L5):**
+
+- **Doppler secret-version-history (`DL-01`):** Deleting `CUSTOMER_GITHUB_APP_PRIVATE_KEY_RETIRED` from `soleur-github-app/prd_retired` removes the active config entry, but prior secret versions may remain accessible in Doppler's version history depending on plan retention. **GitHub-side key deletion + Step 6's exact `401` proof is the load-bearing cryptographic revocation control**, not Doppler deletion alone.
+- **`prd_retired` zero-token invariant:** `soleur-github-app/prd_retired` MUST hold `0` service tokens and `0` active secrets outside an in-progress rotation window (verified by Step 6).
+- **CoW/SSD `shred` honesty:** Stage cleanup runs `shred -u -z -n 1` on RAM tmpfs (`/dev/shm` or `XDG_RUNTIME_DIR`). On disk-backed CoW filesystems or SSDs (such as a browser download directory or `--allow-disk-tmp`), `shred` cannot overwrite underlying physical blocks — keep downloaded `.pem` files strictly on RAM tmpfs and treat GitHub revocation as the security boundary.
+
+**Rollback & emergency recovery:**
+
+- **Before Step 5 (old key still valid on GitHub):** Re-install the parked rollback key from `soleur-github-app/prd_retired` back into `soleur-github-app/prd` (dry-run first, then `--apply-doppler`) and redeploy the fleet:
+
+  ```bash
+  bash scripts/bootstrap-customer-github-app.sh --stage rotate-key-install --rollback-from-retired
+  bash scripts/bootstrap-customer-github-app.sh --stage rotate-key-install --rollback-from-retired --apply-doppler
+  ```
+
+  Verifies `GET /app` `200` (`slug=soleur-customer`) on the parked key and `soleur/prd` non-leakage before writing `soleur-github-app/prd`, then verifies read-back SPKI fingerprint + `GET /app` `200`.
+- **After Step 5 (wrong key deleted on GitHub):** Immediately generate a fresh replacement key on GitHub (`soleur-customer`) saved to RAM tmpfs (`chmod 600`), install it via `--emergency-replace` (dry-run first, then `--apply-doppler`), ship a release, verify `class=customer_ok` on both hosts + drift-guard `ok`, and recover any dropped customer webhook deliveries using `bash scripts/bootstrap-customer-github-app.sh --stage redeliver-webhooks --since <ISO-8601-UTC>` (see [key-rotation.md](./key-rotation.md)):
+
+  ```bash
+  bash scripts/bootstrap-customer-github-app.sh --stage rotate-key-install --pem-file <ram-tmpfs-path.pem> --emergency-replace
+  bash scripts/bootstrap-customer-github-app.sh --stage rotate-key-install --pem-file <ram-tmpfs-path.pem> --emergency-replace --apply-doppler
+  ```
+
+  `--emergency-replace` is gated on proving the current live key in `soleur-github-app/prd` returns exact HTTP `401` (`retry_401=0`) on `GET /app` (preventing bypass of normal Step 1 parking while a live key still works) while still verifying `soleur/prd` non-leakage, replacement PEM `GET /app` `200` (`slug=soleur-customer`), and post-write read-back parity.
+
 ## R2 account tokens: withheld by default (#13199 P3)
 
 `CF_API_TOKEN_R2_SOLEUR` and `CF_API_TOKEN_R2` are account-wide: either one can be turned into S3
@@ -1359,9 +1434,11 @@ A `FAIL` on a group (a) job means it needs the token: add its opt-in and G8c ent
 
 `DOPPLER_TOKEN_INNGEST_FLIP_READ` is the read-only Doppler service token `inngest-ci-flip-read`. It
 reads every key of `soleur-inngest/prd`, including the Redis LUKS passphrase. D2-3 (#12158, Ref
-#9927) moves its delivery from a repo secret to a key of the same name in
-`soleur-infra-privileged/prd`. The reasoning, the D3 deviation (accepted until #14331 closes) and
-the residuals are in ADR-241's 2026-12-17 amendment; this section is the operating manual.
+#9927) moved its delivery from a repo secret to a key of the same name in
+`soleur-infra-privileged/prd`: PR 1 withheld it, the owner seeded it on 2026-12-22, and PR 2 opted
+the one consumer in and retired the repo secret. The secret is gone once PR 2's merge apply has
+logged the destroy. The reasoning, the D3 deviation (accepted until #14331 closes) and the residuals
+are in ADR-241's amendments of 2026-12-17 and 2026-12-22; this section is the operating manual.
 
 **What a job gets.** The loader withholds every key whose upper-cased name contains
 `INNGEST_FLIP_READ`. This applies to both export loops, so a `…_NEXT`, `…_OLD` or lower-case
@@ -1370,10 +1447,10 @@ that sets `inngest-flip-read-token: true` (default `false`; anything other than 
 or `false` is refused) gets exactly `DOPPLER_TOKEN_INNGEST_FLIP_READ`, masked, on the Tier-B arm
 only.
 
-**Who opts in.** Nobody until PR 2. The one list is census map `IFR_OPTIN_EXPECTED` in
-`tests/scripts/test-infra-privileged-tier-census.sh`. It is empty after PR 1, and PR 2 adds
-`apply-web-platform-infra.yml::inngest_host_replace`. Adding a job needs the opt-in line and the
-census entry in one PR. Print the map:
+**Who opts in.** One job, `apply-web-platform-infra.yml::inngest_host_replace`. The one list is
+census map `IFR_OPTIN_EXPECTED` in `tests/scripts/test-infra-privileged-tier-census.sh`. Adding a job
+needs the opt-in line and the census entry in one PR. The loader writes the value to `$GITHUB_ENV`,
+so every later step of an opted-in job can read it. Print the map:
 
 ```bash
 grep -n -A3 '^IFR_OPTIN_EXPECTED' tests/scripts/test-infra-privileged-tier-census.sh
@@ -1386,8 +1463,8 @@ deploy-channel notice and the legacy-arm warning print a fixed `inngest_flip_rea
 |---|---|
 | `delivered` | opted in; the real value exported |
 | `withheld` | not opted in, and the canonical key `DOPPLER_TOKEN_INNGEST_FLIP_READ` (the loader's `IFR_NAME`, exact name) holds a value in `soleur-infra-privileged/prd` |
-| `withheld_copy` | not opted in, the canonical key is empty or missing, and some other key whose name contains `INNGEST_FLIP_READ` (any case, `_NEXT` copies included) holds a value. That copy is withheld too, but PR 2's consumer will not find the canonical name |
-| `absent` | not opted in, and no key whose name contains `INNGEST_FLIP_READ` holds a value in the project (the state before the seed) |
+| `withheld_copy` | not opted in, the canonical key is empty or missing, and some other key whose name contains `INNGEST_FLIP_READ` (any case, `_NEXT` copies included) holds a value. That copy is withheld too, and the Inngest host replace is blocked: it reads the canonical name only |
+| `absent` | not opted in, and no key whose name contains `INNGEST_FLIP_READ` holds a value in the project (the state before the seed). The Inngest host replace is blocked |
 | (no field) | the loader step predates PR 1. After the seed, such a run must not be re-run (below) |
 
 **Refusals, by verdict.** Each one stops the job before the generic export, so nothing is partly
@@ -1444,10 +1521,10 @@ non-zero and prints `SOLEUR_RELAY_VERDICT stage=verify verdict=evidence_<state>`
 - `confirmed`: the newest post-seed run that logged the loader's notice reported
   `inngest_flip_read_token=withheld`, without the name in the exporting-keys notice.
 - `copy_only`: a post-seed run reported `withheld_copy`. Tier B holds only a non-canonical copy
-  where the loader reads, so PR 2's consumer will not find `DOPPLER_TOKEN_INNGEST_FLIP_READ`.
+  where the loader reads, so the Inngest host replace is blocked.
   Either `DOPPLER_TOKEN_INFRA_PRIVILEGED` reads a different config from the one the relay wrote, or
   the canonical key was deleted or renamed after the seed. Re-seed the canonical name where that
-  token reads, dispatch a fresh run, then re-run `verify`. Do not start PR 2.
+  token reads, dispatch a fresh run, then re-run `verify`.
 - `pending`: no finished Tier-B run since the seed yet. Dispatch one with
   `gh workflow run scheduled-terraform-drift.yml --repo jikig-ai/soleur --ref main`, watch it with
   `gh run watch <run-id> --repo jikig-ai/soleur`, then re-run `verify`. Left alone, the twice-daily
@@ -1467,9 +1544,9 @@ non-zero and prints `SOLEUR_RELAY_VERDICT stage=verify verdict=evidence_<state>`
   exposed: run `verify` from the seeding checkout. Otherwise, or if you cannot tell, follow the
   removal order below.
 - `loader_absent`: a post-seed run reported `absent`, so Tier B does not hold the key where the
-  loader reads it, and PR 2's consumer will not find it. Either the key was deleted after the seed,
-  or `DOPPLER_TOKEN_INFRA_PRIVILEGED` reads a different config from the one the relay wrote. Do not
-  start PR 2.
+  loader reads it, and the Inngest host replace is blocked. Either the key was deleted after the
+  seed, or `DOPPLER_TOKEN_INFRA_PRIVILEGED` reads a different config from the one the relay wrote.
+  Check which config that token is scoped to, and re-seed if the key is gone.
 - `absent_undated`: the same `absent`, seen from a checkout with no seed record, so the run may
   predate the seed. Dispatch a fresh run as for `pending`, then re-run `verify`.
 - `inconclusive`: no post-seed run logged the loader's notice, or a run's commit is not in this
@@ -1477,9 +1554,56 @@ non-zero and prints `SOLEUR_RELAY_VERDICT stage=verify verdict=evidence_<state>`
 
 The deciding run is printed as `SOLEUR_RELAY_VERIFY run=<id> workflow=<file> attempt=<n>
 head=<sha>`. **Re-seed** after any change to the token's key (the dead-token repair in `inngest-server.md`,
-or the #14331 rotation): the Tier-B copy is stale until the relay is re-run. Until PR 2, a stale
-copy breaks nothing, because the consumer still reads the repo secret. PR 2 starts only after a
-verify `equal` and an observed `withheld` state are both recorded on #12158.
+or the #14331 rotation): the Tier-B copy is stale until the relay is re-run. **A stale or missing
+copy blocks every Inngest host replace**: the job reads this copy only, and its preflight fails
+closed. (After a state-loss recovery the old key stays valid until its orphan is revoked, so the stale copy
+still works until then: re-run the relay before that revoke.) `verify` skips a run that reported `delivered` (it says nothing about the withhold on the
+other jobs) and lets an older run decide.
+
+**Outage repair order (the Tier-B copy is missing, stale or dead).** This needs no revert. Each write
+or dispatch below needs its own owner go that names the command, so the owner's response time is part
+of the outage.
+
+0. Is the host gone from Hetzner? Then skip steps 1 to 4: take the matching row of the state to dispatch
+   matrix in `inngest-server.md` (usually `apply_target=inngest-host`, which does not read this token), then
+   do step 5. A new host inherits `done` too, and that job is green without a running scheduler.
+1. Re-run the relay's `relay-tierb-secret` stage: plan, then the apply command it prints. If the
+   token itself is dead, do repair 2 in `inngest-server.md` (§The inherited-done preflight) first; that
+   section says how to tell a dead token from a stale copy or a Doppler fault. If the relay refuses with
+   `d1_list_at_limit` and the outage cannot wait, the fallback is the revert of PR 2 (Revert rule below),
+   which makes the token readable from any pushed branch again. Do steps 1 and 2 of that rule only. Then skip `verify`
+   (step 2 of this order), and in step 3 expect only the green inherited-done step, not `delivered`. If that rehearsal
+   fails, decide here, not from the case list in `inngest-server.md` (its cases need `delivered` and `verify`). A timeout
+   (`names list exit 124`) or a Doppler incident says nothing about the token, so do not rotate. If the token reads empty,
+   go back to step 2 of the Revert rule. Only if it fails with another `names list exit <N>` twice while Doppler is healthy
+   is the token dead: then do repair 2 of that section, without its `verify` sentence and with a second
+   `-target=github_actions_secret.doppler_token_inngest_flip_read`, because Terraform carries the key to that secret
+   again, and leave out repair 1. Step 6 waits until PR 2 is back and the relay has run.
+2. Run `verify`. `tierb_copy=equal` with evidence `confirmed` or `pending` is enough to go on. Any
+   other evidence follows its own remedy above first.
+3. First check that no issue titled "Inngest host replace on hold" is open; if one is, stop and escalate to the owner,
+   because the replace can destroy the last working volume key (`inngest-luks-cutover-6894.md`, "Before any host replace
+   after a restore from state"). Then dispatch the plan-only rehearsal, which applies nothing. It must show
+   `inngest_flip_read_token=delivered` and a green inherited-done step, and it prints the server id
+   the real replace needs: `gh workflow run apply-web-platform-infra.yml -f apply_target=inngest-host-replace -f confirm=REPLACE-INNGEST-HOST -f plan_only=true -f reason="rehearsal: Tier-B delivery of the flip-read token"`.
+4. Dispatch the real replace with the command the rehearsal printed. It carries the server id; without
+   `expected_inngest_server_id` the dispatch is refused.
+5. If `INNGEST_CUTOVER_FLIP` was `done`, the new host does not start the scheduler. Dispatch
+   `gh workflow run cutover-inngest.yml --repo jikig-ai/soleur --ref main -f op=resume`, get the `inngest-cutover` environment
+   approval, and confirm that the scheduler runs. The outage is not over before this step. If it refuses with
+   `write_token_stale`, a Doppler fault prints that too: dispatch it again before any repair (`inngest-server.md`, dated
+   note of 2026-11-13). Then, in this order, because the first limit is the shorter one:
+   - Run the replay check in `inngest-server.md`, "Window controls". Only the user can send an approval again, by
+     clicking it again within 23 hours of the first click, so give the owner the list of affected users at once. An
+     older approval is lost: a click after that archives the draft.
+   - On the owner's go, redeliver the failed GitHub deliveries of the **customer** App, all event types
+     (`origin-tls-strict-flip.md`, "After any 525/526 window"). GitHub does not retry, and allows a redelivery for 3 days
+     only; after that the event is lost.
+
+   Do not re-fire missed cron ticks by hand; each fires once on resume.
+6. Run `verify` again after the next ordinary Tier-B run, until it reports `confirmed`.
+
+`equal` proves that two copies match, not that the token works. The rehearsal is that proof.
 
 **Never re-run a pre-PR-1 Tier-B run after the seed.** A re-run uses the loader of its own head
 commit, so a run on a commit before PR 1 would export the seeded key to every later step. GitHub
@@ -1507,32 +1631,98 @@ this:
 
 A re-run made after the last `verify` is not seen by anything.
 
-**Revert rule: after the seed, forward-fix only.** Before any revert of PR 1, delete the Tier-B
-key first, then confirm with a names-only read that the name is absent:
+**Revert rule.** Reverting PR 2 alone is safe for the key: the loader withholds it from every job
+that does not opt in. It needs a typed owner go, because its apply publishes a branch-readable repo
+secret again. Undoing PR 1 as well has a fixed order (it replaces the 2026-12-17 rule, which was
+written before the cutover):
+
+1. Revert the code of PR 2 only and keep its documentation changes, or this order goes with the revert. Wait for the
+   apply. If the follow-up PR that drops the secret's `-target` line has merged, the revert must also restore that
+   line, or the create is never planned.
+2. Confirm that the repo secret exists again, whatever the apply's result was (a newer run can displace it, or can
+   already have created the secret):
+   `gh secret list --repo jikig-ai/soleur --json name --jq '[.[]|select(.name=="DOPPLER_TOKEN_INNGEST_FLIP_READ")]|length'`
+   must print `1`. No output means the read failed: read again. Dispatch no host replace before it prints `1`: the reverted
+   job would read an empty secret. If it prints `0` and the revert did not restore the
+   `-target` line (step 1), a PR restores it, on its own owner go, and its apply creates the secret. If the line is there,
+   follow § Re-running in `apply-web-platform-infra-red-run.md`. It is the only way to a new apply; a create needs no ack,
+   so the dispatch it allows is enough. Do not re-run the old run.
+3. Delete the Tier-B key with the command below, then confirm with a names-only read that the name is absent.
+4. Revert PR 1.
+
+Deleting the key while PR 2 is in force blocks every Inngest host replace.
 
 ```bash
 doppler secrets delete DOPPLER_TOKEN_INNGEST_FLIP_READ -p soleur-infra-privileged -c prd --yes >/dev/null
 ```
 
-The delete is an owner-gated production write. The rule also lives in ADR-241's 2026-12-17 entry,
-which a revert does not remove.
+The delete is an owner-gated production write. The rule also lives in ADR-241's 2026-12-22 entry.
+
+**After PR 2's destroy, never re-run an apply run or a host-replace run from before PR 2's merge**, and never
+run `break-glass-apply.sh` from an older checkout. An old apply creates the repo secret again, and a create
+needs no `[ack-destroy]`. An old host-replace run reads an empty secret, and its message still advises
+re-running the apply. Dispatch a fresh run from `main` instead.
+
+**PR 2's merge apply deleted the repo secret** on 2026-12-24 (run 51562837430), and a follow-up PR removed its `-target`
+line and its census `INTENDED_DESTROYS` entry. If an old run creates it again, no alert names it. The 12-hour drift check
+may list it in the general drift report, but absence there proves nothing: the report can be cut at 60,000 bytes and never
+shows a secret that Terraform state does not hold. After such a run,
+`gh secret list --repo jikig-ai/soleur --json name --jq '[.[]|select(.name=="DOPPLER_TOKEN_INNGEST_FLIP_READ")]|length'`
+must print `0`; no output means the read failed. (While PR 2 is reverted, `1` is right: Revert rule, step 2.)
+
+If it prints `1`, a PR must restore the bare `-target` line and carry `[ack-destroy]` alone on a line of a commit body, on a
+new owner go. A PR that also deletes the resource block (PR 2 landed again after a revert) needs the census entry too. The
+ack counts only for that one push, and a `manual-rerun` dispatch cannot carry it.
+
+If that push's apply is displaced or fails, do not re-run it: follow § Re-running in `apply-web-platform-infra-red-run.md`.
+Run the command above again first, because it decides what the fix PR carries:
+
+- `0`: the secret is gone. No ack is needed for it; a follow-up PR removes the `-target` line again.
+- `1`: later infrastructure applies stop at the destroy guard. The fix PR is another acked PR on a push path. It releases
+  every pending destroy, so the owner's go must name each one on the drift list not marked "will not run". Never ack while
+  a reboot-forcing update or a host retirement is on that list and not marked "will not run".
+
+If the apply is green but planned no destroy and the command still prints `1`, state does not hold the secret: delete it with
+`gh secret delete DOPPLER_TOKEN_INNGEST_FLIP_READ --repo jikig-ai/soleur`, on its own owner go. Once the command prints
+`0`, a follow-up PR removes the line again.
 
 **If a post-seed Tier-B run is red with the key named** (a refuser's `doppler_cli_env_refused`, or a
 `verify` that prints the key-removal sentence), act in this order:
 
-1. Remove the key with the command above, then confirm the name is absent.
+1. Remove the key with the command above, then confirm the name is absent. **From here until step 4
+   the Inngest host replace is blocked.** Finish any replace that is in flight first, and do not leave
+   the order half done.
 2. Dispatch a fresh Tier-B run from `main`, for example the drift check
    (`gh workflow run scheduled-terraform-drift.yml --repo jikig-ai/soleur --ref main`, then
    `gh run watch <run-id> --repo jikig-ai/soleur`), and confirm it is green with
    `inngest_flip_read_token=absent`.
 3. Fix the loader forward.
-4. Re-seed with the relay.
+4. Re-seed with the relay. Run `verify` before any re-seed made before 2027-01-17, while a pre-PR-1
+   run can still be re-run: it names such a run before the key exists again.
 5. Re-run `verify` until it reports `confirmed`.
 
 **Residuals** (ADR-241, 2026-12-17). Once the key is seeded, `DOPPLER_TOKEN_INFRA_PRIVILEGED`
-reaches `soleur-inngest/prd` in one hop, so #13790 must move this key too. Owner-side whole-config
+reaches `soleur-inngest/prd` in one hop, so #13790 must move this key too. Nothing signals a stale copy
+before the next host replace: a merge apply that re-creates the token is green, and the loader notice
+says `withheld` for a live and a dead value alike. Run `verify` after any apply that creates or
+replaces `doppler_service_token.inngest_flip_read`. Owner-side whole-config
 `doppler run --name-transformer tf-var` processes carry an unused `TF_VAR_` copy. The token's `.key`
-stays in Tier-A-readable state until #14331.
+stays in Tier-A-readable state until #14331, and the read/write arm token
+`DOPPLER_TOKEN_INNGEST_ARM` is still a repo secret.
+
+**Who can read `soleur-infra-privileged/prd` (finding A6, recorded 2026-12-22 from code and GitHub
+names).** Each of these can read the seeded key at the Doppler level:
+
+| Reader | How it reaches the project |
+|---|---|
+| Tier-B CI jobs | `DOPPLER_TOKEN_INFRA_PRIVILEGED`, an environment secret on `infra-privileged`, `web-platform-infra-apply`, `inngest-cutover` and `workspaces-luks-cutover`. All four admit `main` only. No repo, organisation or Dependabot secret has that name |
+| Holders of `DOPPLER_TOKEN_TF` | the token is workplace-wide |
+| Owner processes, with the owner's own Doppler login | `scripts/lib/doppler-read.sh tfapply`, `apps/web-platform/infra/scripts/break-glass-apply.sh`, `apps/web-platform/scripts/bootstrap-live-verify.sh`, `apps/web-platform/infra/scripts/web-probes-token-rotation-verify.sh`, `apps/cla-evidence/infra/bootstrap.sh`, the `apps/factory-orchestrator/infra/scripts/` tools, the keyward admin tool, `scripts/r2-p4-fence.sh`, `apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh`, the `infra/github/README.md` recipes and the relay |
+
+The service tokens that exist on the project's configs were **not** listed here. That names-only
+Doppler listing is an owner-gated step on #12158 and covers every config, the branch config
+`prd_r2_move_13199` included, because a branch config resolves its root's secrets; until it is recorded there, read this table as "the
+readers the code names", not as "every reader".
 
 ## Release-job App source (#9321)
 

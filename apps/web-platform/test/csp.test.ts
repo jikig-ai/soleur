@@ -160,19 +160,13 @@ describe("buildCspHeader", () => {
     expect(connectSrc).toContain("https://*.ingest.de.sentry.io");
   });
 
-  test("includes report-uri when sentryReportUri is provided", () => {
-    const csp = buildCspHeader({
-      nonce: TEST_NONCE,
-      isDev: false,
-      supabaseUrl: "https://abc.supabase.co",
-      appHost: "app.soleur.ai",
-      sentryReportUri: "https://o123.ingest.sentry.io/api/456/security/?sentry_key=abc",
-    });
-    expect(csp).toContain("report-uri https://o123.ingest.sentry.io/api/456/security/?sentry_key=abc");
-  });
-
-  test("omits report-uri when sentryReportUri is not provided", () => {
-    expect(prodCsp).not.toContain("report-uri");
+  // The other directives are pinned as a whole, so that removing the reports removed nothing else.
+  test("has no report-uri, and its directives are exactly these", () => {
+    expect(prodCsp).not.toContain("report-");
+    expect(prodCsp.split("; ").map((d) => d.split(" ")[0])).toEqual([
+      "default-src", "script-src", "style-src", "img-src", "font-src", "connect-src", "object-src",
+      "frame-src", "worker-src", "base-uri", "form-action", "frame-ancestors", "upgrade-insecure-requests",
+    ]);
   });
 
   test("contains all required directives", () => {

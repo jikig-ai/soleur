@@ -349,6 +349,65 @@ export async function deleteAccount(
     return { success: false, error: "Email does not match. Please type your exact email to confirm." };
   }
 
+  // 1.1 W38 / CLO C7 (GDPR Art. 17(3)(e)): Check active OpenCode legal preservation hold
+  //     STRICTLY BEFORE step 1.2 membership read and step 1.3 workspace-tree erasure ledgering.
+  //     Fails closed on RPC error, thrown exception, or non-boolean data so no destructive step
+  //     can execute while legal-hold state is active or unverifiable.
+  const preDeleteHashPrefix = idHashPrefix(userId);
+  try {
+    const { data: holdActive, error: holdErr } = await service.rpc(
+      "has_active_opencode_legal_hold_for_user",
+      { p_user_id: userId },
+    );
+    if (holdErr || typeof holdActive !== "boolean") {
+      reportSilentFallback(null, {
+        feature: "account-delete",
+        op: "opencode-legal-hold-check",
+        extra: {
+          workspaceIdHashPrefix: preDeleteHashPrefix,
+          code:
+            typeof holdErr?.code === "string"
+              ? holdErr.code
+              : typeof holdActive !== "boolean"
+                ? "non_boolean"
+                : undefined,
+        },
+        message: "has_active_opencode_legal_hold_for_user failed or returned non-boolean — aborting deletion fail-closed",
+      });
+      return {
+        success: false,
+        error: "Account deletion could not be verified right now. Please try again.",
+      };
+    }
+    if (holdActive === true) {
+      reportSilentFallback(null, {
+        feature: "account-delete",
+        op: "opencode-legal-hold-pause",
+        extra: { workspaceIdHashPrefix: preDeleteHashPrefix },
+        message: "Account deletion paused due to active OpenCode legal preservation hold (GDPR Art. 17(3)(e))",
+      });
+      return {
+        success: false,
+        error:
+          "Self-serve account deletion is temporarily paused due to an active legal preservation hold (GDPR Art. 17(3)(e)). Contact legal@jikigai.com (Jikigai operates Soleur) to request review or erasure of non-held personal data. Under GDPR Art. 12(4), you may also lodge a complaint with a supervisory authority (such as the CNIL) or seek a judicial remedy.",
+      };
+    }
+  } catch (err) {
+    reportSilentFallback(null, {
+      feature: "account-delete",
+      op: "opencode-legal-hold-check",
+      extra: {
+        workspaceIdHashPrefix: preDeleteHashPrefix,
+        errName: err instanceof Error ? err.name : typeof err,
+      },
+      message: "has_active_opencode_legal_hold_for_user threw — aborting deletion fail-closed",
+    });
+    return {
+      success: false,
+      error: "Account deletion could not be verified right now. Please try again.",
+    };
+  }
+
   // 1.2 #13364 / PR #13387 (CLO co-member ruling): does anyone else still belong to the deleted user's
   //     workspace (workspace_id === userId, mig 053 N2)? Read BEFORE anything is deleted. A read failure
   //     REFUSES the deletion (the B-10 fail-closed pattern): guessing "solo" would reap the co-members'
@@ -1709,6 +1768,46 @@ export async function deleteAccount(
       op: "factory-orchestrator-db-erasure",
       extra: { workspaceIdHashPrefix, errName: err instanceof Error ? err.name : typeof err },
       message: "factory_erase_tenant_state threw — aborting deletion (Art. 17)",
+    });
+    return {
+      success: false,
+      error: "Account deletion failed. Please try again.",
+    };
+  }
+
+  // 3.9997 Atomic advisory-locked Art. 17 anonymisation across migrations 212 -> 211 -> 209 -> 208 -> 207
+  //        (#14404 Stage-2.5b / W38 / CLO C7). Acquires deterministic sorted workspace advisory locks,
+  //        re-asserts no active legal hold, and preserves immutable ARCH-06 tombstones and WORM audit rows
+  //        while NULLing ciphertext and user identities before auth-delete.
+  try {
+    const { error: opencodeAnonErr } = await service.rpc(
+      "anonymise_opencode_all_with_legal_hold_guard",
+      { p_user_id: userId },
+    );
+    if (opencodeAnonErr) {
+      reportSilentFallback(null, {
+        feature: "account-delete",
+        op: "anonymise-opencode-all",
+        extra: {
+          workspaceIdHashPrefix,
+          code: typeof opencodeAnonErr.code === "string" ? opencodeAnonErr.code : undefined,
+        },
+        message: "anonymise_opencode_all_with_legal_hold_guard failed — aborting deletion (Art. 17)",
+      });
+      return {
+        success: false,
+        error: "Account deletion failed. Please try again.",
+      };
+    }
+  } catch (err) {
+    reportSilentFallback(null, {
+      feature: "account-delete",
+      op: "anonymise-opencode-all",
+      extra: {
+        workspaceIdHashPrefix,
+        errName: err instanceof Error ? err.name : typeof err,
+      },
+      message: "anonymise_opencode_all_with_legal_hold_guard threw — aborting deletion (Art. 17)",
     });
     return {
       success: false,

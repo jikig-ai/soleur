@@ -38,7 +38,7 @@ e.g. printf 'header = "Authorization: Bearer %s"\n' "$SENTRY_AUTH_TOKEN" | curl 
 - [ ] Pino → Sentry breadcrumb mirror (`server/logger.ts` `hooks.logMethod`)
 - [ ] Vector journald shipper (`infra/vector.toml`)
 - [ ] Vector host_metrics (same agent)
-- [ ] Sentry `release` context (`sentry.{server,client}.config.ts`)
+- [ ] Sentry `release` context (`sentry.server.config.ts`, `instrumentation-client.ts`)
 - [ ] Sentry monitor (cron checkin)
 - [ ] Better Stack heartbeat / monitor
 

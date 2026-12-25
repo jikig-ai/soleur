@@ -25,8 +25,8 @@ Sentry issue (52, 53, 51, 54 and 55). Every emitter sets a fingerprint, so each 
 `(reason, subreason)`, the approval row, the chain stage, or `(mirror, subreason)`. **Resolve an issue after triage. Never archive it:** an
 archived issue stops paging.
 
-The broker ships dark: `FLAG_CREDENTIAL_BROKER` is off in dev and prd, so none of these alerts can fire until the flag is
-turned on for a workspace. A session's environment and chain are fixed when the session starts, so a flip to on
+The broker ships dark: the `credential-broker` flag is off in Flagsmith, so none of these alerts can fire until it is turned
+on for a workspace. `FLAG_CREDENTIAL_BROKER` is only its environment mirror: reading 0 there does not prove the broker is off. A session's environment and chain are fixed when the session starts, so a flip to on
 takes effect at each conversation's NEXT session. A flip to off also reaches a running session in two ways: the hook
 re-reads the flag on every credentialed request and refuses it (`flag-off`), and a warm re-resolve that reads the flag
 as off disposes the live chain (cause `flag-off`), which sends one notice to the agent and no `egress-chain-dead`.
@@ -173,15 +173,16 @@ doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 2
 doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 2h --grep '<conversationId>'
 ```
 
-**Meaning.** A cold-dispatched session had `FLAG_CREDENTIAL_BROKER` on and passed B-1/B-11 admission, but no credential
+**Meaning.** A cold-dispatched session had the `credential-broker` flag on and passed B-1/B-11 admission, but no credential
 chain started. The session took the mint-failed posture (no in-sandbox GitHub egress; platform tools and running sessions
-are unaffected), and the agent received a one-time refusal notice. Non-paging `b1-refused` events reach Sentry under
-their own `["egress-chain-refused", "b1-refused"]` issue and are excluded from this alert; `scope-empty`, `web-off`, and
+are unaffected), and the agent received a one-time refusal notice. Non-paging `b1-refused` and
+`repository-fork-network` events reach Sentry under their own `["egress-chain-refused", <stage>]` issues and are excluded from
+this alert (see `## Egress-chain Sentry issues with no alert rule`); `scope-empty`, `web-off`, and
 `flag-unreadable` are pino info lines only (`flag-unreadable` at `mirror:1` pages via `## egress-chain-flag-unreadable` below).
 
 | Stage | What failed | Read first / Action |
 |---|---|---|
-| `mint-failed` | The scoped GitHub App installation token could not be minted (or failed repository-scope readback). | Check GitHub's status and `feature:github-app` Sentry issues from the same window (private key, installation access, or GitHub API 5xx). If the GitHub App installation lost access to a listed repo, fix the installation; do not fall back to an unscoped token. |
+| `mint-failed` | The scoped GitHub App installation token could not be minted (or failed repository-scope readback). | Check GitHub's status and `feature:github-app` Sentry issues from the same window (private key, installation access, or GitHub API 5xx). If the GitHub App installation lost access to a listed repo, fix the installation; do not fall back to an unscoped token. For a readback refusal, search Better Stack for `Scoped installation token readback refused` in the event's time window and read `reason` (the line carries `installationId`, not the conversation id). For `repository-fork-fields-missing`, see the exception below the table. |
 | `spawn-failed` (pre-spawn, `extra.step` set) | `startBrokerChain` refused before invoking `spawnEgressChain`: `hash-key` (`SENTRY_USERID_PEPPER` unset/empty), `channel-deps` / `no-channel-deps`, `forwarder-spawn`, `posture`, or `admission`. | For `hash-key`, restore `SENTRY_USERID_PEPPER` in Doppler `prd` and redeploy (same root cause as `approval-key-unavailable`). For `forwarder-spawn` or `channel-deps`, search Better Stack for `<conversationId>` and compare against the latest deploy (`gh run list --workflow web-platform-release.yml --event workflow_run -L 5`). |
 | `spawn-failed` (in-spawn, `op:spawn-step-failed` in Better Stack) | `spawnEgressChain` failed at step `chain-cap`, `root`, `tmpfs`, `certs`, `render`, `hook`, `handshake`, `readiness`, `probe`, or `arm`, and tore down its group, token, and tmpfs dir cleanly. | Read the `step` field on `op:spawn-step-failed` and the session's `egress chain child line` entries in Better Stack. `chain-cap` means the host hit its 4-chain concurrency cap (`MAX_CONCURRENT_EGRESS_CHAINS`); the conversation recovers on next cold dispatch once a slot frees. `tmpfs`/`root` points to `/dev/shm` mount or quota; `hook`/`handshake`/`readiness`/`probe` right after a release points to a broken hook bundle or `iron-proxy` binary in the image. |
 
@@ -190,6 +191,13 @@ their own `["egress-chain-refused", "b1-refused"]` issue and are excluded from t
 event's timestamp with the latest `web-platform-release.yml` deploy, turn off `credential-broker` for the affected
 workspace (`soleur:flag-set-role`) if needed, and roll back through the normal release path. Resolve the Sentry issue
 after triage; never archive it.
+
+**Exception: `reason: repository-fork-fields-missing`.** GitHub's reply for a repository that is not explicitly public lacks
+`private`, `fork`, `forks_count` or `allow_forking`, or sends one in another type. Either the reply changed, or GitHub never sent
+the field for that repository (ADR-325, amendment of 2026-12-24, residual 5). It repeats in every new conversation on such a
+repository, and every restart of an idle one. The Action above does not apply. Leave the check, the `credential-broker` flag and
+the release as they are: changing any of them can give the session a token that never passed the fork-network check. Add the
+refusal to #13946, without the repository's name, and get a CTO ruling. Until then, turn the flag on for no further workspace.
 
 ## egress-chain-flag-unreadable
 
@@ -240,6 +248,31 @@ These events reach Sentry under `feature:egress-chain` but page nobody. Read the
   level while the mirror reads 1 (paged by `egress-chain-flag-unreadable`, above), a non-paging warning for a failed read
   while it reads 0, nothing for a fallen-back read at mirror 0 (CTO fix-round R2, fix-round-2 R2, CTO-4). Only `mirror:1`
   is an outage. `flagsmith_configured: false` means the process has no Flagsmith client, so every read falls back.
+- **`chain-refused` (`stage: repository-fork-network`)** (fingerprint `["egress-chain-refused", "repository-fork-network"]`).
+  The scoped mint refused the session's token, and tried once to revoke it, because a repository that is not public is a
+  fork, has forks or allows forking (ADR-325, amendment of 2026-12-24). A failed revoke reports on its own as
+  `feature:github-app op:revoke-installation-token`. This is a policy refusal, not an outage. Every new conversation on that
+  repository, and every restart of an idle one, is refused again until the repository changes, so events outnumber
+  conversations. The agent gets the reason in its prompt and tells the user when their request needs GitHub. The matching
+  Better Stack line is `Scoped installation token readback refused` with `reason: repository-fork-network` and
+  `installationId`; neither names the repository or the failing condition.
+  To find both for a production refusal, add `field=issue.id` to the events query, then read `conversationId` from the newest
+  event, the repository, and its settings (keep the name out of issues and pull requests):
+
+  ```bash
+  doppler run -p soleur -c prd -- scripts/sentry-issue.sh --latest-event <issue-id>
+  doppler run -p soleur -c prd -- bash -c 'psql "$DATABASE_URL_POOLER" -At -v ON_ERROR_STOP=1 -c "BEGIN TRANSACTION READ ONLY" -c "$0" -c "ROLLBACK"' \
+    "SELECT w.repo_url, c.repo_url FROM public.conversations c JOIN public.workspaces w ON w.id = c.workspace_id WHERE c.id = '<conversationId>'"
+  gh api "repos/<owner>/<repo>" --jq '{private, fork, forks_count, allow_forking}'
+  ```
+
+  The first URL is the repository that the conversation's workspace has now; the second is the one the conversation was created
+  with. The refused session used the repository of the user's active workspace, which can be another one after a switch. An
+  `allow_forking` of `null` means this reply did not carry it, not that forking is off. The lookup only explains the refusal: if
+  it finds nothing, or settings that would have passed, no on-call step is missing, because the refusal needs none.
+  Turning forking off helps only if the repository is not a fork and has no forks. Deleting a fork is not a fix: its objects
+  may stay readable. Do not turn `credential-broker` off to clear it: with the flag off, the session gets today's unscoped
+  token without this check.
 - **`channel-dep-failed`** (tags `request` and `code` from closed sets; fingerprint
   `["egress-chain-channel-dep-failed", <request>, <code>]`; `extra.conversationId`). A failure inside one of the
   dispatcher-side socketpair channel dependencies (`readFlag`, `readWebAccess`, `listLive`, `consume`, `createVend`),

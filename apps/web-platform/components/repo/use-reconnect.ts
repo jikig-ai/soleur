@@ -1,5 +1,6 @@
 "use client";
 
+import { responseError, throwIfSignedOut } from "@/lib/auth/revocation-bounce";
 import {
   GITHUB_IDENTITY_REQUIRED_CODE,
   INSTALLATION_NOT_BOUND_CODE,
@@ -22,10 +23,15 @@ import {
  *  - `{ installed: true }`  → call `onReconnected()` (surface-specific refresh),
  *    unless detect answered `bound: false` (installation found but not bound to
  *    this repository) → redirect to `/connect-repo`, where setup decides.
- *  - `{ installed: false }` / non-200 / thrown → fall LOUD to both the user
- *    (redirect to `/connect-repo`) AND ops (client-observability → Sentry)
- *    before redirecting; persist `soleur_return_to` so the post-OAuth
- *    `consumeReturnTo` lands the user back where they froze.
+ *  - `>= 500`, `429`, or thrown network error from `detect-installation` when
+ *    `options` is provided → surface retryable error via `resetupError`
+ *    instead of redirecting (reports `>= 500` and thrown errors via
+ *    client-observability; skips Sentry noise on expected `429` throttle).
+ *  - `{ installed: false }` or non-retryable non-200 (or `options` omitted) →
+ *    redirect to `/connect-repo`; persist `soleur_return_to` so the post-OAuth
+ *    `consumeReturnTo` lands the user back where they froze. The non-200 also
+ *    goes to ops (client-observability → Sentry, except `429`);
+ *    `installed: false` is an expected answer and is not reported.
  *
  * FIX 1b (reconnect recovery) — when `options.repoStatus !== "ready"` and a
  * connected `options.repoUrl` is present, the button does what its own error
@@ -64,8 +70,9 @@ export interface UseReconnectOptions {
 /**
  * Terminal re-setup outcome:
  *  - `false` — none (initial, or reset on the next `reconnect()`).
- *  - `"retryable"` — the setup POST failed or the background clone reached a
- *    terminal `error`; reconnecting again may succeed.
+ *  - `"retryable"` — `detect-installation` hit a transient `>= 500`/`429`/network
+ *    error (when `options` is provided), the setup POST failed, or the
+ *    background clone reached a terminal `error`; reconnecting again may succeed.
  *  - `"access_denied"` — setup refused with `repo_access_denied`; reconnecting
  *    the same repository is usually refused again, so the surface also offers
  *    a different repository (the refusal is uniform, so a transient GitHub
@@ -103,6 +110,7 @@ export function useReconnect(
       });
 
       if (res.ok) {
+        throwIfSignedOut(res);
         const data = (await res.json()) as {
           installed?: boolean;
           repos?: Array<{ fullName: string }>;
@@ -145,17 +153,17 @@ export function useReconnect(
           onReconnected();
           return;
         }
-        // Clean `{ installed: false }` — expected re-auth path. WARN level so
-        // the redirect rate is queryable in Sentry without paging ops.
-        warnSilentFallback(
-          new Error("detect-installation returned installed:false"),
-          { feature: "kb-reconnect", op: "detect-installation-fallback" },
-        );
       } else {
-        warnSilentFallback(
-          new Error(`detect-installation returned HTTP ${res.status}`),
-          { feature: "kb-reconnect", op: "detect-installation-fallback" },
-        );
+        if (res.status !== 429) {
+          warnSilentFallback(
+            responseError(res, `detect-installation returned HTTP ${res.status}`),
+            { feature: "kb-reconnect", op: "detect-installation-fallback" },
+          );
+        }
+        if ((res.status >= 500 || res.status === 429) && options) {
+          setResetupError("retryable");
+          return;
+        }
       }
       redirectToConnectRepo();
     } catch (err) {
@@ -164,6 +172,10 @@ export function useReconnect(
         feature: "kb-reconnect",
         op: "detect-installation-fallback",
       });
+      if (options) {
+        setResetupError("retryable");
+        return;
+      }
       redirectToConnectRepo();
     } finally {
       setIsPending(false);
@@ -220,6 +232,11 @@ async function attemptResetup(
       body: JSON.stringify({ repoUrl }),
     });
     if (!res.ok) {
+      // Rate limit (429): expected transient throttling, not an incident.
+      if (res.status === 429) {
+        handlers.onResetupError("retryable");
+        return true;
+      }
       // #8211: a planned quiet-window refusal is expected, not an incident; do not report it.
       const refusal = await res.clone().json().catch(() => null);
       if (refusal?.code === QUIET_WINDOW_CODE) {
@@ -244,7 +261,7 @@ async function attemptResetup(
       // Fall LOUD via the browser Sentry SDK (server reportSilentFallback is
       // server-only). Still resolve — no dead button (#4712).
       reportSilentFallback(
-        new Error(`/api/repo/setup returned HTTP ${res.status}`),
+        responseError(res, `/api/repo/setup returned HTTP ${res.status}`),
         { feature: "kb-reconnect", op: "reconnect-resetup" },
       );
       handlers.onResetupError("retryable");

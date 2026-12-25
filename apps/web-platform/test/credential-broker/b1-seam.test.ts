@@ -17,6 +17,7 @@ const h = vi.hoisted(() => ({
   mirrorThrows: false,
   refusals: [] as Array<[string, string, unknown]>,
   spawns: 0,
+  chainStage: "spawn-failed" as Extract<BrokerChainOutcome, { kind: "refused" }>["stage"],
   generation: 0,
   flagThrows: false,
   configured: false,
@@ -78,10 +79,11 @@ vi.mock("@/server/egress-chain", () => ({
   egressChainStatus: () => ({ generation: h.generation, state: "ended", cause: "refused", stage: null }),
   spawnEgressChain: vi.fn(async () => {
     h.spawns += 1;
-    return { ok: false, stage: "spawn-failed" };
+    return { ok: false, stage: h.chainStage };
   }),
 }));
 
+import type { BrokerChainOutcome } from "@/server/credential-broker/b1-seam";
 import {
   B1_REFUSAL_CONDITIONS,
   b1Admit,
@@ -131,6 +133,7 @@ beforeEach(() => {
   h.errorReports.length = 0;
   h.warnReports.length = 0;
   h.spawns = 0;
+  h.chainStage = "spawn-failed";
   h.b1Decision = { admit: false, condition: "store-absent" };
   h.b1Reads.length = 0;
   h.b1Throws = false;
@@ -327,6 +330,27 @@ describe("the cold-dispatch posture", () => {
       expect(h.spawns).toBe(1);
     },
   );
+
+  // #13946 item 4 (CTO T6): the dispatcher picks the prompt section from this stage, so the seam must not collapse it.
+  it("the stage the chain refused with reaches the dispatcher unchanged, with the tombstone's generation", async () => {
+    h.chainStage = "repository-fork-network";
+    h.generation = 7;
+    h.b1Decision = { admit: true };
+    const p = await resolveBrokerPosture(session(), reads(ON));
+    if (p.kind !== "admitted") throw new Error("expected admitted");
+    vi.stubEnv("SENTRY_USERID_PEPPER", "synthesized-test-pepper-value");
+    try {
+      const out = await startBrokerChain(p.admission, {
+        spawnForwarder: vi.fn(async () => ({ token: "tok", port: 41234 })),
+        armForwarder: vi.fn(async () => {}),
+        channelDepsFactory: vi.fn(() => ({}) as never),
+      });
+      expect(out).toEqual({ kind: "refused", stage: "repository-fork-network", generation: 7 });
+      expect(h.spawns).toBe(1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });
 
 describe("the gated spawn (Guard 12 row 2)", () => {

@@ -39,7 +39,9 @@ PASS=$_p0; FAIL=$_f0
 
 expect_verdict() { # <desc> <true|false> <event> <stdin-rows>
   local desc="$1" expected="$2" event="$3" rows="$4" actual rc
-  actual="$(printf '%s' "$rows" | bash "$CLASSIFIER" "$event" 2>/dev/null)"
+  # Not a pipe: a classifier that answers unread gives the writer a SIGPIPE, which pipefail reports (#14391).
+  # Not <<<: its added newline would hide a classifier that drops an unterminated last row.
+  actual="$(bash "$CLASSIFIER" "$event" 2>/dev/null < <(printf '%s' "$rows" 2>/dev/null))"
   rc=$?
   if [ "$rc" -eq 0 ] && [ "$actual" = "$expected" ]; then
     pass "$desc"
@@ -88,7 +90,7 @@ argv_reject "repeated rows" --rows 1-2 --rows 3-4
 argv_reject "missing rows value" --rows
 argv_reject "equals-shaped rows" --rows=1-2
 argv_reject "reversed range" --rows 5-1
-argv_reject "out-of-bounds range" --rows 1-433
+argv_reject "out-of-bounds range" --rows 1-441
 argv_reject "rows mixed with --only" --rows 1-2 --only G1-1a
 argv_reject "rows mixed with --list" --rows 1-2 --list
 argv_reject "rows mixed with --check-anchors" --rows 1-2 --check-anchors
@@ -151,7 +153,7 @@ require_line "matrix retains home-census battery" 'home-census-mutations'
 require_line "matrix uses include entries for battery/rows coupling" 'include:'
 require_line "approval rows arm 1-180 is matrixed" 'rows: "1-180"'
 require_line "approval rows arm 181-285 is matrixed" 'rows: "181-285"'
-require_line "approval rows arm 286-432 is matrixed" 'rows: "286-432"'
+require_line "approval rows arm 286-440 is matrixed" 'rows: "286-440"'
 require_line "checkout preserves full history for merge-base classification" 'fetch-depth: 0'
 require_line "approval job timeout is tightened to forty minutes" 'timeout-minutes: 40'
 require_line "approval battery step timeout is twenty minutes" 'timeout-minutes: 20'
@@ -168,15 +170,15 @@ matrix = doc["jobs"]["test-webplat-mutations"]["strategy"]["matrix"]
 expected = {"include": [
     {"battery": "approval-guard1-mutation", "rows": "1-180"},
     {"battery": "approval-guard1-mutation", "rows": "181-285"},
-    {"battery": "approval-guard1-mutation", "rows": "286-432"},
+    {"battery": "approval-guard1-mutation", "rows": "286-440"},
     {"battery": "destroy-ask-mutation"},
     {"battery": "home-census-mutations"},
 ]}
 if matrix != expected:
     raise SystemExit(f"matrix drift: {matrix!r}")
 approval = [e for e in matrix["include"] if e["battery"] == "approval-guard1-mutation"]
-if sorted((int(e["rows"].split("-")[0]), int(e["rows"].split("-")[1])) for e in approval) != [(1, 180), (181, 285), (286, 432)]:
-    raise SystemExit("approval rows arms do not tile 1-432 contiguously")
+if sorted((int(e["rows"].split("-")[0]), int(e["rows"].split("-")[1])) for e in approval) != [(1, 180), (181, 285), (286, 440)]:
+    raise SystemExit("approval rows arms do not tile 1-440 contiguously")
 unsplit = [e for e in matrix["include"] if e["battery"] != "approval-guard1-mutation"]
 if any("rows" in e for e in unsplit):
     raise SystemExit("an unsplit battery carries rows")
@@ -350,7 +352,7 @@ else
   fail "mechanical census found live or unclassified allowlisted-markdown reach"
 fi
 for needle in \
-  'MIN_UNCONDITIONAL_CHECKS=425' \
+  'MIN_UNCONDITIONAL_CHECKS=500' \
   'if [ "$CHECKS_BEFORE_MUTANTS" -lt "$MIN_UNCONDITIONAL_CHECKS" ]; then' \
   'unconditional assertion base: only %s checks ran before the mutant loop'; do
   if grep -qF "$needle" "$APPROVAL_BATTERY"; then

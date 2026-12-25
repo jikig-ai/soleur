@@ -86,6 +86,14 @@ describe("approval_request", () => {
     expect(r3.messages[0]).toMatchObject({ status: "rejected" });
   });
 
+  // #14596: the re-send can be built from a read that is older than the decision.
+  test("a stale re-send never walks an approved card back to pending, and brings the server's wait flag", () => {
+    const r1 = applyStreamEvent([], streams(), req());
+    const r2 = applyStreamEvent(r1.messages, r1.activeStreams, status("approved", "decided"));
+    const r3 = applyStreamEvent(r2.messages, r2.activeStreams, req({ agentWaiting: true }));
+    expect(r3.messages[0]).toMatchObject({ status: "approved", decideOutcome: "decided", agentWaiting: true });
+  });
+
   test("two different requests make two cards", () => {
     const a = applyStreamEvent([], streams(), req());
     const b = applyStreamEvent(a.messages, a.activeStreams, req({ approvalId: "00000000-0000-4000-8000-0000000000cc" }));
@@ -136,6 +144,116 @@ describe("approval_status", () => {
   });
 });
 
+// #14596: the answer to a decision comes over HTTP and the agent's frames over the socket, so they can arrive in any order.
+describe("approval_status: two channels, one card", () => {
+  type Status = Parameters<typeof status>[0];
+  type Card = Extract<ChatMessage, { type: "approval_request" }>;
+  type Frame = ReturnType<typeof status>;
+  const play = (frames: Frame[], first: Partial<Req> = {}): Card[] => {
+    let r = applyStreamEvent([], streams(), req({ agentWaiting: true, ...first }));
+    return frames.map((f) => {
+      r = applyStreamEvent(r.messages, r.activeStreams, f);
+      return r.messages[0] as Card;
+    });
+  };
+  const last = (frames: Frame[], first?: Partial<Req>) => play(frames, first).at(-1) as Card;
+
+  test("the agent used the approval before the answer arrived: the card stays consumed and takes the outcome", () => {
+    expect(last([{ ...status("consumed"), agentWaiting: false }, status("approved", "decided")])).toMatchObject({
+      status: "consumed",
+      decideOutcome: "decided",
+      agentWaiting: false,
+    });
+  });
+
+  test("a late answer to an earlier Approve does not undo a recorded revoke", () => {
+    expect(last([status("rejected", "revoked"), status("approved", "decided")])).toMatchObject({ status: "rejected", decideOutcome: "revoked" });
+  });
+
+  test("I approve, another Owner takes it back: in both orders the card does not say that I denied it", () => {
+    const approve = status("approved", "decided");
+    const gate = { ...status("rejected"), agentWaiting: false };
+    for (const seq of [[approve, gate], [gate, approve]]) {
+      const c = last(seq);
+      expect(c.status).toBe("rejected");
+      expect(c.decideOutcome).toBeUndefined();
+    }
+    // The viewer's own Revoke says so itself, in both orders.
+    const revoke = status("rejected", "revoked");
+    for (const seq of [[approve, revoke, gate], [approve, gate, revoke]]) expect(last(seq)).toMatchObject({ status: "rejected", decideOutcome: "revoked" });
+  });
+
+  test("approved, then expired: the card knows it in both orders, and a late Revoke does not undo that", () => {
+    const approve = status("approved", "decided");
+    const gate = { ...status("expired"), agentWaiting: false };
+    const lateRevoke = status("expired", "expired");
+    for (const seq of [[approve, gate], [gate, approve], [approve, lateRevoke], [approve, gate, lateRevoke], [gate, approve, lateRevoke]]) {
+      expect(last(seq)).toMatchObject({ status: "expired", expiredAfterApproval: true });
+    }
+    // A re-sent card keeps it. A request that nobody approved never gets it.
+    let r = applyStreamEvent([], streams(), req());
+    for (const f of [approve, lateRevoke, req()]) r = applyStreamEvent(r.messages, r.activeStreams, f);
+    expect(r.messages[0]).toMatchObject({ status: "expired", expiredAfterApproval: true });
+    // A re-sent card that says `approved` arrives after the expiry: the final status stays, and the approval is known.
+    r = applyStreamEvent([], streams(), req());
+    for (const f of [gate, req({ status: "approved" })]) r = applyStreamEvent(r.messages, r.activeStreams, f);
+    expect(r.messages[0]).toMatchObject({ status: "expired", expiredAfterApproval: true });
+    // Approved somewhere else: only the answer to this viewer's own click says so.
+    expect(last([{ ...lateRevoke, expiredAfterApproval: true }])).toMatchObject({ status: "expired", expiredAfterApproval: true });
+    expect(last([gate, { ...lateRevoke, expiredAfterApproval: true }])).toMatchObject({ status: "expired", expiredAfterApproval: true });
+    for (const seq of [[gate], [lateRevoke], [gate, lateRevoke]]) expect(last(seq).expiredAfterApproval).toBeFalsy();
+  });
+
+  test("an approved card whose agent stopped waiting stays approved and is no longer 'waiting'", () => {
+    expect(last([status("approved", "decided"), { ...status("pending"), agentWaiting: false }])).toMatchObject({
+      status: "approved",
+      decideOutcome: "decided",
+      agentWaiting: false,
+    });
+  });
+
+  test.each([["stale"], ["broker_off"]] as const)("a late %s answer never marks a card that is already decided", (outcome) => {
+    for (const s of ["approved", "rejected", "expired", "consumed"] as const) {
+      const c = last([status(s), status("pending", outcome)]);
+      expect(c.status).toBe(s);
+      expect(c.decideOutcome).toBeUndefined();
+    }
+    expect(last([status("pending", outcome)])).toMatchObject({ status: "pending", decideOutcome: outcome });
+  });
+
+  test("for every order of up to three events: a final status stays, approved never becomes pending, a refused event replaces no outcome", () => {
+    const FINAL: Status[] = ["rejected", "expired", "consumed"];
+    const events: Frame[] = (["pending", "approved", ...FINAL] as Status[]).flatMap((s) =>
+      ([undefined, "decided", "revoked", "conflict", "already_decided", "stale", "broker_off"] as const).map((o) => status(s, o)),
+    );
+    let checked = 0;
+    for (const a of events) for (const b of events) for (const c of events) {
+      const seq = [a, b, c];
+      const cards = play(seq);
+      let prev: { status: Status; decideOutcome?: ApprovalDecideOutcomeWire } = { status: "pending" };
+      cards.forEach((card, i) => {
+        const e = seq[i];
+        const refused = e.status !== prev.status && (FINAL.includes(prev.status) || (prev.status === "approved" && e.status === "pending"));
+        const passing = e.outcome === "stale" || e.outcome === "broker_off";
+        const takenBack = (prev.status === "approved" && e.status === "rejected") || (prev.status === "rejected" && e.status === "approved");
+        const expected = refused
+          ? { status: prev.status, outcome: prev.decideOutcome ?? (passing || takenBack ? undefined : e.outcome) }
+          : { status: e.status, outcome: e.outcome ?? (takenBack ? undefined : prev.decideOutcome) };
+        if (card.status !== expected.status || card.decideOutcome !== expected.outcome) {
+          throw new Error(`after ${JSON.stringify(seq.slice(0, i + 1))}: ${card.status}/${card.decideOutcome}`);
+        }
+        const lapsed = card.status === "expired" && seq.slice(0, i + 1).some((x) => x.status === "approved");
+        if ((card.expiredAfterApproval === true) !== lapsed) {
+          throw new Error(`after ${JSON.stringify(seq.slice(0, i + 1))}: expiredAfterApproval ${card.expiredAfterApproval}`);
+        }
+        prev = { status: card.status, decideOutcome: card.decideOutcome };
+        checked += 1;
+      });
+    }
+    expect(checked).toBe(3 * events.length ** 3);
+  });
+});
+
 describe("agentWaiting (honest approved states, wireframes 04C vs 04D)", () => {
   test("a card carries the server's wait flag; absent means the agent is NOT waiting (the safe reading)", () => {
     const waiting = applyStreamEvent([], streams(), req({ agentWaiting: true }));
@@ -152,11 +270,38 @@ describe("agentWaiting (honest approved states, wireframes 04C vs 04D)", () => {
     expect(c.messages[0]).toMatchObject({ agentWaiting: true, status: "approved" });
   });
 
+  test("an unknown wait stays unknown until a frame says something about the wait", () => {
+    const a = applyStreamEvent([], streams(), req({ agentWaiting: true }));
+    const b = applyStreamEvent(a.messages, a.activeStreams, { ...status("approved", "decided"), agentWaiting: false, agentWaitUnknown: true });
+    expect(b.messages[0]).toMatchObject({ agentWaiting: false, agentWaitUnknown: true });
+    const kept = applyStreamEvent(b.messages, b.activeStreams, status("approved"));
+    expect(kept.messages[0]).toMatchObject({ agentWaitUnknown: true });
+    const known = applyStreamEvent(b.messages, b.activeStreams, { ...status("approved"), agentWaiting: false });
+    expect((known.messages[0] as { agentWaitUnknown?: boolean }).agentWaitUnknown).toBeUndefined();
+  });
+
   test("a stale re-send of a card whose request already reached a terminal status is not 'waiting'", () => {
     const a = applyStreamEvent([], streams(), req({ agentWaiting: true }));
     const b = applyStreamEvent(a.messages, a.activeStreams, status("rejected"));
     const c = applyStreamEvent(b.messages, b.activeStreams, req({ agentWaiting: true }));
     expect(c.messages[0]).toMatchObject({ status: "rejected", agentWaiting: false });
+  });
+
+  test.each([
+    ["pending", true],
+    ["pending", false],
+    ["approved", true],
+    ["approved", false],
+  ] as const)("a re-send (%s, waiting %s) of an approved card stays approved, takes the wait from the frame and keeps 'unusable'", (sent, waiting) => {
+    const a = applyStreamEvent([], streams(), req({ agentWaiting: true }));
+    const b = applyStreamEvent(a.messages, a.activeStreams, { ...status("approved", "decided"), agentWaiting: false, agentWaitUnknown: true });
+    const resent = req({ status: sent, agentWaiting: waiting });
+    const c = applyStreamEvent(b.messages, b.activeStreams, resent);
+    expect(c.messages[0]).toMatchObject({ status: "approved", decideOutcome: "decided", agentWaiting: waiting });
+    expect((c.messages[0] as { agentWaitUnknown?: boolean }).agentWaitUnknown).toBeUndefined();
+    expect((c.messages[0] as { approvalUnusable?: boolean }).approvalUnusable).toBeUndefined();
+    const d = applyStreamEvent(b.messages, b.activeStreams, { ...status("approved"), agentWaiting: false, unusable: true });
+    expect(applyStreamEvent(d.messages, d.activeStreams, resent).messages[0]).toMatchObject({ status: "approved", approvalUnusable: true });
   });
 
   test("a re-send keeps the outcome of this socket's own decide (a conflict does not vanish on reattach)", () => {

@@ -155,6 +155,22 @@ on — a ship tweet must only be drafted for a feature confirmed live. Track it 
 a literal `true`/`false`; do NOT infer "verified" from "reached this line" (the
 warn-and-proceed branch also falls through to the next phase).
 
+**Second server (this repository).** `DEPLOY=success` and `served` cover one server each. Before the check below, or an app page in Phase 5 or 5.5, poll as for `find` (up to 90 min) until `completed`:
+
+```bash
+gh run view <ARM-id> --json jobs --jq '.jobs[]|select(.name=="verify-peer-deploy")|.status+" "+.conclusion'
+```
+
+Not `completed success`, or no such run: those checks are UNVERIFIED; report a failed job by name. After `DEPLOY=superseded`, run `find` again first. Too early, pages can lack scripts (#14674).
+
+**Browser error reports (this repository).** If the diff touches `instrumentation-client.ts`, `next.config.ts`, `lib/csp.ts`, `middleware.ts` or the `Dockerfile` under `apps/web-platform`, run once `served` says `CONTAINS` (else UNVERIFIED):
+
+```bash
+bash apps/web-platform/scripts/assert-browser-sentry-start.sh --url https://app.soleur.ai
+```
+
+Expect exactly `present`: the DSN is in the live scripts. `missing` is a FAILURE (`HEALTH_VERIFIED=false`); exit 2 is UNVERIFIED. `present` does not show that reports arrive (#14616).
+
 ## Phase 3.5: Sentry Cron Monitor Health
 
 Verify scheduled functions are healthy post-deploy by querying Sentry cron monitors.
@@ -270,7 +286,7 @@ Compare against expectations from the PR description and review. Flag if any fil
 
 ## Phase 5: Browser Verification (Conditional)
 
-**Skip if:** The PR has no UI changes (no `.tsx`, `.css`, `.html` files in the diff).
+**Skip if:** The PR has no UI changes (no `.tsx`, `.css`, `.html` file and no content-policy file such as `lib/csp.ts` or `middleware.ts` in the diff).
 
 **If UI changes exist:**
 
@@ -565,7 +581,7 @@ gh issue comment <issue-number> --body "Post-merge verification complete for PR 
 - Alert-channel sweep: <clean/verbatim rows/SKIPPED> (advisory, #10390)
 - Inngest liveness: <verbatim inngest-open-incidents.sh lines> (advisory, #6374)
 - File freshness: <PASSED/N files checked>
-- Browser verification: <PASSED/SKIPPED/DELEGATED-TO-LIVE-VERIFY>
+- Browser verification: <PASSED/SKIPPED/UNVERIFIED:reason/DELEGATED-TO-LIVE-VERIFY>
 - Live verification: <PASS/FAIL/CANT-RUN:reason/SKIPPED/UNVERIFIED:capability> (blocking in CI, #5463)
 - Sole-copy read-back: <protected/not-protected/volume-gone/read-failed/missing-token/no word/SKIPPED> (report-only, #9879)
 - KB archival read-back: <clean/verbatim rows> (report-only)
@@ -596,7 +612,7 @@ Sentry error-count delta: <AUTO-RESOLVED/STOPPED/STILL-FIRING/SKIPPED>
 Alert-channel sweep: <clean/verbatim rows/SKIPPED> (advisory, #10390)
 Inngest liveness: <verbatim inngest-open-incidents.sh lines> (advisory, #6374)
 File freshness: <N files verified>
-Browser verification: <PASSED/SKIPPED/DELEGATED-TO-LIVE-VERIFY>
+Browser verification: <PASSED/SKIPPED/UNVERIFIED:reason/DELEGATED-TO-LIVE-VERIFY>
 Live verification: <PASS/FAIL/CANT-RUN:reason/SKIPPED/UNVERIFIED:capability> (blocking in CI, #5463)
 Sole-copy read-back: <protected/not-protected/volume-gone/read-failed/missing-token/no word/SKIPPED> (report-only, #9879)
 KB archival read-back: <clean/verbatim rows> (report-only)
@@ -623,7 +639,7 @@ per-prerequisite behaviour (skip / warn / poll).
 
 ## Notes
 
-- Always read merged files out of git by **merge commit SHA** (`git show <merge-sha>:<path>`), never the local `main` ref — and `git fetch origin main` FIRST (the merge object may be absent locally, and git's `exists on disk, but not in <sha>` wording reads like a file verdict). See Phase 4 for the full doctrine.
+- Always read merged files out of git by **merge commit SHA** (`git show <merge-sha>:<path>`), never the local `main` ref — and `git fetch origin main` FIRST. See Phase 4 for the full doctrine.
 - `gh run view <id> --log` echoes each `run:` step's script source as `ESC[36;1m` lines before its output, so a verdict grep also matches the script's own `echo "verdict=ok"`: pipe through `grep -vF '36;1m'` first. See `knowledge-base/project/learnings/2026-12-14-r2-p3-pilot-leak-free-mint-and-unmeasured-runbook-claims.md`.
 - MCP tools resolve paths from the repo root. Use absolute paths when in a worktree.
 - This skill is designed to run after `soleur:merge-pr` completes. It can also be invoked standalone with a PR number.

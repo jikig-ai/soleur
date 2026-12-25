@@ -1,7 +1,7 @@
 import type { CredentialScheme } from "@/lib/auth-scheme";
 import { PROVIDER_CONFIG } from "./providers";
 import { assertTrustedPluginPath, isPluginPathTestEnv } from "./plugin-path";
-import { API_KEY_ENV_VAR, OAUTH_ENV_VAR } from "./agent-auth-env-vars";
+import { API_KEY_ENV_VAR, LEGACY_EXCLUDED_SERVICE_ENV_VARS, OAUTH_ENV_VAR } from "./agent-auth-env-vars";
 import { AGENT_GIT_GLOBAL_CONFIG } from "./host-git";
 import { WEB_EGRESS_NO_PROXY } from "./sandbox-network-access";
 import { SECCOMP_SELECTOR_ENV, seccompArtifactFor, usesUnixDenyArtifact } from "./agent-sandbox-seccomp";
@@ -121,14 +121,17 @@ const AGENT_ENV_OVERRIDES = Object.freeze({
   LAUNCH_CHECK_HEADLESS: "1",
 } as const);
 
-// Defense-in-depth: only env var names from PROVIDER_CONFIG are allowed
-// as service token keys. Prevents injection of LD_PRELOAD, NODE_OPTIONS, etc.
-// Exported (feat-open-web-egress #9534): the entitled-session sandbox
-// `credentials.envVars` deny census reuses this exact set so the BYOK
-// secret census can never drift out of sync with the injection allowlist
-// (the census derives FROM this export, never a hand-copied list).
+// Defense-in-depth: only env var names from PROVIDER_CONFIG (excluding
+// hosted-OpenCode-only legacy exclusions per CTO T1 / W02) are allowed
+// as legacy service token keys. Prevents injection of LD_PRELOAD, NODE_OPTIONS,
+// and OPENROUTER_API_KEY into Claude sessions. The sandbox deny census in
+// `agent-runner-sandbox-config.ts` explicitly unions both this allowlist and
+// `LEGACY_EXCLUDED_SERVICE_ENV_VARS` so exclusion from injection never drops a
+// key from the tool deny census.
 export const ALLOWED_SERVICE_ENV_VARS = new Set(
-  Object.values(PROVIDER_CONFIG).map((c) => c.envVar),
+  Object.values(PROVIDER_CONFIG)
+    .map((c) => c.envVar)
+    .filter((envVar) => !LEGACY_EXCLUDED_SERVICE_ENV_VARS.has(envVar)),
 );
 
 // The two auth variables are mutually exclusive: the CLI subprocess
@@ -383,7 +386,8 @@ export function buildAgentEnv(
   // control-plane audit noise as accepted Phase-A posture.
   // > Superseded 2026-11-18 (#12585): re-measured on SDK 0.3.321, the CLI's
   // > own Messages API traffic to a NO_PROXY host (api.anthropic.com) goes
-  // > DIRECT and never reaches the gateway (ADR-278 addendum, measurement 4).
+  // > DIRECT and never reaches the gateway (ADR-278 addendum, measurement 4). Since ADR-354 the host it calls is the model relay on
+  // > 127.0.0.1, which NO_PROXY covers as well.
   // > Sandboxed commands never see this env: the SDK proxy gives them its
   // > own, and the canUseTool SandboxNetworkAccess arm denies the hosts below.
   if (opts?.egressProxy) {

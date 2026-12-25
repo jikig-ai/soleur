@@ -113,6 +113,10 @@ on:
       # above, so a PR editing ONLY one of them would skip the suite that guards it.
       - ".github/workflows/inngest-provision-rehearsal.yml"
       - "scripts/inngest-provision-plan-shape.sh"
+      # (#9859 Arm D, ADR-325) cf-sandbox-trial/main.test.sh asserts dispatch-only,
+      # dry_run default, confirm token, concurrency, and permissions on cf-sandbox-trial.yml;
+      # a workflow-only edit must run those guards.
+      - ".github/workflows/cf-sandbox-trial.yml"
       - "scripts/inngest-provision-rehearsal-probe.sh"
       - "scripts/followthroughs/inngest-provision-rehearsal-capture.sh"
       - "scripts/followthroughs/inngest-provision-rehearsal-capture.test.sh"
@@ -140,6 +144,11 @@ on:
       # line naming either file as a caller.
       - ".github/workflows/apply-deploy-pipeline-fix.yml"
       - ".github/workflows/bastion-host-*.yml"
+      # (Ref #14081) Manual-only management failover workflow + its gate and workflow suites.
+      - ".github/workflows/web1-mgmt-failover.yml"
+      - "tests/scripts/lib/web1-mgmt-failover-gate.sh"
+      - "tests/scripts/test-web1-mgmt-failover-gate.sh"
+      - "tests/scripts/test-web1-mgmt-failover-workflow.sh"
       # (#11631) deadman-heartbeat-feeder.test.sh drives the feeder (scripts/deadman-heartbeat-feeder.sh) against a
       # fake tree and replays the shipping workflow's run block; neither file is under apps/*/infra/**, so a PR editing
       # only one of them would skip the suite whose job is to turn that edit red - the same defect class as the #6178
@@ -1345,6 +1354,17 @@ jobs:
           TF_DATA_DIR: ${{ runner.temp }}/lb-staging-tf
         run: |
           terraform init -backend=false -input=false -lockfile=readonly
+          terraform validate
+
+      # (#9859 Arm D, ADR-325) Same gap a fifth time: cf-sandbox-trial nests under
+      # apps/web-platform/infra so the validate matrix collapses it to the parent root.
+      # Validate here with TF_DATA_DIR out of tree (main.test.sh runs in deploy-script-tests).
+      - name: Terraform validate the cf-sandbox-trial root
+        working-directory: apps/web-platform/infra/cf-sandbox-trial
+        env:
+          TF_DATA_DIR: ${{ runner.temp }}/cf-sandbox-trial-tf
+        run: |
+          terraform init -backend=false -input=false
           terraform validate
 
 

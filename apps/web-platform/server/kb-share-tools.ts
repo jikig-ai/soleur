@@ -23,6 +23,7 @@ import {
   type ShareServiceClient,
 } from "@/server/kb-share";
 import { resolveCurrentWorkspaceId } from "@/server/workspace-resolver";
+import { TOOL_INPUT_CAPS } from "./approval/canonical";
 import { checkGrant, grantRefusalResponse, reportGrantRefused, type ExecutionGrants } from "./approval/grants";
 
 interface BuildKbShareToolsOpts {
@@ -131,7 +132,7 @@ export function buildKbShareTools(opts: BuildKbShareToolsOpts) {
         "the tool is idempotent on unchanged content, but listing surfaces stale or " +
         "revoked links the user may want to know about. " +
         "Requires the workspace Owner's approval.",
-      { documentPath: z.string() },
+      { documentPath: z.string().max(TOOL_INPUT_CAPS.mcp__soleur_platform__kb_share_create.documentPath) },
       async (args) => {
         const toolName = "mcp__soleur_platform__kb_share_create";
         const grant = checkGrant(grants, toolName, args);

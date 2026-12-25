@@ -3320,7 +3320,19 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // via BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} from Doppler soleur/prd_terraform. NO SUBSTITUTE: Better Stack Logs
   // exposes no unauthenticated read surface, and no public endpoint proves host-local quiet-window reporter or
   // worktree_lease_census WARN lines without SSH; a source grep proves only that emitters exist. Genuine.
-  const BASELINE_DECLARED_PROBES = 126;
+  // 126 -> 127 on 2026-12-24 (Ref #14596, PR #14613; CI on the branch: Expected 126, Received 127, origin/main still at
+  // 126): the new entry is `2026-12-24-fix-approval-decide-boundary-plan.md`. PLACEMENT: a correctly-indented child of its
+  // `discoverability_test:` sub-block, value on one line. TRUTH: the probe reads the approval markers from Better Stack Logs
+  // via BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD}. NO SUBSTITUTE: the markers exist only there, and Better Stack Logs
+  // exposes no unauthenticated read surface. Genuine.
+  // 127 -> 128 on 2026-12-24 (Ref #14081, PR #14592, Vehicle 4 management failover prerequisite; origin/main at 127): the new
+  // entry is `2026-12-23-feat-web1-mgmt-failover-prerequisite-plan.md`. PLACEMENT: a correctly-indented child of its
+  // `discoverability_test:` sub-block, value on one line. TRUTH: the probe
+  // (`bash scripts/betterstack-query.sh --since 30m --grep SOLEUR_WEBHOOK_TLS_HEALTH --limit 5`) queries Better Stack
+  // Logs via BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} from Doppler soleur/prd_terraform. NO SUBSTITUTE: Better Stack
+  // Logs exposes no unauthenticated read surface, and no public endpoint proves live web-1/web-2 :9443 terminator
+  // health without SSH; a source grep proves only that the emitter exists. Genuine.
+  const BASELINE_DECLARED_PROBES = 128;
 
   test("G1 the number of plans declaring credentials_required equals the baseline", () => {
     const plansDir = join(import.meta.dir, "..", "..", "..", "knowledge-base", "project", "plans");

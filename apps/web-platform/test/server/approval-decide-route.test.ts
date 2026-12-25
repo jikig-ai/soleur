@@ -5,7 +5,7 @@
  * and timestamps only (never the action text).
  */
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { APPROVAL_ID, CONVERSATION_ID, USER_ID, WORKSPACE_ID } from "../approval/fixtures";
 
@@ -20,13 +20,20 @@ const h = vi.hoisted(() => ({
   target: { value: { data: { tool_name: "mcp__soleur_platform__email_send", workspace_id: "00000000-0000-4000-8000-000000000001" }, error: null } as { data: unknown; error: unknown } },
   from: vi.fn(),
   brokerFlag: vi.fn(),
+  /** #14596: the cookie session the route classes for its log line. */
+  getSession: vi.fn(),
+  refreshSession: vi.fn(),
 }));
 
-vi.mock("@/server/request-auth", () => ({ verifiedUserId: async () => h.verified.value }));
+vi.mock("@/server/request-auth", async (orig) => ({
+  ...(await orig<typeof import("@/server/request-auth")>()),
+  verifiedUserId: async () => h.verified.value,
+}));
 vi.mock("@/lib/supabase/server", () => ({
   createClient: async () => {
     h.userClient();
     return {
+      auth: { getSession: () => h.getSession(), refreshSession: () => h.refreshSession() },
       rpc: (...a: unknown[]) => h.rpc(...a),
       from: (table: string) => {
         h.from(table);
@@ -68,6 +75,14 @@ vi.mock("@/server/approval/ops", async (orig) => ({
 }));
 
 import { POST } from "@/app/api/approvals/[id]/decide/route";
+import { clearAllWaiters } from "@/server/approval/waiters";
+
+const b64url = (v: unknown) => Buffer.from(JSON.stringify(v), "utf8").toString("base64url");
+/** A synthetic access token: only its claims are read, nothing verifies it here. */
+const tokenOf = (claims: Record<string, unknown>) => `${b64url({ alg: "ES256" })}.${b64url(claims)}.synthetic-signature`;
+const WEB = { aud: "authenticated", session_id: "synthetic-session-id", amr: [{ method: "oauth", timestamp: 1_766_000_000, provider: "example-idp" }] };
+const withSession = (claims: Record<string, unknown>) =>
+  h.getSession.mockResolvedValue({ data: { session: { access_token: tokenOf(claims) } }, error: null });
 
 const row = (over: Record<string, unknown> = {}) => ({
   id: APPROVAL_ID,
@@ -110,6 +125,10 @@ beforeEach(() => {
   h.brokerFlag.mockReset();
   h.brokerFlag.mockResolvedValue({ on: true });
   h.target.value = { data: { tool_name: "mcp__soleur_platform__email_send", workspace_id: WORKSPACE_ID }, error: null };
+  h.getSession.mockReset();
+  h.refreshSession.mockReset();
+  withSession(WEB);
+  clearAllWaiters();
 });
 
 describe("POST /api/approvals/[id]/decide", () => {
@@ -166,12 +185,17 @@ describe("POST /api/approvals/[id]/decide", () => {
     expect(h.marker.mock.calls.some((c) => c[0] === "SOLEUR_APPROVAL_DECIDED" && (c[1] as { outcome?: string }).outcome === "revoked")).toBe(true);
   });
 
-  it("a missing row and a non-owner are the SAME 404 (the RPC raises 42501 for both): no existence oracle", async () => {
-    h.rpc.mockResolvedValue({ data: null, error: { message: "approval: not authorized", code: "42501" } });
+  it.each([
+    ["approval: not authorized", "rpc_refused"],
+    ["permission denied for function decide_approval", "privilege"],
+  ])("a missing row and a non-owner are the SAME 404 (the RPC raises 42501 for both): no existence oracle (%s)", async (message, refusal) => {
+    h.rpc.mockResolvedValue({ data: null, error: { message, code: "42501" } });
     const res = await POST(req({ decision: "approve" }));
     expect(res.status).toBe(404);
     expect(await res.json()).toEqual({ error: "Not found" });
-    expect(h.report).not.toHaveBeenCalled();
+    // Reported as a refusal (#11534, R6), never as a fault, with ids only.
+    expect(h.report.mock.calls).toEqual([["decideRefused", expect.anything(), { approvalId: APPROVAL_ID, userId: USER_ID, tags: { surface: "http", refusal } }]]);
+    expect(JSON.stringify(h.report.mock.calls)).not.toContain(message);
   });
 
   it("any other database error is a 500 with its own op and no database text", async () => {
@@ -179,7 +203,24 @@ describe("POST /api/approvals/[id]/decide", () => {
     const res = await POST(req({ decision: "approve" }));
     expect(res.status).toBe(500);
     expect(JSON.stringify(await res.json())).not.toContain("secret");
-    expect(h.report).toHaveBeenCalledWith("decideFailed", expect.anything(), expect.objectContaining({ approvalId: APPROVAL_ID }));
+    expect(h.report).toHaveBeenCalledWith("decideFailed", expect.anything(), expect.objectContaining({ approvalId: APPROVAL_ID, tags: { surface: "http" } }));
+  });
+
+  it("every 42501 the live decide_approval raises itself starts with the prefix the refusal tag reads", () => {
+    const dir = join(__dirname, "../../supabase/migrations");
+    const HEAD = /CREATE (?:OR REPLACE )?FUNCTION public\.decide_approval\b/i;
+    const ups = readdirSync(dir).filter((f) => f.endsWith(".sql") && !f.endsWith(".down.sql")).sort();
+    const latest = ups.filter((f) => HEAD.test(readFileSync(join(dir, f), "utf8"))).at(-1) as string;
+    // 198 drops the function and creates it anew without OR REPLACE. A later migration that replaces it belongs here.
+    expect(latest).toBe("198_approval_request_vend_surfaces.sql");
+    const sql = readFileSync(join(dir, latest), "utf8");
+    const from = sql.search(HEAD);
+    const body = sql.slice(from, sql.indexOf("$$;", from));
+    const raises = [...body.matchAll(/RAISE EXCEPTION\s+'([^']*)'[^;]*ERRCODE = '42501'/gi)].map((m) => m[1]);
+    expect(raises).toHaveLength((body.match(/42501/g) ?? []).length);
+    expect(raises.length).toBeGreaterThan(0);
+    expect(body).not.toMatch(/insufficient_privilege/i); // the same error by its name, which the count above cannot see
+    expect(raises.filter((m) => !m.startsWith("approval: "))).toEqual([]);
   });
 
   it("validates the id and the decision before touching the database", async () => {
@@ -294,6 +335,123 @@ describe("POST /api/approvals/[id]/decide: the broker gate (AC-B16)", () => {
     expect(res.status).toBe(500);
     expect(h.rpc).not.toHaveBeenCalled();
     expect(h.report).toHaveBeenCalledWith("decideFailed", expect.anything(), expect.objectContaining({ approvalId: APPROVAL_ID }));
+  });
+});
+
+// #14596: which session recorded the decision, in closed classes only.
+describe("POST /api/approvals/[id]/decide: session classes and the typed refusal", () => {
+  const decided = () => h.marker.mock.calls.filter((c) => c[0] === "SOLEUR_APPROVAL_DECIDED").map((c) => c[1] as Record<string, unknown>);
+
+  it("logs the surface, the audience class and the sign-in class of the one session read", async () => {
+    await POST(req({ decision: "approve", uiSurface: "chat" }));
+    expect(decided()).toEqual([
+      {
+        approval_id: APPROVAL_ID,
+        tool: "mcp__soleur_platform__email_send",
+        conversation_id: CONVERSATION_ID,
+        decision: "approve",
+        outcome: "decided",
+        status: "approved",
+        path: "http",
+        ui_surface: "chat",
+        audience: "web",
+        sign_in: "oauth",
+      },
+    ]);
+    expect(h.getSession).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([[undefined], ["landing"], ["CHAT"], [""], [7], [{ a: 1 }], [["chat"]], ["chat path=ws"]])(
+    "a uiSurface of %j is logged as unspecified, never echoed, and never changes the decision",
+    async (uiSurface) => {
+      const res = await POST(req({ decision: "approve", uiSurface }));
+      expect(res.status).toBe(200);
+      expect(decided()[0].ui_surface).toBe("unspecified");
+      expect(h.rpc).toHaveBeenCalledWith("decide_approval", { p_id: APPROVAL_ID, p_decision: "approve" });
+    },
+  );
+
+  it("never logs the token, a raw claim, a session id or a provider name", async () => {
+    withSession({ aud: "private-audience", session_id: "synthetic-session-id", amr: [{ method: "private-method", provider: "example-idp" }] });
+    await POST(req({ decision: "approve", uiSurface: "chat" }));
+    h.rpc.mockResolvedValue({ data: null, error: { message: "approval: not authorized", code: "42501" } });
+    await POST(req({ decision: "approve", uiSurface: "chat" }));
+    expect(decided()[0]).toMatchObject({ audience: "other", sign_in: "other" });
+    expect(JSON.stringify([h.marker.mock.calls, h.report.mock.calls])).not.toMatch(/private-|synthetic-|example-idp|eyJ/);
+  });
+
+  it.each([
+    ["no session", async () => ({ data: { session: null }, error: null })],
+    ["a failing read", async () => Promise.reject(new Error("storage down"))],
+  ])("%s does not stop the decision: the classes fall back", async (_name, impl) => {
+    h.getSession.mockImplementation(impl);
+    const res = await POST(req({ decision: "deny" }));
+    expect(res.status).toBe(200);
+    expect(decided()[0]).toMatchObject({ audience: "other", sign_in: "missing" });
+  });
+
+  it("a session read that never ends does not hold the decision back", async () => {
+    vi.useFakeTimers();
+    try {
+      h.getSession.mockImplementation(() => new Promise(() => {}));
+      const pending = POST(req({ decision: "deny" }));
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect((await pending).status).toBe(200);
+      expect(decided()[0]).toMatchObject({ audience: "other", sign_in: "missing" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("the route refreshes nothing, also for a short runtime session", async () => {
+    withSession({ aud: "soleur-runtime", amr: [{ method: "otp" }] });
+    const res = await POST(req({ decision: "approve" }));
+    expect(res.status).toBe(200);
+    expect(decided()[0]).toMatchObject({ audience: "runtime", sign_in: "otp" });
+    expect(h.refreshSession).not.toHaveBeenCalled();
+  });
+
+  it("a refusal (42501) for a runtime session is the typed 403; for every other session it stays the 404 of today", async () => {
+    h.rpc.mockResolvedValue({ data: null, error: { message: "approval: not authorized", code: "42501" } });
+    withSession({ aud: "soleur-runtime", amr: [{ method: "otp" }] });
+    const typed = await POST(req({ decision: "approve" }));
+    expect(typed.status).toBe(403);
+    expect(await typed.json()).toEqual({ error: "web_session_required" });
+    for (const aud of ["authenticated", "something-else", undefined]) {
+      withSession({ aud });
+      const res = await POST(req({ decision: "approve" }));
+      expect(res.status).toBe(404);
+      expect(await res.json()).toEqual({ error: "Not found" });
+    }
+    expect(h.report.mock.calls.map((c) => c[0])).toEqual(["decideRefused", "decideRefused", "decideRefused", "decideRefused"]);
+    expect(h.marker).not.toHaveBeenCalled();
+  });
+});
+
+describe("POST /api/approvals/[id]/decide: waking the waiting agent (#14596)", () => {
+  /** The socket server's copy of the registry: another module instance than the route's. */
+  const register = async () => {
+    vi.resetModules();
+    return (await import("@/server/approval/waiters")).registerWaiter(APPROVAL_ID);
+  };
+  const outcomeOf = (w: { woken: Promise<unknown> }) => Promise.race([w.woken, new Promise((r) => setTimeout(() => r("not woken"), 20))]);
+
+  it.each([["approved"], ["rejected"], ["expired"]])("a row that is now %s wakes the waiter registered through another copy of the module", async (status) => {
+    const w = await register();
+    h.rpc.mockResolvedValue({ data: { outcome: "decided", approval: row({ status }) }, error: null });
+    await POST(req({ decision: "approve" }));
+    expect(await outcomeOf(w)).toBe(status);
+  });
+
+  it("a row that is still pending, a refusal and a fault wake nothing", async () => {
+    const w = await register();
+    h.rpc.mockResolvedValue({ data: { outcome: "closed", approval: row({ status: "pending" }) }, error: null });
+    await POST(req({ decision: "approve" }));
+    h.rpc.mockResolvedValue({ data: null, error: { message: "approval: not authorized", code: "42501" } });
+    await POST(req({ decision: "approve" }));
+    h.rpc.mockResolvedValue({ data: null, error: { message: "deadlock detected", code: "40P01" } });
+    await POST(req({ decision: "approve" }));
+    expect(await outcomeOf(w)).toBe("not woken");
   });
 });
 

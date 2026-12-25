@@ -100,7 +100,8 @@ Rejected alternatives:
   being priced by accident; the stamp is what makes the refusal possible.
 
 Rulings: `knowledge-base/project/specs/archive/*feat-one-shot-14252-test-jobs-2-and-lane-comment-fix/decision-challenges.md`
-(R1, C1-C3, S3, D1). The `ci.yml` flip itself is a later PR.
+(R1, C1-C3, S3, D1). The `ci.yml` flip was tried twice and not merged
+(ADR-238, amendments of 2026-12-24 and 2026-12-25).
 
 ## Context
 

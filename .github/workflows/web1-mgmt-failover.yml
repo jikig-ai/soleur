@@ -1,0 +1,520 @@
+# web1-mgmt-failover — sanctioned manual-only management failover workflow (Ref #14081).
+#
+# Non-destructive prerequisite vehicle: workflow_dispatch ONLY (zero push, schedule, or PR
+# triggers). Implements AP-024 credential/step separation:
+#   - `preview` holds ZERO write/apply/dispatch/host-key-write credentials (no environment, no
+#     secrets), uses its own per-run concurrency group so read-only previews never evict queued
+#     infra applies, validates soleur.command_manifest.v1 via RFC 8785 (JCS) + commit/workflow
+#     pins (+ eligibility binding for MGMT_FALLBACK), and prints a machine-parseable VERDICT line
+#     to stdout + GITHUB_STEP_SUMMARY.
+#   - `actuate` holds the shared R2 serializer (`concurrency.group: terraform-apply-web-platform-host`,
+#     `cancel-in-progress: false`) strictly on the mutating job (matching key-rotate.yml), runs under
+#     Tier-B `environment: web-platform-infra-apply`, requires refs/heads/main and run_attempt == 1,
+#     enforces live strict connector census (`web1_mgmt_verify_connector_census`) before applying,
+#     grades target-scoped terraform plan through web1-mgmt-failover-gate.sh + ci_key_rotation_gate,
+#     binds exact plan bytes (SHA256(graded) == SHA256(applied)), enforces connector-guard-plan +
+#     ci_key_rotation_bound directly above terraform apply, verifies post-apply live Cloudflare
+#     readback, redacts via tf_redact_random_ids, emits a structured final VERDICT line, and shreds
+#     all runner-local plan/key files in if: always().
+
+name: Web-1 Management Failover (Manual Gated)
+
+on:
+  workflow_dispatch:
+    inputs:
+      phase:
+        description: "Management failover phase: MGMT_SSH, MGMT_DEPLOY, or MGMT_FALLBACK"
+        required: true
+        type: choice
+        options:
+          - MGMT_SSH
+          - MGMT_DEPLOY
+          - MGMT_FALLBACK
+      mode:
+        description: "Execution mode: preview (read-only digest/grade) or actuate (Tier-B gated apply)"
+        required: true
+        default: preview
+        type: choice
+        options:
+          - preview
+          - actuate
+      manifest_json:
+        description: "soleur.command_manifest.v1 JSON document"
+        required: true
+        type: string
+      confirm_manifest_sha256:
+        description: "Required for actuate: exact 64-hex command_manifest_sha256 from preview"
+        required: false
+        default: ""
+        type: string
+      eligibility_json:
+        description: "Required for MGMT_FALLBACK: complete web-2 read-only eligibility JSON (bound to evidence_bundle.bundle_sha256)"
+        required: false
+        default: ""
+        type: string
+      reason:
+        description: "Operator audit reason for this dispatch"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  TERRAFORM_VERSION: "1.10.5"
+  TF_VAR_terraform_version: "1.10.5"
+  INFRA_DIR: apps/web-platform/infra
+
+jobs:
+  preview:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: web1-mgmt-failover-preview-${{ github.run_id }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    outputs:
+      verdict: ${{ steps.grade.outputs.verdict }}
+      manifest_sha256: ${{ steps.grade.outputs.manifest_sha256 }}
+      valid_until: ${{ steps.grade.outputs.valid_until }}
+      preview_run_id: ${{ steps.grade.outputs.preview_run_id }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Grade soleur.command_manifest.v1 (read-only AP-024 preview)
+        id: grade
+        env:
+          PHASE: ${{ inputs.phase }}
+          MANIFEST_JSON: ${{ inputs.manifest_json }}
+          ELIGIBILITY_JSON: ${{ inputs.eligibility_json }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          case "$-" in *x*) echo "::error::refusing xtrace"; exit 78 ;; esac
+          set -euo pipefail
+          umask 077
+          {
+            echo "verdict=HOLD"
+            echo "manifest_sha256="
+            echo "valid_until="
+            echo "preview_run_id=${RUN_ID}"
+          } >> "$GITHUB_OUTPUT"
+
+          work="$(mktemp -d)"
+          trap 'rm -rf -- "$work"' EXIT
+          printf '%s' "$MANIFEST_JSON" > "$work/manifest.json"
+          wf_sha="$(sha256sum .github/workflows/web1-mgmt-failover.yml | awk '{print $1}')"
+
+          elig_args=()
+          if [[ "$PHASE" == "MGMT_FALLBACK" ]]; then
+            if [[ -z "$ELIGIBILITY_JSON" ]]; then
+              echo "VERDICT=HOLD mode=preview phase=${PHASE} reason=missing_eligibility_json preview_run_id=${RUN_ID}"
+              echo "## Web-1 Management Failover — Preview HOLD (\`${PHASE}\`, \`missing_eligibility_json\`)" >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            printf '%s' "$ELIGIBILITY_JSON" > "$work/eligibility.json"
+            # shellcheck source=tests/scripts/lib/web1-mgmt-failover-gate.sh
+            source tests/scripts/lib/web1-mgmt-failover-gate.sh
+            elig_rc=0
+            elig_out="$(web1_mgmt_verify_web2_eligibility "$work/eligibility.json")" || elig_rc=$?
+            printf '%s\n' "$elig_out"
+            if [[ "$elig_rc" -ne 0 ]]; then
+              echo "VERDICT=HOLD mode=preview phase=${PHASE} reason=eligibility_failed preview_run_id=${RUN_ID}"
+              echo "## Web-1 Management Failover — Preview HOLD (\`${PHASE}\`, \`eligibility_failed\`)" >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            elig_args=(--eligibility-file "$work/eligibility.json")
+          fi
+
+          dig_rc=0
+          digest="$(python3 -I scripts/lib/command-manifest.py digest "$work/manifest.json" 2>&1)" || dig_rc=$?
+          if [[ "$dig_rc" -ne 0 ]]; then
+            printf '%s\n' "$digest"
+            echo "VERDICT=HOLD mode=preview phase=${PHASE} reason=digest_failed preview_run_id=${RUN_ID}"
+            echo "## Web-1 Management Failover — Preview HOLD (\`${PHASE}\`, \`digest_failed\`)" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+          gr_rc=0
+          grade_out="$(python3 -I scripts/lib/command-manifest.py grade "$work/manifest.json" \
+            --expected-sha256 "$digest" --phase "$PHASE" \
+            --expected-kind terraform_saved_plan_apply \
+            --commit-sha "$GITHUB_SHA" --workflow-sha256 "$wf_sha" \
+            "${elig_args[@]}" 2>&1)" || gr_rc=$?
+          if [[ "$gr_rc" -ne 0 ]]; then
+            printf '%s\n' "$grade_out"
+            echo "VERDICT=HOLD mode=preview phase=${PHASE} reason=grade_failed preview_run_id=${RUN_ID}"
+            echo "## Web-1 Management Failover — Preview HOLD (\`${PHASE}\`, \`grade_failed\`)" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+          valid_until="$(jq -r '.evidence_bundle.valid_until' < "$work/manifest.json")"
+          {
+            echo "verdict=PASS"
+            echo "manifest_sha256=${digest}"
+            echo "valid_until=${valid_until}"
+            echo "preview_run_id=${RUN_ID}"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "VERDICT=PASS mode=preview phase=${PHASE} command_manifest_sha256=${digest} valid_until=${valid_until} preview_run_id=${RUN_ID}"
+          {
+            echo "## Web-1 Management Failover — Read-Only Preview (AP-024)"
+            echo ""
+            echo "- phase: \`${PHASE}\`"
+            echo "- verdict: \`PASS\`"
+            echo "- command_manifest_sha256: \`${digest}\`"
+            echo "- valid_until: \`${valid_until}\`"
+            echo "- preview_run_id: \`${RUN_ID}\`"
+            echo "- grade: \`${grade_out}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  actuate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    needs: [preview]
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'actuate' && needs.preview.outputs.verdict == 'PASS'
+    # Job-level serializer (matching key-rotate.yml): holds the R2 state lock only during
+    # approved actuation, never during read-only preview dispatches.
+    concurrency:
+      group: terraform-apply-web-platform-host
+      cancel-in-progress: false
+    environment: web-platform-infra-apply
+    permissions:
+      contents: read
+    outputs:
+      verdict: ${{ steps.final_verdict.outputs.verdict }}
+      manifest_sha256: ${{ inputs.confirm_manifest_sha256 }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - uses: hashicorp/setup-terraform@5e8dbf3c6d9deaf4193ca7a8fb23f2ac83bb6c85 # v4.0.0
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+
+      - name: Load infra credentials (tiered)
+        id: creds
+        uses: ./.github/actions/infra-credentials
+        with:
+          doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
+          doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+          doppler-token-tf: true
+
+      - name: Verify main, attempt-1, Tier-B source, and independent manifest approval
+        id: verify_approval
+        env:
+          CRED_SOURCE: ${{ steps.creds.outputs.source }}
+          PHASE: ${{ inputs.phase }}
+          MANIFEST_JSON: ${{ inputs.manifest_json }}
+          CONFIRM_MANIFEST_SHA256: ${{ inputs.confirm_manifest_sha256 }}
+          PREVIEW_VERDICT: ${{ needs.preview.outputs.verdict }}
+          PREVIEW_MANIFEST_SHA256: ${{ needs.preview.outputs.manifest_sha256 }}
+          PREVIEW_RUN_ID: ${{ needs.preview.outputs.preview_run_id }}
+          CURRENT_RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          ELIGIBILITY_JSON: ${{ inputs.eligibility_json }}
+        run: |
+          case "$-" in *x*) echo "::error::refusing xtrace"; exit 78 ;; esac
+          set -euo pipefail
+          umask 077
+
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            echo "::error::web1-mgmt-failover actuate runs only on refs/heads/main. Nothing planned or applied."
+            exit 1
+          fi
+          if [[ "$RUN_ATTEMPT" != "1" ]]; then
+            echo "::error::web1-mgmt-failover actuate refused on re-run (run_attempt=${RUN_ATTEMPT} != 1). Classify live state and dispatch a fresh attempt-1 manifest."
+            exit 1
+          fi
+          if [[ "$CRED_SOURCE" != "tier_b" ]]; then
+            echo "::error::web1-mgmt-failover actuate requires Tier-B credentials (got '${CRED_SOURCE:-unknown}'). Nothing planned or applied."
+            exit 1
+          fi
+          if [[ "$PREVIEW_VERDICT" != "PASS" || "$PREVIEW_RUN_ID" != "$CURRENT_RUN_ID" ]]; then
+            echo "::error::preview verdict/run_id binding mismatch. Nothing planned or applied."
+            exit 1
+          fi
+          if [[ ! "$CONFIRM_MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ || "$CONFIRM_MANIFEST_SHA256" != "$PREVIEW_MANIFEST_SHA256" ]]; then
+            echo "::error::confirm_manifest_sha256 must match preview command_manifest_sha256 verbatim. Nothing planned or applied."
+            exit 1
+          fi
+
+          plan_dir="$(mktemp -d "${RUNNER_TEMP}/web1-mgmt-failover.XXXXXX")"
+          printf 'PLAN_DIR=%s\n' "$plan_dir" >> "$GITHUB_ENV"
+          printf '%s' "$MANIFEST_JSON" > "${plan_dir}/manifest.json"
+          elig_args=()
+          if [[ "$PHASE" == "MGMT_FALLBACK" ]]; then
+            if [[ -z "$ELIGIBILITY_JSON" ]]; then
+              echo "::error::MGMT_FALLBACK requires non-empty eligibility_json. Nothing planned or applied."
+              exit 1
+            fi
+            printf '%s' "$ELIGIBILITY_JSON" > "${plan_dir}/eligibility.json"
+            elig_args=(--eligibility-file "${plan_dir}/eligibility.json")
+          fi
+
+          wf_sha="$(sha256sum .github/workflows/web1-mgmt-failover.yml | awk '{print $1}')"
+          python3 -I scripts/lib/command-manifest.py grade "${plan_dir}/manifest.json" \
+            --expected-sha256 "$CONFIRM_MANIFEST_SHA256" \
+            --phase "$PHASE" \
+            --expected-kind terraform_saved_plan_apply \
+            --commit-sha "$GITHUB_SHA" \
+            --workflow-sha256 "$wf_sha" \
+            "${elig_args[@]}"
+
+      - name: Terraform init (main root)
+        working-directory: ${{ env.INFRA_DIR }}
+        run: |
+          case "$-" in *x*) echo "::error::refusing xtrace"; exit 78 ;; esac
+          set -euo pipefail
+          terraform init -input=false -lockfile=readonly
+
+      - name: Scoped Terraform plan + strict connector census + management failover gate + C2 key-rotation gate
+        id: plan
+        working-directory: ${{ env.INFRA_DIR }}
+        env:
+          PHASE: ${{ inputs.phase }}
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+        run: |
+          case "$-" in *x*) echo "::error::refusing xtrace"; exit 78 ;; esac
+          set -euo pipefail
+          umask 077
+          # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          # shellcheck source=tests/scripts/lib/web1-mgmt-failover-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/web1-mgmt-failover-gate.sh"
+
+          # Fail-closed live strict connector census (>= 2 PQ-strict connectors above floor) BEFORE planning/applying.
+          TUNNEL_ACCOUNT_ID="$(terraform output -raw cf_tunnel_account_id)"
+          TUNNEL_ID="$(terraform output -raw cf_tunnel_id)"
+          if [[ ! "$TUNNEL_ACCOUNT_ID" =~ ^[0-9a-f]{32}$ || ! "$TUNNEL_ID" =~ ^[0-9a-fA-F-]{36}$ ]]; then
+            echo "::error::malformed tunnel outputs (account/id). Nothing planned or applied."
+            exit 1
+          fi
+          export TUNNEL_ACCOUNT_ID TUNNEL_ID
+          printf 'TUNNEL_ACCOUNT_ID=%s\nTUNNEL_ID=%s\n' "$TUNNEL_ACCOUNT_ID" "$TUNNEL_ID" >> "$GITHUB_ENV"
+
+          conn_code="$(doppler run --preserve-env -p soleur -c prd_terraform -- \
+            bash -s -- "${PLAN_DIR}/live-connections.json" <<'WMFG_CF_CONN_EOF'
+              case "$-" in *x*) exit 78 ;; esac
+              set -euo pipefail
+              _bearer_ok() { local LC_ALL=C; case "${1:-}" in ''|*[!A-Za-z0-9._~+/=-]*) return 1 ;; esac; }
+              _bearer_ok "${CF_API_TOKEN:-}" || exit 121
+              curl --disable --noproxy "*" -sS --max-time 20 -o "$1" -w "%{http_code}" --config - \
+                "https://api.cloudflare.com/client/v4/accounts/${TUNNEL_ACCOUNT_ID}/cfd_tunnel/${TUNNEL_ID}/connections" \
+                < <(printf 'header = "Authorization: Bearer %s"\n' "$CF_API_TOKEN")
+          WMFG_CF_CONN_EOF
+          )" || conn_code="000"
+          census_rc=0
+          census_out="$(web1_mgmt_verify_connector_census "$conn_code" "$(cat "${PLAN_DIR}/live-connections.json" 2>/dev/null || true)" \
+            "${GITHUB_WORKSPACE}/apps/web-platform/infra/tunnel-connector-holders.lock")" || census_rc=$?
+          printf '%s\n' "$census_out"
+          if [[ "$census_rc" -ne 0 ]]; then
+            echo "::error::web1-mgmt-failover strict connector census HELD (${census_out}). Nothing planned or applied."
+            exit 1
+          fi
+
+          # Ephemeral SSH public key for -var=ssh_key_path; shred private key immediately.
+          ssh-keygen -t ed25519 -f "${PLAN_DIR}/ci_ssh_key" -N "" -q
+          shred -u -- "${PLAN_DIR}/ci_ssh_key" 2>/dev/null || rm -f -- "${PLAN_DIR}/ci_ssh_key"
+
+          # Literal -target= flags only (no $var expansion; statically provable non-host-creating).
+          case "$PHASE" in
+            MGMT_SSH|MGMT_DEPLOY)
+              doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
+                terraform plan -no-color -input=false -var="ssh_key_path=${PLAN_DIR}/ci_ssh_key.pub" \
+                -target="cloudflare_zero_trust_tunnel_cloudflared_config.web" \
+                -out="${PLAN_DIR}/tfplan" 2>&1 | tf_redact_random_ids
+              ;;
+            MGMT_FALLBACK)
+              doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
+                terraform plan -no-color -input=false -var="ssh_key_path=${PLAN_DIR}/ci_ssh_key.pub" \
+                -target="cloudflare_record.app" \
+                -out="${PLAN_DIR}/tfplan" 2>&1 | tf_redact_random_ids
+              ;;
+            *) echo "::error::unsupported phase '${PHASE}'"; exit 1 ;;
+          esac
+
+          terraform show -json "${PLAN_DIR}/tfplan" > "${PLAN_DIR}/tfplan.json"
+          chmod 600 "${PLAN_DIR}/tfplan" "${PLAN_DIR}/tfplan.json"
+
+          graded_sha="$(sha256sum "${PLAN_DIR}/tfplan" | awk '{print $1}')"
+          printf '%s\n' "$graded_sha" > "${PLAN_DIR}/graded.sha256"
+
+          already_converged="false"
+          case "$PHASE" in
+            MGMT_SSH|MGMT_DEPLOY)
+              doppler run --preserve-env -p soleur -c prd_terraform -- \
+                bash -c 'set -euo pipefail; source "$1"; tunnel_config_read "$2"' _ \
+                "${GITHUB_WORKSPACE}/scripts/lib/tunnel-config-read.sh" \
+                "${PLAN_DIR}/live-tunnel-cfg.json"
+              chmod 600 "${PLAN_DIR}/live-tunnel-cfg.json"
+              gate_rc=0
+              if [[ "$PHASE" == "MGMT_SSH" ]]; then
+                gate_out="$(web1_mgmt_failover_gate_ssh "${PLAN_DIR}/tfplan.json" "${PLAN_DIR}/live-tunnel-cfg.json")" || gate_rc=$?
+              else
+                gate_out="$(web1_mgmt_failover_gate_deploy "${PLAN_DIR}/tfplan.json" "" "${PLAN_DIR}/live-tunnel-cfg.json")" || gate_rc=$?
+              fi
+              printf '%s\n' "$gate_out"
+              (( gate_rc == 0 )) || exit "$gate_rc"
+              if [[ "$gate_out" == ALREADY_CONVERGED* ]]; then
+                already_converged="true"
+              fi
+              ;;
+            MGMT_FALLBACK)
+              expected_ipv4="$(jq -r '.command.inputs.target_ipv4 // ""' "${PLAN_DIR}/manifest.json")"
+              if [[ -z "$expected_ipv4" ]]; then
+                echo "::error::MGMT_FALLBACK manifest missing non-empty command.inputs.target_ipv4. Nothing applied."
+                exit 1
+              fi
+              cf_zone_id="$(web1_mgmt_cf_zone_id)"
+              dns_code="$(doppler run --preserve-env -p soleur -c prd_terraform -- \
+                bash -s -- "${PLAN_DIR}/live-dns-list.json" "$cf_zone_id" <<'WMFG_CF_DNS_EOF'
+                  case "$-" in *x*) exit 78 ;; esac
+                  set -euo pipefail
+                  _bearer_ok() { local LC_ALL=C; case "${1:-}" in ''|*[!A-Za-z0-9._~+/=-]*) return 1 ;; esac; }
+                  _bearer_ok "${CF_API_TOKEN:-}" || exit 121
+                  curl --disable --noproxy "*" -sS --max-time 20 -o "$1" -w "%{http_code}" --config - \
+                    "https://api.cloudflare.com/client/v4/zones/${2}/dns_records?type=A&name=app.soleur.ai" \
+                    < <(printf 'header = "Authorization: Bearer %s"\n' "$CF_API_TOKEN")
+          WMFG_CF_DNS_EOF
+              )" || dns_code="000"
+              if [[ "$dns_code" == "200" ]] && jq -e '.success == true and (.result | type == "array") and (.result | length == 1)' "${PLAN_DIR}/live-dns-list.json" >/dev/null 2>&1; then
+                jq '{success: true, result: .result[0]}' "${PLAN_DIR}/live-dns-list.json" > "${PLAN_DIR}/live-apex-rec.json"
+                chmod 600 "${PLAN_DIR}/live-apex-rec.json"
+              else
+                printf '{"success":false,"result":null}\n' > "${PLAN_DIR}/live-apex-rec.json"
+                chmod 600 "${PLAN_DIR}/live-apex-rec.json"
+              fi
+              gate_rc=0
+              gate_out="$(web1_mgmt_failover_gate_fallback "${PLAN_DIR}/tfplan.json" "${PLAN_DIR}/eligibility.json" "$expected_ipv4" "${PLAN_DIR}/live-apex-rec.json")" || gate_rc=$?
+              printf '%s\n' "$gate_out"
+              (( gate_rc == 0 )) || exit "$gate_rc"
+              if [[ "$gate_out" == ALREADY_CONVERGED* ]]; then
+                already_converged="true"
+              fi
+              ;;
+          esac
+
+          printf 'already_converged=%s\n' "$already_converged" >> "$GITHUB_OUTPUT"
+          ci_key_rotation_gate "${PLAN_DIR}/tfplan" || exit 1
+
+      - name: Scoped Terraform apply (exact graded bytes, bound) + post-apply readback
+        id: apply
+        if: steps.plan.outputs.already_converged != 'true'
+        working-directory: ${{ env.INFRA_DIR }}
+        env:
+          PHASE: ${{ inputs.phase }}
+          CONFIRM_MANIFEST_SHA256: ${{ inputs.confirm_manifest_sha256 }}
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+        run: |
+          case "$-" in *x*) echo "::error::refusing xtrace"; exit 78 ;; esac
+          set -euo pipefail
+          umask 077
+          # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          # shellcheck source=tests/scripts/lib/web1-mgmt-failover-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/web1-mgmt-failover-gate.sh"
+
+          graded_sha="$(cat "${PLAN_DIR}/graded.sha256")"
+          applied_sha="$(sha256sum "${PLAN_DIR}/tfplan" | awk '{print $1}')"
+          wf_sha="$(sha256sum "${GITHUB_WORKSPACE}/.github/workflows/web1-mgmt-failover.yml" | awk '{print $1}')"
+          elig_args=()
+          if [[ "$PHASE" == "MGMT_FALLBACK" ]]; then
+            elig_args=(--eligibility-file "${PLAN_DIR}/eligibility.json")
+          fi
+          python3 -I "${GITHUB_WORKSPACE}/scripts/lib/command-manifest.py" grade "${PLAN_DIR}/manifest.json" \
+            --expected-sha256 "$CONFIRM_MANIFEST_SHA256" \
+            --phase "$PHASE" \
+            --expected-kind terraform_saved_plan_apply \
+            --commit-sha "$GITHUB_SHA" \
+            --workflow-sha256 "$wf_sha" \
+            --graded-plan-sha256 "$graded_sha" \
+            --applied-plan-sha256 "$applied_sha" \
+            "${elig_args[@]}"
+
+          bash "${GITHUB_WORKSPACE}/tests/scripts/lib/bastion-host-replace-gate.sh" connector-guard-plan "${PLAN_DIR}/tfplan" || exit 1
+          ci_key_rotation_bound "${PLAN_DIR}/tfplan" || exit 1
+          if ! doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
+            terraform apply -no-color -input=false "${PLAN_DIR}/tfplan" 2>&1 | tf_redact_random_ids; then
+            echo "::error::web1-mgmt-failover apply failed for phase=${PHASE}; classify live route state before any next manifest (implicit failback forbidden)."
+            exit 1
+          fi
+
+          # Post-apply live Cloudflare readback (fail closed on post-apply drift across all 3 phases).
+          if [[ "$PHASE" == "MGMT_SSH" || "$PHASE" == "MGMT_DEPLOY" ]]; then
+            doppler run --preserve-env -p soleur -c prd_terraform -- \
+              bash -c 'set -euo pipefail; source "$1"; tunnel_config_read "$2"' _ \
+              "${GITHUB_WORKSPACE}/scripts/lib/tunnel-config-read.sh" \
+              "${PLAN_DIR}/post-apply-tunnel-cfg.json"
+            chmod 600 "${PLAN_DIR}/post-apply-tunnel-cfg.json"
+            want_ssh="$(web1_mgmt_bastion_ssh_service)"
+            want_dep="$(jq -r '[.resource_changes[] | select(.address == "cloudflare_zero_trust_tunnel_cloudflared_config.web") | .change.after.config[0].ingress_rule[]? | select((.hostname // "") == "deploy.soleur.ai")][0].service' "${PLAN_DIR}/tfplan.json")"
+            web1_mgmt_verify_tunnel_readback "${PLAN_DIR}/post-apply-tunnel-cfg.json" "$want_ssh" "$want_dep"
+          elif [[ "$PHASE" == "MGMT_FALLBACK" ]]; then
+            cf_zone_id="$(web1_mgmt_cf_zone_id)"
+            post_dns_code="$(doppler run --preserve-env -p soleur -c prd_terraform -- \
+              bash -s -- "${PLAN_DIR}/post-apply-dns-list.json" "$cf_zone_id" <<'WMFG_CF_POST_DNS_EOF'
+                case "$-" in *x*) exit 78 ;; esac
+                set -euo pipefail
+                _bearer_ok() { local LC_ALL=C; case "${1:-}" in ''|*[!A-Za-z0-9._~+/=-]*) return 1 ;; esac; }
+                _bearer_ok "${CF_API_TOKEN:-}" || exit 121
+                curl --disable --noproxy "*" -sS --max-time 20 -o "$1" -w "%{http_code}" --config - \
+                  "https://api.cloudflare.com/client/v4/zones/${2}/dns_records?type=A&name=app.soleur.ai" \
+                  < <(printf 'header = "Authorization: Bearer %s"\n' "$CF_API_TOKEN")
+          WMFG_CF_POST_DNS_EOF
+            )" || post_dns_code="000"
+            if [[ "$post_dns_code" != "200" ]] || ! jq -e '.success == true and (.result | type == "array") and (.result | length == 1)' "${PLAN_DIR}/post-apply-dns-list.json" >/dev/null 2>&1; then
+              echo "::error::web1-mgmt-failover MGMT_FALLBACK post-apply Cloudflare DNS readback failed (http=${post_dns_code})."
+              exit 1
+            fi
+            jq '{success: true, result: .result[0]}' "${PLAN_DIR}/post-apply-dns-list.json" > "${PLAN_DIR}/post-apply-apex-rec.json"
+            chmod 600 "${PLAN_DIR}/post-apply-apex-rec.json"
+            post_web2_ip="$(jq -r '.command.inputs.target_ipv4 // ""' "${PLAN_DIR}/manifest.json")"
+            post_web1_ip="$(jq -r '[.prior_state.values.root_module.resources[]? | select(.address == "hcloud_server.web[\"web-1\"]" and ((.mode // "managed") == "managed") and ((.deposed_key // "") == ""))][0].values.ipv4_address // ([.resource_changes[]? | select(.address == "hcloud_server.web[\"web-1\"]" and .change.actions == ["no-op"])][0].change.after.ipv4_address // "")' "${PLAN_DIR}/tfplan.json")"
+            web1_mgmt_verify_apex_fallback_readback "${PLAN_DIR}/post-apply-apex-rec.json" "$post_web2_ip" "$post_web1_ip" "${PLAN_DIR}/eligibility.json"
+          fi
+
+      - name: Emit structured final verdict and shred runner-local plan artifacts
+        id: final_verdict
+        if: always()
+        env:
+          PHASE: ${{ inputs.phase }}
+          CONFIRM_MANIFEST_SHA256: ${{ inputs.confirm_manifest_sha256 }}
+          PLAN_OUTCOME: ${{ steps.plan.outcome }}
+          APPLY_OUTCOME: ${{ steps.apply.outcome }}
+          ALREADY_CONVERGED: ${{ steps.plan.outputs.already_converged }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${PLAN_DIR:-}" && -d "${PLAN_DIR}" ]]; then
+            find "${PLAN_DIR}" -type f -exec shred -u -- {} + 2>/dev/null || true
+            rm -rf -- "${PLAN_DIR}"
+          fi
+          safe_sha="invalid"
+          if [[ "$CONFIRM_MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            safe_sha="$CONFIRM_MANIFEST_SHA256"
+          fi
+          verdict="HOLD"
+          if [[ "$PLAN_OUTCOME" == "success" && "$ALREADY_CONVERGED" == "true" ]]; then
+            verdict="ALREADY_CONVERGED"
+          elif [[ "$PLAN_OUTCOME" == "success" && "$APPLY_OUTCOME" == "success" ]]; then
+            verdict="APPLIED"
+          fi
+          echo "verdict=${verdict}" >> "$GITHUB_OUTPUT"
+          echo "VERDICT=${verdict} mode=actuate phase=${PHASE} run_id=${RUN_ID} command_manifest_sha256=${safe_sha}"
+          {
+            echo "## Web-1 Management Failover — Actuate Result"
+            echo ""
+            echo "- phase: \`${PHASE}\`"
+            echo "- verdict: \`${verdict}\`"
+            echo "- run_id: \`${RUN_ID}\`"
+            echo "- command_manifest_sha256: \`${safe_sha}\`"
+          } >> "$GITHUB_STEP_SUMMARY"

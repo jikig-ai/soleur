@@ -1567,6 +1567,9 @@ jobs:
           build-args: |
             NEXT_PUBLIC_SUPABASE_URL=https://placeholder.supabase.co
             NEXT_PUBLIC_SUPABASE_ANON_KEY=placeholder
+            NEXT_PUBLIC_SENTRY_DSN=https://00000000000000000000000000000000@o0.ingest.de.sentry.io/0
+            BUILD_VERSION=0.0.0-ci-placeholder
+            BUILD_SHA=ci-placeholder-sha
 
       # Resolves the release image's two global CLI installs against the live npm registry on
       # every pull request and every merge_group run (no path gate: a path-skipped required
@@ -1777,7 +1780,7 @@ jobs:
           - battery: approval-guard1-mutation
             rows: "181-285"
           - battery: approval-guard1-mutation
-            rows: "286-432"
+            rows: "286-440"
           - battery: destroy-ask-mutation
           - battery: home-census-mutations
     # Job-level ceiling after the #13318 rows split. The battery step carries

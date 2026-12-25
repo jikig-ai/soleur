@@ -1,4 +1,4 @@
-import { describe, test, expect, vi, beforeEach } from "vitest";
+import { describe, test, expect, vi, beforeEach, afterEach } from "vitest";
 import { renderHook, act, waitFor } from "@testing-library/react";
 
 // ---------------------------------------------------------------------------
@@ -40,6 +40,10 @@ describe("useReconnect", () => {
     sessionStorage.clear();
   });
 
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   test("calls onReconnected on { installed: true } and never redirects", async () => {
     const fetchMock = vi
       .fn()
@@ -65,7 +69,7 @@ describe("useReconnect", () => {
     expect(mockWarn).not.toHaveBeenCalled();
   });
 
-  test("{ installed: false } warns, persists return_to, and redirects", async () => {
+  test("{ installed: false } persists return_to and redirects, without a report", async () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValue(
@@ -81,21 +85,15 @@ describe("useReconnect", () => {
     });
 
     expect(onReconnected).not.toHaveBeenCalled();
-    expect(mockWarn).toHaveBeenCalledTimes(1);
-    expect(mockWarn.mock.calls[0][1]).toMatchObject({
-      feature: "kb-reconnect",
-      op: "detect-installation-fallback",
-    });
+    // An expected answer, not a failure (#14616, condition C10).
+    expect(mockWarn).not.toHaveBeenCalled();
+    expect(mockReport).not.toHaveBeenCalled();
     expect(sessionStorage.getItem("soleur_return_to")).toBe(
       "/dashboard/kb/some/file",
     );
     expect(assignSpy).toHaveBeenCalledWith(
       "/connect-repo?return_to=" +
         encodeURIComponent("/dashboard/kb/some/file"),
-    );
-    // warn fired BEFORE redirect
-    expect(mockWarn.mock.invocationCallOrder[0]).toBeLessThan(
-      assignSpy.mock.invocationCallOrder[0],
     );
   });
 
@@ -169,6 +167,25 @@ describe("useReconnect", () => {
   // ---------------------------------------------------------------------------
   // FIX 1b — reconnect re-triggers /api/repo/setup when repo_status != ready
   // ---------------------------------------------------------------------------
+  test("an ended session is not reported, and the screen stays as it was (C10 of #14616)", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 401 })));
+    const { result } = renderHook(() => useReconnect(vi.fn(), { repoUrl: "https://github.com/o/r", repoStatus: "error" }));
+    await act(async () => result.current.reconnect());
+    expect(assignSpy).toHaveBeenCalledTimes(1);
+    expect(result.current.resetupError).toBe(false);
+
+    const login = new Response("<!doctype html>", { status: 200 });
+    Object.defineProperties(login, { redirected: { value: true }, url: { value: "https://app.example.test/login" } });
+    vi.stubGlobal("fetch", vi.fn(async () => login));
+    await act(async () => result.current.reconnect());
+    expect(assignSpy).toHaveBeenCalledTimes(1);
+    expect(result.current.resetupError).toBe("retryable");
+
+    // The helpers drop a `SignedOutError`; anything else that reaches them is a report.
+    const reported = [...mockReport.mock.calls, ...mockWarn.mock.calls].filter(([error]) => error?.name !== "SignedOutError");
+    expect(reported).toEqual([]);
+  });
+
   describe("re-setup on repo_status != ready (FIX 1b)", () => {
     const REPO_URL = "https://github.com/owner/repo";
 
@@ -480,6 +497,85 @@ describe("useReconnect", () => {
 
       expect(result.current.resetupError).toBe("retryable");
       expect(mockReport).toHaveBeenCalledTimes(1);
+    });
+
+    test.each([
+      ["503 detect fault", new Response(JSON.stringify({ error: "retry" }), { status: 503 }), true],
+      ["500 detect fault", new Response(JSON.stringify({ error: "identity" }), { status: 500 }), true],
+      ["429 detect rate limit", new Response(JSON.stringify({ error: "slow down" }), { status: 429 }), false],
+    ])("%s with options sets resetupError='retryable' without redirecting (#14377)", async (_label, detectResponse, expectWarn) => {
+      const fetchMock = makeRouter({ detect: detectResponse });
+      vi.stubGlobal("fetch", fetchMock);
+
+      const onReconnected = vi.fn();
+      const { result } = renderHook(() =>
+        useReconnect(onReconnected, {
+          repoUrl: REPO_URL,
+          repoStatus: "error",
+          pollIntervalMs: 0,
+          maxPollAttempts: 5,
+        }),
+      );
+
+      await act(async () => {
+        await result.current.reconnect();
+      });
+
+      expect(result.current.resetupError).toBe("retryable");
+      expect(assignSpy).not.toHaveBeenCalled();
+      expect(onReconnected).not.toHaveBeenCalled();
+      if (expectWarn) {
+        expect(mockWarn).toHaveBeenCalledTimes(1);
+      } else {
+        expect(mockWarn).not.toHaveBeenCalled();
+      }
+      expect(mockReport).not.toHaveBeenCalled();
+    });
+
+    test("network error on detect-installation with options reports and sets resetupError='retryable' without redirecting (#14377)", async () => {
+      const fetchMock = vi.fn().mockRejectedValue(new Error("offline"));
+      vi.stubGlobal("fetch", fetchMock);
+
+      const { result } = renderHook(() =>
+        useReconnect(vi.fn(), {
+          repoUrl: REPO_URL,
+          repoStatus: "error",
+          pollIntervalMs: 0,
+          maxPollAttempts: 5,
+        }),
+      );
+
+      await act(async () => {
+        await result.current.reconnect();
+      });
+
+      expect(result.current.resetupError).toBe("retryable");
+      expect(mockReport).toHaveBeenCalledTimes(1);
+      expect(assignSpy).not.toHaveBeenCalled();
+    });
+
+    test("429 on /api/repo/setup sets resetupError='retryable' without noisy reportSilentFallback", async () => {
+      const fetchMock = makeRouter({
+        setup: new Response(JSON.stringify({ error: "Too many requests" }), { status: 429 }),
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      const { result } = renderHook(() =>
+        useReconnect(vi.fn(), {
+          repoUrl: REPO_URL,
+          repoStatus: "error",
+          pollIntervalMs: 0,
+          maxPollAttempts: 5,
+        }),
+      );
+
+      await act(async () => {
+        await result.current.reconnect();
+      });
+
+      expect(result.current.resetupError).toBe("retryable");
+      expect(mockReport).not.toHaveBeenCalled();
+      expect(assignSpy).not.toHaveBeenCalled();
     });
   });
 

@@ -48,7 +48,11 @@ export function WorkflowLifecycleBar({
           {lifecycle.phase ? (
             <span className="text-xs text-soleur-text-secondary">{lifecycle.phase}</span>
           ) : null}
-          {typeof lifecycle.cumulativeCostUsd === "number" ? (
+          {lifecycle.costProvenance === "unavailable" ? (
+            <span className="text-xs font-medium text-amber-800 dark:text-amber-400">
+              Spend unavailable
+            </span>
+          ) : typeof lifecycle.cumulativeCostUsd === "number" ? (
             <span className="text-xs text-soleur-text-muted">
               ~${lifecycle.cumulativeCostUsd.toFixed(4)}
             </span>

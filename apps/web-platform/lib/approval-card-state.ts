@@ -2,14 +2,15 @@
  * Pure state derivation for the durable approval card (#4672, wireframes 04, 05, 07). One function maps what the
  * server told the client (status, whether the agent is still inside its wait, the reply to this viewer's own decide,
  * the viewer's role) to exactly one of eleven card states. Kept free of React so the whole matrix is unit-testable and so
- * the chat card and the away-user landing page share one definition of what a status means. They differ in ONE input
- * only: the chat card gets `agentWaiting` from the server (a live waiter exists in the agent process); the landing page
- * has no live socket and always passes `false`, so it can never claim the agent is continuing.
+ * the chat card and the away-user landing page share one definition of what a status means. They differ in
+ * `agentWaiting`: the chat card gets it from the server (a live waiter exists in the agent process), or `false` from the chat
+ * hook when the socket was down; the landing page has no live socket and always passes `false`. So neither can claim that the
+ * agent is continuing when nobody knows (the card's `agentWaitUnknown` then picks the neutral texts).
  *
  * Honesty rules baked in (single-user-incident class):
  *   - `released` is reachable only from `consumed` (server truth: the agent's repeat was let through), or from
  *     `approved` while the server says the agent is still waiting. An approved request nobody is waiting on is
- *     `approved_late`: the card tells the Owner to ask again and never claims the agent is continuing.
+ *     `approved_late`: the card tells the Owner to ask again (or, with the wait not known, when to ask again) and never claims the agent is continuing.
  *   - No state claims an outcome (sent, ran, executed, delivered): slice 1 records only a release.
  *   - Details removed wins over every status: with no stored text there is nothing to approve.
  *   - An approved, unconsumed request can be revoked by its Owner (`deny` on an approved row): the result is `revoked`.
@@ -37,13 +38,13 @@ export type ApprovalCardState =
 export interface ApprovalCardStateInput {
   status: ApprovalWireStatus;
   viewerRole: "owner" | "member";
-  /** True while the agent is inside its in-session wait. Server truth on the chat card; always false on the landing page. */
+  /** True while the agent is inside its in-session wait. The server's word on the chat card, `false` when it is not known; always false on the landing page. */
   agentWaiting: boolean;
   /** The server's reply to THIS viewer's own decide, when there was one. */
   decideOutcome?: ApprovalDecideOutcomeWire;
   /** The stored action text was removed by the retention scrub (or never verifiable): no details, no buttons. */
   detailsRemoved?: boolean;
-  /** Expired after the Owner approved it and the agent never asked again (landing/inbox only; the wire cannot tell). */
+  /** Approved, then expired unused. The landing page knows it from the row; the chat when it saw the approval or a decide answer says so. */
   expiredAfterApproval?: boolean;
   /** A rejected request that was an approval an Owner took back (landing/inbox only; the live wire says `revoked` as an outcome). */
   revoked?: boolean;
@@ -54,6 +55,8 @@ export function deriveApprovalCardState(i: ApprovalCardStateInput): ApprovalCard
   // they fall through to the row's own status (still `pending`), and the card itself hides Approve for them.
   if (i.detailsRemoved) return "details_removed";
   if (i.decideOutcome === "closed") return "conversation_closed";
+  // Before the outcomes: whoever approved it, and whatever this viewer's click was answered, the approval lapsed unused.
+  if (i.status === "expired" && i.expiredAfterApproval) return "expired_after_approval";
   // A conflict on a request that was meanwhile used is not a lost race the Owner needs explained: it was released.
   if (i.decideOutcome === "conflict" && i.status !== "consumed") return "already_decided";
   if (i.decideOutcome === "already_decided") return "already_decided";
@@ -66,7 +69,7 @@ export function deriveApprovalCardState(i: ApprovalCardStateInput): ApprovalCard
     case "approved":
       return i.agentWaiting ? "released" : "approved_late";
     case "expired":
-      return i.expiredAfterApproval ? "expired_after_approval" : "expired";
+      return "expired";
     case "pending":
       return i.viewerRole === "owner" ? "pending_owner" : "pending_member";
   }

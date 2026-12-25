@@ -197,10 +197,54 @@ run_neutered_replay
 #    read a self-test failure as a green gate; assert the two are distinguishable.
 if [[ 2 -ne 0 ]]; then pass "MB-12 exit 2 (no verdict) is distinct from exit 0 (pass)"; else fail "MB-12"; fi
 
+# -- MB-13: dropping one of the two triggers attached to shared
+#    guard_customer_authorization_worm() reduces guarded ledgers 25 -> 24
+#    while keeping function count at 25; trigger-replay in A17 must catch it.
+mb13() {
+  printf '\nDROP TRIGGER customer_authorization_receipts_worm ON public.customer_authorization_receipts;\n' \
+    >> "$1/$MIGDIR/209_opencode_customer_authorization.sql"
+}
+run_case "MB-13 shared guard_customer_authorization_worm trigger drop -> A17" 1 17 mb13
+
+# -- MB-14: removing a guard_*_worm function drops WORM function count 25 -> 24 -> A17.
+mb14() {
+  perl -0pi -e 's/CREATE OR REPLACE FUNCTION public\.guard_api_key_lifecycle_events_worm/CREATE OR REPLACE FUNCTION public.renamed_non_worm_helper/g' \
+    "$1/$MIGDIR/207_opencode_credential_lifecycle.sql"
+}
+run_case "MB-14 guard_api_key_lifecycle_events_worm renamed -> A17" 1 17 mb14
+
+# -- MB-15: stale guard_*_worm citation in DPA TOM 7 -> A17.
+mb15() {
+  printf '\nStale citation `guard_phantom_ledger_worm` in TOM 7.\n' \
+    >> "$1/knowledge-base/legal/data-processing-agreement-template.md"
+}
+run_case "MB-15 stale guard_*_worm citation in TOM 7 -> A17" 1 17 mb15
+
+# -- MB-16: stale guard_*_worm citation in article-30-register.md (outside A17) -> A21.
+mb16() {
+  printf '\nStale citation `guard_phantom_ledger_worm` in register.\n' \
+    >> "$1/knowledge-base/legal/article-30-register.md"
+}
+run_case "MB-16 stale guard_*_worm citation in register -> A21" 1 21 mb16
+
+# -- MB-17: DROP TRIGGER ... CASCADE removes guarded ledger in A17 trigger replay -> A17.
+mb17() {
+  printf '\nDROP TRIGGER customer_authorization_receipts_worm ON public.customer_authorization_receipts CASCADE;\n' \
+    >> "$1/$MIGDIR/209_opencode_customer_authorization.sql"
+}
+run_case "MB-17 DROP TRIGGER ... CASCADE drops guarded ledger -> A17" 1 17 mb17
+
+# -- MB-18: dropping opencode_offboarding_events_worm drops guarded ledgers 26 -> 25 -> A17.
+mb18() {
+  printf '\nDROP TRIGGER opencode_offboarding_events_worm ON public.opencode_offboarding_events;\n' \
+    >> "$1/$MIGDIR/212_opencode_offboarding_state.sql"
+}
+run_case "MB-18 opencode_offboarding_events_worm dropped -> A17" 1 17 mb18
+
 # ------------------------------------------------------------------ verdict
 # Floor and summary emit with printf + an explicit exit, never through the
 # pass()/fail() helpers they backstop (ADR-193).
-FLOOR=13
+FLOOR=19
 TOTAL=$((PASSED + FAILED))
 if [[ $TOTAL -lt $FLOOR ]]; then
   printf 'ASSERTION FLOOR: only %d of %d cases executed. A partial run is not a pass.\n' "$TOTAL" "$FLOOR" >&2

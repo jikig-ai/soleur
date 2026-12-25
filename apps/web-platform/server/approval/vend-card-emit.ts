@@ -130,7 +130,7 @@ export async function emitVendApprovalCardAndNotify(a: EmitVendApprovalCardArgs)
   if (roleOutcome.kind === "ok") {
     viewerRole = roleOutcome.role;
   } else if (roleOutcome.kind === "timeout") {
-    reportApprovalOp("viewerRoleFailed", null, { ...ctx, extra: { cause: "timeout" } });
+    reportApprovalOp("viewerRoleFailed", null, { ...ctx, extra: { cause: "timeout", code: "role_read_timeout" } });
     viewerRole = "member";
   } else {
     reportApprovalOp("viewerRoleFailed", roleOutcome.err, ctx);

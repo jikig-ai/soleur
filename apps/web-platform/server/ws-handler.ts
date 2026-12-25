@@ -28,6 +28,7 @@ import type { DomainLeaderId } from "@/server/domain-leaders";
 import { TC_VERSION } from "@/lib/legal/tc-version";
 import { MAX_SELECTION_LENGTH } from "./review-gate";
 import { ApprovalBrokerOffError, ApprovalVendUnshownError, decideApproval } from "./approval/decide";
+import { ApprovalServiceError } from "./approval/service";
 import { decideTargetReader, resolveVendGate } from "./approval/vend-gate";
 import { isVerifiedRequester } from "./approval/card-visibility";
 import { reemitLiveApprovals } from "./approval/reattach";
@@ -96,6 +97,7 @@ import {
 } from "./inflight-checkpoint";
 import { effectiveCap, nextTier } from "@/lib/plan-limits";
 import { closeWithPreamble } from "@/lib/ws-close-helper";
+import { isUuid } from "@/lib/is-uuid";
 import { retrieveSubscriptionTier } from "@/lib/stripe";
 import {
   acquireSlot,
@@ -1210,11 +1212,8 @@ async function createConversation(
   // The legacy runner is the only handler currently wired for conversations.
   // Refuse a future non-Claude default here rather than silently sending that
   // turn to Claude while Codex qualification/runtime wiring is incomplete.
-  assertLegacyEngineBinding(
-    persistedBinding && typeof persistedBinding === "object" && "binding" in persistedBinding
-      ? (persistedBinding as { binding: unknown }).binding
-      : persistedBinding,
-  );
+  // The RPC returns the run row; its nullable `binding` column (migration 210) is not the engine.
+  assertLegacyEngineBinding(persistedBinding);
 
   return id;
 }
@@ -3075,12 +3074,15 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
 
     // ------------------------------------------------------------------
     // approval_decide (#4672): the authenticated workspace Owner's decision on a durable approval request.
-    // `userId` is the verified socket user, NEVER a payload field (the strictObject schema has none); the actor inside
+    // `userId` is the verified socket user, NEVER a payload field (the frame type has none and this case reads none); the actor inside
     // the RPC is `auth.uid()` of the tenant client minted for that user, so a forged frame cannot decide as someone
-    // else, and the agent (which never holds this socket or a tenant client) cannot decide at all. This case touches
-    // only the approval decide path: it never resolves a review gate, and `review_gate_response` never reaches it.
+    // else, and no agent tool is given this path (code discipline, not a boundary: ADR-309, "Residual risk: sentinel
+    // discipline"). This case touches only the approval decide path: it never resolves a review gate, and `review_gate_response` never reaches it.
     // ------------------------------------------------------------------
     case "approval_decide": {
+      // #14596: first in this case, so that a decision that is not recorded is counted too. (A frame that was refused before
+      // the switch never gets here.) The id comes from the browser unchecked: only a UUID may reach the log.
+      logApprovalMarker("SOLEUR_APPROVAL_DECIDE_RECEIVED", { approval_id: isUuid(msg.approvalId) ? msg.approvalId : "invalid", path: "ws" });
       if (!session.conversationId) {
         sendToClient(userId, { type: "error", message: "No active session." });
         return;
@@ -3109,6 +3111,7 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
           decision: msg.decision,
           outcome: result.outcome,
           status: row.status,
+          path: "ws",
         });
         // Wake the waiter on THIS host only as a hint, and only for a status the database holds. A decide that lands
         // on another host is seen by the waiter's own poll within one interval.
@@ -3153,7 +3156,28 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
           });
           break;
         }
-        reportApprovalOp("decideFailed", err, { approvalId: msg.approvalId, conversationId: session.conversationId, userId });
+        // 42501: not an Owner, no such request, or a call the database refused (the `refusal` tag tells the last apart). One text for all, no code and no cause in
+        // the frame, and no lookup of the refused row: the reply never says whether the request exists.
+        if (err instanceof ApprovalServiceError && err.code === "42501") {
+          reportApprovalOp("decideRefused", err, {
+            approvalId: msg.approvalId,
+            conversationId: session.conversationId,
+            userId,
+            tags: { surface: "ws", ...(err.refusal ? { refusal: err.refusal } : {}) },
+          });
+          sendToClient(userId, {
+            type: "error",
+            message:
+              "Your decision was not recorded. The request may no longer be available, or you may not be able to decide it; only a workspace Owner can. Reload the page to see its current state.",
+          });
+          break;
+        }
+        reportApprovalOp("decideFailed", err, {
+          approvalId: msg.approvalId,
+          conversationId: session.conversationId,
+          userId,
+          tags: { surface: "ws" },
+        });
         sendToClient(userId, { type: "error", message: "Could not record your decision. Please try again." });
       }
       break;
