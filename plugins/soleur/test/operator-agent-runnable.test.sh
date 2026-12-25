@@ -173,19 +173,16 @@ g1_world() { # <name>
   stub_world_init "$d" >/dev/null 2>&1 || return 1
   # The scripts read this repository through the real git, but must not reach the network: a fetch that
   # stalls reads as a stage that BLOCKED. origin/main is already here in CI, so a fetch does nothing.
+  # Like the other stubs it is default-deny: the read verbs the scripts use pass, anything else is refused.
   { printf '#!/usr/bin/env bash\nREAL_GIT=%q\n' "$REAL_GIT"
     cat <<'STUB_GIT'
-source "$(dirname "$0")/_stub-common.sh"
-i=1   # the subcommand is the first word that is neither a global option nor its value
-while :; do
-  case "${!i-}" in -C|-c|--git-dir|--work-tree|--namespace) i=$((i + 2)) ;; -*) i=$((i + 1)) ;; *) break ;; esac
-done
+source "$(dirname "$0")/_stub-common.sh" || exit 64
+i=1; while [[ "${!i-}" == -C || "${!i-}" == -c ]]; do i=$((i + 2)); done
 case "${!i-}" in
   fetch) stub_log git read "$@"; exit 0 ;;
-  clone|pull|ls-remote) stub_log git read "$@"; stub_refuse "$@" ;;
-  push) stub_log git mutating "$@"; stub_refuse "$@" ;;
+  cat-file|check-ignore|grep|hash-object|log|ls-files|merge-base|rev-parse|show) exec "$REAL_GIT" "$@" ;;
+  *) stub_log git mutating "$@"; stub_refuse "$@" ;;
 esac
-exec "$REAL_GIT" "$@"
 STUB_GIT
   } > "$d/bin/git" && chmod +x "$d/bin/git" || return 1
   G1_ROOT="$d"
@@ -432,16 +429,18 @@ g1_p2() {
 }
 assert_green g1_p2 "P2 a satisfied write stage returns changed=0 with no approval and no write"
 
-# P3: the git a stage gets. The remote does not exist, so a real git would fail here and touch nothing.
+# P3: the git a stage gets. The remote does not exist, so a real git would fail here without a network call.
 g1_p3() {
   g1_world p3 || return 1
   local g=(env "PATH=${G1_ROOT}/bin:${PATH}" git -C "$REPO_ROOT") rc
-  "${g[@]}" fetch --quiet "$SB/no-such-remote" main || { echo "p3: a fetch reached the real git"; return 1; }
+  "${g[@]}" -c protocol.version=2 fetch --quiet "$SB/no-such-remote" main || { echo "p3: a fetch reached the real git"; return 1; }
   [[ "$(stub_calls read)" -eq 1 ]] || { echo "p3: the fetch was not logged"; return 1; }
   "${g[@]}" push "$SB/no-such-remote" HEAD 2>/dev/null; rc=$?
   [[ "$rc" -eq 64 && "$(stub_calls mutating)" -eq 1 ]] || { echo "p3: a push was not refused as a mutating call (rc ${rc})"; return 1; }
+  "${g[@]}" ls-remote "$SB/no-such-remote" 2>/dev/null; rc=$?
+  [[ "$rc" -eq 64 && "$(stub_calls mutating)" -eq 2 ]] || { echo "p3: a verb that is not on the list was not refused (rc ${rc})"; return 1; }
   [[ "$("${g[@]}" rev-parse --is-inside-work-tree)" == true ]] || { echo "p3: a local read did not reach the real git"; return 1; }
-  "${g[@]}" check-ref-format --branch fetch >/dev/null && [[ "$(stub_calls read)" -eq 1 ]] || { echo "p3: an argument named fetch was taken for the subcommand"; return 1; }
+  "${g[@]}" ls-files -- fetch >/dev/null && [[ "$(stub_calls read)" -eq 1 ]] || { echo "p3: an argument named fetch was taken for the subcommand"; return 1; }
 }
 assert_green g1_p3 "P3 a stage's git ignores a fetch, refuses a push and passes local reads on"
 

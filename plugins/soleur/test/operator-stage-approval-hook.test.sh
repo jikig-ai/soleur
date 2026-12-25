@@ -102,7 +102,7 @@ path_json() { # <tool> <path>
   jq -nc --arg t "$1" --arg p "$2" '{tool_name:$t,tool_input:{file_path:$p,content:"x"},permission_mode:"default",session_id:"s-1",cwd:"/",hook_event_name:"PreToolUse"}'
 }
 # Starts from nothing: the mutation rows name their worlds with $RANDOM, and a repeat must not find old records.
-fresh_world() { rm -rf "$SB/world-$1"; stub_world_init "$SB/world-$1" >/dev/null 2>&1 || return 1; }
+fresh_world() { rm -rf "$SB/world-$1" && stub_world_init "$SB/world-$1" >/dev/null 2>&1 || return 1; }
 records() { ls -A "$XDG_STATE_HOME/soleur/approvals" 2>/dev/null | grep -vc '\.consumed$' || true; }
 
 # A plan digest for a fixture script, taken from the SCRIPT (the way an agent gets it).

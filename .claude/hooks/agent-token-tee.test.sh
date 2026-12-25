@@ -92,8 +92,8 @@ rm -rf "$ROOT"
 # ------------------------------------------------------------------------
 echo "Test 2: kill-switch honored"
 ROOT=$(make_root); ROOTS+=("$ROOT")
-fixture_canonical \
-  | SOLEUR_DISABLE_AGENT_TOKEN_TEE=1 AGENT_TOKEN_TEE_REPO_ROOT="$ROOT" bash "$HOOK"
+# Not a pipe: the kill switch exits unread, and under pipefail the writer's SIGPIPE would stop the suite (#14391).
+SOLEUR_DISABLE_AGENT_TOKEN_TEE=1 AGENT_TOKEN_TEE_REPO_ROOT="$ROOT" bash "$HOOK" < <(fixture_canonical 2>/dev/null)
 LOG=$(logfile_for "$ROOT")
 if [[ -f "$LOG" ]]; then
   fail "log file created despite kill-switch"
