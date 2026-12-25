@@ -5,7 +5,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { handleInterceptedFetch, makeBoundedBodyReader, probeWorkerdZlib } from "../src/egress-adapter.mjs";
-import { verifyTrialClean } from "../src/inventory.mjs";
+import { teardownTrialResources, verifyTrialClean } from "../src/inventory.mjs";
 import {
   ALLOWED_PROBES,
   createSyntheticProbeUpstreamFetch,
@@ -383,6 +383,107 @@ test("inventory verifier paginates, detects cycles, isolates sibling prefixes, p
   );
   assert.equal(settled.clean, true);
   assert.equal(pollAttempt, 2);
+});
+
+test("teardownTrialResources deletes Worker then matching Container apps without KV probes, retries 409, and fails closed", async () => {
+  const accountId = "66d4f93f7397f196544e9fe84c3557c2";
+  const appId = "c".repeat(32);
+  const siblingAppId = "d".repeat(32);
+
+  // Full teardown deletes Worker first, skips sibling prefix, retries transient 409 on Container app delete, then verifies clean.
+  const calls = [];
+  let appDeleteAttempts = 0;
+  let appDeleted = false;
+  const mockTeardown = async (url, init = {}) => {
+    const method = init.method ?? "GET";
+    calls.push({ method, url, redirect: init.redirect });
+    assert.equal(url.includes("/storage/kv/namespaces"), false);
+    if (method === "DELETE" && url.endsWith("/workers/scripts/soleur-cf-sandbox-trial?force=true")) {
+      return Response.json({ success: true, result: null });
+    }
+    if (method === "GET" && url.endsWith("/containers/applications")) {
+      return Response.json({
+        success: true,
+        result: appDeleted
+          ? [{ id: siblingAppId, name: "soleur-cf-sandbox-other-trialsandbox" }]
+          : [
+              { id: siblingAppId, name: "soleur-cf-sandbox-other-trialsandbox" },
+              { id: appId, name: "soleur-cf-sandbox-trial-trialsandbox" },
+            ],
+        result_info: {},
+      });
+    }
+    if (method === "DELETE" && url.endsWith(`/containers/applications/${appId}`)) {
+      appDeleteAttempts++;
+      if (appDeleteAttempts === 1) {
+        return new Response("conflict", { status: 409 });
+      }
+      appDeleted = true;
+      return new Response(null, { status: 204 });
+    }
+    throw new Error(`unexpected ${method} ${url}`);
+  };
+
+  const res = await teardownTrialResources(
+    { accountId, token: "tok", prefix: "soleur-cf-sandbox-trial", waitSeconds: 10, pollIntervalMs: 1, retryDelayMs: 0 },
+    mockTeardown,
+    async () => {},
+  );
+  assert.equal(res.clean, true);
+  assert.equal(res.workerDeleted, true);
+  assert.equal(res.workerAlreadyAbsent, false);
+  assert.equal(res.deletedApplications, 1);
+  assert.equal(res.applicationsChecked, 0);
+  assert.equal(res.activeCount, 0);
+  assert.equal(appDeleteAttempts, 2);
+  assert.equal(calls[0].method, "DELETE");
+  assert.ok(calls[0].url.endsWith("/workers/scripts/soleur-cf-sandbox-trial?force=true"));
+  assert.equal(calls.some((c) => c.url.includes(siblingAppId)), false);
+  assert.ok(calls.every((c) => c.redirect === "manual"));
+
+  // 404 on already-absent Worker and Container app succeeds idempotently.
+  const mockAlreadyAbsent = async (url, init = {}) => {
+    const method = init.method ?? "GET";
+    if (method === "DELETE") return new Response("not found", { status: 404 });
+    return Response.json({ success: true, result: [], result_info: {} });
+  };
+  const absentRes = await teardownTrialResources(
+    { accountId, token: "tok", prefix: "soleur-cf-sandbox-trial", retryDelayMs: 0 },
+    mockAlreadyAbsent,
+    async () => {},
+  );
+  assert.equal(absentRes.clean, true);
+  assert.equal(absentRes.workerDeleted, false);
+  assert.equal(absentRes.workerAlreadyAbsent, true);
+  assert.equal(absentRes.deletedApplications, 0);
+
+  // Non-2xx/non-404 on Worker delete or success:false fails closed.
+  await assert.rejects(
+    () =>
+      teardownTrialResources(
+        { accountId, token: "tok", prefix: "soleur-cf-sandbox-trial", retryDelayMs: 0 },
+        async () => new Response("forbidden", { status: 403 }),
+        async () => {},
+      ),
+    /teardown_worker_delete: HTTP 403/,
+  );
+  await assert.rejects(
+    () =>
+      teardownTrialResources(
+        { accountId, token: "tok", prefix: "soleur-cf-sandbox-trial", retryDelayMs: 0 },
+        async () => Response.json({ success: false, errors: [{ code: 10000 }] }),
+        async () => {},
+      ),
+    /teardown_worker_delete/,
+  );
+  await assert.rejects(
+    () => teardownTrialResources({ accountId, token: "tok", prefix: "production-worker" }, mockAlreadyAbsent),
+    /inventory_prefix/,
+  );
+  await assert.rejects(
+    () => teardownTrialResources({ accountId: "bad", token: "tok" }, mockAlreadyAbsent),
+    /inventory_config/,
+  );
 });
 
 test("makeBoundedBodyReader enforces exact cap vs cap + 1 and concurrent memoization", async () => {

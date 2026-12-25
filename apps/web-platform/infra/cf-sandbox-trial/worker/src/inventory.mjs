@@ -10,9 +10,11 @@ import { pathToFileURL } from "node:url";
 const ACCOUNT_RE = /^[a-f0-9]{32}$/;
 const APP_ID_RE = /^(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/;
 const INSTANCE_ID_RE = /^[a-f0-9]{64}$/;
+const PREFIX_RE = /^soleur-cf-sandbox-trial(?:-[a-z0-9]{1,12})?$/;
 const INACTIVE_STATES = new Set(["stopped", "failed", "inactive"]);
 const TRANSIENT_STOP_STATES = new Set(["stopping"]);
 const MAX_PAGES = 100;
+const MAX_DELETE_ATTEMPTS = 3;
 
 async function listPaginated(accountId, token, path, fetchImpl = fetch) {
   if (!ACCOUNT_RE.test(accountId) || !token) {
@@ -59,7 +61,7 @@ function matchesPrefix(name, prefix) {
 }
 
 export async function listTrialApplications({ accountId, token, prefix = "soleur-cf-sandbox-trial" }, fetchImpl = fetch) {
-  if (!/^soleur-cf-sandbox-trial(?:-[a-z0-9]{1,12})?$/.test(prefix)) {
+  if (!PREFIX_RE.test(prefix)) {
     throw new Error("inventory_prefix");
   }
   const apps = await listPaginated(accountId, token, "", fetchImpl);
@@ -69,6 +71,101 @@ export async function listTrialApplications({ accountId, token, prefix = "soleur
       if (!APP_ID_RE.test(app.id)) throw new Error("inventory_application");
       return { id: app.id, name: app.name };
     });
+}
+
+async function deleteCloudflareResource(url, token, errorCode, fetchImpl = fetch) {
+  const response = await fetchImpl(url, {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${token}` },
+    redirect: "manual",
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (response.status === 404) {
+    await response.body?.cancel?.().catch(() => {});
+    return { deleted: false, alreadyAbsent: true, status: 404 };
+  }
+  if (response.status === 204) {
+    await response.body?.cancel?.().catch(() => {});
+    return { deleted: true, alreadyAbsent: false, status: 204 };
+  }
+  if (!response.ok) {
+    await response.body?.cancel?.().catch(() => {});
+    const err = new Error(`${errorCode}: HTTP ${response.status}`);
+    err.status = response.status;
+    throw err;
+  }
+  const raw = await response.text();
+  if (raw.trim().length > 0) {
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw new Error(errorCode);
+    }
+    if (parsed && typeof parsed === "object" && parsed.success === false) {
+      throw new Error(errorCode);
+    }
+  }
+  return { deleted: true, alreadyAbsent: false, status: response.status };
+}
+
+export async function teardownTrialResources(
+  {
+    accountId,
+    token,
+    prefix = "soleur-cf-sandbox-trial",
+    waitSeconds = 60,
+    pollIntervalMs = 5_000,
+    retryDelayMs = 2_000,
+  } = {},
+  fetchImpl = fetch,
+  sleepImpl = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+) {
+  if (!ACCOUNT_RE.test(accountId) || !token) {
+    throw new Error("inventory_config");
+  }
+  if (!PREFIX_RE.test(prefix)) {
+    throw new Error("inventory_prefix");
+  }
+
+  // Step 1: Delete the Worker script directly (?force=true) to detach DO bindings without
+  // touching /storage/kv/namespaces (least-privilege no-KV trial token).
+  const workerUrl = `https://api.cloudflare.com/client/v4/accounts/${accountId}/workers/scripts/${encodeURIComponent(prefix)}?force=true`;
+  const workerRes = await deleteCloudflareResource(workerUrl, token, "teardown_worker_delete", fetchImpl);
+
+  // Step 2: Delete any matching trial Container applications so orphaned DO-managed apps
+  // cannot outlive the deleted Worker or collide with subsequent fresh deploys.
+  const apps = await listTrialApplications({ accountId, token, prefix }, fetchImpl);
+  let deletedApplications = 0;
+  for (const app of apps) {
+    const appUrl = `https://api.cloudflare.com/client/v4/accounts/${accountId}/containers/applications/${app.id}`;
+    for (let attempt = 1; attempt <= MAX_DELETE_ATTEMPTS; attempt++) {
+      try {
+        const res = await deleteCloudflareResource(appUrl, token, "teardown_application_delete", fetchImpl);
+        if (res.deleted) deletedApplications++;
+        break;
+      } catch (err) {
+        const retryable = err?.status === 409 || err?.status === 429 || (err?.status >= 500 && err?.status < 600);
+        if (!retryable || attempt === MAX_DELETE_ATTEMPTS) throw err;
+        await sleepImpl(retryDelayMs * attempt);
+      }
+    }
+  }
+
+  // Step 3: Verify zero active container instances remain (fail-closed).
+  const clean = await verifyTrialClean(
+    { accountId, token, prefix, waitSeconds, pollIntervalMs },
+    fetchImpl,
+    sleepImpl,
+  );
+  return {
+    clean: clean.clean,
+    workerDeleted: workerRes.deleted,
+    workerAlreadyAbsent: workerRes.alreadyAbsent,
+    deletedApplications,
+    applicationsChecked: clean.applicationsChecked,
+    activeCount: clean.activeCount,
+  };
 }
 
 export async function listActiveTrialInstances({ accountId, token, prefix = "soleur-cf-sandbox-trial" }, fetchImpl = fetch) {
@@ -124,14 +221,23 @@ if (isDirectCliExecution()) {
     const idx = args.indexOf(name);
     return idx >= 0 ? args[idx + 1] : undefined;
   };
-  if (!args.includes("--verify-clean")) {
-    console.error("usage: node inventory.mjs --verify-clean [--account <id>] [--prefix <name>] [--wait-seconds <n>]");
+  const doVerify = args.includes("--verify-clean");
+  const doTeardown = args.includes("--teardown");
+  if (doVerify === doTeardown) {
+    console.error(
+      "usage: node inventory.mjs (--verify-clean | --teardown) [--account <id>] [--prefix <name>] [--wait-seconds <n>]",
+    );
     process.exit(2);
   }
   const accountId = flag("--account") ?? process.env.CLOUDFLARE_ACCOUNT_ID ?? "";
   const prefix = flag("--prefix") ?? "soleur-cf-sandbox-trial";
   const waitSeconds = Number(flag("--wait-seconds") ?? "0");
   const token = process.env.CLOUDFLARE_API_TOKEN ?? "";
-  const summary = await verifyTrialClean({ accountId, token, prefix, waitSeconds });
-  console.log(JSON.stringify({ event: "cf_trial.inventory_clean", ...summary }));
+  if (doTeardown) {
+    const summary = await teardownTrialResources({ accountId, token, prefix, waitSeconds });
+    console.log(JSON.stringify({ event: "cf_trial.teardown_complete", ...summary }));
+  } else {
+    const summary = await verifyTrialClean({ accountId, token, prefix, waitSeconds });
+    console.log(JSON.stringify({ event: "cf_trial.inventory_clean", ...summary }));
+  }
 }
