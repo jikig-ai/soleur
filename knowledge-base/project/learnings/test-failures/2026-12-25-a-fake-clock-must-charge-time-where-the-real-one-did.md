@@ -53,7 +53,8 @@ compares times must own the clock, and a check that replaces another must fail f
    **Prevention:** run the unmutated control first; a red control voids every row.
 2. **The first fake clock charged `sleep`, not the read.** Recovery: found by three review seats, fixed in the PR.
    **Prevention:** compare old and new rows on the same mutants (existing rule above).
-3. **`session-state.md` held another session's operational window.** Recovery: reduced to one neutral line.
+3. **`session-state.md` held another session's operational window.** Recovery: reduced to one neutral line (the
+   first version is still in the branch history).
    **Prevention:** record that a hold exists, never its reason or times, in a committed file.
 4. **The worktree's `apps/web-platform` install timed out, so the ESLint gate failed later on a missing binary.**
    Recovery: `npm ci --ignore-scripts --prefix apps/web-platform`. **Prevention:** treat
@@ -61,7 +62,5 @@ compares times must own the clock, and a check that replaces another must fail f
 5. **An empty path regex matched every file, a preflight ran without `--loaded-root`, and two gates got time limits
    that were too short.** Recovery: each was noticed and rerun. **Prevention:** check that an extracted pattern is
    non-empty before using it, and read a script's usage line first.
-6. **The review trailer commit states 14 findings for the panel; it had 8.** Recovery: corrected in the PR's review
-   comment. **Prevention:** count the findings files before emitting the trailer.
-7. **The local affected-tests gate hit its 40 minute budget (rc 6) under three other test runs.** Recovery: CI is the
+6. **The local affected-tests gate hit its 40 minute budget (rc 6) under three other test runs.** Recovery: CI is the
    deciding gate. **Prevention:** none needed; rc 6 is defined as "not a pass, CI decides".
