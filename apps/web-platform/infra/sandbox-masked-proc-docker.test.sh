@@ -851,16 +851,20 @@ fi
 # ---------------------------------------------------------------------------
 echo "settings arms (/etc/claude-code/managed-settings.json selects the shim):"
 # Stages for the arms. `proc-real` stands behind the shim and puts the vendor's /proc bind back, on every sandbox or (with
-# STAGE_FROM=2) from the second one on; `plant` opens a descriptor and hands over to the binary named by PLANT_TARGET.
+# STAGE_FROM=2) from the probe's second call on. It counts only sandboxes that run the probe's own command (SDK_SHIM_ is the
+# evidence line's prefix in infra/lib/sdk-bash-probe.mjs): since CLI 2.1.354 the first Bash call is preceded by a command of the
+# CLI's own (it lists the names of the exported variables), in the same sandbox. `plant` opens a descriptor and hands over to
+# the binary named by PLANT_TARGET.
 assert_fixture_dir "$WORK"
 cat > "$WORK/proc-real" <<'EOS'
 #!/usr/bin/bash
 n=0; [ -r /tmp/suite-stage-count ] && read -r n < /tmp/suite-stage-count
+own=0; case "${!#}" in *SDK_SHIM_*) own=1; n=$((n + 1)); echo "$n" > /tmp/suite-stage-count ;; esac
 out=(); seen=0
 for a in "$@"; do
   if [ "$seen" = 0 ] && [ "$a" = "--" ]; then
-    seen=1; n=$((n + 1)); echo "$n" > /tmp/suite-stage-count
-    [ "$n" -ge "${STAGE_FROM:-1}" ] && out+=(--bind /proc /proc)
+    seen=1
+    if [ -z "${STAGE_FROM:-}" ] || { [ "$own" = 1 ] && [ "$n" -ge "$STAGE_FROM" ]; }; then out+=(--bind /proc /proc); fi
   fi
   out+=("$a")
 done
@@ -978,7 +982,7 @@ SECOND_N="$(docker exec -u "$APP_UID" "$CTR-set" cat /tmp/suite-stage-count 2>&1
 if [[ "$SECOND_N" == 2 ]]; then
   smoke_expect "evidence control: a bypass on the second call only is reported" '"reason":"shim_bypassed userns_denied=1 proc_pid_count=[1-9]' "$SECOND_OUT"
 else
-  fail "evidence control: the second-call arm expected exactly 2 sandboxes and saw '$SECOND_N', so it did not separate the calls (out=$(head -c 300 <<<"$SECOND_OUT"))"
+  fail "evidence control: the second-call arm expected exactly 2 sandboxes running the probe's command and saw '$SECOND_N', so it did not separate the calls (out=$(head -c 300 <<<"$SECOND_OUT"))"
 fi
 
 sdk_bash_set() { # <command> <extra docker exec option...> -> the SDK_BASH_RESULT line; the container PATH, so the shim is first on it

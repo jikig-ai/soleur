@@ -110,8 +110,9 @@ No override was used. The three-day floor had lapsed (0.3.354 published 2026-12-
 
 | Check | Result on 2.1.354 / 0.3.354 |
 |---|---|
-| Real-SDK sandbox suites, `C4_BWRAP_REQUIRED=1`, own shim | 16 files pass locally |
+| Real-SDK sandbox suites, `C4_BWRAP_REQUIRED=1`, own shim | on the installed packages: 22 files, 937 tests pass, 3 skipped. The 3 are the full `query()` cases in `sandbox-isolation.test.ts`, which skip without `ANTHROPIC_API_KEY` |
 | Captured sandbox calls | re-recorded; every changed row read, see below |
+| Sandboxes per session, deploy smoke with two Bash calls, uid 1001 | 2 on 2.1.321, 3 on 2.1.354. The extra one comes first, takes about 0.2 s and is the CLI's own: it prints the names (not the values) of the exported variables. It has the same sandbox options and goes through the shim, so the captured-calls fixture, which merges equal calls, does not show it. Infra Validation 51786637665 went red on it: the docker suite's second-call arm counted every sandbox. The arm now counts only the probe's own commands; checked on both versions |
 | Cron denial probe, 8 arms, offline | same result on both pins, denials included |
 | `broker-mechanism-spike.test.ts`, `agent-auth-cli-contract.test.ts` | pass |
 | Host git after a sandboxed Bash turn (#13347) | accepted: `alternates` absent or an empty single-link file |
