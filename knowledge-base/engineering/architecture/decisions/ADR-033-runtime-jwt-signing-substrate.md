@@ -180,6 +180,39 @@ The decision overrides the recommendation to park-with-artifact-commit. Operator
   - Dashboard path (no UPSERT) → `aud=authenticated`, `exp-iat=3600s`, no jti rewrite ✓
 - **Plan amendment**: this section is the canonical write-up; the plan file (`knowledge-base/project/plans/archive/20261013-014038-2026-05-18-refactor-runtime-jwt-asymmetric-signing-substrate-plan.md`) is amended with a Phase-4 cross-reference back here.
 
+## Amendment — 2026-12-25 (#14696): one live link token per user
+
+**Constraint.** Supabase Auth keeps ONE sign-in link token per user, across every server and every emailed code. A second
+`generateLink` voids the first one's token, and `verifyOtp` on it answers 403 `otp_expired`. Two overlapping mints for one user
+therefore fail one of them.
+
+**Measured** on the dev project with synthesized users, since removed:
+
+| # | Steps | Result |
+|---|---|---|
+| E1 | Link A, link B, verify A, verify B | A `otp_expired`, B accepted |
+| E2 | Verify B again | `otp_expired` |
+| E3 | `mint_rate_window.mints_count` around E1 | Unchanged by the failed verify, +1 by the accepted one |
+| E4 | After a failed C, a fresh link E accepted, then the rival's D | D `otp_expired`: the fresh link voided it |
+| R2 | `getFreshTenantClient` before this change, stale cache, 3 callers at once | 1 resolved, 2 rejected `jwt_mint` |
+
+**Decision.**
+
+1. Mints for one user are shared within a process, also when the cached token is stale or denied: one caller mints, the others
+   join. Before, only a cold cache was shared.
+2. A mint whose token was replaced is retried ONCE with a new intent row, link and throw-away client, after a wait of 250 to
+   750 ms (E4: an immediate fresh link would void the rival's token too). The 429 budget is shared by both attempts.
+3. The intent row is written before every link. It is also an erasure guard: for a deleted user the insert fails, while
+   `generateLink` would create an account for the unknown email.
+4. A token whose `sub` is not the requested user is refused, because the link is requested by a cached email.
+5. No lock is held across servers. Two servers can still collide; the retry covers one collision, and the session-end save
+   retries its membership check on top (ADR-068, git-data).
+
+Only accepted tokens count against the 60 mints per hour, so the retry costs at most one. Failed `verifyOtp` calls do count
+against the per-IP limit that all users on a server share, so that limit is never retried by the save.
+
+**Rejected.** A lock across servers: a new dependency on every tenant read. More retries: they spend the per-IP limit.
+
 ## References
 
 - Plan: `knowledge-base/project/plans/archive/20261013-014038-2026-05-18-refactor-runtime-jwt-asymmetric-signing-substrate-plan.md`

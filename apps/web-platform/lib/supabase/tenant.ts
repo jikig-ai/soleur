@@ -51,7 +51,7 @@
  */
 
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import { mirrorWithDebounce } from "@/server/observability";
+import { mirrorWarnWithDebounce, mirrorWithDebounce } from "@/server/observability";
 import { createServiceClient, getServiceClient, serverUrl } from "./service";
 
 export type UserId = string;
@@ -75,6 +75,14 @@ export interface MintedJwt {
 }
 
 /**
+ * Why a "jwt_mint" failed, for callers that decide whether another try can help (#14696). Set only when known:
+ *   - "otp_expired": both attempts lost their sign-in token to another mint or an emailed code
+ *   - "over_request_rate_limit": GoTrue's per-IP limit, shared by every user on this server
+ *   - "user_gone": the auth user no longer exists
+ */
+export type MintFailure = "otp_expired" | "over_request_rate_limit" | "user_gone";
+
+/**
  * Auth-domain error class. Distinct from `ByokLeaseError` (BYOK-domain) and
  * `RlsDenyError` (data-access-domain) per plan §1.6 / type-design F4.
  *
@@ -90,10 +98,19 @@ export class RuntimeAuthError extends Error {
   // surface stays sanitized.
   public readonly cause: "jwt_mint" | "rotation" | "denied_jti";
 
-  constructor(cause: "jwt_mint" | "rotation" | "denied_jti", message: string) {
+  // `declare`: no own property unless it is assigned below. Never rename it to
+  // `code`: `email_send` returns any `error.code` to the agent.
+  declare public readonly mintFailure?: MintFailure;
+
+  constructor(
+    cause: "jwt_mint" | "rotation" | "denied_jti",
+    message: string,
+    mintFailure?: MintFailure,
+  ) {
     super(message);
     this.name = "RuntimeAuthError";
     this.cause = cause;
+    if (mintFailure !== undefined) this.mintFailure = mintFailure;
   }
 }
 
@@ -236,6 +253,12 @@ export function decodeJwtPayloadUnsafe(jwt: string): Record<string, unknown> {
  */
 const emailCache = new Map<UserId, string>();
 
+/** The structured `code` of a GoTrue or PostgREST error, if it has one. */
+function errorCodeOf(err: unknown): string | undefined {
+  const code = (err as { code?: unknown } | null | undefined)?.code;
+  return typeof code === "string" ? code : undefined;
+}
+
 async function resolveFounderEmail(userId: UserId): Promise<string> {
   const cached = emailCache.get(userId);
   if (cached) return cached;
@@ -245,48 +268,16 @@ async function resolveFounderEmail(userId: UserId): Promise<string> {
     throw new RuntimeAuthError(
       "jwt_mint",
       "Authentication unavailable; retry shortly",
+      errorCodeOf(error) === "user_not_found" ? "user_gone" : undefined,
     );
   }
   emailCache.set(userId, data.user.email);
   return data.user.email;
 }
 
-/**
- * Mint a fresh founder-scoped JWT via Supabase asymmetric signing.
- *
- * Goes through GoTrue's `generateLink + verifyOtp` admin path. The
- * `runtime_jwt_mint_hook` Custom Access Token Hook (migration 047) fires
- * synchronously during issuance, calls `precheck_jwt_mint` for atomic
- * rate-limit + jti supply (SQLSTATE '45001' on ceiling trip, migration
- * 048), and injects jti/exp/iat/aud/role into the JWT claims. Node side
- * never holds a signing key.
- *
- * @throws {RuntimeAuthError} cause="rotation" — precheck rate-limit
- *   ceiling tripped (the hook bubbled `mint_rate_exceeded` from
- *   SQLSTATE 45001 raise via GoTrue).
- * @throws {RuntimeAuthError} cause="jwt_mint" — generateLink failed,
- *   verifyOtp failed, GoTrue rate-limit hit, JWT missing hook-injected
- *   jti (hook unregistered defensive seam), or claim shape malformed.
- */
-export async function mintFounderJwt(
-  userId: UserId,
-  opts: MintFounderJwtOpts = {},
-): Promise<MintedJwt> {
-  // Fail closed on a malformed (non-UUID) userId BEFORE any Admin SDK call —
-  // see TENANT_USER_ID_RE docblock. A raw `getUserById` UUID-validation throw
-  // would otherwise escape the RuntimeAuthError-only catch in ws-handler and
-  // crash the process via unhandledRejection.
-  if (!TENANT_USER_ID_RE.test(userId)) {
-    throw new RuntimeAuthError(
-      "jwt_mint",
-      "Authentication unavailable; retry shortly",
-    );
-  }
-
-  const ttlSec = opts.ttlSec ?? DEFAULT_TTL_SEC;
+/** One attempt's intent row and sign-in link. Returns the link's one-time token hash. */
+async function issueMintToken(userId: UserId, email: string): Promise<string> {
   const service = getServiceClient();
-
-  const email = await resolveFounderEmail(userId);
 
   // Mint-intent marker (Phase-4 amendment, ADR-033 §0.7). The empirical
   // probe established that Supabase's hook event payload contains no
@@ -302,6 +293,11 @@ export async function mintFounderJwt(
   // a concurrent dashboard OTP login for the same founder could steal
   // the intent — self-recovering and bounded to <0.02% under steady
   // state (see migration 049 prose).
+  //
+  // Written before EVERY link, also on the second attempt (#14696). Besides
+  // re-arming the hook it is the erasure guard: for a deleted user the insert
+  // fails (23503), while `generateLink` would create a new account for the
+  // now-unknown email.
   const { error: intentError } = await service
     .from("runtime_mint_intent")
     .upsert({ user_id: userId }, { onConflict: "user_id" });
@@ -319,6 +315,7 @@ export async function mintFounderJwt(
     throw new RuntimeAuthError(
       "jwt_mint",
       "Authentication unavailable; retry shortly",
+      errorCodeOf(intentError) === "23503" ? "user_gone" : undefined,
     );
   }
 
@@ -345,6 +342,45 @@ export async function mintFounderJwt(
       "Authentication unavailable; retry shortly",
     );
   }
+  return link.data.properties.hashed_token;
+}
+
+/**
+ * Mint a fresh founder-scoped JWT via Supabase asymmetric signing.
+ *
+ * Goes through GoTrue's `generateLink + verifyOtp` admin path. The
+ * `runtime_jwt_mint_hook` Custom Access Token Hook (migration 047) fires
+ * synchronously during issuance, calls `precheck_jwt_mint` for atomic
+ * rate-limit + jti supply (SQLSTATE '45001' on ceiling trip, migration
+ * 048), and injects jti/exp/iat/aud/role into the JWT claims. Node side
+ * never holds a signing key.
+ *
+ * @throws {RuntimeAuthError} cause="rotation" — precheck rate-limit
+ *   ceiling tripped (the hook bubbled `mint_rate_exceeded` from
+ *   SQLSTATE 45001 raise via GoTrue).
+ * @throws {RuntimeAuthError} cause="jwt_mint" — generateLink failed,
+ *   verifyOtp failed (after one retry when the token was replaced), GoTrue
+ *   rate-limit hit, JWT missing hook-injected jti (hook unregistered
+ *   defensive seam), JWT of another user, or claim shape malformed.
+ */
+export async function mintFounderJwt(
+  userId: UserId,
+  opts: MintFounderJwtOpts = {},
+): Promise<MintedJwt> {
+  // Fail closed on a malformed (non-UUID) userId BEFORE any Admin SDK call —
+  // see TENANT_USER_ID_RE docblock. A raw `getUserById` UUID-validation throw
+  // would otherwise escape the RuntimeAuthError-only catch in ws-handler and
+  // crash the process via unhandledRejection.
+  if (!TENANT_USER_ID_RE.test(userId)) {
+    throw new RuntimeAuthError(
+      "jwt_mint",
+      "Authentication unavailable; retry shortly",
+    );
+  }
+
+  const ttlSec = opts.ttlSec ?? DEFAULT_TTL_SEC;
+
+  const email = await resolveFounderEmail(userId);
 
   // verifyOtp — exchanges the hashed token for an asymmetrically-signed
   // JWT. type='email' (NOT 'magiclink' — the 'magiclink' literal for
@@ -370,27 +406,61 @@ export async function mintFounderJwt(
   // that won't clear in seconds. Generic errors (network, malformed) are
   // NOT retried either — backoff doesn't recover them. See retry config
   // block above + runbook for the steady-state-ceiling caveat.
-  const otpClient = createServiceClient();
+  //
+  // One retry on `otp_expired` (#14696): GoTrue keeps ONE sign-in token per
+  // user, so a mint on the other server, or an emailed sign-in code, voids this
+  // one's token between the link and the exchange. A second full attempt (new
+  // intent row, new link, new throw-away client) recovers it. It waits first,
+  // because a fresh link voids the rival's token too. The check runs after the
+  // 429 loop: a backoff leaves time for a rival to replace the token.
   const retryConfig = getVerifyOtpRetryConfig();
-  let verified: Awaited<ReturnType<typeof otpClient.auth.verifyOtp>>;
-  for (let attempt = 0; ; attempt++) {
-    verified = await otpClient.auth.verifyOtp({
-      token_hash: link.data.properties.hashed_token,
-      type: "email",
-    });
-    const errCode = (verified.error as { code?: string } | null | undefined)
-      ?.code;
-    if (
-      errCode !== "over_request_rate_limit" ||
-      attempt >= retryConfig.maxRetries
-    ) {
-      break;
+  // Shared by both attempts and never reset: the 429 budget AND the backoff
+  // exponent, so one mint makes at most `maxRetries + 2` verifyOtp calls.
+  let rateLimitRetries = 0;
+  let verified: Awaited<
+    ReturnType<ReturnType<typeof createServiceClient>["auth"]["verifyOtp"]>
+  >;
+  let errCode: string | undefined;
+  let attempts = 0;
+  for (;;) {
+    attempts += 1;
+    const tokenHash = await issueMintToken(userId, email);
+    const otpClient = createServiceClient();
+    for (;;) {
+      verified = await otpClient.auth.verifyOtp({
+        token_hash: tokenHash,
+        type: "email",
+      });
+      errCode = errorCodeOf(verified.error);
+      if (
+        errCode !== "over_request_rate_limit" ||
+        rateLimitRetries >= retryConfig.maxRetries
+      ) {
+        break;
+      }
+      // Jittered exponential backoff: base * 2^retries ± 25%. Random jitter
+      // prevents concurrent callers from re-bursting in lockstep.
+      const baseDelay = retryConfig.baseDelayMs * Math.pow(2, rateLimitRetries);
+      const jitter = baseDelay * 0.25 * (Math.random() * 2 - 1);
+      rateLimitRetries += 1;
+      await sleepMs(Math.max(0, baseDelay + jitter));
     }
-    // Jittered exponential backoff: base * 2^attempt ± 25%. Random jitter
-    // prevents concurrent callers from re-bursting in lockstep.
-    const baseDelay = retryConfig.baseDelayMs * Math.pow(2, attempt);
-    const jitter = baseDelay * 0.25 * (Math.random() * 2 - 1);
-    await sleepMs(Math.max(0, baseDelay + jitter));
+    if (errCode !== "otp_expired" || attempts > 1) break;
+    // Its own op and message, so its rate (how often mints overlap across
+    // servers) is not grouped with the final failure below.
+    mirrorWarnWithDebounce(
+      null,
+      {
+        feature: "tenant-jwt",
+        op: "mint.otp_expired_retry",
+        message:
+          "runtime mint: the sign-in token was replaced before use; minting once more",
+        extra: { userId },
+      },
+      userId,
+      "mint.otp_expired_retry",
+    );
+    await sleepMs(retryConfig.baseDelayMs * (0.5 + Math.random()));
   }
   if (verified.error || !verified.data?.session?.access_token) {
     const msg = verified.error?.message ?? "";
@@ -414,7 +484,7 @@ export async function mintFounderJwt(
       {
         feature: "tenant-jwt",
         op: "mint.verify_otp_error",
-        extra: { userId, msg },
+        extra: { userId, msg, code: errCode, attempts },
       },
       userId,
       "mint.verify_otp_error",
@@ -425,6 +495,9 @@ export async function mintFounderJwt(
     throw new RuntimeAuthError(
       "jwt_mint",
       "Authentication unavailable; retry shortly",
+      errCode === "otp_expired" || errCode === "over_request_rate_limit"
+        ? errCode
+        : undefined,
     );
   }
 
@@ -448,6 +521,31 @@ export async function mintFounderJwt(
     !UUID_RE.test(payload.jti) ||
     typeof payload.exp !== "number"
   ) {
+    throw new RuntimeAuthError(
+      "jwt_mint",
+      "Authentication unavailable; retry shortly",
+    );
+  }
+
+  // The link is requested by EMAIL, from a cache that lives as long as the
+  // process, so an address that moved to another account would yield that
+  // account's token. Never return it, and look the address up again next time.
+  if (
+    typeof payload.sub !== "string" ||
+    payload.sub.toLowerCase() !== userId.toLowerCase()
+  ) {
+    emailCache.delete(userId);
+    mirrorWithDebounce(
+      null,
+      {
+        feature: "tenant-jwt",
+        op: "mint.sub_mismatch",
+        message: "runtime mint: the token belongs to another user; refused",
+        extra: { userId },
+      },
+      userId,
+      "mint.sub_mismatch",
+    );
     throw new RuntimeAuthError(
       "jwt_mint",
       "Authentication unavailable; retry shortly",
@@ -490,6 +588,10 @@ interface CacheEntry {
  * bearing dedup: concurrent cold callers (e.g., `Promise.all([lease.getAgentCredential(),
  * getUserServiceTokens(userId)])` at session start) await the same
  * pending mint instead of each consuming a slot from the 60/hr ceiling.
+ * The same holds when the entry is stale or denied: one caller starts the
+ * remint and the others join it (`getFreshTenantClient`'s loop). That is more
+ * than a saving: GoTrue keeps one sign-in token per user, so two overlapping
+ * mints void each other's token (#14696).
  * Entries are reminted when `now - mintedAt > ttlSec/4` (Resolution C
  * boundary — TTL/2 under HS256 was halved to TTL/4 to keep cache hit-rate
  * high under the ~750ms generateLink+verifyOtp cost; ≤24 mints/hr/founder
@@ -766,32 +868,18 @@ export async function getMyRevocationStatus(
 export async function getFreshTenantClient(
   userId: UserId,
 ): Promise<SupabaseClient> {
-  const now = Date.now();
-  const inflight = cache.get(userId);
+  let inflight = cache.get(userId);
 
-  if (inflight) {
-    // Settled or in-flight — peek the resolved freshness if settled,
-    // otherwise let the second concurrent caller share the same mint.
-    // We can't synchronously inspect a Promise's state; the simplest
-    // dedup is to await and then re-validate freshness. Cost on a hot
-    // path is one extra microtask vs the alternative double-mint.
+  while (inflight) {
+    // Settled or in-flight: we can't synchronously inspect a Promise's state,
+    // so await it and then validate its freshness. Cost on a hot path is one
+    // extra microtask vs the alternative double-mint.
     const entry = await inflight;
     // Deny-list check FIRST: a denied jti must not be returned even when
-    // the entry is otherwise fresh. On deny: evict + fall through to
-    // remint (the next caller for this userId gets a clean cache-miss).
-    //
-    // Concurrent-callers note: N callers awaiting the same `inflight` may
-    // each independently observe `denied=true` and race the eviction. The
-    // first wins; the rest no-op via `evictIf`'s referential check. Each
-    // racing caller then falls through to its own `minting` Promise at
-    // line :337 — the LAST `cache.set` wins. The orphaned mints consume
-    // slots from the 60/hr `precheck_jwt_mint` ceiling but cannot return
-    // a denied client (post-mint deny probe re-checks). Bounded waste;
-    // acceptable at single-founder closed-preview scale.
+    // the entry is otherwise fresh. On deny: evict + remint (or join one).
     if (await denyProbe(entry.jti, userId)) {
       evictIf(userId, inflight);
-      // Fall through to the cache-miss path below.
-    } else if (now - entry.mintedAt < (entry.ttlSec * 1000) / 4) {
+    } else if (Date.now() - entry.mintedAt < (entry.ttlSec * 1000) / 4) {
       // Resolution C (#3363): TTL/4 (was TTL/2 under HS256). The ~750ms
       // p95 generateLink+verifyOtp cost is absorbed at session start
       // (PR-B's ALS lazy-fetch hits cache after the first call). TTL/4
@@ -799,8 +887,16 @@ export async function getFreshTenantClient(
       // below the precheck_jwt_mint 60/hour ceiling. See plan §2.5.
       return entry.client;
     }
-    // Stale — fall through to remint.
+    // Concurrent-callers note (#14696): N callers may await the same entry and
+    // each find it stale or denied. The first to get here breaks out and
+    // installs its `minting` below; the others see a NEW entry and join it.
+    // Each starting its own mint would void the others' sign-in tokens
+    // (`otp_expired`) and spend the 60/hr ceiling.
+    const current = cache.get(userId);
+    if (!current || current === inflight) break;
+    inflight = current;
   }
+  // No await between the break and `cache.set`, so exactly one caller mints.
 
   const minting: Promise<CacheEntry> = (async () => {
     const minted = await callMint(userId);

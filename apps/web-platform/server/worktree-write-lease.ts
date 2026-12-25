@@ -527,6 +527,21 @@ export function unregisterHeldLease(token: HeldLeaseToken): void {
   heldLeases.delete(token);
 }
 
+/** Whether another live handle on this host holds the same lease row at the same generation. */
+function holdsSameLease(lease: HeldWorktreeLease): boolean {
+  for (const l of heldLeases.values()) {
+    if (
+      l.workspaceId === lease.workspaceId &&
+      l.worktreeId === lease.worktreeId &&
+      l.hostId === lease.hostId &&
+      l.leaseGeneration === lease.leaseGeneration
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** #5817 F5 — per-release timeout for the SIGTERM drain. Without it, a single
  *  black-holed Postgres connection (release_worktree_lease never returns) could
  *  consume the whole graceful-shutdown budget before `Sentry.flush()` runs. Each
@@ -634,7 +649,8 @@ export async function acquireAndHoldWorktreeLease(
   const lease = await acquireWorktreeLease(workspaceId, worktreeId, hostId);
   if (!lease) return null;
   const { leaseGeneration } = lease;
-  const heldToken = registerHeldLease({ workspaceId, worktreeId, hostId, leaseGeneration });
+  const held: HeldWorktreeLease = { workspaceId, worktreeId, hostId, leaseGeneration };
+  const heldToken = registerHeldLease(held);
 
   // Settled on the FIRST of {release, observed-loss}; both transitions are
   // idempotent and mutually exclusive thereafter.
@@ -646,9 +662,9 @@ export async function acquireAndHoldWorktreeLease(
       worktreeId,
       hostId,
       leaseGeneration,
-    ).then((held) => {
+    ).then((stillHeld) => {
       if (settled) return;
-      if (held) {
+      if (stillHeld) {
         consecutiveMisses = 0; // a single good beat clears a transient blip
         return;
       }
@@ -669,6 +685,9 @@ export async function acquireAndHoldWorktreeLease(
       settled = true;
       clearInterval(heartbeat);
       unregisterHeldLease(heldToken);
+      // #14696 — a same-host re-acquire keeps the row and its generation, and a session end that waits for a token retry
+      // releases late. Freeing the row now would end the reopened session's live lease; its own release frees it.
+      if (holdsSameLease(held)) return;
       await releaseWorktreeLease(workspaceId, worktreeId, hostId, leaseGeneration);
     },
     detach: (): void => {

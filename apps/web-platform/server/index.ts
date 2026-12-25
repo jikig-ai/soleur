@@ -54,7 +54,7 @@ import { installCrashHandlers } from "./crash-handlers";
 import { verifyPluginMountOnce } from "./plugin-mount-check";
 import { assertSingleReplicaInvariant } from "./single-replica-assertion";
 import { emitTeamWorkspaceInviteBootBreadcrumb } from "./team-workspace-boot";
-import { logGitDataHostKeyPinAtStartup } from "./git-data-replication";
+import { failWaitingSavesForShutdown, logGitDataHostKeyPinAtStartup } from "./git-data-replication";
 import { startSupabaseEdgeWarmer } from "./supabase-edge-warmer";
 import {
   buildHealthResponse,
@@ -536,6 +536,15 @@ app.prepare().then(() => {
     workspaceTreeOrphanSweep.stop();
     stopDsarExportTempReaper();
     // ── #13364 per-host Art. 17 loops: stop (end)
+
+    // #14696 — a session-end save that waits for a new token has recorded nothing yet. Write its marker and page now, before
+    // anything below can end the process. Synchronous; the count is logged even at 0, so "none waiting" reads
+    // differently from "never reached".
+    const waitingSaves = failWaitingSavesForShutdown();
+    log.warn(
+      { feature: "git-data-replication", op: "git-data-shutdown-waiting-saves", count: waitingSaves },
+      "git-data saves waiting for a token at shutdown",
+    );
 
     // Abort all active agent sessions first — stops API credit consumption
     // and triggers the catch block which updates conversation status to "failed".

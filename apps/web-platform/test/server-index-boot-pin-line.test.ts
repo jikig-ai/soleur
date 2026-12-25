@@ -15,6 +15,11 @@ const h = vi.hoisted(() => ({
   stopClock: vi.fn(),
   reporterStartMock: vi.fn(),
   order: [] as string[],
+  failWaitingSaves: vi.fn(() => {
+    h.order.push("failWaitingSavesForShutdown");
+    return 2;
+  }),
+  logWarn: vi.fn(),
   denyFlush: vi.fn(() => {
     h.order.push("denyFlush");
   }),
@@ -75,7 +80,9 @@ vi.mock("../server/proxy-deny-report", () => ({ denyReporter: { flush: h.denyFlu
 vi.mock("../server/stream-replay-buffer", () => ({ streamReplayBuffer: { clearAll: vi.fn() } }));
 vi.mock("@/lib/types", () => ({ WS_CLOSE_CODES: { SERVER_GOING_AWAY: 1001 } }));
 vi.mock("../server/agent-runner", () => ({
-  abortAllSessions: vi.fn(),
+  abortAllSessions: vi.fn(() => {
+    h.order.push("abortAllSessions");
+  }),
   cleanupOrphanedConversations: () => Promise.resolve(),
   startInactivityTimer: vi.fn(),
   startStuckActiveReaper: vi.fn(),
@@ -108,7 +115,7 @@ vi.mock("../server/worktree-write-lease", () => ({
   formatWorktreeLeaseCensusLine: vi.fn(),
 }));
 vi.mock("../server/logger", () => {
-  const child = () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn(), child });
+  const child = () => ({ info: vi.fn(), warn: h.logWarn, error: vi.fn(), debug: vi.fn(), child });
   return { createChildLogger: child, default: child() };
 });
 vi.mock("../server/crash-handlers", () => ({ installCrashHandlers: vi.fn() }));
@@ -120,6 +127,7 @@ vi.mock("../server/single-replica-assertion", () => ({
 vi.mock("../server/team-workspace-boot", () => ({ emitTeamWorkspaceInviteBootBreadcrumb: vi.fn() }));
 vi.mock("../server/git-data-replication", () => ({
   logGitDataHostKeyPinAtStartup: h.logPin,
+  failWaitingSavesForShutdown: h.failWaitingSaves,
 }));
 vi.mock("../server/health", () => ({
   buildHealthResponse: vi.fn(),
@@ -203,6 +211,16 @@ describe("server/index.ts boot — git-data host-key pin line (#7226 AC16)", () 
       // The deny summaries are queued BEFORE the final Sentry flush, or they are lost with the process.
       expect(h.order.indexOf("denyFlush")).toBeGreaterThan(-1);
       expect(h.order.indexOf("denyFlush")).toBeLessThan(h.order.indexOf("sentryFlush"));
+
+      // #14696 — saves waiting for a token retry are marked and paged once, before any session is aborted, and the count
+      // is logged.
+      expect(h.failWaitingSaves).toHaveBeenCalledTimes(1);
+      expect(h.order.indexOf("abortAllSessions")).toBeGreaterThan(-1);
+      expect(h.order.indexOf("failWaitingSavesForShutdown")).toBeLessThan(h.order.indexOf("abortAllSessions"));
+      expect(h.logWarn).toHaveBeenCalledWith(
+        expect.objectContaining({ op: "git-data-shutdown-waiting-saves", count: 2 }),
+        expect.any(String),
+      );
     } finally {
       exit.mockRestore();
     }

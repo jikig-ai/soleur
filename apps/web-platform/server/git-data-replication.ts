@@ -48,7 +48,12 @@ import {
   RESCUE_BRANCH_PREFIX,
   rescueNameHolds,
 } from "./git-data-rescue";
-import { clearGitDataMarker, hasGitDataMarker, writeGitDataMarker } from "./git-data-markers";
+import {
+  clearGitDataMarker,
+  hasGitDataMarker,
+  hasWorkspaceErasureTombstone,
+  writeGitDataMarker,
+} from "./git-data-markers";
 import { runWorkspaceLocalGit } from "./workspace-local-git";
 import { gitErrorFacts } from "./git-error-facts";
 import {
@@ -855,6 +860,75 @@ function worktreeKey(workspaceId: string, worktreeId: string): string {
 // withWorktreeChain. Entries are never deleted: one number per key that ever failed, bounded by users on the host.
 const backupPendingEpochs = new Map<string, number>();
 
+/** One running save, from its first membership check until it settles (#14696). */
+interface OpenSave {
+  readonly workspaceId: string;
+  readonly worktreeId: string;
+  readonly userId: string;
+  /**
+   * Whether the erasure tombstone was there when the save started, read ONCE and never per retry. Such a tombstone can
+   * belong to a live user (an account deletion that failed after writing it), whose saves must go on.
+   */
+  readonly erasedAtStart: boolean;
+  /** This save has sent its `git-data-unavailable` page. */
+  paged: boolean;
+}
+
+/** Saves whose first token mint failed: they have no marker yet, so a shutdown must write it for them. */
+const waitingSaves = new Set<OpenSave>();
+let saveShutdown = false;
+
+/** Test seam: the shutdown flag and the registry are per process. */
+export function __resetSaveShutdownForTest(): void {
+  saveShutdown = false;
+  waitingSaves.clear();
+}
+
+/** The waits between a save's three membership checks: 1 s and 4 s, each ±25% so two servers do not retry in step. */
+function mintRetryDelaysMs(): number[] {
+  return [1_000, 4_000].map((ms) => ms * (0.75 + Math.random() * 0.5));
+}
+
+/**
+ * Whether the workspace was erased while this save ran: the tombstone is there now and was not at the start. Such a save
+ * must not put anything back: no marker, no store repository. Covers an erasure run by THIS host only.
+ */
+function erasedDuringSave(save: OpenSave, at: "marker" | "provision"): boolean {
+  if (save.erasedAtStart || !hasWorkspaceErasureTombstone(save.workspaceId)) return false;
+  log.warn(
+    { op: "git-data-save-erased-workspace", workspaceIdHash: hashUserId(save.workspaceId), at },
+    "git-data save stopped: the workspace was erased while the save was running",
+  );
+  return true;
+}
+
+/** At most one page per save: a save already paged at shutdown can still fail afterwards. */
+function pageUnavailable(save: OpenSave, reason: Parameters<typeof reportGitDataUnavailable>[0]["reason"]): void {
+  if (save.paged) return;
+  save.paged = true;
+  reportGitDataUnavailable({ reason, phase: "session_end", userId: save.userId });
+}
+
+/** The save could not be authorized: keep the working copy (marker) and page, unless the workspace was erased. */
+function failUnauthorizedSave(save: OpenSave): void {
+  if (erasedDuringSave(save, "marker")) return;
+  writeBackupPending(save.workspaceId, save.worktreeId);
+  pageUnavailable(save, "other");
+}
+
+/**
+ * SIGTERM (server/index.ts): a save that waits for its next token has written nothing yet, and the process may exit
+ * before it does. Mark and page each one now, synchronously, and let no save start another wait. A marked save that
+ * still completes clears its marker as usual. Returns how many were marked. Never throws.
+ */
+export function failWaitingSavesForShutdown(): number {
+  saveShutdown = true;
+  const pending = [...waitingSaves];
+  waitingSaves.clear();
+  for (const save of pending) failUnauthorizedSave(save);
+  return pending.length;
+}
+
 /** The ONLY backup-pending write: bumps the epoch first, so even a write that throws still blocks a sibling's clear. */
 function writeBackupPending(workspaceId: string, worktreeId: string): void {
   const key = worktreeKey(workspaceId, worktreeId);
@@ -1303,23 +1377,21 @@ function withoutRawIds(err: unknown, ids: string[]): unknown {
  * deletion, member removal) that ran while this call was in flight has already removed the markers, and writing one now
  * would bring it back. But the marker is also what keeps the redeploy reap from deleting this workspace's working copy,
  * the only copy of the unsaved work (CTO D1), so the re-check is three-state: only a definite non-member skips the
- * write; an indeterminate answer (a Supabase blip) writes it. The page is sent either way.
+ * write; an indeterminate answer (a Supabase blip) writes it. A workspace erased on this host since the save started
+ * skips it too (#14696), checked after the re-check's await. The page is sent either way.
  */
-async function markBackupPending(workspaceId: string, worktreeId: string, userId: string): Promise<void> {
-  if ((await checkGitDataMembership({ userId, workspaceId, op: "write" })) !== "non-member") {
-    writeBackupPending(workspaceId, worktreeId);
-  }
+async function markBackupPending(save: OpenSave): Promise<void> {
+  const { workspaceId, worktreeId, userId } = save;
+  if ((await checkGitDataMembership({ userId, workspaceId, op: "write" })) === "non-member") return;
+  if (!erasedDuringSave(save, "marker")) writeBackupPending(workspaceId, worktreeId);
 }
 
 /** The SHED outcome: this session's changes were not replicated, so the card says so, and the shed is reported. */
-async function shedReplication(
-  params: { workspaceId: string; worktreeId: string; userId: string },
-  queue: "slot" | "worktree",
-): Promise<GitDataReplicationOutcome> {
-  const { workspaceId, worktreeId, userId } = params;
+async function shedReplication(save: OpenSave, queue: "slot" | "worktree"): Promise<GitDataReplicationOutcome> {
+  const { workspaceId, worktreeId } = save;
   // (#13891, CTO V1/V4) A shed leaves this session's changes un-replicated: the user's card says so.
-  await markBackupPending(workspaceId, worktreeId, userId);
-  reportGitDataUnavailable({ reason: "other", phase: "session_end", userId });
+  await markBackupPending(save);
+  pageUnavailable(save, "other");
   // SHED — do not block session end. Reported rather than silently dropped: a shed is a
   // real capacity signal, and a gap nobody can see is indistinguishable from a bug
   // (cq-silent-fallback-must-mirror-to-sentry).
@@ -1384,6 +1456,25 @@ export async function replicateToGitData(params: {
   const { workspaceId, worktreeId, userId } = params;
   assertSafeWorkspaceId(workspaceId);
   assertSafeWorktreeId(worktreeId);
+  const save: OpenSave = {
+    workspaceId,
+    worktreeId,
+    userId,
+    erasedAtStart: hasWorkspaceErasureTombstone(workspaceId),
+    paged: false,
+  };
+  try {
+    return await authorizeAndReplicate(params, save);
+  } finally {
+    waitingSaves.delete(save);
+  }
+}
+
+async function authorizeAndReplicate(
+  params: Parameters<typeof replicateToGitData>[0],
+  save: OpenSave,
+): Promise<GitDataReplicationOutcome> {
+  const { workspaceId, worktreeId, userId } = params;
 
   // D2 write-boundary sentinel — authorize BEFORE any provision/remote/push so a
   // cross-tenant write never touches the transport. Fail-closed: a non-member,
@@ -1394,12 +1485,22 @@ export async function replicateToGitData(params: {
   // (fix round 2, data-integrity DISSENT-V4) Three-state, like markBackupPending: an INDETERMINATE answer (a Supabase
   // blip) still refuses the push, but first writes backup-pending and pages, because the marker is what keeps a
   // redeploy from deleting the only copy of this session's work (CTO D1). Only a DEFINITE non-member skips the marker.
-  const membership = await checkGitDataMembership({ userId, workspaceId, op: "write" });
+  // (#14696) A failed token mint is retried, because "later" does not exist on this path: a mint on the other server or an
+  // emailed code can void this one's token. The wait is here, before the chain and the slot, so a waiting save holds
+  // neither; its lease keeps its heartbeat. No marker is written while it waits, so the card never shows an unfinished
+  // state: `failWaitingSavesForShutdown` writes it if the process goes down first.
+  const membership = await checkGitDataMembership({
+    userId,
+    workspaceId,
+    op: "write",
+    mintRetry: {
+      delaysMs: mintRetryDelaysMs(),
+      onFirstFailure: () => void waitingSaves.add(save),
+      shouldStop: () => saveShutdown,
+    },
+  });
   if (membership !== "member") {
-    if (membership === "indeterminate") {
-      writeBackupPending(workspaceId, worktreeId);
-      reportGitDataUnavailable({ reason: "other", phase: "session_end", userId });
-    }
+    if (membership === "indeterminate") failUnauthorizedSave(save);
     throw new GitDataAuthorizationError(
       "write",
       membership === "indeterminate" ? "indeterminate" : "not-member",
@@ -1413,24 +1514,21 @@ export async function replicateToGitData(params: {
   // worst case is two queue windows (the chain's, then the slot's) before the shed.
   return withWorktreeChain(
     worktreeKey(workspaceId, worktreeId),
-    () => replicateUnderChain(params),
-    () => shedReplication(params, "worktree"),
+    () => replicateUnderChain(params, save),
+    () => shedReplication(save, "worktree"),
   );
 }
 
-async function replicateUnderChain(params: {
-  workspacePath: string;
-  workspaceId: string;
-  worktreeId: string;
-  leaseGeneration: number;
-  userId: string;
-}): Promise<GitDataReplicationOutcome> {
+async function replicateUnderChain(
+  params: Parameters<typeof replicateToGitData>[0],
+  save: OpenSave,
+): Promise<GitDataReplicationOutcome> {
   const { workspacePath, workspaceId, worktreeId, leaseGeneration, userId } = params;
   // (#6982, W6) Bound what we send at a 2 vCPU host. Acquired AFTER the authorization
   // check so a denied write never consumes a slot, and released in `finally` below so a
   // throwing push cannot leak one.
   const slot = await acquireGitDataSlot();
-  if (!slot) return shedReplication(params, "slot");
+  if (!slot) return shedReplication(save, "slot");
 
   const ids: HashedIds = { workspaceIdHash: hashUserId(workspaceId), worktreeIdHash: hashUserId(worktreeId) };
   // Which transport was running when a failure landed in the catch: `ssh` for the pin
@@ -1444,6 +1542,14 @@ async function replicateUnderChain(params: {
     // Provision MUST stay before the push (#8572): a missing ssh client reads as
     // `spawn ssh` ENOENT only here. Under git it surfaces as `sh: ssh: not found`, which
     // the classifier does not (and should not) treat as a pin fault.
+    // (#14696) Checked right before the dial, after the queue waits: provisioning would re-create an erased repository.
+    if (erasedDuringSave(save, "provision")) {
+      throw new GitDataAuthorizationError(
+        "write",
+        "not-member",
+        "git-data push refused: the workspace was erased while the save was running",
+      );
+    }
     await provisionGitDataRepo(workspaceId, hostKeyPin);
     ensureGitDataRemote(workspacePath, workspaceId);
 
@@ -1605,9 +1711,11 @@ async function replicateUnderChain(params: {
 
     return { status: "replicated" };
   } catch (err) {
+    // The erased-workspace stop above, and nothing else in this block, throws this type: no marker and no page.
+    if (err instanceof GitDataAuthorizationError) throw err;
     // (#13891, CTO V1/V3/V4) Any failure leaves this session's changes un-replicated: the user's card
     // says so at the next session start (and live at session end, sent by the caller).
-    await markBackupPending(workspaceId, worktreeId, userId);
+    await markBackupPending(save);
     // (#8572) A pin fault (absent or invalid pin, no ssh client, host identity not
     // established on the provision dial) goes to the message path with the `pin_fault` tag that
     // `sentry_alert.git_data_host_key_pin_fault` pages on. The reason leads the message, so
@@ -1634,7 +1742,7 @@ async function replicateUnderChain(params: {
     }
     // (#13891, CTO V4) Every backup-pending write except a pin fault pages, so the card's "We've been
     // alerted" is true by construction. The classifier only names the reason tag.
-    reportGitDataUnavailable({ reason: classifyGitDataUnavailable(err, via) ?? "other", phase: "session_end", userId });
+    pageUnavailable(save, classifyGitDataUnavailable(err, via) ?? "other");
     // (#13891, CTO V3) The pre-push store check could not prove the push safe, or the store moved under it.
     // Its own op, so triage reads "the check stopped a push", not "the push failed". MESSAGE PATH (err null), as in
     // git-data-pin-fault.ts (#8629): with an Error, the pino mirror captures it first and the op-tagged capture is

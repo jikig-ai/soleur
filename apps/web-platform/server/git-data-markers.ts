@@ -173,6 +173,23 @@ export function writeWorkspaceErasureTombstone(workspaceId: string): boolean {
 }
 
 /**
+ * Whether this host holds an erasure tombstone for the workspace. A tombstone alone does NOT mean the workspace is gone:
+ * the account deletion writes it early, a later step can fail, and nothing removes it, so a live user can have one. A
+ * save therefore stops only on a tombstone that appeared while it ran (#14696, git-data-replication.ts). A read error
+ * other than "absent" is reported, path-free, and reads as absent. Never throws.
+ */
+export function hasWorkspaceErasureTombstone(workspaceId: string): boolean {
+  try {
+    return statSync(
+      join(gitDataMarkerRoot(), GIT_DATA_ERASURE_TOMBSTONE_DIRNAME, workspaceErasureTombstoneName(workspaceId)),
+    ).isFile();
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | null)?.code !== "ENOENT") reportMarkerIo("workspace-erasure-tombstone-read", "all", err);
+    return false;
+  }
+}
+
+/**
  * Remove `<marker root>/<workspaceId>` (every user's markers for the workspace). Throws on a failure
  * other than "absent", so the reap records it. Used by `reapWorkspace`.
  */

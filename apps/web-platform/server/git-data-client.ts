@@ -101,19 +101,43 @@ export async function authorizeGitDataAccess(params: {
 /** A membership answer: see {@link checkGitDataMembership}. */
 export type GitDataMembership = "member" | "non-member" | "indeterminate";
 
+/** How a membership check retries a failed token mint (#14696). */
+export interface GitDataMintRetry {
+  /** The waits before the second, third, ... check. */
+  delaysMs: readonly number[];
+  /** Called once, when the first mint has failed and another try will follow. */
+  onFirstFailure: () => void;
+  /** True once waiting is no longer allowed (shutdown): the next failure is final. */
+  shouldStop: () => boolean;
+}
+
+/**
+ * Whether another try can help. Only a `jwt_mint`: the hourly limit (`rotation`) does not clear in seconds and
+ * `denied_jti` is a revoked session. Not on GoTrue's per-IP limit either: more calls spend what the other users on this
+ * server share.
+ */
+function isRetryableMintFailure(err: RuntimeAuthError): boolean {
+  return err.cause === "jwt_mint" && err.mintFailure !== "over_request_rate_limit";
+}
+
 /**
  * The membership answer behind {@link authorizeGitDataAccess}, in three states (review A8, CLO F2): `member` (the RPC
  * said true), `non-member` (the RPC said false: a DEFINITE answer) and `indeterminate` (no userId, an RPC error, an
  * answer that is neither true nor false, or a throw). Every non-member and indeterminate answer is reported exactly as
  * the authorization reports it. A caller that must not lose data on a Supabase blip (the backup-pending marker, which
  * decides whether a redeploy keeps the only copy of unsaved work) acts on `non-member` only.
+ *
+ * (#14696) With `mintRetry`, a failed token mint is tried again after each delay, and only the final answer is reported.
+ * Without it (the session-start fetch, the marker re-check) one failure is final. A user who no longer exists is a
+ * `non-member`, logged but not reported as a refused access: it is an erased account, not an attack or an outage.
  */
 export async function checkGitDataMembership(params: {
   userId: string | undefined;
   workspaceId: string;
   op: "fetch" | "write";
+  mintRetry?: GitDataMintRetry;
 }): Promise<GitDataMembership> {
-  const { userId, workspaceId, op } = params;
+  const { userId, workspaceId, op, mintRetry } = params;
   const workspaceIdHash = hashUserId(workspaceId);
 
   if (!userId) {
@@ -134,77 +158,110 @@ export async function checkGitDataMembership(params: {
     return "indeterminate";
   }
 
-  try {
-    const tenant = await getFreshTenantClient(userId);
-    const { data, error } = await tenant.rpc("is_workspace_member", {
-      p_workspace_id: workspaceId,
-      p_user_id: userId,
-    });
-
-    if (error) {
-      reportSilentFallback(error, {
-        feature: "git-data-authz",
-        op: `${op}-deny`,
-        extra: { userId, workspaceIdHash, reason: "indeterminate" },
-        tags: { sec: "true" },
-        message:
-          "git-data membership RPC failed — authorization indeterminate; " +
-          "denying (fail-closed)",
+  for (let check = 1; ; check++) {
+    try {
+      const tenant = await getFreshTenantClient(userId);
+      const { data, error } = await tenant.rpc("is_workspace_member", {
+        p_workspace_id: workspaceId,
+        p_user_id: userId,
       });
-      return "indeterminate";
-    }
 
-    if (data === true) return "member";
-    if (data !== false) {
-      // Neither true nor false: the RPC did not answer the question. Indeterminate, never a non-member.
-      reportSilentFallback(null, {
-        feature: "git-data-authz",
-        op: `${op}-deny`,
-        extra: { userId, workspaceIdHash, reason: "indeterminate" },
-        tags: { sec: "true" },
-        message: "git-data membership RPC returned no boolean — authorization indeterminate; denying (fail-closed)",
-      });
-      return "indeterminate";
-    }
+      if (error) {
+        reportSilentFallback(error, {
+          feature: "git-data-authz",
+          op: `${op}-deny`,
+          extra: { userId, workspaceIdHash, reason: "indeterminate", check },
+          tags: { sec: "true" },
+          message:
+            "git-data membership RPC failed — authorization indeterminate; " +
+            "denying (fail-closed)",
+        });
+        return "indeterminate";
+      }
 
-    // Genuine cross-tenant attempt: a confirmed non-member. Loud security event
-    // (Observability failure_mode: git-data denial {workspace_id_hash, member:false}).
-    warnSilentFallback(
-      new Error("git-data cross-tenant access denied (non-member)"),
-      {
-        feature: "git-data-authz",
-        op: `${op}-deny`,
-        extra: { userId, workspaceIdHash, member: false, reason: "not-member" },
-        tags: { sec: "true", cross_tenant: "true" },
-        message:
-          `git-data ${op} refused — user is not a member of the target ` +
-          "workspace (cross-tenant boundary, fail-closed)",
-      },
-    );
-    return "non-member";
-  } catch (err) {
-    // RuntimeAuthError (JWT mint failed) or any other throw → indeterminate → deny.
-    if (!(err instanceof RuntimeAuthError)) {
-      // Non-auth throws are unexpected; still fail closed, still mirror.
+      if (data === true) return "member";
+      if (data !== false) {
+        // Neither true nor false: the RPC did not answer the question. Indeterminate, never a non-member.
+        reportSilentFallback(null, {
+          feature: "git-data-authz",
+          op: `${op}-deny`,
+          extra: { userId, workspaceIdHash, reason: "indeterminate", check },
+          tags: { sec: "true" },
+          message: "git-data membership RPC returned no boolean — authorization indeterminate; denying (fail-closed)",
+        });
+        return "indeterminate";
+      }
+
+      // Genuine cross-tenant attempt: a confirmed non-member. Loud security event
+      // (Observability failure_mode: git-data denial {workspace_id_hash, member:false}).
+      warnSilentFallback(
+        new Error("git-data cross-tenant access denied (non-member)"),
+        {
+          feature: "git-data-authz",
+          op: `${op}-deny`,
+          extra: { userId, workspaceIdHash, member: false, reason: "not-member" },
+          tags: { sec: "true", cross_tenant: "true" },
+          message:
+            `git-data ${op} refused — user is not a member of the target ` +
+            "workspace (cross-tenant boundary, fail-closed)",
+        },
+      );
+      return "non-member";
+    } catch (err) {
+      // RuntimeAuthError (JWT mint failed) or any other throw → indeterminate → deny.
+      if (!(err instanceof RuntimeAuthError)) {
+        // Non-auth throws are unexpected; still fail closed, still mirror.
+        reportSilentFallback(err, {
+          feature: "git-data-authz",
+          op: `${op}-deny`,
+          extra: { userId, workspaceIdHash, reason: "indeterminate", check },
+          tags: { sec: "true" },
+          message: "git-data authorization threw — denying (fail-closed)",
+        });
+        return "indeterminate";
+      }
+      if (err.mintFailure === "user_gone") {
+        logger.warn(
+          { feature: "git-data-authz", op: "git-data-user-gone", check, userIdHash: hashUserId(userId) },
+          "git-data membership check: the user no longer exists",
+        );
+        return "non-member";
+      }
+      const delayMs = mintRetry?.delaysMs[check - 1];
+      if (mintRetry && delayMs !== undefined && isRetryableMintFailure(err) && !mintRetry.shouldStop()) {
+        if (check === 1) mintRetry.onFirstFailure();
+        logger.warn(
+          {
+            feature: "git-data-authz",
+            op: "git-data-mint-retry",
+            check,
+            cause: err.cause,
+            mintFailure: err.mintFailure,
+            userIdHash: hashUserId(userId),
+          },
+          "git-data membership check could not mint a token; waiting to check again",
+        );
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        continue;
+      }
       reportSilentFallback(err, {
         feature: "git-data-authz",
         op: `${op}-deny`,
-        extra: { userId, workspaceIdHash, reason: "indeterminate" },
+        extra: {
+          userId,
+          workspaceIdHash,
+          reason: "indeterminate",
+          cause: err.cause,
+          mintFailure: err.mintFailure,
+          check,
+        },
         tags: { sec: "true" },
-        message: "git-data authorization threw — denying (fail-closed)",
+        message:
+          "git-data authorization could not mint a tenant client — denying " +
+          "(fail-closed)",
       });
       return "indeterminate";
     }
-    reportSilentFallback(err, {
-      feature: "git-data-authz",
-      op: `${op}-deny`,
-      extra: { userId, workspaceIdHash, reason: "indeterminate" },
-      tags: { sec: "true" },
-      message:
-        "git-data authorization could not mint a tenant client — denying " +
-        "(fail-closed)",
-    });
-    return "indeterminate";
   }
 }
 
