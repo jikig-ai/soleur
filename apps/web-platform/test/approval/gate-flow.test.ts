@@ -15,20 +15,23 @@
  */
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-const { log, mockWarn, mockReport, mockLogDecision } = vi.hoisted(() => ({
+const { log, mockWarn, mockReport, mockLogDecision, githubPost } = vi.hoisted(() => ({
   log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
   mockWarn: vi.fn(),
   mockReport: vi.fn(),
   mockLogDecision: vi.fn(),
+  githubPost: vi.fn(),
 }));
 vi.mock("@/server/logger", () => ({ createChildLogger: () => log, default: log }));
+vi.mock("@/server/github-api", () => ({ githubApiPost: githubPost }));
 vi.mock("@/server/permission-log", () => ({ logPermissionDecision: mockLogDecision }));
 vi.mock("@/server/observability", () => ({ warnSilentFallback: mockWarn, reportSilentFallback: mockReport }));
 
 import { createCanUseTool, type CanUseToolContext, type StatusGuard } from "@/server/permission-callback";
-import { ApprovalCanonicalError, canonicalizeAction, handlerArgsKey } from "@/server/approval/canonical";
+import { ApprovalCanonicalError, canonicalizeAction, handlerArgsKey, WorkflowRefError } from "@/server/approval/canonical";
+import { resolveWorkflowRefCommit } from "@/server/workflow-ref";
 import { computeActionHash } from "@/server/approval/hash-key";
-import { ExecutionGrants } from "@/server/approval/grants";
+import { APPROVAL_ABORTED_SPENT_DENY, ExecutionGrants } from "@/server/approval/grants";
 import { clearAllWaiters, wakeWaiter, waiterCount } from "@/server/approval/waiters";
 import {
   consumeApproval,
@@ -39,7 +42,7 @@ import {
 import { APPROVAL_TOOL_CALL_TOOLS } from "@/server/approval/tools";
 import {
   APPROVAL_ABORTED_DENY,
-  APPROVAL_ABORTED_SPENT_DENY,
+  APPROVAL_ABORTED_UNSAVED_DENY,
   APPROVAL_CONSUME_REJECTED_DENY,
   APPROVAL_EXPIRED_DENY,
   APPROVAL_INVALID_INPUT_DENY,
@@ -874,7 +877,7 @@ describe("Guard 1: terminal outcomes and abort edges are denies, and the release
     });
     abort = () => h.controller.abort();
     const res = await h.call(TOOLS.emailSend, sampleInput(TOOLS.emailSend));
-    expect(res).toEqual({ behavior: "deny", message: APPROVAL_ABORTED_DENY });
+    expect(res).toEqual({ behavior: "deny", message: APPROVAL_ABORTED_UNSAVED_DENY });
     expect(h.approval.submit).not.toHaveBeenCalled();
     expect(h.db.rows).toEqual([]);
   });
@@ -973,6 +976,89 @@ describe("a reply target the model got wrong", () => {
     const res = await h.call(TOOLS.emailReply, sampleInput(TOOLS.emailReply));
     expect(res).toEqual({ behavior: "deny", message: APPROVAL_UNAVAILABLE_DENY });
     expect(mockReport.mock.calls.map((c) => (c[1] as { op?: string }).op)).toEqual(["approval-bind-failed"]);
+  });
+});
+
+describe("a workflow start whose branch or tag gives no commit (#14595)", () => {
+  const tool = TOOLS.triggerWorkflow;
+  const NAME = "That is not a branch or tag name that can be used here. Nothing was started. If you passed a path that starts with refs/, heads/ or tags/, call once more with only the short name. Otherwise, ask the user for another branch or tag. A commit, or a tag that does not lead directly to a commit, does not work.";
+  const SHARED = "A branch and a tag share this name. Nothing was started. Ask the user to rename one or choose another.";
+  const GITHUB =
+    "GitHub could not be reached or did not give a usable answer. Nothing was started. Tell the user they can ask again in a few minutes. If it keeps failing, they should check the GitHub connection in Settings.";
+  const base = { tool, conversationId: CONVERSATION_ID, workspaceId: WORKSPACE_ID, userId: USER_ID };
+  const nothingAsked = (h: ReturnType<typeof makeHarness>) => {
+    expect(h.approval.submit).not.toHaveBeenCalled();
+    expect(h.frames).toEqual([]);
+    expect(h.grants.size()).toBe(0);
+  };
+
+  test.each([
+    ["ref_not_found", NAME],
+    ["ref_ambiguous", SHARED],
+  ] as const)("%s is the user's to correct: a warn report and its own text", async (code, message) => {
+    const h = makeHarness({ serverDerived: () => Promise.reject(new WorkflowRefError({ code })) });
+    expect(await h.call(tool, sampleInput(tool))).toEqual({ behavior: "deny", message });
+    nothingAsked(h);
+    expect(mockReport).not.toHaveBeenCalled();
+    const ops = mockWarn.mock.calls.filter((c) => (c[1] as { op?: string }).op === "approval-invalid-input");
+    expect(ops).toHaveLength(1);
+    expect((ops[0][1] as { extra: unknown }).extra).toEqual({ ...base, stage: "bind", code });
+  });
+
+  test.each([
+    [{ code: "no_installation" }, { code: "no_installation" }],
+    [{ code: "github_timeout" }, { code: "github_timeout" }],
+    [{ code: "github_failed", stage: "http", status: 502 }, { code: "github_failed", stage: "http", status: 502 }],
+    [{ code: "github_failed", stage: "graphql" }, { code: "github_failed", stage: "graphql" }],
+  ] as const)("%o is a server fault that says the user can ask again", async (failure, extra) => {
+    const h = makeHarness({ serverDerived: () => Promise.reject(new WorkflowRefError(failure)) });
+    expect(await h.call(tool, sampleInput(tool))).toEqual({ behavior: "deny", message: GITHUB });
+    nothingAsked(h);
+    expect(mockReport.mock.calls.map((c) => (c[1] as { op?: string }).op)).toEqual(["approval-bind-failed"]);
+    expect((mockReport.mock.calls[0][1] as { extra: unknown }).extra).toMatchObject({ ...base, ...extra });
+  });
+
+  test("a session that ended during the read gets the session-ended text and no fault report", async () => {
+    const ended = makeHarness({ serverDerived: () => Promise.reject(new WorkflowRefError({ code: "aborted" })) });
+    expect(await ended.call(tool, sampleInput(tool))).toEqual({ behavior: "deny", message: APPROVAL_ABORTED_UNSAVED_DENY });
+    const raced = makeHarness({
+      serverDerived: async () => {
+        raced.controller.abort();
+        throw new WorkflowRefError({ code: "github_timeout" });
+      },
+    });
+    expect(await raced.call(tool, sampleInput(tool))).toEqual({ behavior: "deny", message: APPROVAL_ABORTED_UNSAVED_DENY });
+    expect(mockReport).not.toHaveBeenCalled();
+    expect(mockWarn).not.toHaveBeenCalled();
+  });
+
+  test("the gate hands the resolver its session signal", async () => {
+    let seen: AbortSignal | undefined;
+    const h = makeHarness({
+      serverDerived: async (_t, _s, signal) => {
+        seen = signal;
+        throw new WorkflowRefError({ code: "ref_not_found" });
+      },
+    });
+    await h.call(tool, sampleInput(tool));
+    expect(seen?.aborted).toBe(false);
+    h.controller.abort();
+    expect(seen?.aborted).toBe(true);
+  });
+
+  test("with GitHub silent, the real resolver ends at its deadline: no request, no card, no slot held", async () => {
+    githubPost.mockReturnValue(new Promise(() => {}));
+    const h = makeHarness({
+      serverDerived: async (_t, snapshot, signal) => ({
+        repo: "example-org/example-repo",
+        headSha: await resolveWorkflowRefCommit({ installationId: 1, owner: "example-org", repo: "example-repo", ref: snapshot.ref, signal, deadlineMs: 20 }),
+      }),
+    });
+    expect(await h.call(tool, sampleInput(tool))).toEqual({ behavior: "deny", message: GITHUB });
+    expect(githubPost).toHaveBeenCalledTimes(1);
+    nothingAsked(h);
+    // More calls than the session has slots: a leaked slot would turn a later one into the session-full text.
+    for (let i = 0; i < 12; i++) expect((await h.call(tool, sampleInput(tool))).message).toBe(GITHUB);
   });
 });
 
@@ -1159,8 +1245,6 @@ describe("silent paths are now observable", () => {
 
 describe("R1: the execution grant is written right before allow(), on both allow paths, and never on a deny", () => {
   const input = () => sampleInput(TOOLS.pushBranch);
-  const key = () => handlerArgsKey(TOOLS.pushBranch, input());
-  const headSha = SAMPLES[TOOLS.pushBranch].server.headSha as string;
 
   test("the flag turning on marks the session enforcing; a flag-off call leaves it untouched", async () => {
     const off = makeHarness({ enabled: false });
@@ -1173,24 +1257,32 @@ describe("R1: the execution grant is written right before allow(), on both allow
     expect(on.grants.enforcing).toBe(true);
   });
 
-  test("live approved path: the grant carries the approved headSha and workspace, keyed by the handler args, and is in place when allow() runs", async () => {
-    const h = makeHarness({ deadlineMs: 2000 });
-    const pending = h.call(TOOLS.pushBranch, input());
-    await decideWhenCardArrives(h, "approved");
-    const res = await pending;
-    expect(res.behavior).toBe("allow");
-    expect(h.grants.take(TOOLS.pushBranch, key())).toEqual({ workspaceId: WORKSPACE_ID, headSha });
-    expect(h.grants.take(TOOLS.pushBranch, key())).toBeNull(); // one-shot
-  });
+  // Both commit-bound tools: a grant that loses the commit makes the workflow handler refuse every approved start (#14595).
+  describe.each([["push", TOOLS.pushBranch], ["workflow start", TOOLS.triggerWorkflow]] as const)("%s", (_label, tool) => {
+    const args = () => sampleInput(tool);
+    const argsKey = () => handlerArgsKey(tool, args());
+    const approvedSha = SAMPLES[tool].server.headSha as string;
 
-  test("released (re-proposal) path: the same grant is written", async () => {
-    const db = new FakeDb();
-    const h1 = makeHarness({ db, deadlineMs: 40 });
-    await h1.call(TOOLS.pushBranch, input());
-    db.decide(db.rows[0].id, "approved");
-    const h2 = makeHarness({ db, deadlineMs: 5000 });
-    expect((await h2.call(TOOLS.pushBranch, input())).behavior).toBe("allow");
-    expect(h2.grants.take(TOOLS.pushBranch, key())).toEqual({ workspaceId: WORKSPACE_ID, headSha });
+    test("live approved path: the grant carries the approved headSha and workspace, keyed by the handler args, and is in place when allow() runs", async () => {
+      expect(approvedSha).toMatch(/^[0-9a-f]{40}$/);
+      const h = makeHarness({ deadlineMs: 2000 });
+      const pending = h.call(tool, args());
+      await decideWhenCardArrives(h, "approved");
+      const res = await pending;
+      expect(res.behavior).toBe("allow");
+      expect(h.grants.take(tool, argsKey())).toEqual({ workspaceId: WORKSPACE_ID, headSha: approvedSha });
+      expect(h.grants.take(tool, argsKey())).toBeNull(); // one-shot
+    });
+
+    test("released (re-proposal) path: the same grant is written", async () => {
+      const db = new FakeDb();
+      const h1 = makeHarness({ db, deadlineMs: 40 });
+      await h1.call(tool, args());
+      db.decide(db.rows[0].id, "approved");
+      const h2 = makeHarness({ db, deadlineMs: 5000 });
+      expect((await h2.call(tool, args())).behavior).toBe("allow");
+      expect(h2.grants.take(tool, argsKey())).toEqual({ workspaceId: WORKSPACE_ID, headSha: approvedSha });
+    });
   });
 
   test("a tool without a server-derived commit gets a grant with only the workspace", async () => {
@@ -1402,6 +1494,12 @@ describe("a consume that does not release stops the card claiming the agent is c
 
   test("the byte-identical-arguments text names the server-derived commit for a push", () => {
     expect(APPROVAL_CONSUME_REJECTED_DENY).toMatch(/commit the server derives from the workspace HEAD/);
+    expect(APPROVAL_CONSUME_REJECTED_DENY).toContain(
+      "for a push also the commit the server derives from the workspace HEAD, and for a workflow start the commit the branch or tag points to",
+    );
+    expect(APPROVAL_PENDING_DENY).toContain(
+      "For a workflow start, the approval also covers the commit the branch or tag points to. If that changes, a new request is needed.",
+    );
   });
 });
 

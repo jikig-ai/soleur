@@ -30,6 +30,7 @@ import { approvalRequestFrame } from "./card-frame";
 import { canSeeAction, isVerifiedRequester, type RequesterLabelFn } from "./card-visibility";
 import { hasWaiter } from "./waiters";
 import { listLiveApprovals, type ApprovalRpcClient } from "./service";
+import { isSupersededWorkflowAction } from "./superseded";
 import { CREDENTIAL_VEND_TOOL, isToolCallApprovalTool } from "./tools";
 import { isObj } from "./is-obj";
 import type { VendGate } from "./vend-gate";
@@ -186,6 +187,8 @@ export async function reemitLiveApprovals(a: ReemitArgs): Promise<number> {
         });
         continue;
       }
+      // #14595: a workflow request saved without its commit cannot be used by any gate, approved or not. No card, and no fault.
+      if (isSupersededWorkflowAction(action)) continue;
       const { role: viewerRole, failed: roleReadFailed } = await roleFor(approval);
       const mayView = canSeeAction(a.userId, viewerRole === "owner", approval.requested_by_user_id);
       // A viewer who cannot see the action gets no frame for an approved request (it is not a waiting card), and none when

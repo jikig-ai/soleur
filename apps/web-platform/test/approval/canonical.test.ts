@@ -348,6 +348,18 @@ describe("strings the database cannot store are the model's input fault (#11534,
     expect(() => run(SEND, { ...send, art14 })).toThrow(expect.objectContaining({ code: "invalid_input" }));
   });
 
+  it("a workflow start without a full commit id cannot be built, and the commit is part of the hash (#14595)", () => {
+    const wf = SAMPLES[TOOLS.triggerWorkflow];
+    for (const headSha of [undefined, "", "abc1234", "main"]) {
+      expect(() => canonicalizeAction(TOOLS.triggerWorkflow, wf.input, { ...wf.server, headSha } as never)).toThrow(
+        expect.objectContaining({ code: "invalid_server_derived" }),
+      );
+    }
+    expect(canonicalizeAction(TOOLS.triggerWorkflow, wf.input, wf.server).fields.headSha).toBe(wf.server.headSha);
+    const moved = { ...wf, server: { ...wf.server, headSha: "d".repeat(40) } };
+    expect(hashOf(TOOLS.triggerWorkflow, moved)).not.toBe(hashOf(TOOLS.triggerWorkflow, wf));
+  });
+
   it("a paired surrogate (an emoji) and other control characters are kept as they are", () => {
     const body = "ok \ud83d\ude00\t\u0001";
     expect(run(PR, pr({ body })).fields.body).toBe(body);
