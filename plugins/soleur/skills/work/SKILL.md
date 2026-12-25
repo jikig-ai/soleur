@@ -313,7 +313,7 @@ Run these checks before proceeding to Phase 1. A FAIL blocks execution with a re
      bash "${CLAUDE_PLUGIN_ROOT}/skills/git-worktree/scripts/worktree-manager.sh" --yes create feature-branch-name
    ```
 
-   Then `cd` into the printed worktree path. Exit code 75 is not a failure: do the steps it prints, then work in the directory `EnterWorktree` printed. The worktree manager handles bare-repo detection, branch creation from latest origin/main, .env copying, and dependency installation. The env vars wire a session lease so sibling cleanup-merged invocations refuse to reap this worktree.
+   Then `cd` into the printed worktree path. Exit 75 is not a failure: do the printed steps, then work where `EnterWorktree` puts you. The manager handles bare-repo detection, branch creation from latest origin/main, .env copying, and dependency installs. The env vars wire a session lease so a sibling cleanup-merged does not reap it.
 
    **Phase Exit (release lease).** At the end of the workflow — after `soleur:ship` returns OR if you exit without shipping — release the lease so a sibling `cleanup-merged` can reap the worktree once it's actually merged:
 
