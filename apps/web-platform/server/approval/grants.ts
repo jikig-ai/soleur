@@ -115,8 +115,9 @@ export function checkGrant(grants: ExecutionGrants, tool: ApprovalToolName, args
 
 /** Closed facts of a `ref_moved` / `ref_unverified` refusal: never a ref, a commit or GitHub's text. */
 export interface GrantRefusedDetail {
-  code: WorkflowRefCode | "moved" | "no_commit" | "unexpected";
-  stage?: WorkflowRefStage;
+  /** Absent for `stage: "unexpected"`: the report then carries the code and class name of the fault itself. */
+  code?: WorkflowRefCode | "moved" | "no_commit";
+  stage?: WorkflowRefStage | "unexpected";
   status?: number;
 }
 
@@ -137,14 +138,19 @@ export const APPROVED_COMMIT_UNAVAILABLE_MESSAGE =
 export const APPROVAL_ABORTED_SPENT_DENY =
   "The session ended after the approval was used but before the action ran, so the action was not performed and that approval is spent. Do not retry unless the user asks; the action needs a new approval.";
 /** Workflow starts only: a new conversation does not have this tool, and of two identical calls the other one can have run. */
-export const WORKFLOW_GRANT_MISSING_MESSAGE =
-  "The approval could not be applied to this call, so this call started nothing. An identical call may have started a run. Tell the user, and ask them to check the workflow's runs before asking again.";
+/** What to do when a run may exist. The list the agent can read has no start time and no trigger. */
+export const WORKFLOW_CHECK_RUNS =
+  "Read the recent runs with github_read_ci_status and tell the user what you find. A run you find can be an older one or one started another way: the list does not show when or how a run started, so give the user its link to check. Not finding a run does not prove that nothing started. Do not start the workflow again until the user decides.";
+export const WORKFLOW_GRANT_MISSING_MESSAGE = `The approval could not be applied to this call, so this call started nothing. An identical call may have started a run. ${WORKFLOW_CHECK_RUNS}`;
 /** Follows every text that says an approved start did not happen; never one where a start may have happened. */
 export const WORKFLOW_APPROVAL_SPENT =
   "The approval is spent, but the card still says this was released to you. Tell the user that no workflow was started. Do not call again unless the user asks. If they do, call with the same arguments: this asks for a new approval for the commit the name points to then.";
 /** The ending after GitHub refused the workflow, the name or the inputs: the same call would be refused again. */
 export const WORKFLOW_APPROVAL_SPENT_CORRECT_FIRST =
   "The approval is spent, but the card still says this was released to you. Tell the user that no workflow was started. The same call would probably be refused again. Ask the user what to correct (the workflow, the branch or tag, or the inputs), and do not call again until they answer. A corrected call needs a new approval.";
+/** The ending after GitHub refused the request itself, as for a renamed repository: other arguments would not help. */
+export const WORKFLOW_APPROVAL_SPENT_CHECK_CONNECTION =
+  "The approval is spent, but the card still says this was released to you. Tell the user that no workflow was started. The same call would probably be refused again. Ask the user to check the GitHub connection first, and do not call again until they answer. Another start needs a new approval.";
 const REF_MOVED_MESSAGE = `The name no longer points to the approved commit, or it is now missing or shared by a branch and a tag, so nothing was started. ${WORKFLOW_APPROVAL_SPENT}`;
 const REF_UNVERIFIED_MESSAGE = `Which commit the branch or tag points to could not be confirmed, so nothing was started. ${WORKFLOW_APPROVAL_SPENT}`;
 

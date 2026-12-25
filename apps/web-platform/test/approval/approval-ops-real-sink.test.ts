@@ -136,9 +136,10 @@ describe("approval-grant-refused: registry", () => {
 });
 
 describe("approval-grant-refused: one event per reason, through the real handlers", () => {
-  it("grant_missing: an enforcing session, no grant (push, kb_share, settings all report it with their own tool)", async () => {
+  it("grant_missing: an enforcing session, no grant (push, workflow start, kb_share, settings all report it with their own tool)", async () => {
     for (const [tool, run] of [
       [PUSH, () => pushHandler(enforcing())({ branch: "feat-x", force: false })],
+      [WORKFLOW, () => workflowHandler(enforcing())({ workflow_id: 42, ref: "main" })],
       [KB, () => kbHandler(enforcing())({ documentPath: "a.md" })],
       [SET, () => setHandler(enforcing())({ value: true })],
     ] as const) {
@@ -226,7 +227,7 @@ describe("approval-grant-refused: one event per reason, through the real handler
     expect(h.captureMessage).not.toHaveBeenCalled();
   });
 
-  it("one shape across the three tools: JSON {error, code, status} with a terminal text (not performed, no retry in this conversation)", async () => {
+  it("one shape across push, kb_share and settings (the workflow start has its own text): JSON {error, code, status} with a terminal text (not performed, no retry in this conversation)", async () => {
     const bodies = [
       JSON.parse((await pushHandler(enforcing())({ branch: "feat-x", force: false })).content[0].text),
       JSON.parse((await kbHandler(enforcing())({ documentPath: "a.md" })).content[0].text),

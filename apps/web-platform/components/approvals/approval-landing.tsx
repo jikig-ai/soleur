@@ -51,7 +51,7 @@ export function ApprovalLanding({
    * vend row's workspace. Approve is then not drawn (frame 03D) and an approved row says it can't be used right now (03E).
    */
   canApprove?: boolean;
-  /** A workflow request saved before approvals covered a commit (#14595): once approved it can only be revoked or expire. */
+  /** A workflow request saved before approvals covered a commit (#14595): read only while it is approved and unused, when it can only be revoked or expire. */
   withoutCommit?: boolean;
 }) {
   const [row, setRow] = useState(initial);

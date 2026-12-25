@@ -11,7 +11,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { canonicalizeAction, canonicalizeVendAction } from "@/server/approval/canonical";
 import { computeActionHash } from "@/server/approval/hash-key";
 import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
-import { VEND_CARD_COPY, formatExpiryDateTimeTz } from "@/lib/approval-copy";
+import { APPROVAL_COPY, APPROVAL_STATE_COPY, VEND_CARD_COPY, formatExpiryDateTimeTz } from "@/lib/approval-copy";
 import {
   APPROVAL_ID,
   CONVERSATION_ID,
@@ -217,6 +217,9 @@ describe("rendering", () => {
     render(await run());
     expect(screen.getByTestId("approval-request-card").getAttribute("data-approval-state")).toBe("approved_late");
     expect(screen.getByRole("button", { name: "Revoke approval" })).toBeTruthy();
+    expect(screen.getByText(APPROVAL_COPY.approvedLateNeutral)).toBeTruthy();
+    expect(screen.queryByText(APPROVAL_STATE_COPY.approvedNoCommitLine)).toBeNull();
+    expect(screen.getByText(APPROVAL_STATE_COPY.revokeHint)).toBeTruthy();
   });
 
   it("a revoked row (rejected with revoked_at) renders the revoked state", async () => {
@@ -320,6 +323,7 @@ describe("rendering", () => {
       expect(screen.getByRole("button", { name: "Revoke approval" })).toBeTruthy();
       expect(document.body.textContent).toContain("Not recorded");
       expect(document.body.textContent).toContain("Approved, but this approval can no longer be used");
+      expect(document.body.textContent).not.toContain(APPROVAL_STATE_COPY.revokeHint);
       expect(document.body.textContent).toContain("ask your agent again; that needs a new approval");
       expect(document.body.textContent).not.toContain("Asking again with the same arguments is allowed");
       expect(h.report).not.toHaveBeenCalled();

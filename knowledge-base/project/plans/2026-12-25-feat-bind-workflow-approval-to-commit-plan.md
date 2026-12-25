@@ -256,7 +256,7 @@ Order on the grant path: grant, session limit, re-resolve, start, read back.
    `ref_unverified`. No start request is sent. `reportGrantRefused` gets an optional closed detail: `code` (`moved`,
    `no_commit` or the resolver's code), `stage`, `status`. The read has just minted the
    installation token, so the start normally uses a cached one.
-5. The session's signal is checked directly before the start (see "Session closes midway").
+5. The session's signal is checked just before the start is prepared; the token mint follows it (see "Session closes midway").
 6. The start request carries `return_run_details: true` and is sent once.
 7. The run named by the returned id is read: 10 s in total, up to three tries, repeated on 404 only, with abortable waits.
    The number of tries goes into the unconfirmed op.
@@ -279,13 +279,13 @@ wording) is used only when no start request was accepted or left unanswered:
 | Case | Opening |
 |---|---|
 | `grant_missing` / `grant_error`, this tool only | see below |
-| session limit | "The limit of workflow starts for this session is reached, so nothing was started." |
+| session limit | "The limit of workflow starts for this turn is reached, so nothing was started." |
 | `ref_moved` | "The name no longer points to the approved commit, or it is now missing or shared by a branch and a tag, so nothing was started." |
 | `ref_unverified` | "Which commit the branch or tag points to could not be confirmed, so nothing was started." |
 | request not sent | "The start request could not be sent, so nothing was started." |
 | 404, 422 | "GitHub refused the start, so nothing was started. The workflow may not exist on this branch or tag, may not allow manual starts, or may not accept these inputs." |
 | 401, 403, 429 | "GitHub refused the start because of access or a rate limit, so nothing was started. The user can check the GitHub connection in Settings or try later." |
-| other 4xx except 408, and 3xx | "GitHub refused the start, so nothing was started." |
+| other 4xx except 408, and 3xx | "GitHub did not accept the start request, so nothing was started. The repository may have been renamed or moved. The user can check the GitHub connection in Settings." |
 
 The existing `grant_missing` text sends the user to a new conversation; new conversations do not have this tool, so this
 tool gets its own text, without the shared ending, because of two parallel identical calls one can have used the approval:
@@ -416,8 +416,9 @@ in the file is trimmed; `soleur:ship` measures it again on the head it readies.
 
 - **Module graph.** `gate.ts` must not reach the decide path (`decide-boundary.test.ts` walks imports, dynamic ones
   included); `workflow-ref.ts` imports `github-api.ts` and `approval/canonical.ts` only.
-- **Performance.** One extra GraphQL request (cost 1) at the gate, one in the handler, one run read. In the handler at most
-  about 35 s after the grant: 10 s read, 15 s start, 10 s run read in total, not per try.
+- **Performance.** One extra GraphQL request (cost 1) at the gate, one in the handler, one run read. In the handler about
+  88 s after the grant by the sum of the limits: 10 s read, 53 s for a token that is not cached, 15 s start, 10 s run read in
+  total, not per try (T35; an estimate, not measured).
 - **Test determinism.** Deadline tests use injected `deadlineMs` and fake timers, never wall-clock waits. Pattern: attach the
   result handlers first, advance with `vi.advanceTimersByTimeAsync` to one step before and then onto the deadline, assert a
   settled flag directly (a mutant must fail there, not by test timeout), assert `vi.getTimerCount()` is 0, and restore real
@@ -476,7 +477,7 @@ failure_modes:
     detection: "op approval-workflow-commit-differs, extra.runId and the workspace id, emitted by the handler process itself"
     alert_route: "Sentry issue (error); an email rule is a tracked follow-up"
   - mode: "a start or its commit could not be confirmed"
-    detection: "op approval-workflow-run-unconfirmed, extra.cause one of no_answer, http, timeout, transport, bad_shape; extra.stage start or read; extra.status, extra.tries, extra.path; extra.code and extra.errName for a network fault"
+    detection: "op approval-workflow-run-unconfirmed, extra.cause one of no_answer, http, timeout, transport, bad_shape; extra.stage start or read; extra.status, extra.tries, extra.path; extra.errName, and extra.code when the fault has one"
     alert_route: "Sentry issue (warn)"
   - mode: "the session ended after an approval was used and before the start"
     detection: "op approval-consumed-aborted, extra.path handler"

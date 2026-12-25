@@ -85,7 +85,7 @@ const WORKFLOW_REF_DENY: Record<
 > = {
   ref_not_found: {
     message:
-      "That is not a branch or tag name that can be used here. Nothing was started. If you passed a full refs/ path, call once more with only the short name. Otherwise, ask the user for the short name of the branch or tag. A commit does not work.",
+      "That is not a branch or tag name that can be used here. Nothing was started. If you passed a path that starts with refs/, heads/ or tags/, call once more with only the short name. Otherwise, ask the user for another branch or tag. A commit, or a tag that does not lead directly to a commit, does not work.",
     op: "invalidInput",
     decision: "workflow ref not usable",
   },

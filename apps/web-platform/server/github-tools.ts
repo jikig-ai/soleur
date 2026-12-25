@@ -31,7 +31,9 @@ import {
   grantRefusalResponse,
   reportGrantRefused,
   WORKFLOW_APPROVAL_SPENT,
+  WORKFLOW_APPROVAL_SPENT_CHECK_CONNECTION,
   WORKFLOW_APPROVAL_SPENT_CORRECT_FIRST,
+  WORKFLOW_CHECK_RUNS,
   WORKFLOW_GRANT_MISSING_MESSAGE,
   type ExecutionGrants,
   type GrantRefusedDetail,
@@ -504,23 +506,25 @@ export function buildGithubReadTools(opts: BuildGithubReadHardenedOpts): BuildGi
 const errorText = (text: string): ToolTextResponse => ({ content: [{ type: "text", text }], isError: true });
 
 // Workflow starts that did not happen. On the approval path an ending that says the approval is spent follows.
-const WORKFLOW_LIMIT_REACHED = "The limit of workflow starts for this session is reached, so nothing was started.";
+const WORKFLOW_LIMIT_REACHED = "The limit of workflow starts for this turn is reached, so nothing was started.";
 const WORKFLOW_NOT_SENT = "The start request could not be sent, so nothing was started.";
-const WORKFLOW_REFUSED = "GitHub refused the start, so nothing was started.";
-const WORKFLOW_NOT_ACCEPTED = `${WORKFLOW_REFUSED} The workflow may not exist on this branch or tag, may not allow manual starts, or may not accept these inputs.`;
+const WORKFLOW_REFUSED =
+  "GitHub did not accept the start request, so nothing was started. The repository may have been renamed or moved. The user can check the GitHub connection in Settings.";
+const WORKFLOW_NOT_ACCEPTED =
+  "GitHub refused the start, so nothing was started. The workflow may not exist on this branch or tag, may not allow manual starts, or may not accept these inputs.";
 const WORKFLOW_NO_ACCESS =
   "GitHub refused the start because of access or a rate limit, so nothing was started. The user can check the GitHub connection in Settings or try later.";
-const WORKFLOW_OUTCOME_UNKNOWN =
-  "The workflow may or may not have started. Read the recent runs with github_read_ci_status and tell the user what you find. Not finding a run does not prove that nothing started. Do not start the workflow again until the user decides.";
+const WORKFLOW_OUTCOME_UNKNOWN = `The workflow may or may not have started. ${WORKFLOW_CHECK_RUNS}`;
 const WORKFLOW_APPROVAL_USED = "The approval is used: another start needs a new one.";
 const WORKFLOW_SESSION_ENDED =
   "The session ended before the workflow was started, so nothing was started. Do not retry unless the user asks.";
 
-function notStartedText(o: Extract<TriggerOutcome, { kind: "not_started" }>): string {
-  if (o.cause === "not_sent") return WORKFLOW_NOT_SENT;
-  if (o.status === 404 || o.status === 422) return WORKFLOW_NOT_ACCEPTED;
-  if (o.status === 401 || o.status === 403 || o.status === 429) return WORKFLOW_NO_ACCESS;
-  return WORKFLOW_REFUSED;
+/** What happened, and what is left of an approval after it. */
+function notStartedText(o: Extract<TriggerOutcome, { kind: "not_started" }>): [text: string, ending: string] {
+  if (o.cause === "not_sent") return [WORKFLOW_NOT_SENT, WORKFLOW_APPROVAL_SPENT];
+  if (o.status === 404 || o.status === 422) return [WORKFLOW_NOT_ACCEPTED, WORKFLOW_APPROVAL_SPENT_CORRECT_FIRST];
+  if (o.status === 401 || o.status === 403 || o.status === 429) return [WORKFLOW_NO_ACCESS, WORKFLOW_APPROVAL_SPENT];
+  return [WORKFLOW_REFUSED, WORKFLOW_APPROVAL_SPENT_CHECK_CONNECTION];
 }
 
 /**
@@ -547,10 +551,7 @@ async function startWorkflow(
   // The schema prevents this state. Without the check the comparison below would say the name moved, which would be untrue.
   if (grant.kind === "granted" && !approvedCommit) return refuse("ref_unverified", { code: "no_commit" });
 
-  const notStarted = (text: string) => {
-    if (!approvedCommit) return errorText(text);
-    return errorText(`${text} ${text === WORKFLOW_NOT_ACCEPTED ? WORKFLOW_APPROVAL_SPENT_CORRECT_FIRST : WORKFLOW_APPROVAL_SPENT}`);
-  };
+  const withEnding = (text: string, ending: string) => errorText(approvedCommit ? `${text} ${ending}` : text);
   const sessionEnded = (): ToolTextResponse => {
     if (!approvedCommit) {
       reportApprovalOp("workflowNotStarted", null, { toolName, extra: { cause: "session_ended", path: "legacy" } });
@@ -567,7 +568,7 @@ async function startWorkflow(
       workspaceId,
       extra: { cause: "session_limit", path: approvedCommit ? "grant" : "legacy" },
     });
-    return notStarted(WORKFLOW_LIMIT_REACHED);
+    return withEnding(WORKFLOW_LIMIT_REACHED, WORKFLOW_APPROVAL_SPENT);
   }
   let charged = false;
   try {
@@ -576,7 +577,7 @@ async function startWorkflow(
       try {
         current = await resolveWorkflowRefCommit({ installationId, owner, repo, ref: args.ref, signal });
       } catch (err) {
-        if (!(err instanceof WorkflowRefError)) return refuse("ref_unverified", { code: "unexpected" }, err);
+        if (!(err instanceof WorkflowRefError)) return refuse("ref_unverified", { stage: "unexpected" }, err);
         const { code, stage, status } = err;
         if (code === "aborted") return sessionEnded();
         if (code === "ref_not_found" || code === "ref_ambiguous") return refuse("ref_moved", { code });
@@ -594,11 +595,9 @@ async function startWorkflow(
     });
     if (outcome.kind === "not_started") {
       charged = false;
-      return notStarted(notStartedText(outcome));
+      return withEnding(...notStartedText(outcome));
     }
-    if (outcome.kind === "unknown") {
-      return errorText(approvedCommit ? `${WORKFLOW_OUTCOME_UNKNOWN} ${WORKFLOW_APPROVAL_USED}` : WORKFLOW_OUTCOME_UNKNOWN);
-    }
+    if (outcome.kind === "unknown") return withEnding(WORKFLOW_OUTCOME_UNKNOWN, WORKFLOW_APPROVAL_USED);
     return { content: [{ type: "text", text: JSON.stringify(outcome.result, null, 2) }] };
   } finally {
     if (!charged) release();
@@ -668,7 +667,7 @@ export function buildGithubTools(opts: BuildGithubToolsOpts): BuildGithubToolsRe
       "If an earlier start has no recorded result, read the workflow's runs before asking again.",
     {
       workflow_id: z.number().describe("The workflow ID to trigger (from github_read_ci_status)"),
-      ref: z.string().max(TOOL_INPUT_CAPS.mcp__soleur_platform__github_trigger_workflow.ref).describe("Where to run the workflow: a short branch or tag name, for example main; not a full refs/ path and not a commit"),
+      ref: z.string().max(TOOL_INPUT_CAPS.mcp__soleur_platform__github_trigger_workflow.ref).describe("Where to run the workflow: a short branch or tag name, for example main; not a path that starts with refs/, heads/ or tags/, and not a commit"),
       inputs: workflowInputsSchema.optional().describe(`Optional workflow_dispatch inputs (refused over ${WORKFLOW_INPUTS_LIMIT})`),
     },
     async (args): Promise<ToolTextResponse> => startWorkflow(opts, args),

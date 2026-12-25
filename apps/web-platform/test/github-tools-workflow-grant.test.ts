@@ -30,17 +30,20 @@ const ARGS = { workflow_id: 42, ref: "main", inputs: { env: "preview" } };
 const ENDING =
   "The approval is spent, but the card still says this was released to you. Tell the user that no workflow was started. Do not call again unless the user asks. If they do, call with the same arguments: this asks for a new approval for the commit the name points to then.";
 const MAYBE =
-  "The workflow may or may not have started. Read the recent runs with github_read_ci_status and tell the user what you find. Not finding a run does not prove that nothing started. Do not start the workflow again until the user decides.";
+  "The workflow may or may not have started. Read the recent runs with github_read_ci_status and tell the user what you find. A run you find can be an older one or one started another way: the list does not show when or how a run started, so give the user its link to check. Not finding a run does not prove that nothing started. Do not start the workflow again until the user decides.";
 const USED = "The approval is used: another start needs a new one.";
 const CORRECT_FIRST =
   "The approval is spent, but the card still says this was released to you. Tell the user that no workflow was started. The same call would probably be refused again. Ask the user what to correct (the workflow, the branch or tag, or the inputs), and do not call again until they answer. A corrected call needs a new approval.";
-const LIMIT = "The limit of workflow starts for this session is reached, so nothing was started.";
+const LIMIT = "The limit of workflow starts for this turn is reached, so nothing was started.";
 const NOT_SENT = "The start request could not be sent, so nothing was started.";
 const NOT_FOUND =
   "GitHub refused the start, so nothing was started. The workflow may not exist on this branch or tag, may not allow manual starts, or may not accept these inputs.";
 const ACCESS =
   "GitHub refused the start because of access or a rate limit, so nothing was started. The user can check the GitHub connection in Settings or try later.";
-const REFUSED = "GitHub refused the start, so nothing was started.";
+const REFUSED =
+  "GitHub did not accept the start request, so nothing was started. The repository may have been renamed or moved. The user can check the GitHub connection in Settings.";
+const CHECK_CONNECTION =
+  "The approval is spent, but the card still says this was released to you. Tell the user that no workflow was started. The same call would probably be refused again. Ask the user to check the GitHub connection first, and do not call again until they answer. Another start needs a new approval.";
 
 type Res = { isError?: true; content: Array<{ text: string }> };
 function setup(over: { limiter?: ReturnType<typeof createRateLimiter>; enforcing?: boolean } = {}) {
@@ -154,7 +157,7 @@ describe("refused before the start", () => {
     expect(r.isError).toBe(true);
     expect(JSON.parse(text(r))).toEqual({
       error:
-        "The approval could not be applied to this call, so this call started nothing. An identical call may have started a run. Tell the user, and ask them to check the workflow's runs before asking again.",
+        "The approval could not be applied to this call, so this call started nothing. An identical call may have started a run. Read the recent runs with github_read_ci_status and tell the user what you find. A run you find can be an older one or one started another way: the list does not show when or how a run started, so give the user its link to check. Not finding a run does not prove that nothing started. Do not start the workflow again until the user decides.",
       code: "approval_grant_missing",
       status: 403,
     });
@@ -201,7 +204,7 @@ describe("refused before the start", () => {
   it.each([
     ["github_timeout", new WorkflowRefError({ code: "github_timeout" }), { code: "github_timeout" }],
     ["github_failed", new WorkflowRefError({ code: "github_failed", stage: "http", status: 502 }), { code: "github_failed", stage: "http", status: 502 }],
-    ["an unexpected throw", new Error("GitHub text"), { code: "unexpected" }],
+    ["an unexpected throw", new Error("GitHub text"), { stage: "unexpected" }],
   ])("the second read failed (%s)", async (_name, err, detail) => {
     m.resolve.mockRejectedValue(err);
     const s = setup();
@@ -244,6 +247,7 @@ describe("a session that ends", () => {
     expect(m.post).not.toHaveBeenCalled();
     expect(s.limiter.remaining()).toBe(10);
     expect(ops()).toEqual([["consumedAborted", { path: "handler" }]]);
+    expect(m.op.mock.calls[0][2]).toMatchObject({ workspaceId: "ws" });
   });
 
   it("and the read says so itself", async () => {
@@ -252,6 +256,7 @@ describe("a session that ends", () => {
     s.approve();
     expect(text(await s.call())).toBe(APPROVAL_ABORTED_SPENT_DENY);
     expect(ops()).toEqual([["consumedAborted", { path: "handler" }]]);
+    expect(m.op.mock.calls[0][2]).toMatchObject({ workspaceId: "ws" });
   });
 
   it("after the start was sent: the run is still read and reported", async () => {
@@ -302,11 +307,12 @@ describe("what the answer to the start means", () => {
       const r = await s.call();
       expect(r.isError).toBe(true);
       // The ending belongs to an approval, and says what is left of it.
-      const ending = charged ? USED : opening === NOT_FOUND ? CORRECT_FIRST : ENDING;
+      const ending = charged ? USED : opening === NOT_FOUND ? CORRECT_FIRST : opening === REFUSED ? CHECK_CONNECTION : ENDING;
       expect(text(r)).toBe(enforcing ? `${opening} ${ending}` : opening);
       expect(m.post).toHaveBeenCalledTimes(1);
       expect(s.limiter.remaining()).toBe(charged ? 9 : 10);
       expect(m.op).toHaveBeenCalledTimes(1);
+      expect(m.op.mock.calls[0][2].workspaceId).toBe(enforcing ? "ws" : undefined);
     }
   });
 
@@ -371,7 +377,7 @@ describe("more than one call", () => {
 describe("what the model is told about the tool", () => {
   it("names the accepted form of ref and what to do after a start without a result", () => {
     const { tool } = setup();
-    expect(tool.shape.ref.description).toContain("short branch or tag name, for example main; not a full refs/ path and not a commit");
+    expect(tool.shape.ref.description).toContain("short branch or tag name, for example main; not a path that starts with refs/, heads/ or tags/, and not a commit");
     expect(tool.description).toContain("If an earlier start has no recorded result, read the workflow's runs before asking again.");
   });
 });

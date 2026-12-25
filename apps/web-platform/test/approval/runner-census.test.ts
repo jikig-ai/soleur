@@ -62,6 +62,7 @@ describe("runner registration census", () => {
     const passed = /createApprovalGateDeps\(\{[\s\S]{0,600}?grants:\s*(\w+)\s*[,}]/.exec(cc);
     expect(passed, "createApprovalGateDeps receives a grants argument").not.toBeNull();
     expect(passed?.[1]).toBe(bound?.[1]);
+    expect(cc).toMatch(/createApprovalGateDeps\(\{[\s\S]{0,600}?\binstallationId: effectiveInstallationId,/);
     // The registrar gets the SAME object (a fresh one would leave the gate marking one object enforcing while the handler consults another).
     const registrar = /resolveCcGithubPushRegistration\(\{[\s\S]{0,900}?grants:\s*(\w+)\s*[,}]/.exec(cc);
     expect(registrar, "resolveCcGithubPushRegistration receives a grants argument").not.toBeNull();

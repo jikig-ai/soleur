@@ -164,6 +164,8 @@ describe("answers that are refused", () => {
     ["a branch target that is not a commit", answer(branch("main", { __typename: "Tree", oid: A }), null), "shape"],
     ["a branch target that is a tag object", answer(branch("main", { __typename: "Tag", oid: B, target: commit(A) }), null), "shape"],
     ["a node without its name", { data: { repository: { branch: { prefix: "refs/heads/", target: commit(A) }, tag: null } } }, "shape"],
+    ["a tag node without its name", { data: { repository: { branch: null, tag: { prefix: "refs/tags/", target: commit(A) } } } }, "shape"],
+    ["a node without its prefix", { data: { repository: { branch: { name: "main", target: commit(A) }, tag: null } } }, "shape"],
     ["an oid that is not a commit id", answer(branch("main", commit("abc")), null), "shape"],
     ["a missing target", answer(branch("main", null), null), "shape"],
   ])("%s is a failed read", async (_label, a, stage) => {

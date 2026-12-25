@@ -200,7 +200,7 @@ interface GithubPostOpts {
   signal?: AbortSignal;
   /** `false` sends the request once and reports how far it got (`GitHubRequestPhaseError`). Default true. */
   retry?: boolean;
-  /** Error logs and messages carry the status only: no path, no GitHub text. */
+  /** The log line and message of a failed answer carry the status only: no path, no GitHub text. The line of a retry still has the URL. */
   scrub?: boolean;
   /** A 3xx comes back as a failed answer instead of being followed with the token attached. */
   redirect?: "manual";

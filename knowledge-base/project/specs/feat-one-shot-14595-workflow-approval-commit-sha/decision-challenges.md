@@ -53,10 +53,11 @@ one batch, T15 to T30 after the reviews in the same agent), one CLO spawn, one C
 | L6 posture row on reading the run back (amends L2) | operator (legal-risk) | Ruled by CLO agent, 2026-12-25: say that Soleur tries to read it back and that this can fail - human review owed |
 | L7 page line for an old approved workflow request | operator (legal-risk) | Ruled by CLO agent, 2026-12-25: "This approval does not cover a commit, so this version of Soleur does not accept it. To start the workflow, ask your agent again; that needs a new approval." - the CPO's wording said more than is certain after a rollback; human review owed |
 | P4 agent, page and inbox texts after the review | taste | CPO agent, 2026-12-25: wording for the refused workflow, the unknown outcome, both run notes, the name form, the ended session, the expired inbox line and the title of the old approved request, applied as given; the line of the last one follows L7 |
+| P5 texts after the first fix round (amends P4) | taste | CPO agent, 2026-12-25: a found run can be older or started another way, so give its link; the missing-grant text uses the same sentences; the refused-name text names the three prefixes and the tag case; a refusal that a repeat would meet again points to the GitHub connection; no revoke hint on an approval that cannot be used; the limit is per turn. Applied as given |
 | P1 final card wording and single-use line | taste |  |
 | P2 show the workflow name beside its id | taste |  |
 | P3 move issue 14595 to the Phase 4 milestone | operator (priority) | Decide whether to move it; the CPO recommends it because the queue is live |
-| M1 merge of PR 14681 | operator (production-mutating) | Authorise merging PR 14681, which changes what a workflow approval covers for every workspace with the flag on (cites T1 to T30) |
+| M1 merge of PR 14681 | operator (production-mutating) | Authorise merging PR 14681, which changes what a workflow approval covers for every workspace with the flag on (cites T1 to T38) |
 
 ## Taste items applied after CPO confirmation, 2026-12-25
 
@@ -77,7 +78,17 @@ Not taken in the code review of `68c7ccf57a`, with the reason:
 - A second wrapper around the workflow handler (pattern seat): every failure it could catch already has its own answer.
 - A list of grants per key (data-integrity seat): T36.
 - Shorter abort helper and one status reader for both files (simplicity seat): the two files treat the same error differently.
-- The session check of the push handler and the inbox badge count: both predate this change.
+- The session check of the push handler: it predates this change.
+- The inbox line and badge of a pending request without a commit: they say that a decision is waiting while the page offers
+  none. Only requests pending at the release, at most 24 h; recorded in ADR-309 (g).
 - Coverage consult, reads of the name are not counted by a limit: true, and the same as the read tools that need no approval
   (`github_read_ci_status` and the others), so it is not a new exposure.
 - Coverage consult, a differing commit reaches only the requesting conversation: the card says so (L4); now also in ADR-309 (e).
+
+Not taken in the first fix round (`68c7ccf57a..6f1058ba1c`), with the reason:
+
+- Start times in `github_read_ci_status`: the text now says that the list has none; a change of that tool is separate work.
+- The reporting fields stay in `extra` and are not Sentry tags: no alert rule selects on them yet (issue 14689 owns the rule).
+- The waiting text names the commit rule for a workflow start only: the push text predates this change.
+- Merging the two reads of the store and a second 5xx branch (simplicity seat, optional): no behaviour change, and mutation rows
+  point at those lines.

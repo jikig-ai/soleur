@@ -73,7 +73,7 @@ function github(start: Reply, reads: Array<Reply | "hang"> = []) {
 }
 const calls = (part: string) => mockFetch.mock.calls.filter((c) => String(c[0]).includes(part));
 const trigger = (over: Partial<Parameters<typeof triggerWorkflow>[0]> = {}) =>
-  triggerWorkflow({ installationId: installationId++, owner: "alice", repo: "my-repo", workflowId: 42, ref: "main", approvedCommit: undefined, ...over });
+  triggerWorkflow({ installationId: installationId++, owner: "alice", repo: "my-repo", workflowId: 42, ref: "main", approvedCommit: undefined, workspaceId: "ws-1", ...over });
 const ops = () => reportOp.mock.calls.map(([op, , ctx]) => [op, (ctx as { extra?: unknown }).extra]);
 /** Runs `p` to its end under fake timers, so the waits between reads take no real time. */
 async function settle<T>(p: Promise<T>): Promise<T> {
@@ -129,7 +129,7 @@ describe("the start request", () => {
   test("a network fault is reported with the innermost cause and the workspace", async () => {
     const dns = Object.assign(new Error("getaddrinfo"), { code: "ENOTFOUND" });
     github(new TypeError("fetch failed", { cause: dns }));
-    await settle(trigger({ approvedCommit: A, workspaceId: "ws-1" }));
+    await settle(trigger({ approvedCommit: A }));
     expect(reportOp.mock.calls).toHaveLength(1);
     expect(reportOp.mock.calls[0][1]).toBe(dns);
     expect(reportOp.mock.calls[0][2]).toMatchObject({ workspaceId: "ws-1" });
@@ -139,6 +139,13 @@ describe("the start request", () => {
     github({ status });
     expect(await settle(trigger())).toEqual({ kind: "not_started", cause: "refused", status });
     expect(ops()).toEqual([["workflowNotStarted", { cause: "refused", status, path: "legacy" }]]);
+  });
+
+  test("a network fault before the request is reported with its innermost cause", async () => {
+    const dns = Object.assign(new Error("getaddrinfo"), { code: "ENOTFOUND" });
+    mockFetch.mockRejectedValue(new TypeError("fetch failed", { cause: dns }));
+    expect(await settle(trigger({ approvedCommit: A }))).toEqual({ kind: "not_started", cause: "not_sent" });
+    expect(reportOp.mock.calls.map((c) => [c[0], c[1]])).toEqual([["workflowNotStarted", dns]]);
   });
 
   test("a failed token mint sends nothing", async () => {
@@ -193,7 +200,7 @@ describe("the run's commit against the approved one", () => {
   test("different: said in the result and one error op with no commit in it", async () => {
     github({ status: 200, body: started }, [{ status: 200, body: run({ head_sha: B }) }]);
     expect(await go()).toEqual({ kind: "started", result: { runId: 200, status: "queued", url: URL_200, runCommit: B, note: DIFFERENT } });
-    expect(reportOp.mock.calls).toEqual([["workflowCommitDiffers", null, { toolName: TOOL, workspaceId: undefined, extra: { runId: 200 } }]]);
+    expect(reportOp.mock.calls).toEqual([["workflowCommitDiffers", null, { toolName: TOOL, workspaceId: "ws-1", extra: { runId: 200 } }]]);
   });
 
   const unconfirmed = { kind: "started", result: { runId: 200, status: "dispatched", url: URL_200, runCommit: null, note: UNCONFIRMED } };
@@ -214,6 +221,15 @@ describe("the run's commit against the approved one", () => {
     expect(await go()).toEqual(unconfirmed);
     expect(calls("/actions/runs")).toHaveLength(1);
     expect(ops()).toEqual([["workflowRunUnconfirmed", { cause: "http", stage: "read", status: 403, tries: 1, path: "grant" }]]);
+  });
+
+  test("a network fault on the read is not a confirmation and is reported with its innermost cause", async () => {
+    const reset = Object.assign(new Error("reset"), { code: "ECONNRESET" });
+    github({ status: 200, body: started }, [new TypeError("fetch failed", { cause: reset })]);
+    expect(await go()).toEqual(unconfirmed);
+    const [[op, fault, ctx]] = reportOp.mock.calls;
+    expect([op, fault]).toEqual(["workflowRunUnconfirmed", reset]);
+    expect(ctx.extra).toMatchObject({ cause: "transport", stage: "read", path: "grant" });
   });
 
   test("a read that hangs ends after ten seconds", async () => {

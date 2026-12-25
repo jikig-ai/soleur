@@ -178,7 +178,8 @@ export const APPROVAL_OPS = {
   },
   /**
    * The model's arguments cannot be approved as given. `extra.stage` says why: `canonical` (missing or invalid field),
-   * `not-covered` (a field the card would not show), `bind` (an unusable reply target) or `cap` (over a limit, `extra.field`
+   * `not-covered` (a field the card would not show), `bind` (an unusable reply target, or a branch or
+   * tag name that gives no commit, with `extra.code`) or `cap` (over a limit, `extra.field`
    * names it; never the value or its length). Low volume.
    */
   invalidInput: {
@@ -238,7 +239,8 @@ export const APPROVAL_OPS = {
   },
   /**
    * A workflow start did not happen (#14595). `extra.cause`: `session_limit`, `session_ended`, `not_sent` or `refused` (GitHub
-   * answered 3xx or 4xx, with `status`); `extra.path`: `grant` (an approval was used) or `legacy`.
+   * answered 3xx or 4xx, with `status`); `extra.path`: `grant` (an approval was used) or `legacy`. `not_sent` adds the fault's `errName`,
+   * and its `code` when it has one.
    */
   workflowNotStarted: {
     op: "approval-workflow-not-started",
@@ -249,7 +251,7 @@ export const APPROVAL_OPS = {
    * A workflow start whose outcome or commit is not known (#14595). `extra.stage` `start`: the answer to the start
    * (`no_answer`, `http`, `bad_shape`); `read`: the read of the run GitHub named (`timeout`, `http`, `transport`, `bad_shape`,
    * with `tries`). A steady rate at `start`/`bad_shape` means GitHub no longer returns the run's details, or that its answer
-   * cannot be read. A network fault adds its `code` and `errName`.
+   * cannot be read. An underlying fault adds its `errName`, and its `code` when it has one; a missing run id has neither.
    */
   workflowRunUnconfirmed: {
     op: "approval-workflow-run-unconfirmed",

@@ -66,8 +66,8 @@ interface TriggerWorkflowArgs {
   inputs?: Record<string, string>;
   /** The commit in the consumed grant. Undefined = the approval flow did not run in this turn: no run read, no commit check. */
   approvedCommit: string | undefined;
-  /** For the reports only: the workspace of the consumed grant. */
-  workspaceId?: string;
+  /** For the reports only: the workspace of the consumed grant. Undefined without one. */
+  workspaceId: string | undefined;
 }
 
 interface StartedRun {
@@ -102,6 +102,7 @@ export async function triggerWorkflow(a: TriggerWorkflowArgs): Promise<TriggerOu
     reportApprovalOp(op, fault, { toolName: GITHUB_TRIGGER_WORKFLOW_TOOL, workspaceId: a.workspaceId, extra: { ...extra, path } });
 
   let answer: StartAnswer | null = null;
+  let unread: unknown = null;
   try {
     answer = await githubApiPost<StartAnswer>(
       a.installationId,
@@ -112,7 +113,7 @@ export async function triggerWorkflow(a: TriggerWorkflowArgs): Promise<TriggerOu
       { retry: false, scrub: true, redirect: "manual" },
     );
   } catch (err) {
-    const { phase } = (err ?? {}) as { phase?: GitHubRequestPhase };
+    const phase = requestPhase(err);
     const status = httpStatus(err);
     if (phase === "not_sent") {
       report("workflowNotStarted", { cause: "not_sent" }, innermostCause(err));
@@ -127,13 +128,15 @@ export async function triggerWorkflow(a: TriggerWorkflowArgs): Promise<TriggerOu
       else report("workflowRunUnconfirmed", { stage: "start", cause: "http", status });
       return { kind: "unknown" };
     }
+    unread = innermostCause(err);
   }
 
   const runId = isRunId(answer?.workflow_run_id) ? answer.workflow_run_id : null;
-  if (runId === null) report("workflowRunUnconfirmed", { cause: "bad_shape", stage: "start" });
+  if (runId === null) report("workflowRunUnconfirmed", { cause: "bad_shape", stage: "start" }, unread);
   const started: StartedRun = { runId, status: "dispatched", url: runId === null ? null : runUrl(answer?.html_url, a) };
   const logStart = (outcome: string) =>
-    // WARN is the level that reaches the log store (apps/web-platform/infra/vector.toml), not a severity. Ids and closed values only.
+    // WARN is the level that reaches the log store (apps/web-platform/infra/vector.toml), not a severity. The run id and
+    // closed values only: the workflow id is a field of the approved action, which no log line may repeat (PR #14681, ruling L5).
     log.warn({ runId, outcome, path }, "Workflow dispatched");
 
   if (a.approvedCommit === undefined) {
@@ -212,6 +215,12 @@ async function readRun(
 function httpStatus(err: unknown): number | undefined {
   const { name, statusCode } = (err ?? {}) as { name?: unknown; statusCode?: unknown };
   return name === "GitHubApiError" && typeof statusCode === "number" ? statusCode : undefined;
+}
+
+/** How far a request got that gave no usable answer, by name like `httpStatus`. */
+function requestPhase(err: unknown): GitHubRequestPhase | undefined {
+  const { name, phase } = (err ?? {}) as { name?: unknown; phase?: GitHubRequestPhase };
+  return name === "GitHubRequestPhaseError" ? phase : undefined;
 }
 
 /** The fault under the wrappers: the reports keep its code and class name only, never its message. */

@@ -981,7 +981,7 @@ describe("a reply target the model got wrong", () => {
 
 describe("a workflow start whose branch or tag gives no commit (#14595)", () => {
   const tool = TOOLS.triggerWorkflow;
-  const NAME = "That is not a branch or tag name that can be used here. Nothing was started. If you passed a full refs/ path, call once more with only the short name. Otherwise, ask the user for the short name of the branch or tag. A commit does not work.";
+  const NAME = "That is not a branch or tag name that can be used here. Nothing was started. If you passed a path that starts with refs/, heads/ or tags/, call once more with only the short name. Otherwise, ask the user for another branch or tag. A commit, or a tag that does not lead directly to a commit, does not work.";
   const SHARED = "A branch and a tag share this name. Nothing was started. Ask the user to rename one or choose another.";
   const GITHUB =
     "GitHub could not be reached or did not give a usable answer. Nothing was started. Tell the user they can ask again in a few minutes. If it keeps failing, they should check the GitHub connection in Settings.";

@@ -4,7 +4,7 @@
 
 - Plan file: knowledge-base/project/plans/2026-12-25-feat-bind-workflow-approval-to-commit-plan.md
 - Status: complete
-- cto_spawns=1
+- cto_spawns=2
 
 run_health_dir: .soleur/runs/feat-one-shot-14595-workflow-approval-commit-sha-20261225T104732Z
 
@@ -37,3 +37,8 @@ run_health_dir: .soleur/runs/feat-one-shot-14595-workflow-approval-commit-sha-20
 - constraint: Technical questions go to the CTO agent, legal ones to the CLO agent. After each merge, post a short dated comment on 9601.
 - constraint: Do not start 9543 or 10196.
 - ci-is-the-gate: CI is the test gate, keep local runs small.
+
+## Review Phase
+
+- Panel at 68c7ccf57a: 16 of 16 seats, fixes in c788571b2c. First fix round at 6f1058ba1c: 16 of 16 seats, no P1, one P2 (two seats), fixed.
+- Rulings now T1 to T38, L1 to L7, P5. Follow-up issues: 14689, 14690, 14695.

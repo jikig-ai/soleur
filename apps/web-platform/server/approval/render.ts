@@ -148,7 +148,7 @@ const PHRASES: Record<ApprovalToolName, Phrase> = {
   },
 };
 
-/** A workflow request saved before the approval covered a commit (#14595) keeps the texts it was approved with. */
+/** A workflow request saved before the approval covered a commit (#14595): the current phrase would say that a commit was approved. */
 const WORKFLOW_WITHOUT_COMMIT: Phrase = {
   verb: "start this workflow",
   noun: "workflow run",
