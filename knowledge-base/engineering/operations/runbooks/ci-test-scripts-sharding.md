@@ -1085,7 +1085,7 @@ cannot execute.
    pair (the accept-table path retired with S4, 2026-11-09).
 6. **Adding a row to a `ci.yml` `rows:` matrix battery** (no re-split, the
    last arm only grows) still touches every literal mirror of the arm list.
-   For `approval-guard1-mutation` (PR #13848 bumped 430 to 432, PR #14584 bumped it to 440): in the
+   For `approval-guard1-mutation` (PR #13848 bumped 430 to 432, PR #14584 bumped it to 440, PR #14681 to 466): in the
    battery, `DECLARED_TOTAL`, `MIN_MUTANTS`, the must-kill census check and
    `MIN_KILLED` (when the row is must-kill), and `MIN_CHECKS` with its
    comment (a new control file or named-detector row also moves the base:

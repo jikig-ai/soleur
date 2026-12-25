@@ -13,6 +13,7 @@ import { ApprovalCanonicalError, CANONICAL_VERSION, type CanonicalAction, type V
 import { computeActionHash } from "./hash-key";
 import { renderApprovalView, type ApprovalView } from "./render";
 import { CREDENTIAL_VEND_TOOL, isToolCallApprovalTool } from "./tools";
+import { isSupersededWorkflowAction } from "./superseded";
 import { isObj } from "./is-obj";
 
 export interface StoredApprovalRow {
@@ -45,9 +46,10 @@ export interface StoredApprovalRowWithRequester extends StoredApprovalRow {
 /**
  * Why a stored row does not verify (CTO F62): its action is not a card-shaped canonical action (`shape`), names another
  * tool than the row (`tool-mismatch`), re-hashes to another value (`hash-mismatch`), or cannot be hashed at all because the
- * hash key is unset (`key-unavailable`, the same fault the gate reports). Ids and this token only: never row content.
+ * hash key is unset (`key-unavailable`, the same fault the gate reports). `superseded` is no fault: a pending workflow request
+ * saved before the approval covered a commit, which no gate can use (#14595). Ids and this token only: never row content.
  */
-export type UnverifiableCause = "shape" | "tool-mismatch" | "hash-mismatch" | "key-unavailable";
+export type UnverifiableCause = "shape" | "tool-mismatch" | "hash-mismatch" | "key-unavailable" | "superseded";
 
 export type ApprovalRead =
   | { kind: "ok"; action: CanonicalAction | VendCanonicalAction; view: ApprovalView }
@@ -74,6 +76,8 @@ export function readStoredApproval(row: StoredApprovalRow): ApprovalRead {
       action,
     });
     if (hash !== row.action_sha256) return { kind: "unverifiable", cause: "hash-mismatch" };
+    // Pending only: an approved one keeps its page, because the Owner must still be able to revoke it.
+    if (row.status === "pending" && isSupersededWorkflowAction(action)) return { kind: "unverifiable", cause: "superseded" };
     return { kind: "ok", action, view: renderApprovalView(action) };
   } catch (e) {
     return { kind: "unverifiable", cause: e instanceof ApprovalCanonicalError && e.code === "key_unavailable" ? "key-unavailable" : "shape" };
