@@ -59,6 +59,6 @@ Sections 4.3 to 6.3 above are superseded by this list.
 - [x] 7.5 Run `ab_gates.py`, write the gate table, delete the W=1 branch and worktree.
 - [ ] 7.5b With the verdict docs: in the #13380 learning, "Only a test that reads combined output strictly does" becomes "Of the existing tests, only those that read combined output strictly do" (review of #14664, optional).
 - [ ] 7.5c With the verdict docs, once #14671 is on main: in the #14391 learning, "The stub world … now has a `git`" becomes "`operator-agent-runnable` now adds its own `git` to that world"; `pipefail` reports 141 only "when the program exits 0"; and the counts of what each review round added go. In `work-test-harness-sharp-edges.md` the bullet about unread pipes moves out of the policy-hook list to a heading of its own.
-- [ ] 7.6 FAIL, or a second NO VERDICT (this is the case): post every series on #14252, close #14663, correct ADR-238 and the two runbooks in a small PR, stop.
+- [x] 7.6 FAIL, or a second NO VERDICT (this is the case; the doc PR is from branch `fix-14252-tmp-purge-flake-and-verdict-docs`): post every series on #14252, close #14663, correct ADR-238 and the two runbooks in a small PR, stop.
 - [ ] 7.7 (does not apply) PASS: compute the baseline, write it into the probe, amend ADR-238, ADR-240, ADR-242 and the runbooks, enroll #14252, run the probe once (expect exit 2), mark ready.
 - [ ] 7.8 (does not apply) After the merge: 6.1 to 6.3 above.

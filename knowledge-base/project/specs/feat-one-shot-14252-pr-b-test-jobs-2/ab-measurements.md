@@ -178,7 +178,7 @@ Information only, Q2 window ratio: 1.433 -> 1.420.
 
 The finished pairs make no gate unreachable, so this is NO VERDICT and not FAIL (P10). It is the second one, so the flip ends under this plan (P10, P20).
 
-**Cause of the red.** It is a defect in the test and has nothing to do with width. Arm 6 commits in a scratch repository and then creates an empty `.git/worktrees/phantom`. The commit starts `git maintenance run --auto --detach`, and that prunes worktree entries that have no `gitdir` file. When the prune runs last, the entry is gone, the purge answers `unverifiable`, and the later cases that use the same entry fail too. Measured with git 2.56.1, the runner's version: the entry was lost in 82 of 200 tries, and in 0 of 200 with `maintenance.auto=false`.
+**Cause of the red.** It is a defect in the test and has nothing to do with width. Arm 6 commits in a scratch repository and then creates an empty `.git/worktrees/phantom`. The commit starts `git maintenance run --auto --detach`, and that prunes worktree entries that have no `gitdir` file. When the prune runs last, the entry is gone, the purge answers `unverifiable`, and the later cases that use the same entry fail too. Checked with git 2.56.1, the runner's version: with only the detached maintenance delayed by 20 ms, the suite fails the same 17 cases as run 51725813784, 5 of 5 times, and with `maintenance.auto=false` it passes 5 of 5. Without the delay it stayed green in 48 local runs (40 of them stopped after the first case that uses the entry), so the red needs a slow start of that background step.
 
 ## Serial baseline for the AC4 probe
 
