@@ -43,6 +43,25 @@ fi
 mkdir -p "$TF_PLUGIN_CACHE_DIR"
 export TF_PLUGIN_CACHE_DIR
 
+# Whether the tests/tf-1.11 render twin runs on Terraform <version>: prints run, skip or bad (unparseable).
+render_twin_verdict() {
+  if [[ ! "$1" =~ ^([0-9]+)\.([0-9]+)\.[0-9]+([-+].*)?$ ]]; then
+    echo bad
+  elif (( BASH_REMATCH[1] > 1 || (BASH_REMATCH[1] == 1 && BASH_REMATCH[2] >= 11) )); then
+    echo run
+  else
+    echo skip
+  fi
+}
+for row in 1.10.5:skip 1.11.0:run 2.0.0:run :bad garbage:bad; do
+  got="$(render_twin_verdict "${row%%:*}")"
+  if [[ "$got" == "${row#*:}" ]]; then
+    ok "render twin verdict for Terraform '${row%%:*}' is $got"
+  else
+    bad "render twin verdict for Terraform '${row%%:*}' is '$got', want ${row#*:}"
+  fi
+done
+
 # --- 1. terraform fmt + validate + test --------------------------------------
 for tftest in supabase-pin runner-stages; do
   if [[ -f "$INFRA_DIR/tests/$tftest.tftest.hcl" ]]; then
@@ -80,10 +99,12 @@ if [[ "$GUARD_ONLY" -eq 0 ]]; then
       bad "terraform test -no-color failed (rc=$TF_TEST_RC)"
       printf '%s\n' "$TF_TEST_OUT" >&2
     fi
-    # The render twin needs override_during (Terraform >= 1.11); the CI pin (1.10.5) cannot load it, so it
-    # lives outside tests/ and runs here only on a new enough binary, with a visible skip line otherwise.
+    # The render twin needs override_during (Terraform >= 1.11); the CI pin (1.10.5) cannot load it, so it lives in
+    # tests/tf-1.11/, which a plain `terraform validate` or `terraform test` does not read, and runs here only on a
+    # new enough binary, with a visible skip line otherwise.
     TF_VER="$(terraform version -json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["terraform_version"])' 2>/dev/null || true)"
-    if [[ "$TF_VER" =~ ^1\.([0-9]+)\. ]] && (( BASH_REMATCH[1] >= 11 )); then
+    TF_TWIN="$(render_twin_verdict "$TF_VER")"
+    if [[ "$TF_TWIN" == run ]]; then
       TF_RENDER_RC=0
       TF_RENDER_OUT="$(
         (
@@ -97,8 +118,10 @@ if [[ "$GUARD_ONLY" -eq 0 ]]; then
         bad "terraform test -test-directory=tests/tf-1.11 failed (rc=$TF_RENDER_RC)"
         printf '%s\n' "$TF_RENDER_OUT" >&2
       fi
+    elif [[ "$TF_TWIN" == skip ]]; then
+      printf 'note runner: render twin tests/tf-1.11 not run (Terraform %s < 1.11)\n' "$TF_VER"
     else
-      printf 'note runner: render twin tests/tf-1.11 not run (Terraform %s < 1.11)\n' "${TF_VER:-unknown}"
+      bad "render twin tests/tf-1.11 not run: unparseable Terraform version '$TF_VER'"
     fi
   else
     bad "terraform not installed: fmt/validate/test not run"
@@ -1869,6 +1892,11 @@ MUTATIONS = [
      'provider "hcloud" {\n  token = coalesce(var.hcloud_token_factory, format("%064d", 0))\n}',
      '',
      "provider configurations mismatch"),
+    # `steady` cannot see a reference inside a dynamic block (terraform show -json drops it), so this rule is the refusal.
+    ("M94_dynamic_block", "worker.tf",
+     "  lifecycle {",
+     '  dynamic "placement" {\n    for_each = [local.script_name]\n    content {}\n  }\n  lifecycle {',
+     "nested block dynamic disallowed"),
 ]
 
 for label, fname, old, new, expect in MUTATIONS:
@@ -1892,6 +1920,14 @@ if empty_viols and "floor: scanned 0 .tf files" in "\n".join(empty_viols):
     results.append(("OK", "mutation M23_empty_dir_floor caught"))
 else:
     results.append(("FAIL", f"mutation M23_empty_dir_floor: got {empty_viols!r}"))
+
+# M95: the word "dynamic" in a comment is not a block
+commented = base_tf["worker.tf"].replace("  lifecycle {", '  # dynamic "placement" {}: a dynamic block is refused here\n  lifecycle {', 1)
+comment_viols = scan_files(dict(base_tf, **{"worker.tf": commented}))
+if commented != base_tf["worker.tf"] and not comment_viols:
+    results.append(("OK", "mutation M95_dynamic_in_a_comment stays clean"))
+else:
+    results.append(("FAIL", f"mutation M95_dynamic_in_a_comment: got {comment_viols!r}"))
 
 for status, msg in results:
     print(f"{status}\t{msg}")

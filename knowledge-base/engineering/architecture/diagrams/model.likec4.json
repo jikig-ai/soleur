@@ -3678,17 +3678,6 @@
 "id": "3j8813akqb6wl",
 "title": "Allow-listed-by-absence-of-deny CONNECT to :443 public hosts only; deny-set refuses private/link-local/metadata ranges; every decision logged"
 },
-"3ja8wgoui8c2g": {
-"technology": "HTTPS",
-"source": {
-"model": "platform.infra.factoryOrchestrator"
-},
-"target": {
-"model": "sentry"
-},
-"id": "3ja8wgoui8c2g",
-"title": "Planned: allowlisted Sentry-shaped telemetry (zero secrets, hashed tenant IDs). Today the Worker writes it to Cloudflare Workers Logs only (telemetry.ts console sink); no Sentry transport is wired"
-},
 "3ku3wazmvnqte": {
 "technology": "HTTPS via CF edge",
 "source": {
@@ -3882,6 +3871,17 @@
 },
 "id": "3s4uhwwcpdu6u",
 "title": "Interacts via browser"
+},
+"3tage6bx0nvz0": {
+"technology": "Planned: HTTPS",
+"source": {
+"model": "platform.infra.factoryOrchestrator"
+},
+"target": {
+"model": "sentry"
+},
+"id": "3tage6bx0nvz0",
+"title": "Planned: allowlisted Sentry-shaped telemetry (zero secrets, hashed tenant IDs). Today the Worker writes it to Cloudflare Workers Logs only (telemetry.ts console sink); no Sentry transport is wired"
 },
 "3tn7e992pf5t3": {
 "technology": "HTTPS",
@@ -9467,7 +9467,7 @@
 "26c9aw13zugvx",
 "3a1o3k7elr0ys",
 "3c8of06gao2w5",
-"3ja8wgoui8c2g",
+"3tage6bx0nvz0",
 "jzagcoobk6s8"
 ],
 "color": "gray",
@@ -31423,12 +31423,12 @@
 },
 "parent": null,
 "relations": [
-"3ja8wgoui8c2g"
+"3tage6bx0nvz0"
 ],
 "color": "gray",
 "line": "dashed",
 "head": "normal",
-"technology": "HTTPS"
+"technology": "Planned: HTTPS"
 },
 {
 "id": "rc1i88",
