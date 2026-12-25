@@ -10,8 +10,10 @@
  *   401, 503, a transport error and any answer the table does not list (429, other 5xx, a WAF
  *   403, a 3xx) retry with jittered 2-60 s backoff until the stage deadline plus 15 minutes, then
  *   `abandoned`. A callback still failing after `CALLBACK_BACKOFF_ESCALATE_AFTER_MS` keeps
- *   doubling its backoff up to `CALLBACK_BACKOFF_PERSISTENT_MAX_MS`, and a run of same-reason
- *   `callback_retry` lines is logged on its first retry and every `CALLBACK_RETRY_LOG_EVERY`th. Every move to `abandoned` logs `callback_abandoned` with `opKey` and `reason`.
+ *   doubling its backoff up to `CALLBACK_BACKOFF_PERSISTENT_MAX_MS`, and `callback_retry` is logged
+ *   on a delivery's first retry of each reason and every `CALLBACK_RETRY_LOG_EVERY`th of that
+ *   reason. Every move to `abandoned` logs `callback_abandoned` with `opKey` and `reason`.
+ * - At most `CALLBACK_MAX_IN_FLIGHT` sends run at once; the rest wait in arrival order.
  * - Deliveries live in a Map keyed by the ops primary key, each with its own controller and
  *   `done` promise; purge aborts a tenant's deliveries and shutdown awaits all of them.
  *
@@ -24,6 +26,7 @@ import { setTimeout as sleepFor } from "node:timers/promises";
 
 import { createCanonicalHmacHeader } from "../../factory-orchestrator/contract/canonical-hmac.ts";
 import {
+  ADMISSION_CAP,
   CALLBACK_ANSWER_CAP_BYTES,
   CALLBACK_BACKOFF_MAX_MS,
   CALLBACK_BACKOFF_MIN_MS,
@@ -75,6 +78,9 @@ export const CALLBACK_BACKOFF_PERSISTENT_MAX_MS = 900_000;
 
 /** A run of same-reason `callback_retry` lines is logged on its first retry and every Nth one. */
 export const CALLBACK_RETRY_LOG_EVERY = 20;
+
+/** Most callback sends in flight at once: two full admissions' worth. */
+export const CALLBACK_MAX_IN_FLIGHT = 2 * ADMISSION_CAP;
 
 /**
  * Builds the TLS 1.3-only agent the callback path uses (D2).
@@ -225,20 +231,20 @@ export function classifyAnswer(status: number | null): AnswerAction {
 
 /**
  * The next un-jittered backoff base: double the previous one (the first is the D5 floor), capped
- * at 60 s while the callback has failed for less than `CALLBACK_BACKOFF_ESCALATE_AFTER_MS`, and at
+ * at 60 s while the callback is younger than `CALLBACK_BACKOFF_ESCALATE_AFTER_MS`, and at
  * `CALLBACK_BACKOFF_PERSISTENT_MAX_MS` after.
  *
  * @param previousBaseMs - The previous base, or 0 before the first retry.
- * @param failingForMs - Time since the first failed send of this delivery.
+ * @param failingForMs - Time since the stage completed.
  */
 export function nextBackoffBaseMs(previousBaseMs: number, failingForMs: number): number {
   const cap = failingForMs >= CALLBACK_BACKOFF_ESCALATE_AFTER_MS ? CALLBACK_BACKOFF_PERSISTENT_MAX_MS : CALLBACK_BACKOFF_MAX_MS;
   return Math.min(cap, Math.max(CALLBACK_BACKOFF_MIN_MS, previousBaseMs * 2));
 }
 
-/** Whether the `retriesInRun`th consecutive same-reason retry writes a `callback_retry` line. */
-export function shouldLogRetry(retriesInRun: number): boolean {
-  return retriesInRun === 1 || retriesInRun % CALLBACK_RETRY_LOG_EVERY === 0;
+/** Whether a delivery's `count`th retry for one reason writes a `callback_retry` line. */
+export function shouldLogRetry(count: number): boolean {
+  return count === 1 || count % CALLBACK_RETRY_LOG_EVERY === 0;
 }
 
 /** The `reason` of a `callback_retry` line: the status class. */
@@ -279,10 +285,58 @@ interface DeliveryEntry {
   done: Promise<void>;
 }
 
+/** The outcome of one send. */
+interface SendAttempt {
+  readonly row: OpsRow;
+  readonly deadline: number;
+  readonly status: number | null;
+}
+
+/** Counting semaphore with FIFO waiters. */
+class SendSlots {
+  private free: number;
+  private readonly waiters: Array<() => void> = [];
+
+  constructor(size: number) {
+    this.free = size;
+  }
+
+  /**
+   * Takes a slot, in this tick when one is free. A promise resolves `true` once the caller owns a
+   * slot, or `false` as soon as `signal` aborts, in which case the caller owns nothing.
+   */
+  acquire(signal: AbortSignal): true | Promise<boolean> {
+    if (this.free > 0) {
+      this.free -= 1;
+      return true;
+    }
+    return new Promise((resolve) => {
+      const grant = (): void => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(true);
+      };
+      const onAbort = (): void => {
+        this.waiters.splice(this.waiters.indexOf(grant), 1);
+        resolve(false);
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      this.waiters.push(grant);
+    });
+  }
+
+  /** Hands the slot to the longest waiter, or frees it. */
+  release(): void {
+    const next = this.waiters.shift();
+    if (next === undefined) this.free += 1;
+    else next();
+  }
+}
+
 /** Owns every in-flight callback delivery of this process. */
 export class CallbackDelivery {
   private readonly deps: CallbackDeliveryDeps;
   private readonly entries = new Map<string, DeliveryEntry>();
+  private readonly slots = new SendSlots(CALLBACK_MAX_IN_FLIGHT);
   private secretMissingLogged = false;
 
   constructor(deps: CallbackDeliveryDeps) {
@@ -421,23 +475,13 @@ export class CallbackDelivery {
       return;
     }
     let base = 0;
-    let firstFailureMs: number | null = null;
-    let lastReason: string | null = null;
-    let retriesInRun = 0;
+    let sent = false;
+    const retries = new Map<string, number>();
     for (;;) {
-      if (signal.aborted) return;
-      const store = this.deps.store();
-      if (store === null) return;
-      // Each attempt first re-reads the row by primary key, synchronously.
-      const row = store.getOps(key);
-      if (row === undefined || row.state !== "completed" || row.callbackState !== "pending") return;
-      const deadline = row.deadlineMs + CALLBACK_DEADLINE_GRACE_MS;
-      if (this.deps.clock.now() >= deadline) {
-        this.abandon(store, row, "deadline_passed");
-        return;
-      }
-      const status = await this.sendOnce(row, secret, signal);
-      if (signal.aborted) return;
+      const attempt = await this.attempt(key, secret, signal, sent);
+      if (attempt === null) return;
+      sent = true;
+      const { row, deadline, status } = attempt;
       const current = this.deps.store();
       if (current === null) return;
       const action = classifyAnswer(status);
@@ -457,14 +501,14 @@ export class CallbackDelivery {
           return;
         case "retry": {
           const reason = retryReason(status);
-          retriesInRun = reason === lastReason ? retriesInRun + 1 : 1;
-          lastReason = reason;
-          if (shouldLogRetry(retriesInRun)) {
+          const count = (retries.get(reason) ?? 0) + 1;
+          retries.set(reason, count);
+          if (shouldLogRetry(count)) {
             this.deps.log({ event: "callback_retry", reason, opKey: row.opKey, runId: row.runId });
           }
           const now = this.deps.clock.now();
-          firstFailureMs ??= now;
-          base = nextBackoffBaseMs(base, now - firstFailureMs);
+          // Measured from the stored completion time, so a restart or a re-send keeps the long cap.
+          base = nextBackoffBaseMs(base, now - (row.completedMs ?? now));
           const wait = Math.min(this.jitter(base), deadline - now);
           if (wait > 0) {
             try {
@@ -481,6 +525,36 @@ export class CallbackDelivery {
           throw new TypeError(`unhandled answer action ${String(never)}`);
         }
       }
+    }
+  }
+
+  /**
+   * One send under a send slot, which is given back before the answer is acted on, so neither a
+   * backoff wait nor a terminal cleanup holds one. The row is read again after the wait for the
+   * slot, synchronously, and a slot that is free is taken in the same tick.
+   *
+   * @param sent - Whether this delivery sent before (names the reason of a passed deadline).
+   * @returns `null` when the delivery is over: aborted, store dropped, row settled or deadline passed.
+   */
+  private async attempt(key: OpsKey, secret: string, signal: AbortSignal, sent: boolean): Promise<SendAttempt | null> {
+    if (signal.aborted) return null;
+    const slot = this.slots.acquire(signal);
+    if (slot !== true && !(await slot)) return null;
+    try {
+      if (signal.aborted) return null;
+      const store = this.deps.store();
+      if (store === null) return null;
+      const row = store.getOps(key);
+      if (row === undefined || row.state !== "completed" || row.callbackState !== "pending") return null;
+      const deadline = row.deadlineMs + CALLBACK_DEADLINE_GRACE_MS;
+      if (this.deps.clock.now() >= deadline) {
+        this.abandon(store, row, sent ? "deadline_passed" : "deadline_passed_unsent");
+        return null;
+      }
+      const status = await this.sendOnce(row, secret, signal);
+      return signal.aborted ? null : { row, deadline, status };
+    } finally {
+      this.slots.release();
     }
   }
 }

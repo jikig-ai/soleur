@@ -1,6 +1,6 @@
 import "./no-network.ts";
 
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer as createHttpsServer } from "node:https";
@@ -19,7 +19,9 @@ import {
 import {
   CALLBACK_BACKOFF_ESCALATE_AFTER_MS,
   CALLBACK_BACKOFF_PERSISTENT_MAX_MS,
+  CALLBACK_MAX_IN_FLIGHT,
   CALLBACK_RETRY_LOG_EVERY,
+  CallbackDelivery,
   classifyAnswer,
   createCallbackAgent,
   createHttpsTransport,
@@ -27,10 +29,15 @@ import {
   postCallback,
   retryReason,
   shouldLogRetry,
+  type CallbackDeliveryDeps,
+  type CallbackTransport,
 } from "../src/callbacks.ts";
 import { workspaceDirFor } from "../src/stage-runner.ts";
+import type { NewOpsRow, OpsRow } from "../src/store.ts";
 import {
   BlockingStageEngine,
+  CALLBACK_SECRET,
+  WORKER_ORIGIN,
   autoSleep,
   captureLogs,
   envelope,
@@ -172,6 +179,20 @@ describe("D5 callback answer table", () => {
     expect(t.logs.entries().filter((e) => e["event"] === "callback_retry").map((e) => e["reason"])).toEqual(["http_401", "http_503"]);
   });
 
+  test("T21: a fault that alternates between two reasons logs the first and every 20th retry of each", async () => {
+    const answers = Array.from({ length: 60 }, (_, i) => (i % 2 === 0 ? 401 : 503));
+    const t = await completeOne([...answers, 202], { timeoutMs: RUNNER_MAX_TIMEOUT_MS });
+    await settled(t);
+    expect(t.transport.sent.length).toBe(61);
+    expect(t.runner.store!.getOps(KEY)?.callbackState).toBe("delivered");
+    expect(t.logs.entries().filter((e) => e["event"] === "callback_retry").map((e) => e["reason"])).toEqual([
+      "http_401",
+      "http_503",
+      "http_401",
+      "http_503",
+    ]);
+  });
+
   test("each send re-reads its row: a row deleted between attempts stops delivery silently", async () => {
     const t = await completeOne([503]);
     await waitFor(() => t.transport.sent.length >= 1, "first send");
@@ -264,6 +285,249 @@ describe("D5 callback answer table", () => {
     ]);
     expect(retryReason(null)).toBe("transport_error");
     expect(retryReason(504)).toBe("http_5xx");
+  });
+});
+
+/** A transport whose sends hang until answered; an aborted one rejects, as `node:https` does. */
+function hangingTransport() {
+  const sends: Array<{ readonly opKey: string; readonly answer: (status: number) => void }> = [];
+  let active = 0;
+  let peak = 0;
+  const transport: CallbackTransport = (req) =>
+    new Promise((resolve, reject) => {
+      active += 1;
+      peak = Math.max(peak, active);
+      const onAbort = (): void => {
+        active -= 1;
+        reject(new DOMException("aborted", "AbortError"));
+      };
+      req.signal.addEventListener("abort", onAbort, { once: true });
+      sends.push({
+        opKey: req.headers["soleur-op-key"] ?? "",
+        answer: (status) => {
+          req.signal.removeEventListener("abort", onAbort);
+          active -= 1;
+          resolve({ status });
+        },
+      });
+    });
+  return { transport, sends, active: () => active, peak: () => peak };
+}
+
+describe("PERF-1: send slots", () => {
+  /** Stores a completed row with a pending callback; each row has its own tenant hash by default. */
+  function seed(t: TestRunner, n: number, overrides: Partial<NewOpsRow> = {}): OpsRow {
+    const store = t.runner.store!;
+    const now = t.clock.now();
+    const row: NewOpsRow = {
+      opKey: `run-${n}:implement`,
+      executionEpoch: 1,
+      stageAttempt: 1,
+      runId: `run-${n}`,
+      stage: "implement",
+      projectIdHash: "e".repeat(64),
+      tenantIdHash: n.toString(16).padStart(64, "0"),
+      deadlineMs: now + 3_600_000,
+      createdMs: now,
+      ...overrides,
+    };
+    store.transaction(() => store.insertRunning(row));
+    store.completeIfRunning(row, { outcome: "succeeded", headSha: "a".repeat(40) }, now);
+    return store.getOps(row)!;
+  }
+
+  async function setup(overrides: Partial<CallbackDeliveryDeps> = {}) {
+    active = await startTestRunner();
+    const t = active;
+    const wire = hangingTransport();
+    let nonce = 0;
+    const deliveries = new CallbackDelivery({
+      store: () => t.runner.store,
+      clock: t.clock,
+      log: t.logs.log,
+      transport: wire.transport,
+      sleep: manualSleep(),
+      random: () => 0.5,
+      newNonce: () => `slot-nonce-${String((nonce += 1)).padStart(8, "0")}`,
+      callbackSecret: CALLBACK_SECRET,
+      workerOrigin: WORKER_ORIGIN,
+      onTerminalAnswer: async () => undefined,
+      ...overrides,
+    });
+    return { t, wire, deliveries, stateOf: (row: OpsRow) => t.runner.store!.getOps(row)?.callbackState };
+  }
+
+  /** Starts `count` sends from row `from` and waits until all of them hang on the wire. */
+  async function fill(h: Awaited<ReturnType<typeof setup>>, from: number, count: number): Promise<OpsRow[]> {
+    const rows = Array.from({ length: count }, (_, i) => seed(h.t, from + i));
+    const before = h.wire.sends.length;
+    for (const row of rows) h.deliveries.enqueue(row);
+    await waitFor(() => h.wire.sends.length === before + count, `${count} sends on the wire`);
+    return rows;
+  }
+
+  /** Enqueues more rows than there are slots and expects exactly the cap on the wire. */
+  async function expectAllSlotsUsable(h: Awaited<ReturnType<typeof setup>>): Promise<void> {
+    for (let i = 0; i < CALLBACK_MAX_IN_FLIGHT + 2; i += 1) h.deliveries.enqueue(seed(h.t, 900 + i));
+    await waitFor(() => h.wire.active() >= CALLBACK_MAX_IN_FLIGHT, "every slot used");
+    await flush(20);
+    expect(h.wire.active()).toBe(CALLBACK_MAX_IN_FLIGHT);
+  }
+
+  /** Resolves `true` when `done` settles within the bound (real time). */
+  function settlesSoon(done: Promise<unknown>): Promise<boolean> {
+    return Promise.race([done.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 1_000))]);
+  }
+
+  const op = (n: number): string => `run-${n}:implement`;
+
+  test("T13: ten pending rows start eight sends in the same tick; the rest follow in FIFO order", async () => {
+    const h = await setup();
+    const rows = Array.from({ length: 10 }, (_, i) => seed(h.t, i + 1));
+    const reads = spyOn(h.t.runner.store!, "getOps");
+    for (const row of rows) h.deliveries.enqueue(row);
+    expect(CALLBACK_MAX_IN_FLIGHT).toBe(8);
+    expect(reads).toHaveBeenCalledTimes(8);
+    reads.mockRestore();
+    await waitFor(() => h.wire.sends.length === 8, "eight sends");
+    await flush(20);
+    expect(h.wire.sends.length).toBe(8);
+    h.wire.sends[0]!.answer(202);
+    await waitFor(() => h.wire.sends.length === 9, "ninth send");
+    h.wire.sends[1]!.answer(202);
+    await waitFor(() => h.wire.sends.length === 10, "tenth send");
+    expect(h.wire.sends.slice(8).map((s) => s.opKey)).toEqual([op(9), op(10)]);
+    expect(h.wire.peak()).toBe(8);
+    await h.deliveries.shutdown();
+  });
+
+  test("T14: a delivery in backoff holds no slot", async () => {
+    const sleep = manualSleep();
+    const h = await setup({ sleep });
+    await fill(h, 1, 8);
+    for (const send of h.wire.sends.slice(0, 8)) send.answer(503);
+    await waitFor(() => sleep.waiting.length === 8, "eight deliveries in backoff");
+    await fill(h, 9, 2);
+    expect(h.wire.sends.slice(8).map((s) => s.opKey).sort()).toEqual([op(10), op(9)]);
+    await h.deliveries.shutdown();
+  });
+
+  test("T15: a terminal answer whose cleanup hangs holds no slot", async () => {
+    let finishCleanup = (): void => undefined;
+    const cleanup = new Promise<void>((resolve) => {
+      finishCleanup = resolve;
+    });
+    let cleanups = 0;
+    const h = await setup({
+      onTerminalAnswer: () => {
+        cleanups += 1;
+        return cleanup;
+      },
+    });
+    await fill(h, 1, 8);
+    for (const send of h.wire.sends.slice(0, 8)) send.answer(409);
+    await waitFor(() => cleanups === 8, "eight cleanups hanging");
+    await fill(h, 9, 1);
+    expect(h.wire.sends[8]?.opKey).toBe(op(9));
+    finishCleanup();
+    await h.deliveries.shutdown();
+  });
+
+  test("T16: a purge settles a second tenant's queued delivery while all eight sends hang", async () => {
+    const wire = hangingTransport();
+    active = await startTestRunner({ extra: { transport: wire.transport } });
+    const t = active;
+    for (let i = 1; i <= 8; i += 1) t.runner.callbackDeliveries.enqueue(seed(t, i));
+    await waitFor(() => wire.sends.length === 8, "eight sends");
+    const queued = seed(t, 9);
+    t.runner.callbackDeliveries.enqueue(queued);
+    const purge = t.post({ route: "purge", body: { tenantIdHash: queued.tenantIdHash } });
+    expect(await settlesSoon(purge)).toBe(true);
+    expect((await purge).answer.status).toBe(200);
+    expect(wire.active()).toBe(8);
+    expect(t.runner.callbackDeliveries.size).toBe(8);
+  });
+
+  test("T17: aborting a delivery that is sending gives its slot back exactly once", async () => {
+    const h = await setup();
+    const rows = await fill(h, 1, 8);
+    await Promise.all(h.deliveries.abortTenant(rows[0]!.tenantIdHash));
+    expect(h.wire.active()).toBe(7);
+    await expectAllSlotsUsable(h);
+    await h.deliveries.shutdown();
+  });
+
+  test("T17: aborting a waiter that was just handed a slot gives the slot back exactly once", async () => {
+    let abortQueued: (() => void) | null = null;
+    const backoff = manualSleep();
+    const h = await setup({
+      // The slot is handed over in the same tick, before the waiter runs again.
+      sleep: (ms, signal) => {
+        abortQueued?.();
+        abortQueued = null;
+        return backoff(ms, signal);
+      },
+    });
+    await fill(h, 1, 8);
+    const queued = seed(h.t, 9);
+    h.deliveries.enqueue(queued);
+    let done: Promise<void>[] = [];
+    abortQueued = () => {
+      done = h.deliveries.abortTenant(queued.tenantIdHash);
+    };
+    h.wire.sends[0]!.answer(503);
+    await waitFor(() => backoff.waiting.length === 1, "one delivery in backoff");
+    expect(done.length).toBe(1);
+    expect(await settlesSoon(Promise.all(done))).toBe(true);
+    expect(h.wire.sends.some((s) => s.opKey === op(9))).toBe(false);
+    await expectAllSlotsUsable(h);
+    await h.deliveries.shutdown();
+  });
+
+  test("T17: a delivery aborted before it asks for a slot settles while all eight sends hang", async () => {
+    const backoff = manualSleep();
+    const h = await setup({ sleep: backoff });
+    const [first] = await fill(h, 1, 1);
+    h.wire.sends[0]!.answer(503);
+    await waitFor(() => backoff.waiting.length === 1, "one delivery in backoff");
+    await fill(h, 2, 8);
+    backoff.waiting[0]!.release();
+    const done = h.deliveries.abortTenant(first!.tenantIdHash);
+    expect(done.length).toBe(1);
+    expect(await settlesSoon(Promise.all(done))).toBe(true);
+    expect(h.wire.active()).toBe(8);
+    h.wire.sends[1]!.answer(202);
+    await expectAllSlotsUsable(h);
+    await h.deliveries.shutdown();
+  });
+
+  test("T18: a row whose deadline passed while it waited is abandoned as deadline_passed_unsent", async () => {
+    const h = await setup();
+    await fill(h, 1, 8);
+    const late = seed(h.t, 9, { deadlineMs: h.t.clock.now() + 60_000 });
+    h.deliveries.enqueue(late);
+    h.t.clock.advance(60_000 + CALLBACK_DEADLINE_GRACE_MS);
+    h.wire.sends[0]!.answer(202);
+    await waitFor(() => h.deliveries.size === 7, "the late delivery settled");
+    expect(h.stateOf(late)).toBe("abandoned");
+    expect(h.wire.sends.length).toBe(8);
+    expect(h.t.logs.entries().filter((e) => e["event"] === "callback_abandoned")).toEqual([
+      expect.objectContaining({ reason: "deadline_passed_unsent", opKey: op(9) }),
+    ]);
+    await h.deliveries.shutdown();
+  });
+
+  test("T18: a row deleted while it waited is not sent", async () => {
+    const h = await setup();
+    await fill(h, 1, 8);
+    const gone = seed(h.t, 9);
+    h.deliveries.enqueue(gone);
+    const store = h.t.runner.store!;
+    store.transaction(() => store.deleteOpsForTenant(gone.tenantIdHash));
+    h.wire.sends[0]!.answer(202);
+    await waitFor(() => h.deliveries.size === 7, "the deleted row's delivery settled");
+    expect(h.wire.sends.length).toBe(8);
+    await h.deliveries.shutdown();
   });
 });
 

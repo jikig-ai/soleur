@@ -6,8 +6,8 @@
  * the `git` binary (`hash-object`, `mktree`, `commit-tree`, `fsck --strict`).
  */
 
-import { createHash } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
 
@@ -143,6 +143,22 @@ export function encodeCommit(fields: GitCommitFields): Uint8Array {
 }
 
 /**
+ * Writes `data` to a new temp file in `gitDir`, then renames it over `target`, so a reader sees
+ * the old bytes or all of the new ones and a write that fails part way leaves no target. There is
+ * no fsync: the workspace is a tmpfs, so nothing here outlives a crash of the host.
+ */
+function replaceFile(gitDir: string, target: string, data: string | Uint8Array, mode: number): void {
+  const temp = join(gitDir, `.tmp-${randomUUID()}`);
+  try {
+    writeFileSync(temp, data, { flag: "wx", mode });
+    renameSync(temp, target);
+  } catch (err) {
+    rmSync(temp, { force: true });
+    throw err;
+  }
+}
+
+/**
  * Creates an empty repository layout under `gitDir` (`objects/`, `refs/heads/`, `refs/tags/`,
  * a minimal `config` and `HEAD` pointing at `refs/heads/main`).
  */
@@ -150,15 +166,13 @@ export function initGitDir(gitDir: string): void {
   mkdirSync(join(gitDir, "objects"), { recursive: true, mode: 0o700 });
   mkdirSync(join(gitDir, "refs", "heads"), { recursive: true, mode: 0o700 });
   mkdirSync(join(gitDir, "refs", "tags"), { recursive: true, mode: 0o700 });
-  writeFileSync(join(gitDir, "config"), "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n", {
-    mode: 0o600,
-  });
-  writeFileSync(join(gitDir, "HEAD"), "ref: refs/heads/main\n", { mode: 0o600 });
+  replaceFile(gitDir, join(gitDir, "config"), "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n", 0o600);
+  replaceFile(gitDir, join(gitDir, "HEAD"), "ref: refs/heads/main\n", 0o600);
 }
 
 /**
- * Writes one loose object (`objects/xx/yyyy...`, zlib-deflated framed bytes). An object that
- * already exists is left as is (content-addressed).
+ * Writes one loose object (`objects/xx/yyyy...`, zlib-deflated framed bytes). An object already
+ * at that path is replaced, so a damaged one does not survive a retry.
  *
  * @returns The object id.
  */
@@ -167,11 +181,7 @@ export function writeLooseObject(gitDir: string, type: GitObjectType, content: U
   const id = createHash("sha1").update(framed).digest("hex");
   const dir = join(gitDir, "objects", id.slice(0, 2));
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  try {
-    writeFileSync(join(dir, id.slice(2)), deflateSync(framed), { flag: "wx", mode: 0o400 });
-  } catch (err) {
-    if (!(err instanceof Error) || Reflect.get(err, "code") !== "EEXIST") throw err;
-  }
+  replaceFile(gitDir, join(dir, id.slice(2)), deflateSync(framed), 0o400);
   return id;
 }
 
@@ -179,5 +189,5 @@ export function writeLooseObject(gitDir: string, type: GitObjectType, content: U
 export function writeBranchRef(gitDir: string, branch: string, id: string): void {
   assertId(id);
   if (!/^[a-z][a-z0-9-]{0,63}$/.test(branch)) throw new TypeError("invalid branch name");
-  writeFileSync(join(gitDir, "refs", "heads", branch), `${id}\n`, { mode: 0o600 });
+  replaceFile(gitDir, join(gitDir, "refs", "heads", branch), `${id}\n`, 0o600);
 }
