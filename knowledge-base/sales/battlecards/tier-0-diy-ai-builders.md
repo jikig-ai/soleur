@@ -1,6 +1,6 @@
 ---
-last_updated: 2026-12-12
-last_reviewed: 2026-12-12
+last_updated: 2026-12-25
+last_reviewed: 2026-12-25
 review_cadence: monthly
 owner: CRO
 depends_on:
@@ -38,7 +38,7 @@ convergence_risk: High
 | **Preventing regressions** | Easy to break working flows with a follow-up prompt | Regression tests, multi-specialist code & security review, feature flags + fix-forward, and **human Soleur team review during beta** | Soleur |
 | **Who owns technical debugging** | The founder — stuck copy-pasting stack traces into chat | Persistent **AI CTO** owns technical root cause, explains tradeoffs in plain language, and escalates to Soleur's team Mon–Fri CET business hours | Soleur |
 | **Ownership & lock-in** | Often tied to builder hosting/templates until manually exported | Works directly in your **founder-owned GitHub repo** and deploys through your own GitHub Actions + Environments | Soleur |
-| **Spend control** | Metered credit loops can burn credits fixing the same AI-introduced bug | Upfront cost/time/risk estimate before work starts; **founder-set monthly hard spend cap, zero automatic overage** | Soleur |
+| **Spend control** | Metered credit loops can burn credits fixing the same AI-introduced bug | Upfront cost/time/risk estimate before work starts; **founder-set monthly spending limit — Soleur pauses new work at your limit until you approve more (work already running still finishes, and connected provider accounts follow their own billing limits)** | Soleur |
 
 ## Talk Tracks
 
@@ -52,10 +52,11 @@ convergence_risk: High
 
 ### "Lovable costs $25–$50/month. Why would I pay more for Soleur?"
 
-**Response:** "You're comparing a prototyping tool against an ongoing engineering department. Once you have paying customers or a launch date, the real alternative to Soleur isn't `$25/month` in prompts — it's hiring a freelance developer (`$2K–$6K/mo`), an agency (`$5K–$15K/mo`), or losing your first customers to a preventable outage or failed security check. You set a hard monthly spending limit, and we agree scope and terms one-to-one before any paid work."
+**Response:** "You're comparing a prototyping tool against an ongoing engineering department. Once you have paying customers or a launch date, the real alternative to Soleur isn't `$25/month` in prompts — it's hiring a freelance developer (`$2K–$6K/mo`), an agency (`$5K–$15K/mo`), or losing your first customers to a preventable outage or failed security check. You set a monthly spending limit so we pause starting new work once you reach it until you approve more (work already running still finishes, and any provider accounts you connect stay under their own billing limits), and we agree scope and terms one-to-one before any paid work."
 
 ## Guardrails for Reps
 
 - **Celebrate the founder's DIY MVP** — never insult Lovable, Bolt, or "vibe-coded" apps. Frame Soleur as the natural *next stage* (MVP → Production).
 - **Check eligibility early:** Confirm the codebase is exported to a **founder-owned GitHub repository** on a supported stack (TypeScript/JS or Python web monolith) and handles **no regulated data** (gov, health, fintech/crypto).
 - **Never promise compliance certifications** when founders ask about customer security questionnaires — say Soleur runs technical readiness checks and provides honest evidence-backed findings while legal/regulatory sign-off stays with the founder and counsel.
+- **Never promise unqualified spend-ceiling or zero-overage guarantees** (see `brand-guide.md` §Banned claims) — always explain that Soleur pauses starting new work at the limit while running work finishes and connected provider accounts follow their own billing limits.

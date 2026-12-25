@@ -148,8 +148,11 @@ export function DelegationAcceptanceModal({
             content or responses
           </li>
           <li>
-            Daily cap: ${(dailyCapCents / 100).toFixed(0)}
-            {hourlyCapCents && ` / Hourly cap: $${(hourlyCapCents / 100).toFixed(0)}`}
+            Daily spending threshold: ${(dailyCapCents / 100).toFixed(0)}
+            {hourlyCapCents &&
+              ` / Hourly spending threshold: $${(hourlyCapCents / 100).toFixed(0)}`}{" "}
+            (post-hoc accounting and attribution thresholds — not a provider
+            billing cap)
           </li>
           <li>
             Either party can terminate the delegation at any time
@@ -175,9 +178,11 @@ export function DelegationAcceptanceModal({
       {alreadyAccepted ? (
         <>
           <p className="mt-4 text-sm text-soleur-text-secondary">
-            You can withdraw your consent at any time. After withdrawal,
-            new runs stop using {grantorDisplayName}&apos;s key and any
-            in-flight run is billed back to you within one turn.
+            You can withdraw your consent at any time. After withdrawal, new
+            runs stop using {grantorDisplayName}&apos;s key; any turn already
+            in progress may still finish and bill to {grantorDisplayName}
+            &apos;s Anthropic account, while subsequent recorded turns are
+            attributed to you in Soleur&apos;s internal audit log.
           </p>
           <div className="mt-6 flex gap-3">
             <Button

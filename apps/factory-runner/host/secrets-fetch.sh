@@ -180,7 +180,16 @@ _atomic_write() {
 }
 
 # _value NAME  (NAME=value lines on stdin) -> value on stdout
-_value() { local n="$1" line; while IFS= read -r line; do [ "${line%%=*}" = "$n" ] && { printf '%s' "${line#*=}"; return 0; }; done; return 1; }
+# It reads to the end of its input: returning at the match would close the pipe while the caller's printf still writes,
+# and pipefail would turn that SIGPIPE into a false "secrets_missing".
+_value() {
+  local n="$1" line out="" found=1
+  while IFS= read -r line; do
+    if [ "$found" -ne 0 ] && [ "${line%%=*}" = "$n" ]; then out="${line#*=}"; found=0; fi
+  done
+  [ "$found" -eq 0 ] || return 1
+  printf '%s' "$out"
+}
 
 # Per-boot shred of every on-disk cloud-init copy of user_data (the Hetzner datasource
 # re-crawls metadata each boot, so a first-boot-only shred would not hold). Best effort on

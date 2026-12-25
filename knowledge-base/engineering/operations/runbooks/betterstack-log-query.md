@@ -2368,10 +2368,10 @@ committed probe, which wraps `scripts/betterstack-query.sh --table <RUNNER_BS_TA
 
 ```bash
 # Event names present in the last window: runner_heartbeat, sweeper_run, cloudflared's "required":true line
-doppler run -p soleur -c prd_terraform -- apps/factory-orchestrator/infra/scripts/runner-observability-probe.sh
+doppler run --no-fallback -p soleur -c prd_terraform --only-secrets BETTERSTACK_QUERY_HOST,BETTERSTACK_QUERY_USERNAME,BETTERSTACK_QUERY_PASSWORD -- apps/factory-orchestrator/infra/scripts/runner-observability-probe.sh
 # Exit 0 only when a row matches (runner-apply.sh's boot and heartbeat polls use this form)
-doppler run -p soleur -c prd_terraform -- apps/factory-orchestrator/infra/scripts/runner-observability-probe.sh \
-  --grep event=runner_heartbeat --since 15m
+doppler run --no-fallback -p soleur -c prd_terraform --only-secrets BETTERSTACK_QUERY_HOST,BETTERSTACK_QUERY_USERNAME,BETTERSTACK_QUERY_PASSWORD -- apps/factory-orchestrator/infra/scripts/runner-observability-probe.sh \
+  --event factory-runner-heartbeat=event=runner_heartbeat --since 15m
 ```
 
 Probe exits: `0` rows found, `2` no rows, `3` unknown table (the constant is unset until the post-A1 alerts PR, or the

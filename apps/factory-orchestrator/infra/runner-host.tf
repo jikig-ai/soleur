@@ -13,7 +13,8 @@
 # and refuses a server create carrying the UNMINTED sentinel.
 
 locals {
-  # Every non-secret template input (the bootstrap.sh INTERFACE names). The read token is the only
+  # Every non-secret template input (the bootstrap.sh INTERFACE names) but the volume id, which each render
+  # below names directly. The read token is the only
   # secret, and it is added only in the real render below; the keyless render always carries the
   # sentinel. secrets-fetch.sh needs no project or config name: a service token is config-scoped.
   runner_cloud_init_inputs = {
@@ -21,7 +22,6 @@ locals {
     runner_base_image_digest = var.runner_base_image_digest
     worker_origin            = var.worker_origin
     betterstack_ingest_host  = var.runner_betterstack_ingest_host == null ? "" : var.runner_betterstack_ingest_host
-    state_volume_id          = local.runner_unstaged_count == 1 ? hcloud_volume.factory_runner_state[0].id : ""
   }
 
   # Literal maps, not merge(local.runner_cloud_init_inputs, {...}): .github/scripts/validate-infra-templates.sh

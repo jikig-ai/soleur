@@ -2,6 +2,7 @@
 title: "You Built Your SaaS MVP With Lovable or Bolt. Now What? How to Take It to Production Safely"
 seoTitle: "Lovable or Bolt MVP to Production: What to Do Next"
 date: 2026-12-22
+updated: 2026-12-25
 description: "Built your MVP with Lovable or Bolt and real users are arriving? Here is how to take it to production safely, without starting over and without reading code."
 ogImage: "blog/og-what-your-mvp-is-missing.png"
 ogImageAlt: "A short ranked list of launch gaps, drawn as gold bars of falling length"
@@ -64,7 +65,7 @@ A human CTO or senior engineer is still the better choice when your product need
 
 ## Where Soleur fits
 
-Soleur is an AI Engineering Department for founders who already run a SaaS, including apps that started life in a builder tool. During beta, you approve every change before it ships. You set a monthly spending limit, a hard cap with no automatic overage. The Soleur team reviews the work by hand, and you keep full ownership of your code, repository, cloud accounts and domains. Response during beta is Monday to Friday, CET business hours.
+Soleur is an AI Engineering Department for founders who already run a SaaS, including apps that started life in a builder tool. During beta, you approve every change before it ships. You set a monthly spending limit, and we pause starting new work once you reach it until you approve more (work already running still finishes, and any provider accounts you connect stay under their own billing and spend limits). The Soleur team reviews the work by hand, and you keep full ownership of your code, repository, cloud accounts and domains. Response during beta is Monday to Friday, CET business hours.
 
 Our readiness check produces a ranked list of what is missing in your product. It is a list of gaps, not a certification and not a security review. Support depends on the stack your app is built on, so we confirm that with you first.
 
