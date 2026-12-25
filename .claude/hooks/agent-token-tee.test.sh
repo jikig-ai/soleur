@@ -44,8 +44,7 @@ logfile_for() {
 }
 
 # Canonical empirical input fixture (Claude Code 2.1.138, 2026-05-10).
-# Uses `printf` (not `cat <<EOF`) so the writer completes in a single atomic
-# syscall — avoids SIGPIPE on kill-switch tests that close stdin early.
+# A caller whose hook may exit before reading must not pipe this in: see Test 2 (#14391).
 fixture_canonical() {
   local sid="${1:-sess-canonical}"
   local subagent="${2:-Explore}"
