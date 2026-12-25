@@ -5,7 +5,7 @@ category: infrastructure-and-security
 module: apps/web-platform/infra/cf-sandbox-trial
 issue: "#9859"
 epic: "#9842"
-pr: "#14688"
+pr: "#14666, #14688, #14703"
 tags: [cloudflare, containers, durable-objects, wrangler, teardown, credential-broker, arm-d, adr-325]
 ---
 
@@ -28,12 +28,12 @@ Executing the live `#9859` Arm D synthetic Cloudflare Sandbox trial (`apps/web-p
 2. **Direct Cloudflare REST teardown + pre-create cleanup + bounded deploy retry (PR #14688):**
    - Implemented `teardownTrialResources` (`node worker/src/inventory.mjs --teardown`) to delete the Worker via `DELETE /accounts/{id}/workers/scripts/{prefix}?force=true` (zero KV probe), delete matching trial Container applications via `DELETE /accounts/{id}/containers/applications/{app.id}` (deadline-bounded `409`/`429`/`5xx` retry), tolerate async-delete `404` TOCTOU on `/instances-v2`, and fail closed until `activeCount === 0 && applicationsChecked === 0`.
    - Invoked `--teardown` before fresh `when = create` in `main.tf` and wrapped `wrangler deploy` in a 3-attempt bounded retry strictly matching the normalized propagation error via `node` (avoiding `pipefail` + `grep -q` SIGPIPE / `SC2337`).
-3. **Live measurement & verified clean teardown:** Probe run `51817699246` measured all Arm D criteria and `workerd` `node:zlib` parity; teardown run `51847163688` confirmed `Destroy complete! Resources: 1 destroyed.` and `applicationsChecked: 0, activeCount: 0`.
+3. **Live measurement & verified clean teardown:** Probe run `51817699246` measured the core Arm D synthetic probes and `workerd` `node:zlib` parity (recording unmeasured gaps honestly in `cf-trial-results.md`); teardown run `51847163688` confirmed `Destroy complete! Resources: 1 destroyed.` and `applicationsChecked: 0, activeCount: 0`.
 
 ## Key Insight
 
 - **Never rely on `wrangler delete` for least-privilege Container teardowns.** It probes `/storage/kv/namespaces` (breaking no-KV tokens) and leaves DO-managed Container applications orphaned. Always delete the Worker (`?force=true`), explicitly delete matching `/containers/applications/{id}`, and assert both `applicationsChecked === 0` and `activeCount === 0`.
-- **Cloudflare's ephemeral intercept CA satisfies per-sandbox uniqueness (unlike E2B's per-node CA), but NOT RFC 5280 Name Constraints (`hasNameConstraints: false`)**, and requires explicit per-client CA env wiring (`CURL_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`, `GIT_SSL_CAINFO`, `SSL_CERT_FILE`).
+- **Cloudflare's ephemeral intercept CA satisfies per-sandbox uniqueness (unlike E2B's per-node CA), but NOT RFC 5280 Name Constraints (`hasNameConstraints: false`)**, and requires explicit per-client CA configuration (`curl --cacert`, `git -c http.sslCAInfo=...`, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`; `CURL_CA_BUNDLE` and `GIT_SSL_CAINFO` remain unmeasured).
 - **In `bash -euo pipefail`, never pipe `tr ... | grep -q` on potentially large logs** — early exit on match triggers SIGPIPE (`141`) and fails ShellCheck `SC2337`. Use `node` or non-pipe redirection (`<<<`).
 
 ## Session Errors

@@ -3,8 +3,9 @@
   "timestamp": "2026-12-25T20:57:25.588Z",
   "workerName": "soleur-cf-sandbox-trial",
   "runId": 51817699246,
-  "teardownRunId": 51847163688,
   "headSha": "1a58a462b55bab18ecf1b5c45b701bb0d413e132",
+  "teardownRunId": 51847163688,
+  "teardownHeadSha": "4a04fc8093fa71f1b2a888fd1edc6f4bf64c44f1",
   "checks": {
     "unauthRejected": {
       "status": 403,
