@@ -1,5 +1,6 @@
-// PR-H (#3244) Phase 4 — single Inngest function handling all 4 GitHub
-// event classes via strategy table. Mirrors ADR-030 invariants:
+// PR-H (#3244) Phase 4 — single Inngest function handling the 3 active GitHub
+// event classes via strategy table (`security.cve_alert` retired under #14420 /
+// ADR-350). Mirrors ADR-030 invariants:
 //   I1: runWithByokLease INSIDE each SDK-calling step.run
 //   I2: getFreshTenantClient INSIDE each tenant-touching step
 //   I3: verify-state OUTSIDE step.run (single-pass re-verify on retry)
@@ -60,11 +61,10 @@ interface HandlerArgs {
 /**
  * Derive the dedup-safe source_ref for a given event payload.
  *
- * Each event class anchors source_ref against its naturally-stable id:
+ * Each active event class anchors source_ref against its naturally-stable id:
  *   pr-<repo>-<number>   for pull_request
  *   ci-<workflow_run_id> for workflow_run
  *   issue-<repo>-<number> for issues
- *   cve-<advisory_id> or secret-scan-<alert_id> for security
  */
 function deriveSourceRef(
   actionClass: GitHubActionClass,
@@ -94,17 +94,6 @@ function deriveSourceRef(
       if (!repoFullName || typeof issue?.number !== "number") return null;
       return `${prefix}${repoFullName}:${issue.number}`;
     }
-    case "security.cve_alert": {
-      const adv = body.repository_advisory as { ghsa_id?: string } | undefined;
-      const alert = body.alert as { number?: number } | undefined;
-      if (adv?.ghsa_id) return `${prefix}${adv.ghsa_id}`;
-      // Include repo prefix so secret-scan alert numbers are dedup-safe
-      // across multiple installations (alert.number is per-repo, not global).
-      if (typeof alert?.number === "number" && repoFullName) {
-        return `secret-scan-${repoFullName}:${alert.number}`;
-      }
-      return null;
-    }
   }
 }
 
@@ -126,21 +115,6 @@ function extractRawPreview(actionClass: GitHubActionClass, body: Record<string, 
     case "triage.p0p1_issue": {
       const issue = body.issue as { title?: string; body?: string } | undefined;
       return `${issue?.title ?? "<no title>"}\n\n${issue?.body ?? ""}`;
-    }
-    case "security.cve_alert": {
-      const adv = body.repository_advisory as
-        | { ghsa_id?: string; severity?: string; summary?: string }
-        | undefined;
-      const alert = body.alert as { secret_type?: string; number?: number } | undefined;
-      if (adv) {
-        return `${adv.ghsa_id ?? "<no id>"} (${adv.severity ?? "<no sev>"}): ${
-          adv.summary ?? ""
-        }`;
-      }
-      if (alert) {
-        return `Secret scan alert #${alert.number ?? "?"}: ${alert.secret_type ?? "<unknown>"}`;
-      }
-      return "<unknown advisory>";
     }
   }
 }
@@ -298,7 +272,6 @@ export const githubOnEvent = inngest.createFunction(
       { event: "engineering.pr_review_pending" },
       { event: "engineering.ci_failed" },
       { event: "triage.p0p1_issue" },
-      { event: "security.cve_alert" },
     ],
   },
   githubOnEventHandler as unknown as Parameters<typeof inngest.createFunction>[1],

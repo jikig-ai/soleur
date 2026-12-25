@@ -1917,4 +1917,47 @@ describe("stop_reason other than end_turn/tool_use is terminal", () => {
     expect(JSON.stringify(deadletterCall())).not.toContain("SENTINEL");
     expect(JSON.stringify(deadletterCall())).toContain("stop_reason=unknown");
   });
+
+  it("fails closed with leader_class_disabled for retired security.cve_alert without Anthropic, Octokit, or BYOK calls", async () => {
+    const prevDisabled = process.env.LEADER_CLASSES_DISABLED;
+    delete process.env.LEADER_CLASSES_DISABLED;
+    try {
+      const { agentOnSpawnRequestedHandler } = await import(
+        "@/server/inngest/functions/agent-on-spawn-requested"
+      );
+      const step = makeStep();
+      const result = await agentOnSpawnRequestedHandler({
+        event: makeEvent({
+          sourceRef: "cve-GHSA-0000-0000-0001",
+          actionClass: "security.cve_alert",
+        }),
+        step,
+        logger,
+      });
+
+      expect(result).toEqual({
+        acknowledged: false,
+        failureReason: "leader_class_disabled",
+      });
+      expect(
+        updateCalls.some(
+          (u) =>
+            u.table === "action_sends" &&
+            (u.patch as Record<string, unknown>).failure_reason === "leader_class_disabled",
+        ),
+      ).toBe(true);
+      expect(step.calls.map((c) => c.name)).not.toContain("turn-1-claude");
+      expect(anthropicCreateSpy).not.toHaveBeenCalled();
+      expect(createGitHubAppClientSpy).not.toHaveBeenCalled();
+      expect(requestSpy).not.toHaveBeenCalled();
+      expect(runWithByokLeaseSpy).not.toHaveBeenCalled();
+      expect(recordByokUseAndCheckCapSpy).not.toHaveBeenCalled();
+    } finally {
+      if (prevDisabled === undefined) {
+        delete process.env.LEADER_CLASSES_DISABLED;
+      } else {
+        process.env.LEADER_CLASSES_DISABLED = prevDisabled;
+      }
+    }
+  });
 });

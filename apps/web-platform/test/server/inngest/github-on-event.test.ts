@@ -124,6 +124,41 @@ describe("github-on-event handler", () => {
       });
     });
 
+    it("deadletters retired security.cve_alert at schema-gate with zero binding, BYOK, or DB calls", async () => {
+      const args = makeArgs({
+        name: "security.cve_alert",
+        v: "1",
+        rawBody: JSON.stringify({
+          repository: { full_name: "jikig-ai/soleur" },
+          repository_advisory: {
+            ghsa_id: "GHSA-0000-0000-0001",
+            severity: "high",
+            summary: "Synthetic advisory for retirement regression test",
+          },
+        }),
+      });
+      args.event.data.githubEvent = "repository_advisory";
+
+      const res = await githubOnEventHandler(args as never);
+
+      expect(res).toEqual({
+        deadlettered: true,
+        reason: "unknown_action_class=security.cve_alert",
+      });
+      expect(mockAssertCustomerInstallationBound).not.toHaveBeenCalled();
+      expect(mockRunWithByokLease).not.toHaveBeenCalled();
+      expect(mockGetFreshTenantClient).not.toHaveBeenCalled();
+      expect(mockInsert).not.toHaveBeenCalled();
+      expect(mockLogger.warn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: "security.cve_alert",
+          v: "1",
+          reason: "unknown_action_class=security.cve_alert",
+        }),
+        "github-on-event deadletter",
+      );
+    });
+
     it("deadletters on malformed rawBody (not JSON)", async () => {
       const res = await githubOnEventHandler(makeArgs({ rawBody: "<<not json>>" }) as never);
       expect(res).toEqual({ deadlettered: true, reason: "rawBody-not-json" });

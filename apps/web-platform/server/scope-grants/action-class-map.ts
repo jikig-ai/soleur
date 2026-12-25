@@ -129,3 +129,24 @@ export const ACTION_CLASS_CATEGORY: Record<ActionClass, ActionClassCategory> = {
 export function isKnownActionClass(s: string): s is ActionClass {
   return (ACTION_CLASSES as readonly string[]).includes(s);
 }
+
+/**
+ * Permanently retired action classes (#14420, ADR-350).
+ *
+ * Retained in `ACTION_CLASSES` and `ACTION_CLASS_COPY` so historical WORM
+ * `audit_sections` / `action_sends` / `scope_grants` rows continue to render
+ * cleanly and remain revocable via `POST /api/scope-grants/revoke`, while new
+ * grants fail closed (`410 action_class_retired`) and runtime grant resolution
+ * (`isDenied` / `isGranted`) returns `null` before touching Supabase.
+ */
+export const RETIRED_ACTION_CLASSES: ReadonlySet<ActionClass> = new Set([
+  "security.cve_alert",
+]);
+
+/**
+ * Returns true when an action class is permanently retired and cannot be
+ * newly granted or actively dispatched.
+ */
+export function isRetiredActionClass(ac: ActionClass): boolean {
+  return RETIRED_ACTION_CLASSES.has(ac);
+}

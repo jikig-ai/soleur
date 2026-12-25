@@ -46,19 +46,17 @@ import type { LeaderActionClass, LeaderPromptModule } from "./constants";
 import { engineeringPrReviewPending } from "./engineering.pr_review_pending";
 import { engineeringCiFailed } from "./engineering.ci_failed";
 import { triageP0p1Issue } from "./triage.p0p1_issue";
-import { securityCveAlert } from "./security.cve_alert";
 import { knowledgeKbDrift } from "./knowledge.kb_drift";
 
 /**
- * The registry. Exactly 5 classes per AC2. The registry covers every
- * `LeaderActionClass` value — exhaustiveness asserted by the sentinel
- * test prompt-version-stability.test.ts.
+ * The registry. Exactly 4 active classes (security.cve_alert retired under #14420).
+ * The registry covers every `LeaderActionClass` value — exhaustiveness asserted by
+ * the sentinel test prompt-version-stability.test.ts.
  */
 export const LEADER_PROMPTS: Record<LeaderActionClass, LeaderPromptModule> = {
   "engineering.pr_review_pending": engineeringPrReviewPending,
   "engineering.ci_failed": engineeringCiFailed,
   "triage.p0p1_issue": triageP0p1Issue,
-  "security.cve_alert": securityCveAlert,
   "knowledge.kb_drift": knowledgeKbDrift,
 } as const;
 

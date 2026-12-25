@@ -443,7 +443,7 @@ export async function agentOnSpawnRequestedHandler({
   const leaderId = `agent.spawn.requested:${actionClass}`;
 
   // Parse the source ref into (owner, repo, number) when applicable. For
-  // kb_drift/cve shapes that carry no GitHub target, omit — the leader
+  // kb_drift shapes that carry no GitHub target, omit — the leader
   // prompt assembles a synthetic context from sourceRef alone.
   const parsed = tryParseSourceRef(sourceRef);
   const userPrompt = leaderModule.userPromptTemplate({
@@ -1030,10 +1030,10 @@ async function executeTool(
         )) as { data: { id: number; html_url: string } };
         // Per AC9: issue-targeted classes (triage.p0p1_issue,
         // knowledge.kb_drift) emit `issue_comment` handles; PR-targeted
-        // classes (engineering.{pr_review_pending,ci_failed},
-        // security.cve_alert) emit `pr_comment` handles. The GitHub API
-        // endpoint is the same; the kind distinguishes the reversal verb
-        // path the dashboard undo route uses.
+        // classes (engineering.{pr_review_pending,ci_failed}) emit
+        // `pr_comment` handles. The GitHub API endpoint is the same; the
+        // kind distinguishes the reversal verb path the dashboard undo
+        // route uses.
         const isIssueClass =
           actionClass === "triage.p0p1_issue" ||
           actionClass === "knowledge.kb_drift";

@@ -88,7 +88,7 @@ export const ACTION_CLASS_COPY = {
   "security.cve_alert": {
     title: "CVE security alert",
     description:
-      "A dependency CVE was published. Soleur can assess exposure, draft an upgrade PR, or schedule a rotation.",
+      "Retired: GitHub advisory and secret-scanning routines are inactive under the least-privilege customer GitHub App.",
     category: "Security",
   },
   "knowledge.kb_drift": {
