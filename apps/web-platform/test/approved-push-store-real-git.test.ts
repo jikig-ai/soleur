@@ -5,7 +5,7 @@
  *
  * Synthesized data only. Every git child of the code under test is async; the fixture's own git calls are synchronous.
  */
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, type SpawnOptions } from "node:child_process";
 import {
   chmodSync,
   cpSync,
@@ -498,13 +498,13 @@ describe.skipIf(!HAS_PROC_FD)("approved push from the private store (real git)",
     const { spawn } = await import("node:child_process");
     const probe = await new Promise<string>((resolve, reject) => {
       const launch = ["-n", "1000", "--", "/usr/bin/prlimit", "--data=536870912", "sh", "-c", "cat /proc/self/limits /proc/self/oom_score_adj"];
-      execFile("/usr/bin/choom", launch, (e, out) => (e ? reject(e) : resolve(out)));
+      execFile("/usr/bin/choom", launch, { env: gitFixtureEnv(fx.base) }, (e, out) => (e ? reject(e) : resolve(out)));
     });
     expect(probe).toMatch(/^1000$/m);
     expect(probe).toMatch(/Max data size\s+536870912\s+536870912/);
-    const spy = ((cmd: string, args: readonly string[], o: object) => {
+    const spy = ((cmd: string, args: readonly string[], o: SpawnOptions) => {
       seen.push([cmd, ...args.slice(0, 6)].join(" "));
-      return spawn(cmd, args as string[], o);
+      return spawn(cmd, [...args], { ...o, env: o.env }); // the environment that the server built, unchanged
     }) as never;
     expect(await pushSealed({ overrides: { spawn: spy } })).toEqual({ ok: true });
     expect(new Set(seen)).toEqual(new Set(["/usr/bin/choom -n 1000 -- /usr/bin/prlimit --data=536870912 git"]));
