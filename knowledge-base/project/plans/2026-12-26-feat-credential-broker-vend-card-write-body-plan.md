@@ -26,7 +26,21 @@ In short:
 1. The exact request text becomes one more field of the hashed action. The builder refuses it unless its sha256 equals the fingerprint of the bytes that will be forwarded, so a mismatch cannot be created, stored, shown or approved.
 2. The card shows every member of that text by name (title, branches, description, comment). A request with anything the card cannot name, or cannot show whole, is refused before a card exists. There is no "fingerprint only" card any more.
 3. The text is now stored and sent somewhere new, so a CLO ruling was taken first: permitted, on conditions listed below.
-4. **No database migration, no flag change and no production write other than the merge.** No workflow file and nothing under `plugins/` changes, so the merge starts only the normal web deploy.
+4. **No database migration, no flag change and no production write other than the merge.** No workflow file and nothing under `plugins/` changes, so the merge writes production only through the normal web deploy (`infra-validation.yml` also runs on main; it writes nothing).
+
+## Enhancement Summary
+
+**Deepened on:** 2026-12-26. **Seats:** security, test design, user impact, a verification pass over the plan's claims, one advisor consult. Before them, plan review by simplicity, TypeScript, architecture and sharp-edges seats. Not run: the deepen-plan skill's other agents and per-skill sub-agents, because the host is shared and their areas (Rails, migrations, infrastructure) are not touched.
+
+What changed:
+
+1. Hidden text could still pass the card: 3,741 invisible code points were not marked. Fixed in the shared helper (T25).
+2. The natural form of the duplicate-key check takes 5.5 s on a hostile 64 KiB body and would block the dispatcher. The exact safe form is now written down (T30).
+3. Several planned tests could not have failed, because another check hid the rule under test. Each now has a fixture and an entry point that isolates it.
+4. One failing card would have dropped every later card on reload, live ones included (T28).
+5. Branch names and the content type follow the stricter rules the card's promise needs (T26, T27).
+
+Open, recorded on #13946: after a Deny, the same content can be asked again at once with a trivial change (T29, P11: blocks flag-on).
 
 ## Problem Statement
 
@@ -56,7 +70,7 @@ In short:
 
 ### Premise Validation
 
-#13872, #11637 and #13618 are open. The body is absent from every render path on `origin/main`, so this is a build, not a repair. `collision-precheck.sh 13872` returns only this branch's own draft #14747. PR-3e is draft #14745, with no files pushed (read 2026-12-26). No ADR rejects showing the content; ADR-309's addenda of 2026-11-29 and 2026-12-07 record "`body_sha256` and no body" as the shape at the time. `BoundValue` in the card does not bound a single long line (it scrolls on newline count only), so it cannot be reused as is.
+#13872, #11637 and #13618 are open. The body is absent from every render path on `origin/main`, so this is a build, not a repair. `collision-precheck.sh 13872` returns only this branch's own draft #14747. PR-3e is draft #14745, with no files pushed (read 2026-12-26). No ADR rejects showing the content; ADR-309's addendum of 2026-11-19 records "`body_sha256` and no body" as the shape at the time. `BoundValue` in the card does not bound a single long line (it scrolls on newline count only), so it cannot be reused as is.
 
 ### Property List
 
@@ -102,8 +116,8 @@ In short:
 All are rows of `knowledge-base/project/specs/feat-one-shot-13872-vend-card-write-body/decision-challenges.md`. No operator question is open.
 
 - **CLO (L1-L13), 2026-12-26; L1-L9 taken before the design was fixed.** Storing the text in `canonical_action` for kind `rest`, moving it from the hook to the dispatcher, and showing it to an Owner or the verified requester are permitted. Retention: 30 days after the terminal state, cleared at once for the requester's rows on account erasure, backups as today. Conditions: one stored copy (the exact text), at most 128 KiB, a refused body leaves only a closed-set reason, inert text only, notice `b11-v2`, memo addendum, attestation, and the no-leak test. No full DPIA for state B.
-- **CTO (T1-T23), 2026-12-26.** Field shape, refusal instead of fallback, 64 KiB, decoded closed member set, bounded box, wire shape, ADR addenda, one PR, no production write. T16-T23 amend earlier rows after plan review; the later row wins.
-- **CPO (P1-P7), 2026-12-26.** Approved with conditions C1-C6; sign-off stands on the finished plan.
+- **CTO (T1-T30), 2026-12-26.** Field shape, refusal instead of fallback, 64 KiB, decoded closed member set, bounded box, wire shape, ADR addenda, one PR, no production write. T16-T30 amend earlier rows after plan review and the deepen pass; the later row wins.
+- **CPO (P1-P11), 2026-12-26.** Approved with conditions C1-C6; sign-off stands on the finished plan.
 
 ## Proposed Solution
 
@@ -114,16 +128,16 @@ All are rows of `knowledge-base/project/specs/feat-one-shot-13872-vend-card-writ
 | Pull request | Title, From branch, Into branch, Draft, Let maintainers edit, Description, each on its own labelled row |
 | Comment | Comment |
 | Description or comment text | Plain text in a box that is always bounded and scrolls by mouse, touch and keyboard. Directly under the box, always: its number of lines and characters, and that the rest is reached by scrolling. So a cut box never looks complete |
-| Bidi, zero-width, control characters | Visible `<U+XXXX>` codes. Tab, line feed and CRLF act as white space |
+| Bidi, zero-width, control and every other default-ignorable character | Visible `<U+XXXX>` codes (T25 closes a gap of 3,741 code points in the shared helper). Tab, line feed and CRLF act as white space |
 | Markdown, HTML, links, images | The literal characters. Nothing is rendered or loaded |
 | Description not sent / sent empty / sent as the word "none" | "No description in this request." / "The description is included but empty." / the word in the box, with its size line. The first two are a different element, so typed text cannot imitate them |
 | Draft or maintainer setting not sent | "Not set. GitHub decides." |
 | `head` is `user:branch` | The full value, plus a line saying the part before the colon is a GitHub account |
 | Over 64 KiB, not UTF-8 (binary), not a JSON object, empty body, duplicate, unknown or missing member, wrong type | No card. The write is refused and the agent is told why, and told to tell the user |
-| Content missing from the view (older server, fault) | A line saying the content can't be shown here; no Approve; Deny stays (T12) |
+| Content missing from the view (older server, fault) | A line saying the content can't be shown here; no Approve; Deny stays (T12). For an Owner, no "If you approve" line and no "One-time" footer. Below the line: the `broker_off` alert, else the approving-unavailable note, else nothing; a stale alert always stays, without its footer (P8) |
 | Requester who is not an Owner | The same content, no buttons (unchanged rule) |
 | Another member | The redacted card (unchanged) |
-| Decided, used or expired | The content, until the existing 30-day removal |
+| Decided, used or expired | The content, in the open chat and on the Owner's landing page, until the existing 30-day removal. After a reload the chat re-sends only pending and approved cards, so a requester who is not an Owner cannot reopen it (P9) |
 
 ### How the shown text is tied to the approval
 
@@ -142,19 +156,21 @@ export function isStorable(v: unknown): boolean; // moved from canonical.ts, unc
 ```
 
 - **Tables.** The member tables live in the leaf. `VEND_REST_ENDPOINTS` and its matcher stay in `canonical.ts`, where battery rows anchor; the row literals and the text inside the predicate stay byte-identical, because G1-CV16 to CV23 anchor on them. One function returns the matched row's `path` template, `isVendRestEndpoint` becomes a wrapper over it, and that template is the key of the member tables (`VendRestTemplate` is its type, by `import type`; `satisfies` makes an endpoint without a table a compile error). At run time a template without a table gives null, never a `TypeError`: a throw inside the zod refinement would escape `safeParse`, and under G1-CV16 exactly that row exists.
-- **Parser.** `JSON.parse`; a plain object; the number of string tokens followed by a colon equals the number of own keys (finds a duplicate, `\u`-escaped spellings included). The count runs after `JSON.parse` succeeded and consumes whole string tokens from left to right (`"(?:[^"\\]|\\.)*"`), so a quoted colon inside a value is never counted; every member known, required ones present, types exact; every decoded string storable (no U+0000, well formed, so no two values can look alike as a replacement glyph); `title` 1-256, `head` and `base` 1-255 code points, no `\p{Cc}`.
-- **`classify.ts` (`rest-write`):** cap, decode, parse, then `body: text` beside `body_sha256`.
+- **Parser.** `JSON.parse`; a plain object; the number of string tokens followed by a colon equals the number of own keys (finds a duplicate, `\u`-escaped spellings included). The count runs after `JSON.parse` succeeded, with exactly `/"(?:[^"\\]|\\.)*"(\s*:)?/g`, counting group 1 (T30). It consumes whole string tokens from left to right, so a quoted colon inside a value is never counted. The colon group is optional on purpose, and a comment beside it says why: with a required colon the scan is quadratic (measured at 64 KiB: 5.5 s against 0.8 ms), and the dispatcher runs it for every user. The parser discards the caught `JSON.parse` error, whose text can quote the source; every member known, required ones present, types exact; every decoded string storable (no U+0000, well formed, so no two values can look alike as a replacement glyph); `title` 1-256 code points, no `\p{Cc}`; `head` and `base` match `/^[\x21-\x7e]{1,255}$/`, the rule pushes already have (T26). The parser has no cap of its own; every entry checks the cap first.
+- **`classify.ts` (`rest-write`):** content type (T27), cap, decode, parse, then `body: text` beside `body_sha256`. The content type must be one header by folded name whose raw lowercased name is exactly `content-type`, with the value `application/json`, optionally `; charset=utf-8` or `"utf-8"` with spaces and tabs only; anything else is the existing `content-type` refusal. `headerValues` does not change.
 - **`canonical.ts`, `rest` arm:** `body: z.string()` required, and one refinement that stops at the first failure: endpoint, byte length at most the cap, `sha256(utf8(body)) === body_sha256`, parse not null. The builder, `isHashableAction` and `readStoredApproval` all pass through it. `CANONICAL_VERSION` stays 1.
-- **`render.ts`:** `renderVendView` builds `vend.body` from the parser and throws if it returns null; the emitter reports that, and a stored row reads `unverifiable`. Nothing is stored in decoded form.
+- **`render.ts`:** `renderVendView` builds `vend.body` from the parser and throws a static message, with no `cause`, if it returns null; the emitter reports that, and a stored row reads `unverifiable`.
+- **`reattach.ts` (T28):** the view is built in its own small `try` just before the send; a throw reports `reattachFailed` and the loop continues, so one bad row cannot drop the live tool-call cards after it. The loop body is not re-indented, because battery rows anchor in this file. Nothing is stored in decoded form.
 
-What the card leaves out is JSON white space, escape spelling and member order. They change the fingerprint, not what GitHub receives as values.
+What the card leaves out is JSON white space, escape spelling and member order. They change the fingerprint, not what GitHub receives as values. Because of that, an agent can send the same content again after a Deny with one more space and get a new card, although the denied text promises an hour. True today; recorded, pinned by a test, and a flag-on blocker on #13946 (T29, P11).
 
 ### Refusals
 
 | Condition | Reason / subreason | Where |
 |---|---|---|
 | REST body over 64 KiB | `body-too-large` / `body-over-card-cap` | `classify.ts`; for bodies cut at the 3 MiB transport cap, `intercept.ts` step 3, route `rest-write`, only when the bytes received exceed 64 KiB (L10) |
-| Not UTF-8, BOM, not JSON, empty, not an object, duplicate, unknown or missing member, wrong type, control character or empty `title`, `head` or `base` | `invalid-action` / `body-not-showable` | `classify.ts` |
+| Not UTF-8, BOM, not JSON, empty, not an object, duplicate, unknown or missing member, wrong type, control character in `title`, non-ASCII or space in `head` or `base`, or an empty one | `invalid-action` / `body-not-showable` | `classify.ts` |
+| Content type not exactly JSON, or an underscore spelling of the header | `invalid-action` / `content-type`, as today | `classify.ts` |
 | An unreadable body (`complete: false`, small) | `body-too-large`, no subreason, as today | `intercept.ts` step 3 |
 | sha256 mismatch (cannot come from `classify`) | `invalid-action` | `canonicalizeVendAction`, both processes |
 
@@ -195,11 +211,11 @@ Every existing string stays byte-identical. PR-3e owns final wording; these are 
 | `bodyBlock.missing` | This card can't show what your agent asked to post, so it can't be approved here. Reload to try again. If this message stays, let the request expire and ask your agent again. |
 | `helper.bodyFingerprint` (drawn under the hash, as today) | An approval covers only a body with the fingerprint above. |
 | agent, `body-too-large` / `body-over-card-cap` | This request's JSON body is larger than 64 KiB, including JSON escaping, the most the Owner's approval card can show in full, so no new approval card was shown. The Owner's GitHub access was not used for this request. Tell the user. Shorten the text and ask again; do not split it into several requests unless the user asks. |
-| agent, `invalid-action` / `body-not-showable` | The Owner's approval card can show only a plain UTF-8 JSON object for this request, so no new approval card was shown. A pull request takes `title`, `head`, `base` and optionally `body`, `draft` and `maintainer_can_modify`; a comment takes `body` only. Each member may appear once, as text (true or false for `draft` and `maintainer_can_modify`). The Owner's GitHub access was not used for this request. Tell the user. If the request needs any other member, do not drop it and do not retry. Otherwise correct the request and retry once; if it is refused again, stop. |
+| agent, `invalid-action` / `body-not-showable` | The Owner's approval card can show only a plain UTF-8 JSON object for this request, so no new approval card was shown. A pull request takes `title`, `head`, `base` and optionally `body`, `draft` and `maintainer_can_modify`; a comment takes `body` only. Each member may appear once, as text (true or false for `draft` and `maintainer_can_modify`). `head` and `base` must be printable ASCII without spaces; if the branch's real name is not, do not retry. The Owner's GitHub access was not used for this request. Tell the user. If the request needs any other member, do not drop it and do not retry. Otherwise correct the request and retry once; if it is refused again, stop. |
 
-The CPO agreed every string above (P1, P4, P7). The intro's audience sentence must never become "only people who can open this repository" (L13).
+The CPO agreed every string above (P1, P4, P7, P10). The intro's audience sentence must never become "only people who can open this repository" (L13).
 
-**Coordination with PR-3e.** It may edit `lib/approval-copy.ts`, the copy deck, the DPIA memo and possibly the notice. This PR only adds keys and deck rows. For the memo, L7 applies: the first PR to merge takes section 17, frontmatter keys carry the issue number, and this PR owns every sentence about the REST body. Whoever merges second rebases. At the start of work, post one comment on #13618 that lists the new keys, the now-unused `helper.body`, and that #13872 blocks flag-on until this merges (C4, C6).
+**Coordination with PR-3e.** It may edit `lib/approval-copy.ts`, the copy deck, the DPIA memo and possibly the notice. This PR only adds keys and deck rows. For the memo, L7 applies: the first PR to merge takes section 17, frontmatter keys carry the issue number, and this PR owns every sentence about the REST body. Whoever merges second rebases. At the start of work, post one comment on #13618 that lists the new keys, the now-unused `helper.body`, that #13872 blocks flag-on until this merges, and that the existing text for an unreadable body names a wrong size and does not tell the user (C4, C6, L10).
 
 ## Files to Edit
 
@@ -207,7 +223,9 @@ Code, under `apps/web-platform/`:
 
 - `server/approval/canonical.ts`: `body` field, one refinement, endpoint key from the matcher, `isStorable` import, header comment
 - `server/approval/render.ts`: `VendView.body`, fingerprint helper key
-- `server/credential-broker/classify.ts`: cap, decode, parse, field, `Classification` subreasons
+- `server/approval/reattach.ts`: a per-row catch around the view (T28)
+- `lib/approval-card-state.ts`: `INVISIBLE_RE` gains `\p{Default_Ignorable_Code_Point}` (T25)
+- `server/credential-broker/classify.ts`: content type, cap, decode, parse, field, `Classification` subreasons
 - `server/credential-broker/intercept.ts`: step 3 subreason for a REST write
 - `server/credential-broker/vend-agent-text.ts`: two texts
 - `server/credential-broker/vend-audit-keys.ts`: two subreasons
@@ -219,7 +237,8 @@ Code, under `apps/web-platform/`:
 
 Tests, under `apps/web-platform/test/`:
 
-- `approval/`: `canonical-vend.test.ts`, `vend-view-completeness.test.tsx`, `wire-parity.test.ts`, `vend-card-emit.test.ts`, `copy-deck.test.ts`, `render-sink-scan.test.ts` (readers of `fields.body`), `hash-key.test.ts`, `landing-page.test.tsx`
+- `approval/`: `canonical-vend.test.ts`, `vend-view-completeness.test.tsx`, `wire-parity.test.ts`, `vend-card-emit.test.ts`, `copy-deck.test.ts`, `render-sink-scan.test.ts` (readers of `fields.body`), `hash-key.test.ts`, `landing-page.test.tsx`, `approval-card-state.test.ts` (every default-ignorable code point is marked), `reattach-vend-row.test.ts`, `reattach-redaction.test.ts`, `inbox-surfaces.test.tsx` (cost)
+- `ws-boundary.test.tsx` (a malformed frame with the marker)
 - `components/`: `approval-vend-card.test.tsx`, `approval-landing.test.tsx`
 - `credential-broker/`: `classify.test.ts`, `intercept.test.ts`, `vend-create.test.ts`, `vend-decision.test.ts`, `vend-agent-text.test.ts`, `vend-audit.test.ts` (pins the subreason list), `channel-deps.test.ts`, `session-scope.test.ts`, `dark-boundary.test.ts` and `transport-boundary.test.ts` (leaf pins), `b1-seam.test.ts`, `b11-notice-version.test.ts` (its drift row hard-codes `b11-v2`; it becomes `b11-v3`)
 - `credential-broker/conformance/`: `cases.ts`, `row-ids.test.ts`, `verdict-freeze.test.ts` (never `verdicts-87db69acd1.ts`)
@@ -243,6 +262,7 @@ Records:
 
 - `apps/web-platform/server/approval/vend-rest-body.ts`
 - `apps/web-platform/test/approval/vend-rest-body.test.ts`
+- `apps/web-platform/test/helpers/vend-rest-fixture.ts`: `restVend({ endpoint, bodyText })` returns `{ bytes, fields, bodyBytes }`; hashes the literal bytes with `node:crypto`, never serializes an object, never imports the leaf. Thirteen test files build REST fields by hand today, most with invented hashes, and all of those break
 - `apps/web-platform/test/credential-broker/vend-body-no-leak.test.ts`
 - `knowledge-base/legal/audits/2026-12-counsel-review-13872.md` (written by the CLO agent on the reviewed head)
 - `knowledge-base/product/design/approvals/vend-card-write-body.pen` and its screenshots (moved from this branch's `wireframes/` spec folder)
@@ -262,28 +282,35 @@ None. 103 open `code-review` issues were searched for ten of the planned paths.
 
 ### Phase 1: Failing tests first
 
-- `vend-rest-body.test.ts` with literal byte fixtures: every row of the "What the Owner sees" and "Refusals" tables, the cap and cap plus one, multi-byte text at the cap, a description that itself quotes JSON (`\"title\": \"x\"`) and must be accepted, a template without a member table (null, no throw), and a worst-case timing row (under 250 ms, a generous bound for a shared host).
-- Six named rule tests (T16), each fixture breaking exactly one rule: sha256 equality, closed member set, duplicate count, storable decoded string, schema cap, fatal decoding. The storable-string test goes through `canonicalizeVendAction`, which has no storability check of its own. Each is driven red once by removing its rule; the result goes to `session-state.md`.
-- `canonical-vend.test.ts`: "a body field throws in both kinds" becomes: required on `rest`, still refused on `git-push`; a one-character change with the old sha256 throws; an unparsable body with a correct sha256 throws; tool-call hash vectors unchanged. The must-refuse path, method, host and query tests keep their names, take a valid body and also assert `isVendRestEndpoint(...) === false`, so the body rule cannot hide a battery mutant.
-- `vend-view-completeness.test.tsx`: each member changed alone changes the card; `body` joins the field-list pin.
+- `vend-rest-body.test.ts` with literal byte fixtures: every row of the "What the Owner sees" and "Refusals" tables, the cap and cap plus one, multi-byte text at the cap, a description that itself quotes JSON (`\"title\": \"x\"`) and must be accepted, a template without a member table (null, no throw), and worst-case timing rows (64 KiB of `\"` and of `\":`; the minimum of 3 runs under 2,000 ms, which the quadratic form still fails).
+- Named rule tests (T16), each fixture breaking exactly one rule at the entry point that isolates it, because the sha256 equality and the classifier hide the others:
+  - through `canonicalizeVendAction` with a matching hash: sha256 equality (a valid body with another body's hash), closed member set, duplicate count, storable string (`\u0000` and `\ud800` escapes in a comment `body`), schema cap (multi-byte text whose `.length` is under the cap and whose bytes are over it), required `body` (absent, with a valid hash);
+  - through `decodeVendRestBody` and `classifyRequest`, never the builder: fatal decoding (a bad byte inside a string) and the kept BOM.
+  The storable-string test goes through `canonicalizeVendAction`, which has no storability check of its own. Each is driven red once by removing its rule; the result goes to `session-state.md`.
+- `canonical-vend.test.ts`: "a body field throws in both kinds" becomes: required on `rest`, still refused on `git-push`; a one-character change with the old sha256 throws; an unparsable body with a correct sha256 throws; tool-call hash vectors unchanged. The must-refuse path, method, host and query tests keep their names, take a valid body for their endpoint, so the body rule cannot hide a battery mutant. Path and method rows also assert `isVendRestEndpoint(...) === false`; host, query and repository rows, for which it is true, are paired with a passing control. A tampered stored row is re-signed with `hmacActionTextWithKey`, so the schema and not the outer hash refuses it (cause `shape`).
+- `vend-view-completeness.test.tsx`: for each member, its label and new value appear in the `VendBody` region, and that region's text differs from the base. The fingerprint row is outside the region, because it changes with any member and would hide a lost one. Members come from the parsed maximal body; their count is pinned. `body` joins the field-list pin.
 
 ### Phase 2: Binding (parser, schema, classifier)
 
 - `vend-rest-body.ts`, `canonical.ts`, `classify.ts`, `intercept.ts` step 3, the two subreasons on both sides, the two agent texts.
-- Update every REST fixture to a valid body. In `conformance/cases.ts` (L10): row 19 keeps its ID and `pending` verdict with a valid 64 KiB body and says which cap; new refused rows for the old 3 MiB body, 64 KiB + 1 and a not-showable body; row 7a gains the subreason through `SUBREASON_SPLITS` (its `from` may be null); rows 7b, 19b and 20 keep null; row 46 gets a complete pull request body; rows 39a-39e keep `placeholder-position`, because step 3 runs first.
-- Run battery rows G1-CV1 to CV23 and G1-VC1 to VC5 locally; every one must still be killed.
+- Update every REST fixture to a valid body. In `conformance/cases.ts` (L10): row 19 keeps its ID and `pending` verdict with a valid 64 KiB body and says which cap; new refused rows for the old 3 MiB body, 64 KiB + 1 and a not-showable body; row 7a gains the subreason through `SUBREASON_SPLITS` (type widened to `readonly [string | null, string]`); rows 7b, 19b and 20 keep null; row 46 gets a complete pull request body; rows 39a-39e keep `placeholder-position`, because step 3 runs first.
+- Run `bash apps/web-platform/test/approval-guard1-mutation.test.sh --only '^G1-(CV|VC)[0-9]+-'` locally, and the rows anchored in `reattach.ts` (G1-F6, D4, KU2, WR20); every live row must still be killed.
 
 ### Phase 3: The card
 
 - `render.ts`, `lib/types.ts`, `lib/ws-zod-schemas.ts`, `lib/approval-copy.ts`, `VendBody`, the T12 guard (only for `vend.kind === "rest"`; a tool-call card keeps its render and its Approve).
 - Box: height at most `min(18rem, 50dvh)`, `overflow-y: auto`, no `overscroll-behavior: contain`, `tabIndex=0`, `role="region"`, an accessible label with the field name; the size line outside it; the block last in the bound area, outside any `aria-live` area. Tab order: box, Deny, Approve. The existing `broker_off` focus move stays.
-- Compare a rendered screenshot with the committed wireframe frames.
+- Every value uses `whitespace-pre-wrap [overflow-wrap:anywhere]`; `line` values also use `overflow-hidden` and `dir="auto"` in their own block, so stacked marks or right-to-left text cannot paint over another row.
+- The missing-content state feeds the existing `approveHidden`, with the lines and order of P8.
+- Browser check, because the component test DOM does no layout: at 390 px and at desktop width, chat and landing, with a long body, one unbroken token and a title of stacked marks, record `clientHeight`, `scrollHeight > clientHeight`, `scrollTop` moving on End, no sideways page overflow, and the size line and buttons in view. Compare the screenshots with the committed wireframe frames.
 
 ### Phase 4: No leak, retention, cost
 
-- `vend-body-no-leak.test.ts`: a marker in every member at once, driven through one create, one RPC error whose message and details contain it, one render or send failure, and a table of refusals. Absent from every pino line at every level, Sentry event, audit line, push, email, stored and enriched inbox title, `inbox_list` result, agent text and dispatcher-to-hook frame. In the browser: a malformed card frame that holds the marker is dropped, and the Sentry payload does not contain it. Positive control: the marker is in the card frame.
+- `vend-body-no-leak.test.ts`: a marker in every member at once, driven through one create, one RPC error whose message and details contain it, one render or send failure, a table of refusals (one malformed body that holds the marker, since V8 parse errors can quote it), one `listLive` over a row that holds it, and `reemitLiveApprovals` for another member. Absent from every pino line at every level, Sentry event, audit line, push, email, stored and enriched inbox title, `inbox_list` result, agent text and dispatcher-to-hook frame. In the browser: a malformed card frame that holds the marker is dropped, and the Sentry payload does not contain it. Positive control: the marker is in the card frame. Push, email, stored title and `inbox_list` never receive the action, so there the fake service client returns the marker row and the test asserts it is not read. Extends the harness of `channel-deps.test.ts` ("must-not-cross-wire") and the real logger and Sentry client of `vend-breadcrumb.test.ts`; the browser half lives in `ws-boundary.test.tsx`.
 - Sweep and erasure on a row that holds a body.
-- `enrichApprovalInboxRows` timed with 100 rows of 64 KiB: record the figure, assert only 10 s. Over 250 ms adds an item to #13946 (T22).
+- `reattach-vend-row.test.ts`: a vend row whose render throws, followed by an `email_send` row that is still sent; the report holds no marker.
+- The same members with different white space give a different hash (pins T29).
+- `enrichApprovalInboxRows` timed with 100 rows of 64 KiB, built before the clock starts, 30 s test timeout: record the figure, assert all 100 titles were enriched and only then 10 s. Over 250 ms adds an item to #13946 (T22).
 
 ### Phase 5: Records
 
@@ -297,11 +324,11 @@ None. 103 open `code-review` issues were searched for ten of the planned paths.
 - CLO attestation on the reviewed head.
 - Flag check: `FLAG_CREDENTIAL_BROKER=0` in dev and prd, zero Flagsmith overrides (read-only).
 - Write the red-drive results, the inbox figure, the flag check, the run URL and the attestation path to `session-state.md`, from which `ship` fills the PR body.
-- Add the pre-flag-on items to #13946: battery rows for the body rules (T16), the version and rollback rule (T20), the notice count with v2 for anyone holding v1 (L12), the two published `b11-v1` pointers (L11), the agent prompt gap (T15), and the inbox cost if it applies.
+- Add the pre-flag-on items to #13946: battery rows for the body rules (T16), the version and rollback rule (T20), the notice count with v2 for anyone holding v1 (L12), the two published `b11-v1` pointers (L11), the agent prompt gap (T15), the promise after a Deny (T29, P11: a blocker), the unreadable-body text (L10), and the inbox cost if it applies.
 
 ## Production effects
 
-- **Writes on or after merge: none other than the merge and its normal web deploy.** No migration, flag, Doppler or Terraform change. `canonical_action` is checked only as a jsonb object (migration 198), and `b11-v2` satisfies the existing CHECK of migration 202. No planned file matches the path filters of the Sentry or infrastructure apply workflows, and none is under `plugins/soleur/`, so no plugin release starts (T16).
+- **Writes on or after merge: none other than the merge and its normal web deploy.** Two workflows match a planned file: `web-platform-release.yml` (the normal deploy; its migrate step has nothing new) and `infra-validation.yml` (tests only). No migration, flag, Doppler or Terraform change. `canonical_action` is checked only as a jsonb object (migration 198), and `b11-v2` satisfies the existing CHECK of migration 202. No planned file matches the path filters of the Sentry or infrastructure apply workflows, and none is under `plugins/soleur/`, so no plugin release starts (T16).
 - **Production reads before merge:** the flag check only. The notice count moved to the flag-on list (L12); the REST-row count was cut (T23).
 
 ## Alternative Approaches Considered
@@ -325,12 +352,12 @@ None. No new resource, host, secret or vendor.
 
 No new ADR (T8). Amend in this PR:
 
-- **ADR-309, addendum (Ref #13872):** the vend's REST action carries the exact body text beside its sha256, equality is part of the schema, and a body the card cannot show whole is refused. Supersedes "`body_sha256` and no body" (2026-11-29 addendum). Records the version and rollback rule (T20) and the accepted residuals: T6, P6, the pre-deploy tab, and that the card omits JSON white space, escape spelling and member order.
+- **ADR-309, addendum (Ref #13872):** the vend's REST action carries the exact body text beside its sha256, equality is part of the schema, and a body the card cannot show whole is refused. Supersedes "`body_sha256` and no body" (2026-11-19 addendum). Records the version and rollback rule (T20) and the accepted residuals: T6, P6, P9, T29, the pre-deploy tab, and that the card omits JSON white space, escape spelling and member order.
 - **ADR-325, amendment:** the `createVend` frame now carries REST body text from the hook to the dispatcher; nothing carries it back. The 2026-12-15 item that names the notice version gets a marker.
 
 ### C4 views
 
-All three model files were read for the approval path. The Owner (`founder`), GitHub, the `approvalStore`, `egressHook` and `egressInjector` elements and their edges are modelled, and no actor, system, store or edge is added. Edits: the `egressHook` description (what `createVend` carries), the `approvalStore` description (it still says eight gated tools only; add that a vend REST row holds the write's text), and the `b11-v1` token in the `views.c4` dynamic step. Regenerate `model.likec4.json` and run the two C4 tests.
+All three model files were read for the approval path. The Owner (`founder`), GitHub, the `approvalStore`, `egressHook` and `egressInjector` elements and their edges are modelled, and no actor, system, store or edge is added. Edits: the `egressHook` description (what `createVend` carries), the `approvalStore` description (it still says eight gated tools only; add that a vend REST row holds the write's text), and the `b11-v1` token in the `views.c4` dynamic step. Regenerate `model.likec4.json` and run `c4-code-syntax.test.ts` and `c4-render.test.ts`.
 
 ### Sequencing
 
@@ -347,7 +374,7 @@ Artifact and vector pairs for `soleur:engineering:review:user-impact-reviewer`:
 
 - chat card, long text cut without saying so: the size line and the box tests
 - landing page, content missing: the T12 guard
-- refusal the Owner never hears about: the agent texts tell the user on the first refusal
+- refusal the Owner never hears about: the two new agent texts tell the user on the first refusal. The existing text for an unreadable small body does not, and names the wrong size; it is recorded, not changed here (L10, AC12)
 - text in telemetry: `vend-body-no-leak.test.ts`
 - text in the inbox row or a notification: the same test
 
@@ -408,14 +435,16 @@ In-surface probe for the blind surface (the per-session hook): the refusal is em
 | 1 | drop the sha256 equality refinement | RED |
 | 2 | accept an unknown member (open the closed set) | RED |
 | 3 | drop the duplicate-key count | RED |
-| 4 | drop the storable check on decoded strings | RED |
+| 4 | drop the storable check on decoded strings (comment body) | RED |
 | 5 | drop the byte cap in the schema | RED |
-| 6 | `fatal: true` becomes `false` in the decoder | RED |
+| 6 | `fatal: true` or `ignoreBOM: true` becomes `false` in the decoder | RED |
 | 7 | `renderVendView` skips the last entry after a compliant first (second member lost) | RED |
 | 8 | the completeness test's member list is emptied (own dispatch: it must report a count of zero as a failure) | RED |
-| 9 | make `body` optional in the schema | RED |
+| 9 | make `body` optional in the schema and skip the refinement when it is absent | RED |
+| 10 | drop `\p{Default_Ignorable_Code_Point}` from `INVISIBLE_RE` | RED |
+| 11 | accept a `Content_Type` header for a REST write | RED |
 
-All nine are driven once by hand at work time and recorded in `session-state.md`. Rows 1-6 each have a named unit test (T16); battery rows for them are a pre-flag-on item on #13946.
+All eleven are driven once by hand at work time and recorded in `session-state.md`. Rows 1-6 and 9 each have a named unit test at the entry point given in Phase 1 (T16); battery rows for them are a pre-flag-on item on #13946.
 
 **Harness rows.** Suite edit that must go RED: build the fixtures with `JSON.stringify` of a parsed object instead of literal bytes (the duplicate-key and escape cases vanish, and the case-count pin fails). Must-PASS inputs that are not the canonical one: a body with legal white space between tokens, `\u003c` escapes and a different member order; a comment in Arabic and one with emoji.
 
@@ -459,7 +488,7 @@ No new store and no new connection: the text joins `approval_request` in Supabas
 ### Engineering
 
 **Status:** reviewed
-**Assessment:** see Rulings (T1-T23).
+**Assessment:** see Rulings (T1-T30).
 
 ### Product/UX Gate
 
@@ -502,7 +531,9 @@ No new store and no new connection: the text joins `approval_request` in Supabas
 | No-leak, retention and inbox-cost tests (Phase 4) | — | inferred — justification: merge conditions 1 and 6 of the CLO ruling that ask 6 required, and CTO T22 |
 | DPIA memo, notice v2, LIA, register, posture, attestation | ask 6 | asked |
 | ADR-309 and ADR-325 addenda, C4 | — | inferred — justification: `wg-architecture-decision-is-a-plan-deliverable`; the recorded "no body" would be false |
-| Six rule tests and the Guard 1 re-run | ask 5 | asked |
+| Rule tests and the Guard 1 re-run | ask 5 | asked |
+| `INVISIBLE_RE` fix, content-type tightening (T25, T27) | asks 3, 5 | asked |
+| Per-row catch in `reattach.ts` (T28) | — | inferred — justification: this change adds a throw to a loop that also serves live tool-call cards |
 | Runbook line, #13946 items | — | inferred — justification: the runbook lists which refusals page, and the flag-on conditions of T15, T16, T20, L11 and L12 need one place |
 | Copy deck rows, #13618 comment | ask 7 | asked |
 | Wireframe | — | inferred — justification: `wg-ui-feature-requires-pen-wireframe` |
@@ -518,28 +549,28 @@ No new store and no new connection: the text joins `approval_request` in Supabas
 
 ### Functional
 
-- [ ] AC1. A pull request card and a comment card show every member of the request body by name, on the chat card and on the landing page.
-- [ ] AC2. `fields.body` is required on `rest`, refused on `git-push`, and refused unless its sha256 equals `body_sha256`; a stored row with a changed body reads `unverifiable`.
-- [ ] AC3. Changing any one member of the body changes the rendered card (completeness test, with a pinned member count).
-- [ ] AC4. Every row of the Refusals table refuses with its reason and subreason, with zero approval reads, RPCs, rows and cards.
-- [ ] AC5. The cap holds at 65,536 bytes and refuses 65,537 in the classifier and in the schema, without parsing the oversized text; the worst-case body at the cap crosses the channel and the channel stays open.
-- [ ] AC6. The box is always bounded and keyboard-scrollable, the size line is always present and correct (one long line, 500 blank lines then text, singular forms), and the whole text is in the DOM.
-- [ ] AC7. HTML, markdown, link and image text creates no element and no request; bidi, zero-width and control characters show as codes.
+- [ ] AC1. A pull request card and a comment card show every member of the request body by name, on the chat card (`approval-vend-card.test.tsx`) and on the landing page (`approval-landing.test.tsx`).
+- [ ] AC2. `fields.body` is required on `rest`, refused on `git-push`, and refused unless its sha256 equals `body_sha256`; a stored row with a changed body reads `unverifiable`, also when its outer hash is recomputed (`canonical-vend.test.ts`, `reattach-vend-row.test.ts`).
+- [ ] AC3. Changing any one member of the body changes the rendered card inside the `VendBody` region (`vend-view-completeness.test.tsx`, with a pinned member count).
+- [ ] AC4. Every row of the Refusals table refuses with its reason and subreason, with zero approval reads, RPCs, rows and cards (`classify`, `intercept` and `channel-deps` tests).
+- [ ] AC5. The cap holds at 65,536 bytes and refuses 65,537 in the classifier and in the schema, without parsing the oversized text (a spy on `JSON.parse`); the worst-case body at the cap crosses the channel and the channel stays open.
+- [ ] AC6. Component test: the size line is always present, outside the box and correct (one long line, 500 blank lines then text, singular forms), the whole text is in the DOM, and the box has its role, label, tab stop and height classes. Browser check of Phase 3: the box is bounded, scrolls to its last line by keyboard at 390 px and desktop, and nothing overflows sideways.
+- [ ] AC7. HTML, markdown, link and image text creates no element and no request; bidi, zero-width, control and every other default-ignorable character shows as a code (all code points walked in `approval-card-state.test.ts`).
 - [ ] AC8. Description absent, empty and the word "none" render as three different structures; an unset Draft or Let maintainers edit says "Not set. GitHub decides."; an empty comment says so; text typed to equal a fixed sentence renders in the box. The account helper shows when `head` contains `:` and not otherwise; the pull-request sentence shows on pull requests only.
-- [ ] AC9. A pending `rest` view without `vend.body` draws no Approve on either layout, keeps Deny, and says why; a stored REST row without a body reads `unverifiable` with no Approve; a `git-push` view never carries `vend.body`; a tool-call card renders and approves as before.
-- [ ] AC10. A viewer who is neither Owner nor requester receives no content.
+- [ ] AC9. A pending `rest` view without `vend.body` draws no Approve on either layout, keeps Deny, and says why; a stored REST row without a body reads `unverifiable` with no Approve; a `git-push` view never carries `vend.body`; a tool-call card renders and approves as before; the missing-content card follows P8 in each combination with `broker_off`, approving unavailable and stale.
+- [ ] AC10. A viewer who is neither Owner nor requester receives no content (`reattach-redaction.test.ts`); one failing row does not stop the cards after it (`reattach-vend-row.test.ts`).
 
 ### Non-functional
 
 - [ ] AC11. The no-leak test passes with its positive control; sweep and account erasure clear a row that holds a body.
 - [ ] AC12. Every existing string is unchanged: `git diff -U0 origin/main...HEAD -- apps/web-platform/lib/approval-copy.ts | grep -E '^-' | grep -vE '^--- (a/|/dev/null)'` prints nothing, and the existing agent-text pins in `vend-agent-text.test.ts` pass unedited. Every new string equals its copy deck row (`copy-deck.test.ts`), and #13618 has a comment that lists them.
-- [ ] AC13. Each of the six rule tests went red when its rule was removed; battery rows G1-CV1 to CV23 and G1-VC1 to VC5 are still killed; `verdicts-87db69acd1.ts` has no diff.
-- [ ] AC14. Notice `b11-v2`, `B11_NOTICE_VERSION` and the pin test agree; the DPIA memo has its new section and markers; ADR-309, ADR-325 and C4 are amended and the two C4 tests pass; `git diff --name-only origin/main...HEAD -- docs/legal plugins .github apps/web-platform/supabase/migrations` prints nothing.
-- [ ] AC15. The PR body records: flag 0 in dev and prd with zero overrides, the inbox figure, the green `egress-chain-measure.yml` run on the reviewed head, the CLO attestation, the reload note for open tabs, the items added to #13946 and #13618, and `Closes #13872`, `Ref #11637`, `Ref #13618`.
+- [ ] AC13. Each of the eleven Guard 1 and five Guard 2 mutations went red; every live battery row G1-CV, G1-VC and those anchored in `reattach.ts` is still killed; `verdicts-87db69acd1.ts` has no diff.
+- [ ] AC14. Notice `b11-v2`, `B11_NOTICE_VERSION` and the pin test agree; the DPIA memo has its new section and markers; ADR-309, ADR-325 and C4 are amended and `c4-code-syntax.test.ts` and `c4-render.test.ts` pass; `git diff --name-only origin/main...HEAD -- docs/legal plugins .github apps/web-platform/supabase/migrations` prints nothing.
+- [ ] AC15. The PR body records: flag 0 in dev and prd with zero overrides, the inbox figure, the green `egress-chain-measure.yml` run on the reviewed head, the CLO attestation, the reload note for open tabs, that live tool-call cards now mark 3,741 more invisible characters, the items added to #13946 and #13618, and `Closes #13872`, `Ref #11637`, `Ref #13618`.
 
 ## Test Scenarios
 
-- (unit) Given `{"title":"t","head":"f","base":"main","body":"a","\u0062ody":"b"}`, when classified, then `invalid-action` / `body-not-showable` and no dep is called.
+- (unit) Given `{"title":"t","head":"f","base":"main","body":"a","\u0062ody":"b"}`, when classified, then `invalid-action` / `body-not-showable` and no approval dep (list, consume, create) is called.
 - (unit) Given a comment of 65,536 bytes of JSON in one line, when rendered, then one box, one size line, the full text in the DOM.
 - (unit) Given a comment with U+202E and `<script>`, when rendered, then `<U+202E>` and the literal tag are visible and no element is created.
 - (unit) Given a stored row whose `body` was changed by one character, when read, then `unverifiable` and no Approve.
@@ -553,6 +584,9 @@ No new store and no new connection: the text joins `approval_request` in Supabas
 | Risk | Mitigation |
 |---|---|
 | GitHub acts on something in the body that the card does not show | Closed member set; unknown members refused; if evidence appears, add the raw text (T4 dissent) |
+| A pull request from a branch with a non-ASCII name is refused | Accepted (T26): pushes already refuse such a ref; the agent is told not to retry |
+| Marking more invisible characters touches live cards | It can only reveal more; none of the code points is ordinary text; existing "left untouched" tests stay green (T25) |
+| Homoglyphs, wide spaces and right-to-left prose in a title or text | Accepted residuals, like T6 |
 | Legitimate long pull requests are refused | 64 KiB is the order of size of GitHub's own limit, and the agent is told to shorten. Raising the cap needs a larger channel frame, so it goes back to the CTO |
 | `gh api -f draft=true` sends the string "true" | Refused with a text that names the expected type |
 | PR-3e merges first and touches the same memo or deck | Rules in the coordination paragraph; rebase, then re-run copy and version tests |
