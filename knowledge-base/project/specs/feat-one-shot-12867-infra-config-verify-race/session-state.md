@@ -58,6 +58,12 @@ Not taken here: the `reevaluate_when` text of the two connection rows and an ADR
 ## QA and Compound
 
 - QA skipped by rule: the plan's test scenarios are plain Given/When/Then with no browser or API step. The suite, the mutation battery and the race loop cover them.
-- Affected gate at 45af19b4fa: RC=1, not a pass. The one red suite was `tests/scripts/scratch-residue` (leaf `sh-ship-unpushed`, rc=124 at the 240 s limit), then the runner reached its own 40-minute limit with about 70 of 228 suites run. Rerun by itself at load 36 to 57: the same leaf, the same rc=124, every row passing until it was stopped. Known flake #14644. CI's required `test` check at ready is the deciding run.
+- Affected gate at 45af19b4fa: RC=1, not a pass. The one red suite was `tests/scripts/scratch-residue` (leaf `sh-ship-unpushed`, rc=124 at the 240 s limit), then the runner reached its own 40-minute limit with about 70 of 228 suites run. Rerun by itself at load 36 to 57: the same leaf, the same rc=124, every row passing until it was stopped. Known flake #14644. A third run of that leaf alone passed: 279 of 279 rows in 145 s. CI's required `test` check at ready is the deciding run.
 - Learning: `knowledge-base/project/learnings/test-failures/2026-12-26-a-suite-inherited-the-scripts-fixed-tmp-default-and-raced-its-own-copy.md`. Routed one bullet each to `work-test-harness-sharp-edges.md` and the `git-history-analyzer` agent. Nothing added to `AGENTS.rules.md` (budget at WARN) or the constitution.
 - Archival of this folder and the plan is left to ship Phase 6.45, because ship still reads `decision-challenges.md` here.
+
+## Ship Phase
+
+- Preflight at ca07fbea52: no failure. The plan's discoverability command printed `1` in the sandbox; dev and prod use different databases; no founder-stated check exists.
+- Formatter and linter gate: PASS for both projects.
+- Technical-ruling gate: PASS after rows D4 and D6 were put in the required shape; the rulings did not change.
