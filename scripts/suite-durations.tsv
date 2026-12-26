@@ -888,10 +888,12 @@ tests/scripts/weakness-miner	7386	measured
 tests/scripts/web-host-birth-gate	1905	measured
 tests/scripts/web-host-replace-gate	6236	measured
 tests/scripts/web-platform-plan-time-data	991	measured
+tests/scripts/web1-host-quiesce-workflow	1723	floor
 tests/scripts/web1-hostkey-gate	1723	floor
 tests/scripts/web1-hostkey-workflow	1723	floor
 tests/scripts/web1-mgmt-failover-gate	1723	floor
 tests/scripts/web1-mgmt-failover-workflow	1723	floor
+tests/scripts/web1-quiesce-gate	1723	floor
 tests/scripts/workspaces-luks-cutover-gate	910	measured
 tests/scripts/workspaces-luks-recut-gate	1288	measured
 tests/scripts/write-known-hosts	583	measured

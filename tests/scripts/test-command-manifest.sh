@@ -42,7 +42,7 @@ _cm_floor() {
   local rc="${_cm_rc:-0}"
   assert_fixture_dir "$TMPD"
   rm -rf -- "$TMPD"
-  MIN_CASES=107
+  MIN_CASES=148
   if [[ "$rc" -eq 0 && $((PASS + FAIL)) -ne "$CASES" ]]; then
     printf 'test-command-manifest: FAIL (counter conservation violated: PASS=%d FAIL=%d CASES=%d)\n' "$PASS" "$FAIL" "$CASES" >&2
     exit 1
@@ -813,6 +813,321 @@ d_hkc_bfp=$(python3 -I "$CM_PY" digest "$TMPD/m_hkc_badfp.json")
 assert_cm_reject "HK-4m: invalid expected_fingerprint_sha256 rejected" "semantic_allowlist" \
   grade "$TMPD/m_hkc_badfp.json" --expected-sha256 "$d_hkc_bfp" --phase HOSTKEY_CAPTURE --expected-kind hostkey_verify --now "$NOW_FRESH"
 
+echo "=== 4c. Q4 (host_quiesce) & Q1/Q2/Q3/F/R/IDENTITY_ATTEST/VERIFY/LB_REPOINT/RESTORE/POST_RELEASE_VERIFY ==="
+
+B2_SHA="1212121212121212121212121212121212121212121212121212121212121212"
+B1_SHA="1313131313131313131313131313131313131313131313131313131313131313"
+B3_SHA="1414141414141414141414141414141414141414141414141414141414141414"
+B4_SHA="1515151515151515151515151515151515151515151515151515151515151515"
+Q4_EXIT_SHA="1616161616161616161616161616161616161616161616161616161616161616"
+F_UNASS_SHA="1717171717171717171717171717171717171717171717171717171717171717"
+W1_KEY='web-1'
+
+jq -n --arg b2 "$B2_SHA" --arg w1 "$W1_KEY" \
+  '{b2: {bundle_sha256: $b2}, q4: {expected_host: $w1, provider_status: "off"}}' > "$TMPD/q4_evidence.json"
+Q4_EV_SHA=$(python3 -I "$CM_PY" canonicalize "$TMPD/q4_evidence.json" | sha256sum | awk '{print $1}')
+
+jq -n \
+  --arg commit "$COMMIT_SHA" \
+  --arg wf "$WF_SHA" \
+  --arg b2 "$B2_SHA" \
+  --arg ev "$Q4_EV_SHA" \
+  --arg w1 "$W1_KEY" \
+  '{
+    schema_version: "soleur.command_manifest.v1",
+    phase: "Q4",
+    command_index: 8,
+    command: {
+      kind: "host_quiesce",
+      workflow: ".github/workflows/web1-host-quiesce.yml",
+      ref: "refs/heads/main",
+      commit_sha: $commit,
+      inputs: {
+        stage: "q4_offhost_verify",
+        b2_bundle_sha256: $b2,
+        expected_host: $w1,
+        require_actual_off: true,
+        allow_direct_argv: false
+      },
+      targets: [],
+      saved_plan_sha256: null,
+      secret_refs: []
+    },
+    identity: {
+      identity_phase: "existing",
+      old_server_id: "200000001",
+      new_server_id: null,
+      computed_server_ref: null,
+      config_sha: $commit,
+      workflow_sha256: $wf,
+      rendered_template_sha256: null,
+      app_image_digest: null,
+      hetzner_image_id: null,
+      provider_pins: {hcloud: "1.63.0"}
+    },
+    evidence_bundle: {
+      bundle_id: "q4-quiesce-20261226-01",
+      bundle_sha256: $ev,
+      collected_at: "2026-12-23T14:00:00Z",
+      valid_until: "2026-12-23T18:00:00Z"
+    },
+    parent_run_id: null,
+    prior_run_id: null,
+    prior_attestation_sha256: null
+  }' > "$TMPD/manifest_q4.json"
+
+jq '{prior_attestation_sha256, prior_run_id, parent_run_id, evidence_bundle, identity, command, command_index, phase, schema_version}' \
+  "$TMPD/manifest_q4.json" > "$TMPD/manifest_q4_perm.json"
+d_q4_1=$(python3 -I "$CM_PY" digest "$TMPD/manifest_q4.json" 2>/dev/null || true)
+d_q4_2=$(python3 -I "$CM_PY" digest "$TMPD/manifest_q4_perm.json" 2>/dev/null || true)
+CASES=$((CASES + 1))
+if [[ "$d_q4_1" =~ ^[0-9a-f]{64}$ && "$d_q4_1" == "$d_q4_2" ]]; then
+  pass "Q4-1a: Q4 host_quiesce digest is 64-hex and invariant under key-order permutation"
+else
+  fail "Q4-1a: digest invalid or mismatch (d1='$d_q4_1' d2='$d_q4_2')"
+fi
+
+rc=0
+out=$(python3 -I "$CM_PY" grade "$TMPD/manifest_q4.json" \
+  --expected-sha256 "$d_q4_1" --phase Q4 --expected-kind host_quiesce \
+  --commit-sha "$COMMIT_SHA" --workflow-sha256 "$WF_SHA" \
+  --evidence-file "$TMPD/q4_evidence.json" --now "$NOW_FRESH" 2>&1) || rc=$?
+CASES=$((CASES + 1))
+if [[ "$rc" -eq 0 && "$out" == *"PASS phase=Q4"* ]]; then
+  pass "Q4-1b: Q4 full grade passes with --expected-kind host_quiesce and --evidence-file"
+else
+  fail "Q4-1b: expected PASS, got rc=$rc out='$out'"
+fi
+
+jq '.command.inputs.stage = "pre_quiesce_verify"' "$TMPD/manifest_q4.json" > "$TMPD/manifest_q4_pre.json"
+d_q4_pre=$(python3 -I "$CM_PY" digest "$TMPD/manifest_q4_pre.json" 2>/dev/null || true)
+rc=0
+out=$(python3 -I "$CM_PY" grade "$TMPD/manifest_q4_pre.json" \
+  --expected-sha256 "$d_q4_pre" --phase Q4 --expected-kind host_quiesce \
+  --evidence-file "$TMPD/q4_evidence.json" --now "$NOW_FRESH" 2>&1) || rc=$?
+CASES=$((CASES + 1))
+if [[ "$rc" -eq 0 && "$out" == *"PASS phase=Q4"* ]]; then
+  pass "Q4-1c: Q4 stage=pre_quiesce_verify passes"
+else
+  fail "Q4-1c: expected PASS, got rc=$rc out='$out'"
+fi
+
+# Cross-kind isolation for host_quiesce
+assert_cm_reject "Q4-2a: host_quiesce rejected when --expected-kind terraform_saved_plan_apply" "command_kind_mismatch" \
+  grade "$TMPD/manifest_q4.json" --expected-sha256 "$d_q4_1" --phase Q4 --expected-kind terraform_saved_plan_apply --now "$NOW_FRESH"
+assert_cm_reject "Q4-2b: host_quiesce rejected when --expected-kind readback_verify" "command_kind_mismatch" \
+  grade "$TMPD/manifest_q4.json" --expected-sha256 "$d_q4_1" --phase Q4 --expected-kind readback_verify --now "$NOW_FRESH"
+assert_cm_reject "Q4-2c: host_quiesce rejected when --expected-kind hostkey_verify" "command_kind_mismatch" \
+  grade "$TMPD/manifest_q4.json" --expected-sha256 "$d_q4_1" --phase Q4 --expected-kind hostkey_verify --now "$NOW_FRESH"
+assert_cm_reject "Q4-2d: host_quiesce rejected when plan hashes supplied" "command_kind_mismatch" \
+  grade "$TMPD/manifest_q4.json" --expected-sha256 "$d_q4_1" --phase Q4 --expected-kind host_quiesce \
+  --graded-plan-sha256 "$PLAN_SHA" --applied-plan-sha256 "$PLAN_SHA" --now "$NOW_FRESH"
+assert_cm_reject "Q4-2e: terraform_saved_plan_apply rejected when --expected-kind host_quiesce" "command_kind_mismatch" \
+  grade "$TMPD/manifest_deploy.json" --expected-sha256 "$d1" --phase MGMT_DEPLOY --expected-kind host_quiesce --now "$NOW_FRESH"
+assert_cm_reject "Q4-2f: readback_verify rejected when --expected-kind host_quiesce" "command_kind_mismatch" \
+  grade "$TMPD/m_rb_ok.json" --expected-sha256 "$d_rbo" --phase MGMT_DEPLOY --expected-kind host_quiesce --now "$NOW_FRESH"
+assert_cm_reject "Q4-2g: hostkey_verify rejected when --expected-kind host_quiesce" "command_kind_mismatch" \
+  grade "$TMPD/manifest_hk_prep.json" --expected-sha256 "$d_hkp1" --phase HOSTKEY_PREP --expected-kind host_quiesce --now "$NOW_FRESH"
+
+# Q4 semantic allowlist & evidence cross-binding rejections
+jq '.command.inputs.allow_direct_argv = true' "$TMPD/manifest_q4.json" > "$TMPD/m_q4_argv.json"
+d_q4_argv=$(python3 -I "$CM_PY" digest "$TMPD/m_q4_argv.json" 2>/dev/null || echo "$PLAN_SHA")
+assert_cm_reject "Q4-3a: Q4 allow_direct_argv=true rejected" "semantic_allowlist" \
+  grade "$TMPD/m_q4_argv.json" --expected-sha256 "$d_q4_argv" --phase Q4 --expected-kind host_quiesce --now "$NOW_FRESH"
+
+jq '.command.inputs.require_actual_off = false' "$TMPD/manifest_q4.json" > "$TMPD/m_q4_off.json"
+d_q4_off=$(python3 -I "$CM_PY" digest "$TMPD/m_q4_off.json" 2>/dev/null || echo "$PLAN_SHA")
+assert_cm_reject "Q4-3b: Q4 require_actual_off=false rejected" "semantic_allowlist" \
+  grade "$TMPD/m_q4_off.json" --expected-sha256 "$d_q4_off" --phase Q4 --expected-kind host_quiesce --now "$NOW_FRESH"
+
+jq --arg ev "$Q4_EV_SHA" '.command.inputs.b2_bundle_sha256 = $ev' "$TMPD/manifest_q4.json" > "$TMPD/m_q4_reuse.json"
+d_q4_reuse=$(python3 -I "$CM_PY" digest "$TMPD/m_q4_reuse.json" 2>/dev/null || echo "$PLAN_SHA")
+assert_cm_reject "Q4-3c: Q4 b2_bundle_sha256 == evidence_bundle.bundle_sha256 rejected (non-reuse)" "semantic_allowlist" \
+  grade "$TMPD/m_q4_reuse.json" --expected-sha256 "$d_q4_reuse" --phase Q4 --expected-kind host_quiesce --now "$NOW_FRESH"
+
+jq '.command.targets = ["hcloud_volume_attachment.workspaces_luks"]' "$TMPD/manifest_q4.json" > "$TMPD/m_q4_tgt.json"
+d_q4_tgt=$(python3 -I "$CM_PY" digest "$TMPD/m_q4_tgt.json" 2>/dev/null || echo "$PLAN_SHA")
+assert_cm_reject "Q4-3d: Q4 non-empty targets rejected" "semantic_allowlist" \
+  grade "$TMPD/m_q4_tgt.json" --expected-sha256 "$d_q4_tgt" --phase Q4 --expected-kind host_quiesce --now "$NOW_FRESH"
+
+jq '.command.secret_refs = ["DOPPLER_TOKEN"]' "$TMPD/manifest_q4.json" > "$TMPD/m_q4_sec.json"
+d_q4_sec=$(python3 -I "$CM_PY" digest "$TMPD/m_q4_sec.json" 2>/dev/null || echo "$PLAN_SHA")
+assert_cm_reject "Q4-3e: Q4 non-empty secret_refs rejected" "semantic_allowlist" \
+  grade "$TMPD/m_q4_sec.json" --expected-sha256 "$d_q4_sec" --phase Q4 --expected-kind host_quiesce --now "$NOW_FRESH"
+
+jq --arg b1 "$B1_SHA" '.b2.bundle_sha256 = $b1' "$TMPD/q4_evidence.json" > "$TMPD/q4_ev_badb2.json"
+Q4_BADB2_SHA=$(python3 -I "$CM_PY" canonicalize "$TMPD/q4_ev_badb2.json" | sha256sum | awk '{print $1}')
+jq --arg ev "$Q4_BADB2_SHA" '.evidence_bundle.bundle_sha256 = $ev' "$TMPD/manifest_q4.json" > "$TMPD/m_q4_badb2.json"
+d_q4_badb2=$(python3 -I "$CM_PY" digest "$TMPD/m_q4_badb2.json" 2>/dev/null || echo "$PLAN_SHA")
+assert_cm_reject "Q4-3f: Q4 evidence b2.bundle_sha256 mismatch rejected even with valid bundle_sha256" "evidence_manifest_mismatch" \
+  grade "$TMPD/m_q4_badb2.json" --expected-sha256 "$d_q4_badb2" --phase Q4 --expected-kind host_quiesce \
+  --evidence-file "$TMPD/q4_ev_badb2.json" --now "$NOW_FRESH"
+
+jq '.q4.expected_host = "web-2"' "$TMPD/q4_evidence.json" > "$TMPD/q4_ev_badhost.json"
+Q4_BADH_SHA=$(python3 -I "$CM_PY" canonicalize "$TMPD/q4_ev_badhost.json" | sha256sum | awk '{print $1}')
+jq --arg ev "$Q4_BADH_SHA" '.evidence_bundle.bundle_sha256 = $ev' "$TMPD/manifest_q4.json" > "$TMPD/m_q4_badhost.json"
+d_q4_badhost=$(python3 -I "$CM_PY" digest "$TMPD/m_q4_badhost.json" 2>/dev/null || echo "$PLAN_SHA")
+assert_cm_reject "Q4-3g: Q4 evidence q4.expected_host mismatch rejected" "evidence_manifest_mismatch" \
+  grade "$TMPD/m_q4_badhost.json" --expected-sha256 "$d_q4_badhost" --phase Q4 --expected-kind host_quiesce \
+  --evidence-file "$TMPD/q4_ev_badhost.json" --now "$NOW_FRESH"
+
+# Readback phases: Q1, Q2, IDENTITY_ATTEST, VERIFY, POST_RELEASE_VERIFY
+jq --arg w1 "$W1_KEY" '.phase = "Q1" | .command_index = 5 | .command.kind = "readback_verify" | .command.inputs = {stage: "q1_freeze_readback", expected_host: $w1}' \
+  "$TMPD/manifest_q4.json" > "$TMPD/manifest_q1.json"
+d_q1=$(python3 -I "$CM_PY" digest "$TMPD/manifest_q1.json" 2>/dev/null || true)
+rc=0
+out=$(python3 -I "$CM_PY" grade "$TMPD/manifest_q1.json" --expected-sha256 "$d_q1" --phase Q1 --expected-kind readback_verify --now "$NOW_FRESH" 2>&1) || rc=$?
+CASES=$((CASES + 1))
+if [[ "$rc" -eq 0 && "$out" == *"PASS phase=Q1"* ]]; then pass "MP-1a: Q1 readback_verify passes"; else fail "MP-1a: rc=$rc out='$out'"; fi
+
+jq --arg w1 "$W1_KEY" '.phase = "Q2" | .command_index = 6 | .command.inputs = {stage: "q2_drain_readback", expected_host: $w1}' \
+  "$TMPD/manifest_q1.json" > "$TMPD/manifest_q2.json"
+d_q2=$(python3 -I "$CM_PY" digest "$TMPD/manifest_q2.json" 2>/dev/null || true)
+rc=0
+out=$(python3 -I "$CM_PY" grade "$TMPD/manifest_q2.json" --expected-sha256 "$d_q2" --phase Q2 --expected-kind readback_verify --now "$NOW_FRESH" 2>&1) || rc=$?
+CASES=$((CASES + 1))
+if [[ "$rc" -eq 0 && "$out" == *"PASS phase=Q2"* ]]; then pass "MP-1b: Q2 readback_verify passes"; else fail "MP-1b: rc=$rc out='$out'"; fi
+
+jq --arg w1 "$W1_KEY" --arg att "$ATT_SHA" --arg img "$IMG_DIGEST" --arg rend "$BUNDLE_SHA" \
+  '.phase = "IDENTITY_ATTEST" | .command_index = 11 | .command.workflow = ".github/workflows/web1-host-replace.yml" | .command.inputs = {stage: "identity_attest_readback", expected_host: $w1} | .identity.identity_phase = "post_create" | .identity.new_server_id = "200000002" | .identity.rendered_template_sha256 = $rend | .identity.app_image_digest = $img | .identity.hetzner_image_id = "300000001" | .prior_attestation_sha256 = $att' \
+  "$TMPD/manifest_q1.json" > "$TMPD/manifest_id_att.json"
+d_id_att=$(python3 -I "$CM_PY" digest "$TMPD/manifest_id_att.json" 2>/dev/null || true)
+rc=0
+out=$(python3 -I "$CM_PY" grade "$TMPD/manifest_id_att.json" --expected-sha256 "$d_id_att" --phase IDENTITY_ATTEST --expected-kind readback_verify --now "$NOW_FRESH" 2>&1) || rc=$?
+CASES=$((CASES + 1))
+if [[ "$rc" -eq 0 && "$out" == *"PASS phase=IDENTITY_ATTEST"* ]]; then pass "MP-1c: IDENTITY_ATTEST readback_verify passes"; else fail "MP-1c: rc=$rc out='$out'"; fi
+
+jq --arg w1 "$W1_KEY" '.phase = "VERIFY" | .command_index = 13 | .command.inputs = {stage: "post_r_verify", expected_host: $w1, boundary_name: "B3"}' \
+  "$TMPD/manifest_id_att.json" > "$TMPD/manifest_verify.json"
+d_ver=$(python3 -I "$CM_PY" digest "$TMPD/manifest_verify.json" 2>/dev/null || true)
+rc=0
+out=$(python3 -I "$CM_PY" grade "$TMPD/manifest_verify.json" --expected-sha256 "$d_ver" --phase VERIFY --expected-kind readback_verify --now "$NOW_FRESH" 2>&1) || rc=$?
+CASES=$((CASES + 1))
+if [[ "$rc" -eq 0 && "$out" == *"PASS phase=VERIFY"* ]]; then pass "MP-1d: VERIFY readback_verify (B3) passes"; else fail "MP-1d: rc=$rc out='$out'"; fi
+
+jq --arg w1 "$W1_KEY" '.phase = "POST_RELEASE_VERIFY" | .command_index = 19 | .command.inputs = {stage: "post_release_verify", expected_host: $w1, boundary_name: "B5"}' \
+  "$TMPD/manifest_id_att.json" > "$TMPD/manifest_post_rel.json"
+d_prv=$(python3 -I "$CM_PY" digest "$TMPD/manifest_post_rel.json" 2>/dev/null || true)
+rc=0
+out=$(python3 -I "$CM_PY" grade "$TMPD/manifest_post_rel.json" --expected-sha256 "$d_prv" --phase POST_RELEASE_VERIFY --expected-kind readback_verify --now "$NOW_FRESH" 2>&1) || rc=$?
+CASES=$((CASES + 1))
+if [[ "$rc" -eq 0 && "$out" == *"PASS phase=POST_RELEASE_VERIFY"* ]]; then pass "MP-1e: POST_RELEASE_VERIFY readback_verify (B5) passes"; else fail "MP-1e: rc=$rc out='$out'"; fi
+
+# LB transition phases: Q3, LB_REPOINT, RESTORE
+jq --arg b1 "$B1_SHA" \
+  '.phase = "Q3" | .command_index = 7 | .command.workflow = ".github/workflows/cf-lb-overlay.yml" | .command.targets = ["cloudflare_load_balancer_pool.web_1[0]"] | .command.inputs = {transition: "Q3", b1_bundle_sha256: $b1, web1_weight: 0, web2_weight: 1}' \
+  "$TMPD/manifest_deploy.json" > "$TMPD/manifest_q3.json"
+d_q3=$(python3 -I "$CM_PY" digest "$TMPD/manifest_q3.json" 2>/dev/null || true)
+rc=0
+out=$(python3 -I "$CM_PY" grade "$TMPD/manifest_q3.json" --expected-sha256 "$d_q3" --phase Q3 --expected-kind terraform_saved_plan_apply --now "$NOW_FRESH" 2>&1) || rc=$?
+CASES=$((CASES + 1))
+if [[ "$rc" -eq 0 && "$out" == *"PASS phase=Q3"* ]]; then pass "MP-2a: Q3 cf-lb-overlay terraform_saved_plan_apply passes"; else fail "MP-2a: rc=$rc out='$out'"; fi
+
+jq --arg b3 "$B3_SHA" --arg att "$ATT_SHA" \
+  '.phase = "LB_REPOINT" | .command_index = 14 | .identity.identity_phase = "post_create" | .identity.new_server_id = "200000002" | .prior_attestation_sha256 = $att | .command.inputs = {transition: "LB_REPOINT", b3_bundle_sha256: $b3, new_web1_ipv4: "198.51.100.10", web1_weight: 0, web2_weight: 1}' \
+  "$TMPD/manifest_q3.json" > "$TMPD/manifest_lbr.json"
+d_lbr=$(python3 -I "$CM_PY" digest "$TMPD/manifest_lbr.json" 2>/dev/null || true)
+rc=0
+out=$(python3 -I "$CM_PY" grade "$TMPD/manifest_lbr.json" --expected-sha256 "$d_lbr" --phase LB_REPOINT --expected-kind terraform_saved_plan_apply --now "$NOW_FRESH" 2>&1) || rc=$?
+CASES=$((CASES + 1))
+if [[ "$rc" -eq 0 && "$out" == *"PASS phase=LB_REPOINT"* ]]; then pass "MP-2b: LB_REPOINT passes with RFC 5737 new_web1_ipv4"; else fail "MP-2b: rc=$rc out='$out'"; fi
+
+jq --arg b4 "$B4_SHA" \
+  '.phase = "RESTORE" | .command_index = 16 | .command.inputs = {transition: "RESTORE", b4_bundle_sha256: $b4, web1_weight: 1, web2_weight: 0}' \
+  "$TMPD/manifest_lbr.json" > "$TMPD/manifest_restore.json"
+d_rst=$(python3 -I "$CM_PY" digest "$TMPD/manifest_restore.json" 2>/dev/null || true)
+rc=0
+out=$(python3 -I "$CM_PY" grade "$TMPD/manifest_restore.json" --expected-sha256 "$d_rst" --phase RESTORE --expected-kind terraform_saved_plan_apply --now "$NOW_FRESH" 2>&1) || rc=$?
+CASES=$((CASES + 1))
+if [[ "$rc" -eq 0 && "$out" == *"PASS phase=RESTORE"* ]]; then pass "MP-2c: RESTORE passes"; else fail "MP-2c: rc=$rc out='$out'"; fi
+
+jq '.command.inputs.new_web1_ipv4 = "10.0.1.12"' "$TMPD/manifest_lbr.json" > "$TMPD/m_lbr_priv.json"
+d_lbr_p=$(python3 -I "$CM_PY" digest "$TMPD/m_lbr_priv.json" 2>/dev/null || echo "$PLAN_SHA")
+assert_cm_reject "MP-2d: LB_REPOINT private RFC1918 new_web1_ipv4 rejected" "semantic_allowlist" \
+  grade "$TMPD/m_lbr_priv.json" --expected-sha256 "$d_lbr_p" --phase LB_REPOINT --expected-kind terraform_saved_plan_apply --now "$NOW_FRESH"
+
+jq '.command.inputs.web1_weight = false' "$TMPD/manifest_q3.json" > "$TMPD/m_q3_bool.json"
+d_q3_b=$(python3 -I "$CM_PY" digest "$TMPD/m_q3_bool.json" 2>/dev/null || echo "$PLAN_SHA")
+assert_cm_reject "MP-2e: Q3 boolean web1_weight=false rejected" "semantic_allowlist" \
+  grade "$TMPD/m_q3_bool.json" --expected-sha256 "$d_q3_b" --phase Q3 --expected-kind terraform_saved_plan_apply --now "$NOW_FRESH"
+
+# Replacement phases F & R (programmatic web-1 address assembly — zero double-quoted web-1 literal)
+jq --arg q4e "$Q4_EXIT_SHA" \
+  '.phase = "F" | .command_index = 9 | .command.workflow = ".github/workflows/web1-host-replace.yml" | .command.targets = ["hcloud_volume_attachment.workspaces_luks"] | .command.inputs = {q4_exit_bundle_sha256: $q4e, expected_volume_id: "300000001", detach_mode: "removed_destroy_true", allow_server_mutation: false} | .identity.old_server_id = "200000001"' \
+  "$TMPD/manifest_deploy.json" > "$TMPD/manifest_f.json"
+d_f=$(python3 -I "$CM_PY" digest "$TMPD/manifest_f.json" 2>/dev/null || true)
+rc=0
+out=$(python3 -I "$CM_PY" grade "$TMPD/manifest_f.json" --expected-sha256 "$d_f" --phase F --expected-kind terraform_saved_plan_apply --now "$NOW_FRESH" 2>&1) || rc=$?
+CASES=$((CASES + 1))
+if [[ "$rc" -eq 0 && "$out" == *"PASS phase=F"* ]]; then pass "MP-3a: Phase F singleton LUKS detach manifest passes"; else fail "MP-3a: rc=$rc out='$out'"; fi
+
+jq --arg w1 "$W1_KEY" --arg fu "$F_UNASS_SHA" --arg rend "$BUNDLE_SHA" --arg img "$IMG_DIGEST" \
+  '("hcloud_server.web[" + ($w1 | tojson) + "]") as $srv
+   | ("hcloud_server_network.web[" + ($w1 | tojson) + "]") as $nic
+   | .phase = "R"
+   | .command_index = 10
+   | .command.workflow = ".github/workflows/web1-host-replace.yml"
+   | .command.targets = [$srv, $nic, "hcloud_volume_attachment.workspaces_luks", "hcloud_firewall_attachment.web"]
+   | .command.inputs = {f_unassigned_bundle_sha256: $fu, expected_volume_id: "300000001", expected_placement_group_id: "400000001", shutdown_before_deletion: false, automount: false, prevent_destroy: true}
+   | .identity.identity_phase = "pre_create"
+   | .identity.old_server_id = "200000001"
+   | .identity.new_server_id = null
+   | .identity.computed_server_ref = ($srv + ".id")
+   | .identity.rendered_template_sha256 = $rend
+   | .identity.app_image_digest = $img
+   | .identity.hetzner_image_id = "300000099"' \
+  "$TMPD/manifest_deploy.json" > "$TMPD/manifest_r_ok.json"
+jq '{prior_attestation_sha256, prior_run_id, parent_run_id, evidence_bundle, identity, command, command_index, phase, schema_version}' \
+  "$TMPD/manifest_r_ok.json" > "$TMPD/manifest_r_ok_perm.json"
+d_r_ok=$(python3 -I "$CM_PY" digest "$TMPD/manifest_r_ok.json" 2>/dev/null || true)
+d_r_perm=$(python3 -I "$CM_PY" digest "$TMPD/manifest_r_ok_perm.json" 2>/dev/null || true)
+rc=0
+out=$(python3 -I "$CM_PY" grade "$TMPD/manifest_r_ok.json" --expected-sha256 "$d_r_ok" --phase R --expected-kind terraform_saved_plan_apply --now "$NOW_FRESH" 2>&1) || rc=$?
+CASES=$((CASES + 1))
+if [[ "$rc" -eq 0 && "$out" == *"PASS phase=R"* && "$d_r_ok" == "$d_r_perm" && "$d_r_ok" != "$d_f" ]]; then
+  pass "MP-3b (must-PASS non-canonical): Phase R passes with pre_create null + computed_server_ref, permutation-invariant and distinct from F"
+else
+  fail "MP-3b: rc=$rc out='$out' d_r='$d_r_ok' d_r_perm='$d_r_perm' d_f='$d_f'"
+fi
+
+jq --arg w1 "$W1_KEY" '.command.targets += [("hcloud_server.web[" + ($w1 | tojson) + "]")]' "$TMPD/manifest_f.json" > "$TMPD/m_f_extra.json"
+d_fe=$(python3 -I "$CM_PY" digest "$TMPD/m_f_extra.json" 2>/dev/null || echo "$PLAN_SHA")
+assert_cm_reject "MP-3c: Phase F with second unauthorized target rejected" "semantic_allowlist" \
+  grade "$TMPD/m_f_extra.json" --expected-sha256 "$d_fe" --phase F --expected-kind terraform_saved_plan_apply --now "$NOW_FRESH"
+
+jq '.command.inputs.allow_server_mutation = true' "$TMPD/manifest_f.json" > "$TMPD/m_f_mut.json"
+d_fm=$(python3 -I "$CM_PY" digest "$TMPD/m_f_mut.json" 2>/dev/null || echo "$PLAN_SHA")
+assert_cm_reject "MP-3d: Phase F with allow_server_mutation=true rejected" "semantic_allowlist" \
+  grade "$TMPD/m_f_mut.json" --expected-sha256 "$d_fm" --phase F --expected-kind terraform_saved_plan_apply --now "$NOW_FRESH"
+
+jq '.command.targets += ["cloudflare_record.app"]' "$TMPD/manifest_r_ok.json" > "$TMPD/m_r_5th.json"
+d_r5=$(python3 -I "$CM_PY" digest "$TMPD/m_r_5th.json" 2>/dev/null || echo "$PLAN_SHA")
+assert_cm_reject "MP-3e: Phase R with 5th unauthorized target rejected" "semantic_allowlist" \
+  grade "$TMPD/m_r_5th.json" --expected-sha256 "$d_r5" --phase R --expected-kind terraform_saved_plan_apply --now "$NOW_FRESH"
+
+jq '.command.inputs.automount = true' "$TMPD/manifest_r_ok.json" > "$TMPD/m_r_am.json"
+d_ram=$(python3 -I "$CM_PY" digest "$TMPD/m_r_am.json" 2>/dev/null || echo "$PLAN_SHA")
+assert_cm_reject "MP-3f: Phase R with automount=true rejected" "semantic_allowlist" \
+  grade "$TMPD/m_r_am.json" --expected-sha256 "$d_ram" --phase R --expected-kind terraform_saved_plan_apply --now "$NOW_FRESH"
+
+jq '.command.inputs.shutdown_before_deletion = true' "$TMPD/manifest_r_ok.json" > "$TMPD/m_r_sd.json"
+d_rsd=$(python3 -I "$CM_PY" digest "$TMPD/m_r_sd.json" 2>/dev/null || echo "$PLAN_SHA")
+assert_cm_reject "MP-3g: Phase R with shutdown_before_deletion=true rejected" "semantic_allowlist" \
+  grade "$TMPD/m_r_sd.json" --expected-sha256 "$d_rsd" --phase R --expected-kind terraform_saved_plan_apply --now "$NOW_FRESH"
+
+jq '.identity.computed_server_ref = "hcloud_server.web[\"web-2\"].id"' "$TMPD/manifest_r_ok.json" > "$TMPD/m_r_ref.json"
+d_rref=$(python3 -I "$CM_PY" digest "$TMPD/m_r_ref.json" 2>/dev/null || echo "$PLAN_SHA")
+assert_cm_reject "MP-3h: Phase R with wrong computed_server_ref rejected" "semantic_allowlist" \
+  grade "$TMPD/m_r_ref.json" --expected-sha256 "$d_rref" --phase R --expected-kind terraform_saved_plan_apply --now "$NOW_FRESH"
+
+# Unregistered phases remain explicitly fail-closed
+for unreg_phase in APEX_UPDATE DEPLOY_FAILBACK FINAL_RELEASE UNPAUSE LISTENER_HANDOFF; do
+  jq --arg p "$unreg_phase" '.phase = $p' "$TMPD/manifest_deploy.json" > "$TMPD/m_unreg_${unreg_phase}.json"
+  d_unreg=$(python3 -I "$CM_PY" digest "$TMPD/m_unreg_${unreg_phase}.json" 2>/dev/null || echo "$PLAN_SHA")
+  assert_cm_reject "MP-4a[$unreg_phase]: unregistered phase fails closed" "no semantic allowlist registered for phase" \
+    grade "$TMPD/m_unreg_${unreg_phase}.json" --expected-sha256 "$d_unreg" --phase "$unreg_phase" --now "$NOW_FRESH"
+done
+
 echo "=== 5. Script-copy mutation controls (cmp-verified) ==="
 # M1: break UTF-16 key sort back to Python code-point sort — must diverge cleanly (exit 0, non-empty output) on astral vs BMP vector
 sed 's/key=lambda kv: kv\[0\]\.encode("utf-16-be")/key=lambda kv: kv[0]/' "$CM_PY" > "$TMPD/mut_sort.py"
@@ -868,6 +1183,21 @@ else
     pass "CM-MUT3: cmp-verified mutant flipping CANONICAL_HOSTKEY_PIN_PATH caught cleanly"
   else
     fail "CM-MUT3: hostkey pin mutant was not caught (rc=$mut_rc out='$mut_out')"
+  fi
+fi
+
+# M4: weaken CANONICAL_QUIESCE_WORKFLOW — canonical Q4 manifest must now fail with semantic_allowlist
+sed 's|CANONICAL_QUIESCE_WORKFLOW = ".github/workflows/web1-host-quiesce.yml"|CANONICAL_QUIESCE_WORKFLOW = ".github/workflows/other.yml"|' "$CM_PY" > "$TMPD/mut_q4wf.py"
+CASES=$((CASES + 1))
+if cmp -s "$CM_PY" "$TMPD/mut_q4wf.py"; then
+  fail "CM-MUT4: quiesce workflow mutant did not alter command-manifest.py"
+else
+  mut_rc=0
+  mut_out=$(python3 -I "$TMPD/mut_q4wf.py" grade "$TMPD/manifest_q4.json" --expected-sha256 "$d_q4_1" --phase Q4 --expected-kind host_quiesce --now "$NOW_FRESH" 2>&1) || mut_rc=$?
+  if [[ "$mut_rc" -eq 1 && "$mut_out" == *"semantic_allowlist"* ]]; then
+    pass "CM-MUT4: cmp-verified mutant flipping CANONICAL_QUIESCE_WORKFLOW caught cleanly"
+  else
+    fail "CM-MUT4: quiesce workflow mutant was not caught (rc=$mut_rc out='$mut_out')"
   fi
 fi
 

@@ -47,6 +47,7 @@ SANCTIONED_COMMAND_KINDS = frozenset({
     "terraform_saved_plan_apply",
     "readback_verify",
     "hostkey_verify",
+    "host_quiesce",
 })
 
 FORBIDDEN_INPUT_KEYS = frozenset({
@@ -105,6 +106,24 @@ CANONICAL_HOSTKEY_PIN_PATH = "apps/web-platform/infra/web-1-ssh-host-key.pub"
 SHA256_SSH_FP_RE = re.compile(r"\ASHA256:[A-Za-z0-9+/]{43}\Z")
 CANONICAL_WEB1_PROVISIONER_COUNT = 28
 CANONICAL_WEB2_PROVISIONER_COUNT = 10
+
+# Canonical quiescence, replacement, and LB-transition constants (Ref #14081, Vehicle #2).
+CANONICAL_WEB1_KEY = 'web-1'
+CANONICAL_QUIESCE_WORKFLOW = ".github/workflows/web1-host-quiesce.yml"
+CANONICAL_REPLACE_WORKFLOW = ".github/workflows/web1-host-replace.yml"
+CANONICAL_CF_LB_WORKFLOW = ".github/workflows/cf-lb-overlay.yml"
+CANONICAL_WEB1_SERVER_ADDR = f'hcloud_server.web["{CANONICAL_WEB1_KEY}"]'
+CANONICAL_WEB1_NIC_ADDR = f'hcloud_server_network.web["{CANONICAL_WEB1_KEY}"]'
+CANONICAL_WEB1_SERVER_ID_REF = f'{CANONICAL_WEB1_SERVER_ADDR}.id'
+CANONICAL_LUKS_ATTACH_ADDR = "hcloud_volume_attachment.workspaces_luks"
+CANONICAL_WEB_FW_ADDR = "hcloud_firewall_attachment.web"
+CANONICAL_LB_POOL_ADDR = "cloudflare_load_balancer_pool.web_1[0]"
+CANONICAL_R_TARGETS = [
+    CANONICAL_WEB1_SERVER_ADDR,
+    CANONICAL_WEB1_NIC_ADDR,
+    CANONICAL_LUKS_ATTACH_ADDR,
+    CANONICAL_WEB_FW_ADDR,
+]
 
 
 class ManifestError(Exception):
@@ -864,6 +883,228 @@ def check_semantic_allowlist(manifest: dict[str, Any]) -> None:
                 "semantic_allowlist",
                 f"{phase} expected_web2_provisioners must be {CANONICAL_WEB2_PROVISIONER_COUNT}",
             )
+    elif phase == "Q4":
+        if cmd["workflow"] != CANONICAL_QUIESCE_WORKFLOW:
+            raise ManifestError("semantic_allowlist", f"Q4 workflow must be {CANONICAL_QUIESCE_WORKFLOW}")
+        if cmd["kind"] != "host_quiesce":
+            raise ManifestError("semantic_allowlist", "Q4 requires command.kind == 'host_quiesce'")
+        if targets != [] or cmd["saved_plan_sha256"] is not None:
+            raise ManifestError(
+                "semantic_allowlist",
+                "Q4 requires empty targets and saved_plan_sha256=null",
+            )
+        if cmd["secret_refs"] != []:
+            raise ManifestError("semantic_allowlist", "Q4 requires empty secret_refs (AP-024 read-only)")
+        if ident["identity_phase"] != "existing" or ident["new_server_id"] is not None:
+            raise ManifestError(
+                "semantic_allowlist",
+                "Q4 requires identity_phase == 'existing' and new_server_id == null",
+            )
+        if manifest["prior_attestation_sha256"] is not None:
+            raise ManifestError("semantic_allowlist", "Q4 requires prior_attestation_sha256 == null")
+        want_keys = {
+            "stage",
+            "b2_bundle_sha256",
+            "expected_host",
+            "require_actual_off",
+            "allow_direct_argv",
+        }
+        if set(inputs.keys()) != want_keys:
+            raise ManifestError("semantic_allowlist", f"Q4 inputs must be exactly {sorted(want_keys)}")
+        if inputs["stage"] not in {"pre_quiesce_verify", "q4_offhost_verify"}:
+            raise ManifestError(
+                "semantic_allowlist",
+                "Q4 stage must be 'pre_quiesce_verify' or 'q4_offhost_verify'",
+            )
+        b2_sha = _require_regex(
+            inputs["b2_bundle_sha256"], HEX64_RE, "semantic_allowlist", "Q4 b2_bundle_sha256"
+        )
+        if b2_sha == manifest["evidence_bundle"]["bundle_sha256"]:
+            raise ManifestError(
+                "semantic_allowlist",
+                "Q4 b2_bundle_sha256 must be distinct from evidence_bundle.bundle_sha256",
+            )
+        if inputs["expected_host"] != CANONICAL_WEB1_KEY:
+            raise ManifestError("semantic_allowlist", f"Q4 expected_host must be {CANONICAL_WEB1_KEY!r}")
+        if inputs["require_actual_off"] is not True:
+            raise ManifestError("semantic_allowlist", "Q4 require_actual_off must be literal boolean true")
+        if inputs["allow_direct_argv"] is not False:
+            raise ManifestError("semantic_allowlist", "Q4 allow_direct_argv must be literal boolean false")
+    elif phase in {"Q1", "Q2", "IDENTITY_ATTEST", "VERIFY", "POST_RELEASE_VERIFY"}:
+        if cmd["kind"] != "readback_verify":
+            raise ManifestError("semantic_allowlist", f"{phase} requires command.kind == 'readback_verify'")
+        if cmd["workflow"] not in {CANONICAL_QUIESCE_WORKFLOW, CANONICAL_REPLACE_WORKFLOW}:
+            raise ManifestError(
+                "semantic_allowlist",
+                f"{phase} workflow must be {CANONICAL_QUIESCE_WORKFLOW} or {CANONICAL_REPLACE_WORKFLOW}",
+            )
+        if targets != [] or cmd["saved_plan_sha256"] is not None or cmd["secret_refs"] != []:
+            raise ManifestError(
+                "semantic_allowlist",
+                f"{phase} requires empty targets, saved_plan_sha256=null, and empty secret_refs",
+            )
+        if phase in {"Q1", "Q2"}:
+            if ident["identity_phase"] != "existing" or manifest["prior_attestation_sha256"] is not None:
+                raise ManifestError(
+                    "semantic_allowlist",
+                    f"{phase} requires identity_phase == 'existing' and prior_attestation_sha256 == null",
+                )
+            want_stage = "q1_freeze_readback" if phase == "Q1" else "q2_drain_readback"
+            if set(inputs.keys()) != {"stage", "expected_host"} or inputs["stage"] != want_stage or inputs["expected_host"] != CANONICAL_WEB1_KEY:
+                raise ManifestError(
+                    "semantic_allowlist",
+                    f"{phase} inputs must be exactly {{stage: {want_stage!r}, expected_host: {CANONICAL_WEB1_KEY!r}}}",
+                )
+        elif phase == "IDENTITY_ATTEST":
+            if ident["identity_phase"] != "post_create" or ident["new_server_id"] is None:
+                raise ManifestError(
+                    "semantic_allowlist",
+                    "IDENTITY_ATTEST requires identity_phase == 'post_create' and non-null new_server_id",
+                )
+            if manifest["prior_attestation_sha256"] is None:
+                raise ManifestError(
+                    "semantic_allowlist",
+                    "IDENTITY_ATTEST requires non-null prior_attestation_sha256",
+                )
+            if (
+                ident["rendered_template_sha256"] is None
+                or ident["app_image_digest"] is None
+                or ident["hetzner_image_id"] is None
+            ):
+                raise ManifestError(
+                    "semantic_allowlist",
+                    "IDENTITY_ATTEST requires non-null rendered_template_sha256, app_image_digest, and hetzner_image_id",
+                )
+            if set(inputs.keys()) != {"stage", "expected_host"} or inputs["stage"] != "identity_attest_readback" or inputs["expected_host"] != CANONICAL_WEB1_KEY:
+                raise ManifestError(
+                    "semantic_allowlist",
+                    f"IDENTITY_ATTEST inputs must be exactly {{stage: 'identity_attest_readback', expected_host: {CANONICAL_WEB1_KEY!r}}}",
+                )
+        else:
+            if ident["identity_phase"] != "post_create" or manifest["prior_attestation_sha256"] is None:
+                raise ManifestError(
+                    "semantic_allowlist",
+                    f"{phase} requires identity_phase == 'post_create' and non-null prior_attestation_sha256",
+                )
+            want_stage = "post_r_verify" if phase == "VERIFY" else "post_release_verify"
+            want_boundary = "B3" if phase == "VERIFY" else "B5"
+            if (
+                set(inputs.keys()) != {"stage", "expected_host", "boundary_name"}
+                or inputs["stage"] != want_stage
+                or inputs["expected_host"] != CANONICAL_WEB1_KEY
+                or inputs["boundary_name"] != want_boundary
+            ):
+                raise ManifestError(
+                    "semantic_allowlist",
+                    f"{phase} inputs must match stage={want_stage!r}, boundary_name={want_boundary!r}, expected_host={CANONICAL_WEB1_KEY!r}",
+                )
+    elif phase in {"Q3", "LB_REPOINT", "RESTORE"}:
+        if cmd["workflow"] != CANONICAL_CF_LB_WORKFLOW:
+            raise ManifestError("semantic_allowlist", f"{phase} workflow must be {CANONICAL_CF_LB_WORKFLOW}")
+        if cmd["kind"] != "terraform_saved_plan_apply":
+            raise ManifestError("semantic_allowlist", f"{phase} requires command.kind == 'terraform_saved_plan_apply'")
+        if targets != [CANONICAL_LB_POOL_ADDR]:
+            raise ManifestError("semantic_allowlist", f"{phase} targets must be exactly [{CANONICAL_LB_POOL_ADDR!r}]")
+        if phase == "Q3":
+            if ident["identity_phase"] != "existing":
+                raise ManifestError("semantic_allowlist", "Q3 requires identity_phase == 'existing'")
+            want_keys = {"transition", "b1_bundle_sha256", "web1_weight", "web2_weight"}
+            if set(inputs.keys()) != want_keys or inputs["transition"] != "Q3":
+                raise ManifestError("semantic_allowlist", f"Q3 inputs must be exactly {sorted(want_keys)} with transition='Q3'")
+            _require_regex(inputs["b1_bundle_sha256"], HEX64_RE, "semantic_allowlist", "Q3 b1_bundle_sha256")
+            if type(inputs["web1_weight"]) is not int or inputs["web1_weight"] != 0 or type(inputs["web2_weight"]) is not int or inputs["web2_weight"] != 1:
+                raise ManifestError("semantic_allowlist", "Q3 requires exact integer weights web1_weight=0, web2_weight=1")
+        elif phase == "LB_REPOINT":
+            if ident["identity_phase"] != "post_create" or manifest["prior_attestation_sha256"] is None:
+                raise ManifestError(
+                    "semantic_allowlist",
+                    "LB_REPOINT requires identity_phase == 'post_create' and non-null prior_attestation_sha256",
+                )
+            want_keys = {"transition", "b3_bundle_sha256", "new_web1_ipv4", "web1_weight", "web2_weight"}
+            if set(inputs.keys()) != want_keys or inputs["transition"] != "LB_REPOINT":
+                raise ManifestError("semantic_allowlist", f"LB_REPOINT inputs must be exactly {sorted(want_keys)} with transition='LB_REPOINT'")
+            _require_regex(inputs["b3_bundle_sha256"], HEX64_RE, "semantic_allowlist", "LB_REPOINT b3_bundle_sha256")
+            _require_public_or_test_ipv4(inputs["new_web1_ipv4"], "semantic_allowlist", "LB_REPOINT new_web1_ipv4")
+            if type(inputs["web1_weight"]) is not int or inputs["web1_weight"] != 0 or type(inputs["web2_weight"]) is not int or inputs["web2_weight"] != 1:
+                raise ManifestError("semantic_allowlist", "LB_REPOINT requires exact integer weights web1_weight=0, web2_weight=1")
+        else:
+            if ident["identity_phase"] != "post_create" or manifest["prior_attestation_sha256"] is None:
+                raise ManifestError(
+                    "semantic_allowlist",
+                    "RESTORE requires identity_phase == 'post_create' and non-null prior_attestation_sha256",
+                )
+            want_keys = {"transition", "b4_bundle_sha256", "web1_weight", "web2_weight"}
+            if set(inputs.keys()) != want_keys or inputs["transition"] != "RESTORE":
+                raise ManifestError("semantic_allowlist", f"RESTORE inputs must be exactly {sorted(want_keys)} with transition='RESTORE'")
+            _require_regex(inputs["b4_bundle_sha256"], HEX64_RE, "semantic_allowlist", "RESTORE b4_bundle_sha256")
+            if type(inputs["web1_weight"]) is not int or inputs["web1_weight"] != 1 or type(inputs["web2_weight"]) is not int or inputs["web2_weight"] != 0:
+                raise ManifestError("semantic_allowlist", "RESTORE requires exact integer weights web1_weight=1, web2_weight=0")
+    elif phase == "F":
+        if cmd["workflow"] != CANONICAL_REPLACE_WORKFLOW:
+            raise ManifestError("semantic_allowlist", f"F workflow must be {CANONICAL_REPLACE_WORKFLOW}")
+        if cmd["kind"] != "terraform_saved_plan_apply":
+            raise ManifestError("semantic_allowlist", "F requires command.kind == 'terraform_saved_plan_apply'")
+        if targets != [CANONICAL_LUKS_ATTACH_ADDR]:
+            raise ManifestError("semantic_allowlist", f"F targets must be exactly [{CANONICAL_LUKS_ATTACH_ADDR!r}]")
+        if ident["identity_phase"] != "existing" or ident["new_server_id"] is not None:
+            raise ManifestError(
+                "semantic_allowlist",
+                "F requires identity_phase == 'existing' and new_server_id == null",
+            )
+        want_keys = {"q4_exit_bundle_sha256", "expected_volume_id", "detach_mode", "allow_server_mutation"}
+        if set(inputs.keys()) != want_keys:
+            raise ManifestError("semantic_allowlist", f"F inputs must be exactly {sorted(want_keys)}")
+        _require_regex(inputs["q4_exit_bundle_sha256"], HEX64_RE, "semantic_allowlist", "F q4_exit_bundle_sha256")
+        _require_regex(inputs["expected_volume_id"], NUM_STR_RE, "semantic_allowlist", "F expected_volume_id")
+        if inputs["detach_mode"] != "removed_destroy_true":
+            raise ManifestError("semantic_allowlist", "F detach_mode must be 'removed_destroy_true'")
+        if inputs["allow_server_mutation"] is not False:
+            raise ManifestError("semantic_allowlist", "F allow_server_mutation must be literal boolean false")
+    elif phase == "R":
+        if cmd["workflow"] != CANONICAL_REPLACE_WORKFLOW:
+            raise ManifestError("semantic_allowlist", f"R workflow must be {CANONICAL_REPLACE_WORKFLOW}")
+        if cmd["kind"] != "terraform_saved_plan_apply":
+            raise ManifestError("semantic_allowlist", "R requires command.kind == 'terraform_saved_plan_apply'")
+        if targets != CANONICAL_R_TARGETS:
+            raise ManifestError("semantic_allowlist", "R targets must match exact 4-member canonical replacement set")
+        if (
+            ident["identity_phase"] != "pre_create"
+            or ident["old_server_id"] is None
+            or ident["new_server_id"] is not None
+            or ident["computed_server_ref"] != CANONICAL_WEB1_SERVER_ID_REF
+        ):
+            raise ManifestError(
+                "semantic_allowlist",
+                "R requires identity_phase='pre_create', non-null old_server_id, new_server_id=null, and canonical computed_server_ref",
+            )
+        if (
+            ident["rendered_template_sha256"] is None
+            or ident["app_image_digest"] is None
+            or ident["hetzner_image_id"] is None
+        ):
+            raise ManifestError(
+                "semantic_allowlist",
+                "R requires non-null rendered_template_sha256, app_image_digest, and hetzner_image_id",
+            )
+        want_keys = {
+            "f_unassigned_bundle_sha256",
+            "expected_volume_id",
+            "expected_placement_group_id",
+            "shutdown_before_deletion",
+            "automount",
+            "prevent_destroy",
+        }
+        if set(inputs.keys()) != want_keys:
+            raise ManifestError("semantic_allowlist", f"R inputs must be exactly {sorted(want_keys)}")
+        _require_regex(inputs["f_unassigned_bundle_sha256"], HEX64_RE, "semantic_allowlist", "R f_unassigned_bundle_sha256")
+        _require_regex(inputs["expected_volume_id"], NUM_STR_RE, "semantic_allowlist", "R expected_volume_id")
+        _require_regex(inputs["expected_placement_group_id"], NUM_STR_RE, "semantic_allowlist", "R expected_placement_group_id")
+        if inputs["shutdown_before_deletion"] is not False:
+            raise ManifestError("semantic_allowlist", "R shutdown_before_deletion must be literal boolean false")
+        if inputs["automount"] is not False:
+            raise ManifestError("semantic_allowlist", "R automount must be literal boolean false")
+        if inputs["prevent_destroy"] is not True:
+            raise ManifestError("semantic_allowlist", "R prevent_destroy must be literal boolean true")
     else:
         raise ManifestError(
             "semantic_allowlist",
@@ -1068,6 +1309,25 @@ def main(argv: list[str]) -> int:
                         raise ManifestError(
                             "evidence_manifest_mismatch",
                             "HOSTKEY_CAPTURE evidence fingerprint, vantage IPv4, or pin_pr_number disagrees with manifest inputs",
+                        )
+                elif manifest["phase"] == "Q4":
+                    if type(ev_parsed) is not dict:
+                        raise ManifestError(
+                            "evidence_manifest_mismatch",
+                            "Q4 evidence must be an object",
+                        )
+                    q4_in = manifest["command"]["inputs"]
+                    b2_ev = ev_parsed.get("b2")
+                    q4_ev = ev_parsed.get("q4")
+                    if (
+                        type(b2_ev) is not dict
+                        or type(q4_ev) is not dict
+                        or b2_ev.get("bundle_sha256") != q4_in["b2_bundle_sha256"]
+                        or q4_ev.get("expected_host") != CANONICAL_WEB1_KEY
+                    ):
+                        raise ManifestError(
+                            "evidence_manifest_mismatch",
+                            "Q4 evidence b2.bundle_sha256 or q4.expected_host disagrees with manifest inputs",
                         )
             if args.web2_identity_file is not None:
                 w2_parsed = strict_parse_bytes(_read_bytes(args.web2_identity_file))

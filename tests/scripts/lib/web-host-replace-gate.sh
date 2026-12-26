@@ -550,3 +550,477 @@ web_host_replace_gate() {
   echo "web_host_replace_gate: PASS — scoped replace of ${want_addr} permitted (exactly 1 host replace + its private NIC + its workspaces volume attachment + the fleet firewall re-attachment; the workspaces volume, the LUKS volume and the LUKS passphrase preserved by omission; 0 reboots of other hosts, 0 out-of-scope changes, identity matches the dispatch request '${host_key}')."
   return 0
 }
+
+# ── OPT-IN WEB-1 PHASE F, PHASE R & 21-PHASE RECOVERY CLASSIFIER (Ref #14081) ───────
+#
+# Generic web_host_replace_gate above remains 100% untouched and continues refusing
+# web-1 by name. The three opt-in functions below grade:
+#   1. web1_replace_gate_phase_f  — Phase F singleton LUKS attachment detach
+#   2. web1_replace_gate_phase_r  — Phase R 4-member web-1 replacement
+#   3. web1_recovery_classify     — canonical 21-phase recovery/failure classifier
+#
+# Inline fail-closed JSON/actions validation is preserved here so this library stays
+# aligned with #7044 EXPECTED_EXCLUSIONS in tests/scripts/test-plan-gate-preamble.sh.
+# Zero trap ... RETURN; zero mktemp; zero literal double-quoted web-1 key.
+
+_web1_replace_assert_plan_shape() {
+  local gate="$1" plan_json="${2:-}"
+  if [[ -z "$plan_json" || ! -f "$plan_json" ]]; then
+    echo "${gate}: ABORT — plan JSON not found: ${plan_json}. Fail-closed. NOTHING HAS BEEN DESTROYED."
+    return 1
+  fi
+  if ! jq -e 'type == "object" and has("resource_changes") and (.resource_changes | type == "array")' \
+       < "$plan_json" >/dev/null 2>&1; then
+    echo "${gate}: ABORT — plan JSON at ${plan_json} is unparseable or has no resource_changes array. Fail-closed. NOTHING HAS BEEN DESTROYED."
+    return 1
+  fi
+  if ! jq -e 'all(.resource_changes[];
+                  (type == "object")
+                  and (.change | type) == "object"
+                  and (.change.actions | type) == "array"
+                  and (.change.actions | length) > 0
+                  and all(.change.actions[]; type == "string"))' \
+       < "$plan_json" >/dev/null 2>&1; then
+    echo "${gate}: ABORT — unclassifiable plan entry in ${plan_json} (missing object .change or non-empty string array .change.actions). Fail-closed. NOTHING HAS BEEN DESTROYED."
+    return 1
+  fi
+  return 0
+}
+
+# web1_replace_gate_phase_f <plan_json> <q4_exit_json> <expected_volume_id>
+web1_replace_gate_phase_f() {
+  case "$-" in *x*) echo "web1_replace_gate_phase_f: ABORT — xtrace enabled"; return 78 ;; esac
+  local plan_json="${1:-}" q4_exit_json="${2:-}" expected_volume_id="${3:-}"
+  local q4_verdict f_counts f_forget f_oos f_attach_delete f_attach_bad_act f_attach_vol_ok v offenders
+
+  if [[ ! "$expected_volume_id" =~ ^[1-9][0-9]*$ ]]; then
+    echo "web1_replace_gate_phase_f: ABORT — invalid expected_volume_id '${expected_volume_id}'. Fail-closed."
+    return 1
+  fi
+  if [[ -z "$q4_exit_json" || ! -f "$q4_exit_json" ]]; then
+    echo "web1_replace_gate_phase_f: ABORT — Q4-exit evidence JSON not found: ${q4_exit_json}. Fail-closed."
+    return 1
+  fi
+
+  _web1_replace_assert_plan_shape "web1_replace_gate_phase_f" "$plan_json" || return 1
+
+  q4_verdict=$(jq -r --arg vol "$expected_volume_id" '
+    if (type != "object") then "not-object"
+    elif (.b2_only // false) == true or (.boundary // "") == "B2" or (.stage // "") == "B2" or (.stage // "") != "q4_exit" then "b2-only-or-wrong-stage"
+    elif (.phase // "") != "Q4" then "wrong-phase"
+    elif ((.bundle_sha256 | type) != "string") or ((.bundle_sha256 | test("^[0-9a-f]{64}$")) | not) then "invalid-bundle-sha256"
+    elif ((.b2_bundle_sha256 | type) != "string") or ((.b2_bundle_sha256 | test("^[0-9a-f]{64}$")) | not) then "invalid-b2-bundle-sha256"
+    elif .bundle_sha256 == .b2_bundle_sha256 then "b2-bundle-reused"
+    elif .provider_status != "off" then "provider-not-off"
+    elif .acpi_only != false then "acpi-only-refused"
+    elif .mountpoint_active != false then "mountpoint-active"
+    elif .mapper_active != false then "mapper-active"
+    elif .volume_delete_protection != true then "volume-unprotected"
+    elif ((.active_writers | type) != "number") or (.active_writers != 0) then "active-writers-nonzero"
+    elif (.volume_id == null) or ((.volume_id | tostring) != $vol) then "volume-id-mismatch"
+    else "ok" end' < "$q4_exit_json" 2>/dev/null)
+  if [[ "$q4_verdict" != "ok" ]]; then
+    echo "web1_replace_gate_phase_f: ABORT — Q4-exit evidence invalid (${q4_verdict:-unparseable}). Phase F requires fresh Q4-exit actual-off, mapper-inactive, mountpoint-inactive, zero-writers, delete-protected evidence distinct from B2. NOTHING HAS BEEN DESTROYED."
+    return 1
+  fi
+
+  if ! f_counts=$(jq -n --slurpfile p "$plan_json" --arg vol "$expected_volume_id" '
+    $p[0] as $plan
+    | [ $plan.resource_changes[] | select([.change.actions[]] - ["no-op", "read"] | length > 0) ] as $pos
+    | {
+        forget: ([ $pos[] | select(.change.actions | index("forget")) ] | length),
+        oos: ([ $pos[] | select(.address != "hcloud_volume_attachment.workspaces_luks") ] | length),
+        attach_delete: ([ $pos[] | select(.address == "hcloud_volume_attachment.workspaces_luks" and .change.actions == ["delete"]) ] | length),
+        attach_bad_act: ([ $pos[] | select(.address == "hcloud_volume_attachment.workspaces_luks" and .change.actions != ["delete"]) ] | length),
+        attach_vol_ok: ([ $pos[]
+          | select(.address == "hcloud_volume_attachment.workspaces_luks")
+          | select((.change.before | type) == "object" and .change.before.volume_id != null and (.change.before.volume_id | tostring) == $vol) ] | length)
+      }' 2>/dev/null); then
+    echo "web1_replace_gate_phase_f: ABORT — jq evaluation failed on ${plan_json}. Fail-closed."
+    return 1
+  fi
+
+  f_forget=$(jq -r '.forget' <<<"$f_counts")
+  f_oos=$(jq -r '.oos' <<<"$f_counts")
+  f_attach_delete=$(jq -r '.attach_delete' <<<"$f_counts")
+  f_attach_bad_act=$(jq -r '.attach_bad_act' <<<"$f_counts")
+  f_attach_vol_ok=$(jq -r '.attach_vol_ok' <<<"$f_counts")
+
+  for v in "$f_forget" "$f_oos" "$f_attach_delete" "$f_attach_bad_act" "$f_attach_vol_ok"; do
+    if [[ ! "$v" =~ ^[0-9]+$ ]]; then
+      echo "web1_replace_gate_phase_f: ABORT — counter parse failed. Fail-closed."
+      return 1
+    fi
+  done
+
+  if [[ "$f_forget" -ne 0 ]]; then
+    echo "web1_replace_gate_phase_f: ABORT — forget action refused (${f_forget}). Phase F must perform a real detach ([\"delete\"]), never state-forget. NOTHING HAS BEEN DESTROYED."
+    return 1
+  fi
+  if [[ "$f_oos" -ne 0 ]]; then
+    offenders=$(jq -r '[.resource_changes[] | select([.change.actions[]] - ["no-op", "read"] | length > 0) | select(.address != "hcloud_volume_attachment.workspaces_luks") | .address] | .[0:10] | join(", ")' < "$plan_json" 2>/dev/null)
+    echo "web1_replace_gate_phase_f: ABORT — ${f_oos} out-of-scope change(s) in Phase F: ${offenders}. Phase F permits ONLY hcloud_volume_attachment.workspaces_luks [\"delete\"]. NOTHING HAS BEEN DESTROYED."
+    return 1
+  fi
+  if [[ "$f_attach_bad_act" -ne 0 || "$f_attach_delete" -ne 1 ]]; then
+    echo "web1_replace_gate_phase_f: ABORT — Phase F requires exact 1 [\"delete\"] on hcloud_volume_attachment.workspaces_luks (got delete=${f_attach_delete} bad_action=${f_attach_bad_act}). NOTHING HAS BEEN DESTROYED."
+    return 1
+  fi
+  if [[ "$f_attach_vol_ok" -ne 1 ]]; then
+    echo "web1_replace_gate_phase_f: ABORT — hcloud_volume_attachment.workspaces_luks before.volume_id does not match expected volume_id=${expected_volume_id}. NOTHING HAS BEEN DESTROYED."
+    return 1
+  fi
+
+  echo "web1_replace_gate_phase_f: PASS — Phase F singleton LUKS attachment detach permitted (volume_id=${expected_volume_id}, 1 delete on hcloud_volume_attachment.workspaces_luks, Q4-exit verified, 0 out-of-scope changes)."
+  return 0
+}
+
+# web1_replace_gate_phase_r <plan_json> <f_unassigned_json> <expected_old_server_id> <expected_web2_server_id> <expected_volume_id> <expected_pg_id>
+web1_replace_gate_phase_r() {
+  case "$-" in *x*) echo "web1_replace_gate_phase_r: ABORT — xtrace enabled"; return 78 ;; esac
+  local plan_json="${1:-}" f_unassigned_json="${2:-}" expected_old_sid="${3:-}" expected_web2_sid="${4:-}" expected_vol_id="${5:-}" expected_pg_id="${6:-}"
+  local w1_key='web-1'
+  local f_verdict r_counts v offenders
+  local r_forget r_oos r_cbd r_ignore_pg r_srv_dc r_srv_old_ok r_srv_shutdown_ok r_srv_keepdisk_ok r_srv_pg_ok
+  local r_nic_dc r_nic_ip_ok r_att_create_only r_att_vol_ok r_att_automount_ok r_att_sid_unk_ok r_att_ref_ok r_att_pd_ok r_fw_upd r_fw_w2_ok
+
+  for v in "$expected_old_sid" "$expected_web2_sid" "$expected_vol_id" "$expected_pg_id"; do
+    if [[ ! "$v" =~ ^[1-9][0-9]*$ ]]; then
+      echo "web1_replace_gate_phase_r: ABORT — invalid numeric ID parameter '${v}'. Fail-closed."
+      return 1
+    fi
+  done
+  if [[ "$expected_old_sid" == "$expected_web2_sid" ]]; then
+    echo "web1_replace_gate_phase_r: ABORT — expected_old_server_id must differ from expected_web2_server_id. Fail-closed."
+    return 1
+  fi
+  if [[ -z "$f_unassigned_json" || ! -f "$f_unassigned_json" ]]; then
+    echo "web1_replace_gate_phase_r: ABORT — F-unassigned readback JSON not found: ${f_unassigned_json}. Fail-closed."
+    return 1
+  fi
+
+  _web1_replace_assert_plan_shape "web1_replace_gate_phase_r" "$plan_json" || return 1
+
+  f_verdict=$(jq -r --arg vol "$expected_vol_id" --arg old "$expected_old_sid" '
+    if (type != "object") then "not-object"
+    elif .readback_verified != true then "readback-failed"
+    elif .volume_unassigned != true or (.attached_server_id // null) != null then "volume-not-unassigned"
+    elif .old_server_off != true then "old-server-not-off"
+    elif .volume_delete_protection != true then "volume-unprotected"
+    elif (.volume_id == null) or ((.volume_id | tostring) != $vol) then "volume-id-mismatch"
+    elif (.old_server_id == null) or ((.old_server_id | tostring) != $old) then "old-server-id-mismatch"
+    else "ok" end' < "$f_unassigned_json" 2>/dev/null)
+  if [[ "$f_verdict" != "ok" ]]; then
+    echo "web1_replace_gate_phase_r: ABORT — F-unassigned readback invalid (${f_verdict:-unparseable}). Refusing detach-succeeded/readback-failed or assigned volume before Phase R. NOTHING HAS BEEN DESTROYED."
+    return 1
+  fi
+
+  if ! r_counts=$(jq -n --slurpfile p "$plan_json" \
+      --arg w1 "$w1_key" \
+      --arg old "$expected_old_sid" \
+      --arg w2 "$expected_web2_sid" \
+      --arg vol "$expected_vol_id" \
+      --arg pg "$expected_pg_id" '
+    def has_unknown: [.. | select(. == true)] | length > 0;
+    def field_unknown($au; $k): ($au | type == "object") and (($au[$k] // false) | has_unknown);
+    def r_allow($k): [
+      ("hcloud_server.web[\"" + $k + "\"]"),
+      ("hcloud_server_network.web[\"" + $k + "\"]"),
+      "hcloud_volume_attachment.workspaces_luks",
+      "hcloud_firewall_attachment.web"
+    ];
+    $p[0] as $plan
+    | ("hcloud_server.web[\"" + $w1 + "\"]") as $srv_addr
+    | ("hcloud_server_network.web[\"" + $w1 + "\"]") as $nic_addr
+    | [ $plan.resource_changes[] | select([.change.actions[]] - ["no-op", "read"] | length > 0) ] as $pos
+    | [ $plan.configuration.root_module.resources[]? | select(.address == "hcloud_server.web" or .address == $srv_addr) ] as $srv_cfgs
+    | [ $plan.configuration.root_module.resources[]? | select(.address == "hcloud_volume_attachment.workspaces_luks") ] as $att_cfgs
+    | {
+        forget: ([ $pos[] | select(.change.actions | index("forget")) ] | length),
+        oos: ([ $pos[] | select(IN(.address; r_allow($w1)[]) | not) ] | length),
+        cbd: (
+          ([ $pos[] | select(.address == $srv_addr and .change.actions == ["create", "delete"]) ] | length)
+          + ([ $srv_cfgs[] | select((.lifecycle.create_before_destroy // .create_before_destroy // false) == true) ] | length)
+        ),
+        ignore_pg: (
+          [ $srv_cfgs[]
+            | ((.lifecycle.ignore_changes // .ignore_changes // []) | if type == "array" then . else [.] end)
+            | select(any(.[]; . == "placement_group_id" or . == "all")) ] | length
+        ),
+        srv_dc: ([ $pos[] | select(.address == $srv_addr and .change.actions == ["delete", "create"]) ] | length),
+        srv_old_ok: ([ $pos[]
+          | select(.address == $srv_addr)
+          | select((.change.before | type) == "object" and .change.before.id != null and (.change.before.id | tostring) == $old) ] | length),
+        srv_shutdown_ok: ([ $pos[]
+          | select(.address == $srv_addr)
+          | select((.change.after | type) == "object"
+              and ((.change.after.shutdown_before_deletion // false) != true)
+              and (field_unknown(.change.after_unknown; "shutdown_before_deletion") | not)) ] | length),
+        srv_keepdisk_ok: ([ $pos[]
+          | select(.address == $srv_addr)
+          | select((.change.after | type) == "object"
+              and (.change.after.keep_disk == true)
+              and (field_unknown(.change.after_unknown; "keep_disk") | not)) ] | length),
+        srv_pg_ok: ([ $pos[]
+          | select(.address == $srv_addr)
+          | select((.change.after | type) == "object"
+              and .change.after.placement_group_id != null
+              and (.change.after.placement_group_id | tostring) == $pg
+              and (field_unknown(.change.after_unknown; "placement_group_id") | not)) ] | length),
+        nic_dc: ([ $pos[] | select(.address == $nic_addr and .change.actions == ["delete", "create"]) ] | length),
+        nic_ip_ok: ([ $pos[]
+          | select(.address == $nic_addr)
+          | select((.change.before | type) == "object" and (.change.after | type) == "object"
+              and (.change.before.ip | type) == "string" and (.change.before.ip | length) > 0
+              and (.change.after.ip == .change.before.ip)
+              and (field_unknown(.change.after_unknown; "ip") | not)) ] | length),
+        att_create_only: ([ $pos[] | select(.address == "hcloud_volume_attachment.workspaces_luks" and .change.actions == ["create"]) ] | length),
+        att_vol_ok: ([ $pos[]
+          | select(.address == "hcloud_volume_attachment.workspaces_luks")
+          | select((.change.after | type) == "object"
+              and .change.after.volume_id != null
+              and (.change.after.volume_id | tostring) == $vol
+              and (field_unknown(.change.after_unknown; "volume_id") | not)) ] | length),
+        att_automount_ok: ([ $pos[]
+          | select(.address == "hcloud_volume_attachment.workspaces_luks")
+          | select((.change.after | type) == "object"
+              and (.change.after.automount == false)
+              and (field_unknown(.change.after_unknown; "automount") | not)) ] | length),
+        att_sid_unk_ok: ([ $pos[]
+          | select(.address == "hcloud_volume_attachment.workspaces_luks")
+          | select((.change.after | type) == "object"
+              and ((.change.after.server_id // null) == null)
+              and field_unknown(.change.after_unknown; "server_id")) ] | length),
+        att_ref_ok: ([ $att_cfgs[]
+          | select((.expressions.server_id.constant_value // null) == null)
+          | select(any((.expressions.server_id.references // [])[];
+              type == "string" and startswith($srv_addr))) ] | length),
+        att_pd_ok: ([ $att_cfgs[]
+          | select((.lifecycle.prevent_destroy // .prevent_destroy // false) == true) ] | length),
+        fw_upd: ([ $pos[] | select(.address == "hcloud_firewall_attachment.web" and .change.actions == ["update"]) ] | length),
+        fw_w2_ok: ([ $pos[]
+          | select(.address == "hcloud_firewall_attachment.web")
+          | select((.change.after | type) == "object"
+              and (.change.after.server_ids | type) == "array"
+              and any(.change.after.server_ids[]; . != null and (. | tostring) == $w2)
+              and all(.change.after.server_ids[]; . == null or (. | tostring) != $old)) ] | length)
+      }' 2>/dev/null); then
+    echo "web1_replace_gate_phase_r: ABORT — jq evaluation failed on ${plan_json}. Fail-closed."
+    return 1
+  fi
+
+  r_forget=$(jq -r '.forget' <<<"$r_counts")
+  r_oos=$(jq -r '.oos' <<<"$r_counts")
+  r_cbd=$(jq -r '.cbd' <<<"$r_counts")
+  r_ignore_pg=$(jq -r '.ignore_pg' <<<"$r_counts")
+  r_srv_dc=$(jq -r '.srv_dc' <<<"$r_counts")
+  r_srv_old_ok=$(jq -r '.srv_old_ok' <<<"$r_counts")
+  r_srv_shutdown_ok=$(jq -r '.srv_shutdown_ok' <<<"$r_counts")
+  r_srv_keepdisk_ok=$(jq -r '.srv_keepdisk_ok' <<<"$r_counts")
+  r_srv_pg_ok=$(jq -r '.srv_pg_ok' <<<"$r_counts")
+  r_nic_dc=$(jq -r '.nic_dc' <<<"$r_counts")
+  r_nic_ip_ok=$(jq -r '.nic_ip_ok' <<<"$r_counts")
+  r_att_create_only=$(jq -r '.att_create_only' <<<"$r_counts")
+  r_att_vol_ok=$(jq -r '.att_vol_ok' <<<"$r_counts")
+  r_att_automount_ok=$(jq -r '.att_automount_ok' <<<"$r_counts")
+  r_att_sid_unk_ok=$(jq -r '.att_sid_unk_ok' <<<"$r_counts")
+  r_att_ref_ok=$(jq -r '.att_ref_ok' <<<"$r_counts")
+  r_att_pd_ok=$(jq -r '.att_pd_ok' <<<"$r_counts")
+  r_fw_upd=$(jq -r '.fw_upd' <<<"$r_counts")
+  r_fw_w2_ok=$(jq -r '.fw_w2_ok' <<<"$r_counts")
+
+  for v in "$r_forget" "$r_oos" "$r_cbd" "$r_ignore_pg" "$r_srv_dc" "$r_srv_old_ok" \
+           "$r_srv_shutdown_ok" "$r_srv_keepdisk_ok" "$r_srv_pg_ok" "$r_nic_dc" "$r_nic_ip_ok" \
+           "$r_att_create_only" "$r_att_vol_ok" "$r_att_automount_ok" "$r_att_sid_unk_ok" \
+           "$r_att_ref_ok" "$r_att_pd_ok" "$r_fw_upd" "$r_fw_w2_ok"; do
+    if [[ ! "$v" =~ ^[0-9]+$ ]]; then
+      echo "web1_replace_gate_phase_r: ABORT — counter parse failed. Fail-closed."
+      return 1
+    fi
+  done
+
+  if [[ "$r_forget" -ne 0 ]]; then
+    echo "web1_replace_gate_phase_r: ABORT — forget action refused in Phase R (${r_forget}). NOTHING HAS BEEN DESTROYED."
+    return 1
+  fi
+  if [[ "$r_oos" -ne 0 ]]; then
+    offenders=$(jq -r --arg w1 "$w1_key" '
+      [ .resource_changes[]
+        | select([.change.actions[]] - ["no-op", "read"] | length > 0)
+        | select(IN(.address; [
+            ("hcloud_server.web[\"" + $w1 + "\"]"),
+            ("hcloud_server_network.web[\"" + $w1 + "\"]"),
+            "hcloud_volume_attachment.workspaces_luks",
+            "hcloud_firewall_attachment.web"
+          ][]) | not)
+        | .address ] | .[0:10] | join(", ")' < "$plan_json" 2>/dev/null)
+    echo "web1_replace_gate_phase_r: ABORT — ${r_oos} out-of-scope change(s) in Phase R: ${offenders}. NOTHING HAS BEEN DESTROYED."
+    return 1
+  fi
+  if [[ "$r_cbd" -ne 0 ]]; then
+    echo "web1_replace_gate_phase_r: ABORT — create_before_destroy refused in Phase R (${r_cbd}). NOTHING HAS BEEN DESTROYED."
+    return 1
+  fi
+  if [[ "$r_ignore_pg" -ne 0 ]]; then
+    echo "web1_replace_gate_phase_r: ABORT — ignore_changes on placement_group_id refused in Phase R (${r_ignore_pg}). NOTHING HAS BEEN DESTROYED."
+    return 1
+  fi
+  if [[ "$r_srv_dc" -ne 1 ]]; then
+    echo "web1_replace_gate_phase_r: ABORT — server must be [\"delete\",\"create\"] (got ${r_srv_dc}). NOTHING HAS BEEN DESTROYED."
+    return 1
+  fi
+  if [[ "$r_srv_old_ok" -ne 1 ]]; then
+    echo "web1_replace_gate_phase_r: ABORT — server before.id mismatch (expected ${expected_old_sid}). NOTHING HAS BEEN DESTROYED."
+    return 1
+  fi
+  if [[ "$r_srv_shutdown_ok" -ne 1 ]]; then
+    echo "web1_replace_gate_phase_r: ABORT — shutdown_before_deletion=true refused in Phase R. NOTHING HAS BEEN DESTROYED."
+    return 1
+  fi
+  if [[ "$r_srv_keepdisk_ok" -ne 1 ]]; then
+    echo "web1_replace_gate_phase_r: ABORT — keep_disk=true required in Phase R. NOTHING HAS BEEN DESTROYED."
+    return 1
+  fi
+  if [[ "$r_srv_pg_ok" -ne 1 ]]; then
+    echo "web1_replace_gate_phase_r: ABORT — create-time placement_group_id=${expected_pg_id} required on server in Phase R. NOTHING HAS BEEN DESTROYED."
+    return 1
+  fi
+  if [[ "$r_nic_dc" -ne 1 || "$r_nic_ip_ok" -ne 1 ]]; then
+    echo "web1_replace_gate_phase_r: ABORT — NIC must be [\"delete\",\"create\"] preserving non-empty before.ip == after.ip (dc=${r_nic_dc} ip_ok=${r_nic_ip_ok}). NOTHING HAS BEEN DESTROYED."
+    return 1
+  fi
+  if [[ "$r_att_create_only" -ne 1 ]]; then
+    echo "web1_replace_gate_phase_r: ABORT — hcloud_volume_attachment.workspaces_luks must be create-only ([\"create\"]) in Phase R (got ${r_att_create_only}). NOTHING HAS BEEN DESTROYED."
+    return 1
+  fi
+  if [[ "$r_att_vol_ok" -ne 1 ]]; then
+    echo "web1_replace_gate_phase_r: ABORT — LUKS attachment after.volume_id must equal ${expected_vol_id}. NOTHING HAS BEEN DESTROYED."
+    return 1
+  fi
+  if [[ "$r_att_automount_ok" -ne 1 ]]; then
+    echo "web1_replace_gate_phase_r: ABORT — LUKS attachment automount=false required in Phase R. NOTHING HAS BEEN DESTROYED."
+    return 1
+  fi
+  if [[ "$r_att_sid_unk_ok" -ne 1 ]]; then
+    echo "web1_replace_gate_phase_r: ABORT — LUKS attachment server_id must be after_unknown=true (not literal). NOTHING HAS BEEN DESTROYED."
+    return 1
+  fi
+  if [[ "$r_att_ref_ok" -ne 1 ]]; then
+    echo "web1_replace_gate_phase_r: ABORT — LUKS attachment config ref must point to hcloud_server.web[${w1_key}] (not literal ID). NOTHING HAS BEEN DESTROYED."
+    return 1
+  fi
+  if [[ "$r_att_pd_ok" -ne 1 ]]; then
+    echo "web1_replace_gate_phase_r: ABORT — LUKS attachment prevent_destroy must be preserved in configuration. NOTHING HAS BEEN DESTROYED."
+    return 1
+  fi
+  if [[ "$r_fw_upd" -ne 1 || "$r_fw_w2_ok" -ne 1 ]]; then
+    echo "web1_replace_gate_phase_r: ABORT — firewall attachment must be [\"update\"] preserving web-2 server_id=${expected_web2_sid} and dropping old server_id=${expected_old_sid}. NOTHING HAS BEEN DESTROYED."
+    return 1
+  fi
+
+  echo "web1_replace_gate_phase_r: PASS — Phase R 4-member replacement permitted (old_server_id=${expected_old_sid}, web2_server_id=${expected_web2_sid}, volume_id=${expected_vol_id}, placement_group_id=${expected_pg_id}, 0 out-of-scope changes)."
+  return 0
+}
+
+# web1_recovery_classify <recovery_input_json>
+# Canonical 21-phase enum (MGMT_SSH..LISTENER_HANDOFF) + 12 failure/recovery rows.
+web1_recovery_classify() {
+  case "$-" in *x*) echo "web1_recovery_classify: VERDICT=HOLD_UNKNOWN reason=xtrace_enabled dispatch_terminated=true"; return 78 ;; esac
+  local input_json="${1:-}" result status
+  if [[ -z "$input_json" || ! -f "$input_json" ]]; then
+    echo "web1_recovery_classify: VERDICT=HOLD_UNKNOWN reason=input_not_found dispatch_terminated=true"
+    return 1
+  fi
+
+  if ! result=$(jq -r '
+    def phases: [
+      "MGMT_SSH","MGMT_DEPLOY","MGMT_FALLBACK","HOSTKEY_PREP",
+      "Q1","Q2","Q3","Q4","F","R","IDENTITY_ATTEST","HOSTKEY_CAPTURE",
+      "VERIFY","LB_REPOINT","APEX_UPDATE","RESTORE","DEPLOY_FAILBACK",
+      "FINAL_RELEASE","POST_RELEASE_VERIFY","UNPAUSE","LISTENER_HANDOFF"
+    ];
+    if (type != "object") then "HOLD|not_object"
+    elif ((.phase | type) != "string") or (IN(.phase; phases[]) | not) then "HOLD|unknown_phase"
+    elif ((.command_index | type) != "number") or ((.command_index | floor) != .command_index) or (.command_index < 0) then "HOLD|invalid_command_index"
+    elif (.command_failed | type) != "boolean" then "HOLD|invalid_command_failed"
+    elif (.command_failed == true and (.dispatch_continued // false) == true) then "HOLD|dispatch_not_terminated"
+    elif .always_readonly_boundary != true or (.always_mutated // false) == true then "HOLD|always_boundary_not_readonly"
+    elif ((.last_success_marker | type) != "string") or ((.last_success_marker | length) == 0) then "HOLD|missing_last_success_marker"
+    elif (.fresh_live_state | type) != "object" then "HOLD|missing_fresh_live_state"
+    elif (.fresh_live_state.source != "live_api")
+      or (.fresh_live_state.inventory_complete != true)
+      or (.fresh_live_state.epoch_correlated != true) then "HOLD|incomplete_or_nonlive_inventory"
+    elif (.command_failed == false) then
+      if (.failure_class // "none") == "none" then
+        "OK|none|continue|false"
+      else
+        "HOLD|contradictory_failure_class_without_command_failure"
+      end
+    else
+      .phase as $ph
+      | .failure_class as $fc
+      | .fresh_live_state as $st
+      | if $fc == "absent" then
+          if ($ph != "R" and $ph != "F") then "HOLD|phase_incompatible_with_absent"
+          elif ($st.web1_server_present != false or $st.volume_attachment_state != "unassigned" or $st.volume_delete_protection != true or $st.mounts_active != 0 or $st.active_writers != 0) then "HOLD|contradictory_absent_live_state"
+          else "CLASSIFIED|absent|absent_create_recovery|true" end
+        elif $fc == "tainted" then
+          if ($ph != "R" and $ph != "IDENTITY_ATTEST" and $ph != "VERIFY") then "HOLD|phase_incompatible_with_tainted"
+          elif ($st.web1_server_present != true) then "HOLD|contradictory_tainted_live_state"
+          else "CLASSIFIED|tainted|tainted_replace_or_hold|true" end
+        elif $fc == "f_detach_readback_failed" then
+          if ($ph != "F") then "HOLD|phase_incompatible_with_f_detach_readback_failed"
+          elif ($st.readback_verified != false) then "HOLD|contradictory_readback_state"
+          else "CLASSIFIED|f_detach_readback_failed|HOLD_READBACK_REQUIRED|true" end
+        elif $fc == "r_partial_failure" then
+          if ($ph != "R") then "HOLD|phase_incompatible_with_r_partial_failure"
+          else "CLASSIFIED|r_partial_failure|reconcile_live_state_before_retry|true" end
+        elif $fc == "create_succeeded_verify_failed" then
+          if ($ph != "R" and $ph != "IDENTITY_ATTEST" and $ph != "HOSTKEY_CAPTURE" and $ph != "VERIFY") then "HOLD|phase_incompatible_with_create_succeeded_verify_failed"
+          elif ($st.web1_server_present != true) then "HOLD|contradictory_verify_failed_live_state"
+          else "CLASSIFIED|create_succeeded_verify_failed|hold_keep_web2_serving_diagnose_new_web1|true" end
+        elif $fc == "attach_unknown_state" then
+          if ($ph != "F" and $ph != "R") then "HOLD|phase_incompatible_with_attach_unknown_state"
+          elif ($st.volume_attachment_state != "unknown") then "HOLD|contradictory_attach_unknown_state"
+          else "CLASSIFIED|attach_unknown_state|HOLD_VOLUME_STATE_UNKNOWN|true" end
+        elif $fc == "partial_mgmt_failover" then
+          if ($ph != "MGMT_SSH" and $ph != "MGMT_DEPLOY" and $ph != "MGMT_FALLBACK") then "HOLD|phase_incompatible_with_partial_mgmt_failover"
+          else "CLASSIFIED|partial_mgmt_failover|reconcile_mgmt_routes_before_q|true" end
+        elif $fc == "deploy_failback_failed" then
+          if ($ph != "DEPLOY_FAILBACK") then "HOLD|phase_incompatible_with_deploy_failback_failed"
+          else "CLASSIFIED|deploy_failback_failed|hold_keep_web2_deploy_route|true" end
+        elif $fc == "final_release_failed" then
+          if ($ph != "FINAL_RELEASE") then "HOLD|phase_incompatible_with_final_release_failed"
+          else "CLASSIFIED|final_release_failed|hold_freeze_active_keep_b4|true" end
+        elif $fc == "b5_failed" then
+          if ($ph != "POST_RELEASE_VERIFY" and $ph != "UNPAUSE") then "HOLD|phase_incompatible_with_b5_failed"
+          else "CLASSIFIED|b5_failed|hold_keep_frozen_do_not_unpause|true" end
+        elif $fc == "partial_or_uncertain_unpause" then
+          if ($ph != "UNPAUSE") then "HOLD|phase_incompatible_with_partial_or_uncertain_unpause"
+          else "CLASSIFIED|partial_or_uncertain_unpause|hold_reverify_freeze_state|true" end
+        elif $fc == "duplicate_or_crash_or_timeout_or_lost_runner_or_stale_approval" then
+          "CLASSIFIED|duplicate_or_crash_or_timeout_or_lost_runner_or_stale_approval|hold_reconcile_fresh_attempt_1|true"
+        else
+          "HOLD|unknown_failure_class"
+        end
+    end' < "$input_json" 2>/dev/null); then
+    echo "web1_recovery_classify: VERDICT=HOLD_UNKNOWN reason=unparseable_json dispatch_terminated=true"
+    return 1
+  fi
+
+  status="${result%%|*}"
+  if [[ "$status" == "CLASSIFIED" || "$status" == "OK" ]]; then
+    local rest cls route term ph idx
+    rest="${result#*|}"
+    cls="${rest%%|*}"; rest="${rest#*|}"
+    route="${rest%%|*}"; term="${rest#*|}"
+    ph=$(jq -r '.phase' < "$input_json")
+    idx=$(jq -r '.command_index' < "$input_json")
+    echo "web1_recovery_classify: VERDICT=${status} phase=${ph} command_index=${idx} class=${cls} route=${route} dispatch_terminated=${term} always_readonly=true"
+    return 0
+  fi
+
+  local reason="${result#*|}"
+  echo "web1_recovery_classify: VERDICT=HOLD_UNKNOWN reason=${reason:-unknown} dispatch_terminated=true"
+  return 1
+}

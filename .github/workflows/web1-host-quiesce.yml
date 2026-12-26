@@ -1,0 +1,298 @@
+# web1-host-quiesce — sanctioned manual-only Q4 quiescence & freeze-containment
+# verification workflow (Ref #14081, Vehicle #2).
+#
+# Non-destructive prerequisite vehicle: workflow_dispatch ONLY (zero push, schedule, PR, or
+# workflow_run triggers). Operationalizes CTO Ruling T2 and AP-024 credential/step separation:
+#   - `preview` holds ZERO write/apply/dispatch credentials (no environment, no secrets), uses
+#     its own per-run concurrency group, validates soleur.command_manifest.v1 via RFC 8785 (JCS)
+#     with --phase Q4 --expected-kind host_quiesce + --evidence-file binding, grades the full
+#     Q4 quiescence/boundary/inventory/DSAR/Phase-2.2-observability bundle offline, shreds
+#     RUNNER_TEMP scratch files on exit, and always emits VERDICT=PASS|HOLD.
+#   - `verify` runs under reviewer-gated `environment: web-platform-infra-apply` with strictly
+#     read-only permissions (contents: read, pull-requests: read, actions: read), ZERO secrets.*,
+#     ZERO Terraform, ZERO SSH dials/TOFU, and its own per-run concurrency group. It independently
+#     re-grades the manifest, checks refs/heads/main + run_attempt == 1 + verbatim
+#     confirm_manifest_sha256, queries read-only GitHub API (per_page=100) across
+#     web-platform-release.yml (push, workflow_run, workflow_dispatch) and
+#     apply-web-platform-infra.yml, runs web1_quiesce_verify_live_freeze_containment and
+#     web1_quiesce_grade_q4_bundle, and shreds all scratch files in if: always().
+#   - Live guest-shutdown actuation remains HOLD until AC2 exact-tuple proof and separate
+#     production authorization.
+
+name: Web-1 Host Quiescence Verification (Manual Gated)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Execution mode: preview (credential-free grade) or verify (reviewer-gated read-only API check)"
+        required: true
+        default: preview
+        type: choice
+        options:
+          - preview
+          - verify
+      manifest_json:
+        description: "soleur.command_manifest.v1 JSON document (phase=Q4, command.kind=host_quiesce)"
+        required: true
+        type: string
+      confirm_manifest_sha256:
+        description: "Required for verify: exact 64-hex command_manifest_sha256 from preview"
+        required: false
+        default: ""
+        type: string
+      b2_evidence_json:
+        description: "B2 boundary evidence JSON bound to command.inputs.b2_bundle_sha256"
+        required: true
+        type: string
+      quiesce_evidence_json:
+        description: "Q1-Q4 quiescence, inventory, write-sink, DSAR, and Phase 2.2 observability evidence JSON bound to evidence_bundle.bundle_sha256"
+        required: true
+        type: string
+      reason:
+        description: "Operator audit reason for this dispatch"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: web1-host-quiesce-preview-${{ github.run_id }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    outputs:
+      verdict: ${{ steps.grade.outputs.verdict }}
+      manifest_sha256: ${{ steps.grade.outputs.manifest_sha256 }}
+      valid_until: ${{ steps.grade.outputs.valid_until }}
+      preview_run_id: ${{ steps.grade.outputs.preview_run_id }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Grade Q4 quiescence manifest & offline evidence bundle (read-only AP-024 preview)
+        id: grade
+        env:
+          MANIFEST_JSON: ${{ inputs.manifest_json }}
+          B2_EVIDENCE_JSON: ${{ inputs.b2_evidence_json }}
+          QUIESCE_EVIDENCE_JSON: ${{ inputs.quiesce_evidence_json }}
+          REASON: ${{ inputs.reason }}
+          RUN_ID: ${{ github.run_id }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          case "$-" in *x*) echo "::error::refusing xtrace"; exit 78 ;; esac
+          set -euo pipefail
+          umask 077
+          {
+            echo "verdict=HOLD"
+            echo "manifest_sha256="
+            echo "valid_until="
+            echo "preview_run_id=${RUN_ID}"
+          } >> "$GITHUB_OUTPUT"
+
+          emit_hold() {
+            local why="$1"
+            echo "VERDICT=HOLD mode=preview phase=Q4 reason=${why} preview_run_id=${RUN_ID}"
+            {
+              echo "## Web-1 Host Quiescence — Preview HOLD (\`Q4\`, \`${why}\`)"
+              echo "- \`preview_run_id\`: \`${RUN_ID}\`"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
+
+          clean_reason="$(printf '%s' "$REASON" | tr -d '\r\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+          if [[ -z "$clean_reason" ]]; then
+            echo "::error::reason input must be non-blank"
+            emit_hold "blank_reason"
+          fi
+
+          work="$(mktemp -d "${RUNNER_TEMP}/web1-quiesce-preview.XXXXXX")"
+          trap 'find "$work" -type f -exec shred -u {} + 2>/dev/null || true; rm -rf -- "$work"' EXIT
+          printf '%s' "$MANIFEST_JSON" > "$work/manifest.json"
+          printf '%s' "$B2_EVIDENCE_JSON" > "$work/b2.json"
+          printf '%s' "$QUIESCE_EVIDENCE_JSON" > "$work/evidence.json"
+          wf_sha="$(sha256sum .github/workflows/web1-host-quiesce.yml | awk '{print $1}')"
+
+          manifest_sha=""
+          if ! manifest_sha="$(python3 -I scripts/lib/command-manifest.py digest "$work/manifest.json")"; then
+            emit_hold "manifest_digest_failed"
+          fi
+
+          grade_out=""
+          if ! grade_out="$(python3 -I scripts/lib/command-manifest.py grade "$work/manifest.json" \
+            --expected-sha256 "$manifest_sha" \
+            --phase Q4 \
+            --expected-kind host_quiesce \
+            --commit-sha "$COMMIT_SHA" \
+            --workflow-sha256 "$wf_sha" \
+            --evidence-file "$work/evidence.json")"; then
+            emit_hold "manifest_grade_failed"
+          fi
+          valid_until="$(printf '%s\n' "$grade_out" | sed -n 's/.*valid_until=\([^ ]*\).*/\1/p')"
+
+          # shellcheck source=tests/scripts/lib/web1-quiesce-gate.sh
+          source tests/scripts/lib/web1-quiesce-gate.sh
+          if ! web1_quiesce_grade_q4_bundle "$work/evidence.json" "$work/b2.json" >/dev/null; then
+            emit_hold "quiesce_bundle_grade_failed"
+          fi
+
+          {
+            echo "verdict=PASS"
+            echo "manifest_sha256=${manifest_sha}"
+            echo "valid_until=${valid_until}"
+          } >> "$GITHUB_OUTPUT"
+          echo "VERDICT=PASS mode=preview phase=Q4 command_manifest_sha256=${manifest_sha} valid_until=${valid_until} preview_run_id=${RUN_ID}"
+          {
+            echo "## Web-1 Host Quiescence — Preview PASS (\`Q4\`)"
+            echo "- \`command_manifest_sha256\`: \`${manifest_sha}\`"
+            echo "- \`valid_until\`: \`${valid_until}\`"
+            echo "- \`preview_run_id\`: \`${RUN_ID}\`"
+            echo "- \`reason\`: ${clean_reason}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  verify:
+    needs: [preview]
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'verify' && needs.preview.outputs.verdict == 'PASS'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: web-platform-infra-apply
+    concurrency:
+      group: web1-host-quiesce-verify-${{ github.run_id }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Independently verify approval, ref, attempt-1, and Q4 manifest digest
+        id: verify_manifest
+        env:
+          MANIFEST_JSON: ${{ inputs.manifest_json }}
+          CONFIRM_MANIFEST_SHA256: ${{ inputs.confirm_manifest_sha256 }}
+          B2_EVIDENCE_JSON: ${{ inputs.b2_evidence_json }}
+          QUIESCE_EVIDENCE_JSON: ${{ inputs.quiesce_evidence_json }}
+          REASON: ${{ inputs.reason }}
+          PREVIEW_VERDICT: ${{ needs.preview.outputs.verdict }}
+          PREVIEW_MANIFEST_SHA256: ${{ needs.preview.outputs.manifest_sha256 }}
+          PREVIEW_RUN_ID: ${{ needs.preview.outputs.preview_run_id }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          GITHUB_REF_NAME_FULL: ${{ github.ref }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          case "$-" in *x*) echo "::error::refusing xtrace"; exit 78 ;; esac
+          set -euo pipefail
+          umask 077
+
+          work="$(mktemp -d "${RUNNER_TEMP}/web1-quiesce-verify.XXXXXX")"
+          chmod 700 "$work"
+          echo "work_dir=${work}" >> "$GITHUB_OUTPUT"
+
+          clean_reason="$(printf '%s' "$REASON" | tr -d '\r\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+          if [[ -z "$clean_reason" ]]; then
+            echo "::error::reason input must be non-blank"
+            exit 1
+          fi
+          if [[ "$GITHUB_REF_NAME_FULL" != "refs/heads/main" ]]; then
+            echo "::error::verify requires refs/heads/main (got ${GITHUB_REF_NAME_FULL})"
+            exit 1
+          fi
+          if [[ "$RUN_ATTEMPT" != "1" ]]; then
+            echo "::error::verify refuses reruns (run_attempt=${RUN_ATTEMPT}; fresh attempt-1 manifest required)"
+            exit 1
+          fi
+          if [[ "$PREVIEW_VERDICT" != "PASS" || "$PREVIEW_RUN_ID" != "$RUN_ID" ]]; then
+            echo "::error::preview verdict/run_id mismatch"
+            exit 1
+          fi
+          if [[ ! "$CONFIRM_MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ || "$CONFIRM_MANIFEST_SHA256" != "$PREVIEW_MANIFEST_SHA256" ]]; then
+            echo "::error::confirm_manifest_sha256 does not match preview command_manifest_sha256"
+            exit 1
+          fi
+
+          printf '%s' "$MANIFEST_JSON" > "$work/manifest.json"
+          printf '%s' "$B2_EVIDENCE_JSON" > "$work/b2.json"
+          printf '%s' "$QUIESCE_EVIDENCE_JSON" > "$work/evidence.json"
+          wf_sha="$(sha256sum .github/workflows/web1-host-quiesce.yml | awk '{print $1}')"
+
+          python3 -I scripts/lib/command-manifest.py grade "$work/manifest.json" \
+            --expected-sha256 "$CONFIRM_MANIFEST_SHA256" \
+            --phase Q4 \
+            --expected-kind host_quiesce \
+            --commit-sha "$COMMIT_SHA" \
+            --workflow-sha256 "$wf_sha" \
+            --evidence-file "$work/evidence.json"
+          echo "manifest_sha256=${CONFIRM_MANIFEST_SHA256}" >> "$GITHUB_OUTPUT"
+
+      - name: Read-only GitHub API freeze containment & full Q4 bundle verification
+        id: verify_containment
+        env:
+          WORK_DIR: ${{ steps.verify_manifest.outputs.work_dir }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          case "$-" in *x*) echo "::error::refusing xtrace"; exit 78 ;; esac
+          set -euo pipefail
+          umask 077
+
+          for EVENT_ARM in push workflow_run workflow_dispatch; do
+            if ! gh api "repos/${REPO}/actions/workflows/web-platform-release.yml/runs?event=${EVENT_ARM}&per_page=100" > "${WORK_DIR}/rel_${EVENT_ARM}_runs.json" 2>/dev/null; then
+              echo "::error::read-only GitHub API query failed for web-platform-release.yml ${EVENT_ARM} runs"
+              exit 1
+            fi
+          done
+          if ! gh api "repos/${REPO}/actions/workflows/apply-web-platform-infra.yml/runs?per_page=100" > "${WORK_DIR}/app_runs.json" 2>/dev/null; then
+            echo "::error::read-only GitHub API query failed for apply-web-platform-infra.yml runs"
+            exit 1
+          fi
+          jq -s '[(.[0].workflow_runs // [])[], (.[1].workflow_runs // [])[], (.[2].workflow_runs // [])[], (.[3].workflow_runs // [])[]]' \
+            "${WORK_DIR}/rel_push_runs.json" "${WORK_DIR}/rel_workflow_run_runs.json" "${WORK_DIR}/rel_workflow_dispatch_runs.json" "${WORK_DIR}/app_runs.json" \
+            > "${WORK_DIR}/combined_runs.json"
+
+          # shellcheck source=tests/scripts/lib/web1-quiesce-gate.sh
+          source tests/scripts/lib/web1-quiesce-gate.sh
+          freeze_start="$(jq -r '.q1.verified_at' "${WORK_DIR}/evidence.json")"
+          web1_quiesce_verify_live_freeze_containment "${WORK_DIR}/combined_runs.json" "$freeze_start" >/dev/null
+          web1_quiesce_grade_q4_bundle "${WORK_DIR}/evidence.json" "${WORK_DIR}/b2.json" "${WORK_DIR}/combined_runs.json"
+
+          echo "verdict=VERIFIED" >> "$GITHUB_OUTPUT"
+
+      - name: Shred scratch files and emit final VERDICT
+        id: cleanup_and_verdict
+        if: always()
+        env:
+          WORK_DIR: ${{ steps.verify_manifest.outputs.work_dir }}
+          MANIFEST_SHA: ${{ steps.verify_manifest.outputs.manifest_sha256 }}
+          CONTAINMENT_OUTCOME: ${{ steps.verify_containment.outcome }}
+          CONTAINMENT_VERDICT: ${{ steps.verify_containment.outputs.verdict }}
+          REASON: ${{ inputs.reason }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          case "$-" in *x*) echo "::error::refusing xtrace"; exit 78 ;; esac
+          set -euo pipefail
+          if [[ -n "${WORK_DIR:-}" && -d "${WORK_DIR}" ]]; then
+            find "${WORK_DIR}" -type f -exec shred -u {} + 2>/dev/null || true
+            rm -rf -- "${WORK_DIR}"
+          fi
+          final="HOLD"
+          if [[ "$CONTAINMENT_OUTCOME" == "success" && "$CONTAINMENT_VERDICT" == "VERIFIED" ]]; then
+            final="VERIFIED"
+          fi
+          clean_reason="$(printf '%s' "${REASON:-}" | tr -d '\r\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+          echo "VERDICT=${final} mode=verify phase=Q4 run_id=${RUN_ID} command_manifest_sha256=${MANIFEST_SHA:-none}"
+          {
+            echo "## Web-1 Host Quiescence — Verify ${final} (\`Q4\`)"
+            echo "- \`run_id\`: \`${RUN_ID}\`"
+            echo "- \`command_manifest_sha256\`: \`${MANIFEST_SHA:-none}\`"
+            echo "- \`reason\`: ${clean_reason:-none}"
+          } >> "$GITHUB_STEP_SUMMARY"

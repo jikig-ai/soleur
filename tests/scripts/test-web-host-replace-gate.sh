@@ -944,6 +944,566 @@ mutate_layered "luks_passphrase_touched names the web-class passphrase random_pa
   's/ or \.address == "random_password\.workspaces_luks_web"//' \
   "$TMP/w2-webpw.json" "web-2" "$PASSPHRASE_ARM" "out-of-scope"
 
+# ── OPT-IN WEB-1 PHASE F, PHASE R & 21-PHASE RECOVERY CLASSIFIER (Ref #14081) ───────
+#
+# Generic web_host_replace_gate above remains 100% untouched and refuses web-1 outright.
+# These opt-in functions grade Phase F singleton LUKS attachment detach, Phase R 4-member
+# web-1 replacement (with create-time placement, automount=false, keep_disk=true, and
+# Terraform 1.10 nested empty after_unknown skeletons), and canonical 21-phase recovery
+# classification. All fixtures are 100% synthesized (200000001+ / 300000001+ / 400000001+,
+# private IP 10.0.1.12, single-quoted web-1 key).
+printf '\n=== opt-in web1 Phase F / Phase R / 21-phase recovery classifier ===\n\n'
+
+W1_SYN='web-1'
+W2_SYN='web-2'
+SYN_OLD_SID='200000001'
+SYN_W2_SID='200000002'
+SYN_NEW_SID='200000003'
+SYN_VOL_ID='300000001'
+SYN_OTHER_VOL_ID='300000002'
+SYN_PG_ID='400000001'
+SYN_OTHER_PG_ID='400000002'
+SYN_B2_SHA='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+SYN_Q4_SHA='bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+
+write_syn_json() {
+  local f="$1" body="$2"
+  assert_fixture_dir "$f"
+  printf '%s\n' "$body" > "$f"
+}
+
+check_optin() {
+  local name="$1" want_rc="$2" needle="$3" fn="$4"; shift 4
+  local out rc
+  cases=$((cases + 1))
+  out="$("$fn" "$@" 2>&1)"; rc=$?
+  if [[ "$rc" -eq "$want_rc" && "$out" == *"$needle"* ]]; then
+    pass "$name"
+  else
+    fail "$name (want rc=$want_rc containing '$needle')" "$rc" "$out"
+  fi
+}
+
+mutate_optin_sole() {
+  local label="$1" sed_expr="$2" fn="$3"; shift 3
+  local mutated base out rc args_q="" a
+  cases=$((cases + 1))
+  mutated="$TMP/mutated-optin-gate.sh"
+  assert_fixture_dir "$mutated"
+  sed "$sed_expr" "$GATE" > "$mutated"
+  if cmp -s "$mutated" "$GATE"; then
+    fail "$label — mutation matched NOTHING in gate (byte-identical copy)" "n/a" "no textual change"
+    return
+  fi
+  base="$("$fn" "$@" 2>&1)"; rc=$?
+  if [[ "$rc" -eq 0 ]]; then
+    fail "$label — unmutated gate already returned rc=0; fixture is not a reject case" "$rc" "$base"
+    return
+  fi
+  for a in "$@"; do args_q+=" $(printf '%q' "$a")"; done
+  out="$(bash -c "source $(printf '%q' "$mutated"); ${fn}${args_q}" 2>&1)"; rc=$?
+  if [[ "$rc" -eq 0 ]]; then
+    pass "$label (opt-in sole guard — neutering it accepts the unsafe input)"
+  else
+    fail "$label — neutering guard still rejected" "$rc" "$out"
+  fi
+}
+
+# ── Phase F: singleton LUKS attachment detach ─────────────────────────────────────
+mk_q4_exit() {
+  local f="$1" overrides="${2:-}"
+  [[ -n "$overrides" ]] || overrides='{}'
+  assert_fixture_dir "$f"
+  jq -cn --arg vol "$SYN_VOL_ID" --arg b2 "$SYN_B2_SHA" --arg q4 "$SYN_Q4_SHA" --argjson ov "$overrides" '
+    {
+      stage: "q4_exit",
+      phase: "Q4",
+      bundle_sha256: $q4,
+      b2_bundle_sha256: $b2,
+      provider_status: "off",
+      acpi_only: false,
+      mountpoint_active: false,
+      mapper_active: false,
+      volume_delete_protection: true,
+      active_writers: 0,
+      volume_id: ($vol | tonumber)
+    } + $ov' > "$f"
+}
+
+mk_phase_f_plan() {
+  local f="$1" actions="${2:-[\"delete\"]}" vol_id="${3:-$SYN_VOL_ID}" extra="${4:-[]}"
+  assert_fixture_dir "$f"
+  jq -cn --argjson acts "$actions" --arg vol "$vol_id" --argjson extra "$extra" '
+    {
+      format_version: "1.2",
+      resource_changes: ([
+        {
+          address: "hcloud_volume_attachment.workspaces_luks",
+          type: "hcloud_volume_attachment",
+          change: {
+            actions: $acts,
+            before: { volume_id: ($vol | tonumber), server_id: 200000001, automount: false },
+            after: null,
+            after_unknown: {}
+          }
+        }
+      ] + $extra)
+    }' > "$f"
+}
+
+mk_q4_exit "$TMP/q4-exit-ok.json"
+mk_phase_f_plan "$TMP/phase-f-ok.json"
+check_optin "Phase F: happy singleton LUKS attachment delete with valid Q4-exit => PASS" \
+  0 "PASS" web1_replace_gate_phase_f "$TMP/phase-f-ok.json" "$TMP/q4-exit-ok.json" "$SYN_VOL_ID"
+
+# No-op / read entries alongside the single delete must PASS.
+mk_phase_f_plan "$TMP/phase-f-noop.json" '["delete"]' "$SYN_VOL_ID" "$(jq -cn --arg w1 "$W1_SYN" '[
+  {address: "hcloud_volume.workspaces_luks", type: "hcloud_volume", change: {actions: ["no-op"], before: {}, after: {}}},
+  {address: ("hcloud_server.web[\"" + $w1 + "\"]"), type: "hcloud_server", change: {actions: ["no-op"], before: {}, after: {}}},
+  {address: "data.hcloud_image.base", type: "hcloud_image", change: {actions: ["read"], before: null, after: {}}}
+]')"
+check_optin "Phase F: no-op and read dependencies alongside delete => PASS" \
+  0 "PASS" web1_replace_gate_phase_f "$TMP/phase-f-noop.json" "$TMP/q4-exit-ok.json" "$SYN_VOL_ID"
+
+# Q4-exit evidence refusals (including B2-only evidence refusal).
+mk_q4_exit "$TMP/q4-exit-b2only.json" '{"stage":"B2","boundary":"B2","b2_only":true}'
+check_optin "Phase F: B2-only evidence refused => ABORT" \
+  1 "Q4-exit" web1_replace_gate_phase_f "$TMP/phase-f-ok.json" "$TMP/q4-exit-b2only.json" "$SYN_VOL_ID"
+
+mk_q4_exit "$TMP/q4-exit-same-sha.json" "{\"bundle_sha256\":\"${SYN_B2_SHA}\"}"
+check_optin "Phase F: Q4-exit reusing B2 bundle_sha256 => ABORT" \
+  1 "Q4-exit" web1_replace_gate_phase_f "$TMP/phase-f-ok.json" "$TMP/q4-exit-same-sha.json" "$SYN_VOL_ID"
+
+mk_q4_exit "$TMP/q4-exit-running.json" '{"provider_status":"running"}'
+check_optin "Phase F: provider_status != off => ABORT" \
+  1 "Q4-exit" web1_replace_gate_phase_f "$TMP/phase-f-ok.json" "$TMP/q4-exit-running.json" "$SYN_VOL_ID"
+
+mk_q4_exit "$TMP/q4-exit-acpi.json" '{"acpi_only":true}'
+check_optin "Phase F: acpi_only=true refused => ABORT" \
+  1 "Q4-exit" web1_replace_gate_phase_f "$TMP/phase-f-ok.json" "$TMP/q4-exit-acpi.json" "$SYN_VOL_ID"
+
+mk_q4_exit "$TMP/q4-exit-mapper.json" '{"mapper_active":true}'
+check_optin "Phase F: mapper_active=true refused => ABORT" \
+  1 "Q4-exit" web1_replace_gate_phase_f "$TMP/phase-f-ok.json" "$TMP/q4-exit-mapper.json" "$SYN_VOL_ID"
+
+mk_q4_exit "$TMP/q4-exit-unprotected.json" '{"volume_delete_protection":false}'
+check_optin "Phase F: volume_delete_protection=false refused => ABORT" \
+  1 "Q4-exit" web1_replace_gate_phase_f "$TMP/phase-f-ok.json" "$TMP/q4-exit-unprotected.json" "$SYN_VOL_ID"
+
+mk_q4_exit "$TMP/q4-exit-writers.json" '{"active_writers":1}'
+check_optin "Phase F: active_writers=1 refused => ABORT" \
+  1 "Q4-exit" web1_replace_gate_phase_f "$TMP/phase-f-ok.json" "$TMP/q4-exit-writers.json" "$SYN_VOL_ID"
+
+# Phase F plan refusals.
+mk_phase_f_plan "$TMP/phase-f-forget.json" '["forget"]' "$SYN_VOL_ID"
+check_optin "Phase F: forget action refused => ABORT" \
+  1 "forget" web1_replace_gate_phase_f "$TMP/phase-f-forget.json" "$TMP/q4-exit-ok.json" "$SYN_VOL_ID"
+
+mk_phase_f_plan "$TMP/phase-f-dc.json" '["delete","create"]' "$SYN_VOL_ID"
+check_optin "Phase F: delete+create on attachment refused => ABORT" \
+  1 "delete" web1_replace_gate_phase_f "$TMP/phase-f-dc.json" "$TMP/q4-exit-ok.json" "$SYN_VOL_ID"
+
+mk_phase_f_plan "$TMP/phase-f-wrong-vol.json" '["delete"]' "$SYN_OTHER_VOL_ID"
+check_optin "Phase F: wrong before.volume_id refused => ABORT" \
+  1 "volume_id" web1_replace_gate_phase_f "$TMP/phase-f-wrong-vol.json" "$TMP/q4-exit-ok.json" "$SYN_VOL_ID"
+
+for _f_extra in \
+  "server|hcloud_server.web[\"${W1_SYN}\"]|hcloud_server|[\"delete\",\"create\"]" \
+  "nic|hcloud_server_network.web[\"${W1_SYN}\"]|hcloud_server_network|[\"delete\"]" \
+  "volume|hcloud_volume.workspaces_luks|hcloud_volume|[\"delete\"]" \
+  "passphrase|random_password.workspaces_luks|random_password|[\"update\"]" \
+  "dns|cloudflare_record.app|cloudflare_record|[\"update\"]" \
+  "lb|cloudflare_load_balancer_pool.web_1[0]|cloudflare_load_balancer_pool|[\"update\"]" \
+  "tunnel|cloudflare_zero_trust_tunnel_cloudflared_config.web|cloudflare_zero_trust_tunnel_cloudflared_config|[\"update\"]" \
+  "web2|hcloud_server.web[\"${W2_SYN}\"]|hcloud_server|[\"update\"]"; do
+  IFS='|' read -r _flabel _faddr _ftype _facts <<<"$_f_extra"
+  mk_phase_f_plan "$TMP/phase-f-extra-${_flabel}.json" '["delete"]' "$SYN_VOL_ID" \
+    "$(jq -cn --arg a "$_faddr" --arg t "$_ftype" --argjson acts "$_facts" '[{address:$a,type:$t,change:{actions:$acts,before:{},after:{}}}]')"
+  check_optin "Phase F: extra ${_flabel} change refused => ABORT" \
+    1 "out-of-scope" web1_replace_gate_phase_f "$TMP/phase-f-extra-${_flabel}.json" "$TMP/q4-exit-ok.json" "$SYN_VOL_ID"
+done
+
+check_optin "Phase F: unreadable plan fails closed => ABORT" \
+  1 "unparseable" web1_replace_gate_phase_f "$TMP/garbage.json" "$TMP/q4-exit-ok.json" "$SYN_VOL_ID"
+
+# ── Phase R: 4-member web-1 replacement ──────────────────────────────────────────
+mk_f_unassigned() {
+  local f="$1" overrides="${2:-}"
+  [[ -n "$overrides" ]] || overrides='{}'
+  assert_fixture_dir "$f"
+  jq -cn --arg vol "$SYN_VOL_ID" --arg old "$SYN_OLD_SID" --argjson ov "$overrides" '
+    {
+      readback_verified: true,
+      volume_unassigned: true,
+      attached_server_id: null,
+      old_server_off: true,
+      volume_delete_protection: true,
+      volume_id: ($vol | tonumber),
+      old_server_id: ($old | tonumber)
+    } + $ov' > "$f"
+}
+
+mk_phase_r_plan() {
+  local f="$1" jq_patch="${2:-.}"
+  assert_fixture_dir "$f"
+  jq -cn \
+    --arg w1 "$W1_SYN" \
+    --arg old "$SYN_OLD_SID" \
+    --arg w2 "$SYN_W2_SID" \
+    --arg vol "$SYN_VOL_ID" \
+    --arg pg "$SYN_PG_ID" '
+    {
+      format_version: "1.2",
+      resource_changes: [
+        {
+          address: ("hcloud_server.web[\"" + $w1 + "\"]"),
+          type: "hcloud_server",
+          change: {
+            actions: ["delete", "create"],
+            before: { id: ($old | tonumber), placement_group_id: ($pg | tonumber), keep_disk: true },
+            after: {
+              placement_group_id: ($pg | tonumber),
+              keep_disk: true,
+              shutdown_before_deletion: false
+            },
+            after_unknown: { id: true, ipv4_address: true }
+          }
+        },
+        {
+          address: ("hcloud_server_network.web[\"" + $w1 + "\"]"),
+          type: "hcloud_server_network",
+          change: {
+            actions: ["delete", "create"],
+            before: { ip: "10.0.1.12", network_id: 1 },
+            after: { ip: "10.0.1.12", network_id: 1 },
+            after_unknown: { id: true, server_id: true }
+          }
+        },
+        {
+          address: "hcloud_volume_attachment.workspaces_luks",
+          type: "hcloud_volume_attachment",
+          change: {
+            actions: ["create"],
+            before: null,
+            after: { volume_id: ($vol | tonumber), automount: false },
+            after_unknown: { id: true, server_id: true }
+          }
+        },
+        {
+          address: "hcloud_firewall_attachment.web",
+          type: "hcloud_firewall_attachment",
+          change: {
+            actions: ["update"],
+            before: { server_ids: [($old | tonumber), ($w2 | tonumber)] },
+            after: { server_ids: [null, ($w2 | tonumber)] },
+            after_unknown: { server_ids: [true, false] }
+          }
+        }
+      ],
+      configuration: {
+        root_module: {
+          resources: [
+            {
+              address: "hcloud_server.web",
+              lifecycle: { create_before_destroy: false, ignore_changes: [] }
+            },
+            {
+              address: "hcloud_volume_attachment.workspaces_luks",
+              lifecycle: { prevent_destroy: true },
+              expressions: {
+                server_id: {
+                  references: [("hcloud_server.web[\"" + $w1 + "\"].id"), ("hcloud_server.web[\"" + $w1 + "\"]")]
+                }
+              }
+            }
+          ]
+        }
+      }
+    }' | jq -c "$jq_patch" > "$f"
+}
+
+mk_f_unassigned "$TMP/f-unassigned-ok.json"
+mk_phase_r_plan "$TMP/phase-r-ok.json"
+check_optin "Phase R: happy 4-member replacement plan => PASS" \
+  0 "PASS" web1_replace_gate_phase_r "$TMP/phase-r-ok.json" "$TMP/f-unassigned-ok.json" \
+  "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
+# Must-PASS Terraform 1.10 nested empty after_unknown skeleton + no-op dependencies.
+mk_phase_r_plan "$TMP/phase-r-tf110-skeleton.json" '
+  .resource_changes[0].change.after_unknown = {
+    id: true, ipv4_address: true, labels: {}, public_net: [{}], network: [{}], placement_group_id: {}
+  }
+  | .resource_changes[1].change.after_unknown = { id: true, server_id: true, alias_ips: [], ip: {} }
+  | .resource_changes[2].change.after_unknown = { id: true, server_id: true, automount: {}, volume_id: {} }
+  | .resource_changes[3].change.after_unknown = { server_ids: [true, false], label_selectors: [] }
+  | .resource_changes += [
+      {address: "hcloud_placement_group.web_spread", type: "hcloud_placement_group", change: {actions: ["no-op"], before: {}, after: {}}},
+      {address: "hcloud_volume.workspaces_luks", type: "hcloud_volume", change: {actions: ["no-op"], before: {}, after: {}}},
+      {address: "hcloud_server.web[\"web-2\"]", type: "hcloud_server", change: {actions: ["no-op"], before: {}, after: {}}}
+    ]'
+check_optin "Phase R: MUST-PASS Terraform 1.10 nested empty after_unknown skeleton + no-op deps => PASS" \
+  0 "PASS" web1_replace_gate_phase_r "$TMP/phase-r-tf110-skeleton.json" "$TMP/f-unassigned-ok.json" \
+  "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
+# F-unassigned readback refusals.
+mk_f_unassigned "$TMP/f-readback-fail.json" '{"readback_verified":false}'
+check_optin "Phase R: detach-succeeded / readback-failed refused => ABORT" \
+  1 "F-unassigned" web1_replace_gate_phase_r "$TMP/phase-r-ok.json" "$TMP/f-readback-fail.json" \
+  "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
+mk_f_unassigned "$TMP/f-still-attached.json" '{"volume_unassigned":false,"attached_server_id":200000001}'
+check_optin "Phase R: volume still assigned refused => ABORT" \
+  1 "F-unassigned" web1_replace_gate_phase_r "$TMP/phase-r-ok.json" "$TMP/f-still-attached.json" \
+  "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
+mk_f_unassigned "$TMP/f-server-on.json" '{"old_server_off":false}'
+check_optin "Phase R: old_server_off=false refused => ABORT" \
+  1 "F-unassigned" web1_replace_gate_phase_r "$TMP/phase-r-ok.json" "$TMP/f-server-on.json" \
+  "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
+mk_f_unassigned "$TMP/f-unprotected.json" '{"volume_delete_protection":false}'
+check_optin "Phase R: volume_delete_protection=false refused => ABORT" \
+  1 "F-unassigned" web1_replace_gate_phase_r "$TMP/phase-r-ok.json" "$TMP/f-unprotected.json" \
+  "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
+# Phase R member & attribute refusals.
+mk_phase_r_plan "$TMP/phase-r-wrong-old-id.json" ".resource_changes[0].change.before.id = ${SYN_NEW_SID}"
+check_optin "Phase R: wrong before.id on server => ABORT" \
+  1 "before.id" web1_replace_gate_phase_r "$TMP/phase-r-wrong-old-id.json" "$TMP/f-unassigned-ok.json" \
+  "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
+mk_phase_r_plan "$TMP/phase-r-shutdown.json" '.resource_changes[0].change.after.shutdown_before_deletion = true'
+check_optin "Phase R: shutdown_before_deletion=true refused => ABORT" \
+  1 "shutdown_before_deletion" web1_replace_gate_phase_r "$TMP/phase-r-shutdown.json" "$TMP/f-unassigned-ok.json" \
+  "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
+mk_phase_r_plan "$TMP/phase-r-keepdisk.json" '.resource_changes[0].change.after.keep_disk = false'
+check_optin "Phase R: keep_disk=false refused => ABORT" \
+  1 "keep_disk" web1_replace_gate_phase_r "$TMP/phase-r-keepdisk.json" "$TMP/f-unassigned-ok.json" \
+  "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
+mk_phase_r_plan "$TMP/phase-r-no-pg.json" 'del(.resource_changes[0].change.after.placement_group_id)'
+check_optin "Phase R: missing create-time placement_group_id refused => ABORT" \
+  1 "placement_group_id" web1_replace_gate_phase_r "$TMP/phase-r-no-pg.json" "$TMP/f-unassigned-ok.json" \
+  "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
+mk_phase_r_plan "$TMP/phase-r-wrong-pg.json" ".resource_changes[0].change.after.placement_group_id = ${SYN_OTHER_PG_ID}"
+check_optin "Phase R: wrong create-time placement_group_id refused => ABORT" \
+  1 "placement_group_id" web1_replace_gate_phase_r "$TMP/phase-r-wrong-pg.json" "$TMP/f-unassigned-ok.json" \
+  "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
+mk_phase_r_plan "$TMP/phase-r-ignore-pg.json" '.configuration.root_module.resources[0].lifecycle.ignore_changes = ["placement_group_id"]'
+check_optin "Phase R: ignore_changes on placement_group_id refused => ABORT" \
+  1 "ignore_changes" web1_replace_gate_phase_r "$TMP/phase-r-ignore-pg.json" "$TMP/f-unassigned-ok.json" \
+  "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
+mk_phase_r_plan "$TMP/phase-r-cbd-order.json" '.resource_changes[0].change.actions = ["create","delete"]'
+check_optin "Phase R: create_before_destroy action order [create,delete] refused => ABORT" \
+  1 "create_before_destroy" web1_replace_gate_phase_r "$TMP/phase-r-cbd-order.json" "$TMP/f-unassigned-ok.json" \
+  "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
+mk_phase_r_plan "$TMP/phase-r-cbd-cfg.json" '.configuration.root_module.resources[0].lifecycle.create_before_destroy = true'
+check_optin "Phase R: config lifecycle.create_before_destroy=true refused => ABORT" \
+  1 "create_before_destroy" web1_replace_gate_phase_r "$TMP/phase-r-cbd-cfg.json" "$TMP/f-unassigned-ok.json" \
+  "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
+mk_phase_r_plan "$TMP/phase-r-nic-ip.json" '.resource_changes[1].change.after.ip = "10.0.1.19"'
+check_optin "Phase R: NIC IP drift refused => ABORT" \
+  1 "NIC" web1_replace_gate_phase_r "$TMP/phase-r-nic-ip.json" "$TMP/f-unassigned-ok.json" \
+  "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
+mk_phase_r_plan "$TMP/phase-r-att-dc.json" '.resource_changes[2].change.actions = ["delete","create"]'
+check_optin "Phase R: LUKS attachment [delete,create] refused (must be create-only) => ABORT" \
+  1 "create-only" web1_replace_gate_phase_r "$TMP/phase-r-att-dc.json" "$TMP/f-unassigned-ok.json" \
+  "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
+mk_phase_r_plan "$TMP/phase-r-att-automount.json" '.resource_changes[2].change.after.automount = true'
+check_optin "Phase R: LUKS attachment automount=true refused => ABORT" \
+  1 "automount" web1_replace_gate_phase_r "$TMP/phase-r-att-automount.json" "$TMP/f-unassigned-ok.json" \
+  "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
+mk_phase_r_plan "$TMP/phase-r-att-literal-sid.json" '.resource_changes[2].change.after.server_id = 200000003 | .resource_changes[2].change.after_unknown.server_id = false'
+check_optin "Phase R: LUKS attachment hardcoded server_id (not after_unknown) refused => ABORT" \
+  1 "server_id" web1_replace_gate_phase_r "$TMP/phase-r-att-literal-sid.json" "$TMP/f-unassigned-ok.json" \
+  "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
+mk_phase_r_plan "$TMP/phase-r-att-bad-ref.json" '.configuration.root_module.resources[1].expressions.server_id = {constant_value: 200000003}'
+check_optin "Phase R: LUKS attachment literal constant_value server_id config ref refused => ABORT" \
+  1 "config ref" web1_replace_gate_phase_r "$TMP/phase-r-att-bad-ref.json" "$TMP/f-unassigned-ok.json" \
+  "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
+mk_phase_r_plan "$TMP/phase-r-att-no-pd.json" '.configuration.root_module.resources[1].lifecycle.prevent_destroy = false'
+check_optin "Phase R: LUKS attachment prevent_destroy=false refused => ABORT" \
+  1 "prevent_destroy" web1_replace_gate_phase_r "$TMP/phase-r-att-no-pd.json" "$TMP/f-unassigned-ok.json" \
+  "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
+mk_phase_r_plan "$TMP/phase-r-fw-drops-w2.json" '.resource_changes[3].change.after.server_ids = [null]'
+check_optin "Phase R: firewall update dropping expected web-2 server_id refused => ABORT" \
+  1 "firewall" web1_replace_gate_phase_r "$TMP/phase-r-fw-drops-w2.json" "$TMP/f-unassigned-ok.json" \
+  "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
+for _r_extra in \
+  "pg|hcloud_placement_group.web_spread|hcloud_placement_group|[\"update\"]" \
+  "luks_vol|hcloud_volume.workspaces_luks|hcloud_volume|[\"update\"]" \
+  "passphrase|doppler_secret.workspaces_luks_key|doppler_secret|[\"update\"]" \
+  "web2|hcloud_server.web[\"${W2_SYN}\"]|hcloud_server|[\"update\"]" \
+  "dns|cloudflare_record.app|cloudflare_record|[\"update\"]" \
+  "lb|cloudflare_load_balancer_pool.web_1[0]|cloudflare_load_balancer_pool|[\"update\"]" \
+  "tunnel|cloudflare_zero_trust_tunnel_cloudflared_config.web|cloudflare_zero_trust_tunnel_cloudflared_config|[\"update\"]" \
+  "betterstack|betteruptime_heartbeat.web_nic_guard[\"${W2_SYN}\"]|betteruptime_heartbeat|[\"update\"]" \
+  "provisioner|terraform_data.web1_ssh_provisioner|terraform_data|[\"create\"]"; do
+  IFS='|' read -r _rlabel _raddr _rtype _racts <<<"$_r_extra"
+  mk_phase_r_plan "$TMP/phase-r-extra-${_rlabel}.json" \
+    ".resource_changes += [{\"address\":\"${_raddr//\"/\\\"}\",\"type\":\"${_rtype}\",\"change\":{\"actions\":${_racts},\"before\":{},\"after\":{}}}]"
+  check_optin "Phase R: extra ${_rlabel} positive action refused => ABORT" \
+    1 "out-of-scope" web1_replace_gate_phase_r "$TMP/phase-r-extra-${_rlabel}.json" "$TMP/f-unassigned-ok.json" \
+    "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+done
+
+# ── 21-phase recovery classifier ─────────────────────────────────────────────────
+mk_recovery_input() {
+  local f="$1" phase="$2" fclass="$3" overrides="${4:-}"
+  [[ -n "$overrides" ]] || overrides='{}'
+  assert_fixture_dir "$f"
+  jq -cn --arg ph "$phase" --arg fc "$fclass" --argjson ov "$overrides" '
+    {
+      phase: $ph,
+      command_index: 1,
+      command_failed: true,
+      dispatch_continued: false,
+      always_readonly_boundary: true,
+      always_mutated: false,
+      last_success_marker: "Q4_VERIFIED",
+      failure_class: $fc,
+      fresh_live_state: {
+        source: "live_api",
+        inventory_complete: true,
+        epoch_correlated: true,
+        web1_server_present: false,
+        volume_attachment_state: "unassigned",
+        volume_delete_protection: true,
+        mounts_active: 0,
+        active_writers: 0,
+        readback_verified: true
+      }
+    } * $ov' > "$f"
+}
+
+# Verify all 12 recovery/failure rows classify deterministically with dispatch_terminated=true.
+for _row in \
+  'R|absent|route=absent_create_recovery|{}' \
+  'R|tainted|route=tainted_replace_or_hold|{"fresh_live_state":{"web1_server_present":true}}' \
+  'F|f_detach_readback_failed|route=HOLD_READBACK_REQUIRED|{"fresh_live_state":{"readback_verified":false}}' \
+  'R|r_partial_failure|route=reconcile_live_state_before_retry|{}' \
+  'VERIFY|create_succeeded_verify_failed|route=hold_keep_web2_serving_diagnose_new_web1|{"fresh_live_state":{"web1_server_present":true}}' \
+  'R|attach_unknown_state|route=HOLD_VOLUME_STATE_UNKNOWN|{"fresh_live_state":{"volume_attachment_state":"unknown"}}' \
+  'MGMT_SSH|partial_mgmt_failover|route=reconcile_mgmt_routes_before_q|{}' \
+  'DEPLOY_FAILBACK|deploy_failback_failed|route=hold_keep_web2_deploy_route|{}' \
+  'FINAL_RELEASE|final_release_failed|route=hold_freeze_active_keep_b4|{}' \
+  'POST_RELEASE_VERIFY|b5_failed|route=hold_keep_frozen_do_not_unpause|{}' \
+  'UNPAUSE|partial_or_uncertain_unpause|route=hold_reverify_freeze_state|{}' \
+  'LISTENER_HANDOFF|duplicate_or_crash_or_timeout_or_lost_runner_or_stale_approval|route=hold_reconcile_fresh_attempt_1|{}'; do
+  IFS='|' read -r _rph _rfc _rroute _rov <<<"$_row"
+  mk_recovery_input "$TMP/rec-${_rfc}.json" "$_rph" "$_rfc" "$_rov"
+  check_optin "recovery classify row ${_rfc} (phase ${_rph}) => CLASSIFIED + dispatch_terminated=true" \
+    0 "${_rroute} dispatch_terminated=true" web1_recovery_classify "$TMP/rec-${_rfc}.json"
+done
+
+# Verify every single one of the 21 canonical phases is admitted by the enum.
+_all_21_ok=1
+for _ph21 in \
+  MGMT_SSH MGMT_DEPLOY MGMT_FALLBACK HOSTKEY_PREP \
+  Q1 Q2 Q3 Q4 F R IDENTITY_ATTEST HOSTKEY_CAPTURE VERIFY \
+  LB_REPOINT APEX_UPDATE RESTORE DEPLOY_FAILBACK FINAL_RELEASE \
+  POST_RELEASE_VERIFY UNPAUSE LISTENER_HANDOFF; do
+  mk_recovery_input "$TMP/rec-ph21.json" "$_ph21" "duplicate_or_crash_or_timeout_or_lost_runner_or_stale_approval" '{}'
+  if ! web1_recovery_classify "$TMP/rec-ph21.json" >/dev/null 2>&1; then
+    _all_21_ok=0
+    break
+  fi
+done
+cases=$((cases + 1))
+if [[ "$_all_21_ok" -eq 1 ]]; then
+  pass "recovery classify accepts all 21 canonical phases (MGMT_SSH..LISTENER_HANDOFF)"
+else
+  fail "recovery classify rejected a canonical phase (${_ph21})" "1" ""
+fi
+
+# Unknown / contradictory / boundary-violating inputs => HOLD_UNKNOWN rc 1.
+mk_recovery_input "$TMP/rec-unknown-phase.json" "BOGUS_PHASE" "duplicate_or_crash_or_timeout_or_lost_runner_or_stale_approval" '{}'
+check_optin "recovery classify: unknown phase => HOLD_UNKNOWN" \
+  1 "HOLD_UNKNOWN" web1_recovery_classify "$TMP/rec-unknown-phase.json"
+
+mk_recovery_input "$TMP/rec-unknown-class.json" "R" "bogus_class" '{}'
+check_optin "recovery classify: unknown failure class => HOLD_UNKNOWN" \
+  1 "HOLD_UNKNOWN" web1_recovery_classify "$TMP/rec-unknown-class.json"
+
+mk_recovery_input "$TMP/rec-contradict-absent.json" "R" "absent" '{"fresh_live_state":{"web1_server_present":true}}'
+check_optin "recovery classify: absent claimed while web-1 server live => HOLD_UNKNOWN" \
+  1 "HOLD_UNKNOWN" web1_recovery_classify "$TMP/rec-contradict-absent.json"
+
+mk_recovery_input "$TMP/rec-contradict-vol.json" "R" "absent" '{"fresh_live_state":{"volume_attachment_state":"unknown"}}'
+check_optin "recovery classify: absent claimed while volume attachment unknown => HOLD_UNKNOWN" \
+  1 "HOLD_UNKNOWN" web1_recovery_classify "$TMP/rec-contradict-vol.json"
+
+mk_recovery_input "$TMP/rec-config-only.json" "R" "absent" '{"fresh_live_state":{"source":"configuration_only"}}'
+check_optin "recovery classify: configuration_only inventory refused => HOLD_UNKNOWN" \
+  1 "HOLD_UNKNOWN" web1_recovery_classify "$TMP/rec-config-only.json"
+
+mk_recovery_input "$TMP/rec-always-write.json" "R" "absent" '{"always_readonly_boundary":false}'
+check_optin "recovery classify: always() non-readonly boundary refused => HOLD_UNKNOWN" \
+  1 "HOLD_UNKNOWN" web1_recovery_classify "$TMP/rec-always-write.json"
+
+mk_recovery_input "$TMP/rec-not-terminated.json" "R" "absent" '{"dispatch_continued":true}'
+check_optin "recovery classify: failed command without dispatch termination refused => HOLD_UNKNOWN" \
+  1 "HOLD_UNKNOWN" web1_recovery_classify "$TMP/rec-not-terminated.json"
+
+# ── Scratch-copy cmp -s mutation controls for the 3 new opt-in functions ─────────
+mutate_optin_sole "Phase F Q4-exit guard" \
+  's/if \[\[ "\$q4_verdict" != "ok" \]\]; then/if false; then/' \
+  web1_replace_gate_phase_f "$TMP/phase-f-ok.json" "$TMP/q4-exit-b2only.json" "$SYN_VOL_ID"
+
+mutate_optin_sole "Phase F volume_id match guard" \
+  's/if \[\[ "\$f_attach_vol_ok" -ne 1 \]\]; then/if false; then/' \
+  web1_replace_gate_phase_f "$TMP/phase-f-wrong-vol.json" "$TMP/q4-exit-ok.json" "$SYN_VOL_ID"
+
+mutate_optin_sole "Phase F out-of-scope guard" \
+  's/if \[\[ "\$f_oos" -ne 0 \]\]; then/if false; then/' \
+  web1_replace_gate_phase_f "$TMP/phase-f-extra-dns.json" "$TMP/q4-exit-ok.json" "$SYN_VOL_ID"
+
+mutate_optin_sole "Phase R F-unassigned readback guard" \
+  's/if \[\[ "\$f_verdict" != "ok" \]\]; then/if false; then/' \
+  web1_replace_gate_phase_r "$TMP/phase-r-ok.json" "$TMP/f-readback-fail.json" \
+  "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
+mutate_optin_sole "Phase R automount=false guard" \
+  's/if \[\[ "\$r_att_automount_ok" -ne 1 \]\]; then/if false; then/' \
+  web1_replace_gate_phase_r "$TMP/phase-r-att-automount.json" "$TMP/f-unassigned-ok.json" \
+  "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
+mutate_optin_sole "Phase R create-time placement_group_id guard" \
+  's/if \[\[ "\$r_srv_pg_ok" -ne 1 \]\]; then/if false; then/' \
+  web1_replace_gate_phase_r "$TMP/phase-r-no-pg.json" "$TMP/f-unassigned-ok.json" \
+  "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
+mutate_optin_sole "Phase R attachment create-only guard" \
+  's/if \[\[ "\$r_att_create_only" -ne 1 \]\]; then/if false; then/' \
+  web1_replace_gate_phase_r "$TMP/phase-r-att-dc.json" "$TMP/f-unassigned-ok.json" \
+  "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
+mutate_optin_sole "Phase R out-of-scope guard" \
+  's/if \[\[ "\$r_oos" -ne 0 \]\]; then/if false; then/' \
+  web1_replace_gate_phase_r "$TMP/phase-r-extra-dns.json" "$TMP/f-unassigned-ok.json" \
+  "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
+mutate_optin_sole "recovery classify always-readonly guard" \
+  's|elif \.always_readonly_boundary != true or (\.always_mutated // false) == true then|elif false then|' \
+  web1_recovery_classify "$TMP/rec-always-write.json"
+
+mutate_optin_sole "recovery classify absent-contradiction guard" \
+  's|\$st\.web1_server_present != false or \$st\.volume_attachment_state != "unassigned" or \$st\.volume_delete_protection != true or \$st\.mounts_active != 0 or \$st\.active_writers != 0|false|' \
+  web1_recovery_classify "$TMP/rec-contradict-absent.json"
+
 # ── ANTI-VACUITY FLOOR ────────────────────────────────────────────────────────────
 #
 # `cases` is incremented at every check/mutate call site and NEVER inside pass()/fail(), so it
@@ -951,7 +1511,7 @@ mutate_layered "luks_passphrase_touched names the web-class passphrase random_pa
 # case recorded exactly one verdict — a neutered pass/fail breaks it) and a floor (deleting a
 # block of arms lowers `cases` and reddens the floor). A FLOOR, not equality: it is developer
 # incremented, and `-eq` trains people to bump it unread.
-CASES_FLOOR=125
+CASES_FLOOR=195
 _verdicts=$((passes + fails))
 if [[ "$cases" -ne "$_verdicts" ]]; then
   fails=$((fails + 1))
