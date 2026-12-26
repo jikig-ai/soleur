@@ -23,6 +23,8 @@ lane: cross-domain
 - The merge also starts a production release; the typed go must cover it.
 - New ledger text must avoid IP addresses, which another suite counts.
 
+> **Changed 2026-12-26, during review.** #14398 merged at 10:53:12Z and put `local.jump_holder` back on `web-1`. The two connection-row changes (Phase 2 steps 1-2) are withdrawn, the keeper steps are gone, and #12867 stays open (decisions D3, D4 and D6). Text above and below that calls #14398 open records the state at planning time.
+
 ## Overview
 
 Cases I3 and I3b of `apps/web-platform/infra/infra-config-verify.test.sh` let `infra-config-verify.sh` fall back to `/tmp/infra-config-status-response.txt`. The mutation battery re-runs that suite, so two copies on one runner overwrite each other's frame and go red at random. That keeps the standby drain PR #14398 and the keeper alert #14701 red.
@@ -73,7 +75,7 @@ Shape ruled by the CTO (decision D1): one suite-wide default plus a run-time che
    printf '%s\n' "$out" >> "${STUB_PATH_LOG:?}"
    ```
 
-3. `I14`, the last row of the integration block (after I13): pass when `[[ -s "$STUB_PATH_LOG" ]] && ! grep -qvF "$I_TMP/" "$STUB_PATH_LOG"`; the failure message prints the lines outside `$I_TMP/`, or says the log is empty.
+3. `I14`, the last row of the integration block (after I13): pass when the log is not empty and every line is `$I_TMP/` plus one file name (review tightened this from a substring match, which let a `..` path pass); the failure message prints the other lines, or says the log is empty.
 4. Run the suite: I14 must be red and name `/tmp/infra-config-status-response.txt`.
 5. Beside the exports of step 1: `export INFRA_CONFIG_STATUS_RESPONSE="$I_TMP/status-default.json"`. I3 and I3b need no edit. Keep the per-drive paths that already exist.
 6. `VERIFY_MIN_ASSERTIONS=55` becomes `57` (the real count), with one line in the floor history comment. Keep the assignment directly above its `if`.
@@ -82,7 +84,7 @@ Do not touch `infra-config-verify.sh`.
 
 ### Phase 2: the ledger (item B)
 
-Edit the text in place; do not re-serialise the JSON.
+Edit the text in place; do not re-serialise the JSON. Steps 1 and 2 are **withdrawn** (decision D6): both rows stay as on `main`. Step 3 uses the wording in decision D3.
 
 1. `jump client -> bastion sshd (...)`: `pqc_kex` to `hybrid-sntrup`, drop `pqc_exception`, and set `pqc_evidence` to: verified live on 2026-12-25 after J-d (#14397) set `local.jump_holder` to bastion; both runs with times, `holder=bastion verdict=PASS targets=4 ok=4`; `target=jump hostkey=ok kex=sntrup761x25519-sha512@openssh.com`.
 2. `bastion soleur-jump forward -> web hosts and git-data tcp/22 (...)`: same change, citing `web-1`, `web-2` and `git-data`, and saying that Terraform's Go SSH client over this forward is the separate `vendor-blocked` row.
@@ -96,14 +98,14 @@ The file's own condition for `resolved` is met (decision D2), so close the whole
 1. Repeat that read once before writing. If it does not show the same, leave `status: ongoing`, set only the row, and say why.
 2. Frontmatter: `status: resolved`; `recovery_at: "2026-12-13T20:08:10Z (verified 2026-12-14T20:08:10Z)"`; `incident_window` ends at 2026-12-13T20:08:10Z.
 3. In `## Versions of Components`, replace `(merge SHA recorded upon landing)` with `(merge commit bec67378e1)`. `## Status`, end time, duration (11 d 20 h 8 min from the recorded start) and `## Recovery verification`: state the facts above. Add one line: two session ends on 2026-12-25 failed to save on an expired sign-in token, a separate fault (#14696, closed).
-4. The #12867 row: `done 2026-12-14 (git_data_replication_success=1 on web-1 and web-2 and a clean 24 h after the #14088 deploy; J-b2 merged as #14048 and verified; saved work read on both servers again 2026-12-25)`. Rows in this folder use `done <date> (<evidence>)`, and the action-items gate checks only the issue cell.
+4. The #12867 row: `done 2026-12-14 (git_data_replication_success=1 on web-1 and web-2 and a clean 24 h after the #14088 deploy; J-b2 merged as #14048 and verified; saved work read on both servers again 2026-12-25)`. Review corrected this text: J-b2 merged about 17 h after the deploy, before the 24 h had passed. Rows in this folder use `done <date> (<evidence>)`, and the action-items gate checks only the issue cell.
 5. The #14110 row stays `open`; that issue is open.
 
 Do not cite the preflight's `ok=20` as the 24 h proof: it ran under 17 h after the deploy.
 
 ## Guard Contract
 
-### Guard 1 — I14, every drive polls into a private file
+### Guard 1 — I14, every request writes to a private file
 
 **Property.** Every request the suite makes writes its response to a file under this run's own temp directory.
 
@@ -117,6 +119,8 @@ Do not cite the preflight's `ok=20` as the 24 h proof: it ran under 17 h after t
 | 2 | Point I8 at a shared path (one member among compliant ones) | I14 red, though I8 itself passes |
 | 3 | Point the I8c loop, whose cases expect failure, at a shared path | I14 red, though I8c itself passes |
 | 4 | Remove the stub's log line (own dispatch) | I14 red, the log is empty |
+| 5 | Point the suite-wide default at `$I_TMP/../x.json` (added in review) | I14 red, names the path |
+| 6 | The stub logs an empty line in place of the path (added in review) | I14 red, prints `[]` |
 
 **Harness rows.** Removing row I14 itself trips the floor (56 < 57). Must pass: a drive with no path of its own (the I8c export removed) inherits the private default and gives 57/0.
 
@@ -149,29 +153,7 @@ discoverability_test:
 
 ## Encryption Posture
 
-No new store or connection. Two existing connection rows change class on measured evidence.
-
-```yaml
-in_transit:
-  - connection: jump client -> bastion sshd
-    enforced_at: apps/web-platform/infra/bastion-cloud-init.yml 01-hardening.conf
-    tls: SSH-2 (OpenSSH, public key only)
-    min_tls_version: ssh-2
-    cert_verification: on
-    pqc_kex: hybrid-sntrup
-    pqc_evidence: jump-dial-probe.yml runs 51797731211 and 51798996386, 2026-12-25
-    does_not_defend: a stolen CI private key used from the connector holder's address
-    disclosed_as: not-publicly-claimed
-  - connection: bastion soleur-jump forward -> web hosts and git-data tcp/22
-    enforced_at: apps/web-platform/infra/bastion-cloud-init.yml 02-jump.conf
-    tls: SSH-2 end to end; the bastion relays ciphertext
-    min_tls_version: ssh-2
-    cert_verification: on
-    pqc_kex: hybrid-sntrup
-    pqc_evidence: jump-dial-probe.yml runs 51797731211 and 51798996386, 2026-12-25
-    does_not_defend: a compromised bastion root dropping or delaying the relay
-    disclosed_as: not-publicly-claimed
-```
+No new store or connection, and no row changes class: the two planned changes were withdrawn (decision D6). One store row gets a new tracking issue and a corrected sentence about its SSH client.
 
 ## Open Code-Review Overlap
 
@@ -216,7 +198,7 @@ None. No open `code-review` issue names any of the three files.
 - [x] AC2. `bash apps/web-platform/infra/infra-config-repush-mutation.test.sh` exits 0 with every row as expected (about 7 minutes in CI).
 - [x] AC3. The four matrix rows and the two harness rows give the results listed, judged by exit code and named row, in scratch copies.
 - [x] AC4. `infra-config-verify.sh` is unchanged against `origin/main`.
-- [x] AC5. `python3 scripts/lint-encryption-posture.py` ends in `0 failing checks -> PASS`; the two rows read `hybrid-sntrup` without `pqc_exception`; the baked-credentials exception reads `#9421`; no `tracking_issue` in the ledger reads `#12867`; the rehearsal row is unchanged.
+- [x] AC5. `python3 scripts/lint-encryption-posture.py` ends in `0 failing checks -> PASS`; the baked-credentials exception reads `#9421`; only the two bastion connection rows read `#12867`, unchanged from `main`; the rehearsal row is unchanged.
 - [ ] AC6. Green: `scripts/lint-encryption-posture.test.sh`, `plugins/soleur/test/pqc-provider-probe.test.sh`, `tests/scripts/test-no-tofu-ssh.sh`, `tests/scripts/test-infra-privileged-tier-census.sh`, `apps/web-platform/infra/web-hosts-generic.test.sh`, `apps/web-platform/infra/inngest-replace-preflight.test.sh`, `apps/web-platform/test/seo-config-rules.test.ts` (vitest), `scripts/guard-vacuity-floor.test.sh`, `plugins/soleur/test/fixture-relative-assert.test.sh`. Run these in parallel.
 - [x] AC7. `bash plugins/soleur/skills/ship/scripts/ship-pir-action-items-gate.sh <the post-mortem>` exits 0; `grep -niE 'ongoing|pending|recorded upon landing' <the post-mortem>` prints nothing, and its #14110 row still reads `open`.
 - [x] AC8. The PR body has `Ref #12867`, `Ref #14701`, `Ref #9421` and no closing keyword for any of them.
@@ -228,15 +210,8 @@ Operator-authorizes: merging PR #14729. The merge starts two production workflow
 
 ### Post-merge (run by the parent session, not this PR)
 
-1. Read both runs for the merge commit: `apply-web-platform-infra.yml` (expected: success, no resource change) and `web-platform-release.yml` (expected: success through `deploy` and `verify-peer-deploy`).
-2. Get a keeper run that grades the fixed code. The keeper checks #14398's current head first and updates the branch only after a pass, so its run on the merge commit still grades a head without this fix, and a red result never updates it.
-   - Read the keeper run for the merge commit. If it prints `action=updated`, go on. If it is red only on the old race, run `gh pr update-branch 14398` once. On any other red, stop and read the detail line.
-   - Check that the branch holds the fix: `gh api repos/jikig-ai/soleur/compare/<merge-sha>...<head-sha> --jq .status` prints `ahead`.
-   - Wait for that head's checks to go green, then take the next successful keeper run (the next push to `main`, or a dispatch of `jump-drain-keeper.yml` if none comes).
-3. Close #14701 with the link to that last run.
-4. Close #12867 by hand with the evidence: both Done-when lines met, the keeper run from step 2, the merged PR.
-5. Tick step 3 on #9421.
-6. #14398 stays open as the way back. Never merge it here.
+1. Read both runs for the merge commit: `apply-web-platform-infra.yml` (expected: success, no resource change) and `web-platform-release.yml` (expected: success through `deploy` and `verify-peer-deploy`). Until web-2's new host key is pinned, the apply may stop on `target_hostkey_mismatch target=web-2`; that exact error is already on `main` (run 51937381819) and is not caused by this PR. Investigate any other red.
+2. Leave #12867 open and step 3 on #9421 unticked. The conditions for closing it are in decision D4.
 
 ## Domain Review
 
@@ -250,10 +225,10 @@ Operator-authorizes: merging PR #14729. The merge starts two production workflow
 ## Test Scenarios
 
 - Given another process truncating the fixed path, when the verify suite runs, then all 57 rows pass.
-- Given a drive that sets a shared path, when the suite runs alone, then I14 fails and names the path.
+- Given a drive that sets a shared path and reaches the request, when the suite runs alone, then I14 fails and names the path.
 - Given a new drive that sets no path, when the suite runs, then it uses the private default.
 - Given the edited ledger, when the posture linter runs, then it reports 0 failing checks.
 
 ## Risks
 
-- If #14398 is ever merged, the jump goes back to web-1 and the two rows describe a dated measurement of a path no longer in use. The text gives the date and holder, so it stays true.
+- Withdrawn with the two rows (decision D6): #14398 did merge, and web-2 was rebuilt after the measurement.

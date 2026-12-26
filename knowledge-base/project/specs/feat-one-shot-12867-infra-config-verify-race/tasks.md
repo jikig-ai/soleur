@@ -17,7 +17,7 @@ Spec lacks valid `lane:` (no spec.md): defaulted to cross-domain (TR2 fail-close
 
 ## Phase 2: ledger (`scripts/encryption-posture-ledger.json`)
 
-- [x] 2.1 Promote the two bastion jump rows to `hybrid-sntrup`; drop `pqc_exception`; new `pqc_evidence`. No IP addresses or dial flags in the text.
+- [x] 2.1 Withdrawn (decision D6): the two bastion connection rows stay as on `main`.
 - [x] 2.2 `bastion.baked_credentials_on_host`: `tracking_issue` to `#9421`, and the stale client clause.
 - [x] 2.3 `python3 scripts/lint-encryption-posture.py` passes; the rehearsal row is unchanged.
 
