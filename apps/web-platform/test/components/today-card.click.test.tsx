@@ -656,3 +656,122 @@ describe("403 'already handled' copy for Discard, Edit and Dismiss (D15)", () =>
     });
   });
 });
+
+describe("RetiredGitHubAlertCard onClick (#14716)", () => {
+  const HANDLED_COPY =
+    "This draft was already handled, or it isn't yours to change. Refresh to update this card.";
+
+  function renderLegacyCve(
+    sourceRef = "cve-GHSA-abcd-1234-efgh",
+    draftPreview = "GHSA-abcd-1234-efgh (critical): summary",
+  ) {
+    return render(
+      <TodayCard
+        id="msg-cve-1"
+        source="github"
+        sourceRef={sourceRef}
+        owningDomain="security"
+        draftPreview={draftPreview}
+        urgency="critical"
+      />,
+    );
+  }
+
+  it.each([
+    ["cve-GHSA-abcd-1234-efgh", "GHSA-abcd-1234-efgh (critical): summary"],
+    ["secret-scan-42", "Secret scan alert #42: aws_access_key_id"],
+  ])(
+    "Discard 200 on %s POSTs /discard (never /send), unmounts card, and drops id from cached Today list",
+    async (sourceRef, draftPreview) => {
+      nextResponse = {
+        status: 200,
+        body: { id: "msg-cve-1", status: "archived" },
+      };
+      renderLegacyCve(sourceRef, draftPreview);
+      const user = userEvent.setup();
+      await user.click(screen.getByLabelText("Discard retired alert"));
+
+      await waitFor(() =>
+        expect(screen.queryByTestId("today-card-cve")).toBeNull(),
+      );
+      expect(mutateSpy).toHaveBeenCalledTimes(1);
+      const [key, fn, opts] = mutateSpy.mock.calls[0];
+      expect(key).toEqual(["/api/dashboard/today"]);
+      expect(opts).toEqual({ revalidate: true });
+      expect(fn([{ id: "msg-cve-1" }, { id: "other" }])).toEqual([
+        { id: "other" },
+      ]);
+
+      const calls = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls;
+      expect(calls).toHaveLength(1);
+      expect(calls[0][0]).toBe("/api/dashboard/today/msg-cve-1/discard");
+      expect(calls.some((c) => String(c[0]).endsWith("/send"))).toBe(false);
+    },
+  );
+
+  it("Discard 403 { error: 'forbidden' } shows already-handled copy, restores card, and revalidates", async () => {
+    nextResponse = { status: 403, body: { error: "forbidden" } };
+    renderLegacyCve();
+    const user = userEvent.setup();
+    await user.click(screen.getByLabelText("Discard retired alert"));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(HANDLED_COPY);
+    expect(screen.getByTestId("today-card-cve")).toBeInTheDocument();
+    expect(mutateSpy).toHaveBeenCalledWith(["/api/dashboard/today"]);
+  });
+
+  it("Discard 403 { error: 'Forbidden' } (CSRF) shows bare status and does not revalidate", async () => {
+    nextResponse = { status: 403, body: { error: "Forbidden" } };
+    renderLegacyCve();
+    const user = userEvent.setup();
+    await user.click(screen.getByLabelText("Discard retired alert"));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Discard failed (403)");
+    expect(mutateSpy).not.toHaveBeenCalled();
+  });
+
+  it("Discard 409 draft_already_approved renders Send-free retired copy and restores card", async () => {
+    nextResponse = { status: 409, body: { error: "draft_already_approved" } };
+    renderLegacyCve();
+    const user = userEvent.setup();
+    await user.click(screen.getByLabelText("Discard retired alert"));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "This retired alert already has an approval record and can't be discarded. Handle it in GitHub directly.",
+    );
+    expect(alert).not.toHaveTextContent(/Send it to go ahead/i);
+    expect(alert.className).toContain("text-red-700");
+    expect(alert.className).toContain("dark:text-red-400");
+    expect(screen.getByTestId("today-card-cve")).toBeInTheDocument();
+    expect(mutateSpy).not.toHaveBeenCalled();
+  });
+
+  it("Discard 500 keeps 'Discard failed (500)' and restores card", async () => {
+    nextResponse = { status: 500, body: { error: "internal_error" } };
+    renderLegacyCve();
+    const user = userEvent.setup();
+    await user.click(screen.getByLabelText("Discard retired alert"));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Discard failed (500)");
+    expect(screen.getByTestId("today-card-cve")).toBeInTheDocument();
+    expect(mutateSpy).not.toHaveBeenCalled();
+  });
+
+  it("Discard network error shows network copy and restores card", async () => {
+    globalThis.fetch = vi.fn(async () => {
+      throw new Error("offline");
+    }) as unknown as typeof fetch;
+    renderLegacyCve();
+    const user = userEvent.setup();
+    await user.click(screen.getByLabelText("Discard retired alert"));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Discard failed — network error");
+    expect(screen.getByTestId("today-card-cve")).toBeInTheDocument();
+    expect(mutateSpy).not.toHaveBeenCalled();
+  });
+});

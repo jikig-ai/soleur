@@ -12,16 +12,25 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
-import { usePendingAction } from "@/hooks/use-pending-action";
+import {
+  PENDING_WATCHDOG_MS,
+  usePendingAction,
+} from "@/hooks/use-pending-action";
 import {
   TRUST_TIER_COPY,
   type TrustTier,
 } from "@/lib/messages/trust-tier-copy";
-import { ACTION_CLASS_COPY } from "@/lib/messages/action-class-copy";
+import {
+  ACTION_CLASS_COPY,
+  isRetiredActionClass,
+} from "@/lib/messages/action-class-copy";
 import type {
   ActionClass,
   ActionClassTier,
 } from "@/server/scope-grants/action-class-map";
+
+const RETIRED_GRANT_ERROR_COPY =
+  "This action class is retired and can no longer be authorized.";
 
 interface Props {
   actionClass: ActionClass;
@@ -40,6 +49,8 @@ export function ScopeGrantRow({
   currentTier,
   grantedAt,
 }: Props) {
+  const isRetired = isRetiredActionClass(actionClass);
+
   // `selectedTier` is the radio's UI state (may be ahead of server).
   // `committedTier` is the last confirmed server state.
   const [selectedTier, setSelectedTier] = useState<TrustTier | null>(
@@ -48,9 +59,23 @@ export function ScopeGrantRow({
   const [committedTier, setCommittedTier] = useState<TrustTier | null>(
     currentTier,
   );
+  const [prevCurrentTier, setPrevCurrentTier] = useState<TrustTier | null>(
+    currentTier,
+  );
   const [acked, setAcked] = useState(false);
+  const [justRevoked, setJustRevoked] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const router = useRouter();
+
+  // Sync server-confirmed tier across router.refresh() without clobbering
+  // an in-progress radio selection.
+  if (currentTier !== prevCurrentTier) {
+    setPrevCurrentTier(currentTier);
+    const wasClean = selectedTier === committedTier;
+    setCommittedTier(currentTier);
+    if (wasClean) setSelectedTier(currentTier);
+    if (currentTier !== null) setJustRevoked(false);
+  }
 
   // One shared flag for grant/revoke — a pending write disables the whole
   // row (fieldset + both buttons), same as the hand-rolled useTransition.
@@ -58,6 +83,7 @@ export function ScopeGrantRow({
   // asyncFn never throws — failures land on the local `error` surface.
   const { run, pending: isPending } = usePendingAction(
     async (op: "grant" | "revoke") => {
+      setError(null);
       if (op === "grant") {
         if (!selectedTier) return;
         try {
@@ -68,9 +94,14 @@ export function ScopeGrantRow({
               action_class: actionClass,
               tier: selectedTier,
             }),
+            signal: AbortSignal.timeout(PENDING_WATCHDOG_MS),
           });
           if (!res.ok) {
-            setError(`Failed to save (${res.status})`);
+            setError(
+              res.status === 410
+                ? RETIRED_GRANT_ERROR_COPY
+                : `Failed to save (${res.status})`,
+            );
             // Pessimistic revert.
             setSelectedTier(committedTier);
             setAcked(false);
@@ -94,6 +125,7 @@ export function ScopeGrantRow({
             action_class: actionClass,
             reason: "user_revoke",
           }),
+          signal: AbortSignal.timeout(PENDING_WATCHDOG_MS),
         });
         if (!res.ok) {
           setError(`Failed to revoke (${res.status})`);
@@ -102,6 +134,7 @@ export function ScopeGrantRow({
         setCommittedTier(null);
         setSelectedTier(null);
         setAcked(false);
+        if (isRetired) setJustRevoked(true);
         router.refresh();
       } catch (e) {
         setError(e instanceof Error ? e.message : "Network error");
@@ -130,6 +163,81 @@ export function ScopeGrantRow({
 
   const copy = ACTION_CLASS_COPY[actionClass];
 
+  // Fail closed for retired classes with no historical grant.
+  if (isRetired && !committedTier && !justRevoked) {
+    return null;
+  }
+
+  // Transient confirmation while router.refresh() removes the retired section.
+  if (isRetired && justRevoked) {
+    return (
+      <div
+        role="status"
+        className="rounded-none border border-soleur-border-default bg-soleur-bg-surface-1 p-4 text-sm text-soleur-text-secondary"
+      >
+        Revoked — updating…
+      </div>
+    );
+  }
+
+  // Revoke-only card for pre-existing unrevoked historical grants on a retired class.
+  if (isRetired && committedTier) {
+    const parsed = grantedAt ? new Date(grantedAt) : null;
+    const formattedDate =
+      parsed && !Number.isNaN(parsed.getTime())
+        ? parsed.toLocaleDateString()
+        : null;
+
+    return (
+      <div className="rounded-none border border-soleur-border-default bg-soleur-bg-surface-1 p-5">
+        <header className="flex items-start justify-between gap-4">
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="font-medium text-soleur-text-primary">
+                {copy.title}
+              </h3>
+              <span className="rounded-none border border-soleur-border-default bg-soleur-bg-surface-2 px-2 py-0.5 text-xs text-soleur-text-muted">
+                Retired
+              </span>
+            </div>
+            <p className="mt-1 text-sm text-soleur-text-secondary">
+              {copy.description}
+            </p>
+            <p className="mt-1 text-xs text-soleur-text-muted">
+              {formattedDate
+                ? `Retired — inactive (historical grant recorded ${formattedDate})`
+                : "Retired — inactive (historical grant)"}
+            </p>
+            <code className="mt-2 block text-xs text-soleur-text-muted">
+              {actionClass}
+            </code>
+          </div>
+          <Button
+            variant="danger"
+            type="button"
+            onClick={onRevoke}
+            disabled={isPending}
+            loading={isPending}
+            loadingLabel="Revoking"
+            aria-label={`Revoke ${copy.title}`}
+            className="min-h-[44px] shrink-0 rounded-none text-xs"
+          >
+            Revoke
+          </Button>
+        </header>
+        {error ? (
+          <p
+            id={`${actionClass}-error`}
+            role="alert"
+            className="mt-3 text-sm text-red-700 dark:text-red-400"
+          >
+            {error}
+          </p>
+        ) : null}
+      </div>
+    );
+  }
+
   return (
     <div className="rounded-lg border border-soleur-border-default bg-soleur-bg-surface-1 p-5">
       <header className="mb-4 flex items-start justify-between gap-4">
@@ -153,9 +261,6 @@ export function ScopeGrantRow({
           </code>
         </div>
         {committedTier ? (
-          // text-soleur-text-danger referenced a token absent from the @theme
-          // map (dead class — the button was never red). variant="danger" is
-          // the live destructive treatment.
           <Button
             variant="danger"
             type="button"
@@ -240,7 +345,7 @@ export function ScopeGrantRow({
         <p
           id={`${actionClass}-error`}
           role="alert"
-          className="mt-3 text-sm text-soleur-text-danger"
+          className="mt-3 text-sm text-red-700 dark:text-red-400"
         >
           {error}
         </p>

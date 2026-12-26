@@ -50,10 +50,6 @@ function githubButtonSpec(sourceRef: string | null | undefined): GithubButtonSpe
     return { label: "Spawn fix agent", ariaLabel: "Let CTO spawn a CI-fix agent", redactSource: "pr_title" };
   if (ref.startsWith("issue-"))
     return { label: "Spawn triage agent", ariaLabel: "Let CTO spawn an issue-triage agent", redactSource: "issue_body" };
-  if (ref.startsWith("cve-"))
-    return { label: "Spawn CVE bump agent", ariaLabel: "Let CTO spawn a CVE-bump agent", redactSource: "cve_description" };
-  if (ref.startsWith("secret-scan-"))
-    return { label: "Spawn secret-rotate agent", ariaLabel: "Let CTO spawn a secret-rotate agent", redactSource: "cve_description" };
   return { label: "Let CTO handle it", ariaLabel: "Let CTO handle it", redactSource: "pr_title" };
 }
 
@@ -63,31 +59,39 @@ function isCveOrSecretScan(sourceRef: string | null | undefined): boolean {
 }
 
 function parseCveHeader(draftPreview: string): { id: string; severity: string } {
-  // Walker shape mirrors server/inngest/functions/github-on-event.ts
-  // extractRawPreview: `<ghsa_id> (<severity>): <summary>`.
-  const m = draftPreview.match(/^([^\s(]+)\s+\(([^)]+)\)/);
+  const safePreview = redactGithubSourcedText(draftPreview, {
+    source: "cve_description",
+  });
+  // Legacy advisory shape: `<ghsa_id> (<severity>): <summary>`.
+  const m = safePreview.match(/^([^\s(]+)\s+\(([^)]+)\)/);
   if (m) return { id: m[1], severity: m[2] };
+  // Legacy secret-scan wire shape: `Secret scan alert #<n>: <secret_type>`.
+  const sm = safePreview.match(/^Secret scan alert #(\d+)(?::\s*([^\s]+))?/i);
+  if (sm) {
+    return {
+      id: `Secret scan #${sm[1]}`,
+      severity: sm[2] ?? "secret_scan",
+    };
+  }
   return { id: "<unknown id>", severity: "<unknown severity>" };
 }
 
 /**
- * GitHubCard's approve_every_time target label — PR / issue / advisory
- * shape derived from source_ref so the typed-confirm modal names the
- * actual GitHub target (PR-A AC12). Returns undefined for shapes that
- * don't carry a parseable number.
+ * GitHubCard's approve_every_time target label — PR / issue shape derived
+ * from source_ref so the typed-confirm modal names the actual GitHub target
+ * (PR-A AC12). Returns undefined for shapes that don't carry a parseable
+ * number. Legacy cve-* / secret-scan-* refs dispatch to RetiredGitHubAlertCard.
  */
 function githubActionTargetLabel(
   sourceRef: string | null | undefined,
 ): string | undefined {
   const ref = sourceRef ?? "";
   // Format: <prefix>-<owner>:<repo>:<n> (per github-on-event.ts deriveSourceRef).
-  const m = ref.match(/^(pr|issue|secret-scan)-[^:]+:[^:]+:(\d+)$/);
+  const m = ref.match(/^(pr|issue)-[^:]+:[^:]+:(\d+)$/);
   if (m) {
     if (m[1] === "pr") return `PR #${m[2]}`;
     return `issue #${m[2]}`;
   }
-  const cveMatch = ref.match(/^cve-(.+)$/);
-  if (cveMatch) return `advisory ${cveMatch[1]}`;
   return undefined;
 }
 
@@ -132,6 +136,11 @@ const ALREADY_APPROVED_DISCARD_COPY =
 // The kb-drift digest card has a Dismiss and no Send button, so it must not tell the user to Send.
 const ALREADY_APPROVED_DISMISS_COPY =
   "You already approved this item, so it can't be dismissed.";
+// Legacy retired CVE / secret-scan cards have Discard and no Send button (#14716).
+const RETIRED_GITHUB_ALERT_NOTICE =
+  "This alert type is retired and can no longer start a Soleur run. Handle it in GitHub directly, then discard this card.";
+const ALREADY_APPROVED_RETIRED_DISCARD_COPY =
+  "This retired alert already has an approval record and can't be discarded. Handle it in GitHub directly.";
 
 // The copy for a failed Edit / Discard / Dismiss. Keyed on the response BODY, not the bare status: a CSRF origin
 // rejection is also a 403 (`{error:"Forbidden"}`), and only the routes' zero-row answer (`{error:"forbidden"}`) means
@@ -139,6 +148,7 @@ const ALREADY_APPROVED_DISMISS_COPY =
 async function failureCopy(
   res: Response,
   verb: "Edit" | "Discard" | "Dismiss",
+  alreadyApprovedCopy?: string,
 ): Promise<{ copy: string; handled: boolean }> {
   const body = (await res.json().catch(() => null)) as { error?: string } | null;
   if (res.status === 403 && body?.error === "forbidden") {
@@ -147,11 +157,12 @@ async function failureCopy(
   if (res.status === 409 && body?.error === "draft_already_approved") {
     return {
       copy:
-        verb === "Edit"
+        alreadyApprovedCopy ??
+        (verb === "Edit"
           ? ALREADY_APPROVED_EDIT_COPY
           : verb === "Dismiss"
             ? ALREADY_APPROVED_DISMISS_COPY
-            : ALREADY_APPROVED_DISCARD_COPY,
+            : ALREADY_APPROVED_DISCARD_COPY),
       handled: false,
     };
   }
@@ -160,7 +171,12 @@ async function failureCopy(
 
 export function TodayCard(props: TodayCardProps) {
   if (props.source === "kb-drift") return <KbDriftCard {...props} />;
-  if (props.source === "github") return <GitHubCard {...props} />;
+  if (props.source === "github") {
+    if (isCveOrSecretScan(props.sourceRef)) {
+      return <RetiredGitHubAlertCard {...props} />;
+    }
+    return <GitHubCard {...props} />;
+  }
   return <StripeCard {...props} />;
 }
 
@@ -288,11 +304,122 @@ function KbDriftCard({
   );
 }
 
-// GitHub: source_ref-driven affordance + render-time redaction. CVE /
-// secret-scan renders ID + severity only by default (AC6); the summary
-// body is already stripped server-side. PR-A wires the click through
-// useActionSend; the approve_every_time tier (cve_alert, secret-scan)
-// surfaces the typed-confirm modal with action-target naming.
+// Legacy retired GitHub CVE / secret-scan drafts (#14716): preserves Art. 14
+// ID + severity masking (never renders draft-preview-body) and routes directly
+// to /discard rather than the dead /send -> Settings -> Scope grants loop.
+function RetiredGitHubAlertCard({
+  id,
+  source,
+  sourceRef,
+  owningDomain,
+  draftPreview,
+  urgency,
+}: TodayCardProps) {
+  const [archived, setArchived] = useState(false);
+  const [discardError, setDiscardError] = useState<string | null>(null);
+  const refreshToday = useRefreshToday();
+  const parsed = parseCveHeader(draftPreview);
+
+  const { run: onDiscard, pending: isDiscarding } = usePendingAction(
+    async () => {
+      setArchived(true);
+      setDiscardError(null);
+      try {
+        const res = await fetch(`/api/dashboard/today/${id}/discard`, {
+          method: "POST",
+          signal: AbortSignal.timeout(PENDING_WATCHDOG_MS),
+        });
+        if (res.status === 200) {
+          refreshToday(id);
+        } else {
+          setArchived(false);
+          const { copy, handled } = await failureCopy(
+            res,
+            "Discard",
+            ALREADY_APPROVED_RETIRED_DISCARD_COPY,
+          );
+          setDiscardError(copy);
+          if (handled) refreshToday();
+        }
+      } catch {
+        setArchived(false);
+        setDiscardError("Discard failed — network error");
+      }
+    },
+  );
+
+  if (archived) return null;
+
+  return (
+    <article
+      data-message-id={id}
+      data-source={source}
+      data-source-ref={sourceRef ?? ""}
+      data-urgency={urgency}
+      className="mb-3 rounded-none border border-soleur-border-default bg-soleur-bg-surface-1 p-4"
+    >
+      <header className="mb-2 flex items-center justify-between gap-2 text-xs uppercase tracking-wide text-soleur-text-secondary">
+        <span>
+          {owningDomain} • {source}
+        </span>
+        <span data-urgency-label={urgency}>{urgency}</span>
+      </header>
+
+      <div
+        data-testid="today-card-cve"
+        className="mb-2 flex flex-wrap items-center gap-2 text-sm"
+      >
+        <span
+          data-testid="cve-id"
+          className="break-all font-mono text-soleur-text-primary"
+        >
+          {parsed.id}
+        </span>
+        <span
+          data-testid="severity-badge"
+          className="rounded-none bg-red-100 px-2 py-0.5 text-xs uppercase tracking-wide text-red-800 dark:bg-red-900/40 dark:text-red-200"
+        >
+          {parsed.severity}
+        </span>
+      </div>
+
+      <p
+        data-testid="legacy-cve-retired-notice"
+        className="mb-3 text-xs text-soleur-text-secondary"
+      >
+        {RETIRED_GITHUB_ALERT_NOTICE}
+      </p>
+
+      {discardError ? (
+        <p
+          className="mb-2 text-xs text-red-700 dark:text-red-400"
+          role="alert"
+        >
+          {discardError}
+        </p>
+      ) : null}
+
+      <div className="flex flex-wrap gap-2">
+        <Button
+          variant="outlined"
+          type="button"
+          onClick={onDiscard}
+          loading={isDiscarding}
+          data-action="github-legacy-discard"
+          style={SURFACE_ACTION_STYLE}
+          className="min-h-[44px] rounded-none"
+          aria-label="Discard retired alert"
+        >
+          Discard
+        </Button>
+      </div>
+    </article>
+  );
+}
+
+// GitHub: source_ref-driven affordance + render-time redaction for active
+// PR / CI / issue drafts. Legacy cve-* / secret-scan-* refs are routed to
+// RetiredGitHubAlertCard in TodayCard above.
 function GitHubCard({
   id,
   source,
@@ -302,7 +429,6 @@ function GitHubCard({
   urgency,
 }: TodayCardProps) {
   const button = githubButtonSpec(sourceRef);
-  const cve = isCveOrSecretScan(sourceRef);
   const redactedBody = redactGithubSourcedText(draftPreview, { source: button.redactSource });
   const {
     onSend,
@@ -332,26 +458,12 @@ function GitHubCard({
         <span data-urgency-label={urgency}>{urgency}</span>
       </header>
 
-      {cve ? (
-        <div data-testid="today-card-cve" className="mb-3 flex items-center gap-2 text-sm">
-          <span data-testid="cve-id" className="font-mono text-soleur-text-primary">
-            {parseCveHeader(draftPreview).id}
-          </span>
-          <span
-            data-testid="severity-badge"
-            className="rounded-full bg-red-900/40 px-2 py-0.5 text-xs uppercase tracking-wide text-red-200"
-          >
-            {parseCveHeader(draftPreview).severity}
-          </span>
-        </div>
-      ) : (
-        <p
-          data-testid="draft-preview-body"
-          className="mb-3 whitespace-pre-line text-sm text-soleur-text-primary"
-        >
-          {redactedBody}
-        </p>
-      )}
+      <p
+        data-testid="draft-preview-body"
+        className="mb-3 whitespace-pre-line text-sm text-soleur-text-primary"
+      >
+        {redactedBody}
+      </p>
 
       {error ? (
         <p className="mb-2 text-xs text-red-600" role="alert">

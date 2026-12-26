@@ -28,6 +28,7 @@
 import {
   ACTION_CLASSES,
   isKnownActionClass,
+  isRetiredActionClass,
   type ActionClass,
 } from "@/server/scope-grants/action-class-map";
 import { warnSilentFallback } from "@/lib/client-observability";
@@ -57,8 +58,9 @@ export interface ActionClassCopy {
 }
 
 // Re-export for ergonomic single-import consumers (audit-sections,
-// today-card use both `humanTitle` and `isKnownActionClass`).
-export { isKnownActionClass };
+// today-card, scope-grant-row, scope-grants/page use these without
+// importing server/** directly from client components).
+export { isKnownActionClass, isRetiredActionClass };
 
 export const ACTION_CLASS_COPY = {
   "finance.payment_failed": {
@@ -159,17 +161,21 @@ export const ACTION_CLASS_COPY = {
   },
 } as const satisfies Record<ActionClass, ActionClassCopy>;
 
-// Memoized category → action-classes index. Module-scope const — built
-// once at import, reused by every consumer (runtime-explainer-banner,
-// scope-grants/page). Shape: Map<categoryLabel, ActionClass[]> with
-// CATEGORY_ORDER iteration order preserved.
+// Memoized category → active (non-retired) action-classes index. Module-scope
+// const — built once at import, reused by every active-grant UI consumer
+// (runtime-explainer-banner, scope-grants/page). Retired classes are filtered
+// out here so new founders never see retired options; `ACTION_CLASS_COPY` and
+// `humanTitle()` retain retired entries for historical WORM audit rendering.
 export const ACTION_CLASSES_BY_CATEGORY: ReadonlyMap<
   ActionClassCategoryLabel,
   readonly ActionClass[]
 > = new Map(
   CATEGORY_ORDER.map((category) => [
     category,
-    ACTION_CLASSES.filter((ac) => ACTION_CLASS_COPY[ac].category === category),
+    ACTION_CLASSES.filter(
+      (ac) =>
+        !isRetiredActionClass(ac) && ACTION_CLASS_COPY[ac].category === category,
+    ),
   ]),
 );
 

@@ -95,8 +95,8 @@ describe("TodayCard — source variants (AC5)", () => {
   });
 });
 
-describe("TodayCard — CVE / secret-scan render (AC6)", () => {
-  it("renders CVE card with ID + severity badge but NOT the body", () => {
+describe("TodayCard — CVE / secret-scan render (AC6 & #14716)", () => {
+  it("renders retired CVE card with ID + severity badge, retired discard guidance, Discard CTA, and NO body or Spawn button", () => {
     render(
       <TodayCard
         {...baseProps}
@@ -113,9 +113,15 @@ describe("TodayCard — CVE / secret-scan render (AC6)", () => {
     expect(screen.getByTestId("severity-badge")).toHaveTextContent(/critical/);
     // AC6: draft-preview-body MUST NOT be in the DOM for CVE cards.
     expect(screen.queryByTestId("draft-preview-body")).not.toBeInTheDocument();
+    expect(screen.getByTestId("legacy-cve-retired-notice")).toHaveTextContent(
+      "This alert type is retired and can no longer start a Soleur run. Handle it in GitHub directly, then discard this card.",
+    );
+    expect(screen.getByLabelText("Discard retired alert")).toBeInTheDocument();
+    expect(screen.queryByText(/Spawn CVE bump agent/i)).toBeNull();
+    expect(screen.queryByText(/Settings → Scope grants/i)).toBeNull();
   });
 
-  it("renders secret-scan card with ID + severity only", () => {
+  it("renders legacy secret-scan card in parens format with ID + severity only and Discard CTA", () => {
     render(
       <TodayCard
         {...baseProps}
@@ -127,6 +133,59 @@ describe("TodayCard — CVE / secret-scan render (AC6)", () => {
       />,
     );
     expect(screen.getByTestId("today-card-cve")).toBeInTheDocument();
+    expect(screen.getByTestId("cve-id")).toHaveTextContent("alert-42");
+    expect(screen.getByTestId("severity-badge")).toHaveTextContent("high");
+    expect(screen.queryByTestId("draft-preview-body")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Discard retired alert")).toBeInTheDocument();
+    expect(screen.queryByText(/Spawn secret-rotate agent/i)).toBeNull();
+  });
+
+  it("parses real wire-format 'Secret scan alert #<n>: <type>' and fallback without type", () => {
+    const { rerender } = render(
+      <TodayCard
+        {...baseProps}
+        source="github"
+        sourceRef="secret-scan-42"
+        owningDomain="security"
+        urgency="critical"
+        draftPreview="Secret scan alert #42: aws_access_key_id"
+      />,
+    );
+    expect(screen.getByTestId("cve-id")).toHaveTextContent("Secret scan #42");
+    expect(screen.getByTestId("severity-badge")).toHaveTextContent(
+      "aws_access_key_id",
+    );
+
+    rerender(
+      <TodayCard
+        {...baseProps}
+        source="github"
+        sourceRef="secret-scan-99"
+        owningDomain="security"
+        urgency="critical"
+        draftPreview="Secret scan alert #99"
+      />,
+    );
+    expect(screen.getByTestId("cve-id")).toHaveTextContent("Secret scan #99");
+    expect(screen.getByTestId("severity-badge")).toHaveTextContent(
+      "secret_scan",
+    );
+  });
+
+  it("falls back cleanly on unparseable CVE preview and never leaks email addresses", () => {
+    render(
+      <TodayCard
+        {...baseProps}
+        source="github"
+        sourceRef="cve-unknown"
+        owningDomain="security"
+        urgency="high"
+        draftPreview="alice@example.com (high): leaked body"
+      />,
+    );
+    expect(screen.getByTestId("cve-id").textContent).not.toContain(
+      "alice@example.com",
+    );
     expect(screen.queryByTestId("draft-preview-body")).not.toBeInTheDocument();
   });
 });
