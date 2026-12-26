@@ -792,9 +792,9 @@ export class FakeR2Bucket implements R2BucketLike {
     return true;
   }
 
-  /** Content-derived, like R2's MD5 etag for a single-part object. */
+  /** Content-derived, like R2's etag: the same bytes give the same value. */
   private static etagOf(body: string): string {
-    return createHash("md5").update(body, "utf8").digest("hex");
+    return createHash("sha256").update(body, "utf8").digest("hex");
   }
 
   async get(key: string): Promise<R2ObjectLike | null> {
