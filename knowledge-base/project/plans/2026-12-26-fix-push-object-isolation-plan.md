@@ -1033,51 +1033,51 @@ chat changes. The flow analysis found 19 gaps; they are closed in sections 1 to 
 
 ### Pre-merge (PR)
 
-- [ ] AC1. After the store is sealed, replacing the workspace's object store, and separately removing it, changes nothing: the push
+- [x] AC1. After the store is sealed, replacing the workspace's object store, and separately removing it, changes nothing: the push
   succeeds, the remote `fsck` is clean, and the set of objects received is identical. The same test on the previous form fails.
-- [ ] AC2. For a change at each point of the copy, made through the test hook, the test names one outcome: `.git` replaced, the original
+- [x] AC2. For a change at each point of the copy, made through the test hook, the test names one outcome: `.git` replaced, the original
   content is pushed; `objects`, a two-digit directory or a pack replaced by a link, `object_store_redirect`. In every case the remote's
   new objects are a subset of what the approved commit referred to in the original store.
-- [ ] AC3. The recorded arguments, environment, working directory and `push.git` files of the token-bearing child contain neither
+- [x] AC3. The recorded arguments, environment, working directory and `push.git` files of the token-bearing child contain neither
   the raw nor the resolved workspace path, and `GIT_ALTERNATE_OBJECT_DIRECTORIES` is not set.
-- [ ] AC4. An object whose bytes do not match its name, and a referenced object that is missing, each end in the exact
+- [x] AC4. An object whose bytes do not match its name, and a referenced object that is missing, each end in the exact
   reason (`object_import_failed` or `object_closure_incomplete`). No token is minted and the remote receives no byte. The same fixture without
   the damage pushes. One exception (T10, T28): a parent missing behind the recorded shallow boundary is refused by the remote.
-- [ ] AC5. These still push: shallow clone with loose commits, fully packed store, remote moved ahead of the clone, unreachable leftovers, a
+- [x] AC5. These still push: shallow clone with loose commits, fully packed store, remote moved ahead of the clone, unreachable leftovers, a
   100 MB file stored as a delta, and one repack at each of the three points of the copy, also when no ref points to the approved commit.
-- [ ] AC6. Limits, each with a lowered value from the test: bytes, entries, objects, free space, memory, and the one deadline ending in each
+- [x] AC6. Limits, each with a lowered value from the test: bytes, entries, objects, free space, memory, and the one deadline ending in each
   stage. Each gives its closed
   reason, leaves no directory and mints no token. Two copies that fit alone but not together: the second is refused as `disk_reserve`.
-- [ ] AC7. Queue: a third push waits and then runs; a second push of the same workspace or the same user
+- [x] AC7. Queue: a third push waits and then runs; a second push of the same workspace or the same user
   waits without blocking others; a run in the token request or the push does not hold a process-wide place; a run
   that is ended leaves the queue at once; a child that never exits and a removal that throws do not cost a place.
-- [ ] AC8. After success, a failed push, a failed mint, every refusal and every end event, no `run-*` directory remains and no descriptor into
+- [x] AC8. After success, a failed push, a failed mint, every refusal and every end event, no `run-*` directory remains and no descriptor into
   the workspace or the run directory is open.
-- [ ] AC9. For each end event in section 5, started from the real event: no token is minted, and the agent is told that the push was stopped before
+- [x] AC9. For each end event in section 5, started from the real event: no token is minted, and the agent is told that the push was stopped before
   it started, with exactly one `consumedAborted` event that names the cause and carries no id (amended by T46). An end event during the token request stops the push too. Two runs with the same three ids are both ended. A lost connection and a normal lease release do not end the run. An
   end event after the push has started does not end the push.
-- [ ] AC10. One assertion per reason: every failure before the push child starts says that nothing was pushed and names the next step.
+- [x] AC10. One assertion per reason: every failure before the push child starts says that nothing was pushed and names the next step.
   "May or may not have been pushed" appears only after the child has started. Following the `object_closure_incomplete` remedy works.
-- [ ] AC11. When the repository was changed or disconnected, or cannot be confirmed twice, no token is minted.
-- [ ] AC12. The run directory is under the root that `workspaceTenantDenyRoots()` returns for worktrees, and a file-tool path into it is
+- [x] AC11. When the repository was changed or disconnected, or cannot be confirmed twice, no token is minted.
+- [x] AC12. The run directory is under the root that `workspaceTenantDenyRoots()` returns for worktrees, and a file-tool path into it is
   refused for the agent. Never under HOME.
-- [ ] AC13. Reaper and erasure: only what is older than 30 minutes and not held goes; account erasure ends the run, then removes
+- [x] AC13. Reaper and erasure: only what is older than 30 minutes and not held goes; account erasure ends the run, then removes
   `run-<id>-*` and nothing of another workspace; no link is followed; the host reap removes `.soleur-push` in the `probe_failed` case.
-- [ ] AC14. Each approved push prints one `approved_push_started` line and exactly one outcome line, also for a refusal, an ended run and a
+- [x] AC14. Each approved push prints one `approved_push_started` line and exactly one outcome line, also for a refusal, an ended run and a
   shutdown, with the fields listed
   under Observability and without id, path, branch, repository or commit.
-- [ ] AC15. The legacy push is unchanged: `test/git-auth.test.ts`, `test/push-branch.test.ts` and `test/push-branch-pinned.test.ts` pass without
+- [x] AC15. The legacy push is unchanged: `test/git-auth.test.ts`, `test/push-branch.test.ts` and `test/push-branch-pinned.test.ts` pass without
   an edit in this PR.
-- [ ] AC16. The knowledge-base sync suites pass without an edit to a `kb-sync-*`, `session-sync*` or `workspace-sync*` test file.
+- [x] AC16. The knowledge-base sync suites pass without an edit to a `kb-sync-*`, `session-sync*` or `workspace-sync*` test file.
 - [ ] AC17. The battery is green in CI with the new rows, and every mirror of its totals carries the same numbers.
-- [ ] AC18. ADR-309 has the dated addendum with the Phase 0 results and the pointers; ADR-338 has its pointer; the C4 sentence and its JSON
+- [x] AC18. ADR-309 has the dated addendum with the Phase 0 results and the pointers; ADR-338 has its pointer; the C4 sentence and its JSON
   are updated; the Article 30 amendment is in place and each figure in it matches the code.
-- [ ] AC19. The wording leftovers of comment 8068206766 are fixed, all three groups.
-- [ ] AC20. The four follow-up issues of this plan and the three from the review (#14749, #14750, #14751) exist and are linked in the PR body.
-- [ ] AC21. Against the merge base, the PR has no file under `supabase/migrations/`, no `.tf` file, no new environment variable, and under
+- [x] AC19. The wording leftovers of comment 8068206766 are fixed, all three groups.
+- [x] AC20. The four follow-up issues of this plan and the three from the review (#14749, #14750, #14751) exist and are linked in the PR body.
+- [x] AC21. Against the merge base, the PR has no file under `supabase/migrations/`, no `.tf` file, no new environment variable, and under
   `infra/` only `ci-deploy.sh` and `worktrees-luks-deploy.test.sh`.
 <!-- lint-infra-ignore start: describes an automatic CI apply that the merge starts; prescribes no human step -->
-- [ ] AC22. The PR body closes #14597, references #9601 without closing it, says that the merge waits for the operator, says that the
+- [x] AC22. The PR body closes #14597, references #9601 without closing it, says that the merge waits for the operator, says that the
   merge starts a Terraform apply to both web servers, and says that the new events page nobody until follow-up issue 4 is done.
 <!-- lint-infra-ignore end -->
 
