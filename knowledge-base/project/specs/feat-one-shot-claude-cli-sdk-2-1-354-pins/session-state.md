@@ -115,3 +115,17 @@ Left: ANR3-3.
 - AS-11: class=gate text round=3 class-fix=landed run-time-binding=n/a
 
 Left: AS-13 (a count in a message), K1 (the name census in `kernel-realpath.test.ts` covers it), PERF-2 (follow-up).
+
+### Security read by the CTO agent (head `bf1aa4e605`)
+
+The two seats that are missing above did not run again. The owner accepted a read by `soleur:engineering:cto` of the worktree check, the binary's checksum and the lockfiles in their place. It read and ran nothing. Verdict: merge, after three findings were fixed.
+
+| Finding | Fix |
+|---|---|
+| CTO-1 (P1): the worktree check resolved paths, and the tool got the text | fixed: exact text, nothing is resolved |
+| CTO-2 (P2): a name skipped the check, also in another repository | fixed: names follow the same rule, and only from the workspace root |
+| CTO-3 (P3): the common directory was not compared | fixed |
+
+- CTO-1: class=several readers round=4 class-fix=landed run-time-binding=yes — the rows run the check on worktrees that git made; the real CLI runs in `worktree-enter-sandbox.test.ts`
+
+Accepted limit: a change between the check and the tool's own use is not seen (ADR-099 addendum).

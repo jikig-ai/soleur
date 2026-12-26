@@ -150,6 +150,6 @@ Both on `3c0d892ada`, versions still 2.1.321 / 0.3.321:
 
 Earlier rounds on `9d461623bc` and `ae9bd4f712` were red; what they found is fixed before this commit. One of the findings also kept the monitor red on `main`: its infra leg ran on Node 22, which cannot name the key exchange group.
 
-## Open
+## The `fable` alias, one authenticated turn
 
-- One authenticated turn with the `fable` alias. Offline, 2.1.354 resolves it to `claude-fable-5-2`.
+2026-12-26, CLI 2.1.354, API key, no tools: success, one turn, answered by `claude-fable-5-2`. The offline result was the same.

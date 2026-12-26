@@ -120,9 +120,7 @@ This plan re-uses the measurements and rulings of the first plan, called "the pa
 
 ## Operator Holds
 
-- Hold: Operator-authorizes: merge PR #14582 at a time when the owner can read email and use a terminal for the next 4 hours
-
-A first hold, for task 1b.1, was removed on 2026-12-24 when that task was finished. The remaining one is the CPO's condition: both bypass alerts are email only, only the owner can pause sessions, and the gate is disarmed on this deploy. Without that confirmation the merge waits. Do not enable auto-merge while it stands. `hold-gate-eval.sh` reports it as standing but exits 3, which does not stop `soleur:ship` by itself, so the check by hand at the draft exit is what enforces them.
+None stands. The first hold, for task 1b.1, was removed on 2026-12-24 when that task was finished. The second, a merge at a time when the owner can read email and use a terminal for the next 4 hours, was cleared by the owner on 2026-12-26 ("now", 16:20 UTC). It was the CPO's condition: both bypass alerts are email only, only the owner can pause sessions, and the gate is disarmed on this deploy.
 
 ## Implementation Phases
 
@@ -703,7 +701,7 @@ Threat model: accidental drift in Guards 1 to 3. Guard 4 covers a faulty image, 
 - [ ] The rollback is rehearsed: the reverted tree equals the merge base and passes the same gate, and a session written by 0.3.354 resumes on 0.3.321.
 - [ ] CI's required checks are green on the pushed head.
 - [ ] The live PR body, read back after `soleur:ship` wrote it, says `Ref #14551` and has a "Supply-chain floor override" heading with the waiver, its scope, the publish times, the changed-package list and the integrity comparison. If the floor had lapsed, it says that no override was used.
-- [ ] Both lines under "Operator Holds" are cleared.
+- [x] Both lines under "Operator Holds" are cleared.
 
 ### After merge
 

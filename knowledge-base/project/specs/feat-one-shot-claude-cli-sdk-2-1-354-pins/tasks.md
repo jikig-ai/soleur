@@ -70,15 +70,15 @@ The plan holds the detail and the pass conditions. `Ref #14551`, never `Closes`.
 
 ## 10. Group H, re-measure
 
-- [ ] 10.1 (1b.8a) The check table, on the installed packages; also needless Bash prompts (changelog 2.1.354, line 94)
+- [x] 10.1 (1b.8a) The check table, on the installed packages; also needless Bash prompts (changelog 2.1.354, line 94)
 - [x] 10.2 If it is before 2026-12-24 18:19:03 UTC: write the resume state and stop
 - [x] 10.3 (1b.8b) Network-cache re-measure; `MEASURED_BASELINE`; ADR-278 addendum
-- [ ] 10.4 (1b.8c) ADR amendments; `sdk-bump-verified:` commit
+- [x] 10.4 (1b.8c) ADR amendments; `sdk-bump-verified:` commit
 - [x] 10.5 (1b.8d) Rollback message and rehearsal
 
 ## 11. Merge and after
 
 - [ ] 11.1 Affected test gate locally; CI's required `test` check on the pushed head
 - [ ] 11.2 Read back the live PR body: override heading, evidence, `Ref #14551`
-- [ ] 11.3 Both "Operator Holds" lines cleared; no auto-merge before that
+- [x] 11.3 Both "Operator Holds" lines cleared; no auto-merge before that
 - [ ] 11.4 Script hash, smoke rows and runtime rows for both hosts; must-ask probe; marketplace canary; comment on #14551
