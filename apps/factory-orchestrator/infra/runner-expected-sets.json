@@ -7,6 +7,7 @@
     "because the tunnel has no planned change (measured on Terraform 1.17.3, 2026-12-20).",
     "steady: zero changes to any runner_owned address; changes elsewhere are allowed and printed (F24).",
     "revert-worker: the plan after a PR that reverts the Worker change of Apply 0 (runbook 3.1); it touches no runner_owned address.",
+    "token-rotation: a client_secret_version bump updates the runner Access token and each holder of its client_secret (measured with provider 5.30.0, item-3-evidence.md of #14450); #14327 adds the Worker row.",
     "Every set except steady must compare at least one row (Guard 1 mutation row 2)."
   ],
   "runner_owned": [
@@ -331,6 +332,20 @@
       },
       {
         "address": "terraform_data.runner_host_inputs[0]",
+        "actions": [
+          "update"
+        ]
+      }
+    ],
+    "token-rotation": [
+      {
+        "address": "cloudflare_zero_trust_access_service_token.factory_runner[0]",
+        "actions": [
+          "update"
+        ]
+      },
+      {
+        "address": "doppler_secret.runner_worker_access_client_secret[0]",
         "actions": [
           "update"
         ]

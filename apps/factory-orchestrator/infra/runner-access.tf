@@ -7,6 +7,11 @@
 # sink's FACTORY_DISPATCH_HMAC_SECRET (CTO ruling F10). No FACTORY_RUNNER_* Worker binding is
 # added here: the Worker flip is #14327 (Apply B).
 
+# Rotation (#14450). Set no client_secret_version and no previous_client_secret_expires_at until the first rotation: the
+# provider requires both or neither, and creates the token at version 1. A rotation sets both as literals in one PR (the
+# next integer, and a UTC time "YYYY-MM-DDTHH:MM:SSZ" at which the old secret ends), applied as set token-rotation of
+# scripts/runner-apply.sh. After that both stay, and the version only rises. Procedure:
+# knowledge-base/engineering/operations/runbooks/cloudflare-service-token-rotation.md, section "Factory runner token".
 resource "cloudflare_zero_trust_access_service_token" "factory_runner" {
   count = local.runner_access_count
 

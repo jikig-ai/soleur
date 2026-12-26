@@ -10,7 +10,9 @@
 #   --revoke-slug <slug>      revoke exactly that token (runner-apply.sh runs it when it ends before its apply
 #                             started; after a failed apply it only prints the command, runbook section 3.0).
 #   --revoke-others <slug>    revoke every OTHER token on the config, then assert exactly one remains (run only
-#                             after the new host's first post-apply runner_heartbeat line, AP-027).
+#                             after the new host's first post-apply runner_heartbeat line, AP-027: check with
+#                             runner-observability-probe.sh --since <apply start>, which runner-apply.sh prints; an
+#                             older line can be the replaced host's).
 #   --revoke-all              revoke every token on the config, then assert none remains (decommission only).
 #   --count                   print the number of tokens on the config (no slug, no value).
 #

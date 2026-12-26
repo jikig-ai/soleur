@@ -15,7 +15,7 @@
 #       REAL locked hcloud and cloudflare providers (mock_provider never runs configure);
 #   R4  runner-cloud-init.yml rendered at both arms (UNMINTED sentinel, synthetic token), parsed
 #       with python3 -I yaml.safe_load, closed top-level keys, runcmd census, base64gzip cap;
-#   R5  Guard 1: scripts/runner-plan-shape.sh against synthetic plan JSON (mutation rows 1-4, 6-9)
+#   R5  Guard 1: scripts/runner-plan-shape.sh against synthetic plan JSON (mutation rows 1-4, 6-9, t1-t10)
 #       and a real `terraform show -json` of a mocked root (row 5);
 #   R6  pins: T2 base-digest parity with apps/web-platform/Dockerfile, F20 commit ancestry.
 # R2-R5 need terraform (and network or a warm plugin cache for init); they run unless --guard-only.
@@ -59,8 +59,8 @@ RCS_DIR="$INFRA_DIR/tests"
 # Case-count floors (TD-10): rows this file adds to the sourced counters, checked before the --guard-only return and at
 # the end. Measured counts; raise with every added row (slack is attack budget).
 RCS_CASES_START=$((pass + fail))
-RCS_MIN_STATIC=163
-RCS_MIN_TOTAL=218
+RCS_MIN_STATIC=173
+RCS_MIN_TOTAL=240
 # Canonical fixture-dir guard (byte-identical to every tracked copy; fixture-relative-assert P1a).
 assert_fixture_dir() {
   case "${1-}" in
@@ -488,7 +488,7 @@ def scan(files, tfvars_text, sets_doc, all_root_text):
     # Expected-set table shape.
     sets = sets_doc.get("sets", {})
     want_sets = {"none", "access", "host", "tunnel_up", "steady", "host-replace", "generation-rotation", "callback-rotation",
-                 "rollback-tunnel_up-to-host", "rollback-host-to-access", "rollback-access-to-none", "revert-worker"}
+                 "token-rotation", "rollback-tunnel_up-to-host", "rollback-host-to-access", "rollback-access-to-none", "revert-worker"}
     if set(sets) != want_sets:
         v.append(f"runner-expected-sets.json set names mismatch: {sorted(sets)}")
     if sets.get("steady") != []:
@@ -502,6 +502,37 @@ def scan(files, tfvars_text, sets_doc, all_root_text):
     for s in ("none",):
         if {"terraform_data.runner_guard[0]", "cloudflare_workflow.runner_purge"} - {r["address"] for r in sets.get(s, [])}:
             v.append("runner-expected-sets.json: the Apply 0 set must include runner_guard[0] and runner_purge")
+    return v
+
+
+# Guard 2 of #14450: an in-place rotation of the runner's Access service token updates the token and every holder of its
+# client_secret, so the set is pinned literally and the two rotation attributes are literals (a computed date plans a
+# change on every run, and steady would then refuse every apply).
+TOKEN_ROTATION_ROWS = [
+    {"address": "cloudflare_zero_trust_access_service_token.factory_runner[0]", "actions": ["update"]},
+    {"address": "doppler_secret.runner_worker_access_client_secret[0]", "actions": ["update"]},
+]
+TOKEN_LABELS = ["cloudflare_zero_trust_access_service_token", "factory_runner"]
+
+
+def scan_rotation(text, sets):
+    v = []
+    if sorted(sets.get("token-rotation", []), key=lambda r: r["address"]) != TOKEN_ROTATION_ROWS:
+        v.append("token-rotation must hold exactly the two rows of TOKEN_ROTATION_ROWS; each new reader of the runner "
+                 "token's client_secret joins the set and that constant (#14327 adds the Worker row)")
+    # runner-apply.sh compares the secret before and after only for token-rotation.
+    for name in sorted(sets):
+        if name != "token-rotation" and any(r["address"] == TOKEN_ROTATION_ROWS[0]["address"] and "update" in r["actions"] for r in sets[name]):
+            v.append(f"{name} updates the runner token: only token-rotation may, because only its apply checks that the secret changed")
+    bodies = [b for k, l, b in top_blocks(text) if k == "resource" and l == TOKEN_LABELS]
+    if len(bodies) != 1:
+        v.append(f"the runner token block was found {len(bodies)} times, so its rotation attributes were not read")
+    for body in bodies:
+        version, expiry = attr(body, "client_secret_version"), attr(body, "previous_client_secret_expires_at")
+        if version is not None and not re.fullmatch(r"[1-9][0-9]*", version):
+            v.append(f"client_secret_version must be an integer literal (got {version})")
+        if expiry is not None and not re.fullmatch(r'"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"', expiry):
+            v.append(f"previous_client_secret_expires_at must be a quoted YYYY-MM-DDTHH:MM:SSZ literal (got {expiry})")
     return v
 
 
@@ -1204,6 +1235,52 @@ for label, text, expect in [
 empty = scan({}, tfvars, sets_doc, root_text)
 results.append(("OK", "mutation R1m20_empty_runner_file_set caught") if any("runner file set mismatch" in x for x in empty) else ("FAIL", "mutation R1m20_empty_runner_file_set not caught"))
 
+# Guard 2 of #14450. The rows are built from the token block without the two attributes, so the first bump PR does not
+# break them. Every red row must be red for its own rule only.
+rot_viol = scan_rotation(files.get("runner-access.tf", ""), sets_doc.get("sets", {}))
+results.append(("OK", "G2 token rotation: pinned set and literal attributes") if not rot_viol
+               else ("FAIL", "G2 token rotation: " + "; ".join(rot_viol)))
+TOKEN_HEADER = 'resource "cloudflare_zero_trust_access_service_token" "factory_runner" {\n'
+access_text = files.get("runner-access.tf", "")
+tok_start = access_text.index(TOKEN_HEADER)
+tok_end = access_text.index("\n}\n", tok_start)
+tok_block = re.sub(r"(?m)^  (?:client_secret_version|previous_client_secret_expires_at) .*\n", "", access_text[tok_start:tok_end])
+tok_name = re.search(r'(?m)^  name +=.*\n', tok_block).group(0)
+rot_sets = sets_doc.get("sets", {})
+rot_rows = rot_sets.get("token-rotation", [])
+
+
+def tok_with(lines):
+    return access_text[:tok_start] + tok_block.replace(tok_name, tok_name + lines, 1) + access_text[tok_end:]
+
+
+def rot_with(rows):
+    return {**rot_sets, "token-rotation": rows}
+
+
+UTC = '  previous_client_secret_expires_at = "2027-11-01T00:00:00Z"\n'
+for label, text, sets, expect in (
+    ("G2m1_set_loses_its_doppler_row", tok_with(""), rot_with(rot_rows[:1]), "token-rotation must hold exactly"),
+    ("G2m2_set_gains_the_client_id", tok_with(""),
+     rot_with(rot_rows + [{"address": "doppler_secret.runner_worker_access_client_id[0]", "actions": ["update"]}]), "token-rotation must hold exactly"),
+    ("G2m3_computed_expiry", tok_with('  client_secret_version = 2\n  previous_client_secret_expires_at = timeadd(timestamp(), "24h")\n'),
+     rot_sets, "previous_client_secret_expires_at must be"),
+    ("G2m4_expiry_with_an_offset", tok_with('  client_secret_version = 2\n  previous_client_secret_expires_at = "2027-11-01T00:00:00+02:00"\n'),
+     rot_sets, "previous_client_secret_expires_at must be"),
+    ("G2m5_version_from_a_variable", tok_with("  client_secret_version = var.runner_secret_generation\n" + UTC), rot_sets,
+     "client_secret_version must be an integer literal"),
+    ("G2m6_token_action_becomes_a_replace", tok_with(""),
+     rot_with([{**r, "actions": ["create", "delete"]} if r["address"].startswith("cloudflare_") else r for r in rot_rows]), "token-rotation must hold exactly"),
+    ("G2m7_token_block_renamed", access_text.replace(TOKEN_HEADER, TOKEN_HEADER.replace('"factory_runner"', '"factory_runner_2"')), rot_sets, "was found 0 times"),
+    ("G2m9_another_set_updates_the_token", tok_with(""), {**rot_sets, "generation-rotation": rot_sets["generation-rotation"] + rot_rows[:1]},
+     "generation-rotation updates the runner token"),
+    ("G2m8_must_pass_version_3_and_a_comment_naming_timestamp", tok_with("  # never timestamp()\n  client_secret_version = 3\n" + UTC), rot_sets, None),
+):
+    got = scan_rotation(text, sets)
+    good = not got if expect is None else len(got) == 1 and expect in got[0]
+    results.append(("OK", f"mutation {label} {'admitted' if expect is None else 'caught'}") if good
+                   else ("FAIL", f"mutation {label}: expected {expect!r}, got {got!r}"))
+
 for status, msg in results:
     print(f"{status}\t{msg}")
 PY
@@ -1616,25 +1693,32 @@ RCS_SHAPE="$INFRA_DIR/scripts/runner-plan-shape.sh"
 RCS_PLANS="$RCS_WORK/plans"
 mkdir -p "$RCS_PLANS"
 # plan_from_set <set> [jq filter applied to the rows]: a synthesized plan JSON whose non-no-op rows
-# are exactly the committed set, plus no-op rows for two untouched Gate 2 addresses.
+# are exactly the committed set, plus no-op rows for two untouched Gate 2 addresses. An update of the runner's Access token
+# carries the fields that provider 5.30.0 plans for a version bump (captured 2026-12-26, item-3-evidence.md of #14450).
+RCS_TOKEN='cloudflare_zero_trust_access_service_token.factory_runner[0]'
+RCS_BUMP='{before: {client_secret_version: 1, previous_client_secret_expires_at: null, client_secret: "FAKE-SECRET-1"},
+  after: {client_secret_version: 2, previous_client_secret_expires_at: "2027-11-01T00:00:00Z"},
+  after_unknown: {client_secret: true, enabled: true, expires_at: true}}'
 rcs_plan_from_set() {
   local set="$1" filter="${2:-.}"
   jq --arg s "$set" "{format_version: \"1.2\", terraform_version: \"1.17.3\", resource_changes: (
-      [.sets[\$s][] | {address, mode: (if (.address | startswith(\"data.\")) then \"data\" else \"managed\" end), change: {actions}}]
+      [.sets[\$s][] | {address, mode: (if (.address | startswith(\"data.\")) then \"data\" else \"managed\" end), change: {actions}}
+        | if .address == \"$RCS_TOKEN\" and .change.actions == [\"update\"] then .change += $RCS_BUMP else . end]
       + [{address: \"cloudflare_r2_bucket.factory_artifact_store_eu\", mode: \"managed\", change: {actions: [\"no-op\"]}},
          {address: \"doppler_config.factory_staging\", mode: \"managed\", change: {actions: [\"no-op\"]}}]
       | $filter)}" "$INFRA_DIR/runner-expected-sets.json"
 }
-rcs_shape_case() { # $1 label, $2 set, $3 plan file, $4 RED|PASS
+rcs_shape_case() { # $1 label, $2 set, $3 plan file, $4 RED|PASS, [$5 text the output must hold]
   local rc=0
   bash "$RCS_SHAPE" "$3" "$2" >"$RCS_PLANS/$1.out" 2>&1 || rc=$?
-  if [[ "$4" == PASS && "$rc" -eq 0 ]] || [[ "$4" == RED && "$rc" -eq 1 ]]; then
+  if { [[ "$4" == PASS && "$rc" -eq 0 ]] || [[ "$4" == RED && "$rc" -eq 1 ]]; } && grep -qF -- "${5:-}" "$RCS_PLANS/$1.out"; then
     ok "runner: Guard 1 $1 ($4)"
   else
     bad "runner: Guard 1 $1 expected $4, got rc=$rc"; sed -n '1,6p' "$RCS_PLANS/$1.out" >&2
   fi
 }
-for s in none access host tunnel_up host-replace generation-rotation callback-rotation rollback-tunnel_up-to-host rollback-host-to-access rollback-access-to-none revert-worker; do
+# Every committed set but steady, read from the table, so a new set cannot miss its baseline row.
+for s in $(jq -r '.sets | keys[] | select(. != "steady")' "$INFRA_DIR/runner-expected-sets.json"); do
   rcs_plan_from_set "$s" >"$RCS_PLANS/pass-$s.json"
   rcs_shape_case "baseline_${s}_matches_its_set" "$s" "$RCS_PLANS/pass-$s.json" PASS
 done
@@ -1659,6 +1743,47 @@ rcs_shape_case "G1m9_import_row_refused" host "$RCS_PLANS/m9.json" RED
 # unique: were the set itself widened to this row, the plan would equal it and this case would go red.
 rcs_plan_from_set revert-worker '(. + [{address: "terraform_data.runner_guard[0]", mode: "managed", change: {actions: ["delete"]}}] | unique)' >"$RCS_PLANS/m11.json"
 rcs_shape_case "G1m11_revert_worker_also_deletes_a_runner_owned_resource" revert-worker "$RCS_PLANS/m11.json" RED
+# In-place rotation of the runner's Access token (#14450): the pairs alone would admit a version decrease.
+rcs_bump() { # $1 version before, $2 after (JSON): a filter that sets the two versions of the token row
+  printf 'map(if .address == "%s" then .change.before.client_secret_version = %s | .change.after.client_secret_version = %s else . end)' "$RCS_TOKEN" "$1" "$2"
+}
+rcs_plan_from_set token-rotation 'map(select(.address != "doppler_secret.runner_worker_access_client_secret[0]"))' >"$RCS_PLANS/t1.json"
+rcs_shape_case "G1t1_rotation_without_its_doppler_row" token-rotation "$RCS_PLANS/t1.json" RED 'missing: doppler_secret.runner_worker_access_client_secret[0] update'
+rcs_plan_from_set token-rotation "$(rcs_bump 2 1)" >"$RCS_PLANS/t2.json"
+rcs_shape_case "G1t2_version_goes_down" token-rotation "$RCS_PLANS/t2.json" RED 'client_secret_version must rise: 2 to 1'
+rcs_plan_from_set token-rotation "$(rcs_bump 2 2)" >"$RCS_PLANS/t3.json"
+rcs_shape_case "G1t3_version_stays" token-rotation "$RCS_PLANS/t3.json" RED 'client_secret_version must rise: 2 to 2'
+rcs_plan_from_set token-rotation "$(rcs_bump null 2)" >"$RCS_PLANS/t4a.json"
+rcs_shape_case "G1t4a_no_version_before" token-rotation "$RCS_PLANS/t4a.json" RED 'client_secret_version must rise: not-a-number to 2'
+rcs_plan_from_set token-rotation "$(rcs_bump 1 '"2"')" >"$RCS_PLANS/t4b.json"
+rcs_shape_case "G1t4b_version_after_is_a_string" token-rotation "$RCS_PLANS/t4b.json" RED 'client_secret_version must rise: 1 to not-a-number'
+rcs_secret() { # $1 jq edit of the Doppler row's change, which starts as the provider plans it: a filter
+  printf 'map(if .address == "doppler_secret.runner_worker_access_client_secret[0]" then .change += {before: {name: "FACTORY_RUNNER_ACCESS_CLIENT_SECRET", value: "FAKE-SECRET-1", computed: "FAKE-SECRET-1", visibility: "masked"}, after: {name: "FACTORY_RUNNER_ACCESS_CLIENT_SECRET", visibility: "masked"}, after_unknown: {value: true, computed: true}} | .change |= (%s) else . end)' "$1"
+}
+rcs_plan_from_set token-rotation "$(rcs_bump 2 4) | $(rcs_secret .) | map(.change.after_unknown.name = true) | reverse" >"$RCS_PLANS/t6.json"
+rcs_shape_case "G1t6_two_versions_up_more_computed_keys_reversed_rows" token-rotation "$RCS_PLANS/t6.json" PASS
+# The rule keys on the address, not on the set name: a table whose host set also holds the token update.
+mkdir -p "$RCS_WORK/rot/scripts"
+cp "$RCS_SHAPE" "$RCS_WORK/rot/scripts/"
+jq --arg a "$RCS_TOKEN" '.sets.host += [{address: $a, actions: ["update"]}]' "$INFRA_DIR/runner-expected-sets.json" >"$RCS_WORK/rot/runner-expected-sets.json"
+rcs_plan_from_set host ". + [{address: \"$RCS_TOKEN\", mode: \"managed\", change: ({actions: [\"update\"]} + $RCS_BUMP)}] | $(rcs_bump 2 1)" >"$RCS_PLANS/t5.json"
+RCS_SHAPE_REAL="$RCS_SHAPE"
+RCS_SHAPE="$RCS_WORK/rot/scripts/runner-plan-shape.sh"
+rcs_shape_case "G1t5_another_set_that_holds_the_token_update" host "$RCS_PLANS/t5.json" RED 'client_secret_version must rise: 2 to 1'
+RCS_SHAPE="$RCS_SHAPE_REAL"
+# The pairs and the version alone would admit a plan that also changes another attribute, which no caller prints.
+rcs_plan_from_set token-rotation 'map(if .change.before then .change.before.duration = "8760h" | .change.after.duration = "1h" else . end)' >"$RCS_PLANS/t7.json"
+rcs_shape_case "G1t7_rotation_also_changes_the_duration" token-rotation "$RCS_PLANS/t7.json" RED "not: $RCS_TOKEN duration"
+rcs_plan_from_set token-rotation "$(rcs_secret '.after.visibility = "unmasked" | .after.value = "FAKE-SECRET-9" | del(.after_unknown.value)')" >"$RCS_PLANS/t8.json"
+rcs_shape_case "G1t8_doppler_row_also_changes_its_visibility" token-rotation "$RCS_PLANS/t8.json" RED \
+  'not: doppler_secret.runner_worker_access_client_secret[0] value, doppler_secret.runner_worker_access_client_secret[0] visibility'
+rcs_plan_from_set token-rotation "$(rcs_secret '.after = "FAKE-SECRET-9"')" >"$RCS_PLANS/t9.json"
+rcs_shape_case "G1t9_doppler_row_that_cannot_be_read" token-rotation "$RCS_PLANS/t9.json" RED 'could not be read from the plan'
+if grep -q 'not: ' "$RCS_PLANS/G1t8_doppler_row_also_changes_its_visibility.out" && ! grep -l 'FAKE-SECRET' "$RCS_PLANS"/*.out >&2; then
+  ok "runner: Guard 1 G1t10_no_verdict_holds_a_value"
+else
+  bad "runner: Guard 1 G1t10: a verdict holds a value of the plan"
+fi
 printf 'not json\n' >"$RCS_PLANS/m10.json"
 rcs_shape_case "G1m10_unparseable_plan" host "$RCS_PLANS/m10.json" RED
 jq -n '{format_version: "1.2", configuration: {root_module: {resources: []}}, resource_changes: [{address: "cloudflare_workers_script.factory_orchestrator", mode: "managed", type: "cloudflare_workers_script", change: {actions: ["update"]}}, {address: "hcloud_server.factory_runner[0]", mode: "managed", type: "hcloud_server", change: {actions: ["no-op"]}}]}' >"$RCS_PLANS/s1.json"
