@@ -57,6 +57,7 @@ const ROW_IDS = [
   "47a", "47b", "47c", "47d",
   "48a", "48b",
   "49a", "49b", "49c", "49d", "49e", "49f", "49g", "49h", "49i", "49j", "49k", "49l",
+  "50a", "50b", "50c",
 ] as const;
 
 /** Row order: the number, then the letter suffix ("9a" < "9e" < "10a"). */

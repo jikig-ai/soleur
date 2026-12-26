@@ -163,7 +163,10 @@ export function hasNewerPendingRequest(messages: ReadonlyArray<BannerMessage>, i
 //   - \p{Zl} / \p{Zp} (U+2028, U+2029) line and paragraph separators;
 //   - non-Cf characters that still render blank or invisibly: variation selectors (U+FE00-FE0F, U+E0100-E01EF), the
 //     combining grapheme joiner (U+034F), Hangul fillers (U+115F, U+1160, U+3164, U+FFA0), the Mongolian free variation
-//     selectors (U+180B-180D) and the braille blank (U+2800).
+//     selectors (U+180B-180D), the braille blank (U+2800), the null notehead (U+1D159) and the Egyptian blanks (U+13441,
+//     U+13442);
+//   - every other \p{Default_Ignorable_Code_Point} (#13872): code points Unicode says a renderer draws as nothing, most of
+//     them unassigned (U+2065, U+FFF0-FFF8, U+E0080 and up) and none of them ordinary text.
 // A right-to-left override or a blank look-alike inside a recipient or a branch name can make a different value LOOK
 // like the one the Owner expects. Known cost: an emoji written with VS16 (U+FE0F) or a ZWJ sequence is revealed too,
 // marker by marker; over-revealing is the safe direction. Written with escapes only, so the source never contains the
@@ -171,7 +174,7 @@ export function hasNewerPendingRequest(messages: ReadonlyArray<BannerMessage>, i
 // ranges. The combining and variation-selector ranges sit in their own single-range classes: ESLint's
 // no-misleading-character-class rejects a combining character that follows another member of the SAME class.
 const INVISIBLE_RE =
-  /[\p{Cf}\p{Zl}\p{Zp}\u202A-\u202E\u2066-\u2069\u061C\u200B-\u200F\u2060-\u2064\u00AD\u180E\uFEFF\u115F\u1160\u3164\uFFA0\u2800]|[\u{E0000}-\u{E007F}]|[\uFE00-\uFE0F]|[\u{E0100}-\u{E01EF}]|[\u180B-\u180D]|[\u034F]|(?![\t\n]|\r\n)\p{Cc}/gu;
+  /[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Zl}\p{Zp}\u202A-\u202E\u2066-\u2069\u061C\u200B-\u200F\u2060-\u2064\u00AD\u180E\uFEFF\u115F\u1160\u3164\uFFA0\u2800\u{1D159}\u{13441}\u{13442}]|[\u{E0000}-\u{E007F}]|[\uFE00-\uFE0F]|[\u{E0100}-\u{E01EF}]|[\u180B-\u180D]|[\u034F]|(?![\t\n]|\r\n)\p{Cc}/gu;
 
 /**
  * Replace invisible direction/zero-width controls with a visible `<U+XXXX>` marker; everything else is untouched. The

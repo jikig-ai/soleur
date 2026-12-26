@@ -48,6 +48,7 @@
  * import `hash-key.ts`: the action-hash key is the `actionHashKey()` dep.
  */
 import { canonicalizeVendAction, isZeroCommitSha } from "@/server/approval/canonical";
+import { VEND_REST_BODY_CAP_BYTES } from "@/server/approval/vend-rest-body";
 
 import {
   type AuditClass,
@@ -522,7 +523,11 @@ export const createInterceptor: CreateInterceptor = (deps: InterceptDeps, sessio
     // The one body() call (memoized by the adapter, F98), then the structural refusals. Zero RPCs.
     const body = await req.body();
     if (!(body?.bytes instanceof Uint8Array) || typeof body.complete !== "boolean") return refuse(st, "internal", "body-shape");
-    if (body.complete !== true || body.bytes.length > VEND_BODY_CAP_BYTES) return refuse(st, "body-too-large");
+    if (body.complete !== true || body.bytes.length > VEND_BODY_CAP_BYTES) {
+      // #13872 (CLO L10): a REST write over the card's own cap says so, whether classify or the transport stopped it. A small
+      // body that could not be read whole keeps the bare reason.
+      return refuse(st, "body-too-large", route === "rest-write" && body.bytes.length > VEND_REST_BODY_CAP_BYTES ? "body-over-card-cap" : undefined);
+    }
     const bytes = new Uint8Array(body.bytes);
     if (framingFault(req.headers, bytes.length)) return refuse(st, "invalid-action", "framing");
     const structural = structuralRefusal(req);

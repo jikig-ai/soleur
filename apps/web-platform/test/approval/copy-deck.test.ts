@@ -336,3 +336,47 @@ describe("credential vend card copy: approving unavailable (broker_off, AC-B16)"
     }
   });
 });
+
+// #13872: the strings of the REST content block, held to their copy deck rows byte for byte. Additions only: PR-3e (#13618)
+// owns the final wording.
+describe("credential vend card copy: the content of a REST write (#13872)", () => {
+  const DECK = readFileSync(new URL("../../../../knowledge-base/product/design/approvals/credential-vend-copy-deck.md", import.meta.url), "utf8");
+  const deckRow = (label: string): string => {
+    const lines = DECK.split("\n").filter((l) => l.startsWith(`| Card + landing | REST content (#13872), ${label}`));
+    expect(lines, label).toHaveLength(1);
+    return lines[0].split(" | ").at(-1)!.replace(/ \|$/, "");
+  };
+  const B = VEND_CARD_COPY.bodyBlock;
+  const L = VEND_CARD_COPY.label;
+
+  it.each<[string, string]>([
+    ["heading", B.heading],
+    ["introduction", B.intro],
+    ["pull request scope", B.prScope],
+    ["pull request field labels", [L.prTitle, L.prHead, L.prBase, L.prDraft, L.prMaintainerEdits, L.prDescription].join(" / ")],
+    ["comment field label", L.comment],
+    ["a setting's value", [B.yes, B.no, B.notSet].join(" / ")],
+    ["From branch helper", B.headOwner],
+    ["description not in the request", B.descriptionAbsent],
+    ["description empty", B.descriptionEmpty],
+    ["comment empty", B.commentEmpty],
+    ["fingerprint helper", VEND_CARD_COPY.helper.bodyFingerprint],
+    ["content missing from the card", B.missing],
+  ])("%s equals its copy deck row", (label, text) => {
+    expect(text).toBe(deckRow(label));
+  });
+
+  it("the size line equals its row, with a singular line and character", () => {
+    const row = deckRow("size line");
+    expect(B.size(24, 771)).toBe(row.replace("{n}", "24").replace("{m}", "771"));
+    expect(B.size(1, 1)).toBe(row.replace("{n} lines", "1 line").replace("{m} characters", "1 character"));
+  });
+
+  it("every row of the block has a string here (12 single rows and the size line)", () => {
+    expect(DECK.split("\n").filter((l) => l.includes("| REST content (#13872), "))).toHaveLength(13);
+  });
+
+  it("the audience sentence never promises a closed audience (CLO L13)", () => {
+    expect(B.intro).not.toMatch(/only (people|those|anyone)/i);
+  });
+});

@@ -4,12 +4,16 @@
  * would read. Synthesized data only.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { ApprovalRequestCard, type ApprovalRequestCardProps } from "@/components/chat/approval-request-card";
 import { canonicalizeAction, canonicalizeVendAction } from "@/server/approval/canonical";
 import { renderApprovalView } from "@/server/approval/render";
 import { VEND_CARD_COPY, formatExpiryDateTimeTz } from "@/lib/approval-copy";
+import { warnSilentFallback } from "@/lib/client-observability";
 import { SAMPLES, TOOLS } from "../approval/fixtures";
+import { COMMENT_BODY_TEXT, PR_BODY_TEXT, restVend, type VendRestFixtureEndpoint } from "../helpers/vend-rest-fixture";
+
+vi.mock("@/lib/client-observability", () => ({ warnSilentFallback: vi.fn(), reportSilentFallback: vi.fn() }));
 
 const APPROVAL_ID = "00000000-0000-4000-8000-000000000006";
 const NOW = Date.parse("2026-10-28T10:00:00Z");
@@ -28,17 +32,13 @@ const push = (over: Record<string, unknown> = {}) =>
       ...over,
     }),
   );
-const rest = (over: Record<string, unknown> = {}) =>
-  renderApprovalView(
-    canonicalizeVendAction("rest", "api.github.com", {
-      method: "POST",
-      repository: "example-org/site",
-      path: "/repos/example-org/site/pulls",
-      query: "",
-      body_sha256: "9c".repeat(32),
-      ...over,
-    }),
-  );
+const REPO = "example-org/site";
+/** A pull request by default; `bodyText` is the literal JSON body (#13872). */
+const rest = (o: { endpoint?: VendRestFixtureEndpoint; bodyText?: string; repository?: string; path?: string } = {}) => {
+  const { path, ...of } = o;
+  const { fields } = restVend({ endpoint: "pull-request", repository: REPO, ...of });
+  return renderApprovalView(canonicalizeVendAction("rest", "api.github.com", { ...fields, ...(path ? { path } : {}) }));
+};
 
 function props(over: Partial<ApprovalRequestCardProps> = {}): ApprovalRequestCardProps {
   return {
@@ -95,12 +95,14 @@ describe("pending vend card: outcome-first title, every bound value in full (AC-
 
   it("a REST title takes its verb from the method (POST is the only one, CTO F52)", () => {
     const { unmount } = render(<ApprovalRequestCard {...props({ view: rest() })} />);
-    expect(screen.getByRole("heading").textContent).toBe("Create /repos/example-org/site/pulls in example-org/site");
+    expect(screen.getByRole("heading", { level: 3 }).textContent).toBe("Create /repos/example-org/site/pulls in example-org/site");
     unmount();
-    render(<ApprovalRequestCard {...props({ view: rest({ path: "/repos/example-org/site/issues/42/comments" }) })} />);
-    expect(screen.getByRole("heading").textContent).toBe("Create /repos/example-org/site/issues/42/comments in example-org/site");
-    expect(text()).toContain("9c".repeat(32));
+    render(<ApprovalRequestCard {...props({ view: rest({ endpoint: "issue-comment", path: "/repos/example-org/site/issues/42/comments" }) })} />);
+    expect(screen.getByRole("heading", { level: 3 }).textContent).toBe("Create /repos/example-org/site/issues/42/comments in example-org/site");
+    expect(text()).toContain(restVend({ bodyText: COMMENT_BODY_TEXT }).fields.body_sha256);
+    expect(text()).toContain(VEND_CARD_COPY.helper.bodyFingerprint);
     expect(text()).toContain(VEND_CARD_COPY.helper.bodyFootnote);
+    expect(text()).not.toContain("Not shown.");
   });
 });
 
@@ -169,7 +171,7 @@ describe("never cut without an expand control (AC-A6)", () => {
   it("the longest accepted path is shown in full", () => {
     const repository = `${"o".repeat(39)}/${"r".repeat(100)}`;
     const path = `/repos/${repository}/issues/9999999999/comments`;
-    render(<ApprovalRequestCard {...props({ view: rest({ repository, path }) })} />);
+    render(<ApprovalRequestCard {...props({ view: rest({ endpoint: "issue-comment", repository, path }) })} />);
     expect(text()).toContain(path);
   });
 });
@@ -364,5 +366,255 @@ describe("approving unavailable on the landing page (AC-B16, CPO P-e, frames 03D
     const s = SAMPLES[TOOLS.emailSend];
     render(<ApprovalRequestCard {...props({ layout: "landing", canApprove: false, view: renderApprovalView(canonicalizeAction(TOOLS.emailSend, s.input, s.server)) })} />);
     expect(screen.getByRole("button", { name: "Approve" })).toBeTruthy();
+  });
+});
+
+// #13872: what the approval covers, shown whole. The view is always the real server render of a real action.
+describe("the body of a REST write (#13872)", () => {
+  const C = VEND_CARD_COPY.bodyBlock;
+  const L = VEND_CARD_COPY.label;
+  const region = () => screen.getByTestId("vend-body");
+  /** The value cell of a labelled row in the body block. */
+  const cell = (label: string): HTMLElement => {
+    const dt = [...region().querySelectorAll("dt")].filter((d) => d.textContent === label);
+    expect(dt, label).toHaveLength(1);
+    return dt[0].nextElementSibling as HTMLElement;
+  };
+  const box = (label: string) => within(region()).getByRole("region", { name: label });
+  const show = (view: ApprovalRequestCardProps["view"], over: Partial<ApprovalRequestCardProps> = {}) => render(<ApprovalRequestCard {...props({ view, ...over })} />);
+  const pr = (members: string) => rest({ bodyText: `{"title":"Fix the form","head":"feat/form","base":"main"${members}}` });
+  const comment = (json: string) => rest({ endpoint: "issue-comment", bodyText: `{"body":${json}}` });
+  const withoutBody = (view: NonNullable<ApprovalRequestCardProps["view"]>) => {
+    const { body: _body, ...vend } = view.vend as NonNullable<typeof view.vend>;
+    return { ...view, vend };
+  };
+
+  it("a pull request shows its six rows, the heading, the intro and the scope sentence, last in the bound block and outside the live region", () => {
+    show(pr(',"body":"Adds a check.","draft":true,"maintainer_can_modify":false'));
+    expect([...region().querySelectorAll("dt")].map((d) => d.textContent)).toEqual([L.prTitle, L.prHead, L.prBase, L.prDraft, L.prMaintainerEdits, L.prDescription]);
+    expect(cell(L.prTitle).textContent).toBe("Fix the form");
+    expect(cell(L.prHead).textContent).toBe("feat/form");
+    expect(cell(L.prBase).textContent).toBe("main");
+    expect(cell(L.prDraft).textContent).toBe(C.yes);
+    expect(cell(L.prMaintainerEdits).textContent).toBe(C.no);
+    expect(box(L.prDescription).textContent).toBe("Adds a check.");
+    for (const s of [C.heading, C.intro, C.prScope]) expect(region().textContent).toContain(s);
+    const bound = screen.getByTestId("approval-bound-block");
+    expect(bound.lastElementChild).toBe(region());
+    expect(region().closest("[aria-live]")).toBeNull();
+    expect(screen.getByRole("button", { name: "Approve" })).toBeTruthy();
+  });
+
+  it("a comment shows its text only, without the pull request sentence", () => {
+    show(comment('"Looks good."'));
+    expect([...region().querySelectorAll("dt")].map((d) => d.textContent)).toEqual([L.comment]);
+    expect(box(L.comment).textContent).toBe("Looks good.");
+    expect(region().textContent).not.toContain(C.prScope);
+  });
+
+  it("a setting that was not sent says so; it never names a GitHub default", () => {
+    show(pr(""));
+    expect(cell(L.prDraft).textContent).toBe(C.notSet);
+    expect(cell(L.prMaintainerEdits).textContent).toBe(C.notSet);
+  });
+
+  it("a description that is absent, empty or the word none are three structures; typed text cannot imitate a fixed sentence", () => {
+    const kinds = ["", ',"body":""', ',"body":"none"', `,"body":${JSON.stringify(C.descriptionAbsent)}`].map((m) => {
+      const { unmount } = show(pr(m));
+      const c = cell(L.prDescription);
+      const out = { boxes: c.querySelectorAll('[role="region"]').length, note: c.querySelectorAll('[data-testid="vend-body-note"]').length, text: c.textContent };
+      unmount();
+      return out;
+    });
+    expect(kinds).toEqual([
+      { boxes: 0, note: 1, text: C.descriptionAbsent },
+      { boxes: 0, note: 1, text: C.descriptionEmpty },
+      { boxes: 1, note: 0, text: `none${C.size(1, 4)}` },
+      { boxes: 1, note: 0, text: `${C.descriptionAbsent}${C.size(1, C.descriptionAbsent.length)}` },
+    ]);
+  });
+
+  it("an empty comment says so", () => {
+    show(comment('""'));
+    expect(cell(L.comment).textContent).toBe(C.commentEmpty);
+    expect(within(region()).queryByRole("region")).toBeNull();
+  });
+
+  it("the account helper shows for user:branch only", () => {
+    const { unmount } = show(rest({ bodyText: '{"title":"T","head":"someone:main","base":"main"}' }));
+    expect(cell(L.prHead).textContent).toBe(`someone:main${C.headOwner}`);
+    unmount();
+    show(pr(""));
+    expect(region().textContent).not.toContain(C.headOwner);
+  });
+
+  it.each([
+    ["one long line", JSON.stringify("x".repeat(9_000)), 1, 9_000],
+    ["500 blank lines, then text", JSON.stringify(`${"\n".repeat(500)}hidden at the end`), 501, 517],
+    ["one character", '"a"', 1, 1],
+    ["characters are code points", '"\u{1F600}b"', 1, 2],
+    ["a hidden character counts as one", '"a\\u200bb"', 1, 3],
+  ])("the size line sits outside the box and is right: %s", (_n, json, lines, chars) => {
+    show(comment(json));
+    const b = box(L.comment);
+    expect(b.textContent).not.toContain("in total");
+    expect(b.nextElementSibling?.textContent).toBe(C.size(lines, chars));
+    expect(document.getElementById(b.getAttribute("aria-describedby") ?? "")).toBe(b.nextElementSibling);
+    expect(b.textContent === (JSON.parse(json) as string).replace("\u200b", "<U+200B>")).toBe(true);
+  });
+
+  it("a text at the 64 KiB cap is shown whole, to its last word", () => {
+    const end = " the last words";
+    const long = "x".repeat(65_536 - '{"body":""}'.length - end.length) + end;
+    show(comment(JSON.stringify(long)));
+    expect(box(L.comment).textContent === long).toBe(true); // a boolean: a failure must not print 64 KiB
+  });
+
+  it("the size line has singular forms", () => {
+    expect(C.size(1, 1)).toMatch(/^1 line, 1 character in total\./);
+    expect(C.size(2, 2)).toMatch(/^2 lines, 2 characters in total\./);
+  });
+
+  it("the box is always bounded, scrolls, and takes the keyboard; the tab order is box, Deny, Approve", () => {
+    show(comment('"short"'));
+    const b = box(L.comment);
+    expect(b.tabIndex).toBe(0);
+    for (const c of ["max-h-[min(18rem,50dvh)]", "overflow-y-auto", "whitespace-pre-wrap", "[overflow-wrap:anywhere]"]) expect(b.className).toContain(c);
+    expect(b.className).not.toContain("overscroll");
+    const stops = [...screen.getByTestId("approval-request-card").querySelectorAll<HTMLElement>("button, [tabindex='0'], a[href]")];
+    expect(stops.map((e) => (e === b ? "box" : e.textContent))).toEqual(["box", "Deny", "Approve"]);
+  });
+
+  it("a one-line value cannot paint outside its row or flip its neighbours", () => {
+    show(pr(""));
+    const p = cell(L.prTitle).firstElementChild as HTMLElement;
+    expect(p.getAttribute("dir")).toBe("auto");
+    for (const c of ["overflow-hidden", "whitespace-pre-wrap", "[overflow-wrap:anywhere]"]) expect(p.className).toContain(c);
+  });
+
+  it("markup, links and images stay literal text and make no element", () => {
+    const bad = '<img src=x onerror=alert(1)><script>1</script> [a](https://example.com) ![i](https://example.com/i.png) https://example.com';
+    show(rest({ bodyText: `{"title":${JSON.stringify(bad)},"head":"a","base":"b","body":${JSON.stringify(bad)}}` }));
+    expect(box(L.prDescription).textContent).toBe(bad);
+    expect(cell(L.prTitle).textContent).toBe(bad);
+    expect(region().querySelectorAll("img, script, a, iframe, link, style, svg, video, object")).toHaveLength(0);
+    expect(box(L.prDescription).children).toHaveLength(0);
+  });
+
+  it("hidden characters show as codes; tab, line feed and CRLF stay white space", () => {
+    show(comment('"a\\u202eb\\u200bc\\u3164d\\ue000e\\u001bf\\tg\\nh\\r\\ni"'));
+    expect(box(L.comment).textContent).toBe("a<U+202E>b<U+200B>c<U+3164>d\ue000e<U+001B>f\tg\nh\r\ni");
+  });
+
+  it("hidden characters in a pull request title show as codes too", () => {
+    show(rest({ bodyText: '{"title":"a\\u202eb\\u200bc","head":"a","base":"b"}' }));
+    expect(cell(L.prTitle).textContent).toBe("a<U+202E>b<U+200B>c");
+  });
+
+  it("branch names are in the code font, the title is not", () => {
+    show(pr(""));
+    const font = (label: string) => (cell(label).firstElementChild as HTMLElement).className.includes("font-mono");
+    expect([font(L.prHead), font(L.prBase), font(L.prTitle)]).toEqual([true, true, false]);
+  });
+
+  it("a requester who is not an Owner reads the same content and gets no buttons", () => {
+    show(pr(',"body":"Adds a check."'), { viewerRole: "member" });
+    expect(box(L.prDescription).textContent).toBe("Adds a check.");
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it.each(["approved", "rejected", "consumed", "expired"] as const)("a %s card keeps the content", (status) => {
+    show(pr(',"body":"Adds a check."'), { status });
+    expect(box(L.prDescription).textContent).toBe("Adds a check.");
+  });
+
+  it("the landing layout shows the same block", () => {
+    show(rest({ bodyText: PR_BODY_TEXT }), { layout: "landing" });
+    expect(cell(L.prTitle).textContent).toBe("Fix the login form");
+    expect(box(L.prDescription).textContent).toBe("Adds the missing check.");
+  });
+
+  it("a push has no body block", () => {
+    show(push());
+    expect(screen.queryByTestId("vend-body")).toBeNull();
+    expect(push().vend).not.toHaveProperty("body");
+    expect(screen.getByRole("button", { name: "Approve" })).toBeTruthy();
+  });
+
+  describe("content missing from the view (T12, P8)", () => {
+    const view = () => withoutBody(rest());
+    const order = (a: HTMLElement, b: HTMLElement) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    const missing = () => screen.getByTestId("vend-body-missing");
+
+    it.each(["chat", "landing"] as const)("Owner, %s: says why, no Approve, Deny works, no promise and no footer", async (layout) => {
+      const onDecide = vi.fn(() => true);
+      show(view(), { layout, onDecide });
+      expect(missing().textContent).toBe(C.missing);
+      expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+      expect(screen.queryByTestId("approval-info")).toBeNull();
+      expect(screen.queryByTestId("approval-subline")).toBeNull(); // "exactly what is shown below" would be false
+      expect(text()).not.toContain(VEND_CARD_COPY.singleUse.request);
+      expect(text()).not.toContain(C.heading);
+      fireEvent.click(screen.getByRole("button", { name: "Deny" }));
+      await waitFor(() => expect(onDecide).toHaveBeenCalledTimes(1));
+      expect(onDecide.mock.calls[0]).toEqual(["deny"]);
+    });
+    it("is reported once per approval, without an id or a text; a complete card and a push report nothing", () => {
+      const p = (over: Partial<ApprovalRequestCardProps>) => <ApprovalRequestCard {...props(over)} />;
+      vi.mocked(warnSilentFallback).mockClear();
+      render(p({ view: rest() })).unmount();
+      render(p({ view: push() })).unmount();
+      expect(warnSilentFallback).not.toHaveBeenCalled();
+      const missingView = view();
+      const again = render(p({ view: missingView }));
+      again.rerender(p({ view: { ...missingView }, requestCount: 2 }));
+      const calls = vi.mocked(warnSilentFallback).mock.calls;
+      expect(calls).toEqual([
+        [null, { feature: "approval-queue", op: "approval-card-content-missing", message: expect.stringContaining("without its content") }],
+      ]);
+      again.rerender(p({ view: missingView, approvalId: "00000000-0000-4000-8000-0000000000ff" }));
+      expect(calls).toHaveLength(2); // another approval on the same card is its own report
+    });
+    it("with broker_off: the alert is below the sentence, once", () => {
+      show(view(), { decideOutcome: "broker_off" });
+      expect(screen.getAllByTestId("vend-broker-off")).toHaveLength(1);
+      expect(order(missing(), screen.getByTestId("vend-broker-off"))).toBe(true);
+      expect(screen.queryByTestId("approval-info")).toBeNull();
+    });
+    it("with approving unavailable: the note is below the sentence; broker_off wins over it", () => {
+      const { unmount } = show(view(), { canApprove: false });
+      expect(screen.getByTestId("approval-info").textContent).toBe(VEND_CARD_COPY.brokerOff.pendingNote("request"));
+      expect(order(missing(), screen.getByTestId("approval-info"))).toBe(true);
+      unmount();
+      show(view(), { canApprove: false, decideOutcome: "broker_off" });
+      expect(screen.queryByTestId("approval-info")).toBeNull();
+      expect(screen.getByTestId("vend-broker-off")).toBeTruthy();
+    });
+    it("a stale alert and its Reload stay, without the footer; there is still no Approve", () => {
+      show(view(), { decideOutcome: "stale" });
+      expect(screen.getByTestId("vend-stale").textContent).toContain(VEND_CARD_COPY.stale.title);
+      expect(text()).not.toContain(VEND_CARD_COPY.stale.footer);
+      expect(screen.getByTestId("vend-reload")).toBeTruthy();
+      expect(missing().textContent).toBe(C.missing);
+      expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    });
+    it("a requester reads the sentence and keeps the waiting line", () => {
+      show(view(), { viewerRole: "member" });
+      expect(missing().textContent).toBe(C.missing);
+      expect(screen.getByTestId("approval-member-role")).toBeTruthy();
+    });
+    it("a decided card says nothing about approving here", () => {
+      show(view(), { status: "consumed" });
+      expect(screen.queryByTestId("vend-body-missing")).toBeNull();
+    });
+    it("a push or a tool-call card without the key is untouched", () => {
+      const { unmount } = show(push());
+      expect(screen.queryByTestId("vend-body-missing")).toBeNull();
+      unmount();
+      const s = SAMPLES[TOOLS.emailSend];
+      show(renderApprovalView(canonicalizeAction(TOOLS.emailSend, s.input, s.server)));
+      expect(screen.queryByTestId("vend-body-missing")).toBeNull();
+      expect(screen.getByRole("button", { name: "Approve" })).toBeTruthy();
+    });
   });
 });

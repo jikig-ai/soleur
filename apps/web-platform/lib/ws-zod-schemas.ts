@@ -409,6 +409,18 @@ const autonomousPostureSchema = z.strictObject({
 // #4672 — durable approval request card and status (server→client). Not a buffered family: no `seq`.
 const approvalViewSpansSchema = z.array(z.strictObject({ text: z.string(), code: z.boolean() }));
 // #11637 PR-3a: the credential vend card's structured view (mirror of `VendView`, server/approval/render.ts).
+const approvalCardVendBodySchema = z.strictObject({
+  endpoint: z.enum(["pull-request", "issue-comment"]),
+  entries: z
+    .array(
+      z.discriminatedUnion("kind", [
+        z.strictObject({ kind: z.literal("line"), label: z.string(), text: z.string(), helper: z.string().nullable() }),
+        z.strictObject({ kind: z.literal("box"), label: z.string(), text: z.string(), helper: z.string() }),
+        z.strictObject({ kind: z.literal("note"), label: z.string(), text: z.string() }),
+      ]),
+    )
+    .min(1),
+});
 const approvalCardVendViewSchema = z.strictObject({
   kind: z.enum(["git-push", "rest"]),
   what: z.enum(["push", "request"]),
@@ -447,6 +459,8 @@ const approvalCardVendViewSchema = z.strictObject({
     }),
   ),
   targets: z.array(z.string()),
+  // Optional on purpose (#13872, CTO T12): requiring it for `rest` would drop the whole frame; the card hides Approve instead.
+  body: approvalCardVendBodySchema.optional(),
 });
 const approvalCardViewSchema = z.strictObject({
   tool: z.string(),

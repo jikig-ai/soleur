@@ -38,6 +38,7 @@ import {
 } from "@/server/credential-broker/vend-limits";
 import { __resetMirrorDebounceForTests } from "@/server/observability";
 import { stripComments } from "../approval/source-scan";
+import { restVend } from "../helpers/vend-rest-fixture";
 
 const APP = join(__dirname, "..", "..");
 
@@ -64,27 +65,15 @@ const BINDING = {
 const REST_REQ = {
   kind: "rest",
   host: "api.github.com",
-  fields: {
-    method: "POST",
-    repository: "acme/widgets",
-    path: "/repos/acme/widgets/pulls",
-    query: "",
-    body_sha256: "b".repeat(64),
-  },
-  bodyBytes: 64,
+  fields: restVend({ endpoint: "pull-request", repository: "acme/widgets" }).fields,
+  bodyBytes: restVend({ endpoint: "pull-request", repository: "acme/widgets" }).bodyBytes,
 };
 
 const OFF_ALLOWLIST_REQ = {
   kind: "rest",
   host: "api.github.com",
-  fields: {
-    method: "POST",
-    repository: "other-org/secrets",
-    path: "/repos/other-org/secrets/pulls",
-    query: "",
-    body_sha256: "c".repeat(64),
-  },
-  bodyBytes: 64,
+  fields: restVend({ endpoint: "pull-request", repository: "other-org/secrets" }).fields,
+  bodyBytes: restVend({ endpoint: "pull-request", repository: "other-org/secrets" }).bodyBytes,
 };
 
 function makeHarness(overrides: {

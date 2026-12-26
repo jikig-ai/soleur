@@ -34,6 +34,8 @@ const ADMITTED_APP_FILES: readonly string[] = [
   "server/approval/is-obj.ts",
   "server/approval/service.ts",
   "server/approval/tools.ts",
+  // #13872: the REST body parser classify.ts and canonical.ts share. A leaf (type imports only).
+  "server/approval/vend-rest-body.ts",
   "server/credential-broker/classify.ts",
   "server/credential-broker/egress-policy.ts",
   "server/credential-broker/fast-forward.ts",
@@ -58,7 +60,7 @@ const ADMITTED_APP_FILES: readonly string[] = [
   "server/egress-adapters/iron-proxy/types.ts",
   "server/egress-chain/protocol.ts",
 ];
-const ADMITTED_COUNT = 28;
+const ADMITTED_COUNT = 29;
 
 /** The packages the hook may inline (by package name). */
 const ADMITTED_PACKAGES: readonly string[] = [

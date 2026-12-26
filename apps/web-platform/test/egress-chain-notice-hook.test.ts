@@ -21,6 +21,7 @@ import {
   egressChainNoticeFor,
 } from "@/server/egress-chain-notice-hook";
 import { VEND_AGENT_TEXT } from "@/server/credential-broker/vend-agent-text";
+import { VEND_SUBREASONS } from "@/server/credential-broker/vend-audit-keys";
 
 const CONV = "11111111-1111-4111-8111-111111111111";
 const sig = () => ({ signal: new AbortController().signal });
@@ -244,7 +245,7 @@ describe("the texts: constant copy-deck rows (AC-L17, CLO L8)", () => {
   // CPO review P2 (2026-12-11): there is no `create_pull_request` tool to point the agent at, in any refusal text or notice.
   it("no string in VEND_AGENT_TEXT or EGRESS_CHAIN_NOTICES contains `create_pull_request` (CPO review P2)", () => {
     for (const [key, t] of Object.entries(EGRESS_CHAIN_NOTICES)) expect(t, key).not.toContain("create_pull_request");
-    const SUBREASONS = [undefined, "off", "no-workspace", "read-failed", "fell-back", "web-read-failed", "outside-allowlist", "host-spelling", "no-repository", "hash-divergence", "web-off", "flag-off", "method-override", "too-many-updates", "push-option"];
+    const SUBREASONS = [undefined, ...VEND_SUBREASONS];
     const CONTEXTS = [{}, { read: true }, { read: false }, { webAccessSeenOn: false }, { webAccessSeenOn: true }, { afterUsedApproval: true }, { capScope: "conversation" as const }, { liftsAt: "10:42 UTC" }];
     let checked = 0;
     for (const [reason, text] of Object.entries(VEND_AGENT_TEXT)) {
@@ -271,7 +272,7 @@ describe("the texts: constant copy-deck rows (AC-L17, CLO L8)", () => {
       for (const b of BANNED) expect(scrubbed, `${label}: ${b}`).not.toContain(b);
     };
     for (const [key, t] of Object.entries(EGRESS_CHAIN_NOTICES)) check(t, key);
-    const SUBREASONS = [undefined, "off", "no-workspace", "read-failed", "fell-back", "web-read-failed", "outside-allowlist", "host-spelling", "no-repository", "hash-divergence", "web-off", "flag-off", "method-override", "too-many-updates", "push-option"];
+    const SUBREASONS = [undefined, ...VEND_SUBREASONS];
     const CONTEXTS = [{}, { read: true }, { read: false }, { webAccessSeenOn: false }, { webAccessSeenOn: true }, { afterUsedApproval: true }, { capScope: "conversation" as const }, { liftsAt: "10:42 UTC" }];
     let checked = 0;
     for (const [reason, text] of Object.entries(VEND_AGENT_TEXT)) {

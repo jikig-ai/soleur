@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { BROKER_TOKEN_PERMISSIONS, sessionRepoScope } from "@/server/credential-broker/session-scope";
+import { restVend } from "../helpers/vend-rest-fixture";
 
 describe("sessionRepoScope", () => {
   it("null (no session) is null; a connected repo is its lowercase owner/repo", () => {
@@ -102,7 +103,7 @@ describe("sessionRepoScope", () => {
     const { canonicalizeVendAction } = await import("@/server/approval/canonical");
     const scope = sessionRepoScope(["https://github.com/Acme/Widgets.js", "https://github.com/x/y_z.-"]);
     for (const repository of scope!.repositories) {
-      expect(() => canonicalizeVendAction("rest", "api.github.com", { method: "POST", repository, path: `/repos/${repository}/pulls`, query: "", body_sha256: "0".repeat(64) })).not.toThrow();
+      expect(() => canonicalizeVendAction("rest", "api.github.com", restVend({ endpoint: "pull-request", repository }).fields)).not.toThrow();
     }
   });
 });

@@ -87,6 +87,8 @@ Scheduled proof point for *"All Clear" From Your AI: Did It Actually Check, or D
 
 Second proof point for the same explainer (PR #14646, CMO ship-gate 2026-12-24; brief #14494): a quiet error inbox can mean that nothing broke, or that nothing is listening, so make your alarm ring once on purpose. Tell it as a general founder example, not as our own incident. No standalone post, no security or privacy claim, and no link to the PR. Hold until PR #14646 is merged and its live check has passed.
 
+Scheduled proof point for *Four Approvals Every Non-Technical Founder Should Keep When Delegating Engineering* (PR #14747, CMO ship-gate 2026-12-26; release trigger #13946): approving a summary is not approving the message, so read all of what your AI sends in your name before you say yes. What is shown is what is approved, what cannot be shown in full is refused, and if the content is missing there is no Approve button. No standalone post, and no size limits or internal names. Blog, then X, LinkedIn personal, Bluesky and Discord. The guide need not wait for it. Hold until PR #14747 is merged, #13946 and #13871 are closed, and the feature is on in production.
+
 ### Pillar 4: Phase 2+ Vision & Secondary Technical Surfaces
 
 - **Phase 2+ Vision pages (`/vision/`, `/company-as-a-service/`, `/agents/`, `/skills/`):** Maintained as dated/badged long-term vision surfaces linking back to `/ai-cto/`. No new CaaS pillar posts are queued until Segment B validates.

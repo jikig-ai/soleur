@@ -51,7 +51,7 @@ describe("B-11 notice version pin (AC-L10, Guard 5)", () => {
   });
 
   it("Guard 5 mutation row 1: bumping notice_version in frontmatter without updating B11_NOTICE_VERSION fails parity", () => {
-    const drifted = `---\ntitle: "B-11 notice"\nnotice_version: "b11-v2"\n---\nBody\n`;
+    const drifted = `---\ntitle: "B-11 notice"\nnotice_version: "b11-v3"\n---\nBody\n`;
     expect(extractFrontmatterNoticeVersion(drifted)).not.toBe(B11_NOTICE_VERSION);
     expect(extractFrontmatterNoticeVersion("no frontmatter")).toBeNull();
   });
