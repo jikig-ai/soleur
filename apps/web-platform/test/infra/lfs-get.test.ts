@@ -78,6 +78,8 @@ interface RunOptions {
   readonly text?: string;
   readonly cwd?: string;
   readonly token?: string | null;
+  /** `LFS_LIMIT`, the script's time limit in seconds. */
+  readonly limit?: string;
 }
 
 let root: string;
@@ -96,7 +98,7 @@ function gitEnv(): NodeJS.ProcessEnv {
   };
 }
 
-function scriptEnv({ mode = "ok", text = "", token = STAND_IN }: RunOptions): NodeJS.ProcessEnv {
+function scriptEnv({ mode = "ok", text = "", token = STAND_IN, limit }: RunOptions): NodeJS.ProcessEnv {
   return {
     ...gitEnv(),
     LFS_DIR: path.join(root, "off-path"),
@@ -104,6 +106,7 @@ function scriptEnv({ mode = "ok", text = "", token = STAND_IN }: RunOptions): No
     FAKE_LFS_TEXT: text,
     FAKE_LFS_SOURCE: path.join(root, "source"),
     FAKE_LFS_CALLS: calls(),
+    ...(limit === undefined ? {} : { LFS_LIMIT: limit }),
     ...(token === null ? {} : { GIT_INSTALLATION_TOKEN: token }),
   };
 }
@@ -245,6 +248,19 @@ describe("lfs-get", () => {
     expect(existsSync(lfsFiles())).toBe(false);
   });
 
+  it.each<[string | undefined, string]>([
+    [undefined, "120"],
+    ["7", "7"],
+    ["99", "99"],
+    ...["", "0", "-1", "007", "100", "121", "99999", "9h", "1e9", "9 9", "infinity"].map((limit): [string, string] => [limit, "120"]),
+  ])("LFS_LIMIT=%j runs the client for at most %s seconds", (limit, seconds) => {
+    const fakeTimeout = path.join(root, "off-path", "timeout");
+    writeFileSync(fakeTimeout, `#!/bin/sh\necho "$*" >"${root}/timeout-args"\nexit 1\n`);
+    chmodSync(fakeTimeout, 0o755);
+    expect(lfsGet([OID, SIZE, "png"], { limit }).status).toBe(1);
+    expect(readFileSync(path.join(root, "timeout-args"), "utf8")).toMatch(new RegExp(`^--foreground -k 5 ${seconds} git -c `));
+  });
+
   it("shows a broker refusal message", () => {
     const r = lfsGet([OID, SIZE, "png"], { mode: "refused", text: DECK_TEXT });
     expect(r.status).toBe(1);
@@ -277,6 +293,16 @@ describe("lfs-get", () => {
       expect(r.status).toBe(1);
       expect(r.stdout).toBe("");
       expect(r.stderr).toContain("lfs-get: download failed\n");
+      expectNothingLeft();
+    });
+
+    it("a client that never ends is stopped at the limit", () => {
+      const started = performance.now();
+      const r = lfsGet([OID, SIZE, "png"], { mode: "hang", limit: "1" });
+      expect(performance.now() - started).toBeLessThan(10_000);
+      expect(r.status).toBe(1);
+      expect(r.stdout).toBe("");
+      expect(r.stderr).toBe("lfs-get: stopped after 1 seconds\nlfs-get: download failed\n");
       expectNothingLeft();
     });
 

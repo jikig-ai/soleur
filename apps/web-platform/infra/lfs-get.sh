@@ -22,11 +22,16 @@ common=$(git rev-parse --path-format=absolute --git-common-dir)
 case $common in /*) ;; *) fail "no absolute git directory" ;; esac
 dir=/${common#/}/lfs-files
 mkdir -p "$dir"
+# git-lfs asks again without end when GitHub answers 401 (a token that ended), so it runs for a limited time. LFS_LIMIT (1 to 99)
+# can only shorten that. In the foreground: a signal to this script's process group must reach git-lfs too.
+limit=120
+case ${LFS_LIMIT:-} in [1-9] | [1-9][0-9]) limit=$LFS_LIMIT ;; esac
 tmp=$(mktemp -d "$dir/.tmp.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM
-if ! printf 'version https://git-lfs.github.com/spec/v1\noid sha256:%s\nsize %s\n' "$oid" "$size" |
-  git -c core.hooksPath=/dev/null -c "lfs.storage=$tmp/store" -c lfs.fetchinclude= -c lfs.fetchexclude= lfs smudge >/dev/null 2>"$tmp/err"; then
+if printf 'version https://git-lfs.github.com/spec/v1\noid sha256:%s\nsize %s\n' "$oid" "$size" |
+  timeout --foreground -k 5 "$limit" git -c core.hooksPath=/dev/null -c "lfs.storage=$tmp/store" -c lfs.fetchinclude= -c lfs.fetchexclude= lfs smudge >/dev/null 2>"$tmp/err"; then :; else
+  case $? in 124 | 137) echo "lfs-get: stopped after $limit seconds" >&2 ;; esac
   sed -E -e 's#(https?://[^/[:space:]"]+)[^[:space:]"]*#\1/...#g' -e '/^Errors logged to /d' -e '/lfs logs last/d' "$tmp/err" >&2
   fail "download failed"
 fi

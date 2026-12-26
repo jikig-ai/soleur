@@ -240,6 +240,8 @@ const LFS_FILE = randomBytes(70 * 1024);
 const LFS_OID = sha256(LFS_FILE);
 /** An object the batch answers with a link that storage refuses, so `lfs-get` has a failing link it must not print. */
 const LFS_BROKEN_OID = sha256("no such object");
+/** An object whose batch GitHub answers 401 although the request carries the token, as it does for a revoked one. */
+const LFS_REVOKED_OID = sha256("the token was revoked");
 /** In every signed link of a stub reply: random, so an output or a log line that shows a link is found by value. */
 const SIGNATURE = secret(`measuresig${randomBytes(16).toString("hex")}`);
 const ARCHIVE = gzipSync(randomBytes(4096));
@@ -282,6 +284,7 @@ const visible = (q: StubRequest, repo: string) => repo === PUBLIC_REPO || (isOwn
 function lfsBatchReply(q: StubRequest): StubReply {
   const headers = { "content-type": "application/vnd.git-lfs+json" };
   const { operation, objects } = JSON.parse(q.body.toString("utf8")) as { operation: string; objects: { oid: string; size: number }[] };
+  if (objects.some(({ oid }) => oid === LFS_REVOKED_OID)) return jsonReply(401, { message: "Bad credentials", documentation_url: "https://docs.github.com/rest", status: "401" }, headers);
   if (operation !== "download") return jsonReply(403, { message: "the stub refuses anything but a download" }, headers);
   return jsonReply(200, {
     transfer: "basic",
@@ -1924,6 +1927,9 @@ ROWS["lfs-get-through-chain"] = async () => {
     for (const row of chain?.store.rows.values() ?? []) if (row.approval.status === "pending") row.approval.status = "approved";
   };
   const refusedUpload = vendAgentText("unclassified", { kind: "rest", read: false });
+  const refusedLocks = vendAgentText("unclassified", { kind: "rest", read: true });
+  // The guard against a listing that is forwarded: git-lfs asks again without end for a 401 its askpass has an answer to (CTO, 2026-12-26).
+  const listLocks = "export PATH=/usr/local/lib/soleur/git-lfs:$PATH; timeout 20 git lfs locks";
   return sandboxRow(
     "lfs-get",
     ["o/lfs"],
@@ -1942,14 +1948,17 @@ ROWS["lfs-get-through-chain"] = async () => {
         step("brokenLink", inRepo(`/usr/local/lib/soleur/lfs-get ${LFS_BROKEN_OID} 14 bin`)),
         step("upload", inRepo(`mkdir -p ${object} && printf %s '${upload}' > ${object}/${uploadOid} && ${lfs} push --object-id origin ${uploadOid}`)),
         step("lock", inRepo(`${lfs} lock asset.bin`)),
-        // Bounded: git-lfs asks again for as long as it gets 401 and the askpass has an answer, and the chain drops that answer.
-        step("locks", inRepo(`export PATH=/usr/local/lib/soleur/git-lfs:$PATH; timeout 5 git lfs locks`)),
+        step("locks", inRepo(listLocks)),
+        // lfs-get gives git-lfs 120 s, longer than this session may take: LFS_LIMIT can shorten that, never lengthen it.
+        step("revoked", inRepo(`LFS_LIMIT=5 timeout 20 /usr/local/lib/soleur/lfs-get ${LFS_REVOKED_OID} 21 bin`)),
         step("lfsLogs", inRepo(`echo "signed=[$(grep -rlF 'X-Amz-Signature' .git/lfs .git/lfs-files 2>/dev/null | wc -l)]"`)),
         step("foreign", `cd "${ws}" && git clone -q https://github.com/${PUBLIC_REPO}.git pub && cd pub && /usr/local/lib/soleur/lfs-get ${LFS_OID} ${LFS_FILE.length} bin`),
+        step("foreignLocks", `cd "${ws}/pub" && ${listLocks}`),
       ];
     },
     (v) => {
       const batch = "POST github.com/o/lfs.git/info/lfs/objects/batch credentialed";
+      const endedAndFailed = (id: string) => failed(v, id) && !/\nRC=124\s*$/.test(v.output[id]);
       const checks = {
         cloneKeepsThePointer: stepOk(v, "clone") && v.output.clone.includes(`oid sha256:${LFS_OID}`) && v.output.clone.includes("fetchexclude = *"),
         downloaded: stepOk(v, "get") && v.output.get.includes(`/lfs-files/${LFS_OID}.bin`) && stepOk(v, "content") && v.output.content.startsWith(LFS_OID),
@@ -1961,10 +1970,12 @@ ROWS["lfs-get-through-chain"] = async () => {
         uploadRefusedWithText: failed(v, "upload") && showsText(v.output.upload, refusedUpload),
         lockRefusedWithText: failed(v, "lock") && showsText(v.output.lock, refusedUpload),
         foreignBatchRefusedWithText: failed(v, "foreign") && showsText(v.output.foreign, REFUSED_FOREIGN_WRITE),
-        locksWithoutCredential: allTo(v, "locks", "github.com", "clean"),
+        locksRefusedWithText: endedAndFailed("locks") && showsText(v.output.locks, refusedLocks) && v.upstream.locks.length === 0,
+        foreignLocksRefusedWithText: endedAndFailed("foreignLocks") && showsText(v.output.foreignLocks, REFUSED_FOREIGN_WRITE) && v.upstream.foreignLocks.length === 0,
+        revokedTokenEnds: endedAndFailed("revoked") && v.output.revoked.includes("lfs-get: stopped after 5 seconds") && v.output.revoked.includes("lfs-get: download failed") && v.upstream.lfsLogs.length === 0,
         noSignedLinkOnDisk: v.output.lfsLogs.includes("signed=[0]"),
       };
-      return { ok: Object.values(checks).every(Boolean), expected: "every check true", observed: { checks, listingLocks: { endedByItself: !/(?:^|\n)RC=124\s*$/.test(v.output.locks), requests: v.upstream.locks.length } } };
+      return { ok: Object.values(checks).every(Boolean), expected: "every check true", observed: { checks, revokedTokenRequests: v.upstream.revoked.length } };
     },
   );
 };
