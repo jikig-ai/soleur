@@ -91,9 +91,27 @@ Left: DIG-R3, DIG-R4, CQ9, UI-9, UI-10, ANR2-3 (needs no change after ANR2-1), R
 
 | Raw finding | Canonical defect | Reporting seats | Fix |
 |---|---|---|---|
-| TS-4 | the worktree check still resolves paths in user space | typescript-reviewer | uses `server/kernel-realpath.mjs` once that is on main (own PR) |
+| TS-4 | the worktree check still resolves paths in user space | typescript-reviewer | fixed in `d1c3e95113`: uses `server/kernel-realpath.mjs`, which PR #14726 brought to main |
 | ANR3-1 | compound could remove the worktree the session is in | agent-native-reviewer | fixed |
 | DIG-S1 to DIG-S3, AS-10 | `adopt` took the placeholder's starting point for the user's commits | data-integrity-guardian, architecture-strategist | fixed, three cases |
 | R2, R2-1 to R2-3, AS-7 to AS-9, ANR3-2 | shared fixture, wordings, one date | test-design-reviewer, structural-enumeration, architecture-strategist, agent-native-reviewer | fixed |
 
 Left: ANR3-3.
+
+### Escalated panel (fix commits since `938d16e38`, head `d1c3e95113`)
+
+9 of 11 seats returned: P1 0, P2 2, P3 14. `security-sentinel` did not run (same gap) and `typescript-reviewer` did not finish.
+
+| Raw finding | Canonical defect | Reporting seats | Fix |
+|---|---|---|---|
+| AS-11, ANR4-2, PR14, CQ12, C1 | the remedy for a missing main checkout was wrong for `adopt`, `env` and verbs that still run | architecture-strategist, agent-native-reviewer, pattern-recognition-specialist, code-quality-analyst, test-design-reviewer | fixed for every verb, with rows |
+| DIG-T1 | a second `adopt` replaced the only backup of an edited environment file | data-integrity-guardian | fixed: a backup is never replaced by something else |
+| DIG-T2, AS-12, UI-11 | `adopt` took the oldest reflog entry for the starting point without reading it | data-integrity-guardian, architecture-strategist, user-impact-reviewer | fixed: only an entry that says so counts |
+| CQ11, ANR4-1 | compound's exception hung on an exit code the session may not have seen | code-quality-analyst, agent-native-reviewer | fixed: hangs on `EnterWorktree` |
+| PR15 | the printed `git switch` could replace an ignored file | pattern-recognition-specialist | fixed |
+| AS-14, CQ10, PR16 | ADR-353 and this ledger were behind | architecture-strategist, code-quality-analyst, pattern-recognition-specialist | fixed |
+
+- DIG-T1: class=sibling shapes round=3 class-fix=landed run-time-binding=yes — the row runs `adopt` five times with changing files
+- AS-11: class=gate text round=3 class-fix=landed run-time-binding=n/a
+
+Left: AS-13 (a count in a message), K1 (the name census in `kernel-realpath.test.ts` covers it), PERF-2 (follow-up).

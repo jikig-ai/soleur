@@ -175,6 +175,31 @@ assert_eq "true" "$([[ -f "$IN/.env" ]] && echo true || echo false)" "environmen
 assert_eq "refs/heads/feat-acme" "$(git -C "$WS" ls-remote --heads origin feat-acme | cut -f2)" "feature branch is pushed"
 run "$IN" "" adopt feat-acme feature "$WS"
 assert_eq "0" "$RC" "adopt can run twice"
+assert_eq "false" "$([[ -e "$IN/.env.backup" ]] && echo true || echo false)" "an unchanged environment file needs no backup"
+# Every version the user had stays, whatever changes between the runs.
+printf 'mine\n' > "$IN/.env"
+for main_env in SECRET=1 SECRET=1 SECRET=2 SECRET=2; do
+  printf '%s\n' "$main_env" > "$WS/.env"
+  run "$IN" "" adopt feat-acme feature "$WS"
+  assert_eq "0 $main_env" "$RC $(cat "$IN/.env")" "adopt brings the main checkout's file ($main_env)"
+  assert_eq "mine" "$(cat "$IN/.env.backup")" "the user's version is still in the backup"
+done
+assert_eq "SECRET=1" "$(cat "$IN/.env.backup.1")" "a second version gets its own backup"
+echo ""
+
+echo "adopt without a usable main checkout says how to call it"
+new_ws unpinned
+RO="$WS/.git/worktrees"
+run "$WS" "$RO" create feat-p
+git -C "$WS" worktree add -q --no-track "$WS/.claude/worktrees/feat-p" -b worktree-feat-p origin/main
+git -C "$WS" config --unset soleur.mainworktree || true
+for main_arg in "" "$TEST_DIR/no-such-dir"; do
+  # shellcheck disable=SC2086 # empty means no argument
+  run "$WS/.claude/worktrees/feat-p" "$RO" adopt feat-p create $main_arg
+  assert_eq "1 true false" "$RC $(has "Remedy: run 'adopt <branch> <create|feature> <main-checkout>' here again") $(has 'not needed')" "refused, with the right call (${main_arg:-no argument})"
+done
+run "$WS/.claude/worktrees/feat-p" "$RO" list
+assert_eq "0 false" "$RC $(has 'works only from the main checkout')" "list runs, and does not say that it cannot"
 echo ""
 
 # entered <case> <base>: a prepared feat-p and, in the worktree IN, EnterWorktree's own branch, started at <base>.
@@ -240,6 +265,18 @@ for start in with-head no-head other; do
 done
 echo ""
 
+echo "adopt does not take the user's first commit for the starting point"
+# The entry that says where the placeholder started can be gone from its reflog (expired, or never written).
+entered expired origin/main
+work
+tip="$(branch_at worktree-feat-p)"
+sed -i 1d "$WS/.git/logs/refs/heads/worktree-feat-p"
+assert_eq "1" "$(wc -l < "$WS/.git/logs/refs/heads/worktree-feat-p")" "only the commit is in the reflog"
+run "$IN" "" adopt feat-p create "$WS"
+assert_eq "0 $tip" "$RC $(branch_at feat-p)" "the prepared branch has the commit"
+assert_eq "true" "$(has "Moved 1 commit(s)")" "and the output says so"
+echo ""
+
 echo "adopt refuses when the two branches went different ways"
 entered diverged origin/main
 work
@@ -249,6 +286,7 @@ tip="$(branch_at worktree-feat-p)"
 run "$IN" "" adopt feat-p create "$WS"
 assert_eq "1" "$RC" "adopt exits 1"
 assert_eq "true" "$(has "'worktree-feat-p' has 1 commit(s)")" "names the placeholder and the count"
+assert_eq "true" "$(has "git switch --no-overwrite-ignore feat-p")" "the printed switch keeps ignored files too"
 assert_eq "worktree-feat-p" "$(git -C "$IN" symbolic-ref --short HEAD)" "nothing is switched"
 assert_eq "$tip $other" "$(branch_at worktree-feat-p) $(branch_at feat-p)" "both branches are where they were"
 assert_eq "work unsaved staged" "$(cat "$IN/user-work.txt" "$IN/unsaved.txt" "$IN/staged.txt" | xargs)" "every file is still there"
@@ -469,8 +507,11 @@ for verb in cleanup-merged cleanup clean; do
   run "$WS/.claude/worktrees/feat-new" "$RO" "$verb"
   assert_eq "0 true false" "$RC $(has 'SOLEUR_WORKTREE_CLEANUP_SKIPPED reason=admin-readonly') $(has ExitWorktree)" "$verb inside a worktree skips too, and does not send the session out"
 done
-run "$WS/.claude/worktrees/feat-new" "$RO" copy-env
-assert_eq "1 true false" "$RC $(has 'reason=mainworktree-unpinned') $(has ExitWorktree)" "copy-env refuses, and does not send the session out"
+for verb in copy-env env; do
+  run "$WS/.claude/worktrees/feat-new" "$RO" "$verb"
+  assert_eq "1 true false" "$RC $(has 'reason=mainworktree-unpinned') $(has ExitWorktree)" "$verb refuses, and does not send the session out"
+  assert_eq "true" "$(has "Remedy: run 'adopt <branch> create <main-checkout>' here instead")" "$verb names adopt"
+done
 after="$(git -C "$WS" worktree list --porcelain; git -C "$WS" for-each-ref; find "$WS/.worktrees" "$WS/.claude" -type f | sort)"
 assert_eq "$before" "$after" "worktrees, branches and files are unchanged"
 echo ""

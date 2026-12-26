@@ -934,11 +934,16 @@ _emit_root_unresolved() {
           create|feature|feat|switch|go)
             echo "Remedy: $_WT_EXIT_FIRST Then run the same command from the main checkout."
             ;;
-          copy-env)
+          adopt)
+            echo "Remedy: run 'adopt <branch> <create|feature> <main-checkout>' here again. The last argument is the absolute path of this repository's main checkout."
+            ;;
+          copy-env|env)
             echo "Remedy: run 'adopt <branch> create <main-checkout>' here instead. It copies the environment files too."
             ;;
           *)
-            echo "Remedy: '$verb_safe' works only from the main checkout. To go on working in this worktree, it is not needed."
+            # In degraded mode the verb still runs, so there is nothing to remedy.
+            [[ "$mode" != "refused" ]] \
+              || echo "Remedy: '$verb_safe' works only from the main checkout. To go on working in this worktree, it is not needed."
             ;;
         esac
       else
@@ -2519,17 +2524,19 @@ adopt_worktree() {
     fi
     # Commits made before adopt must not stay behind on the placeholder. Only the default branch counts as a
     # place that has them: a push under any other name does not bring them to the prepared branch.
-    # What the placeholder started from is not such a commit (oldest reflog entry; no reflog, no entry).
+    # What the placeholder started from is not such a commit. Only a reflog entry that says so names it: that
+    # entry can be expired or missing, and then the oldest one is the user's own first commit.
     for ref in "refs/heads/$branch" refs/remotes/origin/HEAD refs/remotes/origin/main refs/remotes/origin/master; do
       if git rev-parse --verify --quiet "$ref^{commit}" >/dev/null; then known+=("$ref"); fi
     done
-    ref="$(git rev-list -g "refs/heads/$placeholder" 2>/dev/null | tail -n 1)" || ref=""
+    ref="$(git log -g --format='%H %gs' "refs/heads/$placeholder" 2>/dev/null | tail -n 1)" || ref=""
+    if [[ "$ref" == *" branch: Created from "* || "$ref" == *" branch: Reset to "* ]]; then ref="${ref%% *}"; else ref=""; fi
     [[ -z "$ref" ]] || known+=("$ref")
     extra="$(git rev-list --count "refs/heads/$placeholder" --not "${known[@]}")"
     if (( extra > 0 )); then
       if ! git merge-base --is-ancestor "refs/heads/$branch" "refs/heads/$placeholder"; then
         echo -e "${RED}Refusing: '$placeholder' has $extra commit(s) that '$branch' does not have, and '$branch' has moved on. Nothing was changed.${NC}" >&2
-        echo "Commit your open changes, run 'git switch $branch' and 'git merge $placeholder' here, then run adopt again." >&2
+        echo "Commit your open changes, run 'git switch --no-overwrite-ignore $branch' and 'git merge $placeholder' here, then run adopt again." >&2
         exit 1
       fi
       # Moving the branch before the switch leaves every file as it is. git refuses when another worktree holds it.
@@ -2661,7 +2668,7 @@ copy_env_files() {
     fi
   done
 
-  local copied=0
+  local copied=0 backup n
   for env_file in "${env_files[@]}"; do
     # Revalidate worktree containment immediately before each copy.
     _validate_worktree_child_path copy-env "$worktree_path" existing || return 1
@@ -2687,8 +2694,23 @@ copy_env_files() {
     fi
 
     if [[ -f "$dest" ]]; then
-      echo -e "  ${YELLOW}⚠️  $env_file already exists, backing up to ${env_file}.backup${NC}"
-      cp -- "$dest" "${dest}.backup"
+      if cmp -s -- "$source" "$dest"; then
+        echo -e "  ${GREEN}✓ $env_file is already the same${NC}"
+        continue
+      fi
+      # Never replace a backup that holds something else: git ignores these files, so it can be the only copy.
+      backup="${dest}.backup"
+      n=0
+      while [[ -e "$backup" || -L "$backup" ]] && ! cmp -s -- "$dest" "$backup"; do
+        n=$((n + 1))
+        backup="${dest}.backup.$n"
+      done
+      if [[ -L "$backup" ]]; then
+        _emit_containment_refused env-symlink-or-nonregular copy-env "$backup"
+        return 1
+      fi
+      echo -e "  ${YELLOW}⚠️  $env_file already exists, backing up to ${backup##*/}${NC}"
+      cp -- "$dest" "$backup"
     fi
 
     cp -- "$source" "$dest"

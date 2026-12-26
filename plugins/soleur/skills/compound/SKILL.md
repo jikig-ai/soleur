@@ -508,7 +508,7 @@ If no artifacts are found for the feature slug, consolidation is skipped silentl
 
 **Question:** "Feature complete? Clean up worktree?"
 
-**If user says yes** (after exit code 75, skip this and leave the worktree in place):
+**If user says yes** (entered with `EnterWorktree`: skip this and keep the worktree):
 
 ```bash
 git worktree remove <worktree-path>

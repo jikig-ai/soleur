@@ -69,3 +69,4 @@ From Claude Code 2.1.323 a hosted session gets its worktrees from `EnterWorktree
 - `adopt` and `copy-env` accept a direct child of either parent, with the same checks. `_use_worktree_parent_of` selects the second parent for the whole process and never goes back. So no verb that deletes may run after it, and a new caller must keep to that.
 - `list`, `switch`, `create` and `feature` find a worktree through `git worktree list`, in any place where git has registered it. They write nothing there except a lease, so they do not check its parent. A path that `switch` prints is therefore not a validated path.
 - Deletion stays inside `.worktrees`. `cleanup-merged` skips `.claude/worktrees` before its first write.
+- One exception to decision 3: with a read-only worktree directory, `cleanup`, `clean` and `cleanup-merged` print `SOLEUR_WORKTREE_CLEANUP_SKIPPED` and exit 0, also without a known main checkout. They change nothing.
