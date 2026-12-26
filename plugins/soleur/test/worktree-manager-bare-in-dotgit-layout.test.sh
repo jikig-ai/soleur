@@ -69,7 +69,8 @@ TEST_SUITE_FILE="$SCRIPT_DIR/$(basename -- "${BASH_SOURCE[0]}")"
 # incident-sandbox cleanup over an existing EXIT trap, whereas a trap installed
 # afterwards replaces it and leaks the sandbox on every direct run (#8659). The
 # `:-` guard keeps it a no-op if the suite exits before TMP is allocated.
-trap '[[ -z "${TMP:-}" ]] || { chmod -R u+w "$TMP" 2>/dev/null || true; rm -rf "$TMP"; }' EXIT
+EARLY_PID=""
+trap '[[ -z "$EARLY_PID" ]] || { kill "$EARLY_PID" 2>/dev/null || true; wait "$EARLY_PID" 2>/dev/null || true; }; [[ -z "${TMP:-}" ]] || { chmod -R u+w "$TMP" 2>/dev/null || true; rm -rf "$TMP"; }' EXIT
 
 source "$SCRIPT_DIR/test-helpers.sh"
 SCRIPT="$SCRIPT_DIR/../skills/git-worktree/scripts/worktree-manager.sh"
@@ -94,6 +95,9 @@ echo "=== worktree-manager.sh — bare-repo-in-.git layout (#7394) ==="
 echo ""
 
 TMP=$(mktemp -d)
+# cleanup_merged_worktrees (T-C4) sweeps the machine-wide /tmp and /var/tmp by default.
+mkdir -p "$TMP/sweep"
+export SOLEUR_SWEEP_BASES="$TMP/sweep" SOLEUR_SANDBOX_TMP_ROOT="$TMP/sweep" XDG_STATE_HOME="$TMP/state"
 
 GIT_VERSION="$(git --version)"
 echo "  (git: $GIT_VERSION)"
@@ -219,6 +223,13 @@ source "$SCRIPT"
 _SAVED_GIT_ROOT="$GIT_ROOT"
 restore_root() { GIT_ROOT="$_SAVED_GIT_ROOT"; }
 
+# ---------------------------------------------------------------------------------
+# Cases 1-26 run in a background subshell while this shell runs cases 27-37 (not indented). Every case builds
+# its own directories under $TMP and no case reads the other half's. Case 38 runs after both. The subshell
+# counts from zero and writes its counts as its LAST act, so a half that dies, is killed or stops early
+# leaves no tally and the suite aborts at the join.
+(
+PASS=0; FAIL=0; SKIPPED=0; CASES=0
 # ---------------------------------------------------------------------------------
 echo "Case 1: [R8] a row-3 POISONED worktree — require_working_tree SUCCEEDS from inside it"
 # Attributed to PHASE 5 (detection-time self-heal), NOT to ensure_bare_config: the
@@ -849,6 +860,7 @@ else
 fi
 
 # CASE23-START
+C23_COUNT_BEFORE=$((PASS + FAIL))
 # ---------------------------------------------------------------------------------
 echo "Case 23: [#14419] clean bare-in-.git with core.bare=false — unpinned refuses, pinned creates under SHARED_ROOT"
 C23="$TMP/c23"
@@ -916,6 +928,7 @@ if cmp -s "$C23_WT/.gitignore" "$TMP/c23-wt-gitignore.before" && grep -qxF '.wor
 else
   echo "  FAIL: Case 23 .gitignore ownership wrong"; FAIL=$((FAIL + 1))
 fi
+C23_ASSERTIONS=$((PASS + FAIL - C23_COUNT_BEFORE))
 # CASE23-END
 
 # ---------------------------------------------------------------------------------
@@ -1139,6 +1152,10 @@ else
   echo "  FAIL: T-L4 pinned non-/.git separate-git-dir linked create failed"
   printf '%s\n' "$C26_N2_LINK_OUT" | sed 's/^/    /'; FAIL=$((FAIL + 1))
 fi
+
+echo "$PASS $FAIL $SKIPPED $CASES ${C23_ASSERTIONS:-0}" > "$TMP/early.tally"
+) > "$TMP/early.out" 2>&1 &
+EARLY_PID=$!
 
 # ---------------------------------------------------------------------------------
 echo "Case 27: [T-L5] Spaces, glob chars [a*b], and symlinked parent above S_phys"
@@ -1411,8 +1428,8 @@ printf 'sentinel.txt\n' >> "$C31/.git/info/exclude"
 git -C "$C31" worktree add -q "$C31_OUT/merged-outside" -b feat-merged-out main >/dev/null 2>&1
 printf 'SENTINEL-MERGED-OUT\n' > "$C31_OUT/merged-outside/sentinel.txt"
 set +e
-run_sourced "$C31" 'cleanup_merged_worktrees' >/dev/null 2>&1 || true
-C31_M1="$(run_sourced "$C31" 'cleanup_merged_worktrees' 2>&1)"
+run_sourced "$C31" 'cleanup_claude_tmp() { :; }; cleanup_runaway_processes() { :; }; cleanup_merged_worktrees' >/dev/null 2>&1 || true
+C31_M1="$(run_sourced "$C31" 'cleanup_claude_tmp() { :; }; cleanup_runaway_processes() { :; }; cleanup_merged_worktrees' 2>&1)"
 C31_M1_RC=$?
 set -e
 CASES=$((CASES + 1))
@@ -1716,6 +1733,18 @@ else
   printf '%s\n' "$C37_WITH_WT" | sed 's/^/    /'; FAIL=$((FAIL + 1))
 fi
 
+# The join: cases 1-26 are printed and counted here.
+early_rc=0; wait "$EARLY_PID" || early_rc=$?
+EARLY_PID=""
+cat "$TMP/early.out"
+early_tally="$(cat "$TMP/early.tally" 2>/dev/null || true)"
+if (( early_rc != 0 )) || [[ ! "$early_tally" =~ ^([0-9]+)\ ([0-9]+)\ ([0-9]+)\ ([0-9]+)\ ([0-9]+)$ ]]; then
+  printf '\n[FATAL] cases 1-26 did not run to their end (rc=%s, tally "%s").\n' "$early_rc" "$early_tally" >&2
+  exit 1
+fi
+PASS=$((PASS + BASH_REMATCH[1])); FAIL=$((FAIL + BASH_REMATCH[2])); SKIPPED=$((SKIPPED + BASH_REMATCH[3]))
+CASES=$((CASES + BASH_REMATCH[4])); C23_ASSERTIONS="${BASH_REMATCH[5]}"
+
 # CASE38-START
 # ---------------------------------------------------------------------------------
 echo "Case 38: [T-M1] Automated mutation verification (Case 23 deletion + all resolver/containment guards)"
@@ -1728,27 +1757,25 @@ C38_SELF_ASSERTIONS=7
 C38_ORIG_FLOOR="$(grep -oP '^MIN_ASSERTIONS=\K[0-9]+' "$THIS_SUITE" || true)"
 C38_INNER_FLOOR=$((C38_ORIG_FLOOR - C38_SELF_ASSERTIONS))
 C38_ORIG_TEST_DIR="$(dirname -- "$THIS_SUITE")"
-sed '/^# CASE38-START$/,/^# CASE38-END$/d' "$THIS_SUITE" \
-  | sed "s|^SCRIPT_DIR=.*|SCRIPT_DIR=\"${C38_ORIG_TEST_DIR}\"|" \
-  | sed "s/^MIN_ASSERTIONS=${C38_ORIG_FLOOR}$/MIN_ASSERTIONS=${C38_INNER_FLOOR}/" \
-  > "$C38_MUT/suite-base.sh"
-sed '/^# CASE23-START$/,/^# CASE23-END$/d' "$C38_MUT/suite-base.sh" > "$C38_MUT/suite-no-c23.sh"
-# Verify mutation landed
-if cmp -s "$C38_MUT/suite-base.sh" "$C38_MUT/suite-no-c23.sh"; then
-  echo "  FAIL: M1 mutation did not modify suite copy"
-  CASES=$((CASES + 1)); FAIL=$((FAIL + 1))
+# The cases above ARE the base suite, already run by this process: reuse their count instead of
+# running the whole file twice more. The real ending (floor, accounting check, print_results) runs whole,
+# so a floor that is wrapped, skipped or moved after print_results goes red here.
+C38_BASE_TOTAL=$((PASS + FAIL)); C38_BASE_FAIL=$FAIL
+_c38_floor() { # <total> -- run everything after CASE38-END at <total> assertions
+  { printf 'set -euo pipefail\nsource "%s/test-helpers.sh"\nPASS=%s FAIL=0 CASES=%s\n' "$C38_ORIG_TEST_DIR" "$1" "$1"
+    sed '1,/^# CASE38-END$/d' "$THIS_SUITE" | sed "s/^MIN_ASSERTIONS=.*/MIN_ASSERTIONS=${C38_INNER_FLOOR}/"
+  } > "$C38_MUT/floor.sh"
+  bash "$C38_MUT/floor.sh" 2>&1
+}
+set +e
+M1_BASE_OUT="$(_c38_floor "$C38_BASE_TOTAL")"; M1_BASE_RC=$?
+M1_DEL_OUT="$(_c38_floor "$((C38_BASE_TOTAL - ${C23_ASSERTIONS:-0}))")"; M1_DEL_RC=$?
+set -e
+CASES=$((CASES + 1))
+if (( C38_BASE_FAIL == 0 && C38_BASE_TOTAL == C38_INNER_FLOOR && ${C23_ASSERTIONS:-0} > 0 && M1_BASE_RC == 0 && M1_DEL_RC != 0 )) && printf '%s' "$M1_DEL_OUT" | grep -cF >/dev/null 'anti-vacuity floor'; then
+  echo "  PASS: M1 deleting Case 23 trips exact anti-vacuity floor (base_rc=0, del_rc=$M1_DEL_RC)"; PASS=$((PASS + 1))
 else
-  set +e
-  M1_BASE_OUT="$(bash "$C38_MUT/suite-base.sh" 2>&1)"; M1_BASE_RC=$?
-  M1_DEL_OUT="$(bash "$C38_MUT/suite-no-c23.sh" 2>&1)"; M1_DEL_RC=$?
-  set -e
-  CASES=$((CASES + 1))
-  if (( M1_BASE_RC == 0 && M1_DEL_RC != 0 )) && printf '%s' "$M1_DEL_OUT" | grep -cF >/dev/null 'anti-vacuity floor'; then
-    echo "  PASS: M1 deleting Case 23 trips exact anti-vacuity floor (base_rc=0, del_rc=$M1_DEL_RC)"; PASS=$((PASS + 1))
-  else
-    echo "  FAIL: M1 Case 23 deletion did not trip floor (base_rc=$M1_BASE_RC, del_rc=$M1_DEL_RC)"
-    printf '%s\n' "$M1_DEL_OUT" | tail -n 8 | sed 's/^/    /'; FAIL=$((FAIL + 1))
-  fi
+  echo "  FAIL: M1 Case 23 deletion did not trip floor (base_rc=$M1_BASE_RC, del_rc=$M1_DEL_RC, total=$C38_BASE_TOTAL inner=$C38_INNER_FLOOR c23=${C23_ASSERTIONS:-unset})"; FAIL=$((FAIL + 1))
 fi
 
 # M2: Restoring 5dd8c2c */.git suffix-strip fallback makes real CLI `create` leak into decoy/.worktrees

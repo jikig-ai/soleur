@@ -214,6 +214,12 @@ OUT_OF_SCOPE_ROW="knowledge-base/engineering/operations/post-mortems/sentry-phan
 # ---------------------------------------------------------------------------------------
 # (a) token class over the register files, standalone markers only
 # ---------------------------------------------------------------------------------------
+TOKEN_RE='(__TBD_[A-Za-z_]*__|\bTBD\b|\bTODO\b|\bXXX\b|\bFIXME\b)'
+# ONE pass over all the registers first, with the scan's own two expressions: when it finds no token
+# line (grep exits 1, and sed 0), no single register can hold one, and the per-file scan is skipped.
+maybe_token=1
+( cd "$REPO_ROOT" && sed 's/`[^`]*`//g' -- "${REGISTER_FILES[@]}" 2>/dev/null \
+    | { grep -E "$TOKEN_RE" >/dev/null; [[ $? -eq 1 ]]; } ) && maybe_token=0
 token_hits_total=0
 scanned_registers=0
 for rel in "${REGISTER_FILES[@]}"; do
@@ -221,8 +227,9 @@ for rel in "${REGISTER_FILES[@]}"; do
   [[ -f "$abs" && -r "$abs" ]] || die2 "register not readable: $rel"
   scanned_registers=$((scanned_registers + 1))
   # Strip inline-code spans before matching, so a backticked marker is exempt by construction.
-  hits="$(sed 's/`[^`]*`//g' "$abs" \
-    | grep -nEo '(__TBD_[A-Za-z_]*__|\bTBD\b|\bTODO\b|\bXXX\b|\bFIXME\b)' || true)"
+  hits=""
+  [[ $maybe_token -eq 0 ]] || hits="$(sed 's/`[^`]*`//g' "$abs" \
+    | grep -nEo "$TOKEN_RE" || true)"
   if [[ -n "$hits" ]]; then
     token_hits_total=$((token_hits_total + $(printf '%s\n' "$hits" | wc -l)))
     fail "unresolved marker in $rel:"
@@ -309,10 +316,16 @@ cited_scan="$(awk -F'|' '
   }
 ' "$BREACH_REGISTER")"
 [[ -n "$cited_scan" ]] || die2 "no determination rows parsed from the breach register index"
-cited_paths="$(printf '%s\n' "$cited_scan" | sed -n 's/^p://p')"
-zero_span_rows="$(printf '%s\n' "$cited_scan" | sed -n 's/^z://p')"
-unlabeled_span_rows="$(printf '%s\n' "$cited_scan" | sed -n 's/^u://p')"
-rows_emitting="$(printf '%s\n' "$cited_scan" | grep -c '^e:$' || true)"
+cited_paths=""; zero_span_rows=""; unlabeled_span_rows=""; rows_emitting=0
+declare -A cited_set=()
+while IFS= read -r _l; do
+  case "$_l" in
+    p:*) cited_paths+="${cited_paths:+$'\n'}${_l#p:}"; cited_set["${_l#p:}"]=1 ;;
+    z:*) zero_span_rows+="${zero_span_rows:+$'\n'}${_l#z:}" ;;
+    u:*) unlabeled_span_rows+="${unlabeled_span_rows:+$'\n'}${_l#u:}" ;;
+    e:)  rows_emitting=$((rows_emitting + 1)) ;;
+  esac
+done <<< "$cited_scan"
 
 # A dated row whose canonical-source cell yields NO backticked span is not a citation the
 # register can produce -- named here, distinctly from the unresolvable-path failures below.
@@ -348,6 +361,14 @@ fi
 # `knowledge-base/legal/audits/../../../..` also resolves), a committed symlink pointing outside
 # the tree resolves, and an untracked or gitignored working-tree file resolves locally while CI
 # sees nothing. Measured at review.
+# Tracked paths named by the index, in one git call. Only an exact hit is taken from it; every other
+# path is asked on its own below, so a glob or a directory is judged as before.
+declare -A tracked_set=()
+while IFS= read -r -d '' p; do
+  [[ -z "$p" ]] || tracked_set["$p"]=1
+done < <(printf '%s\n' "$cited_paths" | grep -vE '^/|\.\.|^$' \
+  | GIT_LITERAL_PATHSPECS=1 xargs -d '\n' -r git -C "$REPO_ROOT" ls-files -z -- 2>/dev/null || true)
+
 resolved=0; broken=0
 while IFS= read -r p; do
   [[ -n "$p" ]] || continue
@@ -361,7 +382,7 @@ while IFS= read -r p; do
     fail "(b) breach-register cites a SYMLINK: $p
            The link target is not governed by this repository's history, so the record it points
            at is not the record a regulator would be shown."
-  elif ! git -C "$REPO_ROOT" ls-files --error-unmatch -- "$p" >/dev/null 2>&1; then
+  elif [[ -z "${tracked_set["$p"]:-}" ]] && ! git -C "$REPO_ROOT" ls-files --error-unmatch -- "$p" >/dev/null 2>&1; then
     broken=$((broken + 1))
     fail "(b) breach-register cites a path that is not TRACKED: $p
            It may resolve in this working tree and not in a clean checkout, so the local run and
@@ -384,7 +405,7 @@ done <<< "$cited_paths"
 # same path -- so deleting the determination ROW left this assertion green and the guard reported
 # 6 assertions, 0 failed over a register missing the one row (c)'s producer cannot see. That is
 # cq-assert-anchor-not-bare-token, five lines below where this file cites it. Measured at review.
-if grep -qxF "$OUT_OF_SCOPE_ROW" < <(printf '%s' "$cited_paths"); then
+if [[ -n "${cited_set["$OUT_OF_SCOPE_ROW"]:-}" ]]; then
   pass "(b) the out-of-producer-scope determination row is present"
 else
   fail "(b) the out-of-producer-scope determination row is missing: $OUT_OF_SCOPE_ROW
@@ -461,15 +482,17 @@ fi
 [[ -d "$AUDITS_DIR" ]] || die2 "audits directory not found: $AUDITS_DIR"
 
 waived_paths=""
+declare -A waived_set=()
 for entry in "${NOT_TRANSCRIBED[@]}"; do
-  wpath="${entry%%|*}"; wpath="$(echo "$wpath" | sed 's/[[:space:]]*$//')"
+  wpath="${entry%%|*}"; wpath="${wpath%"${wpath##*[![:space:]]}"}"
   wreason="${entry#*|}"
   [[ -n "$wpath" ]] || die2 "NOT_TRANSCRIBED entry has no path: $entry"
   [[ -f "$REPO_ROOT/$wpath" ]] || die2 "NOT_TRANSCRIBED waives a path that does not exist: $wpath"
   # Fail-closed on an uncited waiver -- the same contract EXCLUSIONS already uses.
-  grep -qE '#[0-9]+' <<<"$wreason" \
+  [[ "$wreason" =~ \#[0-9]+ ]] \
     || die2 "NOT_TRANSCRIBED entry for $wpath has no citing issue (#NNNN): $wreason"
   waived_paths+="$wpath"$'\n'
+  waived_set["$wpath"]=1
 done
 
 produced=0; uncovered=0
@@ -482,10 +505,10 @@ while IFS= read -r f; do
   # table and by the `related:` frontmatter, so a file listed as EXCLUDED counted as INDEXED
   # and its waiver became unfalsifiable -- deleting a waiver left the gate green. Caught by
   # mutation 7b (cq-assert-anchor-not-bare-token).
-  if grep -qxF "$rel" < <(printf '%s' "$cited_paths"); then
+  if [[ -n "${cited_set["$rel"]:-}" ]]; then
     continue
   fi
-  if grep -qxF "$rel" < <(printf '%s' "$waived_paths"); then
+  if [[ -n "${waived_set["$rel"]:-}" ]]; then
     continue
   fi
   uncovered=$((uncovered + 1))
@@ -502,7 +525,10 @@ done < <(find "$AUDITS_DIR" -type f -name '*.md' -print0 2>/dev/null \
 # DONOR row it moved left a different file uncovered. Measured at review -- adding an index row
 # citing an already-waived file scored 6 assertions, 0 failed. Computed here, over both sets, it
 # is reachable and independent of the producer's reach.
-both="$(comm -12 <(printf '%s' "$cited_paths" | grep -v '^$' | sort -u) \
+overlap=0
+for wpath in "${!waived_set[@]}"; do [[ -z "${cited_set["$wpath"]:-}" ]] || overlap=1; done
+both=""
+[[ $overlap -eq 0 ]] || both="$(comm -12 <(printf '%s' "$cited_paths" | grep -v '^$' | sort -u) \
                  <(printf '%s' "$waived_paths" | grep -v '^$' | sort -u) || true)"
 if [[ -n "$both" ]]; then
   fail "(c) the indexed and waived sets OVERLAP -- they are disjoint by construction, and a
@@ -598,7 +624,8 @@ else
     # NOT `... | grep -c . || echo 0`: `grep -c` PRINTS `0` and EXITS 1 on no
     # match, so the `||` appends a SECOND value and the variable ends up holding
     # two lines. Materialise the duplicate list, then branch on emptiness.
-    _dupe_list="$(printf '%s\n' "$reg_refs" | sed '/^$/d' | sort | uniq -d)"
+    _dupe_list=""
+    [[ $n_reg -lt 2 ]] || _dupe_list="$(printf '%s\n' "$reg_refs" | sed '/^$/d' | sort | uniq -d)"
     if [[ -z "$_dupe_list" ]]; then
       n_dupe=0
     else

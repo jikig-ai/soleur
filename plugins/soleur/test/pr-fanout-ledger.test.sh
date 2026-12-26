@@ -144,6 +144,7 @@ GROUP_SHAPES=""
 enumerate() { # <dir> -> TSV on stdout
   PR_FANOUT_ENUM_DIR="$1" PR_FANOUT_GHA_LIB="$GHA_LIB_DIR" python3 - <<'PY'
 import os, re, sys, yaml
+LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 sys.path.insert(0, os.environ["PR_FANOUT_GHA_LIB"])
 from gha_if_split import classify
 d = os.environ["PR_FANOUT_ENUM_DIR"]
@@ -224,7 +225,7 @@ for f in sorted(os.listdir(d)):
         continue
     try:
         with open(p) as fh:
-            doc = yaml.safe_load(fh)
+            doc = yaml.load(fh, Loader=LOADER)
     except Exception as e:  # noqa: BLE001 - fail closed on any parse error
         out.append("ERR\t%s\t%s" % (f, str(e).replace("\n", " ")[:160]))
         continue
@@ -670,12 +671,14 @@ red_mutant() {
 mutate_yaml() { # <copy> <file> <python-statement>
   MUT_FILE="$1/workflows/$2" MUT="$3" python3 - <<'PY'
 import os, yaml
+LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+DUMPER = getattr(yaml, "CSafeDumper", yaml.SafeDumper)
 p = os.environ["MUT_FILE"]
 with open(p) as fh:
-    doc = yaml.safe_load(fh)
+    doc = yaml.load(fh, Loader=LOADER)
 exec(os.environ["MUT"])
 with open(p, "w") as fh:
-    yaml.safe_dump(doc, fh, sort_keys=False, width=1000)
+    yaml.dump(doc, fh, Dumper=DUMPER, sort_keys=False, width=1000)
 PY
 }
 
@@ -710,8 +713,10 @@ a8_unit() {
 job_if() {
   MUT_FILE="$1/workflows/$2" MUT_JOB="$3" python3 - <<'PY'
 import os, yaml
+LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+DUMPER = getattr(yaml, "CSafeDumper", yaml.SafeDumper)
 with open(os.environ["MUT_FILE"]) as fh:
-    doc = yaml.safe_load(fh)
+    doc = yaml.load(fh, Loader=LOADER)
 j = (doc.get("jobs") or {}).get(os.environ["MUT_JOB"]) or {}
 v = j.get("if")
 print(repr(v) if isinstance(v, str) else "")
@@ -940,8 +945,10 @@ run_part_b() {
   local fi_moved
   fi_moved="$(MUT_FILE="$PRISTINE/workflows/scheduled-real-sdk-ask-probe.yml" python3 - <<'PY'
 import os, yaml
+LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+DUMPER = getattr(yaml, "CSafeDumper", yaml.SafeDumper)
 with open(os.environ["MUT_FILE"]) as fh:
-    v = ((yaml.safe_load(fh).get("jobs") or {}).get("file-issue") or {}).get("if")
+    v = ((yaml.load(fh, Loader=LOADER).get("jobs") or {}).get("file-issue") or {}).get("if")
 c = "github.event_name != 'pull_request' && "
 # Empty when the real if: no longer carries the conjunct: the row then FAILs, never passes.
 print(v.replace(c, "", 1) + " || github.event_name != 'pull_request'" if isinstance(v, str) and c in v else "")

@@ -296,7 +296,17 @@ OUT="$(env -u CLAUDE_PLUGIN_ROOT "${CHILD_ENV[@]}" BASH_ENV="$SB/xtrace-env.sh" 
 [[ "$RC" -eq 78 && "$(grep -c . "$STUB_LOG")" -eq 0 ]] && ! grep -qF "$STUB_PEM_SENTINEL" <<<"$OUT"; check "BASH_ENV that turns xtrace on: exit 78 before any vendor call" $?
 
 echo "== the environment-secret census (G7d) still accepts the re-cut script =="
-census_out="$(cd "$REPO_ROOT" && bash tests/scripts/test-infra-privileged-tier-census.sh 2>&1)"; census_rc=$?
+# This row needs the census's LIVE verdicts only. They end at its `scanned:` line; what follows is the census's own mutation matrix
+# over synthetic fixtures, which runs as its own suite (tests/scripts/infra-privileged-tier-census). So stop it there (#14478). If that
+# line is ever renamed this reads to the end: slower, same verdict. census_rc is 143 (or 141, SIGPIPE) on a run stopped here.
+census_out=""
+mkfifo "$SB/census.fifo" || { printf 'HARNESS: mkfifo failed\n' >&2; exit 2; }
+( cd "$REPO_ROOT" && exec bash tests/scripts/test-infra-privileged-tier-census.sh ) > "$SB/census.fifo" 2>&1 & census_pid=$!
+while IFS= read -r line; do
+  census_out+="$line"$'\n'
+  case "$line" in "scanned: "*) kill "$census_pid" 2>/dev/null; break ;; esac
+done < "$SB/census.fifo"
+wait "$census_pid" 2>/dev/null; census_rc=$?
 # The census has many checks and some compare against the base ref (G4c resolves the merge-base
 # since #10053 — a merely-BEHIND branch greens; only deletions relative to the fork point red), so
 # this row asserts the ONE check that reads this script line by line (G7d), by its own

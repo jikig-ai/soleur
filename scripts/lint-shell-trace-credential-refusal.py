@@ -665,7 +665,7 @@ def strip_trailing_comment(line: str) -> str:
     quoted argument (a fragment URL, a colour literal) is preserved; `${VAR#...}`
     is preserved because it is not preceded by whitespace or line-start.
     """
-    return TRAILING_COMMENT.sub("", line)
+    return TRAILING_COMMENT.sub("", line) if "#" in line else line
 
 
 def _curl_commands(lines: list[str]) -> list[tuple[int, str]]:
@@ -680,7 +680,7 @@ def _curl_commands(lines: list[str]) -> list[tuple[int, str]]:
     out: list[tuple[int, str]] = []
     for i, raw in enumerate(lines):
         line = strip_trailing_comment(strip_comment(raw))
-        if not line or not CURL_INVOKE.search(line):
+        if "curl" not in line or not CURL_INVOKE.search(line):
             continue
         # Walk back over the pipeline feeding this curl (bounded: 4 lines).
         start = i
@@ -1434,6 +1434,9 @@ def _heredoc_body_lines(lines: list[str]) -> set[int]:
     i = 0
     while i < len(lines):
         raw = lines[i]
+        if "<<" not in raw:
+            i += 1
+            continue
         opener = "" if raw.lstrip().startswith("#") else strip_trailing_comment(raw)
         m = _HEREDOC_OPEN.search(opener)
         if not m or _HEREDOC_TO_FILE.search(opener):

@@ -152,13 +152,13 @@ done
 # ── The parsed-workflow helper ────────────────────────────────────────────────────────────────
 PY="$WORK/wf.py"
 cat > "$PY" <<'PY'
-import glob, os, re, sys, yaml
+import glob, os, re, sys
 from collections import Counter
-Loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
 def load(p):
+    import yaml  # not at the top: `mutate` parses no YAML and runs once per mutation row
     with open(p) as fh:
-        return yaml.load(fh, Loader=Loader)
+        return yaml.load(fh, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
 
 def job_of(doc, name):
     return ((doc or {}).get("jobs") or {}).get(name) or {}
@@ -649,7 +649,7 @@ def structural(wf, cwf, repo):
     callers = Counter()
     for p in files:
         for l in open(p).read().split("\n"):
-            m = re.search(r"workflows/(bastion-host-(?:create|replace))\.ya?ml", l)
+            m = "workflows/bastion-host-" in l and re.search(r"workflows/(bastion-host-(?:create|replace))\.ya?ml", l)
             if m and not l.lstrip().startswith("#"):
                 callers[(os.path.basename(p), m.group(1))] += 1
     emit("S9-callers-closed", callers == Counter({("apply-web-platform-infra.yml", "bastion-host-create"): 1, ("apply-web-platform-infra.yml", "bastion-host-replace"): 1}), repr(sorted(callers.items())))
@@ -1021,7 +1021,22 @@ subst() { # <text>: resolve every ${{ expr }} from CTX into SUBST_OUT; rc 1 (SUB
   done
   SUBST_OUT="$out$v"
 }
+# ONE ASKED CHECK (mutation rows). A mutation row reads one check's verdict, so it runs only what decides it:
+# with STOP_AT=<check id> the analysis ends once that verdict is printed, and the steps numbered below SKIP_TO
+# are not run. The full control run (ROW_LOG set) records in $WORK/row-log the first step each verdict reads. A skip is used only
+# after the UNMUTATED workflows printed OK for the same check under the same skip (row_verdict), so a RED under
+# it is the mutation's. Every group starts from an empty runner temp, in the control and in the rows alike.
+STOP_AT="" SKIP_TO=0 STEP_N=0 ROW_FIRST=1 ROW_DONE=1 ROW_LOG="" PD_LATER=()
+asked() { [[ -z "$STOP_AT" || "$1" == "$STOP_AT" ]]; } # <check-id>
+said() { # <check-id>: its verdict line is out
+  ROW_DONE=1
+  [[ -z "$ROW_LOG" ]] || printf '%s %s\n' "${g:-}:$1" "$ROW_FIRST" >> "$WORK/row-log"
+  [[ -z "$STOP_AT" ]] || exit 0
+}
 newpd() { # <saved-servers-doc> [plan-json]: a fresh plan directory holding the saved plan file
+  # Each call replaces the directory, so before a skipped step only the last call counts; run_step makes it.
+  if (( STEP_N + 1 < SKIP_TO )); then PD_LATER=("$@"); return 0; fi
+  PD_LATER=()
   rm -rf -- "$PD"; mkdir -p "$PD"
   cp "$1" "$PD/hetzner-servers.json"
   cp "${2:-$FX/plan.json}" "$PD/tfplan.json"
@@ -1038,9 +1053,10 @@ AUD_RUNS=0 AUD_DONE=0 AUD_BAD="" AUD_WRITES="" AUD_WF=replace
 aud_reset() { AUD_RUNS=0 AUD_DONE=0 AUD_BAD="" AUD_WRITES=""; }
 aud_bad() { AUD_BAD+="$1: ${2:0:120}; "; }
 audit_step() { # <key>: read the stub log and GITHUB_ENV of the body that just ran
-  local key="$1" line sub max
+  local key="$1" line sub max leaked
   local -A seen=()
-  [[ -f "$LOG" ]] || aud_bad "$key" "the stub log is gone"
+  if [[ ! -f "$LOG" ]]; then aud_bad "$key" "the stub log is gone"; : > "$LOG"; fi
+  [[ -f "$GE" ]] || : > "$GE"
   while IFS= read -r line || [[ -n "$line" ]]; do
     case "$line" in
       "TFSUB "*)
@@ -1066,21 +1082,26 @@ audit_step() { # <key>: read the stub log and GITHUB_ENV of the body that just r
       bound\ *) [[ "$key" == apply ]] || aud_bad "$key" "$line" ;;  # the C2 binding stand-in (fix round 4): the apply step's only
       *) aud_bad "$key" "$line" ;;
     esac
-  done < <(cat "$LOG" 2>/dev/null)
+  done < "$LOG"
   while IFS= read -r line || [[ -n "$line" ]]; do
     case "$key:${line%%=*}" in
       n-generate-*:CI_SSH_PUB|n-extract-*:AWS_ACCESS_KEY_ID|n-extract-*:AWS_SECRET_ACCESS_KEY|read:PLAN_DIR) ;;
       *) aud_bad "$key" "GITHUB_ENV ${line}" ;;
     esac
-  done < <(cat "$GE" 2>/dev/null)
-  if [[ -n "$(secret_lines "$key")" ]]; then aud_bad "$key" "a secret marker was printed: $(secret_lines "$key" | head -1)"; fi
+  done < "$GE"
+  leaked="$(secret_lines "$key")"
+  if [[ -n "$leaked" ]]; then aud_bad "$key" "a secret marker was printed: ${leaked%%$'\n'*}"; fi
   AUD_DONE=$((AUD_DONE + 1))
+  # AUD_BAD only grows until the group's verdict: one violation already decides a row that asks for W-<group>.
+  if [[ "$STOP_AT" == W-* && -n "$AUD_BAD" ]]; then aud_line "${STOP_AT#W-}"; fi
 }
 secret_lines() { # <key>: the lines the body that just ran printed or recorded that hold a secret marker
+  grep -aqF -- "$SMARK" "$OUT" "$GS" "$GO" "$GE" 2>/dev/null || return 1  # the usual case, in one process
   { if [[ "$1" == plan ]]; then grep -av '^::add-mask::' "$OUT"; else cat "$OUT"; fi; cat "$GS" "$GO" "$GE"; } 2>/dev/null | grep -aF -- "$SMARK"
 }
 aud_line() { # <id suffix>
   local r=0
+  ROW_FIRST=1  # this verdict reads every body of the group
   [[ "$AUD_RUNS" -gt 0 && "$AUD_DONE" -eq "$AUD_RUNS" && -z "$AUD_BAD" ]] || r=1
   vv "W-$1" "$r" "(bodies run ${AUD_RUNS}, audited ${AUD_DONE}; not allowed: ${AUD_BAD:-none})"
 }
@@ -1089,6 +1110,10 @@ run_step() { # <key> <ws> [@expr=value | @!expr | VAR=value]...: run the extract
   local key="$1" ws="$2" script a rec k cwd
   local -a extras=() envs=()
   local stepkeys=" "
+  STEP_N=$((STEP_N + 1))
+  [[ "$ROW_DONE" -eq 0 ]] || { ROW_FIRST="$STEP_N"; ROW_DONE=0; }
+  if (( STEP_N < SKIP_TO )); then RS_OK=0; RS_RC=127; return 0; fi
+  [[ "${#PD_LATER[@]}" -eq 0 ]] || newpd "${PD_LATER[@]}"
   shift 2
   script="$STEPS/$key.sh"
   : > "$LOG"; : > "$GO"; : > "$GS"; : > "$GE"; : > "$OUT"
@@ -1113,7 +1138,7 @@ run_step() { # <key> <ws> [@expr=value | @!expr | VAR=value]...: run the extract
   for a in "${extras[@]}"; do
     [[ "$stepkeys" != *" ${a%%=*} "* ]] || { echo "HARNESS: ${key}'s own env: sets ${a%%=*}; the harness never supplies it" > "$OUT"; RS_RC=126; return 0; }
   done
-  subst "$(cat "$STEPS/$key.wd")" || { echo "HARNESS: unstubbed expression '${SUBST_BAD}' in ${key}'s working-directory" > "$OUT"; RS_RC=125; return 0; }
+  subst "$(<"$STEPS/$key.wd")" || { echo "HARNESS: unstubbed expression '${SUBST_BAD}' in ${key}'s working-directory" > "$OUT"; RS_RC=125; return 0; }
   cwd="$ws${SUBST_OUT:+/$SUBST_OUT}"
   [[ -d "$cwd" ]] || { echo "HARNESS: ${key}'s working-directory '${SUBST_OUT}' is not in the fake workspace" > "$OUT"; RS_RC=124; return 0; }
   RS_OK=1; AUD_RUNS=$((AUD_RUNS + 1))
@@ -1124,12 +1149,17 @@ run_step() { # <key> <ws> [@expr=value | @!expr | VAR=value]...: run the extract
   audit_step "$key"
 }
 v() { # <check-id> <0|1 condition rc> [detail]: one verdict line for a step run (RED when the harness refused it)
+  asked "$1" || { ROW_DONE=1; return 0; }
   if [[ "$2" -eq 0 && "$RS_OK" -eq 1 ]]; then echo "OK $1"; else echo "RED $1 rc=${RS_RC} ${3:-} $(tr '\n' ' ' < "$OUT" | head -c 300)"; fi
+  said "$1"
 }
 vv() { # <check-id> <0|1 condition rc> [detail]: one verdict line for a check across steps
+  asked "$1" || { ROW_DONE=1; return 0; }
   if [[ "$2" -eq 0 ]]; then echo "OK $1"; else echo "RED $1 ${3:-}"; fi
+  said "$1"
 }
 refused() { # <check-id> <message substring>: non-zero exit AND the named refusal printed AND no pre_ids written AND no real-run value printed
+  asked "$1" || { ROW_DONE=1; return 0; }
   [[ "$RS_RC" -ne 0 ]] && grep -qF -- "$2" "$OUT" && ! grep -q '^pre_ids=' "$GO" \
     && ! grep -qF "@${BASE_CTX[github.sha]}" "$OUT" "$GS" 2>/dev/null
   v "$1" $? "(want a refusal naming '$2')"
@@ -1139,6 +1169,7 @@ po_line() { awk 'p { print; exit } /^A green run means/ { p = 1 }' "$GS"; }
 
 # ── The dispatch tie (#12942), the same rows on both validate steps ─────────────────────────────
 not_echoed() { # <check-id>: refused, and the dispatch text's markers are in none of the output, the summary, GITHUB_OUTPUT and GITHUB_ENV
+  asked "$1" || { ROW_DONE=1; return 0; }
   [[ "$RS_RC" -ne 0 ]] && ! grep -qE '^::(stop-commands|warning)::|SYNTHTOKEN|INJECTED' "$OUT" "$GS" "$GO" "$GE" 2>/dev/null
   v "$1" $? "(dispatch text reached a workflow command)"
 }
@@ -1181,6 +1212,7 @@ tie_rows() { # <id prefix> <step key> <token>
   done
 }
 tie_summary() { # <check-id> <token> <what follows the value> [one more accepted line]: the disclosure block, whole, to the end
+  asked "$1" || { ROW_DONE=1; return 0; }
   local want
   want="**Real run:** \`confirm=$2@${BASE_CTX[github.sha]}\` with $3\`plan_only=false\`, while main is still at this commit. If main moved, rehearse again."
   want+=$'\n\n'"What the approver is accepting:"$'\n\n'"${4:+- $4$'\n'}- The approver is the owner, who also dispatches: the approval is not two-party."
@@ -1196,9 +1228,15 @@ analyze() {
   shift 2
   groups="${*:-S M T V K R P A Q B C D X L LP LG LF LC LM}"
   STEPS="$WORK/steps.$$.$RANDOM"
-  rm -rf -- "$STEPS"; python3 -I "$PY" extract "$rwf" bastion_host_replace "$STEPS" 2>/dev/null || true
+  rm -rf -- "$STEPS"
+  case "$groups" in
+    S|X) ;; # S parses the files itself and X extracts the create workflow below
+    *) python3 -I "$PY" extract "$rwf" bastion_host_replace "$STEPS" 2>/dev/null || true ;;
+  esac
   for g in $groups; do
     aud_reset; AUD_WF=replace
+    STEP_N=0 ROW_DONE=1 PD_LATER=()
+    rm -rf -- "$RT"; mkdir -p "$RT"
     case "$g" in
       S) python3 -I "$PY" structural "$rwf" "$cwf" "$REPO" 2>&1 || echo "RED S-crash structural analyzer crashed" ;;
       M) run_step require_main "$WS" GITHUB_REF=refs/heads/feat-x
@@ -1704,16 +1742,25 @@ scenario_rows() { # <L|LP|LG|LF|LC|LM>
 
 # ── The verdict-owning row helpers ────────────────────────────────────────────────────────────
 MUT_N=0 META_N=0
+declare -A ROW_AT=() ROW_SKIP=()  # [group:check-id]=the first step its verdict reads: as the control logged it, and as used
+row_verdict() { # <replace-wf> <create-wf> <group> <check-id>: set ROW_VERDICT to that check's line, by the shortest run that decides it
+  local k="$3:$4"
+  if [[ -z "${ROW_SKIP[$k]+set}" ]]; then
+    ROW_SKIP[$k]="${ROW_AT[$k]:-1}"
+    if (( ROW_SKIP[$k] > 1 )) && [[ "$(STOP_AT="$4" SKIP_TO="${ROW_SKIP[$k]}"; analyze "$WORK/control-replace.yml" "$WORK/control-create.yml" "$3")" != "OK $4" ]]; then ROW_SKIP[$k]=1; fi
+  fi
+  ROW_VERDICT="$(STOP_AT="$4" SKIP_TO="${ROW_SKIP[$k]}"; analyze "$1" "$2" "$3")"
+}
 mut() { # <label> <file: replace|create> <group> <check-id> <python: sets s and n (n = matches, must be 1)>
   local label="$1" which="$2" group="$3" want="$4" code="$5" r="$WORK/control-replace.yml" c="$WORK/control-create.yml" dst o
   MUT_N=$((MUT_N + 1))
   dst="$WORK/mut-$MUT_N.yml"
   if [[ "$which" == replace ]]; then
     python3 -I "$PY" mutate "$r" "$dst" "$code" 2>/dev/null && ! cmp -s "$r" "$dst" || { fail "mutation did not land exactly once: $label"; return; }
-    o="$(analyze "$dst" "$c" "$group")"
+    row_verdict "$dst" "$c" "$group" "$want"; o="$ROW_VERDICT"
   else
     python3 -I "$PY" mutate "$c" "$dst" "$code" 2>/dev/null && ! cmp -s "$c" "$dst" || { fail "mutation did not land exactly once: $label"; return; }
-    o="$(analyze "$r" "$dst" "$group")"
+    row_verdict "$r" "$dst" "$group" "$want"; o="$ROW_VERDICT"
   fi
   if grep -qE "^RED ${want}( |$)" <<<"$o"; then pass "mutation RED ($want): $label"; else fail "mutation SURVIVED ($want stayed green): $label"; fi
 }
@@ -1722,7 +1769,7 @@ equiv() { # <label> <reason> <group> <check-id> <python>: a mutant that is EQUIV
   MUT_N=$((MUT_N + 1))
   dst="$WORK/mut-$MUT_N.yml"
   python3 -I "$PY" mutate "$r" "$dst" "$code" 2>/dev/null && ! cmp -s "$r" "$dst" || { fail "mutation did not land exactly once: $label"; return; }
-  o="$(analyze "$dst" "$WORK/control-create.yml" "$group")"
+  o="$(STOP_AT="$want"; analyze "$dst" "$WORK/control-create.yml" "$group")"  # no step skipped: this row expects an OK
   if grep -qE "^OK ${want}$" <<<"$o"; then pass "EQUIVALENT ($want stays green): $label — $reason"; else fail "EQUIVALENT row went RED ($want): $label — it is not equivalent; make it a mut row"; fi
 }
 smut() { # <label> <expected control line> <suite python> [workflow python]: a mutated COPY of this suite must exit non-zero on that line
@@ -1881,10 +1928,12 @@ echo "controls: v, vv, refused, run_step, the write audit, mut, equiv and smut e
 
 # ── Control: the unmutated workflows, through the same machinery the mutants use ───────────────
 echo "control (unmutated workflows)"
-CONTROL="$(analyze "$WORK/control-replace.yml" "$WORK/control-create.yml")"
+CONTROL="$(ROW_LOG=1; analyze "$WORK/control-replace.yml" "$WORK/control-create.yml")"
 n_ok="$(grep -c '^OK ' <<<"$CONTROL")"; n_red="$(grep -c '^RED ' <<<"$CONTROL")"; n_all="$(grep -c . <<<"$CONTROL")"
 [[ "$n_red" -eq 0 && "$n_ok" -eq "$n_all" && "$n_ok" -gt 0 ]] \
   || die "CONTROL the unmutated workflows are GREEN: ok=${n_ok} red=${n_red} lines=${n_all}; first RED: $(grep -m1 '^RED ' <<<"$CONTROL" | head -c 400)"
+while read -r k at; do ROW_AT[$k]="$at"; done < "$WORK/row-log"
+[[ "${#ROW_AT[@]}" -gt 0 ]] || die "CONTROL the control run logged no row starts"
 dups="$(sed -E 's/^(OK|RED) ([^ ]+).*/\2/' <<<"$CONTROL" | sort | uniq -d | tr '\n' ' ')"
 [[ -z "$dups" ]] || die "CONTROL check ids printed more than once: ${dups}"
 MIN_CHECKS=326  # #13915: 310 -> 326 (+4 cancel F8 + 4 verify F8 + 2 summary refused_connector_guard + 2 cancel-text + 2 cancel-comment + 2 success/cancelled F8 refusal rows across replace/create); #13894 ruling E: 308 -> 310, A-f8plan-before-bound and A-f8plan-refusal-stops; #12867 C-a: 305 -> 308, P-f8-after-dr1-before-c2, P-f8-recovery-pin-passed, P-f8-refusal-stops; fix round 4 (#12867 J-a): 303 -> 305, A-bound-before-apply and A-bound-refusal-stops; measured 2026-12-08 (#12867 J-a review D1: 304 -> 303, Q-r10-refusal deleted with the TOCTOU R10 re-check); 2026-12-07 (#12867 J-a: 296 -> 304, the DR-1/R10/C2 plan and TOCTOU rows and S9-R6; 2026-11-30 #12942): the literal number of control checks (never derived from the output)

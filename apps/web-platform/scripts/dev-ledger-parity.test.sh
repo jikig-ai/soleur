@@ -97,9 +97,29 @@ assert_fixture_dir() {
   esac
 }
 
+# TWO HALVES, side by side: Guards 1 and 2 with their wiring (this process), Guards 3 and 4 (a second run of
+# this file). They share no state: each builds its own fixture in its own temp dir. The second half leaves its
+# counts on descriptor 9 and never exits 0, so one half alone is never a passing run; the case floor and
+# the one-verdict-per-case check at the end count both.
+IS_HALF2="${DLP_HALF2:-}"
+unset DLP_HALF2
+HALF2_PID=""
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+# shellcheck disable=SC2329  # invoked by the EXIT trap
+suite_exit() {
+  if [[ -n "$HALF2_PID" ]]; then kill "$HALF2_PID" 2>/dev/null || true; wait "$HALF2_PID" 2>/dev/null || true; fi
+  rm -rf "$tmp"
+}
+trap suite_exit EXIT
 assert_fixture_dir "$tmp"
+if [[ -z "$IS_HALF2" ]]; then
+  mkdir "$tmp/half2"
+  DLP_HALF2=1 TMPDIR="$tmp/half2" bash "${BASH_SOURCE[0]}" > "$tmp/half2.out" 2>&1 9> "$tmp/half2.tally" &
+  HALF2_PID=$!
+fi
+# The fixture repositories are thrown away: no automatic gc after a fetch, commit or push, and no fsync.
+printf '[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n[receive]\n\tautogc = false\n[core]\n\tfsync = none\n[pack]\n\tthreads = 1\n' > "$tmp/gitconfig"
+export GIT_CONFIG_GLOBAL="$tmp/gitconfig"
 
 GUARD="$tmp/guard.sh"
 cp "$GUARD_SRC" "$GUARD"
@@ -477,6 +497,19 @@ heal_origin() { git -C "$WORK" remote set-url origin "$ORIGIN_URL"; }
 # AC7 snapshot: the checkout's git config and shallow state must never change.
 git_state() { { cat "$WORK/.git/config"; printf -- '--shallow--\n'; cat "$WORK/.git/shallow" 2>/dev/null || true; } | git hash-object --stdin; }
 
+tip_of() { git -C "$ORIGIN" rev-parse "refs/heads/$1"; }
+hours_ago() { printf '%s' "$(( $(date +%s) - $1 * 3600 - 60 ))"; }
+file_mutant() {  # $1 = source file, $2 = out file, $3 = python snippet transforming `s`
+  python3 - "$1" "$2" "$3" <<'PY'
+import sys
+s = open(sys.argv[1]).read()
+exec(sys.argv[3])
+open(sys.argv[2], "w").write(s)
+PY
+  if cmp -s "$1" "$2"; then printf 'FATAL: mutation of %s did not land\n' "$1" >&2; exit 1; fi
+}
+
+if [[ -z "$IS_HALF2" ]]; then  # the first half, to its `else` above Guard 3 (not indented)
 echo "== Guard 1: check =="
 
 # ----------------------------------------------------------------------
@@ -1397,8 +1430,6 @@ fi
 
 echo "== Guard 2b: closed-PR ownership (PR-state lookup, commit-bound, fail-closed) =="
 
-tip_of() { git -C "$ORIGIN" rev-parse "refs/heads/$1"; }
-hours_ago() { printf '%s' "$(( $(date +%s) - $1 * 3600 - 60 ))"; }
 # field <n> — the n-th tab field of $out (1-based).
 field() { cut -f "$1" <<<"$out"; }
 
@@ -1921,7 +1952,7 @@ echo "== Guard 2: the drift-probe step, extracted from action.yml =="
 PROBE="$tmp/probe.sh"
 python3 - "$ACTION" "$PROBE" <<'PY'
 import sys, yaml
-doc = yaml.safe_load(open(sys.argv[1]))
+doc = yaml.load(open(sys.argv[1]), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
 steps = [s for s in doc["runs"]["steps"] if s.get("id") == "probe"]
 assert len(steps) == 1, "expected exactly one step with id: probe"
 open(sys.argv[2], "w").write(steps[0]["run"])
@@ -2355,7 +2386,7 @@ echo "G2-P-wiring: the probe step carries CLASSIFIER_GH_TOKEN from inputs.github
 CASES=$((CASES + 1))
 pw_env=$(python3 - "$ACTION" <<'PY2'
 import sys, yaml
-doc = yaml.safe_load(open(sys.argv[1]))
+doc = yaml.load(open(sys.argv[1]), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
 st = [s for s in doc["runs"]["steps"] if s.get("id") == "probe"][0]
 env = st.get("env") or {}
 bad = []
@@ -2378,7 +2409,7 @@ k, t = (int(x) for x in sys.argv[3].split())
 need = 60 + 120 + k + t + 60
 bad, sites = [], 0
 for path in sys.argv[1:3]:
-    doc = yaml.safe_load(open(path))
+    doc = yaml.load(open(path), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
     for jn, job in (doc.get("jobs") or {}).items():
         if any(s.get("uses") == "./.github/actions/dev-migration-drift-probe" for s in job.get("steps") or []):
             sites += 1
@@ -2398,7 +2429,7 @@ echo "== Wiring: tenant-integration.yml and action.yml =="
 wf_static() {
   python3 - "$1" <<'PY'
 import sys, yaml
-doc = yaml.safe_load(open(sys.argv[1]))
+doc = yaml.load(open(sys.argv[1]), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
 jobs = doc["jobs"]
 bad = []
 dc, hv = jobs["detect-changes"], jobs["tenant-integration"]
@@ -2536,7 +2567,7 @@ probe_wiring() {
 import sys, yaml
 bad, sites = [], 0
 for path in sys.argv[1:3]:
-    doc = yaml.safe_load(open(path))
+    doc = yaml.load(open(path), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
     top = doc.get("permissions") or {}
     for jname, job in (doc.get("jobs") or {}).items():
         perms = job.get("permissions", top) or {}
@@ -2553,15 +2584,6 @@ if sites != 3:
     bad.append(f"expected 3 probe call sites, parsed {sites}")
 print("\n".join(bad))
 PY
-}
-file_mutant() {  # $1 = source file, $2 = out file, $3 = python snippet transforming `s`
-  python3 - "$1" "$2" "$3" <<'PY'
-import sys
-s = open(sys.argv[1]).read()
-exec(sys.argv[3])
-open(sys.argv[2], "w").write(s)
-PY
-  if cmp -s "$1" "$2"; then printf 'FATAL: mutation of %s did not land\n' "$1" >&2; exit 1; fi
 }
 
 # ----------------------------------------------------------------------
@@ -2615,7 +2637,7 @@ if [[ -n "$r1" && -n "$r2" ]]; then pass "the cron's wiring is pinned too"; else
 extract_step() {  # $1 = job, $2 = step name or id:<id>, $3 = out file
   python3 - "$WF" "$1" "$2" "$3" <<'PY'
 import sys, yaml
-doc = yaml.safe_load(open(sys.argv[1]))
+doc = yaml.load(open(sys.argv[1]), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
 key = sys.argv[3]
 steps = doc["jobs"][sys.argv[2]]["steps"]
 if key.startswith("id:"):
@@ -2792,6 +2814,7 @@ else
   fail "expected --help to print both formats; got rc=$rc out=$out"
 fi
 
+else  # the second half
 echo "== Guard 3: dev-ledger-reconcile.sh (the one writer) =="
 
 # The writer runs as a COPY beside a guard copy (it sources the guard from its own
@@ -3935,6 +3958,7 @@ destructive|ALTER TABLE t DROP COLUMN c;
 destructive|TRUNCATE t;
 destructive|DELETE FROM t;
 destructive|UPDATE t SET a = 1;
+backslash|SELECT 'a\\b';
 TABLE
 mapfile -t SCF < <(find "$SC" -name '*.down.sql' | LC_ALL=C sort)
 set +e
@@ -3984,7 +4008,7 @@ CASES=$((CASES + 1))
 w_sites=$(psql_sites "$WRITER_SRC")
 y_psql=$(python3 - "$REPO_ROOT/.github/workflows/dev-ledger-reconcile.yml" <<'PY2'
 import re, sys, yaml
-doc = yaml.safe_load(open(sys.argv[1]))
+doc = yaml.load(open(sys.argv[1]), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
 bad, doppler = [], []
 for jn, job in (doc.get("jobs") or {}).items():
     for st in job.get("steps") or []:
@@ -4164,7 +4188,7 @@ rw_static() {
   python3 - "$1" "$2" "$GUARD_SRC" <<'PY'
 import re, sys, yaml
 try:
-    doc = yaml.safe_load(open(sys.argv[1])) or {}
+    doc = yaml.load(open(sys.argv[1]), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)) or {}
 except Exception as e:
     print(f"unparseable: {type(e).__name__}"); sys.exit(0)
 check, bad = sys.argv[2], []
@@ -4532,7 +4556,7 @@ if [[ -n "$r1" && -n "$r2" ]]; then pass "the issue the workflow files is the is
 RSTEP="$tmp/rw-reconcile-step.sh"
 python3 - "$RW" "$RSTEP" <<'PY'
 import sys, yaml
-doc = yaml.safe_load(open(sys.argv[1]))
+doc = yaml.load(open(sys.argv[1]), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
 got = [s for s in doc["jobs"]["reconcile"]["steps"] if s.get("id") == "reconcile"]
 assert len(got) == 1, "expected exactly one step with id: reconcile"
 open(sys.argv[2], "w").write(got[0]["run"])
@@ -4645,7 +4669,7 @@ fi
 DSTEP="$tmp/rw-doppler-step.sh"
 python3 - "$RW" "$DSTEP" <<'PY'
 import sys, yaml
-doc = yaml.safe_load(open(sys.argv[1]))
+doc = yaml.load(open(sys.argv[1]), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
 got = [s for s in doc["jobs"]["reconcile"]["steps"] if s.get("id") == "doppler_dev"]
 assert len(got) == 1
 open(sys.argv[2], "w").write(got[0]["run"])
@@ -4671,7 +4695,7 @@ if [[ "$dres" == "011111" ]]; then pass "only a dev config with a parseable name
 extract_rw() {  # <job> <step-id> <out>
   python3 - "$RW" "$1" "$2" "$3" <<'PY'
 import sys, yaml
-doc = yaml.safe_load(open(sys.argv[1]))
+doc = yaml.load(open(sys.argv[1]), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
 got = [s for s in doc["jobs"][sys.argv[2]]["steps"] if s.get("id") == sys.argv[3]]
 assert len(got) == 1, f"no step {sys.argv[3]}"
 open(sys.argv[4], "w").write(got[0]["run"])
@@ -4722,6 +4746,21 @@ if [[ "$r1$rc" == "00" ]] && grep -qxF 'gh POST issue title=[ci/dev-ledger-recon
 else
   fail "issue step: rc=$r1/$rc l1=[$l1] i1=[$i1] l2=[$l2] i2=[$i2]"
 fi
+
+printf '%s %s %s\n' "$PASS" "$FAIL" "$CASES" >&9
+exit 43
+fi
+
+half2_rc=0
+wait "$HALF2_PID" || half2_rc=$?
+HALF2_PID=""
+cat "$tmp/half2.out"
+half2_counts=$(cat "$tmp/half2.tally" 2>/dev/null || true)
+if [[ "$half2_rc" -ne 43 || ! "$half2_counts" =~ ^([0-9]+)\ ([0-9]+)\ ([0-9]+)$ ]]; then
+  printf 'FATAL: Guards 3 and 4 did not run to their end (rc=%s, counts=[%s])\n' "$half2_rc" "$half2_counts" >&2
+  exit 1
+fi
+PASS=$((PASS + BASH_REMATCH[1])); FAIL=$((FAIL + BASH_REMATCH[2])); CASES=$((CASES + BASH_REMATCH[3]))
 
 # ----------------------------------------------------------------------
 # Vacuity floor: reported via printf + exit, never through fail(). The bound

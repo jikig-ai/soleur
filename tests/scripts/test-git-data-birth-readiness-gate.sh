@@ -214,10 +214,16 @@ pass() { passes=$((passes + 1)); printf '  ok   %s\n' "$1"; }
 # The ledger length is asserted against the counter too: deleting just the append leaves an
 # accurate FAIL line printed and rc=0 (measured on the sibling suite).
 FAILURES=()
+_PROBING=""   # set while a *_self_test drives fail() on purpose; its records are unwound
 fail() {
   FAILURES+=("$1")
   fails=$((fails + 1))
   printf '  FAIL %s\n' "$1"; printf '       rc=%s\n' "${2:-?}"; printf '       out=%s\n' "${3:-}"
+  # A harness mutant (mutate_suite) needs one failure: stop there. A self-test's deliberate failure does not count.
+  if [[ -n "${SOLEUR_RUNG2_SUITE_MUTANT:-}" && "$BASH_SUBSHELL" -eq 0 && -z "${_PROBING:-}" ]]; then
+    printf '\n=== %d passed, %d failed ===\n\n' "$passes" "$fails"
+    exit 1
+  fi
 }
 
 # shellcheck source=/dev/null
@@ -1498,10 +1504,12 @@ _am_self_test() {
   # reject. Costs one extra gate call (~1s) on a path that runs once.
   local _probe_out _probe_rc
   _probe_out="$(git_data_authorization_map_gate "$_d/cloud-init-git-data.yml" 2>&1)"; _probe_rc=$?
+  _PROBING=1
   _am "selftest-must-pass" 0 "pairwise-distinct" "$_d" >/dev/null 2>&1
   local _after_pass="$passes"
   _am "selftest-must-fail" 99 "a needle that cannot appear anywhere" "$_d" >/dev/null 2>&1
   local _after_fail="$fails"
+  _PROBING=""
   passes="$_p"; fails="$_f"; FAILURES=("${FAILURES[@]:0:$_n}")
   if [[ "$_after_pass" -ne $((_p + 1)) ]]; then
     printf '  FAIL _am SELF-TEST: the accept branch did not record a pass — every _am arm is vacuous.\n'
@@ -2163,6 +2171,7 @@ _er_self_test() {
   local _k
   for _k in "${!_FAM[@]}"; do _FAM_SAVE[$_k]="${_FAM[$_k]}"; done
 
+  _PROBING=1
   _FAM[__selftest]=1
   # Output is suppressed: this drives fail() deliberately, and a FAIL line in the transcript
   # that the unwind then erases from the counters is a transcript that disagrees with itself.
@@ -2172,6 +2181,7 @@ _er_self_test() {
   local _p2=$passes _f2=$fails _l2=${#FAILURES[@]}
 
   # Unwind.
+  _PROBING=""
   passes=$_p0; fails=$_f0
   while [[ "${#FAILURES[@]}" -gt "$_l0" ]]; do unset "FAILURES[$(( ${#FAILURES[@]} - 1 ))]"; done
   FAILURES=("${FAILURES[@]+"${FAILURES[@]}"}")
@@ -3281,8 +3291,10 @@ _il_chk() {
 # observation is reported through an ordinary row, so the M0d harness row below sees it go red.
 _il_chk_self_test() {
   local _p0=$passes _f0=$fails _l0=${#FAILURES[@]} _f1 _l1
+  _PROBING=1
   _il_chk "__selftest" 0 "PASS" "$_il_dir/selftest-bad.tf" >/dev/null 2>&1
   _f1=$fails; _l1=${#FAILURES[@]}
+  _PROBING=""
   passes=$_p0; fails=$_f0
   while [[ "${#FAILURES[@]}" -gt "$_l0" ]]; do unset "FAILURES[$(( ${#FAILURES[@]} - 1 ))]"; done
   FAILURES=("${FAILURES[@]+"${FAILURES[@]}"}")
