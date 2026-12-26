@@ -34,10 +34,10 @@ The broker gets a third answer. Today its hook either attaches the session's tok
 
 **Rulings.** Every fork is ruled. The index is `knowledge-base/project/specs/feat-one-shot-11637-pr3e-broker-read-surface/decision-challenges.md`. The full text is beside it in `rulings/`: `cto-plan-ruling.md` (E1 to E17, M1 to M4) and `cto-plan-ruling-round2.md` (N1 to N13) and `cto-plan-ruling-round3.md` (O1 to O6); `clo-plan-ruling.md` (L1 to L14), `clo-plan-ruling-round2.md` (K1 to K6), `-round3.md` (K7, K8) and `-round4.md` (K9 to K13); `cpo-plan-ruling.md` (P1 to P6, C1 to C10) and `cpo-plan-ruling-round2.md` (Q1 to Q8) and `-round3.md` (Q9 to Q12). A later round wins over an earlier one. This plan cites ruling ids and does not repeat them. **The implementer reads all ten files before Phase 1.**
 
-**Dependencies.** Both are in another session. Building starts now; merging waits for both (Phase 9).
+**Dependencies.** Both are in another session. Building starts now; merging waits for the first. The owner lifted the second for the merge on 2026-12-26 (Phase 9).
 
 1. **#14744** (issue #14571) repairs the `session-rows` job of `egress-chain-measure.yml`. The workflow's last green run is of 2026-12-17: since #14324 the harness stub no longer matches the mint's signature, so no chain starts. This PR's live rows need the fix, and this PR does not edit the stub.
-2. **#14436** moves iron-proxy off v0.56.0. On 2026-12-26 it had no branch or PR.
+2. **#14436** moves iron-proxy off v0.56.0. On 2026-12-26 its session held it: the newest release, v0.65.0, still has fixable critical and high CVEs. It now blocks any flag-on in production, not this merge (`rulings/cto-pin-hold-ruling.md`, `rulings/clo-pin-hold-ruling.md`).
 
 ## Research Insights
 
@@ -233,7 +233,7 @@ Tests come first in every phase (`cq-write-failing-tests-before`). One commit se
 - `memory-peak-container.mjs` holds its own copy of the `inject`-mode config and of the handshake. Change both, or the measurement job keeps testing the retired design.
 - Each path pattern is added in the commit that adds its route: names here, ids in Phase 3, LFS in Phase 5. The drift test derives its routes from the core.
 - When the phase ends and #14436 has not landed, run the Guard 1 cases in a throwaway probe on an official newer release (K4: recorded sha256, scratch directory only, local stubs, random decoys, nothing committed). The result counts for no gate.
-- Write the Guard 1 session rows here. They are the first run of this PR's renderer, hook and adapter against the real binary, and Phase 7 does not start until they pass on the current pin. The Phase 9 run on the new pin decides the merge.
+- Write the Guard 1 session rows here. They are the first run of this PR's renderer, hook and adapter against the real binary, and Phase 7 does not start until they pass on the current pin. The Phase 9 run on the final head decides the merge.
 
 ### Phase 3: forward (E1 to E4) and own id (E8)
 
@@ -290,16 +290,16 @@ Tests come first in every phase (`cq-write-failing-tests-before`). One commit se
 - ADR-325 amendment and C4 edges (see `## Architecture Decision (ADR/C4)`).
 - Update `credential-broker-alerts.md` where it describes refused reads and child lines, with the 401 query.
 
-### Phase 9: prove on the new iron-proxy, attest, merge
+### Phase 9: prove on the pinned iron-proxy, attest, merge
 
-1. #14744 and #14436 are on main, and main is merged into this branch. The rendered rules then keep every field #14436 added.
-2. The probe has one row per path pattern, per Guard 1 case, for the empty-`paths` behaviour and for the upgrade case. With the rows written in Phases 2 to 6, it runs on the new pin. Runs on the old pin do not count.
+1. #14744 is on main, main is merged into this branch, and main still pins v0.56.0. If the re-pin of #14436 reaches main first, the earlier order applies again.
+2. The probe has one row per path pattern, per Guard 1 case, for the empty-`paths` behaviour and for the upgrade case. With the rows written in Phases 2 to 6, it runs on the version main pins. The re-pin runs them again on its own version.
 3. `egress-chain-measure.yml` finishes `success` on the final head with every expected row run. A cancelled, skipped or partial run does not count.
 4. The full code review runs on that head, and every finding is fixed; then step 3 again. Review fixes after the attestation would re-open it.
-5. The CLO runs the full re-screen on that head and commits `knowledge-base/legal/audits/<YYYY-MM>-counsel-review-11637-pr3e.md` with its three `later_review` pointers (L13). The B-9 rows already in the workflow (`hook-killed-latch`, `hook-hung-watchdog`, `channel-timeout`, `hook-refuses-client-cert`) must have passed on the new pin with no credentialed request upstream (K12). It answers pr3b1 trigger 2, pr3b2 trigger 1 and pr3c trigger 1. That commit makes a new head, and the workflow runs again on it, because the PR as a whole touches its paths. That run must also be green. After the attested head, only commits that carry the attestation and its pointers are allowed (L13). If main must be merged after that and changes no attested file, one dated line in the attestation is enough (K12).
+5. The CLO runs the full re-screen on that head and commits `knowledge-base/legal/audits/<YYYY-MM>-counsel-review-11637-pr3e.md` with its three `later_review` pointers (L13). The B-9 rows already in the workflow (`hook-killed-latch`, `hook-hung-watchdog`, `channel-timeout`, `hook-refuses-client-cert`) must have passed on the pinned version with no credentialed request upstream (K12). It answers pr3b1 trigger 2, pr3b2 trigger 1 and pr3c trigger 1. That commit makes a new head, and the workflow runs again on it, because the PR as a whole touches its paths. That run must also be green. After the attested head, only commits that carry the attestation and its pointers are allowed (L13). If main must be merged after that and changes no attested file, one dated line in the attestation is enough (K12).
 6. Mark ready and merge. The PR body uses `Ref` for #11637, #13946 and #13618, and `Closes #13871`.
 
-If a Guard 1 probe row fails on the new binary, keep `inject` mode and add the adapter check named in E7's flip condition. That is a CTO fallback already ruled, not a new decision; the CLO re-reads L5.
+If a Guard 1 probe row fails on the pinned binary, or later on the re-pinned one (then in the PR of #14436), keep `inject` mode and add the adapter check named in E7's flip condition. That is a CTO fallback already ruled, not a new decision; the CLO re-reads L5.
 
 ## Guard Contract
 
@@ -349,7 +349,7 @@ If a Guard 1 probe row fails on the new binary, keep `inject` mode and add the a
 | 3 | Render an empty `paths` list | throw test, and the probe row for empty paths |
 | 4 | Two repositories, rules built for the first only | two-repository case |
 | 5 | The derived route set is empty | the test's own floor |
-| 6 | A rule loses a field #14436 added (`require_tls`) | render test, written after that merge |
+| 6 | A rule loses a field #14436 added (`require_tls`) | moved to #14436, which adds the field and keeps these path rules |
 | 7 | A foreign id, `0<id>`, or a PATCH on the own id injects | `classify.test.ts` |
 | 8 | `repositoryCaseTarget` lowercases the whole path or the query | `egress-policy.test.ts` |
 | 9 | A cross-repository compare injects | conformance row |
@@ -508,7 +508,7 @@ No new server module is needed, so the closure list (28) and the iron-proxy file
 | 7 | "the full CLO re-screen" [brief] | Phases 8, 9 | mapped |
 | 8 | "the B-11 internal notice (s.1.1, s.1.4)" [brief] | Phase 8 | mapped |
 | 9 | "DPIA memo section 15 item 10 (fork-network condition)" [brief] | Phase 8 | mapped |
-| 10 | "Prove the path rules on the new version, and do not merge before that update is on main" [brief] | Phase 9 | mapped |
+| 10 | "Prove the path rules on the new version, and do not merge before that update is on main" [brief] | Phase 9 | changed by the owner on 2026-12-26: merge on v0.56.0, prove the new version before flag-on |
 | 11 | "The broker flag stays off everywhere" [brief] | AC 18 | mapped |
 | 12 | "Use Ref, not Closes, for #11637, #13946 and #13618" [brief] | Phase 9 step 6 | mapped |
 | 13 | "decide whether those hosts join the brokerLive allow set" [issue #13946 comment] | Phase 5 | mapped |
@@ -522,7 +522,7 @@ Each file entry above cites its ask or says why it is inferred. Mechanisms no as
 - Subsystems touched: 5: `apps/web-platform/server`, `apps/web-platform/infra` with the Dockerfile, `apps/web-platform/test`, `knowledge-base/legal`, `knowledge-base/engineering`
 - Planned files: about 60 | Estimated changed lines: above 800
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
-- Recommendation: single PR, against the thresholds. The operator asked for one PR, and the CLO re-screens one surface (E16). If #14436 stalls, Phases 1 and 4 can ship alone.
+- Recommendation: single PR, against the thresholds. The operator asked for one PR, and the CLO re-screens one surface (E16). The split for a stalled #14436 is not used (CTO, 2026-12-26).
 
 ## Architecture Decision (ADR/C4)
 
@@ -635,8 +635,8 @@ CI runs the full battery. During work, run the edited suites plus, by hand, `inf
 
 | Risk | Mitigation |
 |---|---|
-| `replace` mode behaves differently in the shipped binary | Early throwaway probe after Phase 2; probe and session rows on the new pin before merge; ruled fallback in E7 |
-| #14744 or #14436 stalls | Everything but the live rows can be built; Phases 1 and 4 can ship alone (E16) |
+| `replace` mode behaves differently in the shipped binary | Early throwaway probe after Phase 2; probe and session rows on the pinned version before merge, and on any new pin before that pin merges; ruled fallback in E7 |
+| #14744 or #14436 stalls | #14744 landed. #14436 stalled: the owner lifted it for the merge, and it blocks flag-on (#13946) |
 | #14436 changes `egress-chain.ts`, the probe or the workflow | Merge main in Phase 0 and again in Phase 9; do not edit pin files |
 | `lfs-get` fails in the real sandbox, where `.git` writes are not measured | The session row; the sentence is withheld and the CTO re-rules O2 |
 | A green harness that models the old behaviour | M4 comes in Phase 2, before any forward row |
@@ -704,7 +704,7 @@ CPO, 2026-12-26: approved with C1 to C10, amended by Q1 to Q12. Corrected in rev
 ### Pre-merge (PR)
 
 1. [ ] Conformance rows show `forward` for off-allowlist GET and HEAD on the three hosts, for repository-less ones on `github.com` and `api.github.com` (not `codeload`), and for upload-pack POST (identity and gzip), in the core and iron-proxy harnesses; the Cloudflare harness rejects each. Writes, pushes, GraphQL and off-allowlist LFS keep today's reason and subreason.
-2. [ ] On the new iron-proxy binary, session rows (CI only) and probe rows show no token upstream for every Guard 1 forward case and the token present for both `inject` formats.
+2. [ ] On the pinned iron-proxy binary, session rows (CI only) and probe rows show no token upstream for every Guard 1 forward case and the token present for both `inject` formats.
 3. [ ] Every guard row above was seen red once. The PR lists each row with the test that went red.
 4. [ ] A handler test, a session row and the conformance rows each show no token and no stand-in upstream on a forward.
 5. [ ] `gh api --paginate` over an own-repository list returns every page in a session row; foreign, leading-zero and non-GET id requests do not get the token.
@@ -718,7 +718,7 @@ CPO, 2026-12-26: approved with C1 to C10, amended by Q1 to Q12. Corrected in rev
 13. [ ] The B-11 notice still says `notice_version: "b11-v1"` and carries the CLO's s.1.1, s.1.2 and s.1.4 text; the memo has the four markers and section 17; item 10's marker states the fork-network condition. A real nested audit line yields host, status and method, and nothing else.
 14. [ ] `git diff --name-only origin/main...HEAD` lists no file from the "Must not change" list.
 15. [ ] ADR-325's amendment and the C4 edits are in the PR, and the C4 tests pass.
-16. [ ] (Process gate) #14744 and #14436 are merged on main and contained in this branch, and this exits 0: `F=apps/web-platform/infra/iron-proxy-image.provenance.md; grep -q 'mirror_tag' "$F" && ! grep -qE 'mirror_tag \| .v0\.56\.0' "$F"`
+16. [ ] (Process gate) #14744 is merged on main and contained in this branch, main still pins v0.56.0, and `egress-chain-measure.yml` is green on the final head with every row run. #14436 blocks flag-on instead (owner, 2026-12-26).
 17. [ ] `egress-chain-measure.yml` concluded `success` on the reviewed head, and the PR body cites the run.
 18. [ ] The CLO attestation is signed on the final head, with its three `later_review` pointers. It re-reads that the flag is off in Flagsmith and Doppler (dev and prd) and that the PA-43 tables are empty.
 19. [ ] The PR body uses `Ref` for #11637, #13946 and #13618 and names the web-access-off exception, with the npm registry host, Actions logs and the GraphQL commands.

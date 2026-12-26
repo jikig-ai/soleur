@@ -44,8 +44,13 @@ cto_spawns=2 (Git LFS lock listing; batch ruling on the review), 2026-12-26
 ## Review state (2026-12-26)
 
 - Panel at `3879433913`, fix round 1 read up to `6f6ae041fa` (14 seats, no P1). Its fixes are `2eab8a5d49` to `e956ea53b8`.
-- The single verification pass waits until #14744 and #14436 are on main and merged here, because the `require_tls` test and the
-  `session-rows.ts` merge still change code, and a fix after that pass escalates. `emit-review-trailer.sh --fix-round` runs after
-  that pass: before it, the range would name commits no seat has read.
-- #14744 conflicts only in `session-rows.ts`: keep both sides' blocks (`withLogLines`, the stub data).
+- #14436 is held by its session: no published release meets the CVE bar. On 2026-12-26 the owner answered "yes" to merging on
+  v0.56.0 with the flag off, the proof on the new version becoming a condition for flag-on (`decision-challenges.md`). This
+  replaces the merge order under "Decisions" and the first constraint above, for the merge only.
+- Order now: this change, green CI and measurement on the final head, the single verification pass, the attestation of the
+  round (`emit-review-trailer.sh --fix-round`), local checks, QA, CLO attestation, merge. If the re-pin reaches main first,
+  the old order applies again.
+- #14744 is on main and merged here (`ddf7db9d36`).
 - Drafts in the run directory (not committed): `pr-body-draft.md`, `comment-13946-draft.md`.
+
+cto_spawns note: the pin-hold ruling resumed the existing CTO agent; no new spawn.

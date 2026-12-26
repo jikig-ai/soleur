@@ -66,7 +66,7 @@ Plan: `knowledge-base/project/plans/2026-12-26-feat-credential-broker-pr3e-read-
 
 ## 9. Prove, attest, merge
 
-- [ ] 9.1 #14744 and #14436 on main; merge main; pin check passes
+- [x] 9.1 #14744 on main; main merged; main still pins v0.56.0 (the owner lifted #14436 for the merge, 2026-12-26)
 - [ ] 9.2 `egress-chain-measure.yml` green on the final head, every row run
 - [ ] 9.3 Full code review, fixes, workflow green again
 - [ ] 9.4 CLO re-screen and attestation with three pointers; workflow green on the last head

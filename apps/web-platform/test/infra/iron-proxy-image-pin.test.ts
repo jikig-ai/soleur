@@ -19,7 +19,7 @@ import { parse as parseYaml } from "yaml";
 // Guard 3: A-5 scope (only reviewed files name the image or its digest before PR-3). The plan's
 // root-list design for Guard 3 is superseded by the closed allowlist below; see
 // knowledge-base/project/learnings/2026-12-01-a-no-reference-guard-must-be-a-closed-allowlist-not-a-root-list.md.
-// Guard 4: spike-measured digest equals the production pin (drift between two literals).
+// Guard 4: the digest the probe and session rows last ran on equals the production pin (drift between two literals).
 // Guard 3 shells out to `git grep` over the tracked tree; nothing touches the network.
 
 /** Escape every RegExp metacharacter (backslash included) so a fixture value matches only itself. */
@@ -2088,16 +2088,32 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
   }, 60_000);
 });
 
-// Historical spike measurement pin (retired in PR-3d3a, #11637 / #13946; archived results:
-// knowledge-base/project/specs/archive/20261110-211546-feat-agent-runtime-sandbox-eval/injector-spike-results.md).
-const HISTORICAL_SPIKE_UPSTREAM_REPO = "docker.io/ironsh/iron-proxy";
-const HISTORICAL_SPIKE_DIGEST = "sha256:727da0cc35a6d73ed2913a38d56c4b9b4476c075149492e4fbf75552e83361ff";
+// The image every probe and session row last passed on, and the run that shows it (CTO, 2026-12-26: PR-3e of #11637 is proven on
+// the pinned version only). The test compares the literals; it cannot read the run, so whoever re-pins reads its conclusion.
+const MEASURED = {
+  upstreamRepo: "docker.io/ironsh/iron-proxy",
+  digest: "sha256:727da0cc35a6d73ed2913a38d56c4b9b4476c075149492e4fbf75552e83361ff",
+  run: "https://github.com/jikig-ai/soleur/actions/runs/52001186228",
+} as const;
 
-describe("Guard 4 — spike-measured digest equals the production pin", () => {
-  it("the production pin matches the retired spike's measured upstream_repo and digest literal", () => {
+describe("Guard 4 — the measured digest equals the production pin", () => {
+  it("the production pin is the image the probe and session rows ran on", () => {
     const pin = parsePin(read(SIDECAR));
-    expect(pin.upstream_repo).toBe(HISTORICAL_SPIKE_UPSTREAM_REPO);
-    expect(pin.digest).toBe(HISTORICAL_SPIKE_DIGEST);
+    const remedy = `re-pin: run every probe and session row on this binary (egress-chain-measure.yml), then update digest and run id (last run: ${MEASURED.run})`;
+    expect(pin.upstream_repo, remedy).toBe(MEASURED.upstreamRepo);
+    expect(pin.digest, remedy).toBe(MEASURED.digest);
+  });
+
+  it("a pull request that changes the pin starts the measurement", () => {
+    const wf = parseYaml(read(MEASURE_WF)) as { on: { pull_request: { paths: string[] } } };
+    expect(wf.on.pull_request.paths).toEqual(
+      expect.arrayContaining([
+        "apps/web-platform/infra/iron-proxy-image.provenance.md",
+        "apps/web-platform/infra/fetch-iron-proxy-binary.sh",
+        "apps/web-platform/infra/iron-proxy-cosign.env",
+        "apps/web-platform/Dockerfile",
+      ]),
+    );
   });
 });
 

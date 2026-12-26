@@ -31,7 +31,7 @@ taken back. Paths are under `apps/web-platform/test/`. AC 3 asks for this list i
 | 7 (no rule), 9 (name) | `credential-broker/conformance/run.test.ts` |
 | 8 | `credential-broker/egress-policy.test.ts`, the canonical path |
 | 10 (LFS path missing from the rules) | `credential-broker/conformance/run.test.ts`, iron-proxy harness |
-| 6 | Open: `require_tls` is written after #14436 is on main |
+| 6 | Moved to #14436 (CTO, 2026-12-26): it adds `require_tls` and must keep the path rules of this PR |
 
 ## Guard 3: the verdict freeze
 
@@ -73,6 +73,7 @@ taken back. Paths are under `apps/web-platform/test/`. AC 3 asks for this list i
 | No token, owner or repository name in a revoke report, a breadcrumb, the dead-chain line or the dispatcher's `web-egress*` lines (fix round 1) | 7 of 7 | `egress-chain.test.ts` "a revoke that fails is reported without the token" and its `afterEach`; `cc-dispatcher-real-factory.test.ts` "the forwarder's own line" |
 | `rejectWithFault`: a throwing sink changes no answer, every refusal reports, a passthrough never goes upstream (fix round 1) | 4 of 4 | `egress-adapters/iron-proxy/handler.test.ts` |
 | A text that recommends a `gh` command outside the allowed groups (fix round 1) | 1 of 1 | `credential-broker/vend-agent-text.test.ts` "a `gh` command that needs GraphQL is named ..." |
+| A new injector pin must be measured: the digest the rows ran on equals the pin, and a pull request that changes the pin starts the measurement (CTO, 2026-12-26) | 2 of 2 | `infra/iron-proxy-image-pin.test.ts` "Guard 4" |
 
 The LFS battery ran again on 2026-12-26 after the host restarted. One mutation survived (the reply shape of a request refused at
 the host check); a test was added and it is red now. In the text battery the inbox titles survived in the same way, and got the test named above.
