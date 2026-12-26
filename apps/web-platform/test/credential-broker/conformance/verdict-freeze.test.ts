@@ -46,8 +46,8 @@ const PR3E_CHANGES: Readonly<Record<string, Change>> = Object.freeze({
 /** The rows PR-3e adds: they have no earlier verdict. */
 const NEW_ROWS: readonly string[] = [
   ...["40f", "40g", "40h"],
-  ...["50a", "50b", "50c", "50d", "50e", "50f", "50g", "50h", "50i", "50j", "50k", "50l"],
-  ...["50m", "50n", "50o", "50p", "50q", "50r", "50s", "50t", "50u", "50v", "50w", "50x"],
+  ...["55a", "55b", "55c", "55d", "55e", "55f", "55g", "55h", "55i", "55j", "55k", "55l"],
+  ...["55m", "55n", "55o", "55p", "55q", "55r", "55s", "55t", "55u", "55v", "55w", "55x"],
   ...["51a", "51b", "51c", "51d", "51e", "51f", "52a", "52b", "52c"],
   ...["53a", "53b", "53c", "53d", "53e", "53f", "53g", "53h", "53i", "53j", "53k"],
   ...["23d", "54a", "54b", "54c", "54d", "54e", "54f"],
@@ -134,7 +134,7 @@ describe("every changed conformance verdict is listed (CLO L1, L13; PR-3e Guard 
     it("a dropped row, a row in no list, a new row that is gone", () => {
       expect(drift(CASES.filter((r) => r.id !== "45a"))).toEqual(["45a: missing"]);
       expect(drift([...CASES, { ...CASES[0], id: "99z" }])).toEqual(["99z: in no list"]);
-      expect(drift(CASES.filter((r) => r.id !== "50a"))).toEqual(["50a: listed as new, but frozen or absent"]);
+      expect(drift(CASES.filter((r) => r.id !== "55a"))).toEqual(["55a: listed as new, but frozen or absent"]);
     });
 
     it("an allowance whose verdict did not change, and one with a false old verdict", () => {
