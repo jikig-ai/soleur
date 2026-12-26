@@ -43,3 +43,14 @@
 - The live-database file keeps 38 cases: the new sweep and erasure row extends the AC-A18 case, so the floor in `rls-authz-fuzz.yml` stays exact without a workflow edit.
 - #13946 has the pre-flag-on items: https://github.com/jikig-ai/soleur/issues/13946#issuecomment-8097074492. #13618 has the string list: https://github.com/jikig-ai/soleur/issues/13618#issuecomment-8096017681
 - `b11-v1` sweep: the GDPR Policy and DPD pointers stay as L11 says (#13946); the other `docs/legal` hits are "such as" examples; test files use it as a fixture value.
+
+## Review Phase
+
+- **Panel (16 seats, single-user-incident tier) on `280640b278`:** 0 P1; every P2 fixed or ruled.
+- **Fix round 1 (`b5af5fb01e`):** 15 seats returned, P3 only. **Verification pass (`72637f3ecc`):** 0 P1, 0 P2, 3 P3, all wording. **Escalated round (`d388d47a1c`, merged with main as `c096e6ed01`):** 9 of 9 seats, no finding.
+- **Tests on the reviewed code:** 91 files, 4230 tests, type check and eslint clean. The last fix changed comments and records only; its two suites pass (198).
+- **Guard battery subset** (`--only '^G1-((CV|VC)[0-9]+|F6|D4|KU2|WR20)-'`, 2026-12-26): 26 of 26 killed, 560 of 560 checks, `verdicts-87db69acd1.ts` without a diff. The earlier run stopped at its control because of host load and counts for nothing.
+- **Scan gate:** ok on the panel range (3 findings, test-only or escaped) and on each fix range. Anti-slop: one advisory note on rounded corners, the card's existing style. GDPR path gate: no match. AI chat screen check: no match.
+- **Flag (6.4):** `FLAG_CREDENTIAL_BROKER` is 0 in dev and prd; Flagsmith default false, zero overrides.
+- **CLO attestation (6.3):** `knowledge-base/legal/audits/2026-12-counsel-review-13872.md`.
+- **#13946 additions:** comments 8097074492 and 8098930244. **#13618:** comments 8096017681 and 8098929782.

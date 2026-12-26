@@ -57,7 +57,7 @@ The plan is the source; each task names its section. Rulings are in `decision-ch
 
 - [ ] 6.1 The affected gate, the pre-ready checks, the ratchet lane and any workflow-consumer suites it selects; CI's required `test` check on the pushed head.
 - [ ] 6.2 `egress-chain-measure.yml` green on the reviewed head.
-- [ ] 6.3 CLO attestation on the reviewed head.
-- [ ] 6.4 Read-only flag check: 0 in dev and prd, zero overrides.
-- [ ] 6.5 Add the pre-flag-on items to #13946 (T15, T16, T20, T29 with P11 as a blocker, L10, L11, L12, and T22 if it applies).
-- [ ] 6.6 Write the evidence to `session-state.md` for the PR body (AC15).
+- [x] 6.3 CLO attestation on the reviewed head.
+- [x] 6.4 Read-only flag check: 0 in dev and prd, zero overrides.
+- [x] 6.5 Add the pre-flag-on items to #13946 (T15, T16, T20, T29 with P11 as a blocker, L10, L11, L12, and T22 if it applies).
+- [x] 6.6 Write the evidence to `session-state.md` for the PR body (AC15).
