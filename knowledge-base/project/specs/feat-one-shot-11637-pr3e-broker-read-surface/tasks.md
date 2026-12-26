@@ -22,8 +22,8 @@ Plan: `knowledge-base/project/plans/2026-12-26-feat-credential-broker-pr3e-read-
 - [x] 2.4 `repositoryCaseTarget`
 - [x] 2.5 `handler.ts`, `hook-service.ts`, `main.ts`: always send `modified_request`; reply guard
 - [x] 2.6 Contract text; `memory-peak-container.mjs`
-- [ ] 2.7 Throwaway probe on a newer official release if #14436 has not landed (K4)
-- [ ] 2.8 Guard 1 session rows, green on the current pin (needs #14744); Phase 7 waits for them
+- [x] 2.7 Throwaway probe on a newer official release if #14436 has not landed (K4)
+- [x] 2.8 Guard 1 session rows, green on the current pin (needs #14744); Phase 7 waits for them
 
 ## 3. Forward and own id (E1 to E4, E8)
 
@@ -41,19 +41,19 @@ Plan: `knowledge-base/project/plans/2026-12-26-feat-credential-broker-pr3e-read-
 
 - [x] 5.1 `lfs-batch` route, body parser, path pattern, JSON refusals
 - [x] 5.2 `BROKER_LIVE_UNCREDENTIALED_DOMAINS`; census permit table
-- [ ] 5.3 `infra/lfs-get.sh` with its tests; `Dockerfile` step (off PATH); image check in `runner-build`; `test/dockerfile-git-lfs.test.ts`
-- [ ] 5.4 Session and driver rows, flipped refusals included; pinned row-id lists in `main()`
+- [x] 5.3 `infra/lfs-get.sh` with its tests; `Dockerfile` step (off PATH); image check in `runner-build`; `test/dockerfile-git-lfs.test.ts`
+- [x] 5.4 Session and driver rows, flipped refusals included; pinned row-id lists in `main()`
 
 ## 6. Refused sessions and scrubber (N4 to N6, N10, K6 to K8)
 
 - [x] 6.1 Factory rows for every case
 - [x] 6.2 `refusedStage`, `OPEN`, `uncredentialedGithubReads`, `allowGithubEgress`
 - [x] 6.3 `line-scrub.ts`: nested `audit` fields; 401 at warn in `egress-chain.ts` (Guard 6)
-- [ ] 6.4 Session rows for refused, open sessions; the added checks in `bwrap-chain-dir`
+- [x] 6.4 Session rows for refused, open sessions; the added checks in `bwrap-chain-dir`
 
 ## 7. Texts (Q1 to Q12, #13618 part 1)
 
-- [ ] 7.1 (unit part done; the driver call comes with the session rows) Command check with a minimum count; driver calls `isBashCommandBlocked`
+- [x] 7.1 Command check with a minimum count; driver calls `isBashCommandBlocked`
 - [x] 7.2 Texts per the final CPO table and round 3; notice hook `publicReads`
 - [x] 7.3 Copy deck rows
 - [x] 7.4 Copywriter sign-off on every non-superseded row
