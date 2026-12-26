@@ -98,3 +98,23 @@ Verification pass on `99ea7a93f2` (1 seat): 0 P1, 1 P2, 2 P3, all fixed in `753e
 | VER-3 | the ADR excludes too much from the reports | code-quality-analyst (verifier) | `753ea461b3` |
 
 Correction: in round 2 the three tests ran the steps in another order than the text; since `753ea461b3` the order is the same. Class ledger: `class=a remedy that was not followed word for word round=3 class-fix=landed run-time-binding=yes - one test shows the refused commit, then the steps in the order of the text`.
+
+Escalated panel on `12194697a4` (16 of 16 seats, range `a34941b71d..12194697a4`): 0 P1, 1 P2 (reported by three seats), the rest P3. Before the fixes: `fix-round-cap: escalate escalations=1 cap=2 source=tally shas=57c8091ab8 post_cap=0`, so a second escalated panel follows.
+
+| raw finding | canonical defect key | reporting seat(s) | fix commit |
+|---|---|---|---|
+| AN-16, DI-9, UI-11 (P2) | the remedy names the wrong branch when the pushed branch is already on GitHub | agent-native-reviewer, data-integrity-guardian, user-impact-reviewer | `9cc242221f` |
+| AN-17, DI-10, DI-11, UI-12 | the remedy: open edits, a stopped rebase, an edit made only in a merge, a new conversation that repairs nothing | agent-native-reviewer, data-integrity-guardian, user-impact-reviewer | `9cc242221f` |
+| CQ-17 | a launcher that fails reads as missing content in the completeness check | code-quality-analyst | `9cc242221f` |
+| CQ-18 | a push child killed by a signal has no cause | code-quality-analyst | `9cc242221f` |
+| TD-18 to TD-22 | five properties without a red test; the remedy text compared in parts | test-design-reviewer | `9cc242221f` |
+| ESC-S1 | `push-branch.ts` is not in the check for a removal in the server process | general-purpose (structural) | `9cc242221f` |
+| GH-P3-2 | the "too early" commit may fail for any cause | git-history-analyzer | `9cc242221f` |
+| SIMP-23, SIMP-24 (the sentence) | a constant behind a call; a wrong sentence about the time limit | code-simplicity-reviewer | `9cc242221f` |
+| OBS-15, OBS-16, ARCH-13, ARCH-14, ARCH-15, PERF-14 | seven sentences of the records | observability-coverage-reviewer, architecture-strategist, performance-oracle | the records commit after it |
+| GH-P3-3 | `a57ce22685` changed a tool label, the name pattern of set-aside runs and one export without saying so | git-history-analyzer | recorded here |
+| GH-P3-1 | four texts say no rule about another approval | git-history-analyzer | not taken: "Trying again will not help. Tell the user to contact support." is their one instruction (T63), and a second sentence would contradict it |
+| SIMP-22 | the flag beside the text, not in its row | code-simplicity-reviewer | not taken: the table test already fails when the two differ |
+| SIMP-24 | drop the last look of a removal | code-simplicity-reviewer | not taken: T64 rules it |
+
+Each new test was seen to fail with its property removed. Class ledger: `class=a remedy that was not followed word for word round=4 class-fix=landed run-time-binding=yes - the text is compared whole, and four tests on real git run its steps, one of them for a branch that is already on GitHub`.

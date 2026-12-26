@@ -16,7 +16,7 @@ requires_cpo_signoff: true
 # fix(approval): run the approved push from a private, complete object store
 
 > Where this plan differs from the ADR-309 addendum of 2026-12-26, the addendum is right. The review of PR #14725 changed several points
-> after this plan was written (rulings T39 to T59 and L5 to L7 in `decision-challenges.md`).
+> after this plan was written (rulings T39 to T71 and L5 to L10 in `decision-challenges.md`).
 
 ## Enhancement Summary
 
@@ -312,7 +312,7 @@ conversation and workspace are fields that end events match on. One event ends e
 - The registry is per process. An event handled on another host reaches the run only through the repository check in step 9, which
   also checks membership.
 - Known limit: the approver's Owner role is checked when the approval is consumed, as today. This change lengthens the time between
-  that check and the push from seconds to at most about 11 minutes. An approver who loses the role in that time does not end the run;
+  that check and the push from seconds to at most about 10 minutes. An approver who loses the role in that time does not end the run;
   step 9 covers the requester only. Follow-up issue 3.
 - Known limit: after a lost connection nobody receives the result in the chat. The log line is the only record.
 
@@ -331,7 +331,7 @@ One place reports refusals, as today (`cc-push / isolated-dir-refused`, closed `
 |---|---|---|
 | `sha_invalid`, `commit_absent` | no | Today's "not available" text |
 | `git_dir_not_plain`, `object_store_redirect`, `shallow_invalid` | no; new text (T47) | The git directory is in a form the server cannot push from. Trying again will not help, contact support |
-| `object_closure_incomplete` | yes | `git fetch --refetch --no-filter origin <branch>`, then commit the uncommitted changes that belong to the work (git may refuse a commit before the fetch), move the commits onto `FETCH_HEAD` with `git rebase` or `git cherry-pick`, not with `git reset`, and ask the user whether to request a new approval. If a step fails, or the push is refused again, no further approval: a new conversation or support (T45, T61) |
+| `object_closure_incomplete` | yes | `git fetch --refetch --no-filter origin <branch>` for the branch being pushed if it is already on GitHub, otherwise for the branch the work is based on; then commit the uncommitted changes that belong to the work (git may refuse a commit before the fetch), move the commits onto `FETCH_HEAD` with `git rebase --autostash` or `git cherry-pick`, not with `git reset` (`--abort` after a conflict that cannot be resolved), compare the result with the former commit, and ask the user whether to request a new approval. If a step fails, or the push is refused again, no further approval: support (T45, T61) |
 | `object_store_too_large` | no; now also for bytes | Names the limits. `git gc` can help with the number of files. If the repository itself is larger, trying again will not help |
 | `disk_reserve` | yes | The server is short of space. Try again later |
 | `prepare_timeout`, stage `queue` | yes | The server is busy with other pushes. Try again in a few minutes |
@@ -432,6 +432,8 @@ Other ways this can hurt one user, each with its answer in this plan:
 - Every other end event (a session end, a member change, a disconnected repository, a lost lease) and every other refusal, also the ones
   that no new approval cures (missing content, an unusable git directory, a changed repository), also spends the approval without a push:
   the text names the reason when the user can recognise it, and the next step (the tables in sections 5 and 7).
+- The advice for missing content rewrites commits that GitHub already has, and the next approval ends in a rejected push: the text names
+  the pushed branch first, so commits on GitHub keep their ids. A real-git test covers it.
 - The Owner approves a card for a protected branch or a forced push: it is refused as `input_invalid` after the approval, as before this
   change, and the text says why.
 - The session ends after the approval is used and before the tool runs: the approval is spent and nothing is pushed, as before this
@@ -478,10 +480,10 @@ failure_modes:
     detection: "layer 2, Sentry event push-failed-after-consume with class timeout, and the push time in the line; layer 3, Vector to Better Stack for the line"
     alert_route: "Sentry web-platform issue stream"
   - mode: "a run is ended or the server stops"
-    detection: "layer 2, Sentry event approval-consumed-aborted with ended_by and phase, and the line with outcome ended or shutdown; layer 3, Vector to Better Stack for the line"
+    detection: "layer 2, Sentry event approval-consumed-aborted with ended_by and phase, and the line with outcome ended or shutdown (at a shutdown the line is the sure signal: the event is sent only when the removal ends in time); layer 3, Vector to Better Stack for the line"
     alert_route: "Sentry web-platform issue stream"
   - mode: "a directory is left behind"
-    detection: "layer 2, Sentry event isolated-dir-dispose-failed when a push cannot remove its own directory (a removal that a shutdown cuts off is left to the reaper); approved-push-reaper-pass with errors or held_stale later; layer 3, Vector to Better Stack for the line"
+    detection: "layer 2, Sentry event isolated-dir-dispose-failed when a push cannot remove its own directory (a removal that a shutdown cuts off is left to the reaper, after a redeploy to the host reap); approved-push-reaper-pass with errors or held_stale later; layer 3, Vector to Better Stack for the line"
     alert_route: "Sentry web-platform issue stream"
   - mode: "account erasure cannot remove a run directory"
     detection: "layer 2, Sentry event the existing op workspace-tree-erasure with the label approved-push, which has an alert rule; layer 3, Vector to Better Stack for the line"
@@ -860,6 +862,7 @@ wanted property and no more.
 - `apps/web-platform/server/approved-push-store.ts`
 - `apps/web-platform/server/approved-push-runs.ts`
 - `apps/web-platform/server/approved-push-reaper.ts`
+- `apps/web-platform/server/approved-push-remove.ts`
 - `apps/web-platform/server/connected-repo-revalidate.ts`
 - `apps/web-platform/server/git-env-paths.ts`
 - `apps/web-platform/test/approved-push-copy.test.ts`
@@ -867,6 +870,7 @@ wanted property and no more.
 - `apps/web-platform/test/approved-push-store-real-git.test.ts`
 - `apps/web-platform/test/approved-push-runs.test.ts`
 - `apps/web-platform/test/approved-push-reaper.test.ts`
+- `apps/web-platform/test/approved-push-remove.test.ts`
 - `apps/web-platform/test/connected-repo-revalidate.test.ts`
 - `apps/web-platform/test/helpers/approved-push-fixture.ts`
 
