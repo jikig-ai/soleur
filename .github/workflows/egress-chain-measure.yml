@@ -51,6 +51,8 @@ on:
       - "apps/web-platform/infra/cosign-trusted-root.json"
       - "apps/web-platform/test/infra/egress-chain/**"
       - "apps/web-platform/infra/egress-forwarder.mjs"
+      # The Git LFS download command of the `lfs-get-through-chain` row (PR-3e).
+      - "apps/web-platform/infra/lfs-get.sh"
       - "apps/web-platform/scripts/build-egress-bundles.mjs"
       - "apps/web-platform/server/egress-chain.ts"
       - "apps/web-platform/server/egress-chain/**"
@@ -65,6 +67,8 @@ on:
       - "apps/web-platform/server/agent-runner-sandbox-config.ts"
       - "apps/web-platform/server/sandbox-network-access.ts"
       - "apps/web-platform/server/kb-sync-held-agent-line.ts"
+      # The sandbox driver refuses the Bash commands the product refuses (PR-3e task 7.1).
+      - "apps/web-platform/server/permission-callback.ts"
       - "apps/web-platform/server/broker-session-files.ts"
       - "apps/web-platform/server/session-file-write.ts"
       - "apps/web-platform/server/git-auth.ts"
@@ -219,6 +223,28 @@ jobs:
           fi
           echo "EGRESS_CHAIN_MEASURE row=hook-boot rc=124 (waiting for the handshake)"
 
+      # git-lfs is in the image for lfs-get.sh only (PR-3e of #11637): off PATH and with no `filter.*` in any git config, so a
+      # repository that asks for `filter=lfs` still checks out, its pointer files as they are.
+      - name: git-lfs in the runner image changes no other checkout (PR-3e)
+        run: |
+          set -euo pipefail
+          out="$(docker run --rm --entrypoint "" egress-chain-measure:runner /bin/sh -euc '
+            /usr/local/lib/soleur/git-lfs/git-lfs version | cut -d" " -f1
+            command -v git-lfs || echo off-path
+            test -s /usr/share/doc/git-lfs/copyright && echo licence
+            git config --get-regexp "^filter\." || echo no-filter
+            cd "$(mktemp -d)" && git init -q source && cd source
+            echo "*.bin filter=lfs diff=lfs merge=lfs -text" > .gitattributes
+            echo "version https://git-lfs.github.com/spec/v1" > asset.bin
+            git add . && git -c user.name=measure -c user.email=measure@example.invalid commit -qm fixture
+            git clone -q . ../clone && cat ../clone/asset.bin' 2>&1)" || true
+          expected="$(printf '%s\n' git-lfs/3.6.1 off-path licence no-filter 'version https://git-lfs.github.com/spec/v1')"
+          if [[ "$out" != "$expected" ]]; then
+            echo "::error::EGRESS_CHAIN_MEASURE_FAIL row=runner-git-lfs expected ${expected//$'\n'/ | }; got: ${out//$'\n'/ | }"
+            exit 1
+          fi
+          echo "EGRESS_CHAIN_MEASURE row=runner-git-lfs version=3.6.1"
+
       # PR-3d3a (item 8b, CTO-11): container-scoped cgroup v2 /sys/fs/cgroup/memory.peak under 4 concurrent live chains
       # + 5th chain-cap refusal inside the production runner image (plain Node ESM, zero devDependencies).
       - name: Measure container cgroup v2 memory.peak under 4 concurrent chains (CTO-11)
@@ -328,6 +354,7 @@ jobs:
         id: premise_probe
         env:
           IRON_PROXY_BIN: ${{ runner.temp }}/egress-injector/iron-proxy
+          EGRESS_MEASURE_REQUIRE_REAL: "1"
         run: |
           set -euo pipefail
           bash apps/web-platform/test/infra/egress-chain/measure.test.sh

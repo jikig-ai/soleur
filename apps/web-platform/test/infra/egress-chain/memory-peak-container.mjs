@@ -229,7 +229,7 @@ function renderInjectorConfig(o) {
   const qList = (xs) => `[${xs.map((x) => q(x)).join(", ")}]`;
   const f = (name) => q(join(o.dir, name));
   // The one repository of the handshake below, as server/egress-chain.ts's secretsPathRules renders it.
-  const git = ["/o/r", "/o/r.git"].flatMap((r) => [`${r}/info/refs`, `${r}/git-upload-pack`, `${r}/git-receive-pack`]);
+  const git = ["/o/r", "/o/r.git"].flatMap((r) => [`${r}/info/refs`, `${r}/git-upload-pack`, `${r}/git-receive-pack`, `${r}/info/lfs/objects/batch`]);
   const rules = [
     ["api.github.com", SECRET_METHODS, ["/repos/o/r/*"]],
     ["api.github.com", ["GET", "HEAD"], ["/repositories/1/*"]],
@@ -357,7 +357,7 @@ async function startStubInfra() {
 }
 
 // ── HTTPS over CONNECT proxy client (pure node:net + node:tls) ──────────────────────────────────────────────
-function httpsViaProxy({ proxyPort, proxyAuth, targetHost, path, headers = {}, caPem }) {
+function httpsViaProxy({ proxyPort, proxyAuth, targetHost, path, method = "GET", headers = {}, caPem }) {
   return new Promise((resolve, reject) => {
     const sock = net.connect(proxyPort, "127.0.0.1");
     const timer = setTimeout(() => {
@@ -393,7 +393,7 @@ function httpsViaProxy({ proxyPort, proxyAuth, targetHost, path, headers = {}, c
       });
       tlsSock.once("secureConnect", () => {
         const hdrLines = Object.entries(headers).map(([k, v]) => `${k}: ${v}\r\n`).join("");
-        tlsSock.write(`GET ${path} HTTP/1.1\r\nHost: ${targetHost}\r\nConnection: close\r\n${hdrLines}\r\n`);
+        tlsSock.write(`${method} ${path} HTTP/1.1\r\nHost: ${targetHost}\r\nConnection: close\r\n${hdrLines}\r\n`);
       });
       const respChunks = [];
       tlsSock.on("data", (d) => respChunks.push(d));
@@ -736,12 +736,13 @@ async function main() {
           path: "/health",
           caPem: infra.upstreamCaPem,
         });
-        // 2. Inject host off-allowlist via forwarder -> injector MITM -> gRPC mTLS hook -> 403
+        // 2. A change to another repository (a read of one is forwarded) via forwarder -> injector MITM -> gRPC mTLS hook -> 403
         const offAllowlist = await httpsViaProxy({
           proxyPort: c.fwdPort,
           proxyAuth,
           targetHost: "api.github.com",
           path: "/repos/someone-else/other",
+          method: "DELETE",
           headers: { Authorization: `token ${c.standIn}` },
           caPem: c.sessionCaPem,
         });
