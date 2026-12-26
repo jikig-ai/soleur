@@ -106,7 +106,7 @@ hm_audit() {
   mapfile -t L < "$f"
   for n in "${!L[@]}"; do
     ln="${L[n]}"
-    grep -qE "$HM_NAME_ERE" <<<"$ln" || continue
+    [[ "$ln" =~ $HM_NAME_ERE ]] || continue   # in-process: a grep per line is one fork per line of a 3,000-line script, per audit
     i=$((i + 1)); shape=0
     # the assigned variable and the fail-safe fallback `|| VAR=""` (an empty WEBHOOK_SECRET or a missing python3 must leave VAR empty so
     # _sig_curl's _bearer_ok refuses with the marker, instead of `set -e` aborting the whole script at the assignment, mute)

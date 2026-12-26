@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-12-25
+last_updated: 2026-12-26
 ---
 
 # Expenses
@@ -127,6 +127,7 @@ contradictory answers above.
 | rundevoo.run registration | Cloudflare Registrar | domain | 21.20 | active | 2026-11-19 | 1-year initial registration (#12971). At-cost, no markup. Auto-renew ON — subsequent renewals bill ~$21.20/yr; the recurring posture is tracked in knowledge-base/operations/domains.md (renewal 2027-11-19). Registrant: Jikigai SARL |
 | Sentry credit (jikigai org cancellation) | Sentry | observability | -29.00 | credit | 2026-05-21 | $29 transferred from canceled `jikigai` duplicate org to `jikigai-eu`; applied on next jikigai-eu invoice (2026-06-17). Vendor confirmation: Sentry support (Joe) reply 2026-05-21. Context: #3861 residency reframe, #3962 PIR Phase 8 Gate 3b |
 | Cloudflare Sandbox Arm D trial (#9859) | Cloudflare | hosting | 0.00 | retired | 2026-12-25 | 14-day (336h) synthetic-data contingency trial capped at USD 50.00 (ADR-325, #12517 Decision 8, #9859 CTO ruling 2026-11-18). Completed live probe run 51817699246 (~65 `basic` container-seconds across 2 concurrent instances, <0.08% of already-active Workers Paid included Containers allowance on account `66d4f93f7397f196544e9fe84c3557c2` per #14053; worst-case ceiling $36.88 <= $50.00) and verified clean teardown in run 51847163688 (`Destroy complete! Resources: 1 destroyed.`, `workerDeleted: true`, `deletedApplications: 1`, `applicationsChecked: 0`, `activeCount: 0`). Results recorded in `cf-trial-results.md` and ADR-325. <!-- estimate verify_by=2027-02-28 owner=cfo source="Cloudflare January 2027 billing invoice confirming $0.00 incremental Arm D overage" --> |
+| External French Counsel Retention — D7-02b (#9853 State C) | External French counsel (TBD — Paris Bar privacy/ePrivacy) | legal | 0.00 | approved-not-billing | 2026-12-26 | Bucket 2 one-time cash budget authorized by operator on 2026-12-26 for fixed-scope external French legal counsel review (`ePrivacy Q-1(1)`–`Q-1(5)` on `#11637` TLS-terminating GitHub credential brokering, full GDPR Art. 35(7) DPIA incl. overdue `PA-38`, and Art. 36 CNIL prior consultation determination; estimated `EUR 2,000–5,000` excl. VAT; zero invoices billed yet). Retention pack: `knowledge-base/legal/audits/2026-12-26-d7-02b-french-counsel-retention-pack.md`. Companion `D7-03` Hetzner `cpx32` canary spend held at `$0.00` per CTO Option A ruling (`vehicle=14755`, operator confirmed `2026-12-26`). Update Amount (USD equivalent at invoice FX; record EUR excl./incl. VAT in Notes), Date (invoice/payment date), Provider, Status (`retired` once paid), and remove estimate marker once engagement letter and final invoice land. Ref `#9853`, `#9773`, `#14404`. <!-- estimate verify_by=2027-02-28 owner=cfo source="External French counsel engagement letter and invoice for #9853 D7-02b ePrivacy Q-1 and Art. 35(7) DPIA review" --> |
 
 ## Downstream Consumers
 
