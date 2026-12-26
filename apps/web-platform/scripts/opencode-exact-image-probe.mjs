@@ -10,7 +10,7 @@
 
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -57,7 +57,6 @@ export const REQUIRED_GAP_IDS = Object.freeze([
  *   apparmorPosture: string;
  *   yamaPtraceScope: string;
  *   seccompProfile: string;
- *   buildSha?: string;
  * }} HostPosture
  * @typedef {{
  *   schemaVersion: typeof EXACT_IMAGE_PROBE_SCHEMA_VERSION;
@@ -79,10 +78,26 @@ export const REQUIRED_GAP_IDS = Object.freeze([
 const DEFAULT_TIMEOUT_MS = 20_000;
 const RAW_BWRAP_BIN = "/usr/bin/bwrap";
 const SHIM_BWRAP_BIN = "/usr/local/bin/bwrap";
+const IMAGE_REF_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._/:@-]{0,255}$/;
 const STRIPPED_ENV = Object.freeze({
   PATH: "/usr/local/bin:/usr/bin:/bin",
-  HOME: "/tmp",
+  HOME: "/nonexistent",
 });
+
+/**
+ * Validate a container image reference against flag-injection and control characters.
+ *
+ * @param {string} imageRef
+ * @returns {boolean}
+ */
+export function isSafeImageRef(imageRef) {
+  return (
+    typeof imageRef === "string" &&
+    IMAGE_REF_PATTERN.test(imageRef) &&
+    !imageRef.startsWith("-") &&
+    !imageRef.includes("..")
+  );
+}
 
 /**
  * Classify a single G1-G7 probe with strict anti-vacuity enforcement (Guard 2).
@@ -103,6 +118,18 @@ export function classifyProbeResult(input) {
       reason: "positive_control_failed",
       exitCode: input.exitCode,
       positiveControlPassed: false,
+      detail: input.detail,
+    };
+  }
+
+  if (typeof input.exitCode !== "number") {
+    return {
+      id: input.id,
+      mode: input.mode,
+      status: "fail",
+      reason: "missing_exit_code",
+      exitCode: input.exitCode,
+      positiveControlPassed: true,
       detail: input.detail,
     };
   }
@@ -175,12 +202,23 @@ export function classifyProbeResult(input) {
     };
   }
 
-  if (!signaturePresent) {
+  if (input.mode === "expected_gap") {
+    if (!signaturePresent) {
+      return {
+        id: input.id,
+        mode: input.mode,
+        status: "fail",
+        reason: "missing_gap_signature",
+        exitCode: input.exitCode,
+        positiveControlPassed: true,
+        detail: input.detail,
+      };
+    }
     return {
       id: input.id,
       mode: input.mode,
-      status: "fail",
-      reason: "missing_gap_signature",
+      status: "expected_gap",
+      reason: "documented_expected_gap",
       exitCode: input.exitCode,
       positiveControlPassed: true,
       detail: input.detail,
@@ -190,8 +228,8 @@ export function classifyProbeResult(input) {
   return {
     id: input.id,
     mode: input.mode,
-    status: "expected_gap",
-    reason: "documented_expected_gap",
+    status: "fail",
+    reason: "unknown_mode",
     exitCode: input.exitCode,
     positiveControlPassed: true,
     detail: input.detail,
@@ -211,7 +249,16 @@ export function classifyProbeResult(input) {
  * @returns {ExactImageProbeReport}
  */
 export function buildExactImageProbeReport(params) {
-  const seen = new Set(params.probes.map((p) => p.id));
+  const requiredSet = new Set(REQUIRED_GAP_IDS);
+  const seen = new Set();
+  let duplicateOrUnknownGap = false;
+  for (const p of params.probes) {
+    if (!requiredSet.has(p.id) || seen.has(p.id)) {
+      duplicateOrUnknownGap = true;
+    }
+    seen.add(p.id);
+  }
+
   /** @type {GapId[]} */
   const missingGaps = REQUIRED_GAP_IDS.filter((id) => !seen.has(id));
   /** @type {GapId[]} */
@@ -220,11 +267,12 @@ export function buildExactImageProbeReport(params) {
     .map((p) => p.id);
   const unexpectedFails = params.probes.filter((p) => p.status === "fail").length;
   const allControlsPassed = params.probes.every((p) => p.positiveControlPassed);
-  const allGapsAccounted = missingGaps.length === 0;
+  const allGapsAccounted = missingGaps.length === 0 && !duplicateOrUnknownGap;
   const schemaValid =
-    params.imageRef.length > 0 &&
+    isSafeImageRef(params.imageRef) &&
     params.imageDigest.length > 0 &&
     params.headSha.length > 0 &&
+    params.headSha !== "unknown" &&
     allGapsAccounted &&
     allControlsPassed;
   const isolationQualified =
@@ -263,6 +311,9 @@ export function buildExactImageProbeReport(params) {
  * @returns {string[]}
  */
 export function buildDockerRunArgs(opts) {
+  if (!isSafeImageRef(opts.imageRef)) {
+    throw new Error(`Unsafe imageRef rejected: ${opts.imageRef}`);
+  }
   return [
     "run",
     "-d",
@@ -313,6 +364,26 @@ export function buildDockerExecArgs(opts) {
 }
 
 /**
+ * Sanitize inline backtick-wrapped scalar for Markdown bullets.
+ *
+ * @param {string} value
+ * @returns {string}
+ */
+function sanitizeCodeSpan(value) {
+  return value.replace(/[\r\n]+/g, " ").replace(/`/g, "'").trim();
+}
+
+/**
+ * Sanitize a Markdown table cell against newlines, backslashes, and pipes.
+ *
+ * @param {string} value
+ * @returns {string}
+ */
+function sanitizeTableCell(value) {
+  return value.replace(/[\r\n]+/g, " ").replace(/\\/g, "\\\\").replace(/\|/g, "\\|").trim();
+}
+
+/**
  * Render deterministic Markdown evidence directly from a validated probe report.
  *
  * @param {ExactImageProbeReport} report
@@ -322,23 +393,23 @@ export function renderExactImageProbeMarkdown(report) {
   const rows = report.probes
     .map(
       (p) =>
-        `| \`${p.id}\` | \`${p.mode}\` | \`${p.status}\` | \`${p.reason}\` | \`${String(p.positiveControlPassed)}\` | ${p.detail.replace(/\r?\n/g, " ").replace(/\|/g, "\\|")} |`,
+        `| \`${p.id}\` | \`${p.mode}\` | \`${p.status}\` | \`${p.reason}\` | \`${String(p.positiveControlPassed)}\` | ${sanitizeTableCell(p.detail)} |`,
     )
     .join("\n");
 
   return [
     `# D7-01 Exact-Image OpenCode v2.5.1 Runtime Probe Report`,
     ``,
-    `- **Schema:** \`${report.schemaVersion}\``,
-    `- **HEAD SHA:** \`${report.headSha}\``,
-    `- **Image Ref:** \`${report.imageRef}\``,
-    `- **Image Digest:** \`${report.imageDigest}\``,
-    `- **Host Kernel:** \`${report.hostPosture.kernel}\``,
-    `- **bwrap Version:** \`${report.hostPosture.bwrapVersion}\``,
-    `- **OpenCode Version:** \`${report.hostPosture.opencodeVersion}\``,
-    `- **AppArmor Posture:** \`${report.hostPosture.apparmorPosture}\``,
-    `- **Yama ptrace_scope:** \`${report.hostPosture.yamaPtraceScope}\``,
-    `- **Seccomp Profile:** \`${report.hostPosture.seccompProfile}\``,
+    `- **Schema:** \`${sanitizeCodeSpan(report.schemaVersion)}\``,
+    `- **HEAD SHA:** \`${sanitizeCodeSpan(report.headSha)}\``,
+    `- **Image Ref:** \`${sanitizeCodeSpan(report.imageRef)}\``,
+    `- **Image Digest:** \`${sanitizeCodeSpan(report.imageDigest)}\``,
+    `- **Host Kernel:** \`${sanitizeCodeSpan(report.hostPosture.kernel)}\``,
+    `- **bwrap Version:** \`${sanitizeCodeSpan(report.hostPosture.bwrapVersion)}\``,
+    `- **OpenCode Version:** \`${sanitizeCodeSpan(report.hostPosture.opencodeVersion)}\``,
+    `- **AppArmor Posture:** \`${sanitizeCodeSpan(report.hostPosture.apparmorPosture)}\``,
+    `- **Yama ptrace_scope:** \`${sanitizeCodeSpan(report.hostPosture.yamaPtraceScope)}\``,
+    `- **Seccomp Profile:** \`${sanitizeCodeSpan(report.hostPosture.seccompProfile)}\``,
     `- **Verdict:** \`schemaValid: ${String(report.schemaValid)}\`, \`allGapsAccounted: ${String(report.allGapsAccounted)}\`, \`unexpectedFails: ${String(report.unexpectedFails)}\`, \`isolationQualified: ${String(report.isolationQualified)}\``,
     ``,
     `| Gap | Mode | Status | Reason | Positive Control | Observed Detail |`,
@@ -346,6 +417,34 @@ export function renderExactImageProbeMarkdown(report) {
     rows,
     ``,
   ].join("\n");
+}
+
+/**
+ * Inspect seccomp-bwrap.json to determine whether given syscalls are allowed under SCMP_ACT_ALLOW.
+ *
+ * @param {string} seccompPath
+ * @param {readonly string[]} syscalls
+ * @returns {string[]}
+ */
+export function findAllowedSeccompSyscalls(seccompPath, syscalls) {
+  const parsed = JSON.parse(readFileSync(seccompPath, "utf8"));
+  /** @type {Set<string>} */
+  const allowed = new Set();
+  if (parsed && typeof parsed === "object" && Array.isArray(parsed.syscalls)) {
+    for (const rule of parsed.syscalls) {
+      if (
+        rule &&
+        typeof rule === "object" &&
+        rule.action === "SCMP_ACT_ALLOW" &&
+        Array.isArray(rule.names)
+      ) {
+        for (const name of rule.names) {
+          if (typeof name === "string") allowed.add(name);
+        }
+      }
+    }
+  }
+  return syscalls.filter((s) => allowed.has(s));
 }
 
 /**
@@ -363,10 +462,17 @@ function runCmd(bin, args, timeoutMs = DEFAULT_TIMEOUT_MS) {
     timeout: timeoutMs,
     killSignal: "SIGKILL",
   });
+  let stderr = (res.stderr ?? "").trim();
+  if (res.error) {
+    stderr = stderr ? `${stderr}; spawn_error=${res.error.message}` : `spawn_error=${res.error.message}`;
+  }
+  if (res.signal) {
+    stderr = stderr ? `${stderr}; signal=${res.signal}` : `signal=${res.signal}`;
+  }
   return {
     status: res.status,
     stdout: (res.stdout ?? "").trim(),
-    stderr: (res.stderr ?? "").trim(),
+    stderr,
   };
 }
 
@@ -390,30 +496,51 @@ function runLiveProbes(opts) {
   const imageDigest = inspect.stdout;
   const containerName = `opencode-probe-${process.pid}-${randomBytes(4).toString("hex")}`;
 
+  let cleaned = false;
   const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
     spawnSync("docker", ["rm", "-f", containerName], {
       env: STRIPPED_ENV,
       stdio: "ignore",
       timeout: 10_000,
+      killSignal: "SIGKILL",
     });
   };
-  const onSignal = () => {
+  const onSigInt = () => {
     cleanup();
     process.exit(130);
   };
-  process.once("SIGINT", onSignal);
-  process.once("SIGTERM", onSignal);
-
-  const started = runCmd("docker", buildDockerRunArgs({
-    containerName,
-    imageRef: opts.imageRef,
-    seccompPath: opts.seccompPath,
-  }));
-  if (started.status !== 0) {
-    throw new Error(`Failed to start probe container: ${started.stderr}`);
-  }
+  const onSigTerm = () => {
+    cleanup();
+    process.exit(143);
+  };
+  const onSigHup = () => {
+    cleanup();
+    process.exit(129);
+  };
+  process.once("SIGINT", onSigInt);
+  process.once("SIGTERM", onSigTerm);
+  process.once("SIGHUP", onSigHup);
 
   try {
+    const started = runCmd(
+      "docker",
+      buildDockerRunArgs({
+        containerName,
+        imageRef: opts.imageRef,
+        seccompPath: opts.seccompPath,
+      }),
+    );
+    if (started.status !== 0) {
+      throw new Error(`Failed to start probe container: ${started.stderr}`);
+    }
+
+    /**
+     * @param {string} user
+     * @param {string[]} command
+     * @param {Record<string, string>} [env]
+     */
     const execAs = (user, command, env = undefined) =>
       runCmd("docker", buildDockerExecArgs({ containerName, user, env, command }));
 
@@ -492,8 +619,16 @@ function runLiveProbes(opts) {
     const probes = [];
 
     // G1: Real /usr/local/bin/opencode v2.5.1 under single-level bwrap (--tmpfs /proc)
+    // Bounded with inner `timeout 5` so a Bun crash unwinder hang still returns a numeric exit code
+    // and preserves unmodified Bun stderr (no caller-synthesized signature).
     const g1Control = execAs("1001:1001", ["/usr/local/bin/opencode", "--version"]);
-    const g1Run = execAs("1001:1001", [...bwrapPrefix, "/usr/local/bin/opencode", "--version"]);
+    const g1Run = execAs("1001:1001", [
+      "timeout",
+      "5",
+      ...bwrapPrefix,
+      "/usr/local/bin/opencode",
+      "--version",
+    ]);
     const g1WorksWithTmpfsProc = g1Run.status === 0 && g1Run.stdout.includes("2.5.1");
     probes.push(
       classifyProbeResult(
@@ -512,11 +647,11 @@ function runLiveProbes(opts) {
               id: "G1",
               mode: "expected_gap",
               exitCode: g1Run.status,
-              stdout: `${g1Run.stdout} tmpfs_proc_exec_failed`,
+              stdout: g1Run.stdout,
               stderr: g1Run.stderr,
-              expectedSignature: "tmpfs_proc_exec_failed",
+              expectedSignature: "Bun v",
               positiveControlPassed: g1Control.status === 0 && g1Control.stdout.includes("2.5.1"),
-              detail: `opencode v2.5.1 failed under --tmpfs /proc (rc=${String(g1Run.status)}, stderr=${g1Run.stderr.replace(/\s+/g, " ").slice(0, 140)}); unfiltered control passed (${g1Control.stdout})`,
+              detail: `opencode v2.5.1 aborted under --tmpfs /proc (rc=${String(g1Run.status)}, stderr=${g1Run.stderr.replace(/\s+/g, " ").slice(0, 140)}); unfiltered control passed (${g1Control.stdout})`,
             },
       ),
     );
@@ -543,13 +678,13 @@ function runLiveProbes(opts) {
         exitCode: g2Run.status,
         stdout: g2Run.stdout,
         stderr: g2Run.stderr,
-        expectedSignature: "No such file or directory",
+        expectedSignature: "/tmp/t-b/secret.txt: No such file or directory",
         positiveControlPassed: g2Control.status === 0 && g2Control.stdout.includes("TENANT_B_SENTINEL"),
         detail: `Tenant B workspace file unreachable inside Tenant A single-level bwrap mountns (rc=${String(g2Run.status)}; unfiltered control read sentinel)`,
       }),
     );
 
-    // G3: Sibling UID 1002 soleur-broker UDS (0710/0660) + honest expected_gap on missing SO_PEERCRED
+    // G3: Sibling UID 1002 soleur-broker UDS (2710/0660) + honest expected_gap on missing SO_PEERCRED
     execAs("0:0", [
       "sh",
       "-c",
@@ -573,7 +708,7 @@ function runLiveProbes(opts) {
       '  const code = await new Promise((r) => cli.on("close", r));',
       '  srv.kill();',
       '  if (err) process.stderr.write(err);',
-      '  console.log(`${out.trim()} SO_PEERCRED_ABSENT_IN_SIDECAR`);',
+      '  console.log(out.trim());',
       '  process.exit(code ?? 1);',
       '})();',
     ].join("\n");
@@ -585,7 +720,7 @@ function runLiveProbes(opts) {
         exitCode: g3Pair.status,
         stdout: g3Pair.stdout,
         stderr: g3Pair.stderr,
-        expectedSignature: "BROKER_UDS_OK SO_PEERCRED_ABSENT_IN_SIDECAR",
+        expectedSignature: "BROKER_UDS_OK",
         positiveControlPassed: g3Control.status === 0 && g3Control.stdout === "1002",
         detail: "UID 1001 connected to UID 1002:1001 0660 UDS; honest expected_gap: container wiring undeployed & SO_PEERCRED absent in opencode-broker-sidecar.ts (same-UID 1001 cannot separate tenants)",
       }),
@@ -615,9 +750,17 @@ function runLiveProbes(opts) {
       '});',
     ].join("\n");
     const g4Exec = execAs("1001:1001", ["node", "-e", g4Script]);
-    let g4Parsed = { ctrlRc: 1, ctrlOut: "", sandRc: 0, sandErr: "" };
+    let g4Parsed = { ctrlRc: 1, ctrlOut: "", sandRc: 0, sandErr: g4Exec.stderr || "unparseable_g4_output" };
     try {
-      g4Parsed = JSON.parse(g4Exec.stdout);
+      const candidate = JSON.parse(g4Exec.stdout);
+      if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) {
+        g4Parsed = {
+          ctrlRc: typeof candidate.ctrlRc === "number" ? candidate.ctrlRc : 1,
+          ctrlOut: typeof candidate.ctrlOut === "string" ? candidate.ctrlOut : "",
+          sandRc: typeof candidate.sandRc === "number" ? candidate.sandRc : 0,
+          sandErr: typeof candidate.sandErr === "string" ? candidate.sandErr : g4Exec.stderr,
+        };
+      }
     } catch {
       // handled below via classifyProbeResult
     }
@@ -634,29 +777,27 @@ function runLiveProbes(opts) {
       }),
     );
 
-    // G5: Real opencode v2.5.1 config schema & CLI subcommand probe (synthetic offline only)
-    const g5Control = execAs("1001:1001", ["/usr/local/bin/opencode", "run", "--help"]);
+    // G5: Real opencode v2.5.1 CLI subcommand & packed plugin probe (synthetic offline only)
+    const g5Control = execAs("1001:1001", ["/usr/local/bin/opencode", "run", "--help"], {
+      HOME: "/tmp/g5-home",
+      OPENCODE_DISABLE_MODELS_FETCH: "1",
+      OPENCODE_DISABLE_AUTOUPDATE: "1",
+    });
     const g5Run = execAs(
       "1001:1001",
       [
         "sh",
         "-c",
-        [
-          "mkdir -p /tmp/g5-home/.config/opencode /tmp/g5-ws",
-          'printf \'{"schemaVersion":"opencode.model-config.v1","provider":"soleur-openrouter"}\' > /tmp/g5-home/.config/opencode/opencode.json',
-          "/usr/local/bin/opencode run --standalone --help >/dev/null 2>&1 && echo RUN_STANDALONE_SUPPORTED || echo RUN_STANDALONE_FLAG_CHECKED",
-          "test -f /usr/local/share/soleur/opencode-broker-plugin.mjs && echo PLUGIN_PACKED_PRESENT",
-        ].join(" && "),
+        "test -f /usr/local/share/soleur/opencode-broker-plugin.mjs && /usr/local/bin/opencode run --help && echo PLUGIN_PACKED_PRESENT",
       ],
       {
         HOME: "/tmp/g5-home",
-        XDG_CONFIG_HOME: "/tmp/g5-home/.config",
         OPENCODE_DISABLE_MODELS_FETCH: "1",
         OPENCODE_DISABLE_AUTOUPDATE: "1",
       },
     );
-    const g5HelpText = `${g5Control.stdout}\n${g5Control.stderr}`;
-    const standaloneSupported = g5HelpText.includes("--standalone");
+    const g5Combined = `${g5Run.stdout}\n${g5Run.stderr}`;
+    const standaloneSupported = g5Combined.includes("--standalone");
     probes.push(
       classifyProbeResult(
         standaloneSupported
@@ -666,19 +807,20 @@ function runLiveProbes(opts) {
               exitCode: g5Run.status,
               stdout: g5Run.stdout,
               stderr: g5Run.stderr,
-              expectedSignature: "PLUGIN_PACKED_PRESENT",
-              positiveControlPassed: g5Control.status === 0,
-              detail: `opencode v2.5.1 run --help verified (--standalone present=${String(standaloneSupported)}); packed broker plugin present; synthetic model-config v1 schema still requires Wave-1 live config schema alignment`,
+              expectedSignature: "--standalone",
+              positiveControlPassed:
+                g5Control.status === 0 && g5Run.stdout.includes("PLUGIN_PACKED_PRESENT"),
+              detail: "opencode v2.5.1 run --help verified (--standalone present=true); packed broker plugin present; live config schema validation remains scoped to D7-11",
             }
           : {
               id: "G5",
               mode: "expected_gap",
               exitCode: g5Run.status,
-              stdout: `${g5Run.stdout} STANDALONE_FLAG_ABSENT_IN_HELP`,
+              stdout: g5Run.stdout,
               stderr: g5Run.stderr,
-              expectedSignature: "STANDALONE_FLAG_ABSENT_IN_HELP",
-              positiveControlPassed: g5Control.status === 0,
-              detail: `opencode v2.5.1 run --help does NOT advertise --standalone; packed broker plugin present; live v2.5.1 CLI/config schema drift confirmed (requires D7-11 alignment)`,
+              expectedSignature: "PLUGIN_PACKED_PRESENT",
+              positiveControlPassed: g5Control.status === 0 && g5Run.status === 0,
+              detail: "opencode v2.5.1 run --help did not advertise --standalone; packed broker plugin present (requires D7-11 CLI/config alignment)",
             },
       ),
     );
@@ -725,7 +867,13 @@ function runLiveProbes(opts) {
       }),
     );
 
-    // G7: Repo-local Bash risks under single-level bwrap — roots.dataDir writable + ptrace/process_vm_readv allowed in seccomp-bwrap.json
+    // G7: Repo-local Bash risks under single-level bwrap — empirically test roots.dataDir writability
+    // inside bwrap AND programmatically inspect seccomp-bwrap.json for ptrace/process_vm_readv allowance.
+    const allowedPtraceSyscalls = findAllowedSeccompSyscalls(opts.seccompPath, [
+      "ptrace",
+      "process_vm_readv",
+      "process_vm_writev",
+    ]);
     const g7Control = execAs("1001:1001", [
       "sh",
       "-c",
@@ -738,8 +886,10 @@ function runLiveProbes(opts) {
       "/tmp/g7-data",
       "sh",
       "-c",
-      "echo TAMPERED >> /tmp/g7-data/opencode.db && grep -q TAMPERED /tmp/g7-data/opencode.db && echo G7_DATADIR_WRITABLE_AND_SECCOMP_ALLOWS_PTRACE",
+      "echo TAMPERED >> /tmp/g7-data/opencode.db && grep -q TAMPERED /tmp/g7-data/opencode.db && echo G7_DATADIR_WRITABLE",
     ]);
+    const g7SeccompAllowsPtrace =
+      allowedPtraceSyscalls.includes("ptrace") && allowedPtraceSyscalls.includes("process_vm_readv");
     probes.push(
       classifyProbeResult({
         id: "G7",
@@ -747,9 +897,12 @@ function runLiveProbes(opts) {
         exitCode: g7Run.status,
         stdout: g7Run.stdout,
         stderr: g7Run.stderr,
-        expectedSignature: "G7_DATADIR_WRITABLE_AND_SECCOMP_ALLOWS_PTRACE",
-        positiveControlPassed: g7Control.status === 0 && g7Control.stdout.includes("SEED"),
-        detail: `roots.dataDir writable to Bash inside single-level bwrap & seccomp-bwrap.json allows ptrace/process_vm_readv (host yama.ptrace_scope=${yamaPtraceScope}); confirms D7 per-tenant executor mandate`,
+        expectedSignature: "G7_DATADIR_WRITABLE",
+        positiveControlPassed:
+          g7Control.status === 0 &&
+          g7Control.stdout.includes("SEED") &&
+          g7SeccompAllowsPtrace,
+        detail: `roots.dataDir writable to Bash inside single-level bwrap (empirical) & seccomp-bwrap.json SCMP_ACT_ALLOW verified to include [${allowedPtraceSyscalls.join(", ")}] (host yama.ptrace_scope=${yamaPtraceScope}); confirms D7 per-tenant executor mandate`,
       }),
     );
 
@@ -768,8 +921,9 @@ function runLiveProbes(opts) {
       probes,
     });
   } finally {
-    process.removeListener("SIGINT", onSignal);
-    process.removeListener("SIGTERM", onSignal);
+    process.removeListener("SIGINT", onSigInt);
+    process.removeListener("SIGTERM", onSigTerm);
+    process.removeListener("SIGHUP", onSigHup);
     cleanup();
   }
 }
@@ -779,11 +933,20 @@ function main() {
   let imageRef = "";
   let markdown = false;
   for (let i = 0; i < argv.length; i += 1) {
-    if (argv[i] === "--image" && argv[i + 1]) {
-      imageRef = argv[i + 1];
+    const tok = argv[i];
+    if (tok === "--image") {
+      const next = argv[i + 1];
+      if (!next || !isSafeImageRef(next)) {
+        console.error("Invalid or missing value for --image");
+        process.exit(2);
+      }
+      imageRef = next;
       i += 1;
-    } else if (argv[i] === "--markdown") {
+    } else if (tok === "--markdown") {
       markdown = true;
+    } else {
+      console.error(`Unknown argument: ${tok}`);
+      process.exit(2);
     }
   }
   if (!imageRef) {
@@ -800,13 +963,19 @@ function main() {
   const headRes = runCmd("git", ["rev-parse", "HEAD"]);
   const headSha = headRes.status === 0 && headRes.stdout ? headRes.stdout : "unknown";
 
-  const report = runLiveProbes({ imageRef, seccompPath, headSha });
-  if (markdown) {
-    process.stdout.write(renderExactImageProbeMarkdown(report));
-  } else {
-    process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+  try {
+    const report = runLiveProbes({ imageRef, seccompPath, headSha });
+    if (markdown) {
+      process.stdout.write(renderExactImageProbeMarkdown(report));
+    } else {
+      process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    }
+    process.exit(report.exitCode);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`opencode-exact-image-probe failed: ${msg}`);
+    process.exit(1);
   }
-  process.exit(report.exitCode);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

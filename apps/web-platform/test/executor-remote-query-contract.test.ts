@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   EXECUTOR_REMOTE_QUERY_PROTOCOL_VERSION,
@@ -11,6 +13,7 @@ import {
   toRemoteQueryInitPayload,
   type ControlToExecutorMessage,
   type ExecutorToControlMessage,
+  type QueryFactoryInitProjectionInput,
 } from "../server/executor-remote-query-contract";
 
 const VALID_INIT: ControlToExecutorMessage = {
@@ -52,6 +55,15 @@ describe("executor-remote-query-contract (Guard 1 secret-free wire boundary)", (
     ]);
   });
 
+  it("stays a zero-import pure leaf module with zero service-role constructor tokens", () => {
+    const src = readFileSync(
+      path.join(__dirname, "..", "server", "executor-remote-query-contract.ts"),
+      "utf8",
+    );
+    expect(src).not.toMatch(/^\s*import\s+/m);
+    expect(src).not.toMatch(/\b(createServiceClient|getServiceClient)\b/);
+  });
+
   it("parses and serializes every valid ControlToExecutorMessage variant", () => {
     const messages: ControlToExecutorMessage[] = [
       VALID_INIT,
@@ -77,6 +89,9 @@ describe("executor-remote-query-contract (Guard 1 secret-free wire boundary)", (
         requestId: "rpc-1",
         ok: true,
         result: { status: "clean", changedFiles: 2 },
+        errorCode: "none",
+        errorMessage: "",
+        isError: false,
       },
       {
         protocolVersion: EXECUTOR_REMOTE_QUERY_PROTOCOL_VERSION,
@@ -119,13 +134,14 @@ describe("executor-remote-query-contract (Guard 1 secret-free wire boundary)", (
     }
   });
 
-  it("parses and serializes every valid ExecutorToControlMessage variant including benign *_tokens telemetry", () => {
+  it("parses and serializes every valid ExecutorToControlMessage variant including benign *_tokens telemetry and acyclic DAGs", () => {
+    const sharedLeaf = { source: "unit" };
     const messages: ExecutorToControlMessage[] = [
       {
         protocolVersion: EXECUTOR_REMOTE_QUERY_PROTOCOL_VERSION,
         type: "sdk_message",
         turnId: "turn-1",
-        payload: { kind: "assistant_text", text: "Tests passed." },
+        payload: { kind: "assistant_text", text: "Tests passed.", a: sharedLeaf, b: sharedLeaf },
       },
       {
         protocolVersion: EXECUTOR_REMOTE_QUERY_PROTOCOL_VERSION,
@@ -193,7 +209,7 @@ describe("executor-remote-query-contract (Guard 1 secret-free wire boundary)", (
     const inboundKey = parseControlToExecutorMessage(withTopLevelKey);
     expect(inboundKey.ok).toBe(false);
     if (!inboundKey.ok) {
-      expect(["forbidden_secret_field", "unknown_field"]).toContain(inboundKey.code);
+      expect(inboundKey.code).toBe("forbidden_secret_field");
     }
 
     const withSecretValueInOutbound: ControlToExecutorMessage = {
@@ -202,7 +218,7 @@ describe("executor-remote-query-contract (Guard 1 secret-free wire boundary)", (
       requestId: "req-secret",
       gateKind: "review_gate",
       decision: "allow",
-      reason: "Bearer sk-or-v1-0123456789abcdef0123456789abcdef",
+      reason: "KEY_sk-or-v1-0123456789abcdef0123456789abcdef",
     };
     const outboundVal = serializeControlToExecutorMessage(withSecretValueInOutbound);
     expect(outboundVal.ok).toBe(false);
@@ -222,26 +238,53 @@ describe("executor-remote-query-contract (Guard 1 secret-free wire boundary)", (
     if (!outboundExec.ok) {
       expect(outboundExec.code).toBe("forbidden_secret_value");
     }
+
+    const withJwtAndBearer = [
+      "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmnop",
+      "Bearer syntheticOpaqueTokenValue12345",
+      "sk_live_0123456789abcdef",
+      "AKIA0123456789ABCDEF",
+    ];
+    for (const syntheticSecret of withJwtAndBearer) {
+      const check = assertNoForbiddenSecretFields({ note: syntheticSecret });
+      expect(check.ok).toBe(false);
+      if (!check.ok) expect(check.code).toBe("forbidden_secret_value");
+    }
   });
 
-  it("Guard 1 Row 2: rejects nested secret keys inside second array element, separator variants, and unknown envelope fields", () => {
-    const nestedSecret = {
+  it("Guard 1 Row 2: rejects nested secret keys, kebab/dot variants, secret-valued keys, and unknown envelope fields", () => {
+    for (const keyName of ["broker-encryption-key", "my-api-key", "tenant-private-key", "provider.api.key"]) {
+      const nestedSecret = {
+        protocolVersion: EXECUTOR_REMOTE_QUERY_PROTOCOL_VERSION,
+        type: "tool_rpc",
+        requestId: "rpc-nested",
+        toolName: "batch",
+        args: {
+          items: [
+            { ok: true, name: "first" },
+            { meta: { [keyName]: "synthetic-hex" } },
+          ],
+        },
+      };
+      const resNested = parseExecutorToControlMessage(nestedSecret);
+      expect(resNested.ok).toBe(false);
+      if (!resNested.ok) {
+        expect(resNested.code).toBe("forbidden_secret_field");
+        expect(resNested.message).not.toContain("synthetic-hex");
+      }
+    }
+
+    const secretInKey = parseExecutorToControlMessage({
       protocolVersion: EXECUTOR_REMOTE_QUERY_PROTOCOL_VERSION,
       type: "tool_rpc",
-      requestId: "rpc-nested",
-      toolName: "batch",
-      args: {
-        items: [
-          { ok: true, name: "first" },
-          { meta: { "broker-encryption-key": "synthetic-hex" } },
-        ],
-      },
-    };
-    const resNested = parseExecutorToControlMessage(nestedSecret);
-    expect(resNested.ok).toBe(false);
-    if (!resNested.ok) {
-      expect(resNested.code).toBe("forbidden_secret_field");
-      expect(resNested.message).not.toContain("synthetic-hex");
+      requestId: "rpc-keyval",
+      toolName: "echo",
+      args: { "sk-or-v1-0123456789abcdef": 1 },
+    });
+    expect(secretInKey.ok).toBe(false);
+    if (!secretInKey.ok) {
+      expect(secretInKey.code).toBe("forbidden_secret_value");
+      expect(secretInKey.message).not.toContain("sk-or-v1-");
     }
 
     const extraField = { ...VALID_INIT, extraField: 1 };
@@ -252,23 +295,98 @@ describe("executor-remote-query-contract (Guard 1 secret-free wire boundary)", (
     }
   });
 
-  it("rejects missing required persona (ADR-113), missing workspaceId (#4767), prototype keys, cycles, and depth > 32", () => {
+  it("rejects toJSON smuggling, boxed String, custom prototypes, accessors, BigInt, and invalid tool_rpc_result optional fields", () => {
+    const toJsonSmuggle = serializeControlToExecutorMessage({
+      protocolVersion: EXECUTOR_REMOTE_QUERY_PROTOCOL_VERSION,
+      type: "tool_rpc_result",
+      requestId: "rpc-tojson",
+      ok: true,
+      result: {
+        toJSON() {
+          return { OPENROUTER_API_KEY: "sk-or-v1-0123456789abcdef" };
+        },
+      },
+    });
+    expect(toJsonSmuggle.ok).toBe(false);
+    if (!toJsonSmuggle.ok) expect(toJsonSmuggle.code).toBe("invalid_field_type");
+
+    // eslint-disable-next-line no-new-wrappers
+    const boxedSecret = assertNoForbiddenSecretFields({ note: new String("sk-or-v1-0123456789abcdef") });
+    expect(boxedSecret.ok).toBe(false);
+    if (!boxedSecret.ok) expect(boxedSecret.code).toBe("invalid_field_type");
+
+    const withGetter: Record<string, unknown> = {};
+    Object.defineProperty(withGetter, "note", {
+      enumerable: true,
+      get() {
+        return "safe";
+      },
+    });
+    const getterRes = assertNoForbiddenSecretFields(withGetter);
+    expect(getterRes.ok).toBe(false);
+    if (!getterRes.ok) expect(getterRes.code).toBe("invalid_field_type");
+
+    const customProto = Object.create({ polluted: true }) as Record<string, unknown>;
+    const protoRes = assertNoForbiddenSecretFields({ nested: customProto });
+    expect(protoRes.ok).toBe(false);
+    if (!protoRes.ok) expect(protoRes.code).toBe("invalid_field_type");
+
+    const bigIntRes = serializeControlToExecutorMessage({
+      protocolVersion: EXECUTOR_REMOTE_QUERY_PROTOCOL_VERSION,
+      type: "tool_rpc_result",
+      requestId: "rpc-big",
+      ok: true,
+      result: { n: BigInt(42) },
+    });
+    expect(bigIntRes.ok).toBe(false);
+    if (!bigIntRes.ok) expect(bigIntRes.code).toBe("invalid_field_type");
+
+    const badRpcOpt = parseControlToExecutorMessage({
+      protocolVersion: EXECUTOR_REMOTE_QUERY_PROTOCOL_VERSION,
+      type: "tool_rpc_result",
+      requestId: "rpc-bad-opt",
+      ok: false,
+      errorCode: 123,
+      isError: "yes",
+    });
+    expect(badRpcOpt.ok).toBe(false);
+    if (!badRpcOpt.ok) expect(badRpcOpt.code).toBe("invalid_field_type");
+  });
+
+  it("rejects missing required fields, bad version/type, prototype keys, cycles, and depth > 32", () => {
     const noPersona = { ...VALID_INIT } as Record<string, unknown>;
     delete noPersona.persona;
-    expect(parseControlToExecutorMessage(noPersona).ok).toBe(false);
+    const noPersonaRes = parseControlToExecutorMessage(noPersona);
+    expect(noPersonaRes.ok).toBe(false);
+    if (!noPersonaRes.ok) expect(noPersonaRes.code).toBe("missing_field");
 
     const noWorkspace = { ...VALID_INIT } as Record<string, unknown>;
     delete noWorkspace.workspaceId;
-    expect(parseControlToExecutorMessage(noWorkspace).ok).toBe(false);
+    const noWorkspaceRes = parseControlToExecutorMessage(noWorkspace);
+    expect(noWorkspaceRes.ok).toBe(false);
+    if (!noWorkspaceRes.ok) expect(noWorkspaceRes.code).toBe("missing_field");
 
-    const protoObj = JSON.parse('{"__proto__":{"polluted":true}}') as unknown;
-    const protoCheck = assertNoForbiddenSecretFields(protoObj);
-    expect(protoCheck.ok).toBe(false);
-    if (!protoCheck.ok) {
-      expect(protoCheck.code).toBe("forbidden_prototype_key");
+    const badVer = parseControlToExecutorMessage({ ...VALID_INIT, protocolVersion: "executor.remote-query.v99" });
+    expect(badVer.ok).toBe(false);
+    if (!badVer.ok) expect(badVer.code).toBe("invalid_protocol_version");
+
+    const badType = parseExecutorToControlMessage({
+      protocolVersion: EXECUTOR_REMOTE_QUERY_PROTOCOL_VERSION,
+      type: "not_a_real_type",
+    });
+    expect(badType.ok).toBe(false);
+    if (!badType.ok) expect(badType.code).toBe("unknown_message_type");
+
+    const protoObj = JSON.parse(
+      `{"protocolVersion":"${EXECUTOR_REMOTE_QUERY_PROTOCOL_VERSION}","type":"tool_rpc","requestId":"r1","toolName":"t","args":{"__proto__":{"admin":true}}}`,
+    );
+    const protoRes = parseExecutorToControlMessage(protoObj);
+    expect(protoRes.ok).toBe(false);
+    if (!protoRes.ok) {
+      expect(protoRes.code).toBe("forbidden_prototype_key");
     }
 
-    const cyclic: Record<string, unknown> = { ok: true };
+    const cyclic: Record<string, unknown> = { a: 1 };
     cyclic.self = cyclic;
     const cycleCheck = assertNoForbiddenSecretFields(cyclic);
     expect(cycleCheck.ok).toBe(false);
@@ -287,7 +405,11 @@ describe("executor-remote-query-contract (Guard 1 secret-free wire boundary)", (
     }
   });
 
-  it("toRemoteQueryInitPayload strips QueryFactoryArgs closure callbacks and builds a valid init message", () => {
+  it("toRemoteQueryInitPayload strips QueryFactoryArgs closure callbacks and rejects non-plain inputs", () => {
+    const badInput = toRemoteQueryInitPayload(null as unknown as QueryFactoryInitProjectionInput);
+    expect(badInput.ok).toBe(false);
+    if (!badInput.ok) expect(badInput.code).toBe("invalid_payload");
+
     const projected = toRemoteQueryInitPayload({
       attemptId: "att-proj-1",
       persona: "support",

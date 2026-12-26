@@ -55,6 +55,7 @@ export const REMOTE_QUERY_CLOSE_REASONS = Object.freeze([
 ] as const);
 
 export const MAX_WIRE_TRAVERSAL_DEPTH = 32;
+export const MAX_WIRE_VISITED_NODES = 10_000;
 export const ATTEMPT_ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
 
 export type RemoteQueryPersona = (typeof REMOTE_QUERY_PERSONAS)[number];
@@ -236,75 +237,45 @@ export type SerializeResult = { readonly ok: true; readonly json: string } | Con
 
 const FORBIDDEN_PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
+// Non-compound / short normalized secret field names. Compound forms (any separator
+// variant: snake_case, kebab-case, dot.case, camelCase) are matched by
+// FORBIDDEN_SECRET_NORMALIZED_KEY_PATTERN against `normalizeKey(key)`.
 const FORBIDDEN_SECRET_NORMALIZED_KEYS = new Set([
-  "openrouterapikey",
-  "anthropicapikey",
-  "openaiapikey",
-  "supabaseservicerolekey",
-  "opencodebrokerencryptionkey",
-  "byokencryptionkey",
-  "claudecodeoauthtoken",
   "ghtoken",
   "githubtoken",
-  "gitinstallationtoken",
-  "customergithubappprivatekey",
-  "ghappdriftguardprivatekeyb64",
-  "proxyhellohmackey",
-  "proxytlskey",
-  "privacyhmacsecret",
-  "inngestsigningkey",
-  "inngesteventkey",
-  "inngestmanualtriggersecret",
-  "emailhashpepper",
-  "sentryuseridpepper",
-  "sentrytagpepper",
-  "sentryauthtoken",
-  "sentryissuerwtoken",
   "dopplertoken",
-  "stripesecretkey",
-  "stripewebhooksecret",
-  "supabasemgmtapitoken",
-  "vapidprivatekey",
-  "awsaccesskeyid",
-  "awssecretaccesskey",
-  "googleapplicationcredentials",
-  "cloudflareapitoken",
-  "hetznerapitoken",
-  "resendapikey",
-  "xbearertoken",
-  "linkedinaccesstoken",
-  "blueskyapppassword",
-  "apikey",
-  "xapikey",
-  "accesstoken",
-  "refreshtoken",
-  "bearertoken",
-  "capabilitytoken",
-  "servicerolekey",
-  "brokerencryptionkey",
-  "encryptionkey",
-  "privatekey",
-  "clientsecret",
+  "proxytlskey",
+  "proxyhellohmackey",
   "secret",
   "password",
+  "passwd",
   "authorization",
   "proxyauthorization",
   "cookie",
   "bearer",
   "jwt",
+  "credential",
+  "credentials",
 ]);
 
-const FORBIDDEN_SECRET_KEY_PATTERN =
-  /(?:api_?key|service_?role_?key|encryption_?key|private_?key|signing_?key|client_?secret|access_?token|refresh_?token|bearer_?token|oauth_?token|capability_?token|webhook_?secret|hmac_?secret|hash_?pepper|userid_?pepper|app_?password)/i;
+const FORBIDDEN_SECRET_NORMALIZED_KEY_PATTERN =
+  /(?:apikey|apisecret|secretkey|servicerole|encryptionkey|privatekey|signingkey|clientsecret|accesstoken|refreshtoken|authtoken|sessiontoken|bearertoken|oauthtoken|capabilitytoken|webhooksecret|hmacsecret|hashpepper|useridpepper|tagpepper|apppassword|applicationcredentials|accesskeyid|secretaccesskey|installationtoken|mgmtapitoken|issuerwtoken|eventkey|manualtriggersecret|apitoken)/;
 
 const FORBIDDEN_SECRET_VALUE_PATTERNS: readonly RegExp[] = Object.freeze([
-  /\bsk-or-v1-[A-Za-z0-9_-]{12,}/,
-  /\bsk-ant-[A-Za-z0-9_-]{12,}/,
-  /\bgh[pousr]_[A-Za-z0-9]{16,}/,
-  /\bgithub_pat_[A-Za-z0-9_]{20,}/,
-  /\bsbp_[A-Za-z0-9]{16,}/,
-  /\bsb_secret_[A-Za-z0-9_-]{12,}/,
-  /\bdp\.st\.[A-Za-z0-9._-]{12,}/,
+  /sk-or-v1-[A-Za-z0-9_-]{12,}/,
+  /sk-ant-[A-Za-z0-9_-]{12,}/,
+  /sk-proj-[A-Za-z0-9_-]{12,}/,
+  /(?:sk|rk)_live_[A-Za-z0-9]{16,}/,
+  /whsec_[A-Za-z0-9]{16,}/,
+  /gh[pousr]_[A-Za-z0-9]{16,}/,
+  /github_pat_[A-Za-z0-9_]{20,}/,
+  /sbp_[A-Za-z0-9]{16,}/,
+  /sb_secret_[A-Za-z0-9_-]{12,}/,
+  /dp\.(?:st|pt|ct|sa)\.[A-Za-z0-9._-]{12,}/,
+  /sntry[su]_[A-Za-z0-9_-]{12,}/,
+  /(?:AKIA|ASIA)[0-9A-Z]{16}/,
+  /Bearer\s+[A-Za-z0-9._~+/=-]{16,}/,
+  /eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/,
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
 ]);
 
@@ -313,7 +284,11 @@ function normalizeKey(key: string): string {
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const proto: unknown = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
 }
 
 function isNonEmptyString(value: unknown): value is string {
@@ -332,57 +307,142 @@ function fail(code: ContractErrorCode, message: string): ContractFailure {
   return { ok: false, code, message };
 }
 
-/**
- * Recursively verify that a wire payload contains no prototype-pollution keys,
- * cycles, excessive nesting, forbidden secret key names, or secret value prefixes.
- * Benign telemetry keys such as `input_tokens`, `output_tokens`, and `tokenUsage` pass.
- */
-export function assertNoForbiddenSecretFields(value: unknown): SecretCheckResult {
-  const seen = new WeakSet<object>();
+function matchesSecretValuePattern(text: string): boolean {
+  for (const re of FORBIDDEN_SECRET_VALUE_PATTERNS) {
+    if (re.test(text)) return true;
+  }
+  return false;
+}
 
-  function walk(node: unknown, path: string, depth: number): SecretCheckResult {
+type CloneResult =
+  | { readonly ok: true; readonly value: unknown }
+  | ContractFailure;
+
+function validateAndClone(value: unknown): CloneResult {
+  const visiting = new WeakSet<object>();
+  let visitedNodes = 0;
+
+  function walk(node: unknown, path: string, depth: number): CloneResult {
     if (depth > MAX_WIRE_TRAVERSAL_DEPTH) {
       return fail("max_depth_exceeded", `Payload exceeded max depth ${MAX_WIRE_TRAVERSAL_DEPTH} at ${path}`);
     }
-    if (typeof node === "string") {
-      for (const re of FORBIDDEN_SECRET_VALUE_PATTERNS) {
-        if (re.test(node)) {
-          return fail("forbidden_secret_value", `Forbidden secret value pattern detected at ${path}`);
-        }
+    visitedNodes += 1;
+    if (visitedNodes > MAX_WIRE_VISITED_NODES) {
+      return fail("max_depth_exceeded", `Payload exceeded max node count ${MAX_WIRE_VISITED_NODES} at ${path}`);
+    }
+
+    if (node === null || node === undefined || typeof node === "boolean") {
+      return { ok: true, value: node };
+    }
+    if (typeof node === "number") {
+      if (!Number.isFinite(node)) {
+        return fail("invalid_field_type", `Non-finite number not allowed at ${path}`);
       }
-      return { ok: true };
+      return { ok: true, value: node };
     }
-    if (typeof node !== "object" || node === null) {
-      return { ok: true };
+    if (typeof node === "string") {
+      if (matchesSecretValuePattern(node)) {
+        return fail("forbidden_secret_value", `Forbidden secret value pattern detected at ${path}`);
+      }
+      return { ok: true, value: node };
     }
-    if (seen.has(node)) {
+    if (typeof node !== "object") {
+      return fail("invalid_field_type", `Non-JSON value (${typeof node}) not allowed at ${path}`);
+    }
+
+    if (visiting.has(node)) {
       return fail("cyclic_payload", `Cyclic reference detected at ${path}`);
     }
-    seen.add(node);
 
     if (Array.isArray(node)) {
-      for (let i = 0; i < node.length; i += 1) {
-        const res = walk(node[i], `${path}[${i}]`, depth + 1);
-        if (!res.ok) return res;
+      if (node.length > MAX_WIRE_VISITED_NODES) {
+        return fail("max_depth_exceeded", `Array length exceeded max node budget at ${path}`);
       }
-      return { ok: true };
+      if (Object.getOwnPropertySymbols(node).length > 0) {
+        return fail("invalid_field_type", `Symbol properties not allowed at ${path}`);
+      }
+      if ("toJSON" in node) {
+        return fail("invalid_field_type", `Custom toJSON hook not allowed at ${path}`);
+      }
+      visiting.add(node);
+      const out: unknown[] = new Array<unknown>(node.length);
+      for (let i = 0; i < node.length; i += 1) {
+        const desc = Object.getOwnPropertyDescriptor(node, i);
+        if (desc && (desc.get !== undefined || desc.set !== undefined)) {
+          visiting.delete(node);
+          return fail("invalid_field_type", `Accessor property not allowed at ${path}[${i}]`);
+        }
+        const res = walk(node[i], `${path}[${i}]`, depth + 1);
+        if (!res.ok) {
+          visiting.delete(node);
+          return res;
+        }
+        out[i] = res.value;
+      }
+      visiting.delete(node);
+      return { ok: true, value: out };
     }
 
-    for (const key of Object.keys(node)) {
+    if (!isPlainRecord(node)) {
+      return fail("invalid_field_type", `Non-plain object not allowed at ${path}`);
+    }
+    if (Object.getOwnPropertySymbols(node).length > 0) {
+      return fail("invalid_field_type", `Symbol keys not allowed at ${path}`);
+    }
+    if ("toJSON" in node) {
+      return fail("invalid_field_type", `Custom toJSON hook not allowed at ${path}`);
+    }
+
+    visiting.add(node);
+    const out: Record<string, unknown> = {};
+    for (const key of Object.getOwnPropertyNames(node)) {
       if (FORBIDDEN_PROTOTYPE_KEYS.has(key)) {
-        return fail("forbidden_prototype_key", `Forbidden prototype key at ${path}.${key}`);
+        visiting.delete(node);
+        return fail("forbidden_prototype_key", `Forbidden prototype key at ${path}`);
+      }
+      const desc = Object.getOwnPropertyDescriptor(node, key);
+      if (!desc || desc.get !== undefined || desc.set !== undefined) {
+        visiting.delete(node);
+        return fail("invalid_field_type", `Accessor property not allowed at ${path}`);
+      }
+      if (matchesSecretValuePattern(key)) {
+        visiting.delete(node);
+        return fail("forbidden_secret_value", `Forbidden secret value pattern detected in object key at ${path}`);
       }
       const norm = normalizeKey(key);
-      if (FORBIDDEN_SECRET_NORMALIZED_KEYS.has(norm) || FORBIDDEN_SECRET_KEY_PATTERN.test(key)) {
-        return fail("forbidden_secret_field", `Forbidden secret field name at ${path}.${key}`);
+      if (
+        FORBIDDEN_SECRET_NORMALIZED_KEYS.has(norm) ||
+        FORBIDDEN_SECRET_NORMALIZED_KEY_PATTERN.test(norm)
+      ) {
+        visiting.delete(node);
+        return fail("forbidden_secret_field", `Forbidden secret field name at ${path}`);
       }
-      const res = walk((node as Record<string, unknown>)[key], `${path}.${key}`, depth + 1);
-      if (!res.ok) return res;
+      const res = walk(desc.value, `${path}.${key}`, depth + 1);
+      if (!res.ok) {
+        visiting.delete(node);
+        return res;
+      }
+      if (res.value !== undefined) {
+        out[key] = res.value;
+      }
     }
-    return { ok: true };
+    visiting.delete(node);
+    return { ok: true, value: out };
   }
 
   return walk(value, "$", 0);
+}
+
+/**
+ * Recursively verify that a wire payload contains no prototype-pollution keys,
+ * non-plain objects, `.toJSON()` hooks, accessors, non-JSON primitives, cycles,
+ * excessive nesting, forbidden secret key names, or secret value prefixes.
+ * Benign telemetry keys such as `input_tokens`, `output_tokens`, and `tokenUsage` pass.
+ */
+export function assertNoForbiddenSecretFields(value: unknown): SecretCheckResult {
+  const checked = validateAndClone(value);
+  if (!checked.ok) return checked;
+  return { ok: true };
 }
 
 function checkAllowedKeys(obj: Record<string, unknown>, allowed: readonly string[]): ContractFailure | null {
@@ -395,23 +455,31 @@ function checkAllowedKeys(obj: Record<string, unknown>, allowed: readonly string
   return null;
 }
 
+/**
+ * Parse and strictly validate an inbound or outbound control-to-executor wire frame,
+ * returning a freshly cloned plain message object free of secrets and unknown fields.
+ */
 export function parseControlToExecutorMessage(input: unknown): ParseResult<ControlToExecutorMessage> {
   if (!isPlainRecord(input)) {
     return fail("invalid_payload", "Control message must be a plain object");
   }
-  const secretCheck = assertNoForbiddenSecretFields(input);
-  if (!secretCheck.ok) return secretCheck;
+  const cloned = validateAndClone(input);
+  if (!cloned.ok) return cloned;
+  if (!isPlainRecord(cloned.value)) {
+    return fail("invalid_payload", "Control message must be a plain object");
+  }
+  const safe = cloned.value;
 
-  if (input.protocolVersion !== EXECUTOR_REMOTE_QUERY_PROTOCOL_VERSION) {
+  if (safe.protocolVersion !== EXECUTOR_REMOTE_QUERY_PROTOCOL_VERSION) {
     return fail("invalid_protocol_version", "Invalid or missing protocolVersion");
   }
-  if (!isOneOf(input.type, CONTROL_TO_EXECUTOR_TYPES)) {
+  if (!isOneOf(safe.type, CONTROL_TO_EXECUTOR_TYPES)) {
     return fail("unknown_message_type", "Unknown control-to-executor message type");
   }
 
-  switch (input.type) {
+  switch (safe.type) {
     case "init": {
-      const unknownKey = checkAllowedKeys(input, [
+      const unknownKey = checkAllowedKeys(safe, [
         "protocolVersion",
         "type",
         "attemptId",
@@ -428,41 +496,69 @@ export function parseControlToExecutorMessage(input: unknown): ParseResult<Contr
         "crmLead",
       ]);
       if (unknownKey) return unknownKey;
-      if (!isNonEmptyString(input.attemptId) || !ATTEMPT_ID_PATTERN.test(input.attemptId)) {
+      if (!isNonEmptyString(safe.attemptId) || !ATTEMPT_ID_PATTERN.test(safe.attemptId)) {
         return fail("invalid_field_type", "init.attemptId must match attempt id pattern");
       }
-      if (!isOneOf(input.persona, REMOTE_QUERY_PERSONAS)) {
+      if (!isOneOf(safe.persona, REMOTE_QUERY_PERSONAS)) {
         return fail("missing_field", "init.persona is required and must be command_center or support");
       }
-      for (const req of ["workspaceId", "userId", "conversationId", "cwd", "pluginPath", "systemPrompt"] as const) {
-        if (!isNonEmptyString(input[req])) {
-          return fail("missing_field", `init.${req} must be a non-empty string`);
-        }
+      if (
+        !isNonEmptyString(safe.workspaceId) ||
+        !isNonEmptyString(safe.userId) ||
+        !isNonEmptyString(safe.conversationId) ||
+        !isNonEmptyString(safe.cwd) ||
+        !isNonEmptyString(safe.pluginPath) ||
+        !isNonEmptyString(safe.systemPrompt)
+      ) {
+        return fail("missing_field", "init required string fields must be non-empty strings");
       }
-      if (input.resumeSessionId !== undefined && !isNonEmptyString(input.resumeSessionId)) {
+      if (safe.resumeSessionId !== undefined && !isNonEmptyString(safe.resumeSessionId)) {
         return fail("invalid_field_type", "init.resumeSessionId must be a non-empty string");
       }
-      if (input.sessionId !== undefined && input.sessionId !== null && !isNonEmptyString(input.sessionId)) {
+      if (safe.sessionId !== undefined && safe.sessionId !== null && !isNonEmptyString(safe.sessionId)) {
         return fail("invalid_field_type", "init.sessionId must be string or null");
       }
-      if (input.routineAuthoring !== undefined && typeof input.routineAuthoring !== "boolean") {
+      if (safe.routineAuthoring !== undefined && typeof safe.routineAuthoring !== "boolean") {
         return fail("invalid_field_type", "init.routineAuthoring must be boolean");
       }
-      if (input.crmLead !== undefined && typeof input.crmLead !== "boolean") {
+      if (safe.crmLead !== undefined && typeof safe.crmLead !== "boolean") {
         return fail("invalid_field_type", "init.crmLead must be boolean");
       }
-      return { ok: true, message: input as RemoteQueryInitMessage };
+      const message: RemoteQueryInitMessage = {
+        protocolVersion: EXECUTOR_REMOTE_QUERY_PROTOCOL_VERSION,
+        type: "init",
+        attemptId: safe.attemptId,
+        persona: safe.persona,
+        workspaceId: safe.workspaceId,
+        userId: safe.userId,
+        conversationId: safe.conversationId,
+        cwd: safe.cwd,
+        pluginPath: safe.pluginPath,
+        systemPrompt: safe.systemPrompt,
+        ...(safe.resumeSessionId !== undefined ? { resumeSessionId: safe.resumeSessionId } : {}),
+        ...(safe.sessionId !== undefined ? { sessionId: safe.sessionId } : {}),
+        ...(safe.routineAuthoring !== undefined ? { routineAuthoring: safe.routineAuthoring } : {}),
+        ...(safe.crmLead !== undefined ? { crmLead: safe.crmLead } : {}),
+      };
+      return { ok: true, message };
     }
     case "user_message": {
-      const unknownKey = checkAllowedKeys(input, ["protocolVersion", "type", "turnId", "seq", "text"]);
+      const unknownKey = checkAllowedKeys(safe, ["protocolVersion", "type", "turnId", "seq", "text"]);
       if (unknownKey) return unknownKey;
-      if (!isNonEmptyString(input.turnId) || !isFiniteNonNegativeInt(input.seq) || typeof input.text !== "string") {
+      if (!isNonEmptyString(safe.turnId) || !isFiniteNonNegativeInt(safe.seq) || typeof safe.text !== "string") {
         return fail("invalid_field_type", "Invalid user_message fields");
       }
-      return { ok: true, message: input as RemoteQueryUserMessage };
+      const message: RemoteQueryUserMessage = {
+        protocolVersion: EXECUTOR_REMOTE_QUERY_PROTOCOL_VERSION,
+        type: "user_message",
+        turnId: safe.turnId,
+        seq: safe.seq,
+        text: safe.text,
+      };
+      return { ok: true, message };
     }
     case "approval_decision": {
-      const unknownKey = checkAllowedKeys(input, [
+      const unknownKey = checkAllowedKeys(safe, [
         "protocolVersion",
         "type",
         "requestId",
@@ -473,22 +569,31 @@ export function parseControlToExecutorMessage(input: unknown): ParseResult<Contr
       ]);
       if (unknownKey) return unknownKey;
       if (
-        !isNonEmptyString(input.requestId) ||
-        !isOneOf(input.gateKind, REMOTE_QUERY_GATE_KINDS) ||
-        !isOneOf(input.decision, REMOTE_QUERY_APPROVAL_DECISIONS)
+        !isNonEmptyString(safe.requestId) ||
+        !isOneOf(safe.gateKind, REMOTE_QUERY_GATE_KINDS) ||
+        !isOneOf(safe.decision, REMOTE_QUERY_APPROVAL_DECISIONS)
       ) {
         return fail("invalid_field_type", "Invalid approval_decision fields");
       }
-      if (input.reason !== undefined && typeof input.reason !== "string") {
+      if (safe.reason !== undefined && typeof safe.reason !== "string") {
         return fail("invalid_field_type", "approval_decision.reason must be string");
       }
-      if (input.metadata !== undefined && !isPlainRecord(input.metadata)) {
+      if (safe.metadata !== undefined && !isPlainRecord(safe.metadata)) {
         return fail("invalid_field_type", "approval_decision.metadata must be plain object");
       }
-      return { ok: true, message: input as RemoteQueryApprovalDecisionMessage };
+      const message: RemoteQueryApprovalDecisionMessage = {
+        protocolVersion: EXECUTOR_REMOTE_QUERY_PROTOCOL_VERSION,
+        type: "approval_decision",
+        requestId: safe.requestId,
+        gateKind: safe.gateKind,
+        decision: safe.decision,
+        ...(safe.reason !== undefined ? { reason: safe.reason } : {}),
+        ...(safe.metadata !== undefined ? { metadata: safe.metadata } : {}),
+      };
+      return { ok: true, message };
     }
     case "tool_rpc_result": {
-      const unknownKey = checkAllowedKeys(input, [
+      const unknownKey = checkAllowedKeys(safe, [
         "protocolVersion",
         "type",
         "requestId",
@@ -499,21 +604,46 @@ export function parseControlToExecutorMessage(input: unknown): ParseResult<Contr
         "isError",
       ]);
       if (unknownKey) return unknownKey;
-      if (!isNonEmptyString(input.requestId) || typeof input.ok !== "boolean") {
+      if (!isNonEmptyString(safe.requestId) || typeof safe.ok !== "boolean") {
         return fail("invalid_field_type", "Invalid tool_rpc_result fields");
       }
-      return { ok: true, message: input as RemoteQueryToolRpcResultMessage };
+      if (safe.errorCode !== undefined && typeof safe.errorCode !== "string") {
+        return fail("invalid_field_type", "tool_rpc_result.errorCode must be string");
+      }
+      if (safe.errorMessage !== undefined && typeof safe.errorMessage !== "string") {
+        return fail("invalid_field_type", "tool_rpc_result.errorMessage must be string");
+      }
+      if (safe.isError !== undefined && typeof safe.isError !== "boolean") {
+        return fail("invalid_field_type", "tool_rpc_result.isError must be boolean");
+      }
+      const message: RemoteQueryToolRpcResultMessage = {
+        protocolVersion: EXECUTOR_REMOTE_QUERY_PROTOCOL_VERSION,
+        type: "tool_rpc_result",
+        requestId: safe.requestId,
+        ok: safe.ok,
+        ...(safe.result !== undefined ? { result: safe.result } : {}),
+        ...(safe.errorCode !== undefined ? { errorCode: safe.errorCode } : {}),
+        ...(safe.errorMessage !== undefined ? { errorMessage: safe.errorMessage } : {}),
+        ...(safe.isError !== undefined ? { isError: safe.isError } : {}),
+      };
+      return { ok: true, message };
     }
     case "ack_posture": {
-      const unknownKey = checkAllowedKeys(input, ["protocolVersion", "type", "bashAutonomous", "networkMode"]);
+      const unknownKey = checkAllowedKeys(safe, ["protocolVersion", "type", "bashAutonomous", "networkMode"]);
       if (unknownKey) return unknownKey;
-      if (typeof input.bashAutonomous !== "boolean" || !isOneOf(input.networkMode, REMOTE_QUERY_NETWORK_MODES)) {
+      if (typeof safe.bashAutonomous !== "boolean" || !isOneOf(safe.networkMode, REMOTE_QUERY_NETWORK_MODES)) {
         return fail("invalid_field_type", "Invalid ack_posture fields");
       }
-      return { ok: true, message: input as RemoteQueryAckPostureMessage };
+      const message: RemoteQueryAckPostureMessage = {
+        protocolVersion: EXECUTOR_REMOTE_QUERY_PROTOCOL_VERSION,
+        type: "ack_posture",
+        bashAutonomous: safe.bashAutonomous,
+        networkMode: safe.networkMode,
+      };
+      return { ok: true, message };
     }
     case "jwt_refresh": {
-      const unknownKey = checkAllowedKeys(input, [
+      const unknownKey = checkAllowedKeys(safe, [
         "protocolVersion",
         "type",
         "leaseEpoch",
@@ -523,63 +653,98 @@ export function parseControlToExecutorMessage(input: unknown): ParseResult<Contr
       ]);
       if (unknownKey) return unknownKey;
       if (
-        !isFiniteNonNegativeInt(input.leaseEpoch) ||
-        !isNonEmptyString(input.refreshNonce) ||
-        !isNonEmptyString(input.expiresAt) ||
-        typeof input.revoked !== "boolean"
+        !isFiniteNonNegativeInt(safe.leaseEpoch) ||
+        !isNonEmptyString(safe.refreshNonce) ||
+        !isNonEmptyString(safe.expiresAt) ||
+        typeof safe.revoked !== "boolean"
       ) {
         return fail("invalid_field_type", "Invalid jwt_refresh fields");
       }
-      return { ok: true, message: input as RemoteQueryJwtRefreshMessage };
+      const message: RemoteQueryJwtRefreshMessage = {
+        protocolVersion: EXECUTOR_REMOTE_QUERY_PROTOCOL_VERSION,
+        type: "jwt_refresh",
+        leaseEpoch: safe.leaseEpoch,
+        refreshNonce: safe.refreshNonce,
+        expiresAt: safe.expiresAt,
+        revoked: safe.revoked,
+      };
+      return { ok: true, message };
     }
     case "interrupt": {
-      const unknownKey = checkAllowedKeys(input, ["protocolVersion", "type", "turnId", "seq", "reason"]);
+      const unknownKey = checkAllowedKeys(safe, ["protocolVersion", "type", "turnId", "seq", "reason"]);
       if (unknownKey) return unknownKey;
-      if (!isNonEmptyString(input.turnId) || !isFiniteNonNegativeInt(input.seq) || !isNonEmptyString(input.reason)) {
+      if (!isNonEmptyString(safe.turnId) || !isFiniteNonNegativeInt(safe.seq) || !isNonEmptyString(safe.reason)) {
         return fail("invalid_field_type", "Invalid interrupt fields");
       }
-      return { ok: true, message: input as RemoteQueryInterruptMessage };
+      const message: RemoteQueryInterruptMessage = {
+        protocolVersion: EXECUTOR_REMOTE_QUERY_PROTOCOL_VERSION,
+        type: "interrupt",
+        turnId: safe.turnId,
+        seq: safe.seq,
+        reason: safe.reason,
+      };
+      return { ok: true, message };
     }
     case "close": {
-      const unknownKey = checkAllowedKeys(input, ["protocolVersion", "type", "reason", "graceMs"]);
+      const unknownKey = checkAllowedKeys(safe, ["protocolVersion", "type", "reason", "graceMs"]);
       if (unknownKey) return unknownKey;
-      if (!isOneOf(input.reason, REMOTE_QUERY_CLOSE_REASONS) || !isFiniteNonNegativeInt(input.graceMs)) {
+      if (!isOneOf(safe.reason, REMOTE_QUERY_CLOSE_REASONS) || !isFiniteNonNegativeInt(safe.graceMs)) {
         return fail("invalid_field_type", "Invalid close fields");
       }
-      return { ok: true, message: input as RemoteQueryCloseMessage };
+      const message: RemoteQueryCloseMessage = {
+        protocolVersion: EXECUTOR_REMOTE_QUERY_PROTOCOL_VERSION,
+        type: "close",
+        reason: safe.reason,
+        graceMs: safe.graceMs,
+      };
+      return { ok: true, message };
     }
     default: {
-      const _exhaustive: never = input.type;
+      const _exhaustive: never = safe.type;
       return fail("unknown_message_type", `Unhandled control message type: ${String(_exhaustive)}`);
     }
   }
 }
 
+/**
+ * Parse and strictly validate an inbound or outbound executor-to-control wire frame,
+ * returning a freshly cloned plain message object free of secrets and unknown fields.
+ */
 export function parseExecutorToControlMessage(input: unknown): ParseResult<ExecutorToControlMessage> {
   if (!isPlainRecord(input)) {
     return fail("invalid_payload", "Executor message must be a plain object");
   }
-  const secretCheck = assertNoForbiddenSecretFields(input);
-  if (!secretCheck.ok) return secretCheck;
+  const cloned = validateAndClone(input);
+  if (!cloned.ok) return cloned;
+  if (!isPlainRecord(cloned.value)) {
+    return fail("invalid_payload", "Executor message must be a plain object");
+  }
+  const safe = cloned.value;
 
-  if (input.protocolVersion !== EXECUTOR_REMOTE_QUERY_PROTOCOL_VERSION) {
+  if (safe.protocolVersion !== EXECUTOR_REMOTE_QUERY_PROTOCOL_VERSION) {
     return fail("invalid_protocol_version", "Invalid or missing protocolVersion");
   }
-  if (!isOneOf(input.type, EXECUTOR_TO_CONTROL_TYPES)) {
+  if (!isOneOf(safe.type, EXECUTOR_TO_CONTROL_TYPES)) {
     return fail("unknown_message_type", "Unknown executor-to-control message type");
   }
 
-  switch (input.type) {
+  switch (safe.type) {
     case "sdk_message": {
-      const unknownKey = checkAllowedKeys(input, ["protocolVersion", "type", "turnId", "payload"]);
+      const unknownKey = checkAllowedKeys(safe, ["protocolVersion", "type", "turnId", "payload"]);
       if (unknownKey) return unknownKey;
-      if (!isNonEmptyString(input.turnId) || !isPlainRecord(input.payload)) {
+      if (!isNonEmptyString(safe.turnId) || !isPlainRecord(safe.payload)) {
         return fail("invalid_field_type", "Invalid sdk_message fields");
       }
-      return { ok: true, message: input as RemoteQuerySdkMessage };
+      const message: RemoteQuerySdkMessage = {
+        protocolVersion: EXECUTOR_REMOTE_QUERY_PROTOCOL_VERSION,
+        type: "sdk_message",
+        turnId: safe.turnId,
+        payload: safe.payload,
+      };
+      return { ok: true, message };
     }
     case "approval_request": {
-      const unknownKey = checkAllowedKeys(input, [
+      const unknownKey = checkAllowedKeys(safe, [
         "protocolVersion",
         "type",
         "requestId",
@@ -590,73 +755,120 @@ export function parseExecutorToControlMessage(input: unknown): ParseResult<Execu
       ]);
       if (unknownKey) return unknownKey;
       if (
-        !isNonEmptyString(input.requestId) ||
-        !isOneOf(input.gateKind, REMOTE_QUERY_GATE_KINDS) ||
-        !isNonEmptyString(input.toolName) ||
-        !isNonEmptyString(input.summary) ||
-        !isFiniteNonNegativeInt(input.deadlineMs)
+        !isNonEmptyString(safe.requestId) ||
+        !isOneOf(safe.gateKind, REMOTE_QUERY_GATE_KINDS) ||
+        !isNonEmptyString(safe.toolName) ||
+        !isNonEmptyString(safe.summary) ||
+        !isFiniteNonNegativeInt(safe.deadlineMs)
       ) {
         return fail("invalid_field_type", "Invalid approval_request fields");
       }
-      return { ok: true, message: input as RemoteQueryApprovalRequestMessage };
+      const message: RemoteQueryApprovalRequestMessage = {
+        protocolVersion: EXECUTOR_REMOTE_QUERY_PROTOCOL_VERSION,
+        type: "approval_request",
+        requestId: safe.requestId,
+        gateKind: safe.gateKind,
+        toolName: safe.toolName,
+        summary: safe.summary,
+        deadlineMs: safe.deadlineMs,
+      };
+      return { ok: true, message };
     }
     case "tool_rpc": {
-      const unknownKey = checkAllowedKeys(input, ["protocolVersion", "type", "requestId", "toolName", "args"]);
+      const unknownKey = checkAllowedKeys(safe, ["protocolVersion", "type", "requestId", "toolName", "args"]);
       if (unknownKey) return unknownKey;
-      if (!isNonEmptyString(input.requestId) || !isNonEmptyString(input.toolName) || !isPlainRecord(input.args)) {
+      if (!isNonEmptyString(safe.requestId) || !isNonEmptyString(safe.toolName) || !isPlainRecord(safe.args)) {
         return fail("invalid_field_type", "Invalid tool_rpc fields");
       }
-      return { ok: true, message: input as RemoteQueryToolRpcMessage };
+      const message: RemoteQueryToolRpcMessage = {
+        protocolVersion: EXECUTOR_REMOTE_QUERY_PROTOCOL_VERSION,
+        type: "tool_rpc",
+        requestId: safe.requestId,
+        toolName: safe.toolName,
+        args: safe.args,
+      };
+      return { ok: true, message };
     }
     case "telemetry": {
-      const unknownKey = checkAllowedKeys(input, ["protocolVersion", "type", "event", "metrics"]);
+      const unknownKey = checkAllowedKeys(safe, ["protocolVersion", "type", "event", "metrics"]);
       if (unknownKey) return unknownKey;
-      if (!isNonEmptyString(input.event) || !isPlainRecord(input.metrics)) {
+      if (!isNonEmptyString(safe.event) || !isPlainRecord(safe.metrics)) {
         return fail("invalid_field_type", "Invalid telemetry fields");
       }
-      return { ok: true, message: input as RemoteQueryTelemetryMessage };
+      const message: RemoteQueryTelemetryMessage = {
+        protocolVersion: EXECUTOR_REMOTE_QUERY_PROTOCOL_VERSION,
+        type: "telemetry",
+        event: safe.event,
+        metrics: safe.metrics,
+      };
+      return { ok: true, message };
     }
     case "session_id": {
-      const unknownKey = checkAllowedKeys(input, ["protocolVersion", "type", "sdkSessionId"]);
+      const unknownKey = checkAllowedKeys(safe, ["protocolVersion", "type", "sdkSessionId"]);
       if (unknownKey) return unknownKey;
-      if (!isNonEmptyString(input.sdkSessionId)) {
+      if (!isNonEmptyString(safe.sdkSessionId)) {
         return fail("invalid_field_type", "Invalid session_id fields");
       }
-      return { ok: true, message: input as RemoteQuerySessionIdMessage };
+      const message: RemoteQuerySessionIdMessage = {
+        protocolVersion: EXECUTOR_REMOTE_QUERY_PROTOCOL_VERSION,
+        type: "session_id",
+        sdkSessionId: safe.sdkSessionId,
+      };
+      return { ok: true, message };
     }
     case "fatal": {
-      const unknownKey = checkAllowedKeys(input, ["protocolVersion", "type", "code", "message"]);
+      const unknownKey = checkAllowedKeys(safe, ["protocolVersion", "type", "code", "message"]);
       if (unknownKey) return unknownKey;
-      if (!isNonEmptyString(input.code) || !isNonEmptyString(input.message)) {
+      if (!isNonEmptyString(safe.code) || !isNonEmptyString(safe.message)) {
         return fail("invalid_field_type", "Invalid fatal fields");
       }
-      return { ok: true, message: input as RemoteQueryFatalMessage };
+      const message: RemoteQueryFatalMessage = {
+        protocolVersion: EXECUTOR_REMOTE_QUERY_PROTOCOL_VERSION,
+        type: "fatal",
+        code: safe.code,
+        message: safe.message,
+      };
+      return { ok: true, message };
     }
     case "exit": {
-      const unknownKey = checkAllowedKeys(input, ["protocolVersion", "type", "exitCode", "signal"]);
+      const unknownKey = checkAllowedKeys(safe, ["protocolVersion", "type", "exitCode", "signal"]);
       if (unknownKey) return unknownKey;
       if (
-        typeof input.exitCode !== "number" ||
-        !Number.isInteger(input.exitCode) ||
-        (input.signal !== null && !isNonEmptyString(input.signal))
+        typeof safe.exitCode !== "number" ||
+        !Number.isInteger(safe.exitCode) ||
+        (safe.signal !== null && !isNonEmptyString(safe.signal))
       ) {
         return fail("invalid_field_type", "Invalid exit fields");
       }
-      return { ok: true, message: input as RemoteQueryExitMessage };
+      const message: RemoteQueryExitMessage = {
+        protocolVersion: EXECUTOR_REMOTE_QUERY_PROTOCOL_VERSION,
+        type: "exit",
+        exitCode: safe.exitCode,
+        signal: safe.signal,
+      };
+      return { ok: true, message };
     }
     default: {
-      const _exhaustive: never = input.type;
+      const _exhaustive: never = safe.type;
       return fail("unknown_message_type", `Unhandled executor message type: ${String(_exhaustive)}`);
     }
   }
 }
 
+/**
+ * Validate and serialize a control-to-executor wire frame into canonical JSON,
+ * failing closed on secrets, unknown fields, or non-JSON values.
+ */
 export function serializeControlToExecutorMessage(message: ControlToExecutorMessage): SerializeResult {
   const checked = parseControlToExecutorMessage(message);
   if (!checked.ok) return checked;
   return { ok: true, json: JSON.stringify(checked.message) };
 }
 
+/**
+ * Validate and serialize an executor-to-control wire frame into canonical JSON,
+ * failing closed on secrets, unknown fields, or non-JSON values.
+ */
 export function serializeExecutorToControlMessage(message: ExecutorToControlMessage): SerializeResult {
   const checked = parseExecutorToControlMessage(message);
   if (!checked.ok) return checked;
@@ -688,6 +900,9 @@ export type QueryFactoryInitProjectionInput = {
 export function toRemoteQueryInitPayload(
   input: QueryFactoryInitProjectionInput,
 ): ParseResult<RemoteQueryInitMessage> {
+  if (!isPlainRecord(input)) {
+    return fail("invalid_payload", "Projection input must be a plain object");
+  }
   const candidate: Record<string, unknown> = {
     protocolVersion: EXECUTOR_REMOTE_QUERY_PROTOCOL_VERSION,
     type: "init",

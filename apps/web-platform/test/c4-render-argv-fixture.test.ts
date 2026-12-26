@@ -326,6 +326,8 @@ describe("absolute-path constants and literal census (Guard 3)", () => {
     "c4-render.ts": readFileSync(path.join(APP_ROOT, "server", "c4-render.ts"), "utf8"),
     "agent-outer-wrap.ts": readFileSync(path.join(APP_ROOT, "server", "agent-outer-wrap.ts"), "utf8"),
   };
+  let cachedAppScan: Record<string, Kinds> | undefined;
+  const getAppScan = (): Record<string, Kinds> => (cachedAppScan ??= scanTree(APP_ROOT));
 
   it("BWRAP_BIN and BWRAP_PATH are the absolute /usr/bin/bwrap (the shim cannot intercept them)", async () => {
     const c4 = await import("@/server/c4-render");
@@ -346,7 +348,7 @@ describe("absolute-path constants and literal census (Guard 3)", () => {
     expect(mutated["c4-render.ts"]).not.toBe(SRC["c4-render.ts"]); // the mutation applied
     expect(constantViolations(mutated).join("\n")).toContain('BWRAP_BIN want "/usr/bin/bwrap" got "bwrap"');
     // The census sees it too: the literal count of c4-render.ts drops and a bare spawn target appears.
-    const found = { ...scanTree(APP_ROOT), "server/c4-render.ts": censusSource(mutated["c4-render.ts"], ".ts") };
+    const found = { ...getAppScan(), "server/c4-render.ts": censusSource(mutated["c4-render.ts"], ".ts") };
     const v = censusViolations(found, EXPECTED_SITES);
     expect(v).toContain("server/c4-render.ts: literal want 1 got 0");
     expect(v).toContain("server/c4-render.ts: bare want 0 got 1");
@@ -360,7 +362,7 @@ describe("absolute-path constants and literal census (Guard 3)", () => {
   });
 
   it("the census equals the pinned per-file table (measured sites, exactly)", () => {
-    const found = scanTree(APP_ROOT);
+    const found = getAppScan();
     expect(censusViolations(found, EXPECTED_SITES), "update EXPECTED_SITES only after reviewing the new spawn path").toEqual([]);
     expect(SPAWN_FILES.map(([f]) => f).sort()).toEqual([
       "scripts/sandbox-canary.mjs",
@@ -370,7 +372,7 @@ describe("absolute-path constants and literal census (Guard 3)", () => {
   });
 
   it("a third spawning file is RED", () => {
-    const baseline = scanTree(APP_ROOT);
+    const baseline = getAppScan();
     const found = { ...baseline };
     found["server/new-spawner.ts"] = censusSource(
       'import { spawn } from "node:child_process";\nspawn("/usr/bin/bwrap", ["--version"]);\n',
