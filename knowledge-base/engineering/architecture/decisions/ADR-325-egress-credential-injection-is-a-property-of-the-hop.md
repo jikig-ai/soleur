@@ -309,7 +309,7 @@ Takes effect on the merge of PR #14745. Appended; the dated text above is not ed
 
 **Not proven yet.**
 
-- The token swap has not been run on the injector version that #14436 brings. On the version pinned today every probe and session row passes (`egress-chain-measure.yml` run 51998456283, commit 6f6ae041fa). A throwaway probe on the official v0.65.0 gave the same verdicts, which counts for no gate (CLO K4). The probe and session rows must pass on that version before merge (CTO E15, N12). If a probe row for item 2 fails, the ruled fallback is `inject` mode plus an adapter check against `secretsPathRules` (CTO E7, flip).
+- The token swap has not been run on the injector version that #14436 brings. On the version pinned today every probe and session row passes (`egress-chain-measure.yml` run 52001186228, commit e956ea53b8). A throwaway probe on the official v0.65.0 gave the same verdicts, which counts for no gate (CLO K4). The probe and session rows must pass on that version before merge (CTO E15, N12). If a probe row for item 2 fails, the ruled fallback is `inject` mode plus an adapter check against `secretsPathRules` (CTO E7, flip).
 - `lfs-get` ran through a live chain in the real sandbox against a stub, not against GitHub (row `lfs-get-through-chain`). The Git LFS storage host was measured for public repositories only. A private one is measured before flag-on (CTO N13; CLO K10).
 
 **Alternatives considered (PR-3e).**

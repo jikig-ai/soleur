@@ -40,3 +40,12 @@ It will probably reach main first. When it does, on the merge here:
 - Conflicts: `classify.ts`, `intercept.ts`, `vend-agent-text.ts`, `approval-copy.ts`, ADR-325, `credential-broker-alerts.md`, the freeze list.
 
 cto_spawns=2 (Git LFS lock listing; batch ruling on the review), 2026-12-26
+
+## Review state (2026-12-26)
+
+- Panel at `3879433913`, fix round 1 read up to `6f6ae041fa` (14 seats, no P1). Its fixes are `2eab8a5d49` to `e956ea53b8`.
+- The single verification pass waits until #14744 and #14436 are on main and merged here, because the `require_tls` test and the
+  `session-rows.ts` merge still change code, and a fix after that pass escalates. `emit-review-trailer.sh --fix-round` runs after
+  that pass: before it, the range would name commits no seat has read.
+- #14744 conflicts only in `session-rows.ts`: keep both sides' blocks (`withLogLines`, the stub data).
+- Drafts in the run directory (not committed): `pr-body-draft.md`, `comment-13946-draft.md`.
