@@ -32,3 +32,7 @@
 
 ### Components Invoked
 - soleur:plan, soleur:plan-review, soleur:deepen-plan, soleur:engineering:cto (2 rounds), review and research seats
+
+## Work Phase
+- Status: complete at c7c689e2f4. Local battery NOT executed per operator constraint; CI test is the gate.
+- Full local runs before the last comment fix: main.test.sh 345 of 345, runner-scripts.test.sh 532 of 534 (both failures were a comment word; census rows re-run green). Repo-wide ratchets timed out locally: unmeasured, CI decides.
