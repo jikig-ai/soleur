@@ -12,6 +12,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   writeSync,
 } from "node:fs";
@@ -59,6 +60,20 @@ export function assertContained(realRoot, targetPath) {
     throw new KbSemanticError("E_OUTSIDE_WORKSPACE", "resolved path escapes workspace root");
   }
   return realTarget;
+}
+
+/** Like assertContained, for the file or directory that `fd` holds open. */
+function assertDescriptorContained(fd, openedPath, realRoot) {
+  let real;
+  try {
+    real = readlinkSync(`/proc/self/fd/${fd}`);
+  } catch (err) {
+    if (!err || err.code !== "ENOENT") throw err;
+    real = realpathSync(openedPath); // no /proc on this system
+  }
+  if (real !== realRoot && !real.startsWith(realRoot + path.sep)) {
+    throw new KbSemanticError("E_OUTSIDE_WORKSPACE", "resolved path escapes workspace root");
+  }
 }
 
 function assertNotSymlinkIfExists(targetPath) {
@@ -349,7 +364,8 @@ export function isIndexableKbRelativePath(relPath, scope = "all") {
   return true;
 }
 
-export function readFileNoFollow(absPath, { maxBytes = null } = {}) {
+/** `realRoot`: refuse a file that is not inside this real directory. */
+export function readFileNoFollow(absPath, { maxBytes = null, realRoot = null } = {}) {
   let fd;
   try {
     fd = openSync(absPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -364,6 +380,7 @@ export function readFileNoFollow(absPath, { maxBytes = null } = {}) {
     if (!st.isFile()) {
       throw new KbSemanticError("E_NOT_REGULAR_FILE", "non-regular file refused");
     }
+    if (realRoot !== null) assertDescriptorContained(fd, absPath, realRoot);
     if (maxBytes !== null && st.size > maxBytes) {
       throw new KbSemanticError("E_FILE_TOO_LARGE", "file exceeds maximum allowed byte size");
     }
@@ -372,6 +389,11 @@ export function readFileNoFollow(absPath, { maxBytes = null } = {}) {
     closeSync(fd);
   }
 }
+
+/** Levels below the scope directory that the index covers. Deeper files are left out. */
+const MAX_INDEX_DEPTH = 64;
+/** Work of one index walk: each entry costs its level and at least 5, because the kernel walks each path from `/`. That is up to 40,000 entries. */
+const MAX_INDEX_WORK = 200_000;
 
 export function collectIndexableMarkdownFiles(workspaceRoot, scope = "all") {
   const { prefix } = getScopeRange(scope);
@@ -389,15 +411,24 @@ export function collectIndexableMarkdownFiles(workspaceRoot, scope = "all") {
   }
 
   const results = [];
-  const walk = (dirAbs, relDir) => {
+  let work = MAX_INDEX_WORK;
+  const walk = (dirAbs, relDir, levels) => {
     let entries;
     try {
+      const fd = openSync(dirAbs, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+      try {
+        assertDescriptorContained(fd, dirAbs, realRoot);
+      } finally {
+        closeSync(fd);
+      }
       entries = readdirSync(dirAbs, { withFileTypes: true });
     } catch (err) {
       if (err && err.code === "ENOENT") return;
       throw err;
     }
     for (const entry of entries) {
+      work -= Math.max(5, MAX_INDEX_DEPTH - levels + 1);
+      if (work < 0) throw new KbSemanticError("E_INDEX_SIZE_CAP", "knowledge base exceeds the size cap of the semantic index; search it with grep instead");
       const childAbs = path.join(dirAbs, entry.name);
       const childRel = `${relDir}/${entry.name}`;
       let st;
@@ -412,8 +443,7 @@ export function collectIndexableMarkdownFiles(workspaceRoot, scope = "all") {
       }
       if (st.isDirectory()) {
         if (entry.name === "archive") continue;
-        assertContained(realRoot, childAbs);
-        walk(childAbs, childRel);
+        if (levels > 0) walk(childAbs, childRel, levels - 1);
       } else if (st.isFile() && entry.name.endsWith(".md")) {
         // Parent `dirAbs` is already verified non-symlink & contained, and `st` is non-symlink regular file.
         if (isIndexableKbRelativePath(childRel, scope)) {
@@ -423,7 +453,7 @@ export function collectIndexableMarkdownFiles(workspaceRoot, scope = "all") {
     }
   };
 
-  walk(current, prefixParts.join("/"));
+  walk(current, prefixParts.join("/"), MAX_INDEX_DEPTH);
   // Match LC_ALL=C codepoint sort order
   results.sort((a, b) => (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0));
   return results;

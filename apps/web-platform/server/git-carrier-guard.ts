@@ -20,9 +20,9 @@
 //   (2) the LEXICAL reading: the same walk over `path.posix.normalize(spelling)`.
 // A backslash is an ordinary filename byte on Linux, so the walk splits on `/` only; a separate scan
 // also treats `\` as a separator inside a component and denies a `.git` piece (over-denying is fine).
-// Anything the walk cannot decide (a loop, a non-ENOENT filesystem error, an over-long path, a
-// non-string location value) fails CLOSED. One lstat per existing component and none for a missing
-// tail, so a long nonexistent path costs O(existing depth), not O(missing components^2).
+// Anything the walk cannot decide (a loop, a non-ENOENT filesystem error, an over-long path, more lookups
+// than MAX_LOOKUP_LENGTH allows, a non-string location value) fails CLOSED. One lstat per existing
+// component and none for a missing tail, so a long nonexistent path costs O(existing depth), not O(missing components^2).
 //
 // Reads (Read / Grep / Glob / LS) are deliberately untouched: reading `.git` is not the carrier.
 // Residuals the guard does not claim to cover (ADR-050 amendment 2026-11-09): hardlinks to `.git`
@@ -51,6 +51,9 @@ export const GIT_CARRIER_DENY_REASON =
 const MAX_PATH_LENGTH = 4096;
 /** Symlink expansions allowed in one resolution (the kernel's own ELOOP bound is 40). */
 const MAX_SYMLINK_HOPS = 40;
+/** Bounds the work of one resolution: the path text that it looks up (the kernel walks each path from `/`) plus a price per component. */
+const MAX_LOOKUP_LENGTH = 512 * 1024;
+const COMPONENT_PRICE = 64;
 
 type Origin = "lexical" | "resolved";
 interface Pending {
@@ -96,8 +99,10 @@ function resolveForCarrier(wsParts: string[], spelling: string): GitCarrierMatch
   if (spelling.length > MAX_PATH_LENGTH) return "malformed";
   const absolute = spelling.startsWith("/");
   let resolved: string[] = absolute ? [] : [...wsParts];
-  const queue: Pending[] = splitParts(spelling).map((name) => ({ name, origin: "lexical" as const }));
+  // A stack: the next component is the last element.
+  const queue: Pending[] = splitParts(spelling).map((name) => ({ name, origin: "lexical" as const })).reverse();
   let hops = 0;
+  let lookedUp = 0;
   let missing = false; // once a component does not exist, the rest is plain names
 
   const judge = (name: string, origin: Origin): GitCarrierMatch | null => {
@@ -111,9 +116,11 @@ function resolveForCarrier(wsParts: string[], spelling: string): GitCarrierMatch
   };
 
   while (queue.length > 0) {
-    const { name, origin } = queue.shift() as Pending;
+    const { name, origin } = queue.pop() as Pending;
+    lookedUp += COMPONENT_PRICE;
+    if (lookedUp > MAX_LOOKUP_LENGTH) return "malformed";
     if (name === "..") {
-      resolved = resolved.slice(0, -1);
+      resolved.pop();
       // Popping can land back on EXISTING directories, so the components after it must be looked up
       // again (a link following `missing/..` is still a link); a still-missing one re-sets the flag.
       missing = false;
@@ -126,6 +133,8 @@ function resolveForCarrier(wsParts: string[], spelling: string): GitCarrierMatch
       continue;
     }
     const full = "/" + [...resolved, name].join("/");
+    lookedUp += full.length;
+    if (lookedUp > MAX_LOOKUP_LENGTH) return "malformed";
     let st;
     try {
       st = lstatSync(full);
@@ -150,7 +159,7 @@ function resolveForCarrier(wsParts: string[], spelling: string): GitCarrierMatch
     }
     if (backslashGit(target)) return "resolved";
     if (target.startsWith("/")) resolved = [];
-    queue.unshift(...splitParts(target).map((n) => ({ name: n, origin: "resolved" as const })));
+    queue.push(...splitParts(target).map((n) => ({ name: n, origin: "resolved" as const })).reverse());
   }
   return null;
 }

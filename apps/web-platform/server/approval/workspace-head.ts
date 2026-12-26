@@ -1,6 +1,7 @@
 /**
- * The approval gate's read of the workspace HEAD (ADR-309 flip item 9b). A leaf: it imports only `node:fs` and `node:path`
- * (a content test pins that), so it joins `server/approval/` without a path to the Owner's decide module.
+ * The approval gate's read of the workspace HEAD (ADR-309 flip item 9b). A leaf: it imports only `node:fs`, `node:path`
+ * and `../kernel-realpath.mjs`, which imports no more than those two (a content test pins that), so it joins `server/approval/`
+ * without a path to the Owner's decide module.
  *
  * Why not `git rev-parse HEAD`: that runs git in the server process, outside the sandbox, inside a directory the agent can
  * write. It would consult the repository's own config and whatever `GIT_*` variables the server environment holds; measured
@@ -15,8 +16,10 @@
  * Every refusal throws `WorkspaceHeadUnreadable` with a closed `reason`; no path or file content leaves in the message.
  */
 
-import { closeSync, constants, existsSync, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import { join, sep } from "node:path";
+
+import { kernelRealpathSync } from "../kernel-realpath.mjs";
 
 export type WorkspaceHeadReason =
   | "git_dir_not_plain"
@@ -160,9 +163,9 @@ export function readWorkspaceHeadRef(workspacePath: string): { sha: string; refN
 function readHead(workspacePath: string): { sha: string; refName: string | null } {
   let gitDir: string;
   try {
-    const ws = realpathSync(workspacePath);
+    const ws = kernelRealpathSync(workspacePath);
     gitDir = join(ws, ".git");
-    if (realpathSync(gitDir) !== gitDir || !statSync(gitDir).isDirectory()) {
+    if (kernelRealpathSync(gitDir) !== gitDir || !statSync(gitDir).isDirectory()) {
       throw new WorkspaceHeadUnreadable("git_dir_not_plain");
     }
   } catch (err) {
@@ -199,7 +202,7 @@ function readHead(workspacePath: string): { sha: string; refName: string | null 
     // The value is display-only; the push re-verifies the approved sha by content address.
     let realRef: string;
     try {
-      realRef = realpathSync(refPath);
+      realRef = kernelRealpathSync(refPath);
     } catch {
       throw new WorkspaceHeadUnreadable("ref_invalid");
     }
