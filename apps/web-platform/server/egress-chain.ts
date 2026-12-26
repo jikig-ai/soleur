@@ -583,7 +583,7 @@ export interface SecretsPathRule {
 const REPOSITORY_NAME = /^[a-z0-9][a-z0-9_-]*\/(?!\.{1,2}$)[a-z0-9._-]+$/;
 
 /**
- * The paths a token may attach on (PR-3e, CTO E5): the routes the core can inject for these repositories, and no other. It is
+ * The paths a token may attach on (PR-3e, CTO E5): every route the core can inject, and nothing outside these repositories. It is
  * the second bound: the first is that only the hook's `inject` arm writes the stand-in. A new inject route needs its path
  * here, or it goes upstream with the stand-in in place of the token (the drift test in egress-chain.test.ts goes red first).
  *

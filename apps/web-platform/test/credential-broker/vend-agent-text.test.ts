@@ -8,7 +8,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { VEND_REASONS, VEND_RPC_CODES, safeVendFields, type VendReason } from "@/server/credential-broker/vend-audit-keys";
+import { VEND_REASONS, VEND_RPC_CODES, VEND_SUBREASONS, safeVendFields, type VendReason } from "@/server/credential-broker/vend-audit-keys";
 import { BROKER_LIVE_PROMPT_ADDENDUM, VEND_AGENT_TEXT, vendAgentText, vendCreateRefusalReason, type VendAgentTextContext } from "@/server/credential-broker/vend-agent-text";
 import { EGRESS_CHAIN_NOTICES, EGRESS_CHAIN_PROMPT_SECTIONS } from "@/server/egress-chain-notice-hook";
 import { isBashCommandBlocked } from "@/server/permission-callback";
@@ -498,17 +498,25 @@ describe("PR-3e: the agent prompt sections, and rules for every text", () => {
     ["open section", EGRESS_CHAIN_PROMPT_SECTIONS.refusedOpen],
     ["open fork section", EGRESS_CHAIN_PROMPT_SECTIONS.refusedForkNetworkOpen],
   ];
-  const ALL: string[] = [
-    ...SECTIONS.map(([, t]) => t),
-    ...Object.values(EGRESS_CHAIN_NOTICES),
-    ...VEND_REASONS.flatMap((reason) =>
-      (["git-push", "rest"] as const).flatMap((kind) =>
-        [undefined, "outside-allowlist", "no-repository", "host-spelling", "method-override", "too-many-updates", "hash-divergence", "web-off", "read-failed"].flatMap((subreason) =>
-          [true, false].map((read) => vendAgentText(reason, { kind, subreason, read, webAccessSeenOn: read })),
+  /** Every text a session with the flag on can meet: every reason, subreason and context, each distinct text once. */
+  const REFUSALS = new Set(
+    VEND_REASONS.flatMap((reason) =>
+      [undefined, ...VEND_SUBREASONS].flatMap((subreason) =>
+        (["git-push", "rest"] as const).flatMap((kind) =>
+          [
+            { read: true, webAccessSeenOn: true },
+            { read: false, webAccessSeenOn: false },
+            { capScope: "conversation" as const, liftsAt: "10:42 UTC", afterUsedApproval: true },
+          ].map((c) => vendAgentText(reason, { kind, subreason, ...c })),
         ),
       ),
     ),
-  ];
+  );
+  const ALL: string[] = [...SECTIONS.map(([, t]) => t), ...Object.values(EGRESS_CHAIN_NOTICES), ...REFUSALS];
+
+  it("the refusal texts are all there: a new text raises this number on purpose", () => {
+    expect(REFUSALS.size).toBe(58);
+  });
 
   it("each section equals its block in the deck, and the deck has no other", () => {
     const blocks = new Map([...deck.matchAll(/^### Agent prompt: (.+)\n\n```text\n([\s\S]*?)\n```$/gm)].map((m) => [m[1], m[2]]));
@@ -523,6 +531,20 @@ describe("PR-3e: the agent prompt sections, and rules for every text", () => {
     expect(commands.length).toBeGreaterThanOrEqual(20);
     expect(commands).toContain(LFS_GET);
     for (const c of spans) expect(isBashCommandBlocked(c), c).toBe(false);
+  });
+
+  // The broker refuses GraphQL, which these commands use: a text may name one only to say so.
+  it("a `gh` command that needs GraphQL is named only as refused or replaced", () => {
+    const GRAPHQL = /`gh (pr (create|view|list|diff|checks|status)|issue (view|list|create|status)|repo (view|clone|list)|status|project)\b/;
+    let named = 0;
+    for (const t of ALL) {
+      for (const sentence of t.split(/(?<=[.:]) |\n/)) {
+        if (!GRAPHQL.test(sentence)) continue;
+        named += 1;
+        expect(sentence, sentence).toMatch(/\brefused\b|GraphQL|replaces any earlier/);
+      }
+    }
+    expect(named).toBeGreaterThanOrEqual(3);
   });
 
   it("no text names a blocked downloader or npm, calls the access read-only, or says a repository does not exist", () => {
@@ -552,6 +574,20 @@ describe("PR-3e: the agent prompt sections, and rules for every text", () => {
     for (const s of [`\`${LFS_GET}\``, "`version https://git-lfs`", "delete that copy", "100 MB", "Without an answer, do not download", "`git lfs install`, `git lfs pull` or `git lfs smudge`", "Uploads, lock changes and listing locks are refused with a Soleur message"]) expect(t).toContain(s);
     for (const c of ["gh pr create", "gh pr view", "gh pr list", "gh issue view", "gh issue list", "gh repo clone"]) expect(t).toContain(`\`${c}\``);
     expect(t).toContain("public repositories included");
+  });
+
+  // Review of PR #14745 (CPO, 2026-12-26): an answer that is true and incomplete, and a 404 on a read without the credential.
+  it("the live section says what a read without a credential leaves out, and how `gh api` reads", () => {
+    const t = BROKER_LIVE_PROMPT_ADDENDUM;
+    expect(t).toMatch(/Searches and account-wide or organization lists run without a credential, so they leave out private items or fail\. Never report such an answer as complete or "none"\./);
+    expect(t).toMatch(/a 404 from `gh api` means the item was not found, except for a compare with `owner:` in it/);
+    expect(t).toContain("To read with `-f` or `-F`, always add `-X GET`.");
+    expect(t).toContain("or must ask the user to paste them");
+    expect(t).toContain("If a download fails, do not repeat it; tell the user.");
+    for (const subreason of ["outside-allowlist", "no-repository"]) expect(vendAgentText("not-allowlisted", { kind: "rest", subreason }), subreason).toContain("If you meant to read, add `-X GET` to `gh api` and retry once.");
+    expect(vendAgentText("unclassified", { kind: "rest", read: false })).toContain("If `lfs-get` gave this message, do not run it again: tell the user.");
+    // An open session has web tools too, so the text never makes the platform tools the only way.
+    expect(EGRESS_CHAIN_NOTICES.refusedOpen).toContain("needs something else from GitHub that your tools can't do");
   });
 
   it("every deck row that is not superseded is signed: none says a sign-off is owed", () => {

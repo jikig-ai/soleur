@@ -9,7 +9,6 @@ import {
   classifyRequest,
   type ClassifyInput,
   decodeGzipMember,
-  FORWARD_HOSTS,
   FORWARD_STRIPPED_HEADERS,
   headerValues,
   isFastForwardPushOption,
@@ -430,9 +429,8 @@ describe("classifyRequest: GraphQL and the allowlist (B-6, L-j, rows 5, 10, 17, 
 // PR-3e (CTO E1 to E4, O4): a read outside the session's repositories goes on without a credential.
 describe("classifyRequest: forward", () => {
   it("the hosts and the stripped headers are exactly these, frozen", () => {
-    expect([...FORWARD_HOSTS]).toEqual([GITHUB_HOST, API_HOST, ARCHIVE_HOST]);
     expect([...FORWARD_STRIPPED_HEADERS]).toEqual(["authorization", "proxy-authorization", "cookie", "x-github-otp", "idempotency-key"]);
-    expect(Object.isFrozen(FORWARD_HOSTS) && Object.isFrozen(FORWARD_STRIPPED_HEADERS)).toBe(true);
+    expect(Object.isFrozen(FORWARD_STRIPPED_HEADERS)).toBe(true);
   });
 
   /** Each with the refusal it had before, which a request with a body keeps. */
@@ -517,6 +515,14 @@ describe("classifyRequest: /repositories/<id>", () => {
       expect(classify({ method, requestTarget: `/repositories/7${tail}` }, ALLOWED, [OWN_ID, 7]), tail).toEqual({ outcome: "inject", class: "read" });
       expect(classify({ method, requestTarget: `/repositories/42421${tail}` }), tail).toEqual(FORWARD);
     }
+  });
+
+  it.each(["GET", "HEAD"])("%s on an own id is identity only, like a read by name", (method) => {
+    for (const encodings of [["gzip"], ["br"], ["gzip", "identity"]]) {
+      const headers: Headers = encodings.map((v): [string, string] => ["Content-Encoding", v]);
+      expect(classify({ method, requestTarget: `/repositories/${OWN_ID}/issues`, headers }), encodings.join()).toEqual({ ...deny("invalid-action", "encoding"), class: "read" });
+    }
+    expect(classify({ method, requestTarget: `/repositories/${OWN_ID}/issues`, headers: [["Content-Encoding", "identity"]] })).toEqual({ outcome: "inject", class: "read" });
   });
 
   it("the largest id is compared exactly", () => {

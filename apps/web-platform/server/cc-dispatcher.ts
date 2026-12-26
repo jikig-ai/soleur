@@ -4342,6 +4342,13 @@ export const realSdkQueryFactory: QueryFactory = async (
     // files failed records no stage, so it stays closed (N6).
     const uncredentialedGithubReads =
       webEgress !== undefined && effectiveInstallationId !== null && refusedStage !== undefined && OPEN[refusedStage];
+    if (refusedStage !== undefined) {
+      // The posture line above says `githubEgress: false` for every refused session (no token); this one says what it still reads.
+      log.info(
+        { feature: "egress-chain", op: "refused-session-egress", conversationId: args.conversationId, stage: refusedStage, uncredentialedGithubReads },
+        "refused broker session: GitHub reads without a credential",
+      );
+    }
     const refusedForkNetwork = refusedStage === "repository-fork-network";
     // An admitted session whose chain did not go live is today's no-token session (F2): it gets the no-network addendum, or,
     // when the mint gave the fork-network refusal, the section that names its cause.
@@ -4522,7 +4529,7 @@ export const realSdkQueryFactory: QueryFactory = async (
         // cannot emit them. Bash is intentionally NOT in this list — it is
         // sandbox-gated (permission-callback Bash gate / safe-bash /
         // autonomous bypass) and runs inside the SDK bwrap sandbox whose
-        // network egress is token-derived (see buildAgentSandboxConfig).
+        // network egress is derived per session (see buildAgentSandboxConfig).
         // Merged with the canonical [WebSearch, WebFetch] disallowed list.
         //
         // feat-wire-concierge-support-chat (ADR-113): the support persona pins a

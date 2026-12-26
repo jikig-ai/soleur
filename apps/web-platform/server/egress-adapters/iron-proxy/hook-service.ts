@@ -17,8 +17,8 @@
 import type { Interceptor } from "@/server/credential-broker/intercept";
 
 import { admitsConnect, isConnectRequest } from "./connect";
-import { handleTransformRequest, internalRejection, type HookFaultSink } from "./handler";
-import { TransformAction, type HttpRequest, type TransformRequestRequest, type TransformRequestResponse, type TransformResponseResponse } from "./types";
+import { carriesHeaders, handleTransformRequest, internalRejection, type HookFaultSink } from "./handler";
+import { TransformAction, type TransformRequestRequest, type TransformRequestResponse, type TransformResponseResponse } from "./types";
 
 /** What the hook knows at the moment a call arrives. */
 export interface HookServiceState {
@@ -39,9 +39,7 @@ const isForwardingSafe = (action: unknown): boolean =>
  * What a reply answers. `admitted-connect` is set only where the CONNECT gate said yes, never read from the message: a request
  * inside a tunnel can call itself CONNECT too.
  */
-export type RequestLeg = "admitted-connect" | "request";
-
-const carriesHeaders = (request: HttpRequest | undefined): boolean => Object.values(request?.headers ?? {}).some((hv) => (hv?.values?.length ?? 0) > 0);
+type RequestLeg = "admitted-connect" | "request";
 
 /**
  * Q1 and PR-3e: what is encoded for TransformRequest is a REJECT, a CONTINUE that carries its own request with at least one
@@ -50,7 +48,7 @@ const carriesHeaders = (request: HttpRequest | undefined): boolean => Object.val
 export function guardRequestReply(res: TransformRequestResponse | null | undefined, msg: TransformRequestRequest, leg: RequestLeg, fault: HookFaultSink): TransformRequestResponse {
   if (res != null && isForwardingSafe(res.action)) {
     const forwards = res.action === TransformAction.TRANSFORM_ACTION_CONTINUE;
-    if (!forwards || leg === "admitted-connect" || carriesHeaders(res.modified_request)) return res;
+    if (!forwards || leg === "admitted-connect" || carriesHeaders(res.modified_request?.headers)) return res;
   }
   try {
     fault("reply-guard");

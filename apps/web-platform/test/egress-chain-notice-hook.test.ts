@@ -90,10 +90,10 @@ describe("which cause gets which notice (the end-cause table)", () => {
   });
 
   it("a closed session's prompt section: fork network and web access off only; the generic section covers the rest", () => {
-    const section = (stage: string) => egressChainPromptSection({ stage, publicReads: false });
+    const section = (stage: Parameters<typeof egressChainPromptSection>[0]["stage"]) => egressChainPromptSection({ stage, publicReads: false });
     expect(section("repository-fork-network")).toBe(EGRESS_CHAIN_PROMPT_SECTIONS.refusedForkNetwork);
     expect(section("web-off")).toBe(EGRESS_CHAIN_PROMPT_SECTIONS.refusedWebOff);
-    for (const stage of ["b1-refused", "scope-empty", "mint-failed", "spawn-failed", "flag-unreadable", "disposed"]) expect(section(stage), stage).toBeNull();
+    for (const stage of ["b1-refused", "scope-empty", "mint-failed", "spawn-failed", "flag-unreadable", "disposed"] as const) expect(section(stage), stage).toBeNull();
   });
 
   it.each(["chain-dead", "token-expiry", "web-off", "flag-off"])("%s: a chain that ran and ended has the same notice either way", (cause) => {

@@ -8,6 +8,9 @@
  *   headers in `stripHeaders`, and gets one `Authorization` built from hook state, never from the request. Its target is
  *   `repositoryCaseTarget`, the one spelling the path rules match. Its body is the very bytes `body()` returned, so what is
  *   forwarded is what was hashed, approved and scanned (obligations 2 and 4).
+ * - `forward` -> CONTINUE with `modified_request` (PR-3e, CTO E4): the headers in `stripHeaders` removed, nothing added, target
+ *   and body as sent. A request left without any header value is refused (`header-strip-empty`): the injector would keep its own
+ *   copy of the headers.
  * - `deny`, `pending` -> REJECT with the core's reply: status, `content-type`, body (text encoded as UTF-8, a git-protocol
  *   reply's bytes as they are). A git-protocol reply's status is 200 (CTO R1): it is still a refusal, and whatever counts
  *   outcomes reads the verdict's `outcome`, never the status.
@@ -76,6 +79,9 @@ export function internalRejection(msg: TransformRequestRequest): TransformReques
 /** The header the secrets stage reads. Its rule matches Go's canonical key, so the case is part of the contract. */
 const AUTHORIZATION = "Authorization";
 
+/** Whether a header map holds a value: iron-proxy keeps its own headers when the one it gets back holds none (CTO Q2). */
+export const carriesHeaders = (headers: HttpRequest["headers"] | undefined): boolean => Object.values(headers ?? {}).some((h) => (h?.values?.length ?? 0) > 0);
+
 /** The stand-in in the form each host takes a token in: git's smart HTTP reads Basic, the API and archive hosts `token`. */
 function standInAuthorization(host: string, standIn: string): string {
   return host === GITHUB_HOST ? `Basic ${Buffer.from(`x-access-token:${standIn}`, "utf8").toString("base64")}` : `token ${standIn}`;
@@ -129,7 +135,7 @@ export async function handleTransformRequest(
       case "forward": {
         const headers = withoutHeaders(msg.request?.headers, verdict.stripHeaders);
         // A header map without a value makes iron-proxy keep the headers it holds, the client's Authorization among them (CTO Q2).
-        if (!Object.values(headers).some((h) => (h?.values?.length ?? 0) > 0)) {
+        if (!carriesHeaders(headers)) {
           safeFault(fault, "header-strip-empty");
           return internalRejection(msg);
         }

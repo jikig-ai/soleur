@@ -44,7 +44,8 @@ export const MAX_FRAME_BYTES = 256 * 1024;
 /**
  * The hook's fault notice operations (memo item 4: a closed set fixed in code). `handler-catch`: the adapter's catch (F103).
  * `uncaught`: an uncaught exception or rejection, sent best effort before exit (R16). `reply-guard`: `main.ts`'s serializer
- * guard replaced an action other than CONTINUE or REJECT (CTO Q1). `header-strip-empty`: a strip left no header value (CTO
+ * guard replaced an action other than CONTINUE or REJECT (CTO Q1), or a CONTINUE that would send on the injector's own copy of
+ * the request (PR-3e). `header-strip-empty`: a strip left no header value (CTO
  * Q2). `connect-refused`: the CONNECT gate refused a tunnel (CTO Q3). `injector-spawn` / `injector-exit`: the injector did
  * not start, or exited (`injector-exit` alone may carry the exit's `code` and `signal`, closed sets). `server-bind`: the gRPC
  * server could not bind its socket.

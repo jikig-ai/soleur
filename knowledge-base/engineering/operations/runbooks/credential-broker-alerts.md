@@ -109,10 +109,10 @@ A read that is still refused writes the usual line, with `source: intercept`. No
 | reason / subreason | The read that gets it |
 |---|---|
 | `graphql-refused` | A GraphQL request, a query included. |
-| `not-allowlisted` / `outside-allowlist` | On another repository: push discovery (`class: push-discovery`), a git address in an unusual spelling, a Git LFS batch, or a GET or HEAD that carries a body. |
+| `not-allowlisted` / `outside-allowlist` | On another repository: push discovery (`class: push-discovery`), a git address in an unusual spelling, a Git LFS request (a download or listing locks), or a GET or HEAD that carries a body. On `uploads.github.com`: every read. |
 | `not-allowlisted` / `no-repository` | A `codeload.github.com` address without a repository, or a GET or HEAD without a repository that carries a body. |
-| `unclassified` | A Git LFS batch of the session's repository that is not a plain download. |
-| `invalid-action` / `method-override` | A GET or HEAD with `_method` in a parameter's name. In a value it no longer refuses. |
+| `unclassified` | A Git LFS request of the session's repository that is not a plain download (listing locks included), a git address in an unusual spelling, or a github.com read that carries a body. |
+| `invalid-action` / `method-override` | A GET or HEAD with a method-override header, or with `_method` or the name of such a header in a parameter's name. In a value it no longer refuses. |
 | `invalid-action` / `framing` | A request that asks for a protocol upgrade, or whose length headers disagree with its body. |
 | `invalid-action` / `encoding`, `content-type` | A body encoding or type the broker does not read. |
 
@@ -226,13 +226,17 @@ doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 6
   | sort | uniq -c
 ```
 
+The limit counts every child line, before `jq` picks the 401s, and a refused request writes one too. If the first command alone
+returns 1000 rows, the answer is incomplete, and an empty one is no proof: use a shorter `--since`.
+
 **Meaning.** The injector swaps the session's stand-in for the token. If that swap stops working, GitHub receives the
 stand-in and rejects it. A 401 is a sign of that, not proof. GitHub also answers 401 to an anonymous read, and the broker now
 forwards such reads. `/user` gives 401, and so does a `git clone` of a repository that is private or does not exist.
 
 | What the lines show | Reading |
 |---|---|
-| Only `GET` or `HEAD` on `api.github.com` or `github.com`, in a few sessions | Probably forwarded reads. Nothing to do. |
+| Only `GET` or `HEAD` on `api.github.com` or `github.com`, in a few sessions, and no agent reported its own repository as rejected | Probably forwarded reads. Nothing to do. |
+| Any 401 line of a session whose agent reported that GitHub rejects its own repository | Treat it as the swap, even with one session and only `GET`: a clone stops at its first `GET`. Follow the Action, starting with step 2. |
 | `POST`, `PUT`, `PATCH` or `DELETE` on `api.github.com` | Not a forwarded read: the broker never forwards these. GitHub rejected the credential of an approved write. |
 | `POST` on `github.com` | Either: a `git fetch` can be forwarded, a push cannot. |
 | 401 lines in most sessions, starting at one release | Probably the swap, or a path rule that misses a route (`secretsPathRules` in `server/egress-chain.ts`). |
@@ -240,7 +244,7 @@ forwards such reads. `/user` gives 401, and so does a `git clone` of a repositor
 GitHub also rejects a token that it revoked early, for example because the App installation was suspended. Check
 `feature:github-app` Sentry issues from the same window.
 
-**Action.** For rejected writes, and for 401 lines in most sessions:
+**Action.** For rejected writes, for a session whose own repository is rejected, and for 401 lines in most sessions:
 
 1. Compare the first 401 with the latest deploy:
    `gh run list --workflow web-platform-release.yml --event workflow_run -L 5`.
@@ -287,7 +291,7 @@ none of these hosts.
 |---|---|---|
 | `mint-failed` | The scoped GitHub App installation token could not be minted (or failed repository-scope readback). | Check GitHub's status and `feature:github-app` Sentry issues from the same window (private key, installation access, or GitHub API 5xx). If the GitHub App installation lost access to a listed repo, fix the installation; do not fall back to an unscoped token. For a readback refusal, search Better Stack for `Scoped installation token readback refused` in the event's time window and read `reason` (the line carries `installationId`, not the conversation id). For `repository-fork-fields-missing`, see the exception below the table. |
 | `spawn-failed` (pre-spawn, `extra.step` set) | `startBrokerChain` refused before invoking `spawnEgressChain`: `hash-key` (`SENTRY_USERID_PEPPER` unset/empty), `channel-deps` / `no-channel-deps`, `forwarder-spawn`, `posture`, or `admission`. | For `hash-key`, restore `SENTRY_USERID_PEPPER` in Doppler `prd` and redeploy (same root cause as `approval-key-unavailable`). For `forwarder-spawn` or `channel-deps`, search Better Stack for `<conversationId>` and compare against the latest deploy (`gh run list --workflow web-platform-release.yml --event workflow_run -L 5`). |
-| `spawn-failed` (in-spawn, `op:spawn-step-failed` in Better Stack) | `spawnEgressChain` failed at step `chain-cap`, `root`, `tmpfs`, `certs`, `render`, `hook`, `handshake`, `readiness`, `probe`, or `arm`, and tore down its group, token, and tmpfs dir cleanly. | Read the `step` field on `op:spawn-step-failed` and the session's `egress chain child line` entries in Better Stack. `chain-cap` means the host hit its 4-chain concurrency cap (`MAX_CONCURRENT_EGRESS_CHAINS`); the conversation recovers on next cold dispatch once a slot frees. `tmpfs`/`root` points to `/dev/shm` mount or quota; `hook`/`handshake`/`readiness`/`probe` right after a release points to a broken hook bundle or `iron-proxy` binary in the image. |
+| `spawn-failed` (in-spawn, `op:spawn-step-failed` in Better Stack) | `spawnEgressChain` failed at step `chain-cap`, `root`, `tmpfs`, `certs`, `render`, `hook`, `handshake`, `readiness`, `probe`, or `arm`, and tore down its group, token, and tmpfs dir cleanly. | Read the `step` field on `op:spawn-step-failed` and the session's `egress chain child line` entries in Better Stack. `chain-cap` means the host hit its 4-chain concurrency cap (`MAX_CONCURRENT_EGRESS_CHAINS`); the conversation recovers on next cold dispatch once a slot frees. `render` means the session's repository names, ids or stand-in did not pass the checks before the injector's configuration was written. `tmpfs`/`root` points to `/dev/shm` mount or quota; `hook`/`handshake`/`readiness`/`probe` right after a release points to a broken hook bundle or `iron-proxy` binary in the image. |
 
 **Action.** One event is one session; a new conversation retries cold dispatch cleanly. Repeated `mint-failed` or
 `spawn-failed` events across sessions after a release indicate a deploy regression or broken dependency: compare the first

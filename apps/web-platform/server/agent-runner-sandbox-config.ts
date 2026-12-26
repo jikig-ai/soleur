@@ -55,7 +55,7 @@ const OPENCODE_CREDENTIAL_ENV_VARS: readonly string[] = Object.freeze(
 // Sandbox config helper extracted from agent-runner.ts so two consumers
 // — `startAgentSession` (legacy domain-leader path) and the cc-soleur-go
 // `realSdkQueryFactory` in `cc-dispatcher.ts` — share the same literal
-// shape, identical except for the token-derived `network.allowedDomains`
+// shape, identical except for the derived `network.allowedDomains`
 // (#5041 follow-up). See drift-guard `agent-runner-helpers.test.ts`.
 //
 // Field semantics:

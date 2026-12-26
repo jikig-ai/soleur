@@ -3279,6 +3279,9 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
       expect(s.domains).toEqual(open ? ENTITLED : []);
       expectNoCredential(s, true);
       expectTexts(s.prompt, stage, open);
+      // The posture line says `githubEgress: false` for every refused session, so this line is the record of the decision.
+      const lines = mockLogInfo.mock.calls.map(([fields]) => fields as Record<string, unknown>).filter((f) => f.op === "refused-session-egress");
+      expect(lines).toEqual([{ feature: "egress-chain", op: "refused-session-egress", conversationId: "conv-1", stage, uncredentialedGithubReads: open }]);
     });
 
     it.each(OPEN_STAGES)("refused at %s (%s) with no installation: closed", async (stage, route) => {

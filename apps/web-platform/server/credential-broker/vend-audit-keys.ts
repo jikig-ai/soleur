@@ -99,8 +99,9 @@ export const VEND_INTERCEPT_SUBREASONS = [
   "too-many-updates",
   "push-option",
   "receive-pack",
-  // #11637 PR-3b2 (#13871, CTO G1): `not-allowlisted` for a request that names no `{owner}/{repo}` at all (`/user`, `/search`,
-  // `/rate_limit`, `/repositories/<id>`), told apart from `outside-allowlist` for its own agent text (CPO P-b). Same refusal.
+  // #11637 PR-3b2 (#13871, CTO G1): `not-allowlisted` for a request that names no `{owner}/{repo}` (`/user/repos`, `/gists`,
+  // `/repositories/<id>`), told apart from `outside-allowlist` for its own agent text (CPO P-b). Since PR-3e a plain GET or HEAD
+  // of such an address is forwarded without a credential, so this is a write, a read with a body, or an archive-host read.
   "no-repository",
 ] as const;
 /** The vend create's refusals that mean the call itself was wrong, never the store: `binding-invalid` / `create-refused:<code>` (CTO F58). */

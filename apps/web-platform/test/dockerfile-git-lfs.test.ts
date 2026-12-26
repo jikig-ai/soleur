@@ -14,6 +14,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { BROKER_LIVE_PROMPT_ADDENDUM } from "@/server/credential-broker/vend-agent-text";
+
 // git-lfs lives off PATH, so a `filter.lfs` left behind by Debian's install step would break every checkout of a
 // repository that uses LFS (CTO ruling O1). These tests execute the Dockerfile's own RUN below a scratch root, with a
 // fake apt-get that leaves what the package leaves.
@@ -134,5 +136,13 @@ describe("runner image ships git-lfs 3.6.1 off PATH", () => {
     // `infra/` is excluded, and the repo-wide parity guard reads only `COPY --from=` sources.
     const ignore = readFileSync(path.join(APP, ".dockerignore"), "utf8").split("\n");
     expect(ignore.indexOf("!infra/lfs-get.sh")).toBeGreaterThan(ignore.indexOf("infra/"));
+  });
+
+  // Three files name the same path and the same prefix, in three languages: a change in one leaves every download refused.
+  it("the agent's texts, the image and the broker agree on the command's path and the stand-in's prefix", () => {
+    const destination = instructions.find((l) => l.startsWith("COPY ") && l.includes("infra/lfs-get.sh"))?.split(" ").at(-1);
+    expect(BROKER_LIVE_PROMPT_ADDENDUM).toContain(`\`${destination} <oid> <size> <ext>\``);
+    const prefix = /case \$\{GIT_INSTALLATION_TOKEN:-\} in (\S+)\*\) ;;/.exec(readFileSync(path.join(APP, "infra/lfs-get.sh"), "utf8"))?.[1];
+    expect(readFileSync(path.join(APP, "server/credential-broker/b1-seam.ts"), "utf8")).toContain(`\`${prefix}\${randomBytes(16)`);
   });
 });

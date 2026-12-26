@@ -270,10 +270,13 @@ function queryMatches(want: PolicyRule["query"], query: string | null): boolean 
 /**
  * The policy's answer for one request on an inject host (method byte-exact, target from `parseRequestTarget`):
  * - `graphql`: the API host's `/graphql`, any method, query, case or trailing slash. Checked first: no repository needed.
- * - `unresolved`: no `{owner}/{repo}` in the exact bytes (deny `not-allowlisted` / `no-repository`, L-j, #13871).
- * - a `PolicyRoute`, `unmatched` (deny `unclassified`) or `cross-repository` (a compare naming another repository: deny
+ * - `unresolved`: no `{owner}/{repo}` in the exact bytes (`not-allowlisted` / `no-repository`, L-j, #13871).
+ * - a `PolicyRoute`, `unmatched` (`unclassified`) or `cross-repository` (a compare naming another repository:
  *   `not-allowlisted` / `outside-allowlist`), with the resolved lowercase repository. The caller checks the session
  *   allowlist; this function never sees it.
+ *
+ * The reasons are those of a refusal. The caller sends a GET or HEAD on without a credential instead where it may (`forwardOr`
+ * in `classify.ts`; PR-3e).
  */
 export type PolicyMatch =
   | { route: "graphql" }

@@ -28,6 +28,7 @@ const TO_INJECT: readonly string[] = ["49g", "49h"];
 /** Every verdict PR-3e changes, whole and exact. A row that is not here, or does not match its entry, reds. */
 const PR3E_CHANGES: Readonly<Record<string, Change>> = Object.freeze({
   "10a": { from: refused("not-allowlisted", "outside-allowlist"), to: FORWARDED },
+  // `from` is the frozen table's value. On main before this PR the subreason was already `no-repository` (#13871 split it).
   "10e": { from: refused("not-allowlisted", "outside-allowlist"), to: FORWARDED },
   "10f": { from: refused("not-allowlisted", "outside-allowlist"), to: FORWARDED },
   "42k": { from: refused("not-allowlisted", "outside-allowlist"), to: FORWARDED },

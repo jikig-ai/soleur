@@ -11,7 +11,8 @@
  *                                  (F97, F104), AC-L7 discovery, the receive-pack body through `receive-pack.ts` (F101) and the
  *                                  `fast_forward` push-option refusal (F100)
  *
- * A read is a request matching a read template: a `GET` or `HEAD` one, or the upload-pack `POST` of a fetch. A request matching
+ * A read is a request matching a read template: a `GET` or `HEAD` one, the upload-pack `POST` of a fetch, or the Git LFS batch
+ * `POST` of a download. A request matching
  * a write template (a REST write, or a receive-pack `POST` carrying ref updates) takes the write path. A read outside the
  * session's repositories, or an own github.com one with no template, goes on without the credential (`forward`; PR-3e, CTO E1
  * to E3); any other request is refused, never written. Every refusal's reason is a `VEND_REASONS` member and its subreason a
@@ -51,7 +52,7 @@ export const STRIPPED_HEADERS = Object.freeze(["idempotency-key"] as const);
 export const FORWARD_STRIPPED_HEADERS = Object.freeze(["authorization", "proxy-authorization", "cookie", "x-github-otp", "idempotency-key"] as const);
 
 /** The hosts a read may be forwarded to without a credential (PR-3e, CTO E1). `uploads.github.com` has no read. */
-export const FORWARD_HOSTS: readonly GithubInjectHost[] = Object.freeze([GITHUB_HOST, API_HOST, ARCHIVE_HOST]);
+const FORWARD_HOSTS: readonly GithubInjectHost[] = Object.freeze([GITHUB_HOST, API_HOST, ARCHIVE_HOST]);
 
 /** Headers some servers honour to run another method than the request line's (AC-A8, AC-B14). Normalized names. */
 export const METHOD_OVERRIDE_HEADERS = Object.freeze(["x-http-method-override", "x-http-method", "x-method-override"] as const);
@@ -355,8 +356,8 @@ const isLfsObject = (v: unknown): boolean =>
 
 /**
  * Whether a Git LFS batch body can only be a download (PR-3e; CTO E9, O3). Servers differ in how they read a repeated or
- * escaped member name, so the text itself must hold `"operation"` once and no backslash but the five escapes the client's
- * JSON writer puts in a legal branch name, none of which can spell a letter or a quote.
+ * escaped member name, so the text itself must hold `"operation"` once and no backslash but five escapes the client's JSON
+ * writer puts in a branch name, none of which can spell a letter or a quote. A branch name that holds a quote is refused.
  */
 function isLfsDownloadBatch(body: Uint8Array): boolean {
   let parsed: unknown;
@@ -427,7 +428,7 @@ function readUploadPack(input: ClassifyInput): Deny | { outcome: "ok"; decoded?:
  * (L-j); the route and its body and header checks. A read outside the session's repositories, an own compare that names another
  * one and an own github.com read with no rule go on without the credential (PR-3e, CTO E1 to E3). What does not is refused:
  * `no-repository` when the bytes name none (#13871), `outside-allowlist` when it is off the allowlist, else `unclassified`.
- * Encoding is checked per class (F97, F104): identity only for every GET/HEAD read, REST writes and push discovery; for the
+ * Encoding is checked per class (F97, F104): identity only for every GET/HEAD read, the Git LFS batch, REST writes and push discovery; for the
  * upload-pack POST and a push, identity or one single-member `gzip` decoded within `VEND_BODY_CAP_BYTES`, once, here. The
  * decoded bytes are returned (`decoded`) and the interceptor's stand-in check reads them after the gate and before any
  * approval read or inject (review of #13848, CTO R6), so no body is inflated twice and every gzip body that injects or is

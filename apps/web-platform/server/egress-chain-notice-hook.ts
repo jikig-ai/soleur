@@ -19,7 +19,7 @@
  */
 import type { HookCallback, HookInput } from "@anthropic-ai/claude-agent-sdk";
 
-import { egressChainStatus } from "./egress-chain";
+import { type ChainRefusedStage, egressChainStatus } from "./egress-chain";
 
 /**
  * What every session that reads GitHub without a credential is told (#11637 PR-3e; CPO Q1, Q2, Q4, Q12; CLO K9: never call
@@ -51,7 +51,7 @@ export const EGRESS_CHAIN_NOTICES = Object.freeze({
   refusedOpen:
     "Soleur notice: `git` and `gh` can't use the Owner's GitHub access in this session. Public GitHub repositories can still be read without a credential, with `git clone` and `git fetch` over https. Private repositories, pushes and `gh` do not work from the command line here." +
     SIGNED_OUT_READS +
-    " Use the platform tools instead if they are in your tool list: `github_push_branch` for a push, and the `github_read_*` and `github_list_*` tools to read. After a push, the user opens the pull request for that branch on GitHub. If the user's request needs something these can't do, tell the user it can't be done from this conversation right now; otherwise you do not need to mention this.",
+    " Use the platform tools instead if they are in your tool list: `github_push_branch` for a push, and the `github_read_*` and `github_list_*` tools to read. After a push, the user opens the pull request for that branch on GitHub. If the user's request needs something else from GitHub that your tools can't do, tell the user it can't be done from this conversation right now; otherwise you do not need to mention this.",
   refusedWebOff:
     "Soleur notice: Agent web access is off for this workspace, or its setting could not be read, so commands can't reach the internet in this session, GitHub included. `git` and `gh` commands that reach GitHub will fail here. Do not retry them or try to work around the failure. If the user needs GitHub, tell them that a workspace Owner can check the Agent web access setting in the workspace settings, and that once it is on, a new conversation may be able to reach GitHub.",
   refusedForkNetwork:
@@ -79,7 +79,7 @@ export const EGRESS_CHAIN_PROMPT_SECTIONS = Object.freeze({
   refusedOpen:
     "## Public GitHub repositories in this session\n" +
     EGRESS_CHAIN_NOTICES.refusedOpen +
-    " This replaces any earlier statement that all `git` network commands will fail or must not be run, that `gh` is authenticated, that git is credentialed automatically, or that the platform will retry a GitHub command.",
+    " This replaces any earlier statement that all `git` network commands will fail or must not be run, that only the GitHub platform tools can be used, that `gh` is authenticated, that git is credentialed automatically, or that the platform will retry a GitHub command.",
   refusedWebOff: HEADING_UNAVAILABLE + EGRESS_CHAIN_NOTICES.refusedWebOff,
   refusedForkNetwork:
     HEADING_UNAVAILABLE +
@@ -94,11 +94,14 @@ export const EGRESS_CHAIN_PROMPT_SECTIONS = Object.freeze({
 type ChainStatus = NonNullable<ReturnType<typeof egressChainStatus>>;
 type RefusedNotice = Exclude<keyof typeof EGRESS_CHAIN_NOTICES, "chainDead" | "tokenExpiry" | "sessionRestart">;
 
+/** A refused stage, or `disposed`: a session torn down before its agent started. */
+type RefusedStage = ChainRefusedStage | "disposed";
+
 /**
  * The one choice of a refused session's text, for its notice and its prompt section. `publicReads` is the dispatcher's answer
  * to "does this session still read GitHub without a credential" (CTO N5); the closed texts are false in such a session.
  */
-function refusedNotice(at: { stage: string | null; publicReads: boolean; repoNotConnected?: boolean }): RefusedNotice {
+function refusedNotice(at: { stage: ChainStatus["stage"] | RefusedStage; publicReads: boolean; repoNotConnected?: boolean }): RefusedNotice {
   // A fork-network refusal names its cause, because a new conversation is refused too until the repository changes.
   if (at.stage === "repository-fork-network") return at.publicReads ? "refusedForkNetworkOpen" : "refusedForkNetwork";
   if (at.publicReads) return "refusedOpen";
@@ -110,7 +113,7 @@ function refusedNotice(at: { stage: string | null; publicReads: boolean; repoNot
 }
 
 /** The section that ends the GitHub part of a refused session's prompt, or null when the generic section is enough. */
-export function egressChainPromptSection(at: { stage: string; publicReads: boolean }): string | null {
+export function egressChainPromptSection(at: { stage: RefusedStage; publicReads: boolean }): string | null {
   const notice = refusedNotice(at);
   switch (notice) {
     case "refusedOpen":
