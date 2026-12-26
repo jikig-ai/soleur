@@ -40,7 +40,7 @@ describe("disposeIsolated: the feature tag (simplicity H3)", () => {
     ]);
   });
 
-  test("every server call site passes its caller's feature (only the cc push keeps the default)", () => {
+  test("every server call site passes its caller's feature (the approved cc push has its own remover, #14597)", () => {
     const APP = join(__dirname, "..");
     const walk = (d: string): string[] =>
       readdirSync(d).flatMap((f) => (statSync(join(d, f)).isDirectory() ? walk(join(d, f)) : /\.ts$/.test(f) ? [join(d, f)] : []));
@@ -61,8 +61,6 @@ describe("disposeIsolated: the feature tag (simplicity H3)", () => {
     expect(sites.sort()).toEqual([
       "server/kb-sync-held-refresh.ts kb-sync-held",
       "server/kb-sync-publish.ts session-sync",
-      "server/push-branch.ts <default>",
-      "server/push-branch.ts <default>",
       "server/session-sync.ts session-sync",
       "server/workspace-sync.ts kb-route-helpers",
     ]);

@@ -50,7 +50,8 @@
 import { readApprovalQueueFlagDetailed, type ApprovalFlagIdentity, type ApprovalFlagRead } from "./approval/flag";
 import type { HeldRouteState } from "@/lib/kb-sync-held-copy";
 import type { ExecutionGrants } from "./approval/grants";
-import type { BuildGithubPushBranchToolOpts } from "./github-tools";
+import type { ConnectedRepoCheck } from "./connected-repo-revalidate";
+import type { ApprovedPushToolOpts } from "./github-tools";
 import { infoSilentFallback, mirrorWarnWithDebounce, reportSilentFallback } from "./observability";
 import {
   defaultFetchDefaultBranch,
@@ -186,12 +187,16 @@ export interface ResolveCcGithubPushArgs {
   degradedReads?: readonly ("repo" | "installation" | "entitlement")[];
   /** The ONE per-Query grants object, shared with the gate deps. REQUIRED: a forgotten wiring is a compile error. */
   grants: ExecutionGrants;
+  /** The conversation the push belongs to: Stop and a session end reach a preparing push through it (#14597). */
+  conversationId: string;
+  /** A fresh read of the workspace's repository connection, asked just before the token of a push is requested. */
+  checkRepo: () => Promise<ConnectedRepoCheck>;
   /** Test seam; defaults to `readApprovalQueueFlagDetailed` (the gate's snapshot, plus whether Flagsmith answered). */
   readFlag?: (identity: ApprovalFlagIdentity) => Promise<ApprovalFlagRead>;
   /** Test seam; defaults to the GitHub API `default_branch` read with the installation token. */
   lookupDefaultBranch?: (installationId: number, owner: string, repo: string, signal: AbortSignal) => Promise<unknown>;
   /** Test seam; defaults to the real `buildGithubPushBranchTool` (lazy import). */
-  buildTool?: (opts: BuildGithubPushBranchToolOpts) => { name: string };
+  buildTool?: (opts: ApprovedPushToolOpts) => { name: string };
 }
 
 /**
@@ -404,6 +409,10 @@ export async function resolveCcGithubPushRegistration(args: ResolveCcGithubPushA
     workspacePath: args.workspacePath,
     grants: args.grants,
     requireGrant: true,
+    userId: args.userId,
+    conversationId: args.conversationId,
+    workspaceId: args.workspaceId,
+    checkRepo: args.checkRepo,
   });
   return done("registered", [tool], defaultBranch);
 }

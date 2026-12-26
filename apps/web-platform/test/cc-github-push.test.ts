@@ -81,7 +81,7 @@ type Seams = Pick<ResolveCcGithubPushArgs, "readFlag" | "lookupDefaultBranch" | 
 const ON = { value: true, fellBack: false } as const;
 const OFF = { value: false, fellBack: false } as const;
 
-function make(over: Partial<ResolveCcGithubPushArgs> = {}, seams: Seams = {}) {
+function make(over: Partial<Omit<ResolveCcGithubPushArgs, "conversationId" | "checkRepo">> = {}, seams: Seams = {}) {
   const readFlag = vi.fn(async () => ON as Awaited<ReturnType<NonNullable<Seams["readFlag"]>>>);
   const lookupDefaultBranch = vi.fn(async () => "trunk" as unknown);
   const buildTool = vi.fn((opts: Record<string, unknown>) => ({ name: "github_push_branch", opts }));
@@ -95,6 +95,8 @@ function make(over: Partial<ResolveCcGithubPushArgs> = {}, seams: Seams = {}) {
     workspacePath: "/ws/path",
     webEgressEntitled: true,
     grants: new ExecutionGrants(),
+    conversationId: "conv-1",
+    checkRepo: async () => ({ verdict: "current" }),
     readFlag,
     lookupDefaultBranch,
     buildTool: buildTool as unknown as ResolveCcGithubPushArgs["buildTool"],
@@ -145,6 +147,10 @@ describe("registers when every precondition holds", () => {
       workspacePath: "/ws/path",
       defaultBranch: "trunk",
       requireGrant: true,
+      userId: USER,
+      workspaceId: WS,
+      conversationId: "conv-1",
+      checkRepo: args.checkRepo,
     });
   });
 

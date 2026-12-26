@@ -83,6 +83,15 @@ describe("removeWorkspaceMember wrapper", () => {
     expect(mockRemoveMarkers).not.toHaveBeenCalled();
   });
 
+  test("(#14597) a removal ends the removed member's sessions and preparing pushes in this workspace; a refused one ends nothing", async () => {
+    await removeWorkspaceMember({ callerUserId: CALLER_ID, workspaceId: WORKSPACE_ID, inviteeUserId: TARGET_ID });
+    expect(mockAbortSessions.mock.calls).toEqual([[WORKSPACE_ID, TARGET_ID]]);
+    mockAbortSessions.mockClear();
+    mockRpc.mockResolvedValue({ data: null, error: { message: "not workspace owner" } });
+    await removeWorkspaceMember({ callerUserId: CALLER_ID, workspaceId: WORKSPACE_ID, inviteeUserId: TARGET_ID });
+    expect(mockAbortSessions).not.toHaveBeenCalled();
+  });
+
   // The report (8-hex prefix and count only) is made inside removeUserGitDataMarkers: test/git-data-markers.test.ts.
   test("(#13891) a failed marker removal never fails the removal", async () => {
     mockRemoveMarkers.mockReturnValue({ failed: 1 });
@@ -117,6 +126,16 @@ describe("removeWorkspaceMember wrapper", () => {
 });
 
 describe("updateWorkspaceMemberRole wrapper", () => {
+  test("(#14597) a role change ends the member's sessions and preparing pushes in this workspace; a refused one ends nothing", async () => {
+    const change = { callerUserId: CALLER_ID, workspaceId: WORKSPACE_ID, targetUserId: TARGET_ID, newRole: "member" } as const;
+    await updateWorkspaceMemberRole(change);
+    expect(mockAbortSessions.mock.calls).toEqual([[WORKSPACE_ID, TARGET_ID]]);
+    mockAbortSessions.mockClear();
+    mockRpc.mockResolvedValue({ data: null, error: { message: "not workspace owner" } });
+    await updateWorkspaceMemberRole(change);
+    expect(mockAbortSessions).not.toHaveBeenCalled();
+  });
+
   test("forwards p_caller_user_id to the update_workspace_member_role RPC payload", async () => {
     const result = await updateWorkspaceMemberRole({
       callerUserId: CALLER_ID,

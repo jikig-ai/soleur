@@ -69,6 +69,8 @@ const FALLBACK_LABELS: Record<string, string> = {
   WebFetch: "Fetching page…",
   Grep: "Searching code…",
   Glob: "Finding files…",
+  // An approved push is prepared for up to some minutes before anything is sent (#14597).
+  mcp__soleur_platform__github_push_branch: "Working on the branch push…",
 };
 
 const MAX_BASH_CMD_LENGTH = 60;

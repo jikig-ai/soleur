@@ -240,9 +240,7 @@ describe("DELETE /api/repo/disconnect", () => {
 
     // ALL live member sessions bound to the team workspace aborted before
     // teardown (keyed to the team id, not the disconnecter).
-    expect(mockAbortAllSessionsForWorkspace).toHaveBeenCalledWith(
-      TEAM_WORKSPACE_ID,
-    );
+    expect(mockAbortAllSessionsForWorkspace).toHaveBeenCalledWith(TEAM_WORKSPACE_ID, "repo_disconnected");
 
     // The team directory is torn down (NOT the caller's solo dir).
     expect(mockDeleteWorkspace).toHaveBeenCalledWith(TEAM_WORKSPACE_ID);
@@ -339,9 +337,7 @@ describe("DELETE /api/repo/disconnect", () => {
       workspace_status: "provisioning",
     });
 
-    expect(mockAbortAllSessionsForWorkspace).toHaveBeenCalledWith(
-      TEST_USER_ID,
-    );
+    expect(mockAbortAllSessionsForWorkspace).toHaveBeenCalledWith(TEST_USER_ID, "repo_disconnected");
     expect(mockDeleteWorkspace).toHaveBeenCalledWith(TEST_USER_ID);
   });
 

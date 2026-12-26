@@ -62,6 +62,7 @@ const {
   mockApprovalFlag,
   mockGithubApiGet,
   mockHeadSha,
+  leaseSeam,
   registrarOverride,
   readRegistrarOverride,
   conversationWriteOverride,
@@ -76,6 +77,8 @@ const {
   conversationWriteOverride: { fn: null as null | (() => Promise<unknown>) },
   // #11636: a per-test replacement for the registrar (null = the REAL one). Lets a test hand the dispatcher a result the real
   // registrar can never produce (a foreign name), to prove the dispatcher's own runtime assertion rejects it.
+  /** #14597: when set, the worktree write lease is "acquired" and its loss callback is kept here. */
+  leaseSeam: { on: false, onLost: null as null | (() => void) },
   registrarOverride: { fn: null as null | ((a: Record<string, unknown>) => Promise<unknown>) },
   // #11636: the github_push_branch registration. `pushBranch` is the handler's only side effect; the approval flag is a
   // per-test switch (default OFF = the dark path); the default-branch lookup and the workspace HEAD are canned.
@@ -280,6 +283,18 @@ vi.mock("@/server/workspace-resolver", async () => {
     resolveActiveWorkspacePath: mockResolveActiveWorkspacePath,
     // ADR-044 PR-1: the factory resolves this directly before the Promise.all.
     resolveActiveWorkspace: mockResolveActiveWorkspace,
+  };
+});
+
+vi.mock("@/server/worktree-write-lease", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/server/worktree-write-lease")>();
+  return {
+    ...actual,
+    acquireAndHoldWorktreeLease: (...a: Parameters<typeof actual.acquireAndHoldWorktreeLease>) => {
+      if (!leaseSeam.on) return actual.acquireAndHoldWorktreeLease(...a);
+      leaseSeam.onLost = a[3];
+      return Promise.resolve({ leaseGeneration: 1, release: async () => {}, detach: async () => {} });
+    },
   };
 });
 
@@ -585,6 +600,7 @@ import { assertShimEnforced } from "@/server/agent-shim-enforcement";
 import { __resetAgentAuthDedupeForTests } from "@/server/agent-auth-failure";
 import { _resetResolverDivergenceDedupeForTests } from "@/server/repo-resolver-divergence";
 import { createCanUseTool } from "@/server/permission-callback";
+import { __resetApprovedPushRunsForTests, beginApprovedPushRun } from "@/server/approved-push-runs";
 import { ExecutionGrants, putGrant } from "@/server/approval/grants";
 import { APPROVAL_REQUIRED_TOOLS } from "@/server/approval/tools";
 
@@ -1450,7 +1466,42 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
       deps.approval.grants.enforcing = true;
       putGrant(deps.approval.grants, PUSH_FQN, { branch: "feat-x" }, { workspaceId: TEAM, headSha: HEAD });
       await platformTools().find((t) => t.name === "github_push_branch")!.handler({ branch: "feat-x", force: false });
-      expect(mockPushBranch.mock.calls[0][0]).toMatchObject({ installationId: 987654, owner: "acme", repo: "kb-repo", hardened: true });
+      expect(mockPushBranch.mock.calls[0][0]).toMatchObject({ installationId: 987654, owner: "acme", repo: "kb-repo" });
+      // #14597: the ids an end event matches on, and a repository check of its own (not the read tools' shared one).
+      const { approved } = mockPushBranch.mock.calls[0][0] as { approved: Record<string, unknown> & { checkRepo: () => Promise<unknown> } };
+      expect(approved).toEqual({ userId: "user-1", conversationId: "conv-1", workspaceId: TEAM, checkRepo: expect.any(Function) });
+      // The check reads the connection of this user in this workspace, and answers what it read.
+      mockReadCurrentRepoUrlResult.mockClear();
+      mockResolveInstallationId.mockClear();
+      expect(await approved.checkRepo()).toEqual({ verdict: "current" });
+      expect(mockReadCurrentRepoUrlResult.mock.calls.map((c) => c.slice(0, 2))).toEqual([["user-1", TEAM]]);
+      expect(mockResolveInstallationId.mock.calls.map((c) => c.slice(0, 2))).toEqual([["user-1", TEAM]]);
+      mockReadCurrentRepoUrlResult.mockResolvedValueOnce({ url: "https://github.com/acme/another-repo", degraded: false });
+      expect(await approved.checkRepo()).toEqual({ verdict: "changed" });
+      mockResolveInstallationId.mockResolvedValueOnce(111);
+      expect(await approved.checkRepo()).toEqual({ verdict: "changed" });
+    });
+
+    it("a lost write lease ends an approved push of this conversation that has not started; the Query being built does not (#14597)", async () => {
+      eligible();
+      leaseSeam.on = true;
+      vi.stubEnv("GIT_DATA_STORE_ENABLED", "true");
+      __resetApprovedPushRunsForTests();
+      try {
+        await realSdkQueryFactory(makeArgs());
+        const { workspaceId } = ccCtx().deps.approval;
+        const ids = { userId: "user-1", conversationId: "conv-1", workspaceId };
+        const [run, other] = [beginApprovedPushRun(ids), beginApprovedPushRun({ ...ids, conversationId: "conv-2" })];
+        expect(leaseSeam.onLost).toBeTypeOf("function");
+        expect(run.ended).toBeUndefined();
+        leaseSeam.onLost?.();
+        expect(run.ended?.endedBy).toBe("lease_lost");
+        expect(other.ended).toBeUndefined();
+      } finally {
+        leaseSeam.on = false;
+        vi.unstubAllEnvs();
+        __resetApprovedPushRunsForTests();
+      }
     });
 
     // The warm turn: the factory does not run, the per-dispatch re-resolve knows nothing about the push tool, and the

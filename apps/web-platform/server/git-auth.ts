@@ -31,7 +31,16 @@ import { reportSilentFallback } from "./observability";
 import { generateInstallationToken } from "./github-app";
 import { GIT_DATA_HOST_KEY_PIN_RE } from "./git-data-host-key-pin-shape";
 import { assertWorkspaceGitShape, hostGitInvocation } from "./host-git";
-import { HARDENED_GIT_ARGS, assertIsolatedPushDir, buildIsolatedGitEnv, type IsolatedPushDir } from "./git-hardened-env";
+import {
+  HARDENED_GIT_ARGS,
+  assertIsolatedPushDir,
+  assertSealedPushStore,
+  buildIsolatedGitEnv,
+  buildSealedPushEnv,
+  type IsolatedPushDir,
+  type SealedPushStore,
+} from "./git-hardened-env";
+import { APPROVED_PUSH_LIMITS } from "./approved-push-runs";
 
 const execFileAsync = promisify(execFile);
 
@@ -144,7 +153,7 @@ export interface GitExecOptions {
   /** Aborts the child (passed straight to `execFile`). */
   signal?: AbortSignal;
   /**
-   * Opt-in hardened form (#11636, ADR-309 9b, the cc push only): run from a server-created isolated bare GIT_DIR (the branded
+   * Opt-in hardened form (#11636, the knowledge-base sync; the approved push uses `sealed`): run from a server-created isolated bare GIT_DIR (the branded
    * `IsolatedPushDir` from `createIsolatedPushDir`), never against the workspace `.git`. The child gets the shared git
    * hardening args, the unscoped proxy / extra-header resets, a `https`-only transport clamp, an ALLOWLISTED environment
    * (never `process.env`), `GIT_DIR` = the isolated directory, the workspace object store as the only alternate, and
@@ -154,6 +163,65 @@ export interface GitExecOptions {
    * scrubbed environment, https-only transport); it still reads the workspace `.git` (ADR-050 2026-11-09 addendum).
    */
   hardened?: IsolatedPushDir;
+  /**
+   * The approved cc push (#14597): run from a store that is complete on its own, after a token request that an end event can stop.
+   * Never together with `hardened`, a `cwd` or a `signal` (an end event must not reach a push that has started).
+   */
+  sealed?: SealedPushCall;
+}
+
+/** What the approved push hands to `gitWithInstallationAuth`. */
+export interface SealedPushCall {
+  readonly store: SealedPushStore;
+  /** Stops the token request. It never reaches the push child. */
+  readonly signal: AbortSignal;
+  /**
+   * Called once, directly before the child is started, in the same synchronous step. It throws when the run was ended meanwhile;
+   * once it has returned, the outcome of a failure is unknown ("may or may not have been pushed").
+   */
+  readonly onStart: () => void;
+}
+
+/** Why the token request of an approved push failed. Closed: it goes into an event and a log line. */
+export type PushMintFailure = "http_401" | "http_403" | "http_404" | "http_5xx" | "network" | "timeout" | "other";
+
+/** No token was minted, so nothing was pushed. The original error is dropped: its text is not ours. */
+export class PushMintError extends Error {
+  constructor(readonly reason: PushMintFailure) {
+    super("The installation token for the push could not be requested");
+    this.name = "PushMintError";
+  }
+}
+
+function classifyMintFailure(err: unknown): PushMintFailure {
+  const e = err as { name?: unknown; message?: unknown } | null | undefined;
+  if (e?.name === "TimeoutError") return "timeout";
+  if (e instanceof TypeError) return "network"; // what `fetch` rejects with when there is no response
+  const status = /request failed: (\d{3})$/.exec(typeof e?.message === "string" ? e.message : "")?.[1];
+  if (status === "401" || status === "403" || status === "404") return `http_${status}`;
+  return status?.startsWith("5") ? "http_5xx" : "other";
+}
+
+/** The token request of the sealed form: bounded, and over as soon as the run is ended even if the request does not listen. */
+async function mintForSealedPush(installationId: number, runSignal: AbortSignal): Promise<string> {
+  const limit = new AbortController();
+  const timer = setTimeout(() => limit.abort(new DOMException("timeout", "TimeoutError")), APPROVED_PUSH_LIMITS.mintMs);
+  const signal = AbortSignal.any([runSignal, limit.signal]);
+  let onAbort: (() => void) | undefined;
+  try {
+    const aborted = new Promise<never>((_resolve, reject) => {
+      onAbort = () => reject(signal.reason);
+      if (signal.aborted) onAbort();
+      else signal.addEventListener("abort", onAbort, { once: true });
+    });
+    return await Promise.race([generateInstallationToken("customer", installationId, { signal }), aborted]);
+  } catch (err) {
+    if (runSignal.aborted) throw runSignal.reason;
+    throw new PushMintError(classifyMintFailure(limit.signal.aborted ? limit.signal.reason : err));
+  } finally {
+    clearTimeout(timer);
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+  }
 }
 
 /**
@@ -304,21 +372,44 @@ export async function gitWithInstallationAuth(
   installationId: number,
   opts: GitExecOptions = {},
 ): Promise<Buffer> {
-  const { hardened, ...execOpts } = opts;
+  const { hardened, sealed, ...execOpts } = opts;
   // #12600 (CTO ruling D19(1)): a PRESENT `hardened` key with the value undefined is a caller's falsy handle, never the legacy
   // arm (the census classifies `hardened:` by value; this is the runtime half). Only an absent key is the legacy form.
   if ("hardened" in opts && hardened === undefined) throw new Error("hardened git invocation: the isolated directory is undefined");
+  if ("sealed" in opts && sealed === undefined) throw new Error("hardened git invocation: the sealed store is undefined");
+  if (sealed !== undefined && hardened !== undefined) throw new Error("hardened git invocation: both forms were given");
   // The legacy arm refuses a redirecting `.git` shape BEFORE the mint, so a refused workspace costs no GitHub App token
   // on every pull, push and fallback call (the shared host-git invocation below repeats the same check).
-  if (hardened === undefined && execOpts.cwd !== undefined) assertWorkspaceGitShape(execOpts.cwd);
+  if (hardened === undefined && sealed === undefined && execOpts.cwd !== undefined) assertWorkspaceGitShape(execOpts.cwd);
   // Checked BEFORE the mint: a malformed isolated directory (a stray `true`, an unbranded object, an unsafe path) or a caller
   // cwd refuses without minting a token or running git. `undefined` is the only legacy value.
   if (hardened !== undefined) {
     assertIsolatedPushDir(hardened);
     if (execOpts.cwd !== undefined) throw new Error("hardened git invocation takes no cwd of its own");
   }
+  if (sealed !== undefined) {
+    assertSealedPushStore(sealed.store);
+    if (execOpts.cwd !== undefined) throw new Error("hardened git invocation takes no cwd of its own");
+    if (execOpts.signal !== undefined) throw new Error("hardened git invocation: a sealed push takes no signal for its child");
+  }
+  // The server-owned directory of this call and its environment, decided once: everything below uses only this value.
+  const owned = sealed
+    ? { gitDir: sealed.store.gitDir, env: (extra: Record<string, string>) => buildSealedPushEnv(sealed.store, extra) }
+    : hardened
+      ? { gitDir: hardened.gitDir, env: (extra: Record<string, string>) => buildIsolatedGitEnv(hardened, extra) }
+      : undefined;
 
-  const token = await generateInstallationToken("customer", installationId);
+  // Sealed: written before the token exists (it holds none), so a directory that cannot be written costs no token.
+  const sealedScriptPath = sealed ? writeAskpassScriptTo(sealed.store.gitDir) : undefined;
+  let token: string;
+  try {
+    token = sealed
+      ? await mintForSealedPush(installationId, sealed.signal)
+      : await generateInstallationToken("customer", installationId);
+  } catch (err) {
+    if (sealedScriptPath !== undefined) cleanupAskpassScript(sealedScriptPath);
+    throw err;
+  }
 
   if (!TOKEN_FORMAT_RE.test(token)) {
     // Log-warn only — NEVER throw. Token format has no documented spec.
@@ -328,7 +419,7 @@ export async function gitWithInstallationAuth(
     );
   }
 
-  const scriptPath = hardened ? writeAskpassScriptTo(hardened.gitDir) : writeAskpassScript();
+  const scriptPath = sealedScriptPath ?? (owned ? writeAskpassScriptTo(owned.gitDir) : writeAskpassScript());
 
   try {
     const authEnv = {
@@ -348,17 +439,17 @@ export async function gitWithInstallationAuth(
     // `authEnv` on this arm: the helper owns them (the image identity file), and `/dev/null` there would drop the fallback
     // identity. The hardened arm below keeps its own argv and env exactly as before.
     const { GIT_CONFIG_GLOBAL: _global, GIT_CONFIG_NOSYSTEM: _nosystem, ...legacyAuthEnv } = authEnv;
-    const legacy = hardened
+    const legacy = owned
       ? undefined
       : hostGitInvocation([...HELPER_RESET, ...args], {
           cwd: execOpts.cwd,
           extraEnv: legacyAuthEnv,
           allowProtocol: LEGACY_ALLOW_PROTOCOL,
         });
-    const fullArgs = legacy ? legacy.args : [...HELPER_RESET, ...(hardened ? HARDENED_GIT_ARGS : []), ...args];
+    const fullArgs = legacy ? legacy.args : [...HELPER_RESET, ...(owned ? HARDENED_GIT_ARGS : []), ...args];
     // Hardened: an allowlisted environment, never the server's.
-    const env: NodeJS.ProcessEnv = hardened
-      ? buildIsolatedGitEnv(hardened, authEnv)
+    const env: NodeJS.ProcessEnv = owned
+      ? owned.env(authEnv)
       : (legacy as { env: NodeJS.ProcessEnv }).env;
 
     // Async exec (non-blocking) — critical for Next.js route handlers
@@ -366,10 +457,12 @@ export async function gitWithInstallationAuth(
     // session-sync pull, workspace clone all share this entry point).
     // A sync exec here would stall the Node event loop for the full
     // git RTT, queueing all other requests on the instance.
+    // Sealed: the last check, the mark and the start of the child are one synchronous step. Nothing may be awaited in between.
+    sealed?.onStart();
     const { stdout } = await execFileAsync("git", fullArgs, {
       ...execOpts,
       // Hardened: the isolated directory, AFTER the spread so nothing the caller passed can place the child elsewhere.
-      ...(hardened ? { cwd: hardened.gitDir } : {}),
+      ...(owned ? { cwd: owned.gitDir } : {}),
       env,
       // Cap stdout to prevent memory spikes on verbose git output.
       maxBuffer: 10 * 1024 * 1024,

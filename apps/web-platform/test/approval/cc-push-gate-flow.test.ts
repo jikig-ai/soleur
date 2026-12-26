@@ -129,6 +129,10 @@ function setup(opts: { read: WaitStatus | null; role?: "owner" | "member" }) {
     workspacePath: "/tmp/ws",
     grants,
     requireGrant: true,
+    userId: "user-1",
+    conversationId: "conv-1",
+    workspaceId: "ws-1",
+    checkRepo: async () => ({ verdict: "current" }),
   }) as unknown as { handler: Handler };
   return { call, grants, sendToClient, onRequested, consume, handler: pushTool.handler };
 }

@@ -239,7 +239,7 @@ describe("reconciler tick (AC-9)", () => {
     expect(order).toEqual([`gone:${A}`, `abort:${A}`, `drain:${A}`, `gone:${A}`, `lease:${A}`, `reap:${A}`]);
     const src = readFileSync(resolve(__dirname, "../server/workspace-tree-erasure-reconciler.ts"), "utf8").replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, "");
     expect(src).not.toMatch(/workspace_members/);
-    expect(src).toMatch(/abortSessions: \(id\) => abortAllSessionsForWorkspace\(id\),/);
+    expect(src).toMatch(/abortSessions: \(id\) => abortAllSessionsForWorkspace\(id, "workspace_erased"\),/);
     expect(src).toMatch(/waitForWorkspaceSessionsToDeregister\(id\)/);
   });
 

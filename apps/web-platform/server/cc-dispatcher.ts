@@ -258,7 +258,9 @@ import { resolveSandboxUnixDeny } from "./resolve-sandbox-unix-deny";
 import { sessionHasEgress } from "./agent-env";
 import { sandboxPostureOf, usesUnixDenyArtifact } from "./agent-sandbox-seccomp";
 import { parseConnectedRepo } from "./github-repo-parse";
-import { createProtectedBranchResolver, RESOLVE_TIMEOUT_MS } from "./resolve-protected-branches";
+import { createProtectedBranchResolver } from "./resolve-protected-branches";
+import { endApprovedPushRuns } from "./approved-push-runs";
+import { checkConnectedRepo, sharedConnectedRepoCheck } from "./connected-repo-revalidate";
 import { emitDebugEvent } from "./debug-event";
 // feat-bash-autonomous-default-on — first-run consent soft-gate inputs:
 // the ack timestamp (fail-closed null = HOLD) + workspace-ownership (fail-closed
@@ -2307,6 +2309,10 @@ export function handleCcCloseQuery({
   // #12704 D39(a): read before the cleanup below drains it.
   const heldRefresh = _ccHeldRefreshContext.get(makeAckPostureKey(userId, conversationId));
   cleanupCcBashGatesForConversation(userId, conversationId);
+  // #14597: a session end stops an approved push that has not started. A lost connection does not: the user may come back.
+  if (reason !== "disconnected") {
+    endApprovedPushRuns({ userId, conversationId }, { endedBy: "session_end", closeReason: reason ?? "unspecified" });
+  }
   // feat-open-web-egress (#9534) — kill the session's loopback forwarder and
   // delete its token file (the file is the gateway-side validity window).
   // Fires from EVERY close path (emit/reap/bare close) — the token must die
@@ -3476,6 +3482,10 @@ export const realSdkQueryFactory: QueryFactory = async (
           workspacePath,
           webEgressEntitled,
           grants: approvalGrants,
+          // #14597: who the push belongs to (what an end event matches on), and its own read of the connection before the token.
+          conversationId: args.conversationId,
+          checkRepo: () =>
+            checkConnectedRepo({ userId: args.userId, workspaceId: activeWorkspaceId, owner, repo, installationId }),
           // D40(2): a precondition that read "no" only because the read failed gives the transient precondition-error.
           degradedReads: heldLineDegradedReads,
         });
@@ -3521,47 +3531,14 @@ export const realSdkQueryFactory: QueryFactory = async (
         installationId: effectiveInstallationId,
         webEgressEntitled,
         // Per-call revalidation: the tools are closed over this Query's repo and installation, so a mid-conversation repo switch
-        // must fail closed. It answers THREE things: `current`, `changed` (a real switch or a disconnect) and `unverifiable` (a read
-        // blip: nothing was confirmed, which is not a switch). It compares repository IDENTITY and the stored installation id only,
-        // never visibility (a named residual). Concurrent tool calls of one turn share ONE in-flight check, whose verdict can
-        // therefore be up to one check old; its two reads run in series so the second hits the tenant client the first just minted
-        // (a cold cache already coalesces, but on a stale entry two parallel callers would each mint a JWT). The whole check is
-        // bounded: a hung read settles as `unverifiable`, so the shared slot always clears. Named residual: `resolveInstallationId`
-        // returns null both for a read error and for a workspace with no installation, so that case reads as `unverifiable`.
-        revalidate: (() => {
-          type Verdict = "current" | "changed" | "unverifiable";
-          let inflight: Promise<Verdict> | null = null;
-          const check = async (): Promise<Verdict> => {
-            const current = await readCurrentRepoUrlResult(args.userId, activeWorkspaceId);
-            if (current.degraded) return "unverifiable";
-            // Identity first: a disconnected or switched repository is a real change whatever the installation read says.
-            const parsed = parseConnectedRepo(current.url);
-            if (parsed?.owner !== connectedOwner || parsed?.repo !== connectedRepo) return "changed";
-            const currentInstallation = await resolveInstallationId(args.userId, activeWorkspaceId);
-            if (currentInstallation === null) return "unverifiable";
-            return currentInstallation === installationId ? "current" : "changed";
-          };
-          const bounded = (): Promise<Verdict> =>
-            new Promise<Verdict>((resolve, reject) => {
-              const timer = setTimeout(() => resolve("unverifiable"), RESOLVE_TIMEOUT_MS);
-              check().then(
-                (v) => {
-                  clearTimeout(timer);
-                  resolve(v);
-                },
-                (e) => {
-                  clearTimeout(timer);
-                  reject(e);
-                },
-              );
-            });
-          return () => {
-            inflight ??= bounded().finally(() => {
-              inflight = null;
-            });
-            return inflight;
-          };
-        })(),
+        // must fail closed. The rules are in the module; the calls of one turn share one running check.
+        revalidate: sharedConnectedRepoCheck({
+          userId: args.userId,
+          workspaceId: activeWorkspaceId,
+          owner: connectedOwner,
+          repo: connectedRepo,
+          installationId,
+        }),
       });
       if (readRegistration.registered) {
         readTools = readRegistration.tools;
@@ -4178,6 +4155,11 @@ export const realSdkQueryFactory: QueryFactory = async (
               op: "realSdkQueryFactory.heartbeat-lost",
               extra: { userId: args.userId, workspaceId: activeWorkspaceId },
             },
+          );
+          // #14597: this host may no longer write for the workspace, so a push it is still preparing ends as well.
+          endApprovedPushRuns(
+            { userId: args.userId, conversationId: args.conversationId, workspaceId: activeWorkspaceId },
+            { endedBy: "lease_lost" },
           );
           controller.abort(
             new Error("Worktree write-lease lost (reclaimed by another host)"),

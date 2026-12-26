@@ -1,6 +1,6 @@
-// The best-effort `dispose()` of an isolated git directory, shared by the approved cc push (server/push-branch.ts), the
+// The best-effort `dispose()` of an isolated git directory, shared by the
 // KB sync (server/kb-sync-publish.ts, server/session-sync.ts), the self-heal (server/workspace-sync.ts) and the held-count
-// refresh (server/kb-sync-held-refresh.ts). A leaf that imports neither
+// refresh (server/kb-sync-held-refresh.ts). The approved push (server/push-branch.ts) shares only the report. A leaf that imports neither
 // push-branch.ts nor kb-sync-publish.ts, so the pull modules dispose without reaching either (#12718, ruling D25(4)).
 import type { IsolatedPushDirHandle } from "./git-isolated-push-dir";
 import { reportSilentFallback } from "./observability";
@@ -25,14 +25,19 @@ export function disposeIsolated(isolated: IsolatedPushDirHandle | undefined, fea
   try {
     isolated.dispose();
   } catch (err) {
-    const code = (err as { code?: unknown } | undefined)?.code;
-    const cls = typeof code === "string" && /^E[A-Z]+$/.test(code) ? code : "unknown";
-    reportSilentFallback(null, {
-      feature,
-      op: "isolated-dir-dispose-failed",
-      message: DISPOSE_FAILED_MESSAGE[feature],
-      tags: { class: cls },
-      extra: { class: cls },
-    });
+    reportDisposeFailed(err, feature);
   }
+}
+
+/** The one report of a push directory that could not be removed. */
+export function reportDisposeFailed(err: unknown, feature: DisposeFeature): void {
+  const code = (err as { code?: unknown } | undefined)?.code;
+  const cls = typeof code === "string" && /^E[A-Z]+$/.test(code) ? code : "unknown";
+  reportSilentFallback(null, {
+    feature,
+    op: "isolated-dir-dispose-failed",
+    message: DISPOSE_FAILED_MESSAGE[feature],
+    tags: { class: cls },
+    extra: { class: cls },
+  });
 }

@@ -7,7 +7,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
   tool: vi.fn((name: string, description: string, schema: unknown, handler: Function) => ({ name, description, schema, handler })),
 }));
-const m = vi.hoisted(() => ({ pushBranch: vi.fn(), reportGrantRefused: vi.fn() }));
+const m = vi.hoisted(() => ({ pushBranch: vi.fn(), reportGrantRefused: vi.fn(), reportApprovalOp: vi.fn() }));
+vi.mock("@/server/approval/ops", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/approval/ops")>()),
+  reportApprovalOp: m.reportApprovalOp,
+}));
 // Pass-through wrapper: the real grants module with ONE observable seam on the refusal report (the report is a side effect
 // of the handler's own refusal path; the `checkGrant` report inside grants.ts calls the local binding, not this wrapper).
 vi.mock("@/server/approval/grants", async (importOriginal) => {
@@ -26,8 +30,13 @@ vi.mock("@/server/github-app", () => ({}));
 vi.mock("@/server/trigger-workflow", () => ({ triggerWorkflow: vi.fn() }));
 vi.mock("@/server/push-branch", () => ({ pushBranch: m.pushBranch }));
 
-import { buildGithubPushBranchTool, buildGithubTools, GITHUB_PUSH_BRANCH_TOOL_FQN, PUSH_FAILED_APPROVAL_SPENT } from "@/server/github-tools";
-import { ExecutionGrants, GRANT_MISSING_MESSAGE, putGrant } from "@/server/approval/grants";
+import { buildGithubPushBranchTool, buildGithubTools, GITHUB_PUSH_BRANCH_TOOL_FQN, PUSH_AGAIN_ONLY_IF_ASKED, PUSH_FAILED_APPROVAL_SPENT, PUSH_NOT_STARTED_APPROVAL_SPENT } from "@/server/github-tools";
+import {
+  APPROVED_COMMIT_UNAVAILABLE_MESSAGE,
+  ExecutionGrants,
+  GRANT_MISSING_MESSAGE,
+  putGrant,
+} from "@/server/approval/grants";
 
 const PUSH = "mcp__soleur_platform__github_push_branch";
 const SHA = "c".repeat(40);
@@ -52,6 +61,7 @@ function pushTool(grants: ExecutionGrants): ToolStub {
 beforeEach(() => {
   m.pushBranch.mockReset().mockResolvedValue({ branch: "feat-x", pushed: true });
   m.reportGrantRefused.mockReset();
+  m.reportApprovalOp.mockReset();
 });
 
 describe("github_push_branch + execution grant", () => {
@@ -133,16 +143,19 @@ describe("github_push_branch + execution grant", () => {
 // ---------------------------------------------------------------------------------------------------------------------
 type SchemaStub = ToolStub & { schema: Record<string, unknown> };
 
+/** Whose push it is, and how its repository connection is read again: closed over, never model input. */
+const CONTEXT = { userId: "user-1", conversationId: "conv-1", workspaceId: WS, checkRepo: async () => ({ verdict: "current" as const }) };
+
 function strictTool(grants: ExecutionGrants, requireGrant = true): SchemaStub {
-  const t = buildGithubPushBranchTool({
+  const base = {
     installationId: 7,
     owner: "closed-owner",
     repo: "closed-repo",
     defaultBranch: "develop",
     workspacePath: "/closed/ws",
     grants,
-    requireGrant,
-  });
+  };
+  const t = buildGithubPushBranchTool(requireGrant ? { ...base, ...CONTEXT, requireGrant } : { ...base, requireGrant });
   return t as unknown as SchemaStub;
 }
 
@@ -190,7 +203,7 @@ describe("buildGithubPushBranchTool (requireGrant: true, the cc registration)", 
       force: false,
       defaultBranch: "develop",
       commitSha: SHA,
-      hardened: true,
+      approved: CONTEXT,
     });
     expect(m.reportGrantRefused).not.toHaveBeenCalled();
   });
@@ -215,15 +228,15 @@ describe("buildGithubPushBranchTool (requireGrant: true, the cc registration)", 
     expect(PUSH_FAILED_APPROVAL_SPENT).not.toMatch(/nothing was pushed|(?<!or )may not have (been pushed|landed)/i);
   });
 
-  it("hardened push is cc-only: the strict builder sets it, buildGithubTools and requireGrant false leave the key ABSENT", async () => {
+  it("the approved form is cc-only: the strict builder sets it, buildGithubTools and requireGrant false leave the key ABSENT", async () => {
     const g = new ExecutionGrants();
     g.enforcing = true;
     putGrant(g, PUSH, { branch: "feat-x" }, { workspaceId: WS, headSha: SHA });
     await strictTool(g).handler({ branch: "feat-x", force: false });
-    expect(m.pushBranch.mock.calls[0][0].hardened).toBe(true);
+    expect(m.pushBranch.mock.calls[0][0].approved).toEqual(CONTEXT);
     await pushTool(new ExecutionGrants()).handler({ branch: "feat-x", force: false });
     await strictTool(new ExecutionGrants(), false).handler({ branch: "feat-x", force: false });
-    for (const c of m.pushBranch.mock.calls.slice(1)) expect("hardened" in c[0]).toBe(false);
+    for (const c of m.pushBranch.mock.calls.slice(1)) expect("approved" in c[0]).toBe(false);
   });
 
   it("the handler never reads a model-supplied owner/repo/workspacePath/installationId, and the schema is exactly {branch, force}", async () => {
@@ -254,7 +267,11 @@ describe("buildGithubPushBranchTool (requireGrant: true, the cc registration)", 
     m.pushBranch.mockRejectedValueOnce(err);
     const res = await strictTool(g).handler({ branch: "feat-x", force: false });
     expect(res.isError).toBe(true);
-    expect(JSON.parse(res.content[0].text)).toMatchObject({ code: "approved_commit_unavailable", status: 409 });
+    expect(JSON.parse(res.content[0].text)).toEqual({
+      error: `${APPROVED_COMMIT_UNAVAILABLE_MESSAGE} ${PUSH_NOT_STARTED_APPROVAL_SPENT}`,
+      code: "approved_commit_unavailable",
+      status: 409,
+    });
     expect(m.reportGrantRefused).toHaveBeenCalledWith(PUSH, "commit_unavailable");
   });
 
@@ -272,5 +289,67 @@ describe("buildGithubPushBranchTool (requireGrant: true, the cc registration)", 
     expect(second.isError).toBe(true);
     expect(JSON.parse(second.content[0].text).code).toBe("approval_grant_missing");
     expect(m.pushBranch).toHaveBeenCalledTimes(1);
+  });
+
+  const granted = () => {
+    const g = new ExecutionGrants();
+    g.enforcing = true;
+    putGrant(g, PUSH, { branch: "feat-x" }, { workspaceId: WS, headSha: SHA });
+    return strictTool(g);
+  };
+  const named = (name: string, message: string, extra: Record<string, unknown> = {}) => Object.assign(new Error(message), { name }, extra);
+
+  it("a failure before the push started: its own text, then 'nothing was pushed', never 'may or may not'", async () => {
+    m.pushBranch.mockRejectedValueOnce(named("ApprovedPushNotStartedError", "The server is short of disk space right now."));
+    const res = await granted().handler({ branch: "feat-x", force: false });
+    expect(res.isError).toBe(true);
+    expect(res.content[0].text).toBe(`Error pushing branch: The server is short of disk space right now.\n${PUSH_NOT_STARTED_APPROVAL_SPENT} ${PUSH_AGAIN_ONLY_IF_ASKED}`);
+    expect(PUSH_NOT_STARTED_APPROVAL_SPENT).toMatch(/^Nothing was pushed\. .*spent, although the card still says this was released to you\. Tell the user both in plain words\.$/);
+    expect(PUSH_NOT_STARTED_APPROVAL_SPENT).not.toMatch(/may or may not/);
+    expect(m.reportApprovalOp).not.toHaveBeenCalled();
+  });
+
+  it("a text that says itself what to do about another approval is not followed by the general sentence", async () => {
+    m.pushBranch.mockRejectedValueOnce(named("ApprovedPushNotStartedError", "The repository changed.", { ownNextStep: true }));
+    const res = await granted().handler({ branch: "feat-x", force: false });
+    expect(res.content[0].text).toBe(`Error pushing branch: The repository changed.\n${PUSH_NOT_STARTED_APPROVAL_SPENT}`);
+  });
+
+  it.each([
+    ["a stop", { endedBy: "stop", phase: "copy" }, { path: "handler", ended_by: "stop", phase: "copy" }, ", because the user pressed Stop"],
+    [
+      "a disconnected repository",
+      { endedBy: "repo_disconnected", phase: "copy" },
+      { path: "handler", ended_by: "repo_disconnected", phase: "copy" },
+      ", because the repository was disconnected from this workspace",
+      "Do not ask for another approval in this conversation. Ask the user to check the repository connection in Settings and to start a new conversation.",
+    ],
+    [
+      "a change of access",
+      { endedBy: "member_change", phase: "copy" },
+      { path: "handler", ended_by: "member_change", phase: "copy" },
+      ", because the user's access to this workspace changed",
+    ],
+    [
+      "a lost lease",
+      { endedBy: "lease_lost", phase: "copy" },
+      { path: "handler", ended_by: "lease_lost", phase: "copy" },
+      ", because this session lost its hold on the workspace",
+    ],
+    [
+      "a session end with its reason",
+      { endedBy: "session_end", phase: "mint", closeReason: "idle" },
+      { path: "handler", ended_by: "session_end", phase: "mint", close_reason: "idle" },
+      "",
+    ],
+  ])("%s ended the push: a text that says so, and exactly one consumedAborted event without any id", async (_n, fields, extra, because, next = PUSH_AGAIN_ONLY_IF_ASKED) => {
+    m.pushBranch.mockRejectedValueOnce(named("ApprovedPushEndedError", "ended", fields));
+    const res = await granted().handler({ branch: "feat-x", force: false });
+    expect(res).toMatchObject({
+      isError: true,
+      content: [{ text: `The push was stopped before it started${because}. ${PUSH_NOT_STARTED_APPROVAL_SPENT} ${next}` }],
+    });
+    expect(m.reportApprovalOp.mock.calls).toStrictEqual([["consumedAborted", null, { toolName: PUSH, extra }]]);
+    expect(m.reportGrantRefused).not.toHaveBeenCalled();
   });
 });

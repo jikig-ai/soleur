@@ -4,7 +4,7 @@
 //
 //   1. Every `gitWithInstallationAuth` reference is an import, a call or its definition (an alias is followed; a value use,
 //      namespace member, re-export or dynamic import is red). Every call is recorded as (file, first verb or `dynamic`,
-//      arm = `hardened` when the options object carries `hardened:` with a value that is not `undefined`, `void 0` or
+//      arm = `hardened` (or `sealed`, #14597) when the options object carries `hardened:` (`sealed:`) with a value that is not `undefined`, `void 0` or
 //      `null`; such a value is `legacy-suspect`, which no table row may hold (D19(1); git-auth.ts also throws on a present
 //      undefined key at runtime); else `legacy`) and the multiset must equal GIT_AUTH_SITES below.
 //   2. Every string / no-substitution template literal (and template head) equal to `push`, `send-pack` or `receive-pack`
@@ -37,11 +37,13 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import ts from "typescript";
 import { describe, expect, test } from "vitest";
-import { callSites, censusSource, parseSource, resolveSpecifier } from "./approval/source-scan";
+import { callSites, censusSource, parseSource, resolveSpecifier, stripComments } from "./approval/source-scan";
 
 const APP = join(__dirname, "..");
 const IDENT = "gitWithInstallationAuth";
 const VERBS = new Set(["push", "send-pack", "receive-pack"]);
+/** The option keys that take a call out of the legacy form. */
+const ARMS = new Set(["hardened", "sealed"]);
 
 /** (file verb arm) for every call. Update ONLY with a reviewed reason: each row is a token-bearing git child. */
 const GIT_AUTH_SITES = [
@@ -52,7 +54,8 @@ const GIT_AUTH_SITES = [
   // #12718 (D25(1), D25(5)): the session-start pull's reads, both from the isolated directory against the literal URL
   "server/kb-sync-remote.ts fetch hardened",
   "server/kb-sync-remote.ts ls-remote hardened",
-  "server/push-branch.ts push conditional", // hardened when the isolated dir was created, else the legacy cwd arm
+  "server/push-branch.ts push legacy", // the non-approval runner, from the workspace cwd
+  "server/push-branch.ts push sealed", // #14597: the approved cc push, from its private store
   "server/workspace-sync.ts fetch opts-dynamic", // an options variable built from the injected runner's caller
   "server/workspace-sync.ts pull legacy",
   "server/workspace.ts clone legacy",
@@ -170,7 +173,7 @@ const PUSH_MODULES = new Set(["server/kb-sync-publish.ts", "server/push-branch.t
 /** Files whose push-verb tokens in an argv position are allowed, with the reason. */
 const ARGV_ALLOWED: Record<string, string> = {
   "server/kb-sync-publish.ts": "the ONE post-session KB sync push (Guard 1 token, hardened arm)",
-  "server/push-branch.ts": "the Owner-approved cc push (hardened arm)",
+  "server/push-branch.ts": "the Owner-approved cc push (sealed arm)",
   "server/git-data-replication.ts": "key-auth mirror push to the git-data remote; no installation token, not the user's repo",
   "server/inngest/functions/_cron-safe-commit.ts": "cron worker push from its own scratch clone, not a workspace",
   "server/destroy-ask-classifier.ts": "a classifier reading the agent's argv (word lists), never a git invocation",
@@ -216,7 +219,10 @@ const PUSH_TOKEN_SITES = [
   "server/inngest/functions/workspace-reconcile-on-push.ts push prop:op",
   "server/kb-sync-publish.ts push argv@call:gitWithInstallationAuth",
   "server/permission-callback-bash-batch.ts push argv@var:NO_BATCH_GIT_VERBS",
-  "server/push-branch.ts push argv@call:gitWithInstallationAuth",
+  "server/approved-push-runs.ts push cmp", // the phase name of an approved push (human text)
+  "server/push-branch.ts push argv@call:gitWithInstallationAuth", // the approved push, from its private store
+  "server/push-branch.ts push argv@call:gitWithInstallationAuth", // the legacy push
+  "server/push-branch.ts push prop:stage", // the phase name again, in the log line
   "server/session-sync.ts push arg:autoCommit", // the auto-commit stage name (human text; #12718 D26(1) shared helper)
   "server/webhooks/github-customer-pipeline.ts push cmp", // customer webhook event-name comparison (event === "push"), not a git push
 ];
@@ -289,7 +295,7 @@ function contextOf(node: ts.Node): string | null {
   return ts.SyntaxKind[p.kind];
 }
 
-/** `undefined`, `void <x>` or `null`, through parentheses, `as`, `satisfies` and `!`: a `hardened:` value that hardens nothing. */
+/** `undefined`, `void <x>` or `null`, through parentheses, `as`, `satisfies` and `!`: a `hardened:` or `sealed:` value that hardens nothing. */
 function nullish(e: ts.Expression): boolean {
   let x: ts.Expression = e;
   while (ts.isParenthesizedExpression(x) || ts.isAsExpression(x) || ts.isSatisfiesExpression(x) || ts.isNonNullExpression(x)) x = x.expression;
@@ -325,7 +331,7 @@ function censusFile(file: string, src: string): Census {
       if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && aliases.has(n.expression.text)) {
         calls++;
         const opts = n.arguments[2];
-        const named = (p: ts.ObjectLiteralElementLike) => (ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) && p.name.getText(sf) === "hardened";
+        const named = (p: ts.ObjectLiteralElementLike) => (ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) && ARMS.has(p.name.getText(sf));
         const prop = opts && ts.isObjectLiteralExpression(opts) ? opts.properties.find(named) : undefined;
         const arm = !opts
           ? "legacy"
@@ -334,8 +340,8 @@ function censusFile(file: string, src: string): Census {
             : prop
               ? ts.isPropertyAssignment(prop) && nullish(prop.initializer)
                 ? "legacy-suspect"
-                : "hardened"
-              : opts.properties.some((p) => ts.isSpreadAssignment(p) && /\bhardened\s*:/.test(p.expression.getText(sf)))
+                : (prop.name?.getText(sf) as string)
+              : opts.properties.some((p) => ts.isSpreadAssignment(p) && /\b(hardened|sealed)\s*:/.test(p.expression.getText(sf)))
                 ? "conditional"
                 : "legacy";
         out.gitAuth.push(`${file} ${firstVerb(n.arguments[0])} ${arm}`);
@@ -610,6 +616,37 @@ describe("census: gitWithInstallationAuth calls, push-verb tokens and the KB pul
     expect(argv.filter((s) => s.startsWith("server/connected-repo-git.ts "))).toEqual([]);
   });
 
+  test("pushBranch has one caller, the push tool: no other production file imports, re-exports or calls it (#14597)", () => {
+    const uses: string[] = [];
+    for (const abs of walk(APP, SKIP_DIRS)) {
+      const file = relative(APP, abs);
+      const src = readFileSync(abs, "utf8");
+      if (file === "server/push-branch.ts" || !src.includes("push-branch")) continue; // the AST below decides; this only skips the parse
+      for (const h of censusSource(src, file, "pushBranch", ["server/push-branch"])) {
+        if (h.kind === "id") uses.push(`${file} ${h.role}`);
+        // A namespace, dynamic or whole-module edge would reach it without naming it.
+        else if (!["import", "type-import"].includes(h.role)) uses.push(`${file} edge:${h.role}`);
+      }
+    }
+    expect(uses.sort()).toEqual(["server/github-tools.ts call", "server/github-tools.ts import"]);
+    // In its own module the name stands once, where it is declared: no second way in is exported there.
+    const own = stripComments(readFileSync(join(APP, "server/push-branch.ts"), "utf8"));
+    expect(own.match(/\bpushBranch\b/g)).toHaveLength(1);
+    expect(own).toMatch(/^export async function pushBranch\(/m);
+    const exported = [...own.matchAll(/^export (?:async )?(?:const|class|function|interface|type) (\w+)/gm)].map((m) => m[1]);
+    expect(exported.sort()).toEqual([
+      "ApprovedCommitUnavailableError",
+      "ApprovedPushContext",
+      "ApprovedPushNotStartedError",
+      "PROTECTED_BRANCHES",
+      "PushBranchOptions",
+      "PushResult",
+      "pushBranch",
+      "rejectProtectedBranch",
+    ]);
+    expect(own.match(/\bexport\b/g), "an export in another form").toHaveLength(exported.length);
+  });
+
   test("no non-test file outside server/ can reach gitWithInstallationAuth (D19(2))", () => {
     const edges: string[] = [];
     for (const abs of walk(APP, new Set([...SKIP_DIRS, "server"]))) {
@@ -644,6 +681,7 @@ describe("census: gitWithInstallationAuth calls, push-verb tokens and the KB pul
       "  await gitWithInstallationAuth([\"ls-remote\", \"u\"], 1, { hardened: undefined });",
       "  await gitWithInstallationAuth([\"ls-remote\", \"u\"], 1, { hardened: void 0 });",
       "  await gitWithInstallationAuth([\"ls-remote\", \"u\"], 1, { hardened: (null as never) });",
+      "  await gitWithInstallationAuth([\"ls-remote\", \"u\"], 1, { sealed: undefined });",
       "}",
     ].join("\n");
     const red = census(new Map([[target, planted]]));
@@ -652,7 +690,7 @@ describe("census: gitWithInstallationAuth calls, push-verb tokens and the KB pul
     expect([...red.strayRefs].sort()).toEqual([...STRAY_ALLOWED].sort()); // the alias import is followed, not stray
     expect(red.gitAuth).toContain("server/session-sync.ts dynamic legacy");
     // D19(1): `hardened:` is classified by value, so a falsy handle is not "hardened"
-    expect(red.gitAuth.filter((x) => x === "server/session-sync.ts ls-remote legacy-suspect")).toHaveLength(3);
+    expect(red.gitAuth.filter((x) => x === "server/session-sync.ts ls-remote legacy-suspect")).toHaveLength(4);
     expect(red.gitAuth).not.toEqual([...GIT_AUTH_SITES].sort());
     // every spelling of the push verbs is seen
     expect(red.pushTokens).toContain("server/session-sync.ts push argv@call:gitWithInstallationAuth");

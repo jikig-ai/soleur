@@ -1,9 +1,10 @@
 /**
- * The hardened-push argv and environment (#11636, ADR-309 flip item 9b). A leaf module: it imports only `node:path` and the
- * shared git-hardening constants (themselves import-free), so `git-auth.ts` and `push-branch.ts` can both take it without a
- * cycle or a mock-export hazard. It must never import the creator (`git-isolated-push-dir.ts`), which uses `fs`.
+ * The argv and environment of git children that run from a directory the server owns (#11636, #14597, ADR-309 flip item 9b).
+ * Two forms: the isolated directory of the knowledge-base sync (described here) and the sealed store of an approved push (below,
+ * "The sealed form"). A leaf module: it imports only `node:path` and two import-free constant modules, so
+ * `git-auth.ts` and `push-branch.ts` can both take it without a cycle or a mock-export hazard. It must never import the creator (`git-isolated-push-dir.ts`), which uses `fs`.
  *
- * Why: the cc push runs `git` in the dispatch process, outside the sandbox, with an installation token in the child's
+ * Why: these pushes run `git` in the server process, outside the sandbox, with an installation token in the child's
  * environment, for a workspace directory the agent can write. Everything git reads from `<workspace>/.git` (config, hooks,
  * refs, `commondir`, grafts, ...) is therefore agent-controlled. Layering `-c` resets on top of that directory can never close
  * it (git picks the MOST specific `http.<url>.*` key, so a URL-scoped key in the repo config such as `http.<url>.sslVerify`,
@@ -29,15 +30,17 @@
  * `GIT_DIR` is set. (The earlier claim that pinning `GIT_COMMON_DIR` stops a planted `commondir` from redirecting ref
  * resolution was measured false on git 2.56: the control is never running git against the workspace `.git`.)
  *
- * Still not covered here: a swap of the workspace object store AFTER the creator's check (non-atomic) exposes object bytes
- * of another repository for a sha the agent already knows; whether the cc sandbox can write `<workspace>/.git` at all is
- * UNVERIFIED. `remote.*.pushurl` is not a vector: the push names a literal URL and the isolated config has no remotes.
- * Opt-in: callers that do not set `hardened` keep their exact legacy argv and environment.
+ * The isolated form reads the workspace object store while it runs, so it relies on the creator's check of that store. The
+ * sealed form does not: everything it sends is in its own directory before a token exists. The object store counts as writable
+ * by the agent (ADR-309, addendum 2026-12-26). `remote.*.pushurl` does not matter in either form: the push names a literal URL
+ * and the server-written config has no remotes.
+ * Opt-in: callers that set neither `hardened` nor `sealed` keep their exact legacy argv and environment.
  */
 
-import { basename, dirname, isAbsolute, normalize, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, normalize, sep } from "node:path";
 
 import { GIT_HARDENING_ARGS, GIT_HARDENING_ENV } from "./inngest/functions/_git-hardening";
+import { WORKTREE_ROOT_DEFAULT } from "./worktree-root-default";
 
 /**
  * The only variables copied from the server environment into a hardened child. `HOME` is listed for the explicit contract but
@@ -178,31 +181,137 @@ const EXTRA_ENV_KEYS: ReadonlySet<string> = new Set([
   "GIT_SSL_CAINFO",
 ]);
 
+/** What the two kinds of server-owned git directory differ in. */
+interface GitDirEnv {
+  readonly gitDir: string;
+  /** Only the isolated form reads objects from somewhere else. */
+  readonly alternate?: string;
+  readonly passthrough: readonly string[];
+}
+
 /**
- * The hardened child environment for a git run from an isolated directory. `extra` carries the per-call variables (the askpass
- * wiring) and may hold ONLY the keys in `EXTRA_ENV_KEYS` (anything else throws, with a static message that names no value). The
- * allowlisted server variables are copied after `extra`, then the shared hardening environment and the pinned keys, so nothing in
- * `extra` can overwrite `GIT_DIR`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_ALLOW_PROTOCOL`, `HOME`, the passthrough keys or the shared
- * hardening environment. Never reads or spreads `process.env` wholesale.
+ * The one body behind the three builders below. `extra` may hold ONLY the keys in `EXTRA_ENV_KEYS` (anything else throws, with a
+ * static message that names no value). The allowlisted server variables are copied after `extra`, then the shared hardening
+ * environment and the pinned keys, so nothing in `extra` can overwrite them. Never reads or spreads `process.env` wholesale.
+ */
+function gitDirEnv(dir: GitDirEnv, extra: Readonly<Record<string, string>>): NodeJS.ProcessEnv {
+  const env: Record<string, string> = {};
+  for (const key of Object.keys(extra)) {
+    if (!EXTRA_ENV_KEYS.has(key)) throw new Error("hardened git invocation: environment key is not allowed");
+    env[key] = extra[key];
+  }
+  for (const key of dir.passthrough) {
+    const value = process.env[key];
+    if (value !== undefined) env[key] = value;
+  }
+  Object.assign(env, GIT_HARDENING_ENV);
+  env.GIT_DIR = dir.gitDir;
+  if (dir.alternate !== undefined) env.GIT_ALTERNATE_OBJECT_DIRECTORIES = dir.alternate;
+  env.GIT_ALLOW_PROTOCOL = HARDENED_ALLOW_PROTOCOL;
+  env.HOME = dir.gitDir;
+  return env as NodeJS.ProcessEnv;
+}
+
+/**
+ * The hardened child environment for a git run from an isolated directory (knowledge-base sync). `extra` carries the per-call
+ * variables (the askpass wiring).
  */
 export function buildIsolatedGitEnv(
   dir: IsolatedPushDir,
   extra: Readonly<Record<string, string>> = {},
 ): NodeJS.ProcessEnv {
   assertIsolatedPushDir(dir);
-  const env: Record<string, string> = {};
-  for (const key of Object.keys(extra)) {
-    if (!EXTRA_ENV_KEYS.has(key)) throw new Error("hardened git invocation: environment key is not allowed");
-    env[key] = extra[key];
+  return gitDirEnv(
+    { gitDir: dir.gitDir, alternate: dir.alternateObjectDirectory, passthrough: HARDENED_ENV_ALLOWLIST },
+    extra,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// The sealed form: the approved push (#14597)
+// ---------------------------------------------------------------------------
+
+/** Like `ISOLATED_PUSH_DIR_BRAND`: a guard against a stray value, not against forgery. The shape check on top of it is what holds. */
+export const SEALED_PUSH_STORE_BRAND: unique symbol = Symbol("soleur.sealedPushStore");
+
+/**
+ * A server-owned git directory that holds everything the approved commit refers to. It was checked after the copy, and it names no
+ * other object store: nothing the workspace does afterwards changes what is pushed. Created only by `prepareApprovedPushStore`.
+ */
+export interface SealedPushStore {
+  readonly gitDir: string;
+  readonly commitSha: string;
+  /** Never present: a store that reads objects from elsewhere is not sealed. */
+  readonly alternateObjectDirectory?: never;
+  readonly [SEALED_PUSH_STORE_BRAND]: true;
+}
+
+const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+const UUID_ONLY = new RegExp(`^${UUID}$`);
+const RUN_NAME = new RegExp(`^run-${UUID}-${UUID}$`);
+const FULL_SHA = /^[0-9a-f]{40}$/;
+/** `TMPDIR` is forwarded to the sandbox, so no child of an approved push gets it. */
+const SEALED_ENV_ALLOWLIST: readonly string[] = HARDENED_ENV_ALLOWLIST.filter((k) => k !== "TMPDIR");
+
+/**
+ * `<WORKTREE_ROOT>/.soleur-push`, the one parent of every approved-push directory. It lies under a root the sandbox denies
+ * (`workspaceTenantDenyRoots()`). The raw variable is used, as that function does; a relative root and `/` throw.
+ */
+export function approvedPushRoot(): string {
+  const root = process.env.WORKTREE_ROOT || WORKTREE_ROOT_DEFAULT;
+  if (!isSafeGitPath(root) || normalize(root) === sep) throw new Error("approved push: the worktree root is not usable");
+  return join(root, ".soleur-push");
+}
+
+/** `run-<workspace uuid>-<run uuid>` in lower case: the one builder of the name that erasure and the reaper match on. */
+export function approvedPushRunName(workspaceId: string, runId: string): string {
+  const [ws, run] = [workspaceId.toLowerCase(), runId.toLowerCase()];
+  if (!UUID_ONLY.test(ws) || !UUID_ONLY.test(run)) throw new Error("approved push: a run is named by two uuids");
+  return `run-${ws}-${run}`;
+}
+
+const RUN_ENTRY = new RegExp(`^run-(${UUID})-(${UUID})(?:\\.orphaned-\\d{10,16})*$`);
+
+/** The inverse of {@link approvedPushRunName}, also for a directory that failed removals set aside (`.orphaned-<ms>`, once for each). */
+export function parseApprovedPushRunName(name: string): { readonly workspaceId: string; readonly runId: string } | undefined {
+  const m = RUN_ENTRY.exec(name);
+  return m?.[1] && m[2] ? { workspaceId: m[1], runId: m[2] } : undefined;
+}
+
+/** True for `<approvedPushRoot()>/run-<uuid>-<uuid>/<one of leaves>`, spelled exactly like that. */
+function isRunSubdirectory(p: unknown, leaves: readonly string[]): p is string {
+  if (typeof p !== "string" || !isSafeGitPath(p) || !isCanonicalPath(p)) return false;
+  const run = dirname(p);
+  return leaves.includes(basename(p)) && RUN_NAME.test(basename(run)) && dirname(run) === approvedPushRoot();
+}
+
+/** Throws unless `value` is a branded handle of the exact shape, with a full sha and no trace of another object store. */
+export function assertSealedPushStore(value: unknown): asserts value is SealedPushStore {
+  const v = value as Partial<SealedPushStore> | null | undefined;
+  if (
+    typeof v !== "object" ||
+    v === null ||
+    (v as Record<symbol, unknown>)[SEALED_PUSH_STORE_BRAND] !== true ||
+    "alternateObjectDirectory" in v ||
+    typeof v.commitSha !== "string" ||
+    !FULL_SHA.test(v.commitSha) ||
+    !isRunSubdirectory(v.gitDir, ["push.git"])
+  ) {
+    throw new Error("hardened git invocation requires a sealed push store");
   }
-  for (const key of HARDENED_ENV_ALLOWLIST) {
-    const value = process.env[key];
-    if (value !== undefined) env[key] = value;
-  }
-  Object.assign(env, GIT_HARDENING_ENV);
-  env.GIT_DIR = dir.gitDir;
-  env.GIT_ALTERNATE_OBJECT_DIRECTORIES = dir.alternateObjectDirectory;
-  env.GIT_ALLOW_PROTOCOL = HARDENED_ALLOW_PROTOCOL;
-  env.HOME = dir.gitDir;
-  return env as NodeJS.ProcessEnv;
+}
+
+/** The environment of the push child of an approved push. There is no way to name another object store. */
+export function buildSealedPushEnv(
+  store: SealedPushStore,
+  extra: Readonly<Record<string, string>> = {},
+): NodeJS.ProcessEnv {
+  assertSealedPushStore(store);
+  return gitDirEnv({ gitDir: store.gitDir, passthrough: SEALED_ENV_ALLOWLIST }, extra);
+}
+
+/** The environment of the token-free children that build the store, in either directory of a run. It takes nothing from the caller. */
+export function buildPreparationGitEnv(gitDir: string): NodeJS.ProcessEnv {
+  if (!isRunSubdirectory(gitDir, ["stage.git", "push.git"])) throw new Error("approved push: not a run directory");
+  return gitDirEnv({ gitDir, passthrough: SEALED_ENV_ALLOWLIST }, {});
 }

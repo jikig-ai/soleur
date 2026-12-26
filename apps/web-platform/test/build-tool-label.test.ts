@@ -129,6 +129,12 @@ describe("buildToolLabel (#2428)", () => {
       expect(label).toBe("Searching web…");
     });
 
+    test("the approval-gated push claims neither an approval nor a push, and shows no input (#14597)", () => {
+      expect(buildToolLabel("mcp__soleur_platform__github_push_branch", { branch: "feat-secret" }, workspacePath)).toBe(
+        "Working on the branch push…",
+      );
+    });
+
     test("unknown tool falls back to 'Working...'", () => {
       const label = buildToolLabel("SomeUnknownTool", {}, workspacePath);
       expect(label).toBe("Working…");

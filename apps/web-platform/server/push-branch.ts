@@ -9,24 +9,32 @@
  * - Force-push blocking
  * - Credential helper cleanup in finally block
  * - Git author set to Soleur Agent identity (legacy path only)
- * - Hardened (cc) path: the approved commit is pushed from a server-created isolated GIT_DIR (ADR-309 flip item 9b)
+ * - Approved (cc) path: the approved commit is pushed from a private, complete copy that the server owns (#14597, ADR-309 flip
+ *   item 9b). Its steps, limits and end events are in `approved-push-runs.ts` and `approved-push-store.ts`; this file runs them in
+ *   order, turns every failure into a static text, and prints the one log line of the push.
  */
 
 import { execFileSync } from "child_process";
 
 import { COMMIT_SHA_RE } from "./approval/canonical";
+import { REPO_CHANGED_NEXT_STEP } from "./approval/grants";
 import { HEX40 } from "./approval/workspace-head";
-import { validateBranchFormat } from "./branch-validation";
-import { gitWithInstallationAuth } from "./git-auth";
-import { runIsolatedGitLocal } from "./git-isolated-local";
 import {
-  IsolatedPushDirRefusal,
-  createIsolatedPushDir,
-  type IsolatedPushDirHandle,
-  type IsolatedPushDirReason,
-} from "./git-isolated-push-dir";
+  APPROVED_PUSH_LIMITS,
+  ApprovedPushEndedError,
+  ApprovedPushRefusal,
+  beginApprovedPushRun,
+  type ApprovedPushPhase,
+  type ApprovedPushRefusalReason,
+  type ApprovedPushRun,
+} from "./approved-push-runs";
+import { prepareApprovedPushStore, removeApprovedPushRunDir } from "./approved-push-store";
+import { validateBranchFormat } from "./branch-validation";
+import type { ConnectedRepoCheck } from "./connected-repo-revalidate";
+import { errnoCode, errorClass } from "./errno-code";
+import { PushMintError, gitWithInstallationAuth, type PushMintFailure } from "./git-auth";
 import { AGENT_AUTHOR_EMAIL, AGENT_AUTHOR_NAME } from "./agent-git-identity";
-import { disposeIsolated } from "./git-isolated-dispose";
+import { reportDisposeFailed } from "./git-isolated-dispose";
 import { createChildLogger } from "./logger";
 import { reportSilentFallback } from "./observability";
 
@@ -57,14 +65,20 @@ export interface PushBranchOptions {
    */
   commitSha?: string;
   /**
-   * Opt-in hardened form (#11636, ADR-309 9b, the cc push only): the approved commit is pushed from a server-created isolated
-   * bare GIT_DIR (`createIsolatedPushDir`) that reads the workspace object store only as an alternate, so no workspace
-   * config, hook, ref or `commondir` file is read by the git child that carries the installation token. Requires `commitSha`
-   * (exactly 40 lowercase hex). Every git child runs with the shared hardening args and an allowlisted environment (no
-   * server secrets). A workspace whose object store redirects (a symlinked `.git`/`objects` entry, `alternates`) is
-   * refused, and the directory is removed in a `finally`. Unset = the legacy path, byte-identical.
+   * The cc push (#14597): the approved commit is pushed from a private copy of the workspace's objects, so no config, hook, ref or
+   * object of the workspace is read by the git child that carries the installation token. Requires `commitSha` (exactly 40
+   * lowercase hex). Absent = the legacy path, unchanged; a present key with the value `undefined` is refused.
    */
-  hardened?: true;
+  approved?: ApprovedPushContext;
+}
+
+/** Whose push it is (an end event matches on these), and how to read the repository connection again. */
+export interface ApprovedPushContext {
+  readonly userId: string;
+  readonly conversationId: string;
+  readonly workspaceId: string;
+  /** Starts a fresh read. A rejection counts as `unverifiable`. */
+  readonly checkRepo: () => Promise<ConnectedRepoCheck>;
 }
 
 /**
@@ -78,64 +92,151 @@ export class ApprovedCommitUnavailableError extends Error {
   }
 }
 
+/**
+ * An approved push that failed before its git child started: nothing was pushed. The message is static text for the chat. The tool
+ * handler matches it by name. `ApprovedCommitUnavailableError` and `ApprovedPushEndedError` also mean that nothing was pushed; after
+ * any other error of an approved push the outcome is unknown.
+ */
+export class ApprovedPushNotStartedError extends Error {
+  /** @param ownNextStep - the message itself says what to do about another approval, so the handler adds no general sentence about it */
+  constructor(
+    message: string,
+    readonly ownNextStep = false,
+  ) {
+    super(message);
+    this.name = "ApprovedPushNotStartedError";
+  }
+}
+
 export interface PushResult {
   branch: string;
   pushed: boolean;
 }
 
 // ---------------------------------------------------------------------------
-// Hardened (isolated GIT_DIR) helpers
+// Approved push: texts and reports
 // ---------------------------------------------------------------------------
-
-/** Upper bound of the hardened commit check: a stalled child costs at most this long, not indefinitely. */
-const HARDENED_COMMIT_CHECK_TIMEOUT_MS = 10_000;
 
 const PUSH_FEATURE = "cc-push";
 
 /** Static, per-op Sentry messages: a Sentry group is one condition, never the shared `cc-push silent fallback` default. */
-const REFUSED_MESSAGE = "cc-push: the hardened push was refused before it ran; nothing was pushed";
-const PUSH_FAILED_MESSAGE = "cc-push: the hardened push failed after the Owner's approval was consumed";
+const REFUSED_MESSAGE = "cc-push: the approved push was refused before it ran; nothing was pushed";
+const PUSH_FAILED_MESSAGE = "cc-push: the approved push failed after the Owner's approval was consumed";
+const PUSH_CUT_OFF_MESSAGE = "cc-push: the server stopped during the approved push; its outcome is unknown";
 
-/** Shown to the model for an infrastructure refusal (the server's state, not the workspace): static, no path, no cause. */
-const PREPARE_FAILED_TEXT = "Push could not be prepared (server-side setup problem)";
-/** The object store has more entries than the walk cap: infrastructure, with its own static text so the model can say what to do. No path. */
-const OBJECT_STORE_TOO_LARGE_TEXT =
-  "Push could not be prepared: the workspace repository has too many object entries to push from; run git gc in the workspace";
+const count = (n: number): string => n.toLocaleString("en-US");
+const SERVER_PROBLEM_TEXT =
+  "The push could not be prepared because of a problem on the server. Ask the user whether to try once more. If it fails again, they should contact support.";
+const QUEUE_TIMEOUT_TEXT = "The server is busy with other pushes. The user can try again in a few minutes.";
+const PREPARE_TIMEOUT_TEXT =
+  "Preparing the push took too long. Ask the user whether to try once more. If it fails again, they should contact support.";
+const TOO_LARGE_FOR_TIME_TEXT =
+  "Preparing the push took too long because the workspace repository is too large for it. Trying again will not help. Tell the user to contact support.";
+const UNUSABLE_GIT_DIR_TEXT =
+  "The git directory of this workspace is in a form that the server cannot push from. Trying again will not help. Tell the user to contact support.";
 const PUSH_TIMED_OUT_TEXT =
   "Git push failed: the push timed out and the branch MAY HAVE been pushed to the remote. Ask the user to check the remote branch before asking for a new approval.";
 
-/** Every reason a hardened push can be refused before the push ran: the creator's, the sha check's and the commit check's. */
-export type IsolatedRefusalReason =
-  | IsolatedPushDirReason
-  | "sha_invalid"
-  | "commit_absent"
-  | "commit_check_failed"
-  | "commit_check_timeout";
-
 /**
- * The workspace-tamper reasons: the agent (or a bad actor in the workspace) caused the refusal, and the model is told the
- * approved commit is unavailable. An EXPLICIT allowlist: a reason added later is infrastructure (the plain error that does
- * not say "do not retry") until someone argues it belongs here.
+ * Refusals whose text itself says what to do about another approval. The general sentence ("another push needs a new approval") would
+ * contradict it and could cost the Owner one more. One text of `prepare_timeout` does so too, see `refusalText`.
  */
-const TAMPER_REASONS: ReadonlySet<IsolatedRefusalReason> = new Set<IsolatedRefusalReason>([
+const OWN_NEXT_STEP: ReadonlySet<ApprovedPushRefusalReason> = new Set<ApprovedPushRefusalReason>([
   "git_dir_not_plain",
   "object_store_redirect",
-  "alternate_path_unsafe",
   "shallow_invalid",
+  "object_closure_incomplete",
+  "repo_changed",
 ]);
 
-/** The ONE place a hardened-push refusal is reported: a closed `reason` (tag and extra), never the Error (#8629 class), no path, no sha. */
-function reportIsolatedRefusal(reason: IsolatedRefusalReason): void {
+/** What the chat says for a refusal. `undefined`: the approved commit is not available in the workspace (the terminal refusal). */
+const REFUSAL_TEXTS: Readonly<Record<Exclude<ApprovedPushRefusalReason, "prepare_timeout">, string | undefined>> = {
+  sha_invalid: undefined,
+  commit_absent: undefined,
+  git_dir_not_plain: UNUSABLE_GIT_DIR_TEXT,
+  object_store_redirect: UNUSABLE_GIT_DIR_TEXT,
+  shallow_invalid: UNUSABLE_GIT_DIR_TEXT,
+  object_closure_incomplete:
+    "The workspace repository does not hold everything the approved commit refers to, so this commit cannot be pushed. To fix it, run git fetch --refetch --no-filter origin <branch> for the branch the work is based on. Then commit the uncommitted changes that belong to the work, move your commits onto FETCH_HEAD with git rebase or git cherry-pick, not with git reset, and ask the user whether to request a new approval. If one of these steps fails, or if the push is refused again for this reason, do not ask for another approval. Tell the user what failed, and to start a new conversation or contact support.",
+  object_store_too_large: `The workspace repository is over the limits for a push from here (${APPROVED_PUSH_LIMITS.maxBytes / 1024 ** 3} GB, ${count(APPROVED_PUSH_LIMITS.maxEntries)} files or ${count(APPROVED_PUSH_LIMITS.maxObjects)} objects in its git store). If it has very many small files, running git gc in the workspace can help. If the repository itself is larger than this, trying again will not help.`,
+  disk_reserve: "The server is short of disk space right now. The user can try again later.",
+  object_import_failed:
+    "The server could not read or store everything the approved commit needs. This can be a problem on the server or a damaged file in the workspace repository. Ask the user whether to try once more. If it fails again, they should contact support.",
+  setup_failed: SERVER_PROBLEM_TEXT,
+  env_path_unsafe: SERVER_PROBLEM_TEXT,
+  repo_changed: `The repository connected to this workspace changed after this conversation started or after the approval. ${REPO_CHANGED_NEXT_STEP}`,
+  repo_unverified: "The repository connection of this workspace could not be confirmed. The user can try again in a few minutes.",
+};
+
+/** `ownNextStep`: see `ApprovedPushNotStartedError`. A timeout has three texts, so its reason alone cannot say it. */
+interface RefusalText {
+  readonly text: string | undefined;
+  readonly ownNextStep: boolean;
+}
+
+function refusalText({ reason, stage }: ApprovedPushRefusal, overHalf: boolean): RefusalText {
+  if (reason !== "prepare_timeout") return { text: REFUSAL_TEXTS[reason], ownNextStep: OWN_NEXT_STEP.has(reason) };
+  if (stage === "queue") return { text: QUEUE_TIMEOUT_TEXT, ownNextStep: false };
+  if (overHalf && stage !== "repo_check") return { text: TOO_LARGE_FOR_TIME_TEXT, ownNextStep: true };
+  return { text: PREPARE_TIMEOUT_TEXT, ownNextStep: false };
+}
+
+/**
+ * GitHub answers so for an installation that was removed or suspended, and a 403 also when it throttles: the status does not tell them
+ * apart. An app that was connected again has a new installation, and this conversation stays with the former one.
+ */
+const NO_ACCESS_TEXT =
+  "GitHub refused the server access to this repository. Ask the user to check the GitHub connection in Settings. If they had to connect it again, they should start a new conversation. If the connection looks right, they can try again in a few minutes.";
+const GITHUB_UNREACHABLE_TEXT = "The server could not get access to GitHub for this push. The user can try again in a few minutes.";
+
+/** What the chat says when the token request failed. */
+const MINT_FAILED_TEXTS: Readonly<Record<PushMintFailure, string>> = {
+  http_401: SERVER_PROBLEM_TEXT, // the server's own key was refused
+  http_403: NO_ACCESS_TEXT,
+  http_404: NO_ACCESS_TEXT,
+  http_5xx: GITHUB_UNREACHABLE_TEXT,
+  network: GITHUB_UNREACHABLE_TEXT,
+  timeout: GITHUB_UNREACHABLE_TEXT,
+  other: GITHUB_UNREACHABLE_TEXT,
+};
+
+/** `input_invalid`: a branch name or a force flag that is never pushed. It has its own text and no run. */
+type RefusalReason = ApprovedPushRefusalReason | "input_invalid";
+
+/** Only closed words travel: anything else (a path, a message) becomes `other`. */
+const closedWord = (s: string): string => (/^[A-Za-z0-9_:-]{1,40}$/.test(s) ? s : "other");
+
+/**
+ * The ONE place a refusal is reported: a closed `reason` (tag, extra and fingerprint, so each has its own Sentry issue), never the
+ * Error (#8629 class), no path, no sha.
+ */
+function reportRefusal(reason: RefusalReason, stage?: ApprovedPushPhase, detail?: string): void {
+  const op = "isolated-dir-refused";
+  const facts = { reason, ...(stage ? { stage } : {}) };
   reportSilentFallback(null, {
     feature: PUSH_FEATURE,
-    op: "isolated-dir-refused",
+    op,
     message: REFUSED_MESSAGE,
-    tags: { reason },
-    extra: { reason },
+    tags: facts,
+    extra: { ...facts, ...(detail ? { detail: closedWord(detail) } : {}) },
+    fingerprint: [PUSH_FEATURE, op, reason, stage ?? "none"],
   });
 }
 
-type PushFailureClass = "unpack" | "auth" | "non_fast_forward" | "timeout" | "other";
+/** The approval was consumed before this ran: a closed class for diagnosis, never the Error or stderr. */
+function reportPushFailed(failureClass: PushFailureClass, cause?: string): void {
+  const op = "push-failed-after-consume";
+  reportSilentFallback(null, {
+    feature: PUSH_FEATURE,
+    op,
+    message: failureClass === "shutdown" ? PUSH_CUT_OFF_MESSAGE : PUSH_FAILED_MESSAGE,
+    tags: { class: failureClass },
+    extra: { class: failureClass, ...(cause ? { cause } : {}) },
+    fingerprint: [PUSH_FEATURE, op, failureClass],
+  });
+}
+
+type PushFailureClass = "unpack" | "auth" | "non_fast_forward" | "timeout" | "mint_failed" | "shutdown" | "other";
 
 /** The agent-chosen names that must not steer the classifier. */
 interface PushFailureNames {
@@ -199,62 +300,197 @@ function classifyPushFailure(err: unknown, stderr: string, names: PushFailureNam
   return "other";
 }
 
-type CommitCheck = "present" | "absent" | "timeout" | "failed";
+// ---------------------------------------------------------------------------
+// Approved push: the log line
+// ---------------------------------------------------------------------------
 
-/**
- * `git rev-parse --verify --quiet <sha>^{commit}` in the isolated directory (async: the event loop is never blocked, and a stalled
- * child is killed at the timeout). Exit status 1 is git's documented answer for "not a valid commit here"; any other outcome (a
- * timeout, a spawn failure such as ENOENT or EMFILE, exit 128 for a broken store, a synchronous throw) says nothing about the commit
- * and is not `absent`. (`cat-file -e <sha>^{commit}` is not used: for a missing object it exits 128, the same status as every other
- * fatal error.) `^{commit}` peels an annotated tag object to the commit it points at, so a zero exit alone would accept a tag-object
- * sha; the printed sha must equal the approved one, else the commit is `absent` (the push of a non-commit sha would only be
- * rejected by the remote after the approval is spent). The child runs through `runIsolatedGitLocal`, whose lazy import and spawn sit
- * inside its own `try` and which never rejects (a spawn failure, kill or timeout is a result): the caller has a directory to remove
- * and no handle to remove it with, so this function never rejects either.
- */
-async function checkCommitPresent(isolated: IsolatedPushDirHandle, commitSha: string): Promise<CommitCheck> {
-  // The token-free isolated runner never rejects: a spawn failure, a kill or a timeout comes back as a result.
-  const r = await runIsolatedGitLocal(isolated, ["rev-parse", "--verify", "--quiet", `${commitSha}^{commit}`], {
-    timeoutMs: HARDENED_COMMIT_CHECK_TIMEOUT_MS,
-  });
-  if (r.timedOut) return "timeout";
-  if (r.code === 0) return r.stdout.toString("utf8").trim() === commitSha ? "present" : "absent";
-  return r.code === 1 ? "absent" : "failed";
+/** The upper bound of the bucket a number falls in: enough to see how close a repository is to a limit, not its exact size. */
+function bucket(n: number, bounds: readonly (readonly [number, string])[]): string {
+  return bounds.find(([limit]) => n < limit)?.[1] ?? "max";
+}
+const MIB = 1024 * 1024;
+const SIZE_BUCKETS = [[MIB, "lt_1mb"], [10 * MIB, "lt_10mb"], [100 * MIB, "lt_100mb"], [500 * MIB, "lt_500mb"], [1024 * MIB, "lt_1gb"], [2048 * MIB, "lt_2gb"]] as const;
+const OBJECT_BUCKETS = [[1_000, "lt_1k"], [10_000, "lt_10k"], [100_000, "lt_100k"], [250_000, "lt_250k"], [500_000, "lt_500k"], [750_000, "lt_750k"]] as const;
+
+interface PushOutcome {
+  readonly outcome: "pushed" | "refused" | "ended" | "shutdown" | "push_failed";
+  readonly reason?: RefusalReason;
+  readonly class?: PushFailureClass;
+  readonly detail?: string;
+  readonly stage?: string;
+  readonly ended_by?: string;
+  readonly close_reason?: string;
 }
 
 /**
- * Hardened path only: validate the approved sha, create the isolated directory and prove the commit exists through it (the
- * alternate). Refusals carry static text (no path echo). The workspace-tamper reasons (`TAMPER_REASONS`) and an absent commit are typed
- * so the tool handler reports them as `commit_unavailable`; every other reason (`setup_failed`, `env_path_unsafe`,
- * `object_store_too_large`, a commit check that timed out or could not run) is a plain static error that flows through the
- * tool-error path. On ANY throw the directory is already removed. Not an atomic guarantee: a sandbox process that outlives the
- * tool call can swap the workspace object store after the check (ADR-309 9b residual, object bytes only).
+ * Plain text on stdout, never through the logger: Vector drops JSON lines below warning level and keeps lines that are not JSON. The
+ * closing ` {}` makes Vector end the row there. No id, path, branch, repository or commit.
  */
-async function prepareIsolatedPush(workspacePath: string, commitSha: string | undefined): Promise<IsolatedPushDirHandle> {
-  if (commitSha === undefined || !HEX40.test(commitSha)) {
-    reportIsolatedRefusal("sha_invalid");
-    throw new ApprovedCommitUnavailableError("Approved commit is not a valid full commit sha");
+function writeOutcome(outcome: PushOutcome, run: ApprovedPushRun | undefined): void {
+  const fields: Record<string, string | undefined> = { ...outcome };
+  if (run) {
+    fields.size = bucket(run.copiedBytes, SIZE_BUCKETS);
+    fields.objects = bucket(run.copiedObjects, OBJECT_BUCKETS);
+    for (const [phase, ms] of Object.entries(run.stageTimes())) fields[`${phase}_ms`] = String(ms);
   }
-  let isolated: IsolatedPushDirHandle;
+  const text = Object.entries(fields).flatMap(([k, v]) => (v === undefined ? [] : [`${k}=${closedWord(v)}`]));
+  process.stdout.write(`approved_push ${text.join(" ")} {}\n`);
+}
+
+// ---------------------------------------------------------------------------
+// Approved push: the steps
+// ---------------------------------------------------------------------------
+
+/** How long to wait before the connection is read a second time. */
+const REPO_CHECK_RETRY_MS = 2_000;
+
+/** Settles like `p`, or rejects as soon as the run is ended or out of time. */
+async function untilEnded<T>(run: ApprovedPushRun, p: Promise<T>): Promise<T> {
+  let onAbort: (() => void) | undefined;
   try {
-    isolated = createIsolatedPushDir(workspacePath);
-  } catch (err) {
-    const reason: IsolatedRefusalReason = err instanceof IsolatedPushDirRefusal ? err.reason : "setup_failed";
-    reportIsolatedRefusal(reason);
-    if (TAMPER_REASONS.has(reason)) {
-      throw new ApprovedCommitUnavailableError("Workspace git directory is not a plain repository directory");
+    const aborted = new Promise<never>((_resolve, reject) => {
+      onAbort = () => reject(run.failure(undefined));
+      if (run.signal.aborted) onAbort();
+      else run.signal.addEventListener("abort", onAbort, { once: true });
+    });
+    return await Promise.race([p, aborted]);
+  } finally {
+    if (onAbort) run.signal.removeEventListener("abort", onAbort);
+  }
+}
+
+/** The repository the Owner approved the push for must still be the connected one. A read that does not answer is tried once more. */
+async function assertRepoStillConnected(run: ApprovedPushRun, checkRepo: ApprovedPushContext["checkRepo"]): Promise<void> {
+  const read = (): Promise<ConnectedRepoCheck> =>
+    untilEnded(run, Promise.resolve().then(checkRepo).catch((err: unknown): ConnectedRepoCheck => ({ verdict: "unverifiable", cause: `threw:${errorClass(err)}` })));
+  run.phase = "repo_check";
+  let check = await read();
+  if (check.verdict === "unverifiable") {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await untilEnded(run, new Promise<void>((resolve) => (timer = setTimeout(resolve, REPO_CHECK_RETRY_MS))));
+    } finally {
+      clearTimeout(timer);
     }
-    throw new Error(reason === "object_store_too_large" ? OBJECT_STORE_TOO_LARGE_TEXT : PREPARE_FAILED_TEXT);
+    check = await read();
   }
-  const check = await checkCommitPresent(isolated, commitSha);
-  if (check === "present") return isolated;
-  disposeIsolated(isolated);
-  if (check === "absent") {
-    reportIsolatedRefusal("commit_absent");
-    throw new ApprovedCommitUnavailableError("Approved commit is not present in the workspace repository");
+  if (check.verdict === "current") return;
+  throw check.verdict === "changed"
+    ? new ApprovedPushRefusal("repo_changed")
+    : new ApprovedPushRefusal("repo_unverified", check.cause);
+}
+
+const endedOutcome = ({ endedBy, closeReason, phase }: ApprovedPushEndedError): PushOutcome => ({
+  outcome: endedBy === "shutdown" ? "shutdown" : "ended",
+  ended_by: endedBy,
+  close_reason: closeReason,
+  stage: phase,
+});
+
+/** A failure before the git child started: reported once, and turned into the static error for the chat. */
+function settleNotStarted(err: unknown, run: ApprovedPushRun | undefined): { readonly outcome: PushOutcome; readonly error: Error } {
+  const failure = run ? run.failure(err) : err;
+  const at = run?.phase;
+  if (failure instanceof ApprovedPushEndedError) return { outcome: endedOutcome(failure), error: failure };
+  if (failure instanceof PushMintError) {
+    reportPushFailed("mint_failed", failure.reason);
+    return {
+      outcome: { outcome: "push_failed", class: "mint_failed", detail: failure.reason, stage: at },
+      error: new ApprovedPushNotStartedError(MINT_FAILED_TEXTS[failure.reason]),
+    };
   }
-  reportIsolatedRefusal(check === "timeout" ? "commit_check_timeout" : "commit_check_failed");
-  throw new Error(PREPARE_FAILED_TEXT);
+  const refusal = failure instanceof ApprovedPushRefusal ? failure : new ApprovedPushRefusal("setup_failed", errnoCode(failure) ?? "unknown");
+  // Only a timeout has a stage: every other reason already says where it comes from.
+  reportRefusal(refusal.reason, refusal.stage, refusal.detail);
+  const { text, ownNextStep } = refusalText(refusal, run?.overHalf ?? false);
+  return {
+    outcome: { outcome: "refused", reason: refusal.reason, detail: refusal.detail, stage: refusal.stage ?? at },
+    error:
+      text === undefined
+        ? new ApprovedCommitUnavailableError("The approved commit is not available")
+        : new ApprovedPushNotStartedError(text, ownNextStep),
+  };
+}
+
+/** A failure of the git child itself: the remote may have accepted the branch. */
+function settleStarted(err: unknown, names: PushFailureNames, reported: boolean): { readonly outcome: PushOutcome; readonly error: Error } {
+  const rawStderr = (err as { stderr?: Buffer })?.stderr?.toString() ?? "";
+  const failureClass = classifyPushFailure(err, rawStderr, names);
+  // `other` includes a child that could not start: its errno or exit code is then the only clue.
+  const code = (err as { code?: unknown } | null | undefined)?.code;
+  const cause = failureClass === "other" && (typeof code === "string" || typeof code === "number") ? closedWord(String(code)) : undefined;
+  if (!reported) reportPushFailed(failureClass, cause);
+  const text = (rawStderr || (err as Error).message).replace(/\/[^\s:]+/g, "<path>");
+  return {
+    outcome: { outcome: "push_failed", class: failureClass, detail: cause, stage: "push" },
+    error: new Error(failureClass === "timeout" ? PUSH_TIMED_OUT_TEXT : `Git push failed: ${text}`),
+  };
+}
+
+/**
+ * Pushes the approved commit from a private copy. In order: check the sha, wait for a place, copy and check (`prepareApprovedPushStore`),
+ * ask whether the repository is still connected, then request the token and push. An end event stops it at once until the push child
+ * starts, and never afterwards. Prints one start line and one outcome line, whatever happens, and always removes the run's directory.
+ */
+async function pushApproved(options: PushBranchOptions, approved: ApprovedPushContext): Promise<PushResult> {
+  const { installationId, owner, repo, workspacePath, branch, commitSha } = options;
+  process.stdout.write("approved_push_started {}\n");
+  let run: ApprovedPushRun | undefined;
+  let outcome: PushOutcome | undefined;
+  let printed = false;
+  try {
+    try {
+      validatePushTarget(options);
+    } catch (err) {
+      reportRefusal("input_invalid");
+      outcome = { outcome: "refused", reason: "input_invalid" };
+      throw new ApprovedPushNotStartedError((err as Error).message); // our own text; it names at most the branch the caller asked for
+    }
+    try {
+      if (commitSha === undefined || !HEX40.test(commitSha)) throw new ApprovedPushRefusal("sha_invalid");
+      const current = (run = beginApprovedPushRun(approved));
+      current.onShutdown = () => {
+        if (printed) return;
+        printed = true;
+        if (current.pushStarted) reportPushFailed("shutdown");
+        // A run that something else ended just before keeps that cause; a started push has none.
+        writeOutcome(current.ended ? endedOutcome(current.ended) : { outcome: "shutdown", ended_by: "shutdown", stage: current.phase }, current);
+      };
+      await current.waitForPlace();
+      current.startPreparation();
+      const store = await prepareApprovedPushStore(current, { workspacePath, commitSha });
+      await assertRepoStillConnected(current, approved.checkRepo);
+      current.stopPreparation();
+      current.phase = "mint";
+      await gitWithInstallationAuth(
+        ["push", `https://github.com/${owner}/${repo}.git`, `${store.commitSha}:refs/heads/${branch}`],
+        installationId,
+        { timeout: APPROVED_PUSH_LIMITS.pushMs, sealed: { store, signal: current.signal, onStart: () => current.markPushStarted() } },
+      );
+      outcome = { outcome: "pushed" };
+      return { branch, pushed: true };
+    } catch (err) {
+      const settled = run?.pushStarted
+        ? settleStarted(err, { branch, slug: `${owner}/${repo}` }, printed)
+        : settleNotStarted(err, run);
+      outcome = settled.outcome;
+      throw settled.error;
+    }
+  } finally {
+    if (!printed && outcome) {
+      printed = true;
+      writeOutcome(outcome, run);
+    }
+    if (run) {
+      try {
+        await removeApprovedPushRunDir(run);
+      } catch (err) {
+        reportDisposeFailed(err, PUSH_FEATURE);
+      } finally {
+        run.finish();
+      }
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -280,6 +516,18 @@ export function rejectProtectedBranch(
   }
 }
 
+/** The checks both forms share: no force-push, a well-formed branch name, never a protected branch. */
+function validatePushTarget({ force, branch, defaultBranch }: PushBranchOptions): void {
+  if (force) {
+    throw new Error(
+      "Force-push is not allowed from cloud agents. " +
+      "Use a regular push or create a new branch.",
+    );
+  }
+  validateBranchFormat(branch);
+  rejectProtectedBranch(branch, defaultBranch);
+}
+
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
@@ -291,91 +539,56 @@ export function rejectProtectedBranch(
  * only executes after the founder has approved.
  */
 export async function pushBranch(options: PushBranchOptions): Promise<PushResult> {
-  const { installationId, owner, repo, workspacePath, branch, force, defaultBranch, commitSha, hardened } = options;
+  const { installationId, owner, repo, workspacePath, branch, commitSha, approved } = options;
+  if (approved !== undefined) return pushApproved(options, approved);
+  // A present key without a value is a caller's wiring fault, never the legacy push.
+  if ("approved" in options) throw new Error("approved push: the context is undefined");
+  validatePushTarget(options);
 
-  // 1. Reject force-push unconditionally
-  if (force) {
-    throw new Error(
-      "Force-push is not allowed from cloud agents. " +
-      "Use a regular push or create a new branch.",
-    );
+  // A pinned commit must be a full sha that exists in the workspace repository.
+  if (commitSha !== undefined) {
+    if (!COMMIT_SHA_RE.test(commitSha)) {
+      throw new ApprovedCommitUnavailableError("Approved commit is not a valid full commit sha");
+    }
+    try {
+      execFileSync("git", ["cat-file", "-e", `${commitSha}^{commit}`], {
+        cwd: workspacePath,
+        stdio: "pipe",
+      });
+    } catch {
+      throw new ApprovedCommitUnavailableError("Approved commit is not present in the workspace repository");
+    }
   }
 
-  // 2. Validate branch name format (all 10 git ref format rules)
-  validateBranchFormat(branch);
-
-  // 3. Reject pushes to protected branches (main, master, default)
-  rejectProtectedBranch(branch, defaultBranch);
-
-  // 3a. Hardened: the push runs from a server-created isolated GIT_DIR and the approved commit must exist in it (through the
-  // workspace object store, as an alternate). Nothing below reads the workspace `.git/config`, hooks, refs or `commondir`.
-  let isolated: IsolatedPushDirHandle | undefined;
+  // Set git author to Soleur Agent identity
   try {
-    if (hardened) {
-      isolated = await prepareIsolatedPush(workspacePath, commitSha);
-    } else {
-      // 3b. A pinned commit must be a full sha that exists in the workspace repository.
-      if (commitSha !== undefined) {
-        if (!COMMIT_SHA_RE.test(commitSha)) {
-          throw new ApprovedCommitUnavailableError("Approved commit is not a valid full commit sha");
-        }
-        try {
-          execFileSync("git", ["cat-file", "-e", `${commitSha}^{commit}`], {
-            cwd: workspacePath,
-            stdio: "pipe",
-          });
-        } catch {
-          throw new ApprovedCommitUnavailableError("Approved commit is not present in the workspace repository");
-        }
-      }
+    execFileSync("git", ["config", "user.name", AGENT_AUTHOR_NAME], {
+      cwd: workspacePath,
+      stdio: "pipe",
+    });
+    execFileSync("git", ["config", "user.email", AGENT_AUTHOR_EMAIL], {
+      cwd: workspacePath,
+      stdio: "pipe",
+    });
+  } catch (err) {
+    log.warn({ err }, "Failed to set git author — push may use existing config");
+  }
 
-      // 4. Set git author to Soleur Agent identity
-      try {
-        execFileSync("git", ["config", "user.name", AGENT_AUTHOR_NAME], {
-          cwd: workspacePath,
-          stdio: "pipe",
-        });
-        execFileSync("git", ["config", "user.email", AGENT_AUTHOR_EMAIL], {
-          cwd: workspacePath,
-          stdio: "pipe",
-        });
-      } catch (err) {
-        log.warn({ err }, "Failed to set git author — push may use existing config");
-      }
-    }
+  // Push to remote via authenticated git invocation
+  try {
+    const repoUrl = `https://github.com/${owner}/${repo}.git`;
+    await gitWithInstallationAuth(["push", repoUrl, `${commitSha ?? "HEAD"}:refs/heads/${branch}`], installationId, {
+      cwd: workspacePath,
+      timeout: 120_000,
+    });
 
-    // 5. Push to remote via authenticated git invocation
-    try {
-      const repoUrl = `https://github.com/${owner}/${repo}.git`;
-      await gitWithInstallationAuth(
-        ["push", repoUrl, `${commitSha ?? "HEAD"}:refs/heads/${branch}`],
-        installationId,
-        { timeout: 120_000, ...(isolated ? { hardened: isolated } : { cwd: workspacePath }) },
-      );
+    log.info({ branch, owner, repo }, "Branch pushed successfully");
 
-      log.info({ branch, owner, repo }, "Branch pushed successfully");
-
-      return { branch, pushed: true };
-    } catch (err) {
-      const rawStderr = (err as { stderr?: Buffer })?.stderr?.toString() ?? "";
-      // Strip internal paths to avoid leaking server filesystem layout
-      const stderr = rawStderr.replace(/\/[^\s:]+/g, "<path>");
-      if (isolated) {
-        // The approval was consumed before this handler ran: classify (closed enum) for diagnosis, never the Error or stderr.
-        const failureClass = classifyPushFailure(err, rawStderr, { branch, slug: `${owner}/${repo}` });
-        reportSilentFallback(null, {
-          feature: PUSH_FEATURE,
-          op: "push-failed-after-consume",
-          message: PUSH_FAILED_MESSAGE,
-          tags: { class: failureClass },
-          extra: { class: failureClass },
-        });
-        // A timeout or killed child can fail the call after the remote already accepted the ref.
-        if (failureClass === "timeout") throw new Error(PUSH_TIMED_OUT_TEXT);
-      }
-      throw new Error(`Git push failed: ${stderr || (err as Error).message}`);
-    }
-  } finally {
-    disposeIsolated(isolated);
+    return { branch, pushed: true };
+  } catch (err) {
+    const stderr = (err as { stderr?: Buffer })?.stderr?.toString() ?? "";
+    // Strip internal paths to avoid leaking server filesystem layout
+    const sanitized = stderr.replace(/\/[^\s:]+/g, "<path>");
+    throw new Error(`Git push failed: ${sanitized || (err as Error).message}`);
   }
 }

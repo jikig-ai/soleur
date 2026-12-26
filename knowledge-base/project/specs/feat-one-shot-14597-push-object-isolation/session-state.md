@@ -1,0 +1,100 @@
+# Session State
+
+## Plan Phase
+- Plan file: knowledge-base/project/plans/2026-12-26-fix-push-object-isolation-plan.md
+- Status: complete
+- Plan artifact: complete (selector=branch)
+
+run_health_dir: .soleur/runs/feat-one-shot-14597-push-object-isolation-20261226T090333Z
+
+cto_spawns=2 (main context, review of PR #14725: T39 to T59, then T60 to T71 on fix round 1; none is left; the planning subagent made its own)
+
+### Errors
+- The run started from the belief that the approval-queue flag is off in production; the repository records it as on (ADR-309, addendum 2026-11-09). Production was not queried.
+- The memory measurement timed out in the product image; it is Phase 0 of the plan.
+- deepen-plan ran a chosen set of agents, not all; no separate performance or data review.
+
+### Decisions
+- Private complete copy, import by content hash, completeness check, then the push (T1 to T4).
+- End events end an approved push that has not started (T20, T31).
+- The merge changes a live path and starts apply-deploy-pipeline-fix.yml: hard stop before the merge.
+- Overlap: #14726 edits git-isolated-push-dir.ts, workspace-head.ts and the battery for another purpose; merge main again after it lands.
+
+### Components Invoked
+- soleur:plan, soleur:deepen-plan, CTO, CLO, CPO and review agents
+
+## Operator Constraints
+
+- constraint: No prod apply, workflow dispatch, flag flip or credential change without the operator typed go. Ask for a one-line go command.
+- constraint: Never read secrets. Never open doppler.json.
+- constraint: Stop before merging anything that carries a migration or new secret, or changes live approval behaviour.
+- constraint: CI is the test gate. Keep local runs small.
+- constraint: Technical questions go to the CTO agent, legal ones to the CLO agent.
+- constraint: After each merge, post a short dated comment on issue 9601.
+- constraint: No public security claim, and never describe in public text how a check could be got around.
+- constraint: Main checkout is behind and has files that are not ours. Use the worktree copies of the plugin scripts.
+- ci-is-the-gate: CI is the test gate. keep local runs small.
+
+## Review findings ledger (PR #14725)
+
+Panel at `a34941b71d` (17 seats): fixed in `a57ce22685` and `f975c1617c`, rulings T39 to T59 and L5 to L7; the rest is in #14749, #14750 and #14751.
+
+Fix round 1 on `f975c1617c` (14 seats): 0 P1, 2 P2, the rest P3. dedup: 51 raw → 18 unique. Fixed in `c5daa54224` (code, tests, battery) and `ed32c3ad56` (records), except the last row.
+
+| raw finding | canonical defect key | reporting seat(s) | fix commit |
+|---|---|---|---|
+| OBS-8, PERF-10, CQ-11, TS-4, SEC-3 | removal child keeps only an exit code, the cause is lost | observability-coverage-reviewer, performance-oracle, code-quality-analyst, typescript-reviewer, security-sentinel | `c5daa54224` |
+| FR1-S4, PERF-9 | the end and the time limit of the removal child | general-purpose (structural), performance-oracle | `c5daa54224` |
+| ARCH-6, PERF-11, DI-5, TD-14, SIMP-16, FR1-S2, SEC-2 | ruled properties of the removal without a red test | architecture-strategist, performance-oracle, data-integrity-guardian, test-design-reviewer, code-simplicity-reviewer, general-purpose (structural), security-sentinel | `c5daa54224` |
+| TD-12, TD-13 | a test that proves less than its title | test-design-reviewer | `c5daa54224` |
+| OBS-12, SEC-4 | a launcher failure reads as a missing commit | observability-coverage-reviewer, security-sentinel | `c5daa54224` |
+| AN-9, SEC-6 | two instructions in one answer | agent-native-reviewer, security-sentinel | `c5daa54224` |
+| AN-11, AN-12, SEC-5, UI-7 | one cause named for a GitHub refusal that has several | agent-native-reviewer, security-sentinel, user-impact-reviewer | `c5daa54224` |
+| UI-6 | advice that this conversation cannot follow | user-impact-reviewer | `c5daa54224` |
+| AN-10 | text for a failed import | agent-native-reviewer | `c5daa54224` |
+| DI-4 | the remedy does not work in a partial clone | data-integrity-guardian | `c5daa54224` |
+| TS-5 | text choices without an exhaustive type | typescript-reviewer | `c5daa54224` |
+| FR1-S1, SIMP-19 | the caller census stops at its own module, and reads each file twice | general-purpose (structural), code-simplicity-reviewer | `c5daa54224` |
+| SIMP-14, SIMP-15 | two ways to one result, a copied type | code-simplicity-reviewer | `c5daa54224` |
+| SIMP-17, FR1-S5, ARCH-7, CQ-12 | comments that say more than the code | code-simplicity-reviewer, general-purpose (structural), architecture-strategist, code-quality-analyst | `c5daa54224`, `ed32c3ad56` |
+| ARCH-5, CQ-9, CQ-10, DI-6, PERF-12, OBS-9, OBS-10, OBS-11, AN-13, UI-8 | records behind the code | architecture-strategist, code-quality-analyst, data-integrity-guardian, performance-oracle, observability-coverage-reviewer, agent-native-reviewer, user-impact-reviewer | `ed32c3ad56` |
+| LEG-1, LEG-3 | the register leaves out a failed removal and states an unmeasured time | legal-compliance-auditor | `ed32c3ad56` |
+| LEG-2, FR1-S3 | the residual of #14749 names one cause of three | legal-compliance-auditor, general-purpose (structural) | `ed32c3ad56` |
+| SIMP-18 | the copy hands out its totals twice | code-simplicity-reviewer | not taken (T71) |
+
+Class ledger: `class=sibling shapes round=1 class-fix=landed run-time-binding=yes - the removal tests run the real child process, and the joined answers come from the real tool` (first two rows and row 3). `class=several readers round=1 class-fix=landed run-time-binding=n/a` (texts: one table test over every reason).
+
+Fix round 2 on `f66ffb45f5` (14 seats): 0 P1, 1 P2, the rest P3. dedup: 34 raw → 18 unique. Fixed in `f32be63f1e` (code, tests) and `ace06bc189` (records), except the last row.
+
+| raw finding | canonical defect key | reporting seat(s) | fix commit |
+|---|---|---|---|
+| DI-7 | the remedy for missing content can undo upstream work | data-integrity-guardian | `f32be63f1e`, `ace06bc189` |
+| AN-15 | the remedy says nothing about a fetch that fails | agent-native-reviewer | `f32be63f1e` |
+| SEC-7, TS-6, OBS-13, CQ-13, ARCH-8 | a launcher that ends with 126, 127 or `spawn` | security-sentinel, typescript-reviewer, observability-coverage-reviewer, code-quality-analyst, architecture-strategist | `f32be63f1e`, `ace06bc189` |
+| SEC-8 | one removal error holds the path | security-sentinel | `f32be63f1e` |
+| AN-14, FR2-S3, ARCH-9, UI-10 | two instructions in one answer: over half of a limit, refused input | agent-native-reviewer, general-purpose (structural), architecture-strategist, user-impact-reviewer | `f32be63f1e`, `ace06bc189` (refused input: pinned and recorded, texts unchanged) |
+| FR2-S1 | the exports of `push-branch.ts` are not a closed list | general-purpose (structural) | `f32be63f1e` |
+| FR2-S2 | the seal is counted by one spelling | general-purpose (structural) | `f32be63f1e` |
+| FR2-S4 | the last look of a removal has no limit | general-purpose (structural) | `f32be63f1e` |
+| FR2-S5 | a removal that ended well read as a timeout; the cap without a test | general-purpose (structural) | `f32be63f1e` |
+| CQ-15 | one word for two children | code-quality-analyst | `f32be63f1e` |
+| CQ-16, ARCH-10 | the advice after a changed repository stands twice | code-quality-analyst, architecture-strategist | `f32be63f1e`, `ace06bc189` |
+| TD-15, TD-17 | shutdown and removal properties without a red test | test-design-reviewer | `f32be63f1e` |
+| TD-16 | contradictions found by known phrases only | test-design-reviewer | `f32be63f1e` |
+| OBS-14, CQ-14, ARCH-11, DI-8 | the ADR says that every failed removal is reported | observability-coverage-reviewer, code-quality-analyst, architecture-strategist, data-integrity-guardian | `ace06bc189` (record corrected; a failure at shutdown stays unreported, T50) |
+| PERF-13, ARCH-12 | the bounds leave out the removal | performance-oracle, architecture-strategist | `f32be63f1e`, `ace06bc189` |
+| UI-9 | ways to spend an approval that the plan does not name | user-impact-reviewer | `ace06bc189` |
+| LEG-4, LEG-5, LEG-6 | the register leaves out a failed cleanup, a server that is down, a removal cut off | legal-compliance-auditor | `ace06bc189`, issue #14749 |
+| SIMP-20, SIMP-21 | one mechanism instead of two | code-simplicity-reviewer | not taken: T66 rules the limit and the signal; the second catch keeps the second read of the connection for a check that rejects |
+
+Class ledger: `class=two instructions in one answer round=2 class-fix=landed run-time-binding=yes - the text and its flag come from one function, and the table drives the real tool`. `class=a remedy that was not followed word for word round=2 class-fix=landed run-time-binding=yes - three tests on real git run the steps of the text`. `class=records behind the code round=2 class-fix=not run-time-binding=n/a`.
+
+Verification pass on `99ea7a93f2` (1 seat): 0 P1, 1 P2, 2 P3, all fixed in `753ea461b3`. `fix-round-cap: escalate escalations=0 cap=2 source=tally shas= post_cap=0`, so an escalated panel follows.
+
+| raw finding | canonical defect key | reporting seat(s) | fix commit |
+|---|---|---|---|
+| VER-1 | the remedy names the commit before the fetch, and git can refuse it | code-quality-analyst (verifier) | `753ea461b3` |
+| VER-2 | a test for the end of a wait passes by the time limit | code-quality-analyst (verifier) | `753ea461b3` |
+| VER-3 | the ADR excludes too much from the reports | code-quality-analyst (verifier) | `753ea461b3` |
+
+Correction: in round 2 the three tests ran the steps in another order than the text; since `753ea461b3` the order is the same. Class ledger: `class=a remedy that was not followed word for word round=3 class-fix=landed run-time-binding=yes - one test shows the refused commit, then the steps in the order of the text`.

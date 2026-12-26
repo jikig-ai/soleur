@@ -8,6 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TC_VERSION } from "@/lib/legal/tc-version";
+import { __resetApprovedPushRunsForTests, beginApprovedPushRun } from "@/server/approved-push-runs";
 import { canonicalizeAction, canonicalizeVendAction } from "@/server/approval/canonical";
 import { computeActionHash } from "@/server/approval/hash-key";
 import {
@@ -1245,5 +1246,29 @@ describe("workspace storage card on attach (#13891)", () => {
     await ATTACH[0][1](s);
     await settle();
     expect(notices(s)).toEqual([]);
+  });
+});
+
+describe("#14597 Stop ends an approved push that has not started", () => {
+  const run = (userId: string, conversationId: string) => beginApprovedPushRun({ userId, conversationId, workspaceId: WORKSPACE_ID });
+  beforeEach(() => {
+    __resetApprovedPushRunsForTests();
+    sessions.set(USER_ID, makeSession(CONVERSATION_ID));
+  });
+  afterEach(() => __resetApprovedPushRunsForTests());
+
+  it("abort_turn ends the runs of this user and conversation, both of them, and no other", async () => {
+    const [a, b] = [run(USER_ID, CONVERSATION_ID), run(USER_ID, CONVERSATION_ID)];
+    const others = [run(USER_ID, OTHER_CONVERSATION_ID), run(OTHER_USER, CONVERSATION_ID)];
+    await send(USER_ID, { type: "abort_turn", conversationId: CONVERSATION_ID });
+    expect([a.ended?.endedBy, b.ended?.endedBy]).toEqual(["stop", "stop"]);
+    expect(others.map((r) => r.ended)).toEqual([undefined, undefined]);
+  });
+
+  it("a push that has started is not cut off", async () => {
+    const r = run(USER_ID, CONVERSATION_ID);
+    r.markPushStarted();
+    await send(USER_ID, { type: "abort_turn", conversationId: CONVERSATION_ID });
+    expect(r.signal.aborted).toBe(false);
   });
 });

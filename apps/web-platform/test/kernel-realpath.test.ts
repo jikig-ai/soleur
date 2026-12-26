@@ -110,7 +110,7 @@ const OTHER_USES: Record<string, [number, string]> = {
   "server/agent-sandbox-seccomp.ts": [2, "configured filter file"],
   "server/connected-repo-git.ts": [2, "workspace root"],
   "server/git-carrier-guard.ts": [2, "workspace root"],
-  "server/git-isolated-push-dir.ts": [6, "paths of the server: workspace root, HOME, TMPDIR, PATH, SSL_CERT_*, its own push root"],
+  "server/git-isolated-push-dir.ts": [4, "paths of the server: workspace root, HOME, its own push root"],
   "server/git-worktree-validity.ts": [2, "parent of the workspace root"],
   "server/inngest/cron-bash-allowlist-hook.mjs": [3, "the copy of kernel-realpath.mjs"],
   "server/kb-semantic-service.ts": [4, "workspace root; below it, fixed names that were checked with lstat first"],

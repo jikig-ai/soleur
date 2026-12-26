@@ -20,6 +20,16 @@ const h = vi.hoisted(() => ({
     return 2;
   }),
   logWarn: vi.fn(),
+  startPushReaper: vi.fn(),
+  stopPushReaper: vi.fn(),
+  // Settles only when the test calls it, so the order does not depend on how long the steps before the wait take.
+  releasePushDirs: () => {},
+  finishPushShutdown: vi.fn(() => {
+    h.order.push("finishApprovedPushShutdown");
+    return new Promise<void>((resolve) => {
+      h.releasePushDirs = resolve;
+    });
+  }),
   installCrashHandlers: vi.fn((_opts?: { onFatal?: () => void }) => {}),
   denyFlush: vi.fn(() => {
     h.order.push("denyFlush");
@@ -90,7 +100,9 @@ vi.mock("../server/agent-runner", () => ({
 }));
 vi.mock("../server/cc-dispatcher", () => ({
   activeCcQueryCount: vi.fn(() => 0),
-  drainCcQueriesForShutdown: vi.fn(),
+  drainCcQueriesForShutdown: vi.fn(() => {
+    h.order.push("drainCcQueriesForShutdown");
+  }),
   startCcIdleReaper: vi.fn(),
 }));
 // #8211 — the counts-only live-session reporter is armed once at boot.
@@ -99,6 +111,18 @@ vi.mock("../server/quiet-window", () => ({
     h.reporterStartMock(...a);
     return setTimeout(() => {}, 0);
   },
+}));
+// #14597 - the real registry (its first shutdown step is what the test observes); the file system half is a double.
+vi.mock("../server/approved-push-reaper", () => ({
+  startApprovedPushReaper: h.startPushReaper,
+  stopApprovedPushReaper: h.stopPushReaper,
+  finishApprovedPushShutdown: h.finishPushShutdown,
+}));
+// The last step before the wait for the push directories.
+vi.mock("../server/kb-semantic-service", () => ({
+  disposeHostedKbSemanticRuntime: vi.fn(async () => {
+    h.order.push("disposeKbSemantic");
+  }),
 }));
 vi.mock("../server/api-messages", () => ({ handleConversationMessages: vi.fn() }));
 // The real egress-forwarder's boot reaper scans /proc and deletes token
@@ -149,6 +173,8 @@ vi.mock("../server/watchdog-dispatch-clock", () => ({
     return { stop: h.stopClock };
   },
 }));
+
+import { ApprovedPushEndedError, beginApprovedPushRun } from "../server/approved-push-runs";
 
 describe("server/index.ts boot — git-data host-key pin line (#7226 AC16)", () => {
   let processOn: ReturnType<typeof vi.spyOn>;
@@ -202,12 +228,32 @@ describe("server/index.ts boot — git-data host-key pin line (#7226 AC16)", () 
     expect(sigterm).toBeTypeOf("function");
     const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
     try {
+      // #14597 - the reaper of approved pushes starts at boot, without a host-identity condition.
+      expect(h.startPushReaper).toHaveBeenCalledTimes(1);
+      const ids = { userId: "u", conversationId: "c", workspaceId: "abcdef01-2222-4333-8444-5555555555ab" };
+      const push = beginApprovedPushRun(ids);
+      push.onShutdown = () => h.order.push("approvedPushLine");
+
       expect(h.stopClock).not.toHaveBeenCalled();
       expect(h.denyFlush).not.toHaveBeenCalled();
       void sigterm!();
+      // Synchronously, before the first await: the run is ended and has reported, and no new one starts.
+      expect(push.ended?.endedBy).toBe("shutdown");
+      expect(() => beginApprovedPushRun(ids)).toThrow(ApprovedPushEndedError);
+      expect(h.stopPushReaper).toHaveBeenCalledTimes(1);
+      expect(h.order.filter((x) => x === "approvedPushLine")).toHaveLength(1);
+      for (const later of ["abortAllSessions", "drainCcQueriesForShutdown", "finishApprovedPushShutdown"]) {
+        expect(h.order.indexOf(later), later).toBeGreaterThan(h.order.indexOf("approvedPushLine"));
+      }
       expect(h.stopClock).toHaveBeenCalledTimes(1);
       // #12288 — the deny reporter is flushed during the shutdown (before the final Sentry flush).
       await vi.waitFor(() => expect(h.denyFlush).toHaveBeenCalledTimes(1));
+      // The process waits for the push directories (gone, or their time is up) before the final Sentry flush.
+      await vi.waitFor(() => expect(h.order).toContain("disposeKbSemantic"));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(h.order).not.toContain("sentryFlush");
+      expect(exit).not.toHaveBeenCalled();
+      h.releasePushDirs();
       await vi.waitFor(() => expect(exit).toHaveBeenCalled());
       // The deny summaries are queued BEFORE the final Sentry flush, or they are lost with the process.
       expect(h.order.indexOf("denyFlush")).toBeGreaterThan(-1);

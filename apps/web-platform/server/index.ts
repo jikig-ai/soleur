@@ -77,6 +77,8 @@ import { startWatchdogDispatchClock } from "./watchdog-dispatch-clock";
 import { startWorkspaceTreeErasureReconciler } from "./workspace-tree-erasure-reconciler";
 import { startWorkspaceTreeOrphanSweep } from "./workspace-tree-orphan-sweep";
 import { startDsarExportTempReaper, stopDsarExportTempReaper } from "./dsar-workspace-source";
+import { finishApprovedPushShutdown, startApprovedPushReaper, stopApprovedPushReaper } from "./approved-push-reaper";
+import { beginApprovedPushShutdown } from "./approved-push-runs";
 // NOTE: do NOT statically import "@/server/inngest/client" here — it throws at
 // module-load when INNGEST_SIGNING_KEY is unset (client.ts), which would crash
 // the server at startup in environments without Inngest configured (e2e CI,
@@ -333,6 +335,8 @@ app.prepare().then(() => {
   const workspaceTreeErasureReconciler = startWorkspaceTreeErasureReconciler();
   const workspaceTreeOrphanSweep = startWorkspaceTreeOrphanSweep();
   startDsarExportTempReaper();
+  // #14597: what an approved push left behind when its process stopped. Runs on every host, keyed or not.
+  startApprovedPushReaper();
   // ── #13364 per-host Art. 17 loops (end) ────────────────────────────────────────────────────
 
   // Self-arm the one-time #4650 monitor-close oneshot (#4654). boot == deploy
@@ -523,6 +527,9 @@ app.prepare().then(() => {
     if (shuttingDown) return;
     shuttingDown = true;
 
+    // #14597: first and synchronous. No approved push starts from here on, preparing ones end, and each run prints its line.
+    beginApprovedPushShutdown();
+
     log.info("SIGTERM received, starting graceful shutdown...");
 
     const forceExit = setTimeout(() => {
@@ -547,6 +554,7 @@ app.prepare().then(() => {
     workspaceTreeErasureReconciler.stop();
     workspaceTreeOrphanSweep.stop();
     stopDsarExportTempReaper();
+    stopApprovedPushReaper();
     // ── #13364 per-host Art. 17 loops: stop (end)
 
     recordUnpushedSaves(); // before anything below can end the process
@@ -561,6 +569,8 @@ app.prepare().then(() => {
     // never reached" without SSH.
     const drained = drainCcQueriesForShutdown();
     log.info({ drained }, "cc drain on shutdown");
+    // At most 2 s for the runs that are ending and 2 s for what they leave; it runs next to the steps below. Never rejects.
+    const approvedPushesGone = finishApprovedPushShutdown();
     // feat-stream-since-disconnect (#5273) — drain the in-memory replay buffer
     // on shutdown (process-local; nothing to persist). See ADR-059.
     streamReplayBuffer.clearAll();
@@ -602,6 +612,7 @@ app.prepare().then(() => {
       // Never block graceful shutdown.
     }
 
+    await approvedPushesGone;
     await Sentry.flush(2_000);
 
     log.info("Graceful shutdown complete");

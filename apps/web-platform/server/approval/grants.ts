@@ -134,7 +134,10 @@ export const WORKSPACE_CHANGED_MESSAGE =
   "The active workspace changed after the approval was granted, so the action was NOT performed. Do not retry in this conversation. Tell the user, and ask them to start a new conversation in the intended workspace if they still want it done.";
 export const APPROVED_COMMIT_UNAVAILABLE_MESSAGE =
   "The commit the Owner approved is not available in the workspace, so the push was NOT performed, and the Owner's approval is spent. Do not retry in this conversation. Tell the user, and ask them to start a new conversation if they still want it pushed.";
-/** The abort landed AFTER the approval was consumed: the request is no longer saved, it is spent. The gate and the workflow handler use it. */
+/** A conversation stays with the repository it started with, so another approval in it would be spent for nothing. */
+export const REPO_CHANGED_NEXT_STEP =
+  "Do not ask for another approval in this conversation. Ask the user to check the repository connection in Settings and to start a new conversation.";
+/** The abort landed AFTER the approval was consumed: the request is no longer saved, it is spent. The gate and the workflow handler use it; a push that was ended has its own text. */
 export const APPROVAL_ABORTED_SPENT_DENY =
   "The session ended after the approval was used but before the action ran, so the action was not performed and that approval is spent. Do not retry unless the user asks; the action needs a new approval.";
 /** What to do when a run may exist. The list the agent can read has no start time and no trigger. */
@@ -142,7 +145,7 @@ export const WORKFLOW_CHECK_RUNS =
   "Read the recent runs with github_read_ci_status and tell the user what you find. A run you find can be an older one or one started another way: the list does not show when or how a run started, so give the user its link to check. Not finding a run does not prove that nothing started. Do not start the workflow again until the user decides.";
 /** Workflow starts only: a new conversation does not have this tool, and of two identical calls the other one can have run. */
 export const WORKFLOW_GRANT_MISSING_MESSAGE = `The approval could not be applied to this call, so this call started nothing. An identical call may have started a run. ${WORKFLOW_CHECK_RUNS}`;
-/** The ending of a text that says an approved start did not happen, unless GitHub refused it (the two endings below) or the session ended (its own text). Never used where a start may have happened. */
+/** The ending of a text that says an approved start did not happen, when the same call can work later (also after a 401, 403 or 429). Never used where a start may have happened. */
 export const WORKFLOW_APPROVAL_SPENT =
   "The approval is spent, but the card still says this was released to you. Tell the user that no workflow was started. Do not call again unless the user asks. If they do, call with the same arguments: this asks for a new approval for the commit the name points to then.";
 /** The ending after GitHub refused the workflow, the name or the inputs: the same call would be refused again. */
