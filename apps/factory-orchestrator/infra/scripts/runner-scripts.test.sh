@@ -1035,7 +1035,7 @@ run_apply host --apply "$PLANFILE"
 order="$(sed -e 's|^http	POST .*/tokens$|mint|' "$T/state/order.log" | cut -f1 | grep -v '^http$' | tr '\n' ' ')"
 check "window: a minted apply runs fmt, window, show, mint, plan, show, apply in that order [$order]" "[ $rc -eq 0 ] && [ '$order' = 'fmt window show mint plan show apply ' ]"
 check "result file: a completed host apply leaves one 0600 file with the set, the tree, the start, the slug and the exit code" \
-  "ended 0 && [ \"\$(stat -c %a \"$RESULTS\"/result.*)\" = 600 ] && [ -f \"\$(echo \"$RESULTS\"/result.20*Z.host.??????)\" ] && head -n 1 \"$RESULTS\"/result.* | grep -qE 'set host on app tree [0-9a-f]{40}' && recorded 'apply of set host started 2' && recorded 'minted the read token slug $SYN_SLUG' && recorded 'applied set host' && [ \$(grep -cF \"$RESULTS/result.\" <<<\"\$out\") -eq 1 ]"
+  "ended 0 && [ \"\$(stat -c %a \"$RESULTS\"/result.*)\" = 600 ] && [ -f \"\$(echo \"$RESULTS\"/result.20*Z.host.??????)\" ] && grep -qE 'set host on app tree [0-9a-f]{40}' < <(head -n 1 \"$RESULTS\"/result.*) && recorded 'apply of set host started 2' && recorded 'minted the read token slug $SYN_SLUG' && recorded 'applied set host' && [ \$(grep -cF \"$RESULTS/result.\" <<<\"\$out\") -eq 1 ]"
 check "matrix: the minted re-plan adds the read token; both shows and the apply see the AWS pair only" "names_ok plan '$(plan_env hetzner dns read)' && names_ok show '$aws_env' && names_ok apply '$aws_env'"
 make_plan host; host_routes 200
 sed -i "s|'POST https://api.doppler.com/v3/configs/config/tokens') |&echo '# edit' >>'$SB/worker.tf'; |" "$T/routes.sh"
@@ -1184,7 +1184,7 @@ replace_run; echo "kill -TERM \"\$(cat '$T/state/wrapper.pid')\"; sleep 0.3" >"$
 run_apply host-replace --apply "$PLANFILE"
 started="$(sed -n 's/.*apply of set host-replace started //p' <<<"$out")"
 check "signals: the pending revoke of a stopped run names the heartbeat check with the start of its apply (AS-19)" \
-  "[ $rc -eq 143 ] && [ -n '$started' ] && since_ok shutdown.at 'pending revoke: once' && grep -F 'pending revoke: once' <<<\"\$out\" | grep -F -- '--revoke-others $SYN_SLUG' | grep -qF -- 'runner-observability-probe.sh --event factory-runner-heartbeat=event=runner_heartbeat --since $started; '"
+  "[ $rc -eq 143 ] && [ -n '$started' ] && since_ok shutdown.at 'pending revoke: once' && grep -qF -- 'runner-observability-probe.sh --event factory-runner-heartbeat=event=runner_heartbeat --since $started; ' < <(grep -F 'pending revoke: once' <<<\"\$out\" | grep -F -- '--revoke-others $SYN_SLUG')"
 # What each child script receives: a copy of the wrapper beside shims that log the credential names and run the real script.
 make_plan host-replace; replace_plan >"$T/tf/show.1.json"; replace_plan "$SYN_READ_TOKEN" >"$T/tf/show.2.json"
 mkdir -p "$SB/.terraform/lib"; cp "$SB/scripts/runner-apply.sh" "$SB/scripts/runner-plan-shape.sh" "$SB/.terraform/"; cp "$SB/scripts/lib/runner-http.sh" "$SB/.terraform/lib/"
@@ -1283,7 +1283,8 @@ make_rotation() { # <state_json args>: a reviewed rotation, ready for --apply; t
     reset_state; pf_routes 1 tunnel; plan_json token-rotation >"$T/tf/show.json"
     cp -a "$T/rotation-plan" "$(dirname "$PLANFILE")"
   else
-    make_plan token-rotation; cp -a "$(dirname "$PLANFILE")" "$T/rotation-plan"
+    make_plan token-rotation # it reports a plan that was not saved
+    [ ! -f "$PLANFILE" ] || cp -a "$T/xdg/factory-runner-apply/$(basename "${PLANFILE%/*}")" "$T/rotation-plan"
   fi
   state_json '"FAKE-SECRET-1"' >"$T/tf/state.old.json"; state_json "$@" >"$T/tf/state.new.json"
 }
@@ -1364,7 +1365,7 @@ out="$(tr_run 0 fail "$SYN_SLUG")"
 check "revoke: a failed count prints the count command and the pending revoke of the given slug, nothing revoked" \
   "said '--count failed' && said '$MINT_CMD --revoke-others $SYN_SLUG' && ! said minted-call"
 check "revoke: that pending revoke names the heartbeat check with the start of the apply (AS-19)" \
-  "grep -F 'pending revoke' <<<\"\$out\" | grep -qF -- 'runner-observability-probe.sh --event factory-runner-heartbeat=event=runner_heartbeat --since 2026-12-20T12:00:00Z'"
+  "grep -qF -- 'runner-observability-probe.sh --event factory-runner-heartbeat=event=runner_heartbeat --since 2026-12-20T12:00:00Z' < <(grep -F 'pending revoke' <<<\"\$out\")"
 pf_bad="$(grep -vE '^[[:space:]]*#|^(PROBE|MINT|APPLY)_FORM=|^(MINT|OBS|BSS|SHAPE)=|^usage\(\)' "$SCRIPT_DIR/runner-apply.sh" \
   | grep -nE '(runner-observability-probe|mint-runner-read-token|runner-apply)\.sh +(--(event|revoke|apply|since)|\$SET)' || :)"
 check "printed commands: every probe, mint and apply command is printed through its full-form constant [$pf_bad]" "[ -z \"\$pf_bad\" ]"

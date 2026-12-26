@@ -461,12 +461,15 @@ this exact command in the session.
 - At stage `access` there is no hostname, so that is the only check. From A3 on, also run `runner-access-jwt-probe.sh`.
 
 **4. A leaked secret.** Close the source first. Always call `/rotate`. The answer holds the new secret, so the command
-discards it and prints only the status, which must be `200`. `<token_id>` is the `id` of the token
-`soleur-factory-runner-staging` in `GET /accounts/{account_id}/access/service_tokens`:
+discards it and prints only the status, which must be `200`. The first command prints the `<token_id>` for the second:
 
 ```bash
+doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets CF_FACTORY_API_TOKEN -- bash -c 'printf "Authorization: Bearer %s\n" "$CF_FACTORY_API_TOKEN"' \
+  | curl --disable --noproxy '*' -fsS --proto '=https' --max-time 30 -H @- \
+      "https://api.cloudflare.com/client/v4/accounts/66d4f93f7397f196544e9fe84c3557c2/access/service_tokens?per_page=100" \
+  | jq -r '.result[] | select(.name == "soleur-factory-runner-staging") | .id'
 doppler run --no-fallback -p soleur-infra-privileged -c prd --only-secrets CF_FACTORY_API_TOKEN -- bash -c 'printf "Authorization: Bearer %s\nContent-Type: application/json\n" "$CF_FACTORY_API_TOKEN"' \
-  | curl -sS -o /dev/null -w '%{http_code}\n' -H @- -X POST --data '{}' \
+  | curl --disable --noproxy '*' -sS --proto '=https' --max-time 30 -o /dev/null -w '%{http_code}\n' -H @- -X POST --data '{}' \
       "https://api.cloudflare.com/client/v4/accounts/66d4f93f7397f196544e9fe84c3557c2/access/service_tokens/<token_id>/rotate"
 ```
 
@@ -477,13 +480,16 @@ exact command, with the token id, in the session.
   once more. After any other result, treat the old secret as live.
 - Then merge and apply a PR that raises the version by **2**, with an expiry in the past. It is not documented whether the
   endpoint moves the version counter of the API. The holders fail until that apply.
-- If the leak came from the state, a saved plan or `dev_factory_staging`, the dispatch and callback HMAC secrets leaked too.
-  Apply the bump above first. Then, at `tunnel_up`, merge a PR that raises `runner_secret_generation` and apply
-  `callback-rotation` under its own hold: it replaces both secrets and the host.
-- At `access` or `host` no set rotates them. The dispatch secret has no host copy or Worker binding yet: record it as
-  leaked, go on to `tunnel_up`, and rotate there before Apply B. The callback secret is live in the Worker until then.
-- Do not use §7.2 of the cutover runbook for this: its step 3 deletes the token. Other secrets in that source are not
-  covered here.
+- If the leak came from the state, a saved plan or `dev_factory_staging`, `FACTORY_RUNNER_DISPATCH_HMAC_SECRET` and
+  `CALLBACK_HMAC_SECRET` leaked too. Apply the bump above first. Then, at `tunnel_up`, merge a PR that raises
+  `runner_secret_generation` and apply `callback-rotation` under its own hold, from Apply B on with
+  `--dispatch-mode hetzner_tunnel` on both runs until the mode is committed: it replaces both secrets and the host.
+- At `access` or `host` no set rotates them. `FACTORY_RUNNER_DISPATCH_HMAC_SECRET` has no host copy or Worker binding yet:
+  record it as leaked, go on to `tunnel_up`, and rotate there before Apply B. `CALLBACK_HMAC_SECRET` is live in the Worker
+  until then.
+- Do not use §7.2 of the cutover runbook for this: its step 3 deletes the token. The other secrets of that source are not
+  covered here, and the leak is not contained while they are live: `FACTORY_DISPATCH_HMAC_SECRET` (Worker and sink) and
+  `PRIVACY_HMAC_SECRET` (Worker) among them. Record them on #14327.
 - Access sessions that were already issued can last 15 more minutes (`session_duration`). Revoke the tokens of the
   application, or wait, before the leak counts as contained.
 - Do not delete the token: no set admits the create that would follow.
@@ -494,11 +500,11 @@ exact command, with the token id, in the session.
 | What you see | What to do |
 |---|---|
 | `secret=changed`, then `exit=130` or `exit=143` | the rotation is complete and checked, and a signal ended the run after it: do not bump again |
-| no `apply of set token-rotation started` line (a refusal, an early signal or `exit=141`), or no result file with the time of this run | nothing was applied: fix the cause, plan again and apply the same version |
+| a refusal in the output, or a result file of this run that has an `exit=` line but no `apply of set token-rotation started` line | nothing was applied: fix the cause, plan again and apply the same version |
+| a killed run, no `exit=` line, no result file and no refusal in the output (a reboot or a logout removes the file), or `secret=unreadable` | the token may have been rotated: follow "A killed run" in §3.0 of the cutover runbook, then bump again |
 | a 4xx answer on the token | nothing was rotated: fix the cause, then apply the same version |
 | the apply failed for another reason, or the reason was lost with the output | bump again in a new PR and apply the same set. Until then every other set is refused, the two host rollbacks included |
-| a killed run, no `exit=` line, or `secret=unreadable` | follow "A killed run" in §3.0 of the cutover runbook, then bump again |
-| `secret=unchanged`, and an earlier apply of this version was attempted, or a rotation has printed `secret=changed` before | bump again |
+| `secret=unchanged`, and an earlier apply of this version was attempted, or a rotation has printed `secret=changed` before, or `/rotate` was called | bump again |
 | `secret=unchanged` on the first clean apply, or `secret=absent` | do not bump again: the API may not return the new secret at all. The stored pair works until the committed expiry; after a past expiry it may already be dead. Build a set that replaces the token (ADR-352, addendum 2026-12-26) |
 | `secret=changed`, but the token is not live | the secret is new: do not rotate again. Read `enabled` and `expires_at` of the token through the API. Refresh an expired token or enable a disabled one (part 1). If both are good there, only the state lacks them: record that on the issue of the rotation |
 

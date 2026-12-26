@@ -794,8 +794,8 @@ deletes exactly the A2 resources and never the volume.
 
 ### 3.4 A3: the three runner-config secrets, then cloudflared
 
-Precondition: the rehearsal of §3.2 passed its `Gate:`. After `secret=unchanged` or `secret=absent` A3 waits for the set
-that replaces the token.
+Precondition: the rehearsal of §3.2 passed its `Gate:`. When part 5 of the rotation procedure says not to bump again, A3 waits
+for the set that replaces the token.
 
 Merge the A3 tfvars PR (`runner_stage = "tunnel_up"`), then:
 
@@ -1329,13 +1329,14 @@ Cited above as "Diagnosis (no SSH)" with a step number. Run in this order. Every
    `runner-acknowledged` from an earlier instance of the same erase. Reason `acknowledged_before_erase` means that the
    last attempt before the deadline was acknowledged but had started before the current erase (an instance retries such an
    attempt by itself, #14460). For both reasons, unless `storedResult` is `runner-acknowledged`, that erase has no
-   acknowledgement: repeat the signed erase request, which
-   schedules the next `purge-<tenantIdHash>-rN` instance because this one has finished, until
-   `reschedule_cap_exhausted`. A `runner_purge_acknowledged` event with `receipt: "earlier"` means that the stored receipt
-   of this erase came from another instance; its `attempts` are the stored ones, and the event has no counts. The counts of any other such event are those of
-   the last attempt, so they are 0 when an earlier one already deleted everything. With neither event, read the R2 receipt: a
-   `runner-unacknowledged` one can be interim until 23 h 30 min after the instance started, so widen `from` to cover that. Without
-   `storedResult` (`purge_workflow_threw`, `reschedule_cap_exhausted`, a parameter refusal) the event says nothing about
+   acknowledgement: repeat the signed erase request, which schedules the next `purge-<tenantIdHash>-rN` instance because
+   this one has finished, until `reschedule_cap_exhausted`. A `runner_purge_acknowledged` event with
+   `receipt: "earlier"` means that the stored receipt of this erase came from another instance; its `attempts` are the stored
+   ones, and the event has no counts. The counts of any other such event are those of the last attempt, so they are 0
+   when an earlier one already deleted everything. With neither event, read the R2 receipt: a `runner-unacknowledged`
+   one can be interim until 23 h 30 min after the instance started, so widen `from` to cover that. No receipt, or one
+   with a `lastAt` before `erasedAtIso`, can mean that no attempt was acknowledged yet. Without `storedResult`
+   (`purge_workflow_threw`, `reschedule_cap_exhausted`, a parameter refusal) the event says nothing about
    the receipt: read the R2 object. An acknowledged receipt counts for the current erase only if its `lastAt` is not
    before `erasedAtIso` in `v1/erased-tenants/<tenantIdHash>.tombstone`; without a readable tombstone it proves nothing.
    One `runner_purge_receipt_conflict` is a harmless race that the step retries. Repeated ones for one `tenantIdHash`

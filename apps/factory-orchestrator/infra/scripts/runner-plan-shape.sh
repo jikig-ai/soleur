@@ -87,7 +87,7 @@ SETS_FILE="$SCRIPT_DIR/../runner-expected-sets.json"
 OBLIGATIONS='cloudflare_workflow.runner_purge'
 # The runner's Access service token (runner-access.tf): the row whose update is a rotation of its client secret.
 TOKEN_ADDR='cloudflare_zero_trust_access_service_token.factory_runner[0]'
-TOKEN_SECRET_ADDR='doppler_secret.runner_worker_access_client_secret[0]'
+TOKEN_COPY_ADDR='doppler_secret.runner_worker_access_client_secret[0]'
 # The runner's Doppler project (runner-variables.tf local.runner_doppler_project; runner-scripts.test.sh pins parity).
 RUNNER_PROJECT='soleur-factory-runner'
 # Steady type allowlist: exactly the `resource "<type>"` headers of the root's non-runner *.tf files (access, dispatch-sink,
@@ -290,7 +290,7 @@ if grep -Fqx -- "$TOKEN_ADDR"$'\tupdate' <<<"$actual"; then
     || refuse "the token's client_secret_version could not be read from the plan"
   [[ "$versions" == "rises "* ]] || refuse "the token's client_secret_version must rise: ${versions#refused }"
   # Prints attribute names, never values; a jq error can quote a value, so its stderr is dropped.
-  others="$(jq -r --arg a "$TOKEN_ADDR" --arg d "$TOKEN_SECRET_ADDR" '.resource_changes[] | select(.address == $a or .address == $d)
+  others="$(jq -r --arg a "$TOKEN_ADDR" --arg d "$TOKEN_COPY_ADDR" '.resource_changes[] | select(.address == $a or .address == $d)
     | .address as $at | .change | (.before // {}) as $b | (.after // {}) as $n | (.after_unknown // {}) as $u
     | ($b + $n | keys[]) | select($u[.] != true and $b[.] != $n[.])
     | select($at != $a or (. != "client_secret_version" and . != "previous_client_secret_expires_at")) | "\($at) \(.)"' "$PLAN" 2>/dev/null)" \

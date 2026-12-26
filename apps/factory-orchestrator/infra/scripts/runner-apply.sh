@@ -118,7 +118,10 @@ BOOT_POLLS="${RUNNER_APPLY_BOOT_POLLS:-40}"       # x 30 s
 
 RESULT_FILE="" # set for an --apply run; the file is written before stderr, which can be a closed pipe
 say() {
-  [ -z "$RESULT_FILE" ] || printf 'runner-apply: %s\n' "$*" >>"$RESULT_FILE"
+  if [ -n "$RESULT_FILE" ]; then
+    assert_fixture_dir "$RESULT_FILE"
+    printf 'runner-apply: %s\n' "$*" >>"$RESULT_FILE"
+  fi
   printf 'runner-apply: %s\n' "$*" >&2
 }
 die() { say "$2"; exit "$1"; }
@@ -740,7 +743,7 @@ cleanup() {
       DOPPLER_TOKEN_TF="${DOPPLER_TOKEN_TF:-}" /bin/bash "$MINT" --revoke-slug "$NEW_SLUG" || say "could not revoke the just-minted slug $NEW_SLUG; run $MINT_FORM --revoke-slug $NEW_SLUG"
     fi
   fi
-  printf 'exit=%s\n' "$rc" >>"$RESULT_FILE"
+  assert_fixture_dir "$RESULT_FILE"; printf 'exit=%s\n' "$rc" >>"$RESULT_FILE"
   exit "$rc"
 }
 assert_fixture_dir "$WORK_ROOT"
