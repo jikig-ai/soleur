@@ -23,7 +23,8 @@
  * side is an in-memory approval store built from the production hash (`canonicalizeVendAction` + `computeActionHashWithKey`).
  *
  * Usage: tsx session-rows.ts --work <empty dir> --stub-ca <dir with ca.pem, leaf.pem, leaf.key> [--rows a,b] [--out f] [--summary-out summary.md]
- * Every row prints `SESSION_ROW row=<id> verdict=<pass|fail|skipped|error>`; exit 0 when no row failed or errored, 1 on a
+ * Every row prints `SESSION_ROW_START row=<id>` before it runs (a start with no verdict after it names the row that did not finish)
+ * and `SESSION_ROW row=<id> verdict=<pass|fail|skipped|error>` after it; exit 0 when no row failed or errored, 1 on a
  * failed row, 2 on a harness error, 64 on usage. Rows that need real GitHub report `skipped` without
  * `EGRESS_MEASURE_GITHUB_TOKEN` (measure.test.sh writes it to a 0600 file and passes `EGRESS_MEASURE_GITHUB_TOKEN_FILE`) unless `EGRESS_MEASURE_REQUIRE_REAL=1` (the workflow sets both), which makes a skip a failure.
  */
@@ -1417,6 +1418,7 @@ async function main(): Promise<number> {
   let worst = 0;
   for (let idx = 0; idx < rows.length; idx++) {
     const id = rows[idx];
+    console.log(`SESSION_ROW_START row=${id}`);
     // Release the shared `main` chain before `concurrent-4-chains-cap` (which requires all 4 slots free)
     // or once no remaining row needs it; a later MAIN_ROW re-creates `main` lazily if custom `--rows` puts one after.
     if (main && (id === "concurrent-4-chains-cap" || !rows.slice(idx).some((r) => MAIN_ROWS.includes(r)))) {

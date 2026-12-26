@@ -397,6 +397,8 @@ jobs:
       # (sudo -n), builds the hook bundle, and runs session-rows.ts. EGRESS_MEASURE_REQUIRE_REAL=1: a P-c row with no token
       # fails instead of skipping. xtrace is never on here; the token is masked before anything else runs.
       - name: Session rows (the production chain, end to end)
+        # Above measure.test.sh's own 480 s harness deadline, which reports first; the rows take about 70 s.
+        timeout-minutes: 12
         env:
           EGRESS_MEASURE_GITHUB_TOKEN: ${{ github.token }}
           EGRESS_MEASURE_REQUIRE_REAL: "1"
@@ -410,6 +412,6 @@ jobs:
           # Secret-free: every credential and stand-in is replaced by <redacted> before the file is written.
           cat "$RUNNER_TEMP/session-rows.json" || true
           if [[ $rc -ne 0 ]]; then
-            echo "::error::EGRESS_CHAIN_MEASURE_FAIL row=session-rows rc=${rc}: a session row failed; see the JSON above"
+            echo "::error::EGRESS_CHAIN_MEASURE_FAIL row=session-rows rc=${rc}: a SESSION_ROW with verdict fail or error names a failed row; a SESSION_ROW_START with no SESSION_ROW after it names the row that did not finish; the JSON, if written, has the detail"
           fi
           exit "$rc"

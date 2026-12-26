@@ -18,7 +18,8 @@
 # Needs: node >= 18, git, gh, curl, openssl, bwrap (one row each suite). The session suite also needs the app's
 # node_modules (tsx, esbuild) and root (or passwordless sudo) to install the binary at /app/bin/egress-injector and a
 # throwaway stub CA into the system trust store (the injector's Go TLS trusts the system roots only; removed on exit).
-# Exit: the suite's (0 every row matches its recorded expectation, 1 a row differs, 2 harness error), 64 usage.
+# Exit: the suite's (0 every row matches its recorded expectation, 1 a row differs, 2 harness error), 64 usage. The session
+# suite also exits 124 or 137 when its harness reached the deadline or was killed (the seconds= field tells which).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -124,12 +125,17 @@ if [[ "$SUITE" == "session" ]]; then
     senv+=(EGRESS_MEASURE_GITHUB_TOKEN_FILE="$WORK/github-token")
   fi
   [[ -n "${EGRESS_MEASURE_REQUIRE_REAL:-}" ]] && senv+=(EGRESS_MEASURE_REQUIRE_REAL="$EGRESS_MEASURE_REQUIRE_REAL")
+  # The harness runs in its own process group, so a signal it sends to its own group cannot reach this shell or the CI
+  # runner (#14571). `timeout` makes that group; its --foreground flag would not, so do not add it. The deadline sits below
+  # the workflow step's own limit, so this script still reports.
   rc=0
-  (cd "$WP" && env -i "${senv[@]}" "$WP/node_modules/.bin/tsx" "$HERE/session-rows.ts" "${sargs[@]}") || rc=$?
+  t0=$SECONDS
+  (cd "$WP" && timeout -k 10 480 env -i "${senv[@]}" "$WP/node_modules/.bin/tsx" "$HERE/session-rows.ts" "${sargs[@]}") || rc=$?
+  seconds=$((SECONDS - t0))
   if [[ -n "$SUMMARY_OUT" && -f "$SUMMARY_OUT" && -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
     cat "$SUMMARY_OUT" >> "$GITHUB_STEP_SUMMARY"
   fi
-  echo "EGRESS_CHAIN_MEASURE row=session-rows rc=$rc"
+  echo "EGRESS_CHAIN_MEASURE row=session-rows rc=$rc seconds=$seconds"
   exit "$rc"
 fi
 
