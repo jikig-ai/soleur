@@ -21,6 +21,7 @@ import { join } from "node:path";
 
 import { HEX40, readSmallRegularFile, SmallFileError } from "./approval/workspace-head";
 import { APPROVED_PUSH_LIMITS, ApprovedPushRefusal, type ApprovedPushRefusalReason } from "./approved-push-runs";
+import { errnoCode } from "./errno-code";
 
 const OPEN_DIR = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
 const OPEN_FILE = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
@@ -30,6 +31,8 @@ const LOOSE_NAME = /^[0-9a-f]{38}$/;
 const PACK_NAME = /^[a-z]+-[0-9a-f]{40}\.(?:pack|idx)$/;
 const SHALLOW_MAX_BYTES = 64 * 1024;
 const READ_BYTES = 1024 * 1024;
+/** What a file takes on disk beyond its bytes, at most. */
+const BLOCK_BYTES = 4096;
 const SLICE_MS = 10;
 
 /** Test seam: called with the path below `.git` (or `.git` itself) after the parent was opened and before the child is. */
@@ -43,32 +46,29 @@ export interface WorkspaceStore {
   close(): void;
 }
 
+/** What was read from the store so far. When a limit refuses, it includes the entry or file that went over it. */
+export interface CopyUse {
+  readonly bytes: number;
+  readonly entries: number;
+  /** Object counts in the copied pack headers plus loose files. */
+  readonly objects: number;
+}
+
 export interface CopyOptions {
   readonly signal: AbortSignal;
   readonly maxBytes: number;
   readonly maxEntries: number;
-  /** Called with the bytes copied so far: at the start, every `checkpointBytes` and at the end. It refuses by throwing. */
-  readonly checkpoint?: (bytes: number) => void;
+  /** Told the totals at every checkpoint, and once more when the copy fails or is stopped. */
+  readonly onUse?: (use: CopyUse) => void;
+  /** Asked after `onUse` at the start, every `checkpointBytes` of disk space and at the end. It refuses by throwing. */
+  readonly checkSpace?: () => void;
   readonly checkpointBytes?: number;
   readonly beforeOpen?: BeforeOpen;
   /** Test seam: 0 yields after every step. */
   readonly sliceMs?: number;
 }
 
-export interface CopyResult {
-  readonly bytes: number;
-  readonly entries: number;
-  readonly files: number;
-  /** Object counts in the copied pack headers plus loose files. */
-  readonly objects: number;
-}
-
 const childOf = (fd: number, name: string): string => `/proc/self/fd/${fd}/${name}`;
-
-const errnoOf = (err: unknown): string => {
-  const code = (err as { code?: unknown } | null | undefined)?.code;
-  return typeof code === "string" && /^E[A-Z0-9]+$/.test(code) ? code : "unknown";
-};
 
 /** The errnos of a name that is not what git would have written there. `ENXIO` is a socket. */
 const REDIRECT_ERRNOS: ReadonlySet<string> = new Set(["ELOOP", "ENOTDIR", "ENXIO"]);
@@ -77,13 +77,13 @@ const FULL_ERRNOS: ReadonlySet<string> = new Set(["ENOSPC", "EDQUOT"]);
 /** Maps an fs failure to its closed reason; the original error, which carries a path, stays here. */
 function refusalOf(err: unknown, redirect: ApprovedPushRefusalReason = "object_store_redirect"): unknown {
   if (err instanceof ApprovedPushRefusal) return err;
-  const code = errnoOf(err);
+  const code = errnoCode(err) ?? "unknown";
   if (REDIRECT_ERRNOS.has(code)) return new ApprovedPushRefusal(redirect);
   if (FULL_ERRNOS.has(code)) return new ApprovedPushRefusal("disk_reserve", code);
   return new ApprovedPushRefusal("setup_failed", code);
 }
 
-const isGone = (err: unknown): boolean => errnoOf(err) === "ENOENT";
+const isGone = (err: unknown): boolean => errnoCode(err) === "ENOENT";
 
 function closeQuietly(fd: number): void {
   try {
@@ -148,13 +148,12 @@ export function openWorkspaceStore(workspacePath: string, beforeOpen?: BeforeOpe
  * Copies the packs and loose objects of `store` into `destObjects`, a fresh directory of the server that already has `pack`.
  * Throws `ApprovedPushRefusal`, or the signal's reason when it is aborted.
  */
-export async function copyWorkspaceObjects(store: WorkspaceStore, destObjects: string, opts: CopyOptions): Promise<CopyResult> {
+export async function copyWorkspaceObjects(store: WorkspaceStore, destObjects: string, opts: CopyOptions): Promise<CopyUse> {
   const sliceMs = opts.sliceMs ?? SLICE_MS;
   const checkpointBytes = opts.checkpointBytes ?? APPROVED_PUSH_LIMITS.checkpointBytes;
   const buf = Buffer.allocUnsafe(READ_BYTES);
   let bytes = 0;
   let entries = 0;
-  let files = 0;
   let objects = 0;
   let sinceCheckpoint = 0;
   let sliceStart = performance.now();
@@ -165,6 +164,16 @@ export async function copyWorkspaceObjects(store: WorkspaceStore, destObjects: s
     await new Promise<void>((r) => setImmediate(r));
     opts.signal.throwIfAborted();
     sliceStart = performance.now();
+  };
+
+  const checkpoint = (): void => {
+    sinceCheckpoint = 0;
+    opts.onUse?.({ bytes, entries, objects });
+    opts.checkSpace?.();
+  };
+  const charge = (diskBytes: number): void => {
+    sinceCheckpoint += diskBytes;
+    if (sinceCheckpoint >= checkpointBytes) checkpoint();
   };
 
   /** The names in the held directory `fd`, each charged against the one entry budget as it is read. */
@@ -195,7 +204,10 @@ export async function copyWorkspaceObjects(store: WorkspaceStore, destObjects: s
     try {
       const st = fstatSync(src);
       if (!st.isFile()) throw new ApprovedPushRefusal("object_store_redirect");
-      if (bytes + st.size > opts.maxBytes) throw new ApprovedPushRefusal("object_store_too_large", "bytes");
+      if (bytes + st.size > opts.maxBytes) {
+        bytes += st.size;
+        throw new ApprovedPushRefusal("object_store_too_large", "bytes");
+      }
       const out = openSync(dest, CREATE_FILE, 0o600);
       try {
         let off = 0;
@@ -206,18 +218,14 @@ export async function copyWorkspaceObjects(store: WorkspaceStore, destObjects: s
           for (let w = 0; w < n; ) w += writeSync(out, buf, w, n - w);
           off += n;
           bytes += n;
-          sinceCheckpoint += n;
-          if (sinceCheckpoint >= checkpointBytes) {
-            sinceCheckpoint = 0;
-            opts.checkpoint?.(bytes);
-          }
+          charge(n);
           await pause();
         }
       } finally {
         closeQuietly(out);
       }
       if (!isPack && !dest.endsWith(".idx")) objects++;
-      files++;
+      charge(BLOCK_BYTES); // a store of many tiny files fills the disk long before its bytes add up
       return true;
     } finally {
       closeQuietly(src);
@@ -254,7 +262,7 @@ export async function copyWorkspaceObjects(store: WorkspaceStore, destObjects: s
 
   try {
     opts.signal.throwIfAborted();
-    opts.checkpoint?.(0);
+    checkpoint();
     await copyDir("pack", PACK_NAME);
     opts.beforeOpen?.("objects/*");
     for (const name of await list(store.objectsFd)) {
@@ -264,10 +272,11 @@ export async function copyWorkspaceObjects(store: WorkspaceStore, destObjects: s
     }
     opts.beforeOpen?.("objects/pack again");
     await copyDir("pack", PACK_NAME);
-    opts.checkpoint?.(bytes);
+    checkpoint();
     opts.signal.throwIfAborted();
-    return { bytes, entries, files, objects };
+    return { bytes, entries, objects };
   } catch (err) {
+    opts.onUse?.({ bytes, entries, objects });
     if (opts.signal.aborted) throw opts.signal.reason;
     throw refusalOf(err);
   }

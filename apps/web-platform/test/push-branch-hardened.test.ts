@@ -6,10 +6,11 @@
  */
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { execFileSync as realExec } from "node:child_process";
-import { existsSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { cpSync, existsSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { gitFixtureEnv } from "../../../plugins/soleur/test/lib/git-fixture-env";
-import { HAS_PROC_FD, makeApprovedPushFixture, type ApprovedPushFixture } from "./helpers/approved-push-fixture";
+import { HAS_PROC_FD, makeApprovedPushFixture, openDescriptorsUnder, type ApprovedPushFixture } from "./helpers/approved-push-fixture";
 
 type Sealed = { store: { gitDir: string; commitSha: string }; signal: AbortSignal; onStart: () => void };
 type AuthCall = { args: string[]; id: number; opts: { sealed?: Sealed; cwd?: string; timeout?: number } };
@@ -73,6 +74,7 @@ vi.mock("../server/approved-push-store", async (importOriginal) => {
 });
 
 import {
+  APPROVED_PUSH_LIMITS,
   ApprovedPushRefusal,
   __resetApprovedPushRunsForTests,
   beginApprovedPushRun,
@@ -107,7 +109,10 @@ const failedReport = (cls: string, cause?: string): Report => [
   {
     feature: "cc-push",
     op: "push-failed-after-consume",
-    message: "cc-push: the approved push failed after the Owner's approval was consumed",
+    message:
+      cls === "shutdown"
+        ? "cc-push: the server stopped during the approved push; its outcome is unknown"
+        : "cc-push: the approved push failed after the Owner's approval was consumed",
     tags: { class: cls },
     extra: { class: cls, ...(cause ? { cause } : {}) },
     fingerprint: ["cc-push", "push-failed-after-consume", cls],
@@ -223,7 +228,7 @@ describe.skipIf(!HAS_PROC_FD)("pushBranch, approved form", () => {
       expect(err.message).toMatch(text);
       expect(h.removed).toBe(0);
       expect(authCalls()).toHaveLength(0);
-      expect(h.reports).toEqual([]);
+      expect(reports()).toEqual([refusedReport("input_invalid")]);
       expect(lines).toEqual(["approved_push_started {}\n", "approved_push outcome=refused reason=input_invalid {}\n"]);
     });
 
@@ -258,11 +263,22 @@ describe.skipIf(!HAS_PROC_FD)("pushBranch, approved form", () => {
     });
   });
 
-  describe("a workspace that is not usable (terminal refusal, nothing pushed, nothing left behind, one report)", () => {
+  describe("a workspace that is not usable (nothing pushed, nothing left behind, one report)", () => {
+    /** The commit is not there: the terminal refusal. */
     async function expectUnavailable(reason: string, extra: Record<string, unknown> = {}): Promise<void> {
-      const err = await caught(extra);
+      const err = await expectRefused(reason, extra);
       expect(err).toBeInstanceOf(ApprovedCommitUnavailableError);
       expect(err.message).toBe("The approved commit is not available");
+    }
+    /** The commit may well be there: a new conversation opens the same workspace, so the text must not send the user to one. */
+    async function expectUnusable(reason: string): Promise<void> {
+      const err = await expectRefused(reason);
+      expect(err.name).toBe("ApprovedPushNotStartedError");
+      expect(err.message).toMatch(/git directory of this workspace.*cannot push from.*will not help.*contact support/);
+      expect(err.message).not.toMatch(/not available/);
+    }
+    async function expectRefused(reason: string, extra: Record<string, unknown> = {}): Promise<Error> {
+      const err = await caught(extra);
       expect(authCalls()).toHaveLength(0);
       expect(checkRepo).not.toHaveBeenCalled();
       expect(fx.runDirs() ?? []).toEqual([]);
@@ -272,27 +288,28 @@ describe.skipIf(!HAS_PROC_FD)("pushBranch, approved form", () => {
       expect(JSON.stringify(reports())).not.toContain(fx.base);
       expect(JSON.stringify(reports())).not.toContain(sha);
       expect(lines[1]).toMatch(new RegExp(`^approved_push outcome=refused reason=${reason} `));
+      return err;
     }
 
     test(".git is a file", async () => {
       rmSync(join(work, ".git"), { recursive: true });
       writeFileSync(join(work, ".git"), "gitdir: /elsewhere\n");
-      await expectUnavailable("git_dir_not_plain");
+      await expectUnusable("git_dir_not_plain");
     });
     test(".git is a link to a real repository that contains the approved commit", async () => {
       const real = join(fx.base, "real-git");
       renameSync(join(work, ".git"), real);
       symlinkSync(real, join(work, ".git"));
-      await expectUnavailable("git_dir_not_plain");
+      await expectUnusable("git_dir_not_plain");
     });
     test(".git/objects is a link to a complete copy", async () => {
       renameSync(join(work, ".git", "objects"), join(fx.base, "aside"));
       symlinkSync(join(fx.base, "aside"), join(work, ".git", "objects"));
-      await expectUnavailable("object_store_redirect");
+      await expectUnusable("object_store_redirect");
     });
     test(".git/shallow is not a list of commit ids", async () => {
       writeFileSync(join(work, ".git", "shallow"), "not-a-sha\n");
-      await expectUnavailable("shallow_invalid");
+      await expectUnusable("shallow_invalid");
     });
     test("the commit is not in the store", () => expectUnavailable("commit_absent", { commitSha: "e".repeat(40) }));
     test("a tag object is not the approved commit", async () => {
@@ -326,7 +343,11 @@ describe.skipIf(!HAS_PROC_FD)("pushBranch, approved form", () => {
 
   describe("every other failure before the push starts: its own static text, one report, nothing pushed", () => {
     test.each([
-      ["object_closure_incomplete", undefined, /fetch the current branch from GitHub, commit the changes again on top of it, and ask for a new approval/],
+      [
+        "object_closure_incomplete",
+        "push:128",
+        /git fetch --refetch origin <branch>.*commit the changes again on top of it.*new approval.*refused again for this reason, do not ask for another approval.*contact support/,
+      ],
       ["object_store_too_large", undefined, /\(2 GB, 250,000 files or [\d,]+ objects in its git store\).*git gc.*trying again will not help/],
       ["disk_reserve", "ENOSPC", /short of disk space.*try again later/],
       ["object_import_failed", "pack:128", /problem on the server.*once more.*contact support/],
@@ -375,18 +396,27 @@ describe.skipIf(!HAS_PROC_FD)("pushBranch, approved form", () => {
         throw Object.assign(new Error("x"), { code: "a path /x y" });
       };
       await caught();
-      expect(reports()).toEqual([refusedReport("setup_failed", { detail: "other" })]);
+      expect(reports()).toEqual([refusedReport("setup_failed", { detail: "unknown" })]);
     });
 
-    test("the token request fails: class mint_failed with its closed cause, and not a push that may have landed", async () => {
+    test.each([
+      // Waiting does not bring back an installation that was removed or suspended, and the user cannot repair the server's own key.
+      ["http_403", /GitHub refused.*check the GitHub connection in Settings before asking for a new approval/],
+      ["http_404", /GitHub refused.*check the GitHub connection in Settings before asking for a new approval/],
+      ["http_401", /problem on the server.*once more.*contact support/],
+      ["http_5xx", /could not get access to GitHub.*few minutes/],
+      ["network", /could not get access to GitHub.*few minutes/],
+      ["timeout", /could not get access to GitHub.*few minutes/],
+      ["other", /could not get access to GitHub.*few minutes/],
+    ] as const)("the token request fails (%s): its closed cause, its own text, and not a push that may have landed", async (cause, text) => {
       h.mintImpl = async () => {
-        throw new PushMintError("http_403");
+        throw new PushMintError(cause);
       };
       const err = await caught();
       expect(err.name).toBe("ApprovedPushNotStartedError");
-      expect(err.message).toMatch(/could not get access to GitHub.*few minutes/);
-      expect(reports()).toEqual([failedReport("mint_failed", "http_403")]);
-      expect(lines[1]).toContain("outcome=push_failed class=mint_failed detail=http_403 stage=mint");
+      expect(err.message).toMatch(text);
+      expect(reports()).toEqual([failedReport("mint_failed", cause)]);
+      expect(lines[1]).toContain(`outcome=push_failed class=mint_failed detail=${cause} stage=mint`);
       expect(fx.runDirs()).toEqual([]);
     });
   });
@@ -397,7 +427,9 @@ describe.skipIf(!HAS_PROC_FD)("pushBranch, approved form", () => {
     });
     test("changed: refused at once, no token", async () => {
       checkRepo.mockResolvedValue({ verdict: "changed" });
-      expect((await caught()).message).toMatch(/changed after the approval.*check the repository connection/);
+      const text = (await caught()).message;
+      expect(text).toMatch(/changed after this conversation started or after the approval\. Do not ask for another approval in this conversation/);
+      expect(text).toMatch(/check the repository connection in Settings and to start a new conversation/);
       expect(checkRepo).toHaveBeenCalledTimes(1);
       expect(authCalls()).toHaveLength(0);
       expect(reports()).toEqual([refusedReport("repo_changed")]);
@@ -421,6 +453,14 @@ describe.skipIf(!HAS_PROC_FD)("pushBranch, approved form", () => {
       await vi.advanceTimersByTimeAsync(2_000);
       await expect(p).resolves.toMatchObject({ pushed: true });
       expect(checkRepo).toHaveBeenCalledTimes(2);
+    });
+    test("the deadline of the preparation ends with the check: a slow token request is not cut off by it", async () => {
+      vi.useFakeTimers();
+      h.mintImpl = async (signal) => {
+        await vi.advanceTimersByTimeAsync(APPROVED_PUSH_LIMITS.prepareMs + 1_000);
+        expect(signal.aborted).toBe(false);
+      };
+      await expect(pushBranch(hardenedOpts())).resolves.toMatchObject({ pushed: true });
     });
     test("the deadline of the preparation covers the check", async () => {
       vi.useFakeTimers();
@@ -482,6 +522,22 @@ describe.skipIf(!HAS_PROC_FD)("pushBranch, approved form", () => {
       await expect(pushBranch(hardenedOpts())).resolves.toMatchObject({ pushed: true });
     });
 
+    test("during the copy: no directory and no descriptor stays", async () => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      const p = caught();
+      const poll = setInterval(() => {
+        if ((fx.runDirs() ?? []).length === 0) return;
+        clearInterval(poll);
+        expect(endApprovedPushRuns({ userId: "user-1" }, { endedBy: "stop" })).toBe(1);
+        resolve();
+      }, 0);
+      await promise;
+      expect(await p).toMatchObject({ name: "ApprovedPushEndedError", endedBy: "stop" });
+      expect(checkRepo).not.toHaveBeenCalled();
+      expect(fx.runDirs()).toEqual([]);
+      expect(await openDescriptorsUnder(fx.base)).toEqual([]);
+    });
+
     test("while waiting for a place it ends the wait", async () => {
       const holder = beginApprovedPushRun(ids());
       await holder.waitForPlace();
@@ -504,6 +560,16 @@ describe.skipIf(!HAS_PROC_FD)("pushBranch, approved form", () => {
       expect(lines).toHaveLength(2);
       expect(lines[1]).toMatch(/^approved_push outcome=shutdown ended_by=shutdown stage=queue /);
       expect(h.reports).toEqual([]);
+    });
+    test("a push that was ended before the shutdown keeps its first cause", async () => {
+      h.prepare = async (run) => {
+        endApprovedPushRuns({ userId: "user-1" }, { endedBy: "session_end", closeReason: "idle" });
+        beginApprovedPushShutdown();
+        throw (run as ApprovedPushRun).signal.reason;
+      };
+      expect(await caught()).toMatchObject({ endedBy: "session_end" });
+      expect(lines).toHaveLength(2);
+      expect(lines[1]).toMatch(/^approved_push outcome=ended ended_by=session_end close_reason=idle stage=queue /);
     });
     test("a started push is reported once as class shutdown, and its own end adds nothing", async () => {
       h.prepare = quickStore;
@@ -542,6 +608,28 @@ describe.skipIf(!HAS_PROC_FD)("pushBranch, approved form", () => {
       await Promise.all([pushBranch(hardenedOpts()), pushBranch(hardenedOpts({ branch: "feat-y" }))]);
       expect(new Set(authCalls().map((c) => c.opts.sealed?.store.gitDir)).size).toBe(2);
       expect(fx.runDirs()).toEqual([]);
+    });
+
+    test("the place is given back when the store is sealed: two pushes in the token request do not hold up a third", async () => {
+      const tenants = ["b", "c", "d"].map((user) => {
+        const workspaceId = randomUUID();
+        const workspacePath = join(fx.workspacesRoot, workspaceId);
+        cpSync(work, workspacePath, { recursive: true });
+        return hardenedOpts({ workspacePath, approved: { userId: user, conversationId: "c", workspaceId, checkRepo } });
+      });
+      const gate = Promise.withResolvers<void>();
+      let minting = 0;
+      h.mintImpl = async () => {
+        minting++;
+        await gate.promise;
+      };
+      const all = Promise.all(tenants.map((o) => pushBranch(o)));
+      try {
+        await vi.waitFor(() => expect(minting).toBe(APPROVED_PUSH_LIMITS.maxPreparing + 1), { timeout: 8_000 });
+      } finally {
+        gate.resolve();
+        await all;
+      }
     });
 
     test("it exists while the push runs, and is gone after a failed push whose text is path-stripped", async () => {
@@ -611,6 +699,17 @@ describe.skipIf(!HAS_PROC_FD)("pushBranch, approved form", () => {
       await expect(pushBranch(hardenedOpts())).rejects.toThrow(/^Git push failed: /);
       const r = reports().filter(([, o]) => o.op === "push-failed-after-consume");
       expect(r).toEqual([failedReport(cls)]);
+    });
+
+    test.each([
+      ["an exit code", 128, "128"],
+      ["an errno", "ENOENT", "ENOENT"],
+      ["anything else", "a path /x y", "other"],
+    ])("class other carries the child's own code as its closed cause: %s", async (_n, code, cause) => {
+      failing("something unexpected", { code });
+      await expect(pushBranch(hardenedOpts())).rejects.toThrow(/^Git push failed: /);
+      expect(reports()).toEqual([failedReport("other", cause)]);
+      expect(lines[1]).toContain(`outcome=push_failed class=other detail=${cause} stage=push`);
     });
 
     test("the REAL GitHub 403 (no contents:write) classifies as auth, not other", async () => {

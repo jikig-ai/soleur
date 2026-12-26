@@ -136,7 +136,7 @@ describe("abortAllSessionsForWorkspace (ADR-044 PR-2 — shared team-dir teardow
     registerSession(JEAN, "conv-2", jean);
     setUserWorkspace(JEAN, JIKIGAI);
 
-    abortAllSessionsForWorkspace(JIKIGAI);
+    abortAllSessionsForWorkspace(JIKIGAI, "repo_disconnected");
 
     expect(harry.abort.signal.aborted).toBe(true);
     expect(jean.abort.signal.aborted).toBe(true);
@@ -150,7 +150,7 @@ describe("abortAllSessionsForWorkspace (ADR-044 PR-2 — shared team-dir teardow
     registerSession(JEAN, "conv-2", personalSession);
     setUserWorkspace(JEAN, PERSONAL);
 
-    abortAllSessionsForWorkspace(JIKIGAI);
+    abortAllSessionsForWorkspace(JIKIGAI, "repo_disconnected");
 
     expect(teamSession.abort.signal.aborted).toBe(true);
     expect(personalSession.abort.signal.aborted).toBe(false);
@@ -161,7 +161,7 @@ describe("abortAllSessionsForWorkspace (ADR-044 PR-2 — shared team-dir teardow
     registerSession(JEAN, "conv-2", session);
     setUserWorkspace(JEAN, PERSONAL);
 
-    abortAllSessionsForWorkspace(JIKIGAI);
+    abortAllSessionsForWorkspace(JIKIGAI, "repo_disconnected");
 
     expect(session.abort.signal.aborted).toBe(false);
   });
@@ -195,14 +195,15 @@ describe("approved pushes that have not started end with the event (#14597)", ()
     const [a, b, elsewhere] = [run(HARRY, JIKIGAI), run(JEAN, JIKIGAI), run(JEAN, PERSONAL)];
     const started = run(HARRY, JIKIGAI, "conv-2");
     started.markPushStarted();
-    abortAllSessionsForWorkspace(JIKIGAI);
+    abortAllSessionsForWorkspace(JIKIGAI, "repo_disconnected");
     expect([a.ended?.endedBy, b.ended?.endedBy, elsewhere.ended, started.ended]).toEqual(["repo_disconnected", "repo_disconnected", undefined, undefined]);
     abortAllSessionsForWorkspace(PERSONAL, "workspace_erased");
     expect(elsewhere.ended?.endedBy).toBe("workspace_erased");
   });
 
-  it("the two erasure callers name their cause", () => {
+  it("the three callers name their cause", () => {
     const read = (f: string) => readFileSync(join(__dirname, "..", "server", f), "utf8");
+    expect(read("../app/api/repo/disconnect/route.ts")).toContain('abortAllSessionsForWorkspace(activeWorkspaceId, "repo_disconnected")');
     expect(read("workspace-tree-erasure-reconciler.ts")).toContain('abortAllSessionsForWorkspace(id, "workspace_erased")');
     expect(read("account-delete.ts")).toContain('abortAllSessionsForWorkspace(userId, "workspace_erased")');
   });

@@ -136,7 +136,7 @@ set -uo pipefail
 WALL_BUDGET_S=3000
 APP="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPO="$(cd "$APP/../.." && pwd)"
-DECLARED_TOTAL=518
+DECLARED_TOTAL=541
 ROWS_UNIT=rows
 # shellcheck source=scripts/lib/rows-range.sh
 source "$REPO/scripts/lib/rows-range.sh"
@@ -292,6 +292,9 @@ SREG = "server/agent-session-registry.ts"
 WSP = "server/workspace.ts"
 INDEX = "server/index.ts"
 CIDEP = "infra/ci-deploy.sh"
+WMEM = "server/workspace-membership.ts"
+CCGP = "server/cc-github-push.ts"
+WRERR = "server/workspace-reap-error.ts"
 
 T_GF = "test/approval/gate-flow.test.ts"
 T_RES = "test/approval/gate-flow-resolver-snapshot.test.ts"
@@ -348,6 +351,10 @@ T_CKPT = "test/cc-dispatcher-checkpoint-on-disconnect.test.ts"
 T_MEMB = "test/abort-workspace-member-sessions.test.ts"
 T_INDEX = "test/server-index-boot-pin-line.test.ts"
 T_WTA = "test/workspace-tenant-artifacts-reap.test.ts"
+T_PREM = "test/approved-push-remove.test.ts"
+T_PSITES = "test/census-git-push-sites.test.ts"
+T_MRPC = "test/server/member-rpc-caller-override-wrapper.test.ts"
+T_TOWN = "test/server/transfer-ownership-wrapper.test.ts"
 T_CIPAR = "test/ci-deploy-marker-literal-parity.test.ts"
 STATIC = "static:probe"
 
@@ -832,9 +839,9 @@ M("G1-ISO18-object-store-walk-unbounded", ISOD, E('        if (--budget < 0) thr
 M("G1-ISO19-dispose-does-not-remove", ISOD, E("      rmSync(created, { recursive: true, force: true });\n", ""), T_ISO, ["dispose() removes the directory, is idempotent, and tolerates it already being gone"])
 M("G1-ISO20-creator-failure-leaves-the-directory", ISOD, E("        rmSync(dir, { recursive: true, force: true });\n", ""), T_ISO, ["an injected write failure at EVERY write step maps to setup_failed, leaves no directory and leaks no path"])
 M("G1-ISO21-approved-refusal-not-reported", PUSH, E("  const facts = { reason, ...(stage ? { stage } : {}) };\n  reportSilentFallback(null, {", "  const facts = { reason, ...(stage ? { stage } : {}) };\n  void ({"), T_HARD, [".git is a file"])
-M("G1-ISO22-env-path-unsafe-reads-as-commit-unavailable", PUSH, E('    case "commit_absent":\n      return undefined;', '    case "commit_absent":\n    case "env_path_unsafe":\n      return undefined;'), T_HARD, ["nothing pushed env_path_unsafe"])
+M("G1-ISO22-env-path-unsafe-reads-as-commit-unavailable", PUSH, E("  env_path_unsafe: SERVER_PROBLEM_TEXT,\n", "  env_path_unsafe: undefined,\n"), T_HARD, ["nothing pushed env_path_unsafe"])
 M("G1-ISO23-push-timeout-reads-as-nothing-landed", PUSH, E('new Error(failureClass === "timeout" ? PUSH_TIMED_OUT_TEXT : `Git push failed: ${text}`)', 'new Error(`Git push failed: ${text}`)'), T_HARD, ["a timeout says the push MAY have landed (never reads as 'nothing landed') and is reported as class timeout"])
-M("G1-ISO24-failed-push-after-consume-not-reported", PUSH, E("  if (!reported) reportPushFailed(failureClass);\n", ""), T_HARD, ["is reported with the closed enum only", "a timeout says the push MAY have landed (never reads as 'nothing landed') and is reported as class timeout"])
+M("G1-ISO24-failed-push-after-consume-not-reported", PUSH, E("  if (!reported) reportPushFailed(failureClass, cause);\n", ""), T_HARD, ["is reported with the closed enum only", "a timeout says the push MAY have landed (never reads as 'nothing landed') and is reported as class timeout"])
 M("G1-ISO25-approved-push-accepts-a-non-sha-commit", PUSH, E("if (commitSha === undefined || !HEX40.test(commitSha)) throw", "if (commitSha === undefined) throw"), T_HARD, ["a commit id that is a 64-hex (sha256-shaped) id is refused as sha_invalid before a run exists", "a commit id that is uppercase hex is refused as sha_invalid before a run exists", "a commit id that is too short is refused as sha_invalid before a run exists", "a commit id that is not hex is refused as sha_invalid before a run exists"])
 M("G1-ISO26-brand-check-accepts-a-forged-handle-for-the-workspace-git-dir", HENV, E('    !isSafeGitPath(v.alternateObjectDirectory) ||\n    !hasIsolatedShape(v.gitDir, v.alternateObjectDirectory)\n', '    !isSafeGitPath(v.alternateObjectDirectory)\n'), T_GAH, ["hardened: a stray true, an unbranded object, a relative or unsafe path and a missing option are refused BEFORE a token is minted"])
 M("G1-ISO27-extra-env-overrides-a-pinned-key", HENV, E('  env.HOME = dir.gitDir;\n  return env as NodeJS.ProcessEnv;', '  env.HOME = dir.gitDir;\n  Object.assign(env, extra);\n  return env as NodeJS.ProcessEnv;'), T_GAH, ["buildIsolatedGitEnv: the allowlisted passthrough keys come from the server environment, not from extra, and the pins always win"])
@@ -846,7 +853,7 @@ M("G1-ISO32-config-parses-the-pack-reverse-index", ISOD, E('  "\\treadReverseInd
 M("G1-ISO33-walk-treats-a-fifo-as-an-object", ISOD, E('  return st.isFile() ? "file" : st.isDirectory() ? "dir" : "other";\n', '  return st.isFile() || st.isFIFO() ? "file" : st.isDirectory() ? "dir" : "other";\n'), T_ISO, ["a FIFO at the approved commit's loose-object path is refused (object_store_redirect), never opened", "a FIFO named pack-<40hex>.idx is refused (object_store_redirect)"])
 M("G1-ISO34-walk-treats-a-socket-as-an-object", ISOD, E('  return st.isFile() ? "file" : st.isDirectory() ? "dir" : "other";\n', '  return st.isFile() || st.isSocket() ? "file" : st.isDirectory() ? "dir" : "other";\n'), T_ISO, ["a FIFO as the objects/info entry and a unix socket under objects/pack are refused"])
 M("G1-ISO35-over-cap-store-reads-as-tamper", ISOD, E('        if (--budget < 0) throw new IsolatedPushDirRefusal("object_store_too_large");', '        if (--budget < 0) throw new IsolatedPushDirRefusal("object_store_redirect");'), T_ISO, ["an object-store walk above the entry cap is refused as object_store_too_large (not tamper), and a store just under it passes"])
-M("G1-ISO36-too-large-store-reads-as-commit-unavailable", PUSH, E('    case "commit_absent":\n      return undefined;', '    case "commit_absent":\n    case "object_store_too_large":\n      return undefined;'), T_HARD, ["nothing pushed object_store_too_large"])
+M("G1-ISO36-too-large-store-reads-as-commit-unavailable", PUSH, E("  object_store_too_large: `", "  object_store_too_large: undefined && `"), T_HARD, ["nothing pushed object_store_too_large"])
 M("G1-ISO38-object-copy-blocks-the-event-loop", PCOPY, E("    await new Promise<void>((r) => setImmediate(r));\n", ""), T_PCOPY, ["it yields to the event loop between slices"])
 M("G1-ISO39-an-ended-run-leaves-its-children-running", PSTORE, E('        for (const c of children) c.process.kill("SIGKILL");\n        resolve("aborted");', '        resolve("aborted");'), T_PSTORE, ["both hang: the deadline kills them, names the stage, and waits at most 2 s for a child that never exits", "an end event kills both and wins over the failure it causes"])
 M("G1-ISO40-any-commit-check-failure-reads-as-commit-absent", PSTORE, E("if (r.ending.ok || r.ending.code === 1) throw", "if (true) throw"), T_PSTORE, ["a commit check that breaks is not `absent`"])
@@ -856,7 +863,7 @@ M("G1-ISO43-a-connect-timeout-classifies-as-timeout", PUSH, E('|| e?.code === "E
 M("G1-ISO44-agent-chosen-names-are-matched-by-the-classifier", PUSH, E('  for (const line of redactAgentNames(stderr, names).split(/\\r?\\n/)) {\n', '  for (const line of stderr.split(/\\r?\\n/)) {\n'), T_HARD, ["a branch named non-fast-forward echoed by the host cannot forge the class (agent-chosen names are not matched)"])
 M("G1-ISO45-refusal-reason-is-not-a-searchable-tag", PUSH, E("    tags: facts,\n", ""), T_HARD, ["the commit is not in the store"])
 M("G1-ISO46-dispose-failure-reported-by-class-name", DISP, E('  const cls = typeof code === "string" && /^E[A-Z]+$/.test(code) ? code : "unknown";', '  const cls = (err as Error | undefined)?.name ?? "unknown";'), T_HARD, ["a removal that fails (EBUSY) changes neither result nor place, and is reported by code"])
-M("G1-ISO47-push-failure-report-has-no-own-message", PUSH, E("    message: PUSH_FAILED_MESSAGE,\n", ""), T_HARD, ["the REAL GitHub 403 (no contents:write) classifies as auth, not other"])
+M("G1-ISO47-push-failure-report-has-no-own-message", PUSH, E('    message: failureClass === "shutdown" ? PUSH_CUT_OFF_MESSAGE : PUSH_FAILED_MESSAGE,\n', ""), T_HARD, ["the REAL GitHub 403 (no contents:write) classifies as auth, not other"])
 M("G1-ISO48-push-timeout-text-does-not-warn-the-branch-may-exist", PUSH, E('MAY HAVE been pushed to the remote. Ask the user to check the remote branch before asking for a new approval.', 'MAY have landed.'), T_HARD, ["a timeout says the push MAY have landed (never reads as 'nothing landed') and is reported as class timeout"])
 M("G1-ISO49-infrastructure-error-text-is-static-no-cause", PUSH, E('"The push could not be prepared because of a problem on the server. Ask the user', '"The push could not be prepared. Ask the user'), T_HARD, ["nothing pushed object_import_failed", "nothing pushed setup_failed", "nothing pushed env_path_unsafe"])
 M("G1-ISO50-missing-workspace-root-reads-as-tamper", ISOD, E('const ws = wrapFs(() => realpathSync(workspacePath), "setup_failed");', 'const ws = wrapFs(() => realpathSync(workspacePath));'), T_ISO, ["a missing .git is git_dir_not_plain; a missing workspace root is the server's own state (setup_failed)"])
@@ -885,7 +892,7 @@ M("G1-ISO72-root-check-drops-the-as-written-path", ENVP, E('roots.some((root) =>
 M("G1-ISO73-commit-check-accepts-any-printed-sha", PSTORE, E("if (r.ending.ok && r.stdout.trim() === sha) return;", "if (r.ending.ok) return;"), T_PSTORE, ["a sha that resolves to another commit is commit_absent"])
 M("G1-ISO74-synchronous-check-throw-reads-as-commit-absent", ISOL, E('      } catch {\n        resolve(fail());\n      }', '      } catch {\n        resolve({ code: 1, stdout: Buffer.alloc(0), stderr: "", timedOut: false });\n      }'), T_GAH, ["a child that cannot be started is code -1, never an exit code of git, and does not reject"])
 M("G1-ISO75-commit-check-import-outside-the-try", ISOL, E('  try {\n    // Throws (before anything runs) on a handle that is not a creator-made isolated directory.\n    const env = buildIsolatedGitEnv(isolated);\n    const { execFile } = await import("node:child_process");\n', '  const { execFile } = await import("node:child_process");\n  try {\n    // Throws (before anything runs) on a handle that is not a creator-made isolated directory.\n    const env = buildIsolatedGitEnv(isolated);\n'), T_GAH, ["the lazy import of child_process is inside the try, so its rejection is a result too"])
-M("G1-ISO76-too-large-store-shares-the-generic-text", PUSH, E('    case "object_store_too_large":\n', '    case "object_store_too_large":\n      if (reason) return SERVER_PROBLEM_TEXT;\n'), T_HARD, ["nothing pushed object_store_too_large"])
+M("G1-ISO76-too-large-store-shares-the-generic-text", PUSH, E("  object_store_too_large: `", "  object_store_too_large: SERVER_PROBLEM_TEXT || `"), T_HARD, ["nothing pushed object_store_too_large"])
 M("G1-ISO77-leaf-gains-a-side-effect-import", HENV, E('import { GIT_HARDENING_ARGS, GIT_HARDENING_ENV } from "./inngest/functions/_git-hardening";\n', 'import { GIT_HARDENING_ARGS, GIT_HARDENING_ENV } from "./inngest/functions/_git-hardening";\nimport "./logger";\n'), T_GAH, ["git-hardened-env.ts is a leaf"])
 M("G1-ISO78-isolated-runner-child-unbounded", ISOL, E("            timeout: opts.timeoutMs ?? ISOLATED_LOCAL_TIMEOUT_MS,\n", ""), T_GAH, ["the child runs in the isolated directory with its environment, never the server's, and is always bounded"])
 M("G1-ISO79-isolated-runner-kill-not-classified-as-timeout", ISOL, E('            if (e.killed === true || e.signal === "SIGTERM") return resolve({ ...fail(true), stderr: errText });\n', ""), T_GAH, ["a killed child is a timeout with code -1, and git's own exit code is passed on"])
@@ -985,17 +992,17 @@ M("G1-APS3-child-opens-by-joined-path", PCOPY, E('hold(childOf(gitFd, "objects")
 M("G1-APS4-any-file-type-is-copied", PCOPY, E('      if (!st.isFile()) throw new ApprovedPushRefusal("object_store_redirect");\n', ""), T_PCOPY, ["a pipe at an object path does not block and is object_store_redirect", "a directory at an object path is object_store_redirect"])
 M("G1-APS5-any-name-is-copied", PCOPY, E("if (!accept.test(entry) || copied.has(key)) continue;", "if (copied.has(key)) continue;"), T_PCOPY, ["nothing but object names is copied"])
 M("G1-APS6-sealed-environment-names-another-store", HENV, E("return gitDirEnv({ gitDir: store.gitDir, passthrough: SEALED_ENV_ALLOWLIST }, extra);", "return gitDirEnv({ gitDir: store.gitDir, alternate: store.gitDir, passthrough: SEALED_ENV_ALLOWLIST }, extra);"), T_GAH, ["the environment: the store is GIT_DIR and HOME, no alternate, no TMPDIR, no server variable, https only"])
-M("G1-APS7-store-sealed-without-an-import", PSTORE, E("  await importCommit(git, { stage, push }, commitSha, copied.bytes + limits.importSlackBytes);\n", ""), T_PSTORE, ["the order of commands, and the sealed result"])
+M("G1-APS7-store-sealed-without-an-import", PSTORE, E("  await importCommit(git, { stage, push }, commitSha, {", "  void ((..._a: unknown[]) => {})(git, { stage, push }, commitSha, {"), T_PSTORE, ["the order of commands, and the sealed result"])
 M("G1-APS8-pack-exit-code-ignored", PSTORE, E("  if (failed === undefined) return;\n", "  if (failed === undefined || failed.index === 0) return;\n"), T_PSTORE, [K_IMPORT1 + " fails, the second succeeds", K_IMPORT1 + " cannot start"])
 M("G1-APS9-index-exit-code-ignored", PSTORE, E("  if (failed === undefined) return;\n", "  if (failed === undefined || failed.index === 1) return;\n"), T_PSTORE, ["the two import children the second is killed", "the two import children the second cannot start"])
-M("G1-APS10-completeness-check-skipped", PSTORE, E('  if (!(await isComplete(git, push, commitSha))) throw new ApprovedPushRefusal("object_closure_incomplete");\n', ""), T_PSTORE, ["the completeness check: a failure is object_closure_incomplete, and nothing is sealed"])
+M("G1-APS10-completeness-check-skipped", PSTORE, E("  await assertComplete(git, push, commitSha);\n", ""), T_PSTORE, ["the completeness check: a failure is object_closure_incomplete, and nothing is sealed"])
 M("G1-APS11-shallow-not-reduced", PSTORE, E("  if (store.shallow) await reduceShallow(git, push, store.shallow);\n", ""), T_PSTORE, ["shallow: both directories get it, and the private one keeps only its own commits"])
 M("G1-APS12-handle-with-an-alternate-accepted", HENV, E('    "alternateObjectDirectory" in v ||\n', ""), T_GAH, K_HANDLE)
 M("G1-APS13-stage-directory-accepted-as-a-store", HENV, E('!isRunSubdirectory(v.gitDir, ["push.git"])', '!isRunSubdirectory(v.gitDir, ["push.git", "stage.git"])'), T_GAH, K_HANDLE)
 M("G1-APS14-token-minted-before-the-handle-check", GAUTH, E("    assertSealedPushStore(sealed.store);\n", '    await generateInstallationToken("customer", installationId);\n    assertSealedPushStore(sealed.store);\n'), T_GAH, ["a bad handle, a present but undefined key, both forms, a cwd or a signal of the caller refuse before the mint"])
-M("G1-APS15-byte-limit-lifted", PCOPY, E('      if (bytes + st.size > opts.maxBytes) throw new ApprovedPushRefusal("object_store_too_large", "bytes");\n', ""), T_PCOPY, ["the byte limit and the entry limit are object_store_too_large"])
+M("G1-APS15-byte-limit-lifted", PCOPY, E("      if (bytes + st.size > opts.maxBytes) {", "      if (false) {"), T_PCOPY, ["the byte limit and the entry limit are object_store_too_large"])
 M("G1-APS16-reserve-ignores-the-other-copy", PSTORE, E("freeBytes(root) - promisedApprovedPushBytes()", "freeBytes(root) - run.promisedBytes"), T_PSTORE, ["free space: what another running copy still has to import counts"])
-M("G1-APS17-incomplete-and-import-texts-swapped", PUSH, [E('    case "object_closure_incomplete":\n      return', '    case "object_import_failed":\n      return'), E('    case "object_import_failed":\n    case "setup_failed":', '    case "object_closure_incomplete":\n    case "setup_failed":')], T_HARD, ["nothing pushed object_closure_incomplete", "nothing pushed object_import_failed"])
+M("G1-APS17-incomplete-and-import-texts-swapped", PUSH, [E("  object_closure_incomplete:\n", "  object_import_failed:\n"), E("  object_import_failed: SERVER", "  object_closure_incomplete: SERVER")], T_HARD, ["nothing pushed object_closure_incomplete", "nothing pushed object_import_failed"])
 M("G1-APS18a-nothing-removed-after-a-failed-preparation", PUSH, E("        await removeApprovedPushRunDir(run);\n", "        if (run.pushStarted) await removeApprovedPushRunDir(run);\n"), T_HARD, ["the commit is not in the store"])
 M("G1-APS18b-nothing-removed-after-the-push", PUSH, E("        await removeApprovedPushRunDir(run);\n", "        if (!run.pushStarted) await removeApprovedPushRunDir(run);\n"), T_HARD, ["it exists while the push runs, and is gone after a failed push whose text is path-stripped"])
 M("G1-APS19-repository-not-checked-again", PUSH, E("      await assertRepoStillConnected(current, approved.checkRepo);\n", ""), T_HARD, ["changed: refused at once, no token", "unverifiable twice: refused with the closed cause, no token"])
@@ -1011,7 +1018,7 @@ M("G1-APS26c-end-event-during-the-mint-ignored", GAUTH, E("await mintForSealedPu
 M("G1-APS27a-one-workspace-takes-both-places", PRUNS, E("(r.workspaceId === this.workspaceId || r.userId === this.userId)", "r.userId === this.userId"), T_PRUNS, ["one workspace takes one place, and its second run does not block the one behind it"])
 M("G1-APS27b-one-user-takes-both-places", PRUNS, E("(r.workspaceId === this.workspaceId || r.userId === this.userId)", "r.workspaceId === this.workspaceId"), T_PRUNS, ["one requesting user takes one place across workspaces"])
 M("G1-APS28-place-lost-when-the-removal-throws", PUSH, [E("        await removeApprovedPushRunDir(run);\n", "        await removeApprovedPushRunDir(run);\n        run.finish();\n"), E("      } finally {\n        run.finish();\n      }", "      }")], T_HARD, ["a removal that fails (EBUSY) changes neither result nor place, and is reported by code"])
-M("G1-APS29-child-memory-limit-dropped", PSTORE, E("[`--data=${this.dataBytes}`, \"git\", ", "[\"git\", "), T_PSTORE, ["argv, limits and environment of the children"])
+M("G1-APS29-child-memory-limit-dropped", PSTORE, E("PRLIMIT_BIN, `--data=${this.dataBytes}`, \"git\", ", "PRLIMIT_BIN, \"git\", "), T_PSTORE, ["argv, limits and environment of the children"])
 M("G1-APS30-object-limit-lifted", PSTORE, E('  if (copied.objects > limits.maxObjects) throw new ApprovedPushRefusal("object_store_too_large", "objects");\n', ""), T_PSTORE, ["the private store limits objects"])
 M("G1-APS31-second-run-replaces-the-first", PRUNS, E("  state.runs.set(run.id, run);\n", "  state.runs.set([run.userId, run.conversationId, run.workspaceId].join(), run);\n"), T_PRUNS, ["two runs with the same user, conversation and workspace are two entries, and one event ends both"])
 M("G1-APS32-process-place-held-until-the-end", PRUNS, E("    if (!this.hasProcessPlace) return;\n    this.hasProcessPlace = false;\n", "    if (!this.hasProcessPlace) return;\n"), T_PRUNS, ["two places in the process; the third run waits and gets the first one that is given back"])
@@ -1027,13 +1034,37 @@ M("G1-APE8-push-starts-after-sigterm", INDEX, E("    beginApprovedPushShutdown()
 M("G1-APE9-member-event-ends-another-members-push", SREG, E('  endApprovedPushRuns({ userId, workspaceId }, { endedBy: "member_change" });\n', '  endApprovedPushRuns({ workspaceId }, { endedBy: "member_change" });\n'), T_MEMB, ["member removed: matched on user AND workspace, also when the user's connection is bound elsewhere"])
 M("G1-APR1-reaper-ignores-the-age", PREAP, E("        if ((await lstat(path)).mtimeMs >= oldest) continue;\n", ""), T_PREAP, ["every stale entry goes (two of them), one that is 29 minutes old and one that is not ours stay; a removal is no event"])
 M("G1-APR2-reaper-takes-a-held-directory", PREAP, E("if (runId !== undefined && isApprovedPushRunLive(runId)) {", "if (false) {"), T_PREAP, ["a directory whose run is registered stays however old it is, is counted, and raises the event without an id"])
-M("G1-APR3-reaper-follows-a-link", PREAP, E("        await rm(path, { recursive: true, force: true });\n", '        await rm(await (await import("node:fs/promises")).realpath(path), { recursive: true, force: true });\n'), T_PREAP, ["a link is removed as a link: a run entry, a link inside a run, and the root itself"])
+M("G1-APR3-reaper-follows-a-link", PREAP, E("        await removeTree(path);\n", '        await removeTree(await (await import("node:fs/promises")).realpath(path));\n'), T_PREAP, ["a link is removed as a link: a run entry, a link inside a run, and the root itself"])
 M("G1-APR4-reaper-stops-after-the-first-entry", PREAP, E("        removed++;\n", "        removed++;\n        break;\n"), T_PREAP, ["every stale entry goes (two of them), one that is 29 minutes old and one that is not ours stay; a removal is no event"])
 M("G1-APR5-erasure-takes-another-workspaces-copy", WSP, E("if (parseApprovedPushRunName(name)?.workspaceId !== id) continue;", "if (parseApprovedPushRunName(name) === undefined) continue;"), T_WTA, ["removes every `run-<id>-*` of this workspace, also one that was set aside; leaves another workspace's and a lookalike"])
 M("G1-APR6-erasure-leaves-the-private-copies", WSP, E("  if (opts.tenantArtifacts) {\n    try {\n      if (await waitForApprovedPushRuns(", "  if (false) {\n    try {\n      if (await waitForApprovedPushRuns("), T_WTA, ["removes every `run-<id>-*` of this workspace, also one that was set aside; leaves another workspace's and a lookalike"])
 M("G1-APR7-erasure-does-not-end-the-run-first", WSP, E('  if (opts.tenantArtifacts) endApprovedPushRuns({ workspaceId: id }, { endedBy: "workspace_erased" });\n', ""), T_WTA, ["ends a preparing run and waits for a started one before its directory goes; another workspace's run goes on"])
 M("G1-APR8-run-starts-while-its-workspace-is-erased", PRUNS, E('  if (isWorkspaceBeingReaped(m.workspaceId)) throw new ApprovedPushEndedError({ endedBy: "workspace_erased" }, "queue");\n', ""), T_PRUNS, ["no run starts for a workspace that is being erased"])
 M("G1-APR9-host-reap-keeps-the-private-copies", CIDEP, E(".dsar-export-*|.soleur-push) ;;", ".dsar-export-*) ;;", count=2, nth=2), T_CIPAR, ["no drift"])
+# The review of #14597 (PR #14725). At the end of the table, so the ordinals before them did not move.
+M("G1-APS34-workspace-store-comes-back-as-an-alternate", PSTORE, E("  await removeTree(stage, run.signal);\n", '  await removeTree(stage, run.signal);\n  writeFileSync(join(push, "objects", "info", "alternates"), `${workspacePath}/.git/objects\\n`);\n'), T_PSTORE, ["push.git names no other object store: no alternates file of either kind"])
+M("G1-APS35-process-place-kept-after-the-seal", PSTORE, E("  run.releaseProcessPlace();\n", "  run.promise(0);\n"), T_HARD, ["the place is given back when the store is sealed: two pushes in the token request do not hold up a third"])
+M("G1-APS36-server-paths-not-checked", PSTORE, E('  if (!envPathsAreSafe(agentWritableRoots(workspacePath))) throw new ApprovedPushRefusal("env_path_unsafe");\n', ""), T_PSTORE, ["a PATH entry inside a tenant root is env_path_unsafe, before anything is written"])
+M("G1-APS37-git-directory-opens-by-joined-path", PCOPY, E('hold(childOf(wsFd, ".git"), ', 'hold(join(workspacePath, ".git"), '), T_PCOPY, ["the workspace directory replaced just before `.git` is opened: the copy still comes from the original"])
+M("G1-APS38-second-caller-of-the-push", CCGP, E('import type { ConnectedRepoCheck } from "./connected-repo-revalidate";\n', 'import type { ConnectedRepoCheck } from "./connected-repo-revalidate";\nimport { pushBranch } from "./push-branch";\nexport const pushFromWorkspace = (o: Parameters<typeof pushBranch>[0]) => pushBranch(o);\n'), T_PSITES, ["pushBranch has one caller, the push tool: no other production file imports, re-exports or calls it"])
+M("G1-APS39-second-maker-of-a-sealed-store", WRERR, E('import type { ReapRootLabel } from "./workspace-resolver";\n', 'import type { ReapRootLabel } from "./workspace-resolver";\nimport { SEALED_PUSH_STORE_BRAND } from "./git-hardened-env";\nexport const unchecked = (gitDir: string, commitSha: string) => ({ gitDir, commitSha, [SEALED_PUSH_STORE_BRAND]: true });\n'), T_PSTORE, ["the sealed brand is attached in one place of server/"])
+M("G1-APS40-full-disk-reads-as-a-server-problem", PSTORE, E("  opts.checkSpace();\n  await assertComplete(", "  await assertComplete("), T_PSTORE, ["a failed import on a disk that filled up meanwhile is disk_reserve, before any diagnosis"])
+M("G1-APS41-children-outlive-the-server-when-memory-runs-out", PSTORE, E('this.spawn(CHOOM_BIN, ["-n", "1000", "--", PRLIMIT_BIN, ', "this.spawn(PRLIMIT_BIN, ["), T_PSTORE, ["argv, limits and environment of the children"])
+M("G1-APS42-tiny-files-never-reach-a-checkpoint", PCOPY, E("      charge(BLOCK_BYTES);", "     "), T_PCOPY, ["many tiny files reach the checkpoint too: each counts as the blocks it takes, but not towards the byte limit"])
+M("G1-APS43-first-import-child-left-waiting", PSTORE, E('    index.process.kill("SIGKILL"); // nobody', "    // nobody"), T_PSTORE, ["when the second child cannot even be created, the first one is killed"])
+M("G1-APS44-preparation-deadline-runs-into-the-token-request", PUSH, E("      current.stopPreparation();\n", ""), T_HARD, ["the deadline of the preparation ends with the check: a slow token request is not cut off by it"])
+M("G1-APS45-shutdown-takes-the-place-of-the-first-cause", PUSH, E("current.ended ? endedOutcome(current.ended) : {", "{"), T_HARD, ["a push that was ended before the shutdown keeps its first cause"])
+M("G1-APS46-unusable-git-directory-reads-as-commit-unavailable", PUSH, E("  object_store_redirect: UNUSABLE_GIT_DIR_TEXT,\n", "  object_store_redirect: undefined,\n"), T_HARD, [".git/objects is a link to a complete copy"])
+M("G1-APS47-dispatcher-does-not-read-the-connection", CCD, E("            checkConnectedRepo({ userId: args.userId, workspaceId: activeWorkspaceId, owner, repo, installationId }),\n", '            Promise.resolve({ verdict: "current" as const }),\n'), T_RF, ["the registrar receives the gate's identity and the SAME installation the tool is closed over"])
+M("G1-APS48-end-event-carries-the-workspace-id", GHT, E('          toolName,\n          extra: { path: "handler", ended_by: endedBy,', '          toolName,\n          workspaceId: opts.workspaceId,\n          extra: { path: "handler", ended_by: endedBy,'), T_PUSHG, ["a stop ended the push: a text that says so, and exactly one consumedAborted event without any id"])
+M("G1-APS49-run-directory-removed-in-the-server-process", PSTORE, E("  if (dir !== undefined) await removeTree(dir);\n", "  if (dir !== undefined) rmSync(dir, { recursive: true, force: true });\n"), T_PREM, ["no module of the approved push removes a tree in the server process"])
+M("G1-APS50-github-refusal-reads-as-try-again", PUSH, E('  if (reason === "http_403" || reason === "http_404") {', '  if (reason === "http_404") {'), T_HARD, ["the token request fails (http_403)"])
+M("G1-APS51-refused-input-is-not-reported", PUSH, E('      reportRefusal("input_invalid");\n', ""), T_HARD, ["is refused before a run exists, as 'not started'"])
+M("G1-APS52-process-exits-before-the-directories-are-gone", INDEX, E("    await approvedPushesGone;\n", "    void approvedPushesGone;\n"), T_INDEX, K_BOOT, blast=1.0)
+M("G1-APE10-role-change-does-not-end-the-push", WMEM, E("    abortAllWorkspaceMemberSessions(args.workspaceId, args.targetUserId);\n", ""), T_MRPC, ["a role change ends the member's sessions and preparing pushes in this workspace; a refused one ends nothing"])
+M("G1-APE11-removal-of-a-member-does-not-end-the-push", WMEM, E("    abortAllWorkspaceMemberSessions(args.workspaceId, args.inviteeUserId);\n", ""), T_MRPC, ["a removal ends the removed member's sessions and preparing pushes in this workspace; a refused one ends nothing"])
+M("G1-APE12-ownership-transfer-does-not-end-the-push", WMEM, E("    abortAllWorkspaceMemberSessions(args.workspaceId, args.callerUserId);\n", ""), T_TOWN, ["a transfer ends the former owner's sessions and preparing pushes in this workspace; a refused one ends nothing"])
+M("G1-APR10-erasure-skips-a-copy-set-aside-twice", HENV, E("(?:\\\\.orphaned-\\\\d{10,16})*$`", "(?:\\\\.orphaned-\\\\d{10,16})?$`"), T_WTA, ["removes every `run-<id>-*` of this workspace, also one "])
 json.dump(TABLE, open(sys.argv[1], "w"))
 PYTBL
 rc=$?
@@ -1360,11 +1391,11 @@ python3 "$PROBE_PY" "$CAN/commented.ts" "$CAN/commented.json" > "$CAN/commented.
 check "harness row (probe-comment): anchors that exist only in comments are reported MISSING by the static probe checker" grep -q 'MISSING probe: a case where canUseTool was never invoked is the BYPASS verdict' "$CAN/commented.log"
 
 assert_fixture_dir "$SB"
-# 518 rows today (#14597 added 55: G1-APS1..APS33, APE1..APE9, APR1..APR9, the approved push from a private copy; deleted 3 whose guard is gone or has an APS row now, G1-ISO4, ISO5, ISO37; and re-anchored X9, RG3, HD2..HD4, HD11, HD12 and 26 ISO rows, of which HD11, ISO38 and ISO39 hold the same property in its new place; before it, 466: #14595 added 26: G1-WR1..WR26, a workflow start bound to its commit, and re-anchored C11, GD11, 8e, D2d, DB3, GR3; before it, 440: #11534 PR 1 added 8: G1-CAP5..CAP7, G1-C14 and G1-PC3..PC6, the session slot reservation and the input caps, and re-anchored CAP3, CAP4, C12, GD18, LO7; before it, 432: review of #13848 added 1: G1-K10, the all-zero key; #11637 PR-3b1 added 1: G1-K9, the injected key length; before it, 430: #11534 added 8: G1-RPC1..2 and G199-1..6, the RPC adapter, migration 199 and verify/199's ordered LIKE; before it, 422:
+# 541 rows today (the review of #14597 added 23: G1-APS34..APS52, APE10..APE12, APR10, and re-anchored ISO22, ISO24, ISO36, ISO47, ISO76, APS7, APS10, APS15, APS17, APS29, APR3; before it, 518: #14597 added 55: G1-APS1..APS33, APE1..APE9, APR1..APR9, the approved push from a private copy; deleted 3 whose guard is gone or has an APS row now, G1-ISO4, ISO5, ISO37; and re-anchored X9, RG3, HD2..HD4, HD11, HD12 and 27 ISO rows, of which HD11, ISO38 and ISO39 hold the same property in its new place; before it, 466: #14595 added 26: G1-WR1..WR26, a workflow start bound to its commit, and re-anchored C11, GD11, 8e, D2d, DB3, GR3; before it, 440: #11534 PR 1 added 8: G1-CAP5..CAP7, G1-C14 and G1-PC3..PC6, the session slot reservation and the input caps, and re-anchored CAP3, CAP4, C12, GD18, LO7; before it, 432: review of #13848 added 1: G1-K10, the all-zero key; #11637 PR-3b1 added 1: G1-K9, the injected key length; before it, 430: #11534 added 8: G1-RPC1..2 and G199-1..6, the RPC adapter, migration 199 and verify/199's ordered LIKE; before it, 422:
 # the test-design seat added G1-VC5 and G1-CV23; before it, 420: the review's CTO F54-F57/F60 rulings re-anchored G198-ST1, ST2, G2-2, replaced G2-3 (no tool-name argument
 # any more) and added 7: G198-ST3, ST4, PS1 and G1-VC1..VC4; before it, 413: CTO F52 retired 6: G1-CV5..CV9 and G1-CV15, with the generic REST path and query validators, and added 7:
 # G1-CV16..CV22, the VEND_REST_ENDPOINTS allowlist; before it, 412: #11637 PR-3a task 5.3 added 15: G1-CV1..G1-CV15, the vend builder, the audit validator and the RPC-code list; before it, 397: #11637 PR-3a added 23: G198-*, migration 198's functions and Guards 1-2; before it, 374: #11637 added 1: G1-7g, the credential vend name re-tiered to gated; before it, 373: #12704 fix round 4 added 2: G1-ISO78, G1-ISO79 on the isolated runner; before it, 371: #12597 added 15: G1-LO1..G1-LO15, the legacy runner's Owner check (review added LO11..LO15 and re-anchored LO4, LO7, LO10, G1-7e, G1-7f, G1-GR4, G1-GR5); before it, 356 (the 9b isolated-push change deleted 2 and added 38: G1-ISO1..ISO25, G1-WH1..WH10, G1-GD29, G1-GD30 and the ISO7b equivalent; review round 1 added 34: G1-ISO26..ISO57, G1-WH11, G1-WH12; review round 2 added 23: G1-ISO58..ISO77, G1-WH13..WH15, with G1-ISO27 and G1-HD8 re-anchored); the floor is the count. The verdict classes are pinned too (below, full run only).)
-MIN_MUTANTS=518
+MIN_MUTANTS=541
 TOTAL="$(jq 'length' "$MUTANTS")"
 if [ "$TOTAL" -lt "$MIN_MUTANTS" ]; then printf 'HALT: mutant table has %s rows, floor %s: a truncated table is vacuous\n' "$TOTAL" "$MIN_MUTANTS"; exit 1; fi
 if [ "$TOTAL" != "$DECLARED_TOTAL" ]; then printf 'HALT: mutant table has %s rows but DECLARED_TOTAL is %s — rows arms cannot tile an unaccounted table\n' "$TOTAL" "$DECLARED_TOTAL" >&2; exit 2; fi
@@ -1392,7 +1423,7 @@ if [ "$actual_eq_ids" != "$expected_eq_ids" ] || [ "$actual_resid_ids" != "$expe
   exit 2
 fi
 MUST_KILL_ROWS=$((DECLARED_TOTAL - ${#EQUIVALENT_IDS[@]} - ${#RESIDUAL_IDS[@]}))
-if [ "$MUST_KILL_ROWS" != 512 ]; then printf 'HALT: must-kill census is %s, expected 512\n' "$MUST_KILL_ROWS" >&2; exit 2; fi
+if [ "$MUST_KILL_ROWS" != 535 ]; then printf 'HALT: must-kill census is %s, expected 535\n' "$MUST_KILL_ROWS" >&2; exit 2; fi
 declare -A IS_EQUIVALENT_ROW=() IS_RESIDUAL_ROW=()
 for class_id in "${EQUIVALENT_IDS[@]}"; do IS_EQUIVALENT_ROW["$class_id"]=1; done
 for class_id in "${RESIDUAL_IDS[@]}"; do IS_RESIDUAL_ROW["$class_id"]=1; done
@@ -1428,7 +1459,7 @@ declare -A FLOOR=(
   ["test/approval/execution-grant-handlers.test.ts"]=10
   ["test/server/ws-handler-approval.test.ts"]=75
   ["test/build-allowed-tools-census.test.ts"]=47
-  ["test/github-tools-push-grant.test.ts"]=22
+  ["test/github-tools-push-grant.test.ts"]=25
   ["test/push-branch-pinned.test.ts"]=4
   ["test/approval/gate-deps.test.ts"]=46
   ["test/approval/approval-ops-real-sink.test.ts"]=13
@@ -1437,21 +1468,25 @@ declare -A FLOOR=(
   ["test/approval/builder-grants-required.test.ts"]=14
   ["test/account-delete.test.ts"]=55
   ["test/approval/permission-callback-gated-branch.test.ts"]=3
-  ["test/cc-dispatcher-real-factory.test.ts"]=106
+  ["test/cc-dispatcher-real-factory.test.ts"]=190
   ["test/cc-github-push.test.ts"]=61
-  ["test/push-branch-hardened.test.ts"]=80
+  ["test/push-branch-hardened.test.ts"]=93
   ["test/git-auth-hardened-env.test.ts"]=66
   ["test/git-auth-hardened.test.ts"]=10
   ["test/git-isolated-push-dir.test.ts"]=59
-  ["test/approved-push-copy.test.ts"]=23  # #14597: rows G1-APS1..5, 15, 23 and ISO38
-  ["test/approved-push-store.test.ts"]=33  # #14597: rows G1-APS7..11, 16, 29, 30 and ISO39..41, ISO73
+  ["test/approved-push-copy.test.ts"]=26  # #14597: rows G1-APS1..5, 15, 23, 37, 42 and ISO38
+  ["test/approved-push-store.test.ts"]=41  # #14597: rows G1-APS7..11, 16, 29, 30, 34, 36, 39..41, 43 and ISO39..41, ISO73
   ["test/approved-push-runs.test.ts"]=23  # #14597: rows G1-APS22, 27a, 27b, 31, 32, APE4, APE6, APR8
   ["test/approved-push-reaper.test.ts"]=9  # #14597: rows G1-APR1..4
   ["test/cc-dispatcher-checkpoint-on-disconnect.test.ts"]=12  # #14597: rows G1-APE2, APE3
   ["test/abort-workspace-member-sessions.test.ts"]=14  # #14597: rows G1-APE5, APE9
-  ["test/server-index-boot-pin-line.test.ts"]=1  # #14597: rows G1-APS33, APE8 (one test drives the whole boot and shutdown)
-  ["test/workspace-tenant-artifacts-reap.test.ts"]=11  # #14597: rows G1-APR5..7
+  ["test/server-index-boot-pin-line.test.ts"]=1  # #14597: rows G1-APS33, 52, APE8 (one test drives the whole boot and shutdown)
+  ["test/workspace-tenant-artifacts-reap.test.ts"]=11  # #14597: rows G1-APR5..7, APR10
   ["test/ci-deploy-marker-literal-parity.test.ts"]=8  # #14597: row G1-APR9
+  ["test/approved-push-remove.test.ts"]=5  # #14597: row G1-APS49
+  ["test/census-git-push-sites.test.ts"]=12  # #14597: row G1-APS38
+  ["test/server/member-rpc-caller-override-wrapper.test.ts"]=8  # #14597: rows G1-APE10, APE11
+  ["test/server/transfer-ownership-wrapper.test.ts"]=7  # #14597: row G1-APE12
   ["test/approval/workspace-head.test.ts"]=42
   ["test/server/inngest/cron-safe-commit.test.ts"]=96
   ["test/approval/rpc-client.test.ts"]=5  # #11534: rows G1-RPC1..2 (AC-A16 adapter); +2 H13 fresh-object and prototype tests
@@ -1535,7 +1570,7 @@ RANGE_MUST_KILL_EXPECT=$((RANGE_SELECTED_EXPECT - RANGE_EQUIV_EXPECT - RANGE_RES
 if [ "$ROWS_HI" = 0 ]; then EXPECTED_ROWS=$DECLARED_TOTAL; else EXPECTED_ROWS=$((ROWS_HI - ROWS_LO + 1)); fi
 if [ "$RANGE_SELECTED_EXPECT" != "$EXPECTED_ROWS" ]; then printf 'HALT: parsed rows bounds expect %s rows but ordinal intersection found %s\n' "$EXPECTED_ROWS" "$RANGE_SELECTED_EXPECT" >&2; exit 2; fi
 CHECKS_BEFORE_MUTANTS=$CHECKED
-MIN_UNCONDITIONAL_CHECKS=593
+MIN_UNCONDITIONAL_CHECKS=620
 if [ "$CHECKS_BEFORE_MUTANTS" -lt "$MIN_UNCONDITIONAL_CHECKS" ]; then
   printf '[FATAL] unconditional assertion base: only %s checks ran before the mutant loop, floor %s: the control base is vacuous\n' "$CHECKS_BEFORE_MUTANTS" "$MIN_UNCONDITIONAL_CHECKS" >&2
   exit 1
@@ -1644,7 +1679,7 @@ if [ "$_seen_rows_flag" = 1 ]; then
 else
   EXPECT_EQUIV=4
   EXPECT_RESID=2
-  MIN_KILLED=512
+  MIN_KILLED=535
   if [ "$SURVIVED_EQ" != "$EXPECT_EQUIV" ] || [ "$SURVIVED_RES" != "$EXPECT_RESID" ] || [ "$KILLED" -lt "$MIN_KILLED" ]; then
     printf '[FATAL] verdict classes: killed=%s (floor %s) equivalent=%s (expected %s) residual=%s (expected %s)\n' "$KILLED" "$MIN_KILLED" "$SURVIVED_EQ" "$EXPECT_EQUIV" "$SURVIVED_RES" "$EXPECT_RESID" >&2
     exit 1
@@ -1652,8 +1687,8 @@ else
 fi
 
 # Anti-vacuity: the floor is a literal directly above its `if`, and reported by printf + exit, never through ok/bad.
-# 1113 = 593 checks before the mutant loop (19 harness + 61 control files + 512 rows with a named detector + harness row b;
-# a rows arm prints it as unconditional-check-base=593) + 518 mutants + 2 after the loop
+# 1163 = 620 checks before the mutant loop (19 harness + 65 control files + 535 rows with a named detector + harness row b;
+# a rows arm prints it as unconditional-check-base=620) + 541 mutants + 2 after the loop
 # (tracked-status, harness row c). Rows arms enforce that base as MIN_UNCONDITIONAL_CHECKS and then exact range accounting below.
 # Keep MIN_CHECKS directly above a standalone `if` inside the unflagged branch: guard-vacuity-floor slices
 # that pair into an executable mutant, while an `elif` or separated threshold is unconstructible.
@@ -1665,7 +1700,7 @@ if [ "$_seen_rows_flag" = 1 ]; then
     exit 1
   fi
 else
-  MIN_CHECKS=1113
+  MIN_CHECKS=1163
   if [ "$CHECKED" -lt "$MIN_CHECKS" ]; then
     printf '[FATAL] assertion floor: only %s assertions ran, floor %s: the battery is vacuous\n' "$CHECKED" "$MIN_CHECKS" >&2
     exit 1

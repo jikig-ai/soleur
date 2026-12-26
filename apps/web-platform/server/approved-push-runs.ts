@@ -28,11 +28,11 @@ export const APPROVED_PUSH_LIMITS = {
   maxBytes: 2 * GIB,
   /** Directory entries read. */
   maxEntries: 250_000,
-  /** Objects announced by the copied packs plus loose files. The largest count measured in the product image; see ADR-309. */
+  /** Objects announced by the copied packs plus loose files. Just under the largest count measured in the product image; see ADR-309. */
   maxObjects: 740_000,
   /** Free space that must remain, counted against what every running copy still has to import. */
   freeReserveBytes: GIB,
-  /** How often the free space is read during a copy. */
+  /** How often the free space is read during a copy, in bytes of disk space (a small file counts as a whole block). */
   checkpointBytes: 64 * MIB,
   /** `prlimit --data` of every git child that has no token. */
   childDataBytes: 512 * MIB,
@@ -42,6 +42,8 @@ export const APPROVED_PUSH_LIMITS = {
   prepareMs: 240_000,
   /** The installation token request. */
   mintMs: 60_000,
+  /** The push child. */
+  pushMs: 120_000,
   /** The wait for a place. */
   queueMs: 300_000,
   /** After SIGKILL, how long a child is waited for. */
@@ -243,17 +245,16 @@ class Run {
     serveQueue();
   }
 
-  /** The bytes this run has copied and still has to write once more in the import. */
+  /** The bytes this run may still write in its import. */
   promise(bytes: number): void {
     this.promised = bytes;
   }
 
   /** One deadline for everything from the copy to the repository check; it names the stage it fired in. */
-  startPreparation(ms: number = APPROVED_PUSH_LIMITS.prepareMs): void {
-    this.stopPreparation();
+  startPreparation(): void {
     this.deadline = setTimeout(() => {
       this.controller.abort(new ApprovedPushRefusal("prepare_timeout", undefined, this.phase));
-    }, ms);
+    }, APPROVED_PUSH_LIMITS.prepareMs);
   }
   stopPreparation(): void {
     clearTimeout(this.deadline);
@@ -348,7 +349,7 @@ export async function waitForApprovedPushRuns(m: ApprovedPushMatch, maxMs: numbe
   }
 }
 
-/** Every live run, for the wait at shutdown. */
+/** Every live run, for the reaper and the wait at shutdown. */
 export function liveApprovedPushRuns(): readonly ApprovedPushRun[] {
   return [...state.runs.values()];
 }
@@ -358,11 +359,7 @@ export function isApprovedPushRunLive(id: string): boolean {
   return state.runs.has(id);
 }
 
-export function approvedPushRunsForReaper(): readonly { readonly id: string; readonly startedAt: number }[] {
-  return [...state.runs.values()].map(({ id, startedAt }) => ({ id, startedAt }));
-}
-
-/** Bytes that all running copies still have to write in their import. */
+/** Bytes that all running copies may still write in their import. */
 export function promisedApprovedPushBytes(): number {
   let sum = 0;
   for (const r of state.runs.values()) sum += r.promisedBytes;

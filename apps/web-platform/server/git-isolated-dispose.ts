@@ -1,6 +1,6 @@
-// The best-effort `dispose()` of an isolated git directory, shared by the approved cc push (server/push-branch.ts), the
+// The best-effort `dispose()` of an isolated git directory, shared by the
 // KB sync (server/kb-sync-publish.ts, server/session-sync.ts), the self-heal (server/workspace-sync.ts) and the held-count
-// refresh (server/kb-sync-held-refresh.ts). A leaf that imports neither
+// refresh (server/kb-sync-held-refresh.ts). The approved push (server/push-branch.ts) shares only the report. A leaf that imports neither
 // push-branch.ts nor kb-sync-publish.ts, so the pull modules dispose without reaching either (#12718, ruling D25(4)).
 import type { IsolatedPushDirHandle } from "./git-isolated-push-dir";
 import { reportSilentFallback } from "./observability";

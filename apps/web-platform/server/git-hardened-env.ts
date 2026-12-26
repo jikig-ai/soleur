@@ -34,7 +34,7 @@
  * sealed form does not: everything it sends is in its own directory before a token exists. The object store counts as writable
  * by the agent (ADR-309, addendum 2026-12-26). `remote.*.pushurl` does not matter in either form: the push names a literal URL
  * and the server-written config has no remotes.
- * Opt-in: callers that do not set `hardened` keep their exact legacy argv and environment.
+ * Opt-in: callers that set neither `hardened` nor `sealed` keep their exact legacy argv and environment.
  */
 
 import { basename, dirname, isAbsolute, join, normalize, sep } from "node:path";
@@ -270,9 +270,9 @@ export function approvedPushRunName(workspaceId: string, runId: string): string 
   return `run-${ws}-${run}`;
 }
 
-const RUN_ENTRY = new RegExp(`^run-(${UUID})-(${UUID})(?:\\.orphaned-\\d{10,16})?$`);
+const RUN_ENTRY = new RegExp(`^run-(${UUID})-(${UUID})(?:\\.orphaned-\\d{10,16})*$`);
 
-/** The inverse of {@link approvedPushRunName}, also for a directory that a failed removal set aside (`.orphaned-<ms>`). */
+/** The inverse of {@link approvedPushRunName}, also for a directory that failed removals set aside (`.orphaned-<ms>`, once for each). */
 export function parseApprovedPushRunName(name: string): { readonly workspaceId: string; readonly runId: string } | undefined {
   const m = RUN_ENTRY.exec(name);
   return m?.[1] && m[2] ? { workspaceId: m[1], runId: m[2] } : undefined;

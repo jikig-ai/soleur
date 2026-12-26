@@ -24,6 +24,7 @@ import { hardenReadResult } from "./github-read-sanitize";
 import { SAFE_SEGMENT_RE } from "./resolve-protected-branches";
 import { triggerWorkflow, type RateLimiter, type TriggerOutcome } from "./trigger-workflow";
 import { resolveWorkflowRefCommit } from "./workflow-ref";
+import type { ApprovedPushEndedBy } from "./approved-push-runs";
 import { pushBranch, type ApprovedPushContext } from "./push-branch";
 import {
   APPROVAL_ABORTED_SPENT_DENY,
@@ -104,9 +105,9 @@ export type BuildGithubPushBranchToolOpts = ApprovedPushToolOpts | LegacyPushToo
 export const PUSH_FAILED_APPROVAL_SPENT =
   "The Owner's approval for this push is spent. A retry needs a new Owner approval. The branch may or may not have been pushed: tell the user the push failed and why, and ask them to check the remote branch before you ask for a new approval.";
 
-/** Appended (strict cc path only) to every failure before the push child started. Static, like the one above. */
+/** Appended (strict cc path only) to every failure before the push child started, an ended run included. Static, like the one above. */
 export const PUSH_NOT_STARTED_APPROVAL_SPENT =
-  "Nothing was pushed. The Owner's approval for this push is spent, although the card still says this was released to you. Tell the user both in plain words. Another push needs a new approval.";
+  "Nothing was pushed. The Owner's approval for this push is spent, although the card still says this was released to you. Tell the user both in plain words. Another push needs a new approval. Do not call this tool again unless the user asks.";
 
 /** The soleur_platform FQN of the approval-gated push tool (the gate, the tier map and the cc registrar key on it). */
 export const GITHUB_PUSH_BRANCH_TOOL_FQN = GITHUB_PUSH_BRANCH_TOOL;
@@ -166,10 +167,18 @@ const wrapGithubRead = <T>(errorPrefix: string, fn: () => Promise<T>): Promise<T
 
 /** What the handler reads from an `ApprovedPushEndedError` (matched by name, like the other two errors of `push-branch.ts`). */
 interface EndedPush {
-  readonly endedBy: string;
+  readonly endedBy: ApprovedPushEndedBy;
   readonly phase: string;
   readonly closeReason?: string;
 }
+
+/** What the user can recognise as the reason. The other causes say nothing: the user would not see the text, or cannot act on it. */
+const ENDED_BECAUSE: Partial<Record<ApprovedPushEndedBy, string>> = {
+  stop: ", because the user pressed Stop",
+  repo_disconnected: ", because the repository was disconnected from this workspace",
+  member_change: ", because the user's access to this workspace changed",
+  lease_lost: ", because this session lost its hold on the workspace",
+};
 
 /** Exactly the fields of the context: the other options never reach `pushBranch` twice. */
 function approvedContext({ userId, conversationId, workspaceId, checkRepo }: ApprovedPushToolOpts): ApprovedPushContext {
@@ -239,14 +248,13 @@ export function buildGithubPushBranchTool(opts: BuildGithubPushBranchToolOpts): 
         }
       }, /* pretty */ false);
       if (ended) {
-        // Stop, a session end, an erasure, ...: the same answer as an abort in the gate, and the one event that names the cause.
+        // Stop, a session end, an erasure, ...: one event names the cause. It carries no id, not even a hash (Article 30, PA-38).
         const { endedBy, phase, closeReason } = ended;
         reportApprovalOp("consumedAborted", null, {
           toolName,
-          workspaceId: opts.workspaceId,
           extra: { path: "handler", ended_by: endedBy, phase, ...(closeReason ? { close_reason: closeReason } : {}) },
         });
-        return errorText(APPROVAL_ABORTED_SPENT_DENY);
+        return errorText(`The push was stopped before it started${ENDED_BECAUSE[endedBy] ?? ""}. ${PUSH_NOT_STARTED_APPROVAL_SPENT}`);
       }
       if (commitUnavailable) {
         reportGrantRefused(toolName, "commit_unavailable");

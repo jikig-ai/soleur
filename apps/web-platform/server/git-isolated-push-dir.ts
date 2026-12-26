@@ -45,8 +45,6 @@ import { ISOLATED_PUSH_DIR_BRAND, isSafeGitPath, type IsolatedPushDir } from "./
 import { isInertSandboxAlternatesAnchor } from "./host-git";
 import { kernelRealpathSync } from "./kernel-realpath.mjs";
 
-export { agentWritableRoots };
-
 export type IsolatedPushDirReason =
   | "git_dir_not_plain"
   | "object_store_redirect"

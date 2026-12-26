@@ -3,11 +3,11 @@
  * stores from one of them. Shared by the two creators of a server-owned git directory: `git-isolated-push-dir.ts` (knowledge-base
  * sync) and `approved-push-store.ts` (approved push). It only answers; each creator throws its own refusal.
  */
-import { realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, sep } from "node:path";
 
 import { AGENT_SESSION_TMP_ROOT } from "./agent-session-tmp";
 import { isUnder } from "./git-hardened-env";
+import { kernelRealpathSync } from "./kernel-realpath.mjs";
 import { WORKTREE_ROOT_DEFAULT } from "./worktree-root-default";
 
 const WORKSPACES_ROOT_DEFAULT = "/workspaces";
@@ -16,12 +16,12 @@ const WORKSPACES_ROOT_DEFAULT = "/workspaces";
  * Resolve through symlinks: the path itself when it exists, else its deepest existing ancestor plus the missing tail (a missing
  * leaf under a symlinked directory still lands where the link points, and the agent could create it).
  */
-export function resolveIfExists(p: string): string {
+function resolveIfExists(p: string): string {
   const tail: string[] = [];
   let probe = p;
   for (;;) {
     try {
-      return tail.length === 0 ? realpathSync(probe) : join(realpathSync(probe), ...tail.reverse());
+      return tail.length === 0 ? kernelRealpathSync(probe) : join(kernelRealpathSync(probe), ...tail.reverse());
     } catch {
       const parent = dirname(probe);
       if (parent === probe) return p;

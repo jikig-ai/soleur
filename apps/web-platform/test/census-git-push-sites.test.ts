@@ -616,6 +616,21 @@ describe("census: gitWithInstallationAuth calls, push-verb tokens and the KB pul
     expect(argv.filter((s) => s.startsWith("server/connected-repo-git.ts "))).toEqual([]);
   });
 
+  test("pushBranch has one caller, the push tool: no other production file imports, re-exports or calls it (#14597)", () => {
+    const uses: string[] = [];
+    for (const abs of walk(APP, SKIP_DIRS)) {
+      const file = relative(APP, abs);
+      const src = readFileSync(abs, "utf8");
+      if (file === "server/push-branch.ts" || !src.includes("push-branch")) continue; // the AST below decides; this only skips the parse
+      for (const h of censusSource(src, file, "pushBranch", ["server/push-branch"])) if (h.kind === "id") uses.push(`${file} ${h.role}`);
+      // A namespace, dynamic or whole-module edge would reach it without naming it.
+      for (const h of censusSource(src, file, "pushBranch", ["server/push-branch"])) {
+        if (h.kind === "edge" && !["import", "type-import"].includes(h.role)) uses.push(`${file} edge:${h.role}`);
+      }
+    }
+    expect(uses.sort()).toEqual(["server/github-tools.ts call", "server/github-tools.ts import"]);
+  });
+
   test("no non-test file outside server/ can reach gitWithInstallationAuth (D19(2))", () => {
     const edges: string[] = [];
     for (const abs of walk(APP, new Set([...SKIP_DIRS, "server"]))) {

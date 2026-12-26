@@ -8,6 +8,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join, resolve } from "path";
+import { __resetApprovedPushRunsForTests } from "../server/approved-push-runs";
 
 const ID = "abcdef01-2222-4333-8444-5555555555ab";
 const OTHER = "abcdef01-2222-4333-8444-5555555555ac";
@@ -47,6 +48,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  __resetApprovedPushRunsForTests();
   vi.resetModules();
   for (const [k, v] of [
     ["WORKSPACES_ROOT", saved.ws],
@@ -144,7 +146,7 @@ describe("reapWorkspaceTenantArtifacts", () => {
     const seedRun = (name: string) => seedDir(join(wtRoot, ".soleur-push", name));
 
     test("removes every `run-<id>-*` of this workspace, also one that was set aside; leaves another workspace's and a lookalike", async () => {
-      const gone = [seedRun(`run-${ID}-${EXPORT_UUID}`), seedRun(`run-${ID}-${RUN2}`), seedRun(`run-${ID}-${RUN2}.orphaned-1764633600000`)];
+      const gone = [seedRun(`run-${ID}-${EXPORT_UUID}`), seedRun(`run-${ID}-${RUN2}`), seedRun(`run-${ID}-${RUN2}.orphaned-1764633600000`), seedRun(`run-${ID}-${RUN2}.orphaned-1764633600000.orphaned-1764633600999`)];
       const kept = [seedRun(`run-${OTHER}-${EXPORT_UUID}`), seedRun(`run-${ID}-notauuid`)];
       const { reapWorkspaceTenantArtifacts } = await import("../server/workspace");
       await reapWorkspaceTenantArtifacts(ID);

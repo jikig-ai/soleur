@@ -22,8 +22,13 @@ const h = vi.hoisted(() => ({
   logWarn: vi.fn(),
   startPushReaper: vi.fn(),
   stopPushReaper: vi.fn(),
-  finishPushShutdown: vi.fn(async () => {
+  // Settles only when the test calls it, so the order does not depend on how long the steps before the wait take.
+  releasePushDirs: () => {},
+  finishPushShutdown: vi.fn(() => {
     h.order.push("finishApprovedPushShutdown");
+    return new Promise<void>((resolve) => {
+      h.releasePushDirs = resolve;
+    });
   }),
   installCrashHandlers: vi.fn((_opts?: { onFatal?: () => void }) => {}),
   denyFlush: vi.fn(() => {
@@ -112,6 +117,12 @@ vi.mock("../server/approved-push-reaper", () => ({
   startApprovedPushReaper: h.startPushReaper,
   stopApprovedPushReaper: h.stopPushReaper,
   finishApprovedPushShutdown: h.finishPushShutdown,
+}));
+// The last step before the wait for the push directories.
+vi.mock("../server/kb-semantic-service", () => ({
+  disposeHostedKbSemanticRuntime: vi.fn(async () => {
+    h.order.push("disposeKbSemantic");
+  }),
 }));
 vi.mock("../server/api-messages", () => ({ handleConversationMessages: vi.fn() }));
 // The real egress-forwarder's boot reaper scans /proc and deletes token
@@ -237,13 +248,16 @@ describe("server/index.ts boot — git-data host-key pin line (#7226 AC16)", () 
       expect(h.stopClock).toHaveBeenCalledTimes(1);
       // #12288 — the deny reporter is flushed during the shutdown (before the final Sentry flush).
       await vi.waitFor(() => expect(h.denyFlush).toHaveBeenCalledTimes(1));
+      // The process waits for the push directories (gone, or their time is up) before the final Sentry flush.
+      await vi.waitFor(() => expect(h.order).toContain("disposeKbSemantic"));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(h.order).not.toContain("sentryFlush");
+      expect(exit).not.toHaveBeenCalled();
+      h.releasePushDirs();
       await vi.waitFor(() => expect(exit).toHaveBeenCalled());
       // The deny summaries are queued BEFORE the final Sentry flush, or they are lost with the process.
       expect(h.order.indexOf("denyFlush")).toBeGreaterThan(-1);
       expect(h.order.indexOf("denyFlush")).toBeLessThan(h.order.indexOf("sentryFlush"));
-
-      // The directories are gone, or their time is up, before the final Sentry flush.
-      expect(h.order.indexOf("finishApprovedPushShutdown")).toBeLessThan(h.order.indexOf("sentryFlush"));
 
       // #14696 — saves not pushed yet are marked and paged once, before any session is aborted, and the count
       // is logged.

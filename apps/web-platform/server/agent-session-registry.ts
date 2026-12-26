@@ -473,7 +473,7 @@ export function abortAllWorkspaceMemberSessions(
  */
 export function abortAllSessionsForWorkspace(
   workspaceId: string,
-  endedBy: Extract<ApprovedPushEndedBy, "repo_disconnected" | "workspace_erased"> = "repo_disconnected",
+  endedBy: Extract<ApprovedPushEndedBy, "repo_disconnected" | "workspace_erased">,
 ): void {
   endApprovedPushRuns({ workspaceId }, { endedBy });
   for (const [key, session] of activeSessions) {

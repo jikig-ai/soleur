@@ -153,7 +153,7 @@ export interface GitExecOptions {
   /** Aborts the child (passed straight to `execFile`). */
   signal?: AbortSignal;
   /**
-   * Opt-in hardened form (#11636, ADR-309 9b, the cc push only): run from a server-created isolated bare GIT_DIR (the branded
+   * Opt-in hardened form (#11636, the knowledge-base sync; the approved push uses `sealed`): run from a server-created isolated bare GIT_DIR (the branded
    * `IsolatedPushDir` from `createIsolatedPushDir`), never against the workspace `.git`. The child gets the shared git
    * hardening args, the unscoped proxy / extra-header resets, a `https`-only transport clamp, an ALLOWLISTED environment
    * (never `process.env`), `GIT_DIR` = the isolated directory, the workspace object store as the only alternate, and

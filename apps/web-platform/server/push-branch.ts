@@ -23,13 +23,15 @@ import {
   ApprovedPushEndedError,
   ApprovedPushRefusal,
   beginApprovedPushRun,
+  type ApprovedPushPhase,
   type ApprovedPushRefusalReason,
   type ApprovedPushRun,
 } from "./approved-push-runs";
 import { prepareApprovedPushStore, removeApprovedPushRunDir } from "./approved-push-store";
 import { validateBranchFormat } from "./branch-validation";
 import type { ConnectedRepoCheck } from "./connected-repo-revalidate";
-import { PushMintError, gitWithInstallationAuth } from "./git-auth";
+import { errnoCode } from "./errno-code";
+import { PushMintError, gitWithInstallationAuth, type PushMintFailure } from "./git-auth";
 import { AGENT_AUTHOR_EMAIL, AGENT_AUTHOR_NAME } from "./agent-git-identity";
 import { reportDisposeFailed } from "./git-isolated-dispose";
 import { createChildLogger } from "./logger";
@@ -91,7 +93,8 @@ export class ApprovedCommitUnavailableError extends Error {
 
 /**
  * An approved push that failed before its git child started: nothing was pushed. The message is static text for the chat. The tool
- * handler matches it by name; any other error of an approved push means that the outcome is unknown.
+ * handler matches it by name. `ApprovedCommitUnavailableError` and `ApprovedPushEndedError` also mean that nothing was pushed; after
+ * any other error of an approved push the outcome is unknown.
  */
 export class ApprovedPushNotStartedError extends Error {
   constructor(message: string) {
@@ -114,51 +117,56 @@ const PUSH_FEATURE = "cc-push";
 /** Static, per-op Sentry messages: a Sentry group is one condition, never the shared `cc-push silent fallback` default. */
 const REFUSED_MESSAGE = "cc-push: the approved push was refused before it ran; nothing was pushed";
 const PUSH_FAILED_MESSAGE = "cc-push: the approved push failed after the Owner's approval was consumed";
+const PUSH_CUT_OFF_MESSAGE = "cc-push: the server stopped during the approved push; its outcome is unknown";
 
 const count = (n: number): string => n.toLocaleString("en-US");
 const SERVER_PROBLEM_TEXT =
   "The push could not be prepared because of a problem on the server. Ask the user whether to try once more. If it fails again, they should contact support.";
 const TOO_LARGE_FOR_TIME_TEXT =
   "Preparing the push took too long because the workspace repository is too large for it. Trying again will not help.";
-const MINT_FAILED_TEXT = "The server could not get access to GitHub for this push. The user can try again in a few minutes.";
+const UNUSABLE_GIT_DIR_TEXT =
+  "The git directory of this workspace is in a form that the server cannot push from. Trying again will not help. Tell the user to contact support.";
 const PUSH_TIMED_OUT_TEXT =
   "Git push failed: the push timed out and the branch MAY HAVE been pushed to the remote. Ask the user to check the remote branch before asking for a new approval.";
 
 /** What the chat says for a refusal. `undefined`: the approved commit is not available in the workspace (the terminal refusal). */
-function refusalText(err: ApprovedPushRefusal, overHalf: boolean): string | undefined {
-  const { reason } = err;
-  switch (reason) {
-    case "git_dir_not_plain":
-    case "object_store_redirect":
-    case "shallow_invalid":
-    case "sha_invalid":
-    case "commit_absent":
-      return undefined;
-    case "object_closure_incomplete":
-      return "The workspace repository does not hold everything the approved commit refers to, so this commit cannot be pushed. To fix it, fetch the current branch from GitHub, commit the changes again on top of it, and ask for a new approval.";
-    case "object_store_too_large":
-      return `The workspace repository is over the limits for a push from here (${APPROVED_PUSH_LIMITS.maxBytes / 1024 ** 3} GB, ${count(APPROVED_PUSH_LIMITS.maxEntries)} files or ${count(APPROVED_PUSH_LIMITS.maxObjects)} objects in its git store). If it has very many small files, running git gc in the workspace can help. If the repository itself is larger than this, trying again will not help.`;
-    case "disk_reserve":
-      return "The server is short of disk space right now. The user can try again later.";
-    case "prepare_timeout":
-      if (err.stage === "queue") return "The server is busy with other pushes. The user can try again in a few minutes.";
-      if (overHalf && err.stage !== "repo_check") return TOO_LARGE_FOR_TIME_TEXT;
-      return "Preparing the push took too long. Ask the user whether to try once more. If it fails again, they should contact support.";
-    case "object_import_failed":
-    case "setup_failed":
-    case "env_path_unsafe":
-      return SERVER_PROBLEM_TEXT;
-    case "repo_changed":
-      return "The repository connected to this workspace changed after the approval. Ask the user to check the repository connection in Settings before asking for a new approval.";
-    case "repo_unverified":
-      return "The repository connection of this workspace could not be confirmed. The user can try again in a few minutes.";
-    default: {
-      const unknown: never = reason;
-      void unknown;
-      return SERVER_PROBLEM_TEXT;
-    }
-  }
+const REFUSAL_TEXTS: Readonly<Record<Exclude<ApprovedPushRefusalReason, "prepare_timeout">, string | undefined>> = {
+  sha_invalid: undefined,
+  commit_absent: undefined,
+  git_dir_not_plain: UNUSABLE_GIT_DIR_TEXT,
+  object_store_redirect: UNUSABLE_GIT_DIR_TEXT,
+  shallow_invalid: UNUSABLE_GIT_DIR_TEXT,
+  object_closure_incomplete:
+    "The workspace repository does not hold everything the approved commit refers to, so this commit cannot be pushed. To fix it, run git fetch --refetch origin <branch> for the branch the work is based on, commit the changes again on top of it, and ask for a new approval. If the push is refused again for this reason, do not ask for another approval. Tell the user to contact support.",
+  object_store_too_large: `The workspace repository is over the limits for a push from here (${APPROVED_PUSH_LIMITS.maxBytes / 1024 ** 3} GB, ${count(APPROVED_PUSH_LIMITS.maxEntries)} files or ${count(APPROVED_PUSH_LIMITS.maxObjects)} objects in its git store). If it has very many small files, running git gc in the workspace can help. If the repository itself is larger than this, trying again will not help.`,
+  disk_reserve: "The server is short of disk space right now. The user can try again later.",
+  object_import_failed: SERVER_PROBLEM_TEXT,
+  setup_failed: SERVER_PROBLEM_TEXT,
+  env_path_unsafe: SERVER_PROBLEM_TEXT,
+  repo_changed:
+    "The repository connected to this workspace changed after this conversation started or after the approval. Do not ask for another approval in this conversation. Ask the user to check the repository connection in Settings and to start a new conversation.",
+  repo_unverified: "The repository connection of this workspace could not be confirmed. The user can try again in a few minutes.",
+};
+
+function refusalText({ reason, stage }: ApprovedPushRefusal, overHalf: boolean): string | undefined {
+  if (reason !== "prepare_timeout") return REFUSAL_TEXTS[reason];
+  if (stage === "queue") return "The server is busy with other pushes. The user can try again in a few minutes.";
+  if (overHalf && stage !== "repo_check") return TOO_LARGE_FOR_TIME_TEXT;
+  return "Preparing the push took too long. Ask the user whether to try once more. If it fails again, they should contact support.";
 }
+
+/** What the chat says when the token request failed. */
+function mintFailedText(reason: PushMintFailure): string {
+  // GitHub answers so for an installation that was removed or suspended: waiting does not help, the user has to look.
+  if (reason === "http_403" || reason === "http_404") {
+    return "GitHub refused the server access to this repository. Ask the user to check the GitHub connection in Settings before asking for a new approval.";
+  }
+  if (reason === "http_401") return SERVER_PROBLEM_TEXT; // the server's own key was refused
+  return "The server could not get access to GitHub for this push. The user can try again in a few minutes.";
+}
+
+/** `input_invalid`: a branch name or a force flag that is never pushed. It has its own text and no run. */
+type RefusalReason = ApprovedPushRefusalReason | "input_invalid";
 
 /** Only closed words travel: anything else (a path, a message) becomes `other`. */
 const closedWord = (s: string): string => (/^[A-Za-z0-9_:-]{1,40}$/.test(s) ? s : "other");
@@ -167,7 +175,7 @@ const closedWord = (s: string): string => (/^[A-Za-z0-9_:-]{1,40}$/.test(s) ? s 
  * The ONE place a refusal is reported: a closed `reason` (tag, extra and fingerprint, so each has its own Sentry issue), never the
  * Error (#8629 class), no path, no sha.
  */
-function reportRefusal(reason: ApprovedPushRefusalReason, stage?: string, detail?: string): void {
+function reportRefusal(reason: RefusalReason, stage?: ApprovedPushPhase, detail?: string): void {
   const op = "isolated-dir-refused";
   const facts = { reason, ...(stage ? { stage } : {}) };
   reportSilentFallback(null, {
@@ -186,7 +194,7 @@ function reportPushFailed(failureClass: PushFailureClass, cause?: string): void 
   reportSilentFallback(null, {
     feature: PUSH_FEATURE,
     op,
-    message: PUSH_FAILED_MESSAGE,
+    message: failureClass === "shutdown" ? PUSH_CUT_OFF_MESSAGE : PUSH_FAILED_MESSAGE,
     tags: { class: failureClass },
     extra: { class: failureClass, ...(cause ? { cause } : {}) },
     fingerprint: [PUSH_FEATURE, op, failureClass],
@@ -271,7 +279,7 @@ const OBJECT_BUCKETS = [[1_000, "lt_1k"], [10_000, "lt_10k"], [100_000, "lt_100k
 
 interface PushOutcome {
   readonly outcome: "pushed" | "refused" | "ended" | "shutdown" | "push_failed";
-  readonly reason?: ApprovedPushRefusalReason | "input_invalid";
+  readonly reason?: RefusalReason;
   readonly class?: PushFailureClass;
   readonly detail?: string;
   readonly stage?: string;
@@ -337,31 +345,31 @@ async function assertRepoStillConnected(run: ApprovedPushRun, checkRepo: Approve
     : new ApprovedPushRefusal("repo_unverified", check.cause);
 }
 
+const endedOutcome = ({ endedBy, closeReason, phase }: ApprovedPushEndedError): PushOutcome => ({
+  outcome: endedBy === "shutdown" ? "shutdown" : "ended",
+  ended_by: endedBy,
+  close_reason: closeReason,
+  stage: phase,
+});
+
 /** A failure before the git child started: reported once, and turned into the static error for the chat. */
 function settleNotStarted(err: unknown, run: ApprovedPushRun | undefined): { readonly outcome: PushOutcome; readonly error: Error } {
   const failure = run ? run.failure(err) : err;
   const at = run?.phase;
-  if (failure instanceof ApprovedPushEndedError) {
-    const { endedBy, phase, closeReason } = failure;
-    const outcome = endedBy === "shutdown" ? "shutdown" : "ended";
-    return { outcome: { outcome, ended_by: endedBy, close_reason: closeReason, stage: phase }, error: failure };
-  }
+  if (failure instanceof ApprovedPushEndedError) return { outcome: endedOutcome(failure), error: failure };
   if (failure instanceof PushMintError) {
     reportPushFailed("mint_failed", failure.reason);
     return {
       outcome: { outcome: "push_failed", class: "mint_failed", detail: failure.reason, stage: at },
-      error: new ApprovedPushNotStartedError(MINT_FAILED_TEXT),
+      error: new ApprovedPushNotStartedError(mintFailedText(failure.reason)),
     };
   }
-  const code = (failure as { code?: unknown } | null | undefined)?.code;
-  const refusal =
-    failure instanceof ApprovedPushRefusal ? failure : new ApprovedPushRefusal("setup_failed", typeof code === "string" ? code : "unknown");
-  // Only a timeout is told apart by its stage: every other reason already says where it comes from.
-  const stage = refusal.reason === "prepare_timeout" ? (refusal.stage ?? at) : undefined;
-  reportRefusal(refusal.reason, stage, refusal.detail);
+  const refusal = failure instanceof ApprovedPushRefusal ? failure : new ApprovedPushRefusal("setup_failed", errnoCode(failure) ?? "unknown");
+  // Only a timeout has a stage: every other reason already says where it comes from.
+  reportRefusal(refusal.reason, refusal.stage, refusal.detail);
   const text = refusalText(refusal, run?.overHalf ?? false);
   return {
-    outcome: { outcome: "refused", reason: refusal.reason, detail: refusal.detail, stage: stage ?? at },
+    outcome: { outcome: "refused", reason: refusal.reason, detail: refusal.detail, stage: refusal.stage ?? at },
     error: text === undefined ? new ApprovedCommitUnavailableError("The approved commit is not available") : new ApprovedPushNotStartedError(text),
   };
 }
@@ -370,10 +378,13 @@ function settleNotStarted(err: unknown, run: ApprovedPushRun | undefined): { rea
 function settleStarted(err: unknown, names: PushFailureNames, reported: boolean): { readonly outcome: PushOutcome; readonly error: Error } {
   const rawStderr = (err as { stderr?: Buffer })?.stderr?.toString() ?? "";
   const failureClass = classifyPushFailure(err, rawStderr, names);
-  if (!reported) reportPushFailed(failureClass);
+  // `other` includes a child that could not start: its errno or exit code is then the only clue.
+  const code = (err as { code?: unknown } | null | undefined)?.code;
+  const cause = failureClass === "other" && (typeof code === "string" || typeof code === "number") ? closedWord(String(code)) : undefined;
+  if (!reported) reportPushFailed(failureClass, cause);
   const text = (rawStderr || (err as Error).message).replace(/\/[^\s:]+/g, "<path>");
   return {
-    outcome: { outcome: "push_failed", class: failureClass, stage: "push" },
+    outcome: { outcome: "push_failed", class: failureClass, detail: cause, stage: "push" },
     error: new Error(failureClass === "timeout" ? PUSH_TIMED_OUT_TEXT : `Git push failed: ${text}`),
   };
 }
@@ -393,6 +404,7 @@ async function pushApproved(options: PushBranchOptions, approved: ApprovedPushCo
     try {
       validatePushTarget(options);
     } catch (err) {
+      reportRefusal("input_invalid");
       outcome = { outcome: "refused", reason: "input_invalid" };
       throw new ApprovedPushNotStartedError((err as Error).message); // our own text; it names at most the branch the caller asked for
     }
@@ -403,7 +415,8 @@ async function pushApproved(options: PushBranchOptions, approved: ApprovedPushCo
         if (printed) return;
         printed = true;
         if (current.pushStarted) reportPushFailed("shutdown");
-        writeOutcome({ outcome: "shutdown", ended_by: "shutdown", stage: current.phase }, current);
+        // A run that something else ended just before keeps that cause; a started push has none.
+        writeOutcome(current.ended ? endedOutcome(current.ended) : { outcome: "shutdown", ended_by: "shutdown", stage: current.phase }, current);
       };
       await current.waitForPlace();
       current.startPreparation();
@@ -414,7 +427,7 @@ async function pushApproved(options: PushBranchOptions, approved: ApprovedPushCo
       await gitWithInstallationAuth(
         ["push", `https://github.com/${owner}/${repo}.git`, `${store.commitSha}:refs/heads/${branch}`],
         installationId,
-        { timeout: 120_000, sealed: { store, signal: current.signal, onStart: () => current.markPushStarted() } },
+        { timeout: APPROVED_PUSH_LIMITS.pushMs, sealed: { store, signal: current.signal, onStart: () => current.markPushStarted() } },
       );
       outcome = { outcome: "pushed" };
       return { branch, pushed: true };

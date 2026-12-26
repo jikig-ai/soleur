@@ -1470,6 +1470,16 @@ describe("realSdkQueryFactory — cc-soleur-go SDK binding", () => {
       // #14597: the ids an end event matches on, and a repository check of its own (not the read tools' shared one).
       const { approved } = mockPushBranch.mock.calls[0][0] as { approved: Record<string, unknown> & { checkRepo: () => Promise<unknown> } };
       expect(approved).toEqual({ userId: "user-1", conversationId: "conv-1", workspaceId: TEAM, checkRepo: expect.any(Function) });
+      // The check reads the connection of this user in this workspace, and answers what it read.
+      mockReadCurrentRepoUrlResult.mockClear();
+      mockResolveInstallationId.mockClear();
+      expect(await approved.checkRepo()).toEqual({ verdict: "current" });
+      expect(mockReadCurrentRepoUrlResult.mock.calls.map((c) => c.slice(0, 2))).toEqual([["user-1", TEAM]]);
+      expect(mockResolveInstallationId.mock.calls.map((c) => c.slice(0, 2))).toEqual([["user-1", TEAM]]);
+      mockReadCurrentRepoUrlResult.mockResolvedValueOnce({ url: "https://github.com/acme/another-repo", degraded: false });
+      expect(await approved.checkRepo()).toEqual({ verdict: "changed" });
+      mockResolveInstallationId.mockResolvedValueOnce(111);
+      expect(await approved.checkRepo()).toEqual({ verdict: "changed" });
     });
 
     it("a lost write lease ends an approved push of this conversation that has not started; the Query being built does not (#14597)", async () => {

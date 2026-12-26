@@ -7,11 +7,11 @@ import {
   ApprovedPushEndedError,
   ApprovedPushRefusal,
   __resetApprovedPushRunsForTests,
-  approvedPushRunsForReaper,
   beginApprovedPushRun,
   beginApprovedPushShutdown,
   endApprovedPushRuns,
   isApprovedPushRunLive,
+  liveApprovedPushRuns,
   promisedApprovedPushBytes,
   waitForApprovedPushRuns,
   type ApprovedPushRun,
@@ -231,7 +231,7 @@ describe("end events", () => {
 
   test("a repository disconnect ends every run of the workspace, whoever asked for it", () => {
     const [a, b, c] = [begin("u1", "c", W(1)), begin("u2", "c", W(1)), begin("u1", "c", W(2))];
-    abortAllSessionsForWorkspace(W(1));
+    abortAllSessionsForWorkspace(W(1), "repo_disconnected");
     expect(a.ended).toMatchObject({ endedBy: "repo_disconnected" });
     expect(b.ended).toMatchObject({ endedBy: "repo_disconnected" });
     expect(c.ended).toBeUndefined();
@@ -298,9 +298,9 @@ describe("erasure and shutdown", () => {
 test("the reaper sees each run with its start time", () => {
   vi.useFakeTimers({ now: 1_000 });
   const a = begin("u", "c", W(1));
-  expect(approvedPushRunsForReaper()).toEqual([{ id: a.id, startedAt: 1_000 }]);
+  expect(liveApprovedPushRuns().map(({ id, startedAt }) => ({ id, startedAt }))).toEqual([{ id: a.id, startedAt: 1_000 }]);
   a.finish();
-  expect(approvedPushRunsForReaper()).toEqual([]);
+  expect(liveApprovedPushRuns()).toEqual([]);
 });
 
 test("the time of each stage is kept for the log line; a stage that was not reached is absent", () => {

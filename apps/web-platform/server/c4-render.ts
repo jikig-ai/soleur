@@ -87,7 +87,7 @@ import { c4ModelCounts } from "@/lib/c4-model-shape";
 import { c4RenderStagingRoot } from "@/server/c4-staging-root";
 import type { RefusalClass, StageResult } from "@/server/c4-stage-sources";
 import logger from "@/server/logger";
-import { PRLIMIT_BIN } from "@/server/prlimit-bin";
+import { CHOOM_BIN, PRLIMIT_BIN } from "@/server/prlimit-bin";
 import { reportSilentFallback, warnSilentFallback } from "@/server/observability";
 
 export type RenderReason =
@@ -191,7 +191,6 @@ const LIKEC4_BIN = process.env.LIKEC4_BIN || "likec4";
 // `prlimit` caps the process count (the sandbox's own user namespace keeps the
 // server's tasks out of that count) and `sh` runs the fixed RENDER_SCRIPT.
 const BASH_BIN = "/usr/bin/bash";
-const CHOOM_BIN = "/usr/bin/choom";
 const NICE_BIN = "/usr/bin/nice";
 export const BWRAP_BIN = "/usr/bin/bwrap";
 const SH_BIN = "/usr/bin/sh";

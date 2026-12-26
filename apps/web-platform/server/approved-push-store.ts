@@ -15,17 +15,18 @@
  */
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { lstatSync, mkdirSync, rmSync, statfsSync, writeFileSync } from "node:fs";
-import { rm } from "node:fs/promises";
 import { basename, join } from "node:path";
 
 import { HEX40 } from "./approval/workspace-head";
-import { copyWorkspaceObjects, openWorkspaceStore, type BeforeOpen } from "./approved-push-copy";
+import { copyWorkspaceObjects, openWorkspaceStore, type BeforeOpen, type CopyUse } from "./approved-push-copy";
 import {
   APPROVED_PUSH_LIMITS,
   ApprovedPushRefusal,
   promisedApprovedPushBytes,
   type ApprovedPushRun,
 } from "./approved-push-runs";
+import { removeTree } from "./approved-push-remove";
+import { errnoCode } from "./errno-code";
 import { agentWritableRoots, envPathsAreSafe } from "./git-env-paths";
 import {
   HARDENED_GIT_ARGS,
@@ -36,7 +37,7 @@ import {
   isSafeGitPath,
   type SealedPushStore,
 } from "./git-hardened-env";
-import { PRLIMIT_BIN } from "./prlimit-bin";
+import { CHOOM_BIN, PRLIMIT_BIN } from "./prlimit-bin";
 
 type Spawn = (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
 
@@ -69,15 +70,10 @@ const STORE_CONFIG = [
   "",
 ].join("\n");
 
-const errnoOf = (err: unknown): string => {
-  const code = (err as { code?: unknown } | null | undefined)?.code;
-  return typeof code === "string" && /^E[A-Z0-9]+$/.test(code) ? code : "unknown";
-};
-
 /** A failure of the server's own files: out of space, or `setup_failed` with the errno. */
 function setupRefusal(err: unknown): ApprovedPushRefusal {
   if (err instanceof ApprovedPushRefusal) return err;
-  const code = errnoOf(err);
+  const code = errnoCode(err) ?? "unknown";
   return new ApprovedPushRefusal(code === "ENOSPC" || code === "EDQUOT" ? "disk_reserve" : "setup_failed", code);
 }
 
@@ -86,7 +82,7 @@ function ensurePrivateRoot(root: string): void {
   try {
     mkdirSync(root, { mode: 0o700 });
   } catch (err) {
-    if (errnoOf(err) !== "EEXIST") throw err;
+    if (errnoCode(err) !== "EEXIST") throw err;
   }
   const st = lstatSync(root);
   if (!st.isDirectory() || st.uid !== process.getuid?.() || (st.mode & 0o777) !== 0o700) {
@@ -119,7 +115,7 @@ interface GitChild {
   readonly ended: Promise<Ending>;
 }
 
-/** Runs token-free git commands in the two directories of one run. Every command gets the memory limit. */
+/** Runs token-free git commands in the two directories of one run. Every command gets the memory limit, and goes before the server when memory runs out. */
 class PreparationGit {
   constructor(
     private readonly run: ApprovedPushRun,
@@ -129,7 +125,7 @@ class PreparationGit {
 
   start(gitDir: string, args: readonly string[]): GitChild {
     this.run.signal.throwIfAborted();
-    const child = this.spawn(PRLIMIT_BIN, [`--data=${this.dataBytes}`, "git", ...HARDENED_GIT_ARGS, ...args], {
+    const child = this.spawn(CHOOM_BIN, ["-n", "1000", "--", PRLIMIT_BIN, `--data=${this.dataBytes}`, "git", ...HARDENED_GIT_ARGS, ...args], {
       cwd: gitDir,
       env: buildPreparationGitEnv(gitDir),
       stdio: ["pipe", "pipe", "ignore"],
@@ -164,6 +160,12 @@ class PreparationGit {
       else signal.addEventListener("abort", onAbort, { once: true });
     });
     const allEnded = Promise.all(children.map((c) => c.ended));
+    // It reads the endings itself: whichever of the two wins the race below, a failure is a failure.
+    const outcome = allEnded.then((endings) => {
+      const index = endings.findIndex((e) => !e.ok);
+      const ending = endings[index];
+      return ending === undefined ? undefined : { index, ending };
+    });
     try {
       const firstFailure = new Promise<{ index: number; ending: Ending }>((resolve) => {
         children.forEach((c, index) => {
@@ -172,7 +174,7 @@ class PreparationGit {
           });
         });
       });
-      const first = await Promise.race([firstFailure, allEnded.then(() => undefined), aborted]);
+      const first = await Promise.race([firstFailure, outcome, aborted]);
       if (first === undefined) return undefined;
       if (first !== "aborted") for (const c of children) c.process.kill("SIGKILL");
       await this.atMost(allEnded);
@@ -218,25 +220,38 @@ async function assertCommit(git: PreparationGit, gitDir: string, sha: string): P
   throw new ApprovedPushRefusal("object_import_failed", `commit:${r.ending.word}`);
 }
 
-/** True when everything `sha` refers to is in `gitDir`. Only the exit code is used. */
-async function isComplete(git: PreparationGit, gitDir: string, sha: string): Promise<boolean> {
-  const r = await git.read(gitDir, ["rev-list", "--objects", "--quiet", sha]);
-  if (r.ending.ok) return true;
-  if (r.ending.code === undefined) throw new ApprovedPushRefusal("object_import_failed", `closure:${r.ending.word}`);
-  return false;
+/** Refuses unless everything `sha` refers to is in `gitDir`. Only the exit code is used; the detail names the directory (`stage` or `push`). */
+async function assertComplete(git: PreparationGit, gitDir: string, sha: string): Promise<void> {
+  const { ending } = await git.read(gitDir, ["rev-list", "--objects", "--quiet", sha]);
+  if (ending.ok) return;
+  if (ending.code === undefined) throw new ApprovedPushRefusal("object_import_failed", `closure:${ending.word}`);
+  throw new ApprovedPushRefusal("object_closure_incomplete", `${basename(gitDir, ".git")}:${ending.word}`);
+}
+
+interface ImportOptions {
+  readonly maxInput: number;
+  /** Refuses when the disk is short. */
+  readonly checkSpace: () => void;
 }
 
 /** `pack-objects` in `stage` feeds `index-pack` in `push`. */
-async function importCommit(git: PreparationGit, dirs: { stage: string; push: string }, sha: string, maxInput: number): Promise<void> {
-  const index = git.start(dirs.push, ["index-pack", "--stdin", "--threads=1", `--max-input-size=${maxInput}`]);
-  const pack = git.start(dirs.stage, ["pack-objects", "--revs", "--stdout", "--threads=1", "--window=0", "-q"]);
+async function importCommit(git: PreparationGit, dirs: { stage: string; push: string }, sha: string, opts: ImportOptions): Promise<void> {
+  const index = git.start(dirs.push, ["index-pack", "--stdin", "--threads=1", `--max-input-size=${opts.maxInput}`]);
+  let pack: GitChild;
+  try {
+    pack = git.start(dirs.stage, ["pack-objects", "--revs", "--stdout", "--threads=1", "--window=0", "-q"]);
+  } catch (err) {
+    index.process.kill("SIGKILL"); // nobody else would: it waits for input that never comes
+    throw err;
+  }
   index.process.stdout?.resume();
   if (pack.process.stdout && index.process.stdin) pack.process.stdout.pipe(index.process.stdin);
   pack.process.stdin?.end(`${sha}\n`);
   const failed = await git.settle([pack, index]);
   if (failed === undefined) return;
-  // "Something is missing" has a remedy for the Owner; "the import did not work" has not.
-  if (!(await isComplete(git, dirs.stage, sha))) throw new ApprovedPushRefusal("object_closure_incomplete");
+  // A full disk and "something is missing" each have a remedy for the Owner; "the import did not work" has not.
+  opts.checkSpace();
+  await assertComplete(git, dirs.stage, sha);
   const word = failed.ending.ok ? "unknown" : failed.ending.word;
   throw new ApprovedPushRefusal("object_import_failed", `${failed.index === 0 ? "pack" : "index"}:${word}`);
 }
@@ -293,13 +308,15 @@ async function prepare(
   if (!isSafeGitPath(runDir)) throw new ApprovedPushRefusal("setup_failed", "root_path");
   const [stage, push] = [join(runDir, "stage.git"), join(runDir, "push.git")];
   const root = approvedPushRoot();
-  /** A copy that ran out of time this far in will not fit next time either. */
-  const noteUse = (used: number, limit: number): void => {
-    if (used > limit / 2) run.overHalf = true;
+  /** The totals go to the log line. A copy that ran out of time this far in will not fit next time either. */
+  const onUse = ({ bytes, entries, objects }: CopyUse): void => {
+    run.copiedBytes = bytes;
+    run.copiedObjects = objects;
+    run.overHalf = bytes > limits.maxBytes / 2 || entries > limits.maxEntries / 2 || objects > limits.maxObjects / 2;
   };
 
   const store = openWorkspaceStore(workspacePath, overrides.beforeOpen);
-  let copied;
+  let copied: CopyUse;
   try {
     ensurePrivateRoot(root);
     mkdirSync(runDir, { mode: 0o700 });
@@ -310,20 +327,16 @@ async function prepare(
       maxBytes: limits.maxBytes,
       maxEntries: limits.maxEntries,
       beforeOpen: overrides.beforeOpen,
-      checkpoint: (bytes) => {
-        run.copiedBytes = bytes;
-        run.promise(bytes);
-        noteUse(bytes, limits.maxBytes);
-        // What every running copy, this one included, still has to write in its import must fit above the reserve.
+      onUse,
+      checkSpace: () => {
+        // What every running copy, this one included, may still write in its import must fit above the reserve.
+        run.promise(run.copiedBytes + limits.importSlackBytes);
         if (freeBytes(root) - promisedApprovedPushBytes() < limits.freeReserveBytes) throw new ApprovedPushRefusal("disk_reserve");
       },
     });
   } finally {
     store.close();
   }
-  run.copiedObjects = copied.objects;
-  noteUse(copied.entries, limits.maxEntries);
-  noteUse(copied.objects, limits.maxObjects);
   if (copied.objects > limits.maxObjects) throw new ApprovedPushRefusal("object_store_too_large", "objects");
 
   const spawn = overrides.spawn ?? (await import("node:child_process")).spawn;
@@ -331,13 +344,17 @@ async function prepare(
   run.phase = "commit";
   await assertCommit(git, stage, commitSha);
   run.phase = "import";
-  await importCommit(git, { stage, push }, commitSha, copied.bytes + limits.importSlackBytes);
+  await importCommit(git, { stage, push }, commitSha, {
+    maxInput: copied.bytes + limits.importSlackBytes,
+    checkSpace: () => {
+      if (freeBytes(root) < limits.freeReserveBytes) throw new ApprovedPushRefusal("disk_reserve", "import");
+    },
+  });
   run.phase = "closure";
   if (store.shallow) await reduceShallow(git, push, store.shallow);
   await assertCommit(git, push, commitSha);
-  if (!(await isComplete(git, push, commitSha))) throw new ApprovedPushRefusal("object_closure_incomplete");
-  await rm(stage, { recursive: true, force: true });
-  run.signal.throwIfAborted();
+  await assertComplete(git, push, commitSha);
+  await removeTree(stage, run.signal);
   run.releaseProcessPlace();
   return {
     gitDir: push,
@@ -358,6 +375,5 @@ function runDirectory(run: ApprovedPushRun): string | undefined {
 /** Removes the directory of a run. Idempotent; a directory that was never made is fine; any other failure rejects. */
 export async function removeApprovedPushRunDir(run: ApprovedPushRun): Promise<void> {
   const dir = runDirectory(run);
-  // The retries cover a child that was killed but is still closing its last file.
-  if (dir !== undefined) await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  if (dir !== undefined) await removeTree(dir);
 }

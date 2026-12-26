@@ -32,7 +32,6 @@ vi.mock("@/server/push-branch", () => ({ pushBranch: m.pushBranch }));
 
 import { buildGithubPushBranchTool, buildGithubTools, GITHUB_PUSH_BRANCH_TOOL_FQN, PUSH_FAILED_APPROVAL_SPENT, PUSH_NOT_STARTED_APPROVAL_SPENT } from "@/server/github-tools";
 import {
-  APPROVAL_ABORTED_SPENT_DENY,
   APPROVED_COMMIT_UNAVAILABLE_MESSAGE,
   ExecutionGrants,
   GRANT_MISSING_MESSAGE,
@@ -305,23 +304,45 @@ describe("buildGithubPushBranchTool (requireGrant: true, the cc registration)", 
     const res = await granted().handler({ branch: "feat-x", force: false });
     expect(res.isError).toBe(true);
     expect(res.content[0].text).toBe(`Error pushing branch: The server is short of disk space right now.\n${PUSH_NOT_STARTED_APPROVAL_SPENT}`);
-    expect(PUSH_NOT_STARTED_APPROVAL_SPENT).toMatch(/^Nothing was pushed\. .*spent, although the card still says this was released to you\..*new approval\.$/);
+    expect(PUSH_NOT_STARTED_APPROVAL_SPENT).toMatch(/^Nothing was pushed\. .*spent, although the card still says this was released to you\..*new approval\. Do not call this tool again unless the user asks\.$/);
     expect(PUSH_NOT_STARTED_APPROVAL_SPENT).not.toMatch(/may or may not/);
     expect(m.reportApprovalOp).not.toHaveBeenCalled();
   });
 
   it.each([
-    ["a stop", { endedBy: "stop", phase: "copy" }, { path: "handler", ended_by: "stop", phase: "copy" }],
+    ["a stop", { endedBy: "stop", phase: "copy" }, { path: "handler", ended_by: "stop", phase: "copy" }, ", because the user pressed Stop"],
+    [
+      "a disconnected repository",
+      { endedBy: "repo_disconnected", phase: "copy" },
+      { path: "handler", ended_by: "repo_disconnected", phase: "copy" },
+      ", because the repository was disconnected from this workspace",
+    ],
+    [
+      "a change of access",
+      { endedBy: "member_change", phase: "copy" },
+      { path: "handler", ended_by: "member_change", phase: "copy" },
+      ", because the user's access to this workspace changed",
+    ],
+    [
+      "a lost lease",
+      { endedBy: "lease_lost", phase: "copy" },
+      { path: "handler", ended_by: "lease_lost", phase: "copy" },
+      ", because this session lost its hold on the workspace",
+    ],
     [
       "a session end with its reason",
       { endedBy: "session_end", phase: "mint", closeReason: "idle" },
       { path: "handler", ended_by: "session_end", phase: "mint", close_reason: "idle" },
+      "",
     ],
-  ])("%s ended the push: the abort text and exactly one consumedAborted event", async (_n, fields, extra) => {
+  ])("%s ended the push: a text that says so, and exactly one consumedAborted event without any id", async (_n, fields, extra, because) => {
     m.pushBranch.mockRejectedValueOnce(named("ApprovedPushEndedError", "ended", fields));
     const res = await granted().handler({ branch: "feat-x", force: false });
-    expect(res).toMatchObject({ isError: true, content: [{ text: APPROVAL_ABORTED_SPENT_DENY }] });
-    expect(m.reportApprovalOp.mock.calls).toEqual([["consumedAborted", null, { toolName: PUSH, workspaceId: WS, extra }]]);
+    expect(res).toMatchObject({
+      isError: true,
+      content: [{ text: `The push was stopped before it started${because}. ${PUSH_NOT_STARTED_APPROVAL_SPENT}` }],
+    });
+    expect(m.reportApprovalOp.mock.calls).toStrictEqual([["consumedAborted", null, { toolName: PUSH, extra }]]);
     expect(m.reportGrantRefused).not.toHaveBeenCalled();
   });
 });

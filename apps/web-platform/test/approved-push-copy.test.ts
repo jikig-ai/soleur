@@ -13,11 +13,12 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { copyWorkspaceObjects, openWorkspaceStore, type CopyOptions } from "../server/approved-push-copy";
+import { copyWorkspaceObjects, openWorkspaceStore, type CopyOptions, type CopyUse } from "../server/approved-push-copy";
 import { HAS_PROC_FD, makeApprovedPushFixture, openDescriptorsUnder, type ApprovedPushFixture } from "./helpers/approved-push-fixture";
 
 const H = (c: string, n: number) => c.repeat(n);
@@ -75,13 +76,13 @@ describe.skipIf(!HAS_PROC_FD)("copy of the workspace object store", () => {
     return err as { reason: string; detail?: string };
   };
 
-  test("copies packs and loose objects by name, mode 0600, and counts bytes, files and objects", async () => {
+  test("copies packs and loose objects by name, mode 0600, and counts bytes, entries and objects", async () => {
     const r = await run();
     expect(readFileSync(join(dest, "aa", LOOSE), "utf8")).toBe("loose-one");
     expect(readFileSync(join(dest, "pack", `${PACK}.pack`))).toEqual(packBytes(3));
     expect(readFileSync(join(dest, "pack", `${PACK}.idx`), "utf8")).toBe("idx");
     expect(statSync(join(dest, "aa", LOOSE)).mode & 0o777).toBe(0o600);
-    expect(r).toMatchObject({ bytes: 9 + 16 + 3, files: 3, objects: 3 + 1 });
+    expect(r).toMatchObject({ bytes: 9 + 16 + 3, objects: 3 + 1 });
     expect(r.entries).toBeGreaterThanOrEqual(5);
   });
 
@@ -158,6 +159,21 @@ describe.skipIf(!HAS_PROC_FD)("copy of the workspace object store", () => {
     expect(readFileSync(join(dest, "aa", LOOSE), "utf8")).toBe("loose-one");
   });
 
+  test("the workspace directory replaced just before `.git` is opened: the copy still comes from the original", async () => {
+    let swapped = false;
+    await run({
+      beforeOpen: (what) => {
+        if (what !== ".git" || swapped) return;
+        swapped = true;
+        renameSync(fx.ws, `${fx.ws}-old`);
+        cpSync(`${fx.ws}-old`, fx.ws, { recursive: true });
+        writeFileSync(join(fx.ws, ".git", "objects", "aa", LOOSE), "replaced!");
+      },
+    });
+    expect(swapped).toBe(true);
+    expect(readFileSync(join(dest, "aa", LOOSE), "utf8")).toBe("loose-one");
+  });
+
   test("a directory replaced by a link between the listing and the open is refused", async () => {
     let swapped = false;
     const r = await refusal({
@@ -193,7 +209,7 @@ describe.skipIf(!HAS_PROC_FD)("copy of the workspace object store", () => {
 
   test("a store without a pack directory copies its loose objects", async () => {
     rmSync(join(objects, "pack"), { recursive: true });
-    expect(await run()).toMatchObject({ files: 1, objects: 1 });
+    expect(await run()).toMatchObject({ bytes: 9, objects: 1 });
   });
 
   test("the byte limit and the entry limit are object_store_too_large", async () => {
@@ -208,18 +224,52 @@ describe.skipIf(!HAS_PROC_FD)("copy of the workspace object store", () => {
 
   test("the checkpoint sees the running total, before the first byte, every step and at the end", async () => {
     writeFileSync(join(objects, "aa", H("d", 38)), Buffer.alloc(3 << 20));
-    const seen: number[] = [];
-    const r = await run({ checkpointBytes: 1 << 20, checkpoint: (b) => void seen.push(b) });
-    expect(seen[0]).toBe(0);
-    expect(seen.at(-1)).toBe(r.bytes);
+    const seen: CopyUse[] = [];
+    let spaceChecks = 0;
+    const r = await run({
+      checkpointBytes: 1 << 20,
+      onUse: (u) => void seen.push(u),
+      checkSpace: () => void expect(seen).toHaveLength(++spaceChecks), // after the totals were noted
+    });
+    expect(seen[0]).toEqual({ bytes: 0, entries: 0, objects: 0 });
+    expect(seen.at(-1)).toEqual({ bytes: r.bytes, entries: r.entries, objects: r.objects });
     expect(seen.length).toBeGreaterThanOrEqual(4);
+    expect(spaceChecks).toBe(seen.length);
+  });
+
+  test("many tiny files reach the checkpoint too: each counts as the blocks it takes, but not towards the byte limit", async () => {
+    for (let i = 0; i < 40; i++) writeFileSync(join(objects, "aa", i.toString(16).padStart(38, "0")), "x");
+    let spaceChecks = 0;
+    const r = await run({ checkpointBytes: 10 * 4096, checkSpace: () => void spaceChecks++ });
+    expect(spaceChecks).toBeGreaterThanOrEqual(2 + 4);
+    expect(r.bytes).toBe(9 + 16 + 3 + 40);
+  });
+
+  test("a store over a limit: what was found is noted, not what was copied, and the space is not asked about", async () => {
+    const pack = join(objects, "pack", `${PACK}.pack`);
+    truncateSync(pack, 5 * 1024 ** 3); // sparse
+    const seen: CopyUse[] = [];
+    let spaceChecks = 0;
+    const over = { onUse: (u: CopyUse) => void seen.push(u), checkSpace: () => void spaceChecks++ };
+    expect((await refusal(over)).detail).toBe("bytes");
+    expect(seen.at(-1)?.bytes).toBeGreaterThanOrEqual(5 * 1024 ** 3);
+    expect(spaceChecks).toBe(1);
+    rmSync(dest, { recursive: true });
+    mkdirSync(join(dest, "pack"), { recursive: true });
+    expect((await refusal({ ...over, maxEntries: 1 })).detail).toBe("entries");
+    expect(seen.at(-1)?.entries).toBe(2);
   });
 
   test("an aborted signal stops the copy with its own reason", async () => {
     const ac = new AbortController();
     const why = new Error("ended");
-    const p = run({ signal: ac.signal, sliceMs: 0, beforeOpen: (w) => void (w === "objects/aa" && ac.abort(why)) });
+    const seen: CopyUse[] = [];
+    const onUse = (u: CopyUse) => void seen.push(u);
+    const p = run({ signal: ac.signal, sliceMs: 0, onUse, beforeOpen: (w) => void (w === "objects/aa" && ac.abort(why)) });
     await expect(p).rejects.toBe(why);
+    expect(seen.at(-1)?.objects).toBe(3); // the pack it had copied by then
+    expect(seen.at(-1)?.entries).toBeGreaterThanOrEqual(4);
+    expect(await openDescriptorsUnder(fx.base)).toEqual([]);
   });
 
   test("it yields to the event loop between slices", async () => {

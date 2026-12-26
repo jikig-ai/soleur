@@ -17,8 +17,10 @@ import {
   type ApprovedPushRun,
 } from "../server/approved-push-runs";
 import { prepareApprovedPushStore, removeApprovedPushRunDir, type PrepareOverrides } from "../server/approved-push-store";
-import { assertSealedPushStore } from "../server/git-hardened-env";
-import { PRLIMIT_BIN } from "../server/prlimit-bin";
+import { approvedPushRoot, assertSealedPushStore } from "../server/git-hardened-env";
+import { CHOOM_BIN, PRLIMIT_BIN } from "../server/prlimit-bin";
+import { isPathInWorkspace } from "../server/sandbox";
+import { workspaceTenantDenyRoots } from "../server/workspace-resolver";
 import { HAS_PROC_FD, makeApprovedPushFixture, openDescriptorsUnder, type ApprovedPushFixture } from "./helpers/approved-push-fixture";
 
 const SHA = "c".repeat(40);
@@ -131,8 +133,9 @@ describe.skipIf(!HAS_PROC_FD)("preparation of the private store", () => {
   test("argv, limits and environment of the children", async () => {
     await prepare();
     for (const c of calls) {
-      expect(c.cmd).toBe(PRLIMIT_BIN);
-      expect(c.argv.slice(0, 2)).toEqual([`--data=${512 * 1024 * 1024}`, "git"]);
+      // Under memory pressure the kernel ends one of these children, not the server.
+      expect(c.cmd).toBe(CHOOM_BIN);
+      expect(c.argv.slice(0, 6)).toEqual(["-n", "1000", "--", PRLIMIT_BIN, `--data=${512 * 1024 * 1024}`, "git"]);
       expect(Object.values(c.env).join("\n") + c.argv.join("\n")).not.toContain(fx.ws);
       for (const k of ["TMPDIR", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_ASKPASS"]) expect(k in c.env, k).toBe(false);
     }
@@ -221,7 +224,24 @@ describe.skipIf(!HAS_PROC_FD)("preparation of the private store", () => {
     test("a failed import of a store that is not complete is object_closure_incomplete", async () => {
       script["pack-objects"] = { code: 128 };
       script["rev-list@stage.git"] = { code: 128 };
-      expect(await refusal()).toBe("object_closure_incomplete");
+      expect(await refusal()).toBe("object_closure_incomplete/stage:128");
+    });
+
+    test("a failed import on a disk that filled up meanwhile is disk_reserve, before any diagnosis", async () => {
+      script["index-pack"] = { code: 128 };
+      const freeBytes = () => (calls.some((c) => c.sub === "index-pack") ? APPROVED_PUSH_LIMITS.freeReserveBytes - 1 : 2 ** 40);
+      expect(await refusal({ freeBytes })).toBe("disk_reserve/import");
+      expect(order().some((c) => c.startsWith("rev-list"))).toBe(false);
+    });
+
+    test("when the second child cannot even be created, the first one is killed", async () => {
+      script["index-pack"] = { untilKilled: true };
+      const throwing = (cmd: string, argv: readonly string[], opts: { cwd: string; env: Record<string, string> }) => {
+        if (argv.includes("pack-objects")) throw Object.assign(new Error("spawn ENOMEM"), { code: "ENOMEM" });
+        return spawn(cmd, argv, opts);
+      };
+      expect(await refusal({ spawn: throwing as never })).toBe("setup_failed/ENOMEM");
+      expect(calls.find((c) => c.sub === "index-pack")?.killed).toEqual(["SIGKILL"]);
     });
 
     test("both hang: the deadline kills them, names the stage, and waits at most 2 s for a child that never exits", async () => {
@@ -251,8 +271,30 @@ describe.skipIf(!HAS_PROC_FD)("preparation of the private store", () => {
 
   test("the completeness check: a failure is object_closure_incomplete, and nothing is sealed", async () => {
     script["rev-list@push.git"] = { code: 128 };
-    expect(await refusal()).toBe("object_closure_incomplete");
+    expect(await refusal()).toBe("object_closure_incomplete/push:128");
     expect(existsSync(join(fx.pushRoot, fx.runDirs()?.[0] as string, "stage.git"))).toBe(true);
+  });
+
+  test.each<[string, Record<string, Exit>]>([
+    ["copy", {}],
+    ["commit", { "rev-parse@stage.git": { untilKilled: true } }],
+    ["closure", { "rev-list@push.git": { untilKilled: true } }],
+  ])("the one deadline ends the stage %s and is named after it", async (stage, s) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    Object.assign(script, s);
+    run.startPreparation();
+    const beforeOpen = (what: string) => void (stage === "copy" && what === "objects/aa" && vi.advanceTimersByTime(APPROVED_PUSH_LIMITS.prepareMs));
+    const p = prepare({ beforeOpen }).catch((e: unknown) => e);
+    const reached = () => stage === "copy" || Object.keys(s).every((k) => order().includes(k));
+    while (!reached()) await new Promise((r) => setImmediate(r));
+    vi.advanceTimersByTime(APPROVED_PUSH_LIMITS.prepareMs);
+    expect(await p).toMatchObject({ reason: "prepare_timeout", stage });
+    expect(fx.runDirs()).toHaveLength(1); // the caller removes it
+  });
+
+  test("push.git names no other object store: no alternates file of either kind", async () => {
+    const store = await prepare();
+    for (const f of ["alternates", "http-alternates"]) expect(existsSync(join(store.gitDir, "objects", "info", f)), f).toBe(false);
   });
 
   test("shallow: both directories get it, and the private one keeps only its own commits", async () => {
@@ -287,13 +329,21 @@ describe.skipIf(!HAS_PROC_FD)("preparation of the private store", () => {
     });
     test("free space: what another running copy still has to import counts", async () => {
       const other = beginApprovedPushRun({ userId: "u2", conversationId: "c", workspaceId: "0a1b2c3d-0000-4000-8000-00000000000a" });
-      const freeBytes = () => APPROVED_PUSH_LIMITS.freeReserveBytes + 10;
-      other.promise(10);
+      const freeBytes = () => APPROVED_PUSH_LIMITS.freeReserveBytes + APPROVED_PUSH_LIMITS.importSlackBytes + 1;
+      other.promise(1);
       expect(await refusal({ freeBytes })).toBe("disk_reserve");
       other.finish();
     });
-    test("free space: the same copy alone fits", async () => {
-      await prepare({ freeBytes: () => APPROVED_PUSH_LIMITS.freeReserveBytes + 10 });
+    test("free space: the same copy alone fits, with what its import may add; one byte less does not", async () => {
+      const need = APPROVED_PUSH_LIMITS.freeReserveBytes + APPROVED_PUSH_LIMITS.importSlackBytes + 1;
+      expect(await refusal({ freeBytes: () => need - 1 })).toBe("disk_reserve");
+      await removeApprovedPushRunDir(run);
+      await prepare({ freeBytes: () => need });
+    });
+    test("a limit that is more than half used is noted, also when the copy itself is cut off", async () => {
+      const end = (what: string) => void (what === "objects/aa" && endApprovedPushRuns({ userId: "u" }, { endedBy: "stop" }));
+      await prepare({ limits: { maxEntries: 3 }, beforeOpen: end }).catch(() => {});
+      expect(run.overHalf).toBe(true);
     });
     test("a limit that is more than half used is noted for the timeout text", async () => {
       await prepare({ limits: { maxObjects: 2 } });
@@ -330,14 +380,26 @@ describe.skipIf(!HAS_PROC_FD)("preparation of the private store", () => {
 
   test("the sealed brand is attached in one place of server/", async () => {
     const dir = join(__dirname, "../server");
-    const hits: string[] = [];
+    const named: Record<string, number> = {};
     for (const f of readdirSync(dir, { recursive: true, encoding: "utf8" })) {
-      if (!f.endsWith(".ts")) continue;
+      if (!/\.(?:tsx?|mts|mjs)$/.test(f)) continue;
       const src = readFileSync(join(dir, f), "utf8");
       if (!src.includes("SEALED_PUSH_STORE_BRAND")) continue; // stripping every file is what takes the time
-      const n = (stripComments(src).match(/\[SEALED_PUSH_STORE_BRAND\]: true,/g) ?? []).length;
-      for (let i = 0; i < n; i++) hits.push(f);
+      const n = (stripComments(src).match(/\[SEALED_PUSH_STORE_BRAND\]/g) ?? []).length;
+      if (stripComments(src).includes("SEALED_PUSH_STORE_BRAND")) named[f] = n;
     }
-    expect(hits).toEqual(["approved-push-store.ts"]);
+    // git-hardened-env.ts declares it, for the type and for the shape check; the one object that carries it is made in the store module.
+    expect(Object.keys(named).sort()).toEqual(["approved-push-store.ts", "git-hardened-env.ts"]);
+    expect(named["approved-push-store.ts"]).toBe(1);
+  });
+
+  test("the push root lies under a root the agent's sandbox is denied, with the variable set and unset, and a file tool cannot reach a run", () => {
+    expect(isPathInWorkspace(join(fx.ws, "README.md"), fx.ws)).toBe(true); // the check does answer yes for the workspace itself
+    for (const root of [process.env.WORKTREE_ROOT, undefined]) {
+      vi.stubEnv("WORKTREE_ROOT", root);
+      const pushRoot = approvedPushRoot();
+      expect(workspaceTenantDenyRoots().some((deny) => pushRoot.startsWith(`${deny}/`)), String(root)).toBe(true);
+      expect(isPathInWorkspace(join(pushRoot, `run-${run.workspaceId}-${run.id}`, "push.git", "config"), fx.ws)).toBe(false);
+    }
   });
 });

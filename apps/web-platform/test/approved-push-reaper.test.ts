@@ -164,9 +164,10 @@ describe("the timer", () => {
   });
 
   test("the longest possible run is shorter than the age limit", () => {
-    // Queue, preparation, token, push (120 s) and the waits for killed children.
-    const { queueMs, prepareMs, mintMs, killWaitMs } = APPROVED_PUSH_LIMITS;
-    expect(queueMs + prepareMs + mintMs + 120_000 + 2 * killWaitMs).toBeLessThan(30 * MIN);
+    // Queue, preparation, token, push and the waits for killed children.
+    const { queueMs, prepareMs, mintMs, pushMs, killWaitMs } = APPROVED_PUSH_LIMITS;
+    expect(queueMs + prepareMs + mintMs + pushMs + 2 * killWaitMs).toBeLessThan(30 * MIN);
+    expect(prepareMs + mintMs + pushMs).toBe(7 * MIN); // the longest life of a copy, as the Article 30 register states it
   });
 });
 
@@ -178,15 +179,16 @@ describe("shutdown", () => {
     const dir = seed(`run-${stuck.workspaceId}-${stuck.id}`, 0);
     ending.signal.addEventListener("abort", () => setTimeout(() => ending.finish(), 20));
     beginApprovedPushShutdown();
-    const t0 = performance.now();
-    await finishApprovedPushShutdown(150);
-    expect(performance.now() - t0).toBeGreaterThanOrEqual(140);
+    const done = finishApprovedPushShutdown(400);
+    await ending.settled;
+    expect(existsSync(dir)).toBe(true); // it still waits for the other run
+    await done;
     expect(existsSync(dir)).toBe(false);
   });
 
   test("returns at once without a run", async () => {
-    const t0 = performance.now();
+    vi.useFakeTimers(); // nothing moves the clock: a wait would never end
     await finishApprovedPushShutdown(5_000);
-    expect(performance.now() - t0).toBeLessThan(500);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

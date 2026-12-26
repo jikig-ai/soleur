@@ -10,13 +10,15 @@
  *
  * Everything is asynchronous. A link is removed as a link and never followed, also when `.soleur-push` itself is one.
  */
-import { lstat, readdir, rm, unlink } from "node:fs/promises";
+import { lstat, readdir, unlink } from "node:fs/promises";
 import { join } from "node:path";
 
 import { reportSilentFallback } from "@/server/observability";
 
-import { approvedPushRunsForReaper, isApprovedPushRunLive, liveApprovedPushRuns } from "./approved-push-runs";
+import { removeTree } from "./approved-push-remove";
+import { isApprovedPushRunLive, liveApprovedPushRuns } from "./approved-push-runs";
 import { removeApprovedPushRunDir } from "./approved-push-store";
+import { errnoCode } from "./errno-code";
 import { approvedPushRoot, parseApprovedPushRunName } from "./git-hardened-env";
 
 /** The longest possible run is about 12 minutes (queue, preparation, token, push); a test compares it with the limits. */
@@ -33,7 +35,7 @@ interface PassCounts {
 }
 
 /** Plain text on purpose, with a closing ` {}`: see "Observability" in ADR-309's addendum. No id, no path. */
-function report({ removed, errors, heldStale, skipped }: PassCounts, code?: string): void {
+function report({ removed, errors, heldStale, skipped }: PassCounts, code: string | null = null): void {
   process.stdout.write(`approved_push_reaper removed=${removed} errors=${errors} held_stale=${heldStale} skipped=${skipped} {}\n`);
   if (errors > 0 || heldStale > 0 || skipped > 1) {
     reportSilentFallback(null, {
@@ -45,16 +47,11 @@ function report({ removed, errors, heldStale, skipped }: PassCounts, code?: stri
   }
 }
 
-const errnoOf = (err: unknown): string | undefined => {
-  const code = (err as NodeJS.ErrnoException | null)?.code;
-  return typeof code === "string" ? code : undefined;
-};
-
 /**
  * The names in `.soleur-push`. No directory is an empty list. When the root itself is a link, the link is removed and nothing
  * behind it is read. Any other failure rejects.
  */
-export async function listApprovedPushRoot(root: string = approvedPushRoot()): Promise<string[]> {
+export async function listApprovedPushRoot(root: string): Promise<string[]> {
   try {
     if ((await lstat(root)).isSymbolicLink()) {
       await unlink(root);
@@ -62,7 +59,7 @@ export async function listApprovedPushRoot(root: string = approvedPushRoot()): P
     }
     return await readdir(root);
   } catch (err) {
-    if (errnoOf(err) === "ENOENT") return [];
+    if (errnoCode(err) === "ENOENT") return [];
     throw err;
   }
 }
@@ -71,12 +68,12 @@ export async function listApprovedPushRoot(root: string = approvedPushRoot()): P
 export async function runApprovedPushReaperOnce(): Promise<void> {
   const oldest = Date.now() - MAX_AGE_MS;
   let [removed, errors] = [0, 0];
-  let code: string | undefined;
+  let code: string | null = null;
   const failed = (err: unknown): void => {
     errors++;
-    code ??= errnoOf(err);
+    code ??= errnoCode(err);
   };
-  const held = new Set(approvedPushRunsForReaper().filter((r) => r.startedAt < oldest).map((r) => r.id));
+  const held = new Set<string>(liveApprovedPushRuns().filter((r) => r.startedAt < oldest).map((r) => r.id));
   try {
     const root = approvedPushRoot();
     for (const name of await listApprovedPushRoot(root)) {
@@ -89,11 +86,11 @@ export async function runApprovedPushReaperOnce(): Promise<void> {
           held.add(runId);
           continue;
         }
-        await rm(path, { recursive: true, force: true });
+        await removeTree(path);
         removed++;
       } catch (err) {
         // Gone in the meantime: the run removed it itself.
-        if (errnoOf(err) !== "ENOENT") failed(err);
+        if (errnoCode(err) !== "ENOENT") failed(err);
       }
     }
   } catch (err) {
@@ -117,7 +114,7 @@ export function startApprovedPushReaper(pass: () => Promise<void> = runApprovedP
     running = true;
     skipped = 0;
     void pass()
-      .catch((err: unknown) => report({ removed: 0, errors: 1, heldStale: 0, skipped: 0 }, errnoOf(err)))
+      .catch((err: unknown) => report({ removed: 0, errors: 1, heldStale: 0, skipped: 0 }, errnoCode(err)))
       .finally(() => {
         running = false;
       });
