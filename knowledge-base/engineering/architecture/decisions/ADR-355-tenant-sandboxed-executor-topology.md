@@ -31,11 +31,11 @@ related:
 
 Every hosted Concierge `/soleur:go` session currently runs the Claude Agent SDK `query()` loop, BYOK credential lease, `canUseTool`, hooks, and in-process `soleur_platform` MCP server inside the shared multi-tenant `apps/web-platform` Node process (`apps/web-platform/server/cc-dispatcher.ts:2516-4680`, currently 2,165 LOC; runner in `apps/web-platform/server/soleur-go-runner.ts`), spawning the `claude` CLI as a child process. Cron/eval jobs spawn `claude --print` in the same container, and `agent-on-spawn-requested` runs an in-process Messages-API loop.
 
-Arm F (`#5863`, merged 2026-10-09) eliminated cross-tenant *filesystem* presence per session via a mount-namespace `bwrap` wrap (`ADR-075`). It does **not** eliminate:
+Arm F (`#5863`, merged 2026-10-09) attempted a mount-namespace outer `bwrap` wrap (`ADR-075`), but its file-capability elevation was **reverted (`#9873`/`#9874`) and dropped**; `AGENT_OUTER_WRAP` stays flag-off in production. Live interim controls on `main` are inner `bwrap` `denyRead` + realpath hook (`#5862`, hiding sibling *content* but not filesystem existence/mount-table presence), inner-Bash tmpfs `/proc` masking (`#10032`, leaving outer CLI/file-tools on shared container `/proc`), and the no-egress `AF_UNIX` seccomp variant (`#10455`). Consequently, production still does **not** eliminate:
 
 - Shared parent Node heap holding active session state and BYOK leases across tenants (`#9773`);
-- Shared container network/IPC/PID visibility and abstract sockets;
-- Same-UID `/proc/<pid>/environ` exposure across concurrent sessions (single container user; `bwrap --uid` requires `--unshare-user`, which the shim denies).
+- Sibling filesystem existence/mount-table presence and shared-`$HOME` CLI metadata reads (`#10455` documented residual);
+- Shared container network/IPC/PID visibility, outer-CLI `/proc/<pid>/environ`, and abstract sockets (single container user; `bwrap --uid` requires `--unshare-user`, which the shim denies).
 
 Meanwhile, cluster-scale placement (`ADR-068`) is designed-but-dark (lease + session-router + session-proxy are fail-closed inert; tenant workspaces live on one LUKS volume attached to `web-1` per `ADR-119`), and `ADR-325` decoupled **egress credential injection** from the isolation substrate by treating injection as a property of the egress hop (measured first on Approach A self-run `iron-proxy` under `#11637`, with Cloudflare Sandbox evaluated and retired as `#9859` Arm D on 2026-12-25 with no flip fact holding).
 
@@ -43,7 +43,7 @@ Meanwhile, cluster-scale placement (`ADR-068`) is designed-but-dark (lease + ses
 
 1. **Explicit Amendments:**
    - **Amends `ADR-068` Section 8 (`ADR-068-multi-host-workspaces-shared-git-data-lease-coordinator.md`, Phase 4a placement/trigger wording):** Replaces the deferred multi-host executor placement trigger prose with explicit Stage-0/1/2/3 delivery gates and a unified executor = placement atom (`RemoteQuery` + portable executor-host contract) so isolation delivery (Stage 1) never blocks on capacity/placement (Stage 3, gated on `ADR-068` Phase 3 GA).
-   - **Amends `ADR-075` Option B (`ADR-075-agent-sandbox-tenant-read-isolation.md`):** Supersedes mount-namespace-only `bwrap` as the target multi-tenant execution boundary with one per-session isolated executor sandbox (`gVisor` `runsc`/`systrap` primary, Kata Cloud Hypervisor under S1b comparison, or hardened shared-kernel TR5 fallback if S1 fails), while retaining `bwrap` as the live interim mechanism until Stage 1 ships.
+   - **Amends `ADR-075` Option B (`ADR-075-agent-sandbox-tenant-read-isolation.md`):** Supersedes the live interim `bwrap` inner-sandbox posture (`#5862`/`#10032`/`#10455`, after outer-wrap Arm F was reverted/dropped under `#9873`/`#9874`) as the target multi-tenant execution boundary with one per-session isolated executor sandbox (`gVisor` `runsc`/`systrap` primary, Kata Cloud Hypervisor under S1b comparison, or hardened shared-kernel TR5 fallback if S1 fails), while retaining the existing `bwrap` controls as the live interim mechanism until Stage 1 ships.
 2. **`#9773` Deferral Accounting (Satisfied vs. Overridden):**
    Every re-evaluation criterion originally recorded on `#9773` was **unmet** at Epic `#9842` kickoff (2026-10-08) and explicitly **overridden by the operator** to decouple security isolation from scale:
 
@@ -104,9 +104,9 @@ These criteria are fixed prior to running S4. All five rows must pass on **both*
 |---|---|---|---|
 | **S4-1** | Multi-turn emitted-frame parity vs. in-process `Query` oracle (`createSoleurGoRunner`) | **100% exact structural equality** of `DispatchEvents` (`onText`, `onToolUse`, `onToolResult`, `onToolProgress`, `onResult`, `onTextTurnEnd`, `onSessionIdCaptured`, `onWorkflowDetected`, `onWorkflowEnded`, `onAgentAuthFailure`) across Turn 1 (`queryReused: false`), Turn 2 (`queryReused: true`), `respondToToolUse`, and `system:init`; 0 dropped, 0 reordered, 0 mutated frames | Any structural mismatch -> FAIL (fix protocol serialization or re-scope runner boundary) |
 | **S4-2** | Collapsed approval round-trip latency (`>= 100` `canUseTool` + review-gate round trips per transport) | **Socketpair:** `p95 <= 15 ms`, `max <= 50 ms`; **Framed TLS 1.3 mTLS (loopback):** `p95 <= 30 ms`, `max <= 100 ms`; 100% cache/ref-count/kind/ack invariants green | Latency breach or gate invariant failure -> FAIL |
-| **S4-3** | Bounded backpressure under slow WebSocket client (`>= 2,000` large `SDKMessage` frames / `>= 16 MiB` total) | In-flight parent `recvQueue` depth **`<= 64 frames` and `<= 4 MiB`**; post-GC parent `heapUsed` delta **`<= 32 MiB`**; **0 silent drops**; concurrent `approval_request` round trip **`< 30 ms`** while `recvQueue` is saturated; hostile credit-ignoring peer rejected fail-closed (`ProtocolBackpressureViolationError`) | Unbounded growth, silent drop, or control-plane head-of-line deadlock -> FAIL |
-| **S4-4** | Crash equivalence, error fidelity, & pending gate cancellation (`SIGKILL`, abrupt/half-closed EOF, unsolicited `SIGTERM`) | Iterator rejects with CLI-exit-equivalent error (`onWorkflowEnded({ status: "internal_error" })`, never `{ done: true }`); **100% of pending approval gates cancelled in `<= 500 ms` (`p95 <= 100 ms`)** with 0 leaked timers/resolvers; orderly `close()` resolves `{ done: true }`; `SDK_STALE_RESUME_SESSION_ID` + `RuntimeAuthError("denied_jti", msg)` fidelity preserved | Clean EOF hang, leaked gate/timer, or lost error class -> FAIL |
-| **S4-5** | `realSdkQueryFactory` split feasibility & refined Stage-1 cc-path size estimate | **`<= 45 files`** and **`<= 5.5k LOC`** net Stage-1 cc-path scope (scaled from Oct-2026 `25–35 / 2.5–4k` proportional to verified `1,360 -> 2,165 LOC` factory growth), with **0 unsplitable coupling blockers**, `#4767` workspace non-divergence, and prep-only BYOK lease zeroization verified | Exceeds ceiling or unsplitable blocker -> FAIL (re-estimate Stage 1 & re-scope control plane) |
+| **S4-3** | Bounded backpressure under slow WebSocket client (`>= 2,000` large `SDKMessage` frames / `>= 16 MiB` total + large-frame `4 MiB` byte-cap exercise) | In-flight parent `recvQueue` depth **`<= 64 frames` and `<= 4 MiB`**; post-GC parent **`heapUsed + external` delta `<= 32 MiB`** *(post-review CTO clarification T1-r2, 2026-12-26: `external` already includes `arrayBuffers` in Node v26; `rss` reported observationally with shared-process caveat)*; **0 silent drops**; concurrent `approval_request` round trip **`< 30 ms`** while `recvQueue` is saturated; hostile credit-ignoring peer rejected fail-closed (`ProtocolBackpressureViolationError`) | Unbounded growth, silent drop, or control-plane head-of-line deadlock -> FAIL |
+| **S4-4** | Crash equivalence, error fidelity, & pending gate cancellation (`SIGKILL`, abrupt/half-closed EOF, unsolicited `SIGTERM`) | Iterator rejects with CLI-exit-equivalent error (`onWorkflowEnded({ status: "internal_error" })`, never `{ done: true }`); **100% of pending approval gates cancelled in `<= 500 ms` (`p95 <= 100 ms`)** with 0 leaked timers/resolvers (`activeTimersCount === 0`); orderly `close()` resolves `{ done: true }`; `SDK_STALE_RESUME_SESSION_ID` + `RuntimeAuthError("denied_jti", msg)` fidelity preserved | Clean EOF hang, leaked gate/timer, or lost error class -> FAIL |
+| **S4-5** | `realSdkQueryFactory` split feasibility & refined Stage-1 cc-path size estimate | **`<= 30 prod files`** and **`<= 5.5k net prod LOC`** *(post-review CTO clarification T1-r1, 2026-12-26: ceiling governs production code scaled from Oct-2026 `realSdkQueryFactory` `1,360 -> 2,165 LOC`, with Vitest test/fixture suites reported as a separate subtotal)*, with **0 unsplitable coupling blockers**, `#4767` workspace non-divergence, and prep-only BYOK lease zeroization verified | Exceeds production ceiling or unsplitable blocker -> FAIL (re-estimate Stage 1 & re-scope control plane) |
 
 #### Reserved Stage-0 Criteria Tables (S0, S1a/S1b, S2, S3, S5, S6 — Pre-Run Placeholders)
 
@@ -150,7 +150,7 @@ Adversaries: **(A1)** malicious tenant or prompt-injected agent with full tool u
 | ADR Filename | Relationship |
 |---|---|
 | `ADR-030-inngest-as-durable-trigger-layer.md` | Durable trigger plane stays in control plane; Stage-2 cron/eval triggers route through executor contract |
-| `ADR-030-multi-tenant-deploy-substrate.md` | Multi-tenant deploy substrate baseline that executor hosts extend without replacing control-plane deploys |
+| `ADR-030-multi-tenant-deploy-substrate.md` | Per-tenant GH Actions OIDC + tenant-owned cloud accounts (deploying tenant projects under a credential-aggregation ceiling — orthogonal to Soleur's own executor-host deploys, shared single-tenant credential-custody philosophy) |
 | `ADR-068-multi-host-workspaces-shared-git-data-lease-coordinator.md` | **Amended (§8 Phase 4a):** Stage-3 cross-host placement rides `ADR-068` after Phase 3 GA |
 | `ADR-075-agent-sandbox-tenant-read-isolation.md` | **Amended (Option B):** `bwrap` remains interim mechanism until Stage 1 ships per-session sandboxed executor |
 | `ADR-100-inngest-dedicated-single-host-singleton-control-plane.md` | Inngest remains a dedicated singleton control-plane host (NG8) |
@@ -176,7 +176,7 @@ Adversaries: **(A1)** malicious tenant or prompt-injected agent with full tool u
   - A transport-neutral `RemoteQuery` protocol isolates Stage-1 control-plane refactoring from S0/S1 runtime selection (gVisor vs. Kata vs. TR5 fallback) and from single-host vs. k3s transport evolution.
   - Separating control-plane prep from pure executor query construction closes the `#4767` + `byok-resolver` concurrent workspace-switch race and enforces zero DB/BYOK imports in executor code via AST CI guards.
 - **Negative / Trade-offs:**
-  - `realSdkQueryFactory` has grown to 2,165 LOC (up from ~1,360 LOC in Oct 2026), with 1,115 LOC of bridge/shared state (`ExecutionGrants`, `soleur_platform` MCP server, `toolAttemptCollector`, `egressChainNoticeHook`). Stage 1 must proxy `soleur_platform` write/grant checks back to the control plane (`tool_rpc`) so an untrusted executor cannot forge `ExecutionGrants`.
+  - `realSdkQueryFactory` has grown to 2,165 LOC (up from ~1,360 LOC in Oct 2026), with 979 LOC of bridge/shared state (`ExecutionGrants`, `soleur_platform` MCP server, `toolAttemptCollector`, `egressChainNoticeHook`, `ccDeps`, and autonomous-ack posture). Stage 1 must proxy `soleur_platform` write/grant checks back to the control plane (`tool_rpc`) so an untrusted executor cannot forge `ExecutionGrants`.
   - `ADR-354` `model-relay.ts` currently passes credentials through on `127.0.0.1`; Stage 1 cannot claim "Anthropic key never enters the sandbox" until S3 (`#9845`) lands hop-side credential swap for both `api_key` and `oauth_token` schemes.
   - `handleCcCloseQuery` workspace replication requires an explicit executor quiesce/exit barrier after `RemoteQuery.close()` so a dying executor cannot mutate files mid-replication.
 - **Neutral:**
@@ -201,13 +201,16 @@ Assessed against the NFR register (`knowledge-base/engineering/architecture/nfr-
 
 ## Principle Alignment
 
-| Principle | Alignment in ADR-355 / S4 |
+Verified against `knowledge-base/engineering/architecture/principles-register.md`:
+
+| Principle (Verified Register Title) | Alignment in ADR-355 / S4 |
 |---|---|
-| **`AP-011` (Measure before adopting / evidence over assumption)** | Pre-run numeric thresholds for S4 locked in this ADR before execution; S0–S6 carry explicit unmeasured placeholders rather than synthetic claims. |
-| **`AP-013` (Fail closed on security/integrity boundaries)** | Length-prefixed framing rejects zero/oversized (`> 4 MiB`) frames pre-allocation; decoder latches `failed`; `claim` verifies SHA-256 with `timingSafeEqual`; `ackPostureMs` rejects non-finite values; credit-ignoring peers trip `ProtocolBackpressureViolationError`; executor crash throws `RemoteQueryCliExitError` (never clean `{ done: true }`). |
-| **`AP-015` (Portable contracts, single provider built now)** | `RemoteQuery` protocol core has zero transport or cloud-provider imports (proven by AST Guard 1) and runs identically over `SocketpairTransport` and `FramedMtlsTransport`. |
-| **`AP-020` (Strict schema validation at every boundary)** | Every parent↔executor wire message is validated with `z.strictObject(...)` (`zod/v4`), rejecting unknown keys and preventing executor frames from asserting control-plane fields (`userId`, `workspaceId`, `ack_posture`). |
-| **`AP-021` (Honest reporting — never claim unmeasured properties)** | Explicitly records `ADR-354` pass-through credential gap (owed to S3 `#9845`), `ExecutionGrants` control-plane residency, and keeps `ADR-355` `status: proposed` / `#9854` OPEN until S1–S6 report. |
+| **`AP-011` (ADRs for architecture decisions)** | Records the executor topology, pre-run Stage-0 pass/fail thresholds, and amendments to `ADR-068` §8 / `ADR-075` Option B in rich 8-section ADR form before Stage-1 build. |
+| **`AP-012` (New vendor checklist)** | No new vendor or sub-processor added in Stage 0; any non-Hetzner or managed-platform adoption stays gated behind `ADR-325` Decision 3, CLO gates (`#9853`), and `AP-012`. |
+| **`AP-013` (Process-local state for runner sessions — superseded by `ADR-068`)** | Explicitly advances past `AP-013`'s single-process assumption by moving the untrusted SDK loop out of the shared web process behind `RemoteQuery` while keeping runner state control-plane-owned. |
+| **`AP-015` (Always-enforce-workspace)** | Control-plane prep resolves `(mode, activeWorkspaceId)` once before opening the BYOK lease and passes an immutable `workspaceId`/`resolvedCwd` snapshot across the boundary (closing `#4767` + `byok-resolver.ts:185` divergence). |
+| **`AP-020` (Untrusted input at the agent boundary)** | Treats every executor-to-parent frame as untrusted input validated via `z.strictObject` (`zod/v4`), pre-allocation `4 MiB` framing caps, latched failed decoder state, and fail-closed `ackPostureMs`/`selectedOption`/`credit` checks. |
+| **`AP-021` (Diagnostic honesty in operator-facing messages)** | Explicitly records reverted Arm F (`#9873`/`#9874`), the `ADR-354` pass-through credential gap (owed to S3 `#9845`), `ExecutionGrants` control-plane residency, post-review T1 clarifications (`T1-r1`/`T1-r2`), and keeps `ADR-355` `status: proposed` / `#9854` OPEN until S1–S6 report. |
 
 ## Diagram
 

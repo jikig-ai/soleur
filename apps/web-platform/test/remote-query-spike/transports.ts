@@ -4,8 +4,8 @@
  *      zero filesystem path (honoring Spec G2).
  *   2. FramedMtlsTransport: TLS 1.3 mutual-TLS over 127.0.0.1 using separate ephemeral ECDSA P-256
  *      `serverRoot` and `clientRoot` via `@/server/egress-chain/x509`, `requestCert: true`,
- *      `rejectUnauthorized: true`, `dnsNames: ["localhost"]`, `servername: "localhost"`, and
- *      peer certificate `fingerprint256` verification.
+ *      `rejectUnauthorized: true`, `noDelay: true`, `dnsNames: ["localhost"]`,
+ *      `servername: "localhost"`, and peer certificate `fingerprint256` verification.
  *
  * Worker bootstrap secrets (SHA-256 verifier + optional mTLS client bundle) are passed ONLY via
  * one JSON line on inherited `stdin` (never `argv` or `env`).
@@ -30,6 +30,8 @@ import {
 
 const WORKER_SCRIPT_PATH = fileURLToPath(new URL("./executor-worker.ts", import.meta.url));
 const APP_CWD = fileURLToPath(new URL("../..", import.meta.url));
+const MAX_STDERR_BYTES = 32 * 1024;
+const MAX_ERROR_STDERR_CHARS = 2_048;
 
 export function sha256Hex(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
@@ -39,10 +41,56 @@ export function mintSessionSecret(): string {
   return randomBytes(32).toString("base64url");
 }
 
+function isDuplexStream(value: unknown): value is Duplex {
+  if (typeof value !== "object" || value === null) return false;
+  const rec = value as Record<string, unknown>;
+  return (
+    typeof rec.on === "function" &&
+    typeof rec.write === "function" &&
+    typeof rec.destroy === "function" &&
+    typeof rec.pause === "function" &&
+    typeof rec.resume === "function"
+  );
+}
+
+function createCappedStderrCollector(): {
+  lines: string[];
+  push(chunk: Buffer): void;
+  tail(): string;
+} {
+  const lines: string[] = [];
+  let totalBytes = 0;
+  return {
+    lines,
+    push(chunk: Buffer) {
+      const text = chunk.toString("utf8");
+      const bytes = Buffer.byteLength(text, "utf8");
+      if (bytes >= MAX_STDERR_BYTES) {
+        lines.length = 0;
+        lines.push(text.slice(-MAX_STDERR_BYTES));
+        totalBytes = Buffer.byteLength(lines[0], "utf8");
+        return;
+      }
+      lines.push(text);
+      totalBytes += bytes;
+      while (totalBytes > MAX_STDERR_BYTES && lines.length > 1) {
+        const dropped = lines.shift() as string;
+        totalBytes -= Buffer.byteLength(dropped, "utf8");
+      }
+    },
+    tail() {
+      const joined = lines.join("");
+      return joined.length > MAX_ERROR_STDERR_CHARS
+        ? joined.slice(-MAX_ERROR_STDERR_CHARS)
+        : joined;
+    },
+  };
+}
+
 /**
  * Shared Node Duplex wrapper for both SocketpairTransport and FramedMtlsTransport.
- * Never attaches an `async` listener to `'data'`, races `drain` against `close`/`error`,
- * and checks `decoder.assertCleanEof()` on `'end'`.
+ * Pauses socket until `onFrame()` is registered (preventing flowing-mode early drops),
+ * coalesces `drain` waiters, latches early errors, and checks `decoder.assertCleanEof()` on `'end'`.
  */
 export function createDuplexTransport(
   socket: Duplex,
@@ -56,11 +104,23 @@ export function createDuplexTransport(
   let exitHandler: ((info: TransportExitInfo) => void) | null = null;
   let destroyed = false;
   let closedNotified = false;
-  let exitedInfo: TransportExitInfo | null = null;
+  let pendingError: Error | null = null;
+  let pendingDrain: Promise<void> | null = null;
+  let exitedInfo: TransportExitInfo | null =
+    child && (child.exitCode !== null || child.signalCode !== null)
+      ? { code: child.exitCode, signal: child.signalCode }
+      : null;
+
+  // Hold paused until caller registers `onFrame()` so early frames are never dropped.
+  socket.pause();
 
   const emitError = (err: Error): void => {
     if (destroyed) return;
-    errorHandler?.(err);
+    if (errorHandler) {
+      errorHandler(err);
+    } else if (pendingError === null) {
+      pendingError = err;
+    }
   };
 
   const emitClose = (): void => {
@@ -116,7 +176,7 @@ export function createDuplexTransport(
     emitClose();
   });
 
-  if (child) {
+  if (child && exitedInfo === null) {
     child.once("exit", (code, signal) => {
       exitedInfo = { code, signal };
       exitHandler?.(exitedInfo);
@@ -126,7 +186,38 @@ export function createDuplexTransport(
     });
   }
 
-  return {
+  const waitForDrain = (): Promise<void> => {
+    if (pendingDrain !== null) return pendingDrain;
+    if (destroyed || socket.destroyed || !socket.writable) {
+      return Promise.reject(new Error("Transport is closed"));
+    }
+    pendingDrain = new Promise<void>((resolve, reject) => {
+      const cleanup = (): void => {
+        pendingDrain = null;
+        socket.off("drain", onDrain);
+        socket.off("close", onClose);
+        socket.off("error", onError);
+      };
+      const onDrain = (): void => {
+        cleanup();
+        resolve();
+      };
+      const onClose = (): void => {
+        cleanup();
+        reject(new Error("Transport closed while awaiting drain"));
+      };
+      const onError = (err: Error): void => {
+        cleanup();
+        reject(err);
+      };
+      socket.once("drain", onDrain);
+      socket.once("close", onClose);
+      socket.once("error", onError);
+    });
+    return pendingDrain;
+  };
+
+  const base: RemoteQueryTransport = {
     kind,
     async send(frame: ParentToExecutorFrame): Promise<void> {
       if (destroyed || socket.destroyed || !socket.writable) {
@@ -135,54 +226,29 @@ export function createDuplexTransport(
       const wire = encodeFrame(frame);
       const ok = socket.write(wire);
       if (ok) return;
-
-      await new Promise<void>((resolve, reject) => {
-        const onDrain = (): void => {
-          cleanup();
-          resolve();
-        };
-        const onClose = (): void => {
-          cleanup();
-          reject(new Error("Transport closed while awaiting drain"));
-        };
-        const onError = (err: Error): void => {
-          cleanup();
-          reject(err);
-        };
-        const cleanup = (): void => {
-          socket.off("drain", onDrain);
-          socket.off("close", onClose);
-          socket.off("error", onError);
-        };
-        socket.once("drain", onDrain);
-        socket.once("close", onClose);
-        socket.once("error", onError);
-      });
+      if (destroyed || socket.destroyed || !socket.writable) {
+        throw new Error("Transport closed during write");
+      }
+      await waitForDrain();
     },
     onFrame(handler) {
       frameHandler = handler;
+      if (!destroyed && !socket.destroyed) {
+        socket.resume();
+      }
     },
     onError(handler) {
       errorHandler = handler;
+      if (pendingError !== null) {
+        const err = pendingError;
+        pendingError = null;
+        handler(err);
+      }
     },
     onClose(handler) {
       closeHandler = handler;
       if (closedNotified) {
         handler();
-      }
-    },
-    onChildExit(handler) {
-      exitHandler = handler;
-      if (exitedInfo !== null) {
-        handler(exitedInfo);
-      }
-    },
-    signalChild(signal) {
-      if (!child || exitedInfo !== null) return;
-      try {
-        child.kill(signal);
-      } catch {
-        // Process already exited.
       }
     },
     destroy() {
@@ -195,6 +261,27 @@ export function createDuplexTransport(
       }
     },
   };
+
+  // Only expose child lifecycle hooks when backed by a real ChildProcess (avoids arming
+  // child reaper timers on childless/remote transports).
+  if (child) {
+    base.onChildExit = (handler) => {
+      exitHandler = handler;
+      if (exitedInfo !== null) {
+        handler(exitedInfo);
+      }
+    };
+    base.signalChild = (signal) => {
+      if (exitedInfo !== null) return;
+      try {
+        child.kill(signal);
+      } catch {
+        // Process already exited.
+      }
+    };
+  }
+
+  return base;
 }
 
 export interface SpawnedTransportSession {
@@ -230,13 +317,16 @@ export async function spawnSocketpairWorker(opts?: {
     stdio: ["pipe", "ignore", "pipe", "pipe"],
   });
 
-  const stderrLines: string[] = [];
+  const stderr = createCappedStderrCollector();
   child.stderr?.on("data", (buf: Buffer) => {
-    stderrLines.push(buf.toString("utf8"));
+    stderr.push(buf);
+  });
+  child.stdin?.on("error", () => {
+    // Absorb EPIPE if worker terminates before consuming stdin.
   });
 
-  const fd3 = child.stdio[3] as Duplex | null;
-  if (!fd3) {
+  const rawFd3: unknown = child.stdio[3];
+  if (!isDuplexStream(rawFd3)) {
     child.kill("SIGKILL");
     throw new Error("SocketpairTransport failed to open inherited stdio[3] duplex pipe");
   }
@@ -248,12 +338,12 @@ export async function spawnSocketpairWorker(opts?: {
   };
   child.stdin?.end(`${JSON.stringify(bootstrap)}\n`);
 
-  const transport = createDuplexTransport(fd3, "socketpair", child);
+  const transport = createDuplexTransport(rawFd3, "socketpair", child);
   return {
     transport,
     child,
     secret,
-    stderrLines,
+    stderrLines: stderr.lines,
     cleanup() {
       transport.destroy();
       if (child.exitCode === null && child.signalCode === null) {
@@ -291,10 +381,48 @@ export function mintEphemeralMtlsBundle(): EphemeralMtlsBundle {
 }
 
 /**
+ * Authoritative `FramedMtlsTransport` TLS 1.3 mutual-TLS server factory with peer
+ * certificate `fingerprint256` pinning and `noDelay: true`. Shared by production
+ * transport startup and negative handshake unit tests (`T-U2`).
+ */
+export function createFramedMtlsServer(
+  bundle: EphemeralMtlsBundle,
+  onAuthorized: (socket: TLSSocket) => void,
+): tls.Server {
+  const server = tls.createServer(
+    {
+      minVersion: "TLSv1.3",
+      maxVersion: "TLSv1.3",
+      cert: bundle.serverLeaf.certPem,
+      key: bundle.serverLeaf.keyPem,
+      ca: bundle.clientRoot.certPem,
+      requestCert: true,
+      rejectUnauthorized: true,
+      allowHalfOpen: false,
+      noDelay: true,
+    },
+    (socket: TLSSocket) => {
+      const peer = socket.getPeerX509Certificate();
+      if (!socket.authorized || !peer || peer.fingerprint256 !== bundle.expectedClientFingerprint256) {
+        socket.destroy(new Error("mTLS peer certificate fingerprint mismatch or unauthorized"));
+        return;
+      }
+      socket.setNoDelay(true);
+      onAuthorized(socket);
+    },
+  );
+  server.on("tlsClientError", (_err, tlsSocket) => {
+    // Destroy stray/unauthenticated clients cleanly without aborting server.
+    tlsSocket.destroy();
+  });
+  return server;
+}
+
+/**
  * Spawn `executor-worker.ts` connected over TLS 1.3 mutual-TLS on 127.0.0.1 with separate
  * ephemeral ECDSA P-256 serverRoot and clientRoot CAs (`@/server/egress-chain/x509`),
- * `requestCert: true`, `rejectUnauthorized: true`, `servername: "localhost"`, and peer
- * certificate `fingerprint256` verification.
+ * `requestCert: true`, `rejectUnauthorized: true`, `noDelay: true`, `servername: "localhost"`,
+ * and peer certificate `fingerprint256` verification.
  */
 export async function spawnFramedMtlsWorker(opts?: {
   secret?: string;
@@ -315,39 +443,18 @@ export async function spawnFramedMtlsWorker(opts?: {
     acceptReject = reject;
   });
 
-  const server = tls.createServer(
-    {
-      minVersion: "TLSv1.3",
-      maxVersion: "TLSv1.3",
-      cert: bundle.serverLeaf.certPem,
-      key: bundle.serverLeaf.keyPem,
-      ca: bundle.clientRoot.certPem,
-      requestCert: true,
-      rejectUnauthorized: true,
-      allowHalfOpen: false,
-    },
-    (socket: TLSSocket) => {
-      if (accepted) {
-        socket.destroy();
-        return;
-      }
-      const peer = socket.getPeerX509Certificate();
-      if (!socket.authorized || !peer || peer.fingerprint256 !== bundle.expectedClientFingerprint256) {
-        socket.destroy(new Error("mTLS peer certificate fingerprint mismatch or unauthorized"));
-        return;
-      }
-      accepted = true;
-      // Single-shot listener: close immediately once our authenticated worker connects.
-      server.close();
-      acceptResolve?.(socket);
-      acceptResolve = null;
-      acceptReject = null;
-    },
-  );
-
-  server.on("tlsClientError", (_err, tlsSocket) => {
-    // Destroy stray/unauthenticated clients cleanly without aborting worker startup.
-    tlsSocket.destroy();
+  const server = createFramedMtlsServer(bundle, (socket: TLSSocket) => {
+    if (accepted || !acceptResolve) {
+      socket.destroy();
+      return;
+    }
+    accepted = true;
+    // Single-shot listener: close immediately once our authenticated worker connects.
+    server.close();
+    const resolveFn = acceptResolve;
+    acceptResolve = null;
+    acceptReject = null;
+    resolveFn(socket);
   });
 
   server.listen(0, "127.0.0.1");
@@ -365,9 +472,12 @@ export async function spawnFramedMtlsWorker(opts?: {
     stdio: ["pipe", "ignore", "pipe"],
   });
 
-  const stderrLines: string[] = [];
+  const stderr = createCappedStderrCollector();
   child.stderr?.on("data", (buf: Buffer) => {
-    stderrLines.push(buf.toString("utf8"));
+    stderr.push(buf);
+  });
+  child.stdin?.on("error", () => {
+    // Absorb EPIPE if worker terminates before consuming stdin.
   });
 
   const bootstrap = {
@@ -385,22 +495,33 @@ export async function spawnFramedMtlsWorker(opts?: {
 
   const onEarlyExit = (code: number | null, signal: NodeJS.Signals | null): void => {
     if (!accepted && acceptReject) {
-      acceptReject(
-        new Error(
-          `mTLS worker exited before TLS connect (code=${String(code)}, signal=${String(signal)}): ${stderrLines.join("")}`,
-        ),
-      );
+      const rejectFn = acceptReject;
       acceptReject = null;
       acceptResolve = null;
+      rejectFn(
+        new Error(
+          `mTLS worker exited before TLS connect (code=${String(code)}, signal=${String(signal)}): ${stderr.tail()}`,
+        ),
+      );
+    }
+  };
+  const onEarlyError = (err: Error): void => {
+    if (!accepted && acceptReject) {
+      const rejectFn = acceptReject;
+      acceptReject = null;
+      acceptResolve = null;
+      rejectFn(err);
     }
   };
   child.once("exit", onEarlyExit);
+  child.once("error", onEarlyError);
 
   const connectTimer = setTimeout(() => {
     if (!accepted && acceptReject) {
-      acceptReject(new Error(`Timed out waiting ${connectTimeoutMs}ms for mTLS worker connection`));
+      const rejectFn = acceptReject;
       acceptReject = null;
       acceptResolve = null;
+      rejectFn(new Error(`Timed out waiting ${connectTimeoutMs}ms for mTLS worker connection`));
     }
   }, connectTimeoutMs);
   connectTimer.unref();
@@ -411,6 +532,7 @@ export async function spawnFramedMtlsWorker(opts?: {
   } catch (err) {
     clearTimeout(connectTimer);
     child.off("exit", onEarlyExit);
+    child.off("error", onEarlyError);
     server.close();
     try {
       child.kill("SIGKILL");
@@ -421,13 +543,14 @@ export async function spawnFramedMtlsWorker(opts?: {
   }
   clearTimeout(connectTimer);
   child.off("exit", onEarlyExit);
+  child.off("error", onEarlyError);
 
   const transport = createDuplexTransport(tlsSocket, "mtls", child);
   return {
     transport,
     child,
     secret,
-    stderrLines,
+    stderrLines: stderr.lines,
     bundle,
     port,
     cleanup() {

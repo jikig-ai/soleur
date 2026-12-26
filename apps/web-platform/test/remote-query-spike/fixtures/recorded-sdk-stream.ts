@@ -219,15 +219,17 @@ export function buildAuthFailureMessages(sessionId: string = SYNTHETIC_SESSION_I
       session_id: sessionId,
       uuid: "00000000-0000-4000-8000-000000000301",
       parent_tool_use_id: null,
+      is_api_error_message: true,
+      error: "authentication_failed",
       message: {
         id: "msg_s4_auth_1",
         type: "message",
         role: "assistant",
-        model: "claude-sonnet-4-6",
+        model: "<synthetic>",
         content: [
           {
             type: "text",
-            text: "Invalid API key · Please run /login",
+            text: "Invalid API key \u00B7 Please run /login",
           },
         ],
         stop_reason: "end_turn",
@@ -249,7 +251,7 @@ export function buildAuthFailureMessages(sessionId: string = SYNTHETIC_SESSION_I
       duration_ms: 85,
       duration_api_ms: 60,
       num_turns: 1,
-      result: "Invalid API key · Please run /login",
+      result: "Invalid API key \u00B7 Please run /login",
       total_cost_usd: 0,
       usage: {
         input_tokens: 10,
@@ -263,36 +265,3 @@ export function buildAuthFailureMessages(sessionId: string = SYNTHETIC_SESSION_I
   ];
 }
 
-/**
- * Generate a deterministic large synthetic SDKMessage (~8.5 KiB JSON) for the
- * >= 2,000 frames / >= 16 MiB backpressure benchmark.
- */
-export function buildLargeBackpressureMessage(index: number, payloadChars: number = 8_500): SDKMessage {
-  const chunk = "S".repeat(payloadChars);
-  return {
-    type: "assistant",
-    session_id: SYNTHETIC_SESSION_ID,
-    uuid: `00000000-0000-4000-9000-${String(index).padStart(12, "0")}`,
-    parent_tool_use_id: null,
-    message: {
-      id: `msg_s4_bp_${index}`,
-      type: "message",
-      role: "assistant",
-      model: "claude-sonnet-4-6",
-      content: [
-        {
-          type: "text",
-          text: `bp-${index}:${chunk}`,
-        },
-      ],
-      stop_reason: null,
-      stop_sequence: null,
-      usage: {
-        input_tokens: 1,
-        output_tokens: 1,
-        cache_read_input_tokens: 0,
-        cache_creation_input_tokens: 0,
-      },
-    },
-  } as unknown as SDKMessage;
-}

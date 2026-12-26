@@ -1,12 +1,12 @@
 /**
  * Stage 0 Spike S4 (#9846) — Runtime-neutral RemoteQuery wire protocol schemas,
- * constants, transport interface, and typed errors.
+ * constants, transport interface, shared Query-stub helper, and typed errors.
  *
  * Transport-neutral core: imports ONLY `zod/v4` and type-only `@anthropic-ai/claude-agent-sdk`
  * (enforced by Guard 1 in `boundary-guard.test.ts`). Zero `node:net`, `node:tls`,
  * `node:child_process`, `@grpc/*`, `lib/supabase/*`, or `server/*` imports.
  */
-import type { SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod/v4";
 
 export const PROTOCOL_VERSION = 1 as const;
@@ -14,6 +14,7 @@ export const MAX_FRAME_BYTES = 4 * 1024 * 1024; // 4 MiB hard cap (CTO ruling T2
 export const INITIAL_CREDIT_FRAMES = 64;
 export const INITIAL_CREDIT_BYTES = 4 * 1024 * 1024; // 4 MiB credit window
 export const MAX_PENDING_APPROVALS = 16;
+export const MAX_TOTAL_APPROVAL_REQUESTS = 1_024;
 export const MIN_APPROVAL_TIMEOUT_MS = 1_000;
 export const MAX_APPROVAL_TIMEOUT_MS = 300_000;
 
@@ -69,13 +70,15 @@ export const RemoteQueryInitPayloadSchema = z.strictObject({
   sdkHygiene: SdkHygieneSchema,
   initialCreditFrames: z.number().int().min(1).max(INITIAL_CREDIT_FRAMES),
   initialCreditBytes: z.number().int().min(1024).max(INITIAL_CREDIT_BYTES),
+  /** Spike-only deterministic scenario hook (stripped when promoted to Stage 1). */
   scenario: z.string().min(1).optional(),
+  /** Spike-only scenario parameters (stripped when promoted to Stage 1). */
   scenarioConfig: z.record(z.string(), z.unknown()).optional(),
 });
 export type RemoteQueryInitPayload = z.infer<typeof RemoteQueryInitPayloadSchema>;
 
 // ---------------------------------------------------------------------------
-// Parent -> Executor frames (z.strictObject — AP-020)
+// Parent -> Executor frames (z.strictObject)
 // ---------------------------------------------------------------------------
 
 export const ClaimFrameSchema = z.strictObject({
@@ -155,7 +158,7 @@ export const ParentToExecutorFrameSchema = z.discriminatedUnion("type", [
 export type ParentToExecutorFrame = z.infer<typeof ParentToExecutorFrameSchema>;
 
 // ---------------------------------------------------------------------------
-// Executor -> Parent frames (z.strictObject — AP-020)
+// Executor -> Parent frames (z.strictObject)
 // Executor frames NEVER carry userId, workspaceId, conversationId, or ack_posture.
 // ---------------------------------------------------------------------------
 
@@ -168,7 +171,7 @@ export const ClaimAckFrameSchema = z.strictObject({
 export const ReadyFrameSchema = z.strictObject({
   type: z.literal("ready"),
   authContext: z.strictObject({
-    runner: z.string().min(1),
+    runner: z.enum(["legacy", "cc-soleur-go"]),
     credential_scheme: z.enum(["api_key", "oauth_token", "unknown"]),
     auth_env_present: z.enum(["true", "false", "unknown"]),
     seccomp_artifact: z.enum(["base", "unixdeny", "unknown"]),
@@ -191,7 +194,7 @@ export const ReadyFrameSchema = z.strictObject({
 export const SdkMessageFrameSchema = z.strictObject({
   type: z.literal("sdk_message"),
   seq: z.number().int().nonnegative(),
-  message: z.record(z.string(), z.unknown()),
+  message: z.object({ type: z.string().min(1) }).catchall(z.unknown()),
 });
 
 export const ApprovalRequestFrameSchema = z.strictObject({
@@ -265,10 +268,24 @@ export interface RemoteQueryTransport {
 // ---------------------------------------------------------------------------
 
 export class ProtocolFrameError extends Error {
-  public readonly code: "zero_length" | "frame_too_large" | "invalid_utf8" | "invalid_json" | "schema_invalid" | "truncated_eof" | "buffer_overflow";
+  public readonly code:
+    | "zero_length"
+    | "frame_too_large"
+    | "invalid_utf8"
+    | "invalid_json"
+    | "schema_invalid"
+    | "truncated_eof"
+    | "buffer_overflow";
 
   constructor(
-    code: "zero_length" | "frame_too_large" | "invalid_utf8" | "invalid_json" | "schema_invalid" | "truncated_eof" | "buffer_overflow",
+    code:
+      | "zero_length"
+      | "frame_too_large"
+      | "invalid_utf8"
+      | "invalid_json"
+      | "schema_invalid"
+      | "truncated_eof"
+      | "buffer_overflow",
     message: string,
   ) {
     super(message);
@@ -309,6 +326,56 @@ export class RemoteQueryUnsupportedMethodError extends Error {
     this.name = "RemoteQueryUnsupportedMethodError";
     this.methodName = methodName;
   }
+}
+
+function unsupportedSdkMethod(methodName: string): () => Promise<never> {
+  return async (): Promise<never> => {
+    throw new RemoteQueryUnsupportedMethodError(methodName);
+  };
+}
+
+/**
+ * Attach the 29 unused SDK `Query` control methods plus `close()` onto an `AsyncGenerator`,
+ * returning a non-frozen `Query` (`satisfies Query`, zero `as any`) compatible with `tapAgentAuthFailure`.
+ */
+export function attachUnsupportedQueryMethods(
+  gen: AsyncGenerator<SDKMessage, void>,
+  close: () => void,
+): Query {
+  return Object.assign(gen, {
+    interrupt: unsupportedSdkMethod("interrupt"),
+    setPermissionMode: unsupportedSdkMethod("setPermissionMode"),
+    setMcpPermissionModeOverride: unsupportedSdkMethod("setMcpPermissionModeOverride"),
+    setModel: unsupportedSdkMethod("setModel"),
+    setMaxThinkingTokens: unsupportedSdkMethod("setMaxThinkingTokens"),
+    applyFlagSettings: unsupportedSdkMethod("applyFlagSettings"),
+    updateSettings: unsupportedSdkMethod("updateSettings"),
+    initializationResult: unsupportedSdkMethod("initializationResult"),
+    reinitialize: unsupportedSdkMethod("reinitialize"),
+    supportedCommands: unsupportedSdkMethod("supportedCommands"),
+    supportedModels: unsupportedSdkMethod("supportedModels"),
+    supportedAgents: unsupportedSdkMethod("supportedAgents"),
+    mcpServerStatus: unsupportedSdkMethod("mcpServerStatus"),
+    getContextUsage: unsupportedSdkMethod("getContextUsage"),
+    usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: unsupportedSdkMethod(
+      "usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET",
+    ),
+    readFile: unsupportedSdkMethod("readFile"),
+    reloadPlugins: unsupportedSdkMethod("reloadPlugins"),
+    reloadSkills: unsupportedSdkMethod("reloadSkills"),
+    reloadOutputStyles: unsupportedSdkMethod("reloadOutputStyles"),
+    accountInfo: unsupportedSdkMethod("accountInfo"),
+    rewindFiles: unsupportedSdkMethod("rewindFiles"),
+    seedReadState: unsupportedSdkMethod("seedReadState"),
+    reconnectMcpServer: unsupportedSdkMethod("reconnectMcpServer"),
+    toggleMcpServer: unsupportedSdkMethod("toggleMcpServer"),
+    readMcpResource: unsupportedSdkMethod("readMcpResource"),
+    setMcpServers: unsupportedSdkMethod("setMcpServers"),
+    streamInput: unsupportedSdkMethod("streamInput"),
+    stopTask: unsupportedSdkMethod("stopTask"),
+    backgroundTasks: unsupportedSdkMethod("backgroundTasks"),
+    close,
+  }) satisfies Query;
 }
 
 export type SdkWireMessage = SDKMessage;

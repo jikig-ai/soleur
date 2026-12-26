@@ -13,10 +13,10 @@ Normative wire-protocol, lifecycle, flow-control, approval-channel, and error-se
 
 ## 1. Design Principles & Boundary Contract
 
-1. **Drop-in `Query` Compatibility:** `RemoteQuery` implements the exact `Query` surface consumed by `apps/web-platform/server/soleur-go-runner.ts` (`AsyncGenerator<SDKMessage, void>` + `close()`, structurally `satisfies Query` with zero `as any` casts, non-frozen with configurable `[Symbol.asyncIterator]` so `tapAgentAuthFailure` can wrap it in place). The 28 unused SDK control methods throw `RemoteQueryUnsupportedMethodError` (Stage-1 extensions opt in explicitly).
-2. **Transport Neutrality (`AP-015`):** Core modules (`protocol.ts`, `framing.ts`, `remote-query.ts`) import zero transport, process, or control-plane database modules (enforced by Guard 1 closed package allowlist: `node:crypto`, `zod`, `zod/v4`, type-only `@anthropic-ai/claude-agent-sdk`). One `RemoteQueryTransport` duplex contract binds both single-host and cluster transports unchanged.
+1. **Drop-in `Query` Compatibility:** `RemoteQuery` implements the exact `Query` surface consumed by `apps/web-platform/server/soleur-go-runner.ts` (`AsyncGenerator<SDKMessage, void>` + `close()`, structurally `satisfies Query` with zero `as any` casts, non-frozen with configurable `[Symbol.asyncIterator]` so `tapAgentAuthFailure` can wrap it in place). The 29 unused SDK control methods throw `RemoteQueryUnsupportedMethodError` via shared `attachUnsupportedQueryMethods()` (Stage-1 extensions opt in explicitly).
+2. **Transport Neutrality:** Core modules (`protocol.ts`, `framing.ts`, `remote-query.ts`) import zero transport, process, or control-plane database modules (enforced by Guard 1 closed package allowlist: runtime `node:crypto`, `zod`, `zod/v4`, and strictly type-only `@anthropic-ai/claude-agent-sdk`). One `RemoteQueryTransport` duplex contract binds both single-host and cluster transports unchanged.
 3. **Strict Schema Validation (`AP-020`):** Every frame in both directions is validated with `z.strictObject(...)` (`zod/v4`). Executor-to-parent frames can **never** carry or assert control-plane identity or posture fields (`userId`, `workspaceId`, `conversationId`, `ack_posture`).
-4. **Fail-Closed Framing & Security (`AP-013`):** Zero-length headers, oversized headers (`> 4 MiB`), invalid UTF-8 sequences, truncated EOF streams, duplicate `requestId`s, cross-kind approval responses, non-finite `ackPostureMs`, and credit-window violations all fail closed immediately.
+4. **Fail-Closed Framing & Security:** Zero-length headers, oversized headers (`> 4 MiB`), invalid UTF-8 sequences, truncated EOF streams, small-chunk floods (`MAX_QUEUED_CHUNKS = 8_192`), duplicate `requestId`s, cross-kind approval responses, non-finite `ackPostureMs`, and credit-window violations all fail closed immediately.
 
 ## 2. Wire Framing
 
@@ -38,8 +38,8 @@ Every message on the duplex byte stream uses a 4-byte unsigned big-endian length
 
 | `type` | Fields (`z.strictObject`) | Semantics |
 |---|---|---|
-| `claim` | `protocolVersion: 1`, `sessionId`, `secret` (1..512 chars) | First frame after connect; authenticates session against `stdin`-delivered SHA-256 verifier using `crypto.timingSafeEqual` (32 bytes vs 32 bytes — no length oracle or `RangeError`). |
-| `init` | `payload: RemoteQueryInitPayload` | Sent once after `claim_ack`. Carries immutable `sessionId`, `conversationId`, `persona`, `workspaceId`, `resolvedCwd`, `systemPrompt`, optional `resumeSessionId`, opaque `credentialHandle`, `authScheme`, `bashAutonomous`, `autonomousAckAtMs`, `sdkHygiene`, `initialCreditFrames` (`<= 64`), `initialCreditBytes` (`<= 4 MiB`). **Never carries plaintext Anthropic or GitHub keys.** |
+| `claim` | `protocolVersion` (positive int; worker verifies `=== 1` and returns `version_mismatch` otherwise), `sessionId`, `secret` (1..512 chars) | First frame after connect; authenticates session against `stdin`-delivered SHA-256 verifier using `crypto.timingSafeEqual` (32 bytes vs 32 bytes — no length oracle or `RangeError`). Failure latches `CLOSING` synchronously before awaiting I/O to block pipelined brute-force. |
+| `init` | `payload: RemoteQueryInitPayload` | Sent once after `claim_ack`. Carries immutable `sessionId` (must match `claim.sessionId`), `conversationId`, `persona`, `workspaceId`, `resolvedCwd`, `systemPrompt`, optional `resumeSessionId`, opaque `credentialHandle`, `authScheme`, `bashAutonomous`, `autonomousAckAtMs`, `sdkHygiene`, `initialCreditFrames` (`1..64`), `initialCreditBytes` (`1024..4 MiB`). *(Spike-only optional `scenario`/`scenarioConfig` fields are stripped in Stage 1.)* **Never carries plaintext Anthropic or GitHub keys.** |
 | `user_message` | `seq`, `message` | Streams each `SDKUserMessage` from `QueryFactoryArgs.prompt` (Turn 1, warm Turn 2+, and `respondToToolUse` `tool_result` frames). |
 | `input_eof` | *(none)* | Signals clean end of `prompt` `AsyncIterable`. |
 | `approval_decision` | `requestId`, `kind`, `decision ("allow" \| "deny")`, optional `selectedOption`, `grantPrefix`, `ackPostureMs`, `reason` | Single-use decision matching `approval_request.requestId` and `kind`. Late decisions for already-cancelled/settled requests are idempotent no-ops. |
@@ -47,15 +47,15 @@ Every message on the duplex byte stream uses a 4-byte unsigned big-endian length
 | `egress_state` | `epoch`, `chainLive`, `revoked`, optional `reason` | Pushes live `ADR-325` forwarder/broker revocation and chain-status updates to executor `SandboxNetworkAccess` / notice hooks. |
 | `credit` | `addFrames` (`1..64`), `addBytes` (`1..4 MiB`) | Replenishes executor `sdk_message` send credits (protocol-layer flow control). |
 | `drain` | `graceMs` (`10..60000`) | Requests graceful session drain: executor rejects new `user_message`s, finishes in-flight work up to `graceMs`, emits `exit(0, "drained")`, and exits. |
-| `close` | optional `reason` | Orderly parent abort; executor flushes `exit(0, "closed")` within 150 ms cap and terminates. |
+| `close` | optional `reason` | Orderly parent abort; parent flushes `close` (up to 100 ms grace before destroying transport and escalating `SIGTERM -> SIGKILL`) and executor flushes `exit(0, "closed")` within 150 ms cap. |
 
 ### 3.2 Executor -> Parent Frames (`ExecutorToParentFrameSchema`)
 
 | `type` | Fields (`z.strictObject`) | Semantics |
 |---|---|---|
 | `claim_ack` | `protocolVersion: 1`, `workerPid` | Confirms `claim` accepted; transitions worker `PARKED -> CLAIMED` and parent `CLAIMING -> INITIALIZING`. |
-| `ready` | `authContext`, `hygieneVerified` | Confirms `constructExecutorQuery(init)` succeeded; parent resolves `createRemoteQuery` (`READY`) and can wrap `RemoteQuery` with `tapAgentAuthFailure`. |
-| `sdk_message` | `seq`, `message` | Credit-gated stream of raw `SDKMessage` objects (`system:init`, `assistant`, `user` with `tool_use_result`, `tool_progress`, `result`). |
+| `ready` | `authContext` (`runner: "legacy" \| "cc-soleur-go"`, ...), `hygieneVerified` | Confirms `constructExecutorQuery(init)` succeeded; parent resolves `createRemoteQuery` (`READY`) and can wrap `RemoteQuery` with `tapAgentAuthFailure`. |
+| `sdk_message` | `seq` (strictly monotonic from `0`), `message` (`{ type: string, ... }`) | Credit-gated stream of raw `SDKMessage` objects (`system:init`, `assistant`, `user` with `tool_use_result`, `tool_progress`, `result`). Worker fails closed (`protocol_error`) if a single frame exceeds `init.initialCreditBytes`. |
 | `approval_request` | `requestId`, `kind ("review" \| "autonomous_disclosure" \| "durable_approval")`, `toolName`, optional `command`, `summary`, `options` (`1..16`, `<= 256` chars), `timeoutMs` | Unblocked control frame requesting parent-mediated user approval / DB `waiting_for_user` transition / offline notification. |
 | `approval_cancel` | `requestId`, `reason` | Executor-initiated cancellation (e.g., local timeout or SDK abort) releasing parent pending card and ref-count. |
 | `fatal` | `code`, `message` | Structured terminal failure (`auth_failed`, `version_mismatch`, `protocol_error`, `stale_resume`, `runtime_auth_denied_jti`, `sdk_error`, `internal_error`). |
@@ -105,21 +105,21 @@ Raw `socket.pause()` on a single duplex stream causes head-of-line deadlock betw
 
 - `init` grants `initialCreditFrames = 64` and `initialCreditBytes = 4 MiB` for **`sdk_message` frames only**.
 - Executor decrements credits before sending each `sdk_message` and awaits `{ type: "credit", addFrames, addBytes }` when `creditFrames < 1 || creditBytes < encodedBodyBytes`, keeping socket reads and outbound control frames (`approval_request`, `approval_cancel`, `fatal`, `exit`) 100% unblocked.
-- Parent buffers unread `sdk_message` frames in `recvQueue` without pausing the socket, replenishing credits when consumed frames reach `>= 16`, consumed bytes reach `>= 1 MiB`, or `recvQueue` drains to empty.
+- Parent buffers unread `sdk_message` frames in `recvQueue` without pausing the socket, replenishing credits in batches once consumed frames reach `>= 16` or consumed bytes reach `>= 1 MiB` (plus a single coalesced 15 ms `.unref()`'d idle flush timer for small bursts so steady-state credit traffic stays batched without stalling single large frames).
 - **Fail-closed fuse:** If a rogue or buggy peer ignores credits and pushes `recvQueue` past `64 frames` or `4 MiB`, parent immediately terminates with `ProtocolBackpressureViolationError` and destroys the transport.
 
 ## 7. Collapsed Approvals & Live Posture
 
 - `pendingApprovals` (`MAX_PENDING_APPROVALS = 16`, `seenRequestIds` duplicate guard) ref-counts active gates: `0 -> 1` transitions conversation status to `"waiting_for_user"` + `notifyAwaitingUser(true)`; `1 -> 0` (while `READY`) restores `"active"` under `StatusGuard { onlyIfStatusIn: ["waiting_for_user"] }` + `notifyAwaitingUser(false)`.
 - `bashApprovalCache` runs in the executor (matching prefix hits require 0 parent RPCs).
-- Concurrent un-acked autonomous Bash calls coalesce onto one single-flight `inFlightDisclosurePromise` in the executor; parent runs `verifyAutonomousAck()` and enforces `Number.isFinite(ackPostureMs) && ackPostureMs > 0` before emitting `approval_decision("allow", ackPostureMs)` + `ack_posture`.
+- Concurrent un-acked autonomous Bash calls coalesce onto one single-flight `inFlightDisclosurePromise` in the executor; parent runs `verifyAutonomousAck()`, enforces `Number.isFinite(ackPostureMs) && ackPostureMs > 0`, and emits `ack_posture` **before** `approval_decision("allow", ackPostureMs)` (and the worker also applies `ackPostureMs` from `approval_decision` directly, eliminating cross-frame ordering races).
 - Every approval timeout is clamped to `[1_000, 300_000]` ms with a `.unref()`'d fallback timer (`clamped + 5_000 ms`).
 
 ## 8. Crash Equivalence, Error Fidelity, & Quiesce Barrier
 
 | Event | `RemoteQuery` Iterator Outcome | Pending Gates |
 |---|---|---|
-| Orderly `close()` (incl. `startEntry.cancelled` before `.next()` or `for await` `break`) | Resolves `{ value: undefined, done: true }` (never throws, avoiding spurious Sentry errors at `soleur-go-runner.ts:3227`) | Cancelled cleanly |
+| Orderly `close()` (incl. `startEntry.cancelled` before `.next()` or `for await` `break`) | Resolves `{ value: undefined, done: true }` (never throws, avoiding spurious Sentry errors at `soleur-go-runner.ts:3248`) | Cancelled cleanly |
 | Caller `drain(graceMs)` | Drains in-flight turn -> resolves `{ done: true }` | Cancelled on exit |
 | `SIGKILL`, abrupt/half-closed EOF, unsolicited `exit(sigterm)` | Rejects with `RemoteQueryCliExitError` (`onWorkflowEnded({ status: "internal_error" })`) | 100% cancelled `<= 500 ms` |
 | `fatal("stale_resume")` (with `init.resumeSessionId`) + `exit(1)` | Dual-Signal Precedence (`exitFlushGraceMs = 75 ms` `.unref()`'d): buffered `fatal` wins -> throws `SDK_STALE_RESUME_SESSION_ID` -> `onStaleResume` cold re-dispatch | Cancelled cleanly; instance-identity guard prevents Executor #1 from clobbering Executor #2 |

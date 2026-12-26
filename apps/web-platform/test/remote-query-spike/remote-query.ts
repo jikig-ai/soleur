@@ -2,21 +2,22 @@
  * Stage 0 Spike S4 (#9846) — Runtime-neutral RemoteQuery client implementing the
  * Claude Agent SDK `Query` surface consumed by `soleur-go-runner.ts` (`for await` + `close()`).
  *
- * Transport-neutral core: imports ONLY `./protocol`, `./framing`, and type-only
- * `@anthropic-ai/claude-agent-sdk` (enforced by Guard 1 in `boundary-guard.test.ts`).
+ * Transport-neutral core: imports ONLY `./protocol` and type-only `@anthropic-ai/claude-agent-sdk`
+ * (enforced by Guard 1 in `boundary-guard.test.ts`).
  */
 import type { Query, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import {
+  attachUnsupportedQueryMethods,
   INITIAL_CREDIT_BYTES,
   INITIAL_CREDIT_FRAMES,
   MAX_APPROVAL_TIMEOUT_MS,
   MAX_PENDING_APPROVALS,
+  MAX_TOTAL_APPROVAL_REQUESTS,
   MIN_APPROVAL_TIMEOUT_MS,
   PROTOCOL_VERSION,
   ProtocolBackpressureViolationError,
   ProtocolFrameError,
   RemoteQueryCliExitError,
-  RemoteQueryUnsupportedMethodError,
   type ApprovalDecisionFrame,
   type ApprovalKind,
   type ApprovalRequestFrame,
@@ -127,13 +128,9 @@ interface PendingApprovalEntry {
   settled: boolean;
 }
 
-type TerminateOutcome = { readonly kind: "closed" } | { readonly kind: "failed"; readonly error: Error };
-
-function unsupportedSdkMethod(methodName: string): () => Promise<never> {
-  return async (): Promise<never> => {
-    throw new RemoteQueryUnsupportedMethodError(methodName);
-  };
-}
+type TerminateOutcome =
+  | { readonly kind: "closed"; readonly preserveQueue?: boolean }
+  | { readonly kind: "failed"; readonly error: Error };
 
 function defaultMapFatalError(fatal: FatalFrame): Error {
   return new RemoteQueryCliExitError(`Executor fatal (${fatal.code}): ${fatal.message}`);
@@ -166,6 +163,7 @@ export async function createRemoteQuery(opts: CreateRemoteQueryOptions): Promise
   let totalCreditsSent = 0;
   let unreturnedFrames = 0;
   let unreturnedBytes = 0;
+  let expectedSdkSeq = 0;
 
   let nextWaiter:
     | {
@@ -200,6 +198,8 @@ export async function createRemoteQuery(opts: CreateRemoteQueryOptions): Promise
   let exitFlushTimer: ReturnType<typeof setTimeout> | null = null;
   let drainTimer: ReturnType<typeof setTimeout> | null = null;
   let sigkillTimer: ReturnType<typeof setTimeout> | null = null;
+  let closeFlushTimer: ReturnType<typeof setTimeout> | null = null;
+  let creditFlushTimer: ReturnType<typeof setTimeout> | null = null;
   let promptPumpStopped = false;
   let promptIterator: AsyncIterator<SDKUserMessage> | null = null;
 
@@ -226,18 +226,42 @@ export async function createRemoteQuery(opts: CreateRemoteQueryOptions): Promise
     });
   };
 
-  const maybeReplenishCredits = (): void => {
+  const flushCreditsNow = (): void => {
+    cancelTimer(creditFlushTimer);
+    creditFlushTimer = null;
     if (state !== "READY" && state !== "DRAINING") return;
-    if (unreturnedFrames <= 0 && unreturnedBytes <= 0) return;
-    const frameThreshold = Math.max(1, Math.floor(maxQueueFrames / 4));
-    const byteThreshold = Math.max(1024, Math.floor(maxQueueBytes / 4));
-    if (unreturnedFrames >= frameThreshold || unreturnedBytes >= byteThreshold || recvQueue.length === 0) {
-      const addFrames = Math.min(unreturnedFrames, INITIAL_CREDIT_FRAMES);
-      const addBytes = Math.min(Math.max(unreturnedBytes, 1), INITIAL_CREDIT_BYTES);
+    if (unreturnedFrames <= 0 || unreturnedBytes <= 0) return;
+
+    while (unreturnedFrames > 0 && unreturnedBytes > 0) {
+      // Reserve at least 1 frame if remaining bytes exceed INITIAL_CREDIT_BYTES so every chunk stays schema-valid.
+      let addFrames = Math.min(unreturnedFrames, INITIAL_CREDIT_FRAMES);
+      const addBytes = Math.min(unreturnedBytes, INITIAL_CREDIT_BYTES);
+      if (unreturnedBytes > addBytes && addFrames === unreturnedFrames && unreturnedFrames > 1) {
+        addFrames -= 1;
+      }
       unreturnedFrames -= addFrames;
-      unreturnedBytes = Math.max(0, unreturnedBytes - addBytes);
+      unreturnedBytes -= addBytes;
       totalCreditsSent += 1;
       safeSend({ type: "credit", addFrames, addBytes });
+    }
+  };
+
+  const maybeReplenishCredits = (): void => {
+    if (state !== "READY" && state !== "DRAINING") return;
+    if (unreturnedFrames <= 0 || unreturnedBytes <= 0) return;
+    const frameThreshold = Math.max(1, Math.floor(maxQueueFrames / 4));
+    const byteThreshold = Math.max(1024, Math.floor(maxQueueBytes / 4));
+    if (unreturnedFrames >= frameThreshold || unreturnedBytes >= byteThreshold) {
+      flushCreditsNow();
+      return;
+    }
+    // Schedule a single coalesced idle flush so small bursts don't stall behind unreturned bytes
+    // without causing 1:1 per-frame ACK storms.
+    if (creditFlushTimer === null) {
+      creditFlushTimer = trackTimer(() => {
+        creditFlushTimer = null;
+        flushCreditsNow();
+      }, 15);
     }
   };
 
@@ -267,6 +291,38 @@ export async function createRemoteQuery(opts: CreateRemoteQueryOptions): Promise
     awaitingUserActive = false;
   };
 
+  const finishTransportAndChildCleanup = (): void => {
+    cancelTimer(closeFlushTimer);
+    closeFlushTimer = null;
+    try {
+      transport.destroy();
+    } catch {
+      // Transport already destroyed.
+    }
+
+    if (childExitInfo === null && typeof transport.signalChild === "function") {
+      try {
+        transport.signalChild("SIGTERM");
+      } catch {
+        // Child already exited.
+      }
+      if (sigkillTimer === null) {
+        sigkillTimer = trackTimer(() => {
+          sigkillTimer = null;
+          if (childExitInfo === null) {
+            try {
+              transport.signalChild?.("SIGKILL");
+            } catch {
+              // Child exited right before SIGKILL.
+            }
+          }
+        }, sigkillGraceMs);
+      }
+    }
+
+    closedResolve?.();
+  };
+
   const terminate = (outcome: TerminateOutcome, optsArg?: { sendCloseFrame?: boolean }): void => {
     if (terminalOutcome !== null) {
       return;
@@ -279,16 +335,25 @@ export async function createRemoteQuery(opts: CreateRemoteQueryOptions): Promise
     exitFlushTimer = null;
     cancelTimer(drainTimer);
     drainTimer = null;
+    cancelTimer(creditFlushTimer);
+    creditFlushTimer = null;
+
+    // Clear queued messages on explicit close or failure (preserve only on clean completed exit).
+    if (outcome.kind === "failed" || !outcome.preserveQueue) {
+      recvQueue.length = 0;
+      recvQueueBytes = 0;
+    }
 
     // Synchronously detach parent registries with instance-identity guard before async cleanup.
     if (handleRef !== null) {
       onDetachRegistry?.(handleRef);
     }
 
-    // Immediately cancel 100% of pending approval gates.
+    // Immediately cancel 100% of pending approval gates and clear seenRequestIds.
     cancelAllPendingApprovals(
       outcome.kind === "failed" ? outcome.error.message : "RemoteQuery closed",
     );
+    seenRequestIds.clear();
 
     // Stop prompt iterator cleanly (never throw unhandled rejection).
     if (promptIterator && typeof promptIterator.return === "function") {
@@ -324,46 +389,54 @@ export async function createRemoteQuery(opts: CreateRemoteQueryOptions): Promise
       }
     }
 
-    if (optsArg?.sendCloseFrame) {
-      safeSend({ type: "close", reason: "parent_close" });
+    if (optsArg?.sendCloseFrame && childExitInfo === null && typeof transport.signalChild === "function") {
+      // Best-effort flush of orderly `close` frame before destroying transport & escalating SIGTERM.
+      void transport
+        .send({ type: "close", reason: "parent_close" })
+        .catch(() => {
+          // Ignore send error on already-closing transport.
+        });
+      closeFlushTimer = trackTimer(() => {
+        finishTransportAndChildCleanup();
+      }, 100);
+      return;
     }
 
-    // Destroy transport and schedule bounded SIGTERM -> SIGKILL child reaper if still alive.
-    try {
-      transport.destroy();
-    } catch {
-      // Transport already destroyed.
-    }
-
-    if (childExitInfo === null && typeof transport.signalChild === "function") {
-      try {
-        transport.signalChild("SIGTERM");
-      } catch {
-        // Child already exited.
-      }
-      sigkillTimer = trackTimer(() => {
-        sigkillTimer = null;
-        if (childExitInfo === null) {
-          try {
-            transport.signalChild?.("SIGKILL");
-          } catch {
-            // Child exited right before SIGKILL.
-          }
-        }
-      }, sigkillGraceMs);
-    }
-
-    closedResolve?.();
+    finishTransportAndChildCleanup();
   };
 
   const handleInboundApprovalRequest = (frame: ApprovalRequestFrame): void => {
     if (state !== "READY" && state !== "DRAINING") {
+      terminate({
+        kind: "failed",
+        error: new ProtocolFrameError("schema_invalid", `Unexpected approval_request in state ${state}`),
+      });
+      return;
+    }
+    if (frame.kind === "autonomous_disclosure" && (!init.bashAutonomous || init.persona === "support")) {
+      terminate({
+        kind: "failed",
+        error: new ProtocolFrameError(
+          "schema_invalid",
+          "Executor emitted autonomous_disclosure when bashAutonomous is disabled or persona is support",
+        ),
+      });
       return;
     }
     if (seenRequestIds.has(frame.requestId)) {
       terminate({
         kind: "failed",
         error: new ProtocolFrameError("schema_invalid", `Duplicate approval requestId '${frame.requestId}'`),
+      });
+      return;
+    }
+    if (seenRequestIds.size >= MAX_TOTAL_APPROVAL_REQUESTS) {
+      terminate({
+        kind: "failed",
+        error: new ProtocolFrameError(
+          "schema_invalid",
+          `Total approval requests cap (${MAX_TOTAL_APPROVAL_REQUESTS}) exceeded`,
+        ),
       });
       return;
     }
@@ -426,8 +499,9 @@ export async function createRemoteQuery(opts: CreateRemoteQueryOptions): Promise
       return;
     }
 
-    void approvalHooks
-      .handleApprovalRequest({ request: frame, signal: controller.signal })
+    // Wrap via Promise.resolve().then(...) so synchronous hook throws never escape socket.on("data").
+    void Promise.resolve()
+      .then(() => approvalHooks.handleApprovalRequest({ request: frame, signal: controller.signal }))
       .then(async (res) => {
         if (entry.settled || terminalOutcome !== null) return;
 
@@ -456,7 +530,7 @@ export async function createRemoteQuery(opts: CreateRemoteQueryOptions): Promise
               ackPostureMs = undefined;
             }
           }
-          // Fail closed if ackPostureMs is missing or non-finite/non-positive (ADR learning).
+          // Fail closed if ackPostureMs is missing or non-finite/non-positive.
           if (typeof ackPostureMs !== "number" || !Number.isFinite(ackPostureMs) || ackPostureMs <= 0) {
             entry.settled = true;
             cancelTimer(safetyTimer);
@@ -479,6 +553,12 @@ export async function createRemoteQuery(opts: CreateRemoteQueryOptions): Promise
         pendingApprovals.delete(frame.requestId);
         updateAwaitingRefCount(true);
 
+        // Send `ack_posture` BEFORE `approval_decision` so worker posture is live before
+        // the caller's single-flight disclosure promise resolves (eliminates cross-frame race).
+        if (frame.kind === "autonomous_disclosure" && res.decision === "allow" && ackPostureMs !== undefined) {
+          safeSend({ type: "ack_posture", ackPostureMs });
+        }
+
         const decisionFrame: ApprovalDecisionFrame = {
           type: "approval_decision",
           requestId: frame.requestId,
@@ -490,10 +570,6 @@ export async function createRemoteQuery(opts: CreateRemoteQueryOptions): Promise
           ...(res.reason !== undefined ? { reason: res.reason } : {}),
         };
         safeSend(decisionFrame);
-
-        if (frame.kind === "autonomous_disclosure" && res.decision === "allow" && ackPostureMs !== undefined) {
-          safeSend({ type: "ack_posture", ackPostureMs });
-        }
       })
       .catch((err: unknown) => {
         if (entry.settled || terminalOutcome !== null) return;
@@ -513,7 +589,12 @@ export async function createRemoteQuery(opts: CreateRemoteQueryOptions): Promise
   };
 
   const handleInboundFrame = (frame: ExecutorToParentFrame, byteLength: number): void => {
-    if (terminalOutcome !== null) return;
+    if (terminalOutcome !== null) {
+      if (frame.type === "exit" && closeFlushTimer !== null) {
+        finishTransportAndChildCleanup();
+      }
+      return;
+    }
 
     switch (frame.type) {
       case "claim_ack": {
@@ -550,8 +631,37 @@ export async function createRemoteQuery(opts: CreateRemoteQueryOptions): Promise
 
       case "sdk_message": {
         if (state !== "READY" && state !== "DRAINING") {
+          terminate({
+            kind: "failed",
+            error: new ProtocolFrameError("schema_invalid", `Unexpected sdk_message in state ${state}`),
+          });
           return;
         }
+        if (frame.seq !== expectedSdkSeq) {
+          terminate({
+            kind: "failed",
+            error: new ProtocolFrameError(
+              "schema_invalid",
+              `Non-monotonic sdk_message seq ${frame.seq} (expected ${expectedSdkSeq})`,
+            ),
+          });
+          return;
+        }
+        expectedSdkSeq += 1;
+
+        // Enforce maxQueueBytes fuse BEFORE fast-path delivery so oversized frames never inflate creditBytes.
+        if (byteLength > maxQueueBytes) {
+          terminate({
+            kind: "failed",
+            error: new ProtocolBackpressureViolationError(
+              1,
+              byteLength,
+              `Single sdk_message (${byteLength} bytes) exceeds maxQueueBytes (${maxQueueBytes})`,
+            ),
+          });
+          return;
+        }
+
         totalSdkMessagesReceived += 1;
         const msg = frame.message as unknown as SDKMessage;
         if (nextWaiter !== null && recvQueue.length === 0) {
@@ -612,15 +722,19 @@ export async function createRemoteQuery(opts: CreateRemoteQueryOptions): Promise
       }
 
       case "exit": {
-        if (state === "CLOSING" || state === "DRAINING") {
+        if (state === "CLOSING") {
           terminate({ kind: "closed" });
+          return;
+        }
+        if (state === "DRAINING" && frame.code === 0 && (frame.reason === "drained" || frame.reason === "completed")) {
+          terminate({ kind: "closed", preserveQueue: true });
           return;
         }
         if (frame.reason === "completed" && frame.code === 0) {
-          terminate({ kind: "closed" });
+          terminate({ kind: "closed", preserveQueue: true });
           return;
         }
-        // Unsolicited exit (e.g. external SIGTERM) while READY MUST throw CLI-exit-equivalent!
+        // Unsolicited exit (e.g. external SIGTERM) while READY/DRAINING MUST throw CLI-exit-equivalent!
         terminate({
           kind: "failed",
           error: new RemoteQueryCliExitError(
@@ -634,19 +748,23 @@ export async function createRemoteQuery(opts: CreateRemoteQueryOptions): Promise
     }
   };
 
-  transport.onFrame((frame, byteLength) => {
-    handleInboundFrame(frame, byteLength);
-  });
-
   transport.onError((err) => {
     if (state === "CLOSING" || state === "CLOSED") return;
     terminate({ kind: "failed", error: err });
   });
 
   transport.onClose(() => {
+    if (closeFlushTimer !== null) {
+      finishTransportAndChildCleanup();
+      return;
+    }
     if (terminalOutcome !== null) return;
-    if (state === "CLOSING" || state === "DRAINING") {
+    if (state === "CLOSING") {
       terminate({ kind: "closed" });
+      return;
+    }
+    if (state === "DRAINING" && childExitInfo !== null && childExitInfo.code === 0 && childExitInfo.signal === null) {
+      terminate({ kind: "closed", preserveQueue: true });
       return;
     }
     const detail = childExitInfo
@@ -666,9 +784,17 @@ export async function createRemoteQuery(opts: CreateRemoteQueryOptions): Promise
     childExitInfo = info;
     cancelTimer(sigkillTimer);
     sigkillTimer = null;
+    if (closeFlushTimer !== null) {
+      finishTransportAndChildCleanup();
+      return;
+    }
     if (terminalOutcome !== null) return;
     if (state === "CLOSING") {
       terminate({ kind: "closed" });
+      return;
+    }
+    if (state === "DRAINING" && info.code === 0 && info.signal === null) {
+      terminate({ kind: "closed", preserveQueue: true });
       return;
     }
     // Dual-Signal Precedence: allow brief flush grace for any buffered fatal frame on socket.
@@ -686,6 +812,11 @@ export async function createRemoteQuery(opts: CreateRemoteQueryOptions): Promise
         });
       }, exitFlushGraceMs);
     }
+  });
+
+  // Register onFrame LAST (resumes socket only once error/close/exit handlers are attached).
+  transport.onFrame((frame, byteLength) => {
+    handleInboundFrame(frame, byteLength);
   });
 
   // Handshake: CLAIM -> CLAIM_ACK -> INIT -> READY (awaited inside queryFactory).
@@ -736,8 +867,12 @@ export async function createRemoteQuery(opts: CreateRemoteQueryOptions): Promise
           });
           seq += 1;
         }
-      } catch {
-        // Post-close / post-crash write rejections are absorbed cleanly.
+      } catch (err) {
+        // Post-close / post-crash write rejections are absorbed; active-session pump errors fail the query.
+        if (!promptPumpStopped && terminalOutcome === null) {
+          const error = err instanceof Error ? err : new RemoteQueryCliExitError(String(err));
+          terminate({ kind: "failed", error });
+        }
       }
     })();
   };
@@ -789,56 +924,27 @@ export async function createRemoteQuery(opts: CreateRemoteQueryOptions): Promise
     terminate({ kind: "closed" }, { sendCloseFrame: true });
   };
 
-  // Attach all unused SDK Query control methods cleanly via typed Promise<never> helper (zero `as any`).
-  const query: Query = Object.assign(gen, {
-    interrupt: unsupportedSdkMethod("interrupt"),
-    setPermissionMode: unsupportedSdkMethod("setPermissionMode"),
-    setMcpPermissionModeOverride: unsupportedSdkMethod("setMcpPermissionModeOverride"),
-    setModel: unsupportedSdkMethod("setModel"),
-    setMaxThinkingTokens: unsupportedSdkMethod("setMaxThinkingTokens"),
-    applyFlagSettings: unsupportedSdkMethod("applyFlagSettings"),
-    updateSettings: unsupportedSdkMethod("updateSettings"),
-    initializationResult: unsupportedSdkMethod("initializationResult"),
-    reinitialize: unsupportedSdkMethod("reinitialize"),
-    supportedCommands: unsupportedSdkMethod("supportedCommands"),
-    supportedModels: unsupportedSdkMethod("supportedModels"),
-    supportedAgents: unsupportedSdkMethod("supportedAgents"),
-    mcpServerStatus: unsupportedSdkMethod("mcpServerStatus"),
-    getContextUsage: unsupportedSdkMethod("getContextUsage"),
-    usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: unsupportedSdkMethod(
-      "usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET",
-    ),
-    readFile: unsupportedSdkMethod("readFile"),
-    reloadPlugins: unsupportedSdkMethod("reloadPlugins"),
-    reloadSkills: unsupportedSdkMethod("reloadSkills"),
-    reloadOutputStyles: unsupportedSdkMethod("reloadOutputStyles"),
-    accountInfo: unsupportedSdkMethod("accountInfo"),
-    rewindFiles: unsupportedSdkMethod("rewindFiles"),
-    seedReadState: unsupportedSdkMethod("seedReadState"),
-    reconnectMcpServer: unsupportedSdkMethod("reconnectMcpServer"),
-    toggleMcpServer: unsupportedSdkMethod("toggleMcpServer"),
-    readMcpResource: unsupportedSdkMethod("readMcpResource"),
-    setMcpServers: unsupportedSdkMethod("setMcpServers"),
-    streamInput: unsupportedSdkMethod("streamInput"),
-    stopTask: unsupportedSdkMethod("stopTask"),
-    backgroundTasks: unsupportedSdkMethod("backgroundTasks"),
-    close,
-  }) satisfies Query;
+  const query: Query = attachUnsupportedQueryMethods(gen, close);
 
   const drain = async (graceMs: number = 2_000): Promise<void> => {
     if (terminalOutcome !== null) return;
+    if (state === "DRAINING" || state === "CLOSING") {
+      await closedPromise;
+      return;
+    }
+    const clampedGraceMs = Math.min(60_000, Math.max(10, Math.floor(graceMs)));
     state = "DRAINING";
     promptPumpStopped = true;
-    safeSend({ type: "drain", graceMs });
+    safeSend({ type: "drain", graceMs: clampedGraceMs });
     drainTimer = trackTimer(() => {
       drainTimer = null;
       if (terminalOutcome === null) {
         terminate({
           kind: "failed",
-          error: new RemoteQueryCliExitError(`Executor drain timed out after ${graceMs}ms`),
+          error: new RemoteQueryCliExitError(`Executor drain timed out after ${clampedGraceMs}ms`),
         });
       }
-    }, graceMs + 500);
+    }, clampedGraceMs + 500);
     await closedPromise;
   };
 

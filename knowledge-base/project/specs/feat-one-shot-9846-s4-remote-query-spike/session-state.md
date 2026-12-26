@@ -5,13 +5,13 @@
 - Status: complete
 - run_health_dir: .soleur/runs/feat-one-shot-9846-s4-remote-query-spike-20261226T091059Z
 - Plan artifact: complete (selector=branch)
-- cto_spawns: 1
+- cto_spawns: 2
 
 ### Errors
 None
 
 ### Decisions
-- CTO Ruling T1 (Pre-Run S4 Pass/Fail Bar in ADR-355): 100% DispatchEvents parity; approval round-trip p95 <= 15 ms / max <= 50 ms (socketpair) and p95 <= 30 ms / max <= 100 ms (mTLS) over >= 100 round trips; slow-WS backpressure (2,000 frames / >= 16 MiB) <= 64 frames / 4 MiB queued, <= 32 MiB post-GC heap delta, 0 drops; SIGKILL/EOF CLI-exit throw + 100% gate cancel <= 500 ms (p95 <= 100 ms); Stage-1 cut <= 45 files / <= 5.5k LOC.
+- CTO Ruling T1 (Pre-Run S4 Pass/Fail Bar in ADR-355): 100% DispatchEvents parity; approval round-trip p95 <= 15 ms / max <= 50 ms (socketpair) and p95 <= 30 ms / max <= 100 ms (mTLS) over >= 100 round trips; slow-WS backpressure (2,000 frames / >= 16 MiB + 4 MiB byte-cap) <= 64 frames / 4 MiB queued, <= 32 MiB post-GC (heapUsed + external) delta (T1-r2), 0 drops; SIGKILL/EOF CLI-exit throw + 100% gate cancel <= 500 ms (p95 <= 100 ms); Stage-1 production cut <= 30 prod files / <= 5.5k net prod LOC with tests reported separately (T1-r1).
 - CTO Ruling T2 (Transport & Framing): 4-byte uint32BE length-prefixed JSON (<= 4 MiB pre-alloc cap) over inherited fd-3 anonymous socketpair and TLS 1.3 mTLS (separate serverRoot/clientRoot via x509.ts), protocol-layer credit flow control for sdk_message only, stdin SHA-256 claim secret, zero as-any casts (satisfies Query).
 - CTO Ruling T3 (realSdkQueryFactory Cut): two-phase control-plane-prep.ts vs pure executor-query.ts; single pre-lease (mode, activeWorkspaceId) snapshot; BYOK lease zeroized before .next(); opaque credentialHandle noting ADR-354 pass-through gap for S3 #9845.
 - CTO Rulings T4 & T5: spike quarantined under apps/web-platform/test/remote-query-spike/ (zero production file edits); provisional ADR-355 with status proposed and no adr frontmatter key, keeping #9854 open until S1-S6 report.

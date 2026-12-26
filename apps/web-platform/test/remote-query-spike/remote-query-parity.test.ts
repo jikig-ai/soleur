@@ -1,12 +1,14 @@
 /**
  * Stage 0 Spike S4 (#9846) — Differential Parity, Collapsed Approvals + Latency Benchmark,
- * Crash Equivalence + Gate Cancellation, Error Fidelity, Claim Auth, mTLS Negative Controls,
- * Drain/SIGTERM Teardown, & SDK Hygiene (T-I1..T-I4, T-U2).
+ * Crash Equivalence + Gate Cancellation, Error Fidelity, Claim Auth, mTLS Negative Controls
+ * (against real `createFramedMtlsServer` with positive control), Drain/SIGTERM Teardown,
+ * Instance-Identity Detach Guard, & Protocol Unit Negative Controls (T-I1..T-I4, T-U2).
  *
  * Runs over BOTH `SocketpairTransport` (inherited fd-3 anonymous socketpair) and
  * `FramedMtlsTransport` (TLS 1.3 mutual-TLS with dual ephemeral ECDSA P-256 roots).
  */
 import type { Query, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import { once } from "node:events";
 import tls from "node:tls";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -25,6 +27,7 @@ import {
   createSoleurGoRunner,
   type DispatchEvents,
   type QueryFactoryArgs,
+  type SoleurGoRunner,
   type WorkflowEnd,
 } from "@/server/soleur-go-runner";
 import {
@@ -37,13 +40,19 @@ import {
   SYNTHETIC_WORKSPACE_ID,
 } from "./fixtures/recorded-sdk-stream";
 import {
+  attachUnsupportedQueryMethods,
   INITIAL_CREDIT_BYTES,
   INITIAL_CREDIT_FRAMES,
+  MAX_PENDING_APPROVALS,
+  PROTOCOL_VERSION,
   ProtocolFrameError,
   RemoteQueryCliExitError,
   RemoteQueryUnsupportedMethodError,
+  type ExecutorToParentFrame,
   type FatalFrame,
+  type ParentToExecutorFrame,
   type RemoteQueryInitPayload,
+  type RemoteQueryTransport,
 } from "./protocol";
 import {
   createRemoteQuery,
@@ -51,6 +60,7 @@ import {
   type RemoteQueryHandle,
 } from "./remote-query";
 import {
+  createFramedMtlsServer,
   mintEphemeralMtlsBundle,
   spawnFramedMtlsWorker,
   spawnSocketpairWorker,
@@ -58,6 +68,12 @@ import {
 } from "./transports";
 
 type TransportKind = "socketpair" | "mtls";
+
+function logBenchmark(payload: Record<string, unknown>): void {
+  if (process.env.S4_BENCHMARK_LOG === "1") {
+    console.info("S4_BENCHMARK_JSON:", JSON.stringify(payload));
+  }
+}
 
 interface RecordedDispatchEvents {
   texts: string[];
@@ -175,8 +191,8 @@ function buildBaseInit(overrides?: Partial<RemoteQueryInitPayload>): RemoteQuery
       disableAutoMemory: "1",
       fineGrainedToolStreaming: "1",
       byteStreamIdleTimeoutMs: "180000",
-      allowedTools: ["Read", "Bash", "AskUserQuestion"],
-      disallowedTools: [],
+      allowedTools: ["Read", "Grep", "Glob", "AskUserQuestion"],
+      disallowedTools: ["Edit", "Write"],
     },
     initialCreditFrames: INITIAL_CREDIT_FRAMES,
     initialCreditBytes: INITIAL_CREDIT_BYTES,
@@ -194,15 +210,8 @@ function mapSpikeFatalError(fatal: FatalFrame, init: RemoteQueryInitPayload): Er
   return new RemoteQueryCliExitError(`Executor fatal (${fatal.code}): ${fatal.message}`);
 }
 
-/**
- * In-process Query oracle for differential parity (mirrors `createRemoteQuery` surface).
- */
 function createInProcessOracleQuery(turns: SDKMessage[][], prompt: QueryFactoryArgs["prompt"]): Query {
   let closed = false;
-  const unsupported = (name: string) => async (): Promise<never> => {
-    throw new RemoteQueryUnsupportedMethodError(name);
-  };
-
   async function* run(): AsyncGenerator<SDKMessage, void> {
     let idx = 0;
     for await (const _userMsg of prompt) {
@@ -216,41 +225,9 @@ function createInProcessOracleQuery(turns: SDKMessage[][], prompt: QueryFactoryA
       }
     }
   }
-
-  return Object.assign(run(), {
-    interrupt: unsupported("interrupt"),
-    setPermissionMode: unsupported("setPermissionMode"),
-    setMcpPermissionModeOverride: unsupported("setMcpPermissionModeOverride"),
-    setModel: unsupported("setModel"),
-    setMaxThinkingTokens: unsupported("setMaxThinkingTokens"),
-    applyFlagSettings: unsupported("applyFlagSettings"),
-    updateSettings: unsupported("updateSettings"),
-    initializationResult: unsupported("initializationResult"),
-    reinitialize: unsupported("reinitialize"),
-    supportedCommands: unsupported("supportedCommands"),
-    supportedModels: unsupported("supportedModels"),
-    supportedAgents: unsupported("supportedAgents"),
-    mcpServerStatus: unsupported("mcpServerStatus"),
-    getContextUsage: unsupported("getContextUsage"),
-    usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: unsupported("usage"),
-    readFile: unsupported("readFile"),
-    reloadPlugins: unsupported("reloadPlugins"),
-    reloadSkills: unsupported("reloadSkills"),
-    reloadOutputStyles: unsupported("reloadOutputStyles"),
-    accountInfo: unsupported("accountInfo"),
-    rewindFiles: unsupported("rewindFiles"),
-    seedReadState: unsupported("seedReadState"),
-    reconnectMcpServer: unsupported("reconnectMcpServer"),
-    toggleMcpServer: unsupported("toggleMcpServer"),
-    readMcpResource: unsupported("readMcpResource"),
-    setMcpServers: unsupported("setMcpServers"),
-    streamInput: unsupported("streamInput"),
-    stopTask: unsupported("stopTask"),
-    backgroundTasks: unsupported("backgroundTasks"),
-    close: () => {
-      closed = true;
-    },
-  }) satisfies Query;
+  return attachUnsupportedQueryMethods(run(), () => {
+    closed = true;
+  });
 }
 
 function percentile(sorted: readonly number[], p: number): number {
@@ -259,27 +236,112 @@ function percentile(sorted: readonly number[], p: number): number {
   return sorted[Math.max(0, idx)];
 }
 
-async function spawnTransport(kind: TransportKind, opts?: { secret?: string; idleTimeoutMs?: number }): Promise<SpawnedTransportSession> {
+async function spawnTransport(
+  kind: TransportKind,
+  opts?: { secret?: string; idleTimeoutMs?: number },
+): Promise<SpawnedTransportSession> {
   return kind === "socketpair" ? await spawnSocketpairWorker(opts) : await spawnFramedMtlsWorker(opts);
 }
 
+/** In-memory transport for fast deterministic unit testing of RemoteQuery state-machine edges. */
+function createInMemoryTransport(): {
+  transport: RemoteQueryTransport;
+  sent: ParentToExecutorFrame[];
+  emitFrame: (frame: ExecutorToParentFrame, byteLength?: number) => void;
+  emitClose: () => void;
+} {
+  const sent: ParentToExecutorFrame[] = [];
+  let frameHandler: ((frame: ExecutorToParentFrame, byteLength: number) => void) | null = null;
+  let closeHandler: (() => void) | null = null;
+  let destroyed = false;
+
+  const transport: RemoteQueryTransport = {
+    kind: "socketpair",
+    async send(frame) {
+      if (destroyed) throw new Error("closed");
+      sent.push(frame);
+      if (frame.type === "claim") {
+        queueMicrotask(() => {
+          frameHandler?.({ type: "claim_ack", protocolVersion: PROTOCOL_VERSION, workerPid: 1234 }, 48);
+        });
+      } else if (frame.type === "init") {
+        queueMicrotask(() => {
+          frameHandler?.(
+            {
+              type: "ready",
+              authContext: {
+                runner: "cc-soleur-go",
+                credential_scheme: frame.payload.authScheme,
+                auth_env_present: "false",
+                seccomp_artifact: "base",
+                has_egress: "false",
+                sandbox: "on",
+                outer_wrap: "true",
+              },
+              hygieneVerified: {
+                settingSourcesCount: 0,
+                claudeConfigDir: frame.payload.sdkHygiene.claudeConfigDir,
+                disableAutoMemory: "1",
+                fineGrainedToolStreaming: "1",
+                byteStreamIdleTimeoutMs: "180000",
+                cwd: frame.payload.resolvedCwd,
+                allowedToolsCount: frame.payload.sdkHygiene.allowedTools.length,
+                disallowedToolsCount: frame.payload.sdkHygiene.disallowedTools.length,
+              },
+            },
+            200,
+          );
+        });
+      }
+    },
+    onFrame(h) {
+      frameHandler = h;
+    },
+    onError() {
+      // Unused in mock.
+    },
+    onClose(h) {
+      closeHandler = h;
+    },
+    destroy() {
+      destroyed = true;
+    },
+  };
+
+  return {
+    transport,
+    sent,
+    emitFrame: (frame, byteLength = 64) => frameHandler?.(frame, byteLength),
+    emitClose: () => closeHandler?.(),
+  };
+}
+
 const activeSessions: SpawnedTransportSession[] = [];
+const activeRunners: SoleurGoRunner[] = [];
+function trackRunner(runner: SoleurGoRunner): SoleurGoRunner {
+  activeRunners.push(runner);
+  return runner;
+}
+
 afterEach(() => {
+  while (activeRunners.length > 0) {
+    activeRunners.pop()?.closeAllForShutdown();
+  }
   while (activeSessions.length > 0) {
-    const s = activeSessions.pop();
-    s?.cleanup();
+    activeSessions.pop()?.cleanup();
   }
 });
 
 describe.each<TransportKind>(["socketpair", "mtls"])("S4 RemoteQuery over %s transport", (transportKind) => {
-  it("T-I1 & T-I1b: achieves 100% multi-turn DispatchEvents parity vs in-process oracle, supports respondToToolUse and tapAgentAuthFailure", async () => {
+  it("T-I1: achieves 100% multi-turn DispatchEvents parity vs in-process oracle and supports tapAgentAuthFailure", async () => {
     const turn1 = buildTurn1Messages();
     const turn2 = buildTurn2Messages();
 
-    // 1. Run in-process oracle through real createSoleurGoRunner.
-    const oracleRunner = createSoleurGoRunner({
-      queryFactory: (args) => createInProcessOracleQuery([turn1, turn2], args.prompt),
-    });
+    const oracleRunner = trackRunner(
+      createSoleurGoRunner({
+        queryFactory: (args) => createInProcessOracleQuery([turn1, turn2], args.prompt),
+      }),
+    );
     const oracleRec1 = createEventRecorder();
     const oracleRes1 = await oracleRunner.dispatch({
       conversationId: SYNTHETIC_CONVERSATION_ID,
@@ -305,32 +367,42 @@ describe.each<TransportKind>(["socketpair", "mtls"])("S4 RemoteQuery over %s tra
     await oracleRec2.waitForTurnEnd();
     oracleRunner.closeConversation(SYNTHETIC_CONVERSATION_ID);
 
-    // 2. Run RemoteQuery through real createSoleurGoRunner with tapAgentAuthFailure wrapped in-place.
+    // Non-empty oracle baseline assertions (prevents vacuous [] === []).
+    expect(oracleRec1.recorded.texts.length).toBeGreaterThan(0);
+    expect(oracleRec1.recorded.toolUses.length).toBeGreaterThan(0);
+    expect(oracleRec1.recorded.toolResults.length).toBeGreaterThan(0);
+    expect(oracleRec1.recorded.toolProgress.length).toBeGreaterThan(0);
+    expect(oracleRec1.recorded.results).toHaveLength(1);
+    expect(oracleRec1.recorded.sessionIds).toEqual([SYNTHETIC_SESSION_ID]);
+    expect(oracleRec2.recorded.texts.length).toBeGreaterThan(0);
+    expect(oracleRec2.recorded.results).toHaveLength(1);
+
     const observedByTap: unknown[] = [];
     let capturedHandle: RemoteQueryHandle | null = null;
-    const remoteRunner = createSoleurGoRunner({
-      queryFactory: async (args) => {
-        const session = await spawnTransport(transportKind);
-        activeSessions.push(session);
-        const handle = await createRemoteQuery({
-          transport: session.transport,
-          secret: session.secret,
-          init: buildBaseInit({
-            scenario: "replay",
-            scenarioConfig: { turns: [turn1, turn2] },
-          }),
-          prompt: args.prompt,
-          mapFatalError: mapSpikeFatalError,
-        });
-        capturedHandle = handle;
-        // Verify tapAgentAuthFailure wraps RemoteQuery in-place (non-frozen, configurable Symbol.asyncIterator).
-        return tapAgentAuthFailure(handle.query, {
-          observe: (m) => {
-            observedByTap.push(m);
-          },
-        });
-      },
-    });
+    const remoteRunner = trackRunner(
+      createSoleurGoRunner({
+        queryFactory: async (args) => {
+          const session = await spawnTransport(transportKind);
+          activeSessions.push(session);
+          const handle = await createRemoteQuery({
+            transport: session.transport,
+            secret: session.secret,
+            init: buildBaseInit({
+              scenario: "replay",
+              scenarioConfig: { turns: [turn1, turn2] },
+            }),
+            prompt: args.prompt,
+            mapFatalError: mapSpikeFatalError,
+          });
+          capturedHandle = handle;
+          return tapAgentAuthFailure(handle.query, {
+            observe: (m) => {
+              observedByTap.push(m);
+            },
+          });
+        },
+      }),
+    );
 
     const remoteRec1 = createEventRecorder();
     const remoteRes1 = await remoteRunner.dispatch({
@@ -356,50 +428,47 @@ describe.each<TransportKind>(["socketpair", "mtls"])("S4 RemoteQuery over %s tra
     });
     await remoteRec2.waitForTurnEnd();
 
-    // Orderly close resolves cleanly (no spurious internal_error).
     remoteRunner.closeConversation(SYNTHETIC_CONVERSATION_ID);
-    await (capturedHandle as RemoteQueryHandle | null)?.waitForClosed();
+    const verifiedHandle = capturedHandle as RemoteQueryHandle | null;
+    expect(verifiedHandle).not.toBeNull();
+    if (verifiedHandle !== null) {
+      await verifiedHandle.waitForClosed();
+      expect(verifiedHandle.readyFrame.authContext.runner).toBe("cc-soleur-go");
+      expect(verifiedHandle.readyFrame.hygieneVerified).toMatchObject({
+        settingSourcesCount: 0,
+        disableAutoMemory: "1",
+        fineGrainedToolStreaming: "1",
+        byteStreamIdleTimeoutMs: "180000",
+        cwd: "/workspaces/s4-synthetic",
+      });
+      await expect(verifiedHandle.query.setModel("claude-sonnet-4-6")).rejects.toThrow(
+        RemoteQueryUnsupportedMethodError,
+      );
+    }
 
     expect(remoteRes1.queryReused).toBe(false);
     expect(remoteRes2.queryReused).toBe(true);
     expect(remoteRes1.queryReused).toBe(oracleRes1.queryReused);
     expect(remoteRes2.queryReused).toBe(oracleRes2.queryReused);
-
-    // 100% exact structural DispatchEvents equality on both turns!
     expect(remoteRec1.recorded).toEqual(oracleRec1.recorded);
     expect(remoteRec2.recorded).toEqual(oracleRec2.recorded);
     expect(remoteRec1.recorded.workflowEnds).toHaveLength(0);
     expect(remoteRec2.recorded.workflowEnds).toHaveLength(0);
-
-    // system:init passed through to tapAgentAuthFailure.
-    expect(observedByTap.some((m) => (m as { type?: string; subtype?: string }).type === "system" && (m as { subtype?: string }).subtype === "init")).toBe(true);
-
-    // Verify SDK hygiene verified by executor-query.ts.
-    const rf = (capturedHandle as RemoteQueryHandle | null)?.readyFrame;
-    expect(rf?.hygieneVerified).toMatchObject({
-      settingSourcesCount: 0,
-      disableAutoMemory: "1",
-      fineGrainedToolStreaming: "1",
-      byteStreamIdleTimeoutMs: "180000",
-      cwd: "/workspaces/s4-synthetic",
-    });
-
-    // Verify unsupported SDK method throws typed error cleanly.
-    const verifiedHandle = capturedHandle as RemoteQueryHandle | null;
-    expect(verifiedHandle).not.toBeNull();
-    if (verifiedHandle !== null) {
-      await expect(verifiedHandle.query.setModel("claude-sonnet-4-6")).rejects.toThrow(
-        RemoteQueryUnsupportedMethodError,
-      );
-    }
+    expect(
+      observedByTap.some(
+        (m) => (m as { type?: string; subtype?: string }).type === "system" && (m as { subtype?: string }).subtype === "init",
+      ),
+    ).toBe(true);
   });
 
   it("T-I1b: preserves auth-failure rewrite parity and respondToToolUse delivery", async () => {
     const turn1 = buildTurn1Messages();
     const authMsgs = buildAuthFailureMessages();
-    const authOracleRunner = createSoleurGoRunner({
-      queryFactory: (args) => createInProcessOracleQuery([authMsgs], args.prompt),
-    });
+    const authOracleRunner = trackRunner(
+      createSoleurGoRunner({
+        queryFactory: (args) => createInProcessOracleQuery([authMsgs], args.prompt),
+      }),
+    );
     const authOracleRec = createEventRecorder();
     await authOracleRunner.dispatch({
       conversationId: `${SYNTHETIC_CONVERSATION_ID}-auth`,
@@ -412,25 +481,28 @@ describe.each<TransportKind>(["socketpair", "mtls"])("S4 RemoteQuery over %s tra
     });
     await authOracleRec.waitForTurnEnd();
     authOracleRunner.closeConversation(`${SYNTHETIC_CONVERSATION_ID}-auth`);
+    expect(authOracleRec.recorded.authFailures.length).toBeGreaterThan(0);
 
-    const authRemoteRunner = createSoleurGoRunner({
-      queryFactory: async (args) => {
-        const session = await spawnTransport(transportKind);
-        activeSessions.push(session);
-        const handle = await createRemoteQuery({
-          transport: session.transport,
-          secret: session.secret,
-          init: buildBaseInit({
-            conversationId: `${SYNTHETIC_CONVERSATION_ID}-auth`,
-            scenario: "replay",
-            scenarioConfig: { turns: [authMsgs] },
-          }),
-          prompt: args.prompt,
-          mapFatalError: mapSpikeFatalError,
-        });
-        return handle.query;
-      },
-    });
+    const authRemoteRunner = trackRunner(
+      createSoleurGoRunner({
+        queryFactory: async (args) => {
+          const session = await spawnTransport(transportKind);
+          activeSessions.push(session);
+          const handle = await createRemoteQuery({
+            transport: session.transport,
+            secret: session.secret,
+            init: buildBaseInit({
+              conversationId: `${SYNTHETIC_CONVERSATION_ID}-auth`,
+              scenario: "replay",
+              scenarioConfig: { turns: [authMsgs] },
+            }),
+            prompt: args.prompt,
+            mapFatalError: mapSpikeFatalError,
+          });
+          return handle.query;
+        },
+      }),
+    );
     const authRemoteRec = createEventRecorder();
     await authRemoteRunner.dispatch({
       conversationId: `${SYNTHETIC_CONVERSATION_ID}-auth`,
@@ -445,24 +517,25 @@ describe.each<TransportKind>(["socketpair", "mtls"])("S4 RemoteQuery over %s tra
     authRemoteRunner.closeConversation(`${SYNTHETIC_CONVERSATION_ID}-auth`);
     expect(authRemoteRec.recorded).toEqual(authOracleRec.recorded);
 
-    // respondToToolUse delivers tool_result over the prompt pump to executor.
-    const toolRunner = createSoleurGoRunner({
-      queryFactory: async (args) => {
-        const session = await spawnTransport(transportKind);
-        activeSessions.push(session);
-        const handle = await createRemoteQuery({
-          transport: session.transport,
-          secret: session.secret,
-          init: buildBaseInit({
-            conversationId: `${SYNTHETIC_CONVERSATION_ID}-tool`,
-            scenario: "tool_use_echo",
-            scenarioConfig: { turns: [turn1] },
-          }),
-          prompt: args.prompt,
-        });
-        return handle.query;
-      },
-    });
+    const toolRunner = trackRunner(
+      createSoleurGoRunner({
+        queryFactory: async (args) => {
+          const session = await spawnTransport(transportKind);
+          activeSessions.push(session);
+          const handle = await createRemoteQuery({
+            transport: session.transport,
+            secret: session.secret,
+            init: buildBaseInit({
+              conversationId: `${SYNTHETIC_CONVERSATION_ID}-tool`,
+              scenario: "tool_use_echo",
+              scenarioConfig: { turns: [turn1] },
+            }),
+            prompt: args.prompt,
+          });
+          return handle.query;
+        },
+      }),
+    );
     const toolRec = createEventRecorder();
     await toolRunner.dispatch({
       conversationId: `${SYNTHETIC_CONVERSATION_ID}-tool`,
@@ -486,8 +559,7 @@ describe.each<TransportKind>(["socketpair", "mtls"])("S4 RemoteQuery over %s tra
     toolRunner.closeConversation(`${SYNTHETIC_CONVERSATION_ID}-tool`);
   });
 
-  it("T-I2 & T-I2b: collapses approvals (cache, 2-gate ref-count, single-flight disclosure, cancel, egress_state) and meets latency gate over 100 round trips", async () => {
-    // Part A: Semantic approval invariants.
+  it("T-I2: collapses approvals with verified 2->1 ref-count, cache hit, race-free single-flight disclosure, cancel, and egress_state", async () => {
     const session = await spawnTransport(transportKind);
     activeSessions.push(session);
 
@@ -495,10 +567,23 @@ describe.each<TransportKind>(["socketpair", "mtls"])("S4 RemoteQuery over %s tra
     const seenRequests: string[] = [];
     const cancelledRequests: string[] = [];
     let verifyAckCalls = 0;
-    let concurrentSeen = 0;
-    let releaseConcurrent: (() => void) | null = null;
-    const bothConcurrentArrived = new Promise<void>((resolve) => {
-      releaseConcurrent = resolve;
+
+    // Deterministic Deferred barriers to prove 2->1 ref-count stays `waiting_for_user`!
+    let resolveGate2Wait!: () => void;
+    const gate2CanSettle = new Promise<void>((resolve) => {
+      resolveGate2Wait = resolve;
+    });
+    let resolveBothArrived!: () => void;
+    const bothArrived = new Promise<void>((resolve) => {
+      resolveBothArrived = resolve;
+    });
+    let concurrentArrived = 0;
+    let transitionsAfterGate1 = -1;
+    let pendingCountAfterGate1 = -1;
+    let handleRef: RemoteQueryHandle | null = null;
+    let releasePromptEnd!: () => void;
+    const promptDone = new Promise<void>((resolve) => {
+      releasePromptEnd = resolve;
     });
 
     const approvalHooks: RemoteQueryApprovalHooks = {
@@ -513,19 +598,35 @@ describe.each<TransportKind>(["socketpair", "mtls"])("S4 RemoteQuery over %s tra
         if (request.requestId === "req-bash-1") {
           return { decision: "allow", selectedOption: "Allow prefix", grantPrefix: "git status" };
         }
-        if (request.requestId.startsWith("req-concurrent-")) {
-          concurrentSeen += 1;
-          if (concurrentSeen === 2) {
-            releaseConcurrent?.();
-          } else {
-            await bothConcurrentArrived;
-          }
+        if (request.requestId === "req-concurrent-1") {
+          concurrentArrived += 1;
+          if (concurrentArrived === 2) resolveBothArrived();
+          await bothArrived;
+          // Resolve gate 1 FIRST while gate 2 stays held open; once RemoteQuery settles gate 1
+          // (pendingApprovalsCount drops 2 -> 1), snapshot transitions and release gate 2.
+          void vi
+            .waitFor(() => {
+              expect(handleRef?.getStats().pendingApprovalsCount).toBe(1);
+            })
+            .then(() => {
+              transitionsAfterGate1 = awaitingTransitions.length;
+              pendingCountAfterGate1 = handleRef?.getStats().pendingApprovalsCount ?? -1;
+              resolveGate2Wait();
+            });
+          return { decision: "allow" };
+        }
+        if (request.requestId === "req-concurrent-2") {
+          concurrentArrived += 1;
+          if (concurrentArrived === 2) resolveBothArrived();
+          await gate2CanSettle;
           return { decision: "allow" };
         }
         if (request.kind === "autonomous_disclosure") {
           return { decision: "allow", selectedOption: "Acknowledge & Continue" };
         }
         if (request.requestId === "req-cancel-1") {
+          // Signal worker via egress_state to cancel req-cancel-1 (zero fixed sleep!).
+          void handleRef?.sendEgressState({ epoch: 7, chainLive: false, revoked: true, reason: "toggle_off" });
           await new Promise<void>((_resolve, reject) => {
             signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
           });
@@ -540,8 +641,8 @@ describe.each<TransportKind>(["socketpair", "mtls"])("S4 RemoteQuery over %s tra
         message: { role: "user", content: "run approval flow" },
         parent_tool_use_id: null,
         session_id: SYNTHETIC_SESSION_ID,
-      } as unknown as Parameters<typeof createRemoteQuery>[0]["prompt"] extends AsyncIterable<infer T> ? T : never;
-      await new Promise((r) => setTimeout(r, 200));
+      } as never;
+      await promptDone;
     })();
 
     const handle = await createRemoteQuery({
@@ -556,8 +657,7 @@ describe.each<TransportKind>(["socketpair", "mtls"])("S4 RemoteQuery over %s tra
       prompt: promptQueue,
       approvalHooks,
     });
-
-    await handle.sendEgressState({ epoch: 7, chainLive: false, revoked: true, reason: "toggle_off" });
+    handleRef = handle;
 
     let resultPayload: Record<string, unknown> | null = null;
     for await (const msg of handle.query) {
@@ -566,6 +666,7 @@ describe.each<TransportKind>(["socketpair", "mtls"])("S4 RemoteQuery over %s tra
         break;
       }
     }
+    releasePromptEnd();
     handle.query.close();
     await handle.waitForClosed();
 
@@ -575,23 +676,25 @@ describe.each<TransportKind>(["socketpair", "mtls"])("S4 RemoteQuery over %s tra
     expect(resultPayload?.c2).toBe("allow");
     expect(resultPayload?.a1).toBe("allow");
     expect(resultPayload?.a2).toBe("allow");
+    expect(resultPayload?.a3).toBe("allow");
     expect(typeof resultPayload?.ackPostureMs).toBe("number");
     expect(resultPayload?.egressRevoked).toBe(true);
     expect(resultPayload?.egressEpoch).toBe(7);
 
-    // Single-flight disclosure: 2 concurrent calls produced ONLY ONE autonomous_disclosure RPC!
-    const disclosureRpcs = seenRequests.filter((r) => r.startsWith("autonomous_disclosure:"));
-    expect(disclosureRpcs).toHaveLength(1);
-    expect(verifyAckCalls).toBe(1);
-    // Bash cache hit: only req-bash-1 crossed the wire.
-    expect(seenRequests.filter((r) => r === "review:req-bash-1")).toHaveLength(1);
-    // Cancel cleaned up cleanly.
-    expect(cancelledRequests).toContain("req-cancel-1");
-    // Ref-count toggled waiting_for_user -> active cleanly with balanced transitions.
-    expect(awaitingTransitions[0]).toBe(true);
-    expect(awaitingTransitions[awaitingTransitions.length - 1]).toBe(false);
+    // 2->1 ref-count proof: after gate 1 settled, 1 gate remained pending and no `false` was emitted!
+    expect(pendingCountAfterGate1).toBe(1);
+    expect(awaitingTransitions.slice(0, transitionsAfterGate1).at(-1)).toBe(true);
+    // Exact full transition sequence: bash-1 (T,F), concurrent 1+2 (T,F), disclosure (T,F), cancel (T,F).
+    expect(awaitingTransitions).toEqual([true, false, true, false, true, false, true, false]);
 
-    // Negative checks: executor sending forbidden ack_posture fails closed; duplicate requestId fails closed.
+    // Single-flight disclosure + immediate 3rd call cached (1 RPC total for 3 calls!).
+    expect(seenRequests.filter((r) => r.startsWith("autonomous_disclosure:"))).toHaveLength(1);
+    expect(verifyAckCalls).toBe(1);
+    expect(seenRequests.filter((r) => r === "review:req-bash-1")).toHaveLength(1);
+    expect(cancelledRequests).toContain("req-cancel-1");
+  });
+
+  it("T-I2c: rejects forbidden executor ack_posture and duplicate requestId fail-closed", async () => {
     const badAckSession = await spawnTransport(transportKind);
     activeSessions.push(badAckSession);
     const badAckHandle = await createRemoteQuery({
@@ -634,9 +737,10 @@ describe.each<TransportKind>(["socketpair", "mtls"])("S4 RemoteQuery over %s tra
     }).rejects.toThrow(/Duplicate approval requestId/);
   });
 
-  it("T-I2b: meets ADR-355 T1 approval round-trip latency gate over 100 round trips", async () => {
+  it("T-I2b: meets ADR-355 T1 approval round-trip latency gate over 100 post-warmup round trips", async () => {
     const benchSession = await spawnTransport(transportKind);
     activeSessions.push(benchSession);
+    const warmup = 15;
     const roundTrips = 100;
 
     const benchHandle = await createRemoteQuery({
@@ -644,7 +748,7 @@ describe.each<TransportKind>(["socketpair", "mtls"])("S4 RemoteQuery over %s tra
       secret: benchSession.secret,
       init: buildBaseInit({
         scenario: "approval_flow",
-        scenarioConfig: { mode: "benchmark", roundTrips },
+        scenarioConfig: { mode: "benchmark", warmup, roundTrips },
       }),
       prompt: (async function* () {
         yield { type: "user", message: { role: "user", content: "run bench" } } as never;
@@ -670,27 +774,24 @@ describe.each<TransportKind>(["socketpair", "mtls"])("S4 RemoteQuery over %s tra
     const p95 = percentile(sorted, 95);
     const max = sorted[sorted.length - 1] ?? 0;
 
-    console.info(
-      "S4_BENCHMARK_JSON:",
-      JSON.stringify({
-        metric: "approval_round_trip",
-        transport: transportKind,
-        samples: sorted.length,
-        p50Ms: Number(p50.toFixed(3)),
-        p95Ms: Number(p95.toFixed(3)),
-        maxMs: Number(max.toFixed(3)),
-      }),
-    );
+    logBenchmark({
+      metric: "approval_round_trip",
+      transport: transportKind,
+      warmup,
+      samples: sorted.length,
+      p50Ms: Number(p50.toFixed(3)),
+      p95Ms: Number(p95.toFixed(3)),
+      maxMs: Number(max.toFixed(3)),
+    });
 
-    expect(sorted.length).toBe(roundTrips);
+    expect(sorted).toHaveLength(roundTrips);
     const p95Cap = transportKind === "socketpair" ? 15 : 30;
     const maxCap = transportKind === "socketpair" ? 50 : 100;
     expect(p95).toBeLessThanOrEqual(p95Cap);
     expect(max).toBeLessThanOrEqual(maxCap);
   });
 
-  it("T-I3 & T-I3b: maps SIGKILL/EOF/unsolicited-SIGTERM to CLI-exit throw, cancels 100% pending gates <= 500ms, preserves stale_resume & denied_jti", async () => {
-    // 1. SIGKILL mid-approval -> CLI-exit throw + 100% pending gate cancel <= 500 ms + 0 leaked timers.
+  it("T-I3: maps SIGKILL/SIGTERM/EOF to CLI-exit throw, cancels 9/9 pending gates <= 500ms with 0 leaked timers", async () => {
     const cancelLatenciesMs: number[] = [];
     for (const killMode of ["SIGKILL", "SIGTERM", "EOF"] as const) {
       const session = await spawnTransport(transportKind);
@@ -703,46 +804,46 @@ describe.each<TransportKind>(["socketpair", "mtls"])("S4 RemoteQuery over %s tra
       });
       let killSentAt = 0;
       const cancelledIds: string[] = [];
+      let capturedHandle: RemoteQueryHandle | null = null;
 
-      const runner = createSoleurGoRunner({
-        queryFactory: async (args) => {
-          const handle = await createRemoteQuery({
-            transport: session.transport,
-            secret: session.secret,
-            init: buildBaseInit({
-              conversationId: `${SYNTHETIC_CONVERSATION_ID}-${killMode}`,
-              scenario: "crash_mid_approval",
-              scenarioConfig: {
-                pendingCount: 3,
-                selfHalfCloseEof: killMode === "EOF",
+      const runner = trackRunner(
+        createSoleurGoRunner({
+          queryFactory: async (args) => {
+            const handle = await createRemoteQuery({
+              transport: session.transport,
+              secret: session.secret,
+              init: buildBaseInit({
+                conversationId: `${SYNTHETIC_CONVERSATION_ID}-${killMode}`,
+                scenario: "crash_mid_approval",
+                scenarioConfig: {
+                  pendingCount: 3,
+                  waitForEofTrigger: killMode === "EOF",
+                },
+              }),
+              prompt: args.prompt,
+              approvalHooks: {
+                handleApprovalRequest: async ({ signal }) => {
+                  pendingArrived += 1;
+                  if (pendingArrived === 3) {
+                    allArrivedResolve?.();
+                  }
+                  return await new Promise((_resolve, reject) => {
+                    signal.addEventListener("abort", () => reject(new Error("gate_cancelled")), { once: true });
+                  });
+                },
+                onApprovalCancelled: (reqId, _reason, atMs) => {
+                  cancelledIds.push(reqId);
+                  if (killSentAt > 0) {
+                    cancelLatenciesMs.push(Math.max(0, atMs - killSentAt));
+                  }
+                },
               },
-            }),
-            prompt: args.prompt,
-            approvalHooks: {
-              handleApprovalRequest: async ({ signal }) => {
-                pendingArrived += 1;
-                if (pendingArrived === 3) {
-                  allArrivedResolve?.();
-                }
-                return await new Promise((_resolve, reject) => {
-                  signal.addEventListener(
-                    "abort",
-                    () => reject(new Error("gate_cancelled")),
-                    { once: true },
-                  );
-                });
-              },
-              onApprovalCancelled: (reqId, _reason, atMs) => {
-                cancelledIds.push(reqId);
-                if (killSentAt > 0) {
-                  cancelLatenciesMs.push(Math.max(0, atMs - killSentAt));
-                }
-              },
-            },
-          });
-          return handle.query;
-        },
-      });
+            });
+            capturedHandle = handle;
+            return handle.query;
+          },
+        }),
+      );
 
       const rec = createEventRecorder();
       await runner.dispatch({
@@ -761,62 +862,75 @@ describe.each<TransportKind>(["socketpair", "mtls"])("S4 RemoteQuery over %s tra
         session.child.kill("SIGKILL");
       } else if (killMode === "SIGTERM") {
         session.child.kill("SIGTERM");
+      } else {
+        // Deterministically trigger worker socket.end() at exact killSentAt (zero artificial sleep!).
+        await (capturedHandle as RemoteQueryHandle | null)?.sendEgressState({
+          epoch: 1,
+          chainLive: true,
+          revoked: false,
+        });
       }
 
       const end = await rec.waitForWorkflowEnd();
       expect(end.status).toBe("internal_error");
       expect(cancelledIds).toHaveLength(3);
+
+      // Wait for child exit so sigkillTimer clears, then assert 0 leaked timers & 0 pending approvals!
+      if (session.child.exitCode === null && session.child.signalCode === null) {
+        await once(session.child, "exit");
+      }
+      const stats = (capturedHandle as RemoteQueryHandle | null)?.getStats();
+      expect(stats?.pendingApprovalsCount).toBe(0);
+      expect(stats?.activeTimersCount).toBe(0);
     }
 
     const sortedCancel = [...cancelLatenciesMs].sort((a, b) => a - b);
+    expect(sortedCancel).toHaveLength(9);
     const cancelP95 = percentile(sortedCancel, 95);
     const cancelMax = sortedCancel[sortedCancel.length - 1] ?? 0;
-    console.info(
-      "S4_BENCHMARK_JSON:",
-      JSON.stringify({
-        metric: "crash_gate_cancel",
-        transport: transportKind,
-        samples: sortedCancel.length,
-        p95Ms: cancelP95,
-        maxMs: cancelMax,
-      }),
-    );
+    logBenchmark({
+      metric: "crash_gate_cancel",
+      transport: transportKind,
+      samples: sortedCancel.length,
+      p95Ms: cancelP95,
+      maxMs: cancelMax,
+    });
     expect(cancelMax).toBeLessThanOrEqual(500);
     expect(cancelP95).toBeLessThanOrEqual(100);
   });
 
-  it("T-I3b: preserves stale_resume cold re-dispatch, denied_jti session_revoked, and orderly cold-start close", async () => {
-    // Dual-Signal Precedence: fatal("stale_resume") + immediate process.exit(1) -> onStaleResume
-    // cold re-dispatch with instance-identity guard (Executor #1 does not clobber Executor #2).
+  it("T-I3b: preserves stale_resume cold re-dispatch, denied_jti session_revoked, and orderly cold-start close with 0 leaked timers", async () => {
     const activeRegistry = new Map<string, RemoteQueryHandle>();
     let dispatchCount = 0;
-    const staleRunner = createSoleurGoRunner({
-      queryFactory: async (args) => {
-        dispatchCount += 1;
-        const isFirst = dispatchCount === 1;
-        const session = await spawnTransport(transportKind);
-        activeSessions.push(session);
-        const handle = await createRemoteQuery({
-          transport: session.transport,
-          secret: session.secret,
-          init: buildBaseInit({
-            conversationId: `${SYNTHETIC_CONVERSATION_ID}-stale`,
-            resumeSessionId: args.resumeSessionId,
-            scenario: isFirst ? "fatal_stale_resume" : "replay",
-            scenarioConfig: isFirst ? {} : { turns: [buildTurn1Messages()] },
-          }),
-          prompt: args.prompt,
-          mapFatalError: mapSpikeFatalError,
-          onDetachRegistry: (inst) => {
-            if (activeRegistry.get(args.conversationId) === inst) {
-              activeRegistry.delete(args.conversationId);
-            }
-          },
-        });
-        activeRegistry.set(args.conversationId, handle);
-        return handle.query;
-      },
-    });
+    const staleRunner = trackRunner(
+      createSoleurGoRunner({
+        queryFactory: async (args) => {
+          dispatchCount += 1;
+          const isFirst = dispatchCount === 1;
+          const session = await spawnTransport(transportKind);
+          activeSessions.push(session);
+          const handle = await createRemoteQuery({
+            transport: session.transport,
+            secret: session.secret,
+            init: buildBaseInit({
+              conversationId: `${SYNTHETIC_CONVERSATION_ID}-stale`,
+              resumeSessionId: args.resumeSessionId,
+              scenario: isFirst ? "fatal_stale_resume" : "replay",
+              scenarioConfig: isFirst ? {} : { turns: [buildTurn1Messages()] },
+            }),
+            prompt: args.prompt,
+            mapFatalError: mapSpikeFatalError,
+            onDetachRegistry: (inst) => {
+              if (activeRegistry.get(args.conversationId) === inst) {
+                activeRegistry.delete(args.conversationId);
+              }
+            },
+          });
+          activeRegistry.set(args.conversationId, handle);
+          return handle.query;
+        },
+      }),
+    );
 
     const rec1 = createEventRecorder();
     await staleRunner.dispatch({
@@ -832,7 +946,6 @@ describe.each<TransportKind>(["socketpair", "mtls"])("S4 RemoteQuery over %s tra
     const staleInfo = await rec1.waitForStaleResume();
     expect(staleInfo.deadSessionId).toBe("dead-session-id-123");
 
-    // Cold re-dispatch Executor #2 immediately.
     const rec2 = createEventRecorder();
     const res2 = await staleRunner.dispatch({
       conversationId: `${SYNTHETIC_CONVERSATION_ID}-stale`,
@@ -850,24 +963,26 @@ describe.each<TransportKind>(["socketpair", "mtls"])("S4 RemoteQuery over %s tra
     expect(activeRegistry.has(`${SYNTHETIC_CONVERSATION_ID}-stale`)).toBe(true);
     staleRunner.closeConversation(`${SYNTHETIC_CONVERSATION_ID}-stale`);
 
-    // 3. Dual-Signal Precedence: fatal("runtime_auth_denied_jti") -> session_revoked.
-    const jtiRunner = createSoleurGoRunner({
-      queryFactory: async (args) => {
-        const session = await spawnTransport(transportKind);
-        activeSessions.push(session);
-        const handle = await createRemoteQuery({
-          transport: session.transport,
-          secret: session.secret,
-          init: buildBaseInit({
-            conversationId: `${SYNTHETIC_CONVERSATION_ID}-jti`,
-            scenario: "fatal_denied_jti",
-          }),
-          prompt: args.prompt,
-          mapFatalError: mapSpikeFatalError,
-        });
-        return handle.query;
-      },
-    });
+    // Dual-Signal Precedence: fatal("runtime_auth_denied_jti") -> session_revoked.
+    const jtiRunner = trackRunner(
+      createSoleurGoRunner({
+        queryFactory: async (args) => {
+          const session = await spawnTransport(transportKind);
+          activeSessions.push(session);
+          const handle = await createRemoteQuery({
+            transport: session.transport,
+            secret: session.secret,
+            init: buildBaseInit({
+              conversationId: `${SYNTHETIC_CONVERSATION_ID}-jti`,
+              scenario: "fatal_denied_jti",
+            }),
+            prompt: args.prompt,
+            mapFatalError: mapSpikeFatalError,
+          });
+          return handle.query;
+        },
+      }),
+    );
     const jtiRec = createEventRecorder();
     await jtiRunner.dispatch({
       conversationId: `${SYNTHETIC_CONVERSATION_ID}-jti`,
@@ -885,7 +1000,7 @@ describe.each<TransportKind>(["socketpair", "mtls"])("S4 RemoteQuery over %s tra
       deniedAt: "2026-12-26T00:00:00.000Z",
     });
 
-    // 4. Orderly close before .next() (`startEntry.cancelled` equivalent) -> resolves cleanly with 0 leaked timers.
+    // Orderly close before .next() (`startEntry.cancelled` equivalent) -> resolves `{ done: true }` cleanly.
     const cancelColdSession = await spawnTransport(transportKind);
     activeSessions.push(cancelColdSession);
     const cancelColdHandle = await createRemoteQuery({
@@ -900,25 +1015,44 @@ describe.each<TransportKind>(["socketpair", "mtls"])("S4 RemoteQuery over %s tra
     const first = await cancelColdHandle.query.next();
     expect(first.done).toBe(true);
     await cancelColdHandle.waitForClosed();
+    if (cancelColdSession.child.exitCode === null && cancelColdSession.child.signalCode === null) {
+      await once(cancelColdSession.child, "exit");
+    }
     expect(cancelColdHandle.getStats().pendingApprovalsCount).toBe(0);
+    expect(cancelColdHandle.getStats().activeTimersCount).toBe(0);
   });
 
-  it("T-I4 & T-U2: rejects bad claim auth/version/order and completes drain cleanly", async () => {
-    // 1. Wrong secret (different length -> timingSafeEqual over SHA-256 must NOT throw RangeError).
+  it("T-I4: rejects bad claim secret, pipelined brute-force after bad claim, pre-claim non-claim frames, and wrong protocolVersion", async () => {
+    // 1. Wrong secret + pipelined valid claim in same socket burst MUST STILL FAIL CLOSED (Sec P1).
     const badSecretSession = await spawnTransport(transportKind);
     activeSessions.push(badSecretSession);
-    await expect(
-      createRemoteQuery({
-        transport: badSecretSession.transport,
-        secret: "short-wrong-secret",
-        init: buildBaseInit(),
-        prompt: (async function* () {
-          yield { type: "user", message: { role: "user", content: "x" } } as never;
-        })(),
-      }),
-    ).rejects.toThrow(/auth_failed|Invalid claim session secret/);
+    const badFatal = new Promise<string>((resolve) => {
+      badSecretSession.transport.onFrame((f) => {
+        if (f.type === "fatal") resolve(f.code);
+      });
+    });
+    await badSecretSession.transport.send({
+      type: "claim",
+      protocolVersion: PROTOCOL_VERSION,
+      sessionId: SYNTHETIC_SESSION_ID,
+      secret: "short-wrong-secret",
+    });
+    // Immediately pipeline the REAL secret right behind the failed attempt — worker must ignore it!
+    await badSecretSession.transport
+      .send({
+        type: "claim",
+        protocolVersion: PROTOCOL_VERSION,
+        sessionId: SYNTHETIC_SESSION_ID,
+        secret: badSecretSession.secret,
+      })
+      .catch(() => {
+        // Socket may already be closing.
+      });
+    expect(await badFatal).toBe("auth_failed");
+    const [badCode] = (await once(badSecretSession.child, "exit")) as [number | null];
+    expect(badCode).not.toBe(0);
 
-    // 2. Pre-claim init fails closed.
+    // 2. Pre-claim non-claim frame (`ack_posture` while PARKED) fails closed (Arch P1).
     const preClaimSession = await spawnTransport(transportKind);
     activeSessions.push(preClaimSession);
     const fatalPromise = new Promise<string>((resolve) => {
@@ -926,10 +1060,12 @@ describe.each<TransportKind>(["socketpair", "mtls"])("S4 RemoteQuery over %s tra
         if (f.type === "fatal") resolve(f.code);
       });
     });
-    await preClaimSession.transport.send({ type: "init", payload: buildBaseInit() });
+    await preClaimSession.transport.send({ type: "ack_posture", ackPostureMs: Date.now() });
     expect(await fatalPromise).toBe("protocol_error");
+    const [preCode] = (await once(preClaimSession.child, "exit")) as [number | null];
+    expect(preCode).not.toBe(0);
 
-    // 3. Wrong protocolVersion fails closed.
+    // 3. Wrong protocolVersion fails closed + exits non-zero.
     const badVerSession = await spawnTransport(transportKind);
     activeSessions.push(badVerSession);
     const verFatalPromise = new Promise<string>((resolve) => {
@@ -944,51 +1080,80 @@ describe.each<TransportKind>(["socketpair", "mtls"])("S4 RemoteQuery over %s tra
       secret: badVerSession.secret,
     });
     expect(await verFatalPromise).toBe("version_mismatch");
+    const [verCode] = (await once(badVerSession.child, "exit")) as [number | null];
+    expect(verCode).not.toBe(0);
   });
 
-  it("T-I4b: completes caller-initiated drain cleanly as { done: true }", async () => {
+  it("T-I4b: genuinely transmits drain frame (no premature for-await break), transitions DRAINING -> CLOSED, and resolves .next() { done: true }", async () => {
     const drainSession = await spawnTransport(transportKind);
     activeSessions.push(drainSession);
+
+    let releasePrompt!: () => void;
+    const promptWait = new Promise<void>((resolve) => {
+      releasePrompt = resolve;
+    });
+
     const drainHandle = await createRemoteQuery({
       transport: drainSession.transport,
       secret: drainSession.secret,
       init: buildBaseInit({ scenario: "replay", scenarioConfig: { turns: [buildTurn1Messages()] } }),
       prompt: (async function* () {
         yield { type: "user", message: { role: "user", content: "drain test" } } as never;
-        await new Promise((r) => setTimeout(r, 1_000));
+        await promptWait;
       })(),
     });
-    for await (const m of drainHandle.query) {
-      if (m.type === "result") break;
+
+    // Manually step iterator WITHOUT `for await ... break` so generator.return() does NOT prematurely close!
+    const iter = drainHandle.query[Symbol.asyncIterator]();
+    while (true) {
+      const step = await iter.next();
+      expect(step.done).toBe(false);
+      if (!step.done && step.value.type === "result") break;
     }
-    await drainHandle.drain(1_000);
+
+    // Handle is STILL READY before drain().
+    expect(drainHandle.getStats().state).toBe("READY");
+    const drainPromise = drainHandle.drain(1_000);
+    expect(drainHandle.getStats().state).toBe("DRAINING");
+
+    // Next pull resolves cleanly with `{ done: true }` once worker emits `exit(0, "drained")`.
+    const postDrain = await iter.next();
+    expect(postDrain.done).toBe(true);
+    await drainPromise;
+    releasePrompt();
+
+    const [exitCode] = (
+      drainSession.child.exitCode !== null
+        ? [drainSession.child.exitCode]
+        : await once(drainSession.child, "exit")
+    ) as [number | null];
+    expect(exitCode).toBe(0);
     expect(drainHandle.getStats().state).toBe("CLOSED");
+    expect(drainHandle.getStats().activeTimersCount).toBe(0);
   });
 });
 
-describe("T-U2 negative TLS 1.3 mTLS handshake controls", () => {
-  it("rejects missing client cert, wrong-CA client cert, serverAuth leaf as client, and wrong servername", async () => {
+describe("T-U2: real FramedMtlsTransport TLS 1.3 mTLS positive & negative handshake controls", () => {
+  it("accepts valid pinned clientLeaf (positive control) and rejects 5 negative controls", async () => {
     const bundle = mintEphemeralMtlsBundle();
     const rogueRoot = mintRoot("soleur-s4-rogue-root");
     const rogueClientLeaf = mintLeaf(rogueRoot, "soleur-s4-rogue-client", [], "clientAuth");
     const wrongEkuClientLeaf = mintLeaf(bundle.clientRoot, "soleur-s4-wrong-eku", ["localhost"], "serverAuth");
+    // Valid clientRoot-signed leaf with a DIFFERENT fingerprint256 (pins transports.ts fingerprint check!).
+    const wrongFingerprintClientLeaf = mintLeaf(bundle.clientRoot, "soleur-s4-other-client", [], "clientAuth");
 
-    const server = tls.createServer(
-      {
-        minVersion: "TLSv1.3",
-        maxVersion: "TLSv1.3",
-        cert: bundle.serverLeaf.certPem,
-        key: bundle.serverLeaf.keyPem,
-        ca: bundle.clientRoot.certPem,
-        requestCert: true,
-        rejectUnauthorized: true,
-      },
-      (sock) => {
-        sock.destroy();
-      },
-    );
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const port = (server.address() as { port: number }).port;
+    // Uses the REAL FramedMtlsTransport server factory from transports.ts!
+    const server = createFramedMtlsServer(bundle, (sock) => {
+      sock.end("OK\n");
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const addr = server.address();
+    if (!addr || typeof addr === "string") {
+      server.close();
+      throw new Error("Expected numeric TLS port");
+    }
+    const port = addr.port;
 
     const attempt = (opts: tls.ConnectionOptions): Promise<boolean> =>
       new Promise((resolve) => {
@@ -1002,21 +1167,33 @@ describe("T-U2 negative TLS 1.3 mTLS handshake controls", () => {
           ...opts,
         });
         let settled = false;
+        let received = "";
         const finish = (ok: boolean): void => {
           if (settled) return;
           settled = true;
           sock.destroy();
           resolve(ok);
         };
-        sock.once("secureConnect", () => {
-          // Wait briefly for server TLS 1.3 post-handshake cert alert / close.
-          setTimeout(() => finish(!sock.destroyed && sock.authorized), 40);
+        sock.on("data", (buf: Buffer) => {
+          received += buf.toString("utf8");
+          if (received.includes("OK\n")) {
+            finish(true);
+          }
         });
         sock.once("error", () => finish(false));
         sock.once("close", () => finish(false));
       });
 
     try {
+      // 0. POSITIVE CONTROL: valid pinned clientLeaf + servername "localhost" MUST succeed!
+      expect(
+        await attempt({
+          servername: "localhost",
+          cert: bundle.clientLeaf.certPem,
+          key: bundle.clientLeaf.keyPem,
+        }),
+      ).toBe(true);
+
       // 1. Missing client cert -> rejected.
       expect(await attempt({ servername: "localhost" })).toBe(false);
       // 2. Wrong-CA client cert -> rejected.
@@ -1035,7 +1212,7 @@ describe("T-U2 negative TLS 1.3 mTLS handshake controls", () => {
           key: wrongEkuClientLeaf.keyPem,
         }),
       ).toBe(false);
-      // 4. Wrong servername (not "localhost") -> rejected by client hostname verification.
+      // 4. Wrong servername (not "localhost") -> rejected by hostname verification.
       expect(
         await attempt({
           servername: "wrong-host.example",
@@ -1043,8 +1220,163 @@ describe("T-U2 negative TLS 1.3 mTLS handshake controls", () => {
           key: bundle.clientLeaf.keyPem,
         }),
       ).toBe(false);
+      // 5. Valid clientRoot-signed cert with non-matching fingerprint256 -> rejected by fingerprint pin!
+      expect(
+        await attempt({
+          servername: "localhost",
+          cert: wrongFingerprintClientLeaf.certPem,
+          key: wrongFingerprintClientLeaf.keyPem,
+        }),
+      ).toBe(false);
     } finally {
       server.close();
     }
+  });
+});
+
+describe("Protocol state-machine unit negative controls (in-memory, fast, deterministic)", () => {
+  it("enforces instance-identity detach guard against Executor #1 clobbering Executor #2", async () => {
+    const m1 = createInMemoryTransport();
+    const m2 = createInMemoryTransport();
+    const registry = new Map<string, RemoteQueryHandle>();
+    const convId = "conv-clobber-race";
+
+    const h1 = await createRemoteQuery({
+      transport: m1.transport,
+      secret: "sec-1",
+      init: buildBaseInit({ conversationId: convId }),
+      prompt: (async function* () {
+        yield { type: "user", message: { role: "user", content: "1" } } as never;
+      })(),
+      onDetachRegistry: (inst) => {
+        if (registry.get(convId) === inst) {
+          registry.delete(convId);
+        }
+      },
+    });
+    const h2 = await createRemoteQuery({
+      transport: m2.transport,
+      secret: "sec-2",
+      init: buildBaseInit({ conversationId: convId }),
+      prompt: (async function* () {
+        yield { type: "user", message: { role: "user", content: "2" } } as never;
+      })(),
+      onDetachRegistry: (inst) => {
+        if (registry.get(convId) === inst) {
+          registry.delete(convId);
+        }
+      },
+    });
+
+    // Register h2 BEFORE h1 closes — h1's teardown MUST NOT delete h2 from registry!
+    registry.set(convId, h2);
+    h1.query.close();
+    await h1.waitForClosed();
+    expect(registry.get(convId)).toBe(h2);
+    expect(h1.getStats().activeTimersCount).toBe(0);
+
+    h2.query.close();
+    await h2.waitForClosed();
+    expect(registry.has(convId)).toBe(false);
+    expect(h2.getStats().activeTimersCount).toBe(0);
+  });
+
+  it("enforces handshakeTimeoutMs, MAX_PENDING_APPROVALS cap, invalid selectedOption deny, and NaN ackPostureMs fail-closed", async () => {
+    // 1. Handshake timeout fails createRemoteQuery cleanly with 0 leaked timers.
+    const silentTransport: RemoteQueryTransport = {
+      kind: "socketpair",
+      send: async () => undefined,
+      onFrame: () => undefined,
+      onError: () => undefined,
+      onClose: () => undefined,
+      destroy: () => undefined,
+    };
+    await expect(
+      createRemoteQuery({
+        transport: silentTransport,
+        secret: "sec",
+        init: buildBaseInit(),
+        prompt: (async function* () {
+          yield { type: "user", message: { role: "user", content: "x" } } as never;
+        })(),
+        handshakeTimeoutMs: 40,
+      }),
+    ).rejects.toThrow(/handshake timed out/);
+
+    // 2. Invalid selectedOption & NaN ackPostureMs fail closed to `deny` (never allow!).
+    const mock = createInMemoryTransport();
+    const h = await createRemoteQuery({
+      transport: mock.transport,
+      secret: "sec",
+      init: buildBaseInit({ bashAutonomous: true }),
+      prompt: (async function* () {
+        yield { type: "user", message: { role: "user", content: "x" } } as never;
+      })(),
+      approvalHooks: {
+        verifyAutonomousAck: async () => Number.NaN,
+        handleApprovalRequest: async ({ request }) => {
+          if (request.requestId === "bad-opt") {
+            return { decision: "allow", selectedOption: "Forged Option" };
+          }
+          return { decision: "allow" };
+        },
+      },
+    });
+
+    mock.emitFrame({
+      type: "approval_request",
+      requestId: "bad-opt",
+      kind: "review",
+      toolName: "Bash",
+      summary: "bad option test",
+      options: ["Allow", "Deny"],
+      timeoutMs: 5_000,
+    });
+    mock.emitFrame({
+      type: "approval_request",
+      requestId: "nan-ack",
+      kind: "autonomous_disclosure",
+      toolName: "Bash",
+      summary: "nan ack test",
+      options: ["Ack"],
+      timeoutMs: 5_000,
+    });
+
+    await vi.waitFor(() => {
+      const decisions = mock.sent.filter((f) => f.type === "approval_decision");
+      expect(decisions).toHaveLength(2);
+    });
+    const decisions = mock.sent.filter((f) => f.type === "approval_decision");
+    expect(decisions[0]).toMatchObject({ requestId: "bad-opt", decision: "deny", reason: "invalid_option_selection" });
+    expect(decisions[1]).toMatchObject({ requestId: "nan-ack", decision: "deny", reason: "invalid_ack_posture" });
+    h.query.close();
+    await h.waitForClosed();
+
+    // 3. MAX_PENDING_APPROVALS overflow fails closed.
+    const capMock = createInMemoryTransport();
+    const hCap = await createRemoteQuery({
+      transport: capMock.transport,
+      secret: "sec",
+      init: buildBaseInit(),
+      prompt: (async function* () {
+        yield { type: "user", message: { role: "user", content: "x" } } as never;
+      })(),
+      approvalHooks: {
+        handleApprovalRequest: async () => new Promise(() => undefined),
+      },
+    });
+    for (let i = 0; i <= MAX_PENDING_APPROVALS; i += 1) {
+      capMock.emitFrame({
+        type: "approval_request",
+        requestId: `cap-${i}`,
+        kind: "review",
+        toolName: "Bash",
+        summary: `cap ${i}`,
+        options: ["Allow", "Deny"],
+        timeoutMs: 5_000,
+      });
+    }
+    await expect(hCap.query.next()).rejects.toThrow(/Pending approvals cap/);
+    expect(hCap.getStats().activeTimersCount).toBe(0);
   });
 });

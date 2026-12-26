@@ -2,10 +2,10 @@
  * Stage 0 Spike S4 (#9846) — Standalone isolated executor worker process (spawned via `tsx`).
  *
  * Strictly zero Supabase, BYOK, service-role, cc-dispatcher, or control-plane-prep imports
- * (enforced by Guard 1 Scan 2 in `boundary-guard.test.ts`). Uses relative imports only.
+ * (enforced by Guard 1 Scan 2 closed allowlist in `boundary-guard.test.ts`). Relative imports only.
  *
  * Lifecycle (Anthropic Managed Agents worker contract):
- *   PARKED (5s idle timeout) -> CLAIMED (timingSafeEqual SHA-256 secret) -> READY
+ *   PARKED (idle timeout) -> CLAIMED (timingSafeEqual SHA-256 secret) -> READY
  *   -> DRAINING / CLOSING -> EXITED
  */
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -23,6 +23,7 @@ import {
   type ApprovalDecisionFrame,
   type ApprovalKind,
   type ExecutorToParentFrame,
+  type FatalCode,
   type ParentToExecutorFrame,
   type RemoteQueryInitPayload,
 } from "./protocol";
@@ -80,15 +81,22 @@ async function openWorkerSocket(bootstrap: z.infer<typeof BootstrapSchema>): Pro
       key: clientKeyPem,
       rejectUnauthorized: true,
     });
-    sock.once("secureConnect", () => {
+    const onError = (err: Error): void => {
+      sock.off("secureConnect", onSecureConnect);
+      reject(err);
+    };
+    const onSecureConnect = (): void => {
+      sock.off("error", onError);
       if (!sock.authorized) {
         sock.destroy();
         reject(new Error(`Server TLS certificate not authorized: ${String(sock.authorizationError)}`));
         return;
       }
+      sock.setNoDelay(true);
       resolve(sock);
-    });
-    sock.once("error", reject);
+    };
+    sock.once("secureConnect", onSecureConnect);
+    sock.once("error", onError);
   });
 }
 
@@ -98,6 +106,7 @@ async function main(): Promise<void> {
   const socket = await openWorkerSocket(bootstrap);
 
   let state: WorkerState = "PARKED";
+  let claimedSessionId: string | null = null;
   let initPayload: RemoteQueryInitPayload | null = null;
   let constructed: ConstructedExecutorQuery | null = null;
 
@@ -112,6 +121,7 @@ async function main(): Promise<void> {
   let inFlightDisclosurePromise: Promise<ApprovalDecisionFrame> | null = null;
   let egressRevoked = false;
   let egressEpoch = 0;
+  let egressHookResolve: (() => void) | null = null;
   const pendingApprovalResolvers = new Map<
     string,
     {
@@ -123,7 +133,17 @@ async function main(): Promise<void> {
 
   let sdkSeq = 0;
   let turnIndex = 0;
-  let activeScenarioWork: Promise<void> | null = null;
+  const activeScenarioWork = new Set<Promise<void>>();
+
+  // Persistent post-connect socket error handler prevents uncaught EventEmitter crashes.
+  socket.on("error", () => {
+    if (state !== "EXITED") {
+      state = "EXITED";
+      process.exit(1);
+    }
+  });
+
+  const isClosingOrExited = (): boolean => state === "CLOSING" || state === "EXITED";
 
   const wakeCreditWaiters = (): void => {
     const waiters = creditWaiters;
@@ -131,9 +151,8 @@ async function main(): Promise<void> {
     for (const w of waiters) w();
   };
 
-  const sendRaw = async (frame: ExecutorToParentFrame): Promise<void> => {
+  const writeWire = async (wire: Buffer): Promise<void> => {
     if (socket.destroyed || !socket.writable) return;
-    const wire = encodeFrame(frame);
     const ok = socket.write(wire);
     if (!ok) {
       await new Promise<void>((resolve) => {
@@ -150,32 +169,100 @@ async function main(): Promise<void> {
     }
   };
 
+  const sendRaw = async (frame: ExecutorToParentFrame): Promise<void> => {
+    await writeWire(encodeFrame(frame));
+  };
+
+  const flushSocketEnd = async (timeoutMs: number = 150): Promise<void> => {
+    if (socket.destroyed) return;
+    await Promise.race([
+      new Promise<void>((resolve) => {
+        try {
+          socket.end(() => resolve());
+        } catch {
+          resolve();
+        }
+      }),
+      new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, timeoutMs);
+        t.unref();
+      }),
+    ]);
+  };
+
+  const shutdownAndExit = async (
+    exitCode: number,
+    reason: "completed" | "closed" | "drained" | "sigterm" | "fatal",
+    opts?: { skipExitFrame?: boolean },
+  ): Promise<void> => {
+    if (state === "EXITED") return;
+    state = "EXITED";
+    socket.pause();
+    wakeCreditWaiters();
+    for (const [, entry] of pendingApprovalResolvers.entries()) {
+      entry.reject(new Error(`Worker exiting (${reason})`));
+    }
+    pendingApprovalResolvers.clear();
+
+    try {
+      if (!opts?.skipExitFrame) {
+        await sendRaw({ type: "exit", code: exitCode, reason });
+      }
+      await flushSocketEnd(150);
+    } catch {
+      // Best-effort flush on exit.
+    }
+    process.exit(exitCode);
+  };
+
+  /**
+   * Synchronously latches `state = "CLOSING"` and pauses socket reads BEFORE awaiting any I/O,
+   * eliminating pipelined post-fatal `claim` brute-force or frame execution races.
+   */
+  const failFatal = (code: FatalCode, rawMessage: string): void => {
+    if (state === "CLOSING" || state === "EXITED") return;
+    state = "CLOSING";
+    socket.pause();
+    clearTimeout(idleTimer);
+    const safeMsg = (rawMessage.trim() || "executor fatal error").slice(0, 2048);
+    void (async () => {
+      try {
+        await sendRaw({ type: "fatal", code, message: safeMsg });
+        await shutdownAndExit(1, "fatal", { skipExitFrame: true });
+      } catch {
+        process.exit(1);
+      }
+    })();
+  };
+
   const sendSdkMessage = async (
-    message: Record<string, unknown>,
+    message: { type: string } & Record<string, unknown>,
     opts?: { ignoreCredits?: boolean },
   ): Promise<void> => {
-    const frame: ExecutorToParentFrame = {
-      type: "sdk_message",
-      seq: sdkSeq,
-      message,
-    };
-    const encodedBodyBytes = Buffer.byteLength(JSON.stringify(frame), "utf8");
+    if (isClosingOrExited()) return;
+    const seq = sdkSeq;
+    sdkSeq += 1;
+    const wire = encodeFrame({ type: "sdk_message", seq, message });
+    const encodedBodyBytes = wire.byteLength - 4;
+
     if (!opts?.ignoreCredits) {
-      while (
-        (creditFrames < 1 || creditBytes < encodedBodyBytes) &&
-        state !== "CLOSING" &&
-        state !== "EXITED"
-      ) {
+      if (initPayload && encodedBodyBytes > initPayload.initialCreditBytes) {
+        failFatal(
+          "protocol_error",
+          `Single sdk_message (${encodedBodyBytes}B) exceeds initialCreditBytes (${initPayload.initialCreditBytes}B)`,
+        );
+        return;
+      }
+      while ((creditFrames < 1 || creditBytes < encodedBodyBytes) && !isClosingOrExited()) {
         await new Promise<void>((resolve) => {
           creditWaiters.push(resolve);
         });
       }
-      if (state === "CLOSING" || state === "EXITED") return;
+      if (isClosingOrExited()) return;
       creditFrames -= 1;
       creditBytes = Math.max(0, creditBytes - encodedBodyBytes);
     }
-    sdkSeq += 1;
-    await sendRaw(frame);
+    await writeWire(wire);
   };
 
   const requestApproval = async (args: {
@@ -238,32 +325,6 @@ async function main(): Promise<void> {
     return await p;
   };
 
-  const shutdownAndExit = async (
-    exitCode: number,
-    reason: "completed" | "closed" | "drained" | "sigterm" | "fatal",
-  ): Promise<void> => {
-    if (state === "EXITED") return;
-    state = "EXITED";
-    wakeCreditWaiters();
-    for (const [, entry] of pendingApprovalResolvers.entries()) {
-      entry.reject(new Error(`Worker exiting (${reason})`));
-    }
-    pendingApprovalResolvers.clear();
-
-    const flushCap = setTimeout(() => {
-      process.exit(exitCode);
-    }, 150);
-    flushCap.unref();
-    try {
-      await sendRaw({ type: "exit", code: exitCode, reason });
-      socket.end();
-    } catch {
-      // Ignore write failures on exit.
-    }
-    clearTimeout(flushCap);
-    process.exit(exitCode);
-  };
-
   process.on("SIGTERM", () => {
     void shutdownAndExit(143, "sigterm");
   });
@@ -271,14 +332,7 @@ async function main(): Promise<void> {
   // PARKED idle timeout (Managed Agents contract).
   const idleTimer = setTimeout(() => {
     if (state === "PARKED") {
-      void (async () => {
-        await sendRaw({
-          type: "fatal",
-          code: "auth_failed",
-          message: "Worker PARKED idle timeout elapsed before claim",
-        });
-        await shutdownAndExit(1, "fatal");
-      })();
+      failFatal("auth_failed", "Worker PARKED idle timeout elapsed before claim");
     }
   }, bootstrap.idleTimeoutMs);
   idleTimer.unref();
@@ -289,7 +343,7 @@ async function main(): Promise<void> {
     const cfg = (initPayload.scenarioConfig ?? {}) as Record<string, unknown>;
 
     if (scenario === "replay") {
-      const turns = (cfg.turns as Array<Array<Record<string, unknown>>> | undefined) ?? [];
+      const turns = (cfg.turns as Array<Array<{ type: string } & Record<string, unknown>>> | undefined) ?? [];
       const msgs = turns[currentTurn] ?? [];
       for (const m of msgs) {
         if (state === "CLOSING" || state === "EXITED") return;
@@ -299,8 +353,7 @@ async function main(): Promise<void> {
     }
 
     if (scenario === "tool_use_echo") {
-      // Turn 1 emits a result or waits for respondToToolUse user message, echoing what it received.
-      const turns = (cfg.turns as Array<Array<Record<string, unknown>>> | undefined) ?? [];
+      const turns = (cfg.turns as Array<Array<{ type: string } & Record<string, unknown>>> | undefined) ?? [];
       const msgs = turns[currentTurn] ?? [];
       for (const m of msgs) {
         await sendSdkMessage(m);
@@ -345,9 +398,10 @@ async function main(): Promise<void> {
     if (scenario === "approval_flow") {
       const mode = String(cfg.mode ?? "cache_and_concurrent");
       if (mode === "benchmark") {
+        const warmup = Number(cfg.warmup ?? 15);
         const count = Number(cfg.roundTrips ?? 100);
         const latenciesMs: number[] = [];
-        for (let i = 0; i < count; i += 1) {
+        for (let i = 0; i < warmup + count; i += 1) {
           const startedAt = performance.now();
           const d = await requestApproval({
             requestId: `bench-${i}`,
@@ -358,7 +412,10 @@ async function main(): Promise<void> {
             options: ["Allow", "Deny"],
             timeoutMs: 10_000,
           });
-          latenciesMs.push(performance.now() - startedAt);
+          const elapsed = performance.now() - startedAt;
+          if (i >= warmup) {
+            latenciesMs.push(elapsed);
+          }
           if (d.decision !== "allow") {
             throw new Error(`Unexpected benchmark deny at ${i}`);
           }
@@ -372,7 +429,7 @@ async function main(): Promise<void> {
           duration_ms: 50,
           duration_api_ms: 10,
           num_turns: 1,
-          result: JSON.stringify({ count, latenciesMs }),
+          result: JSON.stringify({ count, warmup, latenciesMs }),
           total_cost_usd: 0,
           usage: { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
           modelUsage: {},
@@ -399,7 +456,7 @@ async function main(): Promise<void> {
         const secondCmd = "git status -sb";
         const cacheHit = [...bashApprovalCache].some((prefix) => secondCmd.startsWith(prefix));
 
-        // 3. Two concurrent gates -> parent ref-count stays waiting_for_user until BOTH settle.
+        // 3. Two concurrent gates -> parent holds gate 2 open after gate 1 settles to prove 2->1 ref-count!
         const [c1, c2] = await Promise.all([
           requestApproval({
             requestId: "req-concurrent-1",
@@ -420,13 +477,15 @@ async function main(): Promise<void> {
           }),
         ]);
 
-        // 4. Two concurrent autonomous_disclosure calls -> single-flight coalescing to ONE parent RPC.
+        // 4. Two concurrent autonomous_disclosure calls -> single-flight coalescing to ONE parent RPC,
+        //    followed immediately by a 3rd call proving liveAckPostureMs is already populated with zero race.
         const [a1, a2] = await Promise.all([
           requestAutonomousDisclosureSingleFlight("req-auto-1", "echo first"),
           requestAutonomousDisclosureSingleFlight("req-auto-2", "echo second"),
         ]);
+        const a3 = await requestAutonomousDisclosureSingleFlight("req-auto-3", "echo third-cached");
 
-        // 5. Approval cancel test (executor cancels before parent resolves).
+        // 5. Approval cancel test (executor cancels once parent signals via egress_state or immediately).
         const cancelReqId = "req-cancel-1";
         void requestApproval({
           requestId: cancelReqId,
@@ -439,7 +498,9 @@ async function main(): Promise<void> {
         }).catch(() => {
           // Expected local cancel.
         });
-        await new Promise((r) => setTimeout(r, 15));
+        await new Promise<void>((resolve) => {
+          egressHookResolve = resolve;
+        });
         pendingApprovalResolvers.delete(cancelReqId);
         await sendRaw({ type: "approval_cancel", requestId: cancelReqId, reason: "local_abort" });
 
@@ -458,6 +519,7 @@ async function main(): Promise<void> {
             c2: c2.decision,
             a1: a1.decision,
             a2: a2.decision,
+            a3: a3.decision,
             ackPostureMs: liveAckPostureMs,
             egressRevoked,
             egressEpoch,
@@ -471,9 +533,7 @@ async function main(): Promise<void> {
       }
 
       if (mode === "send_forbidden_ack_posture") {
-        // Negative test: executor attempts to emit a parent-only ack_posture frame.
-        const badWire = encodeFrame({ type: "ack_posture", ackPostureMs: Date.now() });
-        socket.write(badWire);
+        await writeWire(encodeFrame({ type: "ack_posture", ackPostureMs: Date.now() }));
         return;
       }
 
@@ -499,6 +559,35 @@ async function main(): Promise<void> {
         });
         return;
       }
+
+      if (mode === "single_approval") {
+        const kind = (cfg.kind as ApprovalKind | undefined) ?? "review";
+        const d = await requestApproval({
+          requestId: "req-single-1",
+          kind,
+          toolName: "Bash",
+          command: "echo single",
+          summary: "Single approval check",
+          options: ["Allow", "Deny"],
+          timeoutMs: 10_000,
+        });
+        await sendSdkMessage({
+          type: "result",
+          subtype: "success",
+          session_id: initPayload.sessionId,
+          uuid: "00000000-0000-4000-8000-000000000912",
+          is_error: false,
+          duration_ms: 10,
+          duration_api_ms: 5,
+          num_turns: 1,
+          result: JSON.stringify({ decision: d.decision, reason: d.reason ?? null }),
+          total_cost_usd: 0,
+          usage: { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+          modelUsage: {},
+          permission_denials: [],
+        });
+        return;
+      }
     }
 
     if (scenario === "crash_mid_approval") {
@@ -516,30 +605,23 @@ async function main(): Promise<void> {
           // Expected on crash.
         });
       }
-      if (cfg.selfHalfCloseEof === true) {
-        await new Promise((r) => setTimeout(r, 20));
+      if (cfg.waitForEofTrigger === true) {
+        await new Promise<void>((resolve) => {
+          egressHookResolve = resolve;
+        });
         socket.end();
       }
       return;
     }
 
     if (scenario === "fatal_stale_resume") {
-      await sendRaw({
-        type: "fatal",
-        code: "stale_resume",
-        message: "No conversation found with session ID",
-      });
-      // Immediately exit non-zero to exercise Dual-Signal Precedence (buffered fatal beats exit).
-      process.exit(1);
+      failFatal("stale_resume", "No conversation found with session ID");
+      return;
     }
 
     if (scenario === "fatal_denied_jti") {
-      await sendRaw({
-        type: "fatal",
-        code: "runtime_auth_denied_jti",
-        message: "Session token revoked via denied_jti",
-      });
-      process.exit(1);
+      failFatal("runtime_auth_denied_jti", "Session token revoked via denied_jti");
+      return;
     }
 
     if (scenario === "backpressure") {
@@ -556,10 +638,22 @@ async function main(): Promise<void> {
       for (let i = 0; i < frameCount; i += 1) {
         if (state === "CLOSING" || state === "EXITED") return;
         if (i === triggerApprovalAtFrame) {
-          // Wait briefly so the preceding burst has fully saturated parent recvQueue at 64 frames
-          // and our sdk_message credit window is exhausted (creditFrames === 0), then measure a
-          // live approval_request round trip while sdk_message emission is completely stalled.
-          await new Promise((r) => setTimeout(r, 25));
+          // Wait for explicit parent signal (via egress_state once parent observes 64/64 recvQueue)
+          // so saturation measurement is 100% deterministic with zero blind sleep.
+          await new Promise<void>((resolve) => {
+            egressHookResolve = resolve;
+          });
+          // 1 warmup RPC while still 64/64 saturated (eliminates cold-JIT skew under parallel CI load)
+          // followed by the measured HoL-freedom approval RPC before sending frame 64.
+          await requestApproval({
+            requestId: "bp-live-approval-warmup",
+            kind: "review",
+            toolName: "Bash",
+            command: "echo warmup-unblocked-control-plane",
+            summary: "Warmup control frame while sdk_message queue is saturated",
+            options: ["Allow", "Deny"],
+            timeoutMs: 5_000,
+          });
           const startedAt = performance.now();
           approvalPromise = requestApproval({
             requestId: "bp-live-approval",
@@ -573,6 +667,7 @@ async function main(): Promise<void> {
             approvalDurationMs = performance.now() - startedAt;
             return d;
           });
+          await approvalPromise;
         }
         await sendSdkMessage(
           {
@@ -618,63 +713,56 @@ async function main(): Promise<void> {
   };
 
   const handleParentFrame = (frame: ParentToExecutorFrame): void => {
+    if (state === "CLOSING" || state === "EXITED") return;
+
+    // Spec §4.2: ANY non-claim frame while PARKED fails closed immediately (fatal + exit non-zero).
+    if (state === "PARKED" && frame.type !== "claim") {
+      failFatal("protocol_error", `Received '${frame.type}' while PARKED (expected claim)`);
+      return;
+    }
+
     switch (frame.type) {
       case "claim": {
         if (state !== "PARKED") {
-          void (async () => {
-            await sendRaw({
-              type: "fatal",
-              code: "protocol_error",
-              message: `Duplicate or out-of-order claim in state ${state}`,
-            });
-            await shutdownAndExit(1, "fatal");
-          })();
+          failFatal("protocol_error", `Duplicate or out-of-order claim in state ${state}`);
           return;
         }
         if (frame.protocolVersion !== PROTOCOL_VERSION) {
-          void (async () => {
-            await sendRaw({
-              type: "fatal",
-              code: "version_mismatch",
-              message: `Unsupported protocolVersion ${frame.protocolVersion} (expected ${PROTOCOL_VERSION})`,
-            });
-            await shutdownAndExit(1, "fatal");
-          })();
+          failFatal(
+            "version_mismatch",
+            `Unsupported protocolVersion ${frame.protocolVersion} (expected ${PROTOCOL_VERSION})`,
+          );
           return;
         }
         // Constant-time SHA-256 verification (always 32 bytes vs 32 bytes — zero RangeError / length oracle).
         const actualHash = createHash("sha256").update(frame.secret, "utf8").digest();
         if (!timingSafeEqual(actualHash, expectedSecretBuf)) {
-          void (async () => {
-            await sendRaw({
-              type: "fatal",
-              code: "auth_failed",
-              message: "Invalid claim session secret",
-            });
-            await shutdownAndExit(1, "fatal");
-          })();
+          failFatal("auth_failed", "Invalid claim session secret");
           return;
         }
         clearTimeout(idleTimer);
+        claimedSessionId = frame.sessionId;
         state = "CLAIMED";
         void sendRaw({
           type: "claim_ack",
           protocolVersion: PROTOCOL_VERSION,
           workerPid: process.pid,
+        }).catch(() => {
+          process.exit(1);
         });
         return;
       }
 
       case "init": {
         if (state !== "CLAIMED") {
-          void (async () => {
-            await sendRaw({
-              type: "fatal",
-              code: "protocol_error",
-              message: `Received init in state ${state} (expected CLAIMED)`,
-            });
-            await shutdownAndExit(1, "fatal");
-          })();
+          failFatal("protocol_error", `Received init in state ${state} (expected CLAIMED)`);
+          return;
+        }
+        if (claimedSessionId !== null && frame.payload.sessionId !== claimedSessionId) {
+          failFatal(
+            "protocol_error",
+            `init.sessionId '${frame.payload.sessionId}' does not match claimed sessionId '${claimedSessionId}'`,
+          );
           return;
         }
         initPayload = frame.payload;
@@ -687,7 +775,7 @@ async function main(): Promise<void> {
         void sendRaw({
           type: "ready",
           authContext: {
-            runner: "cc",
+            runner: "cc-soleur-go",
             credential_scheme: initPayload.authScheme,
             auth_env_present: "false",
             seccomp_artifact: "base",
@@ -696,6 +784,8 @@ async function main(): Promise<void> {
             outer_wrap: "true",
           },
           hygieneVerified: constructed.hygieneVerified,
+        }).catch(() => {
+          process.exit(1);
         });
         return;
       }
@@ -707,11 +797,15 @@ async function main(): Promise<void> {
         }
         const thisTurn = turnIndex;
         turnIndex += 1;
-        activeScenarioWork = runScenarioForTurn(frame.message, thisTurn).catch(async (err: unknown) => {
-          const msg = err instanceof Error ? err.message : String(err);
-          await sendRaw({ type: "fatal", code: "sdk_error", message: msg });
-          await shutdownAndExit(1, "fatal");
-        });
+        const work = runScenarioForTurn(frame.message, thisTurn)
+          .catch((err: unknown) => {
+            const msg = err instanceof Error ? err.message : String(err);
+            failFatal("sdk_error", msg);
+          })
+          .finally(() => {
+            activeScenarioWork.delete(work);
+          });
+        activeScenarioWork.add(work);
         return;
       }
 
@@ -720,6 +814,10 @@ async function main(): Promise<void> {
       }
 
       case "approval_decision": {
+        if (state !== "READY" && state !== "DRAINING") {
+          failFatal("protocol_error", `Received approval_decision in state ${state}`);
+          return;
+        }
         const pending = pendingApprovalResolvers.get(frame.requestId);
         if (!pending) {
           // Late decision for an already-cancelled/settled request is an idempotent no-op.
@@ -730,12 +828,25 @@ async function main(): Promise<void> {
           pending.reject(new Error(`Cross-kind approval decision mismatch: expected ${pending.kind}, got ${frame.kind}`));
           return;
         }
+        if (
+          frame.kind === "autonomous_disclosure" &&
+          frame.decision === "allow" &&
+          typeof frame.ackPostureMs === "number" &&
+          Number.isFinite(frame.ackPostureMs) &&
+          frame.ackPostureMs > 0
+        ) {
+          liveAckPostureMs = frame.ackPostureMs;
+        }
         pendingApprovalResolvers.delete(frame.requestId);
         pending.resolve(frame);
         return;
       }
 
       case "ack_posture": {
+        if (state !== "READY" && state !== "DRAINING") {
+          failFatal("protocol_error", `Received ack_posture in state ${state}`);
+          return;
+        }
         if (Number.isFinite(frame.ackPostureMs) && frame.ackPostureMs > 0) {
           liveAckPostureMs = frame.ackPostureMs;
         }
@@ -743,12 +854,25 @@ async function main(): Promise<void> {
       }
 
       case "egress_state": {
+        if (state !== "READY" && state !== "DRAINING") {
+          failFatal("protocol_error", `Received egress_state in state ${state}`);
+          return;
+        }
         egressEpoch = frame.epoch;
         egressRevoked = frame.revoked || !frame.chainLive;
+        if (egressHookResolve !== null) {
+          const r = egressHookResolve;
+          egressHookResolve = null;
+          r();
+        }
         return;
       }
 
       case "credit": {
+        if (state !== "READY" && state !== "DRAINING") {
+          failFatal("protocol_error", `Received credit in state ${state}`);
+          return;
+        }
         creditFrames += frame.addFrames;
         creditBytes += frame.addBytes;
         wakeCreditWaiters();
@@ -756,23 +880,37 @@ async function main(): Promise<void> {
       }
 
       case "drain": {
-        if (state !== "READY") return;
+        if (state !== "READY") {
+          if (state === "CLAIMED") {
+            failFatal("protocol_error", "Received drain before init/READY");
+          }
+          return;
+        }
         state = "DRAINING";
         void (async () => {
-          if (activeScenarioWork) {
-            await Promise.race([
-              activeScenarioWork,
-              new Promise((r) => setTimeout(r, frame.graceMs)),
-            ]);
+          try {
+            if (activeScenarioWork.size > 0) {
+              await Promise.race([
+                Promise.allSettled([...activeScenarioWork]),
+                new Promise<void>((r) => {
+                  const t = setTimeout(r, frame.graceMs);
+                  t.unref();
+                }),
+              ]);
+            }
+            await shutdownAndExit(0, "drained");
+          } catch {
+            process.exit(1);
           }
-          await shutdownAndExit(0, "drained");
         })();
         return;
       }
 
       case "close": {
         state = "CLOSING";
-        void shutdownAndExit(0, "closed");
+        void shutdownAndExit(0, "closed").catch(() => {
+          process.exit(0);
+        });
         return;
       }
     }
@@ -780,37 +918,39 @@ async function main(): Promise<void> {
 
   const decoder = new FrameDecoder();
   socket.on("data", (chunk: Buffer) => {
+    if (isClosingOrExited()) return;
     let decoded;
     try {
       decoded = decoder.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      void (async () => {
-        await sendRaw({ type: "fatal", code: "protocol_error", message: msg });
-        await shutdownAndExit(1, "fatal");
-      })();
+      failFatal("protocol_error", err instanceof Error ? err.message : String(err));
       return;
     }
 
     for (const item of decoded) {
+      if (isClosingOrExited()) break;
       const parsed = ParentToExecutorFrameSchema.safeParse(item.payload);
       if (!parsed.success) {
-        void (async () => {
-          await sendRaw({
-            type: "fatal",
-            code: "protocol_error",
-            message: `Invalid parent frame: ${parsed.error.message.slice(0, 200)}`,
-          });
-          await shutdownAndExit(1, "fatal");
-        })();
-        return;
+        failFatal("protocol_error", `Invalid parent frame: ${parsed.error.message.slice(0, 200)}`);
+        break;
       }
       handleParentFrame(parsed.data);
     }
   });
 
+  socket.on("end", () => {
+    if (isClosingOrExited()) return;
+    try {
+      decoder.assertCleanEof();
+    } catch {
+      state = "EXITED";
+      process.exit(1);
+    }
+  });
+
   socket.on("close", () => {
     if (state !== "EXITED") {
+      state = "EXITED";
       process.exit(0);
     }
   });
