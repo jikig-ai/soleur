@@ -63,3 +63,28 @@ Fix round 1 on `f975c1617c` (14 seats): 0 P1, 2 P2, the rest P3. dedup: 51 raw â
 | SIMP-18 | the copy hands out its totals twice | code-simplicity-reviewer | not taken (T71) |
 
 Class ledger: `class=sibling shapes round=1 class-fix=landed run-time-binding=yes - the removal tests run the real child process, and the joined answers come from the real tool` (first two rows and row 3). `class=several readers round=1 class-fix=landed run-time-binding=n/a` (texts: one table test over every reason).
+
+Fix round 2 on `f66ffb45f5` (14 seats): 0 P1, 1 P2, the rest P3. dedup: 34 raw â†’ 18 unique. Fixed in `f32be63f1e` (code, tests) and `ace06bc189` (records), except the last row.
+
+| raw finding | canonical defect key | reporting seat(s) | fix commit |
+|---|---|---|---|
+| DI-7 | the remedy for missing content can undo upstream work | data-integrity-guardian | `f32be63f1e`, `ace06bc189` |
+| AN-15 | the remedy says nothing about a fetch that fails | agent-native-reviewer | `f32be63f1e` |
+| SEC-7, TS-6, OBS-13, CQ-13, ARCH-8 | a launcher that ends with 126, 127 or `spawn` | security-sentinel, typescript-reviewer, observability-coverage-reviewer, code-quality-analyst, architecture-strategist | `f32be63f1e`, `ace06bc189` |
+| SEC-8 | one removal error holds the path | security-sentinel | `f32be63f1e` |
+| AN-14, FR2-S3, ARCH-9, UI-10 | two instructions in one answer: over half of a limit, refused input | agent-native-reviewer, general-purpose (structural), architecture-strategist, user-impact-reviewer | `f32be63f1e`, `ace06bc189` (refused input: pinned and recorded, texts unchanged) |
+| FR2-S1 | the exports of `push-branch.ts` are not a closed list | general-purpose (structural) | `f32be63f1e` |
+| FR2-S2 | the seal is counted by one spelling | general-purpose (structural) | `f32be63f1e` |
+| FR2-S4 | the last look of a removal has no limit | general-purpose (structural) | `f32be63f1e` |
+| FR2-S5 | a removal that ended well read as a timeout; the cap without a test | general-purpose (structural) | `f32be63f1e` |
+| CQ-15 | one word for two children | code-quality-analyst | `f32be63f1e` |
+| CQ-16, ARCH-10 | the advice after a changed repository stands twice | code-quality-analyst, architecture-strategist | `f32be63f1e`, `ace06bc189` |
+| TD-15, TD-17 | shutdown and removal properties without a red test | test-design-reviewer | `f32be63f1e` |
+| TD-16 | contradictions found by known phrases only | test-design-reviewer | `f32be63f1e` |
+| OBS-14, CQ-14, ARCH-11, DI-8 | the ADR says that every failed removal is reported | observability-coverage-reviewer, code-quality-analyst, architecture-strategist, data-integrity-guardian | `ace06bc189` (record corrected; a failure at shutdown stays unreported, T50) |
+| PERF-13, ARCH-12 | the bounds leave out the removal | performance-oracle, architecture-strategist | `f32be63f1e`, `ace06bc189` |
+| UI-9 | ways to spend an approval that the plan does not name | user-impact-reviewer | `ace06bc189` |
+| LEG-4, LEG-5, LEG-6 | the register leaves out a failed cleanup, a server that is down, a removal cut off | legal-compliance-auditor | `ace06bc189`, issue #14749 |
+| SIMP-20, SIMP-21 | one mechanism instead of two | code-simplicity-reviewer | not taken: T66 rules the limit and the signal; the second catch keeps the second read of the connection for a check that rejects |
+
+Class ledger: `class=two instructions in one answer round=2 class-fix=landed run-time-binding=yes - the text and its flag come from one function, and the table drives the real tool`. `class=a remedy that was not followed word for word round=2 class-fix=landed run-time-binding=yes - three tests on real git run the steps of the text`. `class=records behind the code round=2 class-fix=not run-time-binding=n/a`.
