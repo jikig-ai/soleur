@@ -322,9 +322,9 @@ const GIT_DATA_FLOOR = 20_000;
 // registry-userdata-budget job is the check.
 // (#13777, 2026-12-26) 21_600 -> 22_800. Adding ML-KEM-first hybrid-PQ KexAlgorithms to
 // /etc/ssh/sshd_config.d/01-hardening.conf, sshd -t + ssh.service reload, explicit cron package,
-// Before=var-lib-zot.mount, and fail-closed blkid/isLuks/mkfs guards measures 22,220 B stored by
-// registry-userdata-budget.sh (10,548 B headroom under HETZNER_CAP). Keeps ~580 B of slack per the
-// #8714/#9373 precedent while preserving the 8,000 B headroom POLICY (24,767 B cap; ~1,967 B runway
+// Before=var-lib-zot.mount, and fail-closed blkid/isLuks/mkfs guards measures 22,356 B stored by
+// registry-userdata-budget.sh (10,412 B headroom under HETZNER_CAP). Keeps 444 B of slack per the
+// #8714/#9373 precedent while preserving the 8,000 B headroom POLICY (24,767 B cap; 1,967 B runway
 // remains before any structural shrink is required).
 const REGISTRY_GZIP_BUDGET = 22_800;
 const REGISTRY_GZIP_FLOOR = 4_000;
@@ -3037,16 +3037,66 @@ describe("01-hardening.conf ML-KEM-first hybrid-PQ KexAlgorithms contract (#1377
 });
 
 describe("registry host Ubuntu 26.04 image and sshd reload contract (#13777)", () => {
+  function sliceTopLevelYamlSection(templateText: string, key: string): string[] | null {
+    const lines = templateText.replace(/\r\n/g, "\n").split("\n");
+    const prefix = `${key}:`;
+    const startIdx = lines.findIndex((l) => {
+      if (!l.startsWith(prefix)) return false;
+      const rest = l.slice(prefix.length).trim();
+      return rest === "" || rest.startsWith("#");
+    });
+    if (startIdx === -1) return null;
+    const out: string[] = [];
+    for (let i = startIdx + 1; i < lines.length; i++) {
+      if (/^[A-Za-z0-9_]+:/.test(lines[i])) break;
+      out.push(lines[i]);
+    }
+    return out;
+  }
+
+  function extractWriteFileUnitSection(
+    templateText: string,
+    targetPath: string,
+    sectionName: string,
+  ): string[] | null {
+    const writeLines = sliceTopLevelYamlSection(templateText, "write_files");
+    if (!writeLines) return null;
+    const startIdx = writeLines.findIndex((l) => {
+      const m = /^[ \t]*-[ \t]+path:[ \t]*['"]?([^\s'"#]+)['"]?\s*(?:#.*)?$/.exec(l);
+      return m?.[1] === targetPath;
+    });
+    if (startIdx === -1) return null;
+    const contentIdx = writeLines.findIndex((l, i) => i > startIdx && /^[ \t]+content:\s*\|/.test(l));
+    if (contentIdx === -1) return null;
+    const contentKeyIndent = writeLines[contentIdx].indexOf("content:");
+    const unitBody: string[] = [];
+    for (let i = contentIdx + 1; i < writeLines.length; i++) {
+      const line = writeLines[i];
+      if (line.trim() === "") {
+        unitBody.push("");
+        continue;
+      }
+      const indent = line.length - line.trimStart().length;
+      if (indent <= contentKeyIndent) break;
+      unitBody.push(line.trim());
+    }
+    const secStart = unitBody.indexOf(`[${sectionName}]`);
+    if (secStart === -1) return null;
+    const secLines: string[] = [];
+    for (let i = secStart + 1; i < unitBody.length; i++) {
+      if (/^\[.+\]$/.test(unitBody[i])) break;
+      secLines.push(unitBody[i]);
+    }
+    return secLines;
+  }
+
   function checkRegistrySshReload(templateText: string): { ok: boolean; errors: string[] } {
     const errors: string[] = [];
-    const lines = templateText.replace(/\r\n/g, "\n").split("\n");
-    const runcmdIdx = lines.findIndex((l) => /^runcmd:\s*(?:#.*)?$/.test(l));
-    if (runcmdIdx === -1) {
+    const runcmdLines = sliceTopLevelYamlSection(templateText, "runcmd");
+    if (!runcmdLines) {
       return { ok: false, errors: ["missing runcmd: section"] };
     }
-    const codeLines = lines
-      .slice(runcmdIdx + 1)
-      .filter((l) => !/^[ \t]*#/.test(l));
+    const codeLines = runcmdLines.filter((l) => !/^[ \t]*#/.test(l));
     const hasHardenedReload = codeLines.some((l) =>
       /^[ \t]*-[ \t]+mkdir -p \/run\/sshd && \/usr\/sbin\/sshd -t && systemctl restart ssh\s*$/.test(l),
     );
@@ -3058,6 +3108,26 @@ describe("registry host Ubuntu 26.04 image and sshd reload contract (#13777)", (
     }
     if (hasLegacySshdRestart) {
       errors.push("found legacy `systemctl restart sshd` in runcmd (Ubuntu unit is ssh.service)");
+    }
+    return { ok: errors.length === 0, errors };
+  }
+
+  function checkRegistryCronAndMountOrdering(templateText: string): { ok: boolean; errors: string[] } {
+    const errors: string[] = [];
+    const pkgLines = sliceTopLevelYamlSection(templateText, "packages");
+    if (!pkgLines || !pkgLines.some((l) => /^[ \t]*-[ \t]+cron(?:[ \t]+#.*)?$/.test(l))) {
+      errors.push("missing `- cron` entry inside packages: block");
+    }
+    const unitLines = extractWriteFileUnitSection(
+      templateText,
+      "/etc/systemd/system/registry-luks-open.service",
+      "Unit",
+    );
+    if (
+      !unitLines ||
+      !unitLines.some((l) => /^Before=(?:[^#\n]*[ \t])?var-lib-zot\.mount(?=[ \t]*(?:#|$))/.test(l))
+    ) {
+      errors.push("missing token-bounded `Before=...var-lib-zot.mount` inside registry-luks-open.service [Unit]");
     }
     return { ok: errors.length === 0, errors };
   }
@@ -3087,20 +3157,52 @@ describe("registry host Ubuntu 26.04 image and sshd reload contract (#13777)", (
     expect(res.errors).toEqual([]);
     expect(res.ok).toBe(true);
 
-    // Negative control mutant: reverting to `systemctl restart sshd` must fail.
+    // Mutant 1: reverting to `systemctl restart sshd` trips legacy-restart error.
     const reverted = src.replace(
       "mkdir -p /run/sshd && /usr/sbin/sshd -t && systemctl restart ssh",
       "systemctl restart sshd",
     );
     expect(reverted).not.toBe(src);
-    const mutRes = checkRegistrySshReload(reverted);
-    expect(mutRes.ok).toBe(false);
-    expect(mutRes.errors.join("\n")).toContain("systemctl restart sshd");
+    const mutRes1 = checkRegistrySshReload(reverted);
+    expect(mutRes1.ok).toBe(false);
+    expect(mutRes1.errors.join("\n")).toContain("systemctl restart sshd");
+
+    // Mutant 2: dropping `sshd -t` (bare `systemctl restart ssh`) independently trips missing hardened reload.
+    const bareSsh = src.replace(
+      "mkdir -p /run/sshd && /usr/sbin/sshd -t && systemctl restart ssh",
+      "systemctl restart ssh",
+    );
+    expect(bareSsh).not.toBe(src);
+    const mutRes2 = checkRegistrySshReload(bareSsh);
+    expect(mutRes2.ok).toBe(false);
+    expect(mutRes2.errors.join("\n")).toContain("missing hardened sshd reload");
   });
 
-  test("cloud-init-registry.yml pins cron in packages and orders registry-luks-open before var-lib-zot.mount", () => {
+  test("cloud-init-registry.yml pins cron in packages: and orders registry-luks-open.service [Unit] before var-lib-zot.mount", () => {
     const src = readFileSync(join(INFRA, "cloud-init-registry.yml"), "utf8");
-    expect(src).toMatch(/^[ \t]*-[ \t]+cron(?:[ \t]+#.*)?$/m);
-    expect(src).toMatch(/^[ \t]*Before=.*var-lib-zot\.mount/m);
+    const res = checkRegistryCronAndMountOrdering(src);
+    expect(res.errors).toEqual([]);
+    expect(res.ok).toBe(true);
+
+    // Mutant 1: removing `- cron` from packages: (even if `- cron` exists elsewhere) must fail.
+    const noCronPkg = src.replace(/^[ \t]*-[ \t]+cron(?:[ \t]+#.*)?$/m, "") + "\n# - cron\n";
+    expect(checkRegistryCronAndMountOrdering(noCronPkg).ok).toBe(false);
+
+    // Mutant 2: commenting out or suffix-mangling var-lib-zot.mount must fail.
+    for (const badLine of [
+      "Before=docker.service # var-lib-zot.mount",
+      "Before=var-lib-zot.mount.bak",
+      "Before=not-var-lib-zot.mount",
+    ]) {
+      const mutated = src.replace("Before=var-lib-zot.mount", badLine);
+      expect(mutated).not.toBe(src);
+      expect(checkRegistryCronAndMountOrdering(mutated).ok).toBe(false);
+    }
+
+    // Mutant 3: misplacing Before=var-lib-zot.mount into [Service] must fail.
+    const wrongSection = src
+      .replace(/^[ \t]*Before=var-lib-zot\.mount\n/m, "")
+      .replace("[Service]\n", "[Service]\n      Before=var-lib-zot.mount\n");
+    expect(checkRegistryCronAndMountOrdering(wrongSection).ok).toBe(false);
   });
 });
