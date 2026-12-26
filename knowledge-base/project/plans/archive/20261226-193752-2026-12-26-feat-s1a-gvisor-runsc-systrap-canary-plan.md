@@ -388,7 +388,7 @@ discoverability_test:
 | 4 | "On a throwaway cpx32 (EU)" `[issue #9843]` | Reconciled via local zero-spend / zero-SSH / zero-prod-mutation `runsc` execution on block-backed storage + explicit hardware-parity disclosure (T2) | descoped — justification: Zero-prod-mutation / zero-SSH / zero-paid-spend Stage-0 execution discipline precludes provisioning a paid Hetzner cloud VM during an autonomous spike PR; local Linux x86_64 `runsc --platform=systrap --rootless --ignore-cgroups` yields portable slowdown ratios and absolute measurements with hardware-parity caveats recorded for Stage-1/S2 host conformance |
 | 5 | "Fail -> fallback: Hardened shared-kernel launcher rung (spec TR5), documented honestly as shared-kernel; open the conditional fallback-design issue." `[issue #9843]` & "explicit Flip Fact F2 verdict" `[brief / ADR-325]` | Phase 1 & Phase 5 / `ADR-355` Flip Fact F2 + TR5 fail trigger & `s1a-gvisor-canary-spike-results.md` verdict section | mapped |
 | 6 | "Deliverable: Results note under `knowledge-base/project/` plus a go/no-go line in the epic." `[issue #9843]` | Phase 5 / `knowledge-base/project/s1a-gvisor-canary-spike-results.md` + `ADR-355` S1a status row (parent posts epic go/no-go line on merge) | mapped |
-| 7 | "SHA256-pinned `runsc` `release-20261226.0` downloader/verifier + CVE-2026-96812 device-node rejection check" `[brief / Epic #9842 spec]` | Phase 2 & Phase 4 / `runsc-pin.ts`, `oci-bundle.ts`, `runsc-pin.test.ts` (`S1a-10`, Guard 2) | mapped |
+| 7 | "SHA256-pinned `runsc` `release-20261226.0` downloader/verifier + gofer device-node rejection check" `[brief / Epic #9842 spec]` | Phase 2 & Phase 4 / `runsc-pin.ts`, `oci-bundle.ts`, `runsc-pin.test.ts` (`S1a-10`, Guard 2) | mapped |
 | 8 | "quarantine boundary guard under `apps/web-platform/test/gvisor-canary-spike/` with 0 production file edits" `[brief]` | Phase 4 / `boundary-guard.test.ts` (Guard 1) + zero production files in `## Files to Edit` | mapped |
 
 ### Plan-Item Provenance
@@ -396,8 +396,8 @@ discoverability_test:
 | Plan item | User words cited (verbatim quote) | Verdict |
 |---|---|---|
 | `knowledge-base/engineering/architecture/decisions/ADR-355-tenant-sandboxed-executor-topology.md` (edit) | Ask 3 ("Numeric pass/fail thresholds are fixed in the ADR draft BEFORE the run") & Ask 5 ("Flip Fact F2 verdict") | asked |
-| `apps/web-platform/test/gvisor-canary-spike/runsc-pin.ts` & `runsc-pin.test.ts` | Ask 7 ("SHA256-pinned `runsc` `release-20261226.0` downloader/verifier + CVE-2026-96812 device-node rejection check") | asked |
-| `apps/web-platform/test/gvisor-canary-spike/oci-bundle.ts` & `runsc-runner.ts` | Ask 1 & Ask 2 ("run the real workload in a runsc sandbox vs. a bare baseline") & Ask 7 ("CVE-2026-96812 device-node rejection check") | asked |
+| `apps/web-platform/test/gvisor-canary-spike/runsc-pin.ts` & `runsc-pin.test.ts` | Ask 7 ("SHA256-pinned `runsc` `release-20261226.0` downloader/verifier + gofer device-node rejection check") | asked |
+| `apps/web-platform/test/gvisor-canary-spike/oci-bundle.ts` & `runsc-runner.ts` | Ask 1 & Ask 2 ("run the real workload in a runsc sandbox vs. a bare baseline") & Ask 7 ("gofer device-node rejection check") | asked |
 | `apps/web-platform/test/gvisor-canary-spike/mock-anthropic-sse.ts` & `mock-anthropic-sse.test.ts` | Ask 1 & Ask 2 ("Node SDK loop + `claude` CLI + git + bash tools + outbound HTTPS", "tool-call round-trip latency, streaming-delta latency") | asked |
 | `apps/web-platform/test/gvisor-canary-spike/workloads.ts` & `run-canary.ts` | Ask 2 ("cold start, `git clone` of a representative workspace, bun/npm install, tool-call round-trip latency, streaming-delta latency, steady-state and peak memory per sandbox, and an N-concurrent-sandbox run") | asked |
 | `apps/web-platform/test/gvisor-canary-spike/boundary-guard.test.ts` | Ask 8 ("quarantine boundary guard under `apps/web-platform/test/gvisor-canary-spike/` with 0 production file edits") | asked |
