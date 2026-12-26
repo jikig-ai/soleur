@@ -698,7 +698,7 @@ doc = {
     "signals": [
         {
             "id": sid,
-            "existing_reader": "scripts/betterstack-query.sh",
+            "existing_reader": "betterstack-log-reader",
             "uses_ssh": False,
             "generic_collector": False,
             "new_persistent_store": False,

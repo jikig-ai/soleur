@@ -6445,6 +6445,8 @@ AFFECTED_TESTS_SCRIPTS_WEB1_HOSTKEY_WORKFLOW_PATHS=(
 # tests/scripts/test-web1-quiesce-gate.sh (Ref #14081, Vehicle 2 quiescence & observability prerequisite)
 AFFECTED_TESTS_SCRIPTS_WEB1_QUIESCE_GATE_PATHS=(
   "tests/scripts/lib/web1-quiesce-gate.sh"
+  "tests/scripts/lib/web-host-replace-gate.sh"
+  ".github/workflows/web1-host-quiesce.yml"
   "scripts/lib/command-manifest.py"
   "tests/scripts/test-web1-quiesce-gate.sh"
   "scripts/lib/test-affected-paths.sh"
