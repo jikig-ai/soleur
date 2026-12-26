@@ -184,6 +184,7 @@ const EXPECTED_SITES: Record<string, Site> = {
   "scripts/plugin-root-sandbox-propagation-probe.mjs": { role: "noise", kinds: { bare: 1 } },
   "scripts/agent-outer-wrap-debug.sh": { role: "operator-tool", kinds: { BWRAP_PATH: 1, literal: 1 } },
   "scripts/bwrap-userns-seccomp-probe.sh": { role: "operator-tool", kinds: { literal: 1 } },
+  "scripts/opencode-exact-image-probe.mjs": { role: "operator-tool", kinds: { literal: 1 } },
   "scripts/remeasure-sdk-sandbox-network-cache.sh": { role: "operator-tool", kinds: { literal: 1 } },
 };
 const SPAWN_FILES = Object.entries(EXPECTED_SITES).filter(([, s]) => s.role === "spawn");
@@ -369,7 +370,8 @@ describe("absolute-path constants and literal census (Guard 3)", () => {
   });
 
   it("a third spawning file is RED", () => {
-    const found = { ...scanTree(APP_ROOT) };
+    const baseline = scanTree(APP_ROOT);
+    const found = { ...baseline };
     found["server/new-spawner.ts"] = censusSource(
       'import { spawn } from "node:child_process";\nspawn("/usr/bin/bwrap", ["--version"]);\n',
       ".ts",
@@ -379,7 +381,7 @@ describe("absolute-path constants and literal census (Guard 3)", () => {
       `unexpected bwrap site in server/new-spawner.ts: ${JSON.stringify(found["server/new-spawner.ts"])}`,
     );
     // A new use of a pinned constant in an existing file is RED too.
-    const extra = { ...scanTree(APP_ROOT) };
+    const extra = { ...baseline };
     extra["server/c4-render.ts"] = censusSource(
       SRC["c4-render.ts"] + "\nspawn(BWRAP_BIN, []);\n",
       ".ts",
