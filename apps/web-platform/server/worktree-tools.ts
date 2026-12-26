@@ -113,14 +113,18 @@ export function decideWorktreeTool(toolName: string, toolInput: unknown, workspa
       : deny(
           "worktree-name",
           "EnterWorktree accepts a name of at most 64 letters, digits, dots, dashes and underscores, for a new worktree or for an " +
-            "existing one that `git worktree list` shows in .claude/worktrees. If a directory of that name is in the way, use another name.",
+            "existing one that `git worktree list` shows in .claude/worktrees. If a directory of that name is in the way, use another name. " +
+            "If .claude or .claude/worktrees is a symlink, no name works until it is a directory.",
         );
   }
   // Absolute only: the tool resolves a relative path against the session's current directory, which we do not know.
   if (typeof input.path !== "string" || !path.isAbsolute(input.path) || !registeredWorktree(input.path, workspacePath)) {
     return deny(
       "worktree-path",
-      "EnterWorktree accepts only the absolute path of an existing worktree of this workspace, as `git worktree list` prints it.",
+      "EnterWorktree accepts only the absolute path of an existing worktree of this workspace, as `git worktree list` prints it, " +
+        "directly in .worktrees or .claude/worktrees and with an absolute path in its .git file. Any other worktree cannot be entered: " +
+        "create one under a new name, run `git merge <its branch>` there and copy its uncommitted files. " +
+        'To go back to the main checkout, call ExitWorktree with {"action": "keep"}.',
     );
   }
   return { behavior: "allow" };
@@ -180,7 +184,7 @@ function readOnlyAdminName(text: string): string | null {
   return null;
 }
 
-// EnterWorktree refuses a second worktree, and Bash resets a `cd` out of the entered one.
+// EnterWorktree refuses to make a second worktree, and Bash resets a `cd` out of the entered one.
 const LEAVE_FIRST = 'If this session already works in a worktree, call ExitWorktree with {"action": "keep"} first.';
 
 /** What to tell the agent after this Bash output, or null. */

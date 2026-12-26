@@ -76,7 +76,6 @@ beforeAll(() => {
   };
   farPath = far(at(".worktrees", "feat-a"));
   git(ws, "worktree", "add", "-q", at(".worktrees", "far-git"), "-b", "far-git");
-  fs.writeFileSync(at(".worktrees", "far-git", ".git"), `gitdir: ${far(at(".git", "worktrees", "far-git"))}\n`);
   // Correct in substance, but not the text that git writes.
   fs.symlinkSync("feat-a", at(".worktrees", "link-in"));
   git(ws, "worktree", "add", "-q", at(".worktrees", "relative-git"), "-b", "relative-git");
@@ -88,6 +87,8 @@ beforeAll(() => {
   fs.mkdirSync(at(".claude", "worktrees", "plain"));
   fs.mkdirSync(at(".worktrees", "clone"));
   repo(at(".worktrees", "clone"));
+  // Last: these symlinks lie in .git/worktrees, and a `git worktree add` after them sometimes fails on them.
+  fs.writeFileSync(at(".worktrees", "far-git", ".git"), `gitdir: ${far(at(".git", "worktrees", "far-git"))}\n`);
 });
 afterAll(() => fs.rmSync(base, { recursive: true, force: true }));
 
@@ -103,7 +104,7 @@ const CASES: Case[] = [
   ["the name ..", "EnterWorktree", () => ({ name: ".." }), "deny"],
   ["a name that is not a string", "EnterWorktree", () => ({ name: ["feat-c"] }), "deny"],
   ["a symlink to a worktree", "EnterWorktree", () => ({ path: at(".worktrees", "link-in") }), "deny"],
-  ["a worktree's path that is not normalised", "EnterWorktree", () => ({ path: `${at(".worktrees", "feat-a")}/.` }), "deny"],
+  ["a worktree's path that is not normalised", "EnterWorktree", () => ({ path: `${at(".worktrees", "feat-a")}/` }), "deny"],
   ["a worktree whose .git is relative", "EnterWorktree", () => ({ path: at(".worktrees", "relative-git") }), "deny"],
   ["a worktree whose admin directory names it relatively", "EnterWorktree", () => ({ path: at(".worktrees", "relative-back") }), "deny"],
   ["a worktree with another common directory", "EnterWorktree", () => ({ path: at(".worktrees", "other-common") }), "deny"],
@@ -159,6 +160,7 @@ describe("the two worktree tools", () => {
     const own = path.join(base, "linked-parent");
     fs.mkdirSync(path.join(own, ".claude"), { recursive: true });
     expect(decideWorktreeTool("EnterWorktree", { name: "feat-c" }, own)?.behavior).toBe("allow");
+    expect(decideWorktreeTool("EnterWorktree", { name: "." }, own)?.behavior).toBe("deny");
     fs.symlinkSync(path.join(base, "other"), path.join(own, ".claude", "worktrees"));
     for (const input of [{ name: "feat-c" }, {}]) expect(decideWorktreeTool("EnterWorktree", input, own)?.behavior).toBe("deny");
   });
@@ -174,8 +176,22 @@ describe("the two worktree tools", () => {
       }
     }
     expect(await guard(ws, { name: "feat-c" })).toEqual({ continue: true });
+    // Leaving is always called from inside a worktree.
+    const leave = { hook_event_name: "PreToolUse", tool_name: "ExitWorktree", tool_input: { action: "keep" }, cwd: at(".worktrees", "feat-a") };
+    expect(await createWorktreeToolGuardHook(ws)(leave as unknown as HookInput, "t", signal())).toEqual({ continue: true });
     // A path is absolute and checked as such, so the directory does not matter.
     expect(await guard(at(".worktrees", "clone"), { path: at(".worktrees", "feat-a") })).toEqual({ continue: true });
+  });
+
+  it("names a way on in every refusal", () => {
+    const message = (input: unknown) => {
+      const verdict = decideWorktreeTool("EnterWorktree", input, ws);
+      return verdict?.behavior === "deny" ? verdict.message : "";
+    };
+    // The path that `git worktree list` prints for this one is refused, so the text must not send the agent back to that list only.
+    expect(message({ path: at(".worktrees", "relative-git") })).toMatch(/directly in \.worktrees or \.claude\/worktrees.*git merge/);
+    expect(message({ path: ws })).toContain("ExitWorktree");
+    expect(message({ name: "plain" })).toMatch(/use another name.*symlink/);
   });
 
   it("leaves every other tool alone", async () => {

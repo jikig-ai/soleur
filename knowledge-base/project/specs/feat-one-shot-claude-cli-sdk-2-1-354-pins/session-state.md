@@ -129,3 +129,21 @@ The two seats that are missing above did not run again. The owner accepted a rea
 - CTO-1: class=several readers round=4 class-fix=landed run-time-binding=yes — the rows run the check on worktrees that git made; the real CLI runs in `worktree-enter-sandbox.test.ts`
 
 Accepted limit: a change between the check and the tool's own use is not seen (ADR-099 addendum).
+
+### Second escalated panel (fix commits since `d1c3e95113`, head `b52ba2e8a7`)
+
+9 of 11 seats returned: P1 0, P2 4, P3 the rest. The same two seats are missing; the CTO read above stands in for them.
+
+| Raw finding | Canonical defect | Reporting seats | Fix |
+|---|---|---|---|
+| DIG-U1 | `copy_env_files` replaced the user's file although its backup had failed (already on main) | data-integrity-guardian | fixed: a failed copy stops it |
+| PERF-4, CQ13, DIG-U2 | git did not ignore the backups | performance-oracle, code-quality-analyst, data-integrity-guardian | fixed: `info/exclude` |
+| ANR5-1, AS-15, PR17, UI-12, UI-13 | the script and the refusal sent the agent in a circle for a worktree that cannot be entered | agent-native-reviewer, architecture-strategist, pattern-recognition-specialist, user-impact-reviewer | fixed: both name a way out |
+| R1 | the setup of `worktree-tools.test.ts` failed at random | test-design-reviewer | fixed: the symlinks come last |
+| ANR5-2, ANR5-3, CQ16 | two refusals did not name the right next step | agent-native-reviewer, code-quality-analyst | fixed |
+| AS-16, PR18, CQ17 | ADR-099 and a comment were too broad | architecture-strategist, pattern-recognition-specialist, code-quality-analyst | fixed |
+| R2, R3 | conditions without a row | test-design-reviewer | fixed for the three that were worth a row |
+
+- DIG-U1: class=sibling shapes round=5 class-fix=landed run-time-binding=yes — the row runs `adopt` with a `cp` that fails for backups
+
+Left, all P3: PERF-3, CQ14, CQ15, UI-14, R4, PERF-2 (follow-up).

@@ -2369,6 +2369,16 @@ _exit_enter_required() {
   exit "$_WT_ENTER_REQUIRED_RC"
 }
 
+# True when the server of a hosted session lets EnterWorktree into $1: directly in one of the two directories, and an
+# absolute path in its .git file (apps/web-platform/server/worktree-tools.ts).
+_hosted_can_enter() {
+  case "$(dirname -- "$1")" in
+    "$SHARED_ROOT/.worktrees" | "$SHARED_ROOT/.claude/worktrees") ;;
+    *) return 1 ;;
+  esac
+  [[ -f "$1/.git" && "$(head -c 9 -- "$1/.git")" == "gitdir: /" ]]
+}
+
 # Hand over to a worktree that exists already. $1 path, $2 branch, $3 adopt kind or empty, $4 lease call site.
 _handover_to_path() {
   local key
@@ -2379,6 +2389,9 @@ _handover_to_path() {
     echo "Warning: it has an active lease, so another session may be working there. If that was not you, check with 'git status' there before you change files."
   fi
   _acquire_worktree_lease "$key" "$4" notrap || true
+  if ! _hosted_can_enter "$1"; then
+    echo "Note: a hosted session cannot enter this worktree. If step 3 is refused, nothing is lost: create a worktree under a new name with this script, run 'git merge $(printf %q "$2")' in it and copy the uncommitted files from the path above."
+  fi
   _exit_enter_required path "$1" "$2" "$3"
 }
 
@@ -2432,22 +2445,22 @@ _handover_existing() {
   fi
 }
 
-# Hide .claude/worktrees/ from `git status` through info/exclude. A changed .gitignore in the main checkout
+# Hide the pattern $1 from `git status` through info/exclude. A changed .gitignore in the main checkout
 # would stop later pulls there.
-_exclude_claude_worktrees() {
+_exclude_locally() {
   local common file
   common="$(git rev-parse --path-format=absolute --git-common-dir)" || return 1
   case "$common" in /?*) ;; *) return 1 ;; esac
   file="$common/info/exclude"
   [[ ! -L "$common/info" && ! -L "$file" && ( ! -e "$file" || -f "$file" ) ]] || return 1
-  if grep -qxF '.claude/worktrees/' "$file" 2>/dev/null; then
+  if grep -qxF -- "$1" "$file" 2>/dev/null; then
     return 0
   fi
   mkdir -p -- "$common/info" || return 1
   if [[ -s "$file" && -n "$(tail -c 1 -- "$file")" ]]; then
     echo >> "$file" || return 1
   fi
-  echo '.claude/worktrees/' >> "$file"
+  printf '%s\n' "$1" >> "$file"
 }
 
 # A new worktree. $1 branch, $2 the branch it starts from, $3 adopt kind.
@@ -2460,7 +2473,7 @@ _handover_new() {
     exit 1
   fi
   if ! git -C "$SHARED_ROOT" check-ignore -q ".claude/worktrees/$branch" 2>/dev/null; then
-    _exclude_claude_worktrees \
+    _exclude_locally '.claude/worktrees/' \
       || headless_or_stderr warn "could not add .claude/worktrees/ to .git/info/exclude; it will show as untracked"
   fi
   resolve_base_ref "$2"
@@ -2699,7 +2712,7 @@ copy_env_files() {
         echo -e "  ${GREEN}✓ $env_file is already the same${NC}"
         continue
       fi
-      # Never replace a backup that holds something else: git ignores these files, so it can be the only copy.
+      # Never replace a backup that holds something else: it can be the only copy.
       backup="${dest}.backup"
       n=0
       while [[ -e "$backup" || -L "$backup" ]] && ! cmp -s -- "$dest" "$backup"; do
@@ -2710,11 +2723,17 @@ copy_env_files() {
         _emit_containment_refused env-symlink-or-nonregular copy-env "$backup"
         return 1
       fi
+      # A backup holds secrets like its original, and a project's .gitignore often names only `.env`.
+      if ! git -C "$_VALIDATED_CHILD_PHYS" check-ignore -q -- "${backup##*/}" 2>/dev/null; then
+        _exclude_locally '.env*.backup*' \
+          || headless_or_stderr warn "could not add .env*.backup* to .git/info/exclude; do not commit ${backup##*/}"
+      fi
       echo -e "  ${YELLOW}⚠️  $env_file already exists, backing up to ${backup##*/}${NC}"
-      cp -- "$dest" "$backup"
+      # `set -e` is off here: every caller runs this function in a condition.
+      cp -- "$dest" "$backup" || return 1
     fi
 
-    cp -- "$source" "$dest"
+    cp -- "$source" "$dest" || return 1
     echo -e "  ${GREEN}✓ Copied $env_file${NC}"
     copied=$((copied + 1))
   done

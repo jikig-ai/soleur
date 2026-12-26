@@ -185,6 +185,16 @@ for main_env in SECRET=1 SECRET=1 SECRET=2 SECRET=2; do
   assert_eq "mine" "$(cat "$IN/.env.backup")" "the user's version is still in the backup"
 done
 assert_eq "SECRET=1" "$(cat "$IN/.env.backup.1")" "a second version gets its own backup"
+assert_eq "" "$(git -C "$IN" ls-files --others --exclude-standard -- '.env*backup*')" "git ignores the backups, so 'git add -A' leaves them"
+# A full disk: only the copies to a backup fail.
+mkdir -p "$TEST_DIR/full"
+# shellcheck disable=SC2016 # the stub expands these
+printf '#!/usr/bin/env bash\ncase "${!#}" in *.backup*) echo "cp: No space left on device" >&2; exit 1 ;; esac\nexec %q "$@"\n' "$(command -v cp)" > "$TEST_DIR/full/cp"
+chmod +x "$TEST_DIR/full/cp"
+printf 'mine again\n' > "$IN/.env"
+PATH="$TEST_DIR/full:$PATH" run "$IN" "" adopt feat-acme feature "$WS"
+assert_eq "mine again" "$(cat "$IN/.env")" "without a backup the user's version is not replaced"
+assert_eq "true false" "$(has 'No space left on device') $(has 'Copied .env')" "and the output says so"
 echo ""
 
 echo "adopt without a usable main checkout says how to call it"
@@ -390,6 +400,19 @@ assert_eq "false" "$(has ExitWorktree)" "no such remedy outside the sandbox"
 run "$WS/.claude/worktrees/feat-in" "$RO/feat-old" create feat-in
 assert_eq "0" "$RC" "the branch this session is in needs nothing, even without the pin"
 assert_eq "true" "$(has "Worktree already exists: $WS/.claude/worktrees/feat-in")" "and its path is named"
+echo ""
+
+echo "A worktree that a hosted session cannot enter comes with a way out"
+new_ws odd
+RO="$WS/.git/worktrees"
+git -C "$WS" worktree add -q "$WS/.worktrees/plain" -b plain origin/main
+git -C "$WS" worktree add -q "$WS/other/odd" -b feat/odd origin/main
+git -C "$WS" worktree add -q "$WS/.worktrees/rel" -b rel origin/main
+printf 'gitdir: ../../.git/worktrees/rel\n' > "$WS/.worktrees/rel/.git"
+for row in "plain false" "feat/odd true" "rel true"; do
+  run "$WS" "$RO" create "${row% *}"
+  assert_eq "75 ${row#* }" "$RC $(has "run 'git merge ${row% *}' in it")" "way out for ${row% *}: ${row#* }"
+done
 echo ""
 
 echo "Worktrees outside .worktrees are found"
