@@ -16,6 +16,7 @@ import {
   renameSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { randomBytes } from "node:crypto";
@@ -83,7 +84,7 @@ describe.skipIf(!HAS_PROC_FD)("approved push from the private store (real git)",
   /** Everything `rev` refers to in `repo`. */
   const closureOf = (repo: string, rev: string): string[] =>
     git(repo, "rev-list", "--objects", "--no-object-names", rev).split("\n").sort();
-  /** The remedy of the `object_closure_incomplete` text, word for word; the fetch comes from the caller. */
+  /** The steps of the `object_closure_incomplete` text that follow its fetch: commit what is open, then move the commits. */
   const moveOnto = (how: "rebase" | "cherry-pick"): string => {
     writeFileSync(join(ws, "one.txt"), "an edit that was not committed yet");
     const mine = commit("late.txt");
@@ -275,6 +276,9 @@ describe.skipIf(!HAS_PROC_FD)("approved push from the private store (real git)",
       mkdirSync(packs);
       execFileSync("git", ["unpack-objects", "-q"], { cwd: ws, input: readFileSync(join(fx.base, "whole.pack")), env: gitFixtureEnv(ws) });
       sha = commit("three.txt");
+      // As old as in a real workspace: `git add` writes the content of a file again that changed just before the index did.
+      utimesSync(join(ws, "two.txt"), new Date(0), new Date(0));
+      git(ws, "update-index", "--refresh");
       const lost = looseFile(git(ws, "rev-parse", `${sha}:two.txt`));
       rmSync(lost);
       const target = join(fx.base, "target.git");
@@ -285,6 +289,11 @@ describe.skipIf(!HAS_PROC_FD)("approved push from the private store (real git)",
       expect(await pushSealed({ to: target })).toEqual(refused);
       expect(existsSync(lost)).toBe(false);
       upstreamMoves(origin);
+      // Why the fetch comes first: git does not write the tree of a new commit while a file in it is missing from the store.
+      writeFileSync(join(ws, "one.txt"), "an open edit");
+      git(ws, "add", ".");
+      expect(() => git(ws, "commit", "-q", "-m", "too early")).toThrow();
+      expect(existsSync(lost)).toBe(false);
       git(ws, "fetch", "-q", "--refetch", "--no-filter", "origin", "main");
       expect(existsSync(lost)).toBe(true); // the fetch brought it back, not the new commit
       const again = moveOnto("rebase");

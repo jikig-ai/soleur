@@ -352,7 +352,7 @@ describe.skipIf(!HAS_PROC_FD)("pushBranch, approved form", () => {
       [
         "object_closure_incomplete",
         "push:128",
-        /first commit .*git fetch --refetch --no-filter origin <branch> .*onto FETCH_HEAD with git rebase or git cherry-pick, not with git reset, and ask the user whether to request a new approval\. If the fetch fails or the commits cannot be moved, or if the push is refused again for this reason, do not ask for another approval\. .*contact support/,
+        /To fix it, run git fetch --refetch --no-filter origin <branch> .*Then commit .*onto FETCH_HEAD with git rebase or git cherry-pick, not with git reset, and ask the user whether to request a new approval\. If one of these steps fails, or if the push is refused again for this reason, do not ask for another approval\. .*contact support/,
       ],
       ["object_store_too_large", undefined, /\(2 GB, 250,000 files or [\d,]+ objects in its git store\).*git gc.*trying again will not help/],
       ["disk_reserve", "ENOSPC", /short of disk space.*try again later/],

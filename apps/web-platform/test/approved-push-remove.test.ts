@@ -232,11 +232,15 @@ describe("removeTree", () => {
       expect(vi.getTimerCount()).toBe(0);
     });
     test("an abort ends the wait at once, with the signal's reason", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const ac = new AbortController();
       const { p, looked } = hang(ac.signal);
+      await vi.advanceTimersByTimeAsync(200);
       await looked;
+      expect(vi.getTimerCount()).toBe(1);
       ac.abort(why);
-      expect(await p).toBe(why);
+      expect(await p).toBe(why); // the clock does not move any more
+      expect(vi.getTimerCount()).toBe(0);
     });
   });
 

@@ -331,7 +331,7 @@ One place reports refusals, as today (`cc-push / isolated-dir-refused`, closed `
 |---|---|---|
 | `sha_invalid`, `commit_absent` | no | Today's "not available" text |
 | `git_dir_not_plain`, `object_store_redirect`, `shallow_invalid` | no; new text (T47) | The git directory is in a form the server cannot push from. Trying again will not help, contact support |
-| `object_closure_incomplete` | yes | First commit the uncommitted changes that belong to the work, then `git fetch --refetch --no-filter origin <branch>`, move the commits onto `FETCH_HEAD` with `git rebase` or `git cherry-pick`, not with `git reset`, and ask the user whether to request a new approval. If the fetch or the move fails, or the push is refused again, no further approval: a new conversation or support (T45, T61) |
+| `object_closure_incomplete` | yes | `git fetch --refetch --no-filter origin <branch>`, then commit the uncommitted changes that belong to the work (git may refuse a commit before the fetch), move the commits onto `FETCH_HEAD` with `git rebase` or `git cherry-pick`, not with `git reset`, and ask the user whether to request a new approval. If a step fails, or the push is refused again, no further approval: a new conversation or support (T45, T61) |
 | `object_store_too_large` | no; now also for bytes | Names the limits. `git gc` can help with the number of files. If the repository itself is larger, trying again will not help |
 | `disk_reserve` | yes | The server is short of space. Try again later |
 | `prepare_timeout`, stage `queue` | yes | The server is busy with other pushes. Try again in a few minutes |
