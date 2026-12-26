@@ -12,9 +12,9 @@ identifiers; and an anti-vacuity gate with no floor on its own dispatch.
 Those were not five discoveries. They were one enumeration nobody performed.
 
 The plan-time countermeasure is the Guard Contract: per guard, (1) the property
-in one sentence, (2) the ASSEMBLY the property quantifies over, and (3) a
-mutation matrix of >= 3 edits that must go RED. Members drift; assembly is
-structural. Field (2) is the one whose absence cost the five rounds.
+in one sentence, (2) the ASSEMBLY the property quantifies over, (3) the threat
+model, and (4) a mutation matrix of >= 3 edits that must go RED. Members drift;
+assembly is structural. Field (2) is the one whose absence cost the five rounds.
 
 This gate's OWN first version reproduced four instances of that class, all found
 by review and all now fixtured:
@@ -40,10 +40,18 @@ A file with no Guard Contract heading is SKIPPED — the contract is required on
 when the deliverable includes a guard, and that judgement is the plan author's
 (deepen-plan §4.11 Step 1 is the check for absence).
 
-The `**Threat model.**` field has two modes. A placeholder fails everywhere. A
-missing field fails only when paths are passed (deepen-plan §4.11): the
-no-argument sweep that CI runs accepts plans written before the field existed.
-Whether the stated model fits the guard is a reader's call, not this lint's.
+Two modes. A placeholder in any field fails in both: a word from `PLACEHOLDERS`,
+`TBD`/`TBC`/`TODO`/`FIXME` with or without text after it, or the template's
+`<...>`. Three checks run only when paths are passed (deepen-plan 4.11), because
+the no-argument sweep in `scripts/test-all.sh` must accept older plans: a missing
+`**Threat model.**`, no recognised guard entry at all, and more
+`**Assembly.**` or `**Mutation matrix**` lines than entries (an entry whose
+heading is not `### Guard` folds into the one before it). So pass only plans
+whose deliverable includes a guard.
+
+Not seen: a placeholder worded another way, a stray code fence inside the
+section, a folded entry with neither label, and an edit made after deepen-plan.
+Whether the stated model fits the guard is a reader's call.
 
 Exit codes: 0 PASS, 1 one or more FAIL, 2 argument/IO error.
 """
@@ -82,7 +90,10 @@ PLACEHOLDERS = {
     "placeholder", "<placeholder>", "-", "...", "?", "see above", "see below",
     "pending",
 }
-ANGLE_PLACEHOLDER_RE = re.compile(r"^<[^>]+>$")
+ANGLE_PLACEHOLDER_RE = re.compile(r"^<[^>]+>[\s.,;:!?]*$")
+UNDECIDED_RE = re.compile(r"^(?:tbd|tbc|todo|fixme)\b", re.IGNORECASE)
+# What an author leaves between the bold label and the value: `**Name** — value`.
+LEADING_SEPARATORS = " \t:.-\u2013\u2014"
 
 
 def is_placeholder(text: str) -> bool:
@@ -98,7 +109,35 @@ def is_placeholder(text: str) -> bool:
     if not meaningful:
         return True
     first = meaningful[0].strip("*_`").strip().rstrip(".").lower()
-    return first in PLACEHOLDERS or bool(ANGLE_PLACEHOLDER_RE.match(meaningful[0].strip()))
+    if first in PLACEHOLDERS or ANGLE_PLACEHOLDER_RE.match(meaningful[0]):
+        return True
+    if is_placeholder_variant(meaningful):  # MUT:variant
+        return True  # MUT:variant
+    return False
+
+
+def is_placeholder_variant(meaningful: list[str]) -> bool:
+    """The same question once the separators before the value are gone. A line
+    that holds only separators says nothing, so the next line is judged."""
+    for line in meaningful:
+        value = line.lstrip(LEADING_SEPARATORS).strip("*_`").strip()
+        if value:
+            return (
+                value.rstrip(".").lower() in PLACEHOLDERS
+                or UNDECIDED_RE.match(value) is not None
+                or ANGLE_PLACEHOLDER_RE.match(value) is not None
+            )
+    return True
+
+
+def count_labels(lines: list[str], fenced: list[bool], name: str) -> int:
+    """Unfenced lines in the file that open the bold field `name`."""
+    found = 0
+    for idx, line in enumerate(lines):
+        m = None if fenced[idx] else FIELD_RE.match(line.strip())
+        if m and m.group("name").strip().lower() == name.lower():
+            found += 1
+    return found
 
 
 def mask_fences(lines: list[str]) -> list[bool]:
@@ -223,7 +262,7 @@ def count_matrix_rows(entry_lines: list[str]) -> int:
 def check_file(path: Path, rel: str, failures: list[str], explicit: bool) -> int:
     try:
         text = path.read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         print(f"lint-guard-contract: cannot read {path}: {exc}", file=sys.stderr)
         raise SystemExit(2) from exc
 
@@ -231,6 +270,12 @@ def check_file(path: Path, rel: str, failures: list[str], explicit: bool) -> int
     fenced = mask_fences(lines)
     sections = extract_sections(lines, fenced)
     if not sections:
+        if explicit:  # MUT:nosection
+            failures.append(  # MUT:nosection
+                f"{rel}: no '## Guard Contract' section — check the heading's spelling "  # MUT:nosection
+                f"and level, and that no code fence encloses it (pass only plans "  # MUT:nosection
+                f"whose deliverable includes a guard)"  # MUT:nosection
+            )  # MUT:nosection
         return 0
 
     total_entries = 0
@@ -269,9 +314,10 @@ def check_file(path: Path, rel: str, failures: list[str], explicit: bool) -> int
             threat = field_span(entry_lines, "Threat model")
             if (explicit if threat is None else is_placeholder(threat)):  # MUT:threat
                 failures.append(  # MUT:threat
-                    f"{where}: no usable '**Threat model.**' — add one line: "  # MUT:threat
+                    f"{where}: no usable '**Threat model.**' — write one line, replacing "  # MUT:threat
+                    f"any placeholder: "  # MUT:threat
                     f"'**Threat model.** accidental drift' or "  # MUT:threat
-                    f"'**Threat model.** deliberate evasion', then the evasion "  # MUT:threat
+                    f"'**Threat model.** deliberate evasion', then any "  # MUT:threat
                     f"residuals you accept, by name"  # MUT:threat
                 )  # MUT:threat
 
@@ -281,6 +327,16 @@ def check_file(path: Path, rel: str, failures: list[str], explicit: bool) -> int
                     f"{where}: mutation matrix has {rows} row(s), needs "  # MUT:matrix
                     f">= {MIN_MUTATION_ROWS}"  # MUT:matrix
                 )  # MUT:matrix
+
+    if explicit:
+        for name in ("Assembly", "Mutation matrix"):
+            labels = count_labels(lines, fenced, name)
+            if total_entries and labels > total_entries:  # MUT:labels
+                failures.append(  # MUT:labels
+                    f"{rel}: {labels} '**{name}.**' fields but {total_entries} "  # MUT:labels
+                    f"recognised guard entries — head every entry "  # MUT:labels
+                    f"'### Guard <n> — <name>' and give it each field once"  # MUT:labels
+                )  # MUT:labels
 
     return total_entries
 

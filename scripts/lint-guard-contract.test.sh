@@ -494,6 +494,52 @@ for n in 1 2 3; do
 done
 
 # ---------------------------------------------------------------------------
+# TS-30..TS-37: shapes the parser used to accept in silence (CTO ruling T3).
+# ---------------------------------------------------------------------------
+# guard_with_line <ordinal> <name> <raw line>: the field spelled exactly as given.
+guard_with_line() { compliant_guard "$1" "$2"; printf '\n%s\n' "$3"; }
+v=0
+for line in '**Threat model**: TBD' '**Threat model** — TBD' '**Threat model**:' \
+            '**Threat model.** TBD, decide later' '**Threat model.** <drift, or evasion>.'; do
+  v=$((v + 1))
+  DV="$WORK/ts30-$v"; mk_plan_dir "$DV" || exit 2
+  write_plan "$DV/$P22" guard_with_line 1 "variant" "$line"
+  assert_case "TS-30.$v sweep: placeholder variant fails: $line" 1 "$TM" "$DV"
+done
+D31="$WORK/ts31"; mk_plan_dir "$D31" || exit 2
+write_plan "$D31/$P22" guard_with_line 1 "dash" '**Threat model** — none: an accident-only guard'
+assert_case "TS-31 explicit path: a stated model after a dash passes" 0 "" "$D31" "$P22"
+
+assembly_variant() { compliant_guard 1 "variant" | sed 's/^\*\*Assembly\.\*\* .*/**Assembly**: TBD/'; }
+D32="$WORK/ts32"; mk_plan_dir "$D32" || exit 2
+write_plan "$D32/$P22" assembly_variant
+assert_case "TS-32 sweep: the same variant fails for Assembly" 1 "'**Assembly.**' is a placeholder" "$D32"
+
+folded_entry() {
+  guard_with_threat 1 "first" "accidental drift"
+  compliant_guard 2 "folds into the first" | sed 's/^### Guard 2/### Gate 2/'
+}
+D33="$WORK/ts33"; mk_plan_dir "$D33" || exit 2
+write_plan "$D33/$P22" folded_entry
+assert_case "TS-33 explicit path: an entry not headed '### Guard' fails" 1 "2 '**Assembly.**'" "$D33" "$P22"
+assert_case "TS-34 sweep: the same plan still passes (path mode only)" 0 "" "$D33"
+
+noted_entry() { guard_with_threat 1 "first" "accidental drift"; printf '\n### Notes\n\nPlain prose.\n'; }
+D35="$WORK/ts35"; mk_plan_dir "$D35" || exit 2
+write_plan "$D35/$P22" noted_entry
+assert_case "TS-35 explicit path: a '### Notes' heading in the section passes" 0 "" "$D35" "$P22"
+
+D36="$WORK/ts36"; mk_plan_dir "$D36" || exit 2
+write_plan "$D36/$P22" guard_with_threat 1 "stated" "accidental drift"
+sed -i 's/^## Guard Contract$/## Guard Contracts/' "$D36/$P22"
+assert_case "TS-36 explicit path: a plan with no recognised section fails" 1 "no '## Guard Contract' section" "$D36" "$P22"
+
+D37="$WORK/ts37"; mk_plan_dir "$D37" || exit 2
+write_plan "$D37/$P22" guard_with_threat 1 "bytes" "accidental drift"
+printf '\xff\xfe\n' >> "$D37/$P22"
+assert_case "TS-37 a plan that is not UTF-8 exits 2 with a reason" 2 "cannot read" "$D37" "$P22"
+
+# ---------------------------------------------------------------------------
 # MB — mutation battery. Copy the SUT, delete a marked branch, assert the
 # fixture that FAILed at baseline now PASSes. Each mutation is proven landed
 # with `diff -q` against a PRISTINE BACKUP (never against HEAD).
@@ -548,6 +594,9 @@ mb_case "MB-5 deleting the own-dispatch floor makes TS-11 pass"      dispatchflo
 mb_case "MB-6 deleting the heading-level check makes TS-18 pass"     level      "$D18"
 mb_case "MB-8 deleting the threat-model check makes TS-22 pass"      threat     "$D22" "$P22"
 mb_case "MB-9 the same deletion makes TS-23 pass"                   threat     "$D23"
+mb_case "MB-10 deleting the variant check makes TS-30.4 pass"       variant    "$WORK/ts30-4"
+mb_case "MB-11 deleting the label count makes TS-33 pass"           labels     "$D33" "$P22"
+mb_case "MB-12 deleting the no-section check makes TS-36 pass"      nosection  "$D36" "$P22"
 # MB-7 is SEMANTIC, not a deletion: removing the scope check leaves `span` None
 # and crashes, which is a broken mutant rather than a weaker one. Reverting to
 # the ORIGINAL entry-wide counting is the mutation that matters — it is the
@@ -614,7 +663,7 @@ fi
 # printing "0 passed, 0 failed" and exiting 0 is the exact defect this whole PR
 # exists to prevent — so the suite refuses to report success on an empty run.
 # ---------------------------------------------------------------------------
-EXPECTED_MIN=38
+EXPECTED_MIN=53
 if [[ "$TOTAL" -lt "$EXPECTED_MIN" ]]; then
   echo "FAIL: harness dispatched only $TOTAL assertions (expected >= $EXPECTED_MIN) — vacuous run" >&2
   exit 1

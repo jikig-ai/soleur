@@ -139,6 +139,8 @@ Not queried: planning seats run no `gh`. Task 0.1 has the lead run it before wor
    no "the recorder does not read /proc line by line (#14555)" "$(grep -qE 'done *< */proc/' "$STUBS/journalctl"; echo $?)"
    ```
 
+   Review replaced this row with whole-line counts (TD-1): one read of `/proc`, and `unknown` for a lost mask.
+
 2. Replace the recorder line in the `journalctl` stub, keeping the comment about builtins:
 
    ```bash
@@ -160,7 +162,7 @@ Not queried: planning seats run no `gh`. Task 0.1 has the lead run it before wor
      done 2>/dev/null < "$FX/journalctl.sigign"
      printf '%s' "${out% }"
    }
-   # 0 when both calls were seen with SIGPIPE at its default. Two calls: a stored cursor and an unchanged boot id.
+   # 0 when both calls were seen with SIGPIPE at its default. Two calls: the fixture stores a cursor, so the emitter looks it up and then reads.
    pipe_ok() { [[ "$(pipe_state)" == "default default" ]]; }
    ```
 
@@ -260,7 +262,9 @@ discoverability_test:
 
 **Assembly.** Every `journalctl` call the emitter makes goes through the one PATH-shimmed stub, which appends one record per call to `$FX/journalctl.sigign`. That file is the only input of `pipe_ok`. `pipe_state` turns it into words for `pipe_ok` and for the two state rows, and the existing `both journalctl calls (lookup and read) ran` row counts its lines. Besides the stub, only the synthesized Guard 1 rows write it. `pipe_ok` is used by the direct row and by `row_pipe`, which serves both mutation rows.
 
-**Threat model.** Accidental drift. Accepted residual: the mask stands in for the behaviour, so no row proves the real lookup ends early on a large journal.
+The fixture run takes one path through the emitter. A static row therefore compares, over the emitter's whole text, the shielded calls with all mentions of `journalctl`, so a call on another branch or by absolute path is red. Limit: the mask stands in for the behaviour, so no row proves the real lookup ends early on a large journal.
+
+**Threat model.** Accidental drift.
 
 **Mutation matrix:**
 
@@ -274,16 +278,18 @@ discoverability_test:
 | 6 | Three clean records (an unmodelled extra call) | RED |
 | 7 | No record file at all (the check's own dispatch: nothing was observed) | RED |
 | 8 | The recorder reads `/proc/$$/status` line by line again | RED (static row; by behaviour it shows only under load) |
+| 9 | The recorder writes a clean mask in place of `unknown` | RED (static row) |
+| 10 | An extra `journalctl` call by absolute path, without the shield | RED (static row) |
 
 Harness rows: two clean records must PASS. Two records with another signal ignored (`0000000000000004`) must also PASS, so a check that rejects every non-zero mask is caught. The two state rows after the mutants go red when a mutant is caught only because a record is missing.
 
 ### Guard 2 — the threat-model check in `lint-guard-contract.py`
 
-**Property.** Every guard entry in a plan passed to the lint by path states a threat model, and no swept plan carries a placeholder in that field.
+**Property.** Every guard entry the parser recognises in a plan passed by path states a threat model; a path with no recognised entry, or with more field labels than entries, fails; no recognised entry in a swept plan holds a listed placeholder.
 
 **Assembly.** All entries come from `split_entries` over every section `extract_sections` returns. The value comes from `field_span`, the reader that Property and Assembly already use. The mode comes from the one place `main` tells explicit paths from the sweep. The templates are the source authors copy, so all three blocks belong to the assembly.
 
-**Threat model.** Accidental drift. Accepted residuals: a plan that never runs deepen-plan, or runs it through the opt-in workflow port, is not checked for a missing field; the lint does not judge whether the stated model fits; a placeholder after punctuation outside the bold (`**Threat model**: TBD`) is not seen, as for Property and Assembly.
+**Threat model.** Accidental drift. Residuals accepted by CTO rulings T2 and T3 (`decision-challenges.md`): a plan that skips deepen-plan 4.11, is edited after it, or is archived before the merge gets no path check (#14771); a placeholder worded another way; a stray code fence inside the section; a folded entry with neither label. The lint does not judge whether the model fits; deepen-plan 4.11 Step 4 does.
 
 **Mutation matrix:**
 
@@ -293,8 +299,11 @@ Harness rows: two clean records must PASS. Two records with another signal ignor
 | 2 | The field is `TBD`, once in the sweep and once by explicit path | RED in both modes, message names the threat model |
 | 3 | The check deleted (`MUT:threat`) | the fixtures of rows 1 and 2 pass, so the check carries both |
 | 4 | One template block loses the field | RED: the suite takes the body of the markdown fence under each of the three `## Guard Contract` headings, asserts there are three, writes each unfenced under a `## Guard Contract` heading into its own scratch plans tree, runs the no-argument sweep on it, and expects `**Threat model.**` in the output of each. Not by explicit path: there a missing field gives the same message, so the row would stay green |
+| 5 | A placeholder variant (`**Threat model**: TBD`, `TBD, decide later`, `<...>.`, an empty value) | RED in the sweep, for Assembly too; `MUT:variant` deleted, it passes |
+| 6 | An entry headed `### Gate 2` inside the section | RED by path only; `MUT:labels` deleted, it passes |
+| 7 | `## Guard Contracts` as the section heading | RED by path only; `MUT:nosection` deleted, it passes |
 
-Harness rows that must PASS: explicit path with the field present; sweep with the field missing (TS-1; catches someone making the rule unconditional).
+Harness rows that must PASS: explicit path with the field present; sweep with the field missing (TS-1; catches someone making the rule unconditional); a `### Notes` heading in the section, by path; a stated model after a dash.
 
 ## Scope Check
 
@@ -340,10 +349,10 @@ Harness rows that must PASS: explicit path with the field present; sweep with th
 
 ## Acceptance Criteria
 
-- [x] AC1 `bash apps/web-platform/infra/bastion-jump-log.test.sh` exits 0 and prints `bastion-jump-log: PASS`, with the Guard 1 rows and the two state rows present and `MIN_CASES` equal to 178 plus the rows added.
+- [x] AC1 `bash apps/web-platform/infra/bastion-jump-log.test.sh` exits 0 and prints `bastion-jump-log: PASS`, with the Guard 1 rows and the two state rows present and `MIN_CASES` equal to 178 plus the rows added (after review: 192, which counts the three catalog rows, run or skipped).
 - [x] AC2 With today's `pipe_ok` put back, exactly the one-record and three-record rows fail. With today's recorder line put back, the static row fails (both RED seen before the fix).
 - [x] AC3 `git grep -nE 'done *< */proc/[^ ]*status' -- '*.test.sh'` prints nothing (it prints two lines today).
-- [x] AC4 `bash scripts/lint-guard-contract.test.sh` exits 0 with the Guard 2 rows, and `EXPECTED_MIN` equals 28 plus the rows added.
+- [x] AC4 `bash scripts/lint-guard-contract.test.sh` exits 0 with the Guard 2 rows, and `EXPECTED_MIN` equals 28 plus the rows added (after review: 53).
 - [x] AC5 `python3 scripts/lint-guard-contract.py` exits 0 on the whole tree, and exits 0 when given this plan's path.
 - [x] AC6 `python3 scripts/lint-skill-body-budget.py --base "$(git merge-base origin/main HEAD)"` exits 0, with at least 50 bytes free under the plan ceiling.
 - [x] AC7 `grep -c '^\*\*Threat model\.\*\* <' plugins/soleur/skills/plan/references/plan-issue-templates.md` prints 3, and `grep -F '#13665' plugins/soleur/skills/plan/references/plan-sharp-edges.md | grep -cF '**Threat model.**'` prints 1.

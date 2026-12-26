@@ -150,8 +150,13 @@ what must change the verdict, not uniformly what must go red.
 
 ## Amendment (2026-12-26, #14550)
 
-Each entry also states its **Threat model**: accidental drift or deliberate evasion, with accepted evasion
-residuals by name. `scripts/lint-guard-contract.py` fails a placeholder in every mode. It fails a missing field
-only when plan paths are passed (deepen-plan 4.11). The CI sweep accepts older plans without it, so the rule
-cannot turn main red for a plan written before it. The lint does not judge whether the stated model fits;
+Each entry also states its **Threat model**: accidental drift or deliberate evasion, then any accepted residuals
+by name. `scripts/lint-guard-contract.py` fails a listed placeholder, for every field, in every mode. Three checks
+run only when plan paths are passed (deepen-plan 4.11): a missing threat model, no recognised guard entry, and more
+Assembly or matrix fields than entries. The no-argument sweep in `scripts/test-all.sh` skips those three, so they
+cannot turn main red for a plan written before them. The lint does not judge whether the stated model fits;
 deepen-plan 4.11 Step 4 does.
+
+A residual needs no ruling when the model is accidental drift and only deliberate evasion reaches it. Any other
+residual needs a recorded CTO or operator ruling, a narrowed Property and a linked issue. The review skill's
+structural-enumeration seat grades by the same rule.
