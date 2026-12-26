@@ -195,22 +195,13 @@ jobs:
           terraform init -input=false
           if [[ "$INPUT_TEARDOWN_ONLY" == "true" ]]; then
             terraform destroy -auto-approve -no-color -input=false
-            WRANGLER_PREFIX="$(mktemp -d)"
-            trap 'rm -rf -- "$WRANGLER_PREFIX"' EXIT
-            npm install --no-save --ignore-scripts --no-audit --no-fund --prefix "$WRANGLER_PREFIX" wrangler@4.141.0 >/dev/null
-            DEL_OUT=""
-            if ! DEL_OUT="$("$WRANGLER_PREFIX/node_modules/.bin/wrangler" delete --config worker/wrangler.jsonc --name soleur-cf-sandbox-trial --force 2>&1)"; then
-              if ! grep -qiE '10007|not found|does not exist' <<<"$DEL_OUT"; then
-                printf '%s\n' "$DEL_OUT" >&2
-                exit 1
-              fi
-            fi
-            node worker/src/inventory.mjs --verify-clean \
+            node worker/src/inventory.mjs --teardown \
               --wait-seconds 60 \
               --account "$CLOUDFLARE_ACCOUNT_ID" \
               --prefix "soleur-cf-sandbox-trial"
             exit 0
           fi
+          echo "apply_started=true" >> "$GITHUB_OUTPUT"
           terraform apply -auto-approve -no-color -input=false
           echo "apply_succeeded=true" >> "$GITHUB_OUTPUT"
           if [[ "$INPUT_RUN_PROBES" == "true" ]]; then
@@ -228,7 +219,7 @@ jobs:
           fi
 
       - name: Cleanup trial resources on apply failure
-        if: ${{ failure() && steps.live_run.outcome == 'failure' && steps.live_run.outputs.apply_succeeded != 'true' }}
+        if: ${{ failure() && steps.live_run.outcome == 'failure' && steps.live_run.outputs.apply_started == 'true' && steps.live_run.outputs.apply_succeeded != 'true' }}
         working-directory: apps/web-platform/infra/cf-sandbox-trial
         env:
           TF_DATA_DIR: ${{ runner.temp }}/cf-sandbox-trial-live-tf
@@ -249,16 +240,7 @@ jobs:
             terraform init -input=false || true
             terraform destroy -auto-approve -no-color -input=false || true
           fi
-          WRANGLER_PREFIX="$(mktemp -d)"
-          trap 'rm -rf -- "$WRANGLER_PREFIX"' EXIT
-          npm install --no-save --ignore-scripts --no-audit --no-fund --prefix "$WRANGLER_PREFIX" wrangler@4.141.0 >/dev/null
-          DEL_OUT=""
-          if ! DEL_OUT="$("$WRANGLER_PREFIX/node_modules/.bin/wrangler" delete --config worker/wrangler.jsonc --name soleur-cf-sandbox-trial --force 2>&1)"; then
-            if ! grep -qiE '10007|not found|does not exist' <<<"$DEL_OUT"; then
-              printf '%s\n' "$DEL_OUT" >&2
-            fi
-          fi
-          node worker/src/inventory.mjs --verify-clean \
+          node worker/src/inventory.mjs --teardown \
             --wait-seconds 60 \
             --account "$CLOUDFLARE_ACCOUNT_ID" \
             --prefix "soleur-cf-sandbox-trial"

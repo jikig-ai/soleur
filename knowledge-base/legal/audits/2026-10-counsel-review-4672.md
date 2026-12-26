@@ -18,7 +18,7 @@ non_blocking:
   - "N3 — the mirror-drift lint prints that the #7465 remediation target (2026-09-30) has passed with 80 drift lines remaining. Pre-existing, exit 0, not caused by this PR; re-date #7465 is the owner's call."
 open_follow_ups: ["Flag-ON conditions below (all open)", "#7465 (canonical/mirror drift freeze, past its target date)", "#11303 (gate-effectiveness limbs; the pre-existing 'single-use' / 'bound to a hash' claims in Privacy 4.14 and DPD 2.3(ab) stay with it, per register item 15(h))"]
 re_evaluation_triggers: "Any edit to docs/legal/{privacy-policy,gdpr-policy,data-protection-disclosure}.md or a mirror (void for that document); migration 180 or server/approval/{canonical,service,grants,notify}.ts changed; first non-Jikigai principal in any workspace with the flag on; first non-canary ON (needs full (b), (c)-(h), (i), CPO+CLO sign-off); first arms-length user; EEA-out data subject; regulated-industry user."
-later_review: "knowledge-base/legal/audits/2026-12-counsel-review-11534.md (2026-12-23, PR #14584; answers the re-evaluation triggers above)"
+later_review: "knowledge-base/legal/audits/2026-12-counsel-review-11534.md (2026-12-23, PR #14584; answers the re-evaluation triggers above); knowledge-base/legal/audits/2026-12-counsel-review-14595.md (2026-12-25, PR #14681 (#14595); the server/approval/ file trigger above is answered there for that merge)"
 ---
 
 # Counsel review audit — #4672 (approval queue slice 1, dark ship)

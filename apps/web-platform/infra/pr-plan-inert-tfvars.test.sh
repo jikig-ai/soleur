@@ -210,7 +210,7 @@ apps/factory-orchestrator/infra/runner-guards.tf\t2
 apps/factory-orchestrator/infra/runner-host.tf\t1
 apps/factory-orchestrator/infra/runner-variables.tf\t3
 apps/factory-orchestrator/infra/scripts/create-betterstack-source.sh\t1
-apps/factory-orchestrator/infra/scripts/runner-apply.sh\t8
+apps/factory-orchestrator/infra/scripts/runner-apply.sh\t5
 apps/factory-orchestrator/infra/tests/runner-closed-sets.sh\t11
 plugins/soleur/agents/engineering/infra/terraform-architect.md\t1
 plugins/soleur/lib/heartbeat-live-reconcile.ts\t1

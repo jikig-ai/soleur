@@ -2,12 +2,11 @@
 // scripts/recheck-repo-bindings.ts
 //
 // Read-only post-deploy re-check for the authorization hardening on the
-// repo-setup path. Runs the SHIPPED `checkBindingAuthority` helper (caller
-// login via `resolveGithubLoginForUser`, membership-only installation ids,
-// and `resolveOwningInstallationForRepoDetailed`, with owner/repo from
-// `parseGithubOwnerRepoStrict`) against every workspace whose repo_url and
-// github_installation_id are both set. A binding PASSES when any of its owners
-// yields `owned` with the stored installation id.
+// repo-setup path. Delegates to the shared read-only core in
+// `server/repo-binding-recheck.ts` (which runs `checkBindingAuthority` with
+// owner/repo from `parseGithubOwnerRepoStrict` against every workspace whose
+// repo_url and github_installation_id are both set). A binding PASSES when any
+// of its owners yields `owned` with the stored installation id.
 //
 // Output contract:
 //   - stdout: exactly `TOTAL=<n> PASS=<n> FAIL=<n> INDETERMINATE=<n>`, plus
@@ -38,37 +37,27 @@ import { parseGithubOwnerRepoStrict } from "@/server/github-repo-parse";
 import { checkAppAuth } from "@/server/github-app";
 import { hashUserIdValue } from "@/server/userid-pseudonymize";
 import { createServiceClient } from "@/lib/supabase/service";
+import {
+  runRepoBindingRecheck,
+  type BindingVerdict,
+} from "@/server/repo-binding-recheck";
 
-const PAGE_SIZE = 1000;
-const MEMBER_CHUNK = 100;
 const DETAIL_RETENTION_DAYS = 30;
-const LOGIN_FEATURE = "repo-binding-recheck";
 
-export type FailClass =
-  | "no-owner"
-  | "no-login"
-  | "not-visible"
-  | "no-write"
-  | "installation-mismatch"
-  | "malformed-repo-url";
-
-export type BindingVerdict =
-  | { verdict: "PASS" }
-  | { verdict: "FAIL"; cls: FailClass }
-  | { verdict: "INDETERMINATE"; stage: string };
-
-type OwnerVerdict =
-  | { kind: "pass" }
-  | { kind: "fail"; cls: Exclude<FailClass, "no-owner" | "malformed-repo-url"> }
-  | { kind: "indeterminate"; stage: string };
-
-// When no owner passes, the class reported is the one closest to passing.
-const FAIL_PRECEDENCE: readonly FailClass[] = [
-  "installation-mismatch",
-  "no-write",
-  "not-visible",
-  "no-login",
-];
+function formatBindingVerdict(verdict: BindingVerdict): string {
+  switch (verdict.verdict) {
+    case "PASS":
+      return "PASS";
+    case "FAIL":
+      return `FAIL ${verdict.cls}`;
+    case "INDETERMINATE":
+      return `INDETERMINATE ${verdict.stage}`;
+    default: {
+      const unreachable: never = verdict;
+      return unreachable;
+    }
+  }
+}
 
 type ServiceClient = ReturnType<typeof createServiceClient>;
 
@@ -139,139 +128,6 @@ function openDetailFile(path: string, tmp: string): number | null {
   }
 }
 
-interface BindingRow {
-  id: string;
-  repo_url: string;
-  github_installation_id: number;
-}
-
-interface MemberRow {
-  workspace_id: string;
-  user_id: string;
-  role: string;
-}
-
-async function selectBindings(service: ServiceClient): Promise<BindingRow[] | null> {
-  const rows: BindingRow[] = [];
-  for (let from = 0; ; from += PAGE_SIZE) {
-    const { data, error } = await service
-      .from("workspaces")
-      .select("id, repo_url, github_installation_id")
-      .not("repo_url", "is", null)
-      .not("github_installation_id", "is", null)
-      .order("id", { ascending: true })
-      .range(from, from + PAGE_SIZE - 1);
-    if (error) return null;
-    const page = (data ?? []) as BindingRow[];
-    rows.push(...page);
-    if (page.length < PAGE_SIZE) return rows;
-  }
-}
-
-async function selectMembers(
-  service: ServiceClient,
-  workspaceIds: string[],
-): Promise<Map<string, MemberRow[]> | null> {
-  const byWorkspace = new Map<string, MemberRow[]>();
-  for (let i = 0; i < workspaceIds.length; i += MEMBER_CHUNK) {
-    const chunk = workspaceIds.slice(i, i + MEMBER_CHUNK);
-    const { data, error } = await service
-      .from("workspace_members")
-      .select("workspace_id, user_id, role")
-      .in("workspace_id", chunk);
-    if (error) return null;
-    for (const row of (data ?? []) as MemberRow[]) {
-      const list = byWorkspace.get(row.workspace_id) ?? [];
-      list.push(row);
-      byWorkspace.set(row.workspace_id, list);
-    }
-  }
-  return byWorkspace;
-}
-
-/**
- * The owners whose authority a binding rests on. Solo: a single member whose
- * id equals the workspace id (the arm-1 rule). Team: every owner row, ordered
- * by user id.
- */
-export function bindingOwners(workspaceId: string, members: MemberRow[]): string[] {
-  if (members.length === 1 && members[0].user_id === workspaceId) {
-    return [workspaceId];
-  }
-  return members
-    .filter((m) => m.role === "owner")
-    .map((m) => m.user_id)
-    .sort();
-}
-
-async function checkOwner(
-  deps: RecheckDeps,
-  service: ServiceClient,
-  ownerId: string,
-  owner: string,
-  repo: string,
-  storedInstallationId: number,
-): Promise<OwnerVerdict> {
-  const owning = await deps.checkBindingAuthority("customer", {
-    service,
-    userId: ownerId,
-    owner,
-    repo,
-    feature: LOGIN_FEATURE,
-  });
-  switch (owning.outcome) {
-    case "owned":
-      return owning.installId === storedInstallationId
-        ? { kind: "pass" }
-        : { kind: "fail", cls: "installation-mismatch" };
-    case "identity-unavailable":
-      return { kind: "indeterminate", stage: "identity" };
-    case "identity-required":
-      return { kind: "fail", cls: "no-login" };
-    case "no-write":
-      return { kind: "fail", cls: "no-write" };
-    case "installation-not-bound":
-    case "not-visible":
-      return { kind: "fail", cls: "not-visible" };
-    case "indeterminate":
-      return { kind: "indeterminate", stage: owning.stage };
-    default: {
-      const unreachable: never = owning;
-      return unreachable;
-    }
-  }
-}
-
-export async function checkBinding(
-  deps: RecheckDeps,
-  service: ServiceClient,
-  row: BindingRow,
-  members: MemberRow[],
-): Promise<BindingVerdict> {
-  const parsed = deps.parseGithubOwnerRepoStrict(row.repo_url);
-  if (!parsed) return { verdict: "FAIL", cls: "malformed-repo-url" };
-  const owners = bindingOwners(row.id, members);
-  if (owners.length === 0) return { verdict: "FAIL", cls: "no-owner" };
-  // GitHub path segments are case-insensitive; `checkBindingAuthority` lowercases too.
-  const owner = parsed.owner.toLowerCase();
-  const repo = parsed.repo.toLowerCase();
-  const verdicts: OwnerVerdict[] = [];
-  for (const ownerId of owners) {
-    const v = await checkOwner(deps, service, ownerId, owner, repo, row.github_installation_id);
-    if (v.kind === "pass") return { verdict: "PASS" };
-    verdicts.push(v);
-  }
-  for (const v of verdicts) {
-    if (v.kind === "indeterminate") return { verdict: "INDETERMINATE", stage: v.stage };
-  }
-  for (const cls of FAIL_PRECEDENCE) {
-    if (verdicts.some((v) => v.kind === "fail" && v.cls === cls)) {
-      return { verdict: "FAIL", cls };
-    }
-  }
-  return { verdict: "INDETERMINATE", stage: "unclassified" };
-}
-
 function deleteByLine(now: Date): string {
   const due = new Date(now.getTime() + DETAIL_RETENTION_DAYS * 24 * 60 * 60 * 1000);
   return `delete by ${due.toISOString().slice(0, 10)}\n`;
@@ -316,50 +172,38 @@ export async function main({ argv, env, stdout, deps: overrides }: MainArgs): Pr
     }
 
     const service = deps.createServiceClient();
-    const selected = await selectBindings(service);
-    if (selected === null) {
-      emit("SELECT=failed");
-      return 2;
-    }
-    const bindings = args.limit === null ? selected : selected.slice(0, args.limit);
-    const members = await selectMembers(
-      service,
-      bindings.map((b) => b.id),
+    const result = await runRepoBindingRecheck(
+      {
+        service,
+        checkBindingAuthority: deps.checkBindingAuthority,
+        parseGithubOwnerRepoStrict: deps.parseGithubOwnerRepoStrict,
+        now: () => deps.now().getTime(),
+      },
+      {
+        limit: args.limit,
+        concurrency: 1,
+        quiet: true,
+        onVerdict:
+          detailFd === null
+            ? undefined
+            : (row, verdict) => {
+                writeSync(
+                  detailFd,
+                  `${deps.hashUserIdValue(row.id)} ${formatBindingVerdict(verdict)}\n`,
+                );
+              },
+      },
     );
-    if (members === null) {
+
+    if (result.status === "select-failed") {
       emit("SELECT=failed");
       return 2;
     }
 
-    let pass = 0;
-    let fail = 0;
-    let indeterminate = 0;
-    for (const row of bindings) {
-      let verdict: BindingVerdict;
-      try {
-        verdict = await checkBinding(deps, service, row, members.get(row.id) ?? []);
-      } catch {
-        verdict = { verdict: "INDETERMINATE", stage: "exception" };
-      }
-      if (verdict.verdict === "PASS") pass++;
-      else if (verdict.verdict === "FAIL") fail++;
-      else indeterminate++;
-      if (detailFd !== null) {
-        const detail =
-          verdict.verdict === "PASS"
-            ? "PASS"
-            : verdict.verdict === "FAIL"
-              ? `FAIL ${verdict.cls}`
-              : `INDETERMINATE ${verdict.stage}`;
-        writeSync(detailFd, `${deps.hashUserIdValue(row.id)} ${detail}\n`);
-      }
-    }
-
-    const total = bindings.length;
-    let summary = `TOTAL=${total} PASS=${pass} FAIL=${fail} INDETERMINATE=${indeterminate}`;
+    let summary = `TOTAL=${result.total} PASS=${result.pass} FAIL=${result.fail} INDETERMINATE=${result.indeterminate}`;
     if (args.limit !== null) summary += ` LIMIT=${args.limit}`;
     emit(summary);
-    if (total === 0) return 1;
+    if (result.status === "empty-selection" || result.total === 0) return 1;
     return args.limit !== null ? 3 : 0;
   } finally {
     if (detailFd !== null) closeSync(detailFd);

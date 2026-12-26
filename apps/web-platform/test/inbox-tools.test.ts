@@ -121,6 +121,40 @@ describe("inbox_list agent tool (agent-native parity)", () => {
     expect(items.map((i) => i.id)).toContain("native");
   });
 
+  it("exposes action_required system reconnect items with outstanding:true and source_ref.path intact (#14378)", async () => {
+    const systemReconnect: InboxItemRowData = {
+      id: "sys-reconnect-1",
+      severity: "action_required",
+      source: "system",
+      title: "Reconnect GitHub in Settings so Soleur can keep your project up to date.",
+      source_ref: { path: "/dashboard/settings#project" },
+      status: "unread",
+      created_at: "2026-12-25T06:23:00.000Z",
+      read_at: null,
+      acted_at: null,
+      archived_at: null,
+    };
+    fetchInboxSources.mockResolvedValue({
+      inboxRows: [systemReconnect, NATIVE],
+      emailRows: [],
+    });
+
+    const res = await getListTool().handler({});
+    expect(res.isError).toBeUndefined();
+    const items = JSON.parse(res.content[1].text) as Array<{
+      id: string;
+      severity: string;
+      outstanding: boolean;
+      inbox?: { source: string; source_ref: Record<string, string> | null };
+    }>;
+    const item = items.find((i) => i.id === "sys-reconnect-1");
+    expect(item).toBeDefined();
+    expect(item?.severity).toBe("action_required");
+    expect(item?.outstanding).toBe(true);
+    expect(item?.inbox?.source).toBe("system");
+    expect(item?.inbox?.source_ref).toEqual({ path: "/dashboard/settings#project" });
+  });
+
   it("never carries a legal row, even with the founder surface ON and a pending text: the founder's legal rows are not agent data", async () => {
     const res = await getListTool("founder-id").handler({});
     const items = JSON.parse(res.content[1].text) as Array<{ kind: string }>;

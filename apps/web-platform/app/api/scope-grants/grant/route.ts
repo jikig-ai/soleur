@@ -12,8 +12,10 @@ import { createClient } from "@/lib/supabase/server";
 import { validateOrigin, rejectCsrf } from "@/lib/auth/validate-origin";
 import {
   isKnownActionClass,
+  isRetiredActionClass,
   type ActionClassTier,
 } from "@/server/scope-grants/action-class-map";
+import logger from "@/server/logger";
 import { reportSilentFallback } from "@/server/observability";
 import { verifiedUserId } from "@/server/request-auth";
 import { emitWorkspaceActionContext } from "@/server/workspace-action-audit";
@@ -57,6 +59,16 @@ export async function POST(req: Request) {
     return NextResponse.json(
       { error: "invalid_action_class" },
       { status: 400 },
+    );
+  }
+  if (isRetiredActionClass(actionClass)) {
+    logger.warn(
+      { action_class: actionClass, userId },
+      "scope.grant.retired_class_rejected",
+    );
+    return NextResponse.json(
+      { error: "action_class_retired" },
+      { status: 410 },
     );
   }
   if (typeof tier !== "string" || !VALID_TIERS.has(tier as ActionClassTier)) {

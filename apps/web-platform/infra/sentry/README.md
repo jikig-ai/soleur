@@ -2,8 +2,8 @@
 
 Manages Sentry-hosted infrastructure for `app.soleur.ai`:
 
-- **72 `sentry_alert` rules** (72 alert rules total) — #7650 Phase 2, #7985 Phase 3.4, #8451, #8505, #8630, #8719, #8572, #6428, #9176, #8609, #6129, #9299, #6931, #9823, #8211, #10455, #10548, #9545, #4672, #10914, #12011, #10479, #13366, #13620, #11637, #13891, #13980, #13890, #13946, #9250, #14596. 70 are
-  fully Terraform-owned (69 of the 71 `sentry_alert` blocks in `issue-alerts.tf`, the other two being the frozen pair below, plus `cron-monitor-failure` in
+- **75 `sentry_alert` rules** (75 alert rules total) — #7650 Phase 2, #7985 Phase 3.4, #8451, #8505, #8630, #8719, #8572, #6428, #9176, #8609, #6129, #9299, #6931, #9823, #8211, #10455, #10548, #9545, #4672, #10914, #12011, #10479, #13366, #13620, #11637, #13891, #13980, #13890, #13946, #9250, #14596, #14379, #14378. 73 are
+  fully Terraform-owned (72 of the 74 `sentry_alert` blocks in `issue-alerts.tf`, the other two being the frozen pair below, plus `cron-monitor-failure` in
   `cron-monitor-alerts.tf`): `ignore_changes = [environment]` only, real
   `trigger_conditions` and `action_filters`, read through the non-deprecated
   `organizations/{org}/workflows/` endpoint. A new rule takes an UNUSED `frequency_minutes`
@@ -36,7 +36,7 @@ Manages Sentry-hosted infrastructure for `app.soleur.ai`:
   (#4656 item 1 — the only rule here using `"any"`). After every apply,
   `apply-sentry-infra.yml` runs a read-only `assert-byok-rules-exist.sh` liveness
   check asserting both BYOK rules still exist by name (#4656 item 5).
-- **31 cron monitors** — vendor-hosted heartbeat for the scheduled GitHub
+- **32 cron monitors** — vendor-hosted heartbeat for the scheduled GitHub
   Actions workflows that touch secrets (closes #3236). Auto-applied on
   push-to-main via `.github/workflows/apply-sentry-infra.yml`. A monitor for
   `scheduled-cf-token-expiry-check` is deferred until that workflow's
@@ -360,7 +360,7 @@ named after the latter.
 
 This section previously read "the 8 `sentry_cron_monitor` resources do not
 exist in Sentry yet" and described the first apply creating them. True at
-authoring, actively misleading now: the root declares **31** of them (67 → 24 after the #6590 silence-doctrine prune — feat-observability-vendor-eval PR-B destroyed the 43 low-catch-value monitors; their emitters still void-post by design, registered in `apps/web-platform/test/server/inngest/pruned-monitor-slugs.ts`), all live
+authoring, actively misleading now: the root declares **32** of them (67 → 24 after the #6590 silence-doctrine prune — feat-observability-vendor-eval PR-B destroyed the 43 low-catch-value monitors; their emitters still void-post by design, registered in `apps/web-platform/test/server/inngest/pruned-monitor-slugs.ts`), all live
 once `apply-sentry-infra.yml` runs,
 and the audit's Class D machinery exists precisely *because* live monitors can
 outrun the `.tf` that declares them — a monitor Terraform never declared is
@@ -478,6 +478,32 @@ the Owner wanted, shows that a later try was recorded. The browser's report has 
 recorded nothing for this click. No line does not prove that nothing was recorded: the database's answer can be lost before the line is
 written. The request's own page shows its current state. The ops and tags are held equal to the source by
 `test/sentry-approval-decide-failed-alert-op-contract.test.ts`.
+
+### Repo-setup and repo-create indeterminate outcomes (#14379)
+
+Two rules in `issue-alerts.tf` email org `ActiveMembers` when a GitHub or membership fault prevents deciding repository
+authorization on `/connect-repo`, Start Fresh, or Settings Reconnect (all emitted via `INDETERMINATE_REPORT` in
+`server/repo-connect-responses.ts`):
+
+- `repo-setup-caller-write-indeterminate` (`frequency_minutes = 58`, `trigger_conditions = []`): `feature` in
+  `repo-setup,repo-install,repo-detect` AND `op=caller-write-indeterminate`.
+- `repo-create-caller-create-indeterminate` (`frequency_minutes = 59`, `trigger_conditions = []`): `feature=repo-create`
+  AND `op=caller-create-indeterminate`.
+
+Measured 2026-12-25 (7 days post-#14353 deploy): 0 events over 14d in Sentry Discover and 0 rows over 168h in Better
+Stack. Both use `trigger_conditions = []` per Guard 5 (`#13559`; see `#13563` for action-filter count thresholds) and
+are pinned against `INDETERMINATE_REPORT` by `test/sentry-repo-indeterminate-alert-op-contract.test.ts`.
+
+### Periodic repo-binding re-verification (#14378)
+
+`repo-binding-recheck` (`frequency_minutes = 64`, `trigger_conditions = []`, `feature=repo-binding-recheck`) emails org
+`ActiveMembers` when `server/inngest/functions/cron-repo-binding-recheck.ts` emits a counts-only drift or probe-failure
+signal (`recheck-failed`, `bindings-failed`, `bindings-indeterminate`), mirroring `workspace-sync-health` (#4882).
+Pinned against `RECHECK_SENTRY_FEATURE` by `test/sentry-repo-indeterminate-alert-op-contract.test.ts`.
+`sentry_cron_monitor.cron_repo_binding_recheck` is declared routed in `sentry_alert.cron_monitor_failure.monitor_ids`
+(removed from `local.cron_monitor_alert_unrouted`, Ref `#13980`) — emailing `issue_owners` falling through to
+`ActiveMembers` at most once per ~24 h per monitor (`frequency_minutes = 1441`) — and takes effect once
+`apply-sentry-infra.yml` applies on merge.
 
 ### Git-data erasure re-drive paging (#10914)
 

@@ -294,7 +294,7 @@ production write and needs the operator's per-command go-ahead:
 
 | Signal | What it means now | Route |
 | --- | --- | --- |
-| Host dark / probe silent, volume intact (if an issue titled "Inngest host replace on hold" is open, stop and escalate; then first read `GET /v1/servers/<id>` with the read-only token, §5b read-backs: the LUKS volume must still be attached, else stop and escalate) | Host or shipper failure, store not implicated | `gh workflow run apply-web-platform-infra.yml -f apply_target=inngest-host-replace -f confirm=REPLACE-INNGEST-HOST -f expected_inngest_server_id=<id the rehearsal printed> -f reason="<why>"` (typo-guard token and strict-SSL preflight, #12742; run the plan-only rehearsal first, without the id the dispatch is refused) (keeps the LUKS volume by omission), then `gh workflow run cutover-inngest.yml -f op=resume` (#7228) |
+| Host dark / probe silent, volume intact (if an issue whose title starts with "Inngest host replace on hold" is open, stop and escalate; the command is in "Before any replace, rehearse" in `inngest-server.md`; then first read `GET /v1/servers/<id>` with the read-only token, §5b read-backs: the LUKS volume must still be attached, else stop and escalate) | Host or shipper failure, store not implicated | `gh workflow run apply-web-platform-infra.yml -f apply_target=inngest-host-replace -f confirm=REPLACE-INNGEST-HOST -f expected_inngest_server_id=<id the rehearsal printed> -f reason="<why>"` (typo-guard token and strict-SSL preflight, #12742; run the plan-only rehearsal first, without the id the dispatch is refused) (keeps the LUKS volume by omission), then `gh workflow run cutover-inngest.yml -f op=resume` (#7228) |
 | `data_mount_src` is not `/dev/mapper/inngest-redis`, or the wrong-volume alert fires | The store is on a device the ledger does not claim | Incident (`soleur:incident`); do NOT replace the host until the probe row says which device is mounted |
 | `op=luks-cutover` dispatched again | The verb no longer exists (deleted 2026-11-05, §5a-2): GitHub rejects the dispatch as an invalid `op` input. Before that it was refused on this host (durable pointer set, flag `done`, G1/G2) | Nothing to do |
 
@@ -635,7 +635,7 @@ label, not an Inngest event, and no `vendor/*` event exists (the only vendor-rel
 | Event family | User reference in the payload | User-visible harm if an armed or in-flight instance is lost | Covered by "all active users"? |
 | --- | --- | --- | --- |
 | `reminder.scheduled` (`app/api/internal/schedule-reminder`, handler `eventScheduledReminder`) | none (`reminder_id`, `fire_at`, a platform actor, `action`); the `action` can hold operator or agent free text | a scheduled operator comment or registered check never fires | not applicable (operator work) |
-| GitHub action-class events: `engineering.pr_review_pending`, `engineering.ci_failed`, `triage.p0p1_issue`, `security.cve_alert` (`app/api/webhooks/github`, handler `githubOnEvent`) | `founderId`, `installationId`, `deliveryId`; a redacted copy of the webhook body (titles, author logins) | the founder's draft card for that PR, CI failure, P0/P1 issue or CVE alert is never created; the webhook dedup row is already claimed, so GitHub does not redeliver | yes if the founder is active; no if inactive |
+| GitHub action-class events: `engineering.pr_review_pending`, `engineering.ci_failed`, `triage.p0p1_issue` (`app/api/webhooks/github-customer`, handler `githubOnEvent`; updated 2026-12-25, Ref `#14420` / ADR-350 — conditioned on merge, void if unmerged: `security.cve_alert` retired from the 2026-10-20 baseline and ingress cut over from `app/api/webhooks/github`) | `founderId`, `installationId`, `deliveryId`; a redacted copy of the webhook body (titles, author logins) | the founder's draft card for that PR, CI failure, or P0/P1 issue is never created; the webhook dedup row is already claimed, so GitHub does not redeliver | yes if the founder is active; no if inactive |
 | `platform/workspace.reconcile.requested` | `installationId`, `deliveryId`, repository slug (no user id since schema v3) | a workspace is not synced to its default branch until the next push | partly (identified by installation and repository, not user) |
 | `finance.payment_failed` (`app/api/webhooks/stripe`, handler `cfoOnPaymentFailed`) | `founderId`, `customerEmailHash`, `invoiceId` | the founder's payment-failure draft card is never created | yes if active; a past-due founder may not be |
 | `agent.spawn.requested` (`app/api/dashboard/today/[id]/send`, handler `agentOnSpawnRequested`) | `founderId`, `messageId`, `actionSendId`, `actionClass`, `sourceRef` | an event lost AFTER Inngest accepted it is never redelivered, so an approved action is never executed and no acknowledgement is posted; an enqueue that was never accepted is replayed by the founder's re-click for 23 hours (#10543) | yes if active |
@@ -756,7 +756,10 @@ separately designed and reviewed path; none is built.
 
 That Hetzner allows detach of a delete-protected volume is documented only indirectly; the first sanctioned replace is the
 live proof. If a replace is refused for that reason, the data-safe route is the reviewed two-step route, and **it takes
-several merge cycles; there is no faster data-safe route**:
+several merge cycles; there is no faster data-safe route**.
+
+Before step 1, look for the hold issue ("Before any replace, rehearse" in `inngest-server.md`). If one is open, stop: step 1
+would leave the sole copy unprotected for as long as the hold lasts. If a hold appears after step 1, do step 3 now.
 
 1. A PR sets the volume's delete-protection attribute to false in `inngest-redis-luks.tf` and edits what it trips (the
    Guard 1 rows, the G2e parity-test pin, the census rows, if any). It must also remove the cause of any current halt
@@ -764,7 +767,8 @@ several merge cycles; there is no faster data-safe route**:
    PR merges it opens a dated re-protect follow-through issue (step 3, with its date), because once step 1 lands the
    HCL, the live state and the drift plan all agree on `false` and nothing alerts. The per-merge apply lands it, so live
    state equals the HCL. Read back `not-protected` (the expected word for this PR; not a failure).
-2. Dispatch `inngest-host-replace` with `-f confirm=REPLACE-INNGEST-HOST -f expected_inngest_server_id=<id the rehearsal printed>` (the volume now plans as a no-op, which both gates accept), then `op=resume` per #7228.
+2. First do "Before any replace, rehearse" in `inngest-server.md`: look for the hold issue, then rehearse to get the server id.
+   Then dispatch `inngest-host-replace` with `-f confirm=REPLACE-INNGEST-HOST -f expected_inngest_server_id=<id the rehearsal printed>` (the volume now plans as a no-op, which both gates accept), then `op=resume` per #7228.
 3. A re-protect PR restores the attribute and the guards; the per-merge apply lands it; read back `protected`. **The
    unprotected window is a stated cost of this route**: from step 1's apply until step 3's apply the sole copy is deletable
    by a console click, a wrong id or a pasted recipe, and the dated issue from step 1 is the only forcing function.
@@ -849,9 +853,10 @@ and no `BASELINE_DECLARED_PROBES` bump were created.
   from its own state on the next 30s tick. Do not re-dispatch blind: the retired `op=luks-cutover` refused an
   in-flight flag precisely so a second write cannot race the FSM. Read the rows first.
 - **No rows at all.** The host is dark or the trio never installed. Neither is fixed by writing the
-  flag — the write would park it in a state the next dispatch refuses. The route is
-  `apply_target=inngest-host-replace` (and note #7228: **every** replace strands the scheduler, whose
-  one-dispatch recovery is `gh workflow run cutover-inngest.yml -f op=resume`).
+  flag — the write would park it in a state the next dispatch refuses. First do "Before any replace, rehearse" in
+  `inngest-server.md`: look for the hold issue, then rehearse to get the server id. Then the route is `apply_target=inngest-host-replace`
+  (and note #7228: **every** replace strands the scheduler, whose one-dispatch recovery is
+  `gh workflow run cutover-inngest.yml -f op=resume`).
 - **You want to "just look at the host".** There is no SSH on this host by design
   (`hr-no-ssh-fallback-in-runbooks`). Everything the FSM knows, it emits: flag, phase, reason,
   `k_freeze`, `e_freeze`. If a state you needed is not in a row, that is a gap to fix in the emitter,
@@ -895,6 +900,20 @@ verified statically, not drilled**: every mechanism it names is pinned on main t
 the pointer resolver, the dispatch target, the emitted stage rows), but no run has ever exercised the
 sequence end to end.
 
+**First look for the hold issue** ("Before any replace, rehearse" in `inngest-server.md`). If one is open, stop before the
+preconditions.
+
+If a hold appears later:
+
+- Step 3 has not replaced anything (not dispatched, or its run refused before the apply; a run that has not reached its
+  apply: cancel it first): restore any lifted protection, then do procedure step 5 (`prd` must not stay admitted to the
+  format path), then put `INNGEST_LUKS_ACTIVE_VOLUME_ID` back to its old value if step 1 deleted it.
+- The apply of step 3 has started: let it end, never cancel it. If it replaced the host, finish the procedure (steps 4
+  to 6) and do not restore the old value: it names a volume that the new host does not have, and the next replacement
+  host would refuse it.
+- The apply failed part way: stop and escalate, with the row that fits from the "State to dispatch matrix (after a
+  partial failure)" in `inngest-server.md`. Do not dispatch while the hold is open.
+
 ### Preconditions
 
 1. **Establish the volume is intentionally blank.** The refusal exists because a blank device is
@@ -912,7 +931,7 @@ sequence end to end.
 
 ### Procedure
 
-1. **Delete `INNGEST_LUKS_ACTIVE_VOLUME_ID` in the `soleur-inngest` `prd` Doppler config.** A stale or
+1. **Delete `INNGEST_LUKS_ACTIVE_VOLUME_ID` in the `soleur-inngest` `prd` Doppler config.** Note its old value first. A stale or
    foreign pointer refuses at `STAGE=resolve` ("the pointer names volume N, which is not this host's
    volume") — and on boot ≥2 at `reopen_pointer` — *before* the unpointed arm and its format allowlist
    are ever reached. The pointer must be absent for the resolver to take `mode=unpointed` at all.
@@ -928,7 +947,8 @@ sequence end to end.
    The PR opens a dated revert follow-through before it merges: once `prd` satisfies the glob,
    nothing alerts if it stays — the follow-through script should assert the literal on main is back
    to `rehearsal_*)`, not only remind.
-3. **Dispatch `apply_target=inngest-host-replace`** with `-f confirm=REPLACE-INNGEST-HOST -f expected_inngest_server_id=<id the rehearsal printed>` on `apply-web-platform-infra.yml` (the job checks that typo-guard token and runs the strict-SSL preflight in inngest-server.md first; read #12742 first). The host is
+3. First do "Before any replace, rehearse" in `inngest-server.md`: look for the hold issue, then rehearse to get the server id.
+   Then **dispatch `apply_target=inngest-host-replace`** with `-f confirm=REPLACE-INNGEST-HOST -f expected_inngest_server_id=<id the rehearsal printed>` on `apply-web-platform-infra.yml` (the job checks that typo-guard token and runs the strict-SSL preflight in inngest-server.md first; read #12742 first). The host is
    born with the new blank volume attached; `STAGE=resolve` takes `mode=unpointed`, the widened
    allowlist admits `prd`, and the unpointed arm runs its format path.
 4. **Verify the stage rows** (Better Stack, `inngest-luks-stage` source): `luks_format` →

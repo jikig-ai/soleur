@@ -124,6 +124,7 @@ resource "terraform_data" "trial_worker" {
       TRIAL_CONTROL_TOKEN   = var.trial_control_token
       ENABLE_LIVE_DEPLOY    = tostring(var.enable_live_deploy)
       WRANGLER_CONFIG       = local.wrangler_config
+      INVENTORY_SCRIPT      = local.inventory_script
       TRIAL_WORKER_NAME     = var.worker_name
       TRIAL_INSTANCE_TYPE   = var.instance_type
       TRIAL_MAX_INSTANCES   = tostring(var.max_instances)
@@ -136,10 +137,20 @@ resource "terraform_data" "trial_worker" {
         echo "cf-sandbox-trial: enable_live_deploy=false (dry/offline mode; zero cloud resources created)"
         exit 0
       fi
+      # Clear any orphaned Worker script or Container application from an earlier interrupted
+      # trial run before creating fresh Durable Object + Container bindings.
+      node "$INVENTORY_SCRIPT" --teardown \
+        --wait-seconds 60 \
+        --account "$CLOUDFLARE_ACCOUNT_ID" \
+        --prefix "$TRIAL_WORKER_NAME"
+      WRANGLER_PREFIX=""
+      RENDERED_CFG=""
+      DEPLOY_LOG=""
+      cleanup() { rm -rf -- "$WRANGLER_PREFIX" "$RENDERED_CFG" "$DEPLOY_LOG"; }
+      trap cleanup EXIT
       WRANGLER_PREFIX="$(mktemp -d)"
       RENDERED_CFG="$(dirname "$WRANGLER_CONFIG")/.wrangler.rendered.$$.json"
-      cleanup() { rm -rf -- "$WRANGLER_PREFIX" "$RENDERED_CFG"; }
-      trap cleanup EXIT
+      DEPLOY_LOG="$(mktemp)"
       npm install --no-save --ignore-scripts --no-audit --no-fund --prefix "$WRANGLER_PREFIX" wrangler@4.141.0 >/dev/null
       WRANGLER_BIN="$WRANGLER_PREFIX/node_modules/.bin/wrangler"
       TRIAL_EXPIRES_AT="$(node -e 'const h = Number(process.env.TRIAL_DURATION_HOURS); console.log(Date.now() + h * 3600 * 1000);')"
@@ -150,15 +161,46 @@ resource "terraform_data" "trial_worker" {
         cfg.name = process.env.TRIAL_WORKER_NAME;
         fs.writeFileSync(process.argv[1], JSON.stringify(cfg, null, 2));
       ' "$RENDERED_CFG"
-      "$WRANGLER_BIN" deploy \
-        --config "$RENDERED_CFG" \
-        --name "$TRIAL_WORKER_NAME" \
-        --var "TRIAL_WORKER_NAME:$TRIAL_WORKER_NAME" \
-        --var "TRIAL_INSTANCE_TYPE:$TRIAL_INSTANCE_TYPE" \
-        --var "TRIAL_MAX_INSTANCES:$TRIAL_MAX_INSTANCES" \
-        --var "TRIAL_EXPIRES_AT:$TRIAL_EXPIRES_AT" \
-        --var "TRIAL_JURISDICTION:$TRIAL_JURISDICTION" \
-        --var "TRIAL_SLEEP_AFTER:$TRIAL_SLEEP_AFTER"
+      # Wrangler 4.141.0 has a short (~2s) post-upload propagation window when applying
+      # Durable Object-managed Container application settings on a fresh DO class; retry up
+      # to 3 attempts strictly on that transient message before failing closed.
+      DEPLOY_OK=0
+      DEPLOY_RC=1
+      for attempt in 1 2 3; do
+        : > "$DEPLOY_LOG"
+        DEPLOY_RC=0
+        NO_COLOR=1 FORCE_COLOR=0 "$WRANGLER_BIN" deploy \
+          --config "$RENDERED_CFG" \
+          --name "$TRIAL_WORKER_NAME" \
+          --var "TRIAL_WORKER_NAME:$TRIAL_WORKER_NAME" \
+          --var "TRIAL_INSTANCE_TYPE:$TRIAL_INSTANCE_TYPE" \
+          --var "TRIAL_MAX_INSTANCES:$TRIAL_MAX_INSTANCES" \
+          --var "TRIAL_EXPIRES_AT:$TRIAL_EXPIRES_AT" \
+          --var "TRIAL_JURISDICTION:$TRIAL_JURISDICTION" \
+          --var "TRIAL_SLEEP_AFTER:$TRIAL_SLEEP_AFTER" >"$DEPLOY_LOG" 2>&1 || DEPLOY_RC=$?
+        if [[ "$DEPLOY_RC" -eq 0 ]]; then
+          cat "$DEPLOY_LOG"
+          DEPLOY_OK=1
+          break
+        fi
+        cat "$DEPLOY_LOG" >&2
+        if [[ "$attempt" -lt 3 ]] && node -e '
+          const fs = require("node:fs");
+          const text = fs.readFileSync(process.argv[1], "utf8")
+            .replace(/\x1b\[[0-9;]*m/g, "")
+            .replace(/\s+/g, " ")
+            .toLowerCase();
+          process.exit(text.includes("could not finish applying its durable object-managed container application settings") ? 0 : 1);
+        ' "$DEPLOY_LOG"; then
+          echo "cf-sandbox-trial: wrangler container settings propagation retry $attempt/2 after 6s..." >&2
+          sleep 6
+          continue
+        fi
+        exit "$DEPLOY_RC"
+      done
+      if [[ "$DEPLOY_OK" -ne 1 ]]; then
+        exit "$DEPLOY_RC"
+      fi
       printf '%s' "$TRIAL_CONTROL_TOKEN" | "$WRANGLER_BIN" secret put TRIAL_CONTROL_TOKEN \
         --config "$RENDERED_CFG" \
         --name "$TRIAL_WORKER_NAME"
@@ -171,7 +213,6 @@ resource "terraform_data" "trial_worker" {
     environment = {
       CLOUDFLARE_ACCOUNT_ID = self.input.account_id
       ENABLE_LIVE_DEPLOY    = tostring(self.input.enable_live_deploy)
-      WRANGLER_CONFIG       = self.input.wrangler_config
       TRIAL_WORKER_NAME     = self.input.worker_name
       INVENTORY_SCRIPT      = self.input.inventory_script
     }
@@ -184,22 +225,10 @@ resource "terraform_data" "trial_worker" {
         echo "cf-sandbox-trial: CLOUDFLARE_API_TOKEN is required in the environment for destroy" >&2
         exit 1
       fi
-      WRANGLER_PREFIX="$(mktemp -d)"
-      cleanup() { rm -rf -- "$WRANGLER_PREFIX"; }
-      trap cleanup EXIT
-      npm install --no-save --ignore-scripts --no-audit --no-fund --prefix "$WRANGLER_PREFIX" wrangler@4.141.0 >/dev/null
-      WRANGLER_BIN="$WRANGLER_PREFIX/node_modules/.bin/wrangler"
-      DEL_OUT=""
-      if ! DEL_OUT="$("$WRANGLER_BIN" delete --config "$WRANGLER_CONFIG" --name "$TRIAL_WORKER_NAME" --force 2>&1)"; then
-        if grep -qiE '10007|not found|does not exist' <<<"$DEL_OUT"; then
-          echo "cf-sandbox-trial: worker already absent (continuing to inventory verification)"
-        else
-          printf '%s\n' "$DEL_OUT" >&2
-          exit 1
-        fi
-      fi
-      # Verify zero active container instances remain (reused cloudflare-soleur inventory pattern).
-      node "$INVENTORY_SCRIPT" --verify-clean \
+      # Delete Worker script (?force=true) + trial Container applications directly via Cloudflare
+      # REST API (avoids wrangler delete's trailing /storage/kv/namespaces probe on no-KV tokens
+      # and cleans up orphaned Container apps), then verify zero active instances remain.
+      node "$INVENTORY_SCRIPT" --teardown \
         --wait-seconds 60 \
         --account "$CLOUDFLARE_ACCOUNT_ID" \
         --prefix "$TRIAL_WORKER_NAME"

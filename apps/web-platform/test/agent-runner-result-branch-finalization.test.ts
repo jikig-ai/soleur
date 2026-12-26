@@ -126,11 +126,15 @@ vi.mock("../server/providers", () => ({
   EXCLUDED_FROM_SERVICES_UI: [],
 }));
 
-vi.mock("../server/observability", () => ({
-  reportSilentFallback: vi.fn(),
-  reportSilentFallbackWarning: vi.fn(),
-  warnSilentFallback: vi.fn(),
-}));
+vi.mock("../server/observability", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../server/observability")>();
+  return {
+    ...actual,
+    reportSilentFallback: vi.fn(),
+    reportSilentFallbackWarning: vi.fn(),
+    warnSilentFallback: vi.fn(),
+  };
+});
 
 vi.mock("../server/concurrency", () => ({
   // ws-handler/agent-runner import these liveness consts from ./concurrency;

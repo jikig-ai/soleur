@@ -77,6 +77,7 @@ resource "sentry_alert" "cron_monitor_failure" {
     sentry_cron_monitor.cron_egress_resolve.id,
     sentry_cron_monitor.cron_email_ingress_probe.id,
     sentry_cron_monitor.cron_kb_template_health.id,
+    sentry_cron_monitor.cron_repo_binding_recheck.id,
     sentry_cron_monitor.cron_workspace_sync_health.id,
     sentry_cron_monitor.image_cve_scan.id,
     sentry_cron_monitor.main_health_monitor.id,

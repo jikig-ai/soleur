@@ -1926,6 +1926,17 @@
 "id": "18qt3whw1zxxc",
 "title": "Step 3"
 },
+"1ae6onzqox0cv": {
+"technology": "doppler CLI (config-scoped service tokens: one read/write as an inngest-cutover environment secret, one read/write repo Actions secret no longer read, one read-only from Tier B)",
+"source": {
+"model": "github"
+},
+"target": {
+"model": "doppler"
+},
+"id": "1ae6onzqox0cv",
+"title": "CI credentials into the ISOLATED soleur-inngest/prd project (ADR-282 addendum 2026-11-05, #9927 item 8; ADR-100 Decision 6b). ONE repo-level Actions secret, minted by Terraform in the per-merge apply. DOPPLER_TOKEN_INNGEST_ARM (doppler_service_token.inngest_arm_write, READ/WRITE) is still published, but no workflow exports or reads it since the consumer PR of #12158: op=rollback and op=resume read DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE, an environment secret behind the inngest-cutover required-reviewer environment (op=arm, op=reflush and op=luks-cutover were retired by deletion). The arm token's revoke is owner-reserved and not done. A second token, DOPPLER_TOKEN_INNGEST_FLIP_READ (doppler_service_token.inngest_flip_read, READ-ONLY), stopped being a repo secret when #12158 PR 2's merge apply destroyed it (run 51562837430, 2026-12-24): it is delivered from Tier B (the loader edge) to one consumer, apply-web-platform-infra.yml's inngest_host_replace, whose inherited-done preflight reads INNGEST_CUTOVER_FLIP and FAILS CLOSED when the token is empty or the read cannot be trusted. None of these tokens is a read boundary: a config token reads the WHOLE config, including INNGEST_REDIS_LUKS_KEY and INNGEST_TLS_KEY, so the read-only token bounds writes only. The arm token is repo-scoped rather than an environment secret because the Terraform GitHub App cannot write environment secrets (an advisory deviation from ADR-241 D2); a repo secret resolves in any workflow on any pushed branch"
+},
 "1apgbd4u4mbk": {
 "source": {
 "model": "codex"
@@ -2415,17 +2426,6 @@
 "id": "1v60yvlprxdor",
 "title": "Loads plugin from the PLATFORM-DEPLOYED root (getPluginPath(), /app/shared/plugins/soleur) — never the connected-repo workspace copy (ADR-093)"
 },
-"1vbwbyzms6hwz": {
-"technology": "HTTPS (Sentry SDK envelope + cron check-in API)",
-"source": {
-"model": "platform.webapp"
-},
-"target": {
-"model": "sentry"
-},
-"id": "1vbwbyzms6hwz",
-"title": "Exceptions + debounced warns via the @sentry/nextjs SDK (instrumentation-client.ts in the browser, signed in or not / sentry.server.config.ts / instrumentation.ts, SENTRY_DSN) — the stack-keyed capture shape the issue alerts group on; visitors' browsers send cleaned error events only: no traces, no session pings (#14616, ADR-259 amendment 2026-12-24); Core Web Vitals travel on pageload/navigation transactions of our own performance probe only (soleur.perf-probe marker), cleaned by the beforeSendTransaction and beforeSendSpan hooks; servers also send timing for 2 percent of requests; AND the Inngest-fired crons' end-of-run check-ins (`postSentryHeartbeat` in _cron-shared.ts → /api/{id}/cron/{slug}/{key}/?status=ok|error, bounded retry #5728) that satisfy the 14 Inngest-substrate sentry_cron_monitors"
-},
 "1vk42bg5pi17q": {
 "technology": "OCI registry pull (GITHUB_TOKEN)",
 "source": {
@@ -2632,17 +2632,6 @@
 },
 "id": "241p3diiuvub3",
 "title": "Routes traffic"
-},
-"24a791jmm61o": {
-"technology": "doppler CLI (config-scoped service tokens: one read/write as an inngest-cutover environment secret, one read/write repo Actions secret no longer read, one read-only from Tier B)",
-"source": {
-"model": "github"
-},
-"target": {
-"model": "doppler"
-},
-"id": "24a791jmm61o",
-"title": "CI credentials into the ISOLATED soleur-inngest/prd project (ADR-282 addendum 2026-11-05, #9927 item 8; ADR-100 Decision 6b). ONE repo-level Actions secret, minted by Terraform in the per-merge apply. DOPPLER_TOKEN_INNGEST_ARM (doppler_service_token.inngest_arm_write, READ/WRITE) is still exported by cutover-inngest.yml's op=rollback and op=resume but no longer read: both verbs read DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE, an environment secret behind the inngest-cutover required-reviewer environment (op=arm, op=reflush and op=luks-cutover were retired by deletion). The arm token's revoke is owner-reserved and not done. A second token, DOPPLER_TOKEN_INNGEST_FLIP_READ (doppler_service_token.inngest_flip_read, READ-ONLY), stops being a repo secret when #12158 PR 2's merge apply logs the destroy: it is delivered from Tier B (the loader edge) to one consumer, apply-web-platform-infra.yml's inngest_host_replace, whose inherited-done preflight reads INNGEST_CUTOVER_FLIP and FAILS CLOSED when the token is empty or the read cannot be trusted. None of these tokens is a read boundary: a config token reads the WHOLE config, including INNGEST_REDIS_LUKS_KEY and INNGEST_TLS_KEY, so the read-only token bounds writes only. The arm token is repo-scoped rather than an environment secret because the Terraform GitHub App cannot write environment secrets (an advisory deviation from ADR-241 D2); a repo secret resolves in any workflow on any pushed branch"
 },
 "261o69cwqmbwn": {
 "technology": "HTTPS (git-subdir sparse fetch)",
@@ -3143,6 +3132,17 @@
 "id": "2tzw0ohvagdkt",
 "title": "Relays JSON-RPC lines; appends --snapshot-mode none (and, opt-in via --chromium-fallback, --browser chromium --sandbox); refuses filename"
 },
+"2ujp4lmw3u28h": {
+"technology": "HTTPS (cron check-in API + Terraform provider, SENTRY_AUTH_TOKEN)",
+"source": {
+"model": "github"
+},
+"target": {
+"model": "sentry"
+},
+"id": "2ujp4lmw3u28h",
+"title": "CI is both an emitter and the applier: the ./.github/actions/sentry-heartbeat composite posts ok|error check-ins from 22 workflows, in two groups — 16 GHA-`schedule:`-fired (image-cve-scan (W3, epic #9601 — the advisory runtime-image vulnerability scan; it keeps a native daily `schedule:` because no Inngest dispatch exists for it in this advisory phase, and exit 3 = unmeasured posts `error`), scheduled-egress-injector-watch (#13946 — Obligations 9 & 11 read-only upstream release/GHSA poll, counts-only Grype CVE scan, and dual-package GHCR private-visibility check; its native daily `schedule:` is deliberate because it needs a SHA256-pinned Grype binary and GHCR `packages: read`, which the Inngest runtime lacks), scheduled-inngest-health, -zot-restart-loop [both also fired by a fourth substrate since #8495: web-server-scheduled, GHA-executed — the dispatch clock, ADR-248], -inngest-probe-heartbeat (#9703 — the feeder for the dead-probe heartbeat; also fired by the dispatch clock), -deadman-heartbeat-feeder (#11631 — the archive-fed feeder for the luks-monitor and cost-capture dead-man heartbeats; also fired by the dispatch clock), -betterstack-incident-mirror (#10390 — mirrors Better Stack's open incidents to GitHub issues; also fired by the dispatch clock — never by Inngest, since the incidents it mirrors include Inngest's own outages), -realtime-probe, -keyward-host-watch (#13890 — keyward slice B-2's bump watch and D2 live chain probe; its native schedule is deliberate because it needs the Go toolchain and keyward-host's own TLS stack, which the Inngest runtime lacks), -prod-version-drift, -marketplace-drift (#7471 — it carries every control on the published distribution manifest, which lives in a repo with no CI, so its own liveness had to be monitored from here; since #7490 that is two jobs, the manifest check and the delivery canary, and this monitor's status expression consumes BOTH verdicts, since gating it on the manifest job alone would check in ok on a canary-only failure), -devin-docs-drift (#8160 — a disposable per-issue watcher on Cognition's public docs; its native schedule is deliberate: an Inngest dispatch would spend a queue slot daily on a surface that changes on a human release cadence, and the watcher's teardown deletes this entry with it), -actions-queue-health (#8578, dispatch-primary since #9273 — the earlier anti-circularity premise conflated trigger delivery with execution substrate: the Inngest dispatch only POSTs workflow_dispatch (no runner needed to FIRE) while the executor still lands in the measured runner queue, so the self-referential starvation signal is preserved; its native `schedule:` was demoted to FALLBACK after GHA schedule deferral (~4 fires/day under org load) paged ~47 missed check-ins/day on a healthy queue), and scheduled-supabase-watchdog (#9168 — the bounded auto-restart watchdog; its native `schedule:` is the FALLBACK trigger, the primary being the Inngest dispatch cron cron-supabase-watchdog-dispatch — the third substrate below — so it lives in this group by parsed `on:` shape while its cadence is really dispatch-driven), scheduled-integration-suites (#9855 — the nightly env-gated integration leg; the monitor is the dead-man arm for a wholly-dropped cron, and its check-in is producer-outcome-first via the run's aggregate step), and workspaces-luks-verify, whose native schedule is deliberate rather than incidental: it verifies web-1's own LUKS mount, and although the Inngest SCHEDULER moved to its own dedicated host at the #6178 cutover (ADR-100 — which supersedes the #5450 same-host durable-backend framing), Inngest still EXECUTES pinned functions on web-1 alone (step requests go to the Cloudflare-proxied serve URL; under #9137 the exec-placement forwarder routes a pinned-class call to the exec host web-1 and fails closed when it is unreachable, and a verifier of web-1's own mount is necessarily pinned; the dedicated host's --sdk-url poll (https://app.soleur.ai/api/inngest, #12742) is registration only — ADR-243), so an Inngest-dispatched verifier would die with its own subject — ADR-033's anti-circularity corollary, #6808) and 6 `workflow_dispatch`-only ones that Inngest DISPATCHES per ADR-033 (scheduled-terraform-drift, -machinery-drain, -domain-model-drift, -supabase-advisor-scan, -sentry-alert-drift (#7650 §2.9, dispatched by cron-sentry-alert-drift), and main-health-monitor — the fourth added by #7307, which REVERSED that workflow's documented Design-A posture of having no own Sentry monitor: Design A rested end-to-end liveness on a broken main going un-issued being a readable signal, and #7307 is the counterexample, since the executor filed nothing for four months). That second group is the third substrate: Inngest-scheduled but GHA-executed, so their check-in rides this edge, not webapp's. Of 32 cron monitors, 17 check in from here and 15 from webapp — these counts are parity-gated against their live derivations by plugins/soleur/test/c4-count-parity.test.sh (#7209), so a new emitter or monitor fails loudly here instead of staling this prose. NB the #6590 silence-doctrine prune (feat-observability-vendor-eval PR-B) destroyed 43 monitors but kept their emitters per spec NG4 — 8 workflow + 35 Inngest producers still post check-ins to now-unknown slugs, which Sentry drops (deliberate void-post, tracked by PRUNED_MONITOR_SLUGS); the 17/15 split counts only slugs a live resource answers. apply-sentry-infra.yml also auto-applies the sentry root on push to main via the jianyuan/sentry provider (ADR-031 — no dashboard step; its `paths:` filter covers the WHOLE infra/sentry/ tree, per that workflow's own header). scheduled-terraform-drift.yml's sentry leg plans the same root READ-ONLY twice daily with the same SENTRY_IAC_AUTH_TOKEN binding (#6612). SEPARATELY, web-platform-release.yml POSTs directly to the store API from two inline curls — live-verify's emit, and the release-outcome job's mirror when the operator email does not deliver (tags gate=release-outcome, op=release-alert-undelivered, classifier=ok|failed) — an inline curl from the runner, on no SDK and no composite (#7138)"
+},
 "2v6eh37ead4jr": {
 "technology": "PostgreSQL / PostgREST RPC",
 "source": {
@@ -3318,6 +3318,17 @@
 },
 "id": "33oelk4lvl3u7",
 "title": "Git operations"
+},
+"33ytzlahu63yi": {
+"technology": "HTTPS (Sentry SDK envelope + cron check-in API)",
+"source": {
+"model": "platform.webapp"
+},
+"target": {
+"model": "sentry"
+},
+"id": "33ytzlahu63yi",
+"title": "Exceptions + debounced warns via the @sentry/nextjs SDK (instrumentation-client.ts in the browser, signed in or not / sentry.server.config.ts / instrumentation.ts, SENTRY_DSN) — the stack-keyed capture shape the issue alerts group on; visitors' browsers send cleaned error events only: no traces, no session pings (#14616, ADR-259 amendment 2026-12-24); Core Web Vitals travel on pageload/navigation transactions of our own performance probe only (soleur.perf-probe marker), cleaned by the beforeSendTransaction and beforeSendSpan hooks; servers also send timing for 2 percent of requests; AND the Inngest-fired crons' end-of-run check-ins (`postSentryHeartbeat` in _cron-shared.ts → /api/{id}/cron/{slug}/{key}/?status=ok|error, bounded retry #5728) that satisfy the 15 Inngest-substrate sentry_cron_monitors"
 },
 "342wkuhiwkcx3": {
 "technology": "crane copy (OCI distribution API over HTTPS, digest-pinned, anonymous)",
@@ -3678,17 +3689,6 @@
 "id": "3j8813akqb6wl",
 "title": "Allow-listed-by-absence-of-deny CONNECT to :443 public hosts only; deny-set refuses private/link-local/metadata ranges; every decision logged"
 },
-"3ja8wgoui8c2g": {
-"technology": "HTTPS",
-"source": {
-"model": "platform.infra.factoryOrchestrator"
-},
-"target": {
-"model": "sentry"
-},
-"id": "3ja8wgoui8c2g",
-"title": "Planned: allowlisted Sentry-shaped telemetry (zero secrets, hashed tenant IDs). Today the Worker writes it to Cloudflare Workers Logs only (telemetry.ts console sink); no Sentry transport is wired"
-},
 "3ku3wazmvnqte": {
 "technology": "HTTPS via CF edge",
 "source": {
@@ -3882,6 +3882,17 @@
 },
 "id": "3s4uhwwcpdu6u",
 "title": "Interacts via browser"
+},
+"3tage6bx0nvz0": {
+"technology": "Planned: HTTPS",
+"source": {
+"model": "platform.infra.factoryOrchestrator"
+},
+"target": {
+"model": "sentry"
+},
+"id": "3tage6bx0nvz0",
+"title": "Planned: allowlisted Sentry-shaped telemetry (zero secrets, hashed tenant IDs). Today the Worker writes it to Cloudflare Workers Logs only (telemetry.ts console sink); no Sentry transport is wired"
 },
 "3tn7e992pf5t3": {
 "technology": "HTTPS",
@@ -4097,17 +4108,6 @@
 },
 "id": "e2p6dfbebzib",
 "title": "Every decrypted request and every synthetic CONNECT, for a CONTINUE or REJECT verdict before any credential is attached"
-},
-"eo8euw28wnoe": {
-"technology": "HTTPS (cron check-in API + Terraform provider, SENTRY_AUTH_TOKEN)",
-"source": {
-"model": "github"
-},
-"target": {
-"model": "sentry"
-},
-"id": "eo8euw28wnoe",
-"title": "CI is both an emitter and the applier: the ./.github/actions/sentry-heartbeat composite posts ok|error check-ins from 22 workflows, in two groups — 16 GHA-`schedule:`-fired (image-cve-scan (W3, epic #9601 — the advisory runtime-image vulnerability scan; it keeps a native daily `schedule:` because no Inngest dispatch exists for it in this advisory phase, and exit 3 = unmeasured posts `error`), scheduled-egress-injector-watch (#13946 — Obligations 9 & 11 read-only upstream release/GHSA poll, counts-only Grype CVE scan, and dual-package GHCR private-visibility check; its native daily `schedule:` is deliberate because it needs a SHA256-pinned Grype binary and GHCR `packages: read`, which the Inngest runtime lacks), scheduled-inngest-health, -zot-restart-loop [both also fired by a fourth substrate since #8495: web-server-scheduled, GHA-executed — the dispatch clock, ADR-248], -inngest-probe-heartbeat (#9703 — the feeder for the dead-probe heartbeat; also fired by the dispatch clock), -deadman-heartbeat-feeder (#11631 — the archive-fed feeder for the luks-monitor and cost-capture dead-man heartbeats; also fired by the dispatch clock), -betterstack-incident-mirror (#10390 — mirrors Better Stack's open incidents to GitHub issues; also fired by the dispatch clock — never by Inngest, since the incidents it mirrors include Inngest's own outages), -realtime-probe, -keyward-host-watch (#13890 — keyward slice B-2's bump watch and D2 live chain probe; its native schedule is deliberate because it needs the Go toolchain and keyward-host's own TLS stack, which the Inngest runtime lacks), -prod-version-drift, -marketplace-drift (#7471 — it carries every control on the published distribution manifest, which lives in a repo with no CI, so its own liveness had to be monitored from here; since #7490 that is two jobs, the manifest check and the delivery canary, and this monitor's status expression consumes BOTH verdicts, since gating it on the manifest job alone would check in ok on a canary-only failure), -devin-docs-drift (#8160 — a disposable per-issue watcher on Cognition's public docs; its native schedule is deliberate: an Inngest dispatch would spend a queue slot daily on a surface that changes on a human release cadence, and the watcher's teardown deletes this entry with it), -actions-queue-health (#8578, dispatch-primary since #9273 — the earlier anti-circularity premise conflated trigger delivery with execution substrate: the Inngest dispatch only POSTs workflow_dispatch (no runner needed to FIRE) while the executor still lands in the measured runner queue, so the self-referential starvation signal is preserved; its native `schedule:` was demoted to FALLBACK after GHA schedule deferral (~4 fires/day under org load) paged ~47 missed check-ins/day on a healthy queue), and scheduled-supabase-watchdog (#9168 — the bounded auto-restart watchdog; its native `schedule:` is the FALLBACK trigger, the primary being the Inngest dispatch cron cron-supabase-watchdog-dispatch — the third substrate below — so it lives in this group by parsed `on:` shape while its cadence is really dispatch-driven), scheduled-integration-suites (#9855 — the nightly env-gated integration leg; the monitor is the dead-man arm for a wholly-dropped cron, and its check-in is producer-outcome-first via the run's aggregate step), and workspaces-luks-verify, whose native schedule is deliberate rather than incidental: it verifies web-1's own LUKS mount, and although the Inngest SCHEDULER moved to its own dedicated host at the #6178 cutover (ADR-100 — which supersedes the #5450 same-host durable-backend framing), Inngest still EXECUTES pinned functions on web-1 alone (step requests go to the Cloudflare-proxied serve URL; under #9137 the exec-placement forwarder routes a pinned-class call to the exec host web-1 and fails closed when it is unreachable, and a verifier of web-1's own mount is necessarily pinned; the dedicated host's --sdk-url poll (https://app.soleur.ai/api/inngest, #12742) is registration only — ADR-243), so an Inngest-dispatched verifier would die with its own subject — ADR-033's anti-circularity corollary, #6808) and 6 `workflow_dispatch`-only ones that Inngest DISPATCHES per ADR-033 (scheduled-terraform-drift, -machinery-drain, -domain-model-drift, -supabase-advisor-scan, -sentry-alert-drift (#7650 §2.9, dispatched by cron-sentry-alert-drift), and main-health-monitor — the fourth added by #7307, which REVERSED that workflow's documented Design-A posture of having no own Sentry monitor: Design A rested end-to-end liveness on a broken main going un-issued being a readable signal, and #7307 is the counterexample, since the executor filed nothing for four months). That second group is the third substrate: Inngest-scheduled but GHA-executed, so their check-in rides this edge, not webapp's. Of 31 cron monitors, 17 check in from here and 14 from webapp — these counts are parity-gated against their live derivations by plugins/soleur/test/c4-count-parity.test.sh (#7209), so a new emitter or monitor fails loudly here instead of staling this prose. NB the #6590 silence-doctrine prune (feat-observability-vendor-eval PR-B) destroyed 43 monitors but kept their emitters per spec NG4 — 8 workflow + 35 Inngest producers still post check-ins to now-unknown slugs, which Sentry drops (deliberate void-post, tracked by PRUNED_MONITOR_SLUGS); the 17/14 split counts only slugs a live resource answers. apply-sentry-infra.yml also auto-applies the sentry root on push to main via the jianyuan/sentry provider (ADR-031 — no dashboard step; its `paths:` filter covers the WHOLE infra/sentry/ tree, per that workflow's own header). scheduled-terraform-drift.yml's sentry leg plans the same root READ-ONLY twice daily with the same SENTRY_IAC_AUTH_TOKEN binding (#6612). SEPARATELY, web-platform-release.yml POSTs directly to the store API from two inline curls — live-verify's emit, and the release-outcome job's mirror when the operator email does not deliver (tags gate=release-outcome, op=release-alert-undelivered, classifier=ok|failed) — an inline curl from the runner, on no SDK and no composite (#7138)"
 },
 "f2h920g2qqqy": {
 "technology": "File I/O",
@@ -9463,11 +9463,11 @@
 },
 "parent": null,
 "relations": [
-"1vbwbyzms6hwz",
 "26c9aw13zugvx",
+"33ytzlahu63yi",
 "3a1o3k7elr0ys",
 "3c8of06gao2w5",
-"3ja8wgoui8c2g",
+"3tage6bx0nvz0",
 "jzagcoobk6s8"
 ],
 "color": "gray",
@@ -10653,8 +10653,8 @@
 },
 "parent": null,
 "relations": [
+"1ae6onzqox0cv",
 "1fon4941kkcvm",
-"24a791jmm61o",
 "2fpv9k9x2emnn",
 "32q0mefae0wq7",
 "34d7zguvzk8er",
@@ -11473,7 +11473,7 @@
 },
 "parent": null,
 "relations": [
-"eo8euw28wnoe"
+"2ujp4lmw3u28h"
 ],
 "color": "gray",
 "line": "dashed",
@@ -16479,8 +16479,8 @@
 },
 "parent": null,
 "relations": [
+"1ae6onzqox0cv",
 "1fon4941kkcvm",
-"24a791jmm61o",
 "2fpv9k9x2emnn",
 "32q0mefae0wq7",
 "34d7zguvzk8er",
@@ -18288,7 +18288,7 @@
 },
 "parent": null,
 "relations": [
-"1vbwbyzms6hwz"
+"33ytzlahu63yi"
 ],
 "color": "gray",
 "line": "dashed",
@@ -18338,7 +18338,7 @@
 },
 "parent": null,
 "relations": [
-"eo8euw28wnoe"
+"2ujp4lmw3u28h"
 ],
 "color": "gray",
 "line": "dashed",
@@ -28369,8 +28369,8 @@
 },
 "parent": null,
 "relations": [
+"1ae6onzqox0cv",
 "1fon4941kkcvm",
-"24a791jmm61o",
 "2fpv9k9x2emnn",
 "32q0mefae0wq7",
 "34d7zguvzk8er",
@@ -31423,12 +31423,12 @@
 },
 "parent": null,
 "relations": [
-"3ja8wgoui8c2g"
+"3tage6bx0nvz0"
 ],
 "color": "gray",
 "line": "dashed",
 "head": "normal",
-"technology": "HTTPS"
+"technology": "Planned: HTTPS"
 },
 {
 "id": "rc1i88",
@@ -31485,7 +31485,7 @@
 },
 "parent": null,
 "relations": [
-"eo8euw28wnoe"
+"2ujp4lmw3u28h"
 ],
 "color": "gray",
 "line": "dashed",
@@ -33633,7 +33633,7 @@
 },
 "parent": null,
 "relations": [
-"1vbwbyzms6hwz"
+"33ytzlahu63yi"
 ],
 "color": "gray",
 "line": "dashed",

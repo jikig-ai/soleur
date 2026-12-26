@@ -25,6 +25,10 @@ case "$-" in
   *x*) printf '[FATAL] refusing to load the credential HTTP helper under xtrace (see #7797)\n' >&2; exit 78 ;;
 esac
 
+# The infra-credentials loader's withheld DOPPLER_TOKEN_TF stand-in (#13626) has the dp.pt. shape on purpose. Every reader
+# of DOPPLER_TOKEN_TF compares with this one constant and refuses by name, instead of dying on an opaque Doppler 401.
+DTF_STANDIN='dp.pt.tierAplaceholderNotARealToken0000000000'
+
 # The pin table: API base -> the credentials that may be sent there. One row per vendor base.
 http_pinned_creds() { # <url>
   case "$1" in
@@ -53,7 +57,7 @@ http() {
   host="${host%%/*}"
   [[ "$want" == *" $cred "* ]] || die 1 "refused: $cred is never sent to $host"
   [ -n "${!cred:-}" ] || die 10 "no-credential ($cred)"
-  [ "${!cred}" != 'dp.pt.tierAplaceholderNotARealToken0000000000' ] \
+  [ "${!cred}" != "$DTF_STANDIN" ] \
     || die 10 "refused: $cred is the infra-credentials loader's withheld DOPPLER_TOKEN_TF stand-in (export the real token)"
   case "${!cred}" in
     *[[:space:][:cntrl:]\"\\]*) die 10 "refused: $cred cannot ride a quoted curl config line (whitespace, quote or backslash)" ;;

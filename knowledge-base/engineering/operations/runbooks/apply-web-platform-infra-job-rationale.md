@@ -1216,7 +1216,8 @@ If it finished and the job is not at `success`, do not enqueue: a destroy may be
   ack on a push path of that workflow, and read its run: it succeeds, or it stops at the destroy guard and shows what is
   pending (Sentry and rundevoo: already in the destroy check on the PR). If a skip token held a change back, the owner
   decides on that change first, because that apply releases it.
-- Never ack while a reboot-forcing update or a host retirement is pending. The exception below does not cover it.
+- Web-platform apply: never ack while a reboot-forcing update or a host retirement is on its drift list and not marked
+  "will not run". The exception below does not cover it.
 
 Only exception: the owner's go for your PR names every pending destroy, replacement and nested removal.
 

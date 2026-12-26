@@ -1,6 +1,6 @@
 ---
-last_updated: 2026-12-12
-last_reviewed: 2026-12-12
+last_updated: 2026-12-25
+last_reviewed: 2026-12-25
 review_cadence: weekly
 owner: CPO
 depends_on:
@@ -29,7 +29,7 @@ depends_on:
 | # | Theme | Rationale |
 |---|---|---|
 | **T1** | **Prove Segment B Takeover (Waves 0–2)** | Align canonical KB and `soleur.ai` to Segment B, remove `$49/$149/$499` BYOK tiers, ship `/api/apply` Beta Tester intake, and ship partner-mode in `app.soleur.ai` (`FR2b`) as the bridge to Figma V1. |
-| **T2** | **Clear Legal, Trust & Spend Gates (Wave 3)** | Legal **Gate A** before any design partner touches production (signed partner agreement, Art. 28 DPA, access/service boundaries). **Gate B / Paid Partner #2+**: Anthropic ZDR, Better Stack DPA (`#7529`), French-counsel MSA/ToS v3, MFA AAL2, real-time credit/cap ledger + kill switch, least-privilege customer GitHub App, pre-LLM redaction, off-hot-path WORM audit log, Takeover & Offboarding Runbook. |
+| **T2** | **Clear Legal, Trust & Spend Gates (Wave 3)** | Legal **Gate A** before any design partner touches production (signed partner agreement, Art. 28 DPA, access/service boundaries). **Gate B / Paid Partner #2+**: Anthropic ZDR, Better Stack DPA (`#7529`), French-counsel MSA/ToS v3, MFA AAL2, reservation-aware credit/spend-limit ledger + kill switch, least-privilege customer GitHub App, pre-LLM redaction, off-hot-path WORM audit log, Takeover & Offboarding Runbook. |
 | **T3** | **Cut Over to Figma V1 (Wave 4)** | Replace the 31-route CaaS UI with the Figma V1 6-destination founder architecture (`Home`, `CTO`, `Roadmap`, `To approve`, `Product`, `Settings`), WCAG 2.2 AA mobile-first PWA. |
 | **T4** | **Validate 3–5 Design Partners → Expand** | Convert 10–17 external readiness assessments into 3–5 true Segment B design partners passing the end-to-end acceptance test, validate direct unit economics at 100% credit redemption, then unlock Segment A and Phase 2+ CaaS. |
 
@@ -372,7 +372,7 @@ Before recruiting founders, the platform must handle multiple users signing up a
 
 - 3–5 true Segment B design partners (excluding Skouer and Network Sealant) pass the end-to-end takeover acceptance test
 - 0 unapproved consequential actions (hard requirement)
-- Wave 3 Paid Partner #2+ gates cleared (Anthropic ZDR, Better Stack DPA, French-counsel MSA/ToS v3 + Customer DPA, MFA AAL2, internal real-time credit/cap ledger + kill switch, least-privilege customer GitHub App, Takeover & Offboarding Runbook)
+- Wave 3 Paid Partner #2+ gates cleared (Anthropic ZDR, Better Stack DPA, French-counsel MSA/ToS v3 + Customer DPA, MFA AAL2, internal reservation-aware credit/spend-limit ledger + kill switch, least-privilege customer GitHub App, Takeover & Offboarding Runbook)
 - 3+ partners validate ongoing willingness to pay under the 3-part commercial model with measured direct COGS
 - Container isolation (`#9842` / `ADR-325`) triggered when concurrent tenants reach 5+
 
@@ -497,14 +497,14 @@ Work ruled out of this roadmap. Each line links an issue closed as not planned a
 
 ## Pricing
 
-**Model (Segment B):** No public prices during beta. Commercial terms are agreed per partner under three principles: (1) monthly AI CTO plan with bundled work, (2) capped metered engineering execution only after founder approval and never above the founder's monthly hard cap, and (3) third-party infrastructure billed directly to the founder or passed through at cost. The legacy `$49/$149/$499` BYOK tiers are retired from public positioning and migrate in Wave 3.
+**Model (Segment B):** No public prices during beta. Commercial terms are agreed per partner under three principles: (1) monthly AI CTO plan with bundled work, (2) approval-gated metered engineering execution only after founder approval, pausing new billable work once your monthly spending limit is reached until you approve raising it, and (3) third-party infrastructure billed directly in the founder's own accounts with zero pass-through billing from Soleur. Customer-BYOK exceptions under row `4.4a` (`#14404` PR D) are stop-new-requests accounts billed directly by the upstream model provider for all dispatched, in-flight, and late-reported usage. The legacy `$49/$149/$499` BYOK tiers are retired from public positioning and migrate in Wave 3.
 
 | Gate | Criteria | Status |
 |------|----------|--------|
 | Acceptance test proven | 3–5 true Segment B design partners pass the end-to-end takeover acceptance test | Not started |
 | Managed unit economics verified | Direct COGS (inference + sandbox + observability + retries + shadow-priced human hours) measured at 100% credit redemption (`finance/cost-model.md`) | Not started |
 | Willingness-to-pay validated | 3+ design partners convert to paid monthly terms under the 3-part model | Not started |
-| Spend governance live | Internal real-time credit/cap ledger, hard cap enforcement, and persistent kill switch deployed (Wave 3) | Not started |
+| Spend governance live | Internal reservation-aware credit/spend-limit ledger, reservation-aware stop-new-requests spend-limit enforcement (fail-closed on unknown exposure), and persistent kill switch deployed (Wave 3) | Not started |
 | Legal & tax gates cleared | French-counsel MSA/ToS v3, Customer DPA, Anthropic ZDR, and EU/US tax treatment confirmed (Wave 3) | Not started |
 
 Full analysis: `knowledge-base/product/pricing-strategy.md`.

@@ -155,7 +155,7 @@ on — a ship tweet must only be drafted for a feature confirmed live. Track it 
 a literal `true`/`false`; do NOT infer "verified" from "reached this line" (the
 warn-and-proceed branch also falls through to the next phase).
 
-**Second server (this repository).** `DEPLOY=success` and `served` cover one server each. Before the check below, or an app page in Phase 5 or 5.5, poll as for `find` (up to 90 min) until `completed`:
+**Second server (this repository).** `DEPLOY=success` and `served` cover one server each. Before the check below, or a production page in Phase 5 or 5.5, poll as for `find` (up to 90 min) until `completed`:
 
 ```bash
 gh run view <ARM-id> --json jobs --jq '.jobs[]|select(.name=="verify-peer-deploy")|.status+" "+.conclusion'

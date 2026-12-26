@@ -1,8 +1,9 @@
 # Render twin of tests/runner-stages.tftest.hcl (ADR-352 D14) for Terraform >= 1.11: override_during = plan
 # makes the mocked volume, tunnel and Access ids known at plan, so the cloud-init render, its 32,768-byte
 # base64gzip cap, the keyless/real render split and the DNS CNAME to the tunnel can be asserted. It sits
-# outside tests/ because the CI pin (1.10.5) rejects override_during in any file `terraform validate`
-# loads; apps/factory-orchestrator/infra/main.test.sh runs it with -test-directory=tests/tf-1.11.
+# in tests/tf-1.11/, one level below the test files `terraform validate` loads, because the CI pin (1.10.5)
+# rejects override_during in any of those; apps/factory-orchestrator/infra/main.test.sh runs it with
+# -test-directory=tests/tf-1.11.
 # Every value below is synthesized.
 
 mock_provider "cloudflare" {
