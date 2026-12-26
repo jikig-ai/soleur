@@ -16,9 +16,10 @@ The holds of #14503 apply to every task: no apply, no plan against real state, n
 
 ## 1. The set and Guard 1
 
-- [ ] 1.1 Rows first: Guard 1 rows 1 to 6 and Guard 2 rows 1 to 7 in `tests/runner-closed-sets.sh`; see them fail.
+- [ ] 1.1 Rows first: Guard 1 rows 1 to 6 and Guard 2 rows 1 to 8 in `tests/runner-closed-sets.sh`; see them fail.
 - [ ] 1.2 Both fixture builders emit the captured token fields.
 - [ ] 1.3 `runner-expected-sets.json`: `token-rotation`. `runner-access.tf`: the comment only.
+      `tests/runner-closed-sets.sh`: `want_sets`, the two-row pin, the literal rule for both attributes.
 - [ ] 1.4 `runner-plan-shape.sh`: version rule and header.
 - [ ] 1.5 Baseline loop derived from the JSON.
 
@@ -26,14 +27,14 @@ The holds of #14503 apply to every task: no apply, no plan against real state, n
 
 - [ ] 2.1 Rows first: three matrix rows, Guard 3 rows 1 to 9, the stub for `show -json` of the state.
 - [ ] 2.2 `runner-apply.sh`: header, `SETS`, `stage_check`, the DNS arm of `preflight`.
-- [ ] 2.3 `check_rotated_token` and its call; `secret=not_checked` in `cleanup`.
+- [ ] 2.3 `check_rotated_token`, called before the signal exit.
 
 ## 3. Items of #14501
 
 - [ ] 3.1 AS-19, with the header of `mint-runner-read-token.sh`.
 - [ ] 3.2 TDE-2, proved with a sandbox copy without `START`.
-- [ ] 3.3 SHIP-1, Guard 4 rows 1 to 4.
-- [ ] 3.4 SHIP-2: result file, file before stderr, PIPE ignored, closed-pipe row.
+- [ ] 3.3 SHIP-1, Guard 4 rows 1 to 5.
+- [ ] 3.4 SHIP-2: result file, file before stderr, `exit 141` before the apply, PIPE ignored from it on, the `no-status` text.
 - [ ] 3.5 SHIP-3: flag, comment, stub arguments and the `on_signal` hook.
 - [ ] 3.6 Raise the three case floors to the printed counts.
 
