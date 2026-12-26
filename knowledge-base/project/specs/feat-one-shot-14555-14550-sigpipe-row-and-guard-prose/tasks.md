@@ -35,12 +35,12 @@ Edit only the files the plan lists. Never edit `runner-scripts.test.sh`, `runner
 
 - [x] 3.1 Archived `tasks.md` 5.4 wording.
 - [x] 3.2 `preflight-discoverability-test.test.ts`, archive path in the 124 -> 125 comment.
-- [ ] 3.3 Lead only (`gh`): file the `memory-backstop.sh` tracking issue.
+- [x] 3.3 Lead only (`gh`): file the `memory-backstop.sh` tracking issue. (14768)
 
 ## Phase 4: Verification
 
 - [x] 4.1 Light local runs, each under `systemd-run --user --scope -p CPUQuota=200% -p MemoryMax=4G`: the two infra suites, `lint-guard-contract.test.sh`, `bun test plugins/soleur/test/review-tier-parity.test.ts`, shellcheck, `scripts/markdown-lint.sh` on the edited files.
-- [ ] 4.2 AC1 to AC8.
-- [ ] 4.3 PR body per AC9.
+- [x] 4.2 AC1 to AC8.
+- [x] 4.3 PR body per AC9.
 - [ ] 4.4 CI's required `test` check and the infra-validation jobs on the pushed head.
 - [ ] 4.5 After the merge: AC11.

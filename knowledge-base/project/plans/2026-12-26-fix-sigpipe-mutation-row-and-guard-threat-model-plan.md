@@ -340,15 +340,15 @@ Harness rows that must PASS: explicit path with the field present; sweep with th
 
 ## Acceptance Criteria
 
-- [ ] AC1 `bash apps/web-platform/infra/bastion-jump-log.test.sh` exits 0 and prints `bastion-jump-log: PASS`, with the Guard 1 rows and the two state rows present and `MIN_CASES` equal to 178 plus the rows added.
-- [ ] AC2 With today's `pipe_ok` put back, exactly the one-record and three-record rows fail. With today's recorder line put back, the static row fails (both RED seen before the fix).
-- [ ] AC3 `git grep -nE 'done *< */proc/[^ ]*status' -- '*.test.sh'` prints nothing (it prints two lines today).
-- [ ] AC4 `bash scripts/lint-guard-contract.test.sh` exits 0 with the Guard 2 rows, and `EXPECTED_MIN` equals 28 plus the rows added.
-- [ ] AC5 `python3 scripts/lint-guard-contract.py` exits 0 on the whole tree, and exits 0 when given this plan's path.
-- [ ] AC6 `python3 scripts/lint-skill-body-budget.py --base "$(git merge-base origin/main HEAD)"` exits 0, with at least 50 bytes free under the plan ceiling.
-- [ ] AC7 `grep -c '^\*\*Threat model\.\*\* <' plugins/soleur/skills/plan/references/plan-issue-templates.md` prints 3, and `grep -F '#13665' plugins/soleur/skills/plan/references/plan-sharp-edges.md | grep -cF '**Threat model.**'` prints 1.
-- [ ] AC8 `git diff --name-only origin/main...HEAD` lists none of `runner-scripts.test.sh`, `runner-apply.sh` and `expenses.md`.
-- [ ] AC9 The PR body has `Closes #14555`, `Closes #14550` and a line that is exactly `[skip-web-platform-apply]`. It says that the merge starts a release, why no endless writer was built, and that item 3 was already done.
+- [x] AC1 `bash apps/web-platform/infra/bastion-jump-log.test.sh` exits 0 and prints `bastion-jump-log: PASS`, with the Guard 1 rows and the two state rows present and `MIN_CASES` equal to 178 plus the rows added.
+- [x] AC2 With today's `pipe_ok` put back, exactly the one-record and three-record rows fail. With today's recorder line put back, the static row fails (both RED seen before the fix).
+- [x] AC3 `git grep -nE 'done *< */proc/[^ ]*status' -- '*.test.sh'` prints nothing (it prints two lines today).
+- [x] AC4 `bash scripts/lint-guard-contract.test.sh` exits 0 with the Guard 2 rows, and `EXPECTED_MIN` equals 28 plus the rows added.
+- [x] AC5 `python3 scripts/lint-guard-contract.py` exits 0 on the whole tree, and exits 0 when given this plan's path.
+- [x] AC6 `python3 scripts/lint-skill-body-budget.py --base "$(git merge-base origin/main HEAD)"` exits 0, with at least 50 bytes free under the plan ceiling.
+- [x] AC7 `grep -c '^\*\*Threat model\.\*\* <' plugins/soleur/skills/plan/references/plan-issue-templates.md` prints 3, and `grep -F '#13665' plugins/soleur/skills/plan/references/plan-sharp-edges.md | grep -cF '**Threat model.**'` prints 1.
+- [x] AC8 `git diff --name-only origin/main...HEAD` lists none of `runner-scripts.test.sh`, `runner-apply.sh` and `expenses.md`.
+- [x] AC9 The PR body has `Closes #14555`, `Closes #14550` and a line that is exactly `[skip-web-platform-apply]`. It says that the merge starts a release, why no endless writer was built, and that item 3 was already done.
 - [ ] AC10 CI's required `test` check and the infra-validation jobs pass on the pushed head.
 - [ ] AC11 After the merge, the `apply-web-platform-infra.yml` run for the merge commit shows its apply skipped by the kill switch.
 
