@@ -910,7 +910,7 @@ r=1
 [[ "$PLAN_RC" -eq 0 ]] \
   && ! has 'SOLEUR_BOOTSTRAP_UNKNOWN_STAGE' && ! has 'SOLEUR_BOOTSTRAP_STAGE_FAILED' \
   && has 'SOLEUR_BOOTSTRAP_IMPACT stage=relay-tierb-secret text=Copies the inngest-ci-flip-read' \
-  && has 'SOLEUR_BOOTSTRAP_ROLLBACK stage=relay-tierb-secret text=Revert the pull request that opted inngest_host_replace in (#12158 PR 2)' \
+  && has "SOLEUR_BOOTSTRAP_ROLLBACK stage=relay-tierb-secret text=Revert the pull request that opted inngest_host_replace in (#12158 PR 2), restore the secret's -target line in the same revert (Revert rule in infra-credential-tiers-8209.md)," \
   && [[ "$DIG" =~ ^[0-9a-f]{64}$ ]] \
   && [[ "$(grep -cF "\"event\":\"plan_value_hash\",\"plan_digest\":\"${DIG}\"," "$LEDGER")" -eq 1 ]] \
   && no_writes && r=0

@@ -1,6 +1,8 @@
 .terraform/
 terraform.tfstate
 terraform.tfstate.backup
+# Written when an apply cannot save the state; it holds every key of the state in cleartext (#12158).
+errored.tfstate
 terraform.tfvars
 *.tfvars
 *.tfvars.json
