@@ -15,6 +15,9 @@ requires_cpo_signoff: true
 
 # fix(approval): run the approved push from a private, complete object store
 
+> Where this plan differs from the ADR-309 addendum of 2026-12-26, the addendum is right. The review of PR #14725 changed several points
+> after this plan was written (rulings T39 to T59 and L5 to L7 in `decision-challenges.md`).
+
 ## Enhancement Summary
 
 **Deepened on:** 2026-12-26
@@ -29,7 +32,8 @@ What the reviews changed:
 3. The copy needs one pass instead of two, and the limits cover memory, objects and two pushes at once.
 4. The host's reap script changes in this PR, so the merge starts a second production write
    (`apply-deploy-pipeline-fix.yml`). See Operator Holds.
-5. Four limits stay open as issues: knowledge-base sync, a general Stop, the approver's role during the wait, and alerting.
+5. Four limits stay open as issues: knowledge-base sync, a general Stop, the approver's role during the wait, and alerting. The review
+   added three (#14749, #14750, #14751).
 
 ## Overview
 
@@ -214,7 +218,7 @@ All paths below are under `apps/web-platform/`. Rulings T1 to T38 and L1 to L4 a
 12. In a `finally`: remove the run directory, give back everything the run still holds, drop it from the registry. Each step runs even if
     the one before it throws, and giving back twice does no harm.
 
-Steps 3 to 9 share one deadline of 240 s. A run that is ended stops at once in steps 2 to 10. A push that has started is never cut off
+Steps 3 to 9 share one deadline of 240 s. A run that is ended stops at once in steps 2 to 10. No end event cuts off a push that has started
 by an end event, because its outcome would be unknown; the abort signal never reaches the push child. This order applies to the sealed
 form only. The legacy form keeps its order and gets no new bound.
 
@@ -303,8 +307,8 @@ conversation and workspace are fields that end events match on. One event ends e
 - Every end event passes a closed cause: `stop`, `session_end` (with the close reason), `account_erased`, `member_change`,
   `repo_disconnected`, `workspace_erased`, `lease_lost` or `shutdown`. The first one wins. It goes into the log line as `ended_by` with the
   `phase`, and into the event.
-- An ended run throws `ApprovedPushEndedError`, which wins over every other reason. The tool answers `APPROVAL_ABORTED_SPENT_DENY` and
-  reports `consumedAborted` once with `path: "handler"`.
+- An ended run throws `ApprovedPushEndedError`, which wins over every other reason. The tool says that the push was stopped before it
+  started and, when the user can recognise it, why (T46). It reports `consumedAborted` once with `path: "handler"` and no id.
 - The registry is per process. An event handled on another host reaches the run only through the repository check in step 9, which
   also checks membership.
 - Known limit: the approver's Owner role is checked when the approval is consumed, as today. This change lengthens the time between
@@ -325,17 +329,18 @@ One place reports refusals, as today (`cc-push / isolated-dir-refused`, closed `
 
 | Reason | New | What the Owner should be told to do |
 |---|---|---|
-| `git_dir_not_plain`, `object_store_redirect`, `shallow_invalid`, `sha_invalid`, `commit_absent` | no | Today's "not available" text |
-| `object_closure_incomplete` | yes | Fetch the current branch from GitHub, commit the changes again on top of it, ask for a new approval |
+| `sha_invalid`, `commit_absent` | no | Today's "not available" text |
+| `git_dir_not_plain`, `object_store_redirect`, `shallow_invalid` | no; new text (T47) | The git directory is in a form the server cannot push from. Trying again will not help, contact support |
+| `object_closure_incomplete` | yes | `git fetch --refetch origin <branch>`, commit the changes again on top of it, ask for a new approval. If it is refused again, contact support (T45) |
 | `object_store_too_large` | no; now also for bytes | Names the limits. `git gc` can help with the number of files. If the repository itself is larger, trying again will not help |
 | `disk_reserve` | yes | The server is short of space. Try again later |
 | `prepare_timeout`, stage `queue` | yes | The server is busy with other pushes. Try again in a few minutes |
 | `prepare_timeout`, stage `copy`, `commit`, `import` or `closure`, with any one limit more than half used | yes | The repository is too large for this. Trying again will not help |
 | `prepare_timeout`, any other case | yes | Preparation took too long. Try once more, then contact support |
 | `object_import_failed`, `setup_failed`, `env_path_unsafe` | first is new | A problem on the server. Try once more, then contact support |
-| `repo_changed` | yes | The connected repository changed after the approval. Check the connection, then ask again |
+| `repo_changed` | yes | The connected repository changed. No new approval in this conversation; check the connection and start a new one (T44) |
 | `repo_unverified` | yes | The connection could not be confirmed. Try again in a few minutes |
-| `mint_failed` (push class, not a refusal reason) | yes | GitHub access failed. Try again in a few minutes |
+| `mint_failed` (push class, not a refusal reason) | yes | GitHub access failed. Try again in a few minutes. `http_403` and `http_404`: check the GitHub connection first. `http_401`: a problem on the server (T43) |
 
 - Every failure before the push child starts ends with a new sentence: nothing was pushed, the approval is spent although the card
   still says it was released, tell the user in plain words, another push needs a new approval.
@@ -416,6 +421,11 @@ Other ways this can hurt one user, each with its answer in this plan:
 - The Owner is sent to GitHub to look for a push that never started: the new ending (AC10).
 - The Owner's repository can never be pushed and each try costs an approval: the size text says that trying again will not help.
 - The Owner locks the phone after approving: the push continues (AC9).
+- A release or restart in the up to 10 minutes before the push starts: nothing is pushed and the approval is spent. The chat may get no
+  message; the log line with outcome `shutdown` is the record. Accepted under "Risks & Mitigations".
+- Two pushes of other users hold both places, or their copies hold the free space: the Owner is told that the server is busy or short of
+  space and can try again later (`prepare_timeout` in the queue, `disk_reserve`; T24, T34).
+- GitHub does not give the server access: nothing is pushed, and the text says whether waiting or the connection settings help (T43).
 
 What gets worse, stated plainly: a workspace with more than 2 GiB of objects, or a volume with little free space, can push today and
 would be refused. A push from the largest known repository takes about 15 to 20 s longer. The worst case is 12 minutes: 300 s of
@@ -458,7 +468,7 @@ failure_modes:
     detection: "layer 2, Sentry event approval-consumed-aborted with ended_by and phase, and the line with outcome ended or shutdown; layer 3, Vector to Better Stack for the line"
     alert_route: "Sentry web-platform issue stream"
   - mode: "a directory is left behind"
-    detection: "layer 2, Sentry event isolated-dir-dispose-failed at once; approved-push-reaper-pass with errors or held_stale later; layer 3, Vector to Better Stack for the line"
+    detection: "layer 2, Sentry event isolated-dir-dispose-failed when a push cannot remove its own directory (a removal that a shutdown cuts off is left to the reaper); approved-push-reaper-pass with errors or held_stale later; layer 3, Vector to Better Stack for the line"
     alert_route: "Sentry web-platform issue stream"
   - mode: "account erasure cannot remove a run directory"
     detection: "layer 2, Sentry event the existing op workspace-tree-erasure with the label approved-push, which has an alert rule; layer 3, Vector to Better Stack for the line"
@@ -542,23 +552,8 @@ This is an internal review of draft material, not legal advice.
 
 ### Register text
 
-Fill in the PR number, and check every figure against the merged code (AC18).
-
-> **[2026-12-26 AMENDMENT (#14597, PR #14725 — fires on the merge of PR #14725; void if unmerged): short-lived private copy for an
-> approved push.** **(b)** Within PA-2's purpose: deliver the push that the workspace Owner approved to the Owner's own connected GitHub
-> repository (lawful basis as PA-2). **(c)** Workspace owners and members, and any person named in the repository's content or commit
-> metadata. The copy holds repository objects already present in the workspace; no new category. Its directory,
-> `<raw WORKTREE_ROOT>/.soleur-push/run-<workspaceId>-<uuid>`, carries the workspace id. **(d)/(e)** No new recipient, processor or
-> transfer (Hetzner `hel1`, as PA-2). **(f)** Removed when the push ends, normally within seconds and at most about 12 minutes. A copy
-> left by a process that stopped early is removed by a sweep that runs at server start and every 15 minutes, once older than 30
-> minutes, on the same storage generation; by the erasure of that workspace on that host (`reapWorkspaceTenantArtifacts`); or with its
-> generation at a redeploy. A generation that a redeploy retains loses this directory in the same pass, on the same terms as
-> `.dsar-export-*` in the 2026-12-11 amendment, including its exceptions for a failed delete or listing. Removal does not overwrite freed
-> blocks. **(g)** Directory `0700`, outside every workspace tree, on the LUKS volume described in the PA-2 (g) marker of 2026-12-08,
-> subject to the `#8624` qualification. The log lines of a push (size bucket, stage durations, outcome) carry no id, path or commit.
-> **(h)** Not in the self-serve export: it duplicates workspace content and is transient. **Re-open triggers:** the copy moves off
-> `WORKTREE_ROOT`; it is kept after the push for any purpose; anything other than the approved push reads it; the log line gains an
-> identifier.]
+The text is in `knowledge-base/legal/article-30-register.md` under PA-2, "2026-12-26 AMENDMENT (#14597, PR #14725". The copy that stood here
+was removed when rulings L5 to L7 changed it.
 
 The sweep sentence differs from the CLO's draft, which described a removal at every server start. T30 changed that rule to age only.
 
@@ -667,12 +662,40 @@ Env = `git-auth-hardened-env.test.ts`, Push = `push-branch-hardened.test.ts`, Ru
 | APE8 | a new run starts after SIGTERM | `server-index-boot-pin-line.test.ts` | RED |
 | APE9 | a member event ends another member's run | `abort-workspace-member-sessions.test.ts` | RED |
 
+The review of PR #14725 added these rows:
+
+| # | Mutation | Killed in | Expected |
+|---|---|---|---|
+| APS34 | `push.git` names the workspace store as an alternate after the seal | Store | RED |
+| APS35 | the process-wide place is not given back after the seal | Push | RED |
+| APS36 | the server's own paths are not checked | Store | RED |
+| APS37 | `.git` opens by joined path | Copy (hook) | RED |
+| APS38 | a second caller of `pushBranch` | `census-git-push-sites.test.ts` | RED |
+| APS39 | a second maker of a sealed handle | Store | RED |
+| APS40 | a full disk during the import reads as a server problem | Store | RED |
+| APS41 | the children are not first to go when memory runs out | Store | RED |
+| APS42 | small files never reach a free-space check | Copy | RED |
+| APS43 | the first import child is left waiting when the second cannot start | Store | RED |
+| APS44 | the preparation deadline runs into the token request | Push | RED |
+| APS45 | a shutdown replaces the first cause of an ended run | Push | RED |
+| APS46 | an unusable git directory reads as an absent commit | Push | RED |
+| APS47 | the dispatcher answers "current" without reading the connection | `cc-dispatcher-real-factory.test.ts` | RED |
+| APS48 | the end event carries the workspace id | `github-tools-push-grant.test.ts` | RED |
+| APS49 | a run directory is removed inside the server process | `approved-push-remove.test.ts` | RED |
+| APS50 | a refusal by GitHub reads as "try again" | Push | RED |
+| APS51 | refused input is not reported | Push | RED |
+| APS52 | the process exits before the directories are gone | `server-index-boot-pin-line.test.ts` | RED |
+| APE10 | a role change does not end the run | `member-rpc-caller-override-wrapper.test.ts` | RED |
+| APE11 | the removal of a member does not end the run | `member-rpc-caller-override-wrapper.test.ts` | RED |
+| APE12 | an ownership transfer does not end the run | `transfer-ownership-wrapper.test.ts` | RED |
+
 The battery already stops when its own total differs from the declared one, so the guard on the guard exists.
 
 ### Guard 2 — no private copy outlives its use by more than the stated time
 
-**Property.** Every `run-*` directory is removed at the end of its push. If the process stopped early, it is removed within 45 minutes by the
-reaper of the same container, at the redeploy by the host reap, or by the erasure of its workspace, whichever is first. The reaper skips a
+**Property.** Every `run-*` directory under `approvedPushRoot()` is removed at the end of its push. If the process stopped early, it is removed within 45 minutes by the
+reaper of the same container, at the redeploy by the host reap, or by the erasure of its workspace, whichever is first. Exception: a copy in an earlier storage
+generation whose redeploy failed (#14749). The reaper skips a
 directory that a live run holds; shutdown and erasure end the run first and then remove. No removal follows a link.
 
 **Assembly.** One root (`approvedPushRoot()`) and one name builder, used by the writer and by every remover: the `finally`, the reaper, the
@@ -691,7 +714,8 @@ SIGTERM block, `reapWorkspaceTenantArtifacts`, and `reap_worktrees_generations` 
 | APR6 | the erasure hook is not called for account erasure | Erasure | RED |
 | APR7 | erasure removes the directory without ending the run first | Erasure | RED |
 | APR8 | a new run may start while its workspace is being erased | Runs | RED |
-| APR9 | `.soleur-push` is dropped from the `probe_failed` case of the host reap | `ci-deploy-marker-literal-parity.test.ts` | RED |
+| APR9 | `.soleur-push` is dropped from one case of the host reap (the row edits `marked`; the parity test compares all of them) | `ci-deploy-marker-literal-parity.test.ts` | RED |
+| APR10 | erasure skips a copy that failed erasures set aside twice | Erasure | RED |
 
 Reaper = `approved-push-reaper.test.ts`, Erasure = `workspace-tenant-artifacts-reap.test.ts`. The battery runs only vitest files, so the behaviour
 of the host reap itself is tested outside it, in `worktrees-luks-deploy.test.sh` (fixture 7i).
@@ -998,7 +1022,7 @@ chat changes. The flow analysis found 19 gaps; they are closed in sections 1 to 
   the raw nor the resolved workspace path, and `GIT_ALTERNATE_OBJECT_DIRECTORIES` is not set.
 - [ ] AC4. An object whose bytes do not match its name, and a referenced object that is missing, each end in the exact
   reason (`object_import_failed` or `object_closure_incomplete`). No token is minted and the remote receives no byte. The same fixture without
-  the damage pushes.
+  the damage pushes. One exception (T10, T28): a parent missing behind the recorded shallow boundary is refused by the remote.
 - [ ] AC5. These still push: shallow clone with loose commits, fully packed store, remote moved ahead of the clone, unreachable leftovers, a
   100 MB file stored as a delta, and one repack at each of the three points of the copy, also when no ref points to the approved commit.
 - [ ] AC6. Limits, each with a lowered value from the test: bytes, entries, objects, free space, memory, and the one deadline ending in each
@@ -1009,9 +1033,8 @@ chat changes. The flow analysis found 19 gaps; they are closed in sections 1 to 
   that is ended leaves the queue at once; a child that never exits and a removal that throws do not cost a place.
 - [ ] AC8. After success, a failed push, a failed mint, every refusal and every end event, no `run-*` directory remains and no descriptor into
   the workspace or the run directory is open.
-- [ ] AC9. For each end event in section 5, started from the real event: no token is minted, and the agent gets
-  `APPROVAL_ABORTED_SPENT_DENY` with exactly one `consumedAborted` event
-  that names the cause. An end event during the token request stops the push too. Two runs with the same three ids are both ended. A lost connection and a normal lease release do not end the run. An
+- [ ] AC9. For each end event in section 5, started from the real event: no token is minted, and the agent is told that the push was stopped before
+  it started, with exactly one `consumedAborted` event that names the cause and carries no id (amended by T46). An end event during the token request stops the push too. Two runs with the same three ids are both ended. A lost connection and a normal lease release do not end the run. An
   end event after the push has started does not end the push.
 - [ ] AC10. One assertion per reason: every failure before the push child starts says that nothing was pushed and names the next step.
   "May or may not have been pushed" appears only after the child has started. Following the `object_closure_incomplete` remedy works.
@@ -1030,7 +1053,7 @@ chat changes. The flow analysis found 19 gaps; they are closed in sections 1 to 
 - [ ] AC18. ADR-309 has the dated addendum with the Phase 0 results and the pointers; ADR-338 has its pointer; the C4 sentence and its JSON
   are updated; the Article 30 amendment is in place and each figure in it matches the code.
 - [ ] AC19. The wording leftovers of comment 8068206766 are fixed, all three groups.
-- [ ] AC20. The four follow-up issues exist and are linked in the PR body.
+- [ ] AC20. The four follow-up issues of this plan and the three from the review (#14749, #14750, #14751) exist and are linked in the PR body.
 - [ ] AC21. Against the merge base, the PR has no file under `supabase/migrations/`, no `.tf` file, no new environment variable, and under
   `infra/` only `ci-deploy.sh` and `worktrees-luks-deploy.test.sh`.
 <!-- lint-infra-ignore start: describes an automatic CI apply that the merge starts; prescribes no human step -->

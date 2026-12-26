@@ -7,7 +7,7 @@
 
 run_health_dir: .soleur/runs/feat-one-shot-14597-push-object-isolation-20261226T090333Z
 
-cto_spawns=0 (main context; the planning subagent made its own)
+cto_spawns=1 (main context, review of PR #14725: T39 to T59; the planning subagent made its own)
 
 ### Errors
 - The run started from the belief that the approval-queue flag is off in production; the repository records it as on (ADR-309, addendum 2026-11-09). Production was not queried.

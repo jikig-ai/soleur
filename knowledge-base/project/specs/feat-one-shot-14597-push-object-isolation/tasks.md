@@ -59,6 +59,7 @@ The plan is authoritative; this list only orders the work. Stop before the merge
 - [x] 6.4 Module headers
 - [x] 6.5 Wording leftovers of comment 8068206766 (three groups)
 - [x] 6.6 File the four follow-up issues and link them in the PR body
+- [x] 6.7 Review of PR #14725: rulings T39 to T59 and L5 to L7 in code, tests, battery and records; issues #14749, #14750, #14751
 
 ## 7. Stop
 
