@@ -352,8 +352,8 @@ describe.skipIf(!HAS_PROC_FD)("pushBranch, approved form", () => {
       [
         "object_closure_incomplete",
         "push:128",
-        // Whole, as a literal: an agent carries it out, and `approved-push-store-real-git.test.ts` proves exactly these steps.
-        "To fix it, run git fetch --refetch --no-filter origin <branch>. Use the branch you are pushing to if it is already on GitHub, otherwise the branch the work is based on. Then commit the uncommitted changes that belong to the work, and move your commits onto FETCH_HEAD with git rebase --autostash or git cherry-pick, not with git reset. If that stops on a conflict that you cannot resolve, undo it with --abort. Compare the result with the former commit, and ask the user whether to request a new approval. If one of these steps fails, or if the push is refused again for this reason, do not ask for another approval. Tell the user what failed, and to contact support.",
+        // Whole, as a literal: an agent carries it out, and `approved-push-store-real-git.test.ts` runs its two commands.
+        "The workspace repository does not hold everything the approved commit refers to, so this commit cannot be pushed. To fix it, run git fetch --refetch --no-filter origin <branch>. Use the branch you are pushing to if it is already on GitHub, otherwise the branch the work is based on. Then run git fsck --no-dangling. If both succeed, leave the commits as they are and ask the user whether to request a new approval. If one of them fails, or if the push is refused again for this reason, do not ask for another approval, and do not commit, switch branches, rebase or reset: a file in the workspace may be the only copy of the missing content. Tell the user what failed, and to contact support.",
       ],
       ["object_store_too_large", undefined, /\(2 GB, 250,000 files or [\d,]+ objects in its git store\).*git gc.*trying again will not help/],
       ["disk_reserve", "ENOSPC", /short of disk space.*try again later/],
@@ -366,7 +366,8 @@ describe.skipIf(!HAS_PROC_FD)("pushBranch, approved form", () => {
       };
       const err = await caught();
       expect(err.name).toBe("ApprovedPushNotStartedError");
-      expect(err.message).toMatch(text);
+      if (typeof text === "string") expect(err.message).toBe(text);
+      else expect(err.message).toMatch(text);
       expect(err.message).not.toContain(fx.base);
       expect(reports()).toEqual([refusedReport(reason, detail ? { detail } : {})]);
       expect(authCalls()).toHaveLength(0);

@@ -331,7 +331,7 @@ One place reports refusals, as today (`cc-push / isolated-dir-refused`, closed `
 |---|---|---|
 | `sha_invalid`, `commit_absent` | no | Today's "not available" text |
 | `git_dir_not_plain`, `object_store_redirect`, `shallow_invalid` | no; new text (T47) | The git directory is in a form the server cannot push from. Trying again will not help, contact support |
-| `object_closure_incomplete` | yes | `git fetch --refetch --no-filter origin <branch>` for the branch being pushed if it is already on GitHub, otherwise for the branch the work is based on; then commit the uncommitted changes that belong to the work (git may refuse a commit before the fetch), move the commits onto `FETCH_HEAD` with `git rebase --autostash` or `git cherry-pick`, not with `git reset` (`--abort` after a conflict that cannot be resolved), compare the result with the former commit, and ask the user whether to request a new approval. If a step fails, or the push is refused again, no further approval: support (T45, T61) |
+| `object_closure_incomplete` | yes | `git fetch --refetch --no-filter origin <branch>` for the branch being pushed if it is already on GitHub, otherwise for the branch the work is based on; then `git fsck --no-dangling`. If both succeed, the commits stay as they are, and the agent asks the user whether to request a new approval. If one fails, or the push is refused again, no further approval, and no commit, branch switch, rebase or reset, because a file in the workspace may be the only copy of the missing content: support (T45, T61) |
 | `object_store_too_large` | no; now also for bytes | Names the limits. `git gc` can help with the number of files. If the repository itself is larger, trying again will not help |
 | `disk_reserve` | yes | The server is short of space. Try again later |
 | `prepare_timeout`, stage `queue` | yes | The server is busy with other pushes. Try again in a few minutes |
@@ -432,8 +432,8 @@ Other ways this can hurt one user, each with its answer in this plan:
 - Every other end event (a session end, a member change, a disconnected repository, a lost lease) and every other refusal, also the ones
   that no new approval cures (missing content, an unusable git directory, a changed repository), also spends the approval without a push:
   the text names the reason when the user can recognise it, and the next step (the tables in sections 5 and 7).
-- The advice for missing content rewrites commits that GitHub already has, and the next approval ends in a rejected push: the text names
-  the pushed branch first, so commits on GitHub keep their ids. A real-git test covers it.
+- The advice for missing content costs the Owner work or another approval: it only fetches and checks, and never moves a commit. When
+  GitHub does not have the content either, it says to leave the workspace alone. Real-git tests cover both.
 - The Owner approves a card for a protected branch or a forced push: it is refused as `input_invalid` after the approval, as before this
   change, and the text says why.
 - The session ends after the approval is used and before the tool runs: the approval is spent and nothing is pushed, as before this
