@@ -5,7 +5,7 @@ category: security-issues
 module: egress-injector-watch
 tags: [grype, advisories, cve-scan, jq, fail-open, watchers, review-guards]
 related_issues: [14436, 13946, 11637]
-related_prs: [14769, 14744]
+related_prs: [14769]
 ---
 
 # Learning: A watcher that counts must show what it read, and that it could read it
@@ -20,7 +20,7 @@ so no release met the bar and the move was held.
 ## Solution
 
 - An advisory is closed only when every entry names one plain `X.Y.Z` fix version, our pin is at or above it, and every
-  range bound can be read. Everything else is open.
+  range bound can be read and sits below that version (a strict `<` bound may equal it). Everything else is open.
 - The scan report must name its operating system. Without a name Grype leaves out that system's advisories and the counts
   come out too low, with exit 0. The check now stops with `status=distro_unknown`.
 - Every row must land in exactly one severity and one origin, and the total is taken straight from the report. A row that
@@ -43,7 +43,7 @@ own strict rule. Here "withdrawn" first accepted any value, then any text that s
 2. **A report with no operating system name read as clean** in the first implementation. Recovery: found by review, fixed
    with `distro_unknown` and three cases. **Prevention:** for each scanner, add one test with a valid report that says it
    could not identify its subject.
-3. **Seven test gaps in the first suite**, although it caught all 38 of its first mutations. Recovery: 277
+3. **Eleven test gaps in the first suite (seven rated P2)**, although it caught all 38 of its first mutations. Recovery: 277
    assertions and 71 mutations. **Prevention:** include mutations that add an output field, add an extra call, or put a
    filter in front of the counter, not only ones that edit the rule.
 4. **A reviewer's suggested pattern was used without testing its edge.** It checks only the start of the date. Recovery:
