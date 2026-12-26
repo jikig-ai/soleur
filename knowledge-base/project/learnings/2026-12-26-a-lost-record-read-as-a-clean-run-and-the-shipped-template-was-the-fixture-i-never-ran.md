@@ -54,8 +54,9 @@ Two defects in one PR, in two test tools:
    recorded in the PR's session state. **Prevention:** record a measurement in the commit that first cites it.
 5. **A backtick fence inside a single-quoted `printf` gave a scan finding (SC2016) only after the push.** Recovery: a tilde fence and
    a second push. **Prevention:** run the review scan gate on the changed files before the push.
-6. **An advisory check, `lint-bot-statuses`, was red on every push and nobody named it.** Two record lines quote the hold of issue
-   #14503, and the lint reads them as steps for a person. Recovery: ignore markers around the quote.
+6. **An advisory check, `lint-bot-statuses`, was red on every push and nobody named it.** The lint read two record lines as steps for
+   a person: one quoted the hold of issue #14503, the other said the infra run is skipped. Recovery: ignore markers around the first
+   (error 11 came from those) and new wording for the second.
    **Prevention:** a draft has red checks by design, so list the red checks by name after each push and explain each one. For a quoted
    hold, run `python3 scripts/lint-infra-no-human-steps.py --changed --base origin/main` before the first push.
 7. **`MIN_CASES` written as arithmetic turned `guard-vacuity-floor.test.sh` red.** Recovery: a literal, with skipped cases counted.

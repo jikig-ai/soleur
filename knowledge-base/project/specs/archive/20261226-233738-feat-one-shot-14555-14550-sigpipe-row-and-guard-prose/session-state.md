@@ -121,7 +121,7 @@ Verdict 0 P1, 0 P2, 5 P3. Round 2's other findings check out as closed. The comm
 | V-4: the PR body said 3 of 8 new rows were red first; it is 4 of 8 | PR body corrected |
 | V-5: a `<...>` with `<` or `>` inside still passes, so SEC-12 closed only in part | tracked in #14771 as a residual |
 
-The seat could not check row T3 against the CTO reply; the lead compared it with the transcript entry of 21:01:47 UTC, word for word. `lint-bot-statuses` (advisory) was red on every push so far because two record lines quote the operator hold; the lead missed it until this pass.
+The seat could not check row T3 against the CTO reply; the lead compared it with the transcript entry of 21:01:47 UTC, word for word. `lint-bot-statuses` (advisory) was red on every push so far because of two record lines: one here quotes the operator hold, and one in decision-challenges.md mentioned the skipped infra run. The lead missed it until this pass.
 
 ## Measurement: lost SigIgn reads (#14555)
 
