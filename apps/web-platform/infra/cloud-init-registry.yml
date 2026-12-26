@@ -2487,14 +2487,22 @@ runcmd:
           [ "$_bk_rc" -eq 2 ] || { echo "[zot] SOLEUR_ZOT_DISK resize_ok=false reason=blkid-empty-rc0 dev=$DEV rc=$_bk_rc — refusing to luksFormat when blkid returned rc=0 with empty TYPE" >&2; exit 1; }
           _il_rc=0; cryptsetup isLuks "$DEV" 2>/dev/null || _il_rc=$?
           [ "$_il_rc" -eq 1 ] || { echo "[zot] SOLEUR_ZOT_DISK resize_ok=false reason=blkid-isLuks-mismatch dev=$DEV isluks_rc=$_il_rc — refusing to luksFormat unless cryptsetup isLuks confirms rc=1" >&2; exit 1; }
-          printf '%s' "$REGISTRY_LUKS_KEY" | cryptsetup luksFormat --batch-mode --type luks2 --cipher aes-xts-plain64 --key-size 512 --key-file - "$DEV" || { echo "[zot] SOLEUR_ZOT_DISK resize_ok=false reason=luksFormat-failed dev=$DEV" >&2; exit 1; }
+          if ! printf '%s' "$REGISTRY_LUKS_KEY" | cryptsetup luksFormat --batch-mode --type luks2 --cipher aes-xts-plain64 --key-size 512 --key-file - "$DEV"
+          then
+            echo "[zot] SOLEUR_ZOT_DISK resize_ok=false reason=luksFormat-failed dev=$DEV" >&2; exit 1
+          fi
           _luks_created_now=1
           ;;
         crypto_LUKS) : ;; # already LUKS — skip format (idempotent re-provision), luksOpen below
         *)           echo "[zot] SOLEUR_ZOT_DISK resize_ok=false reason=refusing-non-luks-device dev=$DEV TYPE=$TYPE — expected empty (fresh raw) or crypto_LUKS; a plaintext volume must be recut, not wiped (ADR-096)" >&2; exit 1 ;;
       esac
       # Open the mapper if closed, then lay/reuse the ext4 fs INSIDE it (never mkfs over an existing LUKS volume).
-      [ -e /dev/mapper/registry ] || printf '%s' "$REGISTRY_LUKS_KEY" | cryptsetup luksOpen --key-file - "$DEV" registry || { echo "[zot] SOLEUR_ZOT_DISK resize_ok=false reason=luksOpen-failed dev=$DEV" >&2; exit 1; }
+      if [ ! -e /dev/mapper/registry ]; then
+        if ! printf '%s' "$REGISTRY_LUKS_KEY" | cryptsetup luksOpen --key-file - "$DEV" registry
+        then
+          echo "[zot] SOLEUR_ZOT_DISK resize_ok=false reason=luksOpen-failed dev=$DEV" >&2; exit 1
+        fi
+      fi
       _mk_rc=0; blkid /dev/mapper/registry >/dev/null 2>&1 || _mk_rc=$?
       if [ "$_mk_rc" -eq 0 ]; then
         : # existing filesystem inside mapper

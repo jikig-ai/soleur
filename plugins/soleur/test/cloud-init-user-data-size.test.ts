@@ -322,8 +322,8 @@ const GIT_DATA_FLOOR = 20_000;
 // registry-userdata-budget job is the check.
 // (#13777, 2026-12-26) 21_600 -> 22_800. Adding ML-KEM-first hybrid-PQ KexAlgorithms to
 // /etc/ssh/sshd_config.d/01-hardening.conf, sshd -t + ssh.service reload, explicit cron package,
-// Before=var-lib-zot.mount, and fail-closed blkid/isLuks/mkfs guards measures 22,356 B stored by
-// registry-userdata-budget.sh (10,412 B headroom under HETZNER_CAP). Keeps 444 B of slack per the
+// Before=var-lib-zot.mount, and fail-closed blkid/isLuks/mkfs guards measures 22,380 B stored by
+// registry-userdata-budget.sh (10,388 B headroom under HETZNER_CAP). Keeps 420 B of slack per the
 // #8714/#9373 precedent while preserving the 8,000 B headroom POLICY (24,767 B cap; 1,967 B runway
 // remains before any structural shrink is required).
 const REGISTRY_GZIP_BUDGET = 22_800;
