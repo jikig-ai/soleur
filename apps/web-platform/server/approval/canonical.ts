@@ -42,7 +42,9 @@
  * names are unchanged.
  */
 
-import { createHash, createHmac } from "node:crypto";
+import { createHmac } from "node:crypto";
+// Its own line: row G1-K3 of approval-guard1-mutation.test.sh edits the exact text of the line above.
+import { createHash as bodyDigest } from "node:crypto";
 import { z } from "zod/v4";
 import { isUuid } from "@/lib/is-uuid";
 // The one sanctioned import of the credential broker from server/approval/ (#11637): the import-free inject-host tuple.
@@ -434,7 +436,7 @@ export function isVendRestEndpoint(method: string, path: string, repository: str
 function isVendRestWrite(f: { method: string; path: string; repository: string; body: string; body_sha256: string }): boolean {
   const template = vendRestTemplate(f.method, f.path, f.repository);
   if (template === null || Buffer.byteLength(f.body, "utf8") > VEND_REST_BODY_CAP_BYTES) return false;
-  if (createHash("sha256").update(f.body, "utf8").digest("hex") !== f.body_sha256) return false;
+  if (bodyDigest("sha256").update(f.body, "utf8").digest("hex") !== f.body_sha256) return false;
   return parseVendRestBody(template, f.body) !== null;
 }
 
