@@ -766,30 +766,30 @@ the branch that applies the reviewed plan, before the signal exit.
 
 ### Pre-merge (PR)
 
-- [ ] AC1. `runner-expected-sets.json` holds `token-rotation` with exactly the two update rows, and Guard 1 rows 1 to 6 and
+- [x] AC1. `runner-expected-sets.json` holds `token-rotation` with exactly the two update rows, and Guard 1 rows 1 to 6 and
       Guard 2 rows 1 to 8 behave as the matrices say in `main.test.sh`.
-- [ ] AC2. `runner-access.tf` sets neither `client_secret_version` nor `previous_client_secret_expires_at`; its comment
+- [x] AC2. `runner-access.tf` sets neither `client_secret_version` nor `previous_client_secret_expires_at`; its comment
       names both and the procedure.
-- [ ] AC3. `runner-apply.sh token-rotation` is refused at stage `none` and planned at `access`, `host` and `tunnel_up`
+- [x] AC3. `runner-apply.sh token-rotation` is refused at stage `none` and planned at `access`, `host` and `tunnel_up`
       with exactly the credentials of its matrix rows.
-- [ ] AC4. Guard 3 rows 1 to 9 behave as stated, and no fixture secret appears in any output or result file.
-- [ ] AC5. AS-19: the `pending=` text and the `cleanup` text carry `--since` with the apply start (`since_ok` rows). The text
+- [x] AC4. Guard 3 rows 1 to 9 behave as stated, and no fixture secret appears in any output or result file.
+- [x] AC5. AS-19: the `pending=` text and the `cleanup` text carry `--since` with the apply start (`since_ok` rows). The text
       "this set minted none" is exempt: its run has no start time of the host that holds the token.
-- [ ] AC6. TDE-2: the changed row goes red when `START="$(utc_now)"` is deleted from a sandbox copy, and the number of
+- [x] AC6. TDE-2: the changed row goes red when `START="$(utc_now)"` is deleted from a sandbox copy, and the number of
       rows that it contributes is unchanged.
-- [ ] AC7. SHIP-1: Guard 4 rows 1 to 5 behave as stated; rows 1 to 3 revoke the new slug.
-- [ ] AC8. SHIP-2: the result-file rows of Phase 3 item 4 pass, the closed-pipe row included.
-- [ ] AC9. SHIP-3: the apply call carries `-lock-timeout=5m` before the plan path, with the comment on `use_lockfile`.
-- [ ] AC10. The purge tests of Phase 4 item 1 pass, and `build-worker.ts --check` exits 0 on the committed bundle.
-- [ ] AC11. Each of these prints a count of at least 1: `grep -cF 'is not covered: compare'` on ADR-352 (V-1);
+- [x] AC7. SHIP-1: Guard 4 rows 1 to 5 behave as stated; rows 1 to 3 revoke the new slug.
+- [x] AC8. SHIP-2: the result-file rows of Phase 3 item 4 pass, the closed-pipe row included.
+- [x] AC9. SHIP-3: the apply call carries `-lock-timeout=5m` before the plan path, with the comment on `use_lockfile`.
+- [x] AC10. The purge tests of Phase 4 item 1 pass, and `build-worker.ts --check` exits 0 on the committed bundle.
+- [x] AC11. Each of these prints a count of at least 1: `grep -cF 'is not covered: compare'` on ADR-352 (V-1);
       `grep -cF 'storedResult'` on the header block of `runner-purge-workflow.ts` (V-2); `grep -cF 'tenant-staging-dr-'` on
       §6 of the cutover runbook (V-3).
-- [ ] AC12. In the section "Factory runner token" of the rotation runbook, `grep -cF` prints at least 1 for each of `unproven live`,
+- [x] AC12. In the section "Factory runner token" of the rotation runbook, `grep -cF` prints at least 1 for each of `unproven live`,
       `token-rotation`, `secret=unchanged`, `/rotate` and `--dispatch-mode hetzner_tunnel`, and 0 for `no in-place rotation path`.
       In the cutover runbook the same holds for `Rehearsal`, `secret=changed` and `result.` (§3, §3.0, §3.2) and for
       `token-rotation` in §5.
-- [ ] AC13. `RS_MIN_CASES`, `RCS_MIN_STATIC` and `RCS_MIN_TOTAL` equal the counts that the final runs print.
-- [ ] AC14. The rows that change code (Guard 3 rows 4 and 5, Guard 4 row 4, TDE-2) are committed rows on an edited script copy, or
+- [x] AC13. `RS_MIN_CASES`, `RCS_MIN_STATIC` and `RCS_MIN_TOTAL` equal the counts that the final runs print.
+- [x] AC14. The rows that change code (Guard 3 rows 4 and 5, Guard 4 row 4, TDE-2) are committed rows on an edited script copy, or
       the PR body holds the command and the red row of each.
 - [ ] AC15. CI is green with Terraform 1.10.5. The PR body has `Closes #14450`, `Ref #14460`, `Ref #14501`, `Ref #14503`.
 - [ ] AC16. PR #14706 is merged and `main` is merged into this branch before the PR is marked ready.
