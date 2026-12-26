@@ -1,6 +1,7 @@
 import fs from "fs";
 import path from "path";
 import { parseFrontMatterSafe } from "./front-matter-guard";
+import { openInKb, readKbDir } from "./kb-open";
 import { isPathInWorkspace } from "./sandbox";
 import {
   KB_MAX_FILE_SIZE,
@@ -145,7 +146,7 @@ async function collectSearchableFiles(
   const files: { relativePath: string; ext: string }[] = [];
   let entries: fs.Dirent[];
   try {
-    entries = await fs.promises.readdir(dir, { withFileTypes: true });
+    entries = await readKbDir(relativeTo, path.relative(relativeTo, dir));
   } catch {
     return files;
   }
@@ -206,7 +207,7 @@ export async function buildTree(
 
   let entries: fs.Dirent[];
   try {
-    entries = await fs.promises.readdir(kbRoot, { withFileTypes: true });
+    entries = await readKbDir(effectiveTopRoot, path.relative(effectiveTopRoot, kbRoot));
   } catch {
     return root;
   }
@@ -295,10 +296,7 @@ export async function readContentRaw(
   // stat→readFile TOCTOU window (CodeQL js/file-system-race).
   let handle: fs.promises.FileHandle;
   try {
-    handle = await fs.promises.open(
-      fullPath,
-      fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW,
-    );
+    handle = await openInKb(kbRoot, relativePath);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code === "ELOOP" || code === "EMLINK") {
@@ -348,10 +346,7 @@ async function statOnePath(kbRoot: string, relativePath: string): Promise<PathSt
   if (!isPathInWorkspace(fullPath, kbRoot)) return { exists: false, size: 0 };
   let handle: fs.promises.FileHandle;
   try {
-    handle = await fs.promises.open(
-      fullPath,
-      fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW,
-    );
+    handle = await openInKb(kbRoot, relativePath);
   } catch {
     // Missing file (ENOENT), a symlink (ELOOP under O_NOFOLLOW), or any other
     // open failure → treat as "does not exist" for the completion check.
@@ -399,15 +394,15 @@ export async function searchKb(
   const escapedQuery = escapeRegex(query);
   const files = await collectSearchableFiles(kbRoot, kbRoot);
 
-  // For very large KBs (10,000+ files), the flat Promise.all is the first
-  // bottleneck — switch to mapWithConcurrency at that point.
-  const searchResults = await Promise.all(
-    files.map(async (file): Promise<SearchResult | null> => {
+  const searchResults = await mapWithConcurrency(
+    files,
+    MAX_CONCURRENT_STAT,
+    async (file): Promise<SearchResult | null> => {
       // Content search runs first on text-native types. Binaries (pdf/docx/images)
       // get filename-only matches until a real text-extraction pipeline lands.
       if (CONTENT_SEARCHABLE.has(file.ext) && !options?.skipContentFor?.(file.relativePath)) {
         const contentResult = await searchContent(
-          path.join(kbRoot, file.relativePath),
+          kbRoot,
           file.relativePath,
           escapedQuery,
         );
@@ -425,7 +420,7 @@ export async function searchKb(
         };
       }
       return null;
-    }),
+    },
   );
 
   const results = searchResults.filter(
@@ -447,15 +442,20 @@ export async function searchKb(
 }
 
 async function searchContent(
-  fullPath: string,
+  kbRoot: string,
   relativePath: string,
   escapedQuery: string,
 ): Promise<SearchResult | null> {
   let raw: string;
   try {
-    const stat = await fs.promises.stat(fullPath);
-    if (stat.size > KB_MAX_FILE_SIZE) return null;
-    raw = await fs.promises.readFile(fullPath, "utf-8");
+    const handle = await openInKb(kbRoot, relativePath);
+    try {
+      const stat = await handle.stat();
+      if (!stat.isFile() || stat.size > KB_MAX_FILE_SIZE) return null;
+      raw = await handle.readFile("utf-8");
+    } finally {
+      await handle.close().catch(() => {});
+    }
   } catch {
     return null;
   }
