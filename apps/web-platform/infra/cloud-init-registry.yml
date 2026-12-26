@@ -36,6 +36,7 @@ write_files:
       PermitRootLogin prohibit-password
       ClientAliveInterval 300
       ClientAliveCountMax 2
+      KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521
     owner: root:root
     permissions: '0644'
 
@@ -2389,8 +2390,8 @@ write_files:
     permissions: '0644'
 
 runcmd:
-  # Apply SSH hardening immediately.
-  - systemctl restart sshd
+  # Apply SSH hardening immediately (Ubuntu unit is ssh.service; sshd.service exits rc=5).
+  - systemctl restart ssh
 
   # (#8714 5.3b-iii) ghcr.io NAME-RESOLUTION DENY, FIRST, before anything on this host fetches. Nothing
   # here needs ghcr.io any more (zot boots from the pinned release asset below), and this entry is

@@ -320,7 +320,11 @@ const GIT_DATA_FLOOR = 20_000;
 // 8,000 B headroom POLICY (24,767 B ceiling) is unchanged. This node-zlib model can differ from
 // terraform's base64gzip by a few hundred bytes, so the figure above is the authority and CI's
 // registry-userdata-budget job is the check.
-const REGISTRY_GZIP_BUDGET = 21_600;
+// (#13777, 2026-12-26) 21_600 -> 22_300. Adding ML-KEM-first hybrid-PQ KexAlgorithms to
+// /etc/ssh/sshd_config.d/01-hardening.conf (irreducibly inline sshd drop-in) measures 21,704 B
+// stored by registry-userdata-budget.sh (11,064 B headroom under HETZNER_CAP). Keeps ~600 B of
+// slack per the #8714/#9373 precedent while preserving the 8,000 B headroom POLICY (24,767 B cap).
+const REGISTRY_GZIP_BUDGET = 22_300;
 const REGISTRY_GZIP_FLOOR = 4_000;
 const GROK_DOGFOOD_GZIP_BUDGET = 8_000;
 const GROK_DOGFOOD_GZIP_FLOOR = 500;
@@ -2598,27 +2602,22 @@ describe("inngest-userdata-budget.sh: stub entropy and the cap-headroom floor (f
 });
 
 // -----------------------------------------------------------------------------------------------
-// Guard 1 (#13777, Epic #13780 Wave 3.1, ADR-343): All five PR-1 Ubuntu 26.04 Hetzner cattle
+// Guard 1 (#13777, Epic #13780 Wave 3.1, ADR-343): All six Ubuntu 26.04 Hetzner cattle
 // cloud-init templates (bastion-cloud-init.yml, cloud-init-git-data.yml,
-// cloud-init-grok-dogfood.yml, cloud-init-inngest.yml, cloud-init.yml) must explicitly pin
-// NIST FIPS 203 mlkem768x25519-sha256 first, sntrup761x25519-sha512@openssh.com second, and
-// classical elliptic-curve fallback (curve25519-sha256) at the tail in
-// /etc/ssh/sshd_config.d/01-hardening.conf for Terraform 1.10.5 Go crypto/ssh compatibility.
-// Only cloud-init-registry.yml is excluded in PR 1 (CTO T1 — deferred to PR 2 to avoid ungated
-// registry-host-replace-dispatch.yml auto-replace on merge).
+// cloud-init-grok-dogfood.yml, cloud-init-inngest.yml, cloud-init-registry.yml, cloud-init.yml)
+// must explicitly pin NIST FIPS 203 mlkem768x25519-sha256 first,
+// sntrup761x25519-sha512@openssh.com second, and classical elliptic-curve fallback
+// (curve25519-sha256) at the tail in /etc/ssh/sshd_config.d/01-hardening.conf for Terraform
+// 1.10.5 Go crypto/ssh compatibility.
 // -----------------------------------------------------------------------------------------------
 describe("01-hardening.conf ML-KEM-first hybrid-PQ KexAlgorithms contract (#13777)", () => {
   const CANONICAL_SERVER_KEX =
     "mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521";
   const REQUIRED_PRIMARY_PQ = "mlkem768x25519-sha256";
   const REQUIRED_SECONDARY_PQ = "sntrup761x25519-sha512@openssh.com";
-  const EXPLICITLY_EXCLUDED_TEMPLATES = new Set([
-    "cloud-init-registry.yml",
-  ]);
   const IN_SCOPE_TEMPLATES = readdirSync(INFRA)
     .filter((f) => f.includes("cloud-init") && f.endsWith(".yml"))
-    .sort()
-    .filter((f) => !EXPLICITLY_EXCLUDED_TEMPLATES.has(f));
+    .sort();
 
   interface HardeningKexExtract {
     foundEntry: boolean;
@@ -2747,8 +2746,8 @@ describe("01-hardening.conf ML-KEM-first hybrid-PQ KexAlgorithms contract (#1377
     templates: ReadonlyArray<{ name: string; content: string }>,
   ): { ok: boolean; errors: string[] } {
     const errors: string[] = [];
-    if (templates.length !== 5) {
-      errors.push(`expected exactly 5 in-scope templates, got ${templates.length}`);
+    if (templates.length !== 6) {
+      errors.push(`expected exactly 6 in-scope templates, got ${templates.length}`);
       return { ok: false, errors };
     }
     for (const t of templates) {
@@ -2802,12 +2801,13 @@ describe("01-hardening.conf ML-KEM-first hybrid-PQ KexAlgorithms contract (#1377
     content: readFileSync(join(INFRA, name), "utf8"),
   }));
 
-  test("all five dynamically discovered in-scope PR-1 server templates pin exact canonical ML-KEM-first KexAlgorithms", () => {
+  test("all six dynamically discovered server templates pin exact canonical ML-KEM-first KexAlgorithms", () => {
     expect(IN_SCOPE_TEMPLATES).toEqual([
       "bastion-cloud-init.yml",
       "cloud-init-git-data.yml",
       "cloud-init-grok-dogfood.yml",
       "cloud-init-inngest.yml",
+      "cloud-init-registry.yml",
       "cloud-init.yml",
     ]);
     const res = checkHardeningKexContract(realTemplates);
@@ -2904,7 +2904,7 @@ describe("01-hardening.conf ML-KEM-first hybrid-PQ KexAlgorithms contract (#1377
     // Prove an unanchored regex would have falsely matched the same content lines.
     expect(ex.contentLines.some((l) => /KexAlgorithms[ \t]+\S/.test(l))).toBe(true);
     const res = checkHardeningKexContract([
-      ...realTemplates.slice(0, 4),
+      ...realTemplates.slice(0, 5),
       { name: "comment-only.yml", content: commentOnly },
     ]);
     expect(res.ok).toBe(false);
@@ -2945,6 +2945,7 @@ describe("01-hardening.conf ML-KEM-first hybrid-PQ KexAlgorithms contract (#1377
       { name: "t3.yml", content: contentFirst },
       { name: "t4.yml", content: nonCanonical },
       { name: "t5.yml", content: nonCanonical },
+      { name: "t6.yml", content: nonCanonical },
     ]);
     expect(res.errors).toEqual([]);
     expect(res.ok).toBe(true);
@@ -3000,7 +3001,7 @@ describe("01-hardening.conf ML-KEM-first hybrid-PQ KexAlgorithms contract (#1377
       "      KexAlgorithms curve25519-sha256",
     ].join("\n");
     const res = checkHardeningKexContract([
-      ...realTemplates.slice(0, 4),
+      ...realTemplates.slice(0, 5),
       { name: "dup.yml", content: dupEntry },
     ]);
     expect(res.ok).toBe(false);
@@ -3024,11 +3025,29 @@ describe("01-hardening.conf ML-KEM-first hybrid-PQ KexAlgorithms contract (#1377
         "    owner: root:root",
       ].join("\n");
       const res = checkHardeningKexContract([
-        ...realTemplates.slice(0, 4),
+        ...realTemplates.slice(0, 5),
         { name: "shadow.yml", content: withShadow },
       ]);
       expect(res.ok).toBe(false);
       expect(res.errors.join("\n")).toContain(badPath);
     }
+  });
+
+  test("zot-registry.tf pins hcloud_server.registry image to ubuntu-26.04 (#13777)", () => {
+    const r = spawnSync(
+      "python3",
+      [
+        join(INFRA, "lib", "hcl-server-image.py"),
+        "--resource",
+        "registry",
+        "--file",
+        join(INFRA, "zot-registry.tf"),
+        "--check-dir",
+        INFRA,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(r.status).toBe(0);
+    expect(r.stdout.trim()).toBe("ubuntu-26.04");
   });
 });
