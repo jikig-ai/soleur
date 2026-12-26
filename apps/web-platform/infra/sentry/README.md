@@ -500,6 +500,10 @@ are pinned against `INDETERMINATE_REPORT` by `test/sentry-repo-indeterminate-ale
 `ActiveMembers` when `server/inngest/functions/cron-repo-binding-recheck.ts` emits a counts-only drift or probe-failure
 signal (`recheck-failed`, `bindings-failed`, `bindings-indeterminate`), mirroring `workspace-sync-health` (#4882).
 Pinned against `RECHECK_SENTRY_FEATURE` by `test/sentry-repo-indeterminate-alert-op-contract.test.ts`.
+`sentry_cron_monitor.cron_repo_binding_recheck` is declared routed in `sentry_alert.cron_monitor_failure.monitor_ids`
+(removed from `local.cron_monitor_alert_unrouted`, Ref `#13980`) — emailing `issue_owners` falling through to
+`ActiveMembers` at most once per ~24 h per monitor (`frequency_minutes = 1441`) — and takes effect once
+`apply-sentry-infra.yml` applies on merge.
 
 ### Git-data erasure re-drive paging (#10914)
 

@@ -1,24 +1,24 @@
 // PR-H (#3244) Phase 4 — per-event-class strategy table for the single
 // github-on-event Inngest function. Plan-review consensus (DHH + Kieran
-// + code-simplicity): the 4 event classes share ~90% of the
+// + code-simplicity): the 3 active event classes share ~90% of the
 // schema-gate → verify-state → BYOK lease → redact → persist-draft
-// pipeline. Per-class deltas are encoded here so the dispatcher is
-// pattern-matched, not branched.
+// pipeline (`security.cve_alert` retired under #14420 / ADR-350).
+// Per-class deltas are encoded here so the dispatcher is pattern-matched,
+// not branched.
 
 import type { RedactionSource } from "@/lib/safety/redaction-allowlist";
 
 export type GitHubActionClass =
   | "engineering.pr_review_pending"
   | "engineering.ci_failed"
-  | "triage.p0p1_issue"
-  | "security.cve_alert";
+  | "triage.p0p1_issue";
 
-export type OwningDomain = "engineering" | "product" | "security" | "triage";
+export type OwningDomain = "engineering" | "product" | "triage";
 
 export type Urgency = "critical" | "high" | "normal" | "low";
 
 export interface GitHubEventStrategy {
-  /** Domain that owns the draft (engineering / product / security / triage). */
+  /** Domain that owns the draft (engineering / product / triage). */
   owningDomain: OwningDomain | ((body: unknown) => OwningDomain);
   /** Prefix used to build messages.source_ref for dedup at the partial-unique index. */
   sourceRefPrefix: string;
@@ -57,12 +57,6 @@ export const GITHUB_EVENT_STRATEGIES: Record<GitHubActionClass, GitHubEventStrat
     urgency: "critical",
     redactSource: "issue_body",
   },
-  "security.cve_alert": {
-    owningDomain: "security",
-    sourceRefPrefix: "cve-",
-    urgency: "critical",
-    redactSource: "cve_description",
-  },
 };
 
 /**
@@ -81,5 +75,5 @@ export function resolveOwningDomain(
 }
 
 export function isKnownGitHubActionClass(s: string): s is GitHubActionClass {
-  return s in GITHUB_EVENT_STRATEGIES;
+  return Object.prototype.hasOwnProperty.call(GITHUB_EVENT_STRATEGIES, s);
 }

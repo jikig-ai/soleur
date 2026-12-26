@@ -15,7 +15,6 @@ const THIRD_PARTY_CLASSES: LeaderActionClass[] = [
   "engineering.pr_review_pending",
   "engineering.ci_failed",
   "triage.p0p1_issue",
-  "security.cve_alert",
 ];
 const UNWRAPPED_CLASSES: LeaderActionClass[] = ["knowledge.kb_drift"];
 
@@ -80,7 +79,7 @@ describe("leader-prompt registry — untrusted envelope census", () => {
 
   // sourceRef is interpolated into a prompt header OUTSIDE the envelope, so it must not be
   // able to carry a newline and start a line of its own.
-  it.each(["security.cve_alert", "knowledge.kb_drift"] as LeaderActionClass[])(
+  it.each(["knowledge.kb_drift"] as LeaderActionClass[])(
     "%s keeps a hostile sourceRef on one line",
     (cls) => {
       const out = LEADER_PROMPTS[cls].userPromptTemplate({
