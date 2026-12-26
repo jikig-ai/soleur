@@ -391,7 +391,7 @@ describe("#13871 texts (CPO P-a, P-b, P-c, as replaced by the PR-3e rows)", () =
 
   it("unclassified: the read text has no archive or release detour; the write text names what Git LFS can and can't do", () => {
     const read = vendAgentText("unclassified", { kind: "rest", read: true });
-    expect(read).toMatch(/^Soleur has no rule for this kind of GitHub read/);
+    expect(read).toMatch(/^Soleur has no rule for a GitHub read in this form/);
     expect(read).toContain("`gh api repos/{owner}/{repo}/...`");
     expect(read).not.toMatch(/\/archive\/|[Rr]elease files/);
     // The lock list is the one Git LFS read an agent can send, and no other address has it (CPO, 2026-12-26).
@@ -535,7 +535,7 @@ describe("PR-3e: the agent prompt sections, and rules for every text", () => {
 
   // The broker refuses GraphQL, which these commands use: a text may name one only to say so.
   it("a `gh` command that needs GraphQL is named only as refused or replaced", () => {
-    const GRAPHQL = /`gh (pr (create|view|list|diff|checks|status)|issue (view|list|create|status)|repo (view|clone|list)|status|project)\b/;
+    const GRAPHQL = /`gh (pr|issue|project|status|repo (view|clone|list))\b/;
     let named = 0;
     for (const t of ALL) {
       for (const sentence of t.split(/(?<=[.:]) |\n/)) {
@@ -583,10 +583,13 @@ describe("PR-3e: the agent prompt sections, and rules for every text", () => {
     expect(t).toMatch(/a 404 from `gh api` means the item was not found, except for a compare that writes a branch as `owner:branch`/);
     expect(t).toContain("To read with `-f` or `-F`, always add `-X GET`.");
     expect(t).toContain("or must ask the user to paste them");
-    expect(t).toContain("If a download fails, do not repeat it; tell the user.");
+    expect(t).toContain("If a download fails, repeat it only if a Soleur message says to retry; otherwise tell the user.");
     // lfs-get runs up to 540 s; the Bash tool stops a command after 120 s unless the call says otherwise (CTO, review).
     expect(t).toContain("Set the Bash timeout for this command to 600000 ms");
-    for (const subreason of ["outside-allowlist", "no-repository"]) expect(vendAgentText("not-allowlisted", { kind: "rest", subreason }), subreason).toContain("If you meant to read, add `-X GET` to `gh api` and retry once.");
+    for (const subreason of ["outside-allowlist", "no-repository"]) expect(vendAgentText("not-allowlisted", { kind: "rest", subreason }), subreason).toContain("If you meant to read, retry once with `gh api -X GET` and without a request body: leave out `--input`, and pass any fields with `-f`.");
+    expect(vendAgentText("unclassified", { kind: "rest", read: true })).toContain("If the request had a body, for example from `--input`, retry once without the body");
+    // The limit is shared by every session that reads without a credential, so one session does not page through a public list.
+    expect(t).toContain("There, leave out `--paginate`");
     expect(vendAgentText("unclassified", { kind: "rest", read: false })).toContain("If `lfs-get` gave this message, do not run it again: tell the user.");
     // An open session has web tools too, so the text never makes the platform tools the only way.
     expect(EGRESS_CHAIN_NOTICES.refusedOpen).toContain("needs something else from GitHub that your tools can't do");

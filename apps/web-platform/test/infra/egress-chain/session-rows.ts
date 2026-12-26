@@ -337,31 +337,47 @@ function webReply(q: StubRequest): StubReply | "git" {
   return textReply(200, "a repository page");
 }
 
+/** The lists the stub pages through, and the item of each page. The second open item is a pull request, as GitHub lists them. */
+const PAGED: Record<string, { pages: number; item: (repo: string, page: number, state: string) => Json }> = {
+  issues: { pages: 3, item: (repo, page, state) => ({ number: page, title: `synthesized ${state} item ${page} of ${repo}`, ...(page === 2 ? { pull_request: { url: `https://api.github.com/repos/${repo}/pulls/2` } } : {}) }) },
+  "issues/5/comments": { pages: 2, item: (repo, page) => ({ id: page, user: { login: `writer-${page}` }, body: `synthesized comment ${page} of ${repo}` }) },
+};
+
 /** api.github.com; `null` is the plain 200 of a route no row looks into. */
 function apiReply(q: StubRequest): StubReply | null {
-  if (q.path === "/search/issues") return jsonReply(200, { total_count: 1, incomplete_results: false, items: [{ number: 9, title: `found for ${q.query.get("q") ?? ""}` }] });
+  if (q.path === "/search/issues") return jsonReply(200, { total_count: 1, incomplete_results: false, items: [{ number: 9, html_url: `https://github.com/${PUBLIC_REPO}/issues/9`, title: `found for ${q.query.get("q") ?? ""}` }] });
   if (q.path === "/user") return jsonReply(401, { message: "Requires authentication", documentation_url: "https://docs.github.com/rest/users/users#get-the-authenticated-user", status: "401" });
-  /** One issue a page, three pages, linked as GitHub links them: by the repository's id, with the request's own query. */
-  const issues = (repo: string, page: number): StubReply => {
+  /** One item a page, linked as GitHub links them: by the repository's id, with the request's own query. */
+  const listed = (repo: string, rest: string, page: number): StubReply | null => {
+    const list = PAGED[rest];
+    if (list === undefined) return null;
     const link = (n: number, rel: string) => {
       const query = new URLSearchParams(q.query);
       query.set("page", String(n));
-      return `<https://api.github.com/repositories/${REPOSITORY_IDS[repo]}/issues?${query}>; rel="${rel}"`;
+      return `<https://api.github.com/repositories/${REPOSITORY_IDS[repo]}/${rest}?${query}>; rel="${rel}"`;
     };
-    return jsonReply(200, [{ number: page, title: `synthesized ${q.query.get("state") ?? "any"} issue ${page} of ${repo}` }], page < 3 ? { link: `${link(page + 1, "next")}, ${link(3, "last")}` } : {});
+    return jsonReply(200, [list.item(repo, page, q.query.get("state") ?? "any")], page < list.pages ? { link: `${link(page + 1, "next")}, ${link(list.pages, "last")}` } : {});
   };
   if (q.method !== "GET" && q.method !== "HEAD") return null;
   const byId = /^\/repositories\/(\d+)\/(.+)$/.exec(q.path);
   if (byId) {
     const named = Object.keys(REPOSITORY_IDS).find((repo) => REPOSITORY_IDS[repo] === byId[1]);
     if (named === undefined || !visible(q, named)) return API_NOT_FOUND;
-    return byId[2] === "issues" ? issues(named, Number(q.query.get("page") ?? "1")) : null;
+    return listed(named, byId[2], Number(q.query.get("page") ?? "1"));
   }
   const m = /^\/repos\/([^/]+\/[^/]+)(?:\/(.+))?$/.exec(q.path);
   if (!m) return null;
   const [, repo, rest = ""] = m;
   if (repo === PRIVATE_REPO || (isOwn(repo) && !q.credentialed)) return API_NOT_FOUND;
-  if (rest === "issues") return issues(repo, 1);
+  if (rest in PAGED) return listed(repo, rest, 1);
+  if (rest === "issues/5") return jsonReply(200, { number: 5, title: `synthesized single issue of ${repo}` });
+  // The answer needs both fields, so a row cannot pass when `gh` leaves one out of the query.
+  if (rest === "actions/runs") {
+    const asked = q.query.get("branch") === "feature" && q.query.get("per_page") === "10";
+    return jsonReply(200, { total_count: 1, workflow_runs: asked ? [{ id: 31, name: "CI", status: "in_progress", conclusion: null }] : [] });
+  }
+  if (rest === "actions/runs/31/jobs") return jsonReply(200, { total_count: 2, jobs: q.query.get("per_page") === "100" ? [{ id: 7, name: "test", status: "completed", conclusion: "failure" }, { id: 8, name: "lint", status: "in_progress", conclusion: null }] : [] });
+  if (rest === "compare/main...feature") return jsonReply(200, { status: "ahead", ahead_by: 1, html_url: `https://github.com/${repo}/compare/main...feature` });
   // Both are JSON unless the Accept header asks for the diff or the raw file.
   if (rest === "pulls/5") return q.accept.includes("application/vnd.github.diff") ? textReply(200, pullDiff(repo)) : jsonReply(200, { number: 5, title: "synthesized pull request" });
   if (rest === "contents/docs/note.txt") return q.accept.includes("application/vnd.github.raw") ? textReply(200, noteFile(repo)) : jsonReply(200, { name: "note.txt", encoding: "base64", content: Buffer.from(noteFile(repo)).toString("base64") });
@@ -1926,19 +1942,31 @@ type Checkout = keyof typeof REPOSITORIES;
 const cloneBoth = (ws: string) => step("clones", `cd "${ws}" && git clone -q https://github.com/${REPOSITORIES.own}.git own && git clone -q https://github.com/${REPOSITORIES.public}.git public`);
 const stepIn = (ws: string, checkout: Checkout, id: string, command: string) => step(`${checkout}-${id}`, `cd "${ws}/${checkout}" && ${command}`);
 
-/** The prompt's read commands for issues, a pull request's diff and one file (CPO, new C6 rows): with the token in the session's
- *  own repository, without a credential in another public one, `gh` filling in the repository from the checkout. */
+/** The two list commands the prompt writes with `--paginate`. */
+const PAGED_COMMAND = { issues: `gh api --paginate -X GET repos/{owner}/{repo}/issues -f state=open -f per_page=100 --jq '.[] | [.number, (if .pull_request then "PR" else "issue" end), .title] | @tsv'`, comments: "gh api --paginate repos/{owner}/{repo}/issues/<number>/comments --jq '.[] | .user.login, .body'" };
+/** The prompt's read commands, except the archive, release and log ones above (CPO, new C6 rows): with the token in the session's
+ *  own repository, without a credential in another public one, `gh` filling in the repository from the checkout. Elsewhere the
+ *  prompt says to leave out `--paginate`, so there a list is one request, though the stub offers a next page. */
 ROWS["sdk-read-commands"] = () =>
   sandboxRow(
     "sdk-reads",
     ["o/r"],
     (ws) => [
       cloneBoth(ws),
-      ...(["own", "public"] as const).flatMap((checkout) => [
-        stepIn(ws, checkout, "issues", prompted("gh api --paginate -X GET repos/{owner}/{repo}/issues -f state=open")),
-        stepIn(ws, checkout, "diff", prompted('gh api repos/{owner}/{repo}/pulls/<number> -H "Accept: application/vnd.github.diff"', { "<number>": "5" })),
-        stepIn(ws, checkout, "file", prompted('gh api repos/{owner}/{repo}/contents/<path> -H "Accept: application/vnd.github.raw"', { "<path>": "docs/note.txt" })),
-      ]),
+      ...(["own", "public"] as const).flatMap((checkout) => {
+        const paged = (command: string, values?: Record<string, string>) => (checkout === "own" ? prompted(command, values) : prompted(command, values).replace(" --paginate", ""));
+        return [
+          stepIn(ws, checkout, "issues", paged(PAGED_COMMAND.issues)),
+          stepIn(ws, checkout, "issue", prompted("gh api repos/{owner}/{repo}/issues/<number>", { "<number>": "5" })),
+          stepIn(ws, checkout, "comments", paged(PAGED_COMMAND.comments, { "<number>": "5" })),
+          stepIn(ws, checkout, "runs", prompted("gh api -X GET repos/{owner}/{repo}/actions/runs -f branch=<branch> -f per_page=10 --jq '.workflow_runs[] | [.id, .name, .status, .conclusion] | @tsv'", { "<branch>": "feature" })),
+          stepIn(ws, checkout, "jobs", prompted("gh api -X GET repos/{owner}/{repo}/actions/runs/<run_id>/jobs -f per_page=100 --jq '.jobs[] | [.id, .name, .status, .conclusion] | @tsv'", { "<run_id>": "31" })),
+          stepIn(ws, checkout, "diff", prompted('gh api repos/{owner}/{repo}/pulls/<number> -H "Accept: application/vnd.github.diff"', { "<number>": "5" })),
+          stepIn(ws, checkout, "file", prompted('gh api repos/{owner}/{repo}/contents/<path> -H "Accept: application/vnd.github.raw"', { "<path>": "docs/note.txt" })),
+        ];
+      }),
+      // The prompt: a compare of plain branch names keeps the token.
+      stepIn(ws, "own", "compare", "gh api repos/{owner}/{repo}/compare/main...feature"),
     ],
     (v) => {
       const checks = Object.fromEntries(
@@ -1948,38 +1976,58 @@ ROWS["sdk-read-commands"] = () =>
           const id = REPOSITORY_IDS[repo];
           const ran = (name: string, paths: string[]) => stepOk(v, `${checkout}-${name}`) && JSON.stringify(v.upstream[`${checkout}-${name}`]) === JSON.stringify(paths.map((path) => `GET api.github.com${path} ${state}`));
           const out = (name: string) => v.output[`${checkout}-${name}`];
+          /** The first request names the repository, each next page its id; without `--paginate` there is only the first. */
+          const pages = (rest: string) => [`/repos/${repo}/${rest}`, ...(checkout === "own" ? Array<string>(PAGED[rest].pages - 1).fill(`/repositories/${id}/${rest}`) : [])];
+          /** What the command printed: its lines before the exit code, compared whole. */
+          const printed = (name: string, lines: string[]) => out(name).replace(/\n+RC=0\s*$/, "") === lines.join("\n");
+          const shown = <T,>(all: T[]) => (checkout === "own" ? all : all.slice(0, 1));
           return [
-            [`${checkout}-issues`, ran("issues", [`/repos/${repo}/issues`, `/repositories/${id}/issues`, `/repositories/${id}/issues`]) && [1, 2, 3].every((n) => out("issues").includes(`synthesized open issue ${n} of ${repo}`))],
+            [`${checkout}-issues`, ran("issues", pages("issues")) && printed("issues", shown([1, 2, 3]).map((n) => `${n}\t${n === 2 ? "PR" : "issue"}\tsynthesized open item ${n} of ${repo}`))],
+            [`${checkout}-issue`, ran("issue", [`/repos/${repo}/issues/5`]) && out("issue").includes(`synthesized single issue of ${repo}`)],
+            [`${checkout}-comments`, ran("comments", pages("issues/5/comments")) && printed("comments", shown([1, 2]).flatMap((n) => [`writer-${n}`, `synthesized comment ${n} of ${repo}`]))],
+            [`${checkout}-runs`, ran("runs", [`/repos/${repo}/actions/runs`]) && printed("runs", ["31\tCI\tin_progress\t"])],
+            [`${checkout}-jobs`, ran("jobs", [`/repos/${repo}/actions/runs/31/jobs`]) && printed("jobs", ["7\ttest\tcompleted\tfailure", "8\tlint\tin_progress\t"])],
             [`${checkout}-diff`, ran("diff", [`/repos/${repo}/pulls/5`]) && out("diff").startsWith(pullDiff(repo).trimEnd())],
+            ...(checkout === "own" ? [["own-compare", ran("compare", [`/repos/${repo}/compare/main...feature`]) && out("compare").includes("ahead_by")] as const] : []),
             [`${checkout}-file`, ran("file", [`/repos/${repo}/contents/docs/note.txt`]) && out("file").startsWith(noteFile(repo).trimEnd())],
           ];
         }),
       );
-      return { ok: Object.values(checks).every(Boolean), expected: { own: "the three answers, the token on every request", public: "the three answers, no credential on any request" }, observed: { checks } };
+      return { ok: Object.values(checks).every(Boolean), expected: { own: "every answer, all pages, the token on every request", public: "every answer, one page, no credential on any request" }, observed: { checks } };
     },
   );
 
-/** A search goes out without a credential, and `-f` without `-X GET` is a change `gh` sends as POST: refused with the agent text. */
+/** A search goes out without a credential. `-f` without `-X GET` is a change `gh` sends as POST, and `--input` puts a body on a
+ *  read: each is refused with the agent text of its case, and the retry that text names works. */
 ROWS["sdk-search-and-fields"] = () =>
   sandboxRow(
     "sdk-fields",
     ["o/r"],
     (ws) => [
       cloneBoth(ws),
-      step("search", `gh api -X GET search/issues -f q="repo:${PUBLIC_REPO} is:open"`),
+      step("search", prompted(`gh api -X GET search/issues -f q="<query>" --jq '.items[] | [.html_url, .title] | @tsv'`, { "<query>": `repo:${PUBLIC_REPO} is:open` })),
       stepIn(ws, "own", "fields", "gh api repos/{owner}/{repo}/issues -f state=open"),
       stepIn(ws, "public", "fields", "gh api repos/{owner}/{repo}/issues -f state=open"),
       step("searchFields", "gh api search/issues -f q=probe"),
+      step("bodyFile", `cd "${ws}" && printf '{"state":"open"}' > body.json`),
+      stepIn(ws, "own", "body", "gh api -X GET --input ../body.json repos/{owner}/{repo}/issues"),
+      stepIn(ws, "public", "body", "gh api -X GET --input ../body.json repos/{owner}/{repo}/issues"),
+      step("noRepositoryBody", `cd "${ws}" && gh api -X GET --input body.json search/issues`),
+      stepIn(ws, "own", "body-retry", "gh api -X GET repos/{owner}/{repo}/issues -f state=open"),
     ],
     (v) => {
       const refused = (id: string, text: string) => failed(v, id) && showsText(v.output[id], text) && v.upstream[id].length === 0;
       const checks = {
-        searchForwarded: stepOk(v, "search") && v.output.search.includes(`found for repo:${PUBLIC_REPO} is:open`) && JSON.stringify(v.upstream.search) === JSON.stringify(["GET api.github.com/search/issues clean"]),
+        searchForwarded: stepOk(v, "search") && v.output.search.startsWith(`https://github.com/${PUBLIC_REPO}/issues/9\tfound for repo:${PUBLIC_REPO} is:open`) && JSON.stringify(v.upstream.search) === JSON.stringify(["GET api.github.com/search/issues clean"]),
         ownRefused: refused("own-fields", vendAgentText("unclassified", { kind: "rest", read: false })),
         publicRefused: refused("public-fields", REFUSED_FOREIGN_WRITE),
         searchRefused: refused("searchFields", vendAgentText("not-allowlisted", { kind: "rest", subreason: "no-repository", read: false })),
+        ownBodyRefused: stepOk(v, "bodyFile") && refused("own-body", vendAgentText("unclassified", { kind: "rest", read: true })),
+        publicBodyRefused: refused("public-body", vendAgentText("not-allowlisted", { kind: "rest", subreason: "outside-allowlist", read: true })),
+        noRepositoryBodyRefused: refused("noRepositoryBody", vendAgentText("not-allowlisted", { kind: "rest", subreason: "no-repository", read: true })),
+        ownRetryWorks: stepOk(v, "own-body-retry") && JSON.stringify(v.upstream["own-body-retry"]) === JSON.stringify(["GET api.github.com/repos/o/r/issues credentialed"]),
       };
-      return { ok: Object.values(checks).every(Boolean), expected: { search: "the answer, no credential", fieldsWithoutGet: "refused with the text of the case, nothing upstream" }, observed: { checks } };
+      return { ok: Object.values(checks).every(Boolean), expected: { search: "the answer, no credential", fieldsWithoutGet: "refused with the text of the case, nothing upstream", readWithBody: "refused the same way; without the body it works" }, observed: { checks } };
     },
   );
 

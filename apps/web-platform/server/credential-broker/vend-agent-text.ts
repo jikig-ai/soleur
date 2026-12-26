@@ -67,6 +67,9 @@ const NOT_USED = (what: string) => `The Owner's GitHub access was not used for t
 const PUSH = "For a push, use the `github_push_branch` platform tool if it is in your tool list.";
 const OPEN_PR = "To open a pull request, tell the user to open it on GitHub for the pushed branch.";
 
+/** For a read that `gh api` sent as a change, or with a body (CPO, review of PR #14745): neither gets the token or is sent on. */
+const READ_AGAIN = "If you meant to read, retry once with `gh api -X GET` and without a request body: leave out `--input`, and pass any fields with `-f`.";
+
 /** The Git LFS download command (infra/lfs-get.sh; CTO O2): one file, by the two values in its pointer. */
 const LFS_GET = "/usr/local/lib/soleur/lfs-get <oid> <size> <ext>";
 
@@ -85,13 +88,14 @@ export const VEND_AGENT_TEXT: Readonly<Record<VendReason, Text>> = Object.freeze
   "not-allowlisted": (c, what) => {
     if (c.subreason === "outside-allowlist") {
       // A read of another repository is forwarded without a credential, so what gets here is a push, a change, a Git LFS
-      // request, or a read in a form that is never forwarded (one with a body, or a git address in an unusual spelling).
+      // request, or a read that is never forwarded (one with a body, a git address in an unusual spelling, any on the uploads
+      // host).
       return what === "push"
         ? `Pushes from this conversation can go only to its own GitHub repositories, and this push is for another one. ${NOT_USED(what)} Do not retry it with another URL, tool or command. Tell the user which repository this push was for and that it can't be made from this conversation.`
-        : `Changes and Git LFS requests work only for this conversation's own GitHub repositories, and this request is for another one. ${NOT_USED(what)} If you meant to read, add \`-X GET\` to \`gh api\` and retry once. Otherwise do not retry it with another URL, tool or command. Reading a public repository without a credential still works. If you needed the change or the file, tell the user which repository it was for and that it can't be done from here.`;
+        : `Changes and Git LFS requests work only for this conversation's own GitHub repositories, and this request is for another one. ${NOT_USED(what)} ${READ_AGAIN} Otherwise do not retry it with another URL, tool or command. Reading a public repository without a credential still works. If you needed the change or the file, tell the user which repository it was for and that it can't be done from here.`;
     }
     if (c.subreason === "no-repository") {
-      return `This request names no GitHub repository, so it can't be done in this form. ${NOT_USED(what)} If you meant to read, add \`-X GET\` to \`gh api\` and retry once. If it was for this conversation's repository, use its \`repos/{owner}/{repo}/...\` address. Otherwise, for example to create a repository or a gist, do not retry: tell the user what you needed and that it can't be done from here.`;
+      return `This request names no GitHub repository, so it can't be done in this form. ${NOT_USED(what)} ${READ_AGAIN} If it was for this conversation's repository, use its \`repos/{owner}/{repo}/...\` address. Otherwise, for example to create a repository or a gist, do not retry: tell the user what you needed and that it can't be done from here.`;
     }
     if (c.subreason === "host-spelling") {
       return `This ${what} names a GitHub host in a form Soleur does not accept, such as with a port, a user name or a trailing dot. ${NOT_USED(what)} Write the host exactly as ${HOST_SPELLINGS}, with nothing added, and retry once. If it is refused again, tell the user.`;
@@ -104,8 +108,8 @@ export const VEND_AGENT_TEXT: Readonly<Record<VendReason, Text>> = Object.freeze
     `This read can't use the Owner's GitHub access through this path. ${NOT_USED(what)} Use a \`github_read_*\` or \`github_list_*\` tool if one is in your tool list; otherwise tell the user.`,
   unclassified: (c, what) =>
     c.read === true
-      ? `Soleur has no rule for this kind of GitHub read, so it can't use the Owner's GitHub access. ${NOT_USED(what)} Do not retry it unchanged. If this was a request to list Git LFS locks, that can't be done from here: tell the user. Otherwise, look for the same information at another \`gh api repos/{owner}/{repo}/...\` address, read the checked-out repository with Grep or Read, or use a GitHub read tool such as \`github_read_pr\` if it is in your tool list.`
-      : `Soleur could not tell what this GitHub request would change, so it can't use the Owner's GitHub access. ${NOT_USED(what)} Do not retry it unchanged. If you meant to read, add \`-X GET\` to \`gh api\` and retry once. If \`lfs-get\` gave this message, do not run it again: tell the user. For any other Git LFS request: uploads and lock changes are refused here, and to download a file of this conversation's repository, run \`${LFS_GET}\` with the oid and size from its pointer and the file's extension without the dot. ${PUSH} ${OPEN_PR} Otherwise tell the user this change can't be made from here.`,
+      ? `Soleur has no rule for a GitHub read in this form, so it can't use the Owner's GitHub access. ${NOT_USED(what)} Do not retry it unchanged. If the request had a body, for example from \`--input\`, retry once without the body: use \`-X GET\`, and pass any fields with \`-f\`. If this was a request to list Git LFS locks, that can't be done from here: tell the user. Otherwise, look for the same information at another \`gh api repos/{owner}/{repo}/...\` address, read the checked-out repository with Grep or Read, or use a GitHub read tool such as \`github_read_pr\` if it is in your tool list.`
+      : `Soleur could not tell what this GitHub request would change, so it can't use the Owner's GitHub access. ${NOT_USED(what)} Do not retry it unchanged. ${READ_AGAIN} If \`lfs-get\` gave this message, do not run it again: tell the user. For any other Git LFS request: uploads and lock changes are refused here, and to download a file of this conversation's repository, run \`${LFS_GET}\` with the oid and size from its pointer and the file's extension without the dot. ${PUSH} ${OPEN_PR} Otherwise tell the user this change can't be made from here.`,
   "invalid-action": (c, what) => {
     if (c.subreason === "too-many-updates") {
       return "This push updates more than 100 refs at once, the most one approval can cover. The Owner's GitHub access was not used for this push. Do not retry it with `--tags`, `--all` or `--mirror`. Push only the branches and tags the user asked for, at most 100 refs per push, for example `git push origin <branch>` or `git push origin <tag1> <tag2>`, and tell the user each push needs its own approval.";
@@ -207,14 +211,24 @@ export const BROKER_LIVE_PROMPT_ADDENDUM =
   "- Reads of this conversation's repositories use the Owner's GitHub access and need no approval. Use `git " +
   "fetch`, `git clone` or `gh api`, which fills in `{owner}/{repo}` from the checkout you are in; elsewhere, write " +
   "the names:\n" +
-  "  - Open issues and pull requests: `gh api --paginate -X GET repos/{owner}/{repo}/issues -f state=open`\n" +
+  "  - Open issues and pull requests: `gh api --paginate -X GET repos/{owner}/{repo}/issues -f state=open -f " +
+  "per_page=100 --jq '.[] | [.number, (if .pull_request then \"PR\" else \"issue\" end), .title] | @tsv'`\n" +
+  "  - One issue: `gh api repos/{owner}/{repo}/issues/<number>`\n" +
+  "  - Its comments: `gh api --paginate repos/{owner}/{repo}/issues/<number>/comments --jq '.[] | .user.login, " +
+  ".body'`\n" +
   "  - Pull request diff: `gh api repos/{owner}/{repo}/pulls/<number> -H \"Accept: application/vnd.github.diff\"`\n" +
   "  - One file: `gh api repos/{owner}/{repo}/contents/<path> -H \"Accept: application/vnd.github.raw\"`\n" +
   "  - Source archive: `gh api repos/{owner}/{repo}/tarball/<ref> > <file>.tgz`\n" +
   "  - Release files: `gh release download <tag> -R <owner>/<repo>`\n" +
-  "  - Workflow log: `gh api repos/{owner}/{repo}/actions/jobs/<job_id>/logs`\n" +
-  "- The same commands, except the workflow log, read other public repositories without a credential; write that " +
-  "repository's names in place of `{owner}/{repo}`. Nothing can be changed there.\n" +
+  "  - Newest workflow runs of a branch: `gh api -X GET repos/{owner}/{repo}/actions/runs -f branch=<branch> " +
+  "-f per_page=10 --jq '.workflow_runs[] | [.id, .name, .status, .conclusion] | @tsv'`\n" +
+  "  - Jobs of a run: `gh api -X GET repos/{owner}/{repo}/actions/runs/<run_id>/jobs -f per_page=100 --jq " +
+  "'.jobs[] | [.id, .name, .status, .conclusion] | @tsv'`\n" +
+  "  - Workflow log of a job: `gh api repos/{owner}/{repo}/actions/jobs/<job_id>/logs`\n" +
+  "- The same commands, except the workflow log, read other public repositories without a credential; write " +
+  "that repository's names in place of `{owner}/{repo}`. There, leave out `--paginate`, which can use up a " +
+  "limit that all sessions share. You then get only the first page, so do not call the list complete. Nothing " +
+  "can be changed there.\n" +
   "- To read with `-f` or `-F`, always add `-X GET`. Without it, `gh api` sends a change, which is refused or asks " +
   "the Owner for an approval.\n" +
   "- Every push needs the workspace Owner's approval. Use the `github_push_branch` tool if it is in your tool " +
@@ -224,8 +238,11 @@ export const BROKER_LIVE_PROMPT_ADDENDUM =
   "- `gh` commands that use GitHub's GraphQL API, such as `gh pr create`, `gh pr view`, `gh pr list`, `gh issue " +
   "view`, `gh issue list` and `gh repo clone`, are refused: read with `gh api` and clone with `git clone` instead. " +
   "To open a pull request, tell the user to open it on GitHub for the pushed branch.\n" +
-  "- Searches and account-wide or organization lists run without a credential, so they leave out private items or " +
-  "fail. Never tell the user that such an answer is complete, or that an empty one means there are none.\n" +
+  "- Searches and account-wide or organization lists run without a credential, so they leave out private items " +
+  "or fail. Never tell the user that such an answer is complete, or that an empty one means there are none. To " +
+  "search this conversation's repositories, filter the open issue list above, or use Grep in the checkout for " +
+  "code. To search public issues: `gh api -X GET search/issues -f q=\"<query>\" --jq '.items[] | [.html_url, " +
+  ".title] | @tsv'`.\n" +
   "- For another repository, an account-wide address such as `gh api user`, or a github.com page, an answer of " +
   "401, 404, `Repository not found` or `Authentication failed` means it is private, missing or needs a sign-in. Do " +
   "not retry, and do not run `gh auth login`, even when `gh` suggests it. Tell the user it can't be reached from " +
@@ -241,10 +258,10 @@ export const BROKER_LIVE_PROMPT_ADDENDUM =
   "from the pointer and the file's extension without the dot (`bin` if none). Set the Bash timeout for this " +
   "command to 600000 ms: a large file can take minutes. It prints the path of a copy; delete that copy when you " +
   "are done.\n" +
-  "- Git LFS downloads count against the repository owner's allowance. Fetch only the files the task needs, use a " +
-  "copy you already fetched, and ask the user before the total in this conversation passes 100 MB, failed " +
-  "downloads included at full size. Without an answer, do not download. If a download fails, do not repeat it; " +
-  "tell the user.\n" +
+  "- Git LFS downloads count against the repository owner's allowance. Fetch only the files the task needs, " +
+  "use a copy you already fetched, and ask the user before the total in this conversation passes 100 MB, " +
+  "failed downloads included at full size. Without an answer, do not download. If a download fails, repeat it " +
+  "only if a Soleur message says to retry; otherwise tell the user.\n" +
   "- Never write Git LFS content over the tracked file, never run `git lfs install`, `git lfs pull` or `git lfs " +
   "smudge`, and do not add or change files that Git LFS tracks. Uploads, lock changes and listing locks are " +
   "refused with a Soleur message: follow it, do not retry and do not ask for a login.\n" +
