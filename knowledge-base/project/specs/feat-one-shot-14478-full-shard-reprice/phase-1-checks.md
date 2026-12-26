@@ -115,6 +115,30 @@ four runs ago and sit within 10% of their lines, as does `cloudflare-readonly` (
 433 s), so these three are made faster before S. The fast tier was over on
 `lint-supabase-deprecated-endpoints-unit` (10.3 s) and the census total was 475 s against 450 s.
 
+## Third round of speed-ups
+
+Six suites, for the reasons in the section above. All six ran green on the tree merged with main
+(`db5f4ba40d`), with the row counts below. CPU is user plus system time on a loaded machine, before and after.
+
+| Suite | CPU before | CPU after | Rows |
+|---|---|---|---|
+| cloudflare-readonly | about 4700 s (partly extrapolated) | 1200 to 1457 s | 3116, 300 of 300 mutants caught |
+| orphan-process-reaper-mutations | over 1134 s | 774 to 918 s | 612, all 36 mutants with unchanged failing labels |
+| test-cf-account-migration-scope | 101 s | 44 s | 87 |
+| test-lint-supabase-deprecated-endpoints | 37 s | 16 s | 46 |
+| test-jump-holder-gate | 178 s | 100 s | 379 |
+| test-trio-baseline-census | 229 s | 166 to 201 s | 685 |
+
+- `scripts/lint-supabase-deprecated-endpoints.sh` changed too. Old and new print the same bytes with the
+  same exit code over 192 fixture comparisons and over the real repository (26 call sites, 3 waived).
+- In `cloudflare-readonly`, 123 mutants now run only the row groups they were seen to break. A row added
+  later to another group is not run by those mutants; the row each mutant names must still fail.
+- In `test-trio-baseline-census`, no row covers the "HEAD moved" check in `landed_dir`. That was so before
+  this change. The edit skips the check only when the copy is already known to differ.
+- `test-trio-baseline-census` keeps the pure-Python YAML loader: in a fuzz test the C loader accepted
+  input that the pure one rejects.
+- The three `argv-bearer-sweep` fragments landed on main first, through #14752, byte for byte the same.
+
 ## One-off proofs
 
 Each ran in a scratch clone.

@@ -85,8 +85,16 @@ trap 'rm -rf "${WORK:?}"' EXIT
 # ── The sweep (python3 -I): modes list | dr1 | c2, over one workflows directory ──────────────────────────────────
 SWEEP="$WORK/sweep.py"
 cat > "$SWEEP" <<'PY'
-import glob, os, posixpath, re, shlex, sys
+import functools, glob, os, posixpath, re, shlex, sys
 import yaml
+# On the text functions below that are pure (their value depends on the arguments alone, and no caller changes it): the
+# sweep asks several of them about one line, and workflows repeat lines.
+pure = functools.lru_cache(maxsize=None)
+
+@pure
+def sh_split(cmd):
+    """shlex.split; the callers read the shared list and never change it."""
+    return shlex.split(cmd, posix=True)
 
 ROOT_DIR = "apps/web-platform/infra"
 # Ruling 4's allowlist (fix round 5): the committed terraform roots OTHER than this one. Derived once from the tree as
@@ -114,6 +122,8 @@ OTHER_ROOTS = frozenset([
 # KEY_ROOTS (row K1-keyroots-declared: 0 roots).
 KEY_ROOTS = frozenset()
 mode, wfdir = sys.argv[1], sys.argv[2]
+both = mode == "both"  # one c2 read of the tree, reported as dr1 and as c2 (report(), below)
+if both: mode = "c2"
 if mode == "roots":
     print("\n".join(sorted(OTHER_ROOTS))); sys.exit(0)
 if mode == "keyroots":
@@ -265,6 +275,7 @@ def norm(path, wd):
         return posixpath.normpath(p)
     return posixpath.normpath(posixpath.join(wd or ".", p))
 
+@pure
 def strip_comment(line):
     q = None; i = 0
     while i < len(line):
@@ -300,6 +311,7 @@ def logical_lines(body):
     if buf: out.append(buf)
     return out
 
+@pure
 def scan(line):
     """Two masks over one line: code (the shell reads it as code: not inside quotes, except inside $( ) or backticks
     there) and nested (inside ( ), $( ) or backticks)."""
@@ -307,7 +319,7 @@ def scan(line):
     while i < len(line):
         c, top = line[i], st[-1]
         code[i] = top in ("c", "s", "b")
-        nest[i] = any(x in ("s", "b") for x in st)
+        nest[i] = "s" in st or "b" in st
         if c == "\\" and top != "q":
             if i + 1 < len(line): code[i + 1] = code[i]; nest[i + 1] = nest[i]
             i += 2; continue
@@ -350,7 +362,7 @@ def is_message_cmd(line, code, cmd):
     if any(code[i] and line[i + 1:i + 2] != "|" and line[i - 1:i] != "|" for i, c in enumerate(line) if c == "|"): return False
     if any(code[m.start()] for m in EVALWORD.finditer(line)): return False
     try:
-        ws = shlex.split(cmd, posix=True)
+        ws = sh_split(cmd)
     except ValueError:
         return False
     while ws and re.match(r"[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?=", ws[0]):
@@ -405,6 +417,7 @@ def positional(ws):
         pos.append(w)
     return pos
 
+@pure
 def flat_texts(line):
     """Ruling 6: the line's code as flat texts. Each $( ), ( ) and backtick body is cut out of its parent, which keeps the
     word _S_ in its place, and is returned on its own, so every text splits into commands with its own quotes balanced."""
@@ -434,6 +447,7 @@ def flat_texts(line):
     out.append("".join(bufs[0]))
     return out
 
+@pure
 def flat_commands(text):
     """Ruling 6: one flat text split at its unquoted ; | & (a redirect's & is not a split)."""
     out, q, cur, i = [], None, "", 0
@@ -539,6 +553,7 @@ def ansi_c(cmd):
         i += 1
     return False
 
+@pure
 def quoted_apply(cmd):
     """Ruling 6: the command's text when quote removal finds an apply its raw spelling hides (or the command names
     terraform or tofu and cannot be split, or uses $'...' / $"..." quoting), else None."""
@@ -547,7 +562,7 @@ def quoted_apply(cmd):
     text = cmd.strip()[:80]
     if TFNAME.search(cmd) and ansi_c(cmd): return "ansi-c or locale quoting: " + text
     try:
-        ws = shlex.split(cmd, posix=True)
+        ws = sh_split(cmd)
     except ValueError:
         return ("unsplittable: " + text) if TFNAME.search(cmd) else None
     return text if deq_applies(ws) > len(raw) else None
@@ -868,9 +883,10 @@ def _persists_ws(ws, depth=0):
     if b == "rm": return rm_is_uncertain(args)
     return False
 
+@pure
 def cmd_persists_uncertain(cmd, depth=0):
     try:
-        ws = shlex.split(cmd, posix=True)
+        ws = sh_split(cmd)
     except ValueError:
         return bool(PERSIST_KW.search(re.sub(r"""["'\\]""", "", cmd)))
     return _persists_ws(ws, depth)
@@ -1206,12 +1222,18 @@ for path in files:
                     viol.append("C2 %s job=%s step=%r: ci_key_rotation_gate %s is given a .json argument; pass the saved plan (the gate runs terraform show itself)" % (base, jname, x["step"], x["raw"]))
 if mode == "list":
     print("FILES=%d SITES=%d" % (nfiles, sites)); sys.exit(0)
-want = "DR1 " if mode == "dr1" else "C2 "
-mine = [v for v in viol if v.startswith(want) or "UNPARSEABLE" in v]
-for v in mine: print("VIOLATION " + v)
-for m in marked: print("MARKED " + m)
-print("FILES=%d SITES=%d DR1_SITES=%d MARKED=%d VIOLATIONS=%d" % (nfiles, sites, dr1_sites, len(marked), len(mine)))
-sys.exit(1 if mine else 0)
+def report(m):
+    """Mode dr1's or c2's report -> its exit code. The C2 violations a c2 run adds never start with "DR1 "."""
+    want = "DR1 " if m == "dr1" else "C2 "
+    mine = [v for v in viol if v.startswith(want) or "UNPARSEABLE" in v]
+    for v in mine: print("VIOLATION " + v)
+    for f in marked: print("MARKED " + f)
+    print("FILES=%d SITES=%d DR1_SITES=%d MARKED=%d VIOLATIONS=%d" % (nfiles, sites, dr1_sites, len(marked), len(mine)))
+    return 1 if mine else 0
+if both:  # the two reports, each closed by its exit code
+    for m in ("dr1", "c2"): print("END %s rc=%d" % (m, report(m)))
+    sys.exit(0)
+sys.exit(report(mode))
 PY
 
 if [[ "${1:-}" == --list-apply-sites ]]; then
@@ -1824,10 +1846,14 @@ lmrow "LM13 (#10582 G1b PR-C) root_authorized_keys_web2 dropped from keysel" 'on
 # ── The sweeps (python3 -I) over every .github/workflows/*.yml ───────────────────────────────────────────────────
 # swrow <label> <dr1|c2> <workflows-dir> <0|1 want rc> <substring of the output, or ""> [forbidden substring]
 swrow() {
-  local label="$1" m="$2" d="$3" want="$4" sub="$5" nope="${6:-}" out rc
+  local out rc
+  out="$(python3 -I "$SWEEP" "$2" "$3" 2>&1)"; rc=$?
+  swgrade "$1" "$out" "$rc" "${@:4}"
+}
+swgrade() { # <label> <output> <rc> <0|1 want rc> <substring of the output, or ""> [forbidden substring]
+  local label="$1" out="$2" rc="$3" want="$4" sub="$5" nope="${6:-}"
   cases=$((cases + 1))
-  out="$(python3 -I "$SWEEP" "$m" "$d" 2>&1)"; rc=$?
-  if [[ "$rc" -eq "$want" && ( -z "$sub" || "$out" == *"$sub"* ) && ( -z "$nope" || "$out" != *"$nope"* ) ]]; then
+  if [[ "$rc" == "$want" && ( -z "$sub" || "$out" == *"$sub"* ) && ( -z "$nope" || "$out" != *"$nope"* ) ]]; then
     pass "$label"
   else
     fail "$label (want rc=$want${sub:+ naming '$sub'}; rc=$rc)" "$out"
@@ -1871,18 +1897,15 @@ jobs:
 YML
 }
 fxr() { # <old> <new> [<old> <new> ...] -> a workflows dir holding the canonical job, each <old> (exactly once) replaced in order
-  local d; d="$(fxdir)"
+  local d s after; d="$(fxdir)"
   assert_fixture_dir "$d"
-  canon_job > "$d/synth.yml"
-  python3 -I - "$d/synth.yml" "$@" <<'PY' || harness "fixture edit did not land: $*"
-import sys
-p, args = sys.argv[1], sys.argv[2:]
-s = open(p).read()
-for a, b in zip(args[0::2], args[1::2]):
-    if s.count(a) != 1: sys.exit(1)
-    s = s.replace(a, b)
-open(p, "w").write(s)
-PY
+  s="$(canon_job; printf x)"; s="${s%x}"
+  while (( $# >= 2 )); do
+    after="${s#*"$1"}"
+    [[ -n "$1" && "$s" == *"$1"* && "$after" != *"$1"* ]] || harness "fixture edit did not land: $1"
+    s="${s%%"$1"*}${2}${after}"; shift 2
+  done
+  printf '%s' "$s" > "$d/synth.yml"
   printf '%s' "$d"
 }
 GATE_L=$'          ci_key_rotation_gate tfplan || exit 1\n'
@@ -2297,19 +2320,35 @@ swrow "C2-real-nobound (fix round 4): bastion-host-replace.yml without its bound
 swrow "C2-real-noguard (#13894 ruling E): bastion-host-replace.yml without its F8 plan guard reds" c2 "$(wfmut 'import re; s, n = re.subn(r"\n *bastion_connector_guard_plan \"\$PLAN_DIR/tfplan\" \|\| exit 1", "", s)')" 1 "no F8 plan guard"
 
 echo "Sweeps over the repository's workflows"
-swrow "SW1 (DR-1): every workflow that replaces a bastion address calls bastion_replace_jump_refusal before its apply" dr1 "$WFDIR" 0 "MARKED bastion-host-replace.yml" "VIOLATION "
+# The tree is read once, for both reports. A report that is missing (a crash, or a sweep that stops early) leaves its rc
+# empty, which no row below accepts.
+bothout="$(python3 -I "$SWEEP" both "$WFDIR" 2>&1)"
+both_part() { # <dr1|c2>: sets PART_OUT and PART_RC
+  PART_OUT="$(sed -n "$([[ "$1" == dr1 ]] && echo 1 || echo '/^END dr1 rc=/')"',/^END '"$1"' rc=/p' <<<"$bothout")"
+  PART_RC="$(sed -nE "s/^END $1 rc=([0-9]+)\$/\1/p" <<<"$PART_OUT")"
+}
+# The two-report read must be able to fail: the real workflow without its DR-1 and C2 calls reds both reports.
+realout="$bothout"
+bothout="$(python3 -I "$SWEEP" both "$(wfmut 'import re; s, n = re.subn(r"(bastion_replace_jump_refusal|ci_key_rotation_gate) ", "true ", s)')" 2>&1)"
+for m in dr1 c2; do
+  both_part "$m"
+  [[ "$PART_RC" == 1 && "$PART_OUT" == *"VIOLATION "*"bastion-host-replace.yml job=bastion_host_replace"* ]] || harness "the two-report sweep did not red $m on a workflow without its calls"
+done
+bothout="$realout"
+both_part dr1; dr1out="$PART_OUT"; dr1rc="$PART_RC"
+both_part c2; c2out="$PART_OUT"; c2rc="$PART_RC"
+swgrade "SW1 (DR-1): every workflow that replaces a bastion address calls bastion_replace_jump_refusal before its apply" "$dr1out" "$dr1rc" 0 "MARKED bastion-host-replace.yml" "VIOLATION "
 cases=$((cases + 1))
-c2out="$(python3 -I "$SWEEP" c2 "$WFDIR" 2>&1)"; c2rc=$?
 c2sites="$(sed -nE 's/.* SITES=([0-9]+) .*/\1/p' <<<"$c2out")"
 MIN_SITES=23  # 24 -> 23 at #10582 G1b PR-C (ci_ssh_token_replace retired). Earlier: measured 2026-12-07 with --list-apply-sites (the R4 enumeration in ja-evidence-r4.md), and again in fix round 4 (ruling 4 added no site) and fix round 5 (the reversed ruling 4 added none: the 12 other applies in the tree resolve to listed roots); a sweep that stops finding sites fails here
-if [[ "$c2rc" -eq 0 && "${c2sites:-0}" -ge "$MIN_SITES" ]]; then
+if [[ "$c2rc" == 0 && "${c2sites:-0}" -ge "$MIN_SITES" ]]; then
   pass "SW2 (C2): every terraform apply of apps/web-platform/infra (${c2sites} sites, floor ${MIN_SITES}) is preceded in its job by a blocking ci_key_rotation_gate on the saved plan it applies and bound on the code line before it"
 else
   fail "SW2 (C2): rc=${c2rc}, sites=${c2sites:-?} (floor ${MIN_SITES}); $(grep -c '^VIOLATION' <<<"$c2out") ungated site(s):"
   grep '^VIOLATION' <<<"$c2out" | sed 's/^VIOLATION C2 /       /' | head -80
 fi
 cases=$((cases + 1))
-dr1sites="$(python3 -I "$SWEEP" dr1 "$WFDIR" 2>&1 | sed -nE 's/.* DR1_SITES=([0-9]+) .*/\1/p')"
+dr1sites="$(sed -nE 's/.* DR1_SITES=([0-9]+) .*/\1/p' <<<"$dr1out")"
 if [[ "${dr1sites:-0}" -ge 1 ]]; then pass "SW1-nonvacuous: the DR-1 sweep graded ${dr1sites} apply site(s) in marked workflows"; else fail "SW1-nonvacuous: the DR-1 sweep graded no apply site"; fi
 
 # ── H1: every RED row flips against neutered gates ───────────────────────────────────────────────────────────────
