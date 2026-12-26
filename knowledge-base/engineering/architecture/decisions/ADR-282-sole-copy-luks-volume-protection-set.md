@@ -725,3 +725,12 @@ Appended; the status stays `accepted`, and the only edits above are the two date
 - **A restore from state proves nothing about the value.** Both routes that put the state value back into Doppler (the re-create after a delete, and Route B) leave it unproven against the header, so no host replace follows either one without the owner's decision: `runbooks/inngest-luks-cutover-6894.md` §5c, "Before any host replace after a restore from state".
 - **The D2 deviation.** The deviation of 2026-11-05 (a repo secret where ADR-241 D2 asks for an environment secret) is closed for this token. It stands for the arm token.
 - **Availability.** The trade-off of 2026-11-05 stands with a new dependency: the host replace now fails closed when the Tier-B copy is missing or stale. The repairs in the 2026-11-05 text (re-run the apply; rotate with both `-target` flags) no longer apply; the current ones are in `runbooks/inngest-server.md`, "The inherited-`done` preflight".
+
+## Addendum - 2026-12-26 (#12158, #14722, the Inngest arm token leaves config)
+
+#14722 removes `doppler_service_token.inngest_arm_write` and its repo secret from config, and its merge apply destroys both. The proof is the record on #12158; until that apply has logged 2 destroyed, the token is live. From that apply on:
+
+- **One reader and one writer of the passphrase fewer.** The remaining writers of the Doppler copy are `inngest-cutover-write`, `DOPPLER_TOKEN_TF`, any holder of `DOPPLER_TOKEN_INFRA_PRIVILEGED` until #13790, and `inngest-flip`.
+- **State still holds keys.** Four service tokens on this config keep their `.key` in Tier-A-readable state (#14331).
+- **The D2 deviation.** The deviation of 2026-11-05 stood for the arm token only since 2026-12-22, so it ends with it.
+- **No rotation.** The passphrase is not rotated, and the revoke does not undo an earlier read of it.

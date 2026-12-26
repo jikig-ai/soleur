@@ -12,13 +12,13 @@ Plan: `knowledge-base/project/plans/2026-12-26-chore-inngest-arm-token-revoke-pl
 - [x] 2.2 Files 2 to 7: comments only.
 - [x] 2.3 Files 11 and 12: comments only.
 - [x] 2.4 `terraform fmt -check`; the three suites green at 973/383, 125/115/19 and 39.
-- [ ] 2.5 Guard 2 rows 4 and 5 by hand; keep the output for the PR.
+- [x] 2.5 Guard 2 rows 4 and 5 by hand; keep the output for the PR.
 
 ## 3. Records
-- [ ] 3.1 Files 13 to 15: runbooks, with the wording rule.
-- [ ] 3.2 Files 16 to 18: one dated entry each, at the end.
-- [ ] 3.3 Files 19 and 20: edit `model.c4`, then `render-c4-model.sh` and `c4-count-parity.test.sh`.
-- [ ] 3.4 Files 21 and 22: the CLO's exact sentences.
+- [x] 3.1 Files 13 to 15: runbooks, with the wording rule.
+- [x] 3.2 Files 16 to 18: one dated entry each, at the end.
+- [x] 3.3 Files 19 and 20: edit `model.c4`, then `render-c4-model.sh` and `c4-count-parity.test.sh`.
+- [x] 3.4 Files 21 and 22: the CLO's exact sentences.
 - [ ] 3.5 PR body, as in the plan's `## PR Body`.
 
 ## 4. Before the merge (plan Phase 4)

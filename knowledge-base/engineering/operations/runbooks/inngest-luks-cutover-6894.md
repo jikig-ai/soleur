@@ -323,8 +323,9 @@ no arm-token consumer for it any more. The dated history of the verb stays in AD
 
 - **What stays in force:** §5c (sole-copy protection, key loss, total loss, deliberate unprotect, break-glass, revert) and the
   `op=resume` recovery for an inherited `done` after a host replace. `DOPPLER_TOKEN_INNGEST_ARM` is
-  not revoked by this retirement (that revoke is a separate, owner-reserved act, #12229). `op=rollback` and `op=resume` no longer use it
-  (corrected 2026-12-23, #12158).
+  not revoked by this retirement. `op=rollback` and `op=resume` no longer use it
+  (corrected 2026-12-23, #12158). #14722 removed it from config (2026-12-26) and its merge apply destroys it; the proof is the
+  record on #12158, and until that apply has logged 2 destroyed the token is live.
 - **A second LUKS cutover** (for example onto a recreated volume) needs a reviewed re-introduction of the verb: a revert of the
   #9927 item 8 retirement PR, or a new reviewed design. Do not improvise a Doppler write of `INNGEST_LUKS_CUTOVER`; read the
   flag live first, and treat a non-terminal value as an in-flight FSM you must not race.
@@ -491,7 +492,9 @@ The detection and recovery stance of each mode is in the ADR table. The owner of
 Doppler secret and the Terraform state value `random_password.inngest_redis_luks.result`); its writers are the arm token,
 `DOPPLER_TOKEN_TF` and the host boot token `inngest-boot`. **Superseded 2026-12-22 (#14388), as to "TWO independent copies" and "the host boot token `inngest-boot`":** the running host's system disk holds a
 third copy until the host is replaced, and `inngest-boot` has been read-only since 2026-11-11; the current writers are in the
-encryption-posture ledger row `hcloud_volume.inngest_redis_luks`.
+encryption-posture ledger row `hcloud_volume.inngest_redis_luks`. **Superseded 2026-12-26 (#12158), as to the arm token as a
+writer:** #14722 removed it from config and its merge apply destroys it; the proof is the record on #12158, and until that apply
+has logged 2 destroyed the token is live.
 
 | Mode (ADR table row) | Procedure |
 | --- | --- |
@@ -553,9 +556,8 @@ Preconditions, before the write:
 
 Credentials. The state read takes the R2 backend credentials from `prd_terraform` through `--only-secrets
 AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY`, so the read/write Hetzner token and the other secrets in that config are not
-injected. The write needs a Doppler token scoped to `soleur-inngest/prd` (the owner's own login, or the arm token
-`DOPPLER_TOKEN_INNGEST_ARM`); if a token is used, supply it only as `DOPPLER_TOKEN` on the two `soleur-inngest` commands
-(an exported token for the wrong project would break the first `doppler run`), and never print it. Run from the repository
+injected. The write uses the owner's own Doppler login, which must reach `soleur-inngest/prd`. Leave `DOPPLER_TOKEN` unset:
+an exported token for the wrong project would break the first `doppler run`. Run from the repository
 root:
 
 ```
