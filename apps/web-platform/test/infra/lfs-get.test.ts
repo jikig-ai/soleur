@@ -11,6 +11,7 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -34,7 +35,7 @@ const POINTER = `version https://git-lfs.github.com/spec/v1\noid sha256:${OID}\n
 const FAKE_GIT_LFS = `#!/bin/sh
 set -eu
 echo "$*" >>"$FAKE_LFS_CALLS"
-echo "askpass=[\${GIT_ASKPASS-unset}] prompt=[\${GIT_TERMINAL_PROMPT-unset}] helper=[$(git config --get-all credential.helper | tail -n 1)] trace=[\${GIT_TRACE-}\${GIT_TRANSFER_TRACE-}\${GIT_CURL_VERBOSE-}]" >"$FAKE_LFS_CALLS.login"
+echo "askpass=[\${GIT_ASKPASS-unset}] prompt=[\${GIT_TERMINAL_PROMPT-unset}] helper=[$(git config --get-all credential.helper | tail -n 1)] trace=[\${GIT_TRACE-}\${GIT_TRANSFER_TRACE-}\${GIT_CURL_VERBOSE-}\${LFS_DEBUG_HTTP-}]" >"$FAKE_LFS_CALLS.login"
 [ "$1" = smudge ]
 pointer=$(cat)
 oid=$(printf '%s\\n' "$pointer" | sed -n 's/^oid sha256://p')
@@ -179,11 +180,27 @@ describe("lfs-get", () => {
       expect(readdirSync(lfsFiles())).toEqual([`${OID}.png`]);
     });
 
-    it("is downloaded again when its content is not the object's", () => {
+    it("is downloaded again when its content is not the object's, and says that it replaces the copy", () => {
       expectDownloaded();
-      writeFileSync(path.join(lfsFiles(), `${OID}.png`), "changed since\n");
-      expectDownloaded();
+      const file = path.join(lfsFiles(), `${OID}.png`);
+      writeFileSync(file, "changed since\n");
+      const r = lfsGet([OID, SIZE, "png"]);
+      expect([r.status, r.stdout, r.stderr]).toEqual([0, `${file}\n`, `lfs-get: replaced ${file}, which had changed\n`]);
+      expect(readFileSync(file).equals(CONTENT)).toBe(true);
       expect(clientCalls()).toBe(2);
+    });
+
+    it.each([
+      ["a directory", (file: string) => mkdirSync(file)],
+      ["a link to a directory", (file: string) => symlinkSync(root, file)],
+    ])("never reports a file inside %s that stands in its place", (_case, plant) => {
+      mkdirSync(lfsFiles());
+      const file = path.join(lfsFiles(), `${OID}.png`);
+      plant(file);
+      const r = lfsGet([OID, SIZE, "png"]);
+      if (r.status === 0) expect(lstatSync(file).isFile()).toBe(true);
+      else expect(r.stdout).toBe("");
+      expect(existsSync(path.join(root, OID))).toBe(false);
     });
 
     it("is downloaded again under another extension or through a link", () => {
@@ -296,7 +313,7 @@ describe("lfs-get", () => {
     git(repo, "config", "core.askPass", "/synthetic/askpass");
     const r = spawnSync("sh", [SCRIPT, OID, SIZE, "png"], {
       cwd: repo,
-      env: { ...scriptEnv({}), GIT_ASKPASS: "/synthetic/askpass", SSH_ASKPASS: "/synthetic/askpass", GIT_TERMINAL_PROMPT: "1", GIT_TRACE: "1", GIT_TRANSFER_TRACE: "1", GIT_CURL_VERBOSE: "1" },
+      env: { ...scriptEnv({}), GIT_ASKPASS: "/synthetic/askpass", SSH_ASKPASS: "/synthetic/askpass", GIT_TERMINAL_PROMPT: "1", GIT_TRACE: "1", GIT_TRANSFER_TRACE: "1", GIT_CURL_VERBOSE: "1", LFS_DEBUG_HTTP: "1" },
       encoding: "utf8",
     });
     expect(r.status, r.stderr).toBe(0);
@@ -363,11 +380,32 @@ describe("lfs-get", () => {
     ["another scheme", "ssh://synthetic:DECOYSIG@storage.example.test/x", "ssh://storage.example.test/..."],
     ["two links on one line", '"https://a.example.test/DECOYSIG" "https://b.example.test/DECOYSIG"', '"https://a.example.test/..." "https://b.example.test/..."'],
     ["a path without a host", "> GET /media/1?X-Sig=DECOYSIG HTTP/1.1", "> GET /media/1?... HTTP/1.1"],
-  ])("shows no login, path or query of a link: %s", (_case, text, shown) => {
+    ["a quote in the password", 'for https://synthetic:p"DECOYSIG@storage.example.test/x?a=1 failed', "... failed"],
+    ["a space in the password", "https://synthetic:p DECOYSIG@storage.example.test/x failed", "... failed"],
+    ["a slash in the password", "https://synthetic:1/DECOYSIG@storage.example.test/x failed", "... failed"],
+    ["a token with a slash as the user name", "https://DECOYSIG/x@storage.example.test/y failed", "... failed"],
+    ["a login without a scheme", "synthetic:DECOYSIG@storage.example.test:o/r failed", "... failed"],
+    ["a header line", "> Authorization: Basic DECOYSIG", "> Authorization: ..."],
+    ["a header in JSON", '{"href":"x","header":{"Authorization":"RemoteAuth DECOYSIG"}}', '{"href":"x","header":{"Authorization": ...'],
+    ["a cookie", "< Set-Cookie: s=DECOYSIG", "< Set-Cookie: ..."],
+    ["a git credential", "password=DECOYSIG", "password= ..."],
+  ])("shows no login or query, and no path after a host: %s", (_case, text, shown) => {
     const r = lfsGet([OID, SIZE, "png"], { mode: "said", text });
     expect(r.status).toBe(1);
     expect(r.stderr.split("\n")[0]).toBe(shown);
     expect(r.stderr).not.toContain(SIGNATURE);
+  });
+
+  it("removes what a killed call left, once no call can still be using it", () => {
+    const [old, recent] = [".tmp.oldone", ".tmp.recent"].map((name) => path.join(lfsFiles(), name));
+    for (const dir of [old, recent]) {
+      mkdirSync(path.join(dir, "store"), { recursive: true });
+      writeFileSync(path.join(dir, "store", "partial"), "partial\n");
+    }
+    const hourAgo = Date.now() / 1000 - 3600;
+    utimesSync(old, hourAgo, hourAgo);
+    expectDownloaded();
+    expect(readdirSync(lfsFiles()).sort()).toEqual([".tmp.recent", `${OID}.png`].sort());
   });
 
   describe("leaves nothing behind on failure", () => {
