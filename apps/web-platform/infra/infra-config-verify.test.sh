@@ -1082,16 +1082,23 @@ if mkframe 1000 "$STALE" && mkframe 3000 "$MOVED"; then
       fail "#9294 I13/$gone: rc=$rc13 named=$(grep -cF "Tier-B loader exported no $gone" "$l13" || true) curl-called=$([[ -e "$I_TMP/curl13-$gone" ]] && echo yes || echo no)"
     fi
   done
-  # --- I14 (#12867): every drive polls into this run's own temp directory ---
+  # --- I14 (#12867): every request writes its response into this run's own temp directory ---
   # The script's default is a fixed /tmp path that production reads on purpose. A drive that inherits it shares
   # one file with every other copy of this suite, and the mutation battery runs this suite again in the same
-  # CI shard. Last row on purpose: it judges the paths of every drive above.
-  if [[ -s "$STUB_PATH_LOG" ]] && ! grep -qvF "$I_TMP/" "$STUB_PATH_LOG"; then
-    pass "#12867 I14: every request wrote its response under this run's own temp directory"
-  elif [[ ! -s "$STUB_PATH_LOG" ]]; then
+  # CI shard. Last row on purpose: it judges every request above. A drive that stops before curl (I12, I13) logs
+  # nothing here; the suite-wide default is what keeps its path private.
+  # A good path is $I_TMP/ plus one file name, so a `..` or a nested path is reported too.
+  stray=""
+  if [[ -s "$STUB_PATH_LOG" ]]; then
+    stray="$(D="$I_TMP/" awk '{ rest = substr($0, length(ENVIRON["D"]) + 1) }
+      index($0, ENVIRON["D"]) != 1 || rest == "" || index(rest, "/") { print "[" $0 "]" }' "$STUB_PATH_LOG" | sort -u | tr '\n' ' ')"
+  fi
+  if [[ ! -s "$STUB_PATH_LOG" ]]; then
     fail "#12867 I14: the curl stub recorded no response path, so nothing was checked"
+  elif [[ -n "$stray" ]]; then
+    fail "#12867 I14: a request wrote outside this run's own temp directory: $stray"
   else
-    fail "#12867 I14: a drive polls into a shared file: $(grep -vF "$I_TMP/" "$STUB_PATH_LOG" | sort -u | tr '\n' ' ')"
+    pass "#12867 I14: every request wrote its response under this run's own temp directory"
   fi
 else
   fail "#7104 AC17: could not build fixtures from the live FILE_MAP — the integration cases are vacuous"

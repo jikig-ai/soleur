@@ -123,7 +123,7 @@ Verified in production:
 - Prospect: No impact.
 - Authenticated app user: Session-end workspace replication to `git-data` failed post-sandbox turn; concurrent cold dispatches could fail workspace overlay and fall back to an incomplete clone state.
 - Legal-document signer: No impact.
-- Admin via Access: Blocked J-b2 jump-holder flip (`#12867`) until both fixes were live and clean for 24h.
+- Admin via Access: Blocked J-b2 jump-holder flip (`#12867`) until both fixes were live. J-b2 merged on 2026-12-14 at 12:56:27Z, about 17 hours after the deploy, so before the planned 24 hours had passed; the full 24 hours were clean when read afterwards.
 - Billing customer: No impact on billing or subscriptions.
 - OAuth installation owner: Workspace git push/sync operations routed through `createIsolatedPushDir` refused post-sandbox workspaces.
 
@@ -157,4 +157,4 @@ Blocked J-b2 cutover (`#12867`); required local real-git + vendored SDK reproduc
 | Issue | Action | Status |
 |---|---|---|
 | #14110 | Propagate `HostGitRefusedError.detail` / PII hashing in untouched `workspace-sync.ts` and `inflight-checkpoint.ts` and close legacy host-git bypasses in `push-branch.ts` and `git-worktree-validity.ts` | open |
-| #12867 | Verify live `git_data_replication_success=1` on both `web-1` and `web-2` and 24h clean `uf_c_before` soak post-deploy of PR `#14088`, then proceed with J-b2 cutover | done 2026-12-14 (git_data_replication_success=1 on web-1 and web-2 and a clean 24 h after the #14088 deploy; J-b2 merged as #14048 and verified; saved work read on both servers again 2026-12-25) |
+| #12867 | Verify live `git_data_replication_success=1` on both `web-1` and `web-2` and 24h clean `uf_c_before` soak post-deploy of PR `#14088`, then proceed with J-b2 cutover | done 2026-12-14 (git_data_replication_success=1 on web-1 and web-2; the 24 h after the #14088 deploy read clean afterwards. J-b2 merged as #14048 about 17 h after that deploy and was drained the same day by #14049. The jump was flipped again by #14397 on 2026-12-25, when saved work was read on both servers again, and returned to web-1 by #14398 on 2026-12-26. #12867 itself stays open) |
