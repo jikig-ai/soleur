@@ -3332,7 +3332,13 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // Logs via BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} from Doppler soleur/prd_terraform. NO SUBSTITUTE: Better Stack
   // Logs exposes no unauthenticated read surface, and no public endpoint proves live web-1/web-2 :9443 terminator
   // health without SSH; a source grep proves only that the emitter exists. Genuine.
-  const BASELINE_DECLARED_PROBES = 128;
+  // 128 -> 129 on 2026-12-25 (Ref #14696, PR #14705; origin/main at 128): the new entry is
+  // `2026-12-25-fix-session-end-otp-expired-unsaved-git-data-plan.md`. PLACEMENT: a correctly-indented child of its
+  // `discoverability_test:` sub-block, value on one line. TRUTH: the probe
+  // (`bash scripts/betterstack-query.sh --since 24h --grep git_data_replication_success=1 ...`) queries Better Stack Logs
+  // via BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} from Doppler soleur/prd_terraform. NO SUBSTITUTE: the web process's
+  // save and mint log lines exist only there, and Better Stack Logs exposes no unauthenticated read surface. Genuine.
+  const BASELINE_DECLARED_PROBES = 129;
 
   test("G1 the number of plans declaring credentials_required equals the baseline", () => {
     const plansDir = join(import.meta.dir, "..", "..", "..", "knowledge-base", "project", "plans");
