@@ -292,7 +292,7 @@ installation is known, its commands still reach `github.com`, `api.github.com`, 
 without a credential from Soleur. So public repositories stay readable and the session's own private repository does not. This
 is not read-only access: a command that brings its own GitHub credential can write with it. These requests bypass the injector,
 so they write no `credential-vend` line and no child line. `op:refused-session-egress` records for each refused session whether these
-reads were open (`uncredentialedGithubReads`), but at info: it stays on the host and does not reach Better Stack. This holds for every `chain-refused` stage except `web-off`. A
+reads were open (`uncredentialedGithubReads`), but at info: it stays on the host and does not reach Better Stack. The reach described here holds for every `chain-refused` stage except `web-off`; the log line is written for every stage. A
 session whose start was ended by a teardown, or whose session files could not be written (`op:broker-session-files`), reaches
 none of these hosts.
 

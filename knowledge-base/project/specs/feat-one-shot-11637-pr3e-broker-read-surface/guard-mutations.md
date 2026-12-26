@@ -73,6 +73,8 @@ taken back. Paths are under `apps/web-platform/test/`. AC 3 asks for this list i
 | No token, owner or repository name in a revoke report, a breadcrumb, the dead-chain line or the dispatcher's `web-egress*` lines (fix round 1) | 7 of 7 | `egress-chain.test.ts` "a revoke that fails is reported without the token" and its `afterEach`; `cc-dispatcher-real-factory.test.ts` "the forwarder's own line" |
 | `rejectWithFault`: a throwing sink changes no answer, every refusal reports, a passthrough never goes upstream (fix round 1) | 4 of 4 | `egress-adapters/iron-proxy/handler.test.ts` |
 | A text that recommends a `gh` command outside the allowed groups (fix round 1) | 1 of 1 | `credential-broker/vend-agent-text.test.ts` "a `gh` command that needs GraphQL is named ..." |
+| A Git LFS address that ends in `info/refs` never forwards, not even with the query of a fetch (verification pass, VER-1) | 1 of 1 | `credential-broker/classify.test.ts` "never forwards, though no repository stands right before it", 4 rows; seen red before the fix |
+| `lfs-get` does not call a copy changed when a parallel call wrote the same object (VER-2) | 1 of 1 | `infra/lfs-get.test.ts` "is not called changed when a parallel call has just written the same object"; seen red before the fix |
 | A new injector pin must be measured: the digest the rows ran on equals the pin, and a pull request that changes the pin starts the measurement (CTO, 2026-12-26) | 2 of 2 | `infra/iron-proxy-image-pin.test.ts` "Guard 4" |
 
 The LFS battery ran again on 2026-12-26 after the host restarted. One mutation survived (the reply shape of a request refused at

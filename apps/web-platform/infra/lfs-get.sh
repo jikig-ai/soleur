@@ -57,6 +57,9 @@ if printf 'version https://git-lfs.github.com/spec/v1\noid sha256:%s\nsize %s\n'
 fi
 got=$tmp/store/objects/$(printf %s "$oid" | cut -c1-2)/$(printf %s "$oid" | cut -c3-4)/$oid
 is_object "$got" || fail "download failed"
-[ ! -f "$file" ] || [ -L "$file" ] || echo "lfs-get: replaced $file, which had changed" >&2
+# A parallel call can have written the right copy meanwhile: only other content is a change.
+changed=
+[ ! -f "$file" ] || [ -L "$file" ] || is_object "$file" || changed=1
 mv -fT "$got" "$file" || fail "cannot write $file"
+[ -z "$changed" ] || echo "lfs-get: replaced $file, which had changed" >&2
 echo "$file"

@@ -411,7 +411,7 @@ export function isGitLfsTarget(host: GithubInjectHost | null, requestTarget: unk
 function neverForwards(host: GithubInjectHost, target: RequestTarget): boolean {
   if (host !== GITHUB_HOST) return false;
   const path = readPath(target);
-  return path.endsWith("/info/refs") ? target.query !== "service=git-upload-pack" : GIT_ENDPOINT.test(path);
+  return GIT_ENDPOINT.test(path) || (path.endsWith("/info/refs") && target.query !== "service=git-upload-pack");
 }
 
 /**

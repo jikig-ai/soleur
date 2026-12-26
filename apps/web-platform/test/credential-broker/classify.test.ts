@@ -513,6 +513,11 @@ describe("classifyRequest: forward", () => {
     ["/a/b/c.g%69t/git-receive-pack", "outside-allowlist"],
     ["/a/b/c.git/info/lfs/locks", "outside-allowlist"],
     ["/a/b/c.git/info/lfs/a%0Ab", "outside-allowlist"],
+    // Git LFS addresses that end as discovery does, with the exact query of a fetch.
+    ["/x.git/info/lfs/info/refs?service=git-upload-pack", "no-repository"],
+    ["/o/r.git/info/lfs/info/refs?service=git-upload-pack", "outside-allowlist"],
+    ["/o/r.git/info/lfs/locks/info/refs?service=git-upload-pack", "outside-allowlist"],
+    ["/a/b/c.git/info/lfs/info/%72efs/?service=git-upload-pack", "outside-allowlist"],
     // The accepted cost: a page of a file at that path. GitHub refuses it as an old git request, unless it has another query.
     ["/o/r/blob/main/info/refs", "outside-allowlist"],
     ["/o/r/blob/main/info/refs?plain=1", "outside-allowlist"],
@@ -927,7 +932,7 @@ describe("classifyRequest: the Git LFS download batch (PR-3e; CTO E9, O3; CLO L4
     expect(raw(new Uint8Array(Buffer.from(text, "utf8").map((b) => (b === 0x7e ? 0xff : b))))).toEqual(REFUSED);
   });
 
-  // O3: what the client's JSON writer escapes in a branch name, and no other backslash.
+  // O3: five escapes the client's JSON writer puts in a branch name, and no other backslash: a quote is legal and stays refused.
   it.each(["\\u0026", "\\u003c", "\\u003e", "\\u2028", "\\u2029"])("the escape %s in a branch name passes", (escape) => {
     expect(raw(JSON.stringify(BODY).replace("heads/main", `heads/a${escape}b`))).toEqual(INJECT);
   });

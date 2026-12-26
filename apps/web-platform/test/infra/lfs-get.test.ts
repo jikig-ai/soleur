@@ -69,15 +69,17 @@ case $FAKE_LFS_MODE in
   denied) fail "LFS: Get \\"https://storage.example.test/x/$oid?X-Amz-Signature=$FAKE_LFS_TEXT\\": Forbidden" ;;
   corrupt) echo other >"$object" ;;
   hang) : >"$FAKE_LFS_CALLS.hanging"; sleep 20 ;;
-  ok)
+  ok | raced)
     [ "$(wc -c <"$FAKE_LFS_SOURCE")" -eq "$size" ]
     cp "$FAKE_LFS_SOURCE" "$object"
     cat "$object"
+    [ "$FAKE_LFS_MODE" = ok ] || cp "$object" "$FAKE_LFS_TEXT"
     ;;
 esac
 `;
 
-type FakeMode = "ok" | "refused" | "said" | "denied" | "corrupt" | "hang";
+/** `raced`: while this call downloads, another one writes the same object to the path in `text`. */
+type FakeMode = "ok" | "raced" | "refused" | "said" | "denied" | "corrupt" | "hang";
 
 interface RunOptions {
   readonly mode?: FakeMode;
@@ -188,6 +190,13 @@ describe("lfs-get", () => {
       expect([r.status, r.stdout, r.stderr]).toEqual([0, `${file}\n`, `lfs-get: replaced ${file}, which had changed\n`]);
       expect(readFileSync(file).equals(CONTENT)).toBe(true);
       expect(clientCalls()).toBe(2);
+    });
+
+    it("is not called changed when a parallel call has just written the same object", () => {
+      const file = path.join(lfsFiles(), `${OID}.png`);
+      const r = lfsGet([OID, SIZE, "png"], { mode: "raced", text: file });
+      expect([r.status, r.stdout, r.stderr]).toEqual([0, `${file}\n`, ""]);
+      expect(readFileSync(file).equals(CONTENT)).toBe(true);
     });
 
     it.each([
