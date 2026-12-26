@@ -41,6 +41,48 @@ export function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/** How a read that ran under `underDeadline` ended. */
+type DeadlineResult<T> =
+  | { kind: "done"; value: T }
+  | { kind: "aborted" }
+  | { kind: "timeout" }
+  | { kind: "failed"; error: unknown };
+
+/**
+ * Run `read` under one deadline joined with an optional caller signal (#14595). The race also ends a transport that ignores
+ * its signal. Which signal fired decides the outcome, the caller's first; never the error that was thrown. It never rejects.
+ */
+export async function underDeadline<T>(
+  read: (signal: AbortSignal) => Promise<T>,
+  deadlineMs: number,
+  caller?: AbortSignal,
+): Promise<DeadlineResult<T>> {
+  if (caller?.aborted) return { kind: "aborted" };
+  const joined = new AbortController();
+  let timedOut = false;
+  const onCallerAbort = () => joined.abort();
+  caller?.addEventListener("abort", onCallerAbort, { once: true });
+  // setTimeout, not AbortSignal.timeout: Vitest's fake timers do not drive the latter.
+  const timer = setTimeout(() => {
+    timedOut = true;
+    joined.abort();
+  }, deadlineMs);
+  const ended = new Promise<never>((_resolve, reject) => {
+    joined.signal.addEventListener("abort", () => reject(new Error("ended")), { once: true });
+  });
+  let result: DeadlineResult<T>;
+  try {
+    result = { kind: "done", value: await Promise.race([read(joined.signal), ended]) };
+  } catch (error) {
+    result = { kind: "failed", error };
+  } finally {
+    clearTimeout(timer);
+    caller?.removeEventListener("abort", onCallerAbort);
+  }
+  if (caller?.aborted) return { kind: "aborted" };
+  return result.kind === "failed" && timedOut ? { kind: "timeout" } : result;
+}
+
 // ---------------------------------------------------------------------------
 // Shared transient-retry budget.
 //

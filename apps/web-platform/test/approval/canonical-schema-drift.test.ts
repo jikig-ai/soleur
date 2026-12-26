@@ -56,6 +56,7 @@ buildGithubTools({
   repo: "example-repo",
   defaultBranch: "main",
   workspacePath: "/nonexistent/workspace",
+  sessionSignal: new AbortController().signal,
   workflowRateLimiter: {} as never,
   grants: new ExecutionGrants(),
 });
@@ -324,7 +325,7 @@ describe("input caps: every free-text field is bounded, the same way on both sid
       email_suppress: "fa57a460ebdf7e4a97b78814a3a52fd9dd6df9361f9913a09f9c912123fa8952",
       github_push_branch: "f5b8972c0ea9dfc9c0eada4901ce55f6ca31b1720e6cfdea360b21cd191b2a7f",
       create_pull_request: "6c9360623408c8c5c31ac3ef255ab43540fc67e9c306ec1a69b337cdefe90166",
-      github_trigger_workflow: "eab3972f3fa5cf61ec0318c69aced771038e20100e1cb98a9bc1a444098be04a",
+      github_trigger_workflow: "668451aae33e24cd981d67e2d22600da5e249b8ae6d6e5334f55d8a598e3dd19", // #14595: now binds the commit of `ref`
       kb_share_create: "0eeba603a03fb6490867b3d2cc89de60de3e465d2f79e14509dca43731463cc7",
       workspace_set_autonomous: "c058e7b9937de778f42b228e6c2994c47b6ed3eea820050aa08662c9639ee7ce",
     });

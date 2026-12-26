@@ -36,13 +36,6 @@ const ALLOWED_TOOLS: Record<LeaderActionClass, readonly string[]> = {
   ],
   "engineering.ci_failed": ["createComment"],
   "triage.p0p1_issue": ["addLabels", "createComment"],
-  "security.cve_alert": [
-    "createBranch",
-    "createBlob",
-    "createCommit",
-    "createPullRequest",
-    "createComment",
-  ],
   "knowledge.kb_drift": ["createBranch", "createBlob", "createCommit"],
 };
 

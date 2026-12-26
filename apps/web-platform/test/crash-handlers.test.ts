@@ -106,6 +106,29 @@ describe("reportFatalAndExit", () => {
   });
 });
 
+// #14696 — a save that has recorded nothing yet is marked and paged before the process ends.
+describe("reportFatalAndExit — onFatal", () => {
+  it("runs once, before the capture and the flush, also when a second fatal follows", async () => {
+    const { reportFatalAndExit } = await import("@/server/crash-handlers");
+    const onFatal = vi.fn();
+    await reportFatalAndExit(new Error("first"), "uncaughtException", onFatal);
+    await reportFatalAndExit(new Error("second"), "uncaughtException", onFatal);
+
+    expect(onFatal).toHaveBeenCalledTimes(1);
+    expect(onFatal.mock.invocationCallOrder[0]).toBeLessThan(captureException.mock.invocationCallOrder[0]!);
+    expect(onFatal.mock.invocationCallOrder[0]).toBeLessThan(close.mock.invocationCallOrder[0]!);
+  });
+
+  it("a throw in it still captures and exits 1", async () => {
+    const { reportFatalAndExit } = await import("@/server/crash-handlers");
+    await reportFatalAndExit(new Error("boom"), "uncaughtException", () => {
+      throw new Error("synthetic");
+    });
+    expect(captureException).toHaveBeenCalledTimes(1);
+    expect(exitSpy).toHaveBeenCalledWith(1);
+  });
+});
+
 describe("installCrashHandlers", () => {
   it("registers process.on handlers for both fatal classes", async () => {
     const { installCrashHandlers } = await import("@/server/crash-handlers");
@@ -127,10 +150,13 @@ describe("installCrashHandlers", () => {
 describe("installCrashHandlers — benign client-abort classification", () => {
   type Listener = (e: unknown) => void;
 
+  const onFatal = vi.fn();
+
   async function listeners() {
     const { installCrashHandlers } = await import("@/server/crash-handlers");
     const onSpy = vi.spyOn(process, "on");
-    installCrashHandlers();
+    onFatal.mockClear();
+    installCrashHandlers({ onFatal });
     const find = (name: string): Listener => {
       const call = onSpy.mock.calls.find((c) => c[0] === name);
       if (!call) throw new Error(`no ${name} listener registered`);
@@ -185,6 +211,7 @@ describe("installCrashHandlers — benign client-abort classification", () => {
       "crash-handlers",
       "client-abort",
     );
+    expect(onFatal).not.toHaveBeenCalled();
     expect(captureException).not.toHaveBeenCalled();
     expect(close).not.toHaveBeenCalled();
     expect(exitSpy).not.toHaveBeenCalled();
@@ -263,6 +290,7 @@ describe("installCrashHandlers — benign client-abort classification", () => {
         tags: expect.objectContaining({ fatal: "uncaughtException" }),
       }),
     );
+    expect(onFatal).toHaveBeenCalledTimes(1);
     expect(mirrorWarnWithDebounce).not.toHaveBeenCalled();
   });
 

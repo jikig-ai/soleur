@@ -60,12 +60,11 @@ export const HAIKU_MODEL = "claude-haiku-5-5" as const;
 
 export type AnthropicModelId = typeof SONNET_MODEL | typeof HAIKU_MODEL;
 
-/** Per-class action discriminator (mirrors ActionClass from scope-grants). */
+/** Per-class action discriminator (active leader classes; security.cve_alert retired under #14420). */
 export type LeaderActionClass =
   | "engineering.pr_review_pending"
   | "engineering.ci_failed"
   | "triage.p0p1_issue"
-  | "security.cve_alert"
   | "knowledge.kb_drift";
 
 /**

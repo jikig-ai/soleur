@@ -50,8 +50,9 @@ export const APPROVAL_OPS = {
     level: "error",
   },
   /**
-   * The server-derived fields (reply recipient, repository, HEAD) could not be read: nothing to bind, deny. A reply target the
-   * model got wrong is `invalidInput` with `stage: "bind"`, not this (#11534).
+   * The server-derived fields (reply recipient, repository, HEAD, the commit behind a workflow's branch or tag) could not be
+   * read: nothing to bind, deny. A reply target or a branch or tag name the model got wrong is `invalidInput` with
+   * `stage: "bind"`, not this (#11534, #14595). A failed read on GitHub carries a closed `code`, `stage` and `status`.
    */
   bindFailed: {
     op: "approval-bind-failed",
@@ -177,7 +178,8 @@ export const APPROVAL_OPS = {
   },
   /**
    * The model's arguments cannot be approved as given. `extra.stage` says why: `canonical` (missing or invalid field),
-   * `not-covered` (a field the card would not show), `bind` (an unusable reply target) or `cap` (over a limit, `extra.field`
+   * `not-covered` (a field the card would not show), `bind` (an unusable reply target, or a branch or
+   * tag name that gives no commit, with `extra.code`) or `cap` (over a limit, `extra.field`
    * names it; never the value or its length). Low volume.
    */
   invalidInput: {
@@ -227,13 +229,40 @@ export const APPROVAL_OPS = {
   },
   /**
    * An execution grant was refused at a tool handler (the approval flow ran in the session but the handler could not
-   * match what the Owner approved): the action was NOT performed. `extra.reason` is one of GRANT_REFUSED_REASONS and
-   * `extra.tool` is the tool; the approval id is not known to the handler. Low volume (a refusal is an abnormal path).
+   * match what the Owner approved): the action was NOT performed. `extra.reason` is one of GRANT_REFUSED_REASONS (with a
+   * closed `code`, `stage` and `status` for `ref_moved` and `ref_unverified`; for stage `unexpected` the code is that of the fault itself) and `extra.tool` is the tool; the approval id is not known to the handler. Low volume (a refusal is an abnormal path).
    */
   grantRefused: {
     op: "approval-grant-refused",
     message: "Approval gate: a tool handler refused to run because the execution grant did not match; the action was not performed",
     level: "warn",
+  },
+  /**
+   * A workflow start did not happen (#14595). `extra.cause`: `session_limit`, `session_ended`, `not_sent` or `refused` (GitHub
+   * answered 3xx or 4xx, with `status`); `extra.path`: `grant` (an approval was used) or `legacy`. `not_sent` adds the fault's `errName`,
+   * and its `code` when it has one.
+   */
+  workflowNotStarted: {
+    op: "approval-workflow-not-started",
+    message: "Workflow start: the start was not sent or GitHub refused it; no run was started",
+    level: "warn",
+  },
+  /**
+   * A workflow start whose outcome or commit is not known (#14595). `extra.stage` `start`: the answer to the start
+   * (`no_answer`, `http`, `bad_shape`); `read`: the read of the run GitHub named (`timeout`, `http`, `transport`, `bad_shape`,
+   * with `tries`). A steady rate at `start`/`bad_shape` means GitHub no longer returns the run's details, or that its answer
+   * cannot be read. An underlying fault adds its `errName`, and its `code` when it has one; a missing run id has neither.
+   */
+  workflowRunUnconfirmed: {
+    op: "approval-workflow-run-unconfirmed",
+    message: "Workflow start: the outcome of the start or the commit of its run could not be confirmed",
+    level: "warn",
+  },
+  /** GitHub reports that the started run used another commit than the approved one (#14595). Carries no commit and no name. */
+  workflowCommitDiffers: {
+    op: "approval-workflow-commit-differs",
+    message: "Workflow start: the run used a different commit than the approved one",
+    level: "error",
   },
   /**
    * The keyed-hash secret (SENTRY_USERID_PEPPER) is unset or empty: no approval can be hashed, so EVERY gated call denies.
@@ -265,7 +294,7 @@ export const APPROVAL_OPS = {
 export type ApprovalOpKey = keyof typeof APPROVAL_OPS;
 
 /** The `extra.reason` values of the `approval-grant-refused` op (a closed set: the alert and the tests pin it). */
-export const GRANT_REFUSED_REASONS = ["grant_missing", "workspace_changed", "commit_mismatch", "commit_unavailable", "grant_error"] as const;
+export const GRANT_REFUSED_REASONS = ["grant_missing", "workspace_changed", "commit_mismatch", "commit_unavailable", "grant_error", "ref_moved", "ref_unverified"] as const;
 export type GrantRefusedReason = (typeof GRANT_REFUSED_REASONS)[number];
 
 export interface ApprovalOpContext {
