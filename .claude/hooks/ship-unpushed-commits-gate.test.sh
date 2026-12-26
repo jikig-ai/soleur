@@ -70,8 +70,8 @@ init_git_repo() {
 }
 
 # Build a work-tree cloned from a fresh bare origin, on a feature branch
-# tracking origin/<branch>. Echoes "$work $origin $incidents" to stdout.
-make_synced_branch() {
+# tracking origin/<branch>, under <tmp>.
+_build_synced_branch() {
   local tmp="$1" branch="$2"
   local work="$tmp/work" origin="$tmp/origin.git" incidents="$tmp/incidents"
   assert_fixture_dir "$tmp"
@@ -89,10 +89,35 @@ make_synced_branch() {
   git -C "$work" commit -q -m "feature work"
   # Push so origin/<branch> exists and tracking is current.
   git -C "$work" push -qu origin "$branch"
+}
+
+# Give <tmp> its own synced branch. Echoes "$work $origin $incidents" to stdout.
+# The build costs about 15 git commands, and the table cases ask for the same branch once per row, so the
+# last build is kept in $tpl, which no case ever sees: every row gets a private copy, whose origin URL (the
+# only absolute path in it) is pointed at its own bare repo. `branch` is written last, so a build that died
+# half way is never copied. Kept in files because every caller runs this in a subshell.
+make_synced_branch() {
+  local tmp="$1" branch="$2" tpl="$SUITE_TMP/synced-template"
+  local work="$tmp/work" origin="$tmp/origin.git" incidents="$tmp/incidents"
+  assert_fixture_dir "$tmp"
+  assert_fixture_dir "$tpl"
+  if [[ ! -f "$tpl/branch" || "$(<"$tpl/branch")" != "$branch" ]]; then
+    rm -rf "$tpl"
+    mkdir -p "$tpl/tree"
+    _build_synced_branch "$tpl/tree" "$branch"
+    rm -f "$tpl/tree/work/.git/hooks/"*.sample "$tpl/tree/origin.git/hooks/"*.sample  # inert; 28 files a copy
+    printf '%s\n' "$branch" > "$tpl/branch"
+  fi
+  cp -a "$tpl/tree/." "$tmp/"
+  git -C "$work" remote set-url origin "$origin"
   echo "$work $origin $incidents"
 }
 
 
+# The canonical graph depends on <hints_json> alone, so node runs again only when that value changes, not
+# on every call. The caller's shell holds the key and hash; the bytes are in $SUITE_TMP/approved-graph.json.
+_GRAPH_HINTS=""
+_GRAPH_HASH=""
 write_orchestrated_authority() {
   local work="$1" branch="$2" hints_json="$3"
   local state="$work/.git/soleur-session-state/feature-orchestrator/run-test"
@@ -102,8 +127,16 @@ write_orchestrated_authority() {
   cat > "$state/candidate-graph.json" <<JSON
 {"schema_version":1,"origin":{"design_path":"test/design.md","design_sha256":"175d5be0fedfc5eda4816b64eafc4607265eef1daae98755e5f4364f55a8ce2f","parent_issue":null},"nodes":[{"id":"x","title":"x","scope":"x","exclusions":[],"depends_on":[],"file_hints":$hints_json,"acceptance":["x"],"shared_resources":[]}]}
 JSON
-  node "$REPO_ROOT/plugins/soleur/skills/feature-orchestrator/scripts/feature-orchestrator.mjs" canonicalize --graph "$state/candidate-graph.json" --out "$state/approved-graph.json" >/dev/null
-  graph_hash=$(sha256sum "$state/approved-graph.json" | awk '{print $1}')
+  if [[ -z "$_GRAPH_HASH" || "$_GRAPH_HINTS" != "$hints_json" ]]; then
+    _GRAPH_HASH=""
+    node "$REPO_ROOT/plugins/soleur/skills/feature-orchestrator/scripts/feature-orchestrator.mjs" canonicalize --graph "$state/candidate-graph.json" --out "$SUITE_TMP/approved-graph.json" >/dev/null
+    _GRAPH_HASH=$(sha256sum "$SUITE_TMP/approved-graph.json" | awk '{print $1}')
+    _GRAPH_HINTS="$hints_json"
+  fi
+  local approved="$state/approved-graph.json"
+  assert_fixture_dir "$approved"
+  cp "$SUITE_TMP/approved-graph.json" "$approved"
+  graph_hash="$_GRAPH_HASH"
   cat > "$state/journal.json" <<JSON
 {"schema_version":1,"run_id":"run-test","graph_hash":"$graph_hash","graph_path":"$state/approved-graph.json","nodes":{"x":{"id":"x","state":"active","branch":"$branch","dispatch_id":"fixture-dispatch","dispatch_envelope_sha256":"$envelope_hash"}},"ledger":{"active_slots_reserved":1,"approved_dispatch_count":1},"reconciliation_events":[],"terminal_receipts":[]}
 JSON
@@ -143,9 +176,10 @@ assert_deny() {
     echo "FAIL: $name (no incidents jsonl at $jsonl; exit=$exit_code decision=$decision)"
     FAIL=$((FAIL + 1)); TOTAL=$((TOTAL + 1)); return
   fi
-  count=$(wc -l < "$jsonl" | tr -d ' ')
-  seen_rule=$(jq -r '.rule_id' < "$jsonl" | head -1)
-  seen_event=$(jq -r '.event_type' < "$jsonl" | head -1)
+  count=$(wc -l < "$jsonl")
+  count="${count//[[:space:]]/}"  # BSD wc pads
+  # One jq for both fields of the first row, then builtins: this runs once per deny row.
+  { read -r seen_rule; read -r seen_event; } < <(jq -r '.rule_id, .event_type' < "$jsonl") || true
   if [[ "$exit_code" -eq 0 && "$decision" == "deny" && "$count" == "1" \
         && "$seen_rule" == "wg-ship-push-before-merge" && "$seen_event" == "deny" ]]; then
     echo "PASS: $name"

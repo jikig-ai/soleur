@@ -179,7 +179,17 @@ mk_drift_root() {  # <dir>
 # (the preflight checks a selected suite exists; it never runs one).
 # ---------------------------------------------------------------------------------------------------------------------
 G() { git -C "$1" "${@:2}"; }
+# Every fixture starts as a copy of ONE base repo, built once per run of this file by build_repo: a build forks about 30
+# times, a copy once, and a full run makes over 300 fixtures. The base is never handed to a row, and a <dir> that already exists is refused.
+REPO_BASE="$WORK/repo-base"
 mk_repo() {  # <dir> [noreg]
+  local d="$1"
+  if [[ "${2:-}" == noreg ]]; then build_repo "$d" noreg; return; fi
+  assert_fixture_dir "$d"; assert_fixture_dir "$REPO_BASE"
+  [[ -e "$REPO_BASE.ok" ]] || { build_repo "$REPO_BASE" && : > "$REPO_BASE.ok"; } || return 1
+  [[ ! -e "$d" ]] && cp -a "$REPO_BASE" "$d"
+}
+build_repo() {  # <dir> [noreg]
   local d="$1" id ere scope suite anchor runner
   assert_fixture_dir "$d"
   mkdir -p "$d" || return 1

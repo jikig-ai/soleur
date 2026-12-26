@@ -96,6 +96,7 @@ def load_module():
 
 
 lr = load_module()
+LR_PRISTINE = dict(vars(lr))
 
 VIOLATION = "    handle = open(path)\n"  # a SIM115 finding when ruff sees it
 
@@ -1774,8 +1775,31 @@ PYPROJECT_RUFF = "[project]\nname = 'demo'\n\n[tool.ruff]\nline-length = 100\n"
 USER_BASELINE = ".lint-ratchet/ruff.baseline.txt"
 
 
+def _read_tree(root):
+    """``{relative path: (mode, bytes)}`` under ``root``, None for a directory's bytes. None when it holds anything
+    but files and directories."""
+    tree = {}
+    for path in sorted(Path(root).rglob("*")):
+        mode = path.lstat().st_mode
+        if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+            return None
+        tree[str(path.relative_to(root))] = (stat.S_IMODE(mode), path.read_bytes() if stat.S_ISREG(mode) else None)
+    return tree
+
+
+def _write_tree(root, tree):
+    """Make ``root`` hold exactly ``tree``."""
+    for child in root.iterdir():
+        shutil.rmtree(child) if child.is_dir() else child.unlink()
+    for rel, (mode, data) in tree.items():  # a parent sorts before its children
+        (root / rel).mkdir() if data is None else (root / rel).write_bytes(data)
+        (root / rel).chmod(mode)
+
+
 class UserModeBase(ScrubbedEnv):
     """A throwaway user repository whose ruff is a deterministic fake, driven through the real CLI."""
+
+    _adopted = {}  # adopt()'s starting point -> what it built from there
 
     def setUp(self):
         super().setUp()
@@ -1817,7 +1841,36 @@ class UserModeBase(ScrubbedEnv):
         self.repo.write("a.py", "import os\n" + VIOLATION)
 
     def adopt(self):
-        """Config + one finding, baselined and committed; origin/main points at the adopting commit."""
+        """Config + one finding, baselined and committed; origin/main points at the adopting commit.
+
+        Built for real once per distinct starting point, then written back from memory: the cases that start alike
+        got repositories that differed only in their commit time, at some 30 process launches each.
+        """
+        key = self._adopt_key()
+        if key not in self._adopted:
+            sha = self._adopt_live()
+            if key is not None:
+                self._adopted[key] = (sha, self.provisioned, _read_tree(self.repo.root),
+                                      self.log.read_text(), str(self.repo.root))
+            return sha
+        sha, self.provisioned, tree, log, root = self._adopted[key]
+        _write_tree(self.repo.root, tree)
+        self.log.write_text(log.replace(root, str(self.repo.root)))
+        return sha
+
+    def _adopt_key(self):
+        """All that ``_adopt_live`` starts from: the repository with its ``.git``, the home directory (fake ruff and
+        call log), the environment, the umask. None, which builds live, when a case differs in anything else."""
+        repo, home = _read_tree(self.repo.root), _read_tree(self.fake_home.name)
+        if repo is None or home is None or self.provisioned or "ensure" in vars(self) or vars(lr) != LR_PRISTINE:
+            return None
+        umask = os.umask(0)
+        os.umask(umask)
+        env = {k: v.replace(str(self.repo.root), "<root>").replace(self.fake_home.name, "<home>")
+               for k, v in self.repo.env.items()}
+        return umask, *(tuple(sorted(part.items())) for part in (env, repo, home))
+
+    def _adopt_live(self):
         self.adopt_files()
         self.repo.git("update-ref", "refs/remotes/origin/main", self.repo.commit("code"))
         code, out, err = self.cli("user-ruff", "--update")

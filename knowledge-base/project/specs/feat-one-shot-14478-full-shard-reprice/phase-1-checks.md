@@ -166,6 +166,40 @@ suites cost at most 0.75 of their lines. Both are model estimates from the same 
 
 **window = 9**, written down on 2026-12-27 before the first pricing dispatch (ruling R8).
 
+## Fourth round of speed-ups (ruling R8)
+
+Local CPU (user+sys), old against new. CI prices are estimates until the window closes. "Now" is the cost
+corrected for leg speed. Row counts and sorted output are identical before and after in every suite.
+
+| Suite | Now | Target | CPU saved | Expected on CI | Rows |
+|---|---|---|---|---|---|
+| dispatch-recovery-sweeper-11211 | 59.4 s | 49.0 s | about 30% | 42 s | 277 |
+| lint-ratchet | 25.0 s | 20.4 s | 39% (pairs of 54% and 16%) | 15 to 21 s | 320 tests |
+| ship-unpushed-commits-gate | 75.7 s | 63.7 s | 22.5% | 59 s | 279 |
+| token-drift-workflow-causes | 22.7 s | 18.9 s | 23 to 28% | 17 s | 413 |
+| inngest-luks-keeper-dark-11265 | 78.4 s | 66.0 s | about 28% | 56 s | 292 |
+| hook-input-classification-mutation | 70.7 s | 59.2 s | 15 to 24% | 54 to 60 s | 13 mutants |
+| token-sweep-registry | 36.9 s | 31.1 s | 25 to 31% | 26 to 28 s | 58 |
+| registry-delivery-change-mutation-battery | 44.6 s | 38.7 s | 26% per inner run, 5 to 12% for the whole battery | 33 to 42 s | 23 |
+
+The last row and `hook-input-classification-mutation` may miss their targets. R8 allows that; neither is near
+its refusal line (52 s and 79 s) at the expected cost.
+
+- Raw savings of the two follow-through suites were 56% and 41%. The table discounts them, because `rm` is a
+  slow wrapper on the machine that measured them and not on CI.
+- `lint-ratchet`: `adopt()` builds a user repository live once per distinct starting point and restores it from
+  memory after that. One-off proof: 76 of 76 restored repositories equal a live build, and stay equal after the
+  previous copy was damaged. Four breaks in the gate gave the same failing lines with the old and new file
+  (90, 31, 14 and 3). What is lost: an `adopt()` that fails only now and then gets 2 live runs, not 76.
+- `ship-unpushed-commits-gate`: rows start from a private copy of a template repository. Six hand-made
+  breakages were red. The hook itself was not edited.
+- `hook-input-classification-mutation`: the sandbox leaves out `knowledge-base/` and `apps/`, and the suite it
+  reruns, `.claude/hooks/hook-input-contract.test.sh` (111 rows), starts fewer processes. Two of its rows now
+  read the decision and the exit code from one hook run instead of two.
+- `token-sweep-registry` grew without a cause in this branch: the suite and everything it reads are
+  byte-identical to main. All three trials had it on slow legs, and it was still about 28% above the slow-leg
+  queue median. Look at its price again when the window closes.
+
 ## One-off proofs
 
 Each ran in a scratch clone.
