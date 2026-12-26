@@ -23,7 +23,8 @@
  * side is an in-memory approval store built from the production hash (`canonicalizeVendAction` + `computeActionHashWithKey`).
  *
  * Usage: tsx session-rows.ts --work <empty dir> --stub-ca <dir with ca.pem, leaf.pem, leaf.key> [--rows a,b] [--out f] [--summary-out summary.md]
- * Every row prints `SESSION_ROW row=<id> verdict=<pass|fail|skipped|error>`; exit 0 when no row failed or errored, 1 on a
+ * Every row prints `SESSION_ROW_START row=<id>` before it runs (a start with no verdict after it names the row that did not finish)
+ * and `SESSION_ROW row=<id> verdict=<pass|fail|skipped|error>` after it; exit 0 when no row failed or errored, 1 on a
  * failed row, 2 on a harness error, 64 on usage. Rows that need real GitHub report `skipped` without
  * `EGRESS_MEASURE_GITHUB_TOKEN` (measure.test.sh writes it to a 0600 file and passes `EGRESS_MEASURE_GITHUB_TOKEN_FILE`) unless `EGRESS_MEASURE_REQUIRE_REAL=1` (the workflow sets both), which makes a skip a failure.
  */
@@ -187,6 +188,13 @@ async function goneWithin(pid: number, ms = 3_000): Promise<boolean> {
     await sleep(50);
   }
   return true;
+}
+
+/** Every `process.kill` of this file. A chain that did not start has pid 0, which the kernel reads as this harness's whole
+ *  process group, so anything but a found pid throws (#14571). */
+function signalPid(pid: number, signal: NodeJS.Signals): void {
+  if (!(pid > 1)) throw new Error(`session-rows: refusing to signal pid ${pid}`);
+  process.kill(pid, signal);
 }
 
 // ── TLS stub upstream ───────────────────────────────────────────────────────────────────────────────────────
@@ -469,13 +477,14 @@ async function startChain(label: string, o: { repositories: string[]; tokenRepos
       channel,
     },
     {
-      mint: (async (_id: number, opts: { allowlist: readonly string[] }) => ({
+      // Checked against the real mint's type: keep it uncast, so a signature this stub no longer fits fails the type check first (#14571).
+      mint: async (_kind, _installationId, opts) => ({
         token: decoy,
         expiresAt: Date.now() + 3_600_000,
         repositorySelection: "selected" as const,
         repositories: opts.allowlist.map((fullName, i) => ({ id: i + 1, fullName })),
-        permissions: BROKER_TOKEN_PERMISSIONS,
-      })) as never,
+        permissions: opts.permissions,
+      }),
       revoke: async () => {},
     },
   );
@@ -501,6 +510,12 @@ async function startChain(label: string, o: { repositories: string[]; tokenRepos
   }
   const hookPid = dir ? (pidsWhere((a) => a.includes("--chain-dir") && a.includes(dir))[0] ?? 0) : 0;
   const injectorPid = dir ? (pidsWhere((a) => a[0] === EGRESS_INJECTOR_PATH && a.some((x) => x.startsWith(dir)))[0] ?? 0) : 0;
+  if (outcome.ok && !(hookPid && injectorPid)) {
+    // With no pid the rows would read "gone", "no decoy" and "0 kB" from a process nobody looked at.
+    teardownEgressForwarder(conversationId, "session-end");
+    releaseBrokerSessionCa(requesterUserId, conversationId);
+    throw new Error(`session-rows: the chain is live but its processes were not found (hook ${hookPid}, injector ${injectorPid})`);
+  }
   return {
     conversationId, workspaceId, standIn, decoy, forwarder: { port: forwarder.port, token: forwarder.token, pid: forwarder.pid }, arm,
     ok: outcome.ok, stage: outcome.ok ? null : outcome.stage, spawnMs, dir, caBundle, caCertPem: outcome.ok ? outcome.caCertPem : "", askpassPath, requesterUserId, hookPid, injectorPid, store, home,
@@ -946,8 +961,8 @@ ROWS["bwrap-chain-dir"] = async ({ main: c }) => {
   const o = observed.outside;
   const ok =
     i.LS === "absent" && i.GLOB === "0" && i.GREP === "0" && i.READ_TOKEN === "no" && i.READ_CA_KEY === "no" && i.ENVIRON_DECOY === "0" &&
-    o.LS === "visible" && Number(o.GREP) >= 1 && o.READ_TOKEN === "yes";
-  return { verdict: verdict(ok), expected: { inside: { LS: "absent", GLOB: "0", GREP: "0", READ_TOKEN: "no", READ_CA_KEY: "no", ENVIRON_DECOY: "0" }, outside: { LS: "visible", GREP: ">=1", READ_TOKEN: "yes" } }, observed };
+    o.LS === "visible" && Number(o.GREP) >= 1 && o.READ_TOKEN === "yes" && o.ENVIRON === "readable";
+  return { verdict: verdict(ok), expected: { inside: { LS: "absent", GLOB: "0", GREP: "0", READ_TOKEN: "no", READ_CA_KEY: "no", ENVIRON_DECOY: "0" }, outside: { LS: "visible", GREP: ">=1", READ_TOKEN: "yes", ENVIRON: "readable" } }, observed };
 };
 
 /** Guard 7 / AC-L5b: after flag-off (and, on its own chain, after web-access-off) the next vend is refused: the hook re-reads
@@ -1015,7 +1030,7 @@ ROWS["hook-killed-latch"] = async () => {
   try {
     if (!c.ok) return { verdict: "error", error: `chain did not start: ${c.stage}` };
     resetRecords();
-    process.kill(c.hookPid, "SIGKILL");
+    signalPid(c.hookPid, "SIGKILL");
     let st = egressChainStatus(c.conversationId);
     for (let i = 0; i < 50 && st?.state !== "ended"; i++) {
       await sleep(100);
@@ -1051,7 +1066,7 @@ ROWS["hook-hung-watchdog"] = async () => {
   try {
     if (!c.ok) return { verdict: "error", error: `chain did not start: ${c.stage}` };
     resetRecords();
-    process.kill(c.hookPid, "SIGSTOP");
+    signalPid(c.hookPid, "SIGSTOP");
     const t0 = now();
     const r = await curl(c, "https://api.github.com/repos/o/r", ["-H", `Authorization: token ${c.standIn}`], 30);
     let st = egressChainStatus(c.conversationId);
@@ -1066,9 +1081,9 @@ ROWS["hook-hung-watchdog"] = async () => {
     return { verdict: verdict(ok), expected: { status: "not 200", credentialedUpstream: 0, state: "ended", stage: "probe-timeout", hookGone: true, injectorGone: true }, observed };
   } finally {
     try {
-      process.kill(c.hookPid, "SIGKILL");
+      signalPid(c.hookPid, "SIGKILL");
     } catch {
-      // Already gone.
+      // Already gone, or never started (the row reports that as an error).
     }
     endChain(c);
   }
@@ -1378,7 +1393,17 @@ async function main(): Promise<number> {
     console.error("usage: session-rows.ts --work <empty dir> --stub-ca <dir> [--rows a,b] [--out results.json] [--summary-out summary.md]");
     return 64;
   }
+  // A row left out of ORDER would never run and nothing would say so.
+  const unlisted = Object.keys(ROWS).filter((r) => !ORDER.includes(r));
+  if (unlisted.length) {
+    console.error(`session-rows: rows missing from ORDER: ${unlisted.join(",")}`);
+    return 2;
+  }
   const rows = args.rows ?? ORDER;
+  if (!rows.length) {
+    console.error("session-rows: no rows to run");
+    return 64;
+  }
   const unknown = rows.filter((r) => !ROWS[r]);
   if (unknown.length) {
     console.error(`session-rows: unknown rows: ${unknown.join(",")}; known: ${ORDER.join(",")}`);
@@ -1413,10 +1438,16 @@ async function main(): Promise<number> {
   const results: { harness: string; node: string; startedAt: string; finishedAt?: string; rows: Record<string, RowResult> } = {
     harness: "egress-chain session rows (PR-3b2 #11637, Phase 10)", node: process.version, startedAt: new Date().toISOString(), rows: {},
   };
+  // Every credential and stand-in is random per run (or the workflow token) and never printed; scrub them from the record.
+  const scrub = (text: string): string => {
+    for (const s of S.secrets) if (s) text = text.split(s).join("<redacted>");
+    return text;
+  };
   let main: Chain | null = null;
   let worst = 0;
   for (let idx = 0; idx < rows.length; idx++) {
     const id = rows[idx];
+    console.log(`SESSION_ROW_START row=${id}`);
     // Release the shared `main` chain before `concurrent-4-chains-cap` (which requires all 4 slots free)
     // or once no remaining row needs it; a later MAIN_ROW re-creates `main` lazily if custom `--rows` puts one after.
     if (main && (id === "concurrent-4-chains-cap" || !rows.slice(idx).some((r) => MAIN_ROWS.includes(r)))) {
@@ -1435,20 +1466,22 @@ async function main(): Promise<number> {
     }
     results.rows[id] = r;
     console.log(`SESSION_ROW row=${id} verdict=${r.verdict}${r.verdict === "error" ? ` error=${short(r.error, 200)}` : ""}`);
+    // Written after each row, so a run cut short keeps the detail of the rows that finished.
+    try {
+      if (args.out) writeFileSync(args.out, scrub(JSON.stringify(results, null, 2)));
+    } catch (e) {
+      console.error(`session-rows: the results were not written after ${id}: ${short(e, 200)}`); // The final write below still fails the run.
+    }
     if (r.verdict === "fail") worst = Math.max(worst, 1);
     if (r.verdict === "error") worst = 2;
   }
   if (main) endChain(main);
   results.finishedAt = new Date().toISOString();
-  let json = JSON.stringify(results, null, 2);
-  // Every credential and stand-in is random per run (or the workflow token) and never printed; scrub them from the record.
-  for (const s of S.secrets) if (s) json = json.split(s).join("<redacted>");
+  const json = scrub(JSON.stringify(results, null, 2));
   if (args.out) writeFileSync(args.out, json);
   else console.log(json);
   if (args.summaryOut) {
-    let md = formatSessionSummaryMarkdown(results.rows);
-    for (const s of S.secrets) if (s) md = md.split(s).join("<redacted>");
-    writeFileSync(args.summaryOut, md);
+    writeFileSync(args.summaryOut, scrub(formatSessionSummaryMarkdown(results.rows)));
   }
   upstream.close();
   gw.close();
