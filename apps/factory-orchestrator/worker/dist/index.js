@@ -1674,10 +1674,13 @@ var MAX_PEM_BLOCK_LEN = 16384;
 var PEM_BEGIN_MARKER = "-----BEGIN ";
 var PEM_PRIVATE_SUFFIX = "PRIVATE KEY-----";
 var PEM_END_MARKER = "-----END ";
+function buildTombstoneKeyForHash(tenantIdHash) {
+  return `${TOMBSTONE_PREFIX}${assertTenantIdHash(tenantIdHash)}.tombstone`;
+}
 async function deriveTombstoneIdentity(tenantId) {
   const cleanTenant = assertSegmentId(tenantId, "tenantId");
   const tenantIdHash2 = await tenantIdHash(cleanTenant);
-  return { cleanTenant, key: `${TOMBSTONE_PREFIX}${tenantIdHash2}.tombstone`, tenantIdHash: tenantIdHash2 };
+  return { cleanTenant, key: buildTombstoneKeyForHash(tenantIdHash2), tenantIdHash: tenantIdHash2 };
 }
 function assertTenantIdHash(tenantIdHash) {
   if (!isSha256Hex(tenantIdHash)) {
@@ -1936,12 +1939,11 @@ class CloudflareR2ArtifactStore {
     return this.nowMs() < res.expiresAtMs;
   }
   async isTenantErasedByHash(tenantIdHash) {
-    const hash = assertTenantIdHash(tenantIdHash);
-    const res = await this.readVerifiedTombstone(`${TOMBSTONE_PREFIX}${hash}.tombstone`, hash);
+    const res = await this.readVerifiedTombstone(buildTombstoneKeyForHash(tenantIdHash), tenantIdHash);
     if (res.state === "absent")
       return false;
     if (res.state === "corrupt")
-      return this.emitTombstoneFailClosed(hash);
+      return this.emitTombstoneFailClosed(tenantIdHash);
     return this.nowMs() < res.expiresAtMs;
   }
   async writeRunnerPurgeReceipt(input) {
@@ -1949,12 +1951,13 @@ class CloudflareR2ArtifactStore {
     const key = buildRunnerPurgeReceiptKey(tenantIdHash);
     const obj = await this.bucket.get(key);
     const prior = obj === null ? null : parseRunnerPurgeReceipt(await obj.text(), tenantIdHash);
-    const tombstone = await this.readVerifiedTombstone(`${TOMBSTONE_PREFIX}${tenantIdHash}.tombstone`, tenantIdHash);
+    const tombstone = await this.readVerifiedTombstone(buildTombstoneKeyForHash(tenantIdHash), tenantIdHash);
     const cycleStartMs = tombstone.state === "valid" ? tombstone.erasedAtMs : undefined;
     const beforeCycle = cycleStartMs !== undefined && Date.parse(input.lastAtIso) < cycleStartMs;
     const result = beforeCycle ? "runner-unacknowledged" : input.result;
     const sameCycle = prior !== null && cycleStartMs !== undefined && cycleStartMs <= Date.parse(prior.lastAt);
-    if (sameCycle && prior.result === "runner-acknowledged" && result === "runner-unacknowledged") {
+    const losesAck = prior?.result === "runner-acknowledged" && result === "runner-unacknowledged";
+    if (sameCycle && (beforeCycle || losesAck)) {
       return prior;
     }
     const keepsFirstAt = sameCycle && Date.parse(prior.firstAt) < Date.parse(input.firstAtIso);

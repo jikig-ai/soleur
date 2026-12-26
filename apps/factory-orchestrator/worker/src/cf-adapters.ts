@@ -690,7 +690,7 @@ export interface CfNativeR2BucketLike {
       /** A refused condition makes `put` resolve `null`. `etagMatches` takes `etag`, not `httpEtag`. */
       readonly onlyIf?: { readonly etagMatches?: string } | Headers;
     },
-  ): Promise<unknown>;
+  ): Promise<object | null>;
   get(key: string): Promise<R2ObjectPort | null>;
   delete(keys: string | string[]): Promise<void>;
   list(options?: {

@@ -13,6 +13,7 @@ import {
   exportFactoryTenantManifest,
   resolveFactoryPrivacyConfig,
 } from "../../server/factory-orchestrator-privacy";
+import { stripComments } from "../approval/source-scan";
 
 vi.mock("node:crypto", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:crypto")>();
@@ -29,17 +30,49 @@ function isUuid(value: string): value is Uuid {
   return /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
 }
 
-function trimmedLines(source: string): string[] {
-  return source.split("\n").map((line) => line.trim());
+/** The live lines of a TypeScript source: comments are blanked by the TypeScript parser. */
+function liveLines(source: string): string[] {
+  return stripComments(source, "source.ts")
+    .split("\n")
+    .map((line) => line.trim());
 }
 
 /**
- * Every line that starts with `export const <name> =`. Comparing the whole list with the one
- * expected line fails on a looser live line even when a commented-out copy still holds the right
- * one, which a substring match does not (#14501 CV4-1).
+ * Every live line that starts with `export const <name> =`. Comparing the whole list with the one
+ * expected line fails on a looser live line, in this or another form, even when a commented-out copy
+ * still holds the right one, which a substring match does not (#14501 CV4-1).
  */
 function exportConstLines(source: string, name: string): string[] {
-  return trimmedLines(source).filter((line) => line.startsWith(`export const ${name} =`));
+  return liveLines(source).filter((line) => line.startsWith(`export const ${name} =`));
+}
+
+/** For each call that signs with the privacy domain, the first live `direction:` line after it. */
+function privacyDirectionLines(source: string): Array<string | undefined> {
+  const lines = liveLines(source);
+  return lines.flatMap((line, i) =>
+    line === "domain: PRIVACY_HMAC_DOMAIN," ? [lines.slice(i + 1).find((next) => next.startsWith("direction:"))] : [],
+  );
+}
+
+/** The sorted live quoted literals of the first array after `anchor`. */
+function extractQuotedLiterals(source: string, anchor: string): string[] {
+  const live = stripComments(source, "source.ts");
+  const idx = live.indexOf(anchor);
+  expect(idx).toBeGreaterThan(-1);
+  const start = live.indexOf("[", idx);
+  const end = live.indexOf("]", start);
+  expect(start).toBeGreaterThan(idx);
+  expect(end).toBeGreaterThan(start);
+  return Array.from(live.slice(start, end).matchAll(/"([^"]+)"/g), (m) => m[1]!).sort();
+}
+
+/** Whether `contracts.ts` imports the shared pattern and declares none of its own. */
+function usesSharedSegmentRe(source: string): boolean {
+  const live = stripComments(source, "source.ts");
+  return (
+    /import \{[^}]*\bSEGMENT_ID_RE,[^}]*\} from "\.\.\/\.\.\/contract\/runner-wire\.ts";/.test(live) &&
+    !/(?:const|let|var)\s+SEGMENT_ID_RE\b/.test(live)
+  );
 }
 
 describe("factory-orchestrator-privacy 3-state config gating", () => {
@@ -486,8 +519,8 @@ describe("exportFactoryTenantManifest & buildFactoryOrchestratorDsarArtifact", (
     const domainLine = `export const PRIVACY_HMAC_DOMAIN = "${PRIVACY_HMAC_DOMAIN}";`;
     const directionLine = `direction: "${PRIVACY_HMAC_DIRECTION}",`;
     expect(exportConstLines(workerIndex, "PRIVACY_HMAC_DOMAIN")).toEqual([domainLine]);
-    // index.ts signs three directions, so the exact line has to be present, not alone.
-    expect(trimmedLines(workerIndex)).toContain(directionLine);
+    // index.ts signs three directions, so the line is read from the call that uses the privacy domain.
+    expect(privacyDirectionLines(workerIndex)).toEqual([directionLine]);
     // ADR-352 D4: the Worker's SEGMENT_ID_RE is defined once in the shared runner contract and
     // imported (then re-exported) by contracts.ts, so the literal is pinned where it lives and the
     // import is pinned at the consumer.
@@ -497,7 +530,7 @@ describe("exportFactoryTenantManifest & buildFactoryOrchestratorDsarArtifact", (
     );
     const segmentLine = `export const SEGMENT_ID_RE = ${SEGMENT_ID_RE.toString()};`;
     expect(exportConstLines(runnerWire, "SEGMENT_ID_RE")).toEqual([segmentLine]);
-    // Self-check: a right line kept only in a comment, above a looser live one, is not accepted.
+    // Self-check: a right line kept only in a comment, above a looser live one of any form, is not accepted.
     const edited = (source: string, from: string, to: string): string => {
       const out = source.replace(from, () => to);
       expect(out).not.toBe(source);
@@ -513,26 +546,27 @@ describe("exportFactoryTenantManifest & buildFactoryOrchestratorDsarArtifact", (
       const lineComment = edited(source, right, `// ${right}\n${looser}`);
       expect(exportConstLines(lineComment, name)).toEqual([looser]);
       const blockComment = edited(source, right, `/*\n${right}\n*/\n${looser}`);
-      expect(exportConstLines(blockComment, name)).toEqual([right, looser]);
+      expect(exportConstLines(blockComment, name)).toEqual([looser]);
+      const annotated = edited(source, right, `/*\n${right}\n*/\n${looser.replace(" =", ": unknown =")}`);
+      expect(exportConstLines(annotated, name)).toEqual([]);
     }
-    const directionEdit = edited(workerIndex, directionLine, `// ${directionLine}\ndirection: "worker-to-do",`);
-    expect(trimmedLines(directionEdit)).not.toContain(directionLine);
-    expect(workerContracts).toMatch(/import \{[^}]*\bSEGMENT_ID_RE,[^}]*\} from "\.\.\/\.\.\/contract\/runner-wire\.ts";/);
-    expect(workerContracts).not.toMatch(/(?:const|let|var)\s+SEGMENT_ID_RE\s*=/);
-    const extractQuotedLiterals = (src: string, anchor: string): string[] => {
-      const idx = src.indexOf(anchor);
-      expect(idx).toBeGreaterThan(-1);
-      const start = src.indexOf("[", idx);
-      const end = src.indexOf("]", start);
-      expect(start).toBeGreaterThan(idx);
-      expect(end).toBeGreaterThan(start);
-      return Array.from(src.slice(start, end).matchAll(/"([^"]+)"/g), (m) => m[1]!).sort();
-    };
+    const looserDirection = 'direction: "worker-to-do",';
+    for (const comment of [`// ${directionLine}`, `/*\n${directionLine}\n*/`]) {
+      const directionEdit = edited(workerIndex, directionLine, `${comment}\n${looserDirection}`);
+      // The right line at another call site does not stand in for the privacy one.
+      expect(privacyDirectionLines(`${directionEdit}\nf({\n${directionLine}\n});`)).toEqual([looserDirection]);
+    }
+    expect(usesSharedSegmentRe(workerContracts)).toBe(true);
+    const commentedImport = edited(workerContracts, "  SEGMENT_ID_RE,\n", "  // SEGMENT_ID_RE,\n");
+    expect(usesSharedSegmentRe(commentedImport)).toBe(false);
+    expect(usesSharedSegmentRe(`${workerContracts}\nconst SEGMENT_ID_RE: RegExp = /^.*$/;`)).toBe(false);
     expect(extractQuotedLiterals(workerContracts, "const ALLOWED_RETENTION_CLASSES")).toEqual(
       [...FACTORY_RETENTION_CLASSES].sort(),
     );
     expect(extractQuotedLiterals(workerContracts, "export const PRODUCTION_FORBIDDEN_HOSTS")).toEqual(
       [...PRODUCTION_FORBIDDEN_HOSTS].sort(),
     );
+    const hostOff = edited(workerContracts, '  "ssh.soleur.ai",\n', '  // "ssh.soleur.ai",\n');
+    expect(extractQuotedLiterals(hostOff, "export const PRODUCTION_FORBIDDEN_HOSTS")).not.toContain("ssh.soleur.ai");
   });
 });

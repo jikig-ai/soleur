@@ -144,8 +144,10 @@ export function encodeCommit(fields: GitCommitFields): Uint8Array {
 
 /**
  * Writes `data` to a new temp file in `gitDir`, then renames it over `target`, so a reader sees
- * the old bytes or all of the new ones and a write that fails part way leaves no target. There is
- * no fsync: the workspace is a tmpfs, so nothing here outlives a crash of the host.
+ * the old bytes or all of the new ones and a write that fails part way leaves the target as it was.
+ * There is no fsync: the workspace is a tmpfs, so nothing here outlives a crash of the host. A crash
+ * of the process can leave a `.tmp-` file, which goes with the workspace. A symlinked parent
+ * directory is followed, so `gitDir` and what is under it must be directories the runner made.
  */
 function replaceFile(gitDir: string, target: string, data: string | Uint8Array, mode: number): void {
   const temp = join(gitDir, `.tmp-${randomUUID()}`);

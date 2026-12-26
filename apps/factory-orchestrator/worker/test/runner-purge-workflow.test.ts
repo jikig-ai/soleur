@@ -125,7 +125,10 @@ describe("RunnerPurgeWorkflow", () => {
     expect(out.result).toBe("runner-unacknowledged");
     expect(out.attempts).toBeGreaterThan(40);
     expect(h.runtime.executedSteps.length).toBeLessThan(1024);
-    expect((await readReceipt(h.bucket, h.hash))?.["result"]).toBe("runner-unacknowledged");
+    const receipt = await readReceipt(h.bucket, h.hash);
+    expect(receipt).toMatchObject({ result: "runner-unacknowledged", firstAt: NOW_ISO });
+    // lastAt is the start of the last attempt, close to the 23 h 30 min deadline.
+    expect(Date.parse(String(receipt?.["lastAt"]))).toBeGreaterThan(Date.parse(at(22 * 60)));
     expect(h.telemetry.events.find((e) => e.event === "runner_purge_unacknowledged")?.reason).toBe("deadline_exceeded");
   });
 
@@ -175,9 +178,9 @@ function receiptOf(hash: string, result: RunnerPurgeReceipt["result"], firstAt: 
   return { tenantIdHash: hash, result, attempts: 1, firstAt, lastAt };
 }
 
-async function seedReceipt(bucket: FakeR2Bucket, receipt: Record<string, unknown> | RunnerPurgeReceipt, hash: string): Promise<string> {
+async function seedReceipt(bucket: FakeR2Bucket, receipt: RunnerPurgeReceipt): Promise<string> {
   const text = JSON.stringify(receipt);
-  await bucket.put(buildRunnerPurgeReceiptKey(hash), text);
+  await bucket.put(buildRunnerPurgeReceiptKey(receipt.tenantIdHash), text);
   return text;
 }
 
@@ -223,7 +226,7 @@ describe("DI-4: the receipt keeps an acknowledgement within its erasure cycle", 
 
   test("T2: an acknowledgement of an earlier cycle is replaced, and firstAt starts over", async () => {
     const h = await harness([]);
-    await seedReceipt(h.bucket, receiptOf(h.hash, "runner-acknowledged", at(-60), at(-50)), h.hash);
+    await seedReceipt(h.bucket, receiptOf(h.hash, "runner-acknowledged", at(-60), at(-50)));
     const out = await h.store.writeRunnerPurgeReceipt(unacked(h, 5));
     expect(out).toMatchObject({ result: "runner-unacknowledged", firstAt: at(5), lastAt: at(5) });
     expect(await readReceipt(h.bucket, h.hash)).toEqual({ ...out });
@@ -231,7 +234,7 @@ describe("DI-4: the receipt keeps an acknowledgement within its erasure cycle", 
 
   test("T3: lastAt, not the carried firstAt, names the receipt's cycle", async () => {
     const h = await harness([]);
-    const kept = await seedReceipt(h.bucket, receiptOf(h.hash, "runner-acknowledged", at(-60), at(1)), h.hash);
+    const kept = await seedReceipt(h.bucket, receiptOf(h.hash, "runner-acknowledged", at(-60), at(1)));
     expect((await h.store.writeRunnerPurgeReceipt(unacked(h, 5))).result).toBe("runner-acknowledged");
     expect(await rawReceipt(h.bucket, h.hash)).toBe(kept);
   });
@@ -244,13 +247,14 @@ describe("DI-4: the receipt keeps an acknowledgement within its erasure cycle", 
           // The erase lands while the purge is on the wire; the answer arrives after it.
           h.clock.advanceMs(60_000);
           await seedTombstone(h.bucket, h.hash, at(1));
-          if (seeded) await seedReceipt(h.bucket, receiptOf(h.hash, "runner-unacknowledged", at(1), at(1)), h.hash);
+          if (seeded) await seedReceipt(h.bucket, receiptOf(h.hash, "runner-unacknowledged", at(1), at(1)));
           h.clock.advanceMs(60_000);
           return ACK;
         },
       ]);
       expect((await h.wf.run(h.params, h.step)).result).toBe("runner-acknowledged");
-      expect(await readReceipt(h.bucket, h.hash)).toMatchObject({ result: "runner-unacknowledged", lastAt: NOW_ISO });
+      // The older attempt does not replace a receipt of the new cycle.
+      expect(await readReceipt(h.bucket, h.hash)).toMatchObject({ result: "runner-unacknowledged", lastAt: seeded ? at(1) : NOW_ISO });
       expect(h.telemetry.events.some((e) => e.event === "runner_purge_acknowledged")).toBe(false);
       const events = h.telemetry.events.filter((e) => e.event === "runner_purge_unacknowledged");
       expect(events).toEqual([
@@ -263,19 +267,58 @@ describe("DI-4: the receipt keeps an acknowledgement within its erasure cycle", 
     },
   );
 
+  test("T4: a replay keeps the start of the acknowledged attempt, so a newer erase is not covered by it", async () => {
+    class FlakyR2Bucket extends FakeR2Bucket {
+      refuse = true;
+
+      override async putIfUnchanged(key: string, value: string, etag: string | null): Promise<boolean> {
+        return this.refuse ? false : super.putIfUnchanged(key, value, etag);
+      }
+    }
+    let flaky: FlakyR2Bucket | undefined;
+    const h = await harness([ACK], { bucket: (clock) => (flaky = new FlakyR2Bucket(clock)) });
+    await expect(h.wf.run(h.params, h.step)).rejects.toThrow("receipt changed during the write");
+    flaky!.refuse = false;
+    await seedTombstone(h.bucket, h.hash, at(1));
+    h.clock.advanceMs(120_000);
+    await h.wf.run(h.params, h.step);
+    expect(h.calls()).toBe(1);
+    expect(await readReceipt(h.bucket, h.hash)).toMatchObject({ result: "runner-unacknowledged", lastAt: NOW_ISO });
+  });
+
+  test("T4: a second attempt that starts after the current erase is stored as acknowledged", async () => {
+    const h = await harness([
+      async () => {
+        await seedTombstone(h.bucket, h.hash, at(1));
+        h.clock.advanceMs(120_000);
+        return { kind: "unacknowledged", reason: "purge_http_503" };
+      },
+      ACK,
+    ]);
+    expect(await h.wf.run(h.params, h.step)).toEqual({ result: "runner-acknowledged", attempts: 2 });
+    const receipt = await readReceipt(h.bucket, h.hash);
+    expect(receipt?.["result"]).toBe("runner-acknowledged");
+    expect(Date.parse(String(receipt?.["lastAt"]))).toBeGreaterThanOrEqual(Date.parse(at(2)));
+  });
+
   test.each([["create", false], ["replace", true]] as const)(
     "T5: an acknowledgement that lands between the read and the put is not overwritten (%s)",
     async (mode, seeded) => {
       let racing: RacingR2Bucket | undefined;
       const h = await harness([], { bucket: (clock) => (racing = new RacingR2Bucket(clock)) });
-      if (seeded) await seedReceipt(h.bucket, receiptOf(h.hash, "runner-unacknowledged", at(1), at(1)), h.hash);
+      if (seeded) await seedReceipt(h.bucket, receiptOf(h.hash, "runner-unacknowledged", at(1), at(1)));
       const acked = receiptOf(h.hash, "runner-acknowledged", at(1), at(2));
       racing!.onRead = async () => {
-        await seedReceipt(h.bucket, acked, h.hash);
+        await seedReceipt(h.bucket, acked);
       };
       await expect(h.store.writeRunnerPurgeReceipt(unacked(h, 5))).rejects.toThrow("receipt changed during the write");
       expect(h.telemetry.events.filter((e) => e.event === "runner_purge_receipt_conflict")).toEqual([
-        expect.objectContaining({ level: "warning", surface: "runner_purge", extra: { tenantIdHash: h.hash, mode } }),
+        expect.objectContaining({
+          level: "warning",
+          reason: "runner_purge_receipt_conflict",
+          surface: "runner_purge",
+          extra: { tenantIdHash: h.hash, mode },
+        }),
       ]);
       // The step's retry reads again and keeps the acknowledgement.
       expect(await h.store.writeRunnerPurgeReceipt(unacked(h, 5))).toEqual(acked);
@@ -309,7 +352,7 @@ describe("DI-4: the receipt keeps an acknowledgement within its erasure cycle", 
       if (tombstone !== null) {
         await h.bucket.put(`${TOMBSTONE_PREFIX}${h.hash}.tombstone`, tombstone === "not json" ? tombstone : JSON.stringify(body));
       }
-      await seedReceipt(h.bucket, receiptOf(h.hash, "runner-acknowledged", at(1), at(2)), h.hash);
+      await seedReceipt(h.bucket, receiptOf(h.hash, "runner-acknowledged", at(1), at(2)));
       const out = await h.store.writeRunnerPurgeReceipt(unacked(h, 5));
       expect({ tombstone, result: out.result, firstAt: out.firstAt }).toEqual({ tombstone, result: "runner-unacknowledged", firstAt: at(5) });
     }
@@ -324,7 +367,7 @@ describe("DI-4: the receipt keeps an acknowledgement within its erasure cycle", 
 
   test("an expired but readable tombstone still names its cycle", async () => {
     const h = await harness([]);
-    const kept = await seedReceipt(h.bucket, receiptOf(h.hash, "runner-acknowledged", at(1), at(2)), h.hash);
+    const kept = await seedReceipt(h.bucket, receiptOf(h.hash, "runner-acknowledged", at(1), at(2)));
     h.clock.advanceMs(ERASED_TENANT_TOMBSTONE_TTL_MS + 1);
     expect(await h.store.isTenantErasedByHash(h.hash)).toBe(false);
     await h.store.writeRunnerPurgeReceipt(unacked(h, 5));

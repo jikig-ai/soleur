@@ -27,28 +27,38 @@ const RUNNER_ROOT = join(import.meta.dir, "..");
 const SRC = join(RUNNER_ROOT, "src");
 const CONTRACT = resolve(RUNNER_ROOT, "..", "factory-orchestrator", "contract");
 
+/** Every TypeScript file under `dir`, at any depth. */
 function walk(dir: string, out: string[] = []): string[] {
   for (const name of readdirSync(dir)) {
     const p = join(dir, name);
     if (statSync(p).isDirectory()) walk(p, out);
-    else if (p.endsWith(".ts")) out.push(p);
+    else if (/\.[cm]?ts$/.test(p)) out.push(p);
   }
   return out;
 }
 
+const importParser = new Bun.Transpiler({ loader: "ts" });
+
 /**
  * Every module specifier in `text`, and the ones the runner may not use: anything but `node:*`
  * (without `node:child_process`), a `.ts` file inside `src` and an existing `.ts` file directly in
- * `contract/`. An `import(` without a plain quoted literal, `require(` and `createRequire(` are
- * offenders by themselves. The scan is lexical, so it also reads comments.
+ * `contract/`, both by relative path. `import(` without a plain quoted literal, `require(` and
+ * `createRequire(` are offenders by themselves.
+ *
+ * Two scans feed the list. The lexical one takes the string after any `from`, `import` or
+ * `import(`, so it sees type-only imports and also reads comments. Bun's parser finds every runtime
+ * import whatever its layout. Not seen: a type-only import with a comment between `from` and its
+ * string, and code loaded by other means (`process.getBuiltinModule`, a renamed `createRequire`,
+ * `new Worker`).
  */
 function scanImports(file: string, text: string): { readonly specifiers: number; readonly offenders: string[] } {
-  const specifierRe =
-    /(?:^|[\n;])\s*(?:import|export)\b[^;"'`]*?\bfrom\s*["']([^"']+)["']|(?:^|[\n;])\s*import\s*["']([^"']+)["']|\bimport\s*\(\s*["']([^"']+)["']\s*\)/g;
-  const specifiers = [...text.matchAll(specifierRe)].map((m) => m[1] ?? m[2] ?? m[3] ?? "");
+  const specifiers = [...text.matchAll(/\b(?:from|import\s*\(?)\s*["']([^"']+)["']/g)].map((m) => m[1] ?? "");
+  for (const { path } of importParser.scanImports(text)) {
+    if (!specifiers.includes(path)) specifiers.push(path);
+  }
   const offenders = specifiers.filter((spec) => {
     if (spec.startsWith("node:")) return spec === "node:child_process";
-    if (!spec.endsWith(".ts")) return true;
+    if (!/^\.\.?\//.test(spec) || !spec.endsWith(".ts")) return true;
     const target = resolve(dirname(file), spec);
     return !target.startsWith(`${SRC}/`) && !(dirname(target) === CONTRACT && existsSync(target));
   });
@@ -58,10 +68,10 @@ function scanImports(file: string, text: string): { readonly specifiers: number;
   return { specifiers: specifiers.length, offenders };
 }
 
-/** The `test/` files Node runs itself: neither a bun test nor a helper shared by the bun tests. */
+/** The files under `test/` Node runs itself: neither a bun test nor a helper shared by the bun tests. */
 function nodeRunFiles(names: ReadonlyArray<string>): string[] {
   return names
-    .filter((n) => n.endsWith(".ts") && !n.endsWith(".test.ts") && n !== "helpers.ts" && n !== "no-network.ts")
+    .filter((n) => /\.[cm]?ts$/.test(n) && !n.endsWith(".test.ts") && n !== "helpers.ts" && n !== "no-network.ts")
     .map((n) => `test/${n}`)
     .sort();
 }
@@ -206,6 +216,11 @@ describe("Guard 2: D12 log field allowlist", () => {
 describe("source scans", () => {
   const files = walk(SRC);
 
+  test("the scans read every file under src, and all of them are TypeScript", () => {
+    const listed = readdirSync(SRC, { recursive: true, withFileTypes: true }).filter((e) => !e.isDirectory());
+    expect([...files].sort()).toEqual(listed.map((e) => join(e.parentPath, e.name)).sort());
+  });
+
   test("no console.* or process.stdout/stderr write outside log.ts (mutation row 4)", () => {
     expect(files.length).toBeGreaterThan(15);
     for (const f of files) {
@@ -227,7 +242,7 @@ describe("source scans", () => {
     expect(count).toBeGreaterThan(40);
   });
 
-  test.each<[string, string, string]>([
+  test.each<[string, string, ...string[]]>([
     ["node:child_process", 'import { spawn } from "node:child_process";', "node:child_process"],
     ["a bare package", 'import express from "express";', "express"],
     ["a relative path outside both roots", 'import { x } from "../../factory-orchestrator/worker/src/index.ts";', "../../factory-orchestrator/worker/src/index.ts"],
@@ -235,12 +250,24 @@ describe("source scans", () => {
     ["a side-effect import", 'import "express";', "express"],
     ["a re-export", 'export * from "express";', "express"],
     ["a quoted dynamic import", 'const m = await import("express");', "express"],
-    ["a template-literal dynamic import", "const m = await import(`express`);", "import("],
-    ["require(", 'const m = require("express");', "require("],
+    ["a template-literal dynamic import", "const m = await import(`express`);", "express", "import("],
+    ["require(", 'const m = require("express");', "express", "require("],
     ["createRequire(", "const load = createRequire(import.meta.url);", "createRequire("],
     ["a forbidden import after a compliant one", 'import { join } from "node:path";\nimport express from "express";', "express"],
-  ])("A1: the import scan refuses %s", (_name, text, offender) => {
-    expect(scanImports(join(SRC, "case.ts"), text).offenders).toEqual([offender]);
+    ["a bare specifier that ends in .ts", 'import x from "zod/src/index.ts";', "zod/src/index.ts"],
+    ["a URL that ends in .ts", 'import x from "https://example.com/mod.ts";', "https://example.com/mod.ts"],
+    ["an absolute path", 'import x from "/etc/x.ts";', "/etc/x.ts"],
+    ["a relative file that is not .ts", 'import x from "./data.json";', "./data.json"],
+    ["a quote in a comment inside the import list", 'import {\n  // it isn\'t safe\n  a,\n} from "express";', "express"],
+    ["a semicolon in a comment inside the import list", 'import {\n  // first; then b\n  a,\n} from "express";', "express"],
+    ["a string export name", 'import { "a-b" as x } from "express";', "express"],
+    ["an import after a comment on its line", '/* c */ import x from "express";', "express"],
+    ["an import after a block on its line", 'if (a) {} import "express";', "express"],
+    ["a type-only import", 'import type { A } from "express";', "express"],
+    ["an inline type import", 'import { type A } from "express";', "express"],
+    ["a comment between from and its string", 'import x from /* c */ "express";', "express"],
+  ])("A1: the import scan refuses %s", (_name, text, ...offenders) => {
+    expect(scanImports(join(SRC, "case.ts"), text).offenders).toEqual(offenders);
   });
 
   test("A1: the import scan passes compliant text, a multi-line import, a node: subpath and a quoted type import", () => {
@@ -261,12 +288,17 @@ describe("source scans", () => {
 
   test("TS-2: every Node-run file under test/ is in the tsconfig include", () => {
     const config: { readonly include: ReadonlyArray<string> } = JSON.parse(readFileSync(join(RUNNER_ROOT, "tsconfig.json"), "utf8"));
+    // No `exclude`, `files`, `extends` or `references` that could change what `include` selects.
+    expect(Object.keys(config).sort()).toEqual(["compilerOptions", "include"]);
     const included = config.include.filter((p) => p.startsWith("test/")).sort();
-    const names = readdirSync(join(RUNNER_ROOT, "test"));
+    const testDir = join(RUNNER_ROOT, "test");
+    const names = walk(testDir).map((p) => relative(testDir, p));
     expect(config.include).toContain("src");
     expect(included).toEqual(nodeRunFiles(names));
-    // Self-check: one more driver on disk is a difference.
-    expect(included).not.toEqual(nodeRunFiles([...names, "second.driver.ts"]));
+    // Self-check: one more driver on disk is a difference, in a subdirectory or as .mts too.
+    for (const extra of ["second.driver.ts", "node/second.driver.ts", "second.driver.mts"]) {
+      expect(included).not.toEqual(nodeRunFiles([...names, extra]));
+    }
   });
 
   test("NFR-1: package.json has no dependencies and the package has no lockfile", () => {

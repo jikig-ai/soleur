@@ -207,13 +207,15 @@ describe("pure-JS git object writer (FR-1, T3)", () => {
     const target = join(gitDir, name);
     const old = `old bytes of ${name}\n`;
     writeFileSync(target, old);
-    // A hard link stands in for a reader that opened the old file: it shares its inode.
+    // A hard link stands in for a reader that opened the old file: it shares its inode. It does not show
+    // a moment without the target (an unlink before the rename), which no assertion here would see.
     const oldInode = join(gitDir, "..", "old");
     linkSync(target, oldInode);
     initGitDir(gitDir);
     writeBranchRef(gitDir, "main", "2".repeat(40));
     expect(readFileSync(oldInode, "utf8")).toBe(old);
     expect(readFileSync(target, "utf8")).not.toBe(old);
+    expect(statSync(target).mode & 0o777).toBe(0o600);
   });
 
   test("encodeCommit and encodeTree refuse malformed input", () => {

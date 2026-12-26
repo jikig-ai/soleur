@@ -675,8 +675,10 @@ describe("EC-4 Worker Privacy Endpoints (/v1/privacy/tenants/:tenantId/{erase,ex
     const clock = new FakeClock("2026-12-15T12:00:00.000Z");
     const rawObjects = new Map<string, string>();
     const nativeR2: CfNativeR2BucketLike = {
-      put: async (k, v) => {
+      put: async (k, v, options) => {
+        if (options?.onlyIf !== undefined) throw new Error("this stub does not model onlyIf");
         rawObjects.set(k, typeof v === "string" ? v : new TextDecoder().decode(v));
+        return {};
       },
       get: async (k) => {
         const val = rawObjects.get(k);

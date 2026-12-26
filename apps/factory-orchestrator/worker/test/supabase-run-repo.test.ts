@@ -424,7 +424,10 @@ describe("cf-runtime fail-closed wiring (stub runRepo removed)", () => {
         }),
       },
       ARTIFACT_BUCKET: {
-        put: (k, v) => bucket.put(k, v),
+        put: async (k, v, options) => {
+          if (options?.onlyIf !== undefined) throw new Error("this stub does not model onlyIf");
+          return bucket.put(k, v);
+        },
         get: (k) => bucket.get(k),
         delete: (k) => bucket.delete(k),
         list: (o) => bucket.list(o),

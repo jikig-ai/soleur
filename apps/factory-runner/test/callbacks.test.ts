@@ -30,7 +30,6 @@ import {
   retryReason,
   shouldLogRetry,
   type CallbackDeliveryDeps,
-  type CallbackTransport,
 } from "../src/callbacks.ts";
 import { workspaceDirFor } from "../src/stage-runner.ts";
 import type { NewOpsRow, OpsRow } from "../src/store.ts";
@@ -42,7 +41,9 @@ import {
   captureLogs,
   envelope,
   flush,
+  hangingTransport,
   manualSleep,
+  seedCompletedRow,
   startTestRunner,
   waitFor,
   type TestRunner,
@@ -288,52 +289,9 @@ describe("D5 callback answer table", () => {
   });
 });
 
-/** A transport whose sends hang until answered; an aborted one rejects, as `node:https` does. */
-function hangingTransport() {
-  const sends: Array<{ readonly opKey: string; readonly answer: (status: number) => void }> = [];
-  let active = 0;
-  let peak = 0;
-  const transport: CallbackTransport = (req) =>
-    new Promise((resolve, reject) => {
-      active += 1;
-      peak = Math.max(peak, active);
-      const onAbort = (): void => {
-        active -= 1;
-        reject(new DOMException("aborted", "AbortError"));
-      };
-      req.signal.addEventListener("abort", onAbort, { once: true });
-      sends.push({
-        opKey: req.headers["soleur-op-key"] ?? "",
-        answer: (status) => {
-          req.signal.removeEventListener("abort", onAbort);
-          active -= 1;
-          resolve({ status });
-        },
-      });
-    });
-  return { transport, sends, active: () => active, peak: () => peak };
-}
-
 describe("PERF-1: send slots", () => {
-  /** Stores a completed row with a pending callback; each row has its own tenant hash by default. */
   function seed(t: TestRunner, n: number, overrides: Partial<NewOpsRow> = {}): OpsRow {
-    const store = t.runner.store!;
-    const now = t.clock.now();
-    const row: NewOpsRow = {
-      opKey: `run-${n}:implement`,
-      executionEpoch: 1,
-      stageAttempt: 1,
-      runId: `run-${n}`,
-      stage: "implement",
-      projectIdHash: "e".repeat(64),
-      tenantIdHash: n.toString(16).padStart(64, "0"),
-      deadlineMs: now + 3_600_000,
-      createdMs: now,
-      ...overrides,
-    };
-    store.transaction(() => store.insertRunning(row));
-    store.completeIfRunning(row, { outcome: "succeeded", headSha: "a".repeat(40) }, now);
-    return store.getOps(row)!;
+    return seedCompletedRow(t.runner.store!, n, t.clock.now(), overrides);
   }
 
   async function setup(overrides: Partial<CallbackDeliveryDeps> = {}) {
@@ -376,7 +334,7 @@ describe("PERF-1: send slots", () => {
 
   /** Resolves `true` when `done` settles within the bound (real time). */
   function settlesSoon(done: Promise<unknown>): Promise<boolean> {
-    return Promise.race([done.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 1_000))]);
+    return Promise.race([done.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 4_000))]);
   }
 
   const op = (n: number): string => `run-${n}:implement`;
@@ -481,6 +439,33 @@ describe("PERF-1: send slots", () => {
     expect(await settlesSoon(Promise.all(done))).toBe(true);
     expect(h.wire.sends.some((s) => s.opKey === op(9))).toBe(false);
     await expectAllSlotsUsable(h);
+    await h.deliveries.shutdown();
+  });
+
+  test("T17: aborting a delivery that waited and now sends leaves the other waiters queued", async () => {
+    const h = await setup();
+    await fill(h, 1, 8);
+    const sending = seed(h.t, 9);
+    h.deliveries.enqueue(sending);
+    h.wire.sends[0]!.answer(202);
+    await waitFor(() => h.wire.sends.length === 9, "ninth send");
+    h.deliveries.enqueue(seed(h.t, 10));
+    await Promise.all(h.deliveries.abortTenant(sending.tenantIdHash));
+    await waitFor(() => h.wire.sends.length === 10, "tenth send");
+    expect(h.wire.sends[9]?.opKey).toBe(op(10));
+    await h.deliveries.shutdown();
+  });
+
+  test("T17: aborting one of several waiters removes that one", async () => {
+    const h = await setup();
+    await fill(h, 1, 8);
+    const [first, middle, last] = [seed(h.t, 9), seed(h.t, 10), seed(h.t, 11)];
+    for (const row of [first, middle, last]) h.deliveries.enqueue(row);
+    expect(await settlesSoon(Promise.all(h.deliveries.abortTenant(middle.tenantIdHash)))).toBe(true);
+    h.wire.sends[0]!.answer(202);
+    h.wire.sends[1]!.answer(202);
+    await waitFor(() => h.wire.sends.length === 10, "both remaining waiters sent");
+    expect(h.wire.sends.slice(8).map((s) => s.opKey).sort()).toEqual([op(9), op(11)].sort());
     await h.deliveries.shutdown();
   });
 

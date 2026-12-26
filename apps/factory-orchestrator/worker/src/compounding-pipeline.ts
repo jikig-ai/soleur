@@ -117,12 +117,17 @@ const PEM_BEGIN_MARKER = "-----BEGIN ";
 const PEM_PRIVATE_SUFFIX = "PRIVATE KEY-----";
 const PEM_END_MARKER = "-----END ";
 
+/** The erased-tenant tombstone key of a tenant hash (F19: the key holds the hash only). */
+function buildTombstoneKeyForHash(tenantIdHash: string): string {
+  return `${TOMBSTONE_PREFIX}${assertTenantIdHash(tenantIdHash)}.tombstone`;
+}
+
 async function deriveTombstoneIdentity(
   tenantId: string,
 ): Promise<{ readonly cleanTenant: string; readonly key: string; readonly tenantIdHash: string }> {
   const cleanTenant = assertSegmentId(tenantId, "tenantId");
   const tenantIdHash = await contractTenantIdHash(cleanTenant);
-  return { cleanTenant, key: `${TOMBSTONE_PREFIX}${tenantIdHash}.tombstone`, tenantIdHash };
+  return { cleanTenant, key: buildTombstoneKeyForHash(tenantIdHash), tenantIdHash };
 }
 
 /**
@@ -153,7 +158,12 @@ export interface RunnerPurgeReceipt {
   readonly tenantIdHash: string;
   readonly result: "runner-acknowledged" | "runner-unacknowledged";
   readonly attempts: number;
+  /** Earliest instance start seen in this erasure cycle (ISO 8601). */
   readonly firstAt: string;
+  /**
+   * Start of the last purge attempt (ISO 8601). The receipt says something about an erase only when
+   * this is not before the `erasedAtIso` of the tenant's tombstone.
+   */
   readonly lastAt: string;
 }
 
@@ -546,10 +556,9 @@ export class CloudflareR2ArtifactStore implements ArtifactStore {
    * fail-closed rules (corrupt counts as erased).
    */
   async isTenantErasedByHash(tenantIdHash: string): Promise<boolean> {
-    const hash = assertTenantIdHash(tenantIdHash);
-    const res = await this.readVerifiedTombstone(`${TOMBSTONE_PREFIX}${hash}.tombstone`, hash);
+    const res = await this.readVerifiedTombstone(buildTombstoneKeyForHash(tenantIdHash), tenantIdHash);
     if (res.state === "absent") return false;
-    if (res.state === "corrupt") return this.emitTombstoneFailClosed(hash);
+    if (res.state === "corrupt") return this.emitTombstoneFailClosed(tenantIdHash);
     return this.nowMs() < res.expiresAtMs;
   }
 
@@ -560,12 +569,17 @@ export class CloudflareR2ArtifactStore implements ArtifactStore {
    *
    * - Within one cycle `firstAt` is the earliest one, and `runner-acknowledged` is never replaced
    *   by `runner-unacknowledged`.
+   * - A purge that started before the current erase never replaces a receipt of the current cycle.
    * - An acknowledgement of a purge that started before the current erase says nothing about that
    *   erase, so it is stored as `runner-unacknowledged`.
    * - Without a readable cycle start, or over an unreadable receipt, the new write wins: losing an
    *   acknowledgement is safe, hiding an unacknowledged erase is not.
    *
-   * @returns The receipt as stored, which may be the earlier acknowledgement.
+   * The condition covers the receipt only. An erase that lands between the tombstone read and the
+   * put can leave an acknowledgement older than itself, so a reader compares `lastAt` with the
+   * tombstone's `erasedAtIso`.
+   *
+   * @returns The receipt as stored, which may be the earlier one.
    * @throws When another instance wrote the receipt between the read and the put (after emitting
    *   `runner_purge_receipt_conflict`), or when R2 fails. The caller's Workflow step retries (platform
    *   default: 5 times) and reads again.
@@ -581,12 +595,13 @@ export class CloudflareR2ArtifactStore implements ArtifactStore {
     const key = buildRunnerPurgeReceiptKey(tenantIdHash);
     const obj = await this.bucket.get(key);
     const prior = obj === null ? null : parseRunnerPurgeReceipt(await obj.text(), tenantIdHash);
-    const tombstone = await this.readVerifiedTombstone(`${TOMBSTONE_PREFIX}${tenantIdHash}.tombstone`, tenantIdHash);
+    const tombstone = await this.readVerifiedTombstone(buildTombstoneKeyForHash(tenantIdHash), tenantIdHash);
     const cycleStartMs = tombstone.state === "valid" ? tombstone.erasedAtMs : undefined;
     const beforeCycle = cycleStartMs !== undefined && Date.parse(input.lastAtIso) < cycleStartMs;
     const result = beforeCycle ? "runner-unacknowledged" : input.result;
     const sameCycle = prior !== null && cycleStartMs !== undefined && cycleStartMs <= Date.parse(prior.lastAt);
-    if (sameCycle && prior.result === "runner-acknowledged" && result === "runner-unacknowledged") {
+    const losesAck = prior?.result === "runner-acknowledged" && result === "runner-unacknowledged";
+    if (sameCycle && (beforeCycle || losesAck)) {
       return prior;
     }
     const keepsFirstAt = sameCycle && Date.parse(prior.firstAt) < Date.parse(input.firstAtIso);

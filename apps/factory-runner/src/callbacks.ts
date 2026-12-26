@@ -9,10 +9,12 @@
  *   running, delete its workspace, `abandoned`; 400/413 `abandoned` plus `callback_rejected`;
  *   401, 503, a transport error and any answer the table does not list (429, other 5xx, a WAF
  *   403, a 3xx) retry with jittered 2-60 s backoff until the stage deadline plus 15 minutes, then
- *   `abandoned`. A callback still failing after `CALLBACK_BACKOFF_ESCALATE_AFTER_MS` keeps
- *   doubling its backoff up to `CALLBACK_BACKOFF_PERSISTENT_MAX_MS`, and `callback_retry` is logged
+ *   `abandoned`. A callback still pending `CALLBACK_BACKOFF_ESCALATE_AFTER_MS` after its stage
+ *   completed keeps doubling its backoff up to `CALLBACK_BACKOFF_PERSISTENT_MAX_MS`, and `callback_retry` is logged
  *   on a delivery's first retry of each reason and every `CALLBACK_RETRY_LOG_EVERY`th of that
  *   reason. Every move to `abandoned` logs `callback_abandoned` with `opKey` and `reason`.
+ *   Reason `deadline_passed_unsent` means that this delivery sent nothing: a delivery before a
+ *   restart or a re-send may have.
  * - At most `CALLBACK_MAX_IN_FLIGHT` sends run at once; the rest wait in arrival order.
  * - Deliveries live in a Map keyed by the ops primary key, each with its own controller and
  *   `done` promise; purge aborts a tenant's deliveries and shutdown awaits all of them.
@@ -67,13 +69,13 @@ export const CALLBACK_EVENT_TYPE = "stage.completed";
 
 // Runner-internal tunables: the Worker never reads them, so they stay out of the shared contract.
 /**
- * Once a callback has failed for this long at the D5 2-60 s cadence (a persistent fault such as a
- * credential drift, not a blip), the backoff keeps doubling past 60 s up to
+ * This long after its stage completed, a callback that still fails (a persistent fault such as a
+ * credential drift, not a blip) keeps doubling its backoff past 60 s up to
  * `CALLBACK_BACKOFF_PERSISTENT_MAX_MS`. The D5 deadline is unchanged.
  */
 export const CALLBACK_BACKOFF_ESCALATE_AFTER_MS = 900_000;
 
-/** Backoff ceiling for a callback older than `CALLBACK_BACKOFF_ESCALATE_AFTER_MS`. */
+/** Backoff ceiling once `CALLBACK_BACKOFF_ESCALATE_AFTER_MS` has passed since the stage completed. */
 export const CALLBACK_BACKOFF_PERSISTENT_MAX_MS = 900_000;
 
 /** A delivery logs `callback_retry` on its first retry of each reason and every Nth one of that reason. */
@@ -231,14 +233,14 @@ export function classifyAnswer(status: number | null): AnswerAction {
 
 /**
  * The next un-jittered backoff base: double the previous one (the first is the D5 floor), capped
- * at 60 s while the callback is younger than `CALLBACK_BACKOFF_ESCALATE_AFTER_MS`, and at
- * `CALLBACK_BACKOFF_PERSISTENT_MAX_MS` after.
+ * at 60 s until `CALLBACK_BACKOFF_ESCALATE_AFTER_MS` after the stage completed, and at
+ * `CALLBACK_BACKOFF_PERSISTENT_MAX_MS` from then on.
  *
  * @param previousBaseMs - The previous base, or 0 before the first retry.
- * @param failingForMs - Time since the stage completed.
+ * @param sinceCompletedMs - Time since the stage completed, not since the first failed send.
  */
-export function nextBackoffBaseMs(previousBaseMs: number, failingForMs: number): number {
-  const cap = failingForMs >= CALLBACK_BACKOFF_ESCALATE_AFTER_MS ? CALLBACK_BACKOFF_PERSISTENT_MAX_MS : CALLBACK_BACKOFF_MAX_MS;
+export function nextBackoffBaseMs(previousBaseMs: number, sinceCompletedMs: number): number {
+  const cap = sinceCompletedMs >= CALLBACK_BACKOFF_ESCALATE_AFTER_MS ? CALLBACK_BACKOFF_PERSISTENT_MAX_MS : CALLBACK_BACKOFF_MAX_MS;
   return Math.min(cap, Math.max(CALLBACK_BACKOFF_MIN_MS, previousBaseMs * 2));
 }
 
@@ -302,10 +304,11 @@ class SendSlots {
   }
 
   /**
-   * Takes a slot, in this tick when one is free. A promise resolves `true` once the caller owns a
-   * slot, or `false` as soon as `signal` aborts, in which case the caller owns nothing.
+   * Takes a slot, in this tick when one is free. `true` means the caller owns a slot; `false` means
+   * `signal` aborted, before the call or while waiting, and the caller owns nothing.
    */
-  acquire(signal: AbortSignal): true | Promise<boolean> {
+  acquire(signal: AbortSignal): boolean | Promise<boolean> {
+    if (signal.aborted) return false;
     if (this.free > 0) {
       this.free -= 1;
       return true;
@@ -533,11 +536,10 @@ export class CallbackDelivery {
    * backoff wait nor a terminal cleanup holds one. The row is read again after the wait for the
    * slot, synchronously, and a slot that is free is taken in the same tick.
    *
-   * @param sent - Whether this delivery sent before (names the reason of a passed deadline).
+   * @param sent - Whether this delivery, not an earlier one, sent before (names the reason of a passed deadline).
    * @returns `null` when the delivery is over: aborted, store dropped, row settled or deadline passed.
    */
   private async attempt(key: OpsKey, secret: string, signal: AbortSignal, sent: boolean): Promise<SendAttempt | null> {
-    if (signal.aborted) return null;
     const slot = this.slots.acquire(signal);
     if (slot !== true && !(await slot)) return null;
     try {

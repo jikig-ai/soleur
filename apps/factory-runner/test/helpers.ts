@@ -19,6 +19,7 @@ import { createLogger, type LogFn } from "../src/log.ts";
 import { Runner, type RunnerOptions } from "../src/server.ts";
 import type { Clock } from "../src/stage-runner.ts";
 import { sentinelPath } from "../src/state-mount.ts";
+import type { NewOpsRow, OpsRow, RunnerStore } from "../src/store.ts";
 
 /** Synthesized 48-byte secrets (cq-test-fixtures-synthesized-only). */
 export const DISPATCH_SECRET = "synthetic-runner-dispatch-secret-000000000000000";
@@ -199,6 +200,51 @@ export class FakeTransport {
     if (next === "error" || next === undefined) throw new Error("synthetic transport error");
     return { status: next };
   };
+}
+
+/** A transport whose sends hang until answered; an aborted one rejects, as `node:https` does. */
+export function hangingTransport() {
+  const sends: Array<{ readonly opKey: string; readonly answer: (status: number) => void }> = [];
+  let active = 0;
+  let peak = 0;
+  const transport: CallbackTransport = (req) =>
+    new Promise((resolve, reject) => {
+      active += 1;
+      peak = Math.max(peak, active);
+      const onAbort = (): void => {
+        active -= 1;
+        reject(new DOMException("aborted", "AbortError"));
+      };
+      req.signal.addEventListener("abort", onAbort, { once: true });
+      sends.push({
+        opKey: req.headers["soleur-op-key"] ?? "",
+        answer: (status) => {
+          req.signal.removeEventListener("abort", onAbort);
+          active -= 1;
+          resolve({ status });
+        },
+      });
+    });
+  return { transport, sends, active: () => active, peak: () => peak };
+}
+
+/** Stores the completed row `run-<n>` with a pending callback and, by default, its own tenant hash. */
+export function seedCompletedRow(store: RunnerStore, n: number, nowMs: number, overrides: Partial<NewOpsRow> = {}): OpsRow {
+  const row: NewOpsRow = {
+    opKey: `run-${n}:implement`,
+    executionEpoch: 1,
+    stageAttempt: 1,
+    runId: `run-${n}`,
+    stage: "implement",
+    projectIdHash: "e".repeat(64),
+    tenantIdHash: n.toString(16).padStart(64, "0"),
+    deadlineMs: nowMs + 3_600_000,
+    createdMs: nowMs,
+    ...overrides,
+  };
+  store.transaction(() => store.insertRunning(row));
+  store.completeIfRunning(row, { outcome: "succeeded", headSha: "a".repeat(40) }, nowMs);
+  return store.getOps(row)!;
 }
 
 /** A capturing strict logger. */

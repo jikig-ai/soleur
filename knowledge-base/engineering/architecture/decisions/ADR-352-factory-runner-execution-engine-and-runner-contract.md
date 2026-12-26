@@ -1119,19 +1119,24 @@ stays accidental regression.
   `acknowledged_before_erase`. Without a readable tombstone or receipt the new write wins, because losing an
   acknowledgement is safe and hiding an unacknowledged erase is not. Receipt writes are conditional on the etag that was
   read. A refused one emits `runner_purge_receipt_conflict`, and the Workflow step retries and reads again.
-  `runner_purge_unacknowledged` can therefore fire while the receipt reads `runner-acknowledged`; its `storedResult`
-  says what the receipt reads.
+  `runner_purge_unacknowledged` can therefore fire while the receipt reads `runner-acknowledged`; its `storedResult`,
+  when present, says what the receipt reads. A purge that started before the current erase never replaces a receipt of the
+  current cycle. The condition covers the receipt, not the tombstone, so an erase that lands during the write can leave an
+  older acknowledgement: a reader counts a receipt only if its `lastAt` is not before the tombstone's `erasedAtIso`.
 - **Amends A5 (D5 callbacks): the send cap.** At most 8 callback sends run at once (`CALLBACK_MAX_IN_FLIGHT`, twice the
   admission cap), shared by all tenants, in arrival order. A backoff wait and a terminal cleanup hold no slot. The
   escalation of the backoff past 60 s counts from stage completion, so a restart does not start a new 15-minute window
-  of fast retries.
+  of fast retries. `callback_abandoned` with reason `deadline_passed_unsent` means that this delivery sent nothing; one
+  before a restart may have.
 - **Amends D4 (HMAC module): canonical fields and vectors.** The verifier refuses control characters and separators in
-  method, path and domain, as it already did in the other fields. The shared fixture has 18 vectors, 10 with
-  `credentialGrade: false` and 8 with `true`. This corrects "8 primitive vectors plus 9 credential-grade vectors" in the
-  2026-12-20 addendum: the file held 10 and 7 before this change. web-platform's test is a third consumer of the file. It
-  reads the vectors only and imports no contract code.
+  method, path and domain, as it already did in nonce, op key and epoch. `direction` is a literal of the caller and is
+  not checked. The shared fixture has 18 vectors, 10 with `credentialGrade: false` and 8 with `true`. This corrects "8
+  primitive vectors plus 9 credential-grade vectors" in the 2026-12-20 addendum: the file held 10 and 7 before this
+  change. web-platform's test is a third consumer of the file. It reads the vectors only and imports no contract code.
 
-**Known limit.** The conditional R2 write is untested against live R2 until Apply 0.
+**Known limit.** The conditional R2 write is untested against live R2 until the first erase after #14327 binds the
+runner purge URL; Apply 0 does not exercise it. The cutover runbook (§2.3) requires a staging erase that creates a
+receipt and one that replaces it.
 
 ## References
 

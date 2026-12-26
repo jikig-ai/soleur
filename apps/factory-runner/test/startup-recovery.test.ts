@@ -6,7 +6,6 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { CALLBACK_DEADLINE_GRACE_MS } from "../../factory-orchestrator/contract/runner-wire.ts";
-import type { CallbackTransport } from "../src/callbacks.ts";
 import { createLogger } from "../src/log.ts";
 import { Runner } from "../src/server.ts";
 import { workspaceDirFor } from "../src/stage-runner.ts";
@@ -17,8 +16,10 @@ import {
   SECRETS,
   autoSleep,
   envelope,
+  hangingTransport,
   makeDirs,
   manualSleep,
+  seedCompletedRow,
   startTestRunner,
   testSettings,
   waitFor,
@@ -111,19 +112,7 @@ describe("D7 startup recovery", () => {
     const store = first.runner.store!;
     const now = clock.now();
     for (let i = 10; i >= 1; i -= 1) {
-      const row = {
-        opKey: `run-${i}:implement`,
-        executionEpoch: 1,
-        stageAttempt: 1,
-        runId: `run-${i}`,
-        stage: "implement",
-        projectIdHash: "e".repeat(64),
-        tenantIdHash: "d".repeat(64),
-        deadlineMs: now + i * 600_000,
-        createdMs: now,
-      };
-      store.transaction(() => store.insertRunning(row));
-      store.completeIfRunning(row, { outcome: "succeeded", headSha: "a".repeat(40) }, now);
+      seedCompletedRow(store, i, now, { deadlineMs: now + i * 600_000 });
     }
     await first.stop();
     // Without this index SQLite has no reason of its own to return the rows in deadline order.
@@ -131,16 +120,11 @@ describe("D7 startup recovery", () => {
     db.exec("DROP INDEX ops_callback_pending");
     db.close();
 
-    const sent: string[] = [];
-    const hanging: CallbackTransport = (req) =>
-      new Promise((_resolve, reject) => {
-        sent.push(req.headers["soleur-op-key"] ?? "");
-        req.signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
-      });
-    const second = await startTestRunner({ dirs, clock, fresh: true, extra: { transport: hanging } });
+    const wire = hangingTransport();
+    const second = await startTestRunner({ dirs, clock, fresh: true, extra: { transport: wire.transport } });
     cleanups.push(() => second.stop());
-    await waitFor(() => sent.length === 8, "eight sends");
-    expect([...sent].sort()).toEqual(Array.from({ length: 8 }, (_, i) => `run-${i + 1}:implement`).sort());
+    await waitFor(() => wire.sends.length === 8, "eight sends");
+    expect(wire.sends.map((s) => s.opKey).sort()).toEqual(Array.from({ length: 8 }, (_, i) => `run-${i + 1}:implement`).sort());
     expect(second.runner.store!.pendingCallbackRows().map((r) => r.runId)).toEqual(
       Array.from({ length: 10 }, (_, i) => `run-${i + 1}`),
     );
