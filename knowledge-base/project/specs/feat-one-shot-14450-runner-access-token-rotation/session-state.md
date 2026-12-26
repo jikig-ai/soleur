@@ -80,3 +80,10 @@
 - VER-1 to VER-3 (wording of cutover §3.4 and of part 5, rows 2 and 6) are not changed here: they go to the rehearsal PR, the first user of that text, through a comment on #14503.
 - The ratchet lane has not run: the harness refused its launcher (it holds an `rm`), which needs the owner's approval. It is owed before ready.
 - Correction to the round-1 table: the killed-run row is the third row, after the refusal row.
+
+## QA and Compound
+- QA: skipped, the plan's scenarios are Given/When/Then prose without executable steps. Unit suites and full CI run 51991794938 cover them.
+- Compound: learning 2026-12-26-a-first-match-repair-table-read-a-missing-line-as-nothing-happened.md, one bullet in plan-sharp-edges.md. Archival is left to ship (it still reads decision-challenges.md).
+
+## Waiting before ship
+- Blocked on PR 14706 (open, draft). After its merge: merge main here, run the ratchet lane (needs the owner's approval), battery-tag-authorship, the ready-run-wait guards, a new Review-Evidence comment for the new head, then soleur:ship.
