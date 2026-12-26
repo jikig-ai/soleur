@@ -279,7 +279,7 @@ Run with `export PU_TIERB=0` for every local suite: Tier B of `cloud-init-innges
 - **Something else was deleted too:** there is no general way back, so take the list to the CTO agent first. A plain DNS record or rule (the website's apex record included) comes back in one of two ways, on its own operator go; a create needs no ack.
   - Its block is still in config: the next apply creates it again. Get one through "Re-running" in `apply-web-platform-infra-red-run.md`.
   - Its block is gone: a PR that only puts the block back as it was.
-  - The website's apex record, in both cases: do not use `generate-apex-rollback-pr.sh`, which moves the site back to GitHub Pages, and do not revert the Pages cutover commit, which plans two addresses at once and hits Cloudflare error 81053.
+  - The website's apex record, in both cases: do not use `generate-apex-rollback-pr.sh` and do not revert the Pages cutover commit (`dns.tf` forbids that revert). Both move the site back to GitHub Pages.
   - Servers and tunnels: the apply refuses to create them.
   - Tokens, keys and stores: a new one does not have the old value or content.
 
@@ -524,7 +524,7 @@ removing a credential. This is not a finding that the token was never misused.
 
 ### Pre-merge
 
-1. [x] `git grep -nE '^[^#]*(inngest_arm_write|doppler_token_inngest_arm)' -- '*.tf'` prints nothing. `git diff origin/main -- '*.tf'`, with comment lines dropped, removes only the two blocks.
+1. [x] `git grep -nE '^[^#]*(inngest_arm_write|doppler_token_inngest_arm)' -- '*.tf'` prints nothing. `git diff origin/main -- '*.tf'`, with comments dropped, removes only the two blocks.
 2. [x] The command in `discoverability_test` prints `2`. `.github/` has no diff against `main`.
 3. [x] `test-infra-privileged-tier-census.sh` passes with 973 assertions and 383 mutants, and lists `g4-15-protected-in-intended-destroys` as RED. If `main` has moved the floors, the net change of this PR is still 0.
 4. [x] `inngest-host-replace-preflight.test.sh` passes with 128 assertions, 118 mutants and 19 control rows, and both floors say so (125 and 115 before the review; m63 to m65 were added by it).

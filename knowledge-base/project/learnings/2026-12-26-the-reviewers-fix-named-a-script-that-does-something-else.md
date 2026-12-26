@@ -12,7 +12,7 @@ related_prs: [14722]
 
 ## Problem
 
-PR #14722 removes the unused Inngest arm token. The Terraform change was right from the first commit. What took four review
+PR #14722 removes the unused Inngest arm token from config; until its merge apply has logged 2 destroyed, the token is live. The Terraform change was right from the first commit. What took four review
 rounds was the text around it, mainly one rollback row in the plan: what to do if the apply also deletes something else.
 
 1. The first version said "revert the PR that removed the block, DNS first". `dns.tf` forbids a revert of the Pages cutover, and the
