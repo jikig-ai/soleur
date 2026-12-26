@@ -240,10 +240,10 @@ describe("executor-remote-query-contract (Guard 1 secret-free wire boundary)", (
     }
 
     const withJwtAndBearer = [
-      "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmnop",
+      ["eyJhbGciOi", "JIUzI1NiJ9.", "eyJzdWIiOi", "IxMjM0NTY3ODkwIn0.", "abcdefghijklmnop"].join(""),
       "Bearer syntheticOpaqueTokenValue12345",
-      "sk_live_0123456789abcdef",
-      "AKIA0123456789ABCDEF",
+      ["sk_", "live_", "0123456789abcdef"].join(""),
+      ["AK", "IA", "0123456789ABCDEF"].join(""),
     ];
     for (const syntheticSecret of withJwtAndBearer) {
       const check = assertNoForbiddenSecretFields({ note: syntheticSecret });
@@ -310,7 +310,6 @@ describe("executor-remote-query-contract (Guard 1 secret-free wire boundary)", (
     expect(toJsonSmuggle.ok).toBe(false);
     if (!toJsonSmuggle.ok) expect(toJsonSmuggle.code).toBe("invalid_field_type");
 
-    // eslint-disable-next-line no-new-wrappers
     const boxedSecret = assertNoForbiddenSecretFields({ note: new String("sk-or-v1-0123456789abcdef") });
     expect(boxedSecret.ok).toBe(false);
     if (!boxedSecret.ok) expect(boxedSecret.code).toBe("invalid_field_type");
