@@ -652,7 +652,8 @@ Save (`git-data-session-end-mint-retry.test.ts`):
 13. Given a save in its first mint, in the mint's own retry wait, in the save's wait, queued behind a sibling, waiting for a slot, or
     in the re-check after a failed push, when `failWaitingSavesForShutdown()` runs, then it has its marker and one page when the call
     returns, and never pages again. A save that lists the store or is pushing, has settled, whose user is no longer a member, or
-    whose workspace was erased gets neither. A marked save that completes clears its marker; a sibling's push does not.
+    whose workspace was erased gets neither. A marked save that completes clears its marker; a sibling's push that had already begun
+    does not.
 14. Control. Given the shutdown flag, when a mint fails, then there is one check, the marker and one page, with no wait.
 15. Given a user deleted after a first successful mint (`23503`), or an uncached email and `user_not_found`, then the save ends as a
     non-member with no retry, marker or page.
@@ -671,7 +672,7 @@ Added in review:
 
 19. Two copies of `tenant.ts`: callers share one mint, and an error from one copy is a `RuntimeAuthError` in the other.
 20. Given a mint that never answers, then all callers reject at 20 s, the next call mints, the late answer changes nothing, and an
-    abandoned mint sends no link, first or second, and retries nothing. A save spends one check on it. A deny lookup or a membership lookup that never answers ends after
+    abandoned mint sends no link, first or second, and sends no retry. A save spends one check on it. A deny lookup or a membership lookup that never answers ends after
     10 s.
 21. Two copies of `git-data-replication.ts` and `worktree-write-lease.ts`: the shutdown, the marker epochs, the worktree chain and the
     leases are shared.

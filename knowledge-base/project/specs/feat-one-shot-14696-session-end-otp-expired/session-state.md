@@ -131,6 +131,21 @@ Mutants of this round: 10 of 10 killed (one survived until the "refused to a non
 
 cto_spawns=2 (the same agent, resumed for R3b and R6 to R8). One CLO spawn for L3.
 
+### Verification pass (one seat, `a72226ce71`): 0 P1, 0 P2, 5 P3
+
+| Finding | Fix |
+|---|---|
+| CI check `lint-bot-statuses` red: three rows of `decision-challenges.md` read as a human-run infra step | reworded |
+| V-1 an abandoned mint could send one more verify and report a retry that never happened | inline, 1 new test and 1 stronger one, 2 mutants killed |
+| V-2 the Article 30 entry named too many saves, and one exception of two | inline, text from the CLO agent; #14711 names both |
+| V-3 the runbook's shutdown match could catch a tester with a real storage failure | inline |
+| V-4 the `created_at` note for #14619 | already in the comment on #14619; no change |
+| V-5 plan scenario 13 | inline |
+
+`fix-round-cap: escalate escalations=0 cap=2 source=tally shas= post_cap=0`: these fixes come after the verification pass, so the class panel reads them.
+
+The affected-test run on `a72226ce71` was stopped at 96 of 353 suites, none failed, because this commit replaced that tree.
+
 ## Operator Constraints
 
 - constraint: Way back 14398 is open and green, merge only on my typed go.

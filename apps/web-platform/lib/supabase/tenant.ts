@@ -422,8 +422,8 @@ async function issueMintToken(userId: UserId, email: string, deadlineAt: number)
  * `message`, no `code`) is NOT retried — that's a per-founder ceiling
  * that won't clear in seconds. Generic errors (network, malformed) are
  * NOT retried either — backoff doesn't recover them. See retry config
- * block above + runbook for the steady-state-ceiling caveat. Nor is anything
- * retried past `deadlineAt`: nobody waits, and the limit is shared.
+ * block above + runbook for the steady-state-ceiling caveat. Nor is a retry
+ * sent past `deadlineAt`: nobody waits, and the limit is shared.
  */
 async function verifyWithBackoff(tokenHash: string, budget: { rateLimitRetries: number }, deadlineAt: number) {
   const { maxRetries, baseDelayMs } = getVerifyOtpRetryConfig();
@@ -433,19 +433,20 @@ async function verifyWithBackoff(tokenHash: string, budget: { rateLimitRetries: 
       token_hash: tokenHash,
       type: "email",
     });
-    if (
-      !rateLimitOf(errorCodeOf(verified.error)) ||
-      budget.rateLimitRetries >= maxRetries ||
-      Date.now() >= deadlineAt
-    ) {
-      return verified;
-    }
     // Jittered exponential backoff: base * 2^retries ± 25%. Random jitter
     // prevents concurrent callers from re-bursting in lockstep.
     const baseDelay = baseDelayMs * Math.pow(2, budget.rateLimitRetries);
     const jitter = baseDelay * 0.25 * (Math.random() * 2 - 1);
+    const delay = Math.max(0, baseDelay + jitter);
+    if (
+      !rateLimitOf(errorCodeOf(verified.error)) ||
+      budget.rateLimitRetries >= maxRetries ||
+      Date.now() + delay >= deadlineAt
+    ) {
+      return verified;
+    }
     budget.rateLimitRetries += 1;
-    await sleepMs(Math.max(0, baseDelay + jitter));
+    await sleepMs(delay);
   }
 }
 
@@ -495,7 +496,7 @@ export async function mintFounderJwt(
   const budget = { rateLimitRetries: 0 };
   let attempts = 1;
   let verified = await verifyWithBackoff(await issueMintToken(userId, email, deadlineAt), budget, deadlineAt);
-  if (errorCodeOf(verified.error) === "otp_expired") {
+  if (errorCodeOf(verified.error) === "otp_expired" && Date.now() < deadlineAt) {
     // Its own op and message, so a recovered overlap is not grouped with the
     // final failure below. Debounced per user: a lower bound, not a rate.
     mirrorWarnWithDebounce(

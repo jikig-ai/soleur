@@ -2681,9 +2681,10 @@ Each step reads one named signal; none relies on a signal a later step re-fires.
    store, failed; Sentry `feature:git-data-authz op:write-deny` with `extra.reason=indeterminate`; the same check also
    logs `git-data authorization threw` or `could not mint a tenant client` when it threw instead), and `rescue heads over
    cap`, `rescue heads fetch failed` and `too many store-only heads` (the user's tree stays stale). A `git-data-mint-retry`
-   line alone is not a failure: the save was still retrying its sign-in token, and most recover. The `rescue heads over cap` line carries the page's `user_id_hash`; drop that tester
-   from the step 2 list (no outage message). The shutdown line carries only the `count`: take the
-   `user_id_hash` of the `git-data-unavailable` events at the same time. The others carry hashed ids in `extra`; the stale-tree pair's Sentry
+   line alone is not a failure: the save was still retrying its sign-in token. The `rescue heads over cap` line carries the
+   page's `user_id_hash`; drop that tester from the step 2 list (no outage message). The shutdown line carries only the
+   `count`: take the `user_id_hash` of the `git-data-unavailable` events with `phase=session_end` and `reason=other` at the
+   same time. The others carry hashed ids in `extra`; the stale-tree pair's Sentry
    events are `feature:git-data-client op:git-data-rescue-heads-fetch` and
    `feature:worktree_lease op:git_data_store_heads_over_cap`. Match those hashes against step 2 and drop the tester
    too, unless storage is also down for them.

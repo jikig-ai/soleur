@@ -223,6 +223,21 @@ describe("getFreshTenantClient — a mint that never answers (#14696)", () => {
     await vi.advanceTimersByTimeAsync(5_000);
     expect(gotrue.expired).toBe(1);
     expect(gotrue.links).toBe(1);
+    // Nor does it report a retry that never happens.
+    expect(obs.mirrorWarn).not.toHaveBeenCalled();
+  });
+
+  it("19. a rate-limited exchange is not retried when the wait would end past the deadline", async () => {
+    _setVerifyOtpRetryConfigForTest({ maxRetries: 3, baseDelayMs: 500 });
+    const releaseVerify = gotrue.holdVerify(1);
+    gotrue.failVerify(1, rateLimited());
+    const minting = outcome(getFreshTenantClient(newUser()));
+    await vi.advanceTimersByTimeAsync(19_900);
+    releaseVerify();
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect((await minting).error).toMatchObject({ cause: "jwt_mint", mintFailure: "over_request_rate_limit" });
+    expect(gotrue.verifies).toBe(1);
   });
 
   it("19. an abandoned mint does not retry a rate-limited exchange", async () => {
