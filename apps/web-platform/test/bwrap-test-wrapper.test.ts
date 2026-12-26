@@ -278,6 +278,7 @@ const REAL_SDK_FILES: Record<string, { class: Class; why?: string }> = {
   "test/model-relay-wiring.test.ts": { class: "no session", why: "keeps the real module but replaces `query`" },
   "test/plugin-pretooluse-hooks-web-parity.test.ts": { class: "no session", why: "source text for its own detector" },
   "test/remeasure-sdk-sandbox-network-cache.test.sh": { class: "no session", why: "runs the script on a stand-in SDK, harness and binary" },
+  "test/remote-query-spike/boundary-guard.test.ts": { class: "no session", why: "source text for its own detector" },
   "test/sandbox-canary.test.ts": { class: "no session", why: "compares the pin with the fixture; its live arm runs bwrap itself, without the SDK" },
   "test/sandbox-startup-classifier.test.ts": { class: "no session", why: "reads the bytes of the vendored binaries" },
   "test/sandbox-vendored-argv-tail.test.ts": { class: "no session", why: "reads the bytes of the vendored binaries" },
