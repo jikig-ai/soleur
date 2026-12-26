@@ -5,7 +5,7 @@
 import { describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
 
-import { buildAgentSandboxConfig } from "@/server/agent-runner-sandbox-config";
+import { BROKER_LIVE_UNCREDENTIALED_DOMAINS, buildAgentSandboxConfig } from "@/server/agent-runner-sandbox-config";
 import { normalizeHost } from "@/server/credential-broker/egress-policy";
 import { GITHUB_INJECT_HOSTS, isGithubInjectHost } from "@/server/credential-broker/inject-hosts";
 import { vendAgentText } from "@/server/credential-broker/vend-agent-text";
@@ -55,8 +55,9 @@ describe("GITHUB_INJECT_HOSTS", () => {
       allowWebEgress: true,
       brokerLiveHosts: GITHUB_INJECT_HOSTS,
     });
-    expect(sandbox.network?.allowedDomains).toEqual([...GITHUB_INJECT_HOSTS]);
-    expect(agrees(sandbox.network?.allowedDomains ?? [])).toBe(true);
+    // PR-3e: the sandbox reaches the four inject hosts plus the uncredentialed list, and only the four are inject hosts.
+    expect(sandbox.network?.allowedDomains).toEqual([...GITHUB_INJECT_HOSTS, ...BROKER_LIVE_UNCREDENTIALED_DOMAINS]);
+    expect(agrees((sandbox.network?.allowedDomains ?? []).filter((h) => normalizeHost(h).kind === "inject"))).toBe(true);
 
     const hostSpellingText = vendAgentText("not-allowlisted", { subreason: "host-spelling" });
     for (const h of GITHUB_INJECT_HOSTS) {
@@ -72,6 +73,9 @@ describe("GITHUB_INJECT_HOSTS", () => {
         metricsPort: 40004,
         forwarderPort: 40005,
         upstreamCredential: "testupstreamcredential123456",
+        repositories: ["acme/widgets"],
+        repositoryIds: [4242],
+        credentialStandIn: "soleur-stand-in-synthesized",
       }),
     ) as { transforms: RenderedTransform[] };
     const allowlistDomains = rendered.transforms.find((t) => t.name === "allowlist")?.config.domains ?? [];
@@ -79,7 +83,15 @@ describe("GITHUB_INJECT_HOSTS", () => {
       s.rules.map((r) => r.host),
     );
     expect(agrees(allowlistDomains)).toBe(true);
-    expect(agrees(secretHosts)).toBe(true);
+    // PR-3e (CTO E5): the credential attaches only where the core has a route, and it has none on the uploads host.
+    // One host can hold several path rules (the API host has one by name and one by id), so the set of hosts is compared.
+    expect(secretHosts).not.toContain("uploads.github.com");
+    expect(agrees([...new Set(secretHosts), "uploads.github.com"])).toBe(true);
+  });
+
+  it("no uncredentialed host is an inject host, in any spelling (the injector never decrypts them)", () => {
+    expect(BROKER_LIVE_UNCREDENTIALED_DOMAINS.length).toBeGreaterThan(3);
+    for (const h of BROKER_LIVE_UNCREDENTIALED_DOMAINS) expect(normalizeHost(h), h).toEqual({ kind: "other" });
   });
 
   it("order does not matter for set equality; a missing, extra, duplicate or differing host fails", () => {

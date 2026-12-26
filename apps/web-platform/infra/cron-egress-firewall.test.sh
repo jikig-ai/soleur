@@ -1521,7 +1521,7 @@ fi
 
 # Census (plan Guard 3): nothing in a bridge container needs GHCR, so no sandbox domain list and no
 # by-name allowlist entry may name ghcr.io, *.pkg.github.com or *.githubusercontent.com, and the
-# server tree carries no such literal outside an explicit exemption list and one permitted literal. ADVISORY evidence for P5
+# server tree carries no such literal outside an explicit exemption list and a table of permitted literals. ADVISORY evidence for P5
 # (a later change that makes a bridge container need GHCR trips a test, not an outage); the
 # runtime probe stays the control. Functions take their input as an argument so the self-tests below
 # can feed synthetic trees (a scanner that scans zero files must RED, not pass vacuously).
@@ -1529,17 +1529,25 @@ GHCR_HOST_RE='ghcr\.io|pkg\.github\.com|githubusercontent'
 SERVER_CENSUS_RE='githubusercontent|codeload|objects\.github|release-assets|pkg\.github\.com|ghcr\.io'
 # Explicit whole-file exemptions (relative to the scanned dir). None.
 SERVER_CENSUS_EXEMPT=()
-# One permitted literal (#13170, CTO ruling on #12931): the credential broker's inject list names codeload.github.com,
-# which is the GitHub archive host, not GHCR. In exactly this file the first double-quoted, lowercase spelling of it is read over;
-# any other census host there, and that host anywhere else, is still a HIT. Not a whole-file exemption; the GHCR deny is
-# unchanged.
-SERVER_CENSUS_PERMIT_FILE='credential-broker/inject-hosts.ts'
-SERVER_CENSUS_PERMIT_LITERAL='"codeload.github.com"'
+# Permitted literals, one "<file>|<literal>" per row. In exactly that file the first double-quoted, lowercase spelling of
+# that literal is read over; a second use there, any other census host there, and that host anywhere else (a comment included)
+# is still a HIT. Not a whole-file exemption; the GHCR deny is unchanged.
+#  - the credential broker's inject list names codeload.github.com, the GitHub archive host, not GHCR (#13170, CTO ruling on
+#    #12931);
+#  - BROKER_LIVE_UNCREDENTIALED_DOMAINS names GitHub's Git LFS file host and its release file host, not GHCR (#11637 PR-3e,
+#    CTO E9 and E10, CLO L6: exact names, reached only while a broker chain is live).
+SERVER_CENSUS_PERMITS=(
+  'credential-broker/inject-hosts.ts|"codeload.github.com"'
+  'agent-runner-sandbox-config.ts|"github-cloud.githubusercontent.com"'
+  'agent-runner-sandbox-config.ts|"release-assets.githubusercontent.com"'
+)
 server_census_verdict() {   # server_census_verdict <dir> <file> -> 0 names no census host, 1 names one, >1 could not be read
-  local text rc
-  if [[ "$2" == "$1/$SERVER_CENSUS_PERMIT_FILE" ]]; then
+  local text rc row lit
+  local -a lits=()
+  for row in "${SERVER_CENSUS_PERMITS[@]}"; do [[ "$2" == "$1/${row%%|*}" ]] && lits+=("${row#*|}"); done
+  if [[ "${#lits[@]}" -gt 0 ]]; then
     text="$(cat -- "$2" 2>/dev/null)" || return 2
-    text="${text/"$SERVER_CENSUS_PERMIT_LITERAL"/\"\"}" # the first occurrence only: a second use is a HIT
+    for lit in "${lits[@]}"; do text="${text/"$lit"/\"\"}"; done # the first occurrence of each only: a second use is a HIT
     # Matched by the shell itself (a pipe or a here-string that fails reads as "no match"), and again bytewise: in a UTF-8
     # locale regexec can miss a plain host in text that also holds U+017F and a truncated character.
     shopt -s nocasematch
@@ -1555,6 +1563,9 @@ server_census_verdict() {   # server_census_verdict <dir> <file> -> 0 names no c
 sandbox_domains() {   # sandbox_domains <ts-file> -> sorted literal entries under EITHER egress const, one per line
   awk '/(ENTITLED_EGRESS_DOMAINS|GITHUB_ACTIONS_LOG_ACCOUNTS) = Object\.freeze\(\[/ { grab = 1; next } grab && /\] as const/ { grab = 0 } grab' "$1" \
     | grep -oE '"[^"]+"' | tr -d '"' | sort
+}
+live_file_hosts() {   # live_file_hosts <ts-file> -> the entries of the live chain's uncredentialed const, literal or spread, in order, joined by spaces
+  awk '/BROKER_LIVE_UNCREDENTIALED_DOMAINS = Object\.freeze\(\[/ { grab = 1; next } grab && /\] as const/ { grab = 0 } grab' "$1" | tr -d ' ",' | paste -sd ' '
 }
 expected_domains_sorted() {   # expected_domains_sorted -> the census-approved set: 3 base hosts + sa0..99 minus sa22 (NXDOMAIN)
   { echo api.github.com; echo github.com; echo registry.npmjs.org
@@ -1587,6 +1598,12 @@ if sandbox_domains_ok "$SANDBOX_DOMAINS"; then
   PASS=$((PASS + 1)); echo "  PASS: census: egress domain consts are exactly github.com + api.github.com + registry.npmjs.org + the 99 productionresultssa accounts"
 else
   FAIL=$((FAIL + 1)); echo "  FAIL: census: egress domain consts drifted from the approved set (got: $(echo "$SANDBOX_DOMAINS" | tr '\n' ' ')); widening needs its own security review AND a decision on the GHCR deny"
+fi
+LIVE_FILE_HOSTS_WANT='registry.npmjs.org ...GITHUB_ACTIONS_LOG_ACCOUNTS github-cloud.githubusercontent.com release-assets.githubusercontent.com'
+if [[ "$(live_file_hosts "$SANDBOX_CFG")" == "$LIVE_FILE_HOSTS_WANT" ]]; then
+  PASS=$((PASS + 1)); echo "  PASS: census: a live broker chain's uncredentialed list is exactly npm, the Actions log accounts and the two permitted file hosts"
+else
+  FAIL=$((FAIL + 1)); echo "  FAIL: census: BROKER_LIVE_UNCREDENTIALED_DOMAINS drifted from the reviewed set (got: $(live_file_hosts "$SANDBOX_CFG")); widening needs its own security review"
 fi
 # Read floor: an unreadable / emptied / relocated allowlist yields ZERO hits and would read as "clean".
 ALLOW_ENTRIES="$(grep -vcE '^[[:space:]]*(#|$)' "$ALLOWLIST" 2>/dev/null || true)"
@@ -1639,9 +1656,10 @@ if grep -qx 'SCANNED 0' <<<"$CEN_EMPTY"; then
 else
   FAIL=$((FAIL + 1)); echo "  FAIL: census self-test: empty tree did not report SCANNED 0 (got: $CEN_EMPTY)"
 fi
-# The one permitted literal (#13170): each row below is the same tree with one thing changed. The must-FAIL rows hold the
-# permit to one file, one literal and one spelling; the must-PASS rows are the real file's shape, and that file's real text.
-CEN_PF="$SERVER_CENSUS_PERMIT_FILE"
+# The permitted literals (#13170; PR-3e): each row below is the same tree with one thing changed. The must-FAIL rows hold the
+# permit to one file, one literal and one spelling; the must-PASS rows are the real files' shape, and their real text.
+CEN_PF='credential-broker/inject-hosts.ts'
+CEN_SF='agent-runner-sandbox-config.ts'
 census_permit_row() {   # census_permit_row <hit|clean> <repo-relative file> <content> -> appends a label to CEN_PERMIT_BAD on a wrong verdict
   local want="$1" rel="$2" got=clean scan
   rm -rf "$CEN_D/permit"; mkdir -p "$CEN_D/permit/$(dirname "$rel")"
@@ -1673,10 +1691,31 @@ LC_ALL=C.UTF-8 census_permit_row hit "$CEN_PF" $'// \305\277\nexport const A = [
 for rel in inject-hosts.ts credential-broker/other.ts sub/credential-broker/inject-hosts.ts credential-broker/inject-hosts.ts.bak credential-broker/sub/inject-hosts.ts; do
   census_permit_row hit "$rel" '  "codeload.github.com",'
 done
-if [[ -z "$CEN_PERMIT_BAD" && "$CEN_PERMIT_N" -eq 28 && "$CEN_REAL" == *"$SERVER_CENSUS_PERMIT_LITERAL"* ]]; then
-  PASS=$((PASS + 1)); echo "  PASS: census self-test: only the exact literal codeload.github.com is read over, only in $CEN_PF; ghcr.io there is a HIT ($CEN_PERMIT_N rows)"
+# PR-3e: the two file hosts, in the sandbox config only, each once.
+CEN_SREAL="$(cat -- "$SERVER_DIR/$CEN_SF")"
+CEN_LFS='"github-cloud.githubusercontent.com"'; CEN_REL='"release-assets.githubusercontent.com"'
+census_permit_row clean "$CEN_SF" "  $CEN_LFS,"$'\n'"  $CEN_REL,"
+census_permit_row clean "$CEN_SF" "$CEN_SREAL"
+for lit in "$CEN_LFS" "$CEN_REL"; do
+  census_permit_row hit "$CEN_SF" "$CEN_SREAL"$'\n'"  $lit,"                    # a second use in the real file
+  census_permit_row hit "$CEN_SF" "// $lit"$'\n'"$CEN_SREAL"                   # a comment before the list does not take its place
+  census_permit_row hit "$CEN_SF" "$CEN_SREAL"$'\n'"// ${lit//\"/}"            # nor does an unquoted one after it
+  census_permit_row hit "$CEN_SF" "  $lit, $lit,"
+  census_permit_row hit "$CEN_PF" "  \"codeload.github.com\", $lit,"          # each file has its own literals
+  for rel in a.ts cc-dispatcher.ts sub/agent-runner-sandbox-config.ts agent-runner-sandbox-config.ts.bak; do
+    census_permit_row hit "$rel" "  $lit,"
+  done
+  census_permit_row hit cc-dispatcher.ts "// ${lit//\"/}"
+done
+for lit in codeload.github.com ghcr.io raw.githubusercontent.com objects.githubusercontent.com media.githubusercontent.com '*.githubusercontent.com' x.github-cloud.githubusercontent.com GitHub-Cloud.GithubUserContent.com; do
+  census_permit_row hit "$CEN_SF" "  $CEN_LFS, $CEN_REL, \"$lit\","
+done
+CEN_PERMIT_REAL=1
+for row in "${SERVER_CENSUS_PERMITS[@]}"; do grep -qF -- "${row#*|}" "$SERVER_DIR/${row%%|*}" || CEN_PERMIT_REAL=0; done
+if [[ -z "$CEN_PERMIT_BAD" && "$CEN_PERMIT_N" -eq 58 && "${#SERVER_CENSUS_PERMITS[@]}" -eq 3 && "$CEN_PERMIT_REAL" -eq 1 ]]; then
+  PASS=$((PASS + 1)); echo "  PASS: census self-test: each of the 3 permitted literals is read over once, only in its own file; ghcr.io there is a HIT ($CEN_PERMIT_N rows)"
 else
-  FAIL=$((FAIL + 1)); echo "  FAIL: census self-test: permitted literal ($CEN_PERMIT_N rows, expected 28; the real file must name the literal) wrong on: $CEN_PERMIT_BAD"
+  FAIL=$((FAIL + 1)); echo "  FAIL: census self-test: permitted literals ($CEN_PERMIT_N rows, expected 58; ${#SERVER_CENSUS_PERMITS[@]} permits, expected 3; every permitted file must name its literal: $CEN_PERMIT_REAL) wrong on: $CEN_PERMIT_BAD"
 fi
 # A file that cannot be read is not clean (root reads a mode-000 file, so the reader is a stub): the permitted file's cat,
 # then any other file's grep.

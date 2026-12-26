@@ -336,3 +336,35 @@ describe("credential vend card copy: approving unavailable (broker_off, AC-B16)"
     }
   });
 });
+
+// #13618 part 1: the copywriter signed the deck, so an inbox title that leaves its row is unsigned copy.
+describe("credential vend inbox titles equal their copy deck rows", () => {
+  const deck = readFileSync(new URL("../../../../knowledge-base/product/design/approvals/credential-vend-copy-deck.md", import.meta.url), "utf8");
+  const PUSH = "push to {n} {branch / branches} in {owner/repo}";
+  const REST = "{verb, lower case} `{path}` in {owner/repo}";
+  const titles = new Map([...deck.matchAll(/^\| Inbox \| (.+?) \| (.+) \|$/gm)].filter((m) => !/sub-line|hint/.test(m[1])).map((m) => [m[1].replace(/ \(copywriter .*\)$/, ""), m[2]]));
+  const I = VEND_CARD_COPY.inbox;
+
+  it.each(["push", "request"] as const)("every title row, for a %s", (kind) => {
+    const what = `{${PUSH} / ${REST}}`;
+    const signed = (label: string) => titles.get(label)?.replace("{push / request}", kind);
+    const produced: ReadonlyArray<[string, string]> = [
+      ["Needs you, git push title", I.pending(PUSH)],
+      ["Needs you, REST title", I.pending(REST)],
+      ["FYI, expired", I.expired(what, kind)],
+      ["FYI, approved but never used", I.expiredAfterApproval(what, kind)],
+      ["FYI, approved", I.approved(what)],
+      ["FYI, denied", I.rejected(what)],
+      ["FYI, revoked", I.revoked(what)],
+      ["FYI, used", I.consumed(what)],
+    ];
+    for (const [label, text] of produced) expect(text, label).toBe(signed(label));
+    expect([...titles.keys()]).toEqual(produced.map(([label]) => label));
+  });
+
+  it("the two item phrases fill the rows' placeholder", () => {
+    expect(I.pushWhat(1, "acme/widgets")).toBe("push to 1 branch in acme/widgets");
+    expect(I.pushWhat(2, "acme/widgets")).toBe("push to 2 branches in acme/widgets");
+    expect(I.restWhat("Create", "/repos/acme/widgets/pulls", "acme/widgets")).toBe("create /repos/acme/widgets/pulls in acme/widgets");
+  });
+});

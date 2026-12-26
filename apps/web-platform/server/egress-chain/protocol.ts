@@ -166,10 +166,20 @@ const createOutcome = z.union([
   z.strictObject({ ok: z.literal(false), reason: z.literal("cap"), capScope: z.enum(["conversation", "workspace"]) }),
 ]);
 
-const session = z.strictObject({
+/**
+ * The handshake's session. It is the one check of the stand-in and the repository ids (PR-3e, CTO N7, N8): `spawnEgressChain`
+ * parses the session with it before it renders the injector's config from the same values, and the hook parses it on arrival.
+ */
+export const ChannelSessionSchema = z.strictObject({
   binding: z.strictObject({ sessionId: uuid, workspaceId: uuid, conversationId: uuid, requesterUserId: uuid }),
   repositories: z.array(z.string().min(3).max(141)).max(64),
-  credentialStandIn: z.string().min(1).max(256).optional(),
+  repositoryIds: z
+    .array(z.number().int().positive().max(Number.MAX_SAFE_INTEGER))
+    .min(1)
+    .max(64)
+    .refine((ids) => new Set(ids).size === ids.length),
+  // Printable ASCII, no space: the core's byte scan can find it, and the injector's substitution is a plain text match.
+  credentialStandIn: z.string().max(256).regex(/^[\x21-\x7e]+$/),
 });
 
 /** Hook -> dispatcher. */
@@ -216,7 +226,7 @@ export const DispatcherMessageSchema = z.discriminatedUnion("type", [
   z.strictObject({
     v,
     type: z.literal("handshake"),
-    session,
+    session: ChannelSessionSchema,
     /** The 32-byte action-hash subkey (F76), base64. */
     subkey: z.string().regex(/^[A-Za-z0-9+/]{43}=$/),
     /** sha256 hex of the exact `Proxy-Authorization` value the forwarder sends (CTO Q3, CLO L20). */

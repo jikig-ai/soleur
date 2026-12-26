@@ -9,6 +9,8 @@ import {
   classifyRequest,
   type ClassifyInput,
   decodeGzipMember,
+  FORWARD_HOSTS,
+  FORWARD_STRIPPED_HEADERS,
   headerValues,
   isFastForwardPushOption,
   isMethodOverrideQuery,
@@ -53,7 +55,9 @@ const req = (over: Partial<ClassifyInput>): ClassifyInput => ({
   body: EMPTY,
   ...over,
 });
-const classify = (over: Partial<ClassifyInput>, repositories: readonly string[] = ALLOWED) => classifyRequest(req(over), repositories);
+const OWN_ID = 4242;
+const classify = (over: Partial<ClassifyInput>, repositories: readonly string[] = ALLOWED, ids: readonly number[] = [OWN_ID]) => classifyRequest(req(over), repositories, ids);
+const FORWARD = { outcome: "forward", class: "read" };
 const deny = (reason: string, subreason?: string) => (subreason ? { outcome: "deny", reason, subreason } : { outcome: "deny", reason });
 
 describe("header names", () => {
@@ -177,42 +181,85 @@ describe("isMethodOverrideQuery (AC-A8)", () => {
     "a=1&x-method-override=PATCH",
     "x-http-method=PUT",
   ])("%j is an override", (q) => {
-    expect(isMethodOverrideQuery(q)).toBe(true);
+    for (const method of ["POST", "PATCH", "get", ""]) expect(isMethodOverrideQuery(q, method), method).toBe(true);
+    // PR-3e (CTO E13, CLO L2): on a read only a value may hold the word, and of this list only `a=_method` does.
+    for (const method of ["GET", "HEAD"]) expect(isMethodOverrideQuery(q, method), method).toBe(q !== "a=_method");
+  });
+
+  // PR-3e (CTO E13; CLO L2.3, L2.4): a server takes an override from a parameter's name, never from its value.
+  it.each([
+    "_method=x",
+    "x[_method]=x",
+    "%5Fmethod=x",
+    "a%3D_method=DELETE",
+    "q=1%26_method=DELETE",
+    "q=1%26x_method=DELETE",
+    "q=a%26_method%3DDELETE",
+    "q=a%3B_method%3Dx",
+    "a=1&x_method=x",
+    "%255Fmethod=x",
+    "a%253D_method=DELETE",
+    "q=1%2526_method=DELETE",
+    "_meth%EF%BB%BFod=x",
+    "_meth%E2%80%8Bod=x",
+    "a%3D_meth%E2%80%8Bod=x",
+    "a%3D%E2%80%8B_me%EF%BB%BFthod=x",
+    "payment_method=1",
+    "q=x&_method",
+  ])("a GET or HEAD with %j, the word in a key, is an override", (q) => {
+    for (const method of ["GET", "HEAD", "POST"]) expect(isMethodOverrideQuery(q, method), method).toBe(true);
+  });
+
+  it.each([
+    "q=payment_method",
+    "ref=fix/request_method",
+    "ref=fix%2Frequest_method",
+    "path=app/models/payment_method.rb",
+    "q=REQUEST_METHOD+repo:acme/widgets",
+    "q=%5Fmethod",
+    "q=a=_method",
+    "q=_meth%E2%80%8Bod",
+    "a%3Db=_method",
+    "per_page=1&q=x_method&page=2",
+  ])("a GET or HEAD with %j, the word in a value only, passes; any other method is still refused", (q) => {
+    for (const method of ["GET", "HEAD"]) expect(isMethodOverrideQuery(q, method), method).toBe(false);
+    for (const method of ["POST", "PUT", "PATCH", "DELETE", "get", "Head", "GET "]) expect(isMethodOverrideQuery(q, method), method).toBe(true);
   });
 
   it.each(["per_page=100&page=2", "state=open&sort=updated", "method=GET", "q=methodology", "service=git-upload-pack", "ref=feat%2Fx", ""])(
     "%j passes",
     (q) => {
-      expect(isMethodOverrideQuery(q)).toBe(false);
+      for (const method of ["GET", "HEAD", "POST"]) expect(isMethodOverrideQuery(q, method), method).toBe(false);
     },
   );
 
   // CLO counsel review of #13848 (C1): the refusal set may only grow. A word-for-word copy of the e3e5bfe310 reading (one
   // TextDecoder per escape run, which drops a byte-order mark opening the run) is the floor: whatever it refuses, HEAD refuses.
+  // PR-3e (CLO L2.5) allows one exception, on a GET or HEAD: `_method` in values only, under every reading. The test computes
+  // it with its own copy of the rule, so a wider exception in classify.ts reds.
+  const readWith = (decode: (s: string) => string) => (q: string): string => {
+    let s = q.replace(/\+/g, " ");
+    for (let i = 0; i < 8; i++) {
+      const d = decode(s);
+      if (d === s) break;
+      s = d;
+    }
+    return s.normalize("NFKC").toLowerCase();
+  };
+  const legacyRead = readWith(legacyDecodePercent);
+  const newerRead = readWith(decodePercent);
+  const bareRead = (q: string): string => newerRead(q).replace(INVISIBLE_CHARS, "");
+  const key = (part: string): string => part.split("=")[0] ?? "";
+  const prefixed = (form: string): boolean => form.split(/[&;]/).some((part) => /^[^a-z0-9]+method(?![a-z0-9_])/.test(key(part)));
+  const refusedBy = (read: (q: string) => string, q: string): boolean => read(q).includes("_method") || prefixed(read(q));
+  const legacyRefuses = (q: string): boolean => refusedBy(legacyRead, q);
+  const newerRefuses = (q: string): boolean => refusedBy(newerRead, q) || refusedBy(bareRead, q);
+  const onlyInValues = (q: string): boolean =>
+    [legacyRead, newerRead, bareRead].every(
+      (read) => !prefixed(read(q)) && !read(q).split(/[&;]/).some((part) => key(part).includes("_method")) && !q.split(/[&;]/).some((part) => read(key(part)).includes("_method")),
+    );
+
   it("refuses every query the e3e5bfe310 version refused (differential, targeted corpus)", () => {
-    const legacyRefuses = (q: string): boolean => {
-      let s = q.replace(/\+/g, " ");
-      for (let i = 0; i < 8; i++) {
-        const d = legacyDecodePercent(s);
-        if (d === s) break;
-        s = d;
-      }
-      s = s.normalize("NFKC").toLowerCase();
-      return s.includes("_method") || s.split(/[&;]/).some((part) => /^[^a-z0-9]+method(?![a-z0-9_])/.test(part.split("=")[0] ?? ""));
-    };
-    // The two newer readings, copied here so the corpus can show it reaches what only the legacy reading refuses.
-    const newerRefuses = (q: string): boolean => {
-      let s = q.replace(/\+/g, " ");
-      for (let i = 0; i < 8; i++) {
-        const d = decodePercent(s);
-        if (d === s) break;
-        s = d;
-      }
-      s = s.normalize("NFKC").toLowerCase();
-      return [s, s.replace(INVISIBLE_CHARS, "")].some(
-        (f) => f.includes("_method") || f.split(/[&;]/).some((part) => /^[^a-z0-9]+method(?![a-z0-9_])/.test(part.split("=")[0] ?? "")),
-      );
-    };
     // `%` alone as a prefix splices across rounds: `%%EF%BB%BF5Fmethod` is `_method` only once the mark is dropped.
     const prefixes = ["", "%", "%E2%80%8B", "%C2%AD", "%E2%81%A0", "%E2%80%8F", "-", "_", "%EF%BB%BF"];
     const inserts = ["", "%EF%BB%BF", "%EF%BB%BF%EF%BB%BF", "%25EF%25BB%25BF", "%41%EF%BB%BF", "%E2%80%8B"];
@@ -230,17 +277,40 @@ describe("isMethodOverrideQuery (AC-A8)", () => {
               if (!legacyRefuses(q)) continue;
               legacyRefused++;
               if (!newerRefuses(q)) legacyOnly++;
-              if (!isMethodOverrideQuery(q)) lost.push(q);
+              if (!isMethodOverrideQuery(q, "POST") || (!isMethodOverrideQuery(q, "GET") && !onlyInValues(q))) lost.push(q);
             }
     expect(legacyRefused).toBeGreaterThan(1000); // the corpus exercises the floor, not an empty set
     // ... and reaches queries ONLY the legacy reading refuses, so deleting that reading from classify.ts reds this test.
     expect(legacyOnly).toBeGreaterThan(100);
     expect(lost.slice(0, 5)).toEqual([]);
   });
+
+  // The corpus above puts the word in a key only. These prefixes put it behind a value, a decoded `&` and a decoded `=`.
+  it.each(["a=", "q=1%26", "a%3D"])("a GET or HEAD behind %j: excused exactly when the word is in values only (differential)", (outer) => {
+    const wrong: string[] = [];
+    let excused = 0;
+    let refused = 0;
+    for (const mid of ["", "b=", "%62%3D"])
+      for (const p of ["_", "%5F", "%255F", "x_", "-", "%E2%80%8B_", "%EF%BB%BF_", "_%EF%BB%BF"])
+        for (let cut = 0; cut <= "method".length; cut++)
+          for (const ins of ["", "%EF%BB%BF", "%25EF%25BB%25BF", "%E2%80%8B"])
+            for (const t of ["", "x", "=1", "%3D1", "&a=1", "&x_method=1", "%26_method"]) {
+              const q = `${outer}${mid}${p}${"method".slice(0, cut)}${ins}${"method".slice(cut)}${t}`;
+              if (!legacyRefuses(q) && !newerRefuses(q)) continue;
+              const excuse = onlyInValues(q);
+              if (excuse) excused++;
+              else refused++;
+              for (const method of ["GET", "HEAD"]) if (isMethodOverrideQuery(q, method) === excuse) wrong.push(`${method} ${q}`);
+              if (!isMethodOverrideQuery(q, "POST")) wrong.push(`POST ${q}`);
+            }
+    expect(wrong.slice(0, 5)).toEqual([]);
+    expect(excused).toBeGreaterThan(200);
+    expect(refused).toBeGreaterThan(200);
+  });
 });
 
 describe("structuralRefusal (step 3: request-target, method-override, content-type)", () => {
-  const s = (requestTarget: string, headers: Headers = []) => structuralRefusal({ requestTarget, headers });
+  const s = (requestTarget: string, headers: Headers = [], method = "POST") => structuralRefusal({ method, requestTarget, headers });
   const MO = { reason: "invalid-action", subreason: "method-override" };
 
   it("a canonical request with no override passes", () => {
@@ -269,6 +339,16 @@ describe("structuralRefusal (step 3: request-target, method-override, content-ty
   it("a `_method` query is method-override", () => {
     expect(s("/repos/acme/widgets/pulls?_method=PUT")).toEqual(MO);
     expect(s("/repos/acme/widgets/pulls?x%5B_method%5D=PUT")).toEqual(MO);
+    expect(s("/repos/acme/widgets/pulls?x%5B_method%5D=PUT", [], "GET")).toEqual(MO);
+  });
+
+  it("`_method` in a query value refuses a write only; an override header refuses a read too", () => {
+    const search = "/search/code?q=payment_method";
+    expect(s(search)).toEqual(MO);
+    for (const method of ["GET", "HEAD"]) {
+      expect(s(search, [], method)).toBeNull();
+      expect(s(search, [["X-HTTP-Method-Override", "DELETE"]], method)).toEqual(MO);
+    }
   });
 
   it("a Content-Type value with a comma (merged duplicates) is content-type", () => {
@@ -287,14 +367,12 @@ describe("classifyRequest: GraphQL and the allowlist (B-6, L-j, rows 5, 10, 17, 
   });
 
   it.each([
-    [API_HOST, "GET", "/repos/victim/r"],
     [API_HOST, "POST", "/repos/victim/r/pulls"],
-    [GITHUB_HOST, "GET", "/victim/r.git/info/refs?service=git-upload-pack"],
     [GITHUB_HOST, "GET", "/victim/r.git/info/refs?service=git-receive-pack"],
     [GITHUB_HOST, "POST", "/victim/r.git/git-receive-pack"],
-    [ARCHIVE_HOST, "GET", "/victim/r/tar.gz/main"],
+    [GITHUB_HOST, "POST", "/victim/r.git/info/lfs/objects/batch"],
+    [UPLOADS_HOST, "GET", "/repos/victim/r/releases/1/assets"],
     // The wiki is its own repository: allowlisting acme/widgets does not allow acme/widgets.wiki.
-    [GITHUB_HOST, "GET", "/acme/widgets.wiki.git/info/refs?service=git-upload-pack"],
     [GITHUB_HOST, "GET", "/acme/widgets.wiki.git/info/refs?service=git-receive-pack"],
   ] as const)("%s %s %s is not-allowlisted / outside-allowlist", (host, method, requestTarget) => {
     const r = classify({ host, method, requestTarget, headers: JSON_CT, body: enc(method === "POST" ? "{}" : "") });
@@ -303,12 +381,10 @@ describe("classifyRequest: GraphQL and the allowlist (B-6, L-j, rows 5, 10, 17, 
 
   // #13871 (CTO G1): unresolvable from the exact bytes. The same refusal; the subreason picks the CPO P-b text.
   it.each([
-    [API_HOST, "GET", "/user"],
-    [API_HOST, "GET", "/repos/acme%20x/widgets"],
-    [API_HOST, "GET", "/search/code?q=widgets"],
-    [API_HOST, "GET", "/rate_limit"],
-    [API_HOST, "GET", "/repositories/123456"],
     [API_HOST, "POST", "/user/repos"],
+    [API_HOST, "PATCH", "/repositories/4242"],
+    [API_HOST, "get", "/user"],
+    [ARCHIVE_HOST, "GET", "/acme"],
     [UPLOADS_HOST, "POST", "/upload"],
   ] as const)("%s %s %s is not-allowlisted / no-repository, class unknown", (host, method, requestTarget) => {
     const r = classify({ host, method, requestTarget, headers: JSON_CT, body: enc(method === "POST" ? "{}" : "") });
@@ -328,22 +404,148 @@ describe("classifyRequest: GraphQL and the allowlist (B-6, L-j, rows 5, 10, 17, 
     const two = ["acme/widgets", "acme/other"];
     expect(classify({ requestTarget: "/repos/acme/other/issues" }, two)).toEqual({ outcome: "inject", class: "read", repository: "acme/other" });
     expect(classify({ requestTarget: "/repos/acme/widgets/issues" }, two)).toEqual({ outcome: "inject", class: "read", repository: "acme/widgets" });
-    expect(classify({ requestTarget: "/repos/acme/third/issues" }, two)).toMatchObject(deny("not-allowlisted", "outside-allowlist"));
+    expect(classify({ requestTarget: "/repos/acme/third/issues" }, two)).toEqual(FORWARD);
+    expect(classify({ method: "POST", requestTarget: "/repos/acme/third/pulls", headers: JSON_CT, body: enc("{}") }, two)).toMatchObject(deny("not-allowlisted", "outside-allowlist"));
   });
 
-  it("a compare whose head names another repository is not-allowlisted / outside-allowlist, class read (review #13848 security S3)", () => {
+  it("a compare whose head names another repository never injects: it forwards (review #13848 security S3; PR-3e E1)", () => {
     for (const requestTarget of ["/repos/acme/widgets/compare/main...evil:other:main", "/repos/acme/widgets/compare/main...evil%3Amain"]) {
-      expect(classify({ requestTarget }), requestTarget).toEqual({ ...deny("not-allowlisted", "outside-allowlist"), class: "read" });
+      expect(classify({ requestTarget }), requestTarget).toEqual(FORWARD);
+      expect(classify({ requestTarget, body: enc("x") }), requestTarget).toEqual({ ...deny("not-allowlisted", "outside-allowlist"), class: "read" });
     }
     expect(classify({ requestTarget: "/repos/acme/widgets/compare/main...feature" })).toEqual({ outcome: "inject", class: "read", repository: "acme/widgets" });
   });
 
-  it("an empty allowlist refuses everything", () => {
-    expect(classify({}, [])).toMatchObject(deny("not-allowlisted", "outside-allowlist"));
+  it("an empty allowlist injects nothing", () => {
+    expect(classify({}, [])).toEqual(FORWARD);
+    expect(classify({ requestTarget: `/repositories/${OWN_ID}/issues` }, [], [])).toEqual(FORWARD);
+    expect(classify({ method: "POST", requestTarget: "/repos/acme/widgets/pulls", headers: JSON_CT, body: enc("{}") }, [])).toMatchObject(deny("not-allowlisted", "outside-allowlist"));
   });
 
   it("a non-canonical request-target is refused before routing", () => {
     expect(classify({ requestTarget: "/repos/acme/widgets/%2e%2e/x" })).toEqual({ ...deny("invalid-action", "request-target"), class: "unknown" });
+  });
+});
+
+// PR-3e (CTO E1 to E4, O4): a read outside the session's repositories goes on without a credential.
+describe("classifyRequest: forward", () => {
+  it("the hosts and the stripped headers are exactly these, frozen", () => {
+    expect([...FORWARD_HOSTS]).toEqual([GITHUB_HOST, API_HOST, ARCHIVE_HOST]);
+    expect([...FORWARD_STRIPPED_HEADERS]).toEqual(["authorization", "proxy-authorization", "cookie", "x-github-otp", "idempotency-key"]);
+    expect(Object.isFrozen(FORWARD_HOSTS) && Object.isFrozen(FORWARD_STRIPPED_HEADERS)).toBe(true);
+  });
+
+  /** Each with the refusal it had before, which a request with a body keeps. */
+  const READS = [
+    ["another repository", API_HOST, "/repos/victim/r/issues?page=2", "not-allowlisted", "outside-allowlist"],
+    ["another repository's archive", ARCHIVE_HOST, "/victim/r/tar.gz/main", "not-allowlisted", "outside-allowlist"],
+    ["another repository's file", GITHUB_HOST, "/victim/r/raw/main/a.txt", "not-allowlisted", "outside-allowlist"],
+    ["the own repository's wiki", GITHUB_HOST, "/acme/widgets.wiki.git/info/refs?service=git-upload-pack", "not-allowlisted", "outside-allowlist"],
+    ["no repository, api", API_HOST, "/search/code?q=widgets", "not-allowlisted", "no-repository"],
+    ["an unreadable name", API_HOST, "/repos/acme%20x/widgets", "not-allowlisted", "no-repository"],
+    ["no repository, github.com", GITHUB_HOST, "/acme", "not-allowlisted", "no-repository"],
+    ["another repository's id", API_HOST, "/repositories/123456/issues?page=2", "not-allowlisted", "no-repository"],
+    ["an own page", GITHUB_HOST, "/acme/widgets/blob/main/README.md", "unclassified", undefined],
+    ["an own file named like a git endpoint", GITHUB_HOST, "/acme/widgets/raw/main/git-receive-pack", "unclassified", undefined],
+    ["an own release file", GITHUB_HOST, "/acme/widgets/releases/download/v1/w.tgz", "unclassified", undefined],
+    ["an own source archive", GITHUB_HOST, "/acme/widgets/archive/main.tar.gz", "unclassified", undefined],
+    ["an own cross-repository compare", API_HOST, "/repos/acme/widgets/compare/evil:main...main", "not-allowlisted", "outside-allowlist"],
+  ] as const;
+
+  it.each(READS.flatMap(([n, ...rest]) => (["GET", "HEAD"] as const).map((m) => [`${m} ${n}`, m, ...rest] as const)))("%s", (_n, method, host, requestTarget, reason, subreason) => {
+    const r = { method, host, requestTarget };
+    expect(classify(r)).toEqual(FORWARD);
+    expect(classify({ ...r, headers: [["Content-Encoding", "identity"]] })).toEqual(FORWARD);
+    expect(classify({ ...r, headers: [["Content-Encoding", "gzip"]] })).toEqual({ ...deny("invalid-action", "encoding"), class: "read" });
+    // O4: one byte of body and it is not eligible: the refusal it had before, whatever its encoding.
+    expect(classify({ ...r, body: enc("x") })).toMatchObject(deny(reason, subreason));
+    expect(classify({ ...r, body: enc("x"), headers: [["Content-Encoding", "gzip"]] })).toMatchObject(deny(reason, subreason));
+  });
+
+  it.each(["get", "Get", "OPTIONS", "TRACE", "QUERY", "DELETE", ""])("the method %j never forwards", (method) => {
+    for (const [, host, requestTarget] of READS) expect(classify({ method, host, requestTarget }).outcome, requestTarget).toBe("deny");
+  });
+
+  // CLO L1 condition 4: receive-pack never forwards. Only the exact fetch shapes of git's endpoints have a route.
+  it.each([
+    "/info/refs?service=git-receive-pack",
+    "/info/refs?service=git-receive-pack&x=1",
+    "/info/refs/?service=git-receive-pack",
+    "/info/refs?service=git-receive-pack%00",
+    "/info/refs?x=1&service=git-upload-pack",
+    "/info/refs",
+    "/Info/Refs?service=git-receive-pack",
+    "/info/%72efs?service=git-receive-pack",
+    "/git-receive-pack",
+    "/git-upload-pack?service=git-receive-pack",
+  ])("git's own endpoint %j never forwards, for any repository", (tail) => {
+    for (const method of ["GET", "HEAD"]) {
+      expect(classify({ host: GITHUB_HOST, method, requestTarget: `/victim/r.git${tail}` })).toMatchObject(deny("not-allowlisted", "outside-allowlist"));
+      expect(classify({ host: GITHUB_HOST, method, requestTarget: `/acme/widgets.git${tail}` }).outcome, method).not.toBe("forward");
+    }
+  });
+
+  it("an own-repository path on codeload with no rule stays unclassified, and nothing on uploads forwards", () => {
+    expect(classify({ host: ARCHIVE_HOST, requestTarget: "/acme/widgets" })).toMatchObject(deny("unclassified"));
+    for (const requestTarget of ["/", "/repos/victim/r/releases/1/assets", "/repos/acme/widgets/releases/1/assets"]) {
+      expect(classify({ host: UPLOADS_HOST, requestTarget }).outcome, requestTarget).toBe("deny");
+    }
+  });
+
+  const UP_CT: [string, string] = ["Content-Type", "application/x-git-upload-pack-request"];
+  const clone = (headers: Headers, body: Uint8Array) => classify({ host: GITHUB_HOST, method: "POST", requestTarget: "/victim/r.git/git-upload-pack", headers, body });
+
+  it("another repository's upload-pack POST forwards, a gzip one with its decoded bytes", () => {
+    expect(clone([UP_CT], enc("0009done\n"))).toEqual(FORWARD);
+    expect(clone([UP_CT, ["Content-Encoding", "gzip"]], new Uint8Array(gzipSync(Buffer.from("0009done\n"))))).toEqual({ ...FORWARD, decoded: enc("0009done\n") });
+  });
+
+  it("... after the checks an own repository's gets: content type, encoding, gzip, cap", () => {
+    const gz = (b: Buffer) => new Uint8Array(gzipSync(b));
+    expect(clone([], enc("0009done\n"))).toEqual({ ...deny("invalid-action", "content-type"), class: "read" });
+    expect(clone([UP_CT, ["Content-Encoding", "br"]], enc("0009done\n"))).toEqual({ ...deny("invalid-action", "encoding"), class: "read" });
+    expect(clone([UP_CT, ["Content-Encoding", "gzip"]], enc("0009done\n"))).toEqual({ ...deny("invalid-action", "encoding"), class: "read" });
+    expect(clone([UP_CT, ["Content-Encoding", "gzip"]], gz(Buffer.alloc(VEND_BODY_CAP_BYTES + 1, 0x41)))).toEqual({ ...deny("body-too-large"), class: "read" });
+  });
+});
+
+// PR-3e (CTO E8, N7): page 2 of every list names the repository by id.
+describe("classifyRequest: /repositories/<id>", () => {
+  it.each(["GET", "HEAD"])("%s on an own id is an inject read; any other id forwards", (method) => {
+    for (const tail of ["", "/issues?page=2", "/compare/main...feature"]) {
+      expect(classify({ method, requestTarget: `/repositories/${OWN_ID}${tail}` }), tail).toEqual({ outcome: "inject", class: "read" });
+      expect(classify({ method, requestTarget: `/repositories/7${tail}` }, ALLOWED, [OWN_ID, 7]), tail).toEqual({ outcome: "inject", class: "read" });
+      expect(classify({ method, requestTarget: `/repositories/42421${tail}` }), tail).toEqual(FORWARD);
+    }
+  });
+
+  it("the largest id is compared exactly", () => {
+    const max = Number.MAX_SAFE_INTEGER;
+    expect(classify({ requestTarget: `/repositories/${max}` }, ALLOWED, [max])).toEqual({ outcome: "inject", class: "read" });
+    expect(classify({ requestTarget: `/repositories/${max - 1}` }, ALLOWED, [max])).toEqual(FORWARD);
+    // Past the safe range two ids share one number: compared as text, never as numbers.
+    expect(classify({ requestTarget: "/repositories/9007199254740993" }, ALLOWED, [max + 1])).toEqual(FORWARD);
+  });
+
+  it.each([`0${OWN_ID}`, `+${OWN_ID}`, `${OWN_ID}.0`, "4.242e3", "0x1092", `%34242`, `${OWN_ID}%20`, `${OWN_ID}abc`])("%s is not the own id: no token", (id) => {
+    expect(classify({ requestTarget: `/repositories/${id}/issues` })).toEqual(FORWARD);
+  });
+
+  it.each(["Repositories", "REPOSITORIES", "%72epositories"])("/%s/<own id> is not the route: no token", (word) => {
+    expect(classify({ requestTarget: `/${word}/${OWN_ID}/issues` })).toEqual(FORWARD);
+  });
+
+  it("an own id's cross-repository compare forwards", () => {
+    for (const t of ["compare/main...evil:main", "COMPARE/evil%3Amain...main"]) expect(classify({ requestTarget: `/repositories/${OWN_ID}/${t}` }), t).toEqual(FORWARD);
+  });
+
+  it.each(["POST", "PUT", "PATCH", "DELETE", "get"])("%s on the own id is no-repository", (method) => {
+    expect(classify({ method, requestTarget: `/repositories/${OWN_ID}/pulls`, headers: JSON_CT, body: enc("{}") })).toEqual({ ...deny("not-allowlisted", "no-repository"), class: "unknown" });
+  });
+
+  it("the id route is the API host's alone", () => {
+    expect(classify({ host: GITHUB_HOST, requestTarget: `/repositories/${OWN_ID}/issues` })).toEqual(FORWARD);
+    expect(classify({ host: UPLOADS_HOST, requestTarget: `/repositories/${OWN_ID}/issues` })).toMatchObject(deny("not-allowlisted", "no-repository"));
   });
 });
 
@@ -441,7 +643,6 @@ describe("classifyRequest: reads (rows 1, 24, 37, 43)", () => {
   });
 
   it("an allowlisted inject-host path with no template is unclassified", () => {
-    expect(classify({ host: GITHUB_HOST, requestTarget: "/acme/widgets/blob/main/README.md" })).toMatchObject(deny("unclassified"));
     expect(classify({ host: UPLOADS_HOST, method: "POST", requestTarget: "/repos/acme/widgets/releases/1/assets", body: enc("x") })).toMatchObject(deny("unclassified"));
     expect(classify({ host: UPLOADS_HOST, requestTarget: "/repos/acme/widgets/releases/1/assets" })).toMatchObject(deny("unclassified"));
     expect(classify({ host: ARCHIVE_HOST, requestTarget: "/acme/widgets" })).toMatchObject(deny("unclassified"));
@@ -575,6 +776,113 @@ describe("classifyRequest: push discovery (AC-L7, rows 8, 9, 45)", () => {
 
   it("an empty receive-pack body is invalid-action", () => {
     expect(post(EMPTY)).toEqual({ ...deny("invalid-action", "receive-pack"), class: "git-push" });
+  });
+});
+
+describe("classifyRequest: the Git LFS download batch (PR-3e; CTO E9, O3; CLO L4)", () => {
+  const OID = "ab".repeat(32);
+  const LFS_CT: Headers = [["Content-Type", "application/vnd.git-lfs+json"]];
+  const TARGET = "/acme/widgets.git/info/lfs/objects/batch";
+  // The members the real client (3.6.1) sends, in its order.
+  const BODY = { operation: "download", objects: [{ oid: OID, size: 12 }], transfers: ["lfs-standalone-file", "basic", "ssh"], ref: { name: "refs/heads/main" }, hash_algo: "sha256" };
+  const raw = (body: string | Uint8Array, over: Partial<ClassifyInput> = {}) =>
+    classify({ host: GITHUB_HOST, method: "POST", requestTarget: TARGET, headers: LFS_CT, body: typeof body === "string" ? new Uint8Array(Buffer.from(body, "utf8")) : body, ...over });
+  const batch = (over: Record<string, unknown> = {}) => raw(JSON.stringify({ ...BODY, ...over }));
+  const INJECT = { outcome: "inject", class: "read", repository: "acme/widgets" };
+  const REFUSED = { ...deny("unclassified"), class: "unknown" };
+
+  it("a download batch for an own repository is an injected read, with or without `.git`, in any case", () => {
+    expect(batch()).toEqual(INJECT);
+    for (const requestTarget of ["/acme/widgets/info/lfs/objects/batch", "/Acme/Widgets.git/info/lfs/objects/batch"]) expect(raw(JSON.stringify(BODY), { requestTarget }), requestTarget).toEqual(INJECT);
+    expect(raw(`{"operation":"download","objects":[{"oid":"${OID}","size":0}]}`)).toEqual(INJECT);
+    expect(batch({ ref: null })).toEqual(INJECT);
+    expect(batch({ objects: Array.from({ length: 1000 }, () => ({ oid: OID, size: 1 })) })).toEqual(INJECT);
+  });
+
+  it.each([
+    ["an upload", { operation: "upload" }],
+    ["another operation", { operation: "verify" }],
+    ["a capitalised value", { operation: "Download" }],
+    ["an operation that is a list", { operation: ["download"] }],
+    ["no objects", { objects: [] }],
+    ["1001 objects", { objects: Array.from({ length: 1001 }, () => ({ oid: OID, size: 1 })) }],
+    ["objects that are no list", { objects: { oid: OID, size: 1 } }],
+    ["a missing size", { objects: [{ oid: OID }] }],
+    ["a negative size", { objects: [{ oid: OID, size: -1 }] }],
+    ["a fractional size", { objects: [{ oid: OID, size: 1.5 }] }],
+    ["a size as text", { objects: [{ oid: OID, size: "1" }] }],
+    ["an uppercase oid", { objects: [{ oid: OID.toUpperCase(), size: 1 }] }],
+    ["a short oid", { objects: [{ oid: OID.slice(1), size: 1 }] }],
+    ["an oid with a line end", { objects: [{ oid: `${OID.slice(1)}\n`, size: 1 }] }],
+    ["another member in an object", { objects: [{ oid: OID, size: 1, actions: {} }] }],
+    ["one good object and one bad one", { objects: [{ oid: OID, size: 1 }, null] }],
+    ["another top-level member", { extra: 1 }],
+    ["a capitalised second operation", { Operation: "upload" }],
+    ["an override member", { _method: "PUT" }],
+    ["a ref as text", { ref: "refs/heads/main" }],
+    ["a ref with another member", { ref: { name: "refs/heads/main", x: 1 } }],
+    ["a ref whose name is no text", { ref: { name: 1 } }],
+  ])("%s is unclassified", (_n, over) => {
+    expect(batch(over)).toEqual(REFUSED);
+  });
+
+  it.each([
+    ["a second operation", `{"operation":"upload","operation":"download","objects":[{"oid":"${OID}","size":1}]}`],
+    ["an escaped second operation", `{"\\u006fperation":"upload","operation":"download","objects":[{"oid":"${OID}","size":1}]}`],
+    ["no operation", `{"objects":[{"oid":"${OID}","size":1}]}`],
+    ["a list", "[]"],
+    ["null", "null"],
+    ["an empty body", ""],
+    ["no JSON", "operation=download"],
+    ["a byte-order mark", `\ufeff${JSON.stringify(BODY)}`],
+  ])("%s is unclassified", (_n, body) => {
+    expect(raw(body)).toEqual(REFUSED);
+  });
+
+  it("bytes that are no UTF-8 are unclassified", () => {
+    const text = JSON.stringify({ ...BODY, ref: { name: "refs/heads/m~in" } });
+    expect(raw(text)).toEqual(INJECT);
+    expect(raw(new Uint8Array(Buffer.from(text, "utf8").map((b) => (b === 0x7e ? 0xff : b))))).toEqual(REFUSED);
+  });
+
+  // O3: what the client's JSON writer escapes in a legal branch name, and no other backslash.
+  it.each(["\\u0026", "\\u003c", "\\u003e", "\\u2028", "\\u2029"])("the escape %s in a branch name passes", (escape) => {
+    expect(raw(JSON.stringify(BODY).replace("heads/main", `heads/a${escape}b`))).toEqual(INJECT);
+  });
+  it.each(["\\\\u0026", "\\u003C", "\\u006f", "\\n", '\\"', "\\/"])("the escape %s is unclassified", (escape) => {
+    expect(raw(JSON.stringify(BODY).replace("heads/main", `heads/a${escape}b`))).toEqual(REFUSED);
+  });
+
+  it("the content type is exactly one LFS type, with at most a UTF-8 charset", () => {
+    for (const v of ["application/vnd.git-lfs+json; charset=utf-8", "application/vnd.git-lfs+json;charset=UTF-8"]) expect(raw(JSON.stringify(BODY), { headers: [["content-type", v]] }), v).toEqual(INJECT);
+    const wrong: Headers[] = [[], JSON_CT, [["Content-Type", "application/vnd.git-lfs+json; charset=latin1"]], [["Content-Type", "application/vnd.git-lfs+jsonx"]], [...LFS_CT, ...LFS_CT]];
+    for (const headers of wrong) expect(raw(JSON.stringify(BODY), { headers }), JSON.stringify(headers)).toEqual({ ...deny("invalid-action", "content-type"), class: "unknown" });
+  });
+
+  it("the encoding is identity", () => {
+    for (const encoding of ["gzip", "br"]) expect(raw(JSON.stringify(BODY), { headers: [...LFS_CT, ["Content-Encoding", encoding]] }), encoding).toEqual({ ...deny("invalid-action", "encoding"), class: "unknown" });
+  });
+
+  it("another repository's batch, a query, another method, an upload path and a lock change never inject", () => {
+    const body = JSON.stringify(BODY);
+    expect(raw(body, { requestTarget: "/victim/r.git/info/lfs/objects/batch" })).toEqual({ ...deny("not-allowlisted", "outside-allowlist"), class: "unknown" });
+    for (const requestTarget of [`${TARGET}?`, `${TARGET}?x=1`, `${TARGET}/`, "/acme/widgets.git/info/lfs/locks", "/acme/widgets.git/info/lfs/locks/verify", "/acme/widgets.git/info/lfs/locks/1/unlock"]) expect(raw(body, { requestTarget }), requestTarget).toEqual(REFUSED);
+    for (const method of ["PUT", "post"]) expect(raw(body, { method }), method).toEqual(REFUSED);
+    expect(raw(body, { host: API_HOST }).outcome).toBe("deny");
+  });
+
+  // A forward has no credential, so GitHub answers 401 and git-lfs asks again without end (CTO, 2026-12-26).
+  it.each(["GET", "HEAD"])("a %s on the Git LFS API never forwards", (method) => {
+    for (const tail of ["info/lfs/locks", "info/lfs/locks?limit=1", "info/lfs/locks?service=git-upload-pack", "info/lfs/locks/verify", "in%66o/lfs/locks", "INFO/lfs/locks", "info/lfs/objects/batch"]) {
+      for (const own of ["acme/widgets.git", "Acme/widgets"]) expect(classify({ host: GITHUB_HOST, method, requestTarget: `/${own}/${tail}` }), tail).toEqual(REFUSED);
+      expect(classify({ host: GITHUB_HOST, method, requestTarget: `/victim/r.git/${tail}` }), tail).toEqual({ ...deny("not-allowlisted", "outside-allowlist"), class: "unknown" });
+    }
+    // An encoded slash is refused earlier, by the request-target check.
+    expect(classify({ host: GITHUB_HOST, method, requestTarget: "/victim/r.git/info%2Flfs/locks" }).outcome).toBe("deny");
+  });
+
+  it("a page that only has `info/lfs` in its path still forwards", () => {
+    for (const requestTarget of ["/acme/widgets/blob/main/info/lfs/x", "/other/repo/tree/main/info/lfs", "/info/lfs/locks", "/acme/widgets/info/lfsx"]) expect(classify({ host: GITHUB_HOST, requestTarget }), requestTarget).toEqual(FORWARD);
   });
 });
 

@@ -64,6 +64,7 @@ import {
   CHANNEL_DEP_DEADLINE_MS,
   CHANNEL_PROTOCOL_VERSION,
   ChannelProtocolError,
+  ChannelSessionSchema,
   DispatcherMessageSchema,
   encodeFrame,
   FrameDecoder,
@@ -220,8 +221,8 @@ export interface EgressChainSpawnInput {
   tokenRepositoryNames: readonly string[];
   /** `BROKER_TOKEN_PERMISSIONS`. */
   permissions: Readonly<Record<string, "read" | "write">>;
-  /** The handshake's session (binding, allowlist, stand-in). */
-  session: ChannelSession;
+  /** The handshake's session (binding, allowlist, stand-in). The repository ids come from the mint's reply, never the caller. */
+  session: Omit<ChannelSession, "repositoryIds">;
   /** The 32-byte action-hash subkey (`deriveApprovalHashKey`, memo item 2 (a)). */
   subkey: Buffer;
   /** The chain-mode forwarder's loopback port (spawned with `{ chain: true }` before this call; R19). */
@@ -557,15 +558,55 @@ export interface InjectorConfigInput {
   metricsPort: number;
   forwarderPort: number;
   upstreamCredential: string;
+  /** Lowercase `owner/repo`: the only paths the token attaches on. */
+  repositories: readonly string[];
+  /** The ids of those repositories: page 2 of a list names the id. */
+  repositoryIds: readonly number[];
+  /** What the injector swaps for the token. Printable ASCII without a space (`ChannelSessionSchema`). */
+  credentialStandIn: string;
 }
 
-/** The methods a credential is attached for (R13: host and method only; no `paths`). Any other verb gets none: fails closed. */
-const SECRET_METHODS = Object.freeze(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] as const);
 /**
- * The git smart-HTTP host takes HTTP Basic `x-access-token:<token>`; the API hosts take `token <token>`. The git host is the
- * apex the other inject hosts are subdomains of (derived, so inject-hosts.ts stays the one spelling; AC-B12a census).
+ * The inject hosts by name, in `GITHUB_INJECT_HOSTS`'s order (pinned in egress-policy.test.ts), so inject-hosts.ts stays the
+ * one spelling (AC-B12a census). The uploads host has no rule: no route of the core injects there.
  */
-const GIT_HOST = GITHUB_INJECT_HOSTS.find((h) => GITHUB_INJECT_HOSTS.every((o) => o === h || o.endsWith(`.${h}`)));
+const [GIT_HOST, API_HOST, , ARCHIVE_HOST] = GITHUB_INJECT_HOSTS;
+
+/** One rule of the injector's credential stage: the token may attach on this host, with these methods, on these paths. */
+export interface SecretsPathRule {
+  readonly host: (typeof GITHUB_INJECT_HOSTS)[number];
+  readonly methods: readonly string[];
+  readonly paths: readonly string[];
+}
+
+/** What a rule's path may be built from: no glob character, no uppercase (the injector compares case-sensitively). */
+const REPOSITORY_NAME = /^[a-z0-9][a-z0-9_-]*\/(?!\.{1,2}$)[a-z0-9._-]+$/;
+
+/**
+ * The paths a token may attach on (PR-3e, CTO E5): the routes the core can inject for these repositories, and no other. It is
+ * the second bound: the first is that only the hook's `inject` arm writes the stand-in. A new inject route needs its path
+ * here, or it goes upstream with the stand-in in place of the token (the drift test in egress-chain.test.ts goes red first).
+ *
+ * @param repositories - the session's lowercase `owner/repo` allowlist
+ * @param repositoryIds - the ids of those repositories (CTO E8), read only
+ * @throws Error when a list is empty or a name could not be a path pattern: the injector reads a rule without paths as
+ *   "every path", so an empty list must never be rendered
+ */
+export function secretsPathRules(repositories: readonly string[], repositoryIds: readonly number[]): readonly SecretsPathRule[] {
+  if (repositories.length === 0 || repositoryIds.length === 0) throw new Error("no repository to scope the credential to");
+  if (!repositories.every((r) => REPOSITORY_NAME.test(r))) throw new Error("a repository name that cannot be a path pattern");
+  return [
+    { host: API_HOST, methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"], paths: repositories.map((r) => `/repos/${r}/*`) },
+    { host: API_HOST, methods: ["GET", "HEAD"], paths: repositoryIds.map((id) => `/repositories/${id}/*`) },
+    { host: ARCHIVE_HOST, methods: ["GET", "HEAD"], paths: repositories.map((r) => `/${r}/*`) },
+    {
+      host: GIT_HOST,
+      methods: ["GET", "POST"],
+      paths: repositories.flatMap((r) => [r, `${r}.git`].flatMap((name) => ["info/refs", "git-upload-pack", "git-receive-pack", "info/lfs/objects/batch"].map((leg) => `/${name}/${leg}`))),
+    },
+  ];
+}
+
 /**
  * Applied by the injector to the address it dials, which is only the forwarder on loopback, so loopback is not listed (the
  * default list includes it and would refuse the forwarder; measured in the spike). Every destination still passes the
@@ -583,14 +624,14 @@ const qList = (xs: readonly string[]): string => `[${xs.map((x) => q(x)).join(",
  * REJECT ends the pipeline. `max_request_body_bytes` is the vend body cap plus one, so the core sees an over-cap body as over
  * the cap (F71). `upstream_proxy` is the forwarder with the per-chain upstream-only credential (R18); the router-only
  * credential is never in this file (CLO L20).
+ *
+ * One `secrets` entry, in `replace` mode (PR-3e, CTO E5 to E7): the token goes out only where the `Authorization` header holds
+ * the session's stand-in, which only the hook's `inject` arm writes, and only on `secretsPathRules`. In `inject` mode the
+ * injector would add the token to every request a rule matches, whatever the hook decided. `match_headers` is never empty: an
+ * empty list means every header.
  */
 export function renderInjectorConfig(o: InjectorConfigInput): string {
   const f = (name: string) => q(join(o.dir, name));
-  const rules = (hosts: readonly string[]) =>
-    hosts.map((h) => `            - host: ${q(h)}\n              methods: ${qList(SECRET_METHODS)}`).join("\n");
-  const gitHosts = GITHUB_INJECT_HOSTS.filter((h) => h === GIT_HOST);
-  const apiHosts = GITHUB_INJECT_HOSTS.filter((h) => h !== GIT_HOST);
-  const source = `        - source:\n            type: file\n            path: ${f(INJECTOR_FILES.token)}\n`;
   return [
     "# rendered by server/egress-chain.ts for one chain; mode 0600 in a 0700 tmpfs directory",
     "dns:",
@@ -628,8 +669,14 @@ export function renderInjectorConfig(o: InjectorConfigInput): string {
     "  - name: secrets",
     "    config:",
     "      secrets:",
-    `${source}          inject:\n            header: "Authorization"\n            formatter: 'Basic {{ base64 "x-access-token:" .Value }}'\n          rules:\n${rules(gitHosts)}`,
-    `${source}          inject:\n            header: "Authorization"\n            formatter: "token {{ .Value }}"\n          rules:\n${rules(apiHosts)}`,
+    "        - source:",
+    "            type: file",
+    `            path: ${f(INJECTOR_FILES.token)}`,
+    "          replace:",
+    `            proxy_value: ${q(o.credentialStandIn)}`,
+    '            match_headers: ["Authorization"]',
+    "          rules:",
+    ...secretsPathRules(o.repositories, o.repositoryIds).flatMap((r) => [`            - host: ${q(r.host)}`, `              methods: ${qList(r.methods)}`, `              paths: ${qList(r.paths)}`]),
     "log:",
     '  level: "info"',
     "",
@@ -1365,6 +1412,10 @@ export async function spawnEgressChain(input: EgressChainSpawnInput, ioOverrides
 
     // render
     step = "render";
+    // Checked before anything is rendered from it (CTO N8): the config and the hook then read the same validated values.
+    const checked = ChannelSessionSchema.safeParse({ ...input.session, repositoryIds: minted.repositories.map((r) => r.id) });
+    if (!checked.success) throw new SpawnFailure("spawn-failed", "render");
+    const session = checked.data;
     const routerCredential = credential();
     let upstreamCredential = credential();
     while (upstreamCredential === routerCredential) upstreamCredential = credential();
@@ -1387,7 +1438,18 @@ export async function spawnEgressChain(input: EgressChainSpawnInput, ioOverrides
     writeSecret(
       rt.dir,
       CHAIN_FILES.injectorConfig,
-      renderInjectorConfig({ dir: rt.dir, tunnelPort, httpPort, httpsPort, metricsPort, forwarderPort: input.forwarderPort, upstreamCredential }),
+      renderInjectorConfig({
+        dir: rt.dir,
+        tunnelPort,
+        httpPort,
+        httpsPort,
+        metricsPort,
+        forwarderPort: input.forwarderPort,
+        upstreamCredential,
+        repositories: session.repositories,
+        repositoryIds: session.repositoryIds,
+        credentialStandIn: session.credentialStandIn,
+      }),
     );
 
     // hook, as its own process-group leader (R10), with an allowlisted environment (Q6), through prlimit so RLIMIT_CORE is 0 for
@@ -1412,7 +1474,10 @@ export async function spawnEgressChain(input: EgressChainSpawnInput, ioOverrides
         // `child_level`, never `level`: a second `level` key would shadow pino's numeric one, and the sink's warn filter reads
         // the last duplicate (A1).
         const fields = { feature: "egress-chain", op: "child-line", session: conversationId, generation, stream: name, child_level: line.level, host: line.host, status: line.status, method: line.method };
-        if (line.level === "warn" || line.level === "warning" || line.level === "error" || line.level === "fatal") log.warn(fields, "egress chain child line");
+        // A 401 from an inject host is logged at warn (CTO N10): the only production sign of a token swap that stopped
+        // working. A sign, not proof: an anonymous read of `/user` gets 401 too.
+        const refusedByGithub = line.status === 401 && line.host !== undefined && line.host !== "other";
+        if (refusedByGithub || line.level === "warn" || line.level === "warning" || line.level === "error" || line.level === "fatal") log.warn(fields, "egress chain child line");
         else log.debug(fields, "egress chain child line");
       });
     }
@@ -1432,7 +1497,7 @@ export async function spawnEgressChain(input: EgressChainSpawnInput, ioOverrides
     const sent = send(rt, {
       v: CHANNEL_PROTOCOL_VERSION,
       type: "handshake",
-      session: input.session,
+      session,
       subkey: input.subkey.toString("base64"),
       routerVerifier: routerCredentialVerifier(routerProxyAuthorizationValue(routerCredential)),
     });

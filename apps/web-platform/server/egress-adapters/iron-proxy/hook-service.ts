@@ -10,18 +10,22 @@
  * - The reply guard (Q1): iron-proxy's `grpc.go` reads ANY action other than REJECT as CONTINUE, an UNSPECIFIED (0) or an
  *   absent action included (measured: an empty reply forwards with the credential). Every reply passes `guardRequestReply` /
  *   `guardResponseReply` before it is encoded: an action other than CONTINUE (1) or REJECT (2) becomes REJECT with the core's
- *   internal reply and the fault `reply-guard`.
+ *   internal reply and the fault `reply-guard`. So does a CONTINUE that would forward iron-proxy's own copy of the request
+ *   (PR-3e, CTO E7): it forwards the request it holds when `modified_request` is absent, and that request's headers when the
+ *   modified header map is empty (measured, Phase 1.5). Only the CONNECT the gate admitted may CONTINUE bare.
  */
 import type { Interceptor } from "@/server/credential-broker/intercept";
 
 import { admitsConnect, isConnectRequest } from "./connect";
 import { handleTransformRequest, internalRejection, type HookFaultSink } from "./handler";
-import { TransformAction, type TransformRequestRequest, type TransformRequestResponse, type TransformResponseResponse } from "./types";
+import { TransformAction, type HttpRequest, type TransformRequestRequest, type TransformRequestResponse, type TransformResponseResponse } from "./types";
 
 /** What the hook knows at the moment a call arrives. */
 export interface HookServiceState {
   /** The session's interceptor, from the handshake; null before it. */
   interceptor: Pick<Interceptor, "decide"> | null;
+  /** The session's credential stand-in, from the handshake; null before it. */
+  credentialStandIn: string | null;
   /** The router-credential verifier (32 bytes), from the handshake; null before it. */
   routerVerifier: Uint8Array | null;
   /** True once the hook stopped deciding (injector gone, channel closed): every request is refused. */
@@ -31,9 +35,23 @@ export interface HookServiceState {
 const isForwardingSafe = (action: unknown): boolean =>
   action === TransformAction.TRANSFORM_ACTION_CONTINUE || action === TransformAction.TRANSFORM_ACTION_REJECT;
 
-/** Q1: only CONTINUE or REJECT is ever encoded for TransformRequest; anything else is REJECT with the internal reply. */
-export function guardRequestReply(res: TransformRequestResponse | null | undefined, msg: TransformRequestRequest, fault: HookFaultSink): TransformRequestResponse {
-  if (res != null && isForwardingSafe(res.action)) return res;
+/**
+ * What a reply answers. `admitted-connect` is set only where the CONNECT gate said yes, never read from the message: a request
+ * inside a tunnel can call itself CONNECT too.
+ */
+export type RequestLeg = "admitted-connect" | "request";
+
+const carriesHeaders = (request: HttpRequest | undefined): boolean => Object.values(request?.headers ?? {}).some((hv) => (hv?.values?.length ?? 0) > 0);
+
+/**
+ * Q1 and PR-3e: what is encoded for TransformRequest is a REJECT, a CONTINUE that carries its own request with at least one
+ * header value, or the bare CONTINUE of an admitted CONNECT. Anything else is REJECT with the internal reply.
+ */
+export function guardRequestReply(res: TransformRequestResponse | null | undefined, msg: TransformRequestRequest, leg: RequestLeg, fault: HookFaultSink): TransformRequestResponse {
+  if (res != null && isForwardingSafe(res.action)) {
+    const forwards = res.action === TransformAction.TRANSFORM_ACTION_CONTINUE;
+    if (!forwards || leg === "admitted-connect" || carriesHeaders(res.modified_request)) return res;
+  }
   try {
     fault("reply-guard");
   } catch {
@@ -69,17 +87,20 @@ export function createHookService(state: () => HookServiceState, fault: HookFaul
   return {
     async transformRequest(msg) {
       let res: TransformRequestResponse;
+      let leg: RequestLeg = "request";
       try {
         const s = state();
         if (s.dead) res = internalRejection(msg);
         else if (isConnectRequest(msg)) {
-          if (admitsConnect(msg, s.routerVerifier)) res = { action: TransformAction.TRANSFORM_ACTION_CONTINUE };
-          else {
+          if (admitsConnect(msg, s.routerVerifier)) {
+            leg = "admitted-connect";
+            res = { action: TransformAction.TRANSFORM_ACTION_CONTINUE };
+          } else {
             fault("connect-refused");
             res = internalRejection(msg);
           }
-        } else if (s.interceptor === null) res = internalRejection(msg);
-        else res = await handleTransformRequest(s.interceptor, msg, fault);
+        } else if (s.interceptor === null || s.credentialStandIn === null) res = internalRejection(msg);
+        else res = await handleTransformRequest(s.interceptor, msg, s.credentialStandIn, fault);
       } catch {
         try {
           fault("handler-catch");
@@ -88,7 +109,7 @@ export function createHookService(state: () => HookServiceState, fault: HookFaul
         }
         res = internalRejection(msg);
       }
-      return guardRequestReply(res, msg, fault);
+      return guardRequestReply(res, msg, leg, fault);
     },
     transformResponse() {
       return guardResponseReply(TRANSFORM_RESPONSE_CONTINUE, fault);

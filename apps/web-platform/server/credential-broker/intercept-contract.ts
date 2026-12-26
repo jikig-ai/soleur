@@ -13,12 +13,15 @@
  *   could not read the whole body. It reads at most `VEND_BODY_CAP_BYTES + 1` bytes; `complete: true` promises the bytes are
  *   the entire body.
  * - **Adapter obligation 2 - `body()` is memoized and its bytes are the forwarded bytes (F98).** Every call returns the same
- *   bytes, and the carrier forwards exactly those bytes upstream, never a re-read of the client stream.
+ *   bytes, and the carrier forwards exactly those bytes upstream, never a re-read of the client stream. The request-target is
+ *   forwarded exactly too, except that on `inject` the carrier may forward `repositoryCaseTarget` of it (PR-3e, CTO E6).
  * - **Adapter obligation 3 - the credential is attached only on `inject`, only to an inject host, only in the `Authorization`
- *   header (F95).** Any other verdict, a passthrough included, forwards with no credential; nothing else in the request (another
- *   header, the request-target, the body) is ever substituted.
- * - **Adapter obligation 4 - `stripHeaders` is removed.** On `inject` the carrier removes every request header whose name,
- *   lowercased with `_` read as `-` and trimmed, is in `stripHeaders`, before it forwards.
+ *   header (F95).** A `forward` and a `passthrough` go on with no credential and a refusal does not go on at all; nothing else
+ *   in the request (another header, the request-target, the body) is ever substituted. A carrier that substitutes a placeholder writes the placeholder
+ *   itself, from its own session state, in place of whatever the client sent there (PR-3e, CTO E7).
+ * - **Adapter obligation 4 - `stripHeaders` is removed.** On `inject` and on `forward` the carrier removes every request header whose name,
+ *   lowercased with `_` read as `-` and trimmed, is in `stripHeaders`, before it forwards. A `forward` lists every header by
+ *   which the upstream accepts an identity, so a carrier that cannot remove them refuses the request (PR-3e, CTO E4, O5).
  */
 import type { VendCreateOutcome, VendCreateRequest } from "./vend-create";
 import type { VendBinding, VendDeps } from "./vend-decision";
@@ -63,6 +66,8 @@ export interface InterceptSession {
   binding: VendBinding;
   /** Lowercase `owner/repo`, from `sessionRepoScope` (F89). */
   repositories: readonly string[];
+  /** GitHub's numeric ids of those repositories, from the mint's reply (PR-3e, CTO E8, N7): page 2 of a list names the id. */
+  repositoryIds: readonly number[];
   /** The non-secret placeholder a substituting carrier injects against (F95). Refused anywhere but the one `Authorization` header. */
   credentialStandIn?: string;
 }
@@ -72,14 +77,15 @@ export type InjectClass = "read" | "push-discovery" | "git-push" | "rest";
 
 /**
  * Rendered by the core; the adapter sends it as it is (status, `content-type`, body). JSON `{message, reason, approval_id?}` for
- * gh on the API hosts; `text/plain` for git's GET legs and archives on github.com and the archive host. On the two git POST legs on
+ * gh on the API hosts; `text/plain` for git's GET legs and archives on github.com and the archive host; on a Git LFS path of
+ * github.com the LFS client's own type and `{message}`, the one form it prints (PR-3e, CTO N2). On the two git POST legs on
  * github.com (`/<repo>.git/git-receive-pack`, `/git-upload-pack`) a git-protocol reply, so git shows the agent the text (review
  * of #13848, CTO R1): `200 application/x-git-receive-pack-result` (side-band text, then `ng <ref> <reason>` per parsed ref) or
  * `200 application/x-git-upload-pack-result` (`ERR <text>`). Its body is bytes (pkt-lines). A 200 here is never a forwarded
  * request: whatever counts outcomes reads the verdict's `outcome`, never the status.
  */
 export type BrokerReply =
-  | { status: number; contentType: "text/plain" | "application/json"; body: string }
+  | { status: number; contentType: "text/plain" | "application/json" | "application/vnd.git-lfs+json"; body: string }
   | { status: number; contentType: "application/x-git-receive-pack-result" | "application/x-git-upload-pack-result"; body: Uint8Array };
 
 /**
@@ -90,6 +96,8 @@ export type BrokerDenyReason = Exclude<VendReason, "pending" | "no-approval" | "
 
 export type BrokerVerdict =
   | { outcome: "passthrough" }
+  /** Send on without a credential (PR-3e, CTO E1): a read the session's token must not go with. */
+  | { outcome: "forward"; stripHeaders: readonly string[] }
   | { outcome: "inject"; class: InjectClass; approvalId: string | null; stripHeaders: readonly string[] }
   | { outcome: "deny"; reason: BrokerDenyReason; subreason?: VendSubreason; reply: BrokerReply }
   | { outcome: "pending"; reason: "no-approval" | "pending"; approvalId: string; reply: BrokerReply };

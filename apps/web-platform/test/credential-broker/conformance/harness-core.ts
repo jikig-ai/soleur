@@ -20,6 +20,7 @@ const CORE_EXPRESSES: Harness["expresses"] = Object.freeze({
   rawHeaderNames: true,
   connectRoutesBySni: true,
   emptyHeaderKeys: true,
+  forward: true,
 });
 
 const headerKey = (name: string): string => name.trim().toLowerCase().replace(/_/g, "-");
@@ -47,9 +48,10 @@ function coreCarrier(world: World, create: CreateInterceptor): Carrier {
       if (verdict.outcome === "passthrough") {
         // The forwarder streams the request as the client sent it: no credential stage, no body() call.
         fakeUpstream({ ...base, headers: spec.headers, body: world.rawBody(spec) });
-      } else if (verdict.outcome === "inject") {
+      } else if (verdict.outcome === "inject" || verdict.outcome === "forward") {
         const strip = new Set(verdict.stripHeaders.map(headerKey));
         const forwarded = { ...base, headers: spec.headers.filter(([n]) => !strip.has(headerKey(n))), body: first?.bytes ?? world.rawBody(spec) };
+        // On a forward the credential stage still runs, as a carrier's does: it finds nothing to swap (PR-3e, Guard 1).
         fakeUpstream(fakeSecrets(forwarded, { continued: true }));
       }
       return summarize(verdict);

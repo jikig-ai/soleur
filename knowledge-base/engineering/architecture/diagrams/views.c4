@@ -171,7 +171,7 @@ views {
   // Dark at merge: FLAG_CREDENTIAL_BROKER=0 in dev/prd, zero Flagsmith overrides, and empty B-1/B-11 stores.
   dynamic view egressChainFlagOn {
     title "Credential broker — flag-on GitHub request path (dynamic)"
-    description "Cold-dispatch B-1/B-11 admission, chain spawn, and one request from sandboxed git or gh to a GitHub inject host in a brokerLive session, including create-vend approval card emission (ADR-325 amendments 2026-12-11 and 2026-12-15, ADR-278 addendum 2026-12-11)."
+    description "Cold-dispatch B-1/B-11 admission, chain spawn, and one request from sandboxed git or gh to a GitHub inject host in a brokerLive session, including create-vend approval card emission (ADR-325 amendments 2026-12-11, 2026-12-15 and 2026-12-26, ADR-278 addendum 2026-12-11)."
 
     platform.webapp.api -> platform.infra.supabase "Cold dispatch (flag & web access ON): check_credential_broker_b1_admission RPC (B-1 workspace/personnel/repo allowlists + B-11 notice b11-v1)"
     platform.webapp.api <- platform.infra.supabase "Admit (or closed-set refusal; zero DB reads when flag or web access is off)"
@@ -183,8 +183,8 @@ views {
     platform.webapp.api -> platform.infra.approvalStore "listLive (binding.conversationId + credential-vend), consumeApproval, or allowlist-checked canonical create_vend_approval_request"
     platform.webapp.api -> platform.webapp.dashboard "On pending createVend: emit Owner WS approval_request card (vend-card-emit.ts, agentWaiting: false); on consume: live consumed status"
     platform.webapp.egressHook <- platform.webapp.api "Answers, inside one revocation budget"
-    platform.webapp.egressInjector <- platform.webapp.egressHook "Verdict: CONTINUE (inject) or REJECT (refusal text)"
-    platform.webapp.egressInjector -> platform.webapp.egressForwarder "Token attached by host and method; upstream CONNECT with the upstream-only credential"
+    platform.webapp.egressInjector <- platform.webapp.egressHook "Verdict: CONTINUE with a rewritten request (inject: the stand-in in Authorization; forward: no credential) or REJECT (refusal text)"
+    platform.webapp.egressInjector -> platform.webapp.egressForwarder "Stand-in swapped for the token on the session's own paths, inject only; upstream CONNECT with the upstream-only credential"
     platform.webapp.egressForwarder -> platform.infra.egressGw "CONNECT tunnel"
     platform.infra.egressGw -> github "Re-encrypted request to the inject host"
 

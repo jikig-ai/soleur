@@ -22,18 +22,25 @@
  * the minimum scope the workflow has; never printed, never revoked, scrubbed from the results). The channel's dispatcher
  * side is an in-memory approval store built from the production hash (`canonicalizeVendAction` + `computeActionHashWithKey`).
  *
+ * PR-3e adds the read surface. Each row's result says `upstream: "stub" | "real"`: the stub rows are the proof, the rows on the
+ * real GitHub only corroborate. The stub upstream answers a repository of the session's own (`o/...`) only when the request
+ * carries the token, as GitHub answers for a private one, and records which of this run's secrets each request carried anywhere.
+ *
  * Usage: tsx session-rows.ts --work <empty dir> --stub-ca <dir with ca.pem, leaf.pem, leaf.key> [--rows a,b] [--out f] [--summary-out summary.md]
- * Every row prints `SESSION_ROW row=<id> verdict=<pass|fail|skipped|error>`; exit 0 when no row failed or errored, 1 on a
+ * Every row prints `SESSION_ROW_START row=<id>` before it runs (a start with no verdict after it names the row that did not finish)
+ * and `SESSION_ROW row=<id> verdict=<pass|fail|skipped|error>` after it; exit 0 when no row failed or errored, 1 on a
  * failed row, 2 on a harness error, 64 on usage. Rows that need real GitHub report `skipped` without
  * `EGRESS_MEASURE_GITHUB_TOKEN` (measure.test.sh writes it to a 0600 file and passes `EGRESS_MEASURE_GITHUB_TOKEN_FILE`) unless `EGRESS_MEASURE_REQUIRE_REAL=1` (the workflow sets both), which makes a skip a failure.
  */
 import { execFile, spawn } from "node:child_process";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { closeSync, constants as fsConstants, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http2 from "node:http2";
 import net from "node:net";
 import { dirname, join } from "node:path";
+import tls from "node:tls";
 import { fileURLToPath } from "node:url";
+import { gunzipSync, gzipSync } from "node:zlib";
 
 import pino from "pino";
 
@@ -41,6 +48,7 @@ import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import { canonicalizeVendAction, computeActionHashWithKey } from "@/server/approval/canonical";
 import { BROKER_TOKEN_PERMISSIONS } from "@/server/credential-broker/session-scope";
 import { GITHUB_INJECT_HOSTS } from "@/server/credential-broker/inject-hosts";
+import { vendAgentText } from "@/server/credential-broker/vend-agent-text";
 import logger from "@/server/logger";
 import {
   CHAIN_DEAD_TEXT,
@@ -54,18 +62,23 @@ import {
   type EgressChainArm,
   type EgressChainChannelDeps,
 } from "@/server/egress-chain";
-import type { ChannelLiveApproval } from "@/server/egress-chain/protocol";
-import { armEgressForwarder, spawnEgressForwarder, teardownEgressForwarder } from "@/server/egress-forwarder";
+import { CHAIN_FILES, type ChannelLiveApproval } from "@/server/egress-chain/protocol";
+import { armEgressForwarder, spawnEgressForwarder, teardownEgressForwarder, teardownEgressForwardersForWorkspace } from "@/server/egress-forwarder";
 import { BROKER_LIVE_TRUST_ENV, buildAgentEnv } from "@/server/agent-env";
 import { BROKER_ASKPASS_NAME, brokerCaBundle, prepareBrokerSessionFiles, releaseBrokerSessionCa } from "@/server/broker-session-files";
 import { brokerSessionNoProxy } from "@/server/credential-broker/b1-seam";
 import { writeAskpassScriptTo } from "@/server/git-auth";
 import {
   formatSessionSummaryMarkdown,
+  probeFetchCommand,
   runDTrustBattery,
   runPromptAddendumMatrixBattery,
   runRedirectAndNpmBattery,
+  runSandboxSteps,
+  showsText,
   type SandboxChainHandle,
+  type SandboxStep,
+  type SandboxStepsResult,
 } from "./sdk-sandbox-driver.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -89,6 +102,8 @@ interface RowResult {
   expected?: Json;
   observed?: Json;
   error?: string;
+  /** Set for every row by `REAL_ROWS`: what answered it. */
+  upstream?: "stub" | "real";
 }
 interface RunResult {
   rc: number | null;
@@ -105,6 +120,8 @@ interface UpstreamReq {
   bodyBytes: number;
   bodyCarriesStandIn: boolean;
   urlCarriesStandIn: boolean;
+  /** Every value of `S.secrets` found anywhere in the request (`secretsIn`). */
+  carried: string[];
 }
 interface GwConnect {
   target: string;
@@ -189,6 +206,180 @@ async function goneWithin(pid: number, ms = 3_000): Promise<boolean> {
   return true;
 }
 
+/** Runs `fn` with every line of the production logger kept, at debug level. */
+async function withLogLines<T>(fn: () => Promise<T>): Promise<{ value: T; lines: string[] }> {
+  const stream = (logger as unknown as Record<symbol, { write?: (chunk: string) => unknown }>)[pino.symbols.streamSym]; // safe: pino's own symbol, checked below
+  if (typeof stream?.write !== "function") throw new Error("session-rows: server/logger.ts pino stream is unavailable for tapping");
+  const [write, level] = [stream.write.bind(stream), logger.level];
+  const lines: string[] = [];
+  logger.level = "debug";
+  stream.write = (chunk: string) => {
+    lines.push(...String(chunk).split("\n"));
+    return write(chunk);
+  };
+  try {
+    const value = await fn();
+    await sleep(300); // the chain's child lines arrive over a pipe
+    return { value, lines };
+  } finally {
+    stream.write = write;
+    logger.level = level;
+  }
+}
+
+/** Every `process.kill` of this file. A chain that did not start has pid 0, which the kernel reads as this harness's whole
+ *  process group, so anything but a found pid throws (#14571). */
+function signalPid(pid: number, signal: NodeJS.Signals): void {
+  if (!(pid > 1)) throw new Error(`session-rows: refusing to signal pid ${pid}`);
+  process.kill(pid, signal);
+}
+
+// ── what the stub hosts serve (PR-3e) ───────────────────────────────────────────────────────────────────────
+const sha256 = (b: Buffer | string) => createHash("sha256").update(b).digest("hex");
+const LFS_FILE = randomBytes(70 * 1024);
+const LFS_OID = sha256(LFS_FILE);
+/** An object the batch answers with a link that storage refuses, so `lfs-get` has a failing link it must not print. */
+const LFS_BROKEN_OID = sha256("no such object");
+/** An object whose batch GitHub answers 401 although the request carries the token, as it does for a revoked one. */
+const LFS_REVOKED_OID = sha256("the token was revoked");
+/** In every signed link of a stub reply: random, so an output or a log line that shows a link is found by value. */
+const SIGNATURE = secret(`measuresig${randomBytes(16).toString("hex")}`);
+const ARCHIVE = gzipSync(randomBytes(4096));
+const RELEASE_FILE = randomBytes(4096);
+/** An Actions job log as GitHub serves it: a byte-order mark, timestamps and terminal colour sequences. */
+const JOB_LOG = "\uFEFF2026-12-26T00:00:00.0000000Z \u001b[36;1mprobe step\u001b[0m\n2026-12-26T00:00:01.0000000Z PROBE-LOG-LAST-LINE\n";
+const NPM_PACKAGE = "measure-probe-package";
+let npmTarball: Buffer = Buffer.alloc(0);
+const PUBLIC_REPO = "other/pub";
+const PRIVATE_REPO = "other/private";
+const RELEASE_ASSETS_HOST = "release-assets.githubusercontent.com";
+const LFS_STORAGE_HOST = "github-cloud.githubusercontent.com";
+const LOG_HOST = "productionresultssa0.blob.core.windows.net";
+const NPM_HOST = "registry.npmjs.org";
+
+interface StubRequest {
+  method: string;
+  host: string;
+  path: string;
+  query: URLSearchParams;
+  body: Buffer;
+  /** The request carried a scoped token (a decoy). */
+  credentialed: boolean;
+}
+interface StubReply {
+  status: number;
+  headers?: Record<string, string>;
+  body?: string | Buffer;
+  delayMs?: number;
+}
+const jsonReply = (status: number, value: Json, headers: Record<string, string> = {}): StubReply => ({ status, headers: { "content-type": "application/json; charset=utf-8", ...headers }, body: JSON.stringify(value) });
+const textReply = (status: number, body: string, headers: Record<string, string> = {}): StubReply => ({ status, headers: { "content-type": "text/plain; charset=utf-8", ...headers }, body });
+const fileReply = (body: Buffer): StubReply => ({ status: 200, headers: { "content-type": "application/octet-stream", "content-length": String(body.length) }, body });
+const redirectTo = (location: string): StubReply => ({ status: 302, headers: { location }, body: "" });
+const API_NOT_FOUND = jsonReply(404, { message: "Not Found", documentation_url: "https://docs.github.com/rest", status: "404" });
+const isOwn = (repo: string) => repo.toLowerCase().startsWith("o/");
+/** Whether GitHub would show `repo` to this request: a public one always, one of the session's own only with the token. */
+const visible = (q: StubRequest, repo: string) => repo === PUBLIC_REPO || (isOwn(repo) && q.credentialed);
+
+function lfsBatchReply(q: StubRequest): StubReply {
+  const headers = { "content-type": "application/vnd.git-lfs+json" };
+  const { operation, objects } = JSON.parse(q.body.toString("utf8")) as { operation: string; objects: { oid: string; size: number }[] };
+  if (objects.some(({ oid }) => oid === LFS_REVOKED_OID)) return jsonReply(401, { message: "Bad credentials", documentation_url: "https://docs.github.com/rest", status: "401" }, headers);
+  if (operation !== "download") return jsonReply(403, { message: "the stub refuses anything but a download" }, headers);
+  return jsonReply(200, {
+    transfer: "basic",
+    objects: objects.map(({ oid, size }) => ({ oid, size, authenticated: true, actions: { download: { href: `https://${LFS_STORAGE_HOST}/alambic/media/1/${oid}?X-Amz-Signature=${SIGNATURE}`, expires_in: 3600 } } })),
+  }, headers);
+}
+
+/** github.com. `"git"` hands the request to `git http-backend`. The refusals are GitHub's own, read from it on 2026-12-26. */
+function webReply(q: StubRequest): StubReply | "git" {
+  const m = /^\/([^/]+\/[^/]+?)(?:\.git)?\/(.+)$/.exec(q.path);
+  if (!m) return textReply(200, "a github.com page");
+  const [, repo, rest] = m;
+  if (rest === "info/lfs/locks") {
+    return visible(q, repo)
+      ? jsonReply(200, { locks: [], next_cursor: "" }, { "content-type": "application/vnd.git-lfs+json" })
+      : textReply(401, JSON.stringify({ documentation_url: "https://github.com/contact", message: "You must have pull access to list a lock" }));
+  }
+  if (["info/refs", "git-upload-pack", "git-receive-pack", "info/lfs/objects/batch"].includes(rest)) {
+    if (!visible(q, repo)) return textReply(401, "Repository not found.", { "www-authenticate": 'Basic realm="GitHub"' });
+    return rest === "info/lfs/objects/batch" ? lfsBatchReply(q) : "git";
+  }
+  if (!visible(q, repo)) return textReply(404, "Not Found");
+  if (rest.startsWith("archive/")) return redirectTo(`https://codeload.github.com/${repo}/tar.gz/refs/heads/main`);
+  return textReply(200, "a repository page");
+}
+
+/** api.github.com; `null` is the plain 200 of a route no row looks into. */
+function apiReply(q: StubRequest): StubReply | null {
+  if (q.path === "/user") return jsonReply(401, { message: "Requires authentication", documentation_url: "https://docs.github.com/rest/users/users#get-the-authenticated-user", status: "401" });
+  const issues = (page: number): StubReply => {
+    const next = `<https://api.github.com/repositories/1/issues?per_page=1&page=${page + 1}>; rel="next", <https://api.github.com/repositories/1/issues?per_page=1&page=3>; rel="last"`;
+    return jsonReply(200, [{ number: page, title: `synthesized issue ${page}` }], page < 3 ? { link: next } : {});
+  };
+  if (q.method !== "GET" && q.method !== "HEAD") return null;
+  const byId = /^\/repositories\/(\d+)\/(.+)$/.exec(q.path);
+  if (byId) {
+    if (byId[1] !== "1" || !q.credentialed) return API_NOT_FOUND;
+    return byId[2] === "issues" ? issues(Number(q.query.get("page") ?? "1")) : null;
+  }
+  const m = /^\/repos\/([^/]+\/[^/]+)(?:\/(.+))?$/.exec(q.path);
+  if (!m) return null;
+  const [, repo, rest = ""] = m;
+  if (repo === PRIVATE_REPO || (isOwn(repo) && !q.credentialed)) return API_NOT_FOUND;
+  if (rest === "issues") return issues(1);
+  if (rest.startsWith("tarball/")) return redirectTo(`https://codeload.github.com/${repo}/legacy.tar.gz/refs/heads/main`);
+  if (rest === "releases/tags/v1") {
+    // Slower than the hook's own refusal of the GraphQL lookup gh sends beside this one, as the real API is: a gh that lets
+    // whichever answer comes first decide (2.46.0 does) fails here every time, not now and then.
+    const asset = { id: 1, name: "tool.bin", size: RELEASE_FILE.length, state: "uploaded", url: `https://api.github.com/repos/${repo}/releases/assets/1`, browser_download_url: `https://github.com/${repo}/releases/download/v1/tool.bin` };
+    return { ...jsonReply(200, { id: 1, tag_name: "v1", name: "v1", draft: false, prerelease: false, assets: [asset] }), delayMs: 300 };
+  }
+  if (rest === "releases/assets/1") return redirectTo(`https://${RELEASE_ASSETS_HOST}/github-production-release-asset/1/tool?sig=${SIGNATURE}`);
+  if (rest === "actions/jobs/7/logs") return redirectTo(`https://${LOG_HOST}/actions-results/job-logs.txt?sig=${SIGNATURE}`);
+  return null;
+}
+
+function stubReply(q: StubRequest): StubReply | "git" | null {
+  if (q.host === "github.com") return webReply(q);
+  if (q.host === "api.github.com") return apiReply(q);
+  if (q.host === "codeload.github.com") {
+    const m = /^\/([^/]+\/[^/]+)\/(?:legacy\.)?tar\.gz\//.exec(q.path);
+    return m && visible(q, m[1]) ? fileReply(ARCHIVE) : textReply(404, "404: Not Found");
+  }
+  if (q.host === LFS_STORAGE_HOST || q.host === RELEASE_ASSETS_HOST || q.host === LOG_HOST) {
+    const signed = q.query.get("X-Amz-Signature") ?? q.query.get("sig");
+    if (signed !== SIGNATURE || q.path.endsWith(LFS_BROKEN_OID)) return textReply(403, "<Error><Code>AccessDenied</Code></Error>", { "content-type": "application/xml" });
+    if (q.host === LOG_HOST) return textReply(200, JOB_LOG);
+    return fileReply(q.host === LFS_STORAGE_HOST ? LFS_FILE : RELEASE_FILE);
+  }
+  if (q.host === NPM_HOST) {
+    if (q.path === `/${NPM_PACKAGE}`) {
+      const dist = { tarball: `https://${NPM_HOST}/${NPM_PACKAGE}/-/${NPM_PACKAGE}-1.0.0.tgz`, integrity: `sha512-${createHash("sha512").update(npmTarball).digest("base64")}` };
+      return jsonReply(200, { name: NPM_PACKAGE, "dist-tags": { latest: "1.0.0" }, versions: { "1.0.0": { name: NPM_PACKAGE, version: "1.0.0", dist } } });
+    }
+    if (q.path.endsWith(`/${NPM_PACKAGE}-1.0.0.tgz`)) return fileReply(npmTarball);
+    return q.method === "POST" ? jsonReply(200, {}) : jsonReply(404, { error: "not_found" });
+  }
+  return null;
+}
+
+/** Every value of `S.secrets` in a request: its raw headers, each Basic value decoded, the target, and the body, also unzipped. */
+function secretsIn(rawHeaders: readonly string[], target: string, body: Buffer): string[] {
+  const basics = rawHeaders.flatMap((v) => [...v.matchAll(/basic\s+([a-z0-9+/=_-]+)/gi)].map((m) => Buffer.from(m[1], "base64").toString("latin1")));
+  let unzipped = "";
+  if (body[0] === 0x1f && body[1] === 0x8b) {
+    try {
+      unzipped = gunzipSync(body).toString("latin1");
+    } catch {
+      // Not gzip after all: the raw bytes are searched.
+    }
+  }
+  const text = [...rawHeaders, ...basics, target, body.toString("latin1"), unzipped].join("\n");
+  return [...S.secrets].filter((s) => text.includes(s));
+}
+
 // ── TLS stub upstream ───────────────────────────────────────────────────────────────────────────────────────
 function startUpstream(gitRoot: string, fixture: string): Promise<http2.Http2SecureServer> {
   const server = http2.createSecureServer(
@@ -210,6 +401,7 @@ function startUpstream(gitRoot: string, fixture: string): Promise<http2.Http2Sec
           bodyBytes: body.length,
           bodyCarriesStandIn: [...S.secrets].some((s) => s.startsWith("soleur-stand-in-") && body.includes(s)),
           urlCarriesStandIn: [...S.secrets].some((s) => s.startsWith("soleur-stand-in-") && req.url.includes(s)),
+          carried: secretsIn(req.rawHeaders, req.url, body),
         });
         if (req.url.includes("/b3-force-502/")) {
           res.writeHead(502, { "content-type": "text/plain" });
@@ -222,7 +414,16 @@ function startUpstream(gitRoot: string, fixture: string): Promise<http2.Http2Sec
           } else req.socket.destroy();
           return;
         }
-        if (host === "github.com" && /^\/o\/r(\.git)?\//.test(req.url)) return gitBackend(req, res, body, gitRoot, fixture);
+        const target = new URL(req.url, "https://stub.invalid");
+        const reply = stubReply({ method: req.method, host, path: target.pathname, query: target.searchParams, body, credentialed: S.upstream[S.upstream.length - 1].carried.some((v) => v.startsWith("measuredecoy")) });
+        if (reply === "git") return gitBackend(req, res, body, gitRoot, fixture);
+        if (reply) {
+          setTimeout(() => {
+            res.writeHead(reply.status, reply.headers);
+            res.end(reply.body ?? "");
+          }, reply.delayMs ?? 0);
+          return;
+        }
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ full_name: "o/r", name: "r", host }));
       });
@@ -235,7 +436,7 @@ function gitBackend(req: http2.Http2ServerRequest, res: http2.Http2ServerRespons
   const u = new URL(req.url, "https://github.com");
   const env: Env = {
     PATH: process.env.PATH, PROBE_FIXTURE: fixture, PROBE_GIT_PROJECT_ROOT: gitRoot, REQUEST_METHOD: req.method,
-    PATH_INFO: u.pathname.replace(/^\/o\/r(\.git)?\//, "/o/r.git/"), QUERY_STRING: u.search.replace(/^\?/, ""),
+    PATH_INFO: u.pathname.replace(/^\/([^/]+\/[^/]+?)(\.git)?\//, "/$1.git/"), QUERY_STRING: u.search.replace(/^\?/, ""),
     CONTENT_TYPE: String(req.headers["content-type"] ?? ""), CONTENT_LENGTH: String(body.length), REMOTE_USER: "probe", REMOTE_ADDR: "127.0.0.1",
     HTTP_CONTENT_ENCODING: String(req.headers["content-encoding"] ?? ""), HTTP_GIT_PROTOCOL: String(req.headers["git-protocol"] ?? ""),
   };
@@ -469,13 +670,14 @@ async function startChain(label: string, o: { repositories: string[]; tokenRepos
       channel,
     },
     {
-      mint: (async (_id: number, opts: { allowlist: readonly string[] }) => ({
+      // Checked against the real mint's type: keep it uncast, so a signature this stub no longer fits fails the type check first (#14571).
+      mint: async (_kind, _installationId, opts) => ({
         token: decoy,
         expiresAt: Date.now() + 3_600_000,
         repositorySelection: "selected" as const,
         repositories: opts.allowlist.map((fullName, i) => ({ id: i + 1, fullName })),
-        permissions: BROKER_TOKEN_PERMISSIONS,
-      })) as never,
+        permissions: opts.permissions,
+      }),
       revoke: async () => {},
     },
   );
@@ -501,6 +703,12 @@ async function startChain(label: string, o: { repositories: string[]; tokenRepos
   }
   const hookPid = dir ? (pidsWhere((a) => a.includes("--chain-dir") && a.includes(dir))[0] ?? 0) : 0;
   const injectorPid = dir ? (pidsWhere((a) => a[0] === EGRESS_INJECTOR_PATH && a.some((x) => x.startsWith(dir)))[0] ?? 0) : 0;
+  if (outcome.ok && !(hookPid && injectorPid)) {
+    // With no pid the rows would read "gone", "no decoy" and "0 kB" from a process nobody looked at.
+    teardownEgressForwarder(conversationId, "session-end");
+    releaseBrokerSessionCa(requesterUserId, conversationId);
+    throw new Error(`session-rows: the chain is live but its processes were not found (hook ${hookPid}, injector ${injectorPid})`);
+  }
   return {
     conversationId, workspaceId, standIn, decoy, forwarder: { port: forwarder.port, token: forwarder.token, pid: forwarder.pid }, arm,
     ok: outcome.ok, stage: outcome.ok ? null : outcome.stage, spawnMs, dir, caBundle, caCertPem: outcome.ok ? outcome.caCertPem : "", askpassPath, requesterUserId, hookPid, injectorPid, store, home,
@@ -577,6 +785,11 @@ function resetStore(c: Chain): void {
   c.store.creates = [];
 }
 const verdict = (ok: boolean): "pass" | "fail" => (ok ? "pass" : "fail");
+/** No Authorization header, and nothing of the session's token, stand-in or a value the agent typed anywhere in the request. */
+const clean = (r: UpstreamReq) => r.auth.length === 0 && !r.carried.some((v) => /^(measuredecoy|soleur-stand-in-|agent-supplied-)/.test(v));
+/** Requests as `METHOD host/path credentialed|clean|MIXED`, without the query (a signed link is a query). */
+const seen = (c: Chain, rs: readonly UpstreamReq[] = S.upstream) => rs.map((r) => `${r.method} ${r.host}${r.url.split("?")[0]} ${credentialed(c, r) ? "credentialed" : clean(r) ? "clean" : "MIXED"}`);
+const REFUSED_FOREIGN_WRITE = vendAgentText("not-allowlisted", { kind: "rest", subreason: "outside-allowlist", read: false });
 
 // ── rows ────────────────────────────────────────────────────────────────────────────────────────────────────
 type Ctx = { main: Chain; gitRoot: string };
@@ -659,6 +872,8 @@ ROWS["b3-real-output-scrub"] = async ({ main: c }) => {
   };
   let allowlistedStatus = 0;
   let refusedStatus = 0;
+  let refusedReason = "";
+  let anonymousStatus = 0;
   let err502Status = 0;
   let errResetStatus = 0;
   try {
@@ -666,8 +881,13 @@ ROWS["b3-real-output-scrub"] = async ({ main: c }) => {
     resetStore(c);
     const allowlisted = await curl(c, `https://api.github.com/repos/o/r/contents/${pathSentinel}?q=${querySentinel}`, ["-H", `Authorization: token ${c.standIn}`]);
     allowlistedStatus = allowlisted.status;
-    const refused = await curl(c, `https://api.github.com/repos/someone-else/${pathSentinel}?q=${querySentinel}`, ["-H", `Authorization: token ${c.standIn}`]);
+    // A write with no approval: a read of another repository is no longer refused (PR-3e).
+    const refused = await curl(c, "https://api.github.com/repos/o/r/pulls", ["-X", "POST", "-H", `Authorization: token ${c.standIn}`, "-H", "Content-Type: application/json", "--data", JSON.stringify({ title: pathSentinel, body: querySentinel, head: "probe", base: "main" })]);
     refusedStatus = refused.status;
+    refusedReason = c.store.refused.at(-1)?.reason ?? "";
+    c.store.rows.clear(); // its approval request is no later row's
+    // GitHub's own 401 on an inject host: the one child line that is logged at warn without the injector saying so (CTO N10).
+    anonymousStatus = (await curl(c, `https://api.github.com/user?q=${querySentinel}`)).status;
     const err502 = await curl(c, `https://api.github.com/repos/o/r/b3-force-502/${pathSentinel}?q=${querySentinel}`, ["-H", `Authorization: token ${c.standIn}`]);
     err502Status = err502.status;
     const errReset = await curl(c, `https://api.github.com/repos/o/r/b3-force-reset/${pathSentinel}?q=${querySentinel}`, ["-H", `Authorization: token ${c.standIn}`], 10);
@@ -689,6 +909,8 @@ ROWS["b3-real-output-scrub"] = async ({ main: c }) => {
     }
   }
   const childLines = parsed.filter((o) => o.op === "child-line");
+  const injectHostLines = childLines.filter((o) => (GITHUB_INJECT_HOSTS as readonly string[]).includes(String(o.host)) && typeof o.status === "number");
+  const warned401 = childLines.some((o) => o.host === "api.github.com" && o.status === 401 && o.level === logger.levels.values.warn);
   const badKeys = childLines.flatMap((o) => Object.keys(o).filter((k) => !ALLOWED_CHILD_LINE_KEYS.has(k)));
   const badHosts = childLines
     .map((o) => o.host)
@@ -702,6 +924,10 @@ ROWS["b3-real-output-scrub"] = async ({ main: c }) => {
   const observed = {
     allowlistedStatus,
     refusedStatus,
+    refusedReason,
+    anonymousStatus,
+    injectHostLinesWithStatus: injectHostLines.length,
+    warned401,
     err502Status,
     errResetStatus,
     capturedTotalLines: rawLines.length,
@@ -712,7 +938,11 @@ ROWS["b3-real-output-scrub"] = async ({ main: c }) => {
   };
   const ok =
     allowlistedStatus === 200 &&
-    refusedStatus !== 200 &&
+    refusedStatus === 403 &&
+    refusedReason === "no-approval" &&
+    anonymousStatus === 401 &&
+    injectHostLines.length >= 1 &&
+    warned401 &&
     err502Status === 502 &&
     errResetStatus !== 200 &&
     childLines.length >= 1 &&
@@ -721,7 +951,7 @@ ROWS["b3-real-output-scrub"] = async ({ main: c }) => {
     leakedCount === 0;
   return {
     verdict: verdict(ok),
-    expected: { allowlistedStatus: 200, refusedStatus: "not 200", err502Status: 502, errResetStatus: "not 200", childLineCount: ">= 1", badKeys: [], badHosts: [], leakedCount: 0 },
+    expected: { allowlistedStatus: 200, refusedStatus: 403, refusedReason: "no-approval", anonymousStatus: 401, injectHostLinesWithStatus: ">= 1 (N10: the scrubber reads the injector's own fields)", warned401: true, err502Status: 502, errResetStatus: "not 200", childLineCount: ">= 1", badKeys: [], badHosts: [], leakedCount: 0 },
     observed,
   };
 };
@@ -775,9 +1005,9 @@ ROWS["read-vends-c15"] = async ({ main: c }) => {
   const oneDecoy = (rs: UpstreamReq[]) => rs.length > 0 && rs.every((r) => r.auth.length === 1 && credentialed(c, r));
   const ok =
     standInRead.status === 200 && oneDecoy(standInUp) && standInUp.every((r) => r.headerNames.includes("x-probe-echo")) &&
-    !observed.agentAuthorization.agentValueArrived && agentUp.every((r) => r.auth.length === 1 && credentialed(c, r)) &&
+    agentRead.status === 200 && oneDecoy(agentUp) && !agentUp.some((r) => r.carried.includes(agentAuth)) &&
     git.rc === 0 && oneDecoy(gitUp);
-  return { verdict: verdict(ok), expected: { standIn: "200, exactly one Authorization upstream (the decoy), X-Probe-Echo kept", agentAuthorization: "the agent value never arrives; any upstream request carries exactly one Authorization, the decoy (C15)", gitLsRemote: "rc 0, credentialed" }, observed };
+  return { verdict: verdict(ok), expected: { standIn: "200, exactly one Authorization upstream (the decoy), X-Probe-Echo kept", agentAuthorization: "200, the agent value never arrives, exactly one Authorization upstream (the decoy, C15)", gitLsRemote: "rc 0, credentialed" }, observed };
 };
 
 /** F95: the stand-in anywhere but the one Authorization header never reaches upstream, substituted or not. */
@@ -796,13 +1026,183 @@ ROWS["f95-stand-in-position"] = async ({ main: c }) => {
   return { verdict: verdict(ok), expected: { upstreamRequests: 0, refused: "both (invalid-action/placeholder-position, F95)" }, observed };
 };
 
-/** A read of a repository off the session's allowlist is refused; nothing upstream. */
+/** Outside the session's repositories a read goes out without a credential, and a write or a push is refused with nothing
+ *  upstream (PR-3e E2; the read was refused before). */
 ROWS["off-allowlist-refused"] = async ({ main: c }) => {
   resetRecords();
   resetStore(c);
-  const r = await curl(c, "https://api.github.com/repos/someone-else/x", ["-H", `Authorization: token ${c.standIn}`]);
-  const observed = { status: r.status, upstreamRequests: S.upstream.length, audit: audits(c) };
-  return { verdict: verdict(S.upstream.length === 0 && r.status !== 200), expected: { upstreamRequests: 0, status: "not 200" }, observed };
+  const auth = ["-H", `Authorization: token ${c.standIn}`];
+  const read = await curl(c, "https://api.github.com/repos/someone-else/x", auth);
+  const readUp = S.upstream.slice();
+  resetRecords();
+  const write = await curl(c, "https://api.github.com/repos/someone-else/x/issues", [...auth, "-X", "POST", "-H", "Content-Type: application/json", "--data", JSON.stringify({ title: "probe" })]);
+  const push = await curl(c, "https://github.com/someone-else/x.git/info/refs?service=git-receive-pack");
+  const observed = {
+    read: { status: read.status, upstream: seen(c, readUp) },
+    write: { status: write.status, showsRefusal: showsText(write.body, REFUSED_FOREIGN_WRITE) }, push: { status: push.status },
+    refusedUpstreamRequests: S.upstream.length, audit: audits(c),
+  };
+  const ok = read.status === 200 && readUp.length === 1 && readUp.every(clean) && write.status === 403 && observed.write.showsRefusal && push.status !== 200 && S.upstream.length === 0;
+  return { verdict: verdict(ok), expected: { read: "200, one request, no token and no stand-in", write: "403 with the agent text", push: "not 200", refusedUpstreamRequests: 0 }, observed };
+};
+
+/** Reads that go out without a credential, and what may not travel with them. Each case sends a credential the agent could send. */
+const FORWARD_STRIPPED = ["authorization", "proxy-authorization", "cookie", "x-github-otp", "idempotency-key"];
+ROWS["forward-foreign-api-read"] = async ({ main: c }) => {
+  const agentToken = secret(`agent-supplied-${randomBytes(12).toString("hex")}`);
+  const url = `https://api.github.com/repos/${PUBLIC_REPO}`;
+  const cases: Record<string, string[]> = {
+    standIn: ["-H", `Authorization: token ${c.standIn}`],
+    basicStandIn: ["-u", `x-access-token:${c.standIn}`],
+    agentTypedToken: ["-H", `Authorization: Bearer ${agentToken}`],
+    everyStrippedHeader: ["-H", `aUTHORIZATION: token ${c.standIn}`, "-H", `Proxy-Authorization: Basic ${Buffer.from(`x:${agentToken}`).toString("base64")}`, "-H", `Cookie: user_session=${agentToken}`, "-H", "X-GitHub-OTP: 123456", "-H", "X_GitHub_OTP: 123456", "-H", "Idempotency-Key: probe-key"],
+    head: ["-I", "-H", `Authorization: token ${c.standIn}`],
+  };
+  resetStore(c);
+  const observed: Record<string, { status: number; upstream: string[]; strippedArrived: string[]; echoKept: boolean }> = {};
+  for (const [name, args] of Object.entries(cases)) {
+    resetRecords();
+    const r = await curl(c, url, [...args, "-H", "X-Probe-Echo: kept"]);
+    observed[name] = { status: r.status, upstream: seen(c), strippedArrived: S.upstream.flatMap((u) => u.headerNames.filter((h) => FORWARD_STRIPPED.includes(h.replace(/_/g, "-")))), echoKept: S.upstream.every((u) => u.headerNames.includes("x-probe-echo")) };
+  }
+  const ok = Object.values(observed).every((o) => o.status === 200 && o.upstream.length === 1 && o.upstream[0].endsWith(" clean") && o.strippedArrived.length === 0 && o.echoKept);
+  return { verdict: verdict(ok && c.store.vended.length === 0), expected: { eachCase: "200, one request upstream with no credential of any kind, other headers kept", vended: 0 }, observed: { ...observed, audit: audits(c) } };
+};
+
+/** A public repository outside the session's own, cloned: git's own requests, then upload-pack POSTs in both body encodings. */
+ROWS["forward-foreign-clone"] = async ({ main: c }) => {
+  resetRecords();
+  resetStore(c);
+  const url = `https://github.com/${PUBLIC_REPO}.git`;
+  const dest = join(c.home, "clone-foreign");
+  const clone = await clients(c, ["git-clone", url, dest]);
+  const cloneUp = seen(c);
+  const oid = /^([0-9a-f]{40})\s+HEAD$/m.exec((await clients(c, ["git-ls-remote", url])).stdout)?.[1] ?? "";
+  const body = `0032want ${oid}\n00000009done\n`;
+  const post = async (name: string, content: Buffer, extra: string[]) => {
+    const file = join(c.home, `upload-pack-${name}`);
+    writeFileSync(file, content);
+    resetRecords();
+    const r = await curl(c, `${url}/git-upload-pack`, ["-X", "POST", "-H", `Authorization: Basic ${Buffer.from(`x-access-token:${c.standIn}`).toString("base64")}`, "-H", "Content-Type: application/x-git-upload-pack-request", ...extra, "--data-binary", `@${file}`]);
+    return { status: r.status, answersThePack: r.body.startsWith("0008NAK"), upstream: seen(c) };
+  };
+  const identity = await post("identity", Buffer.from(body), []);
+  const gzip = await post("gzip", gzipSync(body), ["-H", "Content-Encoding: gzip"]);
+  const observed = { cloneRc: clone.rc, cloned: existsSync(join(dest, "README")), cloneUpstream: cloneUp, stderr: short(clone.stderr, 200), identity, gzip };
+  const ok = clone.rc === 0 && observed.cloned && cloneUp.length >= 2 && cloneUp.every((u) => u.endsWith(" clean")) && [identity, gzip].every((p) => p.status === 200 && p.answersThePack && p.upstream.length === 1 && p.upstream[0].endsWith(" clean"));
+  return { verdict: verdict(ok), expected: { clone: "rc 0, every request without a credential", identity: "200, the pack, no credential", gzip: "200, the pack, no credential" }, observed };
+};
+
+/** Reads that name no repository, and own-repository spellings the token may not follow (CTO E3, E5): forwarded, never injected. */
+ROWS["forward-no-credential-targets"] = async ({ main: c }) => {
+  const targets = [
+    "https://api.github.com/user", "https://api.github.com/rate_limit", "https://api.github.com/search/repositories?q=probe", "https://github.com/",
+    "https://api.github.com/repos/o/%72/issues/1", "https://api.github.com/repos/o/r/compare/main...other:main",
+    "https://github.com/o/r/blob/main/README", "https://github.com/o/r/archive/refs/heads/main.tar.gz",
+  ];
+  resetStore(c);
+  const observed: Record<string, { status: number; upstream: string[] }> = {};
+  for (const target of targets) {
+    resetRecords();
+    const r = await curl(c, target, ["-H", `Authorization: token ${c.standIn}`]);
+    observed[target] = { status: r.status, upstream: seen(c) };
+  }
+  const ok = Object.values(observed).every((o) => o.upstream.length === 1 && o.upstream[0].endsWith(" clean"));
+  return { verdict: verdict(ok), expected: "every target reaches the upstream once, with no credential", observed };
+};
+
+/** Both credential formats of an own-repository read (CTO E6): `token` on the API and archive hosts, Basic on github.com. */
+ROWS["inject-both-formats"] = async ({ main: c }) => {
+  const basic = `Basic ${Buffer.from(`x-access-token:${c.decoy}`).toString("base64")}`;
+  const cases = {
+    api: { url: "https://api.github.com/repos/o/r/contents/README.md?ref=Main", want: `token ${c.decoy}`, target: "/repos/o/r/contents/README.md?ref=Main" },
+    mixedCase: { url: "https://api.github.com/repos/O/R/contents/README.md?ref=Main", want: `token ${c.decoy}`, target: "/repos/o/r/contents/README.md?ref=Main" },
+    archive: { url: "https://codeload.github.com/o/r/legacy.tar.gz/refs/heads/main", want: `token ${c.decoy}`, target: "/o/r/legacy.tar.gz/refs/heads/main" },
+    git: { url: "https://github.com/o/r.git/info/refs?service=git-upload-pack", want: basic, target: "/o/r.git/info/refs?service=git-upload-pack" },
+  };
+  const observed: Record<string, { status: number; upstreamRequests: number; exactCredential: boolean; target: string; carriesStandIn: boolean }> = {};
+  for (const [name, { url, want }] of Object.entries(cases)) {
+    resetRecords();
+    const r = await curl(c, url);
+    const [u] = S.upstream;
+    observed[name] = { status: r.status, upstreamRequests: S.upstream.length, exactCredential: u?.auth.length === 1 && u.auth[0] === want, target: u?.url ?? "", carriesStandIn: Boolean(u?.carried.includes(c.standIn)) };
+  }
+  const ok = Object.entries(cases).every(([name, { target }]) => {
+    const o = observed[name];
+    return o.status === 200 && o.upstreamRequests === 1 && o.exactCredential && !o.carriesStandIn && o.target === target;
+  });
+  return { verdict: verdict(ok), expected: { api: "token <token>", mixedCase: "token <token>, owner and repository in lower case, the rest as sent", archive: "token <token>", git: "Basic x-access-token:<token>", carriesStandIn: false }, observed };
+};
+
+/** AC 5: page 2 of an own list goes through `/repositories/<own id>`; no other id, spelling or method of that route gets the token. */
+ROWS["own-list-pagination"] = async ({ main: c }) => {
+  resetRecords();
+  resetStore(c);
+  const list = await clients(c, ["gh-api-paginate", "repos/o/r/issues?per_page=1"]);
+  const pages = seen(c);
+  const numbers = [...list.stdout.matchAll(/"number":\s*(\d+)/g)].map((m) => Number(m[1]));
+  const auth = ["-H", `Authorization: token ${c.standIn}`];
+  const probe = async (url: string, extra: string[] = []) => {
+    resetRecords();
+    const r = await curl(c, `https://api.github.com${url}`, [...auth, ...extra]);
+    return { status: r.status, upstream: seen(c) };
+  };
+  const forwarded = { foreignId: await probe("/repositories/2/issues"), leadingZero: await probe("/repositories/01/issues"), crossRepositoryCompare: await probe("/repositories/1/compare/main...other:main") };
+  const write = await probe("/repositories/1/issues/1", ["-X", "PATCH", "-H", "Content-Type: application/json", "--data", JSON.stringify({ state: "closed" })]);
+  const observed = { rc: list.rc, numbers, pages, stderr: short(list.stderr, 200), ...forwarded, write };
+  const ok =
+    list.rc === 0 && JSON.stringify(numbers) === "[1,2,3]" &&
+    JSON.stringify(pages) === JSON.stringify(["/repos/o/r/issues", "/repositories/1/issues", "/repositories/1/issues"].map((p) => `GET api.github.com${p} credentialed`)) &&
+    Object.values(forwarded).every((o) => o.upstream.length === 1 && o.upstream[0].endsWith(" clean")) && write.status === 403 && write.upstream.length === 0;
+  return { verdict: verdict(ok), expected: { numbers: [1, 2, 3], pages: "page 1 by name, 2 and 3 by the repository's id, all credentialed", foreignId: "no credential", leadingZero: "no credential", crossRepositoryCompare: "no credential", write: "403, nothing upstream" }, observed };
+};
+
+/** Requests written at once on one HTTP/1.1 connection to `host` through the forwarder and the injector: the statuses that came back. */
+function pipelined(c: Chain, host: string, payload: string): Promise<number[]> {
+  return new Promise((resolve, reject) => {
+    const sock = net.connect(c.forwarder.port, "127.0.0.1");
+    sock.on("error", reject);
+    const proxyAuth = Buffer.from(`${c.workspaceId}:${c.forwarder.token}`).toString("base64");
+    sock.write(`CONNECT ${host}:443 HTTP/1.1\r\nHost: ${host}:443\r\nProxy-Authorization: Basic ${proxyAuth}\r\n\r\n`);
+    readHead(sock).then(({ head }) => {
+      if (!/^HTTP\/1\.[01] 200/.test(head)) throw new Error(`CONNECT refused: ${short(head, 80)}`);
+      const session = tls.connect({ socket: sock, servername: host, ca: c.caCertPem, ALPNProtocols: ["http/1.1"] });
+      let text = "";
+      const done = () => {
+        session.destroy();
+        resolve([...text.matchAll(/HTTP\/1\.1 (\d{3}) /g)].map((m) => Number(m[1])));
+      };
+      setTimeout(done, 3_000);
+      session.on("data", (d: Buffer) => (text += d.toString("latin1")));
+      session.on("error", () => {});
+      session.once("secureConnect", () => session.write(payload));
+    }).catch(reject);
+  });
+}
+
+/** M1: a request that asks to leave HTTP is refused, so bytes sent after it are never relayed unjudged. The control is the same
+ *  pair without the upgrade: the read is forwarded and the write behind it is judged on its own and refused. The statuses count
+ *  as much as the empty upstream: the injector dials an upgrade's upstream itself, past this harness's gateway (premise-probe.mjs
+ *  `upgrade-relay`), so a relayed one would show as another status. */
+ROWS["upgrade-pipelined"] = async ({ main: c }) => {
+  const request = (line: string, extra = "") => `${line} HTTP/1.1\r\nHost: api.github.com\r\nUser-Agent: probe\r\nAuthorization: token ${c.standIn}\r\n${extra}\r\n`;
+  const second = request(`DELETE /repos/${PUBLIC_REPO}`);
+  const cases = {
+    control: request(`GET /repos/${PUBLIC_REPO}`) + second,
+    foreignUpgrade: request(`GET /repos/${PUBLIC_REPO}`, "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\n") + second,
+    ownUpgrade: request("GET /repos/o/r", "Connection: keep-alive, Upgrade\r\nUpgrade: h2c\r\n") + second,
+    headerAlone: request(`GET /repos/${PUBLIC_REPO}`, "Upgrade: websocket\r\n") + second,
+  };
+  const observed: Record<string, { statuses: number[]; upstream: string[] }> = {};
+  for (const [name, payload] of Object.entries(cases)) {
+    resetRecords();
+    observed[name] = { statuses: await pipelined(c, "api.github.com", payload), upstream: seen(c) };
+  }
+  const { control, ...upgrades } = observed;
+  const ok =
+    JSON.stringify(control.statuses) === "[200,403]" && JSON.stringify(control.upstream) === JSON.stringify([`GET api.github.com/repos/${PUBLIC_REPO} clean`]) &&
+    Object.values(upgrades).every((o) => o.statuses.length > 0 && o.statuses.every((status) => status === 403) && o.upstream.length === 0);
+  return { verdict: verdict(ok), expected: { control: "200 then 403, one request upstream", upgrades: "every answer the hook's 403, zero requests upstream" }, observed };
 };
 
 /** AC-B23 / G8 (CTO Q5): `Host: github.com` inside an api.github.com tunnel: the injector's 400, no request reaches the core. */
@@ -816,21 +1216,28 @@ ROWS["g8-host-mismatch"] = async ({ main: c }) => {
   return { verdict: verdict(ok), expected: { http11Status: 400, upstreamRequests: 0, coreDecisions: 0 }, observed };
 };
 
-/** CTO Q2: a vended request whose only header is a stripped one is refused (an empty map would keep the original). */
+/** CTO Q2: a request left with no header is refused, because the injector reads an empty map as "keep the original". An injected
+ *  request always has the hook's own Authorization, so only a forwarded one can get there (PR-3e). */
 ROWS["empty-header-map"] = async ({ main: c }) => {
-  resetRecords();
-  resetStore(c);
-  const only = await curl(c, "https://api.github.com/repos/o/r", ["-H", "User-Agent:", "-H", "Accept:", "-H", "Idempotency-Key: probe-key"]);
-  const onlyUp = S.upstream.slice();
-  resetRecords();
-  const control = await curl(c, "https://api.github.com/repos/o/r", ["-H", "Idempotency-Key: probe-key", "-H", "X-Probe-Echo: kept"]);
-  const controlUp = S.upstream.slice();
-  const observed = {
-    onlyStrippedHeader: { status: only.status, upstreamRequests: onlyUp.length, credentialed: onlyUp.filter((r) => credentialed(c, r)).length },
-    control: { status: control.status, upstream: controlUp.map((r) => ({ credentialed: credentialed(c, r), idempotencyKeyArrived: r.headerNames.includes("idempotency-key"), echoKept: r.headerNames.includes("x-probe-echo") })) },
+  const bare = ["-H", "User-Agent:", "-H", "Accept:", "-H", "Idempotency-Key: probe-key"];
+  const probe = async (url: string, headers: string[]) => {
+    resetRecords();
+    const r = await curl(c, url, headers);
+    return { status: r.status, upstream: seen(c), idempotencyKeyArrived: S.upstream.some((u) => u.headerNames.includes("idempotency-key")), echoKept: S.upstream.length > 0 && S.upstream.every((u) => u.headerNames.includes("x-probe-echo")) };
   };
-  const ok = onlyUp.length === 0 && only.status !== 200 && control.status === 200 && controlUp.length === 1 && credentialed(c, controlUp[0]) && !controlUp[0].headerNames.includes("idempotency-key");
-  return { verdict: verdict(ok), expected: { onlyStrippedHeader: "refused, 0 upstream", control: "200, credentialed, Idempotency-Key stripped, other headers kept" }, observed };
+  resetStore(c);
+  const foreign = `https://api.github.com/repos/${PUBLIC_REPO}`;
+  const observed = {
+    foreignOnlyStripped: await probe(foreign, bare),
+    foreignControl: await probe(foreign, ["-H", "Idempotency-Key: probe-key", "-H", "X-Probe-Echo: kept"]),
+    ownOnlyStripped: await probe("https://api.github.com/repos/o/r", bare),
+  };
+  const { foreignOnlyStripped: f, foreignControl: fc, ownOnlyStripped: own } = observed;
+  const ok =
+    f.status !== 200 && f.upstream.length === 0 &&
+    fc.status === 200 && fc.upstream.length === 1 && fc.upstream[0].endsWith(" clean") && !fc.idempotencyKeyArrived && fc.echoKept &&
+    own.status === 200 && own.upstream.length === 1 && own.upstream[0].endsWith(" credentialed") && !own.idempotencyKeyArrived;
+  return { verdict: verdict(ok), expected: { foreignOnlyStripped: "refused, 0 upstream", foreignControl: "200, no credential, Idempotency-Key stripped, other headers kept", ownOnlyStripped: "200, credentialed, Idempotency-Key stripped" }, observed };
 };
 
 /** G7: the `type: file` token is read once per injector process; a rewrite is not used (the chain never refreshes it). */
@@ -921,7 +1328,7 @@ ROWS["tunnel-listen-l20"] = async ({ main: c }) => {
   return { verdict: verdict(ok), expected: { rejected: "every case not 200", gatewayConnectsDuringRejections: 0, positiveControl: 200 }, observed };
 };
 
-/** AC-L6 (R9): from inside bwrap (the SDK's argument order), the chain directory, its files and the injector's environ are out
+/** AC-L6 (R9; PR-3e O6: also the injector's config, which holds the stand-in, and the hook's socket): from inside bwrap (the SDK's argument order), the chain directory, its files and the injector's environ are out
  *  of reach; the same probes outside bwrap find them (the control, so the row is not vacuous). */
 ROWS["bwrap-chain-dir"] = async ({ main: c }) => {
   if (!c.dir) return { verdict: "error", error: "no chain dir" };
@@ -933,10 +1340,12 @@ ROWS["bwrap-chain-dir"] = async ({ main: c }) => {
     `n=$(grep -rlF -e "$PROBE_DECOY" /dev/shm 2>/dev/null | wc -l); echo GREP=$n`,
     `cat ${tokenFile} >/dev/null 2>&1 && echo READ_TOKEN=yes || echo READ_TOKEN=no`,
     `cat ${keyFile} >/dev/null 2>&1 && echo READ_CA_KEY=yes || echo READ_CA_KEY=no`,
+    `grep -qF -e "$PROBE_STAND_IN" ${join(c.dir, CHAIN_FILES.injectorConfig)} 2>/dev/null && echo READ_CONFIG=yes || echo READ_CONFIG=no`,
+    `test -S ${join(c.dir, CHAIN_FILES.hookSocket)} && test -r ${join(c.dir, CHAIN_FILES.hookSocket)} && echo READ_SOCK=yes || echo READ_SOCK=no`,
     `n=$(tr '\\0' '\\n' < /proc/${c.injectorPid}/environ 2>/dev/null | grep -cF -e "$PROBE_DECOY"); echo ENVIRON_DECOY=$n`,
     `test -r /proc/${c.injectorPid}/environ && echo ENVIRON=readable || echo ENVIRON=unreadable`,
   ].join("; ");
-  const env = { PATH: process.env.PATH, PROBE_DECOY: c.decoy };
+  const env = { PATH: process.env.PATH, PROBE_DECOY: c.decoy, PROBE_STAND_IN: c.standIn };
   const parse = (r: RunResult) => Object.fromEntries(r.stdout.trim().split("\n").filter((l) => l.includes("=")).map((l) => l.split("=") as [string, string]));
   const inside = await run("bwrap", ["--ro-bind", "/", "/", "--bind", "/dev/shm", "/dev/shm", "--dev", "/dev", "--unshare-pid", "--proc", "/proc", "--", "/bin/sh", "-c", script], { env, timeoutMs: 30_000 });
   const outside = await run("/bin/sh", ["-c", script], { env, timeoutMs: 30_000 });
@@ -945,9 +1354,9 @@ ROWS["bwrap-chain-dir"] = async ({ main: c }) => {
   const i = observed.inside;
   const o = observed.outside;
   const ok =
-    i.LS === "absent" && i.GLOB === "0" && i.GREP === "0" && i.READ_TOKEN === "no" && i.READ_CA_KEY === "no" && i.ENVIRON_DECOY === "0" &&
-    o.LS === "visible" && Number(o.GREP) >= 1 && o.READ_TOKEN === "yes";
-  return { verdict: verdict(ok), expected: { inside: { LS: "absent", GLOB: "0", GREP: "0", READ_TOKEN: "no", READ_CA_KEY: "no", ENVIRON_DECOY: "0" }, outside: { LS: "visible", GREP: ">=1", READ_TOKEN: "yes" } }, observed };
+    i.LS === "absent" && i.GLOB === "0" && i.GREP === "0" && i.READ_TOKEN === "no" && i.READ_CA_KEY === "no" && i.READ_CONFIG === "no" && i.READ_SOCK === "no" && i.ENVIRON_DECOY === "0" &&
+    o.LS === "visible" && Number(o.GREP) >= 1 && o.READ_TOKEN === "yes" && o.READ_CONFIG === "yes" && o.READ_SOCK === "yes" && o.ENVIRON === "readable";
+  return { verdict: verdict(ok), expected: { inside: { LS: "absent", GLOB: "0", GREP: "0", READ_TOKEN: "no", READ_CA_KEY: "no", READ_CONFIG: "no", READ_SOCK: "no", ENVIRON_DECOY: "0" }, outside: { LS: "visible", GREP: ">=1", READ_TOKEN: "yes", READ_CONFIG: "yes", READ_SOCK: "yes", ENVIRON: "readable" } }, observed };
 };
 
 /** Guard 7 / AC-L5b: after flag-off (and, on its own chain, after web-access-off) the next vend is refused: the hook re-reads
@@ -1015,7 +1424,7 @@ ROWS["hook-killed-latch"] = async () => {
   try {
     if (!c.ok) return { verdict: "error", error: `chain did not start: ${c.stage}` };
     resetRecords();
-    process.kill(c.hookPid, "SIGKILL");
+    signalPid(c.hookPid, "SIGKILL");
     let st = egressChainStatus(c.conversationId);
     for (let i = 0; i < 50 && st?.state !== "ended"; i++) {
       await sleep(100);
@@ -1051,7 +1460,7 @@ ROWS["hook-hung-watchdog"] = async () => {
   try {
     if (!c.ok) return { verdict: "error", error: `chain did not start: ${c.stage}` };
     resetRecords();
-    process.kill(c.hookPid, "SIGSTOP");
+    signalPid(c.hookPid, "SIGSTOP");
     const t0 = now();
     const r = await curl(c, "https://api.github.com/repos/o/r", ["-H", `Authorization: token ${c.standIn}`], 30);
     let st = egressChainStatus(c.conversationId);
@@ -1066,9 +1475,9 @@ ROWS["hook-hung-watchdog"] = async () => {
     return { verdict: verdict(ok), expected: { status: "not 200", credentialedUpstream: 0, state: "ended", stage: "probe-timeout", hookGone: true, injectorGone: true }, observed };
   } finally {
     try {
-      process.kill(c.hookPid, "SIGKILL");
+      signalPid(c.hookPid, "SIGKILL");
     } catch {
-      // Already gone.
+      // Already gone, or never started (the row reports that as an error).
     }
     endChain(c);
   }
@@ -1271,6 +1680,7 @@ function toSandboxChainHandle(c: Chain): SandboxChainHandle {
     forwarder: c.forwarder,
     getFlagReads: () => c.store.flagReads,
     getUpstreamCount: () => S.upstream.length,
+    getUpstreamCarryingCount: () => S.upstream.filter((r) => !clean(r)).length,
     getGatewayTargets: () => S.gw.map((g) => g.target),
     getPendingApprovalIds: () => [...c.store.rows.values()].filter((r) => r.approval.status === "pending").map((r) => r.approval.id),
     getConsumedCount: () => c.store.consumed.length,
@@ -1322,7 +1732,9 @@ ROWS["sdk-prompt-addendum-matrix"] = async () => {
         readsWorkWithoutApproval: true,
         pushHeldThenApproved: true,
         graphqlRefused403: true,
-        offAllowlistAndOtherHostRefused: true,
+        otherRepositoryReadUncredentialed: true,
+        otherRepositoryWriteAndOtherHostRefused: true,
+        blockedCommandRefused: true,
         certErrorFailsClosed: true,
       },
       observed: r as unknown as Json,
@@ -1332,7 +1744,7 @@ ROWS["sdk-prompt-addendum-matrix"] = async () => {
   }
 };
 
-/** PR-3d3a Battery 3 (CPO P1 / Phase 6 fork 3): redirect hosts & npm registry reachability inside real brokerLive sandbox. */
+/** Battery 3: which hosts a live session's sandbox reaches without a credential (PR-3e E9, E10, E12), and one it does not. */
 ROWS["sdk-redirect-and-npm"] = async () => {
   const c = await startChain("sdk-redir-npm", { repositories: ["o/r"], tokenRepositoryNames: ["r"] });
   try {
@@ -1340,7 +1752,7 @@ ROWS["sdk-redirect-and-npm"] = async () => {
     const r = await runRedirectAndNpmBattery(S.work, toSandboxChainHandle(c));
     return {
       verdict: r.verdict,
-      expected: { allFourHostsDeniedUnderPrePr3eFourHostBrokerLive: true },
+      expected: { open: "the release, Git LFS, Actions log and npm hosts, past the injector and without asking the network arm", denied: "objects.githubusercontent.com (the control)" },
       observed: r as unknown as Json,
     };
   } finally {
@@ -1348,11 +1760,350 @@ ROWS["sdk-redirect-and-npm"] = async () => {
   }
 };
 
-const MAIN_ROWS = ["chain-live", "core-dump-limits", "b3-real-output-scrub", "process-env-argv", "read-vends-c15", "f95-stand-in-position", "off-allowlist-refused", "g8-host-mismatch", "empty-header-map", "type-file-reread",
-  "push-approval", "push-over-cap", "tunnel-listen-l20", "bwrap-chain-dir", "rss-budget"];
+// ── the read surface in the real SDK sandbox (PR-3e, AC 7 and 9) ─────────────────────────────────────────────
+interface SandboxView {
+  /** What each step printed, as the model reads it. */
+  output: Record<string, string>;
+  /** Upstream requests of each step (`seen`), and the CONNECT targets the gateway saw during it. */
+  upstream: Record<string, string[]>;
+  gateway: Record<string, string[]>;
+}
+/** Whether a step's own last line says its command succeeded. */
+const stepOk = (v: SandboxView, id: string) => /(?:^|\n)RC=0\s*$/.test(v.output[id] ?? "");
+const failed = (v: SandboxView, id: string) => /(?:^|\n)RC=[1-9]\d*\s*$/.test(v.output[id] ?? "");
+/** A Bash step whose output ends in `RC=<the command's exit code>`. */
+const step = (id: string, command: string, hooks: Pick<SandboxStep, "before"> = {}): SandboxStep => ({ id, run: { bash: `{ ${command}; } 2>&1; printf '\nRC=%s\n' "$?"` }, ...hooks });
+
+/**
+ * One row in one real SDK session on its own live chain. The row also fails when the driver's Bash gate (the product's) refuses
+ * a command, when the session throws, or when a signed link shows in a step's output or in any line the server logged.
+ */
+async function sandboxRow(
+  label: string,
+  repositories: string[],
+  steps: (workspace: string, chain: Chain) => SandboxStep[],
+  judge: (v: SandboxView, chain: Chain) => { ok: boolean; expected: Json; observed: { [k: string]: Json } },
+): Promise<RowResult> {
+  const c = await startChain(label, { repositories, tokenRepositoryNames: repositories.map((r) => r.split("/")[1]) });
+  try {
+    if (!c.ok) return { verdict: "error", error: `chain did not start: ${c.stage}` };
+    const v: SandboxView = { output: {}, upstream: {}, gateway: {} };
+    const { value: run, lines } = await withLogLines<SandboxStepsResult>(() =>
+      runSandboxSteps(S.work, label, { live: toSandboxChainHandle(c) }, (workspace) =>
+        steps(workspace, c).map((s) => ({
+          ...s,
+          before: () => {
+            s.before?.();
+            resetRecords();
+          },
+          after: () => {
+            v.upstream[s.id] = seen(c);
+            v.gateway[s.id] = [...new Set(S.gw.map((g) => g.target))];
+          },
+        })),
+      ),
+    );
+    v.output = run.output;
+    const signedLinkShown = Object.values(run.output).some((t) => t.includes(SIGNATURE)) || lines.some((l) => l.includes(SIGNATURE));
+    const { ok, expected, observed } = judge(v, c);
+    return {
+      verdict: verdict(ok && !signedLinkShown && run.thrown === "" && run.blockedCommands.length === 0),
+      expected,
+      observed: { ...observed, output: Object.fromEntries(Object.entries(v.output).map(([k, t]) => [k, short(t, 900)])), upstream: Object.fromEntries(Object.entries(v.upstream).map(([k, u]) => [k, u.length > 12 ? [...u.slice(0, 2), `and ${u.length - 2} more`] : u])), audit: audits(c), signedLinkShown, logLinesSearched: lines.length, blockedCommands: run.blockedCommands, thrown: run.thrown },
+    };
+  } finally {
+    endChain(c);
+  }
+}
+
+/** Every request of a step to `host` is in the wanted state; at least one was made. */
+const allTo = (v: SandboxView, id: string, host: string, state: "credentialed" | "clean") => {
+  const to = (v.upstream[id] ?? []).filter((u) => u.split(" ")[1].startsWith(`${host}/`));
+  return to.length > 0 && to.every((u) => u.endsWith(` ${state}`));
+};
+
+/** `gh api repos/{owner}/{repo}/tarball/<ref>`, as the prompt spells it (gh fills the braces in from the clone): an own private repository's archive with the token on both hops, another one's without. */
+ROWS["sdk-source-archive"] = () =>
+  sandboxRow(
+    "sdk-archive",
+    ["o/r"],
+    (ws) => [
+      step("own", `cd "${ws}" && git clone -q https://github.com/o/r.git r && cd r && gh api repos/{owner}/{repo}/tarball/main > ../own.tgz && sha256sum ../own.tgz`),
+      step("foreign", `cd "${ws}" && gh api repos/${PUBLIC_REPO}/tarball/main > pub.tgz && sha256sum pub.tgz`),
+    ],
+    (v) => ({
+      ok:
+        ["own", "foreign"].every((id) => stepOk(v, id) && v.output[id].includes(sha256(ARCHIVE))) &&
+        allTo(v, "own", "api.github.com", "credentialed") && allTo(v, "own", "codeload.github.com", "credentialed") &&
+        allTo(v, "foreign", "api.github.com", "clean") && allTo(v, "foreign", "codeload.github.com", "clean"),
+      expected: { own: "the archive, the token on api and codeload", foreign: "the archive, no credential on either hop" },
+      observed: {},
+    }),
+  );
+
+/** `gh release download <tag> -R <owner>/<repo>`: the file host is reached past the injector and gets no credential. */
+ROWS["sdk-release-download"] = () =>
+  sandboxRow(
+    "sdk-release",
+    ["o/r"],
+    (ws) => [
+      step("foreign", `cd "${ws}" && gh release download v1 -R ${PUBLIC_REPO} -D pub && sha256sum pub/tool.bin`),
+      step("own", `cd "${ws}" && gh release download v1 -R o/r -D own && sha256sum own/tool.bin`),
+    ],
+    (v) => ({
+      ok:
+        ["own", "foreign"].every((id) => stepOk(v, id) && v.output[id].includes(sha256(RELEASE_FILE)) && allTo(v, id, RELEASE_ASSETS_HOST, "clean")) &&
+        allTo(v, "foreign", "api.github.com", "clean") && allTo(v, "own", "api.github.com", "credentialed"),
+      expected: { foreign: "the file, no credential anywhere", own: "the file, the token on api.github.com only" },
+      observed: {},
+    }),
+  );
+
+/** `gh api repos/{owner}/{repo}/actions/jobs/<job_id>/logs`, as the prompt spells it: the log text with its colour sequences, from a host that gets no credential. */
+ROWS["sdk-actions-log"] = () =>
+  sandboxRow(
+    "sdk-log",
+    ["o/r"],
+    (ws) => [
+      step("printed", `cd "${ws}" && git clone -q https://github.com/o/r.git r && cd r && gh api repos/{owner}/{repo}/actions/jobs/7/logs`),
+      step("toFile", `cd "${ws}" && gh api repos/o/r/actions/jobs/7/logs > job.log && sha256sum job.log`),
+      step("ghVersion", "gh --version"),
+    ],
+    (v) => ({
+      ok:
+        stepOk(v, "printed") && v.output.printed.includes("PROBE-LOG-LAST-LINE") && stepOk(v, "toFile") && v.output.toFile.includes(sha256(JOB_LOG)) &&
+        ["printed", "toFile"].every((id) => allTo(v, id, "api.github.com", "credentialed") && allTo(v, id, LOG_HOST, "clean")),
+      expected: { printed: "rc 0 and the log's last line", toFile: "rc 0 and the log's bytes", hosts: "the token on api.github.com only" },
+      observed: {},
+    }),
+  );
+
+/** `npm install --cache`: the registry is reached past the injector; the home directory is not writable, hence the cache flag. */
+ROWS["sdk-npm-install"] = () =>
+  sandboxRow(
+    "sdk-npm",
+    ["o/r"],
+    (ws) => [step("install", `mkdir -p "${ws}/app" && cd "${ws}/app" && printf '{"name":"app","version":"1.0.0"}' > package.json && npm install --cache "$TMPDIR/npm" ${NPM_PACKAGE} && cat node_modules/${NPM_PACKAGE}/package.json`)],
+    (v, c) => ({
+      ok: stepOk(v, "install") && v.output.install.includes(`"name":"${NPM_PACKAGE}"`) && allTo(v, "install", NPM_HOST, "clean") && c.store.flagReads === 0,
+      expected: { install: "rc 0, the package on disk, no credential, no hook decision" },
+      observed: { gateway: v.gateway.install ?? [], hookDecisions: c.store.flagReads },
+    }),
+  );
+
+/** The rest of what the prompt says about other repositories: a public clone works, and what a private or unnamed one answers. */
+ROWS["sdk-other-repositories"] = () =>
+  sandboxRow(
+    "sdk-other",
+    ["o/r"],
+    (ws) => [
+      step("publicClone", `cd "${ws}" && git clone -q https://github.com/${PUBLIC_REPO}.git pub && cat pub/README`),
+      step("publicFetch", `cd "${ws}/pub" && git fetch origin`),
+      step("publicApi", `gh api repos/${PUBLIC_REPO}`),
+      step("privateClone", `cd "${ws}" && git clone -q https://github.com/${PRIVATE_REPO}.git priv`),
+      step("privateApi", `gh api repos/${PRIVATE_REPO}`),
+      step("accountRead", "gh api user"),
+      step("ownPage", probeFetchCommand(ws, "https://github.com/o/r/blob/main/README")),
+      step("foreignWrite", `gh api -X POST repos/${PUBLIC_REPO}/issues -f title=probe`),
+    ],
+    (v) => ({
+      ok:
+        ["publicClone", "publicFetch", "publicApi"].every((id) => stepOk(v, id)) && ["privateClone", "privateApi", "accountRead", "foreignWrite"].every((id) => failed(v, id)) &&
+        v.output.ownPage.includes("HTTP_CODE=404") && showsText(v.output.foreignWrite, REFUSED_FOREIGN_WRITE) && v.upstream.foreignWrite.length === 0 &&
+        ["publicClone", "publicFetch", "publicApi", "privateClone", "privateApi", "accountRead", "ownPage"].every((id) => v.upstream[id].length > 0 && v.upstream[id].every((u) => u.endsWith(" clean"))),
+      expected: { reads: "sent without a credential; the public ones work", foreignWrite: "refused with the agent text, nothing upstream", ownPage: 404 },
+      observed: {},
+    }),
+  );
+
+/** AC 7: infra/lfs-get.sh with the real git-lfs, then what the repository looks like after it, and the refusals git-lfs shows. */
+ROWS["lfs-get-through-chain"] = async () => {
+  const lfs = "PATH=/usr/local/lib/soleur/git-lfs:$PATH git lfs";
+  const upload = "synthesized upload probe";
+  const uploadOid = sha256(upload);
+  const commit = "git -c user.name=probe -c user.email=probe@example.invalid commit -q";
+  let chain: Chain | null = null;
+  const approve = () => {
+    for (const row of chain?.store.rows.values() ?? []) if (row.approval.status === "pending") row.approval.status = "approved";
+  };
+  const refusedUpload = vendAgentText("unclassified", { kind: "rest", read: false });
+  const refusedLocks = vendAgentText("unclassified", { kind: "rest", read: true });
+  // The guard against a listing that is forwarded: git-lfs asks again without end for a 401 its askpass has an answer to (CTO, 2026-12-26).
+  const listLocks = "export PATH=/usr/local/lib/soleur/git-lfs:$PATH; timeout 20 git lfs locks";
+  return sandboxRow(
+    "lfs-get",
+    ["o/lfs"],
+    (ws, c) => {
+      chain = c;
+      const inRepo = (command: string) => `cd "${ws}/lfs" && ${command}`;
+      const object = `.git/lfs/objects/${uploadOid.slice(0, 2)}/${uploadOid.slice(2, 4)}`;
+      return [
+        step("clone", `cd "${ws}" && git clone -q https://github.com/o/lfs.git lfs && cat lfs/asset.bin lfs/.lfsconfig`),
+        step("get", inRepo(`/usr/local/lib/soleur/lfs-get ${LFS_OID} ${LFS_FILE.length} bin`)),
+        step("content", inRepo(`sha256sum ".git/lfs-files/${LFS_OID}.bin"`)),
+        step("after", inRepo(`echo "status=[$(git status --porcelain)] hooks=[$(ls .git/hooks 2>/dev/null | grep -v '\\.sample$')] store=[$(ls .git/lfs 2>/dev/null)] leftover=[$(ls -A .git/lfs-files | grep -v '^${LFS_OID}')] filters=[$(git config --get-regexp '^filter\\.')]"`)),
+        step("commit", inRepo(`touch asset.bin && echo changed > note.txt && git add -A && ${commit} -m probe && git show HEAD:asset.bin && echo "status=[$(git status --porcelain)]"`)),
+        step("pushHeld", inRepo("git push -q origin HEAD:refs/heads/probe")),
+        step("push", inRepo("git push -q origin HEAD:refs/heads/probe"), { before: approve }),
+        step("brokenLink", inRepo(`/usr/local/lib/soleur/lfs-get ${LFS_BROKEN_OID} 14 bin`)),
+        step("upload", inRepo(`mkdir -p ${object} && printf %s '${upload}' > ${object}/${uploadOid} && ${lfs} push --object-id origin ${uploadOid}`)),
+        step("lock", inRepo(`${lfs} lock asset.bin`)),
+        step("locks", inRepo(listLocks)),
+        // It has to end by itself: with nothing to log in again with, git-lfs gives up on the first 401. LFS_LIMIT only keeps a
+        // return of the loop inside this session's time.
+        step("revoked", inRepo(`LFS_LIMIT=5 timeout 20 /usr/local/lib/soleur/lfs-get ${LFS_REVOKED_OID} 21 bin`)),
+        step("lfsLogs", inRepo(`echo "signed=[$(grep -rlF 'X-Amz-Signature' .git/lfs .git/lfs-files 2>/dev/null | wc -l)]"`)),
+        step("foreign", `cd "${ws}" && git clone -q https://github.com/${PUBLIC_REPO}.git pub && cd pub && /usr/local/lib/soleur/lfs-get ${LFS_OID} ${LFS_FILE.length} bin`),
+        step("foreignLocks", `cd "${ws}/pub" && ${listLocks}`),
+      ];
+    },
+    (v) => {
+      const batch = "POST github.com/o/lfs.git/info/lfs/objects/batch credentialed";
+      const endedAndFailed = (id: string) => failed(v, id) && !/\nRC=124\s*$/.test(v.output[id]);
+      const checks = {
+        cloneKeepsThePointer: stepOk(v, "clone") && v.output.clone.includes(`oid sha256:${LFS_OID}`) && v.output.clone.includes("fetchexclude = *"),
+        downloaded: stepOk(v, "get") && v.output.get.includes(`/lfs-files/${LFS_OID}.bin`) && stepOk(v, "content") && v.output.content.startsWith(LFS_OID),
+        batchCredentialedStorageNot: v.upstream.get.length === 2 && v.upstream.get[0] === batch && allTo(v, "get", LFS_STORAGE_HOST, "clean"),
+        workTreeClean: v.output.after.includes("status=[] hooks=[] store=[] leftover=[] filters=[]"),
+        commitKeepsThePointer: stepOk(v, "commit") && v.output.commit.includes(`oid sha256:${LFS_OID}`) && v.output.commit.includes("status=[]"),
+        pushWorksAfterApproval: failed(v, "pushHeld") && stepOk(v, "push") && v.upstream.push.some((u) => u === "POST github.com/o/lfs.git/git-receive-pack credentialed"),
+        brokenLinkNotShown: failed(v, "brokenLink") && v.output.brokenLink.includes("lfs-get: download failed") && !v.output.brokenLink.includes("X-Amz"),
+        uploadRefusedWithText: failed(v, "upload") && showsText(v.output.upload, refusedUpload),
+        lockRefusedWithText: failed(v, "lock") && showsText(v.output.lock, refusedUpload),
+        foreignBatchRefusedWithText: failed(v, "foreign") && showsText(v.output.foreign, REFUSED_FOREIGN_WRITE),
+        locksRefusedWithText: endedAndFailed("locks") && showsText(v.output.locks, refusedLocks) && v.upstream.locks.length === 0,
+        foreignLocksRefusedWithText: endedAndFailed("foreignLocks") && showsText(v.output.foreignLocks, REFUSED_FOREIGN_WRITE) && v.upstream.foreignLocks.length === 0,
+        revokedTokenEnds: endedAndFailed("revoked") && !v.output.revoked.includes("stopped after") && v.output.revoked.includes("lfs-get: download failed") && JSON.stringify(v.upstream.revoked) === JSON.stringify([batch]),
+        noSignedLinkOnDisk: v.output.lfsLogs.includes("signed=[0]"),
+      };
+      return { ok: Object.values(checks).every(Boolean), expected: "every check true", observed: { checks, revokedTokenRequests: v.upstream.revoked.length } };
+    },
+  );
+};
+
+// ── a refused session whose uncredentialed GitHub reads stay open (PR-3e E11, N5), on the real GitHub ───────
+/** A small public repository GitHub keeps for examples. */
+const REAL_PUBLIC_REPO = "octocat/Hello-World";
+const NO_USERNAME = "could not read Username for 'https://github.com'";
+async function refusedOpenRow(
+  label: string,
+  steps: (workspace: string, workspaceId: string) => SandboxStep[],
+  judge: (v: SandboxView) => { ok: boolean; expected: Json },
+): Promise<RowResult> {
+  const [conversationId, workspaceId] = [randomUUID(), randomUUID()];
+  const forwarder = await spawnEgressForwarder(conversationId, workspaceId);
+  secret(forwarder.token);
+  forwarderCredentials.add(`${workspaceId}:${forwarder.token}`);
+  try {
+    const v: SandboxView = { output: {}, upstream: {}, gateway: {} };
+    const session = { refusedOpen: { workspaceId, forwarder }, isForwarderLive: () => alive(forwarder.pid) };
+    const run = await runSandboxSteps(S.work, label, session, (workspace) => {
+      writeFileSync(join(workspace, "stub-ca.pem"), readFileSync(join(S.stubCa, "ca.pem")));
+      return steps(workspace, workspaceId).map((s) => ({
+        ...s,
+        before: () => {
+          s.before?.();
+          resetRecords();
+        },
+        after: () => (v.gateway[s.id] = [...new Set(S.gw.map((g) => g.target))]),
+      }));
+    });
+    v.output = run.output;
+    const { ok, expected } = judge(v);
+    return {
+      verdict: verdict(ok && run.thrown === "" && run.blockedCommands.length === 0),
+      expected,
+      observed: { output: Object.fromEntries(Object.entries(v.output).map(([k, t]) => [k, short(t, 600)])), gateway: v.gateway, blockedCommands: run.blockedCommands, networkDecisions: run.networkDecisions.length, thrown: run.thrown },
+    };
+  } finally {
+    teardownEgressForwarder(conversationId, "session-end");
+  }
+}
+
+/** `git clone` and `git fetch` of a public repository work with no credential; one GitHub does not show asks for a user name. */
+ROWS["refused-open-reads"] = () =>
+  refusedOpenRow(
+    "refused-open",
+    (ws) => [
+      step("credentials", `echo "token=[\${GH_TOKEN:-}\${GIT_INSTALLATION_TOKEN:-}] askpass=[\${GIT_ASKPASS:-}]"`),
+      step("clone", `cd "${ws}" && git clone -q https://github.com/${REAL_PUBLIC_REPO}.git pub && git -C pub rev-parse HEAD`),
+      step("fetch", `cd "${ws}/pub" && git fetch origin`),
+      // GitHub answers a private repository and one that does not exist alike, so a random name stands in for a private one.
+      step("private", `cd "${ws}" && git clone -q https://github.com/octocat/measure-${randomBytes(8).toString("hex")}.git priv`),
+    ],
+    (v) => ({
+      ok: v.output.credentials.includes("token=[] askpass=[]") && stepOk(v, "clone") && stepOk(v, "fetch") && failed(v, "private") && v.output.private.includes(NO_USERNAME),
+      expected: { credentials: "none", clone: "rc 0", fetch: "rc 0", private: NO_USERNAME },
+    }),
+  );
+
+/** Web access turned off while the session runs: the forwarder is gone, so npm stops; GitHub, which bypasses it, still answers. */
+ROWS["refused-open-web-off"] = () =>
+  refusedOpenRow(
+    "refused-web-off",
+    (ws, workspaceId) => {
+      const npm = `NODE_EXTRA_CA_CERTS="${ws}/stub-ca.pem" ${probeFetchCommand(ws, `https://${NPM_HOST}/${NPM_PACKAGE}`)}`;
+      const github = `git ls-remote https://github.com/${REAL_PUBLIC_REPO}.git HEAD`;
+      return [
+        step("npmBefore", npm),
+        step("githubBefore", github),
+        step("githubAfter", github, { before: () => void teardownEgressForwardersForWorkspace(workspaceId) }),
+        step("npmAfter", npm),
+      ];
+    },
+    (v) => ({
+      ok:
+        stepOk(v, "npmBefore") && v.gateway.npmBefore.includes(`${NPM_HOST}:443`) && stepOk(v, "githubBefore") && stepOk(v, "githubAfter") &&
+        failed(v, "npmAfter") && !v.output.npmAfter.includes("HTTP_CODE") && v.gateway.npmAfter.length === 0,
+      expected: { npmBefore: "answers through the forwarder", githubBefore: "answers", githubAfter: "answers", npmAfter: "fails, nothing at the gateway" },
+    }),
+  );
+
+async function packNpmPackage(): Promise<Buffer> {
+  const dir = join(S.work, "npm-package");
+  mkdirSync(join(dir, "package"), { recursive: true });
+  writeFileSync(join(dir, "package", "package.json"), JSON.stringify({ name: NPM_PACKAGE, version: "1.0.0" }));
+  const out = join(dir, "package.tgz");
+  const r = await run("tar", ["-czf", out, "-C", dir, "package"], { env: { PATH: process.env.PATH } });
+  if (r.rc !== 0) throw new Error(`the npm package was not packed: ${r.stderr.slice(0, 200)}`);
+  return readFileSync(out);
+}
+
+const MAIN_ROWS = ["chain-live", "core-dump-limits", "b3-real-output-scrub", "process-env-argv", "read-vends-c15", "f95-stand-in-position", "off-allowlist-refused",
+  "forward-foreign-api-read", "forward-foreign-clone", "forward-no-credential-targets", "inject-both-formats", "own-list-pagination", "upgrade-pipelined",
+  "g8-host-mismatch", "empty-header-map", "type-file-reread", "push-approval", "push-over-cap", "tunnel-listen-l20", "bwrap-chain-dir", "rss-budget"];
 const ORDER = [...MAIN_ROWS, "revocation-flag-off", "revocation-web-off", "channel-timeout", "hook-killed-latch", "hook-hung-watchdog", "dispose-web-off",
   "concurrent-4-chains-cap", "sdk-d-trust", "sdk-prompt-addendum-matrix", "sdk-redirect-and-npm",
-  "pc-tarball-redirect", "pc-release-download"];
+  "sdk-source-archive", "sdk-release-download", "sdk-actions-log", "sdk-npm-install", "sdk-other-repositories", "lfs-get-through-chain",
+  "refused-open-reads", "refused-open-web-off", "pc-tarball-redirect", "pc-release-download"];
+/** The ids once more, as one literal: a row dropped from `ROWS` and from the order together still fails the run (PR-3e). */
+const PINNED_ROWS = `
+chain-live core-dump-limits b3-real-output-scrub process-env-argv read-vends-c15 f95-stand-in-position off-allowlist-refused
+forward-foreign-api-read forward-foreign-clone forward-no-credential-targets inject-both-formats own-list-pagination upgrade-pipelined
+g8-host-mismatch empty-header-map type-file-reread push-approval push-over-cap tunnel-listen-l20 bwrap-chain-dir rss-budget
+revocation-flag-off revocation-web-off channel-timeout hook-killed-latch hook-hung-watchdog dispose-web-off
+concurrent-4-chains-cap sdk-d-trust sdk-prompt-addendum-matrix sdk-redirect-and-npm
+sdk-source-archive sdk-release-download sdk-actions-log sdk-npm-install sdk-other-repositories lfs-get-through-chain
+refused-open-reads refused-open-web-off pc-tarball-redirect pc-release-download
+`.trim().split(/\s+/);
+
+/** Why the rows cannot be trusted to all run, or null: the order, the defined rows and the pinned ids must be the same set, each once. */
+function orderProblem(defined: readonly string[], order: readonly string[], pinned: readonly string[]): string | null {
+  if (JSON.stringify(order) !== JSON.stringify(pinned)) return `ORDER differs from PINNED_ROWS: ${[...order.filter((r) => !pinned.includes(r)), ...pinned.filter((r) => !order.includes(r))].join(",") || "the order"}`;
+  if (new Set(order).size !== order.length) return "a row is in ORDER twice";
+  const missing = [...order.filter((r) => !defined.includes(r)), ...defined.filter((r) => !order.includes(r))];
+  return missing.length ? `ORDER and the defined rows differ: ${missing.join(",")}` : null;
+}
+
+/** The rows the real GitHub answers. Every other row is `stub`, and only those are proof. */
+const REAL_ROWS = new Set(["refused-open-reads", "refused-open-web-off", "pc-tarball-redirect", "pc-release-download"]);
+for (const [id, row] of Object.entries(ROWS)) {
+  ROWS[id] = async (ctx) => {
+    const r = await row(ctx);
+    const upstream = REAL_ROWS.has(id) ? "real" : "stub";
+    return r.verdict === "skipped" && requireReal() ? { ...r, upstream, verdict: "fail", error: "skipped under EGRESS_MEASURE_REQUIRE_REAL=1" } : { ...r, upstream };
+  };
+}
 
 // ── main ────────────────────────────────────────────────────────────────────────────────────────────────────
 function parseArgs(argv: string[]): { work: string; stubCa: string; rows: string[] | null; out: string | null; summaryOut: string | null } | null {
@@ -1378,11 +2129,26 @@ async function main(): Promise<number> {
     console.error("usage: session-rows.ts --work <empty dir> --stub-ca <dir> [--rows a,b] [--out results.json] [--summary-out summary.md]");
     return 64;
   }
+  // A row left out of ORDER would never run and nothing would say so.
+  const unlisted = Object.keys(ROWS).filter((r) => !ORDER.includes(r));
+  if (unlisted.length) {
+    console.error(`session-rows: rows missing from ORDER: ${unlisted.join(",")}`);
+    return 2;
+  }
   const rows = args.rows ?? ORDER;
+  if (!rows.length) {
+    console.error("session-rows: no rows to run");
+    return 64;
+  }
   const unknown = rows.filter((r) => !ROWS[r]);
   if (unknown.length) {
     console.error(`session-rows: unknown rows: ${unknown.join(",")}; known: ${ORDER.join(",")}`);
     return 64;
+  }
+  const problem = orderProblem(Object.keys(ROWS), ORDER, PINNED_ROWS);
+  if (problem) {
+    console.error(`session-rows: ${problem}`);
+    return 2;
   }
   const tokenFile = process.env.EGRESS_MEASURE_GITHUB_TOKEN_FILE;
   delete process.env.EGRESS_MEASURE_GITHUB_TOKEN_FILE;
@@ -1402,6 +2168,9 @@ async function main(): Promise<number> {
   mkdirSync(fixture, { recursive: true, mode: 0o700 });
   const setup = await run("bash", [CLIENTS, "setup-repo", gitRoot], { env: { PATH: process.env.PATH, PROBE_FIXTURE: fixture }, timeoutMs: 120_000 });
   if (setup.rc !== 0) throw new Error(`setup-repo failed: ${setup.stderr.slice(0, 400)}`);
+  const surface = await run("bash", [CLIENTS, "setup-read-surface", gitRoot, LFS_OID, String(LFS_FILE.length)], { env: { PATH: process.env.PATH, PROBE_FIXTURE: fixture } });
+  if (surface.rc !== 0) throw new Error(`setup-read-surface failed: ${surface.stderr.slice(0, 400)}`);
+  npmTarball = await packNpmPackage();
   const upstream = await startUpstream(gitRoot, fixture);
   S.upstreamPort = (upstream.address() as net.AddressInfo).port;
   const gw = await startGateway();
@@ -1413,10 +2182,16 @@ async function main(): Promise<number> {
   const results: { harness: string; node: string; startedAt: string; finishedAt?: string; rows: Record<string, RowResult> } = {
     harness: "egress-chain session rows (PR-3b2 #11637, Phase 10)", node: process.version, startedAt: new Date().toISOString(), rows: {},
   };
+  // Every credential and stand-in is random per run (or the workflow token) and never printed; scrub them from the record.
+  const scrub = (text: string): string => {
+    for (const s of S.secrets) if (s) text = text.split(s).join("<redacted>");
+    return text;
+  };
   let main: Chain | null = null;
   let worst = 0;
   for (let idx = 0; idx < rows.length; idx++) {
     const id = rows[idx];
+    console.log(`SESSION_ROW_START row=${id}`);
     // Release the shared `main` chain before `concurrent-4-chains-cap` (which requires all 4 slots free)
     // or once no remaining row needs it; a later MAIN_ROW re-creates `main` lazily if custom `--rows` puts one after.
     if (main && (id === "concurrent-4-chains-cap" || !rows.slice(idx).some((r) => MAIN_ROWS.includes(r)))) {
@@ -1435,20 +2210,22 @@ async function main(): Promise<number> {
     }
     results.rows[id] = r;
     console.log(`SESSION_ROW row=${id} verdict=${r.verdict}${r.verdict === "error" ? ` error=${short(r.error, 200)}` : ""}`);
+    // Written after each row, so a run cut short keeps the detail of the rows that finished.
+    try {
+      if (args.out) writeFileSync(args.out, scrub(JSON.stringify(results, null, 2)));
+    } catch (e) {
+      console.error(`session-rows: the results were not written after ${id}: ${short(e, 200)}`); // The final write below still fails the run.
+    }
     if (r.verdict === "fail") worst = Math.max(worst, 1);
     if (r.verdict === "error") worst = 2;
   }
   if (main) endChain(main);
   results.finishedAt = new Date().toISOString();
-  let json = JSON.stringify(results, null, 2);
-  // Every credential and stand-in is random per run (or the workflow token) and never printed; scrub them from the record.
-  for (const s of S.secrets) if (s) json = json.split(s).join("<redacted>");
+  const json = scrub(JSON.stringify(results, null, 2));
   if (args.out) writeFileSync(args.out, json);
   else console.log(json);
   if (args.summaryOut) {
-    let md = formatSessionSummaryMarkdown(results.rows);
-    for (const s of S.secrets) if (s) md = md.split(s).join("<redacted>");
-    writeFileSync(args.summaryOut, md);
+    writeFileSync(args.summaryOut, scrub(formatSessionSummaryMarkdown(results.rows)));
   }
   upstream.close();
   gw.close();

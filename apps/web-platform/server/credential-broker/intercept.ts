@@ -3,7 +3,8 @@
  * ADR-325 Decision 1; plan item 1). One core for every carrier: an adapter turns its carrier's request into an
  * `InterceptedRequest`, `decide()` answers with a `BrokerVerdict`, and the adapter turns that back into its own wire. An
  * adapter imports only this module (F83): the contract types, `VEND_BODY_CAP_BYTES`, `isGithubInjectHost`, `normalizeHost`
- * (the one host normalizer, so a router and the core never disagree) and `internalReply` are re-exported here.
+ * (the one host normalizer, so a router and the core never disagree), `GITHUB_HOST` and `repositoryCaseTarget` (what an adapter
+ * needs to write the stand-in and the target of an `inject`, PR-3e) and `internalReply` are re-exported here.
  *
  * The decision order is fixed:
  *   1. Passthrough when none of `host`, `connectTarget`, `sni` is an inject host in any spelling: no flag read, no `body()`
@@ -55,11 +56,12 @@ import {
   classifyRequest,
   headerValues,
   normalizeHeaderName,
+  FORWARD_STRIPPED_HEADERS,
   STRIPPED_HEADERS,
   structuralRefusal,
   type Classification,
 } from "./classify";
-import { API_HOST, GITHUB_HOST, hexValue, matchPolicy, normalizeHost, parseRequestTarget, UPLOADS_HOST } from "./egress-policy";
+import { API_HOST, GITHUB_HOST, hexValue, matchPolicy, normalizeHost, parseRequestTarget, repositoryCaseTarget, UPLOADS_HOST } from "./egress-policy";
 import { cacheWholePush, indexPackCommits, packFastForward, walkBudget, type PackCommitIndex, type ServerFastForward } from "./fast-forward";
 import { receivePackReply, uploadPackReply, type PushReplyShape } from "./git-reply";
 import type { GithubInjectHost } from "./inject-hosts";
@@ -103,6 +105,7 @@ export type {
 } from "./intercept-contract";
 export { normalizeHeaderName } from "./classify";
 export { normalizeHost } from "./egress-policy";
+export { GITHUB_HOST, repositoryCaseTarget };
 export { isGithubInjectHost } from "./inject-hosts";
 export { VEND_BODY_CAP_BYTES } from "./vend-limits";
 // PR-3b2 (#11637, CTO G13): the hook's channel deps rethrow a dispatcher-side list failure as this error, with its code, so the
@@ -122,9 +125,13 @@ const isJsonHost = (host: GithubInjectHost | null): boolean => host === API_HOST
 /** Which git POST leg a request is on (github.com, by route), for the git-protocol reply; null on every other request. */
 type GitLeg = "receive-pack" | "upload-pack" | null;
 
-/** What the reply needs of the request: its host, its git leg, and the push the receive-pack parser read (null: not parsed). */
+/**
+ * What the reply needs of the request: its host, whether it is on a Git LFS path, its git leg, and the push the receive-pack
+ * parser read (null: not parsed).
+ */
 interface ReplyShape {
   replyHost: GithubInjectHost | null;
+  lfs: boolean;
   gitLeg: GitLeg;
   push: PushReplyShape | null;
 }
@@ -137,12 +144,17 @@ function renderReply(st: ReplyShape, reason: VendReason, ctx: VendAgentTextConte
     const git = receivePackReply(message, reason, st.push);
     if (git !== null) return git;
   }
+  if (st.lfs) return { status: REPLY_STATUS, contentType: "application/vnd.git-lfs+json", body: JSON.stringify({ message }) };
   const host = st.replyHost;
   if (isJsonHost(host)) {
     return { status: REPLY_STATUS, contentType: "application/json", body: JSON.stringify({ message, reason, ...(approvalId ? { approval_id: approvalId } : {}) }) };
   }
   return { status: REPLY_STATUS, contentType: "text/plain", body: `${message}\n` };
 }
+
+/** Whether a request is on a Git LFS path of the git host, by the sent bytes alone: one that no route or parser reads included. */
+const isLfsPath = (host: GithubInjectHost | null, requestTarget: unknown): boolean =>
+  host === GITHUB_HOST && typeof requestTarget === "string" && (requestTarget.split("?")[0] ?? "").includes("/info/lfs/");
 
 /** The canonical inject host a raw carrier name normalizes to, or null. */
 const injectHostOf = (raw: unknown): GithubInjectHost | null => {
@@ -173,24 +185,29 @@ export function internalReply(req: { host?: string | null; method?: string | nul
   const r: { host?: unknown; method?: unknown; requestTarget?: unknown } = typeof req === "object" && req !== null ? req : {};
   const replyHost = injectHostOf(r.host);
   const gitLeg = typeof r.method === "string" ? gitLegOf(replyHost, r.method, typeof r.requestTarget === "string" ? r.requestTarget : null) : null;
-  return renderReply({ replyHost, gitLeg, push: null }, "internal", {});
+  return renderReply({ replyHost, lfs: isLfsPath(replyHost, r.requestTarget), gitLeg, push: null }, "internal", {});
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
 // Step 3: framing and the credential stand-in
 // ---------------------------------------------------------------------------------------------------------------------------
 
-/** Headers a `Connection` list must never name: dropping one hop-by-hop would change how the body or the host is read. */
-const FRAMING_HEADERS = new Set(["host", "content-type", "content-encoding", "content-length", "transfer-encoding"]);
+/**
+ * What a `Connection` list must never name: a header whose hop-by-hop removal would change how the body or the host is read,
+ * or `upgrade`, which takes the connection out of HTTP (PR-3e M1; see `framingFault`).
+ */
+const FRAMING_CONNECTION_TOKENS = new Set(["host", "content-type", "content-encoding", "content-length", "transfer-encoding", "upgrade"]);
 const CONTENT_LENGTH = /^(?:0|[1-9][0-9]{0,15})$/;
 
 /**
  * Whether the request's framing is anything but exactly one of: identity with a `Content-Length` equal to the body length (or
- * none, for a carrier that frames by stream end), or `Transfer-Encoding: chunked` alone with no `Content-Length`.
+ * none, for a carrier that frames by stream end), or `Transfer-Encoding: chunked` alone with no `Content-Length`. An upgrade
+ * request (an `Upgrade` header, or `upgrade` in `Connection`) is a fault too: once a carrier switches protocols it relays the
+ * connection's later bytes without asking for a verdict, so one judged request would let any number through (PR-3e M1).
  */
 function framingFault(headers: InterceptedRequest["headers"], bodyLength: number): boolean {
   const connection = headerValues(headers, "connection").flatMap((v) => v.split(",").map((t) => t.trim().toLowerCase()));
-  if (connection.some((t) => FRAMING_HEADERS.has(t))) return true;
+  if (connection.some((t) => FRAMING_CONNECTION_TOKENS.has(t)) || headerValues(headers, "upgrade").length > 0) return true;
   const te = headerValues(headers, "transfer-encoding");
   const cl = headerValues(headers, "content-length");
   if (te.length > 0) return !(te.length === 1 && te[0].trim().toLowerCase() === "chunked" && cl.length === 0);
@@ -506,10 +523,12 @@ export const createInterceptor: CreateInterceptor = (deps: InterceptDeps, sessio
     if (bound.kind === "passthrough") return { outcome: "passthrough" };
     if (bound.kind === "deny") {
       st.replyHost = injectHostOf(req.host);
+      st.lfs = isLfsPath(st.replyHost, req.requestTarget);
       return refuse(st, bound.reason, bound.subreason);
     }
     const host = bound.host;
     st.replyHost = host;
+    st.lfs = isLfsPath(st.replyHost, req.requestTarget);
     // The route, read from the request-target alone: which git POST leg gets a git-protocol reply (CTO R1), and whether the
     // request reads as a push before it is classified (CPO P1). Classification reads the target again and decides.
     const target = parseRequestTarget(req.requestTarget);
@@ -534,7 +553,7 @@ export const createInterceptor: CreateInterceptor = (deps: InterceptDeps, sessio
     if (gated) return gated;
 
     // Step 5.
-    const c = classifyRequest({ method: st.method, host, requestTarget: req.requestTarget, headers: req.headers, body: bytes }, repositories);
+    const c = classifyRequest({ method: st.method, host, requestTarget: req.requestTarget, headers: req.headers, body: bytes }, repositories, session.repositoryIds);
     st.cls = c.class;
     if (c.outcome === "deny") {
       if (c.push) st.push = pushReplyShape(c.push);
@@ -547,6 +566,8 @@ export const createInterceptor: CreateInterceptor = (deps: InterceptDeps, sessio
     if (decoded !== undefined && standInScan !== null && standInScan(decoded)) return refuse(st, "invalid-action", "placeholder-position");
     // No await since the gate's last latch check: a read or push discovery injects on the gate's answer.
     if (c.outcome === "inject") return inject(c.class, null);
+    // No audit line: nothing was vended and nothing refused (PR-3e, CTO E1).
+    if (c.outcome === "forward") return { outcome: "forward", stripHeaders: FORWARD_STRIPPED_HEADERS };
     return write(st, host, c);
   }
 
@@ -556,6 +577,7 @@ export const createInterceptor: CreateInterceptor = (deps: InterceptDeps, sessio
       const st: RequestState = {
         method: typeof req?.method === "string" ? req.method : "",
         replyHost: null,
+        lfs: false,
         gitLeg: null,
         push: null,
         pushRoute: false,

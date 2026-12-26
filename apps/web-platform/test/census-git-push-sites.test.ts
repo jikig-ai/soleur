@@ -201,6 +201,7 @@ const PUSH_TOKEN_SITES = [
   "server/credential-broker/intercept.ts receive-pack cmp",
   "server/credential-broker/vend-agent-text.ts push ConditionalExpression", // the vend agent text's copy selector
   "server/credential-broker/vend-agent-text.ts push cmp", // the same selector compared (`what === "push"`), human text
+  "server/credential-broker/vend-agent-text.ts push cmp", // the same selector compared (`what === "push"`), human text
   "server/credential-broker/vend-audit-keys.ts receive-pack argv@var:VEND_INTERCEPT_SUBREASONS", // a label list (ARGV_ALLOWED)
   "server/destroy-ask-classifier.ts push arg:includes",
   "server/destroy-ask-classifier.ts push arg:indexOf",

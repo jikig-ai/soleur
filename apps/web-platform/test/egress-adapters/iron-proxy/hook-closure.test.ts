@@ -295,6 +295,8 @@ describe("boot: the built hook bundle", () => {
             requesterUserId: "00000004-0000-4000-8000-000000000004",
           },
           repositories: ["acme/widgets"],
+          repositoryIds: [4242],
+          credentialStandIn: "soleur-stand-in-synthesized",
         },
         subkey: Buffer.alloc(32, 1).toString("base64"),
         routerVerifier: routerCredentialVerifier(ROUTER),

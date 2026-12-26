@@ -76,8 +76,10 @@ const OPENCODE_CREDENTIAL_ENV_VARS: readonly string[] = Object.freeze(
 //     (`sandbox-credential-deny-runtime.test.ts` repeats it).
 //   - `network.allowedDomains` + `allowManagedDomainsOnly: true` —
 //     no outbound network by default; `opts.allowGithubEgress` widens
-//     the allowlist to exactly `ENTITLED_EGRESS_DOMAINS` (entitled-token
-//     sessions only — derived from `ghToken` presence at the consumer).
+//     the allowlist to exactly `ENTITLED_EGRESS_DOMAINS` (a session with
+//     a token, or a refused broker session that reads without one; see
+//     `allowGithubEgress` below). A live broker chain gets the inject
+//     hosts and `BROKER_LIVE_UNCREDENTIALED_DOMAINS` instead.
 //   - `filesystem.allowWrite: [workspacePath]` + broad PARENT `denyRead` —
 //     the agent gets full READ+WRITE of its OWN `/workspaces/<uuid>` while
 //     every OTHER tenant workspace (present AND future) is masked. History
@@ -270,7 +272,8 @@ const GITHUB_ACTIONS_LOG_ACCOUNTS = Object.freeze([
 ] as const);
 
 /**
- * Egress allowlist for an entitled (ghToken-minting) session. Exact
+ * Egress allowlist for an entitled (ghToken-minting) session, and for a
+ * refused broker session that reads GitHub without a credential. Exact
  * hosts only, no wildcards — each added host is exfiltration surface:
  *  - `github.com` — raw `git push/fetch` via the GIT_ASKPASS path.
  *  - `api.github.com` — `gh` (REST + GraphQL).
@@ -279,13 +282,37 @@ const GITHUB_ACTIONS_LOG_ACCOUNTS = Object.freeze([
  *    metadata and tarballs from this one host.
  *  - `...GITHUB_ACTIONS_LOG_ACCOUNTS` — the signed-URL hosts above.
  * Widening further (gist/upload/CDN, GitHub user-content domains)
- * requires its own security review.
+ * requires its own security review. The one done so far is recorded at
+ * `BROKER_LIVE_UNCREDENTIALED_DOMAINS`; it did not widen this list.
  */
 const ENTITLED_EGRESS_DOMAINS = Object.freeze([
   "github.com",
   "api.github.com",
   "registry.npmjs.org",
   ...GITHUB_ACTIONS_LOG_ACCOUNTS,
+] as const);
+
+/**
+ * #11637 PR-3e: the hosts a session with a LIVE broker chain reaches besides
+ * the four inject hosts. Exact names, no wildcard, none an inject host, so
+ * their TLS is never terminated here and no Soleur credential is added:
+ *  - the npm registry and the Actions log accounts, as in the list above
+ *    (CTO E12);
+ *  - the last two entries: GitHub's Git LFS file host (CTO E9) and its
+ *    release file host (CTO E10). A signed link that GitHub issues opens one
+ *    object there.
+ * This is the security review the list above asks for: CTO E9 and E10, CLO
+ * L6. L6 allows the last two only while the chain is live, so never with the
+ * flag off and never in a refused session. They are admitted through
+ * `allowedDomains` alone; the SandboxNetworkAccess arm keeps to the inject
+ * hosts. `infra/cron-egress-firewall.test.sh` lets this file spell each of
+ * the two exactly once.
+ */
+export const BROKER_LIVE_UNCREDENTIALED_DOMAINS = Object.freeze([
+  "registry.npmjs.org",
+  ...GITHUB_ACTIONS_LOG_ACCOUNTS,
+  "github-cloud.githubusercontent.com",
+  "release-assets.githubusercontent.com",
 ] as const);
 
 // feat-open-web-egress (#9534) — Phase-A credential quarantine for sessions
@@ -474,9 +501,10 @@ export function sessionTranscriptDirs(env: Record<string, string | undefined> = 
  * paths automatically.
  *
  * `opts.allowGithubEgress` widens ONLY `network.allowedDomains` to the
- * exact GitHub hosts. Callers must derive it from entitled-token
- * presence (`Boolean(ghToken)`), never pass `true` unconditionally —
- * for every other host the sandbox proxy ASKS canUseTool
+ * exact hosts of `ENTITLED_EGRESS_DOMAINS`. Callers derive it from
+ * entitled-token presence (`Boolean(ghToken)`) or, with web access on,
+ * from a refused broker session's `uncredentialedGithubReads` (#11637
+ * PR-3e); they never pass `true` unconditionally — for every other host the sandbox proxy ASKS canUseTool
  * (`SandboxNetworkAccess {host}`), and the explicit arm in
  * permission-callback.ts denies it (#12585; ADR-278 addendum 2026-11-18).
  * `allowManagedDomainsOnly` stays on.
@@ -505,7 +533,7 @@ export function buildAgentSandboxConfig(
     brokerChainRoot?: string;
     /** #11637 PR-3b2 Phase 6 (CTO fork 3 and 10, AC-B1, AC-B2): the inject hosts (`GITHUB_INJECT_HOSTS`, carried from
      *  the B-1 seam's live outcome), passed ONLY when the session's chain is live. `allowedDomains` gains exactly these
-     *  hosts (not `ENTITLED_EGRESS_DOMAINS`), and the five placeholder names leave the web-egress deny census (their
+     *  hosts and `BROKER_LIVE_UNCREDENTIALED_DOMAINS` (PR-3e; not `ENTITLED_EGRESS_DOMAINS`), and the five placeholder names leave the web-egress deny census (their
      *  values are the non-secret stand-in and the fixed askpass path; CLO fork 10 conditions). Never with
      *  `allowGithubEgress` (a flag-on session never holds the unscoped token). */
     brokerLiveHosts?: readonly string[];
@@ -761,7 +789,7 @@ export function buildAgentSandboxConfig(
     // and pinned by sandbox-credential-deny-runtime.test.ts, the mechanism is not.
     enableWeakerNestedSandbox: true,
     network: {
-      allowedDomains: opts?.allowGithubEgress ? [...ENTITLED_EGRESS_DOMAINS] : brokerLiveHosts !== undefined ? [...brokerLiveHosts] : [],
+      allowedDomains: opts?.allowGithubEgress ? [...ENTITLED_EGRESS_DOMAINS] : brokerLiveHosts !== undefined ? [...brokerLiveHosts, ...BROKER_LIVE_UNCREDENTIALED_DOMAINS] : [],
       allowManagedDomainsOnly: true,
       // #10445: with this off, the vendored builder wraps EVERY Bash command in
       // its embedded `apply-seccomp` helper to block AF_UNIX sockets, and the

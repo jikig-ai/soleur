@@ -207,6 +207,7 @@ export type PolicyRoute =
   | "archive-read"
   | "upload-pack-advert"
   | "upload-pack"
+  | "lfs-batch"
   | "receive-pack-advert"
   | "receive-pack"
   | "rest-write";
@@ -228,7 +229,8 @@ export interface PolicyRule {
 const rule = (r: PolicyRule): PolicyRule => Object.freeze({ ...r, methods: Object.freeze([...r.methods]) });
 
 /**
- * Reads: inject with no approval when the repository is on the session allowlist. github.com is smart-HTTP upload-pack only.
+ * Reads: inject with no approval when the repository is on the session allowlist. github.com is smart-HTTP upload-pack, and the
+ * Git LFS batch (PR-3e, CTO E9), whose body `classify.ts` reads: only a download injects.
  * A `rest-read` compare whose head names another repository of the fork network is `cross-repository` instead (`matchPolicy`).
  */
 export const READ_RULES: readonly PolicyRule[] = Object.freeze([
@@ -236,6 +238,7 @@ export const READ_RULES: readonly PolicyRule[] = Object.freeze([
   rule({ route: "archive-read", host: ARCHIVE_HOST, methods: ["GET", "HEAD"], tail: "nonempty", query: "any" }),
   rule({ route: "upload-pack-advert", host: GITHUB_HOST, methods: ["GET"], tail: ["info", "refs"], query: { exact: "service=git-upload-pack" } }),
   rule({ route: "upload-pack", host: GITHUB_HOST, methods: ["POST"], tail: ["git-upload-pack"], query: "none" }),
+  rule({ route: "lfs-batch", host: GITHUB_HOST, methods: ["POST"], tail: ["info", "lfs", "objects", "batch"], query: "none" }),
 ]);
 
 /**
@@ -275,11 +278,16 @@ function queryMatches(want: PolicyRule["query"], query: string | null): boolean 
 export type PolicyMatch =
   | { route: "graphql" }
   | { route: "unresolved" }
+  /**
+   * `/repositories/<id>/...` on the API host (PR-3e, CTO E8): the address GitHub gives for page 2 of every list. `id` is the
+   * segment as sent, a decimal without a leading zero; `crossRepository`: a compare that names another repository.
+   */
+  | { route: "repository-id"; id: string; crossRepository: boolean }
   | { route: Exclude<PolicyRoute, "rest-write"> | "unmatched" | "cross-repository"; repository: string }
   /**
    * `path`: the request path with ONLY its owner and repo segments lowercased (review of #13848, quality P2-b, CTO R5). It is
-   * what the write is matched against and what its action hashes, so a mixed-case `gh` path hashes as the lowercase one. It is
-   * never forwarded: the carrier forwards the request-target exactly as sent.
+   * what the write is matched against and what its action hashes, so a mixed-case `gh` path hashes as the lowercase one. On
+   * `inject` a carrier may forward this spelling (`repositoryCaseTarget`).
    */
   | { route: "rest-write"; repository: string; path: string };
 
@@ -298,8 +306,29 @@ function repositoryCasePath(host: GithubInjectHost, segments: readonly string[])
   return `/${segments.map((seg, i) => (i === at || i === at + 1 ? seg.toLowerCase() : seg)).join("/")}`;
 }
 
+/**
+ * The request-target a carrier may forward on `inject` in place of the sent one (PR-3e, CTO E6): the owner and repo segments
+ * lowercased, every other byte as sent. GitHub answers both spellings alike, and one spelling lets a carrier's path rules,
+ * which compare case-sensitively, match every own-repository request. A target that names no repository is returned as sent.
+ *
+ * @param host - the bound inject host, which decides where the owner and repo segments sit
+ * @param requestTarget - the origin-form request-target, as sent
+ */
+export function repositoryCaseTarget(host: GithubInjectHost, requestTarget: string): string {
+  const target = parseRequestTarget(requestTarget);
+  if (target === null || resolveRepository(host, target.segments) === null) return requestTarget;
+  return repositoryCasePath(host, target.segments) + requestTarget.slice(target.path.length);
+}
+
+/** A repository id as GitHub writes it: at most 16 digits, so every id the session can hold (a safe integer) fits. */
+const REPOSITORY_ID = /^[1-9][0-9]{0,15}$/;
+
 export function matchPolicy(host: GithubInjectHost, method: string, target: RequestTarget): PolicyMatch {
   if (host === API_HOST && target.segments[0]?.toLowerCase() === "graphql") return { route: "graphql" };
+  const [collection, id, ...idTail] = target.segments;
+  if (host === API_HOST && collection === "repositories" && id !== undefined && REPOSITORY_ID.test(id)) {
+    return { route: "repository-id", id, crossRepository: isCrossRepositoryCompare(idTail) };
+  }
   const repository = resolveRepository(host, target.segments);
   if (repository === null) return { route: "unresolved" };
   const rest = target.segments.slice(REPO_PREFIX[host].length + 2);
