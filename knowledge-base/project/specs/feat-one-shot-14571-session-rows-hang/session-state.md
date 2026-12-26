@@ -43,7 +43,7 @@ run_health_dir: .soleur/runs/feat-one-shot-14571-session-rows-hang-20261226T1407
 
 ## Review Phase
 
-- cto_spawns=1 (rows B-r and E of decision-challenges.md).
+- cto_spawns=2 (rows B-r and E, then the overlap vehicle row, of decision-challenges.md).
 - Panel at `aba85b71b0`: 9 of 9 seats plus one coverage consult. 0 P1, 2 P2, the rest P3.
 - Run 51965865570 at that head: green, 27 rows `verdict=pass`, 71 s.
 - Fixed in the review commit: an empty or incomplete row list no longer exits 0; a live chain whose processes were not found is an error, not a pass; results are written after each row; a second outer `timeout`; comment and failure-text corrections.
