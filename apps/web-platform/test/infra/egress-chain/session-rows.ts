@@ -1819,13 +1819,13 @@ const allTo = (v: SandboxView, id: string, host: string, state: "credentialed" |
   return to.length > 0 && to.every((u) => u.endsWith(` ${state}`));
 };
 
-/** `gh api repos/{o}/{r}/tarball/<ref>`: an own private repository's archive with the token on both hops, another one's without. */
+/** `gh api repos/{owner}/{repo}/tarball/<ref>`, as the prompt spells it (gh fills the braces in from the clone): an own private repository's archive with the token on both hops, another one's without. */
 ROWS["sdk-source-archive"] = () =>
   sandboxRow(
     "sdk-archive",
     ["o/r"],
     (ws) => [
-      step("own", `cd "${ws}" && gh api repos/o/r/tarball/main > own.tgz && sha256sum own.tgz`),
+      step("own", `cd "${ws}" && git clone -q https://github.com/o/r.git r && cd r && gh api repos/{owner}/{repo}/tarball/main > ../own.tgz && sha256sum ../own.tgz`),
       step("foreign", `cd "${ws}" && gh api repos/${PUBLIC_REPO}/tarball/main > pub.tgz && sha256sum pub.tgz`),
     ],
     (v) => ({
@@ -1856,13 +1856,13 @@ ROWS["sdk-release-download"] = () =>
     }),
   );
 
-/** `gh api repos/{o}/{r}/actions/jobs/<job_id>/logs`: the log text with its colour sequences, from a host that gets no credential. */
+/** `gh api repos/{owner}/{repo}/actions/jobs/<job_id>/logs`, as the prompt spells it: the log text with its colour sequences, from a host that gets no credential. */
 ROWS["sdk-actions-log"] = () =>
   sandboxRow(
     "sdk-log",
     ["o/r"],
     (ws) => [
-      step("printed", "gh api repos/o/r/actions/jobs/7/logs"),
+      step("printed", `cd "${ws}" && git clone -q https://github.com/o/r.git r && cd r && gh api repos/{owner}/{repo}/actions/jobs/7/logs`),
       step("toFile", `cd "${ws}" && gh api repos/o/r/actions/jobs/7/logs > job.log && sha256sum job.log`),
       step("ghVersion", "gh --version"),
     ],
