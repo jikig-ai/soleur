@@ -3345,7 +3345,14 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // Logs via BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} from Doppler soleur/prd_terraform. NO SUBSTITUTE: Better Stack
   // Logs exposes no unauthenticated read surface, and no public endpoint proves live web-1/web-2 host-local private-network
   // TLS floor rows without SSH; a source grep proves only that the emitter exists. Genuine.
-  const BASELINE_DECLARED_PROBES = 130;
+  // 130 -> 131 on 2026-12-26 (Ref #14081, PR #14743, Vehicle 2 quiescence & replacement/observability prerequisite; origin/main at 130):
+  // the new entry is `2026-12-26-feat-web1-quiesce-replacement-gates-plan.md`. PLACEMENT: a correctly-indented child of its
+  // `discoverability_test:` sub-block, value on one line. TRUTH: the probe
+  // (`bash scripts/betterstack-query.sh --since 30m --grep SOLEUR_WEBHOOK_TLS_HEALTH --limit 5`) queries Better Stack
+  // Logs via BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} from Doppler soleur/prd_terraform. NO SUBSTITUTE: Better Stack
+  // Logs exposes no unauthenticated read surface, and no public endpoint proves live web-1/web-2 host-local private-network
+  // TLS floor rows without SSH; a source grep proves only that the emitter exists. Genuine.
+  const BASELINE_DECLARED_PROBES = 131;
 
   test("G1 the number of plans declaring credentials_required equals the baseline", () => {
     const plansDir = join(import.meta.dir, "..", "..", "..", "knowledge-base", "project", "plans");
