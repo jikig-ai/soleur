@@ -128,5 +128,5 @@ d1362f55fc.
 
 ### Documentation check (1 seat on a505426645, 188d329ce2 and merge 2544e710d0)
 
-0 P1, 0 P2, 6 P3, all fixed in the commit that adds this section. The `Reviewed-Fix-Range` of d73d155613 ends
+0 P1, 0 P2, 6 P3, fixed in eb96f71bb5 and the commit after it. The `Reviewed-Fix-Range` of d73d155613 ends
 at a505426645, a ledger commit that no seat had read at that time; this check read it.

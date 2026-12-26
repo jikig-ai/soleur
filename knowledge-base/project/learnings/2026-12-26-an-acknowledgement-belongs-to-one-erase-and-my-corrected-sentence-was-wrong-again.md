@@ -18,11 +18,11 @@ PR #14707 closed ten small findings in the factory runner and its Worker. Three 
    success after the same tenant is erased again in a new erasure cycle. The receipt then hides an erase nobody confirmed.
 2. **A cap on concurrent sends changes who waits.** With 8 slots, a queue in insertion order lets rows with hours left block
    rows about to expire. A tenant purge that waits for a slot is held up by the sends it wants to cancel.
-3. **A rename makes one write atomic, not a retry.** The old code skipped any target that already existed, so a rename alone
-   would have kept a half-written object from an earlier attempt.
+3. **A rename makes one write atomic, not a retry.** The old code skipped any target that already existed. A rename behind
+   that same skip would still have kept a half-written object from an earlier attempt.
 
 Review then found the same wrong sentence several times. The text said an older acknowledgement "is stored as
-unacknowledged". That is false when the current cycle already has a receipt. The fix reached three of four places, and one
+unacknowledged". That is false when the current cycle already has a receipt. The fix reached three of five places, and one
 corrected comment made a new false claim.
 
 ## Solution
