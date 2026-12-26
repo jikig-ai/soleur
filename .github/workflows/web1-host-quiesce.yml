@@ -267,7 +267,7 @@ jobs:
             local err_file="$1" label="$2"
             local snippet=""
             if [[ -s "$err_file" ]]; then
-              snippet="$(head -c 200 "$err_file" | tr '\r\n' '  ' | sed -E 's/(gh[pousr]_[A-Za-z0-9_]+|Bearer [^ ]+)/[REDACTED]/g')"
+              snippet="$(head -c 200 "$err_file" | tr '\r\n' '  ' | sed -E 's#(gh[pousr]_[A-Za-z0-9._~+/=-]+|Bearer [^ ]+)#[REDACTED]#g')"
             fi
             echo "::error::read-only GitHub API query failed for ${label}: ${snippet:-no_stderr}"
           }
