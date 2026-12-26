@@ -473,9 +473,9 @@ export function buildAgentQueryOptions(
     // askpass both-or-nothing guard in buildAgentEnv: an entitled
     // installation token without network egress is the #5041-followup bug
     // (in-sandbox gh dead at the proxy with `Post "...": Forbidden`).
-    // The one egress without a token is a refused broker session's
-    // `uncredentialedGithubReads` (#11637 PR-3e), so that public
-    // repositories stay readable with the flag on. The legacy
+    // Egress without a token: a live broker chain's inject hosts, and a
+    // refused broker session's `uncredentialedGithubReads` (#11637 PR-3e),
+    // so that public repositories stay readable with the flag on. The legacy
     // startAgentSession passes neither → its sandbox stays fully closed.
     sandbox: buildAgentSandboxConfig(args.workspacePath, {
       sandboxUnixDeny: args.sandboxUnixDeny,

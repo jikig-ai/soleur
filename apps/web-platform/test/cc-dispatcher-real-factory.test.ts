@@ -3284,6 +3284,28 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
       expect(lines).toEqual([{ feature: "egress-chain", op: "refused-session-egress", conversationId: "conv-1", stage, uncredentialedGithubReads: open }]);
     });
 
+    // The three forwarder lines run in the same `try` as the chain, with the repository's address in scope.
+    it.each([
+      ["bound", () => webOn(), "web-egress", { conversationId: "conv-1", forwarderPort: 28711, forwarderPid: 4242 }],
+      ["lost to a toggle-off", async () => mockSpawnEgressForwarder.mockRejectedValue(new (await import("@/server/egress-forwarder")).EgressRevokedError()), "web-egress-forwarder-spawn-revoked", { conversationId: "conv-1" }],
+      ["failed", () => mockSpawnEgressForwarder.mockRejectedValue(new Error("spawn failed")), "web-egress-forwarder-spawn", { extra: { userId: "user-1" } }],
+    ] as const)("the forwarder's own line when it was %s names no repository: exactly these fields", async (_n, arrange, op, fields) => {
+      mockGetCurrentRepoUrl.mockResolvedValue(REPO);
+      mockResolveInstallationId.mockResolvedValue(987654);
+      mockResolveWebEgress.mockResolvedValue(true);
+      await arrange();
+      await dispatch();
+      const reports = mockReportSilentFallback.mock.calls.map(([, o]) => o as Record<string, unknown>);
+      const infos = mockLogInfo.mock.calls.map(([o, message]): Record<string, unknown> => ({ ...(o as Record<string, unknown>), message }));
+      const lines = [...infos, ...reports].filter((o) => /^web-egress/.test(String(o.op)));
+      expect(lines).toHaveLength(1);
+      const { message, ...line } = lines[0];
+      const extra = "extra" in fields ? { extra: { ...fields.extra, workspaceId: expect.any(String) } } : { ...fields, workspaceId: expect.any(String) };
+      expect(line).toEqual({ feature: "cc-dispatcher", op, ...extra });
+      expect(message).toMatch(/^(cc-dispatcher: )?web[- ][a-z- ;]+$/);
+      expect(message).not.toMatch(/acme|widgets/);
+    });
+
     it.each(OPEN_STAGES)("refused at %s (%s) with no installation: closed", async (stage, route) => {
       mockGetCurrentRepoUrl.mockResolvedValue(REPO);
       webOn();

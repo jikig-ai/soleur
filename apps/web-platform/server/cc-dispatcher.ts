@@ -3295,10 +3295,11 @@ export const realSdkQueryFactory: QueryFactory = async (
     }
     // Sandbox GitHub egress posture (#5041 follow-up): a ghToken always
     // opens egress to github.com/api.github.com inside
-    // buildAgentQueryOptions. This line reports the egress WITH a token; a
-    // refused broker session's uncredentialed reads are decided further down
-    // (`uncredentialedGithubReads`, #11637 PR-3e). Boolean only — NEVER the
-    // token (AC6-class guard from #5041).
+    // buildAgentQueryOptions. This line reports the egress WITH a token, so
+    // it says `false` for every session whose broker flag is on (#11637
+    // PR-3e): a live chain logs `chain-live`, a refused one
+    // `refused-session-egress` with the reads it keeps. Boolean only — NEVER
+    // the token (AC6-class guard from #5041).
     log.info(
       {
         userId: args.userId,
@@ -4346,7 +4347,7 @@ export const realSdkQueryFactory: QueryFactory = async (
       // The posture line above says `githubEgress: false` for every refused session (no token); this one says what it still reads.
       log.info(
         { feature: "egress-chain", op: "refused-session-egress", conversationId: args.conversationId, stage: refusedStage, uncredentialedGithubReads },
-        "refused broker session: GitHub reads without a credential",
+        "refused broker session: what it still reads from GitHub",
       );
     }
     const refusedForkNetwork = refusedStage === "repository-fork-network";

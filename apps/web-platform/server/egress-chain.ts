@@ -741,19 +741,25 @@ export function refuseEgressChain(
   reportEgressChainRefused(conversationId, stage, extra);
 }
 
+/** Whether `key` may be reported now: at most once per `MIRROR_DEBOUNCE_MS`, counted from its last report, so a client that never stops is still seen. */
+function isDue<K>(reportedAt: Map<K, number>, key: K): boolean {
+  const now = Date.now();
+  const last = reportedAt.get(key);
+  if (last !== undefined && now - last < MIRROR_DEBOUNCE_MS) return false;
+  reportedAt.set(key, now);
+  return true;
+}
+
 /**
  * Never throws: the hook's fault notices are a closed set (memo item 4), reported with the op as a tag and nothing else. A
  * fault can be agent-triggered once per connection (`connect-refused`), so each chain reports an op at most once per
  * `MIRROR_DEBOUNCE_MS` (CTO R6) and counts the rest for its end line (`hook_faults_suppressed`).
  */
 function reportHookFault(rec: ChainRecord, rt: ChainRuntime, op: HookFaultOp): void {
-  const now = Date.now();
-  const last = rt.hookFaultReportedAt.get(op);
-  if (last !== undefined && now - last < MIRROR_DEBOUNCE_MS) {
+  if (!isDue(rt.hookFaultReportedAt, op)) {
     rt.hookFaultsSuppressed.set(op, (rt.hookFaultsSuppressed.get(op) ?? 0) + 1);
     return;
   }
-  rt.hookFaultReportedAt.set(op, now);
   mirrorWithDebounce(
     null,
     {
@@ -767,15 +773,6 @@ function reportHookFault(rec: ChainRecord, rt: ChainRuntime, op: HookFaultOp): v
     `${rec.conversationId}:${rec.generation}`,
     `egress-chain-hook-fault:${op}`,
   );
-}
-
-/** Whether this chain's next 401 for a host and method goes out at warn: once per `MIRROR_DEBOUNCE_MS`, as a client can loop. */
-function github401IsDue(rt: ChainRuntime, key: string): boolean {
-  const now = Date.now();
-  const last = rt.github401LoggedAt.get(key);
-  if (last !== undefined && now - last < MIRROR_DEBOUNCE_MS) return false;
-  rt.github401LoggedAt.set(key, now);
-  return true;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -1490,7 +1487,7 @@ export async function spawnEgressChain(input: EgressChainSpawnInput, ioOverrides
         // working. A sign, not proof: an anonymous read of `/user` gets 401 too. Bounded: a client in a loop writes one per try.
         const refusedByGithub = line.status === 401 && line.host !== undefined && line.host !== "other";
         const warned = line.level === "warn" || line.level === "warning" || line.level === "error" || line.level === "fatal";
-        if (warned || (refusedByGithub && github401IsDue(rt, `${line.host} ${line.method}`))) log.warn(fields, "egress chain child line");
+        if (warned || (refusedByGithub && isDue(rt.github401LoggedAt, `${line.host} ${line.method}`))) log.warn(fields, "egress chain child line");
         else log.debug(fields, "egress chain child line");
       });
     }

@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 
+import * as Sentry from "@sentry/nextjs";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parse as parseYaml } from "yaml";
 
@@ -441,11 +442,12 @@ beforeEach(() => {
   serialized.length = 0;
   vi.mocked(reportSilentFallback).mockClear();
   vi.mocked(mirrorWithDebounce).mockClear();
+  vi.mocked(Sentry.addBreadcrumb).mockClear();
   __resetEgressChainsForTests();
 });
 /** Everything this module logged or reported in one test, as text; an error by what it says, since `JSON.stringify` drops it. */
 const everythingLogged = (): string =>
-  JSON.stringify([logged, serialized, vi.mocked(reportSilentFallback).mock.calls, vi.mocked(mirrorWithDebounce).mock.calls], (_k, v: unknown) => (v instanceof Error ? `${v.name}: ${v.message}` : v));
+  JSON.stringify([logged, serialized, ...[reportSilentFallback, mirrorWithDebounce, Sentry.addBreadcrumb].map((f) => vi.mocked(f).mock.calls)], (_k, v: unknown) => (v instanceof Error ? `${v.name}: ${v.message}` : v));
 
 afterEach(() => {
   // The scrubber guards the child's output; these are the module's own lines, on every path a test takes (review of PR #14745).
@@ -454,7 +456,7 @@ afterEach(() => {
   fsFault.rmSync = null;
   __resetEgressChainsForTests();
   vi.useRealTimers();
-  for (const secret of ["acme/widgets", STAND_IN, TOKEN, "ghs_", String(REPOSITORY_ID), root]) expect(text.includes(secret), secret).toBe(false);
+  for (const secret of ["acme/", "widgets", STAND_IN, TOKEN, "ghs_", String(REPOSITORY_ID), root]) expect(text.includes(secret), secret).toBe(false);
 });
 
 async function live(w = world, over: Partial<EgressChainSpawnInput> = {}) {
@@ -901,6 +903,32 @@ describe("fail closed at each step, nothing left behind (F2, CTO Q6)", () => {
 // Dispose, death, expiry
 // ---------------------------------------------------------------------------------------------------------------------------
 
+// Both paths hold the live token when they report. A real `io.revoke` never rejects, so only a test takes them.
+describe("a revoke that fails is reported without the token", () => {
+  const REPORT = { feature: "egress-chain", op: "token-revoke-failed", message: "egress chain token revoke failed", extra: { conversationId: CID } };
+  const revokeReports = () => vi.mocked(reportSilentFallback).mock.calls.filter(([, o]) => o.op === "token-revoke-failed");
+  beforeEach(() => void world.revoke.mockRejectedValue(new Error(`no answer for ${TOKEN}`)));
+
+  it("when a live chain is disposed", async () => {
+    await live();
+    disposeEgressChain(CID, "web-off");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(world.revoke).toHaveBeenCalledWith(TOKEN);
+    expect(revokeReports()).toEqual([[null, REPORT]]);
+  });
+
+  it("when the token was minted after the teardown", async () => {
+    world.mint.mockImplementationOnce(async () => {
+      disposeEgressChain(CID, "web-off");
+      return { token: TOKEN, expiresAt: Date.now() + 3_600_000, repositorySelection: "selected" as const, repositories: [{ id: REPOSITORY_ID, fullName: "acme/widgets" }], permissions: {} };
+    });
+    expect(await settle(spawnEgressChain(input(world), world.io()))).toEqual({ ok: false, stage: "disposed" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(world.revoke).toHaveBeenCalledWith(TOKEN);
+    expect(revokeReports()).toEqual([[null, REPORT]]);
+  });
+});
+
 describe("disposeEgressChain (F3, R21, Guard 7 row 3c)", () => {
   it("marks disposing and the cause before any signal, kills -pgid, revokes, removes the dir, keeps a secret-free tombstone", async () => {
     const { dir } = await live();
@@ -988,6 +1016,8 @@ describe("markChainDead and the watchdog (G6, R3, R16, Guard 7 row 3d)", () => {
     expect(Object.keys(ev[0].extra ?? {}).sort()).toEqual(["conversationId", "exit_code", "last_ok_ms", "pid_alive", "rss_kb_last", "signal", "uptime_ms"]);
     expect(ev[0].extra).toMatchObject({ conversationId: CID, exit_code: 137, signal: null, rss_kb_last: 61000 + 27140 });
     expect(logged.filter((l) => l.msg.startsWith("SOLEUR_EGRESS_CHAIN_DEAD")).map((l) => l.msg)).toEqual([`SOLEUR_EGRESS_CHAIN_DEAD session=${CID} reason=hook-exit`]);
+    expect(logged.filter((l) => l.obj.op === "egress-chain-dead").map((l) => l.obj)).toEqual([{ feature: "egress-chain", op: "egress-chain-dead", session: CID, stage: "hook-exit" }]);
+    expect(Object.keys(ev[0]).sort()).toEqual(["extra", "feature", "fingerprint", "message", "op", "tags"]);
     // R3: disposed (token revoked, group killed, directory removed), tombstone says chain-dead.
     expect(world.revoke).toHaveBeenCalledWith(TOKEN);
     expect(existsSync(dir)).toBe(false);
@@ -1287,6 +1317,17 @@ describe("B-3: the hook's stdout and stderr reach the logger only through the li
       await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 1);
       await send(2, "github.com", "GET");
       expect(count("warn")).toBe(4);
+    });
+
+    it("a client that never stops still gets one line per window", async () => {
+      await live();
+      logged.length = 0;
+      await send(1, "github.com", "GET");
+      await vi.advanceTimersByTimeAsync(3 * 60 * 1000);
+      await send(1, "github.com", "GET");
+      await vi.advanceTimersByTimeAsync(2 * 60 * 1000 + 1);
+      await send(1, "github.com", "GET");
+      expect(levels()).toEqual(["warn", "debug", "warn"]);
     });
 
     it("a new chain starts fresh, and a line the child itself put at warn or above is never held back", async () => {

@@ -17,7 +17,7 @@
 import type { Interceptor } from "@/server/credential-broker/intercept";
 
 import { admitsConnect, isConnectRequest } from "./connect";
-import { carriesHeaders, handleTransformRequest, internalRejection, type HookFaultSink } from "./handler";
+import { carriesHeaders, handleTransformRequest, internalRejection, rejectWithFault, type HookFaultSink } from "./handler";
 import { TransformAction, type TransformRequestRequest, type TransformRequestResponse, type TransformResponseResponse } from "./types";
 
 /** What the hook knows at the moment a call arrives. */
@@ -50,12 +50,7 @@ export function guardRequestReply(res: TransformRequestResponse | null | undefin
     const forwards = res.action === TransformAction.TRANSFORM_ACTION_CONTINUE;
     if (!forwards || leg === "admitted-connect" || carriesHeaders(res.modified_request?.headers)) return res;
   }
-  try {
-    fault("reply-guard");
-  } catch {
-    // A failing notice changes no answer.
-  }
-  return internalRejection(msg);
+  return rejectWithFault(msg, fault, "reply-guard");
 }
 
 /**
@@ -94,18 +89,12 @@ export function createHookService(state: () => HookServiceState, fault: HookFaul
             leg = "admitted-connect";
             res = { action: TransformAction.TRANSFORM_ACTION_CONTINUE };
           } else {
-            fault("connect-refused");
-            res = internalRejection(msg);
+            res = rejectWithFault(msg, fault, "connect-refused");
           }
         } else if (s.interceptor === null || s.credentialStandIn === null) res = internalRejection(msg);
         else res = await handleTransformRequest(s.interceptor, msg, s.credentialStandIn, fault);
       } catch {
-        try {
-          fault("handler-catch");
-        } catch {
-          // A failing notice changes no answer.
-        }
-        res = internalRejection(msg);
+        res = rejectWithFault(msg, fault, "handler-catch");
       }
       return guardRequestReply(res, msg, leg, fault);
     },

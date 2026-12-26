@@ -77,6 +77,16 @@ export function internalRejection(msg: TransformRequestRequest): TransformReques
   return reject(internalReply(rawRequestFields(msg)));
 }
 
+/** Reports `op`, then answers the core's internal refusal. A failing notice changes no answer. */
+export function rejectWithFault(msg: TransformRequestRequest, fault: HookFaultSink, op: HookFaultOp): TransformRequestResponse {
+  try {
+    fault(op);
+  } catch {
+    // The refusal below stands.
+  }
+  return internalRejection(msg);
+}
+
 /** The header the secrets stage reads. Its rule matches Go's canonical key, so the case is part of the contract. */
 const AUTHORIZATION = "Authorization";
 
@@ -124,7 +134,7 @@ export async function handleTransformRequest(
       case "inject": {
         const bound = normalizeHost(req.host);
         // The core injects on a bound inject host only; this keeps the stand-in off any other host if that ever changes.
-        if (bound.kind !== "inject") return disagreement(msg, fault);
+        if (bound.kind !== "inject") return rejectWithFault(msg, fault, "reply-guard");
         const headers = withoutHeaders(msg.request?.headers, [...verdict.stripHeaders, AUTHORIZATION]);
         headers[AUTHORIZATION] = { values: [standInAuthorization(bound.host, credentialStandIn)] };
         const { bytes } = await req.body();
@@ -137,8 +147,7 @@ export async function handleTransformRequest(
         const headers = withoutHeaders(msg.request?.headers, verdict.stripHeaders);
         // A header map without a value makes iron-proxy keep the headers it holds, the client's Authorization among them (CTO Q2).
         if (!carriesHeaders(headers)) {
-          safeFault(fault, "header-strip-empty");
-          return internalRejection(msg);
+          return rejectWithFault(msg, fault, "header-strip-empty");
         }
         const { bytes } = await req.body();
         return {
@@ -151,30 +160,15 @@ export async function handleTransformRequest(
         return reject(verdict.reply);
       case "passthrough":
         // The router sends a non-inject tunnel past the injector, so one that arrives here is a fault, never forwarded.
-        return disagreement(msg, fault);
+        return rejectWithFault(msg, fault, "reply-guard");
       default:
         // Exhaustive at build time; a value outside the type is still refused at run time.
         verdict satisfies never;
-        return disagreement(msg, fault);
+        return rejectWithFault(msg, fault, "reply-guard");
     }
   } catch {
     // F103 (PR-3b2): the hook has no Sentry (AC-L3); the fault notice crosses the channel and the dispatcher reports it
     // (cq-silent-fallback-must-mirror-to-sentry). No error text crosses: only the op.
-    safeFault(fault, "handler-catch");
-    return internalRejection(msg);
-  }
-}
-
-/** A verdict this adapter cannot carry out: refused, and reported, since only a defect on our side leads here. */
-function disagreement(msg: TransformRequestRequest, fault: HookFaultSink): TransformRequestResponse {
-  safeFault(fault, "reply-guard");
-  return internalRejection(msg);
-}
-
-function safeFault(fault: HookFaultSink, op: HookFaultOp): void {
-  try {
-    fault(op);
-  } catch {
-    // A failing notice changes no answer.
+    return rejectWithFault(msg, fault, "handler-catch");
   }
 }
