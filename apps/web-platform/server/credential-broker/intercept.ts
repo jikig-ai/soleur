@@ -125,9 +125,13 @@ const isJsonHost = (host: GithubInjectHost | null): boolean => host === API_HOST
 /** Which git POST leg a request is on (github.com, by route), for the git-protocol reply; null on every other request. */
 type GitLeg = "receive-pack" | "upload-pack" | null;
 
-/** What the reply needs of the request: its host, its git leg, and the push the receive-pack parser read (null: not parsed). */
+/**
+ * What the reply needs of the request: its host, whether it is on a Git LFS path, its git leg, and the push the receive-pack
+ * parser read (null: not parsed).
+ */
 interface ReplyShape {
   replyHost: GithubInjectHost | null;
+  lfs: boolean;
   gitLeg: GitLeg;
   push: PushReplyShape | null;
 }
@@ -140,12 +144,17 @@ function renderReply(st: ReplyShape, reason: VendReason, ctx: VendAgentTextConte
     const git = receivePackReply(message, reason, st.push);
     if (git !== null) return git;
   }
+  if (st.lfs) return { status: REPLY_STATUS, contentType: "application/vnd.git-lfs+json", body: JSON.stringify({ message }) };
   const host = st.replyHost;
   if (isJsonHost(host)) {
     return { status: REPLY_STATUS, contentType: "application/json", body: JSON.stringify({ message, reason, ...(approvalId ? { approval_id: approvalId } : {}) }) };
   }
   return { status: REPLY_STATUS, contentType: "text/plain", body: `${message}\n` };
 }
+
+/** Whether a request is on a Git LFS path of the git host, by the sent bytes alone: one that no route or parser reads included. */
+const isLfsPath = (host: GithubInjectHost | null, requestTarget: unknown): boolean =>
+  host === GITHUB_HOST && typeof requestTarget === "string" && (requestTarget.split("?")[0] ?? "").includes("/info/lfs/");
 
 /** The canonical inject host a raw carrier name normalizes to, or null. */
 const injectHostOf = (raw: unknown): GithubInjectHost | null => {
@@ -176,7 +185,7 @@ export function internalReply(req: { host?: string | null; method?: string | nul
   const r: { host?: unknown; method?: unknown; requestTarget?: unknown } = typeof req === "object" && req !== null ? req : {};
   const replyHost = injectHostOf(r.host);
   const gitLeg = typeof r.method === "string" ? gitLegOf(replyHost, r.method, typeof r.requestTarget === "string" ? r.requestTarget : null) : null;
-  return renderReply({ replyHost, gitLeg, push: null }, "internal", {});
+  return renderReply({ replyHost, lfs: isLfsPath(replyHost, r.requestTarget), gitLeg, push: null }, "internal", {});
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -514,10 +523,12 @@ export const createInterceptor: CreateInterceptor = (deps: InterceptDeps, sessio
     if (bound.kind === "passthrough") return { outcome: "passthrough" };
     if (bound.kind === "deny") {
       st.replyHost = injectHostOf(req.host);
+      st.lfs = isLfsPath(st.replyHost, req.requestTarget);
       return refuse(st, bound.reason, bound.subreason);
     }
     const host = bound.host;
     st.replyHost = host;
+    st.lfs = isLfsPath(st.replyHost, req.requestTarget);
     // The route, read from the request-target alone: which git POST leg gets a git-protocol reply (CTO R1), and whether the
     // request reads as a push before it is classified (CPO P1). Classification reads the target again and decides.
     const target = parseRequestTarget(req.requestTarget);
@@ -566,6 +577,7 @@ export const createInterceptor: CreateInterceptor = (deps: InterceptDeps, sessio
       const st: RequestState = {
         method: typeof req?.method === "string" ? req.method : "",
         replyHost: null,
+        lfs: false,
         gitLeg: null,
         push: null,
         pushRoute: false,

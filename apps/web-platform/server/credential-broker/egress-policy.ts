@@ -207,6 +207,7 @@ export type PolicyRoute =
   | "archive-read"
   | "upload-pack-advert"
   | "upload-pack"
+  | "lfs-batch"
   | "receive-pack-advert"
   | "receive-pack"
   | "rest-write";
@@ -228,7 +229,8 @@ export interface PolicyRule {
 const rule = (r: PolicyRule): PolicyRule => Object.freeze({ ...r, methods: Object.freeze([...r.methods]) });
 
 /**
- * Reads: inject with no approval when the repository is on the session allowlist. github.com is smart-HTTP upload-pack only.
+ * Reads: inject with no approval when the repository is on the session allowlist. github.com is smart-HTTP upload-pack, and the
+ * Git LFS batch (PR-3e, CTO E9), whose body `classify.ts` reads: only a download injects.
  * A `rest-read` compare whose head names another repository of the fork network is `cross-repository` instead (`matchPolicy`).
  */
 export const READ_RULES: readonly PolicyRule[] = Object.freeze([
@@ -236,6 +238,7 @@ export const READ_RULES: readonly PolicyRule[] = Object.freeze([
   rule({ route: "archive-read", host: ARCHIVE_HOST, methods: ["GET", "HEAD"], tail: "nonempty", query: "any" }),
   rule({ route: "upload-pack-advert", host: GITHUB_HOST, methods: ["GET"], tail: ["info", "refs"], query: { exact: "service=git-upload-pack" } }),
   rule({ route: "upload-pack", host: GITHUB_HOST, methods: ["POST"], tail: ["git-upload-pack"], query: "none" }),
+  rule({ route: "lfs-batch", host: GITHUB_HOST, methods: ["POST"], tail: ["info", "lfs", "objects", "batch"], query: "none" }),
 ]);
 
 /**

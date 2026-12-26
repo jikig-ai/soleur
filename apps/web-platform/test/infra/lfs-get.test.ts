@@ -44,7 +44,7 @@ if [ -d "$hooks" ]; then
   done
 fi
 setting() {
-  git config --get "$1" || git config -f "$(git rev-parse --show-toplevel)/.lfsconfig" --get "$1" || true
+  git config --get "$1" || git config -f "$(git rev-parse --show-cdup).lfsconfig" --get "$1" || true
 }
 if [ -n "$(setting lfs.fetchexclude)$(setting lfs.fetchinclude)" ]; then printf '%s\\n' "$pointer"; exit 0; fi
 storage=$(git config --get lfs.storage) || storage=$(git rev-parse --path-format=absolute --git-common-dir)/lfs

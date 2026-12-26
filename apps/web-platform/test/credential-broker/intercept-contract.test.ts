@@ -83,9 +83,9 @@ describe("contract shapes (type tests)", () => {
     expectTypeOf<keyof BrokerReply>().toEqualTypeOf<"status" | "contentType" | "body">();
     // CTO R1: a text or JSON reply is a string; a git-protocol reply on the two git POST legs is bytes.
     expectTypeOf<BrokerReply["contentType"]>().toEqualTypeOf<
-      "text/plain" | "application/json" | "application/x-git-receive-pack-result" | "application/x-git-upload-pack-result"
+      "text/plain" | "application/json" | "application/vnd.git-lfs+json" | "application/x-git-receive-pack-result" | "application/x-git-upload-pack-result"
     >();
-    expectTypeOf<Extract<BrokerReply, { body: string }>["contentType"]>().toEqualTypeOf<"text/plain" | "application/json">();
+    expectTypeOf<Extract<BrokerReply, { body: string }>["contentType"]>().toEqualTypeOf<"text/plain" | "application/json" | "application/vnd.git-lfs+json">();
     expectTypeOf<Extract<BrokerReply, { body: Uint8Array }>["contentType"]>().toEqualTypeOf<
       "application/x-git-receive-pack-result" | "application/x-git-upload-pack-result"
     >();

@@ -602,7 +602,7 @@ export function secretsPathRules(repositories: readonly string[], repositoryIds:
     {
       host: GIT_HOST,
       methods: ["GET", "POST"],
-      paths: repositories.flatMap((r) => [r, `${r}.git`].flatMap((name) => ["info/refs", "git-upload-pack", "git-receive-pack"].map((leg) => `/${name}/${leg}`))),
+      paths: repositories.flatMap((r) => [r, `${r}.git`].flatMap((name) => ["info/refs", "git-upload-pack", "git-receive-pack", "info/lfs/objects/batch"].map((leg) => `/${name}/${leg}`))),
     },
   ];
 }

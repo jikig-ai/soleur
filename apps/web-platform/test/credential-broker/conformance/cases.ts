@@ -255,8 +255,9 @@ const refReason = (reason: VendReason): string =>
  * side-band (CTO T2); and `fatal: remote error: <text>` for upload-pack. A push asking side-band without report-status gets
  * the 403 text (no `git`).
  */
-function reply(host: string | null, reason: VendReason, ctx: VendAgentTextContext = {}, approval?: string, git?: GitShape): ObservedReply {
+function reply(host: string | null, reason: VendReason, ctx: VendAgentTextContext = {}, approval?: string, git?: GitShape, lfs?: boolean): ObservedReply {
   const message = vendAgentText(reason, ctx);
+  if (lfs) return { status: 403, contentType: "application/vnd.git-lfs+json", body: JSON.stringify({ message }) };
   if (git?.leg === "upload-pack") return { status: 200, contentType: GIT_UPLOAD_PACK_RESULT, shows: [`fatal: remote error: ${message}`] };
   if (git?.leg === "receive-pack") {
     const refs = git.refs ?? [];
@@ -275,6 +276,8 @@ const auditOf = (source: "intercept" | "decision", reason: VendReason, sub?: str
 
 interface RefusalOpts {
   host?: string | null;
+  /** A Git LFS path on github.com (PR-3e, CTO N2): the reply is the LFS client's JSON. */
+  lfs?: boolean;
   kind?: "git-push" | "rest";
   ctx?: VendAgentTextContext;
   rpc?: Rpc;
@@ -298,7 +301,7 @@ function deny(reason: Exclude<VendReason, "pending" | "no-approval">, sub: strin
     rpc: o.rpc ?? rpc(),
     audits: o.audits ?? [auditOf("intercept", reason, sub)],
     // The text is chosen by the reason and its subreason (CPO P1), as the core chooses it.
-    reply: reply(host, reason, { kind: o.kind ?? "rest", ...(sub !== null ? { subreason: sub } : {}), ...o.ctx }, undefined, o.git),
+    reply: reply(host, reason, { kind: o.kind ?? "rest", ...(sub !== null ? { subreason: sub } : {}), ...o.ctx }, undefined, o.git, o.lfs),
     ...(o.bodyRead !== undefined ? { bodyRead: o.bodyRead } : {}),
     ...(o.actionHash !== undefined ? { actionHash: o.actionHash } : {}),
     ...(o.rowsConsumed !== undefined ? { rowsConsumed: o.rowsConsumed } : {}),
@@ -351,6 +354,12 @@ const ROW_1: Obs = readInject();
 const one = (r: RequestSpec, world?: WorldSpec): RowInput => ({ ...(world ? { world } : {}), steps: [{ do: "send", req: r }] });
 const sends = (rs: RequestSpec[], world?: WorldSpec): RowInput => ({ ...(world ? { world } : {}), steps: rs.map((r): Step => ({ do: "send", req: r })) });
 const row = (id: string, title: string, requires: ConformanceRow["requires"], input: RowInput, expected: Obs[]): ConformanceRow => ({ id, title, requires, input, expected });
+
+/** A Git LFS batch as the client writes it (PR-3e). */
+const LFS_CT: [string, string] = ["Content-Type", "application/vnd.git-lfs+json"];
+const LFS_BODY = JSON.stringify({ operation: "download", objects: [{ oid: "ab".repeat(32), size: 12 }], transfers: ["basic"], ref: { name: "refs/heads/main" }, hash_algo: "sha256" });
+const lfsBatch = (o: Partial<ReqOpts> = {}): RequestSpec =>
+  req({ method: "POST", host: GH, target: `/${REPO}.git/info/lfs/objects/batch`, body: utf8(LFS_BODY), ...o, headers: o.headers ?? [LFS_CT] });
 
 const FLAG_OFF = { on: false, subreason: "off" } as const;
 const ON = { on: true } as const;
@@ -1174,9 +1183,9 @@ const ROWS: ConformanceRow[] = [
       ["49k", "a release asset URL", req({ host: GH, target: `/${REPO}/releases/download/v1.0.0/widgets.tgz` })],
     ] as const
   ).map(([id, what, r]) => row(id, `an own-repository read with no rule: ${what}`, ["forward"], one(r), [forwarded()])),
-  // The Git LFS batch is a POST: `unclassified` with the P-c write text, which names LFS (CPO G, 2026-12-11).
-  row("49l", "the Git LFS download batch POST", [], one(req({ method: "POST", host: GH, target: `/${REPO}.git/info/lfs/objects/batch`, body: utf8('{"operation":"download","objects":[]}'), headers: [["Content-Type", "application/vnd.git-lfs+json"]] })), [
-    deny("unclassified", null, { host: GH, rpc: GATE }),
+  // A batch that names no object is refused as before (`unclassified`); one that names some is a read (PR-3e, row 53a).
+  row("49l", "a Git LFS download batch POST with no object", [], one(req({ method: "POST", host: GH, target: `/${REPO}.git/info/lfs/objects/batch`, body: utf8('{"operation":"download","objects":[]}'), headers: [["Content-Type", "application/vnd.git-lfs+json"]] })), [
+    deny("unclassified", null, { host: GH, lfs: true, rpc: GATE }),
   ]),
 
   // --- PR-3e: reads that go on without the token (CTO E1 to E4, O4; Guard 1) ---------------------------------------------------
@@ -1234,7 +1243,7 @@ const ROWS: ConformanceRow[] = [
   row("50t", "codeload with no repository in the bytes", [], one(req({ host: CODELOAD, target: "/other" })), [deny("not-allowlisted", "no-repository", { host: CODELOAD, rpc: GATE, ctx: { read: true } })]),
   row("50u", "uploads is no forward host", [], one(req({ host: UPLOADS, target: "/repos/other/repo/releases/1/assets" })), [deny("not-allowlisted", "outside-allowlist", { host: UPLOADS, rpc: GATE, ctx: { read: true } })]),
   row("50v", "another repository's Git LFS batch POST", [], one(req({ method: "POST", host: GH, target: "/other/repo.git/info/lfs/objects/batch", body: utf8('{"operation":"download","objects":[]}'), headers: [["Content-Type", "application/vnd.git-lfs+json"]] })), [
-    deny("not-allowlisted", "outside-allowlist", { host: GH, rpc: GATE }),
+    deny("not-allowlisted", "outside-allowlist", { host: GH, lfs: true, rpc: GATE }),
   ]),
   row("50w", "flag off: another repository's read is refused, not forwarded", [], one(apiRead({ target: "/repos/other/repo/issues" }), { flag: [FLAG_OFF] }), [deny("flag-off", "off", { rpc: rpc({ flag: 1 }) })]),
   row("50x", "another repository's push discovery with an extra query parameter", [], one(req({ host: GH, target: "/other/repo.git/info/refs?service=git-receive-pack&x=1" })), [
@@ -1259,6 +1268,20 @@ const ROWS: ConformanceRow[] = [
     deny("invalid-action", "method-override", { ctx: { read: true } }),
   ]),
   row("52c", "a write with `_method` in a value is refused as before", [], one(restWrite({ target: `${PULLS}?q=payment_method` })), [deny("invalid-action", "method-override")]),
+  // --- PR-3e: Git LFS (CTO E9, O3, N2; CLO L4) ---------------------------------------------------------------------------------
+  row("53a", "an own repository's Git LFS download batch", [], one(lfsBatch()), [readInject({ upstreamBodySha256: sha256Hex(LFS_BODY) })]),
+  row("53b", "an own repository's Git LFS download batch, no .git, mixed case", [], one(lfsBatch({ target: "/Acme/Widgets/info/lfs/objects/batch" })), [readInject({ upstreamBodySha256: sha256Hex(LFS_BODY) })]),
+  ...(
+    [
+      ["53c", "an upload batch", lfsBatch({ body: utf8(LFS_BODY.replace("download", "upload")) }), "unclassified", null],
+      ["53d", "a batch with a second `operation`", lfsBatch({ body: utf8(LFS_BODY.replace("{", '{"operation":"upload",')) }), "unclassified", null],
+      ["53e", "a batch sent as plain JSON", lfsBatch({ headers: [JSON_CT] }), "invalid-action", "content-type"],
+      ["53f", "a gzip batch", lfsBatch({ headers: [LFS_CT, GZIP_CE], body: gz(utf8(LFS_BODY)) }), "invalid-action", "encoding"],
+      ["53g", "a new lock", lfsBatch({ target: `/${REPO}.git/info/lfs/locks`, body: utf8('{"path":"a.bin"}') }), "unclassified", null],
+    ] as const
+  ).map(([id, what, r, reason, sub]) => row(id, `Git LFS on an own repository: ${what}`, [], one(r), [deny(reason, sub, { host: GH, lfs: true, rpc: GATE })])),
+  row("53h", "an own repository's Git LFS lock list", ["forward"], one(req({ host: GH, target: `/${REPO}.git/info/lfs/locks` })), [forwarded()]),
+  row("53i", "flag off: a Git LFS batch is refused in the LFS client's form", [], one(lfsBatch(), { flag: [FLAG_OFF] }), [deny("flag-off", "off", { host: GH, lfs: true, rpc: rpc({ flag: 1 }) })]),
 ];
 
 export const CASES: readonly ConformanceRow[] = Object.freeze(ROWS);

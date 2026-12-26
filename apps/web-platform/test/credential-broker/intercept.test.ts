@@ -110,6 +110,16 @@ describe("what an adapter imports from intercept.ts (F83)", () => {
     expect(internalReply({ host: "example.com" }).contentType).toBe("text/plain");
   });
 
+  // PR-3e (CTO N2): with a text reply the LFS client prints "Authorization error" and hides the text.
+  it("internalReply on a Git LFS path of the git host is the LFS client's JSON, whatever the method; nowhere else", () => {
+    const text = JSON.stringify({ message: vendAgentText("internal", {}) });
+    for (const [method, requestTarget] of [["POST", "/acme/widgets.git/info/lfs/objects/batch"], ["GET", "/other/repo/info/lfs/locks?limit=1"], [undefined, "/acme/widgets.git/info/lfs/locks/verify"]] as const)
+      expect(internalReply({ host: "github.com", method, requestTarget }), requestTarget).toEqual({ status: 403, contentType: "application/vnd.git-lfs+json", body: text });
+    expect(internalReply({ host: "github.com", method: "GET", requestTarget: "/acme/widgets/tree/x?path=/info/lfs/a" }).contentType).toBe("text/plain");
+    expect(internalReply({ host: "codeload.github.com", method: "GET", requestTarget: "/acme/widgets/info/lfs/x" }).contentType).toBe("text/plain");
+    expect(internalReply({ host: "api.github.com", method: "GET", requestTarget: "/repos/acme/widgets/contents/info/lfs/x" }).contentType).toBe("application/json");
+  });
+
   // CTO T3: a fault-path reply on a git POST leg is the git-protocol reply, so git shows the text instead of a bare
   // `RPC failed; HTTP 403` (the P1 symptom the core's own replies fixed). The leg test is run()'s own (`gitLegOf`).
   it("internalReply on the receive-pack POST is the git reply: the internal text on side-band 3 (not parsed: git's defaults)", () => {

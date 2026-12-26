@@ -630,7 +630,7 @@ describe("the rendered injector config (AC-B26, Guard 6, R13, R18, F71)", () => 
 
   it("the rendered rules name the session's own repository only, on three hosts", async () => {
     const cfg = load((await live()).dir);
-    const git = ["/acme/widgets", "/acme/widgets.git"].flatMap((r) => [`${r}/info/refs`, `${r}/git-upload-pack`, `${r}/git-receive-pack`]);
+    const git = ["/acme/widgets", "/acme/widgets.git"].flatMap((r) => [`${r}/info/refs`, `${r}/git-upload-pack`, `${r}/git-receive-pack`, `${r}/info/lfs/objects/batch`]);
     expect(secretsOf(cfg)[0].rules).toEqual([
       { host: "api.github.com", methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"], paths: ["/repos/acme/widgets/*"] },
       { host: "api.github.com", methods: ["GET", "HEAD"], paths: ["/repositories/1/*"] },

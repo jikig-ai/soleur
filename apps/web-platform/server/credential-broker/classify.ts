@@ -311,6 +311,8 @@ const ROUTE_CLASS: Readonly<Record<PolicyRoute, AuditClass>> = Object.freeze({
   "archive-read": "read",
   "upload-pack-advert": "read",
   "upload-pack": "read",
+  // What a refused batch would have done is not known: its body may ask for an upload.
+  "lfs-batch": "unknown",
   "receive-pack-advert": "push-discovery",
   "receive-pack": "git-push",
   "rest-write": "rest",
@@ -333,6 +335,42 @@ function isJsonContentType(headers: Headers): boolean {
 function isUploadPackContentType(headers: Headers): boolean {
   const values = headerValues(headers, "content-type");
   return values.length === 1 && values[0].trim().toLowerCase() === "application/x-git-upload-pack-request";
+}
+
+/** What git-lfs sends on every API request: exactly one LFS type, with at most `charset=utf-8`. */
+function isLfsContentType(headers: Headers): boolean {
+  const values = headerValues(headers, "content-type");
+  return values.length === 1 && /^application\/vnd\.git-lfs\+json(?:\s*;\s*charset=utf-8)?$/.test(values[0].trim().toLowerCase());
+}
+
+const LFS_BATCH_KEYS: ReadonlySet<string> = new Set(["operation", "transfers", "ref", "objects", "hash_algo"]);
+const LFS_BATCH_MAX_OBJECTS = 1000;
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const hasOnly = (o: Record<string, unknown>, keys: readonly string[]): boolean => Object.keys(o).every((k) => keys.includes(k));
+
+/** One object of a batch: a lowercase sha256 and a size, nothing else. */
+const isLfsObject = (v: unknown): boolean =>
+  isPlainObject(v) && hasOnly(v, ["oid", "size"]) && typeof v.oid === "string" && /^[0-9a-f]{64}$/.test(v.oid) && Number.isSafeInteger(v.size) && Number(v.size) >= 0;
+
+/**
+ * Whether a Git LFS batch body can only be a download (PR-3e; CTO E9, O3). Servers differ in how they read a repeated or
+ * escaped member name, so the text itself must hold `"operation"` once and no backslash but the five escapes the client's
+ * JSON writer puts in a legal branch name, none of which can spell a letter or a quote.
+ */
+function isLfsDownloadBatch(body: Uint8Array): boolean {
+  let parsed: unknown;
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(body);
+    if (text.replace(/\\u(?:0026|003[ce]|202[89])/g, "").includes("\\") || text.split('"operation"').length !== 2) return false;
+    parsed = JSON.parse(text);
+  } catch {
+    return false;
+  }
+  if (!isPlainObject(parsed) || !Object.keys(parsed).every((k) => LFS_BATCH_KEYS.has(k)) || parsed.operation !== "download") return false;
+  const { objects, ref } = parsed;
+  if (!Array.isArray(objects) || objects.length === 0 || objects.length > LFS_BATCH_MAX_OBJECTS || !objects.every(isLfsObject)) return false;
+  return ref === undefined || ref === null || (isPlainObject(ref) && hasOnly(ref, ["name"]) && typeof ref.name === "string");
 }
 
 const FLUSH = [0x30, 0x30, 0x30, 0x30]; // "0000"
@@ -430,6 +468,10 @@ export function classifyRequest(input: ClassifyInput, repositories: readonly str
       const read = readUploadPack(input);
       return read.outcome === "deny" ? read : { ...read, outcome: "inject", class: "read", repository };
     }
+    case "lfs-batch":
+      if (!isLfsContentType(input.headers)) return deny(cls, "invalid-action", "content-type");
+      if (encoding !== "identity") return deny(cls, "invalid-action", "encoding");
+      return isLfsDownloadBatch(input.body) ? { outcome: "inject", class: "read", repository } : deny(cls, "unclassified");
     case "receive-pack-advert":
       if (encoding !== "identity") return deny(cls, "invalid-action", "encoding");
       return input.body.length === 0 ? { outcome: "inject", class: "push-discovery", repository } : deny(cls, "unclassified");

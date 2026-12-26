@@ -779,6 +779,103 @@ describe("classifyRequest: push discovery (AC-L7, rows 8, 9, 45)", () => {
   });
 });
 
+describe("classifyRequest: the Git LFS download batch (PR-3e; CTO E9, O3; CLO L4)", () => {
+  const OID = "ab".repeat(32);
+  const LFS_CT: Headers = [["Content-Type", "application/vnd.git-lfs+json"]];
+  const TARGET = "/acme/widgets.git/info/lfs/objects/batch";
+  // The members the real client (3.6.1) sends, in its order.
+  const BODY = { operation: "download", objects: [{ oid: OID, size: 12 }], transfers: ["lfs-standalone-file", "basic", "ssh"], ref: { name: "refs/heads/main" }, hash_algo: "sha256" };
+  const raw = (body: string | Uint8Array, over: Partial<ClassifyInput> = {}) =>
+    classify({ host: GITHUB_HOST, method: "POST", requestTarget: TARGET, headers: LFS_CT, body: typeof body === "string" ? new Uint8Array(Buffer.from(body, "utf8")) : body, ...over });
+  const batch = (over: Record<string, unknown> = {}) => raw(JSON.stringify({ ...BODY, ...over }));
+  const INJECT = { outcome: "inject", class: "read", repository: "acme/widgets" };
+  const REFUSED = { ...deny("unclassified"), class: "unknown" };
+
+  it("a download batch for an own repository is an injected read, with or without `.git`, in any case", () => {
+    expect(batch()).toEqual(INJECT);
+    for (const requestTarget of ["/acme/widgets/info/lfs/objects/batch", "/Acme/Widgets.git/info/lfs/objects/batch"]) expect(raw(JSON.stringify(BODY), { requestTarget }), requestTarget).toEqual(INJECT);
+    expect(raw(`{"operation":"download","objects":[{"oid":"${OID}","size":0}]}`)).toEqual(INJECT);
+    expect(batch({ ref: null })).toEqual(INJECT);
+    expect(batch({ objects: Array.from({ length: 1000 }, () => ({ oid: OID, size: 1 })) })).toEqual(INJECT);
+  });
+
+  it.each([
+    ["an upload", { operation: "upload" }],
+    ["another operation", { operation: "verify" }],
+    ["a capitalised value", { operation: "Download" }],
+    ["an operation that is a list", { operation: ["download"] }],
+    ["no objects", { objects: [] }],
+    ["1001 objects", { objects: Array.from({ length: 1001 }, () => ({ oid: OID, size: 1 })) }],
+    ["objects that are no list", { objects: { oid: OID, size: 1 } }],
+    ["a missing size", { objects: [{ oid: OID }] }],
+    ["a negative size", { objects: [{ oid: OID, size: -1 }] }],
+    ["a fractional size", { objects: [{ oid: OID, size: 1.5 }] }],
+    ["a size as text", { objects: [{ oid: OID, size: "1" }] }],
+    ["an uppercase oid", { objects: [{ oid: OID.toUpperCase(), size: 1 }] }],
+    ["a short oid", { objects: [{ oid: OID.slice(1), size: 1 }] }],
+    ["an oid with a line end", { objects: [{ oid: `${OID.slice(1)}\n`, size: 1 }] }],
+    ["another member in an object", { objects: [{ oid: OID, size: 1, actions: {} }] }],
+    ["one good object and one bad one", { objects: [{ oid: OID, size: 1 }, null] }],
+    ["another top-level member", { extra: 1 }],
+    ["a capitalised second operation", { Operation: "upload" }],
+    ["an override member", { _method: "PUT" }],
+    ["a ref as text", { ref: "refs/heads/main" }],
+    ["a ref with another member", { ref: { name: "refs/heads/main", x: 1 } }],
+    ["a ref whose name is no text", { ref: { name: 1 } }],
+  ])("%s is unclassified", (_n, over) => {
+    expect(batch(over)).toEqual(REFUSED);
+  });
+
+  it.each([
+    ["a second operation", `{"operation":"upload","operation":"download","objects":[{"oid":"${OID}","size":1}]}`],
+    ["an escaped second operation", `{"\\u006fperation":"upload","operation":"download","objects":[{"oid":"${OID}","size":1}]}`],
+    ["no operation", `{"objects":[{"oid":"${OID}","size":1}]}`],
+    ["a list", "[]"],
+    ["null", "null"],
+    ["an empty body", ""],
+    ["no JSON", "operation=download"],
+    ["a byte-order mark", `\ufeff${JSON.stringify(BODY)}`],
+  ])("%s is unclassified", (_n, body) => {
+    expect(raw(body)).toEqual(REFUSED);
+  });
+
+  it("bytes that are no UTF-8 are unclassified", () => {
+    const text = JSON.stringify({ ...BODY, ref: { name: "refs/heads/m~in" } });
+    expect(raw(text)).toEqual(INJECT);
+    expect(raw(new Uint8Array(Buffer.from(text, "utf8").map((b) => (b === 0x7e ? 0xff : b))))).toEqual(REFUSED);
+  });
+
+  // O3: what the client's JSON writer escapes in a legal branch name, and no other backslash.
+  it.each(["\\u0026", "\\u003c", "\\u003e", "\\u2028", "\\u2029"])("the escape %s in a branch name passes", (escape) => {
+    expect(raw(JSON.stringify(BODY).replace("heads/main", `heads/a${escape}b`))).toEqual(INJECT);
+  });
+  it.each(["\\\\u0026", "\\u003C", "\\u006f", "\\n", '\\"', "\\/"])("the escape %s is unclassified", (escape) => {
+    expect(raw(JSON.stringify(BODY).replace("heads/main", `heads/a${escape}b`))).toEqual(REFUSED);
+  });
+
+  it("the content type is exactly one LFS type, with at most a UTF-8 charset", () => {
+    for (const v of ["application/vnd.git-lfs+json; charset=utf-8", "application/vnd.git-lfs+json;charset=UTF-8"]) expect(raw(JSON.stringify(BODY), { headers: [["content-type", v]] }), v).toEqual(INJECT);
+    const wrong: Headers[] = [[], JSON_CT, [["Content-Type", "application/vnd.git-lfs+json; charset=latin1"]], [["Content-Type", "application/vnd.git-lfs+jsonx"]], [...LFS_CT, ...LFS_CT]];
+    for (const headers of wrong) expect(raw(JSON.stringify(BODY), { headers }), JSON.stringify(headers)).toEqual({ ...deny("invalid-action", "content-type"), class: "unknown" });
+  });
+
+  it("the encoding is identity", () => {
+    for (const encoding of ["gzip", "br"]) expect(raw(JSON.stringify(BODY), { headers: [...LFS_CT, ["Content-Encoding", encoding]] }), encoding).toEqual({ ...deny("invalid-action", "encoding"), class: "unknown" });
+  });
+
+  it("another repository's batch, a query, another method, an upload path and a lock change never inject", () => {
+    const body = JSON.stringify(BODY);
+    expect(raw(body, { requestTarget: "/victim/r.git/info/lfs/objects/batch" })).toEqual({ ...deny("not-allowlisted", "outside-allowlist"), class: "unknown" });
+    for (const requestTarget of [`${TARGET}?`, `${TARGET}?x=1`, `${TARGET}/`, "/acme/widgets.git/info/lfs/locks", "/acme/widgets.git/info/lfs/locks/verify", "/acme/widgets.git/info/lfs/locks/1/unlock"]) expect(raw(body, { requestTarget }), requestTarget).toEqual(REFUSED);
+    for (const method of ["PUT", "post"]) expect(raw(body, { method }), method).toEqual(REFUSED);
+    expect(raw(body, { host: API_HOST }).outcome).toBe("deny");
+  });
+
+  it("the lock list goes on without the credential, like any other read with no rule", () => {
+    expect(classify({ host: GITHUB_HOST, requestTarget: "/acme/widgets.git/info/lfs/locks" })).toEqual(FORWARD);
+  });
+});
+
 describe("classifyRequest: git push (rows 9, 20, 22, 44)", () => {
   const post = (body: Uint8Array, headers: Headers = []) =>
     classify({ host: GITHUB_HOST, method: "POST", requestTarget: "/acme/widgets.git/git-receive-pack", headers, body });

@@ -229,7 +229,7 @@ function ironProxyCarrier(world: World): Carrier {
       const status = Number(res.response?.status_code);
       const bytes = new Uint8Array(res.response?.body ?? new Uint8Array(0));
       let reply: BrokerReply;
-      if (type === "application/json" || type === "text/plain") reply = { status, contentType: type, body: Buffer.from(bytes).toString("utf8") };
+      if (type === "application/json" || type === "text/plain" || type === "application/vnd.git-lfs+json") reply = { status, contentType: type, body: Buffer.from(bytes).toString("utf8") };
       // A git-protocol reply (CTO R1) is bytes: pkt-lines, side-band frames. The rows read it as git shows it (world.ts).
       else if (type === "application/x-git-receive-pack-result" || type === "application/x-git-upload-pack-result") reply = { status, contentType: type, body: bytes };
       else throw new Error(`iron-proxy harness: a REJECT with content-type ${type}`);

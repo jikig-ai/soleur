@@ -108,7 +108,7 @@ async function decodeRejectResponse(response: Response): Promise<BrokerReply> {
   const contentType = response.headers.get("content-type");
   const status = response.status;
   const bytes = new Uint8Array(await response.arrayBuffer());
-  if (contentType === "application/json" || contentType === "text/plain") {
+  if (contentType === "application/json" || contentType === "text/plain" || contentType === "application/vnd.git-lfs+json") {
     return { status, contentType, body: Buffer.from(bytes).toString("utf8") };
   }
   if (contentType === "application/x-git-receive-pack-result" || contentType === "application/x-git-upload-pack-result") {

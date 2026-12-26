@@ -267,7 +267,7 @@ export interface HarnessObservation {
 
 /** A reply as the client shows it. */
 export type ObservedReply =
-  | { status: number; contentType: "text/plain" | "application/json"; body: string }
+  | { status: number; contentType: "text/plain" | "application/json" | "application/vnd.git-lfs+json"; body: string }
   | { status: number; contentType: GitResultType; shows: string[] };
 
 /** The verdict-shaped part of an observation: what a harness reads back from its own wire (the reply raw, as the wire carries it). */

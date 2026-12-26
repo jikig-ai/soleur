@@ -247,6 +247,7 @@ describe("read rules", () => {
       ["archive-read", ARCHIVE_HOST, ["GET", "HEAD"]],
       ["upload-pack-advert", GITHUB_HOST, ["GET"]],
       ["upload-pack", GITHUB_HOST, ["POST"]],
+      ["lfs-batch", GITHUB_HOST, ["POST"]],
     ]);
     expect(READ_RULES.some((r) => r.host === UPLOADS_HOST)).toBe(false);
   });
