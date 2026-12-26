@@ -9,6 +9,8 @@ import {
   classifyRequest,
   type ClassifyInput,
   decodeGzipMember,
+  FORWARD_HOSTS,
+  FORWARD_STRIPPED_HEADERS,
   headerValues,
   isFastForwardPushOption,
   isMethodOverrideQuery,
@@ -53,7 +55,9 @@ const req = (over: Partial<ClassifyInput>): ClassifyInput => ({
   body: EMPTY,
   ...over,
 });
-const classify = (over: Partial<ClassifyInput>, repositories: readonly string[] = ALLOWED) => classifyRequest(req(over), repositories);
+const OWN_ID = 4242;
+const classify = (over: Partial<ClassifyInput>, repositories: readonly string[] = ALLOWED, ids: readonly number[] = [OWN_ID]) => classifyRequest(req(over), repositories, ids);
+const FORWARD = { outcome: "forward", class: "read" };
 const deny = (reason: string, subreason?: string) => (subreason ? { outcome: "deny", reason, subreason } : { outcome: "deny", reason });
 
 describe("header names", () => {
@@ -287,14 +291,12 @@ describe("classifyRequest: GraphQL and the allowlist (B-6, L-j, rows 5, 10, 17, 
   });
 
   it.each([
-    [API_HOST, "GET", "/repos/victim/r"],
     [API_HOST, "POST", "/repos/victim/r/pulls"],
-    [GITHUB_HOST, "GET", "/victim/r.git/info/refs?service=git-upload-pack"],
     [GITHUB_HOST, "GET", "/victim/r.git/info/refs?service=git-receive-pack"],
     [GITHUB_HOST, "POST", "/victim/r.git/git-receive-pack"],
-    [ARCHIVE_HOST, "GET", "/victim/r/tar.gz/main"],
+    [GITHUB_HOST, "POST", "/victim/r.git/info/lfs/objects/batch"],
+    [UPLOADS_HOST, "GET", "/repos/victim/r/releases/1/assets"],
     // The wiki is its own repository: allowlisting acme/widgets does not allow acme/widgets.wiki.
-    [GITHUB_HOST, "GET", "/acme/widgets.wiki.git/info/refs?service=git-upload-pack"],
     [GITHUB_HOST, "GET", "/acme/widgets.wiki.git/info/refs?service=git-receive-pack"],
   ] as const)("%s %s %s is not-allowlisted / outside-allowlist", (host, method, requestTarget) => {
     const r = classify({ host, method, requestTarget, headers: JSON_CT, body: enc(method === "POST" ? "{}" : "") });
@@ -303,12 +305,10 @@ describe("classifyRequest: GraphQL and the allowlist (B-6, L-j, rows 5, 10, 17, 
 
   // #13871 (CTO G1): unresolvable from the exact bytes. The same refusal; the subreason picks the CPO P-b text.
   it.each([
-    [API_HOST, "GET", "/user"],
-    [API_HOST, "GET", "/repos/acme%20x/widgets"],
-    [API_HOST, "GET", "/search/code?q=widgets"],
-    [API_HOST, "GET", "/rate_limit"],
-    [API_HOST, "GET", "/repositories/123456"],
     [API_HOST, "POST", "/user/repos"],
+    [API_HOST, "PATCH", "/repositories/4242"],
+    [API_HOST, "get", "/user"],
+    [ARCHIVE_HOST, "GET", "/acme"],
     [UPLOADS_HOST, "POST", "/upload"],
   ] as const)("%s %s %s is not-allowlisted / no-repository, class unknown", (host, method, requestTarget) => {
     const r = classify({ host, method, requestTarget, headers: JSON_CT, body: enc(method === "POST" ? "{}" : "") });
@@ -328,22 +328,146 @@ describe("classifyRequest: GraphQL and the allowlist (B-6, L-j, rows 5, 10, 17, 
     const two = ["acme/widgets", "acme/other"];
     expect(classify({ requestTarget: "/repos/acme/other/issues" }, two)).toEqual({ outcome: "inject", class: "read", repository: "acme/other" });
     expect(classify({ requestTarget: "/repos/acme/widgets/issues" }, two)).toEqual({ outcome: "inject", class: "read", repository: "acme/widgets" });
-    expect(classify({ requestTarget: "/repos/acme/third/issues" }, two)).toMatchObject(deny("not-allowlisted", "outside-allowlist"));
+    expect(classify({ requestTarget: "/repos/acme/third/issues" }, two)).toEqual(FORWARD);
+    expect(classify({ method: "POST", requestTarget: "/repos/acme/third/pulls", headers: JSON_CT, body: enc("{}") }, two)).toMatchObject(deny("not-allowlisted", "outside-allowlist"));
   });
 
-  it("a compare whose head names another repository is not-allowlisted / outside-allowlist, class read (review #13848 security S3)", () => {
+  it("a compare whose head names another repository never injects: it forwards (review #13848 security S3; PR-3e E1)", () => {
     for (const requestTarget of ["/repos/acme/widgets/compare/main...evil:other:main", "/repos/acme/widgets/compare/main...evil%3Amain"]) {
-      expect(classify({ requestTarget }), requestTarget).toEqual({ ...deny("not-allowlisted", "outside-allowlist"), class: "read" });
+      expect(classify({ requestTarget }), requestTarget).toEqual(FORWARD);
+      expect(classify({ requestTarget, body: enc("x") }), requestTarget).toEqual({ ...deny("not-allowlisted", "outside-allowlist"), class: "read" });
     }
     expect(classify({ requestTarget: "/repos/acme/widgets/compare/main...feature" })).toEqual({ outcome: "inject", class: "read", repository: "acme/widgets" });
   });
 
-  it("an empty allowlist refuses everything", () => {
-    expect(classify({}, [])).toMatchObject(deny("not-allowlisted", "outside-allowlist"));
+  it("an empty allowlist injects nothing", () => {
+    expect(classify({}, [])).toEqual(FORWARD);
+    expect(classify({ requestTarget: `/repositories/${OWN_ID}/issues` }, [], [])).toEqual(FORWARD);
+    expect(classify({ method: "POST", requestTarget: "/repos/acme/widgets/pulls", headers: JSON_CT, body: enc("{}") }, [])).toMatchObject(deny("not-allowlisted", "outside-allowlist"));
   });
 
   it("a non-canonical request-target is refused before routing", () => {
     expect(classify({ requestTarget: "/repos/acme/widgets/%2e%2e/x" })).toEqual({ ...deny("invalid-action", "request-target"), class: "unknown" });
+  });
+});
+
+// PR-3e (CTO E1 to E4, O4): a read outside the session's repositories goes on without a credential.
+describe("classifyRequest: forward", () => {
+  it("the hosts and the stripped headers are exactly these, frozen", () => {
+    expect([...FORWARD_HOSTS]).toEqual([GITHUB_HOST, API_HOST, ARCHIVE_HOST]);
+    expect([...FORWARD_STRIPPED_HEADERS]).toEqual(["authorization", "proxy-authorization", "cookie", "x-github-otp", "idempotency-key"]);
+    expect(Object.isFrozen(FORWARD_HOSTS) && Object.isFrozen(FORWARD_STRIPPED_HEADERS)).toBe(true);
+  });
+
+  /** Each with the refusal it had before, which a request with a body keeps. */
+  const READS = [
+    ["another repository", API_HOST, "/repos/victim/r/issues?page=2", "not-allowlisted", "outside-allowlist"],
+    ["another repository's archive", ARCHIVE_HOST, "/victim/r/tar.gz/main", "not-allowlisted", "outside-allowlist"],
+    ["another repository's file", GITHUB_HOST, "/victim/r/raw/main/a.txt", "not-allowlisted", "outside-allowlist"],
+    ["the own repository's wiki", GITHUB_HOST, "/acme/widgets.wiki.git/info/refs?service=git-upload-pack", "not-allowlisted", "outside-allowlist"],
+    ["no repository, api", API_HOST, "/search/code?q=widgets", "not-allowlisted", "no-repository"],
+    ["an unreadable name", API_HOST, "/repos/acme%20x/widgets", "not-allowlisted", "no-repository"],
+    ["no repository, github.com", GITHUB_HOST, "/acme", "not-allowlisted", "no-repository"],
+    ["another repository's id", API_HOST, "/repositories/123456/issues?page=2", "not-allowlisted", "no-repository"],
+    ["an own page", GITHUB_HOST, "/acme/widgets/blob/main/README.md", "unclassified", undefined],
+    ["an own file named like a git endpoint", GITHUB_HOST, "/acme/widgets/raw/main/git-receive-pack", "unclassified", undefined],
+    ["an own release file", GITHUB_HOST, "/acme/widgets/releases/download/v1/w.tgz", "unclassified", undefined],
+    ["an own source archive", GITHUB_HOST, "/acme/widgets/archive/main.tar.gz", "unclassified", undefined],
+    ["an own cross-repository compare", API_HOST, "/repos/acme/widgets/compare/evil:main...main", "not-allowlisted", "outside-allowlist"],
+  ] as const;
+
+  it.each(READS.flatMap(([n, ...rest]) => (["GET", "HEAD"] as const).map((m) => [`${m} ${n}`, m, ...rest] as const)))("%s", (_n, method, host, requestTarget, reason, subreason) => {
+    const r = { method, host, requestTarget };
+    expect(classify(r)).toEqual(FORWARD);
+    expect(classify({ ...r, headers: [["Content-Encoding", "identity"]] })).toEqual(FORWARD);
+    expect(classify({ ...r, headers: [["Content-Encoding", "gzip"]] })).toEqual({ ...deny("invalid-action", "encoding"), class: "read" });
+    // O4: one byte of body and it is not eligible: the refusal it had before, whatever its encoding.
+    expect(classify({ ...r, body: enc("x") })).toMatchObject(deny(reason, subreason));
+    expect(classify({ ...r, body: enc("x"), headers: [["Content-Encoding", "gzip"]] })).toMatchObject(deny(reason, subreason));
+  });
+
+  it.each(["get", "Get", "OPTIONS", "TRACE", "QUERY", "DELETE", ""])("the method %j never forwards", (method) => {
+    for (const [, host, requestTarget] of READS) expect(classify({ method, host, requestTarget }).outcome, requestTarget).toBe("deny");
+  });
+
+  // CLO L1 condition 4: receive-pack never forwards. Only the exact fetch shapes of git's endpoints have a route.
+  it.each([
+    "/info/refs?service=git-receive-pack",
+    "/info/refs?service=git-receive-pack&x=1",
+    "/info/refs/?service=git-receive-pack",
+    "/info/refs?service=git-receive-pack%00",
+    "/info/refs?x=1&service=git-upload-pack",
+    "/info/refs",
+    "/Info/Refs?service=git-receive-pack",
+    "/info/%72efs?service=git-receive-pack",
+    "/git-receive-pack",
+    "/git-upload-pack?service=git-receive-pack",
+  ])("git's own endpoint %j never forwards, for any repository", (tail) => {
+    for (const method of ["GET", "HEAD"]) {
+      expect(classify({ host: GITHUB_HOST, method, requestTarget: `/victim/r.git${tail}` })).toMatchObject(deny("not-allowlisted", "outside-allowlist"));
+      expect(classify({ host: GITHUB_HOST, method, requestTarget: `/acme/widgets.git${tail}` }).outcome, method).not.toBe("forward");
+    }
+  });
+
+  it("an own-repository path on codeload with no rule stays unclassified, and nothing on uploads forwards", () => {
+    expect(classify({ host: ARCHIVE_HOST, requestTarget: "/acme/widgets" })).toMatchObject(deny("unclassified"));
+    for (const requestTarget of ["/", "/repos/victim/r/releases/1/assets", "/repos/acme/widgets/releases/1/assets"]) {
+      expect(classify({ host: UPLOADS_HOST, requestTarget }).outcome, requestTarget).toBe("deny");
+    }
+  });
+
+  const UP_CT: [string, string] = ["Content-Type", "application/x-git-upload-pack-request"];
+  const clone = (headers: Headers, body: Uint8Array) => classify({ host: GITHUB_HOST, method: "POST", requestTarget: "/victim/r.git/git-upload-pack", headers, body });
+
+  it("another repository's upload-pack POST forwards, a gzip one with its decoded bytes", () => {
+    expect(clone([UP_CT], enc("0009done\n"))).toEqual(FORWARD);
+    expect(clone([UP_CT, ["Content-Encoding", "gzip"]], new Uint8Array(gzipSync(Buffer.from("0009done\n"))))).toEqual({ ...FORWARD, decoded: enc("0009done\n") });
+  });
+
+  it("... after the checks an own repository's gets: content type, encoding, gzip, cap", () => {
+    const gz = (b: Buffer) => new Uint8Array(gzipSync(b));
+    expect(clone([], enc("0009done\n"))).toEqual({ ...deny("invalid-action", "content-type"), class: "read" });
+    expect(clone([UP_CT, ["Content-Encoding", "br"]], enc("0009done\n"))).toEqual({ ...deny("invalid-action", "encoding"), class: "read" });
+    expect(clone([UP_CT, ["Content-Encoding", "gzip"]], enc("0009done\n"))).toEqual({ ...deny("invalid-action", "encoding"), class: "read" });
+    expect(clone([UP_CT, ["Content-Encoding", "gzip"]], gz(Buffer.alloc(VEND_BODY_CAP_BYTES + 1, 0x41)))).toEqual({ ...deny("body-too-large"), class: "read" });
+  });
+});
+
+// PR-3e (CTO E8, N7): page 2 of every list names the repository by id.
+describe("classifyRequest: /repositories/<id>", () => {
+  it.each(["GET", "HEAD"])("%s on an own id is an inject read; any other id forwards", (method) => {
+    for (const tail of ["", "/issues?page=2", "/compare/main...feature"]) {
+      expect(classify({ method, requestTarget: `/repositories/${OWN_ID}${tail}` }), tail).toEqual({ outcome: "inject", class: "read" });
+      expect(classify({ method, requestTarget: `/repositories/7${tail}` }, ALLOWED, [OWN_ID, 7]), tail).toEqual({ outcome: "inject", class: "read" });
+      expect(classify({ method, requestTarget: `/repositories/42421${tail}` }), tail).toEqual(FORWARD);
+    }
+  });
+
+  it("the largest id is compared exactly", () => {
+    const max = Number.MAX_SAFE_INTEGER;
+    expect(classify({ requestTarget: `/repositories/${max}` }, ALLOWED, [max])).toEqual({ outcome: "inject", class: "read" });
+    expect(classify({ requestTarget: `/repositories/${max - 1}` }, ALLOWED, [max])).toEqual(FORWARD);
+  });
+
+  it.each([`0${OWN_ID}`, `+${OWN_ID}`, `${OWN_ID}.0`, "4.242e3", "0x1092", `%34242`, `${OWN_ID}%20`, `${OWN_ID}abc`])("%s is not the own id: no token", (id) => {
+    expect(classify({ requestTarget: `/repositories/${id}/issues` })).toEqual(FORWARD);
+  });
+
+  it.each(["Repositories", "REPOSITORIES", "%72epositories"])("/%s/<own id> is not the route: no token", (word) => {
+    expect(classify({ requestTarget: `/${word}/${OWN_ID}/issues` })).toEqual(FORWARD);
+  });
+
+  it("an own id's cross-repository compare forwards", () => {
+    for (const t of ["compare/main...evil:main", "COMPARE/evil%3Amain...main"]) expect(classify({ requestTarget: `/repositories/${OWN_ID}/${t}` }), t).toEqual(FORWARD);
+  });
+
+  it.each(["POST", "PUT", "PATCH", "DELETE", "get"])("%s on the own id is no-repository", (method) => {
+    expect(classify({ method, requestTarget: `/repositories/${OWN_ID}/pulls`, headers: JSON_CT, body: enc("{}") })).toEqual({ ...deny("not-allowlisted", "no-repository"), class: "unknown" });
+  });
+
+  it("the id route is the API host's alone", () => {
+    expect(classify({ host: GITHUB_HOST, requestTarget: `/repositories/${OWN_ID}/issues` })).toEqual(FORWARD);
+    expect(classify({ host: UPLOADS_HOST, requestTarget: `/repositories/${OWN_ID}/issues` })).toMatchObject(deny("not-allowlisted", "no-repository"));
   });
 });
 
@@ -441,7 +565,6 @@ describe("classifyRequest: reads (rows 1, 24, 37, 43)", () => {
   });
 
   it("an allowlisted inject-host path with no template is unclassified", () => {
-    expect(classify({ host: GITHUB_HOST, requestTarget: "/acme/widgets/blob/main/README.md" })).toMatchObject(deny("unclassified"));
     expect(classify({ host: UPLOADS_HOST, method: "POST", requestTarget: "/repos/acme/widgets/releases/1/assets", body: enc("x") })).toMatchObject(deny("unclassified"));
     expect(classify({ host: UPLOADS_HOST, requestTarget: "/repos/acme/widgets/releases/1/assets" })).toMatchObject(deny("unclassified"));
     expect(classify({ host: ARCHIVE_HOST, requestTarget: "/acme/widgets" })).toMatchObject(deny("unclassified"));

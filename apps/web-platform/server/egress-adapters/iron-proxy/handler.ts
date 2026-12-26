@@ -126,10 +126,28 @@ export async function handleTransformRequest(
           modified_request: rewritten(msg.request ?? {}, { url: repositoryCaseTarget(bound.host, req.requestTarget), headers, body: bytes }),
         };
       }
+      case "forward": {
+        const headers = withoutHeaders(msg.request?.headers, verdict.stripHeaders);
+        // A header map without a value makes iron-proxy keep the headers it holds, the client's Authorization among them (CTO Q2).
+        if (!Object.values(headers).some((h) => (h?.values?.length ?? 0) > 0)) {
+          safeFault(fault, "header-strip-empty");
+          return internalRejection(msg);
+        }
+        const { bytes } = await req.body();
+        return {
+          action: TransformAction.TRANSFORM_ACTION_CONTINUE,
+          modified_request: rewritten(msg.request ?? {}, { url: req.requestTarget, headers, body: bytes }),
+        };
+      }
       case "deny":
       case "pending":
         return reject(verdict.reply);
+      case "passthrough":
+        // The router sends a non-inject tunnel past the injector, so one that arrives here is a fault, never forwarded.
+        return internalRejection(msg);
       default:
+        // Exhaustive at build time; a value outside the type is still refused at run time.
+        verdict satisfies never;
         return internalRejection(msg);
     }
   } catch {

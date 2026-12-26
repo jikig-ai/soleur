@@ -550,9 +550,10 @@ describe("textCtx.read follows the method on every refusal (#13871, CTO G3)", ()
     ["a _method query", "api.github.com", "/search/code?q=payment_method", [], null, "invalid-action", "method-override"],
     ["an override header", "api.github.com", "/repos/acme/widgets/issues", [["X-HTTP-Method-Override", "DELETE"]], null, "invalid-action", "method-override"],
     ["the flag gate", "api.github.com", "/repos/acme/widgets/issues", [], "flag-off", "flag-off", "off"],
-    ["no repository", "api.github.com", "/user", [], null, "not-allowlisted", "no-repository"],
-    ["off the allowlist", "api.github.com", "/repos/other/repo/issues", [], null, "not-allowlisted", "outside-allowlist"],
-    ["no rule", "github.com", "/acme/widgets/archive/main.tar.gz", [], null, "unclassified", undefined],
+    // The three classify refusals a GET or HEAD can still get, on hosts where a read does not forward (PR-3e, CTO E1, E2).
+    ["no repository", "codeload.github.com", "/user", [], null, "not-allowlisted", "no-repository"],
+    ["off the allowlist", "uploads.github.com", "/repos/other/repo/issues", [], null, "not-allowlisted", "outside-allowlist"],
+    ["no rule", "codeload.github.com", "/acme/widgets", [], null, "unclassified", undefined],
   ];
   const METHODS: ReadonlyArray<[string, boolean]> = [["GET", true], ["HEAD", true], ["get", false], ["OPTIONS", false], ["PUT", false]];
 
@@ -569,6 +570,20 @@ describe("textCtx.read follows the method on every refusal (#13871, CTO G3)", ()
       expect(JSON.stringify(v)).toContain(JSON.stringify(vendAgentText(reason as never, spy.mock.calls[0][1])).slice(1, -1));
     },
   );
+
+  // PR-3e (CTO E1, E4): the forward verdict itself, with no audit line and no text built.
+  it.each([
+    ["another repository", "api.github.com", "/repos/other/repo/issues"],
+    ["no repository", "api.github.com", "/user"],
+    ["an own archive", "github.com", "/acme/widgets/archive/main.tar.gz"],
+  ])("a GET of %s is a forward naming the five headers to drop, unaudited", async (_n, host, target) => {
+    const { d, refused, vended } = writeDeps();
+    const v = await createInterceptor(d, SESSION, CAPS).decide(asRequest(spec("GET", host, target)));
+    expect(v).toEqual({ outcome: "forward", stripHeaders: ["authorization", "proxy-authorization", "cookie", "x-github-otp", "idempotency-key"] });
+    expect(refused).not.toHaveBeenCalled();
+    expect(vended).not.toHaveBeenCalled();
+    expect(spy).not.toHaveBeenCalled();
+  });
 
   it("a pending reply's context carries read too (a POST write: false)", async () => {
     const { d } = writeDeps();

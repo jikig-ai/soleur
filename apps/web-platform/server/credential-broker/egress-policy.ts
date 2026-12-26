@@ -275,6 +275,11 @@ function queryMatches(want: PolicyRule["query"], query: string | null): boolean 
 export type PolicyMatch =
   | { route: "graphql" }
   | { route: "unresolved" }
+  /**
+   * `/repositories/<id>/...` on the API host (PR-3e, CTO E8): the address GitHub gives for page 2 of every list. `id` is the
+   * segment as sent, a decimal without a leading zero; `crossRepository`: a compare that names another repository.
+   */
+  | { route: "repository-id"; id: string; crossRepository: boolean }
   | { route: Exclude<PolicyRoute, "rest-write"> | "unmatched" | "cross-repository"; repository: string }
   /**
    * `path`: the request path with ONLY its owner and repo segments lowercased (review of #13848, quality P2-b, CTO R5). It is
@@ -312,8 +317,15 @@ export function repositoryCaseTarget(host: GithubInjectHost, requestTarget: stri
   return repositoryCasePath(host, target.segments) + requestTarget.slice(target.path.length);
 }
 
+/** A repository id as GitHub writes it: at most 16 digits, so every id the session can hold (a safe integer) fits. */
+const REPOSITORY_ID = /^[1-9][0-9]{0,15}$/;
+
 export function matchPolicy(host: GithubInjectHost, method: string, target: RequestTarget): PolicyMatch {
   if (host === API_HOST && target.segments[0]?.toLowerCase() === "graphql") return { route: "graphql" };
+  const [collection, id, ...idTail] = target.segments;
+  if (host === API_HOST && collection === "repositories" && id !== undefined && REPOSITORY_ID.test(id)) {
+    return { route: "repository-id", id, crossRepository: isCrossRepositoryCompare(idTail) };
+  }
   const repository = resolveRepository(host, target.segments);
   if (repository === null) return { route: "unresolved" };
   const rest = target.segments.slice(REPO_PREFIX[host].length + 2);

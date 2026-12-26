@@ -633,6 +633,7 @@ describe("the rendered injector config (AC-B26, Guard 6, R13, R18, F71)", () => 
     const git = ["/acme/widgets", "/acme/widgets.git"].flatMap((r) => [`${r}/info/refs`, `${r}/git-upload-pack`, `${r}/git-receive-pack`]);
     expect(secretsOf(cfg)[0].rules).toEqual([
       { host: "api.github.com", methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"], paths: ["/repos/acme/widgets/*"] },
+      { host: "api.github.com", methods: ["GET", "HEAD"], paths: ["/repositories/1/*"] },
       { host: "codeload.github.com", methods: ["GET", "HEAD"], paths: ["/acme/widgets/*"] },
       { host: "github.com", methods: ["GET", "POST"], paths: git },
     ]);
@@ -686,6 +687,7 @@ describe("the session is checked before the config is rendered from it (PR-3e, C
 
 describe("secretsPathRules (PR-3e, CTO E5; Guard 2)", () => {
   const REPOS = ["acme/widgets", "acme/gadgets.js"];
+  const IDS = [4242, 7];
   const covers = (rules: readonly SecretsPathRule[], host: string, method: string, target: string) => rules.some((r) => r.host === host && r.methods.includes(method) && matchAnyPath(r.paths, target));
   /** A request for every route the core can inject, from the core's own tables: a new route is a new row here by itself. */
   const routes = REPOS.flatMap((repo) => {
@@ -696,23 +698,30 @@ describe("secretsPathRules (PR-3e, CTO E5; Guard 2)", () => {
         tails(r).flatMap((tail) => (r.host === "github.com" ? ["", ".git"] : [""]).map((git) => ({ route: r.route, host: r.host as string, method, target: `${prefix(r.host)}${git}${tail}${typeof r.query === "object" ? `?${r.query.exact}` : ""}`, repo }))),
       ),
     );
+    // Every REST read also by the repository's id, the form of page 2 (CTO E8).
+    const byId = READ_RULES.filter((r) => r.route === "rest-read").flatMap((r) =>
+      r.methods.flatMap((method) => tails(r).map((tail) => ({ route: "repository-id", host: r.host as string, method, target: `/repositories/${IDS[REPOS.indexOf(repo)]}${tail}`, repo }))),
+    );
     const write = VEND_REST_ENDPOINTS.map((e) => ({ route: "rest-write", host: "api.github.com", method: e.method as string, target: e.path.replace("{repo}", repo).replace("{n}", "7"), repo }));
-    return [...read, ...write];
+    return [...read, ...byId, ...write];
   });
 
   it("the derived routes are not vacuous, and each is one the core really matches", () => {
-    expect(new Set(routes.map((r) => r.route))).toEqual(new Set([...READ_RULES, ...RECEIVE_PACK_RULES].map((r) => r.route as string).concat("rest-write")));
-    expect(routes.length).toBeGreaterThanOrEqual(2 * 14);
+    expect(new Set(routes.map((r) => r.route))).toEqual(new Set([...READ_RULES, ...RECEIVE_PACK_RULES].map((r) => r.route as string).concat("rest-write", "repository-id")));
+    expect(routes.length).toBeGreaterThanOrEqual(2 * 18);
     for (const r of routes) {
       const target = parseRequestTarget(r.target);
-      expect(target && matchPolicy(r.host as (typeof GITHUB_INJECT_HOSTS)[number], r.method, target), JSON.stringify(r)).toMatchObject({ route: r.route, repository: r.repo });
+      expect(target && matchPolicy(r.host as (typeof GITHUB_INJECT_HOSTS)[number], r.method, target), JSON.stringify(r)).toMatchObject(
+        r.route === "repository-id" ? { route: r.route, id: String(IDS[REPOS.indexOf(r.repo)]), crossRepository: false } : { route: r.route, repository: r.repo },
+      );
     }
   });
 
   it("every injectable route of every repository matches a rule, also when sent in mixed case (after repositoryCaseTarget)", () => {
-    const rules = secretsPathRules(REPOS);
+    const rules = secretsPathRules(REPOS, IDS);
     for (const r of routes) {
       expect(covers(rules, r.host, r.method, r.target), JSON.stringify(r)).toBe(true);
+      if (r.route === "repository-id") continue; // an id has one spelling
       const mixed = r.target.replace("acme", "Acme");
       expect(covers(rules, r.host, r.method, mixed), mixed).toBe(false);
       expect(covers(rules, r.host, r.method, repositoryCaseTarget(r.host as (typeof GITHUB_INJECT_HOSTS)[number], mixed)), mixed).toBe(true);
@@ -720,14 +729,19 @@ describe("secretsPathRules (PR-3e, CTO E5; Guard 2)", () => {
   });
 
   it("every pattern names one of the session's repositories, and other repositories match nothing", () => {
-    const rules = secretsPathRules(REPOS);
+    const rules = secretsPathRules(REPOS, IDS);
     const patterns = rules.flatMap((r) => r.paths);
-    for (const p of patterns) expect(REPOS.some((r) => new RegExp(`^(?:/repos)?/${r.replace(".", "\\.")}(?:\\.git)?/`).test(p)), p).toBe(true);
+    expect(patterns.filter((p) => p.startsWith("/repositories/"))).toEqual(IDS.map((id) => `/repositories/${id}/*`));
+    for (const p of patterns.filter((x) => !x.startsWith("/repositories/"))) expect(REPOS.some((r) => new RegExp(`^(?:/repos)?/${r.replace(".", "\\.")}(?:\\.git)?/`).test(p)), p).toBe(true);
     expect(rules.every((r) => r.paths.length > 0)).toBe(true);
-    for (const r of routes) {
+    for (const r of routes.filter((x) => x.route === "repository-id")) {
+      for (const other of ["42421", "424", "04242", "77"]) expect(covers(rules, r.host, r.method, r.target.replace(/\d+/, other)), other).toBe(false);
+      for (const method of ["POST", "PUT", "PATCH", "DELETE"]) expect(covers(rules, r.host, method, r.target), method).toBe(false);
+    }
+    for (const r of routes.filter((x) => x.route !== "repository-id")) {
       for (const other of ["acme/widgets-2", "acme2/widgets", "other/repo"]) expect(covers(rules, r.host, r.method, r.target.replace(r.repo, other)), other).toBe(false);
     }
-    for (const host of GITHUB_INJECT_HOSTS) for (const t of ["/", "/search/issues", "/user", "/acme", "/repos/acme"]) expect(covers(rules, host, "GET", t), `${host}${t}`).toBe(false);
+    for (const host of GITHUB_INJECT_HOSTS) for (const t of ["/", "/search/issues", "/user", "/acme", "/repos/acme", "/repositories"]) expect(covers(rules, host, "GET", t), `${host}${t}`).toBe(false);
   });
 
   it.each([
@@ -741,7 +755,11 @@ describe("secretsPathRules (PR-3e, CTO E5; Guard 2)", () => {
     ["three segments", ["acme/widgets/x"]],
     ["one good and one bad", ["acme/widgets", "acme/[a]"]],
   ])("throws on %s: a rule without paths would cover every path", (_n, repositories) => {
-    expect(() => secretsPathRules(repositories)).toThrow();
+    expect(() => secretsPathRules(repositories, IDS)).toThrow();
+  });
+
+  it("throws without a repository id", () => {
+    expect(() => secretsPathRules(REPOS, [])).toThrow();
   });
 });
 

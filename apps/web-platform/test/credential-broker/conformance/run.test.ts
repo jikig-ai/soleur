@@ -385,9 +385,9 @@ describe("the table and its registry (Guard 9)", () => {
     expect(CORE_ONLY).toEqual([`subreason ${observed.subreason}`]);
   });
 
-  it("the reason census reds when a row family goes (rows 39a-39l hold placeholder-position alone)", () => {
-    const without = CASES.filter((r) => !/^39[a-l]$/.test(r.id));
-    expect(CASES.length - without.length).toBe(12);
+  it("the reason census reds when a row family goes (rows 39a-39l and 50m hold placeholder-position alone)", () => {
+    const without = CASES.filter((r) => !/^(39[a-l]|50m)$/.test(r.id));
+    expect(CASES.length - without.length).toBe(13);
     expect(tableUncovered(coreEmitted(diskReader), without)).toEqual(["subreason placeholder-position"]);
     // ...and when the core grows a literal no row expects.
     const file = "server/credential-broker/classify.ts";
@@ -435,16 +435,16 @@ describe("the table and its registry (Guard 9)", () => {
   });
 
   it("every harness declares every test-side name and only those, as booleans; each name tags some row (rows 1-7 never: see above)", () => {
-    expect([...TABLE_ONLY_CAPABILITIES].sort()).toEqual(["connectRoutesBySni", "emptyHeaderKeys", "rawAuthority", "rawHeaderNames", "rawMethod", "rawTarget"]);
+    expect([...TABLE_ONLY_CAPABILITIES].sort()).toEqual(["connectRoutesBySni", "emptyHeaderKeys", "forward", "rawAuthority", "rawHeaderNames", "rawMethod", "rawTarget"]);
     for (const { harness: h } of HARNESSES) {
       expect(Object.keys(h.expresses).sort(), h.name).toEqual([...TABLE_ONLY_CAPABILITIES].sort());
       for (const c of TABLE_ONLY_CAPABILITIES) expect(typeof h.expresses[c], `${h.name} ${c}`).toBe("boolean");
     }
     for (const c of TABLE_ONLY_CAPABILITIES) expect(CASES.some((r) => r.requires.includes(c)), c).toBe(true);
     // CTO R2/R3 + #9859 Arm D: core declares every test-side name; iron-proxy drops connectRoutesBySni; cloudflare (WHATWG Fetch) drops raw wire/emptyHeaderKeys names.
-    expect(coreHarnessInstance.expresses).toEqual({ rawTarget: true, rawMethod: true, rawAuthority: true, rawHeaderNames: true, connectRoutesBySni: true, emptyHeaderKeys: true });
-    expect(ironProxyHarness.expresses).toEqual({ rawTarget: true, rawMethod: true, rawAuthority: true, rawHeaderNames: true, connectRoutesBySni: false, emptyHeaderKeys: true });
-    expect(cloudflareHarness.expresses).toEqual({ rawTarget: false, rawMethod: false, rawAuthority: false, rawHeaderNames: false, connectRoutesBySni: true, emptyHeaderKeys: false });
+    expect(coreHarnessInstance.expresses).toEqual({ rawTarget: true, rawMethod: true, rawAuthority: true, rawHeaderNames: true, connectRoutesBySni: true, emptyHeaderKeys: true, forward: true });
+    expect(ironProxyHarness.expresses).toEqual({ rawTarget: true, rawMethod: true, rawAuthority: true, rawHeaderNames: true, connectRoutesBySni: false, emptyHeaderKeys: true, forward: true });
+    expect(cloudflareHarness.expresses).toEqual({ rawTarget: false, rawMethod: false, rawAuthority: false, rawHeaderNames: false, connectRoutesBySni: true, emptyHeaderKeys: false, forward: false });
     expect(CASES.find((r) => r.id === "12g")?.requires).toEqual(["connect", "sni", "connectRoutesBySni"]);
     expect(CASES.find((r) => r.id === "12k")?.requires).toEqual(["emptyHeaderKeys"]);
   });
@@ -467,6 +467,7 @@ describe("the table and its registry (Guard 9)", () => {
       }
     }
     expect(checked).toContain("iron-proxy:12g"); // anti-vacuity: the check ran on the row R3 names
+    expect(checked).toContain("cloudflare:10a"); // PR-3e, CTO O5: that adapter refuses every forward
     expect(checked).toContain("cloudflare:12j"); // anti-vacuity: WHATWG https URL cannot represent empty authority
     expect(checked).toContain("cloudflare:12k"); // anti-vacuity: WHATWG Fetch cannot express valueless header keys
   });

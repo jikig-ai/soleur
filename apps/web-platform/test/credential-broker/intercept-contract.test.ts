@@ -71,6 +71,10 @@ describe("contract shapes (type tests)", () => {
   it("no verdict variant has a field that can hold a token, a header value or a body (AC-B19)", () => {
     expectTypeOf<keyof Variant<"passthrough">>().toEqualTypeOf<"outcome">();
     expectTypeOf<keyof Variant<"inject">>().toEqualTypeOf<"outcome" | "class" | "approvalId" | "stripHeaders">();
+    // PR-3e (CTO E1): a forward says which headers go, and nothing that could be read as a credential's class or approval.
+    expectTypeOf<keyof Variant<"forward">>().toEqualTypeOf<"outcome" | "stripHeaders">();
+    expectTypeOf<Variant<"forward">["stripHeaders"]>().toEqualTypeOf<readonly string[]>();
+    expectTypeOf<BrokerVerdict["outcome"]>().toEqualTypeOf<"passthrough" | "forward" | "inject" | "deny" | "pending">();
     expectTypeOf<keyof Variant<"deny">>().toEqualTypeOf<"outcome" | "reason" | "subreason" | "reply">();
     expectTypeOf<keyof Variant<"pending">>().toEqualTypeOf<"outcome" | "reason" | "approvalId" | "reply">();
     expectTypeOf<Variant<"inject">["class"]>().toEqualTypeOf<InjectClass>();

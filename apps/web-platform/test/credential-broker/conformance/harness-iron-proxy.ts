@@ -27,7 +27,8 @@
  * reply is read from the wire; outcome, reason, subreason, class and approval id from the verdict `decide()` resolved (a
  * recorder between the adapter and the interceptor). A REJECT with no deny/pending verdict behind it (a `decide()` that
  * rejected, a passthrough at the injector) is the adapter's internal refusal: `deny` / `internal`. The wire decides which:
- * a CONTINUE is reported `inject` whatever the verdict was, so an adapter that CONTINUEs a refusal is seen.
+ * a CONTINUE is reported `inject` when it carries the stand-in in `Authorization` and `forward` when it does not, whatever the
+ * verdict was, so an adapter that CONTINUEs a refusal, or drops or keeps a credential against the verdict, is seen.
  *
  * It imports no row expectation: only the world, the core's public module, and the adapter.
  */
@@ -52,6 +53,7 @@ import { matchAnyPath } from "./path-match";
 import {
   DECOY,
   fakeUpstream,
+  holds,
   runScript,
   summarize,
   withDecideFault,
@@ -127,7 +129,7 @@ interface SecretEntry {
  * looking inside a `Basic` value; an `inject` entry would add the header to every matching request, so a config that went back
  * to it is seen attaching a credential to a request that holds no stand-in.
  */
-export function injectorSecrets(session: { repositories: readonly string[]; credentialStandIn: string }): (req: ForwardedRequest) => ForwardedRequest {
+export function injectorSecrets(session: { repositories: readonly string[]; repositoryIds: readonly number[]; credentialStandIn: string }): (req: ForwardedRequest) => ForwardedRequest {
   const ports = { tunnelPort: 1, httpPort: 2, httpsPort: 3, metricsPort: 4, forwarderPort: 5 };
   const config = parseYaml(renderInjectorConfig({ dir: "/dev/shm/conformance", ...ports, upstreamCredential: "synthesized", ...session })) as {
     transforms: Array<{ name: string; config: { secrets?: SecretEntry[] } }>;
@@ -207,9 +209,11 @@ function ironProxyCarrier(world: World): Carrier {
         const forwarded = mod
           ? forwardedOf({ ...mod, headers: headerList(mod.headers).length === 0 ? msg.request?.headers : mod.headers }, mod.body ?? new Uint8Array(0))
           : forwardedOf(msg.request ?? {}, body);
-        fakeUpstream(injectorSecrets({ repositories: world.session.repositories, credentialStandIn: standIn })(forwarded));
+        fakeUpstream(injectorSecrets({ repositories: world.session.repositories, repositoryIds: world.session.repositoryIds, credentialStandIn: standIn })(forwarded));
+        // Read from the wire, whatever the verdict was: a CONTINUE without the stand-in in Authorization is a forward.
+        const attaches = forwarded.headers.some(([n, v]) => n.trim().toLowerCase() === "authorization" && holds(v, standIn));
         return {
-          outcome: "inject",
+          outcome: attaches ? "inject" : "forward",
           reason: null,
           subreason: null,
           class: verdict?.outcome === "inject" ? verdict.class : null,
@@ -249,6 +253,7 @@ export const harness: Harness = {
     rawHeaderNames: true,
     connectRoutesBySni: false,
     emptyHeaderKeys: true,
+    forward: true,
   },
   kind: "adapter",
   run: (input) => runScript(input, (world) => ironProxyCarrier(world)),

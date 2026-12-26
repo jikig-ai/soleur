@@ -25,6 +25,7 @@ soleur:plan, soleur:deepen-plan, CTO, CLO and CPO rulings (several rounds each),
 - constraint: Technical forks go to the CTO and legal ones to the CLO, not to me. The broker flag stays off everywhere. Ask me before any production write other than the merge itself. Use Ref, not Closes, for #11637, #13946 and #13618.
 - constraint: CI is the gate for the full battery only; the pre-ready checks, the ratchet lane and its selected workflow-consumer suites still run. The host has 16 cores and is shared with other sessions.
 - ci-is-the-gate: CI is the gate for the full battery only, the pre-ready checks, the ratchet lane and its selected workflow-consumer suites still run
+- operator message, 2026-12-26: "shall we rely on CI given the machine is contended?" Answered yes: CI runs the broad suites, the full type check and the neighbour suites (a draft skips `test-webplat`, so `ci.yml` is dispatched on the branch). Local: red/green runs on edited files, mutation checks, the pre-ready checks and the ratchet lane.
 
 ## Run Ledger
 

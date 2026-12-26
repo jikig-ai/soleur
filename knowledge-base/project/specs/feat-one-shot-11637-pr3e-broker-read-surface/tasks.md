@@ -27,10 +27,10 @@ Plan: `knowledge-base/project/plans/2026-12-26-feat-credential-broker-pr3e-read-
 
 ## 3. Forward and own id (E1 to E4, E8)
 
-- [ ] 3.1 `satisfies never` defaults in both adapters; explicit `passthrough` case
-- [ ] 3.2 `forward` in core, iron-proxy adapter and both harnesses; Cloudflare rejects it by name; `forward` table capability; no body on GET or HEAD
-- [ ] 3.3 `repository-id` route and its path pattern
-- [ ] 3.4 Second frozen table of 17 rows, `PR3E_CHANGES`, new-row list; delete `SUBREASON_SPLITS`
+- [x] 3.1 `satisfies never` defaults in both adapters; explicit `passthrough` case
+- [x] 3.2 `forward` in core, iron-proxy adapter and both harnesses; Cloudflare rejects it by name; `forward` table capability; no body on GET or HEAD
+- [x] 3.3 `repository-id` route and its path pattern
+- [x] 3.4 Second frozen table of 17 rows, `PR3E_CHANGES`, new-row list; delete `SUBREASON_SPLITS`
 
 ## 4. `_method` (E13, L2)
 
@@ -40,14 +40,14 @@ Plan: `knowledge-base/project/plans/2026-12-26-feat-credential-broker-pr3e-read-
 ## 5. LFS, release files, npm host, logs (E9, E10, E12, N1 to N3, N13)
 
 - [ ] 5.1 `lfs-batch` route, body parser, path pattern, JSON refusals
-- [ ] 5.2 `BROKER_LIVE_UNCREDENTIALED_DOMAINS`; census permit table
+- [x] 5.2 `BROKER_LIVE_UNCREDENTIALED_DOMAINS`; census permit table
 - [ ] 5.3 `infra/lfs-get.sh` with its tests; `Dockerfile` step (off PATH); image check in `runner-build`; `test/dockerfile-git-lfs.test.ts`
 - [ ] 5.4 Session and driver rows, flipped refusals included; pinned row-id lists in `main()`
 
 ## 6. Refused sessions and scrubber (N4 to N6, N10, K6 to K8)
 
-- [ ] 6.1 Factory rows for every case
-- [ ] 6.2 `refusedStage`, `OPEN`, `uncredentialedGithubReads`, `allowGithubEgress`
+- [x] 6.1 Factory rows for every case
+- [x] 6.2 `refusedStage`, `OPEN`, `uncredentialedGithubReads`, `allowGithubEgress`
 - [ ] 6.3 `line-scrub.ts`: nested `audit` fields; 401 at warn in `egress-chain.ts` (Guard 6)
 - [ ] 6.4 Session rows for refused, open sessions; the added checks in `bwrap-chain-dir`
 
@@ -60,7 +60,7 @@ Plan: `knowledge-base/project/plans/2026-12-26-feat-credential-broker-pr3e-read-
 
 ## 8. Records (L9 to L11, K1 to K13, E17)
 
-- [ ] 8.1 B-11 notice, memo, compliance-posture comment
+- [x] 8.1 B-11 notice, memo, compliance-posture comment
 - [ ] 8.2 ADR-325 amendment, C4 edits, C4 tests
 - [ ] 8.3 `credential-broker-alerts.md`
 

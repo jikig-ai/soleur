@@ -288,6 +288,8 @@ export function summarize(v: BrokerVerdict): CarrierResult {
   switch (v.outcome) {
     case "passthrough":
       return { outcome: "passthrough", reason: null, subreason: null, class: null, approvalId: null, reply: null };
+    case "forward":
+      return { outcome: "forward", reason: null, subreason: null, class: null, approvalId: null, reply: null };
     case "inject":
       return { outcome: "inject", reason: null, subreason: null, class: v.class, approvalId: v.approvalId, reply: null };
     case "deny":
@@ -316,6 +318,8 @@ export interface Carrier {
  *     reaches the core (row 12g). A carrier that routes on the CONNECT target alone forwards that tunnel and never runs the core.
  *   - `emptyHeaderKeys` (#9859 Arm D, ADR-325): a map-form wire that can carry a header key with zero values (row 12k, G8).
  *     WHATWG Fetch `Headers` cannot represent a valueless key.
+ *   - `forward` (PR-3e, CTO O5): the adapter carries out a `forward` verdict. One that refuses it declares false, and Guard 9
+ *     then requires every forward row to fail through it.
  */
 export type TableCapability =
   | keyof CarrierCapabilities
@@ -324,7 +328,8 @@ export type TableCapability =
   | "rawAuthority"
   | "rawHeaderNames"
   | "connectRoutesBySni"
-  | "emptyHeaderKeys";
+  | "emptyHeaderKeys"
+  | "forward";
 /** The test-side names: `TableCapability` minus the core's own. */
 export type TableOnlyCapability = Exclude<TableCapability, keyof CarrierCapabilities>;
 /** Every test-side name, once (the record's type makes the list complete). */
@@ -335,6 +340,7 @@ export const TABLE_ONLY_CAPABILITIES = Object.keys({
   rawHeaderNames: true,
   connectRoutesBySni: true,
   emptyHeaderKeys: true,
+  forward: true,
 } satisfies Record<TableOnlyCapability, true>) as readonly TableOnlyCapability[];
 
 export interface Harness {
@@ -387,7 +393,7 @@ interface UpstreamRecord {
 }
 
 /** Whether `v` holds `needle`, plain or in the base64 of a Basic value (the form github.com takes a token in). */
-const holds = (v: string, needle: string): boolean => v.includes(needle) || (/^basic /i.test(v) && Buffer.from(v.slice(6), "base64").toString("latin1").includes(needle));
+export const holds = (v: string, needle: string): boolean => v.includes(needle) || (/^basic /i.test(v) && Buffer.from(v.slice(6), "base64").toString("latin1").includes(needle));
 
 /** The fake upstream: records where the decoy arrived and what body arrived, for the request in progress. */
 export function fakeUpstream(req: ForwardedRequest): void {

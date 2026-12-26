@@ -16,11 +16,12 @@
  *   bytes, and the carrier forwards exactly those bytes upstream, never a re-read of the client stream. The request-target is
  *   forwarded exactly too, except that on `inject` the carrier may forward `repositoryCaseTarget` of it (PR-3e, CTO E6).
  * - **Adapter obligation 3 - the credential is attached only on `inject`, only to an inject host, only in the `Authorization`
- *   header (F95).** Any other verdict, a passthrough included, forwards with no credential; nothing else in the request (another
- *   header, the request-target, the body) is ever substituted. A carrier that substitutes a placeholder writes the placeholder
+ *   header (F95).** A `forward` and a `passthrough` go on with no credential and a refusal does not go on at all; nothing else
+ *   in the request (another header, the request-target, the body) is ever substituted. A carrier that substitutes a placeholder writes the placeholder
  *   itself, from its own session state, in place of whatever the client sent there (PR-3e, CTO E7).
- * - **Adapter obligation 4 - `stripHeaders` is removed.** On `inject` the carrier removes every request header whose name,
- *   lowercased with `_` read as `-` and trimmed, is in `stripHeaders`, before it forwards.
+ * - **Adapter obligation 4 - `stripHeaders` is removed.** On `inject` and on `forward` the carrier removes every request header whose name,
+ *   lowercased with `_` read as `-` and trimmed, is in `stripHeaders`, before it forwards. A `forward` lists every header by
+ *   which the upstream accepts an identity, so a carrier that cannot remove them refuses the request (PR-3e, CTO E4, O5).
  */
 import type { VendCreateOutcome, VendCreateRequest } from "./vend-create";
 import type { VendBinding, VendDeps } from "./vend-decision";
@@ -94,6 +95,8 @@ export type BrokerDenyReason = Exclude<VendReason, "pending" | "no-approval" | "
 
 export type BrokerVerdict =
   | { outcome: "passthrough" }
+  /** Send on without a credential (PR-3e, CTO E1): a read the session's token must not go with. */
+  | { outcome: "forward"; stripHeaders: readonly string[] }
   | { outcome: "inject"; class: InjectClass; approvalId: string | null; stripHeaders: readonly string[] }
   | { outcome: "deny"; reason: BrokerDenyReason; subreason?: VendSubreason; reply: BrokerReply }
   | { outcome: "pending"; reason: "no-approval" | "pending"; approvalId: string; reply: BrokerReply };

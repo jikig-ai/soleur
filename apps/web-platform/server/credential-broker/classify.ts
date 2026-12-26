@@ -12,14 +12,26 @@
  *                                  `fast_forward` push-option refusal (F100)
  *
  * A read is a request matching a read template: a `GET` or `HEAD` one, or the upload-pack `POST` of a fetch. A request matching
- * a write template (a REST write, or a receive-pack `POST` carrying ref updates) takes the write path; any other request is
- * refused (`unclassified`), never written. Every refusal's reason is a `VEND_REASONS` member and its subreason a
+ * a write template (a REST write, or a receive-pack `POST` carrying ref updates) takes the write path. A read outside the
+ * session's repositories, or an own github.com one with no template, goes on without the credential (`forward`; PR-3e, CTO E1
+ * to E3); any other request is refused, never written. Every refusal's reason is a `VEND_REASONS` member and its subreason a
  * `VEND_INTERCEPT_SUBREASONS` one.
  */
 import { createHash } from "node:crypto";
 import { crc32, inflateRawSync } from "node:zlib";
 import type { CarrierCapabilities, InterceptedRequest } from "./intercept-contract";
-import { decodePercent, INVISIBLE_CHARS, matchPolicy, normalizeHost, parseRequestTarget, type PolicyRoute, type RequestTarget } from "./egress-policy";
+import {
+  API_HOST,
+  ARCHIVE_HOST,
+  decodePercent,
+  GITHUB_HOST,
+  INVISIBLE_CHARS,
+  matchPolicy,
+  normalizeHost,
+  parseRequestTarget,
+  type PolicyRoute,
+  type RequestTarget,
+} from "./egress-policy";
 import { VEND_PUSH_MAX_UPDATES } from "@/server/approval/canonical";
 import { parseReceivePackRequest, type ReceivePackRequest } from "./receive-pack";
 import type { GithubInjectHost } from "./inject-hosts";
@@ -31,6 +43,15 @@ type Headers = InterceptedRequest["headers"];
 
 /** The request headers an adapter removes on `inject` (criterion 2): a replayed key could pair with a new approval. */
 export const STRIPPED_HEADERS = Object.freeze(["idempotency-key"] as const);
+
+/**
+ * The request headers an adapter removes on `forward` (PR-3e, CTO E4): every header by which GitHub accepts an identity, a
+ * token the agent typed itself included, and the replay key.
+ */
+export const FORWARD_STRIPPED_HEADERS = Object.freeze(["authorization", "proxy-authorization", "cookie", "x-github-otp", "idempotency-key"] as const);
+
+/** The hosts a read may be forwarded to without a credential (PR-3e, CTO E1). `uploads.github.com` has no read. */
+export const FORWARD_HOSTS: readonly GithubInjectHost[] = Object.freeze([GITHUB_HOST, API_HOST, ARCHIVE_HOST]);
 
 /** Headers some servers honour to run another method than the request line's (AC-A8, AC-B14). Normalized names. */
 export const METHOD_OVERRIDE_HEADERS = Object.freeze(["x-http-method-override", "x-http-method", "x-method-override"] as const);
@@ -240,8 +261,11 @@ export type Classification =
   /**
    * Inject with no approval row: an allowlisted read, or the AC-L7 push discovery shapes. `decoded`: the bytes of a gzip
    * upload-pack body, decoded once here; the interceptor's stand-in check reads them before it injects (CTO R6).
+   * `repository` is absent on a read by the repository's id (PR-3e, CTO N7): the session holds ids without names.
    */
-  | { outcome: "inject"; class: "read" | "push-discovery"; repository: string; decoded?: Uint8Array }
+  | { outcome: "inject"; class: "read" | "push-discovery"; repository?: string; decoded?: Uint8Array }
+  /** Send on without a credential (PR-3e, CTO E1): a read outside the session's repositories. `decoded` as for `inject`. */
+  | { outcome: "forward"; class: "read"; decoded?: Uint8Array }
   /** A REST write for `decideVend` / `createVend`: kind `rest`, these fields, `bodyBytes` for the create's cap check. */
   | { outcome: "write"; class: "rest"; repository: string; fields: RestFields; bodyBytes: number }
   /**
@@ -303,29 +327,80 @@ function onAllowlist(repository: string, repositories: readonly string[]): boole
 /** A gzip body that did not decode within the cap (F104: one rule for the upload-pack POST and a push). */
 const gzipFailure = (tooLarge: boolean, cls: AuditClass): Deny => (tooLarge ? deny(cls, "body-too-large") : deny(cls, "invalid-action", "encoding"));
 
+/**
+ * A GET or HEAD goes on without the credential when it is byte-exact, on a forward host and has no body; otherwise it gets
+ * `refusal`, the one it had before PR-3e (CTO E1, O4). Its encoding must be identity.
+ */
+function forwardOr(refusal: Deny, input: ClassifyInput): Classification {
+  const eligible = (input.method === "GET" || input.method === "HEAD") && FORWARD_HOSTS.includes(input.host) && input.body.length === 0;
+  if (!eligible) return refusal;
+  return contentEncoding(input.headers) === "identity" ? { outcome: "forward", class: "read" } : deny("read", "invalid-action", "encoding");
+}
+
+/** git's own github.com endpoints, after the repository. */
+const GIT_ENDPOINTS: ReadonlySet<string> = new Set(["info/refs", "git-upload-pack", "git-receive-pack"]);
 
 /**
- * Classifies one request on a bound inject host against the session allowlist (`InterceptSession.repositories`). Order:
- * request-target; GraphQL (`graphql-refused`, B-6); the repository (`not-allowlisted` before any approval read, L-j:
- * `no-repository` when the bytes name none, #13871; `outside-allowlist` when it is off the allowlist); the route and its body and header checks.
+ * Whether a request that matched no route could still be a push in another spelling: a git endpoint, decoded, without the exact
+ * fetch query. Receive-pack never forwards (PR-3e, CLO L1 condition 4).
+ */
+function mayBePush(host: GithubInjectHost, target: RequestTarget): boolean {
+  const tail = decodePercent(target.segments.slice(2).join("/")).toLowerCase().replace(/\/$/, "");
+  return host === GITHUB_HOST && GIT_ENDPOINTS.has(tail) && target.query !== "service=git-upload-pack";
+}
+
+/** The checks of the upload-pack POST, the same for an own repository's and any other's: its refusal, or its decoded bytes. */
+function readUploadPack(input: ClassifyInput): Deny | { outcome: "ok"; decoded?: Uint8Array } {
+  // F104: decoded as a push's body is (same decoder, same limit); the decoded bytes go to the stand-in check (CTO R6).
+  const encoding = contentEncoding(input.headers);
+  if (encoding === "invalid") return deny("read", "invalid-action", "encoding");
+  // Escalated review of #13848 (structural map row 6): git's own request type, exactly once, so no form body (which a
+  // Rack-style server reads for `_method` on a POST) goes upstream. Only refuses more.
+  if (!isUploadPackContentType(input.headers)) return deny("read", "invalid-action", "content-type");
+  if (encoding === "identity") return { outcome: "ok" };
+  const d = decodeGzipMember(input.body, VEND_BODY_CAP_BYTES);
+  return d.ok ? { outcome: "ok", decoded: d.bytes } : gzipFailure(d.tooLarge, "read");
+}
+
+/**
+ * Classifies one request on a bound inject host against the session's repositories, by name (`InterceptSession.repositories`)
+ * or by id (`repositoryIds`). Order: request-target; GraphQL (`graphql-refused`, B-6); the repository, before any approval read
+ * (L-j); the route and its body and header checks. A read outside the session's repositories, an own compare that names another
+ * one and an own github.com read with no rule go on without the credential (PR-3e, CTO E1 to E3). What does not is refused:
+ * `no-repository` when the bytes name none (#13871), `outside-allowlist` when it is off the allowlist, else `unclassified`.
  * Encoding is checked per class (F97, F104): identity only for every GET/HEAD read, REST writes and push discovery; for the
  * upload-pack POST and a push, identity or one single-member `gzip` decoded within `VEND_BODY_CAP_BYTES`, once, here. The
  * decoded bytes are returned (`decoded`) and the interceptor's stand-in check reads them after the gate and before any
  * approval read or inject (review of #13848, CTO R6), so no body is inflated twice and every gzip body that injects or is
  * written is one that check read. No other encoding reaches an inject or a write.
  */
-export function classifyRequest(input: ClassifyInput, repositories: readonly string[]): Classification {
+export function classifyRequest(input: ClassifyInput, repositories: readonly string[], repositoryIds: readonly number[]): Classification {
   const target: RequestTarget | null = parseRequestTarget(input.requestTarget);
   if (target === null) return deny("unknown", "invalid-action", "request-target");
   const match = matchPolicy(input.host, input.method, target);
   if (match.route === "graphql") return deny("graphql", "graphql-refused");
-  // #13871 (CTO G1): no repository in the bytes is refused exactly as before; only the subreason (and so the text) says so.
-  if (match.route === "unresolved") return deny("unknown", "not-allowlisted", "no-repository");
+  const noRepository = deny("unknown", "not-allowlisted", "no-repository");
+  // PR-3e (CTO E2): a path on the archive host without a repository is no address GitHub serves.
+  if (match.route === "unresolved") return input.host === ARCHIVE_HOST ? noRepository : forwardOr(noRepository, input);
+  if (match.route === "repository-id") {
+    if (input.method !== "GET" && input.method !== "HEAD") return noRepository;
+    // Compared as text, so no spelling but GitHub's own reaches the credential (CTO E8).
+    if (match.crossRepository || !repositoryIds.some((id) => String(id) === match.id)) return forwardOr(noRepository, input);
+    return contentEncoding(input.headers) === "identity" ? { outcome: "inject", class: "read" } : deny("read", "invalid-action", "encoding");
+  }
   // A compare naming another repository of the fork network reads outside the allowlist (review of #13848, security S3).
-  if (match.route === "cross-repository") return deny("read", "not-allowlisted", "outside-allowlist");
+  if (match.route === "cross-repository") return forwardOr(deny("read", "not-allowlisted", "outside-allowlist"), input);
   const { repository } = match;
   const cls: AuditClass = match.route === "unmatched" ? "unknown" : ROUTE_CLASS[match.route];
-  if (!onAllowlist(repository, repositories)) return deny(cls, "not-allowlisted", "outside-allowlist");
+  if (!onAllowlist(repository, repositories)) {
+    if (match.route === "upload-pack") {
+      const read = readUploadPack(input);
+      return read.outcome === "deny" ? read : { ...read, outcome: "forward", class: "read" };
+    }
+    const outside = deny(cls, "not-allowlisted", "outside-allowlist");
+    const push = match.route === "receive-pack-advert" || (match.route === "unmatched" && mayBePush(input.host, target));
+    return push ? outside : forwardOr(outside, input);
+  }
   const encoding = contentEncoding(input.headers);
   switch (match.route) {
     case "rest-read":
@@ -334,14 +409,8 @@ export function classifyRequest(input: ClassifyInput, repositories: readonly str
       // F104: a GET/HEAD read is identity only.
       return encoding === "identity" ? { outcome: "inject", class: "read", repository } : deny(cls, "invalid-action", "encoding");
     case "upload-pack": {
-      // F104: decoded as a push's body is (same decoder, same limit); the decoded bytes go to the stand-in check (CTO R6).
-      if (encoding === "invalid") return deny(cls, "invalid-action", "encoding");
-      // Escalated review of #13848 (structural map row 6): git's own request type, exactly once, so no form body (which a
-      // Rack-style server reads for `_method` on a POST) reaches a credential. Only refuses more.
-      if (!isUploadPackContentType(input.headers)) return deny(cls, "invalid-action", "content-type");
-      if (encoding === "identity") return { outcome: "inject", class: "read", repository };
-      const d = decodeGzipMember(input.body, VEND_BODY_CAP_BYTES);
-      return d.ok ? { outcome: "inject", class: "read", repository, decoded: d.bytes } : gzipFailure(d.tooLarge, cls);
+      const read = readUploadPack(input);
+      return read.outcome === "deny" ? read : { ...read, outcome: "inject", class: "read", repository };
     }
     case "receive-pack-advert":
       if (encoding !== "identity") return deny(cls, "invalid-action", "encoding");
@@ -383,7 +452,10 @@ export function classifyRequest(input: ClassifyInput, repositories: readonly str
         bodyBytes: input.body.length,
       };
     }
-    case "unmatched":
-      return deny(cls, "unclassified");
+    case "unmatched": {
+      // PR-3e (CTO E3): an own page, source archive or release file on github.com, none of which takes the session's token.
+      const refusal = deny(cls, "unclassified");
+      return input.host === GITHUB_HOST && !mayBePush(input.host, target) ? forwardOr(refusal, input) : refusal;
+    }
   }
 }

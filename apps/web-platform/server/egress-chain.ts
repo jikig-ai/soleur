@@ -560,6 +560,8 @@ export interface InjectorConfigInput {
   upstreamCredential: string;
   /** Lowercase `owner/repo`: the only paths the token attaches on. */
   repositories: readonly string[];
+  /** The ids of those repositories: page 2 of a list names the id. */
+  repositoryIds: readonly number[];
   /** What the injector swaps for the token. Printable ASCII without a space (`ChannelSessionSchema`). */
   credentialStandIn: string;
 }
@@ -586,14 +588,16 @@ const REPOSITORY_NAME = /^[a-z0-9][a-z0-9_-]*\/(?!\.{1,2}$)[a-z0-9._-]+$/;
  * here, or it goes upstream with the stand-in in place of the token (the drift test in egress-chain.test.ts goes red first).
  *
  * @param repositories - the session's lowercase `owner/repo` allowlist
- * @throws Error when the list is empty or a name could not be a path pattern: the injector reads a rule without paths as
+ * @param repositoryIds - the ids of those repositories (CTO E8), read only
+ * @throws Error when a list is empty or a name could not be a path pattern: the injector reads a rule without paths as
  *   "every path", so an empty list must never be rendered
  */
-export function secretsPathRules(repositories: readonly string[]): readonly SecretsPathRule[] {
-  if (repositories.length === 0) throw new Error("no repository to scope the credential to");
+export function secretsPathRules(repositories: readonly string[], repositoryIds: readonly number[]): readonly SecretsPathRule[] {
+  if (repositories.length === 0 || repositoryIds.length === 0) throw new Error("no repository to scope the credential to");
   if (!repositories.every((r) => REPOSITORY_NAME.test(r))) throw new Error("a repository name that cannot be a path pattern");
   return [
     { host: API_HOST, methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"], paths: repositories.map((r) => `/repos/${r}/*`) },
+    { host: API_HOST, methods: ["GET", "HEAD"], paths: repositoryIds.map((id) => `/repositories/${id}/*`) },
     { host: ARCHIVE_HOST, methods: ["GET", "HEAD"], paths: repositories.map((r) => `/${r}/*`) },
     {
       host: GIT_HOST,
@@ -672,7 +676,7 @@ export function renderInjectorConfig(o: InjectorConfigInput): string {
     `            proxy_value: ${q(o.credentialStandIn)}`,
     '            match_headers: ["Authorization"]',
     "          rules:",
-    ...secretsPathRules(o.repositories).flatMap((r) => [`            - host: ${q(r.host)}`, `              methods: ${qList(r.methods)}`, `              paths: ${qList(r.paths)}`]),
+    ...secretsPathRules(o.repositories, o.repositoryIds).flatMap((r) => [`            - host: ${q(r.host)}`, `              methods: ${qList(r.methods)}`, `              paths: ${qList(r.paths)}`]),
     "log:",
     '  level: "info"',
     "",
@@ -1443,6 +1447,7 @@ export async function spawnEgressChain(input: EgressChainSpawnInput, ioOverrides
         forwarderPort: input.forwarderPort,
         upstreamCredential,
         repositories: session.repositories,
+        repositoryIds: session.repositoryIds,
         credentialStandIn: session.credentialStandIn,
       }),
     );

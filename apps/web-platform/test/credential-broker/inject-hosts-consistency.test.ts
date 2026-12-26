@@ -74,6 +74,7 @@ describe("GITHUB_INJECT_HOSTS", () => {
         forwarderPort: 40005,
         upstreamCredential: "testupstreamcredential123456",
         repositories: ["acme/widgets"],
+        repositoryIds: [4242],
         credentialStandIn: "soleur-stand-in-synthesized",
       }),
     ) as { transforms: RenderedTransform[] };

@@ -232,6 +232,7 @@ function renderInjectorConfig(o) {
   const git = ["/o/r", "/o/r.git"].flatMap((r) => [`${r}/info/refs`, `${r}/git-upload-pack`, `${r}/git-receive-pack`]);
   const rules = [
     ["api.github.com", SECRET_METHODS, ["/repos/o/r/*"]],
+    ["api.github.com", ["GET", "HEAD"], ["/repositories/1/*"]],
     ["codeload.github.com", ["GET", "HEAD"], ["/o/r/*"]],
     ["github.com", ["GET", "POST"], git],
   ];

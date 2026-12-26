@@ -56,6 +56,7 @@ import {
   classifyRequest,
   headerValues,
   normalizeHeaderName,
+  FORWARD_STRIPPED_HEADERS,
   STRIPPED_HEADERS,
   structuralRefusal,
   type Classification,
@@ -541,7 +542,7 @@ export const createInterceptor: CreateInterceptor = (deps: InterceptDeps, sessio
     if (gated) return gated;
 
     // Step 5.
-    const c = classifyRequest({ method: st.method, host, requestTarget: req.requestTarget, headers: req.headers, body: bytes }, repositories);
+    const c = classifyRequest({ method: st.method, host, requestTarget: req.requestTarget, headers: req.headers, body: bytes }, repositories, session.repositoryIds);
     st.cls = c.class;
     if (c.outcome === "deny") {
       if (c.push) st.push = pushReplyShape(c.push);
@@ -554,6 +555,8 @@ export const createInterceptor: CreateInterceptor = (deps: InterceptDeps, sessio
     if (decoded !== undefined && standInScan !== null && standInScan(decoded)) return refuse(st, "invalid-action", "placeholder-position");
     // No await since the gate's last latch check: a read or push discovery injects on the gate's answer.
     if (c.outcome === "inject") return inject(c.class, null);
+    // No audit line: nothing was vended and nothing refused (PR-3e, CTO E1).
+    if (c.outcome === "forward") return { outcome: "forward", stripHeaders: FORWARD_STRIPPED_HEADERS };
     return write(st, host, c);
   }
 

@@ -8,6 +8,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { BrokerReply, BrokerVerdict, InjectClass, InterceptedRequest } from "@/server/credential-broker/intercept-contract";
+import { FORWARD_STRIPPED_HEADERS } from "@/server/credential-broker/classify";
 import { internalReply } from "@/server/credential-broker/intercept";
 import { vendAgentText } from "@/server/credential-broker/vend-agent-text";
 import * as handlerModule from "@/server/egress-adapters/iron-proxy/handler";
@@ -50,6 +51,7 @@ const inject = (stripHeaders: readonly string[] = ["idempotency-key"], cls: Inje
   approvalId: cls === "rest" || cls === "git-push" ? "appr-1" : null,
   stripHeaders,
 });
+const forward = (stripHeaders: readonly string[] = FORWARD_STRIPPED_HEADERS): BrokerVerdict => ({ outcome: "forward", stripHeaders });
 const jsonReply: BrokerReply = { status: 403, contentType: "application/json", body: '{"message":"no","reason":"graphql-refused"}' };
 const textReply: BrokerReply = { status: 409, contentType: "text/plain", body: "approval pending: appr-2\n" };
 
@@ -330,6 +332,7 @@ describe("handleTransformRequest, PR-3b2", () => {
       inject(["idempotency-key"], "push-discovery"),
       inject(["idempotency-key"], "git-push"),
       { outcome: "passthrough" },
+      forward(),
       { outcome: "deny", reason: "body-too-large", reply: textReply },
       { outcome: "pending", reason: "pending", approvalId: "a", reply: jsonReply },
       { outcome: "allow" } as unknown as BrokerVerdict,
@@ -379,5 +382,65 @@ describe("the credential's place on an inject (PR-3e; CTO E6, E7; Guard 1 rows 5
     const res = await handle(fake(inject([])), m);
     expect(res.action).toBe(TransformAction.TRANSFORM_ACTION_REJECT);
     expect(res.modified_request).toBeUndefined();
+  });
+});
+
+describe("a forward carries no credential (PR-3e; CTO E1, E4; Guard 1 rows 1, 11)", () => {
+  const get = (headers: HttpRequest["headers"], url = "/repos/Other/Repo/issues?page=2"): TransformRequestRequest => {
+    const m = msg(headers);
+    m.request = { ...m.request, method: "GET", url, body: undefined };
+    return m;
+  };
+
+  it("CONTINUE with modified_request: the client's Authorization gone, the target and every other field as sent", async () => {
+    const m = get({ Host: { values: ["api.github.com"] }, Authorization: { values: [`token ${STAND_IN}`] }, Accept: { values: ["*/*"] } });
+    expect(await handle(fake(forward()), m)).toEqual({
+      action: TransformAction.TRANSFORM_ACTION_CONTINUE,
+      modified_request: { ...m.request, headers: { Host: { values: ["api.github.com"] }, Accept: { values: ["*/*"] } }, body: new Uint8Array(0) },
+    });
+  });
+
+  it.each([
+    ["Authorization", "authorization", " AUTHORIZATION "],
+    ["Proxy-Authorization", "proxy_authorization", "PROXY-AUTHORIZATION"],
+    ["Cookie", "cookie", "COOKIE "],
+    ["X-GitHub-OTP", "x_github_otp", "X-GITHUB_OTP"],
+    ["Idempotency-Key", "idempotency_key", "IDEMPOTENCY-key"],
+  ])("%s never leaves, whatever its spelling, its value or its count", async (...names) => {
+    const sent = Object.fromEntries(names.map((n) => [n, { values: ["a token the agent typed", `Bearer ${STAND_IN}`] }]));
+    const res = await handle(fake(forward()), get({ Accept: { values: ["*/*"] }, ...sent }));
+    expect(res.modified_request?.headers).toEqual({ Accept: { values: ["*/*"] } });
+  });
+
+  it("an upload-pack POST forwards the bytes body() returned, read once", async () => {
+    let returned: Uint8Array | null = null;
+    const f = {
+      decide: async (req: InterceptedRequest): Promise<BrokerVerdict> => {
+        returned = (await req.body()).bytes;
+        return forward();
+      },
+    };
+    const m = msg({ "Content-Type": { values: ["application/x-git-upload-pack-request"] } });
+    m.request = { ...m.request, url: "/other/repo.git/git-upload-pack", host: "github.com" };
+    let reads = 0;
+    Object.defineProperty(m.request, "body", { enumerable: true, get: () => (reads++, new TextEncoder().encode("0009done\n")) });
+    const res = await handle(f, m);
+    expect(res.modified_request?.body).toBe(returned);
+    expect(Buffer.from(res.modified_request?.body ?? []).toString()).toBe("0009done\n");
+    expect(reads).toBe(1);
+  });
+
+  // An answer whose header map holds no value keeps the headers of the request the injector already has (measured, CTO Q2), so
+  // the client's Authorization would go on: refused, with its own fault.
+  it.each<[string, HttpRequest["headers"]]>([
+    ["no header at all", {}],
+    ["only stripped headers", { Authorization: { values: [`token ${STAND_IN}`] }, Cookie: { values: ["a=b"] } }],
+    ["a kept header without a value", { Authorization: { values: ["token x"] }, Accept: { values: [] } }],
+  ])("%s -> REJECT internal with the header-strip-empty fault", async (_n, headers) => {
+    const faults: string[] = [];
+    const m = get(headers);
+    const res = await handle(fake(forward()), m, (op) => faults.push(op));
+    expect(res).toEqual(rejectOf(internalReply({ host: "api.github.com", method: "GET", requestTarget: "/repos/Other/Repo/issues?page=2" })));
+    expect(faults).toEqual(["header-strip-empty"]);
   });
 });

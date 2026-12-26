@@ -9,7 +9,7 @@
  *     outbound Workers intercept TLS/HTTPS per host rather than an HTTP CONNECT proxy, and WHATWG
  *     `Headers` folds duplicates).
  *   - `expresses`: `{ rawTarget: false, rawMethod: false, rawAuthority: false, rawHeaderNames: false,
- *     connectRoutesBySni: true, emptyHeaderKeys: false }`.
+ *     connectRoutesBySni: true, emptyHeaderKeys: false, forward: false }` (PR-3e, CTO O5: the adapter refuses a forward).
  *
  * Mirrors the reference adapter harness:
  *   - No test-only body override on the adapter: attaches a counting `request.body` getter that
@@ -49,6 +49,7 @@ const CLOUDFLARE_EXPRESSES: Harness["expresses"] = Object.freeze({
   rawHeaderNames: false,
   connectRoutesBySni: true,
   emptyHeaderKeys: false,
+  forward: false,
 });
 
 /** Wire bytes delivered to workerd: at most cap + 1 bytes; an incomplete body is cut at cap + 1 (F71). */

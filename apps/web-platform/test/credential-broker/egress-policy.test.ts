@@ -321,6 +321,32 @@ describe("matchPolicy", () => {
     expect(route(UPLOADS_HOST, "POST", "/upload")).toEqual({ route: "unresolved" });
     expect(route(GITHUB_HOST, "GET", "/")).toEqual({ route: "unresolved" });
   });
+
+  // PR-3e (CTO E8): GitHub's Link header names page 2 of a list by the repository's id.
+  it.each([
+    ["GET", "/repositories/4242/issues?page=2", "4242", false],
+    ["HEAD", "/repositories/4242", "4242", false],
+    ["PATCH", "/repositories/4242", "4242", false],
+    ["GET", "/repositories/9007199254740991/", "9007199254740991", false],
+    ["GET", "/repositories/4242/compare/main...evil:main", "4242", true],
+    ["GET", "/repositories/4242/Compare/evil%3amain...main", "4242", true],
+    ["GET", "/repositories/4242/contents/a:b", "4242", false],
+  ] as const)("%s %s is repository-id %s, cross-repository %s", (method, raw, id, crossRepository) => {
+    expect(route(API_HOST, method, raw)).toEqual({ route: "repository-id", id, crossRepository });
+  });
+
+  it.each(["/repositories", "/repositories/", "/repositories/0", "/repositories/04242", "/repositories/4242x", "/repositories/%34242", "/repositories/-1", `/repositories/1${"0".repeat(16)}`, "/Repositories/4242", "/x/repositories/4242"])(
+    "GET %s is unresolved: not the id route",
+    (raw) => {
+      expect(route(API_HOST, "GET", raw)).toEqual({ route: "unresolved" });
+    },
+  );
+
+  it("the id route is the API host's alone", () => {
+    expect(route(UPLOADS_HOST, "GET", "/repositories/4242/releases")).toEqual({ route: "unresolved" });
+    expect(route(GITHUB_HOST, "GET", "/repositories/4242")).toEqual({ route: "unmatched", repository: "repositories/4242" });
+    expect(route(ARCHIVE_HOST, "GET", "/repositories/4242/zip/main")).toEqual({ route: "archive-read", repository: "repositories/4242" });
+  });
 });
 
 // ---------------------------------------------------------------------------------------------------------------------------

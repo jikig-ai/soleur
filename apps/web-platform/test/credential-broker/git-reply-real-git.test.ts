@@ -188,7 +188,7 @@ describe("real git reads the core's git-protocol replies (CTO R1)", () => {
     for (const p of uploadPackPosts) {
       const ct = p.headers.filter(([n]) => n.toLowerCase() === "content-type").map(([, v]) => v);
       expect(ct).toEqual(["application/x-git-upload-pack-request"]);
-      expect(classifyRequest({ method: "POST", host: GITHUB_HOST, requestTarget: p.url, headers: p.headers, body: p.body }, ["acme/widgets"])).toMatchObject({
+      expect(classifyRequest({ method: "POST", host: GITHUB_HOST, requestTarget: p.url, headers: p.headers, body: p.body }, ["acme/widgets"], [4242])).toMatchObject({
         outcome: "inject",
         class: "read",
       });

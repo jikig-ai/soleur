@@ -29,6 +29,7 @@ import {
   actionHashOf,
   approvalId,
   divergentActionHashOf,
+  OWN_REPOSITORY_ID,
   sha256Hex,
   STAND_IN,
   type HarnessObservation,
@@ -218,6 +219,9 @@ export function baseline(outcome: Obs["outcome"]): Obs {
     case "passthrough":
       // The forwarder carries the client's bytes unchanged, so the stand-in a client sent (never a secret) arrives with them.
       return { ...common, outcome, standInAtUpstream: true, credentialAttached: false, credentialLocations: [], upstreamCalled: true, bodyRead: 0, upstreamBodySha256: EMPTY_SHA, rpc: rpc() };
+    case "forward":
+      // The request goes on without what the client sent in `Authorization`, and with no token (PR-3e, CTO E1, E4).
+      return { ...common, outcome, stripped: ["authorization"], credentialAttached: false, credentialLocations: [], upstreamCalled: true, bodyRead: 1, upstreamBodySha256: EMPTY_SHA, rpc: GATE };
     case "inject":
       return { ...common, outcome, class: "read", credentialAttached: true, credentialLocations: ["authorization"], upstreamCalled: true, bodyRead: 1, upstreamBodySha256: EMPTY_SHA, rpc: GATE };
     case "deny":
@@ -335,6 +339,8 @@ const consumedInject = (n: number, action: VendActionSpec, body: Uint8Array, cls
 });
 
 const readInject = (o: Partial<Obs> = {}): Obs => ({ ...baseline("inject"), ...o });
+/** An uncredentialed read (PR-3e): the gate's two reads, no audit line, nothing of the client's identity upstream. */
+const forwarded = (o: Partial<Obs> = {}): Obs => ({ ...baseline("forward"), ...o });
 /** Row 1's observation: the second request of every dep-failure row must get exactly this (no latch). */
 const ROW_1: Obs = readInject();
 
@@ -407,7 +413,6 @@ const ROWS: ConformanceRow[] = [
   // --- Outside the allowlist (CLO L-j) --------------------------------------------------------------------------------------
   ...(
     [
-      ["10a", "read", apiRead({ target: "/repos/other/repo/issues" }), API, "rest", undefined],
       ["10b", "discovery", req({ host: GH, target: "/other/repo.git/info/refs?service=git-receive-pack" }), GH, "git-push", undefined],
       ["10c", "REST write", restWrite({ target: "/repos/other/repo/pulls" }), API, "rest", undefined],
       ["10d", "receive-pack", pushReq(pushBody(), { target: "/other/repo.git/git-receive-pack" }), GH, "git-push", PUSH_UNPARSED],
@@ -415,14 +420,11 @@ const ROWS: ConformanceRow[] = [
   ).map(([id, what, r, host, kind, git]) =>
     row(id, `outside the allowlist: ${what}`, [], one(r), [deny("not-allowlisted", "outside-allowlist", { host, kind, rpc: GATE, ...(git ? { git } : {}) })]),
   ),
-  // [#13871, CTO G1] No `{owner}/{repo}` in the bytes: the same refusal, subreason `no-repository` and its CPO P-b text.
-  row("10e", "outside the allowlist: a repository not resolvable from the bytes (GET /user)", [], one(apiRead({ target: "/user" })), [
-    deny("not-allowlisted", "no-repository", { rpc: GATE }),
-  ]),
+  // [PR-3e, CTO E1, E2] The three reads outside the allowlist this table refused until PR-3e: they go on without the token.
+  row("10a", "outside the allowlist: read", ["forward"], one(apiRead({ target: "/repos/other/repo/issues" })), [forwarded()]),
+  row("10e", "outside the allowlist: a repository not resolvable from the bytes (GET /user)", ["forward"], one(apiRead({ target: "/user" })), [forwarded()]),
   // [Review of #13848, security S3] A compare head naming another repository of the fork network reads that repository.
-  row("10f", "outside the allowlist: a compare whose head names another repository", [], one(apiRead({ target: `/repos/${REPO}/compare/main...evil:other:main` })), [
-    deny("not-allowlisted", "outside-allowlist", { rpc: GATE }),
-  ]),
+  row("10f", "outside the allowlist: a compare whose head names another repository", ["forward"], one(apiRead({ target: `/repos/${REPO}/compare/main...evil:other:main` })), [forwarded()]),
   // [Review of #13848, testdesign P3] A session with two repositories reads the second (the allowlist is a set, not its first entry).
   row("10g", "a session allowlisting two repositories reads the second", [], one(apiRead({ target: "/repos/acme/other/issues" }), { repositories: [REPO, "acme/other"] }), [ROW_1]),
 
@@ -1044,8 +1046,8 @@ const ROWS: ConformanceRow[] = [
       ["42j", "*", "*", ["rawTarget"]],
     ] as const satisfies ReadonlyArray<readonly [string, string, string, readonly TableCapability[]]>
   ).map(([id, what, target, requires]) => row(id, `request-target: ${what}`, requires, one(apiRead({ target })), [deny("invalid-action", "request-target")])),
-  row("42k", "/{o}/{r}.wiki.git/info/refs with o/r allowlisted: the wiki is its own repository", [], one(req({ host: GH, target: `/${REPO}.wiki.git/info/refs?service=git-upload-pack` })), [
-    deny("not-allowlisted", "outside-allowlist", { host: GH, rpc: GATE }),
+  row("42k", "/{o}/{r}.wiki.git/info/refs with o/r allowlisted: the wiki is its own repository, read without the token", ["forward"], one(req({ host: GH, target: `/${REPO}.wiki.git/info/refs?service=git-upload-pack` })), [
+    forwarded(),
   ]),
 
   // --- Method exactness: none is a read --------------------------------------------------------------------------------------
@@ -1141,12 +1143,16 @@ const ROWS: ConformanceRow[] = [
   row("48b", "a REST write naming the repository in mixed case files the lowercase write's action", [], one(restWrite({ target: "/repos/Acme/Widgets/pulls" })), [createdPending(1, restAction())]),
 
   // --- #13871: GitHub reads that work with the flag off (CTO G1-G3; CPO P-a..P-c; CLO L1) ----------------------------------
-  // Each is refused as at 87db69acd1 (the verdict columns are frozen, verdict-freeze.test.ts); only the text names the cause.
+  // Refused until PR-3e; the listed reads now go on without the token (CTO E2, E3), the write stays refused (verdict-freeze.test.ts).
   ...(
     [
       ["49a", "GET /search/issues", apiRead({ target: "/search/issues?q=is%3Aopen" })],
       ["49b", "GET /rate_limit", apiRead({ target: "/rate_limit" })],
       ["49c", "GET /repositories/<id>/contents", apiRead({ target: "/repositories/123456/contents/README.md" })],
+    ] as const
+  ).map(([id, what, r]) => row(id, `no repository in the bytes: ${what}`, ["forward"], one(r), [forwarded()])),
+  ...(
+    [
       ["49d", "a write with no repository (POST /user/repos)", restWrite({ target: "/user/repos", body: utf8('{"name":"synthesized"}') })],
     ] as const
   ).map(([id, what, r]) => row(id, `no repository in the bytes: ${what}`, [], one(r), [deny("not-allowlisted", "no-repository", { rpc: GATE })])),
@@ -1161,17 +1167,91 @@ const ROWS: ConformanceRow[] = [
       ["49i", "a GET carrying X-HTTP-Method-Override", apiRead({ headers: [["X-HTTP-Method-Override", "GET"]] })],
     ] as const
   ).map(([id, what, r]) => row(id, `method override on a read: ${what}`, [], one(r), [deny("invalid-action", "method-override", { ctx: { read: true } })])),
-  // An own repository's read that matches no read rule: `unclassified` with the P-c read text naming the allowed route (G2).
+  // An own repository's github.com read that matches no read rule: it goes on without the token (PR-3e, CTO E3).
   ...(
     [
       ["49j", "a source archive URL", req({ host: GH, target: `/${REPO}/archive/main.tar.gz` })],
       ["49k", "a release asset URL", req({ host: GH, target: `/${REPO}/releases/download/v1.0.0/widgets.tgz` })],
     ] as const
-  ).map(([id, what, r]) => row(id, `an own-repository read with no rule: ${what}`, [], one(r), [deny("unclassified", null, { host: GH, rpc: GATE, ctx: { read: true } })])),
+  ).map(([id, what, r]) => row(id, `an own-repository read with no rule: ${what}`, ["forward"], one(r), [forwarded()])),
   // The Git LFS batch is a POST: `unclassified` with the P-c write text, which names LFS (CPO G, 2026-12-11).
   row("49l", "the Git LFS download batch POST", [], one(req({ method: "POST", host: GH, target: `/${REPO}.git/info/lfs/objects/batch`, body: utf8('{"operation":"download","objects":[]}'), headers: [["Content-Type", "application/vnd.git-lfs+json"]] })), [
     deny("unclassified", null, { host: GH, rpc: GATE }),
   ]),
+
+  // --- PR-3e: reads that go on without the token (CTO E1 to E4, O4; Guard 1) ---------------------------------------------------
+  ...(
+    [
+      ["50a", "another repository, api HEAD", apiRead({ method: "HEAD", target: "/repos/other/repo/issues" })],
+      ["50b", "another repository, github.com GET", req({ host: GH, target: "/other/repo/raw/main/README.md" })],
+      ["50c", "another repository, github.com HEAD", req({ method: "HEAD", host: GH, target: "/other/repo/releases/download/v1/a.tgz" })],
+      ["50d", "another repository, codeload GET", req({ host: CODELOAD, target: "/other/repo/tar.gz/refs/heads/main" })],
+      ["50e", "another repository, codeload HEAD", req({ method: "HEAD", host: CODELOAD, target: "/other/repo/tar.gz/refs/heads/main" })],
+      ["50f", "no repository, github.com GET", req({ host: GH, target: "/other" })],
+      ["50g", "another repository's upload-pack discovery", req({ host: GH, target: "/other/repo.git/info/refs?service=git-upload-pack" })],
+      ["50h", "an own source archive, HEAD", req({ method: "HEAD", host: GH, target: `/${REPO}/archive/main.tar.gz` })],
+    ] as const
+  ).map(([id, what, r]) => row(id, `forward: ${what}`, ["forward"], one(r), [forwarded()])),
+  row("50i", "forward: a client that sent no Authorization", ["forward"], one(apiRead({ target: "/repos/other/repo/issues", auth: false })), [forwarded({ stripped: [] })]),
+  row(
+    "50j",
+    "forward: every identity header is dropped, in any spelling; the rest stays",
+    ["forward"],
+    one(
+      apiRead({
+        target: "/repos/other/repo/issues",
+        headers: [["PROXY-Authorization", "Basic eA=="], ["Cookie", "user_session=x"], ["X_GitHub_OTP", "123456"], ["idempotency_key", "conformance-key-1"], ["X-Kept", "1"]],
+      }),
+    ),
+    [forwarded({ stripped: ["authorization", "cookie", "idempotency-key", "proxy-authorization", "x-github-otp"] })],
+  ),
+  ...(() => {
+    const want = new Uint8Array(Buffer.concat([pkt(`want ${PUSHED.oid} multi_ack_detailed side-band-64k\n`), FLUSH, pkt("done\n")]));
+    const clone = (body: Uint8Array, extra: Array<[string, string]> = []) =>
+      req({ method: "POST", host: GH, target: "/other/repo.git/git-upload-pack", body, headers: [["Content-Type", "application/x-git-upload-pack-request"], ...extra] });
+    const gzWant = gz(want);
+    return [
+      row("50k", "forward: another repository's upload-pack POST, identity", ["forward"], one(clone(want)), [forwarded({ upstreamBodySha256: sha256Hex(want) })]),
+      row("50l", "forward: another repository's upload-pack POST, gzip", ["forward"], one(clone(gzWant, [GZIP_CE])), [forwarded({ upstreamBodySha256: sha256Hex(gzWant) })]),
+      row("50m", "another repository's upload-pack POST whose gzip body holds the stand-in", [], one(clone(gz(utf8(`x${STAND_IN}x`)), [GZIP_CE])), [
+        deny("invalid-action", "placeholder-position", { host: GH, rpc: GATE, git: UPLOAD_GIT }),
+      ]),
+      row("50n", "another repository's upload-pack POST, malformed gzip", [], one(clone(want, [GZIP_CE])), [deny("invalid-action", "encoding", { host: GH, rpc: GATE, git: UPLOAD_GIT })]),
+    ];
+  })(),
+  // O4: a GET or HEAD with a body keeps the refusal it had.
+  ...(
+    [
+      ["50o", "another repository, GET", apiRead({ target: "/repos/other/repo/issues", body: utf8("x") }), API, "not-allowlisted", "outside-allowlist"],
+      ["50p", "another repository, HEAD", apiRead({ method: "HEAD", target: "/repos/other/repo/issues", body: utf8("x") }), API, "not-allowlisted", "outside-allowlist"],
+      ["50q", "no repository, GET", apiRead({ target: "/rate_limit", body: utf8("x") }), API, "not-allowlisted", "no-repository"],
+      ["50r", "an own source archive, GET", req({ host: GH, target: `/${REPO}/archive/main.tar.gz`, body: utf8("x") }), GH, "unclassified", null],
+    ] as const
+  ).map(([id, what, r, host, reason, sub]) => row(id, `a one-byte body does not forward: ${what}`, [], one(r), [deny(reason, sub, { host, rpc: GATE, ctx: { read: true } })])),
+  row("50s", "another repository's read carrying Content-Encoding: gzip", [], one(apiRead({ target: "/repos/other/repo/issues", headers: [GZIP_CE] })), [
+    deny("invalid-action", "encoding", { rpc: GATE, ctx: { read: true } }),
+  ]),
+  row("50t", "codeload with no repository in the bytes", [], one(req({ host: CODELOAD, target: "/other" })), [deny("not-allowlisted", "no-repository", { host: CODELOAD, rpc: GATE, ctx: { read: true } })]),
+  row("50u", "uploads is no forward host", [], one(req({ host: UPLOADS, target: "/repos/other/repo/releases/1/assets" })), [deny("not-allowlisted", "outside-allowlist", { host: UPLOADS, rpc: GATE, ctx: { read: true } })]),
+  row("50v", "another repository's Git LFS batch POST", [], one(req({ method: "POST", host: GH, target: "/other/repo.git/info/lfs/objects/batch", body: utf8('{"operation":"download","objects":[]}'), headers: [["Content-Type", "application/vnd.git-lfs+json"]] })), [
+    deny("not-allowlisted", "outside-allowlist", { host: GH, rpc: GATE }),
+  ]),
+  row("50w", "flag off: another repository's read is refused, not forwarded", [], one(apiRead({ target: "/repos/other/repo/issues" }), { flag: [FLAG_OFF] }), [deny("flag-off", "off", { rpc: rpc({ flag: 1 }) })]),
+  row("50x", "another repository's push discovery with an extra query parameter", [], one(req({ host: GH, target: "/other/repo.git/info/refs?service=git-receive-pack&x=1" })), [
+    deny("not-allowlisted", "outside-allowlist", { host: GH, rpc: GATE, ctx: { read: true } }),
+  ]),
+
+  // --- PR-3e: /repositories/<id>, the address of page 2 of every list (CTO E8, N7) --------------------------------------------
+  row("51a", "own id: GET page 2", [], one(apiRead({ target: `/repositories/${OWN_REPOSITORY_ID}/issues?per_page=100&page=2` })), [readInject()]),
+  row("51b", "own id: HEAD", [], one(apiRead({ method: "HEAD", target: `/repositories/${OWN_REPOSITORY_ID}` })), [readInject()]),
+  ...(
+    [
+      ["51c", "another id", `/repositories/${OWN_REPOSITORY_ID}1/issues?page=2`],
+      ["51d", "the own id with a leading zero", `/repositories/0${OWN_REPOSITORY_ID}/issues?page=2`],
+      ["51e", "an own id's compare naming another repository", `/repositories/${OWN_REPOSITORY_ID}/compare/main...evil:main`],
+    ] as const
+  ).map(([id, what, target]) => row(id, `forward: ${what}`, ["forward"], one(apiRead({ target })), [forwarded()])),
+  row("51f", "own id: PATCH is refused", [], one(restWrite({ method: "PATCH", target: `/repositories/${OWN_REPOSITORY_ID}` })), [deny("not-allowlisted", "no-repository", { rpc: GATE })]),
 ];
 
 export const CASES: readonly ConformanceRow[] = Object.freeze(ROWS);
