@@ -439,9 +439,14 @@ describe("kb-semantic: the index covers files inside the workspace", () => {
 
   test("a knowledge base over the work limit is refused as too large", async () => {
     const { ws } = fixture();
-    const dir = path.join(ws, learnings, ...Array(64).fill("d"));
-    mkdirSync(dir, { recursive: true });
-    for (let i = 0; i < 3_100; i++) writeFileSync(path.join(dir, `${i}.md`), "", "utf8");
+    const parent = path.join(ws, learnings, ...Array(63).fill("d"));
+    // Neither of the two directories is over the limit by itself.
+    for (const [name, count] of [["a", 2_500], ["b", 600]] as const) {
+      const dir = path.join(parent, name);
+      mkdirSync(dir, { recursive: true });
+      for (let i = 0; i < count; i++) writeFileSync(path.join(dir, `${i}.md`), "", "utf8");
+      if (name === "a") expect(collectIndexableMarkdownFiles(ws, "learnings").length).toBeGreaterThanOrEqual(count);
+    }
     expect(await codeOf(() => collectIndexableMarkdownFiles(ws, "learnings"))).toBe("E_INDEX_SIZE_CAP");
   });
 

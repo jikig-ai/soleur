@@ -17,7 +17,7 @@ The same change needed three review rounds, because each round found one more wa
 ## Solution
 
 - The row check went back to the segment walk, with a limit on the number of segments.
-- Each walk over a tree that a session writes has one work limit that all its directories share.
+- The walk of the search index and the note count each have one work limit, which all directories share.
 - The search index checks what it opened, through the descriptor.
 - `test/kernel-realpath.test.ts` lists every remaining synchronous use of Node's own function, with a reason.
 

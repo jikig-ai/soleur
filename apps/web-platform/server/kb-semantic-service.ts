@@ -148,6 +148,11 @@ function getRuntime(): HostedRuntimeState {
   return g[HOSTED_RUNTIME_KEY];
 }
 
+/** While this is true, a search does not start another walk or sync of a knowledge base that was over the size cap. */
+function isInCapBackoff(wsKey: string): boolean {
+  return Date.now() < (getRuntime().capBackoffUntil.get(wsKey) ?? 0);
+}
+
 function normalizeWsKey(workspacePath: string): string {
   const resolved = path.resolve(workspacePath);
   const stripped = resolved.replace(/\/+$/, "");
@@ -611,8 +616,7 @@ function maybeScheduleWarmBackfill(
   const warmCooldown = rt.testOverrides?.warmSyncCooldownMs ?? DEFAULT_WARM_SYNC_COOLDOWN_MS;
   const lastSync = rt.lastWarmSyncAt.get(wsKey);
   const staleCooldownElapsed = lastSync === undefined || Date.now() - lastSync > warmCooldown;
-  const capUntil = rt.capBackoffUntil.get(wsKey) ?? 0;
-  if (staleCooldownElapsed && Date.now() >= capUntil) {
+  if (staleCooldownElapsed && !isInCapBackoff(wsKey)) {
     void scheduleBackgroundEmbedding(workspacePath, ctx);
   }
 }
@@ -778,8 +782,7 @@ function scheduleBackgroundEmbedding(
       return;
     }
 
-    const capUntil = rt.capBackoffUntil.get(wsKey) ?? 0;
-    const inCapBackoff = Date.now() < capUntil;
+    const inCapBackoff = isInCapBackoff(wsKey);
 
     let store: KbSemanticStoreHandle | null = null;
     try {
@@ -970,7 +973,7 @@ export async function searchKbHybrid(
   // Cold path: absent index.sqlite -> serve instant async lexical searchKb() and kick off
   // single-flight background indexing only if not already in flight and indexable .md files exist.
   if (inspected.state === "absent") {
-    if (!rt.inFlightJobs.has(wsKey)) {
+    if (!rt.inFlightJobs.has(wsKey) && !isInCapBackoff(wsKey)) {
       try {
         const indexable = mods.paths.collectIndexableMarkdownFiles(workspacePath, "all");
         if (indexable.length > 0) {
@@ -978,6 +981,7 @@ export async function searchKbHybrid(
         }
       } catch (err) {
         const code = classifyStaticCode(err, "E_SYNC_FAILED");
+        if (code === "E_INDEX_SIZE_CAP") rt.capBackoffUntil.set(wsKey, Date.now() + CAP_BACKOFF_MS);
         if (code === "E_SYMLINK_REFUSED") {
           reportSemanticError("integrity", code, ctx);
         } else {
@@ -1273,6 +1277,13 @@ export async function searchKbSemanticForConcierge(
     let hasIndexable = false;
     if (rt.inFlightJobs.has(wsKey)) {
       hasIndexable = true;
+    } else if (isInCapBackoff(wsKey)) {
+      return {
+        notice: CONCIERGE_DATA_FRAMING_NOTICE,
+        results: [],
+        degraded: true,
+        reason: "E_INDEX_SIZE_CAP",
+      };
     } else {
       try {
         const indexable = mods.paths.collectIndexableMarkdownFiles(workspacePath, "all");
@@ -1282,6 +1293,7 @@ export async function searchKbSemanticForConcierge(
         }
       } catch (err) {
         const code = classifyStaticCode(err, "E_SYNC_FAILED");
+        if (code === "E_INDEX_SIZE_CAP") rt.capBackoffUntil.set(wsKey, Date.now() + CAP_BACKOFF_MS);
         if (code === "E_SYMLINK_REFUSED") {
           reportSemanticError("integrity", code, opts);
         } else {

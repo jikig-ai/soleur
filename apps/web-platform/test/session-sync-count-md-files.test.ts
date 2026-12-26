@@ -28,13 +28,22 @@ describe("countMdFiles", () => {
     expect(countMdFiles(root)).toBe(1);
   });
 
+  it("has a limit without being given one", () => {
+    const dir = join(root, ...Array<string>(64).fill("d"));
+    mkdirSync(dir, { recursive: true });
+    for (let i = 0; i < 6_200; i++) writeFileSync(join(dir, `${i}.md`), "");
+    const count = countMdFiles(root);
+    expect(count).toBeGreaterThan(5_000);
+    expect(count).toBeLessThan(6_200);
+  });
+
   it("stops when the work is used up, over all directories together", () => {
     for (const d of ["a", "b"]) {
       mkdirSync(join(root, d));
       for (let i = 0; i < 5; i++) writeFileSync(join(root, d, `${i}.md`), "");
     }
-    // Two directories cost 1 each, a file in them costs 2.
-    expect(countMdFiles(root, 64, { left: 22 })).toBe(10);
-    expect(countMdFiles(root, 64, { left: 14 })).toBe(6);
+    // Two directories and ten files, 5 each.
+    expect(countMdFiles(root, 64, { left: 60 })).toBe(10);
+    expect(countMdFiles(root, 64, { left: 40 })).toBe(6);
   });
 });

@@ -392,7 +392,7 @@ export function readFileNoFollow(absPath, { maxBytes = null, realRoot = null } =
 
 /** Levels below the scope directory that the index covers. Deeper files are left out. */
 const MAX_INDEX_DEPTH = 64;
-/** Work of one index walk: each entry costs its level, because the kernel walks each path from `/`. About 40,000 notes at level 5. */
+/** Work of one index walk: each entry costs its level and at least 5, because the kernel walks each path from `/`. That is up to 40,000 entries. */
 const MAX_INDEX_WORK = 200_000;
 
 export function collectIndexableMarkdownFiles(workspaceRoot, scope = "all") {
@@ -427,8 +427,8 @@ export function collectIndexableMarkdownFiles(workspaceRoot, scope = "all") {
       throw err;
     }
     for (const entry of entries) {
-      work -= MAX_INDEX_DEPTH - levels + 1;
-      if (work < 0) throw new KbSemanticError("E_INDEX_SIZE_CAP", "knowledge base exceeds the size cap of the semantic index");
+      work -= Math.max(5, MAX_INDEX_DEPTH - levels + 1);
+      if (work < 0) throw new KbSemanticError("E_INDEX_SIZE_CAP", "knowledge base exceeds the size cap of the semantic index; search it with grep instead");
       const childAbs = path.join(dirAbs, entry.name);
       const childRel = `${relDir}/${entry.name}`;
       let st;
