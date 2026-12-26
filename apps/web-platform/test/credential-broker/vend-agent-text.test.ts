@@ -239,9 +239,6 @@ describe("the copy deck's Agent rows, byte for byte (CPO P1)", () => {
   });
 });
 
-// CPO P7 (review of #13848 fix round 2): git's GET leg sends no charset, so a non-ASCII agent text shows as mojibake. Every
-// entry, for both kinds and every context branch that picks a text, is printable ASCII (0x20-0x7E) only. Card, email and
-// legal texts render as UTF-8 and are out of scope.
 describe("the refusals of a REST body name what the parser enforces (#13872)", () => {
   it("the cap, and every member of both endpoints", () => {
     expect(vendAgentText("body-too-large", { kind: "rest", subreason: "body-over-card-cap" })).toContain(`${VEND_REST_BODY_CAP_BYTES / 1024} KiB`);
@@ -252,6 +249,9 @@ describe("the refusals of a REST body name what the parser enforces (#13872)", (
   });
 });
 
+// CPO P7 (review of #13848 fix round 2): git's GET leg sends no charset, so a non-ASCII agent text shows as mojibake. Every
+// entry, for both kinds and every context branch that picks a text, is printable ASCII (0x20-0x7E) only. Card, email and
+// legal texts render as UTF-8 and are out of scope.
 describe("every agent text is printable ASCII (CPO P7)", () => {
   const SUBREASONS = [undefined, ...VEND_SUBREASONS];
   const CONTEXTS: VendAgentTextContext[] = [
