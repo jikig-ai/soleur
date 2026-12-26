@@ -1,7 +1,7 @@
 # Session State
 
 ## Plan Phase
-- Plan file: knowledge-base/project/plans/2026-12-26-fix-push-object-isolation-plan.md
+- Plan file: knowledge-base/project/plans/archive/20261226-215250-2026-12-26-fix-push-object-isolation-plan.md
 - Status: complete
 - Plan artifact: complete (selector=branch)
 
@@ -140,3 +140,12 @@ Verification of the P1 fix on `eea22343ed` (one seat, data-integrity-guardian, f
 | CV-1, CV-2 | `git fsck` checks the whole repository, not the approved commit: rare needless stops, and rare cases that cost one more approval | data-integrity-guardian | #14751 |
 | CV-3 | the fetch can start git's own cleanup of old unreachable objects | data-integrity-guardian | #14751 |
 | lead | ADR (e) still described the former remedy | lead | this commit |
+
+## Ship phase (2026-12-26)
+
+- Preflight: every check passed or was skipped. Check 4 was skipped because this run reads no secrets.
+- Completeness check (advisor tier): no P1 or P2. Its question about the workspace id was checked in the code: path and id come from the same lower-cased id. A repository that is repacked during the copy can count twice against a limit (P3): #14751.
+- CLO agent: DISCHARGED, one sentence of the register corrected, audit `knowledge-base/legal/audits/2026-12-counsel-review-14597.md`. The events of a failed removal were added to #14740.
+- CMO agent: `disposition=skip`. No vendor cost, no incident, no soak.
+- AC17 stays open until the full CI run after ready; AC23 and AC24 are for after the merge.
+- Local test battery: only the infra shard; the rest is owed to CI (`ci-is-the-gate`).

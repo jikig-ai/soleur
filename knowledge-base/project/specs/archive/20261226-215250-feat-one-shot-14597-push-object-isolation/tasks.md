@@ -1,6 +1,6 @@
 ---
 lane: cross-domain
-plan: knowledge-base/project/plans/2026-12-26-fix-push-object-isolation-plan.md
+plan: knowledge-base/project/plans/archive/20261226-215250-2026-12-26-fix-push-object-isolation-plan.md
 issue: 14597
 ---
 

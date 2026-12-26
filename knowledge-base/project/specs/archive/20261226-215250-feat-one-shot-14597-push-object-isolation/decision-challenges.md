@@ -1,6 +1,6 @@
 # Decision challenges: feat-one-shot-14597-push-object-isolation
 
-Plan: `knowledge-base/project/plans/2026-12-26-fix-push-object-isolation-plan.md`. One CTO agent (T rows) and one CLO agent (L rows),
+Plan: `knowledge-base/project/plans/archive/20261226-215250-2026-12-26-fix-push-object-isolation-plan.md`. One CTO agent (T rows) and one CLO agent (L rows),
 all on 2026-12-26. T19 to T38 answer the plan reviews and amend T6, T8, T9, T16 and T17 as marked.
 
 ## Decision Classes

@@ -1153,4 +1153,4 @@ original store.
 
 - Issue #14597, epic #9601, draft PR #14725, wording comment 8068206766
 - ADR-309, flip item 9b and the addenda of 2026-11-06, 2026-11-09 and 2026-12-23
-- Rulings: `knowledge-base/project/specs/feat-one-shot-14597-push-object-isolation/decision-challenges.md`
+- Rulings: `knowledge-base/project/specs/archive/20261226-215250-feat-one-shot-14597-push-object-isolation/decision-challenges.md`
