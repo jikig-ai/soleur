@@ -129,3 +129,16 @@ export const ACTION_CLASS_CATEGORY: Record<ActionClass, ActionClassCategory> = {
 export function isKnownActionClass(s: string): s is ActionClass {
   return (ACTION_CLASSES as readonly string[]).includes(s);
 }
+
+/**
+ * Permanently retired action classes (#14420, ADR-350), kept in `ACTION_CLASSES`
+ * for historical WORM audit rendering and revocation while blocked from active use.
+ */
+export const RETIRED_ACTION_CLASSES: ReadonlySet<ActionClass> = new Set([
+  "security.cve_alert",
+]);
+
+/** Returns true when an action class is permanently retired. */
+export function isRetiredActionClass(ac: ActionClass): boolean {
+  return RETIRED_ACTION_CLASSES.has(ac);
+}
