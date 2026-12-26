@@ -20,8 +20,10 @@ were the most expensive findings of the run.
 
 ## Solution
 
-All fifteen quotes were corrected or replaced by a pointer to the constant that holds the text. An acceptance criterion asked
-that the ADR match the shipped texts, so the last ones could not wait for a later PR.
+The fifteen quotes that the two passes found were corrected or replaced by a pointer to the constant that holds the text. An
+acceptance criterion asked that the ADR match the shipped texts, so those could not wait for a later PR. Two more were found after
+the last pass, the "different" and "not confirmed" results under the pointer to `NOTE`. They had no effect at run time and were
+replaced in the PR for #14597.
 
 ## Key Insight
 
