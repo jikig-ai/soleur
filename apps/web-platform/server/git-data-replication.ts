@@ -40,7 +40,7 @@ import { assertSafeWorktreeId } from "./worktree-write-lease";
 // gates both directions. Imported for call-time use only — the two modules form a
 // runtime-safe ESM cycle (git-data-client → gitDataRemoteUrl/assertSafeWorkspaceId
 // here; here → checkGitDataMembership there); neither is referenced at module-eval.
-import { checkGitDataMembership, GitDataAuthorizationError, type GitDataMembership } from "./git-data-client";
+import { checkGitDataMembership, GitDataAuthorizationError } from "./git-data-client";
 import {
   createFreshRescueBranch,
   FULL_SHA_RE,
@@ -850,8 +850,8 @@ function storeMovedOr(err: unknown): unknown {
  */
 const SAVE_STATE_KEY = Symbol.for("soleur.gitDataSaveState");
 interface GitDataSaveState {
-  /** Saves whose membership check has not answered yet: see {@link failWaitingSavesForShutdown}. */
-  authorizingSaves: Set<OpenSave>;
+  /** Saves that would leave no trace if the process ended now: see {@link failWaitingSavesForShutdown}. */
+  unpushedSaves: Set<OpenSave>;
   /** The process is going down: no save may start another wait. Read it here every time, never through a copy. */
   shutdown: boolean;
   backupPendingEpochs: Map<string, number>;
@@ -859,7 +859,7 @@ interface GitDataSaveState {
 }
 const saveGlobals = globalThis as typeof globalThis & { [SAVE_STATE_KEY]?: GitDataSaveState };
 const saveState = (saveGlobals[SAVE_STATE_KEY] ??= {
-  authorizingSaves: new Set<OpenSave>(),
+  unpushedSaves: new Set<OpenSave>(),
   shutdown: false,
   backupPendingEpochs: new Map<string, number>(),
   worktreeChains: new Map<string, Promise<void>>(),
@@ -883,10 +883,7 @@ function worktreeKey(workspaceId: string, worktreeId: string): string {
 const backupPendingEpochs = saveState.backupPendingEpochs;
 
 /** One running save, from its first membership check until it settles (#14696). */
-interface OpenSave {
-  readonly workspaceId: string;
-  readonly worktreeId: string;
-  readonly userId: string;
+interface OpenSave extends Readonly<ReplicateToGitDataParams> {
   /**
    * Whether the erasure tombstone was there when the save started, read ONCE and never per retry. Such a tombstone can
    * belong to a live user (an account deletion that failed after writing it), whose saves must go on. A failed read
@@ -900,7 +897,7 @@ interface OpenSave {
 /** Test seam: the save state is per process. */
 export function __resetSaveShutdownForTest(): void {
   saveState.shutdown = false;
-  saveState.authorizingSaves.clear();
+  saveState.unpushedSaves.clear();
 }
 
 /**
@@ -934,10 +931,10 @@ function pageUnavailable(save: OpenSave, reason: Parameters<typeof reportGitData
 }
 
 /**
- * The save could not be authorized: keep the working copy (marker) and page, unless the workspace was erased. Returns
- * whether it did.
+ * The save has not reached the store and nothing else will record that: keep the working copy (marker) and page, unless
+ * the workspace was erased. Returns whether it did.
  */
-function failUnauthorizedSave(save: OpenSave): boolean {
+function failUnpushedSave(save: OpenSave): boolean {
   if (erasedDuringSave(save, "marker")) return false;
   writeBackupPending(save.workspaceId, save.worktreeId);
   pageUnavailable(save, "other");
@@ -945,16 +942,17 @@ function failUnauthorizedSave(save: OpenSave): boolean {
 }
 
 /**
- * The process is going down (SIGTERM or a crash, server/index.ts). A save whose membership check has not answered has
- * written nothing and still has its whole push ahead. Mark and page each one now, synchronously, and let no save start
- * another wait. One that still completes clears its marker; its page stands. A save that is already pushing is left
- * alone (#14713). Returns how many were marked. Never throws.
+ * The process is going down (SIGTERM or a crash, server/index.ts). A save that is still being authorized or is queued has
+ * its whole push ahead, and one whose push failed may still be waiting for the membership re-check that precedes its
+ * marker. Mark and page each one now, synchronously, and let no save start another wait. One that still completes clears
+ * its marker; its page stands. Not covered (#14713): a save that has begun its store check or push, and one that starts
+ * after this call. Returns how many were marked. Never throws.
  */
 export function failWaitingSavesForShutdown(): number {
   saveState.shutdown = true;
-  const pending = [...saveState.authorizingSaves];
-  saveState.authorizingSaves.clear();
-  return pending.filter(failUnauthorizedSave).length;
+  const pending = [...saveState.unpushedSaves];
+  saveState.unpushedSaves.clear();
+  return pending.filter(failUnpushedSave).length;
 }
 
 /** The ONLY backup-pending write: bumps the epoch first, so even a write that throws still blocks a sibling's clear. */
@@ -1411,7 +1409,12 @@ function withoutRawIds(err: unknown, ids: string[]): unknown {
  */
 async function markBackupPending(save: OpenSave): Promise<void> {
   const { workspaceId, worktreeId, userId } = save;
-  if ((await checkGitDataMembership({ userId, workspaceId, op: "write" })) === "non-member") return;
+  // Until the answer, a shutdown must find this save; after it, a shutdown must not mark a user who is no longer a member.
+  saveState.unpushedSaves.add(save);
+  const membership = await checkGitDataMembership({ userId, workspaceId, op: "write" }).finally(() =>
+    saveState.unpushedSaves.delete(save),
+  );
+  if (membership === "non-member") return;
   if (!erasedDuringSave(save, "marker")) writeBackupPending(workspaceId, worktreeId);
 }
 
@@ -1484,16 +1487,24 @@ interface ReplicateToGitDataParams {
 
 export async function replicateToGitData(params: ReplicateToGitDataParams): Promise<GitDataReplicationOutcome> {
   if (!isGitDataStoreEnabled()) return { status: "disabled" };
-  const { workspaceId, worktreeId, userId } = params;
+  const { workspaceId, worktreeId } = params;
   assertSafeWorkspaceId(workspaceId);
   assertSafeWorktreeId(worktreeId);
   const save: OpenSave = {
-    workspaceId,
-    worktreeId,
-    userId,
+    ...params,
     erasedAtStart: hasWorkspaceErasureTombstone(workspaceId) !== false,
     paged: false,
   };
+  saveState.unpushedSaves.add(save);
+  try {
+    return await authorizeAndReplicate(save);
+  } finally {
+    saveState.unpushedSaves.delete(save);
+  }
+}
+
+async function authorizeAndReplicate(save: OpenSave): Promise<GitDataReplicationOutcome> {
+  const { workspaceId, worktreeId, userId } = save;
 
   // D2 write-boundary sentinel — authorize BEFORE any provision/remote/push so a
   // cross-tenant write never touches the transport. Fail-closed: a non-member,
@@ -1504,24 +1515,16 @@ export async function replicateToGitData(params: ReplicateToGitDataParams): Prom
   // (fix round 2, data-integrity DISSENT-V4) Three-state, like markBackupPending: an INDETERMINATE answer (a Supabase
   // blip) still refuses the push, but first writes backup-pending and pages, because the marker is what keeps a
   // redeploy from deleting the only copy of this session's work (CTO D1). Only a DEFINITE non-member skips the marker.
-  // (#14696) A failed token mint is retried, because "later" does not exist on this path: another mint or an emailed code
-  // can void this one's token. The wait is here, before the chain and the slot, so a waiting save holds neither; its
-  // lease keeps its heartbeat. No marker is written while it waits, so the card never shows an unfinished state:
-  // `failWaitingSavesForShutdown` writes it if the process goes down first.
-  saveState.authorizingSaves.add(save);
-  let membership: GitDataMembership;
-  try {
-    membership = await checkGitDataMembership({
-      userId,
-      workspaceId,
-      op: "write",
-      mintRetryDelayMs: saveMintRetryDelayMs,
-    });
-  } finally {
-    saveState.authorizingSaves.delete(save);
-  }
+  // (#14696) A failed token mint is retried here, before the chain and the slot, so a waiting save holds neither (ADR-068,
+  // 2026-12-25 addendum). No marker is written while it waits, so the card never shows an unfinished state.
+  const membership = await checkGitDataMembership({
+    userId,
+    workspaceId,
+    op: "write",
+    mintRetryDelayMs: saveMintRetryDelayMs,
+  });
   if (membership !== "member") {
-    if (membership === "indeterminate") failUnauthorizedSave(save);
+    if (membership === "indeterminate") failUnpushedSave(save);
     throw new GitDataAuthorizationError(
       "write",
       membership === "indeterminate" ? "indeterminate" : "not-member",
@@ -1535,16 +1538,13 @@ export async function replicateToGitData(params: ReplicateToGitDataParams): Prom
   // worst case is two queue windows (the chain's, then the slot's) before the shed.
   return withWorktreeChain(
     worktreeKey(workspaceId, worktreeId),
-    () => replicateUnderChain(params, save),
+    () => replicateUnderChain(save),
     () => shedReplication(save, "worktree"),
   );
 }
 
-async function replicateUnderChain(
-  params: ReplicateToGitDataParams,
-  save: OpenSave,
-): Promise<GitDataReplicationOutcome> {
-  const { workspacePath, workspaceId, worktreeId, leaseGeneration, userId } = params;
+async function replicateUnderChain(save: OpenSave): Promise<GitDataReplicationOutcome> {
+  const { workspacePath, workspaceId, worktreeId, leaseGeneration, userId } = save;
   // (#6982, W6) Bound what we send at a 2 vCPU host. Acquired AFTER the authorization
   // check so a denied write never consumes a slot, and released in `finally` below so a
   // throwing push cannot leak one.
@@ -1611,7 +1611,9 @@ async function replicateUnderChain(
       gitWithPrivateKeyAuth(gitArgs, transportKey, hostKeyPin, { cwd: workspacePath, timeout: TRANSPORT_TIMEOUT_MS });
     // (#13891, CTO V2) The unconditional pre-push store check: on EVERY call, after provisioning and the url guard.
     // (H1) The backup-pending epoch is read just before the check lists the store, so any failure a sibling records
-    // from here on (it may cover commits this call's listing did not see) blocks this call's clear below.
+    // from here on (it may cover commits this call's listing did not see) blocks this call's clear below. A shutdown
+    // from here on must not mark THIS save either: it would block the clear too (#14696), so both happen in one tick.
+    saveState.unpushedSaves.delete(save);
     const epochBeforeCheck = backupPendingEpochs.get(worktreeKey(workspaceId, worktreeId)) ?? 0;
     const plan = await prePushStoreCheck({ workspacePath, worktreeId, pushTarget, transport, ids });
     // (#13891, CTO U6) Newer store history was kept on rescue branches: page (the count only, never a sha).

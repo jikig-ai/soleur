@@ -92,15 +92,14 @@ import { reportSilentFallback } from "@/server/observability";
 const log = createChildLogger("startup");
 
 /**
- * #14696 — a session-end save that has no sign-in token yet has recorded nothing. The process is about to end (SIGTERM, or
- * a crash), so write its marker and page now. Synchronous. The count is logged even at 0, so "none waiting" reads
- * differently from "never reached".
+ * #14696 — see `failWaitingSavesForShutdown`. The count is logged even at 0, so "none waiting" reads differently from
+ * "never reached". It leaves out the saves the drain below starts (#14713): 0 does not mean that nothing was lost.
  */
-function recordUnauthorizedSaves(): void {
+function recordUnpushedSaves(): void {
   const count = failWaitingSavesForShutdown();
   log.warn(
     { feature: "git-data-replication", op: "git-data-shutdown-waiting-saves", count },
-    "git-data saves waiting for a token at shutdown",
+    "git-data saves not pushed yet at shutdown",
   );
 }
 
@@ -109,7 +108,7 @@ function recordUnauthorizedSaves(): void {
 // captured to Sentry and turned into a clean process.exit(1) restart instead of
 // an un-attributable churn. sentry.server.config.ts disables Sentry's auto
 // OnUncaughtException/OnUnhandledRejection integrations so these report once.
-installCrashHandlers({ onFatal: recordUnauthorizedSaves });
+installCrashHandlers({ onFatal: recordUnpushedSaves });
 
 // #14404 (CTO T43): OPENCODE_BROKER_ENCRYPTION_KEY belongs EXCLUSIVELY to the
 // sibling `soleur-opencode-broker` container (UID 1002:1002). Fail closed at
@@ -550,7 +549,7 @@ app.prepare().then(() => {
     stopDsarExportTempReaper();
     // ── #13364 per-host Art. 17 loops: stop (end)
 
-    recordUnauthorizedSaves(); // before anything below can end the process
+    recordUnpushedSaves(); // before anything below can end the process
 
     // Abort all active agent sessions first — stops API credit consumption
     // and triggers the catch block which updates conversation status to "failed".

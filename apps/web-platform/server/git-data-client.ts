@@ -105,9 +105,6 @@ export async function authorizeGitDataAccess(params: {
 /** A membership answer: see {@link checkGitDataMembership}. */
 export type GitDataMembership = "member" | "non-member" | "indeterminate";
 
-/** The wait before the next check after failed check number `check`, or undefined when that failure is final (#14696). */
-export type MintRetryDelay = (check: number) => number | undefined;
-
 /**
  * Whether another try can help. Only a `jwt_mint`: the hourly limit (`rotation`) does not clear in seconds and
  * `denied_jti` is a revoked session. Not for a user who is gone, and not on GoTrue's per-IP limit: more calls spend what
@@ -130,15 +127,15 @@ function isRetryableMintFailure(err: unknown): err is RuntimeAuthError {
  * decides whether a redeploy keeps the only copy of unsaved work) acts on `non-member` only.
  *
  * (#14696) With `mintRetryDelayMs`, a failed token mint is tried again after each delay, and this function reports only the
- * final answer (each failed mint has its own debounced `mint.*` report). Without it (the session-start fetch, the marker
- * re-check) one failure is final. A user who no longer exists is a `non-member`, logged but not reported as a refused
- * access: it is an erased account, not an attack or an outage.
+ * final answer. Without it (the session-start fetch, the marker re-check) one failure is final. A user who no longer
+ * exists is logged, not reported as a refused access.
  */
 export async function checkGitDataMembership(params: {
   userId: string | undefined;
   workspaceId: string;
   op: "fetch" | "write";
-  mintRetryDelayMs?: MintRetryDelay;
+  /** The wait before the next check after failed check number `check`, or undefined when that failure is final. */
+  mintRetryDelayMs?: (check: number) => number | undefined;
 }): Promise<GitDataMembership> {
   const { userId, workspaceId, op, mintRetryDelayMs } = params;
   const workspaceIdHash = hashUserId(workspaceId);

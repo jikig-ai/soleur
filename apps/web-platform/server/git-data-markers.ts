@@ -175,7 +175,8 @@ export function writeWorkspaceErasureTombstone(workspaceId: string): boolean {
 /**
  * Whether this host holds an erasure tombstone for the workspace. A tombstone alone does NOT mean the workspace is gone:
  * the account deletion writes it early, a later step can fail, and nothing removes it, so a live user can have one. A
- * save therefore stops only on a tombstone that appeared while it ran (#14696, git-data-replication.ts). Answers null
+ * save therefore stops only on a tombstone that appeared while it ran (#14696, git-data-replication.ts). Even that can be
+ * an old one, which the redeploy reap copied into this generation just then (#14712). Answers null
  * when the read failed with anything but "absent": reported, path-free, and the caller decides. Never throws.
  */
 export function hasWorkspaceErasureTombstone(workspaceId: string): boolean | null {

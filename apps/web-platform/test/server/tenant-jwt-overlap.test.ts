@@ -147,6 +147,16 @@ describe("two copies of the module in one process (#14696)", () => {
     expect(jtiOf(results[1]!.value)).toBe(jtiOf(results[0]!.value));
   });
 
+  it("17. an address one copy looked up is not looked up again by the other", async () => {
+    const other = await secondCopy();
+    const user = newUser();
+    await getFreshTenantClient(user);
+    vi.advanceTimersByTime(STALE_MS);
+    await other.getFreshTenantClient(user);
+    expect(gotrue.links).toBe(2);
+    expect(gotrue.getUserCalls).toEqual([user]);
+  });
+
   it("18. a failure created in one copy is a RuntimeAuthError in the other, with its cause and detail", async () => {
     const other = await secondCopy();
     const user = newUser();
@@ -200,6 +210,31 @@ describe("getFreshTenantClient — a mint that never answers (#14696)", () => {
     releaseIntent();
     await vi.advanceTimersByTimeAsync(1_000);
     expect(gotrue.links).toBe(0);
+  });
+
+  it("19. an abandoned mint whose token was replaced sends no second link", async () => {
+    const releaseVerify = gotrue.holdVerify(1);
+    gotrue.replaceTokenBefore(1);
+    const minting = outcome(getFreshTenantClient(newUser()));
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect((await minting).error).toMatchObject({ cause: "jwt_mint" });
+
+    releaseVerify();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(gotrue.expired).toBe(1);
+    expect(gotrue.links).toBe(1);
+  });
+
+  it("19. an abandoned mint does not retry a rate-limited exchange", async () => {
+    const releaseVerify = gotrue.holdVerify(1);
+    gotrue.failVerify(1, rateLimited());
+    const minting = outcome(getFreshTenantClient(newUser()));
+    await vi.advanceTimersByTimeAsync(20_000);
+    await minting;
+
+    releaseVerify();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(gotrue.verifies).toBe(1);
   });
 
   it("19. a deny lookup that never answers: the caller gets its client after 10 s, and it is reported", async () => {

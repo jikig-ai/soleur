@@ -1768,9 +1768,11 @@ generation. Before, a session end that finished late could end the lease of a ch
 returned yet is not seen; its next heartbeat takes the row back.
 
 A session-end save whose token mint fails checks its membership again after about 1 s and 4 s, before it takes the worktree chain or
-a replication slot (ADR-033, 2026-12-25). When the process ends by SIGTERM or a crash before a save is authorized, the save gets its
-backup-pending marker and page at once.
+a replication slot (ADR-033, 2026-12-25). When the process ends by SIGTERM or a crash, each save that is still being authorized or
+queued, or whose push failed and whose membership re-check is pending, gets its backup-pending marker and page at once. A save that
+has begun its store check or push gets none, and neither does a save that starts after the signal, such as those the shutdown's own
+drain starts (#14713).
 
-The held leases, the saves being authorized, the marker epochs and the worktree chains are one set per process on `globalThis`,
+The held leases, the saves not yet pushed, the marker epochs and the worktree chains are one set per process on `globalThis`,
 because the custom server and the Next.js bundle each load their own copy of the modules. The SIGTERM drain
 (`releaseAllHeldLeases`) therefore frees the leases of both.

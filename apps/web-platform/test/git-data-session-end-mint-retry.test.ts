@@ -84,6 +84,7 @@ import {
   writeWorkspaceErasureTombstone,
 } from "@/server/git-data-markers";
 import {
+  __gitDataInFlightForTest,
   __resetSaveShutdownForTest,
   failWaitingSavesForShutdown,
   replicateToGitData,
@@ -371,7 +372,7 @@ describe("session-end save — a replaced sign-in token (#14696)", () => {
   });
 });
 
-describe("session-end save — the process goes down before the save is authorized (#14696)", () => {
+describe("session-end save — the process goes down before the save is pushed (#14696)", () => {
   it.each([
     ["during its first mint", async () => {
       gotrue.holdVerify(1);
@@ -430,6 +431,132 @@ describe("session-end save — the process goes down before the save is authoriz
     releasePush();
     await vi.advanceTimersByTimeAsync(10);
     expect(await run).toEqual({ status: "replicated" });
+  });
+
+  it("13. a save queued behind a sibling's push: marked and paged once, and its own push clears the marker", async () => {
+    const s = newSave();
+    const releasePush = holdFirstPush();
+    const first = track(save(s));
+    await vi.advanceTimersByTimeAsync(10);
+    let markedWhenSecondDialled: boolean | undefined;
+    spies.provision.mockImplementationOnce(async () => {
+      markedWhenSecondDialled = hasMarker(s);
+      return Buffer.from("");
+    });
+    const queued = settle(save(s));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(spies.provision).toHaveBeenCalledTimes(1);
+
+    expect(failWaitingSavesForShutdown()).toBe(1);
+    expect(hasMarker(s)).toBe(true);
+    expect(spies.page).toHaveBeenCalledTimes(1);
+
+    releasePush();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(await first.result).toEqual({ status: "replicated" });
+    expect(markedWhenSecondDialled).toBe(true); // the sibling's success does not cover the queued save
+    expect(await queued).toEqual({ status: "replicated" });
+    expect(hasMarker(s)).toBe(false);
+    expect(spies.page).toHaveBeenCalledTimes(1);
+  });
+
+  it("13. a save waiting for a replication slot: marked and paged once", async () => {
+    let releaseBusy!: () => void;
+    const busy = new Promise<void>((resolve) => {
+      releaseBusy = resolve;
+    });
+    spies.provision.mockImplementation(async () => {
+      await busy;
+      return Buffer.from("");
+    });
+    const running = [settle(save(newSave())), settle(save(newSave()))];
+    await vi.advanceTimersByTimeAsync(10);
+    expect(__gitDataInFlightForTest()).toBe(2);
+    const s = newSave();
+    const waiting = settle(save(s));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(spies.provision).toHaveBeenCalledTimes(2);
+
+    // The two that hold a slot have not pushed either.
+    expect(failWaitingSavesForShutdown()).toBe(3);
+    expect(hasMarker(s)).toBe(true);
+    expect(spies.page.mock.calls.filter(([p]) => p.userId === s.userId)).toHaveLength(1);
+
+    releaseBusy();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(await Promise.all([...running, waiting])).toEqual(Array(3).fill({ status: "replicated" }));
+    expect(hasMarker(s)).toBe(false);
+  });
+
+  it("13. a failed push whose membership re-check has not answered: marked and paged once", async () => {
+    const s = newSave();
+    vi.spyOn(AbortSignal, "timeout").mockImplementation(fakeAbortTimeout);
+    spies.transport.mockImplementation(async (args: string[]) => {
+      if (args[0] !== "push") return Buffer.from("");
+      gotrue.hung.add("is_workspace_member");
+      throw new Error("synthetic push failure");
+    });
+    const run = track(save(s));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(gotrue.membershipChecks).toBe(2);
+    expect(hasMarker(s)).toBe(false);
+
+    expect(failWaitingSavesForShutdown()).toBe(1);
+    expect(hasMarker(s)).toBe(true);
+    expect(spies.page).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(run.done).toBe(true);
+    expect(hasMarker(s)).toBe(true);
+    expect(spies.page).toHaveBeenCalledTimes(1);
+  });
+
+  it("13. a re-check that answers non-member is final: a later shutdown marks nothing", async () => {
+    const s = newSave();
+    gotrue.membership = [{ data: true, error: null }, { data: false, error: null }];
+    spies.transport.mockImplementation(async (args: string[]) => {
+      if (args[0] === "push") throw new Error("synthetic push failure");
+      return Buffer.from("");
+    });
+    const run = settle(save(s));
+    await vi.advanceTimersByTimeAsync(10);
+    expect((await run).error).toBeDefined();
+    expect(gotrue.membershipChecks).toBe(2);
+    expect(failWaitingSavesForShutdown()).toBe(0);
+    expect(spies.markerWrite).not.toHaveBeenCalled();
+  });
+
+  it("13. a save refused to a non-member is forgotten: a later shutdown marks nothing", async () => {
+    gotrue.membership = [{ data: false, error: null }];
+    const run = settle(save(newSave()));
+    await vi.advanceTimersByTimeAsync(10);
+    expect((await run).error).toMatchObject({ reason: "not-member" });
+
+    expect(failWaitingSavesForShutdown()).toBe(0);
+    expect(spies.markerWrite).not.toHaveBeenCalled();
+    expect(spies.page).not.toHaveBeenCalled();
+  });
+
+  it("13. a save that is listing the store is left alone", async () => {
+    const s = newSave();
+    let releaseList!: () => void;
+    const held = new Promise<void>((resolve) => {
+      releaseList = resolve;
+    });
+    spies.transport.mockImplementation(async (args: string[]) => {
+      if (args[0] === "ls-remote") await held;
+      return Buffer.from("");
+    });
+    const run = settle(save(s));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(spies.transport.mock.calls.map(([args]) => args[0])).toEqual(["ls-remote"]);
+
+    expect(failWaitingSavesForShutdown()).toBe(0);
+    releaseList();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(await run).toEqual({ status: "replicated" });
+    expect(spies.markerWrite).not.toHaveBeenCalled();
+    expect(spies.page).not.toHaveBeenCalled();
   });
 
   it("13. a settled save is forgotten", async () => {
@@ -661,5 +788,29 @@ describe("session-end save — two copies of the module in one process (#14696)"
     await vi.advanceTimersByTimeAsync(10);
     expect(await pushing).toEqual({ status: "replicated" });
     expect(hasMarker(s)).toBe(true);
+  });
+
+  it("22. a save in one copy waits for the other copy's push of the same worktree", async () => {
+    const other = await secondCopy();
+    const s = newSave();
+    const releasePush = holdFirstPush();
+    const first = settle(
+      other.replicateToGitData({
+        workspacePath: "/synthetic/workspace",
+        workspaceId: s.workspaceId,
+        worktreeId: s.userId,
+        leaseGeneration: 7,
+        userId: s.userId,
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(10);
+    const second = settle(save(s));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(spies.provision).toHaveBeenCalledTimes(1);
+
+    releasePush();
+    await vi.advanceTimersByTimeAsync(10);
+    expect([await first, await second]).toEqual([{ status: "replicated" }, { status: "replicated" }]);
+    expect(spies.provision).toHaveBeenCalledTimes(2);
   });
 });

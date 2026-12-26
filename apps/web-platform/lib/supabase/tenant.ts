@@ -83,11 +83,8 @@ export interface MintedJwt {
  */
 export type MintFailure = "otp_expired" | "over_request_rate_limit" | "user_gone";
 
-/**
- * Marks a `RuntimeAuthError` of ANY copy of this module. The custom server bundle and the Next.js bundle each carry one,
- * and they share the token cache below, so a caller in one can receive an error the other created.
- */
-const RUNTIME_AUTH_ERROR_BRAND: unique symbol = Symbol.for("soleur.RuntimeAuthError") as never;
+/** Marks a `RuntimeAuthError` of ANY copy of this module: see {@link TENANT_JWT_STATE_KEY}. */
+const RUNTIME_AUTH_ERROR_BRAND = Symbol.for("soleur.RuntimeAuthError");
 
 /**
  * Auth-domain error class. Distinct from `ByokLeaseError` (BYOK-domain) and
@@ -125,11 +122,7 @@ export class RuntimeAuthError extends Error {
 
   /** By brand, not by class identity: see {@link RUNTIME_AUTH_ERROR_BRAND}. */
   static [Symbol.hasInstance](value: unknown): value is RuntimeAuthError {
-    return (
-      typeof value === "object" &&
-      value !== null &&
-      (value as Record<symbol, unknown>)[RUNTIME_AUTH_ERROR_BRAND] === true
-    );
+    return typeof value === "object" && value !== null && RUNTIME_AUTH_ERROR_BRAND in value;
   }
 }
 
@@ -277,8 +270,7 @@ export function decodeJwtPayloadUnsafe(jwt: string): Record<string, unknown> {
 /**
  * The token and email caches, one pair per PROCESS. Anchored on globalThis via Symbol.for, as in
  * `server/agent-session-registry.ts`: the custom server bundle (`dist/server/index.cjs`) and the Next.js bundle
- * (`.next/server/**`) each load their own copy of this module, and two caches would mint twice for one user, voiding
- * each other's sign-in token (#14696).
+ * (`.next/server/**`) each load their own copy of this module. See {@link cache} for why they need one (#14696).
  */
 const TENANT_JWT_STATE_KEY = Symbol.for("soleur.tenantJwtCache");
 interface TenantJwtState {
@@ -295,10 +287,9 @@ const tenantJwtState = (tenantJwtGlobals[TENANT_JWT_STATE_KEY] ??= {
 
 /**
  * Per-process founder-email cache. Resolves `auth.users.id → email` via the
- * Supabase Admin API (service-role only). Cached for the process lifetime;
- * email rotation is rare and invalidation-on-process-restart is acceptable
- * at closed-preview scale. For multi-tenant prod, add a TTL or
- * eviction-on-error (tracked separately).
+ * Supabase Admin API (service-role only). Cached for the process lifetime,
+ * except that a token of another user (`mint.sub_mismatch`) evicts the entry.
+ * For multi-tenant prod, add a TTL (tracked separately).
  */
 const emailCache = tenantJwtState.emailCache;
 
@@ -341,7 +332,8 @@ async function resolveFounderEmail(userId: UserId): Promise<string> {
 
 /**
  * One attempt's intent row and sign-in link. Returns the link's one-time token hash. Past `deadlineAt` nobody waits for
- * this mint any more, so it sends no link: that would void a newer mint's token.
+ * this mint any more, so it requests no link: that would void a newer mint's token. A request already sent when the
+ * deadline passes can still do so; the newer mint's own retry recovers.
  */
 async function issueMintToken(userId: UserId, email: string, deadlineAt: number): Promise<string> {
   const service = getServiceClient();
@@ -350,11 +342,7 @@ async function issueMintToken(userId: UserId, email: string, deadlineAt: number)
   // the insert fails (23503, foreign key to auth.users), while `generateLink`
   // would create a new account for the now-unknown email.
   //
-  // The row was introduced as a mint-intent marker for the hook (ADR-033 §0.7,
-  // migration 049), but the live hook (migration 079) does not read it: every
-  // OTP sign-in gets a runtime token. Restoring that check (#14619) also needs
-  // `created_at` set here, because this upsert leaves an existing row's
-  // timestamp as it is.
+  // The live hook does not read this row: ADR-033, 2026-12-25 amendment, #14619.
   const { error: intentError } = await service
     .from("runtime_mint_intent")
     .upsert({ user_id: userId }, { onConflict: "user_id" });
@@ -434,9 +422,10 @@ async function issueMintToken(userId: UserId, email: string, deadlineAt: number)
  * `message`, no `code`) is NOT retried — that's a per-founder ceiling
  * that won't clear in seconds. Generic errors (network, malformed) are
  * NOT retried either — backoff doesn't recover them. See retry config
- * block above + runbook for the steady-state-ceiling caveat.
+ * block above + runbook for the steady-state-ceiling caveat. Nor is anything
+ * retried past `deadlineAt`: nobody waits, and the limit is shared.
  */
-async function verifyWithBackoff(tokenHash: string, budget: { rateLimitRetries: number }) {
+async function verifyWithBackoff(tokenHash: string, budget: { rateLimitRetries: number }, deadlineAt: number) {
   const { maxRetries, baseDelayMs } = getVerifyOtpRetryConfig();
   const otpClient = createServiceClient();
   for (;;) {
@@ -444,7 +433,11 @@ async function verifyWithBackoff(tokenHash: string, budget: { rateLimitRetries: 
       token_hash: tokenHash,
       type: "email",
     });
-    if (!rateLimitOf(errorCodeOf(verified.error)) || budget.rateLimitRetries >= maxRetries) {
+    if (
+      !rateLimitOf(errorCodeOf(verified.error)) ||
+      budget.rateLimitRetries >= maxRetries ||
+      Date.now() >= deadlineAt
+    ) {
       return verified;
     }
     // Jittered exponential backoff: base * 2^retries ± 25%. Random jitter
@@ -494,17 +487,14 @@ export async function mintFounderJwt(
 
   const email = await resolveFounderEmail(userId);
 
-  // One retry on `otp_expired` (#14696): a rival (a mint on the other server, or
-  // an emailed sign-in code) can void this mint's token between the link and the
-  // exchange: see the `cache` docblock. A second full attempt (new intent row,
-  // link and throw-away client) recovers it, after a wait, because a fresh link
-  // voids the rival's token too.
+  // One retry on `otp_expired`: ADR-033, 2026-12-25 amendment, item 2 (#14696).
+  // It waits first, because a fresh link voids the rival's token too.
   const retryConfig = getVerifyOtpRetryConfig();
   // Shared by both attempts and never reset: the 429 budget AND the backoff
   // exponent, so one mint makes at most `maxRetries + 2` verifyOtp calls.
   const budget = { rateLimitRetries: 0 };
   let attempts = 1;
-  let verified = await verifyWithBackoff(await issueMintToken(userId, email, deadlineAt), budget);
+  let verified = await verifyWithBackoff(await issueMintToken(userId, email, deadlineAt), budget, deadlineAt);
   if (errorCodeOf(verified.error) === "otp_expired") {
     // Its own op and message, so a recovered overlap is not grouped with the
     // final failure below. Debounced per user: a lower bound, not a rate.
@@ -522,7 +512,7 @@ export async function mintFounderJwt(
     );
     await sleepMs(retryConfig.baseDelayMs * (0.5 + Math.random()));
     attempts = 2;
-    verified = await verifyWithBackoff(await issueMintToken(userId, email, deadlineAt), budget);
+    verified = await verifyWithBackoff(await issueMintToken(userId, email, deadlineAt), budget, deadlineAt);
   }
   const errCode = errorCodeOf(verified.error);
   if (verified.error || !verified.data?.session?.access_token) {

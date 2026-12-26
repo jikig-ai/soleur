@@ -22,7 +22,7 @@ run_health_dir: .soleur/runs/feat-one-shot-14696-session-end-otp-expired-2026122
 ### Components Invoked
 - soleur:plan, soleur:gdpr-gate, soleur:plan-review, soleur:deepen-plan; CTO, CPO and CLO agents; nine research and review agents.
 
-cto_spawns=1 (one agent, asked again once on a dissent; main context, review rulings of 2026-12-26; the planning subagent's CTO rulings are in decision-challenges.md)
+cto_spawns=1 (first panel) (one agent, asked again once on a dissent; main context, review rulings of 2026-12-26; the planning subagent's CTO rulings are in decision-challenges.md)
 
 ## Work Phase
 
@@ -107,6 +107,29 @@ Found by the lead while fixing: `sentry-git-data-unavailable-alert-op-contract.t
 - Every unit and repo-wide test file that touches the changed modules: 202 files, 3,975 tests pass. 14 of them timed out while the machine was overloaded (load 55 to 73) and passed in a second run of their 10 files.
 - Typecheck and lint: 0 errors.
 - R4b on dissent: the simplicity reviewer refused to co-sign a filing for the two unbounded lookups, and the CTO agent agreed. Fixed here, nothing filed.
+
+## Fix Round 1 (2026-12-26)
+
+16 seats, report-only, over `394af8fba1..0ee511ac23`: no P1, 4 distinct P2, the rest P3. Every first-round finding is closed, superseded by a ruling, or listed below.
+
+| Raw findings | Canonical defect | Fix |
+|---|---|---|
+| DI-5, FQ4 | L1 (P2) a queued save, or one whose failed push is being re-checked, dies at shutdown with no marker or page | R3b, inline, 6 tests |
+| AN-4, FX-1, FX-2, FX-3, AN-5, AN-6, GH-2 | L2 (P2) runbook and AC13 miss or misname events | inline |
+| G1, PERF-6, FQ3, AS2-2 | L3 (P2) no test for an abandoned mint's second link; it still retried a 429 | inline, 2 tests |
+| G2, PR2-2 | L4 (P2) no test that both bundles share the push chain | inline, 1 test |
+| M6 | L5 no test that both bundles share the email cache | inline, 1 test |
+| DI-6 | L6 a carried-over tombstone can stop a live save | R6, #14712 |
+| DI-7 | L7 the marker window for a removed member is minutes, not a second | R7 and L3, #14711, Article 30 register |
+| DI-8, AS2-1, FQ1, FS-4 | L8 log text and ADR-068 promise too much at shutdown | R8, inline |
+| UI-4, UI-5, PERF-7 | L9 plan impact and risk text | inline |
+| FS-1, FS-2, FS-3, FS-5, PR2-3, TS-6, FQ6, HG-1 | L10 smaller code, comments and one ADR sentence | inline |
+
+Declined: SEC-6 (an abandoned mint can cache an old address: the `sub` check refuses the token and evicts it). GH-1 (the case-insensitive id match closes first-round PR-5). GH-3 (follows R2 and R3). FS-6 and TS-5 (the older lease call sites are out of scope, and both callers pass a query). TS-7, FQ2, FQ5, NF-1 (no reachable failure). PR2-1 and FX-4 predate this change: the comment on the success-marker cap, and the crash report's `fatal` tag.
+
+Mutants of this round: 10 of 10 killed (one survived until the "refused to a non-member is forgotten" test was added).
+
+cto_spawns=2 (the same agent, resumed for R3b and R6 to R8). One CLO spawn for L3.
 
 ## Operator Constraints
 

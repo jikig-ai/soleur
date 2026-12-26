@@ -194,6 +194,11 @@ branch's own PR #14705. No open PR touches the three source files. No ADR reject
 - **If this leaks, the user's data is exposed via:** a cached tenant client returned to the wrong user, or a revoked token
   accepted after the deny check is reordered. The cache stays keyed by user id, the deny check stays before every
   return, and the token's `sub` must match the requested user.
+- **Accepted costs a user can meet:** a chat turn that ends late (up to about 95 s of authorization, plus the queue waits a save
+  already had, now also behind a save of the other bundle); one shared mint that holds the user's chats and pages for at most 20 s; a
+  revoked token accepted for up to 150 s when the deny lookup does not answer within 10 s; an emailed sign-in code voided by the
+  retry (#14714); a page for a save that a shutdown marked and that then completed, whose marker clears. SIGKILL and an
+  out-of-memory kill run no handler, so a save they end leaves no marker or page, as today.
 - **Brand-survival threshold:** single-user incident
 - **Threshold decision (challengeable):** one user losing sight of committed work is enough to lose that user.
 
@@ -310,14 +315,15 @@ while the save is still being retried, so the storage card and the prompt line n
 The retry runs before the worktree chain and the replication slot, so a waiting save holds neither. The lease stays held and
 keeps its heartbeat, as during a slow push. `authorizeGitDataAccess` (session-start fetch) and `markBackupPending` pass no retry.
 
-4.3 **Shutdown** (`git-data-replication.ts`, `server/index.ts`, `server/crash-handlers.ts`). A save whose membership check has not
-answered has written nothing and still has its whole push ahead. Register each save right before the check and drop it when the
-check answers. Export `failWaitingSavesForShutdown()`, which sets a shutdown flag, synchronously writes the marker and sends the
+4.3 **Shutdown** (`git-data-replication.ts`, `server/index.ts`, `server/crash-handlers.ts`). A save that is being authorized, or is
+queued for the worktree chain or a slot, has written nothing and still has its whole push ahead. Register each save at its start and
+drop it in the tick in which the marker epoch is read, just before the store check; register it again while the membership re-check
+after a failed push is pending. Export `failWaitingSavesForShutdown()`, which sets a shutdown flag, synchronously writes the marker and sends the
 existing page for every registered save, and returns how many it marked (an erased workspace is skipped and not counted). A flag on
 the save prevents a second page. SIGTERM (before `abortAllSessions()`) and a fatal crash (before the Sentry capture) call it and log
 one `warn` with op `git-data-shutdown-waiting-saves` and the count, including 0. Nothing is awaited. After the flag, a failing mint
 goes straight to the final failure. A save that still finishes clears its marker through the existing epoch comparison. A save that
-is already pushing, or that starts after the flag, is not marked (task 5.3).
+has begun its store check or push, or that starts after the flag, is not marked (task 5.3).
 
 The registry, the flag, the marker epochs and the worktree chains live on `globalThis` under `Symbol.for`, and so do the held leases
 with their token counter and the token cache of Phase 2: the custom server bundle and the Next.js bundle each load their own copy
@@ -355,7 +361,8 @@ Later":
   deletion whose tombstone already exists. Done when: a store-side or shared-database refusal, or a re-erasure after the owner is
   gone, covers all hosts; existing ownerless repos are counted (count only) and erased. Due 2027-01-25; if missed, the CLO
   re-rules. If every deletion writes a ledger row, update DPD §2.3(ai) first. Ref #14696 #13364 #9066."
-- After an aborted account deletion, the leftover tombstone makes the redeploy reap delete a live user's kept copy, marked or not.
+- After an aborted account deletion, the leftover tombstone makes the redeploy reap delete a live user's kept copy, marked or not. The
+  reap also copies it into the new generation, where it can stop a save that is running then.
 - A deploy loses work with no marker: a save killed in its push or started after SIGTERM, and a legacy turn aborted before it saves.
   Link it to #13997, which covers reaching kept copies.
 - A token mint and an emailed sign-in code void each other, with "a mint that does not use the shared link token" as the
@@ -436,7 +443,13 @@ failure_modes:
   - mode: "User no longer exists"
     detection: "warn op=git-data-user-gone; op=mint.intent_upsert_error as well when the intent row was refused"
     alert_route: "none by design"
-  - mode: "Shutdown or crash before a save is authorized"
+  - mode: "Deny lookup fails or does not answer within 10 s"
+    detection: "error op=is_jti_denied.error; the token is accepted"
+    alert_route: "none dedicated; the row is in Better Stack and Sentry"
+  - mode: "Erasure tombstone cannot be read"
+    detection: "error op=workspace-erasure-tombstone-read"
+    alert_route: "none dedicated; the row is in Better Stack and Sentry"
+  - mode: "Shutdown or crash before a save is pushed"
     detection: "warn op=git-data-shutdown-waiting-saves with the count, on every SIGTERM and fatal crash; op=git-data-unavailable for each such save"
     alert_route: "email through sentry_alert.git_data_unavailable"
   - mode: "Save fails after all retries"
@@ -578,8 +591,9 @@ because their store is kept for the remaining members.
 - [ ] AC5. A save whose mint always fails stops after 3 checks, writes the marker, sends exactly one page and one `write-deny`
       report, and throws `GitDataAuthorizationError` with reason `indeterminate`. `rotation`, `denied_jti` and
       `over_request_rate_limit` get one check.
-- [ ] AC6. When `failWaitingSavesForShutdown()` returns, every save whose membership check has not answered has its marker and
-      exactly one page, a save that is already pushing has neither, and saves of the other module copy are included.
+- [ ] AC6. When `failWaitingSavesForShutdown()` returns, every save that is being authorized, is queued, or waits for the
+      membership re-check after a failed push has its marker and exactly one page. A save that has begun its store check or push
+      has neither. Saves of the other module copy are included.
       `server-index-boot-pin-line.test.ts` runs the captured SIGTERM handler and sees this call once, before `abortAllSessions()`.
 - [ ] AC7. A save whose user is gone, or whose workspace tombstone appears during the save, provisions nothing and writes no
       marker. A save whose tombstone existed at its start replicates normally.
@@ -602,7 +616,7 @@ because their store is kept for the remaining members.
 
 - [ ] AC13. After the release that carries this change, the agent that leads the merge runs this by hand (`soleur:postmerge` does not
       run prose steps):
-      `doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since '<deploy time, UTC>' --grep mint.otp_expired_retry --grep mint.verify_otp_error --grep write-deny --grep git-data-mint-retry --grep git-data-shutdown-waiting-saves --grep git-data-save-erased-workspace --grep git-data-user-gone --grep mint.sub_mismatch --grep git-data-unavailable --grep git_data_replication_success=1 --limit 1000`
+      `doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since '<deploy time, UTC>' --grep mint.otp_expired_retry --grep mint.verify_otp_error --grep write-deny --grep git-data-mint-retry --grep git-data-shutdown-waiting-saves --grep git-data-save-erased-workspace --grep git-data-user-gone --grep mint.sub_mismatch --grep mint.deadline_exceeded --grep mint.get_user_error --grep mint.jti_missing --grep is_jti_denied.error --grep workspace-erasure-tombstone-read --grep git-data-unavailable --grep git_data_replication_success=1 --limit 1000`
       and records the count per op on #14696 as a lower bound (debounced). Zero rows is a valid result only when the
       same query returns at least one `git_data_replication_success=1` row (the query works and a save ran). A `write-deny` row with
       `mintFailure=otp_expired` reopens the issue; join it to the mint rows on `userIdHash`.
@@ -635,9 +649,10 @@ Save (`git-data-session-end-mint-retry.test.ts`):
 11. Given the mint always fails, then there are 3 checks, one page, one `write-deny` report, and the marker stays.
 12. Control. Given `rotation`, `denied_jti` or `over_request_rate_limit`, then there is one check and no wait. Given a `jwt_mint` and
     then an RPC error, then there is no further wait, one page and one report.
-13. Given a save in its first mint, in the mint's own retry wait, or in the save's wait, when `failWaitingSavesForShutdown()` runs,
-    then it has its marker and one page when the call returns, and never pages again. A save that is pushing, has settled, or whose
-    workspace was erased gets neither. A marked save that completes clears its marker; a sibling's push does not.
+13. Given a save in its first mint, in the mint's own retry wait, in the save's wait, queued behind a sibling, waiting for a slot, or
+    in the re-check after a failed push, when `failWaitingSavesForShutdown()` runs, then it has its marker and one page when the call
+    returns, and never pages again. A save that lists the store or is pushing, has settled, whose user is no longer a member, or
+    whose workspace was erased gets neither. A marked save that completes clears its marker; a sibling's push does not.
 14. Control. Given the shutdown flag, when a mint fails, then there is one check, the marker and one page, with no wait.
 15. Given a user deleted after a first successful mint (`23503`), or an uncached email and `user_not_found`, then the save ends as a
     non-member with no retry, marker or page.
@@ -656,9 +671,10 @@ Added in review:
 
 19. Two copies of `tenant.ts`: callers share one mint, and an error from one copy is a `RuntimeAuthError` in the other.
 20. Given a mint that never answers, then all callers reject at 20 s, the next call mints, the late answer changes nothing, and an
-    abandoned mint sends no link. A save spends one check on it. A deny lookup or a membership lookup that never answers ends after
+    abandoned mint sends no link, first or second, and retries nothing. A save spends one check on it. A deny lookup or a membership lookup that never answers ends after
     10 s.
-21. Two copies of `git-data-replication.ts` and `worktree-write-lease.ts`: the shutdown, the marker epochs and the leases are shared.
+21. Two copies of `git-data-replication.ts` and `worktree-write-lease.ts`: the shutdown, the marker epochs, the worktree chain and the
+    leases are shared.
 22. The per-IP limit on `getUserById` or `generateLink` is not retried; a JSON `null` payload is a `RuntimeAuthError`.
 
 Timer scenarios attach the rejection handler before advancing and use `advanceTimersByTimeAsync`. Save scenarios set `baseDelayMs: 0`
@@ -670,7 +686,8 @@ through `_setVerifyOtpRetryConfigForTest`, so only the save's own delay is measu
   two unlucky overlaps in a row. The save retry then covers session end; other callers behave as today.
 - **More sign-in calls when mints keep failing.** One save makes at most 15 `verifyOtp` calls (3 checks of 5), and 429s end it.
 - **Longer legacy turn.** The legacy runner awaits the save before `stream_end`, so a mint that keeps failing delays the end of
-  the turn by about 5 s plus three mints, up to roughly 20 s with 429 backoff, and up to about 95 s when no call ever answers.
+  the turn by about 5 s plus three mints, up to roughly 20 s with 429 backoff, about 75 s when no call ever answers, and at most
+  about 95 s (the third mint answers just in time and both lookups after it hang).
 - **Reopening on the other server.** The lease stays held during the wait, so a chat opened on the other server in that time gets
   "Workspace is being written by another host", as it does today during a slow push.
 - **Shutdown.** A save killed in its push, or that starts after SIGTERM, leaves no marker, as today. A legacy turn that a deploy aborts

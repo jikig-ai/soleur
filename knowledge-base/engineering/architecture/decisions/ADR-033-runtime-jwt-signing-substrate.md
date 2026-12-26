@@ -199,9 +199,9 @@ therefore fail one of them.
 **Decision.**
 
 1. Mints for one user are shared within a process, also when the cached token is stale or denied: one caller mints, the others
-   join. Before, only a cold cache was shared, and only within one bundle: the custom server and the Next.js bundle each load their
-   own copy of `tenant.ts`, so the caches now live on `globalThis` and `RuntimeAuthError` is recognised by a brand. Callers wait at
-   most 20 s for a mint.
+   join. Before, every joiner of a stale or denied entry started its own mint. Sharing also stopped at the bundle: the custom server
+   and the Next.js bundle each load their own copy of `tenant.ts`, so the caches now live on `globalThis` and `RuntimeAuthError` is
+   recognised by a brand. Callers wait at most 20 s for a mint.
 2. A mint whose token was replaced is retried ONCE with a new intent row, link and throw-away client, after a wait of 250 to
    750 ms (E4: an immediate fresh link would void the rival's token too). The 429 budget is shared by both attempts.
 3. The intent row is written before every link. It is also an erasure guard: for a deleted user the insert fails, while
