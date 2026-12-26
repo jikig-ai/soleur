@@ -32,3 +32,14 @@
 - constraint: The broker flag stays off everywhere. Ask me before any production write other than the merge itself.
 - constraint: CI is the gate for the full battery only, the pre-ready checks, the ratchet lane and its selected workflow-consumer suites still run. The host has 16 cores and is shared with other sessions.
 - ci-is-the-gate: CI is the gate for the full battery only, the pre-ready checks, the ratchet lane and its selected workflow-consumer suites still run.
+
+## Work Phase
+
+- cto_spawns=0. Plan Phases 0 to 5 done in commits `02fed24ccb` (binding), `a0f10fb930` (card), `e2702c30f0` (no-leak and retention tests) and the records commit after them.
+- **Red-drive, 2026-12-26 (each mutation alone, then restored):** Guard 1 rows 1 to 11 all RED (row 6 as two mutants); Guard 2 rows 1 to 5 all RED (row 1 on both report paths). Rule mutants RED: title length, title control characters, empty title, branch pattern, required members, template without a table, storable keys, unpaired surrogates, wrong flag type, classifier cap, reattach cause. Two rows were GREEN first and gained a test: a create that throws an error quoting the row, and the `cause: render` field. One mutant is equivalent: dropping the array check changes nothing, because an array never has the required members.
+- **Inbox cost (T22):** 100 REST rows at the cap: 1107, 1443 and 3193 ms on a loaded host (load 40 to 90). Over 250 ms, so an item is on #13946.
+- **Browser check (Chromium, compiled CSS, 390 px and 1280 px, chat and landing):** box 288 px high for 5503 to 12009 px of text, End reaches the last line, no sideways overflow in the box or the page, tab order box, Deny, Approve; no network request from the content; a short text is 43 px high.
+- **Conformance row 7b** moved to an address that is not a REST write, within L10; the frozen verdict file has no diff. `test/infra/egress-chain/session-rows.ts` needs no change.
+- The live-database file keeps 38 cases: the new sweep and erasure row extends the AC-A18 case, so the floor in `rls-authz-fuzz.yml` stays exact without a workflow edit.
+- #13946 has the pre-flag-on items: https://github.com/jikig-ai/soleur/issues/13946#issuecomment-8097074492. #13618 has the string list: https://github.com/jikig-ai/soleur/issues/13618#issuecomment-8096017681
+- `b11-v1` sweep: the GDPR Policy and DPD pointers stay as L11 says (#13946); the other `docs/legal` hits are "such as" examples; test files use it as a fixture value.

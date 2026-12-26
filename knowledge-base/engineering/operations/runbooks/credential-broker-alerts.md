@@ -72,6 +72,9 @@ doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 6
 
 The rule has four disjoint groups. Every other refusal is the broker working as designed and pages nobody (AC-A28).
 That covers no-approval, pending, cap, denied-recently, a consume rejection such as expired, and flag `off`.
+It also covers a REST write whose body the Owner's card cannot show whole (#13872): `body-too-large` / `body-over-card-cap`
+(over 64 KiB) and `invalid-action` / `body-not-showable` (not a plain JSON object of the members the card knows). The agent is
+told how to fix the request. The line never holds the text or its size.
 
 | Group | reason / subreason | Meaning | Action |
 |---|---|---|---|

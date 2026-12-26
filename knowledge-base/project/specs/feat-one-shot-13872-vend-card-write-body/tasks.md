@@ -12,46 +12,46 @@ The plan is the source; each task names its section. Rulings are in `decision-ch
 
 ## 1. Setup (Phase 0)
 
-- [ ] 1.1 Repeat the collision check for #13872 and read the file list of draft #14745.
-- [ ] 1.2 Re-read every file in "Files to Edit".
-- [ ] 1.3 Post one comment on #13618: the new keys, the now-unused `helper.body`, and that #13872 blocks flag-on until it merges (C4, C6).
+- [x] 1.1 Repeat the collision check for #13872 and read the file list of draft #14745.
+- [x] 1.2 Re-read every file in "Files to Edit".
+- [x] 1.3 Post one comment on #13618: the new keys, the now-unused `helper.body`, and that #13872 blocks flag-on until it merges (C4, C6).
 
 ## 2. Failing tests (Phase 1)
 
-- [ ] 2.1 `vend-rest-body.test.ts`: literal byte fixtures for the "What the Owner sees" and "Refusals" tables, the cap and cap plus one, multi-byte text at the cap, worst-case timing.
-- [ ] 2.2 `test/helpers/vend-rest-fixture.ts`, then the named rule tests, each at the entry point that isolates its rule (T16, Phase 1).
-- [ ] 2.3 `canonical-vend.test.ts`: `body` required on `rest`, refused on `git-push`; must-refuse endpoint tests keep their names, use a valid body for their endpoint; path and method rows assert `isVendRestEndpoint(...) === false`; a tampered stored row is re-signed.
-- [ ] 2.4 `vend-view-completeness.test.tsx`: each member changed alone changes the `VendBody` region; pinned member count.
-- [ ] 2.5 Confirm these fail for the expected reason before any product code.
+- [x] 2.1 `vend-rest-body.test.ts`: literal byte fixtures for the "What the Owner sees" and "Refusals" tables, the cap and cap plus one, multi-byte text at the cap, worst-case timing.
+- [x] 2.2 `test/helpers/vend-rest-fixture.ts`, then the named rule tests, each at the entry point that isolates its rule (T16, Phase 1).
+- [x] 2.3 `canonical-vend.test.ts`: `body` required on `rest`, refused on `git-push`; must-refuse endpoint tests keep their names, use a valid body for their endpoint; path and method rows assert `isVendRestEndpoint(...) === false`; a tampered stored row is re-signed.
+- [x] 2.4 `vend-view-completeness.test.tsx`: each member changed alone changes the `VendBody` region; pinned member count.
+- [x] 2.5 Confirm these fail for the expected reason before any product code.
 
 ## 3. Core implementation
 
-- [ ] 3.1 Binding (Phase 2)
-  - [ ] 3.1.1 `server/approval/vend-rest-body.ts` as a leaf: cap, member tables, `isStorable`, decode, parse, with the exact regex of T30.
-  - [ ] 3.1.2 `canonical.ts`: `body` field and one short-circuiting refinement.
-  - [ ] 3.1.3 `classify.ts` (content type of T27 included) and `intercept.ts` step 3; the two subreasons in `vend-audit-keys.ts` and `protocol.ts`; the two agent texts.
-  - [ ] 3.1.4 Valid REST bodies in every fixture; conformance rows as ruled in L10, frozen verdict file untouched.
-  - [ ] 3.1.5 Leaf pins: `dark-boundary`, `transport-boundary`, `hook-closure` (28 to 29).
-  - [ ] 3.1.6 Drive the eleven Guard 1 mutations red once; run the live G1-CV and G1-VC rows and those anchored in `reattach.ts`; record in `session-state.md`.
-- [ ] 3.2 Card (Phase 3)
-  - [ ] 3.2.1 `render.ts`, `lib/types.ts`, `lib/ws-zod-schemas.ts`: `vend.body = { endpoint, entries }`.
-  - [ ] 3.2.2 `lib/approval-copy.ts`: new keys only.
-  - [ ] 3.2.3 `approval-request-card.tsx`: `VendBody`, the bounded box and its size line, the guard for missing content.
-  - [ ] 3.2.4 `INVISIBLE_RE` (T25) and the per-row catch in `reattach.ts` (T28), each test first.
-  - [ ] 3.2.5 Card tests on the chat and landing layouts, tool-call cards unchanged, the P8 combinations; the browser check at 390 px and desktop; compare screenshots with the wireframe.
+- [x] 3.1 Binding (Phase 2)
+  - [x] 3.1.1 `server/approval/vend-rest-body.ts` as a leaf: cap, member tables, `isStorable`, decode, parse, with the exact regex of T30.
+  - [x] 3.1.2 `canonical.ts`: `body` field and one short-circuiting refinement.
+  - [x] 3.1.3 `classify.ts` (content type of T27 included) and `intercept.ts` step 3; the two subreasons in `vend-audit-keys.ts` and `protocol.ts`; the two agent texts.
+  - [x] 3.1.4 Valid REST bodies in every fixture; conformance rows as ruled in L10, frozen verdict file untouched.
+  - [x] 3.1.5 Leaf pins: `dark-boundary`, `transport-boundary`, `hook-closure` (28 to 29).
+  - [x] 3.1.6 Drive the eleven Guard 1 mutations red once; run the live G1-CV and G1-VC rows and those anchored in `reattach.ts`; record in `session-state.md`.
+- [x] 3.2 Card (Phase 3)
+  - [x] 3.2.1 `render.ts`, `lib/types.ts`, `lib/ws-zod-schemas.ts`: `vend.body = { endpoint, entries }`.
+  - [x] 3.2.2 `lib/approval-copy.ts`: new keys only.
+  - [x] 3.2.3 `approval-request-card.tsx`: `VendBody`, the bounded box and its size line, the guard for missing content.
+  - [x] 3.2.4 `INVISIBLE_RE` (T25) and the per-row catch in `reattach.ts` (T28), each test first.
+  - [x] 3.2.5 Card tests on the chat and landing layouts, tool-call cards unchanged, the P8 combinations; the browser check at 390 px and desktop; compare screenshots with the wireframe.
 
 ## 4. Testing (Phase 4)
 
-- [ ] 4.1 `vend-body-no-leak.test.ts` with its positive control; drive the five Guard 2 mutations red once.
-- [ ] 4.2 Sweep and account erasure on a row that holds a body.
-- [ ] 4.3 `enrichApprovalInboxRows` with 100 worst-case rows: record the figure; over 250 ms adds an item to #13946.
+- [x] 4.1 `vend-body-no-leak.test.ts` with its positive control; drive the five Guard 2 mutations red once.
+- [x] 4.2 Sweep and account erasure on a row that holds a body.
+- [x] 4.3 `enrichApprovalInboxRows` with 100 worst-case rows: record the figure; over 250 ms adds an item to #13946.
 
 ## 5. Records (Phase 5)
 
-- [ ] 5.1 DPIA memo section and markers, notice `b11-v2` with `B11_NOTICE_VERSION` and its pin test, LIA note, PA-43, posture rows (L6, L11).
-- [ ] 5.2 Match every `b11-v1` hit to L11.
-- [ ] 5.3 ADR-309 and ADR-325 addenda; C4 edits, regenerated model, both C4 tests.
-- [ ] 5.4 Copy deck rows, alert runbook lines, wireframe and screenshots moved to `knowledge-base/product/design/approvals/`.
+- [x] 5.1 DPIA memo section and markers, notice `b11-v2` with `B11_NOTICE_VERSION` and its pin test, LIA note, PA-43, posture rows (L6, L11).
+- [x] 5.2 Match every `b11-v1` hit to L11.
+- [x] 5.3 ADR-309 and ADR-325 addenda; C4 edits, regenerated model, both C4 tests.
+- [x] 5.4 Copy deck rows, alert runbook lines, wireframe and screenshots moved to `knowledge-base/product/design/approvals/`.
 
 ## 6. Gates (Phase 6)
 

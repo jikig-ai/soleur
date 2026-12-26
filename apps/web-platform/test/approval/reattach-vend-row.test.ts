@@ -149,7 +149,7 @@ describe("reemitLiveApprovals re-sends a live vend card (PR-3a) and never costs 
     expect(cards.map((c) => c.approvalId)).toEqual([PUSH_ROW_ID]);
     expect(sent).toBe(1);
     expect(h.report.mock.calls.map((c) => c[0])).toEqual(["reattachFailed"]);
-    expect(h.report.mock.calls[0][2]).toMatchObject({ approvalId: VEND_ROW_ID, toolName: CREDENTIAL_VEND_TOOL, conversationId: CONVERSATION_ID });
+    expect(h.report.mock.calls[0][2]).toMatchObject({ approvalId: VEND_ROW_ID, toolName: CREDENTIAL_VEND_TOOL, conversationId: CONVERSATION_ID, extra: { cause: "render" } });
     expect(JSON.stringify(h.report.mock.calls.map((c) => [c[0], String(c[1]), c[2]]))).not.toContain(marker);
   });
 

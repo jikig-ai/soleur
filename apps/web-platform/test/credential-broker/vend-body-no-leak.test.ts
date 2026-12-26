@@ -127,7 +127,7 @@ const row = (over: Record<string, unknown> = {}) => ({
 });
 
 /** The production channel deps with their own audit functions; only the client, the flag, the reads and the sends are fakes. */
-function channel(rpc: (fn: string, args?: Record<string, unknown>) => Promise<RpcResult>, sendToClient?: (u: string, p: WSMessage) => boolean) {
+function channel(rpc: (fn: string, args?: Record<string, unknown>) => Promise<RpcResult>, sendToClient?: (u: string, p: WSMessage) => boolean, clientFault?: Error) {
   const calls: Array<{ fn: string; args?: Record<string, unknown> }> = [];
   const sent: WSMessage[] = [];
   const notified: unknown[][] = [];
@@ -147,7 +147,10 @@ function channel(rpc: (fn: string, args?: Record<string, unknown>) => Promise<Rp
       }),
     readFlag: async () => ({ on: true as const }),
     readWebAccess: async () => true,
-    serviceClient: () => client,
+    serviceClient: () => {
+      if (clientFault) throw clientFault;
+      return client;
+    },
     actionHashKey: () => deriveApprovalHashKey(PEPPER),
     viewerRole: async () => "owner" as const,
     notifyRequested: async (...a) => {
@@ -214,6 +217,15 @@ describe("the text of a REST write reaches the row and the card, and nothing els
     expect(JSON.stringify(out)).not.toContain(MARK);
     const seen = await observed();
     expect(seen).toContain("57014"); // the failure itself is reported
+    expect(seen).not.toContain(MARK);
+  });
+
+  it("a create that throws an error quoting the row", async () => {
+    const { deps, sent } = channel(created, undefined, Object.assign(new Error(`cannot save ${BODY}`), { details: BODY }));
+    expect(await deps.createVend(REQ)).toEqual({ ok: false, reason: "approval-unavailable", subreason: "rpc_error" });
+    expect(sent).toHaveLength(0);
+    const seen = await observed();
+    expect(seen).toContain("channel-dep-failed"); // the failure itself is reported
     expect(seen).not.toContain(MARK);
   });
 
