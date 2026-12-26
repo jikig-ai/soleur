@@ -1,7 +1,7 @@
 # Session State
 
 ## Plan Phase
-- Plan file: knowledge-base/project/plans/2026-12-26-fix-sigpipe-mutation-row-and-guard-threat-model-plan.md
+- Plan file: knowledge-base/project/plans/archive/20261226-233738-2026-12-26-fix-sigpipe-mutation-row-and-guard-threat-model-plan.md
 - Status: complete
 - run_health_dir: .soleur/runs/feat-one-shot-14555-14550-sigpipe-row-and-guard-prose-20261226T195021Z
 
@@ -132,6 +132,13 @@ Source of the figures in the recorder's comment and the PR body. A bash loop rea
 | first measurement, forced | 37 of 3,000 | 0 |
 | repeated, forced | 26 of 3,000 | 0 |
 | repeated, on the busy machine without forcing | 42 of 3,000 | 0 |
+
+## Ship record (2026-12-26)
+
+- Preflight: no FAIL. Check 6 passes on `threshold: none` with its reason; Check 9 passes; Check 10 ran the plan's lint command in the sandbox and matched. Checks 1, 2, 3, 5, 7, 8, 11 and 12 have no matching file; Check 13 found no founder check. Check 4 (dev and prd project refs) was NOT run, because it reads Doppler secrets and the hold on issue 14503 forbids that.
+- Completeness consult (ADR-083): three low findings, none blocking, added to #14771.
+- Row O1: no `decision-challenge` issue was filed. The dissent has no user-visible effect; it is in the PR body and goes in the closing message to the operator.
+- The `ci-is-the-gate` line below was unreadable to `battery-owed.sh` until 9ebd374403, because HTML comment markers in the section void it.
 
 ## Operator Constraints
 

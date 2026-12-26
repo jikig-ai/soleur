@@ -1,6 +1,6 @@
 ---
 lane: cross-domain
-plan: knowledge-base/project/plans/2026-12-26-fix-sigpipe-mutation-row-and-guard-threat-model-plan.md
+plan: knowledge-base/project/plans/archive/20261226-233738-2026-12-26-fix-sigpipe-mutation-row-and-guard-threat-model-plan.md
 ---
 
 # Tasks: SIGPIPE mutation rows and the Guard Contract threat model
