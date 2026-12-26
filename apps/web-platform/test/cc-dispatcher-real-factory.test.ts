@@ -576,7 +576,8 @@ import {
 } from "@/server/cc-dispatcher";
 import { ccPushPromptAddendum } from "@/server/cc-github-push";
 import { CHAIN_REFUSED_STAGES, egressChainStatus } from "@/server/egress-chain";
-import { EGRESS_CHAIN_NOTICES } from "@/server/egress-chain-notice-hook";
+import { BROKER_LIVE_PROMPT_ADDENDUM } from "@/server/credential-broker/vend-agent-text";
+import { EGRESS_CHAIN_NOTICES, EGRESS_CHAIN_PROMPT_SECTIONS } from "@/server/egress-chain-notice-hook";
 import { buildKbSyncHeldAgentLine } from "@/server/kb-sync-held-agent-line";
 import { releaseBrokerSessionCa } from "@/server/broker-session-files";
 import { RESOLVE_TIMEOUT_MS } from "@/server/resolve-protected-branches";
@@ -2708,8 +2709,7 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
       "then the user starts a new conversation).";
     const UNAVAILABLE =
       "## GitHub access unavailable in this session\n`gh` and git network commands (push/fetch/pull/ls-remote) have no GitHub access in this session. Do NOT run them: they will fail, and the platform will not retry them. Use the GitHub platform tools if they are in your tool list. If the user asks for something those tools can't do, tell them it can't be done from this conversation right now.";
-    const BROKER_LIVE =
-      "## GitHub access in this session\n`gh` and git commands work in this session for this conversation's GitHub repositories. This replaces any earlier statement in this prompt that `gh` and git network commands do not work here, fail at AUTH or carry no GitHub credentials, that GitHub reads are limited to public repositories, that you must not run `git push` or that pushing or publishing code changes is not available, or that the platform retries a refused `gh` command automatically.\n- Reads such as `git fetch`, `git clone` and `gh api repos/{owner}/{repo}/...` work without an approval.\n- Every push needs the workspace Owner's approval. To push, use the `github_push_branch` tool if it is in your tool list; otherwise use `git push origin <branch>`. Push to a feature branch only, and never force-push.\n- If a command is refused, follow the reason and next step in its output, if there is one. If it says an approval card is waiting, tell the user and stop; retry the exact same command only after the Owner decides.\n- `gh` commands that use GitHub's GraphQL API, such as `gh pr create`, `gh pr view` and `gh pr list`, are refused. Read with `gh api repos/{owner}/{repo}/...` instead. To open a pull request, tell the user to open it on GitHub for the pushed branch.\n- Other repositories, release files, Git LFS files and workflow logs can't be reached this way.\n- This access lasts about 1 hour per session. When it ends, a Soleur notice tells you.\n- If a command fails with a certificate error, do not turn off certificate checks or change certificate settings; tell the user.";
+    const BROKER_LIVE = BROKER_LIVE_PROMPT_ADDENDUM;
     const prompt = () => mockQuery.mock.calls.at(-1)![0].options.systemPrompt as string;
     const count = (hay: string, needle: string) => hay.split(needle).length - 1;
     const LIVE_CHAIN = {
@@ -3002,9 +3002,8 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
     // CTO T6 (#13946 item 4): the generic body forbids the commands, so an obedient agent would never trigger the notice that
     // carries the cause. The section comes after the public-repositories-only sentence, so that is not read as the cause.
     // Its last sentence is the dispatcher's own: with no live forwarder, no other section corrects those statements.
-    const FORK_SECTION =
-      `## GitHub access unavailable in this session\n${EGRESS_CHAIN_NOTICES.refusedForkNetwork}` +
-      " This replaces any earlier statement that `gh` is authenticated, that git is credentialed automatically, or that the platform will retry a GitHub command.";
+    const FORK_SECTION = EGRESS_CHAIN_PROMPT_SECTIONS.refusedForkNetwork;
+    const FORK_SECTION_OPEN = EGRESS_CHAIN_PROMPT_SECTIONS.refusedForkNetworkOpen;
     it("admitted, the chain refused repository-fork-network: the cause once, after the public-repositories-only sentence, no generic body", async () => {
       mockGetCurrentRepoUrl.mockResolvedValue(REPO);
       mockResolveInstallationId.mockResolvedValue(987654);
@@ -3015,13 +3014,13 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
       await realSdkQueryFactory(makeArgs());
       expect(mockGenerateInstallationToken).not.toHaveBeenCalled();
       const p = prompt();
-      expect(count(p, FORK_SECTION)).toBe(1);
-      expect(count(p, "## GitHub access unavailable in this session")).toBe(1);
+      expect(count(p, FORK_SECTION_OPEN)).toBe(1);
+      expect(p).not.toContain("## GitHub access unavailable in this session");
       expect(p).not.toContain(UNAVAILABLE);
       expect(p).not.toContain(BROKER_LIVE);
       const publicOnly = p.indexOf("GitHub reads are limited to public repositories while Agent web access is on");
       expect(publicOnly).toBeGreaterThanOrEqual(0);
-      expect(p.indexOf(FORK_SECTION)).toBeGreaterThan(publicOnly);
+      expect(p.indexOf(FORK_SECTION_OPEN)).toBeGreaterThan(publicOnly);
     });
 
     it("refused repository-fork-network, the repository's visibility unread: the public-repositories-only sentence, not advice to try a new conversation", async () => {
@@ -3033,7 +3032,7 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
       brokerRow.posture = { kind: "admitted", admission: {} };
       brokerRow.chain = { kind: "refused", stage: "repository-fork-network", generation: 5 };
       await realSdkQueryFactory(makeArgs());
-      expect(count(prompt(), FORK_SECTION)).toBe(1);
+      expect(count(prompt(), FORK_SECTION_OPEN)).toBe(1);
       expect(prompt()).toContain("GitHub reads are limited to public repositories while Agent web access is on");
       expect(prompt()).not.toContain("it could not be confirmed that the repository is public");
     });
@@ -3244,6 +3243,28 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
       }
     };
 
+    // CPO Q1, Q3, Q8: the last GitHub section and the notice say what this session really reaches.
+    const textsFor = (stage: string, open: boolean): readonly [string, string | null] => {
+      if (stage === "repository-fork-network") {
+        return open
+          ? [EGRESS_CHAIN_NOTICES.refusedForkNetworkOpen, EGRESS_CHAIN_PROMPT_SECTIONS.refusedForkNetworkOpen]
+          : [EGRESS_CHAIN_NOTICES.refusedForkNetwork, EGRESS_CHAIN_PROMPT_SECTIONS.refusedForkNetwork];
+      }
+      if (open) return [EGRESS_CHAIN_NOTICES.refusedOpen, EGRESS_CHAIN_PROMPT_SECTIONS.refusedOpen];
+      if (stage === "web-off") return [EGRESS_CHAIN_NOTICES.refusedWebOff, EGRESS_CHAIN_PROMPT_SECTIONS.refusedWebOff];
+      return [EGRESS_CHAIN_NOTICES.refused, null];
+    };
+    const expectTexts = (promptText: string, stage: string, open: boolean) => {
+      const [, section] = textsFor(stage, open);
+      for (const other of Object.values(EGRESS_CHAIN_PROMPT_SECTIONS)) {
+        expect(promptText.split(other).length - 1, other.slice(0, 160)).toBe(other === section ? 1 : 0);
+      }
+      if (section === null) return;
+      // Nothing after it makes a GitHub claim: only the failed-to-start line may follow.
+      const tail = promptText.slice(promptText.indexOf(section) + section.length);
+      expect(tail === "" || tail.startsWith("\n\n## Web access unavailable in this session\n"), tail.slice(0, 200)).toBe(true);
+    };
+
     it("the rows cover every refusal stage", () => {
       expect([...new Set<string>(STAGES.map(([s]) => s))].sort()).toEqual([...CHAIN_REFUSED_STAGES, "disposed"].sort());
       expect(OPEN_STAGES).toHaveLength(7);
@@ -3257,6 +3278,7 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
       const s = await dispatch();
       expect(s.domains).toEqual(open ? ENTITLED : []);
       expectNoCredential(s, true);
+      expectTexts(s.prompt, stage, open);
     });
 
     it.each(OPEN_STAGES)("refused at %s (%s) with no installation: closed", async (stage, route) => {
@@ -3266,6 +3288,7 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
       const s = await dispatch();
       expect(s.domains).toEqual([]);
       expectNoCredential(s, true);
+      expectTexts(s.prompt, stage, false);
     });
 
     it.each(OPEN_STAGES)("refused at %s (%s), the forwarder failed to start: closed", async (stage, route) => {
@@ -3277,6 +3300,7 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
       const s = await dispatch();
       expect(s.domains).toEqual([]);
       expectNoCredential(s, false);
+      expectTexts(s.prompt, stage, false);
     });
 
     it.each(["web-off", "flag-unreadable"])("refused at %s with web access off: closed", async (stage) => {
@@ -3287,15 +3311,16 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
       expect(mockSpawnEgressForwarder).not.toHaveBeenCalled();
       expect(s.domains).toEqual([]);
       expectNoCredential(s, false);
+      expectTexts(s.prompt, stage, false);
     });
 
     // CPO Q8, through the real scope check: the marker (`repoNotConnected`) no longer closes a session, the installation does.
     it.each([
-      ["installation known, the repository setting could not be read", 987654, { url: null, degraded: true }, true],
-      ["installation known, no repository connected", 987654, { url: null, degraded: false }, true],
-      ["no installation, repository connected", null, { url: REPO, degraded: false }, false],
-      ["no installation, no repository", null, { url: null, degraded: false }, false],
-    ] as const)("scope-empty: %s", async (_n, installation, repo, open) => {
+      ["installation known, the repository setting could not be read", 987654, { url: null, degraded: true }, true, "refusedOpen"],
+      ["installation known, no repository connected", 987654, { url: null, degraded: false }, true, "refusedOpen"],
+      ["no installation, repository connected", null, { url: REPO, degraded: false }, false, "refused"],
+      ["no installation, no repository", null, { url: null, degraded: false }, false, "refusedNoRepository"],
+    ] as const)("scope-empty: %s", async (_n, installation, repo, open, noticeKey) => {
       mockResolveInstallationId.mockResolvedValue(installation);
       mockGetCurrentRepoUrl.mockResolvedValue(repo.url);
       mockReadCurrentRepoUrlResult.mockResolvedValue(repo);
@@ -3305,6 +3330,12 @@ const EXPECTED_SA_ACCOUNTS = Array.from(
       expect(egressChainStatus("conv-1")).toMatchObject({ state: "ended", cause: "refused", stage: "scope-empty" });
       expect(s.domains).toEqual(open ? ENTITLED : []);
       expectNoCredential(s, true);
+      expectTexts(s.prompt, "scope-empty", open);
+      // The notice of the real hook the session registered, reading the real tombstone.
+      const hooks = mockQuery.mock.calls.at(-1)![0].options.hooks as Record<string, Array<{ hooks: Array<(i: unknown) => Promise<unknown>> }>>;
+      expect(await hooks.PostToolUseFailure![0]!.hooks[0]!({ hook_event_name: "PostToolUseFailure", tool_name: "Bash" })).toEqual({
+        hookSpecificOutput: { hookEventName: "PostToolUseFailure", additionalContext: EGRESS_CHAIN_NOTICES[noticeKey] },
+      });
     });
 
     it("no repository and no installation, stopped at b1-refused before the scope check: closed", async () => {

@@ -18,7 +18,9 @@ vi.mock("@/server/egress-chain", () => ({
 import {
   createEgressChainNoticeHook,
   EGRESS_CHAIN_NOTICES,
+  EGRESS_CHAIN_PROMPT_SECTIONS,
   egressChainNoticeFor,
+  egressChainPromptSection,
 } from "@/server/egress-chain-notice-hook";
 import { VEND_AGENT_TEXT } from "@/server/credential-broker/vend-agent-text";
 
@@ -54,39 +56,70 @@ describe("which cause gets which notice (the end-cause table)", () => {
     ["refused", "repository-fork-network", "refusedForkNetwork"],
     // CPO P4, CTO R8: an empty scope is not "no repository connected" unless the tombstone carries the marker (fail-safe).
     ["refused", "scope-empty", "refused"],
+    ["refused", "flag-unreadable", "refused"],
+    // CPO Q3: web access off, or unread, when the session started.
+    ["refused", "web-off", "refusedWebOff"],
   ] as const)("%s (stage %s) -> %s", (cause, stage, key) => {
-    expect(egressChainNoticeFor({ generation: 1, state: "ended", cause, stage } as never)).toBe(EGRESS_CHAIN_NOTICES[key]);
+    expect(egressChainNoticeFor({ generation: 1, state: "ended", cause, stage } as never, false)).toBe(EGRESS_CHAIN_NOTICES[key]);
   });
 
   it("scope-empty with the repoNotConnected marker -> refusedNoRepository (CPO P4, CTO R8)", () => {
-    expect(egressChainNoticeFor({ generation: 1, state: "ended", cause: "refused", stage: "scope-empty", repoNotConnected: true })).toBe(
+    expect(egressChainNoticeFor({ generation: 1, state: "ended", cause: "refused", stage: "scope-empty", repoNotConnected: true }, false)).toBe(
       EGRESS_CHAIN_NOTICES.refusedNoRepository,
     );
   });
 
-  it.each(["web-off", "flag-unreadable", "b1-refused"] as const)("%s with a forced marker still -> refused (only scope-empty reads it)", (stage) => {
-    expect(egressChainNoticeFor({ generation: 1, state: "ended", cause: "refused", stage, repoNotConnected: true })).toBe(EGRESS_CHAIN_NOTICES.refused);
+  it.each(["flag-unreadable", "b1-refused"] as const)("%s with a forced marker still -> refused (only scope-empty reads it)", (stage) => {
+    expect(egressChainNoticeFor({ generation: 1, state: "ended", cause: "refused", stage, repoNotConnected: true }, false)).toBe(EGRESS_CHAIN_NOTICES.refused);
+  });
+
+  // CPO Q1, Q8; CLO K7: a session that still reads public repositories never hears that GitHub can't be reached, and never the
+  // no-connected-repository text, marker or not.
+  it.each([
+    ["b1-refused", "refusedOpen"],
+    ["scope-empty", "refusedOpen"],
+    ["mint-failed", "refusedOpen"],
+    ["spawn-failed", "refusedOpen"],
+    ["flag-unreadable", "refusedOpen"],
+    ["repository-fork-network", "refusedForkNetworkOpen"],
+  ] as const)("refused at %s with public reads -> %s, as notice and as prompt section", (stage, key) => {
+    for (const marker of [{}, { repoNotConnected: true as const }]) {
+      expect(egressChainNoticeFor({ generation: 1, state: "ended", cause: "refused", stage, ...marker }, true)).toBe(EGRESS_CHAIN_NOTICES[key]);
+    }
+    expect(egressChainPromptSection({ stage, publicReads: true })).toBe(EGRESS_CHAIN_PROMPT_SECTIONS[key]);
+  });
+
+  it("a closed session's prompt section: fork network and web access off only; the generic section covers the rest", () => {
+    const section = (stage: string) => egressChainPromptSection({ stage, publicReads: false });
+    expect(section("repository-fork-network")).toBe(EGRESS_CHAIN_PROMPT_SECTIONS.refusedForkNetwork);
+    expect(section("web-off")).toBe(EGRESS_CHAIN_PROMPT_SECTIONS.refusedWebOff);
+    for (const stage of ["b1-refused", "scope-empty", "mint-failed", "spawn-failed", "flag-unreadable", "disposed"]) expect(section(stage), stage).toBeNull();
+  });
+
+  it.each(["chain-dead", "token-expiry", "web-off", "flag-off"])("%s: a chain that ran and ended has the same notice either way", (cause) => {
+    const s = { generation: 1, state: "ended", cause, stage: null } as never;
+    expect(egressChainNoticeFor(s, true)).toBe(egressChainNoticeFor(s, false));
   });
 
   it.each(["session-end", "factory-throw", "superseded"])("%s -> no notice", (cause) => {
-    expect(egressChainNoticeFor({ generation: 1, state: "ended", cause, stage: null } as never)).toBeNull();
+    expect(egressChainNoticeFor({ generation: 1, state: "ended", cause, stage: null } as never, false)).toBeNull();
   });
 
   it.each(["starting", "live", "disposing"])("a %s chain -> no notice (only an ended chain has a terminal cause)", (state) => {
-    expect(egressChainNoticeFor({ generation: 1, state, cause: "chain-dead", stage: null } as never)).toBeNull();
+    expect(egressChainNoticeFor({ generation: 1, state, cause: "chain-dead", stage: null } as never, false)).toBeNull();
   });
 });
 
 describe("the hook (R11)", () => {
   it("live chain: nothing injected", async () => {
     reg.chains.set(CONV, { generation: 3, state: "live", cause: null, stage: null });
-    const hook = createEgressChainNoticeHook({ conversationId: CONV, generation: 3 });
+    const hook = createEgressChainNoticeHook({ conversationId: CONV, generation: 3, publicReads: false });
     expect(await hook(bash("PostToolUse"), "t1", sig())).toEqual({});
   });
 
   it("dead chain: exactly one injection across two Bash calls, the first a non-zero exit through PostToolUseFailure", async () => {
     reg.chains.set(CONV, { generation: 3, state: "ended", cause: "chain-dead", stage: "hook-exit" });
-    const hook = createEgressChainNoticeHook({ conversationId: CONV, generation: 3 });
+    const hook = createEgressChainNoticeHook({ conversationId: CONV, generation: 3, publicReads: false });
     const first = await hook(bash("PostToolUseFailure"), "t1", sig());
     expect(first).toEqual({ hookSpecificOutput: { hookEventName: "PostToolUseFailure", additionalContext: EGRESS_CHAIN_NOTICES.chainDead } });
     expect(await hook(bash("PostToolUse"), "t2", sig())).toEqual({});
@@ -95,7 +128,7 @@ describe("the hook (R11)", () => {
 
   it("a PostToolUse delivery names its own event", async () => {
     reg.chains.set(CONV, { generation: 3, state: "ended", cause: "token-expiry", stage: null });
-    const hook = createEgressChainNoticeHook({ conversationId: CONV, generation: 3 });
+    const hook = createEgressChainNoticeHook({ conversationId: CONV, generation: 3, publicReads: false });
     expect(await hook(bash("PostToolUse"), "t1", sig())).toEqual({
       hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: EGRESS_CHAIN_NOTICES.tokenExpiry },
     });
@@ -103,7 +136,7 @@ describe("the hook (R11)", () => {
 
   it("a subagent call then a main-agent call: one injection each, and a second call of either gets none", async () => {
     reg.chains.set(CONV, { generation: 3, state: "ended", cause: "web-off", stage: null });
-    const hook = createEgressChainNoticeHook({ conversationId: CONV, generation: 3 });
+    const hook = createEgressChainNoticeHook({ conversationId: CONV, generation: 3, publicReads: false });
     expect(ctx(await hook(bash("PostToolUse", "agent-a"), "t1", sig()))).toBe(EGRESS_CHAIN_NOTICES.sessionRestart);
     expect(ctx(await hook(bash("PostToolUse"), "t2", sig()))).toBe(EGRESS_CHAIN_NOTICES.sessionRestart);
     expect(await hook(bash("PostToolUse", "agent-a"), "t3", sig())).toEqual({});
@@ -113,28 +146,34 @@ describe("the hook (R11)", () => {
 
   it("a superseded generation: none (the registry holds a later generation)", async () => {
     reg.chains.set(CONV, { generation: 4, state: "ended", cause: "chain-dead", stage: "probe-timeout" });
-    const hook = createEgressChainNoticeHook({ conversationId: CONV, generation: 3 });
+    const hook = createEgressChainNoticeHook({ conversationId: CONV, generation: 3, publicReads: false });
     expect(await hook(bash("PostToolUse"), "t1", sig())).toEqual({});
   });
 
   it("no registry entry (session-end removed it): none", async () => {
-    const hook = createEgressChainNoticeHook({ conversationId: CONV, generation: 3 });
+    const hook = createEgressChainNoticeHook({ conversationId: CONV, generation: 3, publicReads: false });
     expect(await hook(bash("PostToolUse"), "t1", sig())).toEqual({});
   });
 
   it("a refused session gets the refused notice once; scope-empty with no repository connected gets the no-connected-repository variant (AC-B27, CTO R8)", async () => {
     reg.chains.set(CONV, { generation: 7, state: "ended", cause: "refused", stage: "b1-refused" });
-    const hook = createEgressChainNoticeHook({ conversationId: CONV, generation: 7 });
+    const hook = createEgressChainNoticeHook({ conversationId: CONV, generation: 7, publicReads: false });
     expect(ctx(await hook(bash("PostToolUse"), "t1", sig()))).toBe(EGRESS_CHAIN_NOTICES.refused);
     expect(await hook(bash("PostToolUse"), "t2", sig())).toEqual({});
     reg.chains.set(CONV, { generation: 8, state: "ended", cause: "refused", stage: "scope-empty", repoNotConnected: true });
-    const hook2 = createEgressChainNoticeHook({ conversationId: CONV, generation: 8 });
+    const hook2 = createEgressChainNoticeHook({ conversationId: CONV, generation: 8, publicReads: false });
     expect(ctx(await hook2(bash("PostToolUse"), "t3", sig()))).toBe(EGRESS_CHAIN_NOTICES.refusedNoRepository);
+  });
+
+  it("the hook passes `publicReads` on: a refused session that still reads public repositories gets the open notice", async () => {
+    reg.chains.set(CONV, { generation: 9, state: "ended", cause: "refused", stage: "scope-empty", repoNotConnected: true });
+    const hook = createEgressChainNoticeHook({ conversationId: CONV, generation: 9, publicReads: true });
+    expect(ctx(await hook(bash("PostToolUse"), "t1", sig()))).toBe(EGRESS_CHAIN_NOTICES.refusedOpen);
   });
 
   it("a throw: no output, and the hook stays usable", async () => {
     reg.throwOnRead = true;
-    const hook = createEgressChainNoticeHook({ conversationId: CONV, generation: 3 });
+    const hook = createEgressChainNoticeHook({ conversationId: CONV, generation: 3, publicReads: false });
     expect(await hook(bash("PostToolUse"), "t1", sig())).toEqual({});
     reg.throwOnRead = false;
     reg.chains.set(CONV, { generation: 3, state: "ended", cause: "chain-dead", stage: "hook-exit" });
@@ -143,7 +182,7 @@ describe("the hook (R11)", () => {
 
   it("a non-Bash tool, or another event, gets nothing and does not spend the notice", async () => {
     reg.chains.set(CONV, { generation: 3, state: "ended", cause: "chain-dead", stage: "hook-exit" });
-    const hook = createEgressChainNoticeHook({ conversationId: CONV, generation: 3 });
+    const hook = createEgressChainNoticeHook({ conversationId: CONV, generation: 3, publicReads: false });
     expect(await hook({ ...bash("PostToolUse"), tool_name: "Read" } as HookInput, "t1", sig())).toEqual({});
     expect(await hook({ ...bash("PostToolUse"), hook_event_name: "PreToolUse" } as HookInput, "t1", sig())).toEqual({});
     expect(await hook(null as never, "t1", sig())).toEqual({});
@@ -155,7 +194,7 @@ describe("the hook (R11)", () => {
     let driven = 0;
     for (const [i, cause] of causes.entries()) {
       reg.chains.set(CONV, { generation: i, state: "ended", cause, stage: cause === "refused" ? "scope-empty" : null });
-      const hook = createEgressChainNoticeHook({ conversationId: CONV, generation: i });
+      const hook = createEgressChainNoticeHook({ conversationId: CONV, generation: i, publicReads: false });
       for (const ev of ["PostToolUse", "PostToolUseFailure"] as const) {
         const s = JSON.stringify(await hook(bash(ev, ev), "t", sig()));
         expect(s).not.toContain("updatedToolOutput");
@@ -180,13 +219,17 @@ describe("the texts: constant copy-deck rows (AC-L17, CLO L8)", () => {
         return [m[1], m[2]] as const;
       }),
   );
+  const SIGNED = "copywriter signed off 2026-12-26";
   const BY_LABEL: ReadonlyArray<[string, keyof typeof EGRESS_CHAIN_NOTICES]> = [
-    ["chain-dead (F1; copywriter sign-off owed, C4)", "chainDead"],
-    ["token-expiry (F1, R2, CPO Q3; copywriter sign-off owed, C4)", "tokenExpiry"],
-    ["web-off, flag-off (F1; opens with the `session-restart-required` cause sentence, session block shared with token-expiry; CPO ruling and copywriter sign-off 2026-12-11, C4)", "sessionRestart"],
-    ["refused, default (F1, F2; copywriter sign-off owed, C4)", "refused"],
-    ["refused, no connected repository (F1, CPO Q5, P-h variant b; copywriter sign-off owed, C4)", "refusedNoRepository"],
-    ["refused, private repository in a fork network (#13946 item 4; CPO text 2026-12-24)", "refusedForkNetwork"],
+    [`chain-dead (${SIGNED})`, "chainDead"],
+    [`token-expiry (${SIGNED})`, "tokenExpiry"],
+    [`web-off, flag-off (opens with the \`session-restart-required\` cause sentence, session block shared with token-expiry; ${SIGNED})`, "sessionRestart"],
+    [`refused, default (${SIGNED})`, "refused"],
+    [`refused, no connected repository (${SIGNED})`, "refusedNoRepository"],
+    [`refused, private repository in a fork network (${SIGNED})`, "refusedForkNetwork"],
+    [`refused, public reads still work (${SIGNED})`, "refusedOpen"],
+    [`refused, Agent web access off or unread when the session started (${SIGNED})`, "refusedWebOff"],
+    [`refused, private repository in a fork network, public reads still work (${SIGNED})`, "refusedForkNetworkOpen"],
   ];
 
   it.each(BY_LABEL)("%s equals the deck row byte for byte", (label, key) => {
@@ -225,12 +268,15 @@ describe("the texts: constant copy-deck rows (AC-L17, CLO L8)", () => {
   it("the platform-tool sentence names a tool only if it is in the tool list, and the user opens the pull request (CPO review P3)", () => {
     const TOOLS =
       "Use the platform tools instead if they are in your tool list: `github_push_branch` for a push, and the `github_read_*` and `github_list_*` tools to read. After a push, the user opens the pull request for that branch on GitHub.";
-    for (const key of ["chainDead", "tokenExpiry", "sessionRestart", "refused"] as const) expect(EGRESS_CHAIN_NOTICES[key], key).toContain(TOOLS);
+    for (const key of ["chainDead", "tokenExpiry", "sessionRestart", "refused", "refusedOpen"] as const) expect(EGRESS_CHAIN_NOTICES[key], key).toContain(TOOLS);
     // CPO 2026-12-24: the read tools never register for a private repository, and a missing push tool is said before the work starts.
-    const fork = EGRESS_CHAIN_NOTICES.refusedForkNetwork;
+    for (const fork of [EGRESS_CHAIN_NOTICES.refusedForkNetwork, EGRESS_CHAIN_NOTICES.refusedForkNetworkOpen]) {
     expect(fork).toContain("For a push, use `github_push_branch` if it is in your tool list. After a push, the user opens the pull request for that branch on GitHub.");
     expect(fork).toContain("If `github_push_branch` is not in your tool list, tell the user before you start work that would need a push");
     expect(fork).not.toMatch(/github_(read|list)_/);
+    }
+    // CPO Q3: none is registered with web access off.
+    expect(EGRESS_CHAIN_NOTICES.refusedWebOff).not.toMatch(/platform tool|github_/);
     expect(EGRESS_CHAIN_NOTICES.refusedNoRepository).not.toContain("github_push_branch");
   });
 

@@ -612,7 +612,7 @@ describe("textCtx.read follows the method on every refusal (#13871, CTO G3)", ()
       return (v as { reply: { body: string } }).reply.body;
     };
     const get = await texts("GET");
-    expect(get).toContain("This read has `_method` in its query");
+    expect(get).toContain("This read has `_method` in the name of a query parameter");
     expect(await texts("PUT")).not.toBe(get);
   });
 });

@@ -54,15 +54,15 @@ Plan: `knowledge-base/project/plans/2026-12-26-feat-credential-broker-pr3e-read-
 ## 7. Texts (Q1 to Q12, #13618 part 1)
 
 - [ ] 7.1 Command check with a minimum count; driver calls `isBashCommandBlocked`
-- [ ] 7.2 Texts per the final CPO table and round 3; notice hook `publicReads`
-- [ ] 7.3 Copy deck rows
-- [ ] 7.4 Copywriter sign-off on every non-superseded row
+- [x] 7.2 Texts per the final CPO table and round 3; notice hook `publicReads`
+- [x] 7.3 Copy deck rows
+- [x] 7.4 Copywriter sign-off on every non-superseded row
 
 ## 8. Records (L9 to L11, K1 to K13, E17)
 
 - [x] 8.1 B-11 notice, memo, compliance-posture comment
-- [ ] 8.2 ADR-325 amendment, C4 edits, C4 tests
-- [ ] 8.3 `credential-broker-alerts.md`
+- [x] 8.2 ADR-325 amendment, C4 edits, C4 tests
+- [x] 8.3 `credential-broker-alerts.md`
 
 ## 9. Prove, attest, merge
 

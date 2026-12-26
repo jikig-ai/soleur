@@ -316,12 +316,9 @@ doppler run -p soleur -c prd -- sh -c 'curl -sS -H "Authorization: Bearer $SENTR
   "https://jikigai-eu.sentry.io/api/0/organizations/jikigai-eu/events/?query=feature:egress-chain+op:flag-unreadable&field=id&field=timestamp&field=mirror&field=subreason&statsPeriod=24h"'
 ```
 
-**User effect** (CPO fix-round-2 P6, P6-c):
+**User effect** (CPO fix-round-2 P6, P6-c; amended for PR-3e to follow CPO Q8):
 
-> New repository sessions lose in-sandbox `git`/`gh` to GitHub. The push and read tools keep working, and running sessions are unaffected.
-
-The sentence predates PR-3e and says too much for a session that still reaches public GitHub content without a credential (see
-"What a refused session still reaches" above). The CPO has not reworded it.
+> New repository sessions lose in-sandbox `git`/`gh` access to their own private repositories. With Agent web access on they still read public repositories; with it off, GitHub can't be reached from the sandbox at all. The push and read tools keep working, and running sessions are unaffected.
 
 **Fix.** Restore Flagsmith reads: check Flagsmith's status and the shared reader's own Sentry issue from the same
 window. With `flagsmith_configured: false`, the process has no Flagsmith client, so every read falls back. Restore

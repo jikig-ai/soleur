@@ -271,13 +271,14 @@ export const VEND_CARD_COPY = {
     pushWhat: (n: number, repository: string) => `push to ${n} ${n === 1 ? "branch" : "branches"} in ${repository}`,
     restWhat: (verb: string, path: string, repository: string) => `${verb.toLowerCase()} ${path} in ${repository}`,
     pending: (what: string) => `Approval needed: ${what} with the GitHub access you connected to Soleur`,
-    approved: (what: string) => `You approved: ${what}`,
-    rejected: (what: string) => `You denied: ${what}`,
-    revoked: (what: string) => `You revoked: ${what}`,
+    // The item belongs to the workspace, so another Owner may have decided: no "You" (copywriter, 2026-12-26).
+    approved: (what: string) => `Approved for one use of your GitHub access: ${what}`,
+    rejected: (what: string) => `Denied, so your GitHub access was not used: ${what}`,
+    revoked: (what: string) => `Approval revoked, so your GitHub access can't be used: ${what}`,
     consumed: (what: string) => `Your GitHub access was used once: ${what}`,
     expired: (what: string, kind: VendWhat) => `Approval expired: ${what}. Your GitHub access was not used for this ${kind}.`,
     expiredAfterApproval: (what: string, kind: VendWhat) =>
-      `You approved this, but your agent never asked again: ${what}. Your GitHub access was not used for this ${kind}.`,
+      `Approved, but your agent never asked again: ${what}. Your GitHub access was not used for this ${kind}.`,
   },
 } as const;
 
