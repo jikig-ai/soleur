@@ -60,7 +60,7 @@ holds stand.
   `terraform-target-parity.test.ts`, last measured 155 s (2026-12-22, local, under load; B10/M15d hit
   the 5000 ms per-test timeout on the unchanged tree; re-run alone on an idle machine before calling
   it a regression).
-- [x] 5.4 (ship 2026-12-22: encryption posture PASS, c4 parity PASS, shellcheck 0.9.0 finding set identical to origin/main; the ratchet lane runs at the ready step) `python3 scripts/lint-encryption-posture.py`, `bash plugins/soleur/test/c4-count-parity.test.sh`,
+- [x] 5.4 (ship 2026-12-22: encryption posture PASS, c4 parity PASS, shellcheck 0.9.0 finding set identical to origin/main; the ratchet lane passed at the ready step: 17 members, red=0) `python3 scripts/lint-encryption-posture.py`, `bash plugins/soleur/test/c4-count-parity.test.sh`,
   `bash scripts/pre-push-ratchet-lane.sh`,
   `mise x shellcheck@0.9.0 -- shellcheck apps/factory-orchestrator/infra/scripts/runner-scripts.test.sh`.
 - [x] 5.5 Drive Guard 1 and Guard 2 mutation rows once each; record results in

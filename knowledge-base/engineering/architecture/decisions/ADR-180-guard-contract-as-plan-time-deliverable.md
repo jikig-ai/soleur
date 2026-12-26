@@ -64,7 +64,7 @@ produced the enumeration that would have yielded all four at once.
 anti-vacuity control, the plan MUST carry a `## Guard Contract` section with one
 entry per guard, and the entry MUST be written before the guard is.**
 
-Each entry carries three fields:
+Each entry carries three fields: (Amended 2026-12-26: a threat model is also required; see the Amendment.)
 
 1. **Property** — the invariant in one sentence.
 2. **Assembly** — every code path, array, file and call site the property
@@ -147,3 +147,11 @@ enumeration, not a substitute for performing it. Note also that not every
 mutation row is a code deletion — some are fixture-space proofs, and one asserts
 a GREEN outcome (a relocated fixture must still be found); the matrix records
 what must change the verdict, not uniformly what must go red.
+
+## Amendment (2026-12-26, #14550)
+
+Each entry also states its **Threat model**: accidental drift or deliberate evasion, with accepted evasion
+residuals by name. `scripts/lint-guard-contract.py` fails a placeholder in every mode. It fails a missing field
+only when plan paths are passed (deepen-plan 4.11). The CI sweep accepts older plans without it, so the rule
+cannot turn main red for a plan written before it. The lint does not judge whether the stated model fits;
+deepen-plan 4.11 Step 4 does.

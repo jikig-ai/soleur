@@ -191,6 +191,8 @@ mechanically by `scripts/lint-guard-contract.py`; halted at deepen-plan 4.11.
 quantifies over. Members drift; assembly is structural — name the chokepoint
 the members must flow through, and if there is more than one, say so.>
 
+**Threat model.** <accidental drift, or deliberate evasion; then the evasion residuals accepted, by name>
+
 **Mutation matrix:**
 
 | # | Mutation | Expected |
@@ -452,6 +454,8 @@ mechanically by `scripts/lint-guard-contract.py`; halted at deepen-plan 4.11.
 **Assembly.** <every code path, array, file and call site the property
 quantifies over. Members drift; assembly is structural — name the chokepoint
 the members must flow through, and if there is more than one, say so.>
+
+**Threat model.** <accidental drift, or deliberate evasion; then the evasion residuals accepted, by name>
 
 **Mutation matrix:**
 
@@ -729,6 +733,8 @@ mechanically by `scripts/lint-guard-contract.py`; halted at deepen-plan 4.11.
 **Assembly.** <every code path, array, file and call site the property
 quantifies over. Members drift; assembly is structural — name the chokepoint
 the members must flow through, and if there is more than one, say so.>
+
+**Threat model.** <accidental drift, or deliberate evasion; then the evasion residuals accepted, by name>
 
 **Mutation matrix:**
 

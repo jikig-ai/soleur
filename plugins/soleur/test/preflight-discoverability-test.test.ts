@@ -3307,7 +3307,8 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // committed holders. NO SUBSTITUTE: no unauthenticated source lists a tunnel's connections or the
   // bastion's private identity events. Genuine.
   // 124 -> 125 on 2026-12-22 (#14504 part 1; measured by this test before the bump: Expected 124, Received 125,
-  // origin/main still at 124): the new entry is `2026-12-22-feat-factory-runner-stg-heartbeat-plan.md`. PLACEMENT: a
+  // origin/main still at 124): the new entry is
+  // `archive/20261222-161604-2026-12-22-feat-factory-runner-stg-heartbeat-plan.md`. PLACEMENT: a
   // correctly-indented child of its `discoverability_test:` sub-block, value on one line. TRUTH: the probe
   // (`bash apps/web-platform/infra/arm-heartbeats.sh --status soleur-factory-runner-stg`) reads the heartbeat's
   // existence and paused state from the Better Stack Uptime API with BETTERSTACK_API_TOKEN_READONLY from Doppler

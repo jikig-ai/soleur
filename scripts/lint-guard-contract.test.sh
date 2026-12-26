@@ -135,7 +135,8 @@ if [[ ! -f "$SUT" ]]; then
 fi
 
 # ---------------------------------------------------------------------------
-# TS-1: a fully-compliant plan PASSes
+# TS-1: a fully-compliant plan PASSes. compliant_guard has no Threat model field
+# on purpose: the sweep must keep accepting plans older than that field.
 # ---------------------------------------------------------------------------
 D1="$WORK/ts1"; mk_plan_dir "$D1" || { echo "harness: setup failed" >&2; exit 2; }
 write_plan "$D1/knowledge-base/project/plans/2026-08-11-ok-plan.md" compliant_guard 1 "the good one"
@@ -446,6 +447,53 @@ D20="$WORK/ts20"; mkdir -p "$D20" || exit 2
 assert_case "TS-20 a missing explicit path exits 2, not 1" 2 "" "$D20" "nope.md"
 
 # ---------------------------------------------------------------------------
+# TS-22..TS-29: the Threat model field (#14550). By explicit path (deepen-plan
+# 4.11) every entry needs it; the sweep fails only a placeholder. The needle is
+# the literal field, never "threat": FAIL lines carry the fixture's path.
+# ---------------------------------------------------------------------------
+TM='**Threat model.**'
+guard_with_threat() { compliant_guard "$1" "$2"; printf '\n%s %s\n' "$TM" "$3"; }
+second_lacks_threat() {
+  guard_with_threat 1 "has it" "accidental drift"
+  compliant_guard 2 "lacks it"
+}
+D22="$WORK/ts22"; mk_plan_dir "$D22" || exit 2
+P22="knowledge-base/project/plans/field-plan.md"
+write_plan "$D22/$P22" second_lacks_threat
+assert_case "TS-22 explicit path: a SECOND guard without the field fails" 1 "Guard 2 — lacks it: no usable '$TM'" "$D22" "$P22"
+
+D23="$WORK/ts23"; mk_plan_dir "$D23" || exit 2
+write_plan "$D23/$P22" guard_with_threat 1 "placeholder" "TBD"
+assert_case "TS-23 sweep: a placeholder threat model fails" 1 "$TM" "$D23"
+assert_case "TS-24 explicit path: a placeholder threat model fails" 1 "$TM" "$D23" "$P22"
+
+D25="$WORK/ts25"; mk_plan_dir "$D25" || exit 2
+write_plan "$D25/$P22" guard_with_threat 1 "stated" "accidental drift"
+assert_case "TS-25 explicit path: a stated threat model passes" 0 "" "$D25" "$P22"
+
+# The templates are the source authors copy, so each one must carry the field.
+# The sweep, not an explicit path: there a missing field gives the same message.
+TPL="$SCRIPT_DIR/../plugins/soleur/skills/plan/references/plan-issue-templates.md"
+TPL_OUT="$WORK/tpl"; mkdir -p "$TPL_OUT" || exit 2
+awk -v out="$TPL_OUT" '
+  /^## Guard Contract/ { n++; want = 1; next }
+  want && /^```markdown/ { want = 0; on = 1; next }
+  on && /^```/ { on = 0 }
+  on { print > (out "/" n ".md") }
+' "$TPL"
+tpl_blocks="$(find "$TPL_OUT" -name '*.md' -size +0 | wc -l)"
+if [[ "$tpl_blocks" -eq 3 ]]; then
+  pass "TS-26 the plan templates hold three Guard Contract blocks"
+else
+  fail "TS-26 the plan templates hold three Guard Contract blocks" "found $tpl_blocks"
+fi
+for n in 1 2 3; do
+  DT="$WORK/tpl-plan-$n"; mk_plan_dir "$DT" || exit 2
+  write_plan "$DT/$P22" cat "$TPL_OUT/$n.md"
+  assert_case "TS-$((26 + n)) template block $n carries an unfilled threat model" 1 "$TM" "$DT"
+done
+
+# ---------------------------------------------------------------------------
 # MB — mutation battery. Copy the SUT, delete a marked branch, assert the
 # fixture that FAILed at baseline now PASSes. Each mutation is proven landed
 # with `diff -q` against a PRISTINE BACKUP (never against HEAD).
@@ -498,6 +546,8 @@ mb_case "MB-4 deleting the zero-entry floor makes TS-7 pass"      floor    "$D7"
 
 mb_case "MB-5 deleting the own-dispatch floor makes TS-11 pass"      dispatchfloor "$D11"
 mb_case "MB-6 deleting the heading-level check makes TS-18 pass"     level      "$D18"
+mb_case "MB-8 deleting the threat-model check makes TS-22 pass"      threat     "$D22" "$P22"
+mb_case "MB-9 the same deletion makes TS-23 pass"                   threat     "$D23"
 # MB-7 is SEMANTIC, not a deletion: removing the scope check leaves `span` None
 # and crashes, which is a broken mutant rather than a weaker one. Reverting to
 # the ORIGINAL entry-wide counting is the mutation that matters — it is the
@@ -564,7 +614,7 @@ fi
 # printing "0 passed, 0 failed" and exiting 0 is the exact defect this whole PR
 # exists to prevent — so the suite refuses to report success on an empty run.
 # ---------------------------------------------------------------------------
-EXPECTED_MIN=28
+EXPECTED_MIN=38
 if [[ "$TOTAL" -lt "$EXPECTED_MIN" ]]; then
   echo "FAIL: harness dispatched only $TOTAL assertions (expected >= $EXPECTED_MIN) — vacuous run" >&2
   exit 1

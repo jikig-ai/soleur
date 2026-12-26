@@ -40,6 +40,11 @@ A file with no Guard Contract heading is SKIPPED — the contract is required on
 when the deliverable includes a guard, and that judgement is the plan author's
 (deepen-plan §4.11 Step 1 is the check for absence).
 
+The `**Threat model.**` field has two modes. A placeholder fails everywhere. A
+missing field fails only when paths are passed (deepen-plan §4.11): the
+no-argument sweep that CI runs accepts plans written before the field existed.
+Whether the stated model fits the guard is a reader's call, not this lint's.
+
 Exit codes: 0 PASS, 1 one or more FAIL, 2 argument/IO error.
 """
 
@@ -215,7 +220,7 @@ def count_matrix_rows(entry_lines: list[str]) -> int:
     return rows
 
 
-def check_file(path: Path, rel: str, failures: list[str]) -> int:
+def check_file(path: Path, rel: str, failures: list[str], explicit: bool) -> int:
     try:
         text = path.read_text(encoding="utf-8")
     except OSError as exc:
@@ -260,6 +265,15 @@ def check_file(path: Path, rel: str, failures: list[str]) -> int:
                     f"{where}: '**Assembly.**' is a placeholder — members drift, "  # MUT:placeholder
                     f"assembly is structural"  # MUT:placeholder
                 )  # MUT:placeholder
+
+            threat = field_span(entry_lines, "Threat model")
+            if (explicit if threat is None else is_placeholder(threat)):  # MUT:threat
+                failures.append(  # MUT:threat
+                    f"{where}: no usable '**Threat model.**' — add one line: "  # MUT:threat
+                    f"'**Threat model.** accidental drift' or "  # MUT:threat
+                    f"'**Threat model.** deliberate evasion', then the evasion "  # MUT:threat
+                    f"residuals you accept, by name"  # MUT:threat
+                )  # MUT:threat
 
             rows = count_matrix_rows(entry_lines)
             if rows < MIN_MUTATION_ROWS:  # MUT:matrix
@@ -318,7 +332,7 @@ def main(argv: list[str]) -> int:
     files_with_contract = 0
     for target in targets:
         rel = target.relative_to(root).as_posix() if target.is_absolute() else str(target)
-        n = check_file(target, rel, failures)
+        n = check_file(target, rel, failures, explicit=not sweep)
         if n:
             files_with_contract += 1
         entries_checked += n
