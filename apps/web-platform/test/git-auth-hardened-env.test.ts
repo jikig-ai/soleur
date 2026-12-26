@@ -571,6 +571,22 @@ describe("gitWithInstallationAuth, sealed form", () => {
     expect(calls).toHaveLength(1);
   });
 
+  test("the askpass script is written before the token is requested, and holds none; a store that cannot take it costs no token", async () => {
+    let atMint: string[] = [];
+    mint.mockImplementation(async () => {
+      atMint = askpass();
+      return `ghs_${"a".repeat(40)}`;
+    });
+    await call();
+    expect(atMint).toHaveLength(1);
+    expect(askpass()).toEqual([]);
+    mint.mockClear();
+    rmSync(gitDir, { recursive: true });
+    await expect(call()).rejects.toMatchObject({ code: "ENOENT" });
+    expect(mint).not.toHaveBeenCalled();
+    mkdirSync(gitDir);
+  });
+
   test("when `onStart` refuses, no child is started", async () => {
     const why = new Error("ended");
     await expect(

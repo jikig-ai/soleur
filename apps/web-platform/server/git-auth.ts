@@ -399,9 +399,17 @@ export async function gitWithInstallationAuth(
       ? { gitDir: hardened.gitDir, env: (extra: Record<string, string>) => buildIsolatedGitEnv(hardened, extra) }
       : undefined;
 
-  const token = sealed
-    ? await mintForSealedPush(installationId, sealed.signal)
-    : await generateInstallationToken("customer", installationId);
+  // Sealed: written before the token exists (it holds none), so a directory that cannot be written costs no token.
+  const sealedScriptPath = sealed ? writeAskpassScriptTo(sealed.store.gitDir) : undefined;
+  let token: string;
+  try {
+    token = sealed
+      ? await mintForSealedPush(installationId, sealed.signal)
+      : await generateInstallationToken("customer", installationId);
+  } catch (err) {
+    if (sealedScriptPath !== undefined) cleanupAskpassScript(sealedScriptPath);
+    throw err;
+  }
 
   if (!TOKEN_FORMAT_RE.test(token)) {
     // Log-warn only — NEVER throw. Token format has no documented spec.
@@ -411,7 +419,7 @@ export async function gitWithInstallationAuth(
     );
   }
 
-  const scriptPath = owned ? writeAskpassScriptTo(owned.gitDir) : writeAskpassScript();
+  const scriptPath = sealedScriptPath ?? (owned ? writeAskpassScriptTo(owned.gitDir) : writeAskpassScript());
 
   try {
     const authEnv = {

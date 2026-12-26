@@ -24,9 +24,10 @@ import { hardenReadResult } from "./github-read-sanitize";
 import { SAFE_SEGMENT_RE } from "./resolve-protected-branches";
 import { triggerWorkflow, type RateLimiter, type TriggerOutcome } from "./trigger-workflow";
 import { resolveWorkflowRefCommit } from "./workflow-ref";
-import { pushBranch } from "./push-branch";
+import { pushBranch, type ApprovedPushContext } from "./push-branch";
 import {
   APPROVAL_ABORTED_SPENT_DENY,
+  APPROVED_COMMIT_UNAVAILABLE_MESSAGE,
   checkGrant,
   grantRefusalResponse,
   reportGrantRefused,
@@ -63,30 +64,49 @@ interface BuildGithubToolsOpts {
   sessionSignal: AbortSignal;
 }
 
-/**
- * Options of the exported push builder (#11636). Everything but `branch`/`force` is CLOSED OVER here, never model input.
- * `grants` is REQUIRED (a forgotten wiring is a compile error) and `requireGrant` is a REQUIRED boolean: the cc dispatcher
- * passes `true`, so a call that reaches the handler without a gate-written grant is refused even when the sticky
- * `enforcing` bit never turned on; the legacy runner (`buildGithubTools`) passes `false` and keeps its legacy parity.
- */
-export interface BuildGithubPushBranchToolOpts {
+/** What both forms of the exported push builder need. Everything but `branch`/`force` is CLOSED OVER here, never model input. */
+interface PushBranchToolBase {
   installationId: number;
   owner: string;
   repo: string;
   defaultBranch: string;
   workspacePath: string;
   readonly grants: ExecutionGrants;
-  requireGrant: boolean;
 }
 
 /**
- * Appended (strict cc path only) to a push failure that happened AFTER the Owner's approval was consumed. Used by the push tool's
+ * The cc push (#11636): a call that reaches the handler without a gate-written grant is refused even when the sticky `enforcing` bit
+ * never turned on, and the push runs from a private copy (#14597), which needs to know whose run it is and how to read the
+ * repository connection again.
+ */
+export interface ApprovedPushToolOpts extends PushBranchToolBase, ApprovedPushContext {
+  requireGrant: true;
+}
+
+/** The legacy runner (`buildGithubTools`): today's behaviour, and none of the approved push's fields. */
+export interface LegacyPushToolOpts extends PushBranchToolBase {
+  requireGrant: false;
+  userId?: never;
+  conversationId?: never;
+  workspaceId?: never;
+  checkRepo?: never;
+}
+
+/** `requireGrant` is REQUIRED and selects the form: a forgotten wiring is a compile error. */
+export type BuildGithubPushBranchToolOpts = ApprovedPushToolOpts | LegacyPushToolOpts;
+
+/**
+ * Appended (strict cc path only) to a push failure that happened after the push child had STARTED. Used by the push tool's
  * error path alone. Static: no input, path or git output. Without it the model retries the identical call, which opens a fresh
  * Owner approval for nothing. Worded "may or may not have been pushed": a timeout or a killed child can fail the call after the
  * remote already accepted the ref, and the model has no tool to read a remote branch, so the user is the one asked to check.
  */
 export const PUSH_FAILED_APPROVAL_SPENT =
   "The Owner's approval for this push is spent. A retry needs a new Owner approval. The branch may or may not have been pushed: tell the user the push failed and why, and ask them to check the remote branch before you ask for a new approval.";
+
+/** Appended (strict cc path only) to every failure before the push child started. Static, like the one above. */
+export const PUSH_NOT_STARTED_APPROVAL_SPENT =
+  "Nothing was pushed. The Owner's approval for this push is spent, although the card still says this was released to you. Tell the user both in plain words. Another push needs a new approval.";
 
 /** The soleur_platform FQN of the approval-gated push tool (the gate, the tier map and the cc registrar key on it). */
 export const GITHUB_PUSH_BRANCH_TOOL_FQN = GITHUB_PUSH_BRANCH_TOOL;
@@ -144,6 +164,18 @@ async function wrapToolHandler<T>(
 const wrapGithubRead = <T>(errorPrefix: string, fn: () => Promise<T>): Promise<ToolTextResponse> =>
   wrapToolHandler(errorPrefix, fn, true, "github");
 
+/** What the handler reads from an `ApprovedPushEndedError` (matched by name, like the other two errors of `push-branch.ts`). */
+interface EndedPush {
+  readonly endedBy: string;
+  readonly phase: string;
+  readonly closeReason?: string;
+}
+
+/** Exactly the fields of the context: the other options never reach `pushBranch` twice. */
+function approvedContext({ userId, conversationId, workspaceId, checkRepo }: ApprovedPushToolOpts): ApprovedPushContext {
+  return { userId, conversationId, workspaceId, checkRepo };
+}
+
 /**
  * The approval-gated `github_push_branch` tool (#1929, #4672, #11636). Exported so the cc dispatcher can register exactly this
  * tool (through `cc-github-push.ts`) without taking the rest of the GitHub family. `buildGithubTools` builds it with
@@ -177,6 +209,8 @@ export function buildGithubPushBranchTool(opts: BuildGithubPushBranchToolOpts): 
         return grantRefusalResponse("commit_mismatch");
       }
       let commitUnavailable = false;
+      let notStarted = false;
+      let ended: EndedPush | undefined;
       const result = await wrapToolHandler("Error pushing branch", async () => {
         try {
           const pushed = await pushBranch({
@@ -189,26 +223,42 @@ export function buildGithubPushBranchTool(opts: BuildGithubPushBranchToolOpts): 
             defaultBranch,
             // The exact commit the Owner approved (not whatever HEAD is now); undefined on the legacy path.
             commitSha: grant.kind === "granted" ? grant.binding.headSha : undefined,
-            // The strict (cc) builder pushes in the hardened form; the legacy runner's call is unchanged (key absent).
-            ...(requireGrant ? { hardened: true as const } : {}),
+            // The strict (cc) builder pushes from the private copy; the legacy runner's call is unchanged (key absent).
+            ...(opts.requireGrant ? { approved: approvedContext(opts) } : {}),
           });
           // With a grant the result names the commit that landed (the one the Owner approved), so the model reports THAT commit
           // and not whatever HEAD is by now; without one (the legacy path) the shape is unchanged.
           return grant.kind === "granted" ? { ...pushed, commit: grant.binding.headSha } : pushed;
         } catch (err) {
           // By name, not instanceof: the class lives in push-branch.ts and a module double of it must not break the refusal.
-          if (err instanceof Error && err.name === "ApprovedCommitUnavailableError") commitUnavailable = true;
+          const name = err instanceof Error ? err.name : "";
+          if (name === "ApprovedCommitUnavailableError") commitUnavailable = true;
+          if (name === "ApprovedPushNotStartedError") notStarted = true;
+          if (name === "ApprovedPushEndedError") ended = err as EndedPush;
           throw err;
         }
       }, /* pretty */ false);
+      if (ended) {
+        // Stop, a session end, an erasure, ...: the same answer as an abort in the gate, and the one event that names the cause.
+        const { endedBy, phase, closeReason } = ended;
+        reportApprovalOp("consumedAborted", null, {
+          toolName,
+          workspaceId: opts.workspaceId,
+          extra: { path: "handler", ended_by: endedBy, phase, ...(closeReason ? { close_reason: closeReason } : {}) },
+        });
+        return errorText(APPROVAL_ABORTED_SPENT_DENY);
+      }
       if (commitUnavailable) {
         reportGrantRefused(toolName, "commit_unavailable");
-        return grantRefusalResponse("commit_unavailable");
+        return requireGrant
+          ? grantRefusalResponse("commit_unavailable", `${APPROVED_COMMIT_UNAVAILABLE_MESSAGE} ${PUSH_NOT_STARTED_APPROVAL_SPENT}`)
+          : grantRefusalResponse("commit_unavailable");
       }
-      // The approval was consumed before the handler ran: say so on a failure, strict (cc) path only.
+      // The approval was consumed before the handler ran: say so on a failure, strict (cc) path only. An error that does not say the
+      // push had not started gets the careful ending.
       if (requireGrant && result.isError) {
         const original = result.content.find((b) => b.type === "text")?.text ?? "";
-        return { ...result, content: [{ type: "text", text: `${original}\n${PUSH_FAILED_APPROVAL_SPENT}` }] };
+        return { ...result, content: [{ type: "text", text: `${original}\n${notStarted ? PUSH_NOT_STARTED_APPROVAL_SPENT : PUSH_FAILED_APPROVAL_SPENT}` }] };
       }
       return result;
     },

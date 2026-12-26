@@ -1,184 +1,157 @@
 /**
- * #11636 / ADR-309 9b: `pushBranch` with `hardened: true` (the cc push), flow level. Real git and real temp repositories; the
- * git children are observed at the `execFileSync` seam (delegating to the real one), the credential wrapper is replaced by a
- * recorder, and the real isolated-directory creator runs against a private HOME. The real-transport properties (hostile
- * config vectors, shallow, alternates) are in push-branch-isolated-real-git.test.ts.
+ * #14597 / ADR-309 9b: the approved cc push (`pushBranch` with `approved`), flow level. The credential wrapper is replaced by a
+ * recorder that marks the push as started like the real one. The private store is the real one, made from a real repository, unless a
+ * test replaces it (`h.prepare`) to end the preparation in a chosen way. The real transport and the content properties are in
+ * approved-push-store-real-git.test.ts.
  */
-import { describe, test, expect, vi, beforeEach, afterEach } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { execFileSync as realExec } from "node:child_process";
-import {
-  existsSync,
-  readFileSync,
-  mkdtempSync,
-  mkdirSync,
-  readdirSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
-import { join, sep } from "node:path";
+import { existsSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { gitFixtureEnv } from "../../../plugins/soleur/test/lib/git-fixture-env";
+import { HAS_PROC_FD, makeApprovedPushFixture, type ApprovedPushFixture } from "./helpers/approved-push-fixture";
 
-type Rec = { args: string[]; opts: { cwd?: string; env?: NodeJS.ProcessEnv; timeout?: number } };
+type Sealed = { store: { gitDir: string; commitSha: string }; signal: AbortSignal; onStart: () => void };
+type AuthCall = { args: string[]; id: number; opts: { sealed?: Sealed; cwd?: string; timeout?: number } };
+type Report = [
+  unknown,
+  { feature: string; op: string; message?: string; tags?: Record<string, string>; extra?: Record<string, unknown>; fingerprint?: string[] },
+];
 const h = vi.hoisted(() => ({
-  execCalls: [] as unknown[],
-  syncCalls: [] as string[][],
-  authCalls: [] as Array<{ args: string[]; id: number; opts: { hardened?: { gitDir: string; alternateObjectDirectory: string }; cwd?: string; timeout?: number } }>,
-  authImpl: null as null | (() => Promise<Buffer>),
-  reports: [] as Array<[unknown, { feature: string; op: string; message?: string; tags?: Record<string, string>; extra?: Record<string, unknown> }]>,
-  disposeThrows: false,
-  disposeCode: undefined as string | undefined,
-  handles: [] as string[],
-  /** Fault injection for the async commit check: the callback receives this error instead of running git. */
-  execFileFault: null as null | Record<string, unknown>,
-  /** Makes the async commit check throw SYNCHRONOUSLY (a bad argument or env value), before any callback exists. */
-  execFileThrows: false,
-  /** Test seam passed to the real creator (the object-walk entry cap). */
-  limits: {} as { objectWalkEntryCap?: number },
-  /** Makes the creator refuse with this reason (to exercise a reason push-branch does not know). */
-  creatorThrows: null as null | string,
+  execCalls: [] as Array<{ args: string[]; opts: { cwd?: string; env?: NodeJS.ProcessEnv; timeout?: number } }>,
+  authCalls: [] as unknown[],
+  /** Runs before the push counts as started (the token request). */
+  mintImpl: null as null | ((signal: AbortSignal) => Promise<void>),
+  /** Runs after the push has started. */
+  authImpl: null as null | (() => Promise<unknown>),
+  reports: [] as unknown[],
+  prepare: null as null | ((run: unknown) => Promise<unknown>),
+  removeFault: null as null | Record<string, unknown>,
+  removed: 0,
+  logInfo: vi.fn(),
 }));
 
 vi.mock("child_process", async () => {
   const actual = await vi.importActual<typeof import("child_process")>("child_process");
   return {
     ...actual,
-    execFileSync: (cmd: string, args: string[], opts: Rec["opts"]) => {
+    execFileSync: (cmd: string, args: string[], opts: (typeof h.execCalls)[number]["opts"]) => {
       h.execCalls.push({ args, opts });
-      h.syncCalls.push(args);
       return actual.execFileSync(cmd, args, { ...opts, env: opts.env ?? gitFixtureEnv(opts.cwd ?? "/") });
-    },
-    // The hardened commit check is async: observed here the same way (recorded, then delegated to the real execFile).
-    execFile: (cmd: string, args: string[], opts: Rec["opts"], cb: (err: unknown) => void) => {
-      h.execCalls.push({ args, opts });
-      if (h.execFileThrows) throw new TypeError("synchronous execFile failure");
-      if (h.execFileFault) {
-        const fault = h.execFileFault;
-        queueMicrotask(() => cb(Object.assign(new Error("Command failed"), fault)));
-        return undefined;
-      }
-      return actual.execFile(cmd, args, { ...opts, env: opts.env ?? gitFixtureEnv(opts.cwd ?? "/") }, cb as never);
     },
   };
 });
-vi.mock("../server/git-auth", () => ({
-  gitWithInstallationAuth: async (args: string[], id: number, opts: (typeof h.authCalls)[number]["opts"]) => {
+vi.mock("../server/github-app", () => ({ generateInstallationToken: vi.fn() }));
+vi.mock("../server/git-auth", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../server/git-auth")>()),
+  gitWithInstallationAuth: async (args: string[], id: number, opts: AuthCall["opts"]) => {
     h.authCalls.push({ args, id, opts });
-    if (h.authImpl) return h.authImpl();
-    return Buffer.from("");
+    if (opts.sealed) {
+      if (h.mintImpl) await h.mintImpl(opts.sealed.signal);
+      opts.sealed.onStart();
+    }
+    return h.authImpl ? h.authImpl() : Buffer.from("");
   },
 }));
-vi.mock("../server/logger", () => ({ createChildLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }) }));
+vi.mock("../server/logger", () => ({ createChildLogger: () => ({ info: h.logInfo, warn: vi.fn(), error: vi.fn() }) }));
 vi.mock("../server/observability", () => ({
-  reportSilentFallback: (err: unknown, o: { feature: string; op: string; extra?: Record<string, unknown> }) => {
-    h.reports.push([err, o]);
-  },
+  reportSilentFallback: (...a: unknown[]) => h.reports.push(a),
   warnSilentFallback: vi.fn(),
 }));
-vi.mock("../server/git-isolated-push-dir", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../server/git-isolated-push-dir")>();
+vi.mock("../server/approved-push-store", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../server/approved-push-store")>();
   return {
     ...actual,
-    createIsolatedPushDir: (ws: string) => {
-      if (h.creatorThrows) throw new actual.IsolatedPushDirRefusal(h.creatorThrows as never);
-      const real = actual.createIsolatedPushDir(ws, h.limits);
-      h.handles.push(real.gitDir);
-      if (!h.disposeThrows) return real;
-      return Object.assign(Object.create(Object.getPrototypeOf(real)), real, {
-        dispose: () => {
-          real.dispose();
-          throw Object.assign(new Error(`EBUSY at ${real.gitDir}`), h.disposeCode ? { code: h.disposeCode } : {});
-        },
-      });
+    prepareApprovedPushStore: (...a: Parameters<typeof actual.prepareApprovedPushStore>) =>
+      h.prepare ? h.prepare(a[0]) : actual.prepareApprovedPushStore(...a),
+    removeApprovedPushRunDir: async (run: Parameters<typeof actual.removeApprovedPushRunDir>[0]) => {
+      h.removed++;
+      await actual.removeApprovedPushRunDir(run);
+      if (h.removeFault) throw Object.assign(new Error("cannot remove /secret/path"), h.removeFault);
     },
   };
 });
 
+import {
+  ApprovedPushRefusal,
+  __resetApprovedPushRunsForTests,
+  beginApprovedPushRun,
+  beginApprovedPushShutdown,
+  endApprovedPushRuns,
+  liveApprovedPushRuns,
+  type ApprovedPushRun,
+} from "../server/approved-push-runs";
+import { PushMintError } from "../server/git-auth";
 import { ApprovedCommitUnavailableError, pushBranch } from "../server/push-branch";
-import { GIT_HARDENING_ARGS } from "../server/inngest/functions/_git-hardening";
-import { HARDENED_GIT_ARGS } from "../server/git-hardened-env";
-import { callSites } from "./approval/source-scan";
 
 const git = (cwd: string, ...args: string[]): string =>
   realExec("git", args, { cwd, stdio: "pipe", encoding: "utf8", env: gitFixtureEnv(cwd) }).trim();
+const authCalls = () => h.authCalls as AuthCall[];
+const reports = () => h.reports as Report[];
 
-const STATIC_PLAIN = "Workspace git directory is not a plain repository directory";
-const PREPARE_FAILED = "Push could not be prepared (server-side setup problem)";
-const TOO_LARGE =
-  "Push could not be prepared: the workspace repository has too many object entries to push from; run git gc in the workspace";
-
-/** The exact shape of one hardened-push report: its own static message, the closed enum as a tag AND in extra, no Error object. */
-const REFUSED_MESSAGE = "cc-push: the hardened push was refused before it ran; nothing was pushed";
-const refusedReport = (reason: string) => [
+const REFUSED_MESSAGE = "cc-push: the approved push was refused before it ran; nothing was pushed";
+/** The exact shape of one refusal report: its own static message, closed facts as tags AND in extra, its own Sentry issue, no Error. */
+const refusedReport = (reason: string, more: { stage?: string; detail?: string } = {}): Report => [
   null,
-  { feature: "cc-push", op: "isolated-dir-refused", message: REFUSED_MESSAGE, tags: { reason }, extra: { reason } },
+  {
+    feature: "cc-push",
+    op: "isolated-dir-refused",
+    message: REFUSED_MESSAGE,
+    tags: { reason, ...(more.stage ? { stage: more.stage } : {}) },
+    extra: { reason, ...more },
+    fingerprint: ["cc-push", "isolated-dir-refused", reason, more.stage ?? "none"],
+  },
 ];
-const DISPOSE_MESSAGE = "cc-push: the isolated push directory could not be removed";
-const failedReport = (cls: string) => [
+const failedReport = (cls: string, cause?: string): Report => [
   null,
   {
     feature: "cc-push",
     op: "push-failed-after-consume",
-    message: "cc-push: the hardened push failed after the Owner's approval was consumed",
+    message: "cc-push: the approved push failed after the Owner's approval was consumed",
     tags: { class: cls },
-    extra: { class: cls },
+    extra: { class: cls, ...(cause ? { cause } : {}) },
+    fingerprint: ["cc-push", "push-failed-after-consume", cls],
   },
 ];
 
-describe("pushBranch hardened", () => {
-  let root: string;
+describe.skipIf(!HAS_PROC_FD)("pushBranch, approved form", () => {
+  let fx: ApprovedPushFixture;
   let work: string;
-  let home: string;
   let sha: string;
-  const savedEnv: Record<string, string | undefined> = {};
-  const savedGitConfigEnv: Record<string, string | undefined> = {};
+  let checkRepo: ReturnType<typeof vi.fn>;
+  let lines: string[];
+  const ids = () => ({ userId: "user-1", conversationId: "conv-1", workspaceId: fx.workspaceId });
 
-  const opts = (extra: Record<string, unknown> = {}) => ({
-    installationId: 1,
-    owner: "o",
-    repo: "r",
-    workspacePath: work,
-    branch: "feat-x",
-    force: false,
-    ...extra,
-  });
-  const hardenedOpts = (extra: Record<string, unknown> = {}) => opts({ commitSha: sha, hardened: true, ...extra });
-  const leftovers = (): string[] => {
-    const r = join(home, ".soleur-push");
-    return existsSync(r) ? readdirSync(r) : [];
-  };
-  const refusalReports = () => h.reports.filter(([, o]) => o.op === "isolated-dir-refused");
+  const opts = (extra: Record<string, unknown> = {}) =>
+    ({ installationId: 1, owner: "o", repo: "r", workspacePath: work, branch: "feat-x", force: false, ...extra }) as Parameters<
+      typeof pushBranch
+    >[0];
+  const hardenedOpts = (extra: Record<string, unknown> = {}) => opts({ commitSha: sha, approved: { ...ids(), checkRepo }, ...extra });
+  const caught = async (extra: Record<string, unknown> = {}): Promise<Error> =>
+    pushBranch(hardenedOpts(extra)).then(
+      () => {
+        throw new Error("the push did not fail");
+      },
+      (e: unknown) => e as Error,
+    );
+  /** A store the recorder accepts, for tests that are not about its content. */
+  const quickStore = async () => ({ gitDir: "/x/push.git", commitSha: sha });
 
   beforeEach(() => {
-    for (const k of Object.keys(process.env)) {
-      if (k === "GIT_CONFIG_COUNT" || k === "GIT_CONFIG_PARAMETERS" || /^GIT_CONFIG_(KEY|VALUE)_\d+$/.test(k)) {
-        savedGitConfigEnv[k] = process.env[k];
-        delete process.env[k];
-      }
-    }
-    for (const k of ["HOME", "TMPDIR", "SOLEUR_TEST_SECRET_CANARY"]) savedEnv[k] = process.env[k];
+    __resetApprovedPushRunsForTests();
     h.execCalls.length = 0;
     h.authCalls.length = 0;
     h.reports.length = 0;
-    h.handles.length = 0;
+    h.mintImpl = null;
     h.authImpl = null;
-    h.disposeThrows = false;
-    h.disposeCode = undefined;
-    h.execFileFault = null;
-    h.execFileThrows = false;
-    h.limits = {};
-    h.creatorThrows = null;
-    root = realpathSync(mkdtempSync(join(tmpdir(), "push-hard-")));
-    home = join(root, "home");
-    mkdirSync(home);
-    mkdirSync(join(root, "tmp"));
-    process.env.HOME = home;
-    process.env.TMPDIR = join(root, "tmp");
-    work = join(root, "work");
-    realExec("git", ["init", "-q", "-b", "main", work], { env: gitFixtureEnv(root) });
+    h.prepare = null;
+    h.removeFault = null;
+    h.removed = 0;
+    h.logInfo.mockClear();
+    checkRepo = vi.fn(async () => ({ verdict: "current" }));
+    fx = makeApprovedPushFixture();
+    work = fx.ws;
+    realExec("git", ["init", "-q", "-b", "main", work], { env: gitFixtureEnv(fx.base) });
     git(work, "config", "user.name", "t");
     git(work, "config", "user.email", "t@example.invalid");
     git(work, "config", "commit.gpgsign", "false");
@@ -186,493 +159,439 @@ describe("pushBranch hardened", () => {
     git(work, "add", ".");
     git(work, "commit", "-q", "-m", "A");
     sha = git(work, "rev-parse", "HEAD");
-    h.execCalls.length = 0;
+    h.execCalls.length = 0; // the fixture's own git calls go through the same mock
+    lines = [];
+    vi.spyOn(process.stdout, "write").mockImplementation(((chunk: unknown) => {
+      if (String(chunk).startsWith("approved_push")) lines.push(String(chunk));
+      return true;
+    }) as never);
   });
-
   afterEach(() => {
-    rmSync(root, { recursive: true, force: true });
-    for (const [k, v] of Object.entries(savedEnv)) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
-    for (const [k, v] of Object.entries(savedGitConfigEnv)) {
-      if (v !== undefined) process.env[k] = v;
-      delete savedGitConfigEnv[k];
-    }
+    vi.useRealTimers();
+    vi.mocked(process.stdout.write).mockRestore();
+    expect(liveApprovedPushRuns()).toEqual([]); // every run gave everything back
+    fx.cleanup();
   });
 
   describe("the flow", () => {
-    test("pushes <sha>:refs/heads/<branch> from the isolated directory (no cwd), after ONE commit check in that directory and NO git config call", async () => {
-      process.env.SOLEUR_TEST_SECRET_CANARY = "canary-value";
-      await pushBranch(hardenedOpts());
-      expect(h.authCalls).toHaveLength(1);
-      const call = h.authCalls[0];
+    test("pushes the handle's commit from the private store with the run's signal, and reads the connection before the token", async () => {
+      const order: string[] = [];
+      checkRepo.mockImplementation(async () => {
+        order.push("repo");
+        return { verdict: "current" };
+      });
+      h.mintImpl = async () => void order.push("mint");
+      await expect(pushBranch(hardenedOpts())).resolves.toEqual({ branch: "feat-x", pushed: true });
+      expect(order).toEqual(["repo", "mint"]);
+      expect(authCalls()).toHaveLength(1);
+      const [call] = authCalls();
       expect(call.args).toEqual(["push", "https://github.com/o/r.git", `${sha}:refs/heads/feat-x`]);
-      expect(Object.keys(call.opts).sort()).toEqual(["hardened", "timeout"]);
+      expect(Object.keys(call.opts).sort()).toEqual(["sealed", "timeout"]);
       expect(call.opts.timeout).toBe(120_000);
-      const dir = call.opts.hardened as { gitDir: string; alternateObjectDirectory: string };
-      expect(dir.alternateObjectDirectory).toBe(join(work, ".git", "objects"));
-      expect(dir.gitDir.startsWith(`${home}${sep}.soleur-push${sep}run-`)).toBe(true);
-
-      const calls = h.execCalls as Rec[];
-      expect(calls.map((c) => c.args.filter((a) => ["rev-parse", "cat-file", "config"].includes(a)))).toEqual([["rev-parse"]]);
-      const c = calls[0];
-      expect(c.args.slice(0, GIT_HARDENING_ARGS.length)).toEqual([...GIT_HARDENING_ARGS]);
-      expect(c.args.slice(0, HARDENED_GIT_ARGS.length)).toEqual([...HARDENED_GIT_ARGS]);
-      expect(c.args.slice(-4)).toEqual(["rev-parse", "--verify", "--quiet", `${sha}^{commit}`]);
-      expect(c.opts.cwd).toBe(dir.gitDir);
-      expect(c.opts.timeout).toBe(10_000);
-      const env = c.opts.env as NodeJS.ProcessEnv;
-      expect(env.SOLEUR_TEST_SECRET_CANARY).toBeUndefined();
-      expect(env.GIT_DIR).toBe(dir.gitDir);
-      expect(env.GIT_ALTERNATE_OBJECT_DIRECTORIES).toBe(join(work, ".git", "objects"));
-      expect(env.HOME).toBe(dir.gitDir);
-      expect(env.GIT_ALLOW_PROTOCOL).toBe("https");
-      expect(env.GIT_CONFIG_GLOBAL).toBe("/dev/null");
-      expect(env.GIT_CONFIG_SYSTEM).toBe("/dev/null");
-      expect(env.GIT_NO_REPLACE_OBJECTS).toBe("1");
-      expect(env.GIT_COMMON_DIR).toBeUndefined();
+      expect(call.opts.sealed?.store.commitSha).toBe(sha);
+      expect(call.opts.sealed?.store.gitDir.startsWith(join(fx.worktreeRoot, ".soleur-push", `run-${fx.workspaceId}-`))).toBe(true);
+      expect(call.opts.sealed?.store.gitDir.endsWith("/push.git")).toBe(true);
+      expect(call.opts.sealed?.signal).toBeInstanceOf(AbortSignal);
+      expect(h.execCalls).toEqual([]); // no synchronous git child in the workspace
       expect(h.reports).toEqual([]);
+      expect(fx.runDirs()).toEqual([]);
     });
 
-    test("the commit check is ASYNC (the event loop is not blocked): the hardened path runs no execFileSync at all", async () => {
-      h.syncCalls.length = 0;
-      await pushBranch(hardenedOpts());
-      expect(h.syncCalls).toEqual([]);
-      expect((h.execCalls as Rec[]).filter((c) => c.args.includes("rev-parse"))).toHaveLength(1);
-    });
-
-    test("EVERY git child of a hardened push runs from the isolated directory, never with the workspace as cwd or GIT_DIR", async () => {
-      await pushBranch(hardenedOpts());
-      const dir = h.authCalls[0].opts.hardened as { gitDir: string };
-      for (const c of h.execCalls as Rec[]) {
-        expect(c.opts.cwd).toBe(dir.gitDir);
-        expect(c.opts.cwd).not.toBe(work);
-        expect(c.opts.env?.GIT_DIR).toBe(dir.gitDir);
-        expect(c.opts.env?.GIT_DIR).not.toBe(join(work, ".git"));
-      }
-      expect(h.authCalls[0].opts.cwd).toBeUndefined();
-    });
-
-    test("the pinned sha is pushed, not whatever HEAD became after the approval", async () => {
+    test("the approved commit is pushed, not whatever HEAD became after the approval", async () => {
       writeFileSync(join(work, "b.txt"), "b\n");
       git(work, "add", ".");
       git(work, "commit", "-q", "-m", "B");
       expect(git(work, "rev-parse", "HEAD")).not.toBe(sha);
       await pushBranch(hardenedOpts());
-      expect(h.authCalls[0].args[2]).toBe(`${sha}:refs/heads/feat-x`);
+      expect(authCalls()[0].args[2]).toBe(`${sha}:refs/heads/feat-x`);
     });
 
-    test("force-push, a protected branch and a bad branch name are refused before any directory exists", async () => {
-      await expect(pushBranch(hardenedOpts({ force: true }))).rejects.toThrow(/Force-push/);
-      await expect(pushBranch(hardenedOpts({ branch: "main" }))).rejects.toThrow(/protected/);
-      await expect(pushBranch(hardenedOpts({ branch: "a..b" }))).rejects.toThrow();
-      expect(leftovers()).toEqual([]);
-      expect(h.authCalls).toHaveLength(0);
+    test("the push names the commit of the handle, not the one that was asked for", async () => {
+      const checked = "d".repeat(40);
+      h.prepare = async () => ({ gitDir: "/x/push.git", commitSha: checked });
+      await pushBranch(hardenedOpts());
+      expect(authCalls()[0].args[2]).toBe(`${checked}:refs/heads/feat-x`);
     });
 
-    test("legacy (field unset): the original three git calls, no env/timeout option, and the push options carry no hardened key", async () => {
+    test.each([
+      ["force-push", { force: true }, /Force-push/],
+      ["a protected branch", { branch: "main" }, /protected/],
+      ["a bad branch name", { branch: "a..b" }, /./],
+    ])("%s is refused before a run exists, as 'not started'", async (_n, extra, text) => {
+      const err = await caught(extra);
+      expect(err.name).toBe("ApprovedPushNotStartedError");
+      expect(err.message).toMatch(text);
+      expect(h.removed).toBe(0);
+      expect(authCalls()).toHaveLength(0);
+      expect(h.reports).toEqual([]);
+      expect(lines).toEqual(["approved_push_started {}\n", "approved_push outcome=refused reason=input_invalid {}\n"]);
+    });
+
+    test("a present `approved` key without a value is refused, never the legacy push", async () => {
+      await expect(pushBranch(opts({ approved: undefined }))).rejects.toThrow(/context is undefined/);
+      expect(authCalls()).toHaveLength(0);
+      expect(h.execCalls).toEqual([]);
+    });
+
+    test("legacy (field unset): the original three git calls, no env/timeout option, and no sealed key", async () => {
       await pushBranch(opts({ commitSha: sha }));
-      const calls = h.execCalls as Rec[];
-      expect(calls.map((c) => c.args)).toEqual([
+      expect(h.execCalls.map((c) => c.args)).toEqual([
         ["cat-file", "-e", `${sha}^{commit}`],
         ["config", "user.name", "Soleur Agent"],
         ["config", "user.email", "agent@soleur.ai"],
       ]);
-      for (const c of calls) {
+      for (const c of h.execCalls) {
         expect("env" in c.opts).toBe(false);
         expect("timeout" in c.opts).toBe(false);
         expect(c.opts.cwd).toBe(work);
       }
-      expect(h.authCalls[0].opts).toStrictEqual({ cwd: work, timeout: 120_000 });
-      expect(leftovers()).toEqual([]);
+      expect(authCalls()[0].opts).toStrictEqual({ cwd: work, timeout: 120_000 });
       expect(h.reports).toEqual([]);
+      expect(lines).toEqual([]);
     });
 
-    test("the legacy path does NOT run any isolated-directory check (a .git file still reaches the push)", async () => {
+    test("the legacy path does NOT run any check of the workspace git directory (a .git file still reaches the push)", async () => {
       rmSync(join(work, ".git"), { recursive: true });
       writeFileSync(join(work, ".git"), "gitdir: /nonexistent\n");
       await pushBranch(opts());
-      expect(h.authCalls).toHaveLength(1);
+      expect(authCalls()).toHaveLength(1);
     });
   });
 
-  describe("workspace tamper refusals (typed, static text, nothing pushed, nothing left behind, reported with a closed reason)", () => {
-    /** Refused as the typed static refusal, with exactly one report carrying only the closed reason. */
-    async function expectRefused(reason: string): Promise<void> {
-      const p = pushBranch(hardenedOpts());
-      await expect(p).rejects.toMatchObject({ name: "ApprovedCommitUnavailableError" });
-      await expect(pushBranch(hardenedOpts())).rejects.toThrow(new RegExp(`^${STATIC_PLAIN}$`));
-      expect(h.authCalls).toHaveLength(0);
-      expect(h.execCalls).toHaveLength(0);
-      expect(leftovers()).toEqual([]);
-      const reports = refusalReports();
-      expect(reports).toHaveLength(2);
-      for (const [err, o] of reports) {
-        expect(err).toBeNull(); // the Error object is never passed (#8629 class)
-        expect([err, o]).toEqual(refusedReport(reason));
-        expect(JSON.stringify(o)).not.toContain(root);
-        expect(JSON.stringify(o)).not.toContain(sha);
-      }
+  describe("a workspace that is not usable (terminal refusal, nothing pushed, nothing left behind, one report)", () => {
+    async function expectUnavailable(reason: string, extra: Record<string, unknown> = {}): Promise<void> {
+      const err = await caught(extra);
+      expect(err).toBeInstanceOf(ApprovedCommitUnavailableError);
+      expect(err.message).toBe("The approved commit is not available");
+      expect(authCalls()).toHaveLength(0);
+      expect(checkRepo).not.toHaveBeenCalled();
+      expect(fx.runDirs() ?? []).toEqual([]);
+      expect(reports()).toHaveLength(1);
+      expect(reports()[0][0]).toBeNull();
+      expect(reports()[0][1]).toMatchObject({ tags: { reason }, fingerprint: ["cc-push", "isolated-dir-refused", reason, "none"] });
+      expect(JSON.stringify(reports())).not.toContain(fx.base);
+      expect(JSON.stringify(reports())).not.toContain(sha);
+      expect(lines[1]).toMatch(new RegExp(`^approved_push outcome=refused reason=${reason} `));
     }
 
-    test("when .git is a FILE", async () => {
+    test(".git is a file", async () => {
       rmSync(join(work, ".git"), { recursive: true });
-      writeFileSync(join(work, ".git"), `gitdir: ${join(root, "elsewhere")}\n`);
-      await expectRefused("git_dir_not_plain");
+      writeFileSync(join(work, ".git"), "gitdir: /elsewhere\n");
+      await expectUnavailable("git_dir_not_plain");
     });
-
-    test("when .git is a SYMLINK to a real repository that CONTAINS the approved commit (so only the check, not a missing commit, can refuse)", async () => {
-      const real = join(root, "real-git");
+    test(".git is a link to a real repository that contains the approved commit", async () => {
+      const real = join(fx.base, "real-git");
       renameSync(join(work, ".git"), real);
-      expect(git(work, "--git-dir", real, "cat-file", "-t", sha)).toBe("commit");
-      h.execCalls.length = 0;
       symlinkSync(real, join(work, ".git"));
-      await expectRefused("git_dir_not_plain");
+      await expectUnavailable("git_dir_not_plain");
     });
-
-    test("when .git is missing", async () => {
-      rmSync(join(work, ".git"), { recursive: true });
-      await expectRefused("git_dir_not_plain");
+    test(".git/objects is a link to a complete copy", async () => {
+      renameSync(join(work, ".git", "objects"), join(fx.base, "aside"));
+      symlinkSync(join(fx.base, "aside"), join(work, ".git", "objects"));
+      await expectUnavailable("object_store_redirect");
     });
-
-    test("when .git/objects is a symlink to a complete copy", async () => {
-      const aside = join(root, "aside-objects");
-      renameSync(join(work, ".git", "objects"), aside);
-      symlinkSync(aside, join(work, ".git", "objects"));
-      await expectRefused("object_store_redirect");
-    });
-
-    test("when .git/objects/pack is a symlink to a complete copy", async () => {
-      git(work, "gc", "-q");
-      h.execCalls.length = 0; // the fixture's own git calls are not the code under test
-      const aside = join(root, "aside-pack");
-      renameSync(join(work, ".git", "objects", "pack"), aside);
-      symlinkSync(aside, join(work, ".git", "objects", "pack"));
-      await expectRefused("object_store_redirect");
-    });
-
-    test("when a loose-object fan-out directory .git/objects/<2hex> is a symlink to a complete copy", async () => {
-      const fan = sha.slice(0, 2);
-      const aside = join(root, "aside-fan");
-      renameSync(join(work, ".git", "objects", fan), aside);
-      symlinkSync(aside, join(work, ".git", "objects", fan));
-      await expectRefused("object_store_redirect");
-    });
-
-    test.each(["alternates", "http-alternates"])("when .git/objects/info/%s exists", async (name) => {
-      mkdirSync(join(work, ".git", "objects", "info"), { recursive: true });
-      writeFileSync(join(work, ".git", "objects", "info", name), `${join(root, "other")}\n`);
-      await expectRefused("object_store_redirect");
-    });
-
-    test("when .git/shallow is not a list of 40-hex ids", async () => {
+    test(".git/shallow is not a list of commit ids", async () => {
       writeFileSync(join(work, ".git", "shallow"), "not-a-sha\n");
-      await expectRefused("shallow_invalid");
+      await expectUnavailable("shallow_invalid");
     });
-
-    test("when the workspace path contains ':'", async () => {
-      const colon = join(root, "a:b");
-      renameSync(work, colon);
-      work = colon;
-      await expectRefused("alternate_path_unsafe");
+    test("the commit is not in the store", () => expectUnavailable("commit_absent", { commitSha: "e".repeat(40) }));
+    test("a tag object is not the approved commit", async () => {
+      git(work, "tag", "-a", "-m", "m", "t1");
+      await expectUnavailable("commit_absent", { commitSha: git(work, "rev-parse", "refs/tags/t1") });
     });
-  });
-
-  describe("documented behaviour change: entries the 9a pre-flight refused are now ignored, because nothing reads them", () => {
-    const planters: Array<[string, () => void]> = [
-      ["config (symlink)", () => symlinkAside("config")],
-      ["HEAD (symlink)", () => symlinkAside("HEAD")],
-      ["hooks (symlink)", () => symlinkAside("hooks")],
-      ["info (symlink)", () => symlinkAside("info")],
-      ["index (symlink)", () => symlinkAside("index")],
-      ["refs (symlink)", () => symlinkAside("refs")],
-      ["packed-refs (planted)", () => writeFileSync(join(work, ".git", "packed-refs"), `${"a".repeat(40)} refs/heads/evil\n`)],
-      ["commondir (planted)", () => writeFileSync(join(work, ".git", "commondir"), `${join(root, "other")}\n`)],
-      ["config.worktree (planted)", () => writeFileSync(join(work, ".git", "config.worktree"), "[core]\n\tfsmonitor = /bin/false\n")],
-      ["info/grafts (planted)", () => writeFileSync(join(work, ".git", "info", "grafts"), `${sha}\n`)],
-    ];
-    function symlinkAside(entry: string): void {
-      const aside = join(root, `aside-${entry}`);
-      renameSync(join(work, ".git", entry), aside);
-      symlinkSync(aside, join(work, ".git", entry));
-    }
-
-    test.each(planters)("%s: the push proceeds, none of it is read, and nothing is reported", async (_label, plant) => {
-      plant();
-      await pushBranch(hardenedOpts());
-      expect(h.authCalls).toHaveLength(1);
-      expect(h.reports).toEqual([]);
-      expect(leftovers()).toEqual([]);
-    });
-  });
-
-  describe("the approved commit", () => {
     test.each([
       ["absent", undefined],
       ["a 64-hex (sha256-shaped) id", "a".repeat(64)],
       ["uppercase hex", "A".repeat(40)],
       ["too short", "abc123"],
       ["not hex", "z".repeat(40)],
-    ])("%s is refused as ApprovedCommitUnavailableError (reason sha_invalid) before anything is created", async (_label, bad) => {
-      const p = pushBranch(opts({ hardened: true, ...(bad === undefined ? {} : { commitSha: bad }) }));
-      await expect(p).rejects.toBeInstanceOf(ApprovedCommitUnavailableError);
-      await expect(p).rejects.toThrow(/^Approved commit is not a valid full commit sha$/);
-      expect(h.reports).toEqual([refusedReport("sha_invalid")]);
-      expect(h.authCalls).toHaveLength(0);
-      expect(h.execCalls).toHaveLength(0);
-      expect(h.handles).toHaveLength(0);
-      expect(leftovers()).toEqual([]);
+    ])("a commit id that is %s is refused as sha_invalid before a run exists", async (_label, bad) => {
+      await expectUnavailable("sha_invalid", { commitSha: bad });
+      expect(h.removed).toBe(0);
     });
 
-    test("a valid sha that is not in the object store is refused (reason commit_absent) and the directory is removed", async () => {
-      await expect(pushBranch(hardenedOpts({ commitSha: "e".repeat(40) }))).rejects.toMatchObject({
-        name: "ApprovedCommitUnavailableError",
-        message: "Approved commit is not present in the workspace repository",
-      });
-      expect(h.reports).toEqual([refusedReport("commit_absent")]);
-      expect(h.authCalls).toHaveLength(0);
-      expect(leftovers()).toEqual([]);
+    test("entries that nothing reads do not stop the push", async () => {
+      rmSync(join(work, ".git", "config"));
+      symlinkSync(join(fx.base, "nowhere"), join(work, ".git", "config"));
+      rmSync(join(work, ".git", "hooks"), { recursive: true, force: true });
+      mkdirSync(join(fx.base, "hooks"));
+      symlinkSync(join(fx.base, "hooks"), join(work, ".git", "hooks"));
+      writeFileSync(join(work, ".git", "packed-refs"), `${"a".repeat(40)} refs/heads/evil\n`);
+      writeFileSync(join(work, ".git", "commondir"), "/other\n");
+      await pushBranch(hardenedOpts());
+      expect(authCalls()).toHaveLength(1);
+      expect(h.reports).toEqual([]);
     });
   });
 
-  describe("infrastructure failure is not a tamper refusal", () => {
-    test("an unusable HOME is a plain static error (no path, no cause), reported as setup_failed, with no /tmp fallback", async () => {
-      delete process.env.HOME;
-      let err: unknown;
-      try {
-        await pushBranch(hardenedOpts());
-      } catch (e) {
-        err = e;
-      }
-      expect(err).toBeInstanceOf(Error);
-      expect(err).not.toBeInstanceOf(ApprovedCommitUnavailableError);
-      expect((err as Error).name).toBe("Error");
-      expect((err as Error).message).toBe(PREPARE_FAILED);
-      expect((err as Error).cause).toBeUndefined();
-      expect(h.reports).toEqual([refusedReport("setup_failed")]);
-      expect(h.authCalls).toHaveLength(0);
-      expect(readdirSync(join(root, "tmp"))).toEqual([]);
-    });
-
-    test("a PATH entry under the workspace is refused as infrastructure (env_path_unsafe), not as a tampered repository", async () => {
-      const bin = join(work, "bin");
-      mkdirSync(bin);
-      const savedPath = process.env.PATH;
-      process.env.PATH = `${bin}:${savedPath ?? ""}`;
-      try {
-        await expect(pushBranch(hardenedOpts())).rejects.toMatchObject({ name: "Error", message: PREPARE_FAILED });
-      } finally {
-        process.env.PATH = savedPath;
-      }
-      expect(h.reports).toEqual([refusedReport("env_path_unsafe")]);
-    });
-
-    test("an object store above the walk cap is infrastructure (object_store_too_large) with its own static text, not a tamper refusal", async () => {
-      h.limits = { objectWalkEntryCap: 3 };
-      let err: unknown;
-      try {
-        await pushBranch(hardenedOpts());
-      } catch (e) {
-        err = e;
-      }
-      expect(err).not.toBeInstanceOf(ApprovedCommitUnavailableError);
-      expect((err as Error).message).toBe(TOO_LARGE); // its own static text: the model can tell the user what to do (git gc)
-      expect((err as Error).message).not.toBe(PREPARE_FAILED);
-      expect((err as Error).message).not.toMatch(/\//); // no path
-      expect((err as Error).message).not.toContain(root);
-      expect(h.reports).toEqual([refusedReport("object_store_too_large")]);
-      expect(h.authCalls).toHaveLength(0);
-      expect(leftovers()).toEqual([]);
-    });
-
-    test("a refusal reason push-branch does not know defaults to the plain infrastructure error (never to 'commit not available')", async () => {
-      h.creatorThrows = "some_future_reason";
-      let err: unknown;
-      try {
-        await pushBranch(hardenedOpts());
-      } catch (e) {
-        err = e;
-      }
-      expect(err).not.toBeInstanceOf(ApprovedCommitUnavailableError);
-      expect((err as Error).message).toBe(PREPARE_FAILED);
-      expect(h.reports).toEqual([refusedReport("some_future_reason")]);
+  describe("every other failure before the push starts: its own static text, one report, nothing pushed", () => {
+    test.each([
+      ["object_closure_incomplete", undefined, /fetch the current branch from GitHub, commit the changes again on top of it, and ask for a new approval/],
+      ["object_store_too_large", undefined, /\(2 GB, 250,000 files or [\d,]+ objects in its git store\).*git gc.*trying again will not help/],
+      ["disk_reserve", "ENOSPC", /short of disk space.*try again later/],
+      ["object_import_failed", "pack:128", /problem on the server.*once more.*contact support/],
+      ["setup_failed", "EACCES", /problem on the server.*once more.*contact support/],
+      ["env_path_unsafe", undefined, /problem on the server.*once more.*contact support/],
+    ] as const)("%s", async (reason, detail, text) => {
+      h.prepare = async () => {
+        throw new ApprovedPushRefusal(reason, detail);
+      };
+      const err = await caught();
+      expect(err.name).toBe("ApprovedPushNotStartedError");
+      expect(err.message).toMatch(text);
+      expect(err.message).not.toContain(fx.base);
+      expect(reports()).toEqual([refusedReport(reason, detail ? { detail } : {})]);
+      expect(authCalls()).toHaveLength(0);
+      expect(h.removed).toBe(1);
+      expect(lines).toHaveLength(2);
+      expect(lines[1]).toContain(`outcome=refused reason=${reason}${detail ? ` detail=${detail}` : ""}`);
     });
 
     test.each([
-      ["a timeout (killed by the 10 s bound)", { killed: true, signal: "SIGTERM", code: null }, "commit_check_timeout"],
-      ["git missing from PATH (spawn ENOENT)", { code: "ENOENT" }, "commit_check_failed"],
-      ["EMFILE on spawn", { code: "EMFILE" }, "commit_check_failed"],
-      ["exit status 128 (a broken object store)", { code: 128 }, "commit_check_failed"],
-    ])("the commit check ending in %s is infrastructure, NOT commit_absent: plain error, own reason, directory removed", async (_label, fault, reason) => {
-      h.execFileFault = fault;
-      let err: unknown;
-      try {
-        await pushBranch(hardenedOpts());
-      } catch (e) {
-        err = e;
-      }
-      expect(err).not.toBeInstanceOf(ApprovedCommitUnavailableError);
-      expect((err as Error).message).toBe(PREPARE_FAILED);
-      expect(h.reports).toEqual([refusedReport(reason)]);
-      expect(h.authCalls).toHaveLength(0);
-      expect(existsSync(h.handles[0])).toBe(false);
-      expect(leftovers()).toEqual([]);
+      ["queue", false, /busy with other pushes.*few minutes/],
+      ["copy", true, /too large for it\. Trying again will not help/],
+      ["import", true, /too large for it\. Trying again will not help/],
+      ["import", false, /took too long\. .*once more.*contact support/],
+      ["repo_check", true, /took too long\. .*once more.*contact support/],
+    ] as const)("prepare_timeout in %s (over half of a limit: %s)", async (stage, overHalf, text) => {
+      h.prepare = async (run) => {
+        (run as ApprovedPushRun).overHalf = overHalf;
+        throw new ApprovedPushRefusal("prepare_timeout", undefined, stage);
+      };
+      expect((await caught()).message).toMatch(text);
+      expect(reports()).toEqual([refusedReport("prepare_timeout", { stage })]);
     });
 
-    test("exit status 1 (git's answer for 'not a valid commit here') IS commit_absent", async () => {
-      h.execFileFault = { code: 1 };
-      await expect(pushBranch(hardenedOpts())).rejects.toBeInstanceOf(ApprovedCommitUnavailableError);
-      expect(h.reports).toEqual([refusedReport("commit_absent")]);
+    test("an unexpected error before the start is setup_failed: neither its message nor its cause travels", async () => {
+      h.prepare = async () => {
+        throw Object.assign(new Error("EPERM at /mnt/secret"), { code: "EPERM" });
+      };
+      const err = await caught();
+      expect(err.message).not.toMatch(/secret|EPERM/);
+      expect(err.cause).toBeUndefined();
+      expect(reports()).toEqual([refusedReport("setup_failed", { detail: "EPERM" })]);
+      h.reports.length = 0;
+      h.prepare = async () => {
+        throw Object.assign(new Error("x"), { code: "a path /x y" });
+      };
+      await caught();
+      expect(reports()).toEqual([refusedReport("setup_failed", { detail: "other" })]);
     });
 
-    test("a SYNCHRONOUS throw from the commit check is infrastructure (commit_check_failed), never commit_absent, and the directory is removed", async () => {
-      h.execFileThrows = true;
-      let err: unknown;
-      try {
-        await pushBranch(hardenedOpts());
-      } catch (e) {
-        err = e;
-      }
-      expect(err).not.toBeInstanceOf(ApprovedCommitUnavailableError);
-      expect((err as Error).message).toBe(PREPARE_FAILED);
-      expect(h.reports).toEqual([refusedReport("commit_check_failed")]);
-      expect(h.authCalls).toHaveLength(0);
-      expect(existsSync(h.handles[0])).toBe(false);
-      expect(leftovers()).toEqual([]);
-    });
-
-    test("an annotated-tag OBJECT sha is not the approved commit: rev-parse peels it to its commit, so the printed sha must equal the approved one (commit_absent)", async () => {
-      git(work, "tag", "-a", "-m", "m", "t1");
-      const tagObject = git(work, "rev-parse", "refs/tags/t1");
-      expect(tagObject).not.toBe(sha); // the premise: a distinct object that peels to the commit
-      expect(git(work, "rev-parse", `${tagObject}^{commit}`)).toBe(sha);
-      await expect(pushBranch(hardenedOpts({ commitSha: tagObject }))).rejects.toBeInstanceOf(ApprovedCommitUnavailableError);
-      expect(h.reports).toEqual([refusedReport("commit_absent")]);
-      expect(h.authCalls).toHaveLength(0);
-      expect(leftovers()).toEqual([]);
-    });
-
-    test("the approved commit itself is present (control for the tag-object test: same repository, the commit sha)", async () => {
-      git(work, "tag", "-a", "-m", "m", "t1");
-      await pushBranch(hardenedOpts());
-      expect(h.authCalls).toHaveLength(1);
-      expect(h.reports).toEqual([]);
-    });
-
-    test("the commit check's lazy import runs INSIDE the try (a rejected import must not leak the directory: the caller holds no handle yet)", () => {
-      // An import() rejection cannot be induced from a test, so the property is pinned on the source text. Since #12600 the
-      // check runs on the token-free isolated runner, which owns the lazy import (and never rejects).
-      const pb = readFileSync(join(__dirname, "../server/push-branch.ts"), "utf8");
-      const [from, to] = [pb.indexOf("async function checkCommitPresent("), pb.indexOf("async function prepareIsolatedPush(")];
-      expect(from).toBeGreaterThan(-1);
-      expect(to).toBeGreaterThan(from);
-      // D21 (cq-assert-anchor-not-bare-token): a real CALL of the runner inside checkCommitPresent, not a substring a comment satisfies
-      const inCheck = callSites(pb, "server/push-branch.ts", "runIsolatedGitLocal").filter((c) => c.pos > from && c.pos < to);
-      expect(inCheck.length).toBeGreaterThan(0);
-      const src = readFileSync(join(__dirname, "../server/git-isolated-local.ts"), "utf8");
-      const body = src.slice(src.indexOf("export async function runIsolatedGitLocal("), src.indexOf("export type GitObjectType"));
-      expect(body.length).toBeGreaterThan(200);
-      const tryAt = body.indexOf("try {");
-      const importAt = body.indexOf('await import("node:child_process")');
-      expect(tryAt).toBeGreaterThan(-1);
-      expect(importAt).toBeGreaterThan(tryAt);
-    });
-
-    test("a REAL spawn failure (git not found on PATH) is commit_check_failed, not commit_absent", async () => {
-      const savedPath = process.env.PATH;
-      process.env.PATH = join(root, "no-such-bin");
-      try {
-        await expect(pushBranch(hardenedOpts())).rejects.toMatchObject({ name: "Error", message: PREPARE_FAILED });
-      } finally {
-        process.env.PATH = savedPath;
-      }
-      expect(h.reports).toEqual([refusedReport("commit_check_failed")]);
-      expect(leftovers()).toEqual([]);
+    test("the token request fails: class mint_failed with its closed cause, and not a push that may have landed", async () => {
+      h.mintImpl = async () => {
+        throw new PushMintError("http_403");
+      };
+      const err = await caught();
+      expect(err.name).toBe("ApprovedPushNotStartedError");
+      expect(err.message).toMatch(/could not get access to GitHub.*few minutes/);
+      expect(reports()).toEqual([failedReport("mint_failed", "http_403")]);
+      expect(lines[1]).toContain("outcome=push_failed class=mint_failed detail=http_403 stage=mint");
+      expect(fx.runDirs()).toEqual([]);
     });
   });
 
-  describe("the isolated directory never outlives the call (except process death)", () => {
-    test("removed after success", async () => {
+  describe("the repository check before the token", () => {
+    beforeEach(() => {
+      h.prepare = quickStore;
+    });
+    test("changed: refused at once, no token", async () => {
+      checkRepo.mockResolvedValue({ verdict: "changed" });
+      expect((await caught()).message).toMatch(/changed after the approval.*check the repository connection/);
+      expect(checkRepo).toHaveBeenCalledTimes(1);
+      expect(authCalls()).toHaveLength(0);
+      expect(reports()).toEqual([refusedReport("repo_changed")]);
+    });
+    test("unverifiable twice: refused with the closed cause, no token", async () => {
+      vi.useFakeTimers();
+      checkRepo.mockResolvedValue({ verdict: "unverifiable", cause: "degraded" });
+      const p = caught();
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(checkRepo).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect((await p).message).toMatch(/could not be confirmed.*few minutes/);
+      expect(checkRepo).toHaveBeenCalledTimes(2);
+      expect(authCalls()).toHaveLength(0);
+      expect(reports()).toEqual([refusedReport("repo_unverified", { detail: "degraded" })]);
+    });
+    test("unverifiable once (a read that rejects), then current: pushed", async () => {
+      vi.useFakeTimers();
+      checkRepo.mockRejectedValueOnce(new Error("db"));
+      const p = pushBranch(hardenedOpts());
+      await vi.advanceTimersByTimeAsync(2_000);
+      await expect(p).resolves.toMatchObject({ pushed: true });
+      expect(checkRepo).toHaveBeenCalledTimes(2);
+    });
+    test("the deadline of the preparation covers the check", async () => {
+      vi.useFakeTimers();
+      checkRepo.mockReturnValue(new Promise(() => {}));
+      const p = caught();
+      await vi.advanceTimersByTimeAsync(240_000);
+      await p;
+      expect(reports()).toEqual([refusedReport("prepare_timeout", { stage: "repo_check" })]);
+    });
+  });
+
+  describe("an end event", () => {
+    const endIt = () => endApprovedPushRuns({ userId: "user-1", conversationId: "conv-1" }, { endedBy: "session_end", closeReason: "idle" });
+
+    test.each([
+      [
+        "repo_check",
+        "during the check",
+        () => {
+          checkRepo.mockImplementation(async () => {
+            endIt();
+            return { verdict: "current" };
+          });
+        },
+      ],
+      [
+        "mint",
+        "and it wins over what the token request says",
+        () => {
+          h.mintImpl = async () => {
+            endIt();
+            throw new PushMintError("network");
+          };
+        },
+      ],
+      [
+        "mint",
+        "after the token arrived, at the last check before the child",
+        () => {
+          h.mintImpl = async () => void endIt();
+        },
+      ],
+    ])("in %s, %s: the push does not start, nothing is reported here, and the line names the cause", async (phase, _when, arrange) => {
+      h.prepare = quickStore;
+      arrange();
+      const err = await caught();
+      expect(err).toMatchObject({ name: "ApprovedPushEndedError", endedBy: "session_end", closeReason: "idle", phase });
+      expect(h.reports).toEqual([]);
+      expect(h.removed).toBe(1);
+      expect(lines[1]).toMatch(new RegExp(`^approved_push outcome=ended ended_by=session_end close_reason=idle stage=${phase} `));
+    });
+
+    test("after the push has started it changes nothing", async () => {
+      h.prepare = quickStore;
+      h.authImpl = async () => {
+        expect(endIt()).toBe(0);
+        return Buffer.from("");
+      };
+      await expect(pushBranch(hardenedOpts())).resolves.toMatchObject({ pushed: true });
+    });
+
+    test("while waiting for a place it ends the wait", async () => {
+      const holder = beginApprovedPushRun(ids());
+      await holder.waitForPlace();
+      const p = caught();
+      await Promise.resolve();
+      expect(endApprovedPushRuns({ conversationId: "conv-1" }, { endedBy: "stop" })).toBe(2);
+      expect(await p).toMatchObject({ name: "ApprovedPushEndedError", endedBy: "stop", phase: "queue" });
+      holder.finish();
+    });
+  });
+
+  describe("shutdown", () => {
+    test("a preparing push prints its line at once, and no second one", async () => {
+      h.prepare = async (run) => {
+        beginApprovedPushShutdown();
+        expect(lines).toHaveLength(2); // printed synchronously
+        throw (run as ApprovedPushRun).signal.reason;
+      };
+      expect(await caught()).toMatchObject({ name: "ApprovedPushEndedError", endedBy: "shutdown" });
+      expect(lines).toHaveLength(2);
+      expect(lines[1]).toMatch(/^approved_push outcome=shutdown ended_by=shutdown stage=queue /);
+      expect(h.reports).toEqual([]);
+    });
+    test("a started push is reported once as class shutdown, and its own end adds nothing", async () => {
+      h.prepare = quickStore;
+      h.authImpl = async () => {
+        beginApprovedPushShutdown();
+        throw Object.assign(new Error("x"), { killed: true });
+      };
+      expect((await caught()).message).toMatch(/MAY HAVE been pushed/);
+      expect(reports()).toEqual([failedReport("shutdown")]);
+      expect(lines).toHaveLength(2);
+      expect(lines[1]).toMatch(/^approved_push outcome=shutdown ended_by=shutdown stage=push /);
+    });
+    test("after it, no push starts: one start line, one outcome line", async () => {
+      beginApprovedPushShutdown();
+      expect(await caught()).toMatchObject({ endedBy: "shutdown" });
+      expect(lines).toEqual(["approved_push_started {}\n", "approved_push outcome=shutdown ended_by=shutdown stage=queue {}\n"]);
+    });
+  });
+
+  describe("the log line", () => {
+    test("one start line and one outcome line, plain text, with buckets and times, and without an identifier", async () => {
       await pushBranch(hardenedOpts());
-      expect(h.handles).toHaveLength(1);
-      expect(existsSync(h.handles[0])).toBe(false);
-      expect(leftovers()).toEqual([]);
+      expect(lines).toHaveLength(2);
+      expect(lines[0]).toBe("approved_push_started {}\n");
+      expect(lines[1]).toMatch(
+        /^approved_push outcome=pushed size=lt_1mb objects=lt_1k queue_ms=\d+ copy_ms=\d+ commit_ms=\d+ import_ms=\d+ closure_ms=\d+ repo_check_ms=\d+ mint_ms=\d+ push_ms=\d+ \{\}\n$/,
+      );
+      expect(() => JSON.parse(lines[1])).toThrow();
+      for (const id of [sha, fx.workspaceId, fx.base, "feat-x", "o/r", "user-1", "conv-1"]) expect(lines.join("")).not.toContain(id);
+      expect(h.logInfo).not.toHaveBeenCalled(); // the legacy success log names branch and repository
     });
+  });
 
-    test("removed after a push failure, and the surfaced text is path-stripped", async () => {
-      h.authImpl = async () => {
-        throw Object.assign(new Error("failed"), { stderr: Buffer.from(`fatal: unable to access '${home}/.soleur-push/run-x/config': denied`) });
-      };
-      let err: unknown;
-      try {
-        await pushBranch(hardenedOpts());
-      } catch (e) {
-        err = e;
-      }
-      expect((err as Error).message).toMatch(/^Git push failed: /);
-      expect((err as Error).message).not.toContain(home);
-      expect(existsSync(h.handles[0])).toBe(false);
-      expect(leftovers()).toEqual([]);
-    });
-
-    test("removed when the credential wrapper rejects (token mint failure)", async () => {
-      h.authImpl = async () => {
-        throw new Error("mint failed");
-      };
-      await expect(pushBranch(hardenedOpts())).rejects.toThrow(/Git push failed/);
-      expect(leftovers()).toEqual([]);
-    });
-
-    test("removed after a creator refusal and after a commit-check refusal (asserted by path non-existence)", async () => {
-      await expect(pushBranch(hardenedOpts({ commitSha: "e".repeat(40) }))).rejects.toBeInstanceOf(ApprovedCommitUnavailableError);
-      expect(h.handles).toHaveLength(1);
-      expect(existsSync(h.handles[0])).toBe(false);
-      expect(leftovers()).toEqual([]);
-    });
-
-    test("two concurrent pushes from one workspace get distinct directories and both are removed", async () => {
+  describe("the run directory never outlives the call (except process death)", () => {
+    test("two pushes of one workspace run one after the other, from different directories", async () => {
       await Promise.all([pushBranch(hardenedOpts()), pushBranch(hardenedOpts({ branch: "feat-y" }))]);
-      expect(h.handles).toHaveLength(2);
-      expect(new Set(h.handles).size).toBe(2);
-      for (const d of h.handles) expect(existsSync(d)).toBe(false);
+      expect(new Set(authCalls().map((c) => c.opts.sealed?.store.gitDir)).size).toBe(2);
+      expect(fx.runDirs()).toEqual([]);
     });
 
-    test("a throwing dispose() does not change the push result and is reported by class name only", async () => {
-      h.disposeThrows = true;
-      await expect(pushBranch(hardenedOpts())).resolves.toEqual({ branch: "feat-x", pushed: true });
-      const r = h.reports.filter(([, o]) => o.op === "isolated-dir-dispose-failed");
-      expect(r).toEqual([
-        [null, { feature: "cc-push", op: "isolated-dir-dispose-failed", message: DISPOSE_MESSAGE, tags: { class: "unknown" }, extra: { class: "unknown" } }],
-      ]);
-      expect(JSON.stringify(r)).not.toContain(home);
-    });
-
-    test("a throwing dispose() with an errno code is reported by that code (the class name would always be 'Error')", async () => {
-      h.disposeThrows = true;
-      h.disposeCode = "EBUSY";
-      await expect(pushBranch(hardenedOpts())).resolves.toEqual({ branch: "feat-x", pushed: true });
-      const r = h.reports.filter(([, o]) => o.op === "isolated-dir-dispose-failed");
-      expect(r).toHaveLength(1);
-      expect(r[0][1].tags).toEqual({ class: "EBUSY" });
-      expect(r[0][1].extra).toEqual({ class: "EBUSY" });
-      expect(JSON.stringify(r)).not.toContain(home);
-      h.reports.length = 0;
-      h.disposeCode = "not an errno /etc/passwd";
-      await pushBranch(hardenedOpts());
-      expect(h.reports.filter(([, o]) => o.op === "isolated-dir-dispose-failed")[0][1].tags).toEqual({ class: "unknown" });
-    });
-
-    test("a throwing dispose() does not mask the push failure either", async () => {
-      h.disposeThrows = true;
+    test("it exists while the push runs, and is gone after a failed push whose text is path-stripped", async () => {
       h.authImpl = async () => {
-        throw Object.assign(new Error("x"), { stderr: Buffer.from("remote: Permission denied") });
+        const dir = authCalls()[0].opts.sealed?.store.gitDir ?? "";
+        expect(existsSync(dir)).toBe(true);
+        throw Object.assign(new Error("failed"), { stderr: Buffer.from(`fatal: unable to access '${dir}/config': denied`) });
       };
-      await expect(pushBranch(hardenedOpts())).rejects.toThrow(/^Git push failed: remote: Permission denied$/);
+      const err = await caught();
+      expect(err.message).toMatch(/^Git push failed: /);
+      expect(err.message).not.toContain(fx.base);
+      expect(fx.runDirs()).toEqual([]);
+    });
+
+    test("a failed push without stderr does not show the path in Node's own message", async () => {
+      h.prepare = quickStore;
+      h.authImpl = async () => {
+        throw new Error(`Command failed: git --git-dir=${fx.base}/x push`);
+      };
+      expect((await caught()).message).not.toContain(fx.base);
+    });
+
+    test.each([
+      ["EBUSY", "EBUSY"],
+      ["not an errno /etc/passwd", "unknown"],
+    ])("a removal that fails (%s) changes neither result nor place, and is reported by code", async (code, cls) => {
+      h.prepare = quickStore;
+      h.removeFault = { code };
+      await expect(pushBranch(hardenedOpts())).resolves.toEqual({ branch: "feat-x", pushed: true });
+      expect(reports()).toEqual([
+        [
+          null,
+          {
+            feature: "cc-push",
+            op: "isolated-dir-dispose-failed",
+            message: "cc-push: the isolated push directory could not be removed",
+            tags: { class: cls },
+            extra: { class: cls },
+          },
+        ],
+      ]);
+      await pushBranch(hardenedOpts()); // the place came back
+      expect(authCalls()).toHaveLength(2);
     });
   });
 
   describe("a push that fails after the approval was consumed", () => {
+    beforeEach(() => {
+      h.prepare = quickStore;
+    });
     const failing = (stderr: string, extra: Record<string, unknown> = {}) => {
       h.authImpl = async () => {
         throw Object.assign(new Error("Command failed"), { stderr: Buffer.from(stderr), ...extra });
@@ -690,7 +609,7 @@ describe("pushBranch hardened", () => {
     ])("class %s is reported with the closed enum only", async (cls, stderr) => {
       failing(stderr);
       await expect(pushBranch(hardenedOpts())).rejects.toThrow(/^Git push failed: /);
-      const r = h.reports.filter(([, o]) => o.op === "push-failed-after-consume");
+      const r = reports().filter(([, o]) => o.op === "push-failed-after-consume");
       expect(r).toEqual([failedReport(cls)]);
     });
 
@@ -699,7 +618,7 @@ describe("pushBranch hardened", () => {
         "remote: Permission to o/r.git denied to soleur-app[bot].\nfatal: unable to access 'https://github.com/o/r.git/': The requested URL returned error: 403\n",
       );
       await expect(pushBranch(hardenedOpts())).rejects.toThrow(/^Git push failed: /);
-      expect(h.reports.filter(([, o]) => o.op === "push-failed-after-consume")).toEqual([failedReport("auth")]);
+      expect(reports().filter(([, o]) => o.op === "push-failed-after-consume")).toEqual([failedReport("auth")]);
     });
 
     test.each([
@@ -710,7 +629,7 @@ describe("pushBranch hardened", () => {
       const p = pushBranch(hardenedOpts());
       await expect(p).rejects.toThrow(/^Git push failed: /);
       await expect(p).rejects.not.toThrow(/MAY HAVE been pushed/);
-      expect(h.reports.filter(([, o]) => o.op === "push-failed-after-consume")).toEqual([failedReport("other")]);
+      expect(reports().filter(([, o]) => o.op === "push-failed-after-consume")).toEqual([failedReport("other")]);
     });
 
     test.each([
@@ -720,7 +639,7 @@ describe("pushBranch hardened", () => {
     ])("class timeout comes from the child (%s), with no stderr at all", async (_label, extra) => {
       failing("", extra);
       await expect(pushBranch(hardenedOpts())).rejects.toThrow(/MAY HAVE been pushed/);
-      expect(h.reports.filter(([, o]) => o.op === "push-failed-after-consume")).toEqual([failedReport("timeout")]);
+      expect(reports().filter(([, o]) => o.op === "push-failed-after-consume")).toEqual([failedReport("timeout")]);
     });
 
     test.each([
@@ -733,7 +652,7 @@ describe("pushBranch hardened", () => {
       const p = pushBranch(hardenedOpts());
       await expect(p).rejects.toThrow(/^Git push failed: /);
       await expect(p).rejects.not.toThrow(/MAY HAVE been pushed/);
-      expect(h.reports.filter(([, o]) => o.op === "push-failed-after-consume")).toEqual([failedReport("other")]);
+      expect(reports().filter(([, o]) => o.op === "push-failed-after-consume")).toEqual([failedReport("other")]);
     });
 
     test.each(["a", "e", "r", "o"])(
@@ -741,7 +660,7 @@ describe("pushBranch hardened", () => {
       async (branch) => {
         failing("fatal: Authentication failed for 'https://github.com/o/r.git/'");
         await expect(pushBranch(hardenedOpts({ branch }))).rejects.toThrow(/^Git push failed: /);
-        expect(h.reports.filter(([, o]) => o.op === "push-failed-after-consume")).toEqual([failedReport("auth")]);
+        expect(reports().filter(([, o]) => o.op === "push-failed-after-consume")).toEqual([failedReport("auth")]);
       },
     );
 
@@ -752,19 +671,19 @@ describe("pushBranch hardened", () => {
       failing(stderr);
       await expect(pushBranch(hardenedOpts({ branch }))).rejects.toThrow(/^Git push failed: /);
       const cls = label.startsWith("a one-letter") ? "auth" : "other";
-      expect(h.reports.filter(([, o]) => o.op === "push-failed-after-consume")).toEqual([failedReport(cls)]);
+      expect(reports().filter(([, o]) => o.op === "push-failed-after-consume")).toEqual([failedReport(cls)]);
     });
 
     test("a repository named like a class cannot forge it through the remote URL echo (owner/repo is removed as a slug)", async () => {
       failing("fatal: repository 'https://github.com/o/unpack.git/' not found");
       await expect(pushBranch(hardenedOpts({ repo: "unpack" }))).rejects.toThrow(/^Git push failed: /);
-      expect(h.reports.filter(([, o]) => o.op === "push-failed-after-consume")).toEqual([failedReport("other")]);
+      expect(reports().filter(([, o]) => o.op === "push-failed-after-consume")).toEqual([failedReport("other")]);
     });
 
     test("removing the slug cannot JOIN its neighbours into a class word ('unp' + 'a/r' + 'ack' must not become 'unpack')", async () => {
       failing("error: remote unpa/rack failed");
       await expect(pushBranch(hardenedOpts({ owner: "a", repo: "r" }))).rejects.toThrow(/^Git push failed: /);
-      expect(h.reports.filter(([, o]) => o.op === "push-failed-after-consume")).toEqual([failedReport("other")]);
+      expect(reports().filter(([, o]) => o.op === "push-failed-after-consume")).toEqual([failedReport("other")]);
     });
 
     test.each([
@@ -774,7 +693,7 @@ describe("pushBranch hardened", () => {
     ])("%s cannot forge the class (agent-chosen names are not matched)", async (_label, branch, stderr) => {
       failing(stderr);
       await expect(pushBranch(hardenedOpts({ branch }))).rejects.toThrow(/^Git push failed: /);
-      expect(h.reports.filter(([, o]) => o.op === "push-failed-after-consume")).toEqual([failedReport("other")]);
+      expect(reports().filter(([, o]) => o.op === "push-failed-after-consume")).toEqual([failedReport("other")]);
     });
 
     test("a timeout says the push MAY have landed (never reads as 'nothing landed') and is reported as class timeout", async () => {
@@ -783,7 +702,7 @@ describe("pushBranch hardened", () => {
       await expect(p).rejects.toThrow(/MAY HAVE been pushed/);
       await expect(p).rejects.toThrow(/Ask the user to check the remote branch before asking for a new approval/);
       await expect(p).rejects.toThrow(/^Git push failed: /);
-      expect(h.reports.filter(([, o]) => o.op === "push-failed-after-consume")).toEqual([failedReport("timeout")]);
+      expect(reports().filter(([, o]) => o.op === "push-failed-after-consume")).toEqual([failedReport("timeout")]);
     });
 
     test("the legacy path reports nothing and keeps its error shape", async () => {

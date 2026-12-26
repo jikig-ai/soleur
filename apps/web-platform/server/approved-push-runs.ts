@@ -28,8 +28,8 @@ export const APPROVED_PUSH_LIMITS = {
   maxBytes: 2 * GIB,
   /** Directory entries read. */
   maxEntries: 250_000,
-  /** Objects announced by the copied packs plus loose files. Measured in the product image; see ADR-309. */
-  maxObjects: 1_000_000,
+  /** Objects announced by the copied packs plus loose files. The largest count measured in the product image; see ADR-309. */
+  maxObjects: 740_000,
   /** Free space that must remain, counted against what every running copy still has to import. */
   freeReserveBytes: GIB,
   /** How often the free space is read during a copy. */

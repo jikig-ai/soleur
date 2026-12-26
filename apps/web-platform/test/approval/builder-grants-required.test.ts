@@ -81,8 +81,30 @@ function optsNameFor(fn: string): string {
  */
 const GRANT_FREE_READ_BUILDERS: ReadonlySet<string> = new Set(["github-tools.ts#buildGithubReadTools"]);
 
-function deriveBuilders(): Array<{ file: string; fn: string; iface: string }> {
-  const out: Array<{ file: string; fn: string; iface: string }> = [];
+/**
+ * A builder with two forms (#14597) takes a union `Build<Rest>Opts = A | B` of interfaces: then the subject is the ONE grants interface
+ * that every arm extends. `undefined` when there is no such union, or an arm that does not extend it.
+ */
+function unionBase(sf: ts.SourceFile, name: string, ifaces: ts.InterfaceDeclaration[]): string | undefined {
+  const alias = sf.statements.find((s): s is ts.TypeAliasDeclaration => ts.isTypeAliasDeclaration(s) && s.name.text === name);
+  if (!alias || !ts.isUnionTypeNode(alias.type)) return undefined;
+  const bases = alias.type.types.map((arm) => {
+    const parents = findInterface(sf, arm.getText())?.heritageClauses?.flatMap((h) => h.types.map((t) => t.expression.getText())) ?? [];
+    return ifaces.find((i) => parents.includes(i.name.text))?.name.text;
+  });
+  return new Set(bases).size === 1 ? bases[0] : undefined;
+}
+
+/** `iface` declares `grants`; `opts` is the type the builder must take: the same interface, or the union whose arms extend it. */
+interface Builder {
+  file: string;
+  fn: string;
+  iface: string;
+  opts: string;
+}
+
+function deriveBuilders(): Builder[] {
+  const out: Builder[] = [];
   for (const full of listTs(SERVER)) {
     const sf = ts.createSourceFile(full, readFileSync(full, "utf8"), ts.ScriptTarget.Latest, true);
     if (!importsCheckGrant(sf)) continue;
@@ -98,7 +120,9 @@ function deriveBuilders(): Array<{ file: string; fn: string; iface: string }> {
       if (GRANT_FREE_READ_BUILDERS.has(`${relative(SERVER, full)}#${f.name!.text}`)) continue;
       const named = ifaces.find((i) => i.name.text === optsNameFor(f.name!.text));
       const iface = named ?? (ifaces.length === 1 ? ifaces[0] : undefined);
-      out.push({ file: relative(SERVER, full), fn: f.name!.text, iface: iface?.name.text ?? "" });
+      const base = named ? undefined : unionBase(sf, optsNameFor(f.name!.text), ifaces);
+      const own = base ?? iface?.name.text ?? "";
+      out.push({ file: relative(SERVER, full), fn: f.name!.text, iface: own, opts: base ? optsNameFor(f.name!.text) : own });
     }
   }
   return out;
@@ -153,11 +177,11 @@ describe("grants is a REQUIRED option of every grant-reading tool builder", () =
     expect(member!.type?.getText()).toBe("ExecutionGrants");
   });
 
-  it.each(BUILDERS)("$fn takes its options as $iface (so the requirement binds the exported builder)", ({ file, fn, iface }) => {
+  it.each(BUILDERS)("$fn takes its options as $opts (so the requirement binds the exported builder)", ({ file, fn, opts }) => {
     const decl = findFunction(parse(file), fn);
     expect(decl, `${fn} not found in ${file}`).toBeDefined();
     expect(decl!.parameters.length).toBeGreaterThanOrEqual(1);
-    expect(decl!.parameters[0].type?.getText()).toBe(iface);
+    expect(decl!.parameters[0].type?.getText()).toBe(opts);
   });
 
   it("every interface that declares `grants` is some builder's options interface (a second interface cannot hide from the pairing)", () => {
@@ -172,7 +196,7 @@ describe("grants is a REQUIRED option of every grant-reading tool builder", () =
   });
 
   it("a file with two builders pairs each with its OWN options interface (the pairing is by name, not first-match)", () => {
-    const pair = Object.fromEntries(BUILDERS.filter((b) => b.file === "github-tools.ts").map((b) => [b.fn, b.iface]));
+    const pair = Object.fromEntries(BUILDERS.filter((b) => b.file === "github-tools.ts").map((b) => [b.fn, b.opts]));
     expect(pair).toEqual({
       buildGithubTools: "BuildGithubToolsOpts",
       buildGithubPushBranchTool: "BuildGithubPushBranchToolOpts",
@@ -205,13 +229,16 @@ describe("grants is a REQUIRED option of every grant-reading tool builder", () =
     }
   });
 
-  it("the cc push builder takes a REQUIRED boolean `requireGrant` (a forgotten wiring does not compile)", () => {
-    const decl = findInterface(parse("github-tools.ts"), "BuildGithubPushBranchToolOpts");
-    expect(decl, "BuildGithubPushBranchToolOpts not found in github-tools.ts").toBeDefined();
-    const member = decl!.members.find((m): m is ts.PropertySignature => ts.isPropertySignature(m) && memberName(m) === "requireGrant");
-    expect(member, "BuildGithubPushBranchToolOpts has no `requireGrant` member").toBeDefined();
-    expect(member!.questionToken, "requireGrant must not be optional").toBeUndefined();
-    expect(member!.type?.getText()).toBe("boolean");
+  it("the cc push builder takes a REQUIRED `requireGrant` that selects its form (a forgotten wiring does not compile)", () => {
+    const sf = parse("github-tools.ts");
+    const union = sf.statements.find((n): n is ts.TypeAliasDeclaration => ts.isTypeAliasDeclaration(n) && n.name.text === "BuildGithubPushBranchToolOpts");
+    expect(union?.type.getText()).toBe("ApprovedPushToolOpts | LegacyPushToolOpts");
+    for (const [arm, value] of [["ApprovedPushToolOpts", "true"], ["LegacyPushToolOpts", "false"]]) {
+      const member = findInterface(sf, arm)?.members.find((m): m is ts.PropertySignature => ts.isPropertySignature(m) && memberName(m) === "requireGrant");
+      expect(member, `${arm} has no \`requireGrant\` member`).toBeDefined();
+      expect(member!.questionToken, "requireGrant must not be optional").toBeUndefined();
+      expect(member!.type?.getText()).toBe(value);
+    }
   });
 
   it("the check is not vacuous: an optional `grants?` is seen as optional by the same reader", () => {

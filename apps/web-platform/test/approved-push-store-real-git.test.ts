@@ -218,6 +218,18 @@ describe.skipIf(!HAS_PROC_FD)("approved push from the private store (real git)",
       rmSync(looseFile(git(ws, "rev-parse", `${sha}:two.txt`)));
       await expectRefused("object_closure_incomplete");
     }, 60_000);
+    test("the remedy that the chat names works: fetch the current branch, commit the changes again on top, push", async () => {
+      git(ws, "push", "-q", remote, `${sha}~1:refs/heads/main`);
+      rmSync(looseFile(git(ws, "rev-parse", `${sha}:two.txt`)));
+      expect(await pushSealed()).toEqual({ ok: false, reason: "object_closure_incomplete" });
+      git(ws, "fetch", "-q", remote, "main");
+      git(ws, "reset", "-q", "FETCH_HEAD");
+      git(ws, "add", ".");
+      git(ws, "commit", "-q", "-m", "again");
+      const again = git(ws, "rev-parse", "HEAD");
+      expect(await pushSealed({ sha: again })).toEqual({ ok: true });
+      expect(git(remote, "show", "refs/heads/feat-x:two.txt")).toBe("two.txt");
+    }, 60_000);
     test("a parent commit that is absent is object_closure_incomplete", async () => {
       rmSync(looseFile(git(ws, "rev-parse", `${sha}~1`)));
       await expectRefused("object_closure_incomplete");

@@ -25,14 +25,19 @@ export function disposeIsolated(isolated: IsolatedPushDirHandle | undefined, fea
   try {
     isolated.dispose();
   } catch (err) {
-    const code = (err as { code?: unknown } | undefined)?.code;
-    const cls = typeof code === "string" && /^E[A-Z]+$/.test(code) ? code : "unknown";
-    reportSilentFallback(null, {
-      feature,
-      op: "isolated-dir-dispose-failed",
-      message: DISPOSE_FAILED_MESSAGE[feature],
-      tags: { class: cls },
-      extra: { class: cls },
-    });
+    reportDisposeFailed(err, feature);
   }
+}
+
+/** The one report of a push directory that could not be removed. */
+export function reportDisposeFailed(err: unknown, feature: DisposeFeature): void {
+  const code = (err as { code?: unknown } | undefined)?.code;
+  const cls = typeof code === "string" && /^E[A-Z]+$/.test(code) ? code : "unknown";
+  reportSilentFallback(null, {
+    feature,
+    op: "isolated-dir-dispose-failed",
+    message: DISPOSE_FAILED_MESSAGE[feature],
+    tags: { class: cls },
+    extra: { class: cls },
+  });
 }
