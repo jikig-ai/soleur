@@ -278,7 +278,8 @@ Run with `export PU_TIERB=0` for every local suite: Tier B of `cloud-init-innges
 - `op=rollback` and `op=resume` use another token, so no recovery step should need this rollback.
 - **Something else was deleted too:** there is no general way back, so take the list to the CTO agent first. A plain DNS record or rule (the website's apex record included) comes back in one of two ways, on its own operator go; a create needs no ack.
   - Its block is still in config: the next apply creates it again. Get one through "Re-running" in `apply-web-platform-infra-red-run.md`.
-  - Its block is gone: a PR that only puts the block back as it was. For the apex, do not use `generate-apex-rollback-pr.sh` and do not revert the Pages cutover commit: both move the site back to GitHub Pages.
+  - Its block is gone: a PR that only puts the block back as it was.
+  - The website's apex record, in both cases: do not use `generate-apex-rollback-pr.sh`, which moves the site back to GitHub Pages, and do not revert the Pages cutover commit, which plans two addresses at once and hits Cloudflare error 81053.
   - Servers and tunnels: the apply refuses to create them.
   - Tokens, keys and stores: a new one does not have the old value or content.
 
@@ -530,7 +531,7 @@ removing a credential. This is not a finding that the token was never misused.
 5. `arm-token-revisit-12229.test.sh` passes with 39 assertions. The probe script has no diff.
 6. Guard 2, rows 4 and 5, were run once by hand and went red; the output is in the PR.
 7. `git diff origin/main` on the three ADR files only adds lines at the end of each. The ADR-241 entry says that the cleanup PR silences the #12229 probe.
-8. No changed line says that the token is revoked or gone without the condition from the wording rule. Every hit of `git grep -niE 'arm[- ]token|inngest_arm_write|TOKEN_INNGEST_ARM' -- knowledge-base/engineering/operations/runbooks` was read, and none offers the token as live or tells the reader to rotate or revoke it.
+8. No changed line says that the token is revoked or gone without the condition from the wording rule. Every hit of `git grep -niE 'arm[- ]token|inngest_arm_write|TOKEN_INNGEST_ARM' -- knowledge-base/engineering/operations/runbooks` was read, and none offers the token as live or tells the reader to rotate or revoke it, except the recovery paragraph in `infra-credential-tiers-8209.md` for a token that comes back.
 9. `render-c4-model.sh` leaves no diff, and `c4-count-parity.test.sh` passes.
 10. The posture lint and its suite pass in CI. The register and ledger sentences match the CLO text exactly.
 11. All required checks are green on the approved head, and that head's commit body has `[ack-destroy]` alone on a line: `git log -1 --format=%b | grep -cx '\[ack-destroy\]'` prints `1`.
