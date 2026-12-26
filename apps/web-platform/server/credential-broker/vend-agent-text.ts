@@ -103,7 +103,7 @@ export const VEND_AGENT_TEXT: Readonly<Record<VendReason, Text>> = Object.freeze
     `This read can't use the Owner's GitHub access through this path. ${NOT_USED(what)} Use a \`github_read_*\` or \`github_list_*\` tool if one is in your tool list; otherwise tell the user.`,
   unclassified: (c, what) =>
     c.read === true
-      ? `Soleur has no rule for this kind of GitHub read, so it can't use the Owner's GitHub access. ${NOT_USED(what)} Do not retry it unchanged. Look for the same information at another \`gh api repos/{owner}/{repo}/...\` address, read the checked-out repository with Grep or Read, or use a GitHub read tool such as \`github_read_pr\` if it is in your tool list.`
+      ? `Soleur has no rule for this kind of GitHub read, so it can't use the Owner's GitHub access. ${NOT_USED(what)} Do not retry it unchanged. If this was a request to list Git LFS locks, that can't be done from here: tell the user. Otherwise, look for the same information at another \`gh api repos/{owner}/{repo}/...\` address, read the checked-out repository with Grep or Read, or use a GitHub read tool such as \`github_read_pr\` if it is in your tool list.`
       : `Soleur could not tell what this GitHub request would change, so it can't use the Owner's GitHub access. ${NOT_USED(what)} Do not retry it unchanged. If this was a Git LFS request: uploads and lock changes are refused here, and to download a file of this conversation's repository, run \`${LFS_GET}\` with the oid and size from its pointer file and the file's extension without the dot. ${PUSH} ${OPEN_PR} Otherwise tell the user this change can't be made from here.`,
   "invalid-action": (c, what) => {
     if (c.subreason === "too-many-updates") {

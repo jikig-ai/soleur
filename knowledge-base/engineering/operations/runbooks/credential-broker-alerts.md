@@ -316,9 +316,9 @@ doppler run -p soleur -c prd -- sh -c 'curl -sS -H "Authorization: Bearer $SENTR
   "https://jikigai-eu.sentry.io/api/0/organizations/jikigai-eu/events/?query=feature:egress-chain+op:flag-unreadable&field=id&field=timestamp&field=mirror&field=subreason&statsPeriod=24h"'
 ```
 
-**User effect** (CPO fix-round-2 P6, P6-c; amended for PR-3e to follow CPO Q8):
+**User effect** (CPO, 2026-12-26; replaces fix-round-2 P6, P6-c):
 
-> New repository sessions lose in-sandbox `git`/`gh` access to their own private repositories. With Agent web access on they still read public repositories; with it off, GitHub can't be reached from the sandbox at all. The push and read tools keep working, and running sessions are unaffected.
+> New repository sessions can't use `git` or `gh` on their own private repositories. With Agent web access on, they can still read public repositories, but the GitHub push tool may be missing. With it off, they can't reach GitHub at all: the push and read tools are missing too. In running sessions that use the Owner's GitHub access, `git` and `gh` requests to GitHub may be refused until the flag can be read again. Other running sessions keep their GitHub access.
 
 **Fix.** Restore Flagsmith reads: check Flagsmith's status and the shared reader's own Sentry issue from the same
 window. With `flagsmith_configured: false`, the process has no Flagsmith client, so every read falls back. Restore

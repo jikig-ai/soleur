@@ -393,7 +393,9 @@ describe("#13871 texts (CPO P-a, P-b, P-c, as replaced by the PR-3e rows)", () =
     const read = vendAgentText("unclassified", { kind: "rest", read: true });
     expect(read).toMatch(/^Soleur has no rule for this kind of GitHub read/);
     expect(read).toContain("`gh api repos/{owner}/{repo}/...`");
-    expect(read).not.toMatch(/\/archive\/|[Rr]elease files|LFS/);
+    expect(read).not.toMatch(/\/archive\/|[Rr]elease files/);
+    // The lock list is the one Git LFS read an agent can send, and no other address has it (CPO, 2026-12-26).
+    expect(read).toContain("If this was a request to list Git LFS locks, that can't be done from here: tell the user.");
     const write = vendAgentText("unclassified", { kind: "rest", read: false });
     expect(write).toMatch(/^Soleur could not tell what this GitHub request would change/);
     // CPO G (2026-12-11): an LFS batch is a POST, so the write text names LFS before the push route.
