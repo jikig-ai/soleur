@@ -51,3 +51,6 @@ run_health_dir: .soleur/runs/feat-one-shot-14571-session-rows-hang-20261226T1407
 - Ratchet lane on the tree before the review commit: `verdict=UNMEASURED`, one timeout (`workflow-consumers`, load 64 on 16 cores), nothing red. This is not a pass.
 - 2026-12-26: the operator asked to rely on CI because the host is contended. Local suites stop. The lane still runs once on the head being readied, because ship's ready gate needs its PASS.
 - Fix round 1 at `071914cc1d`: 8 of 8 seats, 0 P1, 0 P2, 8 distinct P3, all fixed. The outer `timeout` of ruling B-r got a 20 s kill delay instead of 10 s, so the inner one acts first on a TERM.
+- Verification pass at `adc94a8622`: 1 seat, all 15 findings closed, nothing new.
+- QA skipped by its own rule: the plan has no `## Test Scenarios`. The live `session-rows` run is the end-to-end check.
+- Compound: one learning (test-failures, 2026-12-26) and one constitution rule on cast stubs. The rule went to the constitution and not to a plugin skill, because this PR may only change the three harness files and `knowledge-base/` (AC5). Archival waits for ship, which still reads this directory.
