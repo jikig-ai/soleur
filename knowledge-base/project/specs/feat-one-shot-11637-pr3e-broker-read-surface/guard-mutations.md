@@ -63,6 +63,9 @@ taken back. Paths are under `apps/web-platform/test/`. AC 3 asks for this list i
 | An inbox title that leaves its signed deck row | 3 of 3 | `approval/copy-deck.test.ts` "credential vend inbox titles equal their copy deck rows" |
 | What never forwards, a body on a read with the token, identity headers, GraphQL spelling (CTO, review) | 12 of 12 | `credential-broker/classify.test.ts`, `credential-broker/conformance/run.test.ts`, `credential-broker/intercept.test.ts` |
 | The 401 line is bounded; no name, id, token or directory in the chain's own lines (CTO, review) | 7 of 7 | `egress-chain.test.ts` "the 401 line, bounded per chain", its `afterEach`, and "hold exactly these fields" |
+| A verdict the hook cannot carry out is reported (review) | 3 of 3 | `egress-adapters/iron-proxy/handler.test.ts`; seen red before the code was written |
+| `lfs-get` limit and reuse, the shared path rules, the diff command (CTO and CPO, review) | 4 of 4 | `infra/lfs-get.test.ts` (limit back to 120: 15 tests; reuse without the hash check: the corrupt-file test), premise row `replace-own-paths`, session row `sdk-read-commands` |
+| No signed link on disk | control planted | `lfs-get-through-chain`: the first form searched nothing, because the CLI's `grep` function skips `.git`; it now runs `command grep` and first finds a planted link |
 | `lfs-get` ends when GitHub answers 401 (a revoked token) | 1 of 1, live | `lfs-get-through-chain` of `infra/egress-chain/session-rows.ts`: 1 request, 51 without the fix |
 | `lfs-get` writes only below an absolute git directory | 1 of 1 | `infra/lfs-get.test.ts` "writes nothing when git answers ..." |
 
