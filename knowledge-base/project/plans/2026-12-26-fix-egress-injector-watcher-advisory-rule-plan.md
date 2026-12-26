@@ -164,16 +164,16 @@ None. 103 open `code-review` issues were searched for the three paths.
    | live shapes | v0.50.0 | same | 1 / 2 |
    | live shapes | v0.49.0 | same | 2 / 2 |
    | closed batch | v0.56.0 | range `>= 0.9.0` patched `v0.53.0`; two passing entries; range `< 0.9.0` patched `0.9.0`; plus bad shapes that do not count: one withdrawn with `state` published, and one each in state draft, triage, closed and withdrawn | 0 / 3 |
-   | open batch | v0.56.0 | the 19 rows below | 19 / 19 |
+   | open batch | v0.56.0 | the 21 rows below | 21 / 21 |
 
-   Open batch. Each row is a live shape with one field changed, so only that field can open it. The `state` and
+   Open batch. Each row varies one of the two live shapes, or is not an object at all. The `state` and
    `withdrawn_at` rows also have no entries, because they need an open shape to be counted:
    - patched version: missing; prerelease; two versions; trailing newline (a JSON `\n` escape, because `$(…)` strips a
      real one); above our pin in the second, then in the first, of two entries;
    - range: missing; empty; `< 0.50.0 || >= 0.55.0`; `<= 0.23.0, < 0.55.0` patched `0.50.0` (second bound above
      it); `<= 0.50.0, < 0.50.0` patched `0.50.0` (first bound equal to it); `>= 0.50.0` and `= 0.50.0`, both patched `0.50.0`;
    - row: no entries; the row is a string; `state` missing with no entries; `state` null with no entries;
-     an unlisted `state`; an empty `withdrawn_at`.
+     an unlisted `state`; a `withdrawn_at` that is empty, `true` or a word.
 6. **Page and refusals.**
 
    | Case | Expected |
@@ -194,9 +194,10 @@ None. 103 open `code-review` issues were searched for the three paths.
    | two documents | first document: a fixable critical and a row that is a string; second document: clean | fail; `status=invalid_json`, every `cve_*` field `error` |
    | existing (g2), Grype exit 2 | none | fail; every `cve_*` field `error` |
 
-   Added at review (2026-12-26), one cause per case: a userland-only fixable high; a single unclassified row; an
-   unclassified row that also has an unlisted severity; fixable medium and negligible rows (pass); a report with no rows
-   and no operating system name (`status=distro_unknown`); and each unreadable release or advisory answer alone.
+   Added at review (2026-12-26 and 2026-12-27). One cause per case: a userland-only fixable high; a single
+   unclassified row; a report whose operating system name is empty, blank or missing (`status=distro_unknown`); and
+   each unreadable release or advisory answer. Also: a row with two faults, which must report both, and fixable medium
+   and negligible rows, which pass.
 8. Add only `?per_page=100` to the script, then run the suite. Without that, every case fails on the stub's URL
    check and the red run proves nothing else. Confirm that each new case has at least one failing assertion for its
    stated reason. Exit code 1 in the failing cases and the leak check are expected to pass already.
@@ -263,6 +264,9 @@ None. 103 open `code-review` issues were searched for the three paths.
    - A gating row is a fixable critical, high or unknown one.
 3. Validate the whole output line with one pattern in place of the seven-way condition, and reset every field to
    `error` when it does not match.
+   Before the program runs, refuse a report whose `distro.name` is not a plain lower-case name, with
+   `status=distro_unknown` and every field `error` (added at review). Take the row total straight from `.matches`, so
+   a filter added in front of the counters breaks the severity sum.
 4. Only when step 3 accepted the line, run these checks independently, not as an `elif` chain, so one failure
    cannot hide another. Compute on the parsed numbers. Set the split fields to `error` after the first three
    comparisons and before the counts line, because arithmetic on the word `error` under `set -u` ends the script.
@@ -356,7 +360,7 @@ advisories. The page size is in the request URL, which the stub matches exactly.
 **Property.** Every scan row has a known severity and a known place, and any fixable critical, high or
 unknown-severity row fails the check.
 
-**Assembly.** `.matches[]` of the one whole-image report, read by one jq program; the severity sum against the
+**Assembly.** `.matches[]` of the one whole-image report that names its operating system, read by one jq program; the severity sum against the
 row total; the split sum against the whole-image gating total; the gate. The place rule reads `artifact.type`
 and every member of `artifact.locations`.
 
@@ -377,7 +381,7 @@ and every member of `artifact.locations`.
 | 11 | own dispatch: the program prints zeros without reading `.matches` | RED: every scan case except two documents, malformed row and (g2); case (a) included |
 | 12 | gate on the binary's findings only | RED: userland case |
 | 13 | print the unclassified, distro or read error without failing the run | RED: its one-cause case |
-| 14 | drop the operating system check | RED: no-distro case |
+| 14 | drop the operating system check | RED: the three operating system cases |
 | 15 | add a scanner flag, or scan another digest | RED: the whole scanner call is compared |
 
 **Harness rows.** Removing `artifact.type` from the default fixture must turn case (a) red. Must-pass input that
@@ -412,6 +416,9 @@ failure_modes:
     alert_route: "failed run and Sentry error check-in"
   - mode: "a scan row cannot be placed or graded"
     detection: "EGRESS_INJECTOR_WATCH_CVE status=unclassified_rows, severity_sum_mismatch or split_sum_mismatch"
+    alert_route: "failed run and Sentry error check-in"
+  - mode: "the scan failed, or its report is unreadable or names no operating system"
+    detection: "EGRESS_INJECTOR_WATCH_CVE status=scan_error, invalid_json, distro_unknown or jq_error; every cve_* field reads error"
     alert_route: "failed run and Sentry error check-in"
   - mode: "fixable critical, high or unknown-severity findings (the expected state after this PR)"
     detection: "EGRESS_INJECTOR_WATCH_CVE counts line and cve_fixable_* fields"
@@ -489,8 +496,8 @@ description there stays accurate, there is no new actor or access relationship, 
 
 - [x] AC1: with both live shapes, the suite asserts 0 open of 2 published at pin v0.56.0, 1 of 2 at v0.50.0 and
       2 of 2 at v0.49.0.
-- [x] AC2: the closed and open batches assert exact counts, and each open row is a live shape with one field
-      changed (the `state` and `withdrawn_at` rows also have no entries).
+- [x] AC2: the closed and open batches assert exact counts, and each open row varies a live shape or is
+      not an object.
 - [x] AC3: 100 rows fail with both counts `error`; 99 closed rows pass.
 - [x] AC4: a fixable unknown-severity finding, an unclassified row and an unlisted severity each fail the check; a
       classification failure does not hide a fixable critical; the split check is proven by Guard 3 mutation 7.
@@ -514,8 +521,10 @@ description there stays accurate, there is no new actor or access relationship, 
       pair equals the rule's result on the live list read at the same time (0 and 2 on 2026-12-26); and that every
       `cve_*` field is a number unless a `status=` line explains it. A failed conclusion is the expected result. #14436 stays open.
 - [ ] AC12: #14436 carries one comment that says this PR did not move the pin and lists the review follow-ups that
-      belong to later PRs: tie `mirror_tag` to `digest` at the re-pin, correct the routing note in
-      `cron-monitor-alerts.tf` with the alert, and count fixable unknown severity in `scripts/image-cve-scan.sh`.
+      belong to later PRs. At the re-pin: tie `mirror_tag` to `digest`, and if we build the image ourselves, use a
+      base that names its operating system, because a scratch base always reads `distro_unknown`. With the alert:
+      the routing note in `cron-monitor-alerts.tf`, its comment in `cron-monitors.tf` and the parity test that pins the
+      text. In `scripts/image-cve-scan.sh`: count fixable unknown severity and refuse a two-document report.
 
 ## Test Scenarios
 
@@ -540,7 +549,7 @@ python3 scripts/lint-cve-safe-status.py
 
 - **Conflict with #14682.** Both edit the lines around `MIN_TESTS`. The second to merge keeps
   both comments, runs the suite, and sets the floor to the number it reports.
-- **An empty scan no longer reads as clean.** If Grype cannot identify the image's operating system it can return no
+- **A scan that names no operating system no longer reads as clean.** If Grype cannot identify the image's operating system it can return no
   rows with exit 0. The plan first left this older gap to an issue comment; the review panel asked for the fix here,
   and `scripts/image-cve-scan.sh` already refuses that case. The watcher now fails with `status=distro_unknown`.
 - **No check on the package an entry names.** Ruled out by the CTO agent. An entry for a sibling package with its

@@ -7,8 +7,10 @@
 #      upstream_release_status as current | newer_available | stale_90d. An advisory is closed only
 #      when the pinned version provably has the fix: it lists at least one entry, and every entry has
 #      one strict X.Y.Z fixed version at or below the pin and a range in which no bound reaches that
-#      version (a range with only a lower bound qualifies). Everything else is open. Fails closed on API/JSON error, on a full page (100 rows, so more may
-#      exist) or on any open advisory (ghsa_open_count > 0). ghsa_published_count is for information.
+#      version (a range with only a lower bound qualifies). Everything else is open. Rows in a state
+#      that is not live, or with a withdrawal date, are left out of both counts. Fails closed on
+#      API/JSON error, on a full page (100 rows, so more may exist) or on any open advisory
+#      (ghsa_open_count > 0). ghsa_published_count is for information.
 #   2. Obligation 9 (pinned GHCR image CVE scan, counts-only): scans ghcr.io/<mirror_repo>@<digest>
 #      with Grype into a 0700 scratch dir under RUNNER_TEMP (deleted on EXIT). Parses severity counts
 #      only — NEVER prints CVE IDs, package names, versions, or raw Grype output on this public repo.
@@ -17,7 +19,7 @@
 #      gating findings are split into binary (the one file we ship) and userland (the image's base
 #      packages). A row that is neither is unclassified: it fails the check, and it means the
 #      classifier here needs an update. So does a severity or split total that does not add up, and
-#      so does a report that names no operating system, because its base packages were not matched.
+#      so does a report that names no operating system, because that system's advisories were not used.
 #   3. Obligation 11 / CLO L3, L24 (recurring GHCR private visibility on BOTH packages): verifies
 #      orgs/jikig-ai/packages/container/iron-proxy AND orgs/jikig-ai/packages/container/soleur-web-platform
 #      both answer HTTP 200 with .visibility == "private". Fails closed otherwise.
@@ -248,6 +250,7 @@ import json, re, sys
 
 NUM = r"(0|[1-9][0-9]*)"
 VER = re.compile(rf"v?{NUM}\.{NUM}\.{NUM}")
+DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T")
 BOUND = re.compile(r"\s*(<=|>=|<|>|=)\s*(\S+)\s*")
 
 
@@ -278,7 +281,8 @@ def is_open(a, pin):
 def is_published(a):
     # Only a state known not to be live, or a withdrawal date, takes a row out. Anything unreadable counts.
     return not isinstance(a, dict) or not (
-        a.get("state") in ("draft", "triage", "closed", "withdrawn") or a.get("withdrawn_at"))
+        a.get("state") in ("draft", "triage", "closed", "withdrawn")
+        or DATE.match(str(a.get("withdrawn_at"))))
 
 
 with open(sys.argv[1], encoding="utf-8") as f:
@@ -346,8 +350,8 @@ elif [[ ! -r "$GRYPE_JSON" ]] \
   # Exactly one document: jq exits 0 on two when only the last is readable, which could hide a finding.
   printf '::error::EGRESS_INJECTOR_WATCH_CVE status=invalid_json\n' >&2
   FAILURES=$((FAILURES + 1))
-elif ! jq -e '.distro.name | type == "string" and length > 0' "$GRYPE_JSON" >/dev/null 2>&1; then
-  # Grype matches no base package when it cannot identify the system, and still exits 0.
+elif ! jq -e '.distro.name | type == "string" and test("\\A[a-z0-9._-]+\\z")' "$GRYPE_JSON" >/dev/null 2>&1; then
+  # Grype uses no advisory of the image's own system when it cannot name that system, and still exits 0.
   printf '::error::EGRESS_INJECTOR_WATCH_CVE status=distro_unknown\n' >&2
   FAILURES=$((FAILURES + 1))
 else
@@ -360,11 +364,12 @@ else
       elif .artifact.type == "go-module"
         and ((.artifact.locations // []) | length > 0 and all(.[]; .path == $binary)) then "binary"
       else "unclassified" end;
-    [.matches[] | {sev: sev, fixable: fixable, place: place}]
+    (.matches | length) as $total
+    | [.matches[] | {sev: sev, fixable: fixable, place: place}]
     | map(.gating = (.fixable and (.sev | IN("critical", "high", "unknown")))) as $rows
     | def count(f): [$rows[] | select(f)] | length;
     [
-      ($rows | length),
+      $total,
       count(.sev == "critical"), count(.sev == "high"), count(.sev == "medium"),
       count(.sev == "low"), count(.sev == "negligible"), count(.sev == "unknown"),
       count(.fixable and .sev == "critical"), count(.fixable and .sev == "high"),

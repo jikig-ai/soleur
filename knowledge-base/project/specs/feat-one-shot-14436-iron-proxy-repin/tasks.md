@@ -12,7 +12,7 @@ touched. The watcher still fails after this PR, on fixable CVE findings.
 - [x] 1.2 Write a made-up `provenance.md` in `setup_fixture_env`; keep case (a) on the real file
 - [x] 1.3 Add type, locations and an unknown-severity row with no fix to the default scan fixture; update (d) and (d2)
 - [x] 1.4 Put the leak check and the one-summary-line check in `run_watch_case`
-- [x] 1.5 Add the advisory cases: live shapes at three pins, the closed batch, the open batch (19 rows after review)
+- [x] 1.5 Add the advisory cases: live shapes at three pins, the closed batch, the open batch (21 rows after review)
 - [x] 1.6 Add the page and refusal cases; extend (g1)
 - [x] 1.7 Add the scan cases: split, unknown, placement, severity, malformed row, two documents; extend (g2)
 - [x] 1.8 Add only `?per_page=100` to the script, run the suite, and confirm each new case fails for its stated reason

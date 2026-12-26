@@ -44,7 +44,7 @@ Eight seats returned: 0 P1 from the seven graded seats, and a map of 15 uncovere
 | Finding | Seats | Result |
 |---|---|---|
 | A report with no operating system name reads as clean | architecture, structural | fixed: `status=distro_unknown` |
-| An unlisted `state` or empty `withdrawn_at` drops an open advisory | quality, security, simplicity, structural | fixed: only known non-live states are taken out |
+| An unlisted `state` or empty `withdrawn_at` drops an open advisory | quality, security, simplicity, structural | fixed: only known non-live states, or a real withdrawal date, take a row out |
 | The release date parser could print a traceback | security, pattern | fixed |
 | Header text on ranges with only a lower bound | quality, security | fixed (text). Closing them is ruling 2: it is one of the two live shapes, and the fixed version decides |
 | A lower-only range closes an advisory | history, structural | not changed: ruling 2, same reason |
@@ -52,10 +52,29 @@ Eight seats returned: 0 P1 from the seven graded seats, and a map of 15 uncovere
 | Untrue suite comments; split check comment | quality, pattern | fixed |
 | `count_parse_error` arm, unused import | simplicity | fixed |
 | One print block for the three checks; inline the binary path; drop older leak blocks | simplicity | not changed: taste, and AC10 keeps the existing token assertions |
-| `mirror_tag` not tied to `digest`; note in `cron-monitor-alerts.tf`; `image-cve-scan.sh` ignores fixable unknown | architecture, pattern | later PRs, recorded on #14436 (AC12) |
+| `mirror_tag` not tied to `digest`; note in `cron-monitor-alerts.tf`; `image-cve-scan.sh` ignores fixable unknown | architecture, pattern | later PRs, to be listed on #14436 after the merge (AC12) |
 | Missing or unlisted `fix.state` never gates | structural, security | not changed: plan Cut List, the scanner is pinned |
-| Short page with a next link, `ignoredMatches`, related severities, duplicate keys, platform choice, database age, a disabled workflow | structural | not changed: need an upstream or repository change that does not exist today; Grype refuses an old database by default |
+| Short page with a next link, `ignoredMatches`, related severities, duplicate keys, a disabled workflow | structural | not changed: each needs a change upstream or in this repository first |
+| One platform of a two-platform image is scanned | structural | not changed: we ship only the amd64 binary, and the runner is amd64 |
+| Database age | structural | not changed: Grype refuses an old database by default |
+| An empty advisory list reads as clean (0 of 0) | structural | not changed: a project without advisories is a valid answer, and `ghsa_published_count=0` shows the drop from 2 |
+| The scanner loses the binary's rows while the base packages remain | structural | not changed: no count tells that from a clean binary; a re-pin compares `cve_gating_binary` with a scan of the old pin |
+| One-line workflow edits that skip the script | structural | not changed: outside this diff, and the workflow file is reviewed like any code |
+| A filter in front of the counters is invisible | structural | fixed: the total comes straight from `.matches` |
+| Third copy of the binary path | architecture, pattern | not changed: plan Cut List, a moved path makes rows unclassified and fails |
+| "Now run daily" and unsourced figures in the addendum | history | fixed |
+| `image-cve-scan.sh` accepts a two-document report | pattern | later PR, same list on #14436 |
 
 - Structural cause: several cases shared one failing exit code, so a silent cause could hide. One case per cause now.
-- Suite after the fixes: 258 assertions, 0 failed; before the script change 7 failed, all on the three new behaviours.
-- Mutations: 64 of 64 caught (38 from the work phase, 26 new), control green.
+- First fix commit `c1a9f38222`: 258 assertions, 0 failed; before the script change 7 failed, all on the three new
+  behaviours. 64 of 64 mutations caught.
+
+### Fix round 1 (four seats on `c1a9f38222`): 0 P1, 2 P2, 17 P3
+
+- Fixed in the script: a `withdrawn_at` that is not a date no longer hides an advisory; a blank operating system name is
+  refused; comments now say which advisories are lost; the header names the rows left out.
+- Fixed in the suite: missing and blank system names, an unreadable release answer, a temporary path with special
+  characters, extra scanner or API calls, and a version number in the summary line or step summary.
+- Fixed in the records: this table (seven missing rows), the plan's heading, phase 3, Guard 3, failure modes, AC2, AC12.
+- Not changed: `distro_unknown` prints no counts. Partial counts would read as a real scan.
+- Result: 277 assertions, 0 failed. 71 of 71 mutations caught, control green.

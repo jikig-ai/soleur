@@ -17,7 +17,9 @@
 #      fail-closed, and bash -x xtrace refusal (exit 78).
 #   5. The advisory rule (closed only when the pin provably has the fix for every entry), the full-page
 #      refusal, and the scan report: unknown severity, unclassified rows, the two sum checks and the
-#      one-document check. Every planted value starts with "planted-" and every id is made up.
+#      one-document check and the operating system check. Every id is made up. Planted names, types,
+#      paths and scan versions start with "planted-"; advisory versions are plain numbers, so no
+#      output may hold a line or a value of another shape.
 
 set -euo pipefail
 
@@ -469,7 +471,7 @@ JSON
 
 WATCH_RC=0
 run_watch_case() {
-  local case_dir="$1" provenance="${2:-${1}/provenance.md}" name="" leftovers="" status_lines="" leak_rc=0
+  local case_dir="$1" provenance="${2:-${1}/provenance.md}" name="" leftovers="" summary="" leak_rc=0
   assert_fixture_dir "$case_dir"
   name="$(basename "$case_dir")"
   : > "${case_dir}/step_summary.md"
@@ -489,8 +491,10 @@ run_watch_case() {
   fi
   leftovers="$(find "${case_dir}/runner_temp" -mindepth 1 -print)"
   assert_eq "" "$leftovers" "runner_temp cleaned on EXIT (${name})"
-  status_lines="$(grep -c '^EGRESS_INJECTOR_WATCH status=' "${case_dir}/stdout" || true)/$(grep -c '' "${case_dir}/stdout" || true)"
-  assert_eq "1/1" "$status_lines" "stdout is exactly one summary line (${name})"
+  # 17 fields, no dot in any value, so a version number cannot ride along.
+  summary="$(grep -cE '^EGRESS_INJECTOR_WATCH status=(ok|fail)( [a-z_]+=[a-z0-9_]+){16}$' "${case_dir}/stdout" || true)"
+  summary+="/$(grep -c '' "${case_dir}/stdout" || true)/$(grep -c '' "${case_dir}/step_summary.md" || true)"
+  assert_eq "1/1/0" "$summary" "stdout is exactly one summary line, the step summary is empty (${name})"
   # rc 1 is "searched and found nothing"; rc 2 means the search itself failed and must not pass.
   grep -qE -- "CVE-[0-9]|GHSA-|planted-|Planted secret|${SYNTHETIC_TOKEN}" \
     "${case_dir}/stdout" "${case_dir}/stderr" "${case_dir}/step_summary.md" || leak_rc=$?
@@ -514,11 +518,16 @@ assert_error_lines() {
   return 0
 }
 
-# The whole scanner call, anchored at both ends: an added flag can hide findings.
+# The whole scanner call, once: an added flag or a second call leaves white space in the rest.
 assert_grype_call() {
-  local case_dir="$1" digest="$2" msg="$3" n=""
-  n="$(grep -cE -- "^GRYPE_ARGV:registry:ghcr\\.io/jikig-ai/iron-proxy@${digest} -o json --file ${case_dir}/runner_temp/[^ ]+\$" "${case_dir}/stub.log" || true)"
-  assert_eq "1" "$n" "$msg"
+  local case_dir="$1" digest="$2" msg="$3" got="" prefix="" rest="" verdict="other call"
+  got="$(grep '^GRYPE_ARGV:' "${case_dir}/stub.log" || true)"
+  prefix="GRYPE_ARGV:registry:ghcr.io/jikig-ai/iron-proxy@${digest} -o json --file ${case_dir}/runner_temp/"
+  rest="${got#"$prefix"}"
+  if [[ "$got" == "$prefix"* && -n "$rest" && "$rest" != *[[:space:]]* ]]; then
+    verdict="exact call"
+  fi
+  assert_eq "exact call" "$verdict" "$msg"
   return 0
 }
 
@@ -549,7 +558,7 @@ assert_contains "$OUT_A" "cve_fixable_unknown=0 " "case (a) an unknown-severity 
 assert_contains "$OUT_A" "cve_fixable_critical=0 cve_fixable_high=0" "case (a) 0 fixable crit/high"
 assert_contains "$OUT_A" "ghcr_visibility_iron_proxy=private ghcr_visibility_web_platform=private" "case (a) both GHCR packages private"
 assert_contains "$LOG_A" "STDIN_BEARER_OK" "case (a) bearer-curl sends token on stdin"
-assert_eq "4" "$(grep -cE -- '^ARGV:--disable --noproxy \* .*--proto =https ' "${CASE_A}/stub.log" || true)" "case (a) all four API calls carry the transport flags"
+assert_eq "4/4" "$(grep -cE -- '^ARGV:--disable --noproxy \* .*--proto =https ' "${CASE_A}/stub.log" || true)/$(grep -c '^ARGV:' "${CASE_A}/stub.log" || true)" "case (a) all four API calls carry the transport flags"
 assert_grype_call "$CASE_A" "${REAL_DIGEST:-missing}" "case (a) grype scans exactly the pinned GHCR digest"
 if [[ "${OUT_A}${ERR_A}${SUM_A}" == *"CVE-2099-11111"* || "${OUT_A}${ERR_A}${SUM_A}" == *"planted-low-pkg"* || "${OUT_A}${ERR_A}${SUM_A}" == *"$SYNTHETIC_TOKEN"* ]]; then
   assert_eq "no-leak" "leaked" "case (a) zero CVE ID, package name, or token leaked (stdout/stderr/summary)"
@@ -648,7 +657,7 @@ RC_F1="$WATCH_RC"
 OUT_F1="$(cat "${CASE_F1}/stdout")"
 assert_eq "0" "$RC_F1" "case (f1) newer upstream tag exits 0"
 assert_contains "$OUT_F1" "upstream_release_status=newer_available" "case (f1) reports newer_available"
-assert_grype_call "$CASE_F1" "sha256:0{64}" "case (f1) another pin is another scan target"
+assert_grype_call "$CASE_F1" "$(printf 'sha256:%064d' 0)" "case (f1) another pin is another scan target"
 
 # (f2) Stale >=90d release -> exit 0 + upstream_release_status=stale_90d
 CASE_F2="${TMP_ROOT}/case-f2"
@@ -707,6 +716,7 @@ GHSA_ERR="::error::EGRESS_INJECTOR_WATCH_GHSA"
 GHSA_ALL_ERROR="ghsa_open_count=error ghsa_published_count=error "
 read_case release-500 release.code 500 "${UPSTREAM_ERR} http_code=500" "upstream_release_status=error "
 read_case release-transport release.exit 7 "${UPSTREAM_ERR} reason=transport_error" "upstream_release_status=error "
+read_case release-object release.body '{}' "${UPSTREAM_ERR} reason=invalid_json" "upstream_release_status=error "
 read_case release-date release.body '{"tag_name":"v0.56.0","published_at":"planted-date"}' \
   "${UPSTREAM_ERR} reason=invalid_published_at" "upstream_release_status=error "
 read_case advisories-500 advisories.code 500 "${GHSA_ERR} http_code=500" "$GHSA_ALL_ERROR"
@@ -787,6 +797,8 @@ advisories = {
         row(state=None),
         row(state="planted-state"),
         row(withdrawn_at=""),
+        row(withdrawn_at=True),
+        row(withdrawn_at="planted-date"),
     ],
     "page-99": [row(one)] * 99,
     "page-100": [row(one)] * 99 + [row(one, withdrawn_at="2026-01-01T00:00:00Z")],
@@ -831,10 +843,13 @@ for name, rows in scans.items():
     + json.dumps({"matches": [], "distro": DISTRO}) + "\n",
     encoding="utf-8",
 )
-# What the scanner writes when it cannot tell which system the image runs: no rows, exit 0.
-(out / "scan-no-distro.json").write_text(
-    json.dumps({"matches": [], "distro": {"name": "", "version": "", "idLike": None}}), encoding="utf-8"
-)
+# A scanner that cannot tell which system the image runs loses that system's advisories and still exits 0.
+for name, extra in {
+    "distro-empty": {"distro": {"name": "", "version": "", "idLike": None}},
+    "distro-blank": {"distro": {"name": " "}},
+    "distro-missing": {},
+}.items():
+    (out / f"scan-{name}.json").write_text(json.dumps({"matches": [], **extra}), encoding="utf-8")
 PY
 
 # advisory_case <name> <pin> <body> <rc> <open> <published> [exact ::error:: line]
@@ -860,7 +875,7 @@ advisory_case live-v0.56.0 v0.56.0 live 0 0 2
 advisory_case live-v0.50.0 v0.50.0 live 1 1 2 "${GHSA_ERR} open_count=1"
 advisory_case live-v0.49.0 v0.49.0 live 1 2 2 "${GHSA_ERR} open_count=2"
 advisory_case closed-batch v0.56.0 closed 0 0 3
-advisory_case open-batch v0.56.0 open 1 19 19 "${GHSA_ERR} open_count=19"
+advisory_case open-batch v0.56.0 open 1 21 21 "${GHSA_ERR} open_count=21"
 advisory_case page-99 v0.56.0 page-99 0 0 99
 advisory_case page-100 v0.56.0 page-100 1 error error "${GHSA_ERR} reason=page_full"
 advisory_case bad-pin v0.056.0 empty 1 error error "${GHSA_ERR} reason=parse_error"
@@ -933,9 +948,11 @@ scan_case two-documents
 assert_line "${SCAN_DIR}/stderr" "${CVE_ERR} status=invalid_json" "scan two-documents: refused"
 assert_contains "$SCAN_OUT" "$CVE_ALL_ERROR" "scan two-documents: every cve_* field reads error"
 
-scan_case no-distro
-assert_line "${SCAN_DIR}/stderr" "${CVE_ERR} status=distro_unknown" "scan no-distro: an empty report is not a clean one"
-assert_contains "$SCAN_OUT" "$CVE_ALL_ERROR" "scan no-distro: every cve_* field reads error"
+for distro_case in distro-empty distro-blank distro-missing; do
+  scan_case "$distro_case"
+  assert_line "${SCAN_DIR}/stderr" "${CVE_ERR} status=distro_unknown" "scan ${distro_case}: refused"
+  assert_contains "$SCAN_OUT" "$CVE_ALL_ERROR" "scan ${distro_case}: every cve_* field reads error"
+done
 
 # (h) Xtrace refusal (bash -x -> exit 78, zero API calls, zero token leak)
 CASE_H="${TMP_ROOT}/case-h"
@@ -963,6 +980,6 @@ else
 fi
 
 # 65 -> 64: the one TR4 assertion moved to fr-s2-probe.test.sh (PR-3d remainder PR 2, #13946).
-# 64 -> 258: the advisory rule, page check, scan report and one-cause read cases (#14436).
-MIN_TESTS=258
+# 64 -> 277: the advisory rule, page check, scan report and one-cause read cases (#14436).
+MIN_TESTS=277
 print_results "$MIN_TESTS"
