@@ -11,13 +11,18 @@ import {
   type ActionClass,
   type ActionClassTier,
 } from "@/server/scope-grants/action-class-map";
-import { ACTION_CLASSES_BY_CATEGORY } from "@/lib/messages/action-class-copy";
+import {
+  ACTION_CLASSES_BY_CATEGORY,
+  isKnownActionClass,
+  isRetiredActionClass,
+} from "@/lib/messages/action-class-copy";
 import { ScopeGrantRow } from "@/components/scope-grants/scope-grant-row";
 import { TemplateAuthorizationRow } from "@/components/scope-grants/template-authorization-row";
 import { BashAutonomousToggle } from "@/components/settings/bash-autonomous-toggle";
 import { DebugModeToggle } from "@/components/settings/debug-mode-toggle";
 import { WebEgressToggle } from "@/components/settings/web-egress-toggle";
 import { loadEgressCardState } from "@/server/egress-audit-read";
+import { reportSilentFallback } from "@/server/observability";
 import { resolveBashAutonomous } from "@/server/resolve-bash-autonomous";
 import { resolveDebugMode } from "@/server/resolve-debug-mode";
 import { resolveWebEgress } from "@/server/resolve-web-egress";
@@ -26,6 +31,12 @@ import { resolveCurrentWorkspaceId } from "@/server/workspace-resolver";
 import { GH_DISCLOSURE, PUSH_DISCLOSURE } from "@/lib/web-egress-disclosure";
 
 export const dynamic = "force-dynamic";
+
+interface RawGrantRow {
+  action_class: string;
+  tier: ActionClassTier;
+  granted_at: string;
+}
 
 interface ActiveGrant {
   action_class: ActionClass;
@@ -122,10 +133,37 @@ export default async function ScopeGrantsPage() {
   // pattern (re-grant revokes previous) means at most one active row per
   // (founder_id, action_class), but defend against the invariant being
   // violated by future migrations: take the most recent if multiple.
+  // Narrow unknown DB action_class strings at ingestion and mirror to Sentry
+  // (cq-silent-fallback-must-mirror-to-sentry) so an un-revocable active row
+  // during partial deploy / schema drift surfaces loudly instead of hiding.
   const activeByClass = new Map<ActionClass, ActiveGrant>();
-  for (const r of (rows ?? []) as ActiveGrant[]) {
+  for (const r of (rows ?? []) as RawGrantRow[]) {
+    if (!isKnownActionClass(r.action_class)) {
+      reportSilentFallback(null, {
+        feature: "scope-grants",
+        op: "partition-active-grants",
+        message:
+          "Unknown action_class in active scope_grants row — partial deploy or schema drift",
+        extra: { actionClass: r.action_class },
+      });
+      continue;
+    }
     if (!activeByClass.has(r.action_class)) {
-      activeByClass.set(r.action_class, r);
+      activeByClass.set(r.action_class, {
+        action_class: r.action_class,
+        tier: r.tier,
+        granted_at: r.granted_at,
+      });
+    }
+  }
+
+  let activeGrantableCount = 0;
+  const retiredActiveGrants: ActiveGrant[] = [];
+  for (const grant of activeByClass.values()) {
+    if (isRetiredActionClass(grant.action_class)) {
+      retiredActiveGrants.push(grant);
+    } else {
+      activeGrantableCount += 1;
     }
   }
 
@@ -309,11 +347,40 @@ export default async function ScopeGrantsPage() {
           );
         },
       )}
-      {activeByClass.size === 0 ? (
+      {activeGrantableCount === 0 ? (
         <p className="mt-6 rounded-lg border border-soleur-border-default bg-soleur-bg-surface-2 p-4 text-sm text-soleur-text-secondary">
           No grants yet — Soleur will not act on your behalf for any action
           class until you authorize one above.
         </p>
+      ) : null}
+
+      {retiredActiveGrants.length > 0 ? (
+        <section
+          aria-labelledby="retired-action-classes-heading"
+          className="mt-10"
+        >
+          <h2
+            id="retired-action-classes-heading"
+            className="mb-3 text-sm font-medium uppercase tracking-wide text-soleur-text-muted"
+          >
+            Retired action classes
+          </h2>
+          <p className="mb-4 text-sm text-soleur-text-secondary">
+            These action classes no longer run. You can revoke any historical
+            authorization below.
+          </p>
+          <ul className="space-y-4">
+            {retiredActiveGrants.map((grant) => (
+              <li key={grant.action_class}>
+                <ScopeGrantRow
+                  actionClass={grant.action_class}
+                  currentTier={grant.tier}
+                  grantedAt={grant.granted_at}
+                />
+              </li>
+            ))}
+          </ul>
+        </section>
       ) : null}
 
       {/* PR-I (#4078) — Template authorizations section. */}
