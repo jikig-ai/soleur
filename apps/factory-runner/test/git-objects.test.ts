@@ -5,11 +5,9 @@ import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
   chmodSync,
-  closeSync,
   existsSync,
-  fstatSync,
+  linkSync,
   mkdtempSync,
-  openSync,
   readFileSync,
   readdirSync,
   rmSync,
@@ -202,28 +200,20 @@ describe("pure-JS git object writer (FR-1, T3)", () => {
     });
   });
 
-  test.each(["refs/heads/main", "HEAD", "config"])("T12: a reader holding %s open still reads the complete old bytes after a rewrite", (name) => {
+  test.each(["refs/heads/main", "HEAD", "config"])("T12: a rewrite of %s replaces the file and never changes the old bytes in place", (name) => {
     const gitDir = join(freshDir(), ".git");
     initGitDir(gitDir);
     writeBranchRef(gitDir, "main", "1".repeat(40));
     const target = join(gitDir, name);
     const old = `old bytes of ${name}\n`;
     writeFileSync(target, old);
-    const fd = openSync(target, "r");
-    try {
-      initGitDir(gitDir);
-      writeBranchRef(gitDir, "main", "2".repeat(40));
-      const rewritten = openSync(target, "r");
-      try {
-        expect(readFileSync(fd, "utf8")).toBe(old);
-        expect(fstatSync(rewritten).ino).not.toBe(fstatSync(fd).ino);
-        expect(readFileSync(rewritten, "utf8")).not.toBe(old);
-      } finally {
-        closeSync(rewritten);
-      }
-    } finally {
-      closeSync(fd);
-    }
+    // A hard link stands in for a reader that opened the old file: it shares its inode.
+    const oldInode = join(gitDir, "..", "old");
+    linkSync(target, oldInode);
+    initGitDir(gitDir);
+    writeBranchRef(gitDir, "main", "2".repeat(40));
+    expect(readFileSync(oldInode, "utf8")).toBe(old);
+    expect(readFileSync(target, "utf8")).not.toBe(old);
   });
 
   test("encodeCommit and encodeTree refuse malformed input", () => {
