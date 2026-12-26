@@ -3037,6 +3037,7 @@ describe("01-hardening.conf ML-KEM-first hybrid-PQ KexAlgorithms contract (#1377
 });
 
 describe("registry host Ubuntu 26.04 image and sshd reload contract (#13777)", () => {
+  // window-assembly: sliceTopLevelYamlSection — slices a single top-level cloud-init YAML key (`packages:`, `write_files:`, `runcmd:`) up to the next column-0 key across the full rendered template.
   function sliceTopLevelYamlSection(templateText: string, key: string): string[] | null {
     const lines = templateText.replace(/\r\n/g, "\n").split("\n");
     const prefix = `${key}:`;
@@ -3054,6 +3055,7 @@ describe("registry host Ubuntu 26.04 image and sshd reload contract (#13777)", (
     return out;
   }
 
+  // window-assembly: extractWriteFileUnitSection — slices the exact INI `[Section]` block of the named `write_files:` systemd unit entry, bounded by item dash indentation and `[NextSection]` headers.
   function extractWriteFileUnitSection(
     templateText: string,
     targetPath: string,
@@ -3208,11 +3210,11 @@ describe("registry host Ubuntu 26.04 image and sshd reload contract (#13777)", (
     }
 
     // Mutant 3: moving Before=var-lib-zot.mount into registry-luks-open.service's own [Service] section must fail.
-    const wrongSection = src.replace(
+    const misplacedUnitDirective = src.replace(
       "      Before=var-lib-zot.mount\n\n      [Service]\n",
       "\n      [Service]\n      Before=var-lib-zot.mount\n",
     );
-    expect(wrongSection).not.toBe(src);
-    expect(checkRegistryCronAndMountOrdering(wrongSection).ok).toBe(false);
+    expect(misplacedUnitDirective).not.toBe(src);
+    expect(checkRegistryCronAndMountOrdering(misplacedUnitDirective).ok).toBe(false);
   });
 });
