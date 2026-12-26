@@ -168,6 +168,18 @@ describe("lfs-get", () => {
     expect(existsSync(calls())).toBe(false);
   });
 
+  it.each([".git", ""])("writes nothing when git answers %j instead of an absolute directory", (answer) => {
+    const fakeGit = path.join(root, "off-path", "git");
+    writeFileSync(fakeGit, `#!/bin/sh\nprintf '%s' '${answer}'\n`);
+    chmodSync(fakeGit, 0o755);
+    const r = lfsGet([OID, SIZE, "png"]);
+    expect(r.status).toBe(1);
+    expect(r.stdout).toBe("");
+    expect(r.stderr).toBe("lfs-get: no absolute git directory\n");
+    expect(existsSync(lfsFiles())).toBe(false);
+    expect(existsSync(calls())).toBe(false);
+  });
+
   it("installs no hook and leaves status clean", () => {
     const hooks = path.join(repo, ".git", "hooks");
     const before = readdirSync(hooks);

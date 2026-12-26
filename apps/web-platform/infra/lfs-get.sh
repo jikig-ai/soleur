@@ -18,7 +18,9 @@ case $oid in *[!0-9a-f]*) fail "bad oid" ;; esac
 case $size in '' | *[!0-9]*) fail "bad size" ;; esac
 case $ext in '' | *[!A-Za-z0-9]*) fail "bad extension" ;; esac
 case ${GIT_INSTALLATION_TOKEN:-} in soleur-stand-in-*) ;; *) fail "not available in this conversation" ;; esac
-dir=$(git rev-parse --path-format=absolute --git-common-dir)/lfs-files
+common=$(git rev-parse --path-format=absolute --git-common-dir)
+case $common in /*) ;; *) fail "no absolute git directory" ;; esac
+dir=/${common#/}/lfs-files
 mkdir -p "$dir"
 tmp=$(mktemp -d "$dir/.tmp.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
