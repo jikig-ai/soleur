@@ -38,7 +38,8 @@ function triggerV8Gc(): void {
 }
 
 function logBenchmark(payload: Record<string, unknown>): void {
-  if (process.env.S4_BENCHMARK_LOG === "1") {
+  const flag = process.env.S4_BENCHMARK_LOG;
+  if (flag && flag !== "0" && flag !== "false") {
     console.info("S4_BENCHMARK_JSON:", JSON.stringify(payload));
   }
 }
