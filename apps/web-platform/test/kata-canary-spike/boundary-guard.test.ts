@@ -254,48 +254,53 @@ function runSpikeHygieneScan(
     if (src === undefined) continue;
     checkedCount += 1;
 
-    const isTestFile = file.endsWith(".test.ts");
-    const isInsideSpike = file.startsWith(SPIKE_PREFIX);
+    const normFile = path.posix.normalize(file);
+    const isTestFile = normFile.endsWith(".test.ts");
+    const isInsideSpike =
+      normFile !== ".." && !normFile.startsWith("../") && normFile.startsWith(SPIKE_PREFIX);
 
     if (!isInsideSpike) {
-      problems.push(`scan2-unexpected-local: ${file}`);
+      problems.push(`scan2-unexpected-local: ${normFile}`);
       continue;
     }
 
-    const stripped = stripComments(src, file);
+    const stripped = stripComments(src, normFile);
     const strippedDecoded = decodeJsEscapes(stripped);
-    if (file !== SELF_GUARD_FILE && EVASIVE_LOADER_RE.test(strippedDecoded)) {
-      problems.push(`scan2-evasive-loader: ${file}`);
+    if (normFile !== SELF_GUARD_FILE && EVASIVE_LOADER_RE.test(strippedDecoded)) {
+      problems.push(`scan2-evasive-loader: ${normFile}`);
     }
 
-    for (const edge of moduleEdges(src, file)) {
+    for (const edge of moduleEdges(src, normFile)) {
       if (edge.spec === null) {
-        problems.push(`scan2-computed-import: ${file}`);
+        problems.push(`scan2-computed-import: ${normFile}`);
         continue;
       }
       if (edge.glob) {
-        problems.push(`scan2-disallowed-glob: ${file} (${edge.spec})`);
+        problems.push(`scan2-disallowed-glob: ${normFile} (${edge.spec})`);
         continue;
       }
-      const resolved = resolveModuleFile(file, edge.spec, reader);
+      const resolved = resolveModuleFile(normFile, edge.spec, reader);
       if (resolved === null) {
         const pkgAllowed =
           SPIKE_ALLOWED_RUNTIME_PACKAGES.has(edge.spec) ||
           (isTestFile && SPIKE_TEST_ONLY_PACKAGES.has(edge.spec));
         if (!pkgAllowed) {
-          problems.push(`scan2-forbidden-package: ${file} imports ${edge.spec}`);
+          problems.push(`scan2-forbidden-package: ${normFile} imports ${edge.spec}`);
         }
       } else if (resolved === undefined) {
-        problems.push(`scan2-unresolved-spec: ${file} -> ${edge.spec}`);
+        problems.push(`scan2-unresolved-spec: ${normFile} -> ${edge.spec}`);
       } else {
-        if (resolved.startsWith(`${SIBLING_S1A_DIR}/`)) {
-          problems.push(`scan2-forbidden-sibling-s1a: ${file} -> ${resolved}`);
+        const normResolved = path.posix.normalize(resolved);
+        if (normResolved === ".." || normResolved.startsWith("../")) {
+          problems.push(`scan2-forbidden-module: ${normFile} -> ${normResolved}`);
+        } else if (normResolved.startsWith(`${SIBLING_S1A_DIR}/`)) {
+          problems.push(`scan2-forbidden-sibling-s1a: ${normFile} -> ${normResolved}`);
         } else {
           const localAllowed =
-            resolved.startsWith(SPIKE_PREFIX) ||
-            (isTestFile && resolved === SOURCE_SCAN_HELPER);
+            normResolved.startsWith(SPIKE_PREFIX) ||
+            (isTestFile && normResolved === SOURCE_SCAN_HELPER);
           if (!localAllowed) {
-            problems.push(`scan2-forbidden-module: ${file} -> ${resolved}`);
+            problems.push(`scan2-forbidden-module: ${normFile} -> ${normResolved}`);
           }
         }
       }
@@ -384,15 +389,22 @@ describe("S1b Guard 1 — Quarantine, S1a-Decoupling, & Zero-Production-Leakage 
     expect(r3.problems.some((p) => p.includes("scan2-evasive-loader"))).toBe(true);
   });
 
-  it("Mutation Row 3 (RED): catches cross-spike import from sibling S1a directory", () => {
+  it("Mutation Row 3 (RED): catches cross-spike import from sibling S1a directory (both relative and unnormalized @/)", () => {
     const target = `${SPIKE_PREFIX}workloads.ts`;
-    const siblingImportSpec = `../${"gvisor"}-canary-spike/workloads`;
-    const r = runSpikeHygieneScan(
+    const siblingName = `${"gvisor"}-canary-spike`;
+    const rRel = runSpikeHygieneScan(
       overlayMemoized({
-        [target]: `import { computeLatencySummary } from "${siblingImportSpec}";\nexport const f = computeLatencySummary;\n`,
+        [target]: `import { computeLatencySummary } from "../${siblingName}/workloads";\nexport const f = computeLatencySummary;\n`,
       }),
     );
-    expect(r.problems.some((p) => p.includes("scan2-forbidden-sibling-s1a"))).toBe(true);
+    expect(rRel.problems.some((p) => p.includes("scan2-forbidden-sibling-s1a"))).toBe(true);
+
+    const rAlias = runSpikeHygieneScan(
+      overlayMemoized({
+        [target]: `import { computeLatencySummary } from "@/test/kata-canary-spike/../${siblingName}/workloads";\nexport const f = computeLatencySummary;\n`,
+      }),
+    );
+    expect(rAlias.problems.some((p) => p.includes("scan2-forbidden-sibling-s1a"))).toBe(true);
   });
 
   it("Mutation Row 4 (RED): vacuity failure throws when prod or spike file lists are empty", () => {

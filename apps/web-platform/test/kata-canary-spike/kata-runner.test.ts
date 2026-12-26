@@ -162,6 +162,21 @@ describe("S1b Guard 3 — Anti-tmpfs Trap, Non-Double-Counted MicroVM Memory, & 
     // Order-independence check: reversed PID order must yield identical result.
     const reversed = computeHostMicroVmMemoryMiB([1002, 1001], statusCache, exeMap);
     expect(reversed.effectiveMemMiB).toBe(res.effectiveMemMiB);
+
+    // Duplicate PIDs must be deduplicated, and same-executable RssFile must take max once.
+    const duped = computeHostMicroVmMemoryMiB([1001, 1001, 1002], statusCache, exeMap);
+    expect(duped.effectiveMemMiB).toBe(res.effectiveMemMiB);
+
+    const twoSameExe = new Map<number, string>([
+      [2001, makeProcStatus({ name: "virtiofsd", rssMiB: 20, hwmMiB: 20, anonMiB: 5, fileMiB: 10, shmemMiB: 5 })],
+      [2002, makeProcStatus({ name: "virtiofsd", rssMiB: 18, hwmMiB: 18, anonMiB: 4, fileMiB: 9, shmemMiB: 5 })],
+    ]);
+    const sameExeMap = new Map<number, string>([
+      [2001, "/opt/kata/libexec/virtiofsd"],
+      [2002, "/opt/kata/libexec/virtiofsd"],
+    ]);
+    // (5 + 4) anon + max(10, 9) file + max(5, 5) shmem = 24 MiB (not 33 MiB)
+    expect(computeHostMicroVmMemoryMiB([2001, 2002], twoSameExe, sameExeMap).effectiveMemMiB).toBe(24);
   });
 
   it("Mutation Row 3 (RED): extracts deltas strictly from stream_event content_block_delta and ignores assistant/result echoes", () => {
@@ -186,7 +201,18 @@ describe("S1b Guard 3 — Anti-tmpfs Trap, Non-Double-Counted MicroVM Memory, & 
       result: token,
     });
 
+    const inputJsonDeltaLine = JSON.stringify({
+      type: "stream_event",
+      event: {
+        type: "content_block_delta",
+        index: 0,
+        delta: { type: "input_json_delta", text: token },
+      },
+    });
+
     expect(extractDeltaLatenciesFromStreamLine(streamEventLine, received)).toEqual([7]);
+    expect(extractDeltaLatenciesFromStreamLine(inputJsonDeltaLine, received)).toEqual([]);
+    expect(extractDeltaLatenciesFromStreamLine(streamEventLine, Number.NaN)).toEqual([]);
     expect(extractDeltaLatenciesFromStreamLine(assistantEchoLine, received)).toEqual([]);
     expect(extractDeltaLatenciesFromStreamLine(resultEchoLine, received)).toEqual([]);
     expect(extractDeltaLatenciesFromStreamLine("not-json-line", received)).toEqual([]);

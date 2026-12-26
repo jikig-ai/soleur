@@ -139,12 +139,13 @@ export function computeHostMicroVmMemoryKiB(
   let totalRssKiB = 0;
   let totalHwmKiB = 0;
   let totalAnonKiB = 0;
+  let fallbackRssKiB = 0;
   let maxShmemKiB = 0;
   let sawDetailedRss = false;
   let liveCount = 0;
   const maxFileByKey = new Map<string, number>();
 
-  for (const pid of pids) {
+  for (const pid of new Set(pids)) {
     const statusText = statusCache.get(pid);
     if (statusText === undefined) continue;
     liveCount += 1;
@@ -162,6 +163,8 @@ export function computeHostMicroVmMemoryKiB(
       if (mem.rssShmemKiB > maxShmemKiB) {
         maxShmemKiB = mem.rssShmemKiB;
       }
+    } else {
+      fallbackRssKiB += mem.rssKiB;
     }
   }
 
@@ -171,7 +174,7 @@ export function computeHostMicroVmMemoryKiB(
   }
 
   const effectiveMemKiB = sawDetailedRss
-    ? totalAnonKiB + totalFileKiB + maxShmemKiB
+    ? totalAnonKiB + totalFileKiB + maxShmemKiB + fallbackRssKiB
     : totalRssKiB;
 
   return {
@@ -287,8 +290,9 @@ export async function runBareProcess(opts: RunBareOptions): Promise<ExecutionRes
   const [cmd, ...args] = opts.argv;
   const timeoutMs = opts.timeoutMs ?? 60_000;
   const env: NodeJS.ProcessEnv = { NODE_ENV: process.env.NODE_ENV };
-  for (const [k, v] of Object.entries(process.env)) {
-    if (!k.startsWith("GIT_")) env[k] = v;
+  for (const key of ["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "TERM"] as const) {
+    const val = process.env[key];
+    if (val !== undefined) env[key] = val;
   }
   if (opts.env) {
     for (const [k, v] of Object.entries(opts.env)) {
@@ -528,8 +532,12 @@ function waitForFile(filePath: string, timeoutMs: number): Promise<void> {
   });
 }
 
+function isChildAlive(child: ChildProcess | null): child is ChildProcess {
+  return child !== null && child.exitCode === null && child.signalCode === null;
+}
+
 function killProcessQuietly(child: ChildProcess | null): void {
-  if (!child || child.exitCode !== null) return;
+  if (!isChildAlive(child)) return;
   try {
     child.kill("SIGKILL");
   } catch {
@@ -578,6 +586,11 @@ async function startHostVsockSseBridge(
     server.once("error", reject);
     server.listen(bridgePath, () => {
       server.removeListener("error", reject);
+      try {
+        fs.chmodSync(bridgePath, 0o600);
+      } catch {
+        // best-effort permission tighten on socket path
+      }
       resolve();
     });
   });
@@ -672,99 +685,101 @@ async function execViaVsock(params: {
   let exitCode = 1;
   let exitSignal: NodeJS.Signals | null = null;
 
-  await new Promise<void>((resolve, reject) => {
-    const sock = net.connect(params.vsockSocketPath);
-    let settled = false;
-    let handshakeDone = false;
-    let rawBuf = "";
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const sock = net.connect(params.vsockSocketPath);
+      let settled = false;
+      let handshakeDone = false;
+      let rawBuf = "";
 
-    const finish = (err?: Error): void => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(killTimer);
-      sock.destroy();
-      if (err) reject(err);
-      else resolve();
-    };
+      const finish = (err?: Error): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(killTimer);
+        sock.destroy();
+        if (err) reject(err);
+        else resolve();
+      };
 
-    const killTimer = setTimeout(() => {
-      timedOut = true;
-      exitCode = 124;
-      finish();
-    }, timeoutMs);
-    killTimer.unref();
+      const killTimer = setTimeout(() => {
+        timedOut = true;
+        exitCode = 124;
+        finish();
+      }, timeoutMs);
+      killTimer.unref();
 
-    sock.setEncoding("utf8");
-    sock.once("error", (err) => finish(err));
-    sock.once("connect", () => {
-      sock.write("CONNECT 19000\n");
-    });
+      sock.setEncoding("utf8");
+      sock.once("error", (err) => finish(err));
+      sock.once("connect", () => {
+        sock.write("CONNECT 19000\n");
+      });
 
-    sock.on("data", (chunk: string) => {
-      rawBuf += chunk;
-      if (!handshakeDone) {
-        const nl = rawBuf.indexOf("\n");
-        if (nl === -1) return;
-        const ack = rawBuf.slice(0, nl).trim();
-        rawBuf = rawBuf.slice(nl + 1);
-        if (!ack.startsWith("OK ")) {
-          finish(new Error(`Cloud Hypervisor vsock CONNECT 19000 failed: ${ack}`));
-          return;
-        }
-        handshakeDone = true;
-        const payload = JSON.stringify({
-          argv: params.opts.argv,
-          cwd: params.opts.cwd ?? "/workspace",
-          env: params.opts.env ?? {},
-          timeoutMs: Math.max(1_000, timeoutMs - 2_000),
-        });
-        sock.write(`${payload}\n`);
-      }
-
-      let nl = rawBuf.indexOf("\n");
-      while (nl !== -1) {
-        const line = rawBuf.slice(0, nl).trim();
-        rawBuf = rawBuf.slice(nl + 1);
-        if (line.length > 0) {
-          const receivedEpochMs = Date.now();
-          try {
-            const msg = JSON.parse(line) as {
-              readonly type?: string;
-              readonly data?: string;
-              readonly exitCode?: number;
-              readonly signal?: NodeJS.Signals | null;
-            };
-            if (msg.type === "stdout" && typeof msg.data === "string") {
-              stdoutChunks.push(msg.data);
-              if (params.opts.onStdoutLine) {
-                lineBuffer += msg.data;
-                let innerNl = lineBuffer.indexOf("\n");
-                while (innerNl !== -1) {
-                  params.opts.onStdoutLine(lineBuffer.slice(0, innerNl), receivedEpochMs);
-                  lineBuffer = lineBuffer.slice(innerNl + 1);
-                  innerNl = lineBuffer.indexOf("\n");
-                }
-              }
-            } else if (msg.type === "stderr" && typeof msg.data === "string") {
-              stderrChunks.push(msg.data);
-            } else if (msg.type === "exit") {
-              exitCode = typeof msg.exitCode === "number" ? msg.exitCode : 1;
-              exitSignal = msg.signal ?? null;
-              finish();
-              return;
-            }
-          } catch {
-            // ignore non-JSON framing noise
+      sock.on("data", (chunk: string) => {
+        rawBuf += chunk;
+        if (!handshakeDone) {
+          const nl = rawBuf.indexOf("\n");
+          if (nl === -1) return;
+          const ack = rawBuf.slice(0, nl).trim();
+          rawBuf = rawBuf.slice(nl + 1);
+          if (!ack.startsWith("OK ")) {
+            finish(new Error(`Cloud Hypervisor vsock CONNECT 19000 failed: ${ack}`));
+            return;
           }
+          handshakeDone = true;
+          const payload = JSON.stringify({
+            argv: params.opts.argv,
+            cwd: params.opts.cwd ?? "/workspace",
+            env: params.opts.env ?? {},
+            timeoutMs: Math.max(1_000, timeoutMs - 2_000),
+          });
+          sock.write(`${payload}\n`);
         }
-        nl = rawBuf.indexOf("\n");
-      }
+
+        let nl = rawBuf.indexOf("\n");
+        while (nl !== -1) {
+          const line = rawBuf.slice(0, nl).trim();
+          rawBuf = rawBuf.slice(nl + 1);
+          if (line.length > 0) {
+            const receivedEpochMs = Date.now();
+            try {
+              const msg = JSON.parse(line) as {
+                readonly type?: string;
+                readonly data?: string;
+                readonly exitCode?: number;
+                readonly signal?: NodeJS.Signals | null;
+              };
+              if (msg.type === "stdout" && typeof msg.data === "string") {
+                stdoutChunks.push(msg.data);
+                if (params.opts.onStdoutLine) {
+                  lineBuffer += msg.data;
+                  let innerNl = lineBuffer.indexOf("\n");
+                  while (innerNl !== -1) {
+                    params.opts.onStdoutLine(lineBuffer.slice(0, innerNl), receivedEpochMs);
+                    lineBuffer = lineBuffer.slice(innerNl + 1);
+                    innerNl = lineBuffer.indexOf("\n");
+                  }
+                }
+              } else if (msg.type === "stderr" && typeof msg.data === "string") {
+                stderrChunks.push(msg.data);
+              } else if (msg.type === "exit") {
+                exitCode = typeof msg.exitCode === "number" ? msg.exitCode : 1;
+                exitSignal = msg.signal ?? null;
+                finish();
+                return;
+              }
+            } catch {
+              // ignore non-JSON framing noise
+            }
+          }
+          nl = rawBuf.indexOf("\n");
+        }
+      });
+
+      sock.once("close", () => finish());
     });
-
-    sock.once("close", () => finish());
-  });
-
-  if (memInterval) clearInterval(memInterval);
+  } finally {
+    if (memInterval) clearInterval(memInterval);
+  }
   if (params.opts.onStdoutLine && lineBuffer.length > 0) {
     params.opts.onStdoutLine(lineBuffer, Date.now());
   }
@@ -795,18 +810,25 @@ async function execViaVsock(params: {
  */
 export async function startKataMicroVm(opts: StartKataMicroVmOptions): Promise<KataMicroVmHandle> {
   const runDir = path.resolve(opts.runDir);
-  fs.mkdirSync(runDir, { recursive: true });
+  fs.mkdirSync(runDir, { recursive: true, mode: 0o700 });
+  fs.chmodSync(runDir, 0o700);
+
+  const canonicalRootfs = fs.realpathSync(opts.runtimeRootfsImagePath);
+  let canonicalWorkspaceDir: string | undefined;
+  let canonicalWorkspaceBlk: string | undefined;
 
   if (opts.workspaceMode === "virtiofs") {
     if (!opts.workspaceHostDir) {
       throw new Error("workspaceHostDir is required for virtiofs mode");
     }
-    assertBlockBackedFilesystem(opts.workspaceHostDir);
+    canonicalWorkspaceDir = fs.realpathSync(opts.workspaceHostDir);
+    assertBlockBackedFilesystem(canonicalWorkspaceDir);
   } else {
     if (!opts.workspaceBlkImagePath) {
       throw new Error("workspaceBlkImagePath is required for blk mode");
     }
-    assertBlockBackedFilesystem(path.dirname(opts.workspaceBlkImagePath));
+    canonicalWorkspaceBlk = fs.realpathSync(opts.workspaceBlkImagePath);
+    assertBlockBackedFilesystem(path.dirname(canonicalWorkspaceBlk));
   }
 
   const bootTimeoutMs = opts.bootTimeoutMs ?? 20_000;
@@ -816,6 +838,12 @@ export async function startKataMicroVm(opts: StartKataMicroVmOptions): Promise<K
   const vsockPath = path.join(runDir, `vsock-${opts.cid}.sock`);
   fs.rmSync(vfsSockPath, { force: true });
   fs.rmSync(vsockPath, { force: true });
+
+  const minimalSpawnEnv: NodeJS.ProcessEnv = {
+    NODE_ENV: process.env.NODE_ENV,
+    PATH: process.env.PATH ?? "/usr/bin:/bin",
+    HOME: runDir,
+  };
 
   const tBoot0 = performance.now();
   let vfsChild: ChildProcess | null = null;
@@ -838,25 +866,33 @@ export async function startKataMicroVm(opts: StartKataMicroVmOptions): Promise<K
     }
 
     const vfsStderr: string[] = [];
-    if (opts.workspaceMode === "virtiofs" && opts.workspaceHostDir) {
+    let onVfsStderrData: ((d: string) => void) | null = null;
+    if (opts.workspaceMode === "virtiofs" && canonicalWorkspaceDir) {
       virtiofsdArgs = buildVirtiofsdArgs({
-        sharedDir: opts.workspaceHostDir,
+        sharedDir: canonicalWorkspaceDir,
         socketPath: vfsSockPath,
       });
       vfsChild = spawn(opts.artifacts.virtiofsdPath, virtiofsdArgs, {
-        stdio: ["ignore", "pipe", "pipe"],
+        env: minimalSpawnEnv,
+        stdio: ["ignore", "ignore", "pipe"],
+      });
+      let vfsSpawnError: Error | null = null;
+      vfsChild.once("error", (err) => {
+        vfsSpawnError = err;
       });
       vfsChild.stderr?.setEncoding("utf8");
-      vfsChild.stderr?.on("data", (d: string) => vfsStderr.push(d));
+      onVfsStderrData = (d: string) => vfsStderr.push(d);
+      vfsChild.stderr?.on("data", onVfsStderrData);
       await waitForFile(vfsSockPath, 5_000);
+      if (vfsSpawnError) throw vfsSpawnError;
     }
 
     clhArgs = buildClhArgs({
       vmlinuxPath: opts.artifacts.vmlinuxPath,
-      runtimeRootfsImagePath: opts.runtimeRootfsImagePath,
+      runtimeRootfsImagePath: canonicalRootfs,
       workspaceMode: opts.workspaceMode,
       virtiofsSocketPath: opts.workspaceMode === "virtiofs" ? vfsSockPath : undefined,
-      workspaceBlkImagePath: opts.workspaceBlkImagePath,
+      workspaceBlkImagePath: canonicalWorkspaceBlk,
       vsockSocketPath: vsockPath,
       cid: opts.cid,
       vcpus,
@@ -864,6 +900,7 @@ export async function startKataMicroVm(opts: StartKataMicroVmOptions): Promise<K
     });
 
     clhChild = spawn(opts.artifacts.cloudHypervisorPath, clhArgs, {
+      env: minimalSpawnEnv,
       stdio: ["ignore", "pipe", "pipe"],
     });
 
@@ -876,10 +913,36 @@ export async function startKataMicroVm(opts: StartKataMicroVmOptions): Promise<K
       let settled = false;
       let stdoutBuf = "";
 
+      const onClhStdout = (chunk: string): void => {
+        stdoutBuf += chunk;
+        let nl = stdoutBuf.indexOf("\n");
+        while (nl !== -1) {
+          const line = stdoutBuf.slice(0, nl).trim();
+          stdoutBuf = stdoutBuf.slice(nl + 1);
+          if (line.length > 0) serialLines.push(line);
+          if (line.includes("S1B_GUEST_READY")) {
+            finish();
+            return;
+          }
+          nl = stdoutBuf.indexOf("\n");
+        }
+      };
+      const onClhStderr = (chunk: string): void => {
+        clhStderr.push(chunk);
+      };
+
       const finish = (err?: Error): void => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        clhChild?.stdout?.off("data", onClhStdout);
+        clhChild?.stderr?.off("data", onClhStderr);
+        clhChild?.stdout?.resume();
+        clhChild?.stderr?.resume();
+        if (onVfsStderrData) {
+          vfsChild?.stderr?.off("data", onVfsStderrData);
+          vfsChild?.stderr?.resume();
+        }
         if (err) reject(err);
         else resolve();
       };
@@ -893,24 +956,9 @@ export async function startKataMicroVm(opts: StartKataMicroVmOptions): Promise<K
       }, bootTimeoutMs);
       timer.unref();
 
-      clhChild?.stdout?.on("data", (chunk: string) => {
-        stdoutBuf += chunk;
-        let nl = stdoutBuf.indexOf("\n");
-        while (nl !== -1) {
-          const line = stdoutBuf.slice(0, nl).trim();
-          stdoutBuf = stdoutBuf.slice(nl + 1);
-          if (line.length > 0) serialLines.push(line);
-          if (line.includes("S1B_GUEST_READY")) {
-            finish();
-            return;
-          }
-          nl = stdoutBuf.indexOf("\n");
-        }
-      });
-
-      clhChild?.stderr?.on("data", (chunk: string) => {
-        clhStderr.push(chunk);
-      });
+      clhChild?.once("error", (err) => finish(err));
+      clhChild?.stdout?.on("data", onClhStdout);
+      clhChild?.stderr?.on("data", onClhStderr);
 
       clhChild?.once("exit", (code, sig) => {
         if (!settled) {
@@ -954,7 +1002,7 @@ export async function startKataMicroVm(opts: StartKataMicroVmOptions): Promise<K
         killProcessQuietly(vfsChild);
         await Promise.all([
           new Promise<void>((resolve) => {
-            if (!clhChild || clhChild.exitCode !== null) resolve();
+            if (!isChildAlive(clhChild)) resolve();
             else {
               const t = setTimeout(resolve, 1_000);
               t.unref();
@@ -965,7 +1013,7 @@ export async function startKataMicroVm(opts: StartKataMicroVmOptions): Promise<K
             }
           }),
           new Promise<void>((resolve) => {
-            if (!vfsChild || vfsChild.exitCode !== null) resolve();
+            if (!isChildAlive(vfsChild)) resolve();
             else {
               const t = setTimeout(resolve, 1_000);
               t.unref();

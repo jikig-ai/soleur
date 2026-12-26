@@ -176,9 +176,14 @@ export async function startMockAnthropicSseServer(
         return;
       }
 
-      // Fail-closed defense against accidental real-key leakage: if x-api-key is supplied, require the synthetic decoy.
+      // Fail-closed defense against accidental real-key or OAuth Bearer leakage:
+      // require exact synthetic decoy key on x-api-key and reject any non-decoy Authorization header.
       const apiKeyHeader = req.headers["x-api-key"];
-      if (typeof apiKeyHeader === "string" && apiKeyHeader !== SYNTHETIC_DECOY_API_KEY) {
+      const authHeader = req.headers.authorization;
+      const decoyKeyOk = apiKeyHeader === SYNTHETIC_DECOY_API_KEY;
+      const authHeaderBad =
+        authHeader !== undefined && authHeader !== `Bearer ${SYNTHETIC_DECOY_API_KEY}`;
+      if (!decoyKeyOk || authHeaderBad) {
         res.statusCode = 403;
         res.setHeader("content-type", "application/json");
         res.end(
@@ -186,7 +191,7 @@ export async function startMockAnthropicSseServer(
             type: "error",
             error: {
               type: "permission_error",
-              message: "Non-decoy API key rejected by S1b synthetic mock",
+              message: "Missing or non-decoy credential rejected by S1b synthetic mock",
             },
           }),
         );

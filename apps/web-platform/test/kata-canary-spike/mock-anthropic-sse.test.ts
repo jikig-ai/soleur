@@ -41,6 +41,26 @@ describe("S1b Local Synthetic Anthropic SSE Server & Offline Fixtures", () => {
       });
       expect(badKey.status).toBe(403);
 
+      // Missing x-api-key -> 403 fail-closed
+      const missingKey = await fetch(`${server.baseUrl}/v1/messages`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model: "claude-sonnet-4-6", stream: false, messages: [] }),
+      });
+      expect(missingKey.status).toBe(403);
+
+      // Non-decoy Authorization Bearer header -> 403 fail-closed
+      const badBearer = await fetch(`${server.baseUrl}/v1/messages`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-api-key": SYNTHETIC_DECOY_API_KEY,
+          authorization: "Bearer sk-ant-oat01-real-looking-token",
+        },
+        body: JSON.stringify({ model: "claude-sonnet-4-6", stream: false, messages: [] }),
+      });
+      expect(badBearer.status).toBe(403);
+
       // count_tokens endpoint -> 200
       const countRes = await fetch(`${server.baseUrl}/v1/messages/count_tokens`, {
         method: "POST",

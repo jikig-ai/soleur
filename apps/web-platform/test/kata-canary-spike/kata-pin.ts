@@ -1,6 +1,7 @@
 /**
  * Stage 0 Spike S1b (#9863, Epic #9842, ADR-355) — Kata Containers 4.5.0 Supply-Chain Pin,
- * Fail-Closed Pre-Exec Open-FD SHA-256 Verifier, & `virtiofsd` / Cloud Hypervisor Arg Guards (Guard 2).
+ * Fail-Closed Pre-Exec Open-FD SHA-256 Verifier, & Strict Allowlist `virtiofsd` /
+ * Cloud Hypervisor Arg Guards (Guard 2).
  *
  * Strictly quarantined under `apps/web-platform/test/kata-canary-spike/`.
  * Zero production imports, zero S1a imports, zero real credentials, zero host mutations.
@@ -15,7 +16,7 @@ export type SupportedKataArch = "amd64";
 export interface KataBinaryPin {
   readonly logicalName: "cloud-hypervisor" | "virtiofsd" | "vmlinux" | "containerd-shim-kata-v2";
   readonly archiveMemberPath: string;
-  readonly expectedVersionPrefix?: string;
+  readonly expectedVersion?: string;
   readonly sha256: string;
 }
 
@@ -54,13 +55,13 @@ export const KATA_PIN: KataReleasePin = {
     "cloud-hypervisor": {
       logicalName: "cloud-hypervisor",
       archiveMemberPath: "./opt/kata/bin/cloud-hypervisor",
-      expectedVersionPrefix: "cloud-hypervisor v54.1",
+      expectedVersion: "cloud-hypervisor v54.1",
       sha256: "974c496f604a67b0cb521d4560ebfb9a262a08b5b7e38eb03b6389b56476f21e",
     },
     virtiofsd: {
       logicalName: "virtiofsd",
       archiveMemberPath: "./opt/kata/libexec/virtiofsd",
-      expectedVersionPrefix: "virtiofsd 1.15.0",
+      expectedVersion: "virtiofsd 1.15.0",
       sha256: "008d5bae96c30a508b8ad75f743060b110abe7b9cee0112c4acb815ce6124781",
     },
     vmlinux: {
@@ -105,37 +106,35 @@ export function normalizeKataArch(nodeArch: string): SupportedKataArch {
 }
 
 /**
- * Computes SHA-256 from an open file descriptor after rejecting symlinks (`lstatSync` +
- * `O_NOFOLLOW`) and verifying `fstatSync(fd).isFile()` so non-regular files (directories,
- * FIFOs, device nodes, symlinks) fail closed before any execution occurs.
+ * Computes SHA-256 directly from an open file descriptor opened atomically with
+ * `O_RDONLY | O_NOFOLLOW | O_NONBLOCK` (zero check-then-open TOCTOU race and zero
+ * FIFO open-block hazard), verifying `fstatSync(fd).isFile()` before reading any bytes.
  */
 export function verifyOpenFileSha256(filePath: string, expectedSha256: string): string {
   const normalizedExpected = expectedSha256.trim().toLowerCase();
-  let lstat: fs.Stats;
-  try {
-    lstat = fs.lstatSync(filePath);
-  } catch (err) {
+  if (!/^[a-f0-9]{64}$/.test(normalizedExpected)) {
     throw new KataPinVerificationError(
-      "NON_REGULAR_FILE",
-      `Cannot stat pinned artifact ${filePath}: ${err instanceof Error ? err.message : String(err)}`,
+      "SHA256_MISMATCH",
+      `Invalid expected SHA-256 digest format for ${filePath}`,
     );
   }
 
-  if (lstat.isSymbolicLink() || !lstat.isFile()) {
+  const noFollow = fs.constants.O_NOFOLLOW;
+  if (typeof noFollow !== "number" || noFollow === 0) {
     throw new KataPinVerificationError(
       "NON_REGULAR_FILE",
-      `Refusing non-regular or symlinked artifact at ${filePath}`,
+      `Platform lacks O_NOFOLLOW support required to safely open ${filePath}`,
     );
   }
+  const openFlags = fs.constants.O_RDONLY | noFollow | (fs.constants.O_NONBLOCK ?? 0);
 
-  const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
   let fd: number;
   try {
     fd = fs.openSync(filePath, openFlags);
   } catch (err) {
     throw new KataPinVerificationError(
       "NON_REGULAR_FILE",
-      `Cannot open pinned artifact ${filePath}: ${err instanceof Error ? err.message : String(err)}`,
+      `Cannot safely open pinned regular file ${filePath}: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
 
@@ -183,13 +182,20 @@ export interface VerifiedKataArtifacts {
   readonly digests: Readonly<Record<KataBinaryPin["logicalName"], string>>;
 }
 
+function resolveMemberPath(root: string, logicalName: KataBinaryPin["logicalName"]): string {
+  const rel = KATA_PIN.binaries[logicalName].archiveMemberPath.replace(/^\.\//, "");
+  return path.join(root, rel);
+}
+
 /**
- * Verifies every pinned Kata 4.5.0 binary by open-fd SHA-256 BEFORE invoking `--version`.
+ * Verifies host architecture and every pinned Kata 4.5.0 binary by open-fd SHA-256
+ * BEFORE invoking `--version`.
  */
 export function verifyInstalledKataArtifacts(params: {
   readonly extractedRootDir: string;
   readonly archivePath?: string;
 }): VerifiedKataArtifacts {
+  normalizeKataArch(process.arch);
   const root = path.resolve(params.extractedRootDir);
   let archiveVerified = false;
   if (params.archivePath) {
@@ -197,30 +203,45 @@ export function verifyInstalledKataArtifacts(params: {
     archiveVerified = true;
   }
 
-  const clhPath = path.join(root, "opt", "kata", "bin", "cloud-hypervisor");
-  const virtiofsdPath = path.join(root, "opt", "kata", "libexec", "virtiofsd");
-  const vmlinuxPath = path.join(root, "opt", "kata", "share", "kata-containers", "vmlinux-6.18.62-216");
-  const shimPath = path.join(root, "opt", "kata", "runtime-rs", "bin", "containerd-shim-kata-v2");
+  const clhPath = resolveMemberPath(root, "cloud-hypervisor");
+  const virtiofsdPath = resolveMemberPath(root, "virtiofsd");
+  const vmlinuxPath = resolveMemberPath(root, "vmlinux");
+  const shimPath = resolveMemberPath(root, "containerd-shim-kata-v2");
 
   // Fail-closed pre-exec SHA-256 verification BEFORE spawning any binary.
   const clhDigest = verifyOpenFileSha256(clhPath, KATA_PIN.binaries["cloud-hypervisor"].sha256);
   const vfsDigest = verifyOpenFileSha256(virtiofsdPath, KATA_PIN.binaries.virtiofsd.sha256);
   const vmlinuxDigest = verifyOpenFileSha256(vmlinuxPath, KATA_PIN.binaries.vmlinux.sha256);
-  const shimDigest = verifyOpenFileSha256(shimPath, KATA_PIN.binaries["containerd-shim-kata-v2"].sha256);
+  const shimDigest = verifyOpenFileSha256(
+    shimPath,
+    KATA_PIN.binaries["containerd-shim-kata-v2"].sha256,
+  );
 
-  const clhVersion = execFileSync(clhPath, ["--version"], { encoding: "utf8", timeout: 10_000 }).trim();
-  const vfsVersion = execFileSync(virtiofsdPath, ["--version"], { encoding: "utf8", timeout: 10_000 }).trim();
-
-  if (clhVersion !== KATA_PIN.binaries["cloud-hypervisor"].expectedVersionPrefix) {
+  let clhVersion: string;
+  let vfsVersion: string;
+  try {
+    clhVersion = execFileSync(clhPath, ["--version"], { encoding: "utf8", timeout: 10_000 }).trim();
+    vfsVersion = execFileSync(virtiofsdPath, ["--version"], {
+      encoding: "utf8",
+      timeout: 10_000,
+    }).trim();
+  } catch (err) {
     throw new KataPinVerificationError(
       "VERSION_MISMATCH",
-      `Unexpected cloud-hypervisor version: expected "${KATA_PIN.binaries["cloud-hypervisor"].expectedVersionPrefix}", got "${clhVersion}"`,
+      `Failed to query pinned Kata binary version: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
-  if (vfsVersion !== KATA_PIN.binaries.virtiofsd.expectedVersionPrefix) {
+
+  if (clhVersion !== KATA_PIN.binaries["cloud-hypervisor"].expectedVersion) {
     throw new KataPinVerificationError(
       "VERSION_MISMATCH",
-      `Unexpected virtiofsd version: expected "${KATA_PIN.binaries.virtiofsd.expectedVersionPrefix}", got "${vfsVersion}"`,
+      `Unexpected cloud-hypervisor version: expected "${KATA_PIN.binaries["cloud-hypervisor"].expectedVersion}", got "${clhVersion}"`,
+    );
+  }
+  if (vfsVersion !== KATA_PIN.binaries.virtiofsd.expectedVersion) {
+    throw new KataPinVerificationError(
+      "VERSION_MISMATCH",
+      `Unexpected virtiofsd version: expected "${KATA_PIN.binaries.virtiofsd.expectedVersion}", got "${vfsVersion}"`,
     );
   }
 
@@ -242,10 +263,66 @@ export function verifyInstalledKataArtifacts(params: {
   };
 }
 
+const SENSITIVE_HOST_ROOTS = new Set<string>([
+  "/",
+  "/dev",
+  "/proc",
+  "/sys",
+  "/etc",
+  "/root",
+  "/home",
+  "/var",
+  "/run",
+  "/usr",
+  "/boot",
+]);
+
+function assertSafeCanonicalHostPath(
+  rawPath: string,
+  code: "VIRTIOFSD_ARGS_REJECTED" | "CLH_ARGS_REJECTED",
+  label: string,
+): string {
+  if (!rawPath || !rawPath.startsWith("/")) {
+    throw new KataPinVerificationError(code, `${label} must be an absolute path: ${rawPath}`);
+  }
+  if (rawPath.split("/").includes("..")) {
+    throw new KataPinVerificationError(
+      code,
+      `${label} must not contain parent traversal segments (..): ${rawPath}`,
+    );
+  }
+  const norm = path.posix.normalize(rawPath).replace(/\/+$/, "") || "/";
+  if (SENSITIVE_HOST_ROOTS.has(norm)) {
+    throw new KataPinVerificationError(
+      code,
+      `${label} refuses sensitive host root/system path: ${rawPath}`,
+    );
+  }
+  for (const forbiddenPrefix of ["/dev/", "/proc/", "/sys/", "/etc/", "/root/", "/boot/"]) {
+    if (norm.startsWith(forbiddenPrefix)) {
+      throw new KataPinVerificationError(
+        code,
+        `${label} refuses sensitive host device/system path: ${rawPath}`,
+      );
+    }
+  }
+  return norm;
+}
+
 /**
- * Extracts all flag-value pairs supporting both `--flag=val` and `--flag val` forms.
+ * Strict allowlist argv parser: rejects any unknown flag, single-dash flag (`-o`, etc.),
+ * unexpected value on a bare boolean flag, or stray positional token (closing Cloud Hypervisor
+ * variadic `--disk` / `virtiofsd -o` bypasses).
  */
-function parseFlagValues(argv: readonly string[]): Map<string, string[]> {
+function parseStrictAllowlistedArgv(
+  argv: readonly string[],
+  spec: {
+    readonly valueFlags: ReadonlySet<string>;
+    readonly boolFlags: ReadonlySet<string>;
+    readonly errorCode: "VIRTIOFSD_ARGS_REJECTED" | "CLH_ARGS_REJECTED";
+    readonly toolName: string;
+  },
+): Map<string, string[]> {
   const result = new Map<string, string[]>();
   const add = (flag: string, value: string): void => {
     const existing = result.get(flag);
@@ -255,33 +332,109 @@ function parseFlagValues(argv: readonly string[]): Map<string, string[]> {
 
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
-    if (!token.startsWith("--")) continue;
+    if (!token.startsWith("--")) {
+      throw new KataPinVerificationError(
+        spec.errorCode,
+        `${spec.toolName} argv contains unexpected short flag or positional token: ${token}`,
+      );
+    }
     const eqIdx = token.indexOf("=");
     if (eqIdx !== -1) {
-      add(token.slice(0, eqIdx), token.slice(eqIdx + 1));
-    } else {
-      const next = argv[i + 1];
-      if (next !== undefined && !next.startsWith("--")) {
-        add(token, next);
-        i += 1;
-      } else {
-        add(token, "true");
+      const flag = token.slice(0, eqIdx);
+      const val = token.slice(eqIdx + 1);
+      if (spec.boolFlags.has(flag)) {
+        throw new KataPinVerificationError(
+          spec.errorCode,
+          `${spec.toolName} boolean flag ${flag} must not carry an =value suffix: ${token}`,
+        );
       }
+      if (!spec.valueFlags.has(flag)) {
+        throw new KataPinVerificationError(
+          spec.errorCode,
+          `${spec.toolName} argv contains non-allowlisted flag: ${flag}`,
+        );
+      }
+      add(flag, val);
+    } else if (spec.boolFlags.has(token)) {
+      add(token, "true");
+    } else if (spec.valueFlags.has(token)) {
+      const next = argv[i + 1];
+      if (next === undefined || next.startsWith("-")) {
+        throw new KataPinVerificationError(
+          spec.errorCode,
+          `${spec.toolName} flag ${token} is missing its value`,
+        );
+      }
+      add(token, next);
+      i += 1;
+    } else {
+      throw new KataPinVerificationError(
+        spec.errorCode,
+        `${spec.toolName} argv contains non-allowlisted flag: ${token}`,
+      );
     }
   }
+
   return result;
 }
 
 /**
- * Guard 2 validator for `virtiofsd` argv:
- *   - Requires `--sandbox=namespace` (rejects `none`, `chroot`, or missing/multiple values)
- *   - Requires `--seccomp=kill` (rejects `none`, `log`, `trap`, or missing)
- *   - Requires `--announce-submounts` (rejects `--no-announce-submounts` or missing)
- *   - Requires a canonical absolute `--shared-dir` that is not `/` or `/dev` or `/dev/*`
- *   - Requires a non-empty `--socket-path`
+ * Parses a comma-separated Cloud Hypervisor `k=v,...` spec, rejecting duplicate keys or
+ * malformed pairs so suffix overrides (`path=/ok,path=/dev/nvme0n1`) fail closed.
+ */
+function parseCommaKv(
+  rawSpec: string,
+  flagName: string,
+): Map<string, string> {
+  const map = new Map<string, string>();
+  const parts = rawSpec.split(",");
+  for (const rawPart of parts) {
+    const part = rawPart.trim();
+    const eq = part.indexOf("=");
+    if (eq <= 0) {
+      throw new KataPinVerificationError(
+        "CLH_ARGS_REJECTED",
+        `Cloud Hypervisor ${flagName} contains malformed key=value segment: ${part}`,
+      );
+    }
+    const key = part.slice(0, eq);
+    const value = part.slice(eq + 1);
+    if (map.has(key)) {
+      throw new KataPinVerificationError(
+        "CLH_ARGS_REJECTED",
+        `Cloud Hypervisor ${flagName} contains duplicate key "${key}": ${rawSpec}`,
+      );
+    }
+    map.set(key, value);
+  }
+  return map;
+}
+
+const ALLOWED_VIRTIOFSD_VALUE_FLAGS = new Set<string>([
+  "--shared-dir",
+  "--socket-path",
+  "--sandbox",
+  "--seccomp",
+  "--cache",
+]);
+
+const ALLOWED_VIRTIOFSD_BOOL_FLAGS = new Set<string>(["--announce-submounts"]);
+
+/**
+ * Guard 2 strict allowlist validator for `virtiofsd` argv:
+ *   - Rejects any non-allowlisted flag, `-o` compat flag, or stray positional token
+ *   - Requires `--sandbox=namespace` exactly once
+ *   - Requires `--seccomp=kill` exactly once
+ *   - Requires bare `--announce-submounts` exactly once (rejects `=false` or missing)
+ *   - Requires canonical absolute non-sensitive `--shared-dir` and `--socket-path`
  */
 export function validateVirtiofsdArgs(argv: readonly string[]): void {
-  const flags = parseFlagValues(argv);
+  const flags = parseStrictAllowlistedArgv(argv, {
+    valueFlags: ALLOWED_VIRTIOFSD_VALUE_FLAGS,
+    boolFlags: ALLOWED_VIRTIOFSD_BOOL_FLAGS,
+    errorCode: "VIRTIOFSD_ARGS_REJECTED",
+    toolName: "virtiofsd",
+  });
 
   const sandboxes = flags.get("--sandbox") ?? [];
   if (sandboxes.length !== 1 || sandboxes[0] !== "namespace") {
@@ -299,10 +452,19 @@ export function validateVirtiofsdArgs(argv: readonly string[]): void {
     );
   }
 
-  if (flags.has("--no-announce-submounts") || !flags.has("--announce-submounts")) {
+  const announce = flags.get("--announce-submounts") ?? [];
+  if (announce.length !== 1 || announce[0] !== "true") {
     throw new KataPinVerificationError(
       "VIRTIOFSD_ARGS_REJECTED",
-      "virtiofsd must enable --announce-submounts and never pass --no-announce-submounts",
+      "virtiofsd must enable --announce-submounts exactly once",
+    );
+  }
+
+  const caches = flags.get("--cache") ?? [];
+  if (caches.length > 1 || (caches.length === 1 && !["auto", "always", "never", "metadata"].includes(caches[0]))) {
+    throw new KataPinVerificationError(
+      "VIRTIOFSD_ARGS_REJECTED",
+      `virtiofsd --cache policy invalid: ${JSON.stringify(caches)}`,
     );
   }
 
@@ -313,72 +475,106 @@ export function validateVirtiofsdArgs(argv: readonly string[]): void {
       `virtiofsd must specify exactly one --shared-dir (got: ${sharedDirs.length})`,
     );
   }
-  const rawShared = sharedDirs[0];
-  if (!rawShared.startsWith("/")) {
-    throw new KataPinVerificationError(
-      "VIRTIOFSD_ARGS_REJECTED",
-      `virtiofsd --shared-dir must be an absolute path: ${rawShared}`,
-    );
-  }
-  const normalizedShared = path.posix.normalize(rawShared);
-  if (
-    normalizedShared === "/" ||
-    normalizedShared === "/dev" ||
-    normalizedShared.startsWith("/dev/") ||
-    normalizedShared === "/proc" ||
-    normalizedShared.startsWith("/proc/") ||
-    normalizedShared === "/sys" ||
-    normalizedShared.startsWith("/sys/")
-  ) {
-    throw new KataPinVerificationError(
-      "VIRTIOFSD_ARGS_REJECTED",
-      `virtiofsd --shared-dir refuses sensitive host root/device path: ${rawShared}`,
-    );
-  }
+  assertSafeCanonicalHostPath(sharedDirs[0], "VIRTIOFSD_ARGS_REJECTED", "virtiofsd --shared-dir");
 
   const sockets = flags.get("--socket-path") ?? [];
-  if (sockets.length !== 1 || !sockets[0].startsWith("/")) {
+  if (sockets.length !== 1) {
     throw new KataPinVerificationError(
       "VIRTIOFSD_ARGS_REJECTED",
-      `virtiofsd must specify an absolute --socket-path (got: ${JSON.stringify(sockets)})`,
+      `virtiofsd must specify exactly one --socket-path (got: ${sockets.length})`,
     );
   }
+  assertSafeCanonicalHostPath(sockets[0], "VIRTIOFSD_ARGS_REJECTED", "virtiofsd --socket-path");
 }
 
-const FORBIDDEN_CLH_FLAGS = new Set<string>([
-  "--device",
-  "--vdpa",
-  "--pmem",
-  "--generic-vhost-user",
-  "--user-device",
-  "--tpm",
+const ALLOWED_CLH_VALUE_FLAGS = new Set<string>([
+  "--kernel",
+  "--cmdline",
+  "--cpus",
+  "--memory",
+  "--disk",
+  "--fs",
+  "--vsock",
+  "--console",
+  "--serial",
 ]);
 
+const ALLOWED_CLH_BOOL_FLAGS = new Set<string>();
+
 /**
- * Guard 2 validator for Cloud Hypervisor argv:
- *   - Rejects host PCI/VFIO/vDPA/PMEM/TPM/vhost-user passthrough flags
- *   - Rejects any `--disk` path pointing to host `/dev/*`, `/proc/*`, `/sys/*`, or relative paths
- *   - Requires `--kernel` pointing to pinned `vmlinux-6.18.62-216`
- *   - Requires `--memory` with `shared=on` whenever `--fs` (virtiofs) is present
- *   - Requires `--vsock` with numeric `cid >= 3` and absolute `socket=`
+ * Guard 2 strict allowlist validator for Cloud Hypervisor argv:
+ *   - Allowlists ONLY `--kernel`, `--cmdline`, `--cpus`, `--memory`, `--disk`, `--fs`,
+ *     `--vsock`, `--console`, `--serial` (automatically rejecting `--device`, `--vdpa`,
+ *     `--pmem`, `--api-socket`, `--seccomp`, `--net`, `--memory-zone`, and variadic/positional injections)
+ *   - Rejects duplicate comma keys inside `--disk`, `--fs`, `--memory`, `--vsock`, `--cpus`
+ *   - Requires canonical absolute `--kernel` with exact basename `vmlinux-6.18.62-216`
+ *   - Requires `--console=off` and `--serial=tty` (blocks `--serial file=/host/path`)
+ *   - Validates `--cmdline` mounts `root=/dev/vda ro` with `init=/sbin/kata-init`
+ *   - Requires `image_type=raw`, safe host paths, zero `vhost_user`/`fd`/`socket` on `--disk`,
+ *     and at least one `readonly=on` rootfs disk
+ *   - Requires `--memory ...,shared=on` whenever `--fs` is attached
+ *   - Requires `--vsock` with `cid >= 3` and safe canonical `socket=`
  */
 export function validateClhArgs(argv: readonly string[]): void {
-  const flags = parseFlagValues(argv);
-
-  for (const forbidden of FORBIDDEN_CLH_FLAGS) {
-    if (flags.has(forbidden)) {
-      throw new KataPinVerificationError(
-        "CLH_ARGS_REJECTED",
-        `Cloud Hypervisor argv contains forbidden host-device passthrough flag: ${forbidden}`,
-      );
-    }
-  }
+  const flags = parseStrictAllowlistedArgv(argv, {
+    valueFlags: ALLOWED_CLH_VALUE_FLAGS,
+    boolFlags: ALLOWED_CLH_BOOL_FLAGS,
+    errorCode: "CLH_ARGS_REJECTED",
+    toolName: "Cloud Hypervisor",
+  });
 
   const kernels = flags.get("--kernel") ?? [];
-  if (kernels.length !== 1 || !kernels[0].endsWith("vmlinux-6.18.62-216")) {
+  if (kernels.length !== 1) {
     throw new KataPinVerificationError(
       "CLH_ARGS_REJECTED",
-      `Cloud Hypervisor --kernel must point to pinned vmlinux-6.18.62-216 (got: ${JSON.stringify(kernels)})`,
+      `Cloud Hypervisor must specify --kernel exactly once (got: ${kernels.length})`,
+    );
+  }
+  const normKernel = assertSafeCanonicalHostPath(
+    kernels[0],
+    "CLH_ARGS_REJECTED",
+    "Cloud Hypervisor --kernel",
+  );
+  if (path.posix.basename(normKernel) !== "vmlinux-6.18.62-216") {
+    throw new KataPinVerificationError(
+      "CLH_ARGS_REJECTED",
+      `Cloud Hypervisor --kernel basename must be vmlinux-6.18.62-216 (got: ${normKernel})`,
+    );
+  }
+
+  const cmdlines = flags.get("--cmdline") ?? [];
+  if (cmdlines.length !== 1) {
+    throw new KataPinVerificationError(
+      "CLH_ARGS_REJECTED",
+      `Cloud Hypervisor must specify --cmdline exactly once (got: ${cmdlines.length})`,
+    );
+  }
+  const cmdTokens = new Set(cmdlines[0].trim().split(/\s+/));
+  if (
+    !cmdTokens.has("root=/dev/vda") ||
+    !cmdTokens.has("ro") ||
+    !cmdTokens.has("init=/sbin/kata-init") ||
+    (!cmdTokens.has("s1b_ws=virtiofs") && !cmdTokens.has("s1b_ws=blk"))
+  ) {
+    throw new KataPinVerificationError(
+      "CLH_ARGS_REJECTED",
+      `Cloud Hypervisor --cmdline missing required hardened boot tokens: ${cmdlines[0]}`,
+    );
+  }
+
+  const consoles = flags.get("--console") ?? [];
+  if (consoles.length !== 1 || consoles[0] !== "off") {
+    throw new KataPinVerificationError(
+      "CLH_ARGS_REJECTED",
+      `Cloud Hypervisor --console must be off (got: ${JSON.stringify(consoles)})`,
+    );
+  }
+
+  const serials = flags.get("--serial") ?? [];
+  if (serials.length !== 1 || serials[0] !== "tty") {
+    throw new KataPinVerificationError(
+      "CLH_ARGS_REJECTED",
+      `Cloud Hypervisor --serial must be tty (got: ${JSON.stringify(serials)})`,
     );
   }
 
@@ -389,42 +585,53 @@ export function validateClhArgs(argv: readonly string[]): void {
       "Cloud Hypervisor must attach at least one read-only runtime --disk image",
     );
   }
+  let hasReadonlyDisk = false;
   for (const diskSpec of disks) {
-    const pathPart = diskSpec
-      .split(",")
-      .map((part) => part.trim())
-      .find((part) => part.startsWith("path="));
-    if (!pathPart) {
+    const kv = parseCommaKv(diskSpec, "--disk");
+    if (kv.has("vhost_user") || kv.has("fd") || kv.has("socket")) {
+      throw new KataPinVerificationError(
+        "CLH_ARGS_REJECTED",
+        `Cloud Hypervisor --disk forbids vhost_user/fd/socket overrides: ${diskSpec}`,
+      );
+    }
+    const diskPath = kv.get("path");
+    if (!diskPath) {
       throw new KataPinVerificationError(
         "CLH_ARGS_REJECTED",
         `Cloud Hypervisor --disk entry missing path=: ${diskSpec}`,
       );
     }
-    const diskPath = pathPart.slice("path=".length);
-    if (!diskPath.startsWith("/")) {
+    assertSafeCanonicalHostPath(diskPath, "CLH_ARGS_REJECTED", "Cloud Hypervisor --disk");
+    if (kv.get("image_type") !== "raw") {
       throw new KataPinVerificationError(
         "CLH_ARGS_REJECTED",
-        `Cloud Hypervisor --disk path must be absolute: ${diskPath}`,
+        `Cloud Hypervisor --disk requires image_type=raw: ${diskSpec}`,
       );
     }
-    const normDisk = path.posix.normalize(diskPath);
-    if (
-      normDisk === "/" ||
-      normDisk === "/dev" ||
-      normDisk.startsWith("/dev/") ||
-      normDisk === "/proc" ||
-      normDisk.startsWith("/proc/") ||
-      normDisk === "/sys" ||
-      normDisk.startsWith("/sys/")
-    ) {
-      throw new KataPinVerificationError(
-        "CLH_ARGS_REJECTED",
-        `Cloud Hypervisor --disk refuses host device/system path: ${diskPath}`,
-      );
+    if (kv.get("readonly") === "on") {
+      hasReadonlyDisk = true;
     }
+  }
+  if (!hasReadonlyDisk) {
+    throw new KataPinVerificationError(
+      "CLH_ARGS_REJECTED",
+      "Cloud Hypervisor requires at least one readonly=on runtime rootfs --disk",
+    );
   }
 
   const fsEntries = flags.get("--fs") ?? [];
+  for (const fsSpec of fsEntries) {
+    const kv = parseCommaKv(fsSpec, "--fs");
+    const fsSock = kv.get("socket");
+    if (!fsSock) {
+      throw new KataPinVerificationError(
+        "CLH_ARGS_REJECTED",
+        `Cloud Hypervisor --fs missing socket=: ${fsSpec}`,
+      );
+    }
+    assertSafeCanonicalHostPath(fsSock, "CLH_ARGS_REJECTED", "Cloud Hypervisor --fs socket");
+  }
+
   const memories = flags.get("--memory") ?? [];
   if (memories.length !== 1) {
     throw new KataPinVerificationError(
@@ -432,7 +639,8 @@ export function validateClhArgs(argv: readonly string[]): void {
       `Cloud Hypervisor must specify --memory exactly once (got: ${memories.length})`,
     );
   }
-  if (fsEntries.length > 0 && !/(?:^|,)shared=on(?:,|$)/.test(memories[0])) {
+  const memKv = parseCommaKv(memories[0], "--memory");
+  if (fsEntries.length > 0 && memKv.get("shared") !== "on") {
     throw new KataPinVerificationError(
       "CLH_ARGS_REJECTED",
       `Cloud Hypervisor --fs (virtiofs) requires --memory ...,shared=on (got: ${memories[0]})`,
@@ -446,14 +654,15 @@ export function validateClhArgs(argv: readonly string[]): void {
       `Cloud Hypervisor must specify --vsock exactly once (got: ${vsocks.length})`,
     );
   }
-  const vsockSpec = vsocks[0];
-  const cidMatch = vsockSpec.match(/(?:^|,)cid=(\d+)(?:,|$)/);
-  const sockMatch = vsockSpec.match(/(?:^|,)socket=([^,]+)(?:,|$)/);
-  const cid = cidMatch ? Number.parseInt(cidMatch[1], 10) : NaN;
-  if (!Number.isFinite(cid) || cid < 3 || !sockMatch || !sockMatch[1].startsWith("/")) {
+  const vsockKv = parseCommaKv(vsocks[0], "--vsock");
+  const cidStr = vsockKv.get("cid") ?? "";
+  const cid = /^\d+$/.test(cidStr) ? Number.parseInt(cidStr, 10) : NaN;
+  const vsockSock = vsockKv.get("socket") ?? "";
+  if (!Number.isFinite(cid) || cid < 3) {
     throw new KataPinVerificationError(
       "CLH_ARGS_REJECTED",
-      `Cloud Hypervisor --vsock requires cid>=3 and absolute socket=: ${vsockSpec}`,
+      `Cloud Hypervisor --vsock requires numeric cid>=3: ${vsocks[0]}`,
     );
   }
+  assertSafeCanonicalHostPath(vsockSock, "CLH_ARGS_REJECTED", "Cloud Hypervisor --vsock socket");
 }

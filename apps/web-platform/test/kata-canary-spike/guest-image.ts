@@ -116,6 +116,7 @@ function buildGuestAgentSource(): string {
     'const SOCK = "/run/guest-agent.sock";',
     "try { fs.rmSync(SOCK, { force: true }); } catch {}",
     "const server = net.createServer((socket) => {",
+    '  socket.on("error", () => {});',
     '  let buf = "";',
     "  let handled = false;",
     '  socket.setEncoding("utf8");',
@@ -138,10 +139,15 @@ function buildGuestAgentSource(): string {
     "    const env = Object.assign({}, process.env, req.env || {});",
     "    const cwd = req.cwd || '/workspace';",
     "    const t0 = performance.now();",
-    "    const child = spawn(argv[0], argv.slice(1), { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });",
+    "    const child = spawn(argv[0], argv.slice(1), { cwd, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });",
+    "    const killGroup = () => {",
+    "      if (child.exitCode !== null || child.signalCode !== null) return;",
+    "      try { if (child.pid) process.kill(-child.pid, 'SIGKILL'); } catch {}",
+    "      try { child.kill('SIGKILL'); } catch {}",
+    "    };",
     "    let timer = null;",
     "    if (typeof req.timeoutMs === 'number' && req.timeoutMs > 0) {",
-    "      timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} }, req.timeoutMs);",
+    "      timer = setTimeout(killGroup, req.timeoutMs);",
     "    }",
     "    const send = (obj) => {",
     "      if (!socket.destroyed && socket.writable) {",
@@ -165,7 +171,7 @@ function buildGuestAgentSource(): string {
     "    });",
     '    socket.on("close", () => {',
     "      if (timer) clearTimeout(timer);",
-    "      if (child.exitCode === null) { try { child.kill('SIGKILL'); } catch {} }",
+    "      killGroup();",
     "    });",
     "  });",
     "});",
@@ -472,6 +478,9 @@ export function createWorkspaceExt4Image(
   sourceDir: string,
   sizeMiB = 512,
 ): void {
+  if (!Number.isInteger(sizeMiB) || sizeMiB <= 0) {
+    throw new RangeError(`sizeMiB must be a positive integer (got: ${sizeMiB})`);
+  }
   fs.rmSync(imagePath, { force: true });
   execFileSync("truncate", ["-s", `${sizeMiB}M`, imagePath], { stdio: "pipe", timeout: 10_000 });
   execFileSync(

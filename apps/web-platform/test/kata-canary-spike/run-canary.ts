@@ -2,7 +2,7 @@
  * Stage 0 Spike S1b (#9863, Epic #9842, ADR-355) — Standalone Live Kata Containers 4.5.0 /
  * Cloud Hypervisor v54.1 Canary Runner.
  *
- * Executes all 10 locked pre-run criteria (`S1b-1a`/`S1b-1b`..`S1b-10`) comparing:
+ * Executes all 11 locked pre-run criteria (`S1b-1a`/`S1b-1b`..`S1b-10`) comparing:
  *   - Bare native Linux baseline
  *   - Kata 4.5.0 Cloud Hypervisor + `virtiofsd 1.15.0` (`--sandbox=namespace --seccomp=kill --cache=auto --announce-submounts`, primary gate)
  *   - Kata 4.5.0 Cloud Hypervisor + `virtio-blk` per-session `ext4` image (`S1b-2..S1b-4` comparison arm)
@@ -261,7 +261,10 @@ async function main(): Promise<void> {
         argv: [
           "bash",
           "-c",
-          `"${tools.nodeBin}" -e "console.log(process.version)" && "${tools.claudeBin}" --version`,
+          '"$1" -e "console.log(process.version)" && "$2" --version',
+          "_",
+          tools.nodeBin,
+          tools.claudeBin,
         ],
         cwd: fixturesDir,
       });
@@ -302,36 +305,14 @@ async function main(): Promise<void> {
       }
     }
 
-    // Boot one long-lived Kata virtiofs microVM for warm-pool claim, I/O, CLI, and probe tests.
+    // Boot one long-lived Kata virtiofs microVM and one Kata virtio-blk microVM inside try/finally
+    // so a setup/boot failure on blkVm never leaks warmVm.
     const vfsWorkspace = path.join(runRoot, "ws-virtiofs");
     seedWorkspaceDir(vfsWorkspace);
-    const warmVm = await startKataMicroVm({
-      artifacts,
-      runtimeRootfsImagePath: runtimeImage.rootfsImagePath,
-      runDir: path.join(runRoot, "warm-vfs"),
-      cid: allocCid(),
-      workspaceMode: "virtiofs",
-      workspaceHostDir: vfsWorkspace,
-      mockSseHostPort: mockServer.port,
-      vcpus: cli.vcpus,
-      memoryMiB: cli.memoryMiB,
-    });
-
-    // Boot one Kata virtio-blk microVM on a fresh ext4 workspace image on /data for S1b-2..S1b-4.
     const blkSeedDir = path.join(runRoot, "ws-blk-seed");
-    seedWorkspaceDir(blkSeedDir);
     const blkImagePath = path.join(runRoot, "ws-blk.ext4");
-    createWorkspaceExt4Image(blkImagePath, blkSeedDir, 512);
-    const blkVm = await startKataMicroVm({
-      artifacts,
-      runtimeRootfsImagePath: runtimeImage.rootfsImagePath,
-      runDir: path.join(runRoot, "warm-blk"),
-      cid: allocCid(),
-      workspaceMode: "blk",
-      workspaceBlkImagePath: blkImagePath,
-      vcpus: cli.vcpus,
-      memoryMiB: cli.memoryMiB,
-    });
+    let warmVm: KataMicroVmHandle | null = null;
+    let blkVm: KataMicroVmHandle | null = null;
 
     const kataWarmClaimSamples: number[] = [];
     const bareGitSamples: number[] = [];
@@ -364,6 +345,30 @@ async function main(): Promise<void> {
     };
 
     try {
+      warmVm = await startKataMicroVm({
+        artifacts,
+        runtimeRootfsImagePath: runtimeImage.rootfsImagePath,
+        runDir: path.join(runRoot, "warm-vfs"),
+        cid: allocCid(),
+        workspaceMode: "virtiofs",
+        workspaceHostDir: vfsWorkspace,
+        mockSseHostPort: mockServer.port,
+        vcpus: cli.vcpus,
+        memoryMiB: cli.memoryMiB,
+      });
+
+      seedWorkspaceDir(blkSeedDir);
+      createWorkspaceExt4Image(blkImagePath, blkSeedDir, 512);
+      blkVm = await startKataMicroVm({
+        artifacts,
+        runtimeRootfsImagePath: runtimeImage.rootfsImagePath,
+        runDir: path.join(runRoot, "warm-blk"),
+        cid: allocCid(),
+        workspaceMode: "blk",
+        workspaceBlkImagePath: blkImagePath,
+        vcpus: cli.vcpus,
+        memoryMiB: cli.memoryMiB,
+      });
       // Warm-pool claim (N = 10)
       for (let i = 0; i < 10; i += 1) {
         const r = await warmVm.exec({
@@ -531,7 +536,8 @@ async function main(): Promise<void> {
       fs.mkdirSync(bareToolWork, { recursive: true });
       mockServer.resetMetrics();
       mockServer.setMode("tool_roundtrip", {
-        toolCommand: `printf "S1B_BARE_TOOL_OK:%s" "$(uname -r)" > "${bareToolWork}/tool-probe.txt" && cat "${bareToolWork}/tool-probe.txt"`,
+        toolCommand:
+          'printf "S1B_BARE_TOOL_OK:%s" "$(uname -r)" > ./tool-probe.txt && cat ./tool-probe.txt',
       });
       for (let i = 0; i < 10; i += 1) {
         const beforeCount = mockServer.getToolRoundtrips().length;
@@ -762,8 +768,8 @@ async function main(): Promise<void> {
       kataPeakMiB = Math.max(0, ...kataPeakTurns);
       kataRawHwmMiB = Math.max(0, ...kataHwmTurns);
     } finally {
-      await warmVm.stop();
-      await blkVm.stop();
+      await warmVm?.stop();
+      await blkVm?.stop();
       fs.rmSync(blkImagePath, { force: true });
     }
 
@@ -774,13 +780,18 @@ async function main(): Promise<void> {
     mockServer.resetMetrics();
     mockServer.setMode("streaming_delta", { deltaCount: 20, deltaIntervalMs: 5 });
 
-    const runCompositeVmWorkload = async (
-      tag: string,
-      sentinelValue: string,
-    ): Promise<{ readonly durationMs: number; readonly passed: boolean; readonly leaked: boolean }> => {
+    const prepareCompositeWorkspace = (tag: string, sentinelValue: string): string => {
       const wsDir = path.join(runRoot, `conc-ws-${tag}`);
       seedWorkspaceDir(wsDir);
       fs.writeFileSync(path.join(wsDir, "tenant-sentinel.txt"), sentinelValue, "utf8");
+      return wsDir;
+    };
+
+    const runCompositeVmWorkload = async (
+      tag: string,
+      wsDir: string,
+      sentinelValue: string,
+    ): Promise<{ readonly durationMs: number; readonly passed: boolean; readonly leaked: boolean }> => {
       const t0 = performance.now();
       const vm = await startKataMicroVm({
         artifacts,
@@ -822,13 +833,20 @@ async function main(): Promise<void> {
       }
     };
 
-    const singleBaseline = await runCompositeVmWorkload("single", "TENANT_SINGLE");
-    const concurrentRuns = await Promise.all([
-      runCompositeVmWorkload("n0", "TENANT_A"),
-      runCompositeVmWorkload("n1", "TENANT_B"),
-      runCompositeVmWorkload("n2", "TENANT_C"),
-      runCompositeVmWorkload("n3", "TENANT_D"),
-    ]);
+    const singleWsDir = prepareCompositeWorkspace("single", "TENANT_SINGLE");
+    const singleBaseline = await runCompositeVmWorkload("single", singleWsDir, "TENANT_SINGLE");
+
+    // Pre-seed all four concurrent workspaces before Promise.all so synchronous fs.cpSync
+    // does not serialize on the Node event loop while VM timers are ticking.
+    const concSpecs = [
+      { tag: "n0", sentinel: "TENANT_A", wsDir: prepareCompositeWorkspace("n0", "TENANT_A") },
+      { tag: "n1", sentinel: "TENANT_B", wsDir: prepareCompositeWorkspace("n1", "TENANT_B") },
+      { tag: "n2", sentinel: "TENANT_C", wsDir: prepareCompositeWorkspace("n2", "TENANT_C") },
+      { tag: "n3", sentinel: "TENANT_D", wsDir: prepareCompositeWorkspace("n3", "TENANT_D") },
+    ];
+    const concurrentRuns = await Promise.all(
+      concSpecs.map((s) => runCompositeVmWorkload(s.tag, s.wsDir, s.sentinel)),
+    );
 
     const concurrentSummary = computeLatencySummary(concurrentRuns.map((r) => r.durationMs));
     const completed = concurrentRuns.filter((r) => r.passed).length;
@@ -889,7 +907,7 @@ async function main(): Promise<void> {
         allWorkloadsPassed,
       },
       s1b10SecurityPin: {
-        sha256Verified: true,
+        sha256Verified: artifacts.archiveVerified,
         virtiofsdHardened: true,
         clhNoHostDevices: true,
         cuseBlocked: guestProbe.cuseResult !== "OPENED",

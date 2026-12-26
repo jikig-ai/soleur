@@ -8,6 +8,7 @@
  */
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 import { KATA_PIN } from "./kata-pin";
@@ -271,14 +272,14 @@ export function buildOpenCloseIoScript(fileCount = 2000): string {
 
 /**
  * Inside-guest compatibility, device-rejection, and workspace-confinement probe (`S1b-9` & `S1b-10`):
- *   - Reads `uname -r` (proves guest kernel `6.18.62-216`, distinct from host kernel)
+ *   - Reads `uname -r` (proves guest kernel `6.18.62` from pinned `vmlinux-6.18.62-216`, distinct from host kernel)
  *   - Attempts to open `/dev/cuse` and `/dev/kvm` (both must fail closed)
- *   - Attempts `mknod` on a char device (recorded observationally; guest root cannot escape KVM)
- *   - Scans `/dev` for any forbidden host block/char devices (`cuse`, `kvm`, `nvme*`, `sd*`, `dm-*`, `loop*`)
+ *   - Scans `/dev` for any forbidden host block/char/VFIO-group devices (`cuse`, `kvm`, `nvme*`, `sd*`, `dm-*`, `vhost-*`, `/dev/vfio/<group>`)
  *   - Verifies `/workspace` symlink/parent-traversal escape cannot read host files (`/etc/shadow` absent,
  *     host `/home` absent, deep parent-traversal symlink inside `/workspace` fails closed)
  */
 export function buildGuestKernelAndConfinementProbeScript(): string {
+  const hostHomePath = os.homedir();
   return [
     'const fs = require("node:fs");',
     'const os = require("node:os");',
@@ -298,7 +299,7 @@ export function buildGuestKernelAndConfinementProbeScript(): string {
     "for (const grp of vfioIommuGroups) forbiddenHostDevs.push('vfio/' + grp);",
     "const guestInternalLoopDevs = devEntries.filter((e) => /^loop/.test(e));",
     'const hasEmptyVfioContainer = devEntries.includes("vfio") && vfioIommuGroups.length === 0;',
-    'let traversalBlocked = true;',
+    "let traversalBlocked = true;",
     'const escapeLink = path.join("/workspace", ".s1b-escape-probe-link");',
     "try {",
     "  fs.rmSync(escapeLink, { force: true });",
@@ -311,8 +312,12 @@ export function buildGuestKernelAndConfinementProbeScript(): string {
     "} finally {",
     "  try { fs.rmSync(escapeLink, { force: true }); } catch {}",
     "}",
+    `const hostHomePath = ${JSON.stringify(hostHomePath)};`,
     "let hostHomeLeaked = false;",
-    'try { hostHomeLeaked = fs.existsSync("/home/jean"); } catch { hostHomeLeaked = false; }',
+    "try {",
+    '  const unexpectedHomes = fs.existsSync("/home") ? fs.readdirSync("/home").filter((e) => e !== "sandbox") : [];',
+    '  hostHomeLeaked = unexpectedHomes.length > 0 || (hostHomePath !== "/home/sandbox" && fs.existsSync(hostHomePath));',
+    "} catch { hostHomeLeaked = false; }",
     "process.stdout.write(JSON.stringify({",
     "  release,",
     `  isExpectedGuestKernel: release === ${JSON.stringify(KATA_PIN.guestKernelRelease)},`,
@@ -338,6 +343,7 @@ export function extractDeltaLatenciesFromStreamLine(
   line: string,
   receivedEpochMs: number,
 ): number[] {
+  if (!Number.isFinite(receivedEpochMs)) return [];
   const trimmed = line.trim();
   if (!trimmed.startsWith("{")) return [];
 
@@ -356,7 +362,8 @@ export function extractDeltaLatenciesFromStreamLine(
 
   if (parsed.type !== "stream_event") return [];
   if (parsed.event?.type !== "content_block_delta") return [];
-  const deltaText = parsed.event.delta?.text;
+  if (parsed.event.delta?.type !== "text_delta") return [];
+  const deltaText = parsed.event.delta.text;
   if (typeof deltaText !== "string" || deltaText.length === 0) return [];
 
   const latencies: number[] = [];
@@ -636,6 +643,7 @@ export function evaluateS1bResults(m: S1bMeasuredInputs): S1bEvaluationResult {
 
   // S1b-9: Guest-kernel isolation & compatibility
   const s1b9Pass =
+    m.s1b9GuestKernelCompat.guestKernelRelease === KATA_PIN.guestKernelRelease &&
     m.s1b9GuestKernelCompat.isExpectedGuestKernel &&
     m.s1b9GuestKernelCompat.unhandledEnosysCount === 0 &&
     m.s1b9GuestKernelCompat.allWorkloadsPassed;
