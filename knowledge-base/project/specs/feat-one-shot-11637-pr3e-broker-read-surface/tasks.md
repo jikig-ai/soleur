@@ -5,8 +5,9 @@ Plan: `knowledge-base/project/plans/2026-12-26-feat-credential-broker-pr3e-read-
 ## 0. Preconditions
 
 - [ ] 0.1 Merge `origin/main`; re-check #14744, #14436 and #14747 for overlap
-- [ ] 0.2 Read the seven ruling files and ADR-325's last three amendments
-- [ ] 0.3 Record the green state of the suites this plan edits
+- [ ] 0.2 Read the ten ruling files and ADR-325's last three amendments
+- [ ] 0.3 Record the green state of the suites this plan edits and of their neighbours
+- [ ] 0.4 Capture flag-off prompt, environment and domains from the merge base (AC 11)
 
 ## 1. Upgrade gap (M1)
 
@@ -15,20 +16,21 @@ Plan: `knowledge-base/project/plans/2026-12-26-feat-credential-broker-pr3e-read-
 
 ## 2. Token by stand-in, bounded by path (E5 to E7, N7 to N9)
 
-- [ ] 2.1 Test models: `world.ts` (Basic, header key case, decoded path rules, target comparison), `harness-iron-proxy.ts`, one path matcher with a self-test
+- [ ] 2.1 Test models: secrets stage in `harness-iron-proxy.ts`, `standInAtUpstream` and target comparison in `world.ts`, `path-match.ts` with a self-test
 - [ ] 2.2 `protocol.ts` schema: stand-in and `repositoryIds`
 - [ ] 2.3 `secretsPathRules`, the single `replace` entry, the empty-path throw
 - [ ] 2.4 `repositoryCaseTarget`
 - [ ] 2.5 `handler.ts`, `hook-service.ts`, `main.ts`: always send `modified_request`; reply guard
 - [ ] 2.6 Contract text; `memory-peak-container.mjs`
 - [ ] 2.7 Throwaway probe on a newer official release if #14436 has not landed (K4)
+- [ ] 2.8 Guard 1 session rows, green on the current pin (needs #14744); Phase 7 waits for them
 
 ## 3. Forward and own id (E1 to E4, E8)
 
 - [ ] 3.1 `satisfies never` defaults in both adapters; explicit `passthrough` case
-- [ ] 3.2 `forward` in core, adapters and both harnesses
+- [ ] 3.2 `forward` in core, iron-proxy adapter and both harnesses; Cloudflare rejects it by name; `forward` table capability; no body on GET or HEAD
 - [ ] 3.3 `repository-id` route and its path pattern
-- [ ] 3.4 Second frozen table, `PR3E_CHANGES`, new-row list; delete `SUBREASON_SPLITS`
+- [ ] 3.4 Second frozen table of 17 rows, `PR3E_CHANGES`, new-row list; delete `SUBREASON_SPLITS`
 
 ## 4. `_method` (E13, L2)
 
@@ -39,23 +41,24 @@ Plan: `knowledge-base/project/plans/2026-12-26-feat-credential-broker-pr3e-read-
 
 - [ ] 5.1 `lfs-batch` route, body parser, path pattern, JSON refusals
 - [ ] 5.2 `BROKER_LIVE_UNCREDENTIALED_DOMAINS`; census permit table
-- [ ] 5.3 `Dockerfile` `git-lfs`; image check in `runner-build`; `test/dockerfile-git-lfs.test.ts`
-- [ ] 5.4 Session and driver rows, flipped refusals included
+- [ ] 5.3 `infra/lfs-get.sh` with its tests; `Dockerfile` step (off PATH); image check in `runner-build`; `test/dockerfile-git-lfs.test.ts`
+- [ ] 5.4 Session and driver rows, flipped refusals included; pinned row-id lists in `main()`
 
 ## 6. Refused sessions and scrubber (N4 to N6, N10, K6 to K8)
 
 - [ ] 6.1 Factory rows for every case
 - [ ] 6.2 `refusedStage`, `OPEN`, `uncredentialedGithubReads`, `allowGithubEgress`
-- [ ] 6.3 `line-scrub.ts`: nested `audit` fields; 401 at warn
+- [ ] 6.3 `line-scrub.ts`: nested `audit` fields; 401 at warn in `egress-chain.ts` (Guard 6)
+- [ ] 6.4 Session rows for refused, open sessions; the added checks in `bwrap-chain-dir`
 
-## 7. Texts (Q1 to Q8, #13618 part 1)
+## 7. Texts (Q1 to Q12, #13618 part 1)
 
 - [ ] 7.1 Command check with a minimum count; driver calls `isBashCommandBlocked`
-- [ ] 7.2 Texts per the final CPO table; notice hook `publicReads`
+- [ ] 7.2 Texts per the final CPO table and round 3; notice hook `publicReads`
 - [ ] 7.3 Copy deck rows
 - [ ] 7.4 Copywriter sign-off on every non-superseded row
 
-## 8. Records (L9 to L11, K1 to K8, E17)
+## 8. Records (L9 to L11, K1 to K13, E17)
 
 - [ ] 8.1 B-11 notice, memo, compliance-posture comment
 - [ ] 8.2 ADR-325 amendment, C4 edits, C4 tests
@@ -65,6 +68,7 @@ Plan: `knowledge-base/project/plans/2026-12-26-feat-credential-broker-pr3e-read-
 
 - [ ] 9.1 #14744 and #14436 on main; merge main; pin check passes
 - [ ] 9.2 `egress-chain-measure.yml` green on the final head, every row run
-- [ ] 9.3 CLO re-screen and attestation with three pointers
-- [ ] 9.4 PR body: `Ref` lines, `Closes #13871`, the web-access-off exception, guard-row list
-- [ ] 9.5 After the merge: postmerge check, the seven items on #13946, two new issues, #13618 part 1
+- [ ] 9.3 Full code review, fixes, workflow green again
+- [ ] 9.4 CLO re-screen and attestation with three pointers; workflow green on the last head
+- [ ] 9.5 PR body: `Ref` lines, `Closes #13871`, the web-access-off exception, guard-row list
+- [ ] 9.6 After the merge: postmerge check, the eight items on #13946, two new issues, #13618 part 1
