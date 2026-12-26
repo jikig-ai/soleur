@@ -56,6 +56,18 @@ run_gen() { # run_gen <repo> <args...> -> rc (never aborts the suite)
   printf '%s' "$rc"
 }
 
+# Setup-only installs (rows whose subject is --uninstall / merge / doc refresh): same generator, same
+# emitted files, but gitleaks is off PATH so bite_secret_scan takes its own documented SKIP arm. The
+# secret-scan bite-proof runs in the full installs above, on secret-scan alone in `neverci` below (which
+# must keep gitleaks: it is the only install without the other guards' files), and in bite-proof.test.sh.
+_NOGL="$TMPROOT/nogl-bin"; mkdir -p "$_NOGL"
+for tool in bash git awk sed grep mkdir rm rmdir mv cp chmod cat tr wc head tail dirname basename uname mktemp printf env date \
+            node jq python3 find sort diff cmp cut tee touch ls ln stat readlink realpath id sleep xargs uniq comm; do
+  tpath="$(command -v "$tool" 2>/dev/null || true)"
+  [[ -n "$tpath" ]] && ln -sf "$tpath" "$_NOGL/$tool"
+done
+run_gen_setup() { local PATH="$_NOGL"; run_gen "$@"; }
+
 run_gen_out() { # run_gen_out <repo> <args...> -> "rc|stdout"
   local root="$1"; shift
   local rc=0 out
@@ -264,7 +276,7 @@ fi
 
 # --- --uninstall secret-scan: strip only its job from the shared workflow --------
 FX="$(mkrepo jobstrip)"; assert_fixture_dir "$FX"
-RC="$(run_gen "$FX" --guards secret-scan,orphan-test --headless)"
+RC="$(run_gen_setup "$FX" --guards secret-scan,orphan-test --headless)"
 [[ "$RC" == "0" ]] || fail "secret-scan+orphan-test install failed rc=$RC"
 OUT="$(run_gen_out "$FX" --uninstall secret-scan)"
 if [[ "${OUT%%|*}" == "0" && "${OUT#*|}" == *job-stripped* \
@@ -345,7 +357,7 @@ fi
 
 # --- incremental merge into existing scaffold-owned verification-gates.yml (CTO Ruling 6)
 FX="$(mkrepo incmerge)"; assert_fixture_dir "$FX"
-RC="$(run_gen "$FX" --guards secret-scan,commit-on-main,block-stash,orphan-test --headless)"
+RC="$(run_gen_setup "$FX" --guards secret-scan,commit-on-main,block-stash,orphan-test --headless)"
 [[ "$RC" == "0" ]] || fail "4-guard baseline install failed rc=$RC"
 WF="$FX/.github/workflows/verification-gates.yml"
 # Simulate user promoting orphan-test and customizing RUNNER_GLOBS
@@ -416,7 +428,7 @@ RC="$(run_gen "$FX" --guards pqc-crypto-lint --headless)"
 
 # --- --uninstall with missing end: marker fails closed without truncating workflow
 FX="$(mkrepo truncwf)"; assert_fixture_dir "$FX"
-RC="$(run_gen "$FX" --guards secret-scan,pqc-crypto-lint --headless)"
+RC="$(run_gen_setup "$FX" --guards secret-scan,pqc-crypto-lint --headless)"
 [[ "$RC" == "0" ]] || fail "truncwf install failed rc=$RC"
 WF="$FX/.github/workflows/verification-gates.yml"
 grep -vF '# verification-scaffold:end:secret-scan' "$WF" > "$TMPROOT/wf-noend" && mv "$TMPROOT/wf-noend" "$WF"
@@ -448,7 +460,7 @@ fi
 
 # --- shared workflow uninstall with trailing whitespace/comment on end: marker + custom .gitleaks.toml
 FX="$(mkrepo pqcuninstall)"; assert_fixture_dir "$FX"
-RC="$(run_gen "$FX" --guards secret-scan,pqc-crypto-lint --headless)"
+RC="$(run_gen_setup "$FX" --guards secret-scan,pqc-crypto-lint --headless)"
 [[ "$RC" == "0" ]] || fail "secret-scan+pqc-crypto-lint install failed rc=$RC"
 printf '# user-customized gitleaks\n' >> "$FX/.gitleaks.toml"
 WF="$FX/.github/workflows/verification-gates.yml"

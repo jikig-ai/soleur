@@ -44,6 +44,8 @@ pass() { passes=$((passes + 1)); printf '  ok   %s\n' "$1"; }
 fail() {
   fails=$((fails + 1))
   printf '  FAIL %s\n' "$1"; printf '       rc=%s\n' "${2:-?}"; printf '       out=%s\n' "${3:-}"
+  # The mutation battery reads only this suite's exit code, and one FAIL already decides it: stop there.
+  if [[ "${REGISTRY_SUITE_STOP_ON_FIRST_FAIL:-}" == 1 ]]; then exit 1; fi
 }
 
 # ── fixtures ────────────────────────────────────────────────────────────────────────────────
@@ -78,8 +80,8 @@ key() { printf '%s' "$1" | tr '/:@' '___'; }
 
 # fixture <dir> <ref> <rc> <stdout> [stderr]
 fixture() {
-  local d="$1" k; k="$(key "$2")"
-  mkdir -p "$d" || { echo "harness: mkdir $d failed" >&2; exit 2; }
+  local d="$1" k="$2"; k="${k//\//_}"; k="${k//:/_}"; k="${k//@/_}"
+  [[ -d "$d" ]] || mkdir -p "$d" || { echo "harness: mkdir $d failed" >&2; exit 2; }
   printf '%s' "$3" > "$d/$k.rc"
   printf '%s' "${4:-}" > "$d/$k.out"
   printf '%s' "${5:-}" > "$d/$k.err"
@@ -237,6 +239,10 @@ make_crane() {
 #!/usr/bin/env bash
 # argv-dispatching crane stub. FX and CALLS are injected by the harness.
 printf '%s\n' "$*" >> "$CALLS"
+cred_names() { # REPLY = the registry credential names set in this process's environment
+  local v; REPLY=""
+  for v in ZOT_PUSH_TOKEN GHCR_TOKEN DOPPLER_TOKEN GH_TOKEN_FOR_ENGINE; do [[ -n "${!v+x}" ]] && REPLY+="$v "; done
+}
 sub="${1:-}"; shift || true
 # `auth login` is real behaviour now, not ceremony: the engine authenticates before its first
 # copy. It used to validate the credentials non-empty and never present them, so every push went
@@ -251,7 +257,7 @@ sub="${1:-}"; shift || true
 if [[ "$sub" == "auth" ]]; then
   [[ "${1:-}" == "login" ]] || { echo "stub: only 'crane auth login' is expected" >&2; exit 64; }
   shift
-  names="$(env | sed -n 's/^\(ZOT_PUSH_TOKEN\|GHCR_TOKEN\|DOPPLER_TOKEN\|GH_TOKEN_FOR_ENGINE\)=.*/\1/p' | tr '\n' ' ')"
+  cred_names; names="$REPLY"
   printf 'auth %s\n' "$names" >> "$CALLS.env"
   host="${1:-}"; shift || true
   u=""; stdin_flag=0
@@ -277,7 +283,7 @@ if [[ "$sub" == "auth" ]]; then
 fi
 # Every non-login call records which registry credential names are still in its environment,
 # so the suite can assert the engine drops them after login (the children inherit nothing).
-printf '%s %s\n' "$sub" "$(env | sed -n 's/^\(ZOT_PUSH_TOKEN\|GHCR_TOKEN\|DOPPLER_TOKEN\|GH_TOKEN_FOR_ENGINE\)=.*/\1/p' | tr '\n' ' ')" >> "$CALLS.env"
+cred_names; printf '%s %s\n' "$sub" "$REPLY" >> "$CALLS.env"
 # The sink is plain HTTP on loopback in both modes, so crane must be told so. Strip the flag
 # here, then assert it was PRESENT for every loopback-directed call in the prologue below.
 # (This comment used to promise an assertion "further down" that did not exist for any
@@ -301,14 +307,15 @@ for a in "$@"; do
 done
 key() { printf '%s' "$1" | tr '/:@' '___'; }
 emit() { # $1 = ref, $2 = what-kind (for the missing-fixture message)
-  local k; k="$(key "$1")"
+  local k="$1" body rc; k="${k//\//_}"; k="${k//:/_}"; k="${k//@/_}"
   if [[ ! -f "$FX/$k.rc" ]]; then
     echo "stub: NO FIXTURE for $2 '$1' — the engine asked for a ref this case did not set up" >&2
     exit 70
   fi
-  [[ -s "$FX/$k.out" ]] && cat "$FX/$k.out"
-  [[ -s "$FX/$k.err" ]] && cat "$FX/$k.err" >&2
-  exit "$(cat "$FX/$k.rc")"
+  [[ -s "$FX/$k.out" ]] && { IFS= read -r -d '' body < "$FX/$k.out"; printf '%s' "$body"; }
+  [[ -s "$FX/$k.err" ]] && { IFS= read -r -d '' body < "$FX/$k.err"; printf '%s' "$body" >&2; }
+  IFS= read -r -d '' rc < "$FX/$k.rc"
+  exit "$rc"
 }
 case "$sub" in
   digest)

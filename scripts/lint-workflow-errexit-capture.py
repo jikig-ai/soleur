@@ -439,7 +439,7 @@ def iter_run_steps(path: str):
     with open(path, "r", encoding="utf-8") as fh:
         raw = fh.read()
     try:
-        node = yaml.compose(raw)
+        node = yaml.compose(raw, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
     except Exception as exc:
         raise ValueError(str(exc).replace("\n", " "))
     if node is None:

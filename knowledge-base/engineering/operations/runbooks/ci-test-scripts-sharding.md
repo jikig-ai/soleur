@@ -997,6 +997,19 @@ span to the NEXT registered mark.
     since `#14513`, see §Serial-only pricing; `W=2` inflates
     `BOUND_PERFECT` by `+18.2%`), and stripping comment-only `lock:test-all`
     derivations in `scripts/lib/test-suite-lanes.sh`.
+- **#14478 (full light and heavy re-price, 2026-12-26):**
+  - **Growth acknowledged for this re-price (list fixed before any pricing run):**
+    `plugins/soleur/test/r2-state-move.test.sh`, `scripts/pre-push-ratchet-lane`
+    and `scripts/lint-encryption-posture`. Each one gained real coverage since its
+    last price; the assertion floors below are from git. Every other suite the
+    ADR-312 gate refused on 2026-12-26 was made faster instead. A refusal that
+    names a suite outside this list is not acknowledged: make that suite faster.
+
+    | Suite | Reason | Assertion floor | Price before the speed-ups |
+    |---|---|---|---|
+    | `r2-state-move` | the second state-move phase and its index pins (`b6a9003d69`, `c706e51402`) | 1343 → 2893 (2.15x) | 28 s → 95 s (3.4x) |
+    | `pre-push-ratchet-lane` | duration-scaled bounds, host-overload sampling and the `origin/main` comparison (#14357, #14407, #14476, #14477) | 304 → 386 (1.27x) | 108 s → 185 s (1.7x) |
+    | `lint-encryption-posture` | the stage-runner ledger rows (#14442) | 394 → 468 (1.19x) | 24 s → 43 s (1.8x) |
 
 ## Runner-availability data (why extra legs are not free)
 

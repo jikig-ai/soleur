@@ -6,13 +6,13 @@ Plan: [2026-12-25-ci-full-shard-reprice-plan.md](../../plans/2026-12-25-ci-full-
 
 ## Phase 1: make the suites faster
 
-- [ ] 1.1 Merge `origin/main`
-- [ ] 1.2 Apply `prototypes/speedups.patch`, check no file-mode change, `git rm` the `prototypes/` directory
-- [ ] 1.3 Add the two shell-trace lint fixtures (Guard 4 rows 1 and 2)
-- [ ] 1.4 Commit the three-row acknowledgement list to the runbook entry
-- [ ] 1.5 Run each changed suite once, two at a time; compare row labels with `origin/main`
-- [ ] 1.6 Run the four ratchets (grep-q pipe guard, fixture-relative-assert, guard-vacuity-floor, ancestor-signal scan)
-- [ ] 1.7 Collect the one-off proofs of Guards 1 to 4
+- [x] 1.1 Merge `origin/main`
+- [x] 1.2 Apply `prototypes/speedups.patch`, check no file-mode change, `git rm` the `prototypes/` directory
+- [x] 1.3 Add the two shell-trace lint fixtures (Guard 4 rows 1 and 2)
+- [x] 1.4 Commit the three-row acknowledgement list to the runbook entry
+- [x] 1.5 Run each changed suite once, two at a time; compare row labels with `origin/main`
+- [x] 1.6 Run the four ratchets (grep-q pipe guard, fixture-relative-assert, guard-vacuity-floor, ancestor-signal scan)
+- [x] 1.7 Collect the one-off proofs of Guards 1 to 4
 
 ## Phase 2: trial dispatch
 

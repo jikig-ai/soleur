@@ -222,7 +222,7 @@ read -r -d '' FAKE_CURL_SRC <<'PY' || true
 import base64, hashlib, json, os, re, sys, time, urllib.parse
 from email.utils import formatdate
 
-STATE = "@@STATE@@"
+STATE = sys.modules["__main__"].STATE
 argv = sys.argv[1:]
 
 def append(name, obj):
@@ -662,7 +662,8 @@ PY
 make_tools() {
   local t="$RUN/tools" s="$RUN/r2" tool
   assert_fixture_dir "$t"
-  printf '%s\n' "${FAKE_CURL_SRC//@@STATE@@/$s}" >"$t/curl"
+  # The fake is compiled once per suite run (FAKE_MOD): compiling its source on every request cost more than the request.
+  printf '#!/usr/bin/python3 -I\nimport sys\nSTATE = "%s"\nsys.path.insert(0, "%s")\nimport fake_r2\n' "$s" "$FAKE_MOD" >"$t/curl"
   chmod +x "$t/curl"
   for tool in jq sha256sum md5sum tee base64 wc; do
     {
@@ -685,6 +686,12 @@ make_tools() {
     assert_fixture_dir "$t"
   done
 }
+
+FAKE_MOD="$SUITE_ROOT/fake-mod"
+assert_fixture_dir "$FAKE_MOD"
+mkdir -p "$FAKE_MOD"
+printf '%s\n' "$FAKE_CURL_SRC" >"$FAKE_MOD/fake_r2.py"
+/usr/bin/python3 -I -m py_compile "$FAKE_MOD/fake_r2.py"
 
 RUN_N=0
 RUN=""

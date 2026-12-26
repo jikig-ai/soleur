@@ -83,7 +83,7 @@ This does not reach the 300 s target of #14345. It is one step.
 | `test-all-fast-tier-budget` | red: three always-on labels over 10 s: `worktree-manager-bare` 26.5 s, `lint-workflow-errexit-capture` 10.8 s, `lint-shell-trace-credential-refusal-repo` 10.3 s |
 | `workflow-consumer-suites --census-check` | red: 603 s over the 450 s budget (444 s on today's table) |
 
-- *Prototypes.* All are in one patch, [speedups.patch](../specs/feat-one-shot-14478-full-shard-reprice/prototypes/speedups.patch) (20 files, +169/-63). It applies to HEAD. Row labels were compared before and after for every suite and are identical, apart from random temp paths and hashes; Phase 1 repeats that for the trimmed patch.
+- *Prototypes.* All are in one patch, `prototypes/speedups.patch` (removed once applied; it is in commit `81204c8f18`) (20 files, +169/-63). It applies to HEAD. Row labels were compared before and after for every suite and are identical, apart from random temp paths and hashes; Phase 1 repeats that for the trimmed patch.
 
 | Suite | Fresh price | Expected in CI | Refused above | What was slow, and the change |
 |---|---|---|---|---|

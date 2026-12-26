@@ -153,7 +153,7 @@ def usage_error(msg: str) -> int:
 def load(path: Path):
     """Parse one YAML file; any failure is a usage/parse error naming the file."""
     try:
-        return yaml.safe_load(path.read_text(encoding="utf8"))
+        return yaml.load(path.read_text(encoding="utf8"), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
     except (UnicodeDecodeError, OSError, RecursionError, yaml.YAMLError) as exc:
         raise ValueError(f"cannot parse {path}: {str(exc).splitlines()[0]}") from exc
 
@@ -301,7 +301,7 @@ def lib_composites(actions_root: Path, repo: Path, scripts: list) -> set:
     if actions_root.is_dir():
         for action in list(actions_root.rglob("action.yml")) + list(actions_root.rglob("action.yaml")):
             try:
-                doc = yaml.safe_load(action.read_text(encoding="utf8"))
+                doc = yaml.load(action.read_text(encoding="utf8"), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
             except (OSError, UnicodeDecodeError, RecursionError, yaml.YAMLError):
                 doc = None  # unreadable: the non-mapping guard below skips it
             runs = doc.get("runs") if isinstance(doc, dict) else None

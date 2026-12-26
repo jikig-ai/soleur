@@ -736,8 +736,12 @@ _make_mutated_overlay() {
   mkdir -p "$pkg_dst"
   cp "$SUT_PKG_DIR"/*.py "$pkg_dst/"
   local matched_files=() f bn
-  for f in "$TMPDIR_TEST/mut_overlay_${key}/encryption_posture"/*.py; do
-    bn="$(basename "$f")"
+  local cand=("$pkg_dst"/*.py)
+  if [[ "$mode" == "marker" ]]; then
+    mapfile -t cand < <(grep -lF "# MUTATION-TARGET: ${spec} start" "$pkg_dst"/*.py)
+  fi
+  for f in ${cand[@]+"${cand[@]}"}; do
+    bn="${f##*/}"
     if [[ "$mode" == "marker" ]]; then
       if grep -qF "# MUTATION-TARGET: ${spec} start" "$f"; then
         if ! grep -qF "# MUTATION-TARGET: ${spec} end" "$f"; then

@@ -1758,6 +1758,19 @@ mutate_row 'E2 Rule E dispatch dead: the check_rule_e assignment in check_file()
   's/(def check_file\(.*?)^(\s*)e = [^\n]*check_rule_e[^\n]*$/${1}${2}e = []/ms' \
   "$FIX/violation-argv-bearer-literal.sh" 1 0 0
 
+# The cheap string tests in front of three regexes (#14478) must each accept everything the
+# regex behind them can match. Narrowing one by a single character reads as a changed verdict.
+mutate_row 'P1 _curl_commands pre-test narrowed to the word plus a space: a tab-separated call is lost' \
+  's/if "curl" not in line or/if "curl " not in line or/' \
+  "$FIX/violation-ruled-no-disable-tab.sh" 1 0
+mutate_row 'P2 heredoc pre-test narrowed to the dashed opener: a printed body is judged' \
+  's/if "<<" not in raw:/if "<<-" not in raw:/' \
+  "$FIX/compliant-argv-bearer-printed-heredoc.sh" 0 1 1
+mutate_row 'P3 comment pre-test narrowed to a space before the hash: a comment after a tab satisfies Rule D' \
+  's/if "#" in line else line/if " #" in line else line/' \
+  "$FIX/violation-ruled-no-disable-tab-comment.sh" 1 0
+e_row 'P4 the only call in the file is inside a comment' "$LINT" "$FIX/compliant-argv-bearer-tab-comment.sh" 0
+
 # Matrix row 3: only the FIRST curl command judged -> the second member goes unseen.
 mutate_row 'E3 Rule E judges only the first curl command' \
   's/(def check_rule_e\(.*?for \w+, \w+ in _curl_commands\(lines\))(:)/${1}[:1]${2}/s' \
@@ -2838,10 +2851,10 @@ unset SKIPSH_PY SIBLING _na _nb
 # reads RED, and a dead dispatch or a deleted loop reads RED instead of "0 checked". Written
 # `-lt N` with the lower-case words `anti-vacuity floor` so scripts/guard-vacuity-floor.test.sh
 # can see and mutation-test them.
-if [ "$E_ROWS" -lt 329 ]; then
-  fail "Rule E: only $E_ROWS fixture rows executed, anti-vacuity floor is 329"
+if [ "$E_ROWS" -lt 330 ]; then
+  fail "Rule E: only $E_ROWS fixture rows executed, anti-vacuity floor is 330"
 else
-  pass "Rule E: $E_ROWS fixture rows executed (anti-vacuity floor 329)"
+  pass "Rule E: $E_ROWS fixture rows executed (anti-vacuity floor 330)"
 fi
 if [ "$Y_ROWS" -lt 48 ]; then
   fail "Rule E YAML arm: only $Y_ROWS rows executed, anti-vacuity floor is 48"
@@ -3473,7 +3486,8 @@ printf '\n=== %d passed, %d failed ===\n' "$PASS" "$FAIL"
 # alternate matrix, the hazard-member and YAML-arm mutant rows, on top of the 219 below). Earlier: 219 (PR #9674 review round 1: the YAML graph-walk, direct-under-.github, census-ceiling and
 # SKIP_SHELLS-parity rows, on top of the 198 below). Earlier: 198 (#9597 S1: the Rule E credential vocabulary and YAML-arm rows, the extractor, discovery, harness and
 # mutation rows added on top of the 119 recorded for the original Rule E rows).
-MIN_ASSERTIONS=668
+# Earlier: 668 (#14478: the four pre-test rows P1 to P4; Rule E fixture rows 329 to 330).
+MIN_ASSERTIONS=672
 if [ "$((PASS + FAIL))" -lt "$MIN_ASSERTIONS" ]; then
   printf '[FATAL] only %d assertions ran; floor is %d -- the suite was gutted\n' \
     "$((PASS + FAIL))" "$MIN_ASSERTIONS" >&2
