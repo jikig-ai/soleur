@@ -142,6 +142,7 @@ Adversaries: **(A1)** malicious tenant or prompt-injected agent with full tool u
 | **T13** | Executor crash/hang mid-turn leaks or corrupts state | Crash/SIGKILL/EOF maps to CLI-exit iterator throw; 100% pending gate cancellation `<= 500 ms`; parent-death reap; executor quiesce barrier before worktree replication | Resume fidelity depends on transcript persistence (S8 `#9850`, S10 `#9865`) |
 
 **Accepted Residuals (Explicitly Recorded):**
+
 1. Control plane continues to hold master secrets (Supabase service-role key, BYOK envelope master key) — mitigated by minimizing control-plane exposure and keeping untrusted agent execution outside the web process.
 2. Under gVisor (`runsc`), a `runsc` or host-kernel escape remains a non-zero residual (shared host kernel beneath userspace kernel); S1b evaluates hardware-virtualized Kata Containers (Cloud Hypervisor) as the stronger boundary if required.
 
