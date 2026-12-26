@@ -239,25 +239,45 @@ describe("DI-4: the receipt keeps an acknowledgement within its erasure cycle", 
     expect(await rawReceipt(h.bucket, h.hash)).toBe(kept);
   });
 
-  test.each([["no receipt of the new cycle", false], ["an unacknowledged receipt of the new cycle", true]])(
-    "T4: an acknowledgement of a purge that started before the current erase is not stored as one (%s)",
+  /** An acknowledgement of a purge that was on the wire while a newer erase landed. */
+  const earlyAck = (h: Awaited<ReturnType<typeof harness>>, seeded?: RunnerPurgeReceipt) => async () => {
+    h.clock.advanceMs(60_000);
+    await seedTombstone(h.bucket, h.hash, at(1));
+    if (seeded !== undefined) await seedReceipt(h.bucket, seeded);
+    h.clock.advanceMs(60_000);
+    return ACK;
+  };
+  const newCycleCases = [["no receipt of the new cycle", false], ["an unacknowledged receipt of the new cycle", true]] as const;
+  const unackedSeed = (hash: string, seeded: boolean) => (seeded ? receiptOf(hash, "runner-unacknowledged", at(1), at(1)) : undefined);
+  const eventsOf = (h: { readonly telemetry: InMemoryTelemetrySink }, event: string) => h.telemetry.events.filter((e) => e.event === event);
+
+  test.each(newCycleCases)(
+    "T4: after an acknowledgement of a purge that started before the current erase, the instance purges again (%s)",
     async (_name, seeded) => {
-      const h = await harness([
-        async () => {
-          // The erase lands while the purge is on the wire; the answer arrives after it.
-          h.clock.advanceMs(60_000);
-          await seedTombstone(h.bucket, h.hash, at(1));
-          if (seeded) await seedReceipt(h.bucket, receiptOf(h.hash, "runner-unacknowledged", at(1), at(1)));
-          h.clock.advanceMs(60_000);
-          return ACK;
-        },
+      const h = await harness([async () => earlyAck(h, unackedSeed(h.hash, seeded))(), ACK]);
+      expect(await h.wf.run(h.params, h.step)).toEqual({ result: "runner-acknowledged", attempts: 2 });
+      const receipt = await readReceipt(h.bucket, h.hash);
+      expect(receipt).toMatchObject({ result: "runner-acknowledged", attempts: 2 });
+      expect(Date.parse(String(receipt?.["lastAt"]))).toBeGreaterThan(Date.parse(at(1)));
+      expect(eventsOf(h, "runner_purge_unacknowledged")).toEqual([]);
+      expect(eventsOf(h, "runner_purge_acknowledged").map((e) => e.extra)).toEqual([
+        { tenantIdHash: h.hash, attempts: 2, erasedOps: 1, workspacesDeleted: 1 },
       ]);
-      expect((await h.wf.run(h.params, h.step)).result).toBe("runner-acknowledged");
+    },
+  );
+
+  test.each(newCycleCases)(
+    "T4: an acknowledgement of a purge that started before the current erase is not stored as one at give-up (%s)",
+    async (_name, seeded) => {
+      const h = await harness([async () => earlyAck(h, unackedSeed(h.hash, seeded))()]);
+      // Shorter than the first backoff, so there is no second attempt.
+      const params = { ...h.params, deadlineMs: h.clock.nowMs() + 1_000 };
+      expect(await h.wf.run(params, h.step)).toEqual({ result: "runner-unacknowledged", attempts: 1 });
+      expect(h.calls()).toBe(1);
       // The older attempt does not replace a receipt of the new cycle.
       expect(await readReceipt(h.bucket, h.hash)).toMatchObject({ result: "runner-unacknowledged", lastAt: seeded ? at(1) : NOW_ISO });
-      expect(h.telemetry.events.some((e) => e.event === "runner_purge_acknowledged")).toBe(false);
-      const events = h.telemetry.events.filter((e) => e.event === "runner_purge_unacknowledged");
-      expect(events).toEqual([
+      expect(eventsOf(h, "runner_purge_acknowledged")).toEqual([]);
+      expect(eventsOf(h, "runner_purge_unacknowledged")).toEqual([
         expect.objectContaining({
           level: "error",
           reason: "acknowledged_before_erase",
@@ -266,6 +286,50 @@ describe("DI-4: the receipt keeps an acknowledgement within its erasure cycle", 
       ]);
     },
   );
+
+  test("T4: an early acknowledgement, then 503 until the deadline, gives the later failure's reason", async () => {
+    const h = await harness([async () => earlyAck(h)()]);
+    const out = await h.wf.run(h.params, h.step);
+    expect(out.result).toBe("runner-unacknowledged");
+    expect(out.attempts).toBeGreaterThan(40);
+    expect(eventsOf(h, "runner_purge_unacknowledged").map((e) => e.reason)).toEqual(["deadline_exceeded"]);
+  });
+
+  test("T4: a finished instance that runs again makes no call and leaves the receipt unchanged", async () => {
+    const h = await harness([async () => earlyAck(h)(), ACK]);
+    const first = await h.wf.run(h.params, h.step);
+    const receipt = await rawReceipt(h.bucket, h.hash);
+    const steps = h.runtime.executedSteps.length;
+    h.clock.advanceMs(60_000);
+    expect(await h.wf.run(h.params, h.step)).toEqual(first);
+    expect(h.calls()).toBe(2);
+    expect(h.runtime.executedSteps.length).toBe(steps);
+    expect(await rawReceipt(h.bucket, h.hash)).toBe(receipt);
+  });
+
+  test("T4: an acknowledged receipt that another instance wrote gives the reduced event", async () => {
+    // attempts 4, so the instance's own count (1) cannot pass for the stored one.
+    const h = await harness([
+      async () => earlyAck(h, { ...receiptOf(h.hash, "runner-acknowledged", at(1), at(1)), attempts: 4 })(),
+    ]);
+    expect(await h.wf.run(h.params, h.step)).toEqual({ result: "runner-acknowledged", attempts: 1 });
+    expect(eventsOf(h, "runner_purge_unacknowledged")).toEqual([]);
+    expect(eventsOf(h, "runner_purge_acknowledged").map((e) => e.extra)).toEqual([
+      { tenantIdHash: h.hash, attempts: 4, receipt: "earlier" },
+    ]);
+  });
+
+  test("T4: a backoff that throws after an early acknowledgement does not report instanceResult", async () => {
+    const h = await harness([async () => earlyAck(h)()]);
+    const failingSleep = {
+      ...h.step,
+      sleep: async (name: string) => Promise.reject(new Error(`synthetic sleep failure ${name}`)),
+    };
+    await expect(h.wf.run(h.params, failingSleep)).rejects.toThrow("synthetic sleep failure purge-backoff-1");
+    const events = eventsOf(h, "runner_purge_unacknowledged");
+    expect(events.map((e) => e.reason)).toEqual(["purge_workflow_threw"]);
+    expect(Object.keys(events[0]?.extra ?? {}).sort()).toEqual(["attempts", "errName", "tenantIdHash"]);
+  });
 
   test("T4: a replay keeps the start of the acknowledged attempt, so a newer erase is not covered by it", async () => {
     class FlakyR2Bucket extends FakeR2Bucket {
@@ -276,18 +340,22 @@ describe("DI-4: the receipt keeps an acknowledgement within its erasure cycle", 
       }
     }
     let flaky: FlakyR2Bucket | undefined;
-    const h = await harness([ACK], { bucket: (clock) => (flaky = new FlakyR2Bucket(clock)) });
+    const h = await harness([ACK, ACK], { bucket: (clock) => (flaky = new FlakyR2Bucket(clock)) });
     await expect(h.wf.run(h.params, h.step)).rejects.toThrow("receipt changed during the write");
     flaky!.refuse = false;
     await seedTombstone(h.bucket, h.hash, at(1));
     h.clock.advanceMs(120_000);
-    await h.wf.run(h.params, h.step);
-    expect(h.calls()).toBe(1);
-    expect(await readReceipt(h.bucket, h.hash)).toMatchObject({
+    expect(await h.wf.run(h.params, h.step)).toEqual({ result: "runner-acknowledged", attempts: 2 });
+    // The first attempt is replayed, not called again; only the second one is new.
+    expect(h.calls()).toBe(2);
+    expect(h.runtime.memoizedSteps.get(runnerPurgeInstanceId(h.hash))?.get("purge-receipt-1")).toEqual({
       result: "runner-unacknowledged",
-      firstAt: NOW_ISO,
+      attempts: 1,
       lastAt: NOW_ISO,
     });
+    const receipt = await readReceipt(h.bucket, h.hash);
+    expect(receipt).toMatchObject({ result: "runner-acknowledged", firstAt: NOW_ISO });
+    expect(Date.parse(String(receipt?.["lastAt"]))).toBeGreaterThan(Date.parse(at(1)));
   });
 
   test("T4: a second attempt that starts after the current erase is stored as acknowledged", async () => {

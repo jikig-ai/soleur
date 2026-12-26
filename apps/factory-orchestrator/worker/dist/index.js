@@ -4365,48 +4365,44 @@ class RunnerPurgeWorkflow {
         lastAtIso = startedAtIso;
         if (outcome.kind === "acknowledged") {
           instanceResult = "runner-acknowledged";
-          const storedResult = await this.finish(step, params.tenantIdHash, instanceResult, attempts, firstAtIso, lastAtIso);
-          if (storedResult !== "runner-acknowledged") {
+          const stored = await this.finish(step, `purge-receipt-${i}`, params.tenantIdHash, instanceResult, attempts, firstAtIso, lastAtIso);
+          if (stored.result === "runner-acknowledged") {
             this.telemetry.emit({
-              event: "runner_purge_unacknowledged",
-              level: "error",
-              reason: "acknowledged_before_erase",
+              event: "runner_purge_acknowledged",
+              level: "info",
+              reason: "runner_purge_acknowledged",
               surface: "runner_purge",
-              extra: { tenantIdHash: params.tenantIdHash, attempts, storedResult }
+              extra: stored.lastAt === lastAtIso ? {
+                tenantIdHash: params.tenantIdHash,
+                attempts,
+                erasedOps: outcome.erasedOps,
+                workspacesDeleted: outcome.workspacesDeleted
+              } : { tenantIdHash: params.tenantIdHash, attempts: stored.attempts, receipt: "earlier" }
             });
             return { result: instanceResult, attempts };
           }
-          this.telemetry.emit({
-            event: "runner_purge_acknowledged",
-            level: "info",
-            reason: "runner_purge_acknowledged",
-            surface: "runner_purge",
-            extra: {
-              tenantIdHash: params.tenantIdHash,
-              attempts,
-              erasedOps: outcome.erasedOps,
-              workspacesDeleted: outcome.workspacesDeleted
-            }
-          });
-          return { result: instanceResult, attempts };
+          instanceResult = undefined;
+          lastReason = "acknowledged_before_erase";
+        } else {
+          lastReason = outcome.reason;
         }
-        lastReason = outcome.reason;
         const backoffMs = runnerPurgeBackoffMs(i);
         if (firstAtMs + sleptMs + backoffMs > params.deadlineMs) {
-          lastReason = `deadline_exceeded:${lastReason}`;
+          if (outcome.kind !== "acknowledged")
+            lastReason = `deadline_exceeded:${lastReason}`;
           break;
         }
         await step.sleep(`purge-backoff-${i}`, backoffMs);
         sleptMs += backoffMs;
       }
       instanceResult = "runner-unacknowledged";
-      const storedResult = await this.finish(step, params.tenantIdHash, instanceResult, attempts, firstAtIso, lastAtIso);
+      const stored = await this.finish(step, "purge-receipt", params.tenantIdHash, instanceResult, attempts, firstAtIso, lastAtIso);
       this.telemetry.emit({
         event: "runner_purge_unacknowledged",
         level: "error",
         reason: lastReason.startsWith("deadline_exceeded") ? "deadline_exceeded" : lastReason,
         surface: "runner_purge",
-        extra: { tenantIdHash: params.tenantIdHash, attempts, storedResult }
+        extra: { tenantIdHash: params.tenantIdHash, attempts, storedResult: stored.result }
       });
       return { result: instanceResult, attempts };
     } catch (err) {
@@ -4435,10 +4431,10 @@ class RunnerPurgeWorkflow {
       return { kind: "unacknowledged", reason: "purge_call_threw" };
     }
   }
-  async finish(step, tenantIdHash, result, attempts, firstAtIso, lastAtIso) {
-    return step.do("purge-receipt", async () => {
+  async finish(step, stepName, tenantIdHash, result, attempts, firstAtIso, lastAtIso) {
+    return step.do(stepName, async () => {
       const stored = await this.writeReceipt({ tenantIdHash, result, attempts, firstAtIso, lastAtIso });
-      return stored.result;
+      return { result: stored.result, attempts: stored.attempts, lastAt: stored.lastAt };
     });
   }
 }

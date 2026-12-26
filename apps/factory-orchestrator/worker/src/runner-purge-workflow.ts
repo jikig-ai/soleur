@@ -14,11 +14,12 @@
  * It writes the receipt `v1/erased-tenants/<hash>.runner-receipt.json` and emits
  * `runner_purge_acknowledged` or `runner_purge_unacknowledged`. The instance's own result and the
  * stored one can differ: the receipt keeps an acknowledgement within its erasure cycle, and an
- * acknowledged purge that started before the current erase is never stored as an acknowledgement. The
- * events follow the receipt as stored: `runner_purge_unacknowledged` then has reason
- * `acknowledged_before_erase`, and it carries `storedResult` whenever the receipt was written or read
- * back. The final catch emits it too, without
- * `storedResult`, so an instance that throws is never silent.
+ * acknowledged purge that started before the current erase is never stored as an acknowledgement: the
+ * instance then purges again within its deadline.
+ *
+ * An acknowledged instance emits the event of the receipt as stored. An instance that gives up always
+ * emits `runner_purge_unacknowledged`; `storedResult` says what the receipt reads. The final catch
+ * emits it without `storedResult`. An unacknowledged receipt can be interim while the instance retries.
  */
 
 import {
@@ -77,6 +78,13 @@ export function parseRunnerPurgeParams(raw: unknown): RunnerPurgeParams {
 
 type TombstoneCheck = "erased" | "absent" | "error";
 
+/** What the receipt reads after a write; it can be the receipt of another instance. */
+interface StoredReceipt {
+  readonly result: RunnerPurgeResult["result"];
+  readonly attempts: number;
+  readonly lastAt: string;
+}
+
 /** The runner purge Workflow body (the Cloudflare entrypoint is `RunnerPurgeWorkflowEntrypoint`). */
 export class RunnerPurgeWorkflow {
   private readonly purgeClient: RunnerPurgeClient | undefined;
@@ -88,7 +96,7 @@ export class RunnerPurgeWorkflow {
     readonly firstAtIso: string;
     /** Start of the last purge attempt, or `firstAtIso` when none ran. */
     readonly lastAtIso: string;
-  }) => Promise<{ readonly result: RunnerPurgeResult["result"] }>;
+  }) => Promise<StoredReceipt>;
   private readonly telemetry: TelemetrySink;
   private readonly nowMs: () => number;
   private readonly unconfiguredReason: string;
@@ -144,51 +152,51 @@ export class RunnerPurgeWorkflow {
         lastAtIso = startedAtIso;
         if (outcome.kind === "acknowledged") {
           instanceResult = "runner-acknowledged";
-          const storedResult = await this.finish(step, params.tenantIdHash, instanceResult, attempts, firstAtIso, lastAtIso);
-          if (storedResult !== "runner-acknowledged") {
-            // An error, not a notice: scheduleRunnerPurge counts this live instance as scheduled,
-            // so the newer erase may have started no purge of its own.
+          // One step per attempt: step results are memoized by name.
+          const stored = await this.finish(step, `purge-receipt-${i}`, params.tenantIdHash, instanceResult, attempts, firstAtIso, lastAtIso);
+          if (stored.result === "runner-acknowledged") {
             this.telemetry.emit({
-              event: "runner_purge_unacknowledged",
-              level: "error",
-              reason: "acknowledged_before_erase",
+              event: "runner_purge_acknowledged",
+              level: "info",
+              reason: "runner_purge_acknowledged",
               surface: "runner_purge",
-              extra: { tenantIdHash: params.tenantIdHash, attempts, storedResult },
+              extra:
+                stored.lastAt === lastAtIso
+                  ? {
+                      tenantIdHash: params.tenantIdHash,
+                      attempts,
+                      erasedOps: outcome.erasedOps,
+                      workspacesDeleted: outcome.workspacesDeleted,
+                    }
+                  : // Another instance wrote this receipt, so this purge's counts do not describe it.
+                    { tenantIdHash: params.tenantIdHash, attempts: stored.attempts, receipt: "earlier" },
             });
             return { result: instanceResult, attempts };
           }
-          this.telemetry.emit({
-            event: "runner_purge_acknowledged",
-            level: "info",
-            reason: "runner_purge_acknowledged",
-            surface: "runner_purge",
-            extra: {
-              tenantIdHash: params.tenantIdHash,
-              attempts,
-              erasedOps: outcome.erasedOps,
-              workspacesDeleted: outcome.workspacesDeleted,
-            },
-          });
-          return { result: instanceResult, attempts };
+          // Purge again: scheduleRunnerPurge counts this live instance as scheduled, so the newer
+          // erase may have started no purge of its own.
+          instanceResult = undefined;
+          lastReason = "acknowledged_before_erase";
+        } else {
+          lastReason = outcome.reason;
         }
-        lastReason = outcome.reason;
         const backoffMs = runnerPurgeBackoffMs(i);
         // Replay-stable deadline: memoized start plus the loop's own sleeps.
         if (firstAtMs + sleptMs + backoffMs > params.deadlineMs) {
-          lastReason = `deadline_exceeded:${lastReason}`;
+          if (outcome.kind !== "acknowledged") lastReason = `deadline_exceeded:${lastReason}`;
           break;
         }
         await step.sleep(`purge-backoff-${i}`, backoffMs);
         sleptMs += backoffMs;
       }
       instanceResult = "runner-unacknowledged";
-      const storedResult = await this.finish(step, params.tenantIdHash, instanceResult, attempts, firstAtIso, lastAtIso);
+      const stored = await this.finish(step, "purge-receipt", params.tenantIdHash, instanceResult, attempts, firstAtIso, lastAtIso);
       this.telemetry.emit({
         event: "runner_purge_unacknowledged",
         level: "error",
         reason: lastReason.startsWith("deadline_exceeded") ? "deadline_exceeded" : lastReason,
         surface: "runner_purge",
-        extra: { tenantIdHash: params.tenantIdHash, attempts, storedResult },
+        extra: { tenantIdHash: params.tenantIdHash, attempts, storedResult: stored.result },
       });
       return { result: instanceResult, attempts };
     } catch (err) {
@@ -220,18 +228,19 @@ export class RunnerPurgeWorkflow {
     }
   }
 
-  /** Writes the receipt in its own step and returns the result that is stored afterwards. */
+  /** Writes the receipt in the named step and returns what is stored afterwards. */
   private async finish(
     step: WorkflowStepPort,
+    stepName: string,
     tenantIdHash: string,
     result: RunnerPurgeResult["result"],
     attempts: number,
     firstAtIso: string,
     lastAtIso: string,
-  ): Promise<RunnerPurgeResult["result"]> {
-    return step.do("purge-receipt", async () => {
+  ): Promise<StoredReceipt> {
+    return step.do(stepName, async () => {
       const stored = await this.writeReceipt({ tenantIdHash, result, attempts, firstAtIso, lastAtIso });
-      return stored.result;
+      return { result: stored.result, attempts: stored.attempts, lastAt: stored.lastAt };
     });
   }
 }
