@@ -2,6 +2,8 @@ import "./no-network.ts";
 
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 import { CALLBACK_DEADLINE_GRACE_MS } from "../../factory-orchestrator/contract/runner-wire.ts";
 import { createLogger } from "../src/log.ts";
@@ -14,8 +16,10 @@ import {
   SECRETS,
   autoSleep,
   envelope,
+  hangingTransport,
   makeDirs,
   manualSleep,
+  seedCompletedRow,
   startTestRunner,
   testSettings,
   waitFor,
@@ -98,6 +102,67 @@ describe("D7 startup recovery", () => {
     await waitFor(() => ok.sent.length === 1, "resumed callback");
     expect(ok.sent[0]?.body["outcome"]).toBe("succeeded");
     expect(ok.sent[0]?.headers["x-soleur-nonce"]).not.toBe(failing.sent[0]?.headers["x-soleur-nonce"]);
+  });
+
+  test("T19: recovery sends the rows with the earliest deadlines first", async () => {
+    const dirs = makeDirs();
+    cleanups.push(dirs.cleanup);
+    const clock = new FakeClock();
+    const first = await startTestRunner({ dirs, clock });
+    const store = first.runner.store!;
+    const now = clock.now();
+    for (let i = 10; i >= 1; i -= 1) {
+      seedCompletedRow(store, i, now, { deadlineMs: now + i * 600_000 });
+    }
+    await first.stop();
+    // Without this index SQLite has no reason of its own to return the rows in deadline order.
+    const db = new DatabaseSync(join(dirs.stateDir, "runner.sqlite"));
+    db.exec("DROP INDEX ops_callback_pending");
+    db.close();
+
+    const wire = hangingTransport();
+    const second = await startTestRunner({ dirs, clock, fresh: true, extra: { transport: wire.transport } });
+    cleanups.push(() => second.stop());
+    await waitFor(() => wire.sends.length === 8, "eight sends");
+    expect(wire.sends.map((s) => s.opKey).sort()).toEqual(Array.from({ length: 8 }, (_, i) => `run-${i + 1}:implement`).sort());
+    expect(second.runner.store!.pendingCallbackRows().map((r) => r.runId)).toEqual(
+      Array.from({ length: 10 }, (_, i) => `run-${i + 1}`),
+    );
+  });
+
+  test("T20: after a restart, or a dispatch re-send, an old callback backs off from the base but past 60 s", async () => {
+    const dirs = makeDirs();
+    cleanups.push(dirs.cleanup);
+    const clock = new FakeClock();
+    const engine = new BlockingStageEngine();
+    const failing = new FakeTransport();
+    failing.defaultAnswer = 503;
+    const waiting = manualSleep();
+    const first = await startTestRunner({ dirs, clock, engine, transport: failing, sleep: waiting });
+    const body = envelope({ timeoutMs: 7_200_000 });
+    await first.post({ route: "dispatch", body });
+    await waitFor(() => engine.isRunning("run-a:implement"), "running");
+    engine.release("run-a:implement");
+    await waitFor(() => waiting.waiting.length === 1, "first retry waiting");
+    await first.stop();
+
+    clock.advance(16 * 60_000);
+    const schedule = [2_000, 3_000, 6_000, 12_000, 24_000, 48_000, 96_000];
+    const script = [503, 503, 503, 503, 503, 503, 503, 202];
+    const transport = new FakeTransport().answers(...script);
+    const restarted = autoSleep(clock);
+    const second = await startTestRunner({ dirs, clock, transport, sleep: restarted, fresh: true });
+    cleanups.push(() => second.stop());
+    await waitFor(() => second.runner.callbackDeliveries.size === 0, "restarted delivery settled");
+    expect(restarted.calls).toEqual(schedule);
+
+    // Past the fresh-store window, the Worker dispatches the same attempt again: 409 plus a re-send.
+    clock.advance(400_000);
+    transport.answers(...script);
+    const resend = await second.post({ route: "dispatch", body });
+    expect(resend.answer.status).toBe(409);
+    await waitFor(() => transport.sent.length === 16 && second.runner.callbackDeliveries.size === 0, "re-sent delivery settled");
+    expect(restarted.calls.slice(schedule.length)).toEqual(schedule);
   });
 
   test("a pending callback whose delivery deadline passed moves to abandoned at once, logged, never sent", async () => {

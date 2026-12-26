@@ -70,6 +70,9 @@ const PARAMS: FactoryRunParams = {
 
 type EnvOverrides = Record<string, string | undefined>;
 
+/** `onlyIf` options that reached the native bucket. */
+const conditionalPuts: unknown[] = [];
+
 function buildEnv(overrides: EnvOverrides = {}): CfRuntimeEnv {
   const clock = new FakeClock(NOW_ISO);
   const bucket = new FakeR2Bucket(clock);
@@ -106,7 +109,12 @@ function buildEnv(overrides: EnvOverrides = {}): CfRuntimeEnv {
       get: async (id: string) => ({ id, sendEvent: async () => {}, terminate: async () => {} }),
     },
     ARTIFACT_BUCKET: {
-      put: (k: string, v: string) => bucket.put(k, v),
+      put: async (k: string, v: string, options?: { readonly onlyIf?: { readonly etagMatches?: string } | Headers }) => {
+        if (options?.onlyIf === undefined) return bucket.put(k, v);
+        conditionalPuts.push(options.onlyIf);
+        const etag = options.onlyIf instanceof Headers ? null : (options.onlyIf.etagMatches ?? null);
+        return (await bucket.putIfUnchanged(k, v, etag)) ? {} : null;
+      },
       get: (k: string) => bucket.get(k),
       delete: (k: string | ReadonlyArray<string>) => bucket.delete(k),
       list: (o?: { readonly prefix?: string; readonly cursor?: string; readonly limit?: number }) => bucket.list(o),
@@ -532,6 +540,7 @@ describe("ADR-352 F6 wiring: dispatchMode and the runner purge", () => {
       signed(req, RUNNER_HMAC, 200, { tenantIdHash: hash, erasedOps: 1, workspacesDeleted: 1 }),
     );
     const { step } = recordingStep({});
+    conditionalPuts.length = 0;
     const out = await runRunnerPurgeWorkflowEntrypoint(
       env,
       { payload: { tenantIdHash: hash, deadlineMs: Date.parse(NOW_ISO) + PURGE_WORKFLOW_DEADLINE_MS }, timestamp: new Date(NOW_ISO) },
@@ -543,5 +552,7 @@ describe("ADR-352 F6 wiring: dispatchMode and the runner purge", () => {
     expect(captured[0]?.headers["cf-access-client-id"]).toBe(RUNNER_ID);
     expect(await verifyCaptured(captured[0]!, RUNNER_HMAC)).toEqual({ ok: true });
     expect(captured[0]?.body).toBe(JSON.stringify({ tenantIdHash: hash }));
+    // The receipt write is conditional: no receipt yet, so it may only create one.
+    expect(conditionalPuts.map((c) => (c instanceof Headers ? [...c.entries()] : c))).toEqual([[["if-none-match", "*"]]]);
   });
 });

@@ -43,8 +43,12 @@ interface GoldenVector {
 }
 
 const FIXTURE_PATH = join(import.meta.dir, "..", "..", "contract", "fixtures", "canonical-hmac-golden-vectors.json");
-/** Committed vector count floor (Guard 5 row 2): adding a vector requires raising this in the same diff. */
-const VECTOR_COUNT_FLOOR = 17;
+/** The committed vector ids (Guard 5 row 2): adding, removing or swapping a vector changes this in the same diff. */
+const VECTOR_IDS: ReadonlyArray<string> = [
+  "w2r-01", "w2r-02", "r2w-01", "r2w-02", "w2d-01", "w2d-02",
+  "c2w-01", "c2w-02", "cg-w2r-01", "cg-r2w-01", "cg-w2d-01", "cg-c2w-01",
+  "cg-r2wr-01", "r2wr-01", "r2wr-02", "purge-req-01", "purge-200-01", "privacy-erase-01",
+];
 /** ADR-352 D4 credential-path minimum: the runner refuses any secret shorter than this. */
 const CREDENTIAL_GRADE_MIN_BYTES = MIN_RUNNER_SECRET_BYTES;
 const fixture = JSON.parse(readFileSync(FIXTURE_PATH, "utf8")) as {
@@ -52,6 +56,7 @@ const fixture = JSON.parse(readFileSync(FIXTURE_PATH, "utf8")) as {
   readonly vectors: ReadonlyArray<GoldenVector>;
 };
 const DOCUMENTED_DEFAULT_DOMAIN = "soleur-factory/v1";
+const DOCUMENTED_PRIVACY_DOMAIN = "soleur-factory/v1/privacy";
 
 /** Independent reference: documented field order, joined by "\n", no trailing newline. */
 function referenceCanonicalInput(v: GoldenVector): string {
@@ -77,10 +82,11 @@ describe("Guard 4: canonical HMAC golden vectors (Test 13)", () => {
   test("fixture shape: provenance, >=1 vector, structural rules (timestamp, pairwise-distinct fields, domain recorded)", () => {
     expect(typeof fixture._provenance["expectedHexGenerator"]).toBe("string");
     expect(String(fixture._provenance["expectedHexGenerator"])).toContain("openssl dgst -sha256 -hmac");
-    expect(fixture.vectors.length).toBeGreaterThanOrEqual(VECTOR_COUNT_FLOOR);
-    expect(new Set(fixture.vectors.map((v) => v.id)).size).toBe(fixture.vectors.length);
+    expect(fixture.vectors.map((v) => v.id)).toEqual([...VECTOR_IDS]);
+    expect(new Set(VECTOR_IDS).size).toBe(VECTOR_IDS.length);
     for (const v of fixture.vectors) {
-      expect(v.domain).toBe(DOCUMENTED_DEFAULT_DOMAIN);
+      // Closed set of domains: one privacy vector, everything else on the default domain.
+      expect(v.domain).toBe(v.id === "privacy-erase-01" ? DOCUMENTED_PRIVACY_DOMAIN : DOCUMENTED_DEFAULT_DOMAIN);
       expect(v.timestampSec).toMatch(/^\d{9,12}$/);
       expect(v.expectedHex).toMatch(/^[0-9a-f]{64}$/);
       expect(typeof v.credentialGrade).toBe("boolean");
@@ -98,6 +104,7 @@ describe("Guard 4: canonical HMAC golden vectors (Test 13)", () => {
     }
     expect(fixture.vectors.some((v) => v.method !== v.method.toUpperCase())).toBe(true);
     expect(fixture.vectors.some((v) => v.body === "")).toBe(true);
+    expect(fixture.vectors.filter((v) => v.domain === DOCUMENTED_PRIVACY_DOMAIN).map((v) => v.id)).toEqual(["privacy-erase-01"]);
   });
 
   test("(d)/H1 direction coverage equals exported HMAC_DIRECTIONS, and each direction has an omit-domain vector", () => {

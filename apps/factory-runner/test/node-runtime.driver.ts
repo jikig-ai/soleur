@@ -200,7 +200,7 @@ await check("0.3: the contract loads through type stripping and every golden vec
       expectedHex: string;
     }>;
   };
-  assert.ok(fixture.vectors.length >= 17);
+  assert.equal(fixture.vectors.length, 18);
   assert.deepEqual([...new Set(fixture.vectors.map((v) => v.direction))].sort(), Object.keys(HMAC_DIRECTIONS).sort());
   for (const v of fixture.vectors) {
     assert.equal(createHash("sha256").update(v.body, "utf8").digest("hex"), v.bodySha256Hex, v.id);

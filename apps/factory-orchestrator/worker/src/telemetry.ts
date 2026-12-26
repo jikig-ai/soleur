@@ -97,6 +97,7 @@ export function createDefaultSentrySink(
 export const RUNNER_TELEMETRY_EVENTS = [
   "runner_purge_acknowledged",
   "runner_purge_unacknowledged",
+  "runner_purge_receipt_conflict",
   "dispatch_response_signature_invalid",
   "reconcile_response_signature_invalid",
   "dispatch_runner_busy_exhausted",
@@ -107,6 +108,8 @@ export const RUNNER_TELEMETRY_EVENTS = [
 /** The closed reasons those events (and the matching terminal run reasons) carry. */
 export const RUNNER_TELEMETRY_REASONS = [
   "runner_purge_acknowledged",
+  "acknowledged_before_erase",
+  "runner_purge_receipt_conflict",
   "deadline_exceeded",
   "tombstone_absent",
   "reschedule_cap_exhausted",

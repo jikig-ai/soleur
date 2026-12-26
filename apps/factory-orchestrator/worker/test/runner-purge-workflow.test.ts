@@ -2,7 +2,14 @@ import "./no-network.ts";
 
 import { describe, expect, test } from "bun:test";
 
-import { CloudflareR2ArtifactStore, buildRunnerPurgeReceiptKey } from "../src/compounding-pipeline.ts";
+import {
+  CloudflareR2ArtifactStore,
+  ERASED_TENANT_TOMBSTONE_TTL_MS,
+  TOMBSTONE_PREFIX,
+  buildRunnerPurgeReceiptKey,
+  type RunnerPurgeReceipt,
+} from "../src/compounding-pipeline.ts";
+import { adaptCfR2Bucket, type CfNativeR2BucketLike } from "../src/cf-adapters.ts";
 import { GuardRefusalError, type RunStateRepository } from "../src/contracts.ts";
 import { createWorkerFetchHandler, PRIVACY_HMAC_DOMAIN, type FactoryWorkerEnv } from "../src/index.ts";
 import {
@@ -29,9 +36,16 @@ import { FakeClock, FakeR2Bucket, FakeWorkflowRuntime, InMemoryTelemetrySink } f
 const NOW_ISO = "2026-12-20T12:00:00.000Z";
 const TENANT = "tenant-purge-001";
 
-async function harness(script: ReadonlyArray<RunnerPurgeCallResult | "throw">, opts: { readonly tombstone?: boolean } = {}) {
+const ACK: RunnerPurgeCallResult = { kind: "acknowledged", erasedOps: 1, workspacesDeleted: 1 };
+
+type ScriptEntry = RunnerPurgeCallResult | "throw" | (() => Promise<RunnerPurgeCallResult>);
+
+async function harness(
+  script: ReadonlyArray<ScriptEntry>,
+  opts: { readonly tombstone?: boolean; readonly bucket?: (clock: FakeClock) => FakeR2Bucket } = {},
+) {
   const clock = new FakeClock(NOW_ISO);
-  const bucket = new FakeR2Bucket(clock);
+  const bucket = opts.bucket?.(clock) ?? new FakeR2Bucket(clock);
   const telemetry = new InMemoryTelemetrySink();
   const store = new CloudflareR2ArtifactStore(bucket, telemetry, () => clock.nowMs());
   if (opts.tombstone !== false) await store.installTenantTombstone(TENANT);
@@ -46,7 +60,7 @@ async function harness(script: ReadonlyArray<RunnerPurgeCallResult | "throw">, o
         expect(h).toBe(hash);
         const next = queue.shift() ?? { kind: "unacknowledged", reason: "purge_http_503" };
         if (next === "throw") throw new Error("synthetic purge throw");
-        return next;
+        return typeof next === "function" ? next() : next;
       },
     },
     isTenantErasedByHash: (h) => store.isTenantErasedByHash(h),
@@ -111,7 +125,10 @@ describe("RunnerPurgeWorkflow", () => {
     expect(out.result).toBe("runner-unacknowledged");
     expect(out.attempts).toBeGreaterThan(40);
     expect(h.runtime.executedSteps.length).toBeLessThan(1024);
-    expect((await readReceipt(h.bucket, h.hash))?.["result"]).toBe("runner-unacknowledged");
+    const receipt = await readReceipt(h.bucket, h.hash);
+    expect(receipt).toMatchObject({ result: "runner-unacknowledged", firstAt: NOW_ISO });
+    // lastAt is the start of the last attempt, close to the 23 h 30 min deadline.
+    expect(Date.parse(String(receipt?.["lastAt"]))).toBeGreaterThan(Date.parse(at(22 * 60)));
     expect(h.telemetry.events.find((e) => e.event === "runner_purge_unacknowledged")?.reason).toBe("deadline_exceeded");
   });
 
@@ -143,6 +160,263 @@ describe("RunnerPurgeWorkflow", () => {
     expect(await h.store.isTenantErasedByHash(h.hash)).toBe(true);
     expect(await h.store.isTenantErasedByHash(await tenantIdHash("tenant-never-erased"))).toBe(false);
     await expect(h.store.isTenantErasedByHash(TENANT)).rejects.toBeInstanceOf(GuardRefusalError);
+  });
+});
+
+/** `NOW_ISO` shifted by whole minutes. */
+function at(minutes: number): string {
+  return new Date(Date.parse(NOW_ISO) + minutes * 60_000).toISOString();
+}
+
+/** Writes the tombstone of an erase at `erasedAtIso`, replacing any earlier one. */
+async function seedTombstone(bucket: FakeR2Bucket, hash: string, erasedAtIso: string): Promise<void> {
+  const expiresAtIso = new Date(Date.parse(erasedAtIso) + ERASED_TENANT_TOMBSTONE_TTL_MS).toISOString();
+  await bucket.put(`${TOMBSTONE_PREFIX}${hash}.tombstone`, JSON.stringify({ tenantIdHash: hash, erasedAtIso, expiresAtIso }));
+}
+
+function receiptOf(hash: string, result: RunnerPurgeReceipt["result"], firstAt: string, lastAt: string): RunnerPurgeReceipt {
+  return { tenantIdHash: hash, result, attempts: 1, firstAt, lastAt };
+}
+
+async function seedReceipt(bucket: FakeR2Bucket, receipt: RunnerPurgeReceipt): Promise<string> {
+  const text = JSON.stringify(receipt);
+  await bucket.put(buildRunnerPurgeReceiptKey(receipt.tenantIdHash), text);
+  return text;
+}
+
+async function rawReceipt(bucket: FakeR2Bucket, hash: string): Promise<string | undefined> {
+  return (await bucket.get(buildRunnerPurgeReceiptKey(hash)))?.text();
+}
+
+/** Runs `onRead` once, right after the first read of a receipt key. */
+class RacingR2Bucket extends FakeR2Bucket {
+  onRead: (() => Promise<void>) | null = null;
+
+  override async get(key: string): ReturnType<FakeR2Bucket["get"]> {
+    const obj = await super.get(key);
+    const race = this.onRead;
+    if (race !== null && key.endsWith(".runner-receipt.json")) {
+      this.onRead = null;
+      await race();
+    }
+    return obj;
+  }
+}
+
+describe("DI-4: the receipt keeps an acknowledgement within its erasure cycle", () => {
+  const unacked = (h: { readonly hash: string }, minutes: number) => ({
+    tenantIdHash: h.hash,
+    result: "runner-unacknowledged" as const,
+    attempts: 3,
+    firstAtIso: at(minutes),
+    lastAtIso: at(minutes),
+  });
+
+  test("T1: a later instance of the same cycle that gives up leaves the acknowledged receipt byte for byte", async () => {
+    const h = await harness([ACK]);
+    expect((await h.wf.run(h.params, h.step)).result).toBe("runner-acknowledged");
+    const before = await rawReceipt(h.bucket, h.hash);
+    expect(before).toContain("runner-acknowledged");
+    const second = await h.wf.run(h.params, h.runtime.createStepForInstance(runnerPurgeInstanceId(h.hash, 1)));
+    expect(second.result).toBe("runner-unacknowledged");
+    expect(await rawReceipt(h.bucket, h.hash)).toBe(before);
+    const events = h.telemetry.events.filter((e) => e.event === "runner_purge_unacknowledged");
+    expect(events.map((e) => [e.level, e.reason, e.extra?.["storedResult"]])).toEqual([["error", "deadline_exceeded", "runner-acknowledged"]]);
+  });
+
+  test("T2: an acknowledgement of an earlier cycle is replaced, and firstAt starts over", async () => {
+    const h = await harness([]);
+    await seedReceipt(h.bucket, receiptOf(h.hash, "runner-acknowledged", at(-60), at(-50)));
+    const out = await h.store.writeRunnerPurgeReceipt(unacked(h, 5));
+    expect(out).toMatchObject({ result: "runner-unacknowledged", firstAt: at(5), lastAt: at(5) });
+    expect(await readReceipt(h.bucket, h.hash)).toEqual({ ...out });
+  });
+
+  test("T3: lastAt, not the carried firstAt, names the receipt's cycle", async () => {
+    const h = await harness([]);
+    const kept = await seedReceipt(h.bucket, receiptOf(h.hash, "runner-acknowledged", at(-60), at(1)));
+    expect((await h.store.writeRunnerPurgeReceipt(unacked(h, 5))).result).toBe("runner-acknowledged");
+    expect(await rawReceipt(h.bucket, h.hash)).toBe(kept);
+  });
+
+  test.each([["no receipt of the new cycle", false], ["an unacknowledged receipt of the new cycle", true]])(
+    "T4: an acknowledgement of a purge that started before the current erase is not stored as one (%s)",
+    async (_name, seeded) => {
+      const h = await harness([
+        async () => {
+          // The erase lands while the purge is on the wire; the answer arrives after it.
+          h.clock.advanceMs(60_000);
+          await seedTombstone(h.bucket, h.hash, at(1));
+          if (seeded) await seedReceipt(h.bucket, receiptOf(h.hash, "runner-unacknowledged", at(1), at(1)));
+          h.clock.advanceMs(60_000);
+          return ACK;
+        },
+      ]);
+      expect((await h.wf.run(h.params, h.step)).result).toBe("runner-acknowledged");
+      // The older attempt does not replace a receipt of the new cycle.
+      expect(await readReceipt(h.bucket, h.hash)).toMatchObject({ result: "runner-unacknowledged", lastAt: seeded ? at(1) : NOW_ISO });
+      expect(h.telemetry.events.some((e) => e.event === "runner_purge_acknowledged")).toBe(false);
+      const events = h.telemetry.events.filter((e) => e.event === "runner_purge_unacknowledged");
+      expect(events).toEqual([
+        expect.objectContaining({
+          level: "error",
+          reason: "acknowledged_before_erase",
+          extra: { tenantIdHash: h.hash, attempts: 1, storedResult: "runner-unacknowledged" },
+        }),
+      ]);
+    },
+  );
+
+  test("T4: a replay keeps the start of the acknowledged attempt, so a newer erase is not covered by it", async () => {
+    class FlakyR2Bucket extends FakeR2Bucket {
+      refuse = true;
+
+      override async putIfUnchanged(key: string, value: string, etag: string | null): Promise<boolean> {
+        return this.refuse ? false : super.putIfUnchanged(key, value, etag);
+      }
+    }
+    let flaky: FlakyR2Bucket | undefined;
+    const h = await harness([ACK], { bucket: (clock) => (flaky = new FlakyR2Bucket(clock)) });
+    await expect(h.wf.run(h.params, h.step)).rejects.toThrow("receipt changed during the write");
+    flaky!.refuse = false;
+    await seedTombstone(h.bucket, h.hash, at(1));
+    h.clock.advanceMs(120_000);
+    await h.wf.run(h.params, h.step);
+    expect(h.calls()).toBe(1);
+    expect(await readReceipt(h.bucket, h.hash)).toMatchObject({
+      result: "runner-unacknowledged",
+      firstAt: NOW_ISO,
+      lastAt: NOW_ISO,
+    });
+  });
+
+  test("T4: a second attempt that starts after the current erase is stored as acknowledged", async () => {
+    const h = await harness([
+      async () => {
+        await seedTombstone(h.bucket, h.hash, at(1));
+        h.clock.advanceMs(120_000);
+        return { kind: "unacknowledged", reason: "purge_http_503" };
+      },
+      ACK,
+    ]);
+    expect(await h.wf.run(h.params, h.step)).toEqual({ result: "runner-acknowledged", attempts: 2 });
+    const receipt = await readReceipt(h.bucket, h.hash);
+    expect(receipt?.["result"]).toBe("runner-acknowledged");
+    expect(Date.parse(String(receipt?.["lastAt"]))).toBeGreaterThanOrEqual(Date.parse(at(2)));
+  });
+
+  test.each([["create", false], ["replace", true]] as const)(
+    "T5: an acknowledgement that lands between the read and the put is not overwritten (%s)",
+    async (mode, seeded) => {
+      let racing: RacingR2Bucket | undefined;
+      const h = await harness([], { bucket: (clock) => (racing = new RacingR2Bucket(clock)) });
+      if (seeded) await seedReceipt(h.bucket, receiptOf(h.hash, "runner-unacknowledged", at(1), at(1)));
+      const acked = receiptOf(h.hash, "runner-acknowledged", at(1), at(2));
+      racing!.onRead = async () => {
+        await seedReceipt(h.bucket, acked);
+      };
+      await expect(h.store.writeRunnerPurgeReceipt(unacked(h, 5))).rejects.toThrow("receipt changed during the write");
+      expect(h.telemetry.events.filter((e) => e.event === "runner_purge_receipt_conflict")).toEqual([
+        expect.objectContaining({
+          level: "warning",
+          reason: "runner_purge_receipt_conflict",
+          surface: "runner_purge",
+          extra: { tenantIdHash: h.hash, mode },
+        }),
+      ]);
+      // The step's retry reads again and keeps the acknowledgement.
+      expect(await h.store.writeRunnerPurgeReceipt(unacked(h, 5))).toEqual(acked);
+      expect(await readReceipt(h.bucket, h.hash)).toEqual({ ...acked });
+    },
+  );
+
+  test("T6: an acknowledged purge whose every put is refused still names the tenant hash and the outcome", async () => {
+    class RefusingR2Bucket extends FakeR2Bucket {
+      override async putIfUnchanged(): Promise<boolean> {
+        return false;
+      }
+    }
+    const h = await harness([ACK], { bucket: (clock) => new RefusingR2Bucket(clock) });
+    await expect(h.wf.run(h.params, h.step)).rejects.toThrow("receipt changed during the write");
+    expect(h.telemetry.events.filter((e) => e.event === "runner_purge_unacknowledged")).toEqual([
+      expect.objectContaining({
+        level: "error",
+        reason: "purge_workflow_threw",
+        extra: { attempts: 1, errName: "Error", tenantIdHash: h.hash, instanceResult: "runner-acknowledged" },
+      }),
+    ]);
+  });
+
+  test("T7: with no tombstone, a corrupt one or one without erasedAtIso, the unacknowledged write wins", async () => {
+    const expiresAtIso = at(60);
+    for (const tombstone of [null, "not json", "no-erased-at", "bad-erased-at"]) {
+      const h = await harness([], { tombstone: false });
+      const body: Record<string, unknown> = { tenantIdHash: h.hash, expiresAtIso };
+      if (tombstone === "bad-erased-at") body["erasedAtIso"] = "not-a-date";
+      if (tombstone !== null) {
+        await h.bucket.put(`${TOMBSTONE_PREFIX}${h.hash}.tombstone`, tombstone === "not json" ? tombstone : JSON.stringify(body));
+      }
+      await seedReceipt(h.bucket, receiptOf(h.hash, "runner-acknowledged", at(1), at(2)));
+      const out = await h.store.writeRunnerPurgeReceipt(unacked(h, 5));
+      expect({ tombstone, result: out.result, firstAt: out.firstAt }).toEqual({ tombstone, result: "runner-unacknowledged", firstAt: at(5) });
+    }
+  });
+
+  test("T7: an expired tombstone without erasedAtIso is still expired, not corrupt", async () => {
+    const h = await harness([], { tombstone: false });
+    await h.bucket.put(`${TOMBSTONE_PREFIX}${h.hash}.tombstone`, JSON.stringify({ tenantIdHash: h.hash, expiresAtIso: at(-1) }));
+    expect(await h.store.isTenantErased(TENANT)).toBe(false);
+    expect(h.telemetry.events.filter((e) => e.event === "tombstone_parse_fail_closed")).toEqual([]);
+  });
+
+  test("an expired but readable tombstone still names its cycle", async () => {
+    const h = await harness([]);
+    const kept = await seedReceipt(h.bucket, receiptOf(h.hash, "runner-acknowledged", at(1), at(2)));
+    h.clock.advanceMs(ERASED_TENANT_TOMBSTONE_TTL_MS + 1);
+    expect(await h.store.isTenantErasedByHash(h.hash)).toBe(false);
+    await h.store.writeRunnerPurgeReceipt(unacked(h, 5));
+    expect(await rawReceipt(h.bucket, h.hash)).toBe(kept);
+  });
+
+  test.each<[string, Record<string, unknown> | string]>([
+    ["tenantIdHash", { tenantIdHash: "0".repeat(64) }],
+    ["result", { result: "acknowledged" }],
+    ["attempts negative", { attempts: -1 }],
+    ["attempts text", { attempts: "1" }],
+    ["firstAt", { firstAt: "not-a-date" }],
+    ["firstAt number", { firstAt: 2100 }],
+    ["lastAt number", { lastAt: 2100 }],
+    ["not JSON", "{"],
+  ])("T8: a receipt with a bad field (%s) counts as unreadable and is replaced", async (_name, bad) => {
+    const h = await harness([]);
+    const good = receiptOf(h.hash, "runner-acknowledged", at(1), at(2));
+    await h.bucket.put(buildRunnerPurgeReceiptKey(h.hash), typeof bad === "string" ? bad : JSON.stringify({ ...good, ...bad }));
+    const out = await h.store.writeRunnerPurgeReceipt(unacked(h, 5));
+    expect(out).toEqual({ tenantIdHash: h.hash, result: "runner-unacknowledged", attempts: 3, firstAt: at(5), lastAt: at(5) });
+    expect(await readReceipt(h.bucket, h.hash)).toEqual({ ...out });
+  });
+
+  test("T9: adaptCfR2Bucket maps the etag to onlyIf and a null answer to false", async () => {
+    const puts: Array<Parameters<CfNativeR2BucketLike["put"]>[2]> = [];
+    let answer: object | null = {};
+    const native: CfNativeR2BucketLike = {
+      put: async (_key, _value, options) => {
+        puts.push(options);
+        return answer;
+      },
+      get: async () => null,
+      delete: async () => undefined,
+      list: async () => ({ objects: [], truncated: false }),
+    };
+    const bucket = adaptCfR2Bucket(native, "eu");
+    expect(await bucket.putIfUnchanged("k", "v", "etag-1")).toBe(true);
+    expect(puts[0]).toEqual({ onlyIf: { etagMatches: "etag-1" } });
+    expect(await bucket.putIfUnchanged("k", "v", null)).toBe(true);
+    const onlyIf = puts[1]?.onlyIf;
+    expect(onlyIf instanceof Headers ? [...onlyIf.entries()] : onlyIf).toEqual([["if-none-match", "*"]]);
+    answer = null;
+    expect(await bucket.putIfUnchanged("k", "v", "etag-1")).toBe(false);
+    expect(await bucket.putIfUnchanged("k", "v", null)).toBe(false);
   });
 });
 

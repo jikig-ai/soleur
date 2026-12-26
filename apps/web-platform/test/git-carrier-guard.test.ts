@@ -1,7 +1,7 @@
 // #9600 — the `.git` file-tool carrier guard. A write into any `.git` path plants a repo-local config that
 // the auto-approved git reads would execute (measured: test/safe-bash-git-config-exec.test.ts). Both
 // enforcement points (PreToolUse sandbox hook, canUseTool) must refuse it; reads and look-alike names pass.
-import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -145,6 +145,21 @@ describe("gitCarrierMatch — the helper", () => {
 
   test.skipIf(process.getuid?.() === 0)("an untraversable directory (EACCES) fails CLOSED rather than reading as missing", () => {
     expect(gitCarrierMatch("Write", { file_path: "noperm/lnk/config" }, ws)).toBe("malformed");
+  });
+
+  test("fails CLOSED when one path needs more lookups than the limit allows", () => {
+    onTestFinished(() => {
+      for (const name of ["d", ...Array.from({ length: 11 }, (_, i) => `z${i}`)]) rmSync(join(ws, name), { recursive: true, force: true });
+    });
+    const deep = "d/".repeat(1_800);
+    mkdirSync(join(ws, deep), { recursive: true });
+    expect(gitCarrierMatch("Write", { file_path: `${deep}x.md` }, ws)).toBe("malformed");
+    expect(gitCarrierMatch("Write", { file_path: `${deep.slice(0, 600)}x.md` }, ws)).toBeNull();
+    // Steps without a lookup count too.
+    symlinkSync("docs", join(ws, "z0"));
+    for (let i = 1; i <= 10; i++) symlinkSync(`${`docs/${UP}/`.repeat(450)}z${i - 1}`, join(ws, `z${i}`));
+    expect(gitCarrierMatch("Write", { file_path: "z1/x.md" }, ws)).toBeNull();
+    expect(gitCarrierMatch("Write", { file_path: "z10/x.md" }, ws)).toBe("malformed");
   });
 
   test("a safe symlink and ordinary missing paths are not denied", () => {
@@ -293,13 +308,17 @@ describe("enforcement point 2: canUseTool file-tool branch", () => {
     ["Edit", { file_path: "sub/.git/hooks/pre-commit" }],
     ["NotebookEdit", { notebook_path: ".GIT/x.ipynb" }],
     ["Write", { file_path: "g/config" }],
-    ["Write", { file_path: "dangling" }],
   ])("denies %s %j with the plain message", async (tool, input) => {
     const can = createCanUseTool(ctx());
     const res = (await can(tool, input as Record<string, unknown>, opts())) as PermissionResult;
     expect(res.behavior).toBe("deny");
     if (res.behavior === "deny") expect(res.message).toContain(GIT_CARRIER_DENY_MESSAGE);
     expect(mockWarnSilentFallback.mock.calls.some((c) => c[1]?.op === "git-carrier-write-denied")).toBe(true);
+  });
+
+  test("a link without a target is refused by the workspace check, which comes first", async () => {
+    const res = (await createCanUseTool(ctx())("Write", { file_path: "dangling" }, opts())) as PermissionResult;
+    expect(res).toMatchObject({ behavior: "deny", message: expect.stringContaining("cannot be resolved") });
   });
 
   test.each([

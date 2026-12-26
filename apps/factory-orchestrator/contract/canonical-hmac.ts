@@ -197,6 +197,8 @@ export interface CanonicalHmacFields {
 
 /**
  * Builds the canonical pre-image: the nine fields joined by LF, no trailing newline, UTF-8.
+ * It does not check its fields: {@link verifyCanonicalHmacSignature} refuses a control character
+ * or separator in any free-form field, so an ambiguous pre-image never verifies.
  *
  * @param fields - The canonical fields; `method` is uppercased and a missing `domain` defaults.
  * @returns The UTF-8 bytes of the canonical input, in a fresh ArrayBuffer.
@@ -284,8 +286,10 @@ export interface CanonicalHmacVerifyInput extends CanonicalHmacSignInput {
  * it before its own durable nonce check, and never signs a response to a request that failed it.
  *
  * Malformed inputs (timestamp not 9-12 digits, empty or over-128-character nonce, a control
- * character in the nonce, opKey or executionEpoch, a signature that is not 32 bytes of hex)
- * report `invalid_signature`. The comparison is Web Crypto's constant-time `verify`.
+ * character or line/paragraph separator in the domain, method, path, nonce, opKey or
+ * executionEpoch, a signature that is not 32 bytes of hex) report `invalid_signature`.
+ * `direction` is not checked: it is a compile-time literal at every call site. The comparison is
+ * Web Crypto's constant-time `verify`.
  *
  * @param input - Secret, canonical fields, body bytes, the received signature and `nowMs`.
  * @returns `{ ok: true }`, or `{ ok: false, reason }`.
@@ -297,6 +301,9 @@ export async function verifyCanonicalHmacSignature(input: CanonicalHmacVerifyInp
     !/^\d{9,12}$/.test(input.timestampSec) ||
     input.nonce.length === 0 ||
     input.nonce.length > NONCE_MAX_LENGTH ||
+    CONTROL_OR_SEP_RE.test(input.domain ?? DEFAULT_HMAC_DOMAIN) ||
+    CONTROL_OR_SEP_RE.test(input.method) ||
+    CONTROL_OR_SEP_RE.test(input.path) ||
     CONTROL_OR_SEP_RE.test(input.nonce) ||
     CONTROL_OR_SEP_RE.test(input.opKey) ||
     CONTROL_OR_SEP_RE.test(input.executionEpoch)

@@ -628,7 +628,7 @@ export async function syncCorpus(
   for (const f of diskFiles) {
     let rawBytes;
     try {
-      rawBytes = readFileNoFollow(f.absPath, { maxBytes: maxFileBytes });
+      rawBytes = readFileNoFollow(f.absPath, { maxBytes: maxFileBytes, realRoot: store.workspaceRoot });
     } catch (err) {
       if (err instanceof KbSemanticError && err.code === "E_FILE_TOO_LARGE") {
         skippedOversized++;
@@ -725,7 +725,7 @@ export async function syncCorpus(
     for (const item of rawSlice) {
       let rawBytes;
       try {
-        rawBytes = readFileNoFollow(item.absPath, { maxBytes: maxFileBytes });
+        rawBytes = readFileNoFollow(item.absPath, { maxBytes: maxFileBytes, realRoot: store.workspaceRoot });
       } catch (err) {
         if (err && err.code === "ENOENT") continue;
         if (err instanceof KbSemanticError && err.code === "E_FILE_TOO_LARGE") {

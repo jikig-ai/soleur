@@ -641,6 +641,9 @@ describe("EC-4 Worker Privacy Endpoints (/v1/privacy/tenants/:tenantId/{erase,ex
       put: async () => {
         throw new Error("simulated R2 outage for tenant-secret-xyz");
       },
+      putIfUnchanged: async () => {
+        throw new Error("simulated R2 outage for tenant-secret-xyz");
+      },
       get: async () => {
         throw new Error("simulated R2 outage for tenant-secret-xyz");
       },
@@ -672,13 +675,15 @@ describe("EC-4 Worker Privacy Endpoints (/v1/privacy/tenants/:tenantId/{erase,ex
     const clock = new FakeClock("2026-12-15T12:00:00.000Z");
     const rawObjects = new Map<string, string>();
     const nativeR2: CfNativeR2BucketLike = {
-      put: async (k, v) => {
+      put: async (k, v, options) => {
+        if (options?.onlyIf !== undefined) throw new Error("this stub does not model onlyIf");
         rawObjects.set(k, typeof v === "string" ? v : new TextDecoder().decode(v));
+        return {};
       },
       get: async (k) => {
         const val = rawObjects.get(k);
         if (val === undefined) return null;
-        return { key: k, size: val.length, uploaded: new Date(clock.nowMs()), text: async () => val };
+        return { key: k, etag: "e", size: val.length, uploaded: new Date(clock.nowMs()), text: async () => val };
       },
       delete: async (keys) => {
         for (const k of Array.isArray(keys) ? keys : [keys]) rawObjects.delete(k);
@@ -782,6 +787,7 @@ describe("EC-4 Worker Privacy Endpoints (/v1/privacy/tenants/:tenantId/{erase,ex
     const stickyBucket: R2BucketPort = {
       jurisdiction: "eu",
       put: (k, v) => rawBucket.put(k, v),
+      putIfUnchanged: (k, v, etag) => rawBucket.putIfUnchanged(k, v, etag),
       get: (k) => rawBucket.get(k),
       delete: async () => undefined,
       list: (opts) => rawBucket.list(opts),

@@ -43,8 +43,8 @@ interface GoldenVector {
 
 const CONTRACT_DIR = resolve(import.meta.dir, "..", "..", "factory-orchestrator", "contract");
 const FIXTURE_PATH = join(CONTRACT_DIR, "fixtures", "canonical-hmac-golden-vectors.json");
-/** Committed count floor (Guard 5 row 2); adding a vector raises it in the same diff. */
-const VECTOR_COUNT_FLOOR = 17;
+/** Exact committed count (Guard 5 row 2). The Worker's golden test also pins the ids. */
+const VECTOR_COUNT = 18;
 const fixture = JSON.parse(readFileSync(FIXTURE_PATH, "utf8")) as { readonly vectors: ReadonlyArray<GoldenVector> };
 
 describe("Guard 5: golden-vector conformance on the runner side (FR-4)", () => {
@@ -55,8 +55,8 @@ describe("Guard 5: golden-vector conformance on the runner side (FR-4)", () => {
     for (const spec of specs) expect(dirname(resolve(import.meta.dir, spec))).toBe(CONTRACT_DIR);
   });
 
-  test("count floor, direction set equal to HMAC_DIRECTIONS, and credentialGrade vectors for every direction", () => {
-    expect(fixture.vectors.length).toBeGreaterThanOrEqual(VECTOR_COUNT_FLOOR);
+  test("vector count, direction set equal to HMAC_DIRECTIONS, and credentialGrade vectors for every direction", () => {
+    expect(fixture.vectors.length).toBe(VECTOR_COUNT);
     const directions = new Set(fixture.vectors.map((v) => v.direction));
     expect([...directions].sort()).toEqual(Object.keys(canonical.HMAC_DIRECTIONS).sort());
     for (const d of Object.keys(canonical.HMAC_DIRECTIONS)) {

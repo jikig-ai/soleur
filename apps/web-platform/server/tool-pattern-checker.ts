@@ -24,6 +24,9 @@
 /** tool name -> the input field holding a glob (a location), not a content regex. Keys must be in FILE_TOOLS. */
 const GLOB_FIELD: Readonly<Record<string, string>> = { Glob: "pattern", Grep: "glob" };
 
+/** The way out that a refusal of a pattern names. */
+export const PATTERN_HINT = "A pattern must be relative and without `..`; give the directory in `path`.";
+
 /** No legitimate glob is this long; failing closed also bounds the work on a pathological input. */
 const MAX_GLOB_LENGTH = 4096;
 

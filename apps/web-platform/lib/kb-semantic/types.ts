@@ -20,7 +20,7 @@ export interface KbSemanticPathsModule {
     | { skipped: false; workspaceRoot: string; soleurDir: string; gitignorePath: string; cacheDir: string; dbPath: string };
   resolveModelDir(explicitDir?: string | null, opts?: { systemDir?: string }): string | null;
   isIndexableKbRelativePath(relPath: string, scope?: KbSemanticScope): boolean;
-  readFileNoFollow(absPath: string, opts?: { maxBytes?: number | null }): Buffer;
+  readFileNoFollow(absPath: string, opts?: { maxBytes?: number | null; realRoot?: string | null }): Buffer;
   collectIndexableMarkdownFiles(workspaceRoot: string, scope?: KbSemanticScope): Array<{ relPath: string; absPath: string }>;
 }
 

@@ -446,13 +446,15 @@ describe("Gate 2 Hardening #1: Durable Cross-Isolate Nonce & Callback-Dedup Inbo
     const objects = new Map<string, string>();
     const uploaded = new Date(1_765_000_000_000);
     const nativeBucket: CfNativeR2BucketLike = {
-      put: async (key, value) => {
+      put: async (key, value, options) => {
+        if (options?.onlyIf !== undefined) throw new Error("this stub does not model onlyIf");
         objects.set(key, typeof value === "string" ? value : new TextDecoder().decode(value));
+        return {};
       },
       get: async (key) => {
         const val = objects.get(key);
         if (val === undefined) return null;
-        return { key, size: val.length, uploaded, text: async () => val };
+        return { key, size: val.length, uploaded, etag: `etag-${key}`, text: async () => val };
       },
       delete: async (keys) => {
         for (const k of Array.isArray(keys) ? keys : [keys]) objects.delete(k);
