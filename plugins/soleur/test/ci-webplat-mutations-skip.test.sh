@@ -90,7 +90,7 @@ argv_reject "repeated rows" --rows 1-2 --rows 3-4
 argv_reject "missing rows value" --rows
 argv_reject "equals-shaped rows" --rows=1-2
 argv_reject "reversed range" --rows 5-1
-argv_reject "out-of-bounds range" --rows 1-467
+argv_reject "out-of-bounds range" --rows 1-519
 argv_reject "rows mixed with --only" --rows 1-2 --only G1-1a
 argv_reject "rows mixed with --list" --rows 1-2 --list
 argv_reject "rows mixed with --check-anchors" --rows 1-2 --check-anchors
@@ -151,9 +151,9 @@ require_line "matrix retains approval battery" 'approval-guard1-mutation'
 require_line "matrix retains destroy battery" 'destroy-ask-mutation'
 require_line "matrix retains home-census battery" 'home-census-mutations'
 require_line "matrix uses include entries for battery/rows coupling" 'include:'
-require_line "approval rows arm 1-180 is matrixed" 'rows: "1-180"'
-require_line "approval rows arm 181-285 is matrixed" 'rows: "181-285"'
-require_line "approval rows arm 286-466 is matrixed" 'rows: "286-466"'
+require_line "approval rows arm 1-202 is matrixed" 'rows: "1-202"'
+require_line "approval rows arm 203-343 is matrixed" 'rows: "203-343"'
+require_line "approval rows arm 344-518 is matrixed" 'rows: "344-518"'
 require_line "checkout preserves full history for merge-base classification" 'fetch-depth: 0'
 require_line "approval job timeout is tightened to forty minutes" 'timeout-minutes: 40'
 require_line "approval battery step timeout is twenty minutes" 'timeout-minutes: 20'
@@ -168,17 +168,17 @@ import sys, yaml
 doc = yaml.safe_load(open(sys.argv[1]))
 matrix = doc["jobs"]["test-webplat-mutations"]["strategy"]["matrix"]
 expected = {"include": [
-    {"battery": "approval-guard1-mutation", "rows": "1-180"},
-    {"battery": "approval-guard1-mutation", "rows": "181-285"},
-    {"battery": "approval-guard1-mutation", "rows": "286-466"},
+    {"battery": "approval-guard1-mutation", "rows": "1-202"},
+    {"battery": "approval-guard1-mutation", "rows": "203-343"},
+    {"battery": "approval-guard1-mutation", "rows": "344-518"},
     {"battery": "destroy-ask-mutation"},
     {"battery": "home-census-mutations"},
 ]}
 if matrix != expected:
     raise SystemExit(f"matrix drift: {matrix!r}")
 approval = [e for e in matrix["include"] if e["battery"] == "approval-guard1-mutation"]
-if sorted((int(e["rows"].split("-")[0]), int(e["rows"].split("-")[1])) for e in approval) != [(1, 180), (181, 285), (286, 466)]:
-    raise SystemExit("approval rows arms do not tile 1-466 contiguously")
+if sorted((int(e["rows"].split("-")[0]), int(e["rows"].split("-")[1])) for e in approval) != [(1, 202), (203, 343), (344, 518)]:
+    raise SystemExit("approval rows arms do not tile 1-518 contiguously")
 unsplit = [e for e in matrix["include"] if e["battery"] != "approval-guard1-mutation"]
 if any("rows" in e for e in unsplit):
     raise SystemExit("an unsplit battery carries rows")
@@ -254,7 +254,7 @@ then
   }
   matrix_shape_case "rejects an approval child with no rows" approval-guard1-mutation "" 2
   matrix_shape_case "rejects rows on an unsplit battery" destroy-ask-mutation "1-2" 2
-  matrix_shape_case "accepts a valid approval rows arm" approval-guard1-mutation "1-180" 0
+  matrix_shape_case "accepts a valid approval rows arm" approval-guard1-mutation "1-202" 0
   matrix_shape_case "accepts an unflagged unsplit battery" home-census-mutations "" 0
 else
   fail "shipped matrix-shape validation body could not be extracted"
@@ -352,7 +352,7 @@ else
   fail "mechanical census found live or unclassified allowlisted-markdown reach"
 fi
 for needle in \
-  'MIN_UNCONDITIONAL_CHECKS=532' \
+  'MIN_UNCONDITIONAL_CHECKS=593' \
   'if [ "$CHECKS_BEFORE_MUTANTS" -lt "$MIN_UNCONDITIONAL_CHECKS" ]; then' \
   'unconditional assertion base: only %s checks ran before the mutant loop'; do
   if grep -qF "$needle" "$APPROVAL_BATTERY"; then

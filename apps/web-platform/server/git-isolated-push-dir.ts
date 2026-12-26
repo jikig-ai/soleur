@@ -1,5 +1,6 @@
 /**
- * The isolated git directory the approved cc push runs from (ADR-309 flip item 9b, option (ii)).
+ * The isolated git directory the knowledge-base sync runs from (ADR-309 flip item 9b, option (ii)). The approved cc push used it
+ * until #14597 and now runs from a private, complete copy (`approved-push-store.ts`); the sync follows in #14738.
  *
  * `createIsolatedPushDir(workspacePath)` builds a fresh BARE git directory the server owns, writes its `HEAD`, `config`
  * (and, for a shallow workspace, a validated copy of `shallow`) itself with `fs`, and hands back the one workspace path the
@@ -12,16 +13,16 @@
  * environment lists only the server-written file and `command line` (asserted in push-branch-isolated-real-git.test.ts).
  *
  * What it still reads from the workspace: the names and entry types under `.git/objects` (to refuse a symlinked or chained
- * object store) and `.git/shallow` (through `readSmallRegularFile`, validated). What it does not cover, stated exactly: a swap
- * of the object store AFTER these checks (non-atomic) exposes object bytes of another repository for a sha the agent already
- * knows, and the bytes of regular object files are not inspected. A server SIGKILL/OOM skips `dispose()` and leaks a directory
+ * object store) and `.git/shallow` (through `readSmallRegularFile`, validated). These checks run once, before the child
+ * starts, and the bytes of regular object files are not inspected; a caller that needs what was checked and what is sent to be
+ * the same bytes uses the sealed store. A server SIGKILL/OOM skips `dispose()` and leaks a directory
  * holding `HEAD`, `config`, `shallow` and, if the kill came mid-push, the `.askpass-<uuid>.sh` script (token-free: the token
  * lives only in the child's environment).
  *
  * Placement: `$HOME/.soleur-push/run-*` (mode 0700), never `/tmp` and never under `TMPDIR` (`TMPDIR` is forwarded to the
  * sandbox CLI). The agent shares the server's uid, so mode 0700 is not the control; path placement is, and it rests on the
- * sandbox configuration (`allowWrite` is the workspace plus the CLI's own per-session directory), not on a live probe. Whether
- * `HOME` is even visible inside the sandbox is UNVERIFIED.
+ * sandbox configuration (`allowWrite` is the workspace plus the CLI's own per-session directory). In a local sandbox with the same
+ * file-system layout a directory under `HOME` was readable and not writable; the production sandbox was not probed.
  *
  * Errors never carry a path or an fs error: every refusal is an `IsolatedPushDirRefusal` with a closed `reason`.
  */

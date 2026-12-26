@@ -47,17 +47,17 @@ The plan is authoritative; this list only orders the work. Stop before the merge
 
 ## 5. Battery (commit 5)
 
-- [ ] 5.1 Re-anchor `G1-ISO*` and `G1-HD*`
-- [ ] 5.2 Add APS, APE and APR rows; `--only`, then `--check-anchors`
-- [ ] 5.3 Move all seven mirrors of the totals together; re-tile the CI arms
+- [x] 5.1 Re-anchor `G1-ISO*` and `G1-HD*`
+- [x] 5.2 Add APS, APE and APR rows; `--only`, then `--check-anchors`
+- [x] 5.3 Move all seven mirrors of the totals together; re-tile the CI arms
 
 ## 6. Records and wording (commit 6)
 
 - [x] 6.1 ADR-309 addendum and pointers, ADR-338 pointer, handover pointer
 - [x] 6.2 C4 sentence and regenerated JSON
 - [x] 6.3 Article 30 amendment, every figure checked against the code
-- [ ] 6.4 Module headers
-- [ ] 6.5 Wording leftovers of comment 8068206766 (three groups)
+- [x] 6.4 Module headers
+- [x] 6.5 Wording leftovers of comment 8068206766 (three groups)
 - [x] 6.6 File the four follow-up issues and link them in the PR body
 
 ## 7. Stop

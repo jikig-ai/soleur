@@ -143,11 +143,11 @@ describe.skipIf(!HAS_PROC_FD)("copy of the workspace object store", () => {
     expect((await refusal()).reason).toBe("object_store_redirect");
   });
 
-  test("`.git` replaced after it was opened: the copy still comes from the original", async () => {
+  test.each(["objects", "objects/aa"])("`.git` replaced just before %s is opened: the copy still comes from the original", async (point) => {
     let swapped = false;
     await run({
       beforeOpen: (what) => {
-        if (what !== "objects/aa" || swapped) return;
+        if (what !== point || swapped) return;
         swapped = true;
         renameSync(join(fx.ws, ".git"), join(fx.ws, ".git-old"));
         cpSync(join(fx.ws, ".git-old"), join(fx.ws, ".git"), { recursive: true });

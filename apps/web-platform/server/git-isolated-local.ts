@@ -3,10 +3,10 @@
  *
  * `runIsolatedGitLocal` runs one `git` child with `cwd` = the isolated directory, the shared `HARDENED_GIT_ARGS`, and the
  * allowlisted isolated environment from `buildIsolatedGitEnv` (no `extra`, so no askpass, no token, no identity key). It
- * is the runner for every decision and build the KB sync makes: hash checks, tree and commit builds, the pack it hands to
- * the workspace, and the `rev-parse` commit check of the approved cc push. None of these needs a credential, so none of
- * them mints one; and none of them reads the agent-writable workspace `.git` except its object store, as the alternate the
- * creator validated.
+ * is the runner for every decision and build the KB sync makes: hash checks, tree and commit builds, and the pack it hands
+ * to the workspace. (The approved cc push has its own runner in `approved-push-store.ts`.) None of these needs a credential,
+ * so none of them mints one; and none of them reads the agent-writable workspace `.git` except its object store, as the
+ * alternate the creator validated.
  *
  * `child_process` is imported lazily (inside the call) so sibling suites that mock `child_process` with a factory lacking
  * `execFile` still load every importer; a missing export then fails only on use, as a result here, never at import.

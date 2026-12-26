@@ -1,9 +1,10 @@
 /**
- * The hardened-push argv and environment (#11636, ADR-309 flip item 9b). A leaf module: it imports only `node:path` and the
- * shared git-hardening constants (themselves import-free), so `git-auth.ts` and `push-branch.ts` can both take it without a
- * cycle or a mock-export hazard. It must never import the creator (`git-isolated-push-dir.ts`), which uses `fs`.
+ * The argv and environment of git children that run from a directory the server owns (#11636, #14597, ADR-309 flip item 9b).
+ * Two forms: the isolated directory of the knowledge-base sync (described here) and the sealed store of an approved push (below,
+ * "The sealed form"). A leaf module: it imports only `node:path` and two import-free constant modules, so
+ * `git-auth.ts` and `push-branch.ts` can both take it without a cycle or a mock-export hazard. It must never import the creator (`git-isolated-push-dir.ts`), which uses `fs`.
  *
- * Why: the cc push runs `git` in the dispatch process, outside the sandbox, with an installation token in the child's
+ * Why: these pushes run `git` in the server process, outside the sandbox, with an installation token in the child's
  * environment, for a workspace directory the agent can write. Everything git reads from `<workspace>/.git` (config, hooks,
  * refs, `commondir`, grafts, ...) is therefore agent-controlled. Layering `-c` resets on top of that directory can never close
  * it (git picks the MOST specific `http.<url>.*` key, so a URL-scoped key in the repo config such as `http.<url>.sslVerify`,
@@ -29,9 +30,10 @@
  * `GIT_DIR` is set. (The earlier claim that pinning `GIT_COMMON_DIR` stops a planted `commondir` from redirecting ref
  * resolution was measured false on git 2.56: the control is never running git against the workspace `.git`.)
  *
- * Still not covered here: a swap of the workspace object store AFTER the creator's check (non-atomic) exposes object bytes
- * of another repository for a sha the agent already knows; whether the cc sandbox can write `<workspace>/.git` at all is
- * UNVERIFIED. `remote.*.pushurl` is not a vector: the push names a literal URL and the isolated config has no remotes.
+ * The isolated form reads the workspace object store while it runs, so it relies on the creator's check of that store. The
+ * sealed form does not: everything it sends is in its own directory before a token exists. The object store counts as writable
+ * by the agent (ADR-309, addendum 2026-12-26). `remote.*.pushurl` does not matter in either form: the push names a literal URL
+ * and the server-written config has no remotes.
  * Opt-in: callers that do not set `hardened` keep their exact legacy argv and environment.
  */
 

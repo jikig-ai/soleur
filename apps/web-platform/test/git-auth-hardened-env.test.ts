@@ -10,8 +10,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 type Call = { cmd: string; args: string[]; opts: { env?: NodeJS.ProcessEnv; cwd?: string; hardened?: unknown } };
-const { calls, mint } = vi.hoisted(() => ({
+const { calls, child, mint } = vi.hoisted(() => ({
   calls: [] as unknown[],
+  /** How the next children end: an error for the callback, or a throw from `execFile` itself. */
+  child: { error: null as object | null, throws: false },
   mint: vi.fn(async (_id: number, ..._rest: unknown[]) => `ghs_${"a".repeat(40)}`),
 }));
 
@@ -19,9 +21,10 @@ vi.mock("child_process", async () => {
   const actual = await vi.importActual<typeof import("child_process")>("child_process");
   return {
     ...actual,
-    execFile: (cmd: string, args: string[], opts: Call["opts"], cb: (e: null, r: { stdout: Buffer; stderr: Buffer }) => void) => {
+    execFile: (cmd: string, args: string[], opts: Call["opts"], cb: (e: object | null, r: { stdout: Buffer; stderr: Buffer }) => void) => {
+      if (child.throws) throw new Error("spawn refused");
       calls.push({ cmd, args, opts });
-      cb(null, { stdout: Buffer.from(""), stderr: Buffer.from("") });
+      cb(child.error, { stdout: Buffer.from(""), stderr: Buffer.from("") });
     },
   };
 });
@@ -44,6 +47,7 @@ import {
   type IsolatedPushDir,
   type SealedPushStore,
 } from "../server/git-hardened-env";
+import { ISOLATED_LOCAL_TIMEOUT_MS, runIsolatedGitLocal } from "../server/git-isolated-local";
 import { stripComments } from "./approval/source-scan";
 
 // Every secret (and every git/proxy knob) the server process holds or could be handed: none may reach a hardened child. Names, not
@@ -391,6 +395,61 @@ describe("gitWithInstallationAuth child env and argv", () => {
 });
 
 /** #14597: the sealed form. A store that is complete on its own: no alternate, no workspace path, no `TMPDIR`. */
+describe("the token-free runner of the isolated directory (knowledge-base sync)", () => {
+  let base: string;
+  let iso: IsolatedPushDir;
+
+  beforeEach(() => {
+    calls.length = 0;
+    process.env.SOLEUR_TEST_SECRET_CANARY = "canary-value";
+    base = mkdtempSync(join(tmpdir(), "git-runner-"));
+    const gitDir = join(base, ".soleur-push", "run-test");
+    mkdirSync(gitDir, { recursive: true });
+    iso = { gitDir, alternateObjectDirectory: "/ws/parent/work/.git/objects", [ISOLATED_PUSH_DIR_BRAND]: true } as unknown as IsolatedPushDir;
+  });
+  afterEach(() => {
+    child.error = null;
+    child.throws = false;
+    delete process.env.SOLEUR_TEST_SECRET_CANARY;
+    rmSync(base, { recursive: true, force: true });
+  });
+
+  test("the child runs in the isolated directory with its environment, never the server's, and is always bounded", async () => {
+    expect((await runIsolatedGitLocal(iso, ["rev-parse", "HEAD"])).code).toBe(0);
+    await runIsolatedGitLocal(iso, ["rev-parse", "HEAD"], { timeoutMs: 10_000 });
+    const [first, second] = calls as (Call & { opts: { timeout?: number } })[];
+    expect(first?.args).toEqual([...HARDENED_GIT_ARGS, "rev-parse", "HEAD"]);
+    expect(first?.opts.cwd).toBe(iso.gitDir);
+    expect(first?.opts.env).toEqual(buildIsolatedGitEnv(iso));
+    expect(first?.opts.env?.SOLEUR_TEST_SECRET_CANARY).toBeUndefined();
+    expect(first?.opts.timeout).toBe(ISOLATED_LOCAL_TIMEOUT_MS);
+    expect(second?.opts.timeout).toBe(10_000);
+  });
+
+  test("a killed child is a timeout with code -1, and git's own exit code is passed on", async () => {
+    child.error = { killed: true, signal: "SIGTERM", code: null };
+    expect(await runIsolatedGitLocal(iso, ["rev-parse"])).toMatchObject({ code: -1, timedOut: true });
+    child.error = { code: 1 };
+    expect(await runIsolatedGitLocal(iso, ["rev-parse"])).toMatchObject({ code: 1, timedOut: false });
+    child.error = { code: "ENOENT" };
+    expect(await runIsolatedGitLocal(iso, ["rev-parse"])).toMatchObject({ code: -1, timedOut: false });
+  });
+
+  test("a child that cannot be started is code -1, never an exit code of git, and does not reject", async () => {
+    child.throws = true;
+    expect(await runIsolatedGitLocal(iso, ["rev-parse"])).toMatchObject({ code: -1, timedOut: false });
+  });
+
+  test("the lazy import of child_process is inside the try, so its rejection is a result too", () => {
+    // A rejected import() cannot be caused from a test, so the property is read from the source.
+    const src = stripComments(readFileSync(join(__dirname, "../server/git-isolated-local.ts"), "utf8"));
+    const body = src.slice(src.indexOf("export async function runIsolatedGitLocal("), src.indexOf("export type GitObjectType"));
+    const tryAt = body.indexOf("try {");
+    expect(tryAt).toBeGreaterThan(-1);
+    expect(body.indexOf('await import("node:child_process")')).toBeGreaterThan(tryAt);
+  });
+});
+
 describe("the sealed push store: handle and environment", () => {
   const WS_ID = "0a1b2c3d-0000-4000-8000-00000000000a";
   const RUN_ID = "0a1b2c3d-0000-4000-8000-00000000000b";
