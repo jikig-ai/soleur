@@ -41,6 +41,8 @@ export interface R2ObjectPort {
   readonly key: string;
   readonly size: number;
   readonly uploaded: Date;
+  /** The unquoted entity tag, as {@link R2BucketPort.putIfUnchanged} takes it. */
+  readonly etag: string;
   text(): Promise<string>;
 }
 
@@ -53,6 +55,11 @@ export interface R2ListResultPort {
 export interface R2BucketPort {
   readonly jurisdiction: string;
   put(key: string, value: string): Promise<{ readonly key: string; readonly size: number }>;
+  /**
+   * Writes only when the stored object still carries `etag`, or, with `null`, only when the key
+   * is absent. Resolves `false` when the condition refused the write.
+   */
+  putIfUnchanged(key: string, value: string, etag: string | null): Promise<boolean>;
   get(key: string): Promise<R2ObjectPort | null>;
   delete(keys: string | ReadonlyArray<string>): Promise<void>;
   list(options?: { readonly prefix?: string; readonly cursor?: string; readonly limit?: number }): Promise<R2ListResultPort>;
@@ -110,12 +117,17 @@ const PEM_BEGIN_MARKER = "-----BEGIN ";
 const PEM_PRIVATE_SUFFIX = "PRIVATE KEY-----";
 const PEM_END_MARKER = "-----END ";
 
+/** The erased-tenant tombstone key of a tenant hash (F19: the key holds the hash only). */
+function buildTombstoneKeyForHash(tenantIdHash: string): string {
+  return `${TOMBSTONE_PREFIX}${assertTenantIdHash(tenantIdHash)}.tombstone`;
+}
+
 async function deriveTombstoneIdentity(
   tenantId: string,
 ): Promise<{ readonly cleanTenant: string; readonly key: string; readonly tenantIdHash: string }> {
   const cleanTenant = assertSegmentId(tenantId, "tenantId");
   const tenantIdHash = await contractTenantIdHash(cleanTenant);
-  return { cleanTenant, key: `${TOMBSTONE_PREFIX}${tenantIdHash}.tombstone`, tenantIdHash };
+  return { cleanTenant, key: buildTombstoneKeyForHash(tenantIdHash), tenantIdHash };
 }
 
 /**
@@ -146,8 +158,30 @@ export interface RunnerPurgeReceipt {
   readonly tenantIdHash: string;
   readonly result: "runner-acknowledged" | "runner-unacknowledged";
   readonly attempts: number;
+  /** Earliest instance start seen in this erasure cycle (ISO 8601). */
   readonly firstAt: string;
+  /**
+   * Start of the last purge attempt, or of the instance when it made none (ISO 8601). The receipt says something about an erase only when
+   * this is not before the `erasedAtIso` of the tenant's tombstone.
+   */
   readonly lastAt: string;
+}
+
+/** Parses a stored receipt; `null` unless it is this tenant's and every field is well formed. */
+function parseRunnerPurgeReceipt(text: string, tenantIdHash: string): RunnerPurgeReceipt | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!isRecord(parsed) || parsed["tenantIdHash"] !== tenantIdHash) return null;
+  const { result, attempts, firstAt, lastAt } = parsed;
+  if (result !== "runner-acknowledged" && result !== "runner-unacknowledged") return null;
+  if (typeof attempts !== "number" || !Number.isSafeInteger(attempts) || attempts < 0) return null;
+  if (typeof firstAt !== "string" || !Number.isFinite(Date.parse(firstAt))) return null;
+  if (typeof lastAt !== "string" || !Number.isFinite(Date.parse(lastAt))) return null;
+  return { tenantIdHash, result, attempts, firstAt, lastAt };
 }
 
 /**
@@ -422,7 +456,13 @@ export class CloudflareR2ArtifactStore implements ArtifactStore {
   ): Promise<
     | { readonly state: "absent" }
     | { readonly state: "corrupt" }
-    | { readonly state: "valid"; readonly expiresAtIso: string; readonly expiresAtMs: number }
+    | {
+        readonly state: "valid";
+        readonly expiresAtIso: string;
+        readonly expiresAtMs: number;
+        /** `undefined` when `erasedAtIso` is missing or unreadable, which is not corruption. */
+        readonly erasedAtMs: number | undefined;
+      }
   > {
     const obj = await this.bucket.get(key);
     if (obj === null) {
@@ -452,7 +492,9 @@ export class CloudflareR2ArtifactStore implements ArtifactStore {
     if (!Number.isFinite(expiresAtMs)) {
       return { state: "corrupt" };
     }
-    return { state: "valid", expiresAtIso, expiresAtMs };
+    const erasedAtIso = parsed["erasedAtIso"];
+    const erasedAt = typeof erasedAtIso === "string" ? Date.parse(erasedAtIso) : Number.NaN;
+    return { state: "valid", expiresAtIso, expiresAtMs, erasedAtMs: Number.isFinite(erasedAt) ? erasedAt : undefined };
   }
 
   private assertCanonicalTenantKey(
@@ -514,17 +556,33 @@ export class CloudflareR2ArtifactStore implements ArtifactStore {
    * fail-closed rules (corrupt counts as erased).
    */
   async isTenantErasedByHash(tenantIdHash: string): Promise<boolean> {
-    const hash = assertTenantIdHash(tenantIdHash);
-    const res = await this.readVerifiedTombstone(`${TOMBSTONE_PREFIX}${hash}.tombstone`, hash);
+    const res = await this.readVerifiedTombstone(buildTombstoneKeyForHash(tenantIdHash), tenantIdHash);
     if (res.state === "absent") return false;
-    if (res.state === "corrupt") return this.emitTombstoneFailClosed(hash);
+    if (res.state === "corrupt") return this.emitTombstoneFailClosed(tenantIdHash);
     return this.nowMs() < res.expiresAtMs;
   }
 
   /**
-   * Writes the runner purge receipt with a read-modify-write that keeps the first `firstAt`
-   * across re-scheduled instances (`purge-<hash>-rN`). An unreadable prior receipt restarts
-   * `firstAt` at this write.
+   * Writes the runner purge receipt (ADR-352 A10). A receipt belongs to the erasure cycle its
+   * `lastAt` (the start of the last purge attempt) falls in; the tombstone's `erasedAtIso` starts
+   * the current one.
+   *
+   * - Within one cycle `firstAt` is the earliest one, and `runner-acknowledged` is never replaced
+   *   by `runner-unacknowledged`.
+   * - A purge that started before the current erase never replaces a receipt of the current cycle.
+   * - An acknowledgement of a purge that started before the current erase says nothing about that
+   *   erase, so a new receipt from it says `runner-unacknowledged`.
+   * - Without a readable cycle start, or over an unreadable receipt, the new write wins: losing an
+   *   acknowledgement is safe, hiding an unacknowledged erase is not.
+   *
+   * The condition covers the receipt only. An erase that lands between the tombstone read and the
+   * put can leave an acknowledgement older than itself, so a reader compares `lastAt` with the
+   * tombstone's `erasedAtIso`.
+   *
+   * @returns The receipt as stored, which may be the earlier one.
+   * @throws When another instance wrote the receipt between the read and the put (after emitting
+   *   `runner_purge_receipt_conflict`), or when R2 fails. The caller's Workflow step retries (platform
+   *   default: 5 times) and reads again.
    */
   async writeRunnerPurgeReceipt(input: {
     readonly tenantIdHash: string;
@@ -533,33 +591,37 @@ export class CloudflareR2ArtifactStore implements ArtifactStore {
     readonly firstAtIso: string;
     readonly lastAtIso: string;
   }): Promise<RunnerPurgeReceipt> {
-    const key = buildRunnerPurgeReceiptKey(input.tenantIdHash);
-    let firstAt = input.firstAtIso;
-    const prior = await this.bucket.get(key);
-    if (prior !== null) {
-      try {
-        const parsed: unknown = JSON.parse(await prior.text());
-        if (
-          isRecord(parsed) &&
-          parsed["tenantIdHash"] === input.tenantIdHash &&
-          typeof parsed["firstAt"] === "string" &&
-          Number.isFinite(Date.parse(parsed["firstAt"])) &&
-          Date.parse(parsed["firstAt"]) < Date.parse(firstAt)
-        ) {
-          firstAt = parsed["firstAt"];
-        }
-      } catch {
-        // An unreadable prior receipt keeps this write's firstAt.
-      }
+    const { tenantIdHash } = input;
+    const key = buildRunnerPurgeReceiptKey(tenantIdHash);
+    const obj = await this.bucket.get(key);
+    const prior = obj === null ? null : parseRunnerPurgeReceipt(await obj.text(), tenantIdHash);
+    const tombstone = await this.readVerifiedTombstone(buildTombstoneKeyForHash(tenantIdHash), tenantIdHash);
+    const cycleStartMs = tombstone.state === "valid" ? tombstone.erasedAtMs : undefined;
+    const beforeCycle = cycleStartMs !== undefined && Date.parse(input.lastAtIso) < cycleStartMs;
+    const result = beforeCycle ? "runner-unacknowledged" : input.result;
+    const sameCycle = prior !== null && cycleStartMs !== undefined && cycleStartMs <= Date.parse(prior.lastAt);
+    const losesAck = prior?.result === "runner-acknowledged" && result === "runner-unacknowledged";
+    if (sameCycle && (beforeCycle || losesAck)) {
+      return prior;
     }
+    const keepsFirstAt = sameCycle && Date.parse(prior.firstAt) < Date.parse(input.firstAtIso);
     const receipt: RunnerPurgeReceipt = {
-      tenantIdHash: input.tenantIdHash,
-      result: input.result,
+      tenantIdHash,
+      result,
       attempts: input.attempts,
-      firstAt,
+      firstAt: keepsFirstAt ? prior.firstAt : input.firstAtIso,
       lastAt: input.lastAtIso,
     };
-    await this.bucket.put(key, JSON.stringify(receipt));
+    if (!(await this.bucket.putIfUnchanged(key, JSON.stringify(receipt), obj?.etag ?? null))) {
+      this.telemetry?.emit({
+        event: "runner_purge_receipt_conflict",
+        level: "warning",
+        reason: "runner_purge_receipt_conflict",
+        surface: "runner_purge",
+        extra: { tenantIdHash, mode: obj === null ? "create" : "replace" },
+      });
+      throw new Error("runner purge receipt changed during the write");
+    }
     return receipt;
   }
 
