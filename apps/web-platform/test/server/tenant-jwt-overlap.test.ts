@@ -227,6 +227,43 @@ describe("getFreshTenantClient — a mint that never answers (#14696)", () => {
     expect(obs.mirrorWarn).not.toHaveBeenCalled();
   });
 
+  it("19. a replaced token is not retried, nor reported as retried, when the wait would end past the deadline", async () => {
+    _setVerifyOtpRetryConfigForTest({ maxRetries: 3, baseDelayMs: 500 });
+    const releaseVerify = gotrue.holdVerify(1);
+    gotrue.replaceTokenBefore(1);
+    const minting = outcome(getFreshTenantClient(newUser()));
+    await vi.advanceTimersByTimeAsync(19_900);
+    releaseVerify();
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect((await minting).error).toMatchObject({ cause: "jwt_mint", mintFailure: "otp_expired" });
+    expect(gotrue.intents).toBe(1);
+    expect(obs.mirrorWarn).not.toHaveBeenCalled();
+  });
+
+  it("19. an abandoned mint does not retry its second exchange either", async () => {
+    gotrue.replaceTokenBefore(1);
+    const releaseVerify = gotrue.holdVerify(2);
+    gotrue.failVerify(2, rateLimited());
+    const minting = outcome(getFreshTenantClient(newUser()));
+    await vi.advanceTimersByTimeAsync(20_000);
+    await minting;
+
+    releaseVerify();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(gotrue.verifies).toBe(2);
+  });
+
+  it("19. a mint that stops itself at the deadline reports it, also when no timer has", async () => {
+    const releaseIntent = gotrue.holdIntent(1);
+    const minting = outcome(mintFounderJwt(newUser()));
+    await vi.advanceTimersByTimeAsync(20_000);
+    releaseIntent();
+
+    expect((await minting).error).toMatchObject({ cause: "jwt_mint" });
+    expect(opsOf(obs.mirror)).toEqual(["mint.deadline_exceeded"]);
+  });
+
   it("19. a rate-limited exchange is not retried when the wait would end past the deadline", async () => {
     _setVerifyOtpRetryConfigForTest({ maxRetries: 3, baseDelayMs: 500 });
     const releaseVerify = gotrue.holdVerify(1);
@@ -331,16 +368,23 @@ describe("mintFounderJwt — one retry when its token was replaced (#14696)", ()
   });
 
   it("5. generates no second link when the second intent row cannot be written", async () => {
+    const user = newUser();
     gotrue.replaceTokenBefore(1);
-    gotrue.failIntent(2, intentUserGone());
+    gotrue.failIntent(2, intentUserGone(user));
 
-    const minting = outcome(mintFounderJwt(newUser()));
+    const minting = outcome(mintFounderJwt(user));
     await vi.advanceTimersByTimeAsync(5_000);
     const { error } = await minting;
 
     expect(gotrue.intents).toBe(2);
     expect(gotrue.links).toBe(1);
     expect(error).toMatchObject({ cause: "jwt_mint", mintFailure: "user_gone" });
+
+    // The database error holds the deleted user's raw id in `details`, so it is not passed on. `extra.userId` is hashed
+    // by the reporter.
+    const [err, ctx] = obs.mirror.mock.calls[0]!;
+    expect(err).toBeNull();
+    expect(ctx).toMatchObject({ op: "mint.intent_upsert_error", message: expect.any(String), extra: { code: "23503" } });
   });
 
   it("5. control: any other verifyOtp error is not retried", async () => {

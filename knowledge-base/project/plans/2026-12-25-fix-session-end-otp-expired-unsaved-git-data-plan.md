@@ -198,7 +198,9 @@ branch's own PR #14705. No open PR touches the three source files. No ADR reject
   already had, now also behind a save of the other bundle); one shared mint that holds the user's chats and pages for at most 20 s; a
   revoked token accepted for up to 150 s when the deny lookup does not answer within 10 s; an emailed sign-in code voided by the
   retry (#14714); a page for a save that a shutdown marked and that then completed, whose marker clears. SIGKILL and an
-  out-of-memory kill run no handler, so a save they end leaves no marker or page, as today.
+  out-of-memory kill run no handler, so a save they end leaves no marker or page, as today. While a save waits, a chat opened on
+  the other server is refused. An erased user's store can be created again, and the marker of a removed or deleted member can
+  come back (#14711).
 - **Brand-survival threshold:** single-user incident
 - **Threshold decision (challengeable):** one user losing sight of committed work is enough to lose that user.
 
@@ -420,10 +422,10 @@ error_reporting:
   fail_loud: "op=git-data-unavailable phase=session_end, op=write-deny, op=mint.verify_otp_error, op=mint.sub_mismatch"
 failure_modes:
   - mode: "Token replaced from outside the process, first attempt"
-    detection: "warn op=mint.otp_expired_retry from the web process; its rate shows cross-server and sign-in overlap"
+    detection: "warn op=mint.otp_expired_retry from the web process; debounced, so a lower bound of cross-server and sign-in overlap"
     alert_route: "none by design: the mint recovers"
   - mode: "Mint fails twice"
-    detection: "Better Stack row op=mint.verify_otp_error with code and attempts=2 (the Sentry copy is tagged pino-mirror, see #8629)"
+    detection: "Better Stack row op=mint.verify_otp_error with code and attempts=2, or attempts=1 with code=otp_expired when no time was left for the retry (the Sentry copy is tagged pino-mirror, see #8629)"
     alert_route: "none: a lost save pages through git-data-unavailable"
   - mode: "Save waits for a mint retry"
     detection: "warn op=git-data-mint-retry with cause, mintFailure and the check number"
@@ -431,8 +433,8 @@ failure_modes:
   - mode: "Mint never answers"
     detection: "error op=mint.deadline_exceeded after 20 s"
     alert_route: "none: a lost save pages through git-data-unavailable"
-  - mode: "Email lookup fails, or the token has no jti"
-    detection: "error op=mint.get_user_error or op=mint.jti_missing"
+  - mode: "Email lookup or link request fails, or the token has no jti"
+    detection: "error op=mint.get_user_error, op=mint.generate_link_error (a Sentry copy can be tagged pino-mirror, see #8629) or op=mint.jti_missing"
     alert_route: "none: a lost save pages through git-data-unavailable"
   - mode: "Token belongs to another user"
     detection: "error op=mint.sub_mismatch"
@@ -616,7 +618,7 @@ because their store is kept for the remaining members.
 
 - [ ] AC13. After the release that carries this change, the agent that leads the merge runs this by hand (`soleur:postmerge` does not
       run prose steps):
-      `doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since '<deploy time, UTC>' --grep mint.otp_expired_retry --grep mint.verify_otp_error --grep write-deny --grep git-data-mint-retry --grep git-data-shutdown-waiting-saves --grep git-data-save-erased-workspace --grep git-data-user-gone --grep mint.sub_mismatch --grep mint.deadline_exceeded --grep mint.get_user_error --grep mint.jti_missing --grep is_jti_denied.error --grep workspace-erasure-tombstone-read --grep git-data-unavailable --grep git_data_replication_success=1 --limit 1000`
+      `doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since '<deploy time, UTC>' --grep mint.otp_expired_retry --grep mint.verify_otp_error --grep write-deny --grep git-data-mint-retry --grep git-data-shutdown-waiting-saves --grep git-data-save-erased-workspace --grep git-data-user-gone --grep mint.sub_mismatch --grep mint.deadline_exceeded --grep mint.get_user_error --grep mint.generate_link_error --grep mint.jti_missing --grep is_jti_denied.error --grep workspace-erasure-tombstone-read --grep git-data-unavailable --grep git_data_replication_success=1 --limit 1000`
       and records the count per op on #14696 as a lower bound (debounced). Zero rows is a valid result only when the
       same query returns at least one `git_data_replication_success=1` row (the query works and a save ran). A `write-deny` row with
       `mintFailure=otp_expired` reopens the issue; join it to the mint rows on `userIdHash`.

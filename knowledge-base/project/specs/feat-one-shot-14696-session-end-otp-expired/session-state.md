@@ -146,6 +146,22 @@ cto_spawns=2 (the same agent, resumed for R3b and R6 to R8). One CLO spawn for L
 
 The affected-test run on `a72226ce71` was stopped at 96 of 353 suites, none failed, because this commit replaced that tree.
 
+### Escalated panel (15 of 15 seats, `fa2b8be46e`): 0 P1, 1 P2, the rest P3
+
+| Raw findings | Canonical defect | Fix |
+|---|---|---|
+| AN-7, AN-8 | M1 (P2, older than this PR) the outage runbook matched two hashes that can never be equal | inline |
+| SEC-7 | M2 (older) a refused intent row logged a deleted user's raw id | inline, test |
+| SEC-8, PERF-8, NX-4, AS3-1, CQE-1, TS-8, UI-9, TD-3, ESC-OBS-1 | M3 a replaced token just before the deadline was reported as retried | inline, test; the late row is in the plan |
+| ESC-OBS-2 | M4 a mint that stopped itself at the deadline could report nothing | inline, test |
+| TD-1, TD-2, TD-4 | M5 two rules without a test, one test that took others down | inline |
+| UI-6, UI-7, UI-8, AS3-2, PR3-1, ESC-OBS-3, CQE-2 | M6 plan, ADR-068, PR body and comments | inline; `failWaitingSavesForShutdown` keeps its name, which the register and issues cite |
+| DI-9 | M7 the Article 30 entry left out `overlay-pending` | inline, text from the CLO agent; #14711 updated |
+
+Mutants of this commit: 5 of 5 killed.
+
+Declined: HIST-1 (later rulings widened D5) and HIST-2 (same as FQ5). The filing gate refused two issues for M1 to M5 because the fixes are small, so they are in this PR.
+
 ## Operator Constraints
 
 - constraint: Way back 14398 is open and green, merge only on my typed go.

@@ -213,7 +213,7 @@ describe("server/index.ts boot — git-data host-key pin line (#7226 AC16)", () 
       expect(h.order.indexOf("denyFlush")).toBeGreaterThan(-1);
       expect(h.order.indexOf("denyFlush")).toBeLessThan(h.order.indexOf("sentryFlush"));
 
-      // #14696 — saves without a token yet are marked and paged once, before any session is aborted, and the count
+      // #14696 — saves not pushed yet are marked and paged once, before any session is aborted, and the count
       // is logged.
       expect(h.failWaitingSaves).toHaveBeenCalledTimes(1);
       expect(h.order.indexOf("abortAllSessions")).toBeGreaterThan(-1);

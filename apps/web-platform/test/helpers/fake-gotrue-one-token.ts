@@ -23,7 +23,11 @@ export const otpExpired = () => fakeAuthError("Email link is invalid or has expi
 export const rateLimited = () => fakeAuthError("Request rate limit reached", "over_request_rate_limit", 429);
 /** The per-user hourly ceiling: the hook's raise reaches the client in `message`, with no `code`. */
 export const mintRateExceeded = () => fakeAuthError("mint_rate_exceeded");
-export const intentUserGone = () => ({ code: "23503", message: "violates foreign key constraint" });
+export const intentUserGone = (userId = "synthetic-user") => ({
+  code: "23503",
+  message: "violates foreign key constraint",
+  details: `Key (user_id)=(${userId}) is not present in table "users".`,
+});
 export const userNotFound = () => fakeAuthError("User not found", "user_not_found", 404);
 
 /** An RPC that never answers. Like postgrest-js, it answers `{ error }` when its abort signal fires. */
@@ -86,7 +90,7 @@ class FakeGoTrue {
   private replaceBefore = new Set<number>();
   private verifyErrors = new Map<number, FakeAuthError>();
   private everyVerifyError: FakeAuthError | null = null;
-  private intentErrors = new Map<number, { code: string; message: string }>();
+  private intentErrors = new Map<number, { code: string; message: string; details?: string }>();
   private holds = new Map<string, Promise<void>>();
   private seq = 0;
 
@@ -104,7 +108,7 @@ class FakeGoTrue {
   failEveryVerify(err: FakeAuthError): void {
     this.everyVerifyError = err;
   }
-  failIntent(intentNumber: number, err: { code: string; message: string }): void {
+  failIntent(intentNumber: number, err: { code: string; message: string; details?: string }): void {
     this.intentErrors.set(intentNumber, err);
   }
   /** Hold the given `verifyOtp` call until the returned function runs. */

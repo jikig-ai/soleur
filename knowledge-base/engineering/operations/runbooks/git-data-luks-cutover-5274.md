@@ -2670,6 +2670,7 @@ Each step reads one named signal; none relies on a signal a later step re-fires.
    doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<outage start>' --grep 'rescue heads fetch failed'
    doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<outage start>' --grep 'too many store-only heads'
    doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<outage start>' --grep 'git-data-shutdown-waiting-saves' --grep 'git-data-mint-retry' --grep 'could not mint a tenant client'
+   doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<outage start>' --grep 'git-data-unavailable'
    ```
 
    Six of these can fire while storage is up, so the card stays and the page is sent, but it is not an outage:
@@ -2682,10 +2683,11 @@ Each step reads one named signal; none relies on a signal a later step re-fires.
    logs `git-data authorization threw` or `could not mint a tenant client` when it threw instead), and `rescue heads over
    cap`, `rescue heads fetch failed` and `too many store-only heads` (the user's tree stays stale). A `git-data-mint-retry`
    line alone is not a failure: the save was still retrying its sign-in token. The `rescue heads over cap` line carries the
-   page's `user_id_hash`; drop that tester from the step 2 list (no outage message). The shutdown line carries only the
-   `count`: take the `user_id_hash` of the `git-data-unavailable` events with `phase=session_end` and `reason=other` at the
-   same time. The others carry hashed ids in `extra`; the stale-tree pair's Sentry
-   events are `feature:git-data-client op:git-data-rescue-heads-fetch` and
+   page's `user_id_hash`; drop that tester from the step 2 list (no outage message). For every other line, take
+   the `user_id_hash` of the `git-data-unavailable` rows with `reason=other` at the same time (last search;
+   `phase=session_start` for `rescue heads fetch failed`, `phase=session_end` for the rest). The lines themselves carry
+   only a `count`, a workspace hash, or a longer `userIdHash` that never equals the step 2 value. The stale-tree pair's
+   Sentry events are `feature:git-data-client op:git-data-rescue-heads-fetch` and
    `feature:worktree_lease op:git_data_store_heads_over_cap`. Match those hashes against step 2 and drop the tester
    too, unless storage is also down for them.
 

@@ -469,23 +469,29 @@ describe("session-end save — the process goes down before the save is pushed (
       await busy;
       return Buffer.from("");
     });
-    const running = [settle(save(newSave())), settle(save(newSave()))];
-    await vi.advanceTimersByTimeAsync(10);
-    expect(__gitDataInFlightForTest()).toBe(2);
+    const holders = [newSave(), newSave()];
+    const running = holders.map((h) => settle(save(h)));
     const s = newSave();
-    const waiting = settle(save(s));
-    await vi.advanceTimersByTimeAsync(10);
-    expect(spies.provision).toHaveBeenCalledTimes(2);
+    try {
+      await vi.advanceTimersByTimeAsync(10);
+      expect(__gitDataInFlightForTest()).toBe(2);
+      running.push(settle(save(s)));
+      await vi.advanceTimersByTimeAsync(10);
+      expect(spies.provision).toHaveBeenCalledTimes(2);
 
-    // The two that hold a slot have not pushed either.
-    expect(failWaitingSavesForShutdown()).toBe(3);
-    expect(hasMarker(s)).toBe(true);
-    expect(spies.page.mock.calls.filter(([p]) => p.userId === s.userId)).toHaveLength(1);
+      // The two that hold a slot have not pushed either.
+      expect(failWaitingSavesForShutdown()).toBe(3);
+      expect([...holders, s].map(hasMarker)).toEqual([true, true, true]);
+      expect(spies.page.mock.calls.filter(([p]) => p.userId === s.userId)).toHaveLength(1);
+    } finally {
+      // Also after a failed assertion: a slot that stays taken fails the tests that follow.
+      releaseBusy();
+      await vi.advanceTimersByTimeAsync(10);
+    }
 
-    releaseBusy();
-    await vi.advanceTimersByTimeAsync(10);
-    expect(await Promise.all([...running, waiting])).toEqual(Array(3).fill({ status: "replicated" }));
-    expect(hasMarker(s)).toBe(false);
+    expect(await Promise.all(running)).toEqual(Array(3).fill({ status: "replicated" }));
+    // The two were marked while they provisioned, so their epoch must be read after that.
+    expect([...holders, s].map(hasMarker)).toEqual([false, false, false]);
   });
 
   it("13. a failed push whose membership re-check has not answered: marked and paged once", async () => {

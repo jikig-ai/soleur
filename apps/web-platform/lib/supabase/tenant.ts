@@ -347,12 +347,16 @@ async function issueMintToken(userId: UserId, email: string, deadlineAt: number)
     .from("runtime_mint_intent")
     .upsert({ user_id: userId }, { onConflict: "user_id" });
   if (intentError) {
+    const code = errorCodeOf(intentError);
+    const userGone = code === "23503";
     mirrorWithDebounce(
-      intentError,
+      // Never the raw 23503: its `details` holds the deleted user's id.
+      userGone ? null : intentError,
       {
         feature: "tenant-jwt",
         op: "mint.intent_upsert_error",
-        extra: { userId },
+        message: userGone ? "runtime mint: the user no longer exists; intent row refused" : undefined,
+        extra: { userId, code },
       },
       userId,
       "mint.intent_upsert_error",
@@ -360,15 +364,12 @@ async function issueMintToken(userId: UserId, email: string, deadlineAt: number)
     throw new RuntimeAuthError(
       "jwt_mint",
       "Authentication unavailable; retry shortly",
-      errorCodeOf(intentError) === "23503" ? "user_gone" : undefined,
+      userGone ? "user_gone" : undefined,
     );
   }
 
   if (Date.now() >= deadlineAt) {
-    throw new RuntimeAuthError(
-      "jwt_mint",
-      "Authentication unavailable; retry shortly",
-    );
+    throw deadlineExceeded(userId);
   }
 
   // generateLink — produces a hashed_token. type='magiclink' here is the
@@ -496,7 +497,8 @@ export async function mintFounderJwt(
   const budget = { rateLimitRetries: 0 };
   let attempts = 1;
   let verified = await verifyWithBackoff(await issueMintToken(userId, email, deadlineAt), budget, deadlineAt);
-  if (errorCodeOf(verified.error) === "otp_expired" && Date.now() < deadlineAt) {
+  const retryWait = retryConfig.baseDelayMs * (0.5 + Math.random());
+  if (errorCodeOf(verified.error) === "otp_expired" && Date.now() + retryWait < deadlineAt) {
     // Its own op and message, so a recovered overlap is not grouped with the
     // final failure below. Debounced per user: a lower bound, not a rate.
     mirrorWarnWithDebounce(
@@ -511,7 +513,7 @@ export async function mintFounderJwt(
       userId,
       "mint.otp_expired_retry",
     );
-    await sleepMs(retryConfig.baseDelayMs * (0.5 + Math.random()));
+    await sleepMs(retryWait);
     attempts = 2;
     verified = await verifyWithBackoff(await issueMintToken(userId, email, deadlineAt), budget, deadlineAt);
   }
@@ -543,7 +545,7 @@ export async function mintFounderJwt(
       userId,
       "mint.verify_otp_error",
     );
-    // GoTrue rate-limit (after retries exhausted), network failure,
+    // GoTrue rate-limit (no retry left, or no time for one), network failure,
     // malformed response — all collapse to jwt_mint. The catch site
     // logs via the mirror above.
     throw new RuntimeAuthError(
@@ -729,25 +731,31 @@ function sleepMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/**
+ * Reports a mint that ran out of time and returns the error to throw. `callMint`'s timer and a mint that stops itself
+ * both use it, because either can come first. The debounce keeps it to one row.
+ */
+function deadlineExceeded(userId: UserId): RuntimeAuthError {
+  mirrorWithDebounce(
+    null,
+    {
+      feature: "tenant-jwt",
+      op: "mint.deadline_exceeded",
+      message: "runtime mint: no answer within the deadline; giving up",
+      extra: { userId, deadlineMs: MINT_DEADLINE_MS },
+    },
+    userId,
+    "mint.deadline_exceeded",
+  );
+  return new RuntimeAuthError("jwt_mint", "Authentication unavailable; retry shortly");
+}
+
 /** One mint, bounded by {@link MINT_DEADLINE_MS}. An abandoned one may still settle; its result is dropped. */
 async function callMint(userId: UserId): Promise<MintedJwt> {
   const fn = __mintFnForTest ?? mintFounderJwt;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      mirrorWithDebounce(
-        null,
-        {
-          feature: "tenant-jwt",
-          op: "mint.deadline_exceeded",
-          message: "runtime mint: no answer within the deadline; giving up",
-          extra: { userId, deadlineMs: MINT_DEADLINE_MS },
-        },
-        userId,
-        "mint.deadline_exceeded",
-      );
-      reject(new RuntimeAuthError("jwt_mint", "Authentication unavailable; retry shortly"));
-    }, MINT_DEADLINE_MS);
+    timer = setTimeout(() => reject(deadlineExceeded(userId)), MINT_DEADLINE_MS);
   });
   try {
     return await Promise.race([fn(userId, { ttlSec: DEFAULT_TTL_SEC }), deadline]);
