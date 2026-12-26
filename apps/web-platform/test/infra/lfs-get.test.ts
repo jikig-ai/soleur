@@ -159,6 +159,15 @@ describe("lfs-get", () => {
     expect(lfsGet([OID, SIZE]).stdout).toBe(`${path.join(lfsFiles(), `${OID}.bin`)}\n`);
   });
 
+  it("refuses to run traced with a credential set, before any line prints it", () => {
+    const r = spawnSync("sh", ["-x", SCRIPT, OID, SIZE], { cwd: repo, env: scriptEnv({}), encoding: "utf8" });
+    expect(r.status).toBe(78);
+    expect(r.stdout).toBe("");
+    expect(r.stderr).toContain("refusing to trace");
+    expect(r.stderr).not.toContain(STAND_IN);
+    expect(existsSync(calls())).toBe(false);
+  });
+
   it("installs no hook and leaves status clean", () => {
     const hooks = path.join(repo, ".git", "hooks");
     const before = readdirSync(hooks);

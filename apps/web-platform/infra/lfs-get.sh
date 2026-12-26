@@ -2,6 +2,14 @@
 # lfs-get <oid> <size> [ext]: one Git LFS object of the current repository, by the two values in its pointer file.
 # Prints the path of the file. Installs no hook, keeps one copy, and never prints a storage link.
 set -eu
+case "$-" in
+  *x*)
+    if [ -n "${GIT_INSTALLATION_TOKEN:+x}" ]; then
+      printf '[FATAL] refusing to trace with a live credential set (see #7797)\n' >&2
+      exit 78
+    fi
+    ;;
+esac
 PATH="${LFS_DIR:-/usr/local/lib/soleur/git-lfs}:/usr/local/bin:/usr/bin:/bin"
 fail() { echo "lfs-get: $1" >&2; exit 1; }
 oid=${1:-} size=${2:-} ext=${3:-bin}
