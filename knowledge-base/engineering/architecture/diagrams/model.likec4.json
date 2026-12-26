@@ -1850,6 +1850,17 @@
 "id": "15jcg8gdjqck",
 "title": "launch-check issue writes (ADR-314 amendment, #11910): after a preview and the customer's explicit yes, `launch-check.sh issues --create` creates absent lc: labels, one epic and severity-ranked sub-issues, links them, and edits only the marked section of the epic body, in the customer's OWN repository on github.com (or the explicit --host), from a saved plan, never headless, through one allowlisted gh api wrapper. The preview before it makes read-only authenticated GETs to the same repository (its metadata, the labelled issue listing, the signed-in login). Authenticated with the customer's own gh login (their token, on their machine); every byte the tool authors passes the redaction gate first. Jikigai receives nothing and runs no server in this path; GitHub and, on a public repository, the world see the issue text."
 },
+"15tkc7kgti8tv": {
+"technology": "doppler CLI (config-scoped service tokens: one read/write as an inngest-cutover environment secret, one read-only from Tier B)",
+"source": {
+"model": "github"
+},
+"target": {
+"model": "doppler"
+},
+"id": "15tkc7kgti8tv",
+"title": "CI credentials into the ISOLATED soleur-inngest/prd project (ADR-282 addendum 2026-11-05, #9927 item 8; ADR-100 Decision 6b). No repo-level Actions secret is declared for this project. op=rollback and op=resume write with DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE (doppler_service_token.inngest_cutover_write, READ/WRITE), an environment secret behind the inngest-cutover required-reviewer environment (op=arm, op=reflush and op=luks-cutover were retired by deletion). The older arm token, DOPPLER_TOKEN_INNGEST_ARM (doppler_service_token.inngest_arm_write), was removed from config by #14722, whose merge apply destroys it; the proof is the record on #12158, and until that apply has logged 2 destroyed the token is live. A second token, DOPPLER_TOKEN_INNGEST_FLIP_READ (doppler_service_token.inngest_flip_read, READ-ONLY), stopped being a repo secret when #12158 PR 2's merge apply destroyed it (run 51562837430, 2026-12-24): it is delivered from Tier B (the loader edge) to one consumer, apply-web-platform-infra.yml's inngest_host_replace, whose inherited-done preflight reads INNGEST_CUTOVER_FLIP and FAILS CLOSED when the token is empty or the read cannot be trusted. None of these tokens is a read boundary: a config token reads the WHOLE config, including INNGEST_REDIS_LUKS_KEY and INNGEST_TLS_KEY, so the read-only token bounds writes only. The Terraform GitHub App cannot write environment secrets, so an owner-gated relay delivers the write token; a repo secret would resolve in any workflow on any pushed branch"
+},
 "15vuvuvwt8mbg": {
 "technology": "MCP tool → mcp.stripe.com (HTTPS)",
 "source": {
@@ -1925,17 +1936,6 @@
 },
 "id": "18qt3whw1zxxc",
 "title": "Step 3"
-},
-"1ae6onzqox0cv": {
-"technology": "doppler CLI (config-scoped service tokens: one read/write as an inngest-cutover environment secret, one read/write repo Actions secret no longer read, one read-only from Tier B)",
-"source": {
-"model": "github"
-},
-"target": {
-"model": "doppler"
-},
-"id": "1ae6onzqox0cv",
-"title": "CI credentials into the ISOLATED soleur-inngest/prd project (ADR-282 addendum 2026-11-05, #9927 item 8; ADR-100 Decision 6b). ONE repo-level Actions secret, minted by Terraform in the per-merge apply. DOPPLER_TOKEN_INNGEST_ARM (doppler_service_token.inngest_arm_write, READ/WRITE) is still published, but no workflow exports or reads it since the consumer PR of #12158: op=rollback and op=resume read DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE, an environment secret behind the inngest-cutover required-reviewer environment (op=arm, op=reflush and op=luks-cutover were retired by deletion). The arm token's revoke is owner-reserved and not done. A second token, DOPPLER_TOKEN_INNGEST_FLIP_READ (doppler_service_token.inngest_flip_read, READ-ONLY), stopped being a repo secret when #12158 PR 2's merge apply destroyed it (run 51562837430, 2026-12-24): it is delivered from Tier B (the loader edge) to one consumer, apply-web-platform-infra.yml's inngest_host_replace, whose inherited-done preflight reads INNGEST_CUTOVER_FLIP and FAILS CLOSED when the token is empty or the read cannot be trusted. None of these tokens is a read boundary: a config token reads the WHOLE config, including INNGEST_REDIS_LUKS_KEY and INNGEST_TLS_KEY, so the read-only token bounds writes only. The arm token is repo-scoped rather than an environment secret because the Terraform GitHub App cannot write environment secrets (an advisory deviation from ADR-241 D2); a repo secret resolves in any workflow on any pushed branch"
 },
 "1apgbd4u4mbk": {
 "source": {
@@ -10653,7 +10653,7 @@
 },
 "parent": null,
 "relations": [
-"1ae6onzqox0cv",
+"15tkc7kgti8tv",
 "1fon4941kkcvm",
 "2fpv9k9x2emnn",
 "32q0mefae0wq7",
@@ -16479,7 +16479,7 @@
 },
 "parent": null,
 "relations": [
-"1ae6onzqox0cv",
+"15tkc7kgti8tv",
 "1fon4941kkcvm",
 "2fpv9k9x2emnn",
 "32q0mefae0wq7",
@@ -28369,7 +28369,7 @@
 },
 "parent": null,
 "relations": [
-"1ae6onzqox0cv",
+"15tkc7kgti8tv",
 "1fon4941kkcvm",
 "2fpv9k9x2emnn",
 "32q0mefae0wq7",
