@@ -55,5 +55,6 @@ Guards 1 to 4 are named in the plan.
   - Local run of 2026-12-26: not green. It selected 193 of 900 suites and stopped at its 2400 s budget, with 90 suites
     unaccounted and 2 killed. Its one failure, `tests/scripts/scratch-residue`, passes when its leaf runs alone. The full
     battery is owed to CI once the PR is ready.
+  - Second local run of 2026-12-26: stopped after 52 passing suites, because the owner chose to rely on CI on a busy machine.
 - [x] 6.5 PR body: Ref lines only, the mutant list, and the mount-check log note ("same shape, not changed")
 - [x] 6.6 #14460: GH-5 reason. #14501: the full duration regeneration must merge before the next PR that edits `runner-scripts.test.sh`

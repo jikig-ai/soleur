@@ -31,6 +31,7 @@ run_health_dir: .soleur/runs/feat-one-shot-14460-worker-runner-residuals-2026122
 - constraint: Keep local runs light, cap the longer check with systemd-run at 2 cores and 4 GB, and never drop a test to save time.
 - constraint: 14503 holds stand, prepare and verify only. No terraform apply, no plan against real state, no Hetzner resources and no Doppler secret reads without an explicit per-command go.
 - constraint: A Doppler probe uses an invalid token against a non-existent name.
+- ci-is-the-gate: shall we rely on CI instead as the machine is contended
 
 ## Review Phase (panel on daf45a084db409fb18e23225c76d2ff163a181c1)
 
@@ -114,3 +115,13 @@ AS-1 (now AS-7) and SE-5 (now SE-13).
 | SE-13, SE-15 | Swapped vector keeps the count; list members and calls in another form unread | structural-enumeration | fix round 1 commit |
 
 - class=live-check-order (AS-7) round=1 class-fix=landed run-time-binding=n/a
+
+### Verification pass (1 seat on d1362f55fc)
+
+0 P1, 0 P2, 3 P3. The three are wording only (V-1 the ADR addendum, V-2 the purge workflow header, V-3 the runbook's live
+receipt check). They were not fixed here, because a fix after this pass needs a full panel. They are recorded for PR 3 in
+the #14460 comment `issuecomment-8089683223`.
+
+The lead's second affected gate was stopped by the lead after the owner's decision to rely on CI: 52 suites had passed, none
+had failed, and most of the 193 selected had not run. It is not a pass. `RATCHET_LANE verdict=PASS members=15` holds for
+d1362f55fc.
