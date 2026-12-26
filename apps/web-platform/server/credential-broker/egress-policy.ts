@@ -269,7 +269,7 @@ function queryMatches(want: PolicyRule["query"], query: string | null): boolean 
 
 /**
  * The policy's answer for one request on an inject host (method byte-exact, target from `parseRequestTarget`):
- * - `graphql`: the API host's `/graphql`, any method, query, case or trailing slash. Checked first: no repository needed.
+ * - `graphql`: the API host's `/graphql`, any method, query, case, escape or trailing slash. Checked first: no repository needed.
  * - `unresolved`: no `{owner}/{repo}` in the exact bytes (`not-allowlisted` / `no-repository`, L-j, #13871).
  * - a `PolicyRoute`, `unmatched` (`unclassified`) or `cross-repository` (a compare naming another repository:
  *   `not-allowlisted` / `outside-allowlist`), with the resolved lowercase repository. The caller checks the session
@@ -327,7 +327,7 @@ export function repositoryCaseTarget(host: GithubInjectHost, requestTarget: stri
 const REPOSITORY_ID = /^[1-9][0-9]{0,15}$/;
 
 export function matchPolicy(host: GithubInjectHost, method: string, target: RequestTarget): PolicyMatch {
-  if (host === API_HOST && target.segments[0]?.toLowerCase() === "graphql") return { route: "graphql" };
+  if (host === API_HOST && decodePercent(target.segments[0] ?? "").toLowerCase() === "graphql") return { route: "graphql" };
   const [collection, id, ...idTail] = target.segments;
   if (host === API_HOST && collection === "repositories" && id !== undefined && REPOSITORY_ID.test(id)) {
     return { route: "repository-id", id, crossRepository: isCrossRepositoryCompare(idTail) };

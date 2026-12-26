@@ -116,6 +116,11 @@ describe("what an adapter imports from intercept.ts (F83)", () => {
     for (const [method, requestTarget] of [["POST", "/acme/widgets.git/info/lfs/objects/batch"], ["GET", "/other/repo/info/lfs/locks?limit=1"], [undefined, "/acme/widgets.git/info/lfs/locks/verify"]] as const)
       expect(internalReply({ host: "github.com", method, requestTarget }), requestTarget).toEqual({ status: 403, contentType: "application/vnd.git-lfs+json", body: text });
     expect(internalReply({ host: "github.com", method: "GET", requestTarget: "/acme/widgets/tree/x?path=/info/lfs/a" }).contentType).toBe("text/plain");
+    // The same predicate as the refusal's (`isGitLfsTarget`): a page is a page, an escaped letter hides nothing.
+    expect(internalReply({ host: "github.com", method: "GET", requestTarget: "/acme/widgets/blob/main/info/lfs/x" }).contentType).toBe("text/plain");
+    expect(internalReply({ host: "github.com", method: "GET", requestTarget: "/acme/widgets.git/info/%6cfs/locks" }).contentType).toBe("application/vnd.git-lfs+json");
+    // A target that does not parse is read as sent.
+    expect(internalReply({ host: "github.com", method: "GET", requestTarget: "/acme/widgets.git//info/lfs/locks" }).contentType).toBe("application/vnd.git-lfs+json");
     expect(internalReply({ host: "codeload.github.com", method: "GET", requestTarget: "/acme/widgets/info/lfs/x" }).contentType).toBe("text/plain");
     expect(internalReply({ host: "api.github.com", method: "GET", requestTarget: "/repos/acme/widgets/contents/info/lfs/x" }).contentType).toBe("application/json");
   });

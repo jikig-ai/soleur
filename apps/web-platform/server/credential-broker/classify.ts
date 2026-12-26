@@ -42,14 +42,15 @@ import { VEND_BODY_CAP_BYTES } from "./vend-limits";
 type InterceptSubreason = (typeof VEND_INTERCEPT_SUBREASONS)[number];
 type Headers = InterceptedRequest["headers"];
 
-/** The request headers an adapter removes on `inject` (criterion 2): a replayed key could pair with a new approval. */
-export const STRIPPED_HEADERS = Object.freeze(["idempotency-key"] as const);
-
 /**
- * The request headers an adapter removes on `forward` (PR-3e, CTO E4): every header by which GitHub accepts an identity, a
- * token the agent typed itself included, and the replay key.
+ * The request headers an adapter removes on `inject`: the replay key, which could pair with a new approval (criterion 2), and
+ * every header but `Authorization` by which GitHub accepts an identity, so none travels beside the token (CTO, review of
+ * PR #14745). `Authorization` itself is the adapter's to replace.
  */
-export const FORWARD_STRIPPED_HEADERS = Object.freeze(["authorization", "proxy-authorization", "cookie", "x-github-otp", "idempotency-key"] as const);
+export const STRIPPED_HEADERS = Object.freeze(["proxy-authorization", "cookie", "x-github-otp", "idempotency-key"] as const);
+
+/** The request headers an adapter removes on `forward` (PR-3e, CTO E4): the same, and a token the agent typed itself. */
+export const FORWARD_STRIPPED_HEADERS = Object.freeze(["authorization", ...STRIPPED_HEADERS] as const);
 
 /** The hosts a read may be forwarded to without a credential (PR-3e, CTO E1). `uploads.github.com` has no read. */
 const FORWARD_HOSTS: readonly GithubInjectHost[] = Object.freeze([GITHUB_HOST, API_HOST, ARCHIVE_HOST]);
@@ -384,29 +385,50 @@ function onAllowlist(repository: string, repositories: readonly string[]): boole
 /** A gzip body that did not decode within the cap (F104: one rule for the upload-pack POST and a push). */
 const gzipFailure = (tooLarge: boolean, cls: AuditClass): Deny => (tooLarge ? deny(cls, "body-too-large") : deny(cls, "invalid-action", "encoding"));
 
+/** A github.com path after its first two segments, as a server that decodes, folds case and drops one trailing slash reads it. */
+const gitTail = (target: RequestTarget): string => decodePercent(target.segments.slice(2).join("/")).toLowerCase().replace(/\/$/, "");
+const isGitLfsTail = (tail: string): boolean => /^info\/lfs(?:\/|$)/.test(tail);
+
 /**
- * A GET or HEAD goes on without the credential when it is byte-exact, on a forward host and has no body; otherwise it gets
- * `refusal`, the one it had before PR-3e (CTO E1, O4). Its encoding must be identity.
+ * Whether a request is on a repository's Git LFS API, so its refusal is written for the LFS client (CTO N2). A request-target
+ * that does not parse is read as sent.
  */
-function forwardOr(refusal: Deny, input: ClassifyInput): Classification {
-  const eligible = (input.method === "GET" || input.method === "HEAD") && FORWARD_HOSTS.includes(input.host) && input.body.length === 0;
-  if (!eligible) return refusal;
-  return contentEncoding(input.headers) === "identity" ? { outcome: "forward", class: "read" } : deny("read", "invalid-action", "encoding");
+export function isGitLfsTarget(host: GithubInjectHost | null, requestTarget: unknown): boolean {
+  if (host !== GITHUB_HOST || typeof requestTarget !== "string") return false;
+  const target = parseRequestTarget(requestTarget);
+  return target === null ? (requestTarget.split("?")[0] ?? "").includes("/info/lfs/") : isGitLfsTail(gitTail(target));
 }
 
-/** git's own github.com endpoints, after the repository. */
-const GIT_ENDPOINTS: ReadonlySet<string> = new Set(["info/refs", "git-upload-pack", "git-receive-pack"]);
-
 /**
- * Whether a request that matched no route keeps its refusal instead of being forwarded, read from its decoded path after the
- * repository. A git endpoint without the exact fetch query could be a push in another spelling: receive-pack never forwards
- * (PR-3e, CLO L1 condition 4). On the Git LFS API (listing locks is a GET) GitHub answers a request without a credential 401,
- * and git-lfs asks again without end (CTO, 2026-12-26).
+ * Whether a github.com address keeps its refusal instead of being forwarded, whatever repository it names or fails to name
+ * (CTO, review of PR #14745). Git's own endpoints, except the exact address of fetch discovery: anything else there could be
+ * a push in another spelling, and receive-pack never forwards (PR-3e, CLO L1 condition 4). And the Git LFS API: GitHub
+ * answers a request without a credential 401 there (listing locks is a GET), and git-lfs asks again without end.
  */
 function neverForwards(host: GithubInjectHost, target: RequestTarget): boolean {
   if (host !== GITHUB_HOST) return false;
-  const tail = decodePercent(target.segments.slice(2).join("/")).toLowerCase().replace(/\/$/, "");
-  return tail.startsWith("info/lfs/") || (GIT_ENDPOINTS.has(tail) && target.query !== "service=git-upload-pack");
+  const tail = gitTail(target);
+  return isGitLfsTail(tail) || tail === "git-receive-pack" || tail === "git-upload-pack" || (tail === "info/refs" && target.query !== "service=git-upload-pack");
+}
+
+/**
+ * The one place a GET or HEAD is sent on without the credential: when it is byte-exact, on a forward host, has no body and is
+ * not an address that never forwards. Otherwise it gets `refusal`, the one it had before PR-3e (CTO E1, O4). Its encoding must
+ * be identity.
+ */
+function forwardOr(refusal: Deny, input: ClassifyInput, target: RequestTarget): Classification {
+  const eligible = (input.method === "GET" || input.method === "HEAD") && FORWARD_HOSTS.includes(input.host) && input.body.length === 0;
+  if (!eligible || neverForwards(input.host, target)) return refusal;
+  return contentEncoding(input.headers) === "identity" ? { outcome: "forward", class: "read" } : deny("read", "invalid-action", "encoding");
+}
+
+/**
+ * A GET or HEAD that gets the token: identity only (F104), and no body, which no client sends and a server could read as a
+ * method override (CTO, review of PR #14745).
+ */
+function injectRead(input: ClassifyInput, cls: "read" | "push-discovery", repository?: string): Classification {
+  if (contentEncoding(input.headers) !== "identity") return deny(cls, "invalid-action", "encoding");
+  return input.body.length === 0 ? { outcome: "inject", class: cls, ...(repository === undefined ? {} : { repository }) } : deny(cls, "unclassified");
 }
 
 /** The checks of the upload-pack POST, the same for an own repository's and any other's: its refusal, or its decoded bytes. */
@@ -441,15 +463,15 @@ export function classifyRequest(input: ClassifyInput, repositories: readonly str
   if (match.route === "graphql") return deny("graphql", "graphql-refused");
   const noRepository = deny("unknown", "not-allowlisted", "no-repository");
   // PR-3e (CTO E2): a path on the archive host without a repository is no address GitHub serves.
-  if (match.route === "unresolved") return input.host === ARCHIVE_HOST ? noRepository : forwardOr(noRepository, input);
+  if (match.route === "unresolved") return input.host === ARCHIVE_HOST ? noRepository : forwardOr(noRepository, input, target);
   if (match.route === "repository-id") {
     if (input.method !== "GET" && input.method !== "HEAD") return noRepository;
     // Compared as text, so no spelling but GitHub's own reaches the credential (CTO E8).
-    if (match.crossRepository || !repositoryIds.some((id) => String(id) === match.id)) return forwardOr(noRepository, input);
-    return contentEncoding(input.headers) === "identity" ? { outcome: "inject", class: "read" } : deny("read", "invalid-action", "encoding");
+    if (match.crossRepository || !repositoryIds.some((id) => String(id) === match.id)) return forwardOr(noRepository, input, target);
+    return injectRead(input, "read");
   }
   // A compare naming another repository of the fork network reads outside the allowlist (review of #13848, security S3).
-  if (match.route === "cross-repository") return forwardOr(deny("read", "not-allowlisted", "outside-allowlist"), input);
+  if (match.route === "cross-repository") return forwardOr(deny("read", "not-allowlisted", "outside-allowlist"), input, target);
   const { repository } = match;
   const cls: AuditClass = match.route === "unmatched" ? "unknown" : ROUTE_CLASS[match.route];
   if (!onAllowlist(repository, repositories)) {
@@ -457,17 +479,14 @@ export function classifyRequest(input: ClassifyInput, repositories: readonly str
       const read = readUploadPack(input);
       return read.outcome === "deny" ? read : { ...read, outcome: "forward", class: "read" };
     }
-    const outside = deny(cls, "not-allowlisted", "outside-allowlist");
-    const refused = match.route === "receive-pack-advert" || (match.route === "unmatched" && neverForwards(input.host, target));
-    return refused ? outside : forwardOr(outside, input);
+    return forwardOr(deny(cls, "not-allowlisted", "outside-allowlist"), input, target);
   }
   const encoding = contentEncoding(input.headers);
   switch (match.route) {
     case "rest-read":
     case "archive-read":
     case "upload-pack-advert":
-      // F104: a GET/HEAD read is identity only.
-      return encoding === "identity" ? { outcome: "inject", class: "read", repository } : deny(cls, "invalid-action", "encoding");
+      return injectRead(input, "read", repository);
     case "upload-pack": {
       const read = readUploadPack(input);
       return read.outcome === "deny" ? read : { ...read, outcome: "inject", class: "read", repository };
@@ -477,8 +496,7 @@ export function classifyRequest(input: ClassifyInput, repositories: readonly str
       if (encoding !== "identity") return deny(cls, "invalid-action", "encoding");
       return isLfsDownloadBatch(input.body) ? { outcome: "inject", class: "read", repository } : deny(cls, "unclassified");
     case "receive-pack-advert":
-      if (encoding !== "identity") return deny(cls, "invalid-action", "encoding");
-      return input.body.length === 0 ? { outcome: "inject", class: "push-discovery", repository } : deny(cls, "unclassified");
+      return injectRead(input, "push-discovery", repository);
     case "receive-pack": {
       if (encoding === "invalid") return deny(cls, "invalid-action", "encoding");
       // Discovery is the identity body `0000` only: a gzipped `0000` is no discovery, and with no ref update it is refused as
@@ -519,7 +537,7 @@ export function classifyRequest(input: ClassifyInput, repositories: readonly str
     case "unmatched": {
       // PR-3e (CTO E3): an own page, source archive or release file on github.com, none of which takes the session's token.
       const refusal = deny(cls, "unclassified");
-      return input.host === GITHUB_HOST && !neverForwards(input.host, target) ? forwardOr(refusal, input) : refusal;
+      return input.host === GITHUB_HOST ? forwardOr(refusal, input, target) : refusal;
     }
   }
 }

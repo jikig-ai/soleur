@@ -614,6 +614,10 @@ const ROWS: ConformanceRow[] = [
   row("23b", "inject read carrying idempotency_key", [], one(apiRead({ headers: [["idempotency_key", "conformance-key-1"]] })), [readInject({ stripped: ["idempotency-key"] })]),
   row("23c", "inject read carrying a padded Idempotency-Key name", ["rawHeaderNames"], one(apiRead({ headers: [[" Idempotency-Key ", "conformance-key-1"]] })), [readInject({ stripped: ["idempotency-key"] })]),
 
+  row("23d", "inject read carrying another identity beside the token: each is dropped, in any spelling", [],
+    one(apiRead({ headers: [["PROXY-Authorization", "Basic eA=="], ["Cookie", "user_session=x"], ["X_GitHub_OTP", "123456"], ["X-Kept", "1"]] })),
+    [readInject({ stripped: ["cookie", "proxy-authorization", "x-github-otp"] })]),
+
   // --- Upload-pack reads ------------------------------------------------------------------------------------------------------
   ...(() => {
     const want = Buffer.concat([pkt(`want ${PUSHED.oid} multi_ack_detailed side-band-64k\n`), FLUSH, pkt("done\n")]);
@@ -1285,6 +1289,19 @@ const ROWS: ConformanceRow[] = [
   row("53j", "another repository's Git LFS lock list", [], one(req({ host: GH, target: "/other/repo.git/info/lfs/locks?limit=1" })), [
     deny("not-allowlisted", "outside-allowlist", { host: GH, lfs: true, rpc: GATE, ctx: { read: true } }),
   ]),
+  // CTO, review of PR #14745: a read with the credential has no body, and what never forwards does not depend on a readable name.
+  ...(
+    [
+      ["54a", "by name", apiRead({ body: utf8("x") }), API],
+      ["54b", "by id", apiRead({ target: `/repositories/${OWN_REPOSITORY_ID}/issues`, body: utf8("x") }), API],
+      ["54c", "an own archive", req({ host: CODELOAD, target: `/${REPO}/tar.gz/main`, body: utf8("x") }), CODELOAD],
+      ["54d", "fetch discovery", req({ host: GH, target: `/${REPO}.git/info/refs?service=git-upload-pack`, body: utf8("x") }), GH],
+    ] as const
+  ).map(([id, what, r, host]) => row(id, `an own read with a one-byte body gets no credential: ${what}`, [], one(r), [deny("unclassified", null, { host, rpc: GATE, ctx: { read: true } })])),
+  row("54e", "push discovery for an owner whose name is escaped", [], one(req({ host: GH, target: "/ac%6de/widgets.git/info/refs?service=git-receive-pack" })), [
+    deny("not-allowlisted", "no-repository", { host: GH, rpc: GATE, ctx: { read: true } }),
+  ]),
+  row("54f", "GraphQL in an escaped spelling, GET", [], one(apiRead({ target: "/%67raphql?query=x" })), [deny("graphql-refused", null, { rpc: GATE, ctx: { read: true } })]),
   row("53k", "an own page with `info/lfs` further down its path", ["forward"], one(req({ host: GH, target: `/${REPO}/blob/main/info/lfs/x` })), [forwarded()]),
   row("53i", "flag off: a Git LFS batch is refused in the LFS client's form", [], one(lfsBatch(), { flag: [FLAG_OFF] }), [deny("flag-off", "off", { host: GH, lfs: true, rpc: rpc({ flag: 1 }) })]),
 ];

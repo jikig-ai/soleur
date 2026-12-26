@@ -58,6 +58,7 @@ import {
   headerValues,
   normalizeHeaderName,
   FORWARD_STRIPPED_HEADERS,
+  isGitLfsTarget,
   STRIPPED_HEADERS,
   structuralRefusal,
   type Classification,
@@ -153,10 +154,6 @@ function renderReply(st: ReplyShape, reason: VendReason, ctx: VendAgentTextConte
   return { status: REPLY_STATUS, contentType: "text/plain", body: `${message}\n` };
 }
 
-/** Whether a request is on a Git LFS path of the git host, by the sent bytes alone: one that no route or parser reads included. */
-const isLfsPath = (host: GithubInjectHost | null, requestTarget: unknown): boolean =>
-  host === GITHUB_HOST && typeof requestTarget === "string" && (requestTarget.split("?")[0] ?? "").includes("/info/lfs/");
-
 /** The canonical inject host a raw carrier name normalizes to, or null. */
 const injectHostOf = (raw: unknown): GithubInjectHost | null => {
   const n = normalizeHost(typeof raw === "string" ? raw : null);
@@ -186,7 +183,7 @@ export function internalReply(req: { host?: string | null; method?: string | nul
   const r: { host?: unknown; method?: unknown; requestTarget?: unknown } = typeof req === "object" && req !== null ? req : {};
   const replyHost = injectHostOf(r.host);
   const gitLeg = typeof r.method === "string" ? gitLegOf(replyHost, r.method, typeof r.requestTarget === "string" ? r.requestTarget : null) : null;
-  return renderReply({ replyHost, lfs: isLfsPath(replyHost, r.requestTarget), gitLeg, push: null }, "internal", {});
+  return renderReply({ replyHost, lfs: isGitLfsTarget(replyHost, r.requestTarget), gitLeg, push: null }, "internal", {});
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -524,12 +521,12 @@ export const createInterceptor: CreateInterceptor = (deps: InterceptDeps, sessio
     if (bound.kind === "passthrough") return { outcome: "passthrough" };
     if (bound.kind === "deny") {
       st.replyHost = injectHostOf(req.host);
-      st.lfs = isLfsPath(st.replyHost, req.requestTarget);
+      st.lfs = isGitLfsTarget(st.replyHost, req.requestTarget);
       return refuse(st, bound.reason, bound.subreason);
     }
     const host = bound.host;
     st.replyHost = host;
-    st.lfs = isLfsPath(st.replyHost, req.requestTarget);
+    st.lfs = isGitLfsTarget(st.replyHost, req.requestTarget);
     // The route, read from the request-target alone: which git POST leg gets a git-protocol reply (CTO R1), and whether the
     // request reads as a push before it is classified (CPO P1). Classification reads the target again and decides.
     const target = parseRequestTarget(req.requestTarget);

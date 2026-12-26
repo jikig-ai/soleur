@@ -65,8 +65,9 @@ describe("header names", () => {
     expect(headerValues([["Content_Type", "a"], ["content-type", "b"], ["X", "c"]], "Content-Type")).toEqual(["a", "b"]);
   });
 
-  it("STRIPPED_HEADERS is exactly idempotency-key, frozen", () => {
-    expect([...STRIPPED_HEADERS]).toEqual(["idempotency-key"]);
+  // CTO, review of PR #14745: no second identity travels beside the token. `Authorization` is the adapter's to replace.
+  it("STRIPPED_HEADERS is exactly the other identity headers and the replay key, frozen", () => {
+    expect([...STRIPPED_HEADERS]).toEqual(["proxy-authorization", "cookie", "x-github-otp", "idempotency-key"]);
     expect(Object.isFrozen(STRIPPED_HEADERS)).toBe(true);
     expect([...METHOD_OVERRIDE_HEADERS]).toEqual(["x-http-method-override", "x-http-method", "x-method-override"]);
   });
@@ -475,12 +476,25 @@ describe("classifyRequest: forward", () => {
     "/Info/Refs?service=git-receive-pack",
     "/info/%72efs?service=git-receive-pack",
     "/git-receive-pack",
+    "/git-receive-pack?service=git-upload-pack",
+    "/git-upload-pack",
+    "/git-upload-pack?service=git-upload-pack",
     "/git-upload-pack?service=git-receive-pack",
+    "/info/lfs",
+    "/info/lfs/locks",
   ])("git's own endpoint %j never forwards, for any repository", (tail) => {
     for (const method of ["GET", "HEAD"]) {
       expect(classify({ host: GITHUB_HOST, method, requestTarget: `/victim/r.git${tail}` })).toMatchObject(deny("not-allowlisted", "outside-allowlist"));
+      // A name the policy cannot read is no way around it: escaped, with a character no owner has, or starting with a dash.
+      for (const name of ["ac%6de/widgets.git", "acme/wid%67ets.git", "jane_corp/app.git", "-oth/app.git"]) {
+        expect(classify({ host: GITHUB_HOST, method, requestTarget: `/${name}${tail}` }), name).toEqual({ ...deny("not-allowlisted", "no-repository"), class: "unknown" });
+      }
       expect(classify({ host: GITHUB_HOST, method, requestTarget: `/acme/widgets.git${tail}` }).outcome, method).not.toBe("forward");
     }
+  });
+
+  it.each(["GET", "HEAD", "POST"])("%s of GraphQL is refused in every spelling", (method) => {
+    for (const requestTarget of ["/graphql", "/GraphQL/?query=x", "/%67raphql", "/graph%51L?query=x"]) expect(classify({ method, requestTarget }), requestTarget).toEqual({ ...deny("graphql-refused"), class: "graphql" });
   });
 
   it("an own-repository path on codeload with no rule stays unclassified, and nothing on uploads forwards", () => {
@@ -504,6 +518,26 @@ describe("classifyRequest: forward", () => {
     expect(clone([UP_CT, ["Content-Encoding", "br"]], enc("0009done\n"))).toEqual({ ...deny("invalid-action", "encoding"), class: "read" });
     expect(clone([UP_CT, ["Content-Encoding", "gzip"]], enc("0009done\n"))).toEqual({ ...deny("invalid-action", "encoding"), class: "read" });
     expect(clone([UP_CT, ["Content-Encoding", "gzip"]], gz(Buffer.alloc(VEND_BODY_CAP_BYTES + 1, 0x41)))).toEqual({ ...deny("body-too-large"), class: "read" });
+  });
+});
+
+// CTO, review of PR #14745: a forward refuses a body, so a read that gets the token does too.
+describe("classifyRequest: a read with the credential has no body", () => {
+  it.each([
+    ["by name", API_HOST, "/repos/acme/widgets/issues", "read"],
+    ["by id", API_HOST, `/repositories/${OWN_ID}/issues`, "read"],
+    ["an archive", ARCHIVE_HOST, "/acme/widgets/tar.gz/main", "read"],
+    ["fetch discovery", GITHUB_HOST, "/acme/widgets.git/info/refs?service=git-upload-pack", "read"],
+    ["push discovery", GITHUB_HOST, "/acme/widgets.git/info/refs?service=git-receive-pack", "push-discovery"],
+  ] as const)("%s", (_n, host, requestTarget, cls) => {
+    for (const method of ["GET", "HEAD"]) {
+      const r = { method, host, requestTarget };
+      if (method === "GET") expect(classify(r)).toMatchObject({ outcome: "inject", class: cls });
+      const withBody = classify({ ...r, body: enc("_method=x") });
+      expect(withBody.outcome, method).toBe("deny");
+      if (method === "GET") expect(withBody).toEqual({ ...deny("unclassified"), class: cls });
+      if (method === "GET") expect(classify({ ...r, body: enc("x"), headers: [["Content-Encoding", "gzip"]] })).toEqual({ ...deny("invalid-action", "encoding"), class: cls });
+    }
   });
 });
 
