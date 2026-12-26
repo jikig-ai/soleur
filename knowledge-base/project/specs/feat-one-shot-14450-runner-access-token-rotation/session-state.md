@@ -59,3 +59,18 @@
 | other runbook wording (P3) | architecture-strategist, pattern-recognition-specialist, observability-coverage-reviewer, code-quality-analyst, test-design-reviewer | runbooks |
 
 - Not changed: SI-2 (the refusal keeps the two version numbers, plan phase 1 item 3); GH-1 to GH-3 (settled by D1 to D9 or disclosed).
+
+### Fix round 1 (range c7c689e2f4..fd08f9f506, 9 seats)
+| canonical defect | reporting seat(s) | fix |
+|---|---|---|
+| a missing result file read as "nothing was applied" (P2) | simplicity, architecture, observability, pattern, code-quality | part 5: decided on the file's content or a shown refusal; a lost file goes to the killed-run row, which now comes first |
+| `callback-rotation` after a leak without the dispatch mode (P2) | code-quality | part 4 |
+| a second, live dispatch secret not named (P2) | pattern | part 4 names both sides |
+| a refused first plan copies the checkout (P2) | performance, test-design | `make_rotation` |
+| `/rotate` reads `~/.curlrc`, no time limit, no id lookup (P3) | security, code-quality | part 4 |
+| repair row after `/rotate`; A3 precondition too wide; no receipt yet; PR text (P3) | architecture, observability, pattern | runbooks, PR body |
+| the AS-19 row passes "now" for the start of the apply in half of the runs (P3) | test-design | a hook of 1.1 s |
+
+- class=repair-table row that reads absent evidence round=1 class-fix=landed run-time-binding=n/a
+- CI on fd08f9f506 (run 51978726399): red only on the credential census, fixture-relative-assert and grep-q-pipe-guard; all three fixed in 7d1b5734ad and green locally.
+- Not changed: TS-2 (pre-existing: the give-up event never names the cause of the last failed attempt).

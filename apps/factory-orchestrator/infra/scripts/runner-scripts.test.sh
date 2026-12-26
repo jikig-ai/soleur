@@ -1180,7 +1180,8 @@ edited_copy '/^  START="$(utc_now)"$/d'
 APPLY="$COPY" run_apply host-replace --apply "$PLANFILE"
 check "apply: control, without the recorded start the checks after a host replace name no start time (TDE-2)" "said probe_cannot_answer && ! since_ok shutdown.at probe_cannot_answer"
 rm -rf "$SB/.terraform"
-replace_run; echo "kill -TERM \"\$(cat '$T/state/wrapper.pid')\"; sleep 0.3" >"$T/state/on-apply"
+# 1.1 s: a printed "now" must differ from the start of the apply, and both have a resolution of one second
+replace_run; echo "kill -TERM \"\$(cat '$T/state/wrapper.pid')\"; sleep 1.1" >"$T/state/on-apply"
 run_apply host-replace --apply "$PLANFILE"
 started="$(sed -n 's/.*apply of set host-replace started //p' <<<"$out")"
 check "signals: the pending revoke of a stopped run names the heartbeat check with the start of its apply (AS-19)" \
