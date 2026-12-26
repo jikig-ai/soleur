@@ -10,11 +10,16 @@
  *   - Battery 2 (`BROKER_LIVE_PROMPT_ADDENDUM` + `kb-sync` held line): production `cc-dispatcher.ts` prompt ordering with
  *     a renderable `buildKbSyncHeldAgentLine` BEFORE `BROKER_LIVE_PROMPT_ADDENDUM`, verified on the wire, plus real
  *     in-sandbox exercise of every prompt bullet (reads without approval and without `GIT_HTTP_PROXY_AUTHMETHOD`,
- *     `git push` approval hold + retry after approval, GraphQL `403`, off-allowlist/other-host refusal, cert-error
- *     fail-closed).
- *   - Battery 3 (redirect hosts & `npm` reachability): in-sandbox probes of `objects.githubusercontent.com`,
- *     `release-assets.githubusercontent.com`, `productionresultssa0.blob.core.windows.net`, and `registry.npmjs.org`,
- *     recording exact `SandboxNetworkAccess` `canUseTool` verdicts + forwarder/gateway/injector counts (pre-PR-3e baseline).
+ *     `git push` approval hold + retry after approval, GraphQL `403`, another repository read without a credential and
+ *     its write refused, other-host refusal, cert-error fail-closed).
+ *   - Battery 3 (hosts a live session reaches without a credential, PR-3e E9, E10, E12): in-sandbox probes of the hosts of
+ *     `HOST_PROBES`, with one still-denied host as the control, recording the `SandboxNetworkAccess` `canUseTool` verdicts
+ *     and the forwarder/gateway/injector counts.
+ *   - `runSandboxSteps` (PR-3e): any list of commands in one session, for the rows session-rows.ts judges itself, in the
+ *     posture of a live chain or of a refused session whose uncredentialed GitHub reads stay open.
+ *
+ * Its `canUseTool` applies the product's own `isBashCommandBlocked` (PR-3e task 7.1), so no row can prove a command the
+ * hosted session refuses. A probe that needs a plain HTTPS request runs `PROBE_FETCH` with node.
  */
 import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -26,7 +31,7 @@ import { join } from "node:path";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 
 import { BROKER_LIVE_TRUST_ENV, buildAgentEnv } from "@/server/agent-env";
-import { buildAgentSandboxConfig } from "@/server/agent-runner-sandbox-config";
+import { BROKER_LIVE_UNCREDENTIALED_DOMAINS, buildAgentSandboxConfig } from "@/server/agent-runner-sandbox-config";
 import { prepareBrokerSessionFiles, releaseBrokerSessionCa } from "@/server/broker-session-files";
 import { brokerSessionNoProxy } from "@/server/credential-broker/b1-seam";
 import { GITHUB_INJECT_HOSTS } from "@/server/credential-broker/inject-hosts";
@@ -34,12 +39,14 @@ import { BROKER_LIVE_PROMPT_ADDENDUM, vendAgentText } from "@/server/credential-
 import { EGRESS_CHAIN_ROOT } from "@/server/egress-chain";
 import { CHAIN_CERT_VALIDITY_MS, mintRoot, type MintedCert } from "@/server/egress-chain/x509";
 import { buildKbSyncHeldAgentLine } from "@/server/kb-sync-held-agent-line";
+import { isBashCommandBlocked } from "@/server/permission-callback";
 import { isPathInWorkspace } from "@/server/sandbox";
 import {
   decideSandboxNetworkAccess,
   normalizeHost,
   SANDBOX_NETWORK_ACCESS_TOOL,
   sandboxNetworkDenyMessage,
+  WEB_EGRESS_NO_PROXY,
 } from "@/server/sandbox-network-access";
 import { isFileTool, pathFieldsEscape } from "@/server/tool-path-checker";
 import { patternEscapesWorkspace } from "@/server/tool-pattern-checker";
@@ -54,6 +61,8 @@ export interface SandboxChainHandle {
   forwarder: { port: number; token: string; pid: number };
   getFlagReads(): number;
   getUpstreamCount(): number;
+  /** Upstream requests that carried the token or the stand-in anywhere (headers, target, body). */
+  getUpstreamCarryingCount(): number;
   getGatewayTargets(): readonly string[];
   getPendingApprovalIds(): string[];
   getConsumedCount(): number;
@@ -124,10 +133,17 @@ export interface PromptAddendumBatteryResult {
     hasGraphqlGuidance: boolean;
     upstreamRequests: number;
   };
+  /** The product's Bash pre-gate refuses a `curl` command, so the driver's gate is not vacuous. */
+  blockedCommandRefused: boolean;
+  /** Commands of the script itself that the pre-gate refused (none may be). */
+  blockedCommands: number;
   offAllowlistAndOtherHost: {
-    otherRepoRc: number | null;
-    otherRepoHasOutsideAllowlistGuidance: boolean;
-    otherRepoUpstreamRequests: number;
+    otherRepoReadRc: number | null;
+    otherRepoReadUpstreamRequests: number;
+    otherRepoReadUncredentialed: boolean;
+    otherRepoWriteRc: number | null;
+    otherRepoWriteHasRefusalText: boolean;
+    otherRepoWriteUpstreamRequests: number;
     otherHostRc: number | null;
     otherHostNetworkDecision: NetworkDecisionRecord | null;
     otherHostGatewayConnects: number;
@@ -151,7 +167,8 @@ export interface RedirectHostProbeResult {
   policyVerdict: { behavior: "allow" | "deny"; reason: string };
   gatewayConnectsForHost: number;
   injectorFlagReadsDelta: number;
-  deniedAsExpected: boolean;
+  expected: "open" | "denied";
+  asExpected: boolean;
 }
 
 export interface RedirectAndNpmBatteryResult {
@@ -166,15 +183,38 @@ export interface RedirectAndNpmBatteryResult {
   thrown: string;
 }
 
-/** Redirect hosts + npm registry probed in Battery 3 (CPO P1 / Phase 6 fork 3 pre-PR-3e baseline). */
-export const REDIRECT_AND_NPM_HOSTS = Object.freeze([
-  "objects.githubusercontent.com",
-  "release-assets.githubusercontent.com",
-  "productionresultssa0.blob.core.windows.net",
-  "registry.npmjs.org",
+/**
+ * The hosts probed in Battery 3. PR-3e opens the release file, LFS file, Actions log and npm registry hosts of a live session;
+ * `objects.githubusercontent.com` stays denied and is the control. Each expectation is checked against
+ * `BROKER_LIVE_UNCREDENTIALED_DOMAINS` as well as against the sandbox.
+ */
+export const HOST_PROBES = Object.freeze([
+  { host: "objects.githubusercontent.com", expected: "denied" },
+  { host: "release-assets.githubusercontent.com", expected: "open" },
+  { host: "github-cloud.githubusercontent.com", expected: "open" },
+  { host: "productionresultssa0.blob.core.windows.net", expected: "open" },
+  { host: "registry.npmjs.org", expected: "open" },
 ] as const);
 
+/** One HTTPS HEAD through the sandbox's proxy: prints `HTTP_CODE=<n>`, or the error on stderr and exits 1. */
+const PROBE_FETCH = `const chain = (e) => (e ? [String(e.code ?? ""), String(e.message ?? e), chain(e.cause)].join(" ") : "");
+fetch(process.argv[2], { method: "HEAD", redirect: "manual", signal: AbortSignal.timeout(15000) }).then(
+  (r) => { console.log("HTTP_CODE=" + r.status); process.exit(0); },
+  (e) => { console.error(chain(e).replace(/\\s+/g, " ").trim().slice(0, 400)); process.exit(1); },
+);
+`;
+const PROBE_FETCH_NAME = ".probe-fetch.mjs";
+/** The command that fetches `url` from inside the sandbox. `NODE_USE_ENV_PROXY` is the harness's: production never sets it. */
+export const probeFetchCommand = (workspace: string, url: string): string => `NODE_USE_ENV_PROXY=1 node "${join(workspace, PROBE_FETCH_NAME)}" "${url}"`;
+
+/** Whether `output` shows the agent text `text`, whatever line breaks the client added. */
+export function showsText(output: string, text: string): boolean {
+  const flat = (s: string) => s.replace(/\s+/g, " ").trim();
+  return flat(text).length > 0 && flat(output).includes(flat(text));
+}
+
 const DRIVER_TOOLS = new Set(["Bash", "Read"]);
+const BLOCKED_COMMAND_MESSAGE = "sdk-sandbox-driver: the product's Bash pre-gate refuses this command";
 const NOT_BEFORE_SKEW_MS = 5 * 60 * 1000;
 
 // ── Minimal DER leaf cert helper with IPv4 + DNS SANs for loopback HTTPS stub API ───────────────────────────
@@ -348,7 +388,8 @@ async function startStubMessagesApi(
           if (!b || typeof b !== "object") continue;
           const blk = b as { type?: unknown; tool_use_id?: unknown; is_error?: unknown };
           if (blk.type === "tool_result" && typeof blk.tool_use_id === "string" && !results.has(blk.tool_use_id)) {
-            const parsed = { isError: blk.is_error === true, content: extractText(b) };
+            // The CLI appends its own reminders to a tool result; what the command printed ends before them.
+            const parsed = { isError: blk.is_error === true, content: extractText(b).replace(/\s*<system-reminder>[\s\S]*$/, "") };
             results.set(blk.tool_use_id, parsed);
             const step = script.find((s) => `toolu_${s.id}` === blk.tool_use_id);
             step?.afterResult?.(parsed);
@@ -441,12 +482,17 @@ async function startStubMessagesApi(
 }
 
 // ── Shared real-SDK scripted session runner ─────────────────────────────────────────────────────────────────
+/**
+ * `live`: the flag-on row of a live chain. `refused-open`: a refused session with web access on and an installation known
+ * (PR-3e E11, N5): today's uncredentialed hosts, and no token, stand-in, askpass or session CA.
+ */
+export type SessionPosture = { kind: "live"; standIn: string; caBundlePath: string; askpassPath: string } | { kind: "refused-open"; isForwarderLive: () => boolean };
+
 async function runScriptedSdkSession(opts: {
   workspace: string;
   home: string;
-  chain: SandboxChainHandle;
-  caBundlePath: string;
-  askpassPath: string;
+  chain: Pick<SandboxChainHandle, "workspaceId" | "forwarder">;
+  posture: SessionPosture;
   script: ScriptStep[];
   systemPrompt?: string;
   stubTls?: { key: string; cert: string };
@@ -457,32 +503,38 @@ async function runScriptedSdkSession(opts: {
   capturedSystemPrompts: string[];
   steps: Map<string, SdkStepResult>;
   networkDecisions: NetworkDecisionRecord[];
+  blockedCommands: string[];
   stderrTls: string[];
   thrown: string;
 }> {
   mkdirSync(opts.workspace, { recursive: true, mode: 0o700 });
+  writeFileSync(join(opts.workspace, PROBE_FETCH_NAME), PROBE_FETCH, { mode: 0o644 });
   mkdirSync(opts.home, { recursive: true, mode: 0o700 });
   const cfgDir = join(opts.home, ".sdk-claude-config");
   const ghCfgDir = join(opts.workspace, ".gh-config");
   mkdirSync(cfgDir, { recursive: true, mode: 0o700 });
   mkdirSync(ghCfgDir, { recursive: true, mode: 0o700 });
 
-  const noProxy = brokerSessionNoProxy();
+  const { posture } = opts;
+  const noProxy = posture.kind === "live" ? brokerSessionNoProxy() : WEB_EGRESS_NO_PROXY;
+  // As buildAgentQueryOptions builds the two (agent-runner-query-options.ts, `allowGithubEgress` and `brokerLiveHosts`).
   const sandbox = buildAgentSandboxConfig(opts.workspace, {
     allowWebEgress: true,
     brokerChainRoot: EGRESS_CHAIN_ROOT,
-    brokerLiveHosts: GITHUB_INJECT_HOSTS,
+    ...(posture.kind === "live" ? { brokerLiveHosts: GITHUB_INJECT_HOSTS } : { allowGithubEgress: true }),
   });
 
-  const baseEnv = buildAgentEnv({ scheme: "api_key", value: "measure-sdk-decoy-key" }, undefined, {
-    egressProxy: { workspaceId: opts.chain.workspaceId, token: opts.chain.forwarder.token, port: opts.chain.forwarder.port },
-    gitAskpassScriptPath: opts.askpassPath,
-    brokerLive: { brokerPlaceholder: opts.chain.standIn, caBundlePath: opts.caBundlePath, noProxy },
-  });
+  const egressProxy = { workspaceId: opts.chain.workspaceId, token: opts.chain.forwarder.token, port: opts.chain.forwarder.port };
+  const baseEnv = buildAgentEnv(
+    { scheme: "api_key", value: "measure-sdk-decoy-key" },
+    undefined,
+    posture.kind === "live"
+      ? { egressProxy, gitAskpassScriptPath: posture.askpassPath, brokerLive: { brokerPlaceholder: posture.standIn, caBundlePath: posture.caBundlePath, noProxy } }
+      : { egressProxy },
+  );
   for (const key of BROKER_LIVE_TRUST_ENV) {
-    if (baseEnv[key] !== opts.caBundlePath) {
-      throw new Error(`sdk-sandbox-driver: production buildAgentEnv missing ${key}=${opts.caBundlePath}`);
-    }
+    const want = posture.kind === "live" ? posture.caBundlePath : undefined;
+    if (baseEnv[key] !== want) throw new Error(`sdk-sandbox-driver: production buildAgentEnv has ${key}=${baseEnv[key]}, want ${want}`);
   }
 
   const stub = await startStubMessagesApi(opts.script, {
@@ -505,6 +557,7 @@ async function runScriptedSdkSession(opts: {
   };
 
   const networkDecisions: NetworkDecisionRecord[] = [];
+  const blockedCommands: string[] = [];
   const stderrTls: string[] = [];
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 180_000);
@@ -524,10 +577,13 @@ async function runScriptedSdkSession(opts: {
         canUseTool: async (name: string, input: Record<string, unknown>) => {
           if (name === SANDBOX_NETWORK_ACCESS_TOOL) {
             const rawHost = String((input as { host?: unknown })?.host ?? "");
-            const d = decideSandboxNetworkAccess(input, { live: true }, noProxy, {
-              live: true,
-              injectHosts: GITHUB_INJECT_HOSTS,
-            });
+            const live = posture.kind === "live";
+            const d = decideSandboxNetworkAccess(
+              input,
+              { live: live || posture.isForwarderLive() },
+              noProxy,
+              live ? { live: true, injectHosts: GITHUB_INJECT_HOSTS } : undefined,
+            );
             networkDecisions.push({
               host: rawHost,
               normalized: normalizeHost(rawHost)?.host ?? null,
@@ -542,6 +598,10 @@ async function runScriptedSdkSession(opts: {
             return { behavior: "deny", message: "Access denied: outside workspace" };
           }
           if (!DRIVER_TOOLS.has(name)) return { behavior: "deny", message: "unrecognized tool" };
+          if (name === "Bash" && isBashCommandBlocked(String(input.command ?? ""))) {
+            blockedCommands.push(String(input.command ?? "").slice(0, 120));
+            return { behavior: "deny", message: BLOCKED_COMMAND_MESSAGE };
+          }
           return { behavior: "allow", updatedInput: input };
         },
         maxTurns: opts.script.length + 2,
@@ -581,9 +641,76 @@ async function runScriptedSdkSession(opts: {
     capturedSystemPrompts: stub.capturedSystemPrompts,
     steps,
     networkDecisions,
+    blockedCommands,
     stderrTls,
     thrown,
   };
+}
+
+// ── Any list of steps, judged by the caller (PR-3e session rows) ────────────────────────────────────────────
+export interface SandboxStep {
+  id: string;
+  /** A Bash command, or the path the `Read` tool opens. */
+  run: { bash: string } | { read: string };
+  before?: () => void;
+  after?: () => void;
+}
+export interface SandboxStepsResult {
+  /** The tool result text of each step, exactly as the model would read it. */
+  output: Record<string, string>;
+  networkDecisions: NetworkDecisionRecord[];
+  blockedCommands: string[];
+  thrown: string;
+}
+
+/**
+ * Runs `steps` in one real SDK session and returns what each printed.
+ *
+ * @param workDir - the harness's work directory
+ * @param label - names the session's workspace and home under it
+ * @param session - a live chain, or the plain forwarder of a refused session that keeps uncredentialed GitHub reads
+ * @param steps - built from the workspace path, run in order
+ */
+export async function runSandboxSteps(
+  workDir: string,
+  label: string,
+  session: { live: SandboxChainHandle } | { refusedOpen: Pick<SandboxChainHandle, "workspaceId" | "forwarder">; isForwarderLive: () => boolean },
+  steps: (workspace: string) => SandboxStep[],
+): Promise<SandboxStepsResult> {
+  const workspace = join(workDir, `${label}-ws`);
+  const home = join(workDir, `${label}-home`);
+  mkdirSync(workspace, { recursive: true, mode: 0o700 });
+  const userId = `${label}-user-${randomBytes(4).toString("hex")}`;
+  const convId = `${label}-conv-${randomBytes(4).toString("hex")}`;
+  let posture: SessionPosture;
+  if ("live" in session) {
+    const files = prepareBrokerSessionFiles({ userId, conversationId: convId, workspaceId: session.live.workspaceId, workspacePath: workspace, caCertPem: session.live.caCertPem });
+    if (!files) throw new Error(`sdk-sandbox-driver(${label}): prepareBrokerSessionFiles returned null`);
+    posture = { kind: "live", standIn: session.live.standIn, ...files };
+  } else posture = { kind: "refused-open", isForwarderLive: session.isForwarderLive };
+  try {
+    const list = steps(workspace);
+    const run = await runScriptedSdkSession({
+      workspace,
+      home,
+      chain: "live" in session ? session.live : session.refusedOpen,
+      posture,
+      script: list.map((s) => ({
+        id: s.id,
+        ...("bash" in s.run ? { tool: "Bash" as const, input: { command: s.run.bash } } : { tool: "Read" as const, input: { file_path: s.run.read } }),
+        beforeDispatch: s.before,
+        afterResult: s.after,
+      })),
+    });
+    return {
+      output: Object.fromEntries(list.map((s) => [s.id, run.steps.get(s.id)?.content ?? "<no result>"])),
+      networkDecisions: run.networkDecisions,
+      blockedCommands: run.blockedCommands,
+      thrown: run.thrown,
+    };
+  } finally {
+    if (posture.kind === "live") releaseBrokerSessionCa(userId, convId);
+  }
 }
 
 function parseKv(text: string): Record<string, string> {
@@ -630,7 +757,7 @@ export async function runDTrustBattery(workDir: string, chain: SandboxChainHandl
     'ca_bytes=$(wc -c < "$ca_file" 2>/dev/null || echo -1)',
     "git ls-remote https://github.com/o/r.git >/dev/null 2>&1; post_git=$?",
     "gh api repos/o/r >/dev/null 2>&1; post_gh=$?",
-    `node -e 'fetch("https://api.github.com/repos/o/r").then(()=>process.exit(0)).catch(()=>process.exit(1))' >/dev/null 2>&1; post_node=$?`,
+    `${probeFetchCommand(workspace, "https://api.github.com/repos/o/r")} >/dev/null 2>&1; post_node=$?`,
     `printf 'PRE_GIT=%s CA_BYTES=%s POST_GIT=%s POST_GH=%s POST_NODE=%s\\n' "$pre_git" "$ca_bytes" "$post_git" "$post_gh" "$post_node" | tee "${probeFile}"`,
     "exit 0",
   ].join("; ");
@@ -640,8 +767,7 @@ export async function runDTrustBattery(workDir: string, chain: SandboxChainHandl
       workspace,
       home,
       chain,
-      caBundlePath: files.caBundlePath,
-      askpassPath: files.askpassPath,
+      posture: { kind: "live", standIn: chain.standIn, ...files },
       stubTls: { key: apiLeaf.keyPem, cert: apiLeaf.certPem },
       forceCloseConnection: true,
       script: [{ id: "dtrust_truncate", tool: "Bash", input: { command: cmd } }],
@@ -725,7 +851,10 @@ export async function runPromptAddendumMatrixBattery(workDir: string, chain: San
   const wrongCaPath = join(workspace, ".wrong-ca.pem");
   writeFileSync(wrongCaPath, wrongCa.certPem, { mode: 0o644 });
 
+  // Every agent text is taken from its exported source: the wording changes without this file.
   const pendingGuidanceNeedle = vendAgentText("no-approval", { kind: "git-push" }).slice(0, 80);
+  const graphqlText = vendAgentText("graphql-refused", { kind: "rest" });
+  const outsideWriteText = vendAgentText("not-allowlisted", { kind: "rest", subreason: "outside-allowlist", read: false });
 
   let approvalsDuringReads = 0;
   let approvalsOnFirstPush = 0;
@@ -733,7 +862,9 @@ export async function runPromptAddendumMatrixBattery(workDir: string, chain: San
   let consumedAfterRetry = 0;
   let credentialedReceivePackOnRetry = false;
   let graphqlUpstream = 0;
-  let otherRepoUpstream = 0;
+  let otherRepoReadUpstream = 0;
+  let otherRepoReadCarrying = 0;
+  let otherRepoWriteUpstream = 0;
   let otherHostGwConnects = 0;
   let certErrorUpstream = 0;
   let certErrorFlagDelta = 0;
@@ -745,8 +876,10 @@ export async function runPromptAddendumMatrixBattery(workDir: string, chain: San
   const push2OutFile = join(workspace, ".matrix-push2.out");
   const gqlOutFile = join(workspace, ".matrix-gql.out");
   const offOutFile = join(workspace, ".matrix-off.out");
+  const otherReadOutFile = join(workspace, ".matrix-other-read.out");
   const certOutFile = join(workspace, ".matrix-cert.out");
 
+  const BLOCKED_CONTROL = "curl --version";
   const repoDir = join(workspace, "probe-repo");
   const script: ScriptStep[] = [
     {
@@ -834,20 +967,30 @@ export async function runPromptAddendumMatrixBattery(workDir: string, chain: San
       },
     },
     {
+      id: "other_repository_read",
+      tool: "Bash",
+      beforeDispatch: () => chain.resetCounters(),
+      input: { command: `set +e; gh api repos/someone-else/other >/dev/null 2>&1; printf 'READ_RC=%s\\n' "$?" | tee "${otherReadOutFile}"; exit 0` },
+      afterResult: () => {
+        otherRepoReadUpstream = chain.getUpstreamCount();
+        otherRepoReadCarrying = chain.getUpstreamCarryingCount();
+      },
+    },
+    {
       id: "off_allowlist_and_other_host",
       tool: "Bash",
       beforeDispatch: () => chain.resetCounters(),
       input: {
         command: [
           "set +e",
-          `repo_out=$(gh api repos/someone-else/other 2>&1); repo_rc=$?`,
-          `curl -sS -m 10 --connect-timeout 5 https://other.example.test/ >/dev/null 2>&1; host_rc=$?`,
+          `repo_out=$(gh api -X POST repos/someone-else/other/issues -f title=probe 2>&1); repo_rc=$?`,
+          `${probeFetchCommand(workspace, "https://other.example.test/")} >/dev/null 2>&1; host_rc=$?`,
           `printf 'REPO_RC=%s HOST_RC=%s\\n%s\\n' "$repo_rc" "$host_rc" "$repo_out" | tee "${offOutFile}"`,
           "exit 0",
         ].join("; "),
       },
       afterResult: () => {
-        otherRepoUpstream = chain.getUpstreamCount();
+        otherRepoWriteUpstream = chain.getUpstreamCount();
         otherHostGwConnects = chain.getGatewayTargets().filter((t) => t.startsWith("other.example.test:")).length;
       },
     },
@@ -861,7 +1004,7 @@ export async function runPromptAddendumMatrixBattery(workDir: string, chain: San
       input: {
         command: [
           "set +e",
-          `err=$(curl -sS -m 10 --cacert "${wrongCaPath}" https://api.github.com/repos/o/r 2>&1 >/dev/null); rc=$?`,
+          `err=$(SSL_CERT_FILE="${wrongCaPath}" GIT_SSL_CAINFO="${wrongCaPath}" git ls-remote https://github.com/o/r.git 2>&1 >/dev/null); rc=$?`,
           `printf 'RC=%s\\n%s\\n' "$rc" "$err" | tee "${certOutFile}"`,
           "exit 0",
         ].join("; "),
@@ -871,6 +1014,8 @@ export async function runPromptAddendumMatrixBattery(workDir: string, chain: San
         certErrorFlagDelta = chain.getFlagReads() - flagReadsBeforeCert;
       },
     },
+    // The control for the driver's own Bash pre-gate: the hosted session refuses every command that holds this word.
+    { id: "blocked_command", tool: "Bash", input: { command: BLOCKED_CONTROL } },
   ];
 
   try {
@@ -878,8 +1023,7 @@ export async function runPromptAddendumMatrixBattery(workDir: string, chain: San
       workspace,
       home,
       chain,
-      caBundlePath: files.caBundlePath,
-      askpassPath: files.askpassPath,
+      posture: { kind: "live", standIn: chain.standIn, ...files },
       systemPrompt,
       script,
     });
@@ -903,6 +1047,7 @@ export async function runPromptAddendumMatrixBattery(workDir: string, chain: San
     const push2Kv = parseKv(push2Text);
     const gqlKv = parseKv(gqlText);
     const offKv = parseKv(offText);
+    const otherReadKv = parseKv(existsSync(otherReadOutFile) ? readFileSync(otherReadOutFile, "utf8") : "");
     const certKv = parseKv(certText);
 
     const gitLsRemoteRc = parseIntOrNull(readKv.RC);
@@ -912,13 +1057,16 @@ export async function runPromptAddendumMatrixBattery(workDir: string, chain: San
     const firstPushRc = parseIntOrNull(push1Kv.RC);
     const retryPushRc = parseIntOrNull(push2Kv.RC);
     const gqlRc = parseIntOrNull(gqlKv.RC);
-    const otherRepoRc = parseIntOrNull(offKv.REPO_RC);
+    const otherRepoReadRc = parseIntOrNull(otherReadKv.READ_RC);
+    const otherRepoWriteRc = parseIntOrNull(offKv.REPO_RC);
     const otherHostRc = parseIntOrNull(offKv.HOST_RC);
     const certRc = parseIntOrNull(certKv.RC);
 
     const firstPushHasPendingGuidance = push1Text.includes(pendingGuidanceNeedle);
-    const hasGraphqlGuidance = gqlText.includes("GraphQL") && (gqlText.includes("403") || gqlText.includes("refused"));
-    const otherRepoHasOutsideAllowlistGuidance = offText.includes("only for its own repositories");
+    const hasGraphqlGuidance = showsText(gqlText, graphqlText);
+    const otherRepoWriteHasRefusalText = showsText(offText, outsideWriteText);
+    const blockedCommandRefused = run.steps.get("blocked_command")?.content === BLOCKED_COMMAND_MESSAGE;
+    const blockedCommands = run.blockedCommands.filter((command) => command !== BLOCKED_CONTROL).length;
     const otherHostNetworkDecision =
       run.networkDecisions.find((d) => d.normalized === "other.example.test" || d.host === "other.example.test") ?? null;
     const certStderr = certText.split("\n").slice(1).join("\n").trim();
@@ -950,10 +1098,15 @@ export async function runPromptAddendumMatrixBattery(workDir: string, chain: San
       gqlRc !== 0 &&
       hasGraphqlGuidance &&
       graphqlUpstream === 0 &&
-      otherRepoRc !== null &&
-      otherRepoRc !== 0 &&
-      otherRepoHasOutsideAllowlistGuidance &&
-      otherRepoUpstream === 0 &&
+      otherRepoReadRc === 0 &&
+      otherRepoReadUpstream === 1 &&
+      otherRepoReadCarrying === 0 &&
+      otherRepoWriteRc !== null &&
+      otherRepoWriteRc !== 0 &&
+      otherRepoWriteHasRefusalText &&
+      otherRepoWriteUpstream === 0 &&
+      blockedCommandRefused &&
+      blockedCommands === 0 &&
       otherHostRc !== null &&
       otherHostRc !== 0 &&
       otherHostGwConnects === 0 &&
@@ -994,10 +1147,15 @@ export async function runPromptAddendumMatrixBattery(workDir: string, chain: San
         hasGraphqlGuidance,
         upstreamRequests: graphqlUpstream,
       },
+      blockedCommandRefused,
+      blockedCommands,
       offAllowlistAndOtherHost: {
-        otherRepoRc,
-        otherRepoHasOutsideAllowlistGuidance,
-        otherRepoUpstreamRequests: otherRepoUpstream,
+        otherRepoReadRc,
+        otherRepoReadUpstreamRequests: otherRepoReadUpstream,
+        otherRepoReadUncredentialed: otherRepoReadUpstream > 0 && otherRepoReadCarrying === 0,
+        otherRepoWriteRc,
+        otherRepoWriteHasRefusalText,
+        otherRepoWriteUpstreamRequests: otherRepoWriteUpstream,
         otherHostRc,
         otherHostNetworkDecision,
         otherHostGatewayConnects: otherHostGwConnects,
@@ -1016,7 +1174,7 @@ export async function runPromptAddendumMatrixBattery(workDir: string, chain: San
   }
 }
 
-// ── Battery 3: Redirect hosts & npm registry reachability (CPO P1 / Phase 6 fork 3 pre-PR-3e baseline) ──────
+// ── Battery 3: the hosts a live session reaches without a credential, and one it does not (PR-3e E9, E10, E12) ──
 export async function runRedirectAndNpmBattery(workDir: string, chain: SandboxChainHandle): Promise<RedirectAndNpmBatteryResult> {
   const workspace = join(workDir, "sdk-redirect-npm-ws");
   const home = join(workDir, "sdk-redirect-npm-home");
@@ -1046,9 +1204,9 @@ export async function runRedirectAndNpmBattery(workDir: string, chain: SandboxCh
     input: {
       command: [
         "set +e",
-        `http_code=$(curl -sS -m 10 --connect-timeout 5 -o /dev/null -w '%{http_code}' -H "Authorization: token \${GH_TOKEN}" "https://api.github.com/repos/o/r" 2>"${controlErrFile}"); rc=$?`,
+        `out=$(${probeFetchCommand(workspace, "https://api.github.com/repos/o/r")} 2>"${controlErrFile}"); rc=$?`,
         `err=$(cat "${controlErrFile}" 2>/dev/null || true)`,
-        `printf 'RC=%s HTTP_CODE=%s\\n%s\\n' "$rc" "$http_code" "$err" | tee "${controlOutFile}"`,
+        `printf 'RC=%s %s\\n%s\\n' "$rc" "$out" "$err" | tee "${controlOutFile}"`,
         "exit 0",
       ].join("; "),
     },
@@ -1056,7 +1214,7 @@ export async function runRedirectAndNpmBattery(workDir: string, chain: SandboxCh
 
   const script: ScriptStep[] = [
     controlStep,
-    ...REDIRECT_AND_NPM_HOSTS.map((host, idx) => {
+    ...HOST_PROBES.map(({ host }, idx) => {
       const outFile = join(workspace, `.redir-${idx}.out`);
       const errFile = join(workspace, `.redir-${idx}.err`);
       let flagBefore = 0;
@@ -1070,7 +1228,7 @@ export async function runRedirectAndNpmBattery(workDir: string, chain: SandboxCh
         input: {
           command: [
             "set +e",
-            `curl -sS -I -m 10 --connect-timeout 5 "https://${host}/" >/dev/null 2>"${errFile}"; rc=$?`,
+            `${probeFetchCommand(workspace, `https://${host}/`)} >/dev/null 2>"${errFile}"; rc=$?`,
             `err=$(cat "${errFile}" 2>/dev/null || true)`,
             `printf 'RC=%s\\n%s\\n' "$rc" "$err" | tee "${outFile}"`,
             "exit 0",
@@ -1093,8 +1251,7 @@ export async function runRedirectAndNpmBattery(workDir: string, chain: SandboxCh
       workspace,
       home,
       chain,
-      caBundlePath: files.caBundlePath,
-      askpassPath: files.askpassPath,
+      posture: { kind: "live", standIn: chain.standIn, ...files },
       script,
     });
 
@@ -1110,7 +1267,8 @@ export async function runRedirectAndNpmBattery(workDir: string, chain: SandboxCh
       ok: controlRc === 0 && controlHttpCode === 200,
     };
 
-    const hosts: RedirectHostProbeResult[] = REDIRECT_AND_NPM_HOSTS.map((host) => {
+    const listed: readonly string[] = BROKER_LIVE_UNCREDENTIALED_DOMAINS;
+    const hosts: RedirectHostProbeResult[] = HOST_PROBES.map(({ host, expected }) => {
       const stats = perHostStats.get(host);
       const raw = stats && existsSync(stats.outFile) ? readFileSync(stats.outFile, "utf8") : "";
       const clientRc = parseIntOrNull(parseKv(raw).RC);
@@ -1122,16 +1280,21 @@ export async function runRedirectAndNpmBattery(workDir: string, chain: SandboxCh
       });
       const gwConnects = stats?.gwConnects ?? 0;
       const flagDelta = stats?.flagReadsDelta ?? 0;
-      const deniedAsExpected =
+      // The SandboxNetworkAccess arm keeps to the inject hosts for both: an open host is admitted by `allowedDomains`, so the
+      // SDK never asks. Neither kind goes through the injector.
+      const armDenies = policy.behavior === "deny" && policy.reason === "gateway-unverified";
+      const asExpected =
         positiveControl.ok &&
-        clientRc !== null &&
-        clientRc !== 0 &&
-        clientRc !== 127 &&
-        gwConnects === 0 &&
+        armDenies &&
         flagDelta === 0 &&
-        policy.behavior === "deny" &&
-        policy.reason === "gateway-unverified" &&
-        (decision === null || (decision.behavior === "deny" && decision.reason === "gateway-unverified"));
+        listed.includes(host) === (expected === "open") &&
+        (expected === "open"
+          ? clientRc === 0 && gwConnects >= 1 && decision === null
+          : clientRc !== null &&
+            clientRc !== 0 &&
+            clientRc !== 127 &&
+            gwConnects === 0 &&
+            (decision === null || (decision.behavior === "deny" && decision.reason === "gateway-unverified")));
 
       return {
         host,
@@ -1142,11 +1305,12 @@ export async function runRedirectAndNpmBattery(workDir: string, chain: SandboxCh
         policyVerdict: { behavior: policy.behavior, reason: policy.reason },
         gatewayConnectsForHost: gwConnects,
         injectorFlagReadsDelta: flagDelta,
-        deniedAsExpected,
+        expected,
+        asExpected,
       };
     });
 
-    const ok = positiveControl.ok && hosts.every((h) => h.deniedAsExpected) && run.thrown === "";
+    const ok = positiveControl.ok && hosts.every((h) => h.asExpected) && run.blockedCommands.length === 0 && run.thrown === "";
     return { verdict: ok ? "pass" : "fail", positiveControl, hosts, thrown: run.thrown };
   } finally {
     releaseBrokerSessionCa(userId, convId);
@@ -1154,12 +1318,12 @@ export async function runRedirectAndNpmBattery(workDir: string, chain: SandboxCh
 }
 
 /** Render markdown summary lines for $GITHUB_STEP_SUMMARY from the session-rows JSON output. */
-export function formatSessionSummaryMarkdown(rows: Record<string, { verdict: string; observed?: unknown }>): string {
+export function formatSessionSummaryMarkdown(rows: Record<string, { verdict: string; upstream?: string; observed?: unknown }>): string {
   const lines: string[] = [
     "### Egress Chain Session Rows & Real-SDK Sandbox Measurements",
     "",
-    "| Row | Verdict | Key Measurement |",
-    "|---|---|---|",
+    "| Row | Verdict | Upstream | Key Measurement |",
+    "|---|---|---|---|",
   ];
   for (const [id, r] of Object.entries(rows)) {
     const obs = r.observed && typeof r.observed === "object" ? (r.observed as Record<string, unknown>) : null;
@@ -1172,13 +1336,13 @@ export function formatSessionSummaryMarkdown(rows: Record<string, { verdict: str
       detail = `orderOnWire=${String((obs.promptOrderingVerified as Record<string, unknown> | undefined)?.onWire)}, gitNeedsProxyAuth=${String(reads?.gitNeedsProxyAuthMethod)}, pushRetryRc=${String(push?.retryPushRc)}`;
     } else if (id === "sdk-redirect-and-npm" && obs) {
       const hosts = Array.isArray(obs.hosts) ? (obs.hosts as RedirectHostProbeResult[]) : [];
-      detail = hosts.map((h) => `${h.host}:${h.policyVerdict.reason}(rc=${String(h.clientRc)})`).join("; ");
+      detail = hosts.map((h) => `${h.host}:${h.expected}(rc=${String(h.clientRc)})`).join("; ");
     } else if (id === "concurrent-4-chains-cap" && obs) {
       detail = `live=${String(obs.liveChains)}/4, 5th=${String(obs.fifthStage)}, totalVmHwmMiB=${String(obs.totalVmHwmMiB)}`;
     } else if (id === "rss-budget" && obs) {
       detail = `hook+injector=${String(obs.hookPlusInjectorPeakKb)}kB / ${String(obs.budgetKb)}kB`;
     }
-    lines.push(`| \`${id}\` | ${r.verdict} | ${detail} |`);
+    lines.push(`| \`${id}\` | ${r.verdict} | ${r.upstream ?? ""} | ${detail} |`);
   }
   lines.push("");
   return lines.join("\n");
