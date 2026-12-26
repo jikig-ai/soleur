@@ -42,3 +42,10 @@ run_health_dir: .soleur/runs/feat-one-shot-12158-arm-token-revoke-20261226T08005
 - constraint: Until the blocks are gone nobody runs doppler configs tokens revoke or gh secret delete.
 - constraint: git-data-cutover and workspaces-luks-cutover stay held by the bastion epic session.
 - constraint: Technical questions go to the CTO agent, not to me.
+- ci-is-the-gate: shall we rely on CI given the machine is contended?
+
+## Local affected run, 2026-12-26
+
+- Stopped on the answered question above, with 93 of 405 selected suites started. It is not a pass.
+- One suite was red: `tests/scripts/scratch-residue`, one child test stopped at its time limit (rc 124) on a host at load 75 to 135. This branch does not touch it. CI decides it on the ready run.
+- Still owed before ready: the pre-ready guards, the token sweep, the ratchet lane, and the infra suites green in CI on the head that is readied.
