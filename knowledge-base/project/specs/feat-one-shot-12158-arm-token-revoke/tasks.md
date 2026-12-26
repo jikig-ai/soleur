@@ -3,15 +3,15 @@
 Plan: `knowledge-base/project/plans/2026-12-26-chore-inngest-arm-token-revoke-plan.md`. File numbers are the plan's. Export `PU_TIERB=0` for every local suite.
 
 ## 1. Red first
-- [ ] 1.1 File 9: `need`, `ARM` exemption, `arm-key-elsewhere`, rows m7, m38, m61 and m62, floors 125 and 115, comments. Suite red with the blocks present.
-- [ ] 1.2 File 10: expect `resource declaration: 0`. Suite red.
-- [ ] 1.3 File 8: two `INTENDED_DESTROYS` entries, `REPO_SCOPED_PRIV`, row 2j out, row g4-15 in, changelog lines.
+- [x] 1.1 File 9: `need`, `ARM` exemption, `arm-key-elsewhere`, rows m7, m38, m61 and m62, floors 125 and 115, comments. Suite red with the blocks present.
+- [x] 1.2 File 10: expect `resource declaration: 0`. Suite red.
+- [x] 1.3 File 8: two `INTENDED_DESTROYS` entries, `REPO_SCOPED_PRIV`, row 2j out, row g4-15 in, changelog lines.
 
 ## 2. Delete
-- [ ] 2.1 File 1: delete the two blocks, rewrite the comments, move `THE 403 PRECEDENT`.
-- [ ] 2.2 Files 2 to 7: comments only.
-- [ ] 2.3 Files 11 and 12: comments only.
-- [ ] 2.4 `terraform fmt -check`; the three suites green at 973/383, 125/115/19 and 39.
+- [x] 2.1 File 1: delete the two blocks, rewrite the comments, move `THE 403 PRECEDENT`.
+- [x] 2.2 Files 2 to 7: comments only.
+- [x] 2.3 Files 11 and 12: comments only.
+- [x] 2.4 `terraform fmt -check`; the three suites green at 973/383, 125/115/19 and 39.
 - [ ] 2.5 Guard 2 rows 4 and 5 by hand; keep the output for the PR.
 
 ## 3. Records

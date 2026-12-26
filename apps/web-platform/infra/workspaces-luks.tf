@@ -793,8 +793,8 @@ resource "terraform_data" "workspaces_boot_unlock_install" {
 
 # #6649 — publish the boot token to a repo-level GitHub Actions secret so the cutover/verify
 # workflows can deliver it host-side (the ONLY credential that reads prd_workspaces_luks; web-1's
-# baked DOPPLER_TOKEN is prd-root-scoped and cannot). Mirrors github_actions_secret.doppler_token_inngest_arm
-# (inngest-arm-write-token.tf) exactly: a repo secret, no lifecycle.ignore_changes — a `-replace`
+# baked DOPPLER_TOKEN is prd-root-scoped and cannot). Mirrors github_actions_secret.doppler_token_web_arm
+# (web-arm-write-token.tf) exactly: a repo secret, no lifecycle.ignore_changes — a `-replace`
 # rotation of the token propagates the new key here in the same apply.
 #
 # This reclassifies the token from operator-applied-host-token to CI-PUBLISHED token, so

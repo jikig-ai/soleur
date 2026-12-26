@@ -14,8 +14,8 @@
 # is scoped to a config, not to a key, so this token can read every secret in soleur-inngest/prd
 # (INNGEST_REDIS_LUKS_KEY, INNGEST_TLS_KEY, INNGEST_SIGNING_KEY, INNGEST_EVENT_KEY and the rest). Since the
 # merge apply of PR 2 of #12158 destroyed the repo secret (run 51562837430, 2026-12-24), a workflow on a
-# pushed branch can no longer resolve it by name. One branch-reachable path to it remains: this resource's `.key` (and four
-# sibling tokens on the same config) sits in web-platform/terraform.tfstate, which the Tier-A state credentials in soleur/prd_terraform can read from a
+# pushed branch can no longer resolve it by name. One branch-reachable path to it remains: this resource's `.key` (and the three
+# sibling tokens this root declares on the same config) sits in web-platform/terraform.tfstate, which the Tier-A state credentials in soleur/prd_terraform can read from a
 # pull-request job (ADR-241: Tier A is branch-reachable, and its residual R2 records that this state is
 # Tier-A readable; ADR-320 is the rule that stops new Terraform-minted secrets landing there; eviction
 # tracked in #14331).
@@ -32,7 +32,7 @@
 # accepted until #14331 closes). No expires_at, like the sibling tokens: an expiry would become a silent
 # fail-closed outage of the preflight.
 #
-# By-reference project/config (not the soleur-inngest / prd string literals), as inngest_arm_write: this
+# By-reference project/config (not the soleur-inngest / prd string literals), as `inngest_cutover_write`: this
 # builds the dependency edge onto doppler_project.inngest and doppler_environment.inngest_prd. Both carry
 # prevent_destroy = true, so a teardown of either first needs a reviewed lift of that guard. Several other
 # per-merge targets name the same two parents (`grep -n 'doppler_project.inngest' *.tf`), so a teardown first

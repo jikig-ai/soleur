@@ -834,7 +834,7 @@ check("G1b: every Tier-B job declares an `environment:` key (AC2b; a Tier-B job 
 # state write against the privileged bucket (G1h), a loader call carrying a
 # `doppler-token-legacy` fallback (the first G1j `''`-arm clause), and an unconditional
 # step-level or job-level reference to the repo-scoped privileged names DOPPLER_TOKEN_WRITE /
-# DOPPLER_TOKEN_GIT_DATA_ROOT / DOPPLER_TOKEN_INNGEST_ARM (the sibling clauses). The bad arms
+# DOPPLER_TOKEN_GIT_DATA_ROOT (the sibling clauses). The bad arms
 # this row collects are the NON-EMPTY
 # result literals outside the set — comparison operands have already been stripped by
 # env_arms. G1h and G6a keep `all(a in TIER_B_ENVIRONMENTS)` with NO `''` exemption —
@@ -988,14 +988,15 @@ check("G1g: no workflow or composite action step reads a tier_b_names entry from
 G1J_USES = re.compile(r"^[ \t]*-?[ \t]*uses:[ \t]*\./\.github/actions/infra-credentials/?[ \t]*(?:#.*)?$", re.M)
 # (#9755 review, fix round 2) REPO-scoped privileged names resolve on EVERY dispatch —
 # including the unbound `|| ''` one that binds no environment, where ENV-scoped secrets are
-# unreachable but these three are not. The name set: DOPPLER_TOKEN_WRITE and
-# DOPPLER_TOKEN_GIT_DATA_ROOT, plus DOPPLER_TOKEN_INNGEST_ARM — a third repo-scoped read/write
-# Doppler token (github_actions_secret, inngest-arm-write-token.tf). DOPPLER_TOKEN_INNGEST_FLIP_READ stays in the set
+# unreachable but these are not. The name set: DOPPLER_TOKEN_WRITE and
+# DOPPLER_TOKEN_GIT_DATA_ROOT. DOPPLER_TOKEN_INNGEST_ARM left the set with #14722 (#12158), which removes that repo
+# secret from config; A12-arm-token (test-cf-account-migration-scope.sh) refuses the name in any workflow.
+# DOPPLER_TOKEN_INNGEST_FLIP_READ stays in the set
 # as a RE-ADD GUARD: #12158 PR 2 retires that repo secret (its one consumer reads the Tier-B copy; the secret is gone
 # once PR 2's merge apply has logged the destroy), and a workflow that reads it again must meet this rule. Case-insensitive: the
 # secrets context resolves `secrets.doppler_token_write` as happily as the canonical spelling.
 REPO_SCOPED_PRIV = re.compile(
-    r"(?<![A-Za-z0-9_])(?:DOPPLER_TOKEN_WRITE|DOPPLER_TOKEN_GIT_DATA_ROOT|DOPPLER_TOKEN_INNGEST_ARM|DOPPLER_TOKEN_INNGEST_FLIP_READ)(?![A-Za-z0-9_])",
+    r"(?<![A-Za-z0-9_])(?:DOPPLER_TOKEN_WRITE|DOPPLER_TOKEN_GIT_DATA_ROOT|DOPPLER_TOKEN_INNGEST_FLIP_READ)(?![A-Za-z0-9_])",
     re.I)
 g1j_jobs, g1j_bad = [], []
 for j in jobs:
@@ -1673,6 +1674,8 @@ INTENDED_DESTROYS = {
         "doppler_secret.ghcr_read_token": "#8714 ADR-096 5.4",
         "doppler_service_token.ghcr_minter": "#8714 ADR-096 5.4",
         "doppler_secret.ghcr_minter_doppler_token": "#8714 ADR-096 5.4",
+        "doppler_service_token.inngest_arm_write": "#12158 revoke PR",
+        "github_actions_secret.doppler_token_inngest_arm": "#12158 revoke PR",
     },
 }
 # RETIRED, STATE-ABSENT. A resource block deleted because its resource was already gone: a count-gated throwaway
@@ -5600,14 +5603,6 @@ if mutate g1-2i-empty-arm-lowercase-secret "$MUTDIR/tree/.github/workflows/tierb
   fixcensus "$MUTDIR" "$T/mut/g1-2i.tsv" ""
   mutant_red g1-2i-empty-arm-lowercase-secret wf_row "$T/mut/g1-2i.tsv" "G1j:"
 fi
-# Row 2j — DOPPLER_TOKEN_INNGEST_ARM is the third repo-scoped read/write Doppler token
-# (github_actions_secret, inngest-arm-write-token.tf): it belongs to the same ban set, and a
-# name set that forgot it would read this job green.
-MUTDIR="$(fixcopy g1-2j)"; assert_fixture_dir "$MUTDIR"
-if mutate g1-2j-empty-arm-inngest-arm-token "$MUTDIR/tree/.github/workflows/tierb-conditional.yml" 4 '/- run: echo done/a\      - name: Privileged noop\n        env:\n          X: ${{ secrets.DOPPLER_TOKEN_INNGEST_ARM }}\n        run: echo x'; then
-  fixcensus "$MUTDIR" "$T/mut/g1-2j.tsv" ""
-  mutant_red g1-2j-empty-arm-inngest-arm-token wf_row "$T/mut/g1-2j.tsv" "G1j:"
-fi
 # Row 2k — DOPPLER_TOKEN_INNGEST_FLIP_READ stays in the same ban set as a re-add guard (#12158 PR 2 retired the
 # repo secret): a job on an unbound `|| ''` dispatch that reads the name again must red.
 MUTDIR="$(fixcopy g1-2k)"; assert_fixture_dir "$MUTDIR"
@@ -6438,6 +6433,14 @@ cp "$T/ipt.py" "$T/ipt-g4-12.py" || { printf 'FAIL SETUP: g4-12 checker copy\n' 
 if mutate g4-12-live-store-in-allowance "$T/ipt-g4-12.py" 1 's/^(        )("hcloud_server\.inngest_backstop_wipe": ".*)$/\1"hcloud_volume.inngest_redis_luks": "x",\n\1\2/'; then
   python3 "$T/ipt-g4-12.py" "$MUTDIR/tree/.github" "$MUTDIR/tree" "" "$MUTDIR/base" > "$T/mut/g4-12.tsv" 2> "$T/mut/g4-12.tsv.err"
   mutant_red g4-12-live-store-in-allowance wf_row "$T/mut/g4-12.tsv" "G4f:"
+fi
+# Row 15 — a PROTECTED address placed in INTENDED_DESTROYS trips G4f too (#12158, TDR-2): rows 10 and 12 drive only the
+# other dict. The edit is anchored on the dict's opening line, so it lands whatever entries the dict holds.
+MUTDIR="$(fixcopy g4-15)"; assert_fixture_dir "$MUTDIR"
+cp "$T/ipt.py" "$T/ipt-g4-15.py" || { printf 'FAIL SETUP: g4-15 checker copy\n' >&2; exit 1; }
+if mutate g4-15-protected-in-intended-destroys "$T/ipt-g4-15.py" 1 '/^INTENDED_DESTROYS = \{$/{n;s/$/\n        "doppler_project.inngest": "x",/}'; then
+  python3 "$T/ipt-g4-15.py" "$MUTDIR/tree/.github" "$MUTDIR/tree" "" "$MUTDIR/base" > "$T/mut/g4-15.tsv" 2> "$T/mut/g4-15.tsv.err"
+  mutant_red g4-15-protected-in-intended-destroys wf_row "$T/mut/g4-15.tsv" "G4f:"
 fi
 # Rows 13 and 14 — the two other spellings ANY_TARGET reads on a plan step: the space form `-target ADDR` and `-replace=ADDR`.
 # Row 9 drives only `-target=`; dropping either alternative from the regex left the suite green.
@@ -9472,6 +9475,8 @@ fi
 #   retired fold-based spelling check missed), g8b-mistyped-loader-input, g8b-declared-inputs-read-empty. Measured: 379 ran.
 # 379 -> 380 (2026-12-23, #12158 PR 2 review): g7e-cross-project-reference-broad (a Doppler reference to the Tier-B carrier).
 # 380 -> 383 (2026-12-24, #14426 G6c3 retired-key widening): +3 landings (g6c3-retired-tf, g6c3-retired-tfjson, g6c3-retired-comment-pass).
+# 383 -> 383 (2026-12-26, #12158 revoke PR): -1 g1-2j-empty-arm-inngest-arm-token (its name left REPO_SCOPED_PRIV), +1
+#   g4-15-protected-in-intended-destroys. Measured: 383 ran.
 MUTANT_FLOOR=383
 if [ "$MUTANTS_RUN" -lt "$MUTANT_FLOOR" ]; then
   printf 'FAIL MUTANT FLOOR: only %s mutants executed, floor is %s — a matrix row did not land or was deleted.\n' "$MUTANTS_RUN" "$MUTANT_FLOOR" >&2
@@ -9598,6 +9603,7 @@ _ran=$((passes + fails))
 #   mutants. Measured: 965 ran.
 # 965 -> 967 (2026-12-23, #12158 PR 2 review): 1 landing + 1 RED verdict for g7e-cross-project-reference-broad.
 # 967 -> 973 (2026-12-24, #14426 G6c3 retired-key widening): +3 landings + 2 RED verdicts + 1 must-PASS verdict = +6.
+# 973 -> 973 (2026-12-26, #12158 revoke PR): -2 (landing + verdict of g1-2j), +2 (landing + verdict of g4-15). Measured: 973 ran.
 FLOOR=973
 if [ "$_ran" -lt "$FLOOR" ]; then
   printf 'FAIL ANTI-VACUITY: only %s assertions ran, floor is %s — cases were deleted or the suite exited early.\n' "$_ran" "$FLOOR" >&2
