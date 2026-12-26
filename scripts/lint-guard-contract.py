@@ -42,15 +42,19 @@ when the deliverable includes a guard, and that judgement is the plan author's
 
 Two modes. A placeholder in any field fails in both: a word from `PLACEHOLDERS`,
 `TBD`/`TBC`/`TODO`/`FIXME` with or without text after it, or the template's
-`<...>`. Three checks run only when paths are passed (deepen-plan 4.11), because
-the no-argument sweep in `scripts/test-all.sh` must accept older plans: a missing
-`**Threat model.**`, no recognised guard entry at all, and more
+`<...>`, wrapped or not. A field's value runs to the next bold label, so text
+under an empty label is its value. Three checks run only when paths are passed
+(deepen-plan 4.11), because the no-argument sweep in `scripts/test-all.sh` must
+accept older plans: a missing `**Threat model.**`, no recognised guard entry at
+all, and more
 `**Assembly.**` or `**Mutation matrix**` lines than entries (an entry whose
 heading is not `### Guard` folds into the one before it). So pass only plans
 whose deliverable includes a guard.
 
-Not seen: a placeholder worded another way, a stray code fence inside the
-section, a folded entry with neither label, and an edit made after deepen-plan.
+Not seen (tracked in #14771): a placeholder worded another way, a stray code fence
+inside the section, a folded entry with neither label in its plain form, a
+placeholder under a misspelled label in the sweep, and an edit made after
+deepen-plan.
 Whether the stated model fits the guard is a reader's call.
 
 Exit codes: 0 PASS, 1 one or more FAIL, 2 argument/IO error.
@@ -87,47 +91,33 @@ MIN_MUTATION_ROWS = 3
 
 PLACEHOLDERS = {
     "tbd", "tbc", "todo", "fixme", "wip", "xxx", "n/a", "na", "none",
-    "placeholder", "<placeholder>", "-", "...", "?", "see above", "see below",
+    "placeholder", "<placeholder>", "?", "see above", "see below",
     "pending",
 }
 ANGLE_PLACEHOLDER_RE = re.compile(r"^<[^>]+>[\s.,;:!?]*$")
 UNDECIDED_RE = re.compile(r"^(?:tbd|tbc|todo|fixme)\b", re.IGNORECASE)
 # What an author leaves between the bold label and the value: `**Name** — value`.
 LEADING_SEPARATORS = " \t:.-\u2013\u2014"
+PLACEHOLDER_HINT = "a value cannot be empty, be only '<...>', or start with TBD, TBC, TODO or FIXME"
 
 
 def is_placeholder(text: str) -> bool:
     """True when a field's value carries no information.
 
-    Judged on the FIRST meaningful line, not the whole concatenation: an author
-    who writes `**Assembly.** TBD` followed by any prose sentence otherwise
-    defeats the check, because the joined value stops matching a placeholder
-    token.
+    Judged on the FIRST line that says anything, not the whole concatenation: an
+    author who writes `**Assembly.** TBD` followed by any prose sentence otherwise
+    defeats the check. The joined value is read only for a `<...>` that wraps.
     """
-    lines = [l.strip() for l in text.splitlines()]
-    meaningful = [l for l in lines if l]
-    if not meaningful:
+    stripped = (l.strip().lstrip(LEADING_SEPARATORS).strip("*_`").strip() for l in text.splitlines())
+    values = [v for v in stripped if v]
+    if not values:
         return True
-    first = meaningful[0].strip("*_`").strip().rstrip(".").lower()
-    if first in PLACEHOLDERS or ANGLE_PLACEHOLDER_RE.match(meaningful[0]):
-        return True
-    if is_placeholder_variant(meaningful):  # MUT:variant
-        return True  # MUT:variant
-    return False
-
-
-def is_placeholder_variant(meaningful: list[str]) -> bool:
-    """The same question once the separators before the value are gone. A line
-    that holds only separators says nothing, so the next line is judged."""
-    for line in meaningful:
-        value = line.lstrip(LEADING_SEPARATORS).strip("*_`").strip()
-        if value:
-            return (
-                value.rstrip(".").lower() in PLACEHOLDERS
-                or UNDECIDED_RE.match(value) is not None
-                or ANGLE_PLACEHOLDER_RE.match(value) is not None
-            )
-    return True
+    return (
+        values[0].rstrip(".").lower() in PLACEHOLDERS
+        or ANGLE_PLACEHOLDER_RE.match(values[0]) is not None
+        or UNDECIDED_RE.match(values[0]) is not None  # MUT:variant
+        or ANGLE_PLACEHOLDER_RE.match(" ".join(values)) is not None  # MUT:wrapped
+    )
 
 
 def count_labels(lines: list[str], fenced: list[bool], name: str) -> int:
@@ -297,7 +287,7 @@ def check_file(path: Path, rel: str, failures: list[str], explicit: bool) -> int
             if prop is None:
                 failures.append(f"{where}: missing '**Property.**' field")
             if prop is not None and is_placeholder(prop):
-                failures.append(f"{where}: '**Property.**' is a placeholder")
+                failures.append(f"{where}: '**Property.**' is a placeholder ({PLACEHOLDER_HINT})")
 
             assembly = field_span(entry_lines, "Assembly")
             if assembly is None:  # MUT:assembly
@@ -308,7 +298,7 @@ def check_file(path: Path, rel: str, failures: list[str], explicit: bool) -> int
             if assembly is not None and is_placeholder(assembly):  # MUT:placeholder
                 failures.append(  # MUT:placeholder
                     f"{where}: '**Assembly.**' is a placeholder — members drift, "  # MUT:placeholder
-                    f"assembly is structural"  # MUT:placeholder
+                    f"assembly is structural ({PLACEHOLDER_HINT})"  # MUT:placeholder
                 )  # MUT:placeholder
 
             threat = field_span(entry_lines, "Threat model")
@@ -318,7 +308,7 @@ def check_file(path: Path, rel: str, failures: list[str], explicit: bool) -> int
                     f"any placeholder: "  # MUT:threat
                     f"'**Threat model.** accidental drift' or "  # MUT:threat
                     f"'**Threat model.** deliberate evasion', then any "  # MUT:threat
-                    f"residuals you accept, by name"  # MUT:threat
+                    f"residuals you accept, by name ({PLACEHOLDER_HINT})"  # MUT:threat
                 )  # MUT:threat
 
             rows = count_matrix_rows(entry_lines)
@@ -333,9 +323,10 @@ def check_file(path: Path, rel: str, failures: list[str], explicit: bool) -> int
             labels = count_labels(lines, fenced, name)
             if total_entries and labels > total_entries:  # MUT:labels
                 failures.append(  # MUT:labels
-                    f"{rel}: {labels} '**{name}.**' fields but {total_entries} "  # MUT:labels
+                    f"{rel}: {labels} '**{name}.**' lines in the file but {total_entries} "  # MUT:labels
                     f"recognised guard entries — head every entry "  # MUT:labels
-                    f"'### Guard <n> — <name>' and give it each field once"  # MUT:labels
+                    f"'### Guard <n> — <name>' and give it each field once; "  # MUT:labels
+                    f"reword such a line that belongs to no entry"  # MUT:labels
                 )  # MUT:labels
 
     return total_entries

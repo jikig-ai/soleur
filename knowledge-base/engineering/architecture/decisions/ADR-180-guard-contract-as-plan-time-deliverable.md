@@ -157,6 +157,6 @@ Assembly or matrix fields than entries. The no-argument sweep in `scripts/test-a
 cannot turn main red for a plan written before them. The lint does not judge whether the stated model fits;
 deepen-plan 4.11 Step 4 does.
 
-A residual needs no ruling when the model is accidental drift and only deliberate evasion reaches it. Any other
-residual needs a recorded CTO or operator ruling, a narrowed Property and a linked issue. The review skill's
-structural-enumeration seat grades by the same rule.
+A residual needs no ruling when the model is accidental drift, that model fits the guard, and only deliberate evasion
+reaches it. Any other residual needs a recorded CTO or operator ruling, a narrowed Property and a linked issue. The
+review skill's structural-enumeration seat grades by the same rule.

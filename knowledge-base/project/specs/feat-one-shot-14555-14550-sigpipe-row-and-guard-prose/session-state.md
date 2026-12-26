@@ -60,6 +60,32 @@ dedup: 48 raw -> 25 unique (26 numbered findings from eight seats, plus the 22 m
 | S-1 | recorder-as-one-regex | simplicity | not taken: the present lines are the ones the 60-run jitter test and the 3000-record churn test measured |
 | SEC-3 | skip-line-reaches-other-infra-pr | security | none: checked at the merge step |
 
+## Fix round 1 (26909778e0..26034423bc, 10 seats, 0 P1)
+
+class=anchor-not-bare-token round=2 class-fix=landed run-time-binding=yes (sandbox at the round 2 tree: a clean start value for `sig`, a clean mask for `unknown`, the old recorder, and an unshielded call with or without a reworded error text each turn the intended static row red) feeders=none
+class=silent-parser-accept round=2 class-fix=landed run-time-binding=yes (TS-38 red before the change; MB-13 deletes the check) feeders=lint-guard-contract.test.sh; the sweep in test-all.sh (1,095 plans with a contract, no verdict changed)
+
+dedup: 37 raw (36 new findings from nine seats, plus GH-1 from the panel) -> 16 unique. All fixes go in the round 2 commits unless the row says otherwise.
+
+| raw finding | canonical defect key | reporting seat(s) | fix |
+|---|---|---|---|
+| ARCH-4, AN-6, FR1-PAT-1, CQ-5, SEC-7 | evasion-hole-without-ruling-passes-plan | architecture, agent-native, pattern, code-quality, security | plan item 6, deepen-plan Step 4 |
+| SEC-5 | mislabelled-model-escapes-p1 | security | review line, ADR-180 |
+| AN-5, SEC-6 | wrapped-template-placeholder-passes | agent-native, security | lint (`MUT:wrapped`), TS-38, MB-13 |
+| CQ-4, ARCH-5, S-1 | residuals-not-in-ruling-row | code-quality, architecture, structural | row T3, plan, issue 14771 |
+| TD-3, F1-3 | lint-clauses-without-rows | test-design, simplicity | TS-30.6 to TS-30.15, TS-33b, TS-35b, TS-39 |
+| F1-1 | two-placeholder-paths | simplicity | lint, one function |
+| F1-2, AN-7, FR1-PAT-2, CQ-6, SEC-9, TD-4, S-4 | todo-sentence-refused | seven seats | kept as ruled in T3 (a); the message now says it |
+| F1-4, AN-8, FR1-PAT-5, S-5 | label-count-is-file-wide | simplicity, agent-native, pattern, structural | kept as ruled in T3 (b); the message now says it |
+| SEC-10 | folded-entry-with-label-suffix | security | residual named; a prefix match would refuse one existing plan |
+| S-2 (map row 1.33) | text-under-empty-label | structural | defined as the value in the lint docstring and the plan |
+| SEC-8, S-3 | static-bastion-rows-loose | security, structural | bastion, both rows |
+| FR1-PAT-4, CQ-8 | ci-without-catalog-blames-truncation | pattern, code-quality | bastion |
+| ARCH-6, FR1-PAT-3 | reject-list-incomplete | architecture, pattern | plan 2.12 |
+| CQ-7 | matrix-row-5-false | code-quality | plan |
+| GH-1 | comment-without-source | git-history | bastion |
+| GH-4, GH-5 | dropped-wording | git-history | plan item 6, review line |
+
 ## Operator Constraints
 
 - constraint: prepare and verify only (issue 14503): no terraform apply, no plan against real state, no Hetzner resources, no Doppler secret reads without the explicit per-command go of the operator.
