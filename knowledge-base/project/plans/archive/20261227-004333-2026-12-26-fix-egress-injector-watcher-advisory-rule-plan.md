@@ -439,7 +439,7 @@ discoverability_test:
 
 **Status:** reviewed
 **Assessment:** The CTO agent ruled three details the binding rulings left open (2026-12-26). They are recorded
-in `knowledge-base/project/specs/feat-one-shot-14436-iron-proxy-repin/decision-challenges.md`:
+in `knowledge-base/project/specs/archive/20261227-004333-feat-one-shot-14436-iron-proxy-repin/decision-challenges.md`:
 
 1. A scan row is in the binary only when its type is `go-module` and every location is the binary's path.
 2. Unknown severity is the literal word or a missing value. Any other string fails the severity sum.
@@ -560,5 +560,5 @@ python3 scripts/lint-cve-safe-status.py
 ## References
 
 - Issue #14436; related #13946, #11637; draft PR #14769
-- `knowledge-base/project/specs/feat-one-shot-14436-iron-proxy-repin/decision-challenges.md`
+- `knowledge-base/project/specs/archive/20261227-004333-feat-one-shot-14436-iron-proxy-repin/decision-challenges.md`
 - `knowledge-base/engineering/architecture/decisions/ADR-325-egress-credential-injection-is-a-property-of-the-hop.md`

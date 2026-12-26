@@ -13,7 +13,7 @@ run_health_dir: .soleur/runs/feat-one-shot-14436-iron-proxy-repin-20261226T20511
 
 ## Plan Phase
 
-- Plan file: knowledge-base/project/plans/2026-12-26-fix-egress-injector-watcher-advisory-rule-plan.md
+- Plan file: knowledge-base/project/plans/archive/20261227-004333-2026-12-26-fix-egress-injector-watcher-advisory-rule-plan.md
 - Status: complete (plan and deepen-plan, 2026-12-26)
 - Errors: none
 - Decisions:

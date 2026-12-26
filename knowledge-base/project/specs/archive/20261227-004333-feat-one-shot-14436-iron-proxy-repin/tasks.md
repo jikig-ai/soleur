@@ -1,6 +1,6 @@
 # Tasks: correct the injector watcher's advisory rule and scan report
 
-Plan: `knowledge-base/project/plans/2026-12-26-fix-egress-injector-watcher-advisory-rule-plan.md`
+Plan: `knowledge-base/project/plans/archive/20261227-004333-2026-12-26-fix-egress-injector-watcher-advisory-rule-plan.md`
 Issue: Ref #14436 (stays open). PR: #14769.
 
 Scope is three files. The pin, the mirror, the Dockerfile, the fetch script and `apps/web-platform/` are not
