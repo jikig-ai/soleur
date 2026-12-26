@@ -210,7 +210,7 @@ describe("the hint after a git command that failed on the read-only directory", 
     fs.mkdirSync(admin);
     execFileSync("mkfifo", [path.join(admin, "gitdir")], { env: gitFixtureEnv(base) });
     const met = path.join(base, "reader-waited");
-    const writer = spawn("sh", ["-c", 'sleep 2; : > "$1"; : > "$2"', "sh", path.join(admin, "gitdir"), met], { stdio: "ignore", detached: true });
+    const writer = spawn("sh", ["-c", 'sleep 2; : > "$1"; : > "$2"', "sh", path.join(admin, "gitdir"), met], { env: gitFixtureEnv(base), stdio: "ignore", detached: true });
     try {
       expect((await hint("PostToolUseFailure", lock().replace("feat-a", "piped-admin")))?.additionalContext).toContain("worktree-manager.sh");
       expect(fs.existsSync(met)).toBe(false);
