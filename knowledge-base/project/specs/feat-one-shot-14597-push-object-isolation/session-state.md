@@ -111,10 +111,24 @@ Escalated panel on `12194697a4` (16 of 16 seats, range `a34941b71d..12194697a4`)
 | ESC-S1 | `push-branch.ts` is not in the check for a removal in the server process | general-purpose (structural) | `9cc242221f` |
 | GH-P3-2 | the "too early" commit may fail for any cause | git-history-analyzer | `9cc242221f` |
 | SIMP-23, SIMP-24 (the sentence) | a constant behind a call; a wrong sentence about the time limit | code-simplicity-reviewer | `9cc242221f` |
-| OBS-15, OBS-16, ARCH-13, ARCH-14, ARCH-15, PERF-14 | seven sentences of the records | observability-coverage-reviewer, architecture-strategist, performance-oracle | the records commit after it |
+| OBS-15, OBS-16, ARCH-13, ARCH-14, ARCH-15, PERF-14 | seven sentences of the records | observability-coverage-reviewer, architecture-strategist, performance-oracle | `e242ba813f` |
 | GH-P3-3 | `a57ce22685` changed a tool label, the name pattern of set-aside runs and one export without saying so | git-history-analyzer | recorded here |
 | GH-P3-1 | four texts say no rule about another approval | git-history-analyzer | not taken: "Trying again will not help. Tell the user to contact support." is their one instruction (T63), and a second sentence would contradict it |
 | SIMP-22 | the flag beside the text, not in its row | code-simplicity-reviewer | not taken: the table test already fails when the two differ |
 | SIMP-24 | drop the last look of a removal | code-simplicity-reviewer | not taken: T64 rules it |
 
 Each new test was seen to fail with its property removed. Class ledger: `class=a remedy that was not followed word for word round=4 class-fix=landed run-time-binding=yes - the text is compared whole, and four tests on real git run its steps, one of them for a branch that is already on GitHub`.
+
+Second escalated panel on `e242ba813f` (16 of 16 seats, range `a34941b71d..e242ba813f`): 1 P1, 0 P2, the rest P3. Then: `fix-round-cap: capped escalations=2 cap=2 source=tally shas=dd38c6c443,57c8091ab8 post_cap=0`, so the fix of the P1 gets one verification seat, and the P3 that it does not close are filed.
+
+| raw finding | canonical defect key | reporting seat(s) | fix commit |
+|---|---|---|---|
+| DI-12 (P1) | the remedy removes the last copy of content that GitHub never had | data-integrity-guardian | `f90b1fcf25` |
+| DI-13, DI-14, UI-13, UI-14, AN-18, AN-19, SIMP-25, ESC2-S2 | the remedy moves commits: needless rewrites, open edits in conflict, `--abort`, a fetch that repairs nothing | data-integrity-guardian, user-impact-reviewer, agent-native-reviewer, code-simplicity-reviewer, general-purpose (structural) | `f90b1fcf25` (no commit is moved any more, and `git fsck` checks the fetch) |
+| TD-23, CQ-21, SIMP-26, GH2-3 | the text is compared as a part of the message; comments claim too much | test-design-reviewer, code-quality-analyst, code-simplicity-reviewer, git-history-analyzer | `f90b1fcf25` |
+| ARCH-16, PERF-15, CQ-19 | ADR (f): "more than two" should be "more than three" | architecture-strategist, performance-oracle, code-quality-analyst | #14751 |
+| ARCH-17, GH2-2 | a started push at a shutdown: a comment, the plan and one ADR sentence | architecture-strategist, git-history-analyzer | #14751 |
+| CQ-20, OBS-17, ESC2-S3 | ADR (h): `setup_failed` for a launcher holds for the two checks only | code-quality-analyst, observability-coverage-reviewer, general-purpose (structural) | #14751 |
+| GH2-1, ESC2-S1 | exit 1 of a launcher in the completeness check | git-history-analyzer, general-purpose (structural) | #14751 |
+
+Class ledger: `class=a remedy that was not followed word for word round=5 class-fix=landed run-time-binding=yes - the text no longer changes the workspace: after a fetch that repairs the store the approved commit is complete, and six tests on real git run the two commands`.
