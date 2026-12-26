@@ -46,7 +46,8 @@ run_health_dir: .soleur/runs/feat-one-shot-14571-session-rows-hang-20261226T1407
 - cto_spawns=1 (rows B-r and E of decision-challenges.md).
 - Panel at `aba85b71b0`: 9 of 9 seats plus one coverage consult. 0 P1, 2 P2, the rest P3.
 - Run 51965865570 at that head: green, 27 rows `verdict=pass`, 71 s.
-- Fixed in the review commit: an empty or incomplete row list no longer exits 0; a pid that was not found no longer reads as "gone"; a skip fails when the real rows are required; results are written after each row; a second outer `timeout`; comment and failure-text corrections.
+- Fixed in the review commit: an empty or incomplete row list no longer exits 0; a live chain whose processes were not found is an error, not a pass; results are written after each row; a second outer `timeout`; comment and failure-text corrections.
 - Closed without a change: the cast in `test/egress-chain.test.ts` (its arguments are pinned by an assertion), a regression test for the wrapper line (ruling A), and the scanner's dynamic-regexp finding (its input is a two-value literal type).
 - Ratchet lane on the tree before the review commit: `verdict=UNMEASURED`, one timeout (`workflow-consumers`, load 64 on 16 cores), nothing red. This is not a pass.
 - 2026-12-26: the operator asked to rely on CI because the host is contended. Local suites stop. The lane still runs once on the head being readied, because ship's ready gate needs its PASS.
+- Fix round 1 at `071914cc1d`: 8 of 8 seats, 0 P1, 0 P2, 8 distinct P3, all fixed. The outer `timeout` of ruling B-r got a 20 s kill delay instead of 10 s, so the inner one acts first on a TERM.

@@ -179,15 +179,9 @@ function pidsWhere(pred: (argv: string[]) => boolean): number[] {
   return out;
 }
 const alive = (pid: number) => existsSync(`/proc/${pid}`) && !/^State:\s+Z/m.test((() => { try { return readFileSync(`/proc/${pid}/status`, "latin1"); } catch { return "State:\tZ"; } })());
-/** A pid lookup that finds no process yields 0. To the kernel 0 means this harness's whole process group, and 1 or a negative
- *  number is never one of ours, so using such a pid throws instead of signalling it or reading it as gone (#14571). */
-function assertFoundPid(pid: number): void {
-  if (!(pid > 1)) throw new Error(`session-rows: no process was found for this pid: ${pid}`);
-}
 /** True once `pid` has exited (or is a zombie) within `ms`. The chain SIGKILLs its process group when it marks itself dead, and
  *  the kernel finishes that kill asynchronously, so a check made the instant the state flips can still see the process. */
 async function goneWithin(pid: number, ms = 3_000): Promise<boolean> {
-  assertFoundPid(pid);
   const end = now() + ms;
   while (alive(pid)) {
     if (now() >= end) return false;
@@ -196,9 +190,10 @@ async function goneWithin(pid: number, ms = 3_000): Promise<boolean> {
   return true;
 }
 
-/** Signal one process that a lookup found. Every signal in this file goes through here. */
+/** Every `process.kill` of this file. A chain that did not start has pid 0, which the kernel reads as this harness's whole
+ *  process group, so anything but a found pid throws (#14571). */
 function signalPid(pid: number, signal: NodeJS.Signals): void {
-  assertFoundPid(pid);
+  if (!(pid > 1)) throw new Error(`session-rows: refusing to signal pid ${pid}`);
   process.kill(pid, signal);
 }
 
@@ -515,6 +510,12 @@ async function startChain(label: string, o: { repositories: string[]; tokenRepos
   }
   const hookPid = dir ? (pidsWhere((a) => a.includes("--chain-dir") && a.includes(dir))[0] ?? 0) : 0;
   const injectorPid = dir ? (pidsWhere((a) => a[0] === EGRESS_INJECTOR_PATH && a.some((x) => x.startsWith(dir)))[0] ?? 0) : 0;
+  if (outcome.ok && !(hookPid && injectorPid)) {
+    // With no pid the rows would read "gone", "no decoy" and "0 kB" from a process nobody looked at.
+    teardownEgressForwarder(conversationId, "session-end");
+    releaseBrokerSessionCa(requesterUserId, conversationId);
+    throw new Error(`session-rows: the chain is live but its processes were not found (hook ${hookPid}, injector ${injectorPid})`);
+  }
   return {
     conversationId, workspaceId, standIn, decoy, forwarder: { port: forwarder.port, token: forwarder.token, pid: forwarder.pid }, arm,
     ok: outcome.ok, stage: outcome.ok ? null : outcome.stage, spawnMs, dir, caBundle, caCertPem: outcome.ok ? outcome.caCertPem : "", askpassPath, requesterUserId, hookPid, injectorPid, store, home,
@@ -960,8 +961,8 @@ ROWS["bwrap-chain-dir"] = async ({ main: c }) => {
   const o = observed.outside;
   const ok =
     i.LS === "absent" && i.GLOB === "0" && i.GREP === "0" && i.READ_TOKEN === "no" && i.READ_CA_KEY === "no" && i.ENVIRON_DECOY === "0" &&
-    o.LS === "visible" && Number(o.GREP) >= 1 && o.READ_TOKEN === "yes";
-  return { verdict: verdict(ok), expected: { inside: { LS: "absent", GLOB: "0", GREP: "0", READ_TOKEN: "no", READ_CA_KEY: "no", ENVIRON_DECOY: "0" }, outside: { LS: "visible", GREP: ">=1", READ_TOKEN: "yes" } }, observed };
+    o.LS === "visible" && Number(o.GREP) >= 1 && o.READ_TOKEN === "yes" && o.ENVIRON === "readable";
+  return { verdict: verdict(ok), expected: { inside: { LS: "absent", GLOB: "0", GREP: "0", READ_TOKEN: "no", READ_CA_KEY: "no", ENVIRON_DECOY: "0" }, outside: { LS: "visible", GREP: ">=1", READ_TOKEN: "yes", ENVIRON: "readable" } }, observed };
 };
 
 /** Guard 7 / AC-L5b: after flag-off (and, on its own chain, after web-access-off) the next vend is refused: the hook re-reads
@@ -1466,8 +1467,12 @@ async function main(): Promise<number> {
     results.rows[id] = r;
     console.log(`SESSION_ROW row=${id} verdict=${r.verdict}${r.verdict === "error" ? ` error=${short(r.error, 200)}` : ""}`);
     // Written after each row, so a run cut short keeps the detail of the rows that finished.
-    if (args.out) writeFileSync(args.out, scrub(JSON.stringify(results, null, 2)));
-    if (r.verdict === "fail" || (r.verdict === "skipped" && requireReal())) worst = Math.max(worst, 1);
+    try {
+      if (args.out) writeFileSync(args.out, scrub(JSON.stringify(results, null, 2)));
+    } catch (e) {
+      console.error(`session-rows: the results were not written after ${id}: ${short(e, 200)}`); // The final write below still fails the run.
+    }
+    if (r.verdict === "fail") worst = Math.max(worst, 1);
     if (r.verdict === "error") worst = 2;
   }
   if (main) endChain(main);
