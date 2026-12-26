@@ -18,6 +18,7 @@ import { routerCredentialVerifier } from "@/server/egress-chain/protocol";
 const PROTO_PATH = join(__dirname, "../../../server/egress-adapters/iron-proxy/transform.proto");
 const SERVICE = loadTransformService(readFileSync(PROTO_PATH, "utf8"));
 const ROUTER = "Basic cm91dGVyOnN5bnRoZXNpemVk";
+const STAND_IN = "soleur-stand-in-synthesized";
 
 const inner = (): TransformRequestRequest => ({
   context: { sni: "api.github.com", tunnel: { target: "api.github.com:443" } },
@@ -41,6 +42,7 @@ function service(over: Partial<HookServiceState> = {}, decide: () => Promise<Bro
         return decide();
       },
     },
+    credentialStandIn: STAND_IN,
     routerVerifier: Buffer.from(routerCredentialVerifier(ROUTER), "hex"),
     dead: false,
     ...over,
@@ -59,7 +61,7 @@ describe("Q1: the reply guard (only CONTINUE or REJECT is ever encoded)", () => 
     ["null", null],
   ])("%s -> REJECT internal and fault{op: reply-guard}, through the encoder", (_n, res) => {
     const faults: string[] = [];
-    const guarded = guardRequestReply(res as TransformRequestResponse, inner(), (op) => faults.push(op));
+    const guarded = guardRequestReply(res as TransformRequestResponse, inner(), "request", (op) => faults.push(op));
     const wire = onWire(guarded);
     expect(wire.action).toBe(TransformAction.TRANSFORM_ACTION_REJECT);
     expect(isInternalReject(wire)).toBe(true);
@@ -73,11 +75,46 @@ describe("Q1: the reply guard (only CONTINUE or REJECT is ever encoded)", () => 
 
   it("must-PASS: CONTINUE and REJECT pass unchanged, with no fault", () => {
     const faults: string[] = [];
-    const cont = { action: TransformAction.TRANSFORM_ACTION_CONTINUE } as TransformRequestResponse;
+    const cont: TransformRequestResponse = { action: TransformAction.TRANSFORM_ACTION_CONTINUE, modified_request: { headers: { Accept: { values: ["*/*"] } } } };
     const rej = { action: TransformAction.TRANSFORM_ACTION_REJECT, response: { status_code: 403 } } as TransformRequestResponse;
-    expect(guardRequestReply(cont, inner(), (op) => faults.push(op))).toBe(cont);
-    expect(guardRequestReply(rej, inner(), (op) => faults.push(op))).toBe(rej);
+    expect(guardRequestReply(cont, inner(), "request", (op) => faults.push(op))).toBe(cont);
+    expect(guardRequestReply(rej, inner(), "request", (op) => faults.push(op))).toBe(rej);
     expect(faults).toEqual([]);
+  });
+
+  // PR-3e (CTO E7): iron-proxy forwards the request it holds when there is no `modified_request`, and that request's headers
+  // when the modified map is empty. Either would forward what the hook did not write.
+  it.each([
+    ["no modified_request", {}],
+    ["a modified_request with no header map", { modified_request: {} }],
+    ["an empty header map", { modified_request: { headers: {} } }],
+    ["header keys with no value", { modified_request: { headers: { Accept: { values: [] }, Host: {} } } }],
+  ])("a CONTINUE for a request with %s -> REJECT internal and fault{op: reply-guard}", (_n, extra) => {
+    const faults: string[] = [];
+    const res = guardRequestReply({ action: TransformAction.TRANSFORM_ACTION_CONTINUE, ...extra }, inner(), "request", (op) => faults.push(op));
+    expect(isInternalReject(res)).toBe(true);
+    expect(faults).toEqual(["reply-guard"]);
+  });
+
+  it("only the CONNECT the gate admitted may CONTINUE bare: a message that calls itself CONNECT is held to the same rule", () => {
+    const bare: TransformRequestResponse = { action: TransformAction.TRANSFORM_ACTION_CONTINUE };
+    const faults: string[] = [];
+    expect(guardRequestReply(bare, connect(), "admitted-connect", (op) => faults.push(op))).toBe(bare);
+    expect(faults).toEqual([]);
+    expect(guardRequestReply(bare, connect(), "request", (op) => faults.push(op)).action).toBe(TransformAction.TRANSFORM_ACTION_REJECT);
+    expect(faults).toEqual(["reply-guard"]);
+  });
+
+  it("the stand-in the service writes is the hook state's", async () => {
+    const { svc } = service();
+    const res = await svc.transformRequest(inner());
+    expect(res.modified_request?.headers).toEqual({ "User-Agent": { values: ["gh"] }, Authorization: { values: [`token ${STAND_IN}`] } });
+  });
+
+  it("no stand-in in the hook state -> every request is refused, with no decide() call", async () => {
+    const { svc, calls } = service({ credentialStandIn: null });
+    expect(isInternalReject(await svc.transformRequest(inner()))).toBe(true);
+    expect(calls.decide).toBe(0);
   });
 
   it("the response leg: anything but CONTINUE or REJECT becomes REJECT", () => {

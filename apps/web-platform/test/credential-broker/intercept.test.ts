@@ -12,9 +12,11 @@ import type { LiveApproval } from "@/server/approval/service";
 import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import {
   createInterceptor,
+  GITHUB_HOST,
   internalReply,
   isGithubInjectHost,
   normalizeHost,
+  repositoryCaseTarget,
   VEND_BODY_CAP_BYTES,
   type InterceptDeps,
   type InterceptedRequest,
@@ -86,6 +88,12 @@ describe("what an adapter imports from intercept.ts (F83)", () => {
     expect(normalizeHost("API.GITHUB.COM:443")).toEqual({ kind: "inject", host: "api.github.com" });
     expect(isGithubInjectHost("github.com")).toBe(true);
     expect(VEND_BODY_CAP_BYTES).toBe(3 * 1024 * 1024);
+  });
+
+  // PR-3e (CTO E6, E7): what an adapter needs to write the stand-in and the target of an `inject`.
+  it("re-exports the git host's name and the one allowed spelling change of a target", () => {
+    expect(GITHUB_HOST).toBe("github.com");
+    expect(repositoryCaseTarget("api.github.com", "/repos/Acme/Widgets/pulls?A=B")).toBe("/repos/acme/widgets/pulls?A=B");
   });
 
   it("internalReply renders `internal` as the core renders every reply: JSON on the API hosts, text elsewhere", () => {
@@ -195,6 +203,7 @@ describe("decide() never rejects", () => {
       requesterUserId: "33333333-3333-4333-8333-333333333333",
     },
     repositories: ["acme/widgets"],
+    repositoryIds: [4242],
   };
   const request = (body: InterceptedRequest["body"]): InterceptedRequest => ({
     method: "GET",
@@ -321,7 +330,7 @@ const BINDING = {
   conversationId: "22222222-2222-4222-8222-222222222222",
   requesterUserId: "33333333-3333-4333-8333-333333333333",
 };
-const SESSION = { binding: BINDING, repositories: ["acme/widgets"] };
+const SESSION = { binding: BINDING, repositories: ["acme/widgets"], repositoryIds: [4242] };
 const CAPS = { connect: false, sni: false, duplicateHeaders: false };
 const KEY = Buffer.alloc(32, 1);
 

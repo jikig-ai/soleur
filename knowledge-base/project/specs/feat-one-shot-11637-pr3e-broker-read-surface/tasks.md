@@ -16,12 +16,12 @@ Plan: `knowledge-base/project/plans/2026-12-26-feat-credential-broker-pr3e-read-
 
 ## 2. Token by stand-in, bounded by path (E5 to E7, N7 to N9)
 
-- [ ] 2.1 Test models: secrets stage in `harness-iron-proxy.ts`, `standInAtUpstream` and target comparison in `world.ts`, `path-match.ts` with a self-test
-- [ ] 2.2 `protocol.ts` schema: stand-in and `repositoryIds`
-- [ ] 2.3 `secretsPathRules`, the single `replace` entry, the empty-path throw
-- [ ] 2.4 `repositoryCaseTarget`
-- [ ] 2.5 `handler.ts`, `hook-service.ts`, `main.ts`: always send `modified_request`; reply guard
-- [ ] 2.6 Contract text; `memory-peak-container.mjs`
+- [x] 2.1 Test models: secrets stage in `harness-iron-proxy.ts`, `standInAtUpstream` and target comparison in `world.ts`, `path-match.ts` with a self-test
+- [x] 2.2 `protocol.ts` schema: stand-in and `repositoryIds`
+- [x] 2.3 `secretsPathRules`, the single `replace` entry, the empty-path throw
+- [x] 2.4 `repositoryCaseTarget`
+- [x] 2.5 `handler.ts`, `hook-service.ts`, `main.ts`: always send `modified_request`; reply guard
+- [x] 2.6 Contract text; `memory-peak-container.mjs`
 - [ ] 2.7 Throwaway probe on a newer official release if #14436 has not landed (K4)
 - [ ] 2.8 Guard 1 session rows, green on the current pin (needs #14744); Phase 7 waits for them
 

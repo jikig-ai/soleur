@@ -14,7 +14,7 @@ const SUBKEY = Buffer.alloc(32, 9);
 const HANDSHAKE: Extract<DispatcherMessage, { type: "handshake" }> = {
   v,
   type: "handshake",
-  session: { binding: { sessionId: U(1), workspaceId: U(2), conversationId: U(3), requesterUserId: U(4) }, repositories: ["acme/widgets"] },
+  session: { binding: { sessionId: U(1), workspaceId: U(2), conversationId: U(3), requesterUserId: U(4) }, repositories: ["acme/widgets"], repositoryIds: [4242], credentialStandIn: "soleur-stand-in-synthesized" },
   subkey: SUBKEY.toString("base64"),
   routerVerifier: "c".repeat(64),
 };

@@ -13,10 +13,12 @@
  *   could not read the whole body. It reads at most `VEND_BODY_CAP_BYTES + 1` bytes; `complete: true` promises the bytes are
  *   the entire body.
  * - **Adapter obligation 2 - `body()` is memoized and its bytes are the forwarded bytes (F98).** Every call returns the same
- *   bytes, and the carrier forwards exactly those bytes upstream, never a re-read of the client stream.
+ *   bytes, and the carrier forwards exactly those bytes upstream, never a re-read of the client stream. The request-target is
+ *   forwarded exactly too, except that on `inject` the carrier may forward `repositoryCaseTarget` of it (PR-3e, CTO E6).
  * - **Adapter obligation 3 - the credential is attached only on `inject`, only to an inject host, only in the `Authorization`
  *   header (F95).** Any other verdict, a passthrough included, forwards with no credential; nothing else in the request (another
- *   header, the request-target, the body) is ever substituted.
+ *   header, the request-target, the body) is ever substituted. A carrier that substitutes a placeholder writes the placeholder
+ *   itself, from its own session state, in place of whatever the client sent there (PR-3e, CTO E7).
  * - **Adapter obligation 4 - `stripHeaders` is removed.** On `inject` the carrier removes every request header whose name,
  *   lowercased with `_` read as `-` and trimmed, is in `stripHeaders`, before it forwards.
  */
@@ -63,6 +65,8 @@ export interface InterceptSession {
   binding: VendBinding;
   /** Lowercase `owner/repo`, from `sessionRepoScope` (F89). */
   repositories: readonly string[];
+  /** GitHub's numeric ids of those repositories, from the mint's reply (PR-3e, CTO E8, N7): page 2 of a list names the id. */
+  repositoryIds: readonly number[];
   /** The non-secret placeholder a substituting carrier injects against (F95). Refused anywhere but the one `Authorization` header. */
   credentialStandIn?: string;
 }

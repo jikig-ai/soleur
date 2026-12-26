@@ -378,7 +378,7 @@ export function classifyRequest(input: ClassifyInput, repositories: readonly str
         outcome: "write",
         class: "rest",
         repository,
-        // CTO R5: the path as matched, owner and repo segments lowercased; the forwarded request-target is untouched.
+        // CTO R5: the path as matched, owner and repo segments lowercased.
         fields: { method: input.method, repository, path: match.path, query: "", body_sha256 },
         bodyBytes: input.body.length,
       };

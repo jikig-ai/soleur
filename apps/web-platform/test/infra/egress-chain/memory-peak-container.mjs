@@ -228,8 +228,13 @@ function renderInjectorConfig(o) {
   const q = (s) => JSON.stringify(String(s));
   const qList = (xs) => `[${xs.map((x) => q(x)).join(", ")}]`;
   const f = (name) => q(join(o.dir, name));
-  const rules = (hosts) => hosts.map((h) => `            - host: ${q(h)}\n              methods: ${qList(SECRET_METHODS)}`).join("\n");
-  const source = `        - source:\n            type: file\n            path: ${f("github-token")}\n`;
+  // The one repository of the handshake below, as server/egress-chain.ts's secretsPathRules renders it.
+  const git = ["/o/r", "/o/r.git"].flatMap((r) => [`${r}/info/refs`, `${r}/git-upload-pack`, `${r}/git-receive-pack`]);
+  const rules = [
+    ["api.github.com", SECRET_METHODS, ["/repos/o/r/*"]],
+    ["codeload.github.com", ["GET", "HEAD"], ["/o/r/*"]],
+    ["github.com", ["GET", "POST"], git],
+  ];
   return [
     "dns:",
     "  enabled: false",
@@ -266,8 +271,14 @@ function renderInjectorConfig(o) {
     "  - name: secrets",
     "    config:",
     "      secrets:",
-    `${source}          inject:\n            header: "Authorization"\n            formatter: 'Basic {{ base64 "x-access-token:" .Value }}'\n          rules:\n${rules(["github.com"])}`,
-    `${source}          inject:\n            header: "Authorization"\n            formatter: "token {{ .Value }}"\n          rules:\n${rules(["api.github.com", "uploads.github.com", "codeload.github.com"])}`,
+    "        - source:",
+    "            type: file",
+    `            path: ${f("github-token")}`,
+    "          replace:",
+    `            proxy_value: ${q(o.credentialStandIn)}`,
+    '            match_headers: ["Authorization"]',
+    "          rules:",
+    ...rules.flatMap(([host, methods, paths]) => [`            - host: ${q(host)}`, `              methods: ${qList(methods)}`, `              paths: ${qList(paths)}`]),
     "log:",
     '  level: "info"',
     "",
@@ -503,7 +514,7 @@ async function spawnRealChain(index, infra) {
     writeSecret("github-token", decoy);
     writeSecret(
       "injector.yaml",
-      renderInjectorConfig({ dir: chainDir, tunnelPort, httpPort, httpsPort, metricsPort, forwarderPort: fwdPort, upstreamCredential }),
+      renderInjectorConfig({ dir: chainDir, tunnelPort, httpPort, httpsPort, metricsPort, forwarderPort: fwdPort, upstreamCredential, credentialStandIn: standIn }),
     );
 
     // 3. Spawn baked hook bundle through prlimit --core=0
@@ -567,6 +578,7 @@ async function spawnRealChain(index, infra) {
         session: {
           binding: { sessionId, workspaceId, conversationId, requesterUserId },
           repositories: ["o/r"],
+          repositoryIds: [1],
           credentialStandIn: standIn,
         },
         subkey: subkey.toString("base64"),

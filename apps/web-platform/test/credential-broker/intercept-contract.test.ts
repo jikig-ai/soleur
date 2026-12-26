@@ -64,6 +64,7 @@ describe("contract shapes (type tests)", () => {
     expectTypeOf<keyof InterceptedRequest>().toEqualTypeOf<"method" | "host" | "connectTarget" | "sni" | "requestTarget" | "headers" | "body">();
     expectTypeOf<InterceptSession["binding"]>().toEqualTypeOf<VendBinding>();
     expectTypeOf<InterceptSession["repositories"]>().toEqualTypeOf<readonly string[]>();
+    expectTypeOf<InterceptSession["repositoryIds"]>().toEqualTypeOf<readonly number[]>();
     expectTypeOf<InterceptSession["credentialStandIn"]>().toEqualTypeOf<string | undefined>();
   });
 

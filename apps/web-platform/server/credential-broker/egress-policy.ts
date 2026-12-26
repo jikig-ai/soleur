@@ -278,8 +278,8 @@ export type PolicyMatch =
   | { route: Exclude<PolicyRoute, "rest-write"> | "unmatched" | "cross-repository"; repository: string }
   /**
    * `path`: the request path with ONLY its owner and repo segments lowercased (review of #13848, quality P2-b, CTO R5). It is
-   * what the write is matched against and what its action hashes, so a mixed-case `gh` path hashes as the lowercase one. It is
-   * never forwarded: the carrier forwards the request-target exactly as sent.
+   * what the write is matched against and what its action hashes, so a mixed-case `gh` path hashes as the lowercase one. On
+   * `inject` a carrier may forward this spelling (`repositoryCaseTarget`).
    */
   | { route: "rest-write"; repository: string; path: string };
 
@@ -296,6 +296,20 @@ function isCrossRepositoryCompare(rest: readonly string[]): boolean {
 function repositoryCasePath(host: GithubInjectHost, segments: readonly string[]): string {
   const at = REPO_PREFIX[host].length;
   return `/${segments.map((seg, i) => (i === at || i === at + 1 ? seg.toLowerCase() : seg)).join("/")}`;
+}
+
+/**
+ * The request-target a carrier may forward on `inject` in place of the sent one (PR-3e, CTO E6): the owner and repo segments
+ * lowercased, every other byte as sent. GitHub answers both spellings alike, and one spelling lets a carrier's path rules,
+ * which compare case-sensitively, match every own-repository request. A target that names no repository is returned as sent.
+ *
+ * @param host - the bound inject host, which decides where the owner and repo segments sit
+ * @param requestTarget - the origin-form request-target, as sent
+ */
+export function repositoryCaseTarget(host: GithubInjectHost, requestTarget: string): string {
+  const target = parseRequestTarget(requestTarget);
+  if (target === null || resolveRepository(host, target.segments) === null) return requestTarget;
+  return repositoryCasePath(host, target.segments) + requestTarget.slice(target.path.length);
 }
 
 export function matchPolicy(host: GithubInjectHost, method: string, target: RequestTarget): PolicyMatch {

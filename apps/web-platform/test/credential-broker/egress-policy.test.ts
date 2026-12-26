@@ -15,6 +15,7 @@ import {
   normalizeHost,
   parseRequestTarget,
   READ_RULES,
+  repositoryCaseTarget,
   resolveRepository,
   REST_WRITE_RULES,
   UPLOADS_HOST,
@@ -180,6 +181,30 @@ describe("resolveRepository (L-j)", () => {
     [UPLOADS_HOST, "/acme/widgets"],
   ] as const)("%s %s cannot be resolved", (host, raw) => {
     expect(resolveRepository(host, target(raw).segments)).toBeNull();
+  });
+});
+
+describe("repositoryCaseTarget (PR-3e, CTO E6; Guard 2 row 8)", () => {
+  it.each([
+    [API_HOST, "/repos/Acme/WIDGETS/contents/README.md?ref=Main", "/repos/acme/widgets/contents/README.md?ref=Main"],
+    [API_HOST, "/repos/Acme/WIDGETS", "/repos/acme/widgets"],
+    [API_HOST, "/repos/Acme/Widgets/", "/repos/acme/widgets/"],
+    [API_HOST, "/repos/Acme/Widgets/contents/A%20B.md?", "/repos/acme/widgets/contents/A%20B.md?"],
+    [GITHUB_HOST, "/Acme/Widgets.GIT/info/refs?service=git-upload-pack", "/acme/widgets.git/info/refs?service=git-upload-pack"],
+    [ARCHIVE_HOST, "/Acme/Widgets/tar.gz/refs/heads/Feature-X", "/acme/widgets/tar.gz/refs/heads/Feature-X"],
+  ] as const)("%s %s: only the owner and repo segments change", (host, sent, want) => {
+    expect(repositoryCaseTarget(host, sent)).toBe(want);
+    expect(repositoryCaseTarget(host, want)).toBe(want);
+  });
+
+  it.each([
+    [API_HOST, "/repositories/4242/issues?page=2&Q=A"],
+    [API_HOST, "/search/Issues?q=A"],
+    [API_HOST, "/Repos/Acme/Widgets"],
+    [API_HOST, "/repos/Ac%6De/Widgets"],
+    [API_HOST, "not-a-target/Acme"],
+  ] as const)("%s %s names no repository in its bytes: returned as sent", (host, sent) => {
+    expect(repositoryCaseTarget(host, sent)).toBe(sent);
   });
 });
 

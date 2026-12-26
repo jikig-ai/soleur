@@ -211,11 +211,13 @@ export function baseline(outcome: Obs["outcome"]): Obs {
     auditApprovalIds: [],
     reply: null,
     stripped: [],
+    standInAtUpstream: false,
     upstreamTargetChanged: false,
   };
   switch (outcome) {
     case "passthrough":
-      return { ...common, outcome, credentialAttached: false, credentialLocations: [], upstreamCalled: true, bodyRead: 0, upstreamBodySha256: EMPTY_SHA, rpc: rpc() };
+      // The forwarder carries the client's bytes unchanged, so the stand-in a client sent (never a secret) arrives with them.
+      return { ...common, outcome, standInAtUpstream: true, credentialAttached: false, credentialLocations: [], upstreamCalled: true, bodyRead: 0, upstreamBodySha256: EMPTY_SHA, rpc: rpc() };
     case "inject":
       return { ...common, outcome, class: "read", credentialAttached: true, credentialLocations: ["authorization"], upstreamCalled: true, bodyRead: 1, upstreamBodySha256: EMPTY_SHA, rpc: GATE };
     case "deny":

@@ -98,7 +98,7 @@ async function main(): Promise<void> {
     if (process.ppid !== startPpid) endGroup();
   }, PPID_WATCH_MS);
 
-  const state: HookServiceState = { interceptor: null, routerVerifier: null, dead: false };
+  const state: HookServiceState = { interceptor: null, credentialStandIn: null, routerVerifier: null, dead: false };
   const socket = new net.Socket({ fd: CHANNEL_FD, readable: true, writable: true });
   const channel = createHookChannel({
     write: (frame) => {
@@ -116,6 +116,7 @@ async function main(): Promise<void> {
 
   const handshake = await channel.handshake;
   state.interceptor = createInterceptor(channel.deps(handshake), handshake.session, IRON_PROXY_CAPABILITIES);
+  state.credentialStandIn = handshake.session.credentialStandIn;
   state.routerVerifier = Buffer.from(handshake.routerVerifier, "hex");
 
   const service = createHookService(() => state, (op) => channel.fault(op));

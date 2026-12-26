@@ -32,6 +32,7 @@ import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import type { BrokerFlag } from "@/server/credential-broker/flag";
 import {
   normalizeHost,
+  repositoryCaseTarget,
   type BrokerReply,
   type BrokerVerdict,
   type CarrierCapabilities,
@@ -63,6 +64,8 @@ export const OTHER_CONVERSATION_ID = "55555555-5555-4555-8555-555555555555";
 /** The world's clock at the start of every row. */
 export const WORLD_START = Date.parse("2026-12-09T10:00:00Z");
 export const DEFAULT_REPOSITORIES = ["acme/widgets"] as const;
+/** GitHub's id of the session's first repository; the next ones follow it. */
+export const OWN_REPOSITORY_ID = 4242;
 
 /** The n-th approval row the store creates (seeds first, in order; then creates). 1-based. */
 export const approvalId = (n: number): string => `aaaaaaaa-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -253,7 +256,12 @@ export interface HarnessObservation {
   reply: ObservedReply | null;
   /** Request header names (lowercase, `_` as `-`) the client sent that the upstream did not receive. Sorted. */
   stripped: string[];
-  /** The upstream received another request-target than the client sent (CTO R5: the core never rewrites it). */
+  /** The session's stand-in reached the fake upstream, plain or inside a Basic value (PR-3e, plan M4). */
+  standInAtUpstream: boolean;
+  /**
+   * The upstream received a request-target the contract does not allow: the sent one, or on `inject` its
+   * `repositoryCaseTarget` (PR-3e, CTO E6).
+   */
   upstreamTargetChanged: boolean;
 }
 
@@ -375,17 +383,23 @@ interface UpstreamRecord {
   sha: string;
   headerKeys: Set<string>;
   target: string;
+  standIn: boolean;
 }
+
+/** Whether `v` holds `needle`, plain or in the base64 of a Basic value (the form github.com takes a token in). */
+const holds = (v: string, needle: string): boolean => v.includes(needle) || (/^basic /i.test(v) && Buffer.from(v.slice(6), "base64").toString("latin1").includes(needle));
 
 /** The fake upstream: records where the decoy arrived and what body arrived, for the request in progress. */
 export function fakeUpstream(req: ForwardedRequest): void {
   const rec = current();
   if (rec.upstream !== null) throw new Error("conformance: the upstream was called twice for one request");
   const locations = new Set<string>();
-  for (const [n, v] of req.headers) if (v.includes(DECOY) || n.includes(DECOY)) locations.add(n.trim().toLowerCase());
+  for (const [n, v] of req.headers) if (holds(v, DECOY) || n.includes(DECOY)) locations.add(n.trim().toLowerCase());
   if (req.requestTarget.includes(DECOY)) locations.add("request-target");
-  if (Buffer.from(req.body).toString("latin1").includes(DECOY)) locations.add("body");
-  rec.upstream = { locations: [...locations].sort(), sha: sha256Hex(req.body), headerKeys: new Set(req.headers.map(([n]) => headerKey(n))), target: req.requestTarget };
+  const body = Buffer.from(req.body).toString("latin1");
+  if (body.includes(DECOY)) locations.add("body");
+  const standIn = [...req.headers.flat(), req.requestTarget, body].some((v) => holds(v, STAND_IN));
+  rec.upstream = { locations: [...locations].sort(), sha: sha256Hex(req.body), headerKeys: new Set(req.headers.map(([n]) => headerKey(n))), target: req.requestTarget, standIn };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -477,6 +491,7 @@ class WorldImpl implements World {
     this.session = {
       binding,
       repositories: [...(spec.repositories ?? DEFAULT_REPOSITORIES)],
+      repositoryIds: (spec.repositories ?? DEFAULT_REPOSITORIES).map((_, i) => OWN_REPOSITORY_ID + i),
       ...(spec.standIn === false
         ? {}
         : { credentialStandIn: spec.standIn === "non-ascii" ? NON_ASCII_STAND_IN : spec.standIn === "non-string" ? (NON_STRING_STAND_IN as unknown as string) : STAND_IN }),
@@ -847,6 +862,8 @@ function observe(req: RequestSpec, r: CarrierResult, rec: RequestRecord): Harnes
   if (ids.has(undefined) || ids.size > 1) throw new Error(`conformance: one request's ${rec.audits.length} audit lines carry request_ids ${JSON.stringify([...ids])}`);
   const up = rec.upstream;
   const sent = new Set(req.headers.map(([n]) => headerKey(n)));
+  const bound = normalizeHost(req.host);
+  const allowed = r.outcome === "inject" && bound.kind === "inject" ? [req.requestTarget, repositoryCaseTarget(bound.host, req.requestTarget)] : [req.requestTarget];
   return {
     outcome: r.outcome,
     reason: r.reason,
@@ -866,6 +883,7 @@ function observe(req: RequestSpec, r: CarrierResult, rec: RequestRecord): Harnes
     auditApprovalIds: [...rec.auditApprovalIds],
     reply: r.reply === null ? null : observedReply(r.reply),
     stripped: up === null ? [] : [...sent].filter((k) => !up.headerKeys.has(k)).sort(),
-    upstreamTargetChanged: up !== null && up.target !== req.requestTarget,
+    standInAtUpstream: up?.standIn ?? false,
+    upstreamTargetChanged: up !== null && !allowed.includes(up.target),
   };
 }

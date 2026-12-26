@@ -72,6 +72,8 @@ describe("GITHUB_INJECT_HOSTS", () => {
         metricsPort: 40004,
         forwarderPort: 40005,
         upstreamCredential: "testupstreamcredential123456",
+        repositories: ["acme/widgets"],
+        credentialStandIn: "soleur-stand-in-synthesized",
       }),
     ) as { transforms: RenderedTransform[] };
     const allowlistDomains = rendered.transforms.find((t) => t.name === "allowlist")?.config.domains ?? [];
@@ -79,7 +81,8 @@ describe("GITHUB_INJECT_HOSTS", () => {
       s.rules.map((r) => r.host),
     );
     expect(agrees(allowlistDomains)).toBe(true);
-    expect(agrees(secretHosts)).toBe(true);
+    // PR-3e (CTO E5): the credential attaches only where the core has a route, and it has none on the uploads host.
+    expect(agrees([...secretHosts, "uploads.github.com"])).toBe(true);
   });
 
   it("order does not matter for set equality; a missing, extra, duplicate or differing host fails", () => {
