@@ -302,8 +302,11 @@ const ENTITLED_EGRESS_DOMAINS = Object.freeze([
  *    release file host (CTO E10). A signed link that GitHub issues opens one
  *    object there.
  * This is the security review the list above asks for: CTO E9 and E10, CLO
- * L6. L6 allows the last two only while the chain is live, so never with the
- * flag off and never in a refused session. They are admitted through
+ * L6. The last two are admitted only for a session that started with a live
+ * chain, so never with the flag off at the start and never in a refused
+ * session. After the chain ends they stay reachable until web access or the
+ * session ends (CLO L6 as amended on review, 2026-12-26: a fixed list, no
+ * credential). They are admitted through
  * `allowedDomains` alone; the SandboxNetworkAccess arm keeps to the inject
  * hosts. `infra/cron-egress-firewall.test.sh` lets this file spell each of
  * the two exactly once.

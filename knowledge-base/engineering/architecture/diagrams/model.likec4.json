@@ -2132,17 +2132,6 @@
 "id": "1i2ibjcpflvst",
 "title": "Tunnel, DNS, CDN"
 },
-"1icvye0iphjip": {
-"technology": "HTTPS CONNECT, end-to-end TLS",
-"source": {
-"model": "platform.infra.egressGw"
-},
-"target": {
-"model": "github"
-},
-"id": "1icvye0iphjip",
-"title": "brokerLive sessions only (#11637 PR-3e, ADR-325 amendment 2026-12-26): a sandboxed command's downloads from GitHub's two file hosts, github-cloud.githubusercontent.com (Git LFS) and release-assets.githubusercontent.com (release files). They bypass the injector: never decrypted by Soleur, no Soleur credential"
-},
 "1iehv9mtlcvv": {
 "source": {
 "model": "platform.plugin.constraintscaffold"
@@ -3979,6 +3968,17 @@
 },
 "id": "4v59hychoe17",
 "title": "Writes spec.c4 / model.c4 / views.c4 cwd-relative — same directory sync generates into (ADR-171 two-writer precedence)"
+},
+"5e4hm1ory793": {
+"technology": "HTTPS CONNECT, end-to-end TLS",
+"source": {
+"model": "platform.infra.egressGw"
+},
+"target": {
+"model": "github"
+},
+"id": "5e4hm1ory793",
+"title": "sessions that started with a live chain only (#11637 PR-3e, ADR-325 amendment 2026-12-26), also after the chain ends: a sandboxed command's downloads from GitHub's two file hosts, github-cloud.githubusercontent.com (Git LFS) and release-assets.githubusercontent.com (release files). They bypass the injector: never decrypted by Soleur, no Soleur credential"
 },
 "63d1c9knank0": {
 "technology": "HTTP CONNECT on container loopback",
@@ -8410,7 +8410,6 @@
 "relations": [
 "12uwtp6e65sao",
 "15jcg8gdjqck",
-"1icvye0iphjip",
 "1lmgy7k8vxuti",
 "1sqwkvp8bvaqw",
 "1ufoog5hecr2k",
@@ -8420,6 +8419,7 @@
 "3mxkvx15xswfp",
 "3oaf62trhloqp",
 "3q854svtnsms8",
+"5e4hm1ory793",
 "mej2q3j6su6b"
 ],
 "color": "gray",
@@ -39845,8 +39845,8 @@
 },
 "parent": null,
 "relations": [
-"1icvye0iphjip",
-"1ufoog5hecr2k"
+"1ufoog5hecr2k",
+"5e4hm1ory793"
 ],
 "color": "gray",
 "line": "dashed",

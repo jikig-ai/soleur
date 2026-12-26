@@ -653,7 +653,7 @@ CI runs the full battery. During work, run the edited suites plus, by hand, `inf
 **To record on #13946 when the PR ships, not before:**
 
 1. The anonymous rate limit and the one-hour end of public reads (P6), and that a 403 or 429 has no production signal (N10).
-2. The `web-egress-disclosure.ts` text that becomes false at flag-on (P5).
+2. The `web-egress-disclosure.ts` text that is false at flag-on: accepted for State B (memo R6, notice s.1.4), blocks State C (Gate C-4).
 3. Web access off: the exception itself, reach to the npm registry host and Actions logs included, the GraphQL commands with Q7's three statements, reading web access back at each flip, the suspended acceptance of `flag-unreadable`, and that the CPO's acceptance lapses at State C (P1, Q7).
 4. The measurement of one LFS, one Actions log and one Actions artifact link with a private Jikigai test repository: storage host, lifetime, reply header names, never the link (K10, Q5). An enforced size cap for LFS, before State C (Q9).
 5. The "No broker built" row of `public-security-claim-ledger.md` (L11), and the B-9 measurement on the production host, with B-2 (K12).

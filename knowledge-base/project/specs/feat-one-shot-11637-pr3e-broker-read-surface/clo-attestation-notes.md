@@ -19,6 +19,10 @@
    attestation.
 9. "About one hour" for a Git LFS link is not measured.
 
+All nine are ruled and applied (`rulings/clo-review-ruling.md`, 2026-12-26). The tables below quote the texts as they were before
+that ruling: rows 3, 8, 18, 20, 21, 24, 28, 29 and 31 now have other words. Still owed at the attestation: the final head, the
+flag and the empty PA-43 tables, and the re-read of section F.
+
 ## Compared with the code
 
 Read on 2026-12-26 at `1fe142650b`: rows 4, 11, 13, 14, 18, 19, 21, 22, 32 now match the code. Open until the live rows pass: 34

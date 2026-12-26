@@ -34,7 +34,7 @@ run_health_dir: .soleur/runs/feat-one-shot-11637-pr3e-broker-read-surface-202612
 ## Merge of PR #14747 (issue #13872), as its session announced it on 2026-12-26
 
 It will probably reach main first. When it does, on the merge here:
-- `notice_version` becomes `b11-v2` there. CLO question: our s.1.1, s.1.2 and s.1.4 text changes after that merge, so is it `b11-v3` (L7: a merged version is not edited)? AC 13 names `b11-v1` and then changes with the ruling.
+- `notice_version` becomes `b11-v2` there. Ruled by CLO agent, 2026-12-26: ours is then `b11-v3` and our memo section 18; AC 13 changes with it. The steps, in order, are in `rulings/clo-review-ruling.md`, "PR #14747" (rename 17 to 18 in our own text BEFORE merging main). Dated version-token markers in the PA-43 LIA and the register are then allowed, for that only.
 - The DPIA memo's section 17 is theirs; ours becomes section 18, with every pointer to it (notice, ADR-325, attestation).
 - Two Agent rows (`body-too-large, body-over-card-cap`; `invalid-action, body-not-showable`) and card rows for the REST body arrive signed by the CPO only: the copywriter signs them here before #13618 part 1 is ticked.
 - Conflicts: `classify.ts`, `intercept.ts`, `vend-agent-text.ts`, `approval-copy.ts`, ADR-325, `credential-broker-alerts.md`, the freeze list.
