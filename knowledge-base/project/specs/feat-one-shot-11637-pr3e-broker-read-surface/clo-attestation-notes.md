@@ -4,8 +4,8 @@
 
 1. Notice s.1.1 says that after web access is turned off a new State B session "reaches none of these hosts". Not true when the
    flag read fails while the environment mirror is 0: that session gets today's token and hosts (memo s.15 item 14). Row 29.
-2. Memo s.17 item 1 forwards every other `codeload` read; the code refuses a repository-less one. Row 3.
-3. Memo s.17 item 6 lists changes "against commit `87db69acd1`"; the freeze test adds a second list from main commit
+2. Memo s.18 item 1 forwards every other `codeload` read; the code refuses a repository-less one. Row 3.
+3. Memo s.18 item 6 lists changes "against commit `87db69acd1`"; the freeze test adds a second list from main commit
    `ce197d96cf`. Row 8.
 4. L1.4 applied over CTO E3: a git endpoint without the exact upload-pack query keeps its refusal (`decision-challenges.md`,
    "E3 against L1.4: git endpoints in another spelling").
@@ -36,7 +36,7 @@ and 35. Row 20 (the gateway's log format) and row 28 (teardown at the next dispa
 
 Sources: N = `knowledge-base/legal/notices/credential-broker-b11-internal-notice.md`;
 M = `knowledge-base/legal/audits/2026-11-18-dpia-rescreen-egress-credential-injector.md`;
-P = `knowledge-base/legal/compliance-posture.md` (2026-12-26 comment; repeats M s.17 in short form).
+P = `knowledge-base/legal/compliance-posture.md` (2026-12-26 comment; repeats M s.18 in short form).
 Paths are under `apps/web-platform/`. "Today" is the state while the code was still being written, not the final code;
 "not checked" means the author of the list did not look. Sentences are quoted, or shortened with "...".
 
