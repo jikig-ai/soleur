@@ -18,7 +18,13 @@
 # Needs: node >= 18, git, gh, curl, openssl, bwrap (one row each suite). The session suite also needs the app's
 # node_modules (tsx, esbuild) and root (or passwordless sudo) to install the binary at /app/bin/egress-injector and a
 # throwaway stub CA into the system trust store (the injector's Go TLS trusts the system roots only; removed on exit).
-# Exit: the suite's (0 every row matches its recorded expectation, 1 a row differs, 2 harness error), 64 usage.
+# Limits of a session run cut short (deadline or kill): the harness's cleanup is skipped, so
+# /dev/shm/soleur-egress-chain (0700) can keep a chain's token and CA key until reboot. No later run removes it:
+# delete it by hand when no local server uses it. Ctrl-C does not reach the harness: this script waits for it
+# (up to about 520 s); to stop sooner, send TERM to the outer `timeout`.
+# Exit: the suite's (0 every row matches its recorded expectation, 1 a row differs, 2 harness error), 64 usage. The session
+# suite also exits 124 or 137 when its harness reached the deadline or was killed (the seconds= field tells which), and
+# 143 when `timeout` was sent TERM.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -124,12 +130,18 @@ if [[ "$SUITE" == "session" ]]; then
     senv+=(EGRESS_MEASURE_GITHUB_TOKEN_FILE="$WORK/github-token")
   fi
   [[ -n "${EGRESS_MEASURE_REQUIRE_REAL:-}" ]] && senv+=(EGRESS_MEASURE_REQUIRE_REAL="$EGRESS_MEASURE_REQUIRE_REAL")
+  # Each `timeout` makes its own process group (--foreground would not; do not add it), so a signal the harness
+  # sends to its own group cannot reach this shell or the CI runner (#14571). A SIGSTOP there also stops the
+  # inner one; the outer one then ends both. The outer kill delay is the longer one, so on a TERM the inner
+  # `timeout` can still kill a harness that ignores it. Both fire before the workflow step's limit.
   rc=0
-  (cd "$WP" && env -i "${senv[@]}" "$WP/node_modules/.bin/tsx" "$HERE/session-rows.ts" "${sargs[@]}") || rc=$?
+  SECONDS=0
+  (cd "$WP" && timeout -k 20 500 timeout -k 10 480 env -i "${senv[@]}" "$WP/node_modules/.bin/tsx" "$HERE/session-rows.ts" "${sargs[@]}") || rc=$?
+  seconds=$SECONDS
   if [[ -n "$SUMMARY_OUT" && -f "$SUMMARY_OUT" && -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
     cat "$SUMMARY_OUT" >> "$GITHUB_STEP_SUMMARY"
   fi
-  echo "EGRESS_CHAIN_MEASURE row=session-rows rc=$rc"
+  echo "EGRESS_CHAIN_MEASURE row=session-rows rc=$rc seconds=$seconds"
   exit "$rc"
 fi
 
