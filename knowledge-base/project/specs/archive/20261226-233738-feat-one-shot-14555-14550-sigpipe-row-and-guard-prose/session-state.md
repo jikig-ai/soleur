@@ -111,7 +111,7 @@ dedup: 29 raw (nine seats) -> 14 unique. All fixes go in the commit after this r
 
 ## Verification pass (one fresh seat on 26909778e0..2a62436a5a)
 
-Verdict 0 P1, 0 P2, 5 P3. Round 2's other findings check out as closed. Later commits on this branch hold only pipeline records.
+Verdict 0 P1, 0 P2, 5 P3. Round 2's other findings check out as closed. The commits after 2a62436a5a hold pipeline records and three small edits: f84167cc88 (a bullet in a `work` reference), 59b12dd5d1 (a repeated clause removed from the review skill) and 7b5c6650f3 (a test plan renamed). One seat read them at 7b5c6650f3: no P1 or P2, and two wrong sentences in the records, corrected here.
 
 | finding | disposition |
 |---|---|
@@ -138,7 +138,7 @@ Source of the figures in the recorder's comment and the PR body. A bash loop rea
 - Preflight: no FAIL. Check 6 passes on `threshold: none` with its reason; Check 9 passes; Check 10 ran the plan's lint command in the sandbox and matched. Checks 1, 2, 3, 5, 7, 8, 11 and 12 have no matching file; Check 13 found no founder check. Check 4 (dev and prd project refs) was NOT run, because it reads Doppler secrets and the hold on issue 14503 forbids that.
 - Completeness consult (ADR-083): three low findings, none blocking, added to #14771.
 - Row O1: no `decision-challenge` issue was filed. The dissent has no user-visible effect; it is in the PR body and goes in the closing message to the operator.
-- The `ci-is-the-gate` line below was unreadable to `battery-owed.sh` until 9ebd374403, because HTML comment markers in the section void it.
+- The `ci-is-the-gate` line below was unreadable to `battery-owed.sh` until 9ebd374403, because an HTML comment marker anywhere in this file voids it. The script reads the unarchived path only, so it answers OWED again after the archive move.
 
 ## Operator Constraints
 

@@ -54,8 +54,8 @@ Two defects in one PR, in two test tools:
    recorded in the PR's session state. **Prevention:** record a measurement in the commit that first cites it.
 5. **A backtick fence inside a single-quoted `printf` gave a scan finding (SC2016) only after the push.** Recovery: a tilde fence and
    a second push. **Prevention:** run the review scan gate on the changed files before the push.
-6. **An advisory check, `lint-bot-statuses`, was red on every push and nobody named it.** Two record lines quote the operator's hold
-   ("no terraform apply"), and the lint reads them as steps for a person. Recovery: ignore markers around the quote.
+6. **An advisory check, `lint-bot-statuses`, was red on every push and nobody named it.** Two record lines quote the hold of issue
+   #14503, and the lint reads them as steps for a person. Recovery: ignore markers around the quote.
    **Prevention:** a draft has red checks by design, so list the red checks by name after each push and explain each one. For a quoted
    hold, run `python3 scripts/lint-infra-no-human-steps.py --changed --base origin/main` before the first push.
 7. **`MIN_CASES` written as arithmetic turned `guard-vacuity-floor.test.sh` red.** Recovery: a literal, with skipped cases counted.
@@ -66,9 +66,9 @@ Two defects in one PR, in two test tools:
    documented form. **Prevention:** send gate output to a file and read the verdict line.
 10. **`npx markdownlint-cli2` reported errors that the repository's lint does not.** Recovery: `bash scripts/markdown-lint.sh`.
     **Prevention:** use the repository's wrapper.
-11. **The lint markers added for error 6 made the `ci-is-the-gate` line unreadable.** `battery-owed.sh` ignores the whole constraints
-    section when it holds an HTML comment marker. Recovery: the hold line was reworded and the markers removed. **Prevention:** after any
-    edit to that section, run `battery-owed.sh --token-only` and read its reason.
+11. **The lint markers added for error 6 made the `ci-is-the-gate` line unreadable.** `battery-owed.sh` voids the line when an
+    HTML comment marker stands anywhere in `session-state.md`. Recovery: the hold line was reworded and the markers removed.
+    **Prevention:** after any edit to that file, run `battery-owed.sh --token-only` and read its reason.
 12. **A new test line set a bare `knowledge-base/project/plans/...` path, and `test-affected-kb-consumers.test.sh` charged another suite
     with reading it.** Recovery: the test plan was renamed so that its path contains `fixture`. **Prevention:** run that guard as soon
     as a `*.test.sh` gains such a path, not only before ready.
