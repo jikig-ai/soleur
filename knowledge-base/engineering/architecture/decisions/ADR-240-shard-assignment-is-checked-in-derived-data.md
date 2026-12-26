@@ -109,9 +109,16 @@ code before the PR, so a PR that makes suites faster would land prices for
 code it has just replaced.
 
 - **Source.** `workflow_dispatch` runs of one frozen commit S on the PR's
-  branch, passed with `--timings-dir`. Normally five runs, never fewer than
-  three. `ci.yml` and `main-health-monitor.yml` both serve, because both run
-  the scripts legs one suite at a time.
+  branch, passed with `--timings-dir`. `ci.yml` and `main-health-monitor.yml`
+  both serve, because both run the scripts legs one suite at a time.
+- **Window.** The number of runs is fixed and written down before the first
+  dispatch: nine for #14478, never fewer than five. Every qualifying run is
+  used. The window is closed before any suite price is read, and it is never
+  extended because of a refusal. A refusal caused only by runner speed is not
+  acknowledged: the suite is made faster and a new window is taken. Every
+  suite of a leg shares that leg's runner, and light legs ran at 0.77 to 1.32
+  times their usual speed over 16 runs, so a short window refuses rows that
+  did not grow.
 - **Checks on each run, made before its prices are read.** Head commit S,
   event `workflow_dispatch`, every light and heavy scripts leg `success`, one
   timing artifact per leg. The window is the first runs that qualify. A run is

@@ -5,7 +5,7 @@
 - Plan file: knowledge-base/project/plans/2026-12-25-ci-full-shard-reprice-plan.md
 - Status: complete
 - run_health_dir: .soleur/runs/feat-one-shot-14478-full-shard-reprice-20261225T210937Z
-- cto_spawns=1
+- cto_spawns=2
 
 run_health_dir: .soleur/runs/feat-one-shot-14478-full-shard-reprice-20261225T210937Z
 

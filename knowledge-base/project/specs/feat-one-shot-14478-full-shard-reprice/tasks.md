@@ -17,12 +17,13 @@ Plan: [2026-12-25-ci-full-shard-reprice-plan.md](../../plans/2026-12-25-ci-full-
 ## Phase 2: trial dispatch
 
 - [x] 2.1 Push and dispatch `ci.yml` once; dry-run the generator on it
-- [ ] 2.2 Confirm the C YAML loader on the runners and the expected prices; fix any unlisted refusal
+- [x] 2.2 Confirm the C YAML loader on the runners and the expected prices; fix any unlisted refusal
+- [ ] 2.3 Make the eight suites of ruling R8 faster, to 0.75 of their refusal lines
 
 ## Phase 3: freeze S and price
 
-- [ ] 3.1 Merge main, finish suite edits, push: this commit is S. Draft stays on, nothing else is pushed until five runs qualify
-- [ ] 3.2 Dispatch five runs, recording each run id
+- [ ] 3.1 Merge main, finish suite edits, push: this commit is S. Draft stays on, nothing else is pushed until nine runs qualify
+- [ ] 3.2 Dispatch nine runs (fixed beforehand, R8), recording each run id; read no price until the window is closed
 - [ ] 3.3 Check each run against the qualifying list
 - [ ] 3.4 Merge main and commit the merge
 - [ ] 3.5 Run the Phase 3 step 5 script: heavy, then light, then `--allow-growth` only if the saved refusal names listed rows alone

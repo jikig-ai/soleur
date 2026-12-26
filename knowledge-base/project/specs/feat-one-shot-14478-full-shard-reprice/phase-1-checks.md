@@ -139,6 +139,33 @@ Six suites, for the reasons in the section above. All six ran green on the tree 
   input that the pure one rejects.
 - The three `argv-bearer-sweep` fragments landed on main first, through #14752, byte for byte the same.
 
+## Third trial dispatch, and the size of the pricing window
+
+Run 52015060891, commit `58d439b9c1`, all 15 legs green. Not part of the pricing window.
+
+| Suite | Trials 1 and 2 | Trial 3 |
+|---|---|---|
+| cloudflare-readonly | 427, 394 s | 117 s |
+| orphan-process-reaper-mutations | 123, 149 s | 76 s |
+| jump-holder-gate | 44, 45 s | 31 s |
+| cf-account-migration-scope | 31, 38 s | 12 s |
+| trio-baseline-census | 29, 38 s | 24 s |
+| lint-supabase-deprecated-endpoints-unit | 8.8, 10.3 s | 2.8 s |
+
+Light: legs 1249 to 1313 s, spread 64 s, total 15411 s. Heavy: legs 204 to 311 s, spread 107 s. Fast tier
+green. Census 371 s of 450 s. G2 red only on the registry exemption row that Phase 4 deletes.
+
+This single run refused `r2-state-move` (listed) and seven unlisted suites. Six of the seven share leg
+12/12, whose runner was about 1.2 times slow in that run. The seventh, `token-sweep-registry`, is on leg
+11/12 and did get slower: about 1.23 times its merge-queue median after correcting for leg speed.
+Corrected the same way, no unlisted suite has a normal cost over its line.
+
+Chance that a window refuses at least one unlisted suite, from resampling 13 merge-queue runs and the
+three trials: 55 to 61% with five runs as things stand, and 4 to 9% with nine runs once the eight closest
+suites cost at most 0.75 of their lines. Both are model estimates from the same 16 runs.
+
+**window = 9**, written down on 2026-12-27 before the first pricing dispatch (ruling R8).
+
 ## One-off proofs
 
 Each ran in a scratch clone.

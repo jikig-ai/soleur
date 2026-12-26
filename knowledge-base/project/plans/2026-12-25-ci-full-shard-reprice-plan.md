@@ -132,10 +132,12 @@ This does not reach the 300 s target of #14345. It is one step.
 3. Confirm the expected prices, and that the runners have the C YAML loader: the fallback is silent, so `pr-fanout-ledger` staying near 113 s means it is missing.
 4. If a suite outside the acknowledgement list is still refused, make it faster now and repeat the trial.
 
+**Changed 2026-12-27 (ruling R8).** Trial 3 refused seven unlisted suites mostly because their legs drew slow runners. So eight suites that sit just under their refusal lines are made faster before S, without a fourth trial, and the window in Phase 3 is nine runs instead of five. The reasons and numbers are in `decision-challenges.md` (R8) and `phase-1-checks.md`.
+
 ### Phase 3: freeze S and price
 
-1. Merge `origin/main`, finish every suite edit and push. That commit is **S**. Keep the PR a draft with auto-merge off until Phase 4 is pushed. Push nothing else until five runs have qualified, because `--ref <branch>` runs the branch head and a replacement run must still be S.
-2. Dispatch five runs, writing down each run id. Keep one run going per workflow at a time:
+1. Merge `origin/main`, finish every suite edit and push. That commit is **S**. Keep the PR a draft with auto-merge off until Phase 4 is pushed. Push nothing else until nine runs have qualified, because `--ref <branch>` runs the branch head and a replacement run must still be S.
+2. Write "window = 9" in `phase-1-checks.md` before the first dispatch (it is in the commit that is S or an earlier one). Dispatch nine runs, writing down each run id. Keep one run going per workflow at a time:
 
 ```bash
 gh workflow run ci.yml -R jikig-ai/soleur --ref feat-one-shot-14478-full-shard-reprice
@@ -154,7 +156,7 @@ gh run download $RUN -R jikig-ai/soleur -p 'suite-timings-scripts-*' -D "$W/r$RU
 find "$W/r$RUN" -name suite-timings.tsv | wc -l     # 15
 ```
 
-4. The window is the first five runs that qualify. Never drop one for being slow. Replace a failed run at most twice; if this PR's code caused the failure, fix it and start again with a new S.
+4. The window is the first nine runs that qualify, all of them used. Never drop one for being slow. Do not run the generator or read a suite price until the window is closed. Replace failed runs at most four times in total; if this PR's code caused the failure, fix it and start again with a new S. The window is never extended because of a refusal.
 5. Merge main and commit the merge, because the drift gate compares with `git merge-base HEAD origin/main`. Then regenerate in one shell call, refusal first:
 
 ```bash
@@ -170,7 +172,7 @@ if [ "$rc" -eq 2 ] && grep -q 'weight drift refusal' "$W/light-refusal.txt" &&
 fi
 ```
 
-The check on the refusal was tried on today's timings: it stops on the eight refused rows and passes on the three listed ones. A refused `--write` left the tables untouched. The heavy write never gets `--allow-growth`; no heavy suite is on the list. An unlisted row, or a total over 10%, means: make that suite faster and take a new window. Both summaries must say `0 at floor`, except for suites that landed on main after S, which the commit message names.
+The check on the refusal was tried on today's timings: it stops on the eight refused rows and passes on the three listed ones. A refused `--write` left the tables untouched. The heavy write never gets `--allow-growth`; no heavy suite is on the list. An unlisted row, or a total over 10%, means: no extra run, no dropped run and no acknowledgement. Make that suite faster, with any other suite whose cost corrected for leg speed is over 0.85 of its line, and take a new S and a new nine-run window. If a second window is voided too, ask for a new ruling with that data. If main lowered a suite's committed price after S and that alone causes the refusal, ask for a ruling as well. Both summaries must say `0 at floor`, except for suites that landed on main after S, which the commit message names.
 
 6. After S this PR may change only tables, ledgers, census rows, always-on selection with its pins, and docs. Any other edit by this PR to a suite or the script it tests voids the window. A suite that main changes after S keeps its price from S: that is accepted, listed in the commit message, and the same lag every re-price has.
 
@@ -178,8 +180,8 @@ The check on the refusal was tried on today's timings: it stops on the eight ref
 
 | If | Then |
 |---|---|
-| The runner pool is busy | One lane, or wait. Three qualifying runs is the minimum |
-| Fewer than three runs qualify | Ship Phase 1 with `Ref #14478`, keep the issue and the registry exemption row, re-price later from merge-queue runs |
+| The runner pool is busy | One lane, or wait. The window may be closed at five to eight qualifying runs, all used, if that is decided and written down before any price is read |
+| Fewer than five runs qualify | Ship Phase 1 with `Ref #14478`, keep the issue and the registry exemption row, re-price later from merge-queue runs |
 | #14682 or another table edit lands on main first (common: 41 commits touched the light table since 2026-12-14) | Take main's version of the tables (`git checkout origin/main -- <table>`), `git add` them, `git commit --no-edit`, then rerun step 5 on the same runs. Repeat until merged. #14682's one-line change to `argv-bearer-sweep/05` does not void the window |
 | Main adds a suite after S | It is priced at the floor; name it in the commit message. If main gave it an `estimate` row, put that row back after the write, because the floor would hide up to 280 s |
 
@@ -188,7 +190,7 @@ The check on the refusal was tried on today's timings: it stops on the eight ref
 1. Delete the `tests/scripts/registry-gate-mutation-battery` row from `scripts/suite-weight-exemptions.tsv` in the commit that carries its new price. G2 also fails on a row that is no longer needed. Leave the two infra rows alone.
 2. Fast tier: if `worktree-manager-bare` still prices over 10 s, move it from `ALWAYS_ON_SUITES` to edge-selection, with declared edges for the worktree-manager files and the suite itself, a WITHDRAWN line in `scripts/always-on-justifications.tsv`, and updated count pins. If one of the two lints is still over, make it faster and take a new window.
 3. Census: run `bash scripts/workflow-consumer-suites.sh --census-check`. If it is still over 450 s or over the 142 s wall limit, move the heaviest `live-tree` row that is not `--pr-gated` to `exclude` with `cost: <ms> ms, CI runs it`, one at a time. Never move `pr-fanout-ledger.test.sh`: row L1 of `workflow-consumer-suites.test.sh` requires it.
-4. Runbook: add a Measured history entry with S, the five run ids, both totals, per-leg predictions and spread, rows moved, each refused row with its reason, and the ledger changes. For each listed row give both factors, growth in assertions and growth in price, so a reader can see what coverage does not explain. Correct the "Heavy legs" list in Current topology: with the registry battery at about 300 s, `battery-tag-authorship-mutations` probably moves to leg 1.
+4. Runbook: add a Measured history entry with S, all nine run ids, both totals, per-leg predictions and spread, rows moved, each refused row with its reason, and the ledger changes. For each listed row give both factors, growth in assertions and growth in price, so a reader can see what coverage does not explain. Correct the "Heavy legs" list in Current topology: with the registry battery at about 300 s, `battery-tag-authorship-mutations` probably moves to leg 1.
 5. Amend ADR-240 (below).
 6. Run the consumers listed in the table above, plus G2, the fast tier, the census, and these further readers of the tables: `scripts/workflow-consumer-suites.test.sh`, `scripts/pre-push-ratchet-lane.test.sh`, `plugins/soleur/test/main-health-monitor-workflow.test.sh`, `scripts/followthroughs/debug-probe-residue-budget-13882.test.sh`, `scripts/followthroughs/registry-clientip-alert-7530.test.sh`, and `plugins/soleur/test/scripts-shard-totality-mutations.sh` (its CI job does not block a merge, so read its result).
 
@@ -235,7 +237,7 @@ None. `prototypes/speedups.patch` is deleted in Phase 1.
 
 ### ADR
 
-Amend ADR-240. Today it describes pricing from green main or merge-queue runs. Add: a PR that changes suite cost may price from `workflow_dispatch` runs of one frozen commit of its own branch, at least three and normally five, under the checks of Phase 3. State that the generator does not enforce the commit or the event, so the commit message must carry S, the run ids and the generator's output. Rejected alternatives: pricing from merge-queue runs (old code), pricing from `pull_request` runs (gated batteries decline), re-pricing in a second PR after merge (the brief asks for one PR, and the legs would stay unbalanced in between).
+Amend ADR-240. Today it describes pricing from green main or merge-queue runs. Add: a PR that changes suite cost may price from `workflow_dispatch` runs of one frozen commit of its own branch, a number fixed before the first dispatch (nine here, never fewer than five), under the checks of Phase 3. State that the generator does not enforce the commit or the event, so the commit message must carry S, the run ids and the generator's output. Rejected alternatives: pricing from merge-queue runs (old code), pricing from `pull_request` runs (gated batteries decline), re-pricing in a second PR after merge (the brief asks for one PR, and the legs would stay unbalanced in between).
 
 ### C4 views
 
@@ -390,7 +392,7 @@ discoverability_test:
 
 ### Pre-merge (PR)
 
-- [ ] AC1. `python3 scripts/regenerate-shard-manifest.py` with the qualifying runs as `--timings-dir` inputs (five; at least three) and `--write` was run for both groups; both table headers name those runs, and both summaries say `0 at floor` apart from suites named in the commit message.
+- [ ] AC1. `python3 scripts/regenerate-shard-manifest.py` with the qualifying runs as `--timings-dir` inputs (nine; at least five) and `--write` was run for both groups; both table headers name those runs, and both summaries say `0 at floor` apart from suites named in the commit message.
 - [ ] AC2. Each pricing run has head commit S, event `workflow_dispatch`, 15 of 15 shard legs successful and `jobs=1` in every file. The PR body lists S and the run ids.
 - [ ] AC3. `bash scripts/test-all-corpus-weight-budget.test.sh` passes, and `grep -c '^tests/scripts/registry-gate-mutation-battery' scripts/suite-weight-exemptions.tsv` prints 0.
 - [ ] AC4. The saved refusal output, pasted in the PR body, names only rows among `r2-state-move`, `pre-push-ratchet-lane` and `lint-encryption-posture`, and the runbook gives each one's reason.
