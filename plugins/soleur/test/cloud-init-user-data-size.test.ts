@@ -312,7 +312,7 @@ const GIT_DATA_FLOOR = 20_000;
 // change needing its own ADR.
 // (#7270, ADR-185 addendum 2026-09-28) the zot liveness feeder's per-boot counters and five
 // liveness_* fields on SOLEUR_ZOT_DISK fit without raising the constant: measured 20,932 B stored,
-// so the slack above is now 68 B. The next registry-host addition needs a structural shrink.
+// leaving 68 B of slack at the time.
 // (#9373, 2026-10-10) 21_000 -> 21_600. Classifying the zot upload error line on the parsed `func`
 // field (one jq field, one read variable, a tri-state is_cap_exempt and its call-site restructure)
 // measures 21,012 B stored by registry-userdata-budget.sh (was 20,944 B; +68 B), which sits over the
@@ -320,11 +320,13 @@ const GIT_DATA_FLOOR = 20_000;
 // 8,000 B headroom POLICY (24,767 B ceiling) is unchanged. This node-zlib model can differ from
 // terraform's base64gzip by a few hundred bytes, so the figure above is the authority and CI's
 // registry-userdata-budget job is the check.
-// (#13777, 2026-12-26) 21_600 -> 22_300. Adding ML-KEM-first hybrid-PQ KexAlgorithms to
-// /etc/ssh/sshd_config.d/01-hardening.conf (irreducibly inline sshd drop-in) measures 21,704 B
-// stored by registry-userdata-budget.sh (11,064 B headroom under HETZNER_CAP). Keeps ~600 B of
-// slack per the #8714/#9373 precedent while preserving the 8,000 B headroom POLICY (24,767 B cap).
-const REGISTRY_GZIP_BUDGET = 22_300;
+// (#13777, 2026-12-26) 21_600 -> 22_800. Adding ML-KEM-first hybrid-PQ KexAlgorithms to
+// /etc/ssh/sshd_config.d/01-hardening.conf, sshd -t + ssh.service reload, explicit cron package,
+// Before=var-lib-zot.mount, and fail-closed blkid/isLuks/mkfs guards measures 22,220 B stored by
+// registry-userdata-budget.sh (10,548 B headroom under HETZNER_CAP). Keeps ~580 B of slack per the
+// #8714/#9373 precedent while preserving the 8,000 B headroom POLICY (24,767 B cap; ~1,967 B runway
+// remains before any structural shrink is required).
+const REGISTRY_GZIP_BUDGET = 22_800;
 const REGISTRY_GZIP_FLOOR = 4_000;
 const GROK_DOGFOOD_GZIP_BUDGET = 8_000;
 const GROK_DOGFOOD_GZIP_FLOOR = 500;
@@ -3032,6 +3034,33 @@ describe("01-hardening.conf ML-KEM-first hybrid-PQ KexAlgorithms contract (#1377
       expect(res.errors.join("\n")).toContain(badPath);
     }
   });
+});
+
+describe("registry host Ubuntu 26.04 image and sshd reload contract (#13777)", () => {
+  function checkRegistrySshReload(templateText: string): { ok: boolean; errors: string[] } {
+    const errors: string[] = [];
+    const lines = templateText.replace(/\r\n/g, "\n").split("\n");
+    const runcmdIdx = lines.findIndex((l) => /^runcmd:\s*(?:#.*)?$/.test(l));
+    if (runcmdIdx === -1) {
+      return { ok: false, errors: ["missing runcmd: section"] };
+    }
+    const codeLines = lines
+      .slice(runcmdIdx + 1)
+      .filter((l) => !/^[ \t]*#/.test(l));
+    const hasHardenedReload = codeLines.some((l) =>
+      /^[ \t]*-[ \t]+mkdir -p \/run\/sshd && \/usr\/sbin\/sshd -t && systemctl restart ssh\s*$/.test(l),
+    );
+    const hasLegacySshdRestart = codeLines.some((l) =>
+      /\bsystemctl[ \t]+restart[ \t]+sshd\b/.test(l),
+    );
+    if (!hasHardenedReload) {
+      errors.push("missing hardened sshd reload (`mkdir -p /run/sshd && /usr/sbin/sshd -t && systemctl restart ssh`) in runcmd");
+    }
+    if (hasLegacySshdRestart) {
+      errors.push("found legacy `systemctl restart sshd` in runcmd (Ubuntu unit is ssh.service)");
+    }
+    return { ok: errors.length === 0, errors };
+  }
 
   test("zot-registry.tf pins hcloud_server.registry image to ubuntu-26.04 (#13777)", () => {
     const r = spawnSync(
@@ -3047,7 +3076,31 @@ describe("01-hardening.conf ML-KEM-first hybrid-PQ KexAlgorithms contract (#1377
       ],
       { encoding: "utf8" },
     );
-    expect(r.status).toBe(0);
+    expect(r.error).toBeUndefined();
+    expect({ status: r.status, stderr: r.stderr.trim() }).toEqual({ status: 0, stderr: "" });
     expect(r.stdout.trim()).toBe("ubuntu-26.04");
+  });
+
+  test("cloud-init-registry.yml validates sshd config and restarts ssh.service (not sshd.service)", () => {
+    const src = readFileSync(join(INFRA, "cloud-init-registry.yml"), "utf8");
+    const res = checkRegistrySshReload(src);
+    expect(res.errors).toEqual([]);
+    expect(res.ok).toBe(true);
+
+    // Negative control mutant: reverting to `systemctl restart sshd` must fail.
+    const reverted = src.replace(
+      "mkdir -p /run/sshd && /usr/sbin/sshd -t && systemctl restart ssh",
+      "systemctl restart sshd",
+    );
+    expect(reverted).not.toBe(src);
+    const mutRes = checkRegistrySshReload(reverted);
+    expect(mutRes.ok).toBe(false);
+    expect(mutRes.errors.join("\n")).toContain("systemctl restart sshd");
+  });
+
+  test("cloud-init-registry.yml pins cron in packages and orders registry-luks-open before var-lib-zot.mount", () => {
+    const src = readFileSync(join(INFRA, "cloud-init-registry.yml"), "utf8");
+    expect(src).toMatch(/^[ \t]*-[ \t]+cron(?:[ \t]+#.*)?$/m);
+    expect(src).toMatch(/^[ \t]*Before=.*var-lib-zot\.mount/m);
   });
 });

@@ -542,7 +542,7 @@ row("W17 one rehearsal-config step, after the bridge and before the probe, only 
 row("W18 it writes <BRIDGE_SSH_CONFIG>.rehearsal with --holder bastion --rehearsal-via web-2, the bridge's CI key and the git-data pin, never a git-data key", all(x in rrun for x in ['--holder bastion', '--rehearsal-via web-2', '--ci-key "${CI_SSH_KEYFILE:?', '--out "${BRIDGE_SSH_CONFIG:?', '}.rehearsal"', '--git-data-pin']) and "--git-data-key" not in rrun, rrun)
 q = steps[qi[0]] if qi else {}
 row("W19 the probe step passes the arm as JUMP_PROBE_ARM from the input", str((q.get("env") or {}).get("JUMP_PROBE_ARM", "")).replace(" ", "") == "${{inputs.arm}}", repr(q.get("env")))
-row("W20 the job runs on ubuntu-latest or ubuntu-26.04 (OpenSSH >= 9.9 for mlkem768x25519-sha256, #13777)", j.get("runs-on") in ("ubuntu-latest", "ubuntu-26.04"), repr(j.get("runs-on")))
+row("W20 the job pins runs-on: ubuntu-26.04 (OpenSSH >= 9.9 for mlkem768x25519-sha256, #13777)", j.get("runs-on") == "ubuntu-26.04", repr(j.get("runs-on")))
 PY
 )" || wf_out="BAD W0 the workflow did not parse"
   while IFS= read -r l; do
