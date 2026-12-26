@@ -13,7 +13,7 @@ Edit only the files the plan lists. Never edit `runner-scripts.test.sh`, `runner
 
 ## Phase 1: SIGPIPE rows (#14555)
 
-- [ ] 1.1 `bastion-jump-log.test.sh`: write the `pipe_ok` rows on synthesized records. RED: exactly the one-record and three-record rows fail.
+- [ ] 1.1 `bastion-jump-log.test.sh`: write the `pipe_ok` rows on synthesized records. RED: exactly the one-record and three-record rows fail. Add the static row on the stub (Guard 1 row 8); RED on today's stub.
 - [ ] 1.2 Replace the stub's recorder with the single read.
 - [ ] 1.3 Replace `pipe_ok` with `pipe_state` plus `pipe_ok`; add the two state rows after the SIGPIPE mutants.
 - [ ] 1.4 Raise `MIN_CASES` from 178 by the rows added.
@@ -23,8 +23,8 @@ Edit only the files the plan lists. Never edit `runner-scripts.test.sh`, `runner
 
 ## Phase 2: Threat-model field (#14550 comment, items 1 and 2)
 
-- [ ] 2.1 `lint-guard-contract.test.sh`: write the Guard 2 rows (RED), raise `EXPECTED_MIN` from 28 by the rows added.
-- [ ] 2.2 `lint-guard-contract.py`: one check, marker `MUT:threat`, two modes, docstring.
+- [ ] 2.1 `lint-guard-contract.test.sh`: write the Guard 2 rows (RED; needle `**Threat model.**`; the template row uses the sweep, not explicit paths), raise `EXPECTED_MIN` from 28 by the rows added.
+- [ ] 2.2 `lint-guard-contract.py`: one check, `# MUT:threat` on every line of it, two modes, docstring.
 - [ ] 2.3 Plan SKILL.md 2.12: cut first, then add; run `lint-skill-body-budget.py`.
 - [ ] 2.4 `plan-issue-templates.md`: one line in each of the three blocks.
 - [ ] 2.5 Deepen-plan SKILL.md 4.11, Steps 2, 3 and 4 (under 600 bytes).

@@ -12,6 +12,18 @@ lane: cross-domain
 brand_survival_threshold: none
 ---
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-26. **Sections changed:** Phase 1 steps 1-2, Phase 2 steps 1-2, Phase 3 step 4, User-Brand Impact, Observability, both guard entries.
+
+Agents: `soleur:engineering:review:test-design-reviewer` (prototypes on scratch copies) and one general agent that checked the plan's factual claims against the tree. The skill's "run all agents" step was scaled down to these two, as the brief asked for this size of change. All halt gates ran.
+
+1. Guard 2 row 4 could not go red: by explicit path, a lost template field and a placeholder give the same message. It now runs the sweep. Both agents found this.
+2. A new static row (Guard 1 row 8) goes red if the line-by-line read comes back. Without it, that edit stays green on a quiet machine.
+3. Guard 1 row 4 now names a mask that also catches a judge comparing the whole mask.
+4. `# MUT:threat` must be on every line of the check, or the mutant is a syntax error.
+5. Corrected: which code reads the record file, what the merge ships, the field order of `/proc/<pid>/status`, and an `expected_output` the 4.7 gate would reject.
+
 ## Overview
 
 Two SIGPIPE mutation rows in the bastion-jump-log suite sometimes report a mutant as not caught. This change makes them deterministic, and closes the prose items left open on issue 14550.
@@ -121,7 +133,12 @@ Not queried: planning seats run no `gh`. Task 0.1 has the lead run it before wor
 
 ### Phase 1: The SIGPIPE rows (#14555)
 
-1. In `bastion-jump-log.test.sh`, write the `pipe_ok` rows of Guard 1 first. After `reset_fx` they write synthesized records straight to `$FX/journalctl.sigign`, so they need no load and no new parameter. Against today's `pipe_ok`, exactly the one-record and three-record rows must fail.
+1. In `bastion-jump-log.test.sh`, write the `pipe_ok` rows of Guard 1 first. After `reset_fx` they write synthesized records straight to `$FX/journalctl.sigign`, so they need no load and no new parameter. Against today's `pipe_ok`, exactly the one-record and three-record rows must fail. Add the static row for Guard 1 row 8 too; it must fail on today's stub:
+
+   ```bash
+   no "the recorder does not read /proc line by line (#14555)" "$(grep -qE 'done *< */proc/' "$STUBS/journalctl"; echo $?)"
+   ```
+
 2. Replace the recorder line in the `journalctl` stub, keeping the comment about builtins:
 
    ```bash
@@ -160,8 +177,8 @@ Not queried: planning seats run no `gh`. Task 0.1 has the lead run it before wor
 
 ### Phase 2: The threat-model field (#14550 comment, items 1 and 2)
 
-1. In `lint-guard-contract.test.sh`, write the rows of Guard 2 first. Leave `compliant_guard` without the field: TS-1 then is the row that proves the sweep still accepts an old plan (say so in its comment). Raise `EXPECTED_MIN` (28) by the rows added.
-2. In `lint-guard-contract.py`, pass an `explicit` flag (paths were given) into `check_file`. Use one condition, one message and one marker, `# MUT:threat`:
+1. In `lint-guard-contract.test.sh`, write the rows of Guard 2 first. Leave `compliant_guard` without the field: TS-1 then is the row that proves the sweep still accepts an old plan (say so in its comment). Use the literal `**Threat model.**` as the needle, never `threat`: FAIL lines include the fixture's path. `assert_case` takes one needle, so row 1 needs one contiguous string, the entry name plus the start of the message. Raise `EXPECTED_MIN` (28) by the rows added.
+2. In `lint-guard-contract.py`, pass an `explicit` flag (paths were given) into `check_file`. Use one condition, one message and one marker name, `# MUT:threat`. Put the marker on every physical line from the `if` through the closing `)` of `failures.append(`, as the Assembly check does, and leave the `threat = field_span(...)` line unmarked:
 
    | Mode | Field missing | Field is a placeholder |
    |---|---|---|
@@ -199,13 +216,13 @@ Not queried: planning seats run no `gh`. Task 0.1 has the lead run it before wor
 1. Archived `tasks.md` 5.4: "the ratchet lane runs at the ready step" becomes "the ratchet lane passed at the ready step: 17 members, red=0". The source is the issue comment; the repo holds no other copy of the figure.
 2. `preflight-discoverability-test.test.ts`, the 124 -> 125 comment: the basename becomes `archive/20261222-161604-2026-12-22-feat-factory-runner-stg-heartbeat-plan.md`. Comment only.
 3. Item 3 needs no edit. The "PR body facts" row says so.
-4. The lead files one tracking issue: `memory-backstop.sh` (in `.claude/hooks/` and `plugins/soleur/hooks/`) reads another process's `status` line by line to find `PPid`, the same fault class. It is a shipped hook with a mirrored copy, so it stays out of this change. There the `State:` text, which comes first and changes length, can shift the line (reasoned from the layout, not measured).
+4. The lead files one tracking issue: `memory-backstop.sh` (in `.claude/hooks/` and `plugins/soleur/hooks/`) reads another process's `status` line by line to find `PPid`, the same fault class. It is a shipped hook with a mirrored copy, so it stays out of this change. There the `State:` text, which comes before `PPid:` and changes length, can shift the line (reasoned from the layout, not measured).
 
 ## User-Brand Impact
 
 - **If this lands broken, the user experiences:** nothing directly. A broken suite or lint blocks merges for the Soleur team until it is reverted.
 - **If this leaks, the user's data is exposed via:** no path. The change adds no runtime code, secret or data read.
-- **What the merge does to production:** no deployed file changes. The merge still starts `web-platform-release.yml` (a normal release and deploy). It would also start a terraform apply, which Phase 1 step 7 skips.
+- **What the merge does to production:** no web-platform runtime code changes. The merge starts `web-platform-release.yml` (a normal release and deploy), and the plugin tree copied into that image carries the edited skill and reference Markdown. It would also start a terraform apply, which Phase 1 step 7 skips.
 - **Brand-survival threshold:** none
 - threshold: none, reason: the only files under `apps/web-platform/infra/` are two test suites; the scripts they test do not change.
 
@@ -232,7 +249,7 @@ logs:
   retention: the repository's Actions log retention
 discoverability_test:
   command: python3 scripts/lint-guard-contract.py
-  expected_output: "lint-guard-contract: scanned"
+  expected_output: "lint-guard-contract:"
 ```
 
 ## Guard Contract
@@ -241,7 +258,7 @@ discoverability_test:
 
 **Property.** `pipe_ok` succeeds only when both `journalctl` calls of one emitter run were observed, and neither inherited an ignored SIGPIPE.
 
-**Assembly.** Every `journalctl` call the emitter makes goes through the one PATH-shimmed stub, which appends one record per call to `$FX/journalctl.sigign`. That file is the only input of `pipe_ok`. `pipe_state` is its only reader, and `pipe_ok` is the only judge, used by the direct row and by `row_pipe`, which serves both mutation rows.
+**Assembly.** Every `journalctl` call the emitter makes goes through the one PATH-shimmed stub, which appends one record per call to `$FX/journalctl.sigign`. That file is the only input of `pipe_ok`. `pipe_state` turns it into words for `pipe_ok` and for the two state rows, and the existing `both journalctl calls (lookup and read) ran` row counts its lines. Besides the stub, only the synthesized Guard 1 rows write it. `pipe_ok` is used by the direct row and by `row_pipe`, which serves both mutation rows.
 
 **Threat model.** Accidental drift. Accepted residual: the mask stands in for the behaviour, so no row proves the real lookup ends early on a large journal.
 
@@ -252,10 +269,11 @@ discoverability_test:
 | 1 | `env --default-signal=PIPE` removed from the cursor lookup | RED (existing row), and the state left is `ignored default` |
 | 2 | `env --default-signal=PIPE` removed from the journal read | RED (existing row), and the state left is `default ignored` |
 | 3 | One clean record only (a lost record; today this passes) | RED |
-| 4 | A clean first record, then a second with SIGPIPE ignored | RED |
+| 4 | A clean first record, then `0000000000001004` (SIGPIPE ignored together with another signal, so a judge that compares the whole mask is caught) | RED |
 | 5 | A clean record, then `unknown` (the recorder could not read the mask) | RED |
 | 6 | Three clean records (an unmodelled extra call) | RED |
 | 7 | No record file at all (the check's own dispatch: nothing was observed) | RED |
+| 8 | The recorder reads `/proc/$$/status` line by line again | RED (static row; by behaviour it shows only under load) |
 
 Harness rows: two clean records must PASS. Two records with another signal ignored (`0000000000000004`) must also PASS, so a check that rejects every non-zero mask is caught. The two state rows after the mutants go red when a mutant is caught only because a record is missing.
 
@@ -274,7 +292,7 @@ Harness rows: two clean records must PASS. Two records with another signal ignor
 | 1 | Explicit path, the first entry has the field and the second does not | RED, message names "Guard 2" and the threat model |
 | 2 | The field is `TBD`, once in the sweep and once by explicit path | RED in both modes, message names the threat model |
 | 3 | The check deleted (`MUT:threat`) | the fixtures of rows 1 and 2 pass, so the check carries both |
-| 4 | One template block loses the field | RED: the suite extracts all three blocks, asserts there are three, passes each by explicit path, and expects the threat-model message from each |
+| 4 | One template block loses the field | RED: the suite takes the body of the markdown fence under each of the three `## Guard Contract` headings, asserts there are three, writes each unfenced under a `## Guard Contract` heading into its own scratch plans tree, runs the no-argument sweep on it, and expects `**Threat model.**` in the output of each. Not by explicit path: there a missing field gives the same message, so the row would stay green |
 
 Harness rows that must PASS: explicit path with the field present; sweep with the field missing (TS-1; catches someone making the rule unconditional).
 
@@ -323,7 +341,7 @@ Harness rows that must PASS: explicit path with the field present; sweep with th
 ## Acceptance Criteria
 
 - [ ] AC1 `bash apps/web-platform/infra/bastion-jump-log.test.sh` exits 0 and prints `bastion-jump-log: PASS`, with the Guard 1 rows and the two state rows present and `MIN_CASES` equal to 178 plus the rows added.
-- [ ] AC2 With today's `pipe_ok` put back, exactly the one-record and three-record rows fail (RED seen before the fix).
+- [ ] AC2 With today's `pipe_ok` put back, exactly the one-record and three-record rows fail. With today's recorder line put back, the static row fails (both RED seen before the fix).
 - [ ] AC3 `git grep -nE 'done *< */proc/[^ ]*status' -- '*.test.sh'` prints nothing (it prints two lines today).
 - [ ] AC4 `bash scripts/lint-guard-contract.test.sh` exits 0 with the Guard 2 rows, and `EXPECTED_MIN` equals 28 plus the rows added.
 - [ ] AC5 `python3 scripts/lint-guard-contract.py` exits 0 on the whole tree, and exits 0 when given this plan's path.
