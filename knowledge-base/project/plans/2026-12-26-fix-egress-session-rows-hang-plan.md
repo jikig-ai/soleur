@@ -29,6 +29,8 @@ brand_survival_threshold: none
 
 ## Overview
 
+> **Result, 2026-12-26.** The text below was written before the work. Run 51963071206 (commit A) named `hook-hung-watchdog` and ended rc 137, and the script survived to report it. Run 51963704815 (commit B) passed all 27 rows, the two real-GitHub rows included. Review then added a second outer `timeout` (ruling B-r) and made the harness itself refuse a missing row, so row 5 of the mutation matrix now fails in the harness and not only in AC2's count.
+
 The `session-rows` job of `egress-chain-measure.yml` has not finished since 2026-12-21. It does not hang on a slow row. Its test stub no longer matches the function it replaces, so no egress chain starts. The cleanup of one row then sends SIGKILL to process id 0, which means "my whole process group".
 
 The fix has two commits:
@@ -250,12 +252,12 @@ None.
 
 ## Acceptance Criteria
 
-- [ ] **AC1.** Commit A's `session-rows` run ends red with a readable log. The last line matching `SESSION_ROW_START row=` names a row that has no verdict. The run id is in the PR body.
+- [x] **AC1.** Commit A's `session-rows` run ends red with a readable log. The last line matching `SESSION_ROW_START row=` names a row that has no verdict. The run id is in the PR body.
 - [ ] **AC2.** On the final head the `session-rows` job is green, and its log holds 27 lines matching `SESSION_ROW row=.* verdict=pass` and none with another verdict. The run id is in the PR body.
-- [ ] **AC3.** `session-rows.ts` holds no `as never`, and `tsc --noEmit` passes in `apps/web-platform`. The failing output from Phase 2 step 1 is quoted in the PR body.
-- [ ] **AC4.** `grep -c 'process\.kill(' apps/web-platform/test/infra/egress-chain/session-rows.ts` prints 1.
+- [x] **AC3.** `session-rows.ts` holds no `as never`, and `tsc --noEmit` passes in `apps/web-platform`. The failing output from Phase 2 step 1 is quoted in the PR body.
+- [x] **AC4.** `grep -c 'process\.kill(' apps/web-platform/test/infra/egress-chain/session-rows.ts` prints 1.
 - [ ] **AC5.** The PR changes only the three files above plus files under `knowledge-base/`.
-- [ ] **AC6.** The PR body has `Closes #14571`, `Ref #11637` and `Ref #13946`, and no closing keyword for the last two.
+- [x] **AC6.** The PR body has `Closes #14571`, `Ref #11637` and `Ref #13946`, and no closing keyword for the last two.
 
 ## Sharp Edges
 

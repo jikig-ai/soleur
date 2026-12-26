@@ -179,9 +179,15 @@ function pidsWhere(pred: (argv: string[]) => boolean): number[] {
   return out;
 }
 const alive = (pid: number) => existsSync(`/proc/${pid}`) && !/^State:\s+Z/m.test((() => { try { return readFileSync(`/proc/${pid}/status`, "latin1"); } catch { return "State:\tZ"; } })());
+/** A pid lookup that finds no process yields 0. To the kernel 0 means this harness's whole process group, and 1 or a negative
+ *  number is never one of ours, so using such a pid throws instead of signalling it or reading it as gone (#14571). */
+function assertFoundPid(pid: number): void {
+  if (!(pid > 1)) throw new Error(`session-rows: no process was found for this pid: ${pid}`);
+}
 /** True once `pid` has exited (or is a zombie) within `ms`. The chain SIGKILLs its process group when it marks itself dead, and
  *  the kernel finishes that kill asynchronously, so a check made the instant the state flips can still see the process. */
 async function goneWithin(pid: number, ms = 3_000): Promise<boolean> {
+  assertFoundPid(pid);
   const end = now() + ms;
   while (alive(pid)) {
     if (now() >= end) return false;
@@ -190,10 +196,9 @@ async function goneWithin(pid: number, ms = 3_000): Promise<boolean> {
   return true;
 }
 
-/** Signal one process. A pid of 0 (a chain that never started) would signal this harness's whole process group, and a negative
- *  one some other group, so anything but a real pid throws (#14571). */
+/** Signal one process that a lookup found. Every signal in this file goes through here. */
 function signalPid(pid: number, signal: NodeJS.Signals): void {
-  if (!Number.isInteger(pid) || pid <= 1) throw new Error(`session-rows: refusing to signal pid ${pid}`);
+  assertFoundPid(pid);
   process.kill(pid, signal);
 }
 
@@ -477,7 +482,7 @@ async function startChain(label: string, o: { repositories: string[]; tokenRepos
       channel,
     },
     {
-      // Checked against the real mint's type: keep it uncast, so a changed signature fails the type check and not the rows (#14571).
+      // Checked against the real mint's type: keep it uncast, so a signature this stub no longer fits fails the type check first (#14571).
       mint: async (_kind, _installationId, opts) => ({
         token: decoy,
         expiresAt: Date.now() + 3_600_000,
@@ -1077,7 +1082,7 @@ ROWS["hook-hung-watchdog"] = async () => {
     try {
       signalPid(c.hookPid, "SIGKILL");
     } catch {
-      // Already gone, or never started (the row has already reported that as an error).
+      // Already gone, or never started (the row reports that as an error).
     }
     endChain(c);
   }
@@ -1387,7 +1392,17 @@ async function main(): Promise<number> {
     console.error("usage: session-rows.ts --work <empty dir> --stub-ca <dir> [--rows a,b] [--out results.json] [--summary-out summary.md]");
     return 64;
   }
+  // A row left out of ORDER would never run and nothing would say so.
+  const unlisted = Object.keys(ROWS).filter((r) => !ORDER.includes(r));
+  if (unlisted.length) {
+    console.error(`session-rows: rows missing from ORDER: ${unlisted.join(",")}`);
+    return 2;
+  }
   const rows = args.rows ?? ORDER;
+  if (!rows.length) {
+    console.error("session-rows: no rows to run");
+    return 64;
+  }
   const unknown = rows.filter((r) => !ROWS[r]);
   if (unknown.length) {
     console.error(`session-rows: unknown rows: ${unknown.join(",")}; known: ${ORDER.join(",")}`);
@@ -1422,6 +1437,11 @@ async function main(): Promise<number> {
   const results: { harness: string; node: string; startedAt: string; finishedAt?: string; rows: Record<string, RowResult> } = {
     harness: "egress-chain session rows (PR-3b2 #11637, Phase 10)", node: process.version, startedAt: new Date().toISOString(), rows: {},
   };
+  // Every credential and stand-in is random per run (or the workflow token) and never printed; scrub them from the record.
+  const scrub = (text: string): string => {
+    for (const s of S.secrets) if (s) text = text.split(s).join("<redacted>");
+    return text;
+  };
   let main: Chain | null = null;
   let worst = 0;
   for (let idx = 0; idx < rows.length; idx++) {
@@ -1445,20 +1465,18 @@ async function main(): Promise<number> {
     }
     results.rows[id] = r;
     console.log(`SESSION_ROW row=${id} verdict=${r.verdict}${r.verdict === "error" ? ` error=${short(r.error, 200)}` : ""}`);
-    if (r.verdict === "fail") worst = Math.max(worst, 1);
+    // Written after each row, so a run cut short keeps the detail of the rows that finished.
+    if (args.out) writeFileSync(args.out, scrub(JSON.stringify(results, null, 2)));
+    if (r.verdict === "fail" || (r.verdict === "skipped" && requireReal())) worst = Math.max(worst, 1);
     if (r.verdict === "error") worst = 2;
   }
   if (main) endChain(main);
   results.finishedAt = new Date().toISOString();
-  let json = JSON.stringify(results, null, 2);
-  // Every credential and stand-in is random per run (or the workflow token) and never printed; scrub them from the record.
-  for (const s of S.secrets) if (s) json = json.split(s).join("<redacted>");
+  const json = scrub(JSON.stringify(results, null, 2));
   if (args.out) writeFileSync(args.out, json);
   else console.log(json);
   if (args.summaryOut) {
-    let md = formatSessionSummaryMarkdown(results.rows);
-    for (const s of S.secrets) if (s) md = md.split(s).join("<redacted>");
-    writeFileSync(args.summaryOut, md);
+    writeFileSync(args.summaryOut, scrub(formatSessionSummaryMarkdown(results.rows)));
   }
   upstream.close();
   gw.close();

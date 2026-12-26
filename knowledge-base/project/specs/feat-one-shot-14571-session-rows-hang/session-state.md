@@ -25,7 +25,7 @@ run_health_dir: .soleur/runs/feat-one-shot-14571-session-rows-hang-20261226T1407
 
 ## Operator Constraints
 
-- ci-is-the-gate: CI is the gate for the full battery only
+- ci-is-the-gate: shall we rely on CI given the machine is contended?
 - constraint: the pre-ready checks, the ratchet lane and its selected workflow-consumer suites still run
 - constraint: the broker flag stays off everywhere
 - constraint: Ask me before any production write other than the merge itself
@@ -39,3 +39,14 @@ run_health_dir: .soleur/runs/feat-one-shot-14571-session-rows-hang-20261226T1407
 - Commit B `8a85954637`, run 51963704815: green, 27 rows `verdict=pass`, 69 s.
 - `release-fetch-preflight` failed once on run 51963071206 (HTTP 503 while fetching the cosign public key) and passed on the next run.
 - The required `test` check is red on the draft by design ("draft: full battery owed at ready"). It is owed at ready.
+- Commit B was pushed after the `session-rows` job of run 51963071206 ended but before the whole run did, so `runner-build` was cancelled there. The row evidence is not affected.
+
+## Review Phase
+
+- cto_spawns=1 (rows B-r and E of decision-challenges.md).
+- Panel at `aba85b71b0`: 9 of 9 seats plus one coverage consult. 0 P1, 2 P2, the rest P3.
+- Run 51965865570 at that head: green, 27 rows `verdict=pass`, 71 s.
+- Fixed in the review commit: an empty or incomplete row list no longer exits 0; a pid that was not found no longer reads as "gone"; a skip fails when the real rows are required; results are written after each row; a second outer `timeout`; comment and failure-text corrections.
+- Closed without a change: the cast in `test/egress-chain.test.ts` (its arguments are pinned by an assertion), a regression test for the wrapper line (ruling A), and the scanner's dynamic-regexp finding (its input is a two-value literal type).
+- Ratchet lane on the tree before the review commit: `verdict=UNMEASURED`, one timeout (`workflow-consumers`, load 64 on 16 cores), nothing red. This is not a pass.
+- 2026-12-26: the operator asked to rely on CI because the host is contended. Local suites stop. The lane still runs once on the head being readied, because ship's ready gate needs its PASS.
