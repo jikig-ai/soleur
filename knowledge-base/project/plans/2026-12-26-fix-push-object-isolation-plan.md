@@ -277,7 +277,7 @@ Limits live in one exported constant object that the tests import.
 | Bytes | 2 GiB, counted as read (an object found in both forms counts twice) |
 | Objects | the count in the headers of the copied packs plus the loose files. The value comes from Phase 0: the count at which steps 3 to 9 take at most 120 s |
 | Entries | 250 000 (today's value) |
-| Free space | at least 1 GiB at the start. Every 64 MiB: free space minus what all running copies still have to import stays at or above 1 GiB |
+| Free space | 1 GiB is kept. At the start and every 64 MiB of disk use (small files counted as blocks): free space minus, for every running copy, its bytes plus 512 MiB for the import stays at or above 1 GiB (T41) |
 | Memory | 512 MiB of data per child that has no token |
 | Time | 240 s for steps 3 to 9; 60 s for the token; the push keeps its 120 s. Longest run with the queue: 12 minutes |
 | At the same time | 2 per process until the store is sealed (at most 240 s); 1 per workspace and 1 per requesting user until the run directory is gone; a wait of at most 300 s |
@@ -321,7 +321,7 @@ conversation and workspace are fields that end events match on. One event ends e
 The check that the read tools use in `cc-dispatcher.ts` (`current`, `changed`, `unverifiable`) moves to this module and both use it.
 `changed` refuses as `repo_changed`. `unverifiable` is tried once more after 2 s, then refuses as `repo_unverified`. No token is
 minted on either. The push always starts its own read and never joins one that is already running. `unverifiable` comes with a closed
-cause (`degraded`, `timeout`, `installation_null`, `threw`); a rejected check counts as `unverifiable`.
+cause (`degraded`, `timeout`, `installation_null`, `threw:<error class>`); a rejected check counts as `unverifiable`.
 
 ### 7. Refusals and texts
 
@@ -331,19 +331,22 @@ One place reports refusals, as today (`cc-push / isolated-dir-refused`, closed `
 |---|---|---|
 | `sha_invalid`, `commit_absent` | no | Today's "not available" text |
 | `git_dir_not_plain`, `object_store_redirect`, `shallow_invalid` | no; new text (T47) | The git directory is in a form the server cannot push from. Trying again will not help, contact support |
-| `object_closure_incomplete` | yes | `git fetch --refetch origin <branch>`, commit the changes again on top of it, ask for a new approval. If it is refused again, contact support (T45) |
+| `object_closure_incomplete` | yes | `git fetch --refetch --no-filter origin <branch>`, commit the changes again on top of it, then ask the user whether to request a new approval. If it is refused again, contact support (T45, T61) |
 | `object_store_too_large` | no; now also for bytes | Names the limits. `git gc` can help with the number of files. If the repository itself is larger, trying again will not help |
 | `disk_reserve` | yes | The server is short of space. Try again later |
 | `prepare_timeout`, stage `queue` | yes | The server is busy with other pushes. Try again in a few minutes |
 | `prepare_timeout`, stage `copy`, `commit`, `import` or `closure`, with any one limit more than half used | yes | The repository is too large for this. Trying again will not help |
 | `prepare_timeout`, any other case | yes | Preparation took too long. Try once more, then contact support |
-| `object_import_failed`, `setup_failed`, `env_path_unsafe` | first is new | A problem on the server. Try once more, then contact support |
+| `object_import_failed` | yes | A problem on the server or a damaged file in the workspace. Try once more, then contact support (T68) |
+| `setup_failed`, `env_path_unsafe` | no | A problem on the server. Try once more, then contact support |
 | `repo_changed` | yes | The connected repository changed. No new approval in this conversation; check the connection and start a new one (T44) |
 | `repo_unverified` | yes | The connection could not be confirmed. Try again in a few minutes |
-| `mint_failed` (push class, not a refusal reason) | yes | GitHub access failed. Try again in a few minutes. `http_403` and `http_404`: check the GitHub connection first. `http_401`: a problem on the server (T43) |
+| `mint_failed` (push class, not a refusal reason) | yes | GitHub access failed. Try again in a few minutes. `http_403` and `http_404`: check the GitHub connection; after connecting again start a new conversation; if the connection looks right, try again in a few minutes. `http_401`: a problem on the server (T43, T60) |
 
 - Every failure before the push child starts ends with a new sentence: nothing was pushed, the approval is spent although the card
-  still says it was released, tell the user in plain words, another push needs a new approval.
+  still says it was released, tell the user both in plain words. Unless the text before it has its own instruction about another approval
+  (`sha_invalid`, `commit_absent`, the unusable git directory, `object_closure_incomplete`, `repo_changed`, an end by
+  `repo_disconnected`), it goes on: another push needs a new approval, do not call this tool again unless the user asks (T62, T63).
 - `PUSH_FAILED_APPROVAL_SPENT` ("may or may not have been pushed") stays only for failures after the push child has started.
   `gitWithInstallationAuth` sets that fact when it spawns; nobody infers it.
 - Before the push child starts, every failure maps to a static text. No raw error message reaches the chat, because the directory name
@@ -425,6 +428,12 @@ Other ways this can hurt one user, each with its answer in this plan:
   message; the log line with outcome `shutdown` is the record. Accepted under "Risks & Mitigations".
 - Two pushes of other users hold both places, or their copies hold the free space: the Owner is told that the server is busy or short of
   space and can try again later (`prepare_timeout` in the queue, `disk_reserve`; T24, T34).
+- Every other end event (a session end, a member change, a disconnected repository, a lost lease) and every other refusal, also the ones
+  that no new approval cures (missing content, an unusable git directory, a changed repository), also spends the approval without a push:
+  the text names the reason and the next step (the tables in sections 5 and 7).
+- The Owner approves a card for a protected branch or a forced push: it is refused as `input_invalid` after the approval, as before this
+  change, and the text says why.
+- GitHub rejects a push that did start: the text says that the branch may or may not have been pushed (follow-up #14751).
 - GitHub does not give the server access: nothing is pushed, and the text says whether waiting or the connection settings help (T43).
 
 What gets worse, stated plainly: a workspace with more than 2 GiB of objects, or a volume with little free space, can push today and
@@ -435,7 +444,7 @@ waiting, 240 s of preparation, 60 s for the token and 120 s of push.
 
 ```yaml
 liveness_signal:
-  what: "one outcome line per approved push that passed the grant check, `approved_push`, and one `approved_push_started` line when it registers, so a killed process shows as a start without an end; the outcome line has outcome (pushed, refused, ended, shutdown, push_failed), reason or class, size and object buckets, queue time, stage times and push time; and one `approved_push_reaper` line per pass"
+  what: "one outcome line per approved push that passed the grant check, `approved_push`, and one `approved_push_started` line before the input is checked and the run registers, so a killed process shows as a start without an end; the outcome line has outcome (pushed, refused, ended, shutdown, push_failed), reason or class, size and object buckets, queue time, stage times and push time; and one `approved_push_reaper` line per pass"
   cadence: "per approved push; per 15 minutes for the reaper"
   alert_target: "Better Stack Logs source for the web hosts; Sentry issue for every refusal and for a stale directory"
   configured_in: "apps/web-platform/server/push-branch.ts and apps/web-platform/server/approved-push-reaper.ts"
@@ -446,14 +455,14 @@ failure_modes:
   - mode: "the private copy cannot be made or imported (object_import_failed, setup_failed, disk_reserve, env_path_unsafe)"
     detection: "layer 2, Sentry event isolated-dir-refused with reason and errno, child or exit; layer 3, Vector to Better Stack for the line"
     alert_route: "Sentry web-platform issue stream"
-  - mode: "the workspace content is not usable (object_closure_incomplete, commit_absent, git_dir_not_plain, object_store_redirect, shallow_invalid, sha_invalid)"
+  - mode: "the workspace content is not usable (object_closure_incomplete, commit_absent, git_dir_not_plain, object_store_redirect, shallow_invalid, sha_invalid) or the input is refused (input_invalid)"
     detection: "layer 2, Sentry event isolated-dir-refused with reason; layer 3, Vector to Better Stack for the line"
     alert_route: "Sentry web-platform issue stream"
   - mode: "preparation or the queue runs out of time (prepare_timeout)"
     detection: "layer 2, Sentry event isolated-dir-refused with stage queue, copy, commit, import, closure or repo_check; layer 3, Vector to Better Stack for the line"
     alert_route: "Sentry web-platform issue stream"
   - mode: "a repository that could push before is over a limit (object_store_too_large)"
-    detection: "layer 2, Sentry event isolated-dir-refused; the size bucket in the line shows how far over; layer 3, Vector to Better Stack for the line"
+    detection: "layer 2, Sentry event isolated-dir-refused; the size bucket shows that a store is over the limit, not by how much; layer 3, Vector to Better Stack for the line"
     alert_route: "Sentry web-platform issue stream"
   - mode: "the repository changed or cannot be confirmed (repo_changed, repo_unverified)"
     detection: "layer 2, Sentry event isolated-dir-refused with reason and the closed cause; layer 3, Vector to Better Stack for the line"
@@ -489,7 +498,8 @@ failure in the chat. The two exceptions in the list have an alert rule today.
 
 The lines and every new event carry no workspace id, path, branch, repository or commit. The grep only shows that the source has the line;
 that it is printed is AC14. The fields tell the competing causes apart in one event: too big, too slow (and where), out of disk,
-content missing, ended by a person, or git failed.
+content missing, ended by a person, or git failed. Exit code 128 means missing content or the memory limit; the line does not tell them
+apart (T69).
 
 Both lines are plain text (`approved_push outcome=... stage=... {}` and `approved_push_reaper removed=... {}`), written with `process.stdout.write`, never through the logger. The
 filter `app_container_warn_filter` in `infra/vector.toml` drops JSON lines below warning level and keeps lines that are not JSON. A
@@ -685,6 +695,7 @@ The review of PR #14725 added these rows:
 | APS50 | a refusal by GitHub reads as "try again" | Push | RED |
 | APS51 | refused input is not reported | Push | RED |
 | APS52 | the process exits before the directories are gone | `server-index-boot-pin-line.test.ts` | RED |
+| APS53 | the removal of the first directory ignores the end of the run | Store | RED |
 | APE10 | a role change does not end the run | `member-rpc-caller-override-wrapper.test.ts` | RED |
 | APE11 | the removal of a member does not end the run | `member-rpc-caller-override-wrapper.test.ts` | RED |
 | APE12 | an ownership transfer does not end the run | `transfer-ownership-wrapper.test.ts` | RED |
@@ -716,6 +727,7 @@ SIGTERM block, `reapWorkspaceTenantArtifacts`, and `reap_worktrees_generations` 
 | APR8 | a new run may start while its workspace is being erased | Runs | RED |
 | APR9 | `.soleur-push` is dropped from one case of the host reap (the row edits `marked`; the parity test compares all of them) | `ci-deploy-marker-literal-parity.test.ts` | RED |
 | APR10 | erasure skips a copy that failed erasures set aside twice | Erasure | RED |
+| APR11 | a shutdown removes the directory of a push that is still ending | Reaper | RED |
 
 Reaper = `approved-push-reaper.test.ts`, Erasure = `workspace-tenant-artifacts-reap.test.ts`. The battery runs only vitest files, so the behaviour
 of the host reap itself is tested outside it, in `worktrees-luks-deploy.test.sh` (fixture 7i).
