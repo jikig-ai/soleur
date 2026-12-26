@@ -24,3 +24,8 @@ soleur:plan, soleur:plan-review, soleur:deepen-plan, soleur:engineering:cto, lea
 - constraint: Hold 14414 until the epic is done.
 
 run_health_dir: .soleur/runs/feat-one-shot-12867-infra-config-verify-race-20261226T091427Z
+
+## Work Phase
+- Implementation commit: d757ca8a31 (three files, as planned).
+- Mutation battery: 40/40 rows. Eight of the nine AC6 suites pass; `guard-vacuity-floor` hit a 540 s cap and was started again without one.
+- LOCAL_SUITES_DEFERRED reason=host-load load=35.47 mem=6674: the affected gate was not run at work exit; it stays owed at ship Phase 4.
