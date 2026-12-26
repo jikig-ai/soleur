@@ -10,7 +10,7 @@ signed_off_at: 2026-12-26
 signed_off_by: "CLO agent (attestation authority for the Soleur-as-tenant-zero v1 posture; the operator retains an optional veto). Not outside counsel."
 reviewed_head: "9bea176db009c3c95a990a3ddb0fd0342dea9454"
 merge_base: "7ca8c0b3b93b75ff68b69200914ce6ab28dfdc64"
-disposition: "DISCHARGED for the merge of PR #14705 (void if unmerged), provided the PR body states that the retries widen the race on another server. Two residuals stay open in #14711, due 2027-01-25."
+disposition: "DISCHARGED for the merge of PR #14705 (void if unmerged), provided the PR body states that the retries widen the race in every case that L1 leaves open. Two residuals stay open in #14711, due 2027-01-25."
 brand_survival_threshold: single-user incident
 re_evaluation_triggers: "1. #14711 passes 2027-01-25, or closes without its cure, OR 2. a marker gains content, or a new reader, OR 3. a later commit in PR #14705 changes the register entry, the 'What stays open' section, or the erasure checks in git-data-replication.ts, OR 4. an erasure request from a person whose marker or repository copy came back, OR 5. external counsel: the first arms-length user in a shared workspace, a data subject outside the EEA, or a customer in a regulated industry"
 ---
@@ -50,7 +50,7 @@ Read from the copy of the live body supplied for this review. Both CLO bullets a
 
 - "If a session's last save ... failed and no later save succeeded, a redeploy keeps that workspace's working copy": still true. The new shutdown write is one more way to record such a save.
 - Co-members keep a shared workspace after one member's account deletion (Privacy Policy Section 4.16): still true.
-- The repository copy "is not treated as deleted until the repository store confirms its removal": still true. The texts do not say that a confirmed copy can come back in a rare race. That race is older than this PR. The PR narrows it on the server that runs the erasure, when the tombstone appears while the save runs. On another server it widens it: a save whose first token mint failed used to stop, and can now go on, normally about 5 s later and at worst about 95 s. #14711 covers the cure and any change to Data Protection Disclosure Section 2.3(ai).
+- The repository copy "is not treated as deleted until the repository store confirms its removal": still true. The texts do not say that a confirmed copy can come back in a rare race. That race is older than this PR. The PR narrows it on the server that runs the erasure, when the tombstone appears while the save runs. In the other cases (another server, or a tombstone that was already there when the save started) it widens it: a save whose first token mint failed used to stop, and can now go on, normally within about 5 s. The whole authorization takes at worst about 95 s, before any queue wait. #14711 covers the cure and any change to Data Protection Disclosure Section 2.3(ai).
 - No reviewed passage says that the per-user markers are deleted, so none is made false.
 
 **Verdict:** no change needed. `TC_VERSION` is unchanged.
@@ -80,7 +80,7 @@ Read from the copy of the live body supplied for this review. Both CLO bullets a
 
 **Limit.** GitHub was not queried. #14711 was read from the run's local issue text, and its priority label was not checked. `git-data-session-end-mint-retry`, `tenant-jwt-overlap` and `crash-handlers` tests were run at the reviewed head: 81 passed.
 
-**L1 after the correction of 2026-12-26.** L1 and the discharge stand, provided the PR body states that the retries widen the race on another server. The ruling accepted a save that re-creates the store from another server, and did not rest on that race getting narrower. The retries let more saves reach that same case, a save whose user is already gone when it asks for authorization is refused on every server, and the cure that #14711 requires covers all hosts.
+**L1 after the correction of 2026-12-26.** L1 and the discharge stand, provided the PR body states that the retries widen the race in every case that L1 leaves open: another server, or a tombstone that was already there when the save started. The ruling accepted those cases and did not rest on the race getting narrower. The retries let more saves reach them but add no new case, a save whose user is already gone when it asks for authorization is refused on every server, and the cure that #14711 requires covers all hosts.
 
 ## Notes, not blocking
 
