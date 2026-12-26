@@ -1,6 +1,6 @@
 import { describe, test, expect, afterEach } from "bun:test";
 import { createHash } from "node:crypto";
-import fs, {
+import {
   chmodSync,
   existsSync,
   mkdirSync,
@@ -15,7 +15,7 @@ import fs, {
   writeFileSync,
 } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { createRequire, syncBuiltinESMExports } from "node:module";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { Readable } from "node:stream";
 
@@ -462,26 +462,31 @@ describe("kb-semantic: the index covers files inside the workspace", () => {
     expect(names).not.toContain("at-65.md");
   });
 
-  test("the walk stops at a directory that is not inside the workspace", async () => {
-    const { ws, swap } = fixture();
-    const lstat = fs.lstatSync;
-    let done = false;
-    fs.lstatSync = ((p: string, ...rest: []) => {
-      const st = lstat(p, ...rest);
-      if (!done && p.endsWith("/sub")) {
-        done = true;
-        swap();
-      }
-      return st;
-    }) as typeof fs.lstatSync;
-    syncBuiltinESMExports();
-    try {
-      expect(await codeOf(() => collectIndexableMarkdownFiles(ws, "learnings"))).toBe("E_OUTSIDE_WORKSPACE");
-      expect(done).toBe(true);
-    } finally {
-      fs.lstatSync = lstat;
+  test("the walk stops at a directory that is not inside the workspace", () => {
+    const { ws } = fixture();
+    // In Node, because this replaces `lstatSync` in a module that has imported it by name; Bun 1.4 does not update such an import.
+    const src = `
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      const [lib, ws, notes, outside] = process.argv.slice(1);
+      const { collectIndexableMarkdownFiles } = await import(lib);
+      const lstat = fs.lstatSync;
+      let swaps = 0;
+      fs.lstatSync = (p, ...rest) => {
+        const st = lstat(p, ...rest);
+        if (p.endsWith("/sub") && swaps++ === 0) {
+          fs.rmSync(notes, { recursive: true });
+          fs.symlinkSync(outside, notes);
+        }
+        return st;
+      };
       syncBuiltinESMExports();
-    }
+      let code = "none";
+      try { collectIndexableMarkdownFiles(ws, "learnings"); } catch (err) { code = err.code; }
+      console.log(swaps, code);`;
+    const args = [path.join(LIB_DIR, "paths.mjs"), ws, path.join(ws, learnings), path.join(ws, "../outside")];
+    const run = spawnSync("node", ["--input-type=module", "-e", src, ...args], { encoding: "utf8", timeout: 15_000 });
+    expect(run.stdout.trim()).toBe("1 E_OUTSIDE_WORKSPACE");
   });
 
   test("a sync stops at a file that is not inside the workspace", async () => {

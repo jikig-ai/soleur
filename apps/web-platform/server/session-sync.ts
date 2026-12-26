@@ -277,7 +277,8 @@ async function recordKbSyncHistory(
   const kbPath = join(workspacePath, KB_ROOT);
   const work = { left: MD_COUNT_WORK };
   const fileCount = countMdFiles(kbPath, 64, work);
-  if (work.left < 0) log.warn({ userIdHash: hashUserId(userId), fileCount }, "KB note count stopped at its limit; the stored count is too low");
+  const uidHash = hashUserId(userId);
+  if (work.left < 0) log.warn({ userIdHash: uidHash, fileCount }, "KB note count stopped at its limit; the stored count is too low");
   const today = new Date().toISOString().slice(0, 10);
 
   const { error } = await tenant.rpc("append_kb_sync_row", {
@@ -294,7 +295,6 @@ async function recordKbSyncHistory(
     });
     return;
   }
-  const uidHash = hashUserId(userId);
   log.debug({ userIdHash: uidHash, fileCount }, "Recorded KB sync history");
 }
 
