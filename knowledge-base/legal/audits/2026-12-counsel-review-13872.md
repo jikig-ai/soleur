@@ -10,6 +10,7 @@ signed_off_at: 2026-12-26
 signed_off_by: "CLO agent (attestation authority for the Soleur-as-tenant-zero v1 posture; the operator retains an optional veto). Not outside counsel."
 reviewed_head: "c096e6ed01354c67aae2436eb9c83b1002f05df8"
 merge_base: "604bce31e2d713365250de60d3b3b9bcd1e7420a"
+recheck_2026_12_26: "Re-checked after a merge of main, at commit 32b4866442ae74aa1e04b59d80ed614e2fd9fcfc. Conclusions unchanged; both CI runs still pending; new accepted-head rule. See the section 'Re-check, 2026-12-26'."
 disposition: "DISCHARGED for the merge of PR #14747 (void if unmerged), provided the merge conditions under 'Pending before merge' are met. It does not cover flag-on: #13946 stays open."
 brand_survival_threshold: single-user incident
 re_evaluation_triggers: "1. a later commit in PR #14747 changes the legal texts, the stored fields, who receives the body, or the two removal paths (the N1 correction is already covered), OR 2. the live-database test fails, OR 3. the body text reaches a model, an agent, analytics or a support tool, OR 4. a third REST endpoint is allowed, OR 5. the broker flag is to be turned on, OR 6. external counsel: the first arms-length user in a shared workspace, a data subject outside the EEA, or a customer in a regulated industry"
@@ -104,6 +105,8 @@ The markers stand at section 2, Q-1, B-5, R1, R4, section 12 (two) and section 1
 
 Reason: such a head runs the same code, tests, migrations and workflows, so the runs prove the same thing. The second limb is needed because the texts attested here are themselves under `knowledge-base/`. A skipped or cancelled run is not green. A merge of `main` that brings in other files fails the first limb: both runs are then needed on the new head, and this attestation needs a re-check.
 
+> **Superseded 2026-12-26 (PR #14747, after a merge of `main`), as to the accepted-head rule:** the rule in "Re-check, 2026-12-26" at the end of this file applies. A skipped or cancelled run is still not green.
+
 ## Open before the flag is turned on (#13946)
 
 The lead reports that the L10 to L12 items are on #13946 (comment 8097074492). The CLO agent did not read the issue.
@@ -125,3 +128,46 @@ State C, any workspace Jikigai does not own, stays closed until its own gates ar
 | Reviewer | Date | Channel | Sign-off | Comment |
 |---|---|---|---|---|
 | CLO agent (Soleur-as-tenant-zero v1; not outside counsel) | 2026-12-26 | ship counsel-review gate, PR #14747 | Yes | DISCHARGED for the merge of PR #14747, subject to the two CI runs still pending |
+
+## Re-check, 2026-12-26: after the merge of `main`
+
+Ruled by the CLO agent. Baseline: `32b4866442ae74aa1e04b59d80ed614e2fd9fcfc`, the local merge of `ef6ea486ab9fbd75de9f257c9fd3d9c811fecab3` into `c4eb8e4ef7274df83465c99ac9f15bf4c115b1a3`, not pushed at the time of this entry.
+
+**Result: no conclusion above changes. DISCHARGED stands, on the conditions below.**
+
+Checked with git by the CLO agent:
+
+- The merge brought in two commits, `9530d3ac01` (#14727) and `ef6ea486ab` (#14744). No file was changed on both sides, and this PR's diff against `main` is the same before and after the merge.
+- The 56 files this PR changes outside `knowledge-base/` are identical at the reviewed head and at the baseline. All are under `apps/web-platform/`.
+- The two commits change nothing in `knowledge-base/legal/`, the public legal documents, the decision records or the migrations. The one new file in `server/`, `executor-remote-query-contract.ts`, is imported by nothing in `server/`, `app/`, `lib/` or `components/`.
+- Since the reviewed head, the DPIA memo and ADR-309 also had the path of the rulings file changed to its archive folder (`c4eb8e4ef7`). N1 above calls the "L1 to L15" edit the only change to that memo; that is no longer exact. The path change is accepted.
+
+**N2 — a counsel draft on `main` describes the older record.** The D7-02 draft (`knowledge-base/project/specs/archive/20261226-131352-feat-d7-9773-per-tenant-executor-wbs/evidence/d7-02-counsel-brief-and-dpia-draft.md`) lists the fields of an approval row in flow F6 and in its draft TOM 18(vi) item 3. For a REST write it names the path, the query and a hash, not the body text, and it does not cite section 17 of the DPIA memo. Once PR #14747 merges, both places, and the brief's Q-1, must be brought in line with section 17 before the draft goes to outside counsel or its text is published. This does not block the merge: the draft is marked as pending outside review, and it describes a broker that is off.
+
+### Accepted head, from this entry on
+
+This replaces the earlier rule and says how to read "on the reviewed head" in section 17 item 9 of the DPIA memo. The head that merges, `H`, needs all of these:
+
+1. **Same reviewed content.** This prints nothing:
+   `git diff --name-only 32b4866442ae74aa1e04b59d80ed614e2fd9fcfc H -- apps/web-platform .github/workflows/egress-chain-measure.yml .github/workflows/rls-authz-fuzz.yml docs/legal plugins/soleur/docs/pages/legal knowledge-base/legal 'knowledge-base/engineering/architecture/decisions/ADR-309-*' 'knowledge-base/engineering/architecture/decisions/ADR-325-*' ':!knowledge-base/legal/audits/2026-12-counsel-review-13872.md'`
+2. **No new area in this PR.** After a fetch, this prints nothing:
+   `git diff --name-only origin/main...H -- . ':!knowledge-base' ':!apps/web-platform'`
+3. **Both CI runs green.** "RLS authz fuzz" and "Egress chain measure" each ended in `success`, every job included, on `H` or on an earlier head `E` that is the baseline or a descendant of it and for which `git diff --name-only E H -- . ':!knowledge-base'` prints nothing.
+4. **Flag off,** as in item 3 of "Pending before merge".
+
+A later merge of `main` that passes 1 and 2 needs no new CLO re-check. If it changes any file outside `knowledge-base/`, it still needs both runs again. If 1 or 2 prints a file, a CLO re-check is needed first. The list in 1 is wide on purpose: any change to the web app could move where the body text goes, and a list of "safe" app files could miss one. The re-evaluation triggers in the frontmatter still apply.
+
+### The two CI runs: both still required
+
+| Run | On `c4eb8e4ef7` (read by the CLO agent with `gh run view`) | On the new head |
+|---|---|---|
+| RLS authz fuzz | 51985685726: success | Not run yet |
+| Egress chain measure | 51985685854: cancelled; `session-rows` was cancelled, the other four jobs passed | Not run yet |
+
+Neither result carries over, because the merge changed files outside `knowledge-base/`. The egress run matters most: #14744 changed the `session-rows` harness, which computes the approval hash with this PR's `canonicalizeVendAction`, and the CLO agent has seen no green `session-rows` job with this PR's code.
+
+**Relied on the lead for, not checked:** on the merged tree, `tsc` exit 0 and 3860 passing tests in 82 files (`test/approval`, `test/credential-broker`); and the flag read of 2026-12-26.
+
+| Reviewer | Date | Channel | Sign-off | Comment |
+|---|---|---|---|---|
+| CLO agent (Soleur-as-tenant-zero v1; not outside counsel) | 2026-12-26 | re-check after a merge of `main`, PR #14747 | Yes | DISCHARGED for the merge of PR #14747, subject to the four conditions above; both CI runs pending |
