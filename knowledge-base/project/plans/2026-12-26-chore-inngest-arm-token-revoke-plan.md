@@ -273,7 +273,7 @@ Run with `export PU_TIERB=0` for every local suite: Tier B of `cloud-init-innges
 
 - **Before the merge:** close the PR. Nothing has changed.
 - **After the apply:** the old key cannot come back. Reverting this whole PR creates a **new** token and secret under the same names. A create needs no ack, but it publishes a branch-readable
-  read/write token again, so it needs its own operator go. Also reopen #12229 with its `follow-through` label. After the cleanup PR, the revert must also restore both `-target` lines. Reverting only the blocks leaves the preflight suite red.
+  read/write token again, so it needs its own operator go. Also reopen #12229 with its `follow-through` label. After the cleanup PR, the revert must also restore both `-target` lines and the `A12-arm-token` exemption. Reverting only the blocks leaves the preflight suite red.
 - **The consumer PR #14686 cannot be reverted on its own:** its secret is gone. The old step would export an empty value, and `A12-arm-token` would be red.
 - `op=rollback` and `op=resume` use another token, so no recovery step should need this rollback.
 - **Something else was deleted too:** there is no general way back, so take the list to the CTO agent first. A plain DNS record or rule (the website's apex record included) comes back in one of two ways, on its own operator go; a create needs no ack.
@@ -327,7 +327,7 @@ logs:
   retention: "the repository's Actions log retention; the result is copied to #12158"
 
 discoverability_test:
-  command: grep -cE '^ +-target=(doppler_service_token\.inngest_arm_write|github_actions_secret\.doppler_token_inngest_arm) ' .github/workflows/apply-web-platform-infra.yml
+  command: grep -c -e '^ *-target=doppler_service_token\.inngest_arm_write ' -e '^ *-target=github_actions_secret\.doppler_token_inngest_arm ' .github/workflows/apply-web-platform-infra.yml
   expected_output: "2"
 ```
 
@@ -524,20 +524,20 @@ removing a credential. This is not a finding that the token was never misused.
 
 ### Pre-merge
 
-1. `git grep -nE '^[^#]*(inngest_arm_write|doppler_token_inngest_arm)' -- '*.tf'` prints nothing. `git diff origin/main -- '*.tf'`, with comment lines dropped, removes only the two blocks.
-2. The command in `discoverability_test` prints `2`. `.github/` has no diff against `main`.
-3. `test-infra-privileged-tier-census.sh` passes with 973 assertions and 383 mutants, and lists `g4-15-protected-in-intended-destroys` as RED. If `main` has moved the floors, the net change of this PR is still 0.
-4. `inngest-host-replace-preflight.test.sh` passes with 128 assertions, 118 mutants and 19 control rows, and both floors say so (125 and 115 before the review; m63 to m65 were added by it).
-5. `arm-token-revisit-12229.test.sh` passes with 39 assertions. The probe script has no diff.
-6. Guard 2, rows 4 and 5, were run once by hand and went red; the output is in the PR.
-7. `git diff origin/main` on the three ADR files only adds lines at the end of each. The ADR-241 entry says that the cleanup PR silences the #12229 probe.
-8. No changed line says that the token is revoked or gone without the condition from the wording rule. Every hit of `git grep -niE 'arm[- ]token|inngest_arm_write|TOKEN_INNGEST_ARM' -- knowledge-base/engineering/operations/runbooks` was read, and none offers the token as live or tells the reader to rotate or revoke it, except the recovery paragraph in `infra-credential-tiers-8209.md` for a token that comes back.
-9. `render-c4-model.sh` leaves no diff, and `c4-count-parity.test.sh` passes.
-10. The posture lint and its suite pass in CI. The register and ledger sentences match the CLO text exactly.
-11. All required checks are green on the approved head, and that head's commit body has `[ack-destroy]` alone on a line: `git log -1 --format=%b | grep -cx '\[ack-destroy\]'` prints `1`.
-12. The PR plan adds exactly the two deletes to `main`'s standing drift, and every standing destructive entry (nested-block removals included) is shown to be out of the merge apply's reach.
-13. The four `apply` jobs of Phase 4 step 4 are at `success`, and the queue read is recorded on the PR.
-14. The operator typed two goes: one for leaving draft, one with the exact merge command and SHA.
+1. [x] `git grep -nE '^[^#]*(inngest_arm_write|doppler_token_inngest_arm)' -- '*.tf'` prints nothing. `git diff origin/main -- '*.tf'`, with comment lines dropped, removes only the two blocks.
+2. [x] The command in `discoverability_test` prints `2`. `.github/` has no diff against `main`.
+3. [x] `test-infra-privileged-tier-census.sh` passes with 973 assertions and 383 mutants, and lists `g4-15-protected-in-intended-destroys` as RED. If `main` has moved the floors, the net change of this PR is still 0.
+4. [x] `inngest-host-replace-preflight.test.sh` passes with 128 assertions, 118 mutants and 19 control rows, and both floors say so (125 and 115 before the review; m63 to m65 were added by it).
+5. [x] `arm-token-revisit-12229.test.sh` passes with 39 assertions. The probe script has no diff.
+6. [x] Guard 2, rows 4 and 5, were run once by hand and went red; the output is in the PR.
+7. [x] `git diff origin/main` on the three ADR files only adds lines at the end of each. The ADR-241 entry says that the cleanup PR silences the #12229 probe.
+8. [x] No changed line says that the token is revoked or gone without the condition from the wording rule. Every hit of `git grep -niE 'arm[- ]token|inngest_arm_write|TOKEN_INNGEST_ARM' -- knowledge-base/engineering/operations/runbooks` was read, and none offers the token as live or tells the reader to rotate or revoke it, except the recovery paragraph in `infra-credential-tiers-8209.md` for a token that comes back.
+9. [x] `render-c4-model.sh` leaves no diff, and `c4-count-parity.test.sh` passes.
+10. [x] The posture lint and its suite pass in CI. The register and ledger sentences match the CLO text exactly.
+11. [ ] All required checks are green on the approved head, and that head's commit body has `[ack-destroy]` alone on a line: `git log -1 --format=%b | grep -cx '\[ack-destroy\]'` prints `1`.
+12. [ ] The PR plan adds exactly the two deletes to `main`'s standing drift, and every standing destructive entry (nested-block removals included) is shown to be out of the merge apply's reach.
+13. [ ] The four `apply` jobs of Phase 4 step 4 are at `success`, and the queue read is recorded on the PR.
+14. [ ] The operator typed two goes: one for leaving draft, one with the exact merge command and SHA.
 
 ### Post-merge
 
