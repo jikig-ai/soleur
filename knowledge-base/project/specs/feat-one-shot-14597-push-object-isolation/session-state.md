@@ -88,3 +88,13 @@ Fix round 2 on `f66ffb45f5` (14 seats): 0 P1, 1 P2, the rest P3. dedup: 34 raw â
 | SIMP-20, SIMP-21 | one mechanism instead of two | code-simplicity-reviewer | not taken: T66 rules the limit and the signal; the second catch keeps the second read of the connection for a check that rejects |
 
 Class ledger: `class=two instructions in one answer round=2 class-fix=landed run-time-binding=yes - the text and its flag come from one function, and the table drives the real tool`. `class=a remedy that was not followed word for word round=2 class-fix=landed run-time-binding=yes - three tests on real git run the steps of the text`. `class=records behind the code round=2 class-fix=not run-time-binding=n/a`.
+
+Verification pass on `99ea7a93f2` (1 seat): 0 P1, 1 P2, 2 P3, all fixed in `753ea461b3`. `fix-round-cap: escalate escalations=0 cap=2 source=tally shas= post_cap=0`, so an escalated panel follows.
+
+| raw finding | canonical defect key | reporting seat(s) | fix commit |
+|---|---|---|---|
+| VER-1 | the remedy names the commit before the fetch, and git can refuse it | code-quality-analyst (verifier) | `753ea461b3` |
+| VER-2 | a test for the end of a wait passes by the time limit | code-quality-analyst (verifier) | `753ea461b3` |
+| VER-3 | the ADR excludes too much from the reports | code-quality-analyst (verifier) | `753ea461b3` |
+
+Correction: in round 2 the three tests ran the steps in another order than the text; since `753ea461b3` the order is the same. Class ledger: `class=a remedy that was not followed word for word round=3 class-fix=landed run-time-binding=yes - one test shows the refused commit, then the steps in the order of the text`.
