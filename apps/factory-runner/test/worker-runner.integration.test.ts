@@ -623,6 +623,7 @@ describe("Worker <-> runner integration (ADR-352)", () => {
       isTenantErasedByHash: async (h) => h === hash,
       writeReceipt: async (r) => {
         receipts.push({ tenantIdHash: r.tenantIdHash, result: r.result, attempts: r.attempts });
+        return { result: r.result };
       },
       telemetry: pair.telemetry,
       nowMs: () => pair.clock.now(),

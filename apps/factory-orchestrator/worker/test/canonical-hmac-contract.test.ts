@@ -146,6 +146,33 @@ describe("verifyCanonicalHmacSignature (nonce-free)", () => {
   });
 });
 
+describe("S-01: a control character or separator in method, path or domain is refused", () => {
+  const separators = [
+    ["LF", "\n"],
+    ["NUL", "\u0000"],
+    ["U+2028", "\u2028"],
+  ] as const;
+  const fields = ["method", "path", "domain"] as const;
+
+  for (const field of fields) {
+    test.each(separators)(`T22: ${field} with %s and a correct signature over it is invalid_signature, without a throw`, async (_name, sep) => {
+      const clean = { domain: DEFAULT_HMAC_DOMAIN, method: "POST", path: "/v1/dispatch" };
+      const signed = { ...(await signedRequest()), ...clean, [field]: `${clean[field]}${sep}x` };
+      const signatureHex = await createCanonicalHmacHeader(signed);
+      expect(await verifyCanonicalHmacSignature({ ...signed, signatureHex, nowMs: NOW_MS })).toEqual({
+        ok: false,
+        reason: "invalid_signature",
+      });
+    });
+  }
+
+  test("T22 control: the same call shape with clean fields verifies", async () => {
+    const signed = { ...(await signedRequest()), domain: DEFAULT_HMAC_DOMAIN };
+    const signatureHex = await createCanonicalHmacHeader(signed);
+    expect(await verifyCanonicalHmacSignature({ ...signed, signatureHex, nowMs: NOW_MS })).toEqual({ ok: true });
+  });
+});
+
 describe("verifyCanonicalHmacHeader (nonce-store wrapper, unchanged contract)", () => {
   test("records the nonce only after the signature verifies, and refuses a replay", async () => {
     const req = await signedRequest();
