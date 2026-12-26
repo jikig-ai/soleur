@@ -1,6 +1,6 @@
 # Tasks: remove the unused Inngest arm token (#12158, PR #14722)
 
-Plan: `knowledge-base/project/plans/2026-12-26-chore-inngest-arm-token-revoke-plan.md`. File numbers are the plan's. Export `PU_TIERB=0` for every local suite.
+Plan: `knowledge-base/project/plans/archive/20261226-153030-2026-12-26-chore-inngest-arm-token-revoke-plan.md`. File numbers are the plan's. Export `PU_TIERB=0` for every local suite.
 
 ## 1. Red first
 - [x] 1.1 File 9: `need`, `ARM` exemption, `arm-key-elsewhere`, rows m7, m38, m61 and m62, floors 125 and 115, comments. Suite red with the blocks present.

@@ -2,7 +2,7 @@
 
 ## Plan Phase
 
-- Plan file: knowledge-base/project/plans/2026-12-26-chore-inngest-arm-token-revoke-plan.md
+- Plan file: knowledge-base/project/plans/archive/20261226-153030-2026-12-26-chore-inngest-arm-token-revoke-plan.md
 - Status: complete
 - Plan artifact: complete (selector=branch)
 - run_health_dir: .soleur/runs/feat-one-shot-12158-arm-token-revoke-20261226T080053Z
