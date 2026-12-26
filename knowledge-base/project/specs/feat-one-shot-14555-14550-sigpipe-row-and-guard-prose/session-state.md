@@ -109,6 +109,20 @@ dedup: 29 raw (nine seats) -> 14 unique. All fixes go in the commit after this r
 | U-2 | lone-hyphen-then-text | structural | not taken: text under an empty label is the value, and a lone separator is empty |
 | GH-4 (P3), GH-5 | dropped-rationale | git-history | ADR-180 |
 
+## Verification pass (one fresh seat on 26909778e0..2a62436a5a)
+
+Verdict 0 P1, 0 P2, 5 P3. Round 2's other findings check out as closed. Later commits on this branch hold only pipeline records.
+
+| finding | disposition |
+|---|---|
+| V-1: the emitter row sees a sourced file only when `source` or `.` starts a command, so `if [ -r f ]; then . f; fi` stays green; the plan's Guard 1 sentence and matrix row 10 claim more | tracked in #14771; the emitter sources no file |
+| V-2: the matrix message does not say that a row with a leftover `<...>` cell is not counted | tracked in #14771 |
+| V-3: a multi-line HTML comment before a real value is refused | tracked in #14771; no plan in the repo has one |
+| V-4: the PR body said 3 of 8 new rows were red first; it is 4 of 8 | PR body corrected |
+| V-5: a `<...>` with `<` or `>` inside still passes, so SEC-12 closed only in part | tracked in #14771 as a residual |
+
+The seat could not check row T3 against the CTO reply; the lead compared it with the transcript entry of 21:01:47 UTC, word for word. `lint-bot-statuses` (advisory) was red on every push so far because two record lines quote the operator hold; the lead missed it until this pass.
+
 ## Measurement: lost SigIgn reads (#14555)
 
 Source of the figures in the recorder's comment and the PR body. A bash loop read `/proc/$$/status` 3,000 times line by line (`while read -r k v; do ...; done < /proc/$$/status`) and 3,000 times in one read (`st="$(</proc/$$/status)"`), and counted the reads without a `SigIgn:` line. To force the file to change, a second process queued 1,200 blocked real-time signals to itself and drained them, in a loop: that moves the digit count of the `SigQ` line, which stands above `SigIgn`.
@@ -121,7 +135,12 @@ Source of the figures in the recorder's comment and the PR body. A bash loop rea
 
 ## Operator Constraints
 
+<!-- lint-infra-ignore start: the quoted hold forbids these steps -->
+
 - constraint: prepare and verify only (issue 14503): no terraform apply, no plan against real state, no Hetzner resources, no Doppler secret reads without the explicit per-command go of the operator.
+
+<!-- lint-infra-ignore end -->
+
 - constraint: keep local runs light (systemd-run, 2 cores, 4 GB); never drop a test to save time.
 - constraint: run the ratchet lane only through the launcher in ship's ready-run-wait.md; run scripts/battery-tag-authorship.test.sh before marking the PR ready; post Review-Evidence in the machine format.
 - constraint: technical forks go to soleur:engineering:cto; review seats run no gh, doppler or ssh; issues 14440 and 14327 are out of scope.
