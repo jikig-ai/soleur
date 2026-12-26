@@ -4,7 +4,7 @@
 #
 # HISTORY OF THE ARM TOKEN (Closes #6369; ADR-100 Decision 6b; dated, not a description of today).
 #   2026-07-12  Declared (#6372) for the no-SSH writes of `op=arm` in cutover-inngest.yml, and published as the repo
-#               secret DOPPLER_TOKEN_INNGEST_ARM. The post-mortem of 2026-09-03 dates the token itself 2026-07-24.
+#               secret DOPPLER_TOKEN_INNGEST_ARM (#6375). The post-mortem of 2026-09-03 dates the token itself 2026-07-24.
 #   2026-11-16  `op=rollback` and `op=resume`, its last users, moved to `inngest_cutover_write` below (#12735).
 #   2026-12-26  The idle export of the secret was deleted (#14686), then both blocks left config (#14722). The merge
 #               apply of #14722 destroys them; the proof is the record on #12158. Until that apply has logged

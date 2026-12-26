@@ -41,7 +41,8 @@
 # project written as a quoted template; the block after a one-line resource
 # that holds a quoted `#`, `//` or `/*` inside `${...}` or is followed by a `/*` comment; a block that is not at column 0; a
 # project given through `doppler_environment`; a `doppler_service_account_token`; a value that arrives in a `var.`. The list
-# names the known shapes and is not complete. For the arm names: a \u escape in .tf.json, a suffixed or new name. Top-level .claude, .soleur and .worktrees folders are not scanned at all.
+# names the known shapes and is not complete. For the arm names: a \u escape, a prefixed, suffixed or new
+# name, a name that comes from a .tfvars file, and files under .git, .terraform, node_modules or a symlinked folder. Top-level .claude, .soleur and .worktrees folders are not scanned at all.
 # Not seen by the "sets a GitHub secret" check: folded YAML, the environment-secrets REST path, a pipe before the name.
 #
 # Harness conventions: code-edit rows run as MUTANTS (copy, sed the copy, assert the edit LANDED on the

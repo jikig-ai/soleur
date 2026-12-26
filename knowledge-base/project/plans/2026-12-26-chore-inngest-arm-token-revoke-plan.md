@@ -214,7 +214,7 @@ Run with `export PU_TIERB=0` for every local suite: Tier B of `cloud-init-innges
 1. Archive the plan and spec, merge `main` and push. Let the draft's CI and the Terraform plan job finish (`test` stays red, because a draft skips five heavy job families), and run `scripts/test-all.sh --affected` to its end on this head.
 2. Read that plan. This branch may add exactly the two deletes. The PR job covers the whole root, so it also lists `main`'s standing drift: compare with the newest drift report. Any other new delete stops the work.
    Both lists count only with their `Plan:` line; without it they were cut off, so stop. The PR plan does not refresh, so live drift is only in the drift report: find it by items 3 and 4 of "Re-running" in `apply-web-platform-infra-red-run.md`.
-   Nine other targeted addresses have no block, and the same ack would delete any that is still in state, so look for each by name: `doppler_secret.ghcr_minter_doppler_token`, `.ghcr_read_token`, `.ghcr_read_user`, `.zot_heartbeat_url_prd`,
+   Ten other targeted addresses can still have an object in state without a block, and the same ack would delete it, so look for each by name: `cloudflare_record.github_pages` (its `moved` block covers one key only), `doppler_secret.ghcr_minter_doppler_token`, `.ghcr_read_token`, `.ghcr_read_user`, `.zot_heartbeat_url_prd`,
    `doppler_service_token.ghcr_minter`, `doppler_project_member_service_account.token_drift`, `doppler_service_account.token_drift`, `doppler_service_account_token.token_drift`, `github_actions_secret.doppler_token_drift`.
    The ack also releases standing deletes, so for every standing delete, replacement, reboot-forcing update or nested-block removal (a rule, ingress, include or list item that goes away in an in-place update), show that the merge apply cannot reach it: it is outside the `-target` sets of both stages and nothing targeted depends on it. Otherwise stop.
 3. Add an empty commit. Its subject is ordinary. Its body cites the SHA and run of steps 1 and 2, lists the two addresses, and has `[ack-destroy]` alone on a line. Push it. Then ask for a **first typed go** on
@@ -253,10 +253,10 @@ Run with `export PU_TIERB=0` for every local suite: Tier B of `cloud-init-innges
 
 **Phase 5. After the merge.**
 
-1. Check that the push carried one commit and that the apply is in progress, not pending: `gh run list --repo jikig-ai/soleur --workflow apply-web-platform-infra.yml --branch main --event push --limit 3 --json databaseId,status,headSha`. If it carried more, do not cancel a running apply: read the destroy list of every apply the push started and report any delete the go did not name.
+1. Check that the push carried one commit and that the apply is in progress, not pending: `gh run list --repo jikig-ai/soleur --workflow apply-web-platform-infra.yml --branch main --event push --limit 3 --json databaseId,status,headSha`. For the commit count, note `main`'s SHA just before the merge and run `gh api repos/jikig-ai/soleur/compare/<that sha>...<headSha> --jq .total_commits`: it must print `1`. If it carried more, do not cancel a running apply: read the destroy list of every apply the push started and report any delete the go did not name.
    Merge or dispatch nothing into the group until it has ended.
 2. In the step `Terraform plan (allow-list, non-SSH resources only)` the plan must read `0 to add, 0 to change, 2 to destroy`. The log group "Acked destroy" must name exactly the two addresses, and the apply
-   must end `2 destroyed` (`gh run view <id> --repo jikig-ai/soleur --log | grep -E 'Plan:|will be destroyed|Apply complete'`). If the count is not 2, take the list from the plan output above that group, because the group leaves out replacements and nested-block removals. The later SSH stage must read "No changes"; if it was skipped, follow "Re-running". **A wrong number may already be applied**: stop other infra merges and take the list to the operator.
+   must end `2 destroyed` (once the run has ended: `gh run view <id> --repo jikig-ai/soleur --log | grep -E 'Plan:|will be destroyed|Apply complete|No changes'`). If the count is not 2, take the list from the plan output above that group, because the group leaves out replacements and nested-block removals. The later SSH stage must read "No changes"; if it was skipped, follow "Re-running". **A wrong number may already be applied**: stop other infra merges and take the list to the operator.
 3. Read both names at the providers. A failed read is not a pass:
 
    ```bash
@@ -276,7 +276,10 @@ Run with `export PU_TIERB=0` for every local suite: Tier B of `cloud-init-innges
   read/write token again, so it needs its own operator go. Also reopen #12229 with its `follow-through` label. After the cleanup PR, the revert must also restore both `-target` lines. Reverting only the blocks leaves the preflight suite red.
 - **The consumer PR #14686 cannot be reverted on its own:** its secret is gone. The old step would export an empty value, and `A12-arm-token` would be red.
 - `op=rollback` and `op=resume` use another token, so no recovery step should need this rollback.
-- **Something else was deleted too:** put it back by reverting the PR that removed its block, on its own operator go (a create needs no ack), DNS and firewall first. The apply refuses to create a tunnel, so a deleted tunnel goes to the CTO agent first.
+- **Something else was deleted too:** there is no general way back, so take the list to the CTO agent first. Only a plain DNS record or rule whose block can simply return goes back by a PR, on its own operator go (a create needs no ack).
+  - The apex record of the website: never by `git revert` (`dns.tf` forbids it); use `apps/web-platform/infra/generate-apex-rollback-pr.sh`.
+  - Servers and tunnels: the apply refuses to create them.
+  - Tokens, keys and stores: a new one does not have the old value or content.
 
 **If the apply is displaced, fails or stops half way.** Never press Re-run and never dispatch. The only way to a new apply is "Re-running" in `apply-web-platform-infra-red-run.md`. First its heartbeat line, because a failed
 apply can leave a monitor armed. Then read what survived, with the two reads of Phase 5, step 3. A fix PR must change a file on this workflow's push paths, or it starts no apply, and its go also names the drift run id. A `manual-rerun` always halts while either item survives.
@@ -433,7 +436,7 @@ One open issue names a file of this plan: #13854 (`terraform-target-parity.test.
 - **If this lands broken, the user experiences:** nothing, if only the two intended items go, because no workflow reads them. The one ack covers every pending delete this apply can reach, so a merge at the wrong moment could also delete,
   for example, a DNS record: the website stops loading or our email stops arriving. The apply does not target the Inngest host directly, and a host replace is refused even with the ack. The Redis volume is behind `prevent_destroy` and Hetzner's delete protection.
 - **If this leaks, the user's data is exposed via:** the arm token as it is today. Anyone who can push a branch can read and change the Inngest config with it (disk passphrase, database connection string, signing keys). The connection string gives read and write
-  access to the Inngest database, and the passphrase opens the disk that holds users' prompts and agent output. This PR closes that path from the merge apply on. It does not undo an earlier read: the passphrase, the connection string and the signing keys are not rotated. A new value would land in the same readable state, so rotating before #14331 gains nothing; the question goes on that issue. The other
+  access to the Inngest database, and the passphrase opens the disk that holds users' prompts and agent output. This PR closes that path from the merge apply on. It does not undo an earlier read: the passphrase, the connection string and the signing keys are not rotated. A new passphrase or signing key would land in the same readable state, and a new connection string could be read with the service-token keys held there. So until #14331, rotating stops only someone who has since lost push access; the question goes on that issue. The other
   known path, Terraform state readable from pull-request jobs, stays open until #14331. The change prints no secret value.
 - **Brand-survival threshold:** `single-user incident`, as for the previous destroy PR (#14562).
 
