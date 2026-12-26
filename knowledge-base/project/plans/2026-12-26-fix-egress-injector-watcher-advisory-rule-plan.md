@@ -163,16 +163,17 @@ None. 103 open `code-review` issues were searched for the three paths.
    | live shapes | v0.56.0 | range `>= 0.25.0` patched `0.53.0`; range `<= 0.23.0, < 0.50.0` patched `0.50.0` | 0 / 2 |
    | live shapes | v0.50.0 | same | 1 / 2 |
    | live shapes | v0.49.0 | same | 2 / 2 |
-   | closed batch | v0.56.0 | range `>= 0.9.0` patched `v0.53.0`; two passing entries; range `< 0.9.0` patched `0.9.0`; plus two bad shapes that do not count: one withdrawn with `state` published, one draft with `withdrawn_at` null | 0 / 3 |
-   | open batch | v0.56.0 | the 14 rows below | 14 / 14 |
+   | closed batch | v0.56.0 | range `>= 0.9.0` patched `v0.53.0`; two passing entries; range `< 0.9.0` patched `0.9.0`; plus bad shapes that do not count: one withdrawn with `state` published, and one each in state draft, triage, closed and withdrawn | 0 / 3 |
+   | open batch | v0.56.0 | the 19 rows below | 19 / 19 |
 
-   Open batch. Each row is a live shape with one field changed, so only that field can open it. The two `state` rows
-   also have no entries, because they need an open shape to be counted:
+   Open batch. Each row is a live shape with one field changed, so only that field can open it. The `state` and
+   `withdrawn_at` rows also have no entries, because they need an open shape to be counted:
    - patched version: missing; prerelease; two versions; trailing newline (a JSON `\n` escape, because `$(…)` strips a
-     real one); above our pin in the second of two entries;
+     real one); above our pin in the second, then in the first, of two entries;
    - range: missing; empty; `< 0.50.0 || >= 0.55.0`; `<= 0.23.0, < 0.55.0` patched `0.50.0` (second bound above
-     it); `<= 0.50.0, < 0.50.0` patched `0.50.0` (first bound equal to it);
-   - row: no entries; the row is a string; `state` missing with no entries; `state` null with no entries.
+     it); `<= 0.50.0, < 0.50.0` patched `0.50.0` (first bound equal to it); `>= 0.50.0` and `= 0.50.0`, both patched `0.50.0`;
+   - row: no entries; the row is a string; `state` missing with no entries; `state` null with no entries;
+     an unlisted `state`; an empty `withdrawn_at`.
 6. **Page and refusals.**
 
    | Case | Expected |
@@ -187,11 +188,15 @@ None. 103 open `code-review` issues were searched for the three paths.
    |---|---|---|
    | split | binary: two fixable critical; base packages: two fixable high, one high with no fix | fail; `cve_high=3`, `cve_fixable_critical=2`, `cve_fixable_high=2`, `cve_gating_binary=2`, `cve_gating_userland=2` |
    | unknown | two fixable rows: severity `Unknown` in the binary, no severity in the base packages | fail; `cve_unknown=2`, `cve_fixable_unknown=2`, critical and high 0, `cve_gating_binary=1`, `cve_gating_userland=1`, and the error line shows `fixable_unknown=2` |
-   | placement | a fixable critical in the binary, then: an unlisted type; a `go-module` row at the binary's path and a second path; a `go-module` row with no locations. The last three are low with no fix | fail; `status=unclassified_rows count=3`, both split fields `error`, and an error line `EGRESS_INJECTOR_WATCH_CVE critical=1 ` with `fixable_critical=1 fixable_high=0 ` and `gating_binary=error gating_userland=error` |
+   | placement | a fixable critical in the binary, then: an unlisted type; a `go-module` row at the binary's path and a second path, in both orders; a `go-module` row with no locations. The last four are low with no fix | fail; `status=unclassified_rows count=4`, both split fields `error`, and an error line `EGRESS_INJECTOR_WATCH_CVE critical=1 ` with `fixable_critical=1 fixable_high=0 ` and `gating_binary=error gating_userland=error` |
    | severity | one row with an unlisted severity string | fail; `status=severity_sum_mismatch`, both split fields `error` |
    | malformed row | a `go-module` row whose `locations` is a string | fail; `status=jq_error`, every `cve_*` field `error`; the string appears nowhere |
    | two documents | first document: a fixable critical and a row that is a string; second document: clean | fail; `status=invalid_json`, every `cve_*` field `error` |
    | existing (g2), Grype exit 2 | none | fail; every `cve_*` field `error` |
+
+   Added at review (2026-12-26), one cause per case: a userland-only fixable high; a single unclassified row; an
+   unclassified row that also has an unlisted severity; fixable medium and negligible rows (pass); a report with no rows
+   and no operating system name (`status=distro_unknown`); and each unreadable release or advisory answer alone.
 8. Add only `?per_page=100` to the script, then run the suite. Without that, every case fails on the stub's URL
    check and the red run proves nothing else. Confirm that each new case has at least one failing assertion for its
    stated reason. Exit code 1 in the failing cases and the leak check are expected to pass already.
@@ -233,9 +238,8 @@ None. 103 open `code-review` issues were searched for the three paths.
        return not (isinstance(es, list) and es and all(entry_closed(e, pin) for e in es))
    ```
 
-   A row is published when it is not an object, or when its `state` is absent, null, false or `published`
-   and its `withdrawn_at` is absent, null or false. That is today's filter, plus counting an unreadable row
-   instead of dropping it.
+   A row is taken out only when its `state` is draft, triage, closed or withdrawn, or it has a withdrawal date.
+   Every other row counts, so an unreadable row or an unlisted state cannot hide an advisory (changed at review).
 4. Accept only a line of exactly three integers, then test the raw row count **before** the open count. At 100 or
    more, leave both counts `error`, print `reason=page_full` and add a failure. On any parse failure do the same
    with `reason=parse_error`.
@@ -323,6 +327,8 @@ path that reads an advisory.
 | 8 | refuse an equal strict `<` bound | RED: live shapes at v0.56.0 |
 | 9 | own dispatch: the block prints `0 0 0` without reading the file | RED: every advisory case except (g1), which never reaches the parser |
 | 10 | skip rows that are not objects, or count a row only when `state` is exactly `published` | RED: open batch |
+| 11 | let the last entry decide | RED: open batch |
+| 12 | let a `>=` or `=` bound equal the fixed version | RED: open batch |
 
 **Harness rows.** Emptying the open batch must fail its exact count. Must-pass inputs that differ from the live
 shapes: the closed batch.
@@ -369,6 +375,10 @@ and every member of `artifact.locations`.
 | 9 | drop `2>/dev/null` from the jq call | RED: malformed-row case, through the leak check |
 | 10 | drop the one-document condition from the shape check | RED: two-documents case |
 | 11 | own dispatch: the program prints zeros without reading `.matches` | RED: every scan case except two documents, malformed row and (g2); case (a) included |
+| 12 | gate on the binary's findings only | RED: userland case |
+| 13 | print the unclassified, distro or read error without failing the run | RED: its one-cause case |
+| 14 | drop the operating system check | RED: no-distro case |
+| 15 | add a scanner flag, or scan another digest | RED: the whole scanner call is compared |
 
 **Harness rows.** Removing `artifact.type` from the default fixture must turn case (a) red. Must-pass input that
 differs from the default: none needed beyond case (a), which carries both a low row and an unknown row with no fix.
@@ -463,7 +473,7 @@ description there stays accurate, there is no new actor or access relationship, 
 | Audit addendum, Phase 4 | ask 6 | asked |
 | Fixture pin in every case, Phase 1 step 2 | — | inferred — justification: the rule must be tested at four pins, and the fixtures would otherwise break on the re-pin this issue still owes |
 | One-document check on the scan report, Phase 3 step 2 | — | inferred — justification: without it a fixable critical in a broken first document passes the gate, which ask 5 forbids |
-| Comment on #14436 about empty scans, AC12 | — | inferred — justification: the gap was found here, and an unrecorded gap is lost |
+| Comment on #14436 with the review follow-ups, AC12 | — | inferred — justification: they were found here, and an unrecorded gap is lost |
 | Guarded parser call that always reaches the summary line, Phase 2 step 3 | — | inferred — justification: the rule needs a parser, and an unguarded one ends the script with no report |
 
 ### Split Assessment
@@ -477,25 +487,25 @@ description there stays accurate, there is no new actor or access relationship, 
 
 ### Pre-merge
 
-- [ ] AC1: with both live shapes, the suite asserts 0 open of 2 published at pin v0.56.0, 1 of 2 at v0.50.0 and
+- [x] AC1: with both live shapes, the suite asserts 0 open of 2 published at pin v0.56.0, 1 of 2 at v0.50.0 and
       2 of 2 at v0.49.0.
-- [ ] AC2: the closed and open batches assert exact counts, and each open row is a live shape with one field
-      changed (the two `state` rows also have no entries).
-- [ ] AC3: 100 rows fail with both counts `error`; 99 closed rows pass.
-- [ ] AC4: a fixable unknown-severity finding, an unclassified row and an unlisted severity each fail the check; a
+- [x] AC2: the closed and open batches assert exact counts, and each open row is a live shape with one field
+      changed (the `state` and `withdrawn_at` rows also have no entries).
+- [x] AC3: 100 rows fail with both counts `error`; 99 closed rows pass.
+- [x] AC4: a fixable unknown-severity finding, an unclassified row and an unlisted severity each fail the check; a
       classification failure does not hide a fixable critical; the split check is proven by Guard 3 mutation 7.
-- [ ] AC5: every case that gets past setup prints exactly one `EGRESS_INJECTOR_WATCH status=` line.
-- [ ] AC6: no real identifier is added. Package names are compared with the saved scan from the scratch directory,
+- [x] AC5: every case that gets past setup prints exactly one `EGRESS_INJECTOR_WATCH status=` line.
+- [x] AC6: no real identifier is added. Package names are compared with the saved scan from the scratch directory,
       printing a hit count only, and any hit is read by hand. For ids, this prints nothing:
       `git diff origin/main...HEAD | grep '^+' | grep -oE 'CVE-[0-9]{4}-[0-9]+|GHSA(-[0-9a-z]{4}){3}' | grep -vE '^CVE-2099-|^GHSA-xxxx-yyyy-zzzz$'`
       It counts only when `git diff --quiet origin/main...HEAD` exits 1; an unresolved ref also prints nothing.
-- [ ] AC7: `git diff --name-only origin/main...HEAD` lists only the three files above and files under
+- [x] AC7: `git diff --name-only origin/main...HEAD` lists only the three files above and files under
       `knowledge-base/project/`.
 - [ ] AC8: the PR body and the addendum say that the watcher still fails and the re-pin is held, use
       `Ref #14436`, and do not claim that any CVE is gone.
-- [ ] AC9: `bash plugins/soleur/test/scheduled-egress-injector-watch.test.sh` passes with `MIN_TESTS` equal to
+- [x] AC9: `bash plugins/soleur/test/scheduled-egress-injector-watch.test.sh` passes with `MIN_TESTS` equal to
       the reported number of assertions, and every Guard Contract mutation was seen to fail.
-- [ ] AC10: existing assertions on the xtrace refusal, scratch cleanup and token handling are unchanged and pass.
+- [x] AC10: existing assertions on the xtrace refusal, scratch cleanup and token handling are unchanged and pass.
 
 ### Post-merge
 
@@ -503,8 +513,9 @@ description there stays accurate, there is no new actor or access relationship, 
       `gh workflow run scheduled-egress-injector-watch.yml`) and confirms the line reads `status=fail`; that the advisory
       pair equals the rule's result on the live list read at the same time (0 and 2 on 2026-12-26); and that every
       `cve_*` field is a number unless a `status=` line explains it. A failed conclusion is the expected result. #14436 stays open.
-- [ ] AC12: #14436 carries one comment that names the empty-scan gap from Risks and Notes, and says this PR did
-      not move the pin.
+- [ ] AC12: #14436 carries one comment that says this PR did not move the pin and lists the review follow-ups that
+      belong to later PRs: tie `mirror_tag` to `digest` at the re-pin, correct the routing note in
+      `cron-monitor-alerts.tf` with the alert, and count fixable unknown severity in `scripts/image-cve-scan.sh`.
 
 ## Test Scenarios
 
@@ -529,10 +540,9 @@ python3 scripts/lint-cve-safe-status.py
 
 - **Conflict with #14682.** Both edit the lines around `MIN_TESTS`. The second to merge keeps
   both comments, runs the suite, and sets the floor to the number it reports.
-- **An empty scan reads as clean.** If Grype cannot identify the image's distribution it can return no rows with
-  exit 0, and this watcher would then pass its scan check. `scripts/image-cve-scan.sh` already refuses that case.
-  It is an older gap, outside this PR's scope, and it does not occur on the current pin (83 rows). The agent
-  records it as one comment on #14436 (AC12), which stays open and already holds the watcher's follow-ups.
+- **An empty scan no longer reads as clean.** If Grype cannot identify the image's operating system it can return no
+  rows with exit 0. The plan first left this older gap to an issue comment; the review panel asked for the fix here,
+  and `scripts/image-cve-scan.sh` already refuses that case. The watcher now fails with `status=distro_unknown`.
 - **No check on the package an entry names.** Ruled out by the CTO agent. An entry for a sibling package with its
   own lower version line would be compared with our pin. Both live entries are for the module we pin.
 - **Counts drift.** The vulnerability database changes daily, so the post-merge check asserts numbers only where

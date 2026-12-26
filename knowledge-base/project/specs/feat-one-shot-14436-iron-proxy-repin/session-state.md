@@ -36,3 +36,26 @@ run_health_dir: .soleur/runs/feat-one-shot-14436-iron-proxy-repin-20261226T20511
 - Replay of the live advisory list and the saved scan: 0 open of 2 published; 2 critical, 55 high, 23 medium, 2 low,
   1 unknown; 58 gating, 15 in the binary and 43 in the base packages; `status=fail`.
 - Identifier check: 0 of the 16 package names in the saved scan, and no real id, appear in the added lines.
+
+## Review phase (2026-12-26, panel at 7febe3db75)
+
+Eight seats returned: 0 P1 from the seven graded seats, and a map of 15 uncovered paths from the structural seat.
+
+| Finding | Seats | Result |
+|---|---|---|
+| A report with no operating system name reads as clean | architecture, structural | fixed: `status=distro_unknown` |
+| An unlisted `state` or empty `withdrawn_at` drops an open advisory | quality, security, simplicity, structural | fixed: only known non-live states are taken out |
+| The release date parser could print a traceback | security, pattern | fixed |
+| Header text on ranges with only a lower bound | quality, security | fixed (text). Closing them is ruling 2: it is one of the two live shapes, and the fixed version decides |
+| A lower-only range closes an advisory | history, structural | not changed: ruling 2, same reason |
+| Eleven suite gaps (one cause per case, entry order, operators, scanner flags, versions in the leak check, medium) | test design | fixed; each has a mutation that now fails |
+| Untrue suite comments; split check comment | quality, pattern | fixed |
+| `count_parse_error` arm, unused import | simplicity | fixed |
+| One print block for the three checks; inline the binary path; drop older leak blocks | simplicity | not changed: taste, and AC10 keeps the existing token assertions |
+| `mirror_tag` not tied to `digest`; note in `cron-monitor-alerts.tf`; `image-cve-scan.sh` ignores fixable unknown | architecture, pattern | later PRs, recorded on #14436 (AC12) |
+| Missing or unlisted `fix.state` never gates | structural, security | not changed: plan Cut List, the scanner is pinned |
+| Short page with a next link, `ignoredMatches`, related severities, duplicate keys, platform choice, database age, a disabled workflow | structural | not changed: need an upstream or repository change that does not exist today; Grype refuses an old database by default |
+
+- Structural cause: several cases shared one failing exit code, so a silent cause could hide. One case per cause now.
+- Suite after the fixes: 258 assertions, 0 failed; before the script change 7 failed, all on the three new behaviours.
+- Mutations: 64 of 64 caught (38 from the work phase, 26 new), control green.

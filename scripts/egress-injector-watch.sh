@@ -6,8 +6,8 @@
 #      and security advisories via scripts/lib/bearer-curl.sh (ADR-280). Records
 #      upstream_release_status as current | newer_available | stale_90d. An advisory is closed only
 #      when the pinned version provably has the fix: it lists at least one entry, and every entry has
-#      one strict X.Y.Z fixed version at or below the pin and a range that stays below that version.
-#      Everything else is open. Fails closed on API/JSON error, on a full page (100 rows, so more may
+#      one strict X.Y.Z fixed version at or below the pin and a range in which no bound reaches that
+#      version (a range with only a lower bound qualifies). Everything else is open. Fails closed on API/JSON error, on a full page (100 rows, so more may
 #      exist) or on any open advisory (ghsa_open_count > 0). ghsa_published_count is for information.
 #   2. Obligation 9 (pinned GHCR image CVE scan, counts-only): scans ghcr.io/<mirror_repo>@<digest>
 #      with Grype into a 0700 scratch dir under RUNNER_TEMP (deleted on EXIT). Parses severity counts
@@ -16,7 +16,8 @@
 #      finding in the whole image fails the check, and so does a scanner/JSON error. For information,
 #      gating findings are split into binary (the one file we ship) and userland (the image's base
 #      packages). A row that is neither is unclassified: it fails the check, and it means the
-#      classifier here needs an update. So does a severity or split total that does not add up.
+#      classifier here needs an update. So does a severity or split total that does not add up, and
+#      so does a report that names no operating system, because its base packages were not matched.
 #   3. Obligation 11 / CLO L3, L24 (recurring GHCR private visibility on BOTH packages): verifies
 #      orgs/jikig-ai/packages/container/iron-proxy AND orgs/jikig-ai/packages/container/soleur-web-platform
 #      both answer HTTP 200 with .visibility == "private". Fails closed otherwise.
@@ -198,7 +199,7 @@ if RELEASE_CODE="$(gh_api_get "${API_BASE}/repos/${UPSTREAM_GH_REPO}/releases/la
     LATEST_TAG="$(jq -r '.tag_name' "$RELEASE_JSON")"
     PUBLISHED_AT="$(jq -r '.published_at' "$RELEASE_JSON")"
     PUBLISHED_EPOCH=""
-    if PUBLISHED_EPOCH="$(python3 -I - "$PUBLISHED_AT" <<'PY'
+    if PUBLISHED_EPOCH="$(python3 -I - "$PUBLISHED_AT" 2>/dev/null <<'PY'
 import datetime, sys
 raw = sys.argv[1].strip()
 if raw.endswith("Z"):
@@ -275,9 +276,9 @@ def is_open(a, pin):
 
 
 def is_published(a):
-    # An unreadable row counts, and so does one with no state: neither proves the advisory is not live.
-    return not isinstance(a, dict) or (
-        a.get("state") in (None, False, "published") and a.get("withdrawn_at") in (None, False))
+    # Only a state known not to be live, or a withdrawal date, takes a row out. Anything unreadable counts.
+    return not isinstance(a, dict) or not (
+        a.get("state") in ("draft", "triage", "closed", "withdrawn") or a.get("withdrawn_at"))
 
 
 with open(sys.argv[1], encoding="utf-8") as f:
@@ -345,6 +346,10 @@ elif [[ ! -r "$GRYPE_JSON" ]] \
   # Exactly one document: jq exits 0 on two when only the last is readable, which could hide a finding.
   printf '::error::EGRESS_INJECTOR_WATCH_CVE status=invalid_json\n' >&2
   FAILURES=$((FAILURES + 1))
+elif ! jq -e '.distro.name | type == "string" and length > 0' "$GRYPE_JSON" >/dev/null 2>&1; then
+  # Grype matches no base package when it cannot identify the system, and still exits 0.
+  printf '::error::EGRESS_INJECTOR_WATCH_CVE status=distro_unknown\n' >&2
+  FAILURES=$((FAILURES + 1))
 else
   COUNTS_LINE=""
   if ! COUNTS_LINE="$(jq -r --arg binary "$INJECTOR_BINARY_PATH" '
@@ -367,18 +372,16 @@ else
       count(.place == "unclassified"),
       count(.gating and .place == "binary"), count(.gating and .place == "userland")
     ] | map(tostring) | join(" ")
-  ' "$GRYPE_JSON" 2>/dev/null)"; then
+  ' "$GRYPE_JSON" 2>/dev/null)" || [[ ! "$COUNTS_LINE" =~ ^[0-9]+(\ [0-9]+){12}$ ]]; then
     printf '::error::EGRESS_INJECTOR_WATCH_CVE status=jq_error\n' >&2
-    FAILURES=$((FAILURES + 1))
-  elif [[ ! "$COUNTS_LINE" =~ ^[0-9]+(\ [0-9]+){12}$ ]]; then
-    printf '::error::EGRESS_INJECTOR_WATCH_CVE status=count_parse_error\n' >&2
     FAILURES=$((FAILURES + 1))
   else
     read -r CVE_TOTAL CVE_CRITICAL CVE_HIGH CVE_MEDIUM CVE_LOW CVE_NEGLIGIBLE CVE_UNKNOWN \
       CVE_FIXABLE_CRITICAL CVE_FIXABLE_HIGH CVE_FIXABLE_UNKNOWN \
       CVE_UNCLASSIFIED CVE_GATING_BINARY CVE_GATING_USERLAND <<<"$COUNTS_LINE"
     CVE_GATING=$((CVE_FIXABLE_CRITICAL + CVE_FIXABLE_HIGH + CVE_FIXABLE_UNKNOWN))
-    # Independent checks, not an elif chain: one failure must not hide another.
+    # Not an elif chain: one failure must not hide another. The split total is compared only when every
+    # row has a place. No report can break it today; it guards against an edit to the program above.
     CVE_SPLIT_OK=1
     if (( CVE_UNCLASSIFIED > 0 )); then
       printf '::error::EGRESS_INJECTOR_WATCH_CVE status=unclassified_rows count=%s\n' "$CVE_UNCLASSIFIED" >&2
