@@ -1663,6 +1663,17 @@ run `break-glass-apply.sh` from an older checkout. An old apply creates the repo
 needs no `[ack-destroy]`. An old host-replace run reads an empty secret, and its message still advises
 re-running the apply. Dispatch a fresh run from `main` instead.
 
+**The same holds for the Inngest arm token (2026-12-26, #14722).** Never re-run an apply run from before the merge of #14722,
+and never run `break-glass-apply.sh` from a checkout older than it: either can create `doppler_service_token.inngest_arm_write`
+and the repo secret `DOPPLER_TOKEN_INNGEST_ARM` again, and a create needs no `[ack-destroy]`. The command further down looks
+for the flip-read secret only. To see whether the arm token is back, run the two reads in "Removal of the arm token"
+(`inngest-server.md`). Both items are there until the merge apply of #14722 has logged 2 destroyed, and that is no reason to
+act (if that apply ended without it, follow § Re-running in `apply-web-platform-infra-red-run.md`). If either is there after that, follow the recovery below with these changes: use the two arm reads wherever it says to
+run the command, and count the token as gone only when both reads are clean. The PR restores both arm `-target` lines and the
+`A12-arm-token` exemption for the secret's line, if the cleanup PR has removed them;
+otherwise it changes another file on a push path, or no apply starts. If state does not hold an item, remove it by hand, each on its own owner go: the secret
+`DOPPLER_TOKEN_INNGEST_ARM` at GitHub, and the token `inngest-cutover-arm` at Doppler, by its slug.
+
 **PR 2's merge apply deleted the repo secret** on 2026-12-24 (run 51562837430), and a follow-up PR removed its `-target`
 line and its census `INTENDED_DESTROYS` entry. If an old run creates it again, no alert names it. The 12-hour drift check
 may list it in the general drift report, but absence there proves nothing: the report can be cut at 60,000 bytes and never
@@ -1707,8 +1718,8 @@ before the next host replace: a merge apply that re-creates the token is green, 
 says `withheld` for a live and a dead value alike. Run `verify` after any apply that creates or
 replaces `doppler_service_token.inngest_flip_read`. Owner-side whole-config
 `doppler run --name-transformer tf-var` processes carry an unused `TF_VAR_` copy. The token's `.key`
-stays in Tier-A-readable state until #14331, and the read/write arm token
-`DOPPLER_TOKEN_INNGEST_ARM` is still a repo secret.
+stays in Tier-A-readable state until #14331. The read/write arm token (repo secret `DOPPLER_TOKEN_INNGEST_ARM`) was removed
+from config by #14722; for whether it is live, see "Removal of the arm token" in `inngest-server.md`.
 
 **Who can read `soleur-infra-privileged/prd` (finding A6, recorded 2026-12-22 from code and GitHub
 names).** Each of these can read the seeded key at the Doppler level:

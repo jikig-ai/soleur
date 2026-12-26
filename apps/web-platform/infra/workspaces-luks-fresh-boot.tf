@@ -16,7 +16,7 @@
 # below is an in-graph resource attribute.
 #
 # autonomy-considered: provider-mint-applied (Doppler config + service tokens + GitHub repo secret via
-# the TF App), the doppler_token_web_arm / doppler_token_inngest_arm shape.
+# the TF App), the doppler_token_web_arm shape.
 
 # --- The web-class config (#9377) ---------------------------------------------------------------
 # A web host born through the fresh-boot path reads its passphrase and its own header-escrow pair from
@@ -143,7 +143,7 @@ resource "doppler_service_token" "workspaces_luks_marker_write" {
 }
 
 # The write token as a REPO-level github_actions_secret (the TF GitHub App cannot write ENVIRONMENT
-# secrets; see github_actions_secret.doppler_token_inngest_arm for the 403 precedent). Readable by
+# secrets; see "THE 403 PRECEDENT" in inngest-arm-write-token.tf). Readable by
 # every workflow on main, like DOPPLER_TOKEN_WRITE: the writer's custody is "this repo's main branch".
 # The marker VALUE is advisory/shape-only (lb-weight-gate checks its shape; sourcing it from evidence is
 # #9358): a present marker is kept while the daily probe is GREEN and removed on a non-GREEN run, so it is

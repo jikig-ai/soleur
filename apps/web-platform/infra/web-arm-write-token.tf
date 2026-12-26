@@ -6,7 +6,7 @@
 # The PATCH is a WRITE to the Better Stack API, whose token (BETTERSTACK_API_TOKEN, in
 # soleur/prd_terraform) the provider already uses.
 #
-# WHY A DEDICATED TOKEN (mirrors inngest-arm-write-token.tf): the arm step reads BETTERSTACK_API_TOKEN
+# WHY A DEDICATED TOKEN (the pattern first used for the Inngest arm token): the arm step reads BETTERSTACK_API_TOKEN
 # through THIS handle rather than the general-purpose ci-tf-write / DOPPLER_TOKEN, so the arm write
 # path has its own named, revocable Doppler credential. It is READ on Doppler (the account-wide R+W
 # lives in the Better Stack token itself, not here).
@@ -34,7 +34,7 @@ resource "doppler_service_token" "web_arm_write" {
 }
 
 # Published as a REPO-level github_actions_secret (the TF GitHub App cannot write ENVIRONMENT
-# secrets — see doppler_token_inngest_arm's comment for the 403 precedent). Readable by every
+# secrets — see "THE 403 PRECEDENT" in inngest-arm-write-token.tf). Readable by every
 # workflow (same class as DOPPLER_TOKEN_WRITE); bounded by the arm step's op/state gate. NO
 # lifecycle.ignore_changes → a token -replace propagates here in the same apply.
 resource "github_actions_secret" "doppler_token_web_arm" {
