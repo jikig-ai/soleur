@@ -5,10 +5,12 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  lstatSync,
   readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -28,15 +30,16 @@ const POINTER = `version https://git-lfs.github.com/spec/v1\noid sha256:${OID}\n
 
 // Real git runs this as `git lfs`. It copies what git-lfs 3.6.1 was measured to do on `smudge` (CTO rulings N1, O1, O2):
 // hooks go wherever core.hooksPath points, an object its filters leave out is passed over with exit 0, and a failure names the signed
-// link on stderr and in a log below lfs.storage.
+// link on stderr and in a log below lfs.storage. Input that is not exactly a pointer goes through unchanged with exit 0.
 const FAKE_GIT_LFS = `#!/bin/sh
 set -eu
 echo "$*" >>"$FAKE_LFS_CALLS"
-echo "askpass=[\${GIT_ASKPASS-unset}] prompt=[\${GIT_TERMINAL_PROMPT-unset}] helper=[$(git config --get-all credential.helper | tail -n 1)]" >"$FAKE_LFS_CALLS.login"
+echo "askpass=[\${GIT_ASKPASS-unset}] prompt=[\${GIT_TERMINAL_PROMPT-unset}] helper=[$(git config --get-all credential.helper | tail -n 1)] trace=[\${GIT_TRACE-}\${GIT_TRANSFER_TRACE-}\${GIT_CURL_VERBOSE-}]" >"$FAKE_LFS_CALLS.login"
 [ "$1" = smudge ]
 pointer=$(cat)
 oid=$(printf '%s\\n' "$pointer" | sed -n 's/^oid sha256://p')
 size=$(printf '%s\\n' "$pointer" | sed -n 's/^size //p')
+if [ "$pointer" != "$(printf 'version https://git-lfs.github.com/spec/v1\\noid sha256:%s\\nsize %s' "$oid" "$size")" ]; then printf '%s\\n' "$pointer"; exit 0; fi
 hooks=$(git rev-parse --git-path hooks)
 if [ -d "$hooks" ]; then
   for h in pre-push post-checkout post-commit post-merge; do
@@ -61,6 +64,7 @@ fail() {
 }
 case $FAKE_LFS_MODE in
   refused) fail "batch response: $FAKE_LFS_TEXT" ;;
+  said) fail "$FAKE_LFS_TEXT" ;;
   denied) fail "LFS: Get \\"https://storage.example.test/x/$oid?X-Amz-Signature=$FAKE_LFS_TEXT\\": Forbidden" ;;
   corrupt) echo other >"$object" ;;
   hang) : >"$FAKE_LFS_CALLS.hanging"; sleep 20 ;;
@@ -72,7 +76,7 @@ case $FAKE_LFS_MODE in
 esac
 `;
 
-type FakeMode = "ok" | "refused" | "denied" | "corrupt" | "hang";
+type FakeMode = "ok" | "refused" | "said" | "denied" | "corrupt" | "hang";
 
 interface RunOptions {
   readonly mode?: FakeMode;
@@ -157,10 +161,44 @@ afterEach(() => {
 describe("lfs-get", () => {
   it("returns the exact bytes and one copy", () => {
     expectDownloaded();
-    expectDownloaded();
     expect(readdirSync(lfsFiles())).toEqual([`${OID}.png`]);
     expect(existsSync(path.join(repo, ".git", "lfs"))).toBe(false);
-    expect(lfsGet([OID, SIZE]).stdout).toBe(`${path.join(lfsFiles(), `${OID}.bin`)}\n`);
+  });
+
+  it.each([[[OID, SIZE]], [[OID, SIZE, ""]]])("names the copy .bin without an extension: %j", (args) => {
+    expect(lfsGet(args).stdout).toBe(`${path.join(lfsFiles(), `${OID}.bin`)}\n`);
+  });
+
+  describe("a file it already has", () => {
+    const clientCalls = () => readFileSync(calls(), "utf8").split("\n").filter(Boolean).length;
+
+    it("is reused: a second call starts no client", () => {
+      expectDownloaded();
+      expectDownloaded();
+      expect(clientCalls()).toBe(1);
+      expect(readdirSync(lfsFiles())).toEqual([`${OID}.png`]);
+    });
+
+    it("is downloaded again when its content is not the object's", () => {
+      expectDownloaded();
+      writeFileSync(path.join(lfsFiles(), `${OID}.png`), "changed since\n");
+      expectDownloaded();
+      expect(clientCalls()).toBe(2);
+    });
+
+    it("is downloaded again under another extension or through a link", () => {
+      expectDownloaded();
+      symlinkSync(path.join(lfsFiles(), `${OID}.png`), path.join(lfsFiles(), `${OID}.bin`));
+      expect(lfsGet([OID, SIZE]).status).toBe(0);
+      expect(clientCalls()).toBe(2);
+      expect(lstatSync(path.join(lfsFiles(), `${OID}.bin`)).isFile()).toBe(true);
+    });
+
+    it("is not handed out without a stand-in", () => {
+      expectDownloaded();
+      const r = lfsGet([OID, SIZE, "png"], { token: null });
+      expect([r.status, r.stdout]).toEqual([1, ""]);
+    });
   });
 
   it("refuses to run traced with a credential set, before any line prints it", () => {
@@ -223,6 +261,9 @@ describe("lfs-get", () => {
     ["a second line in the oid", [`${OID.slice(2)}\n0`, SIZE, "png"]],
     ["a missing size", [OID]],
     ["a negative size", [OID, "-1", "png"]],
+    ["a leading zero in the size", [OID, "08", "png"]],
+    ["two zeros as the size", [OID, "00", "png"]],
+    ["a size of 16 digits", [OID, "1".repeat(16), "png"]],
     ["a second line in the size", [OID, `${SIZE}\noid sha256:0`, "png"]],
     ["a path in the extension", [OID, SIZE, "../png"]],
     ["a space in the extension", [OID, SIZE, "p g"]],
@@ -255,24 +296,42 @@ describe("lfs-get", () => {
     git(repo, "config", "core.askPass", "/synthetic/askpass");
     const r = spawnSync("sh", [SCRIPT, OID, SIZE, "png"], {
       cwd: repo,
-      env: { ...scriptEnv({}), GIT_ASKPASS: "/synthetic/askpass", SSH_ASKPASS: "/synthetic/askpass", GIT_TERMINAL_PROMPT: "1" },
+      env: { ...scriptEnv({}), GIT_ASKPASS: "/synthetic/askpass", SSH_ASKPASS: "/synthetic/askpass", GIT_TERMINAL_PROMPT: "1", GIT_TRACE: "1", GIT_TRANSFER_TRACE: "1", GIT_CURL_VERBOSE: "1" },
       encoding: "utf8",
     });
     expect(r.status, r.stderr).toBe(0);
-    expect(readFileSync(`${calls()}.login`, "utf8")).toBe("askpass=[] prompt=[0] helper=[]\n");
+    expect(readFileSync(`${calls()}.login`, "utf8")).toBe("askpass=[] prompt=[0] helper=[] trace=[]\n");
   });
 
-  it.each<[string | undefined, string]>([
-    [undefined, "120"],
-    ["7", "7"],
-    ["99", "99"],
-    ...["", "0", "-1", "007", "100", "121", "99999", "9h", "1e9", "9 9", "infinity"].map((limit): [string, string] => [limit, "120"]),
-  ])("LFS_LIMIT=%j runs the client for at most %s seconds", (limit, seconds) => {
-    const fakeTimeout = path.join(root, "off-path", "timeout");
-    writeFileSync(fakeTimeout, `#!/bin/sh\necho "$*" >"${root}/timeout-args"\nexit 1\n`);
-    chmodSync(fakeTimeout, 0o755);
-    expect(lfsGet([OID, SIZE, "png"], { limit }).status).toBe(1);
-    expect(readFileSync(path.join(root, "timeout-args"), "utf8")).toMatch(new RegExp(`^--foreground -k 5 ${seconds} git -c `));
+  describe("runs the client for a limited time", () => {
+    /** The seconds the script gives `timeout`, from a stand-in for it that starts nothing. */
+    function secondsFor(size: string, limit?: string): number {
+      const fakeTimeout = path.join(root, "off-path", "timeout");
+      writeFileSync(fakeTimeout, `#!/bin/sh\necho "$*" >"${root}/timeout-args"\nexit 1\n`);
+      chmodSync(fakeTimeout, 0o755);
+      expect(lfsGet([OID, size, "png"], { limit }).status).toBe(1);
+      const args = /^--foreground -k 5 (\d+) git -c /.exec(readFileSync(path.join(root, "timeout-args"), "utf8"));
+      return Number(args?.[1]);
+    }
+
+    it.each([
+      ["0", 120],
+      ["499999", 120],
+      ["100000000", 320],
+      ["210000000", 540],
+      ["1000000000000", 540],
+      ["9".repeat(15), 540],
+    ])("%s bytes: %i seconds", (size, seconds) => {
+      expect(secondsFor(size)).toBe(seconds);
+    });
+
+    it.each(["1", "7", "99"])("LFS_LIMIT=%s shortens it", (limit) => {
+      expect(secondsFor("100000000", limit)).toBe(Number(limit));
+    });
+
+    it.each(["", "0", "-1", "007", "100", "121", "99999", "9h", "1e9", "9 9", "infinity"])("LFS_LIMIT=%j changes nothing", (limit) => {
+      expect(secondsFor("100000000", limit)).toBe(320);
+    });
   });
 
   it("shows a broker refusal message", () => {
@@ -292,6 +351,23 @@ describe("lfs-get", () => {
     expect(r.stderr).not.toMatch(/Errors logged to|lfs logs last/);
     const stored = spawnSync("grep", ["-rl", SIGNATURE, repo], { env: gitEnv(), encoding: "utf8" });
     expect(stored.status, stored.stdout).toBe(1);
+  });
+
+  it.each([
+    ["a login in the link", "for https://synthetic:DECOYSIG@storage.example.test/x/y failed", "for https://storage.example.test/... failed"],
+    ["an at sign in the password", "https://synthetic:a@DECOYSIG@storage.example.test/x", "https://storage.example.test/..."],
+    ["a port", "https://storage.example.test:8443/x?sig=DECOYSIG", "https://storage.example.test:8443/..."],
+    ["a query right after the host", "https://storage.example.test?X-Sig=DECOYSIG", "https://storage.example.test/..."],
+    ["an uppercase scheme", "HTTPS://storage.example.test/1?X-Sig=DECOYSIG", "HTTPS://storage.example.test/..."],
+    ["an address in brackets", "https://[::1]:8443/DECOYSIG", "https:///..."],
+    ["another scheme", "ssh://synthetic:DECOYSIG@storage.example.test/x", "ssh://storage.example.test/..."],
+    ["two links on one line", '"https://a.example.test/DECOYSIG" "https://b.example.test/DECOYSIG"', '"https://a.example.test/..." "https://b.example.test/..."'],
+    ["a path without a host", "> GET /media/1?X-Sig=DECOYSIG HTTP/1.1", "> GET /media/1?... HTTP/1.1"],
+  ])("shows no login, path or query of a link: %s", (_case, text, shown) => {
+    const r = lfsGet([OID, SIZE, "png"], { mode: "said", text });
+    expect(r.status).toBe(1);
+    expect(r.stderr.split("\n")[0]).toBe(shown);
+    expect(r.stderr).not.toContain(SIGNATURE);
   });
 
   describe("leaves nothing behind on failure", () => {
