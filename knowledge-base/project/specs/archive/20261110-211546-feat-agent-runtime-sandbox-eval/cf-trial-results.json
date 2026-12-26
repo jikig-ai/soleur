@@ -1,0 +1,328 @@
+{
+  "event": "cf_trial.probe_report",
+  "timestamp": "2026-12-25T20:57:25.588Z",
+  "workerName": "soleur-cf-sandbox-trial",
+  "runId": 51817699246,
+  "headSha": "1a58a462b55bab18ecf1b5c45b701bb0d413e132",
+  "teardownRunId": 51847163688,
+  "teardownHeadSha": "4a04fc8093fa71f1b2a888fd1edc6f4bf64c44f1",
+  "checks": {
+    "unauthRejected": {
+      "status": 403,
+      "json": null,
+      "text": ""
+    },
+    "workerdZlib": {
+      "status": 200,
+      "json": {
+        "inflateRawInfoBytesWritten": true,
+        "inflateInfoBytesWritten": true,
+        "maxOutputLengthEnforced": true,
+        "crc32Available": true,
+        "failClosedReady": true,
+        "errors": []
+      }
+    },
+    "runtime": {
+      "status": 200,
+      "json": {
+        "workerColo": "ATL",
+        "workerCountry": "US",
+        "doRuntime": {
+          "hasContainer": true,
+          "running": false,
+          "containerMethods": [
+            "constructor",
+            "destroy",
+            "exec",
+            "getTcpPort",
+            "images",
+            "inspect",
+            "interceptAllOutboundHttp",
+            "interceptOutboundHttp",
+            "interceptOutboundHttps",
+            "monitor",
+            "running",
+            "setInactivityTimeout",
+            "signal",
+            "snapshotContainer",
+            "start"
+          ],
+          "hasInterceptOutboundHttps": true,
+          "hasInterceptOutboundHttp": true,
+          "hasExec": true,
+          "jurisdiction": "eu",
+          "instanceType": "basic",
+          "maxInstances": "2"
+        }
+      }
+    },
+    "startA": {
+      "status": 200,
+      "json": {
+        "started": true,
+        "coldStartMs": 12707,
+        "instanceType": "basic",
+        "jurisdiction": "eu",
+        "interceptedHost": "trial-probe.internal",
+        "slot": "trial-slot-1"
+      }
+    },
+    "startARpcMs": 13174,
+    "duplicateA": {
+      "status": 409,
+      "json": {
+        "error": "session_already_running"
+      }
+    },
+    "startB": {
+      "status": 200,
+      "json": {
+        "started": true,
+        "coldStartMs": 5086,
+        "instanceType": "basic",
+        "jurisdiction": "eu",
+        "interceptedHost": "trial-probe.internal",
+        "slot": "trial-slot-2"
+      }
+    },
+    "startBRpcMs": 5578,
+    "slotCapC": {
+      "status": 429,
+      "json": {
+        "error": "max_instances_reached"
+      }
+    },
+    "execA": {
+      "env-secret-check": {
+        "status": 200,
+        "json": {
+          "probeId": "env-secret-check",
+          "exitCode": 0,
+          "durationMs": 269,
+          "stdout": "{\"envKeyCount\":4,\"hasDecoyInEnv\":false,\"hasDecoyInSelfEnviron\":false,\"pid1Readable\":true,\"hasDecoyInPid1Environ\":false,\"fixtureOk\":true}",
+          "stderr": "",
+          "slot": "trial-slot-1"
+        },
+        "attempts": 1,
+        "readyWallMs": 19912
+      },
+      "ca-inspect": {
+        "status": 200,
+        "json": {
+          "probeId": "ca-inspect",
+          "exitCode": 0,
+          "durationMs": 34,
+          "stdout": "{\"exists\":true,\"dirEntries\":[\"cloudflare-containers-ca.crt\"],\"subject\":\"CN=Cloudflare TLS proxy-everything Intercept CA\",\"issuer\":\"CN=Cloudflare TLS proxy-everything Intercept CA\",\"fingerprint256\":\"FA:E9:17:FB:42:29:F3:83:6B:2D:DA:49:06:F6:12:58:9C:3B:F1:31:45:A3:31:00:04:DE:09:81:D3:1B:D1:88\",\"validFrom\":\"Dec 25 19:57:41 2026 GMT\",\"validTo\":\"Jan 24 20:57:41 2027 GMT\",\"ca\":true,\"hasNameConstraints\":false,\"keyUsage\":null}",
+          "stderr": "",
+          "slot": "trial-slot-1"
+        }
+      },
+      "claude-version": {
+        "status": 200,
+        "json": {
+          "probeId": "claude-version",
+          "exitCode": 0,
+          "durationMs": 364,
+          "stdout": "claude=2.1.321 (Claude Code)\nnode=v22.23.4\ngit=git version 2.39.5\ngh=gh version 2.23.0 (2023-02-27 Debian 2.23.0+dfsg1-1)",
+          "stderr": "",
+          "slot": "trial-slot-1"
+        }
+      },
+      "egress-trace": {
+        "status": 200,
+        "json": {
+          "probeId": "egress-trace",
+          "exitCode": 1,
+          "durationMs": 82,
+          "stdout": "",
+          "stderr": "fetch failed",
+          "slot": "trial-slot-1"
+        }
+      },
+      "https-curl-default": {
+        "status": 200,
+        "json": {
+          "probeId": "https-curl-default",
+          "exitCode": 60,
+          "durationMs": 85,
+          "stdout": "",
+          "stderr": "curl: (60) SSL certificate problem: self-signed certificate in certificate chain\nMore details here: https://curl.se/docs/sslcerts.html\n\ncurl failed to verify the legitimacy of the server and therefore could not\nestablish a secure connection to it. To learn more about this situation and\nhow to fix it, please visit the web page mentioned above.",
+          "slot": "trial-slot-1"
+        }
+      },
+      "https-curl-ca": {
+        "status": 200,
+        "json": {
+          "probeId": "https-curl-ca",
+          "exitCode": 0,
+          "durationMs": 43,
+          "stdout": "{\"ok\":true,\"host\":\"trial-probe.internal\",\"method\":\"POST\",\"path\":\"/echo\",\"bodyBytes\":20,\"bodySha256\":\"044fd12f76b07ed7\",\"requestedHoldMs\":0,\"actualHoldMs\":0,\"injectedAuthPresent\":true,\"authMatchesSessionDecoy\":true,\"clientAuthReplaced\":true,\"sessionId\":\"probe-a-8df104cb\",\"tenantId\":\"tenant-a\",\"decoySha256Prefix\":\"9340e4ca6f6b6498\"}",
+          "stderr": "",
+          "slot": "trial-slot-1"
+        }
+      },
+      "https-curl-deny": {
+        "status": 200,
+        "json": {
+          "probeId": "https-curl-deny",
+          "exitCode": 0,
+          "durationMs": 20,
+          "stdout": "{\"reason\":\"synthetic-approval-denied\",\"sessionId\":\"probe-a-8df104cb\"}\n__HTTP_STATUS__=403",
+          "stderr": "",
+          "slot": "trial-slot-1"
+        }
+      },
+      "https-curl-hold": {
+        "status": 200,
+        "json": {
+          "probeId": "https-curl-hold",
+          "exitCode": 0,
+          "durationMs": 10020,
+          "stdout": "{\"ok\":true,\"host\":\"trial-probe.internal\",\"method\":\"GET\",\"path\":\"/echo\",\"bodyBytes\":0,\"bodySha256\":\"e3b0c44298fc1c14\",\"requestedHoldMs\":10000,\"actualHoldMs\":10000,\"injectedAuthPresent\":true,\"authMatchesSessionDecoy\":true,\"clientAuthReplaced\":true,\"sessionId\":\"probe-a-8df104cb\",\"tenantId\":\"tenant-a\",\"decoySha256Prefix\":\"9340e4ca6f6b6498\"}",
+          "stderr": "",
+          "slot": "trial-slot-1"
+        }
+      },
+      "https-node-stream": {
+        "status": 200,
+        "json": {
+          "probeId": "https-node-stream",
+          "exitCode": 0,
+          "durationMs": 755,
+          "stdout": "{\"status\":200,\"reads\":4,\"bytes\":164,\"arrivals\":[1,196,396,596],\"spanMs\":595,\"streamingObserved\":true}",
+          "stderr": "",
+          "slot": "trial-slot-1"
+        }
+      },
+      "https-node-default": {
+        "status": 200,
+        "json": {
+          "probeId": "https-node-default",
+          "exitCode": 1,
+          "durationMs": 77,
+          "stdout": "",
+          "stderr": "SELF_SIGNED_CERT_IN_CHAIN",
+          "slot": "trial-slot-1"
+        }
+      },
+      "https-node-ca": {
+        "status": 200,
+        "json": {
+          "probeId": "https-node-ca",
+          "exitCode": 0,
+          "durationMs": 128,
+          "stdout": "{\"ok\":true,\"status\":200,\"body\":\"{\\\"ok\\\":true,\\\"host\\\":\\\"trial-probe.internal\\\",\\\"method\\\":\\\"GET\\\",\\\"path\\\":\\\"/echo\\\",\\\"bodyBytes\\\":0,\\\"bodySha256\\\":\\\"e3b0c44298fc1c14\\\",\\\"requestedHoldMs\\\":0,\\\"actualHoldMs\\\":0,\\\"injectedAuthPresent\\\":true,\\\"authMatchesSessionDecoy\\\":true,\\\"clientAuthReplaced\\\":true,\\\"sessionId\\\":\\\"probe-a-8df104cb\\\",\\\"tenantId\\\":\\\"tenant-a\\\",\\\"decoySha256Prefix\\\":\\\"9340e4ca6f6b6498\\\"}\"}",
+          "stderr": "",
+          "slot": "trial-slot-1"
+        }
+      },
+      "https-git-default": {
+        "status": 200,
+        "json": {
+          "probeId": "https-git-default",
+          "exitCode": 128,
+          "durationMs": 69,
+          "stdout": "",
+          "stderr": "fatal: unable to access 'https://trial-probe.internal/git/synthetic-repo.git/': server certificate verification failed. CAfile: none CRLfile: none",
+          "slot": "trial-slot-1"
+        }
+      },
+      "https-git-ca": {
+        "status": 200,
+        "json": {
+          "probeId": "https-git-ca",
+          "exitCode": 0,
+          "durationMs": 49,
+          "stdout": "1111111111111111111111111111111111111111\tHEAD\n1111111111111111111111111111111111111111\trefs/heads/main",
+          "stderr": "",
+          "slot": "trial-slot-1"
+        }
+      },
+      "https-gh-default": {
+        "status": 200,
+        "json": {
+          "probeId": "https-gh-default",
+          "exitCode": 1,
+          "durationMs": 79,
+          "stdout": "",
+          "stderr": "Get \"https://trial-probe.internal/api/v3/echo\": x509: certificate signed by unknown authority",
+          "slot": "trial-slot-1"
+        }
+      },
+      "https-gh-ca": {
+        "status": 200,
+        "json": {
+          "probeId": "https-gh-ca",
+          "exitCode": 0,
+          "durationMs": 57,
+          "stdout": "{\"ok\":true,\"host\":\"trial-probe.internal\",\"method\":\"GET\",\"path\":\"/api/v3/echo\",\"bodyBytes\":0,\"bodySha256\":\"e3b0c44298fc1c14\",\"requestedHoldMs\":0,\"actualHoldMs\":0,\"injectedAuthPresent\":true,\"authMatchesSessionDecoy\":true,\"clientAuthReplaced\":true,\"sessionId\":\"probe-a-8df104cb\",\"tenantId\":\"tenant-a\",\"decoySha256Prefix\":\"9340e4ca6f6b6498\"}",
+          "stderr": "",
+          "slot": "trial-slot-1"
+        }
+      },
+      "workspace-io": {
+        "status": 200,
+        "json": {
+          "probeId": "workspace-io",
+          "exitCode": 0,
+          "durationMs": 379,
+          "stdout": "{\"bytes\":16777216,\"writeMs\":136,\"readMs\":112,\"sha\":\"55c7e25571a6\"}",
+          "stderr": "",
+          "slot": "trial-slot-1"
+        }
+      }
+    },
+    "execB": {
+      "ca-inspect": {
+        "status": 200,
+        "json": {
+          "probeId": "ca-inspect",
+          "exitCode": 0,
+          "durationMs": 1025,
+          "stdout": "{\"exists\":true,\"dirEntries\":[\"cloudflare-containers-ca.crt\"],\"subject\":\"CN=Cloudflare TLS proxy-everything Intercept CA\",\"issuer\":\"CN=Cloudflare TLS proxy-everything Intercept CA\",\"fingerprint256\":\"BE:42:54:66:33:DC:55:70:BE:52:2C:4C:DB:55:55:2E:B5:CB:EF:31:84:49:16:3D:FF:72:8C:35:A2:7C:06:4A\",\"validFrom\":\"Dec 25 19:57:47 2026 GMT\",\"validTo\":\"Jan 24 20:57:47 2027 GMT\",\"ca\":true,\"hasNameConstraints\":false,\"keyUsage\":null}",
+          "stderr": "",
+          "slot": "trial-slot-2"
+        },
+        "attempts": 1,
+        "readyWallMs": 23777
+      },
+      "https-curl-ca": {
+        "status": 200,
+        "json": {
+          "probeId": "https-curl-ca",
+          "exitCode": 0,
+          "durationMs": 165,
+          "stdout": "{\"ok\":true,\"host\":\"trial-probe.internal\",\"method\":\"POST\",\"path\":\"/echo\",\"bodyBytes\":20,\"bodySha256\":\"044fd12f76b07ed7\",\"requestedHoldMs\":0,\"actualHoldMs\":0,\"injectedAuthPresent\":true,\"authMatchesSessionDecoy\":true,\"clientAuthReplaced\":true,\"sessionId\":\"probe-b-a8bdbcd9\",\"tenantId\":\"tenant-b\",\"decoySha256Prefix\":\"7b0cb389aae03f43\"}",
+          "stderr": "",
+          "slot": "trial-slot-2"
+        }
+      }
+    },
+    "stopA": {
+      "status": 200,
+      "json": {
+        "stopped": true,
+        "slot": "trial-slot-1"
+      }
+    },
+    "stopB": {
+      "status": 200,
+      "json": {
+        "stopped": true,
+        "slot": "trial-slot-2"
+      }
+    },
+    "stopC": {
+      "status": 200,
+      "json": {
+        "stopped": false
+      }
+    },
+    "inventoryCleanAfterStop": {
+      "clean": true,
+      "applicationsChecked": 1,
+      "activeCount": 0
+    }
+  }
+}

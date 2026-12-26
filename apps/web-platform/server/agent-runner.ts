@@ -1210,8 +1210,8 @@ async function startAgentSessionInner(
     // D2: refuse an unbound stored customer installation before any clone,
     // sync, SDK query, or direct router egress on this workspace.
     await assertActiveWorkspaceBound(userId, sessionTenant, activeWorkspaceId);
-    // #4672 — ONE per-session execution-grant object, shared by closure between the approval gate (writer) and the three
-    // tool builders that re-resolve something at execution (reader): github_push_branch, kb_share_create,
+    // #4672 — ONE per-session execution-grant object, shared by closure between the approval gate (writer) and the four
+    // tools that re-resolve something at execution (reader): github_push_branch, github_trigger_workflow, kb_share_create,
     // workspace_set_autonomous. The model has no handle to it.
     const approvalGrants = new ExecutionGrants();
     const workspacePath = await resolveActiveWorkspacePath(
@@ -1792,6 +1792,7 @@ if it says the request is waiting for the Owner, say so and follow its instructi
           workspacePath,
           workflowRateLimiter,
           grants: approvalGrants,
+          sessionSignal: controller.signal,
         });
         platformTools.push(...github.tools);
         platformToolNames.push(...github.toolNames);
@@ -2342,6 +2343,7 @@ are the requirements to implement.`;
               workspaceId: activeWorkspaceId,
               repoSlug: repoOwner && repoName ? `${repoOwner}/${repoName}` : "",
               workspacePath,
+              installationId,
               grants: approvalGrants,
             }),
             // Closure captures `userId` from the enclosing runAgentSession
