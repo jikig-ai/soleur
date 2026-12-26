@@ -236,7 +236,7 @@ import {
   spawnEgressForwarder,
   teardownEgressForwarder,
 } from "./egress-forwarder";
-import { disposeEgressChain, egressChainStatus, EGRESS_CHAIN_ROOT, isEgressChainLive } from "./egress-chain";
+import { disposeEgressChain, egressChainStatus, EGRESS_CHAIN_ROOT, isEgressChainLive, type ChainRefusedStage } from "./egress-chain";
 import { errnoCode, errorClass } from "./errno-code";
 import { createEgressChainNoticeHook, EGRESS_CHAIN_NOTICES } from "./egress-chain-notice-hook";
 import {
@@ -796,6 +796,22 @@ const GH_FORK_NETWORK_PROMPT_ADDENDUM =
   "## GitHub access unavailable in this session\n" +
   EGRESS_CHAIN_NOTICES.refusedForkNetwork +
   " This replaces any earlier statement that `gh` is authenticated, that git is credentialed automatically, or that the platform will retry a GitHub command.";
+
+/**
+ * #11637 PR-3e (CTO N5; CLO L7, K7): whether a session refused at this stage still reads GitHub without a credential, given
+ * web access on, a live plain forwarder and a known installation. `web-off` stays closed because the Owner turned web access
+ * off; `disposed` because a teardown ended the chain while it started. A new stage does not compile until it is classified.
+ */
+const OPEN = Object.freeze({
+  "b1-refused": true,
+  "scope-empty": true,
+  "mint-failed": true,
+  "spawn-failed": true,
+  "web-off": false,
+  "flag-unreadable": true,
+  "repository-fork-network": true,
+  disposed: false,
+} as const satisfies Record<ChainRefusedStage | "disposed", boolean>);
 
 // feat-open-web-egress (#9534) — appended ONLY to an entitled session (the
 // webEgress handle's presence is the entitled+forwarder-verified condition).
@@ -3286,9 +3302,11 @@ export const realSdkQueryFactory: QueryFactory = async (
         });
       }
     }
-    // Sandbox GitHub egress posture (#5041 follow-up): egress to
-    // github.com/api.github.com is DERIVED from ghToken presence inside
-    // buildAgentQueryOptions (both-or-nothing). Boolean only — NEVER the
+    // Sandbox GitHub egress posture (#5041 follow-up): a ghToken always
+    // opens egress to github.com/api.github.com inside
+    // buildAgentQueryOptions. This line reports the egress WITH a token; a
+    // refused broker session's uncredentialed reads are decided further down
+    // (`uncredentialedGithubReads`, #11637 PR-3e). Boolean only — NEVER the
     // token (AC6-class guard from #5041).
     log.info(
       {
@@ -4236,8 +4254,9 @@ export const realSdkQueryFactory: QueryFactory = async (
     // is the generation the notice hook keys on: the live chain's, or the refusal tombstone's.
     let brokerChain: Extract<BrokerChainOutcome, { kind: "live" }> | undefined;
     let brokerNoticeGeneration: number | undefined = brokerPosture.kind === "refused" ? brokerPosture.generation : undefined;
-    // Kept outside the try, so a later forwarder failure does not lose the cause.
-    let brokerRefusedForkNetwork = false;
+    // Where this session's chain was refused, by the posture or by its start; undefined with the flag off and for a chain that
+    // went live, also when its session files then fail. Kept outside the try, so a later forwarder failure does not lose it.
+    let refusedStage: ChainRefusedStage | "disposed" | undefined = brokerPosture.kind === "refused" ? brokerPosture.stage : undefined;
     if (webEgressEntitled && mode.runRepoLifecycle) {
       try {
         let chainForwarder: { token: string; port: number; pid?: number } | undefined;
@@ -4255,7 +4274,7 @@ export const realSdkQueryFactory: QueryFactory = async (
             brokerChain = started;
             chainForwarder = started.forwarder;
           } else {
-            brokerRefusedForkNetwork = started.stage === "repository-fork-network";
+            refusedStage = started.stage;
           }
         }
         const fwd =
@@ -4327,11 +4346,17 @@ export const realSdkQueryFactory: QueryFactory = async (
         gitAskpassScriptPath = undefined;
       }
     }
+    // #11637 PR-3e (CTO E11, N5): what the flag-off session would have reached, without its token. No installation: the flag-off
+    // session has no GitHub egress either. No forwarder: the credential deny census is keyed on it. A live chain whose session
+    // files failed records no stage, so it stays closed (N6).
+    const uncredentialedGithubReads =
+      webEgress !== undefined && effectiveInstallationId !== null && refusedStage !== undefined && OPEN[refusedStage];
+    const refusedForkNetwork = refusedStage === "repository-fork-network";
     // An admitted session whose chain did not go live is today's no-token session (F2): it gets the no-network addendum, or,
     // when the mint gave the fork-network refusal, the section that names its cause.
-    const brokerForkNetworkSuffix = brokerRefusedForkNetwork ? `\n\n${GH_FORK_NETWORK_PROMPT_ADDENDUM}` : "";
+    const brokerForkNetworkSuffix = refusedForkNetwork ? `\n\n${GH_FORK_NETWORK_PROMPT_ADDENDUM}` : "";
     const brokerNoNetworkSuffix =
-      brokerPosture.kind === "admitted" && !(brokerChain && brokerCaBundlePath) && !brokerRefusedForkNetwork
+      brokerPosture.kind === "admitted" && !(brokerChain && brokerCaBundlePath) && !refusedForkNetwork
         ? `\n\n${noTokenGithubAddendum}`
         : "";
     const brokerLiveOptions =
@@ -4390,7 +4415,7 @@ export const realSdkQueryFactory: QueryFactory = async (
           ? ccGithubReadPromptAddendum(brokerPosture.kind)
           : ccGithubReadUnavailableLine(
               // A fork-network refusal already showed that the repository is not public, so "a new conversation tries again" is wrong.
-              brokerRefusedForkNetwork && readRegistration.reason === "visibility-unknown" ? "repo-private" : readRegistration.reason,
+              refusedForkNetwork && readRegistration.reason === "visibility-unknown" ? "repo-private" : readRegistration.reason,
               brokerPosture.kind,
             );
         if (text) githubReadPromptSuffix = `\n\n${text}`;
@@ -4462,6 +4487,8 @@ export const realSdkQueryFactory: QueryFactory = async (
         webEgress,
         // #11637 PR-3b2 Phase 6: each key present only when the flag read on (chain root, notice) or the chain is live.
         ...(brokerLiveOptions ? { brokerLive: brokerLiveOptions } : {}),
+        // PR-3e: hosts only, for a refused session; false with the flag off.
+        uncredentialedGithubReads,
         ...(brokerPosture.kind !== "off" ? { brokerChainRoot: EGRESS_CHAIN_ROOT } : {}),
         ...(egressChainNoticeHook ? { egressChainNoticeHook } : {}),
         // #4671 / ADR-287 — heuristic injection scan of WebFetch results; only

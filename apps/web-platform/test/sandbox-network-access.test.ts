@@ -289,6 +289,11 @@ describe("decideSandboxNetworkAccess: the broker inject-host allow", () => {
 
   it.each([
     ["a non-inject GitHub host", "gist.github.com", "gateway-unverified"],
+    // PR-3e (CLO L6.2): the live chain's uncredentialed hosts are admitted through allowedDomains only, never by this arm.
+    ["the npm registry", "registry.npmjs.org", "gateway-unverified"],
+    ["an Actions log host", "productionresultssa0.blob.core.windows.net", "gateway-unverified"],
+    ["the LFS file host", "github-cloud.githubusercontent.com", "gateway-unverified"],
+    ["the release file host", "release-assets.githubusercontent.com", "gateway-unverified"],
     ["a lookalike", "api.github.com.evil.test", "gateway-unverified"],
     ["a suffix trick", "evilgithub.com", "gateway-unverified"],
     ["a NO_PROXY host", "api.anthropic.com", "no-proxy-match"],
