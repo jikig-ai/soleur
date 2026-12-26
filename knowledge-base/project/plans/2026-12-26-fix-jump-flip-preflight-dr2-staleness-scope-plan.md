@@ -257,5 +257,5 @@ Where the text above differs, this section and the script win. Rulings are in `d
 - **A reboot in the last hour.** Without `--until` the log reader leaves out a start line newer than every other line, so `_live_load` took the old boot as live. It now passes an end past now.
 - **How far the log reaches.** dr2 is `unverified` when the reader's `until=` is before the last arm run's end.
 - **The workflow pin** reads every workflow file and the resources that depend on git-data's host.
-- **Tests:** 95 assertions in the block (floor 847); 28 more one-edit mutants of the script and 3 of the workflow pin, all caught.
+- **Tests:** 96 assertions in the block (floor 848); 30 more one-edit mutants of the script and 3 of the workflow pin, all caught.
 - **Left to #14586, before the next re-flip:** a web-2 replace or create after the arm, and a cancelled bastion replace.

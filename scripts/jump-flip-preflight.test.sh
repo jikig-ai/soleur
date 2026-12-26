@@ -242,7 +242,7 @@ S
 s=""; u=""; while [[ $# -gt 0 ]]; do case "$1" in --since) s="$2"; shift 2 ;; --until) u="$2"; shift 2 ;; *) shift ;; esac; done
 printf '%s\n' "$s" >> "$JFP_FX/jlog_calls"
 f="$JFP_FX/jlog"; k="$(printf '%s' "$s" | LC_ALL=C tr -c '0-9' '_')"; [[ -f "$JFP_FX/jlog_$k" ]] && f="$JFP_FX/jlog_$k"
-[[ -z "$u" && -f "$f.no-until" ]] && { cat "$f.no-until"; exit 2; }   # what the real reader prints when no end is given
+[[ ! "$u" > 2026-12-10T12:00:00Z && -f "$f.no-until" ]] && { cat "$f.no-until"; exit 2; }   # what the real reader prints without an end past the suite's clock
 cat "$f" 2>/dev/null; exit "$(cat "$f.rc" 2>/dev/null || echo 3)"
 S
   assert_fixture_dir "$r"
@@ -1749,6 +1749,8 @@ eq "#14586 dr2: a log proven to one second before the last arm run's end is unve
 ok "#14586 dr2: ... and the evidence says how far it reaches" "$(grep -q 'proven up to 1796724359' <<< "$(evid dr2)"; echo $?)"
 fresh jb2-merge; sed -i 's/ until=[0-9]*$/ until=1796724360/' "$(jl)"; one dr2
 eq "#14586 dr2: a log proven to the last arm run's end is ok" "$(res dr2)" "ok"
+fresh jb2-merge; jlog_for 2026-12-07T09:12:01Z 'SOLEUR_JUMP_LOG_VERDICT outcome=no-jump-use reason=none events=0 holes=0 gaps=0 refused=0 rows=9 since=1 until=1796634800' 0; one dr2
+eq "#14586 dr2: a log that stops before the first arm run is unverified, not bad" "$(res dr2)" "unverified"
 for it in dr2 staleness_tuple; do
   fresh jb2-merge; k="$FX/jlog_$(printf '%s' 2026-12-07T09:00:00Z | tr -c '0-9' '_')"; cp "$k" "$k.no-until"
   sed -i "/ event=start /a WARN 2026-12-10T11:50:00Z SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=$OBOOT ts=2 event=start cursor=resumed" "$k"; one "$it"
@@ -2485,7 +2487,7 @@ ok "zero_drift parity mutant: with that exclude only in a dead heredoc, the scop
   "$([[ "$(zd_excl "$ZD_MUT")" != "$zd_wf" ]]; echo $?)"
 
 echo
-MIN_CASES=847
+MIN_CASES=848
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'jump-flip-preflight: FAIL (only %d assertions; floor %d)\n' "$cases" "$MIN_CASES" >&2
   exit 1

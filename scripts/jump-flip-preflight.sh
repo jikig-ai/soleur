@@ -976,9 +976,9 @@ it_dr2() {
   [[ -z "$wrong" ]] || { bad "accept(s) in the arm windows with a key other than ci_ssh_fp $cfp:$wrong"; return; }
   ! grep -qE ' event=refused unit=(ssh|unknown)$' <<< "$LIVE_EARLY" || { unv "the live boot refused an sshd or unknown log line before its start line: reboot the bastion, then record a new arm run"; return; }
   [[ "$v" == *" reason=none" ]] || { unv "the J-log arm read since $since is not covered ($v), and unless it is tail-unproven or stale only a bastion reboot and a new arm run clear it"; return; }
-  [[ "$v" == "outcome=jump-use reason=none" ]] || { bad "J-log since $since shows no jump use over the arm windows ($v)"; return; }
   u="$(sed -nE 's/^SOLEUR_JUMP_LOG_VERDICT .* until=([0-9]{1,12})$/\1/p' <<< "$out" | tail -n 1)"
   [[ -n "$u" ]] && (( u >= last )) || { unv "the J-log is proven up to ${u:-an unreadable time} (epoch), before the last arm run ended at $last: repeat this preflight when the log flows"; return; }
+  [[ "$v" == "outcome=jump-use reason=none" ]] || { bad "J-log since $since shows no jump use over the arm windows ($v)"; return; }
   (( acc > 0 )) || { unv "no accept line inside the newest PASS window run_id=$(_af run_id "$l"), so ci_ssh_fp is not proven"; return; }
   local hb; hb="$(_hb soleur-bastion-prd)"
   [[ "${hb%% *}" == ok ]] || { _emit3 "$hb"; return; }
