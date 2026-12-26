@@ -1,6 +1,8 @@
 ---
-last_updated: 2026-12-25
+last_updated: 2026-12-26
 ---
+
+<!-- 2026-12-26: #11637 PR-3e (Ref #13946; PR #14745 — conditioned on merge; void if unmerged; dark: FLAG_CREDENTIAL_BROKER=0 in dev and prd, zero Flagsmith overrides, PA-43 tables empty) — DPIA re-screen memo section 17 and markers under section 15 items 4, 8, 10 and 11: requests forwarded to GitHub without a credential, wider credentialed reads, uncredentialed file and package hosts, direct GitHub access without a token from Soleur for refused sessions, the scrubbed injector line now carrying its declared host, status and method and logged at warn for status 401 on an inject host (no new field), residuals R7, R8 and R9. B-11 internal notice corrected in place as `b11-v1` before any delivery, including the fork-network condition of PR #14634. No register, LIA, `docs/legal/*`, mirror, `LEGAL_DOC_SHAS`, `TC_VERSION`, toggle-copy or DPA change. No new sub-processor or transfer. Internal CLO-agent ruling; draft material for counsel review, not legal advice. -->
 
 <!-- 2026-12-25: Wave 3B PR 5 (Ref #14420, Ref #13980; PR #14704 — conditioned on merge; void if unmerged) — Retires inactive ops-only GitHub advisory/secret-scanning routines (`security.cve_alert`; details in `ADR-350` Amendment 2026-12-25), narrows internal records in `article-30-register.md` (PA-17/PA-22), `art-22-assessments/PA-22.md`, and `data-processing-agreements/anthropic.md` (`## Activities in scope` only), and bumps RoPA `Last Updated` below. Zero edits to `docs/legal/*`, Eleventy mirrors, `LEGAL_DOC_SHAS`, `TC_VERSION`, `article-30-2-register.md` (`P-4`), `customer-dpa-register.md`, `## Vendor DPA Status`, or external holds (`#14580`, `#14380`, Anthropic ZDR `unsigned`, Gate A DPA / `P-4`). Internal CLO-agent ruling; draft material for counsel review, not legal advice. -->
 
