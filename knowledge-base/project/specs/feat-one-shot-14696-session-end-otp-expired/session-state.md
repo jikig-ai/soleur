@@ -162,6 +162,12 @@ Mutants of this commit: 5 of 5 killed.
 
 Declined: HIST-1 (later rulings widened D5) and HIST-2 (same as FQ5). The filing gate refused two issues for M1 to M5 because the fixes are small, so they are in this PR.
 
+### Second escalated panel (15 of 15 seats, `7782a3432c`): 0 P1, 0 P2, 2 P3
+
+- AS4-1, CQF-1, UI-10 and DI-10 are one defect: the new ADR-068 sentence said an erased workspace's save never pages and never provisions. Fixed inline.
+- HIST-3 (the shutdown sends no page for an erased workspace, R5.4 leaves the page) is declined: R5.4 covers a failed push or queue wait, a storage signal. A save stopped by the end of the process says nothing about storage.
+- `fix-round-cap: capped escalations=2 cap=2 source=tally shas=8007a27a48,56b696df06 post_cap=0`, so the ADR fix gets one verification seat.
+
 ## Operator Constraints
 
 - constraint: Way back 14398 is open and green, merge only on my typed go.

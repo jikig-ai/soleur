@@ -582,27 +582,27 @@ because their store is kept for the remaining members.
 
 ### Pre-merge (PR)
 
-- [ ] AC1. With a stale cache, N concurrent `getFreshTenantClient` calls for one user make exactly one `generateLink` call and
+- [x] AC1. With a stale cache, N concurrent `getFreshTenantClient` calls for one user make exactly one `generateLink` call and
       all resolve; the same holds when the cached token is denied (`tenant.ts`, `getFreshTenantClient`).
-- [ ] AC2. `mintFounderJwt` succeeds when its first token was replaced, with 2 `generateLink`, 2 `verifyOtp` and 2 intent
+- [x] AC2. `mintFounderJwt` succeeds when its first token was replaced, with 2 `generateLink`, 2 `verifyOtp` and 2 intent
       upserts, and fails with cause `jwt_mint` when both were replaced, with no third attempt (`tenant.ts`, `mintFounderJwt`).
-- [ ] AC3. A token whose `sub` is another user is never returned (`tenant.ts`, `mintFounderJwt`).
-- [ ] AC4. A session-end save whose first token returns `otp_expired` resolves `{ status: "replicated" }`, pushes once, sends no
+- [x] AC3. A token whose `sub` is another user is never returned (`tenant.ts`, `mintFounderJwt`).
+- [x] AC4. A session-end save whose first token returns `otp_expired` resolves `{ status: "replicated" }`, pushes once, sends no
       page and never writes a backup-pending marker. So does a save whose whole first mint fails and whose next one works
       (`git-data-session-end-mint-retry.test.ts`).
-- [ ] AC5. A save whose mint always fails stops after 3 checks, writes the marker, sends exactly one page and one `write-deny`
+- [x] AC5. A save whose mint always fails stops after 3 checks, writes the marker, sends exactly one page and one `write-deny`
       report, and throws `GitDataAuthorizationError` with reason `indeterminate`. `rotation`, `denied_jti` and
       `over_request_rate_limit` get one check.
-- [ ] AC6. When `failWaitingSavesForShutdown()` returns, every save that is being authorized, is queued, or waits for the
+- [x] AC6. When `failWaitingSavesForShutdown()` returns, every save that is being authorized, is queued, or waits for the
       membership re-check after a failed push has its marker and exactly one page. A save that has begun its store check or push
       has neither. Saves of the other module copy are included.
       `server-index-boot-pin-line.test.ts` runs the captured SIGTERM handler and sees this call once, before `abortAllSessions()`.
-- [ ] AC7. A save whose user is gone, or whose workspace tombstone appears during the save, provisions nothing and writes no
+- [x] AC7. A save whose user is gone, or whose workspace tombstone appears during the save, provisions nothing and writes no
       marker. A save whose tombstone existed at its start replicates normally.
-- [ ] AC8. A late release with a live sibling lease makes no database call; the last release makes one.
-- [ ] AC9. On `origin/main` source plus an inert stub of the new exports, scenarios 1 to 11, 13, 15, 16a, 16b, 17 and 18 fail on an
+- [x] AC8. A late release with a live sibling lease makes no database call; the last release makes one.
+- [x] AC9. On `origin/main` source plus an inert stub of the new exports, scenarios 1 to 11, 13, 15, 16a, 16b, 17 and 18 fail on an
       assertion (evidence in the PR body).
-- [ ] AC10. From `apps/web-platform`: `npm run typecheck` and `npm run lint` pass, and
+- [x] AC10. From `apps/web-platform`: `npm run typecheck` and `npm run lint` pass, and
       `npx vitest run --project unit --project repo-wide` passes on these 10 files, with 10 test files listed in the output:
       `test/server/tenant-jwt-overlap.test.ts`, `test/server/tenant-jwt-refresh.test.ts`,
       `test/server/tenant-jwt-asymmetric.test.ts`, `test/git-data-session-end-mint-retry.test.ts`,
@@ -611,7 +611,7 @@ because their store is kept for the remaining members.
       `test/server-index-boot-pin-line.test.ts`. No existing assertion is weakened.
 - [ ] AC11. `bun test plugins/soleur/test/preflight-discoverability-test.test.ts` passes, and CI's required `test` check is green
       on the pushed head.
-- [ ] AC12. ADR-033 and ADR-068 carry their amendments, the five follow-up issues and the #14619 comment exist, and the PR body
+- [x] AC12. ADR-033 and ADR-068 carry their amendments, the five follow-up issues and the #14619 comment exist, and the PR body
       says `Closes #14696` and `Ref #12867` and states the erasure residual (CLO condition).
 
 ### Post-merge (agent-run, prose steps)
