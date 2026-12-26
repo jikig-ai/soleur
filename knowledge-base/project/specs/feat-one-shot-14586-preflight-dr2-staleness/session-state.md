@@ -33,3 +33,12 @@ run_health_dir: .soleur/runs/feat-one-shot-14586-preflight-dr2-staleness-2026122
 - constraint: Every production act needs my typed go naming the exact command.
 - constraint: hold 14414 until the epic is done; leftovers of the posts PR stay as comments on 11450; keep the 9051 dev-database rows (14440); web-3 may run alongside web-1 for a while (12869).
 - constraint: 12867 closes only when the five conditions in its comment of 2026-12-26 11:34 UTC hold.
+
+## Work Phase
+- constraint (brief): a live agy session owns worktree `feat-13777-registry-2604-and-probe` and its uncommitted files; not touched.
+- constraint (brief): no jump flip, workflow dispatch, host replace or git-data liveness fix in this run; the other #14586 items and #13918 item 3 stay out.
+- constraint (brief): check the workflow path filters before the merge; a release or infra apply needs the owner's typed go. Checked: `scripts/**` and `knowledge-base/**` start neither.
+- constraint (brief): technical forks go to `soleur:engineering:cto`.
+- Rows seen red on the old script (45 failures), green after the edit; 23 of 23 one-edit mutants red.
+- Live read-only check of `_gd_apply_since`: bad with run 51995699590 for 2026-12-23T10:02:04Z, bad with run 51029882749 for 2026-12-22T10:10:00Z, ok for 2026-12-26T19:23:00Z.
+- Trial merge with #14706's head (`a930b9c2a8`): no conflict.

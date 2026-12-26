@@ -220,10 +220,10 @@ discoverability_test:
 ## Acceptance Criteria
 
 - [ ] New rows were seen red before the script edit where the old code gives another result, then `bash scripts/jump-flip-preflight.test.sh` passes.
-- [ ] Each Guard 1 edit, and Guard 2's edits for rows 1, 2, 5, 7 to 10 and 13, was made once by hand on a scratch copy and turned its row red.
-- [ ] `_gd_apply_since`, lifted from the edited script and run read-only on live data, gives `bad` with run 51995699590 for 2026-12-23T10:02:04Z, and `bad` with run 51029882749 (apply success, job failure) for 2026-12-22T10:10:00Z.
-- [ ] `git diff --name-only origin/main...HEAD` lists only the two scripts and `knowledge-base/project/` files.
-- [ ] A trial `git merge-tree` of this branch with #14706's head shows no conflict in the two scripts.
+- [x] Each Guard 1 edit, and Guard 2's edits for rows 1, 2, 5, 7 to 10 and 13, was made once by hand on a scratch copy and turned its row red.
+- [x] `_gd_apply_since`, lifted from the edited script and run read-only on live data, gives `bad` with run 51995699590 for 2026-12-23T10:02:04Z, and `bad` with run 51029882749 (apply success, job failure) for 2026-12-22T10:10:00Z.
+- [x] `git diff --name-only origin/main...HEAD` lists only the two scripts and `knowledge-base/project/` files.
+- [x] A trial `git merge-tree` of this branch with #14706's head shows no conflict in the two scripts.
 - [ ] PR body and commits use "Ref #14586" and "Ref #12867" and no closing keyword.
 
 ## Domain Review

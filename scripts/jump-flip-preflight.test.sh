@@ -1724,10 +1724,10 @@ ok "#14586 dr2: ... and the evidence names the event and the scope" \
 echo "=== review rows: #14586 staleness_tuple refuses a git-data apply that ended after the arm began (10:00:00Z) ==="
 GD_REPL='Terraform apply (git-data-host -replace) — post-apply backstop'; GD_BIRTH='Terraform apply (git-data birth)'
 gd_job() { # <job> <job conclusion> [<step conclusion> <end|null>]: the job, with its apply step when given
-  local st="$GD_REPL" e="${4:-null}" steps=""
+  local st="$GD_REPL" te="${4:-null}" steps=""
   [[ "$1" == git_data_host_create ]] && st="$GD_BIRTH"
-  [[ "$e" == null ]] || e="\"$e\""
-  [[ $# -lt 3 ]] || steps="{\"name\":\"Terraform init\",\"conclusion\":\"success\",\"completed_at\":\"2026-12-08T10:01:00Z\"},{\"name\":\"$st\",\"conclusion\":\"$3\",\"completed_at\":$e}"
+  [[ "$te" == null ]] || te="\"$te\""
+  [[ $# -lt 3 ]] || steps="{\"name\":\"Terraform init\",\"conclusion\":\"success\",\"completed_at\":\"2026-12-08T10:01:00Z\"},{\"name\":\"$st\",\"conclusion\":\"$3\",\"completed_at\":$te}"
   printf '{"id":1,"name":"%s","conclusion":"%s","steps":[%s]}' "$1" "$2" "$steps"
 }
 gd_jobs() { local id="$1" f="$2" IFS=,; shift 2; fx "$A/runs/$id/jobs?filter=$f&per_page=30" "{\"jobs\":[$*]}"; } # <run> <all|latest> <job>...
@@ -1744,7 +1744,7 @@ GD_R1="$(gd_job git_data_host_replace success success 2026-12-08T10:20:00Z)"
 GD_BAD='git_data_host_replace applied after the arm run began: run=9910 end='; GD_OK='equal, no git-data apply since'; GD_JU='run=9910 git-data jobs unreadable'
 fresh jb2-merge; gd_want ok "$GD_OK" "no dispatch run since the arm"
 ok "#14586 staleness_tuple: the dispatch runs are read from 90 days back, all pages" \
-  "$(grep -F -- 'event=workflow_dispatch&per_page=100&created=>=2026-09-11T12:00:00Z' "$FX/calls" | grep -q -- '--paginate'; echo $?)"
+  "$(grep -qE -- '--paginate .*event=workflow_dispatch&per_page=100&created=>=2026-09-11T12:00:00Z' "$FX/calls"; echo $?)"
 fresh jb2-merge; gd_one "$GD_R1" "$GD_C0"
 gd_want bad "${GD_BAD}2026-12-08T10:20:00Z" "a replace applied at 10:20"
 fresh jb2-merge; gd_one "$(gd_job git_data_host_replace failure success 2026-12-08T10:20:00Z)" "$GD_C0"
