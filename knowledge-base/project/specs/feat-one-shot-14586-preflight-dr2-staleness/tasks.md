@@ -12,7 +12,7 @@ Plan: `knowledge-base/project/plans/2026-12-26-fix-jump-flip-preflight-dr2-stale
 
 ## 2. Script (`scripts/jump-flip-preflight.sh`)
 
-- [x] 2.1 `it_dr2`: `scope` feeds `last`, `first` and `win`; new outside-window message.
+- [x] 2.1 `it_dr2`: `scope` feeds `last` and `win` (`first` removed at review, see the plan's Review amendments); new outside-window message.
 - [x] 2.2 Add `GD_Q` and `_gd_apply_since` above `it_staleness_tuple`; call it after the `git_data_fp` comparison.
 - [x] 2.3 Update the JB-EVIDENCE header text for both items.
 

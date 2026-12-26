@@ -253,7 +253,9 @@ Where the text above differs, this section and the script win. Rulings are in `d
 - **dr2 starts at the boot.** The first version read from 60 s before the first recorded arm run, so a jump between the boot and that arm read `ok`. `--since` is now one second after the live boot's `start` line, and `first` is gone. Measured read-only: boot `d95c20a47c3c` from its start to 2026-12-23T12:00Z reads `jump-use reason=none`, 26 events, all inside its two windows.
 - **Before the start line.** `start` is posted by the log's first successful post, so it can come late. `_live_load` keeps this boot's lines up to it: an event there is `bad`, a refused sshd or unknown line `unverified`. A refused kernel line or a gap does not block.
 - **`GD_Q` prints every apply first**, then errors on a short answer (`total_count`), a missing job or a job without exactly one apply step, so the order of attempts no longer matters.
-- **Messages** say "record a new arm run" instead of "re-dispatch", and use commas (`emit` turns `;` into `_`).
+- **Messages** of the two items say "record a new arm run" instead of "re-dispatch", and never tell the reader to "re-run" next to a production run id.
+- **A reboot in the last hour.** Without `--until` the log reader leaves out a start line newer than every other line, so `_live_load` took the old boot as live. It now passes an end past now.
+- **How far the log reaches.** dr2 is `unverified` when the reader's `until=` is before the last arm run's end.
 - **The workflow pin** reads every workflow file and the resources that depend on git-data's host.
-- **Tests:** 81 assertions in the block (floor 833); 16 more one-edit mutants, all red.
+- **Tests:** 95 assertions in the block (floor 847); 28 more one-edit mutants of the script and 3 of the workflow pin, all caught.
 - **Left to #14586, before the next re-flip:** a web-2 replace or create after the arm, and a cancelled bastion replace.
