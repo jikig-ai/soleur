@@ -279,8 +279,8 @@ Limits live in one exported constant object that the tests import.
 | Entries | 250 000 (today's value) |
 | Free space | 1 GiB is kept. At the start and every 64 MiB of disk use (small files counted as blocks): free space minus, for every running copy, its bytes plus 512 MiB for the import stays at or above 1 GiB (T41) |
 | Memory | 512 MiB of data per child that has no token |
-| Time | 240 s for steps 3 to 9; 60 s for the token; the push keeps its 120 s. Longest run with the queue: 12 minutes |
-| At the same time | 2 per process until the store is sealed (at most 240 s); 1 per workspace and 1 per requesting user until the run directory is gone; a wait of at most 300 s |
+| Time | 240 s for steps 3 to 9; 60 s for the token; the push keeps its 120 s. Longest run with the queue: 12 minutes, plus the removal of the directory (at most about two minutes: two attempts of 60 s) |
+| At the same time | 2 per process until the first directory is removed (at most 240 s; after a failed preparation also the time the removal takes); 1 per workspace and 1 per requesting user until the run directory is gone; a wait of at most 300 s |
 
 ### 5. The run registry (`server/approved-push-runs.ts`, new, a leaf without `fs`)
 
@@ -331,7 +331,7 @@ One place reports refusals, as today (`cc-push / isolated-dir-refused`, closed `
 |---|---|---|
 | `sha_invalid`, `commit_absent` | no | Today's "not available" text |
 | `git_dir_not_plain`, `object_store_redirect`, `shallow_invalid` | no; new text (T47) | The git directory is in a form the server cannot push from. Trying again will not help, contact support |
-| `object_closure_incomplete` | yes | `git fetch --refetch --no-filter origin <branch>`, commit the changes again on top of it, then ask the user whether to request a new approval. If it is refused again, contact support (T45, T61) |
+| `object_closure_incomplete` | yes | First commit the uncommitted changes that belong to the work, then `git fetch --refetch --no-filter origin <branch>`, move the commits onto `FETCH_HEAD` with `git rebase` or `git cherry-pick`, not with `git reset`, and ask the user whether to request a new approval. If the fetch or the move fails, or the push is refused again, no further approval: a new conversation or support (T45, T61) |
 | `object_store_too_large` | no; now also for bytes | Names the limits. `git gc` can help with the number of files. If the repository itself is larger, trying again will not help |
 | `disk_reserve` | yes | The server is short of space. Try again later |
 | `prepare_timeout`, stage `queue` | yes | The server is busy with other pushes. Try again in a few minutes |
@@ -345,7 +345,7 @@ One place reports refusals, as today (`cc-push / isolated-dir-refused`, closed `
 
 - Every failure before the push child starts ends with a new sentence: nothing was pushed, the approval is spent although the card
   still says it was released, tell the user both in plain words. Unless the text before it has its own instruction about another approval
-  (`sha_invalid`, `commit_absent`, the unusable git directory, `object_closure_incomplete`, `repo_changed`, an end by
+  (`sha_invalid`, `commit_absent`, the unusable git directory, `object_closure_incomplete`, `repo_changed`, `prepare_timeout` over half of a limit, an end by
   `repo_disconnected`), it goes on: another push needs a new approval, do not call this tool again unless the user asks (T62, T63).
 - `PUSH_FAILED_APPROVAL_SPENT` ("may or may not have been pushed") stays only for failures after the push child has started.
   `gitWithInstallationAuth` sets that fact when it spawns; nobody infers it.
@@ -373,7 +373,7 @@ One place reports refusals, as today (`cc-push / isolated-dir-refused`, closed `
 ### 9. Cleanup (`server/approved-push-reaper.ts`, new)
 
 - One pass at boot and one every 15 minutes, with the same rule: remove `run-*` that is older than 30 minutes and not in the registry.
-  The longest possible run is 12 minutes; that relation is stated next to the constant. No host-identity condition, because the
+  The longest possible run is 12 minutes plus the removal, about 14; that relation is stated next to the constant. No host-identity condition, because the
   first container of a host starts without one.
 - SIGTERM, first and in one synchronous step before `abortAllSessions()` and `drainCcQueriesForShutdown()`: refuse new runs, end the
   preparing ones with the cause `shutdown`, print the log line of every run, and send `push-failed-after-consume` with class `shutdown` for
@@ -424,21 +424,25 @@ Other ways this can hurt one user, each with its answer in this plan:
 - The Owner is sent to GitHub to look for a push that never started: the new ending (AC10).
 - The Owner's repository can never be pushed and each try costs an approval: the size text says that trying again will not help.
 - The Owner locks the phone after approving: the push continues (AC9).
+- The Owner presses Stop before the push starts: nothing is pushed, the approval is spent, and the text names Stop.
 - A release or restart in the up to 10 minutes before the push starts: nothing is pushed and the approval is spent. The chat may get no
   message; the log line with outcome `shutdown` is the record. Accepted under "Risks & Mitigations".
 - Two pushes of other users hold both places, or their copies hold the free space: the Owner is told that the server is busy or short of
   space and can try again later (`prepare_timeout` in the queue, `disk_reserve`; T24, T34).
 - Every other end event (a session end, a member change, a disconnected repository, a lost lease) and every other refusal, also the ones
   that no new approval cures (missing content, an unusable git directory, a changed repository), also spends the approval without a push:
-  the text names the reason and the next step (the tables in sections 5 and 7).
+  the text names the reason when the user can recognise it, and the next step (the tables in sections 5 and 7).
 - The Owner approves a card for a protected branch or a forced push: it is refused as `input_invalid` after the approval, as before this
   change, and the text says why.
-- GitHub rejects a push that did start: the text says that the branch may or may not have been pushed (follow-up #14751).
+- The session ends after the approval is used and before the tool runs: the approval is spent and nothing is pushed, as before this
+  change.
+- A push that did start is rejected by GitHub or times out: the text says that the branch may or may not have been pushed (follow-up
+  #14751). A restart that cuts it off leaves the outcome unknown, and the chat may get no message.
 - GitHub does not give the server access: nothing is pushed, and the text says whether waiting or the connection settings help (T43).
 
 What gets worse, stated plainly: a workspace with more than 2 GiB of objects, or a volume with little free space, can push today and
 would be refused. A push from the largest known repository takes about 15 to 20 s longer. The worst case is 12 minutes: 300 s of
-waiting, 240 s of preparation, 60 s for the token and 120 s of push.
+waiting, 240 s of preparation, 60 s for the token and 120 s of push, plus the removal of the directory (at most about two minutes).
 
 ## Observability
 
