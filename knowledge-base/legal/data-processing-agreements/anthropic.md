@@ -95,7 +95,7 @@ to the restricted Jikigai-managed key.
   Inngest function). Per-turn `anthropic.messages.create` calls under
   the operator's BYOK lease. 5 action classes: `engineering.pr_review_pending`,
   `engineering.ci_failed`, `triage.p0p1_issue`, `security.cve_alert`,
-  `knowledge.kb_drift`.
+  `knowledge.kb_drift`. **[Amended 2026-12-25 (Ref #14420, #13980 — conditioned on merge; void if unmerged):** `security.cve_alert` is retired from `LEADER_PROMPTS` (`server/inngest/leader-prompts/index.ts`), leaving 4 active leader action classes (`engineering.pr_review_pending`, `engineering.ci_failed`, `triage.p0p1_issue`, `knowledge.kb_drift`).**]**
 - **PA-27** — Email-triage summarization (#5103,
   `feat-operator-inbox-delegation`). One `messages.create` call per
   **non-statutory** inbound email to `ops@soleur.ai`, under the

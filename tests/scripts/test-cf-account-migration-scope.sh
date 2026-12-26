@@ -19,13 +19,15 @@
 #       ONE reviewed job is mixed: MIXED_OK maps cutover-inngest.yml/cutover to the secrets it may
 #       reference beyond NARROW_SECRETS. It is mixed for more than op=backup: before its narrow load
 #       it installs Doppler and, for op=backup, makes a broad load (secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED);
-#       its webhook run step binds secrets.DOPPLER_TOKEN on every op; its two gated export steps bind
-#       secrets.DOPPLER_TOKEN_INNGEST_ARM and secrets.DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE on
-#       rollback and resume. MIXED_OK relaxes ONE condition for that job (the steps before the load);
+#       its webhook run step binds secrets.DOPPLER_TOKEN on every op; its one gated export step binds
+#       secrets.DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE on rollback and resume. MIXED_OK relaxes ONE condition for that job (the steps before the load);
 #       its secret list stays closed (NARROW_SECRETS plus its extras), every other condition holds, and
 #       it stays counted (A12-floor). A12-mixed-ok: each key is a NARROW_WANT row (so A12-narrow-set's
 #       exact multiset is the one source for the row), and each key's extras are EXACTLY the
 #       non-NARROW_SECRETS names the job references (an unused extra is RED).
+#       A12-arm-token: no parsed string of any workflow, and no other file under .github, names the retired
+#       Inngest arm token, except the one `-target` line that keeps its repo secret in the per-merge plan
+#       (#12158; the revoke and cleanup PRs drop the secret and then this exemption).
 #       RESIDUAL, not checked: what the soleur-deploy-channel project itself holds (a broad credential
 #       seeded there is exported by the narrow arm); a credential that reaches a later step through an
 #       artifact, a job output or a non-`secrets` context; a `secrets` reference other than
@@ -273,13 +275,12 @@ NARROW_WANT = sorted([
 # The ONE reviewed mixed job, mapped to the secrets it may reference beyond NARROW_SECRETS. Before its
 # narrow load, cutover-inngest.yml/cutover installs Doppler and, for op=backup, makes a broad load
 # (secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED). It is mixed on more ops than backup: its webhook run step
-# binds secrets.DOPPLER_TOKEN on every op, and its two gated export steps bind
-# secrets.DOPPLER_TOKEN_INNGEST_ARM and secrets.DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE on rollback and
-# resume. MIXED_OK relaxes ONE condition of A12-narrow-jobs for it (the steps before the narrow load);
+# binds secrets.DOPPLER_TOKEN on every op, and its one gated export step binds
+# secrets.DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE on rollback and resume. MIXED_OK relaxes ONE condition of A12-narrow-jobs for it (the steps before the narrow load);
 # its secret list stays closed (NARROW_SECRETS plus exactly these extras) and every other condition
 # holds. A12-mixed-ok: each key is a reviewed NARROW_WANT row, and each key's extras are EXACTLY the
 # non-NARROW_SECRETS names that job references (an unused extra is RED too).
-MIXED_OK = {("cutover-inngest.yml", "cutover"): {"DOPPLER_TOKEN_INFRA_PRIVILEGED", "DOPPLER_TOKEN", "DOPPLER_TOKEN_INNGEST_ARM", "DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE"}}
+MIXED_OK = {("cutover-inngest.yml", "cutover"): {"DOPPLER_TOKEN_INFRA_PRIVILEGED", "DOPPLER_TOKEN", "DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE"}}
 NARROW_SECRETS = {
     "DOPPLER_TOKEN_DEPLOY_CHANNEL", "GITHUB_TOKEN", "RESEND_API_KEY", "SUPABASE_ACCESS_TOKEN",
     "BETTERSTACK_QUERY_HOST", "BETTERSTACK_QUERY_USERNAME", "BETTERSTACK_QUERY_PASSWORD",
@@ -295,6 +296,8 @@ EXPR = re.compile(r"\$\{\{((?:'[^']*'|[^'])*?)\}\}", re.S)
 SECRET_TOKEN = re.compile(r"(?<![A-Za-z0-9_-])secrets(?![A-Za-z0-9_-])", re.I)
 SECRET_REF = re.compile(r"secrets\.([A-Za-z_][A-Za-z0-9_]*)(?![A-Za-z0-9_.-])")
 CHANNEL_TOKEN = "DOPPLER_TOKEN_DEPLOY_CHANNEL"
+ARM_TOKEN, ARM_TARGET = "DOPPLER_TOKEN_INNGEST_ARM", "-target=github_actions_secret.doppler_token_inngest_arm"
+arm_bad = []
 def strings(x):
     if isinstance(x, dict):
         for k, v in x.items():
@@ -369,15 +372,18 @@ for rel in sorted(texts):
     # The deploy-channel token may be named only as a narrow step's input: without the token there is no
     # narrow load, whatever path the loader is called by.
     got = sum(s.upper().count(CHANNEL_TOKEN) for s in strings(doc))
+    if any(ARM_TOKEN in s.replace(ARM_TARGET, "").upper() for s in strings(doc)): arm_bad.append(rel)
     if got != here: token_bad.append("%s: %s has %d mentions, %d narrow loads" % (rel, CHANNEL_TOKEN, got, here))
 for d, _, fs in os.walk(os.path.join(repo_root, ".github")):
     reld = os.path.relpath(d, repo_root)
-    if reld == ".github/actions/infra-credentials": continue
+    loader = reld == ".github/actions/infra-credentials"  # it names the deploy-channel token; nothing may name the arm token
     for n in sorted(fs):
         if reld == ".github/workflows" and n.endswith((".yml", ".yaml")) and not n.startswith("."): continue
         if not os.path.isfile(os.path.join(d, n)): continue
         with open(os.path.join(d, n), errors="replace") as fh:
-            if CHANNEL_TOKEN in fh.read().upper(): token_bad.append("%s/%s: mentions %s outside a workflow" % (reld, n, CHANNEL_TOKEN))
+            raw = fh.read().upper()
+            if ARM_TOKEN in raw: arm_bad.append("%s/%s" % (reld, n))
+            if CHANNEL_TOKEN in raw and not loader: token_bad.append("%s/%s: mentions %s outside a workflow" % (reld, n, CHANNEL_TOKEN))
 for f in sorted(glob.glob(os.path.join(repo_root, ".github/actions/*/action.y*ml"))):
     comp = yaml.load(open(f).read(), Loader=Loader) or {}
     for i, s in enumerate(((comp.get("runs") or {}).get("steps")) or []):
@@ -387,6 +393,8 @@ out("RED" if unclassified else "OK", "A12-classify",
     else "every loader call in every workflow is broad or narrow")
 out("RED" if token_bad else "OK", "A12-token", ("a token outside a narrow load step, or a file that cannot be checked: " + "; ".join(token_bad[:5])) if token_bad
     else "the deploy-channel token appears only as a narrow load's input")
+out("RED" if arm_bad else "OK", "A12-arm-token", ("%s is named by: " % ARM_TOKEN + "; ".join(arm_bad[:5])) if arm_bad
+    else "nothing under .github names the retired Inngest arm token but its -target line")
 narrow.sort()
 extra = [p for p in sorted(set(narrow)) if narrow.count(p) > NARROW_WANT.count(p)]
 missing = [p for p in sorted(set(NARROW_WANT)) if NARROW_WANT.count(p) > narrow.count(p)]
@@ -428,7 +436,7 @@ while IFS= read -r line; do
     *) no "analyzer emitted an unexpected line: $line" ;;
   esac
 done < "$REAL_OUT"
-for id in A12-classify A12-token A12-narrow-set A12-narrow-jobs A12-mixed-ok A12-floor A12-total; do
+for id in A12-classify A12-token A12-arm-token A12-narrow-set A12-narrow-jobs A12-mixed-ok A12-floor A12-total; do
   grep -q "^OK $id " "$REAL_OUT" || grep -q "^RED $id " "$REAL_OUT" || no "check $id never ran"
 done
 
@@ -743,11 +751,18 @@ mut_row "a narrow workflow becomes callable"         A12-narrow-jobs      canary
 mut_row "a second narrow call in a reviewed job"     A12-narrow-set       canary-status.yml      's#^( +)- name: Read /hooks/deploy-status .*$#\1- uses: ./.github/actions/infra-credentials\n\1  with: {doppler-project: soleur-deploy-channel, doppler-token-deploy-channel: "${{ secrets.DOPPLER_TOKEN_DEPLOY_CHANNEL }}"}\n&#'
 mut_row "a second narrow job is appended"            A12-narrow-set       canary-status.yml      's#^jobs:$#jobs:\n  smuggle:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: "./.github/actions/infra-credentials"\n        with: {doppler-project: soleur-deploy-channel, doppler-token-deploy-channel: "${{ secrets.DOPPLER_TOKEN_DEPLOY_CHANNEL }}"}#'
 
+# #12158: a workflow that is not in any trigger list of the infra suites reads the arm token.
+mut_row "a workflow reads the arm token"             A12-arm-token        auto-label-security.yml 's#^jobs:$#env: {X: "${{ secrets.DOPPLER_TOKEN_INNGEST_ARM }}"}\njobs:#'
+mut_row "a workflow reads the arm token by an escaped name" A12-arm-token auto-label-security.yml 's#^jobs:$#env: {X: "${{ secrets.doppler_token_inngest\\x5farm }}"}\njobs:#'
+
 # The .github walk reads the repo root, which no row above replaces.
-mkdir -p "$WORK/walk/.github/actions/w"
-printf 'echo "$doppler_token_deploy_channel"\n' > "$WORK/walk/.github/actions/w/x.sh"
+mkdir -p "$WORK/walk/.github/actions/w" "$WORK/walk/.github/actions/infra-credentials"
+for f in w/x.sh infra-credentials/y.sh; do
+  printf 'echo "$%s"\n' doppler_token_deploy_channel doppler_token_inngest_arm > "$WORK/walk/.github/actions/$f"
+done
 o="$(run_analyzer "$WFDIR" "$ACTION" "$WORK/walk")"
 if grep -q "^RED A12-token .*actions/w/x.sh: mentions DOPPLER_TOKEN_DEPLOY_CHANNEL outside a workflow" <<<"$o"; then ok "MUT a file beside the workflows names the token: A12-token RED"; else no "MUT a file beside the workflows names the token: stayed green ($(grep -m1 -E ' A12-token |^CRASH' <<<"$o"))"; fi
+if grep -q "^RED A12-arm-token .*actions/w/x.sh" <<<"$o" && grep -q "^RED A12-arm-token .*actions/infra-credentials/y.sh" <<<"$o"; then ok "MUT an action's script and the loader's own folder name the arm token: A12-arm-token RED"; else no "MUT an action's script and the loader's own folder name the arm token: stayed green ($(grep -m1 -E ' A12-arm-token |^CRASH' <<<"$o"))"; fi
 
 # ── verdict ────────────────────────────────────────────────────────────────────────────────
 printf '\ntest-cf-account-migration-scope.sh: %s passed, %s failed (%s cases)\n' "$PASS" "$FAIL" "$CASES"
@@ -758,7 +773,8 @@ fi
 # 82 rows ran when measured (2026-12-02): the 74 of the #12931 Phase 5 trim, plus the PR #13300 review
 # rows (four on the mixed cutover job, one unused MIXED_OK extra, three A11 conjunct drive rows).
 # 82 -> 83 (2026-12-07, #13627): the load step back on the builtin bash is refused. Measured: 83 ran.
-MIN_ASSERTIONS=83
+# 83 -> 87 (#14686): the A12-arm-token check and its three mutation rows.
+MIN_ASSERTIONS=87
 TOTAL=$((PASS + FAIL))
 if [[ "$TOTAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'ANTI-VACUITY FLOOR: only %s assertions ran, floor is %s\n' "$TOTAL" "$MIN_ASSERTIONS" >&2

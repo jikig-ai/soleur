@@ -331,8 +331,7 @@ remaining action, run under per-command operator authorization (the App private 
    stdin transport, `GET /app` identity verification, bounded 401-only retry, and shredded `0600` RAM tmpfs — never paste secrets into
    argv or a log).
 2. Redeliver nothing. The ops App's route has only acknowledged and dropped events since #14324, so a failed delivery loses nothing.
-   (Corrected 2026-12-23, #12158. The issue text of `scripts/key-rotate.sh` still asks for a redelivery: skip that part. The
-   customer App is different, see its own section below.)
+   (Corrected 2026-12-23, #12158. The customer App is different, see its own section below.)
 3. Close the `owner_step_pending` issue. A second `github_webhook_secret` rotate is refused (`owner_step_open`) while that issue is open.
 
 If the redeploy failed instead (`rotated_redeploy_failed`), do NOT update the App secret yet: re-dispatch the rotate first. The one
