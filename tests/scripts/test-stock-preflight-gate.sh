@@ -1125,7 +1125,8 @@ _w1_stock_write_plan() { # <dir> <name> <mode:r|absent|f|noop> <stype> <sloc> [p
             change: {
               actions: ["delete", "create"],
               before: {id: ($old_id | tostring), server_type: $st, location: $sl, ipv4_address: "198.51.100.10"},
-              after: {server_type: $st, location: $sl, placement_group_id: $pg, keep_disk: true, shutdown_before_deletion: false}
+              after: {server_type: $st, location: $sl, placement_group_id: $pg, keep_disk: true, shutdown_before_deletion: false},
+              after_unknown: {id: true, ipv4_address: true}
             }
           },
           {
@@ -1144,7 +1145,8 @@ _w1_stock_write_plan() { # <dir> <name> <mode:r|absent|f|noop> <stype> <sloc> [p
             change: {
               actions: ["create"],
               before: null,
-              after: {server_type: $st, location: $sl, placement_group_id: $pg}
+              after: {server_type: $st, location: $sl, placement_group_id: $pg},
+              after_unknown: {id: true, ipv4_address: true}
             }
           },
           {
@@ -1182,8 +1184,8 @@ _w1_stock_write_evidence() { # <dir> <name> [jq_filter]
   local dest="$1" fname="$2" filt="${3:-.}"
   assert_fixture_dir "$dest"
   local ts_c ts_v
-  ts_c=$(python3 -I -c 'import datetime; print((datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ"))')
-  ts_v=$(python3 -I -c 'import datetime; print((datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=3600)).strftime("%Y-%m-%dT%H:%M:%SZ"))')
+  ts_c=$(date -u -d '-1 minute' '+%Y-%m-%dT%H:%M:%SZ')
+  ts_v=$(date -u -d '+1 hour' '+%Y-%m-%dT%H:%M:%SZ')
   jq -n \
     --arg tc "$ts_c" --arg tv "$ts_v" \
     --arg pg "$W1_SYNTH_PG_ID" --arg w2 "$W1_SYNTH_WEB2_SRV" --arg vid "$W1_SYNTH_VOL_ID" '
@@ -1289,10 +1291,16 @@ w1_ev_inv=$(_w1_stock_write_evidence "$W1_DIR" ev-inv.json '.valid_until = .coll
 stock_preflight_web1_evidence_gate "$w1_p_r" "$w1_ev_inv" "$W1_SYNTH_VOL_ID" "$W1_SYNTH_PG_ID" "$W1_SYNTH_WEB2_SRV" > "$W1_DIR/out.txt" 2>&1; rc=$?
 [[ "$rc" -eq 1 && "${_STOCK_LAST_CLASS:-}" == "stale" ]] && pass || fail "T33f: collected_at == valid_until must classify as stale (rc=$rc class=${_STOCK_LAST_CLASS:-<unset>})"
 
-ts_ttl25=$(python3 -I -c 'import datetime; print((datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=25)).strftime("%Y-%m-%dT%H:%M:%SZ"))')
+ts_ttl25=$(date -u -d '+25 hours' '+%Y-%m-%dT%H:%M:%SZ')
 w1_ev_ttl=$(_w1_stock_write_evidence "$W1_DIR" ev-ttl.json ".valid_until = \"${ts_ttl25}\"")
 stock_preflight_web1_evidence_gate "$w1_p_r" "$w1_ev_ttl" "$W1_SYNTH_VOL_ID" "$W1_SYNTH_PG_ID" "$W1_SYNTH_WEB2_SRV" > "$W1_DIR/out.txt" 2>&1; rc=$?
 [[ "$rc" -eq 1 && "${_STOCK_LAST_CLASS:-}" == "stale" ]] && pass || fail "T33f: TTL > 24h must classify as stale (rc=$rc class=${_STOCK_LAST_CLASS:-<unset>})"
+
+ts_fut_c=$(date -u -d '+10 minutes' '+%Y-%m-%dT%H:%M:%SZ')
+ts_fut_v=$(date -u -d '+2 hours' '+%Y-%m-%dT%H:%M:%SZ')
+w1_ev_fut=$(_w1_stock_write_evidence "$W1_DIR" ev-fut.json ".collected_at = \"${ts_fut_c}\" | .valid_until = \"${ts_fut_v}\"")
+stock_preflight_web1_evidence_gate "$w1_p_r" "$w1_ev_fut" "$W1_SYNTH_VOL_ID" "$W1_SYNTH_PG_ID" "$W1_SYNTH_WEB2_SRV" > "$W1_DIR/out.txt" 2>&1; rc=$?
+[[ "$rc" -eq 1 && "${_STOCK_LAST_CLASS:-}" == "stale" ]] && pass || fail "T33f: collected_at > now+5m must classify as stale (rc=$rc class=${_STOCK_LAST_CLASS:-<unset>})"
 
 w1_ev_stflag=$(_w1_stock_write_evidence "$W1_DIR" ev-stflag.json '.stale = true')
 stock_preflight_web1_evidence_gate "$w1_p_r" "$w1_ev_stflag" "$W1_SYNTH_VOL_ID" "$W1_SYNTH_PG_ID" "$W1_SYNTH_WEB2_SRV" > "$W1_DIR/out.txt" 2>&1; rc=$?
@@ -1351,6 +1359,82 @@ w1_ev_res=$(_w1_stock_write_evidence "$W1_DIR" ev-res.json '.stock.reservation_g
 stock_preflight_web1_evidence_gate "$w1_p_r" "$w1_ev_res" "$W1_SYNTH_VOL_ID" "$W1_SYNTH_PG_ID" "$W1_SYNTH_WEB2_SRV" > "$W1_DIR/out.txt" 2>&1; rc=$?
 [[ "$rc" -eq 1 && "${_STOCK_LAST_CLASS:-}" == "malformed" ]] && pass || fail "T33i: reservation_guaranteed=true must classify as malformed (rc=$rc class=${_STOCK_LAST_CLASS:-<unset>})"
 
+# T33i2 — Hardened JSON parsing, xtrace refusal, after_unknown fail-closed, and mandatory PG/volume IDs
+# Xtrace refusal (PAT-3 / ARCH-4)
+out=$(bash -c 'set -x; source "$1"; stock_preflight_web1_evidence_gate "$2" "$3" "$4" "$5" "$6"' _ \
+  "$GATE" "$w1_p_r" "$w1_ev_r" "$W1_SYNTH_VOL_ID" "$W1_SYNTH_PG_ID" "$W1_SYNTH_WEB2_SRV" 2>&1); rc=$?
+[[ "$rc" -eq 78 ]] && pass || fail "T33i2[xtrace]: set -x must return 78 (got rc=$rc out=$out)"
+grep -q 'xtrace' <<<"$out" && pass || fail "T33i2[xtrace]: output must mention xtrace. out=$out"
+
+# Zero / leading-zero numeric ID refused (CQA-09)
+stock_preflight_web1_evidence_gate "$w1_p_r" "$w1_ev_r" "0" "$W1_SYNTH_PG_ID" "$W1_SYNTH_WEB2_SRV" > "$W1_DIR/out.txt" 2>&1; rc=$?
+[[ "$rc" -eq 1 && "${_STOCK_LAST_CLASS:-}" == "plan" ]] && pass || fail "T33i2[zero-id]: volume_id=0 must classify as plan (rc=$rc class=${_STOCK_LAST_CLASS:-<unset>})"
+
+# Duplicate keys, NaN/Infinity, UTF-8 BOM, and trailing multi-doc JSON streams (SEC-04 / CQA-03)
+sed 's/"stale": false/"stale": true, "stale": false/' "$w1_ev_r" > "$W1_DIR/ev-dup.json"
+stock_preflight_web1_evidence_gate "$w1_p_r" "$W1_DIR/ev-dup.json" "$W1_SYNTH_VOL_ID" "$W1_SYNTH_PG_ID" "$W1_SYNTH_WEB2_SRV" > "$W1_DIR/out.txt" 2>&1; rc=$?
+out=$(cat "$W1_DIR/out.txt")
+[[ "$rc" -eq 1 && "${_STOCK_LAST_CLASS:-}" == "malformed" ]] && pass || fail "T33i2[dup-key-ev]: duplicate key in evidence must classify as malformed (rc=$rc class=${_STOCK_LAST_CLASS:-<unset>})"
+grep -q 'duplicate JSON key' <<<"$out" && pass || fail "T33i2[dup-key-ev]: output must name duplicate JSON key. out=$out"
+
+printf '{"resource_changes":[],"resource_changes":[]}\n' > "$W1_DIR/plan-dup.json"
+stock_preflight_web1_evidence_gate "$W1_DIR/plan-dup.json" "$w1_ev_r" "$W1_SYNTH_VOL_ID" "$W1_SYNTH_PG_ID" "$W1_SYNTH_WEB2_SRV" > "$W1_DIR/out.txt" 2>&1; rc=$?
+[[ "$rc" -eq 1 && "${_STOCK_LAST_CLASS:-}" == "plan" ]] && pass || fail "T33i2[dup-key-plan]: duplicate key in plan must classify as plan (rc=$rc class=${_STOCK_LAST_CLASS:-<unset>})"
+
+sed 's/"unexpected_members": 0/"unexpected_members": NaN/' "$w1_ev_r" > "$W1_DIR/ev-nan.json"
+stock_preflight_web1_evidence_gate "$w1_p_r" "$W1_DIR/ev-nan.json" "$W1_SYNTH_VOL_ID" "$W1_SYNTH_PG_ID" "$W1_SYNTH_WEB2_SRV" > "$W1_DIR/out.txt" 2>&1; rc=$?
+out=$(cat "$W1_DIR/out.txt")
+[[ "$rc" -eq 1 && "${_STOCK_LAST_CLASS:-}" == "malformed" ]] && pass || fail "T33i2[nan-ev]: NaN in evidence must classify as malformed (rc=$rc class=${_STOCK_LAST_CLASS:-<unset>})"
+grep -q 'non-finite' <<<"$out" && pass || fail "T33i2[nan-ev]: output must name non-finite constant. out=$out"
+
+sed 's/"unexpected_members": 0/"unexpected_members": Infinity/' "$w1_ev_r" > "$W1_DIR/ev-inf.json"
+stock_preflight_web1_evidence_gate "$w1_p_r" "$W1_DIR/ev-inf.json" "$W1_SYNTH_VOL_ID" "$W1_SYNTH_PG_ID" "$W1_SYNTH_WEB2_SRV" > "$W1_DIR/out.txt" 2>&1; rc=$?
+[[ "$rc" -eq 1 && "${_STOCK_LAST_CLASS:-}" == "malformed" ]] && pass || fail "T33i2[inf-ev]: Infinity in evidence must classify as malformed (rc=$rc class=${_STOCK_LAST_CLASS:-<unset>})"
+
+{ cat "$w1_ev_r"; printf '\n{"extra":true}\n'; } > "$W1_DIR/ev-multidoc.json"
+stock_preflight_web1_evidence_gate "$w1_p_r" "$W1_DIR/ev-multidoc.json" "$W1_SYNTH_VOL_ID" "$W1_SYNTH_PG_ID" "$W1_SYNTH_WEB2_SRV" > "$W1_DIR/out.txt" 2>&1; rc=$?
+[[ "$rc" -eq 1 && "${_STOCK_LAST_CLASS:-}" == "malformed" ]] && pass || fail "T33i2[multidoc-ev]: trailing JSON doc in evidence must classify as malformed (rc=$rc class=${_STOCK_LAST_CLASS:-<unset>})"
+
+{ cat "$w1_p_r"; printf '\n{"extra":true}\n'; } > "$W1_DIR/plan-multidoc.json"
+stock_preflight_web1_evidence_gate "$W1_DIR/plan-multidoc.json" "$w1_ev_r" "$W1_SYNTH_VOL_ID" "$W1_SYNTH_PG_ID" "$W1_SYNTH_WEB2_SRV" > "$W1_DIR/out.txt" 2>&1; rc=$?
+[[ "$rc" -eq 1 && "${_STOCK_LAST_CLASS:-}" == "plan" ]] && pass || fail "T33i2[multidoc-plan]: trailing JSON doc in plan must classify as plan (rc=$rc class=${_STOCK_LAST_CLASS:-<unset>})"
+
+{ printf '\xef\xbb\xbf'; cat "$w1_ev_r"; } > "$W1_DIR/ev-bom.json"
+stock_preflight_web1_evidence_gate "$w1_p_r" "$W1_DIR/ev-bom.json" "$W1_SYNTH_VOL_ID" "$W1_SYNTH_PG_ID" "$W1_SYNTH_WEB2_SRV" > "$W1_DIR/out.txt" 2>&1; rc=$?
+[[ "$rc" -eq 1 && "${_STOCK_LAST_CLASS:-}" == "malformed" ]] && pass || fail "T33i2[bom-ev]: UTF-8 BOM in evidence must classify as malformed (rc=$rc class=${_STOCK_LAST_CLASS:-<unset>})"
+
+# after_unknown fail-closed checks (SEC-01)
+jq '.resource_changes[0].change.after_unknown = true' "$w1_p_r" > "$W1_DIR/plan-au-true.json"
+stock_preflight_web1_evidence_gate "$W1_DIR/plan-au-true.json" "$w1_ev_r" "$W1_SYNTH_VOL_ID" "$W1_SYNTH_PG_ID" "$W1_SYNTH_WEB2_SRV" > "$W1_DIR/out.txt" 2>&1; rc=$?
+out=$(cat "$W1_DIR/out.txt")
+[[ "$rc" -eq 1 && "${_STOCK_LAST_CLASS:-}" == "plan" ]] && pass || fail "T33i2[au-true]: after_unknown=true must classify as plan (rc=$rc class=${_STOCK_LAST_CLASS:-<unset>})"
+grep -q 'after_unknown' <<<"$out" && pass || fail "T33i2[au-true]: output must mention after_unknown. out=$out"
+
+for au_field in server_type location placement_group_id; do
+  jq --arg k "$au_field" '.resource_changes[0].change.after_unknown[$k] = true' "$w1_p_r" > "$W1_DIR/plan-au-${au_field}.json"
+  stock_preflight_web1_evidence_gate "$W1_DIR/plan-au-${au_field}.json" "$w1_ev_r" "$W1_SYNTH_VOL_ID" "$W1_SYNTH_PG_ID" "$W1_SYNTH_WEB2_SRV" > "$W1_DIR/out.txt" 2>&1; rc=$?
+  out=$(cat "$W1_DIR/out.txt")
+  [[ "$rc" -eq 1 && "${_STOCK_LAST_CLASS:-}" == "plan" ]] && pass || fail "T33i2[au-${au_field}]: after_unknown.${au_field}=true must classify as plan (rc=$rc class=${_STOCK_LAST_CLASS:-<unset>})"
+  grep -q "$au_field" <<<"$out" && pass || fail "T33i2[au-${au_field}]: output must name ${au_field}. out=$out"
+done
+
+# Mandatory placement_group_id on create and mandatory before.volume_id on Phase F (DIG-08)
+jq '.resource_changes[0].change.after.placement_group_id = null' "$w1_p_r" > "$W1_DIR/plan-pg-null.json"
+stock_preflight_web1_evidence_gate "$W1_DIR/plan-pg-null.json" "$w1_ev_r" "$W1_SYNTH_VOL_ID" "$W1_SYNTH_PG_ID" "$W1_SYNTH_WEB2_SRV" > "$W1_DIR/out.txt" 2>&1; rc=$?
+[[ "$rc" -eq 1 && "${_STOCK_LAST_CLASS:-}" == "placement" ]] && pass || fail "T33i2[pg-null]: null after.placement_group_id must classify as placement (rc=$rc class=${_STOCK_LAST_CLASS:-<unset>})"
+
+jq 'del(.resource_changes[0].change.after.placement_group_id)' "$w1_p_r" > "$W1_DIR/plan-pg-omit.json"
+stock_preflight_web1_evidence_gate "$W1_DIR/plan-pg-omit.json" "$w1_ev_r" "$W1_SYNTH_VOL_ID" "$W1_SYNTH_PG_ID" "$W1_SYNTH_WEB2_SRV" > "$W1_DIR/out.txt" 2>&1; rc=$?
+[[ "$rc" -eq 1 && "${_STOCK_LAST_CLASS:-}" == "placement" ]] && pass || fail "T33i2[pg-omit]: omitted after.placement_group_id must classify as placement (rc=$rc class=${_STOCK_LAST_CLASS:-<unset>})"
+
+jq '.resource_changes[1].change.before.volume_id = null' "$w1_p_f" > "$W1_DIR/plan-f-vid-null.json"
+stock_preflight_web1_evidence_gate "$W1_DIR/plan-f-vid-null.json" "$w1_ev_f" "$W1_SYNTH_VOL_ID" "$W1_SYNTH_PG_ID" "$W1_SYNTH_WEB2_SRV" > "$W1_DIR/out.txt" 2>&1; rc=$?
+[[ "$rc" -eq 1 && "${_STOCK_LAST_CLASS:-}" == "attachment" ]] && pass || fail "T33i2[f-vid-null]: null Phase F before.volume_id must classify as attachment (rc=$rc class=${_STOCK_LAST_CLASS:-<unset>})"
+
+jq '.resource_changes[1].change.before = null' "$w1_p_f" > "$W1_DIR/plan-f-before-null.json"
+stock_preflight_web1_evidence_gate "$W1_DIR/plan-f-before-null.json" "$w1_ev_f" "$W1_SYNTH_VOL_ID" "$W1_SYNTH_PG_ID" "$W1_SYNTH_WEB2_SRV" > "$W1_DIR/out.txt" 2>&1; rc=$?
+[[ "$rc" -eq 1 && "${_STOCK_LAST_CLASS:-}" == "attachment" ]] && pass || fail "T33i2[f-before-null]: null Phase F before must classify as attachment (rc=$rc class=${_STOCK_LAST_CLASS:-<unset>})"
+
 # T33j — cmp -s-verified scratch-copy mutation controls for stock_preflight_web1_evidence_gate
 _w1_stock_mut_check() { # <label> <old> <new> <plan> <ev>
   local lbl="$1" old="$2" new="$3" mplan="$4" mev="$5"
@@ -1370,6 +1454,7 @@ PY
   (
     # shellcheck source=/dev/null
     source "$mlib"
+    # shellcheck disable=SC2034
     STOCK_PREFLIGHT_EU_LOCATIONS="eu-a eu-b eu-c"
     _stock_fetch() {
       case "$1" in
@@ -1401,6 +1486,16 @@ _w1_stock_mut_check "live-stock-preflight" \
   'if false && ! stock_preflight "$stype" "$sloc"; then
     scls="${_STOCK_LAST_CLASS:-unreachable}"' \
   "$w1_p_nostock" "$w1_ev_nostock"
+_w1_stock_mut_check "after-unknown-non-object" \
+  'if au is not None and au is not False:
+        if not isinstance(au, dict):
+            fail("plan", f"{w1_addr} create carries non-object change.after_unknown")' \
+  'if isinstance(au, dict):' \
+  "$W1_DIR/plan-au-true.json" "$w1_ev_r"
+_w1_stock_mut_check "plan-pg-mandatory" \
+  'if plan_pg is None or not id_matches(plan_pg, exp_pg):' \
+  'if plan_pg is not None and not id_matches(plan_pg, exp_pg):' \
+  "$W1_DIR/plan-pg-null.json" "$w1_ev_r"
 
 # Reaching this line IS the completion signal the EXIT trap checks (see cleanup above).
 SUITE_DONE=1
@@ -1412,7 +1507,7 @@ SUITE_DONE=1
 # cannot prove anything RAN. The `.ts` sibling
 # already carries MIN_APPLY_TARGET_OPTIONS / MIN_GATED_TARGETS sentinels for exactly this;
 # the asymmetry was the tell. `-lt` (not `-ne`) so adding cases never trips it.
-MIN_ASSERTIONS=448
+MIN_ASSERTIONS=472
 if [ "$passes" -lt "$MIN_ASSERTIONS" ]; then
   echo "stock-preflight-gate: FAIL — only $passes assertion(s) ran, expected >= ${MIN_ASSERTIONS}." >&2
   echo "  The suite did not run to completion (truncation / early exit / removed block)." >&2

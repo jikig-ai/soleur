@@ -50,7 +50,7 @@ _wqg_floor() {
   local rc="${_wqg_rc:-0}"
   assert_fixture_dir "$TMPD"
   rm -rf -- "$TMPD"
-  MIN_CASES=85
+  MIN_CASES=117
   if [[ "$rc" -eq 0 && $((PASS + FAIL)) -ne "$CASES" ]]; then
     printf 'test-web1-quiesce-gate: FAIL (counter conservation violated: PASS=%d FAIL=%d CASES=%d)\n' "$PASS" "$FAIL" "$CASES" >&2
     exit 1
@@ -101,6 +101,41 @@ assert_pass() {
   fi
 }
 
+# Compute dynamic UTC timestamps relative to real wall clock (zero env-var clock backdoors)
+ts_rel() { date -u -d "$1" '+%Y-%m-%dT%H:%M:%SZ'; }
+T_PRE_START="$(ts_rel '60 minutes ago')"
+T_PRE_END="$(ts_rel '50 minutes ago')"
+T_Q1="$(ts_rel '20 minutes ago')"
+T_Q2="$(ts_rel '15 minutes ago')"
+T_B1_COL="$(ts_rel '14 minutes ago')"
+T_B1_VER="$(ts_rel '13 minutes ago')"
+T_Q3="$(ts_rel '11 minutes ago')"
+T_B2_COL="$(ts_rel '9 minutes ago')"
+T_B2_VER="$(ts_rel '8 minutes ago')"
+T_Q4_EARLY="$(ts_rel '510 seconds ago')"
+T_Q4_START="$(ts_rel '5 minutes ago')"
+T_Q4_OFF="$(ts_rel '3 minutes ago')"
+T_INV_BASE="$(ts_rel '5 minutes ago')"
+T_INV_POST="$(ts_rel '2 minutes ago')"
+T_B3_COL="$(ts_rel '6 minutes ago')"
+T_B3_VER="$(ts_rel '5 minutes ago')"
+T_B4_COL="$(ts_rel '4 minutes ago')"
+T_B4_VER="$(ts_rel '3 minutes ago')"
+T_B5_COL="$(ts_rel '2 minutes ago')"
+T_B5_VER="$(ts_rel '1 minute ago')"
+T_VALID_UNTIL="$(ts_rel '+2 hours')"
+T_EXPIRED_COL="$(ts_rel '4 hours ago')"
+T_EXPIRED_VER="$(ts_rel '3 hours ago')"
+T_EXPIRED_VAL="$(ts_rel '2 hours ago')"
+T_FUTURE="$(ts_rel '+1 hour')"
+T_TTL_OVER="$(ts_rel '+26 hours')"
+T_RUN_SKIP_START="$(ts_rel '10 minutes ago')"
+T_RUN_SKIP_END="$(ts_rel '9 minutes ago')"
+T_RUN_LEAK_START="$(ts_rel '18 minutes ago')"
+T_RUN_LEAK_END="$(ts_rel '17 minutes ago')"
+T_RUN_SPAN_START="$(ts_rel '22 minutes ago')"
+T_RUN_SPAN_END="$(ts_rel '19 minutes ago')"
+
 echo "=== 1. Q1 continuous fail-closed freeze ==="
 
 W1_KEY='web-1'
@@ -114,25 +149,25 @@ F1_SHA="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 F2_SHA="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 F3_SHA="cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 
-write_fixture "$TMPD/q1_ok.json" '{
-  "flag_status": "authoritative",
-  "new_sessions_paused": true,
-  "exempt_configured": false,
-  "fallback_used": false,
-  "stale": false,
-  "invalid_count_mapped_zero": false,
-  "untracked_starts": 0,
-  "entry_routes_registered": true,
-  "entry_routes_finally_release": true,
-  "reporter_level": 40,
-  "agent_sessions_live": 0,
-  "verified_at": "2026-12-26T10:00:00Z"
-}'
-assert_pass "QG-1a: valid Q1 freeze with agent_sessions_live=0 passes" "PASS stage=q1_freeze" \
+write_fixture "$TMPD/q1_ok.json" "{
+  \"flag_status\": \"authoritative\",
+  \"new_sessions_paused\": true,
+  \"exempt_configured\": false,
+  \"fallback_used\": false,
+  \"stale\": false,
+  \"invalid_count_mapped_zero\": false,
+  \"untracked_starts\": 0,
+  \"entry_routes_registered\": true,
+  \"entry_routes_finally_release\": true,
+  \"reporter_level\": 40,
+  \"agent_sessions_live\": 0,
+  \"verified_at\": \"$T_Q1\"
+}"
+assert_pass "QG-1a: valid Q1 freeze with agent_sessions_live=0 passes" "VERDICT=PASS stage=q1_freeze" \
   web1_quiesce_verify_q1_freeze "$TMPD/q1_ok.json"
 
 jq '.agent_sessions_live = 3' "$TMPD/q1_ok.json" > "$TMPD/q1_live_agents.json"
-assert_pass "QG-1b (must-PASS non-canonical): Q1 freeze passes with agent_sessions_live=3" "PASS stage=q1_freeze" \
+assert_pass "QG-1b (must-PASS non-canonical): Q1 freeze passes with agent_sessions_live=3" "VERDICT=PASS stage=q1_freeze" \
   web1_quiesce_verify_q1_freeze "$TMPD/q1_live_agents.json"
 
 jq '.exempt_configured = true' "$TMPD/q1_ok.json" > "$TMPD/q1_exempt.json"
@@ -156,7 +191,7 @@ assert_hold "QG-1h: Q1 reporter_level=30 (<40 WARN) rejected" "reporter_level_be
 jq '.flag_status = "degraded"' "$TMPD/q1_ok.json" > "$TMPD/q1_deg.json"
 assert_hold "QG-1i: Q1 flag_status=degraded rejected" "flag_not_authoritative" web1_quiesce_verify_q1_freeze "$TMPD/q1_deg.json"
 
-write_fixture "$TMPD/q1_dup.json" '{"flag_status":"degraded","flag_status":"authoritative","new_sessions_paused":true,"exempt_configured":false,"fallback_used":false,"stale":false,"invalid_count_mapped_zero":false,"untracked_starts":0,"entry_routes_registered":true,"entry_routes_finally_release":true,"reporter_level":40,"agent_sessions_live":0,"verified_at":"2026-12-26T10:00:00Z"}'
+write_fixture "$TMPD/q1_dup.json" "{\"flag_status\":\"degraded\",\"flag_status\":\"authoritative\",\"new_sessions_paused\":true,\"exempt_configured\":false,\"fallback_used\":false,\"stale\":false,\"invalid_count_mapped_zero\":false,\"untracked_starts\":0,\"entry_routes_registered\":true,\"entry_routes_finally_release\":true,\"reporter_level\":40,\"agent_sessions_live\":0,\"verified_at\":\"$T_Q1\"}"
 assert_hold "QG-1j: Q1 duplicate JSON keys rejected" "malformed_json" web1_quiesce_verify_q1_freeze "$TMPD/q1_dup.json"
 
 jq '.verified_at = "2026-02-30T10:00:00Z"' "$TMPD/q1_ok.json" > "$TMPD/q1_badcal.json"
@@ -165,28 +200,31 @@ assert_hold "QG-1k: Q1 invalid calendar date rejected cleanly" "invalid_timestam
 jq '.agent_sessions_live = true' "$TMPD/q1_ok.json" > "$TMPD/q1_bool_ag.json"
 assert_hold "QG-1l: Q1 boolean agent_sessions_live=true rejected" "invalid_agent_sessions_live" web1_quiesce_verify_q1_freeze "$TMPD/q1_bool_ag.json"
 
+jq --arg tf "$T_FUTURE" '.verified_at = $tf' "$TMPD/q1_ok.json" > "$TMPD/q1_future.json"
+assert_hold "QG-1m: Q1 future verified_at (> now + 5m) rejected (SEC-02/UI-01)" "timestamp_in_future" web1_quiesce_verify_q1_freeze "$TMPD/q1_future.json"
+
 echo "=== 2. Q2 write-capable drain with weights unchanged ==="
 
-write_fixture "$TMPD/q2_ok.json" '{
-  "weights_unchanged": true,
-  "old_web1_weight": 1,
-  "web2_weight": 0,
-  "agent_sessions_live": 0,
-  "write_leases_live": 0,
-  "lease_census_includes_web_host_keys": true,
-  "lease_census_includes_fallback_host_ids": true,
-  "lease_census_joined_host_identity": true,
-  "dirty_worktrees": 0,
-  "git_index_locks": 0,
-  "tmp_packs": 0,
-  "gc_pids": 0,
-  "redis_temp_writes": 0,
-  "backup_pending": 0,
-  "overlay_pending": 0,
-  "replication_backlog": 0,
-  "verified_at": "2026-12-26T10:05:00Z"
-}'
-assert_pass "QG-2a: valid Q2 drain with weights unchanged passes" "PASS stage=q2_drain" \
+write_fixture "$TMPD/q2_ok.json" "{
+  \"weights_unchanged\": true,
+  \"old_web1_weight\": 1,
+  \"web2_weight\": 0,
+  \"agent_sessions_live\": 0,
+  \"write_leases_live\": 0,
+  \"lease_census_includes_web_host_keys\": true,
+  \"lease_census_includes_fallback_host_ids\": true,
+  \"lease_census_joined_host_identity\": true,
+  \"dirty_worktrees\": 0,
+  \"git_index_locks\": 0,
+  \"tmp_packs\": 0,
+  \"gc_pids\": 0,
+  \"redis_temp_writes\": 0,
+  \"backup_pending\": 0,
+  \"overlay_pending\": 0,
+  \"replication_backlog\": 0,
+  \"verified_at\": \"$T_Q2\"
+}"
+assert_pass "QG-2a: valid Q2 drain with weights unchanged passes" "VERDICT=PASS stage=q2_drain" \
   web1_quiesce_verify_q2_drain "$TMPD/q2_ok.json"
 
 jq '.weights_unchanged = false' "$TMPD/q2_ok.json" > "$TMPD/q2_wchg.json"
@@ -216,6 +254,9 @@ assert_hold "QG-2i: Q2 redis_temp_writes=1 rejected" "drain_incomplete" web1_qui
 jq '.replication_backlog = 1' "$TMPD/q2_ok.json" > "$TMPD/q2_rep.json"
 assert_hold "QG-2j: Q2 replication_backlog=1 rejected" "drain_incomplete" web1_quiesce_verify_q2_drain "$TMPD/q2_rep.json"
 
+jq --arg tf "$T_FUTURE" '.verified_at = $tf' "$TMPD/q2_ok.json" > "$TMPD/q2_future.json"
+assert_hold "QG-2k: Q2 future verified_at (> now + 5m) rejected (SEC-02/UI-01)" "timestamp_in_future" web1_quiesce_verify_q2_drain "$TMPD/q2_future.json"
+
 echo "=== 3. B1-B5 non-reusable boundaries & connection-class zero counts ==="
 
 write_fixture "$TMPD/b1_ok.json" "{
@@ -223,9 +264,9 @@ write_fixture "$TMPD/b1_ok.json" "{
   \"sole_authorized_mutation\": \"Q3\",
   \"bundle_id\": \"b1-20261226-01\",
   \"bundle_sha256\": \"$B1_SHA\",
-  \"collected_at\": \"2026-12-26T10:06:00Z\",
-  \"verified_at\": \"2026-12-26T10:07:00Z\",
-  \"valid_until\": \"2026-12-26T14:06:00Z\",
+  \"collected_at\": \"$T_B1_COL\",
+  \"verified_at\": \"$T_B1_VER\",
+  \"valid_until\": \"$T_VALID_UNTIL\",
   \"unclassified_or_unreadable\": 0,
   \"agent_sessions\": 0,
   \"write_leases\": 0,
@@ -237,7 +278,7 @@ write_fixture "$TMPD/b1_ok.json" "{
   \"web2_readonly_connections\": 5,
   \"web2_eligibility_proven\": true
 }"
-assert_pass "QG-3a (must-PASS non-canonical): B1 passes with web2_readonly_connections=5" "PASS stage=boundary boundary=B1 sole_target=Q3" \
+assert_pass "QG-3a (must-PASS non-canonical): B1 passes with web2_readonly_connections=5" "VERDICT=PASS stage=boundary boundary=B1 sole_target=Q3" \
   web1_quiesce_verify_boundary B1 "$TMPD/b1_ok.json"
 
 jq '.unclassified_or_unreadable = 1' "$TMPD/b1_ok.json" > "$TMPD/b1_uncl.json"
@@ -254,16 +295,21 @@ write_fixture "$TMPD/b2_ok.json" "{
   \"sole_authorized_mutation\": \"Q4\",
   \"bundle_id\": \"b2-20261226-01\",
   \"bundle_sha256\": \"$B2_SHA\",
-  \"collected_at\": \"2026-12-26T10:11:00Z\",
-  \"verified_at\": \"2026-12-26T10:12:00Z\",
-  \"valid_until\": \"2026-12-26T14:11:00Z\",
+  \"collected_at\": \"$T_B2_COL\",
+  \"verified_at\": \"$T_B2_VER\",
+  \"valid_until\": \"$T_VALID_UNTIL\",
   \"q3_weight_readback_ok\": true,
   \"old_web1_weight\": 0,
   \"web2_weight\": 1,
   \"holder_census_authoritative\": true,
-  \"live_pq_connectors\": 2
+  \"live_pq_connectors\": 2,
+  \"old_web1_all_connections\": 0,
+  \"unflushed_work\": 0,
+  \"active_writers\": 0,
+  \"write_leases\": 0,
+  \"old_web1_holder_active\": false
 }"
-assert_pass "QG-3e: valid B2 boundary passes" "PASS stage=boundary boundary=B2 sole_target=Q4" \
+assert_pass "QG-3e: valid B2 boundary passes" "VERDICT=PASS stage=boundary boundary=B2 sole_target=Q4" \
   web1_quiesce_verify_boundary B2 "$TMPD/b2_ok.json"
 
 jq '.sole_authorized_mutation = "F"' "$TMPD/b2_ok.json" > "$TMPD/b2_for_f.json"
@@ -272,19 +318,36 @@ assert_hold "QG-3f: B2 presented for F rejected" "unauthorized_mutation_for_boun
 jq '.live_pq_connectors = 1' "$TMPD/b2_ok.json" > "$TMPD/b2_pq1.json"
 assert_hold "QG-3g: B2 live_pq_connectors=1 rejected" "insufficient_pq_connectors" web1_quiesce_verify_boundary B2 "$TMPD/b2_pq1.json"
 
+jq '.old_web1_all_connections = 1' "$TMPD/b2_ok.json" > "$TMPD/b2_conn.json"
+assert_hold "QG-3g2: B2 old_web1_all_connections=1 rejected (UI-03)" "nonzero_connection_class" web1_quiesce_verify_boundary B2 "$TMPD/b2_conn.json"
+
+jq '.unflushed_work = 1' "$TMPD/b2_ok.json" > "$TMPD/b2_unfl.json"
+assert_hold "QG-3g3: B2 unflushed_work=1 rejected (UI-03)" "nonzero_connection_class" web1_quiesce_verify_boundary B2 "$TMPD/b2_unfl.json"
+
+jq '.old_web1_holder_active = true' "$TMPD/b2_ok.json" > "$TMPD/b2_hold.json"
+assert_hold "QG-3g4: B2 old_web1_holder_active=true rejected (UI-03)" "old_web1_holder_active" web1_quiesce_verify_boundary B2 "$TMPD/b2_hold.json"
+
+jq --arg c "$T_EXPIRED_COL" --arg v "$T_EXPIRED_VER" --arg u "$T_EXPIRED_VAL" \
+  '.collected_at = $c | .verified_at = $v | .valid_until = $u' "$TMPD/b2_ok.json" > "$TMPD/b2_expired.json"
+assert_hold "QG-3g5: expired B2 boundary (valid_until < now) rejected (SEC-02/DIG-07)" "boundary_expired" web1_quiesce_verify_boundary B2 "$TMPD/b2_expired.json"
+
+jq --arg tf "$T_FUTURE" --arg tu "$T_VALID_UNTIL" \
+  '.collected_at = $tf | .verified_at = $tf | .valid_until = $tu' "$TMPD/b2_ok.json" > "$TMPD/b2_future.json"
+assert_hold "QG-3g6: future-dated B2 collected_at (> now + 5m) rejected (SEC-02/UI-01)" "timestamp_in_future" web1_quiesce_verify_boundary B2 "$TMPD/b2_future.json"
+
 write_fixture "$TMPD/b3_ok.json" "{
   \"boundary\": \"B3\",
   \"sole_authorized_mutation\": \"LB_REPOINT\",
   \"bundle_id\": \"b3-20261226-01\",
   \"bundle_sha256\": \"$B3_SHA\",
-  \"collected_at\": \"2026-12-26T10:30:00Z\",
-  \"verified_at\": \"2026-12-26T10:31:00Z\",
-  \"valid_until\": \"2026-12-26T14:30:00Z\",
+  \"collected_at\": \"$T_B3_COL\",
+  \"verified_at\": \"$T_B3_VER\",
+  \"valid_until\": \"$T_VALID_UNTIL\",
   \"stale_old_owned_rows\": 0,
   \"post_r_roster_boot_join_verified\": true,
   \"host_identity_verified\": true
 }"
-assert_pass "QG-3h: valid B3 boundary passes" "PASS stage=boundary boundary=B3 sole_target=LB_REPOINT" \
+assert_pass "QG-3h: valid B3 boundary passes" "VERDICT=PASS stage=boundary boundary=B3 sole_target=LB_REPOINT" \
   web1_quiesce_verify_boundary B3 "$TMPD/b3_ok.json"
 
 jq '.sole_authorized_mutation = "APEX_UPDATE"' "$TMPD/b3_ok.json" > "$TMPD/b3_apex.json"
@@ -298,9 +361,9 @@ write_fixture "$TMPD/b4_ok.json" "{
   \"sole_authorized_mutation\": \"RESTORE\",
   \"bundle_id\": \"b4-20261226-01\",
   \"bundle_sha256\": \"$B4_SHA\",
-  \"collected_at\": \"2026-12-26T10:40:00Z\",
-  \"verified_at\": \"2026-12-26T10:41:00Z\",
-  \"valid_until\": \"2026-12-26T14:40:00Z\",
+  \"collected_at\": \"$T_B4_COL\",
+  \"verified_at\": \"$T_B4_VER\",
+  \"valid_until\": \"$T_VALID_UNTIL\",
   \"unclassified_or_unreadable\": 0,
   \"agent_sessions\": 0,
   \"write_leases\": 0,
@@ -312,7 +375,7 @@ write_fixture "$TMPD/b4_ok.json" "{
   \"new_web1_write_capable\": 0,
   \"new_web1_readonly_eligible\": true
 }"
-assert_pass "QG-3k: valid B4 boundary passes" "PASS stage=boundary boundary=B4 sole_target=RESTORE" \
+assert_pass "QG-3k: valid B4 boundary passes" "VERDICT=PASS stage=boundary boundary=B4 sole_target=RESTORE" \
   web1_quiesce_verify_boundary B4 "$TMPD/b4_ok.json"
 
 jq '.post_r_roster_boot_join_verified = false' "$TMPD/b4_ok.json" > "$TMPD/b4_nojoin.json"
@@ -323,9 +386,9 @@ write_fixture "$TMPD/b5_ok.json" "{
   \"sole_authorized_mutation\": \"UNPAUSE\",
   \"bundle_id\": \"b5-20261226-01\",
   \"bundle_sha256\": \"$B5_SHA\",
-  \"collected_at\": \"2026-12-26T10:50:00Z\",
-  \"verified_at\": \"2026-12-26T10:51:00Z\",
-  \"valid_until\": \"2026-12-26T14:50:00Z\",
+  \"collected_at\": \"$T_B5_COL\",
+  \"verified_at\": \"$T_B5_VER\",
+  \"valid_until\": \"$T_VALID_UNTIL\",
   \"unclassified_or_unreadable\": 0,
   \"agent_sessions\": 0,
   \"write_leases\": 0,
@@ -337,7 +400,7 @@ write_fixture "$TMPD/b5_ok.json" "{
   \"release_created_unflushed\": 0,
   \"post_release_readbacks_ok\": true
 }"
-assert_pass "QG-3m: valid B5 boundary passes" "PASS stage=boundary boundary=B5 sole_target=UNPAUSE" \
+assert_pass "QG-3m: valid B5 boundary passes" "VERDICT=PASS stage=boundary boundary=B5 sole_target=UNPAUSE" \
   web1_quiesce_verify_boundary B5 "$TMPD/b5_ok.json"
 
 jq '.web2_open_customer_http_ws = 1' "$TMPD/b5_ok.json" > "$TMPD/b5_w2ws.json"
@@ -354,18 +417,19 @@ write_fixture "$TMPD/prior_shas.json" "{\"bundle_ids\":[],\"bundle_sha256s\":[\"
 assert_hold "QG-3q: reused bundle_sha256 rejected across boundaries" "bundle_reused" \
   web1_quiesce_verify_boundary B2 "$TMPD/b2_ok.json" "$TMPD/prior_shas.json"
 
-jq '.valid_until = "2026-12-27T14:11:01Z"' "$TMPD/b2_ok.json" > "$TMPD/b2_ttl.json"
+jq --arg tu "$T_TTL_OVER" '.valid_until = $tu' "$TMPD/b2_ok.json" > "$TMPD/b2_ttl.json"
 assert_hold "QG-3r: boundary TTL > 24h rejected" "invalid_validity_bound" web1_quiesce_verify_boundary B2 "$TMPD/b2_ttl.json"
 
 echo "=== 4. Q4 off-host controls & actual provider status=off ==="
 
-jq -n --arg w1 "$W1_KEY" --arg b2 "$B2_SHA" --arg q4s "$Q4_SHA" '{
+jq -n --arg w1 "$W1_KEY" --arg b2 "$B2_SHA" --arg q4s "$Q4_SHA" --arg ts "$T_Q4_START" --arg to "$T_Q4_OFF" '{
+  stage: "q4_offhost_verify",
   expected_host: $w1,
   bundle_id: "q4-exit-20261226-01",
   bundle_sha256: $q4s,
   b2_bundle_sha256: $b2,
-  started_at: "2026-12-26T10:15:00Z",
-  actual_off_at: "2026-12-26T10:17:00Z",
+  started_at: $ts,
+  actual_off_at: $to,
   offhost_positive_controls_passed: true,
   active_writers: 0,
   containers_stopped: true,
@@ -381,7 +445,7 @@ jq -n --arg w1 "$W1_KEY" --arg b2 "$B2_SHA" --arg q4s "$Q4_SHA" '{
   volume_delete_protection: true,
   direct_argv_used: false
 }' > "$TMPD/q4_ok.json"
-assert_pass "QG-4a: valid Q4 off-host quiescence + actual status=off passes" "PASS stage=q4_offhost" \
+assert_pass "QG-4a: valid Q4 off-host quiescence + actual status=off passes" "VERDICT=PASS stage=q4_offhost" \
   web1_quiesce_verify_q4_offhost "$TMPD/q4_ok.json" "$TMPD/b2_ok.json"
 
 jq '.bundle_id = "b2-20261226-01"' "$TMPD/q4_ok.json" > "$TMPD/q4_reuse_id.json"
@@ -392,7 +456,7 @@ jq --arg b2 "$B2_SHA" '.bundle_sha256 = $b2' "$TMPD/q4_ok.json" > "$TMPD/q4_reus
 assert_hold "QG-4c: Q4 reusing B2 bundle_sha256 rejected" "b2_bundle_reused" \
   web1_quiesce_verify_q4_offhost "$TMPD/q4_reuse_sha.json" "$TMPD/b2_ok.json"
 
-jq '.started_at = "2026-12-26T10:11:30Z"' "$TMPD/q4_ok.json" > "$TMPD/q4_early.json"
+jq --arg te "$T_Q4_EARLY" '.started_at = $te' "$TMPD/q4_ok.json" > "$TMPD/q4_early.json"
 assert_hold "QG-4d: Q4 started_at < B2 verified_at rejected" "chronology_order_violation" \
   web1_quiesce_verify_q4_offhost "$TMPD/q4_early.json" "$TMPD/b2_ok.json"
 
@@ -420,10 +484,14 @@ jq '.direct_argv_used = true' "$TMPD/q4_ok.json" > "$TMPD/q4_argv.json"
 assert_hold "QG-4j: Q4 direct_argv_used=true rejected" "direct_argv_forbidden" \
   web1_quiesce_verify_q4_offhost "$TMPD/q4_argv.json" "$TMPD/b2_ok.json"
 
+jq --arg tf "$T_FUTURE" '.actual_off_at = $tf' "$TMPD/q4_ok.json" > "$TMPD/q4_future.json"
+assert_hold "QG-4k: Q4 future actual_off_at (> now + 5m) rejected (SEC-02/UI-01)" "timestamp_in_future" \
+  web1_quiesce_verify_q4_offhost "$TMPD/q4_future.json" "$TMPD/b2_ok.json"
+
 echo "=== 5. Exact pre/post & B5 release-delta inventory + persistent write-sink census ==="
 
 write_fixture "$TMPD/inv_base.json" "{
-  \"collected_at\": \"2026-12-26T10:15:00Z\",
+  \"collected_at\": \"$T_INV_BASE\",
   \"entries\": [
     {\"rel_path\": \"sentinel.marker\", \"type\": \"file\", \"size\": 64, \"sha256\": \"$F1_SHA\", \"link_target\": null},
     {\"rel_path\": \"worktrees\", \"type\": \"dir\", \"size\": 4096, \"sha256\": null, \"link_target\": null},
@@ -432,7 +500,7 @@ write_fixture "$TMPD/inv_base.json" "{
 }"
 
 write_fixture "$TMPD/inv_post_ok.json" "{
-  \"collected_at\": \"2026-12-26T10:25:00Z\",
+  \"collected_at\": \"$T_INV_POST\",
   \"sentinel_verified_before_writers\": true,
   \"writers_started\": false,
   \"containers_started\": false,
@@ -450,11 +518,11 @@ write_fixture "$TMPD/inv_post_ok.json" "{
     \"semantic_indexes\": {\"backing\": \"mapper\", \"mapper_path\": \"/dev/mapper/workspaces\", \"explicit_approved_posture\": false, \"root_disk_fallback_detected\": false},
     \"container_writable_layers\": {\"backing\": \"mapper\", \"mapper_path\": \"/dev/mapper/workspaces\", \"explicit_approved_posture\": false, \"root_disk_fallback_detected\": false},
     \"checkpoints_logs\": {\"backing\": \"mapper\", \"mapper_path\": \"/dev/mapper/workspaces\", \"explicit_approved_posture\": false, \"root_disk_fallback_detected\": false},
-    \"tmp\": {\"backing\": \"ephemeral_tmpfs\", \"mapper_path\": null, \"explicit_approved_posture\": true, \"root_disk_fallback_detected\": false},
+    \"tmp\": {\"backing\": \"approved_non_mapper\", \"mapper_path\": null, \"explicit_approved_posture\": true, \"root_disk_fallback_detected\": false},
     \"host_swap\": {\"backing\": \"disabled\", \"mapper_path\": null, \"explicit_approved_posture\": true, \"root_disk_fallback_detected\": false}
   }
 }"
-assert_pass "QG-5a: exact pre/post inventory + 9 write-sink census passes" "PASS stage=inventory_sinks" \
+assert_pass "QG-5a: exact pre/post inventory + 9 write-sink census passes" "VERDICT=PASS stage=inventory_sinks" \
   web1_quiesce_verify_inventory_and_sinks "$TMPD/inv_base.json" "$TMPD/inv_post_ok.json"
 
 jq --arg f2 "$F2_SHA" '.entries[0].sha256 = $f2' "$TMPD/inv_post_ok.json" > "$TMPD/inv_post_sha.json"
@@ -478,8 +546,31 @@ assert_hold "QG-5f: root_disk_fallback_detected=true rejected" "root_disk_fallba
   web1_quiesce_verify_inventory_and_sinks "$TMPD/inv_base.json" "$TMPD/inv_post_fb.json"
 
 jq '.write_sinks.worktrees = {backing: "root_disk", mapper_path: null, explicit_approved_posture: false, root_disk_fallback_detected: false}' "$TMPD/inv_post_ok.json" > "$TMPD/inv_post_unb.json"
-assert_hold "QG-5g: unbacked persistent write sink rejected" "unbacked_write_sink" \
+assert_hold "QG-5g: unbacked persistent write sink rejected" "persistent_sink_requires_mapper" \
   web1_quiesce_verify_inventory_and_sinks "$TMPD/inv_base.json" "$TMPD/inv_post_unb.json"
+
+jq '.write_sinks.worktrees = {backing: "ephemeral_tmpfs", mapper_path: null, explicit_approved_posture: true, root_disk_fallback_detected: false}' "$TMPD/inv_post_ok.json" > "$TMPD/inv_post_waive_wt.json"
+assert_hold "QG-5g2: persistent worktrees sink cannot self-waive mapper via explicit_approved_posture=true (DIG-01/LC-01)" "persistent_sink_requires_mapper" \
+  web1_quiesce_verify_inventory_and_sinks "$TMPD/inv_base.json" "$TMPD/inv_post_waive_wt.json"
+
+jq '.write_sinks.dsar_staging_temp = {backing: "approved_non_mapper", mapper_path: null, explicit_approved_posture: true, root_disk_fallback_detected: false}' "$TMPD/inv_post_ok.json" > "$TMPD/inv_post_waive_dsar.json"
+assert_hold "QG-5g3: persistent dsar_staging_temp sink cannot self-waive mapper via explicit_approved_posture=true (DIG-01/LC-01)" "persistent_sink_requires_mapper" \
+  web1_quiesce_verify_inventory_and_sinks "$TMPD/inv_base.json" "$TMPD/inv_post_waive_dsar.json"
+
+jq '.entries = []' "$TMPD/inv_base.json" > "$TMPD/inv_base_empty.json"
+jq '.entries = []' "$TMPD/inv_post_ok.json" > "$TMPD/inv_post_empty.json"
+assert_hold "QG-5g4: empty baseline inventory rejected (DIG-06)" "baseline_inventory_empty" \
+  web1_quiesce_verify_inventory_and_sinks "$TMPD/inv_base_empty.json" "$TMPD/inv_post_empty.json"
+
+jq '.entries[0].rel_path = "../escape.marker"' "$TMPD/inv_base.json" > "$TMPD/inv_base_dotdot.json"
+jq '.entries[0].rel_path = "../escape.marker"' "$TMPD/inv_post_ok.json" > "$TMPD/inv_post_dotdot.json"
+assert_hold "QG-5g5: non-canonical rel_path with .. rejected (DIG-06)" "baseline_entry_path_invalid" \
+  web1_quiesce_verify_inventory_and_sinks "$TMPD/inv_base_dotdot.json" "$TMPD/inv_post_dotdot.json"
+
+jq '.entries[0].rel_path = "/abs/sentinel.marker"' "$TMPD/inv_base.json" > "$TMPD/inv_base_abs.json"
+jq '.entries[0].rel_path = "/abs/sentinel.marker"' "$TMPD/inv_post_ok.json" > "$TMPD/inv_post_abs.json"
+assert_hold "QG-5g6: absolute rel_path with leading / rejected (DIG-06)" "baseline_entry_path_invalid" \
+  web1_quiesce_verify_inventory_and_sinks "$TMPD/inv_base_abs.json" "$TMPD/inv_post_abs.json"
 
 write_fixture "$TMPD/rel_delta_ok.json" "{
   \"pre_approved\": true,
@@ -490,7 +581,7 @@ write_fixture "$TMPD/rel_delta_ok.json" "{
 }"
 jq --arg f2 "$F2_SHA" '.sentinel_reverified_at_b5 = true | .permitted_writers = ["release-deployer"] | .writers_started = true | .entries += [{rel_path: "releases/v2.manifest", type: "file", size: 128, sha256: $f2, link_target: null}]' \
   "$TMPD/inv_post_ok.json" > "$TMPD/inv_post_b5_ok.json"
-assert_pass "QG-5h (must-PASS non-canonical): B5 pre-approved release delta adding 1 expected file passes" "PASS stage=inventory_sinks" \
+assert_pass "QG-5h (must-PASS non-canonical): B5 pre-approved release delta adding 1 expected file passes" "VERDICT=PASS stage=inventory_sinks" \
   web1_quiesce_verify_inventory_and_sinks "$TMPD/inv_base.json" "$TMPD/inv_post_b5_ok.json" "$TMPD/rel_delta_ok.json"
 
 jq '.pre_approved = false' "$TMPD/rel_delta_ok.json" > "$TMPD/rel_delta_unapp.json"
@@ -502,6 +593,20 @@ jq --arg f3 "$F3_SHA" '.entries += [{rel_path: "rogue.tmp", type: "file", size: 
 assert_hold "QG-5j: unexpected file beyond B5 release delta rejected" "release_delta_mismatch" \
   web1_quiesce_verify_inventory_and_sinks "$TMPD/inv_base.json" "$TMPD/inv_post_b5_drift.json" "$TMPD/rel_delta_ok.json"
 
+write_fixture "$TMPD/rel_delta_overlap.json" '{
+  "pre_approved": true,
+  "permitted_writers": ["release-deployer"],
+  "add": [{"rel_path": "sentinel.marker", "type": "symlink", "size": 10, "sha256": null, "link_target": "/etc/shadow"}],
+  "update": [],
+  "remove": ["sentinel.marker"]
+}'
+assert_hold "QG-5k: B5 remove+add overlap on same rel_path rejected (DIG-06)" "delta_overlapping_paths" \
+  web1_quiesce_verify_inventory_and_sinks "$TMPD/inv_base.json" "$TMPD/inv_post_b5_ok.json" "$TMPD/rel_delta_overlap.json"
+
+jq '.writers_started = false' "$TMPD/inv_post_b5_ok.json" > "$TMPD/inv_post_b5_nowr.json"
+assert_hold "QG-5l: B5 release delta with writers_started=false rejected (DIG-06)" "b5_writers_not_started" \
+  web1_quiesce_verify_inventory_and_sinks "$TMPD/inv_base.json" "$TMPD/inv_post_b5_nowr.json" "$TMPD/rel_delta_ok.json"
+
 echo "=== 6. Retained root-disk & DSAR continuity ==="
 
 write_fixture "$TMPD/root_disk_ok.json" '{
@@ -512,7 +617,7 @@ write_fixture "$TMPD/root_disk_ok.json" '{
   "image": "ubuntu-24.04",
   "attachment": "detached",
   "purpose": "art5-2-residue-audit",
-  "disposition": "pending-separate-vehicle",
+  "disposition": "retained_pending_legal_cleanup",
   "residue_assessed": true,
   "art5_2_decommission_recorded": true,
   "d38_clears_residue_claimed": false,
@@ -527,7 +632,7 @@ write_fixture "$TMPD/dsar_ok.json" '{
   "stale_confirmation_refused": true,
   "fallback_deadline_tracker_active": true
 }'
-assert_pass "QG-6a: valid retained root-disk + DSAR continuity passes" "PASS stage=root_disk_dsar" \
+assert_pass "QG-6a: valid retained root-disk + DSAR continuity passes" "VERDICT=PASS stage=root_disk_dsar" \
   web1_quiesce_verify_retained_root_disk_and_dsar "$TMPD/root_disk_ok.json" "$TMPD/dsar_ok.json"
 
 jq '.keep_disk = false' "$TMPD/root_disk_ok.json" > "$TMPD/rd_nokeep.json"
@@ -557,6 +662,18 @@ assert_hold "QG-6g: DSAR duplicate_exports_on_interrupt=1 rejected" "dsar_residu
 jq '.erasure_reconciler_handoff_ok = false' "$TMPD/dsar_ok.json" > "$TMPD/dsar_ho.json"
 assert_hold "QG-6h: DSAR erasure reconciler handoff failure rejected" "dsar_continuity_failed" \
   web1_quiesce_verify_retained_root_disk_and_dsar "$TMPD/root_disk_ok.json" "$TMPD/dsar_ho.json"
+
+jq '.state = "deleted"' "$TMPD/root_disk_ok.json" > "$TMPD/rd_del.json"
+assert_hold "QG-6i: root_disk.state=deleted rejected by closed enum (LC-03)" "root_disk_state_invalid" \
+  web1_quiesce_verify_retained_root_disk_and_dsar "$TMPD/rd_del.json" "$TMPD/dsar_ok.json"
+
+jq '.attachment = "attached"' "$TMPD/root_disk_ok.json" > "$TMPD/rd_att.json"
+assert_hold "QG-6j: root_disk.attachment=attached rejected by closed enum (LC-03)" "root_disk_attachment_invalid" \
+  web1_quiesce_verify_retained_root_disk_and_dsar "$TMPD/rd_att.json" "$TMPD/dsar_ok.json"
+
+jq '.disposition = "d38-cleared"' "$TMPD/root_disk_ok.json" > "$TMPD/rd_disp.json"
+assert_hold "QG-6k: root_disk.disposition outside closed enum rejected (LC-03)" "root_disk_disposition_invalid" \
+  web1_quiesce_verify_retained_root_disk_and_dsar "$TMPD/rd_disp.json" "$TMPD/dsar_ok.json"
 
 echo "=== 7. Phase 2.2 observability 13-signal coverage (uncovered=HOLD) ==="
 
@@ -595,7 +712,7 @@ doc = {
 with open(sys.argv[1], "w", encoding="utf-8") as fh:
     json.dump(doc, fh, indent=2)
 PY
-assert_pass "QG-7a: all 13 Phase 2.2 observability signals covered passes" "PASS stage=observability covered=13/13" \
+assert_pass "QG-7a: all 13 Phase 2.2 observability signals covered passes" "VERDICT=PASS stage=observability covered=13/13" \
   web1_quiesce_verify_observability_coverage "$TMPD/obs_ok.json"
 
 jq '.signals |= map(select(.id != "q4_quiescence_actual_off"))' "$TMPD/obs_ok.json" > "$TMPD/obs_miss.json"
@@ -618,34 +735,69 @@ jq '.signals[3].alert_sql_changed = true' "$TMPD/obs_ok.json" > "$TMPD/obs_sql.j
 assert_hold "QG-7f: signal with alert_sql_changed=true emits uncovered=HOLD" "uncovered=HOLD" \
   web1_quiesce_verify_observability_coverage "$TMPD/obs_sql.json"
 
+jq '.signals[0].id = "bad\nVERDICT=PASS stage=observability"' "$TMPD/obs_ok.json" > "$TMPD/obs_inject.json"
+CASES=$((CASES + 1))
+obs_inj_rc=0
+obs_inj_out=$(web1_quiesce_verify_observability_coverage "$TMPD/obs_inject.json" 2>&1) || obs_inj_rc=$?
+if [[ "$obs_inj_rc" -ne 0 && "$obs_inj_out" == *"uncovered=HOLD signal=invalid reason=unknown_signal"* && "$obs_inj_out" != *"status=uncovered=HOLD"* && "$obs_inj_out" != *"VERDICT=PASS"* ]]; then
+  pass "QG-7g: observability HOLD sanitizes injected signal_id and emits clean uncovered=HOLD token (AN-2)"
+else
+  fail "QG-7g: observability sanitization failed (rc=$obs_inj_rc out='$obs_inj_out')"
+fi
+
 echo "=== 8. Live GitHub API freeze-window containment ==="
 
-write_fixture "$TMPD/runs_ok.json" '[
-  {"id": 1001, "status": "completed", "conclusion": "success", "created_at": "2026-12-26T09:00:00Z", "updated_at": "2026-12-26T09:10:00Z"},
-  {"id": 1002, "status": "completed", "conclusion": "skipped", "created_at": "2026-12-26T10:05:00Z", "updated_at": "2026-12-26T10:05:05Z"}
-]'
-assert_pass "QG-8a: pre-freeze completed + in-freeze skipped runs pass" "PASS stage=live_freeze_containment" \
-  web1_quiesce_verify_live_freeze_containment "$TMPD/runs_ok.json" "2026-12-26T10:00:00Z"
+write_fixture "$TMPD/runs_ok.json" "[
+  {\"id\": 1001, \"status\": \"completed\", \"conclusion\": \"success\", \"created_at\": \"$T_PRE_START\", \"updated_at\": \"$T_PRE_END\"},
+  {\"id\": 1002, \"status\": \"completed\", \"conclusion\": \"skipped\", \"created_at\": \"$T_RUN_SKIP_START\", \"updated_at\": \"$T_RUN_SKIP_END\"}
+]"
+assert_pass "QG-8a: pre-freeze completed + in-freeze skipped runs pass" "VERDICT=PASS stage=live_freeze_containment" \
+  web1_quiesce_verify_live_freeze_containment "$TMPD/runs_ok.json" "$T_Q1"
 
-write_fixture "$TMPD/runs_wait.json" '[{"id": 1003, "status": "waiting", "conclusion": null, "created_at": "2026-12-26T10:05:00Z"}]'
+write_fixture "$TMPD/runs_wait.json" "[{\"id\": 1003, \"status\": \"waiting\", \"conclusion\": null, \"created_at\": \"$T_RUN_SKIP_START\"}]"
 assert_hold "QG-8b: waiting run during freeze rejected" "live_uncontained_active_run" \
-  web1_quiesce_verify_live_freeze_containment "$TMPD/runs_wait.json" "2026-12-26T10:00:00Z"
+  web1_quiesce_verify_live_freeze_containment "$TMPD/runs_wait.json" "$T_Q1"
 
-write_fixture "$TMPD/runs_leak.json" '[{"id": 1004, "status": "completed", "conclusion": "success", "created_at": "2026-12-26T10:02:00Z", "updated_at": "2026-12-26T10:03:00Z"}]'
+write_fixture "$TMPD/runs_leak.json" "[{\"id\": 1004, \"status\": \"completed\", \"conclusion\": \"success\", \"created_at\": \"$T_RUN_LEAK_START\", \"updated_at\": \"$T_RUN_LEAK_END\"}]"
 assert_hold "QG-8c: completed non-skipped run created in freeze window rejected" "live_uncontained_freeze_window_run" \
-  web1_quiesce_verify_live_freeze_containment "$TMPD/runs_leak.json" "2026-12-26T10:00:00Z"
+  web1_quiesce_verify_live_freeze_containment "$TMPD/runs_leak.json" "$T_Q1"
 
-write_fixture "$TMPD/runs_span.json" '[{"id": 1005, "status": "completed", "conclusion": "success", "created_at": "2026-12-26T09:58:00Z", "updated_at": "2026-12-26T10:01:00Z"}]'
+write_fixture "$TMPD/runs_span.json" "[{\"id\": 1005, \"status\": \"completed\", \"conclusion\": \"success\", \"created_at\": \"$T_RUN_SPAN_START\", \"updated_at\": \"$T_RUN_SPAN_END\"}]"
 assert_hold "QG-8d: completed run spanning freeze_start_utc rejected" "live_uncontained_freeze_window_run" \
-  web1_quiesce_verify_live_freeze_containment "$TMPD/runs_span.json" "2026-12-26T10:00:00Z"
+  web1_quiesce_verify_live_freeze_containment "$TMPD/runs_span.json" "$T_Q1"
 
-echo "=== 9. Full Q4 bundle grader, ADR-129 caller-trap preservation, xtrace & mutations ==="
+assert_hold "QG-8e: future freeze_start (> now + 5m) rejected (SEC-02/UI-01)" "freeze_start_in_future" \
+  web1_quiesce_verify_live_freeze_containment "$TMPD/runs_ok.json" "$T_FUTURE"
+
+write_fixture "$TMPD/runs_dup.json" "{\"workflow_runs\":[{\"status\":\"in_progress\",\"status\":\"completed\",\"created_at\":\"$T_RUN_SKIP_START\",\"conclusion\":\"failure\",\"conclusion\":\"skipped\"}]}"
+assert_hold "QG-8f: duplicate JSON keys in live runs rejected (CQA-03)" "malformed_json" \
+  web1_quiesce_verify_live_freeze_containment "$TMPD/runs_dup.json" "$T_Q1"
+
+python3 -I - "$TMPD/runs_trunc.json" "$T_RUN_SKIP_START" <<'PY'
+import json, sys
+runs = [{"id": 2000 + i, "status": "completed", "conclusion": "skipped", "created_at": sys.argv[2], "updated_at": sys.argv[2]} for i in range(100)]
+json.dump({"sources": [{"name": "release", "total_count": 150, "workflow_runs": runs}]}, open(sys.argv[1], "w", encoding="utf-8"))
+PY
+assert_hold "QG-8g: truncated API page (100 runs all >= freeze_start, total_count=150) rejected (SEC-05/ARCH-1/PERF-01)" "freeze_containment_truncated" \
+  web1_quiesce_verify_live_freeze_containment "$TMPD/runs_trunc.json" "$T_Q1"
+
+python3 -I - "$TMPD/runs_paginated_ok.json" "$T_RUN_SKIP_START" "$T_PRE_START" <<'PY'
+import json, sys
+runs = [{"id": 3000 + i, "status": "completed", "conclusion": "skipped", "created_at": sys.argv[2], "updated_at": sys.argv[2]} for i in range(99)]
+runs.append({"id": 3099, "status": "completed", "conclusion": "success", "created_at": sys.argv[3], "updated_at": sys.argv[3]})
+json.dump({"sources": [{"name": "release", "total_count": 150, "workflow_runs": runs}]}, open(sys.argv[1], "w", encoding="utf-8"))
+PY
+assert_pass "QG-8h: API envelope crossing below freeze_start within 100 runs passes" "VERDICT=PASS stage=live_freeze_containment checked=100" \
+  web1_quiesce_verify_live_freeze_containment "$TMPD/runs_paginated_ok.json" "$T_Q1"
+
+echo "=== 9. Full Q4 bundle grader, ADR-129 caller-trap preservation, xtrace & 9/9 mutations ==="
 
 jq -n \
   --slurpfile q1 "$TMPD/q1_live_agents.json" \
   --slurpfile q2 "$TMPD/q2_ok.json" \
   --slurpfile b1 "$TMPD/b1_ok.json" \
   --arg b1sha "$B1_SHA" \
+  --arg tq3 "$T_Q3" \
   --slurpfile b2 "$TMPD/b2_ok.json" \
   --slurpfile q4 "$TMPD/q4_ok.json" \
   --slurpfile invb "$TMPD/inv_base.json" \
@@ -657,7 +809,7 @@ jq -n \
     q1: $q1[0],
     q2: $q2[0],
     b1: $b1[0],
-    q3: {transition: "Q3", b1_bundle_sha256: $b1sha, old_web1_weight: 0, web2_weight: 1, verified_at: "2026-12-26T10:09:00Z"},
+    q3: {transition: "Q3", b1_bundle_sha256: $b1sha, old_web1_weight: 0, web2_weight: 1, verified_at: $tq3},
     b2: $b2[0],
     q4: $q4[0],
     inventory_baseline: $invb[0],
@@ -670,13 +822,21 @@ jq -n \
 assert_pass "QG-9a: full Q4 bundle + live freeze runs emits ELIGIBLE_FOR_F_GATE" "VERDICT=ELIGIBLE_FOR_F_GATE" \
   web1_quiesce_grade_q4_bundle "$TMPD/q4_bundle_ok.json" "$TMPD/b2_ok.json" "$TMPD/runs_ok.json"
 
-jq '.q4.started_at = "2026-12-26T10:11:30Z"' "$TMPD/q4_bundle_ok.json" > "$TMPD/q4_bundle_inv.json"
+jq --arg te "$T_Q4_EARLY" '.q4.started_at = $te' "$TMPD/q4_bundle_ok.json" > "$TMPD/q4_bundle_inv.json"
 assert_hold "QG-9b: full Q4 bundle rejects inverted chronology (q4.started_at < b2.verified_at)" "chronology_order_violation" \
   web1_quiesce_grade_q4_bundle "$TMPD/q4_bundle_inv.json" "$TMPD/b2_ok.json" "$TMPD/runs_ok.json"
 
 jq '.b1.bundle_id = "b2-20261226-01"' "$TMPD/q4_bundle_ok.json" > "$TMPD/q4_bundle_reuse.json"
 assert_hold "QG-9c: full Q4 bundle rejects B1/B2 bundle_id reuse" "bundle_reused" \
   web1_quiesce_grade_q4_bundle "$TMPD/q4_bundle_reuse.json" "$TMPD/b2_ok.json" "$TMPD/runs_ok.json"
+
+jq '.b1 = []' "$TMPD/q4_bundle_ok.json" > "$TMPD/q4_bundle_nondict.json"
+assert_hold "QG-9c2: full Q4 bundle rejects non-dict section without Traceback (CQA-04)" "bundle_section_not_object" \
+  web1_quiesce_grade_q4_bundle "$TMPD/q4_bundle_nondict.json" "$TMPD/b2_ok.json" "$TMPD/runs_ok.json"
+
+jq '.b2.old_web1_weight = false' "$TMPD/q4_bundle_ok.json" > "$TMPD/q4_bundle_boolint.json"
+assert_hold "QG-9c3: full Q4 bundle rejects bool vs int b2 mismatch (CQA-04)" "b2_evidence_mismatch" \
+  web1_quiesce_grade_q4_bundle "$TMPD/q4_bundle_boolint.json" "$TMPD/b2_ok.json" "$TMPD/runs_ok.json"
 
 # Direct non-subshell invocation under set -euo pipefail + set -T (ADR-129 caller-trap preservation)
 CASES=$((CASES + 1))
@@ -711,36 +871,72 @@ else
   fail "QG-9e: expected xtrace exit 78, got rc=$xt_rc"
 fi
 
-# Library-copy mutation controls (cmp -s verified)
-sed 's/if q4\["provider_status"\] != "off":/if False:/' "$GATE_LIB" > "$TMPD/mut_off.sh"
-CASES=$((CASES + 1))
-if cmp -s "$GATE_LIB" "$TMPD/mut_off.sh"; then
-  fail "QG-MUT1: provider_status mutant did not alter gate library"
-else
-  mut_rc=0
-  mut_out=$(bash -c 'case "$-" in *x*) exit 78 ;; esac; set -euo pipefail; source "$1"; web1_quiesce_verify_q4_offhost "$2" "$3"' _ \
-    "$TMPD/mut_off.sh" "$TMPD/q4_stopping.json" "$TMPD/b2_ok.json" 2>&1) || mut_rc=$?
-  if [[ "$mut_rc" -eq 0 && "$mut_out" == *"PASS stage=q4_offhost"* ]]; then
-    pass "QG-MUT1: cmp-verified mutant neutering provider_status=off check flips stopping fixture to PASS"
-  else
-    fail "QG-MUT1: provider_status mutant did not flip verdict to PASS (rc=$mut_rc out='$mut_out')"
+# Library-copy mutation controls (cmp -s verified) covering ALL 9 public web1_quiesce_* functions (TDR-04)
+run_lib_mutant() {
+  local label="$1" sed_expr="$2" want_pass="$3" fn_name="$4"
+  shift 4
+  local mut_lib="$TMPD/mut_${CASES}.sh"
+  assert_fixture_dir "$mut_lib"
+  sed "$sed_expr" "$GATE_LIB" > "$mut_lib"
+  CASES=$((CASES + 1))
+  if cmp -s "$GATE_LIB" "$mut_lib"; then
+    fail "$label (mutant did not alter gate library)"
+    return
   fi
-fi
+  local mut_rc=0 mut_out=""
+  mut_out=$(bash -c 'case "$-" in *x*) exit 78 ;; esac; set -euo pipefail; source "$1"; fn="$2"; shift 2; "$fn" "$@"' _ \
+    "$mut_lib" "$fn_name" "$@" 2>&1) || mut_rc=$?
+  if [[ "$mut_rc" -eq 0 && "$mut_out" == *"$want_pass"* ]]; then
+    pass "$label"
+  else
+    fail "$label (mutant did not flip verdict to '$want_pass': rc=$mut_rc out='$mut_out')"
+  fi
+}
 
-sed 's/if sig\["synthetic_control_readback_verified"\] is not True:/if False:/' "$GATE_LIB" > "$TMPD/mut_obs.sh"
-CASES=$((CASES + 1))
-if cmp -s "$GATE_LIB" "$TMPD/mut_obs.sh"; then
-  fail "QG-MUT2: observability readback mutant did not alter gate library"
-else
-  mut_rc=0
-  mut_out=$(bash -c 'case "$-" in *x*) exit 78 ;; esac; set -euo pipefail; source "$1"; web1_quiesce_verify_observability_coverage "$2"' _ \
-    "$TMPD/mut_obs.sh" "$TMPD/obs_noread.json" 2>&1) || mut_rc=$?
-  if [[ "$mut_rc" -eq 0 && "$mut_out" == *"PASS stage=observability"* ]]; then
-    pass "QG-MUT2: cmp-verified mutant neutering observability readback check flips uncovered fixture to PASS"
-  else
-    fail "QG-MUT2: observability readback mutant did not flip verdict to PASS (rc=$mut_rc out='$mut_out')"
-  fi
-fi
+run_lib_mutant "QG-MUT1 (q4_offhost): neutering provider_status=off flips stopping fixture to PASS" \
+  's/if q4\["provider_status"\] != "off":/if False:/' \
+  "VERDICT=PASS stage=q4_offhost" \
+  web1_quiesce_verify_q4_offhost "$TMPD/q4_stopping.json" "$TMPD/b2_ok.json"
+
+run_lib_mutant "QG-MUT2 (observability): neutering readback check flips uncovered fixture to PASS" \
+  's/if sig\["synthetic_control_readback_verified"\] is not True:/if False:/' \
+  "VERDICT=PASS stage=observability" \
+  web1_quiesce_verify_observability_coverage "$TMPD/obs_noread.json"
+
+run_lib_mutant "QG-MUT3 (q1_freeze): neutering exempt_configured check flips exempt fixture to PASS" \
+  's/if data\["exempt_configured"\] is not False:/if False:/' \
+  "VERDICT=PASS stage=q1_freeze" \
+  web1_quiesce_verify_q1_freeze "$TMPD/q1_exempt.json"
+
+run_lib_mutant "QG-MUT4 (q2_drain): neutering weights_unchanged check flips weight-changed fixture to PASS" \
+  's/data\["weights_unchanged"\] is not True/False/' \
+  "VERDICT=PASS stage=q2_drain" \
+  web1_quiesce_verify_q2_drain "$TMPD/q2_wchg.json"
+
+run_lib_mutant "QG-MUT5 (boundary): neutering NOW_DT >= t_val expiry check flips expired B2 fixture to PASS" \
+  's/if NOW_DT >= t_val:/if False:/' \
+  "VERDICT=PASS stage=boundary boundary=B2" \
+  web1_quiesce_verify_boundary B2 "$TMPD/b2_expired.json"
+
+run_lib_mutant "QG-MUT6 (inventory_sinks): neutering persistent mapper check flips self-waived worktrees fixture to PASS" \
+  's/if not is_mapper:/if False:/' \
+  "VERDICT=PASS stage=inventory_sinks" \
+  web1_quiesce_verify_inventory_and_sinks "$TMPD/inv_base.json" "$TMPD/inv_post_waive_wt.json"
+
+run_lib_mutant "QG-MUT7 (root_disk_dsar): neutering keep_disk check flips keep_disk=false fixture to PASS" \
+  's/if rd\["keep_disk"\] is not True:/if False:/' \
+  "VERDICT=PASS stage=root_disk_dsar" \
+  web1_quiesce_verify_retained_root_disk_and_dsar "$TMPD/rd_nokeep.json" "$TMPD/dsar_ok.json"
+
+run_lib_mutant "QG-MUT8 (live_freeze_containment): neutering freeze-window conclusion check flips leaked run fixture to PASS" \
+  's/if r_latest >= freeze_dt and r\.get("conclusion") != "skipped":/if False:/' \
+  "VERDICT=PASS stage=live_freeze_containment" \
+  web1_quiesce_verify_live_freeze_containment "$TMPD/runs_leak.json" "$T_Q1"
+
+run_lib_mutant "QG-MUT9 (grade_q4_bundle): neutering strict B2 equality check flips bool-vs-int bundle to ELIGIBLE_FOR_F_GATE" \
+  's/if not canonical_type_strict_eq(ev\["b2"\], b2_ext):/if False:/' \
+  "VERDICT=ELIGIBLE_FOR_F_GATE" \
+  web1_quiesce_grade_q4_bundle "$TMPD/q4_bundle_boolint.json" "$TMPD/b2_ok.json" "$TMPD/runs_ok.json"
 
 echo ""
 echo "=== Results: PASS=$PASS FAIL=$FAIL CASES=$CASES ==="

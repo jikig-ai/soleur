@@ -933,10 +933,15 @@ def check_semantic_allowlist(manifest: dict[str, Any]) -> None:
     elif phase in {"Q1", "Q2", "IDENTITY_ATTEST", "VERIFY", "POST_RELEASE_VERIFY"}:
         if cmd["kind"] != "readback_verify":
             raise ManifestError("semantic_allowlist", f"{phase} requires command.kind == 'readback_verify'")
-        if cmd["workflow"] not in {CANONICAL_QUIESCE_WORKFLOW, CANONICAL_REPLACE_WORKFLOW}:
+        expected_wf = (
+            CANONICAL_QUIESCE_WORKFLOW
+            if phase in {"Q1", "Q2"}
+            else CANONICAL_REPLACE_WORKFLOW
+        )
+        if cmd["workflow"] != expected_wf:
             raise ManifestError(
                 "semantic_allowlist",
-                f"{phase} workflow must be {CANONICAL_QUIESCE_WORKFLOW} or {CANONICAL_REPLACE_WORKFLOW}",
+                f"{phase} workflow must be {expected_wf}",
             )
         if targets != [] or cmd["saved_plan_sha256"] is not None or cmd["secret_refs"] != []:
             raise ManifestError(
@@ -1006,12 +1011,24 @@ def check_semantic_allowlist(manifest: dict[str, Any]) -> None:
         if targets != [CANONICAL_LB_POOL_ADDR]:
             raise ManifestError("semantic_allowlist", f"{phase} targets must be exactly [{CANONICAL_LB_POOL_ADDR!r}]")
         if phase == "Q3":
-            if ident["identity_phase"] != "existing":
-                raise ManifestError("semantic_allowlist", "Q3 requires identity_phase == 'existing'")
+            if (
+                ident["identity_phase"] != "existing"
+                or ident["new_server_id"] is not None
+                or manifest["prior_attestation_sha256"] is not None
+            ):
+                raise ManifestError(
+                    "semantic_allowlist",
+                    "Q3 requires identity_phase == 'existing', new_server_id == null, and prior_attestation_sha256 == null",
+                )
             want_keys = {"transition", "b1_bundle_sha256", "web1_weight", "web2_weight"}
             if set(inputs.keys()) != want_keys or inputs["transition"] != "Q3":
                 raise ManifestError("semantic_allowlist", f"Q3 inputs must be exactly {sorted(want_keys)} with transition='Q3'")
-            _require_regex(inputs["b1_bundle_sha256"], HEX64_RE, "semantic_allowlist", "Q3 b1_bundle_sha256")
+            b1_sha = _require_regex(inputs["b1_bundle_sha256"], HEX64_RE, "semantic_allowlist", "Q3 b1_bundle_sha256")
+            if b1_sha == manifest["evidence_bundle"]["bundle_sha256"]:
+                raise ManifestError(
+                    "semantic_allowlist",
+                    "Q3 b1_bundle_sha256 must be distinct from evidence_bundle.bundle_sha256",
+                )
             if type(inputs["web1_weight"]) is not int or inputs["web1_weight"] != 0 or type(inputs["web2_weight"]) is not int or inputs["web2_weight"] != 1:
                 raise ManifestError("semantic_allowlist", "Q3 requires exact integer weights web1_weight=0, web2_weight=1")
         elif phase == "LB_REPOINT":
@@ -1023,7 +1040,12 @@ def check_semantic_allowlist(manifest: dict[str, Any]) -> None:
             want_keys = {"transition", "b3_bundle_sha256", "new_web1_ipv4", "web1_weight", "web2_weight"}
             if set(inputs.keys()) != want_keys or inputs["transition"] != "LB_REPOINT":
                 raise ManifestError("semantic_allowlist", f"LB_REPOINT inputs must be exactly {sorted(want_keys)} with transition='LB_REPOINT'")
-            _require_regex(inputs["b3_bundle_sha256"], HEX64_RE, "semantic_allowlist", "LB_REPOINT b3_bundle_sha256")
+            b3_sha = _require_regex(inputs["b3_bundle_sha256"], HEX64_RE, "semantic_allowlist", "LB_REPOINT b3_bundle_sha256")
+            if b3_sha == manifest["evidence_bundle"]["bundle_sha256"]:
+                raise ManifestError(
+                    "semantic_allowlist",
+                    "LB_REPOINT b3_bundle_sha256 must be distinct from evidence_bundle.bundle_sha256",
+                )
             _require_public_or_test_ipv4(inputs["new_web1_ipv4"], "semantic_allowlist", "LB_REPOINT new_web1_ipv4")
             if type(inputs["web1_weight"]) is not int or inputs["web1_weight"] != 0 or type(inputs["web2_weight"]) is not int or inputs["web2_weight"] != 1:
                 raise ManifestError("semantic_allowlist", "LB_REPOINT requires exact integer weights web1_weight=0, web2_weight=1")
@@ -1036,7 +1058,12 @@ def check_semantic_allowlist(manifest: dict[str, Any]) -> None:
             want_keys = {"transition", "b4_bundle_sha256", "web1_weight", "web2_weight"}
             if set(inputs.keys()) != want_keys or inputs["transition"] != "RESTORE":
                 raise ManifestError("semantic_allowlist", f"RESTORE inputs must be exactly {sorted(want_keys)} with transition='RESTORE'")
-            _require_regex(inputs["b4_bundle_sha256"], HEX64_RE, "semantic_allowlist", "RESTORE b4_bundle_sha256")
+            b4_sha = _require_regex(inputs["b4_bundle_sha256"], HEX64_RE, "semantic_allowlist", "RESTORE b4_bundle_sha256")
+            if b4_sha == manifest["evidence_bundle"]["bundle_sha256"]:
+                raise ManifestError(
+                    "semantic_allowlist",
+                    "RESTORE b4_bundle_sha256 must be distinct from evidence_bundle.bundle_sha256",
+                )
             if type(inputs["web1_weight"]) is not int or inputs["web1_weight"] != 1 or type(inputs["web2_weight"]) is not int or inputs["web2_weight"] != 0:
                 raise ManifestError("semantic_allowlist", "RESTORE requires exact integer weights web1_weight=1, web2_weight=0")
     elif phase == "F":
@@ -1054,7 +1081,12 @@ def check_semantic_allowlist(manifest: dict[str, Any]) -> None:
         want_keys = {"q4_exit_bundle_sha256", "expected_volume_id", "detach_mode", "allow_server_mutation"}
         if set(inputs.keys()) != want_keys:
             raise ManifestError("semantic_allowlist", f"F inputs must be exactly {sorted(want_keys)}")
-        _require_regex(inputs["q4_exit_bundle_sha256"], HEX64_RE, "semantic_allowlist", "F q4_exit_bundle_sha256")
+        q4_exit_sha = _require_regex(inputs["q4_exit_bundle_sha256"], HEX64_RE, "semantic_allowlist", "F q4_exit_bundle_sha256")
+        if q4_exit_sha == manifest["evidence_bundle"]["bundle_sha256"]:
+            raise ManifestError(
+                "semantic_allowlist",
+                "F q4_exit_bundle_sha256 must be distinct from evidence_bundle.bundle_sha256",
+            )
         _require_regex(inputs["expected_volume_id"], NUM_STR_RE, "semantic_allowlist", "F expected_volume_id")
         if inputs["detach_mode"] != "removed_destroy_true":
             raise ManifestError("semantic_allowlist", "F detach_mode must be 'removed_destroy_true'")
@@ -1091,16 +1123,24 @@ def check_semantic_allowlist(manifest: dict[str, Any]) -> None:
             "expected_volume_id",
             "expected_placement_group_id",
             "shutdown_before_deletion",
+            "keep_disk",
             "automount",
             "prevent_destroy",
         }
         if set(inputs.keys()) != want_keys:
             raise ManifestError("semantic_allowlist", f"R inputs must be exactly {sorted(want_keys)}")
-        _require_regex(inputs["f_unassigned_bundle_sha256"], HEX64_RE, "semantic_allowlist", "R f_unassigned_bundle_sha256")
+        f_unassigned_sha = _require_regex(inputs["f_unassigned_bundle_sha256"], HEX64_RE, "semantic_allowlist", "R f_unassigned_bundle_sha256")
+        if f_unassigned_sha == manifest["evidence_bundle"]["bundle_sha256"]:
+            raise ManifestError(
+                "semantic_allowlist",
+                "R f_unassigned_bundle_sha256 must be distinct from evidence_bundle.bundle_sha256",
+            )
         _require_regex(inputs["expected_volume_id"], NUM_STR_RE, "semantic_allowlist", "R expected_volume_id")
         _require_regex(inputs["expected_placement_group_id"], NUM_STR_RE, "semantic_allowlist", "R expected_placement_group_id")
         if inputs["shutdown_before_deletion"] is not False:
             raise ManifestError("semantic_allowlist", "R shutdown_before_deletion must be literal boolean false")
+        if inputs["keep_disk"] is not True:
+            raise ManifestError("semantic_allowlist", "R keep_disk must be literal boolean true")
         if inputs["automount"] is not False:
             raise ManifestError("semantic_allowlist", "R automount must be literal boolean false")
         if inputs["prevent_destroy"] is not True:
@@ -1317,17 +1357,33 @@ def main(argv: list[str]) -> int:
                             "Q4 evidence must be an object",
                         )
                     q4_in = manifest["command"]["inputs"]
+                    q1_ev = ev_parsed.get("q1")
                     b2_ev = ev_parsed.get("b2")
                     q4_ev = ev_parsed.get("q4")
                     if (
-                        type(b2_ev) is not dict
+                        type(q1_ev) is not dict
+                        or type(b2_ev) is not dict
                         or type(q4_ev) is not dict
                         or b2_ev.get("bundle_sha256") != q4_in["b2_bundle_sha256"]
                         or q4_ev.get("expected_host") != CANONICAL_WEB1_KEY
+                        or q4_ev.get("stage") != q4_in["stage"]
                     ):
                         raise ManifestError(
                             "evidence_manifest_mismatch",
-                            "Q4 evidence b2.bundle_sha256 or q4.expected_host disagrees with manifest inputs",
+                            "Q4 evidence q1, b2.bundle_sha256, q4.expected_host, or q4.stage disagrees with manifest inputs",
+                        )
+                    q1_verified_at = _parse_iso_utc(
+                        q1_ev.get("verified_at"), "evidence.q1.verified_at"
+                    )
+                    if (
+                        q1_verified_at > now_dt + MAX_FUTURE_COLLECTED_SKEW
+                        or q1_verified_at > collected_at + MAX_FUTURE_COLLECTED_SKEW
+                        or q1_verified_at >= valid_until
+                        or (collected_at - q1_verified_at) > MAX_EVIDENCE_TTL
+                    ):
+                        raise ManifestError(
+                            "evidence_timestamp_out_of_bounds",
+                            "Q4 evidence q1.verified_at is outside valid bounds relative to now and evidence_bundle",
                         )
             if args.web2_identity_file is not None:
                 w2_parsed = strict_parse_bytes(_read_bytes(args.web2_identity_file))

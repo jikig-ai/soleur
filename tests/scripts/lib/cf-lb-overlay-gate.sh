@@ -903,13 +903,14 @@ cf_lb_gate_ga_pool_update() {
   esac
 }
 
-# cf_lb_gate_web1_replacement_transition <plan_json> <transition_phase> <evidence_json>
+# cf_lb_gate_web1_replacement_transition <plan_json> <transition_phase> <evidence_json> [prior_bundles_json]
 # Opt-in Cloudflare Load Balancer transition gate for immutable web-1 replacement
 # (Ref #14081, Phase 3.4). Leaves all existing cf-lb-overlay-gate functions untouched.
 # Calls plan_gate_assert_readable + plan_gate_assert_classifiable, and strictly grades
 # ONLY Q3, LB_REPOINT, and RESTORE pool-only updates against fresh B1/B3/B4 evidence.
 cf_lb_gate_web1_replacement_transition() {
-  local plan_json="${1:-}" transition_phase="${2:-}" evidence_json="${3:-}"
+  case "$-" in *x*) echo "::error::cf-lb-web1-transition gate: xtrace enabled — refusing to run under set -x" >&2; return 78 ;; esac
+  local plan_json="${1:-}" transition_phase="${2:-}" evidence_json="${3:-}" prior_bundles_json="${4:-}"
   local w1='web-1' out="" rc=0
 
   plan_gate_assert_readable "cf_lb_gate_web1_replacement_transition" "$plan_json" || return 1
@@ -927,28 +928,49 @@ cf_lb_gate_web1_replacement_transition() {
     echo "::error::cf-lb-web1-transition gate[${transition_phase}]: evidence JSON '${evidence_json}' missing or unreadable. NOTHING applied." >&2
     return 1
   fi
+  if [[ -n "$prior_bundles_json" && ( ! -f "$prior_bundles_json" || ! -r "$prior_bundles_json" ) ]]; then
+    echo "::error::cf-lb-web1-transition gate[${transition_phase}]: prior_bundles JSON '${prior_bundles_json}' missing or unreadable. NOTHING applied." >&2
+    return 1
+  fi
 
-  out=$(python3 -I - "$plan_json" "$transition_phase" "$evidence_json" "$w1" <<'PY'
+  out=$(python3 -I - "$plan_json" "$transition_phase" "$evidence_json" "$w1" "$prior_bundles_json" <<'PY'
 import datetime, ipaddress, json, re, sys
 
-plan_path, phase, ev_path, w1 = sys.argv[1:5]
+plan_path, phase, ev_path, w1, prior_path = sys.argv[1:6]
 
 def abort(msg):
     print("FAIL " + msg)
     sys.exit(0)
 
+def no_dup_pairs(pairs):
+    d = {}
+    for k, v in pairs:
+        if k in d:
+            raise ValueError(f"duplicate JSON key {k!r}")
+        d[k] = v
+    return d
+
+def reject_const(c):
+    raise ValueError(f"non-finite JSON constant {c!r}")
+
 def load_single_obj(path, label):
     try:
-        raw = open(path, "r", encoding="utf-8").read()
+        raw_bytes = open(path, "rb").read()
     except OSError as exc:
         abort(f"cannot read {label} {path}: {exc}")
+    if raw_bytes.startswith(b"\xef\xbb\xbf"):
+        abort(f"UTF-8 BOM rejected in {label}")
+    try:
+        raw = raw_bytes.decode("utf-8", errors="strict")
+    except UnicodeDecodeError as exc:
+        abort(f"invalid UTF-8 in {label}: {exc}")
     s = raw.strip()
     if not s:
         abort(f"{label} is empty")
-    dec = json.JSONDecoder()
+    dec = json.JSONDecoder(object_pairs_hook=no_dup_pairs, parse_constant=reject_const)
     try:
         obj, end = dec.raw_decode(s)
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, ValueError) as exc:
         abort(f"invalid JSON in {label}: {exc}")
     if s[end:].strip():
         abort(f"trailing data after JSON document in {label}")
@@ -956,11 +978,11 @@ def load_single_obj(path, label):
         abort(f"{label} top-level must be a JSON object")
     return obj
 
-ISO_UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|\+00:00)$")
-HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+ISO_UTC_RE = re.compile(r"\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|\+00:00)\Z")
+HEX64_RE = re.compile(r"\A[0-9a-f]{64}\Z")
 
 def parse_iso_utc(val, field):
-    if type(val) is not str or not ISO_UTC_RE.match(val):
+    if type(val) is not str or not ISO_UTC_RE.fullmatch(val):
         abort(f"stale/invalid {field}: must be strict ISO-8601 UTC timestamp")
     norm = val[:-1] + "+00:00" if val.endswith("Z") else val
     try:
@@ -998,8 +1020,52 @@ ev = load_single_obj(ev_path, "evidence")
 # --- Evidence freshness & boundary contract ---
 if type(ev.get("bundle_id")) is not str or not ev["bundle_id"].strip():
     abort("evidence missing non-empty bundle_id")
-if type(ev.get("bundle_sha256")) is not str or not HEX64_RE.match(ev["bundle_sha256"]):
+if type(ev.get("bundle_sha256")) is not str or not HEX64_RE.fullmatch(ev["bundle_sha256"]):
     abort("evidence bundle_sha256 must be 64 lowercase hex chars")
+
+prior_ids = set()
+prior_shas = set()
+
+def collect_prior_refs(src_obj, label, require_any):
+    found = False
+    if "prior_bundle_ids" in src_obj:
+        found = True
+        pids = src_obj["prior_bundle_ids"]
+        if not isinstance(pids, list) or not all(type(x) is str and bool(x.strip()) for x in pids):
+            abort(f"{label}.prior_bundle_ids must be a list of non-empty strings")
+        prior_ids.update(pids)
+    if "prior_bundle_sha256s" in src_obj:
+        found = True
+        pshas = src_obj["prior_bundle_sha256s"]
+        if not isinstance(pshas, list) or not all(type(x) is str and bool(HEX64_RE.fullmatch(x)) for x in pshas):
+            abort(f"{label}.prior_bundle_sha256s must be a list of 64 lowercase hex strings")
+        prior_shas.update(pshas)
+    if require_any:
+        if "bundle_id" in src_obj:
+            found = True
+            bid = src_obj["bundle_id"]
+            if type(bid) is not str or not bid.strip():
+                abort(f"{label}.bundle_id must be a non-empty string")
+            prior_ids.add(bid)
+        if "bundle_sha256" in src_obj:
+            found = True
+            bsha = src_obj["bundle_sha256"]
+            if type(bsha) is not str or not HEX64_RE.fullmatch(bsha):
+                abort(f"{label}.bundle_sha256 must be 64 lowercase hex chars")
+            prior_shas.add(bsha)
+        if not found:
+            abort(f"{label} must carry prior_bundle_ids, prior_bundle_sha256s, bundle_id, or bundle_sha256")
+
+collect_prior_refs(ev, "evidence", False)
+if prior_path:
+    prior_obj = load_single_obj(prior_path, "prior_bundles")
+    collect_prior_refs(prior_obj, "prior_bundles", True)
+
+if ev["bundle_id"] in prior_ids:
+    abort("evidence bundle_id reuses a prior bundle_id (boundary non-reuse)")
+if ev["bundle_sha256"] in prior_shas:
+    abort("evidence bundle_sha256 reuses a prior bundle_sha256 (boundary non-reuse)")
+
 if "stale" in ev:
     if type(ev["stale"]) is not bool:
         abort("evidence.stale must be boolean")
@@ -1043,14 +1109,13 @@ elif phase == "LB_REPOINT":
         abort(f"LB_REPOINT requires new_web1_ipv4 ({new_ev_ip}) distinct from old_web1_ipv4 ({old_ev_ip}) and web2_ipv4 ({w2_ev_ip})")
     if ev.get("fallback_healthy") is not True:
         abort("LB_REPOINT requires healthy retained web-2 fallback (fallback_healthy=true)")
-    if "fallback_target" in ev and ev["fallback_target"] != "web-2":
-        abort(f"LB_REPOINT fallback_target must be 'web-2', got {ev.get('fallback_target')!r}")
-    if "fallback_ipv4" in ev:
-        fb_ip = ev["fallback_ipv4"]
-        if not valid_ipv4(fb_ip) or fb_ip == old_ev_ip or fb_ip != w2_ev_ip:
-            abort(f"LB_REPOINT refuses stale-apex/non-web2 fallback_ipv4={fb_ip!r} (must target web-2 {w2_ev_ip}, never destroyed {old_ev_ip})")
-    if ev.get("fallback_uses_stale_apex") is True:
-        abort("LB_REPOINT refuses stale-apex fallback targeting destroyed old IP")
+    if ev.get("fallback_target") != "web-2":
+        abort(f"LB_REPOINT requires fallback_target='web-2', got {ev.get('fallback_target')!r}")
+    fb_ip = ev.get("fallback_ipv4")
+    if not valid_ipv4(fb_ip) or fb_ip == old_ev_ip or fb_ip != w2_ev_ip:
+        abort(f"LB_REPOINT requires fallback_ipv4={w2_ev_ip} (got {fb_ip!r}; must target web-2, never destroyed {old_ev_ip})")
+    if ev.get("fallback_uses_stale_apex") is not False:
+        abort(f"LB_REPOINT requires fallback_uses_stale_apex=false (got {ev.get('fallback_uses_stale_apex')!r}; refuses stale-apex fallback targeting destroyed old IP)")
     if ev.get("active_lb_precedence_proven") is not True:
         abort("LB_REPOINT requires active_lb_precedence_proven=true")
     if ev.get("lb_disabled") is not False:
@@ -1070,9 +1135,18 @@ lb_addr = "cloudflare_load_balancer.app[0]"
 w1_srv_addr = "hcloud_server.web[" + json.dumps(w1) + "]"
 w2_srv_addr = 'hcloud_server.web["web-2"]'
 
+def marker_present(val):
+    return val is not None and val is not False and val != ""
+
 for entry in rcs:
     chg = entry.get("change") or {}
-    if "previous_address" in entry or "deposed" in entry or "importing" in chg:
+    if (
+        marker_present(entry.get("previous_address"))
+        or marker_present(entry.get("moved"))
+        or marker_present(entry.get("deposed"))
+        or marker_present(chg.get("importing"))
+        or marker_present(entry.get("importing"))
+    ):
         abort(f"entry {entry.get('address')!r} carries a state move, import, or deposed marker")
 
 changes = [e for e in rcs if (e.get("change") or {}).get("actions") not in (["no-op"], ["read"])]
@@ -1153,8 +1227,10 @@ if p_after.get("enabled") is not True:
 if "monitor" in p_after and not p_after["monitor"]:
     abort(f"pool {pool_addr} after.monitor cannot be empty or null")
 
-p_unk = p_chg.get("after_unknown") or {}
-if isinstance(p_unk, dict):
+p_unk = p_chg.get("after_unknown")
+if p_unk is not None and p_unk is not False:
+    if not isinstance(p_unk, dict):
+        abort(f"pool {pool_addr} carries non-object after_unknown ({type(p_unk).__name__})")
     for k, v in p_unk.items():
         if k in ("id", "created_on", "modified_on"):
             continue

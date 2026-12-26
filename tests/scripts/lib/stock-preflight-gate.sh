@@ -653,6 +653,7 @@ stock_recovery_report() {
 # emits structured recovery classification:
 #   class=stock|placement|attachment|stale|plan|unreachable|malformed
 stock_preflight_web1_evidence_gate() {
+  case "$-" in *x*) echo "::error::stock-preflight-web1 ABORT: xtrace enabled — refusing to run under set -x" >&2; return 78 ;; esac
   local plan_json="${1:-}" evidence_json="${2:-}" expected_volume_id="${3:-}" expected_pg_id="${4:-}" expected_web2_server_id="${5:-}"
   local w1='web-1' meta="" cls="" plan_mode="" stype="" sloc="" want_vol_state="" detail="" scls="" rcls=""
 
@@ -668,9 +669,9 @@ stock_preflight_web1_evidence_gate() {
     echo "::error::stock-preflight-web1 ABORT: class=malformed indicator_not_reservation=true bypass_authorized=false — evidence JSON '${evidence_json}' missing or unreadable. Fail-closed." >&2
     return 1
   fi
-  if [[ ! "$expected_volume_id" =~ ^[0-9]+$ || ! "$expected_pg_id" =~ ^[0-9]+$ || ! "$expected_web2_server_id" =~ ^[0-9]+$ ]]; then
+  if [[ ! "$expected_volume_id" =~ ^[1-9][0-9]*$ || ! "$expected_pg_id" =~ ^[1-9][0-9]*$ || ! "$expected_web2_server_id" =~ ^[1-9][0-9]*$ ]]; then
     _STOCK_LAST_CLASS=plan
-    echo "::error::stock-preflight-web1 ABORT: class=plan indicator_not_reservation=true bypass_authorized=false — expected_volume_id, expected_pg_id, and expected_web2_server_id must be numeric IDs. Fail-closed." >&2
+    echo "::error::stock-preflight-web1 ABORT: class=plan indicator_not_reservation=true bypass_authorized=false — expected_volume_id, expected_pg_id, and expected_web2_server_id must be positive numeric IDs. Fail-closed." >&2
     return 1
   fi
 
@@ -686,18 +687,35 @@ def fail(cls, msg):
     print(f"FAIL\t{cls}\t{msg}")
     sys.exit(0)
 
+def no_dup_pairs(pairs):
+    d = {}
+    for k, v in pairs:
+        if k in d:
+            raise ValueError(f"duplicate JSON key {k!r}")
+        d[k] = v
+    return d
+
+def reject_const(c):
+    raise ValueError(f"non-finite JSON constant {c!r}")
+
 def parse_single_json_obj(path, err_cls):
     try:
-        raw = open(path, "r", encoding="utf-8").read()
+        raw_bytes = open(path, "rb").read()
     except OSError as exc:
         fail(err_cls, f"cannot read {path}: {exc}")
-    dec = json.JSONDecoder()
+    if raw_bytes.startswith(b"\xef\xbb\xbf"):
+        fail(err_cls, f"UTF-8 BOM rejected in {path}")
+    try:
+        raw = raw_bytes.decode("utf-8", errors="strict")
+    except UnicodeDecodeError as exc:
+        fail(err_cls, f"invalid UTF-8 in {path}: {exc}")
+    dec = json.JSONDecoder(object_pairs_hook=no_dup_pairs, parse_constant=reject_const)
     s = raw.strip()
     if not s:
         fail(err_cls, f"{path} is empty")
     try:
         obj, end = dec.raw_decode(s)
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, ValueError) as exc:
         fail(err_cls, f"invalid JSON in {path}: {exc}")
     if s[end:].strip():
         fail(err_cls, f"trailing data after JSON document in {path}")
@@ -705,10 +723,11 @@ def parse_single_json_obj(path, err_cls):
         fail(err_cls, f"{path} top-level must be a JSON object")
     return obj
 
-ISO_UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|\+00:00)$")
+ISO_UTC_RE = re.compile(r"\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|\+00:00)\Z")
+TOKEN_RE = re.compile(r"\A[A-Za-z0-9._-]+\Z")
 
 def parse_iso_utc(val, field):
-    if type(val) is not str or not ISO_UTC_RE.match(val):
+    if type(val) is not str or not ISO_UTC_RE.fullmatch(val):
         fail("stale", f"{field} must be a strict ISO-8601 UTC timestamp")
     norm = val[:-1] + "+00:00" if val.endswith("Z") else val
     try:
@@ -726,6 +745,15 @@ def id_matches(val, expected):
         return str(val) == expected
     if type(val) is str:
         return val == expected
+    return False
+
+def has_true_leaf(obj):
+    if obj is True:
+        return True
+    if isinstance(obj, dict):
+        return any(has_true_leaf(v) for v in obj.values())
+    if isinstance(obj, list):
+        return any(has_true_leaf(v) for v in obj)
     return False
 
 plan = parse_single_json_obj(plan_path, "plan")
@@ -760,7 +788,15 @@ want_vol_state = ""
 if len(w1_srvs) == 1 and "create" in w1_srvs[0]["change"]["actions"]:
     plan_mode = "create"
     want_vol_state = "unassigned"
-    after = w1_srvs[0]["change"].get("after")
+    w1_chg = w1_srvs[0]["change"]
+    au = w1_chg.get("after_unknown")
+    if au is not None and au is not False:
+        if not isinstance(au, dict):
+            fail("plan", f"{w1_addr} create carries non-object change.after_unknown")
+        for k in ("server_type", "location", "placement_group_id"):
+            if has_true_leaf(au.get(k)):
+                fail("plan", f"{w1_addr} create leaves {k} unknown in change.after_unknown")
+    after = w1_chg.get("after")
     if not isinstance(after, dict):
         fail("plan", f"{w1_addr} create carries non-object change.after")
     stype = after.get("server_type") if type(after.get("server_type")) is str else ""
@@ -768,15 +804,15 @@ if len(w1_srvs) == 1 and "create" in w1_srvs[0]["change"]["actions"]:
     if not stype or not sloc:
         fail("plan", f"{w1_addr} create carries no server_type/location in change.after")
     plan_pg = after.get("placement_group_id")
-    if plan_pg is not None and not id_matches(plan_pg, exp_pg):
+    if plan_pg is None or not id_matches(plan_pg, exp_pg):
         fail("placement", f"{w1_addr} planned placement_group_id {plan_pg!r} != expected {exp_pg}")
 elif len(f_detaches) == 1 and (len(w1_srvs) == 0 or "create" not in w1_srvs[0]["change"]["actions"]):
     plan_mode = "phase_f"
     want_vol_state = "attached_old_web1"
     f_before = f_detaches[0]["change"].get("before")
-    if isinstance(f_before, dict) and f_before.get("volume_id") is not None:
-        if not id_matches(f_before.get("volume_id"), exp_vol):
-            fail("attachment", f"Phase F detach volume_id {f_before.get('volume_id')!r} != expected {exp_vol}")
+    if not isinstance(f_before, dict) or not id_matches(f_before.get("volume_id"), exp_vol):
+        f_vid = f_before.get("volume_id") if isinstance(f_before, dict) else None
+        fail("attachment", f"Phase F detach volume_id {f_vid!r} != expected {exp_vol}")
     if len(w1_srvs) == 1:
         s_after = w1_srvs[0]["change"].get("after") or {}
         s_before = w1_srvs[0]["change"].get("before") or {}
@@ -837,8 +873,8 @@ if stock_obj is not None:
     if type(ev_sl) is str and sloc and ev_sl != sloc:
         fail("plan", f"evidence.stock.location {ev_sl!r} != planned {sloc!r}")
 
-if not stype or not sloc:
-    fail("plan", "cannot determine target server_type/location for live stock verification")
+if not stype or not sloc or not TOKEN_RE.fullmatch(stype) or not TOKEN_RE.fullmatch(sloc):
+    fail("plan", "cannot determine valid target server_type/location for live stock verification")
 
 pg = ev.get("placement_group")
 if not isinstance(pg, dict):

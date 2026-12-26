@@ -564,34 +564,111 @@ web_host_replace_gate() {
 # Zero trap ... RETURN; zero mktemp; zero literal double-quoted web-1 key.
 
 _web1_replace_assert_plan_shape() {
-  local gate="$1" plan_json="${2:-}"
+  local gate="$1" plan_json="${2:-}" status kind detail
   if [[ -z "$plan_json" || ! -f "$plan_json" ]]; then
     echo "${gate}: ABORT — plan JSON not found: ${plan_json}. Fail-closed. NOTHING HAS BEEN DESTROYED."
     return 1
   fi
-  if ! jq -e 'type == "object" and has("resource_changes") and (.resource_changes | type == "array")' \
-       < "$plan_json" >/dev/null 2>&1; then
-    echo "${gate}: ABORT — plan JSON at ${plan_json} is unparseable or has no resource_changes array. Fail-closed. NOTHING HAS BEEN DESTROYED."
+  if ! status=$(python3 -I - "$plan_json" <<'PY' 2>/dev/null
+import json
+import sys
+
+def no_dup_pairs(pairs):
+    d = {}
+    for k, v in pairs:
+        if k in d:
+            raise ValueError("duplicate_key")
+        d[k] = v
+    return d
+
+def reject_const(_c):
+    raise ValueError("nonfinite_number")
+
+try:
+    raw = open(sys.argv[1], "rb").read()
+    if raw.startswith(b"\xef\xbb\xbf"):
+        print("UNPARSEABLE|utf8_bom")
+        sys.exit(0)
+    doc = json.loads(
+        raw.decode("utf-8", errors="strict"),
+        object_pairs_hook=no_dup_pairs,
+        parse_constant=reject_const,
+    )
+except Exception as exc:
+    msg = str(exc)
+    if "duplicate_key" in msg:
+        print("UNPARSEABLE|duplicate_key")
+    elif "nonfinite_number" in msg:
+        print("UNPARSEABLE|nonfinite_number")
+    elif "Extra data" in msg:
+        print("UNPARSEABLE|multi_doc")
+    else:
+        print("UNPARSEABLE|invalid_json")
+    sys.exit(0)
+
+if type(doc) is not dict or type(doc.get("resource_changes")) is not list:
+    print("UNPARSEABLE|no_resource_changes_array")
+    sys.exit(0)
+
+for entry in doc["resource_changes"]:
+    if type(entry) is not dict:
+        print("UNCLASSIFIABLE|entry_not_object")
+        sys.exit(0)
+    chg = entry.get("change")
+    if type(chg) is not dict:
+        print("UNCLASSIFIABLE|change_not_object")
+        sys.exit(0)
+    acts = chg.get("actions")
+    if type(acts) is not list or len(acts) == 0 or not all(type(a) is str for a in acts):
+        print("UNCLASSIFIABLE|bad_actions")
+        sys.exit(0)
+    for marker in ("previous_address", "deposed", "deposed_key", "moved", "importing"):
+        val = entry.get(marker)
+        if val is not None and val is not False:
+            print(f"MARKER|{marker}")
+            sys.exit(0)
+    for marker in ("importing", "moved"):
+        val = chg.get(marker)
+        if val is not None and val is not False:
+            print(f"MARKER|change.{marker}")
+            sys.exit(0)
+
+print("OK|ok")
+PY
+  ); then
+    echo "${gate}: ABORT — plan JSON at ${plan_json} is unparseable (validator failed). Fail-closed. NOTHING HAS BEEN DESTROYED."
     return 1
   fi
-  if ! jq -e 'all(.resource_changes[];
-                  (type == "object")
-                  and (.change | type) == "object"
-                  and (.change.actions | type) == "array"
-                  and (.change.actions | length) > 0
-                  and all(.change.actions[]; type == "string"))' \
-       < "$plan_json" >/dev/null 2>&1; then
-    echo "${gate}: ABORT — unclassifiable plan entry in ${plan_json} (missing object .change or non-empty string array .change.actions). Fail-closed. NOTHING HAS BEEN DESTROYED."
-    return 1
-  fi
-  return 0
+
+  kind="${status%%|*}"
+  detail="${status#*|}"
+  case "$kind" in
+    OK) return 0 ;;
+    UNPARSEABLE)
+      echo "${gate}: ABORT — plan JSON at ${plan_json} is unparseable or has no resource_changes array (${detail}). Fail-closed. NOTHING HAS BEEN DESTROYED."
+      return 1
+      ;;
+    UNCLASSIFIABLE)
+      echo "${gate}: ABORT — unclassifiable plan entry in ${plan_json} (${detail}; missing object .change or non-empty string array .change.actions). Fail-closed. NOTHING HAS BEEN DESTROYED."
+      return 1
+      ;;
+    MARKER)
+      echo "${gate}: ABORT — forbidden plan marker (${detail}) in ${plan_json}; deposed/moved/importing transitions are refused. Fail-closed. NOTHING HAS BEEN DESTROYED."
+      return 1
+      ;;
+    *)
+      echo "${gate}: ABORT — plan JSON at ${plan_json} is unparseable (unexpected validator status). Fail-closed. NOTHING HAS BEEN DESTROYED."
+      return 1
+      ;;
+  esac
 }
 
 # web1_replace_gate_phase_f <plan_json> <q4_exit_json> <expected_volume_id>
 web1_replace_gate_phase_f() {
   case "$-" in *x*) echo "web1_replace_gate_phase_f: ABORT — xtrace enabled"; return 78 ;; esac
   local plan_json="${1:-}" q4_exit_json="${2:-}" expected_volume_id="${3:-}"
-  local q4_verdict f_counts f_forget f_oos f_attach_delete f_attach_bad_act f_attach_vol_ok v offenders
+  local w1_key='web-1'
+  local q4_out q4_verdict q4_old_sid f_counts f_forget f_oos f_attach_delete f_attach_bad_act f_attach_vol_ok f_attach_srv_ok v offenders
 
   if [[ ! "$expected_volume_id" =~ ^[1-9][0-9]*$ ]]; then
     echo "web1_replace_gate_phase_f: ABORT — invalid expected_volume_id '${expected_volume_id}'. Fail-closed."
@@ -604,49 +681,189 @@ web1_replace_gate_phase_f() {
 
   _web1_replace_assert_plan_shape "web1_replace_gate_phase_f" "$plan_json" || return 1
 
-  q4_verdict=$(jq -r --arg vol "$expected_volume_id" '
-    if (type != "object") then "not-object"
-    elif (.b2_only // false) == true or (.boundary // "") == "B2" or (.stage // "") == "B2" or (.stage // "") != "q4_exit" then "b2-only-or-wrong-stage"
-    elif (.phase // "") != "Q4" then "wrong-phase"
-    elif ((.bundle_sha256 | type) != "string") or ((.bundle_sha256 | test("^[0-9a-f]{64}$")) | not) then "invalid-bundle-sha256"
-    elif ((.b2_bundle_sha256 | type) != "string") or ((.b2_bundle_sha256 | test("^[0-9a-f]{64}$")) | not) then "invalid-b2-bundle-sha256"
-    elif .bundle_sha256 == .b2_bundle_sha256 then "b2-bundle-reused"
-    elif .provider_status != "off" then "provider-not-off"
-    elif .acpi_only != false then "acpi-only-refused"
-    elif .mountpoint_active != false then "mountpoint-active"
-    elif .mapper_active != false then "mapper-active"
-    elif .volume_delete_protection != true then "volume-unprotected"
-    elif ((.active_writers | type) != "number") or (.active_writers != 0) then "active-writers-nonzero"
-    elif (.volume_id == null) or ((.volume_id | tostring) != $vol) then "volume-id-mismatch"
-    else "ok" end' < "$q4_exit_json" 2>/dev/null)
-  if [[ "$q4_verdict" != "ok" ]]; then
-    echo "web1_replace_gate_phase_f: ABORT — Q4-exit evidence invalid (${q4_verdict:-unparseable}). Phase F requires fresh Q4-exit actual-off, mapper-inactive, mountpoint-inactive, zero-writers, delete-protected evidence distinct from B2. NOTHING HAS BEEN DESTROYED."
-    return 1
+  if ! q4_out=$(python3 -I - "$q4_exit_json" "$expected_volume_id" "$w1_key" <<'PY' 2>/dev/null
+import datetime
+import json
+import re
+import sys
+
+q4_path, exp_vol, want_host = sys.argv[1:4]
+ISO_UTC_RE = re.compile(r"\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?Z\Z")
+HEX64_RE = re.compile(r"\A[0-9a-f]{64}\Z")
+BUNDLE_ID_RE = re.compile(r"\A[A-Za-z0-9._-]{1,128}\Z")
+POS_INT_RE = re.compile(r"\A[1-9][0-9]*\Z")
+
+def no_dup_pairs(pairs):
+    d = {}
+    for k, v in pairs:
+        if k in d:
+            raise ValueError("duplicate_key")
+        d[k] = v
+    return d
+
+def reject_const(_c):
+    raise ValueError("nonfinite_number")
+
+def fail(reason):
+    print(f"ERR|{reason}")
+    sys.exit(0)
+
+def parse_ts(val):
+    if type(val) is not str or not ISO_UTC_RE.fullmatch(val):
+        return None
+    try:
+        return datetime.datetime.fromisoformat(val.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+def parse_pos_id(val):
+    if type(val) is int and val > 0:
+        return str(val)
+    if type(val) is str and POS_INT_RE.fullmatch(val):
+        return val
+    return None
+
+try:
+    raw = open(q4_path, "rb").read()
+    if raw.startswith(b"\xef\xbb\xbf"):
+        fail("utf8-bom")
+    q4 = json.loads(
+        raw.decode("utf-8", errors="strict"),
+        object_pairs_hook=no_dup_pairs,
+        parse_constant=reject_const,
+    )
+except Exception as exc:
+    msg = str(exc)
+    if "duplicate_key" in msg:
+        fail("duplicate-key")
+    if "nonfinite_number" in msg:
+        fail("nonfinite-number")
+    if "Extra data" in msg:
+        fail("multi-doc")
+    fail("unparseable")
+
+if type(q4) is not dict:
+    fail("not-object")
+if q4.get("b2_only") is True or q4.get("boundary") == "B2":
+    fail("b2-only-refused")
+if "stage" in q4 and q4["stage"] != "q4_exit":
+    fail("b2-only-or-wrong-stage")
+if "phase" in q4 and q4["phase"] != "Q4":
+    fail("wrong-phase")
+if q4.get("expected_host") != want_host:
+    fail("wrong-host")
+
+bid = q4.get("bundle_id")
+b2_bid = q4.get("b2_bundle_id")
+bsha = q4.get("bundle_sha256")
+b2_sha = q4.get("b2_bundle_sha256")
+if type(bid) is not str or not BUNDLE_ID_RE.fullmatch(bid):
+    fail("invalid-bundle-id")
+if type(b2_bid) is not str or not BUNDLE_ID_RE.fullmatch(b2_bid):
+    fail("invalid-b2-bundle-id")
+if bid == b2_bid:
+    fail("b2-bundle-id-reused")
+if type(bsha) is not str or not HEX64_RE.fullmatch(bsha):
+    fail("invalid-bundle-sha256")
+if type(b2_sha) is not str or not HEX64_RE.fullmatch(b2_sha):
+    fail("invalid-b2-bundle-sha256")
+if bsha == b2_sha:
+    fail("b2-bundle-reused")
+
+t_start = parse_ts(q4.get("started_at")) if "started_at" in q4 else None
+if "started_at" in q4 and t_start is None:
+    fail("invalid-started-at")
+t_off = parse_ts(q4.get("actual_off_at"))
+if t_off is None:
+    fail("invalid-actual-off-at")
+t_val = parse_ts(q4.get("valid_until"))
+if t_val is None:
+    fail("invalid-valid-until")
+now_dt = datetime.datetime.now(datetime.timezone.utc)
+if t_start is not None and t_start > t_off:
+    fail("chronology-violation")
+if t_off > now_dt + datetime.timedelta(minutes=5):
+    fail("actual-off-in-future")
+if not (t_off < t_val):
+    fail("valid-until-before-actual-off")
+if (t_val - t_off) > datetime.timedelta(hours=24):
+    fail("ttl-exceeds-24h")
+if now_dt >= t_val:
+    fail("evidence-expired")
+
+if q4.get("offhost_positive_controls_passed") is not True:
+    fail("offhost-controls-failed")
+if type(q4.get("active_writers")) is not int or q4["active_writers"] != 0:
+    fail("active-writers-nonzero")
+if q4.get("containers_stopped") is not True:
+    fail("containers-not-stopped")
+if q4.get("sync_completed") is not True:
+    fail("sync-not-completed")
+if q4.get("unmount_completed") is not True:
+    fail("unmount-not-completed")
+if q4.get("cryptclose_completed") is not True:
+    fail("cryptclose-not-completed")
+if "mapper_path" in q4 and q4["mapper_path"] != "/dev/mapper/workspaces":
+    fail("wrong-mapper-path")
+if q4.get("mountpoint_active") is not False:
+    fail("mountpoint-active")
+if q4.get("mapper_active") is not False:
+    fail("mapper-active")
+if q4.get("provider_status") != "off":
+    fail("provider-not-off")
+if q4.get("acpi_only") is not False:
+    fail("acpi-only-refused")
+if q4.get("bounded_poll_only") is not False:
+    fail("bounded-poll-only-refused")
+if q4.get("volume_delete_protection") is not True:
+    fail("volume-unprotected")
+if q4.get("direct_argv_used") is not False:
+    fail("direct-argv-refused")
+
+vol_str = parse_pos_id(q4.get("volume_id"))
+if vol_str != exp_vol:
+    fail("volume-id-mismatch")
+
+old_sid = parse_pos_id(q4.get("old_server_id"))
+if old_sid is None:
+    fail("invalid-old-server-id")
+
+print(f"OK|{old_sid}")
+PY
+  ); then
+    q4_out="ERR|unparseable"
   fi
 
-  if ! f_counts=$(jq -n --slurpfile p "$plan_json" --arg vol "$expected_volume_id" '
-    $p[0] as $plan
+  q4_verdict="${q4_out%%|*}"
+  if [[ "$q4_verdict" != "OK" ]]; then
+    local q4_reason="${q4_out#*|}"
+    echo "web1_replace_gate_phase_f: ABORT — Q4-exit evidence invalid (${q4_reason:-unparseable}). Phase F requires fresh Q4-exit actual-off, mapper-inactive, mountpoint-inactive, zero-writers, delete-protected evidence distinct from B2. NOTHING HAS BEEN DESTROYED."
+    return 1
+  fi
+  q4_old_sid="${q4_out#*|}"
+
+  if ! f_counts=$(jq -rn --slurpfile p "$plan_json" --arg vol "$expected_volume_id" --arg old_sid "$q4_old_sid" '
+    (if ($p | length) != 1 then error("multi_doc") else $p[0] end) as $plan
     | [ $plan.resource_changes[] | select([.change.actions[]] - ["no-op", "read"] | length > 0) ] as $pos
-    | {
-        forget: ([ $pos[] | select(.change.actions | index("forget")) ] | length),
-        oos: ([ $pos[] | select(.address != "hcloud_volume_attachment.workspaces_luks") ] | length),
-        attach_delete: ([ $pos[] | select(.address == "hcloud_volume_attachment.workspaces_luks" and .change.actions == ["delete"]) ] | length),
-        attach_bad_act: ([ $pos[] | select(.address == "hcloud_volume_attachment.workspaces_luks" and .change.actions != ["delete"]) ] | length),
-        attach_vol_ok: ([ $pos[]
+    | [
+        ([ $pos[] | select(.change.actions | index("forget")) ] | length),
+        ([ $pos[] | select(.address != "hcloud_volume_attachment.workspaces_luks") ] | length),
+        ([ $pos[] | select(.address == "hcloud_volume_attachment.workspaces_luks" and .change.actions == ["delete"]) ] | length),
+        ([ $pos[] | select(.address == "hcloud_volume_attachment.workspaces_luks" and .change.actions != ["delete"]) ] | length),
+        ([ $pos[]
           | select(.address == "hcloud_volume_attachment.workspaces_luks")
-          | select((.change.before | type) == "object" and .change.before.volume_id != null and (.change.before.volume_id | tostring) == $vol) ] | length)
-      }' 2>/dev/null); then
+          | select((.change.before | type) == "object" and .change.before.volume_id != null and (.change.before.volume_id | tostring) == $vol) ] | length),
+        ([ $pos[]
+          | select(.address == "hcloud_volume_attachment.workspaces_luks")
+          | select((.change.before | type) == "object" and .change.before.server_id != null and (.change.before.server_id | tostring) == $old_sid) ] | length)
+      ] | @tsv' 2>/dev/null); then
     echo "web1_replace_gate_phase_f: ABORT — jq evaluation failed on ${plan_json}. Fail-closed."
     return 1
   fi
 
-  f_forget=$(jq -r '.forget' <<<"$f_counts")
-  f_oos=$(jq -r '.oos' <<<"$f_counts")
-  f_attach_delete=$(jq -r '.attach_delete' <<<"$f_counts")
-  f_attach_bad_act=$(jq -r '.attach_bad_act' <<<"$f_counts")
-  f_attach_vol_ok=$(jq -r '.attach_vol_ok' <<<"$f_counts")
+  IFS=$'\t' read -r f_forget f_oos f_attach_delete f_attach_bad_act f_attach_vol_ok f_attach_srv_ok <<<"$f_counts"
 
-  for v in "$f_forget" "$f_oos" "$f_attach_delete" "$f_attach_bad_act" "$f_attach_vol_ok"; do
+  for v in "$f_forget" "$f_oos" "$f_attach_delete" "$f_attach_bad_act" "$f_attach_vol_ok" "$f_attach_srv_ok"; do
     if [[ ! "$v" =~ ^[0-9]+$ ]]; then
       echo "web1_replace_gate_phase_f: ABORT — counter parse failed. Fail-closed."
       return 1
@@ -658,7 +875,9 @@ web1_replace_gate_phase_f() {
     return 1
   fi
   if [[ "$f_oos" -ne 0 ]]; then
-    offenders=$(jq -r '[.resource_changes[] | select([.change.actions[]] - ["no-op", "read"] | length > 0) | select(.address != "hcloud_volume_attachment.workspaces_luks") | .address] | .[0:10] | join(", ")' < "$plan_json" 2>/dev/null)
+    if ! offenders=$(jq -r '[.resource_changes[] | select([.change.actions[]] - ["no-op", "read"] | length > 0) | select(.address != "hcloud_volume_attachment.workspaces_luks") | .address] | .[0:10] | join(", ")' < "$plan_json" 2>/dev/null); then
+      offenders="<unparseable>"
+    fi
     echo "web1_replace_gate_phase_f: ABORT — ${f_oos} out-of-scope change(s) in Phase F: ${offenders}. Phase F permits ONLY hcloud_volume_attachment.workspaces_luks [\"delete\"]. NOTHING HAS BEEN DESTROYED."
     return 1
   fi
@@ -670,8 +889,12 @@ web1_replace_gate_phase_f() {
     echo "web1_replace_gate_phase_f: ABORT — hcloud_volume_attachment.workspaces_luks before.volume_id does not match expected volume_id=${expected_volume_id}. NOTHING HAS BEEN DESTROYED."
     return 1
   fi
+  if [[ "$f_attach_srv_ok" -ne 1 ]]; then
+    echo "web1_replace_gate_phase_f: ABORT — hcloud_volume_attachment.workspaces_luks before.server_id does not match Q4-proven old_server_id=${q4_old_sid}. NOTHING HAS BEEN DESTROYED."
+    return 1
+  fi
 
-  echo "web1_replace_gate_phase_f: PASS — Phase F singleton LUKS attachment detach permitted (volume_id=${expected_volume_id}, 1 delete on hcloud_volume_attachment.workspaces_luks, Q4-exit verified, 0 out-of-scope changes)."
+  echo "web1_replace_gate_phase_f: PASS — Phase F singleton LUKS attachment detach permitted (volume_id=${expected_volume_id}, old_server_id=${q4_old_sid}, 1 delete on hcloud_volume_attachment.workspaces_luks, Q4-exit verified, 0 out-of-scope changes)."
   return 0
 }
 
@@ -681,7 +904,7 @@ web1_replace_gate_phase_r() {
   local plan_json="${1:-}" f_unassigned_json="${2:-}" expected_old_sid="${3:-}" expected_web2_sid="${4:-}" expected_vol_id="${5:-}" expected_pg_id="${6:-}"
   local w1_key='web-1'
   local f_verdict r_counts v offenders
-  local r_forget r_oos r_cbd r_ignore_pg r_srv_dc r_srv_old_ok r_srv_shutdown_ok r_srv_keepdisk_ok r_srv_pg_ok
+  local r_forget r_oos r_srv_cfg_present r_cbd r_ignore_pg r_srv_dc r_srv_old_ok r_srv_shutdown_ok r_srv_keepdisk_ok r_srv_pg_ok
   local r_nic_dc r_nic_ip_ok r_att_create_only r_att_vol_ok r_att_automount_ok r_att_sid_unk_ok r_att_ref_ok r_att_pd_ok r_fw_upd r_fw_w2_ok
 
   for v in "$expected_old_sid" "$expected_web2_sid" "$expected_vol_id" "$expected_pg_id"; do
@@ -701,135 +924,238 @@ web1_replace_gate_phase_r() {
 
   _web1_replace_assert_plan_shape "web1_replace_gate_phase_r" "$plan_json" || return 1
 
-  f_verdict=$(jq -r --arg vol "$expected_vol_id" --arg old "$expected_old_sid" '
-    if (type != "object") then "not-object"
-    elif .readback_verified != true then "readback-failed"
-    elif .volume_unassigned != true or (.attached_server_id // null) != null then "volume-not-unassigned"
-    elif .old_server_off != true then "old-server-not-off"
-    elif .volume_delete_protection != true then "volume-unprotected"
-    elif (.volume_id == null) or ((.volume_id | tostring) != $vol) then "volume-id-mismatch"
-    elif (.old_server_id == null) or ((.old_server_id | tostring) != $old) then "old-server-id-mismatch"
-    else "ok" end' < "$f_unassigned_json" 2>/dev/null)
+  if ! f_verdict=$(python3 -I - "$f_unassigned_json" "$expected_vol_id" "$expected_old_sid" <<'PY' 2>/dev/null
+import datetime
+import json
+import re
+import sys
+
+f_path, exp_vol, exp_old = sys.argv[1:4]
+ISO_UTC_RE = re.compile(r"\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?Z\Z")
+HEX64_RE = re.compile(r"\A[0-9a-f]{64}\Z")
+BUNDLE_ID_RE = re.compile(r"\A[A-Za-z0-9._-]{1,128}\Z")
+POS_INT_RE = re.compile(r"\A[1-9][0-9]*\Z")
+
+def no_dup_pairs(pairs):
+    d = {}
+    for k, v in pairs:
+        if k in d:
+            raise ValueError("duplicate_key")
+        d[k] = v
+    return d
+
+def reject_const(_c):
+    raise ValueError("nonfinite_number")
+
+def fail(reason):
+    print(reason)
+    sys.exit(0)
+
+def parse_ts(val):
+    if type(val) is not str or not ISO_UTC_RE.fullmatch(val):
+        return None
+    try:
+        return datetime.datetime.fromisoformat(val.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+def parse_pos_id(val):
+    if type(val) is int and val > 0:
+        return str(val)
+    if type(val) is str and POS_INT_RE.fullmatch(val):
+        return val
+    return None
+
+try:
+    raw = open(f_path, "rb").read()
+    if raw.startswith(b"\xef\xbb\xbf"):
+        fail("utf8-bom")
+    fev = json.loads(
+        raw.decode("utf-8", errors="strict"),
+        object_pairs_hook=no_dup_pairs,
+        parse_constant=reject_const,
+    )
+except Exception as exc:
+    msg = str(exc)
+    if "duplicate_key" in msg:
+        fail("duplicate-key")
+    if "nonfinite_number" in msg:
+        fail("nonfinite-number")
+    if "Extra data" in msg:
+        fail("multi-doc")
+    fail("unparseable")
+
+if type(fev) is not dict:
+    fail("not-object")
+if fev.get("readback_verified") is not True:
+    fail("readback-failed")
+if fev.get("volume_unassigned") is not True or fev.get("attached_server_id") is not None:
+    fail("volume-not-unassigned")
+if fev.get("old_server_off") is not True:
+    fail("old-server-not-off")
+if fev.get("volume_delete_protection") is not True:
+    fail("volume-unprotected")
+if parse_pos_id(fev.get("volume_id")) != exp_vol:
+    fail("volume-id-mismatch")
+if parse_pos_id(fev.get("old_server_id")) != exp_old:
+    fail("old-server-id-mismatch")
+
+bid = fev.get("bundle_id")
+bsha = fev.get("bundle_sha256")
+if type(bid) is not str or not BUNDLE_ID_RE.fullmatch(bid):
+    fail("invalid-bundle-id")
+if type(bsha) is not str or not HEX64_RE.fullmatch(bsha):
+    fail("invalid-bundle-sha256")
+if "q4_bundle_sha256" in fev:
+    q4_sha = fev["q4_bundle_sha256"]
+    if type(q4_sha) is not str or not HEX64_RE.fullmatch(q4_sha) or q4_sha == bsha:
+        fail("q4-bundle-reused")
+if "q4_bundle_id" in fev:
+    q4_bid = fev["q4_bundle_id"]
+    if type(q4_bid) is not str or not BUNDLE_ID_RE.fullmatch(q4_bid) or q4_bid == bid:
+        fail("q4-bundle-id-reused")
+
+t_col = parse_ts(fev.get("collected_at"))
+if t_col is None:
+    fail("invalid-collected-at")
+t_val = parse_ts(fev.get("valid_until"))
+if t_val is None:
+    fail("invalid-valid-until")
+now_dt = datetime.datetime.now(datetime.timezone.utc)
+if t_col > now_dt + datetime.timedelta(minutes=5):
+    fail("collected-at-in-future")
+if not (t_col < t_val):
+    fail("valid-until-before-collected-at")
+if (t_val - t_col) > datetime.timedelta(hours=24):
+    fail("ttl-exceeds-24h")
+if now_dt >= t_val:
+    fail("evidence-expired")
+
+print("ok")
+PY
+  ); then
+    f_verdict="unparseable"
+  fi
+
   if [[ "$f_verdict" != "ok" ]]; then
-    echo "web1_replace_gate_phase_r: ABORT — F-unassigned readback invalid (${f_verdict:-unparseable}). Refusing detach-succeeded/readback-failed or assigned volume before Phase R. NOTHING HAS BEEN DESTROYED."
+    echo "web1_replace_gate_phase_r: ABORT — F-unassigned readback invalid (${f_verdict:-unparseable}). Refusing detach-succeeded/readback-failed, stale, or assigned volume before Phase R. NOTHING HAS BEEN DESTROYED."
     return 1
   fi
 
-  if ! r_counts=$(jq -n --slurpfile p "$plan_json" \
+  if ! r_counts=$(jq -rn --slurpfile p "$plan_json" \
       --arg w1 "$w1_key" \
       --arg old "$expected_old_sid" \
       --arg w2 "$expected_web2_sid" \
       --arg vol "$expected_vol_id" \
       --arg pg "$expected_pg_id" '
     def has_unknown: [.. | select(. == true)] | length > 0;
-    def field_unknown($au; $k): ($au | type == "object") and (($au[$k] // false) | has_unknown);
+    def field_unknown($au; $k):
+      if ($au | type) == "object" then (($au[$k] // false) | has_unknown)
+      elif $au == false then false
+      else true
+      end;
+    def field_explicitly_unknown($au; $k):
+      ($au | type) == "object" and (($au[$k] // false) | has_unknown);
     def r_allow($k): [
       ("hcloud_server.web[\"" + $k + "\"]"),
       ("hcloud_server_network.web[\"" + $k + "\"]"),
       "hcloud_volume_attachment.workspaces_luks",
       "hcloud_firewall_attachment.web"
     ];
-    $p[0] as $plan
+    (if ($p | length) != 1 then error("multi_doc") else $p[0] end) as $plan
     | ("hcloud_server.web[\"" + $w1 + "\"]") as $srv_addr
     | ("hcloud_server_network.web[\"" + $w1 + "\"]") as $nic_addr
     | [ $plan.resource_changes[] | select([.change.actions[]] - ["no-op", "read"] | length > 0) ] as $pos
     | [ $plan.configuration.root_module.resources[]? | select(.address == "hcloud_server.web" or .address == $srv_addr) ] as $srv_cfgs
     | [ $plan.configuration.root_module.resources[]? | select(.address == "hcloud_volume_attachment.workspaces_luks") ] as $att_cfgs
-    | {
-        forget: ([ $pos[] | select(.change.actions | index("forget")) ] | length),
-        oos: ([ $pos[] | select(IN(.address; r_allow($w1)[]) | not) ] | length),
-        cbd: (
+    | [
+        ([ $pos[] | select(.change.actions | index("forget")) ] | length),
+        ([ $pos[] | select(IN(.address; r_allow($w1)[]) | not) ] | length),
+        ($srv_cfgs | length),
+        (
           ([ $pos[] | select(.address == $srv_addr and .change.actions == ["create", "delete"]) ] | length)
-          + ([ $srv_cfgs[] | select((.lifecycle.create_before_destroy // .create_before_destroy // false) == true) ] | length)
+          + ([ $srv_cfgs[] | select((.lifecycle.create_before_destroy // .create_before_destroy // false) != false) ] | length)
         ),
-        ignore_pg: (
+        (
           [ $srv_cfgs[]
-            | ((.lifecycle.ignore_changes // .ignore_changes // []) | if type == "array" then . else [.] end)
-            | select(any(.[]; . == "placement_group_id" or . == "all")) ] | length
+            | (.lifecycle.ignore_changes // .ignore_changes // [])
+            | select((type != "array" and . != "all")
+                  or (type == "array" and any(.[]; . == "placement_group_id" or . == "all"))
+                  or . == "all") ] | length
         ),
-        srv_dc: ([ $pos[] | select(.address == $srv_addr and .change.actions == ["delete", "create"]) ] | length),
-        srv_old_ok: ([ $pos[]
+        ([ $pos[] | select(.address == $srv_addr and .change.actions == ["delete", "create"]) ] | length),
+        ([ $pos[]
           | select(.address == $srv_addr)
           | select((.change.before | type) == "object" and .change.before.id != null and (.change.before.id | tostring) == $old) ] | length),
-        srv_shutdown_ok: ([ $pos[]
+        ([ $pos[]
           | select(.address == $srv_addr)
           | select((.change.after | type) == "object"
-              and ((.change.after.shutdown_before_deletion // false) != true)
+              and ((.change.after | has("shutdown_before_deletion") | not)
+                   or .change.after.shutdown_before_deletion == false
+                   or .change.after.shutdown_before_deletion == null)
+              and ((.change.before | type) == "object")
+              and ((.change.before | has("shutdown_before_deletion") | not)
+                   or .change.before.shutdown_before_deletion == false
+                   or .change.before.shutdown_before_deletion == null)
               and (field_unknown(.change.after_unknown; "shutdown_before_deletion") | not)) ] | length),
-        srv_keepdisk_ok: ([ $pos[]
+        ([ $pos[]
           | select(.address == $srv_addr)
           | select((.change.after | type) == "object"
               and (.change.after.keep_disk == true)
               and (field_unknown(.change.after_unknown; "keep_disk") | not)) ] | length),
-        srv_pg_ok: ([ $pos[]
+        ([ $pos[]
           | select(.address == $srv_addr)
           | select((.change.after | type) == "object"
               and .change.after.placement_group_id != null
               and (.change.after.placement_group_id | tostring) == $pg
               and (field_unknown(.change.after_unknown; "placement_group_id") | not)) ] | length),
-        nic_dc: ([ $pos[] | select(.address == $nic_addr and .change.actions == ["delete", "create"]) ] | length),
-        nic_ip_ok: ([ $pos[]
+        ([ $pos[] | select(.address == $nic_addr and .change.actions == ["delete", "create"]) ] | length),
+        ([ $pos[]
           | select(.address == $nic_addr)
           | select((.change.before | type) == "object" and (.change.after | type) == "object"
               and (.change.before.ip | type) == "string" and (.change.before.ip | length) > 0
               and (.change.after.ip == .change.before.ip)
               and (field_unknown(.change.after_unknown; "ip") | not)) ] | length),
-        att_create_only: ([ $pos[] | select(.address == "hcloud_volume_attachment.workspaces_luks" and .change.actions == ["create"]) ] | length),
-        att_vol_ok: ([ $pos[]
+        ([ $pos[] | select(.address == "hcloud_volume_attachment.workspaces_luks" and .change.actions == ["create"]) ] | length),
+        ([ $pos[]
           | select(.address == "hcloud_volume_attachment.workspaces_luks")
           | select((.change.after | type) == "object"
               and .change.after.volume_id != null
               and (.change.after.volume_id | tostring) == $vol
               and (field_unknown(.change.after_unknown; "volume_id") | not)) ] | length),
-        att_automount_ok: ([ $pos[]
+        ([ $pos[]
           | select(.address == "hcloud_volume_attachment.workspaces_luks")
           | select((.change.after | type) == "object"
               and (.change.after.automount == false)
               and (field_unknown(.change.after_unknown; "automount") | not)) ] | length),
-        att_sid_unk_ok: ([ $pos[]
+        ([ $pos[]
           | select(.address == "hcloud_volume_attachment.workspaces_luks")
           | select((.change.after | type) == "object"
               and ((.change.after.server_id // null) == null)
-              and field_unknown(.change.after_unknown; "server_id")) ] | length),
-        att_ref_ok: ([ $att_cfgs[]
+              and field_explicitly_unknown(.change.after_unknown; "server_id")) ] | length),
+        ([ $att_cfgs[]
           | select((.expressions.server_id.constant_value // null) == null)
           | select(any((.expressions.server_id.references // [])[];
               type == "string" and startswith($srv_addr))) ] | length),
-        att_pd_ok: ([ $att_cfgs[]
+        ([ $att_cfgs[]
           | select((.lifecycle.prevent_destroy // .prevent_destroy // false) == true) ] | length),
-        fw_upd: ([ $pos[] | select(.address == "hcloud_firewall_attachment.web" and .change.actions == ["update"]) ] | length),
-        fw_w2_ok: ([ $pos[]
+        ([ $pos[] | select(.address == "hcloud_firewall_attachment.web" and .change.actions == ["update"]) ] | length),
+        ([ $pos[]
           | select(.address == "hcloud_firewall_attachment.web")
           | select((.change.after | type) == "object"
               and (.change.after.server_ids | type) == "array"
               and any(.change.after.server_ids[]; . != null and (. | tostring) == $w2)
               and all(.change.after.server_ids[]; . == null or (. | tostring) != $old)) ] | length)
-      }' 2>/dev/null); then
+      ] | @tsv' 2>/dev/null); then
     echo "web1_replace_gate_phase_r: ABORT — jq evaluation failed on ${plan_json}. Fail-closed."
     return 1
   fi
 
-  r_forget=$(jq -r '.forget' <<<"$r_counts")
-  r_oos=$(jq -r '.oos' <<<"$r_counts")
-  r_cbd=$(jq -r '.cbd' <<<"$r_counts")
-  r_ignore_pg=$(jq -r '.ignore_pg' <<<"$r_counts")
-  r_srv_dc=$(jq -r '.srv_dc' <<<"$r_counts")
-  r_srv_old_ok=$(jq -r '.srv_old_ok' <<<"$r_counts")
-  r_srv_shutdown_ok=$(jq -r '.srv_shutdown_ok' <<<"$r_counts")
-  r_srv_keepdisk_ok=$(jq -r '.srv_keepdisk_ok' <<<"$r_counts")
-  r_srv_pg_ok=$(jq -r '.srv_pg_ok' <<<"$r_counts")
-  r_nic_dc=$(jq -r '.nic_dc' <<<"$r_counts")
-  r_nic_ip_ok=$(jq -r '.nic_ip_ok' <<<"$r_counts")
-  r_att_create_only=$(jq -r '.att_create_only' <<<"$r_counts")
-  r_att_vol_ok=$(jq -r '.att_vol_ok' <<<"$r_counts")
-  r_att_automount_ok=$(jq -r '.att_automount_ok' <<<"$r_counts")
-  r_att_sid_unk_ok=$(jq -r '.att_sid_unk_ok' <<<"$r_counts")
-  r_att_ref_ok=$(jq -r '.att_ref_ok' <<<"$r_counts")
-  r_att_pd_ok=$(jq -r '.att_pd_ok' <<<"$r_counts")
-  r_fw_upd=$(jq -r '.fw_upd' <<<"$r_counts")
-  r_fw_w2_ok=$(jq -r '.fw_w2_ok' <<<"$r_counts")
+  IFS=$'\t' read -r r_forget r_oos r_srv_cfg_present r_cbd r_ignore_pg r_srv_dc r_srv_old_ok \
+    r_srv_shutdown_ok r_srv_keepdisk_ok r_srv_pg_ok r_nic_dc r_nic_ip_ok r_att_create_only \
+    r_att_vol_ok r_att_automount_ok r_att_sid_unk_ok r_att_ref_ok r_att_pd_ok r_fw_upd r_fw_w2_ok <<<"$r_counts"
 
-  for v in "$r_forget" "$r_oos" "$r_cbd" "$r_ignore_pg" "$r_srv_dc" "$r_srv_old_ok" \
+  for v in "$r_forget" "$r_oos" "$r_srv_cfg_present" "$r_cbd" "$r_ignore_pg" "$r_srv_dc" "$r_srv_old_ok" \
            "$r_srv_shutdown_ok" "$r_srv_keepdisk_ok" "$r_srv_pg_ok" "$r_nic_dc" "$r_nic_ip_ok" \
            "$r_att_create_only" "$r_att_vol_ok" "$r_att_automount_ok" "$r_att_sid_unk_ok" \
            "$r_att_ref_ok" "$r_att_pd_ok" "$r_fw_upd" "$r_fw_w2_ok"; do
@@ -844,7 +1170,7 @@ web1_replace_gate_phase_r() {
     return 1
   fi
   if [[ "$r_oos" -ne 0 ]]; then
-    offenders=$(jq -r --arg w1 "$w1_key" '
+    if ! offenders=$(jq -r --arg w1 "$w1_key" '
       [ .resource_changes[]
         | select([.change.actions[]] - ["no-op", "read"] | length > 0)
         | select(IN(.address; [
@@ -853,8 +1179,14 @@ web1_replace_gate_phase_r() {
             "hcloud_volume_attachment.workspaces_luks",
             "hcloud_firewall_attachment.web"
           ][]) | not)
-        | .address ] | .[0:10] | join(", ")' < "$plan_json" 2>/dev/null)
+        | .address ] | .[0:10] | join(", ")' < "$plan_json" 2>/dev/null); then
+      offenders="<unparseable>"
+    fi
     echo "web1_replace_gate_phase_r: ABORT — ${r_oos} out-of-scope change(s) in Phase R: ${offenders}. NOTHING HAS BEEN DESTROYED."
+    return 1
+  fi
+  if [[ "$r_srv_cfg_present" -lt 1 ]]; then
+    echo "web1_replace_gate_phase_r: ABORT — hcloud_server.web configuration block missing from plan configuration (${r_srv_cfg_present}); cannot verify create_before_destroy or ignore_changes. Fail-closed. NOTHING HAS BEEN DESTROYED."
     return 1
   fi
   if [[ "$r_cbd" -ne 0 ]]; then
@@ -874,7 +1206,7 @@ web1_replace_gate_phase_r() {
     return 1
   fi
   if [[ "$r_srv_shutdown_ok" -ne 1 ]]; then
-    echo "web1_replace_gate_phase_r: ABORT — shutdown_before_deletion=true refused in Phase R. NOTHING HAS BEEN DESTROYED."
+    echo "web1_replace_gate_phase_r: ABORT — shutdown_before_deletion=true or non-boolean refused in Phase R. NOTHING HAS BEEN DESTROYED."
     return 1
   fi
   if [[ "$r_srv_keepdisk_ok" -ne 1 ]]; then
@@ -924,6 +1256,8 @@ web1_replace_gate_phase_r() {
 
 # web1_recovery_classify <recovery_input_json>
 # Canonical 21-phase enum (MGMT_SSH..LISTENER_HANDOFF) + 12 failure/recovery rows.
+# Exit 0 ONLY for OK (command_failed=false) or actionable classified recovery arms.
+# Exit 1 for EVERY explicit HOLD classification (HOLD / HOLD_UNKNOWN) and every error.
 web1_recovery_classify() {
   case "$-" in *x*) echo "web1_recovery_classify: VERDICT=HOLD_UNKNOWN reason=xtrace_enabled dispatch_terminated=true"; return 78 ;; esac
   local input_json="${1:-}" result status
@@ -932,95 +1266,188 @@ web1_recovery_classify() {
     return 1
   fi
 
-  if ! result=$(jq -r '
-    def phases: [
-      "MGMT_SSH","MGMT_DEPLOY","MGMT_FALLBACK","HOSTKEY_PREP",
-      "Q1","Q2","Q3","Q4","F","R","IDENTITY_ATTEST","HOSTKEY_CAPTURE",
-      "VERIFY","LB_REPOINT","APEX_UPDATE","RESTORE","DEPLOY_FAILBACK",
-      "FINAL_RELEASE","POST_RELEASE_VERIFY","UNPAUSE","LISTENER_HANDOFF"
-    ];
-    if (type != "object") then "HOLD|not_object"
-    elif ((.phase | type) != "string") or (IN(.phase; phases[]) | not) then "HOLD|unknown_phase"
-    elif ((.command_index | type) != "number") or ((.command_index | floor) != .command_index) or (.command_index < 0) then "HOLD|invalid_command_index"
-    elif (.command_failed | type) != "boolean" then "HOLD|invalid_command_failed"
-    elif (.command_failed == true and (.dispatch_continued // false) == true) then "HOLD|dispatch_not_terminated"
-    elif .always_readonly_boundary != true or (.always_mutated // false) == true then "HOLD|always_boundary_not_readonly"
-    elif ((.last_success_marker | type) != "string") or ((.last_success_marker | length) == 0) then "HOLD|missing_last_success_marker"
-    elif (.fresh_live_state | type) != "object" then "HOLD|missing_fresh_live_state"
-    elif (.fresh_live_state.source != "live_api")
-      or (.fresh_live_state.inventory_complete != true)
-      or (.fresh_live_state.epoch_correlated != true) then "HOLD|incomplete_or_nonlive_inventory"
-    elif (.command_failed == false) then
-      if (.failure_class // "none") == "none" then
-        "OK|none|continue|false"
-      else
-        "HOLD|contradictory_failure_class_without_command_failure"
-      end
-    else
-      .phase as $ph
-      | .failure_class as $fc
-      | .fresh_live_state as $st
-      | if $fc == "absent" then
-          if ($ph != "R" and $ph != "F") then "HOLD|phase_incompatible_with_absent"
-          elif ($st.web1_server_present != false or $st.volume_attachment_state != "unassigned" or $st.volume_delete_protection != true or $st.mounts_active != 0 or $st.active_writers != 0) then "HOLD|contradictory_absent_live_state"
-          else "CLASSIFIED|absent|absent_create_recovery|true" end
-        elif $fc == "tainted" then
-          if ($ph != "R" and $ph != "IDENTITY_ATTEST" and $ph != "VERIFY") then "HOLD|phase_incompatible_with_tainted"
-          elif ($st.web1_server_present != true) then "HOLD|contradictory_tainted_live_state"
-          else "CLASSIFIED|tainted|tainted_replace_or_hold|true" end
-        elif $fc == "f_detach_readback_failed" then
-          if ($ph != "F") then "HOLD|phase_incompatible_with_f_detach_readback_failed"
-          elif ($st.readback_verified != false) then "HOLD|contradictory_readback_state"
-          else "CLASSIFIED|f_detach_readback_failed|HOLD_READBACK_REQUIRED|true" end
-        elif $fc == "r_partial_failure" then
-          if ($ph != "R") then "HOLD|phase_incompatible_with_r_partial_failure"
-          else "CLASSIFIED|r_partial_failure|reconcile_live_state_before_retry|true" end
-        elif $fc == "create_succeeded_verify_failed" then
-          if ($ph != "R" and $ph != "IDENTITY_ATTEST" and $ph != "HOSTKEY_CAPTURE" and $ph != "VERIFY") then "HOLD|phase_incompatible_with_create_succeeded_verify_failed"
-          elif ($st.web1_server_present != true) then "HOLD|contradictory_verify_failed_live_state"
-          else "CLASSIFIED|create_succeeded_verify_failed|hold_keep_web2_serving_diagnose_new_web1|true" end
-        elif $fc == "attach_unknown_state" then
-          if ($ph != "F" and $ph != "R") then "HOLD|phase_incompatible_with_attach_unknown_state"
-          elif ($st.volume_attachment_state != "unknown") then "HOLD|contradictory_attach_unknown_state"
-          else "CLASSIFIED|attach_unknown_state|HOLD_VOLUME_STATE_UNKNOWN|true" end
-        elif $fc == "partial_mgmt_failover" then
-          if ($ph != "MGMT_SSH" and $ph != "MGMT_DEPLOY" and $ph != "MGMT_FALLBACK") then "HOLD|phase_incompatible_with_partial_mgmt_failover"
-          else "CLASSIFIED|partial_mgmt_failover|reconcile_mgmt_routes_before_q|true" end
-        elif $fc == "deploy_failback_failed" then
-          if ($ph != "DEPLOY_FAILBACK") then "HOLD|phase_incompatible_with_deploy_failback_failed"
-          else "CLASSIFIED|deploy_failback_failed|hold_keep_web2_deploy_route|true" end
-        elif $fc == "final_release_failed" then
-          if ($ph != "FINAL_RELEASE") then "HOLD|phase_incompatible_with_final_release_failed"
-          else "CLASSIFIED|final_release_failed|hold_freeze_active_keep_b4|true" end
-        elif $fc == "b5_failed" then
-          if ($ph != "POST_RELEASE_VERIFY" and $ph != "UNPAUSE") then "HOLD|phase_incompatible_with_b5_failed"
-          else "CLASSIFIED|b5_failed|hold_keep_frozen_do_not_unpause|true" end
-        elif $fc == "partial_or_uncertain_unpause" then
-          if ($ph != "UNPAUSE") then "HOLD|phase_incompatible_with_partial_or_uncertain_unpause"
-          else "CLASSIFIED|partial_or_uncertain_unpause|hold_reverify_freeze_state|true" end
-        elif $fc == "duplicate_or_crash_or_timeout_or_lost_runner_or_stale_approval" then
-          "CLASSIFIED|duplicate_or_crash_or_timeout_or_lost_runner_or_stale_approval|hold_reconcile_fresh_attempt_1|true"
-        else
-          "HOLD|unknown_failure_class"
-        end
-    end' < "$input_json" 2>/dev/null); then
+  if ! result=$(python3 -I - "$input_json" <<'PY' 2>/dev/null
+import json
+import sys
+
+PHASES = {
+    "MGMT_SSH", "MGMT_DEPLOY", "MGMT_FALLBACK", "HOSTKEY_PREP",
+    "Q1", "Q2", "Q3", "Q4", "F", "R", "IDENTITY_ATTEST", "HOSTKEY_CAPTURE",
+    "VERIFY", "LB_REPOINT", "APEX_UPDATE", "RESTORE", "DEPLOY_FAILBACK",
+    "FINAL_RELEASE", "POST_RELEASE_VERIFY", "UNPAUSE", "LISTENER_HANDOFF",
+}
+
+def no_dup_pairs(pairs):
+    d = {}
+    for k, v in pairs:
+        if k in d:
+            raise ValueError("duplicate_key")
+        d[k] = v
+    return d
+
+def reject_const(_c):
+    raise ValueError("nonfinite_number")
+
+def hold_unknown(reason):
+    print(f"HOLD_UNKNOWN|{reason}")
+    sys.exit(0)
+
+try:
+    raw = open(sys.argv[1], "rb").read()
+    if raw.startswith(b"\xef\xbb\xbf"):
+        hold_unknown("utf8_bom")
+    doc = json.loads(
+        raw.decode("utf-8", errors="strict"),
+        object_pairs_hook=no_dup_pairs,
+        parse_constant=reject_const,
+    )
+except Exception as exc:
+    msg = str(exc)
+    if "duplicate_key" in msg:
+        hold_unknown("duplicate_key")
+    if "nonfinite_number" in msg:
+        hold_unknown("nonfinite_number")
+    if "Extra data" in msg:
+        hold_unknown("multi_doc")
+    hold_unknown("unparseable_json")
+
+if type(doc) is not dict:
+    hold_unknown("not_object")
+ph = doc.get("phase")
+if type(ph) is not str or ph not in PHASES:
+    hold_unknown("unknown_phase")
+idx = doc.get("command_index")
+if type(idx) is not int or idx < 0:
+    hold_unknown("invalid_command_index")
+cf = doc.get("command_failed")
+if type(cf) is not bool:
+    hold_unknown("invalid_command_failed")
+if cf is True and doc.get("dispatch_continued") is True:
+    hold_unknown("dispatch_not_terminated")
+if doc.get("always_readonly_boundary") is not True or doc.get("always_mutated") is True:
+    hold_unknown("always_boundary_not_readonly")
+lsm = doc.get("last_success_marker")
+if type(lsm) is not str or len(lsm) == 0:
+    hold_unknown("missing_last_success_marker")
+st = doc.get("fresh_live_state")
+if type(st) is not dict:
+    hold_unknown("missing_fresh_live_state")
+if (
+    st.get("source") != "live_api"
+    or st.get("inventory_complete") is not True
+    or st.get("epoch_correlated") is not True
+):
+    hold_unknown("incomplete_or_nonlive_inventory")
+
+fc = doc.get("failure_class")
+
+# Global unknown/unprotected/unverified HOLD invariant evaluated FIRST, before any arm routing.
+if st.get("volume_attachment_state") == "unknown":
+    if cf is True and fc == "attach_unknown_state" and ph in {"F", "R"}:
+        print(f"HOLD_CLASSIFIED|{ph}|{idx}|attach_unknown_state|HOLD_VOLUME_STATE_UNKNOWN|true")
+        sys.exit(0)
+    hold_unknown("volume_attachment_state_unknown")
+
+if st.get("volume_delete_protection") is not True:
+    hold_unknown("volume_delete_protection_not_true")
+
+if ph in {"F", "R"} and st.get("readback_verified") is False:
+    if cf is True and fc == "f_detach_readback_failed" and ph == "F":
+        print(f"HOLD_CLASSIFIED|{ph}|{idx}|f_detach_readback_failed|HOLD_READBACK_REQUIRED|true")
+        sys.exit(0)
+    hold_unknown("readback_unverified")
+
+if cf is False:
+    if fc is None or fc == "none":
+        print(f"OK|{ph}|{idx}|none|continue|false")
+        sys.exit(0)
+    hold_unknown("contradictory_failure_class_without_command_failure")
+
+if fc == "absent":
+    if ph != "R":
+        hold_unknown("phase_incompatible_with_absent")
+    if (
+        st.get("web1_server_present") is not False
+        or st.get("volume_attachment_state") != "unassigned"
+        or st.get("volume_delete_protection") is not True
+        or type(st.get("mounts_active")) is not int
+        or st.get("mounts_active") != 0
+        or type(st.get("active_writers")) is not int
+        or st.get("active_writers") != 0
+    ):
+        hold_unknown("contradictory_absent_live_state")
+    print(f"CLASSIFIED|{ph}|{idx}|absent|absent_create_recovery|true")
+elif fc == "tainted":
+    if ph not in {"R", "IDENTITY_ATTEST", "VERIFY"}:
+        hold_unknown("phase_incompatible_with_tainted")
+    if st.get("web1_server_present") is not True:
+        hold_unknown("contradictory_tainted_live_state")
+    print(f"CLASSIFIED|{ph}|{idx}|tainted|tainted_replace_or_hold|true")
+elif fc == "f_detach_readback_failed":
+    if ph != "F":
+        hold_unknown("phase_incompatible_with_f_detach_readback_failed")
+    if st.get("readback_verified") is not False:
+        hold_unknown("contradictory_readback_state")
+    print(f"HOLD_CLASSIFIED|{ph}|{idx}|f_detach_readback_failed|HOLD_READBACK_REQUIRED|true")
+elif fc == "r_partial_failure":
+    if ph != "R":
+        hold_unknown("phase_incompatible_with_r_partial_failure")
+    print(f"CLASSIFIED|{ph}|{idx}|r_partial_failure|reconcile_live_state_before_retry|true")
+elif fc == "create_succeeded_verify_failed":
+    if ph not in {"R", "IDENTITY_ATTEST", "HOSTKEY_CAPTURE", "VERIFY"}:
+        hold_unknown("phase_incompatible_with_create_succeeded_verify_failed")
+    if st.get("web1_server_present") is not True:
+        hold_unknown("contradictory_verify_failed_live_state")
+    print(f"HOLD_CLASSIFIED|{ph}|{idx}|create_succeeded_verify_failed|HOLD_KEEP_WEB2_SERVING_DIAGNOSE_NEW_WEB1|true")
+elif fc == "attach_unknown_state":
+    if ph not in {"F", "R"}:
+        hold_unknown("phase_incompatible_with_attach_unknown_state")
+    hold_unknown("contradictory_attach_unknown_state")
+elif fc == "partial_mgmt_failover":
+    if ph not in {"MGMT_SSH", "MGMT_DEPLOY", "MGMT_FALLBACK"}:
+        hold_unknown("phase_incompatible_with_partial_mgmt_failover")
+    print(f"CLASSIFIED|{ph}|{idx}|partial_mgmt_failover|reconcile_mgmt_routes_before_q|true")
+elif fc == "deploy_failback_failed":
+    if ph != "DEPLOY_FAILBACK":
+        hold_unknown("phase_incompatible_with_deploy_failback_failed")
+    print(f"HOLD_CLASSIFIED|{ph}|{idx}|deploy_failback_failed|HOLD_KEEP_WEB2_DEPLOY_ROUTE|true")
+elif fc == "final_release_failed":
+    if ph != "FINAL_RELEASE":
+        hold_unknown("phase_incompatible_with_final_release_failed")
+    print(f"HOLD_CLASSIFIED|{ph}|{idx}|final_release_failed|HOLD_FREEZE_ACTIVE_KEEP_B4|true")
+elif fc == "b5_failed":
+    if ph not in {"POST_RELEASE_VERIFY", "UNPAUSE"}:
+        hold_unknown("phase_incompatible_with_b5_failed")
+    print(f"HOLD_CLASSIFIED|{ph}|{idx}|b5_failed|HOLD_KEEP_FROZEN_DO_NOT_UNPAUSE|true")
+elif fc == "partial_or_uncertain_unpause":
+    if ph != "UNPAUSE":
+        hold_unknown("phase_incompatible_with_partial_or_uncertain_unpause")
+    print(f"HOLD_CLASSIFIED|{ph}|{idx}|partial_or_uncertain_unpause|HOLD_REVERIFY_FREEZE_STATE|true")
+elif fc == "duplicate_or_crash_or_timeout_or_lost_runner_or_stale_approval":
+    print(f"HOLD_CLASSIFIED|{ph}|{idx}|duplicate_or_crash_or_timeout_or_lost_runner_or_stale_approval|HOLD_RECONCILE_FRESH_ATTEMPT_1|true")
+else:
+    hold_unknown("unknown_failure_class")
+PY
+  ); then
     echo "web1_recovery_classify: VERDICT=HOLD_UNKNOWN reason=unparseable_json dispatch_terminated=true"
     return 1
   fi
 
-  status="${result%%|*}"
-  if [[ "$status" == "CLASSIFIED" || "$status" == "OK" ]]; then
-    local rest cls route term ph idx
-    rest="${result#*|}"
-    cls="${rest%%|*}"; rest="${rest#*|}"
-    route="${rest%%|*}"; term="${rest#*|}"
-    ph=$(jq -r '.phase' < "$input_json")
-    idx=$(jq -r '.command_index' < "$input_json")
-    echo "web1_recovery_classify: VERDICT=${status} phase=${ph} command_index=${idx} class=${cls} route=${route} dispatch_terminated=${term} always_readonly=true"
-    return 0
-  fi
-
-  local reason="${result#*|}"
-  echo "web1_recovery_classify: VERDICT=HOLD_UNKNOWN reason=${reason:-unknown} dispatch_terminated=true"
-  return 1
+  local ph idx cls route term reason
+  IFS='|' read -r status ph idx cls route term <<<"$result"
+  case "$status" in
+    CLASSIFIED|OK)
+      echo "web1_recovery_classify: VERDICT=${status} phase=${ph} command_index=${idx} class=${cls} route=${route} dispatch_terminated=${term} always_readonly=true"
+      return 0
+      ;;
+    HOLD_CLASSIFIED)
+      echo "web1_recovery_classify: VERDICT=HOLD phase=${ph} command_index=${idx} class=${cls} route=${route} dispatch_terminated=${term} always_readonly=true"
+      return 1
+      ;;
+    *)
+      reason="${result#*|}"
+      echo "web1_recovery_classify: VERDICT=HOLD_UNKNOWN reason=${reason:-unknown} dispatch_terminated=true"
+      return 1
+      ;;
+  esac
 }

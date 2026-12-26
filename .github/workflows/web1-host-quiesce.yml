@@ -12,10 +12,12 @@
 #     read-only permissions (contents: read, pull-requests: read, actions: read), ZERO secrets.*,
 #     ZERO Terraform, ZERO SSH dials/TOFU, and its own per-run concurrency group. It independently
 #     re-grades the manifest, checks refs/heads/main + run_attempt == 1 + verbatim
-#     confirm_manifest_sha256, queries read-only GitHub API (per_page=100) across
-#     web-platform-release.yml (push, workflow_run, workflow_dispatch) and
-#     apply-web-platform-infra.yml, runs web1_quiesce_verify_live_freeze_containment and
-#     web1_quiesce_grade_q4_bundle, and shreds all scratch files in if: always().
+#     confirm_manifest_sha256, queries read-only GitHub API (per_page=100, unfiltered across
+#     all trigger events plus explicit active-status checks) for web-platform-release.yml and
+#     apply-web-platform-infra.yml, strictly combines payloads with total_count truncation checks
+#     (zero // [] coercion), runs web1_quiesce_grade_q4_bundle once with live runs, exposes job
+#     outputs (verdict, reason, manifest_sha256, run_id), emits one final VERDICT= line, and
+#     shreds all scratch files in if: always().
 #   - Live guest-shutdown actuation remains HOLD until AC2 exact-tuple proof and separate
 #     production authorization.
 
@@ -169,6 +171,11 @@ jobs:
       contents: read
       pull-requests: read
       actions: read
+    outputs:
+      verdict: ${{ steps.cleanup_and_verdict.outputs.verdict }}
+      reason: ${{ steps.cleanup_and_verdict.outputs.reason }}
+      manifest_sha256: ${{ steps.verify_manifest.outputs.manifest_sha256 }}
+      run_id: ${{ steps.cleanup_and_verdict.outputs.run_id }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
@@ -198,26 +205,28 @@ jobs:
           chmod 700 "$work"
           echo "work_dir=${work}" >> "$GITHUB_OUTPUT"
 
+          fail_manifest() {
+            local why="$1"
+            echo "hold_reason=${why}" >> "$GITHUB_OUTPUT"
+            echo "::error::verify_manifest HOLD reason=${why}"
+            exit 1
+          }
+
           clean_reason="$(printf '%s' "$REASON" | tr -d '\r\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
           if [[ -z "$clean_reason" ]]; then
-            echo "::error::reason input must be non-blank"
-            exit 1
+            fail_manifest "blank_reason"
           fi
           if [[ "$GITHUB_REF_NAME_FULL" != "refs/heads/main" ]]; then
-            echo "::error::verify requires refs/heads/main (got ${GITHUB_REF_NAME_FULL})"
-            exit 1
+            fail_manifest "non_main_ref"
           fi
           if [[ "$RUN_ATTEMPT" != "1" ]]; then
-            echo "::error::verify refuses reruns (run_attempt=${RUN_ATTEMPT}; fresh attempt-1 manifest required)"
-            exit 1
+            fail_manifest "rerun_attempt_refused"
           fi
           if [[ "$PREVIEW_VERDICT" != "PASS" || "$PREVIEW_RUN_ID" != "$RUN_ID" ]]; then
-            echo "::error::preview verdict/run_id mismatch"
-            exit 1
+            fail_manifest "preview_verdict_or_run_id_mismatch"
           fi
           if [[ ! "$CONFIRM_MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ || "$CONFIRM_MANIFEST_SHA256" != "$PREVIEW_MANIFEST_SHA256" ]]; then
-            echo "::error::confirm_manifest_sha256 does not match preview command_manifest_sha256"
-            exit 1
+            fail_manifest "confirm_manifest_sha256_mismatch"
           fi
 
           printf '%s' "$MANIFEST_JSON" > "$work/manifest.json"
@@ -225,13 +234,15 @@ jobs:
           printf '%s' "$QUIESCE_EVIDENCE_JSON" > "$work/evidence.json"
           wf_sha="$(sha256sum .github/workflows/web1-host-quiesce.yml | awk '{print $1}')"
 
-          python3 -I scripts/lib/command-manifest.py grade "$work/manifest.json" \
+          if ! python3 -I scripts/lib/command-manifest.py grade "$work/manifest.json" \
             --expected-sha256 "$CONFIRM_MANIFEST_SHA256" \
             --phase Q4 \
             --expected-kind host_quiesce \
             --commit-sha "$COMMIT_SHA" \
             --workflow-sha256 "$wf_sha" \
-            --evidence-file "$work/evidence.json"
+            --evidence-file "$work/evidence.json"; then
+            fail_manifest "manifest_grade_failed"
+          fi
           echo "manifest_sha256=${CONFIRM_MANIFEST_SHA256}" >> "$GITHUB_OUTPUT"
 
       - name: Read-only GitHub API freeze containment & full Q4 bundle verification
@@ -245,27 +256,109 @@ jobs:
           set -euo pipefail
           umask 077
 
-          for EVENT_ARM in push workflow_run workflow_dispatch; do
-            if ! gh api "repos/${REPO}/actions/workflows/web-platform-release.yml/runs?event=${EVENT_ARM}&per_page=100" > "${WORK_DIR}/rel_${EVENT_ARM}_runs.json" 2>/dev/null; then
-              echo "::error::read-only GitHub API query failed for web-platform-release.yml ${EVENT_ARM} runs"
-              exit 1
-            fi
-          done
-          if ! gh api "repos/${REPO}/actions/workflows/apply-web-platform-infra.yml/runs?per_page=100" > "${WORK_DIR}/app_runs.json" 2>/dev/null; then
-            echo "::error::read-only GitHub API query failed for apply-web-platform-infra.yml runs"
+          fail_containment() {
+            local why="$1"
+            echo "hold_reason=${why}" >> "$GITHUB_OUTPUT"
+            echo "::error::verify_containment HOLD reason=${why}"
             exit 1
+          }
+
+          log_sanitized_err() {
+            local err_file="$1" label="$2"
+            local snippet=""
+            if [[ -s "$err_file" ]]; then
+              snippet="$(head -c 200 "$err_file" | tr '\r\n' '  ' | sed -E 's/(gh[pousr]_[A-Za-z0-9_]+|Bearer [^ ]+)/[REDACTED]/g')"
+            fi
+            echo "::error::read-only GitHub API query failed for ${label}: ${snippet:-no_stderr}"
+          }
+
+          if ! gh api "repos/${REPO}/actions/workflows/web-platform-release.yml/runs?per_page=100" > "${WORK_DIR}/rel_all_runs.json" 2>"${WORK_DIR}/gh_api.err"; then
+            log_sanitized_err "${WORK_DIR}/gh_api.err" "web-platform-release.yml"
+            fail_containment "gh_api_release_failed"
           fi
-          jq -s '[(.[0].workflow_runs // [])[], (.[1].workflow_runs // [])[], (.[2].workflow_runs // [])[], (.[3].workflow_runs // [])[]]' \
-            "${WORK_DIR}/rel_push_runs.json" "${WORK_DIR}/rel_workflow_run_runs.json" "${WORK_DIR}/rel_workflow_dispatch_runs.json" "${WORK_DIR}/app_runs.json" \
-            > "${WORK_DIR}/combined_runs.json"
+          if ! gh api "repos/${REPO}/actions/workflows/apply-web-platform-infra.yml/runs?per_page=100" > "${WORK_DIR}/app_all_runs.json" 2>"${WORK_DIR}/gh_api.err"; then
+            log_sanitized_err "${WORK_DIR}/gh_api.err" "apply-web-platform-infra.yml"
+            fail_containment "gh_api_apply_failed"
+          fi
+
+          for WF_NAME in web-platform-release.yml apply-web-platform-infra.yml; do
+            for ST in in_progress queued waiting; do
+              if ! gh api "repos/${REPO}/actions/workflows/${WF_NAME}/runs?status=${ST}&per_page=100" > "${WORK_DIR}/active_${WF_NAME}_${ST}.json" 2>"${WORK_DIR}/gh_api.err"; then
+                log_sanitized_err "${WORK_DIR}/gh_api.err" "${WF_NAME} status=${ST}"
+                fail_containment "gh_api_active_status_failed"
+              fi
+            done
+          done
+
+          if ! python3 -I - "${WORK_DIR}" <<'PY'
+          import json
+          import os
+          import sys
+
+          work = sys.argv[1]
+
+          def no_dup_pairs(pairs):
+              d = {}
+              for k, v in pairs:
+                  if k in d:
+                      raise ValueError("duplicate_key")
+                  d[k] = v
+              return d
+
+          def reject_const(_c):
+              raise ValueError("nonfinite_number")
+
+          def strict_load(path):
+              raw = open(path, "rb").read()
+              if raw.startswith(b"\xef\xbb\xbf"):
+                  raise ValueError("bom")
+              return json.loads(raw.decode("utf-8", errors="strict"), object_pairs_hook=no_dup_pairs, parse_constant=reject_const)
+
+          specs = [
+              ("web-platform-release.yml:all", "rel_all_runs.json", False),
+              ("apply-web-platform-infra.yml:all", "app_all_runs.json", False),
+          ]
+          for wf in ("web-platform-release.yml", "apply-web-platform-infra.yml"):
+              for st in ("in_progress", "queued", "waiting"):
+                  specs.append((f"{wf}:status={st}", f"active_{wf}_{st}.json", True))
+
+          sources = []
+          for name, fname, active_only in specs:
+              obj = strict_load(os.path.join(work, fname))
+              if type(obj) is not dict or type(obj.get("workflow_runs")) is not list or type(obj.get("total_count")) is not int:
+                  print(f"invalid GitHub API payload for {name}", file=sys.stderr)
+                  sys.exit(1)
+              sources.append({
+                  "name": name,
+                  "total_count": obj["total_count"],
+                  "active_only": active_only,
+                  "workflow_runs": obj["workflow_runs"],
+              })
+
+          with open(os.path.join(work, "combined_runs.json"), "w", encoding="utf-8") as fh:
+              json.dump({"sources": sources}, fh)
+          PY
+          then
+            fail_containment "api_payload_combine_failed"
+          fi
 
           # shellcheck source=tests/scripts/lib/web1-quiesce-gate.sh
           source tests/scripts/lib/web1-quiesce-gate.sh
-          freeze_start="$(jq -r '.q1.verified_at' "${WORK_DIR}/evidence.json")"
-          web1_quiesce_verify_live_freeze_containment "${WORK_DIR}/combined_runs.json" "$freeze_start" >/dev/null
-          web1_quiesce_grade_q4_bundle "${WORK_DIR}/evidence.json" "${WORK_DIR}/b2.json" "${WORK_DIR}/combined_runs.json"
-
-          echo "verdict=VERIFIED" >> "$GITHUB_OUTPUT"
+          bundle_out=""
+          if ! bundle_out="$(web1_quiesce_grade_q4_bundle "${WORK_DIR}/evidence.json" "${WORK_DIR}/b2.json" "${WORK_DIR}/combined_runs.json" 2>"${WORK_DIR}/bundle_grade.err")"; then
+            grade_reason=""
+            if [[ -s "${WORK_DIR}/bundle_grade.err" ]]; then
+              cat "${WORK_DIR}/bundle_grade.err" >&2
+              grade_reason="$(sed -n 's/.*reason=\([A-Za-z0-9_.-]*\).*/\1/p' "${WORK_DIR}/bundle_grade.err" | head -n 1)"
+            fi
+            fail_containment "${grade_reason:-q4_bundle_or_containment_failed}"
+          fi
+          bundle_id="$(printf '%s\n' "$bundle_out" | sed -n 's/.*bundle_id=\([^ ]*\).*/\1/p' | head -n 1)"
+          echo "GATE_STATUS=ELIGIBLE_FOR_F_GATE bundle_id=${bundle_id:-none}"
+          {
+            echo "verdict=VERIFIED"
+            echo "bundle_id=${bundle_id:-none}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Shred scratch files and emit final VERDICT
         id: cleanup_and_verdict
@@ -273,8 +366,11 @@ jobs:
         env:
           WORK_DIR: ${{ steps.verify_manifest.outputs.work_dir }}
           MANIFEST_SHA: ${{ steps.verify_manifest.outputs.manifest_sha256 }}
+          MANIFEST_HOLD_REASON: ${{ steps.verify_manifest.outputs.hold_reason }}
           CONTAINMENT_OUTCOME: ${{ steps.verify_containment.outcome }}
           CONTAINMENT_VERDICT: ${{ steps.verify_containment.outputs.verdict }}
+          CONTAINMENT_HOLD_REASON: ${{ steps.verify_containment.outputs.hold_reason }}
+          BUNDLE_ID: ${{ steps.verify_containment.outputs.bundle_id }}
           REASON: ${{ inputs.reason }}
           RUN_ID: ${{ github.run_id }}
         run: |
@@ -285,14 +381,26 @@ jobs:
             rm -rf -- "${WORK_DIR}"
           fi
           final="HOLD"
+          final_reason="${MANIFEST_HOLD_REASON:-${CONTAINMENT_HOLD_REASON:-step_failed}}"
           if [[ "$CONTAINMENT_OUTCOME" == "success" && "$CONTAINMENT_VERDICT" == "VERIFIED" ]]; then
             final="VERIFIED"
+            final_reason="verified"
           fi
           clean_reason="$(printf '%s' "${REASON:-}" | tr -d '\r\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
-          echo "VERDICT=${final} mode=verify phase=Q4 run_id=${RUN_ID} command_manifest_sha256=${MANIFEST_SHA:-none}"
+          {
+            echo "verdict=${final}"
+            echo "reason=${final_reason}"
+            echo "run_id=${RUN_ID}"
+          } >> "$GITHUB_OUTPUT"
+          if [[ "$final" == "VERIFIED" ]]; then
+            echo "VERDICT=VERIFIED mode=verify phase=Q4 run_id=${RUN_ID} command_manifest_sha256=${MANIFEST_SHA:-none} bundle_id=${BUNDLE_ID:-none}"
+          else
+            echo "VERDICT=HOLD mode=verify phase=Q4 reason=${final_reason} run_id=${RUN_ID} command_manifest_sha256=${MANIFEST_SHA:-none}"
+          fi
           {
             echo "## Web-1 Host Quiescence — Verify ${final} (\`Q4\`)"
             echo "- \`run_id\`: \`${RUN_ID}\`"
             echo "- \`command_manifest_sha256\`: \`${MANIFEST_SHA:-none}\`"
-            echo "- \`reason\`: ${clean_reason:-none}"
+            echo "- \`hold_reason\`: \`${final_reason}\`"
+            echo "- \`operator_reason\`: ${clean_reason:-none}"
           } >> "$GITHUB_STEP_SUMMARY"

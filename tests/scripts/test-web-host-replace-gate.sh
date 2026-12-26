@@ -965,6 +965,23 @@ SYN_PG_ID='400000001'
 SYN_OTHER_PG_ID='400000002'
 SYN_B2_SHA='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 SYN_Q4_SHA='bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+SYN_F_SHA='cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc'
+
+IFS=$'\t' read -r TS_OLD TS_START TS_COL TS_EXPIRED TS_FUTURE TS_VALID TS_TTL25H < <(python3 -I - <<'PY'
+import datetime
+now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+fmt = lambda dt: dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+print("\t".join([
+    fmt(now - datetime.timedelta(hours=2)),
+    fmt(now - datetime.timedelta(minutes=2)),
+    fmt(now - datetime.timedelta(minutes=1)),
+    fmt(now - datetime.timedelta(seconds=30)),
+    fmt(now + datetime.timedelta(minutes=10)),
+    fmt(now + datetime.timedelta(hours=1)),
+    fmt(now + datetime.timedelta(hours=25)),
+]))
+PY
+)
 
 write_syn_json() {
   local f="$1" body="$2"
@@ -981,6 +998,32 @@ check_optin() {
     pass "$name"
   else
     fail "$name (want rc=$want_rc containing '$needle')" "$rc" "$out"
+  fi
+}
+
+check_optin_sete() {
+  local name="$1" want_rc="$2" needle="$3" fn="$4"; shift 4
+  local out rc args_q="" a
+  cases=$((cases + 1))
+  for a in "$@"; do args_q+=" $(printf '%q' "$a")"; done
+  out="$(bash -c "set -euo pipefail; source $(printf '%q' "$GATE"); ${fn}${args_q}" 2>&1)"; rc=$?
+  if [[ "$rc" -eq "$want_rc" && "$out" == *"$needle"* ]]; then
+    pass "$name"
+  else
+    fail "$name (want rc=$want_rc containing '$needle')" "$rc" "$out"
+  fi
+}
+
+check_optin_xtrace() {
+  local name="$1" fn="$2"; shift 2
+  local out rc args_q="" a
+  cases=$((cases + 1))
+  for a in "$@"; do args_q+=" $(printf '%q' "$a")"; done
+  out="$(bash -c "source $(printf '%q' "$GATE"); set -x; ${fn}${args_q}" 2>&1)"; rc=$?
+  if [[ "$rc" -eq 78 && "$out" == *"xtrace"* ]]; then
+    pass "$name"
+  else
+    fail "$name (want rc=78 containing 'xtrace')" "$rc" "$out"
   fi
 }
 
@@ -1014,19 +1057,41 @@ mk_q4_exit() {
   local f="$1" overrides="${2:-}"
   [[ -n "$overrides" ]] || overrides='{}'
   assert_fixture_dir "$f"
-  jq -cn --arg vol "$SYN_VOL_ID" --arg b2 "$SYN_B2_SHA" --arg q4 "$SYN_Q4_SHA" --argjson ov "$overrides" '
+  jq -cn \
+    --arg host "$W1_SYN" \
+    --arg vol "$SYN_VOL_ID" \
+    --arg old "$SYN_OLD_SID" \
+    --arg b2 "$SYN_B2_SHA" \
+    --arg q4 "$SYN_Q4_SHA" \
+    --arg t_start "$TS_START" \
+    --arg t_off "$TS_COL" \
+    --arg t_val "$TS_VALID" \
+    --argjson ov "$overrides" '
     {
-      stage: "q4_exit",
-      phase: "Q4",
+      expected_host: $host,
+      bundle_id: "q4-exit-bundle-001",
       bundle_sha256: $q4,
+      b2_bundle_id: "b2-boundary-001",
       b2_bundle_sha256: $b2,
-      provider_status: "off",
-      acpi_only: false,
+      started_at: $t_start,
+      actual_off_at: $t_off,
+      valid_until: $t_val,
+      offhost_positive_controls_passed: true,
+      active_writers: 0,
+      containers_stopped: true,
+      sync_completed: true,
+      unmount_completed: true,
+      cryptclose_completed: true,
+      mapper_path: "/dev/mapper/workspaces",
       mountpoint_active: false,
       mapper_active: false,
+      provider_status: "off",
+      acpi_only: false,
+      bounded_poll_only: false,
       volume_delete_protection: true,
-      active_writers: 0,
-      volume_id: ($vol | tonumber)
+      direct_argv_used: false,
+      volume_id: ($vol | tonumber),
+      old_server_id: ($old | tonumber)
     } + $ov' > "$f"
 }
 
@@ -1053,8 +1118,11 @@ mk_phase_f_plan() {
 
 mk_q4_exit "$TMP/q4-exit-ok.json"
 mk_phase_f_plan "$TMP/phase-f-ok.json"
-check_optin "Phase F: happy singleton LUKS attachment delete with valid Q4-exit => PASS" \
+check_optin "Phase F: happy singleton LUKS attachment delete with canonical Q4-exit => PASS" \
   0 "PASS" web1_replace_gate_phase_f "$TMP/phase-f-ok.json" "$TMP/q4-exit-ok.json" "$SYN_VOL_ID"
+
+check_optin_xtrace "Phase F: xtrace enabled => ABORT rc 78" \
+  web1_replace_gate_phase_f "$TMP/phase-f-ok.json" "$TMP/q4-exit-ok.json" "$SYN_VOL_ID"
 
 # No-op / read entries alongside the single delete must PASS.
 mk_phase_f_plan "$TMP/phase-f-noop.json" '["delete"]' "$SYN_VOL_ID" "$(jq -cn --arg w1 "$W1_SYN" '[
@@ -1065,36 +1133,96 @@ mk_phase_f_plan "$TMP/phase-f-noop.json" '["delete"]' "$SYN_VOL_ID" "$(jq -cn --
 check_optin "Phase F: no-op and read dependencies alongside delete => PASS" \
   0 "PASS" web1_replace_gate_phase_f "$TMP/phase-f-noop.json" "$TMP/q4-exit-ok.json" "$SYN_VOL_ID"
 
-# Q4-exit evidence refusals (including B2-only evidence refusal).
+# Q4-exit evidence refusals (canonical schema + freshness + B2-only + strict JSON).
 mk_q4_exit "$TMP/q4-exit-b2only.json" '{"stage":"B2","boundary":"B2","b2_only":true}'
 check_optin "Phase F: B2-only evidence refused => ABORT" \
   1 "Q4-exit" web1_replace_gate_phase_f "$TMP/phase-f-ok.json" "$TMP/q4-exit-b2only.json" "$SYN_VOL_ID"
 
 mk_q4_exit "$TMP/q4-exit-same-sha.json" "{\"bundle_sha256\":\"${SYN_B2_SHA}\"}"
 check_optin "Phase F: Q4-exit reusing B2 bundle_sha256 => ABORT" \
-  1 "Q4-exit" web1_replace_gate_phase_f "$TMP/phase-f-ok.json" "$TMP/q4-exit-same-sha.json" "$SYN_VOL_ID"
+  1 "b2-bundle-reused" web1_replace_gate_phase_f "$TMP/phase-f-ok.json" "$TMP/q4-exit-same-sha.json" "$SYN_VOL_ID"
+
+mk_q4_exit "$TMP/q4-exit-same-bid.json" '{"bundle_id":"b2-boundary-001"}'
+check_optin "Phase F: Q4-exit reusing B2 bundle_id => ABORT" \
+  1 "b2-bundle-id-reused" web1_replace_gate_phase_f "$TMP/phase-f-ok.json" "$TMP/q4-exit-same-bid.json" "$SYN_VOL_ID"
 
 mk_q4_exit "$TMP/q4-exit-running.json" '{"provider_status":"running"}'
 check_optin "Phase F: provider_status != off => ABORT" \
-  1 "Q4-exit" web1_replace_gate_phase_f "$TMP/phase-f-ok.json" "$TMP/q4-exit-running.json" "$SYN_VOL_ID"
+  1 "provider-not-off" web1_replace_gate_phase_f "$TMP/phase-f-ok.json" "$TMP/q4-exit-running.json" "$SYN_VOL_ID"
 
 mk_q4_exit "$TMP/q4-exit-acpi.json" '{"acpi_only":true}'
 check_optin "Phase F: acpi_only=true refused => ABORT" \
-  1 "Q4-exit" web1_replace_gate_phase_f "$TMP/phase-f-ok.json" "$TMP/q4-exit-acpi.json" "$SYN_VOL_ID"
+  1 "acpi-only-refused" web1_replace_gate_phase_f "$TMP/phase-f-ok.json" "$TMP/q4-exit-acpi.json" "$SYN_VOL_ID"
+
+mk_q4_exit "$TMP/q4-exit-poll.json" '{"bounded_poll_only":true}'
+check_optin "Phase F: bounded_poll_only=true refused => ABORT" \
+  1 "bounded-poll-only-refused" web1_replace_gate_phase_f "$TMP/phase-f-ok.json" "$TMP/q4-exit-poll.json" "$SYN_VOL_ID"
+
+mk_q4_exit "$TMP/q4-exit-offhost.json" '{"offhost_positive_controls_passed":false}'
+check_optin "Phase F: offhost_positive_controls_passed=false refused => ABORT" \
+  1 "offhost-controls-failed" web1_replace_gate_phase_f "$TMP/phase-f-ok.json" "$TMP/q4-exit-offhost.json" "$SYN_VOL_ID"
+
+mk_q4_exit "$TMP/q4-exit-sync.json" '{"sync_completed":false}'
+check_optin "Phase F: sync_completed=false refused => ABORT" \
+  1 "sync-not-completed" web1_replace_gate_phase_f "$TMP/phase-f-ok.json" "$TMP/q4-exit-sync.json" "$SYN_VOL_ID"
+
+mk_q4_exit "$TMP/q4-exit-unmount.json" '{"unmount_completed":false}'
+check_optin "Phase F: unmount_completed=false refused => ABORT" \
+  1 "unmount-not-completed" web1_replace_gate_phase_f "$TMP/phase-f-ok.json" "$TMP/q4-exit-unmount.json" "$SYN_VOL_ID"
+
+mk_q4_exit "$TMP/q4-exit-cryptclose.json" '{"cryptclose_completed":false}'
+check_optin "Phase F: cryptclose_completed=false refused => ABORT" \
+  1 "cryptclose-not-completed" web1_replace_gate_phase_f "$TMP/phase-f-ok.json" "$TMP/q4-exit-cryptclose.json" "$SYN_VOL_ID"
+
+mk_q4_exit "$TMP/q4-exit-direct-argv.json" '{"direct_argv_used":true}'
+check_optin "Phase F: direct_argv_used=true refused => ABORT" \
+  1 "direct-argv-refused" web1_replace_gate_phase_f "$TMP/phase-f-ok.json" "$TMP/q4-exit-direct-argv.json" "$SYN_VOL_ID"
+
+mk_q4_exit "$TMP/q4-exit-wrong-host.json" "{\"expected_host\":\"${W2_SYN}\"}"
+check_optin "Phase F: wrong expected_host refused => ABORT" \
+  1 "wrong-host" web1_replace_gate_phase_f "$TMP/phase-f-ok.json" "$TMP/q4-exit-wrong-host.json" "$SYN_VOL_ID"
 
 mk_q4_exit "$TMP/q4-exit-mapper.json" '{"mapper_active":true}'
 check_optin "Phase F: mapper_active=true refused => ABORT" \
-  1 "Q4-exit" web1_replace_gate_phase_f "$TMP/phase-f-ok.json" "$TMP/q4-exit-mapper.json" "$SYN_VOL_ID"
+  1 "mapper-active" web1_replace_gate_phase_f "$TMP/phase-f-ok.json" "$TMP/q4-exit-mapper.json" "$SYN_VOL_ID"
 
 mk_q4_exit "$TMP/q4-exit-unprotected.json" '{"volume_delete_protection":false}'
 check_optin "Phase F: volume_delete_protection=false refused => ABORT" \
-  1 "Q4-exit" web1_replace_gate_phase_f "$TMP/phase-f-ok.json" "$TMP/q4-exit-unprotected.json" "$SYN_VOL_ID"
+  1 "volume-unprotected" web1_replace_gate_phase_f "$TMP/phase-f-ok.json" "$TMP/q4-exit-unprotected.json" "$SYN_VOL_ID"
 
 mk_q4_exit "$TMP/q4-exit-writers.json" '{"active_writers":1}'
 check_optin "Phase F: active_writers=1 refused => ABORT" \
-  1 "Q4-exit" web1_replace_gate_phase_f "$TMP/phase-f-ok.json" "$TMP/q4-exit-writers.json" "$SYN_VOL_ID"
+  1 "active-writers-nonzero" web1_replace_gate_phase_f "$TMP/phase-f-ok.json" "$TMP/q4-exit-writers.json" "$SYN_VOL_ID"
 
-# Phase F plan refusals.
+mk_q4_exit "$TMP/q4-exit-expired.json" "{\"started_at\":\"${TS_OLD}\",\"actual_off_at\":\"${TS_OLD}\",\"valid_until\":\"${TS_EXPIRED}\"}"
+check_optin "Phase F: expired Q4-exit evidence refused => ABORT" \
+  1 "evidence-expired" web1_replace_gate_phase_f "$TMP/phase-f-ok.json" "$TMP/q4-exit-expired.json" "$SYN_VOL_ID"
+
+mk_q4_exit "$TMP/q4-exit-future.json" "{\"actual_off_at\":\"${TS_FUTURE}\"}"
+check_optin "Phase F: future-dated actual_off_at (> +5m) refused => ABORT" \
+  1 "actual-off-in-future" web1_replace_gate_phase_f "$TMP/phase-f-ok.json" "$TMP/q4-exit-future.json" "$SYN_VOL_ID"
+
+mk_q4_exit "$TMP/q4-exit-ttl25h.json" "{\"valid_until\":\"${TS_TTL25H}\"}"
+check_optin "Phase F: Q4-exit TTL > 24h refused => ABORT" \
+  1 "ttl-exceeds-24h" web1_replace_gate_phase_f "$TMP/phase-f-ok.json" "$TMP/q4-exit-ttl25h.json" "$SYN_VOL_ID"
+
+mk_q4_exit "$TMP/q4-exit-wrong-oldsid.json" "{\"old_server_id\":${SYN_NEW_SID}}"
+check_optin "Phase F: attachment before.server_id mismatch vs Q4 old_server_id => ABORT" \
+  1 "before.server_id" web1_replace_gate_phase_f "$TMP/phase-f-ok.json" "$TMP/q4-exit-wrong-oldsid.json" "$SYN_VOL_ID"
+
+# Strict JSON & set -e safety on Phase F.
+write_syn_json "$TMP/q4-exit-dup.json" '{"provider_status":"running","provider_status":"off"}'
+check_optin "Phase F: duplicate keys in Q4-exit JSON refused => ABORT" \
+  1 "duplicate-key" web1_replace_gate_phase_f "$TMP/phase-f-ok.json" "$TMP/q4-exit-dup.json" "$SYN_VOL_ID"
+
+write_syn_json "$TMP/q4-exit-nan.json" '{"active_writers":NaN}'
+check_optin "Phase F: NaN in Q4-exit JSON refused => ABORT" \
+  1 "nonfinite-number" web1_replace_gate_phase_f "$TMP/phase-f-ok.json" "$TMP/q4-exit-nan.json" "$SYN_VOL_ID"
+
+check_optin_sete "Phase F: malformed Q4-exit JSON under set -euo pipefail emits clean ABORT rc=1" \
+  1 "ABORT" web1_replace_gate_phase_f "$TMP/phase-f-ok.json" "$TMP/garbage.json" "$SYN_VOL_ID"
+
+# Phase F plan refusals (including multi-doc, duplicate keys, NaN, and deposed/moved/importing markers).
 mk_phase_f_plan "$TMP/phase-f-forget.json" '["forget"]' "$SYN_VOL_ID"
 check_optin "Phase F: forget action refused => ABORT" \
   1 "forget" web1_replace_gate_phase_f "$TMP/phase-f-forget.json" "$TMP/q4-exit-ok.json" "$SYN_VOL_ID"
@@ -1106,6 +1234,24 @@ check_optin "Phase F: delete+create on attachment refused => ABORT" \
 mk_phase_f_plan "$TMP/phase-f-wrong-vol.json" '["delete"]' "$SYN_OTHER_VOL_ID"
 check_optin "Phase F: wrong before.volume_id refused => ABORT" \
   1 "volume_id" web1_replace_gate_phase_f "$TMP/phase-f-wrong-vol.json" "$TMP/q4-exit-ok.json" "$SYN_VOL_ID"
+
+cat "$TMP/phase-f-ok.json" "$TMP/phase-f-ok.json" > "$TMP/phase-f-multidoc.json"
+check_optin "Phase F: multi-document JSON stream refused => ABORT" \
+  1 "multi_doc" web1_replace_gate_phase_f "$TMP/phase-f-multidoc.json" "$TMP/q4-exit-ok.json" "$SYN_VOL_ID"
+
+write_syn_json "$TMP/phase-f-dup.json" '{"resource_changes":[],"resource_changes":[]}'
+check_optin "Phase F: duplicate keys in plan JSON refused => ABORT" \
+  1 "duplicate_key" web1_replace_gate_phase_f "$TMP/phase-f-dup.json" "$TMP/q4-exit-ok.json" "$SYN_VOL_ID"
+
+for _mk in \
+  'deposed|.resource_changes[0].deposed = "abc12345"' \
+  'previous_address|.resource_changes[0].previous_address = "hcloud_volume_attachment.old"' \
+  'importing|.resource_changes[0].change.importing = {"id":"123"}'; do
+  IFS='|' read -r _mlabel _mpatch <<<"$_mk"
+  jq -c "$_mpatch" "$TMP/phase-f-ok.json" > "$TMP/phase-f-marker-${_mlabel}.json"
+  check_optin "Phase F: forbidden ${_mlabel} plan marker refused => ABORT" \
+    1 "forbidden plan marker" web1_replace_gate_phase_f "$TMP/phase-f-marker-${_mlabel}.json" "$TMP/q4-exit-ok.json" "$SYN_VOL_ID"
+done
 
 for _f_extra in \
   "server|hcloud_server.web[\"${W1_SYN}\"]|hcloud_server|[\"delete\",\"create\"]" \
@@ -1131,7 +1277,14 @@ mk_f_unassigned() {
   local f="$1" overrides="${2:-}"
   [[ -n "$overrides" ]] || overrides='{}'
   assert_fixture_dir "$f"
-  jq -cn --arg vol "$SYN_VOL_ID" --arg old "$SYN_OLD_SID" --argjson ov "$overrides" '
+  jq -cn \
+    --arg vol "$SYN_VOL_ID" \
+    --arg old "$SYN_OLD_SID" \
+    --arg fsha "$SYN_F_SHA" \
+    --arg q4sha "$SYN_Q4_SHA" \
+    --arg t_col "$TS_COL" \
+    --arg t_val "$TS_VALID" \
+    --argjson ov "$overrides" '
     {
       readback_verified: true,
       volume_unassigned: true,
@@ -1139,7 +1292,12 @@ mk_f_unassigned() {
       old_server_off: true,
       volume_delete_protection: true,
       volume_id: ($vol | tonumber),
-      old_server_id: ($old | tonumber)
+      old_server_id: ($old | tonumber),
+      bundle_id: "f-unassigned-bundle-001",
+      bundle_sha256: $fsha,
+      q4_bundle_sha256: $q4sha,
+      collected_at: $t_col,
+      valid_until: $t_val
     } + $ov' > "$f"
 }
 
@@ -1160,7 +1318,7 @@ mk_phase_r_plan() {
           type: "hcloud_server",
           change: {
             actions: ["delete", "create"],
-            before: { id: ($old | tonumber), placement_group_id: ($pg | tonumber), keep_disk: true },
+            before: { id: ($old | tonumber), placement_group_id: ($pg | tonumber), keep_disk: true, shutdown_before_deletion: false },
             after: {
               placement_group_id: ($pg | tonumber),
               keep_disk: true,
@@ -1228,6 +1386,10 @@ check_optin "Phase R: happy 4-member replacement plan => PASS" \
   0 "PASS" web1_replace_gate_phase_r "$TMP/phase-r-ok.json" "$TMP/f-unassigned-ok.json" \
   "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
 
+check_optin_xtrace "Phase R: xtrace enabled => ABORT rc 78" \
+  web1_replace_gate_phase_r "$TMP/phase-r-ok.json" "$TMP/f-unassigned-ok.json" \
+  "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
 # Must-PASS Terraform 1.10 nested empty after_unknown skeleton + no-op dependencies.
 mk_phase_r_plan "$TMP/phase-r-tf110-skeleton.json" '
   .resource_changes[0].change.after_unknown = {
@@ -1245,7 +1407,7 @@ check_optin "Phase R: MUST-PASS Terraform 1.10 nested empty after_unknown skelet
   0 "PASS" web1_replace_gate_phase_r "$TMP/phase-r-tf110-skeleton.json" "$TMP/f-unassigned-ok.json" \
   "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
 
-# F-unassigned readback refusals.
+# F-unassigned readback refusals (state + freshness + bundle + strict JSON + set -e).
 mk_f_unassigned "$TMP/f-readback-fail.json" '{"readback_verified":false}'
 check_optin "Phase R: detach-succeeded / readback-failed refused => ABORT" \
   1 "F-unassigned" web1_replace_gate_phase_r "$TMP/phase-r-ok.json" "$TMP/f-readback-fail.json" \
@@ -1266,7 +1428,36 @@ check_optin "Phase R: volume_delete_protection=false refused => ABORT" \
   1 "F-unassigned" web1_replace_gate_phase_r "$TMP/phase-r-ok.json" "$TMP/f-unprotected.json" \
   "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
 
-# Phase R member & attribute refusals.
+mk_f_unassigned "$TMP/f-expired.json" "{\"collected_at\":\"${TS_OLD}\",\"valid_until\":\"${TS_EXPIRED}\"}"
+check_optin "Phase R: expired F-unassigned evidence refused => ABORT" \
+  1 "evidence-expired" web1_replace_gate_phase_r "$TMP/phase-r-ok.json" "$TMP/f-expired.json" \
+  "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
+mk_f_unassigned "$TMP/f-future.json" "{\"collected_at\":\"${TS_FUTURE}\"}"
+check_optin "Phase R: future collected_at in F-unassigned refused => ABORT" \
+  1 "collected-at-in-future" web1_replace_gate_phase_r "$TMP/phase-r-ok.json" "$TMP/f-future.json" \
+  "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
+mk_f_unassigned "$TMP/f-ttl25h.json" "{\"valid_until\":\"${TS_TTL25H}\"}"
+check_optin "Phase R: F-unassigned TTL > 24h refused => ABORT" \
+  1 "ttl-exceeds-24h" web1_replace_gate_phase_r "$TMP/phase-r-ok.json" "$TMP/f-ttl25h.json" \
+  "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
+mk_f_unassigned "$TMP/f-bad-sha.json" '{"bundle_sha256":"not-hex"}'
+check_optin "Phase R: invalid bundle_sha256 in F-unassigned refused => ABORT" \
+  1 "invalid-bundle-sha256" web1_replace_gate_phase_r "$TMP/phase-r-ok.json" "$TMP/f-bad-sha.json" \
+  "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
+mk_f_unassigned "$TMP/f-empty-bid.json" '{"bundle_id":""}'
+check_optin "Phase R: empty bundle_id in F-unassigned refused => ABORT" \
+  1 "invalid-bundle-id" web1_replace_gate_phase_r "$TMP/phase-r-ok.json" "$TMP/f-empty-bid.json" \
+  "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
+check_optin_sete "Phase R: malformed F-unassigned JSON under set -euo pipefail emits clean ABORT rc=1" \
+  1 "ABORT" web1_replace_gate_phase_r "$TMP/phase-r-ok.json" "$TMP/garbage.json" \
+  "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
+# Phase R member & attribute refusals (including SEC-01/PAT-1/CQA-05/DIG-04/UI-05/SEC-04).
 mk_phase_r_plan "$TMP/phase-r-wrong-old-id.json" ".resource_changes[0].change.before.id = ${SYN_NEW_SID}"
 check_optin "Phase R: wrong before.id on server => ABORT" \
   1 "before.id" web1_replace_gate_phase_r "$TMP/phase-r-wrong-old-id.json" "$TMP/f-unassigned-ok.json" \
@@ -1275,6 +1466,46 @@ check_optin "Phase R: wrong before.id on server => ABORT" \
 mk_phase_r_plan "$TMP/phase-r-shutdown.json" '.resource_changes[0].change.after.shutdown_before_deletion = true'
 check_optin "Phase R: shutdown_before_deletion=true refused => ABORT" \
   1 "shutdown_before_deletion" web1_replace_gate_phase_r "$TMP/phase-r-shutdown.json" "$TMP/f-unassigned-ok.json" \
+  "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
+mk_phase_r_plan "$TMP/phase-r-shutdown-str.json" '.resource_changes[0].change.after.shutdown_before_deletion = "true"'
+check_optin "Phase R: string shutdown_before_deletion=\"true\" refused (CQA-05) => ABORT" \
+  1 "shutdown_before_deletion" web1_replace_gate_phase_r "$TMP/phase-r-shutdown-str.json" "$TMP/f-unassigned-ok.json" \
+  "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
+mk_phase_r_plan "$TMP/phase-r-shutdown-num.json" '.resource_changes[0].change.after.shutdown_before_deletion = 1'
+check_optin "Phase R: numeric shutdown_before_deletion=1 refused (CQA-05) => ABORT" \
+  1 "shutdown_before_deletion" web1_replace_gate_phase_r "$TMP/phase-r-shutdown-num.json" "$TMP/f-unassigned-ok.json" \
+  "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
+mk_phase_r_plan "$TMP/phase-r-before-shutdown.json" '.resource_changes[0].change.before.shutdown_before_deletion = true'
+check_optin "Phase R: before.shutdown_before_deletion=true refused (DIG-04) => ABORT" \
+  1 "shutdown_before_deletion" web1_replace_gate_phase_r "$TMP/phase-r-before-shutdown.json" "$TMP/f-unassigned-ok.json" \
+  "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
+mk_phase_r_plan "$TMP/phase-r-after-unk-true.json" '.resource_changes[0].change.after_unknown = true'
+check_optin "Phase R: non-object truthy after_unknown=true fails closed (SEC-01/PAT-1) => ABORT" \
+  1 "ABORT" web1_replace_gate_phase_r "$TMP/phase-r-after-unk-true.json" "$TMP/f-unassigned-ok.json" \
+  "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
+mk_phase_r_plan "$TMP/phase-r-after-unk-null.json" '.resource_changes[0].change.after_unknown = null'
+check_optin "Phase R: null after_unknown fails closed (SEC-01) => ABORT" \
+  1 "ABORT" web1_replace_gate_phase_r "$TMP/phase-r-after-unk-null.json" "$TMP/f-unassigned-ok.json" \
+  "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
+mk_phase_r_plan "$TMP/phase-r-missing-srv-cfg.json" '.configuration.root_module.resources = [.configuration.root_module.resources[1]]'
+check_optin "Phase R: missing hcloud_server.web config block fails closed (DIG-04) => ABORT" \
+  1 "configuration block missing" web1_replace_gate_phase_r "$TMP/phase-r-missing-srv-cfg.json" "$TMP/f-unassigned-ok.json" \
+  "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
+mk_phase_r_plan "$TMP/phase-r-deposed.json" '.resource_changes[0].deposed = "deadbeef"'
+check_optin "Phase R: deposed plan marker refused (UI-05/SEC-06) => ABORT" \
+  1 "forbidden plan marker" web1_replace_gate_phase_r "$TMP/phase-r-deposed.json" "$TMP/f-unassigned-ok.json" \
+  "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
+mk_phase_r_plan "$TMP/phase-r-importing.json" '.resource_changes[1].change.importing = {"id":"1"}'
+check_optin "Phase R: importing plan marker refused (UI-05/SEC-06) => ABORT" \
+  1 "forbidden plan marker" web1_replace_gate_phase_r "$TMP/phase-r-importing.json" "$TMP/f-unassigned-ok.json" \
   "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
 
 mk_phase_r_plan "$TMP/phase-r-keepdisk.json" '.resource_changes[0].change.after.keep_disk = false'
@@ -1389,42 +1620,73 @@ mk_recovery_input() {
     } * $ov' > "$f"
 }
 
-# Verify all 12 recovery/failure rows classify deterministically with dispatch_terminated=true.
+# Actionable classified recovery arms exit 0 (VERDICT=CLASSIFIED); explicit HOLD arms exit 1 (VERDICT=HOLD).
 for _row in \
-  'R|absent|route=absent_create_recovery|{}' \
-  'R|tainted|route=tainted_replace_or_hold|{"fresh_live_state":{"web1_server_present":true}}' \
-  'F|f_detach_readback_failed|route=HOLD_READBACK_REQUIRED|{"fresh_live_state":{"readback_verified":false}}' \
-  'R|r_partial_failure|route=reconcile_live_state_before_retry|{}' \
-  'VERIFY|create_succeeded_verify_failed|route=hold_keep_web2_serving_diagnose_new_web1|{"fresh_live_state":{"web1_server_present":true}}' \
-  'R|attach_unknown_state|route=HOLD_VOLUME_STATE_UNKNOWN|{"fresh_live_state":{"volume_attachment_state":"unknown"}}' \
-  'MGMT_SSH|partial_mgmt_failover|route=reconcile_mgmt_routes_before_q|{}' \
-  'DEPLOY_FAILBACK|deploy_failback_failed|route=hold_keep_web2_deploy_route|{}' \
-  'FINAL_RELEASE|final_release_failed|route=hold_freeze_active_keep_b4|{}' \
-  'POST_RELEASE_VERIFY|b5_failed|route=hold_keep_frozen_do_not_unpause|{}' \
-  'UNPAUSE|partial_or_uncertain_unpause|route=hold_reverify_freeze_state|{}' \
-  'LISTENER_HANDOFF|duplicate_or_crash_or_timeout_or_lost_runner_or_stale_approval|route=hold_reconcile_fresh_attempt_1|{}'; do
-  IFS='|' read -r _rph _rfc _rroute _rov <<<"$_row"
+  '0|CLASSIFIED|R|absent|route=absent_create_recovery|{}' \
+  '0|CLASSIFIED|R|tainted|route=tainted_replace_or_hold|{"fresh_live_state":{"web1_server_present":true}}' \
+  '1|HOLD|F|f_detach_readback_failed|route=HOLD_READBACK_REQUIRED|{"fresh_live_state":{"readback_verified":false}}' \
+  '0|CLASSIFIED|R|r_partial_failure|route=reconcile_live_state_before_retry|{}' \
+  '1|HOLD|VERIFY|create_succeeded_verify_failed|route=HOLD_KEEP_WEB2_SERVING_DIAGNOSE_NEW_WEB1|{"fresh_live_state":{"web1_server_present":true}}' \
+  '1|HOLD|R|attach_unknown_state|route=HOLD_VOLUME_STATE_UNKNOWN|{"fresh_live_state":{"volume_attachment_state":"unknown"}}' \
+  '0|CLASSIFIED|MGMT_SSH|partial_mgmt_failover|route=reconcile_mgmt_routes_before_q|{}' \
+  '1|HOLD|DEPLOY_FAILBACK|deploy_failback_failed|route=HOLD_KEEP_WEB2_DEPLOY_ROUTE|{}' \
+  '1|HOLD|FINAL_RELEASE|final_release_failed|route=HOLD_FREEZE_ACTIVE_KEEP_B4|{}' \
+  '1|HOLD|POST_RELEASE_VERIFY|b5_failed|route=HOLD_KEEP_FROZEN_DO_NOT_UNPAUSE|{}' \
+  '1|HOLD|UNPAUSE|partial_or_uncertain_unpause|route=HOLD_REVERIFY_FREEZE_STATE|{}' \
+  '1|HOLD|LISTENER_HANDOFF|duplicate_or_crash_or_timeout_or_lost_runner_or_stale_approval|route=HOLD_RECONCILE_FRESH_ATTEMPT_1|{}'; do
+  IFS='|' read -r _rrc _rverd _rph _rfc _rroute _rov <<<"$_row"
   mk_recovery_input "$TMP/rec-${_rfc}.json" "$_rph" "$_rfc" "$_rov"
-  check_optin "recovery classify row ${_rfc} (phase ${_rph}) => CLASSIFIED + dispatch_terminated=true" \
-    0 "${_rroute} dispatch_terminated=true" web1_recovery_classify "$TMP/rec-${_rfc}.json"
+  check_optin "recovery classify row ${_rfc} (phase ${_rph}) => VERDICT=${_rverd} rc=${_rrc} + dispatch_terminated=true" \
+    "$_rrc" "VERDICT=${_rverd} phase=${_rph} command_index=1 class=${_rfc} ${_rroute} dispatch_terminated=true" \
+    web1_recovery_classify "$TMP/rec-${_rfc}.json"
 done
 
-# Verify every single one of the 21 canonical phases is admitted by the enum.
+check_optin_xtrace "recovery classify: xtrace enabled => HOLD_UNKNOWN rc 78" \
+  web1_recovery_classify "$TMP/rec-absent.json"
+
+# Global volume_attachment_state == "unknown" MUST force HOLD_UNKNOWN (rc 1) even on tainted/r_partial_failure (DIG-05).
+mk_recovery_input "$TMP/rec-tainted-vol-unk.json" "R" "tainted" \
+  '{"fresh_live_state":{"web1_server_present":true,"volume_attachment_state":"unknown"}}'
+check_optin "recovery classify: volume_attachment_state=unknown overrides tainted => HOLD_UNKNOWN rc 1 (DIG-05)" \
+  1 "VERDICT=HOLD_UNKNOWN reason=volume_attachment_state_unknown" web1_recovery_classify "$TMP/rec-tainted-vol-unk.json"
+
+mk_recovery_input "$TMP/rec-rpartial-vol-unk.json" "R" "r_partial_failure" \
+  '{"fresh_live_state":{"volume_attachment_state":"unknown"}}'
+check_optin "recovery classify: volume_attachment_state=unknown overrides r_partial_failure => HOLD_UNKNOWN rc 1 (DIG-05)" \
+  1 "VERDICT=HOLD_UNKNOWN reason=volume_attachment_state_unknown" web1_recovery_classify "$TMP/rec-rpartial-vol-unk.json"
+
+mk_recovery_input "$TMP/rec-absent-phase-f.json" "F" "absent" '{}'
+check_optin "recovery classify: absent claimed in Phase F => HOLD_UNKNOWN rc 1 (DIG-05)" \
+  1 "phase_incompatible_with_absent" web1_recovery_classify "$TMP/rec-absent-phase-f.json"
+
+# Duplicate-key & non-finite & multi-doc strict JSON checks on recovery classifier (AN-5 / SEC-04).
+write_syn_json "$TMP/rec-dup-key.json" \
+  '{"phase":"R","command_index":1,"command_failed":true,"always_readonly_boundary":true,"always_mutated":true,"always_mutated":false,"last_success_marker":"Q4","failure_class":"absent","fresh_live_state":{"source":"live_api","inventory_complete":true,"epoch_correlated":true,"web1_server_present":false,"volume_attachment_state":"unassigned","volume_delete_protection":true,"mounts_active":0,"active_writers":0,"readback_verified":true}}'
+check_optin "recovery classify: duplicate JSON keys refused => HOLD_UNKNOWN (AN-5/SEC-04)" \
+  1 "reason=duplicate_key" web1_recovery_classify "$TMP/rec-dup-key.json"
+
+# Verify every single one of the 21 canonical phases is admitted by the enum (OK rc=0 + HOLD rc=1).
 _all_21_ok=1
 for _ph21 in \
   MGMT_SSH MGMT_DEPLOY MGMT_FALLBACK HOSTKEY_PREP \
   Q1 Q2 Q3 Q4 F R IDENTITY_ATTEST HOSTKEY_CAPTURE VERIFY \
   LB_REPOINT APEX_UPDATE RESTORE DEPLOY_FAILBACK FINAL_RELEASE \
   POST_RELEASE_VERIFY UNPAUSE LISTENER_HANDOFF; do
-  mk_recovery_input "$TMP/rec-ph21.json" "$_ph21" "duplicate_or_crash_or_timeout_or_lost_runner_or_stale_approval" '{}'
-  if ! web1_recovery_classify "$TMP/rec-ph21.json" >/dev/null 2>&1; then
+  mk_recovery_input "$TMP/rec-ph21-ok.json" "$_ph21" "none" '{"command_failed":false}'
+  if ! web1_recovery_classify "$TMP/rec-ph21-ok.json" >/dev/null 2>&1; then
+    _all_21_ok=0
+    break
+  fi
+  mk_recovery_input "$TMP/rec-ph21-hold.json" "$_ph21" "duplicate_or_crash_or_timeout_or_lost_runner_or_stale_approval" '{}'
+  _ph_out="$(web1_recovery_classify "$TMP/rec-ph21-hold.json" 2>&1)"; _ph_rc=$?
+  if [[ "$_ph_rc" -ne 1 || "$_ph_out" != *"VERDICT=HOLD phase=${_ph21} "* ]]; then
     _all_21_ok=0
     break
   fi
 done
 cases=$((cases + 1))
 if [[ "$_all_21_ok" -eq 1 ]]; then
-  pass "recovery classify accepts all 21 canonical phases (MGMT_SSH..LISTENER_HANDOFF)"
+  pass "recovery classify accepts all 21 canonical phases (MGMT_SSH..LISTENER_HANDOFF) for OK rc=0 and HOLD rc=1"
 else
   fail "recovery classify rejected a canonical phase (${_ph21})" "1" ""
 fi
@@ -1459,9 +1721,10 @@ check_optin "recovery classify: failed command without dispatch termination refu
   1 "HOLD_UNKNOWN" web1_recovery_classify "$TMP/rec-not-terminated.json"
 
 # ── Scratch-copy cmp -s mutation controls for the 3 new opt-in functions ─────────
-mutate_optin_sole "Phase F Q4-exit guard" \
-  's/if \[\[ "\$q4_verdict" != "ok" \]\]; then/if false; then/' \
-  web1_replace_gate_phase_f "$TMP/phase-f-ok.json" "$TMP/q4-exit-b2only.json" "$SYN_VOL_ID"
+mk_q4_exit "$TMP/q4-exit-b2flag.json" '{"b2_only":true}'
+mutate_optin_sole "Phase F Q4-exit B2-only guard" \
+  's/if q4.get("b2_only") is True or q4.get("boundary") == "B2":/if False:/' \
+  web1_replace_gate_phase_f "$TMP/phase-f-ok.json" "$TMP/q4-exit-b2flag.json" "$SYN_VOL_ID"
 
 mutate_optin_sole "Phase F volume_id match guard" \
   's/if \[\[ "\$f_attach_vol_ok" -ne 1 \]\]; then/if false; then/' \
@@ -1471,9 +1734,23 @@ mutate_optin_sole "Phase F out-of-scope guard" \
   's/if \[\[ "\$f_oos" -ne 0 \]\]; then/if false; then/' \
   web1_replace_gate_phase_f "$TMP/phase-f-extra-dns.json" "$TMP/q4-exit-ok.json" "$SYN_VOL_ID"
 
+mutate_optin_sole "Phase F plan marker guard" \
+  's/if val is not None and val is not False:/if False:/' \
+  web1_replace_gate_phase_f "$TMP/phase-f-marker-deposed.json" "$TMP/q4-exit-ok.json" "$SYN_VOL_ID"
+
 mutate_optin_sole "Phase R F-unassigned readback guard" \
   's/if \[\[ "\$f_verdict" != "ok" \]\]; then/if false; then/' \
   web1_replace_gate_phase_r "$TMP/phase-r-ok.json" "$TMP/f-readback-fail.json" \
+  "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
+mutate_optin_sole "Phase R missing hcloud_server.web config block guard" \
+  's/if \[\[ "\$r_srv_cfg_present" -lt 1 \]\]; then/if false; then/' \
+  web1_replace_gate_phase_r "$TMP/phase-r-missing-srv-cfg.json" "$TMP/f-unassigned-ok.json" \
+  "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
+mutate_optin_sole "Phase R shutdown_before_deletion guard" \
+  's/if \[\[ "\$r_srv_shutdown_ok" -ne 1 \]\]; then/if false; then/' \
+  web1_replace_gate_phase_r "$TMP/phase-r-shutdown-str.json" "$TMP/f-unassigned-ok.json" \
   "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
 
 mutate_optin_sole "Phase R automount=false guard" \
@@ -1497,11 +1774,15 @@ mutate_optin_sole "Phase R out-of-scope guard" \
   "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
 
 mutate_optin_sole "recovery classify always-readonly guard" \
-  's|elif \.always_readonly_boundary != true or (\.always_mutated // false) == true then|elif false then|' \
+  's/if doc.get("always_readonly_boundary") is not True or doc.get("always_mutated") is True:/if False:/' \
   web1_recovery_classify "$TMP/rec-always-write.json"
 
+mutate_optin_sole "recovery classify global volume_attachment_state=unknown guard" \
+  's/if st.get("volume_attachment_state") == "unknown":/if False:/' \
+  web1_recovery_classify "$TMP/rec-tainted-vol-unk.json"
+
 mutate_optin_sole "recovery classify absent-contradiction guard" \
-  's|\$st\.web1_server_present != false or \$st\.volume_attachment_state != "unassigned" or \$st\.volume_delete_protection != true or \$st\.mounts_active != 0 or \$st\.active_writers != 0|false|' \
+  's/st.get("web1_server_present") is not False/False/' \
   web1_recovery_classify "$TMP/rec-contradict-absent.json"
 
 # ── ANTI-VACUITY FLOOR ────────────────────────────────────────────────────────────
@@ -1511,7 +1792,7 @@ mutate_optin_sole "recovery classify absent-contradiction guard" \
 # case recorded exactly one verdict — a neutered pass/fail breaks it) and a floor (deleting a
 # block of arms lowers `cases` and reddens the floor). A FLOOR, not equality: it is developer
 # incremented, and `-eq` trains people to bump it unread.
-CASES_FLOOR=195
+CASES_FLOOR=230
 _verdicts=$((passes + fails))
 if [[ "$cases" -ne "$_verdicts" ]]; then
   fails=$((fails + 1))

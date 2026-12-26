@@ -1397,7 +1397,8 @@ W1T_WEB2_IP='203.0.113.10'
 W1T_NEW_IP='192.0.2.10'
 W1T_DIR="$TMP/w1-transition"
 mkdir -p "$W1T_DIR"
-read -r W1T_TS_C W1T_TS_V < <(python3 -I -c 'import datetime; n=datetime.datetime.now(datetime.timezone.utc); print((n-datetime.timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ"), (n+datetime.timedelta(seconds=3600)).strftime("%Y-%m-%dT%H:%M:%SZ"))')
+W1T_TS_C="$(date -u -d '-1 minute' '+%Y-%m-%dT%H:%M:%SZ')"
+W1T_TS_V="$(date -u -d '+1 hour' '+%Y-%m-%dT%H:%M:%SZ')"
 
 _w1t_write_plan() { # <dir> <name> <w1_ip> <w1_weight> <w2_weight> [srv_w1_ip] [jq_filter]
   local dest="$1" fname="$2" o1_ip="$3" w1_w="$4" w2_w="$5"
@@ -1506,9 +1507,13 @@ _w1t_write_evidence() { # <dir> <name> <phase:Q3|LB_REPOINT|RESTORE> [jq_filter]
   printf '%s/%s\n' "$dest" "$fname"
 }
 
-w1t_row() { # <label> <phase> <plan> <ev> <want_rc> <needle>
+w1t_row() { # <label> <phase> <plan> <ev> <want_rc> <needle> [prior_json]
   local out rc=0
-  out="$(cf_lb_gate_web1_replacement_transition "$3" "$2" "$4" 2>&1)" || rc=$?
+  if [[ -n "${7:-}" ]]; then
+    out="$(cf_lb_gate_web1_replacement_transition "$3" "$2" "$4" "$7" 2>&1)" || rc=$?
+  else
+    out="$(cf_lb_gate_web1_replacement_transition "$3" "$2" "$4" 2>&1)" || rc=$?
+  fi
   if [[ "$rc" -eq "$5" && "$out" == *"$6"* ]]; then ok "web1-transition: $1" 0 0
   else echo "  rc=$rc out=$out"; ok "web1-transition: $1 (want rc $5 and '$6')" 1 0; fi
 }
@@ -1516,6 +1521,8 @@ w1t_row() { # <label> <phase> <plan> <ev> <want_rc> <needle>
 # Q3 positive & negative controls
 W1T_P_Q3="$(_w1t_write_plan "$W1T_DIR" p-q3.json "$W1T_OLD_IP" 0 1)"
 W1T_E_Q3="$(_w1t_write_evidence "$W1T_DIR" e-q3.json Q3)"
+must_fail w1t_row "self-test" Q3 "$W1T_P_Q3" "$W1T_E_Q3" 0 "no such message"
+must_fail w1t_row "self-test rc" Q3 "$W1T_P_Q3" "$W1T_E_Q3" 1 "gate[web1-replacement:Q3]:"
 w1t_row "Q3 valid pool-only weight flip {0,1} passes" Q3 "$W1T_P_Q3" "$W1T_E_Q3" 0 "gate[web1-replacement:Q3]:"
 W1T_P_Q3_READ="$(_w1t_write_plan "$W1T_DIR" p-q3-read.json "$W1T_OLD_IP" 0 1 "$W1T_OLD_IP" '.resource_changes += [{address:"data.cloudflare_zone.soleur",mode:"data",change:{actions:["read"]}}]')"
 w1t_row "Q3 tolerates deferred data read beside pool update" Q3 "$W1T_P_Q3_READ" "$W1T_E_Q3" 0 "gate[web1-replacement:Q3]:"
@@ -1564,10 +1571,63 @@ w1t_row "RESTORE refuses out-of-scope change" RESTORE "$(_w1t_write_plan "$W1T_D
 w1t_row "RESTORE refuses importing marker" RESTORE "$(_w1t_write_plan "$W1T_DIR" p-res-imp.json "$W1T_NEW_IP" 1 0 "$W1T_NEW_IP" '(.resource_changes[] | select(.address=="cloudflare_load_balancer_pool.web_1[0]")).change.importing={id:"x"}')" "$W1T_E_RES" 1 "state move"
 
 # Preamble, unknown phase, unreadable evidence controls
-w1t_row "missing plan hits plan_gate_assert_readable" Q3 "$W1T_DIR/absent.json" "$W1T_E_Q3" 1 "ABORT"
-w1t_row "unclassifiable actions hits plan_gate_assert_classifiable" Q3 "$TMP/m2.json" "$W1T_E_Q3" 1 "ABORT"
+w1t_row "missing plan hits plan_gate_assert_readable" Q3 "$W1T_DIR/absent.json" "$W1T_E_Q3" 1 "plan JSON not found"
+w1t_row "unclassifiable actions hits plan_gate_assert_classifiable" Q3 "$TMP/m2.json" "$W1T_E_Q3" 1 "unclassifiable plan entry"
 w1t_row "missing evidence refused" Q3 "$W1T_P_Q3" "$W1T_DIR/no-ev.json" 1 "evidence"
 w1t_row "unknown transition phase refused" BOGUS "$W1T_P_Q3" "$W1T_E_Q3" 1 "unsupported transition_phase"
+
+# Xtrace refusal (PAT-3 / ARCH-4)
+W1T_XT_OUT="$(bash -c 'set -x; source "$1"; cf_lb_gate_web1_replacement_transition "$2" Q3 "$3"' _ "$LIB" "$W1T_P_Q3" "$W1T_E_Q3" 2>&1)"; W1T_XT_RC=$?
+if [[ "$W1T_XT_RC" -eq 78 && "$W1T_XT_OUT" == *"xtrace"* ]]; then ok "web1-transition: set -x returns 78" 0 0
+else echo "  rc=$W1T_XT_RC out=$W1T_XT_OUT"; ok "web1-transition: set -x returns 78" 1 0; fi
+
+# Hardened JSON parser controls: duplicate keys, NaN/Infinity, BOM, multi-doc stream (SEC-04 / CQA-03)
+sed 's/"stale": false/"stale": true, "stale": false/' "$W1T_E_Q3" > "$W1T_DIR/e-q3-dup.json"
+w1t_row "rejects duplicate keys in evidence JSON" Q3 "$W1T_P_Q3" "$W1T_DIR/e-q3-dup.json" 1 "duplicate JSON key"
+sed 's/"enabled": true/"enabled": false, "enabled": true/' "$W1T_P_Q3" > "$W1T_DIR/p-q3-dup.json"
+w1t_row "rejects duplicate keys in plan JSON" Q3 "$W1T_DIR/p-q3-dup.json" "$W1T_E_Q3" 1 "duplicate JSON key"
+sed 's/"stale": false/"stale": NaN/' "$W1T_E_Q3" > "$W1T_DIR/e-q3-nan.json"
+w1t_row "rejects NaN in evidence JSON" Q3 "$W1T_P_Q3" "$W1T_DIR/e-q3-nan.json" 1 "non-finite"
+sed 's/"stale": false/"stale": Infinity/' "$W1T_E_Q3" > "$W1T_DIR/e-q3-inf.json"
+w1t_row "rejects Infinity in evidence JSON" Q3 "$W1T_P_Q3" "$W1T_DIR/e-q3-inf.json" 1 "non-finite"
+{ cat "$W1T_E_Q3"; printf '\n{"extra":true}\n'; } > "$W1T_DIR/e-q3-multidoc.json"
+w1t_row "rejects trailing multi-doc JSON stream in evidence" Q3 "$W1T_P_Q3" "$W1T_DIR/e-q3-multidoc.json" 1 "trailing data"
+{ cat "$W1T_P_Q3"; printf '\n{"resource_changes":[]}\n'; } > "$W1T_DIR/p-q3-multidoc.json"
+w1t_row "rejects trailing multi-doc JSON stream in plan" Q3 "$W1T_DIR/p-q3-multidoc.json" "$W1T_E_Q3" 1 "trailing data"
+{ printf '\xef\xbb\xbf'; cat "$W1T_E_Q3"; } > "$W1T_DIR/e-q3-bom.json"
+w1t_row "rejects UTF-8 BOM in evidence JSON" Q3 "$W1T_P_Q3" "$W1T_DIR/e-q3-bom.json" 1 "UTF-8 BOM"
+
+# after_unknown fail-closed & state-move/deposed/moved markers (SEC-01 / PAT-1 / CQA-09)
+W1T_P_Q3_AU_TRUE="$(_w1t_write_plan "$W1T_DIR" p-q3-au-true.json "$W1T_OLD_IP" 0 1 "$W1T_OLD_IP" '(.resource_changes[] | select(.address=="cloudflare_load_balancer_pool.web_1[0]")).change.after_unknown=true')"
+w1t_row "Q3 refuses non-object after_unknown=true on pool" Q3 "$W1T_P_Q3_AU_TRUE" "$W1T_E_Q3" 1 "non-object after_unknown"
+W1T_P_Q3_AU_ORIG="$(_w1t_write_plan "$W1T_DIR" p-q3-au-orig.json "$W1T_OLD_IP" 0 1 "$W1T_OLD_IP" '(.resource_changes[] | select(.address=="cloudflare_load_balancer_pool.web_1[0]")).change.after_unknown.origins[0].weight=true')"
+w1t_row "Q3 refuses unknown origins leaf in after_unknown" Q3 "$W1T_P_Q3_AU_ORIG" "$W1T_E_Q3" 1 "leaves origins unknown"
+w1t_row "Q3 refuses deposed marker on resource" Q3 "$(_w1t_write_plan "$W1T_DIR" p-q3-dep.json "$W1T_OLD_IP" 0 1 "$W1T_OLD_IP" '.resource_changes[0].deposed="abcd1234"')" "$W1T_E_Q3" 1 "state move"
+w1t_row "Q3 refuses previous_address marker on resource" Q3 "$(_w1t_write_plan "$W1T_DIR" p-q3-prev.json "$W1T_OLD_IP" 0 1 "$W1T_OLD_IP" '.resource_changes[0].previous_address="hcloud_server.old"')" "$W1T_E_Q3" 1 "state move"
+w1t_row "Q3 refuses moved marker on resource" Q3 "$(_w1t_write_plan "$W1T_DIR" p-q3-moved.json "$W1T_OLD_IP" 0 1 "$W1T_OLD_IP" '.resource_changes[0].moved=true')" "$W1T_E_Q3" 1 "state move"
+w1t_row "Q3 tolerates explicit null deposed/previous_address/importing markers" Q3 "$(_w1t_write_plan "$W1T_DIR" p-q3-nullm.json "$W1T_OLD_IP" 0 1 "$W1T_OLD_IP" '.resource_changes[0].deposed=null | .resource_changes[0].previous_address=null | .resource_changes[0].change.importing=null')" "$W1T_E_Q3" 0 "gate[web1-replacement:Q3]:"
+
+# Mandatory LB_REPOINT fallback fields (UI-04)
+W1T_E_REP_NO_FBT="$(_w1t_write_evidence "$W1T_DIR" e-rep-nofbt.json LB_REPOINT 'del(.fallback_target)')"
+w1t_row "LB_REPOINT refuses missing fallback_target" LB_REPOINT "$W1T_P_REP" "$W1T_E_REP_NO_FBT" 1 "fallback_target"
+W1T_E_REP_NO_FBIP="$(_w1t_write_evidence "$W1T_DIR" e-rep-nofbip.json LB_REPOINT 'del(.fallback_ipv4)')"
+w1t_row "LB_REPOINT refuses missing fallback_ipv4" LB_REPOINT "$W1T_P_REP" "$W1T_E_REP_NO_FBIP" 1 "fallback_ipv4"
+W1T_E_REP_NO_STALE="$(_w1t_write_evidence "$W1T_DIR" e-rep-nostale.json LB_REPOINT 'del(.fallback_uses_stale_apex)')"
+w1t_row "LB_REPOINT refuses missing fallback_uses_stale_apex" LB_REPOINT "$W1T_P_REP" "$W1T_E_REP_NO_STALE" 1 "fallback_uses_stale_apex"
+w1t_row "LB_REPOINT refuses null fallback_uses_stale_apex" LB_REPOINT "$W1T_P_REP" "$(_w1t_write_evidence "$W1T_DIR" e-rep-nullstale.json LB_REPOINT '.fallback_uses_stale_apex=null')" 1 "fallback_uses_stale_apex"
+
+# Freshness, bundle identity & prior-bundle non-reuse (SEC-02 / SEC-06 / UI-01)
+W1T_TS_FUT_C="$(date -u -d '+10 minutes' '+%Y-%m-%dT%H:%M:%SZ')"
+W1T_TS_FUT_V="$(date -u -d '+2 hours' '+%Y-%m-%dT%H:%M:%SZ')"
+W1T_TS_TTL25="$(date -u -d '+25 hours' '+%Y-%m-%dT%H:%M:%SZ')"
+w1t_row "Q3 rejects future collected_at (> now+5m)" Q3 "$W1T_P_Q3" "$(_w1t_write_evidence "$W1T_DIR" e-q3-fut.json Q3 ".collected_at=\"${W1T_TS_FUT_C}\" | .valid_until=\"${W1T_TS_FUT_V}\"")" 1 "stale"
+w1t_row "Q3 rejects TTL > 24h" Q3 "$W1T_P_Q3" "$(_w1t_write_evidence "$W1T_DIR" e-q3-ttl25.json Q3 ".valid_until=\"${W1T_TS_TTL25}\"")" 1 "stale"
+w1t_row "Q3 rejects empty bundle_id" Q3 "$W1T_P_Q3" "$(_w1t_write_evidence "$W1T_DIR" e-q3-nobid.json Q3 '.bundle_id="   "')" 1 "bundle_id"
+w1t_row "Q3 rejects trailing newline in bundle_sha256" Q3 "$W1T_P_Q3" "$(_w1t_write_evidence "$W1T_DIR" e-q3-nlsha.json Q3 '.bundle_sha256=(.bundle_sha256 + "\n")')" 1 "bundle_sha256"
+w1t_row "Q3 rejects inline prior_bundle_ids reuse" Q3 "$W1T_P_Q3" "$(_w1t_write_evidence "$W1T_DIR" e-q3-reid.json Q3 '.prior_bundle_ids=["b1-synth-001"]')" 1 "reuses a prior bundle_id"
+w1t_row "Q3 rejects inline prior_bundle_sha256s reuse" Q3 "$W1T_P_Q3" "$(_w1t_write_evidence "$W1T_DIR" e-q3-resha.json Q3 '.prior_bundle_sha256s=["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]')" 1 "reuses a prior bundle_sha256"
+w1t_row "LB_REPOINT rejects prior bundle file sha256/id reuse" LB_REPOINT "$W1T_P_REP" "$W1T_E_REP" 1 "reuses a prior bundle_id" "$W1T_E_REP"
+w1t_row "LB_REPOINT passes with distinct prior bundle file (Q3 B1)" LB_REPOINT "$W1T_P_REP" "$W1T_E_REP" 0 "gate[web1-replacement:LB_REPOINT]:" "$W1T_E_Q3"
 
 # cmp -s-verified scratch-copy mutation controls for cf_lb_gate_web1_replacement_transition
 w1t_mut_row() { # <label> <old> <new> <phase> <plan> <ev>
@@ -1608,9 +1668,19 @@ w1t_mut_row "out-of-scope-changes" \
   'if bad_changes:' \
   'if False and bad_changes:' \
   Q3 "$W1T_DIR/p-q3-apex.json" "$W1T_E_Q3"
+w1t_mut_row "pool-after-unknown-non-object" \
+  'if p_unk is not None and p_unk is not False:
+    if not isinstance(p_unk, dict):
+        abort(f"pool {pool_addr} carries non-object after_unknown ({type(p_unk).__name__})")' \
+  'if isinstance(p_unk, dict):' \
+  Q3 "$W1T_P_Q3_AU_TRUE" "$W1T_E_Q3"
+w1t_mut_row "lb-repoint-mandatory-fallback-stale-flag" \
+  'if ev.get("fallback_uses_stale_apex") is not False:' \
+  'if ev.get("fallback_uses_stale_apex") is True:' \
+  LB_REPOINT "$W1T_P_REP" "$W1T_E_REP_NO_STALE"
 
 # anti-vacuity floor: the suite must have exercised a real battery, not a stubbed one.
-if [[ "$checks" -lt 610 ]]; then  # 566 baseline + 45 web1-replacement-transition cases (Ref #14081)
+if [[ "$checks" -lt 635 ]]; then  # 566 baseline + 73 web1-replacement-transition cases (Ref #14081)
  echo "FAIL: anti-vacuity — only $checks assertions ran"; fail=1; fi
 
 if [[ $fail -eq 0 ]]; then echo "ALL TESTS PASSED ($checks assertions)"; else echo "FAILURES PRESENT"; exit 1; fi
