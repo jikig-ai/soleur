@@ -1153,7 +1153,9 @@ Built, not applied. The CTO rulings D1 to D15 are in the spec's `decision-challe
   `cloudflare_zero_trust_access_service_token.factory_runner[0]` and
   `doppler_secret.runner_worker_access_client_secret[0]`. It runs at the stages `access`, `host` and `tunnel_up`.
   `runner-plan-shape.sh` admits it only when `client_secret_version` rises, because removing the attributes plans the
-  same two rows. From #14327 on the Worker script joins the set, because its new binding reads the secret.
+  same two rows, and only when no other attribute of the two rows changes, because the change list shows addresses and
+  actions only. No other set may update the token: only this one checks the secret after its apply. From #14327 on the
+  Worker script joins the set, because its new binding reads the secret.
 - **No version attribute at A1.** `runner-access.tf` sets neither `client_secret_version` nor
   `previous_client_secret_expires_at`: the provider refuses one without the other, and a first token has no previous
   secret. The first bump adds both as literals. This departs from the text of #14450, which asked for a literal 1.
@@ -1161,19 +1163,15 @@ Built, not applied. The CTO rulings D1 to D15 are in the spec's `decision-challe
   local stand-in of both APIs): a bump makes `client_secret` unknown at plan time, so one plan holds both rows and one
   apply writes both.
 - **Success of the apply is no evidence.** If the API answers without the new secret, Terraform keeps the old one in the
-  state and in Doppler, reports success, and the next plan is clean. After the apply, `runner-apply.sh` therefore
-  compares the secret in the state with the one in the reviewed plan, prints `secret=changed`, `unchanged`, `absent` or
-  `unreadable`, and exits 1 for all but the first. It also refuses a token that is disabled or expired.
+  state and in Doppler, reports success, and the next plan is clean. `runner-apply.sh` therefore compares the state with
+  the reviewed plan after the apply, and also refuses a token that is disabled or expired.
 - **Rejected for now: a set that replaces the token.** A replacement changes the client id as well and has no overlap for
   the holders. Trigger: the rehearsal, or a later first clean apply, ends with `secret=unchanged` or `secret=absent`.
-- **Result file and apply checks.** Each `--apply` run writes its own lines to one new 0600 file in the tmpfs directory,
-  with `exit=<code>` as the last line. A closed output pipe does not stop an apply. The second plan of a set that mints
-  a token must hold the `factory_dispatch_mode` of the reviewed one. `-lock-timeout=5m` is set, but does nothing while
-  `main.tf` sets `use_lockfile = false`: this backend has no lock.
-- **Amends A10 (D10 Purge): a new attempt after an early acknowledgement.** An acknowledged purge that started before the
-  current erase no longer ends the instance. It purges again with its normal backoff until its deadline. An
-  acknowledged event for a receipt that the instance did not write carries `tenantIdHash`, the stored `attempts` and
-  `receipt: "earlier"`, and no counts.
+- **Result file and dispatch mode check (#14501).** Cutover runbook §3.0. `-lock-timeout=5m` is set, but does nothing
+  while `main.tf` sets `use_lockfile = false`: this backend has no lock.
+- **Amends A10 (D10 Purge): a new attempt after an early acknowledgement,** as the corrected sentence of the 2026-12-25
+  addendum says. An acknowledged event for a receipt that the instance did not write carries `tenantIdHash`, the stored
+  `attempts` and `receipt: "earlier"`, and no counts.
 
 **Known limits.** The rotation is unproven live until the rehearsal between A1 and A2 (cutover runbook §3.2). Not provable
 offline: the real answer to the update, whether a rotation moves `expires_at`, whether the API accepts a past expiry in

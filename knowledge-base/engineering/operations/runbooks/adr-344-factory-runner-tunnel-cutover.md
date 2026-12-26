@@ -270,7 +270,7 @@ later. Whether to split the attended session across merges or hold one session o
 | Heartbeat | heartbeat PR in `apps/web-platform/infra` (paused `betteruptime_heartbeat.factory_runner_stg` and its `plugins/soleur/lib/heartbeat-manifest.ts` row) | that root's own apply path | yes: a paused heartbeat pages nobody |
 | A1 | tfvars PR: `runner_stage = "access"`, `runner_enabled = true` | `runner_apply access`, then `create-betterstack-source.sh` (§3.2) | yes, once the alerts PR has merged |
 | Alerts | alerts PR: the two log alerts in `apps/web-platform/infra/betterstack-logs-alerts.tf` and `RUNNER_BS_TABLE` in `runner-observability-probe.sh` | that root's own apply path | yes |
-| Rehearsal | rehearsal PR (#14450): `client_secret_version = 2` and a past `previous_client_secret_expires_at` in `runner-access.tf` | `runner_apply token-rotation` (§3.2) | yes, once it printed `secret=changed` and `exit=0` |
+| Rehearsal | rehearsal PR (#14450): `client_secret_version = 2` and a past `previous_client_secret_expires_at` in `runner-access.tf` | `runner_apply token-rotation` (§3.2) | yes, once it printed `secret=changed`; after `unchanged` or `absent` A2 may go on, but A3 may not |
 | A2 | tfvars PR: `runner_stage = "host"`, `runner_commit_sha`, `runner_betterstack_ingest_host` | `runner_apply host` (§3.3) | yes: host up and logging, no tunnel token yet |
 | A3 | tfvars PR: `runner_stage = "tunnel_up"` | `runner_apply tunnel_up`, probes, heartbeat arming (§3.4) | yes: runner reachable through Access, Worker still on the sink |
 
@@ -380,7 +380,8 @@ The gates of a plan or `--apply` run, in order. Each one refuses with a named ca
 - **Static window.** `terraform fmt -check -recursive` and `main.test.sh --guard-only` pass. This takes 10 to 30 s.
 
 **Result file (#14501, SHIP-2).** An `--apply` run also writes its own lines to
-`$XDG_RUNTIME_DIR/factory-runner-apply/result.<UTC>.<set>.<random>` (mode 0600), one new file per run. The file holds the
+`$XDG_RUNTIME_DIR/factory-runner-apply/result.<UTC>.<set>.<random>` (mode 0600), one new file per run. A run that is
+refused before it takes the reviewed plan writes none, so compare the time in the name. The file holds the
 set, the app tree, the start of the apply, the outcome, a pending revoke with the token's slug, and a last line
 `exit=<code>`. It never holds a secret value or a log. Read it when the terminal closed or the output was lost. A file
 without an `exit=` line means that the run was killed or still runs. A closed output pipe ends the run with exit 141
@@ -689,13 +690,13 @@ runner_apply token-rotation --apply '<path printed by the plan>'
 Authorization hold: the `--apply` command above replaces the runner's Access client secret. The agent runs it only after
 the owner names this exact command in the session.
 
-`Gate:` the run prints `secret=changed`, and the last line of its `result.*` file (§3.0) is `exit=0`. Record both on
-#14503. For any other result use part 5 of
+`Gate:` the run prints `secret=changed`, and the last line of its `result.*` file (§3.0) is `exit=0`, or `exit=130` or
+`exit=143` after a signal. Record both on #14503. For any other result use part 5 of
 [the rotation procedure](cloudflare-service-token-rotation.md#rotate-the-factory-runner-token):
 
 - `secret=unchanged` or `secret=absent` on this first apply blocks A3, not A2: the JWT probe of A3 reads this pair.
-- If the API refuses the past expiry, bump again with a near one, and record that `/rotate` is then the only way to end
-  an old secret at once.
+- If the API refuses the past expiry, nothing was rotated: commit a near expiry with the same version, and record that
+  `/rotate` is then the only way to end an old secret at once.
 
 **Open the alerts PR (F15, F16).** The agent prepares it from the values printed above. It is a code PR in two roots:
 
@@ -792,6 +793,9 @@ before it removes the host (§3.0 rule 5). Its committed set
 deletes exactly the A2 resources and never the volume.
 
 ### 3.4 A3: the three runner-config secrets, then cloudflared
+
+Precondition: the rehearsal of §3.2 passed its `Gate:`. After `secret=unchanged` or `secret=absent` A3 waits for the set
+that replaces the token.
 
 Merge the A3 tfvars PR (`runner_stage = "tunnel_up"`), then:
 
@@ -1324,10 +1328,13 @@ Cited above as "Diagnosis (no SSH)" with a step number. Run in this order. Every
    `storedResult`, the R2 receipt `v1/erased-tenants/<tenantIdHash>.runner-receipt.json` reads that value, which can be
    `runner-acknowledged` from an earlier instance of the same erase. Reason `acknowledged_before_erase` means that the
    last attempt before the deadline was acknowledged but had started before the current erase (an instance retries such an
-   attempt by itself, #14460). For both reasons that erase has no acknowledgement: repeat the signed erase request, which
+   attempt by itself, #14460). For both reasons, unless `storedResult` is `runner-acknowledged`, that erase has no
+   acknowledgement: repeat the signed erase request, which
    schedules the next `purge-<tenantIdHash>-rN` instance because this one has finished, until
    `reschedule_cap_exhausted`. A `runner_purge_acknowledged` event with `receipt: "earlier"` means that the stored receipt
-   of this erase came from another instance; its `attempts` are the stored ones, and the event has no counts. Without
+   of this erase came from another instance; its `attempts` are the stored ones, and the event has no counts. The counts of any other such event are those of
+   the last attempt, so they are 0 when an earlier one already deleted everything. With neither event, read the R2 receipt: a
+   `runner-unacknowledged` one can be interim until 23 h 30 min after the instance started, so widen `from` to cover that. Without
    `storedResult` (`purge_workflow_threw`, `reschedule_cap_exhausted`, a parameter refusal) the event says nothing about
    the receipt: read the R2 object. An acknowledged receipt counts for the current erase only if its `lastAt` is not
    before `erasedAtIso` in `v1/erased-tenants/<tenantIdHash>.tombstone`; without a readable tombstone it proves nothing.

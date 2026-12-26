@@ -36,3 +36,26 @@
 ## Work Phase
 - Status: complete at c7c689e2f4. Local battery NOT executed per operator constraint; CI test is the gate.
 - Full local runs before the last comment fix: main.test.sh 345 of 345, runner-scripts.test.sh 532 of 534 (both failures were a comment word; census rows re-run green). Repo-wide ratchets timed out locally: unmeasured, CI decides.
+
+## Review Phase
+- Panel: 11 of 11 seats at c7c689e2f4 (class code, tier none). P1 0, P2 7 raw, P3 40 raw.
+- dedup: 47 raw -> 39 unique (6 P2, 33 P3)
+
+| canonical defect | reporting seat(s) | fix |
+|---|---|---|
+| repair table: a signal after a good rotation has no row (P2) | architecture-strategist, observability-coverage-reviewer, code-quality-analyst, pattern-recognition-specialist | runbook part 5, message of the wrapper |
+| repair table: a refusal before the apply has no row (P2) | code-quality-analyst, observability-coverage-reviewer | runbook part 5 |
+| repair table: the cause is lost with the output (P2) | observability-coverage-reviewer, code-quality-analyst | runbook part 5 |
+| leak path points to a procedure that deletes the token (P2) | architecture-strategist | runbook part 4 (D18) |
+| overlap promised to cover a repair (P2) | pattern-recognition-specialist | runbook part 2 |
+| `steady` without the dispatch mode and without a hold (P2) | code-quality-analyst | runbook part 2 |
+| a rotation may change other attributes (P3) | general-purpose, security-sentinel | runner-plan-shape.sh (D16) |
+| the check is tied to the set name (P3) | general-purpose | runner-closed-sets.sh (D17) |
+| `/rotate` without a command that hides the answer (P3) | security-sentinel, code-quality-analyst | runbook part 4 |
+| early refusals write no result file (P3) | pattern-recognition-specialist, code-quality-analyst, observability-coverage-reviewer | runbooks, wrapper header |
+| cut-off answer printed as a status (P3) | security-sentinel | lib/runner-http.sh |
+| surviving test edits TD-1 to TD-6, TS-1 (P3) | test-design-reviewer, typescript-reviewer | both suites |
+| simplifications SI-1, SI-3 to SI-6, PERF-1 (P3) | code-simplicity-reviewer, performance-oracle | wrapper, Workflow, suite, ADR |
+| other runbook wording (P3) | architecture-strategist, pattern-recognition-specialist, observability-coverage-reviewer, code-quality-analyst, test-design-reviewer | runbooks |
+
+- Not changed: SI-2 (the refusal keeps the two version numbers, plan phase 1 item 3); GH-1 to GH-3 (settled by D1 to D9 or disclosed).
