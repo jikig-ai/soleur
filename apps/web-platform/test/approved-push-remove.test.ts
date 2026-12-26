@@ -261,7 +261,7 @@ describe("removeTree", () => {
 
   test("no module of the approved push removes a tree in the server process", () => {
     const server = join(__dirname, "../server");
-    const modules = readdirSync(server).filter((f) => f.startsWith("approved-push-"));
+    const modules = [...readdirSync(server).filter((f) => f.startsWith("approved-push-")), "push-branch.ts"];
     expect(modules).toContain("approved-push-reaper.ts");
     for (const f of modules) expect(stripComments(readFileSync(join(server, f), "utf8")), f).not.toMatch(/recursive: true/);
   });

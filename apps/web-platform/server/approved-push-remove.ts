@@ -95,7 +95,7 @@ function rmdirInTime(path: string, signal: AbortSignal | undefined): Promise<voi
  * Removes `path` and everything below it; a link is removed as a link. A path that is not there is fine.
  *
  * @param signal - stops the removal; the promise then rejects with the signal's reason, at once or after `RETRY_AFTER_MS`. It must carry a deadline: with a signal
- *   the removal has no time limit of its own
+ *   the attempts with `rm` have no time limit of their own
  * @throws an error whose `code` names the cause: `ETIMEDOUT`, the errno with which `rm` could not be started, what `rm` said about the
  *   tree (`EACCES`, `EPERM`, `EROFS`, `EIO`, `EBUSY`), or else what is left (`ENOTEMPTY`)
  */

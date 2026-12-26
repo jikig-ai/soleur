@@ -224,6 +224,22 @@ describe("shutdown", () => {
     expect(existsSync(dir)).toBe(false);
   });
 
+  test("a removal that hangs holds the shutdown for one more limit, and no longer", async () => {
+    const stuck = beginApprovedPushRun({ userId: "u1", conversationId: "c1", workspaceId: WS });
+    stuck.markPushStarted();
+    seed(`run-${WS}-${stuck.id}`, 0);
+    h.removal = () => new Promise(() => {});
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    beginApprovedPushShutdown();
+    let done = false;
+    const p = finishApprovedPushShutdown(400).then(() => (done = true));
+    await vi.advanceTimersByTimeAsync(799);
+    expect([h.removals.length, done]).toEqual([1, false]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(done).toBe(true);
+    await p;
+  });
+
   test("returns as soon as the last run has ended", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const run = beginApprovedPushRun({ userId: "u1", conversationId: "c1", workspaceId: WS });

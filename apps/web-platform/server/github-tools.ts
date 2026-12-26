@@ -186,7 +186,7 @@ const ENDED_BECAUSE: Readonly<Record<ApprovedPushEndedBy, string>> = {
 
 function endedText(endedBy: ApprovedPushEndedBy): string {
   const stopped = `The push was stopped before it started${ENDED_BECAUSE[endedBy]}.`;
-  return endedBy === "repo_disconnected" ? `${stopped} ${notStartedEnding(true)} ${REPO_CHANGED_NEXT_STEP}` : `${stopped} ${notStartedEnding(false)}`;
+  return endedBy === "repo_disconnected" ? `${stopped} ${PUSH_NOT_STARTED_APPROVAL_SPENT} ${REPO_CHANGED_NEXT_STEP}` : `${stopped} ${notStartedEnding(false)}`;
 }
 
 /** Exactly the fields of the context: the other options never reach `pushBranch` twice. */
@@ -268,7 +268,7 @@ export function buildGithubPushBranchTool(opts: BuildGithubPushBranchToolOpts): 
       if (commitUnavailable) {
         reportGrantRefused(toolName, "commit_unavailable");
         return requireGrant
-          ? grantRefusalResponse("commit_unavailable", `${APPROVED_COMMIT_UNAVAILABLE_MESSAGE} ${notStartedEnding(true)}`)
+          ? grantRefusalResponse("commit_unavailable", `${APPROVED_COMMIT_UNAVAILABLE_MESSAGE} ${PUSH_NOT_STARTED_APPROVAL_SPENT}`)
           : grantRefusalResponse("commit_unavailable");
       }
       // The approval was consumed before the handler ran: say so on a failure, strict (cc) path only. An error that does not say the

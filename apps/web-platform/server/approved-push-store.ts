@@ -205,18 +205,25 @@ class PreparationGit {
 const READ_MAX_BYTES = 1024 * 1024;
 
 /**
+ * Refuses when the launcher could not start git: `choom` and `prlimit` exit 126 or 127 when they cannot run the next program. Git itself
+ * never ends so here, so this is a problem of the server and says nothing about the content.
+ */
+function assertLauncherRan({ code, word }: Extract<Ending, { ok: false }>): void {
+  if (word === "spawn" || code === 126 || code === 127) throw new ApprovedPushRefusal("setup_failed", `launcher:${word}`);
+}
+
+/**
  * `rev-parse --verify --quiet <sha>^{commit}`. Exit 1 is git's answer for "no such commit"; `^{commit}` also accepts a tag object, so the
  * printed sha must be the approved one. Any other ending says nothing about the commit. This is the first child of a run, so a launcher
- * that cannot start git shows here: `choom` and `prlimit` exit 126 or 127 when they cannot run the next program, and 1 when they fail
- * themselves. For that 1 a command that needs no object tells them apart from git.
+ * that fails shows here. `choom` and `prlimit` exit 1 when they fail themselves; a command that needs no object then tells them apart
+ * from git.
  */
 async function assertCommit(git: PreparationGit, gitDir: string, sha: string): Promise<void> {
   const r = await git.read(gitDir, ["rev-parse", "--verify", "--quiet", `${sha}^{commit}`]);
   if (r.ending.ok && r.stdout.trim() === sha) return;
   if (!r.ending.ok) {
-    const { code, word } = r.ending;
-    if (word === "spawn" || code === 126 || code === 127) throw new ApprovedPushRefusal("setup_failed", `launcher:${word}`);
-    if (code === 1) {
+    assertLauncherRan(r.ending);
+    if (r.ending.code === 1) {
       const { ending } = await git.read(gitDir, ["cat-file", "--batch-check"]);
       if (!ending.ok) throw new ApprovedPushRefusal("setup_failed", `launcher:${ending.word}`);
     }
@@ -229,6 +236,7 @@ async function assertCommit(git: PreparationGit, gitDir: string, sha: string): P
 async function assertComplete(git: PreparationGit, gitDir: string, sha: string): Promise<void> {
   const { ending } = await git.read(gitDir, ["rev-list", "--objects", "--quiet", sha]);
   if (ending.ok) return;
+  assertLauncherRan(ending);
   if (ending.code === undefined) throw new ApprovedPushRefusal("object_import_failed", `closure:${ending.word}`);
   throw new ApprovedPushRefusal("object_closure_incomplete", `${basename(gitDir, ".git")}:${ending.word}`);
 }

@@ -352,7 +352,8 @@ describe.skipIf(!HAS_PROC_FD)("pushBranch, approved form", () => {
       [
         "object_closure_incomplete",
         "push:128",
-        /To fix it, run git fetch --refetch --no-filter origin <branch> .*Then commit .*onto FETCH_HEAD with git rebase or git cherry-pick, not with git reset, and ask the user whether to request a new approval\. If one of these steps fails, or if the push is refused again for this reason, do not ask for another approval\. .*contact support/,
+        // Whole, as a literal: an agent carries it out, and `approved-push-store-real-git.test.ts` proves exactly these steps.
+        "To fix it, run git fetch --refetch --no-filter origin <branch>. Use the branch you are pushing to if it is already on GitHub, otherwise the branch the work is based on. Then commit the uncommitted changes that belong to the work, and move your commits onto FETCH_HEAD with git rebase --autostash or git cherry-pick, not with git reset. If that stops on a conflict that you cannot resolve, undo it with --abort. Compare the result with the former commit, and ask the user whether to request a new approval. If one of these steps fails, or if the push is refused again for this reason, do not ask for another approval. Tell the user what failed, and to contact support.",
       ],
       ["object_store_too_large", undefined, /\(2 GB, 250,000 files or [\d,]+ objects in its git store\).*git gc.*trying again will not help/],
       ["disk_reserve", "ENOSPC", /short of disk space.*try again later/],
@@ -532,6 +533,14 @@ describe.skipIf(!HAS_PROC_FD)("pushBranch, approved form", () => {
       expect(checkRepo).toHaveBeenCalledTimes(2);
       expect(authCalls()).toHaveLength(0);
       expect(reports()).toEqual([refusedReport("repo_unverified", { detail: "degraded" })]);
+    });
+    test("a read that rejects twice: the cause names the class of the error", async () => {
+      vi.useFakeTimers();
+      checkRepo.mockRejectedValue(new TypeError("fetch failed"));
+      const p = caught();
+      await vi.advanceTimersByTimeAsync(2_000);
+      await p;
+      expect(reports()).toEqual([refusedReport("repo_unverified", { detail: "threw:TypeError" })]);
     });
     test("unverifiable once (a read that rejects), then current: pushed", async () => {
       vi.useFakeTimers();
@@ -789,11 +798,12 @@ describe.skipIf(!HAS_PROC_FD)("pushBranch, approved form", () => {
     });
 
     test.each([
-      ["an exit code", 128, "128"],
-      ["an errno", "ENOENT", "ENOENT"],
-      ["anything else", "a path /x y", "other"],
-    ])("class other carries the child's own code as its closed cause: %s", async (_n, code, cause) => {
-      failing("something unexpected", { code });
+      ["an exit code", { code: 128, signal: null }, "128"],
+      ["an errno", { code: "ENOENT" }, "ENOENT"],
+      ["a signal", { code: null, signal: "SIGKILL" }, "SIGKILL"],
+      ["anything else", { code: "a path /x y" }, "other"],
+    ])("class other carries the child's own ending as its closed cause: %s", async (_n, ending, cause) => {
+      failing("something unexpected", ending);
       await expect(pushBranch(hardenedOpts())).rejects.toThrow(/^Git push failed: /);
       expect(reports()).toEqual([failedReport("other", cause)]);
       expect(lines[1]).toContain(`outcome=push_failed class=other detail=${cause} stage=push`);

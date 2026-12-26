@@ -292,7 +292,7 @@ describe.skipIf(!HAS_PROC_FD)("approved push from the private store (real git)",
       // Why the fetch comes first: git does not write the tree of a new commit while a file in it is missing from the store.
       writeFileSync(join(ws, "one.txt"), "an open edit");
       git(ws, "add", ".");
-      expect(() => git(ws, "commit", "-q", "-m", "too early")).toThrow();
+      expect(() => git(ws, "commit", "-q", "-m", "too early")).toThrow(/invalid object|error building trees/i);
       expect(existsSync(lost)).toBe(false);
       git(ws, "fetch", "-q", "--refetch", "--no-filter", "origin", "main");
       expect(existsSync(lost)).toBe(true); // the fetch brought it back, not the new commit
@@ -328,6 +328,34 @@ describe.skipIf(!HAS_PROC_FD)("approved push from the private store (real git)",
       git(ws, "fetch", "-q", "--refetch", "--no-filter", "origin", "main");
       expect(await pushSealed({ to: target, sha: git(ws, "rev-parse", "HEAD") })).toEqual({ ok: true });
       expectBothSides(target, "three.txt");
+    }, 60_000);
+    test("the remedy that the chat names works for a branch that is already on GitHub: its own branch is fetched, not the one it is based on", async () => {
+      git(ws, "push", "-q", remote, `${sha}~1:refs/heads/main`, `${sha}:refs/heads/feat-x`);
+      const lost = looseFile(git(ws, "rev-parse", `${sha}:two.txt`)); // only the pushed branch refers to it
+      sha = commit("three.txt");
+      utimesSync(join(ws, "two.txt"), new Date(0), new Date(0));
+      git(ws, "update-index", "--refresh");
+      rmSync(lost);
+      const refused = { ok: false, reason: "object_closure_incomplete" };
+      expect(await pushSealed()).toEqual(refused);
+      upstreamMoves(remote);
+      writeFileSync(join(ws, "one.txt"), "an edit that does not belong to the work");
+      const openEdit = () => [git(ws, "status", "--porcelain"), readFileSync(join(ws, "one.txt"), "utf8")];
+      const before = openEdit();
+      git(ws, "fetch", "-q", "--refetch", "--no-filter", remote, "main");
+      expect(await pushSealed()).toEqual(refused);
+      git(ws, "fetch", "-q", "--refetch", "--no-filter", remote, "feat-x");
+      git(ws, "rebase", "-q", "--autostash", "FETCH_HEAD");
+      expect([git(ws, "rev-parse", "HEAD"), openEdit()]).toEqual([sha, before]);
+      // Control: moved onto the branch it is based on, the same work is no longer ahead of what GitHub has.
+      git(ws, "switch", "-q", "-c", "onto-main");
+      git(ws, "fetch", "-q", remote, "main");
+      git(ws, "rebase", "-q", "--autostash", "FETCH_HEAD");
+      expect(openEdit()).toEqual(before);
+      expect(await pushSealed({ sha: git(ws, "rev-parse", "HEAD") })).toEqual({ ok: false, reason: "push" });
+      expect(String(lastError?.stderr)).toMatch(/rejected/);
+      expect(await pushSealed()).toEqual({ ok: true });
+      expect(git(remote, "rev-parse", "refs/heads/feat-x")).toBe(sha);
     }, 60_000);
     test("a parent commit that is absent is object_closure_incomplete", async () => {
       rmSync(looseFile(git(ws, "rev-parse", `${sha}~1`)));

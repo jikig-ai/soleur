@@ -157,7 +157,7 @@ const REFUSAL_TEXTS: Readonly<Record<Exclude<ApprovedPushRefusalReason, "prepare
   object_store_redirect: UNUSABLE_GIT_DIR_TEXT,
   shallow_invalid: UNUSABLE_GIT_DIR_TEXT,
   object_closure_incomplete:
-    "The workspace repository does not hold everything the approved commit refers to, so this commit cannot be pushed. To fix it, run git fetch --refetch --no-filter origin <branch> for the branch the work is based on. Then commit the uncommitted changes that belong to the work, move your commits onto FETCH_HEAD with git rebase or git cherry-pick, not with git reset, and ask the user whether to request a new approval. If one of these steps fails, or if the push is refused again for this reason, do not ask for another approval. Tell the user what failed, and to start a new conversation or contact support.",
+    "The workspace repository does not hold everything the approved commit refers to, so this commit cannot be pushed. To fix it, run git fetch --refetch --no-filter origin <branch>. Use the branch you are pushing to if it is already on GitHub, otherwise the branch the work is based on. Then commit the uncommitted changes that belong to the work, and move your commits onto FETCH_HEAD with git rebase --autostash or git cherry-pick, not with git reset. If that stops on a conflict that you cannot resolve, undo it with --abort. Compare the result with the former commit, and ask the user whether to request a new approval. If one of these steps fails, or if the push is refused again for this reason, do not ask for another approval. Tell the user what failed, and to contact support.",
   object_store_too_large: `The workspace repository is over the limits for a push from here (${APPROVED_PUSH_LIMITS.maxBytes / 1024 ** 3} GB, ${count(APPROVED_PUSH_LIMITS.maxEntries)} files or ${count(APPROVED_PUSH_LIMITS.maxObjects)} objects in its git store). If it has very many small files, running git gc in the workspace can help. If the repository itself is larger than this, trying again will not help.`,
   disk_reserve: "The server is short of disk space right now. The user can try again later.",
   object_import_failed:
@@ -416,9 +416,10 @@ function settleNotStarted(err: unknown, run: ApprovedPushRun | undefined): { rea
 function settleStarted(err: unknown, names: PushFailureNames, reported: boolean): { readonly outcome: PushOutcome; readonly error: Error } {
   const rawStderr = (err as { stderr?: Buffer })?.stderr?.toString() ?? "";
   const failureClass = classifyPushFailure(err, rawStderr, names);
-  // `other` includes a child that could not start: its errno or exit code is then the only clue.
-  const code = (err as { code?: unknown } | null | undefined)?.code;
-  const cause = failureClass === "other" && (typeof code === "string" || typeof code === "number") ? closedWord(String(code)) : undefined;
+  // `other` includes a child that could not start or was killed: its errno, exit code or signal is then the only clue.
+  const { code, signal } = (err ?? {}) as { code?: unknown; signal?: unknown };
+  const ending = code ?? signal;
+  const cause = failureClass === "other" && (typeof ending === "string" || typeof ending === "number") ? closedWord(String(ending)) : undefined;
   if (!reported) reportPushFailed(failureClass, cause);
   const text = (rawStderr || (err as Error).message).replace(/\/[^\s:]+/g, "<path>");
   return {

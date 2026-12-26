@@ -4,7 +4,7 @@
  * approved-push-store-real-git.test.ts.
  */
 import { EventEmitter } from "node:events";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -132,7 +132,14 @@ describe.skipIf(!HAS_PROC_FD)("preparation of the private store", () => {
   test("the order of commands, and the sealed result", async () => {
     await run.waitForPlace();
     run.promise(1);
+    let promisedDuringRemoval = 0;
+    h.removal = async (path) => {
+      promisedDuringRemoval = run.promisedBytes;
+      rmSync(path, { recursive: true });
+    };
     const store = await prepare();
+    h.removal = undefined;
+    expect(promisedDuringRemoval).toBeGreaterThan(0); // the first copy still takes disk space
     expect(order()).toEqual(["rev-parse@stage.git", "index-pack@push.git", "pack-objects@stage.git", "rev-parse@push.git", "rev-list@push.git"]);
     expect(() => assertSealedPushStore(store)).not.toThrow();
     expect(store).toMatchObject({ gitDir: join(fx.pushRoot, `run-${fx.workspaceId}-${run.id}`, "push.git"), commitSha: SHA });
@@ -229,6 +236,13 @@ describe.skipIf(!HAS_PROC_FD)("preparation of the private store", () => {
     expect(await refusal()).toBe(`setup_failed/launcher:${word}`);
     expect(calls).toHaveLength(1);
   });
+  test.each([
+    ["choom is missing", { error: true }, "spawn"],
+    ["the next program may not run", { code: 126 }, "126"],
+  ])("a launcher that cannot start git for the completeness check (%s) is not `incomplete`", async (_n, exit, word) => {
+    script["rev-list"] = exit;
+    expect(await refusal()).toBe(`setup_failed/launcher:${word}`);
+  });
   test("a sha that resolves to another commit is commit_absent", async () => {
     script["rev-parse"] = { stdout: `${S1}\n` };
     expect(await refusal()).toBe("commit_absent");
@@ -315,12 +329,20 @@ describe.skipIf(!HAS_PROC_FD)("preparation of the private store", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     Object.assign(script, s);
     run.startPreparation();
-    const beforeOpen = (what: string) => void (stage === "copy" && what === "objects/aa" && vi.advanceTimersByTime(APPROVED_PUSH_LIMITS.prepareMs));
+    const opened: string[] = [];
+    const beforeOpen = (what: string) => {
+      opened.push(what);
+      if (stage !== "copy" || what !== "objects/aa") return;
+      vi.advanceTimersByTime(APPROVED_PUSH_LIMITS.prepareMs);
+      // The copy reads its signal at the end of a slice of 10 ms: use this one up.
+      for (const from = performance.now(); performance.now() - from < 15; );
+    };
     const p = prepare({ beforeOpen }).catch((e: unknown) => e);
     const reached = () => stage === "copy" || Object.keys(s).every((k) => order().includes(k));
     while (!reached()) await new Promise((r) => setImmediate(r));
     vi.advanceTimersByTime(APPROVED_PUSH_LIMITS.prepareMs);
     expect(await p).toMatchObject({ reason: "prepare_timeout", stage });
+    expect(opened.includes("objects/pack again"), "the copy went on after the deadline").toBe(stage !== "copy");
     expect(fx.runDirs()).toHaveLength(1); // the caller removes it
   });
 
@@ -395,9 +417,13 @@ describe.skipIf(!HAS_PROC_FD)("preparation of the private store", () => {
       expect(run.overHalf).toBe(true);
       expect(await openDescriptorsUnder(fx.base)).toEqual([]);
     });
-    test("a limit that is more than half used is noted for the timeout text", async () => {
-      await prepare({ limits: { maxObjects: 2 } });
-      expect(run.overHalf).toBe(false);
+    test.each([
+      ["objects", { maxObjects: 2 }, false],
+      ["bytes, exactly half", { maxBytes: 2 }, false],
+      ["bytes, more than half", { maxBytes: 1 }, true],
+    ])("a limit that is more than half used is noted for the timeout text (%s)", async (_n, limits, noted) => {
+      await prepare({ limits });
+      expect(run.overHalf).toBe(noted);
     });
     test("a limit that is more than half used is noted, also when the preparation fails", async () => {
       script["rev-parse"] = { code: 1 };
