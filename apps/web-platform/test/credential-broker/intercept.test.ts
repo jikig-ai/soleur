@@ -595,6 +595,13 @@ describe("textCtx.read follows the method on every refusal (#13871, CTO G3)", ()
     expect(spy).not.toHaveBeenCalled();
   });
 
+  // CTO N2: the reply shape is chosen before the host check answers, so this refusal is readable to the LFS client too.
+  it("a Git LFS batch refused at the host check gets the LFS client's JSON", async () => {
+    const { d } = writeDeps();
+    const v = await createInterceptor(d, SESSION, CAPS).decide(asRequest(spec("POST", "github.com", "/acme/widgets.git/info/lfs/objects/batch", [["Host", "example.com"]])));
+    expect(v).toMatchObject({ outcome: "deny", reason: "invalid-action", subreason: "host-mismatch", reply: { status: 403, contentType: "application/vnd.git-lfs+json" } });
+  });
+
   it("a pending reply's context carries read too (a POST write: false)", async () => {
     const { d } = writeDeps();
     const body = new Uint8Array(Buffer.from('{"title":"Synthesized"}'));
