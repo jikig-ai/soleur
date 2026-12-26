@@ -157,7 +157,7 @@ Numeric thresholds for S0, S2, S3, S5, and S6 must be filled in and committed **
 |---|---|---|---|
 | **S0** | `#9859` | Cold start (cold & warm pool), `git clone`, streaming latency, RAM/session, TCO & ops surface across Arm A (bespoke + `runsc`), Arm B (`k3s + agent-sandbox + gVisor`), Arm C (`k3s + agent-sandbox + Kata`); Arm D (Cloudflare) complete 2026-12-25 (`0.00` retired, gate undischarged) | Arms A/B/C pending |
 | **S1a** | `#9843` | Locked above (`S1a-1..S1a-10`, CTO T1–T4, 2026-12-26) | **FAIL** (8/10 pass; `S1a-2` `git clone` `5.34x > 4.0x` [abs `976 ms`] & `S1a-6` stream tail `+34 ms > 25 ms`; **`ADR-325` Flip Fact F2 FIRES**; `--directfs=false` gofer `28.5x`/`16.3x` ineligible; see [s1a-gvisor-canary-spike-results.md](../../../project/s1a-gvisor-canary-spike-results.md) -> proceed to S1b `#9863` Kata comparison) |
-| **S1b** | `#9863` | Locked above (`S1b-1a`/`S1b-1b`..`S1b-10`, CTO T1–T4, 2026-12-26) | Pre-run thresholds locked (measurement in progress) |
+| **S1b** | `#9863` | Locked above (`S1b-1a`/`S1b-1b`..`S1b-10`, CTO T1–T4, 2026-12-26) | **FAIL** (8/11 pass, 3/11 fail on `virtiofs` primary: `S1b-2` `git clone` `5,135 ms` / `18.64x > 4.0x`, `S1b-4` 2,000-file I/O `2,030 ms` / `10.61x > 10.0x`, `S1b-7` steady inc. host RSS `+369.0 MiB > 256 MiB` [`537.1 MiB` total peak]; `S1b-6` stream tail passed `3.0 ms` / `+1.0 ms`; **`virtio-blk` comparison arm passed 3/3 I/O gates** [`1.71x` git clone, `1.23x` npm, `0.76x` open/close]; conditional TR5 fallback issue `#14774` opened per CTO T4; see [s1b-kata-canary-spike-results.md](../../../project/s1b-kata-canary-spike-results.md)) |
 | **S2** | `#9844` | `runsc` host supervisor launch/reap latency, `ADR-161` transient cgroup enforcement, parent-death reap time, workspace bind I/O overhead | Unmeasured |
 | **S3** | `#9845` | Anthropic-key custody (hop-side swap replacing `ADR-354` pass-through for `api_key` + `oauth_token`), offline-user `jwt_refresh`, and gVisor re-measure of `ADR-325` carrier + criteria 1, 5, 6 | Partial (GitHub arm passed; Anthropic/JWT/gVisor owed) |
 | **S5** | `#9847` | Per-sandbox netns egress policy blocking loopback `/internal/metrics`, abstract sockets, private `10.0.1.0/24`, metadata `169.254.169.254`, Inngest, and `git-data` | Unmeasured |
@@ -223,14 +223,14 @@ Adversaries: **(A1)** malicious tenant or prompt-injected agent with full tool u
   - `ADR-354` `model-relay.ts` currently passes credentials through on `127.0.0.1`; Stage 1 cannot claim "Anthropic key never enters the sandbox" until S3 (`#9845`) lands hop-side credential swap for both `api_key` and `oauth_token` schemes.
   - `handleCcCloseQuery` workspace replication requires an explicit executor quiesce/exit barrier after `RemoteQuery.close()` so a dying executor cannot mutate files mid-replication.
 - **Neutral:**
-  - Zero production files, container images, Terraform roots, or C4 diagrams change in Stage-0 Spikes S4 (`#9846`) and S1a (`#9843`).
+  - Zero production files, container images, Terraform roots, or C4 diagrams change in Stage-0 Spikes S4 (`#9846`), S1a (`#9843`), and S1b (`#9863`).
 
 ## Cost Impacts
 
-- **Stage-0 Spikes S4 (`#9846`) and S1a (`#9843`):** **$0.00** incremental cloud or vendor spend. All S4 and S1a prototype/canary harness code, offline unit/guard tests, and live `runsc` `systrap` measurements executed locally and on existing GitHub Actions CI runners using synthetic fixtures (per CTO Ruling T2, `2026-12-26`).
+- **Stage-0 Spikes S4 (`#9846`), S1a (`#9843`), and S1b (`#9863`):** **$0.00** incremental cloud or vendor spend. All S4, S1a, and S1b prototype/canary harness code, offline unit/guard tests, live `runsc` `systrap` runs, and live local `/dev/kvm` Kata `4.5.0` / Cloud Hypervisor `v54.1` measurements executed locally and on existing GitHub Actions CI runners using synthetic fixtures (per CTO Rulings T2, `2026-12-26`).
 - **Downstream Stage-0 / Stage-1 Cost Preview (Uncommitted, Gated Separately):**
-  - If gVisor is revisited after S1b (`#9863`), S2 (`#9844`) requires a short-lived throwaway Hetzner Cloud EU `cpx32` for target-host conformance verification.
-  - S1b / S0 Arm C (`#9863` / `#9859`) requires one KVM-capable EU node (e.g., Hetzner Robot AX42 at EUR 97.30/month + EUR 49 setup) only if authorized when S1b runs.
+  - If gVisor is revisited via CTO ratio amendment, S2 (`#9844`) requires a short-lived throwaway Hetzner Cloud EU `cpx32` for target-host conformance verification.
+  - If Kata `virtio-blk` advances via S9 (`#9864`) + S11 (`#9866`) + S0 Arm C (`#9859`), one KVM-capable EU node (e.g., Hetzner Robot AX42 at EUR 97.30/month + EUR 49 setup) is required only if authorized when S11/S0 Arm C runs (plus CLO Robot AVV gate `D7-G1-AVV` before any personal data).
   - No new paid vendor or sub-processor is introduced by this ADR.
 
 ## NFR Impacts
