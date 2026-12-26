@@ -10,6 +10,10 @@
 4. L1.4 applied over CTO E3: a git endpoint without the exact upload-pack query keeps its refusal (`decision-challenges.md`,
    "E3 against L1.4: git endpoints in another spelling").
 5. PR #14747 (issue #13872) changes the same notice and memo first: see `session-state.md`, "Merge of PR #14747".
+6. L1 condition 4 is read as the CTO amended row 6 (`rulings/cto-review-ruling.md`): discovery without exactly the query of a
+   fetch never forwards at any depth. The pack and Git LFS endpoints never forward behind at most two path segments, or three
+   when the last ends in `.git`. Deeper, such a name is a file or folder in a repository's pages and still forwards. This only
+   refuses more than before.
 6. Conformance row 53h changed after the plan ruling: an own repository's Git LFS lock list is refused, no longer forwarded
    (CTO, 2026-12-26). Rows 53j (another repository's lock list, refused) and 53k (a page, forwarded) are new. It only refuses more.
 7. After the review (CTO, 2026-12-26) the code refuses more, with no frozen verdict changed: a read with the token carries no

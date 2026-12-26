@@ -68,6 +68,14 @@ taken back. Paths are under `apps/web-platform/test/`. AC 3 asks for this list i
 | No signed link on disk | control planted | `lfs-get-through-chain`: the first form searched nothing, because the CLI's `grep` function skips `.git`; it now runs `command grep` and first finds a planted link |
 | `lfs-get` ends when GitHub answers 401 (a revoked token) | 1 of 1, live | `lfs-get-through-chain` of `infra/egress-chain/session-rows.ts`: 1 request, 51 without the fix |
 | `lfs-get` writes only below an absolute git directory | 1 of 1 | `infra/lfs-get.test.ts` "writes nothing when git answers ..." |
+| Git and LFS endpoints never forward at any repository depth (CTO, row 6 as amended) | 5 of 5 | `credential-broker/classify.test.ts` "never forwards, though no repository stands right before it"; the LFS reply only on LFS paths: `credential-broker/intercept.test.ts` "internalReply on a Git LFS path" |
+| The 401 window does not slide and does not close for good (fix round 1) | 2 of 2 | `egress-chain.test.ts` "a client that never stops still gets one line per window" |
+| No token, owner or repository name in a revoke report, a breadcrumb, the dead-chain line or the dispatcher's `web-egress*` lines (fix round 1) | 7 of 7 | `egress-chain.test.ts` "a revoke that fails is reported without the token" and its `afterEach`; `cc-dispatcher-real-factory.test.ts` "the forwarder's own line" |
+| `rejectWithFault`: a throwing sink changes no answer, every refusal reports, a passthrough never goes upstream (fix round 1) | 4 of 4 | `egress-adapters/iron-proxy/handler.test.ts` |
+| A text that recommends a `gh` command outside the allowed groups (fix round 1) | 1 of 1 | `credential-broker/vend-agent-text.test.ts` "a `gh` command that needs GraphQL is named ..." |
 
 The LFS battery ran again on 2026-12-26 after the host restarted. One mutation survived (the reply shape of a request refused at
 the host check); a test was added and it is red now. In the text battery the inbox titles survived in the same way, and got the test named above.
+
+Fix round 1, 2026-12-26: 18 of 19 mutations were red on the first run. The one that survived gave git's pack endpoints the LFS
+client's reply; `credential-broker/intercept.test.ts` got the two pack rows for it.

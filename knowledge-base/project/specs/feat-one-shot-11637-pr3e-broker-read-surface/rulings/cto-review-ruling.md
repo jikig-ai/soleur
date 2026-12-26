@@ -60,3 +60,51 @@ Each line starts "Ruled by CTO agent, 2026-12-26:". I edited nothing in the work
 - So the injector folds case and port as the model does. Row `replace-host-spelling` pins the first three (in `ORDER` and `PINNED_ROWS`), so a new binary version cannot change it silently.
 
 **Dissent:** none. **Unverified:** whether GitHub acts on a GET body, or on a cookie or one-time code beside a token; 1 and 2 take the stricter side.
+
+## Amendment of row 6 (fix round 1)
+
+**Ruled by CTO agent, 2026-12-26: change the code, with a simpler predicate than the proposal: `info/refs` never forwards at any depth without the exact fetch query, and the pack and LFS endpoints never forward at repository depth** - it closes every address in SEC-F1. GitHub itself already refuses the page that your rule 2 would have cost. This replaces the tail definition in row 6; its reasons stay.
+
+**Predicate** (github.com only, `path` = whole path decoded, lowercased, one trailing slash removed)
+
+```ts
+const GIT_ENDPOINT = /^(?:\/[^/]+){0,2}(?:\/[^/]+\.git)?\/(?:git-(?:receive|upload)-pack|(info\/lfs(?:\/.*)?))$/s;
+
+neverForwards = path.endsWith("/info/refs")
+  ? target.query !== "service=git-upload-pack"
+  : GIT_ENDPOINT.test(path);
+isLfs = GIT_ENDPOINT.exec(path)?.[1] !== undefined;   // the LFS reply format; the raw fallback for an unparseable target stays
+```
+
+- Before the endpoint it allows zero to two segments, or up to three when the last one ends in `.git`. That covers your rules 1, 3 and 4 in one expression. Keep the `s` flag: a decoded `%0a` must not hide an LFS path.
+- **Not "at any depth" for `.git` (your rule 4).** A committed bare repository gives real pages with a `.git` folder deep in the path: `libgit2/libgit2/blob/main/tests/resources/testrepo.git/HEAD` answers 200. From four segments on, a pack or LFS name is treated as part of a page path.
+- **`info/refs` is not limited to queries with `git-receive-pack`.** `GET .../blob/main/tests/resources/duplicate.git/info/refs` is a real file, and GitHub answers 403 "no longer supports git over dumb-http". The only loss is that page with some other query (`?plain=1` answers 200 today). Accepted.
+- **`/x.git/info/refs?service=git-upload-pack` still forwards:** it is the exact fetch query, a read without a credential, and GitHub answers 404.
+
+**Measured today, anonymous GETs:** six of the seven SEC-F1 addresses as written, `/a/b/c.git/info/lfs/locks`, and `/a/b/c/d.git/git-receive-pack` all answer 404. So this makes the sentences true; it does not close a live hole. I ran the predicate in a scratch script against the rows below: all came out as listed. I did not run the repository's tests.
+
+**Refused**
+- `/x.git/info/refs?service=git-receive-pack`, `/info/refs?service=git-receive-pack`, `/info/refs`
+- `/git-receive-pack`, `/git-upload-pack`, `/x/git-receive-pack`
+- `/a/b/c.git/info/refs?service=git-receive-pack`, `/a/b/c.git/info/refs`, `/a/b/c/info/refs?service=git-receive-pack`
+- `/a/b/c/d.git/info/refs?service=git%2Dreceive-pack`, `/x.git/info/%72efs?service=git-receive-pack`
+- `/a/b/c.git/git-receive-pack`, `/a/b/c.g%69t/git-receive-pack`
+- `/x.git/info/lfs/locks`, `/info/lfs/locks`, `/a/b/c.git/info/lfs/locks`, `/a/b/c.git/info/lfs/a%0Ab`
+- `/o/r/blob/main/info/refs` and the same with `?plain=1` (the accepted cost, pinned)
+- every row of the two existing tables, unchanged
+
+**Still forwarded**
+- `/x.git/info/refs?service=git-upload-pack`, `/a/b/c.git/info/refs?service=git-upload-pack`
+- `/o/r/blob/main/git-receive-pack`, `/o/r/raw/main/git-receive-pack`, `/o/r/tree/git-receive-pack`
+- `/o/r/tree/main/info/lfs`, `/o/r/blob/main/info/lfs/x`, `/o/r/info/lfsx`
+- `/o/r/blob/main/t/x.git/HEAD`, `/o/r/blob/main/t/x.git/git-receive-pack`
+
+**Move one existing expectation:** `/info/lfs/locks` is in the forwarding list of `classify.test.ts` ("a page that only has `info/lfs` in its path still forwards"). It is now refused.
+
+**Reasons:** the caller's refusal, as before. A path whose first two segments name no repository gets `no-repository`. `/a/b/c.git/...` resolves to `a/b`, so it gets `outside-allowlist`, or `unclassified` when `a/b` is the session's own. LFS addresses get the LFS reply format.
+
+**Sentences:** ADR-325 stays, plus one clause: "deeper in a repository's pages, a file or folder that only has a pack or Git LFS endpoint's name is a page and still forwards". Say the same in the `neverForwards` comment. The CLO needs no new ruling, since this only refuses more; add a line to the attestation notes that condition 4 is read this way.
+
+**Mutations, each must go red:** `{0,2}` to `{2}`; drop the optional `.git` group; `endsWith` replaced by the two-segment tail; drop the `s` flag.
+
+**Dissent:** none.

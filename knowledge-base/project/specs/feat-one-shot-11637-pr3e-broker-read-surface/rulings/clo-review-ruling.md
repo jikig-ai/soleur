@@ -104,3 +104,76 @@ At the merge:
 - No tests run; no live flag, table or log read.
 - If we stay on `b11-v1`, "nobody had received" needs a dated statement from whoever would deliver it.
 - A push guard blocked my first shell read. I pushed nothing and used the Read tool.
+
+## Second batch (fix round 1)
+
+### CLO ruling, second batch: PR #14745, 2026-12-26
+
+**Four notice edits now, and one pointer to add at the attestation. The notice stays `b11-v1`. None of these points blocks the merge.** This is not the attestation, which still comes on the final head.
+
+#### Rulings
+
+- **LC-1** Ruled by CLO agent, 2026-12-26: accepted, with wider wording than proposed - the code confirms the finding, and s.1.4 is false in a second case too. Edits A, B, C.
+- **LC-2** Ruled by CLO agent, 2026-12-26: the `later_review` pointer alone, added at the attestation, and it must name the wrong words - a signed body stays as signed, but the error must be findable. Edit E.
+- **DI-F2** Ruled by CLO agent, 2026-12-26: accepted - s.1.2 promises exact records, and the limit starts again with each injector. Edit D.
+- **FIX1-PAT-2** Ruled by CLO agent, 2026-12-26: keep `conversationId`, no text change - the notice names the field correctly, and a rename changes nothing for the people concerned. Your message correction needs no text change, because no legal text quotes the message.
+- **Unusual push and Git LFS addresses** Ruled by CLO agent, 2026-12-26: no legal sentence needs a change for the push and LFS refusals - they make memo s.17 item 1 true, and the notice's "most other requests" still holds. One condition is below.
+
+#### What I checked in the code
+
+**LC-1**
+- `resolveBrokerPosture` returns `OFF` when the flag read fails or falls back and the mirror is 0. The `brokerPosture.kind === "off"` branch in `cc-dispatcher.ts` then mints the token.
+- Your condition "web access is off or cannot start" is right. With web access working, `WEB_EGRESS_ENV_DENY_CENSUS` keeps the token from sandboxed commands.
+- The token is minted with no repository limit, so it can cover other repositories of the same installation. Edit A says so.
+- **Second case:** `edit_c4_diagram` commits with Soleur's token from the server, and its tier in `tool-tiers.ts` is `auto-approve`. "With Soleur's token, pushes and other writes can proceed only once..." is therefore false in an ordinary session as well. Edits B and C limit the two sentences to sandboxed commands. Memo s.15 item 14 already covers this tool, so the memo does not change.
+
+**LC-2**
+- At the signed head `3e75b6535a`, the only place that decides a vended line was already after the approval is consumed. "Reads included" was wrong when signed, so "a record true on its date" is not available as a reason.
+
+#### Edits
+
+Edits A to D are in `knowledge-base/legal/notices/credential-broker-b11-internal-notice.md`.
+
+**A (s.1.1, "Sessions without the injector")**
+- Old: `the session runs as sessions do without the broker.`
+- New: `the session runs as sessions do without the broker. If web access is then off or cannot start, its sandbox can hold a GitHub token from Soleur. That token is not limited to the session's own repository, and commands can push with it without a Workspace Owner's approval.`
+
+**B (s.1.1, "Which repositories get the token")**
+- Old: `In a session with a running injector, writes to the four GitHub hosts (git push,`
+- New: `In a session with a running injector, writes that sandboxed commands send to the four GitHub hosts (git push,`
+
+**C (s.1.4, last sentence)**
+- Old: `With Soleur's token, pushes and other writes can proceed only once a Workspace Owner has approved them.`
+- New: `Apart from that exception, sandboxed commands can push or make other writes with Soleur's token only once a Workspace Owner has approved them. This does not cover Soleur's own tools that run outside the sandbox: the tool that edits architecture diagrams saves to the repository without that approval.`
+
+**D (s.1.2 item 3, scrubbed output)**
+- Old: `at most once in 5 minutes for each host and method, and so reaches Better Stack for 90 days.`
+- New: `at most once in 5 minutes for each host and method while one injector runs (a session can have more than one, one after another), and so reaches Better Stack for 90 days.`
+
+**E (at the attestation only, not now)**
+File: `knowledge-base/legal/audits/2026-12-counsel-review-11637-pr3c.md`, frontmatter key `later_review`. Leave the body as it is.
+- Old: `(2026-12-25, PR #14681 (#14595); trigger 1 above is answered there for that merge)"`
+- New: `(2026-12-25, PR #14681 (#14595); trigger 1 above is answered there for that merge); knowledge-base/legal/audits/2026-12-counsel-review-11637-pr3e.md (PR #14745 (#11637); trigger 1 above fires on the merge of that PR and is answered there. It also corrects the words 'reads included' in the credential-vend vended bullet of this audit: that line is written only after an approval is used, so a read writes none)"`
+- If the attestation file gets another name, use that name. The attestation itself must state the same correction.
+
+The memo, the `compliance-posture.md` comment and the notice's revision history need no change. The history entry already names sections 1.1, 1.2 and 1.4.
+
+#### Condition on the address refusal
+
+Memo s.17 item 1 says the hook refuses any git endpoint "other than the exact address of fetch discovery". Today a `GET` for fetch discovery with an unusual number of path parts, such as `/x.git/info/refs?service=git-upload-pack`, also goes on without a credential. Do one of these:
+
+1. **Preferred:** refuse all of git's own endpoints with an unusual number of parts, fetch included. No text changes.
+2. **If fetch discovery stays forwarded,** change the memo, `knowledge-base/legal/audits/2026-11-18-dpia-rescreen-egress-credential-injector.md`:
+   - Old: `is a git endpoint other than the exact address of fetch discovery`
+   - New: `is a git endpoint other than fetch discovery with its exact query`
+
+#### Notice version
+
+**It stays `b11-v1`.** `origin/main` as fetched in this worktree still carries `b11-v1`, and the notice says nobody had received it. If PR #14747 merges first, my earlier ruling applies: the version becomes `b11-v3`, and edits A to D go into that text.
+
+#### Not verified
+
+- I ran no tests and read no live flag, table or log.
+- That nobody has received `b11-v1` rests on the repository's own statements. The attestation still needs the dated confirmation I asked for.
+- I did not see the new refusal code, only your description of it.
+- This is an internal ruling on draft material, not external legal advice.

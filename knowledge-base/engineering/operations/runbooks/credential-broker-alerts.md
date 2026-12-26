@@ -110,8 +110,8 @@ A read that is still refused writes the usual line, with `source: intercept`. No
 |---|---|
 | `graphql-refused` | A GraphQL request, a query included. |
 | `not-allowlisted` / `outside-allowlist` | On another repository: push discovery (`class: push-discovery`), a git address in an unusual spelling, a Git LFS request (a download or listing locks), or a GET or HEAD that carries a body. On `uploads.github.com`: every read. |
-| `not-allowlisted` / `no-repository` | A `codeload.github.com` address without a repository, or a GET or HEAD without a repository that carries a body. |
-| `unclassified` | A Git LFS request of the session's repository that is not a plain download (listing locks included), a git address in an unusual spelling, or a github.com read that carries a body. |
+| `not-allowlisted` / `no-repository` | An address that names no repository the broker can read, when it is on `codeload.github.com` or `uploads.github.com`, is push discovery or a Git LFS address, or carries a body. |
+| `unclassified` | On the session's repository: a read on any host that carries a body, a Git LFS request that is not a plain download (listing locks included), a git address in an unusual spelling, or an address on `codeload.github.com` or `uploads.github.com` that has no rule. |
 | `invalid-action` / `method-override` | A GET or HEAD with a method-override header, or with `_method` or the name of such a header in a parameter's name. In a value it no longer refuses. |
 | `invalid-action` / `framing` | A request that asks for a protocol upgrade, or whose length headers disagree with its body. |
 | `invalid-action` / `encoding`, `content-type` | A body encoding or type the broker does not read. |
@@ -208,7 +208,8 @@ injector nests them in an `audit` object that the scrubber did not read.
 A line reaches Better Stack in two cases only:
 
 - `child_level` is `warn` or above.
-- `status` is 401 and `host` is an inject host. `child_level` keeps the injector's value, so it can read `info` on such a line.
+- `status` is 401 and `host` is an inject host, at most once per chain, host and method in 5 minutes. `child_level` keeps the
+  injector's value, so it can read `info` on such a line.
 
 Every other line is logged at debug and does not ship. So a 403, 404 or 429 that GitHub gives a forwarded read cannot be seen
 here, GitHub's shared limit for anonymous reads included (CTO N10).
@@ -216,7 +217,9 @@ here, GitHub's shared limit for anonymous reads included (CTO N10).
 ## GitHub answered 401
 
 **Layer:** Better Stack only, the `egress chain child line` with `status` 401 (see "Child lines" above). No alert rule reads
-it. A session writes at most one such line per host and method in 5 minutes, so a count is no number of requests. Look here when an agent reports that GitHub rejects its own repository, or after a release that changes the injector.
+it. One chain (`session` and `generation`) sends at most one such line per host and method in 5 minutes, unless the injector itself
+wrote the line at `warn`. So a count is no number of requests, and a window shorter than 5 minutes can be empty while requests
+still fail. Look here when an agent reports that GitHub rejects its own repository, or after a release that changes the injector.
 
 ```bash
 doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 6h --limit 1000 --grep 'egress chain child line' \
@@ -226,8 +229,10 @@ doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 6
   | sort | uniq -c
 ```
 
-The limit counts every child line, before `jq` picks the 401s, and a refused request writes one too. If the first command alone
-returns 1000 rows, the answer is incomplete, and an empty one is no proof: use a shorter `--since`.
+The limit counts every child line, before `jq` picks the 401s, and a refused request writes one too. The script returns the newest
+rows. So if the first command alone returns 1000 rows, older ones are missing, and an empty answer is no proof. Raise `--limit`, or
+keep `--since`, set `--until` to the time of the oldest row you got (`YYYY-MM-DD HH:MM:SS`, UTC), and repeat until fewer than 1000
+rows come back. A shorter `--since` does not help: it returns the same newest rows.
 
 **Meaning.** The injector swaps the session's stand-in for the token. If that swap stops working, GitHub receives the
 stand-in and rejects it. A 401 is a sign of that, not proof. GitHub also answers 401 to an anonymous read, and the broker now
@@ -235,16 +240,19 @@ forwards such reads. `/user` gives 401, and so does a `git clone` of a repositor
 
 | What the lines show | Reading |
 |---|---|
-| Only `GET` or `HEAD` on `api.github.com` or `github.com`, in a few sessions, and no agent reported its own repository as rejected | Probably forwarded reads. Nothing to do. |
+| The first 401 line came after a release that changed the injector, the hook or the path rules, in any number of sessions | Possibly the swap, or a path rule that misses a route (`secretsPathRules` in `server/egress-chain.ts`). Follow the Action, starting with step 2, before you close it. |
+| Only `GET` or `HEAD`, no such release before the first line, and no agent reported its own repository as rejected | Probably forwarded reads. Nothing to do. |
 | Any 401 line of a session whose agent reported that GitHub rejects its own repository | Treat it as the swap, even with one session and only `GET`: a clone stops at its first `GET`. Follow the Action, starting with step 2. |
 | `POST`, `PUT`, `PATCH` or `DELETE` on `api.github.com` | Not a forwarded read: the broker never forwards these. GitHub rejected the credential of an approved write. |
 | `POST` on `github.com` | Either: a `git fetch` can be forwarded, a push cannot. |
-| 401 lines in most sessions, starting at one release | Probably the swap, or a path rule that misses a route (`secretsPathRules` in `server/egress-chain.ts`). |
+
+Do not judge by "few" or "most" sessions. Better Stack cannot tell how many sessions had the broker on: the line that would,
+`op:chain-live`, is logged at info and does not ship. While few sessions use the broker, two sessions can be all of them.
 
 GitHub also rejects a token that it revoked early, for example because the App installation was suspended. Check
 `feature:github-app` Sentry issues from the same window.
 
-**Action.** For rejected writes, for a session whose own repository is rejected, and for 401 lines in most sessions:
+**Action.** For rejected writes, for a session whose own repository is rejected, and for 401 lines that start after a release:
 
 1. Compare the first 401 with the latest deploy:
    `gh run list --workflow web-platform-release.yml --event workflow_run -L 5`.
@@ -283,7 +291,8 @@ refused session has a GitHub token in its sandbox. If web access was read as on,
 installation is known, its commands still reach `github.com`, `api.github.com`, `registry.npmjs.org` and the Actions log hosts,
 without a credential from Soleur. So public repositories stay readable and the session's own private repository does not. This
 is not read-only access: a command that brings its own GitHub credential can write with it. These requests bypass the injector,
-so they write no `credential-vend` line and no child line. This holds for every `chain-refused` stage except `web-off`. A
+so they write no `credential-vend` line and no child line. `op:refused-session-egress` records for each refused session whether these
+reads were open (`uncredentialedGithubReads`), but at info: it stays on the host and does not reach Better Stack. This holds for every `chain-refused` stage except `web-off`. A
 session whose start was ended by a teardown, or whose session files could not be written (`op:broker-session-files`), reaches
 none of these hosts.
 
