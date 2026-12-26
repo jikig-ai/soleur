@@ -43,6 +43,7 @@ import { AGENT_SESSION_TMP_ROOT } from "./agent-session-tmp";
 import { ISOLATED_PUSH_DIR_BRAND, isSafeGitPath, isUnder, type IsolatedPushDir } from "./git-hardened-env";
 import { WORKTREE_ROOT_DEFAULT } from "./worktree-root-default";
 import { isInertSandboxAlternatesAnchor } from "./host-git";
+import { kernelRealpathSync } from "./kernel-realpath.mjs";
 
 export type IsolatedPushDirReason =
   | "git_dir_not_plain"
@@ -292,8 +293,8 @@ export function createIsolatedPushDir(workspacePath: string, limits: IsolatedPus
   const objects = join(gitDir, "objects");
 
   // 1. `.git` and `objects` must be exactly where they appear to be: no symlinked ancestor, `.git` or `objects`, no `gitdir:` file.
-  if (wrapFs(() => realpathSync(gitDir)) !== gitDir) throw new IsolatedPushDirRefusal("git_dir_not_plain");
-  if (wrapFs(() => realpathSync(objects)) !== objects) throw new IsolatedPushDirRefusal("object_store_redirect");
+  if (wrapFs(() => kernelRealpathSync(gitDir)) !== gitDir) throw new IsolatedPushDirRefusal("git_dir_not_plain");
+  if (wrapFs(() => kernelRealpathSync(objects)) !== objects) throw new IsolatedPushDirRefusal("object_store_redirect");
 
   // 2. The alternate path is a `:`-separated list entry.
   if (!isSafeGitPath(objects)) throw new IsolatedPushDirRefusal("alternate_path_unsafe");

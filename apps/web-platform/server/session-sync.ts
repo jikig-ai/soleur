@@ -225,18 +225,23 @@ function rethrowInstallationNotBound(
   throw err;
 }
 
+const MD_COUNT_WORK = 400_000;
+
 /**
- * Recursively count .md files in a directory.
- * Returns 0 if the directory does not exist.
+ * Recursively count .md files in a directory, down to `levels` levels below it.
+ * Returns 0 if the directory does not exist. Stops counting when `work` is used up: each entry costs its level and at least
+ * 5, because the kernel walks each path from `/`. That is up to 80,000 entries.
  */
-export function countMdFiles(dirPath: string): number {
+export function countMdFiles(dirPath: string, levels = 64, work = { left: MD_COUNT_WORK }): number {
   let count = 0;
   try {
     const entries = readdirSync(dirPath, { withFileTypes: true });
     for (const entry of entries) {
+      work.left -= Math.max(5, 65 - levels);
+      if (work.left < 0) break;
       const fullPath = join(dirPath, entry.name);
       if (entry.isDirectory()) {
-        count = count + countMdFiles(fullPath);
+        if (levels > 0) count = count + countMdFiles(fullPath, levels - 1, work);
       } else if (entry.isFile() && entry.name.endsWith(".md")) {
         count = count + 1;
       }
@@ -270,7 +275,10 @@ async function recordKbSyncHistory(
   // PR-C §2.1 (#3244): tenant-scoped client (authenticated role).
   const tenant = await getFreshTenantClient(userId);
   const kbPath = join(workspacePath, KB_ROOT);
-  const fileCount = countMdFiles(kbPath);
+  const work = { left: MD_COUNT_WORK };
+  const fileCount = countMdFiles(kbPath, 64, work);
+  const uidHash = hashUserId(userId);
+  if (work.left < 0) log.warn({ userIdHash: uidHash, fileCount }, "KB note count stopped at its limit; the stored count is too low");
   const today = new Date().toISOString().slice(0, 10);
 
   const { error } = await tenant.rpc("append_kb_sync_row", {
@@ -287,7 +295,6 @@ async function recordKbSyncHistory(
     });
     return;
   }
-  const uidHash = hashUserId(userId);
   log.debug({ userIdHash: uidHash, fileCount }, "Recorded KB sync history");
 }
 

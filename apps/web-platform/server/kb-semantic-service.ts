@@ -148,6 +148,11 @@ function getRuntime(): HostedRuntimeState {
   return g[HOSTED_RUNTIME_KEY];
 }
 
+/** While this is true, a search does not start another walk or sync of a knowledge base that was over the size cap. */
+function isInCapBackoff(wsKey: string): boolean {
+  return Date.now() < (getRuntime().capBackoffUntil.get(wsKey) ?? 0);
+}
+
 function normalizeWsKey(workspacePath: string): string {
   const resolved = path.resolve(workspacePath);
   const stripped = resolved.replace(/\/+$/, "");
@@ -611,8 +616,7 @@ function maybeScheduleWarmBackfill(
   const warmCooldown = rt.testOverrides?.warmSyncCooldownMs ?? DEFAULT_WARM_SYNC_COOLDOWN_MS;
   const lastSync = rt.lastWarmSyncAt.get(wsKey);
   const staleCooldownElapsed = lastSync === undefined || Date.now() - lastSync > warmCooldown;
-  const capUntil = rt.capBackoffUntil.get(wsKey) ?? 0;
-  if (staleCooldownElapsed && Date.now() >= capUntil) {
+  if (staleCooldownElapsed && !isInCapBackoff(wsKey)) {
     void scheduleBackgroundEmbedding(workspacePath, ctx);
   }
 }
@@ -778,8 +782,7 @@ function scheduleBackgroundEmbedding(
       return;
     }
 
-    const capUntil = rt.capBackoffUntil.get(wsKey) ?? 0;
-    const inCapBackoff = Date.now() < capUntil;
+    const inCapBackoff = isInCapBackoff(wsKey);
 
     let store: KbSemanticStoreHandle | null = null;
     try {
@@ -970,7 +973,7 @@ export async function searchKbHybrid(
   // Cold path: absent index.sqlite -> serve instant async lexical searchKb() and kick off
   // single-flight background indexing only if not already in flight and indexable .md files exist.
   if (inspected.state === "absent") {
-    if (!rt.inFlightJobs.has(wsKey)) {
+    if (!rt.inFlightJobs.has(wsKey) && !isInCapBackoff(wsKey)) {
       try {
         const indexable = mods.paths.collectIndexableMarkdownFiles(workspacePath, "all");
         if (indexable.length > 0) {
@@ -978,6 +981,7 @@ export async function searchKbHybrid(
         }
       } catch (err) {
         const code = classifyStaticCode(err, "E_SYNC_FAILED");
+        if (code === "E_INDEX_SIZE_CAP") rt.capBackoffUntil.set(wsKey, Date.now() + CAP_BACKOFF_MS);
         if (code === "E_SYMLINK_REFUSED") {
           reportSemanticError("integrity", code, ctx);
         } else {
@@ -1160,21 +1164,25 @@ export interface ConciergeSemanticSearchResult {
   reason: string | null;
 }
 
+/** More than the index walk goes down (MAX_INDEX_DEPTH in lib/kb-semantic/paths.mjs), so a longer row is none of its own. */
+const MAX_ROW_SEGMENTS = 70;
+
 /**
- * Segment-walking no-follow regular-file check with realpath containment inside workspaceRoot.
+ * Segment-walking no-follow regular-file check inside workspaceRoot.
  * Rejects symlinks at EVERY intermediate directory segment as well as the leaf file so a
  * tampered index.sqlite path or symlinked subdir can never alias archive/ or escape workspaceRoot.
  */
 function fileExistsRegularNoFollowWithin(workspaceRoot: string, relPath: string): boolean {
   if (!relPath || relPath.includes("\0") || relPath.includes("\\")) return false;
   const parts = relPath.split("/");
-  if (parts.some((p) => !p || p === "." || p === "..")) return false;
+  if (parts.length > MAX_ROW_SEGMENTS || parts.some((p) => !p || p === "." || p === "..")) return false;
   let realRoot: string;
   try {
     realRoot = fs.realpathSync(workspaceRoot);
   } catch {
     return false;
   }
+  // Each segment is checked before the next one is looked up, so nothing here follows a symlink, and the path stays below the root.
   let cur = realRoot;
   for (let i = 0; i < parts.length; i++) {
     cur = path.join(cur, parts[i]);
@@ -1186,17 +1194,9 @@ function fileExistsRegularNoFollowWithin(workspaceRoot: string, relPath: string)
     }
     if (st.isSymbolicLink()) return false;
     const isLeaf = i === parts.length - 1;
-    if (isLeaf ? !st.isFile() : !st.isDirectory()) {
-      return false;
-    }
+    if (isLeaf ? !st.isFile() : !st.isDirectory()) return false;
   }
-  try {
-    const resolved = fs.realpathSync(cur);
-    const prefix = realRoot.endsWith(path.sep) ? realRoot : `${realRoot}${path.sep}`;
-    return resolved.startsWith(prefix);
-  } catch {
-    return false;
-  }
+  return true;
 }
 
 export async function searchKbSemanticForConcierge(
@@ -1277,6 +1277,13 @@ export async function searchKbSemanticForConcierge(
     let hasIndexable = false;
     if (rt.inFlightJobs.has(wsKey)) {
       hasIndexable = true;
+    } else if (isInCapBackoff(wsKey)) {
+      return {
+        notice: CONCIERGE_DATA_FRAMING_NOTICE,
+        results: [],
+        degraded: true,
+        reason: "E_INDEX_SIZE_CAP",
+      };
     } else {
       try {
         const indexable = mods.paths.collectIndexableMarkdownFiles(workspacePath, "all");
@@ -1286,6 +1293,7 @@ export async function searchKbSemanticForConcierge(
         }
       } catch (err) {
         const code = classifyStaticCode(err, "E_SYNC_FAILED");
+        if (code === "E_INDEX_SIZE_CAP") rt.capBackoffUntil.set(wsKey, Date.now() + CAP_BACKOFF_MS);
         if (code === "E_SYMLINK_REFUSED") {
           reportSemanticError("integrity", code, opts);
         } else {

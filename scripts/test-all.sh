@@ -7216,6 +7216,10 @@ if want_scripts; then
   run_suite "tests/scripts/command-manifest" bash tests/scripts/test-command-manifest.sh
   run_suite "tests/scripts/web1-mgmt-failover-gate" bash tests/scripts/test-web1-mgmt-failover-gate.sh
   run_suite "tests/scripts/web1-mgmt-failover-workflow" bash tests/scripts/test-web1-mgmt-failover-workflow.sh
+  # (Ref #14081, Vehicle 5 host-key automation & containment prerequisite) Post-R host-key chronology,
+  # 28/10 authenticated pinned parity gates, and manual-only AP-024 workflow invariants.
+  run_suite "tests/scripts/web1-hostkey-gate" bash tests/scripts/test-web1-hostkey-gate.sh
+  run_suite "tests/scripts/web1-hostkey-workflow" bash tests/scripts/test-web1-hostkey-workflow.sh
   # (#13351, Guard 4) The serve-only pre-dispatch audit gate of cf-lb-overlay.yml and its workflow step body.
   # scripts/*.test.sh is not globbed, so this line is its only registration.
   run_suite "scripts/cf-lb-predispatch-audit-check" bash scripts/cf-lb-predispatch-audit-check.test.sh
