@@ -1485,13 +1485,26 @@ check_optin "Phase R: before.shutdown_before_deletion=true refused (DIG-04) => A
 
 mk_phase_r_plan "$TMP/phase-r-after-unk-true.json" '.resource_changes[0].change.after_unknown = true'
 check_optin "Phase R: non-object truthy after_unknown=true fails closed (SEC-01/PAT-1) => ABORT" \
-  1 "ABORT" web1_replace_gate_phase_r "$TMP/phase-r-after-unk-true.json" "$TMP/f-unassigned-ok.json" \
+  1 "shutdown_before_deletion" web1_replace_gate_phase_r "$TMP/phase-r-after-unk-true.json" "$TMP/f-unassigned-ok.json" \
   "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
 
 mk_phase_r_plan "$TMP/phase-r-after-unk-null.json" '.resource_changes[0].change.after_unknown = null'
 check_optin "Phase R: null after_unknown fails closed (SEC-01) => ABORT" \
-  1 "ABORT" web1_replace_gate_phase_r "$TMP/phase-r-after-unk-null.json" "$TMP/f-unassigned-ok.json" \
+  1 "shutdown_before_deletion" web1_replace_gate_phase_r "$TMP/phase-r-after-unk-null.json" "$TMP/f-unassigned-ok.json" \
   "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
+mk_f_unassigned "$TMP/f-unassigned-no-q4sha.json" '{"q4_bundle_sha256":null}'
+check_optin "Phase R: missing q4_bundle_sha256 on F unassigned evidence refused (DIG-07-R) => ABORT" \
+  1 "q4-bundle-reused" web1_replace_gate_phase_r "$TMP/phase-r-ok.json" "$TMP/f-unassigned-no-q4sha.json" \
+  "$SYN_OLD_SID" "$SYN_W2_SID" "$SYN_VOL_ID" "$SYN_PG_ID"
+
+mk_q4_exit "$TMP/q4-exit-offhost-verify.json" '{"stage":"q4_offhost_verify"}'
+check_optin "Phase F: stage=q4_offhost_verify accepted for cross-gate compatibility (DIG-03-R) => PASS" \
+  0 "PASS" web1_replace_gate_phase_f "$TMP/phase-f-ok.json" "$TMP/q4-exit-offhost-verify.json" "$SYN_VOL_ID"
+
+mk_q4_exit "$TMP/q4-exit-pre-quiesce.json" '{"stage":"pre_quiesce_verify"}'
+check_optin "Phase F: stage=pre_quiesce_verify refused (DIG-03-R) => ABORT" \
+  1 "b2-only-or-wrong-stage" web1_replace_gate_phase_f "$TMP/phase-f-ok.json" "$TMP/q4-exit-pre-quiesce.json" "$SYN_VOL_ID"
 
 mk_phase_r_plan "$TMP/phase-r-missing-srv-cfg.json" '.configuration.root_module.resources = [.configuration.root_module.resources[1]]'
 check_optin "Phase R: missing hcloud_server.web config block fails closed (DIG-04) => ABORT" \
@@ -1792,7 +1805,7 @@ mutate_optin_sole "recovery classify absent-contradiction guard" \
 # case recorded exactly one verdict — a neutered pass/fail breaks it) and a floor (deleting a
 # block of arms lowers `cases` and reddens the floor). A FLOOR, not equality: it is developer
 # incremented, and `-eq` trains people to bump it unread.
-CASES_FLOOR=230
+CASES_FLOOR=250
 _verdicts=$((passes + fails))
 if [[ "$cases" -ne "$_verdicts" ]]; then
   fails=$((fails + 1))

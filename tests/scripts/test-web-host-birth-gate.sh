@@ -1061,7 +1061,11 @@ check_rec "REC: importing plan marker refused => ABORT" \
 
 mk_rec_plan "$TMP/rec-plan-after-unk-true.json" '.resource_changes[0].change.after_unknown = true'
 check_rec "REC: non-object truthy after_unknown=true fails closed (SEC-01/PAT-1) => ABORT" \
-  1 "ABORT" "$TMP/rec-plan-after-unk-true.json" "$TMP/rec-ev-ok.json"
+  1 "placement_group_id" "$TMP/rec-plan-after-unk-true.json" "$TMP/rec-ev-ok.json"
+
+mk_rec_evidence "$TMP/rec-ev-float-runid.json" '{"run_id":12345.0}'
+check_rec "REC: float run_id=12345.0 refused (FV-4) => ABORT" \
+  1 "prior_run_id" "$TMP/rec-plan-ok.json" "$TMP/rec-ev-float-runid.json"
 
 mk_rec_plan "$TMP/rec-plan-replace.json" '.resource_changes[0].change.actions = ["delete","create"]'
 check_rec "REC: delete+create on server refused (must be create-only) => ABORT" \
@@ -1223,7 +1227,7 @@ else
 fi
 
 # ANTI-VACUITY FLOOR & COUNTER CONSERVATION (#6997 + ADR-193 + TDR-05).
-CASES_FLOOR=120
+CASES_FLOOR=125
 _ran=$((passes + fails))
 if [[ "$cases" -ne "$_ran" ]]; then
   fails=$((fails + 1))

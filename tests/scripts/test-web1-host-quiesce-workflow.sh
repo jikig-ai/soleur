@@ -256,14 +256,15 @@ if "// []" in ver_api_joined:
     sys.exit("verify.verify_containment must NOT use fail-open '// []' coercion")
 if re.search(r"gh api\b[^\n]*2>/dev/null", ver_api_joined):
     sys.exit("verify.verify_containment must capture gh api stderr instead of 2>/dev/null")
-if re.search(r"web-platform-release\.yml/runs\?event=", ver_api_joined):
-    sys.exit("verify.verify_containment must query web-platform-release.yml unfiltered (no event= filter)")
+if re.search(r"web-platform-release\.yml/runs\?per_page=", ver_api_joined):
+    sys.exit("verify.verify_containment must name explicit event=${EVENT_ARM} on web-platform-release.yml (G8)")
 require_code_patterns(
     ver_api_lines,
     "verify.verify_containment",
     (
         (r'^\s*case "\$-" in \*x\*\)', "xtrace refusal"),
-        (r'gh api\s+"repos/\$\{REPO\}/actions/workflows/web-platform-release\.yml/runs\?per_page=100"', "unfiltered release workflow containment query"),
+        (r'^\s*for EVENT_ARM in push workflow_run workflow_dispatch schedule;', "all 4 release workflow event arms"),
+        (r'gh api\s+"repos/\$\{REPO\}/actions/workflows/web-platform-release\.yml/runs\?event=\$\{EVENT_ARM\}&per_page=100"', "arm-named release workflow containment query"),
         (r'gh api\s+"repos/\$\{REPO\}/actions/workflows/apply-web-platform-infra\.yml/runs\?per_page=100"', "unfiltered apply workflow containment query"),
         (r'gh api\s+"repos/\$\{REPO\}/actions/workflows/\$\{WF_NAME\}/runs\?status=\$\{ST\}&per_page=100"', "active status containment query"),
         (r"^\s*(source|\.) tests/scripts/lib/web1-quiesce-gate\.sh\b", "web1-quiesce-gate.sh source"),
@@ -396,7 +397,7 @@ run_mutant "HQW-M21: downgrading per_page=100 to per_page=10 rejected" "per_page
 run_mutant "HQW-M22: replacing live-runs bundle grade with inline comment rejected (TDR-01)" "single-pass Q4 bundle" 'step("verify", "verify_containment")["run"] = step("verify", "verify_containment")["run"].replace("bundle_out=\"$(web1_quiesce_grade_q4_bundle \"${WORK_DIR}/evidence.json\" \"${WORK_DIR}/b2.json\" \"${WORK_DIR}/combined_runs.json\" 2>\"${WORK_DIR}/bundle_grade.err\")\"", "bundle_out=ok # web1_quiesce_grade_q4_bundle \"${WORK_DIR}/evidence.json\" \"${WORK_DIR}/b2.json\" \"${WORK_DIR}/combined_runs.json\"")'
 run_mutant "HQW-M23: unpinning verify actions/checkout SHA rejected (TDR-06)" "verify must use pinned actions/checkout" 'd["jobs"]["verify"]["steps"][0]["uses"] = "actions/checkout@v4"'
 run_mutant "HQW-M24: dropping verify.outputs rejected (AN-1)" "verify.outputs" 'del d["jobs"]["verify"]["outputs"]'
-run_mutant "HQW-M25: re-introducing event= filter on release workflow query rejected (SEC-05)" "unfiltered" 'step("verify", "verify_containment")["run"] = step("verify", "verify_containment")["run"].replace("web-platform-release.yml/runs?per_page=100", "web-platform-release.yml/runs?event=push&per_page=100")'
+run_mutant "HQW-M25: dropping event= arm on release workflow query rejected (G8)" "explicit event=" 'step("verify", "verify_containment")["run"] = step("verify", "verify_containment")["run"].replace("web-platform-release.yml/runs?event=${EVENT_ARM}&per_page=100", "web-platform-release.yml/runs?per_page=100")'
 run_mutant "HQW-M26: re-introducing fail-open // [] coercion rejected (CQA-06)" "fail-open" 'step("verify", "verify_containment")["run"] += "\njq -s \x27.workflow_runs // []\x27\n"'
 run_mutant "HQW-M27: redirecting gh api stderr to /dev/null rejected (AN-1)" "capture gh api stderr" 'step("verify", "verify_containment")["run"] = step("verify", "verify_containment")["run"].replace("2>\"${WORK_DIR}/gh_api.err\"", "2>/dev/null")'
 

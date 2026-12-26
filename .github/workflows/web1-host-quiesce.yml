@@ -272,10 +272,12 @@ jobs:
             echo "::error::read-only GitHub API query failed for ${label}: ${snippet:-no_stderr}"
           }
 
-          if ! gh api "repos/${REPO}/actions/workflows/web-platform-release.yml/runs?per_page=100" > "${WORK_DIR}/rel_all_runs.json" 2>"${WORK_DIR}/gh_api.err"; then
-            log_sanitized_err "${WORK_DIR}/gh_api.err" "web-platform-release.yml"
-            fail_containment "gh_api_release_failed"
-          fi
+          for EVENT_ARM in push workflow_run workflow_dispatch schedule; do
+            if ! gh api "repos/${REPO}/actions/workflows/web-platform-release.yml/runs?event=${EVENT_ARM}&per_page=100" > "${WORK_DIR}/rel_${EVENT_ARM}_runs.json" 2>"${WORK_DIR}/gh_api.err"; then
+              log_sanitized_err "${WORK_DIR}/gh_api.err" "web-platform-release.yml event=${EVENT_ARM}"
+              fail_containment "gh_api_release_failed"
+            fi
+          done
           if ! gh api "repos/${REPO}/actions/workflows/apply-web-platform-infra.yml/runs?per_page=100" > "${WORK_DIR}/app_all_runs.json" 2>"${WORK_DIR}/gh_api.err"; then
             log_sanitized_err "${WORK_DIR}/gh_api.err" "apply-web-platform-infra.yml"
             fail_containment "gh_api_apply_failed"
@@ -315,9 +317,10 @@ jobs:
               return json.loads(raw.decode("utf-8", errors="strict"), object_pairs_hook=no_dup_pairs, parse_constant=reject_const)
 
           specs = [
-              ("web-platform-release.yml:all", "rel_all_runs.json", False),
               ("apply-web-platform-infra.yml:all", "app_all_runs.json", False),
           ]
+          for arm in ("push", "workflow_run", "workflow_dispatch", "schedule"):
+              specs.append((f"web-platform-release.yml:event={arm}", f"rel_{arm}_runs.json", False))
           for wf in ("web-platform-release.yml", "apply-web-platform-infra.yml"):
               for st in ("in_progress", "queued", "waiting"):
                   specs.append((f"{wf}:status={st}", f"active_{wf}_{st}.json", True))
@@ -348,7 +351,7 @@ jobs:
           if ! bundle_out="$(web1_quiesce_grade_q4_bundle "${WORK_DIR}/evidence.json" "${WORK_DIR}/b2.json" "${WORK_DIR}/combined_runs.json" 2>"${WORK_DIR}/bundle_grade.err")"; then
             grade_reason=""
             if [[ -s "${WORK_DIR}/bundle_grade.err" ]]; then
-              cat "${WORK_DIR}/bundle_grade.err" >&2
+              sed 's/^VERDICT=/GATE_VERDICT=/' "${WORK_DIR}/bundle_grade.err" >&2
               grade_reason="$(sed -n 's/.*reason=\([A-Za-z0-9_.-]*\).*/\1/p' "${WORK_DIR}/bundle_grade.err" | head -n 1)"
             fi
             fail_containment "${grade_reason:-q4_bundle_or_containment_failed}"

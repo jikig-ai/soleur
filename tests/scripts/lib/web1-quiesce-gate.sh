@@ -171,7 +171,7 @@ Q4_REQUIRED = {
     "volume_delete_protection",
     "direct_argv_used",
 }
-Q4_OPTIONAL = {"stage", "phase", "volume_id", "old_server_id"}
+Q4_OPTIONAL = {"stage", "phase", "volume_id", "old_server_id", "b2_bundle_id", "valid_until"}
 Q4_STAGES = {"q4_offhost_verify", "pre_quiesce_verify", "q4_exit"}
 
 ENTRY_KEYS = {"rel_path", "type", "size", "sha256", "link_target"}
@@ -561,15 +561,28 @@ def check_q4_offhost(
         hold("q4_offhost", "invalid_stage")
     if "phase" in q4 and q4["phase"] != "Q4":
         hold("q4_offhost", "invalid_phase")
-    if "volume_id" in q4 and (type(q4["volume_id"]) is not str or not NUM_STR_RE.fullmatch(q4["volume_id"])):
+    if "volume_id" in q4 and not (
+        (type(q4["volume_id"]) is int and q4["volume_id"] > 0)
+        or (type(q4["volume_id"]) is str and NUM_STR_RE.fullmatch(q4["volume_id"]))
+    ):
         hold("q4_offhost", "invalid_volume_id")
-    if "old_server_id" in q4 and (type(q4["old_server_id"]) is not str or not NUM_STR_RE.fullmatch(q4["old_server_id"])):
+    if "old_server_id" in q4 and not (
+        (type(q4["old_server_id"]) is int and q4["old_server_id"] > 0)
+        or (type(q4["old_server_id"]) is str and NUM_STR_RE.fullmatch(q4["old_server_id"]))
+    ):
         hold("q4_offhost", "invalid_server_id")
 
     if q4["expected_host"] != want_host:
         hold("q4_offhost", "wrong_host")
     if type(q4["bundle_id"]) is not str or not BUNDLE_ID_RE.fullmatch(q4["bundle_id"]):
         hold("q4_offhost", "invalid_bundle_id")
+    if "b2_bundle_id" in q4:
+        if type(q4["b2_bundle_id"]) is not str or not BUNDLE_ID_RE.fullmatch(q4["b2_bundle_id"]):
+            hold("q4_offhost", "invalid_b2_bundle_id")
+        if q4["b2_bundle_id"] != b2["bundle_id"]:
+            hold("q4_offhost", "b2_bundle_id_mismatch")
+        if q4["b2_bundle_id"] == q4["bundle_id"]:
+            hold("q4_offhost", "b2_bundle_reused")
     if type(q4["bundle_sha256"]) is not str or not HEX64_RE.fullmatch(q4["bundle_sha256"]):
         hold("q4_offhost", "invalid_bundle_sha256")
     if type(q4["b2_bundle_sha256"]) is not str or q4["b2_bundle_sha256"] != b2["bundle_sha256"]:
@@ -587,6 +600,14 @@ def check_q4_offhost(
         hold("q4_offhost", "b2_expired_before_q4")
     if t_start > NOW_DT + MAX_FUTURE_SKEW or t_off > NOW_DT + MAX_FUTURE_SKEW:
         hold("q4_offhost", "timestamp_in_future")
+    if "valid_until" in q4:
+        t_q4_val = parse_ts(q4["valid_until"], "q4_offhost")
+        if not (t_off < t_q4_val):
+            hold("q4_offhost", "valid_until_before_actual_off")
+        if (t_q4_val - t_off) > MAX_TTL:
+            hold("q4_offhost", "ttl_exceeds_24h")
+        if NOW_DT >= t_q4_val:
+            hold("q4_offhost", "q4_evidence_expired")
 
     if q4["offhost_positive_controls_passed"] is not True:
         hold("q4_offhost", "offhost_controls_failed")
@@ -765,6 +786,8 @@ def check_retained_root_disk_and_dsar(rd: Any, dsar: Any) -> str:
     for k in ("id", "state", "image", "attachment", "purpose", "disposition"):
         if type(rd[k]) is not str or not rd[k].strip():
             hold("root_disk_dsar", "root_disk_field_blank")
+    if not BUNDLE_ID_RE.fullmatch(rd["id"]):
+        hold("root_disk_dsar", "root_disk_id_invalid")
     if rd["state"] not in RD_ALLOWED_STATES:
         hold("root_disk_dsar", "root_disk_state_invalid")
     if rd["attachment"] not in RD_ALLOWED_ATTACHMENTS:
@@ -855,18 +878,19 @@ def _check_run_list(run_list: list[Any], freeze_dt: datetime.datetime) -> int:
     return len(run_list)
 
 
-def _check_api_source(src: Any, freeze_dt: datetime.datetime) -> int:
+def _check_api_source(src: Any, freeze_dt: datetime.datetime, require_total: bool = False) -> int:
     if type(src) is not dict:
         hold("live_freeze_containment", "live_runs_malformed")
     runs = src.get("workflow_runs")
     if type(runs) is not list:
         hold("live_freeze_containment", "live_runs_malformed")
     total_count = src.get("total_count")
-    if total_count is not None:
-        if type(total_count) is not int or total_count < 0:
+    if total_count is None:
+        if require_total:
             hold("live_freeze_containment", "live_runs_malformed")
-    elif "sources" in src:
-        hold("live_freeze_containment", "live_runs_malformed")
+    else:
+        if type(total_count) is not int or total_count < len(runs):
+            hold("live_freeze_containment", "live_runs_malformed")
 
     active_only = src.get("active_only")
     if active_only is not None and type(active_only) is not bool:
@@ -899,7 +923,7 @@ def check_live_freeze_containment(data: Any, freeze_s: str) -> int:
             for src in sources:
                 if type(src) is not dict or "total_count" not in src or "workflow_runs" not in src:
                     hold("live_freeze_containment", "live_runs_malformed")
-                total += _check_api_source(src, freeze_dt)
+                total += _check_api_source(src, freeze_dt, require_total=True)
             return total
         if "workflow_runs" in data:
             return _check_api_source(data, freeze_dt)

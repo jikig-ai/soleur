@@ -746,7 +746,7 @@ if type(q4) is not dict:
     fail("not-object")
 if q4.get("b2_only") is True or q4.get("boundary") == "B2":
     fail("b2-only-refused")
-if "stage" in q4 and q4["stage"] != "q4_exit":
+if "stage" in q4 and q4["stage"] not in {"q4_exit", "q4_offhost_verify"}:
     fail("b2-only-or-wrong-stage")
 if "phase" in q4 and q4["phase"] != "Q4":
     fail("wrong-phase")
@@ -1006,10 +1006,9 @@ if type(bid) is not str or not BUNDLE_ID_RE.fullmatch(bid):
     fail("invalid-bundle-id")
 if type(bsha) is not str or not HEX64_RE.fullmatch(bsha):
     fail("invalid-bundle-sha256")
-if "q4_bundle_sha256" in fev:
-    q4_sha = fev["q4_bundle_sha256"]
-    if type(q4_sha) is not str or not HEX64_RE.fullmatch(q4_sha) or q4_sha == bsha:
-        fail("q4-bundle-reused")
+q4_sha = fev.get("q4_bundle_sha256")
+if type(q4_sha) is not str or not HEX64_RE.fullmatch(q4_sha) or q4_sha == bsha:
+    fail("q4-bundle-reused")
 if "q4_bundle_id" in fev:
     q4_bid = fev["q4_bundle_id"]
     if type(q4_bid) is not str or not BUNDLE_ID_RE.fullmatch(q4_bid) or q4_bid == bid:

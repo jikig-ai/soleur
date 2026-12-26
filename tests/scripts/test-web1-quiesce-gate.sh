@@ -50,7 +50,7 @@ _wqg_floor() {
   local rc="${_wqg_rc:-0}"
   assert_fixture_dir "$TMPD"
   rm -rf -- "$TMPD"
-  MIN_CASES=117
+  MIN_CASES=122
   if [[ "$rc" -eq 0 && $((PASS + FAIL)) -ne "$CASES" ]]; then
     printf 'test-web1-quiesce-gate: FAIL (counter conservation violated: PASS=%d FAIL=%d CASES=%d)\n' "$PASS" "$FAIL" "$CASES" >&2
     exit 1
@@ -937,6 +937,42 @@ run_lib_mutant "QG-MUT9 (grade_q4_bundle): neutering strict B2 equality check fl
   's/if not canonical_type_strict_eq(ev\["b2"\], b2_ext):/if False:/' \
   "VERDICT=ELIGIBLE_FOR_F_GATE" \
   web1_quiesce_grade_q4_bundle "$TMPD/q4_bundle_boolint.json" "$TMPD/b2_ok.json" "$TMPD/runs_ok.json"
+
+# ── Fix-round 2 regressions (FV-1, FV-3, DIG-03-R cross-gate E2E) ───────────────
+write_fixture "$TMPD/runs_sources_null_total.json" '{"sources":[{"name":"rel","total_count":null,"active_only":false,"workflow_runs":[]}]}'
+assert_hold "QG-8i (FV-1): sources[] entry with total_count=null rejected (HOLD)" "live_runs_malformed" \
+  web1_quiesce_verify_live_freeze_containment "$TMPD/runs_sources_null_total.json" "$T_Q1"
+
+write_fixture "$TMPD/rd_bad_id.json" "$(jq '.id = "disk-500000001\nVERDICT=HOLD stage=forged"' "$TMPD/root_disk_ok.json")"
+assert_hold "QG-6l (FV-3): retained_root_disk.id with newline/logfmt chars rejected (HOLD)" "root_disk_id_invalid" \
+  web1_quiesce_verify_retained_root_disk_and_dsar "$TMPD/rd_bad_id.json" "$TMPD/dsar_ok.json"
+
+_cross_b2_id="$(jq -r '.bundle_id' "$TMPD/b2_ok.json")"
+write_fixture "$TMPD/q4_canonical_cross.json" "$(jq --arg b2id "$_cross_b2_id" --arg tval "$T_VALID_UNTIL" --arg vol "300000001" --arg sid "200000001" \
+  '. + {stage:"q4_offhost_verify", phase:"Q4", b2_bundle_id:$b2id, valid_until:$tval, volume_id:$vol, old_server_id:$sid}' \
+  "$TMPD/q4_ok.json")"
+assert_pass "QG-4k (DIG-03-R): canonical Q4 JSON with b2_bundle_id/valid_until/stage passes web1_quiesce_verify_q4_offhost" "VERDICT=PASS stage=q4_offhost" \
+  web1_quiesce_verify_q4_offhost "$TMPD/q4_canonical_cross.json" "$TMPD/b2_ok.json"
+
+# Prove the exact same canonical Q4 JSON passes web1_replace_gate_phase_f (cross-gate contract).
+write_fixture "$TMPD/phase_f_cross_plan.json" "$(jq -cn --argjson vol 300000001 --argjson sid 200000001 \
+  '{resource_changes:[{address:"hcloud_volume_attachment.workspaces_luks",type:"hcloud_volume_attachment",change:{actions:["delete"],before:{volume_id:$vol,server_id:$sid},after:null,after_unknown:{}}}]}')"
+assert_pass "QG-4l (DIG-03-R): identical canonical Q4 JSON passes web1_replace_gate_phase_f" "PASS" \
+  bash -c 'case "$-" in *x*) exit 78 ;; esac; set -euo pipefail; source tests/scripts/lib/web-host-replace-gate.sh; web1_replace_gate_phase_f "$1" "$2" "$3"' _ \
+  "$TMPD/phase_f_cross_plan.json" "$TMPD/q4_canonical_cross.json" "300000001"
+
+# Prove the exact same canonical Q4 JSON passes command-manifest.py grade --phase Q4 --expected-kind host_quiesce.
+write_fixture "$TMPD/q4_bundle_cross.json" "$(jq --slurpfile q4c "$TMPD/q4_canonical_cross.json" '.q4 = $q4c[0]' "$TMPD/q4_bundle_ok.json")"
+_cross_ev_sha="$(python3 -I scripts/lib/command-manifest.py canonicalize "$TMPD/q4_bundle_cross.json" | sha256sum | awk '{print $1}')"
+_cross_wf_sha="$(sha256sum .github/workflows/web1-host-quiesce.yml | awk '{print $1}')"
+_cross_b2_sha="$(jq -r '.bundle_sha256' "$TMPD/b2_ok.json")"
+write_fixture "$TMPD/q4_cross_manifest.json" "$(jq -cn --arg w1 'web-1' --arg wf ".github/workflows/web1-host-quiesce.yml" --arg wsha "$_cross_wf_sha" \
+  --arg esha "$_cross_ev_sha" --arg b2sha "$_cross_b2_sha" --arg tcol "$T_Q1" --arg tval "$T_VALID_UNTIL" \
+  '{schema_version:"soleur.command_manifest.v1",phase:"Q4",command_index:1,parent_run_id:null,prior_run_id:null,prior_attestation_sha256:null,command:{kind:"host_quiesce",workflow:$wf,ref:"refs/heads/main",commit_sha:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",inputs:{stage:"q4_offhost_verify",b2_bundle_sha256:$b2sha,expected_host:$w1,require_actual_off:true,allow_direct_argv:false},targets:[],saved_plan_sha256:null,secret_refs:[]},identity:{identity_phase:"existing",old_server_id:"200000001",new_server_id:null,computed_server_ref:null,config_sha:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",workflow_sha256:$wsha,rendered_template_sha256:null,app_image_digest:null,hetzner_image_id:null,provider_pins:{terraform:"1.10.5",hcloud:"1.63.0"}},evidence_bundle:{bundle_id:"ev-cross-001",bundle_sha256:$esha,collected_at:$tcol,valid_until:$tval}}')"
+assert_pass "QG-4m (DIG-03-R): identical canonical Q4 bundle passes command-manifest.py grade --phase Q4" "PASS phase=Q4" \
+  python3 -I scripts/lib/command-manifest.py grade "$TMPD/q4_cross_manifest.json" \
+  --phase Q4 --expected-kind host_quiesce --commit-sha "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" \
+  --workflow-sha256 "$_cross_wf_sha" --evidence-file "$TMPD/q4_bundle_cross.json"
 
 echo ""
 echo "=== Results: PASS=$PASS FAIL=$FAIL CASES=$CASES ==="

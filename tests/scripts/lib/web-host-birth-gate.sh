@@ -604,8 +604,9 @@ prior_rid = ev.get("prior_run_id")
 if type(prior_rid) is not str or not POS_INT_RE.fullmatch(prior_rid):
     fail("prior_run_id")
 run_id = ev.get("run_id")
-if run_id is not None and str(run_id) != "":
-    if type(run_id) is bool or str(run_id) == prior_rid:
+if run_id is not None and run_id != "":
+    rid = parse_pos_id(run_id)
+    if rid is None or rid == prior_rid:
         fail("prior_run_id")
 
 print(f"OK|{w2_sid}|{priv_ip}")
