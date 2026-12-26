@@ -299,7 +299,7 @@ const KEEPS_REAL_SDK = new RegExp(
 );
 const CLI_STARTS = [
   /\.bin\/claude\b/,
-  /(?<![\w.\/-])claude["']?\s+-{1,2}[a-z]/, // a command line: claude -p
+  /(?<![\w./-])claude["']?\s+-{1,2}[a-z]/, // a command line: claude -p
   /\/claude["']?\s+-{1,2}[a-z]/, // the same with a path
   /\bnpx\s+(?:-\S+\s+)*@anthropic-ai\/claude-code/,
 ];

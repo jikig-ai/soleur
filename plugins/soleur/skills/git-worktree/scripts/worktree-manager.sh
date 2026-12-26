@@ -2437,6 +2437,7 @@ _handover_existing() {
 _exclude_claude_worktrees() {
   local common file
   common="$(git rev-parse --path-format=absolute --git-common-dir)" || return 1
+  case "$common" in /?*) ;; *) return 1 ;; esac
   file="$common/info/exclude"
   [[ ! -L "$common/info" && ! -L "$file" && ( ! -e "$file" || -f "$file" ) ]] || return 1
   if grep -qxF '.claude/worktrees/' "$file" 2>/dev/null; then

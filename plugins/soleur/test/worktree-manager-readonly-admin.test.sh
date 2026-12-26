@@ -245,7 +245,7 @@ for start in with-head no-head other; do
   git clone -q --bare "$TEST_DIR/seed" "$TEST_DIR/origin-$start.git"
   git -C "$TEST_DIR/origin-$start.git" branch -q -m main develop
   git -C "$WS" remote set-url origin "$TEST_DIR/origin-$start.git"
-  git -C "$WS" fetch -q --prune origin
+  git -C "$WS" fetch -q --no-tags --prune origin
   git -C "$WS" remote set-head origin develop >/dev/null
   git -C "$WS" switch -q --no-track -c feat-p origin/develop
   git -C "$WS" commit -q --allow-empty -m "own work"
