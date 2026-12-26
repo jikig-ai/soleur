@@ -295,6 +295,119 @@ describe("github-api fetchWithRetry", () => {
 });
 
 // ---------------------------------------------------------------------------
+// githubApiPost options (#14595): signal, retry, scrub, redirect, and how far a single-send request got
+// ---------------------------------------------------------------------------
+
+describe("githubApiPost options", () => {
+  const PATH = "/repos/acme-private/secret-repo/actions/workflows/7/dispatches";
+  const failure = (p: Promise<unknown>) => p.then(() => { throw new Error("expected a rejection"); }, (e: unknown) => e as Error & { phase?: string; statusCode?: number });
+
+  beforeEach(() => {
+    mockFetch.mockReset();
+  });
+
+  test("retry: false sends a 5xx once and keeps GitHubApiError with its status", async () => {
+    mockTokenResponse();
+    mockFetch.mockResolvedValue(serverErrorResponse(502));
+    const err = await failure(githubApiPost(uniqueId(), PATH, {}, "POST", { retry: false }));
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(err.name).toBe("GitHubApiError");
+    expect(err.statusCode).toBe(502);
+    expect(err.phase).toBeUndefined();
+  });
+
+  test("retry: false sends a network error once", async () => {
+    mockTokenResponse();
+    mockFetch.mockRejectedValue(new TypeError("fetch failed"));
+    await failure(githubApiPost(uniqueId(), PATH, {}, "POST", { retry: false }));
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
+  test("the default still sends three times and throws the original error", async () => {
+    mockTokenResponse();
+    mockFetch.mockRejectedValue(new TypeError("fetch failed"));
+    const err = await failure(githubApiPost(uniqueId(), PATH, {}));
+    expect(mockFetch).toHaveBeenCalledTimes(4);
+    expect(err).toBeInstanceOf(TypeError);
+  });
+
+  test("a signal that is already aborted stops the mint and the request (POST and GET)", async () => {
+    const ac = new AbortController();
+    ac.abort(new Error("stopped"));
+    await expect(githubApiPost(uniqueId(), PATH, {}, "POST", { signal: ac.signal })).rejects.toThrow("stopped");
+    await expect(githubApiGet(uniqueId(), "/user", { signal: ac.signal })).rejects.toThrow("stopped");
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  test("the caller's signal reaches the request", async () => {
+    const ac = new AbortController();
+    mockTokenResponse();
+    mockFetch.mockImplementationOnce(async () => {
+      ac.abort(new Error("stopped"));
+      return okJsonResponse({});
+    });
+    await githubApiPost(uniqueId(), PATH, {}, "POST", { signal: ac.signal });
+    expect((mockFetch.mock.calls[1][1] as RequestInit).signal?.aborted).toBe(true);
+  });
+
+  test("a scrubbed 403 gives no path and no GitHub message", async () => {
+    mockTokenResponse();
+    mockFetch.mockResolvedValueOnce(clientErrorResponse(403, '{"message":"Resource secret-repo refused"}'));
+    const err = await failure(githubApiPost(uniqueId(), PATH, {}, "POST", { scrub: true }));
+    expect(err.statusCode).toBe(403);
+    expect(err.message).not.toMatch(/secret-repo|acme-private|refused/);
+  });
+
+  test("redirect: manual hands a 3xx back as a failed answer, never followed", async () => {
+    mockTokenResponse();
+    mockFetch.mockResolvedValueOnce(clientErrorResponse(307, ""));
+    const err = await failure(githubApiPost(uniqueId(), PATH, {}, "POST", { redirect: "manual", scrub: true, retry: false }));
+    expect((mockFetch.mock.calls[1][1] as RequestInit).redirect).toBe("manual");
+    expect(err.statusCode).toBe(307);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
+  test("without options no redirect mode is set", async () => {
+    mockTokenResponse();
+    mockFetch.mockResolvedValueOnce(okJsonResponse({}));
+    await githubApiPost(uniqueId(), PATH, {});
+    expect(mockFetch.mock.calls[1][1]).not.toHaveProperty("redirect");
+  });
+
+  describe("phase of a single-send request", () => {
+    test("not_sent: the token mint failed, whatever it threw", async () => {
+      mockFetch.mockResolvedValue(clientErrorResponse(404, "{}"));
+      const err = await failure(githubApiPost(uniqueId(), PATH, {}, "POST", { retry: false }));
+      expect(err.phase).toBe("not_sent");
+      expect(err.statusCode).toBeUndefined();
+    });
+
+    test("sent: the request left and no answer came", async () => {
+      mockTokenResponse();
+      mockFetch.mockRejectedValueOnce(domExceptionTimeout());
+      const err = await failure(githubApiPost(uniqueId(), PATH, {}, "POST", { retry: false }));
+      expect(err.name).toBe("GitHubRequestPhaseError");
+      expect(err.phase).toBe("sent");
+      expect(err.message).not.toMatch(/secret-repo/);
+    });
+
+    test("accepted: GitHub said yes and its body could not be read", async () => {
+      mockTokenResponse();
+      mockFetch.mockResolvedValueOnce({ ...okJsonResponse({}), json: async () => { throw new SyntaxError("bad json"); } });
+      const err = await failure(githubApiPost(uniqueId(), PATH, {}, "POST", { retry: false }));
+      expect(err.phase).toBe("accepted");
+    });
+
+    test("without retry: false a body fault is not wrapped", async () => {
+      mockTokenResponse();
+      mockFetch.mockResolvedValueOnce({ ...okJsonResponse({}), json: async () => { throw new SyntaxError("bad json"); } });
+      const err = await failure(githubApiPost(uniqueId(), PATH, {}));
+      expect(err).toBeInstanceOf(SyntaxError);
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Cause-chain classifier + octokit-call retry wrapper
 //
 // octokit.request() wraps an undici connect timeout in a RequestError

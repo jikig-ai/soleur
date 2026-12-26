@@ -20,6 +20,8 @@ const h = vi.hoisted(() => ({
   createShare: vi.fn(),
   setBash: vi.fn(),
   pushBranch: vi.fn(),
+  resolveRef: vi.fn(),
+  startRun: vi.fn(),
   currentWorkspace: { value: "00000000-0000-4000-8000-000000000001" },
 }));
 vi.mock("@sentry/nextjs", () => ({ captureException: h.captureException, captureMessage: h.captureMessage }));
@@ -39,12 +41,13 @@ vi.mock("@/lib/supabase/tenant", () => ({ getFreshTenantClient: vi.fn(async () =
 vi.mock("@/server/github-read-tools", () => ({}));
 vi.mock("@/server/ci-tools", () => ({}));
 vi.mock("@/server/github-app", () => ({}));
-vi.mock("@/server/trigger-workflow", () => ({ triggerWorkflow: vi.fn() }));
+vi.mock("@/server/trigger-workflow", () => ({ triggerWorkflow: (...a: unknown[]) => h.startRun(...a) }));
+vi.mock("@/server/workflow-ref", () => ({ resolveWorkflowRefCommit: (...a: unknown[]) => h.resolveRef(...a) }));
 vi.mock("@/server/push-branch", () => ({ pushBranch: (...a: unknown[]) => h.pushBranch(...a) }));
 
-import { APPROVAL_OPS, GRANT_REFUSED_REASONS } from "@/server/approval/ops";
+import { APPROVAL_OPS, GRANT_REFUSED_REASONS, reportApprovalOp } from "@/server/approval/ops";
 import { checkGrant, ExecutionGrants, putGrant } from "@/server/approval/grants";
-import { canonicalizeAction, ApprovalCanonicalError } from "@/server/approval/canonical";
+import { canonicalizeAction, ApprovalCanonicalError, WorkflowRefError } from "@/server/approval/canonical";
 import { APPROVAL_UNAVAILABLE_DENY, runApprovalGate } from "@/server/approval/gate-flow";
 import { FLAG_READ_FAILURE_REPORT_TTL_MS, isApprovalQueueEnabled, resetFlagReadFailureReport } from "@/server/approval/flag";
 import { reemitLiveApprovals } from "@/server/approval/reattach";
@@ -58,6 +61,7 @@ import { APPROVAL_ID, CONVERSATION_ID, OTHER_WORKSPACE_ID, SAMPLES, TOOLS, USER_
 const KB = TOOLS.kbShareCreate;
 const SET = TOOLS.setAutonomous;
 const PUSH = TOOLS.pushBranch;
+const WORKFLOW = TOOLS.triggerWorkflow;
 const SHA = "c".repeat(40);
 
 type Handler = (a: Record<string, unknown>) => Promise<{ content: Array<{ text: string }>; isError?: boolean }>;
@@ -69,8 +73,13 @@ const setHandler = (grants: ExecutionGrants): Handler =>
   (buildWorkspaceSettingsTools({ userId: USER_ID, grants, resolveWorkspaceId: async () => h.currentWorkspace.value }).tools as unknown as Array<{ name: string; handler: Handler }>).find(
     (t) => t.name === "workspace_set_autonomous",
   )!.handler;
+const workflowHandler = (grants: ExecutionGrants): Handler =>
+  (buildGithubTools({ installationId: 1, owner: "o", repo: "r", defaultBranch: "main", workspacePath: "/w", sessionSignal: new AbortController().signal, workflowRateLimiter: { reserve: () => () => {} } as never, grants }).tools as unknown as Array<{
+    name: string;
+    handler: Handler;
+  }>).find((t) => t.name === "github_trigger_workflow")!.handler;
 const pushHandler = (grants: ExecutionGrants): Handler =>
-  (buildGithubTools({ installationId: 1, owner: "o", repo: "r", defaultBranch: "main", workspacePath: "/w", workflowRateLimiter: {} as never, grants }).tools as unknown as Array<{
+  (buildGithubTools({ installationId: 1, owner: "o", repo: "r", defaultBranch: "main", workspacePath: "/w", sessionSignal: new AbortController().signal, workflowRateLimiter: {} as never, grants }).tools as unknown as Array<{
     name: string;
     handler: Handler;
   }>).find((t) => t.name === "github_push_branch")!.handler;
@@ -104,19 +113,33 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe("workflow starts (#14595): op, level and message at the real sink", () => {
+  it.each([
+    ["workflowNotStarted", "approval-workflow-not-started", "warning"],
+    ["workflowRunUnconfirmed", "approval-workflow-run-unconfirmed", "warning"],
+    // A run on another commit than the approved one is never on the level of an ordinary refusal.
+    ["workflowCommitDiffers", "approval-workflow-commit-differs", "error"],
+  ] as const)("%s is %s at %s", (key, op, level) => {
+    expect(APPROVAL_OPS[key].op).toBe(op);
+    reportApprovalOp(key, null, { toolName: WORKFLOW });
+    expect(sentryEvent(key).level).toBe(level);
+  });
+});
+
 describe("approval-grant-refused: registry", () => {
   it("is a warn op with its own op name and a unique static message; the reasons are a closed set", () => {
     expect(APPROVAL_OPS.grantRefused).toMatchObject({ op: "approval-grant-refused", level: "warn" });
-    expect(GRANT_REFUSED_REASONS).toEqual(["grant_missing", "workspace_changed", "commit_mismatch", "commit_unavailable", "grant_error"]);
+    expect(GRANT_REFUSED_REASONS).toEqual(["grant_missing", "workspace_changed", "commit_mismatch", "commit_unavailable", "grant_error", "ref_moved", "ref_unverified"]);
     const others: Array<{ op: string; message: string }> = Object.values(APPROVAL_OPS).filter((o) => o.op !== "approval-grant-refused");
     expect(others.some((o) => o.message === APPROVAL_OPS.grantRefused.message)).toBe(false);
   });
 });
 
 describe("approval-grant-refused: one event per reason, through the real handlers", () => {
-  it("grant_missing: an enforcing session, no grant (push, kb_share, settings all report it with their own tool)", async () => {
+  it("grant_missing: an enforcing session, no grant (push, workflow start, kb_share, settings all report it with their own tool)", async () => {
     for (const [tool, run] of [
       [PUSH, () => pushHandler(enforcing())({ branch: "feat-x", force: false })],
+      [WORKFLOW, () => workflowHandler(enforcing())({ workflow_id: 42, ref: "main" })],
       [KB, () => kbHandler(enforcing())({ documentPath: "a.md" })],
       [SET, () => setHandler(enforcing())({ value: true })],
     ] as const) {
@@ -166,6 +189,25 @@ describe("approval-grant-refused: one event per reason, through the real handler
     expect(sentryEvent("grantRefused").extra).toMatchObject({ reason: "commit_mismatch", tool: PUSH });
   });
 
+  it("ref_moved and ref_unverified: a workflow start whose name moved, or could not be read, is refused", async () => {
+    const args = { workflow_id: 1, ref: "main" };
+    for (const [reason, code, read] of [
+      ["ref_moved", "moved", async () => "d".repeat(40)],
+      ["ref_unverified", "github_timeout", async () => Promise.reject(new WorkflowRefError({ code: "github_timeout" }))],
+    ] as const) {
+      vi.clearAllMocks();
+      const g = enforcing();
+      putGrant(g, WORKFLOW, args, { workspaceId: WORKSPACE_ID, headSha: SHA });
+      h.resolveRef.mockImplementationOnce(read);
+      const res = await workflowHandler(g)({ ...args });
+      expect(res.isError, reason).toBe(true);
+      const ctx = sentryEvent("grantRefused");
+      expect(ctx.level).toBe("warning");
+      expect(ctx.extra).toMatchObject({ reason, code, tool: WORKFLOW });
+    }
+    expect(h.startRun).not.toHaveBeenCalled();
+  });
+
   it("commit_unavailable: the approved commit cannot be pushed", async () => {
     const g = enforcing();
     putGrant(g, PUSH, { branch: "feat-x" }, { workspaceId: WORKSPACE_ID, headSha: SHA });
@@ -185,7 +227,7 @@ describe("approval-grant-refused: one event per reason, through the real handler
     expect(h.captureMessage).not.toHaveBeenCalled();
   });
 
-  it("one shape across the three tools: JSON {error, code, status} with a terminal text (not performed, no retry in this conversation)", async () => {
+  it("one shape across push, kb_share and settings (the workflow start has its own text): JSON {error, code, status} with a terminal text (not performed, no retry in this conversation)", async () => {
     const bodies = [
       JSON.parse((await pushHandler(enforcing())({ branch: "feat-x", force: false })).content[0].text),
       JSON.parse((await kbHandler(enforcing())({ documentPath: "a.md" })).content[0].text),

@@ -2657,8 +2657,8 @@ Each step reads one named signal; none relies on a signal a later step re-fires.
    the first 1024 landed, the rest go out on the next save), a membership check that could not answer at session end
    (a Supabase blip: the save was refused and the backup marker written), a replication queue shed, a refused
    replication, a fresh clone that found more than 256 rescue heads (none fetched), a fresh clone whose rescue-heads
-   fetch failed, and a session-end save that found more than 256 store-only heads (none fetched). Read the companion
-   line in Better Stack to tell them apart:
+   fetch failed, a session-end save that found more than 256 store-only heads (none fetched), and a deploy or crash
+   before a save was pushed (#14696). Read the companion line in Better Stack to tell them apart:
 
    ```bash
    doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<outage start>' --grep 'pre-push store check failed'
@@ -2669,16 +2669,25 @@ Each step reads one named signal; none relies on a signal a later step re-fires.
    doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<outage start>' --grep 'rescue heads over cap'
    doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<outage start>' --grep 'rescue heads fetch failed'
    doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<outage start>' --grep 'too many store-only heads'
+   doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<outage start>' --grep 'git-data-shutdown-waiting-saves' --grep 'git-data-mint-retry' --grep 'could not mint a tenant client'
+   doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since '<outage start>' --grep 'git-data-unavailable'
    ```
 
-   Five of these can fire while storage is up, so the card stays and the page is sent, but it is not an outage:
+   Six of these can fire while storage is up, so the card stays and the page is sent, but it is not an outage:
+   `git-data-shutdown-waiting-saves` with a `count` above 0 at the page's time (the process went down before a save was
+   pushed; most never reached storage, but a save can also have been queued behind a slow one or have just failed its push, so
+   check the other searches too),
    `git-data push backlog` (the save worked, it was only too large for one pass; Sentry
    `feature:worktree_lease op:git_data_push_backlog`), `authorization indeterminate` (the membership check, not the
    store, failed; Sentry `feature:git-data-authz op:write-deny` with `extra.reason=indeterminate`; the same check also
-   logs `git-data authorization threw` or `could not mint a tenant client` when it threw instead), and the last three
-   (the user's tree stays stale). The `rescue heads over cap` line carries the page's `user_id_hash`; drop that tester
-   from the step 2 list (no outage message). The others carry hashed ids in `extra`; the stale-tree pair's Sentry
-   events are `feature:git-data-client op:git-data-rescue-heads-fetch` and
+   logs `git-data authorization threw` or `could not mint a tenant client` when it threw instead), and `rescue heads over
+   cap`, `rescue heads fetch failed` and `too many store-only heads` (the user's tree stays stale). A `git-data-mint-retry`
+   line alone is not a failure: the save was still retrying its sign-in token. The `rescue heads over cap` line carries the
+   page's `user_id_hash`; drop that tester from the step 2 list (no outage message). For every other line, take
+   the `user_id_hash` of the `git-data-unavailable` rows with `reason=other` at the same time (last search;
+   `phase=session_start` for `rescue heads fetch failed`, `phase=session_end` for the rest). The lines themselves carry
+   only a `count`, a workspace hash, or a longer `userIdHash` that never equals the step 2 value. The stale-tree pair's
+   Sentry events are `feature:git-data-client op:git-data-rescue-heads-fetch` and
    `feature:worktree_lease op:git_data_store_heads_over_cap`. Match those hashes against step 2 and drop the tester
    too, unless storage is also down for them.
 

@@ -37,6 +37,7 @@ let handling = false;
 export async function reportFatalAndExit(
   err: unknown,
   kind: FatalKind,
+  onFatal?: () => void,
 ): Promise<void> {
   if (handling) {
     process.exit(1);
@@ -48,6 +49,13 @@ export async function reportFatalAndExit(
     log.fatal({ err, kind }, `fatal ${kind} — capturing to Sentry then exiting`);
   } catch {
     // the logger must never block the exit path
+  }
+
+  // Before the capture: `Sentry.close` below disables the SDK, and `onFatal` may page.
+  try {
+    onFatal?.();
+  } catch {
+    // already crashing — nothing here may stop the exit
   }
 
   try {
@@ -89,7 +97,7 @@ export function isBenignClientAbort(err: unknown): err is Error {
 // signal) stays full-fidelity in container stdout. An undebounced Sentry
 // emitter here would hand a client a quota dial that spike-protects away
 // every OTHER error signal during an attack.
-function classifyAbortOrFatal(err: unknown, kind: FatalKind): void {
+function classifyAbortOrFatal(err: unknown, kind: FatalKind, onFatal?: () => void): void {
   if (isBenignClientAbort(err)) {
     log.warn(
       { feature: "crash-handlers", op: "client-abort", kind },
@@ -103,14 +111,15 @@ function classifyAbortOrFatal(err: unknown, kind: FatalKind): void {
     );
     return;
   }
-  void reportFatalAndExit(err, kind);
+  void reportFatalAndExit(err, kind, onFatal);
 }
 
-export function installCrashHandlers(): void {
+/** `onFatal` runs once, synchronously, before a fatal is captured. Never on a benign client abort. */
+export function installCrashHandlers(opts: { onFatal?: () => void } = {}): void {
   process.on("uncaughtException", (err) =>
-    classifyAbortOrFatal(err, "uncaughtException"),
+    classifyAbortOrFatal(err, "uncaughtException", opts.onFatal),
   );
   process.on("unhandledRejection", (reason) =>
-    classifyAbortOrFatal(reason, "unhandledRejection"),
+    classifyAbortOrFatal(reason, "unhandledRejection", opts.onFatal),
   );
 }

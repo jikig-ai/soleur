@@ -24,7 +24,6 @@ vi.mock("@/server/observability", () => ({ warnSilentFallback: mockWarn, reportS
 import { createCanUseTool, type CanUseToolContext, type StatusGuard } from "@/server/permission-callback";
 import {
   APPROVAL_ABORTED_DENY,
-  APPROVAL_ABORTED_SPENT_DENY,
   APPROVAL_REJECTED_DENY,
   APPROVAL_SESSION_FULL_DENY,
   APPROVAL_TOO_MANY_PENDING_DENY,
@@ -32,7 +31,7 @@ import {
   GATE_READ_DEADLINE_MS,
 } from "@/server/approval/gate-flow";
 import type { ApprovalGateDeps } from "@/server/approval/gate-types";
-import { checkGrant, ExecutionGrants } from "@/server/approval/grants";
+import { APPROVAL_ABORTED_SPENT_DENY, checkGrant, ExecutionGrants } from "@/server/approval/grants";
 import { consumeApproval, getApprovalStatus, submitApprovalRequest, type SubmitResult } from "@/server/approval/service";
 import { clearAllWaiters, wakeWaiter } from "@/server/approval/waiters";
 import { FakeDb } from "./fake-db";

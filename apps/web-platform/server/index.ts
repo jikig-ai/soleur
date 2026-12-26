@@ -54,7 +54,7 @@ import { installCrashHandlers } from "./crash-handlers";
 import { verifyPluginMountOnce } from "./plugin-mount-check";
 import { assertSingleReplicaInvariant } from "./single-replica-assertion";
 import { emitTeamWorkspaceInviteBootBreadcrumb } from "./team-workspace-boot";
-import { logGitDataHostKeyPinAtStartup } from "./git-data-replication";
+import { failWaitingSavesForShutdown, logGitDataHostKeyPinAtStartup } from "./git-data-replication";
 import { startSupabaseEdgeWarmer } from "./supabase-edge-warmer";
 import {
   buildHealthResponse,
@@ -91,12 +91,24 @@ import { reportSilentFallback } from "@/server/observability";
 
 const log = createChildLogger("startup");
 
+/**
+ * #14696 — see `failWaitingSavesForShutdown`. The count is logged even at 0, so "none waiting" reads differently from
+ * "never reached". It leaves out the saves the drain below starts (#14713): 0 does not mean that nothing was lost.
+ */
+function recordUnpushedSaves(): void {
+  const count = failWaitingSavesForShutdown();
+  log.warn(
+    { feature: "git-data-replication", op: "git-data-shutdown-waiting-saves", count },
+    "git-data saves not pushed yet at shutdown",
+  );
+}
+
 // #5417 — attribute crash-driven restarts. Installed at module scope (before any
 // async server setup that could itself throw) so a fatal at any point is
 // captured to Sentry and turned into a clean process.exit(1) restart instead of
 // an un-attributable churn. sentry.server.config.ts disables Sentry's auto
 // OnUncaughtException/OnUnhandledRejection integrations so these report once.
-installCrashHandlers();
+installCrashHandlers({ onFatal: recordUnpushedSaves });
 
 // #14404 (CTO T43): OPENCODE_BROKER_ENCRYPTION_KEY belongs EXCLUSIVELY to the
 // sibling `soleur-opencode-broker` container (UID 1002:1002). Fail closed at
@@ -536,6 +548,8 @@ app.prepare().then(() => {
     workspaceTreeOrphanSweep.stop();
     stopDsarExportTempReaper();
     // ── #13364 per-host Art. 17 loops: stop (end)
+
+    recordUnpushedSaves(); // before anything below can end the process
 
     // Abort all active agent sessions first — stops API credit consumption
     // and triggers the catch block which updates conversation status to "failed".

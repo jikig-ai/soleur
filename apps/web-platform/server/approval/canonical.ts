@@ -90,6 +90,32 @@ export class ApprovalCanonicalError extends Error {
   }
 }
 
+/** Why the commit behind a workflow start's branch or tag could not be read (server/workflow-ref.ts, #14595). */
+export type WorkflowRefCode = "ref_not_found" | "ref_ambiguous" | "no_installation" | "github_timeout" | "github_failed" | "aborted";
+/** Where a `github_failed` read failed. */
+export type WorkflowRefStage = "http" | "graphql" | "rate_limit" | "shape" | "transport";
+type WorkflowRefFailure =
+  | { code: Exclude<WorkflowRefCode, "github_failed"> }
+  | { code: "github_failed"; stage: "http"; status: number }
+  | { code: "github_failed"; stage: Exclude<WorkflowRefStage, "http"> };
+
+/** Here, beside `ApprovalCanonicalError`, so the gate can match it without loading the GitHub client. */
+export class WorkflowRefError extends Error {
+  readonly code: WorkflowRefCode;
+  readonly stage?: WorkflowRefStage;
+  readonly status?: number;
+  constructor(failure: WorkflowRefFailure) {
+    // Static message per code: never the ref, the repository or GitHub's text.
+    super(`workflow ref not resolved: ${failure.code}`);
+    this.name = "WorkflowRefError";
+    this.code = failure.code;
+    if (failure.code === "github_failed") {
+      this.stage = failure.stage;
+      if (failure.stage === "http") this.status = failure.status;
+    }
+  }
+}
+
 /** Deterministic JSON: keys sorted by UTF-16 code unit, no whitespace, no undefined/NaN/function values. */
 export function canonicalJson(value: unknown): string {
   return JSON.stringify(sortValue(value));
@@ -279,7 +305,8 @@ const SPECS: Record<ApprovalToolName, ToolSpec> = {
       ref: nonEmpty.max(WORKFLOW.ref),
       inputs: workflowInputsSchema.optional(),
     }),
-    server: z.object({ repo: nonEmpty }),
+    // headSha: the commit `ref` pointed to when the request was made (GitHub's own name for a run's commit).
+    server: z.object({ repo: nonEmpty, headSha: sha }),
   },
   mcp__soleur_platform__kb_share_create: {
     input: z.object({ documentPath: nonEmpty.max(SHARE.documentPath) }),

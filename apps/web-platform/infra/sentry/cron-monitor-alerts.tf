@@ -64,11 +64,6 @@ locals {
     # (scheduled-egress-injector-watch.yml), added under the two-PR rule; PR 2 moves it
     # into monitor_ids and regenerates alert-reference.json after first apply.
     scheduled_egress_injector_watch = "route after first apply (#13946)"
-    # #14378 (Ref #13980) — daily read-only repo-binding re-verification cron
-    # (cron-repo-binding-recheck.ts), added under the two-PR rule; #14378 closes
-    # with PR 1, so PR 2 (moving it into monitor_ids and regenerating
-    # alert-reference.json after first apply) tracks on open parent #13980.
-    cron_repo_binding_recheck = "route after first apply (#13980)"
   }
 }
 
@@ -82,6 +77,7 @@ resource "sentry_alert" "cron_monitor_failure" {
     sentry_cron_monitor.cron_egress_resolve.id,
     sentry_cron_monitor.cron_email_ingress_probe.id,
     sentry_cron_monitor.cron_kb_template_health.id,
+    sentry_cron_monitor.cron_repo_binding_recheck.id,
     sentry_cron_monitor.cron_workspace_sync_health.id,
     sentry_cron_monitor.image_cve_scan.id,
     sentry_cron_monitor.main_health_monitor.id,
