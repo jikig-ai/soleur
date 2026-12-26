@@ -461,8 +461,7 @@ describe.each<TransportKind>(["socketpair", "mtls"])("S4 RemoteQuery over %s tra
     ).toBe(true);
   });
 
-  it("T-I1b: preserves auth-failure rewrite parity and respondToToolUse delivery", async () => {
-    const turn1 = buildTurn1Messages();
+  it("T-I1b: preserves auth-failure rewrite parity (exact 1 AuthFailureFrame)", async () => {
     const authMsgs = buildAuthFailureMessages();
     const authOracleRunner = trackRunner(
       createSoleurGoRunner({
@@ -481,7 +480,7 @@ describe.each<TransportKind>(["socketpair", "mtls"])("S4 RemoteQuery over %s tra
     });
     await authOracleRec.waitForTurnEnd();
     authOracleRunner.closeConversation(`${SYNTHETIC_CONVERSATION_ID}-auth`);
-    expect(authOracleRec.recorded.authFailures.length).toBeGreaterThan(0);
+    expect(authOracleRec.recorded.authFailures).toHaveLength(1);
 
     const authRemoteRunner = trackRunner(
       createSoleurGoRunner({
@@ -516,7 +515,10 @@ describe.each<TransportKind>(["socketpair", "mtls"])("S4 RemoteQuery over %s tra
     await authRemoteRec.waitForTurnEnd();
     authRemoteRunner.closeConversation(`${SYNTHETIC_CONVERSATION_ID}-auth`);
     expect(authRemoteRec.recorded).toEqual(authOracleRec.recorded);
+  });
 
+  it("T-I1c: preserves respondToToolUse delivery over RemoteQuery", async () => {
+    const turn1 = buildTurn1Messages();
     const toolRunner = trackRunner(
       createSoleurGoRunner({
         queryFactory: async (args) => {
@@ -694,7 +696,7 @@ describe.each<TransportKind>(["socketpair", "mtls"])("S4 RemoteQuery over %s tra
     expect(cancelledRequests).toContain("req-cancel-1");
   });
 
-  it("T-I2c: rejects forbidden executor ack_posture and duplicate requestId fail-closed", async () => {
+  it("T-I2c: rejects forbidden executor ack_posture fail-closed", async () => {
     const badAckSession = await spawnTransport(transportKind);
     activeSessions.push(badAckSession);
     const badAckHandle = await createRemoteQuery({
@@ -713,7 +715,9 @@ describe.each<TransportKind>(["socketpair", "mtls"])("S4 RemoteQuery over %s tra
         void _m;
       }
     }).rejects.toThrow(ProtocolFrameError);
+  });
 
+  it("T-I2d: rejects duplicate approval requestId fail-closed", async () => {
     const dupSession = await spawnTransport(transportKind);
     activeSessions.push(dupSession);
     const dupHandle = await createRemoteQuery({
@@ -897,9 +901,9 @@ describe.each<TransportKind>(["socketpair", "mtls"])("S4 RemoteQuery over %s tra
     });
     expect(cancelMax).toBeLessThanOrEqual(500);
     expect(cancelP95).toBeLessThanOrEqual(100);
-  });
+  }, 30_000);
 
-  it("T-I3b: preserves stale_resume cold re-dispatch, denied_jti session_revoked, and orderly cold-start close with 0 leaked timers", async () => {
+  it("T-I3b: preserves stale_resume cold re-dispatch with instance-identity registry guard", async () => {
     const activeRegistry = new Map<string, RemoteQueryHandle>();
     let dispatchCount = 0;
     const staleRunner = trackRunner(
@@ -962,8 +966,9 @@ describe.each<TransportKind>(["socketpair", "mtls"])("S4 RemoteQuery over %s tra
     expect(rec2.recorded.results).toHaveLength(1);
     expect(activeRegistry.has(`${SYNTHETIC_CONVERSATION_ID}-stale`)).toBe(true);
     staleRunner.closeConversation(`${SYNTHETIC_CONVERSATION_ID}-stale`);
+  });
 
-    // Dual-Signal Precedence: fatal("runtime_auth_denied_jti") -> session_revoked.
+  it("T-I3c: preserves Dual-Signal Precedence fatal(runtime_auth_denied_jti) -> session_revoked", async () => {
     const jtiRunner = trackRunner(
       createSoleurGoRunner({
         queryFactory: async (args) => {
@@ -999,8 +1004,9 @@ describe.each<TransportKind>(["socketpair", "mtls"])("S4 RemoteQuery over %s tra
       reason: "synthetic_jti_revoked",
       deniedAt: "2026-12-26T00:00:00.000Z",
     });
+  });
 
-    // Orderly close before .next() (`startEntry.cancelled` equivalent) -> resolves `{ done: true }` cleanly.
+  it("T-I3d: orderly close before .next() resolves { done: true } with 0 leaked timers", async () => {
     const cancelColdSession = await spawnTransport(transportKind);
     activeSessions.push(cancelColdSession);
     const cancelColdHandle = await createRemoteQuery({
@@ -1022,10 +1028,21 @@ describe.each<TransportKind>(["socketpair", "mtls"])("S4 RemoteQuery over %s tra
     expect(cancelColdHandle.getStats().activeTimersCount).toBe(0);
   });
 
-  it("T-I4: rejects bad claim secret, pipelined brute-force after bad claim, pre-claim non-claim frames, and wrong protocolVersion", async () => {
-    // 1. Wrong secret + pipelined valid claim in same socket burst MUST STILL FAIL CLOSED (Sec P1).
+  const waitForChildExitCode = async (
+    child: Awaited<ReturnType<typeof spawnTransport>>["child"],
+    preAttachedExit: Promise<unknown[]>,
+  ): Promise<number | null> => {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      return child.exitCode;
+    }
+    const [code] = (await preAttachedExit) as [number | null];
+    return code;
+  };
+
+  it("T-I4: rejects bad claim secret and pipelined brute-force after bad claim fail-closed", async () => {
     const badSecretSession = await spawnTransport(transportKind);
     activeSessions.push(badSecretSession);
+    const exitPromise = once(badSecretSession.child, "exit");
     const badFatal = new Promise<string>((resolve) => {
       badSecretSession.transport.onFrame((f) => {
         if (f.type === "fatal") resolve(f.code);
@@ -1049,12 +1066,14 @@ describe.each<TransportKind>(["socketpair", "mtls"])("S4 RemoteQuery over %s tra
         // Socket may already be closing.
       });
     expect(await badFatal).toBe("auth_failed");
-    const [badCode] = (await once(badSecretSession.child, "exit")) as [number | null];
+    const badCode = await waitForChildExitCode(badSecretSession.child, exitPromise);
     expect(badCode).not.toBe(0);
+  });
 
-    // 2. Pre-claim non-claim frame (`ack_posture` while PARKED) fails closed (Arch P1).
+  it("T-I4a: rejects pre-claim non-claim frame (ack_posture while PARKED) fail-closed", async () => {
     const preClaimSession = await spawnTransport(transportKind);
     activeSessions.push(preClaimSession);
+    const exitPromise = once(preClaimSession.child, "exit");
     const fatalPromise = new Promise<string>((resolve) => {
       preClaimSession.transport.onFrame((f) => {
         if (f.type === "fatal") resolve(f.code);
@@ -1062,12 +1081,14 @@ describe.each<TransportKind>(["socketpair", "mtls"])("S4 RemoteQuery over %s tra
     });
     await preClaimSession.transport.send({ type: "ack_posture", ackPostureMs: Date.now() });
     expect(await fatalPromise).toBe("protocol_error");
-    const [preCode] = (await once(preClaimSession.child, "exit")) as [number | null];
+    const preCode = await waitForChildExitCode(preClaimSession.child, exitPromise);
     expect(preCode).not.toBe(0);
+  });
 
-    // 3. Wrong protocolVersion fails closed + exits non-zero.
+  it("T-I4c: rejects wrong protocolVersion fail-closed with non-zero exit", async () => {
     const badVerSession = await spawnTransport(transportKind);
     activeSessions.push(badVerSession);
+    const exitPromise = once(badVerSession.child, "exit");
     const verFatalPromise = new Promise<string>((resolve) => {
       badVerSession.transport.onFrame((f) => {
         if (f.type === "fatal") resolve(f.code);
@@ -1080,7 +1101,7 @@ describe.each<TransportKind>(["socketpair", "mtls"])("S4 RemoteQuery over %s tra
       secret: badVerSession.secret,
     });
     expect(await verFatalPromise).toBe("version_mismatch");
-    const [verCode] = (await once(badVerSession.child, "exit")) as [number | null];
+    const verCode = await waitForChildExitCode(badVerSession.child, exitPromise);
     expect(verCode).not.toBe(0);
   });
 

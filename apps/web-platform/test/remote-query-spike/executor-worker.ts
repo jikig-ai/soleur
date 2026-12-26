@@ -219,8 +219,11 @@ async function main(): Promise<void> {
    * Synchronously latches `state = "CLOSING"` and pauses socket reads BEFORE awaiting any I/O,
    * eliminating pipelined post-fatal `claim` brute-force or frame execution races.
    */
+  let fatalExitCode: number | null = null;
+
   const failFatal = (code: FatalCode, rawMessage: string): void => {
     if (state === "CLOSING" || state === "EXITED") return;
+    fatalExitCode = 1;
     state = "CLOSING";
     socket.pause();
     clearTimeout(idleTimer);
@@ -949,9 +952,9 @@ async function main(): Promise<void> {
   });
 
   socket.on("close", () => {
-    if (state !== "EXITED") {
+    if (!isClosingOrExited()) {
       state = "EXITED";
-      process.exit(0);
+      process.exit(fatalExitCode ?? 0);
     }
   });
 }

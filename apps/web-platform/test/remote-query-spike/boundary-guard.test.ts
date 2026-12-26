@@ -66,7 +66,7 @@ const EXECUTOR_WORKER_ALLOWED_RUNTIME_PACKAGES = new Set<string>([
 
 /** Dynamic/indirect module loader bypass tokens scanned on comment-stripped source. */
 const EVASIVE_LOADER_RE =
-  /\bprocess\s*\.\s*getBuiltinModule\b|\(\s*require\s*\)|\b(?:module|globalThis)\s*\.\s*require\b|import\s*\.\s*meta\s*\[\s*["'`]glob/;
+  /(?:\bgetBuiltinModule\b|["'`]getBuiltinModule["'`])|\(\s*require\s*\)|\b(?:module|globalThis)\s*(?:\?\.|\.)\s*require\b|\b(?:module|globalThis)\s*\[\s*["'`]require["'`]\s*\]|import\s*(?:\/\*[\s\S]*?\*\/\s*)?\.\s*meta\s*\[\s*["'`]glob/;
 
 const SPIKE_PREFIX = "test/remote-query-spike/";
 const SPIKE_DIR = "test/remote-query-spike";
@@ -74,34 +74,61 @@ const SPIKE_DIR = "test/remote-query-spike";
 /** Memoize per-file Scan 3 AST results keyed by exact file content so overlay mutations re-parse only modified files. */
 const scan3FileCache = new Map<string, { src: string; problems: string[] }>();
 
+/** Per-file disk content memoizer so 6 tests over ~3,256 files perform 1x readFileSync instead of 6x. */
+const diskContentCache = new Map<string, string | undefined>();
+const memoizedDiskReader: SourceReader = (file) => {
+  if (diskContentCache.has(file)) return diskContentCache.get(file);
+  const content = diskReader(file);
+  diskContentCache.set(file, content);
+  return content;
+};
+
 /**
- * Sound fast prefilter for Scan 3: every violation branch in `auditProdFileForSpikeLeak` requires
- * `remote-query-spike`, `import.meta` (glob expression), or a string-escape (`\u`/`\x`).
- * Files matching none of these tokens provably have zero Scan 3 violations without invoking TS AST parse.
- * Transitive non-spike barrels under `test/` are scanned directly as members of `prodFiles`.
+ * Decode JS string/template escape forms (line-continuation `\<newline>`, `\u{...}`, `\uXXXX`, `\xXX`,
+ * and identity backslash escapes like `\-` / `\s`) so our fast prefilter is sound against escaped specifiers
+ * without invoking `ts.createSourceFile` on hundreds of unrelated `import.meta.url` or `\u00B7` files.
  */
-const MAY_REFERENCE_SPIKE_RE = /remote-query-spike|import\s*\.\s*meta|\\[ux]/;
+function decodeJsEscapes(src: string): string {
+  if (!src.includes("\\")) return src;
+  return src
+    .replace(/\\\r?\n/g, "")
+    .replace(/\\u\{([0-9a-fA-F]{1,6})\}|\\u([0-9a-fA-F]{4})|\\x([0-9a-fA-F]{2})/g, (_m, uBrace: string | undefined, u4: string | undefined, x2: string | undefined) => {
+      const hex = uBrace ?? u4 ?? x2 ?? "0";
+      const cp = Number.parseInt(hex, 16);
+      return Number.isFinite(cp) && cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
+    })
+    .replace(/\\([^ux0-7])/g, "$1");
+}
+
+/** Bounded, linear-time matcher for `import.meta.glob` / `globEager` (incl. comment-split and bracket forms). */
+const IMPORT_META_GLOB_RE =
+  /\bimport\b[\s\S]{0,80}\.\s*meta\b[\s\S]{0,80}(?:\.\s*glob(?:Eager)?\b|\[\s*["'`]glob(?:Eager)?["'`])/;
 
 function auditProdFileForSpikeLeak(file: string, src: string): string[] {
   const cached = scan3FileCache.get(file);
   if (cached !== undefined && cached.src === src) {
     return cached.problems;
   }
-  if (!MAY_REFERENCE_SPIKE_RE.test(src)) {
+  const decoded = decodeJsEscapes(src);
+  const mentionsSpike = decoded.includes("remote-query-spike");
+  const mentionsImportMetaGlob = IMPORT_META_GLOB_RE.test(decoded);
+  if (!mentionsSpike && !mentionsImportMetaGlob) {
     const empty: string[] = [];
     scan3FileCache.set(file, { src, problems: empty });
     return empty;
   }
   const fileProblems: string[] = [];
-  // Only invoke expensive token-level `stripComments` when raw `src` actually mentions `remote-query-spike`
-  // (blanking comments can never introduce that token).
-  const stripped = src.includes("remote-query-spike") ? stripComments(src, file) : null;
-  if (stripped !== null && stripped.includes("remote-query-spike") && EVASIVE_LOADER_RE.test(stripped)) {
+  const stripped = stripComments(src, file);
+  const strippedDecoded = decodeJsEscapes(stripped);
+  if (
+    (strippedDecoded.includes("remote-query-spike") && EVASIVE_LOADER_RE.test(strippedDecoded)) ||
+    /import\s*\.\s*meta\s*\[\s*["'`]glob(?:Eager)?["'`]/.test(strippedDecoded)
+  ) {
     fileProblems.push(`scan3-evasive-prod-leak: ${file}`);
   }
   for (const edge of moduleEdges(src, file)) {
     if (edge.spec === null) {
-      if (stripped !== null && stripped.includes("remote-query-spike")) {
+      if (strippedDecoded.includes("remote-query-spike")) {
         fileProblems.push(`scan3-computed-prod-leak: ${file}`);
       }
       continue;
@@ -140,8 +167,17 @@ function pointsIntoSpike(from: string, spec: string, isGlob: boolean): boolean {
   ) {
     return true;
   }
-  // Ancestor glob check (e.g. `../test/*/protocol.ts` -> normalized `"test/"` or `"test"`).
+  // Ancestor glob check (e.g. `../test/*/protocol.ts`, `../**`, `/**`, `@/**/*.ts`).
   if (isGlob) {
+    if (
+      normalized === "." ||
+      normalized === "./" ||
+      normalized === "" ||
+      normalized === ".." ||
+      normalized.startsWith("../")
+    ) {
+      return true;
+    }
     const cleanDir = normalized.endsWith("/") ? normalized : `${normalized}/`;
     if (SPIKE_PREFIX.startsWith(cleanDir)) {
       return true;
@@ -306,68 +342,88 @@ export function runS4BoundaryAudit(
   };
 }
 
+function overlayMemoized(files: Record<string, string>): SourceReader {
+  const inner = overlay(files);
+  return (file) => (Object.prototype.hasOwnProperty.call(files, file) ? inner(file) : memoizedDiskReader(file));
+}
+
 describe("Guard 1 (T-U5): S4 transport-neutrality, executor isolation, & zero production leakage", () => {
   it("passes cleanly on the shipped repository tree", () => {
-    const res = runS4BoundaryAudit(diskReader);
+    const res = runS4BoundaryAudit(memoizedDiskReader);
     expect(res.problems).toEqual([]);
     expect(res.checkedCoreFiles).toBeGreaterThanOrEqual(3);
     expect(res.checkedExecutorFiles).toBeGreaterThanOrEqual(2);
     expect(res.checkedProdFiles).toBeGreaterThanOrEqual(50);
   });
 
-  it("Mutation Row 1 (RED): catches transport package (node:tls) AND runtime SDK import leaked into core remote-query.ts", () => {
-    const base = diskReader("test/remote-query-spike/remote-query.ts") ?? "";
-    const mutatedTls = overlay({
+  it("Mutation Row 1 (RED): catches transport package (node:tls), runtime SDK import, and optional-chaining getBuiltinModule leaked into core remote-query.ts", () => {
+    const base = memoizedDiskReader("test/remote-query-spike/remote-query.ts") ?? "";
+    const mutatedTls = overlayMemoized({
       "test/remote-query-spike/remote-query.ts": `import tls from "node:tls";\nvoid tls;\n${base}`,
     });
     const resTls = runS4BoundaryAudit(mutatedTls);
     expect(resTls.problems.some((p) => p.includes("scan1-forbidden-package") && p.includes("node:tls"))).toBe(true);
 
-    const mutatedSdkRuntime = overlay({
+    const mutatedSdkRuntime = overlayMemoized({
       "test/remote-query-spike/remote-query.ts": `import { query } from "@anthropic-ai/claude-agent-sdk";\nvoid query;\n${base}`,
     });
     const resSdk = runS4BoundaryAudit(mutatedSdkRuntime);
     expect(resSdk.problems.some((p) => p.includes("scan1-runtime-type-only-package"))).toBe(true);
+
+    const mutatedBuiltin = overlayMemoized({
+      "test/remote-query-spike/remote-query.ts": `const t = process?.getBuiltinModule?.("node:tls");\nvoid t;\n${base}`,
+    });
+    const resBuiltin = runS4BoundaryAudit(mutatedBuiltin);
+    expect(resBuiltin.problems.some((p) => p.includes("scan1-evasive-loader"))).toBe(true);
   });
 
   it("Mutation Row 2 (RED): catches Supabase service-role (including unnormalized @/lib/./supabase/service) and @supabase/supabase-js in executor", () => {
-    const baseQuery = diskReader("test/remote-query-spike/executor-query.ts") ?? "";
-    const mutatedUnnorm = overlay({
+    const baseQuery = memoizedDiskReader("test/remote-query-spike/executor-query.ts") ?? "";
+    const mutatedUnnorm = overlayMemoized({
       "test/remote-query-spike/executor-query.ts": `import { createServiceClient } from "@/lib/./supabase/service";\nvoid createServiceClient;\n${baseQuery}`,
     });
     const resUnnorm = runS4BoundaryAudit(mutatedUnnorm);
     expect(resUnnorm.problems.some((p) => p.includes("scan2-forbidden-executor-dep"))).toBe(true);
 
-    const baseWorker = diskReader("test/remote-query-spike/executor-worker.ts") ?? "";
-    const mutatedPkg = overlay({
+    const baseWorker = memoizedDiskReader("test/remote-query-spike/executor-worker.ts") ?? "";
+    const mutatedPkg = overlayMemoized({
       "test/remote-query-spike/executor-worker.ts": `import { createClient } from "@supabase/supabase-js";\nvoid createClient;\n${baseWorker}`,
     });
     const resPkg = runS4BoundaryAudit(mutatedPkg);
     expect(resPkg.problems.some((p) => p.includes("scan2-forbidden-executor-package"))).toBe(true);
   });
 
-  it("Mutation Row 3 (RED): catches second production file (canonical AND unnormalized @/server/../) importing test/remote-query-spike/protocol", () => {
-    const mutated = overlay({
+  it("Mutation Row 3 (RED): catches production leaks via canonical, unnormalized @/, identity-escaped, and root ancestor import.meta.glob paths", () => {
+    const mutated = overlayMemoized({
       "server/z-second-prod-file.ts": `import { PROTOCOL_VERSION } from "../test/remote-query-spike/protocol";\nexport const v = PROTOCOL_VERSION;\n`,
       "server/z-unnorm-prod-file.ts": `import { PROTOCOL_VERSION } from "@/server/../test/remote-query-spike/protocol";\nexport const v = PROTOCOL_VERSION;\n`,
+      "server/z-escaped-prod-file.ts": `import { PROTOCOL_VERSION } from "../test/remote\\-query-spike/protocol";\nexport const v = PROTOCOL_VERSION;\n`,
+      "server/z-root-glob-prod-file.ts": `export const all = import.meta.glob("../**/*.ts");\n`,
     });
     const res = runS4BoundaryAudit(mutated, {
-      extraProdFiles: ["server/z-second-prod-file.ts", "server/z-unnorm-prod-file.ts"],
+      extraProdFiles: [
+        "server/z-second-prod-file.ts",
+        "server/z-unnorm-prod-file.ts",
+        "server/z-escaped-prod-file.ts",
+        "server/z-root-glob-prod-file.ts",
+      ],
     });
     expect(res.problems.some((p) => p.includes("scan3-prod-leak") && p.includes("z-second-prod-file.ts"))).toBe(true);
     expect(res.problems.some((p) => p.includes("scan3-prod-leak") && p.includes("z-unnorm-prod-file.ts"))).toBe(true);
+    expect(res.problems.some((p) => p.includes("scan3-prod-leak") && p.includes("z-escaped-prod-file.ts"))).toBe(true);
+    expect(res.problems.some((p) => p.includes("scan3-prod-leak") && p.includes("z-root-glob-prod-file.ts"))).toBe(true);
   });
 
   it("Mutation Row 4 (RED): dispatch vacuity throws when given empty or unreadable file lists", () => {
-    expect(() => runS4BoundaryAudit(diskReader, { coreEntries: [] })).toThrow(/vacuity failure/);
-    expect(() => runS4BoundaryAudit(diskReader, { executorEntries: [] })).toThrow(/vacuity failure/);
-    expect(() => runS4BoundaryAudit(diskReader, { prodFiles: [] })).toThrow(/vacuity failure/);
+    expect(() => runS4BoundaryAudit(memoizedDiskReader, { coreEntries: [] })).toThrow(/vacuity failure/);
+    expect(() => runS4BoundaryAudit(memoizedDiskReader, { executorEntries: [] })).toThrow(/vacuity failure/);
+    expect(() => runS4BoundaryAudit(memoizedDiskReader, { prodFiles: [] })).toThrow(/vacuity failure/);
     const fakeUnreadable = Array.from({ length: 60 }, (_, i) => `server/does-not-exist-${i}.ts`);
-    expect(() => runS4BoundaryAudit(diskReader, { prodFiles: fakeUnreadable })).toThrow(/vacuity failure/);
+    expect(() => runS4BoundaryAudit(memoizedDiskReader, { prodFiles: fakeUnreadable })).toThrow(/vacuity failure/);
   });
 
   it("Mutation Row 5 (PASS): non-canonical compliant helper importing only node:crypto and zod passes GREEN", () => {
-    const mutated = overlay({
+    const mutated = overlayMemoized({
       "test/remote-query-spike/extra-helper.ts": `import { createHash } from "node:crypto";\nimport { z } from "zod/v4";\nexport const S = z.string();\nexport const h = (x: string) => createHash("sha256").update(x).digest("hex");\n`,
     });
     const res = runS4BoundaryAudit(mutated, {

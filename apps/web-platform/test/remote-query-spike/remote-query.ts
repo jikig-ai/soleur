@@ -389,16 +389,31 @@ export async function createRemoteQuery(opts: CreateRemoteQueryOptions): Promise
       }
     }
 
-    if (optsArg?.sendCloseFrame && childExitInfo === null && typeof transport.signalChild === "function") {
-      // Best-effort flush of orderly `close` frame before destroying transport & escalating SIGTERM.
-      void transport
-        .send({ type: "close", reason: "parent_close" })
-        .catch(() => {
-          // Ignore send error on already-closing transport.
-        });
-      closeFlushTimer = trackTimer(() => {
+    if (optsArg?.sendCloseFrame && childExitInfo === null) {
+      // Best-effort flush of orderly `close` frame on both child-backed and childless/remote transports
+      // before destroying transport & escalating SIGTERM (when child-backed).
+      const hasLocalChild = typeof transport.signalChild === "function";
+      let cleanedUp = false;
+      const cleanupOnce = (): void => {
+        if (cleanedUp) return;
+        cleanedUp = true;
+        if (closeFlushTimer !== null) {
+          cancelTimer(closeFlushTimer);
+          closeFlushTimer = null;
+        }
         finishTransportAndChildCleanup();
+      };
+      const sendPromise = transport.send({ type: "close", reason: "parent_close" }).catch(() => {
+        // Ignore send error on already-closing transport.
+      });
+      closeFlushTimer = trackTimer(() => {
+        cleanupOnce();
       }, 100);
+      if (!hasLocalChild) {
+        void sendPromise.finally(() => {
+          cleanupOnce();
+        });
+      }
       return;
     }
 

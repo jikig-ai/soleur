@@ -16,7 +16,7 @@ Normative wire-protocol, lifecycle, flow-control, approval-channel, and error-se
 1. **Drop-in `Query` Compatibility:** `RemoteQuery` implements the exact `Query` surface consumed by `apps/web-platform/server/soleur-go-runner.ts` (`AsyncGenerator<SDKMessage, void>` + `close()`, structurally `satisfies Query` with zero `as any` casts, non-frozen with configurable `[Symbol.asyncIterator]` so `tapAgentAuthFailure` can wrap it in place). The 29 unused SDK control methods throw `RemoteQueryUnsupportedMethodError` via shared `attachUnsupportedQueryMethods()` (Stage-1 extensions opt in explicitly).
 2. **Transport Neutrality:** Core modules (`protocol.ts`, `framing.ts`, `remote-query.ts`) import zero transport, process, or control-plane database modules (enforced by Guard 1 closed package allowlist: runtime `node:crypto`, `zod`, `zod/v4`, and strictly type-only `@anthropic-ai/claude-agent-sdk`). One `RemoteQueryTransport` duplex contract binds both single-host and cluster transports unchanged.
 3. **Strict Schema Validation (`AP-020`):** Every frame in both directions is validated with `z.strictObject(...)` (`zod/v4`). Executor-to-parent frames can **never** carry or assert control-plane identity or posture fields (`userId`, `workspaceId`, `conversationId`, `ack_posture`).
-4. **Fail-Closed Framing & Security:** Zero-length headers, oversized headers (`> 4 MiB`), invalid UTF-8 sequences, truncated EOF streams, small-chunk floods (`MAX_QUEUED_CHUNKS = 8_192`), duplicate `requestId`s, cross-kind approval responses, non-finite `ackPostureMs`, and credit-window violations all fail closed immediately.
+4. **Fail-Closed Framing & Security:** Zero-length headers, oversized headers (`> 4 MiB`), invalid UTF-8 sequences, truncated EOF streams, small-chunk floods (`MAX_QUEUED_CHUNKS = 8_192`), duplicate `requestId`s, per-session approval-request floods (`MAX_TOTAL_APPROVAL_REQUESTS = 1_024`), cross-kind approval responses, non-finite `ackPostureMs`, and credit-window violations all fail closed immediately.
 
 ## 2. Wire Framing
 
@@ -110,7 +110,7 @@ Raw `socket.pause()` on a single duplex stream causes head-of-line deadlock betw
 
 ## 7. Collapsed Approvals & Live Posture
 
-- `pendingApprovals` (`MAX_PENDING_APPROVALS = 16`, `seenRequestIds` duplicate guard) ref-counts active gates: `0 -> 1` transitions conversation status to `"waiting_for_user"` + `notifyAwaitingUser(true)`; `1 -> 0` (while `READY`) restores `"active"` under `StatusGuard { onlyIfStatusIn: ["waiting_for_user"] }` + `notifyAwaitingUser(false)`.
+- `pendingApprovals` (`MAX_PENDING_APPROVALS = 16`, `seenRequestIds` duplicate guard capped at `MAX_TOTAL_APPROVAL_REQUESTS = 1_024` per session) ref-counts active gates: `0 -> 1` transitions conversation status to `"waiting_for_user"` + `notifyAwaitingUser(true)`; `1 -> 0` (while `READY`) restores `"active"` under `StatusGuard { onlyIfStatusIn: ["waiting_for_user"] }` + `notifyAwaitingUser(false)`.
 - `bashApprovalCache` runs in the executor (matching prefix hits require 0 parent RPCs).
 - Concurrent un-acked autonomous Bash calls coalesce onto one single-flight `inFlightDisclosurePromise` in the executor; parent runs `verifyAutonomousAck()`, enforces `Number.isFinite(ackPostureMs) && ackPostureMs > 0`, and emits `ack_posture` **before** `approval_decision("allow", ackPostureMs)` (and the worker also applies `ackPostureMs` from `approval_decision` directly, eliminating cross-frame ordering races).
 - Every approval timeout is clamped to `[1_000, 300_000]` ms with a `.unref()`'d fallback timer (`clamped + 5_000 ms`).

@@ -292,9 +292,6 @@ describe("T-U3 & T-U4: realSdkQueryFactory control-plane prep vs executor query 
             scheme: "api_key",
             readPlaintextKey: () => buf,
           });
-          // Capture the handle right after bind, then simulate a lease teardown error.
-          const keys = [...Array.from({ length: 1 }, () => "")];
-          void keys;
           throw new Error("Simulated lease teardown failure");
         } finally {
           buf.fill(0);

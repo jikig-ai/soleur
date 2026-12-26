@@ -113,6 +113,8 @@ export class FrameDecoder {
     return header.readUInt32BE(0);
   }
 
+  private static readonly EMPTY_BUFFER = Buffer.alloc(0);
+
   private consumeBytes(count: number): Buffer {
     const first = this.chunks[this.headIndex];
     if (first && first.length - this.offset >= count) {
@@ -120,6 +122,7 @@ export class FrameDecoder {
       this.offset += count;
       this.totalBytes -= count;
       if (this.offset === first.length) {
+        this.chunks[this.headIndex] = FrameDecoder.EMPTY_BUFFER;
         this.headIndex += 1;
         this.offset = 0;
         this.compactIfNeeded();
@@ -137,6 +140,7 @@ export class FrameDecoder {
       this.offset += take;
       this.totalBytes -= take;
       if (this.offset === chunk.length) {
+        this.chunks[this.headIndex] = FrameDecoder.EMPTY_BUFFER;
         this.headIndex += 1;
         this.offset = 0;
       }

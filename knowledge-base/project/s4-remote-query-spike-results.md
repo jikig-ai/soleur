@@ -19,7 +19,7 @@ All five pre-run numeric pass/fail criteria locked in [ADR-355](../engineering/a
 
 ## 1. Measured Scoreboard vs. Pre-Run `ADR-355` Criteria (T1, T1-r1, T1-r2)
 
-Captured from live Vitest execution (`S4_BENCHMARK_LOG=1 ./node_modules/.bin/vitest run test/remote-query-spike/ test/repo-wide-containment.test.ts` — 5 test files, **51/51 tests passed**, `VITEST_RC=0`, `TSC_RC=0`, `ESLINT_RC=0`, Node `v26.15.1`, Vitest `4.1.12`, Linux x86_64):
+Captured from live Vitest execution (`S4_BENCHMARK_LOG=1 ./node_modules/.bin/vitest run test/remote-query-spike/ test/repo-wide-containment.test.ts` — 5 test files, **63/63 tests passed**, `VITEST_RC=0`, `TSC_RC=0`, `ESLINT_RC=0`, Node `v26.15.1`, Vitest `4.1.12`, Linux x86_64):
 
 | Criterion | Metric | `ADR-355` T1 / T1-r1 / T1-r2 Gate | Measured — `SocketpairTransport` (fd-3) | Measured — `FramedMtlsTransport` (TLS 1.3 mTLS) | Status |
 |---|---|---|---|---|---|
