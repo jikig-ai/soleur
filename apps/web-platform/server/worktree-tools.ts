@@ -18,6 +18,7 @@ import type {
   PreToolUseHookInput,
 } from "@anthropic-ai/claude-agent-sdk";
 import { toolResponseToText } from "./git-lock-marker-telemetry";
+import { kernelRealpathSync } from "./kernel-realpath.mjs";
 import { createChildLogger } from "./logger";
 import { reportSilentFallback } from "./observability";
 import { logPermissionDecision } from "./permission-log";
@@ -64,21 +65,21 @@ function readGitdirPointer(worktree: string): string | null {
  *
  * Registered means that both sides agree: the worktree names an admin directory in the workspace's own `.git/worktrees`, and that
  * directory names the worktree. The first file is writable by the agent, the second is not (on a CLI with the read-only directory).
- * `.native` keeps the kernel's limit of 40 symlinks in one path, as git does.
+ * The kernel resolves each path in one lookup, with its own limit of 40 symlinks, as it does for git.
  */
 export function registeredWorktree(candidate: string, workspacePath: string): string | null {
   try {
-    const workspace = fs.realpathSync.native(workspacePath);
-    const real = fs.realpathSync.native(candidate);
+    const workspace = kernelRealpathSync(workspacePath);
+    const real = kernelRealpathSync(candidate);
     if (!WORKTREE_PARENTS.some((parent) => path.dirname(real) === path.join(workspace, parent))) return null;
     const pointer = readGitdirPointer(real);
     if (!pointer) return null;
-    const admin = fs.realpathSync.native(pointer);
+    const admin = kernelRealpathSync(pointer);
     if (path.dirname(admin) !== path.join(workspace, ".git", "worktrees")) return null;
     const target = readPointerFile(path.join(admin, "gitdir"));
     if (!target) return null;
     const back = path.resolve(admin, target.trim());
-    return fs.realpathSync.native(path.dirname(back)) === real && path.basename(back) === ".git" ? real : null;
+    return kernelRealpathSync(path.dirname(back)) === real && path.basename(back) === ".git" ? real : null;
   } catch {
     return null; // missing, unreadable or a symlink loop: not a worktree that we can vouch for
   }
