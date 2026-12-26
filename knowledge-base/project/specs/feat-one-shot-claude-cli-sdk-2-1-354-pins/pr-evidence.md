@@ -150,6 +150,10 @@ Both on `3c0d892ada`, versions still 2.1.321 / 0.3.321:
 
 Earlier rounds on `9d461623bc` and `ae9bd4f712` were red; what they found is fixed before this commit. One of the findings also kept the monitor red on `main`: its infra leg ran on Node 22, which cannot name the key exchange group.
 
+## Aliases on 2.1.354
+
+`claude-cli-pin-knows-models.test.ts` asks the installed binary in every full CI run: opus is `claude-opus-5-6`, sonnet `claude-sonnet-5-6`, haiku `claude-haiku-5-5`, fable `claude-fable-5-2`. The row in 1b.2 is about something else: a subagent started with `sonnet` in a Sonnet 5.5 session keeps the model of the session.
+
 ## The `fable` alias, one authenticated turn
 
 2026-12-26, CLI 2.1.354, API key, no tools: success, one turn, answered by `claude-fable-5-2`. The offline result was the same.

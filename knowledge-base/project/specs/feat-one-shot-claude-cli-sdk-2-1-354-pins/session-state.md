@@ -116,7 +116,7 @@ Left: ANR3-3.
 
 Left: AS-13 (a count in a message), K1 (the name census in `kernel-realpath.test.ts` covers it), PERF-2 (follow-up).
 
-### Security read by the CTO agent (head `bf1aa4e605`)
+### Security read by the CTO agent (head `bf1aa4e605`, confirmed at `7372a2f087`)
 
 The two seats that are missing above did not run again. The owner accepted a read by `soleur:engineering:cto` of the worktree check, the binary's checksum and the lockfiles in their place. It read and ran nothing. Verdict: merge, after three findings were fixed.
 
