@@ -77,6 +77,15 @@ beforeAll(() => {
   farPath = far(at(".worktrees", "feat-a"));
   git(ws, "worktree", "add", "-q", at(".worktrees", "far-git"), "-b", "far-git");
   fs.writeFileSync(at(".worktrees", "far-git", ".git"), `gitdir: ${far(at(".git", "worktrees", "far-git"))}\n`);
+  // Correct in substance, but not the text that git writes.
+  fs.symlinkSync("feat-a", at(".worktrees", "link-in"));
+  git(ws, "worktree", "add", "-q", at(".worktrees", "relative-git"), "-b", "relative-git");
+  fs.writeFileSync(at(".worktrees", "relative-git", ".git"), "gitdir: ../../.git/worktrees/relative-git\n");
+  git(ws, "worktree", "add", "-q", at(".worktrees", "relative-back"), "-b", "relative-back");
+  fs.writeFileSync(at(".git", "worktrees", "relative-back", "gitdir"), "../../../.worktrees/relative-back/.git\n");
+  git(ws, "worktree", "add", "-q", at(".worktrees", "other-common"), "-b", "other-common");
+  fs.writeFileSync(at(".git", "worktrees", "other-common", "commondir"), "../../../own-admin\n");
+  fs.mkdirSync(at(".claude", "worktrees", "plain"));
   fs.mkdirSync(at(".worktrees", "clone"));
   repo(at(".worktrees", "clone"));
 });
@@ -88,6 +97,16 @@ const CASES: Case[] = [
   ["a worktree of the built-in tool", "EnterWorktree", () => ({ path: at(".claude", "worktrees", "feat-b") }), "allow"],
   ["a new worktree by name", "EnterWorktree", () => ({ name: "feat-c" }), "allow"],
   ["a new worktree without a name", "EnterWorktree", () => ({}), "allow"],
+  ["the name of an existing worktree", "EnterWorktree", () => ({ name: "feat-b" }), "allow"],
+  ["the name of an existing directory that is no worktree", "EnterWorktree", () => ({ name: "plain" }), "deny"],
+  ["a name with a slash", "EnterWorktree", () => ({ name: "feat/c" }), "deny"],
+  ["the name ..", "EnterWorktree", () => ({ name: ".." }), "deny"],
+  ["a name that is not a string", "EnterWorktree", () => ({ name: ["feat-c"] }), "deny"],
+  ["a symlink to a worktree", "EnterWorktree", () => ({ path: at(".worktrees", "link-in") }), "deny"],
+  ["a worktree's path that is not normalised", "EnterWorktree", () => ({ path: `${at(".worktrees", "feat-a")}/.` }), "deny"],
+  ["a worktree whose .git is relative", "EnterWorktree", () => ({ path: at(".worktrees", "relative-git") }), "deny"],
+  ["a worktree whose admin directory names it relatively", "EnterWorktree", () => ({ path: at(".worktrees", "relative-back") }), "deny"],
+  ["a worktree with another common directory", "EnterWorktree", () => ({ path: at(".worktrees", "other-common") }), "deny"],
   ["a path outside the workspace", "EnterWorktree", () => ({ path: path.join(base, "outside") }), "deny"],
   ["the same path beside a valid name", "EnterWorktree", () => ({ name: "feat-c", path: path.join(base, "outside") }), "deny"],
   ["a path that leaves with ..", "EnterWorktree", () => ({ path: at(".worktrees", "..", "..", "outside") }), "deny"],
@@ -134,6 +153,14 @@ describe("the two worktree tools", () => {
     const out = await createWorktreeToolGuardHook(ws)({ hook_event_name: "PreToolUse", tool_name: tool, tool_input: args } as HookInput, "t", signal());
     if (want === "allow") expect(out).toEqual({ continue: true });
     else expect(out).toMatchObject({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny" } });
+  });
+
+  it("makes no new worktree when .claude/worktrees is somewhere else", () => {
+    const own = path.join(base, "linked-parent");
+    fs.mkdirSync(path.join(own, ".claude"), { recursive: true });
+    expect(decideWorktreeTool("EnterWorktree", { name: "feat-c" }, own)?.behavior).toBe("allow");
+    fs.symlinkSync(path.join(base, "other"), path.join(own, ".claude", "worktrees"));
+    for (const input of [{ name: "feat-c" }, {}]) expect(decideWorktreeTool("EnterWorktree", input, own)?.behavior).toBe("deny");
   });
 
   it("leaves every other tool alone", async () => {

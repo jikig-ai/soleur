@@ -18,7 +18,7 @@ import type {
   PreToolUseHookInput,
 } from "@anthropic-ai/claude-agent-sdk";
 import { toolResponseToText } from "./git-lock-marker-telemetry";
-import { kernelRealpathSync } from "./kernel-realpath.mjs";
+import { kernelRealpathOfTargetSync, kernelRealpathSync } from "./kernel-realpath.mjs";
 import { createChildLogger } from "./logger";
 import { reportSilentFallback } from "./observability";
 import { logPermissionDecision } from "./permission-log";
@@ -31,6 +31,9 @@ export const WORKTREE_TOOLS: readonly string[] = ["EnterWorktree", "ExitWorktree
 const WORKTREE_PARENTS = [".worktrees", path.join(".claude", "worktrees")];
 
 export type WorktreeToolDecision = { behavior: "allow" } | { behavior: "deny"; reason: string; message: string };
+
+// As in worktree-manager.sh. The tool also takes a slash, but then the name is not one directory in .claude/worktrees.
+const WORKTREE_NAME_RE = /^[A-Za-z0-9._-]{1,64}$/;
 
 const deny = (reason: string, message: string): WorktreeToolDecision => ({ behavior: "deny", reason, message });
 
@@ -54,34 +57,44 @@ function readPointerFile(file: string): string | null {
   }
 }
 
-/** `gitdir: <path>` of a linked worktree's `.git` file, made absolute. Null when it is not one. */
-function readGitdirPointer(worktree: string): string | null {
-  const match = /^gitdir: (.+)\n?$/.exec(readPointerFile(path.join(worktree, ".git")) ?? "");
-  return match ? path.resolve(worktree, match[1]) : null;
-}
-
 /**
- * The real path of `candidate` when it is a registered worktree of this workspace, else null.
+ * `candidate` when it is a registered worktree of this workspace, else null.
  *
  * Registered means that both sides agree: the worktree names an admin directory in the workspace's own `.git/worktrees`, and that
- * directory names the worktree. The first file is writable by the agent, the second is not (on a CLI with the read-only directory).
- * The kernel resolves each path in one lookup, with its own limit of 40 symlinks, as it does for git.
+ * directory names the worktree and the workspace's repository. The agent can write the first file, and in a worktree that it has
+ * entered also the others. So nothing in them is resolved: each text must be exactly the one that `git worktree add` writes, and
+ * `candidate` must be its own real path, because the tool gets the text that we checked and not our reading of it.
  */
 export function registeredWorktree(candidate: string, workspacePath: string): string | null {
   try {
     const workspace = kernelRealpathSync(workspacePath);
-    const real = kernelRealpathSync(candidate);
-    if (!WORKTREE_PARENTS.some((parent) => path.dirname(real) === path.join(workspace, parent))) return null;
-    const pointer = readGitdirPointer(real);
+    if (kernelRealpathSync(candidate) !== candidate) return null;
+    if (!WORKTREE_PARENTS.some((parent) => path.dirname(candidate) === path.join(workspace, parent))) return null;
+    const pointer = /^gitdir: (.+)\n$/.exec(readPointerFile(path.join(candidate, ".git")) ?? "");
     if (!pointer) return null;
-    const admin = kernelRealpathSync(pointer);
-    if (path.dirname(admin) !== path.join(workspace, ".git", "worktrees")) return null;
-    const target = readPointerFile(path.join(admin, "gitdir"));
-    if (!target) return null;
-    const back = path.resolve(admin, target.trim());
-    return kernelRealpathSync(path.dirname(back)) === real && path.basename(back) === ".git" ? real : null;
+    const admin = path.join(workspace, ".git", "worktrees", path.basename(pointer[1]));
+    if (pointer[1] !== admin || kernelRealpathSync(admin) !== admin) return null;
+    if (readPointerFile(path.join(admin, "gitdir")) !== `${path.join(candidate, ".git")}\n`) return null;
+    return readPointerFile(path.join(admin, "commondir")) === "../..\n" ? candidate : null;
   } catch {
     return null; // missing, unreadable or a symlink loop: not a worktree that we can vouch for
+  }
+}
+
+/**
+ * May the tool make, or enter again, the worktree `.claude/worktrees/<name>`? It enters an existing directory of that name as it is,
+ * so that one must be registered. A new one must end up there and not behind a symlink. Without a name the tool picks a new one.
+ */
+function mayUseName(name: unknown, workspacePath: string): boolean {
+  try {
+    const parent = path.join(kernelRealpathSync(workspacePath), ".claude", "worktrees");
+    if (kernelRealpathOfTargetSync(parent) !== parent) return false;
+    if (name === undefined || name === null || name === "") return true;
+    if (typeof name !== "string" || !WORKTREE_NAME_RE.test(name) || name === "." || name === "..") return false;
+    const target = path.join(parent, name);
+    return fs.lstatSync(target, { throwIfNoEntry: false }) === undefined || registeredWorktree(target, workspacePath) !== null;
+  } catch {
+    return false;
   }
 }
 
@@ -94,8 +107,15 @@ export function decideWorktreeTool(toolName: string, toolInput: unknown, workspa
       ? { behavior: "allow" }
       : deny("worktree-remove", 'Removing a worktree is not available here. Call ExitWorktree with {"action": "keep"}; its files stay.');
   }
-  // Without a path the tool makes a new worktree below the workspace and checks the name itself.
-  if (input.path === undefined || input.path === null || input.path === "") return { behavior: "allow" };
+  if (input.path === undefined || input.path === null || input.path === "") {
+    return mayUseName(input.name, workspacePath)
+      ? { behavior: "allow" }
+      : deny(
+          "worktree-name",
+          "EnterWorktree accepts a name of at most 64 letters, digits, dots, dashes and underscores, for a new worktree or for an " +
+            "existing one that `git worktree list` shows in .claude/worktrees. If a directory of that name is in the way, use another name.",
+        );
+  }
   // Absolute only: the tool resolves a relative path against the session's current directory, which we do not know.
   if (typeof input.path !== "string" || !path.isAbsolute(input.path) || !registeredWorktree(input.path, workspacePath)) {
     return deny(
