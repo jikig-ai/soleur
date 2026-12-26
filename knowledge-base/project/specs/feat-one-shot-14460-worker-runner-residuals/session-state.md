@@ -118,10 +118,15 @@ AS-1 (now AS-7) and SE-5 (now SE-13).
 
 ### Verification pass (1 seat on d1362f55fc)
 
-0 P1, 0 P2, 3 P3. The three are wording only (V-1 the ADR addendum, V-2 the purge workflow header, V-3 the runbook's live
-receipt check). They were not fixed here, because a fix after this pass needs a full panel. They are recorded for PR 3 in
+0 P1, 0 P2, 3 P3. Two are wording (V-1 the ADR addendum, V-2 the purge workflow header); V-3 needs one more
+step in the runbook's live receipt check. They were not fixed here, because a fix after this pass needs a full panel. They are recorded for PR 3 in
 the #14460 comment `issuecomment-8089683223`.
 
 The lead's second affected gate was stopped by the lead after the owner's decision to rely on CI: 52 suites had passed, none
 had failed, and most of the 193 selected had not run. It is not a pass. `RATCHET_LANE verdict=PASS members=15` holds for
 d1362f55fc.
+
+### Documentation check (1 seat on a505426645, 188d329ce2 and merge 2544e710d0)
+
+0 P1, 0 P2, 6 P3, all fixed in the commit that adds this section. The `Reviewed-Fix-Range` of d73d155613 ends
+at a505426645, a ledger commit that no seat had read at that time; this check read it.
