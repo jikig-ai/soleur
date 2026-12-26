@@ -568,9 +568,12 @@ describe("the body of a REST write (#13872)", () => {
       const missingView = view();
       const again = render(p({ view: missingView }));
       again.rerender(p({ view: { ...missingView }, requestCount: 2 }));
-      expect(vi.mocked(warnSilentFallback).mock.calls).toEqual([
+      const calls = vi.mocked(warnSilentFallback).mock.calls;
+      expect(calls).toEqual([
         [null, { feature: "approval-queue", op: "approval-card-content-missing", message: expect.stringContaining("without its content") }],
       ]);
+      again.rerender(p({ view: missingView, approvalId: "00000000-0000-4000-8000-0000000000ff" }));
+      expect(calls).toHaveLength(2); // another approval on the same card is its own report
     });
     it("with broker_off: the alert is below the sentence, once", () => {
       show(view(), { decideOutcome: "broker_off" });

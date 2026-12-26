@@ -20,8 +20,8 @@ export type VendRestBody =
   | { endpoint: "issue-comment"; body: string };
 
 /**
- * Whether every string (keys too) is free of U+0000 and unpaired surrogates. The card cannot show either exactly, and UTF-8
- * turns an unpaired surrogate into U+FFFD, so two different texts would have one sha256.
+ * Whether every string (keys too) is free of U+0000 and unpaired surrogates. `jsonb` holds neither, so `canonical.ts` refuses
+ * them in what it stores. In a decoded REST body, where they arrive as escapes, the reason is that the card cannot show them.
  */
 export function isStorable(v: unknown): boolean {
   if (typeof v === "string") return !v.includes("\u0000") && v.isWellFormed();

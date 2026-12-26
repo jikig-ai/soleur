@@ -585,7 +585,7 @@ export function ApprovalRequestCard(props: ApprovalRequestCardProps) {
   const decidable = isDecidable(state, viewerRole) && view !== null;
   const revocable = isRevocable(state, status, viewerRole) && view !== null;
 
-  // The frame was valid and the card is safe, so no other layer can see this state. No id and no text is sent.
+  // The frame was valid and the card is safe, so no other layer can see this state. This call passes no id and no text.
   useEffect(() => {
     if (!contentMissing) return;
     warnSilentFallback(null, {

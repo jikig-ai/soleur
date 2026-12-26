@@ -76,11 +76,13 @@ It also covers a REST write whose body the Owner's card cannot show whole (#1387
 (over 64 KiB) and `invalid-action` / `body-not-showable` (not a plain JSON object of the members the card knows). The agent is
 told how to fix the request. The line never holds the text or its size.
 
-Two Sentry events tell of a REST card that could not be shown whole. Both page nobody, and neither holds the text:
+These two Sentry events tell why a REST card was not shown, or was shown without its content. Both page nobody, and neither
+holds the text:
 
-- `op:approval-reattach-failed`: the server could not send a card again when a viewer reconnected. `extra.cause` is `render`
+- `op:approval-reattach-failed` (any approval card, not only REST): the server could not send a card again when a viewer
+  reconnected. With `extra.cause`, one card failed and the others are still sent: `render`
   (the view could not be built), `hash-mismatch` (the stored action does not match its hash, or a row from a release before
-  #13872 has no body) or `no-canonical-action` (the row's action is missing). The other cards are still sent.
+  #13872 has no body) or `no-canonical-action` (the row's action is missing). Without `extra.cause`, the whole step failed and the remaining cards were not sent.
 - `op:approval-card-content-missing` (browser): a pending REST card arrived without its content, so it has no Approve button.
   The usual cause is web hosts or tabs on two releases. Compare the deployed release across hosts and reload the tab.
 

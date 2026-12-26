@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as Sentry from "@sentry/nextjs";
 import { parse as parseYaml } from "yaml";
 
 const logged = vi.hoisted(() => [] as Array<{ level: string; obj: Record<string, unknown>; msg: string }>);
@@ -980,7 +981,8 @@ describe("the channel's dispatcher side (G13, memo item 8)", () => {
     expect(createVend.mock.calls.map(([r]) => r.fields.body)).toEqual([text, text, text]); // control: the text did cross
     expect(replies().map((m) => m.type)).toEqual(["createVend.res", "error.res", "error.res"]);
     const sinks = [world.hook.channel.fromDispatcher, logged, serialized];
-    for (const fn of [reportSilentFallback, mirrorWithDebounce, warnSilentFallback]) sinks.push(vi.mocked(fn).mock.calls.flat().map((a) => (a instanceof Error ? `${a.message} ${a.stack}` : a)) as never);
+    const sentry = [Sentry.addBreadcrumb, Sentry.captureException, Sentry.captureMessage];
+    for (const fn of [reportSilentFallback, mirrorWithDebounce, warnSilentFallback, ...sentry]) sinks.push(vi.mocked(fn).mock.calls.flat().map((a) => (a instanceof Error ? `${a.message} ${a.stack}` : a)) as never);
     expect(JSON.stringify(sinks)).not.toContain(mark);
     expect(logged.some((l) => JSON.stringify(l).includes("createVend"))).toBe(true); // control: the slow call was logged
   });

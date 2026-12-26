@@ -163,7 +163,8 @@ export function hasNewerPendingRequest(messages: ReadonlyArray<BannerMessage>, i
 //   - \p{Zl} / \p{Zp} (U+2028, U+2029) line and paragraph separators;
 //   - non-Cf characters that still render blank or invisibly: variation selectors (U+FE00-FE0F, U+E0100-E01EF), the
 //     combining grapheme joiner (U+034F), Hangul fillers (U+115F, U+1160, U+3164, U+FFA0), the Mongolian free variation
-//     selectors (U+180B-180D) and the braille blank (U+2800);
+//     selectors (U+180B-180D), the braille blank (U+2800), the null notehead (U+1D159) and the Egyptian blanks (U+13441,
+//     U+13442);
 //   - every other \p{Default_Ignorable_Code_Point} (#13872): code points Unicode says a renderer draws as nothing, most of
 //     them unassigned (U+2065, U+FFF0-FFF8, U+E0080 and up) and none of them ordinary text.
 // A right-to-left override or a blank look-alike inside a recipient or a branch name can make a different value LOOK

@@ -210,8 +210,8 @@ Every existing string stays byte-identical. PR-3e owns final wording; these are 
 | `bodyBlock.headOwner` | The part before the colon is the GitHub account or organization this branch comes from. |
 | `bodyBlock.missing` | This card can't show what your agent asked to post, so it can't be approved here. Reload to try again. If this message stays, let the request expire and ask your agent again. |
 | `helper.bodyFingerprint` (drawn under the hash, as today) | An approval covers only a body with the fingerprint above. |
-| agent, `body-too-large` / `body-over-card-cap` | This request's JSON body is larger than 64 KiB, including JSON escaping, the most the Owner's approval card can show in full, so no new approval card was shown. The Owner's GitHub access was not used for this request. Tell the user. Shorten the text and ask again; do not split it into several requests unless the user asks. |
-| agent, `invalid-action` / `body-not-showable` | The Owner's approval card can show only a plain UTF-8 JSON object for this request, so no new approval card was shown. A pull request takes `title`, `head`, `base` and optionally `body`, `draft` and `maintainer_can_modify`; a comment takes `body` only. Each member may appear once, as text (true or false for `draft` and `maintainer_can_modify`). `head` and `base` must be printable ASCII without spaces; if the branch's real name is not, do not retry. The Owner's GitHub access was not used for this request. Tell the user. If the request needs any other member, do not drop it and do not retry. Otherwise correct the request and retry once; if it is refused again, stop. |
+| agent, `body-too-large` / `body-over-card-cap` | This request's JSON body is larger than 64 KiB, the most the Owner's approval card can show in full, so no new approval card was shown. The size includes JSON escaping: some tools write each `<`, `>` and `&` as a six-character code, which makes the body larger. The Owner's GitHub access was not used for this request. Tell the user. Shorten the text and retry once; if it is refused again, stop. Do not split it into several requests unless the user asks. |
+| agent, `invalid-action` / `body-not-showable` | The Owner's approval card can show only a plain UTF-8 JSON object for this request, so no new approval card was shown. A pull request takes `title`, `head`, `base` and optionally `body`, `draft` and `maintainer_can_modify`; a comment takes `body` only. Each member may appear once, as text (true or false for `draft` and `maintainer_can_modify`). `title` must be one line of 1 to 256 characters, not only spaces, with no tab, line break or other control character; a title read from a file often ends with a line break, so remove it. `head` and `base` must be printable ASCII without spaces; if the branch's real name is not, do not retry. The Owner's GitHub access was not used for this request. Tell the user. If the request needs any other member, do not drop it and do not retry. Otherwise correct the request and retry once; if it is refused again, stop. |
 
 The CPO agreed every string above (P1, P4, P7, P10). The intro's audience sentence must never become "only people who can open this repository" (L13).
 
@@ -378,7 +378,7 @@ Artifact and vector pairs for `soleur:engineering:review:user-impact-reviewer`:
 - text in telemetry: `vend-body-no-leak.test.ts`, and `egress-chain.test.ts` for the dispatcher hop
 - the text read from another workspace: Owner-only SELECT under RLS and `canSeeAction`; a second Owner of the same workspace may read it, as the legal record says
 - what the posted text sets off on GitHub (`@mentions`, `Closes #N`, slash commands): out of scope here. The Owner sees that text whole before approving
-- text in the inbox row or a notification: the same test
+- text in the inbox row or a notification: `vend-body-no-leak.test.ts`
 
 CPO sign-off: given at plan time with conditions C1-C6 (P1).
 

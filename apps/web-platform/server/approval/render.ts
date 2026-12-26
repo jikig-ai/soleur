@@ -303,13 +303,16 @@ function vendBody(method: string, path: string, repository: string, text: string
   const body = template === null ? null : parseVendRestBody(template, text);
   if (body === null) throw new Error("the REST body of a credential vend cannot be shown");
   const note = (label: string, fixed: string): ApprovalCardVendBodyEntry => ({ kind: "note", label, text: fixed });
+  // `unshown`, here and below: a field added to `VendRestBody` without an entry fails the build.
   if (body.endpoint === "issue-comment") {
-    return { endpoint: body.endpoint, entries: [body.body === "" ? note(L.comment, B.commentEmpty) : textBox(L.comment, body.body)] };
+    const { endpoint, body: comment, ...unshown } = body;
+    unshown satisfies Record<string, never>;
+    return { endpoint, entries: [comment === "" ? note(L.comment, B.commentEmpty) : textBox(L.comment, comment)] };
   }
   const line = (label: string, value: string, helper: string | null = null): ApprovalCardVendBodyEntry => ({ kind: "line", label, text: value, helper });
   const flag = (label: string, v: boolean | undefined) => (v === undefined ? note(label, B.notSet) : line(label, v ? B.yes : B.no));
   const { endpoint, title, head, base, body: description, draft, maintainerCanModify, ...unshown } = body;
-  unshown satisfies Record<string, never>; // a field added to `VendRestBody` without an entry below fails the build
+  unshown satisfies Record<string, never>;
   return {
     endpoint,
     entries: [

@@ -10,6 +10,8 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { VEND_REASONS, VEND_RPC_CODES, VEND_SUBREASONS, safeVendFields, type VendReason } from "@/server/credential-broker/vend-audit-keys";
 import { VEND_AGENT_TEXT, vendAgentText, vendCreateRefusalReason, type VendAgentTextContext } from "@/server/credential-broker/vend-agent-text";
+import { VEND_REST_ENDPOINTS } from "@/server/approval/canonical";
+import { vendRestMemberNames, VEND_REST_BODY_CAP_BYTES } from "@/server/approval/vend-rest-body";
 import { stripComments } from "../approval/source-scan";
 
 // "can't be pushed from here" (CPO P1's push body-too-large row) states that nothing happens, not an outcome; "the pushed
@@ -240,6 +242,16 @@ describe("the copy deck's Agent rows, byte for byte (CPO P1)", () => {
 // CPO P7 (review of #13848 fix round 2): git's GET leg sends no charset, so a non-ASCII agent text shows as mojibake. Every
 // entry, for both kinds and every context branch that picks a text, is printable ASCII (0x20-0x7E) only. Card, email and
 // legal texts render as UTF-8 and are out of scope.
+describe("the refusals of a REST body name what the parser enforces (#13872)", () => {
+  it("the cap, and every member of both endpoints", () => {
+    expect(vendAgentText("body-too-large", { kind: "rest", subreason: "body-over-card-cap" })).toContain(`${VEND_REST_BODY_CAP_BYTES / 1024} KiB`);
+    const text = vendAgentText("invalid-action", { kind: "rest", subreason: "body-not-showable" });
+    const members = VEND_REST_ENDPOINTS.flatMap((e) => vendRestMemberNames(e.path));
+    expect(members.length).toBeGreaterThanOrEqual(7);
+    for (const m of members) expect(text, m).toContain(`\`${m}\``);
+  });
+});
+
 describe("every agent text is printable ASCII (CPO P7)", () => {
   const SUBREASONS = [undefined, ...VEND_SUBREASONS];
   const CONTEXTS: VendAgentTextContext[] = [
