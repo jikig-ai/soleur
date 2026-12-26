@@ -1040,8 +1040,8 @@ resource "sentry_cron_monitor" "scheduled_egress_injector_watch" {
 # `select-failed`, `empty-selection`, and `budget-exceeded` check in error. Margins/runtime mirror
 # the pure-TS Inngest small-cron cohort (`cron_workspace_sync_health`: 30-min margin, 10-min runtime).
 #
-# ROUTING: listed in local.cron_monitor_alert_unrouted (cron-monitor-alerts.tf) under the two-PR rule
-# (#8630); PR 2 moves it into cron_monitor_failure and regenerates alert-reference.json after first apply.
+# ROUTING: declared in sentry_alert.cron_monitor_failure.monitor_ids (cron-monitor-alerts.tf, Ref #13980);
+# takes effect once apply-sentry-infra.yml applies on merge.
 resource "sentry_cron_monitor" "cron_repo_binding_recheck" {
   organization            = var.sentry_org
   project                 = data.sentry_project.web_platform.slug

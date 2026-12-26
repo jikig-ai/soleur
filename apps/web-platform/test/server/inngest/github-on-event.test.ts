@@ -12,6 +12,7 @@ const {
   mockReportSilentFallback,
   mockAssertCustomerInstallationBound,
   mockAddBreadcrumb,
+  mockCreateFunction,
   mockLogger,
 } = vi.hoisted(() => ({
   mockInsert: vi.fn(),
@@ -20,6 +21,7 @@ const {
   mockReportSilentFallback: vi.fn(),
   mockAssertCustomerInstallationBound: vi.fn(),
   mockAddBreadcrumb: vi.fn(),
+  mockCreateFunction: vi.fn((config: unknown) => ({ id: "github-on-event-stub", config })),
   mockLogger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
@@ -52,12 +54,12 @@ vi.mock("@/lib/supabase/service", () => ({
 
 vi.mock("@/server/inngest/client", () => ({
   inngest: {
-    createFunction: () => ({ id: "github-on-event-stub" }),
+    createFunction: mockCreateFunction,
     send: vi.fn(),
   },
 }));
 
-import { githubOnEventHandler } from "@/server/inngest/functions/github-on-event";
+import { githubOnEvent, githubOnEventHandler } from "@/server/inngest/functions/github-on-event";
 
 const stepRun = vi.fn(async <T>(_name: string, cb: () => Promise<T>): Promise<T> => cb());
 
@@ -122,6 +124,54 @@ describe("github-on-event handler", () => {
         deadlettered: true,
         reason: "unknown_action_class=stripe.foo",
       });
+    });
+
+    it("deadletters retired security.cve_alert at schema-gate with zero binding, BYOK, or DB calls", async () => {
+      const args = makeArgs({
+        name: "security.cve_alert",
+        v: "1",
+        rawBody: JSON.stringify({
+          repository: { full_name: "acme/demo-repo" },
+          repository_advisory: {
+            ghsa_id: "GHSA-0000-0000-0001",
+            severity: "high",
+            summary: "Synthetic advisory for retirement regression test",
+          },
+        }),
+      });
+      args.event.data.githubEvent = "repository_advisory";
+
+      const res = await githubOnEventHandler(args as never);
+
+      expect(res).toEqual({
+        deadlettered: true,
+        reason: "unknown_action_class=security.cve_alert",
+      });
+      expect(mockAssertCustomerInstallationBound).not.toHaveBeenCalled();
+      expect(mockRunWithByokLease).not.toHaveBeenCalled();
+      expect(mockGetFreshTenantClient).not.toHaveBeenCalled();
+      expect(mockInsert).not.toHaveBeenCalled();
+      expect(mockLogger.warn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: "security.cve_alert",
+          v: "1",
+          reason: "unknown_action_class=security.cve_alert",
+        }),
+        "github-on-event deadletter",
+      );
+    });
+
+    it("registers only the 3 active GitHub event triggers and excludes retired security.cve_alert", () => {
+      const fn = githubOnEvent as unknown as {
+        config?: { triggers?: Array<{ event?: string }> };
+      };
+      const triggerEvents = (fn.config?.triggers ?? []).map((t) => t.event).sort();
+      expect(triggerEvents).toEqual([
+        "engineering.ci_failed",
+        "engineering.pr_review_pending",
+        "triage.p0p1_issue",
+      ]);
+      expect(triggerEvents).not.toContain("security.cve_alert");
     });
 
     it("deadletters on malformed rawBody (not JSON)", async () => {
