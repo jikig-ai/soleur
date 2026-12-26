@@ -556,7 +556,7 @@ assert_case "TS-33b explicit path: the same with a matrix and no Assembly fails"
 
 fenced_sample() {
   guard_with_threat 1 "first" "accidental drift"
-  printf '\n## Notes\n\n```markdown\n**Assembly.** a sample\n\n**Mutation matrix:**\n```\n'
+  printf '\n## Notes\n\n~~~markdown\n**Assembly.** a sample\n\n**Mutation matrix:**\n~~~\n'
 }
 D35B="$WORK/ts35b"; mk_plan_dir "$D35B" || exit 2
 write_plan "$D35B/$P22" fenced_sample
