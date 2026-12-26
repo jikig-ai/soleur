@@ -579,11 +579,13 @@ describe("PR-3e: the agent prompt sections, and rules for every text", () => {
   // Review of PR #14745 (CPO, 2026-12-26): an answer that is true and incomplete, and a 404 on a read without the credential.
   it("the live section says what a read without a credential leaves out, and how `gh api` reads", () => {
     const t = BROKER_LIVE_PROMPT_ADDENDUM;
-    expect(t).toMatch(/Searches and account-wide or organization lists run without a credential, so they leave out private items or fail\. Never report such an answer as complete or "none"\./);
-    expect(t).toMatch(/a 404 from `gh api` means the item was not found, except for a compare with `owner:` in it/);
+    expect(t).toMatch(/Searches and account-wide or organization lists run without a credential, so they leave out private items or fail\. Never tell the user that such an answer is complete/);
+    expect(t).toMatch(/a 404 from `gh api` means the item was not found, except for a compare that writes a branch as `owner:branch`/);
     expect(t).toContain("To read with `-f` or `-F`, always add `-X GET`.");
     expect(t).toContain("or must ask the user to paste them");
     expect(t).toContain("If a download fails, do not repeat it; tell the user.");
+    // lfs-get runs up to 540 s; the Bash tool stops a command after 120 s unless the call says otherwise (CTO, review).
+    expect(t).toContain("Set the Bash timeout for this command to 600000 ms");
     for (const subreason of ["outside-allowlist", "no-repository"]) expect(vendAgentText("not-allowlisted", { kind: "rest", subreason }), subreason).toContain("If you meant to read, add `-X GET` to `gh api` and retry once.");
     expect(vendAgentText("unclassified", { kind: "rest", read: false })).toContain("If `lfs-get` gave this message, do not run it again: tell the user.");
     // An open session has web tools too, so the text never makes the platform tools the only way.

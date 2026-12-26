@@ -91,7 +91,7 @@ export const VEND_AGENT_TEXT: Readonly<Record<VendReason, Text>> = Object.freeze
         : `Changes and Git LFS requests work only for this conversation's own GitHub repositories, and this request is for another one. ${NOT_USED(what)} If you meant to read, add \`-X GET\` to \`gh api\` and retry once. Otherwise do not retry it with another URL, tool or command. Reading a public repository without a credential still works. If you needed the change or the file, tell the user which repository it was for and that it can't be done from here.`;
     }
     if (c.subreason === "no-repository") {
-      return `This request names no GitHub repository, so it can't be done as sent. ${NOT_USED(what)} If you meant to read, add \`-X GET\` to \`gh api\` and retry once. If it was for this conversation's repository, use its \`repos/{owner}/{repo}/...\` address. Otherwise, for example to create a repository or a gist, do not retry: tell the user what you needed and that it can't be done from here.`;
+      return `This request names no GitHub repository, so it can't be done in this form. ${NOT_USED(what)} If you meant to read, add \`-X GET\` to \`gh api\` and retry once. If it was for this conversation's repository, use its \`repos/{owner}/{repo}/...\` address. Otherwise, for example to create a repository or a gist, do not retry: tell the user what you needed and that it can't be done from here.`;
     }
     if (c.subreason === "host-spelling") {
       return `This ${what} names a GitHub host in a form Soleur does not accept, such as with a port, a user name or a trailing dot. ${NOT_USED(what)} Write the host exactly as ${HOST_SPELLINGS}, with nothing added, and retry once. If it is refused again, tell the user.`;
@@ -213,8 +213,8 @@ export const BROKER_LIVE_PROMPT_ADDENDUM =
   "  - Source archive: `gh api repos/{owner}/{repo}/tarball/<ref> > <file>.tgz`\n" +
   "  - Release files: `gh release download <tag> -R <owner>/<repo>`\n" +
   "  - Workflow log: `gh api repos/{owner}/{repo}/actions/jobs/<job_id>/logs`\n" +
-  "- The same commands, except the workflow log, read other public repositories without a credential. Nothing can " +
-  "be changed there.\n" +
+  "- The same commands, except the workflow log, read other public repositories without a credential; write that " +
+  "repository's names in place of `{owner}/{repo}`. Nothing can be changed there.\n" +
   "- To read with `-f` or `-F`, always add `-X GET`. Without it, `gh api` sends a change, which is refused or asks " +
   "the Owner for an approval.\n" +
   "- Every push needs the workspace Owner's approval. Use the `github_push_branch` tool if it is in your tool " +
@@ -222,24 +222,25 @@ export const BROKER_LIVE_PROMPT_ADDENDUM =
   "- If a command is refused, follow the reason and next step in its output, if there is one. If it says an " +
   "approval card is waiting, tell the user and stop; retry the exact same command only after the Owner decides.\n" +
   "- `gh` commands that use GitHub's GraphQL API, such as `gh pr create`, `gh pr view`, `gh pr list`, `gh issue " +
-  "view`, `gh issue list` and `gh repo clone`, are refused: use the commands above. To open a pull request, tell " +
-  "the user to open it on GitHub for the pushed branch.\n" +
+  "view`, `gh issue list` and `gh repo clone`, are refused: read with `gh api` and clone with `git clone` instead. " +
+  "To open a pull request, tell the user to open it on GitHub for the pushed branch.\n" +
   "- Searches and account-wide or organization lists run without a credential, so they leave out private items or " +
-  "fail. Never report such an answer as complete or \"none\".\n" +
+  "fail. Never tell the user that such an answer is complete, or that an empty one means there are none.\n" +
   "- For another repository, an account-wide address such as `gh api user`, or a github.com page, an answer of " +
   "401, 404, `Repository not found` or `Authentication failed` means it is private, missing or needs a sign-in. Do " +
   "not retry, and do not run `gh auth login`, even when `gh` suggests it. Tell the user it can't be reached from " +
   "this conversation; do not say it does not exist.\n" +
   "- github.com pages of this conversation's own private repositories also answer 404: use `gh api` or git. For " +
-  "these repositories, a 404 from `gh api` means the item was not found, except for a compare with `owner:` in it, " +
-  "which is read without a credential: use plain branch names, such as `main...feature`.\n" +
+  "these repositories, a 404 from `gh api` means the item was not found, except for a compare that writes a branch " +
+  "as `owner:branch`: it is read without a credential, so use plain branch names instead, such as `main...feature`.\n" +
   "- For a read without a credential, a 403 or 429 that names a rate limit or too many requests means the shared " +
   "limit for such reads is used up. Do not retry in a loop. `git clone` has its own limit and may still work; if " +
   "not, tell the user it may work later.\n" +
   "- A file that starts with `version https://git-lfs` is a Git LFS pointer, not the content. To get the content " +
-  "in this conversation's repository, run `" + LFS_GET + "` inside it, with " +
-  "`<oid>` (without `sha256:`) and `<size>` (in bytes) from the pointer and the file's extension without the dot " +
-  "(`bin` if none). It prints the path of a copy; delete that copy when you are done.\n" +
+  "in this conversation's repository, run `" + LFS_GET + "` inside it, with `<oid>` (without `sha256:`) and `<size>` (in bytes) " +
+  "from the pointer and the file's extension without the dot (`bin` if none). Set the Bash timeout for this " +
+  "command to 600000 ms: a large file can take minutes. It prints the path of a copy; delete that copy when you " +
+  "are done.\n" +
   "- Git LFS downloads count against the repository owner's allowance. Fetch only the files the task needs, use a " +
   "copy you already fetched, and ask the user before the total in this conversation passes 100 MB, failed " +
   "downloads included at full size. Without an answer, do not download. If a download fails, do not repeat it; " +

@@ -280,7 +280,7 @@ Tests come first in every phase (`cq-write-failing-tests-before`). One commit se
 - `GH_UNAVAILABLE` and `GH_NO_NETWORK` are not edited. The open section and the new `web-off` section come after them, as the last GitHub section. An open session never keeps the claim that GitHub cannot be reached (K7).
 - `egress-chain-notice-hook.ts` takes a required `publicReads` input. `refusedNoRepository` is sent only to a closed session that carries the marker.
 - No text this PR writes names `curl`, `wget` or npm. (`WEB_EGRESS_START_FAILED_PROMPT_LINE` mentions curl in a prohibition and stays.) Every command in a text passes `isBashCommandBlocked` as false, with a minimum count so that an empty list reds. The sandbox driver's own `canUseTool` calls that function: today it allows every Bash command, and so would have proved commands the product blocks.
-- A sentence that says something works ships only with a passing in-sandbox row. A quoted error string comes from that row's output. The private release asset gets no sentence.
+- A sentence that says something works ships only with a passing in-sandbox row. A quoted error string comes from that row's output. The private release asset got no sentence at first; the CPO allowed one after the review (AN-6), because `sdk-release-download` covers an own repository, against a stub.
 - The copy deck gains an "Agent prompt" surface with `BROKER_LIVE_PROMPT_ADDENDUM` and the new sections, and the missing rows of P4. Replaced rows are marked `Superseded`.
 - `soleur:marketing:copywriter` signs every non-superseded row, dated. Code equals deck byte for byte. A changed Owner-facing string is a copy-only edit.
 
@@ -645,7 +645,7 @@ CI runs the full battery. During work, run the edited suites plus, by hand, `inf
 ## Non-Goals
 
 - Turning the flag on, any Flagsmith or Doppler write, PA-43 rows, notice delivery.
-- LFS uploads, locks and LFS files of other repositories; a credentialed `/archive/`; private release assets.
+- LFS uploads, locks and LFS files of other repositories; a credentialed `/archive/`; private release assets of repositories that are not the session's own.
 - Cards-per-task (#13618 part 2) and every other open item of #13946.
 - GitHub access with web access off (operator row in the index).
 - The read-only npm cache in the sandbox. It exists with the flag off; file it as its own issue (N3).

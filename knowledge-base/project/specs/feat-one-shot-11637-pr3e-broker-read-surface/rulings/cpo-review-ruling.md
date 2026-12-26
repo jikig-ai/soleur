@@ -74,3 +74,9 @@ Section, closing literal:
 | P5 UX gate | taste | Ruled by CPO agent, 2026-12-26: corrected - four Owner-facing inbox titles change (approved, denied, revoked, expired after approval; `VEND_CARD_COPY.inbox`), words only, so no wireframe. |
 
 Copywriter sign-off is owed on all texts. Commands not run in the sandbox.
+
+## Later the same day
+
+Ruled by CPO agent, 2026-12-26: accepted with this exact sentence: "Set the Bash timeout for this command to 600000 ms: a large file can take minutes." - small files do not take minutes.
+
+The copywriter then edited five phrases without changing their meaning; the deck holds the final words.
