@@ -15,6 +15,22 @@ requires_cpo_signoff: true
 
 # fix(approval): run the approved push from a private, complete object store
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-26
+**Reviewed by:** CTO (38 rulings), CLO, CPO, architecture, TypeScript, simplicity, flow analysis, security, test design, observability, a claim check
+against the code, and one advisor consult. The skill's "run every agent" step was narrowed to these
+seats. A separate performance review and a data review did not run; Phase 0 measures the costs instead.
+
+What the reviews changed:
+
+1. Stop and session end now really end an approved push. The first version relied on a signal that does not fire on them.
+2. "Nothing was pushed" is said when nothing was pushed. Today's sentence would have been untrue for every new refusal.
+3. The copy needs one pass instead of two, and the limits cover memory, objects and two pushes at once.
+4. The host's reap script changes in this PR, so the merge starts a second production write
+   (`apply-deploy-pipeline-fix.yml`). See Operator Holds.
+5. Four limits stay open as issues: knowledge-base sync, a general Stop, the approver's role during the wait, and alerting.
+
 ## Overview
 
 When an Owner approves a push, the server runs git from a directory of its own, but git still reads the commits and files from
@@ -85,7 +101,7 @@ the private copy goes under a masked root.
 - P4. The process that holds the token gets no path into the workspace: not in arguments, environment, working directory or files.
 - P5. The private copy is bounded in size, memory, time and number, does not hold up other users, and is removed.
 - P6. The private copy is not visible to an agent, lies on the encrypted volume, and is reached by account erasure.
-- P7. An approved push that has not started ends when the Owner presses Stop, a member is removed, the account is erased, the repository
+- P7. An approved push that has not started ends when the user of that conversation presses Stop, a member is removed, the account is erased, the repository
   is disconnected or changed, the lease is lost, or the session ends. A lost connection does not end it.
 - P8. The Owner is told the truth: "nothing was pushed" when nothing was, and what to do next.
 - P9. The legacy push and the knowledge-base sync behave as before.
@@ -94,7 +110,8 @@ the private copy goes under a masked root.
 
 - A per-tenant uid (issue's alternative, P1): changes the ownership of every workspace. Not needed for P1 to P4.
 - A separate reader sandbox (issue's alternative, P1): a possible later item, only for parsing workspace packs further away.
-- The object-store walk before the push (P1): it checks paths nothing reads any more. The copy refuses what the walk refused.
+- The object-store walk before the push (P1): it checks paths nothing reads any more. The copy never follows or copies what the walk
+  refused; an object that exists only that way ends as `object_closure_incomplete`.
 - Extra roots such as remote-tracking refs (upload size): more agent-written input for a rare saving (T15).
 - A feature flag (P1): it would keep the old form selectable. Rollback is a revert (T12).
 - A second full copy after a repack (P1): one pass in the right order covers it (T26).
@@ -141,7 +158,7 @@ sends the whole base. The same full upload already happens today in the first ca
 
 **Turn timer.** The runner ends a turn after 90 s of silence. A 64 s in-process tool, run offline with the pinned SDK (0.3.321),
 sent a heartbeat at 30 s and at 60 s, and `soleur-go-runner.ts` re-arms on each one. The CLI's idle limit for tool calls skips
-in-process servers (read from the pinned binary). Phase 0 repeats this at 200 s with a bar of 40 s between heartbeats, because the browser
+in-process servers (read from the pinned binary). Phase 0 repeats this at 720 s, the longest run, with a bar of 40 s between heartbeats, because the browser
 reports a stuck agent after 45 s (`STUCK_TIMEOUT_MS`).
 
 ### Learnings applied
@@ -160,7 +177,7 @@ reports a stuck agent after 45 s (`STUCK_TIMEOUT_MS`).
 - `engineering/2026-12-03-kb-semantic-stage3-hosted-singleton-art17-prune-and-flagsmith-env-guard.md`: erasure never follows a link at
   any level.
 - `security-issues/2026-10-08-file-tool-tier-outside-bwrap-isolation-boundary-is-the-cli-process.md`: the agent's file tools do not run
-  in the shell sandbox. Their path check confines them to the workspace, so the new directory is outside for them too (AC9).
+  in the shell sandbox. Their path check confines them to the workspace, so the new directory is outside for them too (AC12).
 
 Functional overlap in community registries: none found (names and descriptions only; nothing installed).
 
@@ -177,7 +194,7 @@ documents name the property that is added and nothing else. No public security c
 
 ## Proposed Solution
 
-All paths below are under `apps/web-platform/`. Rulings T1 to T30 and L1 to L4 are in `decision-challenges.md` of this feature's spec directory.
+All paths below are under `apps/web-platform/`. Rulings T1 to T38 and L1 to L4 are in `decision-challenges.md` of this feature's spec directory.
 
 ### 1. The order of an approved push
 
@@ -189,14 +206,17 @@ All paths below are under `apps/web-platform/`. Rulings T1 to T30 and L1 to L4 a
 6. Import: `pack-objects` in `stage.git` feeds `index-pack` in `push.git`. The hash of the content gives each object its name.
 7. Reduce `push.git/shallow` to the entries that are commits in `push.git`. Check there that the approved sha is a commit and that
    `rev-list --objects` from it finds everything. Only then is the store sealed.
-8. Remove `stage.git`.
-9. Check that the workspace is still connected to the same repository. Then check once more that the run was not ended.
-10. Mint the token and push `handle.commitSha` from `push.git`. No alternate exists.
-11. In a `finally`: remove the run directory, give the place back, drop the run from the registry. Each step runs even if the one before
-    it throws.
+8. Remove `stage.git`. Give back the process-wide place and the promised bytes.
+9. Check that the workspace is still connected to the same repository. Write the askpass script, which holds no token.
+10. Mint the token, with the run's abort signal and a bound of 60 s.
+11. Check once more that the run was not ended, mark it as started, and start the push child: `handle.commitSha` from `push.git`, no
+    alternate. These three happen in one synchronous block, with no `await` between them.
+12. In a `finally`: remove the run directory, give back everything the run still holds, drop it from the registry. Each step runs even if
+    the one before it throws, and giving back twice does no harm.
 
-Steps 3 to 9 share one deadline of 240 s. A run that is ended stops at once in steps 2 to 9. A push that has started is never cut off
-by an end event, because its outcome would be unknown.
+Steps 3 to 9 share one deadline of 240 s. A run that is ended stops at once in steps 2 to 10. A push that has started is never cut off
+by an end event, because its outcome would be unknown; the abort signal never reaches the push child. This order applies to the sealed
+form only. The legacy form keeps its order and gets no new bound.
 
 ### 2. Handle and environment (`server/git-hardened-env.ts`)
 
@@ -213,6 +233,8 @@ by an end event, because its outcome would be unknown.
 - Directories open with `O_RDONLY | O_DIRECTORY | O_NOFOLLOW`, always as `/proc/self/fd/<parent>/<name>`, with the parent held open.
   Precedent for the form: `openContainedDir` in `server/inngest/functions/_cron-community-publication.ts`. It is not reused, because it
   creates missing directories and falls back to joined paths. Here a host without `/proc/self/fd` refuses as `setup_failed`.
+- `.git` that is a file or a link refuses as `git_dir_not_plain`, before anything else is opened. Copied files are created exclusively,
+  without following links, mode 0600.
 - Files open with `O_RDONLY | O_NOFOLLOW | O_NONBLOCK`, then `fstat` must say "regular file". Size and bytes come from that descriptor.
 - Only object names are copied: two hex digits plus 38 hex digits, and `[a-z]+-<40 hex>.pack` with its `.idx`. Everything else,
   including `info`, stays behind. The target name is built from the checked name.
@@ -229,7 +251,7 @@ by an end event, because its outcome would be unknown.
 limits, clock, free-space reader, spawn, and a hook between opening a parent and opening its child (as `beforeOpen` in the precedent).
 
 - Placement: mode 0700. The workspace uuid is the workspace directory's name; another shape refuses as `setup_failed`. Only
-  `.soleur-push` is created, never the root, and it must be a real directory. There is no fallback to HOME or a temp directory.
+  `.soleur-push` is created, never the root. An existing one must be a real directory with the server's owner and mode 0700. There is no fallback to HOME or a temp directory.
 - It keeps `assertEnvPathsSafe`. That function and `agentWritableRoots` move to a small leaf, `server/git-env-paths.ts`, and are
   re-exported from the old place, so suites that mock `git-isolated-push-dir.ts` do not change.
 - The two children: `pack-objects --revs --stdout --threads=1 --window=0 -q` with the sha on stdin, and
@@ -238,7 +260,10 @@ limits, clock, free-space reader, spawn, and a hook between opening a parent and
 - Success is exit code 0 without a signal on both, awaited on `close`. Both children and all streams have an `error` listener, and
   stderr is ignored. On the first failure, the deadline or an end event, both get SIGKILL, followed by a wait of at most 2 s.
 - One module-private runner executes every token-free git command in both directories. It takes a plain path and is not exported.
+  It omits `TMPDIR` and puts the memory limit on every command that runs in `stage.git`. `rev-list` always has `--quiet`; only its exit
+  code is used.
 - `spawn` is imported lazily, as in `git-isolated-local.ts`, because existing suites mock `child_process`.
+- The sha that git resolves must equal the approved one, as today.
 - After a failed import, `rev-list --objects --quiet` in `stage.git` tells "something is missing" from "the import did not work".
 
 Limits live in one exported constant object that the tests import.
@@ -246,19 +271,21 @@ Limits live in one exported constant object that the tests import.
 | Bound | Value |
 |---|---|
 | Bytes | 2 GiB, counted as read (an object found in both forms counts twice) |
+| Objects | the count in the headers of the copied packs plus the loose files. The value comes from Phase 0: the count at which steps 3 to 9 take at most 120 s |
 | Entries | 250 000 (today's value) |
 | Free space | at least 1 GiB at the start. Every 64 MiB: free space minus what all running copies still have to import stays at or above 1 GiB |
-| Memory | 512 MiB of data per child |
-| Time | 240 s for steps 3 to 9; the push keeps its 120 s |
-| At the same time | 2 per process and 1 per workspace; a wait of at most 300 s outside the 240 s |
+| Memory | 512 MiB of data per child that has no token |
+| Time | 240 s for steps 3 to 9; 60 s for the token; the push keeps its 120 s. Longest run with the queue: 12 minutes |
+| At the same time | 2 per process until the store is sealed (at most 240 s); 1 per workspace and 1 per requesting user until the run directory is gone; a wait of at most 300 s |
 
 ### 5. The run registry (`server/approved-push-runs.ts`, new, a leaf without `fs`)
 
-One object on `globalThis` under `Symbol.for("soleur.approvedPushRuns")` holds the runs, the queue and the promised bytes. A run is
-keyed by user, conversation and workspace and has one abort handle.
+One object on `globalThis` under `Symbol.for("soleur.approvedPushRuns")` holds the runs, the queue and the promised bytes. The run's
+own uuid, the one in the directory name, is its only key: for the entry, the place, the promised bytes and the directory. User,
+conversation and workspace are fields that end events match on. One event ends every run that matches. Each run has one abort handle.
 
-- Queue: in order of arrival. A run whose workspace already has a place waits, but does not block other workspaces behind it. A run
-  that is ended or times out leaves the queue at once.
+- Queue: in order of arrival. A run whose workspace or user already has a place waits, but does not block others behind it. A run that
+  is ended or times out leaves the queue at once.
 - End events, each calling the registry from where the event really happens:
 
 | Event | Where | Ends the run |
@@ -267,23 +294,30 @@ keyed by user, conversation and workspace and has one abort handle.
 | Session end for any reason except `disconnected` (turn cap, idle, re-clone, auth failure) | `handleCcCloseQuery` in `cc-dispatcher.ts` | yes |
 | Connection lost for 30 s | `handleCcCloseQuery`, reason `disconnected` | **no** |
 | Account erased | `abortAllUserSessions` | yes |
-| Member removed, left, or ownership moved | `abortAllWorkspaceMemberSessions`, before its early return, matched on the run's own workspace | yes |
+| Member removed, role changed, or ownership moved | `abortAllWorkspaceMemberSessions`, before its early return, matched on user **and** workspace | yes |
 | Repository disconnected, workspace erased | `abortAllSessionsForWorkspace` | yes |
 | Write lease lost | the lease-loss callback in `cc-dispatcher.ts`; a normal release does not | yes |
 | Shutdown | SIGTERM block in `index.ts` | yes, and no new run starts |
 
 - Why not the existing `AbortController`: in the cc path it is aborted only while a Bash question is open or when the lease is lost.
+- Every end event passes a closed cause: `stop`, `session_end` (with the close reason), `account_erased`, `member_change`,
+  `repo_disconnected`, `workspace_erased`, `lease_lost` or `shutdown`. The first one wins. It goes into the log line as `ended_by` with the
+  `phase`, and into the event.
 - An ended run throws `ApprovedPushEndedError`, which wins over every other reason. The tool answers `APPROVAL_ABORTED_SPENT_DENY` and
   reports `consumedAborted` once with `path: "handler"`.
 - The registry is per process. An event handled on another host reaches the run only through the repository check in step 9, which
   also checks membership.
+- Known limit: the approver's Owner role is checked when the approval is consumed, as today. This change lengthens the time between
+  that check and the push from seconds to at most about 11 minutes. An approver who loses the role in that time does not end the run;
+  step 9 covers the requester only. Follow-up issue 3.
 - Known limit: after a lost connection nobody receives the result in the chat. The log line is the only record.
 
 ### 6. The repository check before the token (`server/connected-repo-revalidate.ts`, new)
 
 The check that the read tools use in `cc-dispatcher.ts` (`current`, `changed`, `unverifiable`) moves to this module and both use it.
 `changed` refuses as `repo_changed`. `unverifiable` is tried once more after 2 s, then refuses as `repo_unverified`. No token is
-minted on either.
+minted on either. The push always starts its own read and never joins one that is already running. `unverifiable` comes with a closed
+cause (`degraded`, `timeout`, `installation_null`, `threw`); a rejected check counts as `unverifiable`.
 
 ### 7. Refusals and texts
 
@@ -293,10 +327,11 @@ One place reports refusals, as today (`cc-push / isolated-dir-refused`, closed `
 |---|---|---|
 | `git_dir_not_plain`, `object_store_redirect`, `shallow_invalid`, `sha_invalid`, `commit_absent` | no | Today's "not available" text |
 | `object_closure_incomplete` | yes | Fetch the current branch from GitHub, commit the changes again on top of it, ask for a new approval |
-| `object_store_too_large` | no; now also for bytes | Names both limits. `git gc` can help with the number of files. If the repository itself is larger, trying again will not help |
+| `object_store_too_large` | no; now also for bytes | Names the limits. `git gc` can help with the number of files. If the repository itself is larger, trying again will not help |
 | `disk_reserve` | yes | The server is short of space. Try again later |
 | `prepare_timeout`, stage `queue` | yes | The server is busy with other pushes. Try again in a few minutes |
-| `prepare_timeout`, stage `copy`, `commit`, `import`, `closure` or `repo_check` | yes | Preparation took too long. Try once more, then contact support |
+| `prepare_timeout`, stage `copy`, `commit`, `import` or `closure`, with any one limit more than half used | yes | The repository is too large for this. Trying again will not help |
+| `prepare_timeout`, any other case | yes | Preparation took too long. Try once more, then contact support |
 | `object_import_failed`, `setup_failed`, `env_path_unsafe` | first is new | A problem on the server. Try once more, then contact support |
 | `repo_changed` | yes | The connected repository changed after the approval. Check the connection, then ask again |
 | `repo_unverified` | yes | The connection could not be confirmed. Try again in a few minutes |
@@ -306,6 +341,12 @@ One place reports refusals, as today (`cc-push / isolated-dir-refused`, closed `
   still says it was released, tell the user in plain words, another push needs a new approval.
 - `PUSH_FAILED_APPROVAL_SPENT` ("may or may not have been pushed") stays only for failures after the push child has started.
   `gitWithInstallationAuth` sets that fact when it spawns; nobody infers it.
+- Before the push child starts, every failure maps to a static text. No raw error message reaches the chat, because the directory name
+  contains the workspace id.
+- Events carry enough to act on: `setup_failed` an errno or closed word, `object_import_failed` the child (`pack` or `index`) and its exit
+  code or signal, `mint_failed` a closed cause (`http_401`, `http_403`, `http_404`, `http_5xx`, `network`, `timeout`, `other`) with no error object. When a run is ended during the token
+  request, "ended" wins over `mint_failed`.
+- Each reason gets its own Sentry issue: refusals use the fingerprint `cc-push, op, reason, stage`, push failures `cc-push, op, class`.
 - `commit_check_failed` and `commit_check_timeout` become `object_import_failed` and `prepare_timeout` with stage `commit`.
 - The final wording lives in the constants, not in this plan.
 - `tool-labels.ts` gets one label for the push tool, so the chat says that the approved commit is being prepared and pushed.
@@ -317,21 +358,31 @@ One place reports refusals, as today (`cc-push / isolated-dir-refused`, closed `
 - `push-branch.ts`: `prepareIsolatedPush` is replaced for the cc push. The push names `handle.commitSha`. This file prints the one log
   line in its `finally`, refusals included. The `else` branch is not edited.
 - `github-tools.ts`, `cc-github-push.ts`, `cc-dispatcher.ts`: user, conversation and workspace id and the repository check reach the tool
-  as required fields.
+  through a union on `requireGrant`: with `true` they are required, with `false` they are `?: never`. The arm types are exported.
+  `buildGithubTools` keeps passing `false`, so the older runner does not change.
 - `git-isolated-push-dir.ts`: header corrected, two functions moved. No behaviour change; the knowledge-base sync keeps using it.
 
 ### 9. Cleanup (`server/approved-push-reaper.ts`, new)
 
 - One pass at boot and one every 15 minutes, with the same rule: remove `run-*` that is older than 30 minutes and not in the registry.
-  The longest possible run is 11 minutes; that relation is stated next to the constant. No host-identity condition, because the
+  The longest possible run is 12 minutes; that relation is stated next to the constant. No host-identity condition, because the
   first container of a host starts without one.
-- SIGTERM: accept no new run, end the preparing ones, wait at most 2 s for their children, remove their directories. A run whose push
-  has started is removed last, just before the process exits.
-- Account erasure: `reapWorkspaceTenantArtifacts` ends the runs of that workspace, waits for their children, then removes `run-<id>-*`,
+- SIGTERM, first and in one synchronous step before `abortAllSessions()` and `drainCcQueriesForShutdown()`: refuse new runs, end the
+  preparing ones with the cause `shutdown`, print the log line of every run, and send `push-failed-after-consume` with class `shutdown` for
+  each push that has started. A run's own `finally` then prints no second line. Later in the same block: wait at most 2 s for the
+  children and remove the directories. The process exits after 8 s, so a started push may be cut off with it; its outcome is unknown
+  and the event says so.
+- Account erasure: `reapWorkspaceTenantArtifacts` ends the runs of that workspace, waits for them inside
+  `REAP_DEADLINE_MS` (also for a push that has started, which is not cut off), then removes `run-<id>-*`,
   including a name a failed erasure set aside. `isWorkspaceBeingReaped` stops a new run from starting for that workspace. A repository
   disconnect ends the run; the directory goes in the run's own `finally`.
 - After a redeploy, a new container has its own directory. There the remover is `reap_worktrees_generations` in `infra/ci-deploy.sh`.
   Two of its cases already delete `.soleur-push`; the `probe_failed` case now does too (T19).
+- Both wait for the run to settle, not only for its children. If a directory is still there at the deadline, erasure reports failure, so
+  the reconciler tries again. Erasure reports through a new
+  `approved-push` label in `workspace-reap-error.ts`, so the existing alert for a failed erasure covers it.
+- Every tick prints one line: `removed`, `errors`, `held_stale` (older than 30 minutes but still registered) and `skipped` (the previous
+  pass still runs). `errors`, `held_stale` or two skips in a row raise the Sentry event `approved-push-reaper-pass`.
 - All removal is asynchronous. A link is removed as a link and never followed, also when `.soleur-push` itself is one.
 
 ### Attack Surface Enumeration
@@ -341,10 +392,10 @@ Every reader of workspace git data in a push, and what this PR does with it.
 | Reader | After this PR |
 |---|---|
 | The copy (server process, no git) | Reads through held descriptors, copies bytes, parses nothing |
-| `pack-objects` in `stage.git` | Parses workspace packs. No token, no workspace path, allowlisted environment |
+| `pack-objects`, the commit check and the diagnosis in `stage.git` | Parse workspace packs, under the memory limit. No token, no workspace path, allowlisted environment |
 | `index-pack`, `rev-list` in `push.git` | Read the stream, then their own output. No token |
 | The `shallow` file | Text written in the workspace. Format-checked, then reduced to commits that exist in `push.git` before the token exists |
-| The push child (token) | Reads only files `index-pack` wrote and files the server wrote |
+| The push child (token) | Reads only files `index-pack` wrote and files the server wrote. It still parses commits and trees that the agent authored; they are checked by hash |
 | The gate's read of HEAD (`workspace-head.ts`) | Unchanged |
 | The legacy push, also when an Owner approved it there | Unchanged, still reads the workspace |
 | Knowledge-base sync | Unchanged; follow-up issue |
@@ -367,36 +418,54 @@ Other ways this can hurt one user, each with its answer in this plan:
 - The Owner locks the phone after approving: the push continues (AC9).
 
 What gets worse, stated plainly: a workspace with more than 2 GiB of objects, or a volume with little free space, can push today and
-would be refused. A push from the largest known repository takes about 15 to 20 s longer. The worst case is 11 minutes: 300 s of
-waiting, 240 s of preparation and 120 s of push.
+would be refused. A push from the largest known repository takes about 15 to 20 s longer. The worst case is 12 minutes: 300 s of
+waiting, 240 s of preparation, 60 s for the token and 120 s of push.
 
 ## Observability
 
 ```yaml
 liveness_signal:
-  what: "one stdout line per approved push that passed the grant check, `approved_push`, with outcome (pushed, refused, ended, shutdown, push_failed), reason or class, size bucket, queue time, stage times and push time; and one `approved_push_reaper` line per pass"
+  what: "one outcome line per approved push that passed the grant check, `approved_push`, and one `approved_push_started` line when it registers, so a killed process shows as a start without an end; the outcome line has outcome (pushed, refused, ended, shutdown, push_failed), reason or class, size and object buckets, queue time, stage times and push time; and one `approved_push_reaper` line per pass"
   cadence: "per approved push; per 15 minutes for the reaper"
   alert_target: "Better Stack Logs source for the web hosts; Sentry issue for every refusal and for a stale directory"
   configured_in: "apps/web-platform/server/push-branch.ts and apps/web-platform/server/approved-push-reaper.ts"
 error_reporting:
-  destination: "Sentry web-platform via SENTRY_DSN, feature cc-push, ops isolated-dir-refused, push-failed-after-consume, isolated-dir-dispose-failed; feature approved-push-reaper"
+  destination: "Sentry web-platform via SENTRY_DSN, feature cc-push, ops isolated-dir-refused, push-failed-after-consume, isolated-dir-dispose-failed, approval-consumed-aborted; feature approved-push-reaper, op approved-push-reaper-pass"
   fail_loud: "a refusal is a Sentry event with a closed reason and an error result to the agent; nothing is pushed"
 failure_modes:
-  - mode: "the private copy cannot be made or imported (object_import_failed, setup_failed, disk_reserve)"
-    detection: "in-process Sentry event isolated-dir-refused with reason, plus the stdout line with the stage that ended the run"
+  - mode: "the private copy cannot be made or imported (object_import_failed, setup_failed, disk_reserve, env_path_unsafe)"
+    detection: "layer 2, Sentry event isolated-dir-refused with reason and errno, child or exit; layer 3, Vector to Better Stack for the line"
+    alert_route: "Sentry web-platform issue stream"
+  - mode: "the workspace content is not usable (object_closure_incomplete, commit_absent, git_dir_not_plain, object_store_redirect, shallow_invalid, sha_invalid)"
+    detection: "layer 2, Sentry event isolated-dir-refused with reason; layer 3, Vector to Better Stack for the line"
     alert_route: "Sentry web-platform issue stream"
   - mode: "preparation or the queue runs out of time (prepare_timeout)"
-    detection: "same event with stage queue, copy, commit, import, closure or repo_check"
+    detection: "layer 2, Sentry event isolated-dir-refused with stage queue, copy, commit, import, closure or repo_check; layer 3, Vector to Better Stack for the line"
     alert_route: "Sentry web-platform issue stream"
   - mode: "a repository that could push before is over a limit (object_store_too_large)"
-    detection: "same event; the size bucket in the stdout line shows how far over"
+    detection: "layer 2, Sentry event isolated-dir-refused; the size bucket in the line shows how far over; layer 3, Vector to Better Stack for the line"
+    alert_route: "Sentry web-platform issue stream"
+  - mode: "the repository changed or cannot be confirmed (repo_changed, repo_unverified)"
+    detection: "layer 2, Sentry event isolated-dir-refused with reason and the closed cause; layer 3, Vector to Better Stack for the line"
+    alert_route: "Sentry web-platform issue stream"
+  - mode: "GitHub access fails before the push (mint_failed)"
+    detection: "layer 2, Sentry event push-failed-after-consume with class mint_failed and the closed cause; layer 3, Vector to Better Stack for the line"
     alert_route: "Sentry web-platform issue stream"
   - mode: "the larger first upload hits the 120 s limit"
-    detection: "push-failed-after-consume with class timeout, and the push time in the stdout line"
+    detection: "layer 2, Sentry event push-failed-after-consume with class timeout, and the push time in the line; layer 3, Vector to Better Stack for the line"
+    alert_route: "Sentry web-platform issue stream"
+  - mode: "a run is ended or the server stops"
+    detection: "layer 2, Sentry event approval-consumed-aborted with ended_by and phase, and the line with outcome ended or shutdown; layer 3, Vector to Better Stack for the line"
     alert_route: "Sentry web-platform issue stream"
   - mode: "a directory is left behind"
-    detection: "isolated-dir-dispose-failed at once; approved_push_reaper removed or errors above zero later"
+    detection: "layer 2, Sentry event isolated-dir-dispose-failed at once; approved-push-reaper-pass with errors or held_stale later; layer 3, Vector to Better Stack for the line"
     alert_route: "Sentry web-platform issue stream"
+  - mode: "account erasure cannot remove a run directory"
+    detection: "layer 2, Sentry event the existing op workspace-tree-erasure with the label approved-push, which has an alert rule; layer 3, Vector to Better Stack for the line"
+    alert_route: "existing Sentry alert rule"
+  - mode: "the host reap cannot delete a kept directory"
+    detection: "layer 2, Sentry event the existing op workspaces-luks-drift from ci-deploy, which has an alert rule; layer 3, Vector to Better Stack for the line"
+    alert_route: "existing Sentry alert rule"
 logs:
   where: "container stdout, shipped by Vector to Better Stack Logs"
   retention: "the retention of that Logs source; Sentry default for events"
@@ -405,9 +474,20 @@ discoverability_test:
   expected_output: approved_push_reaper
 ```
 
-The line and every event carry no workspace id, path, branch, repository or commit. The grep only shows that the source has the line;
+**Until follow-up issue 4 is done, these events are recorded in Sentry but page nobody.** The person who asked for the push sees each
+failure in the chat. The two exceptions in the list have an alert rule today.
+
+The lines and every new event carry no workspace id, path, branch, repository or commit. The grep only shows that the source has the line;
 that it is printed is AC14. The fields tell the competing causes apart in one event: too big, too slow (and where), out of disk,
-content missing, ended by a person, or git failed. Phase 3 checks the marker against Vector's filter before anyone relies on it.
+content missing, ended by a person, or git failed.
+
+Both lines are plain text (`approved_push outcome=... stage=... {}` and `approved_push_reaper removed=... {}`), written with `process.stdout.write`, never through the logger. The
+filter `app_container_warn_filter` in `infra/vector.toml` drops JSON lines below warning level and keeps lines that are not JSON. A
+logger line at info level would never arrive. The closest precedent is `dsar_export_temp_reaper host=... removed=...`. The host field of
+that line is left out here, because Vector adds the host. The closing ` {}` makes Vector's
+grouping step end the row at once, so no later line is glued to it; a test pins it. The search term for pushes is
+`approved_push outcome=`, which matches neither the start line nor the reaper's line. The sealed form does not write today's success log
+with branch and repository.
 
 ## Encryption Posture
 
@@ -425,8 +505,25 @@ at_rest:
 in_transit: []
 ```
 
-No new connection. The push goes to the same GitHub address over the same transport. The copy moves off HOME, which is on the
-container layer and has no such evidence.
+No new connection. The push goes to the same GitHub address over the same transport. The directory's old place, HOME on the container
+layer, is also on an encrypted disk (ledger row `web_host.container_writable_layer`). The move is about who can read it, not about
+encryption at rest.
+
+## Task Design
+
+```yaml
+tasks:
+  - task: approved-push-reaper (an interval inside the web server process)
+    trigger: "server start, then every 15 minutes in the same process"
+    services: "reads and deletes only run directories under <WORKTREE_ROOT>/.soleur-push; writes one stdout line; Sentry on an error or a stale directory"
+    next: "nothing"
+    human_reentry: "it needs no one; it stops with the process, and a revert of this PR removes it. An error reaches Sentry with a count and no path"
+    dedupe: "each container has its own directory; inside one process a pass that is still running makes the next tick skip; a directory in the run registry is never touched; deleting a directory that is already gone counts as done"
+    source_dedupe: "not a ticket source"
+```
+
+Why not an Inngest function, the default for scheduled work (ADR-033): the directory exists only inside one container, and an Inngest run
+can land on any host. The DSAR export reaper has the same shape for the same reason.
 
 ## GDPR / Compliance
 
@@ -452,13 +549,13 @@ Fill in the PR number, and check every figure against the merged code (AC18).
 > repository (lawful basis as PA-2). **(c)** Workspace owners and members, and any person named in the repository's content or commit
 > metadata. The copy holds repository objects already present in the workspace; no new category. Its directory,
 > `<raw WORKTREE_ROOT>/.soleur-push/run-<workspaceId>-<uuid>`, carries the workspace id. **(d)/(e)** No new recipient, processor or
-> transfer (Hetzner `hel1`, as PA-2). **(f)** Removed when the push ends, normally within seconds and at most about 11 minutes. A copy
+> transfer (Hetzner `hel1`, as PA-2). **(f)** Removed when the push ends, normally within seconds and at most about 12 minutes. A copy
 > left by a process that stopped early is removed by a sweep that runs at server start and every 15 minutes, once older than 30
 > minutes, on the same storage generation; by the erasure of that workspace on that host (`reapWorkspaceTenantArtifacts`); or with its
 > generation at a redeploy. A generation that a redeploy retains loses this directory in the same pass, on the same terms as
 > `.dsar-export-*` in the 2026-12-11 amendment, including its exceptions for a failed delete or listing. Removal does not overwrite freed
 > blocks. **(g)** Directory `0700`, outside every workspace tree, on the LUKS volume described in the PA-2 (g) marker of 2026-12-08,
-> subject to the `#8624` qualification. One log line per push (size bucket, stage durations, outcome) carries no id, path or commit.
+> subject to the `#8624` qualification. The log lines of a push (size bucket, stage durations, outcome) carry no id, path or commit.
 > **(h)** Not in the self-serve export: it duplicates workspace content and is transient. **Re-open triggers:** the copy moves off
 > `WORKTREE_ROOT`; it is kept after the push for any purpose; anything other than the approved push reads it; the log line gains an
 > identifier.]
@@ -471,12 +568,12 @@ The sweep sentence differs from the CLO's draft, which described a removal at ev
 
 A dated addendum to ADR-309, no new record (T18). It states:
 
-- the decision, T1 to T30, and which alternatives were rejected or left for later;
+- the decision, T1 to T38, and which alternatives were rejected or left for later;
 - that it closes residual 7(a) of the 2026-11-06 addendum, and corrects 7(b): a killed server can now leave repository bytes, bounded by
   the reaper;
 - the facts on item 9b(b) in the three classes of the table above, with the production probe still not run;
 - the measurements, the upload cost, and that the network leg was not measured;
-- the limits that remain: the legacy runner's push still reads the workspace; the registry is per process; after a lost connection
+- the limits that remain: an approver who loses the Owner role during the wait does not end the run; the legacy runner's push still reads the workspace; the registry is per process; after a lost connection
   the result reaches only the log; staging still parses workspace packs in the server's namespace, without the token;
 - the follow-up issues, and which flip items stay open. It discharges item 9b residual (a) and nothing else.
 
@@ -519,7 +616,7 @@ end events, with the callers in the table of section 5.
 
 **Mutation matrix.** Rows in `test/approval-guard1-mutation.test.sh`, one id each. The killing suite is a fast one in every row, because the
 battery does not judge the real-git suite. Copy = `approved-push-copy.test.ts`, Store = `approved-push-store.test.ts` (stub children),
-Env = `git-hardened-env` cases, Push = `push-branch-hardened.test.ts`, Runs = `approved-push-runs.test.ts`.
+Env = `git-auth-hardened-env.test.ts`, Push = `push-branch-hardened.test.ts`, Runs = `approved-push-runs.test.ts`.
 
 | # | Mutation | Killed in | Expected |
 |---|---|---|---|
@@ -542,24 +639,33 @@ Env = `git-hardened-env` cases, Push = `push-branch-hardened.test.ts`, Runs = `a
 | APS17 | `object_closure_incomplete` and `object_import_failed` swap their text | Push | RED |
 | APS18a | no removal after a failed preparation | Push | RED |
 | APS18b | no removal after the push | Push | RED |
-| APS19 | the last "was it ended" check before the token is removed | Push | RED |
-| APS20 | the push names a commit other than the handle's | Push | RED |
+| APS19 | the check before the token request is removed | Push | RED |
+| APS20 | the push names `HEAD` instead of the handle's commit | Push | RED |
 | APS21 | the directory is placed under HOME | Env | RED |
 | APS22 | the registry is kept in a module variable | Runs | RED |
 | APS23 | the second pack listing is removed | Copy (hook) | RED |
 | APS24 | `pushBranch` uses the old creator and the `hardened` key again | Push | RED |
 | APS25 | a token is minted when the repository check says `unverifiable` | Push | RED |
-| APS26 | a failure before the push child gets the "may or may not" ending | `github-tools-push-grant.test.ts` | RED |
-| APS27 | one workspace can take both places | Runs | RED |
-| APS28 | a place is not returned when removal throws | Runs | RED |
+| APS26a | a failure before the push child gets the "may or may not" ending | `github-tools-push-grant.test.ts` | RED |
+| APS26b | the "started" fact is set before the mint | Env | RED |
+| APS26c | an end event during the mint is ignored | Env | RED |
+| APS27a | one workspace can take both places | Runs | RED |
+| APS27b | one user can take both places | Runs | RED |
+| APS28 | a place is not returned when removal throws | Push | RED |
 | APS29 | the memory limit is dropped from a child's arguments | Store | RED |
-| APE1 | Stop does not end the run | `server/abort-turn.test.ts` | RED |
-| APE2 | a session end does not end the run | `cc-dispatcher-real-factory.test.ts` | RED |
-| APE3 | a lost connection ends the run | `cc-dispatcher-real-factory.test.ts` | RED |
+| APS30 | the object limit is lifted | Store | RED |
+| APS31 | a second run with the same user, conversation and workspace replaces the first in the registry | Runs | RED |
+| APS32 | the process-wide place is held until the end of the push | Runs | RED |
+| APS33 | the shutdown line is printed after the session drain, or twice | `server-index-boot-pin-line.test.ts` | RED |
+| APE1 | Stop does not end the run | `server/ws-handler-approval.test.ts` | RED |
+| APE2 | a session end does not end the run | `cc-dispatcher-checkpoint-on-disconnect.test.ts` | RED |
+| APE3 | a lost connection ends the run | `cc-dispatcher-checkpoint-on-disconnect.test.ts` | RED |
 | APE4 | account erasure does not end the run | Runs | RED |
 | APE5 | member removal returns early before it ends the run | `abort-workspace-member-sessions.test.ts` | RED |
 | APE6 | repository disconnect does not end the run | Runs | RED |
-| APE7 | lease loss does not end the run | `cc-dispatcher-real-factory.test.ts` | RED |
+| APE7 | lease loss does not end the run | `cc-dispatcher-real-factory.test.ts` (needs a new harness for the lease callback) | RED |
+| APE8 | a new run starts after SIGTERM | `server-index-boot-pin-line.test.ts` | RED |
+| APE9 | a member event ends another member's run | `abort-workspace-member-sessions.test.ts` | RED |
 
 The battery already stops when its own total differs from the declared one, so the guard on the guard exists.
 
@@ -575,20 +681,37 @@ SIGTERM block, `reapWorkspaceTenantArtifacts`, and `reap_worktrees_generations` 
 
 **Mutation matrix.**
 
-| # | Mutation | Expected |
-|---|---|---|
-| APR1 | the age check is removed | RED |
-| APR2 | the "a live run holds it" check is removed | RED |
-| APR3 | a link is followed on removal | RED |
-| APR4 | the reaper stops after the first entry (two stale entries, both must go) | RED |
-| APR5 | the erasure hook matches another workspace's id | RED |
-| APR6 | the erasure hook is not called for account erasure | RED |
-| APR7 | erasure removes the directory without ending the run first | RED |
-| APR8 | a new run may start while its workspace is being erased | RED |
-| APR9 | `.soleur-push` is dropped from the `probe_failed` case of the host reap (`worktrees-luks-deploy.test.sh`) | RED |
+| # | Mutation | Killed in | Expected |
+|---|---|---|---|
+| APR1 | the age check is removed | Reaper | RED |
+| APR2 | the "a live run holds it" check is removed | Reaper | RED |
+| APR3 | a link is followed on removal | Reaper | RED |
+| APR4 | the reaper stops after the first entry (two stale entries, both must go) | Reaper | RED |
+| APR5 | the erasure hook matches another workspace's id | Erasure | RED |
+| APR6 | the erasure hook is not called for account erasure | Erasure | RED |
+| APR7 | erasure removes the directory without ending the run first | Erasure | RED |
+| APR8 | a new run may start while its workspace is being erased | Runs | RED |
+| APR9 | `.soleur-push` is dropped from the `probe_failed` case of the host reap | `ci-deploy-marker-literal-parity.test.ts` | RED |
+
+Reaper = `approved-push-reaper.test.ts`, Erasure = `workspace-tenant-artifacts-reap.test.ts`. The battery runs only vitest files, so the behaviour
+of the host reap itself is tested outside it, in `worktrees-luks-deploy.test.sh` (fixture 7i).
 
 **Constraint-first remediation.** What types can express is a type: the sealed form has its own key and refuses an alternate field at compile
 time. The rows cover what types cannot express.
+
+## Downtime & Cutover
+
+No serving surface goes offline beyond an ordinary release. There is no Terraform resource change, no migration and no host replacement.
+The web release swaps the container as every release does. The Terraform apply delivers the deploy script to each host and restarts no
+app container, unless the host's seccomp profile has drifted from the committed one, which that workflow repairs with one swap. What a release does cost: an approved push that is still preparing ends, and its approval is spent (Risks).
+
+Order between the two: the script and the app can arrive in either order. An older script with the new app keeps a leftover only after a
+killed server and a later deploy whose probe fails. A newer script with the older app finds nothing to delete.
+
+**Network path of that apply (read from the workflow file and run history, 2026-12-26).** The script reaches web-1 by HTTPS through the
+Cloudflare Tunnel; the web-2 copy uses SSH through the same tunnel, not the public firewall. No firewall rule changes. The last four runs
+on push (2026-12-18 to 2026-12-24) succeeded. Not verified: reachability of web-2 at merge time. If web-2 is down, the job fails before it
+changes anything, and AC23 stays open.
 
 ## Test Architecture
 
@@ -598,18 +721,26 @@ time. The rows cover what types cannot express.
 - End events are tested from the event itself (the WebSocket frame, `closeCcConversation`, the disconnect route's function), never by
   aborting a signal that the test made.
 - One fixture helper gives every push suite a workspace with a UUID name and a private `WORKTREE_ROOT`.
-- On a system without `/proc/self/fd` the Linux-only suites skip visibly. CI asserts that they ran.
+- On a system without `/proc/self/fd` the Linux-only suites skip visibly. In CI a required variable turns the skip into a failure, as
+  `LIKEC4_REQUIRED` does in `c4-render-tenant-config.test.ts`.
+- Waits of 2 s, 240 s and 300 s use a fake clock. The 100 MB file is measured in Phase 0; CI uses a small delta and a lowered limit, and
+  shows that the same fixture imports at the normal limit.
+- The old `leftovers()` helper reads HOME and returns an empty list when the directory is absent, so it would pass without looking. It
+  reads the new root, and the test first shows that the directory existed during the run.
+- The shared fixture contains no git helper, so using it does not change which vitest project a suite belongs to.
 
 ## Implementation Phases
 
 ### Phase 0: Preconditions (no code)
 
-1. Repeat the heartbeat measurement with a 200 s in-process tool in the product image, offline. Condition: no gap above 40 s. If it
+1. Repeat the heartbeat measurement with a 720 s in-process tool in the product image, offline. Condition: no gap above 40 s. If it
    fails, set preparation to 60 s and the queue to 15 s, and record the refusal of large repositories in the ADR (T16).
 2. Repeat the memory measurement in the product image. Condition: a 100 MB file stored as a delta imports within 512 MiB. If it fails,
    use 768 MiB and one import at a time (T27).
-3. Merge `origin/main`. Re-read the battery totals, the ADR addenda, the census rows and the register anchor.
-4. Load `soleur:typescript-node`.
+3. Measure a store at the byte, entry and object bounds together, in the product image with one CPU. The object limit is the count at which
+   steps 3 to 9 take at most 120 s, half of the deadline. If that cannot be measured, take the largest count that was measured (T35).
+4. Merge `origin/main`. Re-read the battery totals, the ADR addenda, the census rows and the register anchor.
+5. Load `soleur:typescript-node`.
 
 ### Phase 1: Copy, import, seal (commit 1)
 
@@ -629,13 +760,13 @@ time. The rows cover what types cannot express.
 1. Tests from the real events, then the registry calls listed in section 5.
 2. Move the repository check to its module, use it in both places.
 3. The new ending, the reason texts and the tool label. Test the remedy for `object_closure_incomplete` once from start to end.
-4. Read Vector's filter for the web hosts and confirm that `approved_push` passes it.
+4. A test pins that the `approved_push` line is not JSON and carries no identifier.
 
 ### Phase 4: Cleanup and erasure (commit 4)
 
 1. Reaper, erasure hook, SIGTERM order and wiring, each after its test.
 2. `infra/ci-deploy.sh`: `.dsar-export-*)` becomes `.dsar-export-*|.soleur-push)` in both `case "$n"` arms, with the header comment, the two
-   fixtures (7e2 and 7i) in `worktrees-luks-deploy.test.sh`, and the literal in the parity test.
+   fixtures (7e2 and 7i) in `worktrees-luks-deploy.test.sh`, and the literal in the parity test. Only 7i can be red first; in the case of 7e2 a real `.soleur-push` is already deleted today.
 
 ### Phase 5: Battery (commit 5)
 
@@ -643,13 +774,15 @@ time. The rows cover what types cannot express.
 2. Add the APS, APE and APR rows. Run them with `--only`, then `--check-anchors` over all rows.
 3. Move every mirror of the totals together: the battery file (declared total, minimum, killed, checks, per-file floors),
    `.github/workflows/ci.yml`, `.github/workflows/main-health-monitor.yml`, `scripts/test-all-webplat-gate.test.sh`,
-   `plugins/soleur/test/main-health-monitor-workflow.test.sh`, `plugins/soleur/test/scripts-shard-totality-mutations.sh`.
+   `plugins/soleur/test/main-health-monitor-workflow.test.sh`, `plugins/soleur/test/scripts-shard-totality-mutations.sh`,
+   `plugins/soleur/test/ci-webplat-mutations-skip.test.sh`. Every new judge file needs a floor.
+4. Re-tile the three CI arms so that none comes near its 20-minute limit. Rows that move with `git-env-paths.ts` change their file field.
 
 ### Phase 6: Records and wording (commit 6)
 
 1. ADR-309 addendum and pointers, the ADR-338 pointer, the archived handover pointer, the C4 sentence and its regenerated JSON, the
    Article 30 amendment.
-2. Correct the three module headers that still say "unverified" or "not covered".
+2. Correct the two module headers that still say "unverified" or "not covered" (`git-hardened-env.ts`, `git-isolated-push-dir.ts`).
 3. The wording leftovers of issue comment 8068206766:
    - `server/approval/grants.ts`, comment above `WORKFLOW_APPROVAL_SPENT`: the text suggested in the comment.
    - The archived 2026-12-25 plan: section 4, the sentence about refusals; the "different" and "not confirmed" bullets become pointers to
@@ -666,7 +799,7 @@ app change is still sound; the agent reruns the apply under the same go.
 
 ## Deferred Items
 
-Both are filed in Phase 6 with the label and milestone the repository rules ask for, `Ref #14597`, `Ref #9601`. Issue text names the
+All four are filed in Phase 6 with the label and milestone the repository rules ask for, `Ref #14597`, `Ref #9601`. Issue text names the
 wanted property and no more.
 
 1. **"KB sync: move the isolated git directory off HOME and give it the private-copy form (follow-up to #14597)".** Due 2027-01-31, Phase 4
@@ -674,6 +807,12 @@ wanted property and no more.
    First the placement, with the same reaper and erasure hook; then the form, after its cost per sync is measured.
 2. **"Concierge: Stop does not end a running turn on the server".** Phase 4 milestone. This PR makes Stop end an approved push that has not
    started, and nothing else. A search on 2026-12-26 found no open issue for the rest; #9289 is about something else. Re-check before filing.
+3. **"Approved push: re-check the approver's Owner role just before the token is minted".** The check at consume stays the moment of
+   authorization. The issue carries the deciding user in the execution binding, checks the role in step 9, refuses with a closed reason and
+   tests with an approver who is not the requester.
+4. **"Page on failed approved pushes (cc-push)".** Due 14 days after the merge. Alert rules for `object_import_failed`, `setup_failed`,
+   `disk_reserve`, `mint_failed` and class `shutdown`, in the shape of the `approval-queue` rules. Reasons a user causes do not page. It is
+   separate because a change under `infra/sentry/` starts its own apply on merge (T36).
 
 ## Files to Create
 
@@ -718,7 +857,9 @@ wanted property and no more.
 - `apps/web-platform/test/cc-github-push.test.ts`
 - `apps/web-platform/test/cc-dispatcher-real-factory.test.ts`
 - `apps/web-platform/test/abort-workspace-member-sessions.test.ts`
-- `apps/web-platform/test/server/abort-turn.test.ts`
+- `apps/web-platform/test/server/ws-handler-approval.test.ts`
+- `apps/web-platform/test/cc-dispatcher-checkpoint-on-disconnect.test.ts`
+- `apps/web-platform/test/server-index-boot-pin-line.test.ts`
 - `apps/web-platform/test/approval/cc-push-gate-flow.test.ts`
 - `apps/web-platform/test/approval/runner-census.test.ts`
 - `apps/web-platform/test/approval/copy-deck.test.ts`
@@ -735,9 +876,10 @@ wanted property and no more.
 - `scripts/test-all-webplat-gate.test.sh`
 - `plugins/soleur/test/main-health-monitor-workflow.test.sh`
 - `plugins/soleur/test/scripts-shard-totality-mutations.sh`
+- `plugins/soleur/test/ci-webplat-mutations-skip.test.sh`
 - `knowledge-base/legal/article-30-register.md`
 - `knowledge-base/engineering/architecture/decisions/ADR-309-durable-action-bound-approval-requests.md`
-- the ADR-338 file in the same directory (one dated pointer)
+- `knowledge-base/engineering/architecture/decisions/ADR-338-per-host-workspace-tree-erasure-ledger.md` (one dated pointer)
 - `knowledge-base/project/specs/archive/20261029-164429-feat-hitl-approval-queue/flag-create-handover.md`
 - `knowledge-base/engineering/architecture/diagrams/model.c4`
 - `knowledge-base/engineering/architecture/diagrams/model.likec4.json`
@@ -746,7 +888,15 @@ wanted property and no more.
 
 ## Open Code-Review Overlap
 
-None. Checked against the open `code-review` issues on 2026-12-26 for the files above that existed then.
+Checked on 2026-12-26 against 111 open `code-review` issues with the final file list. Six name a file this PR edits. None is about the
+approved push, so all six are acknowledged and stay open.
+
+- #3243 (split `cc-dispatcher.ts`): acknowledged. This PR moves the repository check out, which helps, but the split needs its own cycle.
+- #3242 (raw tool name in the tool event): acknowledged. This PR adds one label and does not change the event.
+- #3374 (`slot_reclaimed` frame) and #2191 (session timers in `ws-handler.ts`): acknowledged. This PR adds one call to the `abort_turn` case.
+- #13490 (merge gates): acknowledged. It only mentions `tool-labels.ts`.
+- #14135 (count in the reap message of `workspace.ts`): acknowledged. The new erasure label must not add to that count error; the test
+  for the hook checks the message.
 
 ## Infrastructure (IaC)
 
@@ -763,7 +913,7 @@ work. The operator's go names it (Operator Holds). `[skip-deploy-fix-apply]` is 
 ### Engineering
 
 **Status:** reviewed
-**Assessment:** The CTO agent ruled on the design and on every technical finding of the plan review (T1 to T30 in
+**Assessment:** The CTO agent ruled on the design and on every technical finding of the plan review (T1 to T38 in
 `decision-challenges.md`). A private copy with import by content hash is the only option in which the checked bytes and the sent bytes
 are the same.
 
@@ -796,7 +946,7 @@ chat changes. The flow analysis found 19 gaps; they are closed in sections 1 to 
 | 1 | "remove the race instead of narrowing it" [brief] | Solution 1 to 4; Guard 1 | mapped |
 | 2 | "First settle the unverified facts in ADR-309 item 9b(b)" [brief] | "Measured, read from code, unverified"; Phase 6 | mapped |
 | 3 | "Say plainly in the plan what is measured, what is read from code and what stays unverified" [brief] | same table | mapped |
-| 4 | "The design fork goes to the CTO agent" [brief] | `decision-challenges.md`, T1 to T30 | mapped |
+| 4 | "The design fork goes to the CTO agent" [brief] | `decision-challenges.md`, T1 to T38 | mapped |
 | 5 | "how objects are gathered" [brief] | Solution 3 and 4 | mapped |
 | 6 | "which process reads the hostile bytes" [brief] | Attack Surface Enumeration | mapped |
 | 7 | "whether every object that is sent is verified by content hash in the private store, and whether reachability from the approved sha is complete, before the push starts" [brief] | Solution 1, steps 6 and 7 | mapped |
@@ -820,16 +970,16 @@ chat changes. The flow analysis found 19 gaps; they are closed in sections 1 to 
 | New ending, reason texts, tool label | — | inferred — justification: the new refusals would otherwise carry an untrue sentence (T22, CPO condition) |
 | Directory off HOME | — | inferred — justification: it now holds repository files and HOME is not on the mask (T2) |
 | `git-env-paths.ts` | — | inferred — justification: a new export in a mocked module breaks its suites |
-| Battery rows and their mirrors, census rows | — | inferred — justification: the battery anchors on the text this change edits; its totals are pinned in six files |
-| ADR, handover pointer, C4, Article 30 | — | inferred — justification: `wg-architecture-decision-is-a-plan-deliverable`, CLO ruling L1 |
+| Battery rows and their mirrors, census rows | — | inferred — justification: the battery anchors on the text this change edits; its totals are pinned in seven files |
+| ADR, handover pointer, C4, Article 30 | — | inferred — justification: ADR-309 names the residual this PR closes, so its text would be false on merge; CLO ruling L1 |
 | Wording leftovers | ask 11 | asked |
-| Two follow-up issues | — | inferred — justification: `wg-when-deferring-a-capability-create-a` |
+| Four follow-up issues | — | inferred — justification: `wg-when-deferring-a-capability-create-a` |
 
 ### Split Assessment
 
 - Subsystems touched: 6 — web-platform server, web-platform tests, web-platform infra script, CI workflows, plugin and repo test pins,
   knowledge base
-- Planned files: 64 | Estimated changed lines: about 4500, two thirds of them tests
+- Planned files: 65 | Estimated changed lines: about 4500, two thirds of them tests
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
 - Recommendation: single PR. Ruled by CTO agent (T17, repeated with T20 to T30): a split would put an unused module, or a live path
   without its cleanup or its end events, on `main`. Six commits keep the review readable. Anything found later that does not break P1 to
@@ -841,22 +991,27 @@ chat changes. The flow analysis found 19 gaps; they are closed in sections 1 to 
 
 - [ ] AC1. After the store is sealed, replacing the workspace's object store, and separately removing it, changes nothing: the push
   succeeds, the remote `fsck` is clean, and the set of objects received is identical. The same test on the previous form fails.
-- [ ] AC2. A change at each point of the copy (`.git`, `objects`, a two-digit directory, a pack), made through the test hook, ends in the
-  original content or in a refusal. The remote never holds an object from outside the original store.
-- [ ] AC3. The recorded arguments, environment, working directory and `push.git` files of the token-bearing child contain no path into the
-  workspace, and `GIT_ALTERNATE_OBJECT_DIRECTORIES` is not set.
-- [ ] AC4. An object whose bytes do not match its name, and a referenced object that is missing, each end in a refusal. No token is minted and
-  the remote receives no byte.
+- [ ] AC2. For a change at each point of the copy, made through the test hook, the test names one outcome: `.git` replaced, the original
+  content is pushed; `objects`, a two-digit directory or a pack replaced by a link, `object_store_redirect`. In every case the remote's
+  new objects are a subset of what the approved commit referred to in the original store.
+- [ ] AC3. The recorded arguments, environment, working directory and `push.git` files of the token-bearing child contain neither
+  the raw nor the resolved workspace path, and `GIT_ALTERNATE_OBJECT_DIRECTORIES` is not set.
+- [ ] AC4. An object whose bytes do not match its name, and a referenced object that is missing, each end in the exact
+  reason (`object_import_failed` or `object_closure_incomplete`). No token is minted and the remote receives no byte. The same fixture without
+  the damage pushes.
 - [ ] AC5. These still push: shallow clone with loose commits, fully packed store, remote moved ahead of the clone, unreachable leftovers, a
   100 MB file stored as a delta, and one repack at each of the three points of the copy, also when no ref points to the approved commit.
-- [ ] AC6. Limits, each with a lowered value from the test: bytes, entries, free space, memory, and time in each stage. Each gives its closed
+- [ ] AC6. Limits, each with a lowered value from the test: bytes, entries, objects, free space, memory, and the one deadline ending in each
+  stage. Each gives its closed
   reason, leaves no directory and mints no token. Two copies that fit alone but not together: the second is refused as `disk_reserve`.
-- [ ] AC7. Queue: a third push waits and then runs; a second push of the same workspace waits without blocking another workspace; a run
+- [ ] AC7. Queue: a third push waits and then runs; a second push of the same workspace or the same user
+  waits without blocking others; a run in the token request or the push does not hold a process-wide place; a run
   that is ended leaves the queue at once; a child that never exits and a removal that throws do not cost a place.
 - [ ] AC8. After success, a failed push, a failed mint, every refusal and every end event, no `run-*` directory remains and no descriptor into
   the workspace or the run directory is open.
 - [ ] AC9. For each end event in section 5, started from the real event: no token is minted, and the agent gets
-  `APPROVAL_ABORTED_SPENT_DENY` with exactly one `consumedAborted` event. A lost connection and a normal lease release do not end the run. An
+  `APPROVAL_ABORTED_SPENT_DENY` with exactly one `consumedAborted` event
+  that names the cause. An end event during the token request stops the push too. Two runs with the same three ids are both ended. A lost connection and a normal lease release do not end the run. An
   end event after the push has started does not end the push.
 - [ ] AC10. One assertion per reason: every failure before the push child starts says that nothing was pushed and names the next step.
   "May or may not have been pushed" appears only after the child has started. Following the `object_closure_incomplete` remedy works.
@@ -865,26 +1020,29 @@ chat changes. The flow analysis found 19 gaps; they are closed in sections 1 to 
   refused for the agent. Never under HOME.
 - [ ] AC13. Reaper and erasure: only what is older than 30 minutes and not held goes; account erasure ends the run, then removes
   `run-<id>-*` and nothing of another workspace; no link is followed; the host reap removes `.soleur-push` in the `probe_failed` case.
-- [ ] AC14. The `approved_push` line is printed exactly once per approved push, also for a refusal and an ended run, with the fields listed
+- [ ] AC14. Each approved push prints one `approved_push_started` line and exactly one outcome line, also for a refusal, an ended run and a
+  shutdown, with the fields listed
   under Observability and without id, path, branch, repository or commit.
 - [ ] AC15. The legacy push is unchanged: `test/git-auth.test.ts`, `test/push-branch.test.ts` and `test/push-branch-pinned.test.ts` pass without
   an edit in this PR.
 - [ ] AC16. The knowledge-base sync suites pass without an edit to a `kb-sync-*`, `session-sync*` or `workspace-sync*` test file.
 - [ ] AC17. The battery is green in CI with the new rows, and every mirror of its totals carries the same numbers.
-- [ ] AC18. ADR-309 has the dated addendum with both Phase 0 results and the pointers; ADR-338 has its pointer; the C4 sentence and its JSON
+- [ ] AC18. ADR-309 has the dated addendum with the Phase 0 results and the pointers; ADR-338 has its pointer; the C4 sentence and its JSON
   are updated; the Article 30 amendment is in place and each figure in it matches the code.
 - [ ] AC19. The wording leftovers of comment 8068206766 are fixed, all three groups.
-- [ ] AC20. The two follow-up issues exist and are linked in the PR body.
+- [ ] AC20. The four follow-up issues exist and are linked in the PR body.
 - [ ] AC21. Against the merge base, the PR has no file under `supabase/migrations/`, no `.tf` file, no new environment variable, and under
   `infra/` only `ci-deploy.sh` and `worktrees-luks-deploy.test.sh`.
 <!-- lint-infra-ignore start: describes an automatic CI apply that the merge starts; prescribes no human step -->
-- [ ] AC22. The PR body closes #14597, references #9601 without closing it, says that the merge waits for the operator, and says that the
-  merge starts a Terraform apply to both web servers.
+- [ ] AC22. The PR body closes #14597, references #9601 without closing it, says that the merge waits for the operator, says that the
+  merge starts a Terraform apply to both web servers, and says that the new events page nobody until follow-up issue 4 is done.
 <!-- lint-infra-ignore end -->
 
 ### Post-merge (agent, under the operator's go)
 
 - [ ] AC23. `apply-deploy-pipeline-fix.yml` for the merge commit is green for both hosts.
+- [ ] AC24. Within 30 minutes of the release, a read of Better Stack with `scripts/betterstack-query.sh` for `approved_push_reaper` returns a
+  line from each web host.
 
 ## Test Scenarios
 
@@ -905,7 +1063,7 @@ chat changes. The flow analysis found 19 gaps; they are closed in sections 1 to 
 | 13 | SIGTERM during an import, and during a push | the server stops | the import ends and is removed; the push is not cut off by the end event | unit |
 | 14 | a push from the legacy runner | it runs | same arguments and environment as before | unit |
 
-Property for every store generated in scenarios 1 to 5: the remote's new objects are a subset of the closure of the approved commit in the
+Property for every store generated in scenarios 1 to 4: the remote's new objects are a subset of the closure of the approved commit in the
 original store.
 
 ## Alternative Approaches Considered
@@ -931,6 +1089,10 @@ original store.
 - **Workspace packs are still parsed in the server's namespace.** As today, but now without the token and with a memory limit.
 - **Local development.** The default `WORKTREE_ROOT` usually does not exist on a developer machine, and a system without `/proc/self/fd`
   always refuses. Both are stated in the module header.
+- **Precedent check.** Contained open: `openContainedDir` (differences stated in section 3). Memory limit: `PRLIMIT_BIN` in the C4 render and
+  the egress hook. State shared between bundles: `Symbol.for("soleur.approvalWaiters")`. Reaper: `startDsarExportTempReaper`, without its
+  host-identity condition. Bounded wait after SIGKILL: `REAP_HARD_STOP_GRACE_MS` in `workspace.ts`. **No precedent; the pattern is novel:**
+  two git children connected by a stream in Node, and a free-space check with promised bytes. Review these two most closely.
 - **Rollback.** A plain revert restores the previous push. Leftover directories go with the host reap at the redeploy that delivers it. The
   revert of `ci-deploy.sh` starts the same apply again.
 - **The battery totals and the register anchor drift with `main`.** Phase 0 and Phase 5 re-read them.
