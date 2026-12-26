@@ -301,15 +301,20 @@ jobs:
           umask 077
 
           # Read-only GitHub API query verifying zero non-completed (in_progress/queued/waiting/pending/requested) runs
-          if ! gh api "repos/${REPO}/actions/workflows/web-platform-release.yml/runs?per_page=100" > "${WORK_DIR}/rel_runs.json" 2>/dev/null; then
-            echo "::error::read-only GitHub API query failed for web-platform-release.yml runs"
-            exit 1
-          fi
+          # Query each web-platform-release.yml trigger arm explicitly (G8 disambiguation + full 100-run window per arm)
+          for EVENT_ARM in push workflow_run workflow_dispatch; do
+            if ! gh api "repos/${REPO}/actions/workflows/web-platform-release.yml/runs?event=${EVENT_ARM}&per_page=100" > "${WORK_DIR}/rel_${EVENT_ARM}_runs.json" 2>/dev/null; then
+              echo "::error::read-only GitHub API query failed for web-platform-release.yml ${EVENT_ARM} runs"
+              exit 1
+            fi
+          done
           if ! gh api "repos/${REPO}/actions/workflows/apply-web-platform-infra.yml/runs?per_page=100" > "${WORK_DIR}/app_runs.json" 2>/dev/null; then
             echo "::error::read-only GitHub API query failed for apply-web-platform-infra.yml runs"
             exit 1
           fi
-          jq -s '[(.[0].workflow_runs // [])[], (.[1].workflow_runs // [])[]]' "${WORK_DIR}/rel_runs.json" "${WORK_DIR}/app_runs.json" > "${WORK_DIR}/combined_runs.json"
+          jq -s '[(.[0].workflow_runs // [])[], (.[1].workflow_runs // [])[], (.[2].workflow_runs // [])[], (.[3].workflow_runs // [])[]]' \
+            "${WORK_DIR}/rel_push_runs.json" "${WORK_DIR}/rel_workflow_run_runs.json" "${WORK_DIR}/rel_workflow_dispatch_runs.json" "${WORK_DIR}/app_runs.json" \
+            > "${WORK_DIR}/combined_runs.json"
 
           non_completed="$(jq '[.[] | select(.status != "completed")] | length' "${WORK_DIR}/combined_runs.json")"
           if [[ "$non_completed" != "0" ]]; then
