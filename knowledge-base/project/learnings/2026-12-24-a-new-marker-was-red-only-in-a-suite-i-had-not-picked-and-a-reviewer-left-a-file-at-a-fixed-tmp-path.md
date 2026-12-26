@@ -26,3 +26,5 @@ Two failures in the fix for the hosted worktree outage (PR #14610) had nothing t
 - Before adding a new `SOLEUR_*` marker, decide whether the server must recognise it. If yes, add it to `MARKER_RE` in the same commit. If no, do not use the prefix. In both cases run `git-lock-marker-telemetry.test.ts`.
 - When briefing a review agent, add a line that scratch files go below a folder it allocated, never at a fixed path such as `/tmp/x`. The base brief (`plugins/soleur/skills/review/references/seat-brief-base.md`) does not say this, so it has to be added each time.
 - When a test fails on code the change did not touch, look for a leftover file at a path the test hard-codes before suspecting the change.
+
+See also: `knowledge-base/project/learnings/test-failures/2026-12-26-a-suite-inherited-the-scripts-fixed-tmp-default-and-raced-its-own-copy.md` (the same fixed-path fault inside one suite).
