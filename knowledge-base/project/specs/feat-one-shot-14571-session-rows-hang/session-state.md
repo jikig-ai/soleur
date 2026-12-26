@@ -32,3 +32,10 @@ run_health_dir: .soleur/runs/feat-one-shot-14571-session-rows-hang-20261226T1407
 - constraint: Use Ref, not Closes, for 11637 and 13946
 - constraint: a longer limit or a skipped row is not a fix
 - constraint: The host has 16 cores and is shared with other sessions
+
+## Work Phase
+
+- Commit A `7be1abce4f`, run 51963071206: red, `SESSION_ROW_START row=hook-hung-watchdog` has no verdict, rc 137 after 4 s.
+- Commit B `8a85954637`, run 51963704815: green, 27 rows `verdict=pass`, 69 s.
+- `release-fetch-preflight` failed once on run 51963071206 (HTTP 503 while fetching the cosign public key) and passed on the next run.
+- The required `test` check is red on the draft by design ("draft: full battery owed at ready"). It is owed at ready.
